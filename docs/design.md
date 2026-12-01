@@ -1,6 +1,6 @@
 # Nobody & Sons: design decisions
 
-Versioned record of the decisions taken while designing the factory (November 2026). When a decision changes, it is updated here; a decision that matters beyond this repo becomes an ADR in `docs/adr/`.
+Versioned record of the decisions taken while designing the factory (November 2026). It is the starting state ([ADR-0001](adr/0001-design-md-as-starting-state.md)): a new or changed decision is written as an ADR in `docs/adr/`, and this file is updated in the same PR with a link to it.
 
 ## Goal
 

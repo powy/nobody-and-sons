@@ -1,21 +1,26 @@
 # Architecture
 
-<!-- Fill in for this project. Keep it short: the rules that matter, and where they're enforced. -->
+The factory is infrastructure code: Node scripts, systemd units, git hooks, configuration, and the skills and agents that run inside the VMs. Decisions and their reasons: `docs/design.md` and `docs/adr/`.
 
 ## Layers
-| Layer | Folder | May depend on |
+| Part | Folder | May depend on |
 |---|---|---|
-| Domain (pure business logic) | `src/domain/` | nothing outside the domain |
-| Adapters (database, external APIs, HTTP) | `src/infra/`, `src/api/` | domain |
-| UI | `src/ui/` | domain, API client |
+| Host scripts, units and hooks | `ops/` | `config/`, `templates/` |
+| Configuration (no secrets) | `config/` | nothing |
+| Templates (reports, cards) | `templates/` | nothing |
+| Agent skills | `skills/` | `templates/`, `agents/` (by name) |
+| Reviewer and arbiter agents | `agents/` | nothing |
+| Distributed kit (payload) | `kit/` | nothing in this repo |
 
 ## Rules
-- The domain never imports infrastructure. It defines interfaces (ports) that adapters implement.
-- External input is parsed at the boundary into typed domain objects (`docs/conventions.md`, rule 1).
-- Features import each other only through their public `index` file.
+- `skills/` and `agents/` run inside the VMs; `ops/` runs on the host. Neither imports the other's code: they meet only through files (state, logs, reports) and Git.
+- Scripts in `ops/` follow `docs/conventions.md` rule 4: a pure core that computes a plan (what to create, change or skip) from config and the observed state, and a thin shell that reads the state and applies the plan. `--dry-run` prints the plan and stops. This is what makes them testable with `node --test` and safe to run twice.
+- Config and state files are parsed once at the script's entry into checked values (`docs/conventions.md` rule 1).
+- Secrets never live in the repo: scripts read them from paths outside it, given in `config/hosts/<host>.yaml`.
+- `kit/` is copied as is by the factory. Nothing outside `kit/` imports from it; changes to it are product changes to the kit.
 
 ## Enforcement
-<!-- e.g. dependency-cruiser config in .dependency-cruiser.cjs, run by `npm run check:arch` and in CI. -->
+By review only for now. Add an architecture check when `ops/` has enough scripts for drift to matter.
 
 ## Reference modules
-<!-- The cleanest example of each pattern, to copy from. Same list as in AGENTS.md. -->
+- Node script with `--dry-run` that never overwrites: `kit/project-kit/install.mjs`. Replace with the first script in `ops/` once it exists.
