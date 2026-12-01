@@ -16,6 +16,13 @@ Unknown keys are refused, so a typo is never silently ignored.
 | `node.sha256` | object | one entry per platform | SHA-256 of `node-v<version>-<platform>.tar.xz`, by platform (`linux-x64`, `linux-arm64`), from the release's `SHASUMS256.txt`. The download is refused if it does not match. |
 | `projects` | object | `{}` | Projects on this host, by name (lowercase letters, digits, dashes, starting with a letter). Usually set in the host file. |
 | `projects.<name>.github` | `"owner/repo"` | — | The project's GitHub repo. Its backup repo is `<owner>/<name>-nbs-backup`. |
+| `baseImage.ubuntuRelease` | `"YY.MM"` | `24.04` | Ubuntu LTS release of the base image ([IMG](../docs/specs/IMG-base-image.md)). |
+| `baseImage.ubuntuBuild` | `"YYYYMMDD"` | a dated build | The dated cloud-image build (`releases/<release>/release-<build>/`), never the moving `release/` link. |
+| `baseImage.sha256` | object | per architecture | SHA-256 of the cloud image by Ubuntu architecture (`amd64`, `arm64`), from that build's `SHA256SUMS`. |
+| `claudeCode.version` | `"x.y.z"` | pinned | Claude Code installed in the base image. |
+| `claudeCode.sha256` | object | per platform | SHA-256 of the `claude` binary by platform (`linux-x64`, `linux-arm64`), from `https://downloads.claude.ai/claude-code-releases/<version>/manifest.json`. |
+| `ccusage.version` | `"x.y.z"` | pinned | ccusage installed for the agent in the base image. |
+| `libvirt.pool` | name | `default` | libvirt storage pool holding the images and VM disks. Set per host (`scald` here). |
 
 ## Updating the factory's Node
 1. Take the new version's checksums from `https://nodejs.org/dist/v<version>/SHASUMS256.txt` (lines ending in `linux-x64.tar.xz` and `linux-arm64.tar.xz`).

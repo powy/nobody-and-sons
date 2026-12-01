@@ -19,10 +19,20 @@ export const tool = (command, args, { capture = true } = {}) =>
 
 export const virsh = (...args) => tool("virsh", ["--connect", LIBVIRT_URI, ...args]);
 
-/** Downloads `url` to `target`, streaming, and keeps it only if its SHA-256 matches (IMG-R3). */
-export const downloadVerified = async ({ url, sha256, target }) => {
+const DOWNLOAD_ATTEMPTS = 3;
+
+// fetch() reports "fetch failed" and hides the network error in `cause`.
+const fetchOrExplain = async (url) => {
+  try {
+    return await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+  } catch (error) {
+    throw new Error(`download failed: ${url}: ${[error.cause?.code, error.cause?.message ?? error.message].filter(Boolean).join(" ")}`);
+  }
+};
+
+const downloadOnce = async ({ url, sha256, target }) => {
   const partial = `${target}.part`;
-  const response = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+  const response = await fetchOrExplain(url);
   if (!response.ok) throw new Error(`download failed: ${url}: HTTP ${response.status}`);
   const hash = createHash("sha256");
   const hashing = new Transform({
@@ -39,6 +49,19 @@ export const downloadVerified = async ({ url, sha256, target }) => {
     chmodSync(target, 0o444); // the upstream image is never modified
   } finally {
     rmSync(partial, { force: true }); // this run's own partial download
+  }
+};
+
+/** Downloads `url` to `target`, streaming, and keeps it only if its SHA-256 matches (IMG-R3). Network errors are retried. */
+export const downloadVerified = async (download) => {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await downloadOnce(download);
+    } catch (error) {
+      if (attempt === DOWNLOAD_ATTEMPTS || error.message.startsWith("checksum mismatch")) throw error;
+      console.log(`  ${error.message}; retrying (${attempt + 1}/${DOWNLOAD_ATTEMPTS})`);
+      await sleep(attempt * 10 * 1000);
+    }
   }
 };
 
