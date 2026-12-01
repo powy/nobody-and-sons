@@ -35,13 +35,14 @@ virt-install --connect qemu:///system --name nbs-build-<stamp> --transient --imp
   --memory 2048 --vcpus 2 --os-variant ubuntu24.04 \
   --disk path=$POOL/nbs-base-<stamp>.build.qcow2,format=qcow2,bus=virtio \
   --disk path=$POOL/nbs-base-<stamp>.seed.iso,device=cdrom \
+  --disk path=$POOL/nbs-base-<stamp>.status.raw,format=raw,bus=virtio,serial=nbs-status \
   --network network=default,model=virtio --graphics none \
   --serial file,path=$POOL/nbs-base-<stamp>.console.log --noautoconsole
 virsh domstate nbs-build-<stamp>        # repeat until it errors: a --transient VM vanishes when it powers off
-grep NBS-BUILD $POOL/nbs-base-<stamp>.console.log
+head -c 200 $POOL/nbs-base-<stamp>.status.raw
 ```
 - `--import`: boot the existing disk, no installer. `--transient`: libvirt forgets the VM when it stops.
-- The serial console goes to a file: `build.sh` writes `NBS-BUILD-OK …` or `NBS-BUILD-FAILED line N` there before powering off. Watch it live with `tail -f`.
+- `build.sh` writes `NBS-BUILD-OK …` or `NBS-BUILD-FAILED line N` on a 1 MiB raw status disk (created with `truncate -s 1M nbs-base-<stamp>.status.raw` and attached with `--disk path=…status.raw,format=raw,bus=virtio,serial=nbs-status`), and on the serial console. The console log is rewritten by libvirt as root: watch it with `sudo tail -f`. Read the result with `head -c 200 nbs-base-<stamp>.status.raw`.
 
 ## 5. Publish
 Only if the console says `NBS-BUILD-OK`:

@@ -15,10 +15,11 @@ test("IMG-R8: the guest script is valid bash", () => {
   execFileSync("bash", ["-n"], { input: script });
 });
 
-test("IMG-R5: the guest script stops at the first error and reports on the serial console", () => {
+test("IMG-R5: the guest script stops at the first error and reports on the status disk and the serial console", () => {
   assert.match(script, /^set -euo pipefail$/m);
   assert.match(script, new RegExp(`trap '.*${FAILURE_MARKER}.*poweroff' ERR`));
-  assert.match(script, new RegExp(`console "${SUCCESS_MARKER} node=24.23.0 claude-code=2.1.330 ccusage=20.1.2"`));
+  assert.match(script, new RegExp(`report "${SUCCESS_MARKER} node=24.23.0 claude-code=2.1.330 ccusage=20.1.2"`));
+  assert.match(script, /dd of=\/dev\/disk\/by-id\/virtio-nbs-status conv=notrunc/, "the result is also written on the status disk (IMG-D1)");
   assert.ok(script.lastIndexOf(SUCCESS_MARKER) > script.indexOf("cloud-init clean"), "success is reported after the cleanup");
 });
 

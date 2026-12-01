@@ -1,6 +1,6 @@
 // Pure core of ops/build-base-image.mjs (IMG-R1, R3–R5): from the config, the observed host and a UTC
 // stamp, the plan that builds one new base image. The shell observes, applies, and talks to libvirt.
-import { SUCCESS_MARKER, buildMetaData, buildUserData, guestBuildScript } from "./base-image-content.mjs";
+import { STATUS_DISK_SERIAL, SUCCESS_MARKER, buildMetaData, buildUserData, guestBuildScript } from "./base-image-content.mjs";
 import { nodePlatform, ubuntuArch, ubuntuImageFile, ubuntuImageUrl } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
 
@@ -23,6 +23,7 @@ export const buildPaths = (poolPath, stamp) => {
     seedDir: `${poolPath}/${name}.seed`,
     seedIso: `${poolPath}/${name}.seed.iso`,
     consoleLog: `${poolPath}/${name}.console.log`,
+    statusDisk: `${poolPath}/${name}.status.raw`,
   };
 };
 
@@ -81,11 +82,11 @@ export const planBaseImage = (config, facts, stamp) => {
       ...download,
       { type: "writeSeed", dir: paths.seedDir, iso: paths.seedIso, userData: buildUserData(script, facts.agentSetupArchiveBase64), metaData: buildMetaData(stamp) },
       { type: "createOverlay", backing: upstream, path: paths.overlay, sizeGiB: BUILD_VM.diskGiB },
-      { type: "runBuildVm", name: `nbs-build-${stamp}`, overlay: paths.overlay, seedIso: paths.seedIso, consoleLog: paths.consoleLog, osVariant: `ubuntu${ubuntuRelease}`, ...BUILD_VM },
+      { type: "runBuildVm", name: `nbs-build-${stamp}`, overlay: paths.overlay, seedIso: paths.seedIso, statusDisk: paths.statusDisk, statusSerial: STATUS_DISK_SERIAL, consoleLog: paths.consoleLog, osVariant: `ubuntu${ubuntuRelease}`, ...BUILD_VM },
       {
         type: "publishImage",
         overlay: paths.overlay,
-        consoleLog: paths.consoleLog,
+        statusDisk: paths.statusDisk,
         successMarker: SUCCESS_MARKER,
         target: paths.image,
         manifestPath: paths.manifest,

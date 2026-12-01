@@ -88,8 +88,12 @@ const domainIsRunning = (name) => {
   }
 };
 
-const runBuildVm = async ({ name, overlay, seedIso, consoleLog, osVariant, memoryMiB, vcpus, timeoutMinutes }) => {
-  writeFileSync(consoleLog, "", { mode: 0o644 }); // created by us, so libvirt gives it back to us afterwards
+const STATUS_DISK_BYTES = 1024 * 1024;
+
+const runBuildVm = async ({ name, overlay, seedIso, statusDisk, statusSerial, consoleLog, osVariant, memoryMiB, vcpus, timeoutMinutes }) => {
+  // IMG-D1: the guest writes its result on this disk. The console log is rewritten by libvirt's log
+  // daemon as root, mode 600; a disk we created is handed back to us when the VM stops.
+  writeFileSync(statusDisk, Buffer.alloc(STATUS_DISK_BYTES), { mode: 0o644 });
   tool(
     "virt-install",
     [
@@ -102,6 +106,7 @@ const runBuildVm = async ({ name, overlay, seedIso, consoleLog, osVariant, memor
       "--os-variant", osVariant,
       "--disk", `path=${overlay},format=qcow2,bus=virtio`,
       "--disk", `path=${seedIso},device=cdrom`,
+      "--disk", `path=${statusDisk},format=raw,bus=virtio,serial=${statusSerial}`,
       "--network", "network=default,model=virtio",
       "--graphics", "none",
       "--serial", `file,path=${consoleLog}`,
@@ -119,20 +124,21 @@ const runBuildVm = async ({ name, overlay, seedIso, consoleLog, osVariant, memor
   }
 };
 
-const publishImage = ({ overlay, consoleLog, successMarker, target, manifestPath, manifest, pool }) => {
-  const consoleText = readFileSync(consoleLog, "utf8");
-  if (!consoleText.includes(successMarker)) {
-    // IMG-R5: nothing published; the overlay and the log stay for inspection.
+const publishImage = ({ overlay, statusDisk, successMarker, target, manifestPath, manifest, pool }) => {
+  const status = readFileSync(statusDisk, "utf8").replace(/\0+$/, "");
+  if (!status.includes(successMarker)) {
+    // IMG-R5: nothing published; the overlay and the status stay for inspection.
     renameSync(overlay, overlay.replace(/\.qcow2$/, ".failed.qcow2"));
-    renameSync(consoleLog, consoleLog.replace(/\.log$/, ".failed.log"));
-    const failure = consoleText.split("\n").find((line) => line.includes("NBS-BUILD-FAILED")) ?? "no success line on the console";
+    renameSync(statusDisk, statusDisk.replace(/\.raw$/, ".failed.raw"));
+    const failure = status.split("\n").find((line) => line.includes("NBS-BUILD-FAILED")) ?? "no result on the status disk (the build stopped before reporting: see the console log with sudo)";
     throw new Error(`build failed: ${failure.trim()}`);
   }
   // IMG-D2: flattened into a standalone file, so it never depends on the upstream image.
   tool("qemu-img", ["convert", "-q", "-O", "qcow2", overlay, target]);
   chmodSync(target, 0o444);
-  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o444 });
+  writeFileSync(manifestPath, `${JSON.stringify({ ...manifest, buildResult: status.trim() }, null, 2)}\n`, { mode: 0o444 });
   rmSync(overlay); // this build's own intermediate disk, now copied into the image
+  rmSync(statusDisk); // its one line is now the manifest's buildResult
   virsh("pool-refresh", pool);
 };
 

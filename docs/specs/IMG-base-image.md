@@ -17,7 +17,7 @@ Build, with one command and without root, the credential-free Ubuntu Server imag
 - IMG-R2: Versions are pinned in `config/defaults.json` with their SHA-256: the Ubuntu cloud image (release and dated build), Claude Code, ccusage; Node reuses `node.*` (ADR-0004). The host config names the libvirt storage pool (`libvirt.pool`). Parsed once, like HOST-R2.
 - IMG-R3: The upstream Ubuntu cloud image is downloaded once into the pool's folder, checked against its pinned SHA-256, and never modified.
 - IMG-R4: Each successful build adds `nbs-base-<UTC date-time>.qcow2` to the pool: standalone (no backing file), mode 444, with `nbs-base-<UTC date-time>.json` next to it listing every pinned version and checksum and the repo commit it was built from. Existing images are never touched.
-- IMG-R5: The build runs in a transient VM booted from an overlay on the upstream image. Inside, one script stops at the first error. The build counts as successful only if the guest reports success on its serial console; otherwise nothing is published and the overlay and the console log are kept for inspection, renamed `.failed`.
+- IMG-R5: The build runs in a transient VM booted from an overlay on the upstream image. Inside, one script stops at the first error. The build counts as successful only if the guest reports success (IMG-D1); otherwise nothing is published and the overlay and the status are kept for inspection, renamed `.failed`.
 - IMG-R6: The image contains:
   - user `agent`: no password, no sudo, in group `docker` (root through Docker, accepted by `design.md`);
   - packages `git rsync curl ca-certificates jq zstd python3-venv docker.io docker-compose-v2 unattended-upgrades`;
@@ -46,7 +46,7 @@ Ordered by cost of being wrong. Answers marked "assumed" were not confirmed by t
 | IMG-Q5 | Which pool holds the images? | Host config `libvirt.pool`; `scald` on this host, `default` in the defaults. | Wrong pool: one key. | assumed | The user keeps `/scald` for the VMs (HOST-Q4). |
 
 ## Decisions
-- IMG-D1 (by: agent): The build reports success through the serial console (`NBS-BUILD-OK <versions>`), read from the log file libvirt writes. Why: the host can't read the guest's disk without root (no `guestfish`), and a VM that powers off after a failure looks the same as a success otherwise. ADR: none.
+- IMG-D1 (by: agent, revised during the first real build): The guest writes its result (`NBS-BUILD-OK <versions>` or `NBS-BUILD-FAILED line N`) on a 1 MiB raw "status disk" the script creates, and on the serial console for humans. Why: the host can't read the guest's disk without root (no `guestfish`), a VM that powers off after a failure looks like a success, and libvirt's log daemon rewrites the console log as root, mode 600, so the script (running as the user) can't read it; a disk file is handed back to its owner when the VM stops. ADR: none.
 - IMG-D2 (by: agent): The image is flattened (`qemu-img convert`) into a standalone file. Why: VMs will use it as a backing file (step 4), so it must not depend on the upstream image staying in place. ADR: none.
 
 ## Rejected alternatives

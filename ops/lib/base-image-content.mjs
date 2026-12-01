@@ -6,6 +6,8 @@ import { AGENT, claudeCodeUrl, nodePlatform, nodeReleaseFolder, nodeReleaseUrl }
 export const SUCCESS_MARKER = "NBS-BUILD-OK";
 /** Line the guest writes when a step failed. */
 export const FAILURE_MARKER = "NBS-BUILD-FAILED";
+/** Serial number of the small raw disk the guest writes its result on (IMG-D1); the guest sees it under /dev/disk/by-id. */
+export const STATUS_DISK_SERIAL = "nbs-status";
 
 export const PACKAGES = ["git", "rsync", "curl", "ca-certificates", "jq", "zstd", "python3-venv", "docker.io", "docker-compose-v2", "unattended-upgrades"];
 
@@ -25,8 +27,8 @@ export const guestBuildScript = ({ arch, node, claudeCode, ccusage }) => {
   return `#!/bin/bash
 # Base image build (docs/specs/IMG-base-image.md). Runs once, as root, in a throwaway build VM.
 set -euo pipefail
-console() { echo "$*" > /dev/ttyS0; }
-trap 'console "${FAILURE_MARKER} line $LINENO"; poweroff' ERR
+report() { echo "$*" > /dev/ttyS0; printf '%s\\n' "$*" | dd of=/dev/disk/by-id/virtio-${STATUS_DISK_SERIAL} conv=notrunc status=none; sync; }
+trap 'report "${FAILURE_MARKER} line $LINENO"; poweroff' ERR
 export DEBIAN_FRONTEND=noninteractive
 
 # Packages, and security updates applied automatically, without automatic reboot.
@@ -67,7 +69,7 @@ apt-get clean
 rm -f /etc/ssh/ssh_host_*
 cloud-init clean --logs --machine-id
 
-console "${SUCCESS_MARKER} node=${node.version} claude-code=${claudeCode.version} ccusage=${ccusage.version}"
+report "${SUCCESS_MARKER} node=${node.version} claude-code=${claudeCode.version} ccusage=${ccusage.version}"
 sync
 poweroff
 `;

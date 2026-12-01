@@ -62,17 +62,17 @@ test("IMG-R5: the overlay is backed by the upstream qcow2 image", async () => {
   assert.equal(info["virtual-size"], 2 * 1024 ** 3);
 });
 
-test("IMG-R5: without the success line, nothing is published and the build files are kept as .failed", async () => {
+test("IMG-R5: without the success line on the status disk, nothing is published and the build files are kept as .failed", async () => {
   const overlay = join(scratch, "nbs-base-x.build.qcow2");
-  const consoleLog = join(scratch, "nbs-base-x.console.log");
+  const statusDisk = join(scratch, "nbs-base-x.status.raw");
   writeFileSync(overlay, "disk");
-  writeFileSync(consoleLog, "boot...\nNBS-BUILD-FAILED line 42\n");
+  writeFileSync(statusDisk, Buffer.concat([Buffer.from("NBS-BUILD-FAILED line 42\n"), Buffer.alloc(4096)]));
   const target = join(scratch, "nbs-base-x.qcow2");
   await assert.rejects(
-    applyImageAction({ type: "publishImage", overlay, consoleLog, successMarker: "NBS-BUILD-OK", target, manifestPath: join(scratch, "m.json"), manifest: {}, pool: "unused" }),
+    applyImageAction({ type: "publishImage", overlay, statusDisk, successMarker: "NBS-BUILD-OK", target, manifestPath: join(scratch, "m.json"), manifest: {}, pool: "unused" }),
     /NBS-BUILD-FAILED line 42/,
   );
   assert.equal(existsSync(target), false);
   assert.equal(existsSync(join(scratch, "nbs-base-x.build.failed.qcow2")), true);
-  assert.equal(existsSync(join(scratch, "nbs-base-x.console.failed.log")), true);
+  assert.equal(existsSync(join(scratch, "nbs-base-x.status.failed.raw")), true);
 });
