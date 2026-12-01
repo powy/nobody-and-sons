@@ -6,7 +6,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { lstatSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { applyAction, applyPlan, observeLink, observePath, readAccounts } from "./host.mjs";
@@ -90,4 +90,13 @@ test("HOST-R6: applyPlan stops at the first failure and reports it", async () =>
   const ok = await applyPlan([{ type: "createFile", ...mine(path, "file", 0o600, { content: "" }) }, { type: "createDir", ...mine(join(scratch, "never"), "dir", 0o700) }]);
   assert.equal(ok, false);
   assert.deepEqual(observePath(join(scratch, "never"), readAccounts()), { exists: false });
+});
+
+test("HOST-F4: fixOwnerMode refuses to follow a symlink planted in place of a managed path", async () => {
+  const target = join(scratch, "precious");
+  const planted = join(scratch, "planted");
+  writeFileSync(target, "x", { mode: 0o600 });
+  symlinkSync(target, planted);
+  await assert.rejects(applyAction({ type: "fixOwnerMode", ...mine(planted, "file", 0o644) }), /ELOOP/);
+  assert.equal(observePath(target, readAccounts()).mode, 0o600);
 });

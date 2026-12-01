@@ -5,12 +5,14 @@ import { createHash } from "node:crypto";
 import {
   accessSync,
   appendFileSync,
-  chmodSync,
-  chownSync,
+  closeSync,
   constants,
+  fchmodSync,
+  fchownSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  openSync,
   readFileSync,
   readlinkSync,
   renameSync,
@@ -19,19 +21,23 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { FACTORY, FACTORY_HOME } from "./layout.mjs";
+import { FACTORY, FACTORY_HOME, nodeReleaseFolder, nodeReleaseUrl } from "./layout.mjs";
 import { describeAction } from "./plan.mjs";
 import { parseGroup, parsePasswd } from "./system-files.mjs";
 
 /** sudo's usual secure_path: commands are looked up and run with this PATH, never the caller's. */
 export const SECURE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
-/** A file's text, or null when it does not exist. */
-export const readTextOrNull = (path) => {
+/** True when this process runs as root. */
+export const isRoot = () => process.getuid() === 0;
+
+/** A file's text; null when it does not exist; undefined when this user may not read it (e.g. a --dry-run without root). */
+export const readFileText = (path) => {
   try {
     return readFileSync(path, "utf8");
   } catch (error) {
-    if (error.code === "ENOENT") return null;
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
+    if (error.code === "EACCES") return undefined;
     throw error;
   }
 };
@@ -98,20 +104,35 @@ export const run = (command, args, { env = {}, capture = false, input } = {}) =>
     stdio: [input === undefined ? "ignore" : "pipe", capture ? "pipe" : "inherit", "inherit"],
   });
 
-/** Runs a command as `factory` (root only), with its own HOME so no other user's config is read. */
+/**
+ * Runs a command as `factory` (root only), with its own HOME so no other user's config is read.
+ * Git never prompts (HOST-R13): a missing or wrong token fails instead of asking on the terminal.
+ */
 export const runAsFactory = (command, args, options = {}) =>
-  run("runuser", ["-u", FACTORY, "--", command, ...args], { ...options, env: { HOME: FACTORY_HOME, ...options.env } });
+  run("runuser", ["-u", FACTORY, "--", command, ...args], {
+    ...options,
+    env: { HOME: FACTORY_HOME, GIT_TERMINAL_PROMPT: "0", GIT_ASKPASS: "/bin/false", ...options.env },
+  });
 
-const setOwnerMode = ({ path, owner, group, mode }) => {
+// HOST-F4: opened with O_NOFOLLOW and changed through the descriptor, so root never follows a symlink
+// that `factory` could have planted in a folder it owns.
+const setOwnerMode = ({ path, kind, owner, group, mode }) => {
   const accounts = readAccounts();
-  chownSync(path, accounts.uid(owner), accounts.gid(group));
-  chmodSync(path, mode); // after chown, which clears setuid/setgid bits
+  const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | (kind === "dir" ? constants.O_DIRECTORY : 0));
+  try {
+    fchownSync(descriptor, accounts.uid(owner), accounts.gid(group));
+    fchmodSync(descriptor, mode); // after chown, which clears setuid/setgid bits
+  } finally {
+    closeSync(descriptor);
+  }
 };
 
+const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000;
+
 const installNode = async ({ version, platform, sha256, base, target }) => {
-  const folder = `node-v${version}-${platform}`;
-  const url = `https://nodejs.org/dist/v${version}/${folder}.tar.xz`;
-  const response = await fetch(url);
+  const folder = nodeReleaseFolder(version, platform);
+  const url = nodeReleaseUrl(version, platform);
+  const response = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
   if (!response.ok) throw new Error(`download failed: ${url}: HTTP ${response.status}`);
   const tarball = Buffer.from(await response.arrayBuffer());
   const actual = createHash("sha256").update(tarball).digest("hex");
@@ -138,7 +159,7 @@ const pointLink = ({ link, target }) => {
 };
 
 const appendLine = ({ path, line }) => {
-  const text = readTextOrNull(path) ?? "";
+  const text = readFileText(path) ?? "";
   appendFileSync(path, `${text && !text.endsWith("\n") ? "\n" : ""}${line}\n`);
 };
 
@@ -153,6 +174,7 @@ const replaceFile = (action) => {
 export const applyAction = async (action) => {
   switch (action.type) {
     case "installPackages":
+      run("apt-get", ["update"], { env: { DEBIAN_FRONTEND: "noninteractive" } });
       return run("apt-get", ["install", "-y", ...action.packages], { env: { DEBIAN_FRONTEND: "noninteractive" } });
     case "installNode":
       return installNode(action);

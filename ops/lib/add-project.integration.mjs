@@ -5,7 +5,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { desiredGitConfig } from "./add-project-plan.mjs";
@@ -62,4 +62,15 @@ test("HOST-R10: pushing to origin fails locally, before any network access", () 
   const result = spawnSync("git", ["--git-dir", bare, "push", "origin", "main:refs/heads/attempt"], { env, encoding: "utf8" });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /nbs-push-disabled/);
+});
+
+test("HOST-R8: git init --shared=0640 gives the mode add-project expects (2750)", () => {
+  assert.equal((statSync(bare).mode & 0o7777).toString(8), "2750");
+});
+
+test("HOST-F6: an unreadable token fails the helper instead of sending an empty password", () => {
+  rmSync(join(tokens, "shop-backup"));
+  const result = credentialFor("backup");
+  assert.notEqual(result.status, 0);
+  assert.doesNotMatch(result.stdout, /password=/);
 });

@@ -7,11 +7,12 @@
 //   First run, with your own Node:  sudo "$(mise which node)" ops/install-host.mjs
 import { existsSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
-import { applyPlan, findCommand, observeLink, observePath, readAccounts, readTextOrNull } from "./lib/host.mjs";
-import { GIT_SHELL_COMMANDS, NODE_BASE_DIR, hostPaths, nodeReleasePaths, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
-import { NODE_LINK } from "./lib/layout.mjs";
+import { applyPlan, findCommand, isRoot, observeLink, observePath, readAccounts, readFileText } from "./lib/host.mjs";
+import { GIT_SHELL_COMMANDS_DIR, NODE_BASE_DESIRED, hostPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
+import { FACTORY_HOME, NODE_LINK } from "./lib/layout.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { parseOsRelease, parseShells } from "./lib/system-files.mjs";
 
@@ -26,24 +27,23 @@ const parseCommandLine = (args) => {
   }
 };
 
-const isRoot = () => process.getuid() === 0;
-
 const observeHost = (config) => {
   const accounts = readAccounts();
   const release = nodeReleasePaths(config, process.arch);
-  const pathsToObserve = [NODE_BASE_DIR.path, ...hostPaths(config.root).map((desired) => desired.path), release.bin, GIT_SHELL_COMMANDS];
+  const pathsToObserve = [NODE_BASE_DESIRED.path, parentOf(config.root), ...hostPaths(config.root).map((desired) => desired.path), release.bin, GIT_SHELL_COMMANDS_DIR];
   return {
     platform: process.platform,
     arch: process.arch,
     kvm: existsSync("/dev/kvm"),
-    osRelease: parseOsRelease(readTextOrNull("/etc/os-release") ?? ""),
-    commands: Object.fromEntries(requiredCommands(process.arch).filter(Boolean).map(({ command }) => [command, findCommand(command)])),
+    osRelease: parseOsRelease(readFileText("/etc/os-release") ?? ""),
+    commands: Object.fromEntries(requiredCommands(process.arch).map(({ command }) => [command, findCommand(command)])),
     passwd: accounts.passwd,
     groups: accounts.groups,
-    shells: parseShells(readTextOrNull("/etc/shells") ?? ""),
+    shells: parseShells(readFileText("/etc/shells") ?? ""),
     invokingUser: isRoot() ? (process.env.SUDO_USER ?? null) : userInfo().username,
     paths: Object.fromEntries(pathsToObserve.map((path) => [path, observePath(path, accounts)])),
     nodeLink: observeLink(NODE_LINK),
+    authorizedKeys: readFileText(`${FACTORY_HOME}/.ssh/authorized_keys`),
   };
 };
 
@@ -54,7 +54,7 @@ const main = async () => {
     return commandLine.ok ? 0 : 2;
   }
   const hostName = hostNameFrom(commandLine.host, hostname());
-  const loaded = loadConfig(new URL("../config/", import.meta.url).pathname, hostName);
+  const loaded = loadConfig(fileURLToPath(new URL("../config/", import.meta.url)), hostName);
   if (!loaded.ok) {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
     return 1;

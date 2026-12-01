@@ -15,7 +15,7 @@ export const requiredCommands = (arch) => [
   { command: "rsync", package: "rsync" },
   { command: "virsh", package: "libvirt-clients" },
   { command: "libvirtd", package: "libvirt-daemon-system" },
-  QEMU_BY_ARCH[arch],
+  ...(QEMU_BY_ARCH[arch] ? [QEMU_BY_ARCH[arch]] : []),
   { command: "qemu-img", package: "qemu-utils" },
   { command: "tar", package: "tar" },
   { command: "xz", package: "xz-utils" },
@@ -44,11 +44,11 @@ export const hostPaths = (root) => {
   ];
 };
 
-/** Folder of the factory's Node releases (ADR-0004): created before the download. */
-export const NODE_BASE_DIR = { path: NODE_BASE, kind: "dir", owner: "root", group: "root", mode: 0o755 };
+/** Desired state of the folder of the factory's Node releases (ADR-0004): created before the download. */
+export const NODE_BASE_DESIRED = { path: NODE_BASE, kind: "dir", owner: "root", group: "root", mode: 0o755 };
 
-/** Paths whose presence is checked but never managed. */
-export const GIT_SHELL_COMMANDS = `${FACTORY_HOME}/git-shell-commands`;
+/** A folder whose presence is checked but never managed: it would give `factory` interactive commands. */
+export const GIT_SHELL_COMMANDS_DIR = `${FACTORY_HOME}/git-shell-commands`;
 
 /** The Node release folder and its binary, for the shell to observe. */
 export const nodeReleasePaths = (config, arch) => {
@@ -81,12 +81,14 @@ const planNode = (config, facts) => {
   return { ...emptyPlan(), actions: [...install, ...point] };
 };
 
+const primaryGroupIsFactory = (account, groups) => groups.some((group) => group.name === FACTORY && group.gid === account.gid);
+
 const planAccount = (facts, gitShell) => {
   const account = facts.passwd.find((entry) => entry.name === FACTORY);
   if (!account) return { ...emptyPlan(), actions: [{ type: "createAccount", name: FACTORY, home: FACTORY_HOME, shell: gitShell }] };
   const stops = [
     ...(account.home === FACTORY_HOME ? [] : [`user ${FACTORY} exists with home ${account.home}, expected ${FACTORY_HOME}: fix it by hand (the script never moves a home)`]),
-    ...(facts.groups.some((group) => group.name === FACTORY) ? [] : [`user ${FACTORY} exists but group ${FACTORY} does not`]),
+    ...(primaryGroupIsFactory(account, facts.groups) ? [] : [`user ${FACTORY} exists but its primary group is not a group named ${FACTORY}: fix it by hand`]),
   ];
   const actions = account.shell === gitShell ? [] : [{ type: "setShell", name: FACTORY, shell: gitShell }];
   return { ...emptyPlan(), stops, actions };
@@ -96,9 +98,38 @@ const planShells = (facts, gitShell) =>
   facts.shells.includes(gitShell) ? emptyPlan() : { ...emptyPlan(), actions: [{ type: "appendLine", path: "/etc/shells", line: gitShell }] };
 
 const planNoInteractiveLogin = (facts) =>
-  facts.paths[GIT_SHELL_COMMANDS]?.exists
-    ? { ...emptyPlan(), stops: [`${GIT_SHELL_COMMANDS} exists: it would give ${FACTORY} interactive commands; remove it by hand`] }
+  facts.paths[GIT_SHELL_COMMANDS_DIR]?.exists
+    ? { ...emptyPlan(), stops: [`${GIT_SHELL_COMMANDS_DIR} exists: it would give ${FACTORY} interactive commands; remove it by hand`] }
     : emptyPlan();
+
+/** Parent folder of an absolute path. */
+export const parentOf = (path) => path.slice(0, path.lastIndexOf("/")) || "/";
+
+// HOST-F3: the root folder is created by the script or already belongs to factory; an existing folder
+// owned by someone else (a typo such as /srv or /home) is never taken over.
+const planRootFolder = (root, facts) => {
+  const observed = facts.paths[root] ?? { exists: false };
+  const parent = facts.paths[parentOf(root)] ?? { exists: false };
+  if (!observed.exists && !observed.unreadable && !parent.exists && !parent.unreadable)
+    return { ...emptyPlan(), stops: [`${parentOf(root)} does not exist: create it first, or choose another paths.root`] };
+  if (observed.exists && observed.owner !== FACTORY)
+    return { ...emptyPlan(), stops: [`${root} exists and belongs to ${observed.owner}: the script never takes over a folder; choose another paths.root, or chown it to ${FACTORY} by hand`] };
+  return emptyPlan();
+};
+
+// HOST-D6: every key a VM uses must be restricted to its own project's repo, without forwarding or terminal.
+const RESTRICTED_KEY = /^restrict,command="[^"]+" /;
+
+const planAuthorizedKeys = (facts) => {
+  if (facts.authorizedKeys === undefined) return emptyPlan(); // unreadable without root: planPath notes it
+  const unrestricted = (facts.authorizedKeys ?? "")
+    .split("\n")
+    .filter((line) => line.trim() && !line.trimStart().startsWith("#"))
+    .filter((line) => !RESTRICTED_KEY.test(line));
+  return unrestricted.length
+    ? { ...emptyPlan(), stops: [`${FACTORY_HOME}/.ssh/authorized_keys has ${unrestricted.length} key(s) without restrict,command="…" (HOST-D6): remove or restrict them by hand`] }
+    : emptyPlan();
+};
 
 const planUserGroup = (facts) => {
   const user = facts.invokingUser;
@@ -112,7 +143,8 @@ const planUserGroup = (facts) => {
  * The plan that prepares this machine (pure).
  * @param {{root: string, node: {version: string, sha256: object}}} config parsed config (ops/lib/config.mjs)
  * @param {object} facts observed by the shell: platform, arch, kvm, osRelease, commands (name → path|null),
- *   passwd, groups, shells, invokingUser, paths (path → observed), nodeLink ({exists, isSymlink, target})
+ *   passwd, groups, shells, invokingUser, paths (path → observed), nodeLink ({exists, isSymlink, target}),
+ *   authorizedKeys (text; null when missing; undefined when unreadable)
  */
 export const planInstallHost = (config, facts) => {
   if (facts.platform !== "linux") return { ...emptyPlan(), stops: [`the factory runs on Linux (this is ${facts.platform})`] };
@@ -122,10 +154,12 @@ export const planInstallHost = (config, facts) => {
   return combinePlans(
     kvm,
     planPrerequisites(facts),
-    planPath(NODE_BASE_DIR, facts.paths[NODE_BASE] ?? { exists: false }),
+    planPath(NODE_BASE_DESIRED, facts.paths[NODE_BASE] ?? { exists: false }),
     planNode(config, facts),
     planAccount(facts, gitShell),
     planShells(facts, gitShell),
+    planRootFolder(config.root, facts),
+    planAuthorizedKeys(facts),
     ...hostPaths(config.root).map((desired) => planPath(desired, facts.paths[desired.path] ?? { exists: false })),
     planNoInteractiveLogin(facts),
     planUserGroup(facts),

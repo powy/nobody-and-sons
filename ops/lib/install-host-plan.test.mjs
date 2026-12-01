@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { GIT_SHELL_COMMANDS, NODE_BASE_DIR, hostPaths, nodeReleasePaths, planInstallHost, requiredCommands } from "./install-host-plan.mjs";
+import { GIT_SHELL_COMMANDS_DIR, NODE_BASE_DESIRED, hostPaths, nodeReleasePaths, planInstallHost, requiredCommands } from "./install-host-plan.mjs";
 
 const config = { root: "/srv/nbs", node: { version: "24.23.0", sha256: { "linux-x64": "a".repeat(64) } }, projects: [] };
 const release = nodeReleasePaths(config, "x64");
@@ -20,11 +20,13 @@ const installed = () => ({
   shells: ["/bin/sh", "/usr/bin/git-shell"],
   invokingUser: "alice",
   paths: {
-    ...Object.fromEntries([NODE_BASE_DIR, ...hostPaths(config.root)].map((desired) => [desired.path, observedAsDesired(desired)])),
+    ...Object.fromEntries([NODE_BASE_DESIRED, ...hostPaths(config.root)].map((desired) => [desired.path, observedAsDesired(desired)])),
     [release.bin]: { exists: true, kind: "file" },
-    [GIT_SHELL_COMMANDS]: { exists: false },
+    [GIT_SHELL_COMMANDS_DIR]: { exists: false },
+    "/srv": { exists: true, kind: "dir", owner: "root", group: "root", mode: 0o755 },
   },
   nodeLink: { exists: true, isSymlink: true, target: release.folder },
+  authorizedKeys: "",
 });
 
 /** A fresh Ubuntu machine with nothing of the factory. */
@@ -34,8 +36,9 @@ const fresh = () => ({
   passwd: [],
   groups: [],
   shells: ["/bin/sh"],
-  paths: {},
+  paths: { "/srv": installed().paths["/srv"] },
   nodeLink: { exists: false },
+  authorizedKeys: null,
 });
 
 const types = (plan) => plan.actions.map((action) => action.type);
@@ -126,7 +129,7 @@ test("HOST-R4: git-shell is added to /etc/shells when absent", () => {
 });
 
 test("HOST-R4: a git-shell-commands folder stops the script (no interactive login)", () => {
-  const plan = planInstallHost(config, { ...installed(), paths: { ...installed().paths, [GIT_SHELL_COMMANDS]: { exists: true, kind: "dir" } } });
+  const plan = planInstallHost(config, { ...installed(), paths: { ...installed().paths, [GIT_SHELL_COMMANDS_DIR]: { exists: true, kind: "dir" } } });
   assert.match(plan.stops[0], /git-shell-commands/);
 });
 
@@ -163,4 +166,32 @@ test("HOST-Q2: run as root without sudo, the plan only notes how to get read acc
   const plan = planInstallHost(config, { ...installed(), invokingUser: null });
   assert.deepEqual(plan.actions, []);
   assert.match(plan.notes[0], /sudo/);
+});
+
+test("HOST-F3: an existing root folder owned by someone else is never taken over", () => {
+  const facts = installed();
+  const plan = planInstallHost(config, { ...facts, paths: { ...facts.paths, "/srv/nbs": { ...facts.paths["/srv/nbs"], owner: "root" } } });
+  assert.match(plan.stops.join("\n"), /\/srv\/nbs exists and belongs to root/);
+});
+
+test("HOST-F3: a root folder whose parent is missing stops the script before any change", () => {
+  const plan = planInstallHost({ ...config, root: "/data/nbs" }, fresh());
+  assert.match(plan.stops.join("\n"), /\/data does not exist/);
+});
+
+test("HOST-R4: factory whose primary group is not factory stops the script", () => {
+  const facts = installed();
+  const plan = planInstallHost(config, { ...facts, passwd: [{ ...facts.passwd[0], gid: 100 }] });
+  assert.match(plan.stops.join("\n"), /primary group/);
+});
+
+test("HOST-D6: a key without restrict,command= in authorized_keys stops the script", () => {
+  const restricted = 'restrict,command="/opt/nbs/bin/git-gate shop" ssh-ed25519 AAAA vm-shop\n';
+  assert.deepEqual(planInstallHost(config, { ...installed(), authorizedKeys: restricted }).stops, []);
+  const plan = planInstallHost(config, { ...installed(), authorizedKeys: `${restricted}ssh-ed25519 AAAA anyone\n` });
+  assert.match(plan.stops.join("\n"), /1 key\(s\) without restrict/);
+});
+
+test("HOST-R3: the list of required commands never contains holes", () => {
+  assert.equal(requiredCommands("ia32").every(Boolean), true);
 });

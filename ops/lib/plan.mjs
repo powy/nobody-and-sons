@@ -32,14 +32,14 @@ export const planPath = (desired, observed) => {
   if (observed.kind !== desired.kind) return { ...emptyPlan(), stops: [`${desired.path} exists but is not a ${desired.kind === "dir" ? "directory" : "file"}`] };
   const differs = observed.owner !== desired.owner || observed.group !== desired.group || observed.mode !== desired.mode;
   if (!differs) return emptyPlan();
-  return { ...emptyPlan(), actions: [{ type: "fixOwnerMode", path: desired.path, owner: desired.owner, group: desired.group, mode: desired.mode, from: ownership(observed) }] };
+  return { ...emptyPlan(), actions: [{ type: "fixOwnerMode", path: desired.path, kind: desired.kind, owner: desired.owner, group: desired.group, mode: desired.mode, from: ownership(observed) }] };
 };
 
 /** One line describing an action, for the printed plan. */
 export const describeAction = (action) => {
   switch (action.type) {
     case "installPackages":
-      return `install with apt-get: ${action.packages.join(" ")}`;
+      return `install with apt-get (after apt-get update): ${action.packages.join(" ")}`;
     case "installNode":
       return `download Node ${action.version} (${action.platform}) from nodejs.org, check its SHA-256, unpack into ${action.target}`;
     case "pointLink":

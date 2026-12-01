@@ -7,10 +7,11 @@
 //   With sudo: sudo /opt/nbs/node/bin/node ops/add-project.mjs <project>
 import { accessSync, constants, readFileSync } from "node:fs";
 import { hostname } from "node:os";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { hasMainRef, planAddProject } from "./lib/add-project-plan.mjs";
+import { findProject, hasMainRef, planAddProject } from "./lib/add-project-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
-import { applyPlan, observePath, readAccounts, run } from "./lib/host.mjs";
+import { applyPlan, isRoot, observePath, readAccounts, readFileText, run } from "./lib/host.mjs";
 import { projectPaths } from "./lib/layout.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { parseGitConfigList } from "./lib/system-files.mjs";
@@ -29,19 +30,6 @@ const parseCommandLine = (args) => {
     return { ok: true, project: positionals[0], host: values.host, dryRun: Boolean(values["dry-run"]), help: false };
   } catch (error) {
     return { ok: false, error: error.message };
-  }
-};
-
-const isRoot = () => process.getuid() === 0;
-
-/** File text; null when missing; undefined when this user may not read it. */
-const readIfAllowed = (path) => {
-  try {
-    return readFileSync(path, "utf8");
-  } catch (error) {
-    if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
-    if (error.code === "EACCES") return undefined;
-    throw error;
   }
 };
 
@@ -74,9 +62,9 @@ const observeProject = (config, projectName) => {
     passwd: accounts.passwd,
     paths: observed,
     hookSource: readFileSync(new URL("./hooks/pre-receive.mjs", import.meta.url), "utf8"),
-    hookContent: readIfAllowed(`${paths.bareRepo}/hooks/pre-receive`),
+    hookContent: readFileText(`${paths.bareRepo}/hooks/pre-receive`),
     gitConfig: observed[paths.bareRepo].exists ? readGitConfig(paths.bareRepo) : new Map(),
-    mainFetched: hasMainRef(observePath(`${paths.bareRepo}/refs/heads/main`, accounts).exists === true, readIfAllowed(`${paths.bareRepo}/packed-refs`)),
+    mainFetched: hasMainRef(observePath(`${paths.bareRepo}/refs/heads/main`, accounts).exists === true, readFileText(`${paths.bareRepo}/packed-refs`)),
   };
 };
 
@@ -87,14 +75,14 @@ const main = async () => {
     return commandLine.ok ? 0 : 2;
   }
   const hostName = hostNameFrom(commandLine.host, hostname());
-  const loaded = loadConfig(new URL("../config/", import.meta.url).pathname, hostName);
+  const loaded = loadConfig(fileURLToPath(new URL("../config/", import.meta.url)), hostName);
   if (!loaded.ok) {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
     return 1;
   }
-  const declared = loaded.config.projects.some((project) => project.name === commandLine.project);
-  const facts = declared ? observeProject(loaded.config, commandLine.project) : { passwd: [], paths: {} };
-  const plan = planAddProject(loaded.config, commandLine.project, facts);
+  const found = findProject(loaded.config, commandLine.project);
+  // Only a declared project is observed: its name was checked when the config was parsed.
+  const plan = found.ok ? planAddProject(loaded.config, found.project, observeProject(loaded.config, found.project.name)) : found.plan;
   console.log(formatPlan(`add-project ${commandLine.project}: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
   if (plan.stops.length) return 1;
   if (commandLine.dryRun || !plan.actions.length) return 0;

@@ -114,3 +114,12 @@ test("HOST-R2: the repo's own config files parse", () => {
   assert.equal(result.ok, true, JSON.stringify(result.errors));
   assert.equal(result.config.root, "/srv/nbs");
 });
+
+test("HOST-F3: a root folder one level deep is refused (a typo could name a system folder)", () => {
+  for (const root of ["/srv", "/home"]) assert.equal(parse({ paths: { root } }).ok, false, root);
+});
+
+test("HOST-R2: an unknown platform in node.sha256 is refused", () => {
+  const result = parse({ node: { sha256: { "linux-x86": "b".repeat(64) } } });
+  assert.deepEqual(result.errors.map((error) => error.key), ["node.sha256.linux-x86"]);
+});

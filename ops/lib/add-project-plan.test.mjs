@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { hookFileContent } from "../hooks/hook-file.mjs";
-import { DISABLED_PUSH_URL, desiredGitConfig, hasMainRef, planAddProject } from "./add-project-plan.mjs";
+import { DISABLED_PUSH_URL, desiredGitConfig, findProject, hasMainRef, planAddProject } from "./add-project-plan.mjs";
 
 const shop = { name: "shop", owner: "someone", repo: "shop-app" };
 const config = { hostName: "box", root: "/srv/nbs", node: {}, projects: [shop] };
@@ -9,6 +9,7 @@ const hookSource = "#!/usr/bin/env node\nconsole.log('hook');\n";
 const installedHook = hookFileContent(hookSource, "/opt/nbs/node/bin/node");
 const repo = "/srv/nbs/shop.git";
 const dir = (owner, group, mode) => ({ exists: true, kind: "dir", owner, group, mode });
+const token = { exists: true, kind: "file", owner: "factory", group: "factory", mode: 0o600 };
 
 /** A host where add-project shop already ran, tokens saved and main fetched. */
 const added = () => ({
@@ -25,8 +26,8 @@ const added = () => ({
     [`${repo}/hooks/pre-receive`]: { exists: true, kind: "file", owner: "root", group: "root", mode: 0o755 },
     "/srv/nbs/archive/shop": dir("factory", "factory", 0o750),
     "/srv/nbs/archive/shop/state": dir("factory", "factory", 0o750),
-    "/etc/nbs/tokens/shop-project": { exists: true, kind: "file" },
-    "/etc/nbs/tokens/shop-backup": { exists: true, kind: "file" },
+    "/etc/nbs/tokens/shop-project": token,
+    "/etc/nbs/tokens/shop-backup": token,
   },
 });
 
@@ -40,24 +41,25 @@ const fresh = () => {
 const types = (plan) => plan.actions.map((action) => action.type);
 
 test("HOST-R6: a second run plans no action", () => {
-  const plan = planAddProject(config, "shop", added());
+  const plan = planAddProject(config, shop, added());
   assert.deepEqual(plan.stops, []);
   assert.deepEqual(plan.actions, []);
 });
 
 test("HOST-R7: an undeclared project stops the script and lists the declared ones", () => {
-  const plan = planAddProject(config, "blog", added());
+  const { ok, plan } = findProject(config, "blog");
+  assert.equal(ok, false);
   assert.match(plan.stops[0], /"blog" is not declared in config\/hosts\/box.json \(declared: shop\)/);
   assert.deepEqual(plan.actions, []);
 });
 
 test("HOST-R7: without install-host, the script stops", () => {
-  const plan = planAddProject(config, "shop", { ...added(), passwd: [] });
+  const plan = planAddProject(config, shop, { ...added(), passwd: [] });
   assert.match(plan.stops[0], /install-host/);
 });
 
 test("HOST-R8, R10, R11: a new project gets its bare repo, settings, hook and archive, in order", () => {
-  const plan = planAddProject(config, "shop", fresh());
+  const plan = planAddProject(config, shop, fresh());
   assert.deepEqual(plan.stops, []);
   assert.deepEqual(types(plan), [
     "initBareRepo",
@@ -88,7 +90,7 @@ test("HOST-R10: origin is the project repo, fetch-only, main only; backup is <ow
 test("HOST-R6: a changed setting is set back, the others are left alone", () => {
   const facts = added();
   const gitConfig = new Map(facts.gitConfig).set("receive.denydeletes", ["false"]);
-  assert.deepEqual(planAddProject(config, "shop", { ...facts, gitConfig }).actions, [
+  assert.deepEqual(planAddProject(config, shop, { ...facts, gitConfig }).actions, [
     { type: "setGitConfig", repo, key: "receive.denydeletes", value: "true" },
   ]);
 });
@@ -96,11 +98,11 @@ test("HOST-R6: a changed setting is set back, the others are left alone", () => 
 test("HOST-R6: a multi-valued setting is replaced by the single desired value", () => {
   const facts = added();
   const gitConfig = new Map(facts.gitConfig).set("remote.origin.fetch", ["refs/heads/main:refs/heads/main", "+refs/heads/*:refs/heads/*"]);
-  assert.deepEqual(types(planAddProject(config, "shop", { ...facts, gitConfig })), ["setGitConfig"]);
+  assert.deepEqual(types(planAddProject(config, shop, { ...facts, gitConfig })), ["setGitConfig"]);
 });
 
 test("HOST-R6, R9: an outdated hook is replaced (the only file the scripts overwrite)", () => {
-  const plan = planAddProject(config, "shop", { ...added(), hookContent: "#!/old\n" });
+  const plan = planAddProject(config, shop, { ...added(), hookContent: "#!/old\n" });
   assert.deepEqual(types(plan), ["replaceFile"]);
   assert.equal(plan.actions[0].content, installedHook);
 });
@@ -112,23 +114,23 @@ test("HOST-R9: the installed hook runs on the factory's Node (ADR-0004)", () => 
 test("HOST-R9: a hooks folder writable by factory is given back to root", () => {
   const facts = added();
   const paths = { ...facts.paths, [`${repo}/hooks`]: dir("factory", "factory", 0o2750) };
-  assert.deepEqual(types(planAddProject(config, "shop", { ...facts, paths })), ["fixOwnerMode"]);
+  assert.deepEqual(types(planAddProject(config, shop, { ...facts, paths })), ["fixOwnerMode"]);
 });
 
 test("HOST-R8: a folder that is not a Git repo stops the script", () => {
   const facts = added();
   const { [`${repo}/config`]: _removed, ...paths } = facts.paths;
-  assert.match(planAddProject(config, "shop", { ...facts, paths }).stops[0], /not a bare Git repo/);
+  assert.match(planAddProject(config, shop, { ...facts, paths }).stops[0], /not a bare Git repo/);
 });
 
 test("HOST-R1: without root, unreadable parts become notes", () => {
-  const plan = planAddProject(config, "shop", { ...added(), gitConfig: null, hookContent: undefined });
+  const plan = planAddProject(config, shop, { ...added(), gitConfig: null, hookContent: undefined });
   assert.deepEqual(plan.actions, []);
   assert.equal(plan.notes.filter((note) => /without root/.test(note)).length, 2);
 });
 
 test("HOST-R12: with no token yet, the manual steps are printed and nothing is fetched", () => {
-  const plan = planAddProject(config, "shop", fresh());
+  const plan = planAddProject(config, shop, fresh());
   assert.equal(types(plan).includes("fetchMain"), false);
   const notes = plan.notes.join("\n");
   assert.match(notes, /\/etc\/nbs\/tokens\/shop-project missing, \/etc\/nbs\/tokens\/shop-backup missing/);
@@ -140,18 +142,18 @@ test("HOST-R12: with no token yet, the manual steps are printed and nothing is f
 
 test("HOST-R12: once the project token is present, main is fetched, once", () => {
   const facts = added();
-  assert.deepEqual(planAddProject(config, "shop", { ...facts, mainFetched: false }).actions, [{ type: "fetchMain", repo }]);
-  assert.deepEqual(planAddProject(config, "shop", facts).actions, []);
+  assert.deepEqual(planAddProject(config, shop, { ...facts, mainFetched: false }).actions, [{ type: "fetchMain", repo }]);
+  assert.deepEqual(planAddProject(config, shop, facts).actions, []);
 });
 
 test("HOST-R12: with both tokens present, no token step is printed", () => {
-  const notes = planAddProject(config, "shop", added()).notes.join("\n");
+  const notes = planAddProject(config, shop, added()).notes.join("\n");
   assert.match(notes, /shop-project present, \/etc\/nbs\/tokens\/shop-backup present/);
   assert.doesNotMatch(notes, /Fine-grained tokens/);
 });
 
 test("HOST-Q2: the notes say how to fetch the agents' branches into the user's clone", () => {
-  assert.match(planAddProject(config, "shop", added()).notes.join("\n"), /git remote add factory \/srv\/nbs\/shop.git/);
+  assert.match(planAddProject(config, shop, added()).notes.join("\n"), /git remote add factory \/srv\/nbs\/shop.git/);
 });
 
 test("HOST-R12: main is found loose or packed", () => {
@@ -159,4 +161,30 @@ test("HOST-R12: main is found loose or packed", () => {
   assert.equal(hasMainRef(false, `# pack-refs with: peeled\n${"a".repeat(40)} refs/heads/main\n`), true);
   assert.equal(hasMainRef(false, `${"a".repeat(40)} refs/heads/main-old\n`), false);
   assert.equal(hasMainRef(false, null), false);
+});
+
+test("HOST-R7: a declared project is found", () => {
+  assert.deepEqual(findProject(config, "shop"), { ok: true, project: shop });
+});
+
+test("HOST-R8: an existing bare repo with the wrong owner is reported and fixed", () => {
+  const facts = added();
+  const paths = { ...facts.paths, [repo]: dir("root", "root", 0o755) };
+  const plan = planAddProject(config, shop, { ...facts, paths });
+  assert.deepEqual(plan.actions.map((action) => [action.type, action.path, action.mode]), [["fixOwnerMode", repo, 0o2750]]);
+});
+
+test("HOST-R1: an existing bare repo unreadable without root becomes a note", () => {
+  const facts = added();
+  const plan = planAddProject(config, shop, { ...facts, paths: { ...facts.paths, [repo]: { unreadable: true } } });
+  assert.deepEqual(plan.stops, []);
+  assert.match(plan.notes[0], /shop.git: cannot be checked without root/);
+});
+
+test("HOST-F8: a token file with the wrong owner or mode is reported and main is not fetched", () => {
+  const facts = added();
+  const paths = { ...facts.paths, "/etc/nbs/tokens/shop-project": { ...token, owner: "root", group: "root" } };
+  const plan = planAddProject(config, shop, { ...facts, paths, mainFetched: false });
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.notes.join("\n"), /shop-project present but root:root 600, expected factory:factory 600/);
 });

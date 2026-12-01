@@ -8,6 +8,7 @@ const PROJECT_NAME = /^[a-z][a-z0-9-]*$/;
 const GITHUB_REPO = /^([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9._-]+)$/;
 const NODE_VERSION = /^\d+\.\d+\.\d+$/;
 const SHA256 = /^[0-9a-f]{64}$/;
+const NODE_PLATFORMS = ["linux-x64", "linux-arm64"];
 const SAFE_ABSOLUTE_PATH = /^(\/[A-Za-z0-9._-]+)+$/;
 
 const KNOWN_KEYS = { "": ["paths", "node", "projects"], paths: ["root"], node: ["version", "sha256"] };
@@ -38,19 +39,25 @@ const unknownKeys = (merged) =>
   });
 
 /** True for an absolute path of plain segments: no spaces, no `.` or `..`, not `/` alone. */
-export const isSafeAbsolutePath = (path) =>
+const isSafeAbsolutePath = (path) =>
   typeof path === "string" && SAFE_ABSOLUTE_PATH.test(path) && !path.split("/").some((segment) => segment === "." || segment === "..");
 
+// HOST-F3: at least two levels (/srv/nbs, not /srv), so a typo can't point at a system folder.
 const checkRoot = (root) =>
-  isSafeAbsolutePath(root) ? [] : [{ key: "paths.root", reason: "must be an absolute path other than / (letters, digits, . _ -)" }];
+  isSafeAbsolutePath(root) && root.split("/").length >= 3
+    ? []
+    : [{ key: "paths.root", reason: "must be an absolute path at least two levels deep, like /srv/nbs (letters, digits, . _ -)" }];
 
 const checkNode = (node) => {
   if (!isPlainObject(node)) return [{ key: "node", reason: "must be an object with version and sha256" }];
   const versionErrors = NODE_VERSION.test(String(node.version)) ? [] : [{ key: "node.version", reason: "must look like 24.11.1" }];
   const sha256Errors = isPlainObject(node.sha256)
     ? Object.entries(node.sha256)
-        .filter(([, sum]) => !SHA256.test(String(sum)))
-        .map(([platform]) => ({ key: `node.sha256.${platform}`, reason: "must be 64 lowercase hex characters" }))
+        .filter(([platform, sum]) => !NODE_PLATFORMS.includes(platform) || !SHA256.test(String(sum)))
+        .map(([platform]) => ({
+          key: `node.sha256.${platform}`,
+          reason: NODE_PLATFORMS.includes(platform) ? "must be 64 lowercase hex characters" : `unknown platform (${NODE_PLATFORMS.join(", ")})`,
+        }))
     : [{ key: "node.sha256", reason: "must map a platform (linux-x64, linux-arm64) to its SHA-256" }];
   return [...versionErrors, ...sha256Errors];
 };
