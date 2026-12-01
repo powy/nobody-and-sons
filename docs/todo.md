@@ -18,4 +18,4 @@
 - [ ] How meeting decisions reach the director (interactive session or file edits).
 - [ ] Numbers: parallel feature agents, review queue limit (from available review time), the validator's impact × effort grid.
 - [ ] Exact format of the quota state reported by Claude Code (to read on the VM).
-- [ ] Fix two wording slips in the kit: slice skill description ("a slice of a the feature skill") and check skill scope line.
+- [x] Fix two wording slips in the kit: slice skill description ("a slice of a the feature skill") and check skill scope line.
