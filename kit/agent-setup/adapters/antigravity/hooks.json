@@ -1,0 +1,55 @@
+{
+  "agent-workflow-log": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "command": "node \"$HOME/.agent-workflow/bin/session-log.mjs\" --tool antigravity --event SessionStart"
+          },
+          {
+            "command": "node \"$HOME/.agent-workflow/bin/archive-logs.mjs\" --check"
+          }
+        ]
+      }
+    ],
+    "PreInvocation": [
+      {
+        "hooks": [
+          {
+            "command": "node \"$HOME/.agent-workflow/bin/session-log.mjs\" --tool antigravity --event PreInvocation"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "node \"$HOME/.agent-workflow/bin/session-log.mjs\" --tool antigravity --event PostToolUse"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "command": "node \"$HOME/.agent-workflow/bin/session-log.mjs\" --tool antigravity --event Stop"
+          }
+        ]
+      }
+    ]
+  },
+  "agent-workflow-env-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "run_command",
+        "hooks": [
+          {
+            "command": "node \"$HOME/.agent-workflow/bin/env-guard.mjs\" --tool antigravity"
+          }
+        ]
+      }
+    ]
+  }
+}

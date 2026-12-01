@@ -1,0 +1,389 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "attribution": {
+    "commit": "",
+    "pr": ""
+  },
+  "model": "opus",
+  "cleanupPeriodDays": 365,
+  "permissions": {
+    "allow": [
+      "Bash(git status)",
+      "Bash(git status *)",
+      "Bash(git diff)",
+      "Bash(git diff *)",
+      "Bash(git log)",
+      "Bash(git log *)",
+      "Bash(git show *)",
+      "Bash(git blame *)",
+      "Bash(git branch)",
+      "Bash(git branch --list *)",
+      "Bash(git branch -a)",
+      "Bash(git branch -v*)",
+      "Bash(git branch --show-current)",
+      "Bash(git rev-parse *)",
+      "Bash(git ls-files *)",
+      "Bash(git remote -v)",
+      "Bash(git fetch)",
+      "Bash(git fetch *)",
+      "Bash(git stash list)",
+      "Bash(git -C * status*)",
+      "Bash(git -C * diff*)",
+      "Bash(git -C * log*)",
+      "Bash(git -C * show *)",
+      "Bash(git -C * rev-parse *)",
+      "Bash(git add *)",
+      "Bash(git commit *)",
+      "Bash(npm run *)",
+      "Bash(node \"$HOME/.agent-workflow/bin/agent-log.mjs\" *)",
+      "PowerShell(git status)",
+      "PowerShell(git status *)",
+      "PowerShell(git diff)",
+      "PowerShell(git diff *)",
+      "PowerShell(git log)",
+      "PowerShell(git log *)",
+      "PowerShell(git show *)",
+      "PowerShell(git blame *)",
+      "PowerShell(git branch)",
+      "PowerShell(git branch --list *)",
+      "PowerShell(git branch -a)",
+      "PowerShell(git branch -v*)",
+      "PowerShell(git branch --show-current)",
+      "PowerShell(git rev-parse *)",
+      "PowerShell(git ls-files *)",
+      "PowerShell(git remote -v)",
+      "PowerShell(git fetch)",
+      "PowerShell(git fetch *)",
+      "PowerShell(git stash list)",
+      "PowerShell(git -C * status*)",
+      "PowerShell(git -C * diff*)",
+      "PowerShell(git -C * log*)",
+      "PowerShell(git -C * show *)",
+      "PowerShell(git -C * rev-parse *)",
+      "PowerShell(git add *)",
+      "PowerShell(git commit *)",
+      "PowerShell(npm run *)",
+      "PowerShell(node \"$HOME/.agent-workflow/bin/agent-log.mjs\" *)",
+      "Bash(gh pr view*)",
+      "Bash(gh pr list*)",
+      "Bash(gh pr diff*)",
+      "Bash(gh pr checks*)",
+      "Bash(gh pr status*)",
+      "Bash(gh issue view*)",
+      "Bash(gh issue list*)",
+      "Bash(gh issue status*)",
+      "Bash(gh run list*)",
+      "Bash(gh run view*)",
+      "Bash(gh workflow list*)",
+      "Bash(gh workflow view*)",
+      "Bash(gh repo view*)",
+      "Bash(gh release list*)",
+      "Bash(gh release view*)",
+      "Bash(gh search *)",
+      "Bash(gh auth status*)",
+      "Bash(gh browse --no-browser*)",
+      "PowerShell(gh pr view*)",
+      "PowerShell(gh pr list*)",
+      "PowerShell(gh pr diff*)",
+      "PowerShell(gh pr checks*)",
+      "PowerShell(gh pr status*)",
+      "PowerShell(gh issue view*)",
+      "PowerShell(gh issue list*)",
+      "PowerShell(gh issue status*)",
+      "PowerShell(gh run list*)",
+      "PowerShell(gh run view*)",
+      "PowerShell(gh workflow list*)",
+      "PowerShell(gh workflow view*)",
+      "PowerShell(gh repo view*)",
+      "PowerShell(gh release list*)",
+      "PowerShell(gh release view*)",
+      "PowerShell(gh search *)",
+      "PowerShell(gh auth status*)",
+      "PowerShell(gh browse --no-browser*)",
+      "Bash(node \"$HOME/.agent-workflow/bin/task-id.mjs\" *)",
+      "PowerShell(node \"$HOME/.agent-workflow/bin/task-id.mjs\" *)",
+      "Read(~/.agent-workflow/logs/**)",
+      "Edit(~/.agent-workflow/logs/**)",
+      "Bash(uv add *)",
+      "Bash(uv sync *)",
+      "Bash(uv pip install *)",
+      "Bash(uv venv *)",
+      "Bash(uv run *)",
+      "Bash(.venv/bin/pip install *)",
+      "Bash(.venv/bin/python *)",
+      "Bash(~/.agent-workflow/venv/bin/pip install *)",
+      "Bash(~/.agent-workflow/venv/bin/python *)",
+      "Bash(python -m venv *)",
+      "Bash(python3 -m venv *)",
+      "Bash(npm install *)",
+      "Bash(npm i *)",
+      "Bash(npm ci *)",
+      "Bash(pnpm add *)",
+      "Bash(pnpm install *)",
+      "Bash(yarn add *)",
+      "Bash(yarn install *)",
+      "Bash(bun add *)",
+      "Bash(bun install *)",
+      "PowerShell(.venv\\Scripts\\pip.exe install *)",
+      "PowerShell(.venv\\Scripts\\python.exe *)",
+      "PowerShell(~\\.agent-workflow\\venv\\Scripts\\pip.exe install *)",
+      "PowerShell(~\\.agent-workflow\\venv\\Scripts\\python.exe *)",
+      "PowerShell(uv add *)",
+      "PowerShell(uv sync *)",
+      "PowerShell(uv pip install *)",
+      "PowerShell(uv venv *)",
+      "PowerShell(uv run *)",
+      "PowerShell(python -m venv *)",
+      "PowerShell(npm install *)",
+      "PowerShell(npm i *)",
+      "PowerShell(npm ci *)",
+      "PowerShell(pnpm add *)",
+      "PowerShell(pnpm install *)",
+      "PowerShell(yarn add *)",
+      "Bash(npm ci)",
+      "Bash(npm install)",
+      "Bash(pnpm install)",
+      "Bash(uv sync)",
+      "Bash(uv venv)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./secrets/**)"
+    ],
+    "ask": [
+      "Bash(git push *)",
+      "Bash(git -C * push *)",
+      "Bash(git reset --hard*)",
+      "Bash(git clean *)",
+      "Bash(git switch -c *)",
+      "Bash(git checkout *)",
+      "Bash(git restore *)",
+      "Bash(git branch -d *)",
+      "Bash(git branch -D *)",
+      "Bash(git stash drop*)",
+      "Bash(git rebase *)",
+      "Bash(git pull*)",
+      "Bash(rm *)",
+      "PowerShell(git push *)",
+      "PowerShell(git -C * push *)",
+      "PowerShell(git reset --hard*)",
+      "PowerShell(git clean *)",
+      "PowerShell(git switch -c *)",
+      "PowerShell(git checkout *)",
+      "PowerShell(git restore *)",
+      "PowerShell(git branch -d *)",
+      "PowerShell(git branch -D *)",
+      "PowerShell(git stash drop*)",
+      "PowerShell(git rebase *)",
+      "PowerShell(git pull*)",
+      "PowerShell(Remove-Item *)",
+      "PowerShell(rm *)",
+      "PowerShell(del *)",
+      "Bash(gh pr create*)",
+      "Bash(gh pr merge*)",
+      "Bash(gh pr close*)",
+      "Bash(gh pr reopen*)",
+      "Bash(gh pr edit*)",
+      "Bash(gh pr ready*)",
+      "Bash(gh pr comment*)",
+      "Bash(gh pr review*)",
+      "Bash(gh pr checkout*)",
+      "Bash(gh issue create*)",
+      "Bash(gh issue close*)",
+      "Bash(gh issue reopen*)",
+      "Bash(gh issue edit*)",
+      "Bash(gh issue comment*)",
+      "Bash(gh issue delete*)",
+      "Bash(gh run rerun*)",
+      "Bash(gh run cancel*)",
+      "Bash(gh run delete*)",
+      "Bash(gh workflow run*)",
+      "Bash(gh workflow enable*)",
+      "Bash(gh workflow disable*)",
+      "Bash(gh release create*)",
+      "Bash(gh release edit*)",
+      "Bash(gh release delete*)",
+      "Bash(gh release upload*)",
+      "Bash(gh repo create*)",
+      "Bash(gh repo delete*)",
+      "Bash(gh repo edit*)",
+      "Bash(gh repo fork*)",
+      "Bash(gh repo rename*)",
+      "Bash(gh repo archive*)",
+      "Bash(gh api *)",
+      "Bash(gh secret *)",
+      "Bash(gh variable *)",
+      "PowerShell(gh pr create*)",
+      "PowerShell(gh pr merge*)",
+      "PowerShell(gh pr close*)",
+      "PowerShell(gh pr reopen*)",
+      "PowerShell(gh pr edit*)",
+      "PowerShell(gh pr ready*)",
+      "PowerShell(gh pr comment*)",
+      "PowerShell(gh pr review*)",
+      "PowerShell(gh pr checkout*)",
+      "PowerShell(gh issue create*)",
+      "PowerShell(gh issue close*)",
+      "PowerShell(gh issue reopen*)",
+      "PowerShell(gh issue edit*)",
+      "PowerShell(gh issue comment*)",
+      "PowerShell(gh issue delete*)",
+      "PowerShell(gh run rerun*)",
+      "PowerShell(gh run cancel*)",
+      "PowerShell(gh run delete*)",
+      "PowerShell(gh workflow run*)",
+      "PowerShell(gh workflow enable*)",
+      "PowerShell(gh workflow disable*)",
+      "PowerShell(gh release create*)",
+      "PowerShell(gh release edit*)",
+      "PowerShell(gh release delete*)",
+      "PowerShell(gh release upload*)",
+      "PowerShell(gh repo create*)",
+      "PowerShell(gh repo delete*)",
+      "PowerShell(gh repo edit*)",
+      "PowerShell(gh repo fork*)",
+      "PowerShell(gh repo rename*)",
+      "PowerShell(gh repo archive*)",
+      "PowerShell(gh api *)",
+      "PowerShell(gh secret *)",
+      "PowerShell(gh variable *)",
+      "Bash(gh auth login*)",
+      "PowerShell(gh auth login*)",
+      "Bash(gh auth logout*)",
+      "PowerShell(gh auth logout*)",
+      "Bash(gh auth refresh*)",
+      "PowerShell(gh auth refresh*)",
+      "Bash(gh auth token*)",
+      "PowerShell(gh auth token*)",
+      "Bash(gh auth setup-git*)",
+      "PowerShell(gh auth setup-git*)"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.agent-workflow/bin/env-guard.mjs\" --tool claude",
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.agent-workflow/bin/session-log.mjs\" --tool claude"
+          },
+          {
+            "type": "command",
+            "command": "node \"$HOME/.agent-workflow/bin/archive-logs.mjs\" --check"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.agent-workflow/bin/session-log.mjs\" --tool claude"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.agent-workflow/bin/session-log.mjs\" --tool claude"
+          }
+        ]
+      }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.agent-workflow/bin/session-log.mjs\" --tool claude"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.agent-workflow/bin/session-log.mjs\" --tool claude"
+          }
+        ]
+      }
+    ],
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.agent-workflow/bin/session-log.mjs\" --tool claude"
+          }
+        ]
+      }
+    ],
+    "PermissionDenied": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.agent-workflow/bin/session-log.mjs\" --tool claude"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.agent-workflow/bin/session-log.mjs\" --tool claude"
+          }
+        ]
+      }
+    ],
+    "Notification": [
+      {
+        "matcher": "permission_prompt",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.agent-workflow/bin/session-log.mjs\" --tool claude"
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"$HOME/.agent-workflow/bin/session-log.mjs\" --tool claude"
+          }
+        ]
+      }
+    ]
+  },
+  "enabledPlugins": {
+    "stripe@claude-plugins-official": true
+  },
+  "tui": "fullscreen",
+  "skipDangerousModePermissionPrompt": true,
+  "agentPushNotifEnabled": true
+}

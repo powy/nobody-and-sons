@@ -1,0 +1,42 @@
+# Codex command rules for agent-workflow. Install as ~/.codex/rules/agent-workflow.rules.
+# The most restrictive matching decision wins (forbidden > prompt > allow).
+# "allow" runs the command outside the sandbox without prompting: only read-only commands that need the network.
+
+# Read-only GitHub and git commands that need the network
+prefix_rule(pattern = ["git", "fetch"], decision = "allow", justification = "Downloads remote refs; changes no working files")
+prefix_rule(pattern = ["gh", "pr", ["view", "list", "diff", "checks", "status"]], decision = "allow", justification = "Read-only PR queries")
+prefix_rule(pattern = ["gh", "issue", ["view", "list", "status"]], decision = "allow", justification = "Read-only issue queries")
+prefix_rule(pattern = ["gh", "run", ["list", "view"]], decision = "allow", justification = "Read-only CI queries")
+prefix_rule(pattern = ["gh", "repo", "view"], decision = "allow", justification = "Read-only repository query")
+
+# Anything that touches the remote, rewrites history or discards work asks first
+prefix_rule(pattern = ["git", "push"], decision = "prompt", justification = "Publishes to the remote")
+prefix_rule(pattern = ["git", "pull"], decision = "prompt", justification = "Merges remote changes into working files")
+prefix_rule(pattern = ["git", "reset", "--hard"], decision = "prompt", justification = "Discards uncommitted work")
+prefix_rule(pattern = ["git", "clean"], decision = "prompt", justification = "Deletes untracked files")
+prefix_rule(pattern = ["git", ["checkout", "restore", "rebase"]], decision = "prompt", justification = "Can discard work or rewrite history")
+prefix_rule(pattern = ["git", "switch", "-c"], decision = "prompt", justification = "I approve each new branch")
+prefix_rule(pattern = ["git", "branch", ["-d", "-D"]], decision = "prompt", justification = "Deletes a branch")
+prefix_rule(pattern = ["git", "stash", "drop"], decision = "prompt", justification = "Deletes stashed work")
+prefix_rule(pattern = ["gh", "pr", ["create", "merge", "close", "reopen", "edit", "ready", "comment", "review", "checkout"]], decision = "prompt", justification = "Writes to GitHub")
+prefix_rule(pattern = ["gh", "issue", ["create", "close", "reopen", "edit", "comment", "delete"]], decision = "prompt", justification = "Writes to GitHub")
+prefix_rule(pattern = ["gh", ["api", "secret", "variable", "release", "workflow"]], decision = "prompt", justification = "Can write to GitHub")
+prefix_rule(pattern = ["gh", "run", ["rerun", "cancel", "delete"]], decision = "prompt", justification = "Changes CI runs")
+prefix_rule(pattern = ["gh", "auth", ["login", "logout", "refresh", "token", "setup-git"]], decision = "prompt", justification = "Credentials")
+prefix_rule(pattern = ["rm"], decision = "prompt", justification = "Deletes files")
+
+# Installs into the shared venv, the project's venv or node_modules: no approval needed (they need the network).
+prefix_rule(pattern = ["uv", ["add", "sync"]], decision = "allow", justification = "Installs into the project's environment")
+prefix_rule(pattern = ["uv", "pip", "install"], decision = "allow", justification = "Installs into the active venv")
+prefix_rule(pattern = [[".venv/bin/pip", "~/.agent-workflow/venv/bin/pip"], "install"], decision = "allow", justification = "Installs into a venv")
+prefix_rule(pattern = ["npm", ["install", "i", "ci"]], decision = "allow", justification = "Installs into node_modules")
+prefix_rule(pattern = ["pnpm", ["add", "install"]], decision = "allow", justification = "Installs into node_modules")
+prefix_rule(pattern = ["yarn", ["add", "install"]], decision = "allow", justification = "Installs into node_modules")
+
+# Global installs are never allowed (also enforced by env-guard; these rules hold even if hooks aren't trusted yet)
+prefix_rule(pattern = ["npm", ["install", "i", "add"], ["-g", "--global"]], decision = "forbidden", justification = "Global Node install")
+prefix_rule(pattern = ["npm", ["-g", "--global"]], decision = "forbidden", justification = "Global Node install")
+prefix_rule(pattern = ["pnpm", "add", ["-g", "--global"]], decision = "forbidden", justification = "Global Node install")
+prefix_rule(pattern = ["yarn", "global"], decision = "forbidden", justification = "Global Node install")
+prefix_rule(pattern = ["sudo", ["pip", "pip3", "npm"]], decision = "forbidden", justification = "Global install with sudo")
+prefix_rule(pattern = [["pip", "pip3"], "install", "--user"], decision = "forbidden", justification = "Writes to the global Python")

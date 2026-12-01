@@ -1,0 +1,21 @@
+# Build order and open points
+
+## V1 build, in order
+
+1. **Host**: check virtualization (VT-x/AMD-V, `/dev/kvm`), install libvirt on Bazzite, format and mount the second SSD as ext4 for the VMs.
+2. **`factory` account and bare repo**: install script (`sudo`, once), `factory` user with `git-shell`, bare repo `mandarine.git`, `pre-receive` hook, remotes `origin` (read) and `backup` (write), `mandarine-nbs-backup` repo on GitHub with a limited token.
+3. **Base image**, Ubuntu Server LTS: built by hand once, then scripted (cloud-init, Docker, Node, automatic security updates, Claude Code, ccusage, agent-setup installed with `--tool claude`, shared Python venv). No credential.
+4. **Mandarine VM**: capped disk with discard, firewall on the host (Claude API, package registries, SSH to the host), Mux test keys, Claude login by hand, project-kit installed in the repo.
+5. **First run by hand**: one feature agent on a single Mandarine task, to validate the whole chain (branch, slices, pre-PR report, archive, review, PR). Measure consumption.
+6. **Hourly service and index**: rsync of logs and state, ccusage, commit and push of the archive, push of branches to the backup repo, generation of `to-review.md`.
+7. **Director**: short loop, quota rules in the script, state files, proposals, meeting report.
+
+## To settle during the build
+
+- [ ] Factory overlay of the kit: replace "When to stop" and "Commits and PRs" in `kit/agent-setup/core/AGENTS.md` with the autonomy rules of `design.md`; in the slice skill, base = previous slice or `main`, never rebase.
+- [ ] Templates: pre-PR report (reviewed SHA, reading path slice by slice, doubts, estimated review time), meeting report, proposal card, feature card (script-readable header).
+- [ ] How the director launches a feature agent: exact command, heartbeat, timeout, attempts before "blocked".
+- [ ] How meeting decisions reach the director (interactive session or file edits).
+- [ ] Numbers: parallel feature agents, review queue limit (from available review time), the validator's impact × effort grid.
+- [ ] Exact format of the quota state reported by Claude Code (to read on the VM).
+- [ ] Fix two wording slips in the kit: slice skill description ("a slice of a the feature skill") and check skill scope line.

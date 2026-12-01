@@ -1,0 +1,23 @@
+# Mistral Vibe hooks for agent-workflow. Install as ~/.vibe/hooks.toml.
+# Hooks are experimental in Vibe: they only run with enable_experimental_hooks = true in ~/.vibe/config.toml.
+# Vibe has no prompt or reply events: the logger copies Vibe's own transcript after each turn instead.
+
+[[hooks]]
+name = "agent-workflow-turn-log"
+type = "post_agent_turn"
+command = 'node "$HOME/.agent-workflow/bin/session-log.mjs" --tool vibe'
+description = "Copy the session transcript and log the end of each turn."
+
+[[hooks]]
+name = "agent-workflow-tool-log"
+type = "after_tool"
+match = "*"
+command = 'node "$HOME/.agent-workflow/bin/session-log.mjs" --tool vibe'
+description = "Log tool calls and their errors."
+
+[[hooks]]
+name = "agent-workflow-env-guard"
+type = "before_tool"
+match = "bash"
+command = 'node "$HOME/.agent-workflow/bin/env-guard.mjs" --tool vibe'
+description = "Keep Python in the shared venv and Node installs local; ask for risky install sources."

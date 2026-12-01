@@ -1,0 +1,72 @@
+# agent-setup
+
+My personal way of working with coding agents, from one source, for several tools: Claude Code, Codex, Antigravity, Mistral Vibe, and any tool that reads `AGENTS.md` and Agent Skills. It replaces `claude-setup`.
+
+The per-project standard (CONTRIBUTING, templates, PR check) is the separate **project-kit**.
+
+## Install
+```
+node install.mjs --tool claude --dry-run     # see what would be written
+node install.mjs --tool claude
+node install.mjs --tool codex
+node install.mjs --tool antigravity
+node install.mjs --tool vibe
+node install.mjs --tool generic              # any other tool reading AGENTS.md / Agent Skills
+```
+Run it once per tool you use. Re-run after changing anything in this folder.
+- Files owned by this package are replaced; if they differ on disk, the previous version is kept as `<file>.bak-<date>`.
+- Your own config files (settings, config.toml, hooks, permissions) are never overwritten: if one exists, a `.agent-workflow-suggested` version is written next to it to merge by hand.
+- Each install ends with the manual steps left for that tool.
+
+## Structure
+```
+core/                 the single source, the same for every tool
+  AGENTS.md           personal instructions: when to stop, decision log, when stuck, code style, commits
+  conventions.md      coding conventions
+  workflow-rules.md   my method: identifiers, what gets written where, archive, commits and PRs, ADRs
+  skills/             feature, slice, check, review, setup-project (Agent Skills format)
+  agents/             reviewer-correctness, reviewer-design, reviewer-risk, arbiter (neutral format)
+  bin/                agent-log, task-id, session-log, archive-logs, env-guard (Node, Linux and Windows)
+  config.json         machine settings (shared venv path)
+adapters/             what differs per tool: hooks, permissions, settings
+install.mjs           writes everything in each tool's format
+```
+Installed shared files go to `~/.agent-workflow/` (scripts, logs, archive, personal project notes); each tool gets its own copies of the instructions, skills and agents in the places it reads.
+
+## What each tool gets
+
+| | Claude Code | Codex | Antigravity | Mistral Vibe | Generic |
+|---|---|---|---|---|---|
+| Personal instructions | `~/.claude/CLAUDE.md` | `~/.codex/AGENTS.md` | `~/.gemini/AGENTS.md` | `~/.vibe/AGENTS.md` | point your tool at `~/.agent-workflow/AGENTS.md` |
+| Skills | `~/.claude/skills/` | `~/.agents/skills/` | `~/.gemini/config/skills/` | `~/.agents/skills/` | `~/.agents/skills/` |
+| Review agents | read-only by tool list | read-only **by instruction only** (Codex agents inherit the session sandbox) | read-only by tool list | read-only by disabled tools | review skill plays the roles itself |
+| Session log (hooks) | prompts, replies, questions, permissions | prompts, replies, permission requests | prompts; replies via transcript copy | tool calls; prompts and replies via transcript copy (experimental hooks) | none |
+| Environment guard (global Python/Node) | yes | yes (+ command rules) | yes | yes (experimental hooks) | instructions only |
+| Permissions | `settings.json` allow/ask | command rules (`~/.codex/rules/`) + approval policy | CLI `settings.json` allow/ask; App: same lists in Settings | shell asks for approval (no per-command rules) | none |
+| Transcripts archived | yes | yes | via the copies | yes | — |
+| Tested | yes (from earlier work) | rules validated with `codex execpolicy`; files generated and parsed | files generated and parsed | files generated and parsed | yes |
+
+**Not tested in a live session:** the Codex, Antigravity and Vibe hooks and agents. They follow each tool's documentation as of 2026-12-01; formats move fast, so check the first session of each tool:
+1. The session log in `~/.agent-workflow/logs/<repo>/sessions/` gets entries (the `.jsonl` keeps every raw payload: if the readable `.md` misses something, the field names are there).
+2. The review skill can launch the reviewer agents.
+3. A `git push` asks for confirmation.
+4. A bare `pip install requests` is refused with a message pointing to the shared venv, and `~/.agent-workflow/venv/bin/pip install requests` runs without asking.
+
+## Python and Node: the environment guard
+`env-guard.mjs` runs before every shell command, in every tool:
+- **Python:** the global interpreter and pip are refused. Agents use the **shared venv** (`~/.agent-workflow/venv`, or `sharedVenv` in `~/.agent-workflow/config.json`), or the project's own `.venv`. Installing packages there needs no approval. For a real compatibility problem, an agent may create a temporary `.venv-tmp-<task>` in the project and must tell you.
+- **Node:** global installs (`-g`, `yarn global`, `npm link`, `sudo npm`) are refused; local installs into `node_modules` are free. Changing the global npm config or the Node version (nvm, fnm, volta) asks first.
+- **Always asks:** installs from a URL, git, a file or a custom index or registry; global tools (`pipx install`, `uv tool install`, `corepack enable`); a downloaded script piped into a shell.
+
+The scripts of this setup only use Node's built-in modules: running them with the global Node changes nothing.
+
+## Models per review role
+In `core/agents/<name>.md`, add any of these frontmatter lines, then re-install: `claude-model: sonnet`, `codex-model: <model>`, `antigravity-model: flash|pro`, `vibe-model: <model>`. Without them, each agent uses the session's model. A strong model is worth it for the arbiter; reviewers can be cheaper.
+
+## Personal archive
+Everything raw stays outside the repos under `~/.agent-workflow/logs/<repo>/`: agent-log, session logs and transcript copies, commit detail files, review ledgers, raw test outputs. Nothing there is deleted.
+
+`node ~/.agent-workflow/bin/archive-logs.mjs` adds the files changed since the last run, plus the tools' own transcripts (`~/.claude/projects`, `~/.codex/sessions`, `~/.vibe/logs`), to a new archive in `~/.agent-workflow/archive/`: a read-only `.tar.gz` and a manifest with the SHA-256 of every file. Monthly; a session-start hook reminds you after 30 days. Set `AGENT_ARCHIVE_DIR` to a synced folder, or back up the archive folder. The logs contain everything you typed: keep the backup private.
+
+## Moving from claude-setup
+Nothing was installed from `claude-setup`, so there's nothing to remove. The content is the same; what changed: paths (`~/claude/` → `~/.agent-workflow/`), tool-neutral wording (skills are named, not slash commands), and the per-tool adapters.

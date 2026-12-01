@@ -1,0 +1,114 @@
+# Nobody & Sons: design decisions
+
+Versioned record of the decisions taken while designing the factory (November 2026). When a decision changes, it is updated here; a decision that matters beyond this repo becomes an ADR in `docs/adr/`.
+
+## Goal
+
+Agents move my projects forward around the clock. I review, decide and learn twice a day without writing the code myself, while keeping full understanding of what was done and why.
+
+- Priority: a factory that runs correctly. Costs come second.
+- V1: one project (Mandarine Media), one VM, one director, two meetings a day.
+
+## Names
+
+- Project: **Nobody & Sons**, repo and folder `nobody-and-sons`.
+- Short command: `nbs` (e.g. `nbs pr feat/12-x`).
+- Service account on the host: `factory`. Never `nobody`, which is a system user on every Linux.
+- Backup repos: `<project>-nbs-backup`.
+
+## Roles
+
+| Role | Does | Never does |
+|---|---|---|
+| Thierry | Product owner: vision, validates features and their priority, reviews, merges, opens PRs | Write the code |
+| Director | Project manager of the VM: roadmap, proposals, launches feature agents, meeting report | Code; reorder the roadmap on its own |
+| Feature agent | One feature, slice by slice, with the slice, check and review skills | Touch `main`, push to GitHub |
+| Reviewers and arbiter | Independent read-only checks; the arbiter approves red tests | Modify the code |
+
+## The director
+
+Files, in a per-project state folder inside the VM, outside the repo (copied every hour to `archive/<project>/state/`):
+
+- `vision.md`: the long-term goal, without feature detail. Set by Thierry, or drafted by the director for validation.
+- `axes.md`: the improvement axes (Mandarine: video, interface, team tools, compatibility, quality).
+- `roadmap.md`: the ordered list of validated features.
+- `features/<id>.md`: one card per feature, with its status.
+
+Feature lifecycle: proposed → to discuss → prioritized or rejected (with its reason, so it doesn't come back) → in progress → to review → merged.
+
+Proposals: when idle, one to three per axis, guided by the vision, until at least one day of work is queued. Nothing is coded without validation in a meeting.
+
+Proposal card: what (plus a mockup or diagram for UI), why (every claim sourced or marked unverified), rejected alternatives, effort and code area, decision asked (yes, no, refine).
+
+Meeting, in two passes: triage the cards (yes, no, refine), then order the yeses in the roadmap. At first, an interactive session with the director in the VM. Features on different axes may run in parallel once their code areas are checked for overlap.
+
+Loop: a service relaunches the director headless every few minutes; each turn starts from a fresh context and reads its state from the files.
+
+## Feature agent autonomy
+
+- Choices are identified in the spec, each with a default assumption, and settled by Thierry in a meeting together with the spec approval. This is the only mandatory stop for him.
+- Unforeseen reversible choice: take the most cautious option, write it in the report, raise it at the next meeting.
+- Irreversible or high-impact choice (data model, security, major dependency, contract): the feature becomes "blocked" and the agent takes another one.
+- Red tests are approved by the arbiter.
+
+## Slices and continuous integration (trunk-based)
+
+- Kit vocabulary kept: one slice = one PR, several commits on its branch.
+- The feature agent chains its slices without waiting; each one passes its tests, check, review and the arbiter, and starts from the previous one.
+- In a meeting, Thierry reviews the finished slices and merges, in order, those he accepts. The gap with `main` never exceeds half a day of work.
+- A rejected slice puts the slices built on it back in question; the stack stays short because slices are merged at every meeting.
+- Safeguards: feature flag (`FLAG-CLEANUP` comment) as soon as a slice exposes something unfinished; two-step migrations (add in a compatible way, remove later in a separate task); never a destructive migration in a slice.
+- A pushed branch is never rebased: the agent merges `main` into it.
+
+## Git flow and security
+
+1. The agent pushes its branch to the host's bare repo (user `factory`, `git-shell`, dedicated key).
+2. The `pre-receive` hook accepts the branch types of `CONTRIBUTING.md` (feat, fix, refactor, perf, test, docs, build, ci, chore, revert) and refuses `main`, history rewrites and deletions.
+3. Thierry reviews, pushes the branch to GitHub under his own account, opens the PR and squash-merges (`nbs pr`, to come).
+4. The host fetches `main` from GitHub after each merge.
+
+- No GitHub credential, personal key or production secret in a VM. Test keys only (Mux). A rule forbidding to read `.env` is not a protection.
+- Firewall on the host, not in the VM (the agent is root in its VM through Docker): outbound limited to the Claude API, package registries and SSH to the host; nothing to the LAN.
+- Two identities on the host: `factory` (service account, token limited to `*-nbs-backup` repos, nobody logs in) and Thierry (his usual credentials, unreadable by `factory` and the VMs).
+- From the second project on: one Git user per project.
+- Install: a script run once with `sudo` creates `factory`, its folders and the systemd units (`User=factory`).
+
+## Host and VMs
+
+- Tortank, first host: Bazzite with desktop, used remotely. KVM + libvirt.
+- SSD 1 (128 GB): system, bare repos, archive. SSD 2 (128 GB, ext4): VM images only, each VM disk capped, with discard enabled.
+- VMs: Ubuntu Server LTS, one per project, from a base image without any credential. Docker inside the VM for tests. Claude login done once by hand per VM.
+- Inside each VM: agent-setup installed for Claude, its env-guard active, one shared Python venv. Agent logs go to `~/.agent-workflow/logs/<repo>/`, which the host pulls into the archive.
+- A project lives on one host. Configuration per host.
+- On reboot, systemd units, autostarted VMs and the director service in each VM restart on their own.
+- Automatic security updates on the host and in the VMs; reboots when no feature is running; project package updates are tasks on their own branch, reviewed like features.
+
+## Archive and backup
+
+```
+/srv/nbs/
+  mandarine.git/                           bare repo (remotes: origin, backup)
+  archive/mandarine/
+    <UTC date-time>-<ticket>-<slug>/       pre-pr-report.md, pr-text.md, logs/
+    state/                                 director files
+  index/to-review.md                       review queue
+```
+
+- What gets merged lives in Git (code, specs, ADRs, kit reports when they add something). The pre-PR report and raw logs live in the archive.
+- Hourly service on the host (`factory` account): rsync from the VMs without deletion, ccusage, index, commit and push of the archive (dedicated private repo), push `--all --tags` of the bare repos to `<project>-nbs-backup`. Never `--mirror`. Lock file; an unreachable VM is skipped.
+- Deferred: log encryption, long-term backup, sync to the laptop, web view of the review queue.
+
+## Rhythm and quota
+
+- Meetings at 9:00 and 19:00; the report is built from a snapshot. A command postpones the meeting (reminder after two postponements); without an answer, work resumes and only low-impact decisions apply by default.
+- Meeting report: decisions needed, then slices to review with their estimated time, then information (progress, blockers, consumption per task, quota).
+- One quota shared by chat, interactive Claude Code and headless (a split announced for June 2026 was suspended; to watch). Max plan for now.
+- Rules enforced by the loop script, thresholds in configuration: no new feature under 30 % of weekly quota left; pause all agents at 90 % of the 5-hour window. The script follows the limits actually reported (Max or Ultra).
+- Consumption: raw Claude Code logs archived, ccusage per task, quota state in the meeting report.
+
+## This repo
+
+- Managed by hand: it never modifies itself.
+- Script if deterministic, skill if it needs judgment, configuration if it varies per host or project. Secrets outside the repo.
+- Scripts in Node.
+- The kit (multi-tool agent-setup, and project-kit) is copied in `kit/` and evolves separately from the personal version. Later, the other tools of the kit (Codex, Antigravity, Vibe) will give second opinions, such as a multi-model validator.

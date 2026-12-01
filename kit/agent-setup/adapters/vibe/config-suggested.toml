@@ -1,0 +1,8 @@
+# Settings to merge into ~/.vibe/config.toml (the installer never overwrites that file).
+
+# Needed for the session log hooks.
+enable_experimental_hooks = true
+
+# Shell commands ask for approval (Vibe has no per-command rules; this is the closest equivalent).
+[tools.bash]
+permission = "ask"

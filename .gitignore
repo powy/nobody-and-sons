@@ -1,0 +1,7 @@
+# Secrets and host-local files never go in this repo
+*.local.*
+.env
+.env.*
+secrets/
+*.key
+*.pem

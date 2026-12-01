@@ -1,0 +1,6 @@
+# Settings to merge into ~/.codex/config.toml (the installer never overwrites that file).
+# Check the values against the Codex configuration reference for your version.
+
+# Ask before anything that needs to leave the sandbox; work freely inside the workspace.
+approval_policy = "on-request"
+sandbox_mode = "workspace-write"
