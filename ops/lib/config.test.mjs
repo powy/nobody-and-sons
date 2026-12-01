@@ -1,7 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { hostNameFrom, mergeConfig, parseConfig } from "./config.mjs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { hostNameFrom, loadConfig, mergeConfig, parseConfig } from "./config.mjs";
 
 const files = { defaults: "config/defaults.json", host: "config/hosts/box.json" };
 const defaults = {
@@ -88,6 +90,22 @@ test("mergeConfig does not change its inputs", () => {
   const merged = mergeConfig(base, { a: { c: 2 } });
   assert.deepEqual(base, { a: { b: 1 } });
   assert.deepEqual(merged, { a: { b: 1, c: 2 } });
+});
+
+test("HOST-R2: a missing host file or invalid JSON names the file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nbs-config-"));
+  try {
+    mkdirSync(join(dir, "hosts"));
+    writeFileSync(join(dir, "defaults.json"), JSON.stringify(defaults));
+    assert.deepEqual(loadConfig(dir, "box").errors, [{ file: join(dir, "hosts", "box.json"), key: "(file)", reason: "file not found" }]);
+    writeFileSync(join(dir, "hosts", "box.json"), "{ nope");
+    assert.match(loadConfig(dir, "box").errors[0].reason, /^invalid JSON/);
+    writeFileSync(join(dir, "hosts", "box.json"), "{}");
+    assert.equal(loadConfig(dir, "box").ok, true);
+    assert.equal(loadConfig(dir, "../box").ok, false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("HOST-R2: the repo's own config files parse", () => {
