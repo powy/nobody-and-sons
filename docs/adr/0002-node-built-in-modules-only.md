@@ -5,10 +5,10 @@
 - **Related:** ADR-0001, `docs/design.md` ("This repo")
 
 ## Context
-The factory's scripts run on the host as `factory` and set up VMs: they create accounts, install hooks, move logs and push backups. Thierry must be able to rebuild a host without an agent. Each npm dependency adds an install step on the host, a lockfile, updates to follow and supply-chain exposure in the most privileged part of the system. The planned configuration (`config/defaults.yaml`, `config/hosts/<host>.yaml`) needs a parser, and Node has none for YAML.
+The factory's scripts run on the host as `factory` and set up VMs: they create accounts, install hooks, move logs and push backups. The user must be able to rebuild a host without an agent. Each npm dependency adds an install step on the host, a lockfile, updates to follow and supply-chain exposure in the most privileged part of the system. The planned configuration (`config/defaults.yaml`, `config/hosts/<host>.yaml`) needs a parser, and Node has none for YAML.
 
 ## Decision
-- Scripts in this repo use Node's built-in modules only (`node:fs`, `node:child_process`, `node:test`…). Adding an npm dependency needs Thierry's approval and a new ADR.
+- Scripts in this repo use Node's built-in modules only (`node:fs`, `node:child_process`, `node:test`…). Adding an npm dependency needs the user's approval and a new ADR.
 - Configuration is JSON: `config/defaults.json` and `config/hosts/<host>.json`, parsed with `JSON.parse` and then into checked values (`docs/conventions.md` rule 1). Explanations of the keys live in `config/README.md`, since JSON has no comments.
 
 ## Alternatives considered

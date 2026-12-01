@@ -4,7 +4,7 @@ One concept, one name, everywhere: in code, specs, tests, UI and conversations (
 
 | Term | Meaning | Code name | Not to be confused with / don't use |
 |---|---|---|---|
-| Host | The physical machine that runs the VMs, the bare repos and the archive (first host: `tortank`) | `host` | "server", "machine" |
+| Host | The physical machine that runs the VMs, the bare repos and the archive | `host` | "server", "machine" |
 | VM | The virtual machine where one project's agents work, one VM per project | `vm` | "box", "sandbox", "container" (Docker containers run inside the VM) |
 | Base image | The credential-free Ubuntu image every VM is created from; rebuilt as a new file, never changed in place | `baseImage` | "template", "golden image" |
 | `factory` | The host's service account that receives pushes from the VMs and runs the hourly service | `factory` | `nobody` (a Linux system user) |
@@ -19,9 +19,9 @@ One concept, one name, everywhere: in code, specs, tests, UI and conversations (
 | Feature card | The director's file for one feature (`features/<id>.md`), with its status | `featureCard` | "spec" (the spec is in the repo) |
 | Proposal card | A feature proposed by the director for a decision in a meeting | `proposalCard` | "feature card" (a proposal becomes one if accepted) |
 | Slice | One PR: one squash commit on `main` | `slice` | "commit", "step" |
-| Pre-PR report | The report written for a finished slice, for Thierry's review (in the archive, not the repo) | `prePrReport` | "report" alone (the kit's report is committed in `docs/reports/`) |
+| Pre-PR report | The report written for a finished slice, for the user's review (in the archive, not the repo) | `prePrReport` | "report" alone (the kit's report is committed in `docs/reports/`) |
 | Archive | Raw logs, pre-PR reports and director state pulled from the VMs into a private Git repo; raw logs are never deleted or rewritten | `archive` | "backup" |
-| Review queue | `index/to-review.md`: the finished slices waiting for Thierry, in order | `reviewQueue` | "backlog", "roadmap" |
-| Meeting | One of the two daily sessions where Thierry triages proposals, orders the roadmap and reviews slices (schedule: `docs/design.md`) | `meeting` | "standup", "review" alone |
+| Review queue | `index/to-review.md`: the finished slices waiting for the user, in order | `reviewQueue` | "backlog", "roadmap" |
+| Meeting | One of the two daily sessions where the user triages proposals, orders the roadmap and reviews slices (schedule: `docs/design.md`) | `meeting` | "standup", "review" alone |
 | Hourly service | The host's systemd service that pulls from the VMs and pushes backups (steps: `docs/design.md`) | `hourlyService` | "cron", "sync" alone |
 | Quota | The Claude usage limits (5-hour window and weekly) shared by every session on the account | `quota` | "budget", "credits" |

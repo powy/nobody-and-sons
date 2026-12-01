@@ -39,8 +39,6 @@ This repo (`nobody-and-sons`, short command `nbs`) is the factory itself: the sc
 - Quota rules are enforced by the loop script, never by the model: the model can't act once the quota is empty.
 
 ## Host facts
-- First host: `tortank`, Bazzite (immutable Fedora, with desktop). Check what exists before installing (`rpm -q libvirt`, `ujust --choose`); system packages go through `rpm-ostree install` (reboot), dev tools in a distrobox.
-- Disk 1 (128 GB): system, bare repos, archive, index. Disk 2 (128 GB, ext4): VM images only. Each VM disk has a size cap and discard enabled.
 - VMs: Ubuntu Server LTS, libvirt/KVM + cloud-init, from a base image without any credential. A rebuilt base image is a new file, never an in-place change.
 - Inside each VM: agent-setup installed for Claude (`--tool claude`), its env-guard active, one shared Python venv per VM (never the global Python, never global npm installs). Agent logs are written to `~/.agent-workflow/logs/<repo>/`: that is the folder the host pulls into the archive.
 
