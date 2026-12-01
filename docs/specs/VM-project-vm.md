@@ -14,7 +14,7 @@ Create, with a few commands, the VM where one project's agents work, from the la
 ## Requirements (draft)
 - VM-R1: `ops/create-vm.mjs <project> [--image <file>] [--dry-run]` runs as the user (group `libvirt`). It creates `nbs-<project>` from the newest `nbs-base-*.qcow2` of the pool (or `--image`): a qcow2 overlay with that image as backing file, capped at the project's disk size, with discard enabled. It never changes the base image and never recreates an existing VM.
 - VM-R2: Sizes come from the config, per project with host defaults: vCPUs, memory, disk cap. Autostart on host boot (`design.md`).
-- VM-R3: The VM's cloud-init seed sets its hostname, puts the user's own SSH *public* key on `agent` for the by-hand steps (Claude login), and generates the VM's push key inside the VM: the private key never leaves the VM. The VM reports its public key on the serial console (as IMG-D1).
+- VM-R3: The VM's cloud-init seed sets its hostname, puts the user's own SSH *public* key on `agent` for the by-hand steps (Claude login), and generates the VM's push key inside the VM: the private key never leaves the VM. The VM reports its public key on a small status disk the script creates (as IMG-D1: the serial console log is root-only).
 - VM-R4: `ops/authorize-vm.mjs <project>` (root) adds that public key to `factory`'s `authorized_keys` as `restrict,command="/opt/nbs/bin/git-gate <project>" <key>` (HOST-D6). The gate accepts only `git-receive-pack` and `git-upload-pack` on `<root>/<project>.git`, then runs `git-shell -c`; anything else is refused and logged.
 - VM-R5: Outbound traffic of the VM is limited on the host (invariant: the firewall is on the host): DNS and DHCP from libvirt, SSH to the host's bridge address only, HTTPS to an allowlist (VM-Q1). Nothing to the LAN, nothing else.
 - VM-R6: An SSH server on the host accepts the VMs on the libvirt bridge only (VM-Q2), with `factory` as the only user they can reach.
@@ -35,7 +35,7 @@ Ordered by cost of being wrong.
 | VM-Q6 | Which repo is the first project? (`todo.md`: still to be chosen.) | None yet: the scripts take any project declared in `config/hosts/<host>.json`. | Nothing to change. | | |
 
 ## Decisions (draft)
-- VM-D1 (by: agent): The VM's push key is generated inside the VM and only its public half comes out (serial console). Why: no private key ever exists on the host or in a seed file. ADR: none.
+- VM-D1 (by: agent): The VM's push key is generated inside the VM and only its public half comes out (status disk, as IMG-D1). Why: no private key ever exists on the host or in a seed file. ADR: none.
 - VM-D2 (by: agent): VM disks are overlays on a base image file that is never changed (`design.md`), so several VMs share it and a new base image never affects existing VMs. Why: disk space and the "new file, never in place" rule. ADR: none.
 
 ## Rejected alternatives
