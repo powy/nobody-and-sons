@@ -1,7 +1,7 @@
 # IMG: Base image for the project VMs
 
 Scope: image
-Status: draft
+Status: slices in progress (questions answered with defaults, to confirm)
 
 ## Goal
 Build, with one command and without root, the credential-free Ubuntu Server image every project VM starts from: Docker, the factory's Node, Claude Code, ccusage, agent-setup for Claude and the shared Python venv, automatic security updates. Each build is a new read-only file; rebuilding never changes an image in use. Step 3 of `docs/todo.md`; it implements "Host and VMs" in `docs/design.md`.
@@ -60,8 +60,8 @@ Feature flag: none (nothing runs until the user runs the script)
 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| IMG-S1 | Config keys, user-data and guest script generators | IMG-R2, R6–R8 | Usable alone: generates text only | | | todo |
-| IMG-S2 | `build-base-image`: download, transient build VM, publish | IMG-R1, R3–R5 | Usable alone | | | todo |
+| IMG-S1 | Config keys, user-data and guest script generators | IMG-R2, R6–R8 | Usable alone: generates text only | not pushed yet (branch `feat/base-image`) | [report](../reports/IMG/S1-S2_2026-12-01-1638Z_base-image.md) | in review |
+| IMG-S2 | `build-base-image`: download, transient build VM, publish | IMG-R1, R3–R5 | Usable alone | same PR | same report | in review |
 
 ### Slicing rationale
 What goes into the image is pure text generation and fully testable without a VM; the script that drives libvirt depends on it. Both ship in one PR, as one commit series.
