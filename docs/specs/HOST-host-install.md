@@ -1,7 +1,7 @@
 # HOST: Reproducible host install
 
 Scope: host
-Status: spec approved
+Status: slices in progress
 
 ## Goal
 Set up the factory on a Linux machine with a few commands, without an agent: one script prepares the host (`factory` account, folders, prerequisites), one script adds a project (bare repo with its `pre-receive` hook, remotes, archive folder). Running them again changes nothing. Step 2 of `docs/todo.md`; it implements "Install" and "Git flow and security" in `docs/design.md`.
@@ -54,6 +54,8 @@ Ordered by cost of being wrong.
 - HOST-D3 (by: agent): Capacity keys wait for step 4. Why: no premature abstraction (`docs/conventions.md` rule 11); step 4 is the first code that reads them. ADR: none.
 - HOST-D4 (by: agent, from HOST-Q3): Two fine-grained tokens per project, in `/etc/nbs/tokens/<project>-project` (Contents: read-only, on the project repo only) and `/etc/nbs/tokens/<project>-backup` (Contents: read and write, on the backup repo only), each owned by `factory`, mode 600. The remotes carry a user name (`project@github.com`, `backup@github.com`) that the bare repo's credential helper uses to pick the file. Why: a fine-grained token has one permission set for all the repos it covers, so one token would give write access to the project repo, which HOST-Q3 excludes. ADR: ADR-0003.
 - HOST-D5 (by: me, from HOST-Q1): The factory's Node is the official release, version and SHA-256 per architecture pinned in `config/defaults.json`, unpacked root-owned in `/opt/nbs/node-v<version>-linux-<arch>/`, with `/opt/nbs/node` a symlink to the current one. Why: one runtime that root, `factory` and the user can run and only root can change; an upgrade is a new folder and a switched link, the old one stays for rollback. ADR: ADR-0004.
+- HOST-D6 (by: agent, from the S1–S3 review, HOST-F1/F2): Every key in `factory`'s `authorized_keys` is written by the factory's scripts as `restrict,command="<gate> <project>" <key>`. The gate (step 4) runs `git-shell -c` only for `git-receive-pack` or `git-upload-pack` on that project's bare repo. `install-host` stops if a key lacks this prefix. Why: all VMs share the `factory` account and `git-shell` limits commands, not paths: without it a VM could read or push another project's repo, and open SSH port forwarding through the host, around the host firewall. ADR: none (step 4 may promote it).
+- HOST-D7 (by: agent, from S2): `factory`'s home is `/var/lib/factory`, created without `/etc/skel`; the user added to group `factory` is the one running `sudo` (`SUDO_USER`), never written in the config; commands run with sudo's `secure_path`, never the caller's `PATH`. Why: a system account needs no dotfiles; no personal name in the repo; root must not run what a user's `PATH` points to. ADR: none.
 
 ## Rejected alternatives
 - A single script for host and projects: adding a project to a running host would rerun the whole host plan, and the output would mix both.
@@ -65,9 +67,9 @@ Feature flag: none (nothing runs until the user runs a script by hand)
 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| HOST-S1 | `pre-receive` hook: rules and hook entry point | HOST-R9 | Usable alone: not installed anywhere yet | | | todo |
-| HOST-S2 | `install-host`: config, prerequisites, factory Node, `factory` account, root folders | HOST-R1–R6, R13 | Usable alone | | | todo |
-| HOST-S3 | `add-project`: bare repo with hook, remotes, archive folders, manual steps, first fetch | HOST-R1, R2, R6–R8, R10–R13 | Usable alone | | | todo |
+| HOST-S1 | `pre-receive` hook: rules and hook entry point | HOST-R9 | Usable alone: not installed anywhere yet | not pushed yet (branch `feat/host-install`) | [report](../reports/HOST/S1-S3_2026-12-01-1517Z_host-install.md) | in review |
+| HOST-S2 | `install-host`: config, prerequisites, factory Node, `factory` account, root folders | HOST-R1–R6, R13 | Usable alone | same PR | same report | in review |
+| HOST-S3 | `add-project`: bare repo with hook, remotes, archive folders, manual steps, first fetch | HOST-R1, R2, R6–R8, R10–R13 | Usable alone | same PR | same report | in review |
 
 ### Slicing rationale
 The hook comes first: it is the security rule, has no dependency, and is fully testable in a scratch folder. `install-host` comes next because `add-project` needs the `factory` account and the root folder. Each slice is a script nobody runs automatically, so main is never at risk. Following the user's preference, the three slices can ship in one PR, as one commit series in this order.
