@@ -1,0 +1,132 @@
+// I/O side of the VM scripts: downloads, disk images, libvirt (docs/architecture.md: thin shell).
+// Runs as the user, through qemu:///system (group libvirt); never needs root.
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { chmodSync, createWriteStream, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { Readable, Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { join } from "node:path";
+import { SECURE_PATH } from "./host.mjs";
+
+export const LIBVIRT_URI = "qemu:///system";
+
+const DOWNLOAD_TIMEOUT_MS = 60 * 60 * 1000;
+const POLL_INTERVAL_MS = 15 * 1000;
+
+/** Runs a tool with SECURE_PATH and returns its output (stderr goes to the console). */
+export const tool = (command, args, { capture = true } = {}) =>
+  execFileSync(command, args, { encoding: "utf8", env: { PATH: SECURE_PATH, LANG: "C.UTF-8", HOME: process.env.HOME }, stdio: ["ignore", capture ? "pipe" : "inherit", "inherit"] });
+
+export const virsh = (...args) => tool("virsh", ["--connect", LIBVIRT_URI, ...args]);
+
+/** Downloads `url` to `target`, streaming, and keeps it only if its SHA-256 matches (IMG-R3). */
+export const downloadVerified = async ({ url, sha256, target }) => {
+  const partial = `${target}.part`;
+  const response = await fetch(url, { signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
+  if (!response.ok) throw new Error(`download failed: ${url}: HTTP ${response.status}`);
+  const hash = createHash("sha256");
+  const hashing = new Transform({
+    transform(chunk, _encoding, done) {
+      hash.update(chunk);
+      done(null, chunk);
+    },
+  });
+  try {
+    await pipeline(Readable.fromWeb(response.body), hashing, createWriteStream(partial, { mode: 0o644 }));
+    const actual = hash.digest("hex");
+    if (actual !== sha256) throw new Error(`checksum mismatch for ${url}: expected ${sha256}, got ${actual}`);
+    renameSync(partial, target);
+    chmodSync(target, 0o444); // the upstream image is never modified
+  } finally {
+    rmSync(partial, { force: true }); // this run's own partial download
+  }
+};
+
+const writeSeed = ({ dir, iso, userData, metaData }) => {
+  mkdirSync(dir);
+  writeFileSync(join(dir, "user-data"), userData, { mode: 0o644 });
+  writeFileSync(join(dir, "meta-data"), metaData, { mode: 0o644 });
+  // NoCloud seed: an ISO labelled "cidata" holding user-data and meta-data.
+  tool("xorriso", ["-as", "mkisofs", "-quiet", "-output", iso, "-volid", "cidata", "-joliet", "-rock", join(dir, "user-data"), join(dir, "meta-data")]);
+};
+
+const createOverlay = ({ backing, path, sizeGiB }) => {
+  // Ubuntu's .img cloud images are qcow2 files.
+  tool("qemu-img", ["create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", backing, path, `${sizeGiB}G`]);
+};
+
+const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+const domainIsRunning = (name) => {
+  try {
+    return virsh("domstate", name).trim() !== "shut off";
+  } catch {
+    return false; // a transient domain disappears when it powers off
+  }
+};
+
+const runBuildVm = async ({ name, overlay, seedIso, consoleLog, osVariant, memoryMiB, vcpus, timeoutMinutes }) => {
+  writeFileSync(consoleLog, "", { mode: 0o644 }); // created by us, so libvirt gives it back to us afterwards
+  tool(
+    "virt-install",
+    [
+      "--connect", LIBVIRT_URI,
+      "--name", name,
+      "--transient",
+      "--import",
+      "--memory", String(memoryMiB),
+      "--vcpus", String(vcpus),
+      "--os-variant", osVariant,
+      "--disk", `path=${overlay},format=qcow2,bus=virtio`,
+      "--disk", `path=${seedIso},device=cdrom`,
+      "--network", "network=default,model=virtio",
+      "--graphics", "none",
+      "--serial", `file,path=${consoleLog}`,
+      "--noautoconsole",
+    ],
+    { capture: false },
+  );
+  const deadline = Date.now() + timeoutMinutes * 60 * 1000;
+  while (domainIsRunning(name)) {
+    if (Date.now() > deadline) {
+      virsh("destroy", name); // forced power-off of the throwaway build VM; its disk is kept
+      throw new Error(`build VM still running after ${timeoutMinutes} min; console: ${consoleLog}`);
+    }
+    await sleep(POLL_INTERVAL_MS);
+  }
+};
+
+const publishImage = ({ overlay, consoleLog, successMarker, target, manifestPath, manifest, pool }) => {
+  const consoleText = readFileSync(consoleLog, "utf8");
+  if (!consoleText.includes(successMarker)) {
+    // IMG-R5: nothing published; the overlay and the log stay for inspection.
+    renameSync(overlay, overlay.replace(/\.qcow2$/, ".failed.qcow2"));
+    renameSync(consoleLog, consoleLog.replace(/\.log$/, ".failed.log"));
+    const failure = consoleText.split("\n").find((line) => line.includes("NBS-BUILD-FAILED")) ?? "no success line on the console";
+    throw new Error(`build failed: ${failure.trim()}`);
+  }
+  // IMG-D2: flattened into a standalone file, so it never depends on the upstream image.
+  tool("qemu-img", ["convert", "-q", "-O", "qcow2", overlay, target]);
+  chmodSync(target, 0o444);
+  writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o444 });
+  rmSync(overlay); // this build's own intermediate disk, now copied into the image
+  virsh("pool-refresh", pool);
+};
+
+/** Applies one action of the base-image plan. */
+export const applyImageAction = async (action) => {
+  switch (action.type) {
+    case "downloadImage":
+      return downloadVerified(action);
+    case "writeSeed":
+      return writeSeed(action);
+    case "createOverlay":
+      return createOverlay(action);
+    case "runBuildVm":
+      return runBuildVm(action);
+    case "publishImage":
+      return publishImage(action);
+    default:
+      throw new Error(`unknown action type: ${action.type}`);
+  }
+};

@@ -212,13 +212,14 @@ export const applyAction = async (action) => {
 /**
  * Applies the actions in order, printing each. Stops at the first failure: what was applied stays,
  * and the next run plans only what is left (HOST-R6).
+ * @param {(action: object) => Promise<void>} apply applies one action (default: the host actions)
  * @returns {Promise<boolean>} true when every action succeeded
  */
-export const applyPlan = async (actions) => {
+export const applyPlan = async (actions, apply = applyAction) => {
   for (const [index, action] of actions.entries()) {
     console.log(`[${index + 1}/${actions.length}] ${describeAction(action)}`);
     try {
-      await applyAction(action);
+      await apply(action);
     } catch (error) {
       console.error(`\nFailed: ${error.message}\nSteps before this one are done. Fix the cause and run the script again: it plans only what is left.`);
       return false;

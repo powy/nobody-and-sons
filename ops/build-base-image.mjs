@@ -1,0 +1,87 @@
+#!/usr/bin/env node
+// Builds a new base image for the project VMs (spec docs/specs/IMG-base-image.md).
+// Runs as you, through libvirt (group libvirt): no sudo. Each run adds a new read-only image.
+//
+// Usage: node ops/build-base-image.mjs [--host <name>] [--dry-run]
+import { execFileSync } from "node:child_process";
+import { accessSync, constants, existsSync } from "node:fs";
+import { hostname } from "node:os";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { REQUIRED_TOOLS, parsePoolActive, parsePoolPath, planBaseImage, stampOf } from "./lib/base-image-plan.mjs";
+import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
+import { SECURE_PATH, applyPlan, findCommand } from "./lib/host.mjs";
+import { ubuntuArch, ubuntuImageFile } from "./lib/layout.mjs";
+import { applyImageAction, virsh } from "./lib/libvirt.mjs";
+import { formatPlan } from "./lib/plan.mjs";
+
+const USAGE = "Usage: node ops/build-base-image.mjs [--host <name>] [--dry-run]";
+const repoDir = fileURLToPath(new URL("..", import.meta.url));
+
+const parseCommandLine = (args) => {
+  try {
+    const { values } = parseArgs({ args, options: { host: { type: "string" }, "dry-run": { type: "boolean" }, help: { type: "boolean", short: "h" } } });
+    return { ok: true, host: values.host, dryRun: Boolean(values["dry-run"]), help: Boolean(values.help) };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+};
+
+const isWritable = (path) => {
+  try {
+    accessSync(path, constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+const observePool = (pool) => {
+  try {
+    const path = parsePoolPath(virsh("pool-dumpxml", pool));
+    if (!path) return { error: "has no folder (only directory pools are supported)" };
+    return { path, active: parsePoolActive(virsh("pool-info", pool)), writable: isWritable(path) };
+  } catch (error) {
+    return { error: error.message.split("\n").find((line) => line.startsWith("error:")) ?? "virsh failed" };
+  }
+};
+
+const git = (...args) => execFileSync("git", ["-C", repoDir, ...args], { encoding: "utf8", env: { PATH: SECURE_PATH } });
+
+const observe = (config) => {
+  const pool = observePool(config.libvirtPool);
+  const arch = ubuntuArch(process.arch);
+  const upstream = pool.path && arch ? `${pool.path}/${ubuntuImageFile(config.baseImage.ubuntuRelease, config.baseImage.ubuntuBuild, arch)}` : null;
+  return {
+    platform: process.platform,
+    arch: process.arch,
+    commands: Object.fromEntries(REQUIRED_TOOLS.map((name) => [name, findCommand(name)])),
+    pool,
+    upstreamExists: upstream ? existsSync(upstream) : false,
+    repo: { commit: git("rev-parse", "HEAD").trim(), dirty: git("status", "--porcelain", "--", "kit/agent-setup", "config", "ops").trim() !== "" },
+    // kit/agent-setup as the repo holds it now, embedded in the build VM's user-data.
+    agentSetupArchiveBase64: execFileSync("tar", ["-czf", "-", "-C", `${repoDir}/kit`, "agent-setup"], { env: { PATH: SECURE_PATH } }).toString("base64"),
+  };
+};
+
+const main = async () => {
+  const commandLine = parseCommandLine(process.argv.slice(2));
+  if (!commandLine.ok || commandLine.help) {
+    console.error(commandLine.ok ? USAGE : `${commandLine.error}\n${USAGE}`);
+    return commandLine.ok ? 0 : 2;
+  }
+  const hostName = hostNameFrom(commandLine.host, hostname());
+  const loaded = loadConfig(fileURLToPath(new URL("../config/", import.meta.url)), hostName);
+  if (!loaded.ok) {
+    console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
+    return 1;
+  }
+  const plan = planBaseImage(loaded.config, observe(loaded.config), stampOf(new Date()));
+  console.log(formatPlan(`build-base-image: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
+  if (plan.stops.length) return 1;
+  if (commandLine.dryRun) return 0;
+  console.log("");
+  return (await applyPlan(plan.actions, applyImageAction)) ? 0 : 1;
+};
+
+process.exitCode = await main();
