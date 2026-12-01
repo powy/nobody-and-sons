@@ -15,6 +15,7 @@ import { ubuntuArch, ubuntuImageFile } from "./lib/layout.mjs";
 import { applyImageAction, virsh } from "./lib/libvirt.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 
+const FAILURE_HINT = "Nothing was published. A failed build keeps its disks as *.failed.* in the pool for inspection; a new run starts a new build.";
 const USAGE = "Usage: node ops/build-base-image.mjs [--host <name>] [--dry-run]";
 const repoDir = fileURLToPath(new URL("..", import.meta.url));
 
@@ -48,6 +49,18 @@ const observePool = (pool) => {
 
 const git = (...args) => execFileSync("git", ["-C", repoDir, ...args], { encoding: "utf8", env: { PATH: SECURE_PATH } });
 
+// IMG-R7: only committed files of kit/agent-setup go into the image (git archive), never ignored or local ones.
+const observeRepo = () => {
+  try {
+    return {
+      repo: { commit: git("rev-parse", "HEAD").trim(), dirty: git("status", "--porcelain", "--", "kit/agent-setup", "config", "ops").trim() !== "" },
+      agentSetupArchiveBase64: execFileSync("git", ["-C", repoDir, "archive", "--format=tar.gz", "HEAD:kit", "agent-setup"], { env: { PATH: SECURE_PATH } }).toString("base64"),
+    };
+  } catch (error) {
+    return { repo: { error: error.message.split("\n")[0] }, agentSetupArchiveBase64: "" };
+  }
+};
+
 const observe = (config) => {
   const pool = observePool(config.libvirtPool);
   const arch = ubuntuArch(process.arch);
@@ -58,9 +71,7 @@ const observe = (config) => {
     commands: Object.fromEntries(REQUIRED_TOOLS.map((name) => [name, findCommand(name)])),
     pool,
     upstreamExists: upstream ? existsSync(upstream) : false,
-    repo: { commit: git("rev-parse", "HEAD").trim(), dirty: git("status", "--porcelain", "--", "kit/agent-setup", "config", "ops").trim() !== "" },
-    // kit/agent-setup as the repo holds it now, embedded in the build VM's user-data.
-    agentSetupArchiveBase64: execFileSync("tar", ["-czf", "-", "-C", `${repoDir}/kit`, "agent-setup"], { env: { PATH: SECURE_PATH } }).toString("base64"),
+    ...observeRepo(),
   };
 };
 
@@ -81,7 +92,7 @@ const main = async () => {
   if (plan.stops.length) return 1;
   if (commandLine.dryRun) return 0;
   console.log("");
-  return (await applyPlan(plan.actions, applyImageAction)) ? 0 : 1;
+  return (await applyPlan(plan.actions, applyImageAction, FAILURE_HINT)) ? 0 : 1;
 };
 
 process.exitCode = await main();
