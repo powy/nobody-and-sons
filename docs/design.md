@@ -110,5 +110,5 @@ Loop: a service relaunches the director headless every few minutes; each turn st
 
 - Managed by hand: it never modifies itself.
 - Script if deterministic, skill if it needs judgment, configuration if it varies per host or project. Secrets outside the repo.
-- Scripts in Node.
+- Scripts in Node, built-in modules only; configuration in JSON ([ADR-0002](adr/0002-node-built-in-modules-only.md)).
 - The kit (multi-tool agent-setup, and project-kit) is copied in `kit/` and evolves separately from the personal version. Later, the other tools of the kit (Codex, Antigravity, Vibe) will give second opinions, such as a multi-model validator.

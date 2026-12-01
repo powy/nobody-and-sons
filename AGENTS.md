@@ -25,7 +25,7 @@ This repo (`nobody-and-sons`, short command `nbs`) is the factory itself: the sc
 ### How we build it
 - **One step at a time**, in the order of `docs/todo.md`. Finish and verify a step before starting the next.
 - **Teach while building.** I want to understand everything (libvirt, systemd, cloud-init, nftables, git hooks): before running a command I haven't seen, say in one line what it does and why. I must be able to rebuild a host without you.
-- **Scripts in Node** (`node` is the same command on Linux and Windows), built-in modules only: no npm dependency without asking. Idempotent: safe to run twice. Every script that changes the system has `--dry-run`.
+- **Scripts in Node** (`node` is the same command on Linux and Windows), built-in modules only, config in JSON ([ADR-0002](docs/adr/0002-node-built-in-modules-only.md)): no npm dependency without asking. Idempotent: safe to run twice. Every script that changes the system has `--dry-run`.
 - **Functional style by default**, and the conventions in `docs/conventions.md`.
 - **This repo is managed by hand (level N0):** every change goes through a branch and a PR that I merge. The factory never modifies itself.
 - Infrastructure steps of `docs/todo.md` go through the slice skill as standalone tasks; pieces with real requirements (director, hourly service) go through the feature skill first.
@@ -66,7 +66,7 @@ This repo (`nobody-and-sons`, short command `nbs`) is the factory itself: the sc
 
 ## Contracts
 - `ops/` script interfaces: command-line flags and the files they read or write under `/srv/nbs/`
-- `config/defaults.yaml` and `config/hosts/<host>.yaml`: their keys
+- `config/defaults.json` and `config/hosts/<host>.json`: their keys (documented in `config/README.md`)
 - The `pre-receive` hook rules (branch types, refusals)
 - Formats read by scripts: feature card header, state files, `index/to-review.md`
 
@@ -75,7 +75,7 @@ This repo (`nobody-and-sons`, short command `nbs`) is the factory itself: the sc
 ops/        scripts and systemd units (host install, VM provisioning, hourly sync, hooks)
 skills/     agent skills, adapted from kit/agent-setup for autonomous work
 agents/     reviewer and arbiter agents
-config/     defaults.yaml + hosts/<host>.yaml (no secrets)
+config/     defaults.json + hosts/<host>.json (no secrets)
 templates/  pre-PR report, meeting report, proposal card, feature card
 docs/       design.md, todo.md, adr/, architecture.md, glossary.md
 kit/        the kit as distributed by the factory (payload, not this repo's rules)

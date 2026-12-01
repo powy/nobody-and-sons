@@ -4,7 +4,7 @@ Rules for code that stays readable and consistent, whether written by people or 
 
 Where a rule can be checked by a tool (linter, type checker, architecture test), the tool enforces it; this document explains why.
 
-**In this repo:** scripts use Node's built-in modules only, so there is no linter, type checker or schema library. Rules a tool would enforce elsewhere are checked in review, and parsers (rule 1) are small hand-written functions with unit tests.
+**In this repo:** scripts use Node's built-in modules only (ADR-0002), so there is no linter, type checker or schema library. Rules a tool would enforce elsewhere are checked in review, and parsers (rule 1) are small hand-written functions with unit tests.
 
 ---
 

@@ -16,7 +16,7 @@ The factory is infrastructure code: Node scripts, systemd units, git hooks, conf
 - `skills/` and `agents/` run inside the VMs; `ops/` runs on the host. Neither imports the other's code: they meet only through files (state, logs, reports) and Git.
 - Scripts in `ops/` follow `docs/conventions.md` rule 4: a pure core that computes a plan (what to create, change or skip) from config and the observed state, and a thin shell that reads the state and applies the plan. `--dry-run` prints the plan and stops. This is what makes them testable with `node --test` and safe to run twice.
 - Config and state files are parsed once at the script's entry into checked values (`docs/conventions.md` rule 1).
-- Secrets never live in the repo: scripts read them from paths outside it, given in `config/hosts/<host>.yaml`.
+- Secrets never live in the repo: scripts read them from paths outside it, given in `config/hosts/<host>.json`.
 - `kit/` is copied as is by the factory. Nothing outside `kit/` imports from it; changes to it are product changes to the kit.
 
 ## Enforcement
