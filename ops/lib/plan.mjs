@@ -74,7 +74,11 @@ export const describeAction = (action) => {
 /** The text printed for a plan: stops, numbered actions (or "Nothing to do."), notes. */
 export const formatPlan = (title, plan) => {
   const stops = plan.stops.length ? ["Cannot continue:", ...plan.stops.map((stop) => `  - ${stop}`), ""] : [];
-  const actions = plan.actions.length ? ["Plan:", ...plan.actions.map((action, index) => `  ${index + 1}. ${describeAction(action)}`)] : ["Nothing to do."];
+  const actions = plan.actions.length
+    ? ["Plan:", ...plan.actions.map((action, index) => `  ${index + 1}. ${describeAction(action)}`)]
+    : plan.stops.length
+      ? []
+      : ["Nothing to do."];
   const notes = plan.notes.length ? ["", "Notes:", ...plan.notes.map((note) => `  - ${note}`)] : [];
   return [title, "", ...stops, ...actions, ...notes].join("\n");
 };

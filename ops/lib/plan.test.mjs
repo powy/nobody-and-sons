@@ -53,6 +53,10 @@ test("HOST-R1: the printed plan lists stops, numbered actions and notes", () => 
   assert.equal(text, "t\n\nCannot continue:\n  - no kvm\n\nPlan:\n  1. create directory /srv/nbs (factory:factory 750)\n\nNotes:\n  - hello");
 });
 
+test("HOST-R1: a plan that stops does not also say 'Nothing to do.'", () => {
+  assert.equal(formatPlan("t", { stops: ["no"], actions: [], notes: [] }), "t\n\nCannot continue:\n  - no\n");
+});
+
 test("describeAction refuses an unknown action", () => {
   assert.throws(() => describeAction({ type: "nope" }), /unknown action type/);
 });
