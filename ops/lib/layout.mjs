@@ -30,3 +30,19 @@ export const projectPaths = (root, project) => ({
   projectToken: `${TOKENS_DIR}/${project}-project`,
   backupToken: `${TOKENS_DIR}/${project}-backup`,
 });
+
+/** Ubuntu's name for this machine's architecture, or null when unsupported. */
+export const ubuntuArch = (arch) => ({ x64: "amd64", arm64: "arm64" })[arch] ?? null;
+
+/** Download URL of a pinned Ubuntu cloud image (a dated build, never the moving "release" link). */
+export const ubuntuImageUrl = (release, build, ubuntuArchName) =>
+  `https://cloud-images.ubuntu.com/releases/${release}/release-${build}/ubuntu-${release}-server-cloudimg-${ubuntuArchName}.img`;
+
+/** File name of the upstream image in the pool, with its build date so several can coexist. */
+export const ubuntuImageFile = (release, build, ubuntuArchName) => `ubuntu-${release}-server-cloudimg-${ubuntuArchName}-${build}.img`;
+
+/** Download URL of a Claude Code release binary, as Anthropic's installer uses it. */
+export const claudeCodeUrl = (version, platform) => `https://downloads.claude.ai/claude-code-releases/${version}/${platform}/claude`;
+
+/** The account the agents run as inside every VM (IMG-Q4). */
+export const AGENT = "agent";
