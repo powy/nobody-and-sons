@@ -14,8 +14,12 @@ const DOWNLOAD_TIMEOUT_MS = 60 * 60 * 1000;
 const POLL_INTERVAL_MS = 15 * 1000;
 
 /** Runs a tool with SECURE_PATH and returns its output (stderr goes to the console). */
-export const tool = (command, args, { capture = true } = {}) =>
-  execFileSync(command, args, { encoding: "utf8", env: { PATH: SECURE_PATH, LANG: "C.UTF-8", HOME: process.env.HOME }, stdio: ["ignore", capture ? "pipe" : "inherit", "inherit"] });
+export const tool = (command, args, { capture = true, quiet = false } = {}) =>
+  execFileSync(command, args, {
+    encoding: "utf8",
+    env: { PATH: SECURE_PATH, LANG: "C.UTF-8", HOME: process.env.HOME },
+    stdio: ["ignore", capture ? "pipe" : "inherit", quiet ? "pipe" : "inherit"],
+  });
 
 export const virsh = (...args) => tool("virsh", ["--connect", LIBVIRT_URI, ...args]);
 
@@ -82,7 +86,7 @@ const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, mil
 
 const domainIsRunning = (name) => {
   try {
-    return virsh("domstate", name).trim() !== "shut off";
+    return tool("virsh", ["--connect", LIBVIRT_URI, "domstate", name], { quiet: true }).trim() !== "shut off";
   } catch {
     return false; // a transient domain disappears when it powers off
   }
