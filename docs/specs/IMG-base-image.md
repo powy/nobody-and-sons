@@ -31,7 +31,7 @@ Build, with one command and without root, the credential-free Ubuntu Server imag
 
 ## Constraints
 - Node built-in modules only (ADR-0002); pure plan and thin shell (`docs/architecture.md`).
-- Tools on the host: `virsh`, `virt-install` (with `--cloud-init`), `qemu-img`, `xorriso` (virt-install builds the seed ISO).
+- Tools on the host: `virsh`, `virt-install`, `qemu-img`, `xorriso` (the script builds the NoCloud seed ISO with it).
 - Build VM: 2 vCPU, 2 GiB RAM, so it fits next to the desktop (11 GiB here).
 
 ## Open questions
@@ -47,6 +47,7 @@ Ordered by cost of being wrong. Answers marked "assumed" were not confirmed by t
 
 ## Decisions
 - IMG-D1 (by: agent, revised during the first real build): The guest writes its result (`NBS-BUILD-OK <versions>` or `NBS-BUILD-FAILED line N`) on a 1 MiB raw "status disk" the script creates, and on the serial console for humans. Why: the host can't read the guest's disk without root (no `guestfish`), a VM that powers off after a failure looks like a success, and libvirt's log daemon rewrites the console log as root, mode 600, so the script (running as the user) can't read it; a disk file is handed back to its owner when the VM stops. ADR: none.
+- IMG-D3 (by: agent, from review): The guest build runs as a oneshot systemd unit started after `cloud-final.service`, not inside cloud-init's `runcmd`; an `EXIT` trap reports any failure and powers off. Why: `cloud-init clean` run from inside cloud-init can be undone by cloud-init's last modules, which would break the first boot of every VM made from the image; and a build that dies without reporting would otherwise leave the host waiting. ADR: none.
 - IMG-D2 (by: agent): The image is flattened (`qemu-img convert`) into a standalone file. Why: VMs will use it as a backing file (step 4), so it must not depend on the upstream image staying in place. ADR: none.
 
 ## Rejected alternatives

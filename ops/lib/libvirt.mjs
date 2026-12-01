@@ -2,7 +2,7 @@
 // Runs as the user, through qemu:///system (group libvirt); never needs root.
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, createWriteStream, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { join } from "node:path";
@@ -84,17 +84,38 @@ const createOverlay = ({ backing, path, sizeGiB }) => {
 
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
-const domainIsRunning = (name) => {
+const POLL_ERRORS_TOLERATED = 4;
+
+// A transient domain disappears when it powers off; any other virsh error (libvirtd restarting) is retried.
+const domainIsRunning = (name, consecutiveErrors = 0) => {
   try {
     return tool("virsh", ["--connect", LIBVIRT_URI, "domstate", name], { quiet: true }).trim() !== "shut off";
-  } catch {
-    return false; // a transient domain disappears when it powers off
+  } catch (error) {
+    if (/failed to get domain|Domain not found/i.test(String(error.stderr))) return false;
+    if (consecutiveErrors >= POLL_ERRORS_TOLERATED) throw new Error(`cannot ask libvirt about ${name}: ${String(error.stderr).trim()}`);
+    execFileSync("sleep", ["5"]);
+    return domainIsRunning(name, consecutiveErrors + 1);
   }
+};
+
+// IMG-R5: a build that did not succeed keeps its disks for inspection, under names nothing will mistake for an image.
+const keepAsFailed = ({ overlay, statusDisk }) => {
+  if (existsSync(overlay)) renameSync(overlay, overlay.replace(/\.qcow2$/, ".failed.qcow2"));
+  if (existsSync(statusDisk)) renameSync(statusDisk, statusDisk.replace(/\.raw$/, ".failed.raw"));
 };
 
 const STATUS_DISK_BYTES = 1024 * 1024;
 
-const runBuildVm = async ({ name, overlay, seedIso, statusDisk, statusSerial, consoleLog, osVariant, memoryMiB, vcpus, timeoutMinutes }) => {
+const runBuildVm = async (action) => {
+  try {
+    await bootAndWait(action);
+  } catch (error) {
+    keepAsFailed(action);
+    throw error;
+  }
+};
+
+const bootAndWait = async ({ name, overlay, seedIso, statusDisk, statusSerial, consoleLog, osVariant, memoryMiB, vcpus, timeoutMinutes }) => {
   // IMG-D1: the guest writes its result on this disk. The console log is rewritten by libvirt's log
   // daemon as root, mode 600; a disk we created is handed back to us when the VM stops.
   writeFileSync(statusDisk, Buffer.alloc(STATUS_DISK_BYTES), { mode: 0o644 });
@@ -131,24 +152,42 @@ const runBuildVm = async ({ name, overlay, seedIso, statusDisk, statusSerial, co
 const publishImage = ({ overlay, statusDisk, successMarker, target, manifestPath, manifest, pool }) => {
   const status = readFileSync(statusDisk, "utf8").replace(/\0+$/, "");
   if (!status.includes(successMarker)) {
-    // IMG-R5: nothing published; the overlay and the status stay for inspection.
-    renameSync(overlay, overlay.replace(/\.qcow2$/, ".failed.qcow2"));
-    renameSync(statusDisk, statusDisk.replace(/\.raw$/, ".failed.raw"));
+    keepAsFailed({ overlay, statusDisk });
     const failure = status.split("\n").find((line) => line.includes("NBS-BUILD-FAILED")) ?? "no result on the status disk (the build stopped before reporting: see the console log with sudo)";
     throw new Error(`build failed: ${failure.trim()}`);
   }
   // IMG-D2: flattened into a standalone file, so it never depends on the upstream image.
-  tool("qemu-img", ["convert", "-q", "-O", "qcow2", overlay, target]);
-  chmodSync(target, 0o444);
-  writeFileSync(manifestPath, `${JSON.stringify({ ...manifest, buildResult: status.trim() }, null, 2)}\n`, { mode: 0o444 });
+  // Written under a temporary name: the final name appears last, complete, read-only, with its manifest.
+  const partial = `${target}.part`;
+  try {
+    tool("qemu-img", ["convert", "-q", "-O", "qcow2", overlay, partial]);
+    chmodSync(partial, 0o444);
+    writeFileSync(manifestPath, `${JSON.stringify({ ...manifest, buildResult: status.trim() }, null, 2)}\n`, { mode: 0o444 });
+    renameSync(partial, target);
+  } finally {
+    rmSync(partial, { force: true });
+  }
   rmSync(overlay); // this build's own intermediate disk, now copied into the image
   rmSync(statusDisk); // its one line is now the manifest's buildResult
   virsh("pool-refresh", pool);
 };
 
+const sha256OfFile = async (path) => {
+  const hash = createHash("sha256");
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest("hex");
+};
+
+const verifyImage = async ({ path, sha256 }) => {
+  const actual = await sha256OfFile(path);
+  if (actual !== sha256) throw new Error(`${path} does not match its pinned SHA-256 (expected ${sha256}, got ${actual}): move it away and run again to download it`);
+};
+
 /** Applies one action of the base-image plan. */
 export const applyImageAction = async (action) => {
   switch (action.type) {
+    case "verifyImage":
+      return verifyImage(action);
     case "downloadImage":
       return downloadVerified(action);
     case "writeSeed":

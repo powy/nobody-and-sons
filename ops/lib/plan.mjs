@@ -66,6 +66,8 @@ export const describeAction = (action) => {
       return `set ${action.key} in ${action.repo}`;
     case "fetchMain":
       return `fetch main from origin into ${action.repo}`;
+    case "verifyImage":
+      return `check the SHA-256 of ${action.path} (already downloaded)`;
     case "downloadImage":
       return `download ${action.url}, check its SHA-256, save as ${action.target}`;
     case "writeSeed":

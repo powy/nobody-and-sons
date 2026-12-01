@@ -76,3 +76,10 @@ test("IMG-R5: without the success line on the status disk, nothing is published 
   assert.equal(existsSync(join(scratch, "nbs-base-x.build.failed.qcow2")), true);
   assert.equal(existsSync(join(scratch, "nbs-base-x.status.failed.raw")), true);
 });
+
+test("IMG-R3: an image already in the pool is accepted only if it still matches its checksum", async () => {
+  const path = join(scratch, "upstream.img");
+  await applyImageAction({ type: "verifyImage", path, sha256 });
+  writeFileSync(join(scratch, "tampered.img"), "something else");
+  await assert.rejects(applyImageAction({ type: "verifyImage", path: join(scratch, "tampered.img"), sha256 }), /does not match its pinned SHA-256/);
+});

@@ -43,6 +43,7 @@ const planChecks = (config, facts) => {
     ...(!pool.error && !pool.active ? [`libvirt pool ${config.libvirtPool} is not active: virsh pool-start ${config.libvirtPool}`] : []),
     ...(!pool.error && !pool.writable ? [`${pool.path} is not writable by you`] : []),
     ...checksums,
+    ...(facts.repo.error ? [`cannot read the repo with git: ${facts.repo.error}`] : []),
   ];
 };
 
@@ -73,8 +74,9 @@ export const planBaseImage = (config, facts, stamp) => {
   const upstream = `${facts.pool.path}/${ubuntuImageFile(ubuntuRelease, ubuntuBuild, arch)}`;
   const paths = buildPaths(facts.pool.path, stamp);
   const script = guestBuildScript({ arch: facts.arch, node: config.node, claudeCode: config.claudeCode, ccusage: config.ccusage });
+  // IMG-R3: a file already in the pool is checked again before every build: anyone who can write there could have replaced it.
   const download = facts.upstreamExists
-    ? []
+    ? [{ type: "verifyImage", sha256: config.baseImage.sha256[arch], path: upstream }]
     : [{ type: "downloadImage", url: ubuntuImageUrl(ubuntuRelease, ubuntuBuild, arch), sha256: config.baseImage.sha256[arch], target: upstream }];
   return {
     ...emptyPlan(),
@@ -94,7 +96,7 @@ export const planBaseImage = (config, facts, stamp) => {
         pool: config.libvirtPool,
       },
     ],
-    notes: facts.repo.dirty ? ["the repo has uncommitted changes: the manifest records the commit and that it was not clean"] : [],
+    notes: facts.repo.dirty ? ["the repo has uncommitted changes: the image gets kit/agent-setup as committed (git archive), and the manifest notes the tree was not clean"] : [],
   };
 };
 
