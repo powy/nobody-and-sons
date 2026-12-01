@@ -1,4 +1,4 @@
-<!-- Optional document. If you write one, use this format (see CONTRIBUTING.md). -->
+<!-- Required for every new or changed design decision (see CONTRIBUTING.md, "Documents"). Use this format. -->
 # ADR-<NNNN>: <Decision, as a short statement>
 
 - **Status:** proposed | accepted | superseded by ADR-<NNNN>
