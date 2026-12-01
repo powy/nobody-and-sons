@@ -5,8 +5,8 @@ The rules everyone follows in this repository, human or coding agent. They exist
 ## Branches
 `<type>/<ticket>-<slug>`, or `<type>/<slug>` without a ticket. Types are the Conventional Commits types listed below.
 ```
-feat/12-full-refund
-fix/session-expiry
+feat/12-vm-provisioning
+fix/pre-receive-deletion
 ```
 Branches are short-lived and start from `main`.
 
@@ -24,9 +24,9 @@ One clear line in English saying what the commit does. No required format: branc
 - Say what the change does: no generic wording (`fixes`, `updates`, `initialisation`).
 
 ```
-feat(scheduler): send due messages from a periodic task
-fix(auth): expire sessions on password change
-chore(deps): update SQLAlchemy
+feat(ops): provision a VM from the base image
+fix(hooks): refuse branch deletion in pre-receive
+docs(adr): record the config format
 ```
 
 ### Description
@@ -39,7 +39,7 @@ Short: a few lines on **why**, then the references that exist (ticket, requireme
 
 ## Code
 - Follow `docs/conventions.md`, `docs/architecture.md`, and the names in `docs/glossary.md`.
-- Every change comes with its tests: unit tests for domain logic, integration tests for adapters, end-to-end tests for the main user flows (`docs/conventions.md`, rule 13).
+- Every change comes with its tests: unit tests for domain logic, integration tests for adapters, end-to-end tests for the main user flows (`docs/conventions.md`, rule 13). Which levels exist in this repo, and how to run them: `AGENTS.md`, Checks.
 - Where code would look arbitrary without its reason, reference the decision in a comment: `// RFD-D3: refunds stored as rows for audit trail`.
 
 ## Documents: optional, but in the standard format

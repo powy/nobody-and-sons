@@ -50,6 +50,7 @@ This repo (`nobody-and-sons`, short command `nbs`) is the factory itself: the sc
 - Syntax of changed scripts: `node --check <file>`
 - Unit tests: `node --test` (Node's built-in runner, default patterns: `*.test.mjs` and the like). Never name an integration test that way.
 - Scripts that change the system: run with `--dry-run` and read the plan before any real run.
+- The `deny` rules in `.claude/settings.json` are a convenience, not a protection: they block only the Read tool, only inside the repo. Secrets are protected by file permissions on the host and by never being in a VM.
 
 ### Tests
 - Unit: `node --test` (pure functions: plans, parsers, config)
