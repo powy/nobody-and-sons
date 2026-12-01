@@ -13,8 +13,8 @@ Read the commands from the **Checks** section of the project's AGENTS.md (or CLA
 Start any prerequisite listed there (e.g. a test database) before integration or e2e tests.
 
 ## Scope
-- `the check skill` or the check skill in full mode: everything below.
-- the check skill in affected mode: fast checks plus unit and integration tests related to the files changed since the last check; no e2e. Used between review rounds.
+- **Full mode** (the default): everything below.
+- **Affected mode:** fast checks plus unit and integration tests related to the files changed since the last check; no e2e. Used between review rounds.
 
 ## Keep output small
 Run tests with a quiet or summary reporter and send full output to a file under `~/.agent-workflow/logs/<repo>/`. Read only the summary and the failures, never whole logs.

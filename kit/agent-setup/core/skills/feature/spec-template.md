@@ -1,7 +1,7 @@
 # <CODE>: <Feature name>
 
 <!--
-Optional document. If you write one, use this format (see CONTRIBUTING.md).
+Required for a feature (see CONTRIBUTING.md, "Documents"). Use this format.
 CODE: 2–5 uppercase letters, unique in this project (e.g. RFD for refund-limits).
 File: docs/specs/<CODE>-<feature-slug>.md
 IDs: <CODE>-R1 requirements · <CODE>-D1 decisions · <CODE>-Q1 open questions · <CODE>-S1 slices.

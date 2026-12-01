@@ -1,6 +1,6 @@
 # Nobody & Sons: design decisions
 
-Versioned record of the decisions taken while designing the factory (November 2026). When a decision changes, it is updated here; a decision that matters beyond this repo becomes an ADR in `docs/adr/`.
+Versioned record of the decisions taken while designing the factory (November 2026). It is the starting state ([ADR-0001](adr/0001-design-md-as-starting-state.md)): a new or changed decision is written as an ADR in `docs/adr/`, and this file is updated in the same PR with a link to it.
 
 ## Goal
 
@@ -20,7 +20,7 @@ Agents move my projects forward around the clock. I review, decide and learn twi
 
 | Role | Does | Never does |
 |---|---|---|
-| Thierry | Product owner: vision, validates features and their priority, reviews, merges, opens PRs | Write the code |
+| The user | Product owner: vision, validates features and their priority, reviews, merges, opens PRs | Write the code |
 | Director | Project manager of the VM: roadmap, proposals, launches feature agents, meeting report | Code; reorder the roadmap on its own |
 | Feature agent | One feature, slice by slice, with the slice, check and review skills | Touch `main`, push to GitHub |
 | Reviewers and arbiter | Independent read-only checks; the arbiter approves red tests | Modify the code |
@@ -29,7 +29,7 @@ Agents move my projects forward around the clock. I review, decide and learn twi
 
 Files, in a per-project state folder inside the VM, outside the repo (copied every hour to `archive/<project>/state/`):
 
-- `vision.md`: the long-term goal, without feature detail. Set by Thierry, or drafted by the director for validation.
+- `vision.md`: the long-term goal, without feature detail. Set by the user, or drafted by the director for validation.
 - `axes.md`: the improvement axes (Mandarine: video, interface, team tools, compatibility, quality).
 - `roadmap.md`: the ordered list of validated features.
 - `features/<id>.md`: one card per feature, with its status.
@@ -46,7 +46,7 @@ Loop: a service relaunches the director headless every few minutes; each turn st
 
 ## Feature agent autonomy
 
-- Choices are identified in the spec, each with a default assumption, and settled by Thierry in a meeting together with the spec approval. This is the only mandatory stop for him.
+- Choices are identified in the spec, each with a default assumption, and settled by the user in a meeting together with the spec approval. This is the only mandatory stop for the user.
 - Unforeseen reversible choice: take the most cautious option, write it in the report, raise it at the next meeting.
 - Irreversible or high-impact choice (data model, security, major dependency, contract): the feature becomes "blocked" and the agent takes another one.
 - Red tests are approved by the arbiter.
@@ -55,7 +55,7 @@ Loop: a service relaunches the director headless every few minutes; each turn st
 
 - Kit vocabulary kept: one slice = one PR, several commits on its branch.
 - The feature agent chains its slices without waiting; each one passes its tests, check, review and the arbiter, and starts from the previous one.
-- In a meeting, Thierry reviews the finished slices and merges, in order, those he accepts. The gap with `main` never exceeds half a day of work.
+- In a meeting, the user reviews the finished slices and merges, in order, those they accept. The gap with `main` never exceeds half a day of work.
 - A rejected slice puts the slices built on it back in question; the stack stays short because slices are merged at every meeting.
 - Safeguards: feature flag (`FLAG-CLEANUP` comment) as soon as a slice exposes something unfinished; two-step migrations (add in a compatible way, remove later in a separate task); never a destructive migration in a slice.
 - A pushed branch is never rebased: the agent merges `main` into it.
@@ -64,19 +64,19 @@ Loop: a service relaunches the director headless every few minutes; each turn st
 
 1. The agent pushes its branch to the host's bare repo (user `factory`, `git-shell`, dedicated key).
 2. The `pre-receive` hook accepts the branch types of `CONTRIBUTING.md` (feat, fix, refactor, perf, test, docs, build, ci, chore, revert) and refuses `main`, history rewrites and deletions.
-3. Thierry reviews, pushes the branch to GitHub under his own account, opens the PR and squash-merges (`nbs pr`, to come).
+3. The user reviews, pushes the branch to GitHub under their own account, opens the PR and squash-merges (`nbs pr`, to come).
 4. The host fetches `main` from GitHub after each merge.
 
 - No GitHub credential, personal key or production secret in a VM. Test keys only (Mux). A rule forbidding to read `.env` is not a protection.
 - Firewall on the host, not in the VM (the agent is root in its VM through Docker): outbound limited to the Claude API, package registries and SSH to the host; nothing to the LAN.
-- Two identities on the host: `factory` (service account, token limited to `*-nbs-backup` repos, nobody logs in) and Thierry (his usual credentials, unreadable by `factory` and the VMs).
+- Two identities on the host: `factory` (service account, token limited to `*-nbs-backup` repos, nobody logs in) and the user (their usual credentials, unreadable by `factory` and the VMs).
 - From the second project on: one Git user per project.
 - Install: a script run once with `sudo` creates `factory`, its folders and the systemd units (`User=factory`).
 
 ## Host and VMs
 
-- Tortank, first host: Bazzite with desktop, used remotely. KVM + libvirt.
-- SSD 1 (128 GB): system, bare repos, archive. SSD 2 (128 GB, ext4): VM images only, each VM disk capped, with discard enabled.
+- Built for Linux first: KVM + libvirt.
+- Each VM disk has a size cap, with discard enabled.
 - VMs: Ubuntu Server LTS, one per project, from a base image without any credential. Docker inside the VM for tests. Claude login done once by hand per VM.
 - Inside each VM: agent-setup installed for Claude, its env-guard active, one shared Python venv. Agent logs go to `~/.agent-workflow/logs/<repo>/`, which the host pulls into the archive.
 - A project lives on one host. Configuration per host.
@@ -110,5 +110,5 @@ Loop: a service relaunches the director headless every few minutes; each turn st
 
 - Managed by hand: it never modifies itself.
 - Script if deterministic, skill if it needs judgment, configuration if it varies per host or project. Secrets outside the repo.
-- Scripts in Node.
+- Scripts in Node, built-in modules only; configuration in JSON ([ADR-0002](adr/0002-node-built-in-modules-only.md)).
 - The kit (multi-tool agent-setup, and project-kit) is copied in `kit/` and evolves separately from the personal version. Later, the other tools of the kit (Codex, Antigravity, Vibe) will give second opinions, such as a multi-model validator.

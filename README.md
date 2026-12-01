@@ -4,7 +4,8 @@ A family business with nobody in it: coding agents work on my projects around th
 
 - Design and decisions: `docs/design.md`
 - Build order and open points: `docs/todo.md`
-- Instructions for coding agents working on this repo: `CLAUDE.md`
+- Instructions for coding agents working on this repo: `AGENTS.md` (Claude Code reads it through `CLAUDE.md`)
+- Rules for every change (branches, PRs, formats): `CONTRIBUTING.md`
 - My existing method, to adapt: `kit/` (start with `kit/START-HERE.md`)
 
 ## Start

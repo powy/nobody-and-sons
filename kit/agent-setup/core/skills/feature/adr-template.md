@@ -1,4 +1,4 @@
-<!-- Optional document. If you write one, use this format (see CONTRIBUTING.md). -->
+<!-- Required for a decision that matters beyond one feature (see CONTRIBUTING.md, "Documents"). Use this format. -->
 # ADR-<NNNN>: <Decision, as a short statement>
 
 - **Status:** proposed | accepted | superseded by ADR-<NNNN>

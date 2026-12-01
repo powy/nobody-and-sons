@@ -1,6 +1,6 @@
 ---
 name: slice
-description: Builds one PR end to end — branch, contracts and red tests (gate), development, checks, review, PR — keeping a report of the thinking that isn't in the code or the spec. Works for a slice of a the feature skill or for a standalone task. Use when the user asks for it by name, or starts any task that will end in a PR.
+description: Builds one PR end to end — branch, contracts and red tests (gate), development, checks, review, PR — keeping a report of the thinking that isn't in the code or the spec. Works for a slice of a feature (planned with the feature skill) or for a standalone task. Use when the user asks for it by name, or starts any task that will end in a PR.
 ---
 
 # Slice: one PR, end to end

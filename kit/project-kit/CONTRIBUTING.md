@@ -42,14 +42,16 @@ Short: a few lines on **why**, then the references that exist (ticket, requireme
 - Every change comes with its tests: unit tests for domain logic, integration tests for adapters, end-to-end tests for the main user flows (`docs/conventions.md`, rule 13).
 - Where code would look arbitrary without its reason, reference the decision in a comment: `// RFD-D3: refunds stored as rows for audit trail`.
 
-## Documents: optional, but in the standard format
-Nobody is required to write these. When you do, use the template, so they look the same and can be found the same way.
+## Documents: required when they apply, in the standard format
+Every contributor writes these when the case applies, using the template, so they look the same and can be found the same way. A change that matches none of the cases needs none of them.
 
-| Document | When it's useful | Where | Template |
+| Document | Required when | Where | Template |
 |---|---|---|---|
 | **Spec** | A feature big enough to need its requirements and decisions written down | `docs/specs/<CODE>-<slug>.md` | `docs/specs/_template.md` |
 | **ADR** | A decision that matters beyond one feature (technology, data model, cross-cutting pattern, security) | `docs/adr/<NNNN>-<slug>.md` | `docs/adr/_template.md` |
 | **Report** | A PR whose reasoning isn't visible in the code or the spec: decisions taken during the work, approaches abandoned, debugging findings | `docs/reports/<CODE>/S<n>_<ID>.md` or `docs/reports/<ID>.md` | `docs/reports/_report-template.md` |
+
+Personal working notes (decision logs, session transcripts, commit notes, review ledgers) are not part of this standard. Each contributor keeps their own, outside the repo, if they want them.
 
 Format rules:
 - **Spec IDs:** a spec code of 2–5 uppercase letters (`RFD`); requirements `RFD-R1`, decisions `RFD-D1`, questions `RFD-Q1`, slices `RFD-S1`. Never renumber or reuse an ID. Tests covering a requirement start with its ID: `it("RFD-R1: rejects over-refund")`.

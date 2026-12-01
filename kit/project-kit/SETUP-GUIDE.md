@@ -6,13 +6,13 @@ What a new project needs so that its **standard** (the formats and rules everyon
 
 | Project standard: committed, required of everyone | My method: personal (`agent-setup`), optional for others |
 |---|---|
-| Branch names, PR titles (Conventional Commits), PR descriptions | Spec first for features, slicing, PR 0 with the spec |
+| Branch names, PR titles (Conventional Commits), PR descriptions | Spec written first, as PR 0; slicing |
 | Squash merge, `main` always green | Red tests approved before code |
-| Coding conventions, tests with every change, feature flag marking | A report whenever there's thinking to keep |
-| **Formats** of specs, ADRs and reports, when someone writes one | Decision logging, session logs, archive |
+| Coding conventions, tests with every change, feature flag marking | Review loop with reviewer agents and an arbiter |
+| **Documents**, required when the case applies, in the standard formats: a spec for a feature, an ADR for a decision that matters beyond one feature, a report when a PR has reasoning the code and the spec don't show | **Personal logs**, kept locally: decision log, session logs, commit notes, review ledgers, archive |
 | Checks: CI, PR title check, architecture checks; GitHub settings | Skills, review agents, my user settings |
 
-Rule of thumb: **enforce formats, not extra work.** Anyone can contribute by following `CONTRIBUTING.md`; my PRs follow the same formats and simply come with more documentation.
+Rule of thumb: **the documents are the standard; how I produce them, and my personal logs, are my method.** Anyone can contribute by following `CONTRIBUTING.md`. My personal logs stay on my machine and are never required of others.
 
 ## 1. Files: install the kit
 ```
@@ -27,7 +27,7 @@ Then fill the placeholders: `AGENTS.md` (checks, reference modules, contracts), 
 | `docs/conventions.md` | Coding conventions, flag convention |
 | `.github/pull_request_template.md` | PR description: why + references |
 | `.github/workflows/pr-title.yml` | Enforces Conventional Commits PR titles |
-| `docs/specs/_template.md`, `docs/reports/_report-template.md`, `docs/adr/_template.md` | Formats of the optional documents |
+| `docs/specs/_template.md`, `docs/reports/_report-template.md`, `docs/adr/_template.md` | Formats of the required documents |
 | `AGENTS.md` | Entry point for coding agents |
 | `CLAUDE.md` | `@AGENTS.md`, so Claude Code reads the same file |
 | `.claude/settings.json` | Shared agent permissions |

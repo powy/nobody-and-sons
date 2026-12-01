@@ -1,0 +1,26 @@
+# Architecture
+
+The factory is infrastructure code: Node scripts, systemd units, git hooks, configuration, and the skills and agents that run inside the VMs. Decisions and their reasons: `docs/design.md` and `docs/adr/`.
+
+## Layers
+| Part | Folder | May depend on |
+|---|---|---|
+| Host scripts, units and hooks | `ops/` | `config/`, `templates/` |
+| Configuration (no secrets) | `config/` | nothing |
+| Templates (reports, cards) | `templates/` | nothing |
+| Agent skills | `skills/` | `templates/`, `agents/` (by name) |
+| Reviewer and arbiter agents | `agents/` | nothing |
+| Distributed kit (payload) | `kit/` | nothing in this repo |
+
+## Rules
+- `skills/` and `agents/` run inside the VMs; `ops/` runs on the host. Neither imports the other's code: they meet only through files (state, logs, reports) and Git.
+- Scripts in `ops/` follow `docs/conventions.md` rule 4: a pure core that computes a plan (what to create, change or skip) from config and the observed state, and a thin shell that reads the state and applies the plan. `--dry-run` prints the plan and stops. This is what makes them testable with `node --test` and safe to run twice.
+- Config and state files are parsed once at the script's entry into checked values (`docs/conventions.md` rule 1).
+- Secrets never live in the repo: scripts read them from paths outside it, given in `config/hosts/<host>.json`.
+- `kit/` is copied as is by the factory. Nothing outside `kit/` imports from it; changes to it are product changes to the kit.
+
+## Enforcement
+By review only for now. Add an architecture check when `ops/` has enough scripts for drift to matter.
+
+## Reference modules
+- Command-line surface only (usage line, `--dry-run`, never overwrites): `kit/project-kit/install.mjs`. It does **not** show the plan/apply split above (one top-level script, nothing exported, nothing testable); the first script in `ops/` must, and replaces it here.
