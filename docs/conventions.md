@@ -57,7 +57,7 @@ Where a rule can be checked by a tool (linter, type checker, architecture test),
 
 ## 8. No single-letter names, except in tiny scopes
 
-**Rule:** Single-letter variables are allowed only for short loop indices (`i`, `j`) and `_` for unused values. The linter enforces it.
+**Rule:** Single-letter variables are allowed only for short loop indices (`i`, `j`) and `_` for unused values. A linter enforces it where there is one; in this repo, review does.
 
 **Why:** A one-letter name carries no meaning outside a two-line scope. Leaving it to the linter ends the debate and keeps reviews about substance.
 
@@ -75,7 +75,7 @@ Catch an error only if you can handle it: recover, translate it into a domain er
 
 ## 10. One way to do common things
 
-**Rule:** HTTP calls, dates, logging, configuration and ID generation each go through one agreed library or wrapper. Alternatives are banned in lint config.
+**Rule:** HTTP calls, dates, logging, configuration and ID generation each go through one agreed library or wrapper. Alternatives are banned in lint config (in this repo, in review: `node:fs`, `node:child_process`, and `console` for output).
 
 **Why:** Several ways to do the same thing multiply bugs and review effort. Developers usually reuse what they see already in the code, but nobody sees all of it: a newcomer, someone in a hurry, or a coding agent that only opened a few files will reach for the library they know best. A lint ban catches that at the moment it happens.
 
@@ -144,6 +144,8 @@ The flag is listed in the feature's spec. Removing it is its own task, done afte
 ---
 
 ## Enforced by tools
+
+**In this repo:** none yet; everything below is checked in review (see the note at the top).
 
 These rules are checked automatically rather than in review:
 

@@ -48,12 +48,12 @@ This repo (`nobody-and-sons`, short command `nbs`) is the factory itself: the sc
 ### Fast: run after every change
 - Format, lint, typecheck: none (no npm dependencies). Keep the existing style by hand.
 - Syntax of changed scripts: `node --check <file>`
-- Tests: `node --test` (Node's built-in runner; finds `*.test.mjs` files)
+- Unit tests: `node --test` (Node's built-in runner, default patterns: `*.test.mjs` and the like). Never name an integration test that way.
 - Scripts that change the system: run with `--dry-run` and read the plan before any real run.
 
 ### Tests
 - Unit: `node --test` (pure functions: plans, parsers, config)
-- Integration: on a throwaway test VM or a scratch directory, never on the live host state. Prerequisite noted in each script's header.
+- Integration: files named `*.integration.mjs`, outside the runner's default patterns, run explicitly with `node --test "ops/**/*.integration.mjs"` on a throwaway test VM or a scratch directory, never on the live host state. Prerequisite noted in each file's header.
 - E2E: none yet (the first run by hand, step 5 of `docs/todo.md`, plays that role)
 - Coverage: `node --test --experimental-test-coverage`
 - Base branch: `main`
@@ -62,7 +62,7 @@ This repo (`nobody-and-sons`, short command `nbs`) is the factory itself: the sc
 ## Patterns
 - Architecture rules: `docs/architecture.md`
 - Glossary: `docs/glossary.md`
-- Reference modules to copy patterns from: `kit/project-kit/install.mjs` (Node script, built-in modules, `--dry-run`, never overwrites). Replace with the first script in `ops/` once it exists.
+- Reference modules: see `docs/architecture.md`.
 
 ## Contracts
 - `ops/` script interfaces: command-line flags and the files they read or write under `/srv/nbs/`

@@ -23,4 +23,4 @@ The factory is infrastructure code: Node scripts, systemd units, git hooks, conf
 By review only for now. Add an architecture check when `ops/` has enough scripts for drift to matter.
 
 ## Reference modules
-- Node script with `--dry-run` that never overwrites: `kit/project-kit/install.mjs`. Replace with the first script in `ops/` once it exists.
+- Command-line surface only (usage line, `--dry-run`, never overwrites): `kit/project-kit/install.mjs`. It does **not** show the plan/apply split above (one top-level script, nothing exported, nothing testable); the first script in `ops/` must, and replaces it here.
