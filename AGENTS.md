@@ -12,7 +12,7 @@ This repo (`nobody-and-sons`, short command `nbs`) is the factory itself: the sc
 
 ## Two copies of the project kit
 - **Root files** (`CONTRIBUTING.md`, `docs/conventions.md`, templates, `.github/`): this repo's own standard. They follow this repo's needs.
-- **`kit/project-kit/`**: the payload the factory installs into Mandarine and future projects. It is the product, not this repo's rules.
+- **`kit/project-kit/`**: the payload the factory installs into each project. It is the product, not this repo's rules.
 - The two are expected to drift. Change each for its own reason; don't sync them by reflex.
 
 ## How we work
