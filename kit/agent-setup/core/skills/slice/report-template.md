@@ -1,7 +1,7 @@
 # <PR title>
 
 <!--
-Optional document. If you write one, use this format (see CONTRIBUTING.md).
+Required when a PR has reasoning not visible in the code or the spec (see CONTRIBUTING.md, "Documents"). Use this format.
 Only what the code and the spec don't say: the thinking that happened after the spec.
 Never restate the spec; link to it. Leave out any section with nothing to say.
 If every section would be empty, there is no report.

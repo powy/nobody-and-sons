@@ -1,6 +1,6 @@
 # Reports
 
-A report keeps the thinking behind a PR that isn't in the code or the spec: decisions taken during the work, approaches abandoned, what debugging revealed. Reports are optional; a PR with nothing to add has none. Format rules in `CONTRIBUTING.md`.
+A report keeps the thinking behind a PR that isn't in the code or the spec: decisions taken during the work, approaches abandoned, what debugging revealed. A PR with such reasoning has a report; a PR with nothing to add has none. Format rules in `CONTRIBUTING.md`.
 
 ```
 RFD/S1_<task ID>.md      ← report of slice S1 of the RFD feature (spec: docs/specs/RFD-….md)
