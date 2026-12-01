@@ -36,13 +36,19 @@ test("IMG-R3: first build downloads the pinned upstream image into the pool, wit
   });
 });
 
-test("IMG-R3: the upstream image is downloaded once", () => {
-  assert.deepEqual(types(planBaseImage(config, { ...facts, upstreamExists: true }, stamp)), ["writeSeed", "createOverlay", "runBuildVm", "publishImage"]);
+test("IMG-R3: the upstream image is downloaded once, and checked again before every build", () => {
+  const plan = planBaseImage(config, { ...facts, upstreamExists: true }, stamp);
+  assert.deepEqual(types(plan), ["verifyImage", "writeSeed", "createOverlay", "runBuildVm", "publishImage"]);
+  assert.deepEqual(plan.actions[0], { type: "verifyImage", sha256: "c".repeat(64), path: "/vm/ubuntu-24.04-server-cloudimg-amd64-20261017.img" });
+});
+
+test("IMG-R7: a repo git cannot read stops the script", () => {
+  assert.match(planBaseImage(config, { ...facts, repo: { error: "not a git repository" } }, stamp).stops[0], /cannot read the repo/);
 });
 
 test("IMG-R4, R5: the build runs on an overlay of the upstream image and publishes a new stamped file", () => {
   const plan = planBaseImage(config, { ...facts, upstreamExists: true }, stamp);
-  const [, overlay, vm, publish] = plan.actions;
+  const [, , overlay, vm, publish] = plan.actions;
   assert.deepEqual(overlay, { type: "createOverlay", backing: "/vm/ubuntu-24.04-server-cloudimg-amd64-20261017.img", path: "/vm/nbs-base-20261202T0312Z.build.qcow2", sizeGiB: 20 });
   assert.equal(vm.name, "nbs-build-20261202T0312Z");
   assert.equal(vm.osVariant, "ubuntu24.04");
@@ -80,7 +86,7 @@ test("IMG-R2: a missing checksum for this architecture stops the script", () => 
   assert.match(plan.stops[0], /claudeCode.sha256 has no checksum for linux-x64/);
 });
 
-test("IMG-R4: build files never collide with an existing image name", () => {
+test("IMG-R4: the files of one build all have distinct names", () => {
   const paths = buildPaths("/vm", stamp);
   assert.equal(new Set(Object.values(paths)).size, Object.keys(paths).length);
 });

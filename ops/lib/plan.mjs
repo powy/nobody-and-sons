@@ -66,6 +66,8 @@ export const describeAction = (action) => {
       return `set ${action.key} in ${action.repo}`;
     case "fetchMain":
       return `fetch main from origin into ${action.repo}`;
+    case "verifyImage":
+      return `check the SHA-256 of ${action.path} (already downloaded)`;
     case "downloadImage":
       return `download ${action.url}, check its SHA-256, save as ${action.target}`;
     case "writeSeed":
@@ -73,9 +75,9 @@ export const describeAction = (action) => {
     case "createOverlay":
       return `create ${action.path} (${action.sizeGiB} GiB qcow2 overlay on ${action.backing})`;
     case "runBuildVm":
-      return `boot transient VM ${action.name} (${action.vcpus} vCPU, ${action.memoryMiB} MiB) on it, wait until it powers off (at most ${action.timeoutMinutes} min), console in ${action.consoleLog}`;
+      return `boot transient VM ${action.name} (${action.vcpus} vCPU, ${action.memoryMiB} MiB) on it, wait until it powers off (at most ${action.timeoutMinutes} min); result on ${action.statusDisk}, console in ${action.consoleLog} (readable with sudo)`;
     case "publishImage":
-      return `if the console says ${action.successMarker}: flatten into ${action.target} (read-only) with ${action.manifestPath}, refresh pool ${action.pool}`;
+      return `if the status disk says ${action.successMarker}: flatten into ${action.target} (read-only) with ${action.manifestPath}, refresh pool ${action.pool}`;
     default:
       throw new Error(`unknown action type: ${action.type}`);
   }

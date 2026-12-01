@@ -1,7 +1,7 @@
 # IMG: Base image for the project VMs
 
 Scope: image
-Status: draft
+Status: slices in progress (questions answered with defaults, to confirm)
 
 ## Goal
 Build, with one command and without root, the credential-free Ubuntu Server image every project VM starts from: Docker, the factory's Node, Claude Code, ccusage, agent-setup for Claude and the shared Python venv, automatic security updates. Each build is a new read-only file; rebuilding never changes an image in use. Step 3 of `docs/todo.md`; it implements "Host and VMs" in `docs/design.md`.
@@ -17,7 +17,7 @@ Build, with one command and without root, the credential-free Ubuntu Server imag
 - IMG-R2: Versions are pinned in `config/defaults.json` with their SHA-256: the Ubuntu cloud image (release and dated build), Claude Code, ccusage; Node reuses `node.*` (ADR-0004). The host config names the libvirt storage pool (`libvirt.pool`). Parsed once, like HOST-R2.
 - IMG-R3: The upstream Ubuntu cloud image is downloaded once into the pool's folder, checked against its pinned SHA-256, and never modified.
 - IMG-R4: Each successful build adds `nbs-base-<UTC date-time>.qcow2` to the pool: standalone (no backing file), mode 444, with `nbs-base-<UTC date-time>.json` next to it listing every pinned version and checksum and the repo commit it was built from. Existing images are never touched.
-- IMG-R5: The build runs in a transient VM booted from an overlay on the upstream image. Inside, one script stops at the first error. The build counts as successful only if the guest reports success on its serial console; otherwise nothing is published and the overlay and the console log are kept for inspection, renamed `.failed`.
+- IMG-R5: The build runs in a transient VM booted from an overlay on the upstream image. Inside, one script stops at the first error. The build counts as successful only if the guest reports success (IMG-D1); otherwise nothing is published and the overlay and the status are kept for inspection, renamed `.failed`.
 - IMG-R6: The image contains:
   - user `agent`: no password, no sudo, in group `docker` (root through Docker, accepted by `design.md`);
   - packages `git rsync curl ca-certificates jq zstd python3-venv docker.io docker-compose-v2 unattended-upgrades`;
@@ -31,7 +31,7 @@ Build, with one command and without root, the credential-free Ubuntu Server imag
 
 ## Constraints
 - Node built-in modules only (ADR-0002); pure plan and thin shell (`docs/architecture.md`).
-- Tools on the host: `virsh`, `virt-install` (with `--cloud-init`), `qemu-img`, `xorriso` (virt-install builds the seed ISO).
+- Tools on the host: `virsh`, `virt-install`, `qemu-img`, `xorriso` (the script builds the NoCloud seed ISO with it).
 - Build VM: 2 vCPU, 2 GiB RAM, so it fits next to the desktop (11 GiB here).
 
 ## Open questions
@@ -46,7 +46,8 @@ Ordered by cost of being wrong. Answers marked "assumed" were not confirmed by t
 | IMG-Q5 | Which pool holds the images? | Host config `libvirt.pool`; `scald` on this host, `default` in the defaults. | Wrong pool: one key. | assumed | The user keeps `/scald` for the VMs (HOST-Q4). |
 
 ## Decisions
-- IMG-D1 (by: agent): The build reports success through the serial console (`NBS-BUILD-OK <versions>`), read from the log file libvirt writes. Why: the host can't read the guest's disk without root (no `guestfish`), and a VM that powers off after a failure looks the same as a success otherwise. ADR: none.
+- IMG-D1 (by: agent, revised during the first real build): The guest writes its result (`NBS-BUILD-OK <versions>` or `NBS-BUILD-FAILED line N`) on a 1 MiB raw "status disk" the script creates, and on the serial console for humans. Why: the host can't read the guest's disk without root (no `guestfish`), a VM that powers off after a failure looks like a success, and libvirt's log daemon rewrites the console log as root, mode 600, so the script (running as the user) can't read it; a disk file is handed back to its owner when the VM stops. ADR: none.
+- IMG-D3 (by: agent, from review): The guest build runs as a oneshot systemd unit started after `cloud-final.service`, not inside cloud-init's `runcmd`; an `EXIT` trap reports any failure and powers off. Why: `cloud-init clean` run from inside cloud-init can be undone by cloud-init's last modules, which would break the first boot of every VM made from the image; and a build that dies without reporting would otherwise leave the host waiting. ADR: none.
 - IMG-D2 (by: agent): The image is flattened (`qemu-img convert`) into a standalone file. Why: VMs will use it as a backing file (step 4), so it must not depend on the upstream image staying in place. ADR: none.
 
 ## Rejected alternatives
@@ -59,8 +60,8 @@ Feature flag: none (nothing runs until the user runs the script)
 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| IMG-S1 | Config keys, user-data and guest script generators | IMG-R2, R6–R8 | Usable alone: generates text only | | | todo |
-| IMG-S2 | `build-base-image`: download, transient build VM, publish | IMG-R1, R3–R5 | Usable alone | | | todo |
+| IMG-S1 | Config keys, user-data and guest script generators | IMG-R2, R6–R8 | Usable alone: generates text only | not pushed yet (branch `feat/base-image`) | [report](../reports/IMG/S1-S2_2026-12-01-1638Z_base-image.md) | in review |
+| IMG-S2 | `build-base-image`: download, transient build VM, publish | IMG-R1, R3–R5 | Usable alone | same PR | same report | in review |
 
 ### Slicing rationale
 What goes into the image is pure text generation and fully testable without a VM; the script that drives libvirt depends on it. Both ship in one PR, as one commit series.
