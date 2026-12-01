@@ -1,0 +1,80 @@
+// Shared pure pieces of the host scripts' plans (docs/architecture.md: pure core, thin shell).
+// A plan is {stops, actions, notes}:
+// - stops: reasons the script must not change anything (it prints them and exits 1);
+// - actions: what the shell applies, in order; each has a `type` and its parameters (see describeAction);
+// - notes: what the user should know or do by hand.
+
+/** An empty plan. */
+export const emptyPlan = () => ({ stops: [], actions: [], notes: [] });
+
+/** Concatenates plans, keeping their order. */
+export const combinePlans = (...plans) => ({
+  stops: plans.flatMap((plan) => plan.stops ?? []),
+  actions: plans.flatMap((plan) => plan.actions ?? []),
+  notes: plans.flatMap((plan) => plan.notes ?? []),
+});
+
+const octal = (mode) => mode.toString(8);
+const ownership = ({ owner, group, mode }) => `${owner}:${group} ${octal(mode)}`;
+
+/**
+ * Plans one directory or file the script manages (HOST-R6): create it when missing, fix its owner
+ * and mode when they differ, never overwrite or delete it.
+ * @param {{path: string, kind: "dir"|"file", owner: string, group: string, mode: number, content?: string}} desired
+ * @param {{exists: boolean, unreadable?: boolean, kind?: string, owner?: string, group?: string, mode?: number}} observed
+ */
+export const planPath = (desired, observed) => {
+  if (observed.unreadable) return { ...emptyPlan(), notes: [`${desired.path}: cannot be checked without root`] };
+  if (!observed.exists) {
+    const type = desired.kind === "dir" ? "createDir" : "createFile";
+    return { ...emptyPlan(), actions: [{ type, ...desired }] };
+  }
+  if (observed.kind !== desired.kind) return { ...emptyPlan(), stops: [`${desired.path} exists but is not a ${desired.kind === "dir" ? "directory" : "file"}`] };
+  const differs = observed.owner !== desired.owner || observed.group !== desired.group || observed.mode !== desired.mode;
+  if (!differs) return emptyPlan();
+  return { ...emptyPlan(), actions: [{ type: "fixOwnerMode", path: desired.path, owner: desired.owner, group: desired.group, mode: desired.mode, from: ownership(observed) }] };
+};
+
+/** One line describing an action, for the printed plan. */
+export const describeAction = (action) => {
+  switch (action.type) {
+    case "installPackages":
+      return `install with apt-get: ${action.packages.join(" ")}`;
+    case "installNode":
+      return `download Node ${action.version} (${action.platform}) from nodejs.org, check its SHA-256, unpack into ${action.target}`;
+    case "pointLink":
+      return `point ${action.link} to ${action.target}`;
+    case "createAccount":
+      return `create system user ${action.name} (own group, no password, home ${action.home}, login shell ${action.shell})`;
+    case "setShell":
+      return `set the login shell of ${action.name} to ${action.shell}`;
+    case "appendLine":
+      return `add ${action.line} to ${action.path}`;
+    case "createDir":
+      return `create directory ${action.path} (${ownership(action)})`;
+    case "createFile":
+      return `create file ${action.path} (${ownership(action)})`;
+    case "replaceFile":
+      return `update ${action.path} to the current version (${ownership(action)})`;
+    case "fixOwnerMode":
+      return `fix ${action.path}: ${action.from} → ${ownership(action)}`;
+    case "addToGroup":
+      return `add user ${action.user} to group ${action.group} (effective at their next login)`;
+    case "initBareRepo":
+      return `create bare repo ${action.path} as ${action.owner} (group-readable)`;
+    case "setGitConfig":
+      return `set ${action.key} in ${action.repo}`;
+    case "fetchMain":
+      return `fetch main from origin into ${action.repo}`;
+    default:
+      throw new Error(`unknown action type: ${action.type}`);
+  }
+};
+
+/** The text printed for a plan: stops, numbered actions (or "Nothing to do."), notes. */
+export const formatPlan = (title, plan) => {
+  const stops = plan.stops.length ? ["Cannot continue:", ...plan.stops.map((stop) => `  - ${stop}`), ""] : [];
+  const actions = plan.actions.length ? ["Plan:", ...plan.actions.map((action, index) => `  ${index + 1}. ${describeAction(action)}`)] : ["Nothing to do."];
+  const notes = plan.notes.length ? ["", "Notes:", ...plan.notes.map((note) => `  - ${note}`)] : [];
+  return [title, "", ...stops, ...actions, ...notes].join("\n");
+};

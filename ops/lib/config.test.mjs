@@ -1,0 +1,98 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { hostNameFrom, mergeConfig, parseConfig } from "./config.mjs";
+
+const files = { defaults: "config/defaults.json", host: "config/hosts/box.json" };
+const defaults = {
+  paths: { root: "/srv/nbs" },
+  node: { version: "24.11.1", sha256: { "linux-x64": "a".repeat(64) } },
+  projects: {},
+};
+const parse = (host, overrides = {}) => parseConfig({ defaults, host, hostName: "box", files, ...overrides });
+
+test("HOST-R2: the host file overrides the defaults, key by key", () => {
+  const result = parse({ paths: { root: "/data/nbs" } });
+  assert.equal(result.ok, true);
+  assert.equal(result.config.root, "/data/nbs");
+  assert.equal(result.config.node.version, "24.11.1");
+});
+
+test("HOST-R2: an empty host file keeps every default", () => {
+  const result = parse({});
+  assert.deepEqual(result, {
+    ok: true,
+    config: { hostName: "box", root: "/srv/nbs", node: { version: "24.11.1", sha256: { "linux-x64": "a".repeat(64) } }, projects: [] },
+  });
+});
+
+test("HOST-R2: host name is --host when given, else the hostname in lowercase", () => {
+  assert.equal(hostNameFrom(undefined, "XTortank"), "xtortank");
+  assert.equal(hostNameFrom("Other", "XTortank"), "other");
+});
+
+test("HOST-R2: an invalid value names the file, the key and the reason", () => {
+  const result = parse({ paths: { root: "relative/path" } });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.errors, [{ file: files.host, key: "paths.root", reason: result.errors[0].reason }]);
+  assert.match(result.errors[0].reason, /absolute/);
+});
+
+test("HOST-R2: an error in the defaults names the defaults file", () => {
+  const result = parseConfig({ defaults: { ...defaults, node: { version: "24", sha256: {} } }, host: {}, hostName: "box", files });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.errors.map((error) => [error.file, error.key]), [[files.defaults, "node.version"]]);
+});
+
+test("HOST-R2: unknown keys are refused (typos would otherwise be silently ignored)", () => {
+  const result = parse({ path: { root: "/x" } });
+  assert.equal(result.ok, false);
+  assert.equal(result.errors[0].key, "path");
+});
+
+test("HOST-R2: / and paths with spaces or .. segments are refused as root", () => {
+  for (const root of ["/", "/srv/my nbs", "/srv/../etc", ""]) {
+    const result = parse({ paths: { root } });
+    assert.equal(result.ok, false, root);
+  }
+});
+
+test("HOST-R2: a file that is not a JSON object is refused", () => {
+  const result = parse([]);
+  assert.deepEqual(result.errors, [{ file: files.host, key: "(file)", reason: "must contain a JSON object" }]);
+});
+
+test("HOST-R7: projects are parsed with their GitHub owner and repo", () => {
+  const result = parse({ projects: { shop: { github: "someone/shop-app" } } });
+  assert.deepEqual(result.config.projects, [{ name: "shop", owner: "someone", repo: "shop-app" }]);
+});
+
+test("HOST-R7: a project name must be lowercase letters, digits and dashes, starting with a letter", () => {
+  for (const name of ["Shop", "1shop", "shop_app", "../etc"]) {
+    const result = parse({ projects: { [name]: { github: "someone/shop" } } });
+    assert.equal(result.ok, false, name);
+    assert.equal(result.errors[0].key, `projects.${name}`);
+  }
+});
+
+test("HOST-R7: a project needs github as owner/repo", () => {
+  for (const github of [undefined, "shop", "someone/shop/extra", "-x/shop"]) {
+    const result = parse({ projects: { shop: { github } } });
+    assert.equal(result.ok, false, String(github));
+    assert.equal(result.errors[0].key, "projects.shop.github");
+  }
+});
+
+test("mergeConfig does not change its inputs", () => {
+  const base = { a: { b: 1 } };
+  const merged = mergeConfig(base, { a: { c: 2 } });
+  assert.deepEqual(base, { a: { b: 1 } });
+  assert.deepEqual(merged, { a: { b: 1, c: 2 } });
+});
+
+test("HOST-R2: the repo's own config files parse", () => {
+  const read = (path) => JSON.parse(readFileSync(new URL(`../../config/${path}`, import.meta.url), "utf8"));
+  const result = parseConfig({ defaults: read("defaults.json"), host: read("hosts/xtortank.json"), hostName: "xtortank", files });
+  assert.equal(result.ok, true, JSON.stringify(result.errors));
+  assert.equal(result.config.root, "/srv/nbs");
+});

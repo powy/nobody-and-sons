@@ -1,0 +1,32 @@
+# Configuration
+
+JSON files read by the scripts in `ops/` ([ADR-0002](../docs/adr/0002-node-built-in-modules-only.md)). JSON has no comments: every key is explained here. No secret ever goes in these files.
+
+- `defaults.json`: values for every host.
+- `hosts/<host>.json`: one file per machine, merged over the defaults key by key. `<host>` is the machine's hostname in lowercase, or the `--host` option of the scripts. A missing host file stops the scripts: create it (even as `{}`) to declare a machine.
+
+Unknown keys are refused, so a typo is never silently ignored.
+
+## Keys
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `paths.root` | absolute path | `/srv/nbs` | The factory's root folder: bare repos, archive, review index ([HOST-Q4](../docs/specs/HOST-host-install.md)). Owned by `factory`, readable by group `factory`. Not the VM disks: those go to a libvirt pool. |
+| `node.version` | `"major.minor.patch"` | current Node 24 LTS | Release of the factory's own Node, installed by `install-host` in `/opt/nbs` ([ADR-0004](../docs/adr/0004-factory-node-runtime.md)). |
+| `node.sha256` | object | one entry per platform | SHA-256 of `node-v<version>-<platform>.tar.xz`, by platform (`linux-x64`, `linux-arm64`), from the release's `SHASUMS256.txt`. The download is refused if it does not match. |
+| `projects` | object | `{}` | Projects on this host, by name (lowercase letters, digits, dashes, starting with a letter). Usually set in the host file. |
+| `projects.<name>.github` | `"owner/repo"` | — | The project's GitHub repo. Its backup repo is `<owner>/<name>-nbs-backup`. |
+
+## Updating the factory's Node
+1. Take the new version's checksums from `https://nodejs.org/dist/v<version>/SHASUMS256.txt` (lines ending in `linux-x64.tar.xz` and `linux-arm64.tar.xz`).
+2. Change `node.version` and `node.sha256` in `defaults.json`, through a PR.
+3. Run `sudo /opt/nbs/node/bin/node ops/install-host.mjs` on each host: it unpacks the new release and switches `/opt/nbs/node`. The old release stays in `/opt/nbs` for rollback.
+
+## Example host file
+```json
+{
+  "projects": {
+    "shop": { "github": "someone/shop" }
+  }
+}
+```

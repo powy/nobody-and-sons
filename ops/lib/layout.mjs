@@ -1,0 +1,32 @@
+// Fixed names and paths of the factory on a host. What varies per host is in config/ (ADR-0002).
+
+/** The service account the VMs push through (AGENTS.md invariants). */
+export const FACTORY = "factory";
+/** Its home: holds only ~/.ssh/authorized_keys. */
+export const FACTORY_HOME = "/var/lib/factory";
+/** GitHub tokens, one file per project and use (ADR-0003). */
+export const TOKENS_DIR = "/etc/nbs/tokens";
+/** The factory's Node (ADR-0004): releases are unpacked here, `node` links to the current one. */
+export const NODE_BASE = "/opt/nbs";
+export const NODE_LINK = `${NODE_BASE}/node`;
+export const NODE_BIN = `${NODE_LINK}/bin/node`;
+/** Where git-shell lands when apt installs Git, before it can be found on the PATH. */
+export const DEFAULT_GIT_SHELL = "/usr/bin/git-shell";
+
+/** Node's name for this machine's platform, or null when the factory does not support it. */
+export const nodePlatform = (arch) => ({ x64: "linux-x64", arm64: "linux-arm64" })[arch] ?? null;
+
+/** Folder name of an unpacked Node release, as in the official tarball. */
+export const nodeReleaseFolder = (version, platform) => `node-v${version}-${platform}`;
+
+/** Download URL of an official Node release. */
+export const nodeReleaseUrl = (version, platform) => `https://nodejs.org/dist/v${version}/${nodeReleaseFolder(version, platform)}.tar.xz`;
+
+/** Paths of one project under the factory's root folder. */
+export const projectPaths = (root, project) => ({
+  bareRepo: `${root}/${project}.git`,
+  archive: `${root}/archive/${project}`,
+  state: `${root}/archive/${project}/state`,
+  projectToken: `${TOKENS_DIR}/${project}-project`,
+  backupToken: `${TOKENS_DIR}/${project}-backup`,
+});
