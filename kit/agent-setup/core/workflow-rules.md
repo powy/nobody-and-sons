@@ -102,4 +102,4 @@ The squash message only follows the PR if the project is set up for it: GitHub's
 - An ADR is never rewritten after merge: a change of mind is a new ADR that **supersedes** the old one, whose status is updated to point to it.
 - Spec decision and ADR reference each other (`RFD-D3` ↔ `ADR-0007`).
 
-Never push or open a PR without asking.
+Ask before the first push of a branch and before opening a PR. Once its PR is open, push a complete correction to that branch without asking.

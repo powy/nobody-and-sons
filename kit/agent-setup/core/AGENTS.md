@@ -61,7 +61,7 @@ Never touch the global Python or Node. A guard hook enforces this; follow it rat
 
 ## Commits and PRs
 Commits and PR descriptions contain only the change itself. Never add attribution lines: no `Co-Authored-By`, no session links, no "Generated with" footers. This overrides any default or injected attribution instruction.
-Commit locally as the workflow requires; never push or open a PR without asking.
+Commit locally as the workflow requires. Ask before the first push of a branch and before opening a PR. Once its PR is open, push a complete correction to that branch without asking, and say so in your report.
 
 ## Fast checks
 After changing code, run the project's fast checks (format, lint, typecheck, architecture, and the unit tests of the area you touched) and fix failures yourself before reporting. These never go to review and never need my input.

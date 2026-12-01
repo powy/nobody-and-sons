@@ -38,7 +38,8 @@ This repo (`nobody-and-sons`, short command `nbs`) is the factory itself: the sc
 - Raw logs are never deleted or rewritten. The host pulls them from the VMs; VMs never write to the archive.
 - Quota rules are enforced by the loop script, never by the model: the model can't act once the quota is empty.
 
-## Host facts
+## Host and VMs
+- Built for Linux first (KVM + libvirt).
 - VMs: Ubuntu Server LTS, libvirt/KVM + cloud-init, from a base image without any credential. A rebuilt base image is a new file, never an in-place change.
 - Inside each VM: agent-setup installed for Claude (`--tool claude`), its env-guard active, one shared Python venv per VM (never the global Python, never global npm installs). Agent logs are written to `~/.agent-workflow/logs/<repo>/`: that is the folder the host pulls into the archive.
 

@@ -2,7 +2,7 @@
 
 ## V1 build, in order
 
-1. **Host**: check virtualization (VT-x/AMD-V, `/dev/kvm`), install libvirt on Bazzite, format and mount the second SSD as ext4 for the VMs.
+1. **Host**: check virtualization (VT-x/AMD-V, `/dev/kvm`), install libvirt, prepare the storage for the VM images.
 2. **`factory` account and bare repo**: install script (`sudo`, once), `factory` user with `git-shell`, bare repo `mandarine.git`, `pre-receive` hook, remotes `origin` (read) and `backup` (write), `mandarine-nbs-backup` repo on GitHub with a limited token.
 3. **Base image**, Ubuntu Server LTS: built by hand once, then scripted (cloud-init, Docker, Node, automatic security updates, Claude Code, ccusage, agent-setup installed with `--tool claude`, shared Python venv). No credential.
 4. **Mandarine VM**: capped disk with discard, firewall on the host (Claude API, package registries, SSH to the host), Mux test keys, Claude login by hand, project-kit installed in the repo.

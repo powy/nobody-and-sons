@@ -75,8 +75,8 @@ Loop: a service relaunches the director headless every few minutes; each turn st
 
 ## Host and VMs
 
-- Tortank, first host: Bazzite with desktop, used remotely. KVM + libvirt.
-- SSD 1 (128 GB): system, bare repos, archive. SSD 2 (128 GB, ext4): VM images only, each VM disk capped, with discard enabled.
+- Built for Linux first: KVM + libvirt.
+- Each VM disk has a size cap, with discard enabled.
 - VMs: Ubuntu Server LTS, one per project, from a base image without any credential. Docker inside the VM for tests. Claude login done once by hand per VM.
 - Inside each VM: agent-setup installed for Claude, its env-guard active, one shared Python venv. Agent logs go to `~/.agent-workflow/logs/<repo>/`, which the host pulls into the archive.
 - A project lives on one host. Configuration per host.
