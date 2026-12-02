@@ -12,7 +12,11 @@
 
 ## To settle during the build
 
-- [ ] Factory overlay of the kit: replace "When to stop" and "Commits and PRs" in `kit/agent-setup/core/AGENTS.md` with the autonomy rules of `design.md`; in the slice skill, base = previous slice or `main`, never rebase.
+- [ ] V1 works without a host orchestrator: the user works inside the VM and holds the meetings with the director there (`design.md`); one Linux user (`agent`) per VM, a second one maybe later.
+- [ ] Host Git helper for the user (`nbs pr`): bring a branch pushed by a VM from the bare repo into the user's checkout, push it to GitHub, open the PR; and the way back after a merge.
+- [ ] Dotfiles update in a running VM: re-apply the host's committed dotfiles over SSH (same source as IMG-R9), without rebuilding the image.
+- [ ] Log backup from the VMs before the hourly service exists (step 6): not urgent.
+- [ ] Factory overlay of the agent configuration: the dotfiles are the source of truth (IMG-Q6); the overlay holds only the VM-specific part (no prompts, IMG-R12; unattended env-guard, IMG-Q7). The kit's "When to stop" and "Commits and PRs" replacement in `kit/agent-setup/core/AGENTS.md` with the autonomy rules of `design.md`; in the slice skill, base = previous slice or `main`, never rebase.
 - [ ] Templates: pre-PR report (reviewed SHA, reading path slice by slice, doubts, estimated review time), meeting report, proposal card, feature card (script-readable header).
 - [ ] How the director launches a feature agent: exact command, heartbeat, timeout, attempts before "blocked".
 - [ ] How meeting decisions reach the director (interactive session or file edits).
