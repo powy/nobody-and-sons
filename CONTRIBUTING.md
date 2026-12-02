@@ -10,6 +10,16 @@ fix/pre-receive-deletion
 ```
 Branches are short-lived and start from `main`.
 
+### Where checkouts live
+On the host, the factory's checkouts share one workspace folder instead of sitting side by side with other projects:
+```
+nobody-and-sons/
+  factory/              this repo, main checkout
+  instance/             the instance repo (nbs-instance)
+  worktrees/<branch>/   one git worktree per branch worked on in parallel, named after the branch without its type
+```
+Add a worktree from `factory/`: `git worktree add ../worktrees/<name> <branch>`. Never put one inside the repo: `node --test` and searches would see every copy.
+
 ## Commits on your branch
 One clear line in English saying what the commit does. No required format: branch commits disappear when the PR is squash-merged.
 

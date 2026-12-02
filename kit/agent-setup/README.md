@@ -64,7 +64,7 @@ The scripts of this setup only use Node's built-in modules: running them with th
 In `core/agents/<name>.md`, add any of these frontmatter lines, then re-install: `claude-model: sonnet`, `codex-model: <model>`, `antigravity-model: flash|pro`, `vibe-model: <model>`. Without them, each agent uses the session's model. A strong model is worth it for the arbiter; reviewers can be cheaper.
 
 ## Personal archive
-Everything raw stays outside the repos under `~/.agent-workflow/logs/<repo>/`: agent-log, session logs and transcript copies, commit detail files, review ledgers, raw test outputs. Nothing there is deleted.
+Everything raw stays outside the repos under `~/.agent-workflow/logs/<repo>/`: agent-log, session logs and transcript copies, commit detail files, review ledgers, raw test outputs. Nothing there is deleted. `<repo>` is the name of the `origin` remote (without `.git`), else the main checkout's folder: every checkout of a repo, worktrees included, logs to the same folder.
 
 `node ~/.agent-workflow/bin/archive-logs.mjs` adds the files changed since the last run, plus the tools' own transcripts (`~/.claude/projects`, `~/.codex/sessions`, `~/.vibe/logs`), to a new archive in `~/.agent-workflow/archive/`: a read-only `.tar.gz` and a manifest with the SHA-256 of every file. Monthly; a session-start hook reminds you after 30 days. Set `AGENT_ARCHIVE_DIR` to a synced folder, or back up the archive folder. The logs contain everything you typed: keep the backup private.
 
