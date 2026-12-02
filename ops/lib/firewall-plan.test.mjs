@@ -126,3 +126,29 @@ test("VM-R5: not root, a missing tool or no libvirt network stops the script", (
   assert.match(planVmFirewall({ ...fresh(), commands: { ...fresh().commands, nft: null } }).stops[0], /missing tools: nft/);
   assert.match(planVmFirewall({ ...fresh(), network: { error: "not found" } }).stops[0], /libvirt network default: not found/);
 });
+
+// Added after review (the tests above are the approved ones, unchanged).
+test("VM-D10: the host answers a VM on its bridge address (and DHCP broadcast) only", () => {
+  const input = chain(rules(), "input");
+  const lines = input.trim().split("\n").map((line) => line.trim());
+  assert.equal(lines[1], 'iifname "virbr0" ct state established,related accept');
+  assert.equal(lines[2], 'iifname "virbr0" ip daddr != { 192.168.122.1, 255.255.255.255 } counter drop', "before any accept of DNS or DHCP");
+});
+
+test("VM-D10: fail closed and gapless — libvirt requires the unit, reload is one transaction, after nftables.service", () => {
+  const unit = firewallUnit();
+  assert.match(unit, /^RequiredBy=libvirtd\.service$/m);
+  assert.match(unit, new RegExp(`^ExecReload=/usr/sbin/nft -f ${RULES_PATH}$`, "m"));
+  assert.match(unit, /^After=nftables\.service$/m);
+});
+
+test("VM-R8: a changed unit alone is rewritten and reloaded; a disabled unit alone is enabled", () => {
+  assert.deepEqual(types(planVmFirewall({ ...installed(), unitFile: { exists: true, content: "old" } })), ["writeFile", "daemonReload", "restartUnit"]);
+  assert.deepEqual(types(planVmFirewall({ ...installed(), unitEnabled: false })), ["enableUnit"]);
+});
+
+test("VM-R8: --remove on a host without the firewall does nothing", () => {
+  const plan = planVmFirewall({ ...fresh(), remove: true });
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.notes[0], /nothing to remove/);
+});

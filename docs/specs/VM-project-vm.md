@@ -83,11 +83,11 @@ Ordered by cost of being wrong.
 
   Why: the user wants a log backup before step 6, and nothing in the VM is backed up today. ADR: none.
 
-- VM-D10 (by: agent, approved by the user at the VM-S3a gate, 2026-12-02): The VM firewall is two nftables tables owned by the factory, written by `sudo node ops/vm-firewall.mjs` to `/etc/nbs/vm-firewall.nft` and loaded by `nbs-vm-firewall.service` (a oneshot ordered before `network-pre.target` and `libvirtd`, so an autostarted VM is never unfiltered).
-  - `inet nbs_vm`: from `virbr0`, the host accepts replies to its own connections, DNS, DHCP, and SSH to the bridge address only. Through the host, private and reserved IPv4 ranges (the LAN, Docker's networks) and all IPv6 are dropped.
+- VM-D10 (by: agent, approved by the user at the VM-S3a gate, 2026-12-02): The VM firewall is two nftables tables owned by the factory, written by `sudo node ops/vm-firewall.mjs` to `/etc/nbs/vm-firewall.nft` and loaded by `nbs-vm-firewall.service`. The unit is a oneshot ordered before `network-pre.target` and `libvirtd`, after `nftables.service`, and required by `libvirtd`. It fails closed: when the rules can't be loaded, libvirt doesn't start, so no VM runs unfiltered.
+  - `inet nbs_vm`: from `virbr0`, the host accepts replies to its own connections, then only its bridge address (and the DHCP broadcast) for DNS, DHCP and SSH. Through the host, private and reserved IPv4 ranges (the LAN, Docker's networks) and all IPv6 are dropped.
   - `bridge nbs_vm`: frames from one VM to another on `virbr0` are dropped.
-  - Both chains only drop, at a priority before the others (`filter - 10`), with `policy accept`. What they don't drop is still decided by libvirt's NAT rules and Docker's, which stay untouched; nothing flushes the ruleset.
-  - The file declares then deletes the factory's tables before re-creating them, so loading it again is safe. `--remove` stops the unit, which deletes the tables.
+  - The chains only drop, with `policy accept`. The `inet` chains run at `filter - 10`, the bridge chain at `filter`; a drop is final at any priority. What they don't drop is still decided by libvirt's NAT rules and Docker's, which stay untouched; nothing flushes the ruleset.
+  - The file declares, deletes and re-creates the factory's tables in one `nft -f` transaction, so a reload (`ExecReload`) never leaves a gap, and a failed load keeps the old rules. New rules are checked with `nft --check` before they reach their path. `--remove` stops the unit alone (libvirt keeps running), which deletes the tables.
 
   Why: ADR-0005 (open internet, nothing else); `ufw` is disabled on this host; a table of its own is independent of the firewall backend libvirt uses. ADR: [ADR-0005](../adr/0005-vm-open-internet.md).
 

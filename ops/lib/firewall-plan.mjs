@@ -24,6 +24,9 @@ export const planVmFirewall = (facts) => {
     ...(facts.remove || !facts.network.error ? [] : [`libvirt network default: ${facts.network.error} (virsh net-info default)`]),
   ];
   if (stops.length) return { ...emptyPlan(), stops };
+  if (facts.remove && !facts.unitFile.exists && !facts.unitEnabled && facts.tablesLoaded.length === 0) {
+    return { ...emptyPlan(), notes: ["no VM firewall installed: nothing to remove"] };
+  }
   if (facts.remove) {
     return {
       ...emptyPlan(),

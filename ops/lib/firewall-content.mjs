@@ -62,6 +62,7 @@ export const firewallRules = ({ bridge, hostAddress }) => {
     "  chain input {",
     "    type filter hook input priority filter - 10; policy accept;",
     `    ${fromVm} ct state established,related accept`,
+    `    ${fromVm} ip daddr != { ${hostAddress}, 255.255.255.255 } counter drop`,
     `    ${fromVm} udp dport { 53, 67 } accept`,
     `    ${fromVm} tcp dport 53 accept`,
     `    ${fromVm} ip daddr ${hostAddress} tcp dport 22 accept`,
@@ -88,8 +89,9 @@ export const firewallRules = ({ bridge, hostAddress }) => {
 };
 
 /**
- * The systemd unit: a oneshot that loads RULES_PATH before the network and libvirt come up (so an
- * autostarted VM never runs unfiltered) and deletes the factory's tables when stopped.
+ * The systemd unit: a oneshot that loads RULES_PATH before the network and libvirt come up, required by
+ * libvirtd (an autostarted VM never runs unfiltered: no rules, no libvirt), reloaded in one transaction,
+ * and deleting the factory's tables when stopped.
  * @returns {string}
  */
 export const firewallUnit = () =>
@@ -100,6 +102,7 @@ export const firewallUnit = () =>
     "DefaultDependencies=no",
     "Wants=network-pre.target",
     "Before=network-pre.target libvirtd.service",
+    "After=nftables.service",
     "Conflicts=shutdown.target",
     "Before=shutdown.target",
     "",
@@ -107,9 +110,13 @@ export const firewallUnit = () =>
     "Type=oneshot",
     "RemainAfterExit=yes",
     `ExecStart=/usr/sbin/nft -f ${RULES_PATH}`,
+    // The file replaces the factory's tables in one transaction: a reload never leaves the VMs unfiltered.
+    `ExecReload=/usr/sbin/nft -f ${RULES_PATH}`,
     ...TABLES.map(({ family, name }) => `ExecStop=-/usr/sbin/nft delete table ${family} ${name}`),
     "",
     "[Install]",
     "WantedBy=multi-user.target",
+    // Fail closed (VM-D10): libvirt doesn't start, so no VM starts, when the rules can't be loaded.
+    "RequiredBy=libvirtd.service",
     "",
   ].join("\n");

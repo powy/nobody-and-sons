@@ -79,15 +79,15 @@ export const describeAction = (action) => {
     case "writeFile":
       return `write ${action.path} (root, mode ${action.mode.toString(8)})`;
     case "checkRules":
-      return `check ${action.path} without loading it: nft --check --file ${action.path}`;
+      return `check the new rules without loading them (nft --check --file ${action.path}.new), then put them in place`;
     case "daemonReload":
       return "make systemd read the new unit: systemctl daemon-reload";
     case "enableUnit":
       return `start ${action.unit} at every boot: systemctl enable ${action.unit}`;
     case "restartUnit":
-      return `load the rules now: systemctl restart ${action.unit}`;
+      return `load the rules now, in one transaction: systemctl reload-or-restart ${action.unit}`;
     case "stopUnit":
-      return `delete the factory's tables: systemctl stop ${action.unit}`;
+      return `delete the factory's tables, leaving libvirt running: systemctl stop --job-mode=ignore-dependencies ${action.unit}`;
     case "disableUnit":
       return `no longer at boot: systemctl disable ${action.unit}`;
     case "makeDir":

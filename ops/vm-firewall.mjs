@@ -3,7 +3,7 @@
 // VM-R5, VM-D10). Root only: it writes /etc/nbs/vm-firewall.nft and a systemd unit, and loads nftables rules.
 //
 // Usage: sudo node ops/vm-firewall.mjs [--remove] [--dry-run]
-import { mkdirSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { parseArgs } from "node:util";
 import { parseNetworkAddress } from "./lib/create-vm-plan.mjs";
@@ -62,28 +62,52 @@ const observe = (remove) => {
   };
 };
 
-// The file is written next to its target, then renamed over it: a reader never sees half a file.
-const writeFileAtomically = ({ path, content, mode }) => {
+const staged = (path) => `${path}.new`;
+
+// A fresh file next to the target (a stale one is removed first, so the mode is always ours), synced to disk.
+const writeStaged = ({ path, content, mode }) => {
   mkdirSync(dirname(path), { recursive: true, mode: 0o755 });
-  const temporary = `${path}.new`;
-  writeFileSync(temporary, content, { mode });
-  renameSync(temporary, path);
+  rmSync(staged(path), { force: true });
+  const fd = openSync(staged(path), "wx", mode);
+  try {
+    writeSync(fd, content);
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+};
+
+// Renamed over the target, then the folder synced: after a power loss the file is the old one or the new one.
+const install = (path) => {
+  renameSync(staged(path), path);
+  const dir = openSync(dirname(path), "r");
+  try {
+    fsyncSync(dir);
+  } finally {
+    closeSync(dir);
+  }
 };
 
 const applyFirewallAction = async (action) => {
   switch (action.type) {
+    // The rules reach their path only after nft accepted them (checkRules): a failed check leaves the old
+    // file, so the next run plans the change again. Other files are installed at once.
     case "writeFile":
-      return writeFileAtomically(action);
+      writeStaged(action);
+      return action.path === RULES_PATH ? undefined : install(action.path);
     case "checkRules":
-      return run("nft", ["--check", "--file", action.path]);
+      run("nft", ["--check", "--file", staged(action.path)]);
+      return install(action.path);
     case "daemonReload":
       return run("systemctl", ["daemon-reload"]);
     case "enableUnit":
       return run("systemctl", ["enable", action.unit]);
+    // Reload when running (ExecReload: one transaction, no gap), start otherwise.
     case "restartUnit":
-      return run("systemctl", ["restart", action.unit]);
+      return run("systemctl", ["reload-or-restart", action.unit]);
+    // libvirtd requires the unit: ignoring dependencies stops the firewall alone, not libvirt.
     case "stopUnit":
-      return run("systemctl", ["stop", action.unit]);
+      return run("systemctl", ["stop", "--job-mode=ignore-dependencies", action.unit]);
     case "disableUnit":
       return run("systemctl", ["disable", action.unit]);
     default:
