@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { BUILD_UNIT, CHEZMOI_DATA, DOTFILES_PENDING, FAILURE_MARKER, MANAGED_SETTINGS, PACKAGES, SUCCESS_MARKER, buildMetaData, buildUserData, guestBuildScript } from "./base-image-content.mjs";
+import { existsSync } from "node:fs";
+import { BUILD_UNIT, CHEZMOI_DATA, VM_LAYER, DOTFILES_PENDING, FAILURE_MARKER, MANAGED_SETTINGS, PACKAGES, SUCCESS_MARKER, buildMetaData, buildUserData, guestBuildScript } from "./base-image-content.mjs";
 
 const inputs = {
   arch: "x64",
@@ -111,4 +112,49 @@ test("IMG-R12: the VM's managed settings run Claude Code without permission prom
 test("IMG-R13: the build proves the tools work before reporting success", () => {
   for (const check of ["codex --version", 'test -z "$(mise ls --missing)"', 'test -z "$(chezmoi diff --exclude=scripts)"', 'node -e "process.exit(require(process.argv[1]).permissions?.ask?.length ? 1 : 0)" ~/.claude/settings.json']) assert.ok(script.includes(check), check);
   assert.ok(script.indexOf("mise ls --missing") < script.lastIndexOf(SUCCESS_MARKER));
+});
+
+const layerInputs = {
+  ...inputs,
+  vmLayer: [
+    { target: "/home/agent/.claude/skills/director/SKILL.md", mode: "644", base64: Buffer.from("---\nname: director\n---\n").toString("base64") },
+    { target: "/usr/local/bin/nbs-director", mode: "755", base64: Buffer.from("#!/bin/bash\necho hi\n").toString("base64") },
+  ],
+};
+const layerScript = guestBuildScript(layerInputs);
+
+test("IMG-R14: the factory's VM layer is the director skill and its launcher, both present in this repo", () => {
+  assert.deepEqual(VM_LAYER.map((file) => [file.source, file.target, file.mode]), [
+    ["skills/director/SKILL.md", "/home/agent/.claude/skills/director/SKILL.md", "644"],
+    ["skills/director/nbs-director", "/usr/local/bin/nbs-director", "755"],
+  ]);
+  for (const file of VM_LAYER) assert.ok(existsSync(new URL(`../../${file.source}`, import.meta.url)), file.source);
+});
+
+test("IMG-R14: each layer file is written from its content, root-owned with its mode, after the dotfiles are applied", () => {
+  execFileSync("bash", ["-n"], { input: layerScript });
+  const applied = layerScript.indexOf("chezmoi apply");
+  for (const file of layerInputs.vmLayer) {
+    const write = layerScript.indexOf(`printf '%s' '${file.base64}' | base64 -d > ${file.target}`);
+    assert.ok(write > applied, `${file.target} written after chezmoi apply`);
+    assert.ok(layerScript.includes(`chown root:root ${file.target}`), `${file.target} owned by root`);
+    assert.ok(layerScript.includes(`chmod ${file.mode} ${file.target}`), `${file.target} mode ${file.mode}`);
+  }
+  assert.match(layerScript, /install -d -m 755 -o root -g root \/home\/agent\/\.claude\/skills\/director/);
+});
+
+test("IMG-R13, R14: the validation checks the layer: the skill is there, the launcher is valid bash", () => {
+  assert.match(layerScript, /test -s \/home\/agent\/\.claude\/skills\/director\/SKILL\.md/);
+  assert.match(layerScript, /bash -n \/usr\/local\/bin\/nbs-director/);
+  assert.ok(layerScript.indexOf("bash -n /usr/local/bin/nbs-director") < layerScript.indexOf("cloud-init clean"));
+});
+
+// Added after review (the IMG-R14 tests above are the approved ones, unchanged).
+test("IMG-R14: folders the build creates in the agent's home stay the agent's; only the skill's own folder is root's", () => {
+  const skills = layerScript.indexOf("install -d -o agent -g agent /home/agent/.claude/skills\n");
+  const leaf = layerScript.indexOf("install -d -m 755 -o root -g root /home/agent/.claude/skills/director");
+  assert.ok(skills > 0 && skills < leaf, "~/.claude/skills created as the agent, before the root-owned leaf");
+  assert.ok(layerScript.includes("install -d -o agent -g agent /home/agent/.claude\n"));
+  assert.ok(!layerScript.includes("install -d -m 755 -o root -g root /usr/local/bin"), "nothing outside the home is created");
+  assert.ok(layerScript.includes("test -s /usr/local/bin/nbs-director"), "every file is checked for content");
 });

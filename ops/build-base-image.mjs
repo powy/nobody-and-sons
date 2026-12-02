@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { REQUIRED_TOOLS, parsePoolActive, parsePoolPath, planBaseImage, stampOf } from "./lib/base-image-plan.mjs";
+import { VM_LAYER } from "./lib/base-image-content.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { SECURE_PATH, applyPlan, findCommand } from "./lib/host.mjs";
 import { ubuntuArch, ubuntuImageFile } from "./lib/layout.mjs";
@@ -49,10 +50,12 @@ const observePool = (pool) => {
 };
 
 const git = (...args) => execFileSync("git", ["-C", repoDir, ...args], { encoding: "utf8", env: { PATH: SECURE_PATH } });
+const gitBytes = (dir, ...args) => execFileSync("git", ["-C", dir, ...args], { env: { PATH: SECURE_PATH }, stdio: ["ignore", "pipe", "pipe"] });
+const firstErrorLine = (error) => (error.stderr?.toString() || error.message).split("\n")[0];
 
 const observeRepo = () => {
   try {
-    return { repo: { commit: git("rev-parse", "HEAD").trim(), dirty: git("status", "--porcelain", "--", "config", "ops").trim() !== "" } };
+    return { repo: { commit: git("rev-parse", "HEAD").trim(), dirty: git("status", "--porcelain", "--", "config", "ops", "skills") /* skills: the VM layer's source (IMG-R14) */.trim() !== "" } };
   } catch (error) {
     return { repo: { error: error.message.split("\n")[0] } };
   }
@@ -60,19 +63,30 @@ const observeRepo = () => {
 
 // IMG-R9, R7: only the committed files of your dotfiles go into the image (git archive), never ignored or local ones.
 const observeDotfiles = (source) => {
-  const gitIn = (...args) => execFileSync("git", ["-C", source, ...args], { env: { PATH: SECURE_PATH }, stdio: ["ignore", "pipe", "pipe"] });
+  const gitIn = (...args) => gitBytes(source, ...args);
   try {
     return {
       dotfiles: { source, commit: gitIn("rev-parse", "HEAD").toString().trim(), dirty: gitIn("status", "--porcelain").toString().trim() !== "" },
       dotfilesArchiveBase64: gitIn("archive", "--format=tar.gz", "HEAD").toString("base64"),
     };
   } catch (error) {
-    return { dotfiles: { source, error: (error.stderr?.toString() || error.message).split("\n")[0] }, dotfilesArchiveBase64: "" };
+    return { dotfiles: { source, error: firstErrorLine(error) }, dotfilesArchiveBase64: "" };
   }
 };
 
+// IMG-R14: the factory's VM files at the manifest's commit (like the dotfiles: never local changes).
+const observeVmLayer = (commit) =>
+  VM_LAYER.map((file) => {
+    try {
+      return { ...file, base64: gitBytes(repoDir, "show", `${commit}:${file.source}`).toString("base64") };
+    } catch (error) {
+      return { source: file.source, error: firstErrorLine(error) };
+    }
+  });
+
 const observe = (config) => {
   const pool = observePool(config.libvirtPool);
+  const repo = observeRepo();
   const arch = ubuntuArch(process.arch);
   const upstream = pool.path && arch ? `${pool.path}/${ubuntuImageFile(config.baseImage.ubuntuRelease, config.baseImage.ubuntuBuild, arch)}` : null;
   return {
@@ -81,8 +95,9 @@ const observe = (config) => {
     commands: Object.fromEntries(REQUIRED_TOOLS.map((name) => [name, findCommand(name)])),
     pool,
     upstreamExists: upstream ? existsSync(upstream) : false,
-    ...observeRepo(),
+    ...repo,
     ...observeDotfiles(config.dotfilesSource ?? join(homedir(), ".local", "share", "chezmoi")),
+    vmLayer: repo.repo.commit ? observeVmLayer(repo.repo.commit) : [],
   };
 };
 

@@ -116,3 +116,12 @@ test("IMG-R9: the dotfiles archive is what the build VM receives", () => {
 test("IMG-R10: a missing chezmoi checksum for this architecture stops the script", () => {
   assert.match(planBaseImage({ ...config, chezmoi: { version: "2.74.2", sha256: {} } }, facts, stamp).stops[0], /chezmoi\.sha256 has no checksum for amd64/);
 });
+
+test("IMG-R14: an unreadable VM layer file stops the script; readable ones go into the guest script", () => {
+  const unreadable = planBaseImage(config, { ...facts, vmLayer: [{ source: "skills/director/SKILL.md", error: "no such file" }] }, stamp);
+  assert.match(unreadable.stops[0], /cannot read skills\/director\/SKILL\.md from the repo \(IMG-R14\): no such file/);
+  const layer = [{ source: "skills/director/nbs-director", target: "/usr/local/bin/nbs-director", mode: "755", base64: "IyEvYmluL2Jhc2gK" }];
+  const seed = planBaseImage(config, { ...facts, vmLayer: layer }, stamp).actions.find((action) => action.type === "writeSeed");
+  const script = Buffer.from(seed.userData.match(/path: \/opt\/nbs\/build\/build\.sh[\s\S]*?content: (\S+)/)[1], "base64").toString("utf8");
+  assert.ok(script.includes("IyEvYmluL2Jhc2gK"));
+});
