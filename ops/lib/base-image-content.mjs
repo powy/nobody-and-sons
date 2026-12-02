@@ -49,12 +49,17 @@ const APT = "apt-get -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confd
  * @param {{arch: string, node: {version, sha256}, claudeCode: {version, sha256}, ccusage: {version}, chezmoi: {version, sha256},
  *   vmLayer?: Array<{target: string, mode: string, base64: string}>}} inputs vmLayer: VM_LAYER with each file's content (IMG-R14)
  */
-export const guestBuildScript = ({ arch, node, claudeCode, ccusage, chezmoi }) => {
+export const guestBuildScript = ({ arch, node, claudeCode, ccusage, chezmoi, vmLayer = [] }) => {
   const platform = nodePlatform(arch);
   const nodeFolder = nodeReleaseFolder(node.version, platform);
   const agentHome = `/home/${AGENT}`;
   const asAgent = (command) => `runuser -u ${AGENT} -- env HOME=${agentHome} PATH=/opt/nbs/node/bin:${agentHome}/.local/bin:/usr/local/bin:/usr/bin:/bin bash -euo pipefail -c '${command}'`;
   const chezmoiArch = ubuntuArch(arch);
+  const layerDirs = [...new Set(vmLayer.map((file) => file.target.slice(0, file.target.lastIndexOf("/"))))].filter((dir) => dir.startsWith(`${agentHome}/`));
+  const layerWrites = vmLayer.flatMap((file) => [`printf '%s' '${file.base64}' | base64 -d > ${file.target}`, `chown root:root ${file.target}`, `chmod ${file.mode} ${file.target}`]);
+  const skill = vmLayer.find((file) => file.target.endsWith("/SKILL.md"));
+  const launcher = vmLayer.find((file) => file.target.startsWith("/usr/local/bin/"));
+  const layerChecks = [...(skill ? [`test -s ${skill.target}`] : []), ...(launcher ? [`bash -n ${launcher.target}`] : [])];
   return `#!/bin/bash
 # Base image build (docs/specs/IMG-base-image.md). Runs once, as root, in a throwaway build VM,
 # after cloud-init has finished (nbs-build.service), so cleaning cloud-init's state is final.
@@ -136,6 +141,9 @@ if grep -qF "${DOTFILES_PENDING}" ${agentHome}/.local/share/nbs/dotfiles-apply.l
   exit 1
 fi
 
+# The factory's files (IMG-R14): from the repo, root-owned, after the dotfiles so chezmoi never manages them.
+${[...layerDirs.map((dir) => `install -d -m 755 -o root -g root ${dir}`), ...layerWrites].join("\n")}
+
 # The VM's own Claude Code layer (IMG-R12): no permission prompts; root-owned, above the dotfiles.
 install -d -m 755 /etc/claude-code
 printf '%s' '${MANAGED_SETTINGS.trim()}' > /etc/claude-code/managed-settings.json
@@ -147,6 +155,7 @@ ${asAgent("python3 -m venv ~/.agent-workflow/venv")}
 # Proof the tools work, not just exist (IMG-R13): versions, no missing mise tool, the dotfiles fully applied.
 ${asAgent(`claude --version | grep -F ${claudeCode.version}; codex --version; mise --version; test -z "$(mise ls --missing)"; test -z "$(chezmoi diff --exclude=scripts)"; node -e "process.exit(require(process.argv[1]).permissions?.ask?.length ? 1 : 0)" ~/.claude/settings.json; mise ls > ~/.local/share/nbs/mise-tools.txt`)}
 
+${layerChecks.length ? `# The factory's files are in place and usable (IMG-R14).\n${layerChecks.join("\n")}\n` : ""}
 # No credential, no cache and no identity left behind (IMG-R7).
 rm -rf ${agentHome}/.npm ${agentHome}/.cache /opt/nbs/build /etc/systemd/system/nbs-build.service
 ${APT} clean

@@ -10,6 +10,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { REQUIRED_TOOLS, parsePoolActive, parsePoolPath, planBaseImage, stampOf } from "./lib/base-image-plan.mjs";
+import { VM_LAYER } from "./lib/base-image-content.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { SECURE_PATH, applyPlan, findCommand } from "./lib/host.mjs";
 import { ubuntuArch, ubuntuImageFile } from "./lib/layout.mjs";
@@ -52,7 +53,7 @@ const git = (...args) => execFileSync("git", ["-C", repoDir, ...args], { encodin
 
 const observeRepo = () => {
   try {
-    return { repo: { commit: git("rev-parse", "HEAD").trim(), dirty: git("status", "--porcelain", "--", "config", "ops").trim() !== "" } };
+    return { repo: { commit: git("rev-parse", "HEAD").trim(), dirty: git("status", "--porcelain", "--", "config", "ops", "skills").trim() !== "" } };
   } catch (error) {
     return { repo: { error: error.message.split("\n")[0] } };
   }
@@ -71,6 +72,16 @@ const observeDotfiles = (source) => {
   }
 };
 
+// IMG-R14: the factory's VM files, as committed (like the dotfiles: never local changes).
+const observeVmLayer = () =>
+  VM_LAYER.map((file) => {
+    try {
+      return { ...file, base64: execFileSync("git", ["-C", repoDir, "show", `HEAD:${file.source}`], { env: { PATH: SECURE_PATH }, stdio: ["ignore", "pipe", "pipe"] }).toString("base64") };
+    } catch (error) {
+      return { source: file.source, error: (error.stderr?.toString() || error.message).split("\n")[0] };
+    }
+  });
+
 const observe = (config) => {
   const pool = observePool(config.libvirtPool);
   const arch = ubuntuArch(process.arch);
@@ -83,6 +94,7 @@ const observe = (config) => {
     upstreamExists: upstream ? existsSync(upstream) : false,
     ...observeRepo(),
     ...observeDotfiles(config.dotfilesSource ?? join(homedir(), ".local", "share", "chezmoi")),
+    vmLayer: observeVmLayer(),
   };
 };
 

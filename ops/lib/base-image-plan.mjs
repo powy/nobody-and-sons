@@ -46,6 +46,7 @@ const planChecks = (config, facts) => {
     ...checksums,
     ...(facts.repo.error ? [`cannot read the repo with git: ${facts.repo.error}`] : []),
     ...(facts.dotfiles.error ? [`cannot read your dotfiles at ${facts.dotfiles.source} with git (IMG-R9): ${facts.dotfiles.error}`] : []),
+    ...(facts.vmLayer ?? []).filter((file) => file.error).map((file) => `cannot read ${file.source} from the repo (IMG-R14): ${file.error}`),
   ];
 };
 
@@ -67,7 +68,8 @@ export const imageManifest = (config, facts, stamp) => ({
  * The plan that builds one new base image (pure).
  * @param {object} config parsed config (ops/lib/config.mjs)
  * @param {object} facts platform, arch, commands (name → path|null), pool ({path, active, writable} or {error}),
- *   upstreamExists, repo ({commit, dirty}), dotfiles ({source, commit, dirty} or {source, error}), dotfilesArchiveBase64
+ *   upstreamExists, repo ({commit, dirty}), dotfiles ({source, commit, dirty} or {source, error}), dotfilesArchiveBase64,
+ *   vmLayer (VM_LAYER entries with base64 content, or {source, error}: IMG-R14)
  * @param {string} stamp from stampOf(now)
  */
 export const planBaseImage = (config, facts, stamp) => {
@@ -77,7 +79,7 @@ export const planBaseImage = (config, facts, stamp) => {
   const { ubuntuRelease, ubuntuBuild } = config.baseImage;
   const upstream = `${facts.pool.path}/${ubuntuImageFile(ubuntuRelease, ubuntuBuild, arch)}`;
   const paths = buildPaths(facts.pool.path, stamp);
-  const script = guestBuildScript({ arch: facts.arch, node: config.node, claudeCode: config.claudeCode, ccusage: config.ccusage, chezmoi: config.chezmoi });
+  const script = guestBuildScript({ arch: facts.arch, node: config.node, claudeCode: config.claudeCode, ccusage: config.ccusage, chezmoi: config.chezmoi, vmLayer: facts.vmLayer ?? [] });
   // IMG-R3: a file already in the pool is checked again before every build: anyone who can write there could have replaced it.
   const download = facts.upstreamExists
     ? [{ type: "verifyImage", sha256: config.baseImage.sha256[arch], path: upstream }]

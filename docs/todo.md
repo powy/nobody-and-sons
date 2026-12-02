@@ -16,7 +16,8 @@
 - [ ] Host Git helper for the user (`nbs pr`): bring a branch pushed by a VM from the bare repo into the user's checkout, push it to GitHub, open the PR; and the way back after a merge.
 - [ ] Dotfiles update in a running VM: re-apply the host's committed dotfiles over SSH (same source as IMG-R9), without rebuilding the image.
 - [x] Log backup from the VMs before the hourly service exists: `ops/pull-vm-logs.mjs`, by hand (VM-R10, VM-D9). The hourly service (step 6) will run the same copy as `factory`, with an archive quota or its own filesystem, and update the `design.md` archive layout with an ADR (VM-D9).
-- [ ] Install the director skill and `nbs-director` in the VMs (base image or `provision-vm`); today they were copied by hand into the first VM (VM-D8). Generate a default `~/director/<project>/goals.md` when a project is set up.
+- [x] Install the director skill and `nbs-director` in the VMs: in the base image (IMG-R14). The first VM still has its hand-copied files until it is rebuilt.
+- [ ] Generate a default `~/director/<project>/goals.md` when a project is set up.
 - [ ] Before a second VM: libvirt's `clean-traffic` filter on each VM's interface (no forged MAC, IP or ARP toward the host), in `create-vm` (VM-S3a review).
 - [ ] Meeting skill: the user stops the director by hand and holds the meeting with it (VM-D8).
 - [ ] `create-vm`: write the user's `~/.ssh/config` entry itself (today it only prints it), and an option to change the user's key on an existing VM by re-seeding it (VM-D6). Principle: a command typed the same way each time becomes a script that prints what it runs.
