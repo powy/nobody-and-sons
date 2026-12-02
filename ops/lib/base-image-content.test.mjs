@@ -109,6 +109,6 @@ test("IMG-R12: the VM's managed settings run Claude Code without permission prom
 });
 
 test("IMG-R13: the build proves the tools work before reporting success", () => {
-  for (const check of ["codex --version", 'test -z "$(mise ls --missing)"', 'test -z "$(chezmoi diff --exclude=scripts)"']) assert.ok(script.includes(check), check);
+  for (const check of ["codex --version", 'test -z "$(mise ls --missing)"', 'test -z "$(chezmoi diff --exclude=scripts)"', 'node -e "process.exit(require(process.argv[1]).permissions?.ask?.length ? 1 : 0)" ~/.claude/settings.json']) assert.ok(script.includes(check), check);
   assert.ok(script.indexOf("mise ls --missing") < script.lastIndexOf(SUCCESS_MARKER));
 });

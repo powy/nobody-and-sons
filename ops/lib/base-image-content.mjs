@@ -135,7 +135,7 @@ chmod 644 /etc/claude-code/managed-settings.json
 ${asAgent("python3 -m venv ~/.agent-workflow/venv")}
 
 # Proof the tools work, not just exist (IMG-R13): versions, no missing mise tool, the dotfiles fully applied.
-${asAgent(`claude --version | grep -F ${claudeCode.version}; codex --version; mise --version; test -z "$(mise ls --missing)"; test -z "$(chezmoi diff --exclude=scripts)"; mise ls > ~/.local/share/nbs/mise-tools.txt`)}
+${asAgent(`claude --version | grep -F ${claudeCode.version}; codex --version; mise --version; test -z "$(mise ls --missing)"; test -z "$(chezmoi diff --exclude=scripts)"; node -e "process.exit(require(process.argv[1]).permissions?.ask?.length ? 1 : 0)" ~/.claude/settings.json; mise ls > ~/.local/share/nbs/mise-tools.txt`)}
 
 # No credential, no cache and no identity left behind (IMG-R7).
 rm -rf ${agentHome}/.npm ${agentHome}/.cache /opt/nbs/build /etc/systemd/system/nbs-build.service
