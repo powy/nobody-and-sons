@@ -64,6 +64,17 @@ runcmd:
 /** The cloud-init meta-data: the instance ID changes with each VM created, so a new VM gets a new identity. */
 export const vmMetaData = (project, stamp) => `instance-id: ${vmName(project)}-${stamp}\nlocal-hostname: ${vmName(project)}\n`;
 
+/**
+ * VM-D5: what an SSH error means while create-vm waits for a new VM, for the user; null when there is nothing to add.
+ * A refused key is normal for a moment (sshd answers before the first-boot script installs your key), so waiting goes on.
+ * @param {string} stderr ssh's error output
+ */
+export const sshWaitHint = (stderr) => {
+  if (/Permission denied \(publickey/.test(stderr)) return "your key is refused for now (normal until the first-boot script has run; if it lasts, check ssh-add -l)";
+  if (/REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed/.test(stderr)) return "its host key differs from the recorded one (known_hosts file)";
+  return null;
+};
+
 /** The entry to add to your ~/.ssh/config to reach the VM as `ssh nbs-<project>` (printed, never written). */
 export const userSshEntry = (project, address, knownHostsFile) =>
-  [`Host ${vmName(project)}`, `  HostName ${address}`, `  User ${AGENT}`, `  UserKnownHostsFile ${knownHostsFile}`].join("\n");
+  [`Host ${vmName(project)}`, `  HostName ${address}`, `  User ${AGENT}`, `  UserKnownHostsFile ${knownHostsFile}`, "  ForwardAgent no"].join("\n");

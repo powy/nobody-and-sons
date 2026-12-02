@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { REQUIRED_TOOLS, newestBaseImage, parseDomainAddress, parseNetworkAddress, planCreateVm } from "./create-vm-plan.mjs";
-import { firstBootScript, userSshEntry, vmMetaData, vmUserData } from "./vm-content.mjs";
+import { firstBootScript, sshWaitHint, userSshEntry, vmMetaData, vmUserData } from "./vm-content.mjs";
 
 const config = {
   hostName: "box",
@@ -21,6 +21,7 @@ const facts = {
   diskExists: false,
   userPublicKey: userKey,
   userPublicKeyPath: "/home/me/.ssh/id_ed25519.pub",
+  userKeyUsable: true,
   hostAddress: "192.168.122.1",
 };
 const stamp = "20261202T1000Z";
@@ -76,10 +77,26 @@ test("VM-R3: the user-data creates no user and allows no password; meta-data giv
 });
 
 test("VM-Q5: the SSH entry printed for the user logs in as agent with the VM's recorded host key", () => {
-  assert.equal(userSshEntry("shop", "192.168.122.50", "/vm/nbs-shop.known_hosts"), "Host nbs-shop\n  HostName 192.168.122.50\n  User agent\n  UserKnownHostsFile /vm/nbs-shop.known_hosts");
+  assert.equal(userSshEntry("shop", "192.168.122.50", "/vm/nbs-shop.known_hosts"), "Host nbs-shop\n  HostName 192.168.122.50\n  User agent\n  UserKnownHostsFile /vm/nbs-shop.known_hosts\n  ForwardAgent no");
 });
 
 test("VM-R1: addresses are read from virsh output", () => {
   assert.equal(parseNetworkAddress("<network><ip address='192.168.122.1' netmask='255.255.255.0'>"), "192.168.122.1");
   assert.equal(parseDomainAddress(" vnet0      52:54:00:aa:bb:cc    ipv4         192.168.122.50/24\n"), "192.168.122.50");
+});
+
+test("VM-D5: a key that can't be used without a terminal stops the script before anything is created, but not a run that creates nothing", () => {
+  const plan = planCreateVm(config, { ...facts, userKeyUsable: false }, stamp);
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops[0], /can't be used without a terminal: load it with ssh-add/);
+  const existing = planCreateVm(config, { ...facts, userKeyUsable: false, domainExists: true }, stamp);
+  assert.deepEqual(existing.stops, []);
+  assert.match(existing.notes[0], /already exists/);
+});
+
+test("VM-D5: while waiting, a refused key or a changed host key is explained; other errors just mean the VM is not up yet", () => {
+  assert.match(sshWaitHint("agent@192.168.122.5: Permission denied (publickey)."), /refused for now.*ssh-add -l/);
+  assert.match(sshWaitHint("Host key verification failed."), /host key differs/);
+  assert.equal(sshWaitHint("ssh: connect to host 192.168.122.5 port 22: Connection refused"), null);
+  assert.equal(sshWaitHint("cat: .ssh/nbs_push.pub: No such file or directory"), null);
 });

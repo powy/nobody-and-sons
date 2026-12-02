@@ -15,7 +15,10 @@
 - [ ] V1 works without a host orchestrator: the user works inside the VM and holds the meetings with the director there (`design.md`); one Linux user (`agent`) per VM, a second one maybe later.
 - [ ] Host Git helper for the user (`nbs pr`): bring a branch pushed by a VM from the bare repo into the user's checkout, push it to GitHub, open the PR; and the way back after a merge.
 - [ ] Dotfiles update in a running VM: re-apply the host's committed dotfiles over SSH (same source as IMG-R9), without rebuilding the image.
-- [ ] Log backup from the VMs before the hourly service exists (step 6): not urgent.
+- [ ] **Next:** log backup from the VMs before the hourly service exists (step 6): pull `~/.agent-workflow/logs/` and `~/director/` from each VM to the host, copying only, deleting nothing.
+- [ ] Install the director skill and `nbs-director` in the VMs (base image or `provision-vm`); today they were copied by hand into the first VM (VM-D8). Generate a default `~/director/<project>/goals.md` when a project is set up.
+- [ ] Meeting skill: the user stops the director by hand and holds the meeting with it (VM-D8).
+- [ ] `create-vm`: write the user's `~/.ssh/config` entry itself (today it only prints it), and an option to change the user's key on an existing VM by re-seeding it (VM-D6). Principle: a command typed the same way each time becomes a script that prints what it runs.
 - [ ] Factory overlay of the agent configuration: the dotfiles are the source of truth (IMG-Q6); the overlay holds only the VM-specific part (no prompts, IMG-R12; unattended env-guard, IMG-Q7). The kit's "When to stop" and "Commits and PRs" replacement in `kit/agent-setup/core/AGENTS.md` with the autonomy rules of `design.md`; in the slice skill, base = previous slice or `main`, never rebase.
 - [ ] Templates: pre-PR report (reviewed SHA, reading path slice by slice, doubts, estimated review time), meeting report, proposal card, feature card (script-readable header).
 - [ ] How the director launches a feature agent: exact command, heartbeat, timeout, attempts before "blocked".

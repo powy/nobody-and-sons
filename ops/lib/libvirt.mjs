@@ -7,17 +7,26 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { join } from "node:path";
 import { SECURE_PATH } from "./host.mjs";
+import { sshWaitHint } from "./vm-content.mjs";
 
 export const LIBVIRT_URI = "qemu:///system";
 
 const DOWNLOAD_TIMEOUT_MS = 60 * 60 * 1000;
 const POLL_INTERVAL_MS = 15 * 1000;
 
+// VM-D5: SSH_AUTH_SOCK is passed on so that ssh can use the keys loaded in your ssh-agent.
+const toolEnvironment = () => ({
+  PATH: SECURE_PATH,
+  LANG: "C.UTF-8",
+  HOME: process.env.HOME,
+  ...(process.env.SSH_AUTH_SOCK ? { SSH_AUTH_SOCK: process.env.SSH_AUTH_SOCK } : {}),
+});
+
 /** Runs a tool with SECURE_PATH and returns its output (stderr goes to the console). */
 export const tool = (command, args, { capture = true, quiet = false } = {}) =>
   execFileSync(command, args, {
     encoding: "utf8",
-    env: { PATH: SECURE_PATH, LANG: "C.UTF-8", HOME: process.env.HOME },
+    env: toolEnvironment(),
     stdio: ["ignore", capture ? "pipe" : "inherit", quiet ? "pipe" : "inherit"],
   });
 
@@ -206,7 +215,8 @@ const defineVm = ({ name, disk, seedIso, memoryMiB, vcpus, osVariant }) => {
   );
 };
 
-const SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=yes"];
+// Never forward your agent or anything else to a VM, whatever ~/.ssh/config says (the agent is root there).
+const SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=yes", "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes"];
 
 const domainAddress = (name) => {
   try {
@@ -220,6 +230,7 @@ const domainAddress = (name) => {
 // The VM's host key is recorded on first contact, on the host's own bridge (trust on first use, local network only).
 const waitForVm = async ({ name, pushKeyFile, knownHostsFile, timeoutMinutes }) => {
   const deadline = Date.now() + timeoutMinutes * 60 * 1000;
+  const shown = new Set();
   for (;;) {
     const address = domainAddress(name);
     if (address) {
@@ -236,8 +247,13 @@ const waitForVm = async ({ name, pushKeyFile, knownHostsFile, timeoutMinutes }) 
             return;
           }
         }
-      } catch {
-        // not up yet, or its first boot is still running
+      } catch (error) {
+        // Not up yet, or its first boot is still running: wait, but say why once per kind of error (VM-D5).
+        const hint = sshWaitHint(String(error.stderr ?? ""));
+        if (hint && !shown.has(hint)) {
+          shown.add(hint);
+          console.log(`  ${name} answers at ${address}: ${hint}; still waiting`);
+        }
       }
     }
     if (Date.now() > deadline) throw new Error(`${name} did not answer over SSH within ${timeoutMinutes} min: virsh console ${name} shows its boot`);
