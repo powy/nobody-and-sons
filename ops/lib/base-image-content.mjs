@@ -107,7 +107,9 @@ install -m 755 /tmp/chezmoi/chezmoi /usr/local/bin/chezmoi
 rm -rf /tmp/chezmoi /tmp/chezmoi.tar.gz
 HOME=/root chezmoi --version | grep -F ${chezmoi.version}  # chezmoi refuses to start without HOME, which systemd leaves unset for root
 install -d -o ${AGENT} -g ${AGENT} ${agentHome}/.local ${agentHome}/.local/share ${agentHome}/.local/share/chezmoi
-runuser -u ${AGENT} -- tar -xzf ${DOTFILES_ARCHIVE} -C ${agentHome}/.local/share/chezmoi
+# The archive is root-only (0600): unpacked by root, then given to the agent.
+tar -xzf ${DOTFILES_ARCHIVE} -C ${agentHome}/.local/share/chezmoi --no-same-owner
+chown -R ${AGENT}:${AGENT} ${agentHome}/.local
 ${asAgent(`chezmoi init --no-tty --promptBool ${CHEZMOI_PROFILES}`)}
 ${asAgent(`chezmoi apply --no-tty 2>&1 | tee ~/.local/share/nbs/dotfiles-apply.log`).replace("bash -euo pipefail -c '", "bash -euo pipefail -c 'mkdir -p ~/.local/share/nbs; ")}
 if grep -qF "${DOTFILES_PENDING}" ${agentHome}/.local/share/nbs/dotfiles-apply.log; then

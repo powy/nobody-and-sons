@@ -90,7 +90,7 @@ test("IMG-R10: chezmoi is downloaded at the pinned version and checked", () => {
 
 test("IMG-R9, R11: the dotfiles are applied as the agent, without prompts, common profile only", () => {
   assert.equal(CHEZMOI_PROFILES, "workstation=false,desktop=false,gaming=false,factoryVm=true");
-  assert.match(script, /runuser -u agent -- tar -xzf \/opt\/nbs\/build\/dotfiles\.tar\.gz -C \/home\/agent\/\.local\/share\/chezmoi/);
+  assert.match(script, /^tar -xzf \/opt\/nbs\/build\/dotfiles\.tar\.gz -C \/home\/agent\/\.local\/share\/chezmoi --no-same-owner\nchown -R agent:agent \/home\/agent\/\.local$/m, "the archive is root-only: root unpacks, the agent owns the result");
   assert.match(script, new RegExp(`runuser -u agent -- .*chezmoi init --no-tty --promptBool ${CHEZMOI_PROFILES}`));
   assert.match(script, /runuser -u agent -- .*chezmoi apply --no-tty/);
   assert.ok(script.indexOf("chezmoi apply") > script.indexOf("claude-code-releases"), "the pinned Claude Code is installed first, so the dotfiles skip it");
