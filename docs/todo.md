@@ -2,11 +2,11 @@
 
 ## V1 build, in order
 
-1. **Host**: check virtualization (VT-x/AMD-V, `/dev/kvm`), install libvirt, prepare the storage for the VM images.
-2. **`factory` account and bare repo**: install script (`sudo`, once), `factory` user with `git-shell`, bare repo `mandarine.git`, `pre-receive` hook, remotes `origin` (read) and `backup` (write), `mandarine-nbs-backup` repo on GitHub with a limited token.
+1. **Host** (done 2026-12-01): virtualization, libvirt and VM storage were already in place; the checks become part of `install-host` (HOST spec).
+2. **`factory` account and bare repo** (spec: `docs/specs/HOST-host-install.md`): install scripts, `factory` user with `git-shell`, bare repo `<project>.git`, `pre-receive` hook, remotes `origin` (read) and `backup` (write), `<project>-nbs-backup` repo on GitHub, two limited tokens per project (ADR-0003).
 3. **Base image**, Ubuntu Server LTS: built by hand once, then scripted (cloud-init, Docker, Node, automatic security updates, Claude Code, ccusage, agent-setup installed with `--tool claude`, shared Python venv). No credential.
-4. **Mandarine VM**: capped disk with discard, firewall on the host (Claude API, package registries, SSH to the host), Mux test keys, Claude login by hand, project-kit installed in the repo.
-5. **First run by hand**: one feature agent on a single Mandarine task, to validate the whole chain (branch, slices, pre-PR report, archive, review, PR). Measure consumption.
+4. **First project VM**: capped disk with discard, firewall on the host (Claude API, package registries, SSH to the host), test keys, Claude login by hand, project-kit installed in the repo.
+5. **First run by hand**: one feature agent on a single task of the first project, to validate the whole chain (branch, slices, pre-PR report, archive, review, PR). Measure consumption.
 6. **Hourly service and index**: rsync of logs and state, ccusage, commit and push of the archive, push of branches to the backup repo, generation of `to-review.md`.
 7. **Director**: short loop, quota rules in the script, state files, proposals, meeting report.
 

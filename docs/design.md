@@ -7,7 +7,7 @@ Versioned record of the decisions taken while designing the factory (November 20
 Agents move my projects forward around the clock. I review, decide and learn twice a day without writing the code myself, while keeping full understanding of what was done and why.
 
 - Priority: a factory that runs correctly. Costs come second.
-- V1: one project (Mandarine Media), one VM, one director, two meetings a day.
+- V1: one project (to be chosen), one VM, one director, two meetings a day.
 
 ## Names
 
@@ -30,7 +30,7 @@ Agents move my projects forward around the clock. I review, decide and learn twi
 Files, in a per-project state folder inside the VM, outside the repo (copied every hour to `archive/<project>/state/`):
 
 - `vision.md`: the long-term goal, without feature detail. Set by the user, or drafted by the director for validation.
-- `axes.md`: the improvement axes (Mandarine: video, interface, team tools, compatibility, quality).
+- `axes.md`: the improvement axes.
 - `roadmap.md`: the ordered list of validated features.
 - `features/<id>.md`: one card per feature, with its status.
 
@@ -67,11 +67,11 @@ Loop: a service relaunches the director headless every few minutes; each turn st
 3. The user reviews, pushes the branch to GitHub under their own account, opens the PR and squash-merges (`nbs pr`, to come).
 4. The host fetches `main` from GitHub after each merge.
 
-- No GitHub credential, personal key or production secret in a VM. Test keys only (Mux). A rule forbidding to read `.env` is not a protection.
+- No GitHub credential, personal key or production secret in a VM. Test keys only (third-party sandbox keys). A rule forbidding to read `.env` is not a protection.
 - Firewall on the host, not in the VM (the agent is root in its VM through Docker): outbound limited to the Claude API, package registries and SSH to the host; nothing to the LAN.
-- Two identities on the host: `factory` (service account, token limited to `*-nbs-backup` repos, nobody logs in) and the user (their usual credentials, unreadable by `factory` and the VMs).
+- Two identities on the host: `factory` (service account, nobody logs in; per project, a read-only token on the project repo to fetch `main` and a read-write token on its `-nbs-backup` repo, [ADR-0003](adr/0003-factory-reads-the-project-repo.md)) and the user (their usual credentials, unreadable by `factory` and the VMs; member of group `factory` to read the bare repos and the archive).
 - From the second project on: one Git user per project.
-- Install: a script run once with `sudo` creates `factory`, its folders and the systemd units (`User=factory`).
+- Install: `ops/install-host.mjs` (once per machine, with `sudo`) creates `factory`, its folders and its own Node runtime ([ADR-0004](adr/0004-factory-node-runtime.md)); `ops/add-project.mjs <project>` adds a project. Both are idempotent. The systemd units (`User=factory`) come with the hourly service.
 
 ## Host and VMs
 
@@ -87,8 +87,8 @@ Loop: a service relaunches the director headless every few minutes; each turn st
 
 ```
 /srv/nbs/
-  mandarine.git/                           bare repo (remotes: origin, backup)
-  archive/mandarine/
+  <project>.git/                           bare repo (remotes: origin, backup)
+  archive/<project>/
     <UTC date-time>-<ticket>-<slug>/       pre-pr-report.md, pr-text.md, logs/
     state/                                 director files
   index/to-review.md                       review queue
