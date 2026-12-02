@@ -65,6 +65,20 @@ runcmd:
 export const vmMetaData = (project, stamp) => `instance-id: ${vmName(project)}-${stamp}\nlocal-hostname: ${vmName(project)}\n`;
 
 /**
+ * VM-D5: options of every ssh the host scripts run to a VM: no terminal, a recorded host key only,
+ * nothing forwarded (the agent is root in the VM), and a stalled VM ends the connection.
+ */
+export const VM_SSH_OPTIONS = [
+  "-o", "BatchMode=yes",
+  "-o", "ConnectTimeout=5",
+  "-o", "ServerAliveInterval=15",
+  "-o", "ServerAliveCountMax=4",
+  "-o", "StrictHostKeyChecking=yes",
+  "-o", "ForwardAgent=no",
+  "-o", "ClearAllForwardings=yes",
+];
+
+/**
  * VM-D5: what an SSH error means while create-vm waits for a new VM, for the user; null when there is nothing to add.
  * A refused key is normal for a moment (sshd answers before the first-boot script installs your key), so waiting goes on.
  * @param {string} stderr ssh's error output

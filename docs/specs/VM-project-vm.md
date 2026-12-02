@@ -26,7 +26,7 @@ Create, with a few commands, the VM where one project's agents work, from the la
   - `~/.claude/projects/` (Claude Code's raw transcripts) into `vm-logs/claude/`;
   - `~/director/<project>/` into `state/`.
 
-  The plan prints the exact `rsync` commands, and `--dry-run` doesn't contact the VM.
+  The plan prints the exact `rsync` commands, and `--dry-run` doesn't contact the VM. Rules: VM-D9.
 
 ## Open questions
 Ordered by cost of being wrong.
@@ -70,12 +70,16 @@ Ordered by cost of being wrong.
 
   Why: the user wants it to keep working unattended, and the brief and the director's state are not part of the project. ADR: none.
 
-- VM-D9 (by: agent, 2026-12-02): `pull-vm-logs` copies only, from the host side ("raw logs are never deleted or rewritten"; "VMs never write to the archive").
+- VM-D9 (by: agent, 2026-12-02, after review): `pull-vm-logs` copies only, from the host side ("raw logs are never deleted or rewritten"; "VMs never write to the archive"). The VM is treated as hostile.
   - No `--delete`, on either side.
-  - A file that changed on the VM is copied again, and the archive keeps the previous copy as `<name>.~<UTC stamp>~`. So a log rewritten in the VM never overwrites what was archived.
-  - Symbolic links are skipped, and files over 200 MB too (a VM can't fill the host disk with one file).
-  - SSH as in VM-D5: batch mode, the host key recorded by `create-vm`, and no forwarding.
-  - It runs as the user, not `factory`, until the hourly service exists; `--dest` works before `install-host` has made `<root>/archive/`.
+  - A file that changed on the VM is copied again. The archive's previous copy moves to `history/<UTC stamp to the second>/`, outside the trees the VM writes into, so the VM can't choose or forge backup names. A run stops if its history folder already exists.
+  - Symbolic links are skipped, and files over 200 MB are skipped and named. `--no-inc-recursive` and `--timeout=120` are set.
+  - SSH options are shared with `create-vm` (VM-D5): batch mode, the recorded host key, nothing forwarded, keep-alives so a stalled VM ends the run.
+  - rsync exits 23 and 24 (unreadable or vanished files) don't stop the other copies; the run ends with exit 1 after a 23.
+  - **Trust assumption:** the host's rsync has the January 2025 fixes for malicious servers (CVE-2024-12084–12088, 12747). Ubuntu 24.04's `3.2.8-0ubuntu0.24.04.1` has them (its changelog lists them).
+  - **Disk:** a VM can still fill the archive with many files under the cap, or by touching files so that each run keeps one more copy. Today the run only stops below 5 GiB free. A separate filesystem or a quota for `<root>/archive` belongs to step 6.
+  - **Layout:** `archive/<project>/` gets `vm-logs/agent-workflow/`, `vm-logs/claude/`, `state/` and `history/`. `design.md` shows `state/` only; its layout is updated with an ADR when step 6 settles the final archive layout.
+  - It runs as the user, not `factory`, until the hourly service exists. `--dest` works before `install-host` has made `<root>/archive/`.
 
   Why: the user wants a log backup before step 6, and nothing in the VM is backed up today. ADR: none.
 

@@ -3,12 +3,21 @@
 // changed, and nothing in the archive is deleted or overwritten (VM-D9).
 import { projectPaths } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
-import { vmName } from "./vm-content.mjs";
+import { VM_SSH_OPTIONS, vmName } from "./vm-content.mjs";
 
 export const REQUIRED_TOOLS = ["virsh", "rsync", "ssh", "ssh-keygen", "ssh-add"];
 
 /** A file larger than this is skipped (a VM must not be able to fill the host's disk with one file). */
 const MAX_FILE_SIZE = "200M";
+
+/** Below this much free space in the archive folder's filesystem, nothing is copied. */
+export const MIN_FREE_BYTES = 5 * 1024 ** 3;
+
+/** UTC stamp to the second, naming one run's history folder (VM-D9). */
+export const runStamp = (date) => date.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+
+/** Where one run keeps the archive's previous copies of the files it replaces: outside every tree the VM writes into. */
+export const historyDir = (dest, stamp) => `${dest}/history/${stamp}`;
 
 /**
  * What is copied, from the VM's `agent` home (relative paths) into the project's archive folder (VM-D9).
@@ -21,8 +30,9 @@ export const pullSources = (project) => [
 ];
 
 /**
- * The rsync command for one source. Copies only: no --delete; a file that changed on the VM is copied
- * again and the archive's previous copy is kept as `<name>.~<stamp>~`. Symbolic links are skipped.
+ * The rsync command for one source (VM-D9). Copies only: no --delete. A file that changed on the VM is copied
+ * again; the archive's previous copy moves to this run's history folder, whose names the VM can't choose.
+ * Symbolic links are skipped; files over the size cap are skipped and named.
  * @param {{address: string, knownHostsFile: string, source: {from: string, to: string}, dest: string, stamp: string}} inputs
  */
 export const rsyncArgs = ({ address, knownHostsFile, source, dest, stamp }) => [
@@ -32,11 +42,14 @@ export const rsyncArgs = ({ address, knownHostsFile, source, dest, stamp }) => [
   "--chmod=D750,F640",
   `--max-size=${MAX_FILE_SIZE}`,
   "--backup",
-  `--suffix=.~${stamp}~`,
+  `--backup-dir=${historyDir(dest, stamp)}/${source.to}`,
+  "--no-inc-recursive",
+  "--timeout=120",
   "--ignore-missing-args",
   "--itemize-changes",
+  "--info=skip1",
   "--rsh",
-  `ssh -o BatchMode=yes -o ConnectTimeout=10 -o StrictHostKeyChecking=yes -o UserKnownHostsFile=${knownHostsFile} -o ForwardAgent=no -o ClearAllForwardings=yes`,
+  ["ssh", ...VM_SSH_OPTIONS, "-o", `UserKnownHostsFile=${knownHostsFile}`].join(" "),
   `agent@${address}:${source.from}`,
   `${dest}/${source.to}/`,
 ];
@@ -49,11 +62,15 @@ const planChecks = (config, project, facts) => {
     ...(missingTools.length ? [`missing tools: ${missingTools.join(", ")} (Debian: rsync, openssh-client, libvirt-clients)`] : []),
     ...(project && !facts.domainRunning ? [`${name} is not running (virsh start ${name}): nothing to copy from`] : []),
     ...(project && facts.domainRunning && !facts.address ? [`${name} has no IPv4 address yet (virsh domifaddr ${name} --source lease)`] : []),
-    ...(project && !facts.knownHostsExists ? [`no recorded host key for ${name} at ${facts.knownHostsFile}: it is written by create-vm`] : []),
+    ...(facts.poolError ? [`libvirt pool ${config.libvirtPool}: ${facts.poolError} (is your user in group libvirt?)`] : []),
+    ...(project && !facts.poolError && /\s/.test(facts.knownHostsFile) ? [`${facts.knownHostsFile}: a path with spaces can't be passed to rsync's ssh`] : []),
+    ...(project && !facts.poolError && !facts.knownHostsExists ? [`no recorded host key for ${name} at ${facts.knownHostsFile}: it is written by create-vm`] : []),
     ...(facts.userKeyUsable === false ? ["your SSH key can't be used without a terminal: load it with ssh-add (VM-D5)"] : []),
     // The default folder comes from add-project; a folder given with --dest is created when missing.
     ...(facts.dest.exists || facts.dest.explicit ? [] : [`${facts.dest.path} does not exist: run install-host and add-project first, or give another folder with --dest`]),
     ...(facts.dest.exists && !facts.dest.writable ? [`${facts.dest.path} is not writable by you`] : []),
+    ...(facts.freeBytes !== null && facts.freeBytes < MIN_FREE_BYTES ? [`only ${Math.floor(facts.freeBytes / 1024 ** 2)} MiB free for ${facts.dest.path}: at least ${MIN_FREE_BYTES / 1024 ** 3} GiB needed`] : []),
+    ...(facts.historyExists ? [`${facts.historyPath} already exists: wait a second and run again`] : []),
   ];
 };
 
@@ -61,9 +78,10 @@ const planChecks = (config, project, facts) => {
  * The plan that copies one project VM's logs and director files into the archive (pure).
  * @param {object} config parsed config (ops/lib/config.mjs)
  * @param {object} facts projectName, commands, domainRunning, address, knownHostsFile, knownHostsExists,
- *   userKeyUsable (false, true or null when it can't be told), dest ({path, exists, writable, explicit}),
- *   existingDirs (the dest sub-folders that already exist)
- * @param {string} stamp UTC stamp (stampOf)
+ *   poolError (null when the libvirt pool was read), userKeyUsable (false, true or null when it can't be told),
+ *   dest ({path, exists, writable, explicit}), freeBytes (in dest's filesystem, or null), existingDirs (the dest
+ *   sub-folders that already exist), historyPath and historyExists (this run's history folder)
+ * @param {string} stamp UTC stamp to the second (runStamp)
  */
 export const planPullLogs = (config, facts, stamp) => {
   const project = config.projects.find((candidate) => candidate.name === facts.projectName);
@@ -82,7 +100,7 @@ export const planPullLogs = (config, facts, stamp) => {
       })),
     ],
     notes: [
-      `copies only: nothing is deleted, on the VM or in ${facts.dest.path}; a file changed on the VM keeps its previous copy as <name>.~${stamp}~`,
+      `copies only: nothing is deleted, on the VM or in ${facts.dest.path}; the previous copy of a file changed on the VM moves to ${historyDir(facts.dest.path, stamp)}/`,
       ...(facts.dest.explicit ? [] : [`archive folder: ${facts.dest.path} (from the config root)`]),
     ],
   };

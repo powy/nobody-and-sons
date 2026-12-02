@@ -4,22 +4,24 @@
 // on the VM or in the archive, and never changes the VM.
 //
 // Usage: node ops/pull-vm-logs.mjs <project> [--dest <folder>] [--host <name>] [--dry-run]
-import { accessSync, constants, existsSync, mkdirSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, mkdirSync, statSync, statfsSync } from "node:fs";
 import { homedir, hostname } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { stampOf, parsePoolPath } from "./lib/base-image-plan.mjs";
+import { parsePoolPath } from "./lib/base-image-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { vmPaths } from "./lib/create-vm-plan.mjs";
 import { applyPlan, findCommand } from "./lib/host.mjs";
 import { LIBVIRT_URI, domainAddress, tool, userKeyUsable, virsh } from "./lib/libvirt.mjs";
-import { REQUIRED_TOOLS, defaultDest, planPullLogs, pullSources } from "./lib/pull-logs-plan.mjs";
+import { REQUIRED_TOOLS, defaultDest, historyDir, planPullLogs, pullSources, runStamp } from "./lib/pull-logs-plan.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { vmName } from "./lib/vm-content.mjs";
 
 const USAGE = "Usage: node ops/pull-vm-logs.mjs <project> [--dest <folder>] [--host <name>] [--dry-run]";
 const FAILURE_HINT = "Nothing was deleted. Fix the cause and run again: files already copied are skipped.";
+// rsync exit codes that leave the other files copied: 23 partial transfer (a file unreadable), 24 files vanished.
+const PARTIAL = { 23: "some files could not be read on the VM (see above)", 24: "some files vanished while copying (normal for live logs)" };
 const USER_KEY = join(homedir(), ".ssh", "id_ed25519.pub");
 
 const parseCommandLine = (args) => {
@@ -51,11 +53,20 @@ const observeDest = (path, explicit) => ({
   writable: quietly(() => (accessSync(path, constants.W_OK), true), false),
 });
 
-const observe = (config, commandLine) => {
+// Free bytes in the filesystem that will hold path (its nearest existing parent), or null when unknown.
+const freeBytes = (path) => {
+  const existing = (candidate) => (existsSync(candidate) || candidate === dirname(candidate) ? candidate : existing(dirname(candidate)));
+  return quietly(() => {
+    const stats = statfsSync(existing(path));
+    return stats.bavail * stats.bsize;
+  }, null);
+};
+
+const observe = (config, commandLine, stamp) => {
   const name = vmName(commandLine.project);
   const commands = Object.fromEntries(REQUIRED_TOOLS.map((tool) => [tool, findCommand(tool)]));
   const poolPath = quietly(() => parsePoolPath(virsh("pool-dumpxml", config.libvirtPool)), null);
-  const knownHostsFile = poolPath ? vmPaths(poolPath, commandLine.project).knownHosts : "(libvirt pool not readable)";
+  const knownHostsFile = poolPath ? vmPaths(poolPath, commandLine.project).knownHosts : null;
   const destPath = commandLine.dest ?? defaultDest(config.root, commandLine.project);
   const domainRunning = quietly(() => tool("virsh", ["--connect", LIBVIRT_URI, "domstate", name], { quiet: true }).trim() === "running", false);
   return {
@@ -65,8 +76,12 @@ const observe = (config, commandLine) => {
     address: domainRunning ? domainAddress(name) : null,
     knownHostsFile,
     knownHostsExists: poolPath ? existsSync(knownHostsFile) : false,
+    poolError: poolPath ? null : "not found, not readable, or not a directory pool",
     userKeyUsable: userKeyUsable(USER_KEY, commands),
     dest: observeDest(destPath, Boolean(commandLine.dest)),
+    freeBytes: freeBytes(destPath),
+    historyPath: historyDir(destPath, stamp),
+    historyExists: existsSync(historyDir(destPath, stamp)),
     existingDirs: pullSources(commandLine.project)
       .map((source) => `${destPath}/${source.to}`)
       .filter((dir) => existsSync(dir)),
@@ -78,7 +93,13 @@ const applyPullAction = async (action) => {
     case "makeDir":
       return mkdirSync(action.path, { recursive: true, mode: 0o750 });
     case "pullFromVm":
-      return tool("rsync", action.args, { capture: false });
+      try {
+        return tool("rsync", action.args, { capture: false });
+      } catch (error) {
+        if (!PARTIAL[error.status]) throw new Error(`rsync failed (exit ${error.status ?? "unknown"})`);
+        console.log(`  warning: ${PARTIAL[error.status]}`);
+        return error.status === 23 ? "partial" : undefined;
+      }
     default:
       throw new Error(`unknown action type: ${action.type}`);
   }
@@ -96,12 +117,17 @@ const main = async () => {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
     return 1;
   }
-  const plan = planPullLogs(loaded.config, observe(loaded.config, commandLine), stampOf(new Date()));
+  const stamp = runStamp(new Date());
+  const plan = planPullLogs(loaded.config, observe(loaded.config, commandLine, stamp), stamp);
   console.log(formatPlan(`pull-vm-logs ${commandLine.project}: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is copied, the VM is not contacted)" : ""}`, plan));
   if (plan.stops.length) return 1;
   if (commandLine.dryRun) return 0;
   console.log("");
-  return (await applyPlan(plan.actions, applyPullAction, FAILURE_HINT)) ? 0 : 1;
+  // A partial copy (rsync 23) doesn't stop the other sources, but the run ends with exit 1.
+  const results = [];
+  const done = await applyPlan(plan.actions, async (action) => results.push(await applyPullAction(action)), FAILURE_HINT);
+  if (done && results.includes("partial")) console.log("\nDone, but some files were not copied: see the warnings above.");
+  return done && !results.includes("partial") ? 0 : 1;
 };
 
 process.exitCode = await main();

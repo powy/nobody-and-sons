@@ -7,7 +7,7 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { join } from "node:path";
 import { SECURE_PATH } from "./host.mjs";
-import { sshWaitHint } from "./vm-content.mjs";
+import { VM_SSH_OPTIONS, sshWaitHint } from "./vm-content.mjs";
 
 export const LIBVIRT_URI = "qemu:///system";
 
@@ -215,8 +215,7 @@ const defineVm = ({ name, disk, seedIso, memoryMiB, vcpus, osVariant }) => {
   );
 };
 
-// Never forward your agent or anything else to a VM, whatever ~/.ssh/config says (the agent is root there).
-const SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=yes", "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes"];
+const SSH_OPTIONS = VM_SSH_OPTIONS;
 
 /** The VM's IPv4 address from libvirt's DHCP leases, or null. */
 export const domainAddress = (name) => {
