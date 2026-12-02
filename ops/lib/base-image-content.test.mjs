@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { BUILD_UNIT, CHEZMOI_PROFILES, DOTFILES_PENDING, FAILURE_MARKER, MANAGED_SETTINGS, PACKAGES, SUCCESS_MARKER, buildMetaData, buildUserData, guestBuildScript } from "./base-image-content.mjs";
+import { BUILD_UNIT, CHEZMOI_DATA, DOTFILES_PENDING, FAILURE_MARKER, MANAGED_SETTINGS, PACKAGES, SUCCESS_MARKER, buildMetaData, buildUserData, guestBuildScript } from "./base-image-content.mjs";
 
 const inputs = {
   arch: "x64",
@@ -89,10 +89,12 @@ test("IMG-R10: chezmoi is downloaded at the pinned version and checked", () => {
 });
 
 test("IMG-R9, R11: the dotfiles are applied as the agent, without prompts, common profile only", () => {
-  assert.equal(CHEZMOI_PROFILES, "workstation=false,desktop=false,gaming=false,factoryVm=true");
+  assert.equal(CHEZMOI_DATA, "[data]\n    workstation = false\n    desktop = false\n    gaming = false\n    factoryVm = true\n");
+  assert.ok(script.includes(`printf '%s' '${CHEZMOI_DATA}' > /home/agent/.config/chezmoi/chezmoi.toml`), "the answers are written before init, which then asks nothing");
   assert.match(script, /^tar -xzf \/opt\/nbs\/build\/dotfiles\.tar\.gz -C \/home\/agent\/\.local\/share\/chezmoi --no-same-owner\nchown -R agent:agent \/home\/agent\/\.local$/m, "the archive is root-only: root unpacks, the agent owns the result");
-  assert.match(script, new RegExp(`runuser -u agent -- .*chezmoi init --no-tty --promptBool ${CHEZMOI_PROFILES}`));
-  assert.match(script, /runuser -u agent -- .*chezmoi apply --no-tty/);
+  assert.match(script, /runuser -u agent -- .*\{ chezmoi init --no-tty <\/dev\/null && chezmoi apply --no-tty <\/dev\/null; \} > ~\/\.local\/share\/nbs\/dotfiles-apply\.log 2>&1/);
+  assert.ok(script.indexOf("chezmoi.toml") < script.indexOf("chezmoi init"));
+  assert.match(script, /tail -n 30 "\$STEP_LOG"/, "a failed apply reports the end of its output");
   assert.ok(script.indexOf("chezmoi apply") > script.indexOf("claude-code-releases"), "the pinned Claude Code is installed first, so the dotfiles skip it");
 });
 

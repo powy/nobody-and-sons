@@ -15,8 +15,12 @@ export const PACKAGES = ["git", "rsync", "curl", "ca-certificates", "jq", "zstd"
 /** Path of the dotfiles archive (the committed chezmoi source) written into the build VM by cloud-init (IMG-R9). */
 const DOTFILES_ARCHIVE = "/opt/nbs/build/dotfiles.tar.gz";
 
-/** The chezmoi profiles of a project VM (IMG-R11): `common` only; `factoryVm` tells the dotfiles they run in a factory VM. */
-export const CHEZMOI_PROFILES = "workstation=false,desktop=false,gaming=false,factoryVm=true";
+/**
+ * The chezmoi data of a project VM (IMG-R11), written before `chezmoi init`: the dotfiles' `promptBoolOnce`
+ * questions find their answers there and ask nothing. Profile `common` only; `factoryVm` tells the dotfiles
+ * they run in a factory VM (IMG-Q10).
+ */
+export const CHEZMOI_DATA = "[data]\n    workstation = false\n    desktop = false\n    gaming = false\n    factoryVm = true\n";
 
 /** Line the dotfiles' install scripts print when a tool could not be installed (IMG-R11). */
 export const DOTFILES_PENDING = "STILL PENDING";
@@ -54,7 +58,7 @@ report() {
 # Any exit, expected or not (set -e, set -u, a signal), reports and powers off: the host never waits for nothing.
 finish() {
   code=$?
-  if [ "$code" -ne 0 ]; then report "${FAILURE_MARKER} exit $code line \${FAILED_LINE:-unknown}"; fi
+  if [ "$code" -ne 0 ]; then report "${FAILURE_MARKER} exit $code line \${FAILED_LINE:-unknown}\$(if [ -s "\${STEP_LOG:-}" ]; then printf '\\n'; tail -n 30 "$STEP_LOG"; fi)"; fi
   systemctl poweroff --no-block
 }
 trap 'FAILED_LINE=$LINENO' ERR
@@ -110,8 +114,13 @@ install -d -o ${AGENT} -g ${AGENT} ${agentHome}/.local ${agentHome}/.local/share
 # The archive is root-only (0600): unpacked by root, then given to the agent.
 tar -xzf ${DOTFILES_ARCHIVE} -C ${agentHome}/.local/share/chezmoi --no-same-owner
 chown -R ${AGENT}:${AGENT} ${agentHome}/.local
-${asAgent(`chezmoi init --no-tty --promptBool ${CHEZMOI_PROFILES}`)}
-${asAgent(`chezmoi apply --no-tty 2>&1 | tee ~/.local/share/nbs/dotfiles-apply.log`).replace("bash -euo pipefail -c '", "bash -euo pipefail -c 'mkdir -p ~/.local/share/nbs; ")}
+install -d -o ${AGENT} -g ${AGENT} ${agentHome}/.config ${agentHome}/.config/chezmoi ${agentHome}/.local/share/nbs
+printf '%s' '${CHEZMOI_DATA}' > ${agentHome}/.config/chezmoi/chezmoi.toml
+chown ${AGENT}:${AGENT} ${agentHome}/.config/chezmoi/chezmoi.toml
+# A failure in the next two steps reports the end of their output (STEP_LOG).
+STEP_LOG=${agentHome}/.local/share/nbs/dotfiles-apply.log
+${asAgent(`{ chezmoi init --no-tty </dev/null && chezmoi apply --no-tty </dev/null; } > ~/.local/share/nbs/dotfiles-apply.log 2>&1`)}
+STEP_LOG=
 if grep -qF "${DOTFILES_PENDING}" ${agentHome}/.local/share/nbs/dotfiles-apply.log; then
   report "${FAILURE_MARKER} dotfiles: $(grep -A20 -F "${DOTFILES_PENDING}" ${agentHome}/.local/share/nbs/dotfiles-apply.log | tr '\\n' ' ')"
   exit 1
