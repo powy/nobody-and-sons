@@ -34,3 +34,8 @@ test("without origin, a bare repo is named after its folder without .git", () =>
 test("outside a repo, the current folder names it (as before)", () => {
   assert.equal(name(null, null, "/home/me/code"), "code");
 });
+
+test("a name of . or .. is never used: it would escape the logs folder", () => {
+  assert.equal(name("..", "/work/shop/.git"), "shop");
+  assert.equal(name(".", null, "/work/shop"), "shop");
+});

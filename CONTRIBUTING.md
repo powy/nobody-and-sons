@@ -16,7 +16,7 @@ On the host, the factory's checkouts share one workspace folder instead of sitti
 nobody-and-sons/
   factory/              this repo, main checkout
   instance/             the instance repo (nbs-instance)
-  worktrees/<branch>/   one git worktree per branch worked on in parallel, named after the branch without its type
+  worktrees/<name>/     one git worktree per branch worked on in parallel; <name> = the branch without its type (fix/x → x)
 ```
 Add a worktree from `factory/`: `git worktree add ../worktrees/<name> <branch>`. Never put one inside the repo: `node --test` and searches would see every copy.
 

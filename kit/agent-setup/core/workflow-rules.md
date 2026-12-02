@@ -44,7 +44,7 @@ docs/reports/
 ```
 
 ## Personal archive (never committed, never deleted)
-Raw records, kept so I can always go back to what happened and who decided what. Under `~/.agent-workflow/logs/<repo>/`:
+Raw records, kept so I can always go back to what happened and who decided what. Under `~/.agent-workflow/logs/<repo>/`, where `<repo>` is what `node "$HOME/.agent-workflow/bin/repo-name.mjs"` prints (the same from every checkout, worktrees included: never the worktree's folder name):
 ```
 <date>_<branch>.md                   agent-log: decisions, assumptions, my decisions, blocked points
 sessions/                            every prompt, reply, question and permission; transcripts

@@ -53,7 +53,7 @@ This repo (`nobody-and-sons`, short command `nbs`) is the factory itself: the sc
 
 ### Tests
 - Unit: `node --test` (pure functions: plans, parsers, config)
-- Integration: files named `*.integration.mjs`, outside the runner's default patterns, run explicitly with `node --test "ops/**/*.integration.mjs"` on a throwaway test VM or a scratch directory, never on the live host state. Prerequisite noted in each file's header.
+- Integration: files named `*.integration.mjs`, outside the runner's default patterns, run explicitly with `node --test "ops/**/*.integration.mjs" "kit/**/*.integration.mjs"` on a throwaway test VM or a scratch directory, never on the live host state. Prerequisite noted in each file's header.
 - E2E: none yet (the first run by hand, step 5 of `docs/todo.md`, plays that role)
 - Coverage: `node --test --experimental-test-coverage`
 - Base branch: `main`

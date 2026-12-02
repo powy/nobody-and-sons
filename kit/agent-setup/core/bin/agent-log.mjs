@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // agent-log — append a decision/assumption entry to a personal, out-of-repo log.
 // Usage: node agent-log.mjs <decision|assumption|user-decision> "<what> — Why: ... Alternatives: ... If wrong: ..."
-// Log location: ${AGENT_LOG_DIR:-~/.agent-workflow/logs}/<repo>/<date>_<branch>[_<role>].md
+// Log location: ${AGENT_LOG_DIR:-~/.agent-workflow/logs}/<repo>/<date>_<branch>[_<role>].md (<repo>: see repo-name.mjs)
 // Works on Linux, macOS and Windows (needs Node and git on PATH).
 import { appendFileSync, mkdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -23,7 +23,7 @@ const git = (...args) => {
   }
 };
 
-const repo = repoName(); // the same for every checkout of the repo (worktrees included)
+const repo = repoName();
 const branch = (git("rev-parse", "--abbrev-ref", "HEAD") ?? "no-branch").replace(/[\\/]/g, "-");
 const role = process.env.AGENT_ROLE ? `_${process.env.AGENT_ROLE}` : "";
 
