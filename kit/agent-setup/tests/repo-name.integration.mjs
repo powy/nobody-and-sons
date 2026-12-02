@@ -4,14 +4,19 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { devNull, tmpdir } from "node:os";
 import { join } from "node:path";
 import { repoName } from "../core/bin/repo-name.mjs";
+
+// Independent of the machine's git config (commit signing, hooks path, templates…), for the setup and repoName alike.
+process.env.GIT_CONFIG_GLOBAL = devNull;
+process.env.GIT_CONFIG_NOSYSTEM = "1";
 
 const scratch = mkdtempSync(join(tmpdir(), "repo-name-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
-const git = (cwd, ...args) => execFileSync("git", args, { cwd, stdio: "ignore" });
+// git's stderr is kept: a failing setup shows why.
+const git = (cwd, ...args) => execFileSync("git", args, { cwd, stdio: ["ignore", "ignore", "pipe"] });
 const main = join(scratch, "workspace", "factory");
 const worktree = join(scratch, "workspace", "worktrees", "fix-x");
 mkdirSync(main, { recursive: true });
