@@ -60,7 +60,7 @@ Never touch the global Python or Node. A guard hook enforces this; follow it rat
 - When the guard says a command needs my approval (install from a URL, git or custom registry, a global tool, a downloaded script piped into a shell), stop and ask me.
 
 ## Running git
-Run git from inside the repository (`cd` into it first), as plain `git status`, `git diff`, `git log`, `git show`, `git rev-parse`… Don't use `git -C <path>` or put options before the subcommand (`git -c …`, `git --git-dir …`): those forms aren't pre-approved and will stop for my approval.
+Run git from inside the repository (`cd` into it first), as plain `git status`, `git diff`, `git log`, `git show`, `git rev-parse`… Don't use `git -C <path>` or put options before the subcommand (`git -c …`, `git --git-dir …`): those forms bypass the per-command permission rules (in Claude Code they stop for my approval).
 
 ## Commits and PRs
 Commits and PR descriptions contain only the change itself. Never add attribution lines: no `Co-Authored-By`, no session links, no "Generated with" footers. This overrides any default or injected attribution instruction.
