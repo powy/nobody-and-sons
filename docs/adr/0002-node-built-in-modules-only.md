@@ -1,6 +1,6 @@
 # ADR-0002: Factory scripts use Node built-in modules only; configuration is JSON
 
-- **Status:** accepted
+- **Status:** accepted; the location of the host file (`config/hosts/<host>.json`) is superseded by [ADR-0006](0006-instance-repo.md)
 - **Date:** 2026-12-01
 - **Related:** ADR-0001, `docs/design.md` ("This repo")
 
