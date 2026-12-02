@@ -54,11 +54,20 @@ test("VM-R5: one VM never reaches another on the same bridge", () => {
   assert.match(text, /table bridge nbs_vm \{[\s\S]*type filter hook forward priority filter; policy accept;[\s\S]*meta ibrname "virbr0" meta obrname "virbr0" counter drop/);
 });
 
-test("VM-R5: nft itself accepts the generated rules (syntax check, no root needed)", { skip: !hasNft() && "nft not installed" }, () => {
+// Without root, nft parses the whole file (syntax errors fail here) and then stops at "cache initialization
+// failed: Operation not permitted": that error alone means the file parsed. The full check runs as root
+// at apply time (checkRules). Changed with the user's approval (2026-12-02).
+test("VM-R5: nft itself parses the generated rules (syntax check, no root needed)", { skip: !hasNft() && "nft not installed" }, () => {
   const dir = mkdtempSync(join(tmpdir(), "nbs-fw-"));
   try {
     writeFileSync(join(dir, "rules.nft"), rules());
-    execFileSync("nft", ["--check", "--file", join(dir, "rules.nft")], { stdio: ["ignore", "pipe", "pipe"] });
+    try {
+      execFileSync("nft", ["--check", "--file", join(dir, "rules.nft")], { stdio: ["ignore", "pipe", "pipe"] });
+    } catch (error) {
+      const stderr = String(error.stderr);
+      assert.match(stderr, /cache initialization failed: Operation not permitted/, stderr);
+      assert.doesNotMatch(stderr, /syntax error|\.nft:\d+/, stderr);
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -1,12 +1,10 @@
 // Pure core of ops/vm-firewall.mjs (VM-R5, VM-D10): from the observed host, the plan that installs,
 // refreshes or removes the VM firewall. The shell observes (as root), checks the rules with `nft -c`
 // and applies.
+import { RULES_PATH, TABLES, UNIT_NAME, UNIT_PATH, firewallRules, firewallUnit } from "./firewall-content.mjs";
+import { emptyPlan } from "./plan.mjs";
 
 export const REQUIRED_TOOLS = ["nft", "systemctl", "virsh"];
-
-const notImplemented = () => {
-  throw new Error("not implemented");
-};
 
 /**
  * The plan (pure). Install: write the rules file and the unit when missing or different, check the rules,
@@ -18,4 +16,37 @@ const notImplemented = () => {
  *   present in the ruleset), remove (boolean)
  * @returns {{stops: string[], actions: object[], notes: string[]}}
  */
-export const planVmFirewall = (_facts) => notImplemented();
+export const planVmFirewall = (facts) => {
+  const missingTools = REQUIRED_TOOLS.filter((name) => !facts.commands[name]);
+  const stops = [
+    ...(facts.isRoot ? [] : ["the firewall is the host's: run it with sudo, --dry-run too (it reads root-only files)"]),
+    ...(missingTools.length ? [`missing tools: ${missingTools.join(", ")} (Debian: nftables, systemd, libvirt-clients)`] : []),
+    ...(facts.remove || !facts.network.error ? [] : [`libvirt network default: ${facts.network.error} (virsh net-info default)`]),
+  ];
+  if (stops.length) return { ...emptyPlan(), stops };
+  if (facts.remove) {
+    return {
+      ...emptyPlan(),
+      actions: [
+        { type: "stopUnit", unit: UNIT_NAME },
+        { type: "disableUnit", unit: UNIT_NAME },
+      ],
+      notes: [`the VMs are no longer filtered: they reach the host, the LAN and each other again. ${RULES_PATH} and ${UNIT_PATH} are kept; run without --remove to filter again`],
+    };
+  }
+  const rules = firewallRules(facts.network);
+  const unit = firewallUnit();
+  const rulesChanged = facts.rulesFile.content !== rules;
+  const unitChanged = facts.unitFile.content !== unit;
+  const allLoaded = TABLES.every(({ family, name }) => facts.tablesLoaded.includes(`${family} ${name}`));
+  return {
+    ...emptyPlan(),
+    actions: [
+      ...(rulesChanged ? [{ type: "writeFile", path: RULES_PATH, content: rules, mode: 0o600 }, { type: "checkRules", path: RULES_PATH }] : []),
+      ...(unitChanged ? [{ type: "writeFile", path: UNIT_PATH, content: unit, mode: 0o644 }, { type: "daemonReload" }] : []),
+      ...(facts.unitEnabled ? [] : [{ type: "enableUnit", unit: UNIT_NAME }]),
+      ...(rulesChanged || unitChanged || !allLoaded ? [{ type: "restartUnit", unit: UNIT_NAME }] : []),
+    ],
+    notes: [`from ${facts.network.bridge}: the internet only; the host answers DNS, DHCP and SSH on ${facts.network.hostAddress}. Undo: sudo node ops/vm-firewall.mjs --remove`],
+  };
+};

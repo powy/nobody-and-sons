@@ -32,10 +32,6 @@ export const BLOCKED_RANGES = [
   "240.0.0.0/4",
 ];
 
-const notImplemented = () => {
-  throw new Error("not implemented");
-};
-
 /**
  * VM-R5: the nftables rules. From a VM (interface `bridge`):
  * - to the host: replies to the host's own connections, DNS and DHCP from libvirt, SSH to `hostAddress` only;
@@ -46,11 +42,74 @@ const notImplemented = () => {
  * @param {{bridge: string, hostAddress: string}} inputs
  * @returns {string}
  */
-export const firewallRules = (_inputs) => notImplemented();
+export const firewallRules = ({ bridge, hostAddress }) => {
+  const fromVm = `iifname "${bridge}"`;
+  const replace = TABLES.flatMap(({ family, name }) => [`table ${family} ${name}`, `delete table ${family} ${name}`]);
+  return [
+    "#!/usr/sbin/nft -f",
+    "# Firewall for the project VMs (nobody-and-sons, VM-R5, VM-D10, ADR-0005).",
+    "# Written by ops/vm-firewall.mjs: change the script, not this file. Only the factory's tables are replaced.",
+    ...replace,
+    "",
+    "table inet nbs_vm {",
+    "  set blocked {",
+    "    type ipv4_addr",
+    "    flags interval",
+    `    elements = { ${BLOCKED_RANGES.join(", ")} }`,
+    "  }",
+    "",
+    "  # From a VM to the host itself.",
+    "  chain input {",
+    "    type filter hook input priority filter - 10; policy accept;",
+    `    ${fromVm} ct state established,related accept`,
+    `    ${fromVm} udp dport { 53, 67 } accept`,
+    `    ${fromVm} tcp dport 53 accept`,
+    `    ${fromVm} ip daddr ${hostAddress} tcp dport 22 accept`,
+    `    ${fromVm} counter drop`,
+    "  }",
+    "",
+    "  # From a VM through the host: the internet only (libvirt's NAT rules accept it).",
+    "  chain forward {",
+    "    type filter hook forward priority filter - 10; policy accept;",
+    `    ${fromVm} ip daddr @blocked counter drop`,
+    `    ${fromVm} meta nfproto ipv6 counter drop`,
+    "  }",
+    "}",
+    "",
+    "# From one VM to another on the same bridge (switched, so never seen by the inet table).",
+    "table bridge nbs_vm {",
+    "  chain forward {",
+    "    type filter hook forward priority filter; policy accept;",
+    `    meta ibrname "${bridge}" meta obrname "${bridge}" counter drop`,
+    "  }",
+    "}",
+    "",
+  ].join("\n");
+};
 
 /**
  * The systemd unit: a oneshot that loads RULES_PATH before the network and libvirt come up (so an
  * autostarted VM never runs unfiltered) and deletes the factory's tables when stopped.
  * @returns {string}
  */
-export const firewallUnit = () => notImplemented();
+export const firewallUnit = () =>
+  [
+    "# Written by nobody-and-sons ops/vm-firewall.mjs (VM-D10): change the script, not this file.",
+    "[Unit]",
+    "Description=nobody-and-sons: firewall for the project VMs",
+    "DefaultDependencies=no",
+    "Wants=network-pre.target",
+    "Before=network-pre.target libvirtd.service",
+    "Conflicts=shutdown.target",
+    "Before=shutdown.target",
+    "",
+    "[Service]",
+    "Type=oneshot",
+    "RemainAfterExit=yes",
+    `ExecStart=/usr/sbin/nft -f ${RULES_PATH}`,
+    ...TABLES.map(({ family, name }) => `ExecStop=-/usr/sbin/nft delete table ${family} ${name}`),
+    "",
+    "[Install]",
+    "WantedBy=multi-user.target",
+    "",
+  ].join("\n");
