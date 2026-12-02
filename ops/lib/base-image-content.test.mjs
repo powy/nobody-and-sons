@@ -148,3 +148,13 @@ test("IMG-R13, R14: the validation checks the layer: the skill is there, the lau
   assert.match(layerScript, /bash -n \/usr\/local\/bin\/nbs-director/);
   assert.ok(layerScript.indexOf("bash -n /usr/local/bin/nbs-director") < layerScript.indexOf("cloud-init clean"));
 });
+
+// Added after review (the IMG-R14 tests above are the approved ones, unchanged).
+test("IMG-R14: folders the build creates in the agent's home stay the agent's; only the skill's own folder is root's", () => {
+  const skills = layerScript.indexOf("install -d -o agent -g agent /home/agent/.claude/skills\n");
+  const leaf = layerScript.indexOf("install -d -m 755 -o root -g root /home/agent/.claude/skills/director");
+  assert.ok(skills > 0 && skills < leaf, "~/.claude/skills created as the agent, before the root-owned leaf");
+  assert.ok(layerScript.includes("install -d -o agent -g agent /home/agent/.claude\n"));
+  assert.ok(!layerScript.includes("install -d -m 755 -o root -g root /usr/local/bin"), "nothing outside the home is created");
+  assert.ok(layerScript.includes("test -s /usr/local/bin/nbs-director"), "every file is checked for content");
+});

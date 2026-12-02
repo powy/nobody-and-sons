@@ -26,10 +26,6 @@ export const CHEZMOI_DATA = "[data]\n    workstation = false\n    desktop = fals
 export const DOTFILES_PENDING = "STILL PENDING";
 
 /**
- * The VM's own Claude Code layer (IMG-R12), root-owned, above the dotfiles' user settings: no permission
- * prompts. Ask rules from the dotfiles still prompt (or are denied headless); see IMG-Q7.
- */
-/**
  * IMG-R14: factory files installed in every VM, from this repo, root-owned, after the dotfiles (so chezmoi
  * never manages them): the director skill and its launcher (VM-D8). Paths are relative to the repo root.
  */
@@ -38,10 +34,24 @@ export const VM_LAYER = [
   { source: "skills/director/nbs-director", target: "/usr/local/bin/nbs-director", mode: "755" },
 ];
 
+/**
+ * The VM's own Claude Code layer (IMG-R12), root-owned, above the dotfiles' user settings: no permission
+ * prompts. Ask rules from the dotfiles still prompt (or are denied headless); see IMG-Q7.
+ */
 export const MANAGED_SETTINGS = `${JSON.stringify({ permissions: { defaultMode: "bypassPermissions" } }, null, 2)}\n`;
 
 // Never wait on another apt run's lock, never stop on a config-file question.
 const APT = "apt-get -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold";
+
+const parentOf = (path) => path.slice(0, path.lastIndexOf("/"));
+
+// The folders between the agent's home and a file's own folder: they stay the agent's (it adds its own skills
+// next to the factory's), only the file's own folder is root's. Empty outside the agent's home (/usr/local/bin exists).
+const agentOwnedParents = (agentHome, target) => {
+  if (!target.startsWith(`${agentHome}/`)) return [];
+  const parts = parentOf(target).slice(agentHome.length + 1).split("/").slice(0, -1);
+  return parts.map((_, index) => `${agentHome}/${parts.slice(0, index + 1).join("/")}`);
+};
 
 /**
  * The bash script the build VM runs once as root (IMG-R6, R7), from nbs-build.service. It stops at the
@@ -55,11 +65,15 @@ export const guestBuildScript = ({ arch, node, claudeCode, ccusage, chezmoi, vmL
   const agentHome = `/home/${AGENT}`;
   const asAgent = (command) => `runuser -u ${AGENT} -- env HOME=${agentHome} PATH=/opt/nbs/node/bin:${agentHome}/.local/bin:/usr/local/bin:/usr/bin:/bin bash -euo pipefail -c '${command}'`;
   const chezmoiArch = ubuntuArch(arch);
-  const layerDirs = [...new Set(vmLayer.map((file) => file.target.slice(0, file.target.lastIndexOf("/"))))].filter((dir) => dir.startsWith(`${agentHome}/`));
-  const layerWrites = vmLayer.flatMap((file) => [`printf '%s' '${file.base64}' | base64 -d > ${file.target}`, `chown root:root ${file.target}`, `chmod ${file.mode} ${file.target}`]);
-  const skill = vmLayer.find((file) => file.target.endsWith("/SKILL.md"));
-  const launcher = vmLayer.find((file) => file.target.startsWith("/usr/local/bin/"));
-  const layerChecks = [...(skill ? [`test -s ${skill.target}`] : []), ...(launcher ? [`bash -n ${launcher.target}`] : [])];
+  const layerWrites = vmLayer.flatMap((file) => [
+    ...agentOwnedParents(agentHome, file.target).map((dir) => `install -d -o ${AGENT} -g ${AGENT} ${dir}`),
+    ...(file.target.startsWith(`${agentHome}/`) ? [`install -d -m 755 -o root -g root ${parentOf(file.target)}`] : []),
+    `printf '%s' '${file.base64}' | base64 -d > ${file.target}`,
+    `chown root:root ${file.target}`,
+    `chmod ${file.mode} ${file.target}`,
+  ]);
+  // Every file has content; every executable is valid bash.
+  const layerChecks = vmLayer.flatMap((file) => [`test -s ${file.target}`, ...(file.mode === "755" ? [`bash -n ${file.target}`] : [])]);
   return `#!/bin/bash
 # Base image build (docs/specs/IMG-base-image.md). Runs once, as root, in a throwaway build VM,
 # after cloud-init has finished (nbs-build.service), so cleaning cloud-init's state is final.
@@ -142,7 +156,7 @@ if grep -qF "${DOTFILES_PENDING}" ${agentHome}/.local/share/nbs/dotfiles-apply.l
 fi
 
 # The factory's files (IMG-R14): from the repo, root-owned, after the dotfiles so chezmoi never manages them.
-${[...layerDirs.map((dir) => `install -d -m 755 -o root -g root ${dir}`), ...layerWrites].join("\n")}
+${layerWrites.join("\n")}
 
 # The VM's own Claude Code layer (IMG-R12): no permission prompts; root-owned, above the dotfiles.
 install -d -m 755 /etc/claude-code
