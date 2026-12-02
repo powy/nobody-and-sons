@@ -1,0 +1,107 @@
+// Pure core of ops/build-base-image.mjs (IMG-R1, R3–R5): from the config, the observed host and a UTC
+// stamp, the plan that builds one new base image. The shell observes, applies, and talks to libvirt.
+import { STATUS_DISK_SERIAL, SUCCESS_MARKER, buildMetaData, buildUserData, guestBuildScript } from "./base-image-content.mjs";
+import { nodePlatform, ubuntuArch, ubuntuImageFile, ubuntuImageUrl } from "./layout.mjs";
+import { emptyPlan } from "./plan.mjs";
+
+export const REQUIRED_TOOLS = ["virsh", "virt-install", "qemu-img", "xorriso"];
+
+/** Build VM size: fits next to a desktop session (spec, Constraints). */
+const BUILD_VM = { memoryMiB: 2048, vcpus: 2, diskGiB: 20, timeoutMinutes: 45 };
+
+/** A UTC stamp for file names: 2026-12-02T03:12:45Z → 20261202T0312Z. */
+export const stampOf = (date) => date.toISOString().replace(/[-:]/g, "").replace(/\d{2}\.\d{3}Z$/, "Z");
+
+/** Paths of one build, all in the pool's folder. */
+export const buildPaths = (poolPath, stamp) => {
+  const name = `nbs-base-${stamp}`;
+  return {
+    name,
+    image: `${poolPath}/${name}.qcow2`,
+    manifest: `${poolPath}/${name}.json`,
+    overlay: `${poolPath}/${name}.build.qcow2`,
+    seedDir: `${poolPath}/${name}.seed`,
+    seedIso: `${poolPath}/${name}.seed.iso`,
+    consoleLog: `${poolPath}/${name}.console.log`,
+    statusDisk: `${poolPath}/${name}.status.raw`,
+  };
+};
+
+const planChecks = (config, facts) => {
+  if (facts.platform !== "linux") return [`the factory runs on Linux (this is ${facts.platform})`];
+  if (!ubuntuArch(facts.arch) || !nodePlatform(facts.arch)) return [`unsupported architecture: ${facts.arch}`];
+  const missingTools = REQUIRED_TOOLS.filter((tool) => !facts.commands[tool]);
+  const pool = facts.pool;
+  const checksums = [
+    ...(config.baseImage.sha256[ubuntuArch(facts.arch)] ? [] : [`config baseImage.sha256 has no checksum for ${ubuntuArch(facts.arch)}`]),
+    ...(config.node.sha256[nodePlatform(facts.arch)] ? [] : [`config node.sha256 has no checksum for ${nodePlatform(facts.arch)}`]),
+    ...(config.claudeCode.sha256[nodePlatform(facts.arch)] ? [] : [`config claudeCode.sha256 has no checksum for ${nodePlatform(facts.arch)}`]),
+  ];
+  return [
+    ...(missingTools.length ? [`missing tools: ${missingTools.join(", ")} (Debian: virtinst, qemu-utils, xorriso)`] : []),
+    ...(pool.error ? [`libvirt pool ${config.libvirtPool}: ${pool.error} (is your user in group libvirt?)`] : []),
+    ...(!pool.error && !pool.active ? [`libvirt pool ${config.libvirtPool} is not active: virsh pool-start ${config.libvirtPool}`] : []),
+    ...(!pool.error && !pool.writable ? [`${pool.path} is not writable by you`] : []),
+    ...checksums,
+    ...(facts.repo.error ? [`cannot read the repo with git: ${facts.repo.error}`] : []),
+  ];
+};
+
+/** The manifest written next to the image (IMG-R4). */
+export const imageManifest = (config, facts, stamp) => ({
+  image: `nbs-base-${stamp}.qcow2`,
+  built: stamp,
+  arch: facts.arch,
+  ubuntu: { release: config.baseImage.ubuntuRelease, build: config.baseImage.ubuntuBuild, sha256: config.baseImage.sha256[ubuntuArch(facts.arch)] },
+  node: { version: config.node.version, sha256: config.node.sha256[nodePlatform(facts.arch)] },
+  claudeCode: { version: config.claudeCode.version, sha256: config.claudeCode.sha256[nodePlatform(facts.arch)] },
+  ccusage: { version: config.ccusage.version },
+  repo: { commit: facts.repo.commit, uncommittedChanges: facts.repo.dirty },
+});
+
+/**
+ * The plan that builds one new base image (pure).
+ * @param {object} config parsed config (ops/lib/config.mjs)
+ * @param {object} facts platform, arch, commands (name → path|null), pool ({path, active, writable} or {error}),
+ *   upstreamExists, repo ({commit, dirty}), agentSetupArchiveBase64
+ * @param {string} stamp from stampOf(now)
+ */
+export const planBaseImage = (config, facts, stamp) => {
+  const stops = planChecks(config, facts);
+  if (stops.length) return { ...emptyPlan(), stops };
+  const arch = ubuntuArch(facts.arch);
+  const { ubuntuRelease, ubuntuBuild } = config.baseImage;
+  const upstream = `${facts.pool.path}/${ubuntuImageFile(ubuntuRelease, ubuntuBuild, arch)}`;
+  const paths = buildPaths(facts.pool.path, stamp);
+  const script = guestBuildScript({ arch: facts.arch, node: config.node, claudeCode: config.claudeCode, ccusage: config.ccusage });
+  // IMG-R3: a file already in the pool is checked again before every build: anyone who can write there could have replaced it.
+  const download = facts.upstreamExists
+    ? [{ type: "verifyImage", sha256: config.baseImage.sha256[arch], path: upstream }]
+    : [{ type: "downloadImage", url: ubuntuImageUrl(ubuntuRelease, ubuntuBuild, arch), sha256: config.baseImage.sha256[arch], target: upstream }];
+  return {
+    ...emptyPlan(),
+    actions: [
+      ...download,
+      { type: "writeSeed", dir: paths.seedDir, iso: paths.seedIso, userData: buildUserData(script, facts.agentSetupArchiveBase64), metaData: buildMetaData(stamp) },
+      { type: "createOverlay", backing: upstream, path: paths.overlay, sizeGiB: BUILD_VM.diskGiB },
+      { type: "runBuildVm", name: `nbs-build-${stamp}`, overlay: paths.overlay, seedIso: paths.seedIso, statusDisk: paths.statusDisk, statusSerial: STATUS_DISK_SERIAL, consoleLog: paths.consoleLog, osVariant: `ubuntu${ubuntuRelease}`, ...BUILD_VM },
+      {
+        type: "publishImage",
+        overlay: paths.overlay,
+        statusDisk: paths.statusDisk,
+        successMarker: SUCCESS_MARKER,
+        target: paths.image,
+        manifestPath: paths.manifest,
+        manifest: imageManifest(config, facts, stamp),
+        pool: config.libvirtPool,
+      },
+    ],
+    notes: facts.repo.dirty ? ["the repo has uncommitted changes: the image gets kit/agent-setup as committed (git archive), and the manifest notes the tree was not clean"] : [],
+  };
+};
+
+/** Folder of a libvirt pool, from `virsh pool-dumpxml`. */
+export const parsePoolPath = (xml) => xml.match(/<target>\s*<path>([^<]+)<\/path>/)?.[1] ?? null;
+
+/** True when `virsh pool-info` says the pool is running. */
+export const parsePoolActive = (info) => /^State:\s+running$/m.test(info);

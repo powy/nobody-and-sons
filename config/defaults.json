@@ -9,5 +9,26 @@
       "linux-arm64": "2887a787e600588c0bac69748f8544b5627aff1e6957634225e6f59940297d7b"
     }
   },
+  "baseImage": {
+    "ubuntuRelease": "24.04",
+    "ubuntuBuild": "20261017",
+    "sha256": {
+      "amd64": "04e8f2461a16a44e78a370284471f29616cdd9baf1893df25807b71f985b6c94",
+      "arm64": "50e24e1fb79e89116e939d90aa7738f7af48c442fa1bc2510131e0b39c50348e"
+    }
+  },
+  "claudeCode": {
+    "version": "2.1.330",
+    "sha256": {
+      "linux-x64": "f390eaa0814e6a1bff74cbb47acb74cb9c89d30ced809fe0af5af00c7bfe8ebb",
+      "linux-arm64": "6016f90cac783e367fb1aa97c768a2efb94a0128a5b46b70fb3d8fcbbd9dd444"
+    }
+  },
+  "ccusage": {
+    "version": "20.1.2"
+  },
+  "libvirt": {
+    "pool": "default"
+  },
   "projects": {}
 }

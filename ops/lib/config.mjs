@@ -11,7 +11,20 @@ const SHA256 = /^[0-9a-f]{64}$/;
 const NODE_PLATFORMS = ["linux-x64", "linux-arm64"];
 const SAFE_ABSOLUTE_PATH = /^(\/[A-Za-z0-9._-]+)+$/;
 
-const KNOWN_KEYS = { "": ["paths", "node", "projects"], paths: ["root"], node: ["version", "sha256"] };
+const UBUNTU_ARCHES = ["amd64", "arm64"];
+const UBUNTU_RELEASE = /^\d{2}\.\d{2}$/;
+const UBUNTU_BUILD = /^\d{8}(\.\d+)?$/;
+const LIBVIRT_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
+
+const KNOWN_KEYS = {
+  "": ["paths", "node", "projects", "baseImage", "claudeCode", "ccusage", "libvirt"],
+  paths: ["root"],
+  node: ["version", "sha256"],
+  baseImage: ["ubuntuRelease", "ubuntuBuild", "sha256"],
+  claudeCode: ["version", "sha256"],
+  ccusage: ["version"],
+  libvirt: ["pool"],
+};
 
 const isPlainObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 
@@ -48,19 +61,38 @@ const checkRoot = (root) =>
     ? []
     : [{ key: "paths.root", reason: "must be an absolute path at least two levels deep, like /srv/nbs (letters, digits, . _ -)" }];
 
-const checkNode = (node) => {
-  if (!isPlainObject(node)) return [{ key: "node", reason: "must be an object with version and sha256" }];
-  const versionErrors = NODE_VERSION.test(String(node.version)) ? [] : [{ key: "node.version", reason: "must look like 24.11.1" }];
-  const sha256Errors = isPlainObject(node.sha256)
-    ? Object.entries(node.sha256)
-        .filter(([platform, sum]) => !NODE_PLATFORMS.includes(platform) || !SHA256.test(String(sum)))
+// A map platform → SHA-256, limited to the given platforms.
+const checkChecksums = (key, sums, platforms) =>
+  isPlainObject(sums)
+    ? Object.entries(sums)
+        .filter(([platform, sum]) => !platforms.includes(platform) || !SHA256.test(String(sum)))
         .map(([platform]) => ({
-          key: `node.sha256.${platform}`,
-          reason: NODE_PLATFORMS.includes(platform) ? "must be 64 lowercase hex characters" : `unknown platform (${NODE_PLATFORMS.join(", ")})`,
+          key: `${key}.${platform}`,
+          reason: platforms.includes(platform) ? "must be 64 lowercase hex characters" : `unknown platform (${platforms.join(", ")})`,
         }))
-    : [{ key: "node.sha256", reason: "must map a platform (linux-x64, linux-arm64) to its SHA-256" }];
-  return [...versionErrors, ...sha256Errors];
-};
+    : [{ key, reason: `must map a platform (${platforms.join(", ")}) to its SHA-256` }];
+
+const checkVersion = (key, value, pattern, example) => (pattern.test(String(value)) ? [] : [{ key, reason: `must look like ${example}` }]);
+
+const checkSection = (merged, name, check) => (isPlainObject(merged[name]) ? check(merged[name]) : [{ key: name, reason: "must be an object (see config/README.md)" }]);
+
+const checkNode = (merged) =>
+  checkSection(merged, "node", (node) => [...checkVersion("node.version", node.version, NODE_VERSION, "24.11.1"), ...checkChecksums("node.sha256", node.sha256, NODE_PLATFORMS)]);
+
+// IMG-R2: the pinned inputs of the base image.
+const checkImageInputs = (merged) => [
+  ...checkSection(merged, "baseImage", (image) => [
+    ...checkVersion("baseImage.ubuntuRelease", image.ubuntuRelease, UBUNTU_RELEASE, "24.04"),
+    ...checkVersion("baseImage.ubuntuBuild", image.ubuntuBuild, UBUNTU_BUILD, "20261017"),
+    ...checkChecksums("baseImage.sha256", image.sha256, UBUNTU_ARCHES),
+  ]),
+  ...checkSection(merged, "claudeCode", (claude) => [
+    ...checkVersion("claudeCode.version", claude.version, NODE_VERSION, "2.1.330"),
+    ...checkChecksums("claudeCode.sha256", claude.sha256, NODE_PLATFORMS),
+  ]),
+  ...checkSection(merged, "ccusage", (ccusage) => checkVersion("ccusage.version", ccusage.version, NODE_VERSION, "20.1.2")),
+  ...checkSection(merged, "libvirt", (libvirt) => checkVersion("libvirt.pool", libvirt.pool, LIBVIRT_NAME, "default")),
+];
 
 const checkProjects = (projects) => {
   if (!isPlainObject(projects)) return [{ key: "projects", reason: "must be an object (may be empty)" }];
@@ -100,7 +132,8 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
     ...(HOST_NAME.test(hostName) ? [] : [{ file: files.host, key: "(host name)", reason: "lowercase letters, digits and dashes" }]),
     ...unknownKeys(merged),
     ...checkRoot(valueAt(merged, "paths.root")),
-    ...checkNode(merged.node),
+    ...checkNode(merged),
+    ...checkImageInputs(merged),
     ...checkProjects(merged.projects ?? {}),
   ].map((error) => ({ file: error.file ?? fileOf(error.key), ...error }));
   if (errors.length) return { ok: false, errors };
@@ -110,6 +143,10 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
       hostName,
       root: merged.paths.root,
       node: { version: merged.node.version, sha256: merged.node.sha256 },
+      baseImage: { ubuntuRelease: merged.baseImage.ubuntuRelease, ubuntuBuild: merged.baseImage.ubuntuBuild, sha256: merged.baseImage.sha256 },
+      claudeCode: { version: merged.claudeCode.version, sha256: merged.claudeCode.sha256 },
+      ccusage: { version: merged.ccusage.version },
+      libvirtPool: merged.libvirt.pool,
       projects: Object.entries(merged.projects ?? {}).map(toProject),
     },
   };

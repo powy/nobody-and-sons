@@ -9,6 +9,10 @@ const files = { defaults: "config/defaults.json", host: "config/hosts/box.json" 
 const defaults = {
   paths: { root: "/srv/nbs" },
   node: { version: "24.11.1", sha256: { "linux-x64": "a".repeat(64) } },
+  baseImage: { ubuntuRelease: "24.04", ubuntuBuild: "20261017", sha256: { amd64: "c".repeat(64) } },
+  claudeCode: { version: "2.1.330", sha256: { "linux-x64": "d".repeat(64) } },
+  ccusage: { version: "20.1.2" },
+  libvirt: { pool: "default" },
   projects: {},
 };
 const parse = (host, overrides = {}) => parseConfig({ defaults, host, hostName: "box", files, ...overrides });
@@ -24,7 +28,16 @@ test("HOST-R2: an empty host file keeps every default", () => {
   const result = parse({});
   assert.deepEqual(result, {
     ok: true,
-    config: { hostName: "box", root: "/srv/nbs", node: { version: "24.11.1", sha256: { "linux-x64": "a".repeat(64) } }, projects: [] },
+    config: {
+      hostName: "box",
+      root: "/srv/nbs",
+      node: { version: "24.11.1", sha256: { "linux-x64": "a".repeat(64) } },
+      baseImage: { ubuntuRelease: "24.04", ubuntuBuild: "20261017", sha256: { amd64: "c".repeat(64) } },
+      claudeCode: { version: "2.1.330", sha256: { "linux-x64": "d".repeat(64) } },
+      ccusage: { version: "20.1.2" },
+      libvirtPool: "default",
+      projects: [],
+    },
   });
 });
 
@@ -122,4 +135,19 @@ test("HOST-F3: a root folder one level deep is refused (a typo could name a syst
 test("HOST-R2: an unknown platform in node.sha256 is refused", () => {
   const result = parse({ node: { sha256: { "linux-x86": "b".repeat(64) } } });
   assert.deepEqual(result.errors.map((error) => error.key), ["node.sha256.linux-x86"]);
+});
+
+test("IMG-R2: the host file can choose the libvirt pool", () => {
+  assert.equal(parse({ libvirt: { pool: "scald" } }).config.libvirtPool, "scald");
+});
+
+test("IMG-R2: pinned image inputs are checked", () => {
+  const result = parse({ baseImage: { ubuntuBuild: "latest" }, claudeCode: { sha256: { "linux-x64": "nope" } }, ccusage: { version: "^20" } });
+  assert.deepEqual(result.errors.map((error) => error.key), ["baseImage.ubuntuBuild", "claudeCode.sha256.linux-x64", "ccusage.version"]);
+});
+
+test("IMG-R2: a missing section is reported", () => {
+  const { libvirt: _libvirt, ...withoutLibvirt } = defaults;
+  const result = parseConfig({ defaults: withoutLibvirt, host: {}, hostName: "box", files });
+  assert.deepEqual(result.errors.map((error) => error.key), ["libvirt"]);
 });
