@@ -76,6 +76,20 @@ export const describeAction = (action) => {
       return `create ${action.path} (${action.sizeGiB} GiB qcow2 overlay on ${action.backing})`;
     case "runBuildVm":
       return `boot transient VM ${action.name} (${action.vcpus} vCPU, ${action.memoryMiB} MiB) on it, wait until it powers off (at most ${action.timeoutMinutes} min); result on ${action.statusDisk}, console in ${action.consoleLog} (readable with sudo)`;
+    case "writeFile":
+      return `write ${action.path} (root, mode ${action.mode.toString(8)})`;
+    case "checkRules":
+      return `check the new rules without loading them (nft --check --file ${action.path}.new), then put them in place`;
+    case "daemonReload":
+      return "make systemd read the new unit: systemctl daemon-reload";
+    case "enableUnit":
+      return `start ${action.unit} at every boot, required by libvirtd: systemctl reenable ${action.unit}`;
+    case "restartUnit":
+      return `load the rules now, in one transaction: systemctl reload-or-restart ${action.unit}`;
+    case "stopUnit":
+      return `delete the factory's tables, leaving libvirt running: systemctl stop --job-mode=ignore-dependencies ${action.unit}`;
+    case "disableUnit":
+      return `no longer at boot: systemctl disable ${action.unit}`;
     case "makeDir":
       return `create folder ${action.path}`;
     case "pullFromVm":

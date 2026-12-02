@@ -35,7 +35,7 @@ Ordered by cost of being wrong.
 |---|---|---|---|---|---|
 | VM-Q1 | How to limit HTTPS to an allowlist of domains (Claude API, Ubuntu, npm, PyPI, Docker Hub, nodejs.org, downloads.claude.ai)? Firewalls see IP addresses, and these services sit behind CDNs whose addresses change. | An HTTP(S) proxy on the host with a domain allowlist (CONNECT to port 443 only; e.g. tinyproxy, packaged in Ubuntu), and a host firewall that drops everything else from the VMs. Tools in the VM get `HTTPS_PROXY`. Needs an ADR. | Alternative: nftables sets filled by resolving the domains periodically: no proxy, but CDN addresses drift and some tools ignore it badly. Changing later means a new firewall and proxy setup: medium. | Open internet, no allowlist; host, LAN and other VMs blocked (VM-D3, ADR-0005). | User: an allowlist restricts the agent too much for current use; it is for sensitive projects, not a priority. |
 | VM-Q2 | The host has no SSH server today (`sshd` not installed). Installing it opens port 22. | Install `openssh-server` through `install-host`, listening only on the libvirt bridge address (`ListenAddress 192.168.122.1`), `AllowUsers factory`, no password authentication. Your own access to the host is unchanged (no SSH from the LAN). | If you want SSH from the LAN to the host for yourself too: a second `ListenAddress` and `AllowUsers` entry, small. | | |
-| VM-Q3 | `ufw` is active on the host and libvirt adds its own NAT rules. Where do the VM rules go? | A dedicated nftables table (`inet nbs`) with a forward chain on the bridge, loaded by a systemd unit after libvirt; `ufw` is left alone. Needs a careful test on a throwaway VM. | If the two interfere: move the rules into `ufw`'s before-rules, or switch libvirt to its nftables backend. | | |
+| VM-Q3 | `ufw` is active on the host and libvirt adds its own NAT rules. Where do the VM rules go? | A dedicated nftables table (`inet nbs`) with a forward chain on the bridge, loaded by a systemd unit after libvirt; `ufw` is left alone. Needs a careful test on a throwaway VM. | If the two interfere: move the rules into `ufw`'s before-rules, or switch libvirt to its nftables backend. | Own nftables tables (`inet nbs_vm`, `bridge nbs_vm`) loaded by `nbs-vm-firewall.service` before the network and libvirt (VM-D10) | Checked on the host (2026-12-02): `ufw` is installed but disabled (`ENABLED=no`); libvirt and Docker keep their own rules. VM-to-VM traffic is bridged, not routed, so it needs a bridge-family table. Approved by the user at the VM-S3a gate (2026-12-02). |
 | VM-Q4 | VM sizes for the first project on this host (11 GiB RAM, i7 920)? | 2 vCPU, 4 GiB RAM, 40 GiB disk cap. | Too small for a project's Docker tests: change three numbers. | 4 vCPU, 4 GiB RAM, 40 GiB disk, configurable per project | User's original VM plan. Two VMs use 8 of the host's 11 GiB. |
 | VM-Q5 | How does the user reach the VM for the Claude login? | `ssh agent@<vm address>` from the host with the user's own key (VM-R3); no password anywhere. | If you prefer `virsh console`: a temporary password through the seed, removed after. | `ssh agent@<vm>` with the user's key | Default, used for the first VM (2026-12-02). |
 | VM-Q7 | `factory`'s login shell is `git-shell`, so sshd runs a key's forced command as `git-shell -c "git-gate <project>"`. `git-shell` runs only Git commands, or custom ones from `~factory/git-shell-commands/`, a folder HOST-R4 forbids today. | Allow that folder, owned by root, holding exactly `git-gate` and `no-interactive-login` (which makes `git-shell` refuse interactive use, as `git-shell`'s manual describes); HOST-R4 and `install-host` check for exactly these two files instead of the folder's absence. Keeps `git-shell` as the shell, so a key without `command=` still gets nothing but Git. | Alternative: give `factory` `/bin/sh` and rely on `restrict,command=` alone: simpler, but a key added by mistake without `command=` would get a shell. | | |
@@ -83,6 +83,20 @@ Ordered by cost of being wrong.
 
   Why: the user wants a log backup before step 6, and nothing in the VM is backed up today. ADR: none.
 
+- VM-D10 (by: agent, approved by the user at the VM-S3a gate, 2026-12-02): The VM firewall is two nftables tables owned by the factory, written by `sudo node ops/vm-firewall.mjs` to `/etc/nbs/vm-firewall.nft` and loaded by `nbs-vm-firewall.service`. The unit is a oneshot ordered before `network-pre.target` and `libvirtd`, after `nftables.service`, and required by `libvirtd`. It fails closed: when the rules can't be loaded, libvirt doesn't start, so no VM runs unfiltered.
+  - `inet nbs_vm`: from `virbr0`, the host accepts replies to its own connections, then only its bridge address (and the DHCP broadcast) for DNS, DHCP and SSH. Through the host, private and reserved IPv4 ranges (the LAN, Docker's networks) and all IPv6 are dropped.
+  - `bridge nbs_vm`: frames from one VM to another on `virbr0` are dropped.
+  - The chains only drop, with `policy accept`. The `inet` chains run at `filter - 10`, the bridge chain at `filter`; a drop is final at any priority. What they don't drop is still decided by libvirt's NAT rules and Docker's, which stay untouched; nothing flushes the ruleset.
+  - The file declares, deletes and re-creates the factory's tables in one `nft -f` transaction, so a reload (`ExecReload`) never leaves a gap, and a failed load keeps the old rules. New rules are checked with `nft --check` before they reach their path. `--remove` stops the unit alone (libvirt keeps running), which deletes the tables.
+
+  Why: ADR-0005 (open internet, nothing else); `ufw` is disabled on this host; a table of its own is independent of the firewall backend libvirt uses. ADR: [ADR-0005](../adr/0005-vm-open-internet.md).
+
+- VM-D11 (by: user, 2026-12-02, from the VM-S3a review): The firewall also drops VM traffic to the network's own public address. The home router serves its admin page to traffic that comes back in through NAT hairpin; VM traffic is masqueraded as the host, so the private-range drop can't see it.
+  - `vm-firewall` looks the address up at each run (one DNS query to OpenDNS) and writes it into the rules file, which only root reads.
+  - If the ISP changes the address, run `vm-firewall` again (a timer can come later). When the lookup fails, the plan says the hairpin stays open.
+
+  Why: probed from the first VM, the router's admin page answered on the public address. ADR: none.
+
 ## Rejected alternatives
 - A domain allowlist through a proxy on the host (VM-Q1): too restrictive for current use (ADR-0005).
 - A firewall inside the VM: the agent is root there (`design.md`).
@@ -93,11 +107,12 @@ Ordered by cost of being wrong.
 |---|---|---|---|---|---|---|
 | VM-S1 | Git gate and `authorize-vm` | VM-R4 | Usable alone: no key yet | | | todo |
 | VM-S2 | `create-vm`: overlay disk, seed, first boot, public key | VM-R1–R3, R8 | Usable alone | #8; follow-ups in this PR (VM-D5) | none; [report](../reports/2026-12-02-1300Z_director-vm.md) | done |
-| VM-S3 | Host SSH server on the bridge and firewall | VM-R5, R6 | Usable alone, tested on a throwaway VM first | | | todo |
+| VM-S3a | Host firewall for the VMs (`ops/vm-firewall.mjs`) | VM-R5 | Usable alone: removable with `--remove`; probed from the running VM | branch `feat/vm-firewall` | [report](../reports/VM/S3a_2026-12-02-2200Z_vm-firewall.md) | applied on the host, PR open |
+| VM-S3b | Host SSH server on the bridge, `factory` only | VM-R6 | Built with VM-S1's install: nothing to reach before the gate exists | | | todo |
 | VM-S4 | `provision-vm`: project checkout, project runtimes, kit, Claude check | VM-R7, R9 | Usable alone | | | todo |
 
 ### Slicing rationale
-The gate is the security boundary and testable alone (like HOST-S1). VM creation needs no root. The network slice touches the host's firewall: it comes last among the host pieces and is tried on a throwaway VM before the project's.
+The gate is the security boundary and testable alone (like HOST-S1). VM creation needs no root. The network slice touches the host's firewall: it is tried with a throwaway VM. It was split (2026-12-02): the firewall comes first, because a project VM already runs unattended with LAN access; the SSH server waits for the gate, the only thing it serves.
 
 ## Test plan
 | Requirement | Level(s) | Tests |
