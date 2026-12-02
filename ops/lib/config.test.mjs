@@ -14,6 +14,7 @@ const defaults = {
   ccusage: { version: "20.1.2" },
   chezmoi: { version: "2.74.2", sha256: { amd64: "e".repeat(64) } },
   libvirt: { pool: "default" },
+  vm: { vcpus: 4, memoryGiB: 4, diskGiB: 40 },
   projects: {},
 };
 const parse = (host, overrides = {}) => parseConfig({ defaults, host, hostName: "box", files, ...overrides });
@@ -39,6 +40,7 @@ test("HOST-R2: an empty host file keeps every default", () => {
       chezmoi: { version: "2.74.2", sha256: { amd64: "e".repeat(64) } },
       dotfilesSource: null,
       libvirtPool: "default",
+      vm: { vcpus: 4, memoryGiB: 4, diskGiB: 40 },
       projects: [],
     },
   });
@@ -82,7 +84,7 @@ test("HOST-R2: a file that is not a JSON object is refused", () => {
 
 test("HOST-R7: projects are parsed with their GitHub owner and repo", () => {
   const result = parse({ projects: { shop: { github: "someone/shop-app" } } });
-  assert.deepEqual(result.config.projects, [{ name: "shop", owner: "someone", repo: "shop-app" }]);
+  assert.deepEqual(result.config.projects, [{ name: "shop", owner: "someone", repo: "shop-app", vm: { vcpus: 4, memoryGiB: 4, diskGiB: 40 } }]);
 });
 
 test("HOST-R7: a project name must be lowercase letters, digits and dashes, starting with a letter", () => {
@@ -163,4 +165,14 @@ test("IMG-R10: chezmoi is pinned by version and checksum per Ubuntu architecture
 test("IMG-R9: the dotfiles source is optional, and an absolute path when set", () => {
   assert.equal(parse({ dotfiles: { source: "/home/me/dotfiles" } }).config.dotfilesSource, "/home/me/dotfiles");
   assert.deepEqual(parse({ dotfiles: { source: "~/dotfiles" } }).errors.map((error) => error.key), ["dotfiles.source"]);
+});
+
+test("VM-R2: a project's VM sizes override the host defaults key by key", () => {
+  const result = parse({ vm: { vcpus: 2 }, projects: { shop: { github: "someone/shop", vm: { memoryGiB: 6 } } } });
+  assert.deepEqual(result.config.projects[0].vm, { vcpus: 2, memoryGiB: 6, diskGiB: 40 });
+});
+
+test("VM-R2: VM sizes are whole numbers in range, with known keys only", () => {
+  const result = parse({ vm: { vcpus: 0 }, projects: { shop: { github: "someone/shop", vm: { memoryGiB: 2.5, cores: 2 } } } });
+  assert.deepEqual(result.errors.map((error) => error.key), ["vm.vcpus", "projects.shop.vm.cores", "projects.shop.vm.memoryGiB"]);
 });

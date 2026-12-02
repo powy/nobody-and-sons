@@ -1,0 +1,92 @@
+// Pure core of ops/create-vm.mjs (VM-R1–R3): from the config, the observed host and a UTC stamp,
+// the plan that creates one project VM. The shell observes, applies, and talks to libvirt.
+import { emptyPlan } from "./plan.mjs";
+import { vmMetaData, vmName, vmUserData } from "./vm-content.mjs";
+
+export const REQUIRED_TOOLS = ["virsh", "virt-install", "qemu-img", "xorriso", "ssh", "ssh-keyscan"];
+
+/** How long create-vm waits for the new VM to answer over SSH. */
+const BOOT_TIMEOUT_MINUTES = 10;
+
+const BASE_IMAGE = /^nbs-base-(\d{8}T\d{4}Z)\.qcow2$/;
+
+/** The newest published base image among the pool's file names (an image counts once its manifest exists). */
+export const newestBaseImage = (fileNames) => {
+  const names = new Set(fileNames);
+  return (
+    fileNames
+      .filter((name) => BASE_IMAGE.test(name) && names.has(name.replace(/\.qcow2$/, ".json")))
+      .sort()
+      .at(-1) ?? null
+  );
+};
+
+/** The host's address on a libvirt network, from `virsh net-dumpxml`. */
+export const parseNetworkAddress = (xml) => xml.match(/<ip\s+address=['"]([0-9.]+)['"]/)?.[1] ?? null;
+
+/** The VM's IPv4 address, from `virsh domifaddr` (lease source). */
+export const parseDomainAddress = (text) => text.match(/ipv4\s+([0-9.]+)\/\d+/)?.[1] ?? null;
+
+/** Paths of one project VM, all in the pool's folder. */
+export const vmPaths = (poolPath, project) => {
+  const name = vmName(project);
+  return {
+    name,
+    disk: `${poolPath}/${name}.qcow2`,
+    seedDir: `${poolPath}/${name}.seed`,
+    seedIso: `${poolPath}/${name}.seed.iso`,
+    pushKey: `${poolPath}/${name}.push.pub`,
+    knownHosts: `${poolPath}/${name}.known_hosts`,
+  };
+};
+
+const planChecks = (config, project, facts, imagePath) => {
+  const missingTools = REQUIRED_TOOLS.filter((tool) => !facts.commands[tool]);
+  const pool = facts.pool;
+  return [
+    ...(project ? [] : [`unknown project ${facts.projectName}: declare it in config/hosts/${config.hostName}.json (projects.<name>.github)`]),
+    ...(missingTools.length ? [`missing tools: ${missingTools.join(", ")} (Debian: virtinst, qemu-utils, xorriso, openssh-client)`] : []),
+    ...(pool.error ? [`libvirt pool ${config.libvirtPool}: ${pool.error} (is your user in group libvirt?)`] : []),
+    ...(!pool.error && !pool.active ? [`libvirt pool ${config.libvirtPool} is not active: virsh pool-start ${config.libvirtPool}`] : []),
+    ...(!pool.error && !pool.writable ? [`${pool.path} is not writable by you`] : []),
+    ...(!pool.error && !imagePath ? [`no base image in ${pool.path}: run node ops/build-base-image.mjs first, or pass --image`] : []),
+    ...(facts.imageError ? [facts.imageError] : []),
+    ...(facts.userPublicKey ? [] : [`no SSH public key of yours at ${facts.userPublicKeyPath}: create one with ssh-keygen -t ed25519`]),
+    ...(facts.hostAddress ? [] : ["libvirt network default has no IPv4 address (virsh net-dumpxml default)"]),
+  ];
+};
+
+/**
+ * The plan that creates one project VM (pure). An existing VM is never recreated (VM-R1).
+ * @param {object} config parsed config (ops/lib/config.mjs)
+ * @param {object} facts projectName, commands, pool ({path, active, writable} or {error}), poolFiles (names),
+ *   image (an explicit image path or null), imageError, domainExists, diskExists, userPublicKey, userPublicKeyPath, hostAddress
+ * @param {string} stamp UTC stamp (stampOf)
+ */
+export const planCreateVm = (config, facts, stamp) => {
+  const project = config.projects.find((candidate) => candidate.name === facts.projectName);
+  const newest = facts.pool.path ? newestBaseImage(facts.poolFiles ?? []) : null;
+  const imagePath = facts.image ?? (newest ? `${facts.pool.path}/${newest}` : null);
+  const stops = planChecks(config, project, facts, imagePath);
+  if (stops.length) return { ...emptyPlan(), stops };
+  const paths = vmPaths(facts.pool.path, project.name);
+  if (facts.domainExists) return { ...emptyPlan(), notes: [`${paths.name} already exists: it is never recreated (VM-R1). To start over, remove it by hand first.`] };
+  if (facts.diskExists) return { ...emptyPlan(), stops: [`${paths.disk} exists but no VM uses it: move it away by hand (it may hold work) and run again`] };
+  const { vcpus, memoryGiB, diskGiB } = project.vm;
+  return {
+    ...emptyPlan(),
+    actions: [
+      { type: "createOverlay", backing: imagePath, path: paths.disk, sizeGiB: diskGiB },
+      {
+        type: "writeSeed",
+        dir: paths.seedDir,
+        iso: paths.seedIso,
+        userData: vmUserData({ project: project.name, userPublicKey: facts.userPublicKey, hostAddress: facts.hostAddress }),
+        metaData: vmMetaData(project.name, stamp),
+      },
+      { type: "defineVm", name: paths.name, disk: paths.disk, seedIso: paths.seedIso, memoryMiB: memoryGiB * 1024, vcpus, osVariant: "ubuntu24.04" },
+      { type: "waitForVm", name: paths.name, pushKeyFile: paths.pushKey, knownHostsFile: paths.knownHosts, timeoutMinutes: BOOT_TIMEOUT_MINUTES },
+    ],
+    notes: [`base image: ${imagePath}`],
+  };
+};

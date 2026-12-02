@@ -1,0 +1,85 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { REQUIRED_TOOLS, newestBaseImage, parseDomainAddress, parseNetworkAddress, planCreateVm } from "./create-vm-plan.mjs";
+import { firstBootScript, userSshEntry, vmMetaData, vmUserData } from "./vm-content.mjs";
+
+const config = {
+  hostName: "box",
+  libvirtPool: "scald",
+  projects: [{ name: "shop", owner: "me", repo: "shop", vm: { vcpus: 4, memoryGiB: 4, diskGiB: 40 } }],
+};
+const userKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample me@desk";
+const facts = {
+  projectName: "shop",
+  commands: Object.fromEntries(REQUIRED_TOOLS.map((tool) => [tool, `/usr/bin/${tool}`])),
+  pool: { path: "/vm", active: true, writable: true },
+  poolFiles: ["nbs-base-20261201T1656Z.qcow2", "nbs-base-20261201T1656Z.json", "nbs-base-20261202T0900Z.qcow2", "other.qcow2"],
+  image: null,
+  imageError: null,
+  domainExists: false,
+  diskExists: false,
+  userPublicKey: userKey,
+  userPublicKeyPath: "/home/me/.ssh/id_ed25519.pub",
+  hostAddress: "192.168.122.1",
+};
+const stamp = "20261202T1000Z";
+const types = (plan) => plan.actions.map((action) => action.type);
+
+test("VM-R1: the newest published base image is used; one without its manifest is still being built", () => {
+  assert.equal(newestBaseImage(facts.poolFiles), "nbs-base-20261201T1656Z.qcow2");
+  assert.equal(newestBaseImage(["a.qcow2"]), null);
+});
+
+test("VM-R1, R2: an overlay on the base image with the project's disk cap, a seed, a VM that starts with the host", () => {
+  const plan = planCreateVm(config, facts, stamp);
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(types(plan), ["createOverlay", "writeSeed", "defineVm", "waitForVm"]);
+  assert.deepEqual(plan.actions[0], { type: "createOverlay", backing: "/vm/nbs-base-20261201T1656Z.qcow2", path: "/vm/nbs-shop.qcow2", sizeGiB: 40 });
+  assert.deepEqual(plan.actions[2], { type: "defineVm", name: "nbs-shop", disk: "/vm/nbs-shop.qcow2", seedIso: "/vm/nbs-shop.seed.iso", memoryMiB: 4096, vcpus: 4, osVariant: "ubuntu24.04" });
+  assert.equal(plan.actions[3].pushKeyFile, "/vm/nbs-shop.push.pub");
+});
+
+test("VM-R1: --image chooses the base image", () => {
+  assert.equal(planCreateVm(config, { ...facts, image: "/elsewhere/img.qcow2" }, stamp).actions[0].backing, "/elsewhere/img.qcow2");
+});
+
+test("VM-R1: an existing VM is never recreated; a disk without its VM stops the script", () => {
+  const existing = planCreateVm(config, { ...facts, domainExists: true }, stamp);
+  assert.deepEqual(existing.actions, []);
+  assert.match(existing.notes[0], /already exists/);
+  assert.match(planCreateVm(config, { ...facts, diskExists: true }, stamp).stops[0], /nbs-shop\.qcow2 exists/);
+});
+
+test("VM-R1: unknown project, no base image, no SSH key or a missing tool stop the script", () => {
+  assert.match(planCreateVm(config, { ...facts, projectName: "nope" }, stamp).stops[0], /unknown project nope/);
+  assert.match(planCreateVm(config, { ...facts, poolFiles: [] }, stamp).stops[0], /no base image/);
+  assert.match(planCreateVm(config, { ...facts, userPublicKey: null }, stamp).stops[0], /no SSH public key/);
+  assert.match(planCreateVm(config, { ...facts, commands: { ...facts.commands, "ssh-keyscan": null } }, stamp).stops[0], /missing tools: ssh-keyscan/);
+});
+
+test("VM-R3: the first-boot script is valid bash and puts only public material in the VM", () => {
+  const script = firstBootScript({ project: "shop", userPublicKey: userKey, hostAddress: "192.168.122.1" });
+  execFileSync("bash", ["-n"], { input: script });
+  assert.ok(script.includes(`printf '%s\\n' '${userKey}' > "$home/.ssh/authorized_keys"`));
+  assert.match(script, /runuser -u agent -- ssh-keygen -q -t ed25519 -N '' -C 'nbs-shop-push' -f \/home\/agent\/\.ssh\/nbs_push/);
+  assert.match(script, /Host nbs-host\n  HostName 192\.168\.122\.1\n  User factory\n  IdentityFile \/home\/agent\/\.ssh\/nbs_push\n  IdentitiesOnly yes/);
+  assert.doesNotMatch(script, /BEGIN [A-Z ]*PRIVATE KEY|password|token/);
+});
+
+test("VM-R3: the user-data creates no user and allows no password; meta-data gives a new identity per VM", () => {
+  const userData = vmUserData({ project: "shop", userPublicKey: userKey, hostAddress: "192.168.122.1" });
+  assert.match(userData, /^users: \[\]$/m);
+  assert.match(userData, /^ssh_pwauth: false$/m);
+  assert.match(userData, /- \[bash, \/var\/lib\/nbs\/first-boot\.sh\]/);
+  assert.equal(vmMetaData("shop", stamp), "instance-id: nbs-shop-20261202T1000Z\nlocal-hostname: nbs-shop\n");
+});
+
+test("VM-Q5: the SSH entry printed for the user logs in as agent with the VM's recorded host key", () => {
+  assert.equal(userSshEntry("shop", "192.168.122.50", "/vm/nbs-shop.known_hosts"), "Host nbs-shop\n  HostName 192.168.122.50\n  User agent\n  UserKnownHostsFile /vm/nbs-shop.known_hosts");
+});
+
+test("VM-R1: addresses are read from virsh output", () => {
+  assert.equal(parseNetworkAddress("<network><ip address='192.168.122.1' netmask='255.255.255.0'>"), "192.168.122.1");
+  assert.equal(parseDomainAddress(" vnet0      52:54:00:aa:bb:cc    ipv4         192.168.122.50/24\n"), "192.168.122.50");
+});
