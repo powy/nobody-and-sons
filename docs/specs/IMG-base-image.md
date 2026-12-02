@@ -76,7 +76,7 @@ Feature flag: none (nothing runs until the user runs the script)
 |---|---|---|---|---|---|---|
 | IMG-S1 | Config keys, user-data and guest script generators | IMG-R2, R6–R8 | Usable alone: generates text only | not pushed yet (branch `feat/base-image`) | [report](../reports/IMG/S1-S2_2026-12-01-1638Z_base-image.md) | in review |
 | IMG-S2 | `build-base-image`: download, transient build VM, publish | IMG-R1, R3–R5 | Usable alone | same PR | same report | in review |
-| IMG-S3 | Your dotfiles in the image, the VM's own agent layer, functional validation | IMG-R9–R13 | Usable alone: a new image file; older images untouched | | | draft |
+| IMG-S3 | Your dotfiles in the image, the VM's own agent layer, functional validation | IMG-R9–R13 | Usable alone: a new image file; older images untouched | not pushed yet (branch `feat/image-dotfiles`) | [report](../reports/IMG/S3_2026-12-02-0900Z_image-dotfiles.md) | built, not reviewed |
 
 ### Slicing rationale
 What goes into the image is pure text generation and fully testable without a VM; the script that drives libvirt depends on it. Both ship in one PR, as one commit series.
