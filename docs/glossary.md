@@ -10,6 +10,10 @@ One concept, one name, everywhere: in code, specs, tests, UI and conversations (
 | `factory` | The host's service account that receives pushes from the VMs and runs the hourly service | `factory` | `nobody` (a Linux system user) |
 | Bare repo | The project's Git repo on the host, the only place a VM can push to (layout: `docs/design.md`) | `bareRepo` | "mirror", "origin" (origin is GitHub) |
 | Backup repo | `<project>-nbs-backup` on GitHub, which receives the bare repo's branches | `backupRepo` | "mirror" (never `--mirror`) |
+| Root folder | The factory's folder on the host (default `/srv/nbs`, key `paths.root`): bare repos, archive, review index. Not the VM disks | `root` | "data dir", "workspace" |
+| Token file | One GitHub token per file in `/etc/nbs/tokens/`: `<project>-project` (read the project repo) and `<project>-backup` (write the backup repo), [ADR-0003](adr/0003-factory-reads-the-project-repo.md) | `projectToken`, `backupToken` | "secret", "credentials" alone |
+| Factory's Node | The root-owned Node release in `/opt/nbs/node` that every factory script and hook runs on, [ADR-0004](adr/0004-factory-node-runtime.md) | `NODE_BIN` | "system Node", the user's Node (mise) |
+| Plan | What a host script computed from the config and the observed state: stops (reasons not to change anything), actions (applied in order), notes (for the user). `--dry-run` prints it | `plan` (`stops`, `actions`, `notes`) | "diff", "changes" |
 | Director | The agent that manages one project in its VM: roadmap, proposals, launches feature agents, meeting report. It never codes | `director` | "orchestrator", "manager", "scheduler" |
 | Feature agent | The agent that builds one feature, slice by slice | `featureAgent` | "worker", "coder" |
 | Reviewer | A read-only agent that checks a slice from one angle (correctness, design, risk) | `reviewer` | |

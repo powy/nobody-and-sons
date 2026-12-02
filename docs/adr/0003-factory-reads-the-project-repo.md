@@ -26,3 +26,4 @@ GitHub's fine-grained tokens have one set of permissions for all the repos they 
 - A leaked project token can read that project's code; it cannot write anywhere. A leaked backup token can write only to the backup repo.
 - Two tokens per project to create and renew when they expire.
 - `design.md` ("Git flow and security") now describes this access.
+- Trade-off accepted: the tokens belong to `factory`, the account the VMs log in as. The invariant "VMs never hold a GitHub credential" then rests on `git-shell`, the per-key restrictions (HOST-D6) and Git itself. If that proves too thin, a separate account (e.g. `nbs-sync`) can own the tokens and do the fetch and backup push, leaving `factory` only the receive side.

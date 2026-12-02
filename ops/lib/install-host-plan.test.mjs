@@ -1,0 +1,197 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { GIT_SHELL_COMMANDS_DIR, NODE_BASE_DESIRED, hostPaths, nodeReleasePaths, planInstallHost, requiredCommands } from "./install-host-plan.mjs";
+
+const config = { root: "/srv/nbs", node: { version: "24.23.0", sha256: { "linux-x64": "a".repeat(64) } }, projects: [] };
+const release = nodeReleasePaths(config, "x64");
+const allCommands = Object.fromEntries(requiredCommands("x64").map(({ command }) => [command, `/usr/bin/${command}`]));
+
+const observedAsDesired = (desired) => ({ exists: true, kind: desired.kind, owner: desired.owner, group: desired.group, mode: desired.mode });
+
+/** A machine where install-host already ran, for user alice. */
+const installed = () => ({
+  platform: "linux",
+  arch: "x64",
+  kvm: true,
+  osRelease: { id: "ubuntu", idLike: ["debian"] },
+  commands: allCommands,
+  passwd: [{ name: "factory", uid: 998, gid: 998, home: "/var/lib/factory", shell: "/usr/bin/git-shell" }],
+  groups: [{ name: "factory", gid: 998, members: ["alice"] }],
+  shells: ["/bin/sh", "/usr/bin/git-shell"],
+  invokingUser: "alice",
+  paths: {
+    ...Object.fromEntries([NODE_BASE_DESIRED, ...hostPaths(config.root)].map((desired) => [desired.path, observedAsDesired(desired)])),
+    [release.bin]: { exists: true, kind: "file" },
+    [GIT_SHELL_COMMANDS_DIR]: { exists: false },
+    "/srv": { exists: true, kind: "dir", owner: "root", group: "root", mode: 0o755 },
+  },
+  nodeLink: { exists: true, isSymlink: true, target: release.folder },
+  authorizedKeys: "",
+});
+
+/** A fresh Ubuntu machine with nothing of the factory. */
+const fresh = () => ({
+  ...installed(),
+  commands: { ...allCommands, "git-shell": null, git: null },
+  passwd: [],
+  groups: [],
+  shells: ["/bin/sh"],
+  paths: { "/srv": installed().paths["/srv"] },
+  nodeLink: { exists: false },
+  authorizedKeys: null,
+});
+
+const types = (plan) => plan.actions.map((action) => action.type);
+
+test("HOST-R6: a second run on an installed machine plans no action", () => {
+  assert.deepEqual(planInstallHost(config, installed()), { stops: [], actions: [], notes: [] });
+});
+
+test("HOST-R3–R5: a fresh Debian-family machine gets the whole plan, in order", () => {
+  const plan = planInstallHost(config, fresh());
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(types(plan), [
+    "installPackages",
+    "createDir",
+    "installNode",
+    "pointLink",
+    "createAccount",
+    "appendLine",
+    ...hostPaths(config.root).map((desired) => (desired.kind === "dir" ? "createDir" : "createFile")),
+    "addToGroup",
+  ]);
+  assert.deepEqual(plan.actions[0].packages, ["git"]);
+  assert.equal(plan.actions[1].path, "/opt/nbs", "the release folder exists before the download");
+});
+
+test("HOST-R3: on another distribution, missing commands are listed and the script stops", () => {
+  const plan = planInstallHost(config, { ...fresh(), osRelease: { id: "fedora", idLike: [] } });
+  assert.equal(types(plan).includes("installPackages"), false);
+  assert.match(plan.stops[0], /missing commands: git, git-shell/);
+});
+
+test("HOST-R3: no /dev/kvm stops the script", () => {
+  const plan = planInstallHost(config, { ...installed(), kvm: false });
+  assert.match(plan.stops[0], /\/dev\/kvm/);
+});
+
+test("HOST-R3: not Linux stops the script before anything else", () => {
+  const plan = planInstallHost(config, { ...installed(), platform: "darwin" });
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops[0], /Linux/);
+});
+
+test("HOST-R3: an unsupported architecture stops the script", () => {
+  assert.match(planInstallHost(config, { ...installed(), arch: "ia32" }).stops[0], /unsupported architecture/);
+});
+
+test("HOST-R3: arm64 needs the ARM QEMU", () => {
+  assert.deepEqual(requiredCommands("arm64").find((item) => item.command.startsWith("qemu-system")), { command: "qemu-system-aarch64", package: "qemu-system-arm" });
+});
+
+test("HOST-R13: the Node release is downloaded with its pinned checksum into /opt/nbs", () => {
+  const plan = planInstallHost(config, { ...installed(), paths: { ...installed().paths, [release.bin]: { exists: false } } });
+  assert.deepEqual(plan.actions, [
+    { type: "installNode", version: "24.23.0", platform: "linux-x64", sha256: "a".repeat(64), base: "/opt/nbs", target: "/opt/nbs/node-v24.23.0-linux-x64" },
+  ]);
+});
+
+test("HOST-R13: a version bump repoints /opt/nbs/node and keeps the old release", () => {
+  const plan = planInstallHost(config, { ...installed(), nodeLink: { exists: true, isSymlink: true, target: "node-v24.11.1-linux-x64" } });
+  assert.deepEqual(plan.actions, [{ type: "pointLink", link: "/opt/nbs/node", target: "node-v24.23.0-linux-x64" }]);
+});
+
+test("HOST-R13: /opt/nbs/node that is not a symlink stops the script", () => {
+  const plan = planInstallHost(config, { ...installed(), nodeLink: { exists: true, isSymlink: false } });
+  assert.match(plan.stops[0], /not a symlink/);
+});
+
+test("HOST-R13: no checksum for this platform stops the script", () => {
+  const plan = planInstallHost({ ...config, node: { ...config.node, sha256: {} } }, installed());
+  assert.match(plan.stops[0], /no checksum for linux-x64/);
+});
+
+test("HOST-R4: an existing factory with another shell gets git-shell", () => {
+  const facts = installed();
+  const plan = planInstallHost(config, { ...facts, passwd: [{ ...facts.passwd[0], shell: "/bin/bash" }] });
+  assert.deepEqual(plan.actions, [{ type: "setShell", name: "factory", shell: "/usr/bin/git-shell" }]);
+});
+
+test("HOST-R4: an existing factory with another home stops the script", () => {
+  const facts = installed();
+  const plan = planInstallHost(config, { ...facts, passwd: [{ ...facts.passwd[0], home: "/home/factory" }] });
+  assert.match(plan.stops[0], /home \/home\/factory/);
+});
+
+test("HOST-R4: git-shell is added to /etc/shells when absent", () => {
+  const plan = planInstallHost(config, { ...installed(), shells: ["/bin/sh"] });
+  assert.deepEqual(plan.actions, [{ type: "appendLine", path: "/etc/shells", line: "/usr/bin/git-shell" }]);
+});
+
+test("HOST-R4: a git-shell-commands folder stops the script (no interactive login)", () => {
+  const plan = planInstallHost(config, { ...installed(), paths: { ...installed().paths, [GIT_SHELL_COMMANDS_DIR]: { exists: true, kind: "dir" } } });
+  assert.match(plan.stops[0], /git-shell-commands/);
+});
+
+test("HOST-R4: authorized_keys is created empty, mode 600", () => {
+  const facts = installed();
+  const paths = { ...facts.paths, "/var/lib/factory/.ssh/authorized_keys": { exists: false } };
+  assert.deepEqual(planInstallHost(config, { ...facts, paths }).actions, [
+    { type: "createFile", path: "/var/lib/factory/.ssh/authorized_keys", kind: "file", owner: "factory", group: "factory", mode: 0o600, content: "" },
+  ]);
+});
+
+test("HOST-R5: the root folder is readable by group factory and by no one else", () => {
+  const root = hostPaths("/data/nbs").filter((desired) => desired.path.startsWith("/data/nbs"));
+  assert.deepEqual(root.map((desired) => [desired.path, desired.owner, desired.group, desired.mode]), [
+    ["/data/nbs", "factory", "factory", 0o750],
+    ["/data/nbs/archive", "factory", "factory", 0o750],
+    ["/data/nbs/index", "factory", "factory", 0o750],
+  ]);
+});
+
+test("HOST-R6: a root folder with a wrong mode is fixed", () => {
+  const facts = installed();
+  const paths = { ...facts.paths, "/srv/nbs": { ...facts.paths["/srv/nbs"], mode: 0o755 } };
+  assert.deepEqual(types(planInstallHost(config, { ...facts, paths })), ["fixOwnerMode"]);
+});
+
+test("HOST-Q2: the user running sudo is added to group factory", () => {
+  const facts = installed();
+  const plan = planInstallHost(config, { ...facts, groups: [{ ...facts.groups[0], members: [] }] });
+  assert.deepEqual(plan.actions, [{ type: "addToGroup", user: "alice", group: "factory" }]);
+});
+
+test("HOST-Q2: run as root without sudo, the plan only notes how to get read access", () => {
+  const plan = planInstallHost(config, { ...installed(), invokingUser: null });
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.notes[0], /sudo/);
+});
+
+test("HOST-F3: an existing root folder owned by someone else is never taken over", () => {
+  const facts = installed();
+  const plan = planInstallHost(config, { ...facts, paths: { ...facts.paths, "/srv/nbs": { ...facts.paths["/srv/nbs"], owner: "root" } } });
+  assert.match(plan.stops.join("\n"), /\/srv\/nbs exists and belongs to root/);
+});
+
+test("HOST-F3: a root folder whose parent is missing stops the script before any change", () => {
+  const plan = planInstallHost({ ...config, root: "/data/nbs" }, fresh());
+  assert.match(plan.stops.join("\n"), /\/data does not exist/);
+});
+
+test("HOST-R4: factory whose primary group is not factory stops the script", () => {
+  const facts = installed();
+  const plan = planInstallHost(config, { ...facts, passwd: [{ ...facts.passwd[0], gid: 100 }] });
+  assert.match(plan.stops.join("\n"), /primary group/);
+});
+
+test("HOST-D6: a key without restrict,command= in authorized_keys stops the script", () => {
+  const restricted = 'restrict,command="/opt/nbs/bin/git-gate shop" ssh-ed25519 AAAA vm-shop\n';
+  assert.deepEqual(planInstallHost(config, { ...installed(), authorizedKeys: restricted }).stops, []);
+  const plan = planInstallHost(config, { ...installed(), authorizedKeys: `${restricted}ssh-ed25519 AAAA anyone\n` });
+  assert.match(plan.stops.join("\n"), /1 key\(s\) without restrict/);
+});
+
+test("HOST-R3: the list of required commands never contains holes", () => {
+  assert.equal(requiredCommands("ia32").every(Boolean), true);
+});

@@ -23,4 +23,5 @@ The factory is infrastructure code: Node scripts, systemd units, git hooks, conf
 By review only for now. Add an architecture check when `ops/` has enough scripts for drift to matter.
 
 ## Reference modules
-- Command-line surface only (usage line, `--dry-run`, never overwrites): `kit/project-kit/install.mjs`. It does **not** show the plan/apply split above (one top-level script, nothing exported, nothing testable); the first script in `ops/` must, and replaces it here.
+- Plan/apply split for a script that changes the system: `ops/install-host.mjs` (shell: arguments, config, observation, print, apply) with `ops/lib/install-host-plan.mjs` (pure plan, unit-tested) and `ops/lib/host.mjs` (observe and apply helpers shared by the host scripts).
+- Config parsing at the edge (`docs/conventions.md` rule 1): `ops/lib/config.mjs`.
