@@ -85,7 +85,7 @@ test("IMG-Q4: the agent gets sudo without a password, checked by visudo", () => 
 test("IMG-R10: chezmoi is downloaded at the pinned version and checked", () => {
   assert.match(script, /chezmoi\/releases\/download\/v2\.74\.2\/chezmoi_2\.74\.2_linux_amd64\.tar\.gz/);
   assert.match(script, new RegExp(`"${"e".repeat(64)}  /tmp/chezmoi.tar.gz" \\| sha256sum --check --strict`));
-  assert.match(script, /chezmoi --version \| grep -F 2\.74\.2/);
+  assert.match(script, /^HOME=\/root chezmoi --version \| grep -F 2\.74\.2/m, "chezmoi needs HOME, unset for root in a systemd unit");
 });
 
 test("IMG-R9, R11: the dotfiles are applied as the agent, without prompts, common profile only", () => {

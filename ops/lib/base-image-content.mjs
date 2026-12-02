@@ -105,7 +105,7 @@ mkdir -p /tmp/chezmoi
 tar -xzf /tmp/chezmoi.tar.gz -C /tmp/chezmoi --no-same-owner chezmoi
 install -m 755 /tmp/chezmoi/chezmoi /usr/local/bin/chezmoi
 rm -rf /tmp/chezmoi /tmp/chezmoi.tar.gz
-chezmoi --version | grep -F ${chezmoi.version}
+HOME=/root chezmoi --version | grep -F ${chezmoi.version}  # chezmoi refuses to start without HOME, which systemd leaves unset for root
 install -d -o ${AGENT} -g ${AGENT} ${agentHome}/.local ${agentHome}/.local/share ${agentHome}/.local/share/chezmoi
 runuser -u ${AGENT} -- tar -xzf ${DOTFILES_ARCHIVE} -C ${agentHome}/.local/share/chezmoi
 ${asAgent(`chezmoi init --no-tty --promptBool ${CHEZMOI_PROFILES}`)}
