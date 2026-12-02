@@ -97,6 +97,11 @@ Ordered by cost of being wrong.
 
   Why: probed from the first VM, the router's admin page answered on the public address. ADR: none.
 
+- VM-D12 (by: agent, from S4, to confirm): Before its first clone, the VM gets the host's SSH key pinned in `~/.ssh/known_hosts` at the bridge address, read by `provision-vm` from `/etc/ssh/ssh_host_ed25519_key.pub` on the host. Never trust on first use: the VM is the less trusted side, and the host's key is right there. Until the host's SSH server exists (VM-S3b), that file is missing and `provision-vm` stops before the clone, saying so. ADR: none.
+- VM-D13 (by: agent, from S4, to confirm): `provision-vm` reads the VM's state with one read-only SSH call, also with `--dry-run`, and plans only what is missing. Unlike `pull-vm-logs`, whose dry run doesn't contact the VM: here the plan depends on the VM's state, and a dry run that can't say what it would do is of no use. ADR: none.
+- VM-D14 (by: agent, from S4, to confirm): The project kit counts as installed when the checkout has `AGENTS.md`. The kit's installer never overwrites a file; the files it adds are left uncommitted in the VM's checkout, for a branch (the director never commits on `main`, VM-D7). The project's runtimes are installed by `mise` only once the checkout exists, so a fresh VM needs a second run for them. ADR: none.
+- VM-D15 (by: agent, from S4, to confirm): The log of each run is `~/.local/state/nbs/provision-vm/<project>-<UTC stamp>.log` on the host (`$XDG_STATE_HOME` when set). The project's archive folder belongs to `factory` and isn't writable by the user. ADR: none.
+
 ## Rejected alternatives
 - A domain allowlist through a proxy on the host (VM-Q1): too restrictive for current use (ADR-0005).
 - A firewall inside the VM: the agent is root there (`design.md`).
@@ -109,7 +114,7 @@ Ordered by cost of being wrong.
 | VM-S2 | `create-vm`: overlay disk, seed, first boot, public key | VM-R1–R3, R8 | Usable alone | #8; follow-ups in this PR (VM-D5) | none; [report](../reports/2026-12-02-1300Z_director-vm.md) | done |
 | VM-S3a | Host firewall for the VMs (`ops/vm-firewall.mjs`) | VM-R5 | Usable alone: removable with `--remove`; probed from the running VM | branch `feat/vm-firewall` | [report](../reports/VM/S3a_2026-12-02-2200Z_vm-firewall.md) | applied on the host, PR open |
 | VM-S3b | Host SSH server on the bridge, `factory` only | VM-R6 | Built with VM-S1's install: nothing to reach before the gate exists | | | todo |
-| VM-S4 | `provision-vm`: project checkout, project runtimes, kit, Claude check | VM-R7, R9 | Usable alone | | | todo |
+| VM-S4 | `provision-vm`: project checkout, project runtimes, kit, Claude check | VM-R7, R9 | Usable alone: stops before the clone until VM-S1's `authorize-vm` and VM-S3b exist | branch `feat/provision-vm` | [report](../reports/VM/S4_2026-12-02-1619Z_provision-vm.md) | PR to open |
 
 ### Slicing rationale
 The gate is the security boundary and testable alone (like HOST-S1). VM creation needs no root. The network slice touches the host's firewall: it is tried with a throwaway VM. It was split (2026-12-02): the firewall comes first, because a project VM already runs unattended with LAN access; the SSH server waits for the gate, the only thing it serves.
