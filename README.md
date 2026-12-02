@@ -9,4 +9,4 @@ A family business with nobody in it: coding agents work on my projects around th
 - My existing method, to adapt: `kit/` (start with `kit/START-HERE.md`)
 
 ## Start
-Open Claude Code in this folder on the host and ask it to start step 1 of `docs/todo.md`.
+Develop in the factory's own VM ([ADR-0007](docs/adr/0007-factory-developed-as-a-project.md)): open Claude Code there, in this repo. On the host, run the scripts in `ops/` yourself, after their `--dry-run`.
