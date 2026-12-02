@@ -21,6 +21,12 @@ Create, with a few commands, the VM where one project's agents work, from the la
 - VM-R7: `ops/provision-vm.mjs <project> [--dry-run]` runs on the host as the user, over SSH to `agent@<vm>` (VM-Q5), once the VM's key is authorized (VM-R4): it clones the project from the bare repo (`factory@<host bridge>:<root>/<project>.git`), runs `mise trust` and `mise install` in it (the project declares its own runtimes; the dotfiles give only the shared tools, IMG-R9; commands run through an interactive login shell, `bash -lic`, because the dotfiles put `claude`, `mise` and `node` on the PATH only there), installs the project kit if the repo lacks it, and checks the result. Each step is skipped when already done, so a run after a partial failure resumes. Its output is kept in a log file on the host. Test keys only, by hand (`design.md`).
 - VM-R9: Claude login is done once by hand per VM (`ssh agent@<vm>`, then `claude`, `/login`; `design.md`). `provision-vm` then proves Claude works with one tiny headless call (`claude -p`), not just that the command exists; before the login it reports the login as the remaining manual step.
 - VM-R8: Everything idempotent with `--dry-run`, plan and apply split, like HOST and IMG.
+- VM-R10: `ops/pull-vm-logs.mjs <project> [--dest <folder>] [--dry-run]` runs on the host as the user, by hand, until the hourly service exists (step 6). It copies from the running VM, over SSH as `agent`, into `<root>/archive/<project>/` (or `--dest`):
+  - `~/.agent-workflow/logs/` into `vm-logs/agent-workflow/`;
+  - `~/.claude/projects/` (Claude Code's raw transcripts) into `vm-logs/claude/`;
+  - `~/director/<project>/` into `state/`.
+
+  The plan prints the exact `rsync` commands, and `--dry-run` doesn't contact the VM.
 
 ## Open questions
 Ordered by cost of being wrong.
@@ -63,6 +69,15 @@ Ordered by cost of being wrong.
   - `nbs-director` is bash, not Node, because it is a tmux launcher that runs only inside the Linux VM.
 
   Why: the user wants it to keep working unattended, and the brief and the director's state are not part of the project. ADR: none.
+
+- VM-D9 (by: agent, 2026-12-02): `pull-vm-logs` copies only, from the host side ("raw logs are never deleted or rewritten"; "VMs never write to the archive").
+  - No `--delete`, on either side.
+  - A file that changed on the VM is copied again, and the archive keeps the previous copy as `<name>.~<UTC stamp>~`. So a log rewritten in the VM never overwrites what was archived.
+  - Symbolic links are skipped, and files over 200 MB too (a VM can't fill the host disk with one file).
+  - SSH as in VM-D5: batch mode, the host key recorded by `create-vm`, and no forwarding.
+  - It runs as the user, not `factory`, until the hourly service exists; `--dest` works before `install-host` has made `<root>/archive/`.
+
+  Why: the user wants a log backup before step 6, and nothing in the VM is backed up today. ADR: none.
 
 ## Rejected alternatives
 - A domain allowlist through a proxy on the host (VM-Q1): too restrictive for current use (ADR-0005).

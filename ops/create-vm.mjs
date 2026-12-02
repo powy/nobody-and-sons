@@ -12,7 +12,7 @@ import { REQUIRED_TOOLS, parseNetworkAddress, planCreateVm, vmPaths } from "./li
 import { parsePoolActive, parsePoolPath, stampOf } from "./lib/base-image-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { applyPlan, findCommand } from "./lib/host.mjs";
-import { LIBVIRT_URI, applyVmAction, tool, virsh } from "./lib/libvirt.mjs";
+import { LIBVIRT_URI, applyVmAction, tool, userKeyUsable, virsh } from "./lib/libvirt.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { userSshEntry, vmName } from "./lib/vm-content.mjs";
 
@@ -51,17 +51,6 @@ const observePool = (pool) =>
     return { path, active: parsePoolActive(virsh("pool-info", pool)), writable: true };
   }, { error: "not found or not readable" });
 
-// VM-D5: create-vm logs into the VM in batch mode: a key with a passphrase must already be in ssh-agent.
-// null when it can't be told (ssh-keygen or ssh-add missing: the missing-tools stop says so).
-const userKeyUsable = (commands) => {
-  if (!commands["ssh-keygen"] || !commands["ssh-add"]) return null;
-  const privateKey = USER_KEY.replace(/\.pub$/, "");
-  if (quietly(() => (tool("ssh-keygen", ["-y", "-P", "", "-f", privateKey], { quiet: true }), true), false)) return true;
-  const fingerprint = quietly(() => tool("ssh-keygen", ["-lf", USER_KEY], { quiet: true }).split(" ")[1], null);
-  const loaded = quietly(() => tool("ssh-add", ["-l"], { quiet: true }), "");
-  return Boolean(fingerprint) && loaded.includes(fingerprint);
-};
-
 const readUserKey = () => {
   const text = quietly(() => readFileSync(USER_KEY, "utf8").trim(), null);
   return text && PUBLIC_KEY_LINE.test(text) ? text : null;
@@ -82,7 +71,7 @@ const observe = (config, commandLine) => {
     diskExists: paths ? existsSync(paths.disk) : false,
     userPublicKey: readUserKey(),
     userPublicKeyPath: USER_KEY,
-    userKeyUsable: userKeyUsable(commands),
+    userKeyUsable: userKeyUsable(USER_KEY, commands),
     hostAddress: quietly(() => parseNetworkAddress(virsh("net-dumpxml", "default")), null),
   };
 };

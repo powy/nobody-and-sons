@@ -218,7 +218,8 @@ const defineVm = ({ name, disk, seedIso, memoryMiB, vcpus, osVariant }) => {
 // Never forward your agent or anything else to a VM, whatever ~/.ssh/config says (the agent is root there).
 const SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=yes", "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes"];
 
-const domainAddress = (name) => {
+/** The VM's IPv4 address from libvirt's DHCP leases, or null. */
+export const domainAddress = (name) => {
   try {
     return tool("virsh", ["--connect", LIBVIRT_URI, "domifaddr", name, "--source", "lease"], { quiet: true }).match(/ipv4\s+([0-9.]+)\/\d+/)?.[1] ?? null;
   } catch {
@@ -259,6 +260,28 @@ const waitForVm = async ({ name, pushKeyFile, knownHostsFile, timeoutMinutes }) 
     if (Date.now() > deadline) throw new Error(`${name} did not answer over SSH within ${timeoutMinutes} min: virsh console ${name} shows its boot`);
     await sleep(POLL_INTERVAL_MS);
   }
+};
+
+/**
+ * VM-D5: whether ssh can use your key without a terminal: it has no passphrase, or ssh-agent holds it.
+ * null when it can't be told (ssh-keygen or ssh-add missing: the scripts' missing-tools stop says so).
+ * @param {string} publicKeyPath e.g. ~/.ssh/id_ed25519.pub
+ * @param {Record<string, string|null>} commands found commands
+ */
+export const userKeyUsable = (publicKeyPath, commands) => {
+  if (!commands["ssh-keygen"] || !commands["ssh-add"]) return null;
+  const attempt = (read, fallback) => {
+    try {
+      return read();
+    } catch {
+      return fallback;
+    }
+  };
+  const privateKey = publicKeyPath.replace(/\.pub$/, "");
+  if (attempt(() => (tool("ssh-keygen", ["-y", "-P", "", "-f", privateKey], { quiet: true }), true), false)) return true;
+  const fingerprint = attempt(() => tool("ssh-keygen", ["-lf", publicKeyPath], { quiet: true }).split(" ")[1], null);
+  const loaded = attempt(() => tool("ssh-add", ["-l"], { quiet: true }), "");
+  return Boolean(fingerprint) && loaded.includes(fingerprint);
 };
 
 /** Applies one action of the create-vm plan. */
