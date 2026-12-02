@@ -6,7 +6,8 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
+import { join } from "node:path";
+import { repoName } from "./repo-name.mjs";
 
 const [type, ...rest] = process.argv.slice(2);
 if (!["decision", "assumption", "user-decision", "blocked"].includes(type) || rest.length === 0) {
@@ -22,7 +23,7 @@ const git = (...args) => {
   }
 };
 
-const repo = basename(git("rev-parse", "--show-toplevel") ?? process.cwd());
+const repo = repoName(); // the same for every checkout of the repo (worktrees included)
 const branch = (git("rev-parse", "--abbrev-ref", "HEAD") ?? "no-branch").replace(/[\\/]/g, "-");
 const role = process.env.AGENT_ROLE ? `_${process.env.AGENT_ROLE}` : "";
 

@@ -10,8 +10,8 @@
 // Never blocks the agent: always exits 0.
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { basename, join } from "node:path";
-import { execFileSync } from "node:child_process";
+import { join } from "node:path";
+import { repoName } from "./repo-name.mjs";
 
 const argValue = (name) => {
   const index = process.argv.indexOf(name);
@@ -33,17 +33,6 @@ const oneLine = (value, max = 300) => {
 
 const summarizeToolInput = (input = {}) =>
   oneLine(input.command ?? input.CommandLine ?? input.file_path ?? input.path ?? input.url ?? input.pattern ?? input);
-
-const repoName = (cwd) => {
-  try {
-    const top = execFileSync("git", ["rev-parse", "--show-toplevel"], {
-      cwd, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-    return basename(top);
-  } catch {
-    return basename(cwd || process.cwd());
-  }
-};
 
 // One normalized shape for every tool's payload.
 const normalize = (raw) => ({
