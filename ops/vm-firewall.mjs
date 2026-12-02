@@ -65,7 +65,12 @@ const observe = (remove) => {
     network: observeNetwork(commands),
     rulesFile: observeFile(RULES_PATH),
     unitFile: observeFile(UNIT_PATH),
-    unitEnabled: root && commands.systemctl ? capture("systemctl", ["is-enabled", UNIT_NAME]).trim() === "enabled" : false,
+    // Enabled means its [Install] links exist too: libvirtd requires it (fail closed, VM-D10).
+    unitEnabled:
+      root && commands.systemctl
+        ? capture("systemctl", ["is-enabled", UNIT_NAME]).trim() === "enabled" &&
+          capture("systemctl", ["show", "--property=RequiredBy", "--value", UNIT_NAME]).split(/\s+/).includes("libvirtd.service")
+        : false,
     tablesLoaded: root && commands.nft ? capture("nft", ["list", "tables"]).split("\n").map((line) => line.replace(/^table\s+/, "").trim()).filter(Boolean) : [],
     remove,
     publicAddress: remove ? null : observePublicAddress({ dig: findCommand("dig") }),
@@ -110,8 +115,9 @@ const applyFirewallAction = async (action) => {
       return install(action.path);
     case "daemonReload":
       return run("systemctl", ["daemon-reload"]);
+    // reenable: the [Install] links are rebuilt from the current unit file (enable alone keeps old ones).
     case "enableUnit":
-      return run("systemctl", ["enable", action.unit]);
+      return run("systemctl", ["reenable", action.unit]);
     // Reload when running (ExecReload: one transaction, no gap), start otherwise.
     case "restartUnit":
       return run("systemctl", ["reload-or-restart", action.unit]);

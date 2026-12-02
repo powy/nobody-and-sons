@@ -142,8 +142,8 @@ test("VM-D10: fail closed and gapless — libvirt requires the unit, reload is o
   assert.match(unit, /^After=nftables\.service$/m);
 });
 
-test("VM-R8: a changed unit alone is rewritten and reloaded; a disabled unit alone is enabled", () => {
-  assert.deepEqual(types(planVmFirewall({ ...installed(), unitFile: { exists: true, content: "old" } })), ["writeFile", "daemonReload", "restartUnit"]);
+test("VM-R8: a changed unit alone is rewritten, enabled again (its [Install] links) and reloaded; a disabled unit alone is enabled", () => {
+  assert.deepEqual(types(planVmFirewall({ ...installed(), unitFile: { exists: true, content: "old" } })), ["writeFile", "daemonReload", "enableUnit", "restartUnit"]);
   assert.deepEqual(types(planVmFirewall({ ...installed(), unitEnabled: false })), ["enableUnit"]);
 });
 

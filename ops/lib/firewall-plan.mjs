@@ -48,7 +48,8 @@ export const planVmFirewall = (facts) => {
     actions: [
       ...(rulesChanged ? [{ type: "writeFile", path: RULES_PATH, content: rules, mode: 0o600 }, { type: "checkRules", path: RULES_PATH }] : []),
       ...(unitChanged ? [{ type: "writeFile", path: UNIT_PATH, content: unit, mode: 0o644 }, { type: "daemonReload" }] : []),
-      ...(facts.unitEnabled ? [] : [{ type: "enableUnit", unit: UNIT_NAME }]),
+      // A changed unit is enabled again: systemd creates its [Install] links (RequiredBy=libvirtd) only on enable.
+      ...(facts.unitEnabled && !unitChanged ? [] : [{ type: "enableUnit", unit: UNIT_NAME }]),
       ...(rulesChanged || unitChanged || !allLoaded ? [{ type: "restartUnit", unit: UNIT_NAME }] : []),
     ],
     notes: [

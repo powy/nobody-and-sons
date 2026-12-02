@@ -83,7 +83,7 @@ export const describeAction = (action) => {
     case "daemonReload":
       return "make systemd read the new unit: systemctl daemon-reload";
     case "enableUnit":
-      return `start ${action.unit} at every boot: systemctl enable ${action.unit}`;
+      return `start ${action.unit} at every boot, required by libvirtd: systemctl reenable ${action.unit}`;
     case "restartUnit":
       return `load the rules now, in one transaction: systemctl reload-or-restart ${action.unit}`;
     case "stopUnit":
