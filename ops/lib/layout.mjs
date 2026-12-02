@@ -44,5 +44,8 @@ export const ubuntuImageFile = (release, build, ubuntuArchName) => `ubuntu-${rel
 /** Download URL of a Claude Code release binary, as Anthropic's installer uses it. */
 export const claudeCodeUrl = (version, platform) => `https://downloads.claude.ai/claude-code-releases/${version}/${platform}/claude`;
 
+/** chezmoi's release tarball for an Ubuntu architecture (amd64, arm64), from GitHub (IMG-R10). */
+export const chezmoiUrl = (version, arch) => `https://github.com/twpayne/chezmoi/releases/download/v${version}/chezmoi_${version}_linux_${arch}.tar.gz`;
+
 /** The account the agents run as inside every VM (IMG-Q4). */
 export const AGENT = "agent";

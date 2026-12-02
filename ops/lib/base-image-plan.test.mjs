@@ -7,6 +7,7 @@ const config = {
   baseImage: { ubuntuRelease: "24.04", ubuntuBuild: "20261017", sha256: { amd64: "c".repeat(64) } },
   claudeCode: { version: "2.1.330", sha256: { "linux-x64": "d".repeat(64) } },
   ccusage: { version: "20.1.2" },
+  chezmoi: { version: "2.74.2", sha256: { amd64: "e".repeat(64) } },
   libvirtPool: "scald",
 };
 const facts = {
@@ -16,7 +17,8 @@ const facts = {
   pool: { path: "/vm", active: true, writable: true },
   upstreamExists: false,
   repo: { commit: "abc123", dirty: false },
-  agentSetupArchiveBase64: "QQ==",
+  dotfiles: { source: "/home/me/.local/share/chezmoi", commit: "def456def456def", dirty: false },
+  dotfilesArchiveBase64: "QQ==",
 };
 const stamp = "20261202T0312Z";
 const types = (plan) => plan.actions.map((action) => action.type);
@@ -66,6 +68,8 @@ test("IMG-R4: the manifest records every pinned version and the repo commit", ()
     node: { version: "24.23.0", sha256: "a".repeat(64) },
     claudeCode: { version: "2.1.330", sha256: "d".repeat(64) },
     ccusage: { version: "20.1.2" },
+    chezmoi: { version: "2.74.2", sha256: "e".repeat(64) },
+    dotfiles: { source: "/home/me/.local/share/chezmoi", commit: "def456def456def", uncommittedChanges: false },
     repo: { commit: "abc123", uncommittedChanges: false },
   });
 });
@@ -95,4 +99,20 @@ test("IMG-R1: pool folder and state are read from virsh output", () => {
   assert.equal(parsePoolPath("<pool type='dir'>\n  <target>\n    <path>/scald/virtual-machines</path>\n  </target>\n</pool>"), "/scald/virtual-machines");
   assert.equal(parsePoolActive("Name:           scald\nState:          running\n"), true);
   assert.equal(parsePoolActive("State:          inactive\n"), false);
+});
+
+test("IMG-R9: unreadable dotfiles stop the script; uncommitted ones are noted, only their last commit goes in", () => {
+  const unreadable = planBaseImage(config, { ...facts, dotfiles: { source: "/nowhere", error: "not a git repository" } }, stamp);
+  assert.match(unreadable.stops[0], /dotfiles at \/nowhere .*not a git repository/);
+  const dirty = planBaseImage(config, { ...facts, dotfiles: { ...facts.dotfiles, dirty: true } }, stamp);
+  assert.match(dirty.notes.join("\n"), /dotfiles have uncommitted changes: the image gets their last commit only \(def456def456\)/);
+});
+
+test("IMG-R9: the dotfiles archive is what the build VM receives", () => {
+  const seed = planBaseImage(config, facts, stamp).actions.find((action) => action.type === "writeSeed");
+  assert.match(seed.userData, /path: \/opt\/nbs\/build\/dotfiles\.tar\.gz\n.*\n.*\n\s+content: QQ==/);
+});
+
+test("IMG-R10: a missing chezmoi checksum for this architecture stops the script", () => {
+  assert.match(planBaseImage({ ...config, chezmoi: { version: "2.74.2", sha256: {} } }, facts, stamp).stops[0], /chezmoi\.sha256 has no checksum for amd64/);
 });

@@ -1,13 +1,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { BUILD_UNIT, FAILURE_MARKER, PACKAGES, SUCCESS_MARKER, buildMetaData, buildUserData, guestBuildScript } from "./base-image-content.mjs";
+import { BUILD_UNIT, CHEZMOI_PROFILES, DOTFILES_PENDING, FAILURE_MARKER, MANAGED_SETTINGS, PACKAGES, SUCCESS_MARKER, buildMetaData, buildUserData, guestBuildScript } from "./base-image-content.mjs";
 
 const inputs = {
   arch: "x64",
   node: { version: "24.23.0", sha256: { "linux-x64": "a".repeat(64) } },
   claudeCode: { version: "2.1.330", sha256: { "linux-x64": "b".repeat(64) } },
   ccusage: { version: "20.1.2" },
+  chezmoi: { version: "2.74.2", sha256: { amd64: "e".repeat(64) } },
 };
 const script = guestBuildScript(inputs);
 
@@ -21,7 +22,7 @@ test("IMG-R5: the guest script stops at the first error and reports on the statu
   assert.match(script, new RegExp(`report "${FAILURE_MARKER} exit`));
   assert.match(script, /systemctl poweroff --no-block/);
   assert.match(script, /^\[ -b "\$STATUS_DISK" \]$/m, "a missing status disk fails the build at once");
-  assert.match(script, new RegExp(`report "${SUCCESS_MARKER} node=24.23.0 claude-code=2.1.330 ccusage=20.1.2"`));
+  assert.match(script, new RegExp(`report "${SUCCESS_MARKER} node=24.23.0 claude-code=2.1.330 ccusage=20.1.2 chezmoi=2.74.2`));
   assert.match(script, /^STATUS_DISK=\/dev\/disk\/by-id\/virtio-nbs-status$/m);
   assert.match(script, /dd of="\$STATUS_DISK" conv=notrunc/, "the result is also written on the status disk (IMG-D1)");
   assert.ok(script.lastIndexOf(SUCCESS_MARKER) > script.indexOf("cloud-init clean"), "success is reported after the cleanup");
@@ -45,11 +46,11 @@ test("IMG-R6: Node, Claude Code are downloaded at the pinned version and checked
   assert.match(script, new RegExp(`${"b".repeat(64)}  \\$HOME/.claude/downloads/claude-2.1.330" \\| sha256sum --check --strict`));
 });
 
-test("IMG-R6: ccusage and agent-setup are installed for the agent, never globally", () => {
+test("IMG-R6: ccusage and the venv are installed for the agent, never globally", () => {
   assert.match(script, /claude --version \| grep -F 2.1.330/, "the installed Claude Code is the pinned version");
   assert.match(script, /npm install --no-fund --no-audit --ignore-scripts --prefix ~\/.local\/share\/nbs\/ccusage ccusage@20\.1\.2/);
   assert.doesNotMatch(script, /npm install (-g|--global)/);
-  assert.match(script, /runuser -u agent -- .*install\.mjs --tool claude/);
+  assert.doesNotMatch(script, /install\.mjs --tool claude/, "the agent configuration comes from the dotfiles (IMG-Q6)");
   assert.match(script, /python3 -m venv ~\/.agent-workflow\/venv/);
 });
 
@@ -74,4 +75,38 @@ test("IMG-R8: meta-data names the build instance", () => {
 test("IMG-R7: the build runs after cloud-init has finished, so cleaning its state is final", () => {
   assert.match(BUILD_UNIT, /^After=cloud-final\.service/m);
   assert.match(BUILD_UNIT, /^Type=oneshot$/m);
+});
+
+test("IMG-Q4: the agent gets sudo without a password, checked by visudo", () => {
+  assert.match(script, /'agent ALL=\(ALL\) NOPASSWD:ALL' > \/etc\/sudoers\.d\/90-nbs-agent/);
+  assert.match(script, /^visudo -cf \/etc\/sudoers\.d\/90-nbs-agent$/m);
+});
+
+test("IMG-R10: chezmoi is downloaded at the pinned version and checked", () => {
+  assert.match(script, /chezmoi\/releases\/download\/v2\.74\.2\/chezmoi_2\.74\.2_linux_amd64\.tar\.gz/);
+  assert.match(script, new RegExp(`"${"e".repeat(64)}  /tmp/chezmoi.tar.gz" \\| sha256sum --check --strict`));
+  assert.match(script, /chezmoi --version \| grep -F 2\.74\.2/);
+});
+
+test("IMG-R9, R11: the dotfiles are applied as the agent, without prompts, common profile only", () => {
+  assert.equal(CHEZMOI_PROFILES, "workstation=false,desktop=false,gaming=false,factoryVm=true");
+  assert.match(script, /runuser -u agent -- tar -xzf \/opt\/nbs\/build\/dotfiles\.tar\.gz -C \/home\/agent\/\.local\/share\/chezmoi/);
+  assert.match(script, new RegExp(`runuser -u agent -- .*chezmoi init --no-tty --promptBool ${CHEZMOI_PROFILES}`));
+  assert.match(script, /runuser -u agent -- .*chezmoi apply --no-tty/);
+  assert.ok(script.indexOf("chezmoi apply") > script.indexOf("claude-code-releases"), "the pinned Claude Code is installed first, so the dotfiles skip it");
+});
+
+test("IMG-R11: tools the dotfiles report as not installed fail the build", () => {
+  assert.equal(DOTFILES_PENDING, "STILL PENDING");
+  assert.match(script, /if grep -qF "STILL PENDING" \/home\/agent\/\.local\/share\/nbs\/dotfiles-apply\.log; then\n  report "NBS-BUILD-FAILED dotfiles: .*\n  exit 1\nfi/);
+});
+
+test("IMG-R12: the VM's managed settings run Claude Code without permission prompts", () => {
+  assert.deepEqual(JSON.parse(MANAGED_SETTINGS), { permissions: { defaultMode: "bypassPermissions" } });
+  assert.ok(script.includes(`printf '%s' '${MANAGED_SETTINGS.trim()}' > /etc/claude-code/managed-settings.json`));
+});
+
+test("IMG-R13: the build proves the tools work before reporting success", () => {
+  for (const check of ["codex --version", 'test -z "$(mise ls --missing)"', 'test -z "$(chezmoi diff --exclude=scripts)"']) assert.ok(script.includes(check), check);
+  assert.ok(script.indexOf("mise ls --missing") < script.lastIndexOf(SUCCESS_MARKER));
 });
