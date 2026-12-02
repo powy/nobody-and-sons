@@ -29,6 +29,15 @@ export const DOTFILES_PENDING = "STILL PENDING";
  * The VM's own Claude Code layer (IMG-R12), root-owned, above the dotfiles' user settings: no permission
  * prompts. Ask rules from the dotfiles still prompt (or are denied headless); see IMG-Q7.
  */
+/**
+ * IMG-R14: factory files installed in every VM, from this repo, root-owned, after the dotfiles (so chezmoi
+ * never manages them): the director skill and its launcher (VM-D8). Paths are relative to the repo root.
+ */
+export const VM_LAYER = [
+  { source: "skills/director/SKILL.md", target: `/home/${AGENT}/.claude/skills/director/SKILL.md`, mode: "644" },
+  { source: "skills/director/nbs-director", target: "/usr/local/bin/nbs-director", mode: "755" },
+];
+
 export const MANAGED_SETTINGS = `${JSON.stringify({ permissions: { defaultMode: "bypassPermissions" } }, null, 2)}\n`;
 
 // Never wait on another apt run's lock, never stop on a config-file question.
@@ -37,7 +46,8 @@ const APT = "apt-get -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confd
 /**
  * The bash script the build VM runs once as root (IMG-R6, R7), from nbs-build.service. It stops at the
  * first error; whatever happens, it reports on the status disk and the serial console, then powers off.
- * @param {{arch: string, node: {version, sha256}, claudeCode: {version, sha256}, ccusage: {version}, chezmoi: {version, sha256}}} inputs
+ * @param {{arch: string, node: {version, sha256}, claudeCode: {version, sha256}, ccusage: {version}, chezmoi: {version, sha256},
+ *   vmLayer?: Array<{target: string, mode: string, base64: string}>}} inputs vmLayer: VM_LAYER with each file's content (IMG-R14)
  */
 export const guestBuildScript = ({ arch, node, claudeCode, ccusage, chezmoi }) => {
   const platform = nodePlatform(arch);

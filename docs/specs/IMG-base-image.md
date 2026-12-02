@@ -33,6 +33,7 @@ Build, with one command and without root, the credential-free Ubuntu Server imag
 - IMG-R11 (draft, IMG-S3): Nothing prompts: profiles are given on the command line (`chezmoi init --promptBool workstation=false,desktop=false,gaming=false`), `chezmoi apply --no-tty`, and the dotfiles' APT stage gets `sudo` without a password (IMG-Q4). The build fails if the apply fails or reports `STILL PENDING` (the dotfiles' own list of tools not installed). The factory's pinned Node and Claude Code are installed before, so the dotfiles' installers find them and skip them.
 - IMG-R12 (draft, IMG-S3): The VM's own layer, from the factory, root-owned, never in the dotfiles: `/etc/claude-code/managed-settings.json` makes Claude Code run without permission prompts (`permissions.defaultMode: bypassPermissions`); the dotfiles' user settings and hooks stay as they are. The smoke test checks Claude starts in that mode.
 - IMG-R13 (draft, IMG-S3): The build's validation proves the tools work, not just that they exist: `claude --version`, `codex --version`, `chezmoi verify`, `mise ls` without missing tools, `node` on a login shell's `PATH`; the manifest lists the versions `mise ls` reports.
+- IMG-R14 (draft, IMG-S4): The factory's own files in every VM, from this repo at the build's commit, root-owned, written after the dotfiles so chezmoi never manages them: the director skill (`~/.claude/skills/director/SKILL.md`, 0644) and its launcher (`/usr/local/bin/nbs-director`, 0755, VM-D8). A file the build can't read stops it before anything; the validation checks the skill is there and the launcher is valid bash. A changed skill reaches existing VMs only through a new image (or by hand).
 
 ## Constraints
 - Node built-in modules only (ADR-0002); pure plan and thin shell (`docs/architecture.md`).
@@ -77,6 +78,7 @@ Feature flag: none (nothing runs until the user runs the script)
 | IMG-S1 | Config keys, user-data and guest script generators | IMG-R2, R6–R8 | Usable alone: generates text only | not pushed yet (branch `feat/base-image`) | [report](../reports/IMG/S1-S2_2026-12-01-1638Z_base-image.md) | in review |
 | IMG-S2 | `build-base-image`: download, transient build VM, publish | IMG-R1, R3–R5 | Usable alone | same PR | same report | in review |
 | IMG-S3 | Your dotfiles in the image, the VM's own agent layer, functional validation | IMG-R9–R13 | Usable alone: a new image file; older images untouched | not pushed yet (branch `feat/image-dotfiles`) | [report](../reports/IMG/S3_2026-12-02-0900Z_image-dotfiles.md) | built, not reviewed |
+| IMG-S4 | The factory's VM layer: director skill and launcher in the image | IMG-R14 | Usable alone: a new image file; existing VMs untouched | not pushed yet (branch `feat/image-director`) | none yet | gate |
 
 ### Slicing rationale
 What goes into the image is pure text generation and fully testable without a VM; the script that drives libvirt depends on it. Both ship in one PR, as one commit series.
