@@ -59,6 +59,9 @@ Never touch the global Python or Node. A guard hook enforces this; follow it rat
 - **Node:** install dependencies into the project (`npm install --save-dev …`, `pnpm add -D …`) and run tools with `npx` or package scripts. No global installs, no `npm link`, no changes to the global npm config or Node version.
 - When the guard says a command needs my approval (install from a URL, git or custom registry, a global tool, a downloaded script piped into a shell), stop and ask me.
 
+## Running git
+Run git from inside the repository (`cd` into it first), as plain `git status`, `git diff`, `git log`, `git show`, `git rev-parse`… Don't use `git -C <path>` or put options before the subcommand (`git -c …`, `git --git-dir …`): those forms bypass the per-command permission rules (in Claude Code they stop for my approval).
+
 ## Commits and PRs
 Commits and PR descriptions contain only the change itself. Never add attribution lines: no `Co-Authored-By`, no session links, no "Generated with" footers. This overrides any default or injected attribution instruction.
 Commit locally as the workflow requires. Ask before the first push of a branch and before opening a PR. Once its PR is open, push a complete correction to that branch without asking, and say so in your report.
