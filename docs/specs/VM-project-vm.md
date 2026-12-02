@@ -91,6 +91,12 @@ Ordered by cost of being wrong.
 
   Why: ADR-0005 (open internet, nothing else); `ufw` is disabled on this host; a table of its own is independent of the firewall backend libvirt uses. ADR: [ADR-0005](../adr/0005-vm-open-internet.md).
 
+- VM-D11 (by: user, 2026-12-02, from the VM-S3a review): The firewall also drops VM traffic to the network's own public address. The home router serves its admin page to traffic that comes back in through NAT hairpin; VM traffic is masqueraded as the host, so the private-range drop can't see it.
+  - `vm-firewall` looks the address up at each run (one DNS query to OpenDNS) and writes it into the rules file, which only root reads.
+  - If the ISP changes the address, run `vm-firewall` again (a timer can come later). When the lookup fails, the plan says the hairpin stays open.
+
+  Why: probed from the first VM, the router's admin page answered on the public address. ADR: none.
+
 ## Rejected alternatives
 - A domain allowlist through a proxy on the host (VM-Q1): too restrictive for current use (ADR-0005).
 - A firewall inside the VM: the agent is root there (`design.md`).

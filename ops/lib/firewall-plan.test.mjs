@@ -152,3 +152,12 @@ test("VM-R8: --remove on a host without the firewall does nothing", () => {
   assert.deepEqual(plan.actions, []);
   assert.match(plan.notes[0], /nothing to remove/);
 });
+
+test("VM-D11: the network's public address, when known, is dropped too (router hairpin); unknown, a note says so", () => {
+  const forward = chain(firewallRules({ ...network, publicAddress: "203.0.113.7" }), "forward");
+  assert.match(forward, /iifname "virbr0" ip daddr 203\.0\.113\.7 counter drop/);
+  const withAddress = planVmFirewall({ ...installed(), publicAddress: "203.0.113.7" });
+  assert.deepEqual(types(withAddress), ["writeFile", "checkRules", "restartUnit"], "a new public address rewrites and reloads the rules");
+  assert.match(withAddress.notes.join("\n"), /public address is blocked too/);
+  assert.match(planVmFirewall(installed()).notes.join("\n"), /could not be found/);
+});

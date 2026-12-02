@@ -38,11 +38,13 @@ export const BLOCKED_RANGES = [
  *   everything else is dropped;
  * - through the host: anything to BLOCKED_RANGES is dropped (the internet stays open, ADR-0005); no IPv6;
  * - to another VM on the same bridge: dropped (bridged traffic, so a bridge-family table).
+ * - to the host network's own public address, when known: dropped (VM-D11: the router would serve its admin
+ *   page to a VM coming back in through NAT hairpin, masqueraded as the host);
  * The file replaces only the factory's tables, so it can be loaded again at any time.
- * @param {{bridge: string, hostAddress: string}} inputs
+ * @param {{bridge: string, hostAddress: string, publicAddress?: string|null}} inputs
  * @returns {string}
  */
-export const firewallRules = ({ bridge, hostAddress }) => {
+export const firewallRules = ({ bridge, hostAddress, publicAddress = null }) => {
   const fromVm = `iifname "${bridge}"`;
   const replace = TABLES.flatMap(({ family, name }) => [`table ${family} ${name}`, `delete table ${family} ${name}`]);
   return [
@@ -73,6 +75,7 @@ export const firewallRules = ({ bridge, hostAddress }) => {
     "  chain forward {",
     "    type filter hook forward priority filter - 10; policy accept;",
     `    ${fromVm} ip daddr @blocked counter drop`,
+    ...(publicAddress ? [`    ${fromVm} ip daddr ${publicAddress} counter drop`] : []),
     `    ${fromVm} meta nfproto ipv6 counter drop`,
     "  }",
     "}",

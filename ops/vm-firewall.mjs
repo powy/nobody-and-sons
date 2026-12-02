@@ -42,6 +42,15 @@ const observeNetwork = (commands) => {
   return bridge && hostAddress ? { bridge, hostAddress } : { error: "not found, or without a bridge and an IPv4 address" };
 };
 
+// VM-D11: the public address of the host's network, as OpenDNS sees it (one DNS query); null when unknown.
+// Only a public IPv4 address is kept: anything else is already in the blocked ranges or not an address.
+const PUBLIC_IPV4 = /^(?!10\.|127\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.)(\d{1,3}\.){3}\d{1,3}$/;
+const observePublicAddress = (commands) => {
+  if (!commands.dig) return null;
+  const answer = capture("dig", ["+short", "+time=3", "+tries=1", "myip.opendns.com", "@resolver1.opendns.com"]).trim().split("\n").at(-1) ?? "";
+  return PUBLIC_IPV4.test(answer) ? answer : null;
+};
+
 const observeFile = (path) => {
   const content = readFileText(path);
   return { exists: typeof content === "string", content: content ?? null };
@@ -59,6 +68,7 @@ const observe = (remove) => {
     unitEnabled: root && commands.systemctl ? capture("systemctl", ["is-enabled", UNIT_NAME]).trim() === "enabled" : false,
     tablesLoaded: root && commands.nft ? capture("nft", ["list", "tables"]).split("\n").map((line) => line.replace(/^table\s+/, "").trim()).filter(Boolean) : [],
     remove,
+    publicAddress: remove ? null : observePublicAddress({ dig: findCommand("dig") }),
   };
 };
 

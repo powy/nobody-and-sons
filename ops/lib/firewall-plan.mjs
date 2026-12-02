@@ -13,7 +13,8 @@ export const REQUIRED_TOOLS = ["nft", "systemctl", "virsh"];
  * tables); the files stay.
  * @param {object} facts isRoot, commands ({name: path|null}), network ({bridge, hostAddress} or {error}),
  *   rulesFile and unitFile ({exists, content}), unitEnabled, tablesLoaded (names of the factory's tables
- *   present in the ruleset), remove (boolean)
+ *   present in the ruleset), remove (boolean), publicAddress (the network's public IPv4 address, or null when
+ *   it couldn't be found: VM-D11)
  * @returns {{stops: string[], actions: object[], notes: string[]}}
  */
 export const planVmFirewall = (facts) => {
@@ -37,7 +38,7 @@ export const planVmFirewall = (facts) => {
       notes: [`the VMs are no longer filtered: they reach the host, the LAN and each other again. ${RULES_PATH} and ${UNIT_PATH} are kept; run without --remove to filter again`],
     };
   }
-  const rules = firewallRules(facts.network);
+  const rules = firewallRules({ ...facts.network, publicAddress: facts.publicAddress ?? null });
   const unit = firewallUnit();
   const rulesChanged = facts.rulesFile.content !== rules;
   const unitChanged = facts.unitFile.content !== unit;
@@ -50,6 +51,11 @@ export const planVmFirewall = (facts) => {
       ...(facts.unitEnabled ? [] : [{ type: "enableUnit", unit: UNIT_NAME }]),
       ...(rulesChanged || unitChanged || !allLoaded ? [{ type: "restartUnit", unit: UNIT_NAME }] : []),
     ],
-    notes: [`from ${facts.network.bridge}: the internet only; the host answers DNS, DHCP and SSH on ${facts.network.hostAddress}. Undo: sudo node ops/vm-firewall.mjs --remove`],
+    notes: [
+      `from ${facts.network.bridge}: the internet only; the host answers DNS, DHCP and SSH on ${facts.network.hostAddress}. Undo: sudo node ops/vm-firewall.mjs --remove`,
+      facts.publicAddress
+        ? "your public address is blocked too (router hairpin, VM-D11): run this again when your ISP changes it"
+        : "your public address could not be found: the router's admin page stays reachable through it (VM-D11)",
+    ],
   };
 };
