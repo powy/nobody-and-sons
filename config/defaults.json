@@ -37,5 +37,10 @@
   "libvirt": {
     "pool": "default"
   },
+  "vm": {
+    "vcpus": 4,
+    "memoryGiB": 4,
+    "diskGiB": 40
+  },
   "projects": {}
 }

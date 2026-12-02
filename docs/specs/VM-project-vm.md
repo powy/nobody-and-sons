@@ -14,7 +14,7 @@ Create, with a few commands, the VM where one project's agents work, from the la
 ## Requirements (draft)
 - VM-R1: `ops/create-vm.mjs <project> [--image <file>] [--dry-run]` runs as the user (group `libvirt`). It creates `nbs-<project>` from the newest `nbs-base-*.qcow2` of the pool (or `--image`): a qcow2 overlay with that image as backing file, capped at the project's disk size, with discard enabled. It never changes the base image and never recreates an existing VM.
 - VM-R2: Sizes come from the config, per project with host defaults: vCPUs, memory, disk cap. Autostart on host boot (`design.md`).
-- VM-R3: The VM's cloud-init seed sets its hostname, puts the user's own SSH *public* key on `agent` for the by-hand steps (Claude login), and generates the VM's push key inside the VM: the private key never leaves the VM. The VM reports its public key on a small status disk the script creates (as IMG-D1: the serial console log is root-only).
+- VM-R3: The VM's cloud-init seed sets its hostname, puts the user's own SSH *public* key on `agent` for the by-hand steps (Claude login), and generates the VM's push key inside the VM: the private key never leaves the VM. `create-vm` waits until the VM answers over SSH, records its host key in `<pool>/nbs-<project>.known_hosts` and copies the push key's public half to `<pool>/nbs-<project>.push.pub` (VM-D4).
 - VM-R4: `ops/authorize-vm.mjs <project>` (root) adds that public key to `factory`'s `authorized_keys` as `restrict,command="/opt/nbs/bin/git-gate <project>" <key>` (HOST-D6). The gate accepts only `git-receive-pack` and `git-upload-pack` on `<root>/<project>.git`, then runs `git-shell -c`; anything else is refused and logged.
 - VM-R5: The host firewall (invariant: the firewall is on the host) lets the VM reach the internet freely (VM-Q1, ADR-0005) and blocks the rest: to the host, only DNS and DHCP from libvirt and SSH to the host's bridge address; nothing to the LAN; nothing to the other VMs.
 - VM-R6: An SSH server on the host accepts the VMs on the libvirt bridge only (VM-Q2), with `factory` as the only user they can reach.
@@ -37,6 +37,7 @@ Ordered by cost of being wrong.
 
 ## Decisions (draft)
 - VM-D1 (by: agent): The VM's push key is generated inside the VM and only its public half comes out (status disk, as IMG-D1). Why: no private key ever exists on the host or in a seed file. ADR: none.
+- VM-D4 (by: agent, from S2): The push key's public half is read over SSH with the user's own key, not from a status disk. Why: the VM keeps running (a status disk is read back only once the VM stops), and SSH to the VM is needed anyway for the user. The VM's host key is trusted on first contact, on the host's own libvirt bridge. ADR: none.
 - VM-D2 (by: agent): VM disks are overlays on a base image file that is never changed (`design.md`), so several VMs share it and a new base image never affects existing VMs. Why: disk space and the "new file, never in place" rule. ADR: none.
 - VM-D3 (by: user, VM-Q1): VMs have open internet access; the host firewall blocks the host (except SSH to `factory`), the LAN and the other VMs. Why: an allowlist restricts the agent too much for current use; it stays the option for a sensitive project. ADR: [ADR-0005](../adr/0005-vm-open-internet.md).
 
@@ -49,7 +50,7 @@ Ordered by cost of being wrong.
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
 | VM-S1 | Git gate and `authorize-vm` | VM-R4 | Usable alone: no key yet | | | todo |
-| VM-S2 | `create-vm`: overlay disk, seed, first boot, public key | VM-R1–R3, R8 | Usable alone | | | todo |
+| VM-S2 | `create-vm`: overlay disk, seed, first boot, public key | VM-R1–R3, R8 | Usable alone | not pushed yet (branch `feat/create-vm`) | none | in progress |
 | VM-S3 | Host SSH server on the bridge and firewall | VM-R5, R6 | Usable alone, tested on a throwaway VM first | | | todo |
 | VM-S4 | `provision-vm`: project checkout, project runtimes, kit, Claude check | VM-R7, R9 | Usable alone | | | todo |
 

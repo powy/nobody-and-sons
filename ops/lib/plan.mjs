@@ -76,6 +76,10 @@ export const describeAction = (action) => {
       return `create ${action.path} (${action.sizeGiB} GiB qcow2 overlay on ${action.backing})`;
     case "runBuildVm":
       return `boot transient VM ${action.name} (${action.vcpus} vCPU, ${action.memoryMiB} MiB) on it, wait until it powers off (at most ${action.timeoutMinutes} min); result on ${action.statusDisk}, console in ${action.consoleLog} (readable with sudo)`;
+    case "defineVm":
+      return `define VM ${action.name} (${action.vcpus} vCPU, ${action.memoryMiB} MiB, starts with the host) on ${action.disk} with seed ${action.seedIso}, and boot it`;
+    case "waitForVm":
+      return `wait until ${action.name} answers over SSH (at most ${action.timeoutMinutes} min), record its host key in ${action.knownHostsFile}, save its push key's public half to ${action.pushKeyFile}`;
     case "publishImage":
       return `if the status disk says ${action.successMarker}: flatten into ${action.target} (read-only) with ${action.manifestPath}, refresh pool ${action.pool}`;
     default:

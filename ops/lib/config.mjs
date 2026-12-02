@@ -16,8 +16,21 @@ const UBUNTU_RELEASE = /^\d{2}\.\d{2}$/;
 const UBUNTU_BUILD = /^\d{8}(\.\d+)?$/;
 const LIBVIRT_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 
+// VM-R2: sizes of a project VM, host defaults in `vm`, per project in `projects.<name>.vm`.
+const VM_SIZE_KEYS = ["vcpus", "memoryGiB", "diskGiB"];
+const VM_SIZE_LIMITS = { vcpus: [1, 64], memoryGiB: [1, 512], diskGiB: [10, 4096] };
+const checkVmSizes = (prefix, sizes, required) =>
+  isPlainObject(sizes)
+    ? [
+        ...Object.keys(sizes).filter((key) => !VM_SIZE_KEYS.includes(key)).map((key) => ({ key: `${prefix}.${key}`, reason: "unknown key (see config/README.md)" })),
+        ...VM_SIZE_KEYS.filter((key) => required || key in sizes)
+          .filter((key) => !Number.isInteger(sizes[key]) || sizes[key] < VM_SIZE_LIMITS[key][0] || sizes[key] > VM_SIZE_LIMITS[key][1])
+          .map((key) => ({ key: `${prefix}.${key}`, reason: `must be a whole number from ${VM_SIZE_LIMITS[key][0]} to ${VM_SIZE_LIMITS[key][1]}` })),
+      ]
+    : [{ key: prefix, reason: "must be an object (see config/README.md)" }];
+
 const KNOWN_KEYS = {
-  "": ["paths", "node", "projects", "baseImage", "claudeCode", "ccusage", "chezmoi", "dotfiles", "libvirt"],
+  "": ["paths", "node", "projects", "baseImage", "claudeCode", "ccusage", "chezmoi", "dotfiles", "libvirt", "vm"],
   paths: ["root"],
   node: ["version", "sha256"],
   baseImage: ["ubuntuRelease", "ubuntuBuild", "sha256"],
@@ -26,6 +39,7 @@ const KNOWN_KEYS = {
   chezmoi: ["version", "sha256"],
   dotfiles: ["source"],
   libvirt: ["pool"],
+  vm: VM_SIZE_KEYS,
 };
 
 const isPlainObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -101,6 +115,7 @@ const checkImageInputs = (merged) => [
   ...(merged.dotfiles === undefined
     ? []
     : checkSection(merged, "dotfiles", (dotfiles) => (isSafeAbsolutePath(dotfiles.source) ? [] : [{ key: "dotfiles.source", reason: "must be an absolute path (letters, digits, . _ -)" }]))),
+  ...checkVmSizes("vm", merged.vm, true),
   ...checkSection(merged, "libvirt", (libvirt) => checkVersion("libvirt.pool", libvirt.pool, LIBVIRT_NAME, "default")),
 ];
 
@@ -111,16 +126,17 @@ const checkProjects = (projects) => {
     ...(isPlainObject(project) && GITHUB_REPO.test(String(project.github))
       ? []
       : [{ key: `projects.${name}.github`, reason: 'must be "owner/repo"' }]),
-    ...(isPlainObject(project) ? Object.keys(project).filter((key) => key !== "github") : []).map((key) => ({
+    ...(isPlainObject(project) && project.vm !== undefined ? checkVmSizes(`projects.${name}.vm`, project.vm, false) : []),
+    ...(isPlainObject(project) ? Object.keys(project).filter((key) => !["github", "vm"].includes(key)) : []).map((key) => ({
       key: `projects.${name}.${key}`,
       reason: "unknown key (see config/README.md)",
     })),
   ]);
 };
 
-const toProject = ([name, { github }]) => {
+const toProject = (vmDefaults) => ([name, { github, vm }]) => {
   const [, owner, repo] = github.match(GITHUB_REPO);
-  return { name, owner, repo };
+  return { name, owner, repo, vm: { ...vmDefaults, ...vm } };
 };
 
 /**
@@ -159,7 +175,8 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
       chezmoi: { version: merged.chezmoi.version, sha256: merged.chezmoi.sha256 },
       dotfilesSource: merged.dotfiles?.source ?? null,
       libvirtPool: merged.libvirt.pool,
-      projects: Object.entries(merged.projects ?? {}).map(toProject),
+      vm: merged.vm,
+      projects: Object.entries(merged.projects ?? {}).map(toProject(merged.vm)),
     },
   };
 };

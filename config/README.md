@@ -16,6 +16,10 @@ Unknown keys are refused, so a typo is never silently ignored.
 | `node.sha256` | object | one entry per platform | SHA-256 of `node-v<version>-<platform>.tar.xz`, by platform (`linux-x64`, `linux-arm64`), from the release's `SHASUMS256.txt`. The download is refused if it does not match. |
 | `projects` | object | `{}` | Projects on this host, by name (lowercase letters, digits, dashes, starting with a letter). Usually set in the host file. |
 | `projects.<name>.github` | `"owner/repo"` | — | The project's GitHub repo. Its backup repo is `<owner>/<name>-nbs-backup`. |
+| `projects.<name>.vm` | object | `{}` | Sizes of this project's VM, overriding `vm.*` key by key ([VM](../docs/specs/VM-project-vm.md)). |
+| `vm.vcpus` | whole number | `4` | Virtual CPUs of a project VM. |
+| `vm.memoryGiB` | whole number | `4` | Memory of a project VM, in GiB. |
+| `vm.diskGiB` | whole number | `40` | Disk cap of a project VM, in GiB (the disk grows up to it). |
 | `baseImage.ubuntuRelease` | `"YY.MM"` | `24.04` | Ubuntu LTS release of the base image ([IMG](../docs/specs/IMG-base-image.md)). |
 | `baseImage.ubuntuBuild` | `"YYYYMMDD"` | a dated build | The dated cloud-image build (`releases/<release>/release-<build>/`), never the moving `release/` link. |
 | `baseImage.sha256` | object | per architecture | SHA-256 of the cloud image by Ubuntu architecture (`amd64`, `arm64`), from that build's `SHA256SUMS`. |

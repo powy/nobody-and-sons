@@ -183,6 +183,84 @@ const verifyImage = async ({ path, sha256 }) => {
   if (actual !== sha256) throw new Error(`${path} does not match its pinned SHA-256 (expected ${sha256}, got ${actual}): move it away and run again to download it`);
 };
 
+// VM-R1, R2: a persistent VM that starts with the host, its disk an overlay with discard (the file shrinks when the guest trims).
+const defineVm = ({ name, disk, seedIso, memoryMiB, vcpus, osVariant }) => {
+  tool(
+    "virt-install",
+    [
+      "--connect", LIBVIRT_URI,
+      "--name", name,
+      "--import",
+      "--autostart",
+      "--memory", String(memoryMiB),
+      "--vcpus", String(vcpus),
+      "--os-variant", osVariant,
+      "--disk", `path=${disk},format=qcow2,bus=virtio,discard=unmap`,
+      "--disk", `path=${seedIso},device=cdrom`,
+      "--network", "network=default,model=virtio",
+      "--graphics", "none",
+      "--console", "pty,target_type=serial",
+      "--noautoconsole",
+    ],
+    { capture: false },
+  );
+};
+
+const SSH_OPTIONS = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=yes"];
+
+const domainAddress = (name) => {
+  try {
+    return tool("virsh", ["--connect", LIBVIRT_URI, "domifaddr", name, "--source", "lease"], { quiet: true }).match(/ipv4\s+([0-9.]+)\/\d+/)?.[1] ?? null;
+  } catch {
+    return null;
+  }
+};
+
+// VM-R3, VM-D1: the push key is generated inside the VM; only its public half is copied out, over SSH with your own key.
+// The VM's host key is recorded on first contact, on the host's own bridge (trust on first use, local network only).
+const waitForVm = async ({ name, pushKeyFile, knownHostsFile, timeoutMinutes }) => {
+  const deadline = Date.now() + timeoutMinutes * 60 * 1000;
+  for (;;) {
+    const address = domainAddress(name);
+    if (address) {
+      try {
+        if (!existsSync(knownHostsFile)) {
+          const keys = tool("ssh-keyscan", ["-T", "5", "-t", "ed25519", address], { quiet: true });
+          if (keys.trim()) writeFileSync(knownHostsFile, keys, { mode: 0o644 });
+        }
+        if (existsSync(knownHostsFile)) {
+          const pushKey = tool("ssh", [...SSH_OPTIONS, "-o", `UserKnownHostsFile=${knownHostsFile}`, `agent@${address}`, "cat .ssh/nbs_push.pub"], { quiet: true });
+          if (/^ssh-ed25519 /.test(pushKey)) {
+            writeFileSync(pushKeyFile, pushKey, { mode: 0o644 });
+            console.log(`  ${name} answers at ${address}`);
+            return;
+          }
+        }
+      } catch {
+        // not up yet, or its first boot is still running
+      }
+    }
+    if (Date.now() > deadline) throw new Error(`${name} did not answer over SSH within ${timeoutMinutes} min: virsh console ${name} shows its boot`);
+    await sleep(POLL_INTERVAL_MS);
+  }
+};
+
+/** Applies one action of the create-vm plan. */
+export const applyVmAction = async (action) => {
+  switch (action.type) {
+    case "writeSeed":
+      return writeSeed(action);
+    case "createOverlay":
+      return createOverlay(action);
+    case "defineVm":
+      return defineVm(action);
+    case "waitForVm":
+      return waitForVm(action);
+    default:
+      throw new Error(`unknown action type: ${action.type}`);
+  }
+};
+
 /** Applies one action of the base-image plan. */
 export const applyImageAction = async (action) => {
   switch (action.type) {

@@ -1,0 +1,69 @@
+// What a project VM receives at first boot (VM-R3): its cloud-init seed. Pure text generation;
+// ops/create-vm.mjs writes the files.
+import { AGENT } from "./layout.mjs";
+
+/** Name of the libvirt domain (and the hostname) of a project's VM. */
+export const vmName = (project) => `nbs-${project}`;
+
+/** The VM's push key, generated inside the VM (VM-D1); only its public half leaves it. */
+export const PUSH_KEY = `/home/${AGENT}/.ssh/nbs_push`;
+
+/** The SSH host alias, inside the VM, for the factory's bare repos on the host (VM-R7). */
+export const HOST_ALIAS = "nbs-host";
+
+const base64 = (text) => Buffer.from(text, "utf8").toString("base64");
+
+/**
+ * The script the VM runs once as root at first boot: the user's public key on `agent` (VM-Q5),
+ * the push key generated in the VM, and the SSH alias of the host. Each step is skipped when done.
+ * @param {{project: string, userPublicKey: string, hostAddress: string}} inputs
+ */
+export const firstBootScript = ({ project, userPublicKey, hostAddress }) => `#!/bin/bash
+# First boot of project VM ${vmName(project)} (docs/specs/VM-project-vm.md, VM-R3). Runs once, as root.
+set -euo pipefail
+home=/home/${AGENT}
+install -d -m 700 -o ${AGENT} -g ${AGENT} "$home/.ssh"
+# Your own public key, for you to log in as ${AGENT} (VM-Q5). The VM never holds a private key of yours.
+printf '%s\\n' '${userPublicKey}' > "$home/.ssh/authorized_keys"
+chown ${AGENT}:${AGENT} "$home/.ssh/authorized_keys"
+chmod 600 "$home/.ssh/authorized_keys"
+# The VM's own push key (VM-D1): generated here, its private half never leaves the VM.
+if [ ! -f ${PUSH_KEY} ]; then
+  runuser -u ${AGENT} -- ssh-keygen -q -t ed25519 -N '' -C '${vmName(project)}-push' -f ${PUSH_KEY}
+fi
+# The host's bare repos, through the factory account and the VM's push key only.
+cat > "$home/.ssh/config" <<'CONFIG'
+Host ${HOST_ALIAS}
+  HostName ${hostAddress}
+  User factory
+  IdentityFile ${PUSH_KEY}
+  IdentitiesOnly yes
+CONFIG
+chown ${AGENT}:${AGENT} "$home/.ssh/config"
+chmod 600 "$home/.ssh/config"
+`;
+
+/**
+ * The cloud-init user-data of a project VM: no new user, no password; it writes and runs the first-boot script.
+ * @param {{project: string, userPublicKey: string, hostAddress: string}} inputs
+ */
+export const vmUserData = (inputs) => `#cloud-config
+# Project VM ${vmName(inputs.project)} (docs/specs/VM-project-vm.md). Holds no private key, token or password.
+users: []
+ssh_pwauth: false
+disable_root: true
+write_files:
+  - path: /var/lib/nbs/first-boot.sh
+    permissions: "0700"
+    encoding: b64
+    content: ${base64(firstBootScript(inputs))}
+runcmd:
+  - [bash, /var/lib/nbs/first-boot.sh]
+`;
+
+/** The cloud-init meta-data: the instance ID changes with each VM created, so a new VM gets a new identity. */
+export const vmMetaData = (project, stamp) => `instance-id: ${vmName(project)}-${stamp}\nlocal-hostname: ${vmName(project)}\n`;
+
+/** The entry to add to your ~/.ssh/config to reach the VM as `ssh nbs-<project>` (printed, never written). */
+export const userSshEntry = (project, address, knownHostsFile) =>
+  [`Host ${vmName(project)}`, `  HostName ${address}`, `  User ${AGENT}`, `  UserKnownHostsFile ${knownHostsFile}`].join("\n");
