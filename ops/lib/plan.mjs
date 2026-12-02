@@ -76,6 +76,10 @@ export const describeAction = (action) => {
       return `create ${action.path} (${action.sizeGiB} GiB qcow2 overlay on ${action.backing})`;
     case "runBuildVm":
       return `boot transient VM ${action.name} (${action.vcpus} vCPU, ${action.memoryMiB} MiB) on it, wait until it powers off (at most ${action.timeoutMinutes} min); result on ${action.statusDisk}, console in ${action.consoleLog} (readable with sudo)`;
+    case "makeDir":
+      return `create folder ${action.path}`;
+    case "pullFromVm":
+      return `copy from ${action.name}: rsync ${action.args.map((arg) => (/[\s"]/.test(arg) ? `"${arg}"` : arg)).join(" ")}`;
     case "defineVm":
       return `define VM ${action.name} (${action.vcpus} vCPU, ${action.memoryMiB} MiB, starts with the host) on ${action.disk} with seed ${action.seedIso}, and boot it`;
     case "waitForVm":
