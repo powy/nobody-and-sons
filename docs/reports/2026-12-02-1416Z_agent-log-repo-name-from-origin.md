@@ -19,8 +19,7 @@
 - The base image packs the **committed** chezmoi source (IMG-R9): VMs get this fix only once the chezmoi copy is committed and an image is rebuilt.
 
 ## Open points
-- Review F4: the integration test inherits the machine's global git config (`commit.gpgsign`, `core.hooksPath`) and hides git's errors. The test is approved and locked, so editing it needs the user's OK.
 - Existing entries in `logs/nbs-wt-image/` stay where they are (the archive is append-only).
 
 ## Verification
-176 unit and 39 integration tests pass (the ops ones included). Run by hand from a worktree with a scratch `AGENT_LOG_DIR`: both scripts write to `nobody-and-sons/`. One review round, no blocking finding, 6 of 7 minor findings fixed.
+176 unit and 39 integration tests pass (the ops ones included). Run by hand from a worktree with a scratch `AGENT_LOG_DIR`: both scripts write to `nobody-and-sons/`. One review round, no blocking finding, all 7 minor findings fixed. F4 (the integration test inherited the machine's git config) changed an approved test, with the user's OK: under a config with commit signing on, the old test failed in its setup, the new one passes. In the image built for IMG-S4 (nbs-base-20261202T1432Z), a worktree inside the VM logs to the project's name.
