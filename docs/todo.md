@@ -5,14 +5,18 @@
 1. **Host** (done 2026-12-01): virtualization, libvirt and VM storage were already in place; the checks become part of `install-host` (HOST spec).
 2. **`factory` account and bare repo** (spec: `docs/specs/HOST-host-install.md`): install scripts, `factory` user with `git-shell`, bare repo `<project>.git`, `pre-receive` hook, remotes `origin` (read) and `backup` (write), `<project>-nbs-backup` repo on GitHub, two limited tokens per project (ADR-0003).
 3. **Base image**, Ubuntu Server LTS: built by hand once, then scripted (cloud-init, Docker, Node, automatic security updates, Claude Code, ccusage, agent-setup installed with `--tool claude`, shared Python venv). No credential.
-4. **First project VM**: capped disk with discard, firewall on the host (Claude API, package registries, SSH to the host), test keys, Claude login by hand, project-kit installed in the repo.
+4. **First project VM**: capped disk with discard, firewall on the host (open internet; host, LAN and other VMs blocked except SSH to `factory`, ADR-0005), test keys, Claude login by hand, project-kit installed in the repo.
 5. **First run by hand**: one feature agent on a single task of the first project, to validate the whole chain (branch, slices, pre-PR report, archive, review, PR). Measure consumption.
 6. **Hourly service and index**: rsync of logs and state, ccusage, commit and push of the archive, push of branches to the backup repo, generation of `to-review.md`.
 7. **Director**: short loop, quota rules in the script, state files, proposals, meeting report.
 
 ## To settle during the build
 
-- [ ] Factory overlay of the kit: replace "When to stop" and "Commits and PRs" in `kit/agent-setup/core/AGENTS.md` with the autonomy rules of `design.md`; in the slice skill, base = previous slice or `main`, never rebase.
+- [ ] V1 works without a host orchestrator: the user works inside the VM and holds the meetings with the director there (`design.md`); one Linux user (`agent`) per VM, a second one maybe later.
+- [ ] Host Git helper for the user (`nbs pr`): bring a branch pushed by a VM from the bare repo into the user's checkout, push it to GitHub, open the PR; and the way back after a merge.
+- [ ] Dotfiles update in a running VM: re-apply the host's committed dotfiles over SSH (same source as IMG-R9), without rebuilding the image.
+- [ ] Log backup from the VMs before the hourly service exists (step 6): not urgent.
+- [ ] Factory overlay of the agent configuration: the dotfiles are the source of truth (IMG-Q6); the overlay holds only the VM-specific part (no prompts, IMG-R12; unattended env-guard, IMG-Q7). The kit's "When to stop" and "Commits and PRs" replacement in `kit/agent-setup/core/AGENTS.md` with the autonomy rules of `design.md`; in the slice skill, base = previous slice or `main`, never rebase.
 - [ ] Templates: pre-PR report (reviewed SHA, reading path slice by slice, doubts, estimated review time), meeting report, proposal card, feature card (script-readable header).
 - [ ] How the director launches a feature agent: exact command, heartbeat, timeout, attempts before "blocked".
 - [ ] How meeting decisions reach the director (interactive session or file edits).

@@ -68,7 +68,7 @@ Loop: a service relaunches the director headless every few minutes; each turn st
 4. The host fetches `main` from GitHub after each merge.
 
 - No GitHub credential, personal key or production secret in a VM. Test keys only (third-party sandbox keys). A rule forbidding to read `.env` is not a protection.
-- Firewall on the host, not in the VM (the agent is root in its VM through Docker): outbound limited to the Claude API, package registries and SSH to the host; nothing to the LAN.
+- Firewall on the host, not in the VM (the agent is root in its VM through Docker): the VMs reach the internet freely; they can't reach the host (except SSH to `factory`), the LAN or each other ([ADR-0005](adr/0005-vm-open-internet.md)). A domain allowlist is the option for a sensitive project, later.
 - Two identities on the host: `factory` (service account, nobody logs in; per project, a read-only token on the project repo to fetch `main` and a read-write token on its `-nbs-backup` repo, [ADR-0003](adr/0003-factory-reads-the-project-repo.md)) and the user (their usual credentials, unreadable by `factory` and the VMs; member of group `factory` to read the bare repos and the archive).
 - From the second project on: one Git user per project.
 - Install: `ops/install-host.mjs` (once per machine, with `sudo`) creates `factory`, its folders and its own Node runtime ([ADR-0004](adr/0004-factory-node-runtime.md)); `ops/add-project.mjs <project>` adds a project. Both are idempotent. The systemd units (`User=factory`) come with the hourly service.
