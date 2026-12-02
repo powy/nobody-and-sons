@@ -78,7 +78,7 @@ Loop: a service relaunches the director headless every few minutes; each turn st
 - Built for Linux first: KVM + libvirt.
 - Each VM disk has a size cap, with discard enabled.
 - VMs: Ubuntu Server LTS, one per project, from a base image without any credential. Docker inside the VM for tests. Claude login done once by hand per VM.
-- Inside each VM: agent-setup installed for Claude, its env-guard active, one shared Python venv. Agent logs go to `~/.agent-workflow/logs/<repo>/`, which the host pulls into the archive.
+- Inside each VM: the user's dotfiles (chezmoi + mise, profile `common`: shared tools and the agent configuration, env-guard active), plus the factory's VM layer (Claude Code without permission prompts, IMG-R12); one shared Python venv. Agent logs go to `~/.agent-workflow/logs/<repo>/`, which the host pulls into the archive.
 - A project lives on one host. Configuration per host.
 - On reboot, systemd units, autostarted VMs and the director service in each VM restart on their own.
 - Automatic security updates on the host and in the VMs; reboots when no feature is running; project package updates are tasks on their own branch, reviewed like features.

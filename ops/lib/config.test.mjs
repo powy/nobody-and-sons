@@ -12,6 +12,7 @@ const defaults = {
   baseImage: { ubuntuRelease: "24.04", ubuntuBuild: "20261017", sha256: { amd64: "c".repeat(64) } },
   claudeCode: { version: "2.1.330", sha256: { "linux-x64": "d".repeat(64) } },
   ccusage: { version: "20.1.2" },
+  chezmoi: { version: "2.74.2", sha256: { amd64: "e".repeat(64) } },
   libvirt: { pool: "default" },
   projects: {},
 };
@@ -35,6 +36,8 @@ test("HOST-R2: an empty host file keeps every default", () => {
       baseImage: { ubuntuRelease: "24.04", ubuntuBuild: "20261017", sha256: { amd64: "c".repeat(64) } },
       claudeCode: { version: "2.1.330", sha256: { "linux-x64": "d".repeat(64) } },
       ccusage: { version: "20.1.2" },
+      chezmoi: { version: "2.74.2", sha256: { amd64: "e".repeat(64) } },
+      dotfilesSource: null,
       libvirtPool: "default",
       projects: [],
     },
@@ -150,4 +153,14 @@ test("IMG-R2: a missing section is reported", () => {
   const { libvirt: _libvirt, ...withoutLibvirt } = defaults;
   const result = parseConfig({ defaults: withoutLibvirt, host: {}, hostName: "box", files });
   assert.deepEqual(result.errors.map((error) => error.key), ["libvirt"]);
+});
+
+test("IMG-R10: chezmoi is pinned by version and checksum per Ubuntu architecture", () => {
+  const result = parse({ chezmoi: { version: "latest", sha256: { "linux-x64": "e".repeat(64) } } });
+  assert.deepEqual(result.errors.map((error) => error.key), ["chezmoi.version", "chezmoi.sha256.linux-x64"]);
+});
+
+test("IMG-R9: the dotfiles source is optional, and an absolute path when set", () => {
+  assert.equal(parse({ dotfiles: { source: "/home/me/dotfiles" } }).config.dotfilesSource, "/home/me/dotfiles");
+  assert.deepEqual(parse({ dotfiles: { source: "~/dotfiles" } }).errors.map((error) => error.key), ["dotfiles.source"]);
 });

@@ -36,6 +36,7 @@ const planChecks = (config, facts) => {
     ...(config.baseImage.sha256[ubuntuArch(facts.arch)] ? [] : [`config baseImage.sha256 has no checksum for ${ubuntuArch(facts.arch)}`]),
     ...(config.node.sha256[nodePlatform(facts.arch)] ? [] : [`config node.sha256 has no checksum for ${nodePlatform(facts.arch)}`]),
     ...(config.claudeCode.sha256[nodePlatform(facts.arch)] ? [] : [`config claudeCode.sha256 has no checksum for ${nodePlatform(facts.arch)}`]),
+    ...(config.chezmoi.sha256[ubuntuArch(facts.arch)] ? [] : [`config chezmoi.sha256 has no checksum for ${ubuntuArch(facts.arch)}`]),
   ];
   return [
     ...(missingTools.length ? [`missing tools: ${missingTools.join(", ")} (Debian: virtinst, qemu-utils, xorriso)`] : []),
@@ -44,6 +45,7 @@ const planChecks = (config, facts) => {
     ...(!pool.error && !pool.writable ? [`${pool.path} is not writable by you`] : []),
     ...checksums,
     ...(facts.repo.error ? [`cannot read the repo with git: ${facts.repo.error}`] : []),
+    ...(facts.dotfiles.error ? [`cannot read your dotfiles at ${facts.dotfiles.source} with git (IMG-R9): ${facts.dotfiles.error}`] : []),
   ];
 };
 
@@ -56,6 +58,8 @@ export const imageManifest = (config, facts, stamp) => ({
   node: { version: config.node.version, sha256: config.node.sha256[nodePlatform(facts.arch)] },
   claudeCode: { version: config.claudeCode.version, sha256: config.claudeCode.sha256[nodePlatform(facts.arch)] },
   ccusage: { version: config.ccusage.version },
+  chezmoi: { version: config.chezmoi.version, sha256: config.chezmoi.sha256[ubuntuArch(facts.arch)] },
+  dotfiles: { source: facts.dotfiles.source, commit: facts.dotfiles.commit, uncommittedChanges: facts.dotfiles.dirty },
   repo: { commit: facts.repo.commit, uncommittedChanges: facts.repo.dirty },
 });
 
@@ -63,7 +67,7 @@ export const imageManifest = (config, facts, stamp) => ({
  * The plan that builds one new base image (pure).
  * @param {object} config parsed config (ops/lib/config.mjs)
  * @param {object} facts platform, arch, commands (name → path|null), pool ({path, active, writable} or {error}),
- *   upstreamExists, repo ({commit, dirty}), agentSetupArchiveBase64
+ *   upstreamExists, repo ({commit, dirty}), dotfiles ({source, commit, dirty} or {source, error}), dotfilesArchiveBase64
  * @param {string} stamp from stampOf(now)
  */
 export const planBaseImage = (config, facts, stamp) => {
@@ -73,7 +77,7 @@ export const planBaseImage = (config, facts, stamp) => {
   const { ubuntuRelease, ubuntuBuild } = config.baseImage;
   const upstream = `${facts.pool.path}/${ubuntuImageFile(ubuntuRelease, ubuntuBuild, arch)}`;
   const paths = buildPaths(facts.pool.path, stamp);
-  const script = guestBuildScript({ arch: facts.arch, node: config.node, claudeCode: config.claudeCode, ccusage: config.ccusage });
+  const script = guestBuildScript({ arch: facts.arch, node: config.node, claudeCode: config.claudeCode, ccusage: config.ccusage, chezmoi: config.chezmoi });
   // IMG-R3: a file already in the pool is checked again before every build: anyone who can write there could have replaced it.
   const download = facts.upstreamExists
     ? [{ type: "verifyImage", sha256: config.baseImage.sha256[arch], path: upstream }]
@@ -82,7 +86,7 @@ export const planBaseImage = (config, facts, stamp) => {
     ...emptyPlan(),
     actions: [
       ...download,
-      { type: "writeSeed", dir: paths.seedDir, iso: paths.seedIso, userData: buildUserData(script, facts.agentSetupArchiveBase64), metaData: buildMetaData(stamp) },
+      { type: "writeSeed", dir: paths.seedDir, iso: paths.seedIso, userData: buildUserData(script, facts.dotfilesArchiveBase64), metaData: buildMetaData(stamp) },
       { type: "createOverlay", backing: upstream, path: paths.overlay, sizeGiB: BUILD_VM.diskGiB },
       { type: "runBuildVm", name: `nbs-build-${stamp}`, overlay: paths.overlay, seedIso: paths.seedIso, statusDisk: paths.statusDisk, statusSerial: STATUS_DISK_SERIAL, consoleLog: paths.consoleLog, osVariant: `ubuntu${ubuntuRelease}`, ...BUILD_VM },
       {
@@ -96,7 +100,10 @@ export const planBaseImage = (config, facts, stamp) => {
         pool: config.libvirtPool,
       },
     ],
-    notes: facts.repo.dirty ? ["the repo has uncommitted changes: the image gets kit/agent-setup as committed (git archive), and the manifest notes the tree was not clean"] : [],
+    notes: [
+      ...(facts.repo.dirty ? ["the repo has uncommitted changes: the manifest notes the tree was not clean"] : []),
+      ...(facts.dotfiles.dirty ? [`your dotfiles have uncommitted changes: the image gets their last commit only (${facts.dotfiles.commit.slice(0, 12)})`] : []),
+    ],
   };
 };
 

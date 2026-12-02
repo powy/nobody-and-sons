@@ -17,12 +17,14 @@ const UBUNTU_BUILD = /^\d{8}(\.\d+)?$/;
 const LIBVIRT_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 
 const KNOWN_KEYS = {
-  "": ["paths", "node", "projects", "baseImage", "claudeCode", "ccusage", "libvirt"],
+  "": ["paths", "node", "projects", "baseImage", "claudeCode", "ccusage", "chezmoi", "dotfiles", "libvirt"],
   paths: ["root"],
   node: ["version", "sha256"],
   baseImage: ["ubuntuRelease", "ubuntuBuild", "sha256"],
   claudeCode: ["version", "sha256"],
   ccusage: ["version"],
+  chezmoi: ["version", "sha256"],
+  dotfiles: ["source"],
   libvirt: ["pool"],
 };
 
@@ -91,6 +93,14 @@ const checkImageInputs = (merged) => [
     ...checkChecksums("claudeCode.sha256", claude.sha256, NODE_PLATFORMS),
   ]),
   ...checkSection(merged, "ccusage", (ccusage) => checkVersion("ccusage.version", ccusage.version, NODE_VERSION, "20.1.2")),
+  ...checkSection(merged, "chezmoi", (chezmoi) => [
+    ...checkVersion("chezmoi.version", chezmoi.version, NODE_VERSION, "2.74.2"),
+    ...checkChecksums("chezmoi.sha256", chezmoi.sha256, UBUNTU_ARCHES),
+  ]),
+  // IMG-R9: optional; the build defaults to ~/.local/share/chezmoi of the user running it.
+  ...(merged.dotfiles === undefined
+    ? []
+    : checkSection(merged, "dotfiles", (dotfiles) => (isSafeAbsolutePath(dotfiles.source) ? [] : [{ key: "dotfiles.source", reason: "must be an absolute path (letters, digits, . _ -)" }]))),
   ...checkSection(merged, "libvirt", (libvirt) => checkVersion("libvirt.pool", libvirt.pool, LIBVIRT_NAME, "default")),
 ];
 
@@ -146,6 +156,8 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
       baseImage: { ubuntuRelease: merged.baseImage.ubuntuRelease, ubuntuBuild: merged.baseImage.ubuntuBuild, sha256: merged.baseImage.sha256 },
       claudeCode: { version: merged.claudeCode.version, sha256: merged.claudeCode.sha256 },
       ccusage: { version: merged.ccusage.version },
+      chezmoi: { version: merged.chezmoi.version, sha256: merged.chezmoi.sha256 },
+      dotfilesSource: merged.dotfiles?.source ?? null,
       libvirtPool: merged.libvirt.pool,
       projects: Object.entries(merged.projects ?? {}).map(toProject),
     },

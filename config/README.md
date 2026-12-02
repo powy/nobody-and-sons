@@ -22,6 +22,9 @@ Unknown keys are refused, so a typo is never silently ignored.
 | `claudeCode.version` | `"x.y.z"` | pinned | Claude Code installed in the base image. |
 | `claudeCode.sha256` | object | per platform | SHA-256 of the `claude` binary by platform (`linux-x64`, `linux-arm64`), from `https://downloads.claude.ai/claude-code-releases/<version>/manifest.json`. |
 | `ccusage.version` | `"x.y.z"` | pinned | ccusage installed for the agent in the base image. |
+| `chezmoi.version` | `"x.y.z"` | pinned | chezmoi installed in the base image to apply your dotfiles (IMG-R10). |
+| `chezmoi.sha256` | object | per architecture | SHA-256 of `chezmoi_<version>_linux_<arch>.tar.gz` by Ubuntu architecture (`amd64`, `arm64`), from the release's `chezmoi_<version>_checksums.txt` on GitHub. |
+| `dotfiles.source` | absolute path | `~/.local/share/chezmoi` of the user running the build | Your chezmoi source checkout; the image gets its committed state (`git archive HEAD`, IMG-R9). Optional, usually unset. |
 | `libvirt.pool` | name | `default` | libvirt storage pool holding the images and VM disks. Set per host (`scald` here). |
 
 ## Updating the factory's Node

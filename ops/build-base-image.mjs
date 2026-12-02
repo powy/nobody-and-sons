@@ -5,7 +5,8 @@
 // Usage: node ops/build-base-image.mjs [--host <name>] [--dry-run]
 import { execFileSync } from "node:child_process";
 import { accessSync, constants, existsSync } from "node:fs";
-import { hostname } from "node:os";
+import { homedir, hostname } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { REQUIRED_TOOLS, parsePoolActive, parsePoolPath, planBaseImage, stampOf } from "./lib/base-image-plan.mjs";
@@ -49,15 +50,24 @@ const observePool = (pool) => {
 
 const git = (...args) => execFileSync("git", ["-C", repoDir, ...args], { encoding: "utf8", env: { PATH: SECURE_PATH } });
 
-// IMG-R7: only committed files of kit/agent-setup go into the image (git archive), never ignored or local ones.
 const observeRepo = () => {
   try {
+    return { repo: { commit: git("rev-parse", "HEAD").trim(), dirty: git("status", "--porcelain", "--", "config", "ops").trim() !== "" } };
+  } catch (error) {
+    return { repo: { error: error.message.split("\n")[0] } };
+  }
+};
+
+// IMG-R9, R7: only the committed files of your dotfiles go into the image (git archive), never ignored or local ones.
+const observeDotfiles = (source) => {
+  const gitIn = (...args) => execFileSync("git", ["-C", source, ...args], { env: { PATH: SECURE_PATH }, stdio: ["ignore", "pipe", "pipe"] });
+  try {
     return {
-      repo: { commit: git("rev-parse", "HEAD").trim(), dirty: git("status", "--porcelain", "--", "kit/agent-setup", "config", "ops").trim() !== "" },
-      agentSetupArchiveBase64: execFileSync("git", ["-C", repoDir, "archive", "--format=tar.gz", "HEAD:kit", "agent-setup"], { env: { PATH: SECURE_PATH } }).toString("base64"),
+      dotfiles: { source, commit: gitIn("rev-parse", "HEAD").toString().trim(), dirty: gitIn("status", "--porcelain").toString().trim() !== "" },
+      dotfilesArchiveBase64: gitIn("archive", "--format=tar.gz", "HEAD").toString("base64"),
     };
   } catch (error) {
-    return { repo: { error: error.message.split("\n")[0] }, agentSetupArchiveBase64: "" };
+    return { dotfiles: { source, error: (error.stderr?.toString() || error.message).split("\n")[0] }, dotfilesArchiveBase64: "" };
   }
 };
 
@@ -72,6 +82,7 @@ const observe = (config) => {
     pool,
     upstreamExists: upstream ? existsSync(upstream) : false,
     ...observeRepo(),
+    ...observeDotfiles(config.dotfilesSource ?? join(homedir(), ".local", "share", "chezmoi")),
   };
 };
 

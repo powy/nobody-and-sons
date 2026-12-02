@@ -1,7 +1,7 @@
 // What goes into the base image (IMG-R6, R7, R8): the guest build script, the systemd unit that runs it
 // and the cloud-init user-data that installs both. Pure text generation from the parsed config;
 // ops/build-base-image.mjs writes the files.
-import { AGENT, claudeCodeUrl, nodePlatform, nodeReleaseFolder, nodeReleaseUrl } from "./layout.mjs";
+import { AGENT, chezmoiUrl, claudeCodeUrl, nodePlatform, nodeReleaseFolder, nodeReleaseUrl, ubuntuArch } from "./layout.mjs";
 
 /** Line the guest writes when the build succeeded (IMG-D1). */
 export const SUCCESS_MARKER = "NBS-BUILD-OK";
@@ -12,8 +12,20 @@ export const STATUS_DISK_SERIAL = "nbs-status";
 
 export const PACKAGES = ["git", "rsync", "curl", "ca-certificates", "jq", "zstd", "python3-venv", "docker.io", "docker-compose-v2", "unattended-upgrades"];
 
-/** Path of the agent-setup archive written into the build VM by cloud-init. */
-const AGENT_SETUP_ARCHIVE = "/opt/nbs/build/agent-setup.tar.gz";
+/** Path of the dotfiles archive (the committed chezmoi source) written into the build VM by cloud-init (IMG-R9). */
+const DOTFILES_ARCHIVE = "/opt/nbs/build/dotfiles.tar.gz";
+
+/** The chezmoi profiles of a project VM (IMG-R11): `common` only; `factoryVm` tells the dotfiles they run in a factory VM. */
+export const CHEZMOI_PROFILES = "workstation=false,desktop=false,gaming=false,factoryVm=true";
+
+/** Line the dotfiles' install scripts print when a tool could not be installed (IMG-R11). */
+export const DOTFILES_PENDING = "STILL PENDING";
+
+/**
+ * The VM's own Claude Code layer (IMG-R12), root-owned, above the dotfiles' user settings: no permission
+ * prompts. Ask rules from the dotfiles still prompt (or are denied headless); see IMG-Q7.
+ */
+export const MANAGED_SETTINGS = `${JSON.stringify({ permissions: { defaultMode: "bypassPermissions" } }, null, 2)}\n`;
 
 // Never wait on another apt run's lock, never stop on a config-file question.
 const APT = "apt-get -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold";
@@ -21,13 +33,14 @@ const APT = "apt-get -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confd
 /**
  * The bash script the build VM runs once as root (IMG-R6, R7), from nbs-build.service. It stops at the
  * first error; whatever happens, it reports on the status disk and the serial console, then powers off.
- * @param {{arch: string, node: {version, sha256}, claudeCode: {version, sha256}, ccusage: {version}}} inputs
+ * @param {{arch: string, node: {version, sha256}, claudeCode: {version, sha256}, ccusage: {version}, chezmoi: {version, sha256}}} inputs
  */
-export const guestBuildScript = ({ arch, node, claudeCode, ccusage }) => {
+export const guestBuildScript = ({ arch, node, claudeCode, ccusage, chezmoi }) => {
   const platform = nodePlatform(arch);
   const nodeFolder = nodeReleaseFolder(node.version, platform);
   const agentHome = `/home/${AGENT}`;
-  const asAgent = (command) => `runuser -u ${AGENT} -- env HOME=${agentHome} PATH=/opt/nbs/node/bin:${agentHome}/.local/bin:/usr/bin:/bin bash -euo pipefail -c '${command}'`;
+  const asAgent = (command) => `runuser -u ${AGENT} -- env HOME=${agentHome} PATH=/opt/nbs/node/bin:${agentHome}/.local/bin:/usr/local/bin:/usr/bin:/bin bash -euo pipefail -c '${command}'`;
+  const chezmoiArch = ubuntuArch(arch);
   return `#!/bin/bash
 # Base image build (docs/specs/IMG-base-image.md). Runs once, as root, in a throwaway build VM,
 # after cloud-init has finished (nbs-build.service), so cleaning cloud-init's state is final.
@@ -60,9 +73,13 @@ printf '%s\\n' 'APT::Periodic::Update-Package-Lists "1";' 'APT::Periodic::Unatte
 printf '%s\\n' 'Unattended-Upgrade::Automatic-Reboot "false";' > /etc/apt/apt.conf.d/52nbs-no-automatic-reboot
 systemctl enable docker
 
-# The agent's account: no password, no sudo; root through Docker, as design.md accepts.
+# The agent's account: no password; sudo without a password (IMG-Q4): Docker already makes it root in its VM,
+# and the dotfiles install their APT packages with sudo. The VM and the host firewall are the boundary.
 useradd --create-home --shell /bin/bash --groups docker ${AGENT}
 passwd --lock ${AGENT}
+printf '%s\\n' '${AGENT} ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/90-nbs-agent
+chmod 440 /etc/sudoers.d/90-nbs-agent
+visudo -cf /etc/sudoers.d/90-nbs-agent
 
 # The factory's Node (ADR-0004), on every login shell's PATH.
 mkdir -p /opt/nbs
@@ -79,10 +96,35 @@ ${asAgent(`mkdir -p ~/.claude/downloads ~/.local/bin; curl -fsSL --retry 3 -o ~/
 # ccusage, pinned, in its own folder (no global npm install), without running package scripts.
 ${asAgent(`npm install --no-fund --no-audit --ignore-scripts --prefix ~/.local/share/nbs/ccusage ccusage@${ccusage.version}; ln -sfn ~/.local/share/nbs/ccusage/node_modules/.bin/ccusage ~/.local/bin/ccusage`)}
 
-# agent-setup for Claude, from this repo's kit (committed files only), and the shared Python venv.
-mkdir -p /opt/nbs/kit
-tar -xzf ${AGENT_SETUP_ARCHIVE} -C /opt/nbs/kit --no-same-owner
-${asAgent("python3 -m venv ~/.agent-workflow/venv; node /opt/nbs/kit/agent-setup/install.mjs --tool claude")}
+# The user's dotfiles (IMG-R9–R11): chezmoi pinned and checked, the committed source unpacked for the agent,
+# profiles given on the command line, nothing prompts. They bring the shared tools (mise) and the agent
+# configuration (~/.claude, ~/.agent-workflow, ~/.codex); Node and Claude Code above are found and skipped.
+curl -fsSL --retry 3 -o /tmp/chezmoi.tar.gz ${chezmoiUrl(chezmoi.version, chezmoiArch)}
+echo "${chezmoi.sha256[chezmoiArch]}  /tmp/chezmoi.tar.gz" | sha256sum --check --strict
+mkdir -p /tmp/chezmoi
+tar -xzf /tmp/chezmoi.tar.gz -C /tmp/chezmoi --no-same-owner chezmoi
+install -m 755 /tmp/chezmoi/chezmoi /usr/local/bin/chezmoi
+rm -rf /tmp/chezmoi /tmp/chezmoi.tar.gz
+HOME=/root chezmoi --version | grep -F ${chezmoi.version}  # chezmoi refuses to start without HOME, which systemd leaves unset for root
+install -d -o ${AGENT} -g ${AGENT} ${agentHome}/.local ${agentHome}/.local/share ${agentHome}/.local/share/chezmoi
+runuser -u ${AGENT} -- tar -xzf ${DOTFILES_ARCHIVE} -C ${agentHome}/.local/share/chezmoi
+${asAgent(`chezmoi init --no-tty --promptBool ${CHEZMOI_PROFILES}`)}
+${asAgent(`chezmoi apply --no-tty 2>&1 | tee ~/.local/share/nbs/dotfiles-apply.log`).replace("bash -euo pipefail -c '", "bash -euo pipefail -c 'mkdir -p ~/.local/share/nbs; ")}
+if grep -qF "${DOTFILES_PENDING}" ${agentHome}/.local/share/nbs/dotfiles-apply.log; then
+  report "${FAILURE_MARKER} dotfiles: $(grep -A20 -F "${DOTFILES_PENDING}" ${agentHome}/.local/share/nbs/dotfiles-apply.log | tr '\\n' ' ')"
+  exit 1
+fi
+
+# The VM's own Claude Code layer (IMG-R12): no permission prompts; root-owned, above the dotfiles.
+install -d -m 755 /etc/claude-code
+printf '%s' '${MANAGED_SETTINGS.trim()}' > /etc/claude-code/managed-settings.json
+chmod 644 /etc/claude-code/managed-settings.json
+
+# The shared Python venv of the agent workflow, created here, never copied.
+${asAgent("python3 -m venv ~/.agent-workflow/venv")}
+
+# Proof the tools work, not just exist (IMG-R13): versions, no missing mise tool, the dotfiles fully applied.
+${asAgent(`claude --version | grep -F ${claudeCode.version}; codex --version; mise --version; test -z "$(mise ls --missing)"; test -z "$(chezmoi diff --exclude=scripts)"; mise ls > ~/.local/share/nbs/mise-tools.txt`)}
 
 # No credential, no cache and no identity left behind (IMG-R7).
 rm -rf ${agentHome}/.npm ${agentHome}/.cache /opt/nbs/build /etc/systemd/system/nbs-build.service
@@ -91,7 +133,8 @@ rm -f /etc/ssh/ssh_host_*
 rm -rf /var/log/journal/*
 cloud-init clean --logs --machine-id
 
-report "${SUCCESS_MARKER} node=${node.version} claude-code=${claudeCode.version} ccusage=${ccusage.version}"
+report "${SUCCESS_MARKER} node=${node.version} claude-code=${claudeCode.version} ccusage=${ccusage.version} chezmoi=${chezmoi.version}
+$(cat ${agentHome}/.local/share/nbs/mise-tools.txt)"
 `;
 };
 
@@ -112,11 +155,11 @@ const base64 = (text) => Buffer.from(text, "utf8").toString("base64");
 
 /**
  * The cloud-init user-data of the build VM (IMG-R8): no user, no key, no password; it writes the build
- * script, its unit and the agent-setup archive, then queues the unit to start after cloud-init.
+ * script, its unit and the dotfiles archive, then queues the unit to start after cloud-init.
  * @param {string} script from guestBuildScript
- * @param {string} agentSetupArchiveBase64 kit/agent-setup as a .tar.gz, base64-encoded
+ * @param {string} dotfilesArchiveBase64 the committed chezmoi source as a .tar.gz, base64-encoded (IMG-R9)
  */
-export const buildUserData = (script, agentSetupArchiveBase64) => `#cloud-config
+export const buildUserData = (script, dotfilesArchiveBase64) => `#cloud-config
 # Build VM of the factory's base image (docs/specs/IMG-base-image.md). Holds no credential.
 users: []
 ssh_pwauth: false
@@ -130,10 +173,10 @@ write_files:
     permissions: "0644"
     encoding: b64
     content: ${base64(BUILD_UNIT)}
-  - path: ${AGENT_SETUP_ARCHIVE}
+  - path: ${DOTFILES_ARCHIVE}
     permissions: "0600"
     encoding: b64
-    content: ${agentSetupArchiveBase64}
+    content: ${dotfilesArchiveBase64}
 runcmd:
   - [systemctl, daemon-reload]
   - [systemctl, start, --no-block, nbs-build.service]
