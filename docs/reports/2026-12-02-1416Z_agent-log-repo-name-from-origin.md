@@ -3,7 +3,7 @@
 - **Task ID:** 2026-12-02-1416Z_agent-log-repo-name-from-origin
 - **Spec / slice:** none (standalone task)
 - **Ticket:** none
-- **PR:** not opened yet · base: main
+- **PR:** https://github.com/powy/nobody-and-sons/pull/14 · base: main
 - **Feature flag:** none
 
 ## Context
