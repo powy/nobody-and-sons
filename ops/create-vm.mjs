@@ -51,6 +51,17 @@ const observePool = (pool) =>
     return { path, active: parsePoolActive(virsh("pool-info", pool)), writable: true };
   }, { error: "not found or not readable" });
 
+// VM-D5: create-vm logs into the VM in batch mode: a key with a passphrase must already be in ssh-agent.
+// null when it can't be told (ssh-keygen or ssh-add missing: the missing-tools stop says so).
+const userKeyUsable = (commands) => {
+  if (!commands["ssh-keygen"] || !commands["ssh-add"]) return null;
+  const privateKey = USER_KEY.replace(/\.pub$/, "");
+  if (quietly(() => (tool("ssh-keygen", ["-y", "-P", "", "-f", privateKey], { quiet: true }), true), false)) return true;
+  const fingerprint = quietly(() => tool("ssh-keygen", ["-lf", USER_KEY], { quiet: true }).split(" ")[1], null);
+  const loaded = quietly(() => tool("ssh-add", ["-l"], { quiet: true }), "");
+  return Boolean(fingerprint) && loaded.includes(fingerprint);
+};
+
 const readUserKey = () => {
   const text = quietly(() => readFileSync(USER_KEY, "utf8").trim(), null);
   return text && PUBLIC_KEY_LINE.test(text) ? text : null;
@@ -58,10 +69,11 @@ const readUserKey = () => {
 
 const observe = (config, commandLine) => {
   const pool = observePool(config.libvirtPool);
+  const commands = Object.fromEntries(REQUIRED_TOOLS.map((name) => [name, findCommand(name)]));
   const paths = pool.path ? vmPaths(pool.path, commandLine.project) : null;
   return {
     projectName: commandLine.project,
-    commands: Object.fromEntries(REQUIRED_TOOLS.map((name) => [name, findCommand(name)])),
+    commands,
     pool,
     poolFiles: pool.path ? readdirSync(pool.path) : [],
     image: commandLine.image,
@@ -70,6 +82,7 @@ const observe = (config, commandLine) => {
     diskExists: paths ? existsSync(paths.disk) : false,
     userPublicKey: readUserKey(),
     userPublicKeyPath: USER_KEY,
+    userKeyUsable: userKeyUsable(commands),
     hostAddress: quietly(() => parseNetworkAddress(virsh("net-dumpxml", "default")), null),
   };
 };

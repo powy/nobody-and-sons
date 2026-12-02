@@ -1,0 +1,46 @@
+#!/bin/bash
+# Start (or rejoin) the unattended director of a project in this VM, in tmux (VM-D8).
+# Usage: nbs-director [project]    (default: the only folder in ~/director)
+# Every command is printed before it runs. Bash, not Node: a tmux launcher that runs only inside the Linux VM.
+set -euo pipefail
+
+run() { printf '+ %s\n' "$*"; "$@"; }
+
+if [ $# -ge 1 ]; then
+  project=$1
+else
+  mapfile -t projects < <(find "$HOME/director" -mindepth 1 -maxdepth 1 -type d -printf '%f\n' 2>/dev/null)
+  if [ "${#projects[@]}" -ne 1 ]; then
+    echo "Several or no projects in ~/director: say which one: nbs-director <project>" >&2
+    exit 2
+  fi
+  project=${projects[0]}
+fi
+# A plain name: no path, and nothing tmux reads as a window or pane (. and :).
+if ! [[ $project =~ ^[A-Za-z0-9_-]+$ ]]; then
+  echo "Not a project name: $project (letters, digits, - and _ only)" >&2
+  exit 2
+fi
+repo="$HOME/$project"
+goals="$HOME/director/$project/goals.md"
+session="director-$project"
+[ -d "$repo/.git" ] || { echo "No repo at $repo" >&2; exit 1; }
+[ -f "$goals" ] || { echo "No goals at $goals" >&2; exit 1; }
+
+join() {
+  # Inside tmux already: switch to the session instead of nesting one tmux in another.
+  if [ -n "${TMUX:-}" ]; then run tmux switch-client -t "$session"; else run tmux attach -t "$session"; fi
+}
+
+if tmux has-session -t "=$session" 2>/dev/null; then
+  echo "The director of $project is already running: rejoining it (detach again with Ctrl-b d)."
+  join
+  exit 0
+fi
+
+echo "Starting the director of $project (detach with Ctrl-b d; it keeps running)."
+# A detached session with an interactive shell in the repo...
+run tmux new-session -d -s "$session" -c "$repo"
+# ...where Claude Code is typed as if by hand: the director skill, repeated by /loop at its own pace.
+run tmux send-keys -t "$session" "claude '/loop /director'" Enter
+join

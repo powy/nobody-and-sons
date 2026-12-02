@@ -3,7 +3,7 @@
 import { emptyPlan } from "./plan.mjs";
 import { vmMetaData, vmName, vmUserData } from "./vm-content.mjs";
 
-export const REQUIRED_TOOLS = ["virsh", "virt-install", "qemu-img", "xorriso", "ssh", "ssh-keyscan"];
+export const REQUIRED_TOOLS = ["virsh", "virt-install", "qemu-img", "xorriso", "ssh", "ssh-keyscan", "ssh-keygen", "ssh-add"];
 
 /** How long create-vm waits for the new VM to answer over SSH. */
 const BOOT_TIMEOUT_MINUTES = 10;
@@ -60,7 +60,8 @@ const planChecks = (config, project, facts, imagePath) => {
  * The plan that creates one project VM (pure). An existing VM is never recreated (VM-R1).
  * @param {object} config parsed config (ops/lib/config.mjs)
  * @param {object} facts projectName, commands, pool ({path, active, writable} or {error}), poolFiles (names),
- *   image (an explicit image path or null), imageError, domainExists, diskExists, userPublicKey, userPublicKeyPath, hostAddress
+ *   image (an explicit image path or null), imageError, domainExists, diskExists, userPublicKey, userPublicKeyPath,
+ *   userKeyUsable (false when the key has a passphrase and ssh-agent doesn't hold it), hostAddress
  * @param {string} stamp UTC stamp (stampOf)
  */
 export const planCreateVm = (config, facts, stamp) => {
@@ -72,6 +73,8 @@ export const planCreateVm = (config, facts, stamp) => {
   const paths = vmPaths(facts.pool.path, project.name);
   if (facts.domainExists) return { ...emptyPlan(), notes: [`${paths.name} already exists: it is never recreated (VM-R1). To start over, remove it by hand first.`] };
   if (facts.diskExists) return { ...emptyPlan(), stops: [`${paths.disk} exists but no VM uses it: move it away by hand (it may hold work) and run again`] };
+  // VM-D5: create-vm logs into the new VM without a terminal, so it can't ask for a passphrase.
+  if (facts.userKeyUsable === false) return { ...emptyPlan(), stops: [`your SSH key ${facts.userPublicKeyPath.replace(/\.pub$/, "")} can't be used without a terminal: load it with ssh-add (VM-D5)`] };
   const { vcpus, memoryGiB, diskGiB } = project.vm;
   return {
     ...emptyPlan(),
