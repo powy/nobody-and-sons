@@ -101,7 +101,7 @@ Ordered by cost of being wrong.
 |---|---|---|---|---|---|---|
 | VM-S1 | Git gate and `authorize-vm` | VM-R4 | Usable alone: no key yet | | | todo |
 | VM-S2 | `create-vm`: overlay disk, seed, first boot, public key | VM-R1–R3, R8 | Usable alone | #8; follow-ups in this PR (VM-D5) | none; [report](../reports/2026-12-02-1300Z_director-vm.md) | done |
-| VM-S3a | Host firewall for the VMs (`ops/vm-firewall.mjs`) | VM-R5 | Usable alone: removable with `--remove`; tried with a throwaway VM next to the running one | | | in progress (branch `feat/vm-firewall`) |
+| VM-S3a | Host firewall for the VMs (`ops/vm-firewall.mjs`) | VM-R5 | Usable alone: removable with `--remove`; probed from the running VM | branch `feat/vm-firewall` | [report](../reports/VM/S3a_2026-12-02-2200Z_vm-firewall.md) | built, applied, in review |
 | VM-S3b | Host SSH server on the bridge, `factory` only | VM-R6 | Built with VM-S1's install: nothing to reach before the gate exists | | | todo |
 | VM-S4 | `provision-vm`: project checkout, project runtimes, kit, Claude check | VM-R7, R9 | Usable alone | | | todo |
 
