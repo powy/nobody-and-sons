@@ -7,7 +7,7 @@
 3. **Base image**, Ubuntu Server LTS: built by hand once, then scripted (cloud-init, Docker, Node, automatic security updates, Claude Code, ccusage, agent-setup installed with `--tool claude`, shared Python venv). No credential.
 4. **First project VM**: capped disk with discard, firewall on the host (open internet; host, LAN and other VMs blocked except SSH to `factory`, ADR-0005), test keys, Claude login by hand, project-kit installed in the repo.
 5. **First run by hand**: one feature agent on a single task of the first project, to validate the whole chain (branch, slices, pre-PR report, archive, review, PR). Measure consumption.
-6. **Hourly service and index**: rsync of logs and state, ccusage, commit and push of the archive, push of branches to the backup repo, generation of `to-review.md`.
+6. **Hourly service and index**: rsync of logs and state, ccusage, push of branches to the backup repo, generation of `to-review.md`; a job as the user copies the archive into the instance repo and pushes it (INST-R6, ADR-0006).
 7. **Director**: short loop, quota rules in the script, state files, proposals, meeting report.
 
 ## To settle during the build
