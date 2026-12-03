@@ -63,7 +63,7 @@ Feature flag: none (the profile is off unless `testHost` is set).
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
 | DEV-S1 | Config key, pinned CPU mode, size drift reported by `create-vm` | DEV-R1, R2, R3 | usable alone: the key is off everywhere, the CPU mode is today's default | #22 | none | merged |
-| DEV-S2 | `provision-vm` turns a `testHost` VM into a test host: packages, `libvirt` group, inner network, SSH drop-in, marker | DEV-R4 | usable alone: only acts with `testHost` | | [S2](../reports/DEV/S2_2026-12-03-1621Z_provision-vm-test-host-steps.md) | in review |
+| DEV-S2 | `provision-vm` turns a `testHost` VM into a test host: packages, `libvirt` group, inner network, SSH drop-in, marker | DEV-R4 | usable alone: only acts with `testHost` | #24 | [S2](../reports/DEV/S2_2026-12-03-1621Z_provision-vm-test-host-steps.md) | in review |
 | DEV-S3 | The copy's host config, the marker guard and the first test-host tests: host install, `agent` SSH kept, `add-project` seeded locally, VM firewall loaded | DEV-R5, R6, R7 (first half) | usable alone: tests outside the default patterns, guarded | | | todo |
 | DEV-S4 | Full chain in the copy: base image, test VM, authorize, provision, push through the gate, firewall from a test VM | DEV-R7 (second half), R8 | usable alone: test files only | | | todo |
 

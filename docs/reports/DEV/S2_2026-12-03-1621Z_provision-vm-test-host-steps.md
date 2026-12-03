@@ -3,7 +3,7 @@
 - **Task ID:** 2026-12-03-1621Z_provision-vm-test-host-steps
 - **Spec / slice:** [docs/specs/DEV-test-host-profile.md](../../specs/DEV-test-host-profile.md), slice DEV-S2
 - **Ticket:** none
-- **PR:** (to open) · base: main
+- **PR:** #24 · base: main
 - **Feature flag:** none (`projects.<name>.testHost`, off by default)
 
 ## Context
