@@ -119,10 +119,10 @@ Ordered by cost of being wrong.
 ## Slices (draft)
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| VM-S1 | Git gate and `authorize-vm` | VM-R4 | Usable alone: no key yet | gate: merged; `authorize-vm` and the gate's install: branch `feat/vm-ssh-access` | [report](../reports/VM/S1-S3b_2026-12-03-0233Z_vm-ssh-access.md) | branch pushed for review, not run on the host |
+| VM-S1 | Git gate and `authorize-vm` | VM-R4 | Usable alone: no key yet | gate: merged; `authorize-vm` and the gate's install: branch `feat/vm-ssh-access` | [report](../reports/VM/S1-S3b_2026-12-03-0233Z_vm-ssh-access.md) | reviewed, PR to open, not run on the host |
 | VM-S2 | `create-vm`: overlay disk, seed, first boot, public key | VM-R1–R3, R8 | Usable alone | #8; follow-ups in this PR (VM-D5) | none; [report](../reports/2026-12-02-1300Z_director-vm.md) | done |
 | VM-S3a | Host firewall for the VMs (`ops/vm-firewall.mjs`) | VM-R5 | Usable alone: removable with `--remove`; probed from the running VM | branch `feat/vm-firewall` | [report](../reports/VM/S3a_2026-12-02-2200Z_vm-firewall.md) | applied on the host, PR open |
-| VM-S3b | Host SSH server on the bridge, `factory` only | VM-R6 | Built with VM-S1's install: nothing to reach before the gate exists | with VM-S1, branch `feat/vm-ssh-access` | same report as VM-S1 | branch pushed for review, not run on the host |
+| VM-S3b | Host SSH server on the bridge, `factory` only | VM-R6 | Built with VM-S1's install: nothing to reach before the gate exists | with VM-S1, branch `feat/vm-ssh-access` | same report as VM-S1 | reviewed, PR to open, not run on the host |
 | VM-S4 | `provision-vm`: project checkout, project runtimes, kit, Claude check | VM-R7, R9 | Usable alone | | | todo |
 
 ### Slicing rationale
