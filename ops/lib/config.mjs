@@ -149,7 +149,7 @@ const toProject = (vmDefaults) => ([name, { github, vm, testHost }]) => {
  * Parses the two config files into checked values (pure).
  * @param {{defaults: object, host: object, hostName: string, files: {defaults: string, host: string}}} input
  *   the parsed JSON of both files, the host name and the files' paths (for error messages)
- * @returns {{ok: true, config: {hostName: string, root: string, node: {version: string, sha256: object}, projects: Array<{name, owner, repo}>}}
+ * @returns {{ok: true, config: {hostName: string, root: string, node: {version: string, sha256: object}, projects: Array<{name, owner, repo, vm: {vcpus, memoryGiB, diskGiB}, testHost: boolean}>}}
  *   | {ok: false, errors: Array<{file: string, key: string, reason: string}>}}
  */
 export const parseConfig = ({ defaults, host, hostName, files }) => {

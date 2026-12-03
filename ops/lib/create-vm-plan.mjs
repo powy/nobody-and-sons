@@ -34,6 +34,7 @@ export const parseDomainInfo = (text) => {
   return vcpus && memoryKiB ? { vcpus: Number(vcpus), memoryMiB: Math.round(Number(memoryKiB) / 1024) } : null;
 };
 
+// Must match LIBVIRT_URI in ./libvirt.mjs, which this pure module doesn't import (it does I/O).
 const VIRSH = "virsh --connect qemu:///system";
 
 /**
@@ -51,7 +52,9 @@ const resizeNotes = (name, actual, wanted) => {
       ...(memoryDiffers ? [`      ${VIRSH} setmaxmem ${name} ${wanted.memoryMiB}M --config`, `      ${VIRSH} setmem ${name} ${wanted.memoryMiB}M --config`] : []),
       ...(vcpusDiffer ? [`      ${VIRSH} setvcpus ${name} ${wanted.vcpus} --config --maximum`, `      ${VIRSH} setvcpus ${name} ${wanted.vcpus} --config`] : []),
       "    then shut the VM down and start it again (a reboot from inside keeps the old size).",
-    ].join("\n"),
+      "    Already ran them? The running VM still shows its old size until that restart.",
+    ].join("\n"), // one note: formatPlan prefixes only its first line, hence the indents
+
   ];
 };
 
@@ -106,7 +109,7 @@ export const planCreateVm = (config, facts, stamp) => {
       ...emptyPlan(),
       notes: [
         `${paths.name} already exists: it is never recreated (VM-R1). To start over, remove it by hand first.`,
-        ...resizeNotes(paths.name, facts.domainInfo ?? null, { vcpus, memoryMiB: memoryGiB * 1024 }),
+        ...resizeNotes(paths.name, facts.domainInfo, { vcpus, memoryMiB: memoryGiB * 1024 }),
       ],
     };
   if (facts.diskExists) return { ...emptyPlan(), stops: [`${paths.disk} exists but no VM uses it: move it away by hand (it may hold work) and run again`] };
