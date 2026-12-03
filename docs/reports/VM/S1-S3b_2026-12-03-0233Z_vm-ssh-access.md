@@ -3,7 +3,7 @@
 - **Task ID:** 2026-12-03-0233Z_vm-ssh-access
 - **Spec / slice:** [docs/specs/VM-project-vm.md](../../specs/VM-project-vm.md), slices VM-S1 (rest: `authorize-vm`, the gate's install) and VM-S3b
 - **Ticket:** none
-- **PR:** to come · base: main
+- **PR:** #19 · base: main
 - **Feature flag:** none
 
 ## Context
