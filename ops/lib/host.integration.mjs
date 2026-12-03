@@ -100,3 +100,12 @@ test("HOST-F4: fixOwnerMode refuses to follow a symlink planted in place of a ma
   await assert.rejects(applyAction({ type: "fixOwnerMode", ...mine(planted, "file", 0o644) }), /ELOOP/);
   assert.equal(observePath(target, readAccounts()).mode, 0o600);
 });
+
+test("HOST-F4, VM-R4: appendLine refuses to follow a symlink planted in place of authorized_keys", async () => {
+  const target = join(scratch, "other-keys");
+  const planted = join(scratch, "planted-keys");
+  writeFileSync(target, "kept\n", { mode: 0o600 });
+  symlinkSync(target, planted);
+  await assert.rejects(applyAction({ type: "appendLine", path: planted, line: "restrict,command=\"git-gate shop /srv/nbs\" ssh-ed25519 AAAA" }), /ELOOP/);
+  assert.equal(readFileSync(target, "utf8"), "kept\n");
+});

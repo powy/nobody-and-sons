@@ -1,6 +1,22 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { GIT_SHELL_COMMANDS_DIR, NODE_BASE_DESIRED, hostPaths, nodeReleasePaths, planInstallHost, requiredCommands } from "./install-host-plan.mjs";
+import { NODE_BASE_DESIRED, hostPaths, nodeReleasePaths, planInstallHost, requiredCommands } from "./install-host-plan.mjs";
+import { SSH_SOCKET_DROPIN, gateCommandFiles, sshdConfig } from "./vm-access-plan.mjs";
+
+const GATE_SOURCE = "#!/usr/bin/env node\n// gate\n";
+const rootDir = { exists: true, kind: "dir", owner: "root", group: "root", mode: 0o755 };
+const gateInstalled = () => ({
+  dir: rootDir,
+  names: ["git-gate", "no-interactive-login"],
+  files: Object.fromEntries(gateCommandFiles(GATE_SOURCE).map((file) => [file.name, { exists: true, kind: "file", content: file.content, owner: file.owner, group: file.group, mode: file.mode }])),
+});
+const sshConfigured = () => ({
+  hostAddress: "192.168.122.1",
+  sshdInstalled: true,
+  sshdConfigText: sshdConfig("192.168.122.1"),
+  socketDropInText: SSH_SOCKET_DROPIN,
+  paths: { "/etc/ssh/sshd_config.d": rootDir, "/etc/systemd/system/ssh.socket.d": rootDir },
+});
 
 const config = { root: "/srv/nbs", node: { version: "24.23.0", sha256: { "linux-x64": "a".repeat(64) } }, projects: [] };
 const release = nodeReleasePaths(config, "x64");
@@ -22,11 +38,13 @@ const installed = () => ({
   paths: {
     ...Object.fromEntries([NODE_BASE_DESIRED, ...hostPaths(config.root)].map((desired) => [desired.path, observedAsDesired(desired)])),
     [release.bin]: { exists: true, kind: "file" },
-    [GIT_SHELL_COMMANDS_DIR]: { exists: false },
     "/srv": { exists: true, kind: "dir", owner: "root", group: "root", mode: 0o755 },
   },
   nodeLink: { exists: true, isSymlink: true, target: release.folder },
   authorizedKeys: "",
+  gateSource: GATE_SOURCE,
+  gateCommands: gateInstalled(),
+  ssh: sshConfigured(),
 });
 
 /** A fresh Ubuntu machine with nothing of the factory. */
@@ -39,6 +57,8 @@ const fresh = () => ({
   paths: { "/srv": installed().paths["/srv"] },
   nodeLink: { exists: false },
   authorizedKeys: null,
+  gateCommands: { dir: { exists: false }, names: [], files: {} },
+  ssh: { hostAddress: null, sshdInstalled: false, sshdConfigText: null, socketDropInText: null, paths: {} },
 });
 
 const types = (plan) => plan.actions.map((action) => action.type);
@@ -58,8 +78,12 @@ test("HOST-R3–R5: a fresh Debian-family machine gets the whole plan, in order"
     "createAccount",
     "appendLine",
     ...hostPaths(config.root).map((desired) => (desired.kind === "dir" ? "createDir" : "createFile")),
+    "createDir",
+    "createFile",
+    "createFile",
     "addToGroup",
   ]);
+  assert.match(plan.notes.join("\n"), /run install-host again/, "VM-R6: the SSH server waits for libvirt's bridge");
   assert.deepEqual(plan.actions[0].packages, ["git"]);
   assert.equal(plan.actions[1].path, "/opt/nbs", "the release folder exists before the download");
 });
@@ -128,9 +152,14 @@ test("HOST-R4: git-shell is added to /etc/shells when absent", () => {
   assert.deepEqual(plan.actions, [{ type: "appendLine", path: "/etc/shells", line: "/usr/bin/git-shell" }]);
 });
 
-test("HOST-R4: a git-shell-commands folder stops the script (no interactive login)", () => {
-  const plan = planInstallHost(config, { ...installed(), paths: { ...installed().paths, [GIT_SHELL_COMMANDS_DIR]: { exists: true, kind: "dir" } } });
+test("HOST-R4, VM-Q7: git-shell-commands holds exactly the gate and no-interactive-login; anything else stops the script", () => {
+  const plan = planInstallHost(config, { ...installed(), gateCommands: { ...gateInstalled(), names: ["git-gate", "no-interactive-login", "sh"] } });
   assert.match(plan.stops[0], /git-shell-commands/);
+});
+
+test("VM-R6: install-host sets up the VMs' SSH server once libvirt's bridge exists", () => {
+  const plan = planInstallHost(config, { ...installed(), ssh: { ...sshConfigured(), sshdInstalled: false, sshdConfigText: null } });
+  assert.deepEqual(types(plan), ["createFile", "installPackages", "checkSshdConfig", "daemonReload", "restartSocket"]);
 });
 
 test("HOST-R4: authorized_keys is created empty, mode 600", () => {
