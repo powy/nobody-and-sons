@@ -126,7 +126,7 @@ export const planCreateVm = (config, facts, stamp) => {
         userData: vmUserData({ project: project.name, userPublicKey: facts.userPublicKey, hostAddress: facts.hostAddress }),
         metaData: vmMetaData(project.name, stamp),
       },
-      { type: "defineVm", name: paths.name, disk: paths.disk, seedIso: paths.seedIso, memoryMiB: memoryGiB * 1024, vcpus, osVariant: "ubuntu24.04", cpu: "host-passthrough" }, // DEV-R2: nested KVM, pinned
+      { type: "defineVm", name: paths.name, disk: paths.disk, seedIso: paths.seedIso, memoryMiB: memoryGiB * 1024, vcpus, osVariant: "ubuntu24.04", cpu: "host-passthrough", autostart: false }, // DEV-R2: nested KVM, pinned; ADR-0009: started by hand
       { type: "waitForVm", name: paths.name, pushKeyFile: paths.pushKey, knownHostsFile: paths.knownHosts, timeoutMinutes: BOOT_TIMEOUT_MINUTES },
     ],
     notes: [`base image: ${imagePath}`],

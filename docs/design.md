@@ -4,7 +4,7 @@ Versioned record of the decisions taken while designing the factory (November 20
 
 ## Goal
 
-Agents move my projects forward around the clock. I review, decide and learn twice a day without writing the code myself, while keeping full understanding of what was done and why.
+Agents move my projects forward around the clock, each while its VM is started ([ADR-0009](adr/0009-vms-started-by-hand.md)). I review, decide and learn twice a day without writing the code myself, while keeping full understanding of what was done and why.
 
 - Priority: a factory that runs correctly. Costs come second.
 - V1: one project (to be chosen), one VM, one director, two meetings a day.
@@ -80,7 +80,7 @@ Loop: a service relaunches the director headless every few minutes; each turn st
 - VMs: Ubuntu Server LTS, one per project, from a base image without any credential. Docker inside the VM for tests. Claude login done once by hand per VM.
 - Inside each VM: the user's dotfiles (chezmoi + mise, profile `common`: shared tools and the agent configuration, env-guard active), plus the factory's VM layer (Claude Code without permission prompts, IMG-R12); one shared Python venv. Agent logs go to `~/.agent-workflow/logs/<repo>/`, which the host pulls into the archive.
 - A project lives on one host. Configuration per host, in the instance repo ([ADR-0006](adr/0006-instance-repo.md)).
-- On reboot, systemd units, autostarted VMs and the director service in each VM restart on their own.
+- On reboot, systemd units restart on their own; VMs don't, the user starts the one they work on ([ADR-0009](adr/0009-vms-started-by-hand.md)). Once a VM is started, its director service restarts on its own.
 - Automatic security updates on the host and in the VMs; reboots when no feature is running; project package updates are tasks on their own branch, reviewed like features.
 
 ## Archive and backup

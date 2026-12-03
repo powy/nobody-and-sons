@@ -241,15 +241,16 @@ const verifyImage = async ({ path, sha256 }) => {
   if (actual !== sha256) throw new Error(`${path} does not match its pinned SHA-256 (expected ${sha256}, got ${actual}): move it away and run again to download it`);
 };
 
-// VM-R1, R2: a persistent VM that starts with the host, its disk an overlay with discard (the file shrinks when the guest trims).
-const defineVm = ({ name, disk, seedIso, memoryMiB, vcpus, osVariant, cpu }) => {
+// VM-R1, R2: a persistent VM, its disk an overlay with discard (the file shrinks when the guest trims).
+// ADR-0009: started with the host only when the plan says so (never, today).
+const defineVm = ({ name, disk, seedIso, memoryMiB, vcpus, osVariant, cpu, autostart }) => {
   tool(
     "virt-install",
     [
       "--connect", LIBVIRT_URI,
       "--name", name,
       "--import",
-      "--autostart",
+      ...(autostart ? ["--autostart"] : []),
       "--memory", String(memoryMiB),
       "--vcpus", String(vcpus),
       "--cpu", cpu,
