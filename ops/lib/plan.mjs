@@ -4,6 +4,9 @@
 // - actions: what the shell applies, in order; each has a `type` and its parameters (see describeAction);
 // - notes: what the user should know or do by hand.
 
+/** UTC stamp to the second, naming one run's files (pull-vm-logs' history folder VM-D9, provision-vm's log). */
+export const runStamp = (date) => date.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+
 /** An empty plan. */
 export const emptyPlan = () => ({ stops: [], actions: [], notes: [] });
 
@@ -102,6 +105,18 @@ export const describeAction = (action) => {
       return `define VM ${action.name} (${action.vcpus} vCPU, ${action.memoryMiB} MiB, starts with the host) on ${action.disk} with seed ${action.seedIso}, and boot it`;
     case "waitForVm":
       return `wait until ${action.name} answers over SSH (at most ${action.timeoutMinutes} min), record its host key in ${action.knownHostsFile}, save its push key's public half to ${action.pushKeyFile}`;
+    case "trustHost":
+      return `pin the host's SSH key in ${action.name} (${action.line})`;
+    case "cloneRepo":
+      return `clone ${action.url} into ${action.dir} in ${action.name}`;
+    case "installRuntimes":
+      return `install the project's runtimes in ${action.name}: ${action.script}`;
+    case "copyKit":
+      return `copy the project kit ${action.from} to ${action.name}:${action.to}`;
+    case "installKit":
+      return `install the project kit into ${action.dir} in ${action.name} (never overwrites a file)`;
+    case "checkClaude":
+      return `prove Claude works in ${action.name} with one tiny headless call (${action.script})`;
     case "publishImage":
       return `if the status disk says ${action.successMarker}: flatten into ${action.target} (read-only) with ${action.manifestPath}, refresh pool ${action.pool}`;
     default:

@@ -79,6 +79,17 @@ export const VM_SSH_OPTIONS = [
 ];
 
 /**
+ * VM-D16: text that came from a VM, made safe for the user's terminal and logs. The agent is root in the VM (VM-D9),
+ * so its output could carry escape sequences (clipboard writes, rewritten lines). Control characters other than
+ * newline and tab, including carriage return, become "?".
+ * @param {string} text
+ */
+export const printable = (text) => text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "?");
+
+/** VM_SSH_OPTIONS with the VM's recorded host key: the options of every ssh to a VM, without the command name. */
+export const vmSshOptions = (knownHostsFile) => [...VM_SSH_OPTIONS, "-o", `UserKnownHostsFile=${knownHostsFile}`];
+
+/**
  * VM-D5: what an SSH error means while create-vm waits for a new VM, for the user; null when there is nothing to add.
  * A refused key is normal for a moment (sshd answers before the first-boot script installs your key), so waiting goes on.
  * @param {string} stderr ssh's error output
