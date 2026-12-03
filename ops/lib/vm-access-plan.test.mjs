@@ -1,0 +1,137 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import {
+  GIT_SHELL_COMMANDS_DIR,
+  SSHD_CONFIG_PATH,
+  SSH_SOCKET_DROPIN,
+  SSH_SOCKET_DROPIN_PATH,
+  authorizedKeyLine,
+  gateCommandFiles,
+  planAuthorizeVm,
+  planGateCommands,
+  planSshServer,
+  sshdConfig,
+} from "./vm-access-plan.mjs";
+import { describeAction } from "./plan.mjs";
+
+const GATE_SOURCE = "#!/usr/bin/env node\n// gate\nconsole.log('gate');\n";
+const asInstalled = (file) => ({ exists: true, content: file.content, owner: file.owner, group: file.group, mode: file.mode });
+const installedGate = () => ({
+  dir: { exists: true, kind: "dir", owner: "root", group: "root", mode: 0o755 },
+  names: ["git-gate", "no-interactive-login"],
+  files: Object.fromEntries(gateCommandFiles(GATE_SOURCE).map((file) => [file.name, asInstalled(file)])),
+});
+const types = (plan) => plan.actions.map((action) => action.type);
+
+test("VM-Q7: git-shell-commands holds exactly the gate and no-interactive-login, root-owned", () => {
+  assert.equal(GIT_SHELL_COMMANDS_DIR, "/var/lib/factory/git-shell-commands");
+  const [gate, noLogin] = gateCommandFiles(GATE_SOURCE);
+  assert.equal(gate.path, "/var/lib/factory/git-shell-commands/git-gate");
+  assert.equal(gate.content, "#!/opt/nbs/node/bin/node\n// gate\nconsole.log('gate');\n", "ADR-0004: the factory's Node by absolute path");
+  assert.deepEqual([gate.owner, gate.group, gate.mode], ["root", "root", 0o755]);
+  assert.equal(noLogin.path, "/var/lib/factory/git-shell-commands/no-interactive-login");
+  assert.match(noLogin.content, /^#!\/bin\/sh\n/);
+  assert.match(noLogin.content, /exit 128/);
+});
+
+test("VM-Q7: a missing folder is created with both commands; an installed one plans nothing", () => {
+  const fresh = planGateCommands({ gateSource: GATE_SOURCE, gateCommands: { dir: { exists: false }, names: [], files: {} } });
+  assert.deepEqual(types(fresh), ["createDir", "createFile", "createFile"]);
+  assert.deepEqual([fresh.actions[0].owner, fresh.actions[0].mode], ["root", 0o755]);
+  assert.deepEqual(planGateCommands({ gateSource: GATE_SOURCE, gateCommands: installedGate() }), { stops: [], actions: [], notes: [] });
+});
+
+test("VM-Q7: a changed gate is replaced (managed code, like the pre-receive hook)", () => {
+  const facts = installedGate();
+  const changed = { ...facts, files: { ...facts.files, "git-gate": { ...facts.files["git-gate"], content: "old" } } };
+  const plan = planGateCommands({ gateSource: GATE_SOURCE, gateCommands: changed });
+  assert.deepEqual(types(plan), ["replaceFile"]);
+  assert.equal(plan.actions[0].path, "/var/lib/factory/git-shell-commands/git-gate");
+});
+
+test("VM-Q7: any other file in git-shell-commands, or a folder factory owns, stops the script", () => {
+  const extra = planGateCommands({ gateSource: GATE_SOURCE, gateCommands: { ...installedGate(), names: ["git-gate", "no-interactive-login", "sh"] } });
+  assert.match(extra.stops.join("\n"), /git-shell-commands.*sh/);
+  const owned = planGateCommands({ gateSource: GATE_SOURCE, gateCommands: { ...installedGate(), dir: { exists: true, kind: "dir", owner: "factory", group: "factory", mode: 0o755 } } });
+  assert.equal(owned.actions[0].type, "fixOwnerMode");
+});
+
+test("VM-R6, VM-Q2: the SSH server listens on the bridge only, for factory only, keys only", () => {
+  const text = sshdConfig("192.168.122.1");
+  for (const line of ["ListenAddress 192.168.122.1", "AllowUsers factory", "PasswordAuthentication no", "KbdInteractiveAuthentication no", "PermitRootLogin no", "AuthenticationMethods publickey"]) {
+    assert.ok(text.split("\n").includes(line), line);
+  }
+  assert.equal(SSHD_CONFIG_PATH, "/etc/ssh/sshd_config.d/10-nbs.conf");
+  assert.equal(SSH_SOCKET_DROPIN_PATH, "/etc/systemd/system/ssh.socket.d/10-nbs.conf");
+});
+
+test("VM-R6: on a host without sshd, the config is written before openssh-server is installed, then the socket restarts", () => {
+  const plan = planSshServer({ hostAddress: "192.168.122.1", sshdInstalled: false, sshdConfigText: null, socketDropInText: null, paths: {} });
+  assert.deepEqual(types(plan), ["createDir", "createDir", "createFile", "createFile", "installPackages", "daemonReload", "restartService"]);
+  assert.deepEqual(plan.actions[4].packages, ["openssh-server"]);
+  assert.equal(plan.actions.at(-1).unit, "ssh.socket");
+  assert.equal(plan.actions[3].content, SSH_SOCKET_DROPIN);
+  assert.match(SSH_SOCKET_DROPIN, /FreeBind=yes/, "the bridge appears after ssh.socket at boot");
+});
+
+test("VM-R6: a configured host plans nothing; a changed config is replaced and the socket restarted", () => {
+  const dir = { exists: true, kind: "dir", owner: "root", group: "root", mode: 0o755 };
+  const configured = { hostAddress: "192.168.122.1", sshdInstalled: true, sshdConfigText: sshdConfig("192.168.122.1"), socketDropInText: SSH_SOCKET_DROPIN, paths: { "/etc/ssh/sshd_config.d": dir, "/etc/systemd/system/ssh.socket.d": dir } };
+  assert.deepEqual(planSshServer(configured), { stops: [], actions: [], notes: [] });
+  assert.deepEqual(types(planSshServer({ ...configured, sshdConfigText: "ListenAddress 0.0.0.0\n" })), ["replaceFile", "daemonReload", "restartService"]);
+});
+
+test("VM-R6: without libvirt's bridge yet, the SSH server waits for the next run", () => {
+  const plan = planSshServer({ hostAddress: null, sshdInstalled: false, sshdConfigText: null, socketDropInText: null, paths: {} });
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.notes.join("\n"), /run install-host again/);
+});
+
+const config = { root: "/srv/nbs", libvirtPool: "scald", projects: [{ name: "shop", owner: "me", repo: "shop" }] };
+const PUSH_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPushKey nbs-shop-push";
+const authorizeFacts = { projectName: "shop", poolError: null, pushKeyText: `${PUSH_KEY}\n`, pushKeyFile: "/vm/nbs-shop.push.pub", authorizedKeys: "", gateInstalled: true };
+
+test("VM-R4: the VM's push key is restricted to the gate for its project", () => {
+  assert.equal(authorizedKeyLine("shop", "/srv/nbs", PUSH_KEY), `restrict,command="git-gate shop /srv/nbs" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPushKey nbs-shop-push`);
+});
+
+test("VM-R4: authorize-vm appends the line once, then plans nothing", () => {
+  const plan = planAuthorizeVm(config, authorizeFacts);
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(plan.actions, [{ type: "appendLine", path: "/var/lib/factory/.ssh/authorized_keys", line: authorizedKeyLine("shop", "/srv/nbs", PUSH_KEY) }]);
+  const again = planAuthorizeVm(config, { ...authorizeFacts, authorizedKeys: `${authorizedKeyLine("shop", "/srv/nbs", PUSH_KEY)}\n` });
+  assert.deepEqual(again.actions, []);
+});
+
+test("VM-R4: the same key with another restriction, or another key for the project, stops", () => {
+  const otherProject = planAuthorizeVm(config, { ...authorizeFacts, authorizedKeys: `restrict,command="git-gate blog /srv/nbs" ${PUSH_KEY}\n` });
+  assert.match(otherProject.stops.join("\n"), /already in .*authorized_keys/);
+  const otherKey = planAuthorizeVm(config, { ...authorizeFacts, authorizedKeys: `restrict,command="git-gate shop /srv/nbs" ssh-ed25519 AAAAOther old\n` });
+  assert.match(otherKey.stops.join("\n"), /another key for shop/);
+});
+
+test("VM-R4: stops on what authorize-vm can't trust or doesn't have", () => {
+  const stopsOf = (overrides) => planAuthorizeVm(config, { ...authorizeFacts, ...overrides }).stops.join("\n");
+  assert.match(stopsOf({ projectName: "nope" }), /unknown project nope/);
+  assert.match(stopsOf({ pushKeyText: null }), /no push key .*create-vm/);
+  assert.match(stopsOf({ pushKeyText: "ssh-rsa AAAA x\n" }), /not one ed25519 public key/);
+  assert.match(stopsOf({ pushKeyText: `${PUSH_KEY}\n${PUSH_KEY}\n` }), /not one ed25519 public key/);
+  assert.match(stopsOf({ pushKeyText: 'ssh-ed25519 AAAA" evil\n' }), /not one ed25519 public key/);
+  assert.match(stopsOf({ gateInstalled: false }), /install-host/);
+  assert.match(stopsOf({ authorizedKeys: null }), /install-host/);
+});
+
+test("VM-R4: without root, authorized_keys can't be read: the plan says so and still shows the line", () => {
+  const plan = planAuthorizeVm(config, { ...authorizeFacts, authorizedKeys: undefined });
+  assert.equal(plan.actions.length, 1);
+  assert.match(plan.notes.join("\n"), /without root/);
+});
+
+test("VM-R4, VM-R6: every action has a printed description", () => {
+  const actions = [
+    ...planSshServer({ hostAddress: "192.168.122.1", sshdInstalled: false, sshdConfigText: null, socketDropInText: null, paths: {} }).actions,
+    ...planGateCommands({ gateSource: GATE_SOURCE, gateCommands: { dir: { exists: false }, names: [], files: {} } }).actions,
+    ...planAuthorizeVm(config, authorizeFacts).actions,
+  ];
+  for (const action of actions) assert.doesNotThrow(() => describeAction(action), action.type);
+});
