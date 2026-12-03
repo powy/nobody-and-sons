@@ -2,6 +2,7 @@
 // that prepares it for the factory (HOST-R3 to R6, R13). The shell (install-host.mjs) observes and applies.
 import { DEFAULT_GIT_SHELL, FACTORY, FACTORY_HOME, NODE_BASE, NODE_LINK, TOKENS_DIR, nodePlatform, nodeReleaseFolder } from "./layout.mjs";
 import { combinePlans, emptyPlan, planPath } from "./plan.mjs";
+import { planGateCommands, planSshServer } from "./vm-access-plan.mjs";
 
 const QEMU_BY_ARCH = {
   x64: { command: "qemu-system-x86_64", package: "qemu-system-x86" },
@@ -46,9 +47,6 @@ export const hostPaths = (root) => {
 
 /** Desired state of the folder of the factory's Node releases (ADR-0004): created before the download. */
 export const NODE_BASE_DESIRED = { path: NODE_BASE, kind: "dir", owner: "root", group: "root", mode: 0o755 };
-
-/** A folder whose presence is checked but never managed: it would give `factory` interactive commands. */
-export const GIT_SHELL_COMMANDS_DIR = `${FACTORY_HOME}/git-shell-commands`;
 
 /** The Node release folder and its binary, for the shell to observe. */
 export const nodeReleasePaths = (config, arch) => {
@@ -97,11 +95,6 @@ const planAccount = (facts, gitShell) => {
 const planShells = (facts, gitShell) =>
   facts.shells.includes(gitShell) ? emptyPlan() : { ...emptyPlan(), actions: [{ type: "appendLine", path: "/etc/shells", line: gitShell }] };
 
-const planNoInteractiveLogin = (facts) =>
-  facts.paths[GIT_SHELL_COMMANDS_DIR]?.exists
-    ? { ...emptyPlan(), stops: [`${GIT_SHELL_COMMANDS_DIR} exists: it would give ${FACTORY} interactive commands; remove it by hand`] }
-    : emptyPlan();
-
 /** Parent folder of an absolute path. */
 export const parentOf = (path) => path.slice(0, path.lastIndexOf("/")) || "/";
 
@@ -144,7 +137,8 @@ const planUserGroup = (facts) => {
  * @param {{root: string, node: {version: string, sha256: object}}} config parsed config (ops/lib/config.mjs)
  * @param {object} facts observed by the shell: platform, arch, kvm, osRelease, commands (name → path|null),
  *   passwd, groups, shells, invokingUser, paths (path → observed), nodeLink ({exists, isSymlink, target}),
- *   authorizedKeys (text; null when missing; undefined when unreadable)
+ *   authorizedKeys (text; null when missing; undefined when unreadable), gateSource and gateCommands
+ *   (planGateCommands), ssh (planSshServer)
  */
 export const planInstallHost = (config, facts) => {
   if (facts.platform !== "linux") return { ...emptyPlan(), stops: [`the factory runs on Linux (this is ${facts.platform})`] };
@@ -161,7 +155,8 @@ export const planInstallHost = (config, facts) => {
     planRootFolder(config.root, facts),
     planAuthorizedKeys(facts),
     ...hostPaths(config.root).map((desired) => planPath(desired, facts.paths[desired.path] ?? { exists: false })),
-    planNoInteractiveLogin(facts),
+    planGateCommands(facts),
+    planSshServer(facts.ssh),
     planUserGroup(facts),
   );
 };

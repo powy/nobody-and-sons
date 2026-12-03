@@ -86,6 +86,8 @@ export const describeAction = (action) => {
       return `start ${action.unit} at every boot, required by libvirtd: systemctl reenable ${action.unit}`;
     case "restartUnit":
       return `load the rules now, in one transaction: systemctl reload-or-restart ${action.unit}`;
+    case "restartService":
+      return `apply the new settings: systemctl restart ${action.unit}`;
     case "stopUnit":
       return `delete the factory's tables, leaving libvirt running: systemctl stop --job-mode=ignore-dependencies ${action.unit}`;
     case "disableUnit":
