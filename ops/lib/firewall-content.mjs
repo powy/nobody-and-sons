@@ -93,7 +93,7 @@ export const firewallRules = ({ bridge, hostAddress, publicAddress = null }) => 
 
 /**
  * The systemd unit: a oneshot that loads RULES_PATH before the network and libvirt come up, required by
- * libvirtd (an autostarted VM never runs unfiltered: no rules, no libvirt), reloaded in one transaction,
+ * libvirtd (no VM ever runs unfiltered: no rules, no libvirt), reloaded in one transaction,
  * and deleting the factory's tables when stopped.
  * @returns {string}
  */

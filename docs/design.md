@@ -4,7 +4,7 @@ Versioned record of the decisions taken while designing the factory (November 20
 
 ## Goal
 
-Agents move my projects forward around the clock. I review, decide and learn twice a day without writing the code myself, while keeping full understanding of what was done and why.
+Agents move my projects forward around the clock, each while its VM is started ([ADR-0009](adr/0009-vms-started-by-hand.md)). I review, decide and learn twice a day without writing the code myself, while keeping full understanding of what was done and why.
 
 - Priority: a factory that runs correctly. Costs come second.
 - V1: one project (to be chosen), one VM, one director, two meetings a day.

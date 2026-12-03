@@ -13,7 +13,7 @@ Create, with a few commands, the VM where one project's agents work, from the la
 
 ## Requirements (draft)
 - VM-R1: `ops/create-vm.mjs <project> [--image <file>] [--dry-run]` runs as the user (group `libvirt`). It creates `nbs-<project>` from the newest `nbs-base-*.qcow2` of the pool (or `--image`): a qcow2 overlay with that image as backing file, capped at the project's disk size, with discard enabled. It never changes the base image and never recreates an existing VM.
-- VM-R2: Sizes come from the config, per project with host defaults: vCPUs, memory, disk cap. ~~Autostart on host boot (`design.md`).~~ No autostart: the user starts the VM (ADR-0009, 2026-12-03).
+- VM-R2: Sizes come from the config, per project with host defaults: vCPUs, memory, disk cap. ~~Autostart on host boot (`design.md`).~~ (removed: the host can't hold all VMs at once, VM-D19.) No autostart: the user starts the VM.
 - VM-R3: The VM's cloud-init seed sets its hostname, puts the user's own SSH *public* key on `agent` for the by-hand steps (Claude login), and generates the VM's push key inside the VM: the private key never leaves the VM. `create-vm` waits until the VM answers over SSH, records its host key in `<pool>/nbs-<project>.known_hosts` and copies the push key's public half to `<pool>/nbs-<project>.push.pub` (VM-D4).
 - VM-R4: `ops/authorize-vm.mjs <project>` (root) adds that public key to `factory`'s `authorized_keys` as `restrict,command="git-gate <project> <root>" <key>` (HOST-D6). `git-shell` runs `git-gate` from `~factory/git-shell-commands/` (VM-Q7), installed by `install-host`. The gate accepts only `git-receive-pack` and `git-upload-pack` on `<root>/<project>.git`, then runs `git-shell -c`; anything else is refused and logged. (The merged gate prints the reason on the VM's terminal only: logging refusals on the host is still to do.)
 - VM-R5: The host firewall (invariant: the firewall is on the host) lets the VM reach the internet freely (VM-Q1, ADR-0005) and blocks the rest: to the host, only DNS and DHCP from libvirt and SSH to the host's bridge address; nothing to the LAN; nothing to the other VMs.
@@ -117,6 +117,7 @@ Ordered by cost of being wrong.
   Why: the factory's only use of sshd is the VMs' push and fetch; the firewall (VM-R5) already limits the VMs to SSH on the bridge address. ADR: none.
 
 - VM-D18 (by: agent, from VM-S1): `authorize-vm` appends the key line once. It stops, and leaves the file to the user, when the same key is already there with another restriction, or another key is already restricted to the same project (a recreated VM). Why: the script never removes a key; a removed key cuts a VM off, a wrong one opens a repo. ADR: none.
+- VM-D19 (by: user, 2026-12-03): New VMs are created without autostart; the user starts the one they work on. Why: the host (about 11.7 GiB) can't hold all VMs at once, and one VM runs at a time while the factory is worked on (DEV-Q1). ADR: ADR-0009.
 
 ## Rejected alternatives
 - A domain allowlist through a proxy on the host (VM-Q1): too restrictive for current use (ADR-0005).

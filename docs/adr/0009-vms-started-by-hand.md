@@ -8,7 +8,7 @@
 `create-vm` marked every VM to start with the host, so after a reboot all of them came back on their own. The host has about 11.7 GiB of RAM: the picaron-website VM uses 4 GiB and the nbs dev VM 6 GiB (DEV-Q1). Both at once leave the host almost nothing, and the user works on one VM at a time while the factory is worked on.
 
 ## Decision
-- `create-vm` creates VMs without autostart. The user starts the VM they work on (`virsh start nbs-<project>`).
+- `create-vm` creates VMs without autostart. The user starts the VM they work on (`virsh --connect qemu:///system start nbs-<project>`).
 - The existing VMs had autostart turned off by hand (user, 2026-12-03).
 
 ## Alternatives considered
