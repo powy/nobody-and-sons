@@ -24,6 +24,24 @@ const MISE_FILES = ["mise.toml", ".mise.toml", ".tool-versions", "mise/config.to
 /** Time limit of each step: the VM is untrusted, a stuck command must not block the run forever. */
 const TIMEOUT_MINUTES = { trustHost: 1, cloneRepo: 15, installRuntimes: 30, copyKit: 5, installKit: 5, checkClaude: 3 };
 
+/** DEV-R4: what a test-host VM needs to run the factory's scripts (x86 hosts: qemu-system-x86). */
+export const TEST_HOST_PACKAGES = ["libvirt-daemon-system", "qemu-system-x86", "qemu-utils", "virtinst", "xorriso", "nftables", "openssh-server"];
+
+/** DEV-R4, DEV-D2: libvirt's `default` network inside a test-host VM, off the host's 192.168.122.0/24. */
+export const INNER_NETWORK = { subnet: "192.168.123.0/24", address: "192.168.123.1" };
+
+/** DEV-R4: keeps agent's SSH when the host copy restricts sshd (VM-D17 writes 10-nbs.conf). */
+export const SSH_DROPIN_FILE = "/etc/ssh/sshd_config.d/05-nbs-dev.conf";
+
+/** DEV-R4, DEV-R6: only a test-host VM has it; destructive tests refuse to run without it. */
+export const TEST_HOST_MARKER = "/etc/nbs/test-host";
+
+/** The libvirt XML of the inner network (DEV-R4). */
+export const innerNetworkXml = () => "";
+
+/** The SSH drop-in's content (DEV-R4). */
+export const sshDropinContent = () => "";
+
 /** The project's checkout in its VM: where nbs-director looks for it (`$HOME/<project>`). */
 export const vmRepoDir = (project) => `${AGENT_HOME}/${project}`;
 

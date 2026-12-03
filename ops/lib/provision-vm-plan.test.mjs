@@ -1,8 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import {
   HOST_KEY_FILE,
+  INNER_NETWORK,
   REQUIRED_TOOLS,
+  SSH_DROPIN_FILE,
+  TEST_HOST_MARKER,
+  TEST_HOST_PACKAGES,
+  innerNetworkXml,
+  sshDropinContent,
   claudeAnswered,
   claudeNeedsLogin,
   cloneUrl,
@@ -173,4 +180,116 @@ test("VM-R7: every step has a time limit, and the kit copy an rsync timeout", ()
 
 test("VM-R7: a known_hosts path with spaces stops before the VM is contacted", () => {
   assert.match(planProvisionVm(config, { ...facts, knownHostsFile: "/my vms/k", probe: null }).stops.join("\n"), /a path with spaces/);
+});
+
+// DEV-R4: the test-host profile (projects.<name>.testHost).
+const testHostConfig = { ...config, projects: [{ name: "shop", owner: "me", repo: "shop", testHost: true }] };
+const bareTestHost = { missingPackages: [...TEST_HOST_PACKAGES], libvirtGroup: false, innerNetwork: "", ownAddress: "192.168.122.50/24", sshDropin: "", marker: false };
+const doneTestHost = {
+  missingPackages: [],
+  libvirtGroup: true,
+  innerNetwork: INNER_NETWORK.address,
+  ownAddress: "192.168.122.50/24",
+  sshDropin: createHash("sha256").update(sshDropinContent()).digest("hex"),
+  marker: true,
+};
+const clonedVm = { ...freshVm, repo: true, origin: "nbs-host:/srv/nbs/shop.git", kit: true };
+const testHostFacts = (testHost, probe = clonedVm) => ({ ...facts, probe: { ...probe, testHost } });
+const TEST_HOST_STEPS = ["testHostPackages", "testHostGroup", "testHostNetwork", "testHostSshd", "testHostMarker"];
+
+test("DEV-R4: only a testHost VM's probe reads the test-host state", () => {
+  const plain = probeScript({ project: "shop", hostAddress: "192.168.122.1", testHost: false });
+  const testHost = probeScript({ project: "shop", hostAddress: "192.168.122.1", testHost: true });
+  assert.doesNotMatch(plain, /th-/);
+  for (const key of ["th-missing", "th-group", "th-net", "th-own", "th-sshd", "th-marker"]) assert.match(testHost, new RegExp(`${key}=`), key);
+  assert.match(testHost, /sudo -n virsh/, "the probe only reads, as root without a password prompt");
+  assert.match(testHost, /\/etc\/nbs\/test-host/);
+});
+
+test("DEV-R4: the probe's test-host answer is parsed and checked", () => {
+  const base = "repo=yes\norigin=nbs-host:/srv/nbs/shop.git\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\n";
+  const answer = `${base}th-missing=qemu-utils xorriso\nth-group=no\nth-net=\nth-own=192.168.122.50/24\nth-sshd=none\nth-marker=no\n`;
+  const parsed = parseProbe(answer);
+  assert.ok(parsed.ok);
+  assert.deepEqual(parsed.value.testHost, { missingPackages: ["qemu-utils", "xorriso"], libvirtGroup: false, innerNetwork: "", ownAddress: "192.168.122.50/24", sshDropin: "", marker: false });
+  assert.equal(parseProbe(base).value.testHost, null, "no th- lines: not a test host");
+  assert.equal(parseProbe(answer.replace("qemu-utils xorriso", "evil;rm")).ok, false, "only the profile's own package names are accepted");
+  assert.equal(parseProbe(answer.replace("th-own=192.168.122.50/24", "th-own=nope")).ok, false);
+});
+
+test("DEV-R4: a bare testHost VM gets packages, the libvirt group, the inner network, the SSH drop-in and the marker, before the checkout steps", () => {
+  const plan = planProvisionVm(testHostConfig, testHostFacts(bareTestHost));
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(types(plan), [...TEST_HOST_STEPS, "checkClaude"]);
+  for (const action of plan.actions) assert.doesNotThrow(() => describeAction(action), action.type);
+});
+
+test("DEV-R4: a testHost VM already set up plans no test-host step; a plain VM never gets one", () => {
+  assert.deepEqual(types(planProvisionVm(testHostConfig, testHostFacts(doneTestHost))), ["checkClaude"]);
+  assert.deepEqual(types(planProvisionVm(config, { ...facts, probe: clonedVm })), ["checkClaude"]);
+});
+
+test("DEV-R4: only the missing packages are installed, without prompts, as root", () => {
+  const install = planProvisionVm(testHostConfig, testHostFacts({ ...doneTestHost, missingPackages: ["xorriso"] })).actions[0];
+  assert.equal(install.type, "testHostPackages");
+  assert.deepEqual(install.packages, ["xorriso"]);
+  assert.match(install.script, /DEBIAN_FRONTEND=noninteractive/);
+  assert.match(install.script, /sudo -n .*apt-get install -y .*'xorriso'/);
+  assert.ok(TEST_HOST_PACKAGES.includes("libvirt-daemon-system") && TEST_HOST_PACKAGES.includes("qemu-system-x86") && TEST_HOST_PACKAGES.includes("virtinst"));
+});
+
+test("DEV-R4: agent joins group libvirt", () => {
+  const group = planProvisionVm(testHostConfig, testHostFacts({ ...doneTestHost, libvirtGroup: false })).actions[0];
+  assert.equal(group.type, "testHostGroup");
+  assert.match(group.script, /sudo -n usermod -aG libvirt agent/);
+});
+
+test("DEV-R4, DEV-D2: the inner network keeps the name default, on a subnet that doesn't overlap the VM's own", () => {
+  assert.deepEqual(INNER_NETWORK, { subnet: "192.168.123.0/24", address: "192.168.123.1" });
+  const xml = innerNetworkXml();
+  assert.match(xml, /<name>default<\/name>/);
+  assert.match(xml, /<forward mode=['"]nat['"]/);
+  assert.match(xml, /<ip address=['"]192\.168\.123\.1['"] netmask=['"]255\.255\.255\.0['"]>/);
+  assert.match(xml, /<range start=['"]192\.168\.123\.2['"] end=['"]192\.168\.123\.254['"]/);
+  const network = planProvisionVm(testHostConfig, testHostFacts({ ...doneTestHost, innerNetwork: "192.168.122.1" })).actions[0];
+  assert.equal(network.type, "testHostNetwork");
+  assert.match(network.script, /net-destroy default/);
+  assert.match(network.script, /net-define/);
+  assert.match(network.script, /net-autostart default/);
+  assert.match(network.script, /net-start default/);
+});
+
+test("DEV-R4: a VM whose own address is in the inner subnet stops the test-host steps", () => {
+  const plan = planProvisionVm(testHostConfig, testHostFacts({ ...bareTestHost, ownAddress: "192.168.123.7/24" }));
+  assert.equal(plan.actions.length, 0);
+  assert.match(plan.stops.join("\n"), /192\.168\.123\.0\/24/);
+});
+
+test("DEV-R4, VM-D17: the SSH drop-in keeps agent's access whatever DHCP gives, checked by sshd before any restart", () => {
+  assert.equal(SSH_DROPIN_FILE, "/etc/ssh/sshd_config.d/05-nbs-dev.conf");
+  assert.match(sshDropinContent(), /^AllowUsers agent$/m);
+  assert.match(sshDropinContent(), /^ListenAddress 0\.0\.0\.0$/m);
+  const sshd = planProvisionVm(testHostConfig, testHostFacts({ ...doneTestHost, sshDropin: "0".repeat(64) })).actions[0];
+  assert.equal(sshd.type, "testHostSshd");
+  assert.match(sshd.script, /sshd -t/);
+  assert.ok(sshd.script.indexOf("sshd -t") < sshd.script.indexOf("restart"), "the config is checked before sshd restarts");
+});
+
+test("DEV-R4, DEV-R6: the marker is /etc/nbs/test-host", () => {
+  assert.equal(TEST_HOST_MARKER, "/etc/nbs/test-host");
+  const marker = planProvisionVm(testHostConfig, testHostFacts({ ...doneTestHost, marker: false })).actions[0];
+  assert.equal(marker.type, "testHostMarker");
+  assert.match(marker.script, /\/etc\/nbs\/test-host/);
+});
+
+test("DEV-R4: on a test host, a checkout that can't be handled skips the checkout steps instead of stopping the test-host ones", () => {
+  const foreign = planProvisionVm(testHostConfig, testHostFacts(bareTestHost, { ...freshVm, repo: true, origin: "" }));
+  assert.deepEqual(foreign.stops, []);
+  assert.deepEqual(types(foreign), [...TEST_HOST_STEPS, "checkClaude"]);
+  assert.match(foreign.notes.join("\n"), /checkout steps skipped/);
+  assert.match(foreign.notes.join("\n"), /origin \(none\)/);
+  const noHostKey = planProvisionVm(testHostConfig, { ...testHostFacts(bareTestHost, freshVm), hostKey: null });
+  assert.deepEqual(noHostKey.stops, []);
+  assert.ok(!types(noHostKey).includes("cloneRepo"));
+  assert.match(noHostKey.notes.join("\n"), /checkout steps skipped/);
 });
