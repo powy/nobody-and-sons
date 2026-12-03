@@ -143,7 +143,7 @@ test("VM-R7: the probe only reads, and its answer is parsed into facts", () => {
   assert.doesNotMatch(script, />>|[^2]>\s*[^/&]/, "no redirection except to /dev/null");
   assert.deepEqual(parseProbe("repo=yes\norigin=nbs-host:/srv/nbs/shop.git\nhost=ssh-ed25519 AAAAC3NzaHostKey\nmise-config=yes\nmise-missing=yes\nkit=no\n"), {
     ok: true,
-    value: { repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "ssh-ed25519 AAAAC3NzaHostKey", miseConfig: true, miseMissing: true, kit: false },
+    value: { repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "ssh-ed25519 AAAAC3NzaHostKey", miseConfig: true, miseMissing: true, kit: false, testHost: null },
   });
   assert.equal(parseProbe("bash: no job control in this shell\nrepo=maybe\n").ok, false);
   assert.equal(parseProbe("").ok, false);

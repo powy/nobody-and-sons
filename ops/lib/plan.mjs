@@ -115,6 +115,16 @@ export const describeAction = (action) => {
       return `copy the project kit ${action.from} to ${action.name}:${action.to}`;
     case "installKit":
       return `install the project kit into ${action.dir} in ${action.name} (never overwrites a file)`;
+    case "testHostPackages":
+      return `install in ${action.name}, as root with apt-get (after apt-get update): ${action.packages.join(" ")}`;
+    case "testHostGroup":
+      return `add ${action.user} to group ${action.group} in ${action.name}, so it can run virsh`;
+    case "testHostNetwork":
+      return `(re)define libvirt's network default in ${action.name} on ${action.subnet}, start it now and at every boot`;
+    case "testHostSshd":
+      return `write ${action.path} in ${action.name} (keeps agent's SSH), check it with sshd -t, then restart its SSH server`;
+    case "testHostMarker":
+      return `mark ${action.name} as a test host: ${action.path}`;
     case "checkClaude":
       return `prove Claude works in ${action.name} with one tiny headless call (${action.script})`;
     case "publishImage":
