@@ -28,7 +28,6 @@ import { parseGroup, parsePasswd } from "./system-files.mjs";
 /** sudo's usual secure_path: commands are looked up and run with this PATH, never the caller's. */
 export const SECURE_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
-/** True when this process runs as root. */
 /** The value read(), or fallback when it throws: for observations that may fail (a missing file, a stopped VM). */
 export const quietly = (read, fallback) => {
   try {
@@ -38,6 +37,7 @@ export const quietly = (read, fallback) => {
   }
 };
 
+/** True when this process runs as root. */
 export const isRoot = () => process.getuid() === 0;
 
 /** A file's text; null when it does not exist; undefined when this user may not read it (e.g. a --dry-run without root). */

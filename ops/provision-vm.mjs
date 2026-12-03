@@ -96,7 +96,7 @@ const say = (logFile, text) => {
 
 const streamed = async (command, args, action, logFile) => {
   const result = await toolStreamed(command, args, { logFile, timeoutMs: action.timeoutMinutes * 60 * 1000, clean: printable });
-  if (result.stopped) throw new Error(`${action.type} in ${action.name} stopped: ${result.stopped}`);
+  if (result.stopped) throw new Error(`${action.type} in ${action.name} stopped: ${result.stopped}; it may still be running in the VM: check there before running again`);
   return result;
 };
 

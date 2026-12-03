@@ -39,7 +39,7 @@ const CAPTURE_MAX_BYTES = 64 * 1024;
 /**
  * Runs a tool whose output comes from a VM (VM-D16): each chunk is made printable, then shown and appended to
  * logFile. Stopped after timeoutMs, or past STREAM_MAX_BYTES. Resolves with {status, stdout, stderr, stopped},
- * stdout and stderr cut to CAPTURE_MAX_BYTES.
+ *  stdout and stderr keep their last CAPTURE_MAX_BYTES.
  * @param {string} command
  * @param {string[]} args
  * @param {{logFile: string, timeoutMs: number, clean: (text: string) => string}} options
@@ -55,6 +55,8 @@ export const toolStreamed = (command, args, { logFile, timeoutMs, clean }) =>
       stopped = reason;
       appendFileSync(logFile, `\n[stopped: ${reason}]\n`);
       child.kill("SIGTERM");
+      // A child that ignores SIGTERM must not keep the run waiting (the limits exist for that).
+      setTimeout(() => child.kill("SIGKILL"), 10 * 1000).unref();
     };
     const timer = setTimeout(() => stop(`no end after ${Math.round(timeoutMs / 60000)} min`), timeoutMs);
     const onData = (name, console) => (chunk) => {
@@ -63,7 +65,7 @@ export const toolStreamed = (command, args, { logFile, timeoutMs, clean }) =>
       const text = clean(chunk.toString("utf8"));
       console.write(text);
       appendFileSync(logFile, text);
-      if (kept[name].length < CAPTURE_MAX_BYTES) kept[name] = (kept[name] + text).slice(0, CAPTURE_MAX_BYTES);
+      kept[name] = (kept[name] + text).slice(-CAPTURE_MAX_BYTES); // the end: checks read the last line
     };
     child.stdout.on("data", onData("stdout", process.stdout));
     child.stderr.on("data", onData("stderr", process.stderr));
