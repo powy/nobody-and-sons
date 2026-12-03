@@ -14,6 +14,7 @@
 
 - [ ] V1 works without a host orchestrator: the user works inside the VM and holds the meetings with the director there (`design.md`); one Linux user (`agent`) per VM, a second one maybe later.
 - [ ] Host Git helper for the user (`nbs pr`): bring a branch pushed by a VM from the bare repo into the user's checkout, push it to GitHub, open the PR; and the way back after a merge.
+  - The VM must learn which of its branches were merged or deleted on GitHub (the squash merge leaves no trace in its history). A director that kept working on a branch already merged or deleted must not lose that work: rename the branch (e.g. `<branch>-continued`), merge the new `main` into it (never a rebase), and report it so its new commits become their own PR. Seen on picaron-website (2026-12-03): 6 branches shared as 3 PRs (#36 to #38) while the VM still held all 23.
 - [ ] Dotfiles update in a running VM: re-apply the host's committed dotfiles over SSH (same source as IMG-R9), without rebuilding the image.
 - [x] Log backup from the VMs before the hourly service exists: `ops/pull-vm-logs.mjs`, by hand (VM-R10, VM-D9). The hourly service (step 6) will run the same copy as `factory`, with an archive quota or its own filesystem, and update the `design.md` archive layout with an ADR (VM-D9).
 - [x] Install the director skill and `nbs-director` in the VMs: in the base image (IMG-R14). The first VM still has its hand-copied files until it is rebuilt.
