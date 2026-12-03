@@ -17,6 +17,7 @@ Unknown keys are refused, so a typo is never silently ignored.
 | `projects` | object | `{}` | Projects on this host, by name (lowercase letters, digits, dashes, starting with a letter). Usually set in the host file. |
 | `projects.<name>.github` | `"owner/repo"` | — | The project's GitHub repo. Its backup repo is `<owner>/<name>-nbs-backup`. |
 | `projects.<name>.vm` | object | `{}` | Sizes of this project's VM, overriding `vm.*` key by key ([VM](../docs/specs/VM-project-vm.md)). |
+| `projects.<name>.testHost` | `true` / `false` | `false` | Test-host profile for this project's VM: `provision-vm` gives it libvirt and a host copy to run the factory's scripts against ([DEV](../docs/specs/DEV-test-host-profile.md), [ADR-0008](../docs/adr/0008-nbs-dev-vm-test-host-profile.md)). Only for the factory's own repo. |
 | `vm.vcpus` | whole number | `4` | Virtual CPUs of a project VM. |
 | `vm.memoryGiB` | whole number | `4` | Memory of a project VM, in GiB. |
 | `vm.diskGiB` | whole number | `40` | Disk cap of a project VM, in GiB (the disk grows up to it). |

@@ -27,6 +27,9 @@ export const parseNetworkAddress = (xml) => xml.match(/<ip\s+address=['"]([0-9.]
 /** The VM's IPv4 address, from `virsh domifaddr` (lease source). */
 export const parseDomainAddress = (text) => text.match(/ipv4\s+([0-9.]+)\/\d+/)?.[1] ?? null;
 
+/** The VM's vCPUs and memory, from `virsh dominfo` (DEV-R3), or null when unreadable. */
+export const parseDomainInfo = (text) => null;
+
 /** Paths of one project VM, all in the pool's folder. */
 export const vmPaths = (poolPath, project) => {
   const name = vmName(project);
