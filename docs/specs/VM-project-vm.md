@@ -15,9 +15,9 @@ Create, with a few commands, the VM where one project's agents work, from the la
 - VM-R1: `ops/create-vm.mjs <project> [--image <file>] [--dry-run]` runs as the user (group `libvirt`). It creates `nbs-<project>` from the newest `nbs-base-*.qcow2` of the pool (or `--image`): a qcow2 overlay with that image as backing file, capped at the project's disk size, with discard enabled. It never changes the base image and never recreates an existing VM.
 - VM-R2: Sizes come from the config, per project with host defaults: vCPUs, memory, disk cap. Autostart on host boot (`design.md`).
 - VM-R3: The VM's cloud-init seed sets its hostname, puts the user's own SSH *public* key on `agent` for the by-hand steps (Claude login), and generates the VM's push key inside the VM: the private key never leaves the VM. `create-vm` waits until the VM answers over SSH, records its host key in `<pool>/nbs-<project>.known_hosts` and copies the push key's public half to `<pool>/nbs-<project>.push.pub` (VM-D4).
-- VM-R4: `ops/authorize-vm.mjs <project>` (root) adds that public key to `factory`'s `authorized_keys` as `restrict,command="/opt/nbs/bin/git-gate <project>" <key>` (HOST-D6). The gate accepts only `git-receive-pack` and `git-upload-pack` on `<root>/<project>.git`, then runs `git-shell -c`; anything else is refused and logged.
+- VM-R4: `ops/authorize-vm.mjs <project>` (root) adds that public key to `factory`'s `authorized_keys` as `restrict,command="git-gate <project> <root>" <key>` (HOST-D6). `git-shell` runs `git-gate` from `~factory/git-shell-commands/` (VM-Q7), installed by `install-host`. The gate accepts only `git-receive-pack` and `git-upload-pack` on `<root>/<project>.git`, then runs `git-shell -c`; anything else is refused with its reason on the VM's terminal.
 - VM-R5: The host firewall (invariant: the firewall is on the host) lets the VM reach the internet freely (VM-Q1, ADR-0005) and blocks the rest: to the host, only DNS and DHCP from libvirt and SSH to the host's bridge address; nothing to the LAN; nothing to the other VMs.
-- VM-R6: An SSH server on the host accepts the VMs on the libvirt bridge only (VM-Q2), with `factory` as the only user they can reach.
+- VM-R6: An SSH server on the host accepts the VMs on the libvirt bridge only (VM-Q2), with `factory` as the only user they can reach. `install-host` sets it up once libvirt's network exists (VM-D17).
 - VM-R7: `ops/provision-vm.mjs <project> [--dry-run]` runs on the host as the user, over SSH to `agent@<vm>` (VM-Q5), once the VM's key is authorized (VM-R4): it clones the project from the bare repo (`factory@<host bridge>:<root>/<project>.git`), runs `mise trust` and `mise install` in it (the project declares its own runtimes; the dotfiles give only the shared tools, IMG-R9; commands run through an interactive login shell, `bash -lic`, because the dotfiles put `claude`, `mise` and `node` on the PATH only there), installs the project kit if the repo lacks it, and checks the result. Each step is skipped when already done, so a run after a partial failure resumes. Its output is kept in a log file on the host. Test keys only, by hand (`design.md`).
 - VM-R9: Claude login is done once by hand per VM (`ssh agent@<vm>`, then `claude`, `/login`; `design.md`). `provision-vm` then proves Claude works with one tiny headless call (`claude -p`), not just that the command exists; before the login it reports the login as the remaining manual step.
 - VM-R8: Everything idempotent with `--dry-run`, plan and apply split, like HOST and IMG.
@@ -34,11 +34,11 @@ Ordered by cost of being wrong.
 | ID | Question | Default assumption | If wrong | Answer | Why |
 |---|---|---|---|---|---|
 | VM-Q1 | How to limit HTTPS to an allowlist of domains (Claude API, Ubuntu, npm, PyPI, Docker Hub, nodejs.org, downloads.claude.ai)? Firewalls see IP addresses, and these services sit behind CDNs whose addresses change. | An HTTP(S) proxy on the host with a domain allowlist (CONNECT to port 443 only; e.g. tinyproxy, packaged in Ubuntu), and a host firewall that drops everything else from the VMs. Tools in the VM get `HTTPS_PROXY`. Needs an ADR. | Alternative: nftables sets filled by resolving the domains periodically: no proxy, but CDN addresses drift and some tools ignore it badly. Changing later means a new firewall and proxy setup: medium. | Open internet, no allowlist; host, LAN and other VMs blocked (VM-D3, ADR-0005). | User: an allowlist restricts the agent too much for current use; it is for sensitive projects, not a priority. |
-| VM-Q2 | The host has no SSH server today (`sshd` not installed). Installing it opens port 22. | Install `openssh-server` through `install-host`, listening only on the libvirt bridge address (`ListenAddress 192.168.122.1`), `AllowUsers factory`, no password authentication. Your own access to the host is unchanged (no SSH from the LAN). | If you want SSH from the LAN to the host for yourself too: a second `ListenAddress` and `AllowUsers` entry, small. | | |
+| VM-Q2 | The host has no SSH server today (`sshd` not installed). Installing it opens port 22. | Install `openssh-server` through `install-host`, listening only on the libvirt bridge address (`ListenAddress 192.168.122.1`), `AllowUsers factory`, no password authentication. Your own access to the host is unchanged (no SSH from the LAN). | If you want SSH from the LAN to the host for yourself too: a second `ListenAddress` and `AllowUsers` entry, small. | Default taken in VM-S1/S3b (VM-D17). To confirm. | Default: the host had no SSH server, so nothing the user relies on changes. |
 | VM-Q3 | `ufw` is active on the host and libvirt adds its own NAT rules. Where do the VM rules go? | A dedicated nftables table (`inet nbs`) with a forward chain on the bridge, loaded by a systemd unit after libvirt; `ufw` is left alone. Needs a careful test on a throwaway VM. | If the two interfere: move the rules into `ufw`'s before-rules, or switch libvirt to its nftables backend. | Own nftables tables (`inet nbs_vm`, `bridge nbs_vm`) loaded by `nbs-vm-firewall.service` before the network and libvirt (VM-D10) | Checked on the host (2026-12-02): `ufw` is installed but disabled (`ENABLED=no`); libvirt and Docker keep their own rules. VM-to-VM traffic is bridged, not routed, so it needs a bridge-family table. Approved by the user at the VM-S3a gate (2026-12-02). |
 | VM-Q4 | VM sizes for the first project on this host (11 GiB RAM, i7 920)? | 2 vCPU, 4 GiB RAM, 40 GiB disk cap. | Too small for a project's Docker tests: change three numbers. | 4 vCPU, 4 GiB RAM, 40 GiB disk, configurable per project | User's original VM plan. Two VMs use 8 of the host's 11 GiB. |
 | VM-Q5 | How does the user reach the VM for the Claude login? | `ssh agent@<vm address>` from the host with the user's own key (VM-R3); no password anywhere. | If you prefer `virsh console`: a temporary password through the seed, removed after. | `ssh agent@<vm>` with the user's key | Default, used for the first VM (2026-12-02). |
-| VM-Q7 | `factory`'s login shell is `git-shell`, so sshd runs a key's forced command as `git-shell -c "git-gate <project>"`. `git-shell` runs only Git commands, or custom ones from `~factory/git-shell-commands/`, a folder HOST-R4 forbids today. | Allow that folder, owned by root, holding exactly `git-gate` and `no-interactive-login` (which makes `git-shell` refuse interactive use, as `git-shell`'s manual describes); HOST-R4 and `install-host` check for exactly these two files instead of the folder's absence. Keeps `git-shell` as the shell, so a key without `command=` still gets nothing but Git. | Alternative: give `factory` `/bin/sh` and rely on `restrict,command=` alone: simpler, but a key added by mistake without `command=` would get a shell. | | |
+| VM-Q7 | `factory`'s login shell is `git-shell`, so sshd runs a key's forced command as `git-shell -c "git-gate <project>"`. `git-shell` runs only Git commands, or custom ones from `~factory/git-shell-commands/`, a folder HOST-R4 forbids today. | Allow that folder, owned by root, holding exactly `git-gate` and `no-interactive-login` (which makes `git-shell` refuse interactive use, as `git-shell`'s manual describes); HOST-R4 and `install-host` check for exactly these two files instead of the folder's absence. Keeps `git-shell` as the shell, so a key without `command=` still gets nothing but Git. | Alternative: give `factory` `/bin/sh` and rely on `restrict,command=` alone: simpler, but a key added by mistake without `command=` would get a shell. | Default: the root-owned folder with exactly these two files (HOST-R4 changed). | User (2026-12-03): a key added without `command=` still gets nothing but Git. |
 | VM-Q6 | Which repo is the first project? (`todo.md`: still to be chosen.) | None yet: the scripts take any project declared in `config/hosts/<host>.json`. | Nothing to change. | picaron-website | User (2026-12-02): the first real project. Declared in the host file outside the engine repo (INST). |
 
 ## Decisions (draft)
@@ -97,6 +97,17 @@ Ordered by cost of being wrong.
 
   Why: probed from the first VM, the router's admin page answered on the public address. ADR: none.
 
+- VM-D17 (by: agent, from VM-S1/S3b, to confirm): `install-host` sets up the VMs' SSH server (VM-R6, VM-Q2):
+  - `/etc/ssh/sshd_config.d/10-nbs.conf`: `ListenAddress <bridge address>`, `AllowUsers factory`, public keys only, no root login. Named `10-` because sshd keeps the first value it reads, and the distribution's files come later.
+  - It is written before `openssh-server` is installed, so sshd never starts open to the LAN.
+  - On Ubuntu 24.04, `ssh.socket` listens in sshd's place; systemd's generator turns `ListenAddress` into the socket's address. A drop-in (`ssh.socket.d/10-nbs.conf`) sets `FreeBind=yes`: at boot the socket starts before libvirt creates the bridge, and would otherwise fail.
+  - Until libvirt's network exists, the plan only notes that the next run will do it.
+  - Debian without socket activation is not handled: the host runs Ubuntu.
+
+  Why: the factory's only use of sshd is the VMs' push and fetch; the firewall (VM-R5) already limits the VMs to SSH on the bridge address. ADR: none.
+
+- VM-D18 (by: agent, from VM-S1): `authorize-vm` appends the key line once. It stops, and leaves the file to the user, when the same key is already there with another restriction, or another key is already restricted to the same project (a recreated VM). Why: the script never removes a key; a removed key cuts a VM off, a wrong one opens a repo. ADR: none.
+
 ## Rejected alternatives
 - A domain allowlist through a proxy on the host (VM-Q1): too restrictive for current use (ADR-0005).
 - A firewall inside the VM: the agent is root there (`design.md`).
@@ -105,10 +116,10 @@ Ordered by cost of being wrong.
 ## Slices (draft)
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| VM-S1 | Git gate and `authorize-vm` | VM-R4 | Usable alone: no key yet | | | todo |
+| VM-S1 | Git gate and `authorize-vm` | VM-R4 | Usable alone: no key yet | gate: merged; `authorize-vm` and the gate's install: branch `feat/vm-ssh-access` | [report](../reports/VM/S1-S3b_2026-12-03-0233Z_vm-ssh-access.md) | branch pushed for review, not run on the host |
 | VM-S2 | `create-vm`: overlay disk, seed, first boot, public key | VM-R1–R3, R8 | Usable alone | #8; follow-ups in this PR (VM-D5) | none; [report](../reports/2026-12-02-1300Z_director-vm.md) | done |
 | VM-S3a | Host firewall for the VMs (`ops/vm-firewall.mjs`) | VM-R5 | Usable alone: removable with `--remove`; probed from the running VM | branch `feat/vm-firewall` | [report](../reports/VM/S3a_2026-12-02-2200Z_vm-firewall.md) | applied on the host, PR open |
-| VM-S3b | Host SSH server on the bridge, `factory` only | VM-R6 | Built with VM-S1's install: nothing to reach before the gate exists | | | todo |
+| VM-S3b | Host SSH server on the bridge, `factory` only | VM-R6 | Built with VM-S1's install: nothing to reach before the gate exists | with VM-S1, branch `feat/vm-ssh-access` | same report as VM-S1 | branch pushed for review, not run on the host |
 | VM-S4 | `provision-vm`: project checkout, project runtimes, kit, Claude check | VM-R7, R9 | Usable alone | | | todo |
 
 ### Slicing rationale
@@ -117,7 +128,8 @@ The gate is the security boundary and testable alone (like HOST-S1). VM creation
 ## Test plan
 | Requirement | Level(s) | Tests |
 |---|---|---|
-| VM-R4 | unit (gate rules), integration (gate with `git-shell` in a scratch folder) | |
+| VM-R4 | unit (gate rules), integration (gate with `git-shell` in a scratch folder) | `ops/gate/git-gate.test.mjs`, `ops/lib/vm-access-plan.test.mjs` |
+| VM-R6, VM-Q7 | unit (plans); first real run of `install-host` by the user, `--dry-run` first | `ops/lib/vm-access-plan.test.mjs`, `ops/lib/install-host-plan.test.mjs` |
 | VM-R1–R3 | unit (plan, seed content); first real VM by the user | |
 | VM-R5, R6 | throwaway VM: allowed and refused destinations | |
 
