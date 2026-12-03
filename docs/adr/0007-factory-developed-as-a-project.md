@@ -2,7 +2,7 @@
 
 - **Status:** proposed
 - **Date:** 2026-12-03
-- **Related:** supersedes "Managed by hand: it never modifies itself" (`design.md`, "This repo") and level N0 in `AGENTS.md`; ADR-0003, ADR-0006
+- **Related:** refined by ADR-0008 (test-host profile of its VM); supersedes "Managed by hand: it never modifies itself" (`design.md`, "This repo") and level N0 in `AGENTS.md`; ADR-0003, ADR-0006
 
 ## Context
 Until now this repo was built with Claude Code running on the host, in the user's checkout. The host is what the invariants protect: the `factory` tokens, the user's personal key and GitHub access, libvirt (control over every VM) and `sudo` for the install scripts. A session without permission prompts there contradicts the reason the projects' agents run in VMs.
