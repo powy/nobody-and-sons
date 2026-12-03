@@ -8,7 +8,7 @@ const rootDir = { exists: true, kind: "dir", owner: "root", group: "root", mode:
 const gateInstalled = () => ({
   dir: rootDir,
   names: ["git-gate", "no-interactive-login"],
-  files: Object.fromEntries(gateCommandFiles(GATE_SOURCE).map((file) => [file.name, { exists: true, content: file.content, owner: file.owner, group: file.group, mode: file.mode }])),
+  files: Object.fromEntries(gateCommandFiles(GATE_SOURCE).map((file) => [file.name, { exists: true, kind: "file", content: file.content, owner: file.owner, group: file.group, mode: file.mode }])),
 });
 const sshConfigured = () => ({
   hostAddress: "192.168.122.1",
@@ -159,7 +159,7 @@ test("HOST-R4, VM-Q7: git-shell-commands holds exactly the gate and no-interacti
 
 test("VM-R6: install-host sets up the VMs' SSH server once libvirt's bridge exists", () => {
   const plan = planInstallHost(config, { ...installed(), ssh: { ...sshConfigured(), sshdInstalled: false, sshdConfigText: null } });
-  assert.deepEqual(types(plan), ["createFile", "installPackages", "daemonReload", "restartService"]);
+  assert.deepEqual(types(plan), ["createFile", "installPackages", "checkSshdConfig", "daemonReload", "restartSocket"]);
 });
 
 test("HOST-R4: authorized_keys is created empty, mode 600", () => {

@@ -12,12 +12,13 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { parseNetworkAddress } from "./lib/create-vm-plan.mjs";
-import { applyPlan, findCommand, isRoot, observeLink, observePath, readAccounts, readFileText, run } from "./lib/host.mjs";
+import { applyPlan, findCommand, isRoot, observeLink, observePath, readAccounts, readFileText } from "./lib/host.mjs";
 import { NODE_BASE_DESIRED, hostPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
-import { FACTORY_HOME, NODE_LINK } from "./lib/layout.mjs";
+import { AUTHORIZED_KEYS, NODE_LINK } from "./lib/layout.mjs";
+import { LIBVIRT_URI, tool } from "./lib/libvirt.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { parseOsRelease, parseShells } from "./lib/system-files.mjs";
-import { GIT_SHELL_COMMANDS_DIR, SSHD_CONFIG_PATH, SSH_SOCKET_DROPIN_PATH, gateCommandFiles } from "./lib/vm-access-plan.mjs";
+import { GIT_SHELL_COMMANDS_DIR, SSHD_CONFIG_PATH, SSH_SERVER_DIRS, SSH_SOCKET_DROPIN_PATH, gateCommandFiles } from "./lib/vm-access-plan.mjs";
 
 const GATE_SOURCE = new URL("./gate/git-gate.mjs", import.meta.url);
 
@@ -43,24 +44,25 @@ const observeGateCommands = (gateSource, accounts) => {
   return { dir, names: readdirSync(GIT_SHELL_COMMANDS_DIR), files: Object.fromEntries(files) };
 };
 
-// libvirt's bridge address (null until its network default exists), and what the SSH server has (VM-R6).
-const observeSsh = (accounts) => {
-  const hostAddress = (() => {
-    try {
-      return parseNetworkAddress(run("virsh", ["--connect", "qemu:///system", "net-dumpxml", "default"], { capture: true }));
-    } catch {
-      return null;
-    }
-  })();
-  const dirs = [parentOf(SSHD_CONFIG_PATH), parentOf(SSH_SOCKET_DROPIN_PATH)];
-  return {
-    hostAddress,
-    sshdInstalled: existsSync("/usr/sbin/sshd"),
-    sshdConfigText: readFileText(SSHD_CONFIG_PATH),
-    socketDropInText: readFileText(SSH_SOCKET_DROPIN_PATH),
-    paths: Object.fromEntries(dirs.map((path) => [path, observePath(path, accounts)])),
-  };
+// libvirt's bridge address, or why it can't be read (no libvirt or no network yet on a fresh host).
+const observeHostAddress = () => {
+  if (!findCommand("virsh")) return { hostAddress: null, hostAddressError: "virsh is not installed yet" };
+  try {
+    const xml = tool("virsh", ["--connect", LIBVIRT_URI, "net-dumpxml", "default"], { quiet: true });
+    return { hostAddress: parseNetworkAddress(xml), hostAddressError: null };
+  } catch (error) {
+    return { hostAddress: null, hostAddressError: (error.stderr?.toString() || error.message).trim().split("\n")[0] };
+  }
 };
+
+// What the VMs' SSH server has (VM-R6).
+const observeSsh = (accounts) => ({
+  ...observeHostAddress(),
+  sshdInstalled: Boolean(findCommand("sshd")),
+  sshdConfigText: readFileText(SSHD_CONFIG_PATH),
+  socketDropInText: readFileText(SSH_SOCKET_DROPIN_PATH),
+  paths: Object.fromEntries(SSH_SERVER_DIRS.map((path) => [path, observePath(path, accounts)])),
+});
 
 const observeHost = (config) => {
   const accounts = readAccounts();
@@ -79,7 +81,7 @@ const observeHost = (config) => {
     invokingUser: isRoot() ? (process.env.SUDO_USER ?? null) : userInfo().username,
     paths: Object.fromEntries(pathsToObserve.map((path) => [path, observePath(path, accounts)])),
     nodeLink: observeLink(NODE_LINK),
-    authorizedKeys: readFileText(`${FACTORY_HOME}/.ssh/authorized_keys`),
+    authorizedKeys: readFileText(AUTHORIZED_KEYS),
     gateSource,
     gateCommands: observeGateCommands(gateSource, accounts),
     ssh: observeSsh(accounts),

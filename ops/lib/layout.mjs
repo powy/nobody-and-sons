@@ -2,8 +2,10 @@
 
 /** The service account the VMs push through (AGENTS.md invariants). */
 export const FACTORY = "factory";
-/** Its home: holds only ~/.ssh/authorized_keys. */
+/** Its home: holds ~/.ssh/authorized_keys and the gate's git-shell-commands (VM-Q7). */
 export const FACTORY_HOME = "/var/lib/factory";
+/** The VMs' keys, each restricted to the gate (HOST-D6, VM-R4). */
+export const AUTHORIZED_KEYS = `${FACTORY_HOME}/.ssh/authorized_keys`;
 /** GitHub tokens, one file per project and use (ADR-0003). */
 export const TOKENS_DIR = "/etc/nbs/tokens";
 /** The factory's Node (ADR-0004): releases are unpacked here, `node` links to the current one. */

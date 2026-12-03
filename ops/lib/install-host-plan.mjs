@@ -1,6 +1,6 @@
 // Pure core of ops/install-host.mjs: from the config and the observed state of the machine, the plan
 // that prepares it for the factory (HOST-R3 to R6, R13). The shell (install-host.mjs) observes and applies.
-import { DEFAULT_GIT_SHELL, FACTORY, FACTORY_HOME, NODE_BASE, NODE_LINK, TOKENS_DIR, nodePlatform, nodeReleaseFolder } from "./layout.mjs";
+import { AUTHORIZED_KEYS, DEFAULT_GIT_SHELL, FACTORY, FACTORY_HOME, NODE_BASE, NODE_LINK, TOKENS_DIR, nodePlatform, nodeReleaseFolder } from "./layout.mjs";
 import { combinePlans, emptyPlan, planPath } from "./plan.mjs";
 import { planGateCommands, planSshServer } from "./vm-access-plan.mjs";
 
@@ -36,7 +36,7 @@ export const hostPaths = (root) => {
   return [
     factoryOwned(FACTORY_HOME, 0o750),
     factoryOwned(`${FACTORY_HOME}/.ssh`, 0o700),
-    { path: `${FACTORY_HOME}/.ssh/authorized_keys`, kind: "file", owner: FACTORY, group: FACTORY, mode: 0o600, content: "" },
+    { path: AUTHORIZED_KEYS, kind: "file", owner: FACTORY, group: FACTORY, mode: 0o600, content: "" },
     { path: "/etc/nbs", kind: "dir", owner: "root", group: "root", mode: 0o755 },
     { path: TOKENS_DIR, kind: "dir", owner: "root", group: FACTORY, mode: 0o750 },
     factoryOwned(root, 0o750),
@@ -120,7 +120,7 @@ const planAuthorizedKeys = (facts) => {
     .filter((line) => line.trim() && !line.trimStart().startsWith("#"))
     .filter((line) => !RESTRICTED_KEY.test(line));
   return unrestricted.length
-    ? { ...emptyPlan(), stops: [`${FACTORY_HOME}/.ssh/authorized_keys has ${unrestricted.length} key(s) without restrict,command="…" (HOST-D6): remove or restrict them by hand`] }
+    ? { ...emptyPlan(), stops: [`${AUTHORIZED_KEYS} has ${unrestricted.length} key(s) without restrict,command="…" (HOST-D6): remove or restrict them by hand`] }
     : emptyPlan();
 };
 
@@ -156,7 +156,7 @@ export const planInstallHost = (config, facts) => {
     planAuthorizedKeys(facts),
     ...hostPaths(config.root).map((desired) => planPath(desired, facts.paths[desired.path] ?? { exists: false })),
     planGateCommands(facts),
-    planSshServer(facts.ssh),
+    planSshServer({ ...facts.ssh, debianFamily: isDebianFamily(facts.osRelease) }),
     planUserGroup(facts),
   );
 };

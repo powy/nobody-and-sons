@@ -12,10 +12,11 @@ import { parseArgs } from "node:util";
 import { parsePoolPath } from "./lib/base-image-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { vmPaths } from "./lib/create-vm-plan.mjs";
-import { applyPlan, isRoot, readFileText } from "./lib/host.mjs";
+import { applyPlan, isRoot, observePath, readAccounts, readFileText } from "./lib/host.mjs";
+import { AUTHORIZED_KEYS, FACTORY_HOME } from "./lib/layout.mjs";
 import { virsh } from "./lib/libvirt.mjs";
 import { formatPlan } from "./lib/plan.mjs";
-import { AUTHORIZED_KEYS, GIT_SHELL_COMMANDS_DIR, planAuthorizeVm } from "./lib/vm-access-plan.mjs";
+import { GIT_SHELL_COMMANDS_DIR, planAuthorizeVm } from "./lib/vm-access-plan.mjs";
 
 const USAGE = "Usage: node ops/authorize-vm.mjs <project> [--host <name>] [--dry-run]";
 
@@ -50,6 +51,7 @@ const observe = (config, project) => {
     poolError: pool.error,
     pushKeyFile,
     pushKeyText: pushKeyFile ? readFileText(pushKeyFile) : null,
+    sshDir: observePath(`${FACTORY_HOME}/.ssh`, readAccounts()),
     authorizedKeys: readFileText(AUTHORIZED_KEYS),
     gateInstalled: existsSync(`${GIT_SHELL_COMMANDS_DIR}/git-gate`),
   };

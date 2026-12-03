@@ -15,7 +15,7 @@ import {
 import { describeAction } from "./plan.mjs";
 
 const GATE_SOURCE = "#!/usr/bin/env node\n// gate\nconsole.log('gate');\n";
-const asInstalled = (file) => ({ exists: true, content: file.content, owner: file.owner, group: file.group, mode: file.mode });
+const asInstalled = (file) => ({ exists: true, kind: "file", content: file.content, owner: file.owner, group: file.group, mode: file.mode });
 const installedGate = () => ({
   dir: { exists: true, kind: "dir", owner: "root", group: "root", mode: 0o755 },
   names: ["git-gate", "no-interactive-login"],
@@ -52,6 +52,8 @@ test("VM-Q7: a changed gate is replaced (managed code, like the pre-receive hook
 test("VM-Q7: any other file in git-shell-commands, or a folder factory owns, stops the script", () => {
   const extra = planGateCommands({ gateSource: GATE_SOURCE, gateCommands: { ...installedGate(), names: ["git-gate", "no-interactive-login", "sh"] } });
   assert.match(extra.stops.join("\n"), /git-shell-commands.*sh/);
+  const leftover = planGateCommands({ gateSource: GATE_SOURCE, gateCommands: { ...installedGate(), names: ["git-gate", "git-gate.nbs-new", "no-interactive-login"] } });
+  assert.match(leftover.stops.join("\n"), /interrupted run/);
   const owned = planGateCommands({ gateSource: GATE_SOURCE, gateCommands: { ...installedGate(), dir: { exists: true, kind: "dir", owner: "factory", group: "factory", mode: 0o755 } } });
   assert.equal(owned.actions[0].type, "fixOwnerMode");
 });
@@ -67,9 +69,9 @@ test("VM-R6, VM-Q2: the SSH server listens on the bridge only, for factory only,
 
 test("VM-R6: on a host without sshd, the config is written before openssh-server is installed, then the socket restarts", () => {
   const plan = planSshServer({ hostAddress: "192.168.122.1", sshdInstalled: false, sshdConfigText: null, socketDropInText: null, paths: {} });
-  assert.deepEqual(types(plan), ["createDir", "createDir", "createFile", "createFile", "installPackages", "daemonReload", "restartService"]);
+  assert.deepEqual(types(plan), ["createDir", "createDir", "createFile", "createFile", "installPackages", "checkSshdConfig", "daemonReload", "restartSocket"]);
   assert.deepEqual(plan.actions[4].packages, ["openssh-server"]);
-  assert.equal(plan.actions.at(-1).unit, "ssh.socket");
+  assert.deepEqual([plan.actions.at(-1).unit, plan.actions.at(-1).service], ["ssh.socket", "ssh.service"], "a running sshd keeps its old settings");
   assert.equal(plan.actions[3].content, SSH_SOCKET_DROPIN);
   assert.match(SSH_SOCKET_DROPIN, /FreeBind=yes/, "the bridge appears after ssh.socket at boot");
 });
@@ -78,13 +80,21 @@ test("VM-R6: a configured host plans nothing; a changed config is replaced and t
   const dir = { exists: true, kind: "dir", owner: "root", group: "root", mode: 0o755 };
   const configured = { hostAddress: "192.168.122.1", sshdInstalled: true, sshdConfigText: sshdConfig("192.168.122.1"), socketDropInText: SSH_SOCKET_DROPIN, paths: { "/etc/ssh/sshd_config.d": dir, "/etc/systemd/system/ssh.socket.d": dir } };
   assert.deepEqual(planSshServer(configured), { stops: [], actions: [], notes: [] });
-  assert.deepEqual(types(planSshServer({ ...configured, sshdConfigText: "ListenAddress 0.0.0.0\n" })), ["replaceFile", "daemonReload", "restartService"]);
+  assert.deepEqual(types(planSshServer({ ...configured, sshdConfigText: "ListenAddress 0.0.0.0\n" })), ["replaceFile", "checkSshdConfig", "daemonReload", "restartSocket"]);
 });
 
-test("VM-R6: without libvirt's bridge yet, the SSH server waits for the next run", () => {
+test("VM-R6: without libvirt's bridge yet, the SSH server waits for the next run, with libvirt's error when there is one", () => {
   const plan = planSshServer({ hostAddress: null, sshdInstalled: false, sshdConfigText: null, socketDropInText: null, paths: {} });
   assert.deepEqual(plan.actions, []);
   assert.match(plan.notes.join("\n"), /run install-host again/);
+  const failed = planSshServer({ hostAddress: null, hostAddressError: "failed to connect to the hypervisor", sshdInstalled: false, sshdConfigText: null, socketDropInText: null, paths: {} });
+  assert.match(failed.notes.join("\n"), /failed to connect to the hypervisor/);
+});
+
+test("HOST-R3, VM-R6: outside the Debian family, a missing openssh-server stops the script", () => {
+  const plan = planSshServer({ hostAddress: "192.168.122.1", debianFamily: false, sshdInstalled: false, sshdConfigText: null, socketDropInText: null, paths: {} });
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops.join("\n"), /openssh-server/);
 });
 
 const config = { root: "/srv/nbs", libvirtPool: "scald", projects: [{ name: "shop", owner: "me", repo: "shop" }] };
@@ -117,6 +127,8 @@ test("VM-R4: stops on what authorize-vm can't trust or doesn't have", () => {
   assert.match(stopsOf({ pushKeyText: "ssh-rsa AAAA x\n" }), /not one ed25519 public key/);
   assert.match(stopsOf({ pushKeyText: `${PUSH_KEY}\n${PUSH_KEY}\n` }), /not one ed25519 public key/);
   assert.match(stopsOf({ pushKeyText: 'ssh-ed25519 AAAA" evil\n' }), /not one ed25519 public key/);
+  assert.match(stopsOf({ pushKeyText: undefined }), /can't be read/);
+  assert.match(stopsOf({ sshDir: { exists: true, kind: "symlink" } }), /not a folder/, "HOST-F4: root never writes through a planted link");
   assert.match(stopsOf({ gateInstalled: false }), /install-host/);
   assert.match(stopsOf({ authorizedKeys: null }), /install-host/);
 });
