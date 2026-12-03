@@ -119,6 +119,8 @@ const checkImageInputs = (merged) => [
   ...checkSection(merged, "libvirt", (libvirt) => checkVersion("libvirt.pool", libvirt.pool, LIBVIRT_NAME, "default")),
 ];
 
+const PROJECT_KEYS = ["github", "vm", "testHost"];
+
 const checkProjects = (projects) => {
   if (!isPlainObject(projects)) return [{ key: "projects", reason: "must be an object (may be empty)" }];
   return Object.entries(projects).flatMap(([name, project]) => [
@@ -127,16 +129,20 @@ const checkProjects = (projects) => {
       ? []
       : [{ key: `projects.${name}.github`, reason: 'must be "owner/repo"' }]),
     ...(isPlainObject(project) && project.vm !== undefined ? checkVmSizes(`projects.${name}.vm`, project.vm, false) : []),
-    ...(isPlainObject(project) ? Object.keys(project).filter((key) => !["github", "vm"].includes(key)) : []).map((key) => ({
+    // DEV-R1: the test-host profile, off unless set.
+    ...(isPlainObject(project) && project.testHost !== undefined && typeof project.testHost !== "boolean"
+      ? [{ key: `projects.${name}.testHost`, reason: "must be true or false" }]
+      : []),
+    ...(isPlainObject(project) ? Object.keys(project).filter((key) => !PROJECT_KEYS.includes(key)) : []).map((key) => ({
       key: `projects.${name}.${key}`,
       reason: "unknown key (see config/README.md)",
     })),
   ]);
 };
 
-const toProject = (vmDefaults) => ([name, { github, vm }]) => {
+const toProject = (vmDefaults) => ([name, { github, vm, testHost }]) => {
   const [, owner, repo] = github.match(GITHUB_REPO);
-  return { name, owner, repo, vm: { ...vmDefaults, ...vm } };
+  return { name, owner, repo, vm: { ...vmDefaults, ...vm }, testHost: testHost ?? false };
 };
 
 /**
