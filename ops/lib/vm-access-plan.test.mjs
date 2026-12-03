@@ -91,6 +91,12 @@ test("VM-R6: without libvirt's bridge yet, the SSH server waits for the next run
   assert.match(failed.notes.join("\n"), /failed to connect to the hypervisor/);
 });
 
+test("VM-D17: a host that turned socket activation off stops the script instead of being switched back", () => {
+  const plan = planSshServer({ hostAddress: "192.168.122.1", socketEnabled: false, sshdInstalled: true, sshdConfigText: null, socketDropInText: null, paths: {} });
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops.join("\n"), /ssh\.socket is disabled/);
+});
+
 test("HOST-R3, VM-R6: outside the Debian family, a missing openssh-server stops the script", () => {
   const plan = planSshServer({ hostAddress: "192.168.122.1", debianFamily: false, sshdInstalled: false, sshdConfigText: null, socketDropInText: null, paths: {} });
   assert.deepEqual(plan.actions, []);

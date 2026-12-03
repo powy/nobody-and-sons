@@ -6,6 +6,7 @@
 //
 // Usage: node ops/install-host.mjs [--host <name>] [--dry-run]
 //   First run, with your own Node:  sudo "$(mise which node)" ops/install-host.mjs
+import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -55,10 +56,17 @@ const observeHostAddress = () => {
   }
 };
 
-// What the VMs' SSH server has (VM-R6).
+// `systemctl is-enabled` exits 1 for a disabled unit and prints its state; null when it can't tell.
+const unitState = (unit) => {
+  const result = spawnSync("systemctl", ["is-enabled", unit], { encoding: "utf8" });
+  return result.stdout?.trim() || null;
+};
+
+// What the VMs' SSH server has (VM-R6). The socket matters only once sshd is installed (VM-D17).
 const observeSsh = (accounts) => ({
   ...observeHostAddress(),
   sshdInstalled: Boolean(findCommand("sshd")),
+  socketEnabled: findCommand("sshd") ? unitState("ssh.socket") === "enabled" : null,
   sshdConfigText: readFileText(SSHD_CONFIG_PATH),
   socketDropInText: readFileText(SSH_SOCKET_DROPIN_PATH),
   paths: Object.fromEntries(SSH_SERVER_DIRS.map((path) => [path, observePath(path, accounts)])),

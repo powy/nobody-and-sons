@@ -101,7 +101,8 @@ Ordered by cost of being wrong.
   - `/etc/ssh/sshd_config.d/10-nbs.conf`: `ListenAddress <bridge address>`, `AllowUsers factory`, public keys only, no root login. Named `10-` because sshd keeps the first value it reads, and the distribution's files come later.
   - It is written before `openssh-server` is installed, so sshd never starts open to the LAN.
   - On Ubuntu 24.04, `ssh.socket` listens in sshd's place; systemd's generator turns `ListenAddress` into the socket's address. A drop-in (`ssh.socket.d/10-nbs.conf`) sets `FreeBind=yes`: at boot the socket starts before libvirt creates the bridge, and would otherwise fail.
-  - Both files, and the gate's two files (VM-Q7), are managed (HOST-R6): a changed one is put back to the factory's version. A second `ListenAddress` for the user goes in another file of `sshd_config.d`.
+  - Both files, and the gate's two files (VM-Q7), are managed (HOST-R6): a changed one is put back to the factory's version. SSH for the user goes in another file of `sshd_config.d`: a second `ListenAddress` and `AllowUsers <you>` (sshd adds up `ListenAddress` and `AllowUsers` lines across files).
+  - A host where `ssh.socket` was disabled on purpose stops the script: it is never switched back to socket activation.
   - The config is checked with `sshd -t` before the restart; the restart stops `ssh.service` first, because a running sshd keeps the settings it started with.
   - Until libvirt's network exists, the plan only notes that the next run will do it.
   - Debian without socket activation is not handled: the host runs Ubuntu.

@@ -93,6 +93,7 @@ const planConfigFile = (path, content, observedText) => {
 };
 
 const planSshPackage = (facts) => {
+  if (facts.sshdInstalled && facts.socketEnabled === false) return { ...emptyPlan(), stops: ["ssh.socket is disabled (sshd runs as ssh.service alone): the factory expects Ubuntu's socket activation (VM-D17); set the VMs' SSH server up by hand"] };
   if (facts.sshdInstalled) return emptyPlan();
   if (facts.debianFamily === false) return { ...emptyPlan(), stops: ["sshd is missing: install openssh-server and run again (VM-R6)"] };
   return { ...emptyPlan(), actions: [{ type: "installPackages", packages: ["openssh-server"] }] };
@@ -169,7 +170,9 @@ export const planAuthorizeVm = (config, facts) => {
   if (stops.length) return { ...emptyPlan(), stops };
   const line = authorizedKeyLine(project.name, config.root, pushKey);
   const append = { type: "appendLine", path: AUTHORIZED_KEYS, line };
-  if (facts.authorizedKeys === undefined) return { ...emptyPlan(), actions: [append], notes: [`${AUTHORIZED_KEYS} can't be read without root: run with sudo to see whether the key is already there`] };
+  if (facts.authorizedKeys === undefined || facts.sshDir?.unreadable) {
+    return { ...emptyPlan(), actions: [append], notes: [`${parentOf(AUTHORIZED_KEYS)} can't be checked without root: run with sudo to see whether the key is already there`] };
+  }
   const lines = facts.authorizedKeys.split("\n").map((entry) => entry.trim()).filter((entry) => entry && !entry.startsWith("#"));
   if (lines.includes(line)) return emptyPlan();
   if (lines.some((entry) => keyBody(entry) === keyBody(pushKey))) return { ...emptyPlan(), stops: [`this key is already in ${AUTHORIZED_KEYS} with another restriction: fix that line by hand`] };

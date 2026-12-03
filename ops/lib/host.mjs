@@ -207,7 +207,9 @@ export const applyAction = async (action) => {
       return run("usermod", ["--append", "--groups", action.group, action.user]);
     case "daemonReload":
       return run("systemctl", ["daemon-reload"]);
+    // sshd -t needs its privilege separation folder, which ssh.service creates only at the first connection.
     case "checkSshdConfig":
+      mkdirSync("/run/sshd", { recursive: true, mode: 0o755 });
       return run("sshd", ["-t"]);
     case "restartSocket":
       run("systemctl", ["stop", action.service]);
