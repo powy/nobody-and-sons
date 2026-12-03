@@ -13,6 +13,10 @@
 ## To settle during the build
 
 - [ ] The factory's own VM (ADR-0007): `install-host` on this host, `add-project nobody-and-sons` with its tokens and backup repo, `create-vm`, then the code through the gate. The orchestrator spec gets "never schedules work on the factory itself".
+  - Until then, the nbs dev VM runs on the VM-D7 interim: push of `main` from the user's checkout, `git fetch vm`.
+- [ ] Version the local `pre-push` guard of the user's checkout in `ops/` (HOST-S1-S3 report). It refuses `main` only toward GitHub since 2026-12-03, so `main` can go to the nbs dev VM.
+- [ ] Test-host profile of the nbs dev VM (ADR-0008): short spec. Open: config key for the profile; per-project system packages (libvirt); sizes against host RAM (ADR-0008, "Host memory is the limit"); host copy in the dev VM itself or in a throwaway nested VM; its own host config file, never the real `/srv/nbs` or GitHub settings; an inner libvirt subnet other than `192.168.122.0/24`, with the scripts reading the bridge address from libvirt; how integration tests target the copy; `create-vm` passing `--cpu host-passthrough`.
+- [ ] Host CPU side channels (ADR-0008): MDS unmitigated (no microcode) and SMT exposure on the i7 920. Decide on `nosmt` (halves the threads), and whether VM isolation on this CPU is enough before more projects.
 - [ ] V1 works without a host orchestrator: the user works inside the VM and holds the meetings with the director there (`design.md`); one Linux user (`agent`) per VM, a second one maybe later.
 - [ ] Host Git helper for the user (`nbs pr`): bring a branch pushed by a VM from the bare repo into the user's checkout, push it to GitHub, open the PR; and the way back after a merge.
   - The VM must learn which of its branches were merged or deleted on GitHub (the squash merge leaves no trace in its history). A director that kept working on a branch already merged or deleted must not lose that work: rename the branch (e.g. `<branch>-continued`), merge the new `main` into it (never a rebase), and report it so its new commits become their own PR. Seen on picaron-website (2026-12-03): 6 branches shared as 3 PRs (#36 to #38) while the VM still held all 23.
@@ -23,7 +27,7 @@
 - [ ] Generate a default `~/director/<project>/goals.md` when a project is set up.
 - [ ] Before a second VM: libvirt's `clean-traffic` filter on each VM's interface (no forged MAC, IP or ARP toward the host), in `create-vm` (VM-S3a review).
 - [ ] Meeting skill: the user stops the director by hand and holds the meeting with it (VM-D8).
-- [ ] `create-vm`: write the user's `~/.ssh/config` entry itself (today it only prints it), and an option to change the user's key on an existing VM by re-seeding it (VM-D6). Principle: a command typed the same way each time becomes a script that prints what it runs.
+- [ ] `create-vm`: write the user's `~/.ssh/config` entry itself (today it only prints it), one file per VM under `~/.ssh/config.d/` pulled in by a single `Include` line, and an option to change the user's key on an existing VM by re-seeding it (VM-D6). Principle: a command typed the same way each time becomes a script that prints what it runs.
 - [ ] Factory overlay of the agent configuration: the dotfiles are the source of truth (IMG-Q6); the overlay holds only the VM-specific part (no prompts, IMG-R12; unattended env-guard, IMG-Q7). The kit's "When to stop" and "Commits and PRs" replacement in `kit/agent-setup/core/AGENTS.md` with the autonomy rules of `design.md`; in the slice skill, base = previous slice or `main`, never rebase.
 - [ ] Templates: pre-PR report (reviewed SHA, reading path slice by slice, doubts, estimated review time), meeting report, proposal card, feature card (script-readable header).
 - [ ] How the director launches a feature agent: exact command, heartbeat, timeout, attempts before "blocked".

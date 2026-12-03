@@ -110,6 +110,7 @@ Loop: a service relaunches the director headless every few minutes; each turn st
 ## This repo
 
 - A project of the factory like any other, in its own VM; nothing reaches the running factory until the user merges it and runs it on the host. The orchestrator never schedules work on the factory itself ([ADR-0007](adr/0007-factory-developed-as-a-project.md)).
+- Its VM, the nbs dev VM, has a test-host profile set in the config: libvirt and nested KVM, a host copy to run the factory's scripts against. Same trust boundaries as every project; the copy never cuts the dev VM's own access; nothing built in it reaches the host. Nested virtualization stays available in every VM ([ADR-0008](adr/0008-nbs-dev-vm-test-host-profile.md)).
 - Script if deterministic, skill if it needs judgment, configuration if it varies per host or project. Secrets outside the repo.
 - Scripts in Node, built-in modules only; configuration in JSON ([ADR-0002](adr/0002-node-built-in-modules-only.md)).
 - The kit (multi-tool agent-setup, and project-kit) is copied in `kit/` and evolves separately from the personal version. Later, the other tools of the kit (Codex, Antigravity, Vibe) will give second opinions, such as a multi-model validator.
