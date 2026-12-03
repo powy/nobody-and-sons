@@ -27,7 +27,7 @@ This repo (`nobody-and-sons`, short command `nbs`) is the factory itself: the sc
 - **Teach while building.** I want to understand everything (libvirt, systemd, cloud-init, nftables, git hooks): before running a command I haven't seen, say in one line what it does and why. I must be able to rebuild a host without you.
 - **Scripts in Node** (`node` is the same command on Linux and Windows), built-in modules only, config in JSON ([ADR-0002](docs/adr/0002-node-built-in-modules-only.md)): no npm dependency without asking. Idempotent: safe to run twice. Every script that changes the system has `--dry-run`.
 - **Functional style by default**, and the conventions in `docs/conventions.md`.
-- **This repo is managed by hand (level N0):** every change goes through a branch and a PR that I merge. The factory never modifies itself.
+- **This repo is a project of the factory ([ADR-0007](docs/adr/0007-factory-developed-as-a-project.md)):** developed in its own VM, never by a Claude session without prompts on the host. Every change goes through a branch and a PR that I merge; nothing reaches the running factory until I merge it and run it on the host.
 - Infrastructure steps of `docs/todo.md` go through the slice skill as standalone tasks; pieces with real requirements (director, hourly service) go through the feature skill first.
 
 ## Invariants: never break these

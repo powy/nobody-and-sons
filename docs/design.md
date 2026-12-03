@@ -109,7 +109,7 @@ Loop: a service relaunches the director headless every few minutes; each turn st
 
 ## This repo
 
-- Managed by hand: it never modifies itself.
+- A project of the factory like any other, in its own VM; nothing reaches the running factory until the user merges it and runs it on the host. The orchestrator never schedules work on the factory itself ([ADR-0007](adr/0007-factory-developed-as-a-project.md)).
 - Script if deterministic, skill if it needs judgment, configuration if it varies per host or project. Secrets outside the repo.
 - Scripts in Node, built-in modules only; configuration in JSON ([ADR-0002](adr/0002-node-built-in-modules-only.md)).
 - The kit (multi-tool agent-setup, and project-kit) is copied in `kit/` and evolves separately from the personal version. Later, the other tools of the kit (Codex, Antigravity, Vibe) will give second opinions, such as a multi-model validator.

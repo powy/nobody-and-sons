@@ -12,6 +12,7 @@
 
 ## To settle during the build
 
+- [ ] The factory's own VM (ADR-0007): `install-host` on this host, `add-project nobody-and-sons` with its tokens and backup repo, `create-vm`, then the code through the gate. The orchestrator spec gets "never schedules work on the factory itself".
 - [ ] V1 works without a host orchestrator: the user works inside the VM and holds the meetings with the director there (`design.md`); one Linux user (`agent`) per VM, a second one maybe later.
 - [ ] Host Git helper for the user (`nbs pr`): bring a branch pushed by a VM from the bare repo into the user's checkout, push it to GitHub, open the PR; and the way back after a merge.
 - [ ] Dotfiles update in a running VM: re-apply the host's committed dotfiles over SSH (same source as IMG-R9), without rebuilding the image.
