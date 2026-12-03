@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { REQUIRED_TOOLS, newestBaseImage, parseDomainAddress, parseNetworkAddress, planCreateVm } from "./create-vm-plan.mjs";
+import { REQUIRED_TOOLS, newestBaseImage, parseDomainAddress, parseDomainInfo, parseNetworkAddress, planCreateVm } from "./create-vm-plan.mjs";
+import { describeAction } from "./plan.mjs";
 import { firstBootScript, sshWaitHint, userSshEntry, vmMetaData, vmUserData } from "./vm-content.mjs";
 
 const config = {
@@ -37,7 +38,7 @@ test("VM-R1, R2: an overlay on the base image with the project's disk cap, a see
   assert.deepEqual(plan.stops, []);
   assert.deepEqual(types(plan), ["createOverlay", "writeSeed", "defineVm", "waitForVm"]);
   assert.deepEqual(plan.actions[0], { type: "createOverlay", backing: "/vm/nbs-base-20261201T1656Z.qcow2", path: "/vm/nbs-shop.qcow2", sizeGiB: 40 });
-  assert.deepEqual(plan.actions[2], { type: "defineVm", name: "nbs-shop", disk: "/vm/nbs-shop.qcow2", seedIso: "/vm/nbs-shop.seed.iso", memoryMiB: 4096, vcpus: 4, osVariant: "ubuntu24.04" });
+  assert.deepEqual(plan.actions[2], { type: "defineVm", name: "nbs-shop", disk: "/vm/nbs-shop.qcow2", seedIso: "/vm/nbs-shop.seed.iso", memoryMiB: 4096, vcpus: 4, osVariant: "ubuntu24.04", cpu: "host-passthrough" });
   assert.equal(plan.actions[3].pushKeyFile, "/vm/nbs-shop.push.pub");
 });
 
@@ -50,6 +51,48 @@ test("VM-R1: an existing VM is never recreated; a disk without its VM stops the 
   assert.deepEqual(existing.actions, []);
   assert.match(existing.notes[0], /already exists/);
   assert.match(planCreateVm(config, { ...facts, diskExists: true }, stamp).stops[0], /nbs-shop\.qcow2 exists/);
+});
+
+test("DEV-R2: every VM gets the host's CPU, VMX included, whatever virt-install's default", () => {
+  const defineVm = planCreateVm(config, facts, stamp).actions.find((action) => action.type === "defineVm");
+  assert.equal(defineVm.cpu, "host-passthrough");
+  assert.match(describeAction(defineVm), /host CPU \(host-passthrough\)/);
+});
+
+test("DEV-R3: virsh dominfo gives the VM's vCPUs and memory", () => {
+  const dominfo = "Id:             1\nName:           nbs-shop\nCPU(s):         4\nMax memory:     4194304 KiB\nUsed memory:    4194304 KiB\n";
+  assert.deepEqual(parseDomainInfo(dominfo), { vcpus: 4, memoryMiB: 4096 });
+  assert.equal(parseDomainInfo("garbage"), null);
+});
+
+test("DEV-R3: an existing VM sized as configured gets no resize note", () => {
+  const plan = planCreateVm(config, { ...facts, domainExists: true, domainInfo: { vcpus: 4, memoryMiB: 4096 } }, stamp);
+  assert.deepEqual(plan.actions, []);
+  assert.equal(plan.notes.length, 1);
+});
+
+test("DEV-R3: an existing VM sized otherwise is left alone; the virsh commands for the next boot are printed", () => {
+  const plan = planCreateVm(config, { ...facts, domainExists: true, domainInfo: { vcpus: 2, memoryMiB: 2048 } }, stamp);
+  assert.deepEqual(plan.actions, []);
+  const text = plan.notes.join("\n");
+  assert.match(text, /nbs-shop has 2 vCPUs and 2048 MiB; the config says 4 vCPUs and 4096 MiB/);
+  assert.match(text, /virsh --connect qemu:\/\/\/system setmaxmem nbs-shop 4096M --config/);
+  assert.match(text, /virsh --connect qemu:\/\/\/system setmem nbs-shop 4096M --config/);
+  assert.match(text, /virsh --connect qemu:\/\/\/system setvcpus nbs-shop 4 --config --maximum/);
+  assert.match(text, /virsh --connect qemu:\/\/\/system setvcpus nbs-shop 4 --config\b(?! --maximum)/);
+  assert.match(text, /shut the VM down and start it again/);
+});
+
+test("DEV-R3: only what differs is printed", () => {
+  const text = planCreateVm(config, { ...facts, domainExists: true, domainInfo: { vcpus: 4, memoryMiB: 2048 } }, stamp).notes.join("\n");
+  assert.match(text, /setmem nbs-shop 4096M/);
+  assert.doesNotMatch(text, /setvcpus/);
+});
+
+test("DEV-R3: an existing VM whose size can't be read is still left alone, with no resize note", () => {
+  const plan = planCreateVm(config, { ...facts, domainExists: true, domainInfo: null }, stamp);
+  assert.deepEqual(plan.actions, []);
+  assert.doesNotMatch(plan.notes.join("\n"), /virsh/);
 });
 
 test("VM-R1: unknown project, no base image, no SSH key or a missing tool stop the script", () => {

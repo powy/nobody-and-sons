@@ -242,7 +242,7 @@ const verifyImage = async ({ path, sha256 }) => {
 };
 
 // VM-R1, R2: a persistent VM that starts with the host, its disk an overlay with discard (the file shrinks when the guest trims).
-const defineVm = ({ name, disk, seedIso, memoryMiB, vcpus, osVariant }) => {
+const defineVm = ({ name, disk, seedIso, memoryMiB, vcpus, osVariant, cpu }) => {
   tool(
     "virt-install",
     [
@@ -252,6 +252,7 @@ const defineVm = ({ name, disk, seedIso, memoryMiB, vcpus, osVariant }) => {
       "--autostart",
       "--memory", String(memoryMiB),
       "--vcpus", String(vcpus),
+      "--cpu", cpu,
       "--os-variant", osVariant,
       "--disk", `path=${disk},format=qcow2,bus=virtio,discard=unmap`,
       "--disk", `path=${seedIso},device=cdrom`,

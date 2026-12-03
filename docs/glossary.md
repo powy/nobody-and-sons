@@ -7,7 +7,7 @@ One concept, one name, everywhere: in code, specs, tests, UI and conversations (
 | Host | The physical machine that runs the VMs, the bare repos and the archive | `host` | "server", "machine" |
 | VM | The virtual machine where one project's agents work, one VM per project | `vm` | "box", "sandbox", "container" (Docker containers run inside the VM) |
 | nbs dev VM | The VM of the factory's own repo, `nbs-nobody-and-sons` (ADR-0007, ADR-0008) | `vm` of project `nobody-and-sons` | "factory VM" (the factory runs on the host) |
-| Test-host profile | The extra capabilities of the nbs dev VM: nested libvirt and a host copy to run the factory's scripts against (ADR-0008) | to set in its spec | "dev mode" |
+| Test-host profile | The extra capabilities of the nbs dev VM: nested libvirt and a host copy to run the factory's scripts against (ADR-0008) | `testHost` (`projects.<name>.testHost`) | "dev mode" |
 | Host copy | A stand-in for the host inside the nbs dev VM, with its own `factory` user, root folder and test VMs; holds no real credential | to set in its spec | "staging", "the host" |
 | Base image | The credential-free Ubuntu image every VM is created from; rebuilt as a new file, never changed in place | `baseImage` | "template", "golden image" |
 | `factory` | The host's service account that receives pushes from the VMs and runs the hourly service | `factory` | `nobody` (a Linux system user) |

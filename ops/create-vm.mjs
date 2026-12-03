@@ -8,7 +8,7 @@ import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { REQUIRED_TOOLS, parseNetworkAddress, planCreateVm, vmPaths } from "./lib/create-vm-plan.mjs";
+import { REQUIRED_TOOLS, parseDomainInfo, parseNetworkAddress, planCreateVm, vmPaths } from "./lib/create-vm-plan.mjs";
 import { parsePoolActive, parsePoolPath, stampOf } from "./lib/base-image-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { applyPlan, findCommand, quietly } from "./lib/host.mjs";
@@ -52,6 +52,8 @@ const observe = (config, commandLine) => {
   const pool = observePool(config.libvirtPool);
   const commands = Object.fromEntries(REQUIRED_TOOLS.map((name) => [name, findCommand(name)]));
   const paths = pool.path ? vmPaths(pool.path, commandLine.project) : null;
+  // One read tells both whether the VM exists and its current size (DEV-R3).
+  const dominfo = quietly(() => tool("virsh", ["--connect", LIBVIRT_URI, "dominfo", vmName(commandLine.project)], { quiet: true }), null);
   return {
     projectName: commandLine.project,
     commands,
@@ -59,7 +61,8 @@ const observe = (config, commandLine) => {
     poolFiles: pool.path ? readdirSync(pool.path) : [],
     image: commandLine.image,
     imageError: commandLine.image && !existsSync(commandLine.image) ? `--image ${commandLine.image}: no such file` : null,
-    domainExists: quietly(() => (tool("virsh", ["--connect", LIBVIRT_URI, "dominfo", vmName(commandLine.project)], { quiet: true }), true), false),
+    domainExists: dominfo !== null,
+    domainInfo: dominfo === null ? null : parseDomainInfo(dominfo),
     diskExists: paths ? existsSync(paths.disk) : false,
     userPublicKey: readUserKey(),
     userPublicKeyPath: USER_KEY,

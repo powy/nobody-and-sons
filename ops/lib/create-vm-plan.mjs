@@ -27,6 +27,37 @@ export const parseNetworkAddress = (xml) => xml.match(/<ip\s+address=['"]([0-9.]
 /** The VM's IPv4 address, from `virsh domifaddr` (lease source). */
 export const parseDomainAddress = (text) => text.match(/ipv4\s+([0-9.]+)\/\d+/)?.[1] ?? null;
 
+/** The VM's vCPUs and memory, from `virsh dominfo` (DEV-R3), or null when unreadable. */
+export const parseDomainInfo = (text) => {
+  const vcpus = text.match(/^CPU\(s\):\s+(\d+)\s*$/m)?.[1];
+  const memoryKiB = text.match(/^Max memory:\s+(\d+) KiB\s*$/m)?.[1];
+  return vcpus && memoryKiB ? { vcpus: Number(vcpus), memoryMiB: Math.round(Number(memoryKiB) / 1024) } : null;
+};
+
+// Must match LIBVIRT_URI in ./libvirt.mjs, which this pure module doesn't import (it does I/O).
+const VIRSH = "virsh --connect qemu:///system";
+
+/**
+ * DEV-R3, DEV-Q6: an existing VM is never changed; when its size differs from the config,
+ * the commands that apply the config at its next boot are printed for the user.
+ */
+const resizeNotes = (name, actual, wanted) => {
+  if (!actual) return [];
+  const memoryDiffers = actual.memoryMiB !== wanted.memoryMiB;
+  const vcpusDiffer = actual.vcpus !== wanted.vcpus;
+  if (!memoryDiffers && !vcpusDiffer) return [];
+  return [
+    [
+      `${name} has ${actual.vcpus} vCPUs and ${actual.memoryMiB} MiB; the config says ${wanted.vcpus} vCPUs and ${wanted.memoryMiB} MiB. To apply it, run:`,
+      ...(memoryDiffers ? [`      ${VIRSH} setmaxmem ${name} ${wanted.memoryMiB}M --config`, `      ${VIRSH} setmem ${name} ${wanted.memoryMiB}M --config`] : []),
+      ...(vcpusDiffer ? [`      ${VIRSH} setvcpus ${name} ${wanted.vcpus} --config --maximum`, `      ${VIRSH} setvcpus ${name} ${wanted.vcpus} --config`] : []),
+      "    then shut the VM down and start it again (a reboot from inside keeps the old size).",
+      "    Already ran them? The running VM still shows its old size until that restart.",
+    ].join("\n"), // one note: formatPlan prefixes only its first line, hence the indents
+
+  ];
+};
+
 /** Paths of one project VM, all in the pool's folder. */
 export const vmPaths = (poolPath, project) => {
   const name = vmName(project);
@@ -61,7 +92,8 @@ const planChecks = (config, project, facts, imagePath) => {
  * @param {object} config parsed config (ops/lib/config.mjs)
  * @param {object} facts projectName, commands, pool ({path, active, writable} or {error}), poolFiles (names),
  *   image (an explicit image path or null), imageError, domainExists, diskExists, userPublicKey, userPublicKeyPath,
- *   userKeyUsable (false when the key has a passphrase and ssh-agent doesn't hold it), hostAddress
+ *   userKeyUsable (false when the key has a passphrase and ssh-agent doesn't hold it), hostAddress,
+ *   domainInfo (parseDomainInfo's value for an existing VM, or null)
  * @param {string} stamp UTC stamp (stampOf)
  */
 export const planCreateVm = (config, facts, stamp) => {
@@ -71,11 +103,18 @@ export const planCreateVm = (config, facts, stamp) => {
   const stops = planChecks(config, project, facts, imagePath);
   if (stops.length) return { ...emptyPlan(), stops };
   const paths = vmPaths(facts.pool.path, project.name);
-  if (facts.domainExists) return { ...emptyPlan(), notes: [`${paths.name} already exists: it is never recreated (VM-R1). To start over, remove it by hand first.`] };
+  const { vcpus, memoryGiB, diskGiB } = project.vm;
+  if (facts.domainExists)
+    return {
+      ...emptyPlan(),
+      notes: [
+        `${paths.name} already exists: it is never recreated (VM-R1). To start over, remove it by hand first.`,
+        ...resizeNotes(paths.name, facts.domainInfo, { vcpus, memoryMiB: memoryGiB * 1024 }),
+      ],
+    };
   if (facts.diskExists) return { ...emptyPlan(), stops: [`${paths.disk} exists but no VM uses it: move it away by hand (it may hold work) and run again`] };
   // VM-D5: create-vm logs into the new VM without a terminal, so it can't ask for a passphrase.
   if (facts.userKeyUsable === false) return { ...emptyPlan(), stops: [`your SSH key ${facts.userPublicKeyPath.replace(/\.pub$/, "")} can't be used without a terminal: load it with ssh-add (VM-D5)`] };
-  const { vcpus, memoryGiB, diskGiB } = project.vm;
   return {
     ...emptyPlan(),
     actions: [
@@ -87,7 +126,7 @@ export const planCreateVm = (config, facts, stamp) => {
         userData: vmUserData({ project: project.name, userPublicKey: facts.userPublicKey, hostAddress: facts.hostAddress }),
         metaData: vmMetaData(project.name, stamp),
       },
-      { type: "defineVm", name: paths.name, disk: paths.disk, seedIso: paths.seedIso, memoryMiB: memoryGiB * 1024, vcpus, osVariant: "ubuntu24.04" },
+      { type: "defineVm", name: paths.name, disk: paths.disk, seedIso: paths.seedIso, memoryMiB: memoryGiB * 1024, vcpus, osVariant: "ubuntu24.04", cpu: "host-passthrough" }, // DEV-R2: nested KVM, pinned
       { type: "waitForVm", name: paths.name, pushKeyFile: paths.pushKey, knownHostsFile: paths.knownHosts, timeoutMinutes: BOOT_TIMEOUT_MINUTES },
     ],
     notes: [`base image: ${imagePath}`],

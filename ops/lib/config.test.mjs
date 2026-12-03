@@ -84,7 +84,7 @@ test("HOST-R2: a file that is not a JSON object is refused", () => {
 
 test("HOST-R7: projects are parsed with their GitHub owner and repo", () => {
   const result = parse({ projects: { shop: { github: "someone/shop-app" } } });
-  assert.deepEqual(result.config.projects, [{ name: "shop", owner: "someone", repo: "shop-app", vm: { vcpus: 4, memoryGiB: 4, diskGiB: 40 } }]);
+  assert.deepEqual(result.config.projects, [{ name: "shop", owner: "someone", repo: "shop-app", vm: { vcpus: 4, memoryGiB: 4, diskGiB: 40 }, testHost: false }]);
 });
 
 test("HOST-R7: a project name must be lowercase letters, digits and dashes, starting with a letter", () => {
@@ -170,6 +170,16 @@ test("IMG-R9: the dotfiles source is optional, and an absolute path when set", (
 test("VM-R2: a project's VM sizes override the host defaults key by key", () => {
   const result = parse({ vm: { vcpus: 2 }, projects: { shop: { github: "someone/shop", vm: { memoryGiB: 6 } } } });
   assert.deepEqual(result.config.projects[0].vm, { vcpus: 2, memoryGiB: 6, diskGiB: 40 });
+});
+
+test("DEV-R1: testHost turns the profile on for one project, off by default", () => {
+  const result = parse({ projects: { factory: { github: "someone/factory", testHost: true }, shop: { github: "someone/shop" } } });
+  assert.deepEqual(result.config.projects.map((project) => [project.name, project.testHost]), [["factory", true], ["shop", false]]);
+});
+
+test("DEV-R1: testHost must be true or false", () => {
+  const result = parse({ projects: { shop: { github: "someone/shop", testHost: "yes" } } });
+  assert.deepEqual(result.errors.map((error) => [error.key, error.reason]), [["projects.shop.testHost", "must be true or false"]]);
 });
 
 test("VM-R2: VM sizes are whole numbers in range, with known keys only", () => {
