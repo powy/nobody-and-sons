@@ -81,6 +81,7 @@ const nextSteps = (project, poolPath) => {
     userSshEntry(project, address, paths.knownHosts),
     "",
     `Its push key (public half) is in ${paths.pushKey}; authorizing it on the host is the next step (VM-R4).`,
+    `It doesn't start with the host (ADR-0009): whenever it is stopped, start it with virsh --connect qemu:///system start ${paths.name}`,
   ].join("\n");
 };
 

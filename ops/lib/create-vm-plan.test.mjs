@@ -33,12 +33,12 @@ test("VM-R1: the newest published base image is used; one without its manifest i
   assert.equal(newestBaseImage(["a.qcow2"]), null);
 });
 
-test("VM-R1, R2: an overlay on the base image with the project's disk cap, a seed, a VM that starts with the host", () => {
+test("VM-R1, R2: an overlay on the base image with the project's disk cap, a seed, a VM started by hand", () => {
   const plan = planCreateVm(config, facts, stamp);
   assert.deepEqual(plan.stops, []);
   assert.deepEqual(types(plan), ["createOverlay", "writeSeed", "defineVm", "waitForVm"]);
   assert.deepEqual(plan.actions[0], { type: "createOverlay", backing: "/vm/nbs-base-20261201T1656Z.qcow2", path: "/vm/nbs-shop.qcow2", sizeGiB: 40 });
-  assert.deepEqual(plan.actions[2], { type: "defineVm", name: "nbs-shop", disk: "/vm/nbs-shop.qcow2", seedIso: "/vm/nbs-shop.seed.iso", memoryMiB: 4096, vcpus: 4, osVariant: "ubuntu24.04", cpu: "host-passthrough" });
+  assert.deepEqual(plan.actions[2], { type: "defineVm", name: "nbs-shop", disk: "/vm/nbs-shop.qcow2", seedIso: "/vm/nbs-shop.seed.iso", memoryMiB: 4096, vcpus: 4, osVariant: "ubuntu24.04", cpu: "host-passthrough", autostart: false });
   assert.equal(plan.actions[3].pushKeyFile, "/vm/nbs-shop.push.pub");
 });
 
@@ -57,6 +57,13 @@ test("DEV-R2: every VM gets the host's CPU, VMX included, whatever virt-install'
   const defineVm = planCreateVm(config, facts, stamp).actions.find((action) => action.type === "defineVm");
   assert.equal(defineVm.cpu, "host-passthrough");
   assert.match(describeAction(defineVm), /host CPU \(host-passthrough\)/);
+});
+
+test("VM-R2, ADR-0009: a new VM doesn't start with the host, and the plan says so", () => {
+  const defineVm = planCreateVm(config, facts, stamp).actions.find((action) => action.type === "defineVm");
+  assert.equal(defineVm.autostart, false);
+  assert.match(describeAction(defineVm), /doesn't start with the host/);
+  assert.doesNotMatch(describeAction(defineVm), /starts with the host/);
 });
 
 test("DEV-R3: virsh dominfo gives the VM's vCPUs and memory", () => {
