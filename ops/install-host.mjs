@@ -1,20 +1,27 @@
 #!/usr/bin/env node
 // Prepares this machine for the factory (spec docs/specs/HOST-host-install.md, HOST-S2):
-// prerequisites, the factory's Node in /opt/nbs, the `factory` account, the root folder.
+// prerequisites, the factory's Node in /opt/nbs, the `factory` account, the root folder;
+// and the VMs' access to the host: the gate's git-shell commands, the SSH server on libvirt's bridge (VM-R6, VM-Q7).
 // Safe to run again: it plans only what is missing or wrong.
 //
 // Usage: node ops/install-host.mjs [--host <name>] [--dry-run]
 //   First run, with your own Node:  sudo "$(mise which node)" ops/install-host.mjs
-import { existsSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
+import { parseNetworkAddress } from "./lib/create-vm-plan.mjs";
 import { applyPlan, findCommand, isRoot, observeLink, observePath, readAccounts, readFileText } from "./lib/host.mjs";
-import { GIT_SHELL_COMMANDS_DIR, NODE_BASE_DESIRED, hostPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
-import { FACTORY_HOME, NODE_LINK } from "./lib/layout.mjs";
+import { NODE_BASE_DESIRED, hostPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
+import { AUTHORIZED_KEYS, NODE_LINK } from "./lib/layout.mjs";
+import { LIBVIRT_URI, tool } from "./lib/libvirt.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { parseOsRelease, parseShells } from "./lib/system-files.mjs";
+import { GIT_SHELL_COMMANDS_DIR, SSHD_CONFIG_PATH, SSH_SERVER_DIRS, SSH_SOCKET_DROPIN_PATH, gateCommandFiles } from "./lib/vm-access-plan.mjs";
+
+const GATE_SOURCE = new URL("./gate/git-gate.mjs", import.meta.url);
 
 const USAGE = "Usage: node ops/install-host.mjs [--host <name>] [--dry-run]";
 
@@ -27,10 +34,49 @@ const parseCommandLine = (args) => {
   }
 };
 
+// The folder and its files, as planGateCommands expects them (VM-Q7).
+const observeGateCommands = (gateSource, accounts) => {
+  const dir = observePath(GIT_SHELL_COMMANDS_DIR, accounts);
+  if (!dir.exists || dir.kind !== "dir") return { dir, names: [], files: {} };
+  const files = gateCommandFiles(gateSource).map(({ name, path }) => {
+    const observed = observePath(path, accounts);
+    return [name, observed.kind === "file" ? { ...observed, content: readFileText(path) } : { ...observed, content: null }];
+  });
+  return { dir, names: readdirSync(GIT_SHELL_COMMANDS_DIR), files: Object.fromEntries(files) };
+};
+
+// libvirt's bridge address, or why it can't be read (no libvirt or no network yet on a fresh host).
+const observeHostAddress = () => {
+  if (!findCommand("virsh")) return { hostAddress: null, hostAddressError: "virsh is not installed yet" };
+  try {
+    const xml = tool("virsh", ["--connect", LIBVIRT_URI, "net-dumpxml", "default"], { quiet: true });
+    return { hostAddress: parseNetworkAddress(xml), hostAddressError: null };
+  } catch (error) {
+    return { hostAddress: null, hostAddressError: (error.stderr?.toString() || error.message).trim().split("\n")[0] };
+  }
+};
+
+// `systemctl is-enabled` exits 1 for a disabled unit and prints its state; null when it can't tell.
+const unitState = (unit) => {
+  const result = spawnSync("systemctl", ["is-enabled", unit], { encoding: "utf8" });
+  return result.stdout?.trim() || null;
+};
+
+// What the VMs' SSH server has (VM-R6). The socket matters only once sshd is installed (VM-D17).
+const observeSsh = (accounts) => ({
+  ...observeHostAddress(),
+  sshdInstalled: Boolean(findCommand("sshd")),
+  socketEnabled: findCommand("sshd") ? unitState("ssh.socket") === "enabled" : null,
+  sshdConfigText: readFileText(SSHD_CONFIG_PATH),
+  socketDropInText: readFileText(SSH_SOCKET_DROPIN_PATH),
+  paths: Object.fromEntries(SSH_SERVER_DIRS.map((path) => [path, observePath(path, accounts)])),
+});
+
 const observeHost = (config) => {
   const accounts = readAccounts();
   const release = nodeReleasePaths(config, process.arch);
-  const pathsToObserve = [NODE_BASE_DESIRED.path, parentOf(config.root), ...hostPaths(config.root).map((desired) => desired.path), release.bin, GIT_SHELL_COMMANDS_DIR];
+  const gateSource = readFileSync(GATE_SOURCE, "utf8");
+  const pathsToObserve = [NODE_BASE_DESIRED.path, parentOf(config.root), ...hostPaths(config.root).map((desired) => desired.path), release.bin];
   return {
     platform: process.platform,
     arch: process.arch,
@@ -43,7 +89,10 @@ const observeHost = (config) => {
     invokingUser: isRoot() ? (process.env.SUDO_USER ?? null) : userInfo().username,
     paths: Object.fromEntries(pathsToObserve.map((path) => [path, observePath(path, accounts)])),
     nodeLink: observeLink(NODE_LINK),
-    authorizedKeys: readFileText(`${FACTORY_HOME}/.ssh/authorized_keys`),
+    authorizedKeys: readFileText(AUTHORIZED_KEYS),
+    gateSource,
+    gateCommands: observeGateCommands(gateSource, accounts),
+    ssh: observeSsh(accounts),
   };
 };
 

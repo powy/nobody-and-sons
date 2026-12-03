@@ -1,0 +1,182 @@
+// Pure core of the VMs' SSH access to the host (spec docs/specs/VM-project-vm.md, VM-R4, VM-R6):
+// - the gate's commands in factory's git-shell-commands (VM-Q7), installed by install-host;
+// - the host's SSH server, on libvirt's bridge only, for factory only (VM-R6, VM-Q2), installed by install-host;
+// - one VM's push key in factory's authorized_keys, restricted to the gate (VM-R4, HOST-D6), by authorize-vm.
+import { hookFileContent } from "../hooks/hook-file.mjs";
+import { AUTHORIZED_KEYS, FACTORY, FACTORY_HOME, NODE_BIN } from "./layout.mjs";
+import { combinePlans, emptyPlan, planPath } from "./plan.mjs";
+
+/**
+ * VM-Q7: the only commands git-shell may run for factory. Root-owned, so factory can't add one; git-shell
+ * runs `no-interactive-login` for a login without a command, and `git-gate` for the forced command of every key.
+ */
+export const GIT_SHELL_COMMANDS_DIR = `${FACTORY_HOME}/git-shell-commands`;
+const GATE_NAME = "git-gate";
+const NO_LOGIN_NAME = "no-interactive-login";
+const GATE_DIR_DESIRED = { path: GIT_SHELL_COMMANDS_DIR, kind: "dir", owner: "root", group: "root", mode: 0o755 };
+
+const NO_LOGIN_SCRIPT = `#!/bin/sh
+# Nobody & Sons (VM-Q7): run by git-shell when someone logs in as ${FACTORY} without a command.
+printf '%s\\n' '${FACTORY}: interactive login is not allowed; this account only takes git push and fetch from the VMs' >&2
+exit 128
+`;
+
+/**
+ * The files of git-shell-commands, in creation order.
+ * @param {string} gateSource content of ops/gate/git-gate.mjs
+ */
+export const gateCommandFiles = (gateSource) => {
+  const file = (name, content) => ({ name, path: `${GIT_SHELL_COMMANDS_DIR}/${name}`, kind: "file", owner: "root", group: "root", mode: 0o755, content });
+  return [file(GATE_NAME, hookFileContent(gateSource, NODE_BIN)), file(NO_LOGIN_NAME, NO_LOGIN_SCRIPT)];
+};
+
+// A managed file (HOST-R6): created when missing, put back to the current version when changed; a folder or
+// link in its place stops the script (planPath).
+const planManagedFile = (desired, observed = { exists: false }) => {
+  if (observed.exists && observed.kind === "file" && observed.content !== desired.content) return { ...emptyPlan(), actions: [{ type: "replaceFile", ...desired }] };
+  return planPath(desired, observed);
+};
+
+/**
+ * Plans factory's git-shell-commands: exactly the gate and no-interactive-login (VM-Q7).
+ * @param {{gateSource: string, gateCommands: {dir: object, names: string[], files: object}}} facts the folder as
+ *   observed (planPath's shape), the names it holds, and each file's {exists, content, owner, group, mode}
+ */
+export const planGateCommands = ({ gateSource, gateCommands }) => {
+  const dir = planPath(GATE_DIR_DESIRED, gateCommands.dir);
+  if (gateCommands.dir.unreadable || dir.stops.length) return dir;
+  const files = gateCommandFiles(gateSource);
+  const extra = gateCommands.names.filter((name) => !files.some((file) => file.name === name));
+  if (extra.length) {
+    const leftover = extra.some((name) => name.endsWith(".nbs-new")) ? " (a .nbs-new file is left by an interrupted run)" : "";
+    return { ...emptyPlan(), stops: [`${GIT_SHELL_COMMANDS_DIR} holds other files (${extra.join(", ")}): each would be a command for ${FACTORY}; remove them by hand${leftover}`] };
+  }
+  return combinePlans(dir, ...files.map(({ name, ...desired }) => planManagedFile(desired, gateCommands.files[name])));
+};
+
+export const SSHD_CONFIG_PATH = "/etc/ssh/sshd_config.d/10-nbs.conf";
+export const SSH_SOCKET_DROPIN_PATH = "/etc/systemd/system/ssh.socket.d/10-nbs.conf";
+/** The folders of the two files, for the shell to observe. */
+export const SSH_SERVER_DIRS = ["/etc/ssh/sshd_config.d", "/etc/systemd/system/ssh.socket.d"];
+
+/**
+ * VM-R6, VM-Q2: the host's sshd exists for the VMs only. On Ubuntu, ssh.socket listens in sshd's place and
+ * systemd's generator turns ListenAddress into the socket's address. The file is named 10- so it is read
+ * before the distribution's (sshd keeps the first value it reads).
+ * @param {string} hostAddress the host's address on libvirt's bridge
+ */
+export const sshdConfig = (hostAddress) =>
+  [
+    "# Nobody & Sons (docs/specs/VM-project-vm.md, VM-R6): the host's SSH server is only for the VMs' git push and fetch.",
+    `ListenAddress ${hostAddress}`,
+    `AllowUsers ${FACTORY}`,
+    "AuthenticationMethods publickey",
+    "PasswordAuthentication no",
+    "KbdInteractiveAuthentication no",
+    "PermitRootLogin no",
+    "",
+  ].join("\n");
+
+/** The bridge appears when libvirt starts its network, after ssh.socket at boot: FreeBind lets the socket bind anyway. */
+export const SSH_SOCKET_DROPIN = `# Nobody & Sons (VM-R6): listen on libvirt's bridge address before the bridge exists.
+[Socket]
+FreeBind=yes
+`;
+
+const ROOT_DIR = (path) => ({ path, kind: "dir", owner: "root", group: "root", mode: 0o755 });
+
+// The files are only read as text, so they are observed as present files (planPath checks no owner on them).
+const planConfigFile = (path, content, observedText) => {
+  const desired = { path, kind: "file", owner: "root", group: "root", mode: 0o644, content };
+  if (observedText === null || observedText === undefined) return { ...emptyPlan(), actions: [{ type: "createFile", ...desired }] };
+  return observedText === content ? emptyPlan() : { ...emptyPlan(), actions: [{ type: "replaceFile", ...desired }] };
+};
+
+const planSshPackage = (facts) => {
+  if (facts.sshdInstalled && facts.socketEnabled === false) return { ...emptyPlan(), stops: ["ssh.socket is disabled (sshd runs as ssh.service alone): the factory expects Ubuntu's socket activation (VM-D17); set the VMs' SSH server up by hand"] };
+  if (facts.sshdInstalled) return emptyPlan();
+  if (facts.debianFamily === false) return { ...emptyPlan(), stops: ["sshd is missing: install openssh-server and run again (VM-R6)"] };
+  return { ...emptyPlan(), actions: [{ type: "installPackages", packages: ["openssh-server"] }] };
+};
+
+// VM-D17: checked before anything restarts; a running ssh.service keeps the settings it started with, so it
+// stops before the socket restarts, and the next connection starts sshd with the new ones.
+const APPLY_SSH = [{ type: "checkSshdConfig" }, { type: "daemonReload" }, { type: "restartSocket", unit: "ssh.socket", service: "ssh.service" }];
+
+/**
+ * Plans the host's SSH server for the VMs (VM-R6). Its config is written before openssh-server is installed,
+ * so sshd never starts open to the network.
+ * @param {{hostAddress: string|null, hostAddressError?: string, debianFamily?: boolean, sshdInstalled: boolean,
+ *   sshdConfigText: string|null, socketDropInText: string|null, paths: object}} facts hostAddress is null until
+ *   libvirt's network exists (hostAddressError: why it couldn't be read)
+ */
+export const planSshServer = (facts) => {
+  if (!facts.hostAddress) {
+    const reason = facts.hostAddressError ? ` (${facts.hostAddressError})` : "";
+    return { ...emptyPlan(), notes: [`libvirt's network default has no address yet${reason}: the VMs' SSH server is set up when you run install-host again (VM-R6)`] };
+  }
+  const changes = combinePlans(
+    ...SSH_SERVER_DIRS.map((path) => planPath(ROOT_DIR(path), facts.paths[path] ?? { exists: false })),
+    planConfigFile(SSHD_CONFIG_PATH, sshdConfig(facts.hostAddress), facts.sshdConfigText),
+    planConfigFile(SSH_SOCKET_DROPIN_PATH, SSH_SOCKET_DROPIN, facts.socketDropInText),
+    planSshPackage(facts),
+  );
+  if (changes.stops.length) return { ...emptyPlan(), stops: changes.stops };
+  if (!changes.actions.length) return changes;
+  return combinePlans(changes, { ...emptyPlan(), actions: APPLY_SSH });
+};
+
+// An OpenSSH ed25519 public key, as create-vm saved it: it goes into authorized_keys after the forced command.
+const ED25519_KEY = /^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( [A-Za-z0-9@._:-]+)?$/;
+// The root folder is written into the forced command: no quote, no space.
+const SAFE_ROOT = /^\/[A-Za-z0-9/._-]+$/;
+
+/** HOST-D6, VM-R4: a VM's key line, restricted to the gate for its project. */
+export const authorizedKeyLine = (project, root, publicKey) => `restrict,command="${GATE_NAME} ${project} ${root}" ${publicKey}`;
+
+const parentOf = (path) => path.slice(0, path.lastIndexOf("/"));
+
+const keyBody = (line) => line.match(/(ssh-[a-z0-9-]+ [A-Za-z0-9+/]+={0,2})/)?.[1] ?? null;
+
+const parsePushKey = (text) => {
+  const lines = (text ?? "").split("\n").map((line) => line.trim()).filter(Boolean);
+  return lines.length === 1 && ED25519_KEY.test(lines[0]) ? lines[0] : null;
+};
+
+const authorizeChecks = (config, project, facts, pushKey) => [
+  ...(project ? [] : [`unknown project ${facts.projectName}: declare it in the host file (projects.<name>.github)`]),
+  ...(SAFE_ROOT.test(config.root) ? [] : [`paths.root ${config.root} can't be written in a forced command (letters, digits, / . _ - only)`]),
+  ...(facts.poolError ? [`libvirt pool ${config.libvirtPool}: ${facts.poolError} (is your user in group libvirt?)`] : []),
+  ...(project && !facts.poolError && facts.pushKeyText === null ? [`no push key at ${facts.pushKeyFile}: it is saved by create-vm`] : []),
+  ...(project && facts.pushKeyText === undefined ? [`${facts.pushKeyFile} can't be read by you: run with sudo`] : []),
+  ...(project && typeof facts.pushKeyText === "string" && !pushKey ? [`${facts.pushKeyFile} is not one ed25519 public key: recreate it with create-vm`] : []),
+  // HOST-F4: factory owns its home; root must not append through a .ssh it replaced with a link.
+  ...(facts.sshDir?.exists && facts.sshDir.kind !== "dir" ? [`${parentOf(AUTHORIZED_KEYS)} is not a folder (${facts.sshDir.kind}): check it by hand`] : []),
+  ...(facts.gateInstalled ? [] : [`the gate is not installed (${GIT_SHELL_COMMANDS_DIR}/${GATE_NAME}): run install-host first`]),
+  ...(facts.authorizedKeys === null ? [`${AUTHORIZED_KEYS} is missing: run install-host first`] : []),
+];
+
+/**
+ * The plan that lets one project's VM push to and fetch from its bare repo (VM-R4, pure).
+ * @param {{root: string, libvirtPool: string, projects: object[]}} config parsed config (ops/lib/config.mjs)
+ * @param {{projectName: string, poolError: string|null, pushKeyText: string|null, pushKeyFile: string,
+ *   authorizedKeys: string|null|undefined, gateInstalled: boolean}} facts authorizedKeys is null when missing,
+ *   undefined when it can't be read (without root)
+ */
+export const planAuthorizeVm = (config, facts) => {
+  const project = config.projects.find((candidate) => candidate.name === facts.projectName);
+  const pushKey = parsePushKey(facts.pushKeyText);
+  const stops = authorizeChecks(config, project, facts, pushKey);
+  if (stops.length) return { ...emptyPlan(), stops };
+  const line = authorizedKeyLine(project.name, config.root, pushKey);
+  const append = { type: "appendLine", path: AUTHORIZED_KEYS, line };
+  if (facts.authorizedKeys === undefined || facts.sshDir?.unreadable) {
+    return { ...emptyPlan(), actions: [append], notes: [`${parentOf(AUTHORIZED_KEYS)} can't be checked without root: run with sudo to see whether the key is already there`] };
+  }
+  const lines = facts.authorizedKeys.split("\n").map((entry) => entry.trim()).filter((entry) => entry && !entry.startsWith("#"));
+  if (lines.includes(line)) return emptyPlan();
+  if (lines.some((entry) => keyBody(entry) === keyBody(pushKey))) return { ...emptyPlan(), stops: [`this key is already in ${AUTHORIZED_KEYS} with another restriction: fix that line by hand`] };
+  const ownCommand = `command="${GATE_NAME} ${project.name} `;
+  if (lines.some((entry) => entry.includes(ownCommand))) return { ...emptyPlan(), stops: [`${AUTHORIZED_KEYS} has another key for ${project.name} (an earlier VM?): remove its line by hand, then run again`] };
+  return { ...emptyPlan(), actions: [append] };
+};

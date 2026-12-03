@@ -86,6 +86,10 @@ export const describeAction = (action) => {
       return `start ${action.unit} at every boot, required by libvirtd: systemctl reenable ${action.unit}`;
     case "restartUnit":
       return `load the rules now, in one transaction: systemctl reload-or-restart ${action.unit}`;
+    case "checkSshdConfig":
+      return "check the SSH server's whole config before applying it: sshd -t";
+    case "restartSocket":
+      return `apply the new SSH settings: systemctl stop ${action.service} (a running sshd keeps its old ones), then systemctl restart ${action.unit}`;
     case "stopUnit":
       return `delete the factory's tables, leaving libvirt running: systemctl stop --job-mode=ignore-dependencies ${action.unit}`;
     case "disableUnit":
