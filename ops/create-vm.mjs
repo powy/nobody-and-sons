@@ -11,7 +11,7 @@ import { parseArgs } from "node:util";
 import { REQUIRED_TOOLS, parseNetworkAddress, planCreateVm, vmPaths } from "./lib/create-vm-plan.mjs";
 import { parsePoolActive, parsePoolPath, stampOf } from "./lib/base-image-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
-import { applyPlan, findCommand } from "./lib/host.mjs";
+import { applyPlan, findCommand, quietly } from "./lib/host.mjs";
 import { LIBVIRT_URI, applyVmAction, tool, userKeyUsable, virsh } from "./lib/libvirt.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { userSshEntry, vmName } from "./lib/vm-content.mjs";
@@ -33,14 +33,6 @@ const parseCommandLine = (args) => {
     return { ok: true, project: positionals[0], image: values.image ? resolve(values.image) : null, host: values.host, dryRun: Boolean(values["dry-run"]), help: Boolean(values.help) };
   } catch (error) {
     return { ok: false, error: error.message };
-  }
-};
-
-const quietly = (read, fallback) => {
-  try {
-    return read();
-  } catch {
-    return fallback;
   }
 };
 

@@ -4,6 +4,9 @@
 // - actions: what the shell applies, in order; each has a `type` and its parameters (see describeAction);
 // - notes: what the user should know or do by hand.
 
+/** UTC stamp to the second, naming one run's files (pull-vm-logs' history folder VM-D9, provision-vm's log). */
+export const runStamp = (date) => date.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+
 /** An empty plan. */
 export const emptyPlan = () => ({ stops: [], actions: [], notes: [] });
 

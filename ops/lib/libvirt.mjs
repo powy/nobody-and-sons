@@ -1,13 +1,13 @@
 // I/O side of the VM scripts: downloads, disk images, libvirt (docs/architecture.md: thin shell).
 // Runs as the user, through qemu:///system (group libvirt); never needs root.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { join } from "node:path";
 import { SECURE_PATH } from "./host.mjs";
-import { VM_SSH_OPTIONS, sshWaitHint } from "./vm-content.mjs";
+import { sshWaitHint, vmSshOptions } from "./vm-content.mjs";
 
 export const LIBVIRT_URI = "qemu:///system";
 
@@ -15,7 +15,7 @@ const DOWNLOAD_TIMEOUT_MS = 60 * 60 * 1000;
 const POLL_INTERVAL_MS = 15 * 1000;
 
 // VM-D5: SSH_AUTH_SOCK is passed on so that ssh can use the keys loaded in your ssh-agent.
-export const toolEnvironment = () => ({
+const toolEnvironment = () => ({
   PATH: SECURE_PATH,
   LANG: "C.UTF-8",
   HOME: process.env.HOME,
@@ -23,11 +23,58 @@ export const toolEnvironment = () => ({
 });
 
 /** Runs a tool with SECURE_PATH and returns its output (stderr goes to the console). */
-export const tool = (command, args, { capture = true, quiet = false } = {}) =>
+export const tool = (command, args, { capture = true, quiet = false, timeoutMs } = {}) =>
   execFileSync(command, args, {
     encoding: "utf8",
     env: toolEnvironment(),
     stdio: ["ignore", capture ? "pipe" : "inherit", quiet ? "pipe" : "inherit"],
+    ...(timeoutMs ? { timeout: timeoutMs } : {}),
+  });
+
+/** Most output kept from one streamed command, in the log and in memory; past it, the command is stopped. */
+const STREAM_MAX_BYTES = 10 * 1024 ** 2;
+/** Most stdout returned to the caller (only checks read it). */
+const CAPTURE_MAX_BYTES = 64 * 1024;
+
+/**
+ * Runs a tool whose output comes from a VM (VM-D16): each chunk is made printable, then shown and appended to
+ * logFile. Stopped after timeoutMs, or past STREAM_MAX_BYTES. Resolves with {status, stdout, stderr, stopped},
+ * stdout and stderr cut to CAPTURE_MAX_BYTES.
+ * @param {string} command
+ * @param {string[]} args
+ * @param {{logFile: string, timeoutMs: number, clean: (text: string) => string}} options
+ */
+export const toolStreamed = (command, args, { logFile, timeoutMs, clean }) =>
+  new Promise((resolve, reject) => {
+    const child = spawn(command, args, { env: toolEnvironment(), stdio: ["ignore", "pipe", "pipe"] });
+    const kept = { stdout: "", stderr: "" };
+    let total = 0;
+    let stopped = null;
+    const stop = (reason) => {
+      if (stopped) return;
+      stopped = reason;
+      appendFileSync(logFile, `\n[stopped: ${reason}]\n`);
+      child.kill("SIGTERM");
+    };
+    const timer = setTimeout(() => stop(`no end after ${Math.round(timeoutMs / 60000)} min`), timeoutMs);
+    const onData = (name, console) => (chunk) => {
+      total += chunk.length;
+      if (total > STREAM_MAX_BYTES) return stop(`more than ${STREAM_MAX_BYTES / 1024 ** 2} MiB of output`);
+      const text = clean(chunk.toString("utf8"));
+      console.write(text);
+      appendFileSync(logFile, text);
+      if (kept[name].length < CAPTURE_MAX_BYTES) kept[name] = (kept[name] + text).slice(0, CAPTURE_MAX_BYTES);
+    };
+    child.stdout.on("data", onData("stdout", process.stdout));
+    child.stderr.on("data", onData("stderr", process.stderr));
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on("close", (status) => {
+      clearTimeout(timer);
+      resolve({ status, ...kept, stopped });
+    });
   });
 
 export const virsh = (...args) => tool("virsh", ["--connect", LIBVIRT_URI, ...args]);
@@ -215,7 +262,6 @@ const defineVm = ({ name, disk, seedIso, memoryMiB, vcpus, osVariant }) => {
   );
 };
 
-const SSH_OPTIONS = VM_SSH_OPTIONS;
 
 /** The VM's IPv4 address from libvirt's DHCP leases, or null. */
 export const domainAddress = (name) => {
@@ -240,7 +286,7 @@ const waitForVm = async ({ name, pushKeyFile, knownHostsFile, timeoutMinutes }) 
           if (keys.trim()) writeFileSync(knownHostsFile, keys, { mode: 0o644 });
         }
         if (existsSync(knownHostsFile)) {
-          const pushKey = tool("ssh", [...SSH_OPTIONS, "-o", `UserKnownHostsFile=${knownHostsFile}`, `agent@${address}`, "cat .ssh/nbs_push.pub"], { quiet: true });
+          const pushKey = tool("ssh", [...vmSshOptions(knownHostsFile), `agent@${address}`, "cat .ssh/nbs_push.pub"], { quiet: true });
           if (/^ssh-ed25519 /.test(pushKey)) {
             writeFileSync(pushKeyFile, pushKey, { mode: 0o644 });
             console.log(`  ${name} answers at ${address}`);

@@ -2,8 +2,10 @@
 // the plan that copies a project VM's logs and director files into the host archive. The VM is never
 // changed, and nothing in the archive is deleted or overwritten (VM-D9).
 import { projectPaths } from "./layout.mjs";
-import { emptyPlan } from "./plan.mjs";
-import { VM_SSH_OPTIONS, vmName } from "./vm-content.mjs";
+import { emptyPlan, runStamp } from "./plan.mjs";
+import { vmName, vmSshOptions } from "./vm-content.mjs";
+
+export { runStamp };
 
 export const REQUIRED_TOOLS = ["virsh", "rsync", "ssh", "ssh-keygen", "ssh-add"];
 
@@ -12,9 +14,6 @@ const MAX_FILE_SIZE = "200M";
 
 /** Below this much free space in the archive folder's filesystem, nothing is copied. */
 export const MIN_FREE_BYTES = 5 * 1024 ** 3;
-
-/** UTC stamp to the second, naming one run's history folder (VM-D9). */
-export const runStamp = (date) => date.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
 
 /** Where one run keeps the archive's previous copies of the files it replaces: outside every tree the VM writes into. */
 export const historyDir = (dest, stamp) => `${dest}/history/${stamp}`;
@@ -49,7 +48,7 @@ export const rsyncArgs = ({ address, knownHostsFile, source, dest, stamp }) => [
   "--itemize-changes",
   "--info=skip1",
   "--rsh",
-  ["ssh", ...VM_SSH_OPTIONS, "-o", `UserKnownHostsFile=${knownHostsFile}`].join(" "),
+  ["ssh", ...vmSshOptions(knownHostsFile)].join(" "),
   `agent@${address}:${source.from}`,
   `${dest}/${source.to}/`,
 ];

@@ -2,10 +2,10 @@
 // Checks out a project in its VM and gets it ready for its agents (spec docs/specs/VM-project-vm.md, VM-R7, VM-R9):
 // the clone from the project's bare repo, its runtimes (mise), the project kit, and proof that Claude works.
 // Runs as you, over SSH to agent@<vm>: no sudo. Each step already done is skipped, so a run resumes after a failure.
-// The VM's state is read with one read-only SSH call, also with --dry-run. The output is kept in a log file.
+// The VM's state is read with one read-only SSH call, also with --dry-run (VM-D13). The output is kept in a log file.
+// Everything the VM prints is made printable before it reaches your terminal or the log (VM-D16).
 //
 // Usage: node ops/provision-vm.mjs <project> [--host <name>] [--dry-run]
-import { spawn } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
@@ -14,22 +14,24 @@ import { parseArgs } from "node:util";
 import { parsePoolPath } from "./lib/base-image-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { parseNetworkAddress, vmPaths } from "./lib/create-vm-plan.mjs";
-import { applyPlan, findCommand } from "./lib/host.mjs";
-import { LIBVIRT_URI, domainAddress, tool, toolEnvironment, userKeyUsable, virsh } from "./lib/libvirt.mjs";
-import { formatPlan } from "./lib/plan.mjs";
-import { runStamp } from "./lib/pull-logs-plan.mjs";
+import { applyPlan, findCommand, quietly } from "./lib/host.mjs";
+import { LIBVIRT_URI, domainAddress, tool, toolStreamed, userKeyUsable, virsh } from "./lib/libvirt.mjs";
+import { describeAction, formatPlan, runStamp } from "./lib/plan.mjs";
 import {
   HOST_KEY_FILE,
+  PROBE_TIMEOUT_MS,
   REQUIRED_TOOLS,
+  claudeAnswered,
+  claudeNeedsLogin,
   copyKitArgs,
   loginShell,
   parseProbe,
   planProvisionVm,
   probeScript,
   provisionLogPath,
-  sshCommand,
+  reachChecks,
 } from "./lib/provision-vm-plan.mjs";
-import { vmName } from "./lib/vm-content.mjs";
+import { printable, vmName, vmSshOptions } from "./lib/vm-content.mjs";
 
 const USAGE = "Usage: node ops/provision-vm.mjs <project> [--host <name>] [--dry-run]";
 const FAILURE_HINT = "Nothing is undone. Fix the cause and run again: the steps already done are skipped.";
@@ -50,85 +52,74 @@ const parseCommandLine = (args) => {
   }
 };
 
-const quietly = (read, fallback) => {
-  try {
-    return read();
-  } catch {
-    return fallback;
-  }
-};
-
 const lastLine = (text) => String(text ?? "").trim().split("\n").filter(Boolean).at(-1) ?? "";
 
 // One read-only SSH call: the VM's state as key=value lines (parseProbe).
 const readVmState = ({ project, address, knownHostsFile, hostAddress }) => {
   try {
-    const output = tool("ssh", [...sshCommand(knownHostsFile).slice(1), `agent@${address}`, loginShell(probeScript({ project, hostAddress }))], { quiet: true });
+    const output = tool("ssh", [...vmSshOptions(knownHostsFile), `agent@${address}`, loginShell(probeScript({ project, hostAddress }))], { quiet: true, timeoutMs: PROBE_TIMEOUT_MS });
     const parsed = parseProbe(output);
     return parsed.ok ? { probe: parsed.value, probeError: null } : { probe: null, probeError: parsed.error };
   } catch (error) {
-    return { probe: null, probeError: lastLine(error.stderr) || error.message };
+    return { probe: null, probeError: printable(lastLine(error.stderr) || error.message) };
   }
 };
 
+// The host's side first; the VM is contacted only when nothing stops the script before (reachChecks).
 const observe = (config, commandLine) => {
   const name = vmName(commandLine.project);
   const commands = Object.fromEntries(REQUIRED_TOOLS.map((command) => [command, findCommand(command)]));
   const poolPath = quietly(() => parsePoolPath(virsh("pool-dumpxml", config.libvirtPool)), null);
   const knownHostsFile = poolPath ? vmPaths(poolPath, commandLine.project).knownHosts : null;
   const domainRunning = quietly(() => tool("virsh", ["--connect", LIBVIRT_URI, "domstate", name], { quiet: true }).trim() === "running", false);
-  const address = domainRunning ? domainAddress(name) : null;
-  const hostAddress = quietly(() => parseNetworkAddress(virsh("net-dumpxml", "default")), null);
   const facts = {
     projectName: commandLine.project,
     commands,
     domainRunning,
-    address,
+    address: domainRunning ? domainAddress(name) : null,
     knownHostsFile,
     knownHostsExists: Boolean(knownHostsFile) && existsSync(knownHostsFile),
     poolError: poolPath ? null : "not found, not readable, or not a directory pool",
     userKeyUsable: userKeyUsable(USER_KEY, commands),
-    hostAddress,
+    hostAddress: quietly(() => parseNetworkAddress(virsh("net-dumpxml", "default")), null),
     hostKey: quietly(() => readFileSync(HOST_KEY_FILE, "utf8"), null),
     kitDir: KIT_DIR,
   };
-  const reachable = commands.ssh && address && facts.knownHostsExists && facts.userKeyUsable !== false && hostAddress;
-  return { ...facts, ...(reachable ? readVmState({ project: commandLine.project, address, knownHostsFile, hostAddress }) : { probe: null, probeError: null }) };
+  if (reachChecks(config, facts).length) return { ...facts, probe: null, probeError: null };
+  return { ...facts, ...readVmState({ project: commandLine.project, address: facts.address, knownHostsFile, hostAddress: facts.hostAddress }) };
 };
 
-// Runs a command, showing its output and keeping it in the log file; resolves with its exit status and stdout.
-const runLogged = (command, args, logFile) =>
-  new Promise((resolve, reject) => {
-    const child = spawn(command, args, { env: toolEnvironment(), stdio: ["ignore", "pipe", "pipe"] });
-    const chunks = [];
-    const keep = (stream) => (chunk) => {
-      stream.write(chunk);
-      appendFileSync(logFile, chunk);
-    };
-    child.stdout.on("data", (chunk) => {
-      chunks.push(chunk);
-      keep(process.stdout)(chunk);
-    });
-    child.stderr.on("data", keep(process.stderr));
-    child.on("error", reject);
-    child.on("close", (status) => resolve({ status, stdout: Buffer.concat(chunks).toString("utf8") }));
-  });
+const say = (logFile, text) => {
+  console.log(text);
+  appendFileSync(logFile, `${text}\n`);
+};
 
-const inVm = (action, logFile) => runLogged("ssh", [...sshCommand(action.knownHostsFile).slice(1), `agent@${action.address}`, loginShell(action.script)], logFile);
+const streamed = async (command, args, action, logFile) => {
+  const result = await toolStreamed(command, args, { logFile, timeoutMs: action.timeoutMinutes * 60 * 1000, clean: printable });
+  if (result.stopped) throw new Error(`${action.type} in ${action.name} stopped: ${result.stopped}`);
+  return result;
+};
 
-// VM-R9: before the login, the check reports the login as the remaining manual step instead of failing.
+const inVm = (action, logFile) => streamed("ssh", [...vmSshOptions(action.knownHostsFile), `agent@${action.address}`, loginShell(action.script)], action, logFile);
+
+// VM-R9: before the login, the check reports the login as the remaining manual step; any other failure is an error.
 const checkClaude = async (action, logFile) => {
-  const { status, stdout } = await inVm(action, logFile);
-  if (status === 0 && stdout.includes(action.expect)) return "ready";
-  console.log(`  Claude can't answer in ${action.name} yet. Log in once by hand: ssh ${action.name}, then claude and /login (VM-R9); then run provision-vm again.`);
-  return "login";
+  const { status, stdout, stderr } = await inVm(action, logFile);
+  if (status === 0 && claudeAnswered(stdout)) {
+    say(logFile, `  Claude answers in ${action.name}.`);
+    return "ready";
+  }
+  if (claudeNeedsLogin(`${stdout}\n${stderr}`)) {
+    say(logFile, `  Claude isn't logged in yet in ${action.name}. Log in once by hand: ssh ${action.name}, then claude and /login (VM-R9); then run provision-vm again.`);
+    return "login";
+  }
+  throw new Error(`Claude didn't answer in ${action.name} (exit ${status}): see its output above`);
 };
 
-const applyAction = (logFile) => async (action) => {
-  appendFileSync(logFile, `\n== ${action.type} ${action.name}\n`);
+const applyAction = async (action, logFile) => {
   switch (action.type) {
     case "copyKit": {
-      const { status } = await runLogged("rsync", copyKitArgs(action), logFile);
+      const { status } = await streamed("rsync", copyKitArgs(action), action, logFile);
       if (status !== 0) throw new Error(`rsync failed (exit ${status})`);
       return "done";
     }
@@ -147,6 +138,17 @@ const applyAction = (logFile) => async (action) => {
   }
 };
 
+// Each step's description and any failure go to the log too (applyPlan prints them only to the console).
+const loggedApply = (logFile, results) => async (action) => {
+  appendFileSync(logFile, `\n== ${describeAction(action)}\n`);
+  try {
+    results.push(await applyAction(action, logFile));
+  } catch (error) {
+    appendFileSync(logFile, `Failed: ${printable(error.message)}\n`);
+    throw error;
+  }
+};
+
 const main = async () => {
   const commandLine = parseCommandLine(process.argv.slice(2));
   if (!commandLine.ok || commandLine.help) {
@@ -159,8 +161,15 @@ const main = async () => {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
     return 1;
   }
-  const plan = planProvisionVm(loaded.config, observe(loaded.config, commandLine));
-  const text = formatPlan(`provision-vm ${commandLine.project}: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed; the VM's state was only read)" : ""}`, plan);
+  // A name that isn't a declared project never reaches libvirt or a VM.
+  if (!loaded.config.projects.some((project) => project.name === commandLine.project)) {
+    console.error(`provision-vm: unknown project ${commandLine.project}: declare it in the host file (projects.<name>.github)`);
+    return 1;
+  }
+  const facts = observe(loaded.config, commandLine);
+  const plan = planProvisionVm(loaded.config, facts);
+  const dryRunNote = commandLine.dryRun ? ` (dry run: nothing is changed${facts.probe ? "; the VM's state was only read" : ""})` : "";
+  const text = formatPlan(`provision-vm ${commandLine.project}: host ${hostName}${dryRunNote}`, plan);
   console.log(text);
   if (plan.stops.length) return 1;
   if (commandLine.dryRun) return 0;
@@ -171,7 +180,7 @@ const main = async () => {
   appendFileSync(logFile, `${text}\n`, { mode: 0o600 });
   console.log(`\nLog: ${logFile}\n`);
   const results = [];
-  const done = await applyPlan(plan.actions, async (action) => results.push(await applyAction(logFile)(action)), FAILURE_HINT);
+  const done = await applyPlan(plan.actions, loggedApply(logFile, results), FAILURE_HINT);
   appendFileSync(logFile, `\n== ${done ? "finished" : "failed"}\n`);
   if (done && results.includes("login")) console.log("\nProvisioned, except the Claude login: see above.");
   return done ? 0 : 1;
