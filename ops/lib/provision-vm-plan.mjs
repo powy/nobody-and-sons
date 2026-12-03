@@ -170,7 +170,8 @@ const INNER_VIRSH = "sudo -n virsh --connect qemu:///system";
 // th-missing: dpkg's status ends in "ok installed" for an installed package, held or not.
 // th-net: the inner network's address, only when it is active and starts at boot (otherwise the step runs again).
 // th-own: the VM's own address and prefix, on the interface of its default route (empty without one).
-// th-sshd: the SSH drop-in's hash, reported only when the ssh.socket drop-in is in place too (one step writes both).
+// th-sshd: the SSH drop-in's hash, reported only when the ssh.socket drop-in is in place too (one step writes both)
+// and ssh.socket hasn't failed (a failed socket wouldn't come back at the next boot: the step runs again).
 const testHostProbeLines = () => [
   `m=; for p in ${TEST_HOST_PACKAGES.join(" ")}; do dpkg-query -W -f='\${Status}' "$p" 2>/dev/null | grep -q 'ok installed$' || m="$m $p"; done; echo "th-missing=\${m# }"`,
   `echo "th-group=$(yn sh -c 'id -nG ${AGENT} | tr " " "\\n" | grep -qx libvirt')"`,
@@ -179,7 +180,7 @@ const testHostProbeLines = () => [
   `d=$(ip -4 route show default 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')`,
   `echo "th-own=$(ip -4 -o addr show dev "$d" scope global 2>/dev/null | awk '{ print $4; exit }')"`,
   `s=$(sha256sum ${SSH_SOCKET_DROPIN_FILE} 2>/dev/null | cut -d ' ' -f 1)`,
-  `if [ -f ${SSH_DROPIN_FILE} ] && [ "$s" = ${sha256(sshSocketDropinContent())} ]; then echo "th-sshd=$(sha256sum ${SSH_DROPIN_FILE} | cut -d ' ' -f 1)"; else echo "th-sshd=none"; fi`,
+  `if [ -f ${SSH_DROPIN_FILE} ] && [ "$s" = ${sha256(sshSocketDropinContent())} ] && ! systemctl is-failed --quiet ssh.socket; then echo "th-sshd=$(sha256sum ${SSH_DROPIN_FILE} | cut -d ' ' -f 1)"; else echo "th-sshd=none"; fi`,
   `echo "th-marker=$(yn test -f ${TEST_HOST_MARKER})"`,
 ];
 
@@ -408,20 +409,21 @@ const testHostSshdScript = () => {
   const file = SSH_DROPIN_FILE;
   return [
     `sudo -n rm -f ${file}.old`,
-    `sudo -n mkdir -p ${SSH_SOCKET_DROPIN_DIR} || exit 1`,
-    writeRootFile(SSH_SOCKET_DROPIN_FILE, sshSocketDropinContent(), "644"),
     writeRootFile(`${file}.new`, sshDropinContent(), "644"),
     `if [ -f ${file} ]; then sudo -n cp -p ${file} ${file}.old || exit 1; fi`,
     `sudo -n mv ${file}.new ${file} || exit 1`,
     "sudo -n mkdir -p /run/sshd",
     `if ! sudo -n sshd -t; then if [ -f ${file}.old ]; then sudo -n mv ${file}.old ${file}; else sudo -n rm -f ${file}; fi; echo "sshd refused the new settings: put back as they were" >&2; exit 1; fi`,
     `sudo -n rm -f ${file}.old`,
-    "if systemctl is-active --quiet ssh.socket; then",
-    "  sudo -n systemctl daemon-reload || exit 1",
+    `sudo -n mkdir -p ${SSH_SOCKET_DROPIN_DIR} || exit 1`,
+    writeRootFile(SSH_SOCKET_DROPIN_FILE, sshSocketDropinContent(), "644"),
+    "sudo -n systemctl daemon-reload || exit 1",
+    // Enabled, not active: a socket left failed by an earlier run still takes this branch.
+    "if systemctl is-enabled --quiet ssh.socket; then",
     "  sudo -n systemctl stop ssh.service",
     `  if ! sudo -n systemctl restart ssh.socket; then sudo -n systemctl start --job-mode=ignore-dependencies ssh.service; echo "ssh.socket didn't restart: sshd was started on its own instead" >&2; exit 1; fi`,
     "else",
-    "  sudo -n systemctl daemon-reload && sudo -n systemctl restart ssh.service",
+    "  sudo -n systemctl restart ssh.service",
     "fi",
   ].join("\n");
 };

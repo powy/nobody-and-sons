@@ -328,6 +328,13 @@ test("DEV-R4 (DEV-F4): if ssh.socket can't restart, sshd is started on its own a
   assert.match(script, /if ! sudo -n systemctl restart ssh\.socket; then sudo -n systemctl start --job-mode=ignore-dependencies ssh\.service;.*exit 1; fi/, "ssh.service requires ssh.socket");
 });
 
+test("DEV-R4 (round 2): a failed ssh.socket reruns the SSH step, which then takes the socket path; ReusePort only after sshd -t", () => {
+  assert.match(probeScript({ project: "shop", hostAddress: "192.168.122.1", testHost: true }), /! systemctl is-failed --quiet ssh\.socket; then echo "th-sshd=/);
+  const { script } = stepOf("testHostSshd", { ...doneTestHost, sshDropin: "" });
+  assert.match(script, /if systemctl is-enabled --quiet ssh\.socket; then/);
+  assert.ok(script.indexOf("sshd -t") < script.indexOf(SSH_SOCKET_DROPIN_FILE), "a refused config leaves the socket untouched");
+});
+
 test("DEV-R4: a leftover backup of the SSH drop-in is removed before a new one is made", () => {
   const { script } = stepOf("testHostSshd", { ...doneTestHost, sshDropin: "" });
   assert.ok(script.indexOf(`rm -f ${SSH_DROPIN_FILE}.old`) < script.indexOf("cp -p"));

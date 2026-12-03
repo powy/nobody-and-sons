@@ -23,7 +23,8 @@ The dev VM's checkout came from the user's interim `git push vm main`, not from 
 ## Review
 - DEV-F1: `net-define` alone can't replace libvirt's stock `default` (same name, other UUID): the old definition is now undefined first. Nothing short of a real run would have shown it.
 - DEV-F5: the clash between `0.0.0.0:22` and the copy's bridge address was first left to DEV-S3; the arbiter pointed out that S3's test would itself be the lockout. Fixed here with `ReusePort=yes` (DEV-D5).
-- DEV-F3, DEV-F4 (minor, fixed): the stock network no longer starts at boot between the package and network steps; a failed `ssh.socket` restart falls back to starting `ssh.service`.
+- DEV-F3, DEV-F4 (minor, fixed): the stock network no longer starts at boot between the package and network steps; a failed `ssh.socket` restart falls back to starting `ssh.service` with `--job-mode=ignore-dependencies`: in the dev VM, `ssh.service` requires `ssh.socket` (`systemctl show`), so a plain start would fail too.
+- Round 2: a socket left failed now reruns the step (the probe checks `is-failed`), the step picks the socket path by `is-enabled`, and `ReusePort` is written only after `sshd -t` accepts the config.
 - Full ledger: personal archive, `feat-provision-vm-test-host-steps-review.md`.
 
 ## Open points
@@ -31,4 +32,4 @@ The dev VM's checkout came from the user's interim `git push vm main`, not from 
 - The real run restarts the dev VM's SSH server: open sessions survive (`KillMode=process`), new ones go to the new socket.
 
 ## Verification
-Unit tests 238/238 (`node --test`); generated scripts parsed with `bash -n`; `provision-vm nobody-and-sons --dry-run` against the dev VM read its state and planned the five test-host steps, the checkout skipped with its note.
+Unit tests 247/247, integration 40/40; generated scripts parsed with `bash -n`; `provision-vm nobody-and-sons --dry-run` against the dev VM read its state and planned the five test-host steps, the checkout skipped with its note. Review: 2 rounds, blocking DEV-F1 and DEV-F5 fixed; DEV-F2 (one field in a locked test) waits for the user's approval.
