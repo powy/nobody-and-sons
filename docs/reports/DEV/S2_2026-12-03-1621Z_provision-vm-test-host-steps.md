@@ -29,6 +29,7 @@ The dev VM's checkout came from the user's interim `git push vm main`, not from 
 
 ## Open points
 - libvirt from the packages first tries its stock `default` network on `192.168.122.0/24`, the VM's own subnet: libvirt refuses to start a network whose route collides with an existing one, and the next step redefines it. To confirm in the real run.
+- If the SSH step ever ends in its fallback, the VM must not be rebooted before the step passes: `ssh.service` isn't enabled at boot, so after a reboot with a still-failing socket nothing would listen (the step's error says so; every later run fails until it is fixed).
 - The real run restarts the dev VM's SSH server: open sessions survive (`KillMode=process`), new ones go to the new socket.
 
 ## Verification

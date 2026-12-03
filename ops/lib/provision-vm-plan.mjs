@@ -421,7 +421,7 @@ const testHostSshdScript = () => {
     // Enabled, not active: a socket left failed by an earlier run still takes this branch.
     "if systemctl is-enabled --quiet ssh.socket; then",
     "  sudo -n systemctl stop ssh.service",
-    `  if ! sudo -n systemctl restart ssh.socket; then sudo -n systemctl start --job-mode=ignore-dependencies ssh.service; echo "ssh.socket didn't restart: sshd was started on its own instead" >&2; exit 1; fi`,
+    `  if ! sudo -n systemctl restart ssh.socket; then sudo -n systemctl start --job-mode=ignore-dependencies ssh.service; echo "ssh.socket didn't restart: sshd was started on its own instead. Don't reboot this VM before this step passes: at boot, nothing would listen for SSH" >&2; exit 1; fi`,
     "else",
     "  sudo -n systemctl restart ssh.service",
     "fi",
