@@ -14,7 +14,7 @@ The dev VM's checkout came from the user's interim `git push vm main`, not from 
 - Root in the VM through `sudo -n`; the SSH drop-in is put in place, checked by `sshd -t`, and taken back if refused, before any restart. Promoted: DEV-D4.
 - The inner network is redefined only when it isn't active, autostarted and on `192.168.123.1`; the probe reports its address only in that case, so one check covers all three.
 - `th-own` is the address of the default route's interface: the one a DHCP lease from the host's network gives, so the one that could overlap.
-- One locked test changed by one field: the VM-R7 `parseProbe` test deep-equals the whole answer, and the approved DEV-R4 contract adds `testHost: null` to it. Logged in the agent-log; the alternative (a hidden, non-enumerable field) would have satisfied both tests while hiding data.
+- One locked test changed by one field: the VM-R7 `parseProbe` test deep-equals the whole answer, and the approved DEV-R4 contract adds `testHost: null` to it. Approved by the user; the alternative (a hidden, non-enumerable field) would have satisfied both tests while hiding data.
 
 ## Findings
 - `nftables` and `openssh-server` are already in the base image: the dry run against the dev VM plans only the five other packages.
@@ -33,4 +33,4 @@ The dev VM's checkout came from the user's interim `git push vm main`, not from 
 - The real run restarts the dev VM's SSH server: open sessions survive (`KillMode=process`), new ones go to the new socket.
 
 ## Verification
-Unit tests 247/247, integration 40/40; generated scripts parsed with `bash -n`; `provision-vm nobody-and-sons --dry-run` against the dev VM read its state and planned the five test-host steps, the checkout skipped with its note. Review: 2 rounds, blocking DEV-F1 and DEV-F5 fixed; DEV-F2 (one field in a locked test) waits for the user's approval.
+Unit tests 247/247, integration 40/40; generated scripts parsed with `bash -n`; `provision-vm nobody-and-sons --dry-run` against the dev VM read its state and planned the five test-host steps, the checkout skipped with its note. Review: 2 rounds, blocking DEV-F1 and DEV-F5 fixed; DEV-F2 (one field in a locked test) approved by the user.
