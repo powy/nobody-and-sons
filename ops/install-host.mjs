@@ -1,20 +1,25 @@
 #!/usr/bin/env node
 // Prepares this machine for the factory (spec docs/specs/HOST-host-install.md, HOST-S2):
-// prerequisites, the factory's Node in /opt/nbs, the `factory` account, the root folder.
+// prerequisites, the factory's Node in /opt/nbs, the `factory` account, the root folder;
+// and the VMs' access to the host: the gate's git-shell commands, the SSH server on libvirt's bridge (VM-R6, VM-Q7).
 // Safe to run again: it plans only what is missing or wrong.
 //
 // Usage: node ops/install-host.mjs [--host <name>] [--dry-run]
 //   First run, with your own Node:  sudo "$(mise which node)" ops/install-host.mjs
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { hostname, userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
-import { applyPlan, findCommand, isRoot, observeLink, observePath, readAccounts, readFileText } from "./lib/host.mjs";
-import { GIT_SHELL_COMMANDS_DIR, NODE_BASE_DESIRED, hostPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
+import { parseNetworkAddress } from "./lib/create-vm-plan.mjs";
+import { applyPlan, findCommand, isRoot, observeLink, observePath, readAccounts, readFileText, run } from "./lib/host.mjs";
+import { NODE_BASE_DESIRED, hostPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
 import { FACTORY_HOME, NODE_LINK } from "./lib/layout.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { parseOsRelease, parseShells } from "./lib/system-files.mjs";
+import { GIT_SHELL_COMMANDS_DIR, SSHD_CONFIG_PATH, SSH_SOCKET_DROPIN_PATH, gateCommandFiles } from "./lib/vm-access-plan.mjs";
+
+const GATE_SOURCE = new URL("./gate/git-gate.mjs", import.meta.url);
 
 const USAGE = "Usage: node ops/install-host.mjs [--host <name>] [--dry-run]";
 
@@ -27,10 +32,41 @@ const parseCommandLine = (args) => {
   }
 };
 
+// The folder and its files, as planGateCommands expects them (VM-Q7).
+const observeGateCommands = (gateSource, accounts) => {
+  const dir = observePath(GIT_SHELL_COMMANDS_DIR, accounts);
+  if (!dir.exists || dir.kind !== "dir") return { dir, names: [], files: {} };
+  const files = gateCommandFiles(gateSource).map(({ name, path }) => {
+    const observed = observePath(path, accounts);
+    return [name, observed.kind === "file" ? { ...observed, content: readFileText(path) } : { ...observed, content: null }];
+  });
+  return { dir, names: readdirSync(GIT_SHELL_COMMANDS_DIR), files: Object.fromEntries(files) };
+};
+
+// libvirt's bridge address (null until its network default exists), and what the SSH server has (VM-R6).
+const observeSsh = (accounts) => {
+  const hostAddress = (() => {
+    try {
+      return parseNetworkAddress(run("virsh", ["--connect", "qemu:///system", "net-dumpxml", "default"], { capture: true }));
+    } catch {
+      return null;
+    }
+  })();
+  const dirs = [parentOf(SSHD_CONFIG_PATH), parentOf(SSH_SOCKET_DROPIN_PATH)];
+  return {
+    hostAddress,
+    sshdInstalled: existsSync("/usr/sbin/sshd"),
+    sshdConfigText: readFileText(SSHD_CONFIG_PATH),
+    socketDropInText: readFileText(SSH_SOCKET_DROPIN_PATH),
+    paths: Object.fromEntries(dirs.map((path) => [path, observePath(path, accounts)])),
+  };
+};
+
 const observeHost = (config) => {
   const accounts = readAccounts();
   const release = nodeReleasePaths(config, process.arch);
-  const pathsToObserve = [NODE_BASE_DESIRED.path, parentOf(config.root), ...hostPaths(config.root).map((desired) => desired.path), release.bin, GIT_SHELL_COMMANDS_DIR];
+  const gateSource = readFileSync(GATE_SOURCE, "utf8");
+  const pathsToObserve = [NODE_BASE_DESIRED.path, parentOf(config.root), ...hostPaths(config.root).map((desired) => desired.path), release.bin];
   return {
     platform: process.platform,
     arch: process.arch,
@@ -44,6 +80,9 @@ const observeHost = (config) => {
     paths: Object.fromEntries(pathsToObserve.map((path) => [path, observePath(path, accounts)])),
     nodeLink: observeLink(NODE_LINK),
     authorizedKeys: readFileText(`${FACTORY_HOME}/.ssh/authorized_keys`),
+    gateSource,
+    gateCommands: observeGateCommands(gateSource, accounts),
+    ssh: observeSsh(accounts),
   };
 };
 

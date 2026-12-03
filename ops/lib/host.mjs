@@ -158,9 +158,15 @@ const pointLink = ({ link, target }) => {
   renameSync(temporary, link); // atomic: the link always points to a complete release
 };
 
+// HOST-F4: also used on factory's authorized_keys (VM-R4), in a folder factory owns: never follow a symlink.
 const appendLine = ({ path, line }) => {
   const text = readFileText(path) ?? "";
-  appendFileSync(path, `${text && !text.endsWith("\n") ? "\n" : ""}${line}\n`);
+  const descriptor = openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_NOFOLLOW);
+  try {
+    appendFileSync(descriptor, `${text && !text.endsWith("\n") ? "\n" : ""}${line}\n`);
+  } finally {
+    closeSync(descriptor);
+  }
 };
 
 const replaceFile = (action) => {
@@ -198,6 +204,10 @@ export const applyAction = async (action) => {
       return setOwnerMode(action);
     case "addToGroup":
       return run("usermod", ["--append", "--groups", action.group, action.user]);
+    case "daemonReload":
+      return run("systemctl", ["daemon-reload"]);
+    case "restartService":
+      return run("systemctl", ["restart", action.unit]);
     case "initBareRepo":
       return runAsFactory("git", ["init", "--quiet", "--bare", "--shared=0640", "--initial-branch=main", action.path]);
     case "setGitConfig":
