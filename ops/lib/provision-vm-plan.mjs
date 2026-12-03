@@ -402,7 +402,8 @@ const testHostNetworkScript = () =>
 // VM-D17's order: the whole config is checked by sshd -t before anything restarts; a refused file is taken back,
 // so a mistake never locks agent out. Ubuntu 24.04 starts sshd from ssh.socket: daemon-reload makes the socket
 // follow ListenAddress (and ReusePort), and a running ssh.service keeps its old settings until stopped (open sessions
-// stay). If the socket can't restart, sshd is started on its own again so something listens (DEV-F4).
+// stay). If the socket can't restart, sshd is started on its own again so something listens (DEV-F4): ssh.service
+// requires ssh.socket, so only ignoring that dependency lets it start and bind its addresses itself.
 const testHostSshdScript = () => {
   const file = SSH_DROPIN_FILE;
   return [
@@ -418,7 +419,7 @@ const testHostSshdScript = () => {
     "if systemctl is-active --quiet ssh.socket; then",
     "  sudo -n systemctl daemon-reload || exit 1",
     "  sudo -n systemctl stop ssh.service",
-    `  if ! sudo -n systemctl restart ssh.socket; then sudo -n systemctl start ssh.service; echo "ssh.socket didn't restart: sshd was started on its own instead" >&2; exit 1; fi`,
+    `  if ! sudo -n systemctl restart ssh.socket; then sudo -n systemctl start --job-mode=ignore-dependencies ssh.service; echo "ssh.socket didn't restart: sshd was started on its own instead" >&2; exit 1; fi`,
     "else",
     "  sudo -n systemctl daemon-reload && sudo -n systemctl restart ssh.service",
     "fi",

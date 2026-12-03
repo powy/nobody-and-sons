@@ -325,7 +325,7 @@ test("DEV-R4 (DEV-F5): ssh.socket gets ReusePort, so the copy's bridge address c
 
 test("DEV-R4 (DEV-F4): if ssh.socket can't restart, sshd is started on its own and the step fails", () => {
   const { script } = stepOf("testHostSshd", { ...doneTestHost, sshDropin: "" });
-  assert.match(script, /if ! sudo -n systemctl restart ssh\.socket; then sudo -n systemctl start ssh\.service;.*exit 1; fi/);
+  assert.match(script, /if ! sudo -n systemctl restart ssh\.socket; then sudo -n systemctl start --job-mode=ignore-dependencies ssh\.service;.*exit 1; fi/, "ssh.service requires ssh.socket");
 });
 
 test("DEV-R4: a leftover backup of the SSH drop-in is removed before a new one is made", () => {
