@@ -40,8 +40,9 @@ export const VM_LAYER = [
  */
 export const MANAGED_SETTINGS = `${JSON.stringify({ permissions: { defaultMode: "bypassPermissions" } }, null, 2)}\n`;
 
-// Never wait on another apt run's lock, never stop on a config-file question.
-const APT = "apt-get -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold";
+/** apt-get's options in a VM: never wait on another apt run's lock, never stop on a config-file question. */
+export const APT_OPTIONS = "-o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold";
+const APT = `apt-get ${APT_OPTIONS}`;
 
 const parentOf = (path) => path.slice(0, path.lastIndexOf("/"));
 

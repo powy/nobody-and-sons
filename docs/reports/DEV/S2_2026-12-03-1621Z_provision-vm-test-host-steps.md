@@ -20,9 +20,15 @@ The dev VM's checkout came from the user's interim `git push vm main`, not from 
 - `nftables` and `openssh-server` are already in the base image: the dry run against the dev VM plans only the five other packages.
 - `ListenAddress 0.0.0.0` makes sshd listen on IPv4 only (no `[::]:22` any more): fine, the VMs have no IPv6 path (VM-R5).
 
+## Review
+- DEV-F1: `net-define` alone can't replace libvirt's stock `default` (same name, other UUID): the old definition is now undefined first. Nothing short of a real run would have shown it.
+- DEV-F5: the clash between `0.0.0.0:22` and the copy's bridge address was first left to DEV-S3; the arbiter pointed out that S3's test would itself be the lockout. Fixed here with `ReusePort=yes` (DEV-D5).
+- DEV-F3, DEV-F4 (minor, fixed): the stock network no longer starts at boot between the package and network steps; a failed `ssh.socket` restart falls back to starting `ssh.service`.
+- Full ledger: personal archive, `feat-provision-vm-test-host-steps-review.md`.
+
 ## Open points
-- For DEV-S3: the copy's `install-host` adds `ListenAddress <inner bridge>` (VM-D17). Next to `0.0.0.0` on the same port, the socket unit generated from both may fail to bind the second address. DEV-S3's "agent's SSH still works" test will show it; the fix would be on the copy's side (a single wildcard covers the bridge).
 - libvirt from the packages first tries its stock `default` network on `192.168.122.0/24`, the VM's own subnet: libvirt refuses to start a network whose route collides with an existing one, and the next step redefines it. To confirm in the real run.
+- The real run restarts the dev VM's SSH server: open sessions survive (`KillMode=process`), new ones go to the new socket.
 
 ## Verification
 Unit tests 238/238 (`node --test`); generated scripts parsed with `bash -n`; `provision-vm nobody-and-sons --dry-run` against the dev VM read its state and planned the five test-host steps, the checkout skipped with its note.

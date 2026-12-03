@@ -122,7 +122,7 @@ export const describeAction = (action) => {
     case "testHostNetwork":
       return `(re)define libvirt's network default in ${action.name} on ${action.subnet}, start it now and at every boot`;
     case "testHostSshd":
-      return `write ${action.path} in ${action.name} (keeps agent's SSH), check it with sshd -t, then restart its SSH server`;
+      return `write ${action.path} in ${action.name} (keeps agent's SSH) and ${action.socketPath} (ReusePort), check the SSH settings with sshd -t, then restart its SSH server`;
     case "testHostMarker":
       return `mark ${action.name} as a test host: ${action.path}`;
     case "checkClaude":

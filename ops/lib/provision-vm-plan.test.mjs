@@ -23,6 +23,7 @@ import {
   shellQuote,
   vmRepoDir,
 } from "./provision-vm-plan.mjs";
+import { SSH_SOCKET_DROPIN_FILE, sshSocketDropinContent } from "./provision-vm-plan.mjs";
 import { describeAction } from "./plan.mjs";
 import { printable } from "./vm-content.mjs";
 
@@ -292,4 +293,65 @@ test("DEV-R4: on a test host, a checkout that can't be handled skips the checkou
   assert.deepEqual(noHostKey.stops, []);
   assert.ok(!types(noHostKey).includes("cloneRepo"));
   assert.match(noHostKey.notes.join("\n"), /checkout steps skipped/);
+});
+
+// Added after review round 1 of DEV-S2 (findings DEV-F1, F3, F4, F5 and minor ones).
+const stepOf = (type, testHost) => planProvisionVm(testHostConfig, testHostFacts(testHost)).actions.find((action) => action.type === type);
+
+test("DEV-R4 (DEV-F1): the inner network's old definition is removed before the new one is defined", () => {
+  const { script } = stepOf("testHostNetwork", { ...doneTestHost, innerNetwork: "" });
+  assert.match(script, /net-undefine default/);
+  assert.ok(script.indexOf("net-undefine") < script.indexOf("net-define"));
+});
+
+test("DEV-R4 (DEV-F3): after the install, libvirt's stock network no longer starts at boot unless it is the inner one", () => {
+  const { script } = stepOf("testHostPackages", { ...doneTestHost, missingPackages: ["libvirt-daemon-system"] });
+  assert.match(script, /net-autostart --disable default/);
+  assert.match(script, /192\.168\.123\.1/);
+  assert.ok(script.indexOf("apt-get install") < script.indexOf("net-autostart --disable"));
+});
+
+test("DEV-R4 (DEV-F5): ssh.socket gets ReusePort, so the copy's bridge address can share port 22 with 0.0.0.0", () => {
+  assert.equal(SSH_SOCKET_DROPIN_FILE, "/etc/systemd/system/ssh.socket.d/05-nbs-dev.conf");
+  assert.match(sshSocketDropinContent(), /^\[Socket\]$/m);
+  assert.match(sshSocketDropinContent(), /^ReusePort=yes$/m);
+  const { script } = stepOf("testHostSshd", { ...doneTestHost, sshDropin: "" });
+  assert.ok(script.includes(SSH_SOCKET_DROPIN_FILE));
+  assert.ok(script.indexOf(SSH_SOCKET_DROPIN_FILE) < script.indexOf("daemon-reload"), "written before systemd reads it");
+  const probe = probeScript({ project: "shop", hostAddress: "192.168.122.1", testHost: true });
+  assert.ok(probe.includes(SSH_SOCKET_DROPIN_FILE), "the probe checks it too: a missing one reruns the step");
+  assert.ok(probe.includes(createHash("sha256").update(sshSocketDropinContent()).digest("hex")));
+});
+
+test("DEV-R4 (DEV-F4): if ssh.socket can't restart, sshd is started on its own and the step fails", () => {
+  const { script } = stepOf("testHostSshd", { ...doneTestHost, sshDropin: "" });
+  assert.match(script, /if ! sudo -n systemctl restart ssh\.socket; then sudo -n systemctl start ssh\.service;.*exit 1; fi/);
+});
+
+test("DEV-R4: a leftover backup of the SSH drop-in is removed before a new one is made", () => {
+  const { script } = stepOf("testHostSshd", { ...doneTestHost, sshDropin: "" });
+  assert.ok(script.indexOf(`rm -f ${SSH_DROPIN_FILE}.old`) < script.indexOf("cp -p"));
+});
+
+test("DEV-R4: a held package counts as installed", () => {
+  assert.match(probeScript({ project: "shop", hostAddress: "192.168.122.1", testHost: true }), /grep -q 'ok installed\$'/);
+});
+
+test("DEV-R4: a VM without an IPv4 default route stops with a clear reason", () => {
+  const base = "repo=yes\norigin=nbs-host:/srv/nbs/shop.git\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\n";
+  const parsed = parseProbe(`${base}th-missing=\nth-group=yes\nth-net=\nth-own=\nth-sshd=none\nth-marker=no\n`);
+  assert.ok(parsed.ok);
+  const plan = planProvisionVm(testHostConfig, testHostFacts(parsed.value.testHost));
+  assert.equal(plan.actions.length, 0);
+  assert.match(plan.stops.join("\n"), /no IPv4 default route/);
+});
+
+test("DEV-D3: on a test host, another key pinned for the host skips the checkout too; a plain VM still stops", () => {
+  const pinned = { ...freshVm, hostKey: "ssh-ed25519 AAAAOther" };
+  const testHost = planProvisionVm(testHostConfig, testHostFacts(doneTestHost, pinned));
+  assert.deepEqual(testHost.stops, []);
+  assert.deepEqual(types(testHost), ["checkClaude"]);
+  assert.match(testHost.notes.join("\n"), /checkout steps skipped: .*another key/);
+  assert.match(planProvisionVm(config, { ...facts, probe: pinned }).stops.join("\n"), /another key/);
+  assert.match(planProvisionVm(config, { ...facts, probe: { ...freshVm, repo: true, origin: "" } }).stops.join("\n"), /origin \(none\)/);
 });
