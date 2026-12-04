@@ -75,7 +75,7 @@ Loop: a service relaunches the director headless every few minutes; each turn st
 
 ## Host and VMs
 
-- Built for Linux first: KVM + libvirt.
+- Any Linux host with KVM + libvirt: the scripts check what the system offers instead of assuming a distribution; tested on Ubuntu 24.04, Bazzite next ([ADR-0013](adr/0013-any-linux-host.md)).
 - Each VM disk has a size cap, with discard enabled.
 - VMs: Ubuntu Server LTS, one per project, from a base image without any credential. Docker inside the VM for tests. Claude login done once by hand per VM.
 - Inside each VM: the user's dotfiles (chezmoi + mise, profile `common`: shared tools and the agent configuration, env-guard active), plus the factory's VM layer (Claude Code without permission prompts, IMG-R12); one shared Python venv. Agent logs go to `~/.agent-workflow/logs/<repo>/`, which the host pulls into the archive.

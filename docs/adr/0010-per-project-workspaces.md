@@ -13,28 +13,34 @@ VM disks are large, need an SSD with a Linux filesystem, and are rebuildable; lo
 - **One workspace folder per project**, holding everything about it:
   ```
   <parent>/
-    nobody-and-sons-ws/       the factory's own workspace (engine repo, instance repo, worktrees: CONTRIBUTING.md)
-    <project>-ws/
-      <project>/              the Git repo
-      worktrees/              one worktree per feature agent, for local work only
-      vm/                     the VM's overlay disk and files
-      logs/                   logs and archive of this project
+    nobody-and-sons-ws/              the factory's own workspace: a project like the others, plus the instance repo (to detail)
+    <project>-ws/                    the user's
+      <project>/                     the user's checkout
+      worktrees/                     local work on other branches, by the user or an agent the user runs on the host
+      development-buffer.git/        the mailbox: bare repo the VMs push to through the gate (factory)
+      development-logs/              logs and archive of this project, pulled by the host (factory; name to confirm)
+      <project>-vm-development/      the VM's overlay disk and files
   ```
+- **Ownership:** the workspace is the user's. `factory` owns only the mailbox and the logs folder, readable by the user through group `factory`, and can only pass through the folders above them. Root never reads configuration from a folder `factory` can write to (ADR-0006).
+- **Worktrees** sit next to the checkout, never inside it. They are for local work, by the user or an agent the user runs on the host; the factory's own agents work inside the VMs (ADR-0007).
 - **The other workspaces sit next to the factory's by default**: `<parent>` is the folder that holds `nobody-and-sons-ws/`. A host setting can move it.
 - **The workspaces' root is a per-host setting** in the host's JSON file (ADR-0002; the notes said `.yaml`, but the scripts read JSON with Node's built-in modules only). Requirements: an SSD, a Linux filesystem (ext4 or XFS, never NTFS), room for the VM disks.
 - **The base image stays shared**, in one common folder; each workspace holds only its VM's overlay disk, backed by the base image.
-- **One libvirt storage pool per workspace** (its `vm/` folder). On an SELinux host (Bazzite, Fedora), images outside libvirt's default folder need the `virt_image_t` label, or the VM won't start: the project's init command sets it.
-- **Logs stay in the workspace** (`logs/`); the online backup of the logs mirrors the same hierarchy. Backups exclude the VM disks: only logs, archive and config.
+- **One libvirt storage pool per workspace** (its VM folder). On a host with SELinux enforcing, images outside libvirt's default folder need the `virt_image_t` label, or the VM won't start: the project's init command sets it when SELinux is on (ADR-0013).
+- **Logs stay in the workspace** (`development-logs/`); the online backup of the logs mirrors the same hierarchy. Backups exclude the VM disks: only logs, archive and config.
 - **The archive's invariants don't change**: the host pulls from the VM, the VM never writes there, nothing is deleted or rewritten.
-- The director and the feature agents work inside the VM; worktrees on the host are for local work only.
+- The director and the feature agents work inside the VM.
 
-## To settle before it is accepted (its spec)
-- **Which repo sits in `<project>/`:** the bare repo the VMs push to through the gate (owned by `factory`), a checkout of the user's, or both (the bare repo staying under `/srv/nbs/`).
-- **Who owns the workspace:** `factory` writes `logs/` (the hourly copy) and owns the bare repo; the user owns the checkout and the worktrees. A folder writable by `factory` must never be read by root as configuration (ADR-0006).
-- **The archive's online copy:** the instance repo (ADR-0006) or a mirror of the workspaces' `logs/` folders.
-- **Worktrees on the host:** for the user's own work, or for agents on the host, which ADR-0007 rules out for unprompted sessions.
-- **Names:** `CONTRIBUTING.md` calls the factory's workspace `nobody-and-sons/` with the engine in `factory/`; this host has `/scald/projects/<project>/<project>`; the notes say `<project>-ws/<project>/`. One naming for all, then `CONTRIBUTING.md` and the existing folders follow.
-- **SELinux and Fedora hosts:** the scripts are built and tested on Ubuntu (`apt-get`, `ssh.socket`); a Fedora host is its own piece of work.
+## Settled with the user (2026-12-04)
+- **Which repo:** both, the user's checkout and the mailbox, side by side in the workspace (layout above).
+- **Who owns what:** the workspace is the user's; `factory` owns the mailbox and the logs folder only.
+- **Worktrees:** `worktrees/`, for local work by the user or an agent the user runs; the factory's agents stay in the VMs.
+- **Names:** `<project>-ws/`, `development-buffer.git` (a bare repo's name ends in `.git`), `development-logs` (to confirm), `<project>-vm-development`. Existing folders on this host (`/scald/projects/<project>/`) are renamed after the night run, from a session started outside them; `CONTRIBUTING.md` follows.
+- **Distributions:** not a workspace question; any Linux with KVM and libvirt (ADR-0013).
+
+## To settle before it is accepted
+- **The factory's own workspace:** `nobody-and-sons` is both a project (checkout, mailbox, logs, dev VM) and the factory installed on the machine, with its private instance repo (ADR-0006). Where the instance repo sits (inside `nobody-and-sons-ws/`, or next to the workspaces) is to be detailed on its own.
+- **The archive's online copy:** the instance repo (ADR-0006) or a mirror of the workspaces' logs folders.
 
 ## Alternatives considered
 - **Keep one tree per kind of data** (`/srv/nbs/` for repos and archive, one pool for all disks): what exists, but one project is spread over four places, and the disks can't follow a project to another SSD.
@@ -42,6 +48,6 @@ VM disks are large, need an SSD with a Linux filesystem, and are rebuildable; lo
 
 ## Consequences
 - A project's files are found in one place, and its folder can be backed up without its disks.
-- `install-host`, `add-project`, `create-vm` and the base-image build change their paths; `paths.root` and `libvirt.pool` give way to the workspaces' root. Existing VMs and bare repos need a move, planned in the spec.
+- `install-host`, `add-project`, the gate, `create-vm`, the base-image build and the host-copy tests change their paths; `paths.root` and `libvirt.pool` give way to the workspaces' root. The real host has no mailbox yet (`install-host` hasn't run there); existing VM disks move into their workspace.
 - More libvirt pools to define, one per project.
 - Until accepted, `design.md`'s layout stays the reference for the code.
