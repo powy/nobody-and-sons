@@ -13,7 +13,10 @@ VM disks are large, need an SSD with a Linux filesystem, and are rebuildable; lo
 - **One workspace folder per project**, holding everything about it:
   ```
   <parent>/
-    nobody-and-sons-ws/              the factory's own workspace: a project like the others, plus the instance repo (to detail)
+    nobody-and-sons-instance/        the factory running on this machine: a plain folder, not a repo
+      sources/                       the engine checkout root runs, on main only, updated after a merge
+      settings/                      the private instance repo (ADR-0006): host settings, later the archive
+    nobody-and-sons-ws/              only for developing the factory: a project workspace like the others
     <project>-ws/                    the user's
       <project>/                     the user's checkout
       worktrees/                     local work on other branches, by the user or an agent the user runs on the host
@@ -38,8 +41,9 @@ VM disks are large, need an SSD with a Linux filesystem, and are rebuildable; lo
 - **Names:** `<project>-ws/`, `development-buffer.git` (a bare repo's name ends in `.git`), `development-logs` (to confirm), `<project>-vm-development`. Existing folders on this host (`/scald/projects/<project>/`) are renamed after the night run, from a session started outside them; `CONTRIBUTING.md` follows.
 - **Distributions:** not a workspace question; any Linux with KVM and libvirt (ADR-0013).
 
+- **Running and developing the factory are apart:** `nobody-and-sons-instance/` next to the workspaces holds two repos side by side, `sources/` (the engine as the host runs it, only `main`) and `settings/` (the instance repo), never one repo inside another. `nobody-and-sons-ws/` is only for development, so a branch under review never runs as root. The whole instance folder follows INST-R5: nothing in it or above it is owned or writable by `factory`.
+
 ## To settle before it is accepted
-- **The factory's own workspace:** `nobody-and-sons` is both a project (checkout, mailbox, logs, dev VM) and the factory installed on the machine, with its private instance repo (ADR-0006). Where the instance repo sits (inside `nobody-and-sons-ws/`, or next to the workspaces) is to be detailed on its own.
 - **The archive's online copy:** the instance repo (ADR-0006) or a mirror of the workspaces' logs folders.
 
 ## Alternatives considered
