@@ -25,21 +25,21 @@ const startUi = (port) =>
     const child = spawn(process.execPath, [NBS, "ui", "--port", String(port), "--host", "nbs-nobody-and-sons"], { stdio: ["ignore", "pipe", "pipe"] });
     children.push(child);
     let output = "";
-    const done = (ready) => resolve({ child, output, ready });
     child.stdout.on("data", (chunk) => {
       output += chunk;
-      if (output.includes(`http://127.0.0.1:${port}`)) done(true);
+      const key = output.match(new RegExp(`http://127\\.0\\.0\\.1:${port}/\\?key=([A-Za-z0-9_-]+)`))?.[1];
+      if (key) resolve({ child, output, ready: true, key });
     });
     child.stderr.on("data", (chunk) => (output += chunk));
     child.on("exit", (code) => resolve({ child, output, ready: false, code }));
   });
 
-const get = (port, host) =>
+const get = (port, host, { path = "/", cookie } = {}) =>
   new Promise((resolve, reject) => {
-    const req = request({ host: "127.0.0.1", port, path: "/", headers: { host } }, (res) => {
+    const req = request({ host: "127.0.0.1", port, path, headers: { host, ...(cookie ? { cookie } : {}) } }, (res) => {
       let body = "";
       res.on("data", (chunk) => (body += chunk));
-      res.on("end", () => resolve({ status: res.statusCode, body, type: res.headers["content-type"] }));
+      res.on("end", () => resolve({ status: res.statusCode, body, headers: res.headers, type: res.headers["content-type"] }));
     });
     req.on("error", reject);
     req.end();
@@ -47,12 +47,25 @@ const get = (port, host) =>
 
 test("UI-R1, UI-R3: nbs ui serves the home page on 127.0.0.1 with the declared projects", async () => {
   const port = await freePort();
-  const { ready, output } = await startUi(port);
+  const { ready, output, key } = await startUi(port);
   assert.equal(ready, true, output);
-  const page = await get(port, `127.0.0.1:${port}`);
+  const login = await get(port, `127.0.0.1:${port}`, { path: `/?key=${key}` });
+  assert.equal(login.status, 303);
+  const cookie = login.headers["set-cookie"][0].split(";")[0];
+  const page = await get(port, `127.0.0.1:${port}`, { cookie });
   assert.equal(page.status, 200);
   assert.match(page.type, /text\/html/);
   assert.match(page.body, /nobody-and-sons/);
+  assert.equal(page.headers["x-frame-options"], "DENY");
+});
+
+test("UI-R11: without the launch secret, the page is refused with 401", async () => {
+  const port = await freePort();
+  const { ready, output } = await startUi(port);
+  assert.equal(ready, true, output);
+  const page = await get(port, `127.0.0.1:${port}`);
+  assert.equal(page.status, 401);
+  assert.doesNotMatch(page.body, /nobody-and-sons/);
 });
 
 test("UI-R2: a request naming another host is refused with 421", async () => {

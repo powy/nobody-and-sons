@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseCommandLine } from "./nbs-plan.mjs";
-import { DEFAULT_UI_PORT, escapeHtml, hostAllowed, parseBareBranches, renderHome } from "./ui.mjs";
+import { DEFAULT_UI_PORT, SECURITY_HEADERS, authorizeRequest, escapeHtml, hostAllowed, parseBareBranches, renderHome } from "./ui.mjs";
 
 test("UI-R1: parses nbs ui, on port 8738 by default", () => {
   const parsed = parseCommandLine(["ui"]);
@@ -84,4 +84,33 @@ test("UI-R3: every value from the host is escaped in the page", () => {
 
 test("UI-R3: the home page has no form or button yet: it only reads (UI-S1)", () => {
   assert.doesNotMatch(renderHome(facts), /<form|<button/);
+});
+
+const SECRET = "s3cr3t-value-0123456789abcdef";
+
+test("UI-R11: opening the printed address sets the secret as a strict, HttpOnly cookie and redirects home", () => {
+  const answer = authorizeRequest({ url: `/?key=${SECRET}`, cookie: undefined, secret: SECRET });
+  assert.equal(answer.kind, "login");
+  assert.equal(answer.location, "/");
+  assert.match(answer.setCookie, new RegExp(`=${SECRET}`));
+  for (const flag of [/HttpOnly/, /SameSite=Strict/, /Path=\//]) assert.match(answer.setCookie, flag);
+});
+
+test("UI-R11: a request with the cookie is served; one without it, or with a wrong one, is refused with 401", () => {
+  const cookieName = authorizeRequest({ url: `/?key=${SECRET}`, secret: SECRET }).setCookie.split("=")[0];
+  assert.equal(authorizeRequest({ url: "/", cookie: `other=1; ${cookieName}=${SECRET}`, secret: SECRET }).kind, "ok");
+  for (const cookie of [undefined, "", `${cookieName}=wrong`, `${cookieName}=${SECRET}x`, `x${cookieName}=${SECRET}`]) {
+    const answer = authorizeRequest({ url: "/", cookie, secret: SECRET });
+    assert.equal(answer.kind, "refuse", String(cookie));
+    assert.equal(answer.status, 401);
+  }
+  assert.equal(authorizeRequest({ url: "/?key=wrong", secret: SECRET }).kind, "refuse");
+});
+
+test("UI-R12: every response forbids framing, caching and referrers, and limits what a page may load", () => {
+  assert.equal(SECURITY_HEADERS["X-Frame-Options"], "DENY");
+  assert.match(SECURITY_HEADERS["Content-Security-Policy"], /frame-ancestors none/);
+  assert.match(SECURITY_HEADERS["Content-Security-Policy"], /default-src none/);
+  assert.equal(SECURITY_HEADERS["Cache-Control"], "no-store");
+  assert.equal(SECURITY_HEADERS["Referrer-Policy"], "no-referrer");
 });
