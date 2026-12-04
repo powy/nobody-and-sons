@@ -1,7 +1,8 @@
 // Interface V1, actions (spec docs/specs/UI-review-interface.md, UI-S2): which nbs command a button runs, the checks
 // of a POST, the run page and the run files. Pure: the server (ops/lib/ui-server.mjs) does the I/O.
 import { timingSafeEqual } from "node:crypto";
-import { parseGithubAddress } from "./nbs-plan.mjs";
+import { factorySteps, parseGithubAddress, projectSteps } from "./nbs-plan.mjs";
+import { STEPS, shellLine, stepInvocation } from "./nbs-steps.mjs";
 import { UI_ADDRESS, escapeHtml, page, pageHead } from "./ui.mjs";
 
 /** UI-D9: a run still going after this long is stopped, with every process it started (nbs start waits at most 5 min for SSH, nbs stop 3 min for the shutdown). */
@@ -13,26 +14,34 @@ export const RUNS_SHOWN = 20;
 /** UI-R6: the longest form body read; the forms hold a few short fields. */
 export const FORM_MAX_LENGTH = 4096;
 
-// UI-R4: each button and the nbs command it runs. `target`: none, a declared project, or a GitHub address.
+// UI-R4, UI-R8: each button, the nbs command it runs, its target (none, a declared project, or a GitHub address), and
+// how it runs for real: from the page (no root step), or in a terminal (a root step: the interface never holds root).
 const ACTIONS = {
-  start: { words: ["start"], target: "project" },
-  stop: { words: ["stop"], target: "project" },
-  "project-update": { words: ["project", "update"], target: "project" },
-  "factory-update": { words: ["factory", "update"], target: "none" },
-  "project-init": { words: ["project", "init"], target: "address" },
+  start: { words: ["start"], target: "project", real: "page" },
+  stop: { words: ["stop"], target: "project", real: "page" },
+  "project-update": { words: ["project", "update"], target: "project", real: "terminal" },
+  "factory-update": { words: ["factory", "update"], target: "none", real: "terminal" },
+  "project-init": { words: ["project", "init"], target: "address", real: "terminal" },
 };
+
+/** UI-R7: how long a real run stays available after its dry run. */
+export const REAL_TOKEN_MINUTES = 10;
 
 /** The page's form fields for each action, in the order shown. */
 export const ACTION_NAMES = Object.keys(ACTIONS);
 
+// projectName: the project the steps act on (UI-R8): declared, or for an address the declared one with that repo, else
+// the repo's name (CMD-R6).
 const resolveTarget = (kind, target, projects) => {
-  if (kind === "none") return target ? { error: "this action takes no target" } : { words: [], fileTarget: null };
+  if (kind === "none") return target ? { error: "this action takes no target" } : { words: [], fileTarget: null, projectName: null };
   if (kind === "project") {
     const project = projects.find((candidate) => candidate.name === target);
-    return project ? { words: [project.name], fileTarget: project.name } : { error: "not a project declared on this host" };
+    return project ? { words: [project.name], fileTarget: project.name, projectName: project.name } : { error: "not a project declared on this host" };
   }
   const address = typeof target === "string" ? parseGithubAddress(target.trim()) : null;
-  return address ? { words: [`${address.owner}/${address.repo}`], fileTarget: `${address.owner}-${address.repo}` } : { error: "not a GitHub address (owner/repo)" };
+  if (!address) return { error: "not a GitHub address (owner/repo)" };
+  const declared = projects.find((project) => project.owner === address.owner && project.repo === address.repo);
+  return { words: [`${address.owner}/${address.repo}`], fileTarget: `${address.owner}-${address.repo}`, projectName: declared?.name ?? address.repo };
 };
 
 /**
@@ -47,15 +56,71 @@ export const uiAction = (request, context) => {
   if (!spec) return { ok: false, error: "unknown action" };
   const resolved = resolveTarget(spec.target, request.target, context.projects);
   if (resolved.error) return { ok: false, error: resolved.error };
-  const command = [...spec.words, ...resolved.words, "--dry-run"];
+  const command = [...spec.words, ...resolved.words];
   return {
     ok: true,
     action: request.action,
-    args: [...command, "--host", context.hostName],
-    label: ["nbs", ...command].join(" "),
+    command,
+    args: [...command, "--dry-run", "--host", context.hostName],
+    label: ["nbs", ...command, "--dry-run"].join(" "),
     fileTarget: resolved.fileTarget,
+    projectName: resolved.projectName,
+    hostName: context.hostName,
     dryRun: true,
   };
+};
+
+/**
+ * UI-R7, UI-R8: what the end of a run offers: a real run from the page (a dry run of start or stop that ended with
+ * exit 0), the lines to run in a terminal (a command with a root step, after a clean dry run), or nothing.
+ * @returns {{kind: "real" | "terminal" | "none"}}
+ */
+export const realOffer = (action, result) => {
+  if (!action.dryRun || result.status !== 0) return { kind: "none" };
+  return { kind: ACTIONS[action.action].real === "page" ? "real" : "terminal" };
+};
+
+/**
+ * UI-R7: a one-time token for the real run of a dry run that offers one, added to the pending ones (a new map; the
+ * expired ones dropped). The token itself comes from the caller (random bytes).
+ * @param {Map<string, {action: object, created: number}>} pending
+ */
+export const issueRealToken = (pending, action, { now, token }) => {
+  if (realOffer(action, { status: 0 }).kind !== "real") throw new Error(`no real run from the page for ${action.label}`);
+  const alive = [...pending].filter(([, entry]) => now - entry.created <= REAL_TOKEN_MINUTES * 60 * 1000);
+  return { pending: new Map([...alive, [token, { action, created: now }]]), token };
+};
+
+/**
+ * UI-R7: the real action a token stands for, used up at once (the new map no longer holds it); refused when unknown,
+ * expired, or issued for another host.
+ */
+export const redeemRealToken = (pending, token, { now, hostName }) => {
+  const entry = typeof token === "string" ? pending.get(token) : undefined;
+  if (!entry) return { ok: false, error: "this real run is unknown or was already started: run its dry run again" };
+  if (now - entry.created > REAL_TOKEN_MINUTES * 60 * 1000) return { ok: false, error: `this real run was offered more than ${REAL_TOKEN_MINUTES} minutes ago: run its dry run again` };
+  if (entry.action.hostName !== hostName) return { ok: false, error: "this real run was offered for another host" };
+  const rest = new Map([...pending].filter(([key]) => key !== token));
+  const { action } = entry;
+  return {
+    ok: true,
+    pending: rest,
+    action: { ...action, args: [...action.command, "--host", hostName], label: ["nbs", ...action.command].join(" "), dryRun: false },
+  };
+};
+
+/**
+ * UI-R8: what to type in a terminal for a command with a root step: the one nbs line running every step in order
+ * (recommended: root and user steps alternate), then the sudo lines of its root steps, as nbs runs them (CMD-R3).
+ * @param {{repoDir: string, userNode: string, factoryNode: string|null, hostName: string}} where
+ */
+export const terminalLines = (action, { repoDir, userNode, factoryNode, hostName }) => {
+  const steps = action.action === "factory-update" ? factorySteps() : projectSteps({ name: action.projectName });
+  const sudoLines = steps
+    .filter(({ step }) => STEPS[step].root)
+    .map((step) => stepInvocation(step, { repoDir, userNode, factoryNode, host: hostName, dryRun: false }))
+    .map((invocation) => shellLine([invocation.command, ...invocation.args]));
+  return { nbsLine: shellLine(["node", `${repoDir}/ops/nbs.mjs`, ...action.command, "--host", hostName]), sudoLines };
 };
 
 const sameToken = (given, expected) => {
@@ -82,6 +147,29 @@ export const parseForm = (body) => (body.length > FORM_MAX_LENGTH ? null : Objec
 /** UI-R5: the run page up to its output, which follows inside the <pre> as it comes. */
 export const runPageStart = ({ label }) => `${pageHead(`nbs: ${label}`)}<p><a href="/">Back</a></p>\n<h1>${escapeHtml(label)}</h1>\n<pre>`;
 
+// UI-R7, UI-R8: the end of a clean dry run: the real run's form, or the lines to type in a terminal.
+const offerHtml = (offer) => {
+  if (offer.kind === "real") {
+    return [
+      `<p>The plan above is what a real run does now. Real run, available ${REAL_TOKEN_MINUTES} minutes, once:</p>`,
+      '<form method="post" action="/run">',
+      `<input type="hidden" name="token" value="${escapeHtml(offer.formToken)}">`,
+      `<input type="hidden" name="real" value="${escapeHtml(offer.realToken)}">`,
+      `<button>Run for real: ${escapeHtml(offer.label)}</button>`,
+      "</form>",
+    ];
+  }
+  if (offer.kind === "terminal") {
+    return [
+      "<p>This command has steps that need root: the interface never runs them. In a terminal on this host, run:</p>",
+      `<pre>${escapeHtml(offer.nbsLine)}</pre>`,
+      "<p>It asks for your password at each root step, which it runs through sudo as follows (for information):</p>",
+      `<pre>${offer.sudoLines.map(escapeHtml).join("\n")}</pre>`,
+    ];
+  }
+  return [];
+};
+
 /** UI-R5, UI-R10: how a run ended, the same words for the page and the run file. */
 export const runOutcome = ({ status, signal, timedOut, error }) => {
   if (error) return `could not run: ${error}`;
@@ -93,7 +181,7 @@ export const runOutcome = ({ status, signal, timedOut, error }) => {
  * UI-R5: the end of the run page: how the run ended, what the page or the file missed, and the way back.
  * @param {{status: number|null, signal?: string|null, timedOut?: boolean, error?: string, fileError?: string, pageSkipped?: boolean}} result
  */
-export const runPageEnd = (result) => {
+export const runPageEnd = (result, offer = { kind: "none" }) => {
   const notes = [
     ...(result.pageSkipped ? ["Part of the output was not shown here (the browser was reading slowly): the run file has all of it."] : []),
     ...(result.fileError ? [`The output was not kept in a run file: ${result.fileError}.`] : []),
@@ -102,6 +190,7 @@ export const runPageEnd = (result) => {
     "</pre>",
     `<p><strong>nbs ${escapeHtml(runOutcome(result))}.</strong> ${result.status === 0 ? "" : "Read the reason above. "}<a href="/">Back to the projects</a></p>`,
     ...notes.map((note) => `<p class="problem">${escapeHtml(note)}</p>`),
+    ...offerHtml(offer),
     "</body></html>",
   ].join("\n");
 };
@@ -140,9 +229,6 @@ export const latestRuns = (names) =>
     .reverse()
     .slice(0, RUNS_SHOWN);
 
-// UI-S3 stubs (red tests).
-export const REAL_TOKEN_MINUTES = 0;
-export const realOffer = () => ({ kind: "none" });
-export const issueRealToken = (pending) => ({ pending, token: "" });
-export const redeemRealToken = () => ({ ok: false, error: "" });
-export const terminalLines = () => ({ nbsLine: "", sudoLines: [] });
+// UI-S3 stubs (red tests, review of the gate).
+export const startReal = () => ({ ok: false, status: 403, error: "" });
+export const runningFromMarker = () => null;

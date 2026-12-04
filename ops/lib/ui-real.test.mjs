@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { REAL_TOKEN_MINUTES, issueRealToken, realOffer, redeemRealToken, runFileName, runPageEnd, terminalLines, uiAction } from "./ui-actions.mjs";
+import { REAL_TOKEN_MINUTES, issueRealToken, realOffer, redeemRealToken, runFileName, runPageEnd, runningFromMarker, startReal, terminalLines, uiAction } from "./ui-actions.mjs";
 
 const projects = [{ name: "shop", owner: "me", repo: "shop-site" }];
 const context = { projects, hostName: "box" };
@@ -13,7 +13,7 @@ test("UI-R7: after a dry run of start or stop that ended with exit 0, a real run
 });
 
 test("UI-R7: a dry run that didn't end with exit 0 offers nothing", () => {
-  for (const result of [{ status: 1 }, { status: null, signal: "SIGTERM" }, { status: null, timedOut: true }]) {
+  for (const result of [{ status: 1 }, { status: null, signal: "SIGTERM" }, { status: null, timedOut: true }, { error: "ENOENT" }]) {
     assert.equal(realOffer(dry({ action: "start", target: "shop" }), result).kind, "none", JSON.stringify(result));
     assert.equal(realOffer(dry({ action: "factory-update" }), result).kind, "none", JSON.stringify(result));
   }
@@ -110,4 +110,36 @@ test("UI-R8: the end of a root command's dry run shows its lines to copy, escape
 
 test("UI-R5, UI-R7: a real run's end offers nothing more", () => {
   assert.doesNotMatch(runPageEnd({ status: 0 }, { kind: "none" }), /<form/);
+});
+
+test("UI-R7: a real run offers no further real run, even when it ends with exit 0", () => {
+  const { pending } = issueRealToken(new Map(), dry({ action: "start", target: "shop" }), { now: NOW, token: "t1" });
+  const { action } = redeemRealToken(pending, "t1", { now: NOW, hostName: "box" });
+  assert.equal(realOffer(action, { status: 0 }).kind, "none");
+});
+
+test("UI-R7, UI-R9: a real run refused because another command runs keeps its token; one admitted uses it up", () => {
+  const { pending } = issueRealToken(new Map(), dry({ action: "stop", target: "shop" }), { now: NOW, token: "t1" });
+  const busy = startReal(pending, { label: "nbs start shop", started: "x" }, "t1", { now: NOW, hostName: "box" });
+  assert.equal(busy.ok, false);
+  assert.equal(busy.status, 409);
+  assert.equal(busy.pending, pending);
+  assert.equal(busy.pending.has("t1"), true);
+  const started = startReal(pending, null, "t1", { now: NOW, hostName: "box" });
+  assert.equal(started.ok, true);
+  assert.equal(started.pending.has("t1"), false);
+  assert.equal(started.action.label, "nbs stop shop");
+  const unknown = startReal(pending, null, "nope", { now: NOW, hostName: "box" });
+  assert.equal(unknown.status, 403);
+});
+
+test("UI-D10: a command left running by a server that was killed still counts as running, while its process group lives", () => {
+  const marker = JSON.stringify({ pgid: 4242, label: "nbs stop shop", started: "2026-12-04T13:00:00Z" });
+  const running = runningFromMarker(marker, (pgid) => pgid === 4242);
+  assert.equal(running.label, "nbs stop shop");
+  assert.match(running.started, /2026-12-04T13:00:00Z/);
+  assert.equal(runningFromMarker(marker, () => false), null);
+  for (const text of [null, "", "not json", JSON.stringify({ label: "x" }), JSON.stringify({ pgid: "1; rm", label: "x" }), JSON.stringify({ pgid: 0, label: "x" })]) {
+    assert.equal(runningFromMarker(text, () => true), null, String(text));
+  }
 });

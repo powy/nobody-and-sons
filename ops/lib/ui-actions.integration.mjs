@@ -1,12 +1,14 @@
-// Integration test of nbs ui's actions (spec docs/specs/UI-review-interface.md, UI-S2): starts the real server as a
+// Integration test of nbs ui's actions (spec docs/specs/UI-review-interface.md, UI-S2, UI-S3): starts the real server as a
 // child process on a free port of its loopback address, with its run files in a scratch folder (XDG_STATE_HOME).
 // Prerequisite: node on the PATH. Reads config/hosts/nbs-nobody-and-sons.json (read only); the only command run is
-// `nbs start sample --dry-run`, which changes nothing (libvirt unreachable or no VM: it stops with the reason).
+// `nbs start sample --dry-run`, which changes nothing (libvirt unreachable or no VM: it stops with the reason, so
+// it never ends with exit 0 here, and no real run is ever offered: the tests rely on that). The path dry run → form →
+// real run is not exercised here (no VM); see the slice's report.
 // Run: node --test "ops/**/*.integration.mjs"
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -242,4 +244,22 @@ test("UI-R7: a real run with a token the server never issued runs nothing and is
   assert.equal(answer.status, 403);
   assert.equal(runsKept().length, before);
   assert.equal(runsKept().some((name) => name.endsWith("_real.log")), false);
+});
+
+test("UI-D10: a command left running by a killed server blocks new runs (409) until its process group has ended", { timeout: 30000 }, async () => {
+  // A process group standing for the orphaned command, and its marker where the server keeps it.
+  const orphan = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { detached: true, stdio: "ignore" });
+  children.push(orphan);
+  mkdirSync(join(state, "nbs", "ui-runs"), { recursive: true });
+  writeFileSync(join(state, "nbs", "ui-runs", "running.json"), JSON.stringify({ pgid: orphan.pid, label: "nbs stop sample", started: "2026-12-04T13:00:00Z" }));
+  const { port, cookie, token } = await login();
+  const post = () => call(port, { method: "POST", path: "/run", cookie, body: `action=start&target=sample&token=${token}`, headers: { origin: `http://${ADDRESS}:${port}`, "sec-fetch-site": "same-origin" } });
+  const refused = await post();
+  assert.equal(refused.status, 409);
+  assert.match(refused.body, /nbs stop sample/);
+  process.kill(-orphan.pid, "SIGKILL");
+  await new Promise((resolve) => orphan.on("exit", resolve));
+  const accepted = await post();
+  assert.equal(accepted.status, 200);
+  assert.equal(existsSync(join(state, "nbs", "ui-runs", "running.json")), false);
 });

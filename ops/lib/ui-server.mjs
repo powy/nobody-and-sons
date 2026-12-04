@@ -9,7 +9,7 @@ import { homedir } from "node:os";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { quietly } from "./host.mjs";
-import { projectPaths } from "./layout.mjs";
+import { NODE_BIN, projectPaths } from "./layout.mjs";
 import { observeBaseImage, observeDomain } from "./nbs-vm.mjs";
 import { parseMemAvailableKiB } from "./nbs-vm-plan.mjs";
 import {
@@ -18,6 +18,10 @@ import {
   RUN_TIMEOUT_MINUTES,
   admitRun,
   checkPost,
+  issueRealToken,
+  realOffer,
+  redeemRealToken,
+  terminalLines,
   latestRuns,
   parseForm,
   runFileName,
@@ -52,6 +56,26 @@ const readBareBranches = (bareRepo) => {
 };
 
 const NBS = fileURLToPath(new URL("../nbs.mjs", import.meta.url));
+const REPO_DIR = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/, "");
+
+/**
+ * UI-R7, UI-R8: what the end of a run offers, with what it needs: a fresh one-time token kept in the server's pending
+ * ones for a real run, or the terminal lines (sudo through the factory's Node once install-host has put it there).
+ */
+const offerFor = (server, action, result) => {
+  const offer = realOffer(action, result);
+  if (offer.kind === "real") {
+    const issued = issueRealToken(server.pending, action, { now: Date.now(), token: randomBytes(24).toString("base64url") });
+    server.pending = issued.pending;
+    const label = ["nbs", ...action.command].join(" ");
+    return { kind: "real", label, realToken: issued.token, formToken: server.formToken };
+  }
+  if (offer.kind === "terminal") {
+    const where = { repoDir: REPO_DIR, userNode: process.execPath, factoryNode: existsSync(NODE_BIN) ? NODE_BIN : null, hostName: server.config.hostName };
+    return { kind: "terminal", ...terminalLines(action, where) };
+  }
+  return offer;
+};
 
 /** UI-R10: the run files kept, newest first; none when the folder doesn't exist yet. */
 const keptRuns = (folder) => (existsSync(folder) ? latestRuns(readdirSync(folder)) : []);
@@ -204,7 +228,8 @@ const run = async (server, action, response) => {
     // The file is complete before the page says the run ended.
     await finished(file).catch(() => {});
     // UI-F19: the end goes out whatever the browser's pace: it is small, and holds the exit status.
-    if (!response.destroyed) response.end(runPageEnd({ ...result, ...(fileError ? { fileError } : {}), pageSkipped: page.skipped() }));
+    const offer = offerFor(server, action, result);
+    if (!response.destroyed) response.end(runPageEnd({ ...result, ...(fileError ? { fileError } : {}), pageSkipped: page.skipped() }, offer));
   } finally {
     server.running = null;
     server.afterRun?.();
@@ -221,10 +246,17 @@ const runRequest = async (server, request, response) => {
   const fields = parseForm(body) ?? {};
   const refusal = checkPost({ headers: request.headers, token: fields.token, formToken: server.formToken, port: server.port });
   if (refusal) return send(response, 403, refusalPage(403, refusal));
-  const action = uiAction(fields, { projects: server.config.projects, hostName: server.config.hostName });
-  if (!action.ok) return send(response, 400, refusalPage(400, action.error));
   const admitted = admitRun(server.running);
   if (!admitted.ok) return send(response, admitted.status, admitted.page);
+  // UI-R7: a real run only through the token its dry run's page carried, used up as it starts.
+  if (fields.real !== undefined) {
+    const redeemed = redeemRealToken(server.pending, fields.real, { now: Date.now(), hostName: server.config.hostName });
+    if (!redeemed.ok) return send(response, 403, refusalPage(403, redeemed.error));
+    server.pending = redeemed.pending;
+    return run(server, redeemed.action, response);
+  }
+  const action = uiAction(fields, { projects: server.config.projects, hostName: server.config.hostName });
+  if (!action.ok) return send(response, 400, refusalPage(400, action.error));
   return run(server, action, response);
 };
 
@@ -284,6 +316,8 @@ export const serveUi = (config, { port, say, complain }) =>
       runs: runsDir(process.env, homedir()),
       running: null,
       afterRun: null,
+      // UI-R7: the real runs offered, by one-time token.
+      pending: new Map(),
     };
     const server = createServer(handle(state));
     // UI-D8: Ctrl-C (or SIGTERM) never cuts a command short by surprise: the first waits for the one running to end,
