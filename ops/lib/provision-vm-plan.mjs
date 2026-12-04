@@ -1,6 +1,8 @@
 // Pure core of ops/provision-vm.mjs (VM-R7, VM-R9): from the config and the observed host and VM, the plan
 // that checks out the project in its VM, installs its runtimes and the project kit, and proves Claude works.
 // The shell reads the VM's state with one read-only SSH call (probeScript), then runs each action over SSH.
+import { createHash } from "node:crypto";
+import { APT_OPTIONS } from "./base-image-content.mjs";
 import { AGENT } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
 import { HOST_ALIAS, vmName, vmSshOptions } from "./vm-content.mjs";
@@ -22,7 +24,100 @@ const VM_KIT_DIR = `${AGENT_HOME}/.local/share/nbs/project-kit`;
 const MISE_FILES = ["mise.toml", ".mise.toml", ".tool-versions", "mise/config.toml", ".mise/config.toml", ".config/mise.toml", ".config/mise/config.toml"];
 
 /** Time limit of each step: the VM is untrusted, a stuck command must not block the run forever. */
-const TIMEOUT_MINUTES = { trustHost: 1, cloneRepo: 15, installRuntimes: 30, copyKit: 5, installKit: 5, checkClaude: 3 };
+const TIMEOUT_MINUTES = {
+  trustHost: 1,
+  cloneRepo: 15,
+  installRuntimes: 30,
+  copyKit: 5,
+  installKit: 5,
+  checkClaude: 3,
+  testHostPackages: 30,
+  testHostGroup: 1,
+  testHostNetwork: 2,
+  testHostSshd: 2,
+  testHostMarker: 1,
+};
+
+/** DEV-R4: what a test-host VM needs to run the factory's scripts (x86 hosts: qemu-system-x86). */
+export const TEST_HOST_PACKAGES = ["libvirt-daemon-system", "qemu-system-x86", "qemu-utils", "virtinst", "xorriso", "nftables", "openssh-server"];
+
+/** DEV-R4, DEV-D2: libvirt's `default` network inside a test-host VM, off the host's 192.168.122.0/24. */
+export const INNER_NETWORK = { subnet: "192.168.123.0/24", address: "192.168.123.1" };
+
+/** DEV-R4: keeps agent's SSH when the host copy restricts sshd (VM-D17 writes 10-nbs.conf). */
+export const SSH_DROPIN_FILE = "/etc/ssh/sshd_config.d/05-nbs-dev.conf";
+
+/**
+ * DEV-R4: lets ssh.socket hold both the drop-in's 0.0.0.0:22 and the copy's bridge address on port 22 (VM-D17):
+ * without SO_REUSEPORT the second bind fails, the whole socket unit fails, and nothing listens any more.
+ */
+export const SSH_SOCKET_DROPIN_FILE = "/etc/systemd/system/ssh.socket.d/05-nbs-dev.conf";
+const SSH_SOCKET_DROPIN_DIR = "/etc/systemd/system/ssh.socket.d";
+
+/** DEV-R4, DEV-R6: only a test-host VM has it; destructive tests refuse to run without it. */
+export const TEST_HOST_MARKER = "/etc/nbs/test-host";
+const TEST_HOST_MARKER_DIR = "/etc/nbs";
+
+/** The libvirt XML of the inner network (DEV-R4): NAT and DHCP, like the network libvirt ships, on INNER_NETWORK. */
+export const innerNetworkXml = () => {
+  const prefix = INNER_NETWORK.address.replace(/\.\d+$/, "");
+  return [
+    "<network>",
+    "  <name>default</name>",
+    "  <forward mode='nat'/>",
+    "  <bridge name='virbr0' stp='on' delay='0'/>",
+    `  <ip address='${INNER_NETWORK.address}' netmask='255.255.255.0'>`,
+    "    <dhcp>",
+    `      <range start='${prefix}.2' end='${prefix}.254'/>`,
+    "    </dhcp>",
+    "  </ip>",
+    "</network>",
+    "",
+  ].join("\n");
+};
+
+/**
+ * The SSH drop-in's content (DEV-R4). Both keywords add up across sshd's files (VM-D17): sshd still listens on every
+ * IPv4 address of the VM, whatever DHCP gives it, and agent stays allowed next to the copy's `factory`.
+ */
+export const sshDropinContent = () =>
+  [
+    "# Written by nobody-and-sons ops/provision-vm.mjs (DEV-R4): keeps agent's SSH in this test-host VM",
+    "# when the host copy's install-host restricts sshd (10-nbs.conf). Change the script, not this file.",
+    "ListenAddress 0.0.0.0",
+    "AllowUsers agent",
+    "",
+  ].join("\n");
+
+/** The ssh.socket drop-in's content (DEV-R4, SSH_SOCKET_DROPIN_FILE). */
+export const sshSocketDropinContent = () =>
+  [
+    "# Written by nobody-and-sons ops/provision-vm.mjs (DEV-R4): 0.0.0.0:22 and the host copy's bridge address",
+    "# on port 22 can only be bound together with SO_REUSEPORT. Change the script, not this file.",
+    "[Socket]",
+    "ReusePort=yes",
+    "",
+  ].join("\n");
+
+const sha256 = (text) => createHash("sha256").update(text).digest("hex");
+
+/** An IPv4 address as a number, or null. */
+const ipv4Number = (text) => {
+  const parts = text.split(".");
+  if (parts.length !== 4 || !parts.every((part) => /^\d{1,3}$/.test(part) && Number(part) <= 255)) return null;
+  return parts.reduce((total, part) => total * 256 + Number(part), 0);
+};
+
+/** An IPv4 network "a.b.c.d/n" as {base, size}, or null. */
+const ipv4Network = (cidr) => {
+  const match = cidr.match(/^([\d.]+)\/(\d{1,2})$/);
+  const address = match ? ipv4Number(match[1]) : null;
+  if (address === null || Number(match[2]) > 32) return null;
+  const size = 2 ** (32 - Number(match[2]));
+  return { base: address - (address % size), size };
+};
+
+const networksOverlap = (left, right) => left.base < right.base + right.size && right.base < left.base + left.size;
 
 /** The project's checkout in its VM: where nbs-director looks for it (`$HOME/<project>`). */
 export const vmRepoDir = (project) => `${AGENT_HOME}/${project}`;
@@ -52,9 +147,11 @@ export const hostKnownHostsLine = (hostAddress, keyFileText) => {
 /**
  * The read-only script that reports the VM's state, one `key=value` line each (parseProbe).
  * `host=` is the key the VM holds for the host's address (empty when none), so the plan can compare it (VM-D12).
- * @param {{project: string, hostAddress: string}} inputs
+ * With `testHost`, `th-` lines report the test-host state (DEV-R4), read as root with `sudo -n` (passwordless in the
+ * base image, IMG-Q4): it never waits for a password.
+ * @param {{project: string, hostAddress: string, testHost?: boolean}} inputs
  */
-export const probeScript = ({ project, hostAddress }) =>
+export const probeScript = ({ project, hostAddress, testHost = false }) =>
   [
     `r=${shellQuote(vmRepoDir(project))}`,
     `yn() { if "$@" >/dev/null 2>&1; then echo yes; else echo no; fi; }`,
@@ -64,22 +161,80 @@ export const probeScript = ({ project, hostAddress }) =>
     `c=no; for f in ${MISE_FILES.join(" ")}; do [ -f "$r/$f" ] && c=yes; done; echo "mise-config=$c"`,
     `echo "mise-missing=$( (cd "$r" 2>/dev/null && out=$(mise ls --missing 2>/dev/null) && [ -z "$out" ]) && echo no || echo yes)"`,
     `echo "kit=$(yn test -f "$r/AGENTS.md")"`,
+    ...(testHost ? testHostProbeLines() : []),
   ].join("\n");
+
+/** The libvirt connection inside a test-host VM (the same URI as the host's scripts, ops/lib/libvirt.mjs). */
+const INNER_VIRSH = "sudo -n virsh --connect qemu:///system";
+
+// th-missing: dpkg's status ends in "ok installed" for an installed package, held or not.
+// th-net: the inner network's address, only when it is active and starts at boot (otherwise the step runs again).
+// th-own: the VM's own address and prefix, on the interface of its default route (empty without one).
+// th-sshd: the SSH drop-in's hash, reported only when the ssh.socket drop-in is in place too (one step writes both)
+// and ssh.socket hasn't failed (a failed socket wouldn't come back at the next boot: the step runs again).
+const testHostProbeLines = () => [
+  `m=; for p in ${TEST_HOST_PACKAGES.join(" ")}; do dpkg-query -W -f='\${Status}' "$p" 2>/dev/null | grep -q 'ok installed$' || m="$m $p"; done; echo "th-missing=\${m# }"`,
+  `echo "th-group=$(yn sh -c 'id -nG ${AGENT} | tr " " "\\n" | grep -qx libvirt')"`,
+  `ni=$(${INNER_VIRSH} net-info default 2>/dev/null)`,
+  `if printf '%s\\n' "$ni" | grep -q '^Active: *yes' && printf '%s\\n' "$ni" | grep -q '^Autostart: *yes'; then a=$(${INNER_VIRSH} net-dumpxml default 2>/dev/null | sed -n "s/.*<ip address='\\([0-9.]*\\)'.*/\\1/p" | head -n 1); else a=; fi; echo "th-net=$a"`,
+  `d=$(ip -4 route show default 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')`,
+  `echo "th-own=$(ip -4 -o addr show dev "$d" scope global 2>/dev/null | awk '{ print $4; exit }')"`,
+  `s=$(sha256sum ${SSH_SOCKET_DROPIN_FILE} 2>/dev/null | cut -d ' ' -f 1)`,
+  `if [ -f ${SSH_DROPIN_FILE} ] && [ "$s" = ${sha256(sshSocketDropinContent())} ] && ! systemctl is-failed --quiet ssh.socket; then echo "th-sshd=$(sha256sum ${SSH_DROPIN_FILE} | cut -d ' ' -f 1)"; else echo "th-sshd=none"; fi`,
+  `echo "th-marker=$(yn test -f ${TEST_HOST_MARKER})"`,
+];
 
 const PROBE_BOOLEANS = { repo: "repo", "mise-config": "miseConfig", "mise-missing": "miseMissing", kit: "kit" };
 /** VM-D16: values read from the VM are printed later: printable ASCII only, and short. */
 const PRINTABLE_VALUE = /^[\x20-\x7e]{0,500}$/;
 
+/** DEV-R4: how each `th-` value must look; anything else is refused (VM-D16: the VM is untrusted). */
+const TEST_HOST_VALUES = {
+  "th-missing": (value) => value === "" || value.split(" ").every((name) => TEST_HOST_PACKAGES.includes(name)),
+  "th-group": (value) => ["yes", "no"].includes(value),
+  "th-net": (value) => value === "" || ipv4Number(value) !== null,
+  "th-own": (value) => value === "" || ipv4Network(value) !== null,
+  "th-sshd": (value) => value === "none" || /^[0-9a-f]{64}$/.test(value),
+  "th-marker": (value) => ["yes", "no"].includes(value),
+};
+
+/** One line of the probe's answer: one of its keys, then its value. */
+const PROBE_LINE = new RegExp(`^(${["origin", "host", ...Object.keys(PROBE_BOOLEANS), ...Object.keys(TEST_HOST_VALUES)].join("|")})=(.*)$`);
+
+/** The test-host part of the probe's answer: null when it has no `th-` line (not a test host). */
+const parseTestHost = (pairs) => {
+  const keys = Object.keys(TEST_HOST_VALUES);
+  if (!keys.some((key) => key in pairs)) return { ok: true, value: null };
+  const missing = keys.filter((key) => !(key in pairs));
+  if (missing.length) return { ok: false, error: `the VM's answer lacks ${missing.join(", ")}` };
+  const invalid = keys.filter((key) => !TEST_HOST_VALUES[key](pairs[key]));
+  if (invalid.length) return { ok: false, error: `the VM's answer has unexpected values for ${invalid.join(", ")}` };
+  return {
+    ok: true,
+    value: {
+      missingPackages: pairs["th-missing"] ? pairs["th-missing"].split(" ") : [],
+      libvirtGroup: pairs["th-group"] === "yes",
+      innerNetwork: pairs["th-net"],
+      ownAddress: pairs["th-own"],
+      sshDropin: pairs["th-sshd"] === "none" ? "" : pairs["th-sshd"],
+      marker: pairs["th-marker"] === "yes",
+    },
+  };
+};
+
 /**
  * The VM's state from the probe's output. Other lines (an interactive shell's warnings) are ignored.
+ * `testHost` is the test-host state (DEV-R4), or null when the probe didn't ask for it.
  * @param {string} text
- * @returns {{ok: true, value: {repo: boolean, origin: string, hostKey: string, miseConfig: boolean, miseMissing: boolean, kit: boolean}} | {ok: false, error: string}}
+ * @returns {{ok: true, value: {repo: boolean, origin: string, hostKey: string, miseConfig: boolean, miseMissing: boolean, kit: boolean,
+ *   testHost: {missingPackages: string[], libvirtGroup: boolean, innerNetwork: string, ownAddress: string, sshDropin: string, marker: boolean} | null}}
+ *   | {ok: false, error: string}}
  */
 export const parseProbe = (text) => {
   const pairs = Object.fromEntries(
     text
       .split("\n")
-      .map((line) => line.match(/^(repo|origin|host|mise-config|mise-missing|kit)=(.*)$/))
+      .map((line) => line.match(PROBE_LINE))
       .filter(Boolean)
       .map((match) => [match[1], match[2].trim()]),
   );
@@ -90,8 +245,10 @@ export const parseProbe = (text) => {
     ...["origin", "host"].filter((key) => !PRINTABLE_VALUE.test(pairs[key])),
   ];
   if (invalid.length) return { ok: false, error: `the VM's answer has unexpected values for ${invalid.join(", ")}` };
+  const testHost = parseTestHost(pairs);
+  if (!testHost.ok) return testHost;
   const booleans = Object.fromEntries(Object.entries(PROBE_BOOLEANS).map(([key, name]) => [name, pairs[key] === "yes"]));
-  return { ok: true, value: { ...booleans, origin: pairs.origin, hostKey: pairs.host } };
+  return { ok: true, value: { ...booleans, origin: pairs.origin, hostKey: pairs.host, testHost: testHost.value } };
 };
 
 /** VM-R9: Claude answered the check: the last non-empty line is "OK" (a trailing period allowed). */
@@ -136,6 +293,8 @@ const vmAction = (type, facts, fields) => ({
 
 /**
  * The plan that provisions one project VM (pure). Each step already done is skipped (VM-R7), so a run resumes.
+ * A testHost project gets the test-host steps first (DEV-R4); there, a checkout problem skips the checkout steps
+ * with a note instead of stopping (DEV-D3).
  * @param {object} config parsed config (ops/lib/config.mjs)
  * @param {object} facts projectName, commands, domainRunning, address, knownHostsFile, knownHostsExists, poolError,
  *   userKeyUsable, hostAddress, hostKey (HOST_KEY_FILE's text, or null), probe (parseProbe's value, or null),
@@ -148,19 +307,40 @@ export const planProvisionVm = (config, facts) => {
   const name = vmName(project.name);
   if (!facts.probe) return { ...emptyPlan(), stops: [`cannot read ${name}'s state over SSH: ${facts.probeError ?? "no answer"}`] };
 
+  const testHost = project.testHost ? planTestHost(facts) : emptyPlan();
+  if (testHost.stops.length) return { ...emptyPlan(), stops: testHost.stops };
+  const checkout = planCheckout(config, project, facts);
+  // On a test host, a checkout problem skips only the checkout steps (DEV-D3): the test-host steps don't depend on it,
+  // and the checkout is left as it is, as VM-R7 requires. A plain VM stops, as before.
+  const skipped = Boolean(checkout.problem) && project.testHost;
+  if (checkout.problem && !skipped) return { ...emptyPlan(), stops: [checkout.problem] };
+  return {
+    ...emptyPlan(),
+    actions: [...testHost.actions, ...(skipped ? [] : checkout.actions), vmAction("checkClaude", facts, { script: `claude -p 'Reply with the single word OK.'` })],
+    notes: [...testHost.notes, ...(skipped ? [`checkout steps skipped: ${checkout.problem}`] : checkout.notes)],
+  };
+};
+
+/**
+ * VM-R7: the steps that clone the project, install its runtimes and the kit, or the problem that prevents them.
+ * @returns {{problem: string|null, actions: object[], notes: string[]}}
+ */
+const planCheckout = (config, project, facts) => {
   const { probe } = facts;
+  const name = vmName(project.name);
   const dir = vmRepoDir(project.name);
   const url = cloneUrl(config.root, project.name);
+  const problem = (text) => ({ problem: text, actions: [], notes: [] });
   if (probe.repo && probe.origin !== url) {
-    return { ...emptyPlan(), stops: [`${dir} already exists in ${name} with origin ${probe.origin || "(none)"}, not ${url}: move it away by hand (it may hold work)`] };
+    return problem(`${dir} already exists in ${name} with origin ${probe.origin || "(none)"}, not ${url}: move it away by hand (it may hold work)`);
   }
   const needClone = !probe.repo;
   const hostKey = facts.hostKey ? hostKeyOf(facts.hostKey) : null;
   if (needClone && !hostKey) {
-    return { ...emptyPlan(), stops: [`no usable SSH key of the host at ${HOST_KEY_FILE}: the host's SSH server for the VMs comes with VM-S3b; the VM can't clone before it`] };
+    return problem(`no usable SSH key of the host at ${HOST_KEY_FILE}: the host's SSH server for the VMs comes with VM-S3b; the VM can't clone before it`);
   }
   if (needClone && probe.hostKey && probe.hostKey !== hostKey) {
-    return { ...emptyPlan(), stops: [`${name} holds another key for the host ${facts.hostAddress} (${probe.hostKey}), not ${hostKey} from ${HOST_KEY_FILE}: remove its line from ~/.ssh/known_hosts in the VM by hand, then run again (VM-D12)`] };
+    return problem(`${name} holds another key for the host ${facts.hostAddress} (${probe.hostKey}), not ${hostKey} from ${HOST_KEY_FILE}: remove its line from ~/.ssh/known_hosts in the VM by hand, then run again (VM-D12)`);
   }
   const hostLine = needClone ? `${facts.hostAddress} ${hostKey}` : null;
   const quotedDir = shellQuote(dir);
@@ -177,10 +357,9 @@ export const planProvisionVm = (config, facts) => {
           vmAction("copyKit", facts, { from: facts.kitDir, to: VM_KIT_DIR }),
           vmAction("installKit", facts, { dir, script: `node ${VM_KIT_DIR}/install.mjs ${quotedDir}` }),
         ]),
-    vmAction("checkClaude", facts, { script: `claude -p 'Reply with the single word OK.'` }),
   ];
   return {
-    ...emptyPlan(),
+    problem: null,
     actions,
     notes: [
       ...(needClone
@@ -191,6 +370,93 @@ export const planProvisionVm = (config, facts) => {
         : []),
       ...(probe.kit ? [] : [`the project kit's files are added to ${dir} but left uncommitted: commit them on a branch (VM-D14)`]),
     ],
+  };
+};
+
+/** A script line that writes `content` to a root-owned file through a temporary file (nothing on the command line but its name). */
+const writeRootFile = (path, content, mode) =>
+  `t=$(mktemp) && printf '%s' ${shellQuote(content)} > "$t" && sudo -n install -m ${mode} -o root -g root "$t" ${path}; s=$?; rm -f "$t"; [ "$s" -eq 0 ] || exit 1`;
+
+// libvirt's packages define a stock `default` network on 192.168.122.0/24, the VM's own subnet, started at boot.
+// Until the network step replaces it, it must not start at boot: before DHCP, it would take the host's address
+// in the VM and cut its route to the host, so SSH (DEV-F3). Running, libvirt already refuses it (route collision).
+const testHostPackagesScript = (packages) =>
+  [
+    `sudo -n env DEBIAN_FRONTEND=noninteractive apt-get update ${APT_OPTIONS} || exit 1`,
+    `sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install -y ${APT_OPTIONS} ${packages.map(shellQuote).join(" ")} || exit 1`,
+    `if ! ${INNER_VIRSH} net-dumpxml default 2>/dev/null | grep -q "address='${INNER_NETWORK.address}'"; then ${INNER_VIRSH} net-autostart --disable default >/dev/null 2>&1; fi`,
+  ].join("\n");
+
+// Redefining the network stops it first: a nested VM on it loses its network until it is restarted. The old
+// definition is removed: libvirt refuses to define a name it already holds under another UUID (DEV-F1).
+const testHostNetworkScript = () =>
+  [
+    "x=$(mktemp) || exit 1",
+    `printf '%s' ${shellQuote(innerNetworkXml())} > "$x" || exit 1`,
+    `${INNER_VIRSH} net-destroy default >/dev/null 2>&1`,
+    `${INNER_VIRSH} net-undefine default >/dev/null 2>&1`,
+    `${INNER_VIRSH} net-define "$x" && ${INNER_VIRSH} net-autostart default && ${INNER_VIRSH} net-start default; s=$?`,
+    `rm -f "$x"`,
+    `exit "$s"`,
+  ].join("\n");
+
+// VM-D17's order: the whole config is checked by sshd -t before anything restarts; a refused file is taken back,
+// so a mistake never locks agent out. Ubuntu 24.04 starts sshd from ssh.socket: daemon-reload makes the socket
+// follow ListenAddress (and ReusePort), and a running ssh.service keeps its old settings until stopped (open sessions
+// stay). If the socket can't restart, sshd is started on its own again so something listens (DEV-F4): ssh.service
+// requires ssh.socket, so only ignoring that dependency lets it start and bind its addresses itself.
+const testHostSshdScript = () => {
+  const file = SSH_DROPIN_FILE;
+  return [
+    `sudo -n rm -f ${file}.old`,
+    writeRootFile(`${file}.new`, sshDropinContent(), "644"),
+    `if [ -f ${file} ]; then sudo -n cp -p ${file} ${file}.old || exit 1; fi`,
+    `sudo -n mv ${file}.new ${file} || exit 1`,
+    "sudo -n mkdir -p /run/sshd",
+    `if ! sudo -n sshd -t; then if [ -f ${file}.old ]; then sudo -n mv ${file}.old ${file}; else sudo -n rm -f ${file}; fi; echo "sshd refused the new settings: put back as they were" >&2; exit 1; fi`,
+    `sudo -n rm -f ${file}.old`,
+    `sudo -n mkdir -p ${SSH_SOCKET_DROPIN_DIR} || exit 1`,
+    writeRootFile(SSH_SOCKET_DROPIN_FILE, sshSocketDropinContent(), "644"),
+    "sudo -n systemctl daemon-reload || exit 1",
+    // Enabled, not active: a socket left failed by an earlier run still takes this branch.
+    "if systemctl is-enabled --quiet ssh.socket; then",
+    "  sudo -n systemctl stop ssh.service",
+    `  if ! sudo -n systemctl restart ssh.socket; then sudo -n systemctl start --job-mode=ignore-dependencies ssh.service; echo "ssh.socket didn't restart: sshd was started on its own instead. Don't reboot this VM before this step passes: at boot, nothing would listen for SSH" >&2; exit 1; fi`,
+    "else",
+    "  sudo -n systemctl restart ssh.service",
+    "fi",
+  ].join("\n");
+};
+
+const MARKER_CONTENT = "This VM is a test host of nobody-and-sons (DEV-R6): the *.testhost.mjs tests may change its system.\nWritten by ops/provision-vm.mjs.\n";
+
+const testHostMarkerScript = () => [`sudo -n mkdir -p ${TEST_HOST_MARKER_DIR} || exit 1`, writeRootFile(TEST_HOST_MARKER, MARKER_CONTENT, "644")].join("\n");
+
+/**
+ * DEV-R4: the steps that make a testHost VM a test host, each skipped when already done (VM-R7).
+ * Stops when the VM's own network overlaps the inner one: libvirt couldn't start it, and the VM would lose its route.
+ */
+const planTestHost = (facts) => {
+  const name = vmName(facts.projectName);
+  const state = facts.probe.testHost;
+  if (!state) return { ...emptyPlan(), stops: [`${name}'s answer lacks its test-host state (DEV-R4)`] };
+  if (!state.ownAddress) return { ...emptyPlan(), stops: [`${name} has no IPv4 default route, so its own subnet is unknown: the inner network can't be checked against it (DEV-R4)`] };
+  const inner = ipv4Network(INNER_NETWORK.subnet);
+  const own = ipv4Network(state.ownAddress);
+  if (networksOverlap(inner, own)) {
+    return { ...emptyPlan(), stops: [`${name}'s own address ${state.ownAddress} overlaps the inner network ${INNER_NETWORK.subnet}: change the host's libvirt network, or INNER_NETWORK (DEV-R4)`] };
+  }
+  const missing = TEST_HOST_PACKAGES.filter((pkg) => state.missingPackages.includes(pkg));
+  return {
+    ...emptyPlan(),
+    actions: [
+      ...(missing.length ? [vmAction("testHostPackages", facts, { packages: missing, script: testHostPackagesScript(missing) })] : []),
+      ...(state.libvirtGroup ? [] : [vmAction("testHostGroup", facts, { user: AGENT, group: "libvirt", script: `sudo -n usermod -aG libvirt ${AGENT}` })]),
+      ...(state.innerNetwork === INNER_NETWORK.address ? [] : [vmAction("testHostNetwork", facts, { subnet: INNER_NETWORK.subnet, script: testHostNetworkScript() })]),
+      ...(state.sshDropin === sha256(sshDropinContent()) ? [] : [vmAction("testHostSshd", facts, { path: SSH_DROPIN_FILE, socketPath: SSH_SOCKET_DROPIN_FILE, script: testHostSshdScript() })]),
+      ...(state.marker ? [] : [vmAction("testHostMarker", facts, { path: TEST_HOST_MARKER, script: testHostMarkerScript() })]),
+    ],
+    notes: state.libvirtGroup ? [] : [`${AGENT} is in group libvirt from its next login: SSH sessions opened before keep their old groups`],
   };
 };
 

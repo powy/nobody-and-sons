@@ -49,6 +49,9 @@ Let the agent in the nbs dev VM run the factory's scripts for real: a host copy 
 ## Decisions
 - DEV-D1 (by: agent): Destructive tests need a marker that only `provision-vm` writes in a test-host VM (DEV-R6). Why: a test that runs `install-host` for real must fail closed on the real host, whatever the path or user. ADR: none.
 - DEV-D2 (by: agent): The inner network keeps libvirt's name `default`, on another subnet (DEV-R4). Why: every script reads the bridge address from `virsh net-dumpxml default`; nothing hard-codes `192.168.122.1` outside tests, so the scripts run unchanged. ADR: none.
+- DEV-D3 (by: user, from S2): On a test-host VM, a checkout `provision-vm` can't handle (an origin other than the bare repo, no host key to clone with, another key pinned for the host) skips the checkout steps with a note instead of stopping; the test-host steps still run. A plain VM still stops (VM-R7). Why: the dev VM's checkout comes from the user's interim push, not the bare repo, so the profile could otherwise never be applied there; skipping never touches the checkout nor trusts another key. The third case was added by the agent for one rule. ADR: none.
+- DEV-D4 (by: agent, from S2): The test-host steps read and change the VM as root with `sudo -n` (passwordless in the base image, IMG-Q4), and the SSH drop-in is checked with `sshd -t` once in place and taken back if refused, before any restart. Why: the probe must never wait for a password; a refused drop-in must never lock `agent` out, since the VM has no console login. ADR: none.
+- DEV-D5 (by: agent, from S2 review): The SSH step also gives `ssh.socket` `ReusePort=yes` (`/etc/systemd/system/ssh.socket.d/05-nbs-dev.conf`). Why: the drop-in's `0.0.0.0:22` and the copy's bridge address on port 22 (VM-D17) can only be bound together with SO_REUSEPORT (checked on loopback: refused with SO_REUSEADDR alone); otherwise the copy's `install-host` in DEV-S3 would fail the whole socket and lock `agent` out, with no console to recover. Alternatives: another port for `agent` (changes every SSH user of the VM), or changing the copy's `install-host` (S3 work plus a second SSH restart). ADR: none.
 
 ## Rejected alternatives
 - Host copy as a set of scratch folders only (no root, no libvirt): already what the integration tests do; it can't test accounts, sshd, nftables or VMs.
@@ -59,8 +62,8 @@ Feature flag: none (the profile is off unless `testHost` is set).
 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| DEV-S1 | Config key, pinned CPU mode, size drift reported by `create-vm` | DEV-R1, R2, R3 | usable alone: the key is off everywhere, the CPU mode is today's default | #22 | none | in review |
-| DEV-S2 | `provision-vm` turns a `testHost` VM into a test host: packages, `libvirt` group, inner network, SSH drop-in, marker | DEV-R4 | usable alone: only acts with `testHost` | | | todo |
+| DEV-S1 | Config key, pinned CPU mode, size drift reported by `create-vm` | DEV-R1, R2, R3 | usable alone: the key is off everywhere, the CPU mode is today's default | #22 | none | merged |
+| DEV-S2 | `provision-vm` turns a `testHost` VM into a test host: packages, `libvirt` group, inner network, SSH drop-in, marker | DEV-R4 | usable alone: only acts with `testHost` | #24 | [S2](../reports/DEV/S2_2026-12-03-1621Z_provision-vm-test-host-steps.md) | in review |
 | DEV-S3 | The copy's host config, the marker guard and the first test-host tests: host install, `agent` SSH kept, `add-project` seeded locally, VM firewall loaded | DEV-R5, R6, R7 (first half) | usable alone: tests outside the default patterns, guarded | | | todo |
 | DEV-S4 | Full chain in the copy: base image, test VM, authorize, provision, push through the gate, firewall from a test VM | DEV-R7 (second half), R8 | usable alone: test files only | | | todo |
 

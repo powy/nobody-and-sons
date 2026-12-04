@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Checks out a project in its VM and gets it ready for its agents (spec docs/specs/VM-project-vm.md, VM-R7, VM-R9):
 // the clone from the project's bare repo, its runtimes (mise), the project kit, and proof that Claude works.
-// Runs as you, over SSH to agent@<vm>: no sudo. Each step already done is skipped, so a run resumes after a failure.
+// Runs as you, over SSH to agent@<vm>: no sudo on the host. Each step already done is skipped, so a run resumes after a failure.
+// With projects.<name>.testHost, it first makes the VM a test host (DEV-R4): packages, group libvirt, the inner
+// network, an SSH drop-in and the marker, as root in the VM with sudo -n (passwordless there, IMG-Q4).
 // The VM's state is read with one read-only SSH call, also with --dry-run (VM-D13). The output is kept in a log file.
 // Everything the VM prints is made printable before it reaches your terminal or the log (VM-D16).
 //
@@ -55,9 +57,9 @@ const parseCommandLine = (args) => {
 const lastLine = (text) => String(text ?? "").trim().split("\n").filter(Boolean).at(-1) ?? "";
 
 // One read-only SSH call: the VM's state as key=value lines (parseProbe).
-const readVmState = ({ project, address, knownHostsFile, hostAddress }) => {
+const readVmState = ({ project, address, knownHostsFile, hostAddress, testHost }) => {
   try {
-    const output = tool("ssh", [...vmSshOptions(knownHostsFile), `agent@${address}`, loginShell(probeScript({ project, hostAddress }))], { quiet: true, timeoutMs: PROBE_TIMEOUT_MS });
+    const output = tool("ssh", [...vmSshOptions(knownHostsFile), `agent@${address}`, loginShell(probeScript({ project, hostAddress, testHost }))], { quiet: true, timeoutMs: PROBE_TIMEOUT_MS });
     const parsed = parseProbe(output);
     return parsed.ok ? { probe: parsed.value, probeError: null } : { probe: null, probeError: parsed.error };
   } catch (error) {
@@ -86,7 +88,8 @@ const observe = (config, commandLine) => {
     kitDir: KIT_DIR,
   };
   if (reachChecks(config, facts).length) return { ...facts, probe: null, probeError: null };
-  return { ...facts, ...readVmState({ project: commandLine.project, address: facts.address, knownHostsFile, hostAddress: facts.hostAddress }) };
+  const testHost = config.projects.find((project) => project.name === commandLine.project)?.testHost ?? false;
+  return { ...facts, ...readVmState({ project: commandLine.project, address: facts.address, knownHostsFile, hostAddress: facts.hostAddress, testHost }) };
 };
 
 const say = (logFile, text) => {
@@ -125,6 +128,11 @@ const applyAction = async (action, logFile) => {
     }
     case "checkClaude":
       return checkClaude(action, logFile);
+    case "testHostPackages":
+    case "testHostGroup":
+    case "testHostNetwork":
+    case "testHostSshd":
+    case "testHostMarker":
     case "trustHost":
     case "cloneRepo":
     case "installRuntimes":
