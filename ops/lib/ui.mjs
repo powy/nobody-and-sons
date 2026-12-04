@@ -20,7 +20,8 @@ export const SECURITY_HEADERS = {
   "X-Frame-Options": "DENY",
   "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
   "Cache-Control": "no-store",
-  "Referrer-Policy": "no-referrer",
+  // UI-F10: not no-referrer: under it a browser sends its forms' POSTs with Origin: null, and UI-R6 refuses them.
+  "Referrer-Policy": "same-origin",
   "X-Content-Type-Options": "nosniff",
 };
 
@@ -181,7 +182,7 @@ export const renderHome = (facts) => {
   );
 };
 
-const REFUSALS = { 403: "Refused", 413: "Request too long", 400: "Bad request", 404: "Not found", 405: "Only GET here", 421: "Refused: this server answers only its own address", 500: "Internal error: see the terminal where nbs ui runs" };
+const REFUSALS = { 403: "Refused", 413: "Request too long", 400: "Bad request", 404: "Not found", 405: "Method not allowed here", 421: "Refused: this server answers only its own address", 500: "Internal error: see the terminal where nbs ui runs" };
 
 /** UI-R2, UI-R6, UI-R11: the short pages of a refused request, with the reason when there is one. */
 export const refusalPage = (status, reason) =>

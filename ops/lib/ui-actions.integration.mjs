@@ -90,6 +90,29 @@ const login = async () => {
 
 const runsKept = () => (existsSync(join(state, "nbs", "ui-runs")) ? readdirSync(join(state, "nbs", "ui-runs")) : []);
 
+test("UI-R4: a command has no terminal: opening /dev/tty fails, so ssh, sudo or git can't prompt and wait", { timeout: 15000 }, async () => {
+  const chunks = [];
+  const result = await runChild({
+    command: process.execPath,
+    args: ["-e", "try { require('fs').openSync('/dev/tty', 'r'); console.log('tty opened'); } catch (error) { console.log('no tty:', error.code); }"],
+    onOutput: (text) => chunks.push(text),
+  });
+  assert.equal(result.status, 0);
+  assert.match(chunks.join(""), /no tty/);
+});
+
+test("UI-D9: a command past its time limit is stopped, with what it started", { timeout: 15000 }, async () => {
+  const started = Date.now();
+  const result = await runChild({
+    command: process.execPath,
+    args: ["-e", "require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'inherit' }); setTimeout(() => {}, 60000);"],
+    onOutput: () => {},
+    timeoutMs: 500,
+  });
+  assert.equal(result.timedOut, true);
+  assert.ok(Date.now() - started < 10000);
+});
+
 test("UI-R4: a command reading stdin gets end of file at once: it can never wait for an answer", { timeout: 15000 }, async () => {
   const chunks = [];
   const result = await runChild({
@@ -104,8 +127,10 @@ test("UI-R4: a command reading stdin gets end of file at once: it can never wait
 test("UI-R4, UI-R5, UI-R10: a dry run from the page streams nbs's output with its exit status, and keeps it in a file", { timeout: 60000 }, async () => {
   const { port, cookie, token } = await login();
   const before = runsKept().length;
-  const page = await call(port, { method: "POST", path: "/run", cookie, body: `action=start&target=sample&token=${token}`, headers: { origin: `http://${ADDRESS}:${port}` } });
+  // The headers a browser sends with the page's form (Referrer-Policy: same-origin).
+  const page = await call(port, { method: "POST", path: "/run", cookie, body: `action=start&target=sample&token=${token}`, headers: { origin: `http://${ADDRESS}:${port}`, "sec-fetch-site": "same-origin" } });
   assert.equal(page.status, 200);
+  assert.equal(page.headers["transfer-encoding"], "chunked");
   assert.match(page.body, /nbs start sample --dry-run/);
   assert.match(page.body, /nbs-sample/);
   assert.match(page.body, /exit(ed with)? \d/);
@@ -135,7 +160,7 @@ test("UI-R6: a GET never runs anything", { timeout: 15000 }, async () => {
   const { port, cookie, token } = await login();
   const before = runsKept().length;
   const answer = await call(port, { path: `/run?action=start&target=sample&token=${token}`, cookie });
-  assert.notEqual(answer.status, 200);
+  assert.equal(answer.status, 405);
   assert.equal(runsKept().length, before);
 });
 

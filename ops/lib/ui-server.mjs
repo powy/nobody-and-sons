@@ -6,12 +6,28 @@ import { randomBytes } from "node:crypto";
 import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
+import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { quietly } from "./host.mjs";
 import { projectPaths } from "./layout.mjs";
 import { observeBaseImage, observeDomain } from "./nbs-vm.mjs";
 import { parseMemAvailableKiB } from "./nbs-vm-plan.mjs";
-import { FORM_MAX_LENGTH, RUN_FILE, admitRun, checkPost, latestRuns, parseForm, runFileName, runPageChunk, runPageEnd, runPageStart, runsDir, uiAction } from "./ui-actions.mjs";
+import {
+  FORM_MAX_LENGTH,
+  RUN_FILE,
+  RUN_TIMEOUT_MINUTES,
+  admitRun,
+  checkPost,
+  latestRuns,
+  parseForm,
+  runFileName,
+  runOutcome,
+  runPageChunk,
+  runPageEnd,
+  runPageStart,
+  runsDir,
+  uiAction,
+} from "./ui-actions.mjs";
 import {
   SECURITY_HEADERS,
   UI_ADDRESS,
@@ -62,38 +78,90 @@ const send = (response, status, body, extraHeaders = {}) => {
   response.end(body);
 };
 
+/** UI-D9: after SIGTERM, how long a run's processes get before SIGKILL. */
+const KILL_GRACE_MS = 10000;
+
 /**
- * UI-R4: runs a command with stdin closed and no terminal, passing its output (stdout and stderr, as text) on as it
- * comes. Resolves when it has ended, with its exit status or the signal that stopped it.
+ * UI-R4, UI-D9: runs a command with stdin closed and no terminal: in a session of its own (`detached`), so opening
+ * /dev/tty fails and ssh, sudo or git can't prompt and wait. Passes its output (stdout and stderr, as text) on as it
+ * comes. Past `timeoutMs`, or when `onStart`'s stop function is called, its whole process group gets SIGTERM, then
+ * SIGKILL. Resolves when it has ended: exit status or signal, `timedOut`, or `error` when it couldn't start.
+ * @param {{command: string, args: string[], onOutput: (text: string) => void, timeoutMs?: number, onStart?: (stop: () => void) => void}} options
  */
-export const runChild = ({ command, args, onOutput }) =>
+export const runChild = ({ command, args, onOutput, timeoutMs, onStart }) =>
   new Promise((resolve) => {
-    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], detached: true });
+    let timedOut = false;
+    const signalGroup = (signal) => {
+      try {
+        process.kill(-child.pid, signal);
+      } catch {
+        // Already gone.
+      }
+    };
+    const stop = () => {
+      signalGroup("SIGTERM");
+      setTimeout(() => signalGroup("SIGKILL"), KILL_GRACE_MS).unref();
+    };
+    const timer = timeoutMs
+      ? setTimeout(() => {
+          timedOut = true;
+          stop();
+        }, timeoutMs)
+      : null;
     for (const stream of [child.stdout, child.stderr]) {
       stream.setEncoding("utf8");
       stream.on("data", onOutput);
     }
     child.on("error", (error) => {
-      onOutput(`\ncannot run ${command}: ${error.message}\n`);
-      resolve({ status: null, signal: null });
+      clearTimeout(timer);
+      resolve({ status: null, signal: null, error: error.message });
     });
-    child.on("close", (status, signal) => resolve({ status, signal }));
+    child.on("close", (status, signal) => {
+      clearTimeout(timer);
+      // The group may still hold processes the command left behind: they go with it.
+      signalGroup("SIGKILL");
+      resolve({ status, signal, ...(timedOut ? { timedOut } : {}) });
+    });
+    if (child.pid) onStart?.(stop);
   });
 
-/** UI-R6: a form body, read up to its limit; null when longer (the request is then answered 413). */
+/** UI-R6: a form body, read up to its limit; null when longer or when the client left before sending it all. */
 const readBody = (request) =>
   new Promise((resolve) => {
     let body = "";
     request.setEncoding("utf8");
     request.on("data", (chunk) => {
       body += chunk;
-      if (body.length > FORM_MAX_LENGTH) {
-        request.pause();
-        resolve(null);
-      }
+      if (body.length > FORM_MAX_LENGTH) resolve(null);
     });
-    request.on("end", () => resolve(body));
+    request.on("end", () => resolve(body.length > FORM_MAX_LENGTH ? null : body));
+    request.on("close", () => resolve(null));
+    request.on("error", () => resolve(null));
   });
+
+/**
+ * UI-R5: the page side of a run. Output goes to the browser while it keeps up; when it reads slowly, chunks are left
+ * out (the run file has them all) rather than piled up in memory, and the page says so at the end.
+ */
+const pageWriter = (response) => {
+  const state = { waiting: false, skipped: false };
+  const write = (html) => {
+    if (response.destroyed) return;
+    if (state.waiting) {
+      state.skipped = true;
+      return;
+    }
+    if (!response.write(html)) {
+      state.waiting = true;
+      response.once("drain", () => {
+        state.waiting = false;
+        if (state.skipped) response.write("\n[…]\n");
+      });
+    }
+  };
+  return { write, skipped: () => state.skipped };
+};
 
 /**
  * UI-R4, UI-R5, UI-R9, UI-R10: one action: its output streamed into the page and written to its run file. A browser
@@ -101,36 +169,49 @@ const readBody = (request) =>
  */
 const run = async (server, action, response) => {
   const started = new Date();
-  server.running = { label: action.label, started: started.toISOString().replace(/\.\d+Z$/, "Z") };
+  server.running = { label: action.label, started: started.toISOString().replace(/\.\d+Z$/, "Z"), stop: null };
   try {
     mkdirSync(server.runs, { recursive: true, mode: 0o700 });
+    let fileError = null;
     const file = createWriteStream(`${server.runs}/${runFileName(started, action)}`, { flags: "wx", mode: 0o600 });
-    file.on("error", (error) => server.complain(`nbs ui: cannot write the run file: ${error.message}`));
-    const toPage = (text) => {
-      if (!response.destroyed) response.write(text);
-    };
+    file.on("error", (error) => {
+      fileError = error.message;
+      server.complain(`nbs ui: cannot write the run file: ${error.message}`);
+    });
+    const page = pageWriter(response);
     response.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8" });
-    toPage(runPageStart(action));
+    page.write(runPageStart(action));
     file.write(`${action.label}\nstarted ${server.running.started}\n\n`);
     const result = await runChild({
       command: process.execPath,
       args: [NBS, ...action.args],
+      timeoutMs: RUN_TIMEOUT_MINUTES * 60 * 1000,
+      onStart: (stop) => {
+        server.running.stop = stop;
+      },
       onOutput: (text) => {
         file.write(text);
-        toPage(runPageChunk(text));
+        page.write(runPageChunk(text));
       },
     });
-    file.end(`\nnbs ${result.status === null ? `stopped by ${result.signal ?? "an error"}` : `exited with ${result.status}`}.\n`);
-    toPage(runPageEnd({ ...result, dryRun: action.dryRun }));
+    file.end(`\nnbs ${runOutcome(result)}.\n`);
+    // The file is complete before the page says the run ended.
+    await finished(file).catch(() => {});
+    page.write(runPageEnd({ ...result, ...(fileError ? { fileError } : {}), pageSkipped: page.skipped() }));
     if (!response.destroyed) response.end();
   } finally {
     server.running = null;
+    server.afterRun?.();
   }
 };
 
 const runRequest = async (server, request, response) => {
   const body = await readBody(request);
-  if (body === null) return send(response, 413, refusalPage(413));
+  if (body === null) {
+    if (request.destroyed) return undefined;
+    send(response, 413, refusalPage(413), { Connection: "close" });
+    return response.once("finish", () => request.destroy());
+  }
   const fields = parseForm(body) ?? {};
   const refusal = checkPost({ headers: request.headers, token: fields.token, formToken: server.formToken, port: server.port });
   if (refusal) return send(response, 403, refusalPage(403, refusal));
@@ -196,8 +277,31 @@ export const serveUi = (config, { port, say, complain }) =>
       formToken: randomBytes(24).toString("base64url"),
       runs: runsDir(process.env, homedir()),
       running: null,
+      afterRun: null,
     };
     const server = createServer(handle(state));
+    // UI-D8: Ctrl-C (or SIGTERM) never cuts a command short by surprise: the first waits for the one running to end,
+    // a second stops it with its whole process group. The command runs in a session of its own (UI-R4), so it doesn't
+    // get the terminal's Ctrl-C itself.
+    const quit = () => {
+      if (!state.running) {
+        say("nbs ui stopped.");
+        process.exit(0);
+      }
+      if (state.afterRun) {
+        complain(`nbs ui: stopping ${state.running.label} now.`);
+        state.running.stop?.();
+        return;
+      }
+      server.close();
+      complain(`nbs ui: waiting for ${state.running.label} to end, then stopping. Ctrl-C again stops it now.`);
+      state.afterRun = () => {
+        say("nbs ui stopped.");
+        setImmediate(() => process.exit(0));
+      };
+    };
+    process.on("SIGINT", quit);
+    process.on("SIGTERM", quit);
     server.on("clientError", answerClientError);
     server.on("error", (error) => {
       complain(

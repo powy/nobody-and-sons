@@ -82,8 +82,9 @@ test("UI-R3: every value from the host is escaped in the page", () => {
   assert.doesNotMatch(page, /<img src=x>/);
 });
 
-test("UI-R3, UI-R7: no form on the home page runs a command for real: every action is a dry run first", () => {
-  assert.doesNotMatch(renderHome(facts), /name="real"|value="real"/);
+test("UI-R3, UI-R7: the home page's forms carry only the token, the action and the target: nothing that could ask for a real run", () => {
+  const names = [...renderHome({ ...facts, formToken: "t" }).matchAll(/<input[^>]*name="([^"]+)"/g)].map((match) => match[1]);
+  assert.deepEqual([...new Set(names)].sort(), ["action", "target", "token"]);
 });
 
 const SECRET = "s3cr3t-value-0123456789abcdef";
@@ -112,7 +113,7 @@ test("UI-R12: every response forbids framing, caching and referrers, and limits 
   assert.equal(SECURITY_HEADERS["X-Frame-Options"], "DENY");
   assert.equal(SECURITY_HEADERS["Content-Security-Policy"], "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
   assert.equal(SECURITY_HEADERS["Cache-Control"], "no-store");
-  assert.equal(SECURITY_HEADERS["Referrer-Policy"], "no-referrer");
+  assert.equal(SECURITY_HEADERS["Referrer-Policy"], "same-origin");
 });
 
 test("UI-R11: each port has its own cookie, so two servers never overwrite each other's", () => {

@@ -40,7 +40,7 @@ const assertSecurityHeaders = (response) => {
   assert.equal(response.headers["x-frame-options"], "DENY");
   assert.match(response.headers["content-security-policy"] ?? "", /frame-ancestors 'none'/);
   assert.equal(response.headers["cache-control"], "no-store");
-  assert.equal(response.headers["referrer-policy"], "no-referrer");
+  assert.equal(response.headers["referrer-policy"], "same-origin");
 };
 
 const get = (port, host, { path = "/", cookie } = {}) =>

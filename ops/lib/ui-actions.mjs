@@ -4,6 +4,9 @@ import { timingSafeEqual } from "node:crypto";
 import { parseGithubAddress } from "./nbs-plan.mjs";
 import { UI_ADDRESS, escapeHtml, page, pageHead } from "./ui.mjs";
 
+/** UI-D9: a run still going after this long is stopped, with every process it started (nbs start waits at most 5 min for SSH, nbs stop 3 min for the shutdown). */
+export const RUN_TIMEOUT_MINUTES = 60;
+
 /** UI-R10: how many kept runs the home page links. */
 export const RUNS_SHOWN = 20;
 
@@ -79,10 +82,28 @@ export const parseForm = (body) => (body.length > FORM_MAX_LENGTH ? null : Objec
 /** UI-R5: the run page up to its output, which follows inside the <pre> as it comes. */
 export const runPageStart = ({ label }) => `${pageHead(`nbs: ${label}`)}<p><a href="/">Back</a></p>\n<h1>${escapeHtml(label)}</h1>\n<pre>`;
 
-/** UI-R5: the end of the run page: the exit status (or the signal), and the way back. */
-export const runPageEnd = ({ status, signal }) => {
-  const outcome = status === null ? `stopped by ${signal ?? "an unknown signal"}` : `exited with ${status}`;
-  return `</pre>\n<p><strong>nbs ${escapeHtml(outcome)}.</strong> ${status === 0 ? "" : "Read the reason above. "}<a href="/">Back to the projects</a></p>\n</body></html>`;
+/** UI-R5, UI-R10: how a run ended, the same words for the page and the run file. */
+export const runOutcome = ({ status, signal, timedOut, error }) => {
+  if (error) return `could not run: ${error}`;
+  if (timedOut) return `stopped after ${RUN_TIMEOUT_MINUTES} min (time limit)`;
+  return status === null ? `stopped by ${signal ?? "an unknown signal"}` : `exited with ${status}`;
+};
+
+/**
+ * UI-R5: the end of the run page: how the run ended, what the page or the file missed, and the way back.
+ * @param {{status: number|null, signal?: string|null, timedOut?: boolean, error?: string, fileError?: string, pageSkipped?: boolean}} result
+ */
+export const runPageEnd = (result) => {
+  const notes = [
+    ...(result.pageSkipped ? ["Part of the output was not shown here (the browser was reading slowly): the run file has all of it."] : []),
+    ...(result.fileError ? [`The output was not kept in a run file: ${result.fileError}.`] : []),
+  ];
+  return [
+    "</pre>",
+    `<p><strong>nbs ${escapeHtml(runOutcome(result))}.</strong> ${result.status === 0 ? "" : "Read the reason above. "}<a href="/">Back to the projects</a></p>`,
+    ...notes.map((note) => `<p class="problem">${escapeHtml(note)}</p>`),
+    "</body></html>",
+  ].join("\n");
 };
 
 /** UI-R5: a piece of the command's output, made safe for the page as it is streamed. */
@@ -102,11 +123,11 @@ export const runsDir = (env, home) => {
 };
 
 /** UI-R10: the name a run's file is served under; the only names /runs/ ever serves. */
-export const RUN_FILE = /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\dZ_[a-z-]+(_[a-z0-9._-]+)?_(dry-run|real)\.log$/;
+export const RUN_FILE = /^\d{4}-\d\d-\d\dT\d\d-\d\d-\d\d-\d{3}Z_[a-z-]+(_[a-z0-9._-]+)?_(dry-run|real)\.log$/;
 
 /** UI-R10: a run file's name: date, action, target as resolved by uiAction (never the raw text), dry or real. */
 export const runFileName = (date, action) => {
-  const stamp = date.toISOString().replace(/\.\d+Z$/, "Z").replaceAll(":", "-");
+  const stamp = date.toISOString().replaceAll(":", "-").replace(".", "-");
   const target = action.fileTarget ? `_${action.fileTarget.toLowerCase().replace(/[^a-z0-9._-]/g, "-")}` : "";
   return `${stamp}_${action.action}${target}_${action.dryRun ? "dry-run" : "real"}.log`;
 };
