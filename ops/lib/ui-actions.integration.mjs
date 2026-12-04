@@ -197,7 +197,7 @@ test("UI-R10: only kept run files are served, never another path", { timeout: 15
 test("UI-R9: a browser that leaves during a run stops neither the command nor the server", { timeout: 60000 }, async () => {
   const { port, cookie, token } = await login();
   const before = runsKept().length;
-  await new Promise((resolve) => {
+  const marker = await new Promise((resolve) => {
     const body = `action=start&target=sample&token=${token}`;
     const req = request({
       host: ADDRESS,
@@ -207,16 +207,18 @@ test("UI-R9: a browser that leaves during a run stops neither the command nor th
       headers: { host: `${ADDRESS}:${port}`, cookie, "content-type": "application/x-www-form-urlencoded", "content-length": Buffer.byteLength(body) },
     });
     req.on("response", (res) => {
-      // UI-D10: the server wrote the running command's marker before answering.
-      const marker = JSON.parse(readFileSync(join(state, "nbs", "ui-runs", "running.json"), "utf8"));
-      assert.equal(typeof marker.pgid, "number");
-      assert.equal(marker.label, "nbs start sample --dry-run");
+      // UI-D10: the server wrote the running command's marker before answering (read now, checked below).
+      const path = join(state, "nbs", "ui-runs", "running.json");
+      const text = existsSync(path) ? readFileSync(path, "utf8") : null;
       res.destroy();
-      resolve();
+      resolve(text);
     });
-    req.on("error", resolve);
+    req.on("error", () => resolve(null));
     req.end(body);
   });
+  assert.ok(marker, "no marker while the command ran");
+  assert.equal(typeof JSON.parse(marker).pgid, "number");
+  assert.equal(JSON.parse(marker).label, "nbs start sample --dry-run");
   // The run finishes on its own: its file ends with the command's output and its exit status.
   const finished = () => {
     const files = runsKept();
