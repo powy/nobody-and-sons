@@ -8,10 +8,14 @@ export const FACTORY_HOME = "/var/lib/factory";
 export const AUTHORIZED_KEYS = `${FACTORY_HOME}/.ssh/authorized_keys`;
 /** GitHub tokens, one file per project and use (ADR-0003). */
 export const TOKENS_DIR = "/etc/nbs/tokens";
+/** Root's programs for the factory, readable by all, writable by root only. */
+export const OPT_BASE = "/opt/nbs";
 /** The factory's Node (ADR-0004): releases are unpacked here, `node` links to the current one. */
-export const NODE_BASE = "/opt/nbs";
+export const NODE_BASE = OPT_BASE;
 export const NODE_LINK = `${NODE_BASE}/node`;
 export const NODE_BIN = `${NODE_LINK}/bin/node`;
+/** The engine the hourly service runs (HRLY-D4): `engine-<digest>` folders, this link to the current one. */
+export const ENGINE_LINK = `${OPT_BASE}/engine`;
 /** Where git-shell lands when apt installs Git, before it can be found on the PATH. */
 export const DEFAULT_GIT_SHELL = "/usr/bin/git-shell";
 

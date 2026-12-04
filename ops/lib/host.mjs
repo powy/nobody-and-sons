@@ -17,13 +17,14 @@ import {
   openSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { engineDigest, engineFolder } from "./hourly-units.mjs";
+import { engineDigest, engineFolders } from "./engine.mjs";
 import { FACTORY, FACTORY_HOME, nodeReleaseFolder, nodeReleaseUrl } from "./layout.mjs";
 import { describeAction } from "./plan.mjs";
 import { parseGroup, parsePasswd } from "./system-files.mjs";
@@ -189,12 +190,15 @@ const replaceFile = (action) => {
   renameSync(temporary, action.path);
 };
 
-// HRLY-D4: root reads the user's checkout: only regular files, never through a link (a link could pull any file
-// root can read into a folder readable by all). The copy must match the planned digest, or nothing is switched.
-const readRegularFile = (path) => {
-  const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+// HRLY-D4: root reads the user's checkout: only regular files, never through a link, the file's own or a folder's
+// on the way (a link could pull any file root can read into a folder readable by all). The copy must match the
+// planned digest, or nothing is switched.
+const readRegularFile = (source, path) => {
+  const full = join(source, path);
+  if (realpathSync(full) !== join(realpathSync(source), path)) throw new Error(`${full} goes through a link`);
+  const descriptor = openSync(full, constants.O_RDONLY | constants.O_NOFOLLOW);
   try {
-    if (!fstatSync(descriptor).isFile()) throw new Error(`${path} is not a regular file`);
+    if (!fstatSync(descriptor).isFile()) throw new Error(`${full} is not a regular file`);
     return readFileSync(descriptor, "utf8");
   } finally {
     closeSync(descriptor);
@@ -203,19 +207,19 @@ const readRegularFile = (path) => {
 
 // Copied into the staging folder, then renamed into place: an interrupted copy never leaves a half-filled engine
 // folder (the next run removes the staging leftover and copies again). Modes set explicitly, whatever the umask.
-const installEngine = ({ source, target, staging, files, dirMode, fileMode }) => {
+const installEngine = ({ source, target, staging, files, digest, dirMode, fileMode }) => {
   rmSync(staging, { recursive: true, force: true });
-  const copied = files.map((path) => ({ path, content: readRegularFile(join(source, path)) }));
-  if (engineFolder(engineDigest(copied)) !== target) throw new Error(`the checkout changed while install-host ran: run it again`);
-  const folders = new Set([staging]);
+  const copied = files.map((path) => ({ path, content: readRegularFile(source, path) }));
+  const found = engineDigest(copied);
+  if (found !== digest) throw new Error(`the checkout changed while install-host ran (digest ${found}, planned ${digest}): run it again`);
+  const folders = engineFolders(files);
+  mkdirSync(staging);
+  for (const folder of folders) mkdirSync(join(staging, folder));
   for (const { path, content } of copied) {
-    const parts = path.split("/").slice(0, -1);
-    parts.forEach((_, index) => folders.add(join(staging, ...parts.slice(0, index + 1))));
-    mkdirSync(join(staging, ...parts), { recursive: true });
     writeFileSync(join(staging, path), content, { flag: "wx" });
     chmodSync(join(staging, path), fileMode);
   }
-  for (const folder of folders) chmodSync(folder, dirMode);
+  for (const folder of ["", ...folders]) chmodSync(join(staging, folder), dirMode);
   renameSync(staging, target);
 };
 

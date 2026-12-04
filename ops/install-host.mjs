@@ -15,9 +15,10 @@ import { parseArgs } from "node:util";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { parseNetworkAddress } from "./lib/create-vm-plan.mjs";
 import { applyPlan, findCommand, isRoot, observeLink, observePath, readAccounts, readFileText } from "./lib/host.mjs";
-import { ENGINE_LINK, HOURLY_SERVICE_PATH, HOURLY_TIMER_PATH, engineDigest, engineFolder, isEngineFile, planHourlyService } from "./lib/hourly-units.mjs";
+import { engineDigest, engineFolder, isEngineFile } from "./lib/engine.mjs";
+import { HOURLY_SERVICE_PATH, HOURLY_TIMER, HOURLY_TIMER_PATH, planHourlyService } from "./lib/hourly-units.mjs";
 import { NODE_BASE_DESIRED, hostPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
-import { AUTHORIZED_KEYS, NODE_LINK } from "./lib/layout.mjs";
+import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK } from "./lib/layout.mjs";
 import { LIBVIRT_URI, tool } from "./lib/libvirt.mjs";
 import { combinePlans, formatPlan } from "./lib/plan.mjs";
 import { parseOsRelease, parseShells } from "./lib/system-files.mjs";
@@ -58,9 +59,10 @@ const observeHostAddress = () => {
   }
 };
 
-// `systemctl is-enabled` exits 1 for a disabled unit and prints its state; null when it can't tell.
-const unitState = (unit) => {
-  const result = spawnSync("systemctl", ["is-enabled", unit], { encoding: "utf8" });
+// `systemctl is-enabled` (or is-active) exits non-zero for a disabled (or stopped) unit and prints its state;
+// null when it can't tell (systemctl missing).
+const unitState = (verb, unit) => {
+  const result = spawnSync("systemctl", [verb, unit], { encoding: "utf8" });
   return result.stdout?.trim() || null;
 };
 
@@ -68,7 +70,7 @@ const unitState = (unit) => {
 const observeSsh = (accounts) => ({
   ...observeHostAddress(),
   sshdInstalled: Boolean(findCommand("sshd")),
-  socketEnabled: findCommand("sshd") ? unitState("ssh.socket") === "enabled" : null,
+  socketEnabled: findCommand("sshd") ? unitState("is-enabled", "ssh.socket") === "enabled" : null,
   sshdConfigText: readFileText(SSHD_CONFIG_PATH),
   socketDropInText: readFileText(SSH_SOCKET_DROPIN_PATH),
   paths: Object.fromEntries(SSH_SERVER_DIRS.map((path) => [path, observePath(path, accounts)])),
@@ -100,8 +102,11 @@ const observeHost = (config) => {
 
 const REPO_DIR = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 
-// HRLY-D4: the checkout's engine files, regular files only (links are never followed nor copied).
-const engineFiles = () => {
+const ENGINE_SOURCES = ["ops", "config"];
+
+// HRLY-D4: the checkout's engine files, regular files only: links are never followed nor copied (a top folder
+// that is a link is reported in notFolders and stops the plan).
+const observeEngineSources = () => {
   const walk = (dir) =>
     readdirSync(dir).flatMap((name) => {
       const path = join(dir, name);
@@ -109,18 +114,18 @@ const engineFiles = () => {
       if (stat.isDirectory()) return walk(path);
       return stat.isFile() ? [relative(REPO_DIR, path)] : [];
     });
-  return ["ops", "config"].flatMap((folder) => walk(join(REPO_DIR, folder))).filter(isEngineFile).map((path) => ({ path, content: readFileSync(join(REPO_DIR, path), "utf8") }));
+  const notFolders = ENGINE_SOURCES.filter((name) => !lstatSync(join(REPO_DIR, name), { throwIfNoEntry: false })?.isDirectory());
+  if (notFolders.length) return { files: [], notFolders };
+  const paths = ENGINE_SOURCES.flatMap((name) => walk(join(REPO_DIR, name))).filter(isEngineFile);
+  return { files: paths.map((path) => ({ path, content: readFileSync(join(REPO_DIR, path), "utf8") })), notFolders: [] };
 };
 
-const systemctlState = (verb, unit) => spawnSync("systemctl", [verb, unit], { encoding: "utf8" }).stdout.trim();
-
 const observeHourly = () => {
-  const files = engineFiles();
-  const link = observeLink(ENGINE_LINK);
+  const sources = observeEngineSources();
   return {
-    engine: { files, linkTarget: link.exists && link.isSymlink ? link.target : null, folderExists: existsSync(engineFolder(engineDigest(files))) },
+    engine: { ...sources, link: observeLink(ENGINE_LINK), folderExists: existsSync(engineFolder(engineDigest(sources.files))) },
     units: { service: readFileText(HOURLY_SERVICE_PATH), timer: readFileText(HOURLY_TIMER_PATH) },
-    timer: { enabled: systemctlState("is-enabled", "nbs-hourly.timer") === "enabled", active: systemctlState("is-active", "nbs-hourly.timer") === "active" },
+    timer: { enabled: unitState("is-enabled", HOURLY_TIMER) === "enabled", active: unitState("is-active", HOURLY_TIMER) === "active" },
   };
 };
 
