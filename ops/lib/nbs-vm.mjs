@@ -134,3 +134,21 @@ export const startVm = (name) => {
     throw new Error(`${name} did not start: ${lastLine(error.stderr) || error.message}`);
   }
 };
+
+/**
+ * CMD-R8: asks the VM to shut down and waits until libvirt says it is off. Resolves to true when off in time, false
+ * when it still runs at the deadline (never forced, CMD-D9). Throws when libvirt refuses the shutdown.
+ */
+export const shutDownVm = async (name, timeoutMinutes) => {
+  try {
+    tool("virsh", virshArgs("shutdown", name), { quiet: true });
+  } catch (error) {
+    throw new Error(`${name} did not accept the shutdown: ${lastLine(error.stderr) || error.message}`);
+  }
+  const deadline = Date.now() + timeoutMinutes * 60 * 1000;
+  while (Date.now() < deadline) {
+    await sleep(POLL_INTERVAL_MS);
+    if (observeDomain(name).domainState === "shut off") return true;
+  }
+  return false;
+};

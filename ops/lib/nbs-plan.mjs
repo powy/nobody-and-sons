@@ -8,6 +8,7 @@ export const USAGE = [
   "  factory init|update                      set up or update the factory on this machine (install-host, vm-firewall, base image)",
   "  project init|update <owner/repo|name>    set up or update a project (add-project, create-vm, authorize-vm, provision-vm)",
   "  start <project>                          start the work: the VM (if memory allows), main updated, the director",
+  "  stop <project>                           stop the work: the director, its branches pushed to the host, logs pulled, VM shut down",
   "",
   "Each command runs the scripts in ops/ in order, printing each one; run it again after fixing a stop.",
   "Steps that need root run through sudo. --dry-run runs every step's own --dry-run, as you, and changes nothing.",
@@ -19,6 +20,7 @@ const COMMANDS = {
   factory: { actions: ["init", "update"] },
   project: { actions: ["init", "update"], target: "a GitHub address (owner/repo) or a project name" },
   start: { target: "a project name" },
+  stop: { target: "a project name" },
 };
 
 /**

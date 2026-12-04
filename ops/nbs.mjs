@@ -4,6 +4,7 @@
 // skip what is done, so a run after a stop goes on from there.
 //
 // Usage: node ops/nbs.mjs <command> [--host <name>] [--dry-run]   (node ops/nbs.mjs --help)
+import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { hostname } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -14,9 +15,9 @@ import { NODE_BIN } from "./lib/layout.mjs";
 import { LIBVIRT_URI, tool } from "./lib/libvirt.mjs";
 import { USAGE, baseImageDecision, declaredProject, factorySteps, parseCommandLine, projectFor, projectSteps, rootRefusal } from "./lib/nbs-plan.mjs";
 import { runSteps } from "./lib/nbs-run.mjs";
-import { shellLine, stepInvocation } from "./lib/nbs-steps.mjs";
-import { observeHost, probeVm, runInVm, startVm, vmAccess, waitForSsh } from "./lib/nbs-vm.mjs";
-import { planStartHost, planStartVm } from "./lib/nbs-vm-plan.mjs";
+import { formatCommand, shellLine, stepInvocation } from "./lib/nbs-steps.mjs";
+import { observeDomain, observeHost, probeVm, runInVm, shutDownVm, startVm, vmAccess, waitForSsh } from "./lib/nbs-vm.mjs";
+import { planStartHost, planStartVm, planStopHost, planStopVm, shutdownTimeoutStop } from "./lib/nbs-vm-plan.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { applyPlan } from "./lib/host.mjs";
 import { vmName } from "./lib/vm-content.mjs";
@@ -75,8 +76,76 @@ const applyStartAction = (config, project, state) => async (action) => {
   }
 };
 
-const failStart = (message) => {
-  console.error(`\n${message}\n${START_FAILURE_HINT}`);
+// CMD-R8, CMD-R10: nbs stop. Each step needs the one before: the director stops before its branches are pushed,
+// and the VM shuts down only once its work and logs are on the host.
+const STOP_FAILURE_HINT = "The VM was not shut down. Fix the cause and run nbs stop again: what is done is skipped.";
+
+const applyStopAction = (config, project, state, host) => async (action) => {
+  switch (action.type) {
+    case "waitForSsh": {
+      const access = await waitForSsh(config, project, action.timeoutMinutes);
+      if (access.error) throw new Error(access.error);
+      state.access = access;
+      return undefined;
+    }
+    case "stopDirector": {
+      const result = runInVm(state.access, action.script);
+      showVmOutput(result);
+      if (!result.ok) throw new Error(`the director could not be stopped in ${action.name}: ${result.error}`);
+      return undefined;
+    }
+    case "pushBranches": {
+      // CMD-D6: a branch the hook refuses is reported (in the output) and the stop goes on; only an unreachable
+      // checkout fails the step.
+      const result = runInVm(state.access, action.script);
+      showVmOutput(result);
+      if (!result.ok) throw new Error(`the branches could not be pushed from ${action.name}: ${result.error}`);
+      return undefined;
+    }
+    case "pullLogs": {
+      const invocation = stepInvocation({ step: "pull-vm-logs", args: [action.project] }, { repoDir, userNode: process.execPath, factoryNode: null, host, dryRun: false });
+      say(formatCommand(invocation));
+      const result = spawnSync(invocation.command, invocation.args, { stdio: "inherit" });
+      if (result.status !== 0) throw new Error(`pull-vm-logs stopped (exit ${result.status ?? result.error?.message})`);
+      return undefined;
+    }
+    case "shutdownVm":
+      if (!(await shutDownVm(action.name, action.timeoutMinutes))) throw new Error(shutdownTimeoutStop(action.name, action.timeoutMinutes));
+      return undefined;
+    default:
+      throw new Error(`unknown action type: ${action.type}`);
+  }
+};
+
+const stopWork = async (config, project, { dryRun, hostName, host }) => {
+  const name = vmName(project.name);
+  const hostFacts = observeDomain(name);
+  const hostPlan = planStopHost({ project, ...hostFacts });
+  say(formatPlan(`nbs stop ${project.name}: host ${hostName}${dryRun ? " (dry run: nothing is changed)" : ""}`, hostPlan));
+  if (hostPlan.stops.length) return 1;
+  if (!hostPlan.actions.length) return 0;
+  const state = { access: null };
+  const apply = applyStopAction(config, project, state, host);
+  if (dryRun) {
+    state.access = vmAccess(config, project);
+    if (state.access.error) return failVm(`cannot reach ${name}: ${state.access.error}`);
+  } else {
+    say("");
+    if (!(await applyPlan(hostPlan.actions, apply, STOP_FAILURE_HINT))) return 1;
+  }
+  const probe = probeVm(state.access, project.name);
+  if (!probe.ok) return failVm(`cannot read ${name}'s state over SSH: ${probe.error}`);
+  const vmPlan = planStopVm(project, probe.value);
+  say(`\n${formatPlan(`In ${name}:`, vmPlan)}`);
+  if (dryRun) return 0;
+  say("");
+  if (!(await applyPlan(vmPlan.actions, apply, STOP_FAILURE_HINT))) return 1;
+  say("\nDone.");
+  return 0;
+};
+
+const failVm = (message) => {
+  console.error(`\n${message}\nNothing was changed by this step. Fix the cause and run the same nbs command again.`);
   return 1;
 };
 
@@ -93,13 +162,13 @@ const startWork = async (config, project, { dryRun, hostName }) => {
       return 0;
     }
     state.access = vmAccess(config, project);
-    if (state.access.error) return failStart(`cannot reach ${name}: ${state.access.error}`);
+    if (state.access.error) return failVm(`cannot reach ${name}: ${state.access.error}`);
   } else {
     say("");
     if (!(await applyPlan(hostPlan.actions, applyStartAction(config, project, state), START_FAILURE_HINT))) return 1;
   }
   const probe = probeVm(state.access, project.name);
-  if (!probe.ok) return failStart(`cannot read ${name}'s state over SSH: ${probe.error}`);
+  if (!probe.ok) return failVm(`cannot read ${name}'s state over SSH: ${probe.error}`);
   const vmPlan = planStartVm(project, probe.value);
   say(`\n${formatPlan(`In ${name}:`, vmPlan)}`);
   if (vmPlan.stops.length) return 1;
@@ -129,13 +198,14 @@ const main = async () => {
     return 1;
   }
   const { dryRun, host } = commandLine;
-  if (commandLine.command === "start") {
+  if (commandLine.command === "start" || commandLine.command === "stop") {
     const found = declaredProject(loaded.config, commandLine.target);
     if (!found.ok) {
       console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
       return 1;
     }
-    return startWork(loaded.config, found.project, { dryRun, hostName });
+    const work = commandLine.command === "start" ? startWork : stopWork;
+    return work(loaded.config, found.project, { dryRun, hostName, host });
   }
   // Each step is prepared when its turn comes: install-host may just have installed libvirt and the factory's Node.
   const prepare = (step) => () => {
