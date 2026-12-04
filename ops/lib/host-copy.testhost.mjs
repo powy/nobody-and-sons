@@ -245,7 +245,9 @@ const IMAGE_SOURCES = ["ops/build-base-image.mjs", "ops/lib/base-image-content.m
 const imageUpToDate = (image) => {
   if (image === null) return false;
   const commit = JSON.parse(readFileSync(join(poolPath, image.replace(/\.qcow2$/, ".json")), "utf8")).repo?.commit;
-  return Boolean(commit) && spawnSync("git", ["diff", "--quiet", commit, "HEAD", "--", ...IMAGE_SOURCES], { cwd: REPO }).status === 0;
+  const manifest = JSON.parse(readFileSync(join(poolPath, image.replace(/\.qcow2$/, ".json")), "utf8"));
+  // Against the working tree: uncommitted changes count too, as they did in a manifest that recorded some.
+  return Boolean(commit) && !manifest.repo?.uncommittedChanges && spawnSync("git", ["diff", "--quiet", commit, "--", ...IMAGE_SOURCES], { cwd: REPO }).status === 0;
 };
 
 step("DEV-R7, DEV-Q7: the copy has a base image of the current image code: built when there is none, reused otherwise", async () => {
@@ -317,8 +319,14 @@ step("DEV-R7: from the test VM, a branch of an allowed type goes through the gat
 // DEV-D11: a stand-in for a LAN machine, in a network namespace of the dev VM joined by a veth pair: traffic to it
 // goes through the copy's forward rules (VM-R5: nothing to the LAN) and never leaves the dev VM. Removed after the run.
 const LAN = { namespace: "nbs-test-lan", device: "nbs-test-lan0", address: "10.254.0.1", peer: "10.254.0.2", port: 7777 };
-const lanStandIn = () => {
+// The namespace's processes stopped, then the namespace (and its veth pair) deleted: also after a crashed run.
+const removeLan = () => {
+  const pids = sudo(["ip", "netns", "pids", LAN.namespace]).stdout.split(/\s+/).filter(Boolean);
+  if (pids.length) sudo(["kill", ...pids]);
   sudo(["ip", "netns", "delete", LAN.namespace]);
+};
+const lanStandIn = () => {
+  removeLan();
   const inNamespace = (...args) => sudo(["ip", "netns", "exec", LAN.namespace, ...args]);
   for (const args of [
     ["ip", "netns", "add", LAN.namespace],
@@ -326,7 +334,8 @@ const lanStandIn = () => {
     ["ip", "addr", "add", `${LAN.address}/30`, "dev", LAN.device],
     ["ip", "link", "set", LAN.device, "up"],
   ]) assertRan(sudo(args), args.join(" "));
-  for (const args of [["ip", "addr", "add", `${LAN.peer}/30`, "dev", "lan1"], ["ip", "link", "set", "lan1", "up"], ["ip", "link", "set", "lo", "up"]]) assertRan(inNamespace(...args), args.join(" "));
+  // Its default route answers any source, NATed or not: a forwarded connection always completes.
+  for (const args of [["ip", "addr", "add", `${LAN.peer}/30`, "dev", "lan1"], ["ip", "link", "set", "lan1", "up"], ["ip", "link", "set", "lo", "up"], ["ip", "route", "add", "default", "via", LAN.address]]) assertRan(inNamespace(...args), args.join(" "));
   // A listener in the namespace that counts its connections in a file.
   const count = join(mkdtempSync("/tmp/nbs-lan-"), "count");
   const server = `let n=0;require("net").createServer(s=>{n++;require("fs").writeFileSync(${JSON.stringify(count)},String(n));s.destroy()}).listen(${LAN.port},${JSON.stringify(LAN.peer)})`;
@@ -341,9 +350,8 @@ const lanStandIn = () => {
     },
     connections: () => (existsSync(count) ? Number(readFileSync(count, "utf8")) : 0),
     remove: () => {
-      sudo(["pkill", "-f", `listen(${LAN.port},`]);
       child.unref();
-      sudo(["ip", "netns", "delete", LAN.namespace]);
+      removeLan();
       sudo(["rm", "-rf", dirname(count)]);
     },
   };
