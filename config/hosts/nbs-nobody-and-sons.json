@@ -1,0 +1,15 @@
+{
+  "libvirt": {
+    "pool": "default"
+  },
+  "vm": {
+    "vcpus": 2,
+    "memoryGiB": 2,
+    "diskGiB": 20
+  },
+  "projects": {
+    "sample": {
+      "github": "nbs-placeholder/sample"
+    }
+  }
+}
