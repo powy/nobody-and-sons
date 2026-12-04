@@ -120,6 +120,7 @@ test("UI-R1, UI-D7: the server listens on its own loopback address only, not on 
       });
       socket.on("error", (error) => resolve(error.code));
     });
+  // Could fail wrongly if another program happens to hold this port on 127.0.0.1: freePort checks only 127.8.7.38.
   assert.equal(await refusedOn("127.0.0.1"), "ECONNREFUSED");
   const result = await new Promise((resolve) => {
     const socket = connect({ host: "::1", port });

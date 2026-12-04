@@ -22,12 +22,12 @@ const virshArgs = (...args) => ["--connect", LIBVIRT_URI, ...args];
 const lastLine = (text) => printable(String(text ?? "").trim().split("\n").filter(Boolean).at(-1) ?? "");
 const MISSING_DOMAIN = /failed to get domain|Domain not found/i;
 
-/** The VM's state as `virsh domstate` says it; null when it doesn't exist; domainError when libvirt can't be asked. */
 // UI-F4: a read of libvirt's state never waits forever on a stuck libvirtd (nbs ui serves pages from these reads).
 const VIRSH_READ_TIMEOUT_MS = 20000;
 const readFailure = (error) =>
   error.code === "ETIMEDOUT" ? `libvirt did not answer within ${VIRSH_READ_TIMEOUT_MS / 1000} s` : lastLine(error.stderr) || error.message;
 
+/** The VM's state as `virsh domstate` says it; null when it doesn't exist; domainError when libvirt can't be asked. */
 export const observeDomain = (name) => {
   try {
     return { domainState: tool("virsh", virshArgs("domstate", name), { quiet: true, timeoutMs: VIRSH_READ_TIMEOUT_MS }).trim() };

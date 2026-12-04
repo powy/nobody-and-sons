@@ -51,7 +51,7 @@ Decided by the user in ADR-0011: V1 on the host only, bound to `localhost`; Node
 - UI-D3 (by: agent): no SSH from the home page (UI-Q2). ADR: none.
 - UI-D4 (by: agent): root commands are shown, never run (UI-Q1); a sudo rule would be the user's decision. ADR: none.
 - UI-D6 (by: agent, spec gate): a launch secret in a cookie (UI-R11) and anti-framing headers (UI-R12) from the first slice. Why: localhost and the Host check keep out other machines and other sites, not other local accounts nor a framed click. ADR: none.
-- UI-D7 (by: agent, from S1 review, to confirm): the server listens on `127.8.7.38`, an address of its own in the loopback range, not `127.0.0.1`. Why: browsers send a host's cookies to all its ports, so on `127.0.0.1` the launch secret would reach every local server the browser visits (a project's dev server, another account's listener), which could replay it once the page runs commands (review UI-F1). Linux routes all of `127.0.0.0/8` to the loopback interface: no setup. Alternatives: `127.0.0.1` with the secret passed another way (in every form and link, visible in the history); a Unix socket (browsers can't reach it). If wrong: one constant. ADR: none.
+- UI-D7 (by: agent, from S1 review, to confirm): the server listens on `127.8.7.38`, an address of its own in the loopback range, not `127.0.0.1`. Why: browsers send a host's cookies to all its ports, so on `127.0.0.1` the launch secret would reach every local server the browser visits on `127.0.0.1` (a project's dev server, a tool the user opened), which could replay it once the page runs commands (review UI-F1). It removes that accidental exposure, not a deliberate local attacker (another account can still listen on another port of `127.8.7.38`; UI-R11 covers that). It stays within ADR-0011's "bound to `localhost`": a loopback address, never reachable from another machine. Linux routes all of `127.0.0.0/8` to the loopback interface: no setup. Alternatives: `127.0.0.1` with the secret passed another way (in every form and link, visible in the history); a Unix socket (browsers can't reach it). If wrong: one constant. ADR: none.
 - UI-D5 (by: agent): the server binds one loopback address only (not `::1`, not `0.0.0.0`; UI-D7 says which), and checks `Host` and `Origin` besides the form token. Why: localhost alone doesn't stop another site's page in the user's browser from posting to it (DNS rebinding, CSRF). ADR: none.
 
 ## Rejected alternatives
@@ -65,7 +65,7 @@ Feature flag: none — each slice adds a command or a page that nothing else use
 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| UI-S1 | `nbs ui`: the server and the read-only home page, behind its launch secret | UI-R1, R2, R3, R11, R12 | Usable alone (read-only) | branch `feat/ui-server` | none | in review |
+| UI-S1 | `nbs ui`: the server and the read-only home page, behind its launch secret | UI-R1, R2, R3, R11, R12 | Usable alone (read-only) | branch `feat/ui-server` | none | reviewed (1 round + arbiter triage) |
 | UI-S2 | Dry runs from the page, streamed, their output kept | UI-R4, R5, R6, R9, R10 | Usable alone (only `--dry-run`) | | none | todo |
 | UI-S3 | Real runs after a dry run; root commands shown | UI-R7, R8 | Usable alone | | none | todo |
 | ~~UI-S4~~ | ~~Run output kept and linked~~ (removed: merged into S2, so output is kept before any real run exists; spec gate) | | | | | |
