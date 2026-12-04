@@ -78,7 +78,14 @@ const applyStartAction = (config, project, state) => async (action) => {
 
 // CMD-R8, CMD-R10: nbs stop. Each step needs the one before: the director stops before its branches are read and
 // pushed, and the VM shuts down only after its work and logs were brought back, or the user was told what wasn't.
-const STOP_FAILURE_HINT = "The VM was not shut down. Fix the cause and run nbs stop again: what is done is skipped.";
+const STOP_FAILURE_HINT = "Fix the cause and run nbs stop again: what is done is skipped.";
+
+// CMD-F32: what nbs stop could not bring back to the host, for the closing lines.
+const leftBehind = (state, name, project) => [
+  ...(state.notPushed.length ? [`not pushed to the host (they stay in ${name}): ${state.notPushed.join(", ")}`] : []),
+  ...(state.logsIncomplete ? [`logs not fully copied (${state.logsIncomplete}): they stay on ${name}'s disk; run ops/pull-vm-logs.mjs ${project} after the next start`] : []),
+];
+const listLines = (lines) => lines.map((line) => `  - ${line}`).join("\n");
 
 // Applies one action of nbs stop (CMD-R8). `state` carries the VM's access and what could not be brought back.
 const applyStopAction = (config, project, state, host) => async (action) => {
@@ -112,8 +119,11 @@ const applyStopAction = (config, project, state, host) => async (action) => {
       return undefined;
     }
     case "shutdownVm": {
-      const workSaved = !state.notPushed.length && !state.logsIncomplete;
-      if (!(await shutDownVm(action.name, action.timeoutMinutes))) throw new Error(shutdownTimeoutStop(action.name, action.timeoutMinutes, workSaved));
+      const left = leftBehind(state, action.name, project.name);
+      if (!(await shutDownVm(action.name, action.timeoutMinutes))) {
+        const stop = shutdownTimeoutStop(action.name, action.timeoutMinutes, !left.length);
+        throw new Error(left.length ? `${stop}\nNot brought back:\n${listLines(left)}` : stop);
+      }
       return undefined;
     }
     default:
@@ -138,15 +148,12 @@ const stopInVm = async (project, state, apply) => {
   const plan = planStopVm(project, { ...after.value, director: false });
   say(`\n${formatPlan(`In ${name}:`, plan)}\n`);
   if (!(await applyPlan(plan.actions, apply, STOP_FAILURE_HINT))) return 1;
-  const left = [
-    ...(state.notPushed.length ? [`not pushed to the host (they stay in ${name}): ${state.notPushed.join(", ")}`] : []),
-    ...(state.logsIncomplete ? [`logs not fully copied (${state.logsIncomplete}): they stay on ${name}'s disk; run ops/pull-vm-logs.mjs ${project.name} after the next start`] : []),
-  ];
+  const left = leftBehind(state, name, project.name);
   if (!left.length) {
     say("\nDone.");
     return 0;
   }
-  say(`\nDone, but:\n${left.map((line) => `  - ${line}`).join("\n")}`);
+  say(`\nDone, but:\n${listLines(left)}`);
   return 1;
 };
 

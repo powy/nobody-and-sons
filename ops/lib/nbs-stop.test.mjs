@@ -167,3 +167,12 @@ test("CMD-R8: a VM without a checkout still has its logs pulled and is shut down
   const plan = planStopVm(shop, vm({ repo: false, branches: [] }));
   assert.deepEqual(plan.actions.map((action) => action.type), ["pullLogs", "shutdownVm"]);
 });
+
+test("CMD-R8, VM-D16: a checked-out branch with an unusual name is read as none, never printed, and blocks neither command", () => {
+  const answer = ["repo=yes", "goals=yes", "director=no", "branch=feat/$(x)", "clean=yes", "branches="].join("\n");
+  const parsed = parseVmProbe(answer);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.value.branch, "");
+  assert.doesNotMatch(JSON.stringify(planStartVm(shop, parsed.value)), /\$\(x\)/);
+  assert.notDeepEqual(planStopVm(shop, parsed.value).actions, []);
+});

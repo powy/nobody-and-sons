@@ -90,14 +90,15 @@ export const parseVmProbe = (text) => {
   if (missing.length) return { ok: false, error: `the VM's answer lacks ${missing.join(", ")}` };
   const notYesNo = YES_NO.filter((key) => !["yes", "no"].includes(fields[key]));
   if (notYesNo.length) return { ok: false, error: `the VM's answer has unexpected values for ${notYesNo.join(", ")}` };
-  // VM-D16: a value from the VM is accepted only as a short, plain branch name.
-  if (!BRANCH_VALUE.test(fields.branch)) return { ok: false, error: "the VM's answer has an unexpected branch name" };
+  // VM-D16, CMD-F31: a checked-out branch with an unusual name is read as "" (not main, never printed): start then
+  // only moves the main ref, stop doesn't need it. It never blocks either command.
+  const branch = BRANCH_VALUE.test(fields.branch) ? fields.branch : "";
   // CMD-R8, CMD-F31: the local branches (full ref names, so a tag of the same name can't blur them), optional.
   // A name that isn't plain is only counted, never printed (VM-D16), and never blocks start or stop: the hook would
   // refuse it anyway.
   const listed = "branches" in fields ? fields.branches.split(" ").filter(Boolean).map((ref) => ref.replace(/^refs\/heads\//, "")) : null;
   const branches = listed?.filter((name) => BRANCH_VALUE.test(name) && name !== "");
-  const { branches: _branchesLine, ...rest } = fields;
+  const { branches: _branchesLine, ...rest } = { ...fields, branch };
   return {
     ok: true,
     value: {
@@ -231,7 +232,7 @@ export const planStopVm = (project, vm) => {
  * @param {boolean} [workSaved] true when every branch was pushed and the logs pulled
  */
 export const shutdownTimeoutStop = (name, timeoutMinutes, workSaved = false) =>
-  `${name} is still running after ${timeoutMinutes} min of shutdown. ${workSaved ? "Its branches were pushed and its logs pulled" : "Some of its work was not brought back (see above)"}; wait and run nbs stop again, or force it off yourself (unsaved data in the VM is lost): virsh --connect qemu:///system destroy ${name}`;
+  `${name} is still running after ${timeoutMinutes} min of shutdown. ${workSaved ? "Its branches were pushed and its logs pulled" : "Some of its work was not brought back (listed below)"}; wait and run nbs stop again, or force it off yourself (unsaved data in the VM is lost): virsh --connect qemu:///system destroy ${name}`;
 
 /** CMD-F32: the branches the push script could not push, from its marker line (pure). */
 export const parseNotPushed = (stdout) => {

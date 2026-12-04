@@ -146,9 +146,12 @@ test("CMD-R7: when the running VMs can't be listed, the memory stop says so inst
   assert.match(stop, /can't be listed/);
 });
 
-test("CMD-R7, VM-D16: a branch name from the VM that isn't a plain ref name is refused", () => {
-  assert.equal(probe({ branch: "main\u001b]52;c;x\u0007" }).ok, false);
-  assert.equal(probe({ branch: "x".repeat(201) }).ok, false);
+test("CMD-R7, VM-D16, CMD-F31: a branch name from the VM that isn't a plain ref name is never kept: read as none", () => {
+  for (const branch of ["main\u001b]52;c;x\u0007", "x".repeat(201)]) {
+    const parsed = probe({ branch });
+    assert.equal(parsed.ok, true);
+    assert.equal(parsed.value.branch, "");
+  }
   assert.equal(probe({ branch: "" }).ok, true);
 });
 
