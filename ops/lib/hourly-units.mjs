@@ -60,8 +60,10 @@ export const hourlyTimerUnit = () =>
 // folder or file stops the script, like the Node link (planNode), and so does a checkout folder that isn't one.
 const planEngine = (repoDir, engine) => {
   const notFolders = engine.notFolders.map((name) => `${repoDir}/${name} is not a folder (a link?): install-host copies only real files of the checkout (HRLY-D4)`);
+  const notRegular = engine.notRegular.map((path) => `${repoDir}/${path} is not a regular file or folder (a link?): install-host copies only real files of the checkout (HRLY-D4); remove it or replace it with the file`);
   const notLink = engine.link.exists && !engine.link.isSymlink ? [`${ENGINE_LINK} exists and is not a symlink`] : [];
-  if (notFolders.length || notLink.length) return { ...emptyPlan(), stops: [...notFolders, ...notLink] };
+  const stops = [...notFolders, ...notRegular, ...notLink];
+  if (stops.length) return { ...emptyPlan(), stops };
   const digest = engineDigest(engine.files);
   const folder = engineFolder(digest);
   const folderName = folder.split("/").pop();
@@ -77,9 +79,9 @@ const planEngine = (repoDir, engine) => {
  * @param {{hostName: string, root: string}} config
  * @param {string} repoDir the checkout install-host runs from
  * @param {{engine: {files: Array<{path: string, content: string}>, notFolders: string[], link: {exists: boolean,
- *   isSymlink?: boolean, target?: string}, folderExists: boolean}, units: {service: string|null, timer: string|null},
+ *   isSymlink?: boolean, target?: string}, folderExists: boolean, notRegular: string[]}, units: {service: string|null, timer: string|null},
  *   timer: {enabled: boolean, active: boolean}}} facts files: the checkout's engine files; notFolders: `ops` or
- *   `config` when not a real folder; link: /opt/nbs/engine as observed; folderExists: the folder of this digest
+ *   `config` when not a real folder; notRegular: entries under them that are neither file nor folder (links); link: /opt/nbs/engine as observed; folderExists: the folder of this digest
  */
 export const planHourlyService = (config, repoDir, facts) => {
   const units = combinePlans(planRootTextFile(HOURLY_SERVICE_PATH, hourlyServiceUnit(config), facts.units.service), planRootTextFile(HOURLY_TIMER_PATH, hourlyTimerUnit(), facts.units.timer));

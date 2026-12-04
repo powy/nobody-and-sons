@@ -104,20 +104,25 @@ const REPO_DIR = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, ""
 
 const ENGINE_SOURCES = ["ops", "config"];
 
-// HRLY-D4: the checkout's engine files, regular files only: links are never followed nor copied (a top folder
-// that is a link is reported in notFolders and stops the plan).
+// HRLY-D4: the checkout's engine files, regular files only: links are never followed nor copied. A top folder
+// that isn't one (notFolders) or a link under it (notRegular) stops the plan, so nothing is silently left out.
 const observeEngineSources = () => {
   const walk = (dir) =>
     readdirSync(dir).flatMap((name) => {
       const path = join(dir, name);
       const stat = lstatSync(path);
       if (stat.isDirectory()) return walk(path);
-      return stat.isFile() ? [relative(REPO_DIR, path)] : [];
+      return [{ path: relative(REPO_DIR, path), regular: stat.isFile() }];
     });
   const notFolders = ENGINE_SOURCES.filter((name) => !lstatSync(join(REPO_DIR, name), { throwIfNoEntry: false })?.isDirectory());
-  if (notFolders.length) return { files: [], notFolders };
-  const paths = ENGINE_SOURCES.flatMap((name) => walk(join(REPO_DIR, name))).filter(isEngineFile);
-  return { files: paths.map((path) => ({ path, content: readFileSync(join(REPO_DIR, path), "utf8") })), notFolders: [] };
+  if (notFolders.length) return { files: [], notFolders, notRegular: [] };
+  const entries = ENGINE_SOURCES.flatMap((name) => walk(join(REPO_DIR, name)));
+  const paths = entries.filter((entry) => entry.regular && isEngineFile(entry.path)).map((entry) => entry.path);
+  return {
+    files: paths.map((path) => ({ path, content: readFileSync(join(REPO_DIR, path), "utf8") })),
+    notFolders: [],
+    notRegular: entries.filter((entry) => !entry.regular).map((entry) => entry.path),
+  };
 };
 
 const observeHourly = () => {
