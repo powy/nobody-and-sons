@@ -20,19 +20,26 @@ before(() => {
   const root = join(scratch, "srv");
   execFileSync("mkdir", ["-p", join(root, "index")]);
   const work = join(scratch, "work");
-  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "init.defaultBranch=main", ...args], { cwd: work, encoding: "utf8" });
+  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "init.defaultBranch=main", ...args], { cwd: work, encoding: "utf8", env: { ...process.env, ...commitDate } });
+  // The queue sorts by committer date (%ct): set it, not only the author's.
+  let commitDate = {};
   execFileSync("mkdir", ["-p", work]);
   git("init", "--quiet");
+  // Every commit at a fixed time: the queue sorts by committer date (HRLY-R4), never by chance.
+  commitDate = { GIT_COMMITTER_DATE: "2026-11-30T10:00:00Z", GIT_AUTHOR_DATE: "2026-11-30T10:00:00Z" };
   git("commit", "--quiet", "--allow-empty", "-m", "init");
   git("switch", "--quiet", "-c", "feat/old");
   execFileSync("mkdir", ["-p", join(work, "docs/reports/A")]);
   writeFileSync(join(work, "docs/reports/A/S1_x.md"), "# report\n");
+  writeFileSync(join(work, "docs/reports/A/diagram.png"), "not a report\n");
   git("add", "--all");
-  git("commit", "--quiet", "-m", "feat: old | <b>", "--date", "2026-12-01T10:00:00Z");
+  commitDate = { GIT_COMMITTER_DATE: "2026-12-01T10:00:00Z", GIT_AUTHOR_DATE: "2026-12-01T10:00:00Z" };
+  git("commit", "--quiet", "-m", "feat: old | <b>");
   git("switch", "--quiet", "main");
   git("switch", "--quiet", "-c", "fix/merged");
   git("switch", "--quiet", "main");
   git("switch", "--quiet", "-c", "feat/new");
+  commitDate = { GIT_COMMITTER_DATE: "2026-12-02T10:00:00Z", GIT_AUTHOR_DATE: "2026-12-02T10:00:00Z" };
   git("commit", "--quiet", "--allow-empty", "-m", "feat: new");
   execFileSync("git", ["clone", "--quiet", "--bare", work, join(root, "shop.git")]);
   config = { hostName: "box", root, projects: [{ name: "shop" }, { name: "gone" }] };
@@ -47,6 +54,7 @@ test("HRLY-R4: a pass writes to-review.md from the mailboxes: waiting branches, 
   assert.doesNotMatch(text, /fix\/merged/);
   assert.match(text, /feat: old \\\| &lt;b&gt;/);
   assert.match(text, /docs\/reports\/A\/S1_x\.md/);
+  assert.doesNotMatch(text, /diagram\.png/);
   // HRLY-R3: a project without a mailbox is reported, the pass goes on, and ends with 1.
   assert.match(text, /## gone\n\nCould not be read/);
   assert.equal(status, 1);
@@ -59,6 +67,7 @@ test("HRLY-R1: a dry run prints the queue and writes nothing", async () => {
   lines.length = 0;
   await runPass(config, { dryRun: true, say, now: new Date() });
   assert.equal(existsSync(join(config.root, "index", "to-review.md")), false);
+  assert.equal(existsSync(join(config.root, "hourly.lock")), false, "a dry run took the lock");
   assert.match(lines.join("\n"), /## shop/);
 });
 
