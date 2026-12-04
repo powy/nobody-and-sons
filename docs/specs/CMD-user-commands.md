@@ -58,6 +58,7 @@ One entry point, `nbs`, for the few things the user does with the factory ([ADR-
 - CMD-D7 (by: agent): `nbs start` updates `main` only (fast-forward). Dotfiles and the factory layer are a todo item of their own. Why: they need a design (same source as IMG-R9) that doesn't exist yet. ADR: none.
 - CMD-D8 (by: agent): Memory margin 512 MiB over the VM's configured memory, measured on `MemAvailable`. Why: the host keeps room for itself and libvirt; ADR-0009 (11.7 GiB host, 4 to 6 GiB VMs) shows the risk is running two VMs, which this check catches. ADR: none.
 - CMD-D9 (by: agent): `nbs` never runs `virsh destroy`. Why: a forced stop can lose the VM's unwritten data; it is the user's choice. ADR: none.
+- CMD-D10 (by: agent, from S1 review, CMD-F1): Each step is prepared only when its turn comes (the factory's Node, the base image), and a libvirt pool that can't be read stops a real `factory init` instead of skipping the image; a dry run still shows `build-base-image`'s own plan. Why: `install-host` installs libvirt and the factory's Node, so state read before it is wrong on a fresh host; `build-base-image` always builds a new image, so it never runs on a guess. On a fresh host the first run usually stops there, until the user logs in again to join group `libvirt`. ADR: none.
 
 ## Rejected alternatives
 - **Import the scripts' plan functions and apply them in one process:** one plan for the whole command, but each script's observation lives in its shell; moving it out is a refactor of every script, against the goal "compose them as they are".
@@ -69,7 +70,7 @@ Feature flag: none (each slice adds a command; nothing existing changes)
 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| CMD-S1 | Entry point and `nbs factory init|update` | CMD-R1–R5, R9 | Usable alone: a new script | | none | todo |
+| CMD-S1 | Entry point and `nbs factory init|update` | CMD-R1–R5, R9 | Usable alone: a new script | branch `feat/nbs-factory-commands` | none | in review |
 | CMD-S2 | `nbs project init|update` from a GitHub address | CMD-R6 | Usable alone | | none | todo |
 | CMD-S3 | `nbs start` | CMD-R7, R10 | Usable alone | | none | todo |
 | CMD-S4 | `nbs stop` | CMD-R8, R10 | Usable alone | | none | todo |
