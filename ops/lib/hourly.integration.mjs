@@ -40,6 +40,20 @@ before(() => {
   git("switch", "--quiet", "-c", "feat/new");
   commitDate = { GIT_COMMITTER_DATE: "2026-12-02T10:00:00Z", GIT_AUTHOR_DATE: "2026-12-02T10:00:00Z" };
   git("commit", "--quiet", "--allow-empty", "-m", "feat: new");
+  // A branch with no history in common with main: its reports are still listed.
+  git("switch", "--quiet", "--orphan", "feat/orphan");
+  execFileSync("mkdir", ["-p", join(work, "docs/reports/A")]);
+  writeFileSync(join(work, "docs/reports/A/S9_orphan.md"), "# orphan\n");
+  git("add", "docs/reports/A/S9_orphan.md");
+  git("commit", "--quiet", "-m", "feat: orphan");
+  git("switch", "--quiet", "main");
+  // A commit date no Date can hold, as a hostile VM could push (risk review, HRLY-R3).
+  const tree = git("rev-parse", "main^{tree}").trim();
+  const parent = git("rev-parse", "main").trim();
+  const forged = `tree ${tree}\nparent ${parent}\nauthor t <t@t.invalid> 99999999999999999 +0000\ncommitter t <t@t.invalid> 99999999999999999 +0000\n\nfeat: from the far future\n`;
+  writeFileSync(join(scratch, "forged"), forged);
+  const commit = execFileSync("git", ["hash-object", "-t", "commit", "-w", "--literally", join(scratch, "forged")], { cwd: work, encoding: "utf8" }).trim();
+  git("update-ref", "refs/heads/feat/future", commit);
   execFileSync("git", ["clone", "--quiet", "--bare", work, join(root, "shop.git")]);
   config = { hostName: "box", root, projects: [{ name: "shop" }, { name: "gone" }] };
 });
@@ -54,6 +68,8 @@ test("HRLY-R4: a pass writes to-review.md from the mailboxes: waiting branches, 
   assert.match(text, /feat: old \\\| &lt;b&gt;/);
   assert.match(text, /docs\/reports\/A\/S1_x\.md/);
   assert.doesNotMatch(text, /diagram\.png/);
+  assert.match(text, /^\| feat\/orphan \| 1 \|.*docs\/reports\/A\/S9_orphan\.md/m);
+  assert.match(text, /^\| feat\/future \| 1 \| \? \|/m);
   // HRLY-R3: a project without a mailbox is reported, the pass goes on, and ends with 1.
   assert.match(text, /## gone\n\nCould not be read/);
   assert.equal(status, 1);

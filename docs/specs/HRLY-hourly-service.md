@@ -67,7 +67,7 @@ S1 is the pass with what needs no new access: the mailboxes are `factory`'s alre
 | Requirement | Level(s) | Tests |
 |---|---|---|
 | HRLY-R1, R3 | unit (plan, refusals); test host (a pass as `factory` in the copy) | `ops/lib/hourly-plan.test.mjs`, `ops/lib/host-copy.testhost.mjs` |
-| HRLY-R2 | unit (stale or live lock) ; integration (two passes in a scratch root) | `ops/lib/hourly-plan.test.mjs`, `ops/lib/hourly.integration.mjs` |
+| HRLY-R2 | unit (stale or live lock); integration (a live lock of this process, a stale one, in a scratch root) | `ops/lib/hourly-plan.test.mjs`, `ops/lib/hourly.integration.mjs` |
 | HRLY-R4 | unit (format, order, escaping); integration (a scratch bare repo with branches) | `ops/lib/to-review.test.mjs`, `ops/lib/hourly.integration.mjs` |
 | HRLY-R5 | unit (install plan); test host (timer active in the copy) | `ops/lib/install-host-plan.test.mjs`, `ops/lib/host-copy.testhost.mjs` |
 

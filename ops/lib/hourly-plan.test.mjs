@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { LOCK_FILE, lockHolder, parseHourlyArgs, userRefusal } from "./hourly-plan.mjs";
+import { lockHolder, parseHourlyArgs, userRefusal } from "./hourly-plan.mjs";
 
 test("HRLY-R1: the command line: --host and --dry-run, nothing else", () => {
   assert.deepEqual(parseHourlyArgs([]), { ok: true, host: undefined, dryRun: false });
@@ -9,14 +9,13 @@ test("HRLY-R1: the command line: --host and --dry-run, nothing else", () => {
   assert.equal(parseHourlyArgs(["extra"]).ok, false);
 });
 
-test("HRLY-R1: only factory runs a pass; anyone else is told how", () => {
-  assert.equal(userRefusal("factory"), null);
-  assert.match(userRefusal("agent"), /sudo -u factory/);
-  assert.match(userRefusal("root"), /sudo -u factory/);
-});
-
-test("HRLY-R2: the lock file lives in the factory's root folder", () => {
-  assert.equal(LOCK_FILE, "hourly.lock");
+test("HRLY-R1: only factory runs a pass; anyone else is told how: the factory's Node, a script factory can read", () => {
+  assert.equal(userRefusal("factory", "/srv/engine/ops/hourly.mjs"), null);
+  for (const user of ["agent", "root"]) {
+    const message = userRefusal(user, "/srv/engine/ops/hourly.mjs");
+    assert.match(message, /sudo -u factory \/opt\/nbs\/node\/bin\/node \/srv\/engine\/ops\/hourly\.mjs/);
+    assert.match(message, /factory can read/);
+  }
 });
 
 const lock = (fields) => JSON.stringify({ bootId: "boot-1", pid: 4242, start: "s4242", started: "2026-12-04T14:00:00Z", ...fields });
