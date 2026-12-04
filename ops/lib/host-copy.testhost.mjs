@@ -383,13 +383,17 @@ step("DEV-R7: from the test VM, a branch of an allowed type goes through the gat
 const systemctl = (...args) => spawnSync("systemctl", args, { encoding: "utf8" }).stdout.trim();
 
 step("HRLY-R1, HRLY-R4, HRLY-R5: an hourly pass as factory, by hand and by its service, writes to-review.md, listing the branch pushed from the test VM", () => {
+  // HRLY-R5: install-host enabled and started the timer.
+  assert.equal(systemctl("is-enabled", "nbs-hourly.timer"), "enabled");
+  assert.equal(systemctl("is-active", "nbs-hourly.timer"), "active");
   // The timer's own passes would take the lock or write the queue during the checks: held off for the step.
   assertRan(sudo(["systemctl", "stop", "nbs-hourly.timer"]), "stop the timer");
   try {
     hourlyChecks();
   } finally {
-    sudo(["systemctl", "start", "nbs-hourly.timer"]);
+    assertRan(sudo(["systemctl", "start", "nbs-hourly.timer"]), "start the timer again");
   }
+  assert.equal(systemctl("is-active", "nbs-hourly.timer"), "active");
   removeGateBranches();
 });
 
@@ -402,8 +406,6 @@ const hourlyChecks = () => {
   assertRan(queue, "read to-review.md");
   assert.ok(queue.stdout.split("\n").some((line) => line.startsWith(`| ${gateBranch} | 1 |`)), queue.stdout);
   // HRLY-R5, HRLY-D4: install-host installed the engine, the service and its timer; the service runs a pass.
-  assert.equal(systemctl("is-enabled", "nbs-hourly.timer"), "enabled");
-  assert.equal(systemctl("is-active", "nbs-hourly.timer"), "active");
   // The engine: root's, readable by factory, not writable by it (nor /opt/nbs above it).
   const engine = realpathSync("/opt/nbs/engine");
   assert.equal(sudo(["stat", "-c", "%U", engine]).stdout.trim(), "root");
