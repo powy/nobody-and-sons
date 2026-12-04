@@ -3,7 +3,7 @@
 // never as root; listens on its own loopback address only (UI-R1, UI-D7).
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { finished } from "node:stream/promises";
@@ -20,7 +20,9 @@ import {
   checkPost,
   issueRealToken,
   realOffer,
-  redeemRealToken,
+  RUNNING_MARKER,
+  runningFromMarker,
+  startReal,
   terminalLines,
   latestRuns,
   parseForm,
@@ -57,6 +59,29 @@ const readBareBranches = (bareRepo) => {
 
 const NBS = fileURLToPath(new URL("../nbs.mjs", import.meta.url));
 const REPO_DIR = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/, "");
+
+// UI-D10: whether a process group still has a process (one of another user's counts: it can't be ours to reuse).
+const groupAlive = (pgid) => {
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (error) {
+    return error.code === "EPERM";
+  }
+};
+
+/**
+ * UI-R9, UI-D10: the command running: this server's, or one a killed server left behind (from its marker, removed
+ * once that command has ended).
+ */
+const currentRun = (server) => {
+  if (server.running) return server.running;
+  const marker = `${server.runs}/${RUNNING_MARKER}`;
+  if (!existsSync(marker)) return null;
+  const left = runningFromMarker(quietly(() => readFileSync(marker, "utf8"), null), groupAlive);
+  if (!left) quietly(() => rmSync(marker), null);
+  return left;
+};
 
 /**
  * UI-R7, UI-R8: what the end of a run offers, with what it needs: a fresh one-time token kept in the server's pending
@@ -116,7 +141,7 @@ const KILL_GRACE_MS = 10000;
  * /dev/tty fails and ssh, sudo or git can't prompt and wait. Passes its output (stdout and stderr, as text) on as it
  * comes. Past `timeoutMs`, or when `onStart`'s stop function is called, its whole process group gets SIGTERM, then
  * SIGKILL. Resolves when it has ended: exit status or signal, `timedOut`, or `error` when it couldn't start.
- * @param {{command: string, args: string[], onOutput: (text: string) => void, timeoutMs?: number, onStart?: (stop: () => void) => void}} options
+ * @param {{command: string, args: string[], onOutput: (text: string) => void, timeoutMs?: number, onStart?: (stop: () => void, pgid: number) => void}} options
  */
 export const runChild = ({ command, args, onOutput, timeoutMs, onStart }) =>
   new Promise((resolve) => {
@@ -153,7 +178,7 @@ export const runChild = ({ command, args, onOutput, timeoutMs, onStart }) =>
       signalGroup("SIGKILL");
       resolve({ status, signal, ...(timedOut ? { timedOut } : {}) });
     });
-    if (child.pid) onStart?.(stop);
+    if (child.pid) onStart?.(stop, child.pid);
   });
 
 /** UI-R6: a form body, read up to its limit; null when longer or when the client left before sending it all. */
@@ -209,28 +234,36 @@ const run = async (server, action, response) => {
       server.complain(`nbs ui: cannot write the run file: ${error.message}`);
     });
     const page = pageWriter(response);
-    response.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8" });
-    page.write(runPageStart(action));
     file.write(`${action.label}\nstarted ${server.running.started}\n\n`);
-    const result = await runChild({
+    // The command starts (and its marker is written, UI-D10) before the page's headers go out; its output comes later.
+    const ended = runChild({
       command: process.execPath,
       args: [NBS, ...action.args],
       timeoutMs: RUN_TIMEOUT_MINUTES * 60 * 1000,
-      onStart: (stop) => {
+      onStart: (stop, pgid) => {
         server.running.stop = stop;
+        // UI-D10: written as the command starts, removed when it ends: a server killed meanwhile leaves it behind.
+        quietly(() => writeFileSync(`${server.runs}/${RUNNING_MARKER}`, JSON.stringify({ pgid, label: action.label, started: server.running.started }), { mode: 0o600 }), null);
       },
       onOutput: (text) => {
         file.write(text);
         page.write(runPageChunk(text));
       },
     });
+    response.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8" });
+    page.write(runPageStart(action));
+    const result = await ended;
     file.end(`\nnbs ${runOutcome(result)}.\n`);
     // The file is complete before the page says the run ended.
     await finished(file).catch(() => {});
     // UI-F19: the end goes out whatever the browser's pace: it is small, and holds the exit status.
     const offer = offerFor(server, action, result);
+    // Nothing runs any more once the page says so: the marker goes, and the next action is admitted.
+    quietly(() => rmSync(`${server.runs}/${RUNNING_MARKER}`, { force: true }), null);
+    server.running = null;
     if (!response.destroyed) response.end(runPageEnd({ ...result, ...(fileError ? { fileError } : {}), pageSkipped: page.skipped() }, offer));
   } finally {
+    quietly(() => rmSync(`${server.runs}/${RUNNING_MARKER}`, { force: true }), null);
     server.running = null;
     server.afterRun?.();
   }
@@ -246,15 +279,16 @@ const runRequest = async (server, request, response) => {
   const fields = parseForm(body) ?? {};
   const refusal = checkPost({ headers: request.headers, token: fields.token, formToken: server.formToken, port: server.port });
   if (refusal) return send(response, 403, refusalPage(403, refusal));
-  const admitted = admitRun(server.running);
-  if (!admitted.ok) return send(response, admitted.status, admitted.page);
-  // UI-R7: a real run only through the token its dry run's page carried, used up as it starts.
+  const running = currentRun(server);
+  // UI-R7: a real run only through the token its dry run's page carried, used up as it starts (kept when refused).
   if (fields.real !== undefined) {
-    const redeemed = redeemRealToken(server.pending, fields.real, { now: Date.now(), hostName: server.config.hostName });
-    if (!redeemed.ok) return send(response, 403, refusalPage(403, redeemed.error));
-    server.pending = redeemed.pending;
-    return run(server, redeemed.action, response);
+    const started = startReal(server.pending, running, fields.real, { now: Date.now(), hostName: server.config.hostName });
+    server.pending = started.pending;
+    if (!started.ok) return send(response, started.status, started.page ?? refusalPage(started.status, started.error));
+    return run(server, started.action, response);
   }
+  const admitted = admitRun(running);
+  if (!admitted.ok) return send(response, admitted.status, admitted.page);
   const action = uiAction(fields, { projects: server.config.projects, hostName: server.config.hostName });
   if (!action.ok) return send(response, 400, refusalPage(400, action.error));
   return run(server, action, response);

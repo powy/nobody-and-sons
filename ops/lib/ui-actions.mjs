@@ -229,6 +229,35 @@ export const latestRuns = (names) =>
     .reverse()
     .slice(0, RUNS_SHOWN);
 
-// UI-S3 stubs (red tests, review of the gate).
-export const startReal = () => ({ ok: false, status: 403, error: "" });
-export const runningFromMarker = () => null;
+/**
+ * UI-R7, UI-R9: whether a real run starts now: refused with 409 while a command runs (its token kept for later), with
+ * 403 when the token isn't valid; otherwise the real action, its token used up.
+ * @returns {{ok: true, action: object, pending: Map} | {ok: false, status: number, page?: string, error?: string, pending: Map}}
+ */
+export const startReal = (pending, running, token, context) => {
+  const admitted = admitRun(running);
+  if (!admitted.ok) return { ...admitted, pending };
+  const redeemed = redeemRealToken(pending, token, context);
+  return redeemed.ok ? redeemed : { ok: false, status: 403, error: redeemed.error, pending };
+};
+
+/** UI-D10: the file, in the runs folder, naming the process group of the command running (never served: not a run file). */
+export const RUNNING_MARKER = "running.json";
+
+/**
+ * UI-D10: the command a marker names, when its process group still lives: left by a server that was killed outright,
+ * it still counts as running (one at a time, UI-R9). Null when there is none, it has ended, or the file is not one.
+ * @param {string|null} text the marker's content
+ * @param {(pgid: number) => boolean} isAlive
+ */
+export const runningFromMarker = (text, isAlive) => {
+  let marker;
+  try {
+    marker = JSON.parse(text ?? "");
+  } catch {
+    return null;
+  }
+  const valid = Number.isInteger(marker?.pgid) && marker.pgid > 1 && typeof marker.label === "string" && typeof marker.started === "string";
+  if (!valid || !isAlive(marker.pgid)) return null;
+  return { label: marker.label, started: `${marker.started}, left by an earlier nbs ui that was stopped (process group ${marker.pgid})` };
+};
