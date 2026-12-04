@@ -118,7 +118,7 @@ export const projectFor = (config, target) => {
       snippet: null,
     };
   }
-  // A name already taken by another repo: the JSON would replace that project's entry, not add one (CMD-F1 of S2).
+  // A name already taken by another repo: the JSON would replace that project's entry, not add one (CMD-F8, CMD-D11).
   const taken = config.projects.find((candidate) => candidate.name === name);
   if (taken) {
     return {
