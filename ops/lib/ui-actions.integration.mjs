@@ -227,3 +227,19 @@ test("UI-R9: a browser that leaves during a run stops neither the command nor th
   assert.equal(home.status, 200);
   assert.equal(runsKept().length, before + 1);
 });
+
+test("UI-R7: a dry run that doesn't end with exit 0 offers no real run", { timeout: 60000 }, async () => {
+  const { port, cookie, token } = await login();
+  const page = await call(port, { method: "POST", path: "/run", cookie, body: `action=start&target=sample&token=${token}`, headers: { origin: `http://${ADDRESS}:${port}`, "sec-fetch-site": "same-origin" } });
+  assert.match(page.body, /exited with [1-9]/);
+  assert.doesNotMatch(page.body, /name="real"/);
+});
+
+test("UI-R7: a real run with a token the server never issued runs nothing and is refused with 403", { timeout: 15000 }, async () => {
+  const { port, cookie, token } = await login();
+  const before = runsKept().length;
+  const answer = await call(port, { method: "POST", path: "/run", cookie, body: `real=made-up&token=${token}`, headers: { origin: `http://${ADDRESS}:${port}`, "sec-fetch-site": "same-origin" } });
+  assert.equal(answer.status, 403);
+  assert.equal(runsKept().length, before);
+  assert.equal(runsKept().some((name) => name.endsWith("_real.log")), false);
+});

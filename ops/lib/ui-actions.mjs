@@ -139,3 +139,10 @@ export const latestRuns = (names) =>
     .sort()
     .reverse()
     .slice(0, RUNS_SHOWN);
+
+// UI-S3 stubs (red tests).
+export const REAL_TOKEN_MINUTES = 0;
+export const realOffer = () => ({ kind: "none" });
+export const issueRealToken = (pending) => ({ pending, token: "" });
+export const redeemRealToken = () => ({ ok: false, error: "" });
+export const terminalLines = () => ({ nbsLine: "", sudoLines: [] });
