@@ -64,7 +64,7 @@ Loop: a service relaunches the director headless every few minutes; each turn st
 
 1. The agent pushes its branch to the host's bare repo (user `factory`, `git-shell`, dedicated key).
 2. The `pre-receive` hook accepts the branch types of `CONTRIBUTING.md` (feat, fix, refactor, perf, test, docs, build, ci, chore, revert) and refuses `main`, history rewrites and deletions.
-3. The user reviews, pushes the branch to GitHub under their own account, opens the PR and squash-merges (`nbs pr`, to come).
+3. The user reviews, pushes the branch to GitHub under their own account, opens the PR and squash-merges (`nbs pr`, to come; with the PR queue of [ADR-0011](adr/0011-user-commands-and-review-interface.md), proposed).
 4. The host fetches `main` from GitHub after each merge.
 
 - No GitHub credential, personal key or production secret in a VM. Test keys only (third-party sandbox keys). A rule forbidding to read `.env` is not a protection.
@@ -97,7 +97,16 @@ Loop: a service relaunches the director headless every few minutes; each turn st
 - What gets merged lives in Git (code, specs, ADRs, kit reports when they add something). The pre-PR report and raw logs live in the archive.
 - Hourly service on the host (`factory` account): rsync from the VMs without deletion, ccusage, index, push `--all --tags` of the bare repos to `<project>-nbs-backup`. Never `--mirror`. Lock file; an unreachable VM is skipped.
 - The installation's own data lives in one private **instance repo**, written only by the user ([ADR-0006](adr/0006-instance-repo.md)): the host settings (`config/hosts/<host>.json`, moved out of this repo) and the archive. A job running as the user copies `archive/` and `index/` into it and pushes; `factory` has no access to it.
-- Deferred: log encryption, long-term backup, sync to the laptop, web view of the review queue.
+- Deferred: log encryption, long-term backup.
+- Proposed ([ADR-0010](adr/0010-per-project-workspaces.md)): one workspace folder per project, next to the factory's by default (repo, worktrees, VM disk in its own libvirt pool, logs and archive); the base image stays shared; backups exclude the VM disks. This layout stays the reference until it is accepted.
+
+## How the user runs the factory (proposed, [ADR-0011](adr/0011-user-commands-and-review-interface.md))
+
+- Principles: action first, automation second; as few manual steps as possible (a command stops, prints exactly what the user must do, waits and goes on); every command re-runnable and idempotent, with `--dry-run`.
+- Commands: factory init/update on a machine; project init/update from a GitHub address; start the work on a project (memory check, VM start, files updated, director started); stop it (director stopped properly, latest work brought back, VM shut down).
+- A local copy of each project's branches, reports and logs, kept up to date and read-only from the VM's side, so reviewing never needs the VM.
+- One review interface in the factory (technology to choose): every project's state, review of finished slices with their impacts and decisions ranked, creating the PR, the to-do list. Until it exists, the meeting report and `to-review.md` carry the same information.
+- PR queue: creating a PR merges the current `main` into the branch first, then squash-merges it once CI passes, one PR after the other, under the user's account.
 
 ## Rhythm and quota
 
