@@ -41,26 +41,22 @@ export const rootRefusal = (uid) =>
   uid === 0 ? "nbs runs as you, not as root: run it without sudo (it runs the steps that need root through sudo itself)." : null;
 
 /**
- * CMD-R5, CMD-D3: the steps of nbs factory init and update, the same sequence. The base image is built only when
- * the pool has none: an existing image is never rebuilt here.
+ * CMD-R5, CMD-D3: the steps of nbs factory init and update, the same sequence. build-base-image is decided just before
+ * it runs (baseImageDecision), once the steps before it have installed libvirt.
  */
-export const factorySteps = () => [{ step: "install-host" }, { step: "vm-firewall" }, { step: "build-base-image", onlyIf: "noBaseImage" }];
-
-// Why a conditional step is skipped: when its condition is false, and when it couldn't be read (null).
-const SKIP_REASONS = {
-  noBaseImage: {
-    false: "a base image is already published (to build a new one: node ops/build-base-image.mjs)",
-    null: "the libvirt pool could not be read, so the base image is not built: if the pool has none, run node ops/build-base-image.mjs",
-  },
-};
+export const factorySteps = () => [{ step: "install-host" }, { step: "vm-firewall" }, { step: "build-base-image" }];
 
 /**
- * Whether a step runs, from the conditions observed before it (pure).
- * A condition that couldn't be read (null) skips the step: build-base-image always builds a new image, so it must
- * never run on a guess (CMD-R5).
- * @param {{step: string, onlyIf?: string}} step
- * @param {Record<string, boolean|null>} conditions
- * @returns {{run: true} | {run: false, reason: string}}
+ * CMD-R5: whether build-base-image runs, from the pool as observed just before it (pure). It always builds a new image,
+ * so it never runs on a guess: an unreadable pool stops a real run; a dry run still shows the script's own plan.
+ * @param {boolean|null} noBaseImage true when the pool holds no published base image, null when the pool can't be read
+ * @param {boolean} dryRun
+ * @param {string} [poolError] why the pool can't be read
+ * @returns {{run: true} | {run: false, skip: string} | {run: false, stop: string}}
  */
-export const shouldRunStep = (step, conditions) =>
-  !step.onlyIf || conditions[step.onlyIf] === true ? { run: true } : { run: false, reason: SKIP_REASONS[step.onlyIf][String(conditions[step.onlyIf] ?? null)] };
+export const baseImageDecision = (noBaseImage, dryRun, poolError) => {
+  if (noBaseImage === true) return { run: true };
+  if (noBaseImage === false) return { run: false, skip: "a base image is already published (to build a new one: node ops/build-base-image.mjs)" };
+  if (dryRun) return { run: true };
+  return { run: false, stop: `the libvirt pool could not be read (${poolError ?? "unknown error"}), so it is unknown whether a base image exists, and none is built on a guess. Check that you are in group libvirt (log in again after install-host added you) and that the pool exists and is active (virsh pool-list --all)` };
+};

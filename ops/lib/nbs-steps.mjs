@@ -1,4 +1,6 @@
 // The scripts nbs composes, and the command line each one runs with (spec docs/specs/CMD-user-commands.md).
+import { shellQuote } from "./provision-vm-plan.mjs";
+
 // CMD-R9: the one table of the scripts' names and whether they need root; nbs builds no host path itself.
 
 /**
@@ -28,7 +30,10 @@ export const stepInvocation = ({ step, args = [] }, { repoDir, userNode, factory
 };
 
 const PLAIN_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
-const shellWord = (word) => (PLAIN_WORD.test(word) ? word : `'${word.replace(/'/g, `'\\''`)}'`);
+const shellWord = (word) => (PLAIN_WORD.test(word) ? word : shellQuote(word));
+
+/** Words joined as they could be typed in a shell: quoted only when they need it. */
+export const shellLine = (words) => words.map(shellWord).join(" ");
 
 /** CMD-R2: the line printed before a command runs, as it could be typed in a shell. */
-export const formatCommand = ({ command, args }) => `+ ${[command, ...args].map(shellWord).join(" ")}`;
+export const formatCommand = ({ command, args }) => `+ ${shellLine([command, ...args])}`;

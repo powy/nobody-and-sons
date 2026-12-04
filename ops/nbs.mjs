@@ -10,22 +10,29 @@ import { fileURLToPath } from "node:url";
 import { parsePoolPath } from "./lib/base-image-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { newestBaseImage } from "./lib/create-vm-plan.mjs";
-import { quietly } from "./lib/host.mjs";
 import { NODE_BIN } from "./lib/layout.mjs";
 import { LIBVIRT_URI, tool } from "./lib/libvirt.mjs";
-import { USAGE, factorySteps, parseCommandLine, rootRefusal, shouldRunStep } from "./lib/nbs-plan.mjs";
+import { USAGE, baseImageDecision, factorySteps, parseCommandLine, rootRefusal } from "./lib/nbs-plan.mjs";
 import { runSteps } from "./lib/nbs-run.mjs";
-import { stepInvocation } from "./lib/nbs-steps.mjs";
+import { shellLine, stepInvocation } from "./lib/nbs-steps.mjs";
 
 const repoDir = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 const say = (line) => console.log(line);
 
-// CMD-R5: true when the pool has no published base image, null when the pool can't be read (virsh missing, no pool yet).
-const observeNoBaseImage = (pool) =>
-  quietly(() => {
+const firstLine = (error) => (error.stderr?.toString() || error.message).trim().split("\n")[0];
+
+// CMD-R5: whether the pool holds no published base image; null with the reason when it can't be read (no virsh, no pool).
+const observeNoBaseImage = (pool) => {
+  try {
     const path = parsePoolPath(tool("virsh", ["--connect", LIBVIRT_URI, "pool-dumpxml", pool], { quiet: true }));
-    return path ? newestBaseImage(readdirSync(path)) === null : null;
-  }, null);
+    return path ? { noBaseImage: newestBaseImage(readdirSync(path)) === null } : { noBaseImage: null, error: `pool ${pool} has no folder` };
+  } catch (error) {
+    return { noBaseImage: null, error: firstLine(error) };
+  }
+};
+
+// CMD-R3: the factory's Node once install-host has put it in place, read when each step is prepared.
+const factoryNode = () => (existsSync(NODE_BIN) ? NODE_BIN : null);
 
 const main = async () => {
   const commandLine = parseCommandLine(process.argv.slice(2));
@@ -45,16 +52,18 @@ const main = async () => {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
     return 1;
   }
-  // The base image doesn't depend on the steps before it, so it is observed once, before any step runs.
-  const conditions = { noBaseImage: observeNoBaseImage(loaded.config.libvirtPool) };
-  const context = { repoDir, userNode: process.execPath, factoryNode: existsSync(NODE_BIN) ? NODE_BIN : null, host: commandLine.host, dryRun: commandLine.dryRun };
-  const steps = factorySteps(commandLine.action).map((step) => {
-    const decision = shouldRunStep(step, conditions);
-    return { ...stepInvocation(step, context), ...(decision.run ? {} : { skip: decision.reason }) };
-  });
+  const { dryRun, host } = commandLine;
+  // Each step is prepared when its turn comes: install-host may just have installed libvirt and the factory's Node.
+  const prepare = (step) => () => {
+    const invocation = stepInvocation(step, { repoDir, userNode: process.execPath, factoryNode: factoryNode(), host, dryRun });
+    if (step.step !== "build-base-image") return invocation;
+    const pool = observeNoBaseImage(loaded.config.libvirtPool);
+    const decision = baseImageDecision(pool.noBaseImage, dryRun, pool.error);
+    return decision.run ? invocation : { name: invocation.name, ...(decision.skip ? { skip: decision.skip } : { stop: decision.stop }) };
+  };
   say(`nbs ${commandLine.command} ${commandLine.action}: host ${hostName}`);
-  const rerun = `node ops/nbs.mjs ${process.argv.slice(2).join(" ")}`;
-  const result = await runSteps(steps, { dryRun: commandLine.dryRun, say, rerun });
+  const rerun = shellLine(["node", "ops/nbs.mjs", ...process.argv.slice(2)]);
+  const result = await runSteps(factorySteps().map(prepare), { dryRun, say, rerun });
   return result.ok ? 0 : 1;
 };
 
