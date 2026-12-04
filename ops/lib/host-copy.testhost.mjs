@@ -237,6 +237,10 @@ step("DEV-R8, DEV-D10: the copy's user key is a test key of its own, never the d
   assert.ok(existsSync(`${USER_KEY}.pub`), `${USER_KEY}.pub is missing`);
   assert.equal(readFileSync(`${USER_KEY}.pub`, "utf8").trim().split(" ").slice(2).join(" "), comment, `${USER_KEY} is not the copy's test key: move it away, then run again`);
   const key = keyOf(`${USER_KEY}.pub`);
+  // The private key is the one its .pub names.
+  const derived = spawnSync("ssh-keygen", ["-y", "-f", USER_KEY], { encoding: "utf8" });
+  assertRan(derived, "ssh-keygen -y");
+  assert.equal(derived.stdout.split(" ")[1], key, `${USER_KEY} doesn't match its .pub`);
   if (existsSync(PUSH_KEY)) assert.notEqual(key, readFileSync(PUSH_KEY, "utf8").split(" ")[1], "the copy's user key is the dev VM's push key");
 });
 
