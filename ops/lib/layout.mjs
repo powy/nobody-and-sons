@@ -51,3 +51,6 @@ export const chezmoiUrl = (version, arch) => `https://github.com/twpayne/chezmoi
 
 /** The account the agents run as inside every VM (IMG-Q4). */
 export const AGENT = "agent";
+
+/** Written by provision-vm in a test-host VM only (DEV-R4); the destructive tests refuse to run without it (DEV-R6, DEV-D1). */
+export const TEST_HOST_MARKER = "/etc/nbs/test-host";

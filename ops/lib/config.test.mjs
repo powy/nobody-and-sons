@@ -182,6 +182,17 @@ test("DEV-R1: testHost must be true or false", () => {
   assert.deepEqual(result.errors.map((error) => [error.key, error.reason]), [["projects.shop.testHost", "must be true or false"]]);
 });
 
+test("DEV-R5: the host copy's config parses: pool default, small VMs, one placeholder project, no test host in it", () => {
+  const read = (path) => JSON.parse(readFileSync(new URL(`../../config/${path}`, import.meta.url), "utf8"));
+  const result = parseConfig({ defaults: read("defaults.json"), host: read("hosts/nbs-nobody-and-sons.json"), hostName: "nbs-nobody-and-sons", files });
+  assert.equal(result.ok, true, JSON.stringify(result.errors));
+  assert.equal(result.config.libvirtPool, "default");
+  assert.equal(result.config.root, "/srv/nbs");
+  assert.deepEqual(result.config.vm, { vcpus: 2, memoryGiB: 2, diskGiB: 20 });
+  assert.equal(result.config.projects.length, 1);
+  assert.equal(result.config.projects[0].testHost, false);
+});
+
 test("VM-R2: VM sizes are whole numbers in range, with known keys only", () => {
   const result = parse({ vm: { vcpus: 0 }, projects: { shop: { github: "someone/shop", vm: { memoryGiB: 2.5, cores: 2 } } } });
   assert.deepEqual(result.errors.map((error) => error.key), ["vm.vcpus", "projects.shop.vm.cores", "projects.shop.vm.memoryGiB"]);
