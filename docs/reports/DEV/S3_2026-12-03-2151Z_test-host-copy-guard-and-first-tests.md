@@ -3,7 +3,7 @@
 - **Task ID:** 2026-12-03-2151Z_test-host-copy-guard-and-first-tests
 - **Spec / slice:** [docs/specs/DEV-test-host-profile.md](../../specs/DEV-test-host-profile.md), slice DEV-S3
 - **Ticket:** none
-- **PR:** (to open) · base: main (after DEV-S2, #24)
+- **PR:** #25 · base: main (after DEV-S2, #24)
 - **Feature flag:** none (tests outside every default pattern, guarded by the marker)
 
 ## Context
