@@ -309,10 +309,12 @@ step("DEV-R7: from the test VM, a branch of an allowed type goes through the gat
   const pushed = asFactory("git", `--git-dir=${bareRepo}`, "rev-parse", `refs/heads/${branch}`);
   assertRan(pushed, "the branch in the bare repo");
   assert.equal(pushed.stdout.trim(), inTestVm(`git -C ~/${project.name} rev-parse HEAD`).stdout.trim());
+  const mainBefore = asFactory("git", `--git-dir=${bareRepo}`, "rev-parse", "refs/heads/main").stdout.trim();
   const refused = inTestVm(`cd ~/${project.name} && git push origin HEAD:main`);
   assert.notEqual(refused.status, 0, "the gate let main through");
   assert.match(refused.stderr, /factory: refused: refs\/heads\/main/, refused.stderr);
-  assert.equal(asFactory("git", `--git-dir=${bareRepo}`, "rev-parse", "refs/heads/main").stdout.trim(), git("rev-parse", "HEAD"));
+  // main as it was: the checkout may have moved since it was seeded.
+  assert.equal(asFactory("git", `--git-dir=${bareRepo}`, "rev-parse", "refs/heads/main").stdout.trim(), mainBefore);
 });
 
 // DEV-D11: a stand-in for a LAN machine, in a network namespace of the dev VM joined by a veth pair: traffic to it
