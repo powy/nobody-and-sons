@@ -269,7 +269,8 @@ export const runningFromMarker = (text, { bootId, startTimeOf, now, markerPath }
     typeof marker.started === "string" &&
     typeof marker.bootId === "string" &&
     pid(marker.holder?.pid) &&
-    (marker.pgid === null || pid(marker.pgid));
+    typeof marker.holder.start === "string" &&
+    (marker.pgid === null || (pid(marker.pgid) && typeof marker.pgidStart === "string"));
   if (!valid || marker.bootId !== bootId) return null;
   const holderAlive = startTimeOf(marker.holder.pid) === marker.holder.start;
   const leaderAlive = marker.pgid !== null && startTimeOf(marker.pgid) === marker.pgidStart;

@@ -167,7 +167,7 @@ test("UI-D9, UI-D10: a left-behind command past its time limit is reported overd
 });
 
 test("UI-D10: a marker that isn't one is ignored", () => {
-  for (const text of [null, "", "not json", JSON.stringify({ label: "x" }), marker({ pgid: "1; rm" }), marker({ pgid: 0 }), marker({ pgid: -1 }), marker({ pgid: 1.5 }), marker({ pgid: 1 }), marker({ label: 3 })]) {
+  for (const text of [null, "", "not json", JSON.stringify({ label: "x" }), marker({ pgid: "1; rm" }), marker({ pgid: 0 }), marker({ pgid: -1 }), marker({ pgid: 1.5 }), marker({ pgid: 1 }), marker({ label: 3 }), marker({ pgidStart: null }), marker({ holder: { pid: 100, start: null } })]) {
     assert.equal(runningFromMarker(text, probe({ 4242: "s4242", 100: "s100", 1: "s1" })), null, String(text));
   }
 });
