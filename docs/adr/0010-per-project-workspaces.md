@@ -1,6 +1,6 @@
 # ADR-0010: Each project lives in its own workspace folder, next to the factory's
 
-- **Status:** proposed
+- **Status:** accepted (2026-12-04; `development-logs` name to confirm, backup storage chosen with step 6)
 - **Date:** 2026-12-04
 - **Related:** changes `design.md` ("Archive and backup": one `/srv/nbs/` tree; "Host and VMs": one libvirt pool per host) and the config keys `paths.root` and `libvirt.pool`; ADR-0006 (archive in the instance repo), ADR-0007 (no unprompted Claude session on the host), ADR-0011 (the commands that create the workspaces)
 
@@ -43,8 +43,7 @@ VM disks are large, need an SSD with a Linux filesystem, and are rebuildable; lo
 
 - **Running and developing the factory are apart:** `nobody-and-sons-instance/` next to the workspaces holds two repos side by side, `sources/` (the engine as the host runs it, only `main`) and `settings/` (the instance repo), never one repo inside another. `nobody-and-sons-ws/` is only for development, so a branch under review never runs as root. The whole instance folder follows INST-R5: nothing in it or above it is owned or writable by `factory`.
 
-## To settle before it is accepted
-- **The archive's online copy:** the instance repo (ADR-0006) or a mirror of the workspaces' logs folders.
+- **The archive's online copy, split by kind:** the small, readable part (director state, pre-PR and meeting reports, `to-review.md`) goes into `settings/archive/` and is pushed as ADR-0006 planned; the raw logs go to an encrypted file backup (e.g. `restic`) toward online storage, mirroring the workspaces' folders, never into Git. Which storage, and where its password lives, is settled with the hourly service (step 6). Why: Git handles large growing logs badly (repo size, slow clones, every machine pulling them), and raw logs may hold code or test keys, so they are encrypted before leaving the machine.
 
 ## Alternatives considered
 - **Keep one tree per kind of data** (`/srv/nbs/` for repos and archive, one pool for all disks): what exists, but one project is spread over four places, and the disks can't follow a project to another SSD.
@@ -54,4 +53,4 @@ VM disks are large, need an SSD with a Linux filesystem, and are rebuildable; lo
 - A project's files are found in one place, and its folder can be backed up without its disks.
 - `install-host`, `add-project`, the gate, `create-vm`, the base-image build and the host-copy tests change their paths; `paths.root` and `libvirt.pool` give way to the workspaces' root. The real host has no mailbox yet (`install-host` hasn't run there); existing VM disks move into their workspace.
 - More libvirt pools to define, one per project.
-- Until accepted, `design.md`'s layout stays the reference for the code.
+- Until the scripts' paths change, the code still uses `/srv/nbs/` and one libvirt pool; new code follows this layout.

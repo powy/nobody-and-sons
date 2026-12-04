@@ -85,20 +85,27 @@ Loop: a service relaunches the director headless every few minutes; each turn st
 
 ## Archive and backup
 
+One workspace per project, next to the running factory ([ADR-0010](adr/0010-per-project-workspaces.md)):
+
 ```
-/srv/nbs/
-  <project>.git/                           bare repo (remotes: origin, backup)
-  archive/<project>/
-    <UTC date-time>-<ticket>-<slug>/       pre-pr-report.md, pr-text.md, logs/
-    state/                                 director files
-  index/to-review.md                       review queue
+<parent>/                                  per host (an SSD, ext4 or XFS)
+  nobody-and-sons-instance/                the factory running on this machine (the user's)
+    sources/                               the engine as root runs it: main only
+    settings/                              private instance repo: host settings, archive of readable files
+  nobody-and-sons-ws/                      developing the factory: a workspace like the others
+  <project>-ws/                            the user's
+    <project>/                             the user's checkout
+    worktrees/                             local work by the user or an agent the user runs
+    development-buffer.git/                the mailbox: bare repo the VMs push to (factory; remotes origin, backup)
+    development-logs/                      pulled from the VM (factory): pre-PR reports, director state, raw logs
+    <project>-vm-development/              the VM's overlay disk, its own libvirt pool
 ```
 
 - What gets merged lives in Git (code, specs, ADRs, kit reports when they add something). The pre-PR report and raw logs live in the archive.
-- Hourly service on the host (`factory` account): rsync from the VMs without deletion, ccusage, index, push `--all --tags` of the bare repos to `<project>-nbs-backup`. Never `--mirror`. Lock file; an unreachable VM is skipped.
-- The installation's own data lives in one private **instance repo**, written only by the user ([ADR-0006](adr/0006-instance-repo.md)): the host settings (`config/hosts/<host>.json`, moved out of this repo) and the archive. A job running as the user copies `archive/` and `index/` into it and pushes; `factory` has no access to it.
-- Deferred: log encryption, long-term backup.
-- Proposed ([ADR-0010](adr/0010-per-project-workspaces.md)): one workspace folder per project, next to the factory's by default (repo, worktrees, VM disk in its own libvirt pool, logs and archive); the base image stays shared; backups exclude the VM disks. This layout stays the reference until it is accepted.
+- Hourly service on the host (`factory` account): rsync from the VMs without deletion, ccusage, index, push `--all --tags` of the mailboxes to `<project>-nbs-backup`. Never `--mirror`. Lock file; an unreachable VM is skipped.
+- The installation's own data lives in one private **instance repo** (`settings/`), written only by the user ([ADR-0006](adr/0006-instance-repo.md)): the host settings and the readable archive (director state, reports, `to-review.md`). A job running as the user copies them in and pushes; `factory` has no access to it.
+- Raw logs go to an encrypted file backup toward online storage, mirroring the workspaces, never into Git; storage chosen with step 6 (ADR-0010). Backups exclude the VM disks; the base image stays shared.
+- Deferred: long-term backup.
 
 ## How the user runs the factory (proposed, [ADR-0011](adr/0011-user-commands-and-review-interface.md))
 
