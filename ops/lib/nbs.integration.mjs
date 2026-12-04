@@ -111,3 +111,14 @@ test("CMD-R2: the closing line of a run with a skipped step says so", async () =
   await runSteps([{ ...nodeStep("image", "process.exit(0)"), skip: "a base image exists" }], { dryRun: false, say: (line) => lines.push(line), rerun: "nbs" });
   assert.match(lines.at(-1), /skipped/);
 });
+
+test("CMD-R6: an undeclared GitHub address stops before any step, printing the JSON for the host file", () => {
+  // nbs-nobody-and-sons: the host copy's file in this repo (config/README.md), read only.
+  const result = nbs("project", "init", "https://github.com/nbs--placeholder/brand-new.git", "--host", "nbs-nobody-and-sons", "--dry-run");
+  assert.equal(result.status, 1);
+  const output = result.stdout + result.stderr;
+  assert.match(output, /config\/hosts\/nbs-nobody-and-sons\.json/);
+  assert.match(output, /"brand-new"/);
+  assert.match(output, /"github":\s*"nbs--placeholder\/brand-new"/);
+  assert.doesNotMatch(output, /^\+ /m);
+});

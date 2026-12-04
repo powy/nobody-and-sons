@@ -60,3 +60,9 @@ export const baseImageDecision = (noBaseImage, dryRun, poolError) => {
   if (dryRun) return { run: true };
   return { run: false, stop: `the libvirt pool could not be read (${poolError ?? "unknown error"}), so it is unknown whether a base image exists, and none is built on a guess. Check that you are in group libvirt (log in again after install-host added you) and that the pool exists and is active (virsh pool-list --all)` };
 };
+
+// CMD-S2 stubs.
+export const parseGithubAddress = () => undefined;
+export const projectFor = () => ({ ok: false });
+export const configSnippet = () => "";
+export const projectSteps = () => [];
