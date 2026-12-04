@@ -8,6 +8,7 @@ import {
   closeSync,
   constants,
   fchmodSync,
+  chmodSync,
   fchownSync,
   fstatSync,
   lstatSync,
@@ -200,16 +201,22 @@ const readRegularFile = (path) => {
   }
 };
 
-const installEngine = ({ source, target, files }) => {
-  const temporary = `${target}.nbs-new`;
-  rmSync(temporary, { recursive: true, force: true }); // a leftover of an interrupted run of this same action
+// Copied into the staging folder, then renamed into place: an interrupted copy never leaves a half-filled engine
+// folder (the next run removes the staging leftover and copies again). Modes set explicitly, whatever the umask.
+const installEngine = ({ source, target, staging, files, dirMode, fileMode }) => {
+  rmSync(staging, { recursive: true, force: true });
   const copied = files.map((path) => ({ path, content: readRegularFile(join(source, path)) }));
   if (engineFolder(engineDigest(copied)) !== target) throw new Error(`the checkout changed while install-host ran: run it again`);
+  const folders = new Set([staging]);
   for (const { path, content } of copied) {
-    mkdirSync(join(temporary, path, ".."), { recursive: true, mode: 0o755 });
-    writeFileSync(join(temporary, path), content, { flag: "wx", mode: 0o644 });
+    const parts = path.split("/").slice(0, -1);
+    parts.forEach((_, index) => folders.add(join(staging, ...parts.slice(0, index + 1))));
+    mkdirSync(join(staging, ...parts), { recursive: true });
+    writeFileSync(join(staging, path), content, { flag: "wx" });
+    chmodSync(join(staging, path), fileMode);
   }
-  renameSync(temporary, target);
+  for (const folder of folders) chmodSync(folder, dirMode);
+  renameSync(staging, target);
 };
 
 /** Applies one plan action. */

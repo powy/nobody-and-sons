@@ -89,7 +89,16 @@ export const planHourlyService = (config, repoDir, facts) => {
       : {
           ...emptyPlan(),
           actions: [
-            ...(facts.engine.folderExists ? [] : [{ type: "installEngine", source: repoDir, target: folder, files: facts.engine.files.map((file) => file.path).sort() }]),
+            ...(facts.engine.folderExists ? [] : [{
+                    type: "installEngine",
+                    source: repoDir,
+                    target: folder,
+                    staging: `${folder}.nbs-new`,
+                    files: facts.engine.files.map((file) => file.path).sort(),
+                    owner: "root",
+                    dirMode: 0o755,
+                    fileMode: 0o644,
+                  }]),
             { type: "pointLink", link: ENGINE_LINK, target: folderName },
           ],
         };
