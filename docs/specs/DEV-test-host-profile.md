@@ -54,7 +54,7 @@ Let the agent in the nbs dev VM run the factory's scripts for real: a host copy 
 - DEV-D5 (by: agent, from S2 review): The SSH step also gives `ssh.socket` `ReusePort=yes` (`/etc/systemd/system/ssh.socket.d/05-nbs-dev.conf`). Why: the drop-in's `0.0.0.0:22` and the copy's bridge address on port 22 (VM-D17) can only be bound together with SO_REUSEPORT (checked on loopback: refused with SO_REUSEADDR alone); otherwise the copy's `install-host` in DEV-S3 would fail the whole socket and lock `agent` out, with no console to recover. Alternatives: another port for `agent` (changes every SSH user of the VM), or changing the copy's `install-host` (S3 work plus a second SSH restart). ADR: none.
 
 - DEV-D6 (by: agent, from S3): In the copy, the test project's bare repo gets `main` by a fetch as `factory` from a `git bundle` of the dev VM's checkout, not by a push (DEV-R7). Why: the gate's `pre-receive` hook refuses every push to `main`, and `factory` can't read `agent`'s home; a fetch is what `add-project` itself does from GitHub. ADR: none.
-- DEV-D7 (by: agent, from S3): The test-host chain is one file, `ops/lib/host-copy.testhost.mjs`, its steps as tests in order; S4 extends it. The guard accepts only a regular file owned by root as marker and fails the whole file before any test. Why: `node --test` runs files in parallel and each step needs the previous one; fail closed (DEV-D1). ADR: none.
+- DEV-D7 (by: agent, from S3): The test-host chain is one file, `ops/lib/host-copy.testhost.mjs`, its steps as tests in order, a failed step skipping the rest; S4 extends it. The guard (`ops/lib/testhost-guard.mjs`, a name outside `node --test`'s patterns) accepts only a regular file owned by root as marker and fails the whole file before any test. Why: `node --test` runs files in parallel and each step needs the previous one; fail closed (DEV-D1). ADR: none.
 
 ## Rejected alternatives
 - Host copy as a set of scratch folders only (no root, no libvirt): already what the integration tests do; it can't test accounts, sshd, nftables or VMs.
@@ -85,7 +85,7 @@ S1 is pure config and planning, testable with unit tests only, and settles the c
 | DEV-R1 | unit | `ops/lib/config.test.mjs` |
 | DEV-R2, R3 | unit | `ops/lib/create-vm-plan.test.mjs` |
 | DEV-R4 | unit (plan), test host (applied, by hand in the dev VM) | `ops/lib/provision-vm-plan.test.mjs` |
-| DEV-R5, R6 | unit (config parses, guard) | `ops/lib/config.test.mjs`, `ops/lib/test-host-guard.test.mjs` |
+| DEV-R5, R6 | unit (config parses, guard) | `ops/lib/config.test.mjs`, `ops/lib/testhost-guard.test.mjs` |
 | DEV-R7, R8 | test host | `ops/lib/host-copy.testhost.mjs` |
 
 ## Closing

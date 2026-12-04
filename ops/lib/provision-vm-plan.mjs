@@ -2,6 +2,7 @@
 // that checks out the project in its VM, installs its runtimes and the project kit, and proves Claude works.
 // The shell reads the VM's state with one read-only SSH call (probeScript), then runs each action over SSH.
 import { createHash } from "node:crypto";
+import { dirname } from "node:path";
 import { APT_OPTIONS } from "./base-image-content.mjs";
 import { AGENT, TEST_HOST_MARKER } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
@@ -55,7 +56,7 @@ export const SSH_SOCKET_DROPIN_FILE = "/etc/systemd/system/ssh.socket.d/05-nbs-d
 const SSH_SOCKET_DROPIN_DIR = "/etc/systemd/system/ssh.socket.d";
 
 export { TEST_HOST_MARKER };
-const TEST_HOST_MARKER_DIR = "/etc/nbs";
+const TEST_HOST_MARKER_DIR = dirname(TEST_HOST_MARKER);
 
 /** The libvirt XML of the inner network (DEV-R4): NAT and DHCP, like the network libvirt ships, on INNER_NETWORK. */
 export const innerNetworkXml = () => {

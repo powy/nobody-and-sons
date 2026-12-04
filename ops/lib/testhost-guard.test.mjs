@@ -3,14 +3,10 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, matchesGlob, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { TEST_HOST_MARKER, testHostRefusal } from "./test-host-guard.mjs";
+import { testHostRefusal } from "./testhost-guard.mjs";
 
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
 const MARKER = { exists: true, kind: "file", owner: "root", group: "root", mode: 0o644 };
-
-test("DEV-R6: the marker is the file provision-vm writes", () => {
-  assert.equal(TEST_HOST_MARKER, "/etc/nbs/test-host");
-});
 
 test("DEV-R6: without the marker, a test-host test refuses and says why", () => {
   const refusal = testHostRefusal({ exists: false });
@@ -48,10 +44,10 @@ const OTHER_PATTERNS = [
   "**/*.integration.mjs",
 ];
 
-test("DEV-R6: test-host files exist and match neither node --test's default patterns nor *.integration.mjs", () => {
+test("DEV-R6: test-host files and their guard match neither node --test's default patterns nor *.integration.mjs", () => {
   const files = testHostFiles(REPO);
   assert.ok(files.length > 0, "no *.testhost.mjs found");
-  for (const file of files) {
+  for (const file of [...files, "ops/lib/testhost-guard.mjs"]) {
     for (const pattern of OTHER_PATTERNS) assert.equal(matchesGlob(file, pattern), false, `${file} matches ${pattern}`);
   }
 });
@@ -60,7 +56,7 @@ test("DEV-R6: every test-host file calls requireTestHost() before its first test
   for (const file of testHostFiles(REPO)) {
     const text = readFileSync(join(REPO, file), "utf8");
     const guard = text.search(/^requireTestHost\(\);$/m);
-    const firstTest = text.search(/^(test|describe|before)\(/m);
+    const firstTest = text.search(/^(test|it|describe|suite|before|beforeEach|after|afterEach|step)\(/m);
     assert.ok(guard >= 0, `${file}: no top-level requireTestHost();`);
     assert.ok(firstTest === -1 || guard < firstTest, `${file}: requireTestHost() comes after a test`);
   }

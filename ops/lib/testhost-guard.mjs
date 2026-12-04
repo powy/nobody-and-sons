@@ -25,5 +25,3 @@ export const requireTestHost = () => {
   const refusal = testHostRefusal(observePath(TEST_HOST_MARKER, readAccounts()));
   if (refusal) throw new Error(refusal);
 };
-
-export { TEST_HOST_MARKER };

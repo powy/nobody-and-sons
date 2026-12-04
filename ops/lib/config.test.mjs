@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { hostNameFrom, loadConfig, mergeConfig, parseConfig } from "./config.mjs";
 
 const files = { defaults: "config/defaults.json", host: "config/hosts/box.json" };
@@ -183,14 +184,15 @@ test("DEV-R1: testHost must be true or false", () => {
 });
 
 test("DEV-R5: the host copy's config parses: pool default, small VMs, one placeholder project, no test host in it", () => {
-  const read = (path) => JSON.parse(readFileSync(new URL(`../../config/${path}`, import.meta.url), "utf8"));
-  const result = parseConfig({ defaults: read("defaults.json"), host: read("hosts/nbs-nobody-and-sons.json"), hostName: "nbs-nobody-and-sons", files });
+  const result = loadConfig(fileURLToPath(new URL("../../config/", import.meta.url)), "nbs-nobody-and-sons");
   assert.equal(result.ok, true, JSON.stringify(result.errors));
   assert.equal(result.config.libvirtPool, "default");
   assert.equal(result.config.root, "/srv/nbs");
   assert.deepEqual(result.config.vm, { vcpus: 2, memoryGiB: 2, diskGiB: 20 });
   assert.equal(result.config.projects.length, 1);
   assert.equal(result.config.projects[0].testHost, false);
+  // GitHub refuses two dashes in a row in an account name: nobody can ever own the placeholder repo.
+  assert.match(result.config.projects[0].owner, /--/);
 });
 
 test("VM-R2: VM sizes are whole numbers in range, with known keys only", () => {
