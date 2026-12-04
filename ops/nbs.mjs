@@ -15,6 +15,10 @@ import { LIBVIRT_URI, tool } from "./lib/libvirt.mjs";
 import { USAGE, baseImageDecision, factorySteps, parseCommandLine, projectFor, projectSteps, rootRefusal } from "./lib/nbs-plan.mjs";
 import { runSteps } from "./lib/nbs-run.mjs";
 import { shellLine, stepInvocation } from "./lib/nbs-steps.mjs";
+import { observeHost, probeVm, runInVm, startVm, vmAccess, waitForSsh } from "./lib/nbs-vm.mjs";
+import { planStartHost, planStartVm } from "./lib/nbs-vm-plan.mjs";
+import { formatPlan } from "./lib/plan.mjs";
+import { vmName } from "./lib/vm-content.mjs";
 
 const repoDir = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 const say = (line) => console.log(line);
@@ -33,6 +37,54 @@ const observeNoBaseImage = (pool) => {
 
 // CMD-R3: the factory's Node once install-host has put it in place, read when each step is prepared.
 const factoryNode = () => (existsSync(NODE_BIN) ? NODE_BIN : null);
+
+// CMD-R7, CMD-R10: nbs start. The host's side is planned first; the VM's side once it answers over SSH.
+const startWork = async (config, project, { dryRun, hostName }) => {
+  const name = vmName(project.name);
+  const hostFacts = observeHost(project);
+  const hostPlan = planStartHost(hostFacts);
+  say(formatPlan(`nbs start ${project.name}: host ${hostName}${dryRun ? " (dry run: nothing is changed)" : ""}`, hostPlan));
+  if (hostPlan.stops.length) return 1;
+  if (dryRun && hostFacts.domainState !== "running") {
+    say(`\n${name} is not running: what happens inside it (main, the director) is planned once it answers.`);
+    return 0;
+  }
+  let access = vmAccess(config, project);
+  if (!dryRun) {
+    for (const action of hostPlan.actions) {
+      if (action.type === "startVm") {
+        say(`\n+ virsh start ${name}`);
+        const started = startVm(name);
+        if (!started.ok) return fail(`${name} did not start: ${started.error}`);
+      }
+      if (action.type === "waitForSsh") {
+        say(`  waiting for ${name} over SSH (at most ${action.timeoutMinutes} min)`);
+        access = await waitForSsh(config, project, action.timeoutMinutes);
+      }
+    }
+  }
+  if (access.error) return fail(`cannot reach ${name}: ${access.error}`);
+  const probe = probeVm(access, project.name);
+  if (!probe.ok) return fail(`cannot read ${name}'s state over SSH: ${probe.error}`);
+  const vmPlan = planStartVm(project, probe.value);
+  say(`\n${formatPlan(`In ${name}:`, vmPlan)}`);
+  if (vmPlan.stops.length) return 1;
+  if (dryRun) return 0;
+  for (const action of vmPlan.actions) {
+    say(`\n+ (in ${name}) ${action.script}`);
+    const result = runInVm(access, action.script);
+    // CMD-D12: a main that can't be fast-forwarded leaves the director on the old main; it still starts.
+    if (!result.ok && action.type === "updateMain") say(`! main was not updated in ${name}: ${result.error}; the director starts on the main it has`);
+    else if (!result.ok) return fail(`${action.type} failed in ${name}: ${result.error}`);
+  }
+  say("\nDone.");
+  return 0;
+};
+
+const fail = (message) => {
+  console.error(`\n${message}\nNothing is undone. Fix the cause, then run again (what is done is skipped).`);
+  return 1;
+};
 
 const main = async () => {
   const commandLine = parseCommandLine(process.argv.slice(2));
@@ -53,6 +105,15 @@ const main = async () => {
     return 1;
   }
   const { dryRun, host } = commandLine;
+  if (commandLine.command === "start") {
+    const project = loaded.config.projects.find((candidate) => candidate.name === commandLine.target);
+    if (!project) {
+      const declared = loaded.config.projects.map((candidate) => candidate.name).join(", ") || "none";
+      console.error(`Cannot continue: project "${commandLine.target}" is not declared in config/hosts/${hostName}.json (declared: ${declared})`);
+      return 1;
+    }
+    return startWork(loaded.config, project, { dryRun, hostName });
+  }
   // Each step is prepared when its turn comes: install-host may just have installed libvirt and the factory's Node.
   const prepare = (step) => () => {
     const invocation = stepInvocation(step, { repoDir, userNode: process.execPath, factoryNode: factoryNode(), host, dryRun });

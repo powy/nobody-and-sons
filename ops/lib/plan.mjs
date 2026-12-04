@@ -127,6 +127,14 @@ export const describeAction = (action) => {
       return `mark ${action.name} as a test host: ${action.path}`;
     case "checkClaude":
       return `prove Claude works in ${action.name} with one tiny headless call (${action.script})`;
+    case "startVm":
+      return `start ${action.name} (virsh start)`;
+    case "waitForSsh":
+      return `wait until ${action.name} answers over SSH (at most ${action.timeoutMinutes} min)`;
+    case "updateMain":
+      return `update main in ${action.name}, fast-forward only: ${action.script}`;
+    case "startDirector":
+      return `start the director in ${action.name}, detached: ${action.script}`;
     case "publishImage":
       return `if the status disk says ${action.successMarker}: flatten into ${action.target} (read-only) with ${action.manifestPath}, refresh pool ${action.pool}`;
     default:

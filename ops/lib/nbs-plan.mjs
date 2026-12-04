@@ -7,20 +7,24 @@ export const USAGE = [
   "Usage: node ops/nbs.mjs <command> [--host <name>] [--dry-run]",
   "  factory init|update                      set up or update the factory on this machine (install-host, vm-firewall, base image)",
   "  project init|update <owner/repo|name>    set up or update a project (add-project, create-vm, authorize-vm, provision-vm)",
+  "  start <project>                          start the work: the VM (if memory allows), main updated, the director",
   "",
   "Each command runs the scripts in ops/ in order, printing each one; run it again after fixing a stop.",
   "Steps that need root run through sudo. --dry-run runs every step's own --dry-run, as you, and changes nothing.",
   'To type nbs: alias nbs="node <this checkout>/ops/nbs.mjs" in your shell\'s rc file.',
 ].join("\n");
 
-const ACTIONS = { factory: ["init", "update"], project: ["init", "update"] };
-// Commands that take one argument after their action: what it is, for the usage errors.
-const TARGETS = { project: "a GitHub address (owner/repo) or a project name" };
+// Each command: its action words (none for start), and what its one argument is (none for factory).
+const COMMANDS = {
+  factory: { actions: ["init", "update"] },
+  project: { actions: ["init", "update"], target: "a GitHub address (owner/repo) or a project name" },
+  start: { target: "a project name" },
+};
 
 /**
  * CMD-R1: the command line, parsed (pure).
  * @param {string[]} args process.argv without node and the script
- * @returns {{ok: true, help: true} | {ok: true, help: false, command: string, action: string, target?: string, host?: string, dryRun: boolean}
+ * @returns {{ok: true, help: true} | {ok: true, help: false, command: string, action?: string, target?: string, host?: string, dryRun: boolean}
  *   | {ok: false, error: string}}
  */
 export const parseCommandLine = (args) => {
@@ -32,14 +36,17 @@ export const parseCommandLine = (args) => {
   }
   const { values, positionals } = parsed;
   if (values.help) return { ok: true, help: true };
-  const [command, action, ...rest] = positionals;
+  const [command, ...afterCommand] = positionals;
   if (!command) return { ok: false, error: "a command is expected" };
-  if (!ACTIONS[command]) return { ok: false, error: `unknown command: ${command}` };
-  if (!ACTIONS[command].includes(action)) return { ok: false, error: `nbs ${command} expects ${ACTIONS[command].join(" or ")}` };
-  const [target, ...extra] = TARGETS[command] ? rest : [undefined, ...rest];
-  if (TARGETS[command] && !target) return { ok: false, error: `nbs ${command} ${action} expects ${TARGETS[command]}` };
+  const spec = Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : null;
+  if (!spec) return { ok: false, error: `unknown command: ${command}` };
+  const [action, ...rest] = spec.actions ? afterCommand : [undefined, ...afterCommand];
+  if (spec.actions && !spec.actions.includes(action)) return { ok: false, error: `nbs ${command} expects ${spec.actions.join(" or ")}` };
+  const [target, ...extra] = spec.target ? rest : [undefined, ...rest];
+  const named = [command, action].filter(Boolean).join(" ");
+  if (spec.target && !target) return { ok: false, error: `nbs ${named} expects ${spec.target}` };
   if (extra.length) return { ok: false, error: `unexpected argument: ${extra[0]}` };
-  return { ok: true, help: false, command, action, ...(target ? { target } : {}), host: values.host, dryRun: Boolean(values["dry-run"]) };
+  return { ok: true, help: false, command, ...(action ? { action } : {}), ...(target ? { target } : {}), host: values.host, dryRun: Boolean(values["dry-run"]) };
 };
 
 /** CMD-R3: why nbs refuses to run as this user id, or null. */
