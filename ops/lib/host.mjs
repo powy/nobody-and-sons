@@ -9,6 +9,7 @@ import {
   constants,
   fchmodSync,
   fchownSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -21,6 +22,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { engineDigest, engineFolder } from "./hourly-units.mjs";
 import { FACTORY, FACTORY_HOME, nodeReleaseFolder, nodeReleaseUrl } from "./layout.mjs";
 import { describeAction } from "./plan.mjs";
 import { parseGroup, parsePasswd } from "./system-files.mjs";
@@ -186,6 +188,30 @@ const replaceFile = (action) => {
   renameSync(temporary, action.path);
 };
 
+// HRLY-D4: root reads the user's checkout: only regular files, never through a link (a link could pull any file
+// root can read into a folder readable by all). The copy must match the planned digest, or nothing is switched.
+const readRegularFile = (path) => {
+  const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    if (!fstatSync(descriptor).isFile()) throw new Error(`${path} is not a regular file`);
+    return readFileSync(descriptor, "utf8");
+  } finally {
+    closeSync(descriptor);
+  }
+};
+
+const installEngine = ({ source, target, files }) => {
+  const temporary = `${target}.nbs-new`;
+  rmSync(temporary, { recursive: true, force: true }); // a leftover of an interrupted run of this same action
+  const copied = files.map((path) => ({ path, content: readRegularFile(join(source, path)) }));
+  if (engineFolder(engineDigest(copied)) !== target) throw new Error(`the checkout changed while install-host ran: run it again`);
+  for (const { path, content } of copied) {
+    mkdirSync(join(temporary, path, ".."), { recursive: true, mode: 0o755 });
+    writeFileSync(join(temporary, path), content, { flag: "wx", mode: 0o644 });
+  }
+  renameSync(temporary, target);
+};
+
 /** Applies one plan action. */
 export const applyAction = async (action) => {
   switch (action.type) {
@@ -216,6 +242,10 @@ export const applyAction = async (action) => {
       return run("usermod", ["--append", "--groups", action.group, action.user]);
     case "daemonReload":
       return run("systemctl", ["daemon-reload"]);
+    case "installEngine":
+      return installEngine(action);
+    case "enableTimer":
+      return run("systemctl", ["enable", "--now", action.unit]);
     // sshd -t needs its privilege separation folder, which ssh.service creates only at the first connection.
     case "checkSshdConfig":
       mkdirSync("/run/sshd", { recursive: true, mode: 0o755 });

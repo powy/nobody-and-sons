@@ -7,17 +7,19 @@
 // Usage: node ops/install-host.mjs [--host <name>] [--dry-run]
 //   First run, with your own Node:  sudo "$(mise which node)" ops/install-host.mjs
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { hostname, userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { parseNetworkAddress } from "./lib/create-vm-plan.mjs";
 import { applyPlan, findCommand, isRoot, observeLink, observePath, readAccounts, readFileText } from "./lib/host.mjs";
+import { ENGINE_LINK, HOURLY_SERVICE_PATH, HOURLY_TIMER_PATH, engineDigest, engineFolder, isEngineFile, planHourlyService } from "./lib/hourly-units.mjs";
 import { NODE_BASE_DESIRED, hostPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
 import { AUTHORIZED_KEYS, NODE_LINK } from "./lib/layout.mjs";
 import { LIBVIRT_URI, tool } from "./lib/libvirt.mjs";
-import { formatPlan } from "./lib/plan.mjs";
+import { combinePlans, formatPlan } from "./lib/plan.mjs";
 import { parseOsRelease, parseShells } from "./lib/system-files.mjs";
 import { GIT_SHELL_COMMANDS_DIR, SSHD_CONFIG_PATH, SSH_SERVER_DIRS, SSH_SOCKET_DROPIN_PATH, gateCommandFiles } from "./lib/vm-access-plan.mjs";
 
@@ -96,6 +98,32 @@ const observeHost = (config) => {
   };
 };
 
+const REPO_DIR = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
+
+// HRLY-D4: the checkout's engine files, regular files only (links are never followed nor copied).
+const engineFiles = () => {
+  const walk = (dir) =>
+    readdirSync(dir).flatMap((name) => {
+      const path = join(dir, name);
+      const stat = lstatSync(path);
+      if (stat.isDirectory()) return walk(path);
+      return stat.isFile() ? [relative(REPO_DIR, path)] : [];
+    });
+  return ["ops", "config"].flatMap((folder) => walk(join(REPO_DIR, folder))).filter(isEngineFile).map((path) => ({ path, content: readFileSync(join(REPO_DIR, path), "utf8") }));
+};
+
+const systemctlState = (verb, unit) => spawnSync("systemctl", [verb, unit], { encoding: "utf8" }).stdout.trim();
+
+const observeHourly = () => {
+  const files = engineFiles();
+  const link = observeLink(ENGINE_LINK);
+  return {
+    engine: { files, linkTarget: link.exists && link.isSymlink ? link.target : null, folderExists: existsSync(engineFolder(engineDigest(files))) },
+    units: { service: readFileText(HOURLY_SERVICE_PATH), timer: readFileText(HOURLY_TIMER_PATH) },
+    timer: { enabled: systemctlState("is-enabled", "nbs-hourly.timer") === "enabled", active: systemctlState("is-active", "nbs-hourly.timer") === "active" },
+  };
+};
+
 const main = async () => {
   const commandLine = parseCommandLine(process.argv.slice(2));
   if (!commandLine.ok || commandLine.help) {
@@ -108,7 +136,8 @@ const main = async () => {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
     return 1;
   }
-  const plan = planInstallHost(loaded.config, observeHost(loaded.config));
+  // HRLY-R5: the hourly service comes after everything it needs (factory, its Node, the root folder).
+  const plan = combinePlans(planInstallHost(loaded.config, observeHost(loaded.config)), planHourlyService(loaded.config, REPO_DIR, observeHourly()));
   console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
   if (plan.stops.length) return 1;
   if (commandLine.dryRun || !plan.actions.length) return 0;

@@ -85,6 +85,10 @@ export const describeAction = (action) => {
       return `check the new rules without loading them (nft --check --file ${action.path}.new), then put them in place`;
     case "daemonReload":
       return "make systemd read the new unit: systemctl daemon-reload";
+    case "installEngine":
+      return `copy the engine (${action.files.length} files of ops/ and config/, regular files only) from ${action.source} into ${action.target} (root, readable by all), and check its digest`;
+    case "enableTimer":
+      return `run the hourly pass every hour, from now and at every boot: systemctl enable --now ${action.unit}`;
     case "enableUnit":
       return `start ${action.unit} at every boot, required by libvirtd: systemctl reenable ${action.unit}`;
     case "restartUnit":
