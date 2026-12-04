@@ -222,7 +222,7 @@ export const planStopVm = (project, vm) => {
     ...(kept.length ? [`these branches stay in ${name}, the host's hook refuses their names: ${kept.join(", ")}`] : []),
     ...(vm.unreadableBranches ? [`${vm.unreadableBranches} more branch(es) in ${name} have names the host refuses (not shown: unusual characters)`] : []),
     // CMD-F36: uncommitted work stays on the VM's disk (CMD-Q2); the user is told it is there.
-    ...(vm.repo && vm.clean === false ? [`uncommitted changes in ~/${project.name} (on ${vm.branch || "a detached HEAD"}) stay in ${name} until the next start`] : []),
+    ...(vm.repo && vm.clean === false ? [`uncommitted changes in ~/${project.name} (on ${vm.branch || "a detached HEAD or a branch not shown"}) stay in ${name} until the next start`] : []),
   ];
   return { ...emptyPlan(), actions, notes };
 };
