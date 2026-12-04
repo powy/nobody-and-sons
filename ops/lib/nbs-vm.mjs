@@ -23,12 +23,17 @@ const lastLine = (text) => printable(String(text ?? "").trim().split("\n").filte
 const MISSING_DOMAIN = /failed to get domain|Domain not found/i;
 
 /** The VM's state as `virsh domstate` says it; null when it doesn't exist; domainError when libvirt can't be asked. */
+// UI-F4: a read of libvirt's state never waits forever on a stuck libvirtd (nbs ui serves pages from these reads).
+const VIRSH_READ_TIMEOUT_MS = 20000;
+const readFailure = (error) =>
+  error.code === "ETIMEDOUT" ? `libvirt did not answer within ${VIRSH_READ_TIMEOUT_MS / 1000} s` : lastLine(error.stderr) || error.message;
+
 export const observeDomain = (name) => {
   try {
-    return { domainState: tool("virsh", virshArgs("domstate", name), { quiet: true }).trim() };
+    return { domainState: tool("virsh", virshArgs("domstate", name), { quiet: true, timeoutMs: VIRSH_READ_TIMEOUT_MS }).trim() };
   } catch (error) {
     const stderr = String(error.stderr ?? "");
-    return MISSING_DOMAIN.test(stderr) ? { domainState: null } : { domainState: null, domainError: lastLine(stderr) || error.message };
+    return MISSING_DOMAIN.test(stderr) ? { domainState: null } : { domainState: null, domainError: readFailure(error) };
   }
 };
 
@@ -162,9 +167,9 @@ export const shutDownVm = async (name, timeoutMinutes) => {
 // CMD-R5, UI-R3: whether the pool holds no published base image; null with the reason when it can't be read (no virsh, no pool).
 export const observeBaseImage = (pool) => {
   try {
-    const path = parsePoolPath(tool("virsh", ["--connect", LIBVIRT_URI, "pool-dumpxml", pool], { quiet: true }));
+    const path = parsePoolPath(tool("virsh", ["--connect", LIBVIRT_URI, "pool-dumpxml", pool], { quiet: true, timeoutMs: VIRSH_READ_TIMEOUT_MS }));
     return path ? { noBaseImage: newestBaseImage(readdirSync(path)) === null } : { noBaseImage: null, error: `pool ${pool} has no folder` };
   } catch (error) {
-    return { noBaseImage: null, error: lastLine(error.stderr) || error.message };
+    return { noBaseImage: null, error: readFailure(error) };
   }
 };

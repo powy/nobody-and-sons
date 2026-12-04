@@ -15,7 +15,7 @@ after(() => children.forEach((child) => child.kill()));
 
 const freePort = () =>
   new Promise((resolve) => {
-    const probe = createServer().listen(0, "127.0.0.1", () => {
+    const probe = createServer().listen(0, "127.8.7.38", () => {
       const { port } = probe.address();
       probe.close(() => resolve(port));
     });
@@ -28,7 +28,7 @@ const startUi = (port) =>
     let output = "";
     child.stdout.on("data", (chunk) => {
       output += chunk;
-      const key = output.match(new RegExp(`http://127\\.0\\.0\\.1:${port}/\\?key=(\\S+)`))?.[1];
+      const key = output.match(new RegExp(`http://127\\.8\\.7\\.38:${port}/\\?key=(\\S+)`))?.[1];
       if (key) resolve({ child, output, ready: true, key });
     });
     child.stderr.on("data", (chunk) => (output += chunk));
@@ -45,7 +45,7 @@ const assertSecurityHeaders = (response) => {
 
 const get = (port, host, { path = "/", cookie } = {}) =>
   new Promise((resolve, reject) => {
-    const req = request({ host: "127.0.0.1", port, path, headers: { host, ...(cookie ? { cookie } : {}) } }, (res) => {
+    const req = request({ host: "127.8.7.38", port, path, headers: { host, ...(cookie ? { cookie } : {}) } }, (res) => {
       let body = "";
       res.on("data", (chunk) => (body += chunk));
       res.on("end", () => resolve({ status: res.statusCode, body, headers: res.headers, type: res.headers["content-type"] }));
@@ -54,15 +54,15 @@ const get = (port, host, { path = "/", cookie } = {}) =>
     req.end();
   });
 
-test("UI-R1, UI-R3, UI-R12: nbs ui serves the home page on 127.0.0.1 with the declared projects", { timeout: 15000 }, async () => {
+test("UI-R1, UI-R3, UI-R12: nbs ui serves the home page on its own loopback address with the declared projects", { timeout: 15000 }, async () => {
   const port = await freePort();
   const { ready, output, key } = await startUi(port);
   assert.equal(ready, true, output);
-  const login = await get(port, `127.0.0.1:${port}`, { path: `/?key=${key}` });
+  const login = await get(port, `127.8.7.38:${port}`, { path: `/?key=${key}` });
   assert.equal(login.status, 303);
   assertSecurityHeaders(login);
   const cookie = login.headers["set-cookie"][0].split(";")[0];
-  const page = await get(port, `127.0.0.1:${port}`, { cookie });
+  const page = await get(port, `127.8.7.38:${port}`, { cookie });
   assert.equal(page.status, 200);
   assert.match(page.type, /text\/html/);
   assertSecurityHeaders(page);
@@ -71,14 +71,15 @@ test("UI-R1, UI-R3, UI-R12: nbs ui serves the home page on 127.0.0.1 with the de
   assert.match(page.body, /sample/);
   assert.match(page.body, /nbs--placeholder\/sample/);
   const row = page.body.slice(page.body.indexOf("nbs--placeholder/sample"));
-  assert.match(row.slice(0, 600), /libvirt|can(&#39;|')t be read|no VM/i);
+  // The VM cell: libvirt's error, no VM yet, or a domain state on a host where it exists.
+  assert.match(row.slice(0, 600), /libvirt can(&#39;|')t be read|no VM yet|<td>(running|shut off|paused)<\/td>/);
 });
 
 test("UI-R11: without the launch secret, the page is refused with 401", { timeout: 15000 }, async () => {
   const port = await freePort();
   const { ready, output } = await startUi(port);
   assert.equal(ready, true, output);
-  const page = await get(port, `127.0.0.1:${port}`);
+  const page = await get(port, `127.8.7.38:${port}`);
   assert.equal(page.status, 401);
   assertSecurityHeaders(page);
   assert.match(page.body, /nbs ui/);
@@ -96,7 +97,7 @@ test("UI-R2: a request naming another host is refused with 421", { timeout: 1500
 });
 
 test("UI-R1: a port already in use stops nbs ui with that reason", { timeout: 15000 }, async () => {
-  const blocker = createServer().listen(0, "127.0.0.1");
+  const blocker = createServer().listen(0, "127.8.7.38");
   await new Promise((resolve) => blocker.on("listening", resolve));
   const { port } = blocker.address();
   const { ready, code, output } = await startUi(port);
@@ -106,10 +107,20 @@ test("UI-R1: a port already in use stops nbs ui with that reason", { timeout: 15
   assert.match(output, /in use/i);
 });
 
-test("UI-R1: the server listens on 127.0.0.1 only, not on ::1 nor any other address", { timeout: 15000 }, async (t) => {
+test("UI-R1, UI-D7: the server listens on its own loopback address only, not on 127.0.0.1 nor ::1", { timeout: 15000 }, async (t) => {
   const port = await freePort();
   const { ready, output } = await startUi(port);
   assert.equal(ready, true, output);
+  const refusedOn = (host) =>
+    new Promise((resolve) => {
+      const socket = connect({ host, port });
+      socket.on("connect", () => {
+        socket.destroy();
+        resolve("connected");
+      });
+      socket.on("error", (error) => resolve(error.code));
+    });
+  assert.equal(await refusedOn("127.0.0.1"), "ECONNREFUSED");
   const result = await new Promise((resolve) => {
     const socket = connect({ host: "::1", port });
     socket.on("connect", () => {

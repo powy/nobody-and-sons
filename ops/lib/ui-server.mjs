@@ -1,23 +1,26 @@
 // Interface V1, imperative part (spec docs/specs/UI-review-interface.md): reads the host's facts and serves the pages
-// built by ops/lib/ui.mjs. Runs as the user, never as root; binds 127.0.0.1 only (UI-R1).
+// built by ops/lib/ui.mjs. Runs as the user, never as root; listens on its own loopback address only (UI-R1, UI-D7).
 import { spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
+import { quietly } from "./host.mjs";
 import { projectPaths } from "./layout.mjs";
 import { observeBaseImage, observeDomain } from "./nbs-vm.mjs";
 import { parseMemAvailableKiB } from "./nbs-vm-plan.mjs";
-import { SECURITY_HEADERS, authorizeRequest, hostAllowed, parseBareBranches, refusalPage, renderHome } from "./ui.mjs";
-
-const LISTEN_ADDRESS = "127.0.0.1";
-
-const readMemAvailableKiB = () => {
-  try {
-    return parseMemAvailableKiB(readFileSync("/proc/meminfo", "utf8"));
-  } catch {
-    return null;
-  }
-};
+import {
+  SECURITY_HEADERS,
+  UI_ADDRESS,
+  authorizeRequest,
+  baseImageExists,
+  hostAllowed,
+  parseBareBranches,
+  refusalPage,
+  renderHome,
+  requestPath,
+  securityHeaderLines,
+} from "./ui.mjs";
+import { vmName } from "./vm-content.mjs";
 
 // UI-R3: the branches in the project's bare repo, read as the user (group factory). The repo belongs to factory, so
 // git is told this one folder is trusted; nothing is written.
@@ -33,13 +36,13 @@ const readFacts = (config) => {
   const pool = observeBaseImage(config.libvirtPool);
   return {
     hostName: config.hostName,
-    memAvailableKiB: readMemAvailableKiB(),
-    factory: { baseImage: pool.noBaseImage === null ? null : !pool.noBaseImage, ...(pool.error ? { poolError: pool.error } : {}) },
+    memAvailableKiB: quietly(() => parseMemAvailableKiB(readFileSync("/proc/meminfo", "utf8")), null),
+    factory: { baseImage: baseImageExists(pool), ...(pool.error ? { poolError: pool.error } : {}) },
     projects: config.projects.map((project) => ({
       name: project.name,
       github: `${project.owner}/${project.repo}`,
       memoryGiB: project.vm.memoryGiB,
-      ...observeDomain(`nbs-${project.name}`),
+      ...observeDomain(vmName(project.name)),
       ...readBareBranches(projectPaths(config.root, project.name).bareRepo),
     })),
   };
@@ -51,31 +54,56 @@ const send = (response, status, body, extraHeaders = {}) => {
 };
 
 /** UI-R2, UI-R11, UI-R12: one request, checked in that order: host, secret, then the page. */
-const handle = (config, port, secret) => (request, response) => {
+const route = (config, port, secret, request, response) => {
   if (!hostAllowed(request.headers.host, port)) return send(response, 421, refusalPage(421));
-  const access = authorizeRequest({ url: request.url, cookie: request.headers.cookie, secret });
+  const access = authorizeRequest({ url: request.url, cookie: request.headers.cookie, secret, port });
   if (access.kind === "refuse") return send(response, access.status, refusalPage(access.status));
   if (access.kind === "login") return send(response, 303, "", { Location: access.location, "Set-Cookie": access.setCookie });
-  const path = new URL(request.url, "http://localhost").pathname;
-  if (request.method !== "GET" || path !== "/") return send(response, 404, refusalPage(404));
+  const path = requestPath(request.url);
+  if (path === null) return send(response, 400, refusalPage(400));
+  if (path !== "/") return send(response, 404, refusalPage(404));
+  if (request.method !== "GET") return send(response, 405, refusalPage(405), { Allow: "GET" });
   return send(response, 200, renderHome(readFacts(config)));
+};
+
+// UI-F2: one failing request answers 500 and is reported in the terminal; it never stops the server.
+const handle = (config, port, secret, complain) => (request, response) => {
+  try {
+    route(config, port, secret, request, response);
+  } catch (error) {
+    complain(`nbs ui: ${request.method} failed: ${error.stack ?? error.message}`);
+    if (!response.headersSent) send(response, 500, refusalPage(500));
+    else response.destroy();
+  }
+};
+
+// UI-R12, UI-F4: the answers Node gives on its own (malformed request, timeout) carry the security headers too.
+const answerClientError = (error, socket) => {
+  if (!socket.writable) return socket.destroy();
+  const status = error.code === "HPE_HEADER_OVERFLOW" ? "431 Request Header Fields Too Large" : "400 Bad Request";
+  return socket.end([`HTTP/1.1 ${status}`, ...securityHeaderLines(), "Content-Length: 0", "Connection: close", "", ""].join("\r\n"));
 };
 
 /**
  * UI-R1: serves the interface until the process is stopped. Resolves to an exit code when the server can't start.
  * @param {object} config the host's configuration (ops/lib/config.mjs)
- * @param {{port: number, say: (line: string) => void}} options
+ * @param {{port: number, say: (line: string) => void, complain: (line: string) => void}} options
  */
-export const serveUi = (config, { port, say }) =>
+export const serveUi = (config, { port, say, complain }) =>
   new Promise((resolve) => {
     const secret = randomBytes(24).toString("base64url");
-    const server = createServer(handle(config, port, secret));
+    const server = createServer(handle(config, port, secret, complain));
+    server.on("clientError", answerClientError);
     server.on("error", (error) => {
-      say(error.code === "EADDRINUSE" ? `nbs ui: port ${port} is in use by another program: choose another with --port.` : `nbs ui: cannot listen on ${LISTEN_ADDRESS}:${port}: ${error.message}`);
+      complain(
+        error.code === "EADDRINUSE"
+          ? `nbs ui: port ${port} is in use by another program: choose another with --port.`
+          : `nbs ui: cannot listen on ${UI_ADDRESS}:${port}: ${error.message}`,
+      );
       resolve(1);
     });
-    server.listen(port, LISTEN_ADDRESS, () => {
-      say(`nbs ui for ${config.hostName}: open http://${LISTEN_ADDRESS}:${port}/?key=${secret}`);
+    server.listen(port, UI_ADDRESS, () => {
+      say(`nbs ui for ${config.hostName}: open http://${UI_ADDRESS}:${port}/?key=${secret}`);
       say("Only this machine can reach it, and only with that address. Ctrl-C stops it.");
     });
   });

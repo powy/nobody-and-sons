@@ -10,7 +10,7 @@ export const USAGE = [
   "  project init|update <owner/repo|name>    set up or update a project (add-project, create-vm, authorize-vm, provision-vm)",
   "  start <project>                          start the work: the VM (if memory allows), main updated, the director",
   "  stop <project>                           stop the work: the director, its branches pushed to the host, logs pulled, VM shut down",
-  "  ui [--port <n>]                          the interface on http://127.0.0.1:<n> (default 8738): every project's state",
+  "  ui [--port <n>]                          the interface on http://127.8.7.38:<n> (default 8738): every project's state",
   "",
   "Each command runs the scripts in ops/ in order, printing each one; run it again after fixing a stop.",
   "Steps that need root run through sudo. --dry-run runs every step's own --dry-run, as you, and changes nothing.",
@@ -27,12 +27,6 @@ const COMMANDS = {
   ui: { port: true, noDryRun: true },
 };
 
-/**
- * CMD-R1: the command line, parsed (pure).
- * @param {string[]} args process.argv without node and the script
- * @returns {{ok: true, help: true} | {ok: true, help: false, command: string, action?: string, target?: string, host?: string, dryRun: boolean}
- *   | {ok: false, error: string}}
- */
 // UI-R1: the port of nbs ui, the default when absent; undefined when not a port number.
 const parsePort = (text) => {
   if (text === undefined) return DEFAULT_UI_PORT;
@@ -40,6 +34,12 @@ const parsePort = (text) => {
   return port >= 1 && port <= 65535 ? port : undefined;
 };
 
+/**
+ * CMD-R1: the command line, parsed (pure).
+ * @param {string[]} args process.argv without node and the script
+ * @returns {{ok: true, help: true} | {ok: true, help: false, command: string, action?: string, target?: string, port?: number, host?: string, dryRun: boolean}
+ *   | {ok: false, error: string}}
+ */
 export const parseCommandLine = (args) => {
   let parsed;
   try {

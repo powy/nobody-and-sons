@@ -12,17 +12,16 @@ import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { NODE_BIN } from "./lib/layout.mjs";
 import { USAGE, baseImageDecision, declaredProject, factorySteps, parseCommandLine, projectFor, projectSteps, rootRefusal } from "./lib/nbs-plan.mjs";
 import { runSteps } from "./lib/nbs-run.mjs";
-import { serveUi } from "./lib/ui-server.mjs";
 import { formatCommand, shellLine, stepInvocation } from "./lib/nbs-steps.mjs";
 import { observeBaseImage, observeDomain, observeHost, probeVm, runInVm, shutDownVm, startVm, vmAccess, waitForSsh } from "./lib/nbs-vm.mjs";
 import { parseNotPushed, planStartHost, planStartVm, planStopHost, planStopVm, shutdownTimeoutStop } from "./lib/nbs-vm-plan.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { applyPlan } from "./lib/host.mjs";
 import { vmName } from "./lib/vm-content.mjs";
+import { serveUi } from "./lib/ui-server.mjs";
 
 const repoDir = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 const say = (line) => console.log(line);
-
 
 // CMD-R3: the factory's Node once install-host has put it in place, read when each step is prepared.
 const factoryNode = () => (existsSync(NODE_BIN) ? NODE_BIN : null);
@@ -220,7 +219,7 @@ const main = async () => {
     return 1;
   }
   const { dryRun, host } = commandLine;
-  if (commandLine.command === "ui") return serveUi(loaded.config, { port: commandLine.port, say });
+  if (commandLine.command === "ui") return serveUi(loaded.config, { port: commandLine.port, say, complain: (line) => console.error(line) });
   if (commandLine.command === "start" || commandLine.command === "stop") {
     const found = declaredProject(loaded.config, commandLine.target);
     if (!found.ok) {

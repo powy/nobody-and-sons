@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseCommandLine } from "./nbs-plan.mjs";
-import { DEFAULT_UI_PORT, SECURITY_HEADERS, authorizeRequest, escapeHtml, hostAllowed, parseBareBranches, renderHome } from "./ui.mjs";
+import { DEFAULT_UI_PORT, SECURITY_HEADERS, UI_ADDRESS, authorizeRequest, escapeHtml, hostAllowed, parseBareBranches, refusalPage, renderHome, requestPath } from "./ui.mjs";
 
 test("UI-R1: parses nbs ui, on port 8738 by default", () => {
   const parsed = parseCommandLine(["ui"]);
@@ -25,10 +25,10 @@ test("UI-R1: a bad port, a target, a dry run, or --port on another command are r
   }
 });
 
-test("UI-R2: only a Host naming the local machine on the server's port is served", () => {
-  assert.equal(hostAllowed("127.0.0.1:8738", 8738), true);
-  assert.equal(hostAllowed("localhost:8738", 8738), true);
-  for (const host of [undefined, "", "127.0.0.1", "localhost", "127.0.0.1:9000", "evil.example:8738", "localhost.evil.example:8738", "127.0.0.1.nip.io:8738", "[::1]:8738"]) {
+test("UI-R2, UI-D7: only a Host naming the server's own loopback address and port is served", () => {
+  assert.equal(UI_ADDRESS, "127.8.7.38");
+  assert.equal(hostAllowed("127.8.7.38:8738", 8738), true);
+  for (const host of [undefined, "", "127.8.7.38", "127.8.7.38:9000", "127.0.0.1:8738", "localhost:8738", "evil.example:8738", "localhost.evil.example:8738", "127.8.7.38.nip.io:8738", "[::1]:8738"]) {
     assert.equal(hostAllowed(host, 8738), false, String(host));
   }
 });
@@ -89,7 +89,7 @@ test("UI-R3: the home page has no form or button yet: it only reads (UI-S1)", ()
 const SECRET = "s3cr3t-value-0123456789abcdef";
 
 test("UI-R11: opening the printed address sets the secret as a strict, HttpOnly cookie and redirects home", () => {
-  const answer = authorizeRequest({ url: `/?key=${SECRET}`, cookie: undefined, secret: SECRET });
+  const answer = authorizeRequest({ url: `/?key=${SECRET}`, cookie: undefined, secret: SECRET, port: 8738 });
   assert.equal(answer.kind, "login");
   assert.equal(answer.location, "/");
   assert.match(answer.setCookie, new RegExp(`=${SECRET}`));
@@ -97,10 +97,10 @@ test("UI-R11: opening the printed address sets the secret as a strict, HttpOnly 
 });
 
 test("UI-R11: a request with the cookie is served; one without it, or with a wrong one, is refused with 401", () => {
-  const cookieName = authorizeRequest({ url: `/?key=${SECRET}`, secret: SECRET }).setCookie.split("=")[0];
-  assert.equal(authorizeRequest({ url: "/", cookie: `other=1; ${cookieName}=${SECRET}`, secret: SECRET }).kind, "ok");
+  const cookieName = authorizeRequest({ url: `/?key=${SECRET}`, secret: SECRET, port: 8738 }).setCookie.split("=")[0];
+  assert.equal(authorizeRequest({ url: "/", cookie: `other=1; ${cookieName}=${SECRET}`, secret: SECRET, port: 8738 }).kind, "ok");
   for (const cookie of [undefined, "", `${cookieName}=wrong`, `${cookieName}=${SECRET}x`, `x${cookieName}=${SECRET}`]) {
-    const answer = authorizeRequest({ url: "/", cookie, secret: SECRET });
+    const answer = authorizeRequest({ url: "/", cookie, secret: SECRET, port: 8738 });
     assert.equal(answer.kind, "refuse", String(cookie));
     assert.equal(answer.status, 401);
   }
@@ -113,4 +113,25 @@ test("UI-R12: every response forbids framing, caching and referrers, and limits 
   assert.equal(SECURITY_HEADERS["Content-Security-Policy"], "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
   assert.equal(SECURITY_HEADERS["Cache-Control"], "no-store");
   assert.equal(SECURITY_HEADERS["Referrer-Policy"], "no-referrer");
+});
+
+test("UI-R11: each port has its own cookie, so two servers never overwrite each other's", () => {
+  const first = authorizeRequest({ url: `/?key=${SECRET}`, secret: SECRET, port: 8738 }).setCookie.split("=")[0];
+  const second = authorizeRequest({ url: `/?key=${SECRET}`, secret: SECRET, port: 9000 }).setCookie.split("=")[0];
+  assert.notEqual(first, second);
+  assert.equal(authorizeRequest({ url: "/", cookie: `${first}=${SECRET}`, secret: SECRET, port: 9000 }).kind, "refuse");
+});
+
+test("UI-R11: a request target that can't be parsed is refused, never thrown", () => {
+  for (const url of ["http://[", "//[", "http://a b/"]) {
+    assert.equal(authorizeRequest({ url, cookie: undefined, secret: SECRET, port: 8738 }).kind, "refuse", url);
+    assert.equal(requestPath(url), null, url);
+  }
+  assert.equal(requestPath("/?key=x"), "/");
+});
+
+test("UI-R2, UI-R11: refusal pages say what to do and hold no project data", () => {
+  assert.match(refusalPage(401), /nbs ui/);
+  for (const status of [400, 404, 405, 421, 500]) assert.match(refusalPage(status), /^<!DOCTYPE html>/);
+  assert.doesNotMatch(refusalPage(421), /<table/);
 });

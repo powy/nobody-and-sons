@@ -5,8 +5,15 @@ import { timingSafeEqual } from "node:crypto";
 /** UI-R1, UI-Q3: the port nbs ui listens on unless --port says otherwise. */
 export const DEFAULT_UI_PORT = 8738;
 
-/** UI-R11: the cookie holding the launch secret. */
-const SESSION_COOKIE = "nbs_ui";
+/**
+ * UI-R1, UI-D7: the loopback address nbs ui alone listens on. Browsers share cookies between all ports of one host,
+ * so on 127.0.0.1 the launch secret would reach every local server the browser visits (a project's dev server, another
+ * account's listener). Linux routes all of 127.0.0.0/8 to the loopback interface, so this address needs no setup.
+ */
+export const UI_ADDRESS = "127.8.7.38";
+
+/** UI-R11: the cookie holding the launch secret, one per port so two servers never overwrite each other's. */
+const sessionCookie = (port) => `nbs_ui_${port}`;
 
 /** UI-R12: sent with every response: no framing (clickjacking), no caching of pages holding tokens, no referrer. */
 export const SECURITY_HEADERS = {
@@ -17,13 +24,28 @@ export const SECURITY_HEADERS = {
   "X-Content-Type-Options": "nosniff",
 };
 
+/** UI-R12: the security headers as raw header lines, for the answers Node gives before the handler (clientError). */
+export const securityHeaderLines = () => Object.entries(SECURITY_HEADERS).map(([name, value]) => `${name}: ${value}`);
+
 const HTML_ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 
 /** UI-R3: text made safe for HTML, in content and in quoted attributes. */
 export const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (char) => HTML_ESCAPES[char]);
 
-/** UI-R2: whether a request's Host header names this server on the local machine (no DNS rebinding). */
-export const hostAllowed = (host, port) => host === `127.0.0.1:${port}` || host === `localhost:${port}`;
+/** UI-R2: whether a request's Host header names this server, on its own loopback address (no DNS rebinding). */
+export const hostAllowed = (host, port) => host === `${UI_ADDRESS}:${port}`;
+
+/** The path of a request target, or null when it can't be parsed (a local client may send anything). */
+export const requestPath = (url) => {
+  try {
+    return new URL(url, `http://${UI_ADDRESS}`).pathname;
+  } catch {
+    return null;
+  }
+};
+
+/** UI-R3: whether a base image exists, from observeBaseImage: true, false, or null when the pool can't be read. */
+export const baseImageExists = (pool) => (pool.noBaseImage === null ? null : !pool.noBaseImage);
 
 /** UI-R3: the branches of a bare repo from `git for-each-ref --format=%(refname) refs/heads/`, main left out. */
 export const parseBareBranches = (stdout) =>
@@ -48,14 +70,21 @@ const cookieValue = (header, name) =>
     ?.slice(name.length + 1);
 
 /**
- * UI-R11: what to do with a request, from its URL, its Cookie header and the launch secret (pure).
+ * UI-R11: what to do with a request, from its URL, its Cookie header, the launch secret and the port (pure).
  * @returns {{kind: "ok"} | {kind: "login", location: string, setCookie: string} | {kind: "refuse", status: number}}
  */
-export const authorizeRequest = ({ url, cookie, secret }) => {
-  if (sameSecret(cookieValue(cookie, SESSION_COOKIE), secret)) return { kind: "ok" };
-  const key = new URL(url, "http://localhost").searchParams.get("key");
-  if (sameSecret(key, secret)) return { kind: "login", location: "/", setCookie: `${SESSION_COOKIE}=${secret}; HttpOnly; SameSite=Strict; Path=/` };
+export const authorizeRequest = ({ url, cookie, secret, port }) => {
+  if (sameSecret(cookieValue(cookie, sessionCookie(port)), secret)) return { kind: "ok" };
+  if (sameSecret(queryKey(url), secret)) return { kind: "login", location: "/", setCookie: `${sessionCookie(port)}=${secret}; HttpOnly; SameSite=Strict; Path=/` };
   return { kind: "refuse", status: 401 };
+};
+
+const queryKey = (url) => {
+  try {
+    return new URL(url, `http://${UI_ADDRESS}`).searchParams.get("key");
+  } catch {
+    return null;
+  }
 };
 
 const GIB_IN_KIB = 1024 * 1024;
@@ -117,11 +146,13 @@ export const renderHome = (facts) => {
   );
 };
 
+const REFUSALS = { 400: "Bad request", 404: "Not found", 405: "Only GET here", 421: "Refused: this server answers only its own address", 500: "Internal error: see the terminal where nbs ui runs" };
+
 /** UI-R2, UI-R11: the short pages of a refused request. */
 export const refusalPage = (status) =>
   page(
     "nbs: refused",
     status === 401
       ? "<h1>Open the address nbs ui printed</h1><p>This server answers only the browser that opened the address with its key, printed in the terminal where <code>nbs ui</code> runs.</p>"
-      : `<h1>Refused (${escapeHtml(status)})</h1>`,
+      : `<h1>${escapeHtml(REFUSALS[status] ?? `Refused (${status})`)}</h1>`,
   );
