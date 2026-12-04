@@ -388,11 +388,14 @@ step("HRLY-R1, HRLY-R4, HRLY-R5: an hourly pass as factory, by hand and by its s
   assert.equal(systemctl("is-active", "nbs-hourly.timer"), "active");
   // The timer's own passes would take the lock or write the queue during the checks: held off for the step.
   assertRan(sudo(["systemctl", "stop", "nbs-hourly.timer"]), "stop the timer");
+  // The restart is checked after the step, so its failure never hides the step's own.
+  let restarted;
   try {
     hourlyChecks();
   } finally {
-    assertRan(sudo(["systemctl", "start", "nbs-hourly.timer"]), "start the timer again");
+    restarted = sudo(["systemctl", "start", "nbs-hourly.timer"]);
   }
+  assertRan(restarted, "start the timer again");
   assert.equal(systemctl("is-active", "nbs-hourly.timer"), "active");
   removeGateBranches();
 });
