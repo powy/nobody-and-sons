@@ -380,7 +380,7 @@ step("DEV-R7: from the test VM, a branch of an allowed type goes through the gat
 });
 
 // HRLY-S1: the copy's review queue, written by a pass run as factory, lists the branch the test VM pushed.
-step("HRLY-R1, HRLY-R4: an hourly pass as factory writes to-review.md, listing the branch pushed from the test VM", () => {
+step("HRLY-R1, HRLY-R4, HRLY-R5: an hourly pass as factory, by hand and by its service, writes to-review.md, listing the branch pushed from the test VM", () => {
   // factory can't enter agent's home: the pass runs from a copy of the engine it can read, as it will from the
   // running factory's sources on a host.
   const engine = mkdtempSync("/tmp/nbs-engine-");
@@ -395,6 +395,17 @@ step("HRLY-R1, HRLY-R4: an hourly pass as factory writes to-review.md, listing t
   const queue = asFactory("cat", join(config.root, "index", "to-review.md"));
   assertRan(queue, "read to-review.md");
   assert.ok(queue.stdout.split("\n").some((line) => line.startsWith(`| ${gateBranch} | 1 |`)), queue.stdout);
+  // HRLY-R5, HRLY-D4: install-host installed the engine, the service and its timer; the service runs a pass.
+  const systemctl = (...args) => spawnSync("systemctl", args, { encoding: "utf8" }).stdout.trim();
+  assert.equal(systemctl("is-enabled", "nbs-hourly.timer"), "enabled");
+  assert.equal(systemctl("is-active", "nbs-hourly.timer"), "active");
+  assert.ok(existsSync("/opt/nbs/engine/ops/hourly.mjs"), "no installed engine");
+  assertRan(asFactory("rm", "-f", join(config.root, "index", "to-review.md")), "clear the queue");
+  assertRan(sudo(["systemctl", "start", "nbs-hourly.service"]), "start nbs-hourly.service");
+  assert.equal(systemctl("show", "nbs-hourly.service", "--property=Result", "--value"), "success");
+  const fromService = asFactory("cat", join(config.root, "index", "to-review.md"));
+  assertRan(fromService, "to-review.md written by the service");
+  assert.ok(fromService.stdout.split("\n").some((line) => line.startsWith(`| ${gateBranch} | 1 |`)), fromService.stdout);
   // HRLY-R1: anyone but factory is refused before any change.
   const refused = spawnSync(process.execPath, ["ops/hourly.mjs"], { cwd: REPO, encoding: "utf8" });
   assert.notEqual(refused.status, 0);
