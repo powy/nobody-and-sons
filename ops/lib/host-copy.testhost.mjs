@@ -1,23 +1,31 @@
-// Test-host run, first half (DEV-R7, spec docs/specs/DEV-test-host-profile.md, DEV-S3): the factory's host
-// scripts run for real in the host copy inside the nbs dev VM, in the order of a real host install.
+// Test-host run (DEV-R7, spec docs/specs/DEV-test-host-profile.md, DEV-S3 and DEV-S4): the factory's host scripts
+// run for real in the host copy inside the nbs dev VM, in the order of a real host install, then a test VM under it:
+// base image, create-vm, authorize-vm, provision-vm up to the Claude login, a push through the gate, the firewall.
 // The steps depend on each other, so they stay in this one file (node --test runs files in parallel) and
 // a failed step skips the ones after it (DEV-D7).
 // CHANGES THE SYSTEM: refuses to run without /etc/nbs/test-host, so never on the real host (DEV-R6).
 // Prerequisite: the nbs dev VM after `provision-vm` with testHost (DEV-R4); passwordless sudo; Internet
-// access (install-host downloads the factory's Node, vm-firewall asks OpenDNS for the public address).
+// access (install-host downloads the factory's Node, vm-firewall asks OpenDNS for the public address, the base image
+// build downloads Ubuntu's cloud image and the pinned tools); about 2.5 GiB of free memory for one nested VM at a
+// time. The first run builds the copy's base image (an hour or more, nested); later runs reuse it (DEV-Q7).
 // Nothing here reaches GitHub.
 // Run in the dev VM, from the checkout: node --test "ops/**/*.testhost.mjs"
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { connect } from "node:net";
-import { hostname } from "node:os";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
+import { connect, createServer } from "node:net";
+import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "./config.mjs";
 import { TABLES } from "./firewall-content.mjs";
-import { FACTORY, projectPaths } from "./layout.mjs";
+import { parsePoolPath } from "./base-image-plan.mjs";
+import { newestBaseImage, vmPaths } from "./create-vm-plan.mjs";
+import { AUTHORIZED_KEYS, FACTORY, projectPaths } from "./layout.mjs";
+import { LIBVIRT_URI, domainAddress } from "./libvirt.mjs";
+import { claudeNeedsLogin } from "./provision-vm-plan.mjs";
+import { vmName, vmSshOptions } from "./vm-content.mjs";
 import { INNER_NETWORK, SSH_DROPIN_FILE, SSH_SOCKET_DROPIN_FILE, sshDropinContent, sshSocketDropinContent } from "./provision-vm-plan.mjs";
 import { requireTestHost } from "./testhost-guard.mjs";
 
@@ -41,6 +49,9 @@ const script = (name, ...args) => sudo([process.execPath, `ops/${name}.mjs`, ...
 const asFactory = (...args) => sudo(["-u", FACTORY, "-H", ...args], { cwd: "/" });
 const assertRan = (result, what) => assert.equal(result.status, 0, `${what}\n${result.stdout}\n${result.stderr}`);
 const git = (...args) => execFileSync("git", args, { cwd: REPO, encoding: "utf8" }).trim();
+// The scripts that run as the user (create-vm, provision-vm, build-base-image): agent plays the user (DEV-D10).
+const asUser = (name, ...args) => spawnSync(process.execPath, [`ops/${name}.mjs`, ...args], { cwd: REPO, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+const virsh = (...args) => spawnSync("virsh", ["--connect", LIBVIRT_URI, ...args], { encoding: "utf8" });
 
 // DEV-D7: one step per test; after a failed step the rest is skipped, never run on a half-built copy.
 let failedStep = null;
@@ -162,4 +173,155 @@ step("DEV-R7: the VM firewall loads in the copy, and a second run plans nothing"
 
 step("DEV-R7: agent's SSH still works with the VM firewall loaded", async () => {
   await assertAgentKeepsSsh();
+});
+
+// ---- DEV-S4: a test VM under the copy ----
+
+const POOL_DIR = "/var/lib/nbs-test-pool";
+const USER_KEY = join(homedir(), ".ssh", "id_ed25519");
+const PUSH_KEY = join(homedir(), ".ssh", "nbs_push.pub");
+const CHEZMOI_DIR = join(homedir(), ".local", "share", "chezmoi");
+const vm = vmName(project.name);
+let poolPath;
+let testVm;
+
+// A command in the test VM as agent, over SSH with the copy's user key and the host key create-vm recorded.
+const inTestVm = (command) =>
+  spawnSync("ssh", [...vmSshOptions(testVm.knownHosts), `agent@${testVm.address}`, command], { encoding: "utf8", timeout: 5 * 60 * 1000 });
+const domainState = () => virsh("domstate", vm).stdout.trim();
+const waitFor = async (what, check, minutes) => {
+  const deadline = Date.now() + minutes * 60 * 1000;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+  }
+  assert.fail(`${what}: not within ${minutes} min`);
+};
+const shutDownTestVm = async () => {
+  if (domainState() !== "running") return;
+  virsh("shutdown", vm);
+  const deadline = Date.now() + 2 * 60 * 1000;
+  while (Date.now() < deadline && domainState() === "running") await new Promise((resolve) => setTimeout(resolve, 3000));
+  if (domainState() === "running") virsh("destroy", vm);
+};
+
+step("DEV-R8, DEV-D10: the copy's user key is a test key of its own, never the dev VM's push key", () => {
+  if (!existsSync(USER_KEY)) assertRan(spawnSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "nbs test-host copy (test key)", "-f", USER_KEY], { encoding: "utf8" }), "ssh-keygen");
+  const key = readFileSync(`${USER_KEY}.pub`, "utf8").split(" ")[1];
+  if (existsSync(PUSH_KEY)) assert.notEqual(key, readFileSync(PUSH_KEY, "utf8").split(" ")[1], "the copy's user key is the dev VM's push key");
+});
+
+step("DEV-D8: the copy's libvirt pool exists, active and writable by the user", () => {
+  if (virsh("pool-info", config.libvirtPool).status !== 0) {
+    assertRan(sudo(["install", "-d", "-o", "agent", "-g", "agent", "-m", "755", POOL_DIR]), "pool folder");
+    assertRan(virsh("pool-define-as", config.libvirtPool, "dir", "--target", POOL_DIR), "pool-define-as");
+  }
+  if (!/^State:\s+running$/m.test(virsh("pool-info", config.libvirtPool).stdout)) assertRan(virsh("pool-start", config.libvirtPool), "pool-start");
+  assertRan(virsh("pool-autostart", config.libvirtPool), "pool-autostart");
+  poolPath = parsePoolPath(virsh("pool-dumpxml", config.libvirtPool).stdout);
+  assert.ok(poolPath, "the pool has no folder");
+  assertRan(spawnSync("test", ["-w", poolPath]), `${poolPath} writable`);
+});
+
+step("DEV-D9: the copy's dotfiles source is a git repo holding the dev VM's chezmoi files, committed", () => {
+  const source = config.dotfilesSource;
+  assert.ok(source, "the copy's host file names no dotfiles.source");
+  mkdirSync(source, { recursive: true });
+  const inSource = (...args) => spawnSync("git", args, { cwd: source, encoding: "utf8" });
+  if (!existsSync(join(source, ".git"))) assertRan(inSource("init", "--quiet"), "git init");
+  // The chezmoi folder's files as they are: added, never the folder itself changed.
+  for (const name of readdirSync(source)) if (name !== ".git") rmSync(join(source, name), { recursive: true, force: true });
+  for (const name of readdirSync(CHEZMOI_DIR)) if (name !== ".git") cpSync(join(CHEZMOI_DIR, name), join(source, name), { recursive: true });
+  assertRan(inSource("add", "--all"), "git add");
+  if (inSource("status", "--porcelain").stdout.trim()) {
+    assertRan(inSource("-c", "user.name=nbs test host", "-c", "user.email=test-host@nbs.invalid", "commit", "--quiet", "-m", "dotfiles of the nbs dev VM"), "git commit");
+  }
+  assert.equal(inSource("status", "--porcelain").stdout.trim(), "");
+});
+
+step("DEV-R7, DEV-Q7: the copy has a base image: built when the pool has none, reused otherwise", () => {
+  if (newestBaseImage(readdirSync(poolPath)) === null) assertRan(asUser("build-base-image"), "build-base-image");
+  const image = newestBaseImage(readdirSync(poolPath));
+  assert.ok(image, "no base image in the pool after the build");
+  assert.ok(existsSync(join(poolPath, image.replace(/\.qcow2$/, ".json"))), `${image}: no manifest`);
+});
+
+step("DEV-R7: create-vm creates the test project's VM from the base image, and it runs", async () => {
+  if (virsh("dominfo", vm).status !== 0) assertRan(asUser("create-vm", project.name), "create-vm");
+  else if (domainState() !== "running") assertRan(virsh("start", vm), `start ${vm}`);
+  const paths = vmPaths(poolPath, project.name);
+  await waitFor(`${vm} address`, () => domainAddress(vm) !== null, 5);
+  testVm = { address: domainAddress(vm), knownHosts: paths.knownHosts, pushKey: paths.pushKey };
+  assert.ok(existsSync(paths.pushKey), `${paths.pushKey}: create-vm saved no push key`);
+  await waitFor(`SSH to ${vm}`, () => inTestVm("true").status === 0, 5);
+  // DEV-R8: the test VM's agent trusts the copy's user key, not the dev VM's push key.
+  const authorized = inTestVm("cat ~/.ssh/authorized_keys").stdout;
+  assert.ok(authorized.includes(readFileSync(`${USER_KEY}.pub`, "utf8").split(" ")[1]));
+  if (existsSync(PUSH_KEY)) assert.ok(!authorized.includes(readFileSync(PUSH_KEY, "utf8").split(" ")[1]));
+});
+
+step("DEV-R7: authorize-vm lets the test VM's push key reach the gate, and a second run plans nothing", () => {
+  assertRan(script("authorize-vm", project.name), "authorize-vm");
+  assertNothingToDo("authorize-vm", [project.name]);
+  const authorized = sudo(["cat", AUTHORIZED_KEYS]);
+  assertRan(authorized, AUTHORIZED_KEYS);
+  assert.ok(authorized.stdout.includes(readFileSync(testVm.pushKey, "utf8").split(" ")[1]), "the test VM's push key is not authorized");
+  // DEV-R8: the dev VM's own push key never reaches the copy's gate.
+  if (existsSync(PUSH_KEY)) assert.ok(!authorized.stdout.includes(readFileSync(PUSH_KEY, "utf8").split(" ")[1]), "the dev VM's push key is in the copy");
+});
+
+step("DEV-R7: provision-vm clones the project in the test VM from the bare repo, and stops only at the Claude login", () => {
+  const result = asUser("provision-vm", project.name);
+  // No Claude login in a test VM: its last step stops there, everything before it done.
+  if (result.status !== 0) assert.ok(claudeNeedsLogin(`${result.stdout}\n${result.stderr}`), `provision-vm\n${result.stdout}\n${result.stderr}`);
+  const head = inTestVm(`git -C ~/${project.name} rev-parse HEAD`);
+  assertRan(head, "rev-parse in the test VM");
+  const main = asFactory("git", `--git-dir=${bareRepo}`, "rev-parse", "refs/heads/main");
+  assert.equal(head.stdout.trim(), main.stdout.trim());
+});
+
+step("DEV-R7: from the test VM, a feat/ branch goes through the gate and main is refused", () => {
+  const branch = `test/gate-${Date.now()}`;
+  const commit = [
+    `cd ~/${project.name}`,
+    `git switch --quiet -c ${branch}`,
+    `git -c user.name=nbs-test -c user.email=test@nbs.invalid commit --quiet --allow-empty -m "test: gate"`,
+  ].join(" && ");
+  assertRan(inTestVm(commit), "commit in the test VM");
+  assertRan(inTestVm(`cd ~/${project.name} && git push --quiet origin ${branch}`), "push through the gate");
+  const pushed = asFactory("git", `--git-dir=${bareRepo}`, "rev-parse", `refs/heads/${branch}`);
+  assertRan(pushed, "the branch in the bare repo");
+  assert.equal(pushed.stdout.trim(), inTestVm(`git -C ~/${project.name} rev-parse HEAD`).stdout.trim());
+  const refused = inTestVm(`cd ~/${project.name} && git push origin HEAD:main`);
+  assert.notEqual(refused.status, 0, "the gate let main through");
+  assert.equal(asFactory("git", `--git-dir=${bareRepo}`, "rev-parse", "refs/heads/main").stdout.trim(), git("rev-parse", "HEAD"));
+});
+
+step("DEV-R7, DEV-D11: from the test VM, the Internet and SSH to the bridge are reached; the dev VM and other bridge ports are not", async () => {
+  // A listener of this test on every address: refused destinations aim at it, never outside the dev VM.
+  const reached = [];
+  const listener = createServer((socket) => {
+    reached.push(socket.localAddress);
+    socket.destroy();
+  });
+  await new Promise((resolve) => listener.listen(0, "0.0.0.0", resolve));
+  const { port } = listener.address();
+  const tcp = (host, to) => inTestVm(`timeout 5 bash -c '</dev/tcp/${host}/${to}' 2>/dev/null`).status === 0;
+  try {
+    assert.ok(tcp(INNER_NETWORK.address, 22), "SSH to the bridge is refused");
+    assertRan(inTestVm("curl -sS -o /dev/null --max-time 20 https://deb.debian.org/"), "the Internet from the test VM");
+    const own = ownAddress();
+    assert.ok(!tcp(INNER_NETWORK.address, port), `bridge port ${port} reached`);
+    assert.ok(!tcp(own, port), `${own}:${port} (the dev VM) reached`);
+    assert.ok(!tcp(own, 22), `${own}:22 (the dev VM's SSH) reached`);
+    assert.deepEqual(reached, []);
+  } finally {
+    listener.close();
+  }
+});
+
+// After a failed step the test VM is left running, to look into; this step (or the next run) shuts it down.
+step("DEV-R7: the test VM shuts down at the end, its memory back for the next run", async () => {
+  await shutDownTestVm();
+  assert.equal(domainState(), "shut off");
 });
