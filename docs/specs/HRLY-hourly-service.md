@@ -54,7 +54,7 @@ Feature flag: none (the timer is installed only by a real `install-host` run, wh
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
 | HRLY-S1 | `ops/hourly.mjs`: the pass, the lock, `to-review.md` from the mailboxes | HRLY-R1–R4 | usable alone: run by hand as `factory` | branch `feat/hourly-review-queue` | none | reviewed (1 round + arbiter triage); test-host chain 18/18 |
-| HRLY-S2 | `install-host` installs the engine copy, the service and the timer | HRLY-R5, D4 | usable alone: the pass of S1, hourly | branch `feat/hourly-timer` | | in progress |
+| HRLY-S2 | `install-host` installs the engine copy, the service and the timer | HRLY-R5, D4 | usable alone: the pass of S1, hourly | branch `feat/hourly-timer` | none | reviewed (1 round + arbiter triage); test-host chain 18/18 |
 | HRLY-S3 | Copy from the VMs as `factory` | HRLY-R6 | waits for HRLY-Q1 | | | parked |
 | HRLY-S4 | ccusage | HRLY-R7 | after S3 | | | parked |
 
