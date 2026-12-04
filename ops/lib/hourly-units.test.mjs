@@ -37,7 +37,7 @@ const folderName = engineFolder(digest).split("/").pop();
 const linkTo = (target) => ({ exists: true, isSymlink: true, target });
 const noLink = { exists: false };
 const installed = {
-  engine: { files, notFolders: [], link: linkTo(folderName), folderExists: true },
+  engine: { files, notFolders: [], notRegular: [], link: linkTo(folderName), folderExists: true },
   units: { service: hourlyServiceUnit(config), timer: hourlyTimerUnit() },
   timer: { enabled: true, active: true },
 };
@@ -47,7 +47,7 @@ test("HRLY-R5: everything in place plans nothing (idempotent)", () => {
 });
 
 test("HRLY-R5, HRLY-D4: a fresh host: engine copied, link pointed, units written, systemd reloaded, timer enabled and started", () => {
-  const plan = planHourlyService(config, "/home/me/nbs", { engine: { files, notFolders: [], link: noLink, folderExists: false }, units: { service: null, timer: null }, timer: { enabled: false, active: false } });
+  const plan = planHourlyService(config, "/home/me/nbs", { engine: { files, notFolders: [], notRegular: [], link: noLink, folderExists: false }, units: { service: null, timer: null }, timer: { enabled: false, active: false } });
   assert.deepEqual(plan.actions.map((action) => action.type), ["installEngine", "pointLink", "createFile", "createFile", "daemonReload", "enableTimer"]);
   assert.equal(plan.actions[0].source, "/home/me/nbs");
   assert.equal(plan.actions[0].target, engineFolder(digest));
@@ -94,6 +94,13 @@ test("HRLY-D4: /opt/nbs/engine there but not a link stops the script, like the N
   const plan = planHourlyService(config, "/r", { ...installed, engine: { ...installed.engine, link: { exists: true, isSymlink: false } } });
   assert.equal(plan.actions.length, 0);
   assert.match(plan.stops.join("\n"), /\/opt\/nbs\/engine exists and is not a symlink/);
+});
+
+test("HRLY-D4: a link (or any non-regular entry) inside ops or config stops the script: never skipped, never followed", () => {
+  const plan = planHourlyService(config, "/r", { ...installed, engine: { ...installed.engine, notRegular: ["ops/lib", "config/hosts/box.json"] } });
+  assert.equal(plan.actions.length, 0);
+  assert.match(plan.stops.join("\n"), /\/r\/ops\/lib is not a regular file or folder/);
+  assert.match(plan.stops.join("\n"), /\/r\/config\/hosts\/box\.json is not a regular file or folder/);
 });
 
 test("HRLY-D4: ops or config not a real folder in the checkout (a link) stops the script: root never follows it", () => {
