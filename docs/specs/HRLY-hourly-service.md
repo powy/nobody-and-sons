@@ -38,7 +38,7 @@ Step 6 of `docs/todo.md`, without its GitHub parts: a service on the host that, 
 | HRLY-Q6 | Two passes at once? | systemd never starts a running oneshot twice; a by-hand run is held off by the lock (R2) | — | as default | Default (agent) |
 
 ## Decisions
-- HRLY-D1 (by: agent, to confirm): The pass reads every mailbox as `factory`, which owns them; branch data comes from `git for-each-ref`, `rev-list --count main..<branch>`, `log -1` and `diff --name-only --diff-filter=A main...<branch> -- docs/reports/`, never by checking anything out. Why: read-only, no working tree to clean, the pre-receive hook already limits branch names. ADR: none.
+- HRLY-D1 (by: agent, to confirm): The pass reads every mailbox as `factory`, which owns them; branch data comes from `git for-each-ref`, `rev-list --count main..<branch>`, `log -1`, `merge-base` and `diff -z --no-renames --name-only --diff-filter=A main...<branch> -- docs/reports/` (`main..<branch>` for a branch with no common ancestor, exit 1 of `merge-base`), never by checking anything out. Why: read-only, no working tree to clean, the pre-receive hook already limits branch names. ADR: none.
 - HRLY-D2 (by: agent, to confirm): `to-review.md`'s format (a contract, AGENTS.md): a title, the generation time, then one `## <project>` section per project, in name order, holding one of: a table (`Branch | Ahead | Committer date (UTC, set in the VM) | Subject | Reports`, reports separated by `<br>`; a branch that can't be read is a row `| <branch> | ? | ? | Could not be read: <reason> |  |`, after the others), "Nothing waiting.", or "Could not be read: <reason>" (escaped like the cells); then, when some branches weren't read, "N more branches not read.". The generation time changes every pass, so INST-R6's copy sees a change every hour. Why: readable as is in an editor or on GitHub (instance repo), simple to parse. ADR: none.
 - HRLY-D3 (by: agent): The lock (R2) follows the UI's marker (UI-D10): boot ID and start times, not the PID alone. Its content, a contract: JSON `{"bootId", "pid", "start", "started"}`: `/proc/sys/kernel/random/boot_id`, the pass's PID, field 22 of its `/proc/<pid>/stat` as text, and the ISO time it began. Limit: two passes finding the same stale lock at once can both replace it; systemd never starts the service twice (HRLY-Q6), so it takes a by-hand run at that instant. Why: a PID reused after a reboot must never hold the lock forever. ADR: none.
 
@@ -51,7 +51,7 @@ Feature flag: none (the timer is installed only by a real `install-host` run, wh
 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| HRLY-S1 | `ops/hourly.mjs`: the pass, the lock, `to-review.md` from the mailboxes | HRLY-R1–R4 | usable alone: run by hand as `factory` | | | todo |
+| HRLY-S1 | `ops/hourly.mjs`: the pass, the lock, `to-review.md` from the mailboxes | HRLY-R1–R4 | usable alone: run by hand as `factory` | branch `feat/hourly-review-queue` | none | reviewed (1 round + arbiter triage); test-host chain 18/18 |
 | HRLY-S2 | `install-host` installs the service and timer | HRLY-R5 | usable alone: the pass of S1, hourly | | | todo |
 | HRLY-S3 | Copy from the VMs as `factory` | HRLY-R6 | waits for HRLY-Q1 | | | parked |
 | HRLY-S4 | ccusage | HRLY-R7 | after S3 | | | parked |

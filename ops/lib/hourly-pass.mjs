@@ -17,7 +17,11 @@ export const PASS_TIME_LIMIT_MS = 10 * 60 * 1000;
 const MAX_ERROR = 300;
 
 // VM-D9: git's messages can quote what the VM pushed: printable, one line, short, before any terminal or file.
-const firstLine = (error) => printable(String(error.stderr || error.message).trim().split("\n")[0]).slice(0, MAX_ERROR);
+// Invisible format characters too (HRLY-R4): the journal shows what the queue would.
+const firstLine = (error) =>
+  printable(String(error.stderr || error.message).trim().split("\n")[0])
+    .replace(/[\p{Cf}\u2028\u2029]/gu, "?")
+    .slice(0, MAX_ERROR);
 
 /** HRLY-D1: one branch, read without a working tree; its own error when it can't be (the project's others stay). */
 const readBranch = (git, name) => {
@@ -25,7 +29,8 @@ const readBranch = (git, name) => {
   try {
     const [lastCommit, ...subject] = git("log", "-1", "--format=%ct%x00%s", ref).trim().split("\0");
     // No merge base (an orphan branch): what it adds compared with main's tree.
-    const range = git("merge-base", "refs/heads/main", ref, { allowFailure: true }) === null ? `refs/heads/main..${ref}` : `refs/heads/main...${ref}`;
+    // Only git's "no common ancestor" (exit 1) means an orphan; a timeout or any other failure is this branch's error.
+    const range = git("merge-base", "refs/heads/main", ref, { noCommonAncestor: null }) === null ? `refs/heads/main..${ref}` : `refs/heads/main...${ref}`;
     return {
       name,
       ahead: Number(git("rev-list", "--count", `refs/heads/main..${ref}`).trim()),
@@ -47,7 +52,7 @@ const readMailbox = (root, project, deadline) => {
     try {
       return execFileSync("git", [`--git-dir=${gitDir}`, ...args], { encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer: GIT_MAX_BUFFER, stdio: ["ignore", "pipe", "pipe"] });
     } catch (error) {
-      if (options.allowFailure) return null;
+      if ("noCommonAncestor" in options && error.status === 1) return options.noCommonAncestor;
       throw error;
     }
   };
