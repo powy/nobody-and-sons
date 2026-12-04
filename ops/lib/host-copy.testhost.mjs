@@ -346,8 +346,10 @@ step("DEV-R7: provision-vm clones the project in the test VM from the bare repo,
 step("DEV-R7: from the test VM, a branch of an allowed type goes through the gate and main is refused", () => {
   // The gate refuses deletions: factory removes the test branches locally, this run's and any an earlier one left.
   const removeGateBranches = () => {
-    const refs = asFactory("git", `--git-dir=${bareRepo}`, "for-each-ref", "--format=%(refname)", "refs/heads/test/gate-").stdout.split("\n").filter(Boolean);
+    const refs = asFactory("git", `--git-dir=${bareRepo}`, "for-each-ref", "--format=%(refname)", "refs/heads/test/gate-*").stdout.split("\n").filter(Boolean);
     for (const ref of refs) assertRan(asFactory("git", `--git-dir=${bareRepo}`, "update-ref", "-d", ref), `delete ${ref}`);
+    // A pattern matches whole path components unless globbed: checked, so a silent miss can't return.
+    assert.equal(asFactory("git", `--git-dir=${bareRepo}`, "for-each-ref", "refs/heads/test/").stdout.trim(), "", "test branches left in the bare repo");
   };
   removeGateBranches();
   const branch = `test/gate-${Date.now()}`;
