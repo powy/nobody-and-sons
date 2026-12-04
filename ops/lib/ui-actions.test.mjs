@@ -62,6 +62,8 @@ test("UI-R6: a POST from another origin, or a browser saying it isn't same-origi
 test("UI-R6: form bodies are read as URL-encoded fields, and a body too long is refused", () => {
   assert.deepEqual(parseForm("action=start&target=shop&token=t"), { action: "start", target: "shop", token: "t" });
   assert.equal(parseForm("x=".padEnd(10000, "a")), null);
+  assert.notEqual(parseForm("x=".padEnd(4096, "a")), null);
+  assert.equal(parseForm("x=".padEnd(4097, "a")), null);
 });
 
 test("UI-R5: the run page starts with the command line, escaped, and keeps the output in a <pre>", () => {

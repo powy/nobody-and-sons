@@ -8,7 +8,7 @@ import { UI_ADDRESS, escapeHtml, page, pageHead } from "./ui.mjs";
 export const RUNS_SHOWN = 20;
 
 /** UI-R6: the longest form body read; the forms hold a few short fields. */
-const FORM_MAX_LENGTH = 4096;
+export const FORM_MAX_LENGTH = 4096;
 
 // UI-R4: each button and the nbs command it runs. `target`: none, a declared project, or a GitHub address.
 const ACTIONS = {
@@ -85,6 +85,12 @@ export const runPageEnd = ({ status, signal }) => {
   return `</pre>\n<p><strong>nbs ${escapeHtml(outcome)}.</strong> ${status === 0 ? "" : "Read the reason above. "}<a href="/">Back to the projects</a></p>\n</body></html>`;
 };
 
+/** UI-R5: a piece of the command's output, made safe for the page as it is streamed. */
+export const runPageChunk = (text) => escapeHtml(text);
+
+/** UI-R9: whether an action may start, from the one running (or null): one at a time, 409 otherwise. */
+export const admitRun = (running) => (running ? { ok: false, status: 409, page: busyPage(running) } : { ok: true });
+
 /** UI-R9: the page refusing an action while another runs. */
 export const busyPage = (running) =>
   page("nbs: busy", `<h1>Another command is running</h1><p><code>${escapeHtml(running.label)}</code>, started ${escapeHtml(running.started)}. Wait for it to end, then try again. <a href="/">Back</a></p>`);
@@ -112,7 +118,3 @@ export const latestRuns = (names) =>
     .sort()
     .reverse()
     .slice(0, RUNS_SHOWN);
-
-// UI-S2 stubs (red tests).
-export const runPageChunk = () => "";
-export const admitRun = () => ({ ok: true });

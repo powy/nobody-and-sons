@@ -181,13 +181,13 @@ export const renderHome = (facts) => {
   );
 };
 
-const REFUSALS = { 400: "Bad request", 404: "Not found", 405: "Only GET here", 421: "Refused: this server answers only its own address", 500: "Internal error: see the terminal where nbs ui runs" };
+const REFUSALS = { 403: "Refused", 413: "Request too long", 400: "Bad request", 404: "Not found", 405: "Only GET here", 421: "Refused: this server answers only its own address", 500: "Internal error: see the terminal where nbs ui runs" };
 
-/** UI-R2, UI-R11: the short pages of a refused request. */
-export const refusalPage = (status) =>
+/** UI-R2, UI-R6, UI-R11: the short pages of a refused request, with the reason when there is one. */
+export const refusalPage = (status, reason) =>
   page(
     "nbs: refused",
     status === 401
       ? "<h1>Open the address nbs ui printed</h1><p>This server answers only the browser that opened the address with its key, printed in the terminal where <code>nbs ui</code> runs.</p>"
-      : `<h1>${escapeHtml(REFUSALS[status] ?? `Refused (${status})`)}</h1>`,
+      : `<h1>${escapeHtml(REFUSALS[status] ?? `Refused (${status})`)}</h1>${reason ? `<p>${escapeHtml(reason)}. <a href="/">Back</a></p>` : ""}`,
   );
