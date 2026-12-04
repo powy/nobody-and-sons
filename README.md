@@ -1,6 +1,6 @@
 # Nobody & Sons
 
-A family business with nobody in it: coding agents work on my projects around the clock, each project in its own VM, and I review and decide at two meetings a day.
+A family business with nobody in it: coding agents work on my projects around the clock, each project in its own VM, and I review and decide at meetings, twice a day by default.
 
 - Design and decisions: `docs/design.md`
 - Build order and open points: `docs/todo.md`

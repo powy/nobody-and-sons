@@ -3,7 +3,7 @@
 <!-- Shared, committed. Facts about this project for anyone, human or coding agent.
      Read by Codex, Antigravity, Mistral Vibe and most agents; Claude Code reads it through CLAUDE.md (@AGENTS.md). -->
 
-This repo (`nobody-and-sons`, short command `nbs`) is the factory itself: the scripts, skills and configuration that let coding agents work around the clock on my projects, each in its own VM, while I review and decide twice a day.
+This repo (`nobody-and-sons`, short command `nbs`) is the factory itself: the scripts, skills and configuration that let coding agents work around the clock on my projects, each in its own VM, while I review and decide at meetings (twice a day by default, configurable).
 
 ## Read first
 - `docs/design.md`: every decision taken so far, with its reason. It is the reference: don't contradict it silently. If something in it looks wrong, say so and propose the change. New decisions become ADRs (`docs/adr/`); ADR-0001 explains how the two fit.
