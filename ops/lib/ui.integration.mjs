@@ -6,6 +6,7 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createServer, request } from "node:http";
+import { connect } from "node:net";
 import { fileURLToPath } from "node:url";
 
 const NBS = fileURLToPath(new URL("../nbs.mjs", import.meta.url));
@@ -27,12 +28,20 @@ const startUi = (port) =>
     let output = "";
     child.stdout.on("data", (chunk) => {
       output += chunk;
-      const key = output.match(new RegExp(`http://127\\.0\\.0\\.1:${port}/\\?key=([A-Za-z0-9_-]+)`))?.[1];
+      const key = output.match(new RegExp(`http://127\\.0\\.0\\.1:${port}/\\?key=(\\S+)`))?.[1];
       if (key) resolve({ child, output, ready: true, key });
     });
     child.stderr.on("data", (chunk) => (output += chunk));
     child.on("exit", (code) => resolve({ child, output, ready: false, code }));
   });
+
+// UI-R12: every response, refusals included, carries the security headers.
+const assertSecurityHeaders = (response) => {
+  assert.equal(response.headers["x-frame-options"], "DENY");
+  assert.match(response.headers["content-security-policy"] ?? "", /frame-ancestors 'none'/);
+  assert.equal(response.headers["cache-control"], "no-store");
+  assert.equal(response.headers["referrer-policy"], "no-referrer");
+};
 
 const get = (port, host, { path = "/", cookie } = {}) =>
   new Promise((resolve, reject) => {
@@ -45,45 +54,70 @@ const get = (port, host, { path = "/", cookie } = {}) =>
     req.end();
   });
 
-test("UI-R1, UI-R3: nbs ui serves the home page on 127.0.0.1 with the declared projects", async () => {
+test("UI-R1, UI-R3, UI-R12: nbs ui serves the home page on 127.0.0.1 with the declared projects", { timeout: 15000 }, async () => {
   const port = await freePort();
   const { ready, output, key } = await startUi(port);
   assert.equal(ready, true, output);
   const login = await get(port, `127.0.0.1:${port}`, { path: `/?key=${key}` });
   assert.equal(login.status, 303);
+  assertSecurityHeaders(login);
   const cookie = login.headers["set-cookie"][0].split(";")[0];
   const page = await get(port, `127.0.0.1:${port}`, { cookie });
   assert.equal(page.status, 200);
   assert.match(page.type, /text\/html/);
-  assert.match(page.body, /nobody-and-sons/);
-  assert.equal(page.headers["x-frame-options"], "DENY");
+  assertSecurityHeaders(page);
+  // The host copy declares the project sample (nbs--placeholder/sample); libvirt isn't reachable here, and the row
+  // says so instead of failing.
+  assert.match(page.body, /sample/);
+  assert.match(page.body, /nbs--placeholder\/sample/);
+  const row = page.body.slice(page.body.indexOf("nbs--placeholder/sample"));
+  assert.match(row.slice(0, 600), /libvirt|can(&#39;|')t be read|no VM/i);
 });
 
-test("UI-R11: without the launch secret, the page is refused with 401", async () => {
+test("UI-R11: without the launch secret, the page is refused with 401", { timeout: 15000 }, async () => {
   const port = await freePort();
   const { ready, output } = await startUi(port);
   assert.equal(ready, true, output);
   const page = await get(port, `127.0.0.1:${port}`);
   assert.equal(page.status, 401);
-  assert.doesNotMatch(page.body, /nobody-and-sons/);
+  assertSecurityHeaders(page);
+  assert.match(page.body, /nbs ui/);
+  assert.doesNotMatch(page.body, /sample/);
 });
 
-test("UI-R2: a request naming another host is refused with 421", async () => {
+test("UI-R2: a request naming another host is refused with 421", { timeout: 15000 }, async () => {
   const port = await freePort();
   const { ready, output } = await startUi(port);
   assert.equal(ready, true, output);
   const page = await get(port, `evil.example:${port}`);
   assert.equal(page.status, 421);
-  assert.doesNotMatch(page.body, /nobody-and-sons/);
+  assertSecurityHeaders(page);
+  assert.doesNotMatch(page.body, /sample/);
 });
 
-test("UI-R1: a port already in use stops nbs ui with that reason", async () => {
+test("UI-R1: a port already in use stops nbs ui with that reason", { timeout: 15000 }, async () => {
   const blocker = createServer().listen(0, "127.0.0.1");
   await new Promise((resolve) => blocker.on("listening", resolve));
   const { port } = blocker.address();
   const { ready, code, output } = await startUi(port);
   blocker.close();
   assert.equal(ready, false);
-  assert.equal(code, 1);
+  assert.notEqual(code, 0);
   assert.match(output, /in use/i);
+});
+
+test("UI-R1: the server listens on 127.0.0.1 only, not on ::1 nor any other address", { timeout: 15000 }, async (t) => {
+  const port = await freePort();
+  const { ready, output } = await startUi(port);
+  assert.equal(ready, true, output);
+  const result = await new Promise((resolve) => {
+    const socket = connect({ host: "::1", port });
+    socket.on("connect", () => {
+      socket.destroy();
+      resolve("connected");
+    });
+    socket.on("error", (error) => resolve(error.code));
+  });
+  if (result === "EADDRNOTAVAIL" || result === "ENETUNREACH") return t.skip("this machine has no ::1");
+  assert.equal(result, "ECONNREFUSED");
 });

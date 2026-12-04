@@ -42,6 +42,7 @@ Decided by the user in ADR-0011: V1 on the host only, bound to `localhost`; Node
 | UI-Q2 | Does the home page read the director's state over SSH? | No: libvirt, memory and the bare repo only; `start`/`stop --dry-run` show the VM's side when asked | A page that waits for SSH on every load for each running VM; add a per-project "read the VM" button later | default (agent) | A page load stays fast and never reaches into a VM |
 | UI-Q3 | Port | 8738, `--port` to change it | Another service on 8738: one flag | default (agent) | Unassigned, easy to remember (`nbs` ≈ 8-7-3-8 has no meaning, only free) |
 | UI-Q4 | Is the command name `nbs ui`? | Yes | One word in the parser | default (agent) | Short, next to the other commands |
+| UI-Q6 | Does `nbs ui` take `--dry-run`? | No: it is refused; the server changes nothing by itself, its actions have their own dry run | One flag | default (agent) | A `--dry-run` that does nothing would mislead |
 | UI-Q5 | What happens to a run when the browser leaves? | It goes on and its output is kept (UI-R9, R10) | Killing `nbs stop` half-way would leave a VM between states | default (agent) | Every `nbs` command is re-runnable, but stopping one mid-step helps nobody |
 
 ## Decisions
