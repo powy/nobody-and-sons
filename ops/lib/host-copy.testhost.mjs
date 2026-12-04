@@ -245,9 +245,8 @@ const IMAGE_SOURCES = ["ops/build-base-image.mjs", "ops/lib/base-image-content.m
 const imageUpToDate = (image) => {
   if (image === null) return false;
   const commit = JSON.parse(readFileSync(join(poolPath, image.replace(/\.qcow2$/, ".json")), "utf8")).repo?.commit;
-  const manifest = JSON.parse(readFileSync(join(poolPath, image.replace(/\.qcow2$/, ".json")), "utf8"));
-  // Against the working tree: uncommitted changes count too, as they did in a manifest that recorded some.
-  return Boolean(commit) && !manifest.repo?.uncommittedChanges && spawnSync("git", ["diff", "--quiet", commit, "--", ...IMAGE_SOURCES], { cwd: REPO }).status === 0;
+  // Commit to commit: build-base-image takes the image's files from the commit, never from the working tree (IMG-R14).
+  return Boolean(commit) && spawnSync("git", ["diff", "--quiet", commit, "HEAD", "--", ...IMAGE_SOURCES], { cwd: REPO }).status === 0;
 };
 
 step("DEV-R7, DEV-Q7: the copy has a base image of the current image code: built when there is none, reused otherwise", async () => {
