@@ -95,3 +95,10 @@ test("CMD-R6, CMD-R3: add-project and authorize-vm run through sudo, create-vm a
     "node /r/ops/provision-vm.mjs shop --host box",
   ]);
 });
+
+test("CMD-R6: an undeclared address whose name is already another project's stops without JSON, naming that project", () => {
+  const found = projectFor(config, "other/shop");
+  assert.equal(found.ok, false);
+  assert.equal(found.snippet, null);
+  assert.match(found.stop, /Someone\/Shop-App/);
+});

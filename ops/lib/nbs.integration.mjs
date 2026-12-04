@@ -1,5 +1,6 @@
 // Integration test of the nbs entry point and its runner (spec docs/specs/CMD-user-commands.md), with real child
-// processes in a scratch folder. Prerequisite: node on the PATH. Changes nothing outside the scratch folder.
+// processes in a scratch folder. Prerequisite: node on the PATH. Changes nothing outside the scratch folder; reads
+// this repo's config/hosts/nbs-nobody-and-sons.json (the host copy's file).
 // Run: node --test "ops/**/*.integration.mjs"
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";

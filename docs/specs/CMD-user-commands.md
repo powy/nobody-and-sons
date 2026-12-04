@@ -58,6 +58,7 @@ One entry point, `nbs`, for the few things the user does with the factory ([ADR-
 - CMD-D7 (by: agent): `nbs start` updates `main` only (fast-forward). Dotfiles and the factory layer are a todo item of their own. Why: they need a design (same source as IMG-R9) that doesn't exist yet. ADR: none.
 - CMD-D8 (by: agent): Memory margin 512 MiB over the VM's configured memory, measured on `MemAvailable`. Why: the host keeps room for itself and libvirt; ADR-0009 (11.7 GiB host, 4 to 6 GiB VMs) shows the risk is running two VMs, which this check catches. ADR: none.
 - CMD-D9 (by: agent): `nbs` never runs `virsh destroy`. Why: a forced stop can lose the VM's unwritten data; it is the user's choice. ADR: none.
+- CMD-D11 (by: agent, from S2): An undeclared name stops with the list of declared projects; an undeclared address whose derived name is already another project's stops without JSON. Why: the user sees what exists; JSON naming a taken project would replace its entry instead of adding one. ADR: none.
 - CMD-D10 (by: agent, from S1 review, CMD-F1): Each step is prepared only when its turn comes (the factory's Node, the base image), and a libvirt pool that can't be read stops a real `factory init` instead of skipping the image; a dry run still shows `build-base-image`'s own plan. Why: `install-host` installs libvirt and the factory's Node, so state read before it is wrong on a fresh host; `build-base-image` always builds a new image, so it never runs on a guess. On a fresh host the first run usually stops there, until the user logs in again to join group `libvirt`. ADR: none.
 
 ## Rejected alternatives
@@ -87,7 +88,7 @@ S1 builds the runner (printing, `sudo`, dry-run, stop at the first failure) on t
 | CMD-R1 | unit (argument parser), integration (exit codes of `node ops/nbs.mjs`) | `ops/lib/nbs-plan.test.mjs`, `ops/lib/nbs.integration.mjs` |
 | CMD-R2–R4 | unit (step lists, commands built), integration (runner against scratch scripts) | same |
 | CMD-R5 | unit | `ops/lib/nbs-plan.test.mjs` |
-| CMD-R6 | unit (address parser, project lookup, config snippet) | same |
+| CMD-R6 | unit (address parser, project lookup, config snippet), integration (undeclared address) | `ops/lib/nbs-project.test.mjs`, `ops/lib/nbs.integration.mjs` |
 | CMD-R7, R8, R10 | unit (start and stop plans from observed state, memory parser) | `ops/lib/nbs-vm-plan.test.mjs`; for real in the host copy once DEV-S4 gives it a test VM |
 | CMD-R9 | review | |
 

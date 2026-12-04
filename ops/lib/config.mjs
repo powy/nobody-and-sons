@@ -4,8 +4,13 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const HOST_NAME = /^[a-z0-9][a-z0-9-]*$/;
-const PROJECT_NAME = /^[a-z][a-z0-9-]*$/;
-const GITHUB_REPO = /^([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9._-]+)$/;
+/** A project's name, and the rule as told to the user (also used by nbs, CMD-R6). */
+export const PROJECT_NAME = /^[a-z][a-z0-9-]*$/;
+export const PROJECT_NAME_RULE = "lowercase letters, digits and dashes, starting with a letter";
+/** GitHub's owner and repo names, as fragments of a regular expression (also used by nbs, CMD-R6). */
+export const GITHUB_OWNER_PATTERN = "[A-Za-z0-9][A-Za-z0-9-]*";
+export const GITHUB_REPO_PATTERN = "[A-Za-z0-9._-]+";
+const GITHUB_REPO = new RegExp(`^(${GITHUB_OWNER_PATTERN})/(${GITHUB_REPO_PATTERN})$`);
 const NODE_VERSION = /^\d+\.\d+\.\d+$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 const NODE_PLATFORMS = ["linux-x64", "linux-arm64"];
@@ -124,7 +129,7 @@ const PROJECT_KEYS = ["github", "vm", "testHost"];
 const checkProjects = (projects) => {
   if (!isPlainObject(projects)) return [{ key: "projects", reason: "must be an object (may be empty)" }];
   return Object.entries(projects).flatMap(([name, project]) => [
-    ...(PROJECT_NAME.test(name) ? [] : [{ key: `projects.${name}`, reason: "name: lowercase letters, digits and dashes, starting with a letter" }]),
+    ...(PROJECT_NAME.test(name) ? [] : [{ key: `projects.${name}`, reason: `name: ${PROJECT_NAME_RULE}` }]),
     ...(isPlainObject(project) && GITHUB_REPO.test(String(project.github))
       ? []
       : [{ key: `projects.${name}.github`, reason: 'must be "owner/repo"' }]),

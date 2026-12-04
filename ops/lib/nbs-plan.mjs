@@ -1,6 +1,7 @@
 // Pure core of ops/nbs.mjs, the user's commands (spec docs/specs/CMD-user-commands.md, ADR-0011):
 // the command line, and the steps each command composes.
 import { parseArgs } from "node:util";
+import { GITHUB_OWNER_PATTERN, GITHUB_REPO_PATTERN, PROJECT_NAME, PROJECT_NAME_RULE } from "./config.mjs";
 
 export const USAGE = [
   "Usage: node ops/nbs.mjs <command> [--host <name>] [--dry-run]",
@@ -19,7 +20,7 @@ const TARGETS = { project: "a GitHub address (owner/repo) or a project name" };
 /**
  * CMD-R1: the command line, parsed (pure).
  * @param {string[]} args process.argv without node and the script
- * @returns {{ok: true, help: true} | {ok: true, help: false, command: string, action: string, host?: string, dryRun: boolean}
+ * @returns {{ok: true, help: true} | {ok: true, help: false, command: string, action: string, target?: string, host?: string, dryRun: boolean}
  *   | {ok: false, error: string}}
  */
 export const parseCommandLine = (args) => {
@@ -66,16 +67,14 @@ export const baseImageDecision = (noBaseImage, dryRun, poolError) => {
   return { run: false, stop: `the libvirt pool could not be read (${poolError ?? "unknown error"}), so it is unknown whether a base image exists, and none is built on a guess. Check that you are in group libvirt (log in again after install-host added you) and that the pool exists and is active (virsh pool-list --all)` };
 };
 
-// CMD-R6: GitHub's names: an owner is letters, digits and single dashes, not starting with a dash; a repo is
-// letters, digits, ., _ and -. Same shapes as config.mjs's GITHUB_REPO.
-const OWNER = "[A-Za-z0-9][A-Za-z0-9-]*";
-const REPO = "[A-Za-z0-9._-]+?";
+// CMD-R6: GitHub's names, as the config reads them. The repo part is lazy so that a trailing .git is left out.
+const OWNER = GITHUB_OWNER_PATTERN;
+const REPO = `${GITHUB_REPO_PATTERN}?`;
 const ADDRESS_FORMS = [
   new RegExp(`^(${OWNER})/(${REPO})(?:\\.git)?$`),
   new RegExp(`^https://github\\.com/(${OWNER})/(${REPO})(?:\\.git)?/?$`),
   new RegExp(`^git@github\\.com:(${OWNER})/(${REPO})(?:\\.git)?$`),
 ];
-const PROJECT_NAME = /^[a-z][a-z0-9-]*$/;
 
 /**
  * CMD-R6: the owner and repo of a GitHub address (`owner/repo`, `https://github.com/owner/repo[.git]`,
@@ -115,7 +114,16 @@ export const projectFor = (config, target) => {
   if (!PROJECT_NAME.test(name)) {
     return {
       ok: false,
-      stop: `${address.owner}/${address.repo} is not declared in ${hostFile}, and "${name}" can't be its project name (lowercase letters, digits and dashes, starting with a letter): add it there by hand under a name of your choice, then run again`,
+      stop: `${address.owner}/${address.repo} is not declared in ${hostFile}, and "${name}" can't be its project name (${PROJECT_NAME_RULE}): add it there by hand under a name of your choice, then run again`,
+      snippet: null,
+    };
+  }
+  // A name already taken by another repo: the JSON would replace that project's entry, not add one (CMD-F1 of S2).
+  const taken = config.projects.find((candidate) => candidate.name === name);
+  if (taken) {
+    return {
+      ok: false,
+      stop: `${address.owner}/${address.repo} is not declared in ${hostFile}, and its name "${name}" is already the project of ${taken.owner}/${taken.repo}: add it there by hand under another name, then run again`,
       snippet: null,
     };
   }
