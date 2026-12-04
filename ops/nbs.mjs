@@ -12,12 +12,13 @@ import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { newestBaseImage } from "./lib/create-vm-plan.mjs";
 import { NODE_BIN } from "./lib/layout.mjs";
 import { LIBVIRT_URI, tool } from "./lib/libvirt.mjs";
-import { USAGE, baseImageDecision, factorySteps, parseCommandLine, projectFor, projectSteps, rootRefusal } from "./lib/nbs-plan.mjs";
+import { USAGE, baseImageDecision, declaredProject, factorySteps, parseCommandLine, projectFor, projectSteps, rootRefusal } from "./lib/nbs-plan.mjs";
 import { runSteps } from "./lib/nbs-run.mjs";
 import { shellLine, stepInvocation } from "./lib/nbs-steps.mjs";
 import { observeHost, probeVm, runInVm, startVm, vmAccess, waitForSsh } from "./lib/nbs-vm.mjs";
 import { planStartHost, planStartVm } from "./lib/nbs-vm-plan.mjs";
 import { formatPlan } from "./lib/plan.mjs";
+import { applyPlan } from "./lib/host.mjs";
 import { vmName } from "./lib/vm-content.mjs";
 
 const repoDir = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
@@ -39,51 +40,74 @@ const observeNoBaseImage = (pool) => {
 const factoryNode = () => (existsSync(NODE_BIN) ? NODE_BIN : null);
 
 // CMD-R7, CMD-R10: nbs start. The host's side is planned first; the VM's side once it answers over SSH.
+const START_FAILURE_HINT = "Nothing is undone. Fix the cause and run nbs start again: what is done is skipped.";
+
+const showVmOutput = ({ stdout, stderr }) => {
+  for (const text of [stdout, stderr]) if (text.trim()) say(text.trimEnd().replace(/^/gm, "    "));
+};
+
+// Applies one action of nbs start (CMD-R7). `state.access` is how to reach the VM, set once it answers.
+const applyStartAction = (config, project, state) => async (action) => {
+  switch (action.type) {
+    case "startVm":
+      return startVm(action.name);
+    case "waitForSsh": {
+      const access = await waitForSsh(config, project, action.timeoutMinutes);
+      if (access.error) throw new Error(access.error);
+      state.access = access;
+      return undefined;
+    }
+    case "updateMain": {
+      const result = runInVm(state.access, action.script);
+      showVmOutput(result);
+      // CMD-D12: a main that can't be fast-forwarded leaves the director on the main it has; the start goes on.
+      if (!result.ok) say(`  ! main was not updated in ${action.name}: ${result.error}; the director starts on the main it has`);
+      return undefined;
+    }
+    case "startDirector": {
+      const result = runInVm(state.access, action.script);
+      showVmOutput(result);
+      if (!result.ok) throw new Error(`the director did not start in ${action.name}: ${result.error}`);
+      return undefined;
+    }
+    default:
+      throw new Error(`unknown action type: ${action.type}`);
+  }
+};
+
+const failStart = (message) => {
+  console.error(`\n${message}\n${START_FAILURE_HINT}`);
+  return 1;
+};
+
 const startWork = async (config, project, { dryRun, hostName }) => {
   const name = vmName(project.name);
   const hostFacts = observeHost(project);
   const hostPlan = planStartHost(hostFacts);
   say(formatPlan(`nbs start ${project.name}: host ${hostName}${dryRun ? " (dry run: nothing is changed)" : ""}`, hostPlan));
   if (hostPlan.stops.length) return 1;
-  if (dryRun && hostFacts.domainState !== "running") {
-    say(`\n${name} is not running: what happens inside it (main, the director) is planned once it answers.`);
-    return 0;
-  }
-  let access = vmAccess(config, project);
-  if (!dryRun) {
-    for (const action of hostPlan.actions) {
-      if (action.type === "startVm") {
-        say(`\n+ virsh start ${name}`);
-        const started = startVm(name);
-        if (!started.ok) return fail(`${name} did not start: ${started.error}`);
-      }
-      if (action.type === "waitForSsh") {
-        say(`  waiting for ${name} over SSH (at most ${action.timeoutMinutes} min)`);
-        access = await waitForSsh(config, project, action.timeoutMinutes);
-      }
+  const state = { access: null };
+  if (dryRun) {
+    if (hostFacts.domainState !== "running") {
+      say(`\n${name} is not running: what happens inside it (main, the director) is planned once it answers.`);
+      return 0;
     }
+    state.access = vmAccess(config, project);
+    if (state.access.error) return failStart(`cannot reach ${name}: ${state.access.error}`);
+  } else {
+    say("");
+    if (!(await applyPlan(hostPlan.actions, applyStartAction(config, project, state), START_FAILURE_HINT))) return 1;
   }
-  if (access.error) return fail(`cannot reach ${name}: ${access.error}`);
-  const probe = probeVm(access, project.name);
-  if (!probe.ok) return fail(`cannot read ${name}'s state over SSH: ${probe.error}`);
+  const probe = probeVm(state.access, project.name);
+  if (!probe.ok) return failStart(`cannot read ${name}'s state over SSH: ${probe.error}`);
   const vmPlan = planStartVm(project, probe.value);
   say(`\n${formatPlan(`In ${name}:`, vmPlan)}`);
   if (vmPlan.stops.length) return 1;
   if (dryRun) return 0;
-  for (const action of vmPlan.actions) {
-    say(`\n+ (in ${name}) ${action.script}`);
-    const result = runInVm(access, action.script);
-    // CMD-D12: a main that can't be fast-forwarded leaves the director on the old main; it still starts.
-    if (!result.ok && action.type === "updateMain") say(`! main was not updated in ${name}: ${result.error}; the director starts on the main it has`);
-    else if (!result.ok) return fail(`${action.type} failed in ${name}: ${result.error}`);
-  }
+  say("");
+  if (!(await applyPlan(vmPlan.actions, applyStartAction(config, project, state), START_FAILURE_HINT))) return 1;
   say("\nDone.");
   return 0;
-};
-
-const fail = (message) => {
-  console.error(`\n${message}\nNothing is undone. Fix the cause, then run again (what is done is skipped).`);
-  return 1;
 };
 
 const main = async () => {
@@ -106,13 +130,12 @@ const main = async () => {
   }
   const { dryRun, host } = commandLine;
   if (commandLine.command === "start") {
-    const project = loaded.config.projects.find((candidate) => candidate.name === commandLine.target);
-    if (!project) {
-      const declared = loaded.config.projects.map((candidate) => candidate.name).join(", ") || "none";
-      console.error(`Cannot continue: project "${commandLine.target}" is not declared in config/hosts/${hostName}.json (declared: ${declared})`);
+    const found = declaredProject(loaded.config, commandLine.target);
+    if (!found.ok) {
+      console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
       return 1;
     }
-    return startWork(loaded.config, project, { dryRun, hostName });
+    return startWork(loaded.config, found.project, { dryRun, hostName });
   }
   // Each step is prepared when its turn comes: install-host may just have installed libvirt and the factory's Node.
   const prepare = (step) => () => {

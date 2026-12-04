@@ -27,18 +27,21 @@ export const memoryStop = ({ project, availableKiB, runningVms }) => {
   const neededMiB = project.vm.memoryGiB * 1024 + MEMORY_MARGIN_MIB;
   const availableMiB = Math.floor(availableKiB / 1024);
   if (availableMiB >= neededMiB) return null;
-  const running = runningVms.length ? `running VMs: ${runningVms.join(", ")}` : "no VM running";
+  const running = runningVms === null ? "the running VMs can't be listed" : runningVms.length ? `running VMs: ${runningVms.join(", ")}` : "no VM running";
   return `the host has ${availableMiB} MiB available; ${vmName(project.name)} needs ${neededMiB} MiB (${project.vm.memoryGiB} GiB and a ${MEMORY_MARGIN_MIB} MiB margin). ${running}: stop one (nbs stop <project>) or free memory, then run again`;
 };
 
 /**
  * CMD-R7, first half: the host's side of nbs start (pure).
- * @param {{project: object, domainState: string|null, availableKiB: number|null, runningVms: string[]}} facts
- *   domainState: as `virsh domstate` says it ("running", "shut off"…), null when the VM doesn't exist
+ * @param {{project: object, domainState: string|null, domainError?: string, availableKiB: number|null, runningVms: string[]|null}} facts
+ *   domainState: as `virsh domstate` says it ("running", "shut off"…), null when the VM doesn't exist;
+ *   domainError: why libvirt couldn't be asked (then domainState means nothing); runningVms: null when unreadable
  */
 export const planStartHost = (facts) => {
   const name = vmName(facts.project.name);
   const wait = { type: "waitForSsh", name, timeoutMinutes: SSH_WAIT_MINUTES };
+  // CMD-F16: libvirt unreachable is not "no VM": the advice differs.
+  if (facts.domainError) return { ...emptyPlan(), stops: [`cannot ask libvirt about ${name}: ${facts.domainError} (is your user in group libvirt? log in again after install-host added you)`] };
   if (facts.domainState === null) return { ...emptyPlan(), stops: [`${name} doesn't exist: run nbs project init first`] };
   if (facts.domainState === "running") return { ...emptyPlan(), actions: [wait] };
   if (facts.domainState !== "shut off") return { ...emptyPlan(), stops: [`${name} is ${facts.domainState}: bring it back to running or shut off by hand (virsh)`] };
@@ -48,6 +51,7 @@ export const planStartHost = (facts) => {
 
 const PROBE_KEYS = ["repo", "goals", "director", "branch", "clean"];
 const YES_NO = ["repo", "goals", "director", "clean"];
+const BRANCH_VALUE = /^[A-Za-z0-9._\/-]{0,200}$/;
 
 /**
  * CMD-R10: the read-only script nbs runs in the VM (as agent) to read its state: key=value lines.
@@ -61,7 +65,8 @@ export const vmProbeScript = (project) =>
     `echo "goals=$(yes_no test -f director/${project}/goals.md)"`,
     `echo "director=$(yes_no tmux has-session -t =${directorSession(project)})"`,
     `echo "branch=$(git -C ${project} symbolic-ref --short -q HEAD 2>/dev/null)"`,
-    `echo "clean=$(if [ -z "$(git -C ${project} status --porcelain 2>/dev/null)" ]; then echo yes; else echo no; fi)"`,
+    // CMD-F19: untracked files don't block a fast-forward (merge --ff-only refuses to overwrite one anyway).
+    `echo "clean=$(if [ -z "$(git -C ${project} status --porcelain --untracked-files=no 2>/dev/null)" ]; then echo yes; else echo no; fi)"`,
   ].join("\n");
 
 /**
@@ -80,14 +85,20 @@ export const parseVmProbe = (text) => {
   if (missing.length) return { ok: false, error: `the VM's answer lacks ${missing.join(", ")}` };
   const notYesNo = YES_NO.filter((key) => !["yes", "no"].includes(fields[key]));
   if (notYesNo.length) return { ok: false, error: `the VM's answer has unexpected values for ${notYesNo.join(", ")}` };
+  // VM-D16: a value from the VM is accepted only as a short, plain branch name.
+  if (!BRANCH_VALUE.test(fields.branch)) return { ok: false, error: "the VM's answer has an unexpected branch name" };
   return { ok: true, value: { ...fields, ...Object.fromEntries(YES_NO.map((key) => [key, fields[key] === "yes"])) } };
 };
 
 // CMD-R7: main follows origin/main by fast-forward only; nothing else in the checkout changes.
-const updateMainScript = (project, { branch, clean }) => {
+// CMD-F18: with the director running, the tree may change after the probe, so main is only fetched; the in-place
+// fast-forward checks again, in the VM, that main is still checked out and clean.
+const updateMainScript = (project, { branch, clean, director }) => {
   const fetch = `cd ~/${project} && git fetch origin`;
+  if (director) return fetch;
   if (branch !== "main") return `${fetch} && git fetch origin main:main`;
-  return clean ? `${fetch} && git merge --ff-only origin/main` : fetch;
+  const stillCleanMain = `[ "$(git symbolic-ref -q --short HEAD)" = main ] && [ -z "$(git status --porcelain --untracked-files=no)" ]`;
+  return clean ? `${fetch} && ${stillCleanMain} && git merge --ff-only origin/main` : fetch;
 };
 
 /**
@@ -99,7 +110,11 @@ export const planStartVm = (project, vm) => {
   const name = vmName(project.name);
   if (!vm.repo) return { ...emptyPlan(), stops: [`${name} has no checkout ~/${project.name}: run nbs project init first`] };
   const update = { type: "updateMain", name, script: updateMainScript(project.name, vm) };
-  const dirtyNote = vm.branch === "main" && !vm.clean ? [`main is checked out with uncommitted changes in ${name}: it was fetched, not fast-forwarded`] : [];
+  const dirtyNote = vm.director
+    ? [`the director is running, so main is only fetched in ${name} (the director merges it when it needs it)`]
+    : vm.branch === "main" && !vm.clean
+      ? [`main is checked out with uncommitted changes in ${name}: it was fetched, not fast-forwarded`]
+      : [];
   const join = `join the director: ssh -t ${name} nbs-director (detach with Ctrl-b d)`;
   if (vm.director) return { ...emptyPlan(), actions: [update], notes: [...dirtyNote, `the director is already running in ${name}`, join] };
   if (!vm.goals) {

@@ -66,3 +66,17 @@ test("CMD-R5, CMD-R2: in a real run, a pool that can't be read stops the command
 test("CMD-R5, CMD-R4: in a dry run, a pool that can't be read still shows build-base-image's own plan", () => {
   assert.deepEqual(baseImageDecision(null, true, "no pool"), { run: true });
 });
+
+test("CMD-R1: parses nbs start <project>, with --dry-run and --host", () => {
+  const parsed = parseCommandLine(["start", "shop", "--dry-run", "--host", "box"]);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.command, "start");
+  assert.equal(parsed.target, "shop");
+  assert.equal(parsed.dryRun, true);
+  assert.equal(parsed.host, "box");
+});
+
+test("CMD-R1: nbs start needs exactly one project", () => {
+  assert.equal(parseCommandLine(["start"]).ok, false);
+  assert.equal(parseCommandLine(["start", "shop", "blog"]).ok, false);
+});

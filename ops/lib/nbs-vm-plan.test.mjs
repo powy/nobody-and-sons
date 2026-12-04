@@ -10,7 +10,6 @@ import {
   planStartVm,
   vmProbeScript,
 } from "./nbs-vm-plan.mjs";
-import { parseCommandLine } from "./nbs-plan.mjs";
 
 const GiB_KiB = 1024 * 1024;
 const shop = { name: "shop", vm: { memoryGiB: 4 } };
@@ -133,16 +132,43 @@ test("CMD-R10: the probe script only reads", () => {
   assert.doesNotMatch(script, /\b(push|commit|merge|kill|send-keys|new-session|rm|fetch)\b/);
 });
 
-test("CMD-R1: parses nbs start <project>, with --dry-run and --host", () => {
-  const parsed = parseCommandLine(["start", "shop", "--dry-run", "--host", "box"]);
-  assert.equal(parsed.ok, true);
-  assert.equal(parsed.command, "start");
-  assert.equal(parsed.target, "shop");
-  assert.equal(parsed.dryRun, true);
-  assert.equal(parsed.host, "box");
+test("CMD-R7: libvirt unreachable stops with its error and the group hint, never \"doesn't exist\"", () => {
+  const plan = planStartHost({ project: shop, domainState: null, domainError: "failed to connect to the hypervisor", availableKiB: 16 * GiB_KiB, runningVms: null });
+  const stops = plan.stops.join("\n");
+  assert.match(stops, /failed to connect to the hypervisor/);
+  assert.match(stops, /group libvirt/);
+  assert.doesNotMatch(stops, /doesn't exist/);
 });
 
-test("CMD-R1: nbs start needs exactly one project, and takes no action word", () => {
-  assert.equal(parseCommandLine(["start"]).ok, false);
-  assert.equal(parseCommandLine(["start", "shop", "blog"]).ok, false);
+test("CMD-R7: when the running VMs can't be listed, the memory stop says so instead of \"no VM running\"", () => {
+  const stop = memoryStop({ project: shop, availableKiB: 1024, runningVms: null });
+  assert.doesNotMatch(stop, /no VM running/);
+  assert.match(stop, /can't be listed/);
+});
+
+test("CMD-R7, VM-D16: a branch name from the VM that isn't a plain ref name is refused", () => {
+  assert.equal(probe({ branch: "main\u001b]52;c;x\u0007" }).ok, false);
+  assert.equal(probe({ branch: "x".repeat(201) }).ok, false);
+  assert.equal(probe({ branch: "" }).ok, true);
+});
+
+test("CMD-R7: untracked files don't count as changes in the probe", () => {
+  assert.match(vmProbeScript("shop"), /--untracked-files=no/);
+});
+
+test("CMD-R7: with the director running, main is only fetched, never merged or moved", () => {
+  const plan = planStartVm(shop, probe({ director: "yes" }).value);
+  assert.match(plan.actions[0].script, /git fetch origin/);
+  assert.doesNotMatch(plan.actions[0].script, /merge|main:main/);
+});
+
+test("CMD-R7: the in-place fast-forward checks again in the VM that main is checked out and clean", () => {
+  const script = planStartVm(shop, probe({}).value).actions[0].script;
+  assert.ok(script.indexOf("symbolic-ref") < script.indexOf("merge --ff-only"), script);
+});
+
+test("CMD-R7: a running director without goals.md is left running: no stop", () => {
+  const plan = planStartVm(shop, probe({ director: "yes", goals: "no" }).value);
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(plan.actions.map((action) => action.type), ["updateMain"]);
 });

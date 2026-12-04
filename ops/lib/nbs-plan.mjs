@@ -100,6 +100,17 @@ export const configSnippet = (name, { owner, repo }) => JSON.stringify({ project
 const sameRepo = (project, { owner, repo }) => project.owner.toLowerCase() === owner.toLowerCase() && project.repo.toLowerCase() === repo.toLowerCase();
 
 /**
+ * The declared project of that name, or why there is none, with the declared ones (pure).
+ * @returns {{ok: true, project: object} | {ok: false, stop: string}}
+ */
+export const declaredProject = (config, name) => {
+  const project = config.projects.find((candidate) => candidate.name === name);
+  if (project) return { ok: true, project };
+  const declared = config.projects.map((candidate) => candidate.name).join(", ") || "none";
+  return { ok: false, stop: `a project declared in config/hosts/${config.hostName}.json (declared: ${declared})` };
+};
+
+/**
  * CMD-R6: the declared project an nbs project command is about, by GitHub address or by name (pure).
  * @param {{hostName: string, projects: Array<{name: string, owner: string, repo: string}>}} config parsed config
  * @param {string} target the address or name the user typed
@@ -110,10 +121,8 @@ export const projectFor = (config, target) => {
   const hostFile = `config/hosts/${config.hostName}.json`;
   const address = parseGithubAddress(target);
   if (!address) {
-    const project = config.projects.find((candidate) => candidate.name === target);
-    if (project) return { ok: true, project };
-    const declared = config.projects.map((candidate) => candidate.name).join(", ") || "none";
-    return { ok: false, stop: `"${target}" is neither a GitHub address (owner/repo) nor a project declared in ${hostFile} (declared: ${declared})`, snippet: null };
+    const found = declaredProject(config, target);
+    return found.ok ? found : { ok: false, stop: `"${target}" is neither a GitHub address (owner/repo) nor ${found.stop}`, snippet: null };
   }
   const project = config.projects.find((candidate) => sameRepo(candidate, address));
   if (project) return { ok: true, project };
