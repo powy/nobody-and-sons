@@ -90,7 +90,7 @@ S1 builds the runner (printing, `sudo`, dry-run, stop at the first failure) on t
 | CMD-R2–R4 | unit (step lists, commands built), integration (runner against scratch scripts) | same |
 | CMD-R5 | unit | `ops/lib/nbs-plan.test.mjs` |
 | CMD-R6 | unit (address parser, project lookup, config snippet), integration (undeclared address) | `ops/lib/nbs-project.test.mjs`, `ops/lib/nbs.integration.mjs` |
-| CMD-R7, R8, R10 | unit (start and stop plans from observed state, memory parser) | `ops/lib/nbs-vm-plan.test.mjs`; for real in the host copy once DEV-S4 gives it a test VM |
+| CMD-R7, R8, R10 | unit (start and stop plans from observed state, memory parser) | `ops/lib/nbs-vm-plan.test.mjs`, `ops/lib/nbs-stop.test.mjs`; for real in the host copy once DEV-S4 gives it a test VM |
 | CMD-R9 | review | |
 
 ## Closing

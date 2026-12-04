@@ -124,3 +124,9 @@ export const planStartVm = (project, vm) => {
   };
   return { ...emptyPlan(), actions: [update, start], notes: [...dirtyNote, join] };
 };
+
+// CMD-S4 stubs.
+export const branchesToPush = () => ({ push: [], kept: [] });
+export const planStopHost = () => ({ stops: [], actions: [], notes: [] });
+export const planStopVm = () => ({ stops: [], actions: [], notes: [] });
+export const shutdownTimeoutStop = () => "";
