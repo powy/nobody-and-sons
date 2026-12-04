@@ -257,7 +257,14 @@ test("UI-D10: a command left running by a killed server blocks new runs (409) un
   const orphan = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { detached: true, stdio: "ignore" });
   children.push(orphan);
   mkdirSync(join(state, "nbs", "ui-runs"), { recursive: true });
-  writeFileSync(join(state, "nbs", "ui-runs", "running.json"), JSON.stringify({ pgid: orphan.pid, label: "nbs stop sample", started: "2026-12-04T13:00:00Z" }));
+  // As a killed server leaves it: this boot, its own process gone (pid 2 is a kernel thread: never a server), the
+  // command's group leader recorded with its start time (field 22 of /proc/<pid>/stat).
+  const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const stat = readFileSync(`/proc/${orphan.pid}/stat`, "utf8");
+  const pgidStart = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  const marker = { bootId, holder: { pid: 2, start: "not-a-server" }, pgid: orphan.pid, pgidStart, label: "nbs stop sample", started: new Date().toISOString() };
+  writeFileSync(join(state, "nbs", "ui-runs", "running.json"), JSON.stringify(marker));
   const { port, cookie, token } = await login();
   const post = () => call(port, { method: "POST", path: "/run", cookie, body: `action=start&target=sample&token=${token}`, headers: { origin: `http://${ADDRESS}:${port}`, "sec-fetch-site": "same-origin" } });
   const refused = await post();

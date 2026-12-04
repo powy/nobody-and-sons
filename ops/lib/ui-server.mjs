@@ -3,7 +3,7 @@
 // never as root; listens on its own loopback address only (UI-R1, UI-D7).
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { finished } from "node:stream/promises";
@@ -60,27 +60,87 @@ const readBareBranches = (bareRepo) => {
 const NBS = fileURLToPath(new URL("../nbs.mjs", import.meta.url));
 const REPO_DIR = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/, "");
 
-// UI-D10: whether a process group still has a process (one of another user's counts: it can't be ours to reuse).
-const groupAlive = (pgid) => {
+// UI-D10: this boot's identity, and a process's start time (field 22 of /proc/<pid>/stat, after the command name,
+// which may hold spaces): together they tell the very process recorded from another that got its ID later.
+const readBootId = () => quietly(() => readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(), "unknown");
+const startTimeOf = (pid) =>
+  quietly(() => {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? null;
+  }, null);
+
+/** UI-D9: SIGTERM to a whole process group, then SIGKILL if it is still there after the grace time. */
+const stopGroup = (pgid) => {
+  const signal = (name) => quietly(() => process.kill(-pgid, name), null);
+  signal("SIGTERM");
+  setTimeout(() => signal("SIGKILL"), KILL_GRACE_MS).unref();
+};
+
+const markerPath = (server) => `${server.runs}/${RUNNING_MARKER}`;
+const readMarker = (server) => quietly(() => readFileSync(markerPath(server), "utf8"), null);
+
+/**
+ * UI-D10: a command a killed server left behind, from the marker. A stale marker is removed; a command past its time
+ * limit (UI-D9) is stopped, as its own server would have done.
+ */
+const leftBehind = (server) => {
+  if (!existsSync(markerPath(server))) return null;
+  const left = runningFromMarker(readMarker(server), { bootId: server.bootId, startTimeOf, now: Date.now(), markerPath: markerPath(server) });
+  if (!left) {
+    quietly(() => rmSync(markerPath(server), { force: true }), null);
+    return null;
+  }
+  if (left.overdue) {
+    server.complain(`nbs ui: ${left.label}, left by an earlier nbs ui, is past its time limit: stopping it.`);
+    stopGroup(left.pgid);
+  }
+  return left;
+};
+
+/** UI-R9, UI-D10: the command running: this server's, or one a killed server left behind. */
+const currentRun = (server) => server.running ?? leftBehind(server);
+
+/**
+ * UI-D10: takes the marker as a lock before the command starts (created only if absent, so two servers sharing the
+ * runs folder never both get in; never through a link planted there). Retried once after a stale marker is removed.
+ * @returns {{ok: true} | {ok: false, running: object}}
+ */
+const claimMarker = (server, action, started) => {
+  const marker = { bootId: server.bootId, holder: { pid: process.pid, start: startTimeOf(process.pid) }, pgid: null, pgidStart: null, label: action.label, started };
+  for (const attempt of [1, 2]) {
+    try {
+      writeFileSync(markerPath(server), JSON.stringify(marker), { flag: "wx", mode: 0o600 });
+      return { ok: true, marker };
+    } catch (error) {
+      if (error.code !== "EEXIST") {
+        server.complain(`nbs ui: cannot write ${markerPath(server)} (${error.message}): a restarted nbs ui would not know this command runs.`);
+        return { ok: true, marker: null };
+      }
+      const left = leftBehind(server);
+      if (left) return { ok: false, running: left };
+      if (attempt === 2) break;
+    }
+  }
+  return { ok: false, running: { label: "a command of another nbs ui", started: "just now" } };
+};
+
+/** UI-D10: the command's process group, recorded once it has started (written whole: renamed over the marker). */
+const recordGroup = (server, marker, pgid) => {
+  const temporary = `${markerPath(server)}.${process.pid}.tmp`;
   try {
-    process.kill(-pgid, 0);
-    return true;
+    writeFileSync(temporary, JSON.stringify({ ...marker, pgid, pgidStart: startTimeOf(pgid) }), { flag: "wx", mode: 0o600 });
+    renameSync(temporary, markerPath(server));
   } catch (error) {
-    return error.code === "EPERM";
+    quietly(() => rmSync(temporary, { force: true }), null);
+    server.complain(`nbs ui: cannot record the running command in ${markerPath(server)}: ${error.message}`);
   }
 };
 
-/**
- * UI-R9, UI-D10: the command running: this server's, or one a killed server left behind (from its marker, removed
- * once that command has ended).
- */
-const currentRun = (server) => {
-  if (server.running) return server.running;
-  const marker = `${server.runs}/${RUNNING_MARKER}`;
-  if (!existsSync(marker)) return null;
-  const left = runningFromMarker(quietly(() => readFileSync(marker, "utf8"), null), groupAlive);
-  if (!left) quietly(() => rmSync(marker), null);
-  return left;
+/** UI-D10: the run is over: the marker goes (only this server's), and the next action is admitted. Safe to call twice. */
+const releaseRun = (server) => {
+  const marker = quietly(() => JSON.parse(readMarker(server) ?? "null"), null);
+  if (marker?.holder?.pid === process.pid) quietly(() => rmSync(markerPath(server), { force: true }), null);
+  server.running = null;
 };
 
 /**
@@ -224,9 +284,15 @@ const pageWriter = (response) => {
  */
 const run = async (server, action, response) => {
   const started = new Date();
-  server.running = { label: action.label, started: started.toISOString().replace(/\.\d+Z$/, "Z"), stop: null };
+  const startedText = started.toISOString().replace(/\.\d+Z$/, "Z");
+  mkdirSync(server.runs, { recursive: true, mode: 0o700 });
+  const claim = claimMarker(server, action, startedText);
+  if (!claim.ok) {
+    const refused = admitRun(claim.running);
+    return send(response, refused.status, refused.page);
+  }
+  server.running = { label: action.label, started: startedText, stop: null };
   try {
-    mkdirSync(server.runs, { recursive: true, mode: 0o700 });
     let fileError = null;
     const file = createWriteStream(`${server.runs}/${runFileName(started, action)}`, { flags: "wx", mode: 0o600 });
     file.on("error", (error) => {
@@ -238,12 +304,12 @@ const run = async (server, action, response) => {
     // The command starts (and its marker is written, UI-D10) before the page's headers go out; its output comes later.
     const ended = runChild({
       command: process.execPath,
-      args: [NBS, ...action.args],
+      args: [server.nbsScript, ...action.args],
       timeoutMs: RUN_TIMEOUT_MINUTES * 60 * 1000,
       onStart: (stop, pgid) => {
         server.running.stop = stop;
-        // UI-D10: written as the command starts, removed when it ends: a server killed meanwhile leaves it behind.
-        quietly(() => writeFileSync(`${server.runs}/${RUNNING_MARKER}`, JSON.stringify({ pgid, label: action.label, started: server.running.started }), { mode: 0o600 }), null);
+        // UI-D10: the marker names the command's group as it starts; a server killed meanwhile leaves it behind.
+        if (claim.marker) recordGroup(server, claim.marker, pgid);
       },
       onOutput: (text) => {
         file.write(text);
@@ -258,13 +324,11 @@ const run = async (server, action, response) => {
     await finished(file).catch(() => {});
     // UI-F19: the end goes out whatever the browser's pace: it is small, and holds the exit status.
     const offer = offerFor(server, action, result);
-    // Nothing runs any more once the page says so: the marker goes, and the next action is admitted.
-    quietly(() => rmSync(`${server.runs}/${RUNNING_MARKER}`, { force: true }), null);
-    server.running = null;
+    // Nothing runs any more once the page says so.
+    releaseRun(server);
     if (!response.destroyed) response.end(runPageEnd({ ...result, ...(fileError ? { fileError } : {}), pageSkipped: page.skipped() }, offer));
   } finally {
-    quietly(() => rmSync(`${server.runs}/${RUNNING_MARKER}`, { force: true }), null);
-    server.running = null;
+    releaseRun(server);
     server.afterRun?.();
   }
 };
@@ -336,9 +400,11 @@ const answerClientError = (error, socket) => {
 /**
  * UI-R1: serves the interface until the process is stopped. Resolves to an exit code when the server can't start.
  * @param {object} config the host's configuration (ops/lib/config.mjs)
- * @param {{port: number, say: (line: string) => void, complain: (line: string) => void}} options
+ * @param {{port: number, say: (line: string) => void, complain: (line: string) => void, nbsScript?: string, runs?: string,
+ *   handleSignals?: boolean, onReady?: (server: import("node:http").Server) => void}} options the last four for tests:
+ *   another script in place of ops/nbs.mjs, another runs folder, no signal handlers, the server once listening
  */
-export const serveUi = (config, { port, say, complain }) =>
+export const serveUi = (config, { port, say, complain, nbsScript = NBS, runs, handleSignals = true, onReady }) =>
   new Promise((resolve) => {
     // UI-R6, UI-R9, UI-R10: the server's state: its secrets, the folder of its run files, the command running.
     const state = {
@@ -347,7 +413,9 @@ export const serveUi = (config, { port, say, complain }) =>
       complain,
       secret: randomBytes(24).toString("base64url"),
       formToken: randomBytes(24).toString("base64url"),
-      runs: runsDir(process.env, homedir()),
+      runs: runs ?? runsDir(process.env, homedir()),
+      nbsScript,
+      bootId: readBootId(),
       running: null,
       afterRun: null,
       // UI-R7: the real runs offered, by one-time token.
@@ -374,10 +442,12 @@ export const serveUi = (config, { port, say, complain }) =>
         setImmediate(() => process.exit(0));
       };
     };
-    process.on("SIGINT", quit);
-    process.on("SIGTERM", quit);
-    // The terminal closed: nobody can press Ctrl-C again, so the command gets its time to end, as after one Ctrl-C.
-    process.on("SIGHUP", quit);
+    if (handleSignals) {
+      process.on("SIGINT", quit);
+      process.on("SIGTERM", quit);
+      // The terminal closed: nobody can press Ctrl-C again, so the command gets its time to end, as after one Ctrl-C.
+      process.on("SIGHUP", quit);
+    }
     server.on("clientError", answerClientError);
     server.on("error", (error) => {
       complain(
@@ -390,5 +460,6 @@ export const serveUi = (config, { port, say, complain }) =>
     server.listen(port, UI_ADDRESS, () => {
       say(`nbs ui for ${config.hostName}: open http://${UI_ADDRESS}:${port}/?key=${state.secret}`);
       say("Only this machine can reach it, and only with that address. Ctrl-C stops it.");
+      onReady?.(server);
     });
   });

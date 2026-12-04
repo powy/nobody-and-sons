@@ -1,7 +1,7 @@
 // Interface V1, actions (spec docs/specs/UI-review-interface.md, UI-S2): which nbs command a button runs, the checks
 // of a POST, the run page and the run files. Pure: the server (ops/lib/ui-server.mjs) does the I/O.
 import { timingSafeEqual } from "node:crypto";
-import { factorySteps, parseGithubAddress, projectSteps } from "./nbs-plan.mjs";
+import { factorySteps, parseGithubAddress, projectFor, projectSteps } from "./nbs-plan.mjs";
 import { STEPS, shellLine, stepInvocation } from "./nbs-steps.mjs";
 import { UI_ADDRESS, escapeHtml, page, pageHead } from "./ui.mjs";
 
@@ -40,8 +40,10 @@ const resolveTarget = (kind, target, projects) => {
   }
   const address = typeof target === "string" ? parseGithubAddress(target.trim()) : null;
   if (!address) return { error: "not a GitHub address (owner/repo)" };
-  const declared = projects.find((project) => project.owner === address.owner && project.repo === address.repo);
-  return { words: [`${address.owner}/${address.repo}`], fileTarget: `${address.owner}-${address.repo}`, projectName: declared?.name ?? address.repo };
+  // UI-F20: the project as nbs itself finds it (CMD-R6: case doesn't matter), so the sudo lines name the same one.
+  const withRepo = projects.filter((project) => project.owner && project.repo);
+  const found = projectFor({ hostName: "", projects: withRepo }, `${address.owner}/${address.repo}`);
+  return { words: [`${address.owner}/${address.repo}`], fileTarget: `${address.owner}-${address.repo}`, projectName: found.ok ? found.project.name : address.repo.toLowerCase() };
 };
 
 /**
@@ -238,26 +240,45 @@ export const startReal = (pending, running, token, context) => {
   const admitted = admitRun(running);
   if (!admitted.ok) return { ...admitted, pending };
   const redeemed = redeemRealToken(pending, token, context);
-  return redeemed.ok ? redeemed : { ok: false, status: 403, error: redeemed.error, pending };
+  // UI-F23: a real run ends every other offer: the plans they showed may no longer hold once it has run.
+  return redeemed.ok ? { ...redeemed, pending: new Map() } : { ok: false, status: 403, error: redeemed.error, pending };
 };
 
 /** UI-D10: the file, in the runs folder, naming the process group of the command running (never served: not a run file). */
 export const RUNNING_MARKER = "running.json";
 
 /**
- * UI-D10: the command a marker names, when its process group still lives: left by a server that was killed outright,
- * it still counts as running (one at a time, UI-R9). Null when there is none, it has ended, or the file is not one.
+ * UI-D10: the command a marker names, while it may still run: from this boot, and either the server that wrote it or
+ * the command's group leader still alive as the very process recorded (same start time: a process ID reused after a
+ * reboot or a wrap-around never counts). Left by a killed server, it still counts as running (one at a time, UI-R9);
+ * past the time limit (UI-D9) it is `overdue`, for the server to stop. Null when there is none or the file isn't one.
  * @param {string|null} text the marker's content
- * @param {(pgid: number) => boolean} isAlive
+ * @param {{bootId: string, startTimeOf: (pid: number) => string|null, now: number, markerPath: string}} probe
+ * @returns {{label: string, started: string, pgid: number|null, overdue: boolean} | null}
  */
-export const runningFromMarker = (text, isAlive) => {
+export const runningFromMarker = (text, { bootId, startTimeOf, now, markerPath }) => {
   let marker;
   try {
     marker = JSON.parse(text ?? "");
   } catch {
     return null;
   }
-  const valid = Number.isInteger(marker?.pgid) && marker.pgid > 1 && typeof marker.label === "string" && typeof marker.started === "string";
-  if (!valid || !isAlive(marker.pgid)) return null;
-  return { label: marker.label, started: `${marker.started}, left by an earlier nbs ui that was stopped (process group ${marker.pgid})` };
+  const pid = (value) => Number.isInteger(value) && value > 1;
+  const valid =
+    typeof marker?.label === "string" &&
+    typeof marker.started === "string" &&
+    typeof marker.bootId === "string" &&
+    pid(marker.holder?.pid) &&
+    (marker.pgid === null || pid(marker.pgid));
+  if (!valid || marker.bootId !== bootId) return null;
+  const holderAlive = startTimeOf(marker.holder.pid) === marker.holder.start;
+  const leaderAlive = marker.pgid !== null && startTimeOf(marker.pgid) === marker.pgidStart;
+  if (!holderAlive && !leaderAlive) return null;
+  const overdue = leaderAlive && !holderAlive && now - Date.parse(marker.started) > RUN_TIMEOUT_MINUTES * 60 * 1000;
+  return {
+    label: marker.label,
+    started: holderAlive ? marker.started : `${marker.started}, left by an earlier nbs ui that was stopped (${markerPath} names it)`,
+    pgid: leaderAlive ? marker.pgid : null,
+    overdue,
+  };
 };
