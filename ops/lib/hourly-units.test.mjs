@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ENGINE_LINK, HOURLY_SERVICE_PATH, HOURLY_TIMER_PATH, engineDigest, engineFolder, hourlyServiceUnit, hourlyTimerUnit, isEngineFile, planHourlyService } from "./hourly-units.mjs";
 
-const config = { hostName: "box", root: "/srv/nbs" };
+const config = { hostName: "box", root: "/srv/x" };
 
 test("HRLY-R5: the service: oneshot as factory, the factory's Node on the installed engine, the host named", () => {
   const unit = hourlyServiceUnit(config);
@@ -15,7 +15,7 @@ test("HRLY-R5: the service: oneshot as factory, the factory's Node on the instal
 test("HRLY-R5: the service is limited in time and sandboxed: only the factory's root folder is writable", () => {
   const unit = hourlyServiceUnit(config);
   assert.match(unit, /^TimeoutStartSec=15min$/m);
-  for (const line of ["NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "ReadWritePaths=/srv/nbs"]) assert.match(unit, new RegExp(`^${line}$`, "m"));
+  for (const line of ["NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "ReadWritePaths=/srv/x"]) assert.match(unit, new RegExp(`^${line}$`, "m"));
 });
 
 test("HRLY-R5: the timer: hourly, persistent, wanted by timers.target", () => {
@@ -59,6 +59,12 @@ test("HRLY-R5, HRLY-D4: a fresh host: engine copied, link pointed, units written
   assert.equal(plan.actions[0].source, "/home/me/nbs");
   assert.equal(plan.actions[0].target, engineFolder(digest));
   assert.deepEqual(plan.actions[0].files, ["ops/hourly.mjs"]);
+  // Root's, readable by all, whatever the umask or the checkout's modes.
+  assert.equal(plan.actions[0].owner, "root");
+  assert.equal(plan.actions[0].dirMode, 0o755);
+  assert.equal(plan.actions[0].fileMode, 0o644);
+  // Copied into a staging folder, renamed into place: an interrupted copy never leaves a half-filled engine folder.
+  assert.equal(plan.actions[0].staging, `${engineFolder(digest)}.nbs-new`);
   assert.deepEqual(plan.actions[1], { type: "pointLink", link: ENGINE_LINK, target: engineFolder(digest).split("/").pop() });
 });
 

@@ -380,26 +380,35 @@ step("DEV-R7: from the test VM, a branch of an allowed type goes through the gat
 });
 
 // HRLY-S1: the copy's review queue, written by a pass run as factory, lists the branch the test VM pushed.
+const systemctl = (...args) => spawnSync("systemctl", args, { encoding: "utf8" }).stdout.trim();
+
 step("HRLY-R1, HRLY-R4, HRLY-R5: an hourly pass as factory, by hand and by its service, writes to-review.md, listing the branch pushed from the test VM", () => {
-  // factory can't enter agent's home: the pass runs from a copy of the engine it can read, as it will from the
-  // running factory's sources on a host.
-  const engine = mkdtempSync("/tmp/nbs-engine-");
-  chmodSync(engine, 0o755);
-  for (const folder of ["ops", "config"]) cpSync(join(REPO, folder), join(engine, folder), { recursive: true });
+  // The timer's own passes would take the lock or write the queue during the checks: held off for the step.
+  assertRan(sudo(["systemctl", "stop", "nbs-hourly.timer"]), "stop the timer");
   try {
-    // With the factory's own Node (ADR-0004), as the service runs it: this test's Node may sit in agent's home.
-    assertRan(asFactory(NODE_BIN, join(engine, "ops", "hourly.mjs")), "hourly pass as factory");
+    hourlyChecks();
   } finally {
-    rmSync(engine, { recursive: true, force: true });
+    sudo(["systemctl", "start", "nbs-hourly.timer"]);
   }
+  removeGateBranches();
+});
+
+const hourlyChecks = () => {
+  while (systemctl("is-active", "nbs-hourly.service") === "activating") spawnSync("sleep", ["1"]);
+  // factory can't enter agent's home: by hand too, the pass runs from the installed engine (HRLY-D4), with the
+  // factory's own Node (ADR-0004).
+  assertRan(asFactory(NODE_BIN, "/opt/nbs/engine/ops/hourly.mjs"), "hourly pass as factory");
   const queue = asFactory("cat", join(config.root, "index", "to-review.md"));
   assertRan(queue, "read to-review.md");
   assert.ok(queue.stdout.split("\n").some((line) => line.startsWith(`| ${gateBranch} | 1 |`)), queue.stdout);
   // HRLY-R5, HRLY-D4: install-host installed the engine, the service and its timer; the service runs a pass.
-  const systemctl = (...args) => spawnSync("systemctl", args, { encoding: "utf8" }).stdout.trim();
   assert.equal(systemctl("is-enabled", "nbs-hourly.timer"), "enabled");
   assert.equal(systemctl("is-active", "nbs-hourly.timer"), "active");
-  assert.ok(existsSync("/opt/nbs/engine/ops/hourly.mjs"), "no installed engine");
+  // The engine: root's, readable by factory, not writable by it (nor /opt/nbs above it).
+  const engine = realpathSync("/opt/nbs/engine");
+  assert.equal(sudo(["stat", "-c", "%U", engine]).stdout.trim(), "root");
+  assert.equal(asFactory("test", "-r", join(engine, "ops", "hourly.mjs")).status, 0, "factory can't read the engine");
+  for (const path of [engine, join(engine, "ops"), join(engine, "ops", "hourly.mjs"), "/opt/nbs"]) assert.notEqual(asFactory("test", "-w", path).status, 0, `factory can write ${path}`);
   assertRan(asFactory("rm", "-f", join(config.root, "index", "to-review.md")), "clear the queue");
   assertRan(sudo(["systemctl", "start", "nbs-hourly.service"]), "start nbs-hourly.service");
   assert.equal(systemctl("show", "nbs-hourly.service", "--property=Result", "--value"), "success");
@@ -410,8 +419,7 @@ step("HRLY-R1, HRLY-R4, HRLY-R5: an hourly pass as factory, by hand and by its s
   const refused = spawnSync(process.execPath, ["ops/hourly.mjs"], { cwd: REPO, encoding: "utf8" });
   assert.notEqual(refused.status, 0);
   assert.match(refused.stderr, /sudo -u factory/);
-  removeGateBranches();
-});
+};
 
 // DEV-D11: a stand-in for a LAN machine, in a network namespace of the dev VM joined by a veth pair: traffic to it
 // goes through the copy's forward rules (VM-R5: nothing to the LAN) and never leaves the dev VM. Removed after the run.
