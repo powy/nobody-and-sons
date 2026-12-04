@@ -107,3 +107,6 @@ export const serveUi = (config, { port, say, complain }) =>
       say("Only this machine can reach it, and only with that address. Ctrl-C stops it.");
     });
   });
+
+// UI-S2 stub.
+export const runChild = async () => ({ status: null });

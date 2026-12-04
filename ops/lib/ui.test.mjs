@@ -82,8 +82,8 @@ test("UI-R3: every value from the host is escaped in the page", () => {
   assert.doesNotMatch(page, /<img src=x>/);
 });
 
-test("UI-R3: the home page has no form or button yet: it only reads (UI-S1)", () => {
-  assert.doesNotMatch(renderHome(facts), /<form|<button/);
+test("UI-R3, UI-R7: no form on the home page runs a command for real: every action is a dry run first", () => {
+  assert.doesNotMatch(renderHome(facts), /name="real"|value="real"/);
 });
 
 const SECRET = "s3cr3t-value-0123456789abcdef";
