@@ -20,12 +20,11 @@ before(() => {
   const root = join(scratch, "srv");
   execFileSync("mkdir", ["-p", join(root, "index")]);
   const work = join(scratch, "work");
-  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "init.defaultBranch=main", ...args], { cwd: work, encoding: "utf8", env: { ...process.env, ...commitDate } });
-  // The queue sorts by committer date (%ct): set it, not only the author's.
+  // Every commit at a fixed time: the queue sorts by committer date (HRLY-R4, %ct), never by chance.
   let commitDate = {};
+  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "init.defaultBranch=main", ...args], { cwd: work, encoding: "utf8", env: { ...process.env, ...commitDate } });
   execFileSync("mkdir", ["-p", work]);
   git("init", "--quiet");
-  // Every commit at a fixed time: the queue sorts by committer date (HRLY-R4), never by chance.
   commitDate = { GIT_COMMITTER_DATE: "2026-11-30T10:00:00Z", GIT_AUTHOR_DATE: "2026-11-30T10:00:00Z" };
   git("commit", "--quiet", "--allow-empty", "-m", "init");
   git("switch", "--quiet", "-c", "feat/old");
