@@ -1,6 +1,6 @@
 // Pure core of ops/hourly.mjs (spec docs/specs/HRLY-hourly-service.md): its command line, who may run it, its lock.
 import { parseArgs } from "node:util";
-import { FACTORY } from "./layout.mjs";
+import { FACTORY, NODE_BIN } from "./layout.mjs";
 
 /** HRLY-R2: the lock file, in the factory's root folder. */
 export const LOCK_FILE = "hourly.lock";
@@ -15,9 +15,14 @@ export const parseHourlyArgs = (args) => {
   }
 };
 
-/** HRLY-R1: why this user can't run a pass, or null. */
-export const userRefusal = (user) =>
-  user === FACTORY ? null : `a pass runs as ${FACTORY}, which owns the mailboxes and the index: sudo -u ${FACTORY} "$(command -v node)" ops/hourly.mjs`;
+/**
+ * HRLY-R1: why this user can't run a pass, or null; the command names the factory's Node (ADR-0004) and this script,
+ * which must sit where factory can read it (not in a home folder).
+ */
+export const userRefusal = (user, scriptPath) =>
+  user === FACTORY
+    ? null
+    : `a pass runs as ${FACTORY}, which owns the mailboxes and the index: sudo -u ${FACTORY} ${NODE_BIN} ${scriptPath} (from a checkout factory can read)`;
 
 /**
  * HRLY-R2, HRLY-D3: the pass holding the lock, while it still runs as recorded (this boot, same start time); null for
