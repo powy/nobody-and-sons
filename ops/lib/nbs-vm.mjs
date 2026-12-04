@@ -2,9 +2,9 @@
 // and runs commands in the VM. Runs as the user, through libvirt (group libvirt) and SSH to agent@<vm>.
 // VM-D16: everything the VM prints is captured and made printable before it reaches the terminal.
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { parsePoolPath } from "./base-image-plan.mjs";
-import { vmPaths } from "./create-vm-plan.mjs";
+import { newestBaseImage, vmPaths } from "./create-vm-plan.mjs";
 import { quietly } from "./host.mjs";
 import { LIBVIRT_URI, domainAddress, tool, toolEnvironment } from "./libvirt.mjs";
 import { parseMemAvailableKiB, parseVmProbe, vmProbeScript } from "./nbs-vm-plan.mjs";
@@ -157,4 +157,14 @@ export const shutDownVm = async (name, timeoutMinutes) => {
     if (domainState === null) throw new Error(`${name} disappeared from libvirt while it shut down`);
   }
   return false;
+};
+
+// CMD-R5, UI-R3: whether the pool holds no published base image; null with the reason when it can't be read (no virsh, no pool).
+export const observeBaseImage = (pool) => {
+  try {
+    const path = parsePoolPath(tool("virsh", ["--connect", LIBVIRT_URI, "pool-dumpxml", pool], { quiet: true }));
+    return path ? { noBaseImage: newestBaseImage(readdirSync(path)) === null } : { noBaseImage: null, error: `pool ${pool} has no folder` };
+  } catch (error) {
+    return { noBaseImage: null, error: lastLine(error.stderr) || error.message };
+  }
 };

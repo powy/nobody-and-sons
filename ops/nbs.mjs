@@ -5,18 +5,16 @@
 //
 // Usage: node ops/nbs.mjs <command> [--host <name>] [--dry-run]   (node ops/nbs.mjs --help)
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync } from "node:fs";
 import { hostname } from "node:os";
 import { fileURLToPath } from "node:url";
-import { parsePoolPath } from "./lib/base-image-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
-import { newestBaseImage } from "./lib/create-vm-plan.mjs";
 import { NODE_BIN } from "./lib/layout.mjs";
-import { LIBVIRT_URI, tool } from "./lib/libvirt.mjs";
 import { USAGE, baseImageDecision, declaredProject, factorySteps, parseCommandLine, projectFor, projectSteps, rootRefusal } from "./lib/nbs-plan.mjs";
 import { runSteps } from "./lib/nbs-run.mjs";
+import { serveUi } from "./lib/ui-server.mjs";
 import { formatCommand, shellLine, stepInvocation } from "./lib/nbs-steps.mjs";
-import { observeDomain, observeHost, probeVm, runInVm, shutDownVm, startVm, vmAccess, waitForSsh } from "./lib/nbs-vm.mjs";
+import { observeBaseImage, observeDomain, observeHost, probeVm, runInVm, shutDownVm, startVm, vmAccess, waitForSsh } from "./lib/nbs-vm.mjs";
 import { parseNotPushed, planStartHost, planStartVm, planStopHost, planStopVm, shutdownTimeoutStop } from "./lib/nbs-vm-plan.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { applyPlan } from "./lib/host.mjs";
@@ -25,17 +23,6 @@ import { vmName } from "./lib/vm-content.mjs";
 const repoDir = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 const say = (line) => console.log(line);
 
-const firstLine = (error) => (error.stderr?.toString() || error.message).trim().split("\n")[0];
-
-// CMD-R5: whether the pool holds no published base image; null with the reason when it can't be read (no virsh, no pool).
-const observeNoBaseImage = (pool) => {
-  try {
-    const path = parsePoolPath(tool("virsh", ["--connect", LIBVIRT_URI, "pool-dumpxml", pool], { quiet: true }));
-    return path ? { noBaseImage: newestBaseImage(readdirSync(path)) === null } : { noBaseImage: null, error: `pool ${pool} has no folder` };
-  } catch (error) {
-    return { noBaseImage: null, error: firstLine(error) };
-  }
-};
 
 // CMD-R3: the factory's Node once install-host has put it in place, read when each step is prepared.
 const factoryNode = () => (existsSync(NODE_BIN) ? NODE_BIN : null);
@@ -233,6 +220,7 @@ const main = async () => {
     return 1;
   }
   const { dryRun, host } = commandLine;
+  if (commandLine.command === "ui") return serveUi(loaded.config, { port: commandLine.port, say });
   if (commandLine.command === "start" || commandLine.command === "stop") {
     const found = declaredProject(loaded.config, commandLine.target);
     if (!found.ok) {
@@ -246,7 +234,7 @@ const main = async () => {
   const prepare = (step) => () => {
     const invocation = stepInvocation(step, { repoDir, userNode: process.execPath, factoryNode: factoryNode(), host, dryRun });
     if (step.step !== "build-base-image") return invocation;
-    const pool = observeNoBaseImage(loaded.config.libvirtPool);
+    const pool = observeBaseImage(loaded.config.libvirtPool);
     const decision = baseImageDecision(pool.noBaseImage, dryRun, pool.error);
     return decision.run ? invocation : { name: invocation.name, ...(decision.skip ? { skip: decision.skip } : { stop: decision.stop }) };
   };

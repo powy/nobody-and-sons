@@ -64,7 +64,7 @@ Feature flag: none — each slice adds a command or a page that nothing else use
 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| UI-S1 | `nbs ui`: the server and the read-only home page, behind its launch secret | UI-R1, R2, R3, R11, R12 | Usable alone (read-only) | | none | todo |
+| UI-S1 | `nbs ui`: the server and the read-only home page, behind its launch secret | UI-R1, R2, R3, R11, R12 | Usable alone (read-only) | branch `feat/ui-server` | none | in review |
 | UI-S2 | Dry runs from the page, streamed, their output kept | UI-R4, R5, R6, R9, R10 | Usable alone (only `--dry-run`) | | none | todo |
 | UI-S3 | Real runs after a dry run; root commands shown | UI-R7, R8 | Usable alone | | none | todo |
 | ~~UI-S4~~ | ~~Run output kept and linked~~ (removed: merged into S2, so output is kept before any real run exists; spec gate) | | | | | |

@@ -2,6 +2,7 @@
 // the command line, and the steps each command composes.
 import { parseArgs } from "node:util";
 import { GITHUB_OWNER_PATTERN, GITHUB_REPO_PATTERN, PROJECT_NAME, PROJECT_NAME_RULE } from "./config.mjs";
+import { DEFAULT_UI_PORT } from "./ui.mjs";
 
 export const USAGE = [
   "Usage: node ops/nbs.mjs <command> [--host <name>] [--dry-run]",
@@ -9,6 +10,7 @@ export const USAGE = [
   "  project init|update <owner/repo|name>    set up or update a project (add-project, create-vm, authorize-vm, provision-vm)",
   "  start <project>                          start the work: the VM (if memory allows), main updated, the director",
   "  stop <project>                           stop the work: the director, its branches pushed to the host, logs pulled, VM shut down",
+  "  ui [--port <n>]                          the interface on http://127.0.0.1:<n> (default 8738): every project's state",
   "",
   "Each command runs the scripts in ops/ in order, printing each one; run it again after fixing a stop.",
   "Steps that need root run through sudo. --dry-run runs every step's own --dry-run, as you, and changes nothing.",
@@ -21,6 +23,8 @@ const COMMANDS = {
   project: { actions: ["init", "update"], target: "a GitHub address (owner/repo) or a project name" },
   start: { target: "a project name" },
   stop: { target: "a project name" },
+  // UI-R1: the interface; it changes nothing by itself (its actions have their own dry run, UI-Q6).
+  ui: { port: true, noDryRun: true },
 };
 
 /**
@@ -29,10 +33,17 @@ const COMMANDS = {
  * @returns {{ok: true, help: true} | {ok: true, help: false, command: string, action?: string, target?: string, host?: string, dryRun: boolean}
  *   | {ok: false, error: string}}
  */
+// UI-R1: the port of nbs ui, the default when absent; undefined when not a port number.
+const parsePort = (text) => {
+  if (text === undefined) return DEFAULT_UI_PORT;
+  const port = /^[0-9]{1,5}$/.test(text) ? Number(text) : 0;
+  return port >= 1 && port <= 65535 ? port : undefined;
+};
+
 export const parseCommandLine = (args) => {
   let parsed;
   try {
-    parsed = parseArgs({ args, allowPositionals: true, options: { host: { type: "string" }, "dry-run": { type: "boolean" }, help: { type: "boolean", short: "h" } } });
+    parsed = parseArgs({ args, allowPositionals: true, options: { host: { type: "string" }, "dry-run": { type: "boolean" }, port: { type: "string" }, help: { type: "boolean", short: "h" } } });
   } catch (error) {
     return { ok: false, error: error.message };
   }
@@ -48,7 +59,20 @@ export const parseCommandLine = (args) => {
   const named = [command, action].filter(Boolean).join(" ");
   if (spec.target && !target) return { ok: false, error: `nbs ${named} expects ${spec.target}` };
   if (extra.length) return { ok: false, error: `unexpected argument: ${extra[0]}` };
-  return { ok: true, help: false, command, ...(action ? { action } : {}), ...(target ? { target } : {}), host: values.host, dryRun: Boolean(values["dry-run"]) };
+  if (values.port !== undefined && !spec.port) return { ok: false, error: `nbs ${named} has no --port` };
+  if (values["dry-run"] && spec.noDryRun) return { ok: false, error: `nbs ${named} has no --dry-run: it changes nothing by itself` };
+  const port = spec.port ? parsePort(values.port) : null;
+  if (port === undefined) return { ok: false, error: "--port expects a number from 1 to 65535" };
+  return {
+    ok: true,
+    help: false,
+    command,
+    ...(action ? { action } : {}),
+    ...(target ? { target } : {}),
+    ...(port ? { port } : {}),
+    host: values.host,
+    dryRun: Boolean(values["dry-run"]),
+  };
 };
 
 /** CMD-R3: why nbs refuses to run as this user id, or null. */
