@@ -15,7 +15,7 @@ VM disks are large, need an SSD with a Linux filesystem, and are rebuildable; lo
   <parent>/
     nobody-and-sons-instance/        the factory running on this machine: a plain folder, not a repo
       sources/                       the engine checkout root runs, on main only, updated after a merge
-      settings/                      the private instance repo (ADR-0006): host settings, later the archive
+      data/                          the private instance repo `nobody-and-sons-data` (ADR-0006): host settings, readable archive
     nobody-and-sons-ws/              only for developing the factory: a project workspace like the others
     <project>-ws/                    the user's
       <project>/                     the user's checkout
@@ -41,9 +41,9 @@ VM disks are large, need an SSD with a Linux filesystem, and are rebuildable; lo
 - **Names:** `<project>-ws/`, `development-buffer.git` (a bare repo's name ends in `.git`), `development-logs` (to confirm), `<project>-vm-development`. Existing folders on this host (`/scald/projects/<project>/`) are renamed after the night run, from a session started outside them; `CONTRIBUTING.md` follows.
 - **Distributions:** not a workspace question; any Linux with KVM and libvirt (ADR-0013).
 
-- **Running and developing the factory are apart:** `nobody-and-sons-instance/` next to the workspaces holds two repos side by side, `sources/` (the engine as the host runs it, only `main`) and `settings/` (the instance repo), never one repo inside another. `nobody-and-sons-ws/` is only for development, so a branch under review never runs as root. The whole instance folder follows INST-R5: nothing in it or above it is owned or writable by `factory`.
+- **Running and developing the factory are apart:** `nobody-and-sons-instance/` next to the workspaces holds two repos side by side, `sources/` (the engine as the host runs it, only `main`) and `data/` (the instance repo), never one repo inside another. `nobody-and-sons-ws/` is only for development, so a branch under review never runs as root. The whole instance folder follows INST-R5: nothing in it or above it is owned or writable by `factory`.
 
-- **The archive's online copy, split by kind:** the small, readable part (director state, pre-PR and meeting reports, `to-review.md`) goes into `settings/archive/` and is pushed as ADR-0006 planned; the raw logs go to an encrypted file backup (e.g. `restic`) toward online storage, mirroring the workspaces' folders, never into Git. Which storage, and where its password lives, is settled with the hourly service (step 6). Why: Git handles large growing logs badly (repo size, slow clones, every machine pulling them), and raw logs may hold code or test keys, so they are encrypted before leaving the machine.
+- **The archive's online copy, split by kind:** the small, readable part (director state, pre-PR and meeting reports, `to-review.md`) goes into `data/archive/` and is pushed as ADR-0006 planned; the raw logs go to an encrypted file backup (e.g. `restic`) toward online storage, mirroring the workspaces' folders, never into Git. Which storage, and where its password lives, is settled with the hourly service (step 6). Why: Git handles large growing logs badly (repo size, slow clones, every machine pulling them), and raw logs may hold code or test keys, so they are encrypted before leaving the machine.
 
 ## Alternatives considered
 - **Keep one tree per kind of data** (`/srv/nbs/` for repos and archive, one pool for all disks): what exists, but one project is spread over four places, and the disks can't follow a project to another SSD.

@@ -91,7 +91,7 @@ One workspace per project, next to the running factory ([ADR-0010](adr/0010-per-
 <parent>/                                  per host (an SSD, ext4 or XFS)
   nobody-and-sons-instance/                the factory running on this machine (the user's)
     sources/                               the engine as root runs it: main only
-    settings/                              private instance repo: host settings, archive of readable files
+    data/                                  private instance repo: host settings, archive of readable files
   nobody-and-sons-ws/                      developing the factory: a workspace like the others
   <project>-ws/                            the user's
     <project>/                             the user's checkout
@@ -103,7 +103,7 @@ One workspace per project, next to the running factory ([ADR-0010](adr/0010-per-
 
 - What gets merged lives in Git (code, specs, ADRs, kit reports when they add something). The pre-PR report and raw logs live in the archive.
 - Hourly service on the host (`factory` account): rsync from the VMs without deletion, ccusage, index, push `--all --tags` of the mailboxes to `<project>-nbs-backup`. Never `--mirror`. Lock file; an unreachable VM is skipped.
-- The installation's own data lives in one private **instance repo** (`settings/`), written only by the user ([ADR-0006](adr/0006-instance-repo.md)): the host settings and the readable archive (director state, reports, `to-review.md`). A job running as the user copies them in and pushes; `factory` has no access to it.
+- The installation's own data lives in one private **instance repo** (`data/`, `nobody-and-sons-data` on GitHub), written only by the user ([ADR-0006](adr/0006-instance-repo.md)): the host settings and the readable archive (director state, reports, `to-review.md`). A job running as the user copies them in and pushes; `factory` has no access to it.
 - Raw logs go to an encrypted file backup toward online storage, mirroring the workspaces, never into Git; storage chosen with step 6 (ADR-0010). Backups exclude the VM disks; the base image stays shared.
 - Deferred: long-term backup.
 
