@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseCommandLine } from "./nbs-plan.mjs";
-import { branchesToPush, parseVmProbe, planStopHost, planStopVm, shutdownTimeoutStop, vmProbeScript } from "./nbs-vm-plan.mjs";
+import { branchesToPush, parseNotPushed, parseVmProbe, planStartVm, planStopHost, planStopVm, shutdownTimeoutStop, vmProbeScript } from "./nbs-vm-plan.mjs";
 
 const shop = { name: "shop", vm: { memoryGiB: 4 } };
 const vm = (fields) => ({ repo: true, goals: true, director: false, branch: "main", clean: true, branches: [], ...fields });
@@ -36,9 +36,9 @@ test("CMD-R8: a running VM is reached over SSH first", () => {
 test("CMD-R8: the probe lists the local branches, and the answer is read into a list", () => {
   assert.match(vmProbeScript("shop"), /for-each-ref/);
   assert.match(vmProbeScript("shop"), /branches=/);
-  const answer = ["repo=yes", "goals=yes", "director=no", "branch=main", "clean=yes", "branches=main feat/a fix/b"].join("\n");
+  const answer = ["repo=yes", "goals=yes", "director=no", "branch=main", "clean=yes", "branches=refs/heads/main refs/heads/feat/a refs/heads/fix/b"].join("\n");
   assert.deepEqual(parseVmProbe(answer).value.branches, ["main", "feat/a", "fix/b"]);
-  assert.deepEqual(parseVmProbe(answer.replace("branches=main feat/a fix/b", "branches=")).value.branches, []);
+  assert.deepEqual(parseVmProbe(answer.replace("branches=refs/heads/main refs/heads/feat/a refs/heads/fix/b", "branches=")).value.branches, []);
 });
 
 test("CMD-R8: an answer without the branches line (an S3 probe) still parses, and stop then pushes nothing", () => {
@@ -49,9 +49,16 @@ test("CMD-R8: an answer without the branches line (an S3 probe) still parses, an
   assert.equal(plan.actions.some((action) => action.type === "pushBranches"), false);
 });
 
-test("CMD-R8, VM-D16: a branch list with a name that isn't a plain ref is refused", () => {
-  const answer = ["repo=yes", "goals=yes", "director=no", "branch=main", "clean=yes", "branches=main feat/$(x)"].join("\n");
-  assert.equal(parseVmProbe(answer).ok, false);
+test("CMD-R8, VM-D16: a branch with an unusual name is left out and only counted: it never blocks start or stop", () => {
+  const answer = ["repo=yes", "goals=yes", "director=no", "branch=main", "clean=yes", "branches=refs/heads/main refs/heads/feat/$(x) refs/heads/feat/a"].join("\n");
+  const parsed = parseVmProbe(answer);
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.value.branches, ["main", "feat/a"]);
+  assert.equal(parsed.value.unreadableBranches, 1);
+  const notes = planStopVm(shop, parsed.value).notes.join("\n");
+  assert.match(notes, /1 more branch/);
+  assert.doesNotMatch(notes, /\$\(x\)/);
+  assert.notDeepEqual(planStartVm(shop, parsed.value).actions, []);
 });
 
 test("CMD-R8: only the pre-receive hook's branch types are pushed, never main", () => {
@@ -64,7 +71,9 @@ test("CMD-R8: a running director is stopped first: Ctrl-C twice, at most 60 s, t
   const plan = planStopVm(shop, vm({ director: true }));
   assert.equal(plan.actions[0].type, "stopDirector");
   const script = plan.actions[0].script;
-  assert.equal((script.match(/send-keys -t =?director-shop C-c/g) ?? []).length, 2, script);
+  // Two Ctrl-C at once (CMD-D5); a later pair only if Claude is still there after a few seconds.
+  const firstWait = script.indexOf("for ");
+  assert.equal((script.slice(0, firstWait).match(/send-keys -t =?director-shop C-c/g) ?? []).length, 2, script);
   assert.match(script, /60/);
   assert.match(script, /kill-session -t =?director-shop/);
 });
@@ -119,5 +128,42 @@ test("CMD-R8: a VM in another state (paused, crashed) stops with its state: work
 
 test("CMD-R8: without a director or branches to push, the logs are still pulled and the VM shut down", () => {
   const plan = planStopVm(shop, vm({}));
+  assert.deepEqual(plan.actions.map((action) => action.type), ["pullLogs", "shutdownVm"]);
+});
+
+test("CMD-R8: full ref names are listed, so a tag named like a branch can't change how it reads", () => {
+  assert.match(vmProbeScript("shop"), /%\(refname\)/);
+  assert.doesNotMatch(vmProbeScript("shop"), /refname:short/);
+});
+
+test("CMD-R8, CMD-D6: the push script reports what it couldn't push on one line the host reads back", () => {
+  assert.match(planStopVm(shop, vm({ branches: ["feat/a"] })).actions[0].script, /not-pushed=/);
+  assert.deepEqual(parseNotPushed("To nbs-host:x\nnot-pushed= feat/a fix/b\n"), ["feat/a", "fix/b"]);
+  assert.deepEqual(parseNotPushed("not-pushed=\n"), []);
+  assert.equal(parseNotPushed("no marker\n"), null);
+});
+
+test("CMD-R8: the timeout stop says the work was saved only when it was", () => {
+  assert.match(shutdownTimeoutStop("nbs-shop", 3, true), /pushed/);
+  assert.match(shutdownTimeoutStop("nbs-shop", 3, false), /not brought back/);
+});
+
+test("CMD-R8: a VM already shutting down (a rerun after the timeout) stops with wait-or-force advice, not resume", () => {
+  const stop = planStopHost({ project: shop, domainState: "in shutdown" }).stops.join("\n");
+  assert.match(stop, /already shutting down/);
+  assert.match(stop, /destroy nbs-shop/);
+  assert.doesNotMatch(stop, /resume/);
+});
+
+test("CMD-R8: libvirt unreachable gives the same advice as nbs start", () => {
+  assert.match(planStopHost({ project: shop, domainState: null, domainError: "x" }).stops.join("\n"), /log in again/);
+});
+
+test("CMD-R8: uncommitted changes are named in a note: they stay in the VM", () => {
+  assert.match(planStopVm(shop, vm({ clean: false, branch: "feat/a" })).notes.join("\n"), /uncommitted changes .*feat\/a/);
+});
+
+test("CMD-R8: a VM without a checkout still has its logs pulled and is shut down", () => {
+  const plan = planStopVm(shop, vm({ repo: false, branches: [] }));
   assert.deepEqual(plan.actions.map((action) => action.type), ["pullLogs", "shutdownVm"]);
 });

@@ -42,7 +42,7 @@ export const planStartHost = (facts) => {
   const name = vmName(facts.project.name);
   const wait = { type: "waitForSsh", name, timeoutMinutes: SSH_WAIT_MINUTES };
   // CMD-F16: libvirt unreachable is not "no VM": the advice differs.
-  if (facts.domainError) return { ...emptyPlan(), stops: [`cannot ask libvirt about ${name}: ${facts.domainError} (is your user in group libvirt? log in again after install-host added you)`] };
+  if (facts.domainError) return { ...emptyPlan(), stops: [libvirtStop(name, facts.domainError)] };
   if (facts.domainState === null) return { ...emptyPlan(), stops: [`${name} doesn't exist: run nbs project init first`] };
   if (facts.domainState === "running") return { ...emptyPlan(), actions: [wait] };
   if (facts.domainState !== "shut off") return { ...emptyPlan(), stops: [`${name} is ${facts.domainState}: bring it back to running or shut off by hand (virsh)`] };
@@ -53,6 +53,9 @@ export const planStartHost = (facts) => {
 const PROBE_KEYS = ["repo", "goals", "director", "branch", "clean"];
 const YES_NO = ["repo", "goals", "director", "clean"];
 const BRANCH_VALUE = /^[A-Za-z0-9._\/-]{0,200}$/;
+
+// CMD-F16: libvirt unreachable is not "no VM": the advice differs.
+const libvirtStop = (name, error) => `cannot ask libvirt about ${name}: ${error} (is your user in group libvirt? log in again after install-host added you)`;
 
 /**
  * CMD-R10: the read-only script nbs runs in the VM (as agent) to read its state: key=value lines.
@@ -67,7 +70,7 @@ export const vmProbeScript = (project) =>
     `echo "director=$(yes_no tmux has-session -t =${directorSession(project)})"`,
     `echo "branch=$(git -C ${project} symbolic-ref --short -q HEAD 2>/dev/null)"`,
     // CMD-F19: untracked files don't block a fast-forward (merge --ff-only refuses to overwrite one anyway).
-    `echo "branches=$(git -C ${project} for-each-ref --format='%(refname:short)' refs/heads/ 2>/dev/null | tr '\\n' ' ')"`,
+    `echo "branches=$(git -C ${project} for-each-ref --format='%(refname)' refs/heads/ 2>/dev/null | tr '\\n' ' ')"`,
     `echo "clean=$(if [ -z "$(git -C ${project} status --porcelain --untracked-files=no 2>/dev/null)" ]; then echo yes; else echo no; fi)"`,
   ].join("\n");
 
@@ -89,11 +92,20 @@ export const parseVmProbe = (text) => {
   if (notYesNo.length) return { ok: false, error: `the VM's answer has unexpected values for ${notYesNo.join(", ")}` };
   // VM-D16: a value from the VM is accepted only as a short, plain branch name.
   if (!BRANCH_VALUE.test(fields.branch)) return { ok: false, error: "the VM's answer has an unexpected branch name" };
-  // CMD-R8: the local branches, optional (nbs start doesn't need them); each a plain ref name (VM-D16).
-  const branches = "branches" in fields ? fields.branches.split(" ").filter(Boolean) : undefined;
-  if (branches?.some((name) => !BRANCH_VALUE.test(name))) return { ok: false, error: "the VM's answer has an unexpected branch name" };
-  const { branches: _listed, ...rest } = fields;
-  return { ok: true, value: { ...rest, ...Object.fromEntries(YES_NO.map((key) => [key, fields[key] === "yes"])), ...(branches ? { branches } : {}) } };
+  // CMD-R8, CMD-F31: the local branches (full ref names, so a tag of the same name can't blur them), optional.
+  // A name that isn't plain is only counted, never printed (VM-D16), and never blocks start or stop: the hook would
+  // refuse it anyway.
+  const listed = "branches" in fields ? fields.branches.split(" ").filter(Boolean).map((ref) => ref.replace(/^refs\/heads\//, "")) : null;
+  const branches = listed?.filter((name) => BRANCH_VALUE.test(name) && name !== "");
+  const { branches: _branchesLine, ...rest } = fields;
+  return {
+    ok: true,
+    value: {
+      ...rest,
+      ...Object.fromEntries(YES_NO.map((key) => [key, fields[key] === "yes"])),
+      ...(listed ? { branches, unreadableBranches: listed.length - branches.length } : {}),
+    },
+  };
 };
 
 // CMD-R7: main follows origin/main by fast-forward only; nothing else in the checkout changes.
@@ -131,7 +143,6 @@ export const planStartVm = (project, vm) => {
   return { ...emptyPlan(), actions: [update, start], notes: [...dirtyNote, join] };
 };
 
-
 /** CMD-R8: how long nbs stop waits for the director (Claude) to exit after Ctrl-C, and for the VM to power off. */
 const DIRECTOR_EXIT_SECONDS = 60;
 const SHUTDOWN_WAIT_MINUTES = 3;
@@ -155,9 +166,11 @@ export const branchesToPush = (branches) => {
  */
 export const planStopHost = (facts) => {
   const name = vmName(facts.project.name);
-  if (facts.domainError) return { ...emptyPlan(), stops: [`cannot ask libvirt about ${name}: ${facts.domainError} (is your user in group libvirt?)`] };
+  if (facts.domainError) return { ...emptyPlan(), stops: [libvirtStop(name, facts.domainError)] };
   if (facts.domainState === null) return { ...emptyPlan(), stops: [`${name} doesn't exist: run nbs project init first`] };
   if (facts.domainState === "shut off") return { ...emptyPlan(), notes: [`${name} is shut off, not running: nothing to stop`] };
+  // CMD-F35: a rerun after the shutdown timeout finds it shutting down.
+  if (facts.domainState === "in shutdown") return { ...emptyPlan(), stops: [`${name} is already shutting down: wait and run nbs stop again, or force it off yourself (unsaved data in the VM is lost): virsh --connect qemu:///system destroy ${name}`] };
   // CMD-D13: paused, crashed…: work may still be inside, so nbs doesn't call it stopped.
   if (facts.domainState !== "running") return { ...emptyPlan(), stops: [`${name} is ${facts.domainState}: bring it back to running (virsh resume, or start) to stop it with its work, or shut it off by hand`] };
   return { ...emptyPlan(), actions: [{ type: "waitForSsh", name, timeoutMinutes: SSH_WAIT_MINUTES }] };
@@ -165,13 +178,16 @@ export const planStopHost = (facts) => {
 
 // CMD-D5: Claude Code exits on two Ctrl-C; the session is closed once it has, or after the wait anyway.
 // The pane's command is a shell again once Claude has exited.
-const stopDirectorScript = (session) =>
+const stopDirectorScript = (session, seconds) =>
   [
+    // CMD-D5 (unverified until DEV-S4): the first Ctrl-C may only interrupt a running turn; the second, soon after, exits.
     `tmux send-keys -t =${session} C-c`,
-    `sleep 1`,
+    `sleep 0.3`,
     `tmux send-keys -t =${session} C-c`,
-    `for _ in $(seq ${DIRECTOR_EXIT_SECONDS}); do`,
+    `for second in $(seq ${seconds}); do`,
     `  case "$(tmux display-message -p -t =${session} '#{pane_current_command}' 2>/dev/null)" in bash|zsh|sh|fish|dash|"") break;; esac`,
+    // Still running after a few seconds: one more pair, in case the first only interrupted a turn.
+    `  if [ "$second" = 3 ]; then tmux send-keys -t =${session} C-c; sleep 0.3; tmux send-keys -t =${session} C-c; fi`,
     `  sleep 1`,
     `done`,
     `tmux kill-session -t =${session} 2>/dev/null || true`,
@@ -183,27 +199,42 @@ const pushBranchesScript = (project, branches) =>
     `cd ~/${project} || exit 1`,
     `refused=""`,
     ...branches.map((branch) => `git push origin "refs/heads/${branch}:refs/heads/${branch}" || refused="$refused ${branch}"`),
-    `if [ -n "$refused" ]; then echo "refused by the host:$refused" >&2; fi`,
+    // CMD-F32: one fixed line the host reads back; the names were checked before they reached this script.
+    `echo "not-pushed=$refused"`,
   ].join("\n");
 
 /**
  * CMD-R8, second half: the VM's side of nbs stop, from its probe (pure).
  * @param {{name: string}} project
- * @param {{director: boolean, branches: string[]}} vm
+ * @param {{director: boolean, branches?: string[], unreadableBranches?: number, branch?: string, clean?: boolean, repo?: boolean}} vm
  */
 export const planStopVm = (project, vm) => {
   const name = vmName(project.name);
   const { push, kept } = branchesToPush(vm.branches ?? []);
   const actions = [
-    ...(vm.director ? [{ type: "stopDirector", name, script: stopDirectorScript(directorSession(project.name)) }] : []),
-    ...(push.length ? [{ type: "pushBranches", name, script: pushBranchesScript(project.name, push) }] : []),
+    ...(vm.director ? [{ type: "stopDirector", name, seconds: DIRECTOR_EXIT_SECONDS, script: stopDirectorScript(directorSession(project.name), DIRECTOR_EXIT_SECONDS) }] : []),
+    ...(push.length ? [{ type: "pushBranches", name, branches: push, script: pushBranchesScript(project.name, push) }] : []),
     { type: "pullLogs", name, project: project.name },
     { type: "shutdownVm", name, timeoutMinutes: SHUTDOWN_WAIT_MINUTES },
   ];
-  const notes = kept.length ? [`these branches stay in ${name}, the host's hook refuses their names: ${kept.join(", ")}`] : [];
+  const notes = [
+    ...(kept.length ? [`these branches stay in ${name}, the host's hook refuses their names: ${kept.join(", ")}`] : []),
+    ...(vm.unreadableBranches ? [`${vm.unreadableBranches} more branch(es) in ${name} have names the host refuses (not shown: unusual characters)`] : []),
+    // CMD-F36: uncommitted work stays on the VM's disk (CMD-Q2); the user is told it is there.
+    ...(vm.repo && vm.clean === false ? [`uncommitted changes in ~/${project.name} (on ${vm.branch || "a detached HEAD"}) stay in ${name} until the next start`] : []),
+  ];
   return { ...emptyPlan(), actions, notes };
 };
 
-/** CMD-R8, CMD-D9: the stop when the VM is still running after the wait: the force command is the user's to run. */
-export const shutdownTimeoutStop = (name, timeoutMinutes) =>
-  `${name} is still running after ${timeoutMinutes} min of shutdown. Its work was pushed and its logs pulled; wait and run nbs stop again, or force it off yourself (unsaved data in the VM is lost): virsh --connect qemu:///system destroy ${name}`;
+/**
+ * CMD-R8, CMD-D9: the stop when the VM is still running after the wait: the force command is the user's to run.
+ * @param {boolean} [workSaved] true when every branch was pushed and the logs pulled
+ */
+export const shutdownTimeoutStop = (name, timeoutMinutes, workSaved = false) =>
+  `${name} is still running after ${timeoutMinutes} min of shutdown. ${workSaved ? "Its branches were pushed and its logs pulled" : "Some of its work was not brought back (see above)"}; wait and run nbs stop again, or force it off yourself (unsaved data in the VM is lost): virsh --connect qemu:///system destroy ${name}`;
+
+/** CMD-F32: the branches the push script could not push, from its marker line (pure). */
+export const parseNotPushed = (stdout) => {
+  const line = stdout.split("\n").find((candidate) => candidate.startsWith("not-pushed="));
+  return line === undefined ? null : line.slice("not-pushed=".length).split(" ").filter(Boolean);
+};

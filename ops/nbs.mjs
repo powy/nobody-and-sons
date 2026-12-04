@@ -17,7 +17,7 @@ import { USAGE, baseImageDecision, declaredProject, factorySteps, parseCommandLi
 import { runSteps } from "./lib/nbs-run.mjs";
 import { formatCommand, shellLine, stepInvocation } from "./lib/nbs-steps.mjs";
 import { observeDomain, observeHost, probeVm, runInVm, shutDownVm, startVm, vmAccess, waitForSsh } from "./lib/nbs-vm.mjs";
-import { planStartHost, planStartVm, planStopHost, planStopVm, shutdownTimeoutStop } from "./lib/nbs-vm-plan.mjs";
+import { parseNotPushed, planStartHost, planStartVm, planStopHost, planStopVm, shutdownTimeoutStop } from "./lib/nbs-vm-plan.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { applyPlan } from "./lib/host.mjs";
 import { vmName } from "./lib/vm-content.mjs";
@@ -76,10 +76,11 @@ const applyStartAction = (config, project, state) => async (action) => {
   }
 };
 
-// CMD-R8, CMD-R10: nbs stop. Each step needs the one before: the director stops before its branches are pushed,
-// and the VM shuts down only once its work and logs are on the host.
+// CMD-R8, CMD-R10: nbs stop. Each step needs the one before: the director stops before its branches are read and
+// pushed, and the VM shuts down only after its work and logs were brought back, or the user was told what wasn't.
 const STOP_FAILURE_HINT = "The VM was not shut down. Fix the cause and run nbs stop again: what is done is skipped.";
 
+// Applies one action of nbs stop (CMD-R8). `state` carries the VM's access and what could not be brought back.
 const applyStopAction = (config, project, state, host) => async (action) => {
   switch (action.type) {
     case "waitForSsh": {
@@ -95,57 +96,84 @@ const applyStopAction = (config, project, state, host) => async (action) => {
       return undefined;
     }
     case "pushBranches": {
-      // CMD-D6: a branch the hook refuses is reported (in the output) and the stop goes on; only an unreachable
-      // checkout fails the step.
+      // CMD-D6, CMD-F32: a branch that can't be pushed is collected and named at the end; the stop goes on.
       const result = runInVm(state.access, action.script);
       showVmOutput(result);
-      if (!result.ok) throw new Error(`the branches could not be pushed from ${action.name}: ${result.error}`);
+      const notPushed = result.ok ? parseNotPushed(result.stdout) : null;
+      state.notPushed.push(...(notPushed ?? action.branches));
       return undefined;
     }
     case "pullLogs": {
+      // CMD-F33: the logs stay on the VM's disk, so a partial or failed copy is reported and the shutdown goes on.
       const invocation = stepInvocation({ step: "pull-vm-logs", args: [action.project] }, { repoDir, userNode: process.execPath, factoryNode: null, host, dryRun: false });
       say(formatCommand(invocation));
       const result = spawnSync(invocation.command, invocation.args, { stdio: "inherit" });
-      if (result.status !== 0) throw new Error(`pull-vm-logs stopped (exit ${result.status ?? result.error?.message})`);
+      if (result.status !== 0) state.logsIncomplete = `pull-vm-logs ended with ${result.status ?? result.signal ?? result.error?.message}`;
       return undefined;
     }
-    case "shutdownVm":
-      if (!(await shutDownVm(action.name, action.timeoutMinutes))) throw new Error(shutdownTimeoutStop(action.name, action.timeoutMinutes));
+    case "shutdownVm": {
+      const workSaved = !state.notPushed.length && !state.logsIncomplete;
+      if (!(await shutDownVm(action.name, action.timeoutMinutes))) throw new Error(shutdownTimeoutStop(action.name, action.timeoutMinutes, workSaved));
       return undefined;
+    }
     default:
       throw new Error(`unknown action type: ${action.type}`);
   }
 };
 
+// The VM's side of nbs stop: a director still running is stopped first, then the VM is read again, so the branches
+// pushed are those it left (CMD-F34).
+const stopInVm = async (project, state, apply) => {
+  const name = vmName(project.name);
+  const probe = probeVm(state.access, project.name);
+  if (!probe.ok) return failVm(`cannot read ${name}'s state over SSH: ${probe.error}`, STOP_FAILURE_HINT);
+  const firstPlan = planStopVm(project, probe.value);
+  const director = firstPlan.actions.filter((action) => action.type === "stopDirector");
+  if (director.length) {
+    say("");
+    if (!(await applyPlan(director, apply, STOP_FAILURE_HINT))) return 1;
+  }
+  const after = director.length ? probeVm(state.access, project.name) : probe;
+  if (!after.ok) return failVm(`cannot read ${name}'s state over SSH: ${after.error}`, STOP_FAILURE_HINT);
+  const plan = planStopVm(project, { ...after.value, director: false });
+  say(`\n${formatPlan(`In ${name}:`, plan)}\n`);
+  if (!(await applyPlan(plan.actions, apply, STOP_FAILURE_HINT))) return 1;
+  const left = [
+    ...(state.notPushed.length ? [`not pushed to the host (they stay in ${name}): ${state.notPushed.join(", ")}`] : []),
+    ...(state.logsIncomplete ? [`logs not fully copied (${state.logsIncomplete}): they stay on ${name}'s disk; run ops/pull-vm-logs.mjs ${project.name} after the next start`] : []),
+  ];
+  if (!left.length) {
+    say("\nDone.");
+    return 0;
+  }
+  say(`\nDone, but:\n${left.map((line) => `  - ${line}`).join("\n")}`);
+  return 1;
+};
+
 const stopWork = async (config, project, { dryRun, hostName, host }) => {
   const name = vmName(project.name);
-  const hostFacts = observeDomain(name);
-  const hostPlan = planStopHost({ project, ...hostFacts });
+  const hostPlan = planStopHost({ project, ...observeDomain(name) });
   say(formatPlan(`nbs stop ${project.name}: host ${hostName}${dryRun ? " (dry run: nothing is changed)" : ""}`, hostPlan));
   if (hostPlan.stops.length) return 1;
   if (!hostPlan.actions.length) return 0;
-  const state = { access: null };
+  const state = { access: null, notPushed: [], logsIncomplete: null };
   const apply = applyStopAction(config, project, state, host);
-  if (dryRun) {
-    state.access = vmAccess(config, project);
-    if (state.access.error) return failVm(`cannot reach ${name}: ${state.access.error}`);
-  } else {
+  if (!dryRun) {
     say("");
     if (!(await applyPlan(hostPlan.actions, apply, STOP_FAILURE_HINT))) return 1;
+    return stopInVm(project, state, apply);
   }
+  state.access = vmAccess(config, project);
+  if (state.access.error) return failVm(`cannot reach ${name}: ${state.access.error}`, STOP_FAILURE_HINT);
   const probe = probeVm(state.access, project.name);
-  if (!probe.ok) return failVm(`cannot read ${name}'s state over SSH: ${probe.error}`);
-  const vmPlan = planStopVm(project, probe.value);
-  say(`\n${formatPlan(`In ${name}:`, vmPlan)}`);
-  if (dryRun) return 0;
-  say("");
-  if (!(await applyPlan(vmPlan.actions, apply, STOP_FAILURE_HINT))) return 1;
-  say("\nDone.");
+  if (!probe.ok) return failVm(`cannot read ${name}'s state over SSH: ${probe.error}`, STOP_FAILURE_HINT);
+  say(`\n${formatPlan(`In ${name}:`, planStopVm(project, probe.value))}`);
+  if (probe.value.director) say("\nThe branches pushed are read again once the director has stopped.");
   return 0;
 };
 
-const failVm = (message) => {
-  console.error(`\n${message}\nNothing was changed by this step. Fix the cause and run the same nbs command again.`);
+const failVm = (message, hint) => {
+  console.error(`\n${message}\n${hint}`);
   return 1;
 };
 
@@ -162,13 +190,13 @@ const startWork = async (config, project, { dryRun, hostName }) => {
       return 0;
     }
     state.access = vmAccess(config, project);
-    if (state.access.error) return failVm(`cannot reach ${name}: ${state.access.error}`);
+    if (state.access.error) return failVm(`cannot reach ${name}: ${state.access.error}`, START_FAILURE_HINT);
   } else {
     say("");
     if (!(await applyPlan(hostPlan.actions, applyStartAction(config, project, state), START_FAILURE_HINT))) return 1;
   }
   const probe = probeVm(state.access, project.name);
-  if (!probe.ok) return failVm(`cannot read ${name}'s state over SSH: ${probe.error}`);
+  if (!probe.ok) return failVm(`cannot read ${name}'s state over SSH: ${probe.error}`, START_FAILURE_HINT);
   const vmPlan = planStartVm(project, probe.value);
   say(`\n${formatPlan(`In ${name}:`, vmPlan)}`);
   if (vmPlan.stops.length) return 1;

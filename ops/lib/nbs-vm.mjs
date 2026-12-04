@@ -143,12 +143,18 @@ export const shutDownVm = async (name, timeoutMinutes) => {
   try {
     tool("virsh", virshArgs("shutdown", name), { quiet: true });
   } catch (error) {
+    // Powered off on its own since it was read: that is what was asked.
+    if (observeDomain(name).domainState === "shut off") return true;
     throw new Error(`${name} did not accept the shutdown: ${lastLine(error.stderr) || error.message}`);
   }
   const deadline = Date.now() + timeoutMinutes * 60 * 1000;
   while (Date.now() < deadline) {
     await sleep(POLL_INTERVAL_MS);
-    if (observeDomain(name).domainState === "shut off") return true;
+    const { domainState, domainError } = observeDomain(name);
+    if (domainState === "shut off") return true;
+    // CMD-F37: libvirt unreachable, or the VM gone: waiting can't tell, and destroy would be the wrong advice.
+    if (domainError) throw new Error(`cannot ask libvirt about ${name} while it shuts down: ${domainError}`);
+    if (domainState === null) throw new Error(`${name} disappeared from libvirt while it shut down`);
   }
   return false;
 };
