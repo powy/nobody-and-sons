@@ -30,8 +30,7 @@ One round, no blocking finding; minors fixed (ledger in the personal archive):
 - The seed fetch is forced (`+HEAD:…`) and its bundle sits in `/tmp` itself, readable by `factory`.
 
 ## Open points
-- First real run of `host-copy.testhost.mjs`: after #24's merge and the user's real `provision-vm nobody-and-sons` run, in the dev VM. Until then the copy's tests are unrun.
 - `install-host` in the copy downloads the factory's Node from nodejs.org: the dev VM needs Internet access during the run.
 
 ## Verification
-Unit tests 253/253, integration 40/40, `node --check` on the test-host file; on the host, `node --test ops/lib/host-copy.testhost.mjs` refuses with "/etc/nbs/test-host is missing" before any step. Review: 1 round, no blocking finding, minors fixed. The test-host steps themselves have not run yet (open point above).
+Unit tests 253/253, integration 40/40, `node --check` on the test-host file; on the host, `node --test ops/lib/host-copy.testhost.mjs` refuses with "/etc/nbs/test-host is missing" before any step. Review: 1 round, no blocking finding, minors fixed. In the dev VM, after #24's merge and the user-approved real `provision-vm nobody-and-sons` run: `host-copy.testhost.mjs` 7/7 on a fresh copy, and 7/7 again on a rerun over the installed copy.
