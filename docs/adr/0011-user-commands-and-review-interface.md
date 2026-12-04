@@ -28,6 +28,14 @@ The user comes to the factory at any time, not only at meetings, and wants to se
 - review of a finished slice: its main impacts stated clearly, the decisions taken ranked by impact;
 - creating the real PR on GitHub;
 - the to-do list, editable with the agent. (Later: the full interface is not V1. Until it exists, the meeting report and `to-review.md` carry the same information in the same order.)
+- triggering the factory's actions (backup, init, update, status refresh, start and stop of a project's work): each button runs the same command as the terminal, shows its `--dry-run` plan first, and streams its output and log.
+
+**Interface technology, discussed 2026-12-04 (user):**
+- **Where:** V1 on the host only, the server bound to `localhost`. Later, from the laptop, phone or away from home, through Tailscale only and behind a login; never reachable from the VMs or the open Internet. Not settled: the choice must keep that option open, so a web app served by the host, not a desktop app.
+- **Talking with the director:** V1 in the terminal, a Claude Code session in the VM, next to the interface.
+- **Reading a slice's diff:** V1 as a draft PR on the project's private `-nbs-backup` repo, seen only by the user. Later, a real review tool (several documents and code side by side) is an important feature of the factory, maybe a dedicated tool. Meanwhile, VS Code with Remote-SSH on the VM's worktree already shows documents, diffs and code side by side.
+- **npm dependencies:** ADR-0002 keeps them out of the factory's scripts, which run as root or `factory`. The interface runs as the user and nothing in `ops/` needs it, so a framework there (its own folder, `package.json` and lockfile, never imported by `ops/`) would not weaken ADR-0002; it would need its own ADR. Not decided: built-ins first, or a framework from the start.
+- **Actions needing root** (`install-host`, `add-project`): the interface never holds root; it shows the plan and the exact `sudo` command to run, or a narrow rule to be decided in its spec.
 
 **PR queue:** when the user creates a PR for a branch that is ready, the factory first merges the current `main` into it (never a rebase, `design.md`), pushes it, lets CI run, and squash-merges it when CI passes; PRs queued this way merge one after the other, each with the `main` left by the previous one. The user starts it; it runs under the user's account (only the user pushes to GitHub and merges).
 
