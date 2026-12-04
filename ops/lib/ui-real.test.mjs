@@ -139,7 +139,7 @@ test("UI-D10: a command left running by a server that was killed still counts as
   assert.equal(running.label, "nbs stop shop");
   assert.match(running.started, /2026-12-04T13:00:00Z/);
   assert.equal(runningFromMarker(marker, () => false), null);
-  for (const text of [null, "", "not json", JSON.stringify({ label: "x" }), JSON.stringify({ pgid: "1; rm", label: "x" }), JSON.stringify({ pgid: 0, label: "x" })]) {
+  for (const text of [null, "", "not json", JSON.stringify({ label: "x" }), JSON.stringify({ pgid: "1; rm", label: "x" }), JSON.stringify({ pgid: 0, label: "x" }), JSON.stringify({ pgid: -1, label: "x", started: "s" }), JSON.stringify({ pgid: 1.5, label: "x", started: "s" }), JSON.stringify({ pgid: 1, label: "x", started: "s" })]) {
     assert.equal(runningFromMarker(text, () => true), null, String(text));
   }
 });

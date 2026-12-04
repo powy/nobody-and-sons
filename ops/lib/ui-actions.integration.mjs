@@ -207,6 +207,10 @@ test("UI-R9: a browser that leaves during a run stops neither the command nor th
       headers: { host: `${ADDRESS}:${port}`, cookie, "content-type": "application/x-www-form-urlencoded", "content-length": Buffer.byteLength(body) },
     });
     req.on("response", (res) => {
+      // UI-D10: the server wrote the running command's marker before answering.
+      const marker = JSON.parse(readFileSync(join(state, "nbs", "ui-runs", "running.json"), "utf8"));
+      assert.equal(typeof marker.pgid, "number");
+      assert.equal(marker.label, "nbs start sample --dry-run");
       res.destroy();
       resolve();
     });
