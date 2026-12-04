@@ -78,6 +78,12 @@ const send = (response, status, body, extraHeaders = {}) => {
   response.end(body);
 };
 
+// UI-R4: no graphical prompt either: git and ssh may open one (askpass) when a desktop session is visible.
+const childEnvironment = (env) => {
+  const { DISPLAY: _display, WAYLAND_DISPLAY: _wayland, SSH_ASKPASS: _askpass, GIT_ASKPASS: _gitAskpass, ...rest } = env;
+  return { ...rest, GIT_TERMINAL_PROMPT: "0", SSH_ASKPASS_REQUIRE: "never" };
+};
+
 /** UI-D9: after SIGTERM, how long a run's processes get before SIGKILL. */
 const KILL_GRACE_MS = 10000;
 
@@ -90,7 +96,7 @@ const KILL_GRACE_MS = 10000;
  */
 export const runChild = ({ command, args, onOutput, timeoutMs, onStart }) =>
   new Promise((resolve) => {
-    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], detached: true });
+    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], detached: true, env: childEnvironment(process.env) });
     let timedOut = false;
     const signalGroup = (signal) => {
       try {
@@ -197,8 +203,8 @@ const run = async (server, action, response) => {
     file.end(`\nnbs ${runOutcome(result)}.\n`);
     // The file is complete before the page says the run ended.
     await finished(file).catch(() => {});
-    page.write(runPageEnd({ ...result, ...(fileError ? { fileError } : {}), pageSkipped: page.skipped() }));
-    if (!response.destroyed) response.end();
+    // UI-F19: the end goes out whatever the browser's pace: it is small, and holds the exit status.
+    if (!response.destroyed) response.end(runPageEnd({ ...result, ...(fileError ? { fileError } : {}), pageSkipped: page.skipped() }));
   } finally {
     server.running = null;
     server.afterRun?.();
@@ -302,6 +308,8 @@ export const serveUi = (config, { port, say, complain }) =>
     };
     process.on("SIGINT", quit);
     process.on("SIGTERM", quit);
+    // The terminal closed: nobody can press Ctrl-C again, so the command gets its time to end, as after one Ctrl-C.
+    process.on("SIGHUP", quit);
     server.on("clientError", answerClientError);
     server.on("error", (error) => {
       complain(

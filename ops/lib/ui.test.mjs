@@ -109,7 +109,7 @@ test("UI-R11: a request with the cookie is served; one without it, or with a wro
   assert.equal(authorizeRequest({ url: "/?key=wrong", secret: SECRET }).status, 401);
 });
 
-test("UI-R12: every response forbids framing, caching and referrers, and limits what a page may load", () => {
+test("UI-R12: every response forbids framing, caching and referrers to other sites, and limits what a page may load", () => {
   assert.equal(SECURITY_HEADERS["X-Frame-Options"], "DENY");
   assert.equal(SECURITY_HEADERS["Content-Security-Policy"], "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
   assert.equal(SECURITY_HEADERS["Cache-Control"], "no-store");

@@ -101,6 +101,26 @@ test("UI-R4: a command has no terminal: opening /dev/tty fails, so ssh, sudo or 
   assert.match(chunks.join(""), /no tty/);
 });
 
+test("UI-R4: a command gets no graphical session nor askpass program, and git never prompts", { timeout: 15000 }, async () => {
+  const saved = { DISPLAY: process.env.DISPLAY, SSH_ASKPASS: process.env.SSH_ASKPASS };
+  process.env.DISPLAY = ":0";
+  process.env.SSH_ASKPASS = "/usr/bin/ssh-askpass";
+  const chunks = [];
+  try {
+    await runChild({
+      command: process.execPath,
+      args: ["-e", "console.log(JSON.stringify([process.env.DISPLAY ?? null, process.env.SSH_ASKPASS ?? null, process.env.GIT_TERMINAL_PROMPT, process.env.SSH_ASKPASS_REQUIRE]))"],
+      onOutput: (text) => chunks.push(text),
+    });
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+  assert.deepEqual(JSON.parse(chunks.join("")), [null, null, "0", "never"]);
+});
+
 test("UI-D9: a command past its time limit is stopped, with what it started", { timeout: 15000 }, async () => {
   const started = Date.now();
   const result = await runChild({
