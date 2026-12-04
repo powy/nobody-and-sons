@@ -78,3 +78,36 @@ test("CMD-R5: a skipped step is not run, and its reason is printed", async () =>
   assert.equal(existsSync(marker), false);
   assert.ok(lines.some((line) => line.includes("a base image exists")));
 });
+
+test("CMD-R5, CMD-R2: a step given as a function is prepared only when its turn comes, after the steps before it ran", async () => {
+  const marker = join(scratch, "first-ran");
+  let seenMarker = null;
+  const steps = [
+    nodeStep("first", `require("fs").writeFileSync(${JSON.stringify(marker)}, "")`),
+    () => {
+      seenMarker = existsSync(marker);
+      return nodeStep("second", "process.exit(0)");
+    },
+  ];
+  const result = await runSteps(steps, { dryRun: false, say: () => {}, rerun: "nbs" });
+  assert.equal(result.ok, true);
+  assert.equal(seenMarker, true);
+});
+
+test("CMD-R2: a step prepared as a stop ends a real run there, with its reason and the rerun line", async () => {
+  const marker = join(scratch, "after-stop-ran");
+  const lines = [];
+  const steps = [{ name: "image", stop: "the pool could not be read" }, nodeStep("after", `require("fs").writeFileSync(${JSON.stringify(marker)}, "")`)];
+  const result = await runSteps(steps, { dryRun: false, say: (line) => lines.push(line), rerun: "node ops/nbs.mjs factory init" });
+  assert.equal(result.ok, false);
+  assert.equal(result.failed, "image");
+  assert.equal(existsSync(marker), false);
+  assert.match(lines.join("\n"), /the pool could not be read/);
+  assert.match(lines.join("\n"), /node ops\/nbs\.mjs factory init/);
+});
+
+test("CMD-R2: the closing line of a run with a skipped step says so", async () => {
+  const lines = [];
+  await runSteps([{ ...nodeStep("image", "process.exit(0)"), skip: "a base image exists" }], { dryRun: false, say: (line) => lines.push(line), rerun: "nbs" });
+  assert.match(lines.at(-1), /skipped/);
+});
