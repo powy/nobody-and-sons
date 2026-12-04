@@ -133,13 +133,54 @@ test("UI-R7, UI-R9: a real run refused because another command runs keeps its to
   assert.equal(unknown.status, 403);
 });
 
-test("UI-D10: a command left running by a server that was killed still counts as running, while its process group lives", () => {
-  const marker = JSON.stringify({ pgid: 4242, label: "nbs stop shop", started: "2026-12-04T13:00:00Z" });
-  const running = runningFromMarker(marker, (pgid) => pgid === 4242);
+const BOOT = "boot-1";
+const marker = (fields) =>
+  JSON.stringify({ bootId: BOOT, holder: { pid: 100, start: "s100" }, pgid: 4242, pgidStart: "s4242", label: "nbs stop shop", started: "2026-12-04T13:00:00Z", ...fields });
+const probe = (alive, now = NOW) => ({ bootId: BOOT, startTimeOf: (pid) => alive[pid] ?? null, now, markerPath: "/s/nbs/ui-runs/running.json" });
+
+test("UI-D10: a command left by a killed server counts as running while its group leader lives, the same process as recorded", () => {
+  const running = runningFromMarker(marker(), probe({ 4242: "s4242" }));
   assert.equal(running.label, "nbs stop shop");
-  assert.match(running.started, /2026-12-04T13:00:00Z/);
-  assert.equal(runningFromMarker(marker, () => false), null);
-  for (const text of [null, "", "not json", JSON.stringify({ label: "x" }), JSON.stringify({ pgid: "1; rm", label: "x" }), JSON.stringify({ pgid: 0, label: "x" }), JSON.stringify({ pgid: -1, label: "x", started: "s" }), JSON.stringify({ pgid: 1.5, label: "x", started: "s" }), JSON.stringify({ pgid: 1, label: "x", started: "s" })]) {
-    assert.equal(runningFromMarker(text, () => true), null, String(text));
+  assert.equal(running.pgid, 4242);
+  assert.equal(running.overdue, false);
+  // Left by an earlier server: the page names the marker, to remove by hand if ever needed.
+  assert.match(running.started, /running\.json/);
+});
+
+test("UI-D10: a marker from before a reboot, or naming a process ID reused by another process, is stale", () => {
+  assert.equal(runningFromMarker(marker({ bootId: "boot-0" }), probe({ 4242: "s4242" })), null);
+  assert.equal(runningFromMarker(marker(), probe({ 4242: "other-start" })), null);
+  assert.equal(runningFromMarker(marker(), probe({})), null);
+});
+
+test("UI-D10: while the server that wrote it lives, the marker holds even before the command's group is known", () => {
+  const starting = marker({ pgid: null, pgidStart: null, label: "nbs start shop" });
+  const running = runningFromMarker(starting, probe({ 100: "s100" }));
+  assert.equal(running.label, "nbs start shop");
+  assert.equal(running.pgid, null);
+});
+
+test("UI-D9, UI-D10: a left-behind command past its time limit is reported overdue, to be stopped like any other", () => {
+  const late = NOW + 61 * MINUTE;
+  const running = runningFromMarker(marker({ started: new Date(NOW).toISOString() }), probe({ 4242: "s4242" }, late));
+  assert.equal(running.overdue, true);
+});
+
+test("UI-D10: a marker that isn't one is ignored", () => {
+  for (const text of [null, "", "not json", JSON.stringify({ label: "x" }), marker({ pgid: "1; rm" }), marker({ pgid: 0 }), marker({ pgid: -1 }), marker({ pgid: 1.5 }), marker({ pgid: 1 }), marker({ label: 3 })]) {
+    assert.equal(runningFromMarker(text, probe({ 4242: "s4242", 100: "s100", 1: "s1" })), null, String(text));
   }
+});
+
+test("UI-R7: a real run admitted ends every other offer: the plans they showed may no longer hold", () => {
+  const first = issueRealToken(new Map(), dry({ action: "stop", target: "shop" }), { now: NOW, token: "t1" });
+  const second = issueRealToken(first.pending, dry({ action: "start", target: "shop" }), { now: NOW, token: "t2" });
+  const started = startReal(second.pending, null, "t1", { now: NOW, hostName: "box" });
+  assert.equal(started.ok, true);
+  assert.equal(started.pending.size, 0);
+});
+
+test("UI-R8: project init finds the declared project the way nbs does, whatever the address's case", () => {
+  const lines = terminalLines(dry({ action: "project-init", target: "Me/Shop-Site" }), { ...where, hostName: "box" });
+  assert.equal(lines.sudoLines[0], "sudo /opt/nbs/node/bin/node /r/ops/add-project.mjs shop --host box");
 });
