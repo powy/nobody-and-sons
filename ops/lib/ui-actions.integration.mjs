@@ -166,9 +166,18 @@ test("UI-R9: a browser that leaves during a run stops neither the command nor th
     req.on("error", resolve);
     req.end(body);
   });
-  // The run finishes on its own: its file appears and holds the exit status.
+  // The run finishes on its own: its file ends with the command's output and its exit status.
+  const finished = () => {
+    const files = runsKept();
+    if (files.length === before) return null;
+    const text = readFileSync(join(state, "nbs", "ui-runs", files.sort().at(-1)), "utf8");
+    return /exit(ed with)? \d/.test(text) ? text : null;
+  };
   const deadline = Date.now() + 45000;
-  while (runsKept().length === before && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 200));
+  while (!finished() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 200));
+  const text = finished();
+  assert.ok(text, "the run file never got its exit status");
+  assert.match(text, /nbs-sample/);
   const home = await call(port, { cookie });
   assert.equal(home.status, 200);
   assert.equal(runsKept().length, before + 1);

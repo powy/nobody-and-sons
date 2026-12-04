@@ -75,7 +75,7 @@ S1 is the simplest complete path: a server the user can open, safe because it on
 
 ## Contracts
 - `nbs ui [--port <n>] [--host <name>]` (S1): a new command of `ops/nbs.mjs`.
-- The run files under `~/.local/state/nbs/ui-runs/` (S4): plain text, one per run.
+- The run files under `~/.local/state/nbs/ui-runs/` (S2): plain text, one per run, named `<UTC date>_<action>[_<target>]_<dry-run|real>.log`, ending with the exit status. Form bodies over 4 KiB are refused.
 
 ## Test plan
 | Requirement | Level(s) | Tests |

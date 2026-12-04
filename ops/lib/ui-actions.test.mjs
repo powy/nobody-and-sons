@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { RUNS_SHOWN, busyPage, checkPost, latestRuns, parseForm, runFileName, runPageEnd, runPageStart, runsDir, uiAction } from "./ui-actions.mjs";
+import { RUNS_SHOWN, admitRun, busyPage, checkPost, latestRuns, parseForm, runFileName, runPageChunk, runPageEnd, runPageStart, runsDir, uiAction } from "./ui-actions.mjs";
 import { renderHome } from "./ui.mjs";
 
 const projects = [{ name: "shop" }, { name: "blog" }];
@@ -48,7 +48,8 @@ const post = (headers, token = formToken) => checkPost({ headers, token, formTok
 
 test("UI-R6: a POST needs the form token", () => {
   assert.equal(post({}), null);
-  for (const token of [undefined, "", "wrong", `${formToken}x`]) assert.match(post({}, token), /\S/);
+  // null, not undefined: undefined would take the parameter's default, the right token.
+  for (const token of [null, "", "wrong", `${formToken}x`]) assert.match(post({}, token), /\S/);
 });
 
 test("UI-R6: a POST from another origin, or a browser saying it isn't same-origin, is refused", () => {
@@ -80,6 +81,23 @@ test("UI-R5: the run page ends with the exit status, and offers no real run in t
   assert.match(ok, /href="\/"/);
 });
 
+test("UI-R5: the command's output is escaped as it is streamed into the page", () => {
+  assert.equal(runPageChunk("<script>&\n"), "&lt;script&gt;&amp;\n");
+});
+
+test("UI-R9: an action is admitted when nothing runs, refused with 409 naming the running one otherwise", () => {
+  assert.deepEqual(admitRun(null), { ok: true });
+  const busy = admitRun({ label: "nbs stop shop --dry-run", started: "2026-12-04T13:00:00Z" });
+  assert.equal(busy.ok, false);
+  assert.equal(busy.status, 409);
+  assert.match(busy.page, /nbs stop shop --dry-run/);
+});
+
+test("UI-R4, UI-R7: extra form fields can't turn a dry run into a real one", () => {
+  const action = uiAction({ action: "start", target: "shop", real: "1", dryRun: "false", mode: "real" }, context);
+  assert.deepEqual(action.args.slice(-3), ["--dry-run", "--host", "box"]);
+});
+
 test("UI-R9: while a command runs, the refusal page names it", () => {
   const page = busyPage({ label: "nbs stop shop --dry-run", started: "2026-12-04T13:00:00Z" });
   assert.match(page, /nbs stop shop --dry-run/);
@@ -107,6 +125,7 @@ test("UI-R10: the home page links the last 20 runs, newest first, ignoring other
   assert.equal(latest.length, 20);
   assert.equal(latest[0], names[24]);
   assert.ok(!latest.includes("notes.txt"));
+  assert.deepEqual(latestRuns(["../x.log", "notes.txt", names[0]]), [names[0]]);
 });
 
 const facts = {
