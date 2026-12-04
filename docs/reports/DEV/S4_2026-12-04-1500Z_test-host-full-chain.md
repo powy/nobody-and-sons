@@ -27,4 +27,4 @@ One round (correctness, risk), arbiter triage: one blocking finding (the test VM
 - VM to VM through the bridge isn't tested: one nested VM at a time fits in memory (DEV-D11).
 
 ## Verification
-Unit tests 253/253. In the dev VM, `node --test ops/lib/host-copy.testhost.mjs`: 17/17 on six runs after the first; the first built the copy's base image and failed on a test bug since fixed. After a run: the copy's `authorized_keys` holds one key, the bare repo only `main`, no network namespace left, the test VM shut off.
+Unit tests 253/253. In the dev VM, `node --test ops/lib/host-copy.testhost.mjs`: 17/17 on each of the five runs after the first; the first built the copy's base image and failed on a test bug since fixed. After a run: the copy's `authorized_keys` holds one key, the bare repo only `main`, no network namespace left, the test VM shut off.
