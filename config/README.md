@@ -7,6 +7,8 @@ JSON files read by the scripts in `ops/` ([ADR-0002](../docs/adr/0002-node-built
 
 Unknown keys are refused, so a typo is never silently ignored.
 
+`hosts/nbs-nobody-and-sons.json` is not a real machine: it is the host copy inside the factory's own dev VM, where the test-host tests run ([DEV-R5](../docs/specs/DEV-test-host-profile.md)). Its project's GitHub repo is a placeholder, never fetched (the copy has no token).
+
 ## Keys
 
 | Key | Type | Default | Meaning |
