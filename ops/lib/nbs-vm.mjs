@@ -83,7 +83,14 @@ export const runInVm = (access, script) => {
   const stdout = printable(result.stdout ?? "");
   const stderr = printable(result.stderr ?? "");
   if (result.status === 0) return { ok: true, stdout, stderr };
-  const why = result.error?.code === "ETIMEDOUT" ? `no answer within ${VM_COMMAND_TIMEOUT_MS / 60000} min` : lastLine(result.stderr) || result.error?.message || `exit ${result.status}`;
+  const why =
+    result.error?.code === "ETIMEDOUT"
+      ? `no answer within ${VM_COMMAND_TIMEOUT_MS / 60000} min`
+      : result.error?.code === "ENOBUFS"
+        ? `stopped: more than ${VM_OUTPUT_MAX_BYTES / 1024 ** 2} MiB of output`
+        : result.error
+          ? result.error.message
+          : lastLine(result.stderr) || `exit ${result.status}`;
   return { ok: false, stdout, stderr, error: why };
 };
 
@@ -107,6 +114,8 @@ export const waitForSsh = async (config, project, timeoutMinutes) => {
     else {
       const answer = ssh(access, "true", Math.max(1000, Math.min(POLL_TIMEOUT_MS, deadline - Date.now())));
       if (answer.status === 0) return access;
+      // ssh could not run at all (missing, bad PATH): waiting won't help.
+      if (answer.error && answer.error.code !== "ETIMEDOUT") return { error: `ssh could not run: ${answer.error.message}` };
       last = lastLine(answer.stderr) || "no answer";
       if (/Host key verification failed|REMOTE HOST IDENTIFICATION HAS CHANGED/.test(answer.stderr ?? "")) {
         return { error: `${vmName(project.name)}: ${sshWaitHint(answer.stderr)}` };

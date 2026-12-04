@@ -74,7 +74,7 @@ Feature flag: none (each slice adds a command; nothing existing changes)
 |---|---|---|---|---|---|---|
 | CMD-S1 | Entry point and `nbs factory init|update` | CMD-R1–R5, R9 | Usable alone: a new script | branch `feat/nbs-factory-commands` | none | in review |
 | CMD-S2 | `nbs project init|update` from a GitHub address | CMD-R6 | Usable alone | branch `feat/nbs-project-commands` | none | in review |
-| CMD-S3 | `nbs start` | CMD-R7, R10 | Usable alone | branch `feat/nbs-start` | none | in review; not yet run against a real VM (needs DEV-S4) |
+| CMD-S3 | `nbs start` | CMD-R7, R10 | Usable alone | branch `feat/nbs-start` | none | reviewed (2 rounds); not yet run against a real VM (needs DEV-S4) |
 | CMD-S4 | `nbs stop` | CMD-R8, R10 | Usable alone | | none | todo |
 
 ### Slicing rationale

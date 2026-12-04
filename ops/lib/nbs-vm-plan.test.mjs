@@ -156,10 +156,10 @@ test("CMD-R7: untracked files don't count as changes in the probe", () => {
   assert.match(vmProbeScript("shop"), /--untracked-files=no/);
 });
 
-test("CMD-R7: with the director running, main is only fetched, never merged or moved", () => {
-  const plan = planStartVm(shop, probe({ director: "yes" }).value);
-  assert.match(plan.actions[0].script, /git fetch origin/);
-  assert.doesNotMatch(plan.actions[0].script, /merge|main:main/);
+test("CMD-R7: with the director running, the in-place fast-forward still checks again in the VM before merging", () => {
+  const script = planStartVm(shop, probe({ director: "yes" }).value).actions[0].script;
+  assert.match(script, /git fetch origin/);
+  assert.ok(script.includes("symbolic-ref") && script.indexOf("symbolic-ref") < script.indexOf("merge --ff-only"), script);
 });
 
 test("CMD-R7: the in-place fast-forward checks again in the VM that main is checked out and clean", () => {

@@ -132,7 +132,7 @@ export const describeAction = (action) => {
     case "waitForSsh":
       return `wait until ${action.name} answers over SSH (at most ${action.timeoutMinutes} min)`;
     case "updateMain":
-      return `update main in ${action.name}, fast-forward only: ${action.script}`;
+      return `update main in ${action.name}, ${/merge --ff-only|main:main/.test(action.script) ? "fast-forward only" : "fetch only"}: ${action.script}`;
     case "startDirector":
       return `start the director in ${action.name}, detached: ${action.script}`;
     case "publishImage":

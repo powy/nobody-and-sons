@@ -91,13 +91,12 @@ export const parseVmProbe = (text) => {
 };
 
 // CMD-R7: main follows origin/main by fast-forward only; nothing else in the checkout changes.
-// CMD-F18: with the director running, the tree may change after the probe, so main is only fetched; the in-place
-// fast-forward checks again, in the VM, that main is still checked out and clean.
-const updateMainScript = (project, { branch, clean, director }) => {
+// CMD-F18: the director may change the tree after the probe, so the in-place fast-forward checks again, in the VM,
+// that main is still checked out and clean. From another branch, git itself refuses main:main if main got checked out.
+const updateMainScript = (project, { branch, clean }) => {
   const fetch = `cd ~/${project} && git fetch origin`;
-  if (director) return fetch;
   if (branch !== "main") return `${fetch} && git fetch origin main:main`;
-  const stillCleanMain = `[ "$(git symbolic-ref -q --short HEAD)" = main ] && [ -z "$(git status --porcelain --untracked-files=no)" ]`;
+  const stillCleanMain = `{ [ "$(git symbolic-ref -q --short HEAD)" = main ] && [ -z "$(git status --porcelain --untracked-files=no)" ]; } || { echo "main is no longer checked out and clean: not fast-forwarded" >&2; exit 1; }`;
   return clean ? `${fetch} && ${stillCleanMain} && git merge --ff-only origin/main` : fetch;
 };
 
@@ -110,11 +109,7 @@ export const planStartVm = (project, vm) => {
   const name = vmName(project.name);
   if (!vm.repo) return { ...emptyPlan(), stops: [`${name} has no checkout ~/${project.name}: run nbs project init first`] };
   const update = { type: "updateMain", name, script: updateMainScript(project.name, vm) };
-  const dirtyNote = vm.director
-    ? [`the director is running, so main is only fetched in ${name} (the director merges it when it needs it)`]
-    : vm.branch === "main" && !vm.clean
-      ? [`main is checked out with uncommitted changes in ${name}: it was fetched, not fast-forwarded`]
-      : [];
+  const dirtyNote = vm.branch === "main" && !vm.clean ? [`main is checked out with uncommitted changes in ${name}: it was fetched, not fast-forwarded`] : [];
   const join = `join the director: ssh -t ${name} nbs-director (detach with Ctrl-b d)`;
   if (vm.director) return { ...emptyPlan(), actions: [update], notes: [...dirtyNote, `the director is already running in ${name}`, join] };
   if (!vm.goals) {
