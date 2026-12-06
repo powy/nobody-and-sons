@@ -221,11 +221,14 @@ test("VM-R13: an existing VM without the filter is left as it is (VM-R1), with t
 test("VM-R13: whether a domain's XML has the filter on an interface", () => {
   const xml = (inner) => `<domain><devices><interface type='network'><source network='default'/>${inner}</interface></devices></domain>`;
   // Learning from the first packet (no parameter) is not enough: a root in the VM chooses that packet.
-  assert.equal(parseDomainFilter(xml("<filterref filter='clean-traffic'/>")), false);
-  assert.equal(parseDomainFilter(xml('<filterref filter="clean-traffic">\n<parameter name="CTRL_IP_LEARNING" value="any"/></filterref>')), false);
-  assert.equal(parseDomainFilter(xml('<filterref filter="clean-traffic">\n  <parameter name="CTRL_IP_LEARNING" value="dhcp"/>\n  <parameter name="DHCPSERVER" value="192.168.122.1"/>\n</filterref>')), true);
-  assert.equal(parseDomainFilter(xml("<filterref filter='clean-traffic-gateway'><parameter name='CTRL_IP_LEARNING' value='dhcp'/></filterref>")), false);
-  assert.equal(parseDomainFilter(xml("<filterref filter='allow-arp'/>")), false);
-  assert.equal(parseDomainFilter(xml("<filterref filter='clean-traffic-gateway'/>")), false);
-  assert.equal(parseDomainFilter(xml("")), false);
+  assert.equal(parseDomainFilter(xml("<filterref filter='clean-traffic'/>"), "192.168.122.1"), false);
+  assert.equal(parseDomainFilter(xml('<filterref filter="clean-traffic">\n<parameter name="CTRL_IP_LEARNING" value="any"/></filterref>'), "192.168.122.1"), false);
+  assert.equal(parseDomainFilter(xml('<filterref filter="clean-traffic">\n  <parameter name="CTRL_IP_LEARNING" value="dhcp"/>\n  <parameter name="DHCPSERVER" value="192.168.122.1"/>\n</filterref>'), "192.168.122.1"), true);
+  assert.equal(parseDomainFilter(xml("<filterref filter='clean-traffic-gateway'><parameter name='CTRL_IP_LEARNING' value='dhcp'/></filterref>"), "192.168.122.1"), false);
+  assert.equal(parseDomainFilter(xml("<filterref filter='allow-arp'/>"), "192.168.122.1"), false);
+  assert.equal(parseDomainFilter(xml("<filterref filter='clean-traffic-gateway'/>"), "192.168.122.1"), false);
+  assert.equal(parseDomainFilter(xml(""), "192.168.122.1"), false);
+  // DHCP answers from another server, or none named: not the host's.
+  assert.equal(parseDomainFilter(xml("<filterref filter='clean-traffic'><parameter name='CTRL_IP_LEARNING' value='dhcp'/></filterref>"), "192.168.122.1"), false);
+  assert.equal(parseDomainFilter(xml("<filterref filter='clean-traffic'><parameter name='CTRL_IP_LEARNING' value='dhcp'/><parameter name='DHCPSERVER' value='192.168.122.9'/></filterref>"), "192.168.122.1"), false);
 });

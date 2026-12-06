@@ -57,10 +57,14 @@ export const filterXmlArgs = (parameters) =>
     "--xml", `./devices/interface/filterref/parameter[${index + 1}]/@value=${value}`,
   ]);
 
-/** VM-R13: whether a domain's XML (virsh dumpxml) has the filter on an interface, learning its address from DHCP. */
-export const parseDomainFilter = (xml) => {
+/**
+ * VM-R13: whether a domain's XML (virsh dumpxml) has the filter on an interface, learning its address only from the
+ * DHCP answers of the host (its address on the network).
+ */
+export const parseDomainFilter = (xml, hostAddress) => {
   const element = xml.match(new RegExp(`<filterref\\s+filter=["']${TRAFFIC_FILTER}["']\\s*(/>|>([\\s\\S]*?)</filterref>)`));
-  return Boolean(element?.[2] && /<parameter\s+name=["']CTRL_IP_LEARNING["']\s+value=["']dhcp["']/.test(element[2]));
+  const parameter = (name, value) => new RegExp(`<parameter\\s+name=["']${name}["']\\s+value=["']${value.replaceAll(".", "\\.")}["']`).test(element[2]);
+  return Boolean(element?.[2] && hostAddress && parameter("CTRL_IP_LEARNING", "dhcp") && parameter("DHCPSERVER", hostAddress));
 };
 
 /**
@@ -140,7 +144,7 @@ const filterStops = (facts) => {
 };
 
 const trafficFilterStop = (observed) => {
-  if (observed?.driver) return `libvirt's network filter driver is missing or stopped (${observed.error}): install it (Fedora: libvirt-daemon-driver-nwfilter) or start it (virtnwfilterd, or libvirtd), then run again`;
+  if (observed?.driver) return `libvirt's network filter driver is missing or stopped (${observed.error}): install it (your distribution's libvirt nwfilter driver: part of libvirt-daemon-system on Debian and Ubuntu, libvirt-daemon-driver-nwfilter on Fedora) or start it (virtnwfilterd, or libvirtd), then run again`;
   if (observed?.error) return `libvirt's ${TRAFFIC_FILTER} filter can't be read: ${observed.error}`;
   return `libvirt has no ${TRAFFIC_FILTER} filter: install libvirt's standard network filters (nwfilter; Debian and Fedora: libvirt-daemon-config-nwfilter), then run again`;
 };

@@ -343,6 +343,7 @@ step("VM-R13: the test VM's interface carries clean-traffic: its own address rea
   const xml = virsh("dumpxml", vm);
   assert.match(xml.stdout, /<filterref filter=["']clean-traffic["']/, "the filter on the test VM's interface");
   assert.match(xml.stdout, /<parameter name=["']CTRL_IP_LEARNING["'] value=["']dhcp["']\/>/, "the address learned from DHCP only");
+  assert.match(xml.stdout, new RegExp(`<parameter name=["']DHCPSERVER["'] value=["']${INNER_NETWORK.address.replaceAll(".", "\\.")}["']/>`), "from the host's DHCP only");
   // Python in the VM binds a source address: the VM's own, then one it adds on the same subnet (forged).
   const connect = (source) => inTestVm(`python3 -c "import socket;s=socket.socket();s.settimeout(4);s.bind(('${source}',0));s.connect(('${INNER_NETWORK.address}',22));print('connected')"`);
   assert.match(connect(testVm.address).stdout, /connected/, "its own address reaches the host's SSH");

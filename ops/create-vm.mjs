@@ -63,6 +63,7 @@ const observe = (config, commandLine) => {
   const commands = Object.fromEntries([...REQUIRED_TOOLS, ...FILTER_TOOLS].map((name) => [name, findCommand(name)]));
   const paths = pool.path ? vmPaths(pool.path, commandLine.project) : null;
   // One read tells both whether the VM exists and its current size (DEV-R3).
+  const hostAddress = quietly(() => parseNetworkAddress(virsh("net-dumpxml", "default")), null);
   const dominfo = quietly(() => tool("virsh", ["--connect", LIBVIRT_URI, "dominfo", vmName(commandLine.project)], { quiet: true }), null);
   return {
     projectName: commandLine.project,
@@ -77,9 +78,9 @@ const observe = (config, commandLine) => {
     userPublicKey: readUserKey(),
     userPublicKeyPath: USER_KEY,
     userKeyUsable: userKeyUsable(USER_KEY, commands),
-    hostAddress: quietly(() => parseNetworkAddress(virsh("net-dumpxml", "default")), null),
+    hostAddress,
     trafficFilter: observeTrafficFilter(),
-    domainFiltered: dominfo === null ? null : quietly(() => parseDomainFilter(virsh("dumpxml", vmName(commandLine.project))), null),
+    domainFiltered: dominfo === null ? null : quietly(() => parseDomainFilter(virsh("dumpxml", vmName(commandLine.project)), hostAddress), null),
   };
 };
 
