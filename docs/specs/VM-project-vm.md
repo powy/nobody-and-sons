@@ -136,7 +136,7 @@ Ordered by cost of being wrong.
 | VM-S3b | Host SSH server on the bridge, `factory` only | VM-R6 | Built with VM-S1's install: nothing to reach before the gate exists | #19, with VM-S1 | same report as VM-S1 | merged, not run on the host |
 | VM-S4 | `provision-vm`: project checkout, project runtimes, kit, Claude check | VM-R7, R9 | Usable alone: stops before the clone until `install-host` and `authorize-vm` have run on the host | #17 | [report](../reports/VM/S4_2026-12-02-1619Z_provision-vm.md) | PR open |
 | VM-S5 | `provision-vm`: the director's default goals.md | VM-R12 | Usable alone | branch `feat/director-default-goals` (from IMG-S5) | none | implemented; review and test host next |
-| VM-S6 | `create-vm`: libvirt's clean-traffic filter on each VM | VM-R13 | Usable alone: new VMs only; existing ones get a note | branch `feat/vm-traffic-filter` (from VM-S5) | none | red tests |
+| VM-S6 | `create-vm`: libvirt's clean-traffic filter on each VM | VM-R13 | Usable alone: new VMs only; existing ones get a note | branch `feat/vm-traffic-filter` (from VM-S5) | none | implemented; review and test host next |
 
 ### Slicing rationale
 The gate is the security boundary and testable alone (like HOST-S1). VM creation needs no root. The network slice touches the host's firewall: it is tried with a throwaway VM. It was split (2026-12-02): the firewall comes first, because a project VM already runs unattended with LAN access; the SSH server waits for the gate, the only thing it serves.

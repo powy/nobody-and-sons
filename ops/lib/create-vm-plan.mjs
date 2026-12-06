@@ -34,6 +34,15 @@ export const parseDomainInfo = (text) => {
   return vcpus && memoryKiB ? { vcpus: Number(vcpus), memoryMiB: Math.round(Number(memoryKiB) / 1024) } : null;
 };
 
+/** VM-R13: libvirt's filter on every VM's interface: no forged MAC, IP or ARP (libvirt's nwfilter driver). */
+export const TRAFFIC_FILTER = "clean-traffic";
+
+/** VM-R13: virt-install's --network value for a project VM, with its filter. */
+export const vmNetworkArg = (filter) => `network=default,model=virtio,filterref=${filter}`;
+
+/** VM-R13: whether a domain's XML (virsh dumpxml) has the filter on an interface. */
+export const parseDomainFilter = (xml) => new RegExp(`<filterref\\s+filter=["']${TRAFFIC_FILTER}["']`).test(xml);
+
 // Must match LIBVIRT_URI in ./libvirt.mjs, which this pure module doesn't import (it does I/O).
 const VIRSH = "virsh --connect qemu:///system";
 
@@ -84,8 +93,19 @@ const planChecks = (config, project, facts, imagePath) => {
     ...(facts.imageError ? [facts.imageError] : []),
     ...(facts.userPublicKey ? [] : [`no SSH public key of yours at ${facts.userPublicKeyPath}: create one with ssh-keygen -t ed25519`]),
     ...(facts.hostAddress ? [] : ["libvirt network default has no IPv4 address (virsh net-dumpxml default)"]),
+    ...(facts.trafficFilter === true ? [] : [trafficFilterStop(facts.trafficFilter)]),
   ];
 };
+
+// VM-R13: a VM is never created without its filter.
+const trafficFilterStop = (observed) =>
+  observed?.error
+    ? `libvirt's ${TRAFFIC_FILTER} filter can't be read: ${observed.error}`
+    : `libvirt has no ${TRAFFIC_FILTER} filter: install libvirt's network filter driver (nwfilter; Debian: part of libvirt-daemon-system, Fedora: libvirt-daemon-driver-nwfilter), then run again`;
+
+// VM-R13: an existing VM is never changed (VM-R1): the way to add the filter by hand.
+const filterNote = (name) =>
+  `${name} has no ${TRAFFIC_FILTER} filter (VM-R13): ${VIRSH} edit ${name}, add <filterref filter='${TRAFFIC_FILTER}'/> inside its <interface>, then shut the VM down and start it again (a reboot from inside keeps the old interface)`;
 
 /**
  * The plan that creates one project VM (pure). An existing VM is never recreated (VM-R1).
@@ -110,6 +130,7 @@ export const planCreateVm = (config, facts, stamp) => {
       notes: [
         `${paths.name} already exists: it is never recreated (VM-R1). To start over, remove it by hand first.`,
         ...resizeNotes(paths.name, facts.domainInfo, { vcpus, memoryMiB: memoryGiB * 1024 }),
+        ...(facts.domainFiltered === false ? [filterNote(paths.name)] : []),
       ],
     };
   if (facts.diskExists) return { ...emptyPlan(), stops: [`${paths.disk} exists but no VM uses it: move it away by hand (it may hold work) and run again`] };
@@ -126,7 +147,7 @@ export const planCreateVm = (config, facts, stamp) => {
         userData: vmUserData({ project: project.name, userPublicKey: facts.userPublicKey, hostAddress: facts.hostAddress }),
         metaData: vmMetaData(project.name, stamp),
       },
-      { type: "defineVm", name: paths.name, disk: paths.disk, seedIso: paths.seedIso, memoryMiB: memoryGiB * 1024, vcpus, osVariant: "ubuntu24.04", cpu: "host-passthrough", autostart: false }, // DEV-R2: nested KVM, pinned; ADR-0009: started by hand
+      { type: "defineVm", name: paths.name, disk: paths.disk, seedIso: paths.seedIso, memoryMiB: memoryGiB * 1024, vcpus, osVariant: "ubuntu24.04", cpu: "host-passthrough", autostart: false, filter: TRAFFIC_FILTER }, // DEV-R2: nested KVM, pinned; ADR-0009: started by hand
       { type: "waitForVm", name: paths.name, pushKeyFile: paths.pushKey, knownHostsFile: paths.knownHosts, timeoutMinutes: BOOT_TIMEOUT_MINUTES },
     ],
     notes: [`base image: ${imagePath}`],
