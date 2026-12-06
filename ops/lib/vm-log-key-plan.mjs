@@ -67,6 +67,7 @@ const exists = (facts, path) => observed(facts, path).exists === true;
  */
 const planFactoryPath = (facts, path, kind, mode, make = null) => {
   const seen = observed(facts, path);
+  if (seen.unreadable) return { ...emptyPlan(), notes: [`${path}: cannot be checked without root`] };
   if (!seen.exists) return make ? { ...emptyPlan(), actions: [make] } : emptyPlan();
   if (seen.kind !== kind) return { ...emptyPlan(), stops: [`${path} exists but is not a ${kind === "dir" ? "folder" : "file"}`] };
   if (seen.owner !== FACTORY || seen.group !== FACTORY) return { ...emptyPlan(), stops: [`${path} belongs to ${seen.owner}:${seen.group}, not ${FACTORY}: fix it by hand (root never takes over a file in ${FACTORY}'s home)`] };

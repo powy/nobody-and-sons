@@ -349,3 +349,9 @@ test("HRLY-R8: every new action has a line in the printed plan", () => {
   for (const action of all) assert.ok(describeAction(action).length > 10, action.type);
   assert.match(describeAction({ type: "testLogin", name: "nbs-shop", key: paths.nextKey, knownHostsFile: paths.knownHosts, address: "192.168.122.50" }), /as factory/);
 });
+
+test("HRLY-R8: without root, the shared folders that can't be read are a note, never planned as missing", () => {
+  const plan = planVmLogKeyFolders(withPaths(fresh(), { [VM_KEYS_DIR]: { unreadable: true }, [PUBLISHED_KEYS_DIR]: dir("root", 0o755) }));
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.notes.join("\n"), /without root/);
+});
