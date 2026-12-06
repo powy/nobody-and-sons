@@ -109,7 +109,7 @@ const main = async () => {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
     return 1;
   }
-  const plan = planInstallHost(loaded.config, { ...observeHost(loaded.config), libvirtPool: observeLibvirtPool(loaded.config.libvirtPool, readAccounts()) });
+  const plan = planInstallHost(loaded.config, { ...observeHost(loaded.config), libvirtPool: observeLibvirtPool(loaded.config.libvirtPool, readAccounts(), { dryRun: commandLine.dryRun }) });
   console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
   if (plan.stops.length) return 1;
   if (commandLine.dryRun || !plan.actions.length) return 0;

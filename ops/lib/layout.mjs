@@ -54,3 +54,6 @@ export const AGENT = "agent";
 
 /** Written by provision-vm in a test-host VM only (DEV-R4); the destructive tests refuse to run without it (DEV-R6, DEV-D1). */
 export const TEST_HOST_MARKER = "/etc/nbs/test-host";
+
+/** libvirt's system connection, the one every script uses (moved here so host.mjs and libvirt.mjs share it). */
+export const LIBVIRT_URI = "qemu:///system";

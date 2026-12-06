@@ -27,9 +27,11 @@ const main = async () => {
     return 1;
   }
   const name = commandLine.pool ?? loaded.config.libvirtPool;
-  const plan = planLibvirtPool(name, observeLibvirtPool(name, readAccounts()));
+  const facts = observeLibvirtPool(name, readAccounts(), { dryRun: commandLine.dryRun });
+  const plan = planLibvirtPool(name, facts);
   console.log(formatPlan(`libvirt-pool: pool ${name} on host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
-  if (plan.stops.length) return 1;
+  // Run alone, nothing checked is a failure: without libvirt, the pool isn't there.
+  if (plan.stops.length || !facts.virsh) return 1;
   if (commandLine.dryRun || !plan.actions.length) return 0;
   if (!isRoot()) {
     console.error("\nRun it with sudo to apply this plan (or add --dry-run). Nothing was changed.");

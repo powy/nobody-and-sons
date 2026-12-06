@@ -21,7 +21,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
-import { FACTORY, FACTORY_HOME, nodeReleaseFolder, nodeReleaseUrl } from "./layout.mjs";
+import { FACTORY, FACTORY_HOME, LIBVIRT_URI, nodeReleaseFolder, nodeReleaseUrl } from "./layout.mjs";
 import { describeAction } from "./plan.mjs";
 import { parseGroup, parsePasswd } from "./system-files.mjs";
 
@@ -187,7 +187,7 @@ const replaceFile = (action) => {
 };
 
 // HOST-R14: one virsh command on libvirt's system connection, its output shown.
-const virshCommand = (...args) => run("virsh", ["--connect", "qemu:///system", ...args]);
+const virshCommand = (...args) => run("virsh", ["--connect", LIBVIRT_URI, ...args]);
 
 /** Applies one plan action. */
 export const applyAction = async (action) => {

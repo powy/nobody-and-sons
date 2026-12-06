@@ -9,7 +9,8 @@ import { join } from "node:path";
 import { SECURE_PATH } from "./host.mjs";
 import { sshWaitHint, vmSshOptions } from "./vm-content.mjs";
 
-export const LIBVIRT_URI = "qemu:///system";
+export { LIBVIRT_URI } from "./layout.mjs";
+import { LIBVIRT_URI } from "./layout.mjs";
 
 const DOWNLOAD_TIMEOUT_MS = 60 * 60 * 1000;
 const POLL_INTERVAL_MS = 15 * 1000;

@@ -36,6 +36,10 @@ test("HOST-R14: a pool in another state, or transient, stops (starting it would 
   const elsewhere = planLibvirtPool("scald", { ...missing, pool: pool({ target: "/var/lib/libvirt/images" }) });
   assert.deepEqual(elsewhere.actions, []);
   assert.match(elsewhere.notes.join("\n"), /scald already exists at \/var\/lib\/libvirt\/images, not .*nbs-scald.*another pool name/);
+  // Its folder unread: said, never silent.
+  const unread = planLibvirtPool("scald", { ...missing, pool: pool({ target: null, targetError: "access denied" }) });
+  assert.deepEqual(unread.actions, []);
+  assert.match(unread.notes.join("\n"), /scald: its folder can't be read \(access denied\).*virsh pool-dumpxml scald/);
 });
 
 test("HOST-R14: a folder already there is used only when it is the one this step makes; anything else stops", () => {
@@ -58,9 +62,11 @@ test("HOST-R14: without libvirt yet (a fresh host before its packages), a note: 
 test("HOST-R14: what can't be read stops, never taken as missing", () => {
   assert.match(planLibvirtPool("scald", { ...missing, pool: { error: "failed to connect to the hypervisor" } }).stops.join("\n"), /failed to connect/);
   // Without root (a dry run before the user is in group libvirt), libvirt's state out of reach is a note.
-  const unrooted = planLibvirtPool("scald", { ...missing, root: false, pool: { error: "access denied" } });
+  const unrooted = planLibvirtPool("scald", { ...missing, root: false, dryRun: true, pool: { error: "access denied" } });
   assert.deepEqual([unrooted.stops, unrooted.actions], [[], []]);
   assert.match(unrooted.notes.join("\n"), /scald can't be read: access denied.*sudo/);
+  // Not a dry run: nothing would be checked, so it stops even without root.
+  assert.match(planLibvirtPool("scald", { ...missing, root: false, dryRun: false, pool: { error: "access denied" } }).stops.join("\n"), /access denied/);
   assert.match(planLibvirtPool("scald", { ...missing, libvirtGroup: false }).stops.join("\n"), /group libvirt/);
   const unreadable = planLibvirtPool("scald", { ...missing, folder: { error: "EACCES" } });
   assert.deepEqual(unreadable.actions, []);
