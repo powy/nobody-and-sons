@@ -14,6 +14,7 @@ import { parseArgs } from "node:util";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { parseNetworkAddress } from "./lib/create-vm-plan.mjs";
 import { applyPlan, findCommand, isRoot, observeLink, observePath, readAccounts, readFileText } from "./lib/host.mjs";
+import { observeLibvirtPool } from "./lib/libvirt-pool-io.mjs";
 import { NODE_BASE_DESIRED, hostPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
 import { AUTHORIZED_KEYS, NODE_LINK } from "./lib/layout.mjs";
 import { LIBVIRT_URI, tool } from "./lib/libvirt.mjs";
@@ -108,7 +109,7 @@ const main = async () => {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
     return 1;
   }
-  const plan = planInstallHost(loaded.config, observeHost(loaded.config));
+  const plan = planInstallHost(loaded.config, { ...observeHost(loaded.config), libvirtPool: observeLibvirtPool(loaded.config.libvirtPool, readAccounts()) });
   console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
   if (plan.stops.length) return 1;
   if (commandLine.dryRun || !plan.actions.length) return 0;

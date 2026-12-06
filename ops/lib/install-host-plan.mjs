@@ -2,6 +2,7 @@
 // that prepares it for the factory (HOST-R3 to R6, R13). The shell (install-host.mjs) observes and applies.
 import { AUTHORIZED_KEYS, DEFAULT_GIT_SHELL, FACTORY, FACTORY_HOME, NODE_BASE, NODE_LINK, TOKENS_DIR, nodePlatform, nodeReleaseFolder } from "./layout.mjs";
 import { combinePlans, emptyPlan, planPath } from "./plan.mjs";
+import { planLibvirtPool } from "./libvirt-pool-plan.mjs";
 import { planGateCommands, planSshServer } from "./vm-access-plan.mjs";
 
 const QEMU_BY_ARCH = {
@@ -158,5 +159,7 @@ export const planInstallHost = (config, facts) => {
     planGateCommands(facts),
     planSshServer({ ...facts.ssh, debianFamily: isDebianFamily(facts.osRelease) }),
     planUserGroup(facts),
+    // HOST-R14: the config's libvirt pool, defined when missing (after the packages that bring libvirt).
+    planLibvirtPool(config.libvirtPool, facts.libvirtPool),
   );
 };

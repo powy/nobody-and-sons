@@ -186,6 +186,9 @@ const replaceFile = (action) => {
   renameSync(temporary, action.path);
 };
 
+// HOST-R14: one virsh command on libvirt's system connection, its output shown.
+const virshCommand = (...args) => execFileSync("virsh", ["--connect", "qemu:///system", ...args], { stdio: "inherit", timeout: 60 * 1000 });
+
 /** Applies one plan action. */
 export const applyAction = async (action) => {
   switch (action.type) {
@@ -202,6 +205,12 @@ export const applyAction = async (action) => {
       return run("usermod", ["--shell", action.shell, action.name]);
     case "appendLine":
       return appendLine(action);
+    case "definePool":
+      return virshCommand("pool-define-as", action.name, "dir", "--target", action.target);
+    case "startPool":
+      return virshCommand("pool-start", action.name);
+    case "autostartPool":
+      return virshCommand("pool-autostart", action.name);
     case "createDir":
       mkdirSync(action.path, { mode: action.mode });
       return setOwnerMode(action);
