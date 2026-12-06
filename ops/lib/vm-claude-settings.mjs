@@ -26,7 +26,8 @@ const nodeFromStdin = (source, args = "") => `printf %s ${Buffer.from(source).to
 const REMOVE_SOURCE = `const fs = require("fs");
 const K = ${JSON.stringify(BLOCK_READS_KEY)};
 const withoutBlockReads = ${withoutBlockReads.toString().replaceAll("BLOCK_READS_KEY", "K")};
-const holdsKey = (text) => text.includes(JSON.stringify(K));
+// The name anywhere, as the probe's and the build's grep see it.
+const holdsKey = (text) => text.includes(K);
 const path = process.argv[2];
 let text;
 try {
