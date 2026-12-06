@@ -83,3 +83,15 @@ test("HRLY-D10: the service's addresses are the VMs' subnet without the host's o
   assert.deepEqual(excludeAddress("10.0.0.0/30", "10.0.0.2"), ["10.0.0.0/31", "10.0.0.3/32"]);
   assert.equal(excludeAddress("192.168.122.0/24", "10.0.0.1"), null, "an address outside the subnet");
 });
+
+test("HRLY-R7, HRLY-D11: the VM's usage report is kept only when it is a JSON object with a daily list, at most 1 MiB", async () => {
+  const { parseUsage, MAX_USAGE_BYTES } = await import("./hourly-copy.mjs");
+  assert.equal(MAX_USAGE_BYTES, 1024 ** 2);
+  const report = JSON.stringify({ daily: [{ date: "2026-12-06", totalCost: 1.5 }], totals: {} });
+  assert.deepEqual(parseUsage(report), { ok: true, text: `${JSON.stringify(JSON.parse(report), null, 2)}\n` });
+  for (const bad of ["", "not json", "[]", "null", JSON.stringify({ daily: "x" }), JSON.stringify({ totals: {} }), `{"daily":[]}${" ".repeat(1024 ** 2)}`]) {
+    const parsed = parseUsage(bad);
+    assert.equal(parsed.ok, false, bad.slice(0, 40));
+    assert.match(parsed.error, /usage/);
+  }
+});

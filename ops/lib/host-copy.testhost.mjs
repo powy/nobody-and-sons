@@ -477,7 +477,7 @@ step("DEV-R7: from the test VM, a branch of an allowed type goes through the gat
 // HRLY-S1: the copy's review queue, written by a pass run as factory, lists the branch the test VM pushed.
 const systemctl = (...args) => spawnSync("systemctl", args, { encoding: "utf8" }).stdout.trim();
 
-step("HRLY-R1, HRLY-R4, HRLY-R5, HRLY-R6: an hourly pass as factory, by hand and by its service, writes to-review.md, listing the branch pushed from the test VM, and copies the test VM's logs", () => {
+step("HRLY-R1, HRLY-R4, HRLY-R5, HRLY-R6, HRLY-R7: an hourly pass as factory, by hand and by its service, writes to-review.md, listing the branch pushed from the test VM, and copies the test VM's logs", () => {
   // HRLY-R5: install-host enabled and started the timer.
   assert.equal(systemctl("is-enabled", "nbs-hourly.timer"), "enabled");
   assert.equal(systemctl("is-active", "nbs-hourly.timer"), "active");
@@ -524,6 +524,11 @@ const checkHourlyPassesAndEngine = () => {
   const copied = asFactory("stat", "-c", "%U %a", join(archive, "vm-logs", "agent-workflow", marker));
   assertRan(copied, "the log copied by the service");
   assert.equal(copied.stdout.trim(), "factory 640");
+  // HRLY-R7: the VM's ccusage report, whole, factory's.
+  const usage = asFactory("cat", join(archive, "usage.json"));
+  assertRan(usage, "usage.json written by the service");
+  assert.ok(Array.isArray(JSON.parse(usage.stdout).daily), usage.stdout);
+  assert.equal(asFactory("stat", "-c", "%U %a", join(archive, "usage.json")).stdout.trim(), "factory 640");
   const secrets = asFactory("find", archive, "(", "-name", ".credentials.json", "-o", "-name", "nbs_push", ")");
   assertRan(secrets, "search the archive");
   assert.equal(secrets.stdout.trim(), "", "a secret reached the archive");
