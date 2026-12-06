@@ -7,7 +7,7 @@ import { APT_OPTIONS } from "./base-image-content.mjs";
 import { AGENT, TEST_HOST_MARKER } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
 import { HOST_ALIAS, vmName, vmSshOptions } from "./vm-content.mjs";
-import { LOG_SERVE_PATH, logKeyAuthorizedLines, logServeScript } from "./log-serve.mjs";
+import { LOG_SERVE_CONFIG_PATH, LOG_SERVE_PATH, logKeyAuthorizedLines, logServeConfig, logServeScript } from "./log-serve.mjs";
 import { keyComment, logKeyPaths } from "./vm-log-key-plan.mjs";
 
 export const REQUIRED_TOOLS = ["virsh", "ssh", "ssh-keygen", "ssh-add", "rsync"];
@@ -169,9 +169,10 @@ export const probeScript = ({ project, hostAddress, testHost = false }) =>
     ...(testHost ? testHostProbeLines() : []),
   ].join("\n");
 
-// HRLY-R9: the wrapper's hash (empty when missing) and the hash of the key's marked authorized_keys lines, sorted.
+// HRLY-R9: the hash of the wrapper followed by its settings (each missing one counts as empty) and the hash of the
+// key's marked authorized_keys lines, sorted. Both lines are always there: sha256sum of nothing is a hash too.
 const logCopyProbeLines = (project) => [
-  `echo "log-serve=$(sha256sum ${LOG_SERVE_PATH} 2>/dev/null | cut -d ' ' -f 1)"`,
+  `echo "log-serve=$(cat ${LOG_SERVE_PATH} ${LOG_SERVE_CONFIG_PATH} 2>/dev/null | sha256sum | cut -d ' ' -f 1)"`,
   `echo "log-keys=$(grep -E ${shellQuote(markedLinePattern(project))} "$HOME/.ssh/authorized_keys" 2>/dev/null | LC_ALL=C sort | sha256sum | cut -d ' ' -f 1)"`,
 ];
 
@@ -202,9 +203,9 @@ const testHostProbeLines = () => [
 ];
 
 const PROBE_BOOLEANS = { repo: "repo", "mise-config": "miseConfig", "mise-missing": "miseMissing", kit: "kit" };
-/** HRLY-R9: hashes from the probe; a missing line means unknown, and the step runs again (it is idempotent). */
+/** HRLY-R9: hashes from the probe. */
 const PROBE_HASHES = { "log-serve": "logServe", "log-keys": "logKeys" };
-const HASH_VALUE = /^([0-9a-f]{64})?$/;
+const HASH_VALUE = /^[0-9a-f]{64}$/;
 /** VM-D16: values read from the VM are printed later: printable ASCII only, and short. */
 const PRINTABLE_VALUE = /^[\x20-\x7e]{0,500}$/;
 
@@ -258,18 +259,18 @@ export const parseProbe = (text) => {
       .filter(Boolean)
       .map((match) => [match[1], match[2].trim()]),
   );
-  const missing = ["origin", "host", ...Object.keys(PROBE_BOOLEANS)].filter((key) => !(key in pairs));
+  const missing = ["origin", "host", ...Object.keys(PROBE_BOOLEANS), ...Object.keys(PROBE_HASHES)].filter((key) => !(key in pairs));
   if (missing.length) return { ok: false, error: `the VM's answer lacks ${missing.join(", ")}` };
   const invalid = [
     ...Object.keys(PROBE_BOOLEANS).filter((key) => !["yes", "no"].includes(pairs[key])),
     ...["origin", "host"].filter((key) => !PRINTABLE_VALUE.test(pairs[key])),
-    ...Object.keys(PROBE_HASHES).filter((key) => key in pairs && !HASH_VALUE.test(pairs[key])),
+    ...Object.keys(PROBE_HASHES).filter((key) => !HASH_VALUE.test(pairs[key])),
   ];
   if (invalid.length) return { ok: false, error: `the VM's answer has unexpected values for ${invalid.join(", ")}` };
   const testHost = parseTestHost(pairs);
   if (!testHost.ok) return testHost;
   const booleans = Object.fromEntries(Object.entries(PROBE_BOOLEANS).map(([key, name]) => [name, pairs[key] === "yes"]));
-  const hashes = Object.fromEntries(Object.entries(PROBE_HASHES).map(([key, name]) => [name, pairs[key] ?? ""]));
+  const hashes = Object.fromEntries(Object.entries(PROBE_HASHES).map(([key, name]) => [name, pairs[key]]));
   return { ok: true, value: { ...booleans, origin: pairs.origin, hostKey: pairs.host, testHost: testHost.value, ...hashes } };
 };
 
@@ -403,6 +404,8 @@ const planCheckout = (config, project, facts) => {
 const authorizeLogKeysScript = (project, lines) =>
   [
     'f="$HOME/.ssh/authorized_keys"',
+    // A link (a dotfile manager's) would be replaced by a plain file: the user decides, not this script.
+    '[ -L "$f" ] && { echo "$f is a link: authorize the log key by hand, or make it a plain file" >&2; exit 1; }',
     '[ -f "$f" ] || { echo "no $f" >&2; exit 1; }',
     't=$(mktemp "$HOME/.ssh/.authorized_keys.XXXXXX") || exit 1',
     `grep -v -E ${shellQuote(markedLinePattern(project))} "$f" > "$t"; s=$?`,
@@ -411,26 +414,27 @@ const authorizeLogKeysScript = (project, lines) =>
     'chmod 600 "$t" && mv -f "$t" "$f" || { rm -f "$t"; exit 1; }',
   ].join("\n");
 
-const installLogServeScript = () => [`sudo -n mkdir -p ${dirname(LOG_SERVE_PATH)} || exit 1`, writeRootFile(LOG_SERVE_PATH, logServeScript(), "755")].join("\n");
+const installLogServeScript = (project) =>
+  [`sudo -n mkdir -p ${dirname(LOG_SERVE_PATH)} || exit 1`, writeRootFile(LOG_SERVE_CONFIG_PATH, logServeConfig(project), "644"), writeRootFile(LOG_SERVE_PATH, logServeScript(project), "755")].join("\n");
 
 /**
  * HRLY-R9: the wrapper and the published key(s) in the VM, each step skipped when the probe shows it done. With no
- * published key yet, nothing, and a note with the line that makes it.
+ * published key yet, only marked lines left from a removed key are taken out. A published key that can't be read
+ * stops: taking it as absent would revoke a working key (HRLY-D6).
  */
 const planLogCopy = (facts) => {
   const project = facts.projectName;
-  const texts = facts.publishedLogKeys ?? [];
-  const lines = logKeyAuthorizedLines(texts, project);
+  if (facts.publishedLogKeys.error) return { ...emptyPlan(), stops: [`a published log key of ${project} can't be read: ${facts.publishedLogKeys.error}`] };
+  const lines = logKeyAuthorizedLines(facts.publishedLogKeys, project, facts.hostAddress);
   if (!lines) return { ...emptyPlan(), stops: [`a published log key of ${project} (${logKeyPaths(project).published}, or its .next) is not one ed25519 key: run sudo node ops/vm-log-key.mjs ${project}`] };
   const { probe } = facts;
   const authorize = probe.logKeys === authorizedLinesHash(lines) ? [] : [vmAction("authorizeLogKeys", facts, { lines, comment: keyComment(project), script: authorizeLogKeysScript(project, lines) })];
   // Nothing published: only marked lines left from a removed key are taken out; the wrapper waits for a key.
-  // (an unknown hash, from an older probe, removes nothing).
-  if (!lines.length) return { ...emptyPlan(), actions: probe.logKeys ? authorize : [], notes: [`no log key published for ${project} yet (HRLY-R8): run sudo node ops/vm-log-key.mjs ${project}, then provision-vm again`] };
+  if (!lines.length) return { ...emptyPlan(), actions: authorize, notes: [`no log key published for ${project} yet (HRLY-R8): run sudo node ops/vm-log-key.mjs ${project}, then provision-vm again`] };
   return {
     ...emptyPlan(),
     actions: [
-      ...(probe.logServe === sha256(logServeScript()) ? [] : [vmAction("installLogServe", facts, { path: LOG_SERVE_PATH, script: installLogServeScript() })]),
+      ...(probe.logServe === sha256(logServeScript(project) + logServeConfig(project)) ? [] : [vmAction("installLogServe", facts, { path: LOG_SERVE_PATH, configPath: LOG_SERVE_CONFIG_PATH, script: installLogServeScript(project) })]),
       ...authorize,
     ],
   };

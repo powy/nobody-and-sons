@@ -142,9 +142,11 @@ export const describeAction = (action) => {
     case "testHostMarker":
       return `mark ${action.name} as a test host: ${action.path}`;
     case "installLogServe":
-      return `install the log copy's read-only command ${action.path} in ${action.name} (root, 755)`;
+      return `install the log copy's read-only command ${action.path} and its rsync settings ${action.configPath} in ${action.name} (root)`;
     case "authorizeLogKeys":
-      return `authorize the factory's log key in ${action.name}: ${action.lines.length} line(s) marked ${action.comment}, forced to the read-only command (other authorized keys kept)`;
+      return action.lines.length
+        ? `authorize the factory's log key in ${action.name}: ${action.lines.length} line(s) marked ${action.comment}, forced to the read-only command (other authorized keys kept)`
+        : `remove the factory's log-key lines marked ${action.comment} from ${action.name}: no key is published (other authorized keys kept)`;
     case "checkClaude":
       return `prove Claude works in ${action.name} with one tiny headless call (${action.script})`;
     case "generateKey":

@@ -1,22 +1,19 @@
 // HRLY-R9, HRLY-D7: the VM's nbs-log-serve, run for real with /bin/sh and rsync in a scratch home: what it serves and
-// what it refuses. No VM and no SSH: a stand-in for ssh runs the wrapper as sshd's forced command would, with
-// SSH_ORIGINAL_COMMAND set to what the client asked.
+// what it refuses, including what a client with the stolen key could ask through rsync's own protocol (filter and
+// merge rules, paths climbing out, following links, deleting). No VM and no SSH: a stand-in for ssh runs the wrapper
+// as sshd's forced command would, with SSH_ORIGINAL_COMMAND set to what the client asked.
 // Prerequisite: sh and rsync (3.2 or later) on this machine. Writes only in a temporary folder.
 // Run: node --test ops/lib/log-serve.integration.mjs
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync, chmodSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { LOG_SERVE_CHECK_ANSWER, LOG_SOURCES, logServeScript } from "./log-serve.mjs";
-import { pullSources, rsyncArgs } from "./pull-logs-plan.mjs";
+import { DAEMON_COMMAND, LOG_MODULES, LOG_SERVE_CHECK_ANSWER, logServeConfig, logServeScript } from "./log-serve.mjs";
 
 const scratch = mkdtempSync(join(tmpdir(), "nbs-log-serve-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
-
-const wrapper = join(scratch, "log-serve");
-writeFileSync(wrapper, logServeScript(), { mode: 0o755 });
 
 // The VM's home: the three folders, and what must never leave it.
 const makeHome = (name) => {
@@ -24,7 +21,7 @@ const makeHome = (name) => {
   const files = {
     ".agent-workflow/logs/nobody/2026-12-06_main.md": "log line\n",
     ".claude/projects/-home-agent-shop/session.jsonl": "{}\n",
-    ".claude/.credentials.json": "SECRET-LOGIN\n",
+    ".claude/.credentials.json": '{"token":"SECRET-LOGIN"}\n',
     ".ssh/nbs_push": "SECRET-PUSH-KEY\n",
     "director/shop/progress.md": "progress\n",
     "director/other/progress.md": "another project\n",
@@ -34,6 +31,15 @@ const makeHome = (name) => {
     writeFileSync(join(home, path), content);
   }
   return home;
+};
+
+// The wrapper and its settings for one home (in the VM: one home, root-owned files in /usr/local/libexec/nbs).
+const wrapperFor = (home) => {
+  const config = `${home}.conf`;
+  const wrapper = `${home}.log-serve`;
+  writeFileSync(config, logServeConfig("shop", home));
+  writeFileSync(wrapper, logServeScript("shop", config), { mode: 0o755 });
+  return wrapper;
 };
 const home = makeHome("home");
 
@@ -52,17 +58,14 @@ writeFileSync(
 chmodSync(fakeSsh, 0o755);
 
 const serve = (command, homeDir = home) =>
-  spawnSync("/bin/sh", [wrapper, "shop"], { cwd: "/", encoding: "utf8", env: { PATH: process.env.PATH, HOME: homeDir, ...(command === null ? {} : { SSH_ORIGINAL_COMMAND: command }) } });
+  spawnSync("/bin/sh", [wrapperFor(homeDir), "shop"], { cwd: "/", encoding: "utf8", env: { PATH: process.env.PATH, HOME: homeDir, ...(command === null ? {} : { SSH_ORIGINAL_COMMAND: command }) } });
 
-const pull = (args, homeDir = home) => spawnSync("rsync", args, { encoding: "utf8", env: { PATH: process.env.PATH, FAKE_HOME: homeDir, WRAPPER: wrapper } });
+/** A real rsync client against the wrapper: `args` before the source, `agent@vm::<source>`, then the destination. */
+const pull = (args, source, dest, homeDir = home) =>
+  spawnSync("rsync", [...args, "--rsh", fakeSsh, `agent@192.0.2.1::${source}`, `${dest}/`], { encoding: "utf8", env: { PATH: process.env.PATH, FAKE_HOME: homeDir, WRAPPER: wrapperFor(homeDir) } });
 
-// The copy's own rsync arguments (pull-vm-logs today, the hourly copy after it), with the stand-in for ssh.
-const copyArgs = (source, dest) => {
-  mkdirSync(join(dest, source.to, ".."), { recursive: true }); // as pull-vm-logs does before its rsync
-  const args = rsyncArgs({ address: "192.0.2.1", knownHostsFile: "/dev/null", source, dest, stamp: "20261206T000000Z" });
-  const rsh = args.indexOf("--rsh");
-  return [...args.slice(0, rsh), "--rsh", fakeSsh, ...args.slice(rsh + 2)];
-};
+const filesUnder = (folder) => (existsSync(folder) ? readdirSync(folder, { recursive: true }).map(String) : []);
+const anySecret = (folder) => filesUnder(folder).some((path) => { try { return /SECRET/.test(readFileSync(join(folder, path), "utf8")); } catch { return false; } });
 
 test("HRLY-D7: check answers the rotation's test login", () => {
   const result = serve("check");
@@ -70,16 +73,17 @@ test("HRLY-D7: check answers the rotation's test login", () => {
   assert.equal(result.stdout.trim(), LOG_SERVE_CHECK_ANSWER);
 });
 
-test("HRLY-R9: the copy's own rsync brings back the three folders, and nothing else", () => {
+test("HRLY-R9: each module brings back its folder, and nothing else; nothing is deleted in the VM", () => {
   const dest = join(scratch, "archive");
-  for (const source of pullSources("shop")) {
-    const result = pull(copyArgs(source, dest));
-    assert.equal(result.status, 0, `${source.from}: ${result.stderr}`);
+  for (const { module, to } of LOG_MODULES("shop")) {
+    mkdirSync(join(dest, to), { recursive: true });
+    const result = pull(["-rt"], `${module}/`, join(dest, to));
+    assert.equal(result.status, 0, `${module}: ${result.stderr}`);
   }
   assert.equal(readFileSync(join(dest, "vm-logs/agent-workflow/nobody/2026-12-06_main.md"), "utf8"), "log line\n");
   assert.equal(readFileSync(join(dest, "vm-logs/claude/-home-agent-shop/session.jsonl"), "utf8"), "{}\n");
   assert.equal(readFileSync(join(dest, "state/progress.md"), "utf8"), "progress\n");
-  assert.deepEqual(pullSources("shop").map((source) => source.from), LOG_SOURCES("shop"));
+  assert.equal(anySecret(dest), false);
   assert.ok(existsSync(join(home, ".agent-workflow/logs/nobody/2026-12-06_main.md")), "nothing deleted in the VM");
 });
 
@@ -115,6 +119,12 @@ const REFUSED = [
   ["--protect-args", "rsync --server --sender -re.iLsfxCIvu --protect-args . .claude/projects/"],
   ["a separate -L after the flags", "rsync --server --sender -re.iLsfxCIvu -L . .claude/projects/"],
   ["an option after the dot", "rsync --server --sender -re.iLsfxCIvu . -L .claude/projects/"],
+  ["the sender's command line, as S6's first version served it", "rsync --server --sender -re.iLsfxCIvu . .claude/projects/"],
+  ["the daemon with its own settings", "rsync --server --daemon --config=/tmp/x.conf ."],
+  ["the daemon with a path after it", "rsync --server --daemon . .claude/"],
+  ["the daemon without its dot", "rsync --server --daemon"],
+  ["the daemon with an option before it", "rsync --server --daemon -L ."],
+  ["the daemon twice", "rsync --server --daemon . rsync --server --daemon ."],
 ];
 
 for (const [what, command] of REFUSED) {
@@ -126,30 +136,71 @@ for (const [what, command] of REFUSED) {
   });
 }
 
+// S6-F1: what a client holding the key can ask inside rsync's protocol, after the wrapper's check.
+const ATTACKS = [
+  ["a dir-merge rule naming the Claude login", ["-r", `--filter=dir-merge ${join(home, ".claude/.credentials.json")}`], "claude-projects/"],
+  ["a dir-merge rule naming the push key", ["-r", `--filter=dir-merge ${join(home, ".ssh/nbs_push")}`], "claude-projects/"],
+  ["a relative merge rule climbing out", ["-r", "--filter=: ../.credentials.json"], "claude-projects/"],
+  ["a path climbing out of the module", ["-r"], "claude-projects/../.credentials.json"],
+  ["a path climbing out to the home", ["-r"], "claude-projects/../../"],
+  ["a module that isn't one", ["-r"], "home/"],
+  ["following links (-L)", ["-rL"], "claude-projects/"],
+  ["--copy-unsafe-links", ["-r", "--copy-unsafe-links"], "claude-projects/"],
+  ["--copy-dirlinks", ["-r", "--copy-dirlinks"], "claude-projects/"],
+  ["--files-from naming the Claude login", ["-r", "--files-from=-"], "claude-projects/"],
+];
+
+for (const [what, args, source] of ATTACKS) {
+  test(`HRLY-D7 (S6-F1): the client gets no secret through ${what}`, () => {
+    const attacked = makeHome(`attacked-${what.replace(/[^a-z]+/gi, "-")}`);
+    symlinkSync(join(attacked, ".claude/.credentials.json"), join(attacked, ".claude/projects/-home-agent-shop/link-to-login"));
+    const dest = join(scratch, `stolen-${what.replace(/[^a-z]+/gi, "-")}`);
+    const result = pull(args, source, dest, attacked);
+    assert.equal(anySecret(dest), false, `${what}: ${filesUnder(dest).join(", ")}`);
+    assert.doesNotMatch(`${result.stdout}${result.stderr}`, /SECRET/);
+  });
+}
+
+test("HRLY-D7 (S6-F1): the client can't delete in the VM (--remove-source-files, --delete)", () => {
+  const attacked = makeHome("attacked-delete");
+  for (const option of ["--remove-source-files", "--delete"]) pull(["-r", option], "agent-workflow-logs/", join(scratch, "deleted"), attacked);
+  assert.ok(existsSync(join(attacked, ".agent-workflow/logs/nobody/2026-12-06_main.md")));
+});
+
 test("HRLY-R9: a folder that doesn't exist yet (no director run so far) is served as nothing, not refused", () => {
   const bare = makeHome("bare");
   rmSync(join(bare, "director"), { recursive: true });
-  const dest = join(scratch, "from-bare");
-  const result = pull(copyArgs(pullSources("shop")[2], dest), bare);
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(existsSync(join(dest, "state/progress.md")), false);
+  rmSync(join(bare, ".claude"), { recursive: true });
+  for (const module of ["director/", "claude-projects/"]) {
+    const dest = join(scratch, `from-bare-${module.slice(0, -1)}`);
+    const result = pull(["-rt"], module, dest, bare);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(filesUnder(dest), []);
+  }
 });
 
-test("HRLY-D7: a served folder that is a link (to the Claude login's folder) is refused", () => {
+test("HRLY-D7: a served folder that is a link, or lies under one, is refused", () => {
   const linked = makeHome("linked");
   rmSync(join(linked, ".claude/projects"), { recursive: true });
   symlinkSync(join(linked, ".claude"), join(linked, ".claude/projects"));
-  const result = serve("rsync --server --sender -re.iLsfxCIvu . .claude/projects/", linked);
-  assert.notEqual(result.status, 0);
+  assert.notEqual(serve(DAEMON_COMMAND, linked).status, 0);
   const dest = join(scratch, "from-linked");
-  const copy = pull(copyArgs(pullSources("shop")[1], dest), linked);
-  assert.notEqual(copy.status, 0);
-  assert.equal(existsSync(join(dest, "vm-logs/claude/.credentials.json")), false);
+  assert.notEqual(pull(["-r"], "claude-projects/", dest, linked).status, 0);
+  assert.equal(anySecret(dest), false);
+  const under = makeHome("linked-parent");
+  rmSync(join(under, "director"), { recursive: true });
+  symlinkSync(join(under, ".claude"), join(under, "director"));
+  assert.notEqual(serve(DAEMON_COMMAND, under).status, 0);
 });
 
-test("HRLY-D7: a client asking to follow links (-L) gets nothing", () => {
-  const dest = join(scratch, "with-L");
-  const result = pull(["-rL", "--rsh", fakeSsh, "agent@192.0.2.1:.claude/projects/", `${dest}/`]);
-  assert.notEqual(result.status, 0);
-  assert.equal(existsSync(join(dest, "-home-agent-shop")), false);
+test("HRLY-D7 (S6-F1): the server never reads a file outside its module as filter rules", () => {
+  // The "login" holds a valid rule: had the server read it, session.jsonl would be left out of the copy.
+  const probed = makeHome("rules-probe");
+  writeFileSync(join(probed, ".claude/.credentials.json"), "- *.jsonl\n");
+  // Only per-folder merge rules (dir-merge, ":") are read by the sender, the VM; a "." merge is read by the client itself.
+  for (const [name, rule] of [["absolute", `dir-merge ${join(probed, ".claude/.credentials.json")}`], ["relative", ": ../.credentials.json"]]) {
+    const dest = join(scratch, `rules-probe-${name}`);
+    const result = pull(["-r", `--filter=${rule}`], "claude-projects/", dest, probed);
+    assert.ok(result.status !== 0 || existsSync(join(dest, "-home-agent-shop/session.jsonl")), `${rule}: the server applied rules read from the login`);
+  }
 });

@@ -25,11 +25,14 @@ import {
 } from "./provision-vm-plan.mjs";
 import { SSH_SOCKET_DROPIN_FILE, sshSocketDropinContent } from "./provision-vm-plan.mjs";
 import { describeAction } from "./plan.mjs";
-import { logServeScript } from "./log-serve.mjs";
+import { authorizedLinesHash } from "./provision-vm-plan.mjs";
+import { logServeConfig, logServeScript } from "./log-serve.mjs";
 import { printable } from "./vm-content.mjs";
 
 const config = { hostName: "box", root: "/srv/nbs", libvirtPool: "scald", projects: [{ name: "shop", owner: "me", repo: "shop" }] };
-const freshVm = { repo: false, origin: "", hostKey: "", miseConfig: false, miseMissing: false, kit: false };
+// HRLY-R9: what the probe reports with no wrapper and no marked line: the hash of nothing.
+const NOTHING = createHash("sha256").update("").digest("hex");
+const freshVm = { repo: false, origin: "", hostKey: "", miseConfig: false, miseMissing: false, kit: false, logServe: NOTHING, logKeys: NOTHING };
 const facts = {
   projectName: "shop",
   commands: Object.fromEntries(REQUIRED_TOOLS.map((tool) => [tool, `/usr/bin/${tool}`])),
@@ -44,6 +47,7 @@ const facts = {
   probe: freshVm,
   probeError: null,
   kitDir: "/factory/kit/project-kit",
+  publishedLogKeys: [],
 };
 const types = (plan) => plan.actions.map((action) => action.type);
 
@@ -88,7 +92,7 @@ test("VM-R7, VM-D14: no runtimes step before the repo exists; the plan says to r
 });
 
 test("VM-R7: each step done is skipped, so a run after a partial failure resumes", () => {
-  const done = { repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "", miseConfig: true, miseMissing: false, kit: true };
+  const done = { ...freshVm, repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "", miseConfig: true, miseMissing: false, kit: true };
   assert.deepEqual(types(planProvisionVm(config, { ...facts, probe: done })), ["checkClaude"]);
   assert.deepEqual(types(planProvisionVm(config, { ...facts, probe: { ...done, kit: false } })), ["copyKit", "installKit", "checkClaude"]);
 });
@@ -143,9 +147,9 @@ test("VM-R7: the probe only reads, and its answer is parsed into facts", () => {
   const script = probeScript({ project: "shop", hostAddress: "192.168.122.1" });
   assert.doesNotMatch(script, /\b(clone|install|trust|rm|mv)\b/);
   assert.doesNotMatch(script, />>|[^2]>\s*[^/&]/, "no redirection except to /dev/null");
-  assert.deepEqual(parseProbe("repo=yes\norigin=nbs-host:/srv/nbs/shop.git\nhost=ssh-ed25519 AAAAC3NzaHostKey\nmise-config=yes\nmise-missing=yes\nkit=no\n"), {
+  assert.deepEqual(parseProbe(`repo=yes\norigin=nbs-host:/srv/nbs/shop.git\nhost=ssh-ed25519 AAAAC3NzaHostKey\nmise-config=yes\nmise-missing=yes\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n`), {
     ok: true,
-    value: { repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "ssh-ed25519 AAAAC3NzaHostKey", miseConfig: true, miseMissing: true, kit: false, testHost: null, logServe: "", logKeys: "" },
+    value: { repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "ssh-ed25519 AAAAC3NzaHostKey", miseConfig: true, miseMissing: true, kit: false, testHost: null, logServe: NOTHING, logKeys: NOTHING },
   });
   assert.equal(parseProbe("bash: no job control in this shell\nrepo=maybe\n").ok, false);
   assert.equal(parseProbe("").ok, false);
@@ -171,8 +175,8 @@ test("VM-D12: a VM holding another key for the host stops before the clone, and 
 
 test("VM-D16: text from the VM is printable only: no escape sequences reach the terminal or the log", () => {
   assert.equal(printable("ok\x1b]52;c;ZWNobyBoaQ==\x07\r\nnext\tcol"), "ok?]52;c;ZWNobyBoaQ==??\nnext\tcol");
-  assert.equal(parseProbe("repo=yes\norigin=x\x1b[2Jy\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\n").ok, false);
-  assert.equal(parseProbe(`repo=yes\norigin=${"a".repeat(501)}\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\n`).ok, false);
+  assert.equal(parseProbe(`repo=yes\norigin=x\x1b[2Jy\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n`).ok, false);
+  assert.equal(parseProbe(`repo=yes\norigin=${"a".repeat(501)}\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n`).ok, false);
 });
 
 test("VM-R7: every step has a time limit, and the kit copy an rsync timeout", () => {
@@ -209,7 +213,7 @@ test("DEV-R4: only a testHost VM's probe reads the test-host state", () => {
 });
 
 test("DEV-R4: the probe's test-host answer is parsed and checked", () => {
-  const base = "repo=yes\norigin=nbs-host:/srv/nbs/shop.git\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\n";
+  const base = `repo=yes\norigin=nbs-host:/srv/nbs/shop.git\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n`;
   const answer = `${base}th-missing=qemu-utils xorriso\nth-group=no\nth-net=\nth-own=192.168.122.50/24\nth-sshd=none\nth-marker=no\n`;
   const parsed = parseProbe(answer);
   assert.ok(parsed.ok);
@@ -346,7 +350,7 @@ test("DEV-R4: a held package counts as installed", () => {
 });
 
 test("DEV-R4: a VM without an IPv4 default route stops with a clear reason", () => {
-  const base = "repo=yes\norigin=nbs-host:/srv/nbs/shop.git\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\n";
+  const base = `repo=yes\norigin=nbs-host:/srv/nbs/shop.git\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n`;
   const parsed = parseProbe(`${base}th-missing=\nth-group=yes\nth-net=\nth-own=\nth-sshd=none\nth-marker=no\n`);
   assert.ok(parsed.ok);
   const plan = planProvisionVm(testHostConfig, testHostFacts(parsed.value.testHost));
@@ -368,16 +372,15 @@ test("DEV-D3: on a test host, another key pinned for the host skips the checkout
 const LOG_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOcurrentcurrentcurrentcurrentcurrentcurr";
 const NEXT_LOG_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOnextnextnextnextnextnextnextnextnextnext";
 const sha = (text) => createHash("sha256").update(text).digest("hex");
-const readyVm = { repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "ssh-ed25519 AAAAC3NzaHostKey", miseConfig: false, miseMissing: false, kit: true, logServe: "", logKeys: "" };
+const readyVm = { repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "ssh-ed25519 AAAAC3NzaHostKey", miseConfig: false, miseMissing: false, kit: true, logServe: NOTHING, logKeys: NOTHING };
 const keyed = (probe, published = [`${LOG_KEY} nbs-log-copy:shop\n`]) => ({ ...facts, probe, publishedLogKeys: published });
-const authorizedHash = (lines) => sha(lines.length ? `${[...lines].sort().join("\n")}\n` : "");
 
 test("HRLY-R9: the probe reports the wrapper's and the marked authorized_keys lines' hashes, read-only", () => {
   const script = probeScript({ project: "shop", hostAddress: "192.168.122.1" });
   assert.match(script, /log-serve=/);
   assert.match(script, /log-keys=/);
   assert.match(script, / nbs-log-copy:shop\$/);
-  assert.match(script, /LC_ALL=C sort/, "sorted bytewise, like authorizedHash");
+  assert.match(script, /LC_ALL=C sort/, "sorted bytewise, like authorizedLinesHash");
   assert.doesNotMatch(script, />>|[^2]>\s*[^/&]/, "no redirection except to /dev/null");
   const parsed = parseProbe(`repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${"a".repeat(64)}\nlog-keys=${"b".repeat(64)}\n`);
   assert.equal(parsed.ok, true);
@@ -392,9 +395,9 @@ test("HRLY-R9: with a published key, the wrapper is installed and the key author
   const [install, authorize] = plan.actions;
   assert.match(install.script, /sudo -n/);
   assert.match(install.script, /\/usr\/local\/libexec\/nbs\/log-serve/);
-  assert.deepEqual(authorize.lines, [`restrict,command="/usr/local/libexec/nbs/log-serve shop" ${LOG_KEY} nbs-log-copy:shop`]);
+  assert.deepEqual(authorize.lines, [`from="192.168.122.1",restrict,command="/usr/local/libexec/nbs/log-serve shop" ${LOG_KEY} nbs-log-copy:shop`]);
   const lines = authorize.lines;
-  const done = planProvisionVm(config, keyed({ ...readyVm, logServe: sha(logServeScript()), logKeys: authorizedHash(lines) }));
+  const done = planProvisionVm(config, keyed({ ...readyVm, logServe: sha(logServeScript("shop") + logServeConfig("shop")), logKeys: authorizedLinesHash(lines) }));
   assert.deepEqual(types(done), ["checkClaude"]);
 });
 
@@ -409,13 +412,13 @@ test("HRLY-R9: authorizing replaces only the marked lines: the user's key and ot
 test("HRLY-R9, HRLY-D6: during a rotation both published keys are authorized; after it, only the new one", () => {
   const both = planProvisionVm(config, keyed(readyVm, [`${LOG_KEY} nbs-log-copy:shop\n`, `${NEXT_LOG_KEY} nbs-log-copy:shop\n`]));
   assert.equal(both.actions.find((action) => action.type === "authorizeLogKeys").lines.length, 2);
-  const oldOnly = authorizedHash([`restrict,command="/usr/local/libexec/nbs/log-serve shop" ${LOG_KEY} nbs-log-copy:shop`]);
-  const after = planProvisionVm(config, keyed({ ...readyVm, logServe: sha(logServeScript()), logKeys: oldOnly }, [`${NEXT_LOG_KEY} nbs-log-copy:shop\n`]));
-  assert.deepEqual(after.actions.find((action) => action.type === "authorizeLogKeys").lines, [`restrict,command="/usr/local/libexec/nbs/log-serve shop" ${NEXT_LOG_KEY} nbs-log-copy:shop`]);
+  const oldOnly = authorizedLinesHash([`from="192.168.122.1",restrict,command="/usr/local/libexec/nbs/log-serve shop" ${LOG_KEY} nbs-log-copy:shop`]);
+  const after = planProvisionVm(config, keyed({ ...readyVm, logServe: sha(logServeScript("shop") + logServeConfig("shop")), logKeys: oldOnly }, [`${NEXT_LOG_KEY} nbs-log-copy:shop\n`]));
+  assert.deepEqual(after.actions.find((action) => action.type === "authorizeLogKeys").lines, [`from="192.168.122.1",restrict,command="/usr/local/libexec/nbs/log-serve shop" ${NEXT_LOG_KEY} nbs-log-copy:shop`]);
 });
 
 test("HRLY-R9: no published key yet: no log-key step, a note with the vm-log-key line", () => {
-  const plan = planProvisionVm(config, keyed({ ...readyVm, logKeys: authorizedHash([]) }, []));
+  const plan = planProvisionVm(config, keyed({ ...readyVm, logKeys: authorizedLinesHash([]) }, []));
   assert.deepEqual(types(plan), ["checkClaude"]);
   assert.match(plan.notes.join("\n"), /sudo .*vm-log-key\.mjs shop/);
 });
@@ -436,4 +439,37 @@ test("HRLY-R9: the log-key steps' printed lines name the wrapper and the key's m
   const [install, authorize] = planProvisionVm(config, keyed(readyVm)).actions;
   assert.match(describeAction(install), /nbs\/log-serve/);
   assert.match(describeAction(authorize), /nbs-log-copy:shop/);
+});
+
+test("HRLY-R9: the probe's two hash lines are required, and must be hashes", () => {
+  const base = "repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\n";
+  assert.equal(parseProbe(base).ok, false);
+  assert.equal(parseProbe(`${base}log-serve=${NOTHING}\n`).ok, false);
+  assert.equal(parseProbe(`${base}log-serve=\nlog-keys=${NOTHING}\n`).ok, false);
+  assert.equal(parseProbe(`${base}log-serve=${NOTHING}\nlog-keys=${NOTHING}\n`).ok, true);
+});
+
+test("HRLY-R9: the wrapper's settings are installed with it, and the probe hashes both", () => {
+  const [install] = planProvisionVm(config, keyed(readyVm)).actions;
+  assert.match(install.script, /\/usr\/local\/libexec\/nbs\/log-serve\.conf/);
+  assert.match(probeScript({ project: "shop", hostAddress: "192.168.122.1" }), /cat \/usr\/local\/libexec\/nbs\/log-serve \/usr\/local\/libexec\/nbs\/log-serve\.conf/);
+  const configOnlyChanged = planProvisionVm(config, keyed({ ...readyVm, logServe: sha(logServeScript("shop")) }));
+  assert.ok(types(configOnlyChanged).includes("installLogServe"));
+});
+
+test("HRLY-R9, HRLY-D6: a published key that can't be read stops: never taken as absent (that would revoke a working key)", () => {
+  const plan = planProvisionVm(config, { ...keyed({ ...readyVm, logKeys: "c".repeat(64) }), publishedLogKeys: { error: "/etc/nbs/vm-keys/shop.pub: EACCES" } });
+  assert.match(plan.stops.join("\n"), /can't be read: .*EACCES/);
+  assert.ok(!types(plan).includes("authorizeLogKeys"));
+});
+
+test("HRLY-R9: removing the marked lines says so: it doesn't read as an authorization", () => {
+  const [remove] = planProvisionVm(config, keyed({ ...readyVm, logKeys: "c".repeat(64) }, [])).actions;
+  assert.match(describeAction(remove), /^remove the factory's log-key lines marked nbs-log-copy:shop/);
+});
+
+test("HRLY-R9: a linked authorized_keys is never replaced by a plain file: the script stops", () => {
+  const { script } = planProvisionVm(config, keyed(readyVm)).actions.find((action) => action.type === "authorizeLogKeys");
+  assert.match(script, /\[ -L "\$f" \] && \{ echo "\$f is a link[^"]*" >&2; exit 1; \}/);
+  assert.ok(script.indexOf("-L") < script.indexOf("mktemp"), "checked before anything is written");
 });

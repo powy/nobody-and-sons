@@ -24,7 +24,7 @@ import { TABLES } from "./firewall-content.mjs";
 import { parsePoolPath } from "./base-image-plan.mjs";
 import { newestBaseImage, vmPaths } from "./create-vm-plan.mjs";
 import { AUTHORIZED_KEYS, ENGINE_LINK, FACTORY, NODE_BIN, OPT_BASE, VM_KEYS_DIR, projectPaths } from "./layout.mjs";
-import { logKeyPaths } from "./vm-log-key-plan.mjs";
+import { logKeyPaths, logKeySshArgs } from "./vm-log-key-plan.mjs";
 import { LIBVIRT_URI, domainAddress } from "./libvirt.mjs";
 import { vmName, vmSshOptions } from "./vm-content.mjs";
 import { INNER_NETWORK, SSH_DROPIN_FILE, SSH_SOCKET_DROPIN_FILE, sshDropinContent, sshSocketDropinContent } from "./provision-vm-plan.mjs";
@@ -373,7 +373,7 @@ step("DEV-R7: provision-vm clones the project in the test VM from the bare repo,
 });
 
 // HRLY-R9: factory's own key to the test VM, as the hourly copy uses it: named key and known_hosts, nothing else.
-const logKeySsh = (key = logKeyPaths(project.name).key) => ["ssh", "-F", "/dev/null", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", ...vmSshOptions(logKeyPaths(project.name).knownHosts)];
+const logKeySsh = (key = logKeyPaths(project.name).key) => ["ssh", ...logKeySshArgs({ key, knownHostsFile: logKeyPaths(project.name).knownHosts })];
 const asFactoryToVm = (command, key) => asFactory(...logKeySsh(key), `agent@${testVm.address}`, command);
 const markedLines = () => {
   const keys = inTestVm("cat ~/.ssh/authorized_keys");
@@ -384,16 +384,22 @@ const markedLines = () => {
 step("HRLY-R9: provision-vm authorized the log key behind nbs-log-serve; your key stays; factory copies the logs and can't read the Claude login", () => {
   const { all, marked } = markedLines();
   assert.ok(all.includes(readFileSync(`${USER_KEY}.pub`, "utf8").split(" ")[1]), "your key is still authorized");
-  assert.equal(marked.length, 1, all);
-  assert.match(marked[0], /^restrict,command="\/usr\/local\/libexec\/nbs\/log-serve [a-z0-9-]+" ssh-ed25519 /);
+  // One key, or two while a rotation is under way (finished by the next step).
+  assert.equal(marked.length, existsSync(logKeyPaths(project.name).publishedNext) ? 2 : 1, all);
+  for (const line of marked) assert.match(line, /^from="[0-9.]+",restrict,command="\/usr\/local\/libexec\/nbs\/log-serve [a-z0-9-]+" ssh-ed25519 /);
   assert.equal(asFactoryToVm("check").stdout.trim(), "nbs-log-serve ok");
   const dest = asFactory("mktemp", "-d").stdout.trim();
   try {
     const rsh = logKeySsh().join(" ");
-    const copy = asFactory("rsync", "--recursive", "--no-links", "--ignore-missing-args", "--rsh", rsh, `agent@${testVm.address}:.agent-workflow/logs/`, `${dest}/logs/`);
-    assertRan(copy, "rsync of the logs as factory");
-    const secret = asFactory("rsync", "--recursive", "--rsh", rsh, `agent@${testVm.address}:.claude/`, `${dest}/claude/`);
-    assert.notEqual(secret.status, 0, "factory copied ~/.claude");
+    for (const module of ["agent-workflow-logs", "claude-projects", "director"]) {
+      assertRan(asFactory("rsync", "--recursive", "--times", "--rsh", rsh, `agent@${testVm.address}::${module}/`, `${dest}/${module}/`), `rsync of ${module} as factory`);
+    }
+    // HRLY-D7, S6-F1: the sender's form is refused; a path or a merge rule climbing out of a module brings nothing.
+    assert.notEqual(asFactory("rsync", "--recursive", "--rsh", rsh, `agent@${testVm.address}:.claude/`, `${dest}/sender/`).status, 0, "the sender's form was served");
+    asFactory("rsync", "--recursive", "--rsh", rsh, `agent@${testVm.address}::claude-projects/../`, `${dest}/climb/`);
+    asFactory("rsync", "--recursive", "--rsh", rsh, "--filter=dir-merge /home/agent/.claude/.credentials.json", `agent@${testVm.address}::claude-projects/`, `${dest}/merge/`);
+    const leaked = asFactory("find", dest, "(", "-name", ".credentials.json", "-o", "-name", "nbs_push", "-o", "-name", "settings.json", ")");
+    assert.equal(leaked.stdout.trim(), "", "a file from outside the three folders was copied");
     assert.notEqual(asFactoryToVm("cat .claude/.credentials.json").status, 0, "factory ran a command of its own");
     assert.notEqual(asFactory(...logKeySsh(), "-t", `agent@${testVm.address}`).status, 0, "factory got a shell");
   } finally {

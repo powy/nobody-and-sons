@@ -6,7 +6,7 @@
 import { PROJECT_NAME } from "./config.mjs";
 import { FACTORY, PUBLISHED_KEYS_DIR, VM_KEYS_DIR } from "./layout.mjs";
 import { combinePlans, describeAction, emptyPlan, planPath } from "./plan.mjs";
-import { vmName } from "./vm-content.mjs";
+import { vmName, vmSshOptions } from "./vm-content.mjs";
 
 /** The files of one project's key (HRLY-R8) and its published public halves (HRLY-D5). */
 export const logKeyPaths = (project) => {
@@ -262,3 +262,10 @@ export const planVmLogKey = (config, facts, mode, { withFolders = true } = {}) =
   if (mode === "check") return planCheck(facts, project, paths);
   return planEnsure(facts, project, paths, withFolders);
 };
+
+/**
+ * HRLY-R8: ssh's options for the log key: no user configuration, this key alone, no agent, the pinned host key. Used by
+ * the rotation's test login, the hourly copy and the test host, so all three log in the same way.
+ * @param {{key: string, knownHostsFile: string}} paths
+ */
+export const logKeySshArgs = ({ key, knownHostsFile }) => ["-F", "/dev/null", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", ...vmSshOptions(knownHostsFile)];

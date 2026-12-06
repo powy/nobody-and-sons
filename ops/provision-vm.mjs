@@ -58,10 +58,18 @@ const parseCommandLine = (args) => {
 const lastLine = (text) => String(text ?? "").trim().split("\n").filter(Boolean).at(-1) ?? "";
 
 // HRLY-D5: the log key's public halves, published by vm-log-key (root-owned, readable by all): the current one, and
-// the next one during a rotation (HRLY-D6).
+// the next one during a rotation (HRLY-D6). Only a missing file is absent: any other error is {error}, a stop.
 const publishedLogKeys = (project) => {
   const { published, publishedNext } = logKeyPaths(project);
-  return [published, publishedNext].map((path) => quietly(() => readFileSync(path, "utf8"), null)).filter((text) => text !== null);
+  const texts = [];
+  for (const path of [published, publishedNext]) {
+    try {
+      texts.push(readFileSync(path, "utf8"));
+    } catch (error) {
+      if (error.code !== "ENOENT") return { error: `${path}: ${error.code ?? error.message}` };
+    }
+  }
+  return texts;
 };
 
 // One read-only SSH call: the VM's state as key=value lines (parseProbe).
