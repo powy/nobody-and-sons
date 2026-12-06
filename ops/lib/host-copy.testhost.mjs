@@ -441,7 +441,7 @@ step("IMG-R15, VM-R11: the test VM has the factory's Claude settings; provision-
 step("VM-R12: provision-vm wrote the director's default goals.md in the test VM, and never writes over the user's", () => {
   const goals = `~/director/${project.name}/goals.md`;
   assert.equal(inTestVm(`cat ${goals}`).stdout, defaultGoals(project.name));
-  assert.equal(inTestVm(`stat -c %U ${goals} ~/director/${project.name}`).stdout, "agent\nagent\n", "written as agent");
+  assert.equal(inTestVm(`stat -c '%U %a' ${goals} ~/director/${project.name}`).stdout, "agent 600\nagent 700\n", "written as agent, private");
   assertRan(inTestVm(`printf '# mine\\n' > ${goals}`), "the user's goals");
   assertRan(asUser("provision-vm", project.name), "provision-vm again");
   assert.equal(inTestVm(`cat ${goals}`).stdout, "# mine\n");

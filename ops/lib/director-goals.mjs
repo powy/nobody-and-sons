@@ -20,7 +20,7 @@ rewritten. The director (\`nbs-director\`) reads it at every start and never cha
 
 ## Goals, in priority order
 
-No goal yet: until you write one, the director has nothing to do and stops.
+No goal yet: replace this line with your goals. Until then, the director has nothing to do and stops.
 
 <!-- Write your goals here as a numbered list, the most important first: for each, a short title, what done
 looks like, and how to check it. -->
@@ -34,9 +34,13 @@ looks like, and how to check it. -->
 `;
 
 /**
- * VM-R12: the shell script that writes the default as agent: the folder made if missing, never over a file nor
- * through a link (`set -C`: the shell's noclobber opens with O_EXCL, so a file or a link there fails the step: the
- * probe saw none, so only a race does). `folder` is for tests only.
+ * VM-R12: the shell script that writes the default as agent, private (umask 077: folders 700, file 600, like
+ * nbs-log-serve's, HRLY-D7). Written whole in a temporary file first, then linked into place: `ln -T` (link(2))
+ * refuses any name already there, a link to nothing or a folder included, and never follows a link, so a cut-off
+ * write leaves no partial goals.md for later runs to skip. `folder` is for tests only.
  */
 export const writeDefaultGoalsScript = (project, folder = directorFolder(project)) =>
-  `set -C; mkdir -p ${folder} && { printf %s ${Buffer.from(defaultGoals(project)).toString("base64")} | base64 -d > ${folder}/goals.md; }`;
+  [
+    `umask 077; mkdir -p ${folder} && t=$(mktemp ${folder}/.goals.XXXXXX) || exit 1`,
+    `printf %s ${Buffer.from(defaultGoals(project)).toString("base64")} | base64 -d > "$t" && ln -T "$t" ${folder}/goals.md; s=$?; rm -f "$t"; exit $s`,
+  ].join("; ");

@@ -531,14 +531,15 @@ test("VM-R12: the probe says whether the director's goals.md is there (a link co
   assert.equal(parseProbe(`repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines.replace("director-goals=yes", "director-goals=no")}`).value.directorGoals, false);
 });
 
-test("VM-R12: no goals.md: the default is written as agent, never over a file (noclobber), with a note saying where to write the goals", async () => {
+test("VM-R12: no goals.md: the default is written as agent, private, never over a file (linked into place), with a note saying where to write the goals", async () => {
   const { defaultGoals } = await import("./director-goals.mjs");
   const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, directorGoals: false } });
   const write = plan.actions.find((action) => action.type === "writeDefaultGoals");
   assert.ok(write, types(plan).join(", "));
   assert.equal(write.path, "/home/agent/director/shop/goals.md");
   assert.ok(write.script.includes(Buffer.from(defaultGoals("shop")).toString("base64")), "the content, base64");
-  assert.match(write.script, /^set -C; mkdir -p \/home\/agent\/director\/shop && /);
+  assert.match(write.script, /^umask 077; mkdir -p \/home\/agent\/director\/shop && /);
+  assert.match(write.script, /ln -T "\$t" \/home\/agent\/director\/shop\/goals\.md/);
   assert.doesNotMatch(write.script, /sudo/);
   assert.ok(types(plan).indexOf("writeDefaultGoals") < types(plan).indexOf("checkClaude"));
   assert.match(plan.notes.join("\n"), /write the director's goals in nbs-shop:~\/director\/shop\/goals\.md/);
