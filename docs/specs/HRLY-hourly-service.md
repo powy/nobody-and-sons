@@ -82,7 +82,7 @@ Feature flag: none (the timer is installed only by a real `install-host` run, wh
 | HRLY-S6 | `provision-vm` authorizes the key behind `nbs-log-serve` | HRLY-R9 | usable alone: a read-only access nothing uses yet | branch `feat/hourly-vm-log-access` | | reviewed (2 rounds + arbiter); test-host chain 22/22 |
 | HRLY-S7 | `nbs` and the interface run `vm-log-key` | HRLY-R10 | usable alone | | | todo |
 | HRLY-S3 | Copy from the VMs as `factory` | HRLY-R6, D9, D10 | usable alone: the hourly pass copies | branch `feat/hourly-log-copy` (from S6) | | reviewed (2 rounds + arbiter) |
-| HRLY-S4 | ccusage | HRLY-R7, D11 | after S3 | branch `feat/hourly-usage` (from S3) | | implemented; test host and review next |
+| HRLY-S4 | ccusage | HRLY-R7, D11 | after S3 | branch `feat/hourly-usage` (from S3) | | reviewed (1 round + arbiter) |
 
 ### Slicing rationale
 S1 is the pass with what needs no new access: the mailboxes are `factory`'s already, so it is useful alone (the user's review queue) and testable in the host copy without a VM. S2 schedules it: a separate change to `install-host`, the one script that writes systemd units. S3 needed HRLY-Q1's answer, a security choice left to the user: answered, it adds three slices built before S3 (IDs are never renumbered, hence S5 to S7 before S3): the key on the host (S5), its authorization in the VM (S6), and the user's commands (S7, on the CMD stack). S4 needs S3's copy.
