@@ -396,7 +396,7 @@ const planDefaultGoals = (facts) => {
   if (facts.probe.directorGoals) return { actions: [], notes: [] };
   return {
     actions: [vmAction("writeDefaultGoals", facts, { path: goalsPath(project), script: writeDefaultGoalsScript(project) })],
-    notes: [`write the director's goals in ${vmName(project)}:~/director/${project}/goals.md (a default with none was written: the director has nothing to do until then)`],
+    notes: [`write the director's goals in ${vmName(project)}:~/director/${project}/goals.md (the default written here has none: the director has nothing to do until then)`],
   };
 };
 
