@@ -142,6 +142,20 @@ export const describeAction = (action) => {
       return `mark ${action.name} as a test host: ${action.path}`;
     case "checkClaude":
       return `prove Claude works in ${action.name} with one tiny headless call (${action.script})`;
+    case "generateKey":
+      return `make a new SSH key as ${action.owner}: ssh-keygen -t ed25519 -N '' -C ${action.comment} -f ${action.path}`;
+    case "writeAsFactory":
+      return `write ${action.path} as factory (mode ${octal(action.mode)}), a copy of ${action.from}`;
+    case "publishKey":
+      return `publish the public half ${action.source} as ${action.target} (root:root 644), for provision-vm`;
+    case "testLogin":
+      return `log into ${action.name} (${action.address}) as factory with ${action.key} alone, its host key from ${action.knownHostsFile}: the VM must answer the check`;
+    case "promoteKey":
+      return `make ${action.from} the current key: rename it (and its .pub) to ${action.to}, as ${action.owner}; the old key is gone`;
+    case "removeFile":
+      return `delete ${action.path}`;
+    case "removeTree":
+      return `delete the folder ${action.path} and everything in it`;
     case "publishImage":
       return `if the status disk says ${action.successMarker}: flatten into ${action.target} (read-only) with ${action.manifestPath}, refresh pool ${action.pool}`;
     default:

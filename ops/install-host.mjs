@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Prepares this machine for the factory (spec docs/specs/HOST-host-install.md, HOST-S2):
 // prerequisites, the factory's Node in /opt/nbs, the `factory` account, the root folder;
-// and the VMs' access to the host: the gate's git-shell commands, the SSH server on libvirt's bridge (VM-R6, VM-Q7).
+// and the VMs' access to the host: the gate's git-shell commands, the SSH server on libvirt's bridge (VM-R6, VM-Q7);
+// each project's log key (HRLY-R8, ops/vm-log-key.mjs) and the hourly service (HRLY-R5).
 // Safe to run again: it plans only what is missing or wrong.
 //
 // Usage: node ops/install-host.mjs [--host <name>] [--dry-run]
@@ -21,6 +22,8 @@ import { NODE_BASE_DESIRED, hostPaths, nodeReleasePaths, parentOf, planInstallHo
 import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK } from "./lib/layout.mjs";
 import { LIBVIRT_URI, tool } from "./lib/libvirt.mjs";
 import { combinePlans, formatPlan } from "./lib/plan.mjs";
+import { observeVmLogKey } from "./lib/vm-log-key.mjs";
+import { planVmLogKey } from "./lib/vm-log-key-plan.mjs";
 import { parseOsRelease, parseShells } from "./lib/system-files.mjs";
 import { GIT_SHELL_COMMANDS_DIR, SSHD_CONFIG_PATH, SSH_SERVER_DIRS, SSH_SOCKET_DROPIN_PATH, gateCommandFiles } from "./lib/vm-access-plan.mjs";
 
@@ -146,8 +149,10 @@ const main = async () => {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
     return 1;
   }
-  // HRLY-R5: the hourly service comes after everything it needs (factory, its Node, the root folder).
-  const plan = combinePlans(planInstallHost(loaded.config, observeHost(loaded.config)), planHourlyService(loaded.config, REPO_DIR, observeHourly()));
+  // HRLY-R8: each project's log key once factory exists; HRLY-R5: the hourly service after everything it needs.
+  const accounts = readAccounts();
+  const logKeys = loaded.config.projects.map((project) => planVmLogKey(loaded.config, observeVmLogKey(loaded.config, project.name, { accounts }), "ensure"));
+  const plan = combinePlans(planInstallHost(loaded.config, observeHost(loaded.config)), ...logKeys, planHourlyService(loaded.config, REPO_DIR, observeHourly()));
   console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
   if (plan.stops.length) return 1;
   if (commandLine.dryRun || !plan.actions.length) return 0;

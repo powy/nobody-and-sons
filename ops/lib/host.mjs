@@ -27,6 +27,9 @@ import { join } from "node:path";
 import { engineDigest, engineFolders } from "./engine.mjs";
 import { FACTORY, FACTORY_HOME, nodeReleaseFolder, nodeReleaseUrl } from "./layout.mjs";
 import { describeAction } from "./plan.mjs";
+import { LOG_SERVE_CHECK_ANSWER } from "./log-serve.mjs";
+import { publicKeyLine } from "./vm-log-key-plan.mjs";
+import { vmSshOptions } from "./vm-content.mjs";
 import { parseGroup, parsePasswd } from "./system-files.mjs";
 
 /** sudo's usual secure_path: commands are looked up and run with this PATH, never the caller's. */
@@ -223,6 +226,45 @@ const installEngine = ({ source, target, staging, files, digest, dirMode, fileMo
   renameSync(staging, target);
 };
 
+// HRLY-R8: what touches factory's key folder runs as factory, so root never writes through a link factory planted.
+const generateKey = ({ path, comment, owner }) => run("runuser", ["-u", owner, "--", "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", path]);
+
+const writeAsFactory = ({ path, content, mode }) =>
+  runAsFactory("sh", ["-c", 'umask 077 && cat > "$1.nbs-new" && chmod "$2" "$1.nbs-new" && mv -f "$1.nbs-new" "$1"', "sh", path, octalMode(mode)], { input: content });
+
+const octalMode = (mode) => mode.toString(8);
+
+// HRLY-D5: root reads the public half from factory's folder without following a link, checks it is one ed25519 key,
+// and writes only that line (with the project's comment) into its own folder.
+const publishKey = ({ source, target, project }) => {
+  const descriptor = openSync(source, constants.O_RDONLY | constants.O_NOFOLLOW);
+  let text;
+  try {
+    if (!fstatSync(descriptor).isFile()) throw new Error(`${source} is not a regular file`);
+    text = readFileSync(descriptor, "utf8");
+  } finally {
+    closeSync(descriptor);
+  }
+  const line = publicKeyLine(text, project);
+  if (!line) throw new Error(`${source} is not one ed25519 public key`);
+  replaceFile({ path: target, content: line, kind: "file", owner: "root", group: "root", mode: 0o644 });
+};
+
+// HRLY-D6: the new key must log in, alone, with the pinned host key; the VM's wrapper answers the check (HRLY-D7).
+const testLogin = ({ name, key, knownHostsFile, address }) => {
+  const output = runAsFactory("ssh", ["-F", "/dev/null", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", ...vmSshOptions(knownHostsFile), `agent@${address}`, "check"], { capture: true });
+  if (output.trim() !== LOG_SERVE_CHECK_ANSWER) throw new Error(`${name} did not answer the check with the new key: has provision-vm authorized it?`);
+};
+
+const promoteKey = ({ from, to, owner }) =>
+  run("runuser", ["-u", owner, "--", "sh", "-c", 'mv -f "$1.pub" "$2.pub" && mv -f "$1" "$2"', "sh", from, to]);
+
+// Only a plain folder: the plan stops on a link; rmSync never follows the links inside.
+const removeTree = ({ path }) => {
+  if (!lstatSync(path).isDirectory()) throw new Error(`${path} is not a folder`);
+  rmSync(path, { recursive: true });
+};
+
 /** Applies one plan action. */
 export const applyAction = async (action) => {
   switch (action.type) {
@@ -251,6 +293,20 @@ export const applyAction = async (action) => {
       return setOwnerMode(action);
     case "addToGroup":
       return run("usermod", ["--append", "--groups", action.group, action.user]);
+    case "generateKey":
+      return generateKey(action);
+    case "writeAsFactory":
+      return writeAsFactory(action);
+    case "publishKey":
+      return publishKey(action);
+    case "testLogin":
+      return testLogin(action);
+    case "promoteKey":
+      return promoteKey(action);
+    case "removeFile":
+      return rmSync(action.path, { force: true });
+    case "removeTree":
+      return removeTree(action);
     case "daemonReload":
       return run("systemctl", ["daemon-reload"]);
     case "installEngine":
