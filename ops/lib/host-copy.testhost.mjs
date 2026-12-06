@@ -527,8 +527,18 @@ const checkHourlyPassesAndEngine = () => {
   const secrets = asFactory("find", archive, "(", "-name", ".credentials.json", "-o", "-name", "nbs_push", ")");
   assertRan(secrets, "search the archive");
   assert.equal(secrets.stdout.trim(), "", "a secret reached the archive");
-  // HRLY-R5: the service reaches the VMs' network only.
+  // HRLY-R5, HRLY-D10: the service reaches the VMs' network only, enforced, not just written: a unit with its own
+  // network lines, as factory, reaches the test VM's SSH, never the host's address on the bridge nor the Internet.
   assert.match(systemctl("show", "nbs-hourly.service", "--property=IPAddressDeny", "--value"), /0\.0\.0\.0\/0|any/);
+  const unitText = readFileSync("/etc/systemd/system/nbs-hourly.service", "utf8");
+  const networkLines = unitText.split("\n").filter((line) => /^(IPAddressDeny|IPAddressAllow|RestrictAddressFamilies)=/.test(line));
+  assert.equal(networkLines.length, 3, unitText);
+  const reaches = (address, port) =>
+    sudo(["systemd-run", "--wait", "--pipe", "--quiet", "-p", `User=${FACTORY}`, ...networkLines.flatMap((line) => ["-p", line]), "/usr/bin/timeout", "5", "/bin/bash", "-c", `exec 3<>/dev/tcp/${address}/${port}`]).status === 0;
+  assert.equal(reaches(testVm.address, 22), true, "the test VM's SSH");
+  assert.equal(reaches(INNER_NETWORK.address, 22), false, "the host's SSH on the bridge");
+  assert.equal(reaches(INNER_NETWORK.address, 53), false, "libvirt's DNS forwarder");
+  assert.equal(reaches("1.1.1.1", 443), false, "the Internet");
   const fromService = asFactory("cat", join(config.root, "index", "to-review.md"));
   assertRan(fromService, "to-review.md written by the service");
   assert.ok(fromService.stdout.split("\n").some((line) => line.startsWith(`| ${gateBranch} | 1 |`)), fromService.stdout);

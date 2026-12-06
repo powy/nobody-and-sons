@@ -22,7 +22,7 @@ test("HRLY-R5: the service is limited in time and sandboxed: only the factory's 
     assert.match(unit, new RegExp(`^${line}$`, "m"));
 });
 
-test("HRLY-R5, HRLY-R6: the network: only the VMs' own (the copy), libvirt's local socket (their state), nothing else", () => {
+test("HRLY-R5, HRLY-D10: the network: only the VMs' own (the copy), libvirt's local socket (their state), nothing else", () => {
   const unit = hourlyServiceUnit(config, "192.168.122.0/24");
   assert.doesNotMatch(unit, /^PrivateNetwork=/m);
   assert.match(unit, /^IPAddressDeny=any$/m);
@@ -33,7 +33,7 @@ test("HRLY-R5, HRLY-R6: the network: only the VMs' own (the copy), libvirt's loc
   assert.ok(!unit.split("\n").some((line) => line.startsWith("ReadWritePaths=") && line.includes("vm-keys")));
 });
 
-test("HRLY-R5, HRLY-R6: with no VM network known, the service keeps no network at all, and install-host says the copy waits", () => {
+test("HRLY-R5, HRLY-D10: with no VM network known, the service keeps no network at all, and install-host says the copy waits", () => {
   const unit = hourlyServiceUnit(config, null);
   assert.match(unit, /^PrivateNetwork=yes$/m);
   assert.doesNotMatch(unit, /^IPAddressAllow=/m);
@@ -42,7 +42,7 @@ test("HRLY-R5, HRLY-R6: with no VM network known, the service keeps no network a
   assert.match(plan.notes.join("\n"), /libvirt network default.*copy/);
 });
 
-test("HRLY-R6: a VM network that appears (or changes) rewrites the service", () => {
+test("HRLY-D10: a VM network that appears (or changes) rewrites the service", () => {
   const plan = planHourlyService(config, "/home/me/nbs", { ...installed, vmNetwork: "192.168.122.0/24", units: { service: hourlyServiceUnit(config, null), timer: hourlyTimerUnit() } });
   assert.deepEqual(plan.actions.map((action) => action.type), ["replaceFile", "daemonReload"]);
 });
@@ -133,4 +133,10 @@ test("HRLY-D4: ops or config not a real folder in the checkout (a link) stops th
   const plan = planHourlyService(config, "/r", { ...installed, engine: { ...installed.engine, notFolders: ["config"] } });
   assert.equal(plan.actions.length, 0);
   assert.match(plan.stops.join("\n"), /\/r\/config is not a folder/);
+});
+
+test("HRLY-D9, HRLY-D10: what a VM sends is bounded by the kernel: one file, memory, processes; new files are 640/750", () => {
+  const unit = hourlyServiceUnit(config, "192.168.122.0/32 192.168.122.2/31");
+  for (const line of ["LimitFSIZE=210M", "MemoryMax=1G", "TasksMax=64", "UMask=0027", "RestrictNamespaces=yes", "LockPersonality=yes", "SystemCallArchitectures=native"]) assert.match(unit, new RegExp(`^${line}$`, "m"));
+  assert.match(unit, /^IPAddressAllow=192\.168\.122\.0\/32 192\.168\.122\.2\/31$/m);
 });

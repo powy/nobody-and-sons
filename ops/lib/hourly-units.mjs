@@ -11,9 +11,11 @@ export const HOURLY_TIMER = "nbs-hourly.timer";
 /**
  * HRLY-R5: the service, oneshot as factory, limited in time, sandboxed: only the factory's root folder writable,
  * nothing shared with the host (devices, IPC). HRLY-D10: its network reaches only the VMs' subnet (the copy) and local
- * sockets (libvirt's, for their state); with no VM network known, no network at all.
+ * sockets (libvirt's, for their state); with no VM network known, no network at all. A VM sends what the copy writes:
+ * one file is capped by the kernel, memory and processes too, and new files are 640/750.
  * @param {{hostName: string, root: string}} config
- * @param {string|null} vmNetwork the VMs' subnet (hourly-copy.mjs vmNetwork), or null
+ * @param {string|null} vmNetwork the addresses the service may reach (the VMs' subnet without the host's own address,
+ *   hourly-copy.mjs excludeAddress, space-separated), or null
  */
 export const hourlyServiceUnit = (config, vmNetwork) =>
   [
@@ -39,6 +41,14 @@ export const hourlyServiceUnit = (config, vmNetwork) =>
     "ProtectControlGroups=yes",
     "RestrictSUIDSGID=yes",
     "CapabilityBoundingSet=",
+    "RestrictNamespaces=yes",
+    "LockPersonality=yes",
+    "SystemCallArchitectures=native",
+    "UMask=0027",
+    "MemoryMax=1G",
+    "TasksMax=64",
+    // Above the copy's 200 MB per file (HRLY-D9), checked by the kernel, rsync's temporary files included.
+    "LimitFSIZE=210M",
     `ReadWritePaths=${config.root}`,
     "",
   ].join("\n");

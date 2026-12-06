@@ -10,7 +10,7 @@ export { runStamp };
 export const REQUIRED_TOOLS = ["virsh", "rsync", "ssh", "ssh-keygen", "ssh-add"];
 
 /** A file larger than this is skipped (a VM must not be able to fill the host's disk with one file). */
-const MAX_FILE_SIZE = "200M";
+export const MAX_FILE_SIZE = "200M";
 
 /** Below this much free space in the archive folder's filesystem, nothing is copied. */
 export const MIN_FREE_BYTES = 5 * 1024 ** 3;

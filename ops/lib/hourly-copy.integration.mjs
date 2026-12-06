@@ -112,3 +112,24 @@ test("HRLY-R6: raw logs are never deleted or rewritten: a file changed in the VM
   assert.equal(readFileSync(join(archive(), "state/progress.md"), "utf8"), "progress\n");
   assert.ok(existsSync(join(vmHome, ".agent-workflow/logs/shop/2026-12-06_main.md")), "nothing deleted in the VM");
 });
+
+test("HRLY-D9: a module that fails (a file the VM made unreadable) never stops the others; the pass ends with 1", async () => {
+  const locked = join(vmHome, ".agent-workflow/logs/shop/locked.md");
+  write(locked, "unreadable\n");
+  chmodSync(locked, 0);
+  write(join(vmHome, "director/shop/after-the-failure.md"), "copied anyway\n");
+  lines.length = 0;
+  try {
+    const status = await pass({ now: new Date("2026-12-06T03:00:00Z") });
+    assert.equal(readFileSync(join(archive(), "state/after-the-failure.md"), "utf8"), "copied anyway\n");
+    assert.match(lines.join("\n"), /shop not copied: agent-workflow-logs: .*code 23/);
+    assert.equal(status, 1);
+  } finally {
+    chmodSync(locked, 0o600);
+  }
+});
+
+test("HRLY-D9: a history folder with nothing in it is not kept", async () => {
+  await pass({ now: new Date("2026-12-06T04:00:00Z") });
+  assert.equal(existsSync(join(archive(), "history/20261206T040000Z")), false);
+});

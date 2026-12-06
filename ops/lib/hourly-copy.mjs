@@ -2,12 +2,10 @@
 // project VM, through factory's own key and the VM's nbs-log-serve, into the project's archive. Pure; hourly-pass.mjs
 // observes and runs it.
 import { LOG_MODULES } from "./log-serve.mjs";
-import { historyDir, MIN_FREE_BYTES } from "./pull-logs-plan.mjs";
+import { historyDir, MAX_FILE_SIZE, MIN_FREE_BYTES } from "./pull-logs-plan.mjs";
 import { logKeySshArgs } from "./vm-log-key-plan.mjs";
 import { vmName } from "./vm-content.mjs";
 
-/** A file larger than this is skipped (a VM must not fill the host's disk with one file), as pull-vm-logs. */
-const MAX_FILE_SIZE = "200M";
 const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
 const ipv4Number = (text) => {
@@ -21,8 +19,8 @@ const ipv4Text = (number) => [24, 16, 8, 0].map((shift) => Math.floor(number / 2
  * @param {string} xml
  */
 export const vmNetwork = (xml) => {
-  const ip = xml.match(/<ip\s[^>]*>/)?.[0] ?? "";
-  if (/family=['"]ipv6['"]/.test(ip)) return null;
+  // The first IPv4 <ip> element: libvirt may list an IPv6 one first.
+  const ip = (xml.match(/<ip\s[^>]*>/g) ?? []).find((element) => !/family=['"]ipv6['"]/.test(element)) ?? "";
   const address = ipv4Number(ip.match(/address=['"]([0-9.]+)['"]/)?.[1]);
   const prefixText = ip.match(/prefix=['"](\d+)['"]/)?.[1];
   const mask = prefixText !== undefined ? 2 ** 32 - 2 ** (32 - Number(prefixText)) : ipv4Number(ip.match(/netmask=['"]([0-9.]+)['"]/)?.[1]);
@@ -33,6 +31,30 @@ export const vmNetwork = (xml) => {
   const prefix = 32 - Math.log2(hostPart + 1);
   if (!Number.isInteger(prefix) || prefix < 8 || prefix > 30) return null;
   return `${ipv4Text(address - (address % (hostPart + 1)))}/${prefix}`;
+};
+
+/**
+ * HRLY-D10: a subnet without one of its addresses (the host's own, on the bridge), as the fewest CIDR blocks: the
+ * service reaches the VMs, never a service of the host listening there (its SSH, libvirt's DNS forwarder).
+ * @param {string} cidr e.g. 192.168.122.0/24
+ * @param {string} address an address inside it
+ * @returns {string[]|null} null when the address isn't in the subnet
+ */
+export const excludeAddress = (cidr, address) => {
+  const [base, prefixText] = cidr.split("/");
+  const start = ipv4Number(base);
+  const target = ipv4Number(address);
+  const size = 2 ** (32 - Number(prefixText));
+  if (start === null || target === null || target < start || target >= start + size) return null;
+  // Halve the block holding the address; keep the other half, until the address alone is left.
+  const blocks = [];
+  for (let blockStart = start, blockSize = size; blockSize > 1; ) {
+    blockSize /= 2;
+    const inLow = target < blockStart + blockSize;
+    blocks.push({ start: inLow ? blockStart + blockSize : blockStart, size: blockSize });
+    if (!inLow) blockStart += blockSize;
+  }
+  return blocks.sort((a, b) => a.start - b.start).map((block) => `${ipv4Text(block.start)}/${32 - Math.log2(block.size)}`);
 };
 
 /**
@@ -49,6 +71,10 @@ export const copyArgs = ({ address, keys, module, dest, stamp }) => [
   "--backup",
   `--backup-dir=${historyDir(dest, stamp)}/${module.to}`,
   "--timeout=120",
+  // The whole file list first: a sender's late list entries can't steer where files land (CVE-2024-12087).
+  "--no-inc-recursive",
+  // Files skipped for their size are named (as pull-vm-logs does), nothing else.
+  "--info=skip1",
   "--rsh",
   ["ssh", ...logKeySshArgs(keys)].join(" "),
   `agent@${address}::${module.module}/`,
@@ -61,7 +87,7 @@ const stateError = (domain) => (typeof domain === "object" && domain !== null ? 
  * HRLY-R6, HRLY-D9: what one pass does for one project: the copies (and the archive folders to make first), a note
  * when there is nothing to copy from, or the error that keeps a running VM from being copied.
  * @param {{project: string, archive: string, stamp: string, keys: {key: string, knownHostsFile: string}, facts: {domain:
- *   "running"|"off"|"absent"|{error: string}, address: string|null, keyExists: boolean, knownHostsExists: boolean,
+ *   "running"|"off"|"absent"|{error: string}, address: string|null, addressError?: string, keyExists: boolean, knownHostsExists: boolean,
  *   freeBytes: number|null, historyExists: boolean, existingDirs: string[]}}} inputs
  * @returns {{copies: Array<{module: string, args: string[]}>, dirs: string[], note?: string, error?: string}}
  */
@@ -72,6 +98,7 @@ export const planVmCopy = ({ project, archive, stamp, keys, facts }) => {
   if (facts.domain === "off") return nothing({ note: `${project}: ${name} is not running: nothing copied` });
   const unreadable = stateError(facts.domain);
   if (unreadable !== null) return nothing({ error: `${name}'s state can't be read: ${unreadable}` });
+  if (facts.addressError) return nothing({ error: `${name}'s address can't be read: ${facts.addressError}` });
   if (ipv4Number(facts.address) === null) return nothing({ error: `${name} has no IPv4 address yet (virsh domifaddr ${name} --source lease)` });
   if (!facts.keyExists || !facts.knownHostsExists) return nothing({ error: `no log key or pinned host key for ${project} in ${keys.key.replace(/\/[^/]+$/, "")}: run sudo node ops/vm-log-key.mjs ${project}, then provision-vm ${project}` });
   if (facts.freeBytes !== null && facts.freeBytes < MIN_FREE_BYTES) return nothing({ error: `only ${Math.floor(facts.freeBytes / 1024 ** 2)} MiB free for ${archive}: at least ${MIN_FREE_BYTES / 1024 ** 3} GiB needed` });
