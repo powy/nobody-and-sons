@@ -519,6 +519,6 @@ test("VM-R11: env-guard not answering deny unattended is a note naming the kit's
   for (const guard of ["ask", "allow", "missing", "error"]) {
     const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, claudeGuard: guard } });
     assert.deepEqual(plan.stops, [], guard);
-    assert.match(plan.notes.join("\n"), new RegExp(`env-guard in nbs-shop answers ${guard} unattended.*kit/agent-setup/core/bin/env-guard\\.mjs.*dotfiles`), guard);
+    assert.match(plan.notes.join("\n"), new RegExp(`env-guard in nbs-shop answers ${guard} unattended.*kit/agent-setup/core/bin/env-guard\\.mjs.*dotfiles.*run provision-vm again`), guard);
   }
 });

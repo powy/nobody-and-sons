@@ -375,7 +375,7 @@ const planClaudeSettings = (facts) => {
   const managed = MANAGED_SETTINGS.trim();
   const guard = probe.claudeGuard === "deny"
     ? []
-    : [`env-guard in ${vmName(facts.projectName)} answers ${probe.claudeGuard} unattended (IMG-D5): bring kit/agent-setup/core/bin/env-guard.mjs into your dotfiles (dot_agent-workflow/bin/env-guard.mjs), then apply them in the VM`];
+    : [`env-guard in ${vmName(facts.projectName)} answers ${probe.claudeGuard} unattended${GUARD_DETAIL[probe.claudeGuard] ?? ""} (IMG-D5): bring kit/agent-setup/core/bin/env-guard.mjs into your dotfiles (dot_agent-workflow/bin/env-guard.mjs), apply them in the VM, then run provision-vm again (applying them puts the read restriction back)`];
   return {
     actions: [
       ...(probe.claudeManaged === sha256(managed) ? [] : [vmAction("writeManagedSettings", facts, { path: MANAGED_SETTINGS_PATH, script: writeManagedSettingsScript(managed) })]),
@@ -384,6 +384,8 @@ const planClaudeSettings = (facts) => {
     notes: guard,
   };
 };
+
+const GUARD_DETAIL = { missing: " (no ~/.agent-workflow/bin/env-guard.mjs)", error: " (it failed or printed something else)" };
 
 // VM-R11: base64 through the shell (no quoting), installed root 644 in one step.
 const writeManagedSettingsScript = (content) =>

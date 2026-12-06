@@ -20,6 +20,8 @@ test("IMG-R15: withoutBlockReads drops the key (in permissions or at the top), k
   assert.deepEqual(settings, copy);
   assert.deepEqual(withoutBlockReads({ permissions: { allow: [] } }), { permissions: { allow: [] } });
   assert.deepEqual(withoutBlockReads({}), {});
+  // Deeper too: the checks look at the whole file (review round 1).
+  assert.deepEqual(withoutBlockReads({ a: { b: [{ blockReadsOutsideWorkingDirectories: true, c: 1 }] } }), { a: { b: [{ c: 1 }] } });
 });
 
 test("IMG-R15, VM-R11: the commands run in the build's and provision-vm's shells: no single quote, the factory's Node by its path", () => {

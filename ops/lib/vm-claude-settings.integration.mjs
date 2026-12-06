@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync, copyFileSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync, copyFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,6 +31,20 @@ test("IMG-R15: the key is removed, the rest kept as it was (2 spaces), the file 
   const again = bash(removeBlockReadsCommand(file), home);
   assert.equal(again.status, 0, again.stderr);
   assert.doesNotMatch(readFileSync(file, "utf8"), /blockReads/);
+});
+
+test("IMG-R15: a temporary file left by an interrupted run is never written through; the key's name left as a value fails", () => {
+  const home = homeWith("leftover");
+  const file = join(home, ".claude", "settings.json");
+  writeFileSync(file, `${JSON.stringify({ permissions: { blockReadsOutsideWorkingDirectories: true } }, null, 2)}\n`);
+  const elsewhere = join(home, "elsewhere.json");
+  symlinkSync(elsewhere, `${file}.nbs-tmp`);
+  assert.equal(bash(removeBlockReadsCommand(file), home).status, 0);
+  assert.equal(existsSync(elsewhere), false);
+  assert.equal(lstatSync(file).isSymbolicLink(), false);
+  assert.doesNotMatch(readFileSync(file, "utf8"), /blockReads/);
+  writeFileSync(file, `${JSON.stringify({ note: "blockReadsOutsideWorkingDirectories" })}\n`);
+  assert.notEqual(bash(removeBlockReadsCommand(file), home).status, 0);
 });
 
 test("IMG-R15: no settings file: nothing made, no error; a file that isn't JSON: an error, left as it is", () => {
