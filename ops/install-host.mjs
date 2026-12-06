@@ -101,7 +101,7 @@ const observeHost = (config, accounts, network) => {
     authorizedKeys: readFileText(AUTHORIZED_KEYS),
     gateSource,
     gateCommands: observeGateCommands(gateSource, accounts),
-    ssh: observeSsh(accounts),
+    ssh: observeSsh(accounts, network),
   };
 };
 
