@@ -30,6 +30,7 @@ import { vmName, vmSshOptions } from "./vm-content.mjs";
 import { INNER_NETWORK, SSH_DROPIN_FILE, SSH_SOCKET_DROPIN_FILE, sshDropinContent, sshSocketDropinContent } from "./provision-vm-plan.mjs";
 import { MANAGED_SETTINGS } from "./base-image-content.mjs";
 import { GUARD_CHECK_COMMAND } from "./vm-claude-settings.mjs";
+import { defaultGoals } from "./director-goals.mjs";
 import { requireTestHost } from "./testhost-guard.mjs";
 
 requireTestHost();
@@ -435,6 +436,15 @@ step("IMG-R15, VM-R11: the test VM has the factory's Claude settings; provision-
   assert.equal(inTestVm("stat -c '%U %a' /etc/claude-code/managed-settings.json").stdout.trim(), "root 644");
   // Done: a dry run plans nothing for them.
   assert.doesNotMatch(asUser("provision-vm", project.name, "--dry-run").stdout, /managed settings|read restriction/i);
+});
+
+step("VM-R12: provision-vm wrote the director's default goals.md in the test VM, and never writes over the user's", () => {
+  const goals = `~/director/${project.name}/goals.md`;
+  assert.equal(inTestVm(`cat ${goals}`).stdout, defaultGoals(project.name));
+  assert.equal(inTestVm(`stat -c %U ${goals} ~/director/${project.name}`).stdout, "agent\nagent\n", "written as agent");
+  assertRan(inTestVm(`printf '# mine\\n' > ${goals}`), "the user's goals");
+  assertRan(asUser("provision-vm", project.name), "provision-vm again");
+  assert.equal(inTestVm(`cat ${goals}`).stdout, "# mine\n");
 });
 
 step("HRLY-R8, HRLY-D6: a key rotation never locks factory out: both keys during it, then only the new one", () => {

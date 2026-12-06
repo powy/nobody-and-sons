@@ -36,9 +36,9 @@ const NOTHING = createHash("sha256").update("").digest("hex");
 // VM-R11: a VM made from a current image has the factory's Claude settings already. The file holds the settings
 // without a final newline, as the image writes it (IMG-R12).
 const MANAGED = createHash("sha256").update(MANAGED_SETTINGS.trim()).digest("hex");
-const settingsRight = { claudeManaged: MANAGED, claudeBlockReads: false, claudeGuard: "deny" };
+const settingsRight = { claudeManaged: MANAGED, claudeBlockReads: false, claudeGuard: "deny", directorGoals: true };
 const freshVm = { repo: false, origin: "", hostKey: "", miseConfig: false, miseMissing: false, kit: false, logServe: NOTHING, logKeys: NOTHING, ...settingsRight };
-const settingsLines = `claude-managed=${MANAGED}\nclaude-block-reads=no\nclaude-guard=deny\n`;
+const settingsLines = `claude-managed=${MANAGED}\nclaude-block-reads=no\nclaude-guard=deny\ndirector-goals=yes\n`;
 const facts = {
   projectName: "shop",
   commands: Object.fromEntries(REQUIRED_TOOLS.map((tool) => [tool, `/usr/bin/${tool}`])),
@@ -521,4 +521,32 @@ test("VM-R11: env-guard not answering deny unattended is a note naming the kit's
     assert.deepEqual(plan.stops, [], guard);
     assert.match(plan.notes.join("\n"), new RegExp(`env-guard in nbs-shop answers ${guard} unattended.*kit/agent-setup/core/bin/env-guard\\.mjs.*dotfiles`), guard);
   }
+});
+
+// VM-R12: a default goals.md for the director, written once.
+test("VM-R12: the probe says whether the director's goals.md is there (a link counts: never written through)", () => {
+  const script = probeScript({ project: "shop", hostAddress: "192.168.122.1" });
+  assert.ok(script.includes(`echo "director-goals=$(yn sh -c '[ -e "$HOME/director/shop/goals.md" ] || [ -L "$HOME/director/shop/goals.md" ]')"`), script);
+  assert.equal(parseProbe(`repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines.replace("director-goals=yes\n", "")}`).ok, false, "required");
+  assert.equal(parseProbe(`repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines.replace("director-goals=yes", "director-goals=no")}`).value.directorGoals, false);
+});
+
+test("VM-R12: no goals.md: the default is written as agent, never over a file (noclobber), with a note saying where to write the goals", async () => {
+  const { defaultGoals } = await import("./director-goals.mjs");
+  const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, directorGoals: false } });
+  const write = plan.actions.find((action) => action.type === "writeDefaultGoals");
+  assert.ok(write, types(plan).join(", "));
+  assert.equal(write.path, "/home/agent/director/shop/goals.md");
+  assert.ok(write.script.includes(Buffer.from(defaultGoals("shop")).toString("base64")), "the content, base64");
+  assert.match(write.script, /^set -C; mkdir -p \/home\/agent\/director\/shop && /);
+  assert.doesNotMatch(write.script, /sudo/);
+  assert.ok(types(plan).indexOf("writeDefaultGoals") < types(plan).indexOf("checkClaude"));
+  assert.match(plan.notes.join("\n"), /write the director's goals in nbs-shop:~\/director\/shop\/goals\.md/);
+  assert.ok(describeAction(write).includes("/home/agent/director/shop/goals.md"));
+});
+
+test("VM-R12: a goals.md already there (the user's) is never touched: no step, no note", () => {
+  const plan = planProvisionVm(config, facts);
+  assert.ok(!types(plan).includes("writeDefaultGoals"));
+  assert.doesNotMatch(plan.notes.join("\n"), /goals\.md/);
 });

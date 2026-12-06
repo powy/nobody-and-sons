@@ -16,6 +16,7 @@ The director's files live in `~/director/<repo>/`. **Never copy them into the re
 1. Read `~/director/<repo>/goals.md`, the project's AGENTS.md, and `~/director/<repo>/progress.md`.
 2. In "Blocked", resume first the items the user has answered (their answer is written under the item). Remove each one from "Blocked" once resumed.
 3. Otherwise, take the first goal that is neither done nor blocked, continuing where "In progress" says you were.
+4. No goal at all (the default `goals.md` written by `provision-vm` has none): write that in `progress.md` and stop the loop. Never invent work.
 
 ## Never stop to wait
 This replaces the "When to stop" list of the personal instructions for the whole run. The autonomy rules of the factory's design still hold, applied without waiting:
