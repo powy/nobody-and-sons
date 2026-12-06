@@ -8,7 +8,7 @@ import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { REQUIRED_TOOLS, TRAFFIC_FILTER, parseDomainFilter, parseDomainInfo, parseNetworkAddress, planCreateVm, vmPaths } from "./lib/create-vm-plan.mjs";
+import { FILTER_TOOLS, REQUIRED_TOOLS, TRAFFIC_FILTER, classifyFilterLookup, parseDomainFilter, parseDomainInfo, parseNetworkAddress, planCreateVm, vmPaths } from "./lib/create-vm-plan.mjs";
 import { parsePoolActive, parsePoolPath, stampOf } from "./lib/base-image-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { applyPlan, findCommand, quietly } from "./lib/host.mjs";
@@ -48,20 +48,19 @@ const readUserKey = () => {
   return text && PUBLIC_KEY_LINE.test(text) ? text : null;
 };
 
-// VM-R13: libvirt's filter is there (missing: false; unreadable: why).
+// VM-R13: libvirt's filter is there (classifyFilterLookup).
 const observeTrafficFilter = () => {
   try {
     tool("virsh", ["--connect", LIBVIRT_URI, "nwfilter-dumpxml", TRAFFIC_FILTER], { quiet: true });
-    return true;
+    return classifyFilterLookup({ ok: true });
   } catch (error) {
-    const message = String(error.stderr || error.message);
-    return /Network filter not found|no nwfilter with matching name/i.test(message) ? false : { error: message.trim().split("\n").at(-1).slice(0, 300) };
+    return classifyFilterLookup({ ok: false, stderr: String(error.stderr || error.message) });
   }
 };
 
 const observe = (config, commandLine) => {
   const pool = observePool(config.libvirtPool);
-  const commands = Object.fromEntries(REQUIRED_TOOLS.map((name) => [name, findCommand(name)]));
+  const commands = Object.fromEntries([...REQUIRED_TOOLS, ...FILTER_TOOLS].map((name) => [name, findCommand(name)]));
   const paths = pool.path ? vmPaths(pool.path, commandLine.project) : null;
   // One read tells both whether the VM exists and its current size (DEV-R3).
   const dominfo = quietly(() => tool("virsh", ["--connect", LIBVIRT_URI, "dominfo", vmName(commandLine.project)], { quiet: true }), null);

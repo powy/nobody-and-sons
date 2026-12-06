@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { REQUIRED_TOOLS, TRAFFIC_FILTER, newestBaseImage, parseDomainAddress, parseDomainFilter, parseDomainInfo, parseNetworkAddress, planCreateVm, vmNetworkArg } from "./create-vm-plan.mjs";
+import { FILTER_TOOLS, REQUIRED_TOOLS, TRAFFIC_FILTER, classifyFilterLookup, filterParameters, filterXmlArgs, newestBaseImage, parseDomainAddress, parseDomainFilter, parseDomainInfo, parseNetworkAddress, planCreateVm, vmNetworkArg } from "./create-vm-plan.mjs";
 import { describeAction } from "./plan.mjs";
 import { firstBootScript, sshWaitHint, userSshEntry, vmMetaData, vmUserData } from "./vm-content.mjs";
 
@@ -13,7 +13,7 @@ const config = {
 const userKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample me@desk";
 const facts = {
   projectName: "shop",
-  commands: Object.fromEntries(REQUIRED_TOOLS.map((tool) => [tool, `/usr/bin/${tool}`])),
+  commands: Object.fromEntries([...REQUIRED_TOOLS, "ebtables", "iptables"].map((tool) => [tool, `/usr/bin/${tool}`])),
   pool: { path: "/vm", active: true, writable: true },
   poolFiles: ["nbs-base-20261201T1656Z.qcow2", "nbs-base-20261201T1656Z.json", "nbs-base-20261202T0900Z.qcow2", "other.qcow2"],
   image: null,
@@ -41,7 +41,7 @@ test("VM-R1, R2: an overlay on the base image with the project's disk cap, a see
   assert.deepEqual(plan.stops, []);
   assert.deepEqual(types(plan), ["createOverlay", "writeSeed", "defineVm", "waitForVm"]);
   assert.deepEqual(plan.actions[0], { type: "createOverlay", backing: "/vm/nbs-base-20261201T1656Z.qcow2", path: "/vm/nbs-shop.qcow2", sizeGiB: 40 });
-  assert.deepEqual(plan.actions[2], { type: "defineVm", name: "nbs-shop", disk: "/vm/nbs-shop.qcow2", seedIso: "/vm/nbs-shop.seed.iso", memoryMiB: 4096, vcpus: 4, osVariant: "ubuntu24.04", cpu: "host-passthrough", autostart: false, filter: "clean-traffic" });
+  assert.deepEqual(plan.actions[2], { type: "defineVm", name: "nbs-shop", disk: "/vm/nbs-shop.qcow2", seedIso: "/vm/nbs-shop.seed.iso", memoryMiB: 4096, vcpus: 4, osVariant: "ubuntu24.04", cpu: "host-passthrough", autostart: false, filter: "clean-traffic", filterParameters: { CTRL_IP_LEARNING: "dhcp", DHCPSERVER: "192.168.122.1" } });
   assert.equal(plan.actions[3].pushKeyFile, "/vm/nbs-shop.push.pub");
 });
 
@@ -163,6 +163,44 @@ test("VM-R13: a new VM's interface carries libvirt's clean-traffic filter (no fo
   assert.match(describeAction(defineVm), /clean-traffic/);
 });
 
+test("VM-R13: the VM's address is learned only from libvirt's own DHCP answer, never from the first packet it sends", () => {
+  assert.deepEqual(filterParameters("192.168.122.1"), { CTRL_IP_LEARNING: "dhcp", DHCPSERVER: "192.168.122.1" });
+  assert.deepEqual(filterXmlArgs(filterParameters("192.168.122.1")), [
+    "--xml", "./devices/interface/filterref/parameter[1]/@name=CTRL_IP_LEARNING",
+    "--xml", "./devices/interface/filterref/parameter[1]/@value=dhcp",
+    "--xml", "./devices/interface/filterref/parameter[2]/@name=DHCPSERVER",
+    "--xml", "./devices/interface/filterref/parameter[2]/@value=192.168.122.1",
+  ]);
+  assert.deepEqual([...FILTER_TOOLS].sort(), ["ebtables", "iptables"]);
+});
+
+test("VM-R13: without ebtables or iptables (libvirt applies the filter with them) nothing is created", () => {
+  const { ebtables, ...commands } = facts.commands;
+  const plan = planCreateVm(config, { ...facts, commands }, stamp);
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops.join("\n"), /ebtables/);
+});
+
+test("VM-R13: libvirt's answers to the filter lookup: there, missing, driver missing or stopped, other", () => {
+  assert.equal(classifyFilterLookup({ ok: true }), true);
+  assert.equal(classifyFilterLookup({ ok: false, stderr: "error: failed to get nwfilter 'clean-traffic'\nerror: Network filter not found: no nwfilter with matching name 'clean-traffic'\n" }), false);
+  for (const stderr of [
+    "error: failed to connect to the hypervisor\nerror: Failed to connect socket to '/var/run/libvirt/virtnwfilterd-sock': No such file or directory\n",
+    "error: failed to get nwfilter 'clean-traffic'\nerror: this function is not supported by the connection driver: virNWFilterLookupByName\n",
+  ]) {
+    const result = classifyFilterLookup({ ok: false, stderr });
+    assert.equal(result.driver, true, stderr);
+    assert.match(planCreateVm(config, { ...facts, trafficFilter: result }, stamp).stops.join("\n"), /filter driver is missing or stopped.*install it/);
+  }
+  assert.deepEqual(classifyFilterLookup({ ok: false, stderr: "error: something else\n" }), { error: "error: something else" });
+});
+
+test("VM-R13: an existing VM is left alone (exit 0) even when libvirt has no filter or tool now", () => {
+  const plan = planCreateVm(config, { ...facts, domainExists: true, trafficFilter: false, commands: { ...facts.commands, iptables: null } }, stamp);
+  assert.deepEqual(plan.stops, []);
+  assert.match(plan.notes[0], /already exists/);
+});
+
 test("VM-R13: without the filter in libvirt (its nwfilter driver), or when it can't be read, nothing is created", () => {
   for (const trafficFilter of [false, { error: "failed to connect" }]) {
     const plan = planCreateVm(config, { ...facts, trafficFilter }, stamp);
@@ -175,15 +213,18 @@ test("VM-R13: without the filter in libvirt (its nwfilter driver), or when it ca
 test("VM-R13: an existing VM without the filter is left as it is (VM-R1), with the way to add it", () => {
   const plan = planCreateVm(config, { ...facts, domainExists: true, domainFiltered: false }, stamp);
   assert.deepEqual(plan.actions, []);
-  assert.match(plan.notes.join("\n"), /nbs-shop has no clean-traffic filter.*virsh --connect qemu:\/\/\/system edit nbs-shop.*<filterref filter='clean-traffic'\/>/);
+  assert.match(plan.notes.join("\n"), /nbs-shop has no clean-traffic filter.*virsh --connect qemu:\/\/\/system edit nbs-shop.*<filterref filter='clean-traffic'><parameter name='CTRL_IP_LEARNING' value='dhcp'\/><parameter name='DHCPSERVER' value='192\.168\.122\.1'\/><\/filterref>/);
   assert.match(plan.notes.join("\n"), /shut the VM down and start it again/);
   assert.doesNotMatch(planCreateVm(config, { ...facts, domainExists: true }, stamp).notes.join("\n"), /clean-traffic/);
 });
 
 test("VM-R13: whether a domain's XML has the filter on an interface", () => {
   const xml = (inner) => `<domain><devices><interface type='network'><source network='default'/>${inner}</interface></devices></domain>`;
-  assert.equal(parseDomainFilter(xml("<filterref filter='clean-traffic'/>")), true);
-  assert.equal(parseDomainFilter(xml('<filterref filter="clean-traffic">\n<parameter name="IP" value="192.168.122.50"/></filterref>')), true);
+  // Learning from the first packet (no parameter) is not enough: a root in the VM chooses that packet.
+  assert.equal(parseDomainFilter(xml("<filterref filter='clean-traffic'/>")), false);
+  assert.equal(parseDomainFilter(xml('<filterref filter="clean-traffic">\n<parameter name="CTRL_IP_LEARNING" value="any"/></filterref>')), false);
+  assert.equal(parseDomainFilter(xml('<filterref filter="clean-traffic">\n  <parameter name="CTRL_IP_LEARNING" value="dhcp"/>\n  <parameter name="DHCPSERVER" value="192.168.122.1"/>\n</filterref>')), true);
+  assert.equal(parseDomainFilter(xml("<filterref filter='clean-traffic-gateway'><parameter name='CTRL_IP_LEARNING' value='dhcp'/></filterref>")), false);
   assert.equal(parseDomainFilter(xml("<filterref filter='allow-arp'/>")), false);
   assert.equal(parseDomainFilter(xml("<filterref filter='clean-traffic-gateway'/>")), false);
   assert.equal(parseDomainFilter(xml("")), false);

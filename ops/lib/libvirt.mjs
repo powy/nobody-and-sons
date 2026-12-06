@@ -7,7 +7,7 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { join } from "node:path";
 import { SECURE_PATH } from "./host.mjs";
-import { vmNetworkArg } from "./create-vm-plan.mjs";
+import { filterXmlArgs, vmNetworkArg } from "./create-vm-plan.mjs";
 import { sshWaitHint, vmSshOptions } from "./vm-content.mjs";
 
 export const LIBVIRT_URI = "qemu:///system";
@@ -245,7 +245,7 @@ const verifyImage = async ({ path, sha256 }) => {
 // VM-R1, R2: a persistent VM, its disk an overlay with discard (the file shrinks when the guest trims).
 // ADR-0009: started with the host only when the plan says so (never, today).
 // VM-R13: its interface filtered (clean-traffic).
-const defineVm = ({ name, disk, seedIso, memoryMiB, vcpus, osVariant, cpu, autostart, filter }) => {
+const defineVm = ({ name, disk, seedIso, memoryMiB, vcpus, osVariant, cpu, autostart, filter, filterParameters }) => {
   tool(
     "virt-install",
     [
@@ -260,6 +260,7 @@ const defineVm = ({ name, disk, seedIso, memoryMiB, vcpus, osVariant, cpu, autos
       "--disk", `path=${disk},format=qcow2,bus=virtio,discard=unmap`,
       "--disk", `path=${seedIso},device=cdrom`,
       "--network", vmNetworkArg(filter),
+      ...filterXmlArgs(filterParameters),
       "--graphics", "none",
       "--console", "pty,target_type=serial",
       "--noautoconsole",
