@@ -72,7 +72,7 @@ Feature flag: none (nothing runs until the user runs a script by hand)
 | HOST-S1 | `pre-receive` hook: rules and hook entry point | HOST-R9 | Usable alone: not installed anywhere yet | not pushed yet (branch `feat/host-install`) | [report](../reports/HOST/S1-S3_2026-12-01-1517Z_host-install.md) | in review |
 | HOST-S2 | `install-host`: config, prerequisites, factory Node, `factory` account, root folders | HOST-R1–R6, R13 | Usable alone | same PR | same report | in review |
 | HOST-S3 | `add-project`: bare repo with hook, remotes, archive folders, manual steps, first fetch | HOST-R1, R2, R6–R8, R10–R13 | Usable alone | same PR | same report | in review |
-| HOST-S4 | `install-host` and `ops/libvirt-pool.mjs` define a missing libvirt pool | HOST-R14 | usable alone: one step more, only for a missing pool | branch `feat/libvirt-pool` (from `test/test-host-full-chain`) | none | red tests |
+| HOST-S4 | `install-host` and `ops/libvirt-pool.mjs` define a missing libvirt pool | HOST-R14 | usable alone: one step more, only for a missing pool | branch `feat/libvirt-pool` (from `test/test-host-full-chain`) | none | reviewed (2 rounds + arbiter); test-host chain 18/18 before the fixes, a run on HEAD before merge |
 
 ### Slicing rationale
 The hook comes first: it is the security rule, has no dependency, and is fully testable in a scratch folder. `install-host` comes next because `add-project` needs the `factory` account and the root folder. Each slice is a script nobody runs automatically, so main is never at risk. Following the user's preference, the three slices can ship in one PR, as one commit series in this order.
