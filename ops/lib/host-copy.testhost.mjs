@@ -476,7 +476,7 @@ step("DEV-R7: from the test VM, a branch of an allowed type goes through the gat
 // HRLY-S1: the copy's review queue, written by a pass run as factory, lists the branch the test VM pushed.
 const systemctl = (...args) => spawnSync("systemctl", args, { encoding: "utf8" }).stdout.trim();
 
-step("HRLY-R1, HRLY-R4, HRLY-R5: an hourly pass as factory, by hand and by its service, writes to-review.md, listing the branch pushed from the test VM", () => {
+step("HRLY-R1, HRLY-R4, HRLY-R5, HRLY-R6: an hourly pass as factory, by hand and by its service, writes to-review.md, listing the branch pushed from the test VM, and copies the test VM's logs", () => {
   // HRLY-R5: install-host enabled and started the timer.
   assert.equal(systemctl("is-enabled", "nbs-hourly.timer"), "enabled");
   assert.equal(systemctl("is-active", "nbs-hourly.timer"), "active");
@@ -513,8 +513,21 @@ const checkHourlyPassesAndEngine = () => {
   assert.equal(asFactory("test", "-r", join(engine, "ops", "hourly.mjs")).status, 0, "factory can't read the engine");
   for (const path of [engine, join(engine, "ops"), join(engine, "ops", "hourly.mjs"), OPT_BASE]) assert.notEqual(asFactory("test", "-w", path).status, 0, `factory can write ${path}`);
   assertRan(asFactory("rm", "-f", join(config.root, "index", "to-review.md")), "clear the queue");
+  // HRLY-R6: a log written in the test VM now can only reach the archive through the service's own copy.
+  const marker = `hourly-test/copied-${Date.now()}.md`;
+  assertRan(inTestVm(`mkdir -p ~/.agent-workflow/logs/hourly-test && echo copied > ~/.agent-workflow/logs/${marker}`), "a log in the test VM");
+  spawnSync("sleep", ["1"]); // the history folder is named to the second: never the by-hand pass's
   assertRan(sudo(["systemctl", "start", "nbs-hourly.service"]), "start nbs-hourly.service");
-  assert.equal(systemctl("show", "nbs-hourly.service", "--property=Result", "--value"), "success");
+  assert.equal(systemctl("show", "nbs-hourly.service", "--property=Result", "--value"), "success", systemctl("status", "nbs-hourly.service"));
+  const archive = join(config.root, "archive", project.name);
+  const copied = asFactory("stat", "-c", "%U %a", join(archive, "vm-logs", "agent-workflow", marker));
+  assertRan(copied, "the log copied by the service");
+  assert.equal(copied.stdout.trim(), "factory 640");
+  const secrets = asFactory("find", archive, "(", "-name", ".credentials.json", "-o", "-name", "nbs_push", ")");
+  assertRan(secrets, "search the archive");
+  assert.equal(secrets.stdout.trim(), "", "a secret reached the archive");
+  // HRLY-R5: the service reaches the VMs' network only.
+  assert.match(systemctl("show", "nbs-hourly.service", "--property=IPAddressDeny", "--value"), /0\.0\.0\.0\/0|any/);
   const fromService = asFactory("cat", join(config.root, "index", "to-review.md"));
   assertRan(fromService, "to-review.md written by the service");
   assert.ok(fromService.stdout.split("\n").some((line) => line.startsWith(`| ${gateBranch} | 1 |`)), fromService.stdout);
