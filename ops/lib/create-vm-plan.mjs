@@ -50,11 +50,11 @@ export const filterParameters = (hostAddress) => ({ CTRL_IP_LEARNING: "dhcp", DH
 /** VM-R13: virt-install's --network value for a project VM, with its filter. */
 export const vmNetworkArg = (filter) => `network=default,model=virtio,filterref=${filter}`;
 
-/** VM-R13: virt-install's --xml edits that add the filter's parameters (its --network has no option for them). */
+/** VM-R13: virt-install's --xml edits that add the filter's parameters (its --network has no option for them), on the VM's one interface. */
 export const filterXmlArgs = (parameters) =>
   Object.entries(parameters).flatMap(([name, value], index) => [
-    "--xml", `./devices/interface/filterref/parameter[${index + 1}]/@name=${name}`,
-    "--xml", `./devices/interface/filterref/parameter[${index + 1}]/@value=${value}`,
+    "--xml", `./devices/interface[1]/filterref/parameter[${index + 1}]/@name=${name}`,
+    "--xml", `./devices/interface[1]/filterref/parameter[${index + 1}]/@value=${value}`,
   ]);
 
 /**
@@ -62,6 +62,12 @@ export const filterXmlArgs = (parameters) =>
  * DHCP answers of the host (its address on the network).
  */
 export const parseDomainFilter = (xml, hostAddress) => {
+  // Every interface: one without the parameters would learn its address from its first packet.
+  const interfaces = xml.match(/<interface[\s>][\s\S]*?<\/interface>/g) ?? [];
+  return interfaces.length > 0 && interfaces.every((element) => interfaceFiltered(element, hostAddress));
+};
+
+const interfaceFiltered = (xml, hostAddress) => {
   const element = xml.match(new RegExp(`<filterref\\s+filter=["']${TRAFFIC_FILTER}["']\\s*(/>|>([\\s\\S]*?)</filterref>)`));
   const parameter = (name, value) => new RegExp(`<parameter\\s+name=["']${name}["']\\s+value=["']${value.replaceAll(".", "\\.")}["']`).test(element[2]);
   return Boolean(element?.[2] && hostAddress && parameter("CTRL_IP_LEARNING", "dhcp") && parameter("DHCPSERVER", hostAddress));
