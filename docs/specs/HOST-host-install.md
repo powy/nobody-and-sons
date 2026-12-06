@@ -28,6 +28,7 @@ Set up the factory on a Linux machine with a few commands, without an agent: one
 - HOST-R11: `add-project` creates `archive/<project>/` and `archive/<project>/state/`.
 - HOST-R12: `add-project` ends with the manual steps that remain: create the backup repo, create the two tokens with their exact permissions, and the path, owner and mode of their files (HOST-Q3, HOST-D4). It reports whether each token file is present, and if the project token is, fetches `main` from `origin`.
 - HOST-R13: The factory's Node (`/opt/nbs/node`, HOST-Q1) is never added to a `PATH`, a shell profile or `/usr/bin`; factory code calls it by absolute path. The scripts never read or change the user's own Node setup (mise, dotfiles). Both scripts run without any prompt, so the user's desktop setup (e.g. a chezmoi script) can call them with the user's own Node: `sudo "$(mise which node)" ops/install-host.mjs`.
+- HOST-R14 (ADR-0013, from the 2026-12-06 goals): when the host config's libvirt pool (`libvirt.pool`) doesn't exist, `install-host` defines it as a `dir` pool in a folder of its own (HOST-D8), then starts it and sets it to start at boot; an existing pool is never redefined, only started or set to autostart. The same step runs alone as `sudo node ops/libvirt-pool.mjs [--host <name>] [--pool <name>] [--dry-run]` (`--pool`: another pool than the config's, e.g. a workspace's, ADR-0010). Before libvirt is installed, a note says the pool waits for the next run. A folder already there is used only when it is the one this step makes; what can't be read stops.
 
 ## Constraints
 - Node built-in modules only, configuration in JSON (ADR-0002).
@@ -56,6 +57,7 @@ Ordered by cost of being wrong.
 - HOST-D5 (by: me, from HOST-Q1): The factory's Node is the official release, version and SHA-256 per architecture pinned in `config/defaults.json`, unpacked root-owned in `/opt/nbs/node-v<version>-linux-<arch>/`, with `/opt/nbs/node` a symlink to the current one. Why: one runtime that root, `factory` and the user can run and only root can change; an upgrade is a new folder and a switched link, the old one stays for rollback. ADR: ADR-0004.
 - HOST-D6 (by: agent, from the S1–S3 review, HOST-F1/F2): Every key in `factory`'s `authorized_keys` is written by the factory's scripts as `restrict,command="<gate> <project>" <key>`. The gate (step 4) runs `git-shell -c` only for `git-receive-pack` or `git-upload-pack` on that project's bare repo. `install-host` stops if a key lacks this prefix. Why: all VMs share the `factory` account and `git-shell` limits commands, not paths: without it a VM could read or push another project's repo, and open SSH port forwarding through the host, around the host firewall. ADR: none (step 4 may promote it).
 - HOST-D7 (by: agent, from S2): `factory`'s home is `/var/lib/factory`, created without `/etc/skel`; the user added to group `factory` is the one running `sudo` (`SUDO_USER`), never written in the config; commands run with sudo's `secure_path`, never the caller's `PATH`. Why: a system account needs no dotfiles; no personal name in the repo; root must not run what a user's `PATH` points to. ADR: none.
+- HOST-D8 (by: agent, from HOST-R14, to confirm): a pool's folder is `/var/lib/libvirt/images/nbs-<pool>`, `root:libvirt`, mode 2775. Why: `build-base-image` and `create-vm` run as the user and write there (member of group `libvirt`; setgid keeps the group on new files); inside libvirt's images folder, so SELinux hosts already label it for VM disks (ADR-0013); a folder of its own never clashes with libvirt's own `default` pool folder (the name can: with the defaults' `libvirt.pool: default`, this step defines a pool named `default` in `nbs-default`, the name tools like virt-manager look for; set another name in the host file to keep it apart). No config key: the folder follows from the pool's name. Alternatives: a `libvirt.poolPath` key (a new contract); libvirt's `/var/lib/libvirt/images` itself (root's, not writable by the user); `/var/lib/nbs-<pool>` (no SELinux label). ADR: none.
 
 ## Rejected alternatives
 - A single script for host and projects: adding a project to a running host would rerun the whole host plan, and the output would mix both.
@@ -70,12 +72,13 @@ Feature flag: none (nothing runs until the user runs a script by hand)
 | HOST-S1 | `pre-receive` hook: rules and hook entry point | HOST-R9 | Usable alone: not installed anywhere yet | not pushed yet (branch `feat/host-install`) | [report](../reports/HOST/S1-S3_2026-12-01-1517Z_host-install.md) | in review |
 | HOST-S2 | `install-host`: config, prerequisites, factory Node, `factory` account, root folders | HOST-R1–R6, R13 | Usable alone | same PR | same report | in review |
 | HOST-S3 | `add-project`: bare repo with hook, remotes, archive folders, manual steps, first fetch | HOST-R1, R2, R6–R8, R10–R13 | Usable alone | same PR | same report | in review |
+| HOST-S4 | `install-host` and `ops/libvirt-pool.mjs` define a missing libvirt pool | HOST-R14 | usable alone: one step more, only for a missing pool | branch `feat/libvirt-pool` (from `test/test-host-full-chain`) | none | red tests |
 
 ### Slicing rationale
 The hook comes first: it is the security rule, has no dependency, and is fully testable in a scratch folder. `install-host` comes next because `add-project` needs the `factory` account and the root folder. Each slice is a script nobody runs automatically, so main is never at risk. Following the user's preference, the three slices can ship in one PR, as one commit series in this order.
 
 ## Contracts
-- CLI: `node ops/install-host.mjs [--host <name>] [--dry-run]`, `node ops/add-project.mjs <project> [--host <name>] [--dry-run]` (HOST-S2, HOST-S3)
+- CLI: `node ops/install-host.mjs [--host <name>] [--dry-run]`, `node ops/add-project.mjs <project> [--host <name>] [--dry-run]` (HOST-S2, HOST-S3), `node ops/libvirt-pool.mjs [--host <name>] [--pool <name>] [--dry-run]` (HOST-S4)
 - Config keys in `config/defaults.json` and `config/hosts/<host>.json`, documented in `config/README.md` (HOST-S2)
 - Hook rules: HOST-R9 (HOST-S1)
 - Filesystem layout under `<root>` and token file path (HOST-S2, HOST-S3)
@@ -88,5 +91,6 @@ The hook comes first: it is the security rule, has no dependency, and is fully t
 | HOST-R2, R7 | unit (config parsing: valid, missing key, bad name, unknown project) | |
 | HOST-R3 | unit (prerequisite plan for Debian family and others) | |
 | HOST-R4, R5, R8, R10–R12 | unit (plan); real run on the host with `--dry-run` first, approved by the user | |
+| HOST-R14 | unit (plan, pool-info, flags); test host (a throwaway pool defined, started, autostarted, writable by the user, second run plans nothing, removed) | `ops/lib/libvirt-pool-plan.test.mjs`, `ops/lib/host-copy.testhost.mjs` |
 
 ## Closing

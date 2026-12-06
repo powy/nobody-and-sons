@@ -18,7 +18,7 @@ const sshConfigured = () => ({
   paths: { "/etc/ssh/sshd_config.d": rootDir, "/etc/systemd/system/ssh.socket.d": rootDir },
 });
 
-const config = { root: "/srv/nbs", node: { version: "24.23.0", sha256: { "linux-x64": "a".repeat(64) } }, projects: [] };
+const config = { root: "/srv/nbs", libvirtPool: "scald", node: { version: "24.23.0", sha256: { "linux-x64": "a".repeat(64) } }, projects: [] };
 const release = nodeReleasePaths(config, "x64");
 const allCommands = Object.fromEntries(requiredCommands("x64").map(({ command }) => [command, `/usr/bin/${command}`]));
 
@@ -45,6 +45,7 @@ const installed = () => ({
   gateSource: GATE_SOURCE,
   gateCommands: gateInstalled(),
   ssh: sshConfigured(),
+  libvirtPool: { virsh: true, libvirtGroup: true, pool: { exists: true, active: true, autostart: true }, folder: { exists: false } },
 });
 
 /** A fresh Ubuntu machine with nothing of the factory. */
@@ -59,6 +60,7 @@ const fresh = () => ({
   authorizedKeys: null,
   gateCommands: { dir: { exists: false }, names: [], files: {} },
   ssh: { hostAddress: null, sshdInstalled: false, sshdConfigText: null, socketDropInText: null, paths: {} },
+  libvirtPool: { virsh: false, libvirtGroup: false, pool: null, folder: { exists: false } },
 });
 
 const types = (plan) => plan.actions.map((action) => action.type);
@@ -223,4 +225,18 @@ test("HOST-D6: a key without restrict,command= in authorized_keys stops the scri
 
 test("HOST-R3: the list of required commands never contains holes", () => {
   assert.equal(requiredCommands("ia32").every(Boolean), true);
+});
+
+test("HOST-R14: install-host defines, starts and autostarts the config's pool when it is missing; one in place plans nothing", () => {
+  const missingPool = planInstallHost(config, { ...installed(), libvirtPool: { ...installed().libvirtPool, pool: { exists: false } } });
+  assert.deepEqual(missingPool.stops, []);
+  const poolActions = missingPool.actions.filter((action) => ["definePool", "startPool", "autostartPool"].includes(action.type));
+  assert.deepEqual(poolActions.map((action) => [action.type, action.name]), [["definePool", "scald"], ["startPool", "scald"], ["autostartPool", "scald"]]);
+  assert.ok(!types(planInstallHost(config, installed())).some((type) => type.endsWith("Pool")));
+});
+
+test("HOST-R14: on a fresh host (libvirt not installed yet), install-host says the pool waits for its next run, without stopping", () => {
+  const plan = planInstallHost(config, fresh());
+  assert.deepEqual(plan.stops, []);
+  assert.match(plan.notes.join("\n"), /libvirt pool scald.*run install-host again/);
 });
