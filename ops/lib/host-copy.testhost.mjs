@@ -339,6 +339,26 @@ step("DEV-R7: create-vm creates the test project's VM from the newest base image
   if (existsSync(PUSH_KEY)) assert.ok(!authorized.includes(keyOf(PUSH_KEY)));
 });
 
+step("VM-R13: the test VM's interface carries clean-traffic: its own address reaches the host, a forged one doesn't", () => {
+  const xml = virsh("dumpxml", vm);
+  assert.match(xml.stdout, /<filterref filter=["']clean-traffic["']/, "the filter on the test VM's interface");
+  // Python in the VM binds a source address: the VM's own, then one it adds on the same subnet (forged).
+  const connect = (source) => inTestVm(`python3 -c "import socket;s=socket.socket();s.settimeout(4);s.bind(('${source}',0));s.connect(('${INNER_NETWORK.address}',22));print('connected')"`);
+  assert.match(connect(testVm.address).stdout, /connected/, "its own address reaches the host's SSH");
+  // In the DHCP range, unused with the one test VM; replace (not add) survives a crashed earlier run.
+  const forged = INNER_NETWORK.address.replace(/\.\d+$/, ".250");
+  const iface = inTestVm("ip -4 route show default | awk '{ for (i = 1; i < NF; i++) if ($i == \"dev\") print $(i + 1) }'").stdout.trim();
+  assertRan(inTestVm(`sudo -n ip addr replace ${forged}/24 dev ${iface}`), "forged address added");
+  try {
+    const spoofed = connect(forged);
+    assert.notEqual(spoofed.status, 255, `ssh to the test VM failed: ${spoofed.stderr}`);
+    assert.doesNotMatch(spoofed.stdout, /connected/, "a forged source address must not reach the host");
+    assert.match(spoofed.stderr, /timed out/, `the forged connect failed for another reason: ${spoofed.stderr}`);
+  } finally {
+    inTestVm(`sudo -n ip addr del ${forged}/24 dev ${iface}`);
+  }
+});
+
 step("HRLY-R8: vm-log-key copies the new test VM's pinned host key, then --check finds everything in place", () => {
   assertRan(script("vm-log-key", project.name), "vm-log-key");
   const check = script("vm-log-key", project.name, "--check");

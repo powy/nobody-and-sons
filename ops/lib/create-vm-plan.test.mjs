@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { REQUIRED_TOOLS, newestBaseImage, parseDomainAddress, parseDomainInfo, parseNetworkAddress, planCreateVm } from "./create-vm-plan.mjs";
+import { REQUIRED_TOOLS, TRAFFIC_FILTER, newestBaseImage, parseDomainAddress, parseDomainFilter, parseDomainInfo, parseNetworkAddress, planCreateVm, vmNetworkArg } from "./create-vm-plan.mjs";
 import { describeAction } from "./plan.mjs";
 import { firstBootScript, sshWaitHint, userSshEntry, vmMetaData, vmUserData } from "./vm-content.mjs";
 
@@ -24,6 +24,9 @@ const facts = {
   userPublicKeyPath: "/home/me/.ssh/id_ed25519.pub",
   userKeyUsable: true,
   hostAddress: "192.168.122.1",
+  // VM-R13: libvirt has the filter; an existing VM (when there is one) has it on its interface.
+  trafficFilter: true,
+  domainFiltered: true,
 };
 const stamp = "20261202T1000Z";
 const types = (plan) => plan.actions.map((action) => action.type);
@@ -38,7 +41,7 @@ test("VM-R1, R2: an overlay on the base image with the project's disk cap, a see
   assert.deepEqual(plan.stops, []);
   assert.deepEqual(types(plan), ["createOverlay", "writeSeed", "defineVm", "waitForVm"]);
   assert.deepEqual(plan.actions[0], { type: "createOverlay", backing: "/vm/nbs-base-20261201T1656Z.qcow2", path: "/vm/nbs-shop.qcow2", sizeGiB: 40 });
-  assert.deepEqual(plan.actions[2], { type: "defineVm", name: "nbs-shop", disk: "/vm/nbs-shop.qcow2", seedIso: "/vm/nbs-shop.seed.iso", memoryMiB: 4096, vcpus: 4, osVariant: "ubuntu24.04", cpu: "host-passthrough", autostart: false });
+  assert.deepEqual(plan.actions[2], { type: "defineVm", name: "nbs-shop", disk: "/vm/nbs-shop.qcow2", seedIso: "/vm/nbs-shop.seed.iso", memoryMiB: 4096, vcpus: 4, osVariant: "ubuntu24.04", cpu: "host-passthrough", autostart: false, filter: "clean-traffic" });
   assert.equal(plan.actions[3].pushKeyFile, "/vm/nbs-shop.push.pub");
 });
 
@@ -149,4 +152,39 @@ test("VM-D5: while waiting, a refused key or a changed host key is explained; ot
   assert.match(sshWaitHint("Host key verification failed."), /host key differs/);
   assert.equal(sshWaitHint("ssh: connect to host 192.168.122.5 port 22: Connection refused"), null);
   assert.equal(sshWaitHint("cat: .ssh/nbs_push.pub: No such file or directory"), null);
+});
+
+// VM-R13: libvirt's clean-traffic filter on every new VM's interface.
+test("VM-R13: a new VM's interface carries libvirt's clean-traffic filter (no forged MAC, IP or ARP)", () => {
+  assert.equal(TRAFFIC_FILTER, "clean-traffic");
+  assert.equal(vmNetworkArg("clean-traffic"), "network=default,model=virtio,filterref=clean-traffic");
+  const defineVm = planCreateVm(config, facts, stamp).actions.find((action) => action.type === "defineVm");
+  assert.equal(defineVm.filter, "clean-traffic");
+  assert.match(describeAction(defineVm), /clean-traffic/);
+});
+
+test("VM-R13: without the filter in libvirt (its nwfilter driver), or when it can't be read, nothing is created", () => {
+  for (const trafficFilter of [false, { error: "failed to connect" }]) {
+    const plan = planCreateVm(config, { ...facts, trafficFilter }, stamp);
+    assert.deepEqual(plan.actions, [], JSON.stringify(trafficFilter));
+    assert.match(plan.stops.join("\n"), /clean-traffic/);
+  }
+  assert.match(planCreateVm(config, { ...facts, trafficFilter: false }, stamp).stops.join("\n"), /nwfilter/);
+});
+
+test("VM-R13: an existing VM without the filter is left as it is (VM-R1), with the way to add it", () => {
+  const plan = planCreateVm(config, { ...facts, domainExists: true, domainFiltered: false }, stamp);
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.notes.join("\n"), /nbs-shop has no clean-traffic filter.*virsh --connect qemu:\/\/\/system edit nbs-shop.*<filterref filter='clean-traffic'\/>/);
+  assert.match(plan.notes.join("\n"), /shut the VM down and start it again/);
+  assert.doesNotMatch(planCreateVm(config, { ...facts, domainExists: true }, stamp).notes.join("\n"), /clean-traffic/);
+});
+
+test("VM-R13: whether a domain's XML has the filter on an interface", () => {
+  const xml = (inner) => `<domain><devices><interface type='network'><source network='default'/>${inner}</interface></devices></domain>`;
+  assert.equal(parseDomainFilter(xml("<filterref filter='clean-traffic'/>")), true);
+  assert.equal(parseDomainFilter(xml('<filterref filter="clean-traffic">\n<parameter name="IP" value="192.168.122.50"/></filterref>')), true);
+  assert.equal(parseDomainFilter(xml("<filterref filter='allow-arp'/>")), false);
+  assert.equal(parseDomainFilter(xml("<filterref filter='clean-traffic-gateway'/>")), false);
+  assert.equal(parseDomainFilter(xml("")), false);
 });
