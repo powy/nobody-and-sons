@@ -45,7 +45,7 @@ const installed = () => ({
   gateSource: GATE_SOURCE,
   gateCommands: gateInstalled(),
   ssh: sshConfigured(),
-  libvirtPool: { virsh: true, libvirtGroup: true, pool: { exists: true, active: true, autostart: true }, folder: { exists: false } },
+  libvirtPool: { virsh: true, root: true, libvirtGroup: true, pool: { exists: true, state: "running", persistent: true, autostart: true, target: "/var/lib/libvirt/images/nbs-scald" }, folder: { exists: false } },
 });
 
 /** A fresh Ubuntu machine with nothing of the factory. */
@@ -238,5 +238,12 @@ test("HOST-R14: install-host defines, starts and autostarts the config's pool wh
 test("HOST-R14: on a fresh host (libvirt not installed yet), install-host says the pool waits for its next run, without stopping", () => {
   const plan = planInstallHost(config, fresh());
   assert.deepEqual(plan.stops, []);
+  assert.match(plan.notes.join("\n"), /libvirt pool scald.*run install-host again/);
+});
+
+test("HOST-R14: virsh without libvirt's daemon yet: the daemon's package is installed, the pool waits for the next run, nothing stops", () => {
+  const plan = planInstallHost(config, { ...installed(), commands: { ...allCommands, libvirtd: null }, libvirtPool: { ...installed().libvirtPool, virsh: false, pool: null } });
+  assert.deepEqual(plan.stops, []);
+  assert.ok(types(plan).includes("installPackages"));
   assert.match(plan.notes.join("\n"), /libvirt pool scald.*run install-host again/);
 });

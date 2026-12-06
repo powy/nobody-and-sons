@@ -187,7 +187,7 @@ const replaceFile = (action) => {
 };
 
 // HOST-R14: one virsh command on libvirt's system connection, its output shown.
-const virshCommand = (...args) => execFileSync("virsh", ["--connect", "qemu:///system", ...args], { stdio: "inherit", timeout: 60 * 1000 });
+const virshCommand = (...args) => run("virsh", ["--connect", "qemu:///system", ...args]);
 
 /** Applies one plan action. */
 export const applyAction = async (action) => {

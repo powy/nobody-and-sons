@@ -16,9 +16,9 @@ const USAGE = "Usage: sudo node ops/libvirt-pool.mjs [--host <name>] [--pool <na
 
 const main = async () => {
   const commandLine = parsePoolArgs(process.argv.slice(2));
-  if (!commandLine.ok) {
-    console.error(`libvirt-pool: ${commandLine.error}\n${USAGE}`);
-    return 2;
+  if (!commandLine.ok || commandLine.help) {
+    (commandLine.ok ? console.log : console.error)(`${commandLine.ok ? "" : `libvirt-pool: ${commandLine.error}\n`}${USAGE}`);
+    return commandLine.ok ? 0 : 2;
   }
   const hostName = hostNameFrom(commandLine.host, hostname());
   const loaded = loadConfig(fileURLToPath(new URL("../config/", import.meta.url)), hostName);

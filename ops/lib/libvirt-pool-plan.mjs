@@ -12,19 +12,31 @@ const FOLDER = { owner: "root", group: "libvirt", mode: 0o2775 };
 /** HOST-D8: the folder of a pool this step defines. */
 export const poolFolder = (name) => `${IMAGES_DIR}/nbs-${name}`;
 
-/** HOST-R14: `virsh pool-info`'s state and autostart. */
+const field = (text, name) => text.match(new RegExp(`^${name}:\\s+(\\S+)\\s*$`, "m"))?.[1] ?? null;
+
+/** HOST-R14: `virsh pool-info`'s state, persistence and autostart (`state`: running, inactive, or another one libvirt has). */
 export const parsePoolInfo = (text) => ({
   exists: true,
-  active: /^State:\s+running\s*$/m.test(text),
-  autostart: /^Autostart:\s+yes\s*$/m.test(text),
+  state: field(text, "State"),
+  persistent: field(text, "Persistent") === "yes",
+  autostart: field(text, "Autostart") === "yes",
 });
+
+/**
+ * HOST-R14: a failed `virsh pool-info`, from its error output: missing only on libvirt's not-found error (virsh says
+ * "failed to get pool" for every failure, the cause on the next line: access denied, no storage driver...).
+ */
+export const poolInfoError = (stderr) =>
+  /storage pool not found|no storage pool with matching name/i.test(stderr)
+    ? { exists: false }
+    : { error: String(stderr).trim().split("\n").filter(Boolean).at(-1)?.slice(0, 300) || "virsh pool-info failed" };
 
 /** HOST-R14: ops/libvirt-pool.mjs's command line. */
 export const parsePoolArgs = (argv) => {
   try {
-    const { values } = parseArgs({ args: argv, options: { host: { type: "string" }, pool: { type: "string" }, "dry-run": { type: "boolean", default: false } }, strict: true, allowPositionals: false });
+    const { values } = parseArgs({ args: argv, options: { host: { type: "string" }, pool: { type: "string" }, "dry-run": { type: "boolean", default: false }, help: { type: "boolean", short: "h", default: false } }, strict: true, allowPositionals: false });
     if (values.pool !== undefined && !POOL_NAME.test(values.pool)) return { ok: false, error: `--pool ${values.pool}: a pool name is letters, digits and dashes` };
-    return { ok: true, host: values.host, pool: values.pool, dryRun: values["dry-run"] };
+    return { ok: true, host: values.host, pool: values.pool, dryRun: values["dry-run"], help: values.help };
   } catch (error) {
     return { ok: false, error: error.message };
   }
@@ -45,16 +57,20 @@ const folderStops = (path, folder) => {
 /**
  * HOST-R14: the plan for one pool.
  * @param {string} name
- * @param {{virsh: boolean, libvirtGroup: boolean, pool: null|{exists: boolean, active?: boolean, autostart?: boolean}|{error: string},
- *   folder: {exists: boolean, isDir?: boolean, isSymlink?: boolean, owner?: string, group?: string, mode?: number}}} facts
- *   pool: null when virsh is missing; folder: poolFolder(name) as observed
+ * @param {{virsh: boolean, root?: boolean, libvirtGroup: boolean,
+ *   pool: null|{exists: false}|{exists: true, state: string|null, persistent: boolean, autostart: boolean, target?: string|null}|{error: string},
+ *   folder: {exists: boolean, isDir?: boolean, isSymlink?: boolean, owner?: string, group?: string, mode?: number}|{error: string}}} facts
+ *   virsh: libvirt is installed (virsh and its daemon); pool: null without libvirt; root: false for a run without root
+ *   (libvirt's state may be out of reach: a note, not a stop); folder: poolFolder(name) as observed
  */
 export const planLibvirtPool = (name, facts) => {
   if (!POOL_NAME.test(name)) return { ...emptyPlan(), stops: [`libvirt pool name ${JSON.stringify(name)}: a pool name is letters, digits and dashes`] };
   if (!facts.virsh) return { ...emptyPlan(), notes: [`libvirt pool ${name}: libvirt is not installed yet: run install-host again once it is, to define the pool`] };
-  if (facts.pool?.error) return { ...emptyPlan(), stops: [`libvirt pool ${name} can't be read: ${facts.pool.error}`] };
-  const start = (pool) => [...(pool.active ? [] : [{ type: "startPool", name }]), ...(pool.autostart ? [] : [{ type: "autostartPool", name }])];
-  if (facts.pool.exists) return { ...emptyPlan(), actions: start(facts.pool) };
+  if (facts.pool?.error) {
+    const why = `libvirt pool ${name} can't be read: ${facts.pool.error}`;
+    return facts.root === false ? { ...emptyPlan(), notes: [`${why} (run with sudo to see it)`] } : { ...emptyPlan(), stops: [why] };
+  }
+  if (facts.pool.exists) return planExistingPool(name, facts.pool);
   if (!facts.libvirtGroup) return { ...emptyPlan(), stops: [`group libvirt doesn't exist: is libvirt installed? (the pool's folder is root:libvirt ${octal(FOLDER.mode)}, HOST-D8)`] };
   const path = poolFolder(name);
   const stops = folderStops(path, facts.folder);
@@ -64,7 +80,23 @@ export const planLibvirtPool = (name, facts) => {
     actions: [
       ...(facts.folder.exists ? [] : [{ type: "createDir", path, kind: "dir", ...FOLDER }]),
       { type: "definePool", name, target: path },
-      ...start({ active: false, autostart: false }),
+      { type: "startPool", name },
+      { type: "autostartPool", name },
     ],
+  };
+};
+
+// HOST-R14: an existing pool is never redefined: started, set to start at boot; one in another state, or transient,
+// stops (pool-start or pool-autostart would fail on every run); one at another folder is named (HOST-D8).
+const planExistingPool = (name, pool) => {
+  if (!["running", "inactive"].includes(pool.state)) return { ...emptyPlan(), stops: [`libvirt pool ${name} is ${pool.state ?? "in an unknown state"}: see \`virsh pool-info ${name}\`, then run again`] };
+  if (!pool.persistent) return { ...emptyPlan(), stops: [`libvirt pool ${name} is transient (gone at the next restart): define it persistently by hand, or remove it so this step defines it`] };
+  const elsewhere = pool.target && pool.target !== poolFolder(name)
+    ? [`libvirt pool ${name} already exists at ${pool.target}, not ${poolFolder(name)} (HOST-D8): kept as it is; you must be able to write there, or set another pool name in the host file`]
+    : [];
+  return {
+    ...emptyPlan(),
+    actions: [...(pool.state === "running" ? [] : [{ type: "startPool", name }]), ...(pool.autostart ? [] : [{ type: "autostartPool", name }])],
+    notes: elsewhere,
   };
 };

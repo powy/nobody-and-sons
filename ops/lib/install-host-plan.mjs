@@ -159,7 +159,8 @@ export const planInstallHost = (config, facts) => {
     planGateCommands(facts),
     planSshServer({ ...facts.ssh, debianFamily: isDebianFamily(facts.osRelease) }),
     planUserGroup(facts),
-    // HOST-R14: the config's libvirt pool, defined when missing (after the packages that bring libvirt).
+    // HOST-R14: the config's libvirt pool, defined when missing. Its facts are read before anything is applied: on a
+    // host without libvirt yet, the packages come in this run and the pool in the next.
     planLibvirtPool(config.libvirtPool, facts.libvirtPool),
   );
 };
