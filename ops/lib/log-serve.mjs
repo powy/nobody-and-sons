@@ -28,9 +28,12 @@ export const LOG_MODULES = (project) => [
 ];
 
 /**
- * HRLY-D7: the rsync daemon's settings. Daemon mode keeps every path, merge file and link inside a module (the client's
- * filter rules can't open another file); read only, so nothing is written or deleted; options that follow links, read
- * a file list or delete are refused; links are munged; the modules aren't listed. `home` is for tests only.
+ * HRLY-D7: the rsync daemon's settings. Daemon mode cuts every path and merge-file name the client sends down to its
+ * module (the client's filter rules can't open another file); read only, so nothing is written or deleted; options
+ * that follow links, read devices or a file list, or delete are refused; the modules aren't listed. Known limit: a
+ * link the VM's own account puts inside a module is followed when a path names it (munging links protects a
+ * receiving daemon, not this sending one); that account can already copy any of its files into its logs. `home` is
+ * for tests only.
  */
 export const logServeConfig = (project, home = AGENT_HOME) =>
   [
@@ -43,7 +46,7 @@ export const logServeConfig = (project, home = AGENT_HOME) =>
     "munge symlinks = yes",
     "numeric ids = yes",
     "timeout = 600",
-    "refuse options = delete* remove-source-files copy-links copy-dirlinks copy-unsafe-links keep-dirlinks files-from",
+    "refuse options = delete* remove-source-files copy-links copy-dirlinks copy-unsafe-links keep-dirlinks copy-devices files-from",
     ...LOG_MODULES(project).flatMap(({ module, path }) => ["", `[${module}]`, `  path = ${home}/${path}`]),
     "",
   ].join("\n");
@@ -85,7 +88,8 @@ export const logServeScript = (project, configPath = LOG_SERVE_CONFIG_PATH) =>
     "# Whether any part of a path under this home is a link: the folders served must be plain ones.",
     'haslink() { q=$1; while :; do [ -L "$HOME/$q" ] && return 0; case "$q" in */*) q=${q%/*} ;; *) return 1 ;; esac; done; }',
     ...LOG_MODULES(project).map(({ path }) => `haslink ${singleQuoted(path)} && deny`),
-    `mkdir -p -m 700 ${LOG_MODULES(project).map(({ path }) => singleQuoted(path)).join(" ")} || deny`,
+    "umask 077",
+    `mkdir -p ${LOG_MODULES(project).map(({ path }) => singleQuoted(path)).join(" ")} || deny`,
     `exec rsync --server --daemon --config=${configPath} .`,
     "",
   ].join("\n");

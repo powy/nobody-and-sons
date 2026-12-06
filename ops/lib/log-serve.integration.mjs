@@ -147,6 +147,7 @@ const ATTACKS = [
   ["following links (-L)", ["-rL"], "claude-projects/"],
   ["--copy-unsafe-links", ["-r", "--copy-unsafe-links"], "claude-projects/"],
   ["--copy-dirlinks", ["-r", "--copy-dirlinks"], "claude-projects/"],
+  ["--copy-devices", ["-r", "--copy-devices"], "claude-projects/"],
   ["--files-from naming the Claude login", ["-r", "--files-from=-"], "claude-projects/"],
 ];
 
