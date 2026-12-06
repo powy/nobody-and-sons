@@ -133,3 +133,21 @@ test("HRLY-D9: a history folder with nothing in it is not kept", async () => {
   await pass({ now: new Date("2026-12-06T04:00:00Z") });
   assert.equal(existsSync(join(archive(), "history/20261206T040000Z")), false);
 });
+
+test("HRLY-D9 (S3-B2): a copy that eats the free space is stopped while it runs; the modules after it wait for the next pass", async () => {
+  const { statfsSync } = await import("node:fs");
+  const big = join(vmHome, ".agent-workflow/logs/shop/big.bin");
+  write(big, Buffer.alloc(150 * 1024 ** 2));
+  write(join(vmHome, "director/shop/after-the-stop.md"), "not this pass\n");
+  const stats = statfsSync(config.root);
+  lines.length = 0;
+  try {
+    // The floor is 50 MB under the free space now: met at the start, crossed while the 150 MB file arrives.
+    const status = await pass({ now: new Date("2026-12-06T05:00:00Z"), minFreeBytes: stats.bavail * stats.bsize - 50 * 1024 ** 2, freeCheckMs: 20 });
+    assert.match(lines.join("\n"), /shop not copied: agent-workflow-logs stopped, and the modules after it not copied: only \d+ MiB free/);
+    assert.equal(existsSync(join(archive(), "state/after-the-stop.md")), false);
+    assert.equal(status, 1);
+  } finally {
+    rmSync(big);
+  }
+});

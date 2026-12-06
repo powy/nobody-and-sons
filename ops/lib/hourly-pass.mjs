@@ -1,6 +1,6 @@
 // One hourly pass (spec docs/specs/HRLY-hourly-service.md, HRLY-S1, HRLY-S3): the I/O around the pure parts. Run by
 // ops/hourly.mjs as factory; the integration tests run it on a scratch root.
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseDomainAddress } from "./create-vm-plan.mjs";
@@ -200,11 +200,51 @@ const skippedLines = (stdout) =>
     .filter((line) => /^skipping /.test(line))
     .map((line) => printable(line).slice(0, MAX_ERROR));
 
+/** HRLY-D9: how often free space is read while rsync runs. */
+const FREE_CHECK_MS = 2000;
+
+/**
+ * HRLY-D9: one rsync, watched: free space read when it starts and every `checkMs` while it runs, and rsync stopped
+ * below `minFreeBytes` (a VM can send a lot, file after file) or at the time limit. Never throws.
+ */
+const runRsync = (args, { root, timeoutMs, minFreeBytes, checkMs }) =>
+  new Promise((resolve) => {
+    let stdout = "";
+    let stderr = "";
+    let stopped = null;
+    let settled = false;
+    const child = spawn("rsync", args, { stdio: ["ignore", "pipe", "pipe"] });
+    const keep = (text, chunk) => (text.length < RSYNC_MAX_BUFFER ? text + chunk : text);
+    child.stdout.setEncoding("utf8").on("data", (chunk) => (stdout = keep(stdout, chunk)));
+    child.stderr.setEncoding("utf8").on("data", (chunk) => (stderr = keep(stderr, chunk)));
+    const stop = (why) => {
+      if (stopped) return;
+      stopped = why;
+      child.kill("SIGTERM");
+    };
+    const watch = () => {
+      const free = freeBytes(root);
+      if (free !== null && free < minFreeBytes) stop(`only ${Math.floor(free / 1024 ** 2)} MiB free for ${root}`);
+    };
+    const timer = setInterval(watch, checkMs);
+    const limit = setTimeout(() => stop("the pass's time is up"), timeoutMs);
+    const settle = (result) => {
+      if (settled) return;
+      settled = true;
+      clearInterval(timer);
+      clearTimeout(limit);
+      resolve({ ...result, stdout, stderr, stopped });
+    };
+    child.on("error", (error) => settle({ error }));
+    child.on("close", (status, signal) => settle({ status, signal }));
+    watch();
+  });
+
 /** HRLY-R6: copies one project's VM; null when done (or nothing to do), else why not (every module is tried). */
-const copyProject = ({ root, project, keysDir, stamp, dryRun, say, deadline }) => {
+const copyProject = async ({ root, project, keysDir, stamp, dryRun, say, deadline, minFreeBytes, checkMs }) => {
   if (Date.now() >= deadline) return "not copied: the pass's time is up";
   const observed = observeCopy({ root, project, keysDir, stamp });
-  const plan = planVmCopy({ project, stamp, ...observed });
+  const plan = planVmCopy({ project, stamp, minFreeBytes, ...observed });
   if (plan.note) say(`hourly: ${plan.note}`);
   if (plan.error) return plan.error;
   if (!plan.copies.length) return null;
@@ -229,14 +269,13 @@ const copyProject = ({ root, project, keysDir, stamp, dryRun, say, deadline }) =
         errors.push(`${module} and after: the pass's time is up`);
         break;
       }
-      // HRLY-D9: checked again before each module: a VM can send a lot.
-      const free = freeBytes(root);
-      if (free !== null && free < MIN_FREE_BYTES) {
-        errors.push(`${module} and after: only ${Math.floor(free / 1024 ** 2)} MiB free for ${root}`);
+      const result = await runRsync(args, { root, timeoutMs: left, minFreeBytes, checkMs });
+      for (const line of skippedLines(result.stdout)) say(`hourly: ${project}: ${module}: ${line}`);
+      // Stopped for space or time: the modules after it would meet the same.
+      if (result.stopped) {
+        errors.push(`${module} stopped, and the modules after it not copied: ${result.stopped}`);
         break;
       }
-      const result = spawnSync("rsync", args, { encoding: "utf8", timeout: left, maxBuffer: RSYNC_MAX_BUFFER, stdio: ["ignore", "pipe", "pipe"] });
-      for (const line of skippedLines(result.stdout)) say(`hourly: ${project}: ${module}: ${line}`);
       // Each module is tried, whatever the one before did: a file the VM made unreadable never stops the others.
       if (result.status === RSYNC_VANISHED) say(`hourly: ${project}: ${module}: some files vanished while copied (copied next pass)`);
       else if (result.status !== 0) errors.push(`${module}: ${rsyncError(result)}`);
@@ -258,32 +297,32 @@ const copyProject = ({ root, project, keysDir, stamp, dryRun, say, deadline }) =
  * HRLY-R6: every project's copy, each within its share of the time left, starting with a different project each hour
  * (a slow VM never keeps the same others waiting). The projects not copied, with why.
  */
-const copyAll = ({ config, keysDir, stamp, dryRun, say, now, deadline }) => {
+const copyAll = async ({ config, keysDir, stamp, dryRun, say, now, deadline, minFreeBytes, checkMs }) => {
   const names = config.projects.map((project) => project.name);
   const first = names.length ? now.getUTCHours() % names.length : 0;
   const order = [...names.slice(first), ...names.slice(0, first)];
-  return order
-    .map((name, index) => {
-      const share = Math.max(60 * 1000, Math.floor((deadline - Date.now()) / (order.length - index)));
-      // Anything unexpected is this project's error: the others are still copied (HRLY-D9).
-      try {
-        return { name, error: copyProject({ root: config.root, project: name, keysDir, stamp, dryRun, say, deadline: Math.min(deadline, Date.now() + share) }) };
-      } catch (error) {
-        return { name, error: firstLine(error) };
-      }
-    })
-    .filter(({ error }) => error !== null)
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const notCopied = [];
+  for (const [index, name] of order.entries()) {
+    const share = Math.max(60 * 1000, Math.floor((deadline - Date.now()) / (order.length - index)));
+    // Anything unexpected is this project's error: the others are still copied (HRLY-D9).
+    try {
+      const error = await copyProject({ root: config.root, project: name, keysDir, stamp, dryRun, say, deadline: Math.min(deadline, Date.now() + share), minFreeBytes, checkMs });
+      if (error !== null) notCopied.push({ name, error });
+    } catch (error) {
+      notCopied.push({ name, error: firstLine(error) });
+    }
+  }
+  return notCopied.sort((a, b) => a.name.localeCompare(b.name));
 };
 
 /**
  * HRLY-R1–R4, HRLY-R6: one pass over every declared project: the review queue, then the copy from each running VM.
  * Resolves to the exit status: 0, or 1 when a project was skipped or not copied.
  * @param {{root: string, projects: Array<{name: string}>}} config
- * @param {{dryRun: boolean, say: (line: string) => void, now: Date, keysDir?: string}} options keysDir: factory's
- *   log keys (tests only)
+ * @param {{dryRun: boolean, say: (line: string) => void, now: Date, keysDir?: string, minFreeBytes?: number, freeCheckMs?: number}} options
+ *   keysDir: factory's log keys; minFreeBytes, freeCheckMs: the free-space floor and how often it is read (tests only)
  */
-export const runPass = async (config, { dryRun, say, now, keysDir = VM_KEYS_DIR }) => {
+export const runPass = async (config, { dryRun, say, now, keysDir = VM_KEYS_DIR, minFreeBytes = MIN_FREE_BYTES, freeCheckMs = FREE_CHECK_MS }) => {
   const lockPath = join(config.root, LOCK_FILE);
   const lock = dryRun ? { ok: true } : takeLock(lockPath, now);
   if (!lock.ok) {
@@ -302,7 +341,7 @@ export const runPass = async (config, { dryRun, say, now, keysDir = VM_KEYS_DIR 
     if (dryRun) say(`hourly (dry run): would write ${target}:\n\n${queue}`);
     else writeWhole(target, queue);
     const stamp = runStamp(now);
-    const notCopied = copyAll({ config, keysDir, stamp, dryRun, say, now, deadline: start + COPY_TIME_LIMIT_MS });
+    const notCopied = await copyAll({ config, keysDir, stamp, dryRun, say, now, deadline: start + COPY_TIME_LIMIT_MS, minFreeBytes, checkMs: freeCheckMs });
     for (const { name, error } of notCopied) say(`hourly: ${name} not copied: ${error}`);
     return projects.some((project) => project.branches === null) || notCopied.length ? 1 : 0;
   } finally {
