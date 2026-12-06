@@ -378,7 +378,7 @@ test("DEV-D3: on a test host, another key pinned for the host skips the checkout
 const LOG_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOcurrentcurrentcurrentcurrentcurrentcurr";
 const NEXT_LOG_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOnextnextnextnextnextnextnextnextnextnext";
 const sha = (text) => createHash("sha256").update(text).digest("hex");
-const readyVm = { repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "ssh-ed25519 AAAAC3NzaHostKey", miseConfig: false, miseMissing: false, kit: true, logServe: NOTHING, logKeys: NOTHING };
+const readyVm = { repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "ssh-ed25519 AAAAC3NzaHostKey", miseConfig: false, miseMissing: false, kit: true, logServe: NOTHING, logKeys: NOTHING, ...settingsRight };
 const keyed = (probe, published = [`${LOG_KEY} nbs-log-copy:shop\n`]) => ({ ...facts, probe, publishedLogKeys: published });
 
 test("HRLY-R9: the probe reports the wrapper's and the marked authorized_keys lines' hashes, read-only", () => {
@@ -388,7 +388,7 @@ test("HRLY-R9: the probe reports the wrapper's and the marked authorized_keys li
   assert.match(script, / nbs-log-copy:shop\$/);
   assert.match(script, /LC_ALL=C sort/, "sorted bytewise, like authorizedLinesHash");
   assert.doesNotMatch(script, />>|[^2]>\s*[^/&]/, "no redirection except to /dev/null");
-  const parsed = parseProbe(`repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${"a".repeat(64)}\nlog-keys=${"b".repeat(64)}\n`);
+  const parsed = parseProbe(`repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${"a".repeat(64)}\nlog-keys=${"b".repeat(64)}\n${settingsLines}`);
   assert.equal(parsed.ok, true);
   assert.equal(parsed.value.logServe, "a".repeat(64));
   assert.equal(parsed.value.logKeys, "b".repeat(64));

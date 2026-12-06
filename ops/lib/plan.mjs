@@ -141,6 +141,10 @@ export const describeAction = (action) => {
       return `write ${action.path} in ${action.name} (keeps agent's SSH) and ${action.socketPath} (ReusePort), check the SSH settings with sshd -t, then restart its SSH server`;
     case "testHostMarker":
       return `mark ${action.name} as a test host: ${action.path}`;
+    case "writeManagedSettings":
+      return `write Claude's managed settings ${action.path} in ${action.name} (root, 644): no permission prompts, unattended`;
+    case "removeBlockReads":
+      return `remove the read restriction (blockReadsOutsideWorkingDirectories) from ${action.path} in ${action.name}, as agent`;
     case "installLogServe":
       return `install the log copy's read-only command ${action.path} and its rsync settings ${action.configPath} in ${action.name} (root)`;
     case "authorizeLogKeys":
