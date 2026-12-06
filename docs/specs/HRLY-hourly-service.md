@@ -76,7 +76,7 @@ Feature flag: none (the timer is installed only by a real `install-host` run, wh
 | HRLY-S2 | `install-host` installs the engine copy, the service and the timer | HRLY-R5, D4 | usable alone: the pass of S1, hourly | branch `feat/hourly-timer` | none | reviewed (1 round + arbiter triage); test-host chain 18/18 |
 | HRLY-S5 | `ops/vm-log-key.mjs`: the per-VM key, run by `install-host` | HRLY-R8 | usable alone: keys made, nothing uses them yet | branch `feat/hourly-vm-log-key` | | in progress |
 | HRLY-S6 | `provision-vm` authorizes the key behind `nbs-log-serve` | HRLY-R9 | usable alone: a read-only access nothing uses yet | | | todo |
-| HRLY-S7 | `nbs` and the interface run `vm-log-key` | HRLY-R10 | usable alone | branch `feat/nbs-vm-log-key` (from `feat/ui-real-runs`, S6 merged in) | | in review |
+| HRLY-S7 | `nbs` and the interface run `vm-log-key` | HRLY-R10 | usable alone | branch `feat/nbs-vm-log-key` (from `feat/ui-real-runs`, S6 merged in) | | reviewed (1 round, minor fixed) |
 | HRLY-S3 | Copy from the VMs as `factory` | HRLY-R6 | usable alone: the hourly pass copies | | | todo (after S6) |
 | HRLY-S4 | ccusage | HRLY-R7 | after S3 | | | todo |
 
@@ -98,5 +98,6 @@ S1 is the pass with what needs no new access: the mailboxes are `factory`'s alre
 | HRLY-R5 | unit (units, engine files, plan); test host (timer active in the copy, the service run once) | `ops/lib/hourly-units.test.mjs`, `ops/lib/host-copy.testhost.mjs` |
 | HRLY-R8 | unit (plan per mode and state); test host (key made by install-host, check; rotation with the test VM comes with S6, which authorizes the key) | `ops/lib/vm-log-key-plan.test.mjs`, `ops/lib/host-copy.testhost.mjs` |
 | HRLY-R9 | unit (lines, probe, plan); integration (the wrapper refuses and serves, with a local rsync); test host (factory copies from the test VM, can't read the Claude login) | `ops/lib/provision-vm-plan.test.mjs`, `ops/lib/log-serve.integration.mjs`, `ops/lib/host-copy.testhost.mjs` |
+| HRLY-R10 | unit (steps, sudo lines) | `ops/lib/nbs-project.test.mjs`, `ops/lib/ui-real.test.mjs` |
 
 ## Closing
