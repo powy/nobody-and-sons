@@ -54,7 +54,7 @@ test("HRLY-D7: the daemon's settings: read-only, unlisted, links munged, link-fo
   const conf = logServeConfig("shop");
   for (const line of ["use chroot = no", "read only = yes", "list = no", "munge symlinks = yes"]) assert.match(conf, new RegExp(`^${line}$`, "m"));
   const refused = conf.match(/^refuse options = (.*)$/m)[1].split(" ");
-  for (const option of ["delete*", "remove-source-files", "copy-links", "copy-dirlinks", "copy-unsafe-links", "keep-dirlinks", "files-from"]) assert.ok(refused.includes(option), option);
+  for (const option of ["delete*", "remove-source-files", "copy-links", "copy-dirlinks", "copy-unsafe-links", "keep-dirlinks", "copy-devices", "files-from"]) assert.ok(refused.includes(option), option);
   assert.match(conf, /^\[agent-workflow-logs\]\n {2}path = \/home\/agent\/\.agent-workflow\/logs$/m);
   assert.match(conf, /^\[claude-projects\]\n {2}path = \/home\/agent\/\.claude\/projects$/m);
   assert.match(conf, /^\[director\]\n {2}path = \/home\/agent\/director\/shop$/m);
