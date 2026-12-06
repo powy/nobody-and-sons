@@ -4,13 +4,14 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parseDomainAddress } from "./create-vm-plan.mjs";
-import { planVmCopy } from "./hourly-copy.mjs";
+import { MAX_USAGE_BYTES, parseUsage, planVmCopy } from "./hourly-copy.mjs";
 import { LOCK_FILE, lockHolder } from "./hourly-plan.mjs";
 import { projectPaths, VM_KEYS_DIR } from "./layout.mjs";
 import { LIBVIRT_URI } from "./libvirt.mjs";
 import { LOG_MODULES } from "./log-serve.mjs";
 import { runStamp } from "./plan.mjs";
 import { historyDir, MIN_FREE_BYTES } from "./pull-logs-plan.mjs";
+import { logKeySshArgs } from "./vm-log-key-plan.mjs";
 import { printable, vmName } from "./vm-content.mjs";
 import { bootId, startTimeOf } from "./proc.mjs";
 import { parseBranchRefs, reviewQueue } from "./to-review.mjs";
@@ -259,8 +260,55 @@ const runRsync = (args, { root, archive, timeoutMs, minFreeBytes, checkMs }) =>
     watch();
   });
 
+/** HRLY-D11: ccusage in the VM can take a while on long histories; its answer is bounded. */
+const USAGE_TIMEOUT_MS = 60 * 1000;
+
+/**
+ * HRLY-R7, HRLY-D11: the VM's usage report, asked with factory's key, written whole as usage.json (a temporary file
+ * renamed); null when written, else why not (the last good one stays).
+ */
+const recordUsage = async ({ archive, keys, address, deadline, usageTimeoutMs }) => {
+  const left = Math.min(usageTimeoutMs, deadline - Date.now());
+  if (left <= 0) return "usage: the pass's time is up";
+  const answer = await new Promise((resolve) => {
+    let stdout = "";
+    let settled = false;
+    const child = spawn("ssh", [...logKeySshArgs(keys), `agent@${address}`, "usage"], { stdio: ["ignore", "pipe", "pipe"] });
+    let stderr = "";
+    const settle = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(limit);
+      resolve({ ...result, stdout, stderr });
+    };
+    const limit = setTimeout(() => {
+      child.kill("SIGTERM");
+      settle({ error: new Error("no answer in time") });
+    }, left);
+    child.stdout.setEncoding("utf8").on("data", (chunk) => {
+      // One byte over the limit is enough to refuse it: the rest isn't kept.
+      if (stdout.length <= MAX_USAGE_BYTES) stdout += chunk;
+    });
+    child.stderr.setEncoding("utf8").on("data", (chunk) => {
+      if (stderr.length < RSYNC_MAX_BUFFER) stderr += chunk;
+    });
+    child.on("error", (error) => settle({ error }));
+    child.on("close", (status) => settle({ status }));
+  });
+  if (answer.error) return `usage: ${firstLine(answer.error)}`;
+  if (answer.status !== 0) return `usage: ${firstLine({ message: lastLine(answer.stderr) || `exited with ${answer.status}` })}`;
+  const parsed = parseUsage(answer.stdout);
+  if (!parsed.ok) return `usage: ${parsed.error}`;
+  try {
+    writeWhole(join(archive, "usage.json"), parsed.text);
+  } catch (error) {
+    return `usage: ${firstLine(error)}`;
+  }
+  return null;
+};
+
 /** HRLY-R6: copies one project's VM; null when done (or nothing to do), else why not (every module is tried). */
-const copyProject = async ({ root, project, keysDir, stamp, dryRun, say, deadline, minFreeBytes, checkMs }) => {
+const copyProject = async ({ root, project, keysDir, stamp, dryRun, say, deadline, minFreeBytes, checkMs, usageTimeoutMs }) => {
   if (Date.now() >= deadline) return "not copied: the pass's time is up";
   const observed = observeCopy({ root, project, keysDir, stamp });
   const plan = planVmCopy({ project, stamp, minFreeBytes, ...observed });
@@ -311,6 +359,9 @@ const copyProject = async ({ root, project, keysDir, stamp, dryRun, say, deadlin
       // Not empty: it keeps the previous copies.
     }
   }
+  // HRLY-R7: the usage report, whatever the copies did (it doesn't depend on them).
+  const usage = await recordUsage({ archive: observed.archive, keys: observed.keys, address: observed.facts.address, deadline, usageTimeoutMs });
+  if (usage !== null) errors.push(usage);
   if (errors.length) return errors.join("; ");
   say(`hourly: ${project}: copied from ${vmName(project)}`);
   return null;
@@ -320,7 +371,7 @@ const copyProject = async ({ root, project, keysDir, stamp, dryRun, say, deadlin
  * HRLY-R6: every project's copy, each within its share of the time left, starting with a different project each hour
  * (a slow VM never keeps the same others waiting). The projects not copied, with why.
  */
-const copyAll = async ({ config, keysDir, stamp, dryRun, say, now, deadline, minFreeBytes, checkMs }) => {
+const copyAll = async ({ config, keysDir, stamp, dryRun, say, now, deadline, minFreeBytes, checkMs, usageTimeoutMs }) => {
   const names = config.projects.map((project) => project.name);
   const first = names.length ? now.getUTCHours() % names.length : 0;
   const order = [...names.slice(first), ...names.slice(0, first)];
@@ -329,7 +380,7 @@ const copyAll = async ({ config, keysDir, stamp, dryRun, say, now, deadline, min
     const share = Math.max(60 * 1000, Math.floor((deadline - Date.now()) / (order.length - index)));
     // Anything unexpected is this project's error: the others are still copied (HRLY-D9).
     try {
-      const error = await copyProject({ root: config.root, project: name, keysDir, stamp, dryRun, say, deadline: Math.min(deadline, Date.now() + share), minFreeBytes, checkMs });
+      const error = await copyProject({ root: config.root, project: name, keysDir, stamp, dryRun, say, deadline: Math.min(deadline, Date.now() + share), minFreeBytes, checkMs, usageTimeoutMs });
       if (error !== null) notCopied.push({ name, error });
     } catch (error) {
       notCopied.push({ name, error: firstLine(error) });
@@ -345,7 +396,7 @@ const copyAll = async ({ config, keysDir, stamp, dryRun, say, now, deadline, min
  * @param {{dryRun: boolean, say: (line: string) => void, now: Date, keysDir?: string, minFreeBytes?: number, freeCheckMs?: number}} options
  *   keysDir: factory's log keys; minFreeBytes, freeCheckMs: the free-space floor and how often it is read (tests only)
  */
-export const runPass = async (config, { dryRun, say, now, keysDir = VM_KEYS_DIR, minFreeBytes = MIN_FREE_BYTES, freeCheckMs = FREE_CHECK_MS }) => {
+export const runPass = async (config, { dryRun, say, now, keysDir = VM_KEYS_DIR, minFreeBytes = MIN_FREE_BYTES, freeCheckMs = FREE_CHECK_MS, usageTimeoutMs = USAGE_TIMEOUT_MS }) => {
   const lockPath = join(config.root, LOCK_FILE);
   const lock = dryRun ? { ok: true } : takeLock(lockPath, now);
   if (!lock.ok) {
@@ -364,7 +415,7 @@ export const runPass = async (config, { dryRun, say, now, keysDir = VM_KEYS_DIR,
     if (dryRun) say(`hourly (dry run): would write ${target}:\n\n${queue}`);
     else writeWhole(target, queue);
     const stamp = runStamp(now);
-    const notCopied = await copyAll({ config, keysDir, stamp, dryRun, say, now, deadline: start + COPY_TIME_LIMIT_MS, minFreeBytes, checkMs: freeCheckMs });
+    const notCopied = await copyAll({ config, keysDir, stamp, dryRun, say, now, deadline: start + COPY_TIME_LIMIT_MS, minFreeBytes, checkMs: freeCheckMs, usageTimeoutMs });
     for (const { name, error } of notCopied) say(`hourly: ${name} not copied: ${error}`);
     return projects.some((project) => project.branches === null) || notCopied.length ? 1 : 0;
   } finally {

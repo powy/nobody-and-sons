@@ -1,7 +1,7 @@
 // The VM side of the log copy (spec docs/specs/HRLY-hourly-service.md, HRLY-R9, HRLY-D7): the only command factory's
 // per-VM key may run in the VM, the rsync daemon settings it runs with, and the authorized_keys lines that force it.
 // Pure text; provision-vm installs them.
-import { AGENT } from "./layout.mjs";
+import { AGENT, NODE_BIN } from "./layout.mjs";
 import { publicKeyLine } from "./vm-log-key-plan.mjs";
 
 /** What the VM's nbs-log-serve answers to `check`: the rotation's test login (HRLY-D6) waits for exactly this line. */
@@ -13,7 +13,13 @@ export const LOG_SERVE_CONFIG_PATH = "/usr/local/libexec/nbs/log-serve.conf";
 
 const AGENT_HOME = `/home/${AGENT}`;
 
-/** The one command the wrapper serves besides `check`: rsync's daemon over SSH, as a client's `host::module` asks it. */
+/**
+ * HRLY-R7, HRLY-D11: what `usage` runs: the base image's pinned ccusage with the factory's Node, by absolute paths (no
+ * PATH), from the cached prices (no network), as JSON.
+ */
+export const USAGE_COMMAND = `${NODE_BIN} ${AGENT_HOME}/.local/share/nbs/ccusage/node_modules/ccusage/src/cli.js daily --json --offline`;
+
+/** The one command the wrapper serves besides `check` and `usage`: rsync's daemon over SSH, as a client's `host::module` asks it. */
 export const DAEMON_COMMAND = "rsync --server --daemon .";
 
 /**
@@ -70,9 +76,10 @@ const singleQuoted = (text) => `'${text.replace(/'/g, `'\\''`)}'`;
  * HRLY-D7: the wrapper, a POSIX shell script run by sshd as the key's forced command, the project as its argument and
  * the client's command in SSH_ORIGINAL_COMMAND. It serves `check`, or rsync's daemon with the settings above; anything
  * else is refused with exit 1 and nothing on stdout. A served folder that is (or lies under) a link is refused; a
- * missing one is made, empty, so it is served as nothing. `configPath` is for tests only.
+ * missing one is made, empty, so it is served as nothing. `usage` runs ccusage (HRLY-D11). `configPath` and
+ * `usageCommand` are for tests only.
  */
-export const logServeScript = (project, configPath = LOG_SERVE_CONFIG_PATH) =>
+export const logServeScript = (project, configPath = LOG_SERVE_CONFIG_PATH, usageCommand = USAGE_COMMAND) =>
   [
     "#!/bin/sh",
     "# nbs-log-serve: written by nobody-and-sons ops/provision-vm.mjs (HRLY-R9, HRLY-D7). Change the script, not this file.",
@@ -83,6 +90,7 @@ export const logServeScript = (project, configPath = LOG_SERVE_CONFIG_PATH) =>
     `[ "\${1-}" = ${singleQuoted(project)} ] || deny`,
     'cmd=${SSH_ORIGINAL_COMMAND-}',
     `if [ "$cmd" = check ]; then echo ${singleQuoted(LOG_SERVE_CHECK_ANSWER)}; exit 0; fi`,
+    `if [ "$cmd" = usage ]; then cd "$HOME" || deny; exec ${usageCommand}; fi`,
     `[ "$cmd" = ${singleQuoted(DAEMON_COMMAND)} ] || deny`,
     'cd "$HOME" || deny',
     "# Whether any part of a path under this home is a link: the folders served must be plain ones.",
