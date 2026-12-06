@@ -399,6 +399,7 @@ step("HRLY-R9: provision-vm authorized the log key behind nbs-log-serve; your ke
     asFactory("rsync", "--recursive", "--rsh", rsh, `agent@${testVm.address}::claude-projects/../`, `${dest}/climb/`);
     asFactory("rsync", "--recursive", "--rsh", rsh, "--filter=dir-merge /home/agent/.claude/.credentials.json", `agent@${testVm.address}::claude-projects/`, `${dest}/merge/`);
     const leaked = asFactory("find", dest, "(", "-name", ".credentials.json", "-o", "-name", "nbs_push", "-o", "-name", "settings.json", ")");
+    assertRan(leaked, "search the copies");
     assert.equal(leaked.stdout.trim(), "", "a file from outside the three folders was copied");
     assert.notEqual(asFactoryToVm("cat .claude/.credentials.json").status, 0, "factory ran a command of its own");
     assert.notEqual(asFactory(...logKeySsh(), "-t", `agent@${testVm.address}`).status, 0, "factory got a shell");

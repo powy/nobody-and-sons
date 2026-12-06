@@ -1,10 +1,17 @@
-// One hourly pass (spec docs/specs/HRLY-hourly-service.md, HRLY-S1): the I/O around the pure parts. Run by
-// ops/hourly.mjs as factory; the integration test runs it on a scratch root.
-import { execFileSync } from "node:child_process";
-import { existsSync, linkSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+// One hourly pass (spec docs/specs/HRLY-hourly-service.md, HRLY-S1, HRLY-S3): the I/O around the pure parts. Run by
+// ops/hourly.mjs as factory; the integration tests run it on a scratch root.
+import { execFileSync, spawnSync } from "node:child_process";
+import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { parseDomainAddress } from "./create-vm-plan.mjs";
+import { planVmCopy } from "./hourly-copy.mjs";
 import { LOCK_FILE, lockHolder } from "./hourly-plan.mjs";
-import { projectPaths } from "./layout.mjs";
+import { projectPaths, VM_KEYS_DIR } from "./layout.mjs";
+import { LIBVIRT_URI } from "./libvirt.mjs";
+import { LOG_MODULES } from "./log-serve.mjs";
+import { runStamp } from "./plan.mjs";
+import { historyDir } from "./pull-logs-plan.mjs";
+import { vmName } from "./vm-content.mjs";
 import { bootId, startTimeOf } from "./proc.mjs";
 import { printable } from "./vm-content.mjs";
 import { parseBranchRefs, reviewQueue } from "./to-review.mjs";
@@ -124,12 +131,92 @@ const writeWhole = (path, text) => {
   }
 };
 
+const VIRSH_TIMEOUT_MS = 30 * 1000;
+/** HRLY-R6: the copies end within the service's 15 minutes: none starts after this, measured from the pass's start. */
+export const COPY_TIME_LIMIT_MS = 13 * 60 * 1000;
+/** rsync: some files vanished while being sent (a live log rotated): the rest was copied. */
+const RSYNC_VANISHED = 24;
+
+const virsh = (...args) =>
+  execFileSync("virsh", ["--readonly", "--connect", LIBVIRT_URI, ...args], { encoding: "utf8", timeout: VIRSH_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
+
+// HRLY-D9: running, off, no such domain (no VM yet), or why libvirt can't tell.
+const observeDomain = (name) => {
+  try {
+    return virsh("domstate", name).trim() === "running" ? "running" : "off";
+  } catch (error) {
+    return /failed to get domain|domain not found/i.test(String(error.stderr)) ? "absent" : { error: firstLine(error) };
+  }
+};
+
+const observeAddress = (name) => {
+  try {
+    return parseDomainAddress(virsh("domifaddr", name, "--source", "lease"));
+  } catch {
+    return null;
+  }
+};
+
+const freeBytes = (path) => {
+  try {
+    const stats = statfsSync(path);
+    return stats.bavail * stats.bsize;
+  } catch {
+    return null;
+  }
+};
+
+/** HRLY-R6: what planVmCopy needs about one project, read from libvirt, factory's key folder and the archive. */
+const observeCopy = ({ root, project, keysDir, stamp }) => {
+  const archive = projectPaths(root, project).archive;
+  const keys = { key: join(keysDir, project, "id_ed25519"), knownHostsFile: join(keysDir, project, "known_hosts") };
+  const domain = observeDomain(vmName(project));
+  return {
+    archive,
+    keys,
+    facts: {
+      domain,
+      address: domain === "running" ? observeAddress(vmName(project)) : null,
+      keyExists: existsSync(keys.key),
+      knownHostsExists: existsSync(keys.knownHostsFile),
+      freeBytes: freeBytes(root),
+      historyExists: existsSync(historyDir(archive, stamp)),
+      existingDirs: LOG_MODULES(project).map(({ to }) => `${archive}/${to}`).filter((dir) => existsSync(dir)),
+    },
+  };
+};
+
+/** HRLY-R6: copies one project's VM; null when done (or nothing to do), else why not. */
+const copyProject = ({ root, project, keysDir, stamp, dryRun, say, deadline }) => {
+  const observed = observeCopy({ root, project, keysDir, stamp });
+  const plan = planVmCopy({ project, stamp, ...observed });
+  if (plan.note) say(`hourly: ${plan.note}`);
+  if (plan.error) return plan.error;
+  if (!plan.copies.length) return null;
+  if (dryRun) {
+    say(`hourly (dry run): would copy ${plan.copies.map(({ module }) => module).join(", ")} from ${vmName(project)} (${observed.facts.address}) into ${observed.archive}`);
+    return null;
+  }
+  for (const dir of plan.dirs) mkdirSync(dir, { recursive: true, mode: 0o750 });
+  for (const { module, args } of plan.copies) {
+    const left = deadline - Date.now();
+    if (left <= 0) return `not copied from ${module} on: the pass's time is up`;
+    const result = spawnSync("rsync", args, { encoding: "utf8", timeout: left, stdio: ["ignore", "pipe", "pipe"] });
+    if (result.status === RSYNC_VANISHED) say(`hourly: ${project}: ${module}: some files vanished while copied (copied next pass)`);
+    else if (result.status !== 0) return `${module}: ${firstLine({ stderr: result.stderr, message: result.error?.message ?? `rsync exited with ${result.status ?? result.signal}` })}`;
+  }
+  say(`hourly: ${project}: copied from ${vmName(project)}`);
+  return null;
+};
+
 /**
- * HRLY-R1–R4: one pass over every declared project. Resolves to the exit status: 0, or 1 when a project was skipped.
+ * HRLY-R1–R4, HRLY-R6: one pass over every declared project: the review queue, then the copy from each running VM.
+ * Resolves to the exit status: 0, or 1 when a project was skipped or not copied.
  * @param {{root: string, projects: Array<{name: string}>}} config
- * @param {{dryRun: boolean, say: (line: string) => void, now: Date}} options
+ * @param {{dryRun: boolean, say: (line: string) => void, now: Date, keysDir?: string}} options keysDir: factory's
+ *   log keys (tests only)
  */
-export const runPass = async (config, { dryRun, say, now }) => {
+export const runPass = async (config, { dryRun, say, now, keysDir = VM_KEYS_DIR }) => {
   const lockPath = join(config.root, LOCK_FILE);
   const lock = dryRun ? { ok: true } : takeLock(lockPath, now);
   if (!lock.ok) {
@@ -137,7 +224,8 @@ export const runPass = async (config, { dryRun, say, now }) => {
     return 0;
   }
   try {
-    const deadline = Date.now() + PASS_TIME_LIMIT_MS;
+    const start = Date.now();
+    const deadline = start + PASS_TIME_LIMIT_MS;
     const projects = config.projects.map((project) => readMailbox(config.root, project, deadline));
     for (const project of projects.filter((each) => each.branches === null)) say(`hourly: ${project.name} skipped: ${project.error}`);
     for (const project of projects.filter((each) => each.notRead)) say(`hourly: ${project.name}: ${project.notRead} branches not read (limit or time)`);
@@ -146,7 +234,12 @@ export const runPass = async (config, { dryRun, say, now }) => {
     // The queue's text is already printable (markdownCell): safe for a terminal.
     if (dryRun) say(`hourly (dry run): would write ${target}:\n\n${queue}`);
     else writeWhole(target, queue);
-    return projects.some((project) => project.branches === null) ? 1 : 0;
+    const stamp = runStamp(now);
+    const notCopied = config.projects
+      .map((project) => ({ name: project.name, error: copyProject({ root: config.root, project: project.name, keysDir, stamp, dryRun, say, deadline: start + COPY_TIME_LIMIT_MS }) }))
+      .filter(({ error }) => error !== null);
+    for (const { name, error } of notCopied) say(`hourly: ${name} not copied: ${error}`);
+    return projects.some((project) => project.branches === null) || notCopied.length ? 1 : 0;
   } finally {
     if (!dryRun) releaseLock(lockPath);
   }

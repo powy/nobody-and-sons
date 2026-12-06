@@ -17,6 +17,7 @@ import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { parseNetworkAddress } from "./lib/create-vm-plan.mjs";
 import { applyPlan, findCommand, isRoot, observeLink, observePath, readAccounts, readFileText } from "./lib/host.mjs";
 import { engineDigest, engineFolder, isEngineFile } from "./lib/engine.mjs";
+import { vmNetwork } from "./lib/hourly-copy.mjs";
 import { HOURLY_SERVICE_PATH, HOURLY_TIMER, HOURLY_TIMER_PATH, planHourlyService } from "./lib/hourly-units.mjs";
 import { NODE_BASE_DESIRED, hostPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
 import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK } from "./lib/layout.mjs";
@@ -51,15 +52,20 @@ const observeGateCommands = (gateSource, accounts) => {
   return { dir, names: readdirSync(GIT_SHELL_COMMANDS_DIR), files: Object.fromEntries(files) };
 };
 
-// libvirt's bridge address, or why it can't be read (no libvirt or no network yet on a fresh host).
-const observeHostAddress = () => {
-  if (!findCommand("virsh")) return { hostAddress: null, hostAddressError: "virsh is not installed yet" };
+// libvirt's network default, or why it can't be read (no libvirt or no network yet on a fresh host).
+const readDefaultNetwork = () => {
+  if (!findCommand("virsh")) return { xml: null, error: "virsh is not installed yet" };
   try {
-    const xml = tool("virsh", ["--connect", LIBVIRT_URI, "net-dumpxml", "default"], { quiet: true });
-    return { hostAddress: parseNetworkAddress(xml), hostAddressError: null };
+    return { xml: tool("virsh", ["--connect", LIBVIRT_URI, "net-dumpxml", "default"], { quiet: true }), error: null };
   } catch (error) {
-    return { hostAddress: null, hostAddressError: (error.stderr?.toString() || error.message).trim().split("\n")[0] };
+    return { xml: null, error: (error.stderr?.toString() || error.message).trim().split("\n")[0] };
   }
+};
+
+// libvirt's bridge address, or why it can't be read.
+const observeHostAddress = () => {
+  const { xml, error } = readDefaultNetwork();
+  return xml === null ? { hostAddress: null, hostAddressError: error } : { hostAddress: parseNetworkAddress(xml), hostAddressError: null };
 };
 
 // `systemctl is-enabled` (or is-active) exits non-zero for a disabled (or stopped) unit and prints its state;
@@ -133,6 +139,8 @@ const observeHourly = () => {
     engine: { ...sources, link: observeLink(ENGINE_LINK), folderExists: existsSync(engineFolder(engineDigest(sources.files))) },
     units: { service: readFileText(HOURLY_SERVICE_PATH), timer: readFileText(HOURLY_TIMER_PATH) },
     timer: { enabled: unitState("is-enabled", HOURLY_TIMER) === "enabled", active: unitState("is-active", HOURLY_TIMER) === "active" },
+    // HRLY-D10: the VMs' subnet, the only network the service may reach.
+    vmNetwork: (({ xml }) => (xml === null ? null : vmNetwork(xml)))(readDefaultNetwork()),
   };
 };
 
