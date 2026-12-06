@@ -46,6 +46,8 @@ export const hourlyServiceUnit = (config, vmNetwork) =>
     "SystemCallArchitectures=native",
     "UMask=0027",
     "MemoryMax=1G",
+    // Out of memory, the kernel kills the largest process (rsync and its file list), not the pass: the others go on.
+    "OOMPolicy=continue",
     "TasksMax=64",
     // Above the copy's 200 MB per file (HRLY-D9), checked by the kernel, rsync's temporary files included.
     "LimitFSIZE=210M",

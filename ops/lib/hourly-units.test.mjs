@@ -137,6 +137,6 @@ test("HRLY-D4: ops or config not a real folder in the checkout (a link) stops th
 
 test("HRLY-D9, HRLY-D10: what a VM sends is bounded by the kernel: one file, memory, processes; new files are 640/750", () => {
   const unit = hourlyServiceUnit(config, "192.168.122.0/32 192.168.122.2/31");
-  for (const line of ["LimitFSIZE=210M", "MemoryMax=1G", "TasksMax=64", "UMask=0027", "RestrictNamespaces=yes", "LockPersonality=yes", "SystemCallArchitectures=native"]) assert.match(unit, new RegExp(`^${line}$`, "m"));
+  for (const line of ["LimitFSIZE=210M", "MemoryMax=1G", "OOMPolicy=continue", "TasksMax=64", "UMask=0027", "RestrictNamespaces=yes", "LockPersonality=yes", "SystemCallArchitectures=native"]) assert.match(unit, new RegExp(`^${line}$`, "m"));
   assert.match(unit, /^IPAddressAllow=192\.168\.122\.0\/32 192\.168\.122\.2\/31$/m);
 });

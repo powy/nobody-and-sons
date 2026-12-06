@@ -2,7 +2,7 @@
 // ops/hourly.mjs as factory; the integration tests run it on a scratch root.
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { parseDomainAddress } from "./create-vm-plan.mjs";
 import { planVmCopy } from "./hourly-copy.mjs";
 import { LOCK_FILE, lockHolder } from "./hourly-plan.mjs";
@@ -164,7 +164,7 @@ const observeAddress = (name) => {
   }
 };
 
-const freeBytes = (path) => {
+const freeOf = (path) => {
   try {
     const stats = statfsSync(path);
     return stats.bavail * stats.bsize;
@@ -172,6 +172,21 @@ const freeBytes = (path) => {
     return null;
   }
 };
+
+// The nearest folder that exists, from `path` up (the archive may not exist yet).
+const existingFolder = (path) => (existsSync(path) || dirname(path) === path ? path : existingFolder(dirname(path)));
+
+/**
+ * HRLY-D9: the least free space of the archive's filesystem and the root's (the mailboxes): the archive may be a
+ * filesystem of its own (HRLY-Q7). Null when neither can be read.
+ */
+const freeBytes = (root, archive) => {
+  const known = [freeOf(existingFolder(archive)), freeOf(root)].filter((free) => free !== null);
+  return known.length ? Math.min(...known) : null;
+};
+
+/** HRLY-D9: how long rsync has to stop after SIGTERM before it is killed. */
+const KILL_AFTER_MS = 10 * 1000;
 
 /** HRLY-R6: what planVmCopy needs about one project, read from libvirt, factory's key folder and the archive. */
 const observeCopy = ({ root, project, keysDir, stamp }) => {
@@ -186,7 +201,7 @@ const observeCopy = ({ root, project, keysDir, stamp }) => {
       ...(domain === "running" ? observeAddress(vmName(project)) : { address: null, addressError: null }),
       keyExists: existsSync(keys.key),
       knownHostsExists: existsSync(keys.knownHostsFile),
-      freeBytes: freeBytes(root),
+      freeBytes: freeBytes(root, archive),
       historyExists: existsSync(historyDir(archive, stamp)),
       existingDirs: LOG_MODULES(project).map(({ to }) => `${archive}/${to}`).filter((dir) => existsSync(dir)),
     },
@@ -207,12 +222,13 @@ const FREE_CHECK_MS = 2000;
  * HRLY-D9: one rsync, watched: free space read when it starts and every `checkMs` while it runs, and rsync stopped
  * below `minFreeBytes` (a VM can send a lot, file after file) or at the time limit. Never throws.
  */
-const runRsync = (args, { root, timeoutMs, minFreeBytes, checkMs }) =>
+const runRsync = (args, { root, archive, timeoutMs, minFreeBytes, checkMs }) =>
   new Promise((resolve) => {
     let stdout = "";
     let stderr = "";
     let stopped = null;
     let settled = false;
+    let kill = null;
     const child = spawn("rsync", args, { stdio: ["ignore", "pipe", "pipe"] });
     const keep = (text, chunk) => (text.length < RSYNC_MAX_BUFFER ? text + chunk : text);
     child.stdout.setEncoding("utf8").on("data", (chunk) => (stdout = keep(stdout, chunk)));
@@ -221,10 +237,12 @@ const runRsync = (args, { root, timeoutMs, minFreeBytes, checkMs }) =>
       if (stopped) return;
       stopped = why;
       child.kill("SIGTERM");
+      // A process tree that ignores it never holds the pass past its time.
+      kill = setTimeout(() => child.kill("SIGKILL"), KILL_AFTER_MS);
     };
     const watch = () => {
-      const free = freeBytes(root);
-      if (free !== null && free < minFreeBytes) stop(`only ${Math.floor(free / 1024 ** 2)} MiB free for ${root}`);
+      const free = freeBytes(root, archive);
+      if (free !== null && free < minFreeBytes) stop(`only ${Math.floor(free / 1024 ** 2)} MiB free for ${archive}`);
     };
     const timer = setInterval(watch, checkMs);
     const limit = setTimeout(() => stop("the pass's time is up"), timeoutMs);
@@ -233,6 +251,7 @@ const runRsync = (args, { root, timeoutMs, minFreeBytes, checkMs }) =>
       settled = true;
       clearInterval(timer);
       clearTimeout(limit);
+      clearTimeout(kill);
       resolve({ ...result, stdout, stderr, stopped });
     };
     child.on("error", (error) => settle({ error }));
@@ -257,6 +276,10 @@ const copyProject = async ({ root, project, keysDir, stamp, dryRun, say, deadlin
   try {
     for (const dir of plan.dirs) mkdirSync(dir, { recursive: true, mode: 0o750 });
     mkdirSync(join(history, ".."), { recursive: true, mode: 0o750 });
+  } catch (error) {
+    return firstLine(error);
+  }
+  try {
     mkdirSync(history, { mode: 0o750 });
   } catch (error) {
     return error.code === "EEXIST" ? `${history} already exists: another copy ran this second` : firstLine(error);
@@ -269,7 +292,7 @@ const copyProject = async ({ root, project, keysDir, stamp, dryRun, say, deadlin
         errors.push(`${module} and after: the pass's time is up`);
         break;
       }
-      const result = await runRsync(args, { root, timeoutMs: left, minFreeBytes, checkMs });
+      const result = await runRsync(args, { root, archive: observed.archive, timeoutMs: left, minFreeBytes, checkMs });
       for (const line of skippedLines(result.stdout)) say(`hourly: ${project}: ${module}: ${line}`);
       // Stopped for space or time: the modules after it would meet the same.
       if (result.stopped) {
