@@ -58,6 +58,7 @@ const pull = (args, homeDir = home) => spawnSync("rsync", args, { encoding: "utf
 
 // The copy's own rsync arguments (pull-vm-logs today, the hourly copy after it), with the stand-in for ssh.
 const copyArgs = (source, dest) => {
+  mkdirSync(join(dest, source.to, ".."), { recursive: true }); // as pull-vm-logs does before its rsync
   const args = rsyncArgs({ address: "192.0.2.1", knownHostsFile: "/dev/null", source, dest, stamp: "20261206T000000Z" });
   const rsh = args.indexOf("--rsh");
   return [...args.slice(0, rsh), "--rsh", fakeSsh, ...args.slice(rsh + 2)];

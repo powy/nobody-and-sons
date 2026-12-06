@@ -34,6 +34,7 @@ import {
   reachChecks,
 } from "./lib/provision-vm-plan.mjs";
 import { printable, vmName, vmSshOptions } from "./lib/vm-content.mjs";
+import { logKeyPaths } from "./lib/vm-log-key-plan.mjs";
 
 const USAGE = "Usage: node ops/provision-vm.mjs <project> [--host <name>] [--dry-run]";
 const FAILURE_HINT = "Nothing is undone. Fix the cause and run again: the steps already done are skipped.";
@@ -55,6 +56,13 @@ const parseCommandLine = (args) => {
 };
 
 const lastLine = (text) => String(text ?? "").trim().split("\n").filter(Boolean).at(-1) ?? "";
+
+// HRLY-D5: the log key's public halves, published by vm-log-key (root-owned, readable by all): the current one, and
+// the next one during a rotation (HRLY-D6).
+const publishedLogKeys = (project) => {
+  const { published, publishedNext } = logKeyPaths(project);
+  return [published, publishedNext].map((path) => quietly(() => readFileSync(path, "utf8"), null)).filter((text) => text !== null);
+};
 
 // One read-only SSH call: the VM's state as key=value lines (parseProbe).
 const readVmState = ({ project, address, knownHostsFile, hostAddress, testHost }) => {
@@ -86,6 +94,7 @@ const observe = (config, commandLine) => {
     hostAddress: quietly(() => parseNetworkAddress(virsh("net-dumpxml", "default")), null),
     hostKey: quietly(() => readFileSync(HOST_KEY_FILE, "utf8"), null),
     kitDir: KIT_DIR,
+    publishedLogKeys: publishedLogKeys(commandLine.project),
   };
   if (reachChecks(config, facts).length) return { ...facts, probe: null, probeError: null };
   const testHost = config.projects.find((project) => project.name === commandLine.project)?.testHost ?? false;
@@ -136,7 +145,9 @@ const applyAction = async (action, logFile) => {
     case "trustHost":
     case "cloneRepo":
     case "installRuntimes":
-    case "installKit": {
+    case "installKit":
+    case "installLogServe":
+    case "authorizeLogKeys": {
       const { status } = await inVm(action, logFile);
       if (status !== 0) throw new Error(`${action.type} failed in ${action.name} (exit ${status})`);
       return "done";

@@ -7,6 +7,8 @@ import { APT_OPTIONS } from "./base-image-content.mjs";
 import { AGENT, TEST_HOST_MARKER } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
 import { HOST_ALIAS, vmName, vmSshOptions } from "./vm-content.mjs";
+import { LOG_SERVE_PATH, logKeyAuthorizedLines, logServeScript } from "./log-serve.mjs";
+import { keyComment, logKeyPaths } from "./vm-log-key-plan.mjs";
 
 export const REQUIRED_TOOLS = ["virsh", "ssh", "ssh-keygen", "ssh-add", "rsync"];
 
@@ -37,6 +39,8 @@ const TIMEOUT_MINUTES = {
   testHostNetwork: 2,
   testHostSshd: 2,
   testHostMarker: 1,
+  installLogServe: 1,
+  authorizeLogKeys: 1,
 };
 
 /** DEV-R4: what a test-host VM needs to run the factory's scripts (x86 hosts: qemu-system-x86). */
@@ -161,8 +165,21 @@ export const probeScript = ({ project, hostAddress, testHost = false }) =>
     `c=no; for f in ${MISE_FILES.join(" ")}; do [ -f "$r/$f" ] && c=yes; done; echo "mise-config=$c"`,
     `echo "mise-missing=$( (cd "$r" 2>/dev/null && out=$(mise ls --missing 2>/dev/null) && [ -z "$out" ]) && echo no || echo yes)"`,
     `echo "kit=$(yn test -f "$r/AGENTS.md")"`,
+    ...logCopyProbeLines(project),
     ...(testHost ? testHostProbeLines() : []),
   ].join("\n");
+
+// HRLY-R9: the wrapper's hash (empty when missing) and the hash of the key's marked authorized_keys lines, sorted.
+const logCopyProbeLines = (project) => [
+  `echo "log-serve=$(sha256sum ${LOG_SERVE_PATH} 2>/dev/null | cut -d ' ' -f 1)"`,
+  `echo "log-keys=$(grep -E ${shellQuote(markedLinePattern(project))} "$HOME/.ssh/authorized_keys" 2>/dev/null | LC_ALL=C sort | sha256sum | cut -d ' ' -f 1)"`,
+];
+
+/** HRLY-R9: the authorized_keys lines provision-vm manages end with the key's comment (keyComment). */
+const markedLinePattern = (project) => ` ${keyComment(project)}$`;
+
+/** HRLY-R9: the hash the probe reports for these authorized_keys lines (sha256sum of the sorted lines). */
+export const authorizedLinesHash = (lines) => sha256(lines.length ? `${[...lines].sort().join("\n")}\n` : "");
 
 /** The libvirt connection inside a test-host VM (the same URI as the host's scripts, ops/lib/libvirt.mjs). */
 const INNER_VIRSH = "sudo -n virsh --connect qemu:///system";
@@ -185,6 +202,9 @@ const testHostProbeLines = () => [
 ];
 
 const PROBE_BOOLEANS = { repo: "repo", "mise-config": "miseConfig", "mise-missing": "miseMissing", kit: "kit" };
+/** HRLY-R9: hashes from the probe; a missing line means unknown, and the step runs again (it is idempotent). */
+const PROBE_HASHES = { "log-serve": "logServe", "log-keys": "logKeys" };
+const HASH_VALUE = /^([0-9a-f]{64})?$/;
 /** VM-D16: values read from the VM are printed later: printable ASCII only, and short. */
 const PRINTABLE_VALUE = /^[\x20-\x7e]{0,500}$/;
 
@@ -199,7 +219,7 @@ const TEST_HOST_VALUES = {
 };
 
 /** One line of the probe's answer: one of its keys, then its value. */
-const PROBE_LINE = new RegExp(`^(${["origin", "host", ...Object.keys(PROBE_BOOLEANS), ...Object.keys(TEST_HOST_VALUES)].join("|")})=(.*)$`);
+const PROBE_LINE = new RegExp(`^(${["origin", "host", ...Object.keys(PROBE_BOOLEANS), ...Object.keys(PROBE_HASHES), ...Object.keys(TEST_HOST_VALUES)].join("|")})=(.*)$`);
 
 /** The test-host part of the probe's answer: null when it has no `th-` line (not a test host). */
 const parseTestHost = (pairs) => {
@@ -226,7 +246,7 @@ const parseTestHost = (pairs) => {
  * The VM's state from the probe's output. Other lines (an interactive shell's warnings) are ignored.
  * `testHost` is the test-host state (DEV-R4), or null when the probe didn't ask for it.
  * @param {string} text
- * @returns {{ok: true, value: {repo: boolean, origin: string, hostKey: string, miseConfig: boolean, miseMissing: boolean, kit: boolean,
+ * @returns {{ok: true, value: {repo: boolean, origin: string, hostKey: string, miseConfig: boolean, miseMissing: boolean, kit: boolean, logServe: string, logKeys: string,
  *   testHost: {missingPackages: string[], libvirtGroup: boolean, innerNetwork: string, ownAddress: string, sshDropin: string, marker: boolean} | null}}
  *   | {ok: false, error: string}}
  */
@@ -243,12 +263,14 @@ export const parseProbe = (text) => {
   const invalid = [
     ...Object.keys(PROBE_BOOLEANS).filter((key) => !["yes", "no"].includes(pairs[key])),
     ...["origin", "host"].filter((key) => !PRINTABLE_VALUE.test(pairs[key])),
+    ...Object.keys(PROBE_HASHES).filter((key) => key in pairs && !HASH_VALUE.test(pairs[key])),
   ];
   if (invalid.length) return { ok: false, error: `the VM's answer has unexpected values for ${invalid.join(", ")}` };
   const testHost = parseTestHost(pairs);
   if (!testHost.ok) return testHost;
   const booleans = Object.fromEntries(Object.entries(PROBE_BOOLEANS).map(([key, name]) => [name, pairs[key] === "yes"]));
-  return { ok: true, value: { ...booleans, origin: pairs.origin, hostKey: pairs.host, testHost: testHost.value } };
+  const hashes = Object.fromEntries(Object.entries(PROBE_HASHES).map(([key, name]) => [name, pairs[key] ?? ""]));
+  return { ok: true, value: { ...booleans, origin: pairs.origin, hostKey: pairs.host, testHost: testHost.value, ...hashes } };
 };
 
 /** VM-R9: Claude answered the check: the last non-empty line is "OK" (a trailing period allowed). */
@@ -298,7 +320,8 @@ const vmAction = (type, facts, fields) => ({
  * @param {object} config parsed config (ops/lib/config.mjs)
  * @param {object} facts projectName, commands, domainRunning, address, knownHostsFile, knownHostsExists, poolError,
  *   userKeyUsable, hostAddress, hostKey (HOST_KEY_FILE's text, or null), probe (parseProbe's value, or null),
- *   probeError (why the VM's state couldn't be read, already printable, or null), kitDir (the project kit's folder on the host)
+ *   probeError (why the VM's state couldn't be read, already printable, or null), kitDir (the project kit's folder on the host),
+ *   publishedLogKeys (the texts of the log key's published halves, HRLY-D5: none, one, or two during a rotation)
  */
 export const planProvisionVm = (config, facts) => {
   const checks = reachChecks(config, facts);
@@ -309,6 +332,8 @@ export const planProvisionVm = (config, facts) => {
 
   const testHost = project.testHost ? planTestHost(facts) : emptyPlan();
   if (testHost.stops.length) return { ...emptyPlan(), stops: testHost.stops };
+  const logCopy = planLogCopy(facts);
+  if (logCopy.stops.length) return { ...emptyPlan(), stops: logCopy.stops };
   const checkout = planCheckout(config, project, facts);
   // On a test host, a checkout problem skips only the checkout steps (DEV-D3): the test-host steps don't depend on it,
   // and the checkout is left as it is, as VM-R7 requires. A plain VM stops, as before.
@@ -316,8 +341,8 @@ export const planProvisionVm = (config, facts) => {
   if (checkout.problem && !skipped) return { ...emptyPlan(), stops: [checkout.problem] };
   return {
     ...emptyPlan(),
-    actions: [...testHost.actions, ...(skipped ? [] : checkout.actions), vmAction("checkClaude", facts, { script: `claude -p 'Reply with the single word OK.'` })],
-    notes: [...testHost.notes, ...(skipped ? [`checkout steps skipped: ${checkout.problem}`] : checkout.notes)],
+    actions: [...testHost.actions, ...logCopy.actions, ...(skipped ? [] : checkout.actions), vmAction("checkClaude", facts, { script: `claude -p 'Reply with the single word OK.'` })],
+    notes: [...testHost.notes, ...logCopy.notes, ...(skipped ? [`checkout steps skipped: ${checkout.problem}`] : checkout.notes)],
   };
 };
 
@@ -369,6 +394,44 @@ const planCheckout = (config, project, facts) => {
           ]
         : []),
       ...(probe.kit ? [] : [`the project kit's files are added to ${dir} but left uncommitted: commit them on a branch (VM-D14)`]),
+    ],
+  };
+};
+
+// HRLY-R9: the marked lines are replaced whole, in a copy of the file renamed over it: the user's own key and every
+// other line stay as they are, and an interrupted run never leaves half a file (the user's access depends on it).
+const authorizeLogKeysScript = (project, lines) =>
+  [
+    'f="$HOME/.ssh/authorized_keys"',
+    '[ -f "$f" ] || { echo "no $f" >&2; exit 1; }',
+    't=$(mktemp "$HOME/.ssh/.authorized_keys.XXXXXX") || exit 1',
+    `grep -v -E ${shellQuote(markedLinePattern(project))} "$f" > "$t"; s=$?`,
+    'if [ "$s" -gt 1 ]; then rm -f "$t"; exit 1; fi',
+    ...(lines.length ? [`printf '%s\\n' ${lines.map(shellQuote).join(" ")} >> "$t" || { rm -f "$t"; exit 1; }`] : []),
+    'chmod 600 "$t" && mv -f "$t" "$f" || { rm -f "$t"; exit 1; }',
+  ].join("\n");
+
+const installLogServeScript = () => [`sudo -n mkdir -p ${dirname(LOG_SERVE_PATH)} || exit 1`, writeRootFile(LOG_SERVE_PATH, logServeScript(), "755")].join("\n");
+
+/**
+ * HRLY-R9: the wrapper and the published key(s) in the VM, each step skipped when the probe shows it done. With no
+ * published key yet, nothing, and a note with the line that makes it.
+ */
+const planLogCopy = (facts) => {
+  const project = facts.projectName;
+  const texts = facts.publishedLogKeys ?? [];
+  const lines = logKeyAuthorizedLines(texts, project);
+  if (!lines) return { ...emptyPlan(), stops: [`a published log key of ${project} (${logKeyPaths(project).published}, or its .next) is not one ed25519 key: run sudo node ops/vm-log-key.mjs ${project}`] };
+  const { probe } = facts;
+  const authorize = probe.logKeys === authorizedLinesHash(lines) ? [] : [vmAction("authorizeLogKeys", facts, { lines, comment: keyComment(project), script: authorizeLogKeysScript(project, lines) })];
+  // Nothing published: only marked lines left from a removed key are taken out; the wrapper waits for a key.
+  // (an unknown hash, from an older probe, removes nothing).
+  if (!lines.length) return { ...emptyPlan(), actions: probe.logKeys ? authorize : [], notes: [`no log key published for ${project} yet (HRLY-R8): run sudo node ops/vm-log-key.mjs ${project}, then provision-vm again`] };
+  return {
+    ...emptyPlan(),
+    actions: [
+      ...(probe.logServe === sha256(logServeScript()) ? [] : [vmAction("installLogServe", facts, { path: LOG_SERVE_PATH, script: installLogServeScript() })]),
+      ...authorize,
     ],
   };
 };
