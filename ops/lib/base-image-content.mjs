@@ -179,7 +179,7 @@ ${asAgent(`claude --version | grep -F ${claudeCode.version}; codex --version; mi
 # The factory's Claude settings (IMG-R15): the managed file as written, no read restriction; env-guard's answer,
 # unattended, reported (IMG-D5: not a failure).
 cmp -s /etc/claude-code/managed-settings.json <(printf '%s' '${MANAGED_SETTINGS.trim()}')
-! grep -q blockReadsOutsideWorkingDirectories ${agentHome}/.claude/settings.json || { echo "the read restriction is still in ${agentHome}/.claude/settings.json"; exit 1; }
+! grep -q blockReadsOutsideWorkingDirectories ${agentHome}/.claude/settings.json || { report "${FAILURE_MARKER} the read restriction is still in ${agentHome}/.claude/settings.json"; exit 1; }
 ${asAgent(`${GUARD_CHECK_COMMAND} > ~/.local/share/nbs/env-guard-unattended.txt`)}
 
 ${layerChecks.length ? `# The factory's files are in place and usable (IMG-R14).\n${layerChecks.join("\n")}\n` : ""}

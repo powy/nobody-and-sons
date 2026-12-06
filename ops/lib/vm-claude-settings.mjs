@@ -6,13 +6,15 @@ import { NODE_BIN } from "./layout.mjs";
 /** IMG-R15: the key the dotfiles set, which a managed `false` can't override: it must be absent in a VM. */
 export const BLOCK_READS_KEY = "blockReadsOutsideWorkingDirectories";
 
-/** IMG-R15: the settings without the key, at the top or in `permissions`; everything else as it was. */
+/** IMG-R15: the settings without the key, wherever it is (at the top, in `permissions`, deeper); the rest as it was. */
 export const withoutBlockReads = (settings) => {
-  const { [BLOCK_READS_KEY]: _top, ...rest } = settings;
-  const permissions = rest.permissions;
-  if (!permissions || typeof permissions !== "object" || !(BLOCK_READS_KEY in permissions)) return rest;
-  const { [BLOCK_READS_KEY]: _inPermissions, ...kept } = permissions;
-  return { ...rest, permissions: kept };
+  if (Array.isArray(settings)) return settings.map(withoutBlockReads);
+  if (!settings || typeof settings !== "object") return settings;
+  return Object.fromEntries(
+    Object.entries(settings)
+      .filter(([key]) => key !== BLOCK_READS_KEY)
+      .map(([key, value]) => [key, withoutBlockReads(value)]),
+  );
 };
 
 // A Node script run from stdin (`node - <args>`), sent base64-encoded: no quote reaches the shell that runs it (the
@@ -24,6 +26,8 @@ const nodeFromStdin = (source, args = "") => `printf %s ${Buffer.from(source).to
 const REMOVE_SOURCE = `const fs = require("fs");
 const K = ${JSON.stringify(BLOCK_READS_KEY)};
 const withoutBlockReads = ${withoutBlockReads.toString().replaceAll("BLOCK_READS_KEY", "K")};
+// The name anywhere, as the probe's and the build's grep see it.
+const holdsKey = (text) => text.includes(K);
 const path = process.argv[2];
 let text;
 try {
@@ -35,9 +39,17 @@ try {
 const settings = JSON.parse(text);
 const kept = withoutBlockReads(settings);
 if (JSON.stringify(kept) !== JSON.stringify(settings)) {
+  // A temporary file of its own (one left by an interrupted run is removed first, never written through).
   const temporary = path + ".nbs-tmp";
-  fs.writeFileSync(temporary, JSON.stringify(kept, null, 2) + "\\n", { mode: fs.statSync(path).mode & 0o777 });
+  fs.rmSync(temporary, { force: true });
+  fs.writeFileSync(temporary, JSON.stringify(kept, null, 2) + "\\n", { flag: "wx" });
+  fs.chmodSync(temporary, fs.statSync(path).mode & 0o777);
   fs.renameSync(temporary, path);
+}
+// The key's name still in the file (as a value, say) would keep the checks failing: said, not hidden.
+if (holdsKey(fs.readFileSync(path, "utf8"))) {
+  console.error(path + " still holds " + K);
+  process.exit(1);
 }
 `;
 
