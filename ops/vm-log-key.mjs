@@ -8,7 +8,7 @@
 import { hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
+import { PROJECT_NAME, formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { applyPlan, isRoot, readAccounts } from "./lib/host.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { observeVmLogKey } from "./lib/vm-log-key.mjs";
@@ -35,6 +35,8 @@ const parseCommandLine = (args) => {
     if (positionals.length !== 1) return { ok: false, error: "one project name expected" };
     const modes = MODES.filter((mode) => values[mode]);
     if (modes.length > 1) return { ok: false, error: `--${modes.join(" and --")} can't be used together` };
+    // HRLY-R8: checked before anything is read, so root never looks outside the key folders.
+    if (!PROJECT_NAME.test(positionals[0])) return { ok: false, error: `${JSON.stringify(positionals[0])} is not a project name (lowercase letters, digits, dashes, starting with a letter)` };
     return { ok: true, project: positionals[0], host: values.host, mode: modes[0] ?? "ensure", dryRun: Boolean(values["dry-run"]), help: false };
   } catch (error) {
     return { ok: false, error: error.message };

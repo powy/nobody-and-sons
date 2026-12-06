@@ -1,70 +1,71 @@
 // I/O side of the per-VM log key (spec docs/specs/HRLY-hourly-service.md, HRLY-R8): what ops/vm-log-key.mjs and
 // install-host observe before planning it (ops/lib/vm-log-key-plan.mjs). Run as root; a dry run without root sees
-// factory's folder as unreadable, and the plan says so.
+// factory's folder as unreadable, and the plan says so. HRLY-F1: files of factory's folder are read as factory, and
+// only when they were seen as plain files.
 import { parsePoolPath } from "./base-image-plan.mjs";
-import { vmPaths } from "./create-vm-plan.mjs";
-import { findCommand, observePath, quietly, readFileText, run } from "./host.mjs";
-import { PUBLISHED_KEYS_DIR, VM_KEYS_DIR } from "./layout.mjs";
+import { parseDomainAddress, vmPaths } from "./create-vm-plan.mjs";
+import { findCommand, isRoot, observePath, quietly, readAsFactory, readFileText, run, sshKeygenAsFactory } from "./host.mjs";
 import { LIBVIRT_URI } from "./libvirt.mjs";
-import { logKeyPaths } from "./vm-log-key-plan.mjs";
+import { logKeyPaths, managedPaths } from "./vm-log-key-plan.mjs";
 import { vmName } from "./vm-content.mjs";
 
 // Read-only libvirt (HRLY-R8): the tool never needs to change anything there.
-const virshReadOnly = (...args) => run("virsh", ["--connect", LIBVIRT_URI, "--readonly", ...args], { capture: true });
+const virshReadOnly = (...args) => run("virsh", ["--connect", LIBVIRT_URI, "--readonly", ...args], { capture: true, timeoutMs: 30 * 1000 });
 
-const keyPart = (text) => text?.trim().split(/\s+/).slice(0, 2).join(" ") ?? null;
+const keyPart = (text) => text.trim().split(/\s+/).slice(0, 2).join(" ");
 
-// Whether a private key gives the public half beside it: null when either can't be read.
-const keyMatches = (keyPath, pubText, observedKey) => {
-  if (!observedKey.exists || observedKey.kind !== "file" || typeof pubText !== "string" || !findCommand("ssh-keygen")) return null;
-  return quietly(() => keyPart(run("ssh-keygen", ["-y", "-f", keyPath], { capture: true })) === keyPart(pubText), null);
-};
-
-const fingerprint = (pubPath, observedPub) =>
-  observedPub.exists && observedPub.kind === "file" && findCommand("ssh-keygen") ? quietly(() => run("ssh-keygen", ["-l", "-f", pubPath], { capture: true }).trim(), null) : null;
-
-// The pin create-vm wrote, in the configured pool's folder.
+// The pin create-vm wrote, in the configured pool's folder (the pool is the user's: read by root, never written).
 const observePin = (config, project) => {
   if (!findCommand("virsh")) return { error: "virsh is not installed yet" };
   const poolPath = quietly(() => parsePoolPath(virshReadOnly("pool-dumpxml", config.libvirtPool)), null);
   if (!poolPath) return { error: `libvirt pool ${config.libvirtPool} not found, or not a directory pool` };
   const path = vmPaths(poolPath, project).knownHosts;
-  return { path, text: readFileText(path) ?? null };
+  const text = readFileText(path);
+  return text === undefined ? { error: `${path} can't be read` } : { path, text };
 };
 
 const observeVm = (project) => {
   const name = vmName(project);
   const running = quietly(() => virshReadOnly("domstate", name).trim() === "running", false);
-  const address = running ? quietly(() => virshReadOnly("domifaddr", name, "--source", "lease").match(/ipv4\s+([0-9.]+)\/\d+/)?.[1] ?? null, null) : null;
-  return { running, address };
+  return { running, address: running ? quietly(() => parseDomainAddress(virshReadOnly("domifaddr", name, "--source", "lease")), null) : null };
 };
 
 /**
- * Everything planVmLogKey reads for one project.
+ * Everything planVmLogKey reads for one project (a valid project name: checked before).
  * @param {object} config parsed config
  * @param {string} project
  * @param {{accounts: object, withVm?: boolean}} options withVm: read the VM's state (only --rotate needs it)
  */
 export const observeVmLogKey = (config, project, { accounts, withVm = false }) => {
   const paths = logKeyPaths(project);
-  const observedPaths = Object.fromEntries(
-    [VM_KEYS_DIR, paths.dir, paths.key, paths.pub, paths.nextKey, paths.nextPub, paths.knownHosts, PUBLISHED_KEYS_DIR, paths.published, paths.publishedNext].map((path) => [path, observePath(path, accounts)]),
-  );
+  const observedPaths = Object.fromEntries(managedPaths(project).map((path) => [path, observePath(path, accounts)]));
+  const isFile = (path) => observedPaths[path].exists === true && observedPaths[path].kind === "file";
+  const asFactory = isRoot();
+  // A file of factory's folder: null when missing, undefined when it can't be read here (no root, not a plain file).
+  const factoryText = (path) => (!observedPaths[path].exists ? null : asFactory && isFile(path) ? (readAsFactory(path) ?? undefined) : undefined);
+  const rootText = (path) => (!observedPaths[path].exists ? null : isFile(path) ? readFileText(path) : undefined);
   const texts = {
-    pub: readFileText(paths.pub),
-    nextPub: readFileText(paths.nextPub),
-    knownHosts: readFileText(paths.knownHosts),
-    published: readFileText(paths.published),
-    publishedNext: readFileText(paths.publishedNext),
+    pub: factoryText(paths.pub),
+    nextPub: factoryText(paths.nextPub),
+    knownHosts: factoryText(paths.knownHosts),
+    published: rootText(paths.published),
+    publishedNext: rootText(paths.publishedNext),
+  };
+  // Whether a private key gives a public half: null when either can't be read.
+  const matches = (keyPath, pubText) => {
+    if (!asFactory || !isFile(keyPath) || typeof pubText !== "string") return null;
+    const derived = sshKeygenAsFactory(["-y", "-f", keyPath]);
+    return derived === null ? null : keyPart(derived) === keyPart(pubText);
   };
   return {
     projectName: project,
     paths: observedPaths,
     texts,
-    keyMatches: keyMatches(paths.key, texts.pub, observedPaths[paths.key]),
-    nextMatches: keyMatches(paths.nextKey, texts.nextPub, observedPaths[paths.nextKey]),
-    fingerprint: fingerprint(paths.pub, observedPaths[paths.pub]),
+    keyMatches: matches(paths.key, texts.pub),
+    nextMatches: matches(paths.nextKey, texts.nextPub),
+    keyMatchesNextPub: matches(paths.key, texts.nextPub),
+    fingerprint: asFactory && isFile(paths.pub) ? (sshKeygenAsFactory(["-l", "-f", paths.pub])?.trim() ?? null) : null,
     pin: observePin(config, project),
-    vm: withVm ? observeVm(project) : { running: false, address: null },
+    vm: withVm ? observeVm(project) : null,
   };
 };

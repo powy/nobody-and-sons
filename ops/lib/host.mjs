@@ -1,6 +1,6 @@
 // I/O side of the host scripts: observe the machine, apply plan actions (docs/architecture.md: thin shell).
 // Everything here runs commands or touches the filesystem; the decisions are in the *-plan.mjs modules.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   accessSync,
@@ -26,10 +26,10 @@ import {
 import { join } from "node:path";
 import { engineDigest, engineFolders } from "./engine.mjs";
 import { FACTORY, FACTORY_HOME, nodeReleaseFolder, nodeReleaseUrl } from "./layout.mjs";
-import { describeAction } from "./plan.mjs";
+import { describeAction, octal } from "./plan.mjs";
 import { LOG_SERVE_CHECK_ANSWER } from "./log-serve.mjs";
 import { publicKeyLine } from "./vm-log-key-plan.mjs";
-import { vmSshOptions } from "./vm-content.mjs";
+import { printable, vmSshOptions } from "./vm-content.mjs";
 import { parseGroup, parsePasswd } from "./system-files.mjs";
 
 /** sudo's usual secure_path: commands are looked up and run with this PATH, never the caller's. */
@@ -110,14 +110,15 @@ export const findCommand = (name) =>
       }
     }) ?? null;
 
-/** Runs a command with SECURE_PATH; its output goes to the console unless `capture` is set. */
-export const run = (command, args, { env = {}, capture = false, input } = {}) =>
+/** Runs a command with SECURE_PATH; its output goes to the console unless `capture` is set, its errors unless `quiet` is. */
+export const run = (command, args, { env = {}, capture = false, input, timeoutMs, quiet = false } = {}) =>
   execFileSync(command, args, {
+    ...(timeoutMs ? { timeout: timeoutMs } : {}),
     cwd: "/",
     env: { PATH: SECURE_PATH, LANG: "C.UTF-8", ...env },
     encoding: "utf8",
     input,
-    stdio: [input === undefined ? "ignore" : "pipe", capture ? "pipe" : "inherit", "inherit"],
+    stdio: [input === undefined ? "ignore" : "pipe", capture ? "pipe" : "inherit", quiet ? "pipe" : "inherit"],
   });
 
 /**
@@ -226,43 +227,56 @@ const installEngine = ({ source, target, staging, files, digest, dirMode, fileMo
   renameSync(staging, target);
 };
 
-// HRLY-R8: what touches factory's key folder runs as factory, so root never writes through a link factory planted.
-const generateKey = ({ path, comment, owner }) => run("runuser", ["-u", owner, "--", "ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", path]);
+// HRLY-R8, HRLY-F1: what touches factory's key folder runs as factory, so root never writes, chmods or deletes through a
+// link factory could have planted in its own home. Each call is limited in time: a FIFO must not hold install-host.
+const FACTORY_STEP_TIMEOUT_MS = 30 * 1000;
+const asFactory = (command, args, options = {}) => runAsFactory(command, args, { timeoutMs: FACTORY_STEP_TIMEOUT_MS, ...options });
+
+const generateKey = ({ path, comment }) => asFactory("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", path]);
 
 const writeAsFactory = ({ path, content, mode }) =>
-  runAsFactory("sh", ["-c", 'umask 077 && cat > "$1.nbs-new" && chmod "$2" "$1.nbs-new" && mv -f "$1.nbs-new" "$1"', "sh", path, octalMode(mode)], { input: content });
+  asFactory("sh", ["-c", 'umask 077 && cat > "$1.nbs-new" && chmod "$2" "$1.nbs-new" && mv -f "$1.nbs-new" "$1"', "sh", path, octal(mode)], { input: content });
 
-const octalMode = (mode) => mode.toString(8);
+// The private key first: an interrupted promotion leaves a state the next run recognises and finishes (finishPromote).
+const promoteKey = ({ from, to }) => asFactory("sh", ["-c", 'mv -f "$1" "$2" && mv -f "$1.pub" "$2.pub"', "sh", from, to]);
 
-// HRLY-D5: root reads the public half from factory's folder without following a link, checks it is one ed25519 key,
-// and writes only that line (with the project's comment) into its own folder.
+/** Most bytes read from a file of factory's key folder: a key or a known_hosts copy is far smaller. */
+const FACTORY_READ_MAX_BYTES = 16 * 1024;
+
+/**
+ * A file of factory's key folder, read as factory (HRLY-F1): its text, or null when it can't be read (missing, not a
+ * file, too slow). Only for a path observed as a plain file just before.
+ */
+export const readAsFactory = (path) => quietly(() => asFactory("head", ["-c", String(FACTORY_READ_MAX_BYTES), "--", path], { capture: true, quiet: true }), null);
+
+/** ssh-keygen as factory on a file of its key folder: its output, or null when it fails. */
+export const sshKeygenAsFactory = (args) => quietly(() => asFactory("ssh-keygen", args, { capture: true, quiet: true }), null);
+
+// HRLY-D5: the public half is read as factory, checked to be one ed25519 key, and only that line (with the project's
+// comment) is written by root into its own folder.
 const publishKey = ({ source, target, project }) => {
-  const descriptor = openSync(source, constants.O_RDONLY | constants.O_NOFOLLOW);
-  let text;
-  try {
-    if (!fstatSync(descriptor).isFile()) throw new Error(`${source} is not a regular file`);
-    text = readFileSync(descriptor, "utf8");
-  } finally {
-    closeSync(descriptor);
-  }
-  const line = publicKeyLine(text, project);
+  const text = readAsFactory(source);
+  const line = text === null ? null : publicKeyLine(text, project);
   if (!line) throw new Error(`${source} is not one ed25519 public key`);
   replaceFile({ path: target, content: line, kind: "file", owner: "root", group: "root", mode: 0o644 });
 };
 
+const TEST_LOGIN_TIMEOUT_MS = 60 * 1000;
+
 // HRLY-D6: the new key must log in, alone, with the pinned host key; the VM's wrapper answers the check (HRLY-D7).
+// What the VM sends is never shown as is (VM-D16).
 const testLogin = ({ name, key, knownHostsFile, address }) => {
-  const output = runAsFactory("ssh", ["-F", "/dev/null", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", ...vmSshOptions(knownHostsFile), `agent@${address}`, "check"], { capture: true });
-  if (output.trim() !== LOG_SERVE_CHECK_ANSWER) throw new Error(`${name} did not answer the check with the new key: has provision-vm authorized it?`);
-};
-
-const promoteKey = ({ from, to, owner }) =>
-  run("runuser", ["-u", owner, "--", "sh", "-c", 'mv -f "$1.pub" "$2.pub" && mv -f "$1" "$2"', "sh", from, to]);
-
-// Only a plain folder: the plan stops on a link; rmSync never follows the links inside.
-const removeTree = ({ path }) => {
-  if (!lstatSync(path).isDirectory()) throw new Error(`${path} is not a folder`);
-  rmSync(path, { recursive: true });
+  const hint = `${name} did not answer the check with the new key: has provision-vm authorized it (run provision-vm, then --rotate again)?`;
+  const result = spawnSync("runuser", ["-u", FACTORY, "--", "ssh", "-F", "/dev/null", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", ...vmSshOptions(knownHostsFile), `agent@${address}`, "check"], {
+    cwd: "/",
+    env: { PATH: SECURE_PATH, LANG: "C.UTF-8", HOME: FACTORY_HOME },
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    timeout: TEST_LOGIN_TIMEOUT_MS,
+  });
+  if (result.status === 0 && result.stdout.trim() === LOG_SERVE_CHECK_ANSWER) return;
+  const said = printable(String(result.stderr ?? "").trim().split("\n").at(-1) ?? "").slice(0, 300);
+  throw new Error(`${hint}${result.error ? ` (${result.error.message})` : said ? ` (ssh: ${said})` : ""}`);
 };
 
 /** Applies one plan action. */
@@ -303,10 +317,16 @@ export const applyAction = async (action) => {
       return testLogin(action);
     case "promoteKey":
       return promoteKey(action);
+    case "finishPromote":
+      return asFactory("mv", ["-f", "--", action.from, action.to]);
+    case "makeDirAsFactory":
+      return asFactory("mkdir", ["-m", octal(action.mode), "--", action.path]);
+    case "chmodAsFactory":
+      return asFactory("chmod", [octal(action.mode), "--", action.path]);
     case "removeFile":
       return rmSync(action.path, { force: true });
-    case "removeTree":
-      return removeTree(action);
+    case "removeTreeAsFactory":
+      return asFactory("rm", ["-rf", "--one-file-system", "--", action.path]);
     case "daemonReload":
       return run("systemctl", ["daemon-reload"]);
     case "installEngine":

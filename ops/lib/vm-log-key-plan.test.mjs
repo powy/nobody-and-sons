@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { PUBLISHED_KEYS_DIR, VM_KEYS_DIR } from "./layout.mjs";
 import { describeAction, formatPlan } from "./plan.mjs";
-import { keyComment, logKeyPaths, parsePin, planVmLogKey, publicKeyLine } from "./vm-log-key-plan.mjs";
+import { keyComment, logKeyPaths, managedPaths, parsePin, planVmLogKey, planVmLogKeyFolders, publicKeyLine } from "./vm-log-key-plan.mjs";
 
 const config = { root: "/srv/nbs", projects: [{ name: "shop", github: "someone/shop" }] };
 const paths = logKeyPaths("shop");
@@ -92,14 +92,14 @@ test("HRLY-R8: parsePin accepts only address + ed25519 lines (the pin comes from
   assert.equal(parsePin(`${PIN}\x1b[2J\n`).ok, false);
 });
 
-test("HRLY-R8: a fresh host gets the folders, a key made as factory, the known_hosts copy of the pin and the published half", () => {
+test("HRLY-R8, HRLY-F1: a fresh host gets the folders made as factory, a key made as factory, the known_hosts copy of the pin and the published half", () => {
   const plan = planVmLogKey(config, fresh(), "ensure");
   assert.deepEqual(plan.stops, []);
-  assert.deepEqual(types(plan), ["createDir", "createDir", "generateKey", "writeAsFactory", "createDir", "publishKey"]);
-  const [keysDir, projectDir, generate, knownHosts, publishedDir, publish] = plan.actions;
-  assert.deepEqual([keysDir.path, keysDir.owner, keysDir.group, keysDir.mode], [VM_KEYS_DIR, "factory", "factory", 0o700]);
-  assert.deepEqual([projectDir.path, projectDir.owner, projectDir.mode], [paths.dir, "factory", 0o700]);
-  assert.deepEqual(generate, { type: "generateKey", path: paths.key, comment: "nbs-log-copy:shop", owner: "factory" });
+  assert.deepEqual(types(plan), ["makeDirAsFactory", "createDir", "makeDirAsFactory", "generateKey", "writeAsFactory", "publishKey"]);
+  const [keysDir, publishedDir, projectDir, generate, knownHosts, publish] = plan.actions;
+  assert.deepEqual(keysDir, { type: "makeDirAsFactory", path: VM_KEYS_DIR, mode: 0o700 });
+  assert.deepEqual(projectDir, { type: "makeDirAsFactory", path: paths.dir, mode: 0o700 });
+  assert.deepEqual(generate, { type: "generateKey", path: paths.key, comment: "nbs-log-copy:shop" });
   assert.deepEqual(knownHosts, { type: "writeAsFactory", path: paths.knownHosts, content: PIN, mode: 0o644, from: PIN_PATH });
   assert.deepEqual([publishedDir.path, publishedDir.owner, publishedDir.mode], [PUBLISHED_KEYS_DIR, "root", 0o755]);
   assert.deepEqual(publish, { type: "publishKey", source: paths.pub, target: paths.published, project: "shop" });
@@ -111,16 +111,35 @@ test("HRLY-R8: run again, nothing to do (idempotent)", () => {
   assert.match(formatPlan("vm-log-key shop", plan), /Nothing to do\./);
 });
 
-test("HRLY-R8: wrong owners or modes are fixed, never by recreating the key", () => {
-  const facts = withPaths(done(), { [paths.dir]: dir("factory", 0o755), [paths.key]: file("factory", 0o644), [paths.knownHosts]: file("root", 0o644) });
+test("HRLY-R8, HRLY-F1: wrong modes are fixed as factory, never by recreating the key", () => {
+  const facts = withPaths(done(), { [paths.dir]: dir("factory", 0o755), [paths.key]: file("factory", 0o644), [paths.knownHosts]: file("factory", 0o600) });
   const plan = planVmLogKey(config, facts, "ensure");
   assert.deepEqual(plan.stops, []);
-  assert.deepEqual(types(plan), ["fixOwnerMode", "fixOwnerMode", "fixOwnerMode"]);
-  assert.deepEqual(plan.actions.map((action) => [action.path, action.owner, action.mode]), [
-    [paths.dir, "factory", 0o700],
-    [paths.key, "factory", 0o600],
-    [paths.knownHosts, "factory", 0o644],
+  assert.deepEqual(types(plan), ["chmodAsFactory", "chmodAsFactory", "chmodAsFactory"]);
+  assert.deepEqual(plan.actions.map((action) => [action.path, action.mode]), [
+    [paths.dir, 0o700],
+    [paths.key, 0o600],
+    [paths.knownHosts, 0o644],
   ]);
+});
+
+test("HRLY-R8, HRLY-F1: a path of factory's folder owned by another account stops: root never takes it over", () => {
+  for (const path of [VM_KEYS_DIR, paths.dir, paths.key, paths.knownHosts]) {
+    const seen = done().paths[path];
+    const plan = planVmLogKey(config, withPaths(done(), { [path]: { ...seen, owner: "root", group: "root" } }), "ensure");
+    assert.match(plan.stops.join("\n"), /by hand/, path);
+    assert.deepEqual(plan.actions, []);
+  }
+});
+
+test("HRLY-F3: with several projects, the shared folders are planned once, by planVmLogKeyFolders", () => {
+  const two = { ...config, projects: [...config.projects, { name: "blog", github: "someone/blog" }] };
+  const blog = logKeyPaths("blog");
+  const blogFresh = { ...fresh(), projectName: "blog", paths: Object.fromEntries(managedPaths("blog").map((path) => [path, missing])) };
+  const plans = [planVmLogKeyFolders(fresh()), planVmLogKey(two, fresh(), "ensure", { withFolders: false }), planVmLogKey(two, blogFresh, "ensure", { withFolders: false })];
+  const created = plans.flatMap((plan) => plan.actions).filter((action) => ["makeDirAsFactory", "createDir"].includes(action.type)).map((action) => action.path);
+  assert.deepEqual(created, [VM_KEYS_DIR, PUBLISHED_KEYS_DIR, paths.dir, blog.dir]);
+  assert.deepEqual(managedPaths("shop").length, 10);
 });
 
 test("HRLY-R8: a recreated VM's new pin replaces the known_hosts copy", () => {
@@ -224,7 +243,7 @@ test("HRLY-R8, HRLY-D6: --rotate, first run: the next key is made next to the cu
   const plan = planVmLogKey(config, done(), "rotate");
   assert.deepEqual(plan.stops, []);
   assert.deepEqual(types(plan), ["generateKey", "publishKey"]);
-  assert.deepEqual(plan.actions[0], { type: "generateKey", path: paths.nextKey, comment: "nbs-log-copy:shop", owner: "factory" });
+  assert.deepEqual(plan.actions[0], { type: "generateKey", path: paths.nextKey, comment: "nbs-log-copy:shop" });
   assert.deepEqual(plan.actions[1], { type: "publishKey", source: paths.nextPub, target: paths.publishedNext, project: "shop" });
   assert.match(plan.notes.join("\n"), /provision-vm shop.*--rotate/s);
 });
@@ -240,7 +259,7 @@ test("HRLY-R8, HRLY-D6: --rotate, second run: a login with the next key first, t
   assert.deepEqual(plan.stops, []);
   assert.deepEqual(types(plan), ["testLogin", "promoteKey", "publishKey", "removeFile"]);
   assert.deepEqual(plan.actions[0], { type: "testLogin", name: "nbs-shop", key: paths.nextKey, knownHostsFile: paths.knownHosts, address: "192.168.122.50" });
-  assert.deepEqual(plan.actions[1], { type: "promoteKey", from: paths.nextKey, to: paths.key, owner: "factory" });
+  assert.deepEqual(plan.actions[1], { type: "promoteKey", from: paths.nextKey, to: paths.key });
   assert.deepEqual(plan.actions[2], { type: "publishKey", source: paths.pub, target: paths.published, project: "shop" });
   assert.deepEqual(plan.actions[3], { type: "removeFile", path: paths.publishedNext });
   assert.match(plan.notes.join("\n"), /provision-vm shop/);
@@ -270,6 +289,23 @@ test("HRLY-R8, HRLY-D6: --rotate with the next key made but not published yet pu
   assert.equal(plan.actions[0].target, paths.publishedNext);
 });
 
+test("HRLY-R8, HRLY-D6: an interrupted promotion (private key renamed, next public half left) is finished, never a stop", () => {
+  const interrupted = () =>
+    withTexts(withPaths(done(), { [paths.nextPub]: file("factory", 0o644), [paths.publishedNext]: file("root", 0o644) }), { nextPub: `${NEXT} x\n`, publishedNext: publicKeyLine(NEXT, "shop") });
+  for (const mode of ["ensure", "rotate"]) {
+    const plan = planVmLogKey(config, { ...interrupted(), keyMatches: false, keyMatchesNextPub: true }, mode);
+    assert.deepEqual(plan.stops, [], mode);
+    assert.deepEqual(plan.actions, [
+      { type: "finishPromote", from: paths.nextPub, to: paths.pub },
+      { type: "publishKey", source: paths.pub, target: paths.published, project: "shop" },
+      { type: "removeFile", path: paths.publishedNext },
+    ]);
+  }
+  const unproven = planVmLogKey(config, { ...interrupted(), keyMatches: false, keyMatchesNextPub: false }, "ensure");
+  assert.ok(unproven.stops.length, "the current private key doesn't give the next half: stop");
+  assert.deepEqual(unproven.actions, []);
+});
+
 test("HRLY-R8, HRLY-D6: --rotate before any key exists stops: run without it first", () => {
   const plan = planVmLogKey(config, fresh(), "rotate");
   assert.match(plan.stops.join("\n"), /no key yet/);
@@ -293,7 +329,7 @@ test("HRLY-R8: --remove deletes a removed project's folder and published halves,
   const plan = planVmLogKey(config, facts, "remove");
   assert.deepEqual(plan.stops, []);
   assert.deepEqual(plan.actions, [
-    { type: "removeTree", path: gone.dir },
+    { type: "removeTreeAsFactory", path: gone.dir },
     { type: "removeFile", path: gone.published },
     { type: "removeFile", path: gone.publishedNext },
   ]);
@@ -308,7 +344,7 @@ test("HRLY-R8: every new action has a line in the printed plan", () => {
   const all = [
     ...planVmLogKey(config, fresh(), "ensure").actions,
     ...planVmLogKey(config, { ...rotating(), nextMatches: true }, "rotate").actions,
-    { type: "removeTree", path: paths.dir },
+    { type: "removeTreeAsFactory", path: paths.dir },
   ];
   for (const action of all) assert.ok(describeAction(action).length > 10, action.type);
   assert.match(describeAction({ type: "testLogin", name: "nbs-shop", key: paths.nextKey, knownHostsFile: paths.knownHosts, address: "192.168.122.50" }), /as factory/);
