@@ -74,7 +74,7 @@ const singleQuoted = (text) => `'${text.replace(/'/g, `'\\''`)}'`;
 
 /**
  * HRLY-D7: the wrapper, a POSIX shell script run by sshd as the key's forced command, the project as its argument and
- * the client's command in SSH_ORIGINAL_COMMAND. It serves `check`, or rsync's daemon with the settings above; anything
+ * the client's command in SSH_ORIGINAL_COMMAND. It serves `check`, `usage`, or rsync's daemon with the settings above; anything
  * else is refused with exit 1 and nothing on stdout. A served folder that is (or lies under) a link is refused; a
  * missing one is made, empty, so it is served as nothing. `usage` runs ccusage (HRLY-D11). `configPath` and
  * `usageCommand` are for tests only.
@@ -83,8 +83,9 @@ export const logServeScript = (project, configPath = LOG_SERVE_CONFIG_PATH, usag
   [
     "#!/bin/sh",
     "# nbs-log-serve: written by nobody-and-sons ops/provision-vm.mjs (HRLY-R9, HRLY-D7). Change the script, not this file.",
-    "# The only command the factory's log-copy key may run here: `check`, or rsync's daemon serving three folders of",
-    `# this home, read-only (${LOG_SERVE_CONFIG_PATH}). Never the Claude login or the push key; nothing is deleted.`,
+    "# The only commands the factory's log-copy key may run here: `check`, `usage` (ccusage's report), or rsync's daemon",
+    `# serving three folders of this home, read-only (${LOG_SERVE_CONFIG_PATH}). Never the Claude login or the push key;`,
+    "# nothing is deleted.",
     "set -f",
     'deny() { echo "nbs-log-serve: refused" >&2; exit 1; }',
     `[ "\${1-}" = ${singleQuoted(project)} ] || deny`,

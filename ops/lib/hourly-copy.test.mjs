@@ -89,6 +89,9 @@ test("HRLY-R7, HRLY-D11: the VM's usage report is kept only when it is a JSON ob
   assert.equal(MAX_USAGE_BYTES, 1024 ** 2);
   const report = JSON.stringify({ daily: [{ date: "2026-12-06", totalCost: 1.5 }], totals: {} });
   assert.deepEqual(parseUsage(report), { ok: true, text: `${JSON.stringify(JSON.parse(report), null, 2)}\n` });
+  // Within 1 MiB but too deep to be written again.
+  const deep = parseUsage(`{"daily":[],"x":${"[".repeat(500000)}${"]".repeat(500000)}}`);
+  assert.deepEqual(deep, { ok: false, error: "the usage report can't be written again" });
   for (const bad of ["", "not json", "[]", "null", JSON.stringify({ daily: "x" }), JSON.stringify({ totals: {} }), `{"daily":[]}${" ".repeat(1024 ** 2)}`]) {
     const parsed = parseUsage(bad);
     assert.equal(parsed.ok, false, bad.slice(0, 40));

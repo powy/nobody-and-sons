@@ -272,28 +272,41 @@ const recordUsage = async ({ archive, keys, address, deadline, usageTimeoutMs })
   if (left <= 0) return "usage: the pass's time is up";
   const answer = await new Promise((resolve) => {
     let stdout = "";
-    let settled = false;
-    const child = spawn("ssh", [...logKeySshArgs(keys), `agent@${address}`, "usage"], { stdio: ["ignore", "pipe", "pipe"] });
     let stderr = "";
+    let settled = false;
+    let kill = null;
+    const child = spawn("ssh", [...logKeySshArgs(keys), `agent@${address}`, "usage"], { stdio: ["ignore", "pipe", "pipe"] });
+    // Stopped (time, size): settled at once; killed if it hasn't ended KILL_AFTER_MS later.
+    const stop = (error) => {
+      // The pipes closed: a writer that never ends gets SIGPIPE, and nothing more is read.
+      child.stdout.destroy();
+      child.stderr.destroy();
+      child.kill("SIGTERM");
+      kill = setTimeout(() => child.kill("SIGKILL"), KILL_AFTER_MS);
+      kill.unref();
+      settle({ error });
+    };
     const settle = (result) => {
       if (settled) return;
       settled = true;
       clearTimeout(limit);
       resolve({ ...result, stdout, stderr });
     };
-    const limit = setTimeout(() => {
-      child.kill("SIGTERM");
-      settle({ error: new Error("no answer in time") });
-    }, left);
+    const limit = setTimeout(() => stop(new Error("no answer in time")), left);
     child.stdout.setEncoding("utf8").on("data", (chunk) => {
-      // One byte over the limit is enough to refuse it: the rest isn't kept.
-      if (stdout.length <= MAX_USAGE_BYTES) stdout += chunk;
+      if (settled) return;
+      stdout += chunk;
+      // HRLY-D11: reading stops past the limit.
+      if (Buffer.byteLength(stdout) > MAX_USAGE_BYTES) stop(new Error(`the usage report is over ${MAX_USAGE_BYTES} bytes`));
     });
     child.stderr.setEncoding("utf8").on("data", (chunk) => {
       if (stderr.length < RSYNC_MAX_BUFFER) stderr += chunk;
     });
     child.on("error", (error) => settle({ error }));
-    child.on("close", (status) => settle({ status }));
+    child.on("close", (status, signal) => {
+      clearTimeout(kill);
+      settle({ status: status ?? signal });
+    });
   });
   if (answer.error) return `usage: ${firstLine(answer.error)}`;
   if (answer.status !== 0) return `usage: ${firstLine({ message: lastLine(answer.stderr) || `exited with ${answer.status}` })}`;
@@ -360,8 +373,9 @@ const copyProject = async ({ root, project, keysDir, stamp, dryRun, say, deadlin
     }
   }
   // HRLY-R7: the usage report, whatever the copies did (it doesn't depend on them).
+  // HRLY-D11: a usage report not recorded is said, on its own line; the logs' copy is what the pass reports.
   const usage = await recordUsage({ archive: observed.archive, keys: observed.keys, address: observed.facts.address, deadline, usageTimeoutMs });
-  if (usage !== null) errors.push(usage);
+  if (usage !== null) say(`hourly: ${project}: ${usage.replace(/^usage: /, "usage not recorded: ")}`);
   if (errors.length) return errors.join("; ");
   say(`hourly: ${project}: copied from ${vmName(project)}`);
   return null;

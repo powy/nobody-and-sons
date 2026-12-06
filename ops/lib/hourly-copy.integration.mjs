@@ -164,9 +164,10 @@ test("HRLY-R7: after the copy, the VM's usage report is written whole as usage.j
   const good = readFileSync(join(scratch, "usage.sh"), "utf8");
   // Not a report; a VM that never answers (HRLY-D11: the pass waits at most its limit); more than 1 MiB.
   const bad = [
-    ["echo 'ccusage: something went wrong'", /shop not copied: usage: .*JSON/],
-    ["sleep 30", /shop not copied: usage: no answer in time/],
-    ["head -c 3000000 /dev/zero", /shop not copied: usage: .*over 1048576 bytes/],
+    ["echo 'ccusage: something went wrong'", /shop: usage not recorded: .*JSON/],
+    ["sleep 30", /shop: usage not recorded: no answer in time/],
+    // A VM that never stops writing: the reading stops at the limit, not at the time limit.
+    ["cat /dev/zero", /shop: usage not recorded: .*over 1048576 bytes/],
   ];
   try {
     for (const [answer, reported] of bad) {
@@ -177,6 +178,8 @@ test("HRLY-R7: after the copy, the VM's usage report is written whole as usage.j
       assert.ok(Date.now() - started < 15 * 1000, `${answer}: the pass took ${Date.now() - started} ms`);
       assert.equal(JSON.parse(readFileSync(usage, "utf8")).daily[0].totalCost, 1.5, `${answer}: the last good report stays`);
       assert.match(lines.join("\n"), reported, answer);
+      // The logs were copied: the usage report alone never makes the project "not copied".
+      assert.doesNotMatch(lines.join("\n"), /shop not copied/, answer);
       assert.deepEqual(readdirSync(archive()).filter((name) => name.startsWith("usage.json.")), [], "no temporary file left");
     }
   } finally {

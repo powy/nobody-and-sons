@@ -98,7 +98,12 @@ export const parseUsage = (text) => {
     return { ok: false, error: "the usage report is not JSON" };
   }
   if (report === null || typeof report !== "object" || Array.isArray(report) || !Array.isArray(report.daily)) return { ok: false, error: "the usage report has no daily list" };
-  return { ok: true, text: `${JSON.stringify(report, null, 2)}\n` };
+  try {
+    return { ok: true, text: `${JSON.stringify(report, null, 2)}\n` };
+  } catch {
+    // Nested too deep to be written again (JSON.stringify recurses; JSON.parse doesn't).
+    return { ok: false, error: "the usage report can't be written again" };
+  }
 };
 
 const stateError = (domain) => (typeof domain === "object" && domain !== null ? domain.error : null);
