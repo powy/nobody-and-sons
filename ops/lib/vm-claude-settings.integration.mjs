@@ -167,3 +167,17 @@ test("IMG-R19: the home trust writes only its folder's trust into a new ~/.claud
   assert.equal(bash(trustHomeCommand(home), home).status, 0);
   assert.equal(readFileSync(statePath(home), "utf8"), written, "a second run changes nothing");
 });
+
+test("IMG-R7: the identity Claude Code writes on install is removed, the rest kept, 600; without one the file is left as it is", async () => {
+  const { stripIdentityCommand } = await import("./vm-claude-settings.mjs");
+  const home = homeWith("strip-identity");
+  const state = { numStartups: 1, userID: "u", machineID: "m", projects: { [home]: { hasTrustDialogAccepted: true } } };
+  writeFileSync(statePath(home), JSON.stringify(state), { mode: 0o644 });
+  const run = bash(stripIdentityCommand(home), home);
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(statePath(home), "utf8")), { numStartups: 1, projects: { [home]: { hasTrustDialogAccepted: true } } });
+  assert.equal(lstatSync(statePath(home)).mode & 0o777, 0o600);
+  const written = readFileSync(statePath(home), "utf8");
+  assert.equal(bash(stripIdentityCommand(home), home).status, 0);
+  assert.equal(readFileSync(statePath(home), "utf8"), written, "nothing to remove: unchanged");
+});

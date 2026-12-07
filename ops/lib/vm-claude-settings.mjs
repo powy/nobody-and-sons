@@ -203,3 +203,27 @@ export const trustHomeCommand = (home) => nodeFromStdin(TRUST_WRITE_SOURCE, plai
 
 /** IMG-R19: the build's check that the agent's home is trusted (TRUST_ANSWERS). It only reads. */
 export const trustHomeCheckCommand = (home) => nodeFromStdin(TRUST_CHECK_SOURCE, plainHome(home));
+
+/** IMG-R7, IMG-R19: the keys by which Claude Code tells one installation from another (`claude install` writes them). */
+export const IDENTITY_KEYS = ["userID", "machineID"];
+
+/** IMG-R7: the state without Claude Code's identity, the rest as it was. */
+export const withoutIdentity = (state) => Object.fromEntries(Object.entries(state).filter(([key]) => !IDENTITY_KEYS.includes(key)));
+
+// Rewritten (a temporary file renamed, 600) only when an identity key is there; never through a link.
+const STRIP_IDENTITY_SOURCE = `${READ_STATE}const IDENTITY_KEYS = ${JSON.stringify(IDENTITY_KEYS)};
+const withoutIdentity = ${withoutIdentity.toString()};
+const state = readState();
+if (state && IDENTITY_KEYS.some((key) => key in state)) {
+  const temporary = path + ".nbs-tmp";
+  fs.rmSync(temporary, { force: true });
+  const fd = fs.openSync(temporary, "wx", 0o600);
+  fs.writeSync(fd, JSON.stringify(withoutIdentity(state), null, 2) + "\\n");
+  fs.fsyncSync(fd);
+  fs.closeSync(fd);
+  fs.renameSync(temporary, path);
+}
+`;
+
+/** IMG-R7: the build's command that removes Claude Code's identity from the agent's ~/.claude.json (as agent). */
+export const stripIdentityCommand = (home) => nodeFromStdin(STRIP_IDENTITY_SOURCE, plainHome(home));
