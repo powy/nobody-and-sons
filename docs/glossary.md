@@ -25,7 +25,7 @@ One concept, one name, everywhere: in code, specs, tests, UI and conversations (
 | Task | One PR's worth of work without a spec (a standalone task, a package update); named by its task ID | `task` | "feature" (a feature has a spec and several slices) |
 | Feature card | The director's file for one feature (`features/<id>.md`), with its status | `featureCard` | "spec" (the spec is in the repo) |
 | Proposal card | A feature proposed by the director for a decision in a meeting | `proposalCard` | "feature card" (a proposal becomes one if accepted) |
-| Slice | One PR: one squash commit on `main` | `slice` | "commit", "step" |
+| Slice | One PR: its commits plus one merge commit on `main` | `slice` | "commit", "step" |
 | Pre-PR report | The report written for a finished slice, for the user's review (in the archive, not the repo) | `prePrReport` | "report" alone (the kit's report is committed in `docs/reports/`) |
 | Archive | Raw logs, pre-PR reports and director state pulled from the VMs into a private Git repo; raw logs are never deleted or rewritten | `archive` | "backup" |
 | Review queue | `index/to-review.md`: the finished slices waiting for the user, in order | `reviewQueue` | "backlog", "roadmap" |

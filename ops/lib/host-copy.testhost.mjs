@@ -1,23 +1,31 @@
-// Test-host run, first half (DEV-R7, spec docs/specs/DEV-test-host-profile.md, DEV-S3): the factory's host
-// scripts run for real in the host copy inside the nbs dev VM, in the order of a real host install.
+// Test-host run (DEV-R7, spec docs/specs/DEV-test-host-profile.md, DEV-S3 and DEV-S4): the factory's host scripts
+// run for real in the host copy inside the nbs dev VM, in the order of a real host install, then a test VM under it:
+// base image, create-vm, authorize-vm, provision-vm up to the Claude login, a push through the gate, the firewall.
 // The steps depend on each other, so they stay in this one file (node --test runs files in parallel) and
 // a failed step skips the ones after it (DEV-D7).
 // CHANGES THE SYSTEM: refuses to run without /etc/nbs/test-host, so never on the real host (DEV-R6).
 // Prerequisite: the nbs dev VM after `provision-vm` with testHost (DEV-R4); passwordless sudo; Internet
-// access (install-host downloads the factory's Node, vm-firewall asks OpenDNS for the public address).
+// access (install-host downloads the factory's Node, vm-firewall asks OpenDNS for the public address, the base image
+// build downloads Ubuntu's cloud image and the pinned tools); about 2.5 GiB of free memory for one nested VM at a
+// time. The first run builds the copy's base image (11 min in the dev VM; build-base-image stops a build after 45 min);
+// later runs reuse it while its sources are unchanged (DEV-Q7, DEV-D12). Each run recreates the test VM.
 // Nothing here reaches GitHub.
 // Run in the dev VM, from the checkout: node --test "ops/**/*.testhost.mjs"
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { connect } from "node:net";
-import { hostname } from "node:os";
-import { join } from "node:path";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { connect, createServer } from "node:net";
+import { homedir, hostname } from "node:os";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "./config.mjs";
 import { TABLES } from "./firewall-content.mjs";
-import { FACTORY, projectPaths } from "./layout.mjs";
+import { parsePoolPath } from "./base-image-plan.mjs";
+import { newestBaseImage, vmPaths } from "./create-vm-plan.mjs";
+import { AUTHORIZED_KEYS, ENGINE_LINK, FACTORY, NODE_BIN, OPT_BASE, projectPaths } from "./layout.mjs";
+import { LIBVIRT_URI, domainAddress } from "./libvirt.mjs";
+import { vmName, vmSshOptions } from "./vm-content.mjs";
 import { INNER_NETWORK, SSH_DROPIN_FILE, SSH_SOCKET_DROPIN_FILE, sshDropinContent, sshSocketDropinContent } from "./provision-vm-plan.mjs";
 import { requireTestHost } from "./testhost-guard.mjs";
 
@@ -41,6 +49,11 @@ const script = (name, ...args) => sudo([process.execPath, `ops/${name}.mjs`, ...
 const asFactory = (...args) => sudo(["-u", FACTORY, "-H", ...args], { cwd: "/" });
 const assertRan = (result, what) => assert.equal(result.status, 0, `${what}\n${result.stdout}\n${result.stderr}`);
 const git = (...args) => execFileSync("git", args, { cwd: REPO, encoding: "utf8" }).trim();
+// No ssh-agent: the copy uses its own test key alone, never keys a forwarded agent may hold (DEV-D10).
+const { SSH_AUTH_SOCK: _agentSocket, ...OWN_KEYS_ONLY } = process.env;
+// The scripts that run as the user (create-vm, provision-vm, build-base-image): agent plays the user (DEV-D10).
+const asUser = (name, ...args) => spawnSync(process.execPath, [`ops/${name}.mjs`, ...args], { cwd: REPO, encoding: "utf8", env: OWN_KEYS_ONLY, maxBuffer: 64 * 1024 * 1024 });
+const virsh = (...args) => spawnSync("virsh", ["--connect", LIBVIRT_URI, ...args], { encoding: "utf8" });
 
 // DEV-D7: one step per test; after a failed step the rest is skipped, never run on a half-built copy.
 let failedStep = null;
@@ -162,4 +175,361 @@ step("DEV-R7: the VM firewall loads in the copy, and a second run plans nothing"
 
 step("DEV-R7: agent's SSH still works with the VM firewall loaded", async () => {
   await assertAgentKeepsSsh();
+});
+
+// ---- DEV-S4: a test VM under the copy ----
+
+const POOL_DIR = "/var/lib/nbs-test-pool";
+const USER_KEY = join(homedir(), ".ssh", "id_ed25519");
+const PUSH_KEY = join(homedir(), ".ssh", "nbs_push.pub");
+const CHEZMOI_DIR = join(homedir(), ".local", "share", "chezmoi");
+const vm = vmName(project.name);
+let poolPath;
+let testVm;
+
+// A command in the test VM as agent, over SSH with the copy's user key and the host key create-vm recorded.
+const inTestVm = (command) =>
+  spawnSync("ssh", [...vmSshOptions(testVm.knownHosts), "-o", "IdentitiesOnly=yes", "-i", USER_KEY, `agent@${testVm.address}`, command], {
+    encoding: "utf8",
+    env: OWN_KEYS_ONLY,
+    timeout: 5 * 60 * 1000,
+  });
+const domainState = () => virsh("domstate", vm).stdout.trim();
+const waitFor = async (what, check, minutes) => {
+  const deadline = Date.now() + minutes * 60 * 1000;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+  }
+  assert.fail(`${what}: not within ${minutes} min`);
+};
+// One nested VM at a time (DEV-Q1): a build VM left by an interrupted run is transient, so destroying it removes it.
+const stopStrayBuildVms = () => {
+  const running = virsh("list", "--name").stdout.split("\n").map((name) => name.trim()).filter(Boolean);
+  for (const name of running.filter((name) => name.startsWith("nbs-build-"))) assertRan(virsh("destroy", name), `destroy ${name}`);
+};
+const keyOf = (file) => readFileSync(file, "utf8").split(" ")[1];
+// The test VM and everything create-vm made for it, so that create-vm runs on every run, from the newest image (DEV-D12).
+const removeTestVm = (paths) => {
+  if (virsh("dominfo", vm).status === 0) {
+    if (domainState() !== "shut off") virsh("destroy", vm);
+    assertRan(virsh("undefine", vm, "--remove-all-storage"), `undefine ${vm}`);
+  }
+  // Its push key leaves the gate with it: the copy's authorized_keys keeps only live VMs' keys.
+  if (existsSync(paths.pushKey)) {
+    const drop = `const fs=require("fs");const f=process.argv[1];fs.writeFileSync(f,fs.readFileSync(f,"utf8").split("\\n").filter(l=>!l.includes(process.argv[2])).join("\\n"))`;
+    if (existsSync(AUTHORIZED_KEYS) || sudo(["test", "-f", AUTHORIZED_KEYS]).status === 0) assertRan(sudo([process.execPath, "-e", drop, AUTHORIZED_KEYS, keyOf(paths.pushKey)]), "drop the old push key");
+  }
+  assertRan(sudo(["rm", "-rf", paths.disk, paths.seedDir, paths.seedIso, paths.pushKey, paths.knownHosts]), "remove the old VM's files");
+};
+const shutDownTestVm = async () => {
+  if (domainState() !== "running") return;
+  virsh("shutdown", vm);
+  const deadline = Date.now() + 2 * 60 * 1000;
+  while (Date.now() < deadline && domainState() === "running") await new Promise((resolve) => setTimeout(resolve, 3000));
+  if (domainState() === "running") virsh("destroy", vm);
+};
+
+step("DEV-R8, DEV-D10: the copy's user key is a test key of its own, never the dev VM's push key", () => {
+  const comment = "nbs test-host copy (test key)";
+  if (!existsSync(USER_KEY)) assertRan(spawnSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", USER_KEY], { encoding: "utf8" }), "ssh-keygen");
+  // Only the chain's own test key: a key someone put there is never sent into a test VM.
+  assert.ok(existsSync(`${USER_KEY}.pub`), `${USER_KEY}.pub is missing`);
+  assert.equal(readFileSync(`${USER_KEY}.pub`, "utf8").trim().split(" ").slice(2).join(" "), comment, `${USER_KEY} is not the copy's test key: move it away, then run again`);
+  const key = keyOf(`${USER_KEY}.pub`);
+  // The private key is the one its .pub names.
+  const derived = spawnSync("ssh-keygen", ["-y", "-f", USER_KEY], { encoding: "utf8" });
+  assertRan(derived, "ssh-keygen -y");
+  assert.equal(derived.stdout.split(" ")[1], key, `${USER_KEY} doesn't match its .pub`);
+  if (existsSync(PUSH_KEY)) assert.notEqual(key, readFileSync(PUSH_KEY, "utf8").split(" ")[1], "the copy's user key is the dev VM's push key");
+});
+
+step("DEV-D8: the copy's libvirt pool exists, active and writable by the user", () => {
+  if (virsh("pool-info", config.libvirtPool).status !== 0) {
+    assertRan(sudo(["install", "-d", "-o", "agent", "-g", "agent", "-m", "755", POOL_DIR]), "pool folder");
+    assertRan(virsh("pool-define-as", config.libvirtPool, "dir", "--target", POOL_DIR), "pool-define-as");
+  }
+  if (!/^State:\s+running$/m.test(virsh("pool-info", config.libvirtPool).stdout)) assertRan(virsh("pool-start", config.libvirtPool), "pool-start");
+  assertRan(virsh("pool-autostart", config.libvirtPool), "pool-autostart");
+  poolPath = parsePoolPath(virsh("pool-dumpxml", config.libvirtPool).stdout);
+  assert.ok(poolPath, "the pool has no folder");
+  assertRan(spawnSync("test", ["-w", poolPath]), `${poolPath} writable`);
+});
+
+step("DEV-D9: the copy's dotfiles source is a git repo holding the dev VM's chezmoi files, committed", () => {
+  assert.ok(config.dotfilesSource, "the copy's host file names no dotfiles.source");
+  const source = resolve(config.dotfilesSource);
+  // Its content is replaced below: never anywhere but the copy's own folder, links resolved.
+  const own = join(homedir(), ".local", "share", "nbs-test-host");
+  assert.ok(source.startsWith(own + sep), `${source} is not the copy's dotfiles folder`);
+  mkdirSync(source, { recursive: true });
+  const real = realpathSync(source);
+  assert.ok(real.startsWith(realpathSync(own) + sep), `${source} leads to ${real}, outside the copy's folder`);
+  assert.ok(real !== realpathSync(CHEZMOI_DIR) && !real.startsWith(realpathSync(CHEZMOI_DIR) + sep), `${source} is the chezmoi folder`);
+  const inSource = (...args) => spawnSync("git", args, { cwd: source, encoding: "utf8" });
+  if (!existsSync(join(source, ".git"))) assertRan(inSource("init", "--quiet"), "git init");
+  // The chezmoi folder's files as they are: added, never the folder itself changed.
+  for (const name of readdirSync(source)) if (name !== ".git") rmSync(join(source, name), { recursive: true, force: true });
+  for (const name of readdirSync(CHEZMOI_DIR)) if (name !== ".git") cpSync(join(CHEZMOI_DIR, name), join(source, name), { recursive: true });
+  assertRan(inSource("add", "--all"), "git add");
+  if (inSource("status", "--porcelain").stdout.trim()) {
+    assertRan(inSource("-c", "user.name=nbs test host", "-c", "user.email=test-host@nbs.invalid", "commit", "--quiet", "-m", "dotfiles of the nbs dev VM"), "git commit");
+  }
+  assert.equal(inSource("status", "--porcelain").stdout.trim(), "");
+});
+
+// DEV-Q7: what goes into a base image; an image built from a commit where these were the same is reused.
+const IMAGE_SOURCES = [
+  "ops/build-base-image.mjs",
+  "ops/lib/base-image-content.mjs",
+  "ops/lib/base-image-plan.mjs",
+  "ops/lib/layout.mjs",
+  "ops/lib/libvirt.mjs",
+  "config/defaults.json",
+  `config/hosts/${HOST_NAME}.json`,
+  "skills/director",
+];
+const imageUpToDate = (image) => {
+  if (image === null) return false;
+  const manifest = JSON.parse(readFileSync(join(poolPath, image.replace(/\.qcow2$/, ".json")), "utf8"));
+  const commit = manifest.repo?.commit;
+  // Commit to commit: what the image records (IMG-R14), against HEAD; and the dotfiles' commit (DEV-D9).
+  const dotfiles = spawnSync("git", ["rev-parse", "HEAD"], { cwd: config.dotfilesSource, encoding: "utf8" }).stdout.trim();
+  return Boolean(commit) && manifest.dotfiles?.commit === dotfiles && spawnSync("git", ["diff", "--quiet", commit, "HEAD", "--", ...IMAGE_SOURCES], { cwd: REPO }).status === 0;
+};
+
+step("DEV-R7, DEV-Q7: the copy has a base image of the current image code: built when there is none, reused otherwise", async () => {
+  if (!imageUpToDate(newestBaseImage(readdirSync(poolPath)))) {
+    // One nested VM at a time: a test VM left running by a failed run goes down before the build VM starts.
+    await shutDownTestVm();
+    stopStrayBuildVms();
+    assertRan(asUser("build-base-image"), "build-base-image");
+  }
+  const image = newestBaseImage(readdirSync(poolPath));
+  assert.ok(image, "no base image in the pool after the build");
+  assert.ok(existsSync(join(poolPath, image.replace(/\.qcow2$/, ".json"))), `${image}: no manifest`);
+});
+
+step("DEV-R7: create-vm creates the test project's VM from the newest base image, and it runs", async () => {
+  const paths = vmPaths(poolPath, project.name);
+  stopStrayBuildVms();
+  removeTestVm(paths);
+  assertRan(asUser("create-vm", project.name), "create-vm");
+  await waitFor(`${vm} address`, () => domainAddress(vm) !== null, 5);
+  testVm = { address: domainAddress(vm), knownHosts: paths.knownHosts, pushKey: paths.pushKey };
+  assert.ok(existsSync(paths.pushKey), `${paths.pushKey}: create-vm saved no push key`);
+  await waitFor(`SSH to ${vm}`, () => inTestVm("true").status === 0, 5);
+  // DEV-R8: the test VM's agent trusts the copy's user key, not the dev VM's push key.
+  const authorized = inTestVm("cat ~/.ssh/authorized_keys").stdout;
+  assert.ok(authorized.includes(keyOf(`${USER_KEY}.pub`)));
+  if (existsSync(PUSH_KEY)) assert.ok(!authorized.includes(keyOf(PUSH_KEY)));
+});
+
+step("DEV-R7: authorize-vm lets the test VM's push key reach the gate, and a second run plans nothing", () => {
+  assertRan(script("authorize-vm", project.name), "authorize-vm");
+  assertNothingToDo("authorize-vm", [project.name]);
+  const authorized = sudo(["cat", AUTHORIZED_KEYS]);
+  assertRan(authorized, AUTHORIZED_KEYS);
+  assert.ok(authorized.stdout.includes(readFileSync(testVm.pushKey, "utf8").split(" ")[1]), "the test VM's push key is not authorized");
+  // DEV-R8: the dev VM's own push key never reaches the copy's gate.
+  if (existsSync(PUSH_KEY)) assert.ok(!authorized.stdout.includes(readFileSync(PUSH_KEY, "utf8").split(" ")[1]), "the dev VM's push key is in the copy");
+});
+
+step("DEV-R7: provision-vm clones the project in the test VM from the bare repo, and stops only at the Claude login", () => {
+  const result = asUser("provision-vm", project.name);
+  // No Claude login in a test VM: provision-vm still exits 0, every step done but that one.
+  assertRan(result, "provision-vm");
+  assert.match(result.stdout, /^Provisioned, except the Claude login/m, result.stdout);
+  // The checkout fetches main through the gate (a rerun keeps its clone, possibly on another branch).
+  const remote = inTestVm(`git -C ~/${project.name} ls-remote origin refs/heads/main`);
+  assertRan(remote, "ls-remote in the test VM");
+  const main = asFactory("git", `--git-dir=${bareRepo}`, "rev-parse", "refs/heads/main");
+  assert.equal(remote.stdout.split(/\s/)[0], main.stdout.trim());
+});
+
+// The gate refuses deletions: factory removes the test branches locally, this run's and any an earlier one left.
+const removeGateBranches = () => {
+  const refs = asFactory("git", `--git-dir=${bareRepo}`, "for-each-ref", "--format=%(refname)", "refs/heads/test/gate-*").stdout.split("\n").filter(Boolean);
+  for (const ref of refs) assertRan(asFactory("git", `--git-dir=${bareRepo}`, "update-ref", "-d", ref), `delete ${ref}`);
+  // A pattern matches whole path components unless globbed: checked, so a silent miss can't return.
+  assert.equal(asFactory("git", `--git-dir=${bareRepo}`, "for-each-ref", "refs/heads/test/").stdout.trim(), "", "test branches left in the bare repo");
+};
+let gateBranch;
+
+step("DEV-R7: from the test VM, a branch of an allowed type goes through the gate and main is refused", () => {
+  removeGateBranches();
+  const branch = `test/gate-${Date.now()}`;
+  const commit = [
+    `cd ~/${project.name}`,
+    "git fetch --quiet origin",
+    `git switch --quiet -c ${branch} origin/main`,
+    `git -c user.name=nbs-test -c user.email=test@nbs.invalid commit --quiet --allow-empty -m "test: gate"`,
+  ].join(" && ");
+  assertRan(inTestVm(commit), "commit in the test VM");
+  assertRan(inTestVm(`cd ~/${project.name} && git push --quiet origin ${branch}`), "push through the gate");
+  const pushed = asFactory("git", `--git-dir=${bareRepo}`, "rev-parse", `refs/heads/${branch}`);
+  assertRan(pushed, "the branch in the bare repo");
+  assert.equal(pushed.stdout.trim(), inTestVm(`git -C ~/${project.name} rev-parse HEAD`).stdout.trim());
+  const mainBefore = asFactory("git", `--git-dir=${bareRepo}`, "rev-parse", "refs/heads/main").stdout.trim();
+  const refused = inTestVm(`cd ~/${project.name} && git push origin HEAD:main`);
+  assert.notEqual(refused.status, 0, "the gate let main through");
+  assert.match(refused.stderr, /factory: refused: refs\/heads\/main/, refused.stderr);
+  // main as it was: the checkout may have moved since it was seeded.
+  assert.equal(asFactory("git", `--git-dir=${bareRepo}`, "rev-parse", "refs/heads/main").stdout.trim(), mainBefore);
+  gateBranch = branch;
+});
+
+// HRLY-S1: the copy's review queue, written by a pass run as factory, lists the branch the test VM pushed.
+const systemctl = (...args) => spawnSync("systemctl", args, { encoding: "utf8" }).stdout.trim();
+
+step("HRLY-R1, HRLY-R4, HRLY-R5: an hourly pass as factory, by hand and by its service, writes to-review.md, listing the branch pushed from the test VM", () => {
+  // HRLY-R5: install-host enabled and started the timer.
+  assert.equal(systemctl("is-enabled", "nbs-hourly.timer"), "enabled");
+  assert.equal(systemctl("is-active", "nbs-hourly.timer"), "active");
+  // The timer's own passes would take the lock or write the queue during the checks: held off for the step.
+  assertRan(sudo(["systemctl", "stop", "nbs-hourly.timer"]), "stop the timer");
+  // The restart is checked after the step, so its failure never hides the step's own.
+  let restarted;
+  try {
+    checkHourlyPassesAndEngine();
+  } finally {
+    restarted = sudo(["systemctl", "start", "nbs-hourly.timer"]);
+  }
+  assertRan(restarted, "start the timer again");
+  assert.equal(systemctl("is-active", "nbs-hourly.timer"), "active");
+  removeGateBranches();
+});
+
+const checkHourlyPassesAndEngine = () => {
+  // A pass the timer started just before is let finish (at most a minute: the copy's queue is small).
+  for (let waited = 0; systemctl("is-active", "nbs-hourly.service") === "activating"; waited += 1) {
+    assert.ok(waited < 60, `nbs-hourly.service still running after 60 s: ${systemctl("status", "nbs-hourly.service")}`);
+    spawnSync("sleep", ["1"]);
+  }
+  // factory can't enter agent's home: by hand too, the pass runs from the installed engine (HRLY-D4), with the
+  // factory's own Node (ADR-0004).
+  assertRan(asFactory(NODE_BIN, join(ENGINE_LINK, "ops", "hourly.mjs")), "hourly pass as factory");
+  const queue = asFactory("cat", join(config.root, "index", "to-review.md"));
+  assertRan(queue, "read to-review.md");
+  assert.ok(queue.stdout.split("\n").some((line) => line.startsWith(`| ${gateBranch} | 1 |`)), queue.stdout);
+  // HRLY-R5, HRLY-D4: install-host installed the engine, the service and its timer; the service runs a pass.
+  // The engine: root's, readable by factory, not writable by it (nor /opt/nbs above it).
+  const engine = realpathSync(ENGINE_LINK);
+  assert.equal(sudo(["stat", "-c", "%U", engine]).stdout.trim(), "root");
+  assert.equal(asFactory("test", "-r", join(engine, "ops", "hourly.mjs")).status, 0, "factory can't read the engine");
+  for (const path of [engine, join(engine, "ops"), join(engine, "ops", "hourly.mjs"), OPT_BASE]) assert.notEqual(asFactory("test", "-w", path).status, 0, `factory can write ${path}`);
+  assertRan(asFactory("rm", "-f", join(config.root, "index", "to-review.md")), "clear the queue");
+  assertRan(sudo(["systemctl", "start", "nbs-hourly.service"]), "start nbs-hourly.service");
+  assert.equal(systemctl("show", "nbs-hourly.service", "--property=Result", "--value"), "success");
+  const fromService = asFactory("cat", join(config.root, "index", "to-review.md"));
+  assertRan(fromService, "to-review.md written by the service");
+  assert.ok(fromService.stdout.split("\n").some((line) => line.startsWith(`| ${gateBranch} | 1 |`)), fromService.stdout);
+  // HRLY-R1: anyone but factory is refused before any change.
+  const refused = spawnSync(process.execPath, ["ops/hourly.mjs"], { cwd: REPO, encoding: "utf8" });
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /sudo -u factory/);
+};
+
+// DEV-D11: a stand-in for a LAN machine, in a network namespace of the dev VM joined by a veth pair: traffic to it
+// goes through the copy's forward rules (VM-R5: nothing to the LAN) and never leaves the dev VM. Removed after the run.
+const LAN = { namespace: "nbs-test-lan", device: "nbs-test-lan0", address: "10.254.0.1", peer: "10.254.0.2", port: 7777 };
+// The namespace's processes stopped, then the namespace (and its veth pair) deleted: also after a crashed run.
+const removeLan = () => {
+  const pids = sudo(["ip", "netns", "pids", LAN.namespace]).stdout.split(/\s+/).filter(Boolean);
+  if (pids.length) sudo(["kill", ...pids]);
+  sudo(["ip", "netns", "delete", LAN.namespace]);
+};
+const lanStandIn = () => {
+  removeLan();
+  const inNamespace = (...args) => sudo(["ip", "netns", "exec", LAN.namespace, ...args]);
+  for (const args of [
+    ["ip", "netns", "add", LAN.namespace],
+    ["ip", "link", "add", LAN.device, "type", "veth", "peer", "name", "lan1", "netns", LAN.namespace],
+    ["ip", "addr", "add", `${LAN.address}/30`, "dev", LAN.device],
+    ["ip", "link", "set", LAN.device, "up"],
+  ]) assertRan(sudo(args), args.join(" "));
+  // Its default route answers any source, NATed or not: a forwarded connection always completes.
+  for (const args of [["ip", "addr", "add", `${LAN.peer}/30`, "dev", "lan1"], ["ip", "link", "set", "lan1", "up"], ["ip", "link", "set", "lo", "up"], ["ip", "route", "add", "default", "via", LAN.address]]) assertRan(inNamespace(...args), args.join(" "));
+  // A listener in the namespace that counts its connections in a file.
+  const count = join(mkdtempSync("/tmp/nbs-lan-"), "count");
+  const server = `let n=0;require("net").createServer(s=>{n++;require("fs").writeFileSync(${JSON.stringify(count)},String(n));s.destroy()}).listen(${LAN.port},${JSON.stringify(LAN.peer)})`;
+  const child = spawn("sudo", ["-n", "ip", "netns", "exec", LAN.namespace, process.execPath, "-e", server], { stdio: "ignore", detached: true });
+  return {
+    reachableFromDevVm: () => {
+      for (let tries = 0; tries < 10; tries++) {
+        if (spawnSync("timeout", ["2", "bash", "-c", `</dev/tcp/${LAN.peer}/${LAN.port}`]).status === 0) return true;
+        spawnSync("sleep", ["0.5"]);
+      }
+      return false;
+    },
+    connections: () => (existsSync(count) ? Number(readFileSync(count, "utf8")) : 0),
+    remove: () => {
+      child.unref();
+      removeLan();
+      sudo(["rm", "-rf", dirname(count)]);
+    },
+  };
+};
+let lan;
+let lanStarted = false;
+after(() => {
+  if (lan) lan.remove();
+  else if (lanStarted) removeLan();
+});
+// The copy's forward rule for blocked ranges (VM-R5), by its packet counter: proof that this rule, not another
+// filter of the dev VM, dropped the connection.
+const blockedDrops = () => {
+  const chain = sudo(["nft", "list", "chain", "inet", "nbs_vm", "forward"]);
+  assertRan(chain, "nft list chain");
+  const packets = chain.stdout.match(/ip daddr @blocked counter packets (\d+)/)?.[1];
+  assert.ok(packets !== undefined, `no counted drop of @blocked in the copy's forward chain:\n${chain.stdout}`);
+  return Number(packets);
+};
+
+step("DEV-R7, DEV-D11: from the test VM, the Internet and SSH to the bridge are reached; the host's other ports and the LAN are not", async () => {
+  lanStarted = true;
+  lan = lanStandIn();
+  // A listener of this test on every address: refused destinations aim at it, never outside the dev VM.
+  const reached = [];
+  const listener = createServer((socket) => {
+    reached.push(socket.localAddress);
+    socket.destroy();
+  });
+  await new Promise((resolve) => listener.listen(0, "0.0.0.0", resolve));
+  const { port } = listener.address();
+  // ssh's own failure (255) is never read as a refused destination.
+  const tcp = (host, to) => {
+    const result = inTestVm(`timeout 5 bash -c '</dev/tcp/${host}/${to}' 2>/dev/null`);
+    assert.notEqual(result.status, 255, `ssh to the test VM failed: ${result.stderr}`);
+    return result.status === 0;
+  };
+  try {
+    assert.ok(tcp(INNER_NETWORK.address, 22), "SSH to the bridge is refused");
+    assertRan(inTestVm("curl -sS -o /dev/null --max-time 20 https://deb.debian.org/"), "the Internet from the test VM");
+    const own = ownAddress();
+    // The host itself (input path): only SSH on the bridge.
+    assert.ok(!tcp(INNER_NETWORK.address, port), `bridge port ${port} reached`);
+    assert.ok(!tcp(own, port), `${own}:${port} (the copy's host on its outer address) reached`);
+    assert.ok(!tcp(own, 22), `${own}:22 (the copy's host SSH on its outer address) reached`);
+    // The listener's callbacks run once the event loop turns (tcp() blocks it).
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    assert.deepEqual(reached, []);
+    // The LAN (forward path): a private address that only exists inside the dev VM (DEV-D11).
+    assert.ok(lan.reachableFromDevVm(), "control: the LAN stand-in can't be reached even from the dev VM");
+    await waitFor("the control connection counted", () => lan.connections() > 0, 1);
+    const counted = lan.connections();
+    const dropsBefore = blockedDrops();
+    assert.ok(!tcp(LAN.peer, LAN.port), `${LAN.peer}:${LAN.port} (the LAN stand-in) reached`);
+    assert.ok(blockedDrops() > dropsBefore, "the connection to the LAN stand-in was not dropped by the copy's forward rule");
+    assert.equal(lan.connections(), counted, "the LAN stand-in got a connection from the test VM");
+  } finally {
+    listener.close();
+  }
+});
+
+// After a failed step the test VM is left running, to look into; this step shuts it down, or the next run before a
+// base image build (one nested VM at a time).
+step("DEV-R7: the test VM shuts down at the end, its memory back for the next run", async () => {
+  await shutDownTestVm();
+  assert.equal(domainState(), "shut off");
 });
