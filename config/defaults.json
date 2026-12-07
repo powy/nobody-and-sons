@@ -42,5 +42,11 @@
     "memoryGiB": 4,
     "diskGiB": 40
   },
+  "prune": {
+    "baseImages": {
+      "keepNewest": 1,
+      "buildFreeGiB": 14
+    }
+  },
   "projects": {}
 }

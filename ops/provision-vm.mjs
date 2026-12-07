@@ -158,6 +158,7 @@ const applyAction = async (action, logFile) => {
     case "authorizeLogKeys":
     case "writeManagedSettings":
     case "removeBlockReads":
+    case "trustFolders":
     case "writeDefaultGoals":
     case "initDirectorRepo": {
       const { status } = await inVm(action, logFile);

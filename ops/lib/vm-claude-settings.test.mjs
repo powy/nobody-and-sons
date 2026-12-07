@@ -36,3 +36,26 @@ test("IMG-R15, VM-R11: env-guard's check asks about one command that needs appro
   assert.equal(GUARD_SAMPLE_COMMAND, "npm config set registry https://registry.invalid");
   assert.deepEqual(GUARD_DECISIONS, ["deny", "ask", "allow", "missing", "error"]);
 });
+
+// VM-R15: the folders trusted in Claude Code's per-user state (~/.claude.json).
+test("VM-R15: withTrustedFolders marks each folder trusted and keeps everything else; the input is not changed", async () => {
+  const { withTrustedFolders, trustsFolders } = await import("./vm-claude-settings.mjs");
+  const state = { numStartups: 3, projects: { "/home/agent/shop": { allowedTools: ["Read"], hasTrustDialogAccepted: false }, "/home/agent/other": { x: 1 } } };
+  const copy = structuredClone(state);
+  const trusted = withTrustedFolders(state, ["/home/agent/shop", "/home/agent/director/shop"]);
+  assert.deepEqual(state, copy, "input unchanged");
+  assert.deepEqual(trusted, {
+    numStartups: 3,
+    projects: {
+      "/home/agent/shop": { allowedTools: ["Read"], hasTrustDialogAccepted: true },
+      "/home/agent/other": { x: 1 },
+      "/home/agent/director/shop": { hasTrustDialogAccepted: true },
+    },
+  });
+  assert.equal(trustsFolders(trusted, ["/home/agent/shop", "/home/agent/director/shop"]), true);
+  assert.equal(trustsFolders(state, ["/home/agent/shop"]), false);
+  assert.equal(trustsFolders({}, ["/home/agent/shop"]), false);
+  assert.deepEqual(withTrustedFolders({}, ["/a"]), { projects: { "/a": { hasTrustDialogAccepted: true } } });
+  assert.deepEqual(withTrustedFolders({ projects: null }, ["/a"]), { projects: { "/a": { hasTrustDialogAccepted: true } } });
+  assert.equal(trustsFolders({ projects: null }, ["/a"]), false);
+});

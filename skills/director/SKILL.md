@@ -46,7 +46,8 @@ This replaces the "When to stop" list of the personal instructions for the whole
 
 ## Default rules (goals.md may add to them)
 - Use the workflow of the personal instructions as usual: the feature skill for features, the slice skill for each PR-sized piece. The only differences are the gates and the stops above.
-- One branch per piece of work (`feat/…`, `fix/…`), from `main`, or from the unmerged branch it builds on (say so in progress). Small commits. **Never push.**
+- One branch per piece of work (`feat/…`, `fix/…`), from `main`, or from the unmerged branch it builds on (say so in progress). **Never push.**
+- Every commit stays in `main`'s history once merged: one coherent change per commit, its message per the project's commit rules (title, then what and why, references). No `fix`, `wip` or `address review` commits: say what was wrong and what changed. To bring in `main`, merge it; never rebase.
 - Before calling something done, run the project's checks (its AGENTS.md or package scripts: lint, tests).
 - Test keys only. Never use or ask for production or staging secrets, and never connect to production or staging services. Use local services (Docker, test environments of external APIs).
 - "Switched off until ready" means behind a flag or setting that is off by default.
