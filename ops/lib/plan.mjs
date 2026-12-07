@@ -38,6 +38,17 @@ export const planPath = (desired, observed) => {
   return { ...emptyPlan(), actions: [{ type: "fixOwnerMode", path: desired.path, kind: desired.kind, owner: desired.owner, group: desired.group, mode: desired.mode, from: ownership(observed) }] };
 };
 
+/**
+ * Plans a root-owned text file (644) the script writes whole: created when missing, replaced when its text
+ * differs. Only read as text, so its owner and mode are not observed.
+ * @param {string|null|undefined} observedText null when missing, undefined when unreadable
+ */
+export const planRootTextFile = (path, content, observedText) => {
+  const desired = { path, kind: "file", owner: "root", group: "root", mode: 0o644, content };
+  if (observedText === null || observedText === undefined) return { ...emptyPlan(), actions: [{ type: "createFile", ...desired }] };
+  return observedText === content ? emptyPlan() : { ...emptyPlan(), actions: [{ type: "replaceFile", ...desired }] };
+};
+
 /** One line describing an action, for the printed plan. */
 export const describeAction = (action) => {
   switch (action.type) {
@@ -85,6 +96,10 @@ export const describeAction = (action) => {
       return `check the new rules without loading them (nft --check --file ${action.path}.new), then put them in place`;
     case "daemonReload":
       return "make systemd read the new unit: systemctl daemon-reload";
+    case "installEngine":
+      return `copy the engine (${action.files.length} files of ops/ and config/, regular files only, never through a link) from ${action.source} into ${action.staging}, check its digest, set folders ${octal(action.dirMode)} and files ${octal(action.fileMode)}, rename it to ${action.target}`;
+    case "enableTimer":
+      return `start ${action.unit} now and at every boot: systemctl enable --now ${action.unit}`;
     case "enableUnit":
       return `start ${action.unit} at every boot, required by libvirtd: systemctl reenable ${action.unit}`;
     case "restartUnit":
