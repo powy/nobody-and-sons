@@ -127,3 +127,21 @@ export const gateDecision = (settings, quota, now, { nextProbeAt } = {}) => {
   ];
   return { go: holds.length === 0, holds, weeklyPacePercent: pace };
 };
+
+/**
+ * DIR-R11: the status of the last rate_limit_event of a session's output (`allowed`, or the subscription's refusal),
+ * whatever windows it carries; undefined without one. A refused session waits for the reset instead of failing.
+ */
+export const lastRateLimitStatus = (text) =>
+  text
+    .split("\n")
+    .map((line) => {
+      try {
+        const parsed = JSON.parse(line);
+        return parsed?.type === "rate_limit_event" ? parsed.rate_limit_info?.status : undefined;
+      } catch {
+        return undefined;
+      }
+    })
+    .filter((status) => typeof status === "string")
+    .at(-1);

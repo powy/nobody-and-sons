@@ -1,9 +1,78 @@
-// The director's tasks (spec docs/specs/DIR-director.md, DIR-R4, R11, R14, R15). Contract only: built after the red
-// tests.
-const notYet = () => {
-  throw new Error("not built yet");
+// The director's tasks (spec docs/specs/DIR-director.md, DIR-R4, R11, R14, R15; contract "Task state files"): which
+// roadmap item comes next, and the life of a task's attempts. Pure: the loop reads and writes the files.
+
+/** DIR-R4, R14, R15: the next item: { kind: "item", item }, { kind: "stop", reason }, or { kind: "none", why }. */
+export const nextItem = (items, tasks, merged) => {
+  const skipped = { done: 0, blocked: 0, merge: 0 };
+  for (const item of items) {
+    if (item.stop) return { kind: "stop", reason: item.reason };
+    const state = tasks[item.id]?.state;
+    if (state === "done") skipped.done += 1;
+    else if (state === "blocked") skipped.blocked += 1;
+    else if (!item.after.every((id) => merged.has(id))) skipped.merge += 1;
+    else return { kind: "item", item };
+  }
+  return { kind: "none", why: `nothing left: ${skipped.done} done, ${skipped.blocked} blocked, ${skipped.merge} waiting for a merge` };
 };
-export const nextItem = notYet;
-export const startAttempt = notYet;
-export const judgeAttempt = notYet;
-export const endAttempt = notYet;
+
+/** DIR-R11: a new attempt of the item's task (a new task when there is none), running. */
+export const startAttempt = (task, item, { now, session, pid }) => ({
+  id: item.id,
+  branch: item.branch,
+  ...(task?.question ? { question: task.question } : {}),
+  ...task,
+  state: "running",
+  attempts: [...(task?.attempts ?? []), { startedAt: now.toISOString(), session, pid }],
+});
+
+const HOUR_MS = 3_600_000;
+
+/** The session's answer, judged: { result, reason, question? }, a failure saying what was wrong. */
+const readAnswer = (text) => {
+  if (text === undefined) return { result: "failed", reason: "the session ended without its answer (tasks/<id>.outcome.json)" };
+  let answer;
+  try {
+    answer = JSON.parse(text);
+  } catch {
+    return { result: "failed", reason: "the session's answer is not JSON" };
+  }
+  const summary = typeof answer?.summary === "string" ? answer.summary : "";
+  if (answer?.outcome === "done") return { result: "done", reason: summary };
+  if (answer?.outcome === "blocked") {
+    return typeof answer.question === "string" && answer.question.trim()
+      ? { result: "blocked", reason: summary, question: answer.question }
+      : { result: "failed", reason: "the session's answer is blocked without a question" };
+  }
+  return { result: "failed", reason: "the session's answer has no outcome done or blocked" };
+};
+
+/**
+ * DIR-R11: how the running attempt stands: null while its session lives within its time; else its result: stopped
+ * (a stop request), failed (past the time limit, or no good answer), quota (ended by the subscription's limit), done
+ * or blocked (its answer).
+ */
+export const judgeAttempt = ({ task, now, alive, taskHours, quotaRefused, stopRequested, outcomeText }) => {
+  if (stopRequested) return { result: "stopped", reason: "a stop was requested" };
+  const started = new Date(task.attempts.at(-1).startedAt);
+  if (alive && now - started > taskHours * HOUR_MS) return { result: "failed", reason: `the session ran past ${taskHours} hours` };
+  if (alive) return null;
+  const answer = readAnswer(outcomeText);
+  // A valid answer wins over a quota refusal: the work is done or the question asked.
+  if (quotaRefused && answer.result === "failed") return { result: "quota", reason: "the subscription's limit ended the session" };
+  return answer;
+};
+
+const FAILED = "failed";
+
+/** DIR-R11: the task once its running attempt ended; failed attempts beyond maxAttempts block it with a question. */
+export const endAttempt = (task, { now, result, reason, question }, maxAttempts) => {
+  const attempts = [...task.attempts.slice(0, -1), { ...task.attempts.at(-1), endedAt: now.toISOString(), result, reason }];
+  const failures = attempts.filter((attempt) => attempt.result === FAILED);
+  if (result === "done") return { ...task, attempts, state: "done" };
+  if (result === "blocked") return { ...task, attempts, state: "blocked", question };
+  if (result === FAILED && failures.length >= maxAttempts) {
+    const what = failures.map((attempt, index) => `attempt ${index + 1}: ${attempt.reason}`).join("; ");
+    return { ...task, attempts, state: "blocked", question: `${failures.length} attempts failed (${what}). What should change before it is tried again?` };
+  }
+  return { ...task, attempts, state: "waiting" };
+};

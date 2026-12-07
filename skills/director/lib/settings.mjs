@@ -6,12 +6,19 @@ export const DEFAULT_SETTINGS = Object.freeze({
   maxConcurrentTasks: 1,
   keepGoing: false,
   unreviewedLimit: 20,
+  // DIR-R11 (S2a): a session's time limit in hours, failed attempts before a task is blocked, and the shell command
+  // that checks a done branch before its push (null: the session's own done is enough, DIR-D13).
+  taskHours: 3,
+  maxAttempts: 2,
+  checkCommand: null,
 });
 
 const isPlainObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 const isPercent = (value) => typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 100;
 const isWholeFrom = (minimum) => (value) => Number.isInteger(value) && value >= minimum;
 const isBoolean = (value) => typeof value === "boolean";
+const isPositive = (value) => typeof value === "number" && Number.isFinite(value) && value > 0;
+const isCommandOrNull = (value) => value === null || (typeof value === "string" && value.trim() !== "");
 
 const PERCENT = { check: isPercent, expected: "a percentage from 0 to 100" };
 const QUOTA_KEYS = { fiveHourPercent: PERCENT, weekPercent: PERCENT, weeklyPacePercentPerDay: PERCENT };
@@ -19,6 +26,9 @@ const TOP_KEYS = {
   maxConcurrentTasks: { check: isWholeFrom(1), expected: "a whole number from 1" },
   keepGoing: { check: isBoolean, expected: "true or false" },
   unreviewedLimit: { check: isWholeFrom(0), expected: "a whole number from 0" },
+  taskHours: { check: isPositive, expected: "a number above 0" },
+  maxAttempts: { check: isWholeFrom(1), expected: "a whole number from 1" },
+  checkCommand: { check: isCommandOrNull, expected: "a shell command, or null" },
 };
 
 /** Every problem of `given` against `keys` (named under `prefix`). DIR-D9: unknown keys too, own keys only. */
