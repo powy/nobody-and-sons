@@ -9,7 +9,7 @@ export const TARGETS = ["base-images", "ui-runs"];
 
 /** The actions that remove files: each has the paths it removes and their bytes. */
 const REMOVALS = new Set(["removeImageFiles", "removeRunLogs"]);
-const isRemoval = (action) => REMOVALS.has(action.type);
+export const isRemoval = (action) => REMOVALS.has(action.type);
 
 /** prune's command line (PRN-R2). */
 export const parsePruneArgs = (args) => {
@@ -70,10 +70,10 @@ export const composePrune = (results) => {
   };
 };
 
-/** The folders prune never removes anything in (PRN-R10): the factory's root (its archive inside) and the personal logs. */
 /** PRN-R3: a real run holds the pool's lock only when it prunes the pool (base images); run logs aren't in it. */
 export const needsPoolLock = (only) => only.includes("base-images");
 
+/** The folders prune never removes anything in (PRN-R10): the factory's root (its archive inside) and the personal logs. */
 export const forbiddenFolders = (config, home) => [config.root, join(home, ".agent-workflow")];
 
 const removalsOf = (plan) => plan.actions.filter(isRemoval);

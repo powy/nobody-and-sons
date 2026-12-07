@@ -17,12 +17,15 @@ const stampOfStarted = (started) => started.replace(/Z$/, "").replaceAll(":", "-
  */
 export const runInProgress = (text, probe) => {
   if (text === null) return null;
+  // Without /proc, a live marker would look stale: the run it names would lose its protection (as the pool lock refuses).
+  if (!probe.bootId || probe.bootId === "unknown") return { error: "cannot read /proc to tell whether running.json is live" };
   let marker;
   try {
     marker = JSON.parse(text);
   } catch {
     return { error: "running.json is not valid JSON" };
   }
+  // The raw `started`: runningFromMarker appends words to it for a command a killed server left behind.
   return runningFromMarker(text, probe) ? { started: marker.started } : null;
 };
 
@@ -41,15 +44,16 @@ export const planRunLogs = (facts, { keepNewest, keepDays }, now) => {
   const runs = facts.files.filter((file) => RUN_FILE.test(file.name)).sort((a, b) => (a.name < b.name ? 1 : -1));
   const inProgress = facts.running ? stampOfStarted(facts.running.started) : null;
   const kept = (file, index) => index < keepNewest || now - msOf(file.name) < keepDays * DAY;
-  const going = runs.filter((file, index) => !kept(file, index) && startOf(file.name) !== inProgress).reverse();
-  const keptByRule = runs.filter(kept);
-  const held = runs.filter((file, index) => !kept(file, index) && startOf(file.name) === inProgress);
+  const beyondRule = runs.filter((file, index) => !kept(file, index));
+  const isInProgress = (file) => startOf(file.name) === inProgress;
+  const going = beyondRule.filter((file) => !isInProgress(file)).reverse();
+  const held = beyondRule.filter(isInProgress);
   const bytes = going.reduce((sum, file) => sum + file.bytes, 0);
   return {
     ...emptyPlan(),
     actions: going.length ? [{ type: "removeRunLogs", dir: facts.dir, paths: going.map((file) => `${facts.dir}/${file.name}`), bytes }] : [],
     notes: [
-      `kept ${keptByRule.length} run logs: the ${keepNewest} newest or younger than ${keepDays} days`,
+      `kept ${runs.length - beyondRule.length} run logs: the ${keepNewest} newest or younger than ${keepDays} days`,
       ...held.map((file) => `kept ${file.name}: in progress`),
       ...(going.length ? [`pruning frees about ${gib(bytes)}`] : []),
     ],

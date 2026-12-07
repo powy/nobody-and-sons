@@ -70,6 +70,8 @@ test("PRN-R5: the run in progress, from the interface's marker (UI-D10): a live 
   assert.equal(runInProgress(null, probe), null, "no marker: nothing runs");
   assert.equal(runInProgress(marker({ bootId: "other" }), probe), null, "a marker from another boot is stale");
   assert.deepEqual(runInProgress("{half", probe), { error: "running.json is not valid JSON" });
+  assert.deepEqual(runInProgress(marker({}), { ...probe, bootId: "unknown" }), { error: "cannot read /proc to tell whether running.json is live" }, "review: without /proc, a marker can't be judged");
+  assert.equal(runInProgress(null, { ...probe, bootId: "unknown" }), null, "no marker: nothing to judge");
   const leftBehind = { ...probe, startTimeOf: (pid) => (pid === 60 ? "600" : null) };
   assert.deepEqual(runInProgress(marker({ pgid: 60, pgidStart: "600" }), leftBehind), { started: "2026-12-07T11:00:00Z" }, "a command its killed server left behind still runs: its plain start");
 });

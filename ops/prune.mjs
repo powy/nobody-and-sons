@@ -1,18 +1,19 @@
 #!/usr/bin/env node
 // Prunes the factory's disks by the keep rules of the config's `prune` section (spec docs/specs/PRN-pruning.md).
-// Targets: base-images (IMG-R17 with prune.baseImages.keepNewest) and ui-runs (the interface's run logs, PRN-R5). A target that can't be read safely is not pruned
-// and fails the run; the others go on (PRN-D6). Runs as you, through libvirt (group libvirt), like build-base-image.
-// A real run that prunes base images holds the pool's lock (PRN-R3); a dry run changes nothing and takes no lock (PRN-D4). Each run writes its
-// report to <state>/nbs/prune/last.json (PRN-R7).
+// Targets: base-images (IMG-R17 with prune.baseImages.keepNewest) and ui-runs (the interface's run logs, PRN-R5). A
+// target that can't be read safely is not pruned and fails the run; the others go on (PRN-D6). Runs as you, through
+// libvirt (group libvirt), like build-base-image. A real run that prunes base images holds the pool's lock (PRN-R3,
+// PRN-D8); a dry run changes nothing and takes no lock (PRN-D4). Each run writes its report to
+// <state>/nbs/prune/last.json (PRN-R7).
 //
 // Usage: node ops/prune.mjs [--host <name>] [--dry-run] [--only <target>]
-import { realpathSync, statSync, statfsSync } from "node:fs";
+import { realpathSync, statfsSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { applyPoolAction, lockPool, observePrune } from "./lib/image-pool.mjs";
 import { describeAction, formatPlan } from "./lib/plan.mjs";
-import { TARGETS, composePrune, forbiddenFolders, needsPoolLock, parsePruneArgs, pruneReport, refusedReport, stateFolder } from "./lib/prune-plan.mjs";
+import { TARGETS, composePrune, forbiddenFolders, isRemoval, needsPoolLock, parsePruneArgs, pruneReport, refusedReport, stateFolder } from "./lib/prune-plan.mjs";
 import { planRunLogs } from "./lib/prune-runs-plan.mjs";
 import { applyRunLogsAction, observeRunLogs } from "./lib/run-logs.mjs";
 import { runsDir } from "./lib/ui-actions.mjs";
@@ -57,8 +58,12 @@ const baseImages = (config, forbiddenDirs) => {
 /** The ui-runs target: the interface's run logs, by prune.uiRuns (PRN-R5). */
 const uiRuns = (config, forbiddenDirs) => {
   const folder = real(runsDir(process.env, homedir()));
-  const plan = planRunLogs(observeRunLogs(folder), config.prune.uiRuns, Date.now());
-  return { target: "ui-runs", plan, allowedDirs: [folder], forbiddenDirs };
+  try {
+    const plan = planRunLogs(observeRunLogs(folder), config.prune.uiRuns, Date.now());
+    return { target: "ui-runs", plan, allowedDirs: [folder], forbiddenDirs };
+  } catch (error) {
+    return { target: "ui-runs", plan: notReadable(`cannot read the run logs' folder ${folder}: ${firstLine(error)}`), allowedDirs: [folder], forbiddenDirs };
+  }
 };
 
 /** Each target's observer: its plan and the folders it may remove in (PRN-R10). One per name of TARGETS. */
@@ -66,7 +71,6 @@ const OBSERVERS = { "base-images": baseImages, "ui-runs": uiRuns };
 
 /** How each kind of action is applied. */
 const apply = (action) => (action.type === "removeRunLogs" ? applyRunLogsAction(action) : applyPoolAction(action));
-const REMOVALS = ["removeImageFiles", "removeRunLogs"];
 
 /** Each filesystem's use, as df counts it: used = (blocks − bfree) × bsize, free = what an unprivileged user may use. */
 const diskUse = (path) => {
@@ -78,17 +82,6 @@ const diskUse = (path) => {
   }
 };
 
-/** Keeps the first folder seen on each filesystem (by device number): one entry per disk in the report. */
-const onceEachFilesystem = () => {
-  const seen = new Set();
-  return (disk) => {
-    const device = statSync(disk.path).dev;
-    if (seen.has(device)) return false;
-    seen.add(device);
-    return true;
-  };
-};
-
 /** Applies the actions in order; stops at the first failure. Returns the removals that went and the error, if any. */
 const applyTracked = async (actions) => {
   const done = [];
@@ -96,7 +89,7 @@ const applyTracked = async (actions) => {
     console.log(`[${index + 1}/${actions.length}] ${describeAction(action)}`);
     try {
       await apply(action);
-      if (REMOVALS.includes(action.type)) done.push(action);
+      if (isRemoval(action)) done.push(action);
     } catch (error) {
       console.error(`\nFailed: ${firstLine(error)}\nWhat was removed before stays removed; run again: the plan is computed afresh.`);
       return { done, applyError: firstLine(error) };
@@ -146,7 +139,7 @@ const main = async () => {
   const plan = composePrune(results);
   console.log(formatPlan(`prune: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
   const { done, applyError } = await applyUnlessDry(commandLine.dryRun, plan.actions);
-  const disks = results.flatMap((result) => result.allowedDirs).flatMap(diskUse).filter(onceEachFilesystem());
+  const disks = results.flatMap((result) => result.allowedDirs).flatMap(diskUse);
   const report = pruneReport({ at: new Date(), dryRun: commandLine.dryRun, results, done, applyError, disks });
   return saveReport(report) ?? (report.failed ? 1 : 0);
 };
