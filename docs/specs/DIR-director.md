@@ -1,7 +1,7 @@
 # DIR: The director, sequenced by a script
 
 Scope: director
-Status: draft
+Status: spec approved
 
 ## Goal
 
