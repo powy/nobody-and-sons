@@ -19,8 +19,8 @@ export const combinePlans = (...plans) => ({
 
 const octal = (mode) => mode.toString(8);
 
-/** Bytes as GiB with one decimal, for printed plans and messages. */
-export const gib = (bytes) => `${(bytes / 2 ** 30).toFixed(1)} GiB`;
+/** Bytes as GiB with one decimal for printed plans and messages; under 1 GiB, in MiB (a seed or a log). */
+export const gib = (bytes) => (bytes < 2 ** 30 ? `${Math.ceil(bytes / 2 ** 20)} MiB` : `${(bytes / 2 ** 30).toFixed(1)} GiB`);
 const ownership = ({ owner, group, mode }) => `${owner}:${group} ${octal(mode)}`;
 
 /**
