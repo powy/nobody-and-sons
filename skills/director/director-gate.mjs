@@ -115,10 +115,15 @@ const main = (args) => {
   const sessionsFolder = join(home, ".agent-workflow", "logs", project, "director", "sessions");
   const files = sessionFiles(sessionsFolder);
   let quota = latestQuota(files);
-  const waitForProbe = isFresh(quota, new Date()) ? undefined : nextProbeAt(files, new Date());
+  let waitForProbe = isFresh(quota, new Date()) ? undefined : nextProbeAt(files, new Date());
   if (!isFresh(quota, new Date()) && !waitForProbe) {
     if (dryRun) console.log(`(dry run) no quota data from the last hour: would run a probe: claude ${PROBE_ARGS.join(" ")}`);
-    else quota = runProbe(sessionsFolder, home) ?? quota;
+    else {
+      const probed = runProbe(sessionsFolder, home);
+      // DIR-D12: a probe that gave nothing is the last one for a while: the hold says until when.
+      if (probed) quota = probed;
+      else waitForProbe = new Date(Date.now() + PROBE_INTERVAL_MS);
+    }
   }
   const now = new Date();
   const decision = gateDecision(parsed.settings, quota, now, { nextProbeAt: waitForProbe });

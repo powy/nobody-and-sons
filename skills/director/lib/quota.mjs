@@ -118,7 +118,7 @@ export const gateDecision = (settings, quota, now, { nextProbeAt } = {}) => {
       ? [{ limit: "five-hour", usedPercent: fiveHour.usedPercent, limitPercent: limits.fiveHourPercent, freesAt: at(fiveHour.resetsAt) }]
       : []),
     ...(week.usedPercent >= limits.weekPercent
-      ? [{ limit: "week", usedPercent: week.usedPercent, limitPercent: limits.weekPercent, freesAt: at(week.resetsAt) }]
+      ? [{ limit: "week", usedPercent: week.usedPercent, limitPercent: limits.weekPercent, freesAt: at(weekResetsAt) }]
       : []),
     // The pace capped at the weekly limit is the weekly limit itself: named once, as "week".
     ...(week.usedPercent >= pace && pace < limits.weekPercent

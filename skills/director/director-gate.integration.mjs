@@ -147,7 +147,10 @@ test("DIR-R1: the project is the only folder in ~/director, or named; several wi
 
 test("DIR-R2, DIR-D12: a probe that gave no data is not run again for 15 minutes: wait, saying when", () => {
   const home = makeHome("backoff", { probe: JSON.stringify({ type: "result", subtype: "error" }), probeExit: 1 });
-  assert.equal(run(home).status, 1);
+  const first = run(home);
+  assert.equal(first.status, 1);
+  assert.match(first.stdout, /next probe allowed at /, "the failing run itself says when the next probe may run");
+  assert.ok(JSON.parse(readFileSync(join(home, "director", "shop", "status.json"), "utf8")).gate.holds[0].freesAt);
   const second = run(home);
   assert.equal(second.status, 1);
   assert.equal(calls(home).trim().split("\n").length, 1, "one probe only");
