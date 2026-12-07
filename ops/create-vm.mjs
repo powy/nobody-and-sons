@@ -8,11 +8,12 @@ import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { REQUIRED_TOOLS, parseDomainInfo, parseNetworkAddress, planCreateVm, vmPaths } from "./lib/create-vm-plan.mjs";
+import { FILTER_TOOLS, REQUIRED_TOOLS, TRAFFIC_FILTER, classifyFilterLookup, parseDomainFilter, parseDomainInfo, parseNetworkAddress, planCreateVm, vmPaths } from "./lib/create-vm-plan.mjs";
 import { parsePoolActive, parsePoolPath, stampOf } from "./lib/base-image-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { applyPlan, findCommand, quietly } from "./lib/host.mjs";
 import { LIBVIRT_URI, applyVmAction, tool, userKeyUsable, virsh } from "./lib/libvirt.mjs";
+import { lockPool } from "./lib/image-pool.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { userSshEntry, vmName } from "./lib/vm-content.mjs";
 
@@ -48,11 +49,22 @@ const readUserKey = () => {
   return text && PUBLIC_KEY_LINE.test(text) ? text : null;
 };
 
+// VM-R13: libvirt's filter is there (classifyFilterLookup).
+const observeTrafficFilter = () => {
+  try {
+    tool("virsh", ["--connect", LIBVIRT_URI, "nwfilter-dumpxml", TRAFFIC_FILTER], { quiet: true });
+    return classifyFilterLookup({ ok: true });
+  } catch (error) {
+    return classifyFilterLookup({ ok: false, stderr: String(error.stderr || error.message) });
+  }
+};
+
 const observe = (config, commandLine) => {
   const pool = observePool(config.libvirtPool);
-  const commands = Object.fromEntries(REQUIRED_TOOLS.map((name) => [name, findCommand(name)]));
+  const commands = Object.fromEntries([...REQUIRED_TOOLS, ...FILTER_TOOLS].map((name) => [name, findCommand(name)]));
   const paths = pool.path ? vmPaths(pool.path, commandLine.project) : null;
   // One read tells both whether the VM exists and its current size (DEV-R3).
+  const hostAddress = quietly(() => parseNetworkAddress(virsh("net-dumpxml", "default")), null);
   const dominfo = quietly(() => tool("virsh", ["--connect", LIBVIRT_URI, "dominfo", vmName(commandLine.project)], { quiet: true }), null);
   return {
     projectName: commandLine.project,
@@ -67,7 +79,9 @@ const observe = (config, commandLine) => {
     userPublicKey: readUserKey(),
     userPublicKeyPath: USER_KEY,
     userKeyUsable: userKeyUsable(USER_KEY, commands),
-    hostAddress: quietly(() => parseNetworkAddress(virsh("net-dumpxml", "default")), null),
+    hostAddress,
+    trafficFilter: observeTrafficFilter(),
+    domainFiltered: dominfo === null ? null : quietly(() => parseDomainFilter(virsh("dumpxml", vmName(commandLine.project)), hostAddress), null),
   };
 };
 
@@ -95,6 +109,12 @@ const main = async () => {
   const loaded = loadConfig(fileURLToPath(new URL("../config/", import.meta.url)), hostName);
   if (!loaded.ok) {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
+    return 1;
+  }
+  // PRN-R3, PRN-Q6: a VM made on an image between a prune's read and its delete would lose its backing file.
+  const lock = commandLine.dryRun ? { ok: true } : lockPool(loaded.config.libvirtPool, "create-vm");
+  if (!lock.ok) {
+    console.error(lock.message);
     return 1;
   }
   const facts = observe(loaded.config, commandLine);
