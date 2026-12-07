@@ -347,8 +347,12 @@ step("VM-R13: the test VM's interface carries clean-traffic: its own address rea
   // Python in the VM binds a source address: the VM's own, then one it adds on the same subnet (forged).
   const connect = (source) => inTestVm(`python3 -c "import socket;s=socket.socket();s.settimeout(4);s.bind(('${source}',0));s.connect(('${INNER_NETWORK.address}',22));print('connected')"`);
   assert.match(connect(testVm.address).stdout, /connected/, "its own address reaches the host's SSH");
-  // In the DHCP range, unused with the one test VM; replace (not add) survives a crashed earlier run.
-  const forged = INNER_NETWORK.address.replace(/\.\d+$/, ".250");
+  // An address of the subnet that is neither the test VM's own nor leased to another VM (DHCP hands out the whole
+  // range, so no fixed address is safe: a run once leased .250 itself). replace (not add) survives a crashed earlier run.
+  const leased = virsh("net-dhcp-leases", "default").stdout; // the network the test VM is on (its <source network>)
+  const prefix = INNER_NETWORK.address.replace(/\.\d+$/, ".");
+  const forged = [250, 251, 252, 253, 249, 248].map((last) => `${prefix}${last}`).find((address) => address !== testVm.address && !leased.includes(`${address}/`));
+  assert.ok(forged, `no free address to forge on ${prefix}0/24`);
   const iface = inTestVm("ip -4 route show default | awk '{ for (i = 1; i < NF; i++) if ($i == \"dev\") print $(i + 1) }'").stdout.trim();
   assertRan(inTestVm(`sudo -n ip addr replace ${forged}/24 dev ${iface}`), "forged address added");
   try {
