@@ -239,3 +239,20 @@ export const parseNotPushed = (stdout) => {
   const line = stdout.split("\n").find((candidate) => candidate.startsWith("not-pushed="));
   return line === undefined ? null : line.slice("not-pushed=".length).split(" ").filter(Boolean);
 };
+
+export const WRAP_UP_MINUTES = 0;
+export const cleanStopScript = () => {
+  throw new Error("not implemented");
+};
+export const parseWrappedUp = () => {
+  throw new Error("not implemented");
+};
+export const planDirectorHost = () => {
+  throw new Error("not implemented");
+};
+export const planDirectorStartVm = () => {
+  throw new Error("not implemented");
+};
+export const planDirectorStopVm = () => {
+  throw new Error("not implemented");
+};
