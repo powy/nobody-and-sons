@@ -43,8 +43,8 @@ test("DIR-R2: the last rate_limit_event of a session's stream-json output is rea
   const found = lastRateLimitEvent(text, new Date("2026-12-07T19:30:00Z"));
   assert.deepEqual(found, {
     status: "allowed",
-    fiveHour: { usedPercent: 8, resetsAt: 1796682000 },
-    week: { usedPercent: 43, resetsAt: 1796673600 },
+    fiveHour: { usedPercent: 8, resetsAt: 1796682000, status: "allowed" },
+    week: { usedPercent: 43, resetsAt: 1796673600, status: "allowed" },
     observedAt: new Date("2026-12-07T18:58:32.395Z"),
   });
 });
@@ -103,7 +103,7 @@ test("DIR-R2: ahead of the weekly pace holds until the pace catches up, on a who
 });
 
 test("DIR-R2: right after the weekly reset the pace is 0 %: any use holds the work until the next hours", () => {
-  const quotaEvent = event({ week: { usedPercent: 0.5, resetsAt: weekReset } });
+  const quotaEvent = event({ week: { usedPercent: 0.5, resetsAt: weekReset }, observedAt: at(weekStart + 10 * 60) });
   const decision = gateDecision(DEFAULT_SETTINGS, quotaEvent, at(weekStart + 10 * 60));
   assert.equal(decision.go, false);
   assert.deepEqual(decision.holds[0].freesAt, at(weekStart + HOUR));
@@ -134,14 +134,41 @@ test("DIR-R2: utilization is turned into a percentage rounded to two decimals", 
   assert.equal(found.week.usedPercent, 12.35);
 });
 
-test("DIR-R2: data from before a weekly reset counts the new week from zero", () => {
-  const quotaEvent = event({ week: { usedPercent: 79, resetsAt: weekStart + 2 * DAY - 60 }, observedAt: at(weekStart + 2 * DAY - 120) });
+test("DIR-R2, DIR-D11: data from before a weekly reset counts the new week from zero, at the new week's pace", () => {
+  const reset = weekStart + 2 * DAY - 60;
+  const quotaEvent = event({ week: { usedPercent: 79, resetsAt: reset }, observedAt: at(weekStart + 2 * DAY - 120) });
   const decision = gateDecision(DEFAULT_SETTINGS, quotaEvent, at(weekStart + 2 * DAY));
-  assert.equal(decision.go, true);
+  assert.equal(decision.go, false);
+  assert.deepEqual(decision.holds, [{ limit: "weekly-pace", usedPercent: 0, limitPercent: 0, freesAt: at(reset + HOUR) }]);
+  assert.equal(decision.weeklyPacePercent, 0);
+});
+
+test("DIR-R2: a refusing weekly window holds until the weekly reset, not the 5-hour one", () => {
+  const quotaEvent = event({ week: { usedPercent: 50, resetsAt: weekReset, status: "rejected" }, observedAt: at(weekStart + 4 * DAY) });
+  const decision = gateDecision(DEFAULT_SETTINGS, quotaEvent, at(weekStart + 4 * DAY));
+  assert.deepEqual(decision.holds[0], { limit: "subscription", status: "rejected", freesAt: at(weekReset) });
+});
+
+test("DIR-R2: a window without its own status takes the event's", () => {
+  const bare = { status: "rejected", unifiedWindows: { five_hour: { utilization: 0.1, resetsAt: 2e9 }, seven_day: { utilization: 0.1, resetsAt: 2e9 } } };
+  const found = lastRateLimitEvent(line(bare), new Date());
+  assert.equal(found.fiveHour.status, "rejected");
+  assert.equal(found.week.status, "rejected");
+});
+
+test("DIR-R2: an event dated more than a minute ahead counts as no data", () => {
+  const decision = gateDecision(DEFAULT_SETTINGS, event({ observedAt: at(weekStart + 2 * DAY + 120) }), at(weekStart + 2 * DAY));
+  assert.equal(decision.holds[0].limit, "no-data");
+});
+
+test("DIR-R2, DIR-D12: no data while a probe may not run yet holds until the next probe is allowed", () => {
+  const nextProbeAt = at(weekStart + 2 * DAY + 600);
+  const decision = gateDecision(DEFAULT_SETTINGS, undefined, at(weekStart + 2 * DAY), { nextProbeAt });
+  assert.deepEqual(decision.holds, [{ limit: "no-data", freesAt: nextProbeAt }]);
 });
 
 test("DIR-R2, DIR-D11: in the first hour after the weekly reset the pace is 0 %: even 0 % used holds (below the pace)", () => {
-  const quotaEvent = event({ week: { usedPercent: 0, resetsAt: weekReset } });
+  const quotaEvent = event({ week: { usedPercent: 0, resetsAt: weekReset }, observedAt: at(weekStart + 30 * 60) });
   const decision = gateDecision(DEFAULT_SETTINGS, quotaEvent, at(weekStart + 30 * 60));
   assert.equal(decision.go, false);
   assert.deepEqual(decision.holds[0].freesAt, at(weekStart + HOUR));

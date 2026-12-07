@@ -4,13 +4,26 @@
 const HOUR_SECONDS = 3600;
 const WEEK_SECONDS = 7 * 24 * HOUR_SECONDS;
 /** DIR-R2: data older than this counts as no data (the gate probes first). */
-export const STALE_AFTER_SECONDS = HOUR_SECONDS;
+const STALE_AFTER_SECONDS = HOUR_SECONDS;
+/** Data dated further ahead than this is not trusted (a clock jump, a hand-written line): it counts as no data. */
+const FUTURE_TOLERANCE_SECONDS = 60;
+
+/** DIR-R2: quota data the gate may decide on: present, at most an hour old, not dated in the future. */
+export const isFresh = (quota, now) => {
+  if (!quota) return false;
+  const ageSeconds = (now.getTime() - quota.observedAt.getTime()) / 1000;
+  return ageSeconds <= STALE_AFTER_SECONDS && ageSeconds >= -FUTURE_TOLERANCE_SECONDS;
+};
 
 const isWindow = (window) =>
   typeof window === "object" && window !== null && Number.isFinite(window.utilization) && Number.isFinite(window.resetsAt);
 
-/** One window of a rate_limit_event, in percent (DIR-Q1: utilization is 0–1, resetsAt epoch seconds). */
-const toWindow = (window) => ({ usedPercent: Math.round(window.utilization * 10000) / 100, resetsAt: window.resetsAt });
+/** One window of a rate_limit_event, in percent (DIR-Q1: utilization is 0–1, resetsAt epoch seconds); a window without its own status takes the event's. */
+const toWindow = (window, eventStatus) => ({
+  usedPercent: Math.round(window.utilization * 10000) / 100,
+  resetsAt: window.resetsAt,
+  status: typeof window.status === "string" ? window.status : eventStatus,
+});
 
 /** A parsed event from one output line, or undefined (another type, a cut-off line, a window missing). */
 const parseEventLine = (line, fallbackTime) => {
@@ -24,10 +37,11 @@ const parseEventLine = (line, fallbackTime) => {
   const windows = info?.unifiedWindows;
   if (!isWindow(windows?.five_hour) || !isWindow(windows?.seven_day)) return undefined;
   const writtenAt = typeof parsed.written_at === "string" ? new Date(parsed.written_at) : undefined;
+  const status = typeof info.status === "string" ? info.status : "unknown";
   return {
-    status: typeof info.status === "string" ? info.status : "unknown",
-    fiveHour: toWindow(windows.five_hour),
-    week: toWindow(windows.seven_day),
+    status,
+    fiveHour: toWindow(windows.five_hour, status),
+    week: toWindow(windows.seven_day, status),
     observedAt: writtenAt && !Number.isNaN(writtenAt.getTime()) ? writtenAt : fallbackTime,
   };
 };
@@ -68,31 +82,47 @@ const ALLOWED_STATUSES = new Set(["allowed", "allowed_warning"]);
 /** A window whose reset has passed starts again from zero. */
 const current = (window, nowSeconds) => (window.resetsAt <= nowSeconds ? { ...window, usedPercent: 0 } : window);
 
+/** The week's next reset: a reset already passed rolls forward by whole weeks (DIR-D11: the new week's pace). */
+const nextWeekReset = (resetsAt, nowSeconds) =>
+  resetsAt > nowSeconds ? resetsAt : resetsAt + Math.ceil((nowSeconds - resetsAt + 1) / WEEK_SECONDS) * WEEK_SECONDS;
+
+const at = (epochSeconds) => new Date(epochSeconds * 1000);
+
+/** DIR-R2: the subscription's own refusals: each refusing window until its reset; else the overall status. */
+const subscriptionHolds = (quota, nowSeconds) => {
+  const refusing = [quota.fiveHour, quota.week].filter((window) => !ALLOWED_STATUSES.has(window.status ?? "allowed") && window.resetsAt > nowSeconds);
+  if (refusing.length > 0) return refusing.map((window) => ({ limit: "subscription", status: window.status, freesAt: at(window.resetsAt) }));
+  return !ALLOWED_STATUSES.has(quota.status) && quota.fiveHour.resetsAt > nowSeconds
+    ? [{ limit: "subscription", status: quota.status, freesAt: at(quota.fiveHour.resetsAt) }]
+    : [];
+};
+
 /**
  * DIR-R2: { go, holds, weeklyPacePercent }. `holds` lists every limit that holds the work back, each with the time it
- * frees; no data, or data older than an hour, holds as "no-data". A running task is never stopped by the gate.
+ * frees; no data, or data older than an hour, holds as "no-data" (until `nextProbeAt` when the caller may not probe
+ * yet). A running task is never stopped by the gate.
  */
-export const gateDecision = (settings, quota, now) => {
-  const nowSeconds = now.getTime() / 1000;
-  if (!quota || nowSeconds - quota.observedAt.getTime() / 1000 > STALE_AFTER_SECONDS) {
-    return { go: false, holds: [{ limit: "no-data" }], weeklyPacePercent: undefined };
+export const gateDecision = (settings, quota, now, { nextProbeAt } = {}) => {
+  if (!isFresh(quota, now)) {
+    return { go: false, holds: [{ limit: "no-data", ...(nextProbeAt ? { freesAt: nextProbeAt } : {}) }], weeklyPacePercent: undefined };
   }
+  const nowSeconds = now.getTime() / 1000;
   const limits = settings.quota;
   const fiveHour = current(quota.fiveHour, nowSeconds);
   const week = current(quota.week, nowSeconds);
-  const pace = weeklyPacePercent(limits, quota.week.resetsAt, now);
-  const fiveHourExpired = quota.fiveHour.resetsAt <= nowSeconds;
+  const weekResetsAt = nextWeekReset(quota.week.resetsAt, nowSeconds);
+  const pace = weeklyPacePercent(limits, weekResetsAt, now);
   const holds = [
-    ...(!ALLOWED_STATUSES.has(quota.status) && !fiveHourExpired ? [{ limit: "subscription", status: quota.status, freesAt: new Date(quota.fiveHour.resetsAt * 1000) }] : []),
+    ...subscriptionHolds(quota, nowSeconds),
     ...(fiveHour.usedPercent >= limits.fiveHourPercent
-      ? [{ limit: "five-hour", usedPercent: fiveHour.usedPercent, limitPercent: limits.fiveHourPercent, freesAt: new Date(fiveHour.resetsAt * 1000) }]
+      ? [{ limit: "five-hour", usedPercent: fiveHour.usedPercent, limitPercent: limits.fiveHourPercent, freesAt: at(fiveHour.resetsAt) }]
       : []),
     ...(week.usedPercent >= limits.weekPercent
-      ? [{ limit: "week", usedPercent: week.usedPercent, limitPercent: limits.weekPercent, freesAt: new Date(week.resetsAt * 1000) }]
+      ? [{ limit: "week", usedPercent: week.usedPercent, limitPercent: limits.weekPercent, freesAt: at(week.resetsAt) }]
       : []),
     // The pace capped at the weekly limit is the weekly limit itself: named once, as "week".
     ...(week.usedPercent >= pace && pace < limits.weekPercent
-      ? [{ limit: "weekly-pace", usedPercent: week.usedPercent, limitPercent: pace, freesAt: paceFreesAt(limits, quota.week.resetsAt, week.usedPercent) }]
+      ? [{ limit: "weekly-pace", usedPercent: week.usedPercent, limitPercent: pace, freesAt: paceFreesAt(limits, weekResetsAt, week.usedPercent) }]
       : []),
   ];
   return { go: holds.length === 0, holds, weeklyPacePercent: pace };

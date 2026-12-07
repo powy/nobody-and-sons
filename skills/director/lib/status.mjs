@@ -16,7 +16,7 @@ export const gateStatus = (decision, quota, now) => ({
     ? {
         observedAt: iso(quota.observedAt),
         fiveHour: { usedPercent: quota.fiveHour.usedPercent, resetsAt: isoSeconds(quota.fiveHour.resetsAt) },
-        week: { usedPercent: quota.week.usedPercent, resetsAt: isoSeconds(quota.week.resetsAt), pacePercent: decision.weeklyPacePercent },
+        week: { usedPercent: quota.week.usedPercent, resetsAt: isoSeconds(quota.week.resetsAt), pacePercent: decision.weeklyPacePercent ?? null },
       }
     : null,
 });
@@ -25,7 +25,8 @@ const LIMIT_NAMES = { "five-hour": "5-hour window", week: "week", "weekly-pace":
 const round = (percent) => Math.round(percent * 100) / 100;
 
 const holdLine = (hold) => {
-  if (hold.limit === "no-data") return "- no quota data: no rate_limit_event from the last hour";
+  if (hold.limit === "no-data")
+    return `- no quota data: no rate_limit_event from the last hour${hold.freesAt ? `; next probe allowed at ${shortTime(hold.freesAt)}` : ""}`;
   if (hold.limit === "subscription") return `- the subscription refuses (status ${hold.status}), until ${shortTime(hold.freesAt)}`;
   return `- ${LIMIT_NAMES[hold.limit]}: ${round(hold.usedPercent)} % used, limit ${round(hold.limitPercent)} %, frees at ${shortTime(hold.freesAt)}`;
 };

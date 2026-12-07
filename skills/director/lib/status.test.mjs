@@ -35,6 +35,8 @@ test("DIR-R13: going ahead is the state 'ready'; no data leaves the quota out", 
   const status = gateStatus({ go: false, holds: [{ limit: "no-data" }], weeklyPacePercent: undefined }, undefined, now);
   assert.equal(status.state, "waiting-for-quota");
   assert.equal(status.quota, null);
+  const stale = gateStatus({ go: false, holds: [{ limit: "no-data" }], weeklyPacePercent: undefined }, quota, now);
+  assert.equal(stale.quota.week.pacePercent, null, "the key stays, as null, when the pace is unknown");
   assert.equal(gateStatus({ go: true, holds: [], weeklyPacePercent: 36 }, quota, now).state, "ready");
 });
 
