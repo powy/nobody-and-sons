@@ -614,8 +614,8 @@ test("VM-R15 (user, 2026-12-08): a broken ~/.claude.json is never rewritten: a c
     "error-link": /is a link.*replace it with a plain file/,
     "error-read": /can't be read.*owner and mode/,
     "error-json": /isn't a JSON object.*repair it.*mv ~\/\.claude\.json/,
-    "error-projects": /"projects".*isn't an object/,
-    "error-entry": /entry.*under "projects".*isn't an object/,
+    "error-projects": /"projects".*isn't an object.*make it \{\}/,
+    "error-entry": /entry.*under "projects".*isn't an object.*make it \{\}/,
   };
   for (const [answer, fix] of Object.entries(fixes)) {
     const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, claudeTrust: answer } });
