@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync, copyFileSync } from "node:fs";
+import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, existsSync, copyFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -158,4 +158,23 @@ test("VM-R15: a ~/.claude.json agent can't read: the check says error-read", { s
   const home = homeWith("trust-unreadable");
   writeFileSync(statePath(home), "{}", { mode: 0o000 });
   assert.equal(check(home).stdout.trim(), "error-read");
+  assert.notEqual(bash(trustFoldersCommand(statePath(home), FOLDERS), home).status, 0, "the step refuses it too");
+  chmodSync(statePath(home), 0o600);
+  assert.equal(readFileSync(statePath(home), "utf8"), "{}");
+});
+
+test("VM-R15, VM-D20: the warning's fix for a link, run as written, leaves a plain private file the step can use", async () => {
+  const { TRUST_FIXES } = await import("./provision-vm-plan.mjs");
+  const home = homeWith("trust-link-fixed");
+  const target = join(home, "elsewhere.json");
+  writeFileSync(target, '{"numStartups":3}', { mode: 0o644 });
+  symlinkSync(target, statePath(home));
+  const fix = TRUST_FIXES["error-link"].fix.split(": ").slice(1).join(": ");
+  assert.equal(bash(fix, home).status, 0, fix);
+  assert.ok(lstatSync(statePath(home)).isFile());
+  assert.equal(lstatSync(statePath(home)).mode & 0o777, 0o600);
+  assert.equal(check(home).stdout.trim(), "no");
+  assert.equal(bash(trustFoldersCommand(statePath(home), FOLDERS), home).status, 0);
+  assert.equal(check(home).stdout.trim(), "yes");
+  assert.equal(readFileSync(target, "utf8"), '{"numStartups":3}', "the link's target is left as it was");
 });

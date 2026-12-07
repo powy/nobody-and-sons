@@ -414,16 +414,22 @@ const planClaudeSettings = (facts) => {
  * VM-R15 (user, 2026-12-08): what is wrong with a ~/.claude.json provision-vm can't use, and how to fix it by hand.
  * The file is never rewritten: it may hold the login, and a rewrite of what can't be read would lose it.
  */
-const TRUST_FIXES = {
-  "error-link": "is a link (or not a plain file): replace it with a plain file holding what it points to: cp --remove-destination \"$(readlink -f ~/.claude.json)\" ~/.claude.json",
-  "error-read": "can't be read: check its owner and mode (agent, 600): sudo chown agent: ~/.claude.json && chmod 600 ~/.claude.json",
-  "error-json": "isn't a JSON object: repair it in an editor, or move it aside (mv ~/.claude.json ~/.claude.json.broken), then start claude once (it may ask you to log in again)",
-  "error-projects": "has a \"projects\" key that isn't an object: make it {} in an editor (Claude rebuilds its entries)",
-  "error-entry": "has an entry for one of these folders under \"projects\" that isn't an object: make it {} in an editor",
+export const TRUST_FIXES = {
+  "error-link": {
+    problem: "is a link (or not a plain file)",
+    fix: 'replace it with a plain file holding what it points to: cp --remove-destination "$(readlink -f ~/.claude.json)" ~/.claude.json && chmod 600 ~/.claude.json',
+  },
+  "error-read": { problem: "can't be read", fix: "check its owner and mode (agent, 600): sudo chown agent: ~/.claude.json && chmod 600 ~/.claude.json" },
+  "error-json": {
+    problem: "isn't a JSON object",
+    fix: "repair it in an editor, or move it aside (mv ~/.claude.json ~/.claude.json.broken), then start claude once (it may ask you to log in again)",
+  },
+  "error-projects": { problem: 'has a "projects" key that isn\'t an object', fix: "make it {} in an editor (Claude rebuilds its entries)" },
+  "error-entry": { problem: 'has an entry under "projects" that isn\'t an object for one of the folders below', fix: "make that entry {} in an editor" },
 };
 
-const trustWarning = (vm, folders, fix) =>
-  `Warning: ~/.claude.json in ${vm} ${fix.split(": ")[0]}, so Claude may show its folder-trust prompt in ${folders.join(" and ")}, and an unattended director stalls there (VM-R15). To fix it by hand, in the VM as agent: ${fix.split(": ").slice(1).join(": ")}; then run provision-vm again.`;
+const trustWarning = (vm, folders, { problem, fix }) =>
+  `Warning: ~/.claude.json in ${vm} ${problem}, so Claude may show its folder-trust prompt in ${folders.join(" and ")}, and an unattended director stalls there (VM-R15). To fix it by hand, in the VM as agent: ${fix}; then run provision-vm again.`;
 
 /** VM-R14: the director's folder made a git repo when it has none, as agent; the director commits it from then on. */
 const planDirectorRepo = (facts) => {

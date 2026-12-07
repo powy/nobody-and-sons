@@ -609,14 +609,21 @@ test("VM-R15: both already trusted: no step (a second run plans nothing)", () =>
   assert.ok(!types(planProvisionVm(config, facts)).includes("trustFolders"));
 });
 
-test("VM-R15 (user, 2026-12-08): a broken ~/.claude.json is never rewritten: a clear warning says the trust prompt may appear and how to fix the file by hand", () => {
+test("VM-R15 (user, 2026-12-08): a broken ~/.claude.json is never rewritten: a clear warning says the trust prompt may appear and how to fix the file by hand", async () => {
   const fixes = {
-    "error-link": /is a link.*replace it with a plain file/,
+    "error-link": /is a link.*replace it with a plain file.*chmod 600/,
     "error-read": /can't be read.*owner and mode/,
     "error-json": /isn't a JSON object.*repair it.*mv ~\/\.claude\.json/,
     "error-projects": /"projects".*isn't an object.*make it \{\}/,
-    "error-entry": /entry.*under "projects".*isn't an object.*make it \{\}/,
+    "error-entry": /entry under "projects".*isn't an object.*make that entry \{\}/,
   };
+  const { TRUST_ANSWERS } = await import("./vm-claude-settings.mjs");
+  // Every fault the probe can report has its warning: a new one without it would stall a director silently.
+  assert.deepEqual(Object.keys(fixes), TRUST_ANSWERS.filter((answer) => answer.startsWith("error-")));
+  for (const answer of ["yes", "no"]) {
+    const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, claudeTrust: answer } });
+    assert.ok(!plan.notes.some((note) => note.includes(".claude.json")), answer);
+  }
   for (const [answer, fix] of Object.entries(fixes)) {
     const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, claudeTrust: answer } });
     assert.deepEqual(plan.stops, [], answer);
