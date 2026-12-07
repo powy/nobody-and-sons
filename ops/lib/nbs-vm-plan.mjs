@@ -2,6 +2,7 @@
 // CMD-R10, CMD-R11, CMD-R12): from the VM's state, observed by ops/nbs.mjs, the plan that starts or stops the work.
 // A plan is {stops, actions, notes} (ops/lib/plan.mjs); the scripts that run in the VM are plain bash, run as agent.
 import { refusal } from "../hooks/pre-receive.mjs";
+import { AGENT } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
 import { vmName } from "./vm-content.mjs";
 
@@ -53,6 +54,7 @@ export const planStartHost = (facts) => {
 const PROBE_KEYS = ["repo", "goals", "director", "branch", "clean"];
 const YES_NO = ["repo", "goals", "director", "clean"];
 const BRANCH_VALUE = /^[A-Za-z0-9._\/-]{0,200}$/;
+const STOP_AT_VALUE = /^[A-Za-z0-9 :.\/+-]{0,80}$/;
 
 // CMD-F16: libvirt unreachable is not "no VM": the advice differs.
 const libvirtStop = (name, error) => `cannot ask libvirt about ${name}: ${error} (is your user in group libvirt? log in again after install-host added you)`;
@@ -72,6 +74,8 @@ export const vmProbeScript = (project) =>
     // CMD-F19: untracked files don't block a fast-forward (merge --ff-only refuses to overwrite one anyway).
     `echo "branches=$(git -C ${project} for-each-ref --format='%(refname)' refs/heads/ 2>/dev/null | tr '\\n' ' ')"`,
     `echo "clean=$(if [ -z "$(git -C ${project} status --porcelain --untracked-files=no 2>/dev/null)" ]; then echo yes; else echo no; fi)"`,
+    // CMD-R13: the scheduled stop's next time, only while its timer is active (empty otherwise).
+    `echo "stop-at=$(u=${scheduledStopUnit(project)}.timer; [ "$(systemctl show $u -p ActiveState --value 2>/dev/null)" = active ] && systemctl show $u -p NextElapseUSecRealtime --value 2>/dev/null)"`,
   ].join("\n");
 
 /**
@@ -82,7 +86,7 @@ export const parseVmProbe = (text) => {
   const fields = Object.fromEntries(
     text
       .split("\n")
-      .map((line) => /^([a-z]+)=(.*)$/.exec(line.trim()))
+      .map((line) => /^([a-z-]+)=(.*)$/.exec(line.trim()))
       .filter(Boolean)
       .map(([, key, value]) => [key, value]),
   );
@@ -98,13 +102,16 @@ export const parseVmProbe = (text) => {
   // refuse it anyway.
   const listed = "branches" in fields ? fields.branches.split(" ").filter(Boolean).map((ref) => ref.replace(/^refs\/heads\//, "")) : null;
   const branches = listed?.filter((name) => BRANCH_VALUE.test(name) && name !== "");
-  const { branches: _branchesLine, ...rest } = { ...fields, branch };
+  // CMD-R13: optional (an older VM's answer has none); a value that isn't plain reads as none (VM-D16).
+  const stopAt = "stop-at" in fields ? { stopAt: STOP_AT_VALUE.test(fields["stop-at"]) ? fields["stop-at"] : "" } : {};
+  const { branches: _branchesLine, "stop-at": _stopAtLine, ...rest } = { ...fields, branch };
   return {
     ok: true,
     value: {
       ...rest,
       ...Object.fromEntries(YES_NO.map((key) => [key, fields[key] === "yes"])),
       ...(listed ? { branches, unreadableBranches: listed.length - branches.length } : {}),
+      ...stopAt,
     },
   };
 };
@@ -130,11 +137,12 @@ export const planStartVm = (project, vm) => {
   const update = { type: "updateMain", name, script: updateMainScript(project.name, vm) };
   const dirtyNote = vm.branch === "main" && !vm.clean ? [`main is checked out with uncommitted changes in ${name}: it was fetched, not fast-forwarded`] : [];
   const join = joinNote(name);
-  if (vm.director) return { ...emptyPlan(), actions: [update], notes: [...dirtyNote, `the director is already running in ${name}`, join] };
+  const scheduled = scheduledNote(project, vm);
+  if (vm.director) return { ...emptyPlan(), actions: [update], notes: [...dirtyNote, `the director is already running in ${name}`, join, ...scheduled] };
   if (!vm.goals) {
     return { ...emptyPlan(), stops: [`no goals for the director: write ~/director/${project.name}/goals.md in ${name}, then run again`] };
   }
-  return { ...emptyPlan(), actions: [update, startDirectorAction(project)], notes: [...dirtyNote, join] };
+  return { ...emptyPlan(), actions: [update, startDirectorAction(project)], notes: [...dirtyNote, join, ...scheduled] };
 };
 
 // VM-D8: the same session as nbs-director, typed into an interactive shell so the dotfiles put claude on the PATH.
@@ -325,6 +333,8 @@ export const planStopVm = (project, vm) => {
     ...(vm.director ? [stopDirectorAction(project)] : []),
     ...(push.length ? [{ type: "pushBranches", name, branches: push, script: pushBranchesScript(project.name, push) }] : []),
     { type: "pullLogs", name, project: project.name },
+    // CMD-R14: a scheduled stop of this VM is cancelled before it shuts down.
+    ...(vm.stopAt ? [cancelScheduledStopAction(project, vm.stopAt)] : []),
     { type: "shutdownVm", name, timeoutMinutes: SHUTDOWN_WAIT_MINUTES },
   ];
   const notes = [
@@ -332,6 +342,7 @@ export const planStopVm = (project, vm) => {
     ...(vm.unreadableBranches ? [`${vm.unreadableBranches} more branch(es) in ${name} have names the host refuses (not shown: unusual characters)`] : []),
     // CMD-F36: uncommitted work stays on the VM's disk (CMD-Q2); the user is told it is there.
     ...(vm.repo && vm.clean === false ? [`uncommitted changes in ~/${project.name} (on ${vm.branch || "a detached HEAD or a branch not shown"}) stay in ${name} until the next start`] : []),
+    ...scheduledNote(project, vm),
   ];
   return { ...emptyPlan(), actions, notes };
 };
@@ -352,7 +363,7 @@ export const parseNotPushed = (stdout) => {
 /**
  * CMD-R11, CMD-R12: the host's side of nbs director start|stop (pure): the VM must be running.
  * @param {{project: object, domainState: string|null, domainError?: string}} facts
- * @param {"start"|"stop"} action
+ * @param {"start"|"stop"|"schedule"|"cancel"} action stop --at is "schedule", stop --cancel is "cancel"
  */
 export const planDirectorHost = (facts, action) => {
   const name = vmName(facts.project.name);
@@ -360,6 +371,9 @@ export const planDirectorHost = (facts, action) => {
   if (facts.domainState === null) return { ...emptyPlan(), stops: [`${name} doesn't exist: run nbs project init first`] };
   if (facts.domainState === "running") return { ...emptyPlan(), actions: [{ type: "waitForSsh", name, timeoutMinutes: SSH_WAIT_MINUTES }] };
   if (action === "start") return { ...emptyPlan(), stops: [`${name} is not running (${facts.domainState}): start it with nbs start ${facts.project.name}`] };
+  // CMD-R13: a stop is scheduled in a running VM only; a VM shut off holds none (its transient timer went with it).
+  if (action === "schedule") return { ...emptyPlan(), stops: [`${name} is not running (${facts.domainState}): a stop can only be scheduled in a running VM (nbs start ${facts.project.name})`] };
+  if (action === "cancel" && facts.domainState === "shut off") return { ...emptyPlan(), notes: [`${name} is shut off: no scheduled stop (it ends with the VM)`] };
   if (facts.domainState === "shut off") return { ...emptyPlan(), notes: [`${name} is shut off, not running: no director to stop`] };
   // CMD-D13: paused, crashed…: the director may still be inside, frozen; nbs doesn't call it stopped.
   return { ...emptyPlan(), stops: [`${name} is ${facts.domainState}: bring it back to running (virsh resume, or start) to stop its director, or shut it off by hand`] };
@@ -375,7 +389,7 @@ export const planDirectorStartVm = (project, vm) => {
   if (vm.director) return { ...emptyPlan(), stops: [`the director is already running in ${name}: ${joinNote(name)}`] };
   if (!vm.repo) return { ...emptyPlan(), stops: [`${name} has no checkout ~/${project.name}: run nbs project init first`] };
   if (!vm.goals) return { ...emptyPlan(), stops: [`no goals for the director: write ~/director/${project.name}/goals.md in ${name}, then run again`] };
-  return { ...emptyPlan(), actions: [startDirectorAction(project)], notes: [joinNote(name)] };
+  return { ...emptyPlan(), actions: [startDirectorAction(project)], notes: [joinNote(name), ...scheduledNote(project, vm)] };
 };
 
 /**
@@ -385,10 +399,85 @@ export const planDirectorStartVm = (project, vm) => {
  */
 export const planDirectorStopVm = (project, vm) => {
   const name = vmName(project.name);
-  if (!vm.director) return { ...emptyPlan(), notes: [`no director running in ${name}: nothing to stop`] };
+  if (!vm.director) return { ...emptyPlan(), notes: [`no director running in ${name}: nothing to stop`, ...scheduledNote(project, vm)] };
   return {
     ...emptyPlan(),
     actions: [stopDirectorAction(project)],
-    notes: [`the director is asked to wrap up and given at most ${WRAP_UP_MINUTES} min; then Claude is ended with Ctrl-C and its session closed`],
+    notes: [`the director is asked to wrap up and given at most ${WRAP_UP_MINUTES} min; then Claude is ended with Ctrl-C and its session closed`, ...scheduledNote(project, vm)],
   };
+};
+
+
+/** CMD-R13: the scheduled stop's systemd unit in the VM (a .timer and its .service). */
+export const scheduledStopUnit = (project) => `nbs-director-stop-${project}`;
+
+/** CMD-R13: the clean stop the timer runs, written in the VM (systemd would expand $ and % in a command line). */
+export const scheduledStopFile = (project) => `~/.local/share/nbs/director-stop-${project}.sh`;
+
+/** CMD-R13: the pending scheduled stop, shown by every command that reads the VM. */
+const scheduledNote = (project, vm) =>
+  vm.stopAt ? [`a stop of the director is scheduled in ${vmName(project.name)} at ${vm.stopAt} (cancel it: nbs director stop ${project.name} --cancel)`] : [];
+
+// The timer and its service gone, a failed run's record cleared; never an error when there is none (`project` is a name).
+const unscheduleLines = (project) => {
+  const unit = scheduledStopUnit(project);
+  return [`sudo -n systemctl stop ${unit}.timer 2>/dev/null || true`, `sudo -n systemctl reset-failed ${unit}.timer ${unit}.service 2>/dev/null || true`];
+};
+
+// CMD-R13: the time is checked by systemd in the VM before anything changes; then the old timer goes, the script is
+// written whole (700, agent's), and the new timer runs it as agent. `at` passed the host's STOP_TIME check.
+const scheduleStopScript = (project, at, stopScript) => {
+  const unit = scheduledStopUnit(project);
+  const file = scheduledStopFile(project);
+  return [
+    "set -e",
+    `c=$(systemd-analyze calendar '${at}' 2>&1) || { echo "systemd refuses the time '${at}': $c" >&2; exit 1; }`,
+    // A valid time already past never elapses: systemd would make a timer that never fires.
+    `if printf '%s\\n' "$c" | grep -q 'Next elapse: never'; then echo "the time '${at}' never comes (systemd: Next elapse: never)" >&2; exit 1; fi`,
+    `next=$(printf '%s\\n' "$c" | sed -n 's/^ *Next elapse: //p' | head -n 1)`,
+    ...unscheduleLines(project),
+    `mkdir -p ~/.local/share/nbs`,
+    `t=$(mktemp ~/.local/share/nbs/.director-stop.XXXXXX)`,
+    `printf %s ${Buffer.from(stopScript).toString("base64")} | base64 -d > "$t"`,
+    `chmod 700 "$t" && mv -f "$t" ${file}`,
+    `sudo -n systemd-run --uid=${AGENT} --unit=${unit} --on-calendar='${at}' --timer-property=AccuracySec=1s --description='nbs: the clean stop of the director of ${project}' /bin/bash "$HOME/.local/share/nbs/director-stop-${project}.sh"`,
+    `echo "scheduled for: $next"`,
+  ].join("\n");
+};
+
+const cancelScheduledStopAction = (project, stopAt) => ({
+  type: "cancelScheduledStop",
+  name: vmName(project.name),
+  stopAt,
+  script: [...unscheduleLines(project.name), `rm -f ${scheduledStopFile(project.name)}`].join("\n"),
+});
+
+/**
+ * CMD-R13: the VM's side of nbs director stop --at (pure): the clean stop scheduled, replacing one already there.
+ * @param {{name: string}} project
+ * @param {{director: boolean, stopAt?: string}} vm
+ * @param {string} at a time that passed the host's check (nbs-plan.mjs)
+ */
+export const planDirectorStopAtVm = (project, vm, at) => {
+  const name = vmName(project.name);
+  const stopScript = cleanStopScript(project.name, WRAP_UP_MINUTES * 60);
+  return {
+    ...emptyPlan(),
+    actions: [{ type: "scheduleStop", name, at, unit: scheduledStopUnit(project.name), scriptPath: scheduledStopFile(project.name), stopScript, script: scheduleStopScript(project.name, at, stopScript) }],
+    notes: [
+      ...(vm.stopAt ? [`it replaces the one at ${vm.stopAt}`] : []),
+      ...(vm.director ? [] : [`no director running in ${name} now: the stop will find none if it isn't started by then`]),
+      `the clean stop (asked to wrap up, at most ${WRAP_UP_MINUTES} min, then Ctrl-C) runs in ${name} at ${at}; see it with nbs director stop ${project.name} --dry-run, cancel it with nbs director stop ${project.name} --cancel`,
+    ],
+  };
+};
+
+/**
+ * CMD-R13: the VM's side of nbs director stop --cancel (pure).
+ * @param {{name: string}} project
+ * @param {{stopAt?: string}} vm
+ */
+export const planDirectorCancelVm = (project, vm) => {
+  if (!vm.stopAt) return { ...emptyPlan(), notes: [`no scheduled stop in ${vmName(project.name)}: nothing to cancel`] };
+  return { ...emptyPlan(), actions: [cancelScheduledStopAction(project, vm.stopAt)] };
 };
