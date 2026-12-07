@@ -81,6 +81,31 @@ export const copyArgs = ({ address, keys, module, dest, stamp }) => [
   `${dest}/${module.to}/`,
 ];
 
+/** HRLY-D11: the largest usage report kept (a VM's answer: bounded before it is parsed). */
+export const MAX_USAGE_BYTES = 1024 ** 2;
+
+/**
+ * HRLY-R7, HRLY-D11: the VM's ccusage answer, as the text usage.json gets (formatted again: what is kept is what was
+ * parsed), or why it isn't kept. The numbers are the VM's: shown, never used by a quota rule.
+ * @param {string} text
+ */
+export const parseUsage = (text) => {
+  if (Buffer.byteLength(text) > MAX_USAGE_BYTES) return { ok: false, error: `the usage report is over ${MAX_USAGE_BYTES} bytes` };
+  let report;
+  try {
+    report = JSON.parse(text);
+  } catch {
+    return { ok: false, error: "the usage report is not JSON" };
+  }
+  if (report === null || typeof report !== "object" || Array.isArray(report) || !Array.isArray(report.daily)) return { ok: false, error: "the usage report has no daily list" };
+  try {
+    return { ok: true, text: `${JSON.stringify(report, null, 2)}\n` };
+  } catch {
+    // Nested too deep to be written again (JSON.stringify recurses; JSON.parse doesn't).
+    return { ok: false, error: "the usage report can't be written again" };
+  }
+};
+
 const stateError = (domain) => (typeof domain === "object" && domain !== null ? domain.error : null);
 
 /**
