@@ -30,7 +30,7 @@ const event = (status = "allowed", utilization = 0.1) =>
 // session in order; the last one repeats). It finds its task through DIRECTOR_TASK, DIRECTOR_BRANCH and
 // DIRECTOR_OUTCOME, as the contract says.
 const STUB = `#!/bin/sh
-echo "$@" >> "$HOME/claude.calls"
+{ printf '%s\n' "$@"; echo "--- end of call ---"; } >> "$HOME/claude.calls"
 case "$*" in *"Reply with: ok"*) cat "$HOME/event.json"; exit 0;; esac
 n=$(cat "$HOME/sessions.count" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$HOME/sessions.count"
 mode=$(sed -n "\${n}p" "$HOME/stub.mode"); [ -n "$mode" ] || mode=$(tail -n 1 "$HOME/stub.mode")
@@ -105,6 +105,8 @@ const settle = (home, id) => {
   assert.fail(`${id} still running`);
 };
 const folder = (home) => join(home, "director", "shop");
+/** Each task session's call (its arguments, one per line), in order; the probes left out. */
+const taskCalls = (home) => readFileSync(join(home, "claude.calls"), "utf8").split("--- end of call ---\n").filter((call) => call && !call.includes("Reply with: ok"));
 const waitFor = (condition, what = "condition") => {
   for (let index = 0; index < 100; index += 1) {
     if (condition()) return;
@@ -130,7 +132,7 @@ test("DIR-R3, DIR-Q6: one item: its session runs on its branch with its task; do
   assert.equal(done.state, "done", JSON.stringify(done));
   assert.deepEqual(mailboxBranches(home).sort(), ["feat/login", "main"]);
   assert.match(readFileSync(join(home, "sessions.seen"), "utf8"), /^login feat\/login feat\/login .*\/shop$/m);
-  const call = readFileSync(join(home, "claude.calls"), "utf8").split("\n").find((line) => line.includes("login"));
+  const [call] = taskCalls(home);
   for (const part of ["-p", "--output-format stream-json", "--verbose", ".claude/skills/director/SKILL.md", join(folder(home), "tasks", "login.outcome.json"), "Log in"]) assert.ok(call.includes(part), part);
   const sessions = readdirSync(join(home, ".agent-workflow", "logs", "shop", "director", "sessions"));
   assert.ok(sessions.some((name) => name === done.attempts[0].session), sessions.join(", "));
@@ -148,8 +150,7 @@ test("DIR-R11, DIR-R14: an attempt without an answer is retried; after two it is
   const blocked = settle(home, "a");
   assert.equal(blocked.state, "blocked");
   assert.match(blocked.question, /without its answer/);
-  const taskCalls = readFileSync(join(home, "claude.calls"), "utf8").split("\n").filter((line) => line.startsWith("-p You are"));
-  assert.match(taskCalls[1], /without its answer/, "the retry is told what failed");
+  assert.match(taskCalls(home)[1], /without its answer/, "the retry is told what failed");
   step(home);
   assert.equal(settle(home, "b").state, "done");
   assert.deepEqual(mailboxBranches(home).sort(), ["feat/b", "main"]);
@@ -219,6 +220,7 @@ test("DIR-R11: past taskHours, the session is interrupted, its work committed, t
   assert.equal(task.state, "waiting");
   assert.equal(task.attempts[0].result, "failed");
   assert.match(task.attempts[0].reason, /hours/);
+  assert.ok(existsSync(join(home, "interrupted")), "the session got SIGINT");
   assert.match(git(join(home, "shop"), "log", "-1", "--format=%s", "feat/a"), /^chore\(director\): work in progress of a, failed$/);
   step(home);
   assert.equal(settle(home, "a").state, "done");
@@ -243,6 +245,15 @@ test("DIR-Q6: a push the mailbox refuses blocks the task with the gate's answer;
   step(home);
   assert.equal(taskState(home, "b").state, "running", "the next item goes on");
   assert.equal(taskState(home, "a").attempts.length, 1);
+});
+
+test("DIR-R3: a checkout with uncommitted changes starts nothing, and says so", () => {
+  const home = makeHome("dirty-checkout", { roadmap: "- a: First\n" });
+  writeFileSync(join(home, "shop", "mine.txt"), "the user's");
+  const result = step(home);
+  assert.match(result.stdout, /uncommitted/);
+  assert.equal(taskState(home, "a"), undefined);
+  assert.equal(sessionCount(home), 0);
 });
 
 test("DIR-R2: the gate says wait: no session starts", () => {
