@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { BUILD_FREE_BYTES, REQUIRED_TOOLS, buildPaths, parsePoolActive, parsePoolPath, planBaseImage, stampOf } from "./base-image-plan.mjs";
+import { REQUIRED_TOOLS, buildPaths, parsePoolActive, parsePoolPath, planBaseImage, stampOf } from "./base-image-plan.mjs";
 
 const config = {
   node: { version: "24.23.0", sha256: { "linux-x64": "a".repeat(64) } },
@@ -9,7 +9,9 @@ const config = {
   ccusage: { version: "20.1.2" },
   chezmoi: { version: "2.74.2", sha256: { amd64: "e".repeat(64) } },
   libvirtPool: "scald",
+  prune: { baseImages: { keepNewest: 1, buildFreeGiB: 14 } },
 };
+const BUILD_FREE_BYTES = 14 * 2 ** 30;
 const facts = {
   platform: "linux",
   arch: "x64",
@@ -136,8 +138,19 @@ const oldImages = [
   { name: "nbs-base-20261206T0111Z.json", bytes: 1000 },
 ];
 
-test("IMG-R16: a build needs room for its disk and the flattened copy: about 14 GiB", () => {
-  assert.equal(BUILD_FREE_BYTES, 14 * GiB);
+test("PRN-R1: the space a build needs comes from the config (prune.baseImages.buildFreeGiB)", () => {
+  const roomy = { ...config, prune: { baseImages: { keepNewest: 1, buildFreeGiB: 8 } } };
+  assert.deepEqual(types(planBaseImage(roomy, { ...facts, space: { freeBytes: 10 * GiB, prune: pruneFacts(oldImages) } }, stamp)).slice(0, 1), ["downloadImage"]);
+  const demanding = { ...config, prune: { baseImages: { keepNewest: 1, buildFreeGiB: 20 } } };
+  const plan = planBaseImage(demanding, { ...facts, space: { freeBytes: 15 * GiB, prune: pruneFacts(oldImages) } }, stamp);
+  assert.deepEqual(plan.actions.find((action) => action.type === "checkFreeSpace"), { type: "checkFreeSpace", path: "/vm", needBytes: 20 * GiB });
+});
+
+test("PRN-R1: the build's prune keeps as many newest images as the config says", () => {
+  const keepTwo = { ...config, prune: { baseImages: { keepNewest: 2, buildFreeGiB: 14 } } };
+  const plan = planBaseImage(keepTwo, { ...facts, space: { freeBytes: 2 * GiB, prune: pruneFacts(oldImages) } }, stamp);
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops[0], /nothing to prune/);
 });
 
 test("IMG-R16: with enough free space, nothing is pruned", () => {

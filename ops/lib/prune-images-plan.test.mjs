@@ -137,3 +137,14 @@ test("IMG-R17 (review): libvirt's VMs that cannot be listed stop the prune with 
   assert.deepEqual(plan.actions, []);
   assert.match(plan.stops[0], /cannot list libvirt's VMs \(failed to connect to the hypervisor\): nothing is pruned on a guess/);
 });
+
+test("PRN-R1: keepNewest keeps that many newest published images, each named as such", () => {
+  const plan = planPrune(facts, { keepNewest: 2 });
+  assert.deepEqual(removedStamps(plan), ["20261204T1346Z", "20261206T0126Z"]);
+  assert.match(plan.notes.join("\n"), /nbs-base-20261204T1442Z\.qcow2: among the 2 newest/);
+});
+
+test("PRN-R1, PRN-D5: keepNewest counts the newest by age, whatever their use; images in use are kept on top", () => {
+  const plan = planPrune({ ...facts, backing: [{ image: "/vm/nbs-base-20261204T1442Z.qcow2", by: "/vm/nbs-sample.qcow2" }] }, { keepNewest: 2 });
+  assert.deepEqual(removedStamps(plan), ["20261204T1346Z", "20261206T0126Z"]);
+});

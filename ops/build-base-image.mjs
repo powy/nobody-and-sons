@@ -9,12 +9,12 @@ import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { BUILD_FREE_BYTES, REQUIRED_TOOLS, parsePoolActive, parsePoolPath, planBaseImage, stampOf } from "./lib/base-image-plan.mjs";
+import { REQUIRED_TOOLS, buildFreeBytes, parsePoolActive, parsePoolPath, planBaseImage, stampOf } from "./lib/base-image-plan.mjs";
 import { VM_LAYER } from "./lib/base-image-content.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { SECURE_PATH, applyPlan, findCommand } from "./lib/host.mjs";
 import { ubuntuArch, ubuntuImageFile } from "./lib/layout.mjs";
-import { applyPoolAction, claimingStamp, observePrune, runWithCleanup } from "./lib/image-pool.mjs";
+import { applyPoolAction, claimingStamp, lockPool, observePrune, runWithCleanup } from "./lib/image-pool.mjs";
 import { applyImageAction, freeBytesOf, virsh } from "./lib/libvirt.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 
@@ -86,10 +86,10 @@ const observeVmLayer = (commit) =>
   });
 
 // IMG-R16: the keep rule's facts are read only when the pool is short of room.
-const observeSpace = (pool, poolPath) => {
+const observeSpace = (config, pool, poolPath) => {
   try {
     const freeBytes = freeBytesOf(poolPath);
-    return freeBytes >= BUILD_FREE_BYTES ? { freeBytes } : { freeBytes, prune: observePrune(pool, poolPath) };
+    return freeBytes >= buildFreeBytes(config) ? { freeBytes } : { freeBytes, prune: observePrune(pool, poolPath) };
   } catch (error) {
     return { error: error.message.split("\n")[0] };
   }
@@ -119,7 +119,7 @@ const observe = (config, stamp) => {
     arch: process.arch,
     commands: Object.fromEntries(REQUIRED_TOOLS.map((name) => [name, findCommand(name)])),
     pool,
-    space: pool.path ? observeSpace(config.libvirtPool, pool.path) : {},
+    space: pool.path ? observeSpace(config, config.libvirtPool, pool.path) : {},
     stampTaken: pool.path ? stampTaken(pool.path, stamp) : [],
     upstreamExists: upstream ? existsSync(upstream) : false,
     ...repo,
@@ -138,6 +138,12 @@ const main = async () => {
   const loaded = loadConfig(fileURLToPath(new URL("../config/", import.meta.url)), hostName);
   if (!loaded.ok) {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
+    return 1;
+  }
+  // PRN-R3, PRN-D4: a real build holds the pool's lock from before it observes until it ends; a dry run doesn't.
+  const lock = commandLine.dryRun ? { ok: true } : lockPool(loaded.config.libvirtPool, "build-base-image");
+  if (!lock.ok) {
+    console.error(lock.message);
     return 1;
   }
   const stamp = stampOf(new Date());
