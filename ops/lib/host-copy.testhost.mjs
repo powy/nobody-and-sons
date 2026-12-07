@@ -488,6 +488,14 @@ step("VM-R14: provision-vm made the director's folder a git repo, its first comm
   assert.equal(inTestVm(`stat -c '%U' ${folder}/.git`).stdout.trim(), "agent");
 });
 
+step("VM-R15: provision-vm trusted the checkout and the director's folder in the test VM's ~/.claude.json", () => {
+  const read = inTestVm("cat ~/.claude.json");
+  assertRan(read, "~/.claude.json in the test VM");
+  const projects = JSON.parse(read.stdout).projects ?? {};
+  for (const folder of [`/home/agent/${project.name}`, `/home/agent/director/${project.name}`]) assert.equal(projects[folder]?.hasTrustDialogAccepted, true, folder);
+  assert.equal(inTestVm("stat -c '%U %a' ~/.claude.json").stdout.trim(), "agent 600");
+});
+
 step("HRLY-R8, HRLY-D6: a key rotation never locks factory out: both keys during it, then only the new one", () => {
   const keys = logKeyPaths(project.name);
   const rotate = () => script("vm-log-key", project.name, "--rotate");
