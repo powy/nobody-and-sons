@@ -59,12 +59,13 @@ Loop: a service relaunches the director headless every few minutes; each turn st
 - A rejected slice puts the slices built on it back in question; the stack stays short because slices are merged at every meeting.
 - Safeguards: feature flag (`FLAG-CLEANUP` comment) as soon as a slice exposes something unfinished; two-step migrations (add in a compatible way, remove later in a separate task); never a destructive migration in a slice.
 - A pushed branch is never rebased: the agent merges `main` into it.
+- PRs are merged with one merge commit each, keeping every commit of the branch; so every commit message is a permanent record ([ADR-0017](adr/0017-merge-commits.md), proposed). Read `main` with `git log --first-parent`.
 
 ## Git flow and security
 
 1. The agent pushes its branch to the host's bare repo (user `factory`, `git-shell`, dedicated key).
 2. The `pre-receive` hook accepts the branch types of `CONTRIBUTING.md` (feat, fix, refactor, perf, test, docs, build, ci, chore, revert) and refuses `main`, history rewrites and deletions.
-3. The user reviews, pushes the branch to GitHub under their own account, opens the PR and squash-merges (`nbs pr`, to come; with the PR queue of [ADR-0011](adr/0011-user-commands-and-review-interface.md), proposed).
+3. The user reviews, pushes the branch to GitHub under their own account, opens the PR and merges it with a merge commit ([ADR-0017](adr/0017-merge-commits.md); `nbs pr`, to come; with the PR queue of [ADR-0011](adr/0011-user-commands-and-review-interface.md), proposed).
 4. The host fetches `main` from GitHub after each merge.
 
 - No GitHub credential, personal key or production secret in a VM. Test keys only (third-party sandbox keys). A rule forbidding to read `.env` is not a protection.
@@ -113,7 +114,7 @@ One workspace per project, next to the running factory ([ADR-0010](adr/0010-per-
 - Commands: factory init/update on a machine; project init/update from a GitHub address; start the work on a project (memory check, VM start, files updated, director started); stop it (director stopped properly, latest work brought back, VM shut down).
 - A local copy of each project's branches, reports and logs, kept up to date and read-only from the VM's side, so reviewing never needs the VM.
 - One review interface in the factory (technology to choose): every project's state, review of finished slices with their impacts and decisions ranked, creating the PR, the to-do list. Until it exists, the meeting report and `to-review.md` carry the same information.
-- PR queue: creating a PR merges the current `main` into the branch first, then squash-merges it once CI passes, one PR after the other, under the user's account.
+- PR queue: creating a PR merges the current `main` into the branch first, then merges it with a merge commit once CI passes ([ADR-0017](adr/0017-merge-commits.md)), one PR after the other, under the user's account.
 
 ## Rhythm and quota
 
