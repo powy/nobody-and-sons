@@ -433,8 +433,11 @@ step("IMG-R15, VM-R11: the test VM has the factory's Claude settings; provision-
   const guard = inTestVm(GUARD_CHECK_COMMAND).stdout.trim();
   assert.equal(/env-guard in nbs-\S+ answers/.test(result.stdout), guard !== "deny", `env-guard answers ${guard}`);
   assert.equal(inTestVm("stat -c '%U %a' /etc/claude-code/managed-settings.json").stdout.trim(), "root 644");
-  // Done: a dry run plans nothing for them.
-  assert.doesNotMatch(asUser("provision-vm", project.name, "--dry-run").stdout, /managed settings|read restriction/i);
+  // Done: a dry run plans nothing for them. Only its plan counts: the env-guard note (above) names the read
+  // restriction in its advice and stays as long as the copy's env-guard doesn't deny.
+  const dryRun = asUser("provision-vm", project.name, "--dry-run").stdout;
+  const planned = dryRun.split(/^Notes:$/m)[0];
+  assert.doesNotMatch(planned, /managed settings|read restriction/i, dryRun);
 });
 
 step("HRLY-R8, HRLY-D6: a key rotation never locks factory out: both keys during it, then only the new one", () => {
