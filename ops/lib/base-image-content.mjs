@@ -38,12 +38,15 @@ const LOOP_SCRIPTS = [
   "lib/process.mjs",
   "lib/quota.mjs",
   "lib/roadmap.mjs",
+  "lib/review.mjs",
   "lib/settings.mjs",
   "lib/status.mjs",
   "lib/tasks.mjs",
 ];
 export const VM_LAYER = [
   { source: "skills/director/SKILL.md", target: `${SKILL_FOLDER}/SKILL.md`, mode: "644" },
+  // DIR-S3: the task session's rules (DIR-D17).
+  { source: "skills/director/TASK.md", target: `${SKILL_FOLDER}/TASK.md`, mode: "644" },
   ...LOOP_SCRIPTS.map((name) => ({ source: `skills/director/${name}`, target: `${SKILL_FOLDER}/${name}`, mode: "644" })),
   // DIR-S2b: the loop service's template, a user unit of agent (DIR-D15).
   { source: "skills/director/nbs-director@.service", target: "/etc/systemd/user/nbs-director@.service", mode: "644" },
