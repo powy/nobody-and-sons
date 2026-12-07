@@ -2,15 +2,15 @@
 // docs/specs/CMD-user-commands.md, CMD-R15): agent's real user manager runs the image's unit template, its Node and
 // loop paths pointed at this checkout, for a throwaway project with an empty roadmap (no session, no gate, no claude).
 // nbs's own scripts start it, probe it and stop it; a crash of the loop is restarted.
-// CHANGES THE SYSTEM (a user unit of agent, ~/<project>, ~/director/<project>; all removed at the end; nothing written
-// under ~/.agent-workflow/logs, checked): refuses to run without /etc/nbs/test-host (DEV-R6), or when a
+// The unit and the scripts get a scratch HOME (the loop's checkout, director's folder and logs are there, never in the
+// real home: the loop writes a raw log). CHANGES THE SYSTEM (a user unit of agent, removed at the end): refuses to run without /etc/nbs/test-host (DEV-R6), or when a
 // nbs-director@ template is already installed. Takes about 2 minutes (the restart waits RestartSec).
 // Run: node --test ops/lib/nbs-director-service.testhost.mjs
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { cleanStopServiceScript, directorUnit, parseVmProbe, parseWrappedUp, planDirectorStartVm, UNIT_TEMPLATE, vmProbeScript } from "./nbs-vm-plan.mjs";
 import { requireTestHost } from "./testhost-guard.mjs";
@@ -18,19 +18,20 @@ import { requireTestHost } from "./testhost-guard.mjs";
 requireTestHost();
 
 const project = { name: "nbs-th-svc", vm: { memoryGiB: 4 } };
-const home = homedir();
+const realHome = homedir();
+const home = mkdtempSync(join(tmpdir(), "nbs-th-svc-"));
 const unit = directorUnit(project.name);
-const template = join(home, ".config", "systemd", "user", "nbs-director@.service");
+const template = join(realHome, ".config", "systemd", "user", "nbs-director@.service");
 const checkout = join(home, project.name);
 const folder = join(home, "director", project.name);
 const logs = join(home, ".agent-workflow", "logs", project.name);
 const repo = new URL("../../", import.meta.url).pathname;
 
-for (const taken of [template, UNIT_TEMPLATE, checkout, folder, logs]) {
+for (const taken of [template, UNIT_TEMPLATE]) {
   if (existsSync(taken)) throw new Error(`${taken} exists: this test-host run would change what isn't its own`);
 }
 
-const env = { ...process.env, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid()}` };
+const env = { ...process.env, HOME: home, XDG_RUNTIME_DIR: process.env.XDG_RUNTIME_DIR ?? `/run/user/${process.getuid()}` };
 const run = (command, args) => spawnSync(command, args, { encoding: "utf8", env, timeout: 300_000 });
 const systemctl = (...args) => run("systemctl", ["--user", ...args]);
 const bash = (script) => run("bash", ["-c", script]);
@@ -50,14 +51,14 @@ after(() => {
   systemctl("reset-failed", unit);
   rmSync(template, { force: true });
   systemctl("daemon-reload");
-  rmSync(checkout, { recursive: true, force: true });
-  rmSync(folder, { recursive: true, force: true });
+  rmSync(home, { recursive: true, force: true });
 });
 
 test("CMD-R15, DIR-R3: nbs's start enables and starts the loop's unit, which runs the loop in the checkout", () => {
   const text = readFileSync(join(repo, "skills/director/nbs-director@.service"), "utf8")
     .replace(/^ExecStart=.*$/m, `ExecStart=${process.execPath} ${repo}skills/director/director-loop.mjs %i`)
-    .replace(/^Environment=PATH=\/opt\/nbs\/node\/bin:/m, `Environment=PATH=${dirname(process.execPath)}:`);
+    .replace(/^Environment=PATH=\/opt\/nbs\/node\/bin:/m, `Environment=HOME=${home}\nEnvironment=PATH=${dirname(process.execPath)}:`)
+    .replace(/^WorkingDirectory=.*$/m, `WorkingDirectory=${checkout}`);
   mkdirSync(dirname(template), { recursive: true });
   writeFileSync(template, text);
   assert.equal(systemctl("daemon-reload").status, 0);
@@ -105,5 +106,6 @@ test("CMD-R15, DIR-R12: nbs's clean stop: the loop answers, its unit is disabled
   assert.notEqual(state(), "active");
   assert.equal(systemctl("is-enabled", unit).stdout.trim(), "disabled");
   for (const file of [".nbs-stop-requested", ".nbs-wrapped-up", ".nbs-loop.lock"]) assert.equal(existsSync(join(folder, file)), false, file);
-  assert.equal(existsSync(logs), false, "nothing written under the raw logs");
+  assert.match(readFileSync(join(logs, "director", "loop.log"), "utf8"), /a stop was requested: wrapped up/, "the loop's log, in the scratch home");
+  assert.equal(existsSync(join(realHome, project.name)) || existsSync(join(realHome, "director", project.name)), false, "nothing in the real home");
 });

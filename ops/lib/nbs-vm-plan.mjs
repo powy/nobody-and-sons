@@ -82,7 +82,7 @@ export const vmProbeScript = (project, { unitTemplate = UNIT_TEMPLATE } = {}) =>
     `echo "goals=$(yes_no test -f director/${project}/goals.md)"`,
     // CMD-R15: the loop service where the image has it (its template), the tmux session of older VMs otherwise.
     `echo "service=$(yes_no test -f ${unitTemplate})"`,
-    `if [ -f ${unitTemplate} ]; then ${USER_BUS}; echo "director=$(if ${unitRunning(project)}; then echo yes; else echo no; fi)"; else echo "director=$(yes_no tmux has-session -t =${directorSession(project)})"; fi`,
+    `if [ -f ${unitTemplate} ]; then ${USER_BUS}; echo "director=$(if ${unitRunning(project)}; then echo yes; else echo no; fi)"; echo "enabled=$(if [ \"$(systemctl --user is-enabled ${directorUnit(project)} 2>/dev/null)\" = enabled ]; then echo yes; else echo no; fi)"; else echo "director=$(yes_no tmux has-session -t =${directorSession(project)})"; fi`,
     `echo "branch=$(git -C ${project} symbolic-ref --short -q HEAD 2>/dev/null)"`,
     // CMD-F19: untracked files don't block a fast-forward (merge --ff-only refuses to overwrite one anyway).
     `echo "branches=$(git -C ${project} for-each-ref --format='%(refname)' refs/heads/ 2>/dev/null | tr '\\n' ' ')"`,
@@ -120,7 +120,7 @@ export const parseVmProbe = (text) => {
   // CMD-R13: optional (an older VM's answer has none); a value that isn't plain reads as none (VM-D16).
   const stopAt = "stop-at" in fields ? { stopAt: STOP_AT_VALUE.test(fields["stop-at"]) ? fields["stop-at"] : "" } : {};
   const stopRunning = fields["stop-running"] === "yes" ? { stopRunning: true } : {};
-  const { branches: _branchesLine, "stop-at": _stopAtLine, "stop-running": _stopRunningLine, service: _serviceLine, ...rest } = { ...fields, branch };
+  const { branches: _branchesLine, "stop-at": _stopAtLine, "stop-running": _stopRunningLine, service: _serviceLine, enabled: _enabledLine, ...rest } = { ...fields, branch };
   return {
     ok: true,
     value: {
@@ -131,6 +131,8 @@ export const parseVmProbe = (text) => {
       ...stopRunning,
       // CMD-R15: only when yes, as stop-running (an older VM's answer has none: the tmux director).
       ...(fields.service === "yes" ? { service: true } : {}),
+      // CMD-R15: the service enabled (it would start at the next boot), only when yes.
+      ...(fields.service === "yes" && fields.enabled === "yes" ? { enabled: true } : {}),
     },
   };
 };
@@ -337,6 +339,13 @@ export const cleanStopServiceScript = (project, wrapUpSeconds) => {
     `trap '' PIPE; trap 'rm -f ${request}' HUP TERM`,
     `systemctl --user disable --now ${directorUnit(project)} 2>/dev/null || true`,
     `rm -f ${request} ${answer}`,
+    // Checked, not assumed: the unit ended and disabled, as systemd says (no answer from it: not stopped).
+    `stopped=yes`,
+    `after=$(systemctl --user show ${directorUnit(project)} -p ActiveState -p UnitFileState 2>/dev/null) || stopped=no`,
+    `[ -n "$after" ] || stopped=no`,
+    `case "$after" in *ActiveState=active*|*ActiveState=activating*|*ActiveState=deactivating*|*ActiveState=reloading*) stopped=no;; esac`,
+    `case "$after" in *UnitFileState=enabled*) stopped=no;; esac`,
+    `echo "service-stopped=$stopped"`,
     `echo "wrapped-up=$wrapped"`,
   ].join("\n");
 };
@@ -351,11 +360,19 @@ export const parseWrappedUp = (stdout) => {
   return value === "gone" ? "gone" : value === "yes";
 };
 
-/** CMD-R12: the clean stop's output as shown to the user: without the heartbeat and the result line. */
+const STOPPED_LINE = /^service-stopped=(yes|no)$/;
+
+/** CMD-R15: whether the service's clean stop left the unit ended and disabled: true, false, or null without the line. */
+export const parseServiceStopped = (stdout) => {
+  const line = stdout.split("\n").map((candidate) => candidate.trim()).findLast((candidate) => STOPPED_LINE.test(candidate));
+  return line === undefined ? null : line === "service-stopped=yes";
+};
+
+/** CMD-R12: the clean stop's output as shown to the user: without the heartbeat and the result lines. */
 export const stopOutputShown = (stdout) =>
   stdout
     .split("\n")
-    .filter((line) => line.trim() !== HEARTBEAT && !WRAPPED_LINE.test(line.trim()))
+    .filter((line) => line.trim() !== HEARTBEAT && !WRAPPED_LINE.test(line.trim()) && !STOPPED_LINE.test(line.trim()))
     .join("\n");
 
 /** CMD-R12: what nbs says after a clean stop, from parseWrappedUp's answer. */
@@ -382,6 +399,15 @@ const stopDirectorAction = (project, vm) => ({
   script: stopScriptFor(project.name, vm),
 });
 
+/** CMD-R15: a service stopped but still enabled (a clean stop cut off before its end) would start at the next boot. */
+const disableDirectorAction = (project) => ({
+  type: "disableDirector",
+  name: vmName(project.name),
+  unit: directorUnit(project.name),
+  script: `${USER_BUS} && systemctl --user disable --now ${directorUnit(project.name)}`,
+});
+const lingeringNote = (name) => `the director's service in ${name} isn't running but is still enabled (it would start at the next boot): it is disabled`;
+
 /** CMD-R12, CMD-R15: the clean stop the VM's director needs: the service's, or the tmux session's. */
 const stopScriptFor = (project, vm) => (vm.service ? cleanStopServiceScript(project, WRAP_UP_MINUTES * 60) : cleanStopScript(project, WRAP_UP_MINUTES * 60));
 
@@ -406,12 +432,13 @@ export const planStopVm = (project, vm) => {
   const actions = [
     // CMD-R14, CMD-D19: a scheduled stop is cancelled first, so it never runs alongside this stop.
     ...(hasScheduledStop(vm) ? [cancelScheduledStopAction(project, vm)] : []),
-    ...(vm.director ? [stopDirectorAction(project, vm)] : []),
+    ...(vm.director ? [stopDirectorAction(project, vm)] : vm.service && vm.enabled ? [disableDirectorAction(project)] : []),
     ...(push.length ? [{ type: "pushBranches", name, branches: push, script: pushBranchesScript(project.name, push) }] : []),
     { type: "pullLogs", name, project: project.name },
     { type: "shutdownVm", name, timeoutMinutes: SHUTDOWN_WAIT_MINUTES },
   ];
   const notes = [
+    ...(!vm.director && vm.service && vm.enabled ? [lingeringNote(name)] : []),
     ...(kept.length ? [`these branches stay in ${name}, the host's hook refuses their names: ${kept.join(", ")}`] : []),
     ...(vm.unreadableBranches ? [`${vm.unreadableBranches} more branch(es) in ${name} have names the host refuses (not shown: unusual characters)`] : []),
     // CMD-F36: uncommitted work stays on the VM's disk (CMD-Q2); the user is told it is there.
@@ -475,6 +502,7 @@ export const planDirectorStartVm = (project, vm) => {
  */
 export const planDirectorStopVm = (project, vm) => {
   const name = vmName(project.name);
+  if (!vm.director && vm.service && vm.enabled) return { ...emptyPlan(), actions: [disableDirectorAction(project)], notes: [lingeringNote(name), ...scheduledNote(project, vm)] };
   if (!vm.director) return { ...emptyPlan(), notes: [`no director running in ${name}: nothing to stop`, ...scheduledNote(project, vm)] };
   return {
     ...emptyPlan(),

@@ -218,7 +218,7 @@ test("DIR-S2b: the unit runs the loop with the image's Node, in the checkout, re
   for (const line of [
     "ExecStart=/opt/nbs/node/bin/node %h/.claude/skills/director/director-loop.mjs %i",
     "WorkingDirectory=%h/%i",
-    "Environment=PATH=/opt/nbs/node/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin",
+    "Environment=PATH=/opt/nbs/node/bin:%h/.local/bin:%h/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin",
     "Restart=on-failure",
     "RestartSec=60",
     "TimeoutStopSec=60",

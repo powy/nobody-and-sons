@@ -10,7 +10,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cleanStopServiceScript, parseVmProbe, parseWrappedUp, vmProbeScript } from "./nbs-vm-plan.mjs";
+import { cleanStopServiceScript, parseServiceStopped, parseVmProbe, parseWrappedUp, vmProbeScript } from "./nbs-vm-plan.mjs";
 
 const scratch = mkdtempSync(join(tmpdir(), "nbs-director-service-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -20,8 +20,10 @@ const SYSTEMCTL = `#!/bin/bash
 echo "XDG_RUNTIME_DIR=\${XDG_RUNTIME_DIR:-} $*" >> "$HOME/systemctl.calls"
 active() { if [ -f "$HOME/loop.pid" ]; then kill -0 "$(cat "$HOME/loop.pid")" 2>/dev/null; else [ "$(cat "$HOME/unit-state" 2>/dev/null)" = active ]; fi; }
 case "$*" in
+  *" show "*"UnitFileState"*) if active; then echo ActiveState=active; else echo ActiveState=inactive; fi; echo "UnitFileState=$(cat "$HOME/unit-file" 2>/dev/null || echo disabled)";;
   *" show "*"-p ActiveState"*) if active; then echo active; else echo inactive; fi;;
-  *"disable --now"*) echo inactive > "$HOME/unit-state"; if [ -f "$HOME/loop.pid" ]; then kill "$(cat "$HOME/loop.pid")" 2>/dev/null; fi;;
+  *"disable --now"*) if [ -f "$HOME/disable-fails" ]; then echo enabled > "$HOME/unit-file"; exit 1; fi
+                     echo inactive > "$HOME/unit-state"; echo disabled > "$HOME/unit-file"; if [ -f "$HOME/loop.pid" ]; then kill "$(cat "$HOME/loop.pid")" 2>/dev/null; fi;;
 esac
 exit 0
 `;
@@ -61,6 +63,7 @@ test("CMD-R15: the loop answers the request: wrapped up; then the unit is disabl
   loop.kill();
   assert.equal(result.status, 0, result.stderr);
   assert.equal(parseWrappedUp(result.stdout), true);
+  assert.equal(parseServiceStopped(result.stdout), true);
   assert.match(calls(home), /--user disable --now nbs-director@shop\.service/);
   assert.equal(existsSync(request(home)), false);
   assert.equal(existsSync(answer(home)), false);
@@ -73,6 +76,14 @@ test("CMD-R15: no answer in time: not wrapped up; the unit is disabled and stopp
   assert.equal(parseWrappedUp(result.stdout), false);
   assert.match(calls(home), /--user disable --now nbs-director@shop\.service/);
   assert.equal(existsSync(request(home)), false);
+});
+
+test("CMD-R15 (review): a disable that fails is said: the service is not reported stopped", () => {
+  const home = makeHome("disable-fails", "active");
+  writeFileSync(join(home, "disable-fails"), "");
+  const result = runStop(home, 1);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(parseServiceStopped(result.stdout), false);
 });
 
 test("CMD-R15: the unit not running: gone, no request left; still disabled so a reboot doesn't start it", () => {
@@ -126,6 +137,7 @@ test("CMD-R15, DIR-R12: against the real loop: the stop request is answered by t
 const PROBE_SYSTEMCTL = `#!/bin/bash
 echo "XDG_RUNTIME_DIR=\${XDG_RUNTIME_DIR:-} $*" >> "$HOME/systemctl.calls"
 if [ "$1" = --user ] && [[ "$*" == *"-p ActiveState"* ]]; then cat "$HOME/unit-state"; fi
+if [ "$1" = --user ] && [ "$2" = is-enabled ]; then cat "$HOME/unit-file" 2>/dev/null || echo disabled; fi
 exit 0
 `;
 const TMUX = `#!/bin/bash
@@ -154,6 +166,7 @@ test("CMD-R15: the probe on a VM with the service: the director runs while its u
     assert.equal(facts.ok, true, result.stdout);
     assert.equal(facts.value.service, true);
     assert.equal(facts.value.director, running, `${state}: ${result.stdout}`);
+    assert.equal(facts.value.enabled ?? false, false, "not enabled");
     assert.equal(existsSync(join(home, "tmux.calls")), false, "tmux not asked");
     const userCalls = calls(home).split("\n").filter((line) => line.includes(" --user "));
     assert.ok(userCalls.length > 0);
@@ -205,4 +218,12 @@ test("CMD-R15: nbs-director on a VM without the service starts the tmux director
   const tmux = readFileSync(join(home, "tmux.calls"), "utf8");
   assert.match(tmux, /new-session -d -s director-shop/);
   assert.match(tmux, /send-keys -t =director-shop: claude '\/loop \/director' Enter/);
+});
+
+test("CMD-R15 (review): the probe says the service is enabled", () => {
+  const home = probeHome("probe-enabled", { state: "inactive", template: true });
+  writeFileSync(join(home, "unit-file"), "enabled\n");
+  const facts = parseVmProbe(runProbe(home, join(home, "template.service")).stdout);
+  assert.equal(facts.value.director, false);
+  assert.equal(facts.value.enabled, true);
 });

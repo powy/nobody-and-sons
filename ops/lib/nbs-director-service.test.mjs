@@ -6,6 +6,8 @@ import { execFileSync } from "node:child_process";
 import { describeAction } from "./plan.mjs";
 import {
   cleanStopServiceScript,
+  parseServiceStopped,
+  stopOutputShown,
   directorUnit,
   parseVmProbe,
   planDirectorStartVm,
@@ -121,4 +123,27 @@ test("CMD-R15: after the service's clean stop, nbs says it was stopped, never Ct
   }
   assert.match(wrapUpReport("nbs-shop", false, { service: true }), /didn't answer within 15 min/);
   assert.match(wrapUpReport("nbs-shop", "gone", { service: true }), /wasn't running|ended by itself/);
+});
+
+test("CMD-R15 (review): the service's clean stop says whether the unit really ended and is disabled; nbs reads it, never shows it", () => {
+  assert.equal(parseServiceStopped("nbs-waiting\nservice-stopped=yes\nwrapped-up=yes\n"), true);
+  assert.equal(parseServiceStopped("service-stopped=no\nwrapped-up=no\n"), false);
+  assert.equal(parseServiceStopped("wrapped-up=yes\n"), null);
+  assert.equal(stopOutputShown("a line\nservice-stopped=yes\nwrapped-up=yes\n").trim(), "a line");
+  const script = cleanStopServiceScript("shop", 900);
+  assert.ok(script.indexOf("disable --now") < script.indexOf('echo "service-stopped=$stopped"'));
+});
+
+test("CMD-R15 (review): a service stopped but still enabled is disabled by nbs director stop and nbs stop, never left to start at the next boot", () => {
+  const vm = probe({ service: "yes", enabled: "yes" });
+  assert.equal(vm.enabled, true);
+  assert.equal(probe({ enabled: "yes" }).enabled, undefined, "only with the service");
+  const stop = planDirectorStopVm(shop, vm);
+  assert.deepEqual(stop.actions.map((action) => action.type), ["disableDirector"]);
+  assert.match(stop.actions[0].script, /systemctl --user disable --now nbs-director@shop\.service/);
+  assert.match(stop.notes.join("\n"), /still enabled/);
+  assert.match(describeAction(stop.actions[0]), /disable the director's service/);
+  assert.ok(planStopVm(shop, vm).actions.some((action) => action.type === "disableDirector"));
+  assert.ok(!planStopVm(shop, probe({ service: "yes" })).actions.some((action) => action.type === "disableDirector"), "nothing to disable");
+  assert.ok(!planStopVm(shop, probe({ service: "yes", enabled: "yes", director: "yes" })).actions.some((action) => action.type === "disableDirector"), "the clean stop disables it");
 });

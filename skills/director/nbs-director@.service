@@ -4,16 +4,16 @@
 # Follow it: journalctl --user -fu nbs-director@<project>. agent lingers, so it runs from boot without a login.
 [Unit]
 Description=nobody-and-sons: the director's loop of %i
-After=network-online.target
 
 [Service]
 Type=simple
 WorkingDirectory=%h/%i
-# The image's Node, and claude where its installer puts it; no interactive shell needed.
-Environment=PATH=/opt/nbs/node/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# The image's Node, claude where its installer puts it, and the tools mise installs (its shims: no interactive
+# shell to activate it), for the sessions and the check command. The loop retries what the network fails at boot.
+Environment=PATH=/opt/nbs/node/bin:%h/.local/bin:%h/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin
 ExecStart=/opt/nbs/node/bin/node %h/.claude/skills/director/director-loop.mjs %i
-# A failure restarts it a minute later (a crash, or a roadmap typo: logged, retried until fixed); its answer to a
-# stop request (exit 0) doesn't.
+# A crash restarts it a minute later (a roadmap or settings typo doesn't end it: said, nothing starts until fixed);
+# its answer to a stop request (exit 0) doesn't.
 Restart=on-failure
 RestartSec=60
 # DIR-D16: systemd's default kill mode: stopping the loop ends its sessions too (SIGTERM, then SIGKILL).

@@ -468,3 +468,40 @@ test("DIR-S2b: two loops taking over a stale lock at once: exactly one goes on",
     for (const one of loops) one.child.kill("SIGKILL");
   }
 });
+
+test("DIR-S2b (review): in its loop, a roadmap typo while a session runs: said, logged, the session untouched, a stop still answered", async () => {
+  const home = makeHome("typo", { roadmap: "- a: First\n", modes: ["sleep"] });
+  const { child, output, exit } = startLoop(home);
+  try {
+    await within((async () => { while (!existsSync(join(home, "shop", "half-a.txt"))) await delay(100); })(), 20_000, "a's session");
+    writeFileSync(join(folder(home), "roadmap.md"), "- Not An Id: First\n");
+    // The typo is read at the next step: the stop request ends the pause, so ask for one after the typo is in.
+    await delay(500);
+    writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+    const code = await within(exit, 120_000, "the loop's answer to the stop");
+    assert.equal(code, 0, output.stderr);
+    assert.ok(existsSync(join(folder(home), ".nbs-wrapped-up")), "the stop answered despite the typo");
+    assert.equal(taskState(home, "a").attempts.at(-1).result, "stopped", "the session was stopped by the stop request, not by a crash");
+    const log = readFileSync(join(home, ".agent-workflow", "logs", "shop", "director", "loop.log"), "utf8");
+    assert.match(log, /started attempt 1/);
+    assert.match(log, /a stop was requested: wrapped up/);
+  } finally {
+    child.kill("SIGKILL");
+  }
+});
+
+test("DIR-S2b (review): in its loop, a settings typo starts nothing and doesn't end the loop", async () => {
+  const home = makeHome("settings-typo", { roadmap: "- a: First\n" });
+  writeFileSync(join(folder(home), "settings.json"), "{ not json");
+  const { child, output, exit } = startLoop(home);
+  try {
+    await delay(2000);
+    assert.equal(child.exitCode, null, output.stderr);
+    assert.match(output.stderr, /settings\.json: .*nothing starts until it is fixed/);
+    assert.equal(taskState(home, "a"), undefined);
+    writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+    assert.equal(await within(exit, 15_000, "the answer"), 0);
+  } finally {
+    child.kill("SIGKILL");
+  }
+});

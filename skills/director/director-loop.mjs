@@ -6,11 +6,11 @@
 // go, start its session. A done branch is pushed to the mailbox (DIR-Q6). Exit 0; 2 for usage, a bad roadmap or
 // settings, or an unexpected error. --dry-run says the step it would take and changes nothing.
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
+import { format, parseArgs } from "node:util";
 import { isSameProcess, parseProcStat, sessionRunning } from "./lib/process.mjs";
 import { ALLOWED_STATUSES, lastRateLimitStatus } from "./lib/quota.mjs";
 import { parseRoadmap } from "./lib/roadmap.mjs";
@@ -296,33 +296,52 @@ const startSession = (paths, project, item, tasks, settings) => {
   console.log(`${item.id}: started attempt ${task.attempts.length} on ${item.branch} (session ${session})`);
 };
 
-/** One step of the loop; returns "stopped" when a stop request was answered. */
-const step = (paths, project, dryRun) => {
+/**
+ * One step of the loop: { state ("stopped" when a stop request was answered), settings (the ones it used) }.
+ * DIR-S2b: in the long-lived loop (not `once`), a settings.json or roadmap.md the user got wrong is said and starts
+ * nothing, but never ends the loop: the running attempt is still settled (with the last good settings) and a stop
+ * request still answered. By hand (`once`), it stops the loop with its line, as before.
+ */
+const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   const outside = outsideChanges(paths.folder);
   if (outside.length && !dryRun) commitFolder(paths.folder, `outside: ${outside.join(", ")} changed`, outside);
   if (outside.length && dryRun) console.log(`(dry run) would commit what changed from outside: ${outside.join(", ")}`);
   const parsedSettings = parseSettings(readIfPresent(join(paths.folder, "settings.json")));
-  if (!parsedSettings.ok) throw new UsageError(`settings.json: ${parsedSettings.error}`);
+  if (!parsedSettings.ok && once) throw new UsageError(`settings.json: ${parsedSettings.error}`);
   const roadmap = parseRoadmap(readIfPresent(join(paths.folder, "roadmap.md")) ?? "");
-  if (!roadmap.ok) throw new UsageError(`roadmap.md: ${roadmap.error}`);
-  const settings = parsedSettings.settings;
+  if (!roadmap.ok && once) throw new UsageError(`roadmap.md: ${roadmap.error}`);
+  if (!parsedSettings.ok) console.error(`settings.json: ${parsedSettings.error}: nothing starts until it is fixed`);
+  const settings = parsedSettings.ok ? parsedSettings.settings : lastSettings;
   const stopRequested = existsSync(join(paths.folder, ".nbs-stop-requested"));
   const tasks = readTasks(paths.tasks);
-  const settled = Object.values(tasks)
-    .filter((task) => task.state === "running")
-    .map((task) => settleRunning(paths, task, settings, { now: new Date(), stopRequested, dryRun }));
+  // Without settings ever read (wrong from the start), the running attempt waits for them; a stop is still answered.
+  const settled = settings
+    ? Object.values(tasks)
+        .filter((task) => task.state === "running")
+        .map((task) => settleRunning(paths, task, settings, { now: new Date(), stopRequested, dryRun }))
+    : [];
   if (stopRequested) {
     if (dryRun) {
       console.log("(dry run) a stop is requested: would answer wrapped-up and exit");
-      return "stopped";
+      return { state: "stopped", settings };
     }
     commitFolder(paths.folder, "director: stopped on request");
     writeFileSync(join(paths.folder, ".nbs-wrapped-up"), `${new Date().toISOString()}\n`);
     console.log("a stop was requested: wrapped up");
-    return "stopped";
+    return { state: "stopped", settings };
   }
   // A step that ends an attempt starts nothing: the next step does.
-  if (settled.length > 0) return "running";
+  if (settled.length > 0) return { state: "running", settings };
+  if (!parsedSettings.ok) return { state: "idle", settings };
+  if (!roadmap.ok) {
+    console.error(`roadmap.md: ${roadmap.error}: nothing starts until it is fixed`);
+    return { state: "idle", settings };
+  }
+  return { state: nextStep(paths, project, dryRun, roadmap, tasks, settings), settings };
+};
+
+/** The rest of a step: the next item started, if the roadmap, the quota gate and the checkout allow it. */
+const nextStep = (paths, project, dryRun, roadmap, tasks, settings) => {
   const next = nextItem(roadmap.items, readTasks(paths.tasks), mergedTasks(paths.checkout, tasks, dryRun));
   if (next.kind === "stop") {
     console.log(`stop item next${next.reason ? `: ${next.reason}` : ""}: nothing starts until it is removed from the roadmap`);
@@ -393,10 +412,26 @@ const main = async (args) => {
     sessions: join(home, ".agent-workflow", "logs", project, "director", "sessions"),
   };
   if (!dryRun) takeLock(join(folder, ".nbs-loop.lock"));
+  // DIR-S2b: the long-lived loop's own record, next to its sessions (pulled with them; appended, never rewritten).
+  if (!dryRun && !once) logTo(join(dirname(paths.sessions), "loop.log"));
+  let lastSettings;
   for (;;) {
-    const state = step(paths, project, dryRun);
+    const { state, settings } = step(paths, project, dryRun, { once, lastSettings });
+    lastSettings = settings ?? lastSettings;
     if (once || state === "stopped") return 0;
     await pause(join(folder, ".nbs-stop-requested"));
+  }
+};
+
+/** DIR-S2b: every line the loop says is also appended, timed, to its log file. */
+const logTo = (path) => {
+  mkdirSync(dirname(path), { recursive: true });
+  for (const name of ["log", "error"]) {
+    const say = console[name];
+    console[name] = (...args) => {
+      say(...args);
+      appendFileSync(path, `${new Date().toISOString()} ${format(...args)}\n`);
+    };
   }
 };
 
