@@ -9,7 +9,9 @@ const config = {
   ccusage: { version: "20.1.2" },
   chezmoi: { version: "2.74.2", sha256: { amd64: "e".repeat(64) } },
   libvirtPool: "scald",
+  prune: { baseImages: { keepNewest: 1, buildFreeGiB: 14 } },
 };
+const BUILD_FREE_BYTES = 14 * 2 ** 30;
 const facts = {
   platform: "linux",
   arch: "x64",
@@ -19,6 +21,7 @@ const facts = {
   repo: { commit: "abc123", dirty: false },
   dotfiles: { source: "/home/me/.local/share/chezmoi", commit: "def456def456def", dirty: false },
   dotfilesArchiveBase64: "QQ==",
+  space: { freeBytes: 100 * 2 ** 30 },
 };
 const stamp = "20261202T0312Z";
 const types = (plan) => plan.actions.map((action) => action.type);
@@ -124,4 +127,91 @@ test("IMG-R14: an unreadable VM layer file stops the script; readable ones go in
   const seed = planBaseImage(config, { ...facts, vmLayer: layer }, stamp).actions.find((action) => action.type === "writeSeed");
   const script = Buffer.from(seed.userData.match(/path: \/opt\/nbs\/build\/build\.sh[\s\S]*?content: (\S+)/)[1], "base64").toString("utf8");
   assert.ok(script.includes("IyEvYmluL2Jhc2gK"));
+});
+
+const GiB = 2 ** 30;
+const pruneFacts = (entries, extra = {}) => ({ pool: "scald", poolPath: "/vm", entries, backing: [], runningBuilds: [], unreadable: [], ...extra });
+const oldImages = [
+  { name: "nbs-base-20261204T1346Z.qcow2", bytes: 6 * GiB },
+  { name: "nbs-base-20261204T1346Z.json", bytes: 1000 },
+  { name: "nbs-base-20261206T0111Z.qcow2", bytes: 7 * GiB },
+  { name: "nbs-base-20261206T0111Z.json", bytes: 1000 },
+];
+
+test("PRN-R1: the space a build needs comes from the config (prune.baseImages.buildFreeGiB)", () => {
+  const roomy = { ...config, prune: { baseImages: { keepNewest: 1, buildFreeGiB: 8 } } };
+  assert.deepEqual(types(planBaseImage(roomy, { ...facts, space: { freeBytes: 10 * GiB, prune: pruneFacts(oldImages) } }, stamp)).slice(0, 1), ["downloadImage"]);
+  const demanding = { ...config, prune: { baseImages: { keepNewest: 1, buildFreeGiB: 20 } } };
+  const plan = planBaseImage(demanding, { ...facts, space: { freeBytes: 15 * GiB, prune: pruneFacts(oldImages) } }, stamp);
+  assert.deepEqual(plan.actions.find((action) => action.type === "checkFreeSpace"), { type: "checkFreeSpace", path: "/vm", needBytes: 20 * GiB });
+});
+
+test("PRN-R1: the build's prune keeps as many newest images as the config says", () => {
+  const keepTwo = { ...config, prune: { baseImages: { keepNewest: 2, buildFreeGiB: 14 } } };
+  const plan = planBaseImage(keepTwo, { ...facts, space: { freeBytes: 2 * GiB, prune: pruneFacts(oldImages) } }, stamp);
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops[0], /nothing to prune/);
+});
+
+test("IMG-R16: with enough free space, nothing is pruned", () => {
+  const plan = planBaseImage(config, { ...facts, space: { freeBytes: BUILD_FREE_BYTES, prune: pruneFacts(oldImages) } }, stamp);
+  assert.deepEqual(types(plan), ["downloadImage", "writeSeed", "createOverlay", "runBuildVm", "publishImage"]);
+});
+
+test("IMG-R16: short of space, the build first prunes by the keep rule, checks the space again, then builds", () => {
+  const plan = planBaseImage(config, { ...facts, space: { freeBytes: 10 * GiB, prune: pruneFacts(oldImages) } }, stamp);
+  assert.deepEqual(types(plan), ["removeImageFiles", "refreshPool", "checkFreeSpace", "downloadImage", "writeSeed", "createOverlay", "runBuildVm", "publishImage"]);
+  assert.deepEqual(plan.actions[0].paths, ["/vm/nbs-base-20261204T1346Z.json", "/vm/nbs-base-20261204T1346Z.qcow2"]);
+  assert.deepEqual(plan.actions[2], { type: "checkFreeSpace", path: "/vm", needBytes: BUILD_FREE_BYTES });
+  assert.deepEqual(plan.stops, []);
+});
+
+test("IMG-R16: when pruning cannot free enough, the plan prunes and then stops at the check, before any build file", () => {
+  const plan = planBaseImage(config, { ...facts, space: { freeBytes: 2 * GiB, prune: pruneFacts(oldImages) } }, stamp);
+  assert.deepEqual(types(plan).slice(0, 3), ["removeImageFiles", "refreshPool", "checkFreeSpace"]);
+  assert.match(plan.notes.join("\n"), /short.*about 8\.0 GiB free after pruning.*14\.0 GiB/);
+});
+
+test("IMG-R16: short of space with nothing to prune stops at once, with the numbers", () => {
+  const plan = planBaseImage(config, { ...facts, space: { freeBytes: 2 * GiB, prune: pruneFacts(oldImages.slice(2)) } }, stamp);
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops[0], /2\.0 GiB free in \/vm.*14\.0 GiB.*nothing to prune/);
+});
+
+test("IMG-R16: short of space when the keep rule cannot be applied stops, nothing removed", () => {
+  const plan = planBaseImage(config, { ...facts, space: { freeBytes: 2 * GiB, prune: pruneFacts(oldImages, { unreadable: [{ disk: "/vm/nbs-shop.qcow2", error: "Permission denied" }] }) } }, stamp);
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops.join("\n"), /nbs-shop\.qcow2.*Permission denied/);
+});
+
+test("IMG-R16: free space that cannot be read stops the script", () => {
+  assert.match(planBaseImage(config, { ...facts, space: { error: "ENOENT" } }, stamp).stops[0], /free space.*ENOENT/);
+});
+
+test("IMG-R18: a failed build's cleanup names its VM and every file it made, never the console log or a published image", () => {
+  const { cleanup } = planBaseImage(config, facts, stamp);
+  assert.deepEqual(cleanup, {
+    buildVm: "nbs-build-20261202T0312Z",
+    paths: ["/vm/nbs-base-20261202T0312Z.build.qcow2", "/vm/nbs-base-20261202T0312Z.status.raw", "/vm/nbs-base-20261202T0312Z.seed", "/vm/nbs-base-20261202T0312Z.seed.iso", "/vm/nbs-base-20261202T0312Z.qcow2.part"],
+    manifest: "/vm/nbs-base-20261202T0312Z.json",
+    image: "/vm/nbs-base-20261202T0312Z.qcow2",
+  });
+});
+
+test("IMG-R18: a published image's seed goes once it is published", () => {
+  const publish = planBaseImage(config, facts, stamp).actions.at(-1);
+  assert.equal(publish.seedDir, "/vm/nbs-base-20261202T0312Z.seed");
+  assert.equal(publish.seedIso, "/vm/nbs-base-20261202T0312Z.seed.iso");
+});
+
+test("IMG-R18 (review F3): a stamp another build already uses stops the script before anything", () => {
+  const plan = planBaseImage(config, { ...facts, stampTaken: ["nbs-base-20261202T0312Z.seed"] }, stamp);
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops[0], /another build already uses the stamp 20261202T0312Z \(nbs-base-20261202T0312Z\.seed\): run again in a minute/);
+});
+
+test("IMG-R18 (review round 2): a stamp whose use cannot be checked stops the script", () => {
+  const plan = planBaseImage(config, { ...facts, stampTaken: { error: "failed to connect to the hypervisor" } }, stamp);
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops[0], /cannot tell whether the stamp 20261202T0312Z is free \(failed to connect to the hypervisor\)/);
 });
