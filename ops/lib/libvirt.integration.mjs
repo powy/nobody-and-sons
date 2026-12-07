@@ -62,7 +62,7 @@ test("IMG-R5: the overlay is backed by the upstream qcow2 image", async () => {
   assert.equal(info["virtual-size"], 2 * 1024 ** 3);
 });
 
-test("IMG-R5: without the success line on the status disk, nothing is published and the build files are kept as .failed", async () => {
+test("IMG-R5, R18: without the success line on the status disk, nothing is published and no .failed copy is made (the build's cleanup removes its files)", async () => {
   const overlay = join(scratch, "nbs-base-x.build.qcow2");
   const statusDisk = join(scratch, "nbs-base-x.status.raw");
   writeFileSync(overlay, "disk");
@@ -73,8 +73,8 @@ test("IMG-R5: without the success line on the status disk, nothing is published 
     /NBS-BUILD-FAILED line 42/,
   );
   assert.equal(existsSync(target), false);
-  assert.equal(existsSync(join(scratch, "nbs-base-x.build.failed.qcow2")), true);
-  assert.equal(existsSync(join(scratch, "nbs-base-x.status.failed.raw")), true);
+  assert.equal(existsSync(join(scratch, "nbs-base-x.build.failed.qcow2")), false);
+  assert.equal(existsSync(join(scratch, "nbs-base-x.status.failed.raw")), false);
 });
 
 test("IMG-R3: an image already in the pool is accepted only if it still matches its checksum", async () => {
