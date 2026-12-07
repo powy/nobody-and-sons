@@ -9,7 +9,7 @@ const ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
 // The types the mailbox's gate accepts (ops/hooks/pre-receive.mjs, BRANCH_TYPES): copied, since this runs in the VM.
 const BRANCH_TYPES = ["feat", "fix", "refactor", "perf", "test", "docs", "build", "ci", "chore", "revert"];
 const BRANCH = new RegExp(`^(${BRANCH_TYPES.join("|")})/[a-z0-9][a-z0-9.-]*$`);
-const OPTIONS = ["branch", "after", "areas"];
+const OPTIONS = ["branch", "goal", "after", "areas"];
 
 const list = (value) => value.split(",").map((part) => part.trim()).filter(Boolean);
 
@@ -30,6 +30,8 @@ const readLine = (line) => {
 /** The item with one more option, or { error }. */
 const withOption = (item, key, value) => {
   if (!OPTIONS.includes(key)) return { error: `unknown option ${key} (${OPTIONS.join(", ")})` };
+  // S4: the goal the item serves, any text, once.
+  if (key === "goal") return "goal" in item ? { error: "goal given twice" } : { item: { ...item, goal: value } };
   if (key === "branch") {
     return BRANCH.test(value)
       ? { item: { ...item, branch: value } }

@@ -6,6 +6,7 @@
 // go, start its session. A done branch is pushed to the mailbox (DIR-Q6). Exit 0; 2 for usage, a bad roadmap or
 // settings, or an unexpected error. --dry-run says the step it would take and changes nothing.
 import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -14,6 +15,7 @@ import { format, parseArgs } from "node:util";
 import { isSameProcess, parseProcStat, sessionRunning } from "./lib/process.mjs";
 import { ALLOWED_STATUSES, lastRateLimitStatus } from "./lib/quota.mjs";
 import { parseRoadmap } from "./lib/roadmap.mjs";
+import { checkFill, countUnreviewed, fillDecision, roadmapDone } from "./lib/fill.mjs";
 import { reviewDocumentOf, reviewDocumentProblems } from "./lib/review.mjs";
 import { parseSettings } from "./lib/settings.mjs";
 import { checkFailure, endAttempt, judgeAttempt, nextItem, startAttempt } from "./lib/tasks.mjs";
@@ -88,18 +90,22 @@ const mustGit = (cwd, ...args) => {
 
 // .nbs-* files are nbs's, never committed (CMD-R12).
 const NOT_NBS = ":(exclude).nbs-*";
+// DIR-S4: the fill's state and answer are the loop's scratch, never committed.
+const NOT_FILL = ":(exclude)fill";
 
 /** DIR-R12, VM-R14: commits the folder's changes with this message, when it is a git repo and anything changed. */
-const commitFolder = (folder, message, paths = ["."]) => {
+// `always`: committed even with nothing staged (S4: a fill's end is recorded in the folder's history either way).
+const commitFolder = (folder, message, paths = ["."], { always = false } = {}) => {
   if (git(folder, "rev-parse", "--git-dir").status !== 0) return;
-  mustGit(folder, "add", "-A", "--", ...paths, NOT_NBS);
+  mustGit(folder, "add", "-A", "--", ...paths, NOT_NBS, NOT_FILL);
   if (git(folder, "diff", "--cached", "--quiet").status !== 0) mustGit(folder, "commit", "-q", "-m", message);
+  else if (always) mustGit(folder, "commit", "-q", "--allow-empty", "-m", message);
 };
 
 /** DIR-R12: the paths changed from outside: anything but the loop's own (tasks/, status.json) and nbs's files. */
 const outsideChanges = (folder) => {
   if (git(folder, "rev-parse", "--git-dir").status !== 0) return [];
-  const listed = spawnSync("git", ["status", "--porcelain", "-z", "--untracked-files=all", "--", ".", NOT_NBS, ":(exclude)tasks", ":(exclude)status.json"], { cwd: folder, encoding: "utf8", env: GIT_ENV }).stdout ?? "";
+  const listed = spawnSync("git", ["status", "--porcelain", "-z", "--untracked-files=all", "--", ".", NOT_NBS, NOT_FILL, ":(exclude)tasks", ":(exclude)status.json"], { cwd: folder, encoding: "utf8", env: GIT_ENV }).stdout ?? "";
   // -z: "XY path" entries ended by NUL; a rename adds its old path as the next entry (also changed from outside).
   return listed.split("\0").filter(Boolean).map((entry) => (/^[ MADRCU?!]{2} /.test(entry) ? entry.slice(3) : entry));
 };
@@ -317,6 +323,155 @@ const startSession = (paths, project, item, tasks, settings) => {
   console.log(`${item.id}: started attempt ${task.attempts.length} on ${item.branch} (session ${session})`);
 };
 
+// ---- DIR-S4: filling the roadmap ----
+
+const readFill = (fillFolder) => {
+  const text = readIfPresent(join(fillFolder, "state.json"));
+  return text === undefined ? undefined : JSON.parse(text);
+};
+const writeFill = (fillFolder, state) => {
+  mkdirSync(fillFolder, { recursive: true });
+  writeFileSync(join(fillFolder, "state.json"), `${JSON.stringify(state, null, 2)}\n`);
+};
+const hashOf = (path) => createHash("sha256").update(readIfPresent(path) ?? "").digest("hex");
+const fillHashes = (folder) => ({ goals: hashOf(join(folder, "goals.md")), settings: hashOf(join(folder, "settings.json")), roadmap: hashOf(join(folder, "roadmap.md")) });
+
+/** DIR-R9: the mailbox's branches as last fetched, and those merged into its main. */
+const unreviewedCount = (checkout) => {
+  const listed = git(checkout, "for-each-ref", "--format=%(refname:short)", "refs/remotes/origin/");
+  const merged = git(checkout, "branch", "-r", "--format=%(refname:short)", "--merged", "origin/main");
+  if (listed.status !== 0 || merged.status !== 0) return 0;
+  const names = (out) => out.split("\n").filter((name) => name.startsWith("origin/") && name !== "origin/HEAD").map((name) => name.slice("origin/".length));
+  return countUnreviewed(names(listed.out), new Set(names(merged.out)));
+};
+
+const fillPrompt = (project, outcomePath) =>
+  [
+    `You are the director of ${project}, filling its roadmap, unattended. You work only in this folder, the director's folder: read goals.md (the user's goals, long-term goals and rules), roadmap.md (the items so far, all done or blocked), suggestions.md if present, and the project's checkout (~/${project}, read only).`,
+    "Append to the end of roadmap.md only items that serve a goal or a long-term goal stated in goals.md: one line `- <id>: <title>` each (id: lowercase letters, digits and dashes), followed by the line `  - goal: <the goal it serves, as goals.md says it>`, and if needed `  - after: <ids>`. One item is one reviewable slice of work. Never change, reorder or remove the items already there.",
+    "Write every other idea (useful, but serving no stated goal) to suggestions.md, one line each: it is for the user's next review, never coded before the user accepts it.",
+    "Change no other file, run no git command, never push.",
+    `Before you end, write ${outcomePath} as JSON: {"outcome": "filled", "summary": "<the items added>"} when you added items, or {"outcome": "nothing", "summary": "<why nothing serves the goals>"}.`,
+  ].join("\n\n");
+
+/** DIR-R5, DIR-R9, DIR-D19: the roadmap done: a fill started (on the gate's go), or why not. */
+const fillStep = (paths, project, dryRun, settings) => {
+  const hashes = fillHashes(paths.folder);
+  const decision = fillDecision({ keepGoing: settings.keepGoing, unreviewed: unreviewedCount(paths.checkout), limit: settings.unreviewedLimit, lastFill: readFill(paths.fill), hashes });
+  if (decision.kind === "off") {
+    console.log("the roadmap is done: nothing more starts until items are added (keepGoing is off)");
+    return "idle";
+  }
+  if (decision.kind === "limit") {
+    const one = decision.unreviewed === 1;
+    console.log(`the roadmap is done; ${decision.unreviewed} branch${one ? "" : "es"} wait${one ? "s" : ""} for review (limit ${decision.limit}): no new item until some are reviewed`);
+    return "idle";
+  }
+  if (decision.kind === "unchanged") {
+    console.log("the roadmap is done; the last fill added nothing: none until goals.md, settings.json or roadmap.md change");
+    return "idle";
+  }
+  const gate = askGate(project, dryRun);
+  if (!gate.go) {
+    console.log(`the roadmap's fill waits for the quota gate: ${gate.report}`);
+    return "idle";
+  }
+  if (dryRun) {
+    console.log("(dry run) would start a session filling the roadmap");
+    return "idle";
+  }
+  const now = new Date();
+  const session = `${stamp(now)}-${process.pid}-fill.jsonl`;
+  mkdirSync(paths.sessions, { recursive: true });
+  mkdirSync(paths.fill, { recursive: true });
+  const outcomePath = join(paths.fill, "outcome.json");
+  if (existsSync(outcomePath)) renameSync(outcomePath, `${outcomePath}.${stamp(now)}`);
+  const output = openSync(join(paths.sessions, session), "a");
+  const child = spawn("claude", ["-p", fillPrompt(project, outcomePath), "--output-format", "stream-json", "--verbose"], {
+    cwd: paths.folder,
+    detached: true,
+    stdio: ["ignore", output, output],
+    env: { ...process.env, DIRECTOR_FILL: "1", DIRECTOR_OUTCOME: outcomePath },
+  });
+  closeSync(output);
+  child.on("error", (error) => console.error(`the fill session failed: ${error.message}`));
+  if (child.pid === undefined) {
+    console.log("claude could not be started: no fill");
+    return "idle";
+  }
+  child.unref();
+  writeFill(paths.fill, { running: true, startedAt: now.toISOString(), session, pid: child.pid, ...identityOf(child.pid), hashes });
+  console.log(`filling the roadmap (session ${session})`);
+  return "running";
+};
+
+/** What changed in the folder since its last commit, other than the loop's own files: [{ path, tracked }]. */
+const folderChanges = (folder) =>
+  (spawnSync("git", ["status", "--porcelain", "-z", "--untracked-files=all", "--", ".", NOT_NBS, NOT_FILL, ":(exclude)tasks", ":(exclude)status.json"], { cwd: folder, encoding: "utf8", env: GIT_ENV }).stdout ?? "")
+    .split("\0")
+    .filter((entry) => /^[ MADRCU?!]{2} /.test(entry))
+    .map((entry) => ({ path: entry.slice(3), tracked: !entry.startsWith("??") }));
+
+const readOutcome = (path) => {
+  try {
+    return JSON.parse(readIfPresent(path) ?? "null");
+  } catch {
+    return null;
+  }
+};
+
+/** DIR-D19: a file the fill may not change put back as committed; the fill's version kept in fill/restored/. */
+const restoreFile = (paths, path, why) => {
+  const keep = join(paths.fill, "restored", `${path.replace(/\//g, "_")}.${stamp(new Date())}`);
+  mkdirSync(dirname(keep), { recursive: true });
+  writeFileSync(keep, readIfPresent(join(paths.folder, path)) ?? "");
+  mustGit(paths.folder, "checkout", "--", path);
+  console.log(`the fill changed ${path}: restored (${why}; its version kept in ${keep})`);
+};
+
+/**
+ * DIR-D19: a running fill settled: still running (said), or ended (its session gone, past taskHours, or a stop):
+ * its result checked, what it may not change restored, roadmap.md and suggestions.md committed.
+ * Returns the fill's state, with `endedNow` when it ended in this step.
+ */
+const settleFill = (paths, settings, { stopRequested, dryRun }) => {
+  const state = readFill(paths.fill);
+  if (!state?.running) return state;
+  const alive = sessionAlive(state);
+  const late = Date.now() - new Date(state.startedAt).getTime() > settings.taskHours * HOUR_MS;
+  if (alive && !late && !stopRequested) {
+    console.log(`the roadmap's fill is running (since ${state.startedAt})`);
+    return state;
+  }
+  if (dryRun) {
+    console.log("(dry run) would end the roadmap's fill and check it");
+    return state;
+  }
+  if (alive) interrupt(state);
+  const outcome = readOutcome(join(paths.fill, "outcome.json"));
+  const changes = folderChanges(paths.folder);
+  for (const change of changes.filter((change) => !["roadmap.md", "suggestions.md"].includes(change.path))) {
+    if (change.tracked) restoreFile(paths, change.path, "a fill changes only roadmap.md and suggestions.md");
+    else console.log(`the fill added ${change.path}: left there, not committed`);
+  }
+  const committed = git(paths.folder, "show", "HEAD:roadmap.md");
+  const checked = checkFill(committed.status === 0 ? `${committed.out}\n` : "", readIfPresent(join(paths.folder, "roadmap.md")) ?? "");
+  if (!checked.ok && changes.some((change) => change.path === "roadmap.md")) restoreFile(paths, "roadmap.md", checked.error);
+  const result = !checked.ok ? { outcome: "refused", reason: checked.error } : { outcome: checked.added.length > 0 ? "filled" : "nothing" };
+  const message = {
+    filled: () => `director: roadmap filled: ${checked.added.join(", ")}`,
+    nothing: () => "director: roadmap fill added nothing",
+    refused: () => `director: roadmap fill refused: ${result.reason}`.slice(0, 200),
+  }[result.outcome]();
+  commitFolder(paths.folder, message, ["roadmap.md", "suggestions.md"].filter((path) => existsSync(join(paths.folder, path))), { always: true });
+  if (outcome?.summary) console.log(`the fill says: ${String(outcome.summary).slice(0, 300)}`);
+  // The hashes after the fill: a fill that added nothing waits for a change made after it.
+  const ended = { running: false, startedAt: state.startedAt, endedAt: new Date().toISOString(), session: state.session, ...result, hashes: fillHashes(paths.folder) };
+  writeFill(paths.fill, ended);
+  console.log(message);
+  return { ...ended, endedNow: true };
+};
+
 /**
  * One step of the loop: { state ("stopped" when a stop request was answered), settings (the ones it used) }.
  * DIR-S2b: in the long-lived loop (not `once`), a settings.json or roadmap.md the user got wrong is said and starts
@@ -324,7 +479,8 @@ const startSession = (paths, project, item, tasks, settings) => {
  * request still answered. By hand (`once`), it stops the loop with its line, as before.
  */
 const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
-  const outside = outsideChanges(paths.folder);
+  // DIR-S4: while a fill runs, its changes are not "from outside": they are checked when it ends.
+  const outside = readFill(paths.fill)?.running ? [] : outsideChanges(paths.folder);
   if (outside.length && !dryRun) commitFolder(paths.folder, `outside: ${outside.join(", ")} changed`, outside);
   if (outside.length && dryRun) console.log(`(dry run) would commit what changed from outside: ${outside.join(", ")}`);
   const parsedSettings = parseSettings(readIfPresent(join(paths.folder, "settings.json")));
@@ -342,6 +498,7 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
         .filter((task) => task.state === "running")
         .map((task) => settleRunning(paths, task, settings, { now: new Date(), stopRequested, dryRun }))
     : [];
+  const fill = settings ? settleFill(paths, settings, { stopRequested, dryRun }) : readFill(paths.fill);
   if (stopRequested) {
     if (dryRun) {
       console.log("(dry run) a stop is requested: would answer wrapped-up and exit");
@@ -352,8 +509,8 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
     console.log("a stop was requested: wrapped up");
     return { state: "stopped", settings };
   }
-  // A step that ends an attempt starts nothing: the next step does.
-  if (settled.length > 0) return { state: "running", settings };
+  // A step that ends an attempt (or a fill) starts nothing: the next step does. A running fill holds the roadmap.
+  if (settled.length > 0 || fill?.running || fill?.endedNow) return { state: "running", settings };
   if (!parsedSettings.ok) return { state: "idle", settings };
   if (!roadmap.ok) return { state: "idle", settings };
   return { state: nextStep(paths, project, dryRun, roadmap, tasks, settings), settings };
@@ -367,8 +524,11 @@ const nextStep = (paths, project, dryRun, roadmap, tasks, settings) => {
     return "idle";
   }
   if (next.kind === "none") {
-    console.log(next.why);
-    return "idle";
+    if (!roadmapDone(roadmap.items, readTasks(paths.tasks))) {
+      console.log(next.why);
+      return "idle";
+    }
+    return fillStep(paths, project, dryRun, settings);
   }
   const gate = askGate(project, dryRun);
   if (!gate.go) {
@@ -427,6 +587,7 @@ const main = async (args) => {
   const paths = {
     folder,
     tasks: join(folder, "tasks"),
+    fill: join(folder, "fill"),
     checkout: join(home, project),
     sessions: join(home, ".agent-workflow", "logs", project, "director", "sessions"),
   };

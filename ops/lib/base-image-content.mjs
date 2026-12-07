@@ -35,6 +35,7 @@ const SKILL_FOLDER = `/home/${AGENT}/.claude/skills/director`;
 const LOOP_SCRIPTS = [
   "director-gate.mjs",
   "director-loop.mjs",
+  "lib/fill.mjs",
   "lib/process.mjs",
   "lib/quota.mjs",
   "lib/roadmap.mjs",
