@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const HOST_NAME = /^[a-z0-9][a-z0-9-]*$/;
-const PROJECT_NAME = /^[a-z][a-z0-9-]*$/;
+/** A project's name: also what keeps a project's paths inside their folders (HRLY-R8). */
+export const PROJECT_NAME = /^[a-z][a-z0-9-]*$/;
 const GITHUB_REPO = /^([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9._-]+)$/;
 const NODE_VERSION = /^\d+\.\d+\.\d+$/;
 const SHA256 = /^[0-9a-f]{64}$/;
