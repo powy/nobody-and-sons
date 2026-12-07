@@ -130,6 +130,22 @@ export const describeAction = (action) => {
       return `mark ${action.name} as a test host: ${action.path}`;
     case "checkClaude":
       return `prove Claude works in ${action.name} with one tiny headless call (${action.script})`;
+    case "startVm":
+      return `start ${action.name} (virsh start)`;
+    case "waitForSsh":
+      return `wait until ${action.name} answers over SSH (at most ${action.timeoutMinutes} min)`;
+    case "updateMain":
+      return `update main in ${action.name}, ${/merge --ff-only|main:main/.test(action.script) ? "fast-forward only" : "fetch only"}: ${action.script}`;
+    case "stopDirector":
+      return `stop the director in ${action.name}: Ctrl-C twice to Claude, wait for it to exit (at most ${action.seconds} s), close its tmux session`;
+    case "pushBranches":
+      return `push to the host's bare repo, from ${action.name}, one branch at a time, never forced: ${action.branches.join(", ")}`;
+    case "pullLogs":
+      return `copy ${action.name}'s logs and director files to the host (ops/pull-vm-logs.mjs ${action.project})`;
+    case "shutdownVm":
+      return `shut ${action.name} down (virsh shutdown) and wait until it is off (at most ${action.timeoutMinutes} min)`;
+    case "startDirector":
+      return `start the director in ${action.name}, detached: ${action.script}`;
     case "publishImage":
       return `if the status disk says ${action.successMarker}: flatten into ${action.target} (read-only) with ${action.manifestPath}, remove the build's disk and seed, refresh pool ${action.pool}`;
     case "removeImageFiles":
