@@ -408,7 +408,8 @@ export const planDirectorStopVm = (project, vm) => {
   if (!vm.director) return { ...emptyPlan(), notes: [`no director running in ${name}: nothing to stop`, ...scheduledNote(project, vm)] };
   return {
     ...emptyPlan(),
-    actions: [stopDirectorAction(project)],
+    // CMD-D19: a scheduled stop under way is ended first, never alongside this one; a pending one stays (noted).
+    actions: [...(vm.stopRunning ? [cancelScheduledStopAction(project, vm)] : []), stopDirectorAction(project)],
     notes: [`the director is asked to wrap up and given at most ${WRAP_UP_MINUTES} min; then Claude is ended with Ctrl-C and its session closed`, ...scheduledNote(project, vm)],
   };
 };
@@ -423,7 +424,7 @@ export const scheduledStopFile = (project) => `${scheduledStopFolder}/director-s
 
 /** CMD-R13: the pending scheduled stop, shown by every command that reads the VM. */
 const scheduledNote = (project, vm) => [
-  ...(vm.stopAt ? [`a stop of the director is scheduled in ${vmName(project.name)} at ${vm.stopAt} (cancel it: nbs director stop ${project.name} --cancel)`] : []),
+  ...(vm.stopAt ? [`a stop of the director is scheduled in ${vmName(project.name)} at ${vm.stopAt}; it stays, and stops a director running then (cancel it: nbs director stop ${project.name} --cancel)`] : []),
   ...(vm.stopRunning ? [`a scheduled stop of the director is running now in ${vmName(project.name)} (cancel it: nbs director stop ${project.name} --cancel)`] : []),
 ];
 
@@ -452,6 +453,7 @@ const scheduleStopScript = (project, at, stopScript) => {
   const folder = scheduledStopFolder;
   return [
     "set -e",
+    `t=; trap 'rm -f "$t"' EXIT`,
     // TZ unset: the time printed is the one PID 1 uses. Options after the time keep its argument first.
     `c=$(env -u TZ systemd-analyze calendar '${at}' --iterations=2 2>&1) || { echo "systemd refuses the time '${at}': $c" >&2; exit 1; }`,
     // A valid time already past never elapses: systemd would make a timer that never fires.
@@ -462,7 +464,6 @@ const scheduleStopScript = (project, at, stopScript) => {
     `case "$(systemctl show ${unit}.service -p ActiveState --value 2>/dev/null)" in ${RUNNING_STATES}) echo "a scheduled stop of the director is running now: wait for it (at most ${WRAP_UP_MINUTES + 1} min) or cancel it with --cancel" >&2; exit 1;; esac`,
     `mkdir -p ${folder}`,
     `t=$(mktemp ${folder}/.director-stop.XXXXXX)`,
-    `trap 'rm -f "$t"' EXIT`,
     `printf %s ${Buffer.from(stopScript).toString("base64")} | base64 -d > "$t"`,
     `chmod 700 "$t"`,
     `mv -fT "$t" ${scheduledStopFile(project)}`,
@@ -476,7 +477,8 @@ const scheduleStopScript = (project, at, stopScript) => {
 const cancelScheduledStopAction = (project, vm) => ({
   type: "cancelScheduledStop",
   name: vmName(project.name),
-  stopAt: vm.stopAt || "running now",
+  stopAt: vm.stopAt,
+  running: Boolean(vm.stopRunning),
   script: [...unscheduleLines(project.name, { running: true }), `rm -f ${scheduledStopFile(project.name)}`].join("\n"),
 });
 

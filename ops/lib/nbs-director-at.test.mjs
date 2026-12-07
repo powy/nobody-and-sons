@@ -106,7 +106,8 @@ test("CMD-R14: nbs stop cancels the scheduled stop of the VM it shuts down, befo
   assert.ok(!planStopVm(shop, vm({})).actions.some((action) => action.type === "cancelScheduledStop"));
 });
 
-test("CMD-R13: --at needs a running VM; --cancel on a VM shut off has nothing to cancel", () => {
+test("CMD-R13: --at needs a running VM; --cancel on a VM shut off has nothing to cancel", async () => {
+  const { planDirectorHost } = await import("./nbs-vm-plan.mjs");
   assert.match(planDirectorHost({ project: shop, domainState: "shut off" }, "schedule").stops.join("\n"), /only be scheduled in a running VM/);
   const cancel = planDirectorHost({ project: shop, domainState: "shut off" }, "cancel");
   assert.deepEqual([cancel.stops, cancel.actions], [[], []]);
@@ -169,4 +170,11 @@ test("CMD-D19: the new script is written before the old timer goes, the timer ge
 test("CMD-D19: --cancel or --at on a paused VM says to bring it back, not to stop its director", () => {
   assert.match(planDirectorHost({ project: shop, domainState: "paused" }, "cancel").stops.join("\n"), /to cancel its scheduled stop/);
   assert.match(planDirectorHost({ project: shop, domainState: "paused" }, "schedule").stops.join("\n"), /only be scheduled in a running VM/);
+});
+
+test("CMD-D19: nbs director stop ends a scheduled stop under way first; a pending one stays, said", () => {
+  assert.deepEqual(planDirectorStopVm(shop, vm({ stopRunning: true })).actions.map((action) => action.type), ["cancelScheduledStop", "stopDirector"]);
+  const pending = planDirectorStopVm(shop, vm({ stopAt: "Mon 2026-12-07 10:00:00 UTC" }));
+  assert.deepEqual(pending.actions.map((action) => action.type), ["stopDirector"]);
+  assert.match(pending.notes.join("\n"), /it stays/);
 });

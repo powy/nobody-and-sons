@@ -168,7 +168,7 @@ export const describeAction = (action) => {
     case "scheduleStop":
       return `schedule the director's clean stop in ${action.name} at ${action.at}: a system timer ${action.unit}, run as agent, replacing one already there (the time checked by systemd-analyze first)`;
     case "cancelScheduledStop":
-      return `cancel the director's scheduled stop in ${action.name} (at ${action.stopAt})`;
+      return `cancel the director's scheduled stop in ${action.name} (${[action.running ? "running now" : "", action.stopAt ? `next at ${action.stopAt}` : ""].filter(Boolean).join(", ")})`;
     case "pushBranches":
       return `push to the host's bare repo, from ${action.name}, one branch at a time, never forced: ${action.branches.join(", ")}`;
     case "pullLogs":
