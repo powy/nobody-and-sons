@@ -1,6 +1,7 @@
 // The VM's Claude settings owned by the factory (spec docs/specs/IMG-base-image.md, IMG-R15, IMG-D5;
 // docs/specs/VM-project-vm.md, VM-R11): the dotfiles' read restriction removed from the agent's settings, and
-// env-guard's unattended answer checked. Used by the base image's build script and by provision-vm.
+// env-guard's unattended answer checked; the project's folders trusted in Claude Code's per-user state (VM-R15). Used
+// by the base image's build script and by provision-vm.
 import { NODE_BIN } from "./layout.mjs";
 
 /** IMG-R15: the key the dotfiles set, which a managed `false` can't override: it must be absent in a VM. */
@@ -85,3 +86,89 @@ try {
  * GUARD_DECISIONS), run as the agent. It only reads.
  */
 export const GUARD_CHECK_COMMAND = nodeFromStdin(GUARD_SOURCE);
+
+/** VM-R15: the folders trusted in Claude Code's per-user state (~/.claude.json), everything else kept. */
+export const withTrustedFolders = (state, folders) => ({
+  ...state,
+  projects: {
+    ...state.projects,
+    ...Object.fromEntries(folders.map((folder) => [folder, { ...state.projects?.[folder], hasTrustDialogAccepted: true }])),
+  },
+});
+
+/** VM-R15: whether every folder is trusted. */
+export const trustsFolders = (state, folders) => folders.every((folder) => state?.projects?.[folder]?.hasTrustDialogAccepted === true);
+
+/** VM-R15: what the check prints: `yes` both trusted, `no`, `error` (the file can't be read, isn't a JSON object, or isn't a plain file: a link is never written through). */
+export const TRUST_ANSWERS = ["yes", "no", "error"];
+
+const quoted = (text) => `'${text.replaceAll("'", "'\\''")}'`;
+
+// Read as a JSON object, or null when missing; anything else throws.
+const READ_STATE = `const fs = require("fs");
+const readState = (path) => {
+  let text;
+  try {
+    if (!fs.lstatSync(path).isFile()) throw new Error(path + " is not a plain file (a link?): never written through");
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+  try {
+    text = fs.readFileSync(path, "utf8");
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+  const state = JSON.parse(text);
+  if (!state || typeof state !== "object" || Array.isArray(state)) throw new Error(path + " is not a JSON object");
+  return state;
+};
+const trustsFolders = ${trustsFolders.toString()};
+const [path, ...folders] = process.argv.slice(2);
+`;
+
+const TRUST_CHECK_SOURCE = `${READ_STATE}let answer;
+try {
+  const state = readState(path);
+  answer = state && trustsFolders(state, folders) ? "yes" : "no";
+} catch {
+  answer = "error";
+}
+console.log(answer);
+`;
+
+// Written whole: a temporary file of its own (one left by an interrupted run removed first), its mode the file's
+// (a new one 600), renamed into place; never through a link; unchanged when already trusted.
+const TRUST_WRITE_SOURCE = `${READ_STATE}const withTrustedFolders = ${withTrustedFolders.toString()};
+const fail = (text) => {
+  console.error(text);
+  process.exit(1);
+};
+let existing;
+try {
+  existing = fs.lstatSync(path);
+} catch (error) {
+  if (error.code !== "ENOENT") throw error;
+}
+if (existing && !existing.isFile()) fail(path + " is not a plain file (a link?): not written through");
+let state;
+try {
+  state = readState(path) ?? {};
+} catch (error) {
+  fail(path + " can't be read as JSON: " + error.message + " (fix it by hand)");
+}
+if (trustsFolders(state, folders)) process.exit(0);
+const mode = existing ? existing.mode & 0o777 : 0o600;
+const temporary = path + ".nbs-tmp";
+fs.rmSync(temporary, { force: true });
+fs.writeFileSync(temporary, JSON.stringify(withTrustedFolders(state, folders), null, 2) + "\\n", { flag: "wx", mode });
+fs.chmodSync(temporary, mode);
+fs.renameSync(temporary, path);
+`;
+
+/** VM-R15: the shell command that prints whether every folder is trusted in `file` (TRUST_ANSWERS). It only reads. */
+export const trustCheckCommand = (file, folders) => nodeFromStdin(TRUST_CHECK_SOURCE, [file, ...folders].map(quoted).join(" "));
+
+/** VM-R15: the shell command that marks every folder trusted in `file` (run as the agent). */
+export const trustFoldersCommand = (file, folders) => nodeFromStdin(TRUST_WRITE_SOURCE, [file, ...folders].map(quoted).join(" "));

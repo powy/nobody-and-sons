@@ -147,6 +147,8 @@ export const describeAction = (action) => {
       return `write the director's default ${action.path} in ${action.name} (no goal yet; never over an existing file)`;
     case "writeManagedSettings":
       return `write Claude's managed settings ${action.path} in ${action.name} (root, 644): no permission prompts, unattended`;
+    case "trustFolders":
+      return `trust ${action.folders.join(" and ")} in advance in ${action.path} in ${action.name}, as agent (no folder-trust prompt, VM-R15)`;
     case "removeBlockReads":
       return `remove the read restriction (blockReadsOutsideWorkingDirectories) from ${action.path} in ${action.name}, as agent`;
     case "installLogServe":

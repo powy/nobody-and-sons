@@ -9,7 +9,7 @@ import { emptyPlan } from "./plan.mjs";
 import { HOST_ALIAS, vmName, vmSshOptions } from "./vm-content.mjs";
 import { LOG_SERVE_CONFIG_PATH, LOG_SERVE_PATH, logKeyAuthorizedLines, logServeConfig, logServeScript } from "./log-serve.mjs";
 import { MANAGED_SETTINGS } from "./base-image-content.mjs";
-import { GUARD_CHECK_COMMAND, GUARD_DECISIONS, removeBlockReadsCommand } from "./vm-claude-settings.mjs";
+import { GUARD_CHECK_COMMAND, GUARD_DECISIONS, TRUST_ANSWERS, removeBlockReadsCommand, trustCheckCommand, trustFoldersCommand } from "./vm-claude-settings.mjs";
 import { directorFolder, goalsPath, initDirectorRepoScript, writeDefaultGoalsScript } from "./director-goals.mjs";
 import { keyComment, logKeyPaths } from "./vm-log-key-plan.mjs";
 
@@ -48,6 +48,7 @@ const TIMEOUT_MINUTES = {
   removeBlockReads: 1,
   writeDefaultGoals: 1,
   initDirectorRepo: 1,
+  trustFolders: 1,
 };
 
 /** DEV-R4: what a test-host VM needs to run the factory's scripts (x86 hosts: qemu-system-x86). */
@@ -173,7 +174,7 @@ export const probeScript = ({ project, hostAddress, testHost = false }) =>
     `echo "mise-missing=$( (cd "$r" 2>/dev/null && out=$(mise ls --missing 2>/dev/null) && [ -z "$out" ]) && echo no || echo yes)"`,
     `echo "kit=$(yn test -f "$r/AGENTS.md")"`,
     ...logCopyProbeLines(project),
-    ...claudeSettingsProbeLines(),
+    ...claudeSettingsProbeLines(project),
     // VM-R12: the director's goals.md, a link counted as there (never written through).
     `echo "director-goals=$(yn sh -c '[ -e "$HOME/director/${project}/goals.md" ] || [ -L "$HOME/director/${project}/goals.md" ]')"`,
     // VM-R14: the director's folder is a git repo (made whole or not at all: a .git there is a complete one).
@@ -189,12 +190,20 @@ const logCopyProbeLines = (project) => [
 ];
 
 // VM-R11: the managed settings' hash (of nothing when missing), whether the dotfiles' read restriction is in the
-// agent's settings, and env-guard's unattended answer (GUARD_DECISIONS; it only reads).
-const claudeSettingsProbeLines = () => [
+// agent's settings, and env-guard's unattended answer (GUARD_DECISIONS; it only reads). VM-R15: whether the project's
+// folders are trusted (TRUST_ANSWERS; it only reads).
+const claudeSettingsProbeLines = (project) => [
   `echo "claude-managed=$(cat ${MANAGED_SETTINGS_PATH} 2>/dev/null | sha256sum | cut -d ' ' -f 1)"`,
   `echo "claude-block-reads=$(yn grep -q blockReadsOutsideWorkingDirectories "$HOME/.claude/settings.json")"`,
   `echo "claude-guard=$(${GUARD_CHECK_COMMAND})"`,
+  `echo "claude-trust=$(${trustCheckCommand(CLAUDE_STATE_PATH, trustedFolders(project))})"`,
 ];
+
+/** VM-R15: Claude Code's per-user state, where folders are trusted. */
+const CLAUDE_STATE_PATH = `${AGENT_HOME}/.claude.json`;
+
+/** VM-R15: the folders Claude starts in, trusted in advance: the checkout and the director's folder. */
+const trustedFolders = (project) => [vmRepoDir(project), directorFolder(project)];
 
 /** IMG-R12, VM-R11: Claude Code's managed settings, root's, above the user's. */
 const MANAGED_SETTINGS_PATH = "/etc/claude-code/managed-settings.json";
@@ -243,7 +252,7 @@ const TEST_HOST_VALUES = {
 };
 
 /** One line of the probe's answer: one of its keys, then its value. */
-const PROBE_LINE = new RegExp(`^(${["origin", "host", "claude-guard", ...Object.keys(PROBE_BOOLEANS), ...Object.keys(PROBE_HASHES), ...Object.keys(TEST_HOST_VALUES)].join("|")})=(.*)$`);
+const PROBE_LINE = new RegExp(`^(${["origin", "host", "claude-guard", "claude-trust", ...Object.keys(PROBE_BOOLEANS), ...Object.keys(PROBE_HASHES), ...Object.keys(TEST_HOST_VALUES)].join("|")})=(.*)$`);
 
 /** The test-host part of the probe's answer: null when it has no `th-` line (not a test host). */
 const parseTestHost = (pairs) => {
@@ -282,20 +291,21 @@ export const parseProbe = (text) => {
       .filter(Boolean)
       .map((match) => [match[1], match[2].trim()]),
   );
-  const missing = ["origin", "host", "claude-guard", ...Object.keys(PROBE_BOOLEANS), ...Object.keys(PROBE_HASHES)].filter((key) => !(key in pairs));
+  const missing = ["origin", "host", "claude-guard", "claude-trust", ...Object.keys(PROBE_BOOLEANS), ...Object.keys(PROBE_HASHES)].filter((key) => !(key in pairs));
   if (missing.length) return { ok: false, error: `the VM's answer lacks ${missing.join(", ")}` };
   const invalid = [
     ...Object.keys(PROBE_BOOLEANS).filter((key) => !["yes", "no"].includes(pairs[key])),
     ...["origin", "host"].filter((key) => !PRINTABLE_VALUE.test(pairs[key])),
     ...Object.keys(PROBE_HASHES).filter((key) => !HASH_VALUE.test(pairs[key])),
     ...(GUARD_DECISIONS.includes(pairs["claude-guard"]) ? [] : ["claude-guard"]),
+    ...(TRUST_ANSWERS.includes(pairs["claude-trust"]) ? [] : ["claude-trust"]),
   ];
   if (invalid.length) return { ok: false, error: `the VM's answer has unexpected values for ${invalid.join(", ")}` };
   const testHost = parseTestHost(pairs);
   if (!testHost.ok) return testHost;
   const booleans = Object.fromEntries(Object.entries(PROBE_BOOLEANS).map(([key, name]) => [name, pairs[key] === "yes"]));
   const hashes = Object.fromEntries(Object.entries(PROBE_HASHES).map(([key, name]) => [name, pairs[key]]));
-  return { ok: true, value: { ...booleans, origin: pairs.origin, hostKey: pairs.host, testHost: testHost.value, ...hashes, claudeGuard: pairs["claude-guard"] } };
+  return { ok: true, value: { ...booleans, origin: pairs.origin, hostKey: pairs.host, testHost: testHost.value, ...hashes, claudeGuard: pairs["claude-guard"], claudeTrust: pairs["claude-trust"] } };
 };
 
 /** VM-R9: Claude answered the check: the last non-empty line is "OK" (a trailing period allowed). */
@@ -382,6 +392,7 @@ export const planProvisionVm = (config, facts) => {
 const planClaudeSettings = (facts) => {
   const { probe } = facts;
   const managed = MANAGED_SETTINGS.trim();
+  const folders = trustedFolders(facts.projectName);
   const guard = probe.claudeGuard === "deny"
     ? []
     : [`env-guard in ${vmName(facts.projectName)} answers ${probe.claudeGuard} unattended${GUARD_DETAIL[probe.claudeGuard] ?? ""} (IMG-D5): bring kit/agent-setup/core/bin/env-guard.mjs into your dotfiles (dot_agent-workflow/bin/env-guard.mjs), apply them in the VM, then run provision-vm again (applying them puts the read restriction back)`];
@@ -389,8 +400,12 @@ const planClaudeSettings = (facts) => {
     actions: [
       ...(probe.claudeManaged === sha256(managed) ? [] : [vmAction("writeManagedSettings", facts, { path: MANAGED_SETTINGS_PATH, script: writeManagedSettingsScript(managed) })]),
       ...(probe.claudeBlockReads ? [vmAction("removeBlockReads", facts, { path: `${AGENT_HOME}/.claude/settings.json`, script: removeBlockReadsCommand(`${AGENT_HOME}/.claude/settings.json`) })] : []),
+      ...(probe.claudeTrust === "no" ? [vmAction("trustFolders", facts, { path: CLAUDE_STATE_PATH, folders, script: trustFoldersCommand(CLAUDE_STATE_PATH, folders) })] : []),
     ],
-    notes: guard,
+    notes: [
+      ...guard,
+      ...(probe.claudeTrust === "error" ? [`~/.claude.json in ${vmName(facts.projectName)} can't be read as a JSON object, or is a link: fix it by hand (as agent), then run provision-vm again; until then Claude asks whether ${folders.join(" and ")} are trusted (VM-R15)`] : []),
+    ],
   };
 };
 
