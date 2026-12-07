@@ -1,7 +1,7 @@
 # PRM: `nbs pr` and the meeting preparation job
 
 Scope: pr
-Status: draft (written unattended by the director, 2026-12-07; approved by the arbiter for the non-parked parts after changes; PRM-Q2, Q8, Q9, Q10 and ADR-0015's mechanism parked for the user)
+Status: draft (written unattended by the director, 2026-12-07; approved by the arbiter for the non-parked parts; PRM-Q2, Q8, Q9, Q10 and ADR-0015's mechanism parked for the user)
 
 ## Goal
 The user sends a VM's finished branch to GitHub and opens its PR in one command, and brings the merged `main` back to the factory with another, without `factory` ever holding a GitHub credential ([ADR-0015](../adr/0015-factory-holds-no-github-credential.md), proposed). Before each meeting a job run as the user gathers the VMs' work, prepares the branches that are ready, pushes the backup, and writes a short meeting report.
@@ -42,7 +42,7 @@ The user sends a VM's finished branch to GitHub and opens its PR in one command,
 | PRM-Q6 | How does the director learn of `<branch>-continued`? | Through the meeting report, by the user; the VM fetches the mailbox at its next start (`nbs start` already updates `main`) | A file in the VM written by the host would break "the host never writes into a VM" | | |
 | PRM-Q8 | Who makes `<branch>-continued`? **Parked: it decides whether the host's wrapper writes more than `main`.** | Recommended: the director in the VM, told by the meeting report; the wrapper stays `main`-only | A wider wrapper (any `*-continued` ref) or a merge on the host in a temporary worktree | | |
 | PRM-Q9 | Does the meeting job run the hourly copy first? **Parked: a privilege choice.** | Recommended: no, it reads the last copy as it is (at most an hour old) | A factory-side system timer scheduled just before the user job | | |
-| PRM-Q10 | A GitHub credential usable by the job with nobody there (a standing credential of the user's on the host)? **Parked (with PRM-Q2).** | Recommended: none until the user decides; the job prepares and reports, the user pushes at the meeting | | | |
+| PRM-Q10 | A GitHub credential usable by the job with nobody there (a standing credential of the user's on the host)? **Parked (with PRM-Q2).** | Recommended: none until the user decides; the job prepares and reports, the user pushes at the meeting. Same question for the wrapper that bundles the mailbox: its sudoers rule asks a password, so a timed run with nobody there can only use it `NOPASSWD` (or read an older bundle) | | | |
 | PRM-Q7 | Lead time of the job before a meeting | 30 min, a setting next to the meeting times | One setting | | |
 
 ## Decisions
