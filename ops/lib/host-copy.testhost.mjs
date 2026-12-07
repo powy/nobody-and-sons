@@ -23,7 +23,8 @@ import { loadConfig } from "./config.mjs";
 import { TABLES } from "./firewall-content.mjs";
 import { parsePoolPath } from "./base-image-plan.mjs";
 import { newestBaseImage, vmPaths } from "./create-vm-plan.mjs";
-import { AUTHORIZED_KEYS, ENGINE_LINK, FACTORY, NODE_BIN, OPT_BASE, projectPaths } from "./layout.mjs";
+import { AUTHORIZED_KEYS, ENGINE_LINK, FACTORY, NODE_BIN, OPT_BASE, VM_KEYS_DIR, projectPaths } from "./layout.mjs";
+import { logKeyPaths } from "./vm-log-key-plan.mjs";
 import { LIBVIRT_URI, domainAddress } from "./libvirt.mjs";
 import { vmName, vmSshOptions } from "./vm-content.mjs";
 import { INNER_NETWORK, SSH_DROPIN_FILE, SSH_SOCKET_DROPIN_FILE, sshDropinContent, sshSocketDropinContent } from "./provision-vm-plan.mjs";
@@ -132,6 +133,16 @@ step("DEV-R7: agent's SSH drop-ins are in place before anything restarts sshd (D
 step("DEV-R7: install-host sets up the copy, and a second run plans nothing", () => {
   assertRan(script("install-host"), "install-host");
   assertNothingToDo("install-host");
+});
+
+step("HRLY-R8: install-host made the test project's log key in factory's home, 700/600, its public half published", () => {
+  const keys = logKeyPaths(project.name);
+  const mode = (path) => sudo(["stat", "-c", "%U:%G %a %F", path]).stdout.trim();
+  assert.equal(mode(VM_KEYS_DIR), "factory:factory 700 directory");
+  assert.equal(mode(keys.dir), "factory:factory 700 directory");
+  assert.equal(mode(keys.key), "factory:factory 600 regular file");
+  assert.equal(mode(keys.published), "root:root 644 regular file");
+  assert.match(readFileSync(keys.published, "utf8"), new RegExp("^ssh-ed25519 \\S+ nbs-log-copy:" + project.name + "\n$"));
 });
 
 step("DEV-R7: the copy's SSH server listens on the inner bridge and allows factory (VM-D17)", async () => {
@@ -323,6 +334,15 @@ step("DEV-R7: create-vm creates the test project's VM from the newest base image
   const authorized = inTestVm("cat ~/.ssh/authorized_keys").stdout;
   assert.ok(authorized.includes(keyOf(`${USER_KEY}.pub`)));
   if (existsSync(PUSH_KEY)) assert.ok(!authorized.includes(keyOf(PUSH_KEY)));
+});
+
+step("HRLY-R8: vm-log-key copies the new test VM's pinned host key, then --check finds everything in place", () => {
+  assertRan(script("vm-log-key", project.name), "vm-log-key");
+  const check = script("vm-log-key", project.name, "--check");
+  assertRan(check, "vm-log-key --check");
+  assert.match(check.stdout, /key: 256 SHA256:/);
+  const pin = vmPaths(parsePoolPath(virsh("pool-dumpxml", config.libvirtPool).stdout), project.name).knownHosts;
+  assert.equal(sudo(["cat", logKeyPaths(project.name).knownHosts]).stdout, readFileSync(pin, "utf8"));
 });
 
 step("DEV-R7: authorize-vm lets the test VM's push key reach the gate, and a second run plans nothing", () => {
