@@ -1,0 +1,19 @@
+# Merge queue (ADR-0017). Inactive until the Mergify app is installed on the repository.
+# A PR enters the queue when the user adds the label `queue`; Mergify tests it merged with the
+# latest main on a draft PR of its own, then merges it with one merge commit, keeping its commits.
+# A stacked PR is queued once its parent has merged and GitHub has retargeted it to main.
+merge_protections_settings:
+  auto_merge_conditions:
+    - label = queue
+
+queue_rules:
+  - name: default
+    queue_conditions:
+      - label = queue
+      - base = main
+    merge_conditions:
+      - check-success = unit-tests
+      - check-success = commit-titles
+      - check-success = conventional-commits
+    merge_method: merge
+    batch_size: 1
