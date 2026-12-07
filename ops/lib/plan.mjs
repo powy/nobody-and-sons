@@ -17,7 +17,8 @@ export const combinePlans = (...plans) => ({
   notes: plans.flatMap((plan) => plan.notes ?? []),
 });
 
-const octal = (mode) => mode.toString(8);
+/** A file mode as octal digits (`644`). */
+export const octal = (mode) => mode.toString(8);
 
 /** Bytes as GiB with one decimal for printed plans and messages; under 1 GiB, in MiB (a seed or a log). */
 export const gib = (bytes) => (bytes < 2 ** 30 ? `${Math.ceil(bytes / 2 ** 20)} MiB` : `${(bytes / 2 ** 30).toFixed(1)} GiB`);
@@ -41,6 +42,17 @@ export const planPath = (desired, observed) => {
   return { ...emptyPlan(), actions: [{ type: "fixOwnerMode", path: desired.path, kind: desired.kind, owner: desired.owner, group: desired.group, mode: desired.mode, from: ownership(observed) }] };
 };
 
+/**
+ * Plans a root-owned text file (644) the script writes whole: created when missing, replaced when its text
+ * differs. Only read as text, so its owner and mode are not observed.
+ * @param {string|null|undefined} observedText null when missing, undefined when unreadable
+ */
+export const planRootTextFile = (path, content, observedText) => {
+  const desired = { path, kind: "file", owner: "root", group: "root", mode: 0o644, content };
+  if (observedText === null || observedText === undefined) return { ...emptyPlan(), actions: [{ type: "createFile", ...desired }] };
+  return observedText === content ? emptyPlan() : { ...emptyPlan(), actions: [{ type: "replaceFile", ...desired }] };
+};
+
 /** One line describing an action, for the printed plan. */
 // A long list (the first prune of months of run logs) shows its first names and its last; the report has them all.
 const namesShown = (names) => (names.length <= 6 ? names.join(", ") : `${names.slice(0, 3).join(", ")}, … ${names.length - 4} more …, ${names.at(-1)}`);
@@ -59,6 +71,12 @@ export const describeAction = (action) => {
       return `set the login shell of ${action.name} to ${action.shell}`;
     case "appendLine":
       return `add ${action.line} to ${action.path}`;
+    case "definePool":
+      return `define libvirt pool ${action.name}: virsh pool-define-as ${action.name} dir --target ${action.target}`;
+    case "startPool":
+      return `start libvirt pool ${action.name}: virsh pool-start ${action.name}`;
+    case "autostartPool":
+      return `start libvirt pool ${action.name} at boot: virsh pool-autostart ${action.name}`;
     case "createDir":
       return `create directory ${action.path} (${ownership(action)})`;
     case "createFile":
@@ -91,6 +109,10 @@ export const describeAction = (action) => {
       return `check the new rules without loading them (nft --check --file ${action.path}.new), then put them in place`;
     case "daemonReload":
       return "make systemd read the new unit: systemctl daemon-reload";
+    case "installEngine":
+      return `copy the engine (${action.files.length} files of ops/ and config/, regular files only, never through a link) from ${action.source} into ${action.staging}, check its digest, set folders ${octal(action.dirMode)} and files ${octal(action.fileMode)}, rename it to ${action.target}`;
+    case "enableTimer":
+      return `start ${action.unit} now and at every boot: systemctl enable --now ${action.unit}`;
     case "enableUnit":
       return `start ${action.unit} at every boot, required by libvirtd: systemctl reenable ${action.unit}`;
     case "restartUnit":
@@ -108,7 +130,7 @@ export const describeAction = (action) => {
     case "pullFromVm":
       return `copy from ${action.name}: rsync ${action.args.map((arg) => (/[\s"]/.test(arg) ? `"${arg}"` : arg)).join(" ")}`;
     case "defineVm":
-      return `define VM ${action.name} (${action.vcpus} vCPU, ${action.memoryMiB} MiB, host CPU (${action.cpu}), ${action.autostart ? "starts with the host" : "doesn't start with the host"}) on ${action.disk} with seed ${action.seedIso}, and boot it`;
+      return `define VM ${action.name} (${action.vcpus} vCPU, ${action.memoryMiB} MiB, host CPU (${action.cpu}), interface filtered by ${action.filter} (address learned from DHCP), ${action.autostart ? "starts with the host" : "doesn't start with the host"}) on ${action.disk} with seed ${action.seedIso}, and boot it`;
     case "waitForVm":
       return `wait until ${action.name} answers over SSH (at most ${action.timeoutMinutes} min), record its host key in ${action.knownHostsFile}, save its push key's public half to ${action.pushKeyFile}`;
     case "trustHost":
@@ -131,6 +153,22 @@ export const describeAction = (action) => {
       return `write ${action.path} in ${action.name} (keeps agent's SSH) and ${action.socketPath} (ReusePort), check the SSH settings with sshd -t, then restart its SSH server`;
     case "testHostMarker":
       return `mark ${action.name} as a test host: ${action.path}`;
+    case "initDirectorRepo":
+      return `make the director's folder ${action.path} in ${action.name} a git repo (its own identity, a first commit of what it holds; the director commits it from then on)`;
+    case "writeDefaultGoals":
+      return `write the director's default ${action.path} in ${action.name} (no goal yet; never over an existing file)`;
+    case "writeManagedSettings":
+      return `write Claude's managed settings ${action.path} in ${action.name} (root, 644): no permission prompts, unattended`;
+    case "trustFolders":
+      return `trust ${action.folders.join(" and ")} in advance in ${action.path} in ${action.name}, as agent (no folder-trust prompt, VM-R15)`;
+    case "removeBlockReads":
+      return `remove the read restriction (blockReadsOutsideWorkingDirectories) from ${action.path} in ${action.name}, as agent`;
+    case "installLogServe":
+      return `install the log copy's read-only command ${action.path} and its rsync settings ${action.configPath} in ${action.name} (root)`;
+    case "authorizeLogKeys":
+      return action.lines.length
+        ? `authorize the factory's log key in ${action.name}: ${action.lines.length} line(s) marked ${action.comment}, forced to the read-only command (other authorized keys kept)`
+        : `remove the factory's log-key lines marked ${action.comment} from ${action.name}: no key is published (other authorized keys kept)`;
     case "checkClaude":
       return `prove Claude works in ${action.name} with one tiny headless call (${action.script})`;
     case "startVm":
@@ -149,6 +187,26 @@ export const describeAction = (action) => {
       return `shut ${action.name} down (virsh shutdown) and wait until it is off (at most ${action.timeoutMinutes} min)`;
     case "startDirector":
       return `start the director in ${action.name}, detached: ${action.script}`;
+    case "generateKey":
+      return `make a new SSH key as factory: ssh-keygen -t ed25519 -N '' -C ${action.comment} -f ${action.path}`;
+    case "writeAsFactory":
+      return `write ${action.path} as factory (mode ${octal(action.mode)}), a copy of ${action.from}`;
+    case "publishKey":
+      return `publish the public half ${action.source} as ${action.target} (root:root 644), for provision-vm`;
+    case "testLogin":
+      return `log into ${action.name} (${action.address}) as factory with ${action.key} alone, its host key from ${action.knownHostsFile}: the VM must answer the check`;
+    case "promoteKey":
+      return `make ${action.from} the current key, as factory: rename it to ${action.to}, then its .pub; the old key is gone`;
+    case "finishPromote":
+      return `finish an interrupted key rotation, as factory: rename ${action.from} to ${action.to}`;
+    case "makeDirAsFactory":
+      return `create directory ${action.path} as factory (mode ${octal(action.mode)})`;
+    case "chmodAsFactory":
+      return `fix ${action.path} as factory: mode ${octal(action.from)} → ${octal(action.mode)}`;
+    case "removeFile":
+      return `delete ${action.path}`;
+    case "removeTreeAsFactory":
+      return `delete the folder ${action.path} and everything in it, as factory`;
     case "publishImage":
       return `if the status disk says ${action.successMarker}: flatten into ${action.target} (read-only) with ${action.manifestPath}, remove the build's disk and seed, refresh pool ${action.pool}`;
     case "removeImageFiles":

@@ -4,7 +4,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const HOST_NAME = /^[a-z0-9][a-z0-9-]*$/;
-/** A project's name, and the rule as told to the user (also used by nbs, CMD-R6). */
+/** A project's name, and the rule as told to the user (also used by nbs, CMD-R6); also what keeps a project's paths
+ * inside their folders (HRLY-R8). */
 export const PROJECT_NAME = /^[a-z][a-z0-9-]*$/;
 export const PROJECT_NAME_RULE = "lowercase letters, digits and dashes, starting with a letter";
 /** GitHub's owner and repo names, as fragments of a regular expression (also used by nbs, CMD-R6). */

@@ -158,7 +158,11 @@ const extractCommand = (raw) => {
   return Array.isArray(value) ? value.join(" ") : typeof value === "string" ? value : "";
 };
 
-const respond = ({ decision, reason }) => {
+const respond = (result) => {
+  // Unattended (factory VMs set AGENT_WORKFLOW_UNATTENDED=1): nobody answers a prompt, so "ask" becomes "deny"
+  // with its reason, and the agent parks the task instead of waiting.
+  const unattended = process.env.AGENT_WORKFLOW_UNATTENDED === "1" && result.decision === "ask";
+  const { decision, reason } = unattended ? { decision: "deny", reason: `${result.reason} Unattended: park this task with the exact command for the user.` } : result;
   if (decision === "allow") return; // say nothing: the tool's own permission rules apply
   const stopNote = decision === "ask" ? " Stop and ask the user before retrying." : "";
   switch (tool) {
