@@ -269,6 +269,38 @@ step("DEV-D8: the copy's libvirt pool exists, active and writable by the user", 
   assertRan(spawnSync("test", ["-w", poolPath]), `${poolPath} writable`);
 });
 
+// HOST-R14: a pool of its own, never the copy's real one: made, checked, made again (nothing to do), then removed.
+const TEST_POOL = "nbs-pool-test";
+const removeTestPool = () => {
+  if (virsh("pool-info", TEST_POOL).status !== 0) return;
+  virsh("pool-destroy", TEST_POOL);
+  assertRan(virsh("pool-undefine", TEST_POOL), "pool-undefine");
+  sudo(["rmdir", `/var/lib/libvirt/images/nbs-${TEST_POOL}`]);
+};
+
+step("HOST-R14: libvirt-pool defines, starts and autostarts a missing pool in its own folder, writable by group libvirt; a second run plans nothing", () => {
+  removeTestPool(); // one an interrupted run left
+  try {
+    const dry = script("libvirt-pool", "--pool", TEST_POOL, "--dry-run");
+    assertRan(dry, "libvirt-pool --dry-run");
+    assert.match(dry.stdout, /pool-define-as nbs-pool-test dir/);
+    assert.notEqual(virsh("pool-info", TEST_POOL).status, 0, "the dry run defined the pool");
+    assertRan(script("libvirt-pool", "--pool", TEST_POOL), "libvirt-pool");
+    const info = virsh("pool-info", TEST_POOL).stdout;
+    assert.match(info, /^State:\s+running$/m);
+    assert.match(info, /^Autostart:\s+yes$/m);
+    const folder = `/var/lib/libvirt/images/nbs-${TEST_POOL}`;
+    assert.equal(parsePoolPath(virsh("pool-dumpxml", TEST_POOL).stdout), folder);
+    assert.equal(spawnSync("stat", ["-c", "%U %G %a", folder], { encoding: "utf8" }).stdout.trim(), "root libvirt 2775");
+    assertRan(spawnSync("test", ["-w", folder]), `${folder} writable by you (group libvirt)`);
+    const again = script("libvirt-pool", "--pool", TEST_POOL, "--dry-run");
+    assertRan(again, "libvirt-pool --dry-run, second time");
+    assert.match(again.stdout, /nothing to do/i, again.stdout);
+  } finally {
+    removeTestPool();
+  }
+});
+
 step("DEV-D9: the copy's dotfiles source is a git repo holding the dev VM's chezmoi files, committed", () => {
   assert.ok(config.dotfilesSource, "the copy's host file names no dotfiles.source");
   const source = resolve(config.dotfilesSource);

@@ -1,0 +1,104 @@
+// Pure core of the libvirt pool step (spec docs/specs/HOST-host-install.md, HOST-R14, HOST-D8): from the pool's name
+// and what was observed, the plan that defines, starts and autostarts a missing pool. Run by install-host for the
+// config's pool and by ops/libvirt-pool.mjs alone.
+import { parseArgs } from "node:util";
+import { emptyPlan } from "./plan.mjs";
+
+/** HOST-D8: libvirt's images folder (labelled for VM disks on SELinux hosts), one folder of its own per pool. */
+const IMAGES_DIR = "/var/lib/libvirt/images";
+const POOL_NAME = /^[a-z0-9][a-z0-9-]*$/i;
+const FOLDER = { owner: "root", group: "libvirt", mode: 0o2775 };
+
+/** HOST-D8: the folder of a pool this step defines. */
+export const poolFolder = (name) => `${IMAGES_DIR}/nbs-${name}`;
+
+const field = (text, name) => text.match(new RegExp(`^${name}:\\s+(\\S+)\\s*$`, "m"))?.[1] ?? null;
+
+/** HOST-R14: `virsh pool-info`'s state, persistence and autostart (`state`: running, inactive, or another one libvirt has). */
+export const parsePoolInfo = (text) => ({
+  exists: true,
+  state: field(text, "State"),
+  persistent: field(text, "Persistent") === "yes",
+  autostart: field(text, "Autostart") === "yes",
+});
+
+/**
+ * HOST-R14: a failed `virsh pool-info`, from its error output: missing only on libvirt's not-found error (virsh says
+ * "failed to get pool" for every failure, the cause on the next line: access denied, no storage driver...).
+ */
+export const poolInfoError = (stderr) =>
+  /storage pool not found|no storage pool with matching name/i.test(stderr)
+    ? { exists: false }
+    : { error: String(stderr).trim().split("\n").filter(Boolean).at(-1)?.slice(0, 300) || "virsh pool-info failed" };
+
+/** HOST-R14: ops/libvirt-pool.mjs's command line. */
+export const parsePoolArgs = (argv) => {
+  try {
+    const { values } = parseArgs({ args: argv, options: { host: { type: "string" }, pool: { type: "string" }, "dry-run": { type: "boolean", default: false }, help: { type: "boolean", short: "h", default: false } }, strict: true, allowPositionals: false });
+    if (values.pool !== undefined && !POOL_NAME.test(values.pool)) return { ok: false, error: `--pool ${values.pool}: a pool name is letters, digits and dashes` };
+    return { ok: true, host: values.host, pool: values.pool, dryRun: values["dry-run"], help: values.help };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+};
+
+const octal = (mode) => mode.toString(8);
+
+// A folder already there is used only when it is exactly the one this step would make (never through a link).
+const folderStops = (path, folder) => {
+  if (folder.error) return [`${path} can't be read: ${folder.error}`];
+  if (!folder.exists) return [];
+  if (folder.isSymlink || !folder.isDir) return [`${path} exists and is not a folder (a link?): remove it, or define the pool by hand`];
+  if (folder.owner !== FOLDER.owner || folder.group !== FOLDER.group || folder.mode !== FOLDER.mode)
+    return [`${path} exists as ${folder.owner}:${folder.group} ${octal(folder.mode)}, not ${FOLDER.owner}:${FOLDER.group} ${octal(FOLDER.mode)}: fix it or remove it, then run again`];
+  return [];
+};
+
+/**
+ * HOST-R14: the plan for one pool.
+ * @param {string} name
+ * @param {{virsh: boolean, root?: boolean, libvirtGroup: boolean,
+ *   pool: null|{exists: false}|{exists: true, state: string|null, persistent: boolean, autostart: boolean, target?: string|null}|{error: string},
+ *   folder: {exists: boolean, isDir?: boolean, isSymlink?: boolean, owner?: string, group?: string, mode?: number}|{error: string}}} facts
+ *   virsh: libvirt is installed (virsh and its daemon); pool: null without libvirt (targetError: its folder unread);
+ *   root false in a dry run: libvirt's state out of reach is a note, not a stop; folder: poolFolder(name) as observed
+ */
+export const planLibvirtPool = (name, facts) => {
+  if (!POOL_NAME.test(name)) return { ...emptyPlan(), stops: [`libvirt pool name ${JSON.stringify(name)}: a pool name is letters, digits and dashes`] };
+  if (!facts.virsh) return { ...emptyPlan(), notes: [`libvirt pool ${name}: libvirt is not installed yet: run install-host again once it is, to define the pool`] };
+  if (facts.pool?.error) {
+    const why = `libvirt pool ${name} can't be read: ${facts.pool.error}`;
+    return facts.root === false && facts.dryRun ? { ...emptyPlan(), notes: [`${why} (run with sudo to see it)`] } : { ...emptyPlan(), stops: [why] };
+  }
+  if (facts.pool.exists) return planExistingPool(name, facts.pool);
+  if (!facts.libvirtGroup) return { ...emptyPlan(), stops: [`group libvirt doesn't exist: is libvirt installed? (the pool's folder is root:libvirt ${octal(FOLDER.mode)}, HOST-D8)`] };
+  const path = poolFolder(name);
+  const stops = folderStops(path, facts.folder);
+  if (stops.length) return { ...emptyPlan(), stops };
+  return {
+    ...emptyPlan(),
+    actions: [
+      ...(facts.folder.exists ? [] : [{ type: "createDir", path, kind: "dir", ...FOLDER }]),
+      { type: "definePool", name, target: path },
+      { type: "startPool", name },
+      { type: "autostartPool", name },
+    ],
+  };
+};
+
+// HOST-R14: an existing pool is never redefined: started, set to start at boot; one in another state, or transient,
+// stops (pool-start or pool-autostart would fail on every run); one at another folder is named (HOST-D8).
+const planExistingPool = (name, pool) => {
+  if (!["running", "inactive"].includes(pool.state)) return { ...emptyPlan(), stops: [`libvirt pool ${name} is ${pool.state ?? "in an unknown state"}: see \`virsh pool-info ${name}\`, then run again`] };
+  if (!pool.persistent) return { ...emptyPlan(), stops: [`libvirt pool ${name} is transient (gone at the next restart): define it persistently by hand, or remove it so this step defines it`] };
+  const elsewhere = pool.targetError
+    ? [`libvirt pool ${name}: its folder can't be read (${pool.targetError}): check \`virsh pool-dumpxml ${name}\`; you must be able to write there`]
+    : pool.target && pool.target !== poolFolder(name)
+      ? [`libvirt pool ${name} already exists at ${pool.target}, not ${poolFolder(name)} (HOST-D8): kept as it is; you must be able to write there, or set another pool name in the host file`]
+      : [];
+  return {
+    ...emptyPlan(),
+    actions: [...(pool.state === "running" ? [] : [{ type: "startPool", name }]), ...(pool.autostart ? [] : [{ type: "autostartPool", name }])],
+    notes: elsewhere,
+  };
+};

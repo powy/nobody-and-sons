@@ -68,6 +68,12 @@ export const describeAction = (action) => {
       return `set the login shell of ${action.name} to ${action.shell}`;
     case "appendLine":
       return `add ${action.line} to ${action.path}`;
+    case "definePool":
+      return `define libvirt pool ${action.name}: virsh pool-define-as ${action.name} dir --target ${action.target}`;
+    case "startPool":
+      return `start libvirt pool ${action.name}: virsh pool-start ${action.name}`;
+    case "autostartPool":
+      return `start libvirt pool ${action.name} at boot: virsh pool-autostart ${action.name}`;
     case "createDir":
       return `create directory ${action.path} (${ownership(action)})`;
     case "createFile":
