@@ -51,11 +51,11 @@ This replaces the "When to stop" list of the personal instructions for the whole
 - An open-ended goal (e.g. "keep improving"): list options, rank them most useful and least risky first, then build them in that order.
 
 ## Report: ~/director/<repo>/progress.md
-Update it after each piece of work, so an interruption loses nothing. **Commit the folder at every loop**: each time you update `progress.md`, and at the end of each turn of a `/loop`.
+Update it after each piece of work, so an interruption loses nothing. **Commit the folder at every loop**: at the start of each turn of a `/loop` (before you write anything: this catches the user's changes), each time you update `progress.md`, and at the end of each turn.
 
 ### Committing the folder
 In `~/director/<repo>/` (never `git add -A`: the user may have changed something while you worked):
-1. `git status --porcelain`. Any change you didn't make yourself since your last commit (`goals.md` always: you never edit it; a file you never write) is the user's: commit it first, alone, by name: `git add -- <files> && git commit -m "changed from outside (by the user): <files>, seen <UTC time>"`.
+1. `git status --porcelain`. A change of `goals.md` is always the user's (you never edit it), whenever it shows up; so is a file you never write. Commit them first, alone, by name: `git add -- <files> && git commit -m "changed from outside (by the user): <files>, seen <UTC time>"`.
 2. Then your own files, by name: `git add -- progress.md <your other files> && git commit -m "<what changed: task started, done, parked, a decision>"`. Nothing to commit: skip it.
 If the user answered under "Blocked" in `progress.md` while you were editing it, your commit carries both: say "with the user's answer to <item>" in its message.
 Never push this repo, never add a remote, never rewrite its history. Read it in the VM (`git log` there): never run git in its copy on the host (VM-R14, known limit). Its sections:
