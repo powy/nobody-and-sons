@@ -163,5 +163,7 @@ test("IMG-R19: the home trust writes only its folder's trust into a new ~/.claud
   assert.deepEqual(JSON.parse(readFileSync(statePath(home), "utf8")), { projects: { [home]: { hasTrustDialogAccepted: true } } });
   assert.equal(lstatSync(statePath(home)).mode & 0o777, 0o600);
   assert.equal(bash(trustHomeCheckCommand(home), home).stdout.trim(), "yes");
-  assert.equal(bash(trustHomeCommand(home), home).status, 0, "a second run changes nothing");
+  const written = readFileSync(statePath(home), "utf8");
+  assert.equal(bash(trustHomeCommand(home), home).status, 0);
+  assert.equal(readFileSync(statePath(home), "utf8"), written, "a second run changes nothing");
 });

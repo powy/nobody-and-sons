@@ -199,10 +199,14 @@ test("IMG-R19 (user, 2026-12-08): the image trusts all of /home/agent, as agent,
   assert.match(script.slice(check, success), /FAILURE|exit 1/, "a failed check fails the build");
 });
 
-test("IMG-R7, IMG-R19: no Claude identity is left in the image's ~/.claude.json", () => {
+test("IMG-R7, IMG-R19: no Claude identity is left in the image's ~/.claude.json", async () => {
+  const { trustHomeCommand } = await import("./vm-claude-settings.mjs");
   const success = script.lastIndexOf(SUCCESS_MARKER);
-  for (const key of ["userID", "machineID"]) {
-    const at = script.indexOf(`"${key}"`);
-    assert.ok(at > 0 && at < success, `${key} checked before success`);
-  }
+  const lines = script.split("\n");
+  const check = lines.find((line) => line.includes("/home/agent/.claude.json") && line.includes('"userID"') && line.includes('"machineID"') && !line.trimStart().startsWith("#"));
+  assert.ok(check, "a command reads the file and refuses either key");
+  const at = script.indexOf(check);
+  assert.ok(at > script.indexOf(trustHomeCommand("/home/agent")), "after the trust is written");
+  assert.match(check + script.slice(at + check.length, success), /FAILURE|exit 1/, "a found identity fails the build");
+  assert.ok(at < success);
 });
