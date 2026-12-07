@@ -28,6 +28,8 @@ import { logKeyPaths, logKeySshArgs } from "./vm-log-key-plan.mjs";
 import { LIBVIRT_URI, domainAddress } from "./libvirt.mjs";
 import { vmName, vmSshOptions } from "./vm-content.mjs";
 import { INNER_NETWORK, SSH_DROPIN_FILE, SSH_SOCKET_DROPIN_FILE, sshDropinContent, sshSocketDropinContent } from "./provision-vm-plan.mjs";
+import { MANAGED_SETTINGS } from "./base-image-content.mjs";
+import { GUARD_CHECK_COMMAND } from "./vm-claude-settings.mjs";
 import { requireTestHost } from "./testhost-guard.mjs";
 
 requireTestHost();
@@ -445,6 +447,32 @@ step("HRLY-R9: provision-vm authorized the log key behind nbs-log-serve; your ke
   assert.doesNotMatch(again.stdout, LOG_KEY_STEPS, again.stdout);
 });
 
+step("IMG-R15, VM-R11: the test VM has the factory's Claude settings; provision-vm puts them back in an existing VM", () => {
+  const settings = () => ({
+    managed: inTestVm("cat /etc/claude-code/managed-settings.json").stdout,
+    blockReads: inTestVm("grep -c blockReadsOutsideWorkingDirectories ~/.claude/settings.json").stdout.trim(),
+    owner: inTestVm("stat -c %U ~/.claude/settings.json").stdout.trim(),
+  });
+  const expected = MANAGED_SETTINGS.trim();
+  // From the image (IMG-R15).
+  assert.deepEqual(settings(), { managed: expected, blockReads: "0", owner: "agent" });
+  // An existing VM made before them: the old managed settings and the dotfiles' restriction.
+  assertRan(inTestVm(`printf '%s' '{"permissions":{"defaultMode":"bypassPermissions"}}' | sudo -n tee /etc/claude-code/managed-settings.json >/dev/null`), "old managed settings");
+  assertRan(inTestVm(`/opt/nbs/node/bin/node -e 'const fs=require("fs");const p=process.argv[1];const s=JSON.parse(fs.readFileSync(p,"utf8"));s.permissions={...s.permissions,blockReadsOutsideWorkingDirectories:true};fs.writeFileSync(p,JSON.stringify(s,null,2)+"\\n")' ~/.claude/settings.json`), "restriction back");
+  const result = asUser("provision-vm", project.name);
+  assert.match(result.stdout, /managed settings/i, result.stdout);
+  assert.deepEqual(settings(), { managed: expected, blockReads: "0", owner: "agent" });
+  // The env-guard note appears exactly when the test VM's env-guard (from the copy's dotfiles) doesn't deny (IMG-D5).
+  const guard = inTestVm(GUARD_CHECK_COMMAND).stdout.trim();
+  assert.equal(/env-guard in nbs-\S+ answers/.test(result.stdout), guard !== "deny", `env-guard answers ${guard}`);
+  assert.equal(inTestVm("stat -c '%U %a' /etc/claude-code/managed-settings.json").stdout.trim(), "root 644");
+  // Done: a dry run plans nothing for them. Only its plan counts: the env-guard note (above) names the read
+  // restriction in its advice and stays as long as the copy's env-guard doesn't deny.
+  const dryRun = asUser("provision-vm", project.name, "--dry-run").stdout;
+  const planned = dryRun.split(/^Notes:$/m)[0];
+  assert.doesNotMatch(planned, /managed settings|read restriction/i, dryRun);
+});
+
 step("HRLY-R8, HRLY-D6: a key rotation never locks factory out: both keys during it, then only the new one", () => {
   const keys = logKeyPaths(project.name);
   const rotate = () => script("vm-log-key", project.name, "--rotate");
@@ -509,7 +537,7 @@ step("DEV-R7: from the test VM, a branch of an allowed type goes through the gat
 // HRLY-S1: the copy's review queue, written by a pass run as factory, lists the branch the test VM pushed.
 const systemctl = (...args) => spawnSync("systemctl", args, { encoding: "utf8" }).stdout.trim();
 
-step("HRLY-R1, HRLY-R4, HRLY-R5, HRLY-R6: an hourly pass as factory, by hand and by its service, writes to-review.md, listing the branch pushed from the test VM, and copies the test VM's logs", () => {
+step("HRLY-R1, HRLY-R4, HRLY-R5, HRLY-R6, HRLY-R7: an hourly pass as factory, by hand and by its service, writes to-review.md, listing the branch pushed from the test VM, and copies the test VM's logs", () => {
   // HRLY-R5: install-host enabled and started the timer.
   assert.equal(systemctl("is-enabled", "nbs-hourly.timer"), "enabled");
   assert.equal(systemctl("is-active", "nbs-hourly.timer"), "active");
@@ -556,6 +584,11 @@ const checkHourlyPassesAndEngine = () => {
   const copied = asFactory("stat", "-c", "%U %a", join(archive, "vm-logs", "agent-workflow", marker));
   assertRan(copied, "the log copied by the service");
   assert.equal(copied.stdout.trim(), "factory 640");
+  // HRLY-R7: the VM's ccusage report, whole, factory's.
+  const usage = asFactory("cat", join(archive, "usage.json"));
+  assertRan(usage, "usage.json written by the service");
+  assert.ok(Array.isArray(JSON.parse(usage.stdout).daily), usage.stdout);
+  assert.equal(asFactory("stat", "-c", "%U %a", join(archive, "usage.json")).stdout.trim(), "factory 640");
   const secrets = asFactory("find", archive, "(", "-name", ".credentials.json", "-o", "-name", "nbs_push", ")");
   assertRan(secrets, "search the archive");
   assert.equal(secrets.stdout.trim(), "", "a secret reached the archive");
