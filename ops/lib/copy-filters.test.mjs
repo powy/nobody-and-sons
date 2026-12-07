@@ -9,16 +9,21 @@ const DIRECTOR_RULES = [
   "--filter=+ /.git/",
   "--filter=- /.git/config",
   "--filter=- /.git/config.worktree",
-  "--filter=- /.git/hooks/",
-  "--filter=- /.git/info/",
-  "--filter=- /.git/modules/",
-  "--filter=- /.git/worktrees/",
+  "--filter=- /.git/hooks/***",
+  "--filter=- /.git/info/***",
+  "--filter=- /.git/modules/***",
+  "--filter=- /.git/worktrees/***",
+  "--filter=- /.git/rebase-merge/***",
+  "--filter=- /.git/rebase-apply/***",
+  "--filter=- /.git/sequencer/***",
   "--filter=- /.git/commondir",
   "--filter=- /.git/objects/info/alternates",
   "--filter=- /.git/objects/info/http-alternates",
   "--filter=+ /.git/HEAD",
   "--filter=- .git",
   "--filter=- HEAD",
+  "--filter=- .gitattributes",
+  "--filter=- .lfsconfig",
 ];
 
 test("VM-Q8: the director's folder keeps its own repo's history, without git's command-bearing files", () => {
@@ -26,7 +31,7 @@ test("VM-Q8: the director's folder keeps its own repo's history, without git's c
 });
 
 test("VM-Q8: the log folders keep no repo at all: every .git and every HEAD left out", () => {
-  assert.deepEqual(receiverFilterArgs({ directorRepo: false }), ["--filter=- .git", "--filter=- HEAD"]);
+  assert.deepEqual(receiverFilterArgs({ directorRepo: false }), ["--filter=- .git", "--filter=- HEAD", "--filter=- .gitattributes", "--filter=- .lfsconfig"]);
 });
 
 const keys = { key: "/k/id", knownHostsFile: "/k/known_hosts" };

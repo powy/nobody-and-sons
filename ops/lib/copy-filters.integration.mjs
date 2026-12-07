@@ -20,10 +20,13 @@ const hostileFolder = (name) => {
   writeFileSync(join(folder, "progress.md"), "# progress\n");
   git(folder, "add", "progress.md");
   git(folder, "-c", "user.name=d", "-c", "user.email=d@x.invalid", "commit", "-qm", "first");
-  git(folder, "config", "core.pager", "touch planted-pager-ran");
+  git(folder, "config", "diff.external", "touch planted-diff-ran;");
   git(folder, "config", "core.fsmonitor", "touch planted-fsmonitor-ran");
   writeFileSync(join(folder, ".git", "hooks", "post-checkout"), "#!/bin/sh\n", { mode: 0o755 });
   writeFileSync(join(folder, ".git", "info", "attributes"), "* filter=x\n");
+  writeFileSync(join(folder, ".gitattributes"), "* diff=planted\n");
+  mkdirSync(join(folder, ".git", "rebase-merge"));
+  writeFileSync(join(folder, ".git", "rebase-merge", "git-rebase-todo"), "exec touch planted-rebase-ran\n");
   writeFileSync(join(folder, ".git", "config.worktree"), "[core]\n\tpager = x\n");
   writeFileSync(join(folder, ".git", "commondir"), "/elsewhere\n");
   writeFileSync(join(folder, ".git", "objects", "info", "alternates"), "/elsewhere/objects\n");
@@ -49,14 +52,16 @@ test("VM-Q8: the director's copy keeps a readable history without any command-be
   const result = copy(source, dest, true);
   assert.equal(result.status, 0, result.stderr);
   for (const kept of [".git/HEAD", ".git/refs", ".git/objects", "progress.md"]) assert.ok(existsSync(join(dest, kept)), kept);
-  for (const left of [".git/config", ".git/config.worktree", ".git/hooks", ".git/info", ".git/modules", ".git/commondir", ".git/objects/info/alternates", "notes/HEAD", "deep/.git"])
+  for (const left of [".git/config", ".git/config.worktree", ".git/hooks", ".git/info", ".git/modules", ".git/commondir", ".git/objects/info/alternates", ".git/rebase-merge", ".gitattributes", "notes/HEAD", "deep/.git"])
     assert.ok(!existsSync(join(dest, left)), left);
   // The timeline reads with git's defaults, and nothing the VM planted runs.
   const log = git(dest, "log", "--oneline");
   assert.equal(log.status, 0, log.stderr);
   assert.match(log.stdout, /first/);
   git(dest, "status");
-  assert.ok(!existsSync(join(dest, "planted-pager-ran")) && !existsSync(join(dest, "planted-fsmonitor-ran")));
+  writeFileSync(join(dest, "progress.md"), "# changed on the host\n");
+  git(dest, "diff");
+  assert.ok(!existsSync(join(dest, "planted-diff-ran")) && !existsSync(join(dest, "planted-fsmonitor-ran")));
 });
 
 test("VM-Q8: a log folder's copy holds no repo at all, its logs kept", () => {
@@ -76,4 +81,23 @@ test("VM-Q8: a top-level .git that is a file (pointing elsewhere) is left out of
   assert.equal(copy(source, dest, true).status, 0);
   assert.ok(existsSync(join(dest, "goals.md")));
   assert.ok(!existsSync(join(dest, ".git")));
+});
+
+// A hostile sender: a stand-in for ssh runs the remote rsync with its own rule first ("+ *": send everything), so
+// only the receiving side's own check (rsync 3.2.5 and later) can refuse what the rules leave out.
+const hostileSsh = () => {
+  const path = join(scratch, "hostile-ssh");
+  writeFileSync(path, '#!/bin/sh\nshift\ncommand=$1; shift; server=$1; shift\nexec "$command" "$server" "--filter=+ *" "$@"\n', { mode: 0o755 });
+  return path;
+};
+
+test("VM-Q8: a sender that ignores the rules is refused by the host's rsync: nothing it lists against them lands", () => {
+  for (const directorRepo of [true, false]) {
+    const source = hostileFolder(`hostile-${directorRepo}`);
+    const dest = join(scratch, `hostile-${directorRepo}`, "copy");
+    const result = spawnSync("rsync", ["--recursive", "--times", "--no-links", "-e", hostileSsh(), ...receiverFilterArgs({ directorRepo }), `vm:${source}/`, `${dest}/`], { encoding: "utf8" });
+    assert.notEqual(result.status, 0, "the transfer is refused");
+    assert.match(result.stderr, /rejecting excluded file-list name/);
+    for (const left of [".git/config", ".git/hooks", "notes/HEAD", "deep/.git"]) assert.ok(!existsSync(join(dest, left)), left);
+  }
 });
