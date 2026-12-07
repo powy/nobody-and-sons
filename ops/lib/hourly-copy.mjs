@@ -113,7 +113,7 @@ const stateError = (domain) => (typeof domain === "object" && domain !== null ? 
  * when there is nothing to copy from, or the error that keeps a running VM from being copied.
  * minFreeBytes, minFreeInodes: below them nothing is copied (tests only change them; the inode floor is otherwise
  * inodeFloor's).
- * @param {{project: string, archive: string, stamp: string, minFreeBytes?: number, keys: {key: string, knownHostsFile: string}, facts: {domain:
+ * @param {{project: string, archive: string, stamp: string, minFreeBytes?: number, minFreeInodes?: number, keys: {key: string, knownHostsFile: string}, facts: {domain:
  *   "running"|"off"|"absent"|{error: string}, address: string|null, addressError?: string, keyExists: boolean, knownHostsExists: boolean,
  *   freeBytes: number|null, freeInodes?: {free: number, total: number}|null, historyExists: boolean, existingDirs: string[]}}} inputs
  * @returns {{copies: Array<{module: string, args: string[]}>, dirs: string[], note?: string, error?: string}}

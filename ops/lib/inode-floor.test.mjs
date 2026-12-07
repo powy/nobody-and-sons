@@ -1,9 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { inodeFloor, inodesTooFew, MIN_FREE_INODES } from "./pull-logs-plan.mjs";
 import { planVmCopy } from "./hourly-copy.mjs";
 import { LOG_MODULES } from "./log-serve.mjs";
-import { planPullLogs, REQUIRED_TOOLS } from "./pull-logs-plan.mjs";
+import { inodeFloor, inodesStop, inodesTooFew, MIN_FREE_INODES, nearestInodeFloor, planPullLogs, REQUIRED_TOOLS } from "./pull-logs-plan.mjs";
 
 test("HRLY-D9, VM-D9: the inode floor is a million free inodes, or 5 % of a smaller filesystem's", () => {
   assert.equal(MIN_FREE_INODES, 1_000_000);
@@ -16,6 +15,15 @@ test("HRLY-D9: too few free inodes is below the floor; a filesystem that makes i
   assert.equal(inodesTooFew({ free: 125_000, total: 2_500_000 }), false);
   assert.equal(inodesTooFew({ free: 0, total: 0 }), false);
   assert.equal(inodesTooFew(null), false);
+});
+
+test("HRLY-D9: of the archive's and the root's filesystems, the one nearest its own floor counts, and the stop names it", () => {
+  const archiveFs = { path: "/archive", free: 2_000_000, total: 100_000_000 };
+  const rootFs = { path: "/srv/nbs", free: 100_000, total: 2_500_000 };
+  assert.deepEqual(nearestInodeFloor([archiveFs, rootFs]), rootFs, "the small root filesystem is under its 5 % floor");
+  assert.deepEqual(nearestInodeFloor([null, { path: "/b", free: 0, total: 0 }, archiveFs]), archiveFs);
+  assert.equal(nearestInodeFloor([null, { path: "/b", free: 0, total: 0 }]), null);
+  assert.match(inodesStop(rootFs, "/archive"), /^only 100000 inodes free for \/srv\/nbs: at least 125000 needed$/);
 });
 
 const archive = "/srv/nbs/archive/shop";

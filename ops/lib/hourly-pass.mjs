@@ -7,11 +7,10 @@ import { parseDomainAddress } from "./create-vm-plan.mjs";
 import { MAX_USAGE_BYTES, parseUsage, planVmCopy } from "./hourly-copy.mjs";
 import { LOCK_FILE, lockHolder } from "./hourly-plan.mjs";
 import { projectPaths, VM_KEYS_DIR } from "./layout.mjs";
-import { inodeFloor, inodesStop, inodesTooFew } from "./pull-logs-plan.mjs";
 import { LIBVIRT_URI } from "./libvirt.mjs";
 import { LOG_MODULES } from "./log-serve.mjs";
 import { runStamp } from "./plan.mjs";
-import { historyDir, MIN_FREE_BYTES } from "./pull-logs-plan.mjs";
+import { historyDir, inodesStop, inodesTooFew, MIN_FREE_BYTES, nearestInodeFloor } from "./pull-logs-plan.mjs";
 import { logKeySshArgs } from "./vm-log-key-plan.mjs";
 import { printable, vmName } from "./vm-content.mjs";
 import { bootId, startTimeOf } from "./proc.mjs";
@@ -190,7 +189,7 @@ const freeBytes = (root, archive) => {
 const inodesOf = (path) => {
   try {
     const stats = statfsSync(path);
-    return { free: stats.ffree, total: stats.files };
+    return { path, free: stats.ffree, total: stats.files };
   } catch {
     return null;
   }
@@ -200,11 +199,7 @@ const inodesOf = (path) => {
  * HRLY-D9: the free inodes of the archive's filesystem or the root's, whichever is nearer its floor (`minFreeInodes`:
  * tests only). Null when neither is read or counts inodes (btrfs reports 0 in total).
  */
-const freeInodes = (root, archive, minFreeInodes) => {
-  const margin = (inodes) => inodes.free - (minFreeInodes ?? inodeFloor(inodes.total));
-  const known = [inodesOf(existingFolder(archive)), inodesOf(root)].filter((inodes) => inodes !== null && inodes.total > 0);
-  return known.length ? known.reduce((nearest, inodes) => (margin(inodes) < margin(nearest) ? inodes : nearest)) : null;
-};
+const freeInodes = (root, archive, minFreeInodes) => nearestInodeFloor([inodesOf(existingFolder(archive)), inodesOf(root)], minFreeInodes);
 
 /** HRLY-D9: how long rsync has to stop after SIGTERM before it is killed. */
 const KILL_AFTER_MS = 10 * 1000;

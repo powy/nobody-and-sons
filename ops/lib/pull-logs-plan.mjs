@@ -32,8 +32,19 @@ export const inodeFloor = (total) => Math.min(MIN_FREE_INODES, Math.ceil(total *
  */
 export const inodesTooFew = (inodes, floor) => Boolean(inodes) && inodes.total > 0 && inodes.free < (floor ?? inodeFloor(inodes.total));
 
-/** The words of an inode stop. */
-export const inodesStop = (inodes, path, floor) => `only ${inodes.free} inodes free for ${path}: at least ${floor ?? inodeFloor(inodes.total)} needed`;
+/**
+ * HRLY-D9: of several filesystems' readings ({path, free, total}, or null when unread), the one nearest its floor;
+ * null when none is read or counts inodes (btrfs: 0 in total). `floor`: tests only.
+ */
+export const nearestInodeFloor = (readings, floor) => {
+  const margin = (inodes) => inodes.free - (floor ?? inodeFloor(inodes.total));
+  const counted = readings.filter((inodes) => inodes && inodes.total > 0);
+  return counted.length ? counted.reduce((nearest, inodes) => (margin(inodes) < margin(nearest) ? inodes : nearest)) : null;
+};
+
+/** The words of an inode stop, naming the filesystem's folder when the reading has one (else `path`). */
+export const inodesStop = (inodes, path, floor) =>
+  `only ${inodes.free} inodes free for ${inodes.path ?? path}: at least ${floor ?? inodeFloor(inodes.total)} needed`;
 
 /** Where one run keeps the archive's previous copies of the files it replaces: outside every tree the VM writes into. */
 export const historyDir = (dest, stamp) => `${dest}/history/${stamp}`;
