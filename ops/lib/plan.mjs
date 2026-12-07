@@ -118,7 +118,7 @@ export const describeAction = (action) => {
     case "pullFromVm":
       return `copy from ${action.name}: rsync ${action.args.map((arg) => (/[\s"]/.test(arg) ? `"${arg}"` : arg)).join(" ")}`;
     case "defineVm":
-      return `define VM ${action.name} (${action.vcpus} vCPU, ${action.memoryMiB} MiB, host CPU (${action.cpu}), ${action.autostart ? "starts with the host" : "doesn't start with the host"}) on ${action.disk} with seed ${action.seedIso}, and boot it`;
+      return `define VM ${action.name} (${action.vcpus} vCPU, ${action.memoryMiB} MiB, host CPU (${action.cpu}), interface filtered by ${action.filter} (address learned from DHCP), ${action.autostart ? "starts with the host" : "doesn't start with the host"}) on ${action.disk} with seed ${action.seedIso}, and boot it`;
     case "waitForVm":
       return `wait until ${action.name} answers over SSH (at most ${action.timeoutMinutes} min), record its host key in ${action.knownHostsFile}, save its push key's public half to ${action.pushKeyFile}`;
     case "trustHost":
@@ -141,6 +141,14 @@ export const describeAction = (action) => {
       return `write ${action.path} in ${action.name} (keeps agent's SSH) and ${action.socketPath} (ReusePort), check the SSH settings with sshd -t, then restart its SSH server`;
     case "testHostMarker":
       return `mark ${action.name} as a test host: ${action.path}`;
+    case "initDirectorRepo":
+      return `make the director's folder ${action.path} in ${action.name} a git repo (its own identity, a first commit of what it holds; the director commits it from then on)`;
+    case "writeDefaultGoals":
+      return `write the director's default ${action.path} in ${action.name} (no goal yet; never over an existing file)`;
+    case "writeManagedSettings":
+      return `write Claude's managed settings ${action.path} in ${action.name} (root, 644): no permission prompts, unattended`;
+    case "removeBlockReads":
+      return `remove the read restriction (blockReadsOutsideWorkingDirectories) from ${action.path} in ${action.name}, as agent`;
     case "installLogServe":
       return `install the log copy's read-only command ${action.path} and its rsync settings ${action.configPath} in ${action.name} (root)`;
     case "authorizeLogKeys":

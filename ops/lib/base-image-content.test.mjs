@@ -104,8 +104,8 @@ test("IMG-R11: tools the dotfiles report as not installed fail the build", () =>
   assert.match(script, /if grep -qF "STILL PENDING" \/home\/agent\/\.local\/share\/nbs\/dotfiles-apply\.log; then\n  report "NBS-BUILD-FAILED dotfiles: .*\n  exit 1\nfi/);
 });
 
-test("IMG-R12: the VM's managed settings run Claude Code without permission prompts", () => {
-  assert.deepEqual(JSON.parse(MANAGED_SETTINGS), { permissions: { defaultMode: "bypassPermissions" } });
+test("IMG-R12, IMG-R15: the VM's managed settings run Claude Code without permission prompts, unattended", () => {
+  assert.deepEqual(JSON.parse(MANAGED_SETTINGS), { permissions: { defaultMode: "bypassPermissions" }, env: { AGENT_WORKFLOW_UNATTENDED: "1" } });
   assert.ok(script.includes(`printf '%s' '${MANAGED_SETTINGS.trim()}' > /etc/claude-code/managed-settings.json`));
 });
 
@@ -157,4 +157,31 @@ test("IMG-R14: folders the build creates in the agent's home stay the agent's; o
   assert.ok(layerScript.includes("install -d -o agent -g agent /home/agent/.claude\n"));
   assert.ok(!layerScript.includes("install -d -m 755 -o root -g root /usr/local/bin"), "nothing outside the home is created");
   assert.ok(layerScript.includes("test -s /usr/local/bin/nbs-director"), "every file is checked for content");
+});
+
+test("IMG-R15: after the dotfiles (checked fully applied first), the build removes the read restriction from the agent's settings", async () => {
+  const { removeBlockReadsCommand } = await import("./vm-claude-settings.mjs");
+  const removal = script.indexOf(removeBlockReadsCommand("/home/agent/.claude/settings.json"));
+  assert.ok(removal > script.indexOf("chezmoi apply --no-tty"), "after the dotfiles");
+  assert.ok(script.indexOf('test -z "$(chezmoi diff --exclude=scripts)"') > script.indexOf("chezmoi apply --no-tty"));
+  assert.ok(script.indexOf('test -z "$(chezmoi diff --exclude=scripts)"') < removal, "the dotfiles' check sees them as applied, before the factory's change");
+  // As the agent, never root: the file stays the agent's.
+  const line = script.split("\n").find((candidate) => candidate.includes(removeBlockReadsCommand("/home/agent/.claude/settings.json")));
+  assert.match(line, /^runuser -u agent -- env HOME=\/home\/agent /);
+});
+
+test("IMG-R15: the build checks the factory's settings before reporting success, and reports env-guard's unattended answer", async () => {
+  const { GUARD_CHECK_COMMAND } = await import("./vm-claude-settings.mjs");
+  const success = script.lastIndexOf(SUCCESS_MARKER);
+  for (const check of [
+    `cmp -s /etc/claude-code/managed-settings.json <(printf '%s' '${MANAGED_SETTINGS.trim()}')`,
+    "! grep -q blockReadsOutsideWorkingDirectories /home/agent/.claude/settings.json",
+  ]) {
+    assert.ok(script.includes(check), check);
+    assert.ok(script.indexOf(check) < success, check);
+  }
+  // As the agent (its HOME, its env-guard).
+  const guardLine = script.split("\n").find((candidate) => candidate.includes(GUARD_CHECK_COMMAND));
+  assert.match(guardLine ?? "", /^runuser -u agent -- env HOME=\/home\/agent /);
+  assert.match(script.slice(success), /env-guard-unattended=\$\(cat \/home\/agent\/\.local\/share\/nbs\/env-guard-unattended\.txt\)/);
 });

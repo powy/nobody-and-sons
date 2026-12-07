@@ -28,6 +28,9 @@ import { logKeyPaths, logKeySshArgs } from "./vm-log-key-plan.mjs";
 import { LIBVIRT_URI, domainAddress } from "./libvirt.mjs";
 import { vmName, vmSshOptions } from "./vm-content.mjs";
 import { INNER_NETWORK, SSH_DROPIN_FILE, SSH_SOCKET_DROPIN_FILE, sshDropinContent, sshSocketDropinContent } from "./provision-vm-plan.mjs";
+import { MANAGED_SETTINGS } from "./base-image-content.mjs";
+import { GUARD_CHECK_COMMAND } from "./vm-claude-settings.mjs";
+import { defaultGoals } from "./director-goals.mjs";
 import { requireTestHost } from "./testhost-guard.mjs";
 
 requireTestHost();
@@ -336,6 +339,32 @@ step("DEV-R7: create-vm creates the test project's VM from the newest base image
   if (existsSync(PUSH_KEY)) assert.ok(!authorized.includes(keyOf(PUSH_KEY)));
 });
 
+step("VM-R13: the test VM's interface carries clean-traffic: its own address reaches the host, a forged one doesn't", () => {
+  const xml = virsh("dumpxml", vm);
+  assert.match(xml.stdout, /<filterref filter=["']clean-traffic["']/, "the filter on the test VM's interface");
+  assert.match(xml.stdout, /<parameter name=["']CTRL_IP_LEARNING["'] value=["']dhcp["']\/>/, "the address learned from DHCP only");
+  assert.match(xml.stdout, new RegExp(`<parameter name=["']DHCPSERVER["'] value=["']${INNER_NETWORK.address.replaceAll(".", "\\.")}["']/>`), "from the host's DHCP only");
+  // Python in the VM binds a source address: the VM's own, then one it adds on the same subnet (forged).
+  const connect = (source) => inTestVm(`python3 -c "import socket;s=socket.socket();s.settimeout(4);s.bind(('${source}',0));s.connect(('${INNER_NETWORK.address}',22));print('connected')"`);
+  assert.match(connect(testVm.address).stdout, /connected/, "its own address reaches the host's SSH");
+  // An address of the subnet that is neither the test VM's own nor leased to another VM (DHCP hands out the whole
+  // range, so no fixed address is safe: a run once leased .250 itself). replace (not add) survives a crashed earlier run.
+  const leased = virsh("net-dhcp-leases", "default").stdout; // the network the test VM is on (its <source network>)
+  const prefix = INNER_NETWORK.address.replace(/\.\d+$/, ".");
+  const forged = [250, 251, 252, 253, 249, 248].map((last) => `${prefix}${last}`).find((address) => address !== testVm.address && !leased.includes(`${address}/`));
+  assert.ok(forged, `no free address to forge on ${prefix}0/24`);
+  const iface = inTestVm("ip -4 route show default | awk '{ for (i = 1; i < NF; i++) if ($i == \"dev\") print $(i + 1) }'").stdout.trim();
+  assertRan(inTestVm(`sudo -n ip addr replace ${forged}/24 dev ${iface}`), "forged address added");
+  try {
+    const spoofed = connect(forged);
+    assert.notEqual(spoofed.status, 255, `ssh to the test VM failed: ${spoofed.stderr}`);
+    assert.doesNotMatch(spoofed.stdout, /connected/, "a forged source address must not reach the host");
+    assert.match(spoofed.stderr, /timed out/, `the forged connect failed for another reason: ${spoofed.stderr}`);
+  } finally {
+    inTestVm(`sudo -n ip addr del ${forged}/24 dev ${iface}`);
+  }
+});
+
 step("HRLY-R8: vm-log-key copies the new test VM's pinned host key, then --check finds everything in place", () => {
   assertRan(script("vm-log-key", project.name), "vm-log-key");
   const check = script("vm-log-key", project.name, "--check");
@@ -410,6 +439,53 @@ step("HRLY-R9: provision-vm authorized the log key behind nbs-log-serve; your ke
   const again = asUser("provision-vm", project.name, "--dry-run");
   assertRan(again, "provision-vm --dry-run");
   assert.doesNotMatch(again.stdout, LOG_KEY_STEPS, again.stdout);
+});
+
+step("IMG-R15, VM-R11: the test VM has the factory's Claude settings; provision-vm puts them back in an existing VM", () => {
+  const settings = () => ({
+    managed: inTestVm("cat /etc/claude-code/managed-settings.json").stdout,
+    blockReads: inTestVm("grep -c blockReadsOutsideWorkingDirectories ~/.claude/settings.json").stdout.trim(),
+    owner: inTestVm("stat -c %U ~/.claude/settings.json").stdout.trim(),
+  });
+  const expected = MANAGED_SETTINGS.trim();
+  // From the image (IMG-R15).
+  assert.deepEqual(settings(), { managed: expected, blockReads: "0", owner: "agent" });
+  // An existing VM made before them: the old managed settings and the dotfiles' restriction.
+  assertRan(inTestVm(`printf '%s' '{"permissions":{"defaultMode":"bypassPermissions"}}' | sudo -n tee /etc/claude-code/managed-settings.json >/dev/null`), "old managed settings");
+  assertRan(inTestVm(`/opt/nbs/node/bin/node -e 'const fs=require("fs");const p=process.argv[1];const s=JSON.parse(fs.readFileSync(p,"utf8"));s.permissions={...s.permissions,blockReadsOutsideWorkingDirectories:true};fs.writeFileSync(p,JSON.stringify(s,null,2)+"\\n")' ~/.claude/settings.json`), "restriction back");
+  const result = asUser("provision-vm", project.name);
+  assert.match(result.stdout, /managed settings/i, result.stdout);
+  assert.deepEqual(settings(), { managed: expected, blockReads: "0", owner: "agent" });
+  // The env-guard note appears exactly when the test VM's env-guard (from the copy's dotfiles) doesn't deny (IMG-D5).
+  const guard = inTestVm(GUARD_CHECK_COMMAND).stdout.trim();
+  assert.equal(/env-guard in nbs-\S+ answers/.test(result.stdout), guard !== "deny", `env-guard answers ${guard}`);
+  assert.equal(inTestVm("stat -c '%U %a' /etc/claude-code/managed-settings.json").stdout.trim(), "root 644");
+  // Done: a dry run plans nothing for them. Only its plan counts: the env-guard note (above) names the read
+  // restriction in its advice and stays as long as the copy's env-guard doesn't deny.
+  const dryRun = asUser("provision-vm", project.name, "--dry-run").stdout;
+  const planned = dryRun.split(/^Notes:$/m)[0];
+  assert.doesNotMatch(planned, /managed settings|read restriction/i, dryRun);
+});
+
+step("VM-R12: provision-vm wrote the director's default goals.md in the test VM, and never writes over the user's", () => {
+  const goals = `~/director/${project.name}/goals.md`;
+  assert.equal(inTestVm(`cat ${goals}`).stdout, defaultGoals(project.name));
+  assert.equal(inTestVm(`stat -c '%U %a' ${goals} ~/director/${project.name}`).stdout, "agent 600\nagent 700\n", "written as agent, private");
+  assertRan(inTestVm(`printf '# mine\\n' > ${goals}`), "the user's goals");
+  assertRan(asUser("provision-vm", project.name), "provision-vm again");
+  assert.equal(inTestVm(`cat ${goals}`).stdout, "# mine\n");
+});
+
+step("VM-R14: provision-vm made the director's folder a git repo, its first commit by the director with goals.md; it never commits again", () => {
+  const folder = `~/director/${project.name}`;
+  const log = inTestVm(`cd ${folder} && git log --format='%an|%s' && git ls-files`);
+  assertRan(log, "git log in the director's folder");
+  const [first, ...files] = log.stdout.trim().split("\n");
+  assert.match(first, new RegExp(`^director \\(nbs-${project.name}\\)\\|.*VM-R14`), log.stdout);
+  assert.ok(files.includes("goals.md"), log.stdout);
+  // The user's change of goals.md (the step above) is the director's to commit, at its next loop: provision-vm left it.
+  assert.equal(inTestVm(`cd ${folder} && git rev-list --count HEAD`).stdout.trim(), "1");
+  assert.equal(inTestVm(`stat -c '%U' ${folder}/.git`).stdout.trim(), "agent");
 });
 
 step("HRLY-R8, HRLY-D6: a key rotation never locks factory out: both keys during it, then only the new one", () => {
