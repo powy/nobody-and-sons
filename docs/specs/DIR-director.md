@@ -22,21 +22,27 @@ Each project VM works through its roadmap unattended, one task at a time by defa
 - DIR-R2: **Quota gate.** A new task starts only when every limit holds, as reported by Claude Code for the subscription:
   - 5-hour window: used below 80 % (default);
   - week: used below 80 % (default), and below the weekly pace: 18 % (default) per day since the weekly reset, counted hour by hour (reset Monday 1:00 → 18 % on Tuesday 1:00, 36 % on Wednesday 1:00), never above the weekly limit.
-  A running task is not stopped by the gate (simple for now). Quota data missing or older than the last task's start counts as "over the limit": the director waits and says why.
+  A running task is not stopped by the gate (simple for now). The quota data is the `rate_limit_event` of the session's `stream-json` output (DIR-Q1): `unifiedWindows.five_hour` and `seven_day`, each with `utilization` and `resetsAt`. The gate reads the last event of the latest session; with none, or one older than an hour, it runs a one-line probe session first. Data still missing counts as "over the limit": the director waits and says why.
 - DIR-R3: **The loop is a script.** It runs in the VM as a service that restarts after a crash or a reboot of the VM. Each step: check the running tasks, apply the gate, start the next task. Each task is one headless `claude` session (the unmodified binary, the VM's own login) with a fresh context, given its task and the unattended skills (DIR-R7).
 - DIR-R4: **Next roadmap item.** The script takes the first roadmap item that is neither done, nor blocked, nor waiting for something unmerged it depends on. The roadmap is a file of the director's folder, in an order the user may change; the format is parseable by the script.
 - DIR-R5: **Filling the roadmap.** When no item is left, a model session fills the roadmap from the project's goals and long-term goals. Keep going after the roadmap, per project (default: no):
   - no: the director fills nothing, writes that the roadmap is done, and waits;
   - yes: an item that serves a stated goal or long-term goal (it names which) goes into the roadmap; any other idea goes to the suggestions for the next review, never coded before the user accepts it.
+  Filling also waits while too much is unreviewed (DIR-R9).
 - DIR-R6: **Concurrent tasks**: at most the configured number at once (default 1), and only tasks whose declared code areas don't overlap.
 - DIR-R7: **Unattended skills.** Versions of the feature and slice skills (and the review skill they call) that never stop to ask: spec choices take their default answer and go to "to confirm"; red tests are approved by the arbiter; a high-impact choice parks the task as blocked with one question and a recommended answer. The director's rules of today (`skills/director/SKILL.md`: never wait, never without asking, default rules) carry over.
 - DIR-R8: **A review document per task, always ready.** When a task ends, its branch carries what the reviewer needs: what and why, decisions to confirm, how to check it, its test results, an estimated review time. The task's branch is pushed to the mailbox only when its checks pass.
-- DIR-R9: **Limit on unreviewed work.** At most N branches (default 5) wait for review. At the limit, the director starts only work that builds on nothing unmerged; with none left, it waits and says so.
+- DIR-R9: **Limit on unreviewed work.** Unreviewed branches never stop the roadmap: while it has items, the director keeps working through them. The limit (default 20 branches waiting for review) applies only to filling an empty roadmap (DIR-R5): at the limit, the director invents no new item, writes why, and waits.
 - DIR-R10: **Main follows.** At the start of each task, the director fetches `main` from the mailbox and merges it into the branch it works on (never a rebase).
-- DIR-R11: **Recovery.** Each task has a state file (started, attempts, session, branch, outcome). A task found running with no live session is resumed, at most twice; then it is blocked with what failed.
+- DIR-R11: **A task that doesn't finish.** Each task has a state file (started, attempts, session, branch, outcome). An attempt fails when its session:
+  - dies or is killed (crash, VM reboot): no live session for a task marked running;
+  - runs past the time limit (default 3 hours): stopped by the script, its work committed on the branch;
+  - ends without the task done (checks still failing, nothing to review, no blocked question).
+  A failed attempt is retried from its branch, with what failed given to the new session. After 2 failed attempts (default) the task is blocked with what failed and a question, and the director goes on with the next item. A session ended by the subscription's limit (`rate_limit_event` status not `allowed`) is not a failed attempt: the task waits for the reset (DIR-R2) and resumes.
 - DIR-R12: **Controlled from the host.** Through files only, written over SSH: settings, goals, roadmap, the stop request of `nbs director stop` (clean stop: the running task wraps up). The director's folder stays under git (VM-R14): each change from outside is committed with a message saying so.
 - DIR-R13: **Status for the host**: a status file in the director's folder (state, current tasks, quota state and the limit that holds the work back, last step time), copied by the hourly service with the rest of the folder.
 - DIR-R14: **Blocked and waiting work never stops the rest**: a spec waiting for the user blocks only its own slices; the director goes on with the next item.
+- DIR-R15: **A stop item in the roadmap.** A roadmap item "stop" (with an optional reason) halts the director when it becomes the next item: no new task starts while it is there; the running tasks finish. Removing the item resumes the work. It is the simple way to stop from anywhere (an edit of the roadmap); `nbs director stop` (CMD-S5) stays for stopping the running task too.
 
 ## Constraints
 
@@ -50,7 +56,7 @@ Each project VM works through its roadmap unattended, one task at a time by defa
 
 | ID | Question | Default assumption | If wrong | Answer | Why |
 |---|---|---|---|---|---|
-| DIR-Q1 | Where does the quota data come from in headless sessions? Claude Code gives `rate_limits` (5-hour and 7-day used %, reset times) to the statusline, shown in interactive sessions; whether a headless session exposes them is unverified. | S1 checks it first. Fallback: a short interactive probe, or ccusage's 5-hour blocks for the window and the last reported value for the week. | The gate reads estimates instead of Anthropic's numbers. | | |
+| DIR-Q1 | Where does the quota data come from in headless sessions? | Verified 2026-12-08 in the nbs dev VM: `claude -p --output-format stream-json --verbose` emits a `rate_limit_event` with `unifiedWindows.five_hour` and `seven_day` (`utilization` 0–1, `resetsAt` epoch seconds, `status`). | — | The session's own `rate_limit_event`; a one-line probe session when the last one is older than an hour (DIR-R2). | Anthropic's numbers, no estimate, no statusline needed. |
 | DIR-Q2 | One task = one slice, or one whole feature? | One slice per session (fresh context, reviewable unit); a feature spans several tasks; its spec is a task of its own. | Sessions too long or too short; more context to carry between tasks. | | |
 | DIR-Q3 | Limits per task: time and attempts? | 3 hours per session; 2 attempts, then blocked (DIR-R11). | Tasks cut short, or stuck sessions burning quota. | | |
 | DIR-Q4 | Roadmap and goals: one file or two? | `goals.md` stays the user's (goals, long-term goals, rules); `roadmap.md` is the ordered list of items, written by the director, editable by the user; suggestions in `suggestions.md`. | The user edits the wrong file; items drift from the goals. | | |
@@ -66,6 +72,8 @@ Each project VM works through its roadmap unattended, one task at a time by defa
 - DIR-D3 (by: me, 2026-12-08): a maximum of concurrent tasks, only when they don't overlap; one at a time for now. Why: parallel work later without redesign. ADR: none
 - DIR-D4 (by: me, 2026-12-08): keep going after the roadmap, yes or no per project; work aligned with stated goals is built, invented work becomes a suggestion for the next review. Why: progress without input, without coding unvalidated ideas. ADR: none
 - DIR-D5 (by: me, 2026-12-08): review is continuous: a review document always ready per task, the user reviews when they choose; no fixed meeting time. Why: fixed meetings at 9:00 and 18:00 were temporary and stop the work for no reason. ADR: [ADR-0016](../adr/0016-continuous-review.md) (proposed)
+- DIR-D7 (by: me, 2026-12-08): unreviewed branches never stop the roadmap; the limit (20) only stops inventing new items when the roadmap is empty. Why: work the user asked for goes on; only unasked work waits for review. ADR: none
+- DIR-D8 (by: me, 2026-12-08): a "stop" item in the roadmap halts the director when it is next. Why: a simple way to tell the director to stop, by editing the roadmap. ADR: none
 - DIR-D6 (by: me, 2026-12-08): our own director, not an external runner, for now. Why: one task at a time uses none of an external runner's parallel work, and it would bring its own branch names, state folders and control channel. ADR: none
 
 ## Rejected alternatives
@@ -80,16 +88,16 @@ Feature flag: none (the loop service replaces the tmux director only when instal
 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| DIR-S1 | Quota gate: settings file, quota data capture, `director-gate [--dry-run]` says go or which limit holds | DIR-R1, R2, R13 | usable alone (read-only) | | none | todo |
-| DIR-S2 | Loop service, one task at a time: next roadmap item, headless session, task state, recovery, push to the mailbox | DIR-R3, R4, R11, R12, R14 | usable alone (replaces the tmux director in new VMs) | | none | todo |
+| DIR-S1 | Quota gate: settings file, the sessions' `rate_limit_event` read (probe when stale), `director-gate [--dry-run]` says go or which limit holds | DIR-R1, R2, R13 | usable alone (read-only) | | none | todo |
+| DIR-S2 | Loop service, one task at a time: next roadmap item, stop item, headless session, task state, recovery, push to the mailbox | DIR-R3, R4, R11, R12, R14, R15 | usable alone (replaces the tmux director in new VMs) | | none | todo |
 | DIR-S3 | Unattended skills and the review document per task | DIR-R7, R8 | usable alone | | none | todo |
-| DIR-S4 | Filling the roadmap; keep going; suggestions | DIR-R5 | usable alone | | none | todo |
-| DIR-S5 | Main merged at task start; limit on unreviewed work | DIR-R9, R10 | usable alone | | none | todo |
+| DIR-S4 | Filling the roadmap; keep going; suggestions; no new item past the unreviewed limit | DIR-R5, R9 | usable alone | | none | todo |
+| DIR-S5 | Main merged at task start | DIR-R10 | usable alone | | none | todo |
 | DIR-S6 | Concurrent tasks without overlap | DIR-R6 | default stays 1 | | none | todo |
 
 ### Slicing rationale
 
-The gate comes first: it is small, read-only, settles DIR-Q1 (where the quota data comes from), and enforces the invariant every later slice relies on. The loop (S2) is the simplest complete path: one item, one session, one branch pushed. S3 makes those sessions truly unattended and reviewable. S4 and S5 add what runs out over time (the roadmap) or piles up (unreviewed work, a stale `main`). Concurrency comes last, since the default is one task at a time.
+The gate comes first: it is small, read-only, settles DIR-Q1 (where the quota data comes from), and enforces the invariant every later slice relies on. The loop (S2) is the simplest complete path: one item, one session, one branch pushed. S3 makes those sessions truly unattended and reviewable. S4 and S5 add what runs out over time (the roadmap, with its brake on invented work) or goes stale (`main`). Concurrency comes last, since the default is one task at a time.
 
 ## Contracts
 
@@ -110,11 +118,12 @@ The gate comes first: it is small, read-only, settles DIR-Q1 (where the quota da
 | DIR-R6 | unit | overlap of code areas |
 | DIR-R7 | review | the unattended skills read against the director rules |
 | DIR-R8 | integration | review document present on a finished branch; no push when checks fail |
-| DIR-R9 | unit | unreviewed limit |
+| DIR-R9 | unit | the roadmap goes on past the limit; no new item invented at the limit |
 | DIR-R10 | integration | `main` merged at task start, never rebased |
-| DIR-R11 | integration | a killed session resumed, then blocked after two attempts |
+| DIR-R11 | integration | each failure kind (killed, time limit, ended undone) retried, then blocked after two attempts; a quota stop waits without counting |
 | DIR-R12 | integration | settings and stop request written from outside, committed in the folder |
 | DIR-R13 | unit | status file content |
 | DIR-R14 | unit | a blocked item doesn't block the next one |
+| DIR-R15 | unit, integration | a stop item as next item starts nothing; the running task finishes; removing it resumes |
 
 ## Closing

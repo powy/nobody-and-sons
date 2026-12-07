@@ -11,7 +11,7 @@ The meetings also carried three things that must not be lost: the gap with `main
 
 ## Decision
 - No fixed meeting time. Every finished task leaves a review document ready on its branch (DIR-R8); the user reviews and merges whenever they choose.
-- The gap with `main` is bounded by a limit on unreviewed work instead of by the meeting interval (DIR-R9).
+- Work the user asked for (the roadmap) goes on whatever waits for review; work the director invents stops past a limit on unreviewed branches (DIR-R9, default 20).
 - A spec waiting for approval blocks only its own slices (DIR-R14).
 - Proposals and choices to settle wait in a list for the next review (DIR-R5); nothing is coded from a proposal before the user accepts it.
 - The work that prepared a meeting runs after each finished task instead of before a set time.
@@ -22,5 +22,5 @@ The meetings also carried three things that must not be lost: the gap with `main
 
 ## Consequences
 - `design.md` ("Goal", "Rhythm and quota", "Slices") and ADR-0012 change when this is accepted: "at each meeting" becomes "at each review".
-- The director needs the unreviewed-work limit (DIR-R9), or branches pile up while the user is away.
+- Branches can pile up while the user is away: up to the length of the roadmap, plus at most the unreviewed limit of invented work (DIR-R9). Merging `main` into each task's branch (DIR-R10) keeps them mergeable.
 - The meeting preparation job of `docs/todo.md` and spec PRM run per finished task instead of on a schedule.
