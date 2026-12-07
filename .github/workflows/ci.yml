@@ -3,10 +3,9 @@ name: CI
 # Runs on every PR, including the draft PRs of a merge queue, and on main after each merge.
 # Only the unit tests: the integration and test-host tests need a VM (AGENTS.md, Checks).
 on:
+  # A stacked PR retargeted to main gets no event at all (seen on #37, #38, #45): the merge
+  # queue's in-place update of the PR starts its CI (.mergify.yml).
   pull_request:
-    # edited: a stacked PR retargeted to main (its parent merged) gets no other event, and the
-    # merge queue waits for these checks on the new base.
-    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 
