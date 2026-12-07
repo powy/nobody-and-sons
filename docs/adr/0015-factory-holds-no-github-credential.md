@@ -11,26 +11,29 @@ Two jobs lose their credential:
 - **Bringing `main` in after a merge**, so the agents start from the current `main`. ADR-0003 rejected the user doing it because the user would need a write path into the mailbox and the `pre-receive` hook an exception for `main`.
 - **The backup push** of the mailbox to `<project>-nbs-backup` (hourly, by `factory`).
 
-Two facts make the first job simple, checked with Git 2.43 on 2026-12-07:
-- A fetch *into* a bare repo writes its refs directly: the `pre-receive` hook does not run (it runs only for a push). A fetch whose refspec has no `+` refuses a non-fast-forward.
-- A push *from* a repo the pushing user can only read works (`git push <url> --all` writes nothing in the source repo).
+Moving refs between accounts must not move trust: ADR-0010 and ADR-0006 already say root never reads configuration from a folder `factory` can write. The same holds for the user: a git process run as the user inside the mailbox reads the mailbox's `config`, which `factory` owns (`core.hooksPath`, `remote.*.receivepack`, `core.sshCommand`, `credential.helper`, `include.path`, a remote repointed at the project repo), so it would run `factory`'s commands with the user's GitHub credentials. And `factory` must not read the user's checkout: its working tree may hold `.env` files or tokens, which a VM getting through `factory` would then reach.
+
+`git bundle` carries refs and objects as one plain file, with no config and no hooks: checked with Git 2.43.0 on 2026-12-07, a bundle written from a repo whose config sets `core.hooksPath` is fetched into another repo as data only, and a fetch from a bundle into a bare repo runs no `pre-receive` hook (hooks run only for a push) and, without `+`, refuses a non-fast-forward.
 
 ## Decision
-- `factory` holds no GitHub credential. `/etc/nbs/tokens/` and the two token files per project go away: `add-project` no longer prints the token steps nor stops on missing tokens, `nbs project init` drops its manual stop, the hourly service drops its backup push.
-- **`main` comes in through the user's checkout.** `nbs pr`'s way back after a merge (as the user): fetch `main` from GitHub into the user's checkout with the user's own credentials, then have `factory` take it into the mailbox with `sudo -u factory git --git-dir=<mailbox> fetch <user's checkout> main:main`: fast-forward only (no `+`), no hook involved, `factory` only reads the user's checkout. The VMs still can't push `main` (the hook is unchanged).
-- **The backup push runs with the meeting job, under the user's account**: `git --git-dir=<mailbox> push <project>-nbs-backup --all --tags` (never `--mirror`), twice a day instead of hourly. A better backup system comes later (design.md, "Archive and backup").
-- The bare repo's `origin` remote (GitHub) is removed from the mailbox: nothing on the host's `factory` side knows a GitHub URL.
+- `factory` holds no GitHub credential. The tokens go: **revoked on GitHub first**, then `/etc/nbs/tokens/` and its files removed; `add-project` no longer prints the token steps nor stops on missing tokens, and removes from existing mailboxes the keys that used them (`remote.origin.*`, `remote.backup.*`, the `credential.https://github.com.helper`); `nbs project init` drops its manual stop; the hourly service drops its backup push. The mailbox has no remote.
+- **Rule: no process of the user or of root runs git inside the mailbox, and `factory` never reads the user's checkout.** Refs cross between them only as bundles in a drop folder: one per project, owned by the user, readable by group `factory` (`<workspace>/drop/` under ADR-0010; a path in `layout.mjs`), holding nothing but bundles.
+- **`main` comes in from GitHub's `main`, through the user:** `nbs pr`'s way back (as the user) fetches GitHub into the user's checkout, checks `refs/remotes/origin/main` against `git ls-remote origin refs/heads/main`, writes `git bundle create <drop>/main.bundle refs/remotes/origin/main`, then has `factory` take it: `sudo -u factory` running a root-owned wrapper (`cd /`, then `git --git-dir=<mailbox> fetch <drop>/main.bundle refs/remotes/origin/main:refs/heads/main`, fast-forward only), allowed by a narrow sudoers rule for that wrapper only (never `(factory) NOPASSWD: git`). Only `nbs pr` run by the user does this; the meeting job does not move `main`.
+- **The backup push, as the user, never from the mailbox:** `factory` writes `git --git-dir=<mailbox> bundle create <drop>/backup.bundle --all` (run by the hourly service, which already runs as `factory`); the meeting job, as the user, fetches it into a staging bare repo the user owns (`+refs/heads/*` and `+refs/tags/*`) and pushes from there to the backup repo's URL taken from the user's own config (never a remote read from the mailbox), `--all --tags`, never `--mirror`. The backup repo's own non-fast-forward refusal makes a history rewrite on the mailbox side fail loudly.
+- The meeting job's push needs a credential usable without a person (the user's GitHub credential helper or an SSH key without a prompt, to confirm); a failure is written in the meeting report.
 
 ## Alternatives considered
 - **Keep ADR-0003's tokens:** rejected by the user.
-- **The user pushes `main` into the mailbox** (an SSH key of the user's with its own forced command, or a hook exception for the user): a write path into the most sensitive piece and an exception in the hook; the fetch above needs neither.
+- **The user pushes `main` into the mailbox** (an SSH key of the user's with its own forced command, or a hook exception for the user): a write path into the most sensitive piece and an exception in the hook.
+- **`factory` fetching `main` straight from the user's checkout:** `factory` would read the checkout (its secrets), and the checkout's local `main` may hold unpushed commits; the bundle carries only GitHub's `main`.
+- **The user pushing the backup from the mailbox** (`git --git-dir=<mailbox> push`): runs the user's git, with the user's credentials, on `factory`'s config (above).
 - **A separate account (`nbs-sync`) holding the tokens** (ADR-0003's escape hatch): still a GitHub credential on the host outside the user's account.
-- **`factory` fetching from the user's checkout on its own, hourly:** it would take whatever the user's checkout has on `main`, unreviewed by the user's intent; the fetch runs only when the user runs `nbs pr`'s way back (or the meeting job, as the user).
 
 ## Consequences
 - A compromised `factory` (or a VM escaping through it) can't read or write anything on GitHub.
-- `main` reaches the VMs only when the user runs the way back (or the meeting job does, as the user): between a merge on GitHub and that run, the agents start from the older `main`.
-- The backup is at most half a day old instead of an hour (the meeting job's cadence, ADR-0012).
-- `factory` needs read access to the user's checkout (the workspace is traversable, ADR-0010; the checkout readable by group `factory` or others).
+- `main` reaches the VMs only when the user runs `nbs pr`'s way back: between a merge on GitHub and that run, the agents start from the older `main`.
+- The backup is as old as the gap between meetings (ADR-0012) instead of an hour.
+- One drop folder per project, one staging bare repo per project for the user, one root-owned wrapper and one narrow sudoers rule.
+- The existing note asking the user to add the mailbox to `safe.directory` (for `git fetch factory` in the checkout, `add-project`) is the same kind of trust: the bundle path replaces it (`nbs pr` reads branches from a bundle too).
 - To confirm with the user: the meeting job pushing the backup under the user's account automatically, against the invariant "only the user pushes to GitHub" (the backup repo is not the project repo; the job runs as the user, on their schedule).
 - The specs naming the tokens change with the slices that remove them (HOST-D4, the HRLY backup push, CMD's `nbs project init`).
