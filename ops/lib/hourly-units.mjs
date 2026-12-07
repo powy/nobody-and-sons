@@ -1,0 +1,107 @@
+// The hourly service as install-host installs it (spec docs/specs/HRLY-hourly-service.md, HRLY-R5, HRLY-D4): its
+// systemd units and the engine copy it runs. Pure.
+import { engineDigest, engineFolder } from "./engine.mjs";
+import { ENGINE_LINK, FACTORY, NODE_BIN } from "./layout.mjs";
+import { combinePlans, emptyPlan, planRootTextFile } from "./plan.mjs";
+
+export const HOURLY_SERVICE_PATH = "/etc/systemd/system/nbs-hourly.service";
+export const HOURLY_TIMER_PATH = "/etc/systemd/system/nbs-hourly.timer";
+export const HOURLY_TIMER = "nbs-hourly.timer";
+
+/**
+ * HRLY-R5: the service, oneshot as factory, limited in time, sandboxed: only the factory's root folder writable,
+ * nothing shared with the host (devices, IPC). HRLY-D10: its network reaches only the VMs' subnet (the copy) and local
+ * sockets (libvirt's, for their state); with no VM network known, no network at all. A VM sends what the copy writes:
+ * one file is capped by the kernel, memory and processes too, and new files are 640/750.
+ * @param {{hostName: string, root: string}} config
+ * @param {string|null} vmNetwork the addresses the service may reach (the VMs' subnet without the host's own address,
+ *   hourly-copy.mjs excludeAddress, space-separated), or null
+ */
+export const hourlyServiceUnit = (config, vmNetwork) =>
+  [
+    "# Written by ops/install-host.mjs (docs/specs/HRLY-hourly-service.md): changes are replaced at its next run.",
+    "[Unit]",
+    "Description=nbs hourly pass: the review queue (to-review.md) and the copy of the VMs' logs",
+    "",
+    "[Service]",
+    "Type=oneshot",
+    `User=${FACTORY}`,
+    `Group=${FACTORY}`,
+    `ExecStart=${NODE_BIN} ${ENGINE_LINK}/ops/hourly.mjs --host ${config.hostName}`,
+    "TimeoutStartSec=15min",
+    "NoNewPrivileges=yes",
+    "ProtectSystem=strict",
+    "ProtectHome=yes",
+    "PrivateTmp=yes",
+    "PrivateDevices=yes",
+    "PrivateIPC=yes",
+    ...(vmNetwork ? ["IPAddressDeny=any", `IPAddressAllow=${vmNetwork}`, "RestrictAddressFamilies=AF_UNIX AF_INET"] : ["PrivateNetwork=yes"]),
+    "ProtectKernelTunables=yes",
+    "ProtectKernelModules=yes",
+    "ProtectControlGroups=yes",
+    "RestrictSUIDSGID=yes",
+    "CapabilityBoundingSet=",
+    "RestrictNamespaces=yes",
+    "LockPersonality=yes",
+    "SystemCallArchitectures=native",
+    "UMask=0027",
+    "MemoryMax=1G",
+    // Out of memory, the kernel kills the largest process (rsync and its file list), not the pass: the others go on.
+    "OOMPolicy=continue",
+    "TasksMax=64",
+    // Above the copy's 200 MB per file (HRLY-D9), checked by the kernel, rsync's temporary files included.
+    "LimitFSIZE=210M",
+    `ReadWritePaths=${config.root}`,
+    "",
+  ].join("\n");
+
+/** HRLY-R5: every hour; a pass missed while the host was off runs at the next boot. */
+export const hourlyTimerUnit = () =>
+  [
+    "# Written by ops/install-host.mjs (docs/specs/HRLY-hourly-service.md): changes are replaced at its next run.",
+    "[Unit]",
+    "Description=Runs nbs-hourly.service every hour",
+    "",
+    "[Timer]",
+    "OnCalendar=hourly",
+    "Persistent=true",
+    "",
+    "[Install]",
+    "WantedBy=timers.target",
+    "",
+  ].join("\n");
+
+// HRLY-D4: copied when its folder is missing, pointed to when the link points elsewhere. A link replaced by a
+// folder or file stops the script, like the Node link (planNode), and so does a checkout folder that isn't one.
+const planEngine = (repoDir, engine) => {
+  const notFolders = engine.notFolders.map((name) => `${repoDir}/${name} is not a folder (a link?): install-host copies only real files of the checkout (HRLY-D4)`);
+  const notRegular = engine.notRegular.map((path) => `${repoDir}/${path} is not a regular file or folder (a link?): install-host copies only real files of the checkout (HRLY-D4); remove it or replace it with the file`);
+  const notLink = engine.link.exists && !engine.link.isSymlink ? [`${ENGINE_LINK} exists and is not a symlink`] : [];
+  const stops = [...notFolders, ...notRegular, ...notLink];
+  if (stops.length) return { ...emptyPlan(), stops };
+  const digest = engineDigest(engine.files);
+  const folder = engineFolder(digest);
+  const folderName = folder.split("/").pop();
+  const install = engine.folderExists
+    ? []
+    : [{ type: "installEngine", source: repoDir, target: folder, staging: `${folder}.nbs-new`, files: engine.files.map((file) => file.path).sort(), digest, dirMode: 0o755, fileMode: 0o644 }];
+  const point = engine.link.exists && engine.link.target === folderName ? [] : [{ type: "pointLink", link: ENGINE_LINK, target: folderName }];
+  return { ...emptyPlan(), actions: [...install, ...point] };
+};
+
+/**
+ * HRLY-R5, HRLY-D4: the engine copy, the units and the timer.
+ * @param {{hostName: string, root: string}} config
+ * @param {string} repoDir the checkout install-host runs from
+ * @param {{engine: {files: Array<{path: string, content: string}>, notFolders: string[], link: {exists: boolean,
+ *   isSymlink?: boolean, target?: string}, folderExists: boolean, notRegular: string[]}, units: {service: string|null, timer: string|null},
+ *   timer: {enabled: boolean, active: boolean}, vmNetwork: string|null}} facts vmNetwork: the VMs' subnet (HRLY-D10); files: the checkout's engine files; notFolders: `ops` or
+ *   `config` when not a real folder; notRegular: entries under them that are neither file nor folder (links); link: /opt/nbs/engine as observed; folderExists: the folder of this digest
+ */
+export const planHourlyService = (config, repoDir, facts) => {
+  const units = combinePlans(planRootTextFile(HOURLY_SERVICE_PATH, hourlyServiceUnit(config, facts.vmNetwork), facts.units.service), planRootTextFile(HOURLY_TIMER_PATH, hourlyTimerUnit(), facts.units.timer));
+  const reload = units.actions.length ? { ...emptyPlan(), actions: [{ type: "daemonReload" }] } : emptyPlan();
+  const timer = facts.timer.enabled && facts.timer.active ? emptyPlan() : { ...emptyPlan(), actions: [{ type: "enableTimer", unit: HOURLY_TIMER }] };
+  const waits = facts.vmNetwork ? emptyPlan() : { ...emptyPlan(), notes: ["libvirt network default has no IPv4 subnet (virsh net-dumpxml default): the hourly pass keeps no network, so its copy of the VMs' logs waits for it (run install-host again once it exists)"] };
+  return combinePlans(planEngine(repoDir, facts.engine), units, reload, timer, waits);
+};
