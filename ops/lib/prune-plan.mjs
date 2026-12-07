@@ -67,6 +67,10 @@ export const composePrune = (results) => {
 };
 
 /** The folders prune never removes anything in (PRN-R10): the factory's root (its archive inside) and the personal logs. */
+export const needsPoolLock = () => {
+  throw new Error("not implemented");
+};
+
 export const forbiddenFolders = (config, home) => [config.root, join(home, ".agent-workflow")];
 
 const removalsOf = (plan) => plan.actions.filter((action) => action.type === "removeImageFiles");
