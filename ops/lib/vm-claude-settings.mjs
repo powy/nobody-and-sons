@@ -190,3 +190,7 @@ export const trustCheckCommand = (file, folders) => nodeWithArgs(TRUST_CHECK_SOU
 
 /** VM-R15: the shell command that marks every folder trusted in `file` (run as the agent). */
 export const trustFoldersCommand = (file, folders) => nodeWithArgs(TRUST_WRITE_SOURCE, [file, ...folders]);
+
+// Contract only (feat/image-trust-home, IMG-R19): built after the red tests.
+export const trustHomeCommand = () => { throw new Error("not built yet"); };
+export const trustHomeCheckCommand = () => { throw new Error("not built yet"); };

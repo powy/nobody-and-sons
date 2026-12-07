@@ -153,3 +153,15 @@ test("VM-R15 (review): a projects value or a folder's entry that isn't an object
     assert.equal(readFileSync(statePath(home), "utf8"), text, name);
   }
 });
+
+test("IMG-R19: the home trust writes only its folder's trust into a new ~/.claude.json (no identity), 600, and the check says yes", async () => {
+  const { trustHomeCommand, trustHomeCheckCommand } = await import("./vm-claude-settings.mjs");
+  const home = homeWith("trust-home");
+  assert.equal(bash(trustHomeCheckCommand(home), home).stdout.trim(), "no");
+  const run = bash(trustHomeCommand(home), home);
+  assert.equal(run.status, 0, run.stderr);
+  assert.deepEqual(JSON.parse(readFileSync(statePath(home), "utf8")), { projects: { [home]: { hasTrustDialogAccepted: true } } });
+  assert.equal(lstatSync(statePath(home)).mode & 0o777, 0o600);
+  assert.equal(bash(trustHomeCheckCommand(home), home).stdout.trim(), "yes");
+  assert.equal(bash(trustHomeCommand(home), home).status, 0, "a second run changes nothing");
+});

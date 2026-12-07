@@ -59,3 +59,15 @@ test("VM-R15: withTrustedFolders marks each folder trusted and keeps everything 
   assert.deepEqual(withTrustedFolders({ projects: null }, ["/a"]), { projects: { "/a": { hasTrustDialogAccepted: true } } });
   assert.equal(trustsFolders({ projects: null }, ["/a"]), false);
 });
+
+test("IMG-R19: the image's home trust runs inside the build's single-quoted bash -c: no quote in it, its answer the check's", async () => {
+  const { trustHomeCommand, trustHomeCheckCommand } = await import("./vm-claude-settings.mjs");
+  for (const command of [trustHomeCommand("/home/agent"), trustHomeCheckCommand("/home/agent")]) {
+    assert.ok(!command.includes("'"), command);
+    assert.ok(command.includes("/home/agent/.claude.json /home/agent"), command);
+  }
+  for (const odd of ["/home/a gent", "/home/agent'", "relative", "/home/$(x)"]) {
+    assert.throws(() => trustHomeCommand(odd), /home/, odd);
+    assert.throws(() => trustHomeCheckCommand(odd), /home/, odd);
+  }
+});
