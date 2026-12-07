@@ -26,7 +26,7 @@
 - [ ] Any Linux host (ADR-0013), Bazzite soon: replace the Ubuntu assumptions of the host scripts (`apt-get`, `ssh.socket`, SELinux labels) with checks; test on Bazzite or a Fedora VM.
 - [ ] The user's commands (ADR-0011, proposed): factory init/update, project init/update from a GitHub address, start and stop the work on a project; each composes the existing scripts and stops with the exact lines to copy when only the user can act.
 - [ ] Local copy of each project's branches, reports and logs, kept up to date, read-only from the VM's side (ADR-0011).
-- [ ] PR queue (ADR-0011): merge `main` into a ready branch, push, wait for CI, merge with a merge commit (ADR-0017), next. CI runs the unit tests since ADR-0017's PR; Mergify's merge queue (`.mergify.yml`, label `queue`) can play this role once its app is installed on the repo. Part of `nbs pr`.
+- [ ] PR queue (ADR-0011): merge `main` into a ready branch, push, wait for CI, merge with a merge commit (ADR-0017), next. CI runs the unit tests since ADR-0017's PR; Mergify's merge queue (`.mergify.yml`) plays this role on GitHub: the user's queue request admits a PR. Part of `nbs pr`.
 - [ ] Review interface (ADR-0011, later): projects' state, quota and usage, review of slices with impacts and ranked decisions, PR creation, editable to-do list; choose its technology.
 - [ ] Dotfiles update in a running VM: re-apply the host's committed dotfiles over SSH (same source as IMG-R9), without rebuilding the image.
 - [x] Log backup from the VMs before the hourly service exists: `ops/pull-vm-logs.mjs`, by hand (VM-R10, VM-D9). The hourly service (step 6) will run the same copy as `factory`, with an archive quota or its own filesystem, and update the `design.md` archive layout with an ADR (VM-D9).
