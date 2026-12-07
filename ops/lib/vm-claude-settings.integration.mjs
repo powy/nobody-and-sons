@@ -1,4 +1,4 @@
-// Integration (IMG-R15, VM-R11): the settings key's removal and env-guard's check, run by bash on scratch homes.
+// Integration (IMG-R15, VM-R11, VM-R15): the settings key's removal, env-guard's check, and the folders' trust, run by bash on scratch homes.
 // Prerequisite: /opt/nbs/node (the factory's Node), bash, base64. Run: node --test ops/lib/vm-claude-settings.integration.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -7,7 +7,7 @@ import { lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { GUARD_CHECK_COMMAND, removeBlockReadsCommand } from "./vm-claude-settings.mjs";
+import { GUARD_CHECK_COMMAND, removeBlockReadsCommand, trustCheckCommand, trustFoldersCommand } from "./vm-claude-settings.mjs";
 
 const scratch = mkdtempSync(join(tmpdir(), "nbs-claude-settings-"));
 process.on("exit", () => rmSync(scratch, { recursive: true, force: true }));
@@ -74,4 +74,71 @@ test("VM-R11: env-guard's check prints deny for the kit's env-guard, ask for one
   writeFileSync(join(broken, ".agent-workflow", "bin", "env-guard.mjs"), "throw new Error('no');\n");
   assert.equal(answer(broken), "error");
   assert.equal(answer(homeWith("missing")), "missing");
+});
+
+// VM-R15: the folders trusted in ~/.claude.json, and the probe's check.
+const FOLDERS = ["/home/agent/shop", "/home/agent/director/shop"];
+const statePath = (home) => join(home, ".claude.json");
+const check = (home) => {
+  const result = bash(trustCheckCommand(statePath(home), FOLDERS), home);
+  assert.equal(result.status, 0, result.stderr);
+  return result;
+};
+
+test("VM-R15: no ~/.claude.json: the check says no, the step makes it private (600) with both folders trusted, then the check says yes", () => {
+  const home = homeWith("trust-new");
+  assert.equal(check(home).stdout.trim(), "no");
+  const run = bash(trustFoldersCommand(statePath(home), FOLDERS), home);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(lstatSync(statePath(home)).mode & 0o777, 0o600);
+  const state = JSON.parse(readFileSync(statePath(home), "utf8"));
+  assert.deepEqual(FOLDERS.map((folder) => state.projects[folder].hasTrustDialogAccepted), [true, true]);
+  assert.equal(check(home).stdout.trim(), "yes");
+});
+
+test("VM-R15: an existing ~/.claude.json keeps its other keys and its mode; a second run leaves it byte for byte", () => {
+  const home = homeWith("trust-existing");
+  const before = { userID: "abc", projects: { "/home/agent/shop": { allowedTools: [], hasTrustDialogAccepted: false } } };
+  writeFileSync(statePath(home), JSON.stringify(before, null, 2), { mode: 0o640 });
+  assert.equal(check(home).stdout.trim(), "no", "one folder trusted is not enough");
+  assert.equal(bash(trustFoldersCommand(statePath(home), FOLDERS), home).status, 0);
+  const after = JSON.parse(readFileSync(statePath(home), "utf8"));
+  assert.equal(after.userID, "abc");
+  assert.deepEqual(after.projects["/home/agent/shop"].allowedTools, []);
+  assert.equal(lstatSync(statePath(home)).mode & 0o777, 0o640);
+  const text = readFileSync(statePath(home), "utf8");
+  assert.equal(bash(trustFoldersCommand(statePath(home), FOLDERS), home).status, 0);
+  assert.equal(readFileSync(statePath(home), "utf8"), text);
+});
+
+test("VM-R15: a ~/.claude.json that isn't JSON: the check says error, the step fails and leaves it as it was", () => {
+  const home = homeWith("trust-broken");
+  writeFileSync(statePath(home), "{ not json");
+  assert.equal(check(home).stdout.trim(), "error");
+  const run = bash(trustFoldersCommand(statePath(home), FOLDERS), home);
+  assert.notEqual(run.status, 0);
+  assert.equal(readFileSync(statePath(home), "utf8"), "{ not json");
+});
+
+test("VM-R15: a ~/.claude.json that is a link: the check says error (a note, not a step), and the step never writes through it", () => {
+  const home = homeWith("trust-link");
+  const target = join(home, "elsewhere.json");
+  writeFileSync(target, "{}");
+  symlinkSync(target, statePath(home));
+  assert.equal(check(home).stdout.trim(), "error");
+  const run = bash(trustFoldersCommand(statePath(home), FOLDERS), home);
+  assert.notEqual(run.status, 0);
+  assert.equal(readFileSync(target, "utf8"), "{}");
+  assert.ok(lstatSync(statePath(home)).isSymbolicLink(), "the link is left as it was");
+});
+
+test("VM-R15: a leftover temporary file that is a link is removed, never written through", () => {
+  const home = homeWith("trust-leftover");
+  const target = join(home, "elsewhere.json");
+  writeFileSync(target, "keep");
+  symlinkSync(target, `${statePath(home)}.nbs-tmp`);
+  const run = bash(trustFoldersCommand(statePath(home), FOLDERS), home);
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(readFileSync(target, "utf8"), "keep");
+  assert.equal(check(home).stdout.trim(), "yes");
 });
