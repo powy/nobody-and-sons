@@ -2,7 +2,7 @@
 // the roadmap").
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkFill, countUnreviewed, fillDecision, roadmapDone } from "./fill.mjs";
+import { checkFill, countUnreviewed, fillDecision, mergeFill, roadmapDone } from "./fill.mjs";
 import { parseRoadmap } from "./roadmap.mjs";
 
 const items = (text) => parseRoadmap(text).items;
@@ -72,4 +72,61 @@ test("DIR-D19: a fill is refused when an added item names no goal, the user's it
   refused(`${before}- stop\n`, /only items/);
   refused("# Roadmap\n- a: First\n  - branch: fix/a\n- x: New\n  - goal: G\n- b: Second\n", /items before the fill/, "inserted in the middle");
   refused("# Roadmap\n- x: New\n  - goal: G\n- a: First\n  - branch: fix/a\n- b: Second\n", /items before the fill/, "inserted at the top");
+});
+
+// Round 1 of the review: the fill works on copies, merged back (B1); a fill cut short holds nothing (B2).
+
+test("DIR-D19: an id that is already a task's is refused (it would count as done at once)", () => {
+  const result = checkFill(before, `${before}- old: Again\n  - goal: G\n`, ["old"]);
+  assert.equal(result.ok, false);
+  assert.match(result.error, /old: already the id of a task/);
+});
+
+test("DIR-D19: a fill cut short (stopped) holds nothing; one that failed, gave nothing or was refused holds", () => {
+  assert.deepEqual(fillDecision({ keepGoing: true, unreviewed: 0, limit: 20, lastFill: { outcome: "stopped", hashes }, hashes }), { kind: "fill" });
+  for (const outcome of ["failed", "nothing", "refused"]) {
+    assert.deepEqual(fillDecision({ keepGoing: true, unreviewed: 0, limit: 20, lastFill: { outcome, hashes }, hashes }), { kind: "unchanged" }, outcome);
+  }
+});
+
+test("DIR-D19: after a fill whose items all ended blocked, none until something changes; one done lets the next run", () => {
+  const lastFill = { outcome: "filled", added: ["x", "y"], hashes };
+  assert.deepEqual(fillDecision({ keepGoing: true, unreviewed: 0, limit: 20, lastFill, hashes, tasks: { x: task("blocked"), y: task("blocked") } }), { kind: "unchanged" });
+  assert.deepEqual(fillDecision({ keepGoing: true, unreviewed: 0, limit: 20, lastFill, hashes, tasks: { x: task("blocked"), y: task("done") } }), { kind: "fill" });
+  assert.deepEqual(fillDecision({ keepGoing: true, unreviewed: 0, limit: 20, lastFill, hashes: { ...hashes, goals: "g2" }, tasks: { x: task("blocked"), y: task("blocked") } }), { kind: "fill" });
+});
+
+const start = { roadmap: before, suggestions: "- old idea\n" };
+const grown = `${before}- c: Third\n  - goal: G\n`;
+
+test("DIR-D19: a fill's copies merged back: its items taken, its added suggestions appended to the folder's", () => {
+  const merged = mergeFill({ start, live: { roadmap: before, suggestions: "- old idea\n- the user's own\n" }, work: { roadmap: grown, suggestions: "- old idea\n- new idea\n" } });
+  assert.equal(merged.outcome, "filled");
+  assert.deepEqual(merged.added, ["c"]);
+  assert.equal(merged.roadmap, grown);
+  assert.equal(merged.suggestions, "- old idea\n- the user's own\n- new idea\n", "the user's edit kept");
+});
+
+test("DIR-D19: the user's roadmap changed during the fill wins: the fill refused, nothing of its roadmap taken", () => {
+  const merged = mergeFill({ start, live: { roadmap: `${before}- u: The user's\n`, suggestions: start.suggestions }, work: { roadmap: grown, suggestions: start.suggestions } });
+  assert.equal(merged.outcome, "refused");
+  assert.equal(merged.roadmap, undefined);
+  assert.match(merged.reason, /changed in the folder during the fill/);
+});
+
+test("DIR-D19: suggestions rewritten rather than added to are not taken, and said", () => {
+  const merged = mergeFill({ start, live: start, work: { roadmap: before, suggestions: "- replaced\n" } });
+  assert.equal(merged.suggestions, undefined);
+  assert.match(merged.notes.join("\n"), /suggestions\.md was changed/);
+});
+
+test("DIR-D19: the outcome of a fill without items: stopped when cut short, failed without an answer, else nothing; valid items of a cut fill are kept", () => {
+  const same = { roadmap: before, suggestions: start.suggestions };
+  assert.equal(mergeFill({ start, live: start, work: same, cut: true }).outcome, "stopped");
+  assert.equal(mergeFill({ start, live: start, work: same, answered: false }).outcome, "failed");
+  assert.equal(mergeFill({ start, live: start, work: same }).outcome, "nothing");
+  const cutWithItem = mergeFill({ start, live: start, work: { roadmap: grown, suggestions: start.suggestions }, cut: true });
+  assert.equal(cutWithItem.outcome, "filled");
+  assert.equal(cutWithItem.roadmap, grown);
+  assert.equal(mergeFill({ start, live: start, work: { roadmap: `${before}- c: No goal\n`, suggestions: start.suggestions }, cut: true }).outcome, "stopped", "a cut fill's bad roadmap holds nothing");
 });
