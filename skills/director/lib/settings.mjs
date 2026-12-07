@@ -13,30 +13,24 @@ const isPercent = (value) => typeof value === "number" && Number.isFinite(value)
 const isWholeFrom = (minimum) => (value) => Number.isInteger(value) && value >= minimum;
 const isBoolean = (value) => typeof value === "boolean";
 
-const QUOTA_KEYS = { fiveHourPercent: isPercent, weekPercent: isPercent, weeklyPacePercentPerDay: isPercent };
-const TOP_KEYS = { maxConcurrentTasks: isWholeFrom(1), keepGoing: isBoolean, unreviewedLimit: isWholeFrom(0) };
-
-const EXPECTED = {
-  fiveHourPercent: "a percentage from 0 to 100",
-  weekPercent: "a percentage from 0 to 100",
-  weeklyPacePercentPerDay: "a percentage from 0 to 100",
-  maxConcurrentTasks: "a whole number from 1",
-  keepGoing: "true or false",
-  unreviewedLimit: "a whole number from 0",
+const PERCENT = { check: isPercent, expected: "a percentage from 0 to 100" };
+const QUOTA_KEYS = { fiveHourPercent: PERCENT, weekPercent: PERCENT, weeklyPacePercentPerDay: PERCENT };
+const TOP_KEYS = {
+  maxConcurrentTasks: { check: isWholeFrom(1), expected: "a whole number from 1" },
+  keepGoing: { check: isBoolean, expected: "true or false" },
+  unreviewedLimit: { check: isWholeFrom(0), expected: "a whole number from 0" },
 };
 
-/** The first problem of `given` against `checks` (keys under `prefix`), or undefined. DIR-D9: unknown keys too. */
-const problemIn = (given, checks, prefix) => {
-  for (const [key, value] of Object.entries(given)) {
-    if (!(key in checks)) return `unknown key ${prefix}${key}`;
-    if (!checks[key](value)) return `${prefix}${key} must be ${EXPECTED[key]}`;
-  }
-  return undefined;
-};
+/** Every problem of `given` against `keys` (named under `prefix`). DIR-D9: unknown keys too, own keys only. */
+const problemsIn = (given, keys, prefix) =>
+  Object.entries(given).flatMap(([key, value]) => {
+    if (!Object.hasOwn(keys, key)) return [`unknown key ${prefix}${key}`];
+    return keys[key].check(value) ? [] : [`${prefix}${key} must be ${keys[key].expected}`];
+  });
 
 /**
  * DIR-R1: the settings from the file's text (undefined: no file). Returns { ok: true, settings } with every default
- * filled, or { ok: false, error } naming the key at fault (DIR-D9: never a silent default for a typo).
+ * filled, or { ok: false, error } naming every key at fault (DIR-D9: never a silent default for a typo).
  */
 export const parseSettings = (text) => {
   if (text === undefined) return { ok: true, settings: DEFAULT_SETTINGS };
@@ -49,8 +43,8 @@ export const parseSettings = (text) => {
   if (!isPlainObject(raw)) return { ok: false, error: "the settings must be a JSON object" };
   const { quota = {}, ...top } = raw;
   if (!isPlainObject(quota)) return { ok: false, error: "quota must be an object" };
-  const problem = problemIn(top, { ...TOP_KEYS, quota: () => true }, "") ?? problemIn(quota, QUOTA_KEYS, "quota.");
-  if (problem) return { ok: false, error: problem };
+  const problems = [...problemsIn(top, TOP_KEYS, ""), ...problemsIn(quota, QUOTA_KEYS, "quota.")];
+  if (problems.length > 0) return { ok: false, error: problems.join("; ") };
   return {
     ok: true,
     settings: { ...DEFAULT_SETTINGS, ...top, quota: { ...DEFAULT_SETTINGS.quota, ...quota } },

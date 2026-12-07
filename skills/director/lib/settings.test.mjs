@@ -53,3 +53,17 @@ test("DIR-R1: an unknown key is refused, so a typo never silently takes a defaul
   assert.equal(parsed.ok, false);
   assert.match(parsed.error, /quota\.fiveHour\b/);
 });
+
+test("DIR-R1, DIR-D9: keys every JavaScript object inherits are unknown keys too", () => {
+  for (const text of ['{"toString": 1}', '{"quota": {"constructor": 1}}', '{"__proto__": 1}']) {
+    const parsed = parseSettings(text);
+    assert.equal(parsed.ok, false, text);
+    assert.match(parsed.error, /unknown key/);
+  }
+});
+
+test("DIR-R1: every key at fault is named at once", () => {
+  const parsed = parseSettings(JSON.stringify({ keepGoing: 1, quota: { weekPercent: 101 } }));
+  assert.match(parsed.error, /keepGoing/);
+  assert.match(parsed.error, /quota\.weekPercent/);
+});
