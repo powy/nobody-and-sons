@@ -8,19 +8,23 @@ import {
   closeSync,
   constants,
   fchmodSync,
+  chmodSync,
   fchownSync,
+  fstatSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
   openSync,
   readFileSync,
   readlinkSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { engineDigest, engineFolders } from "./engine.mjs";
 import { FACTORY, FACTORY_HOME, LIBVIRT_URI, nodeReleaseFolder, nodeReleaseUrl } from "./layout.mjs";
 import { describeAction } from "./plan.mjs";
 import { parseGroup, parsePasswd } from "./system-files.mjs";
@@ -189,6 +193,39 @@ const replaceFile = (action) => {
 // HOST-R14: one virsh command on libvirt's system connection, its output shown.
 const virshCommand = (...args) => run("virsh", ["--connect", LIBVIRT_URI, ...args]);
 
+// HRLY-D4: root reads the user's checkout: only regular files, never through a link, the file's own or a folder's
+// on the way (a link could pull any file root can read into a folder readable by all). The copy must match the
+// planned digest, or nothing is switched.
+const readRegularFile = (source, path) => {
+  const full = join(source, path);
+  if (realpathSync(full) !== join(realpathSync(source), path)) throw new Error(`${full} goes through a link`);
+  const descriptor = openSync(full, constants.O_RDONLY | constants.O_NOFOLLOW);
+  try {
+    if (!fstatSync(descriptor).isFile()) throw new Error(`${full} is not a regular file`);
+    return readFileSync(descriptor, "utf8");
+  } finally {
+    closeSync(descriptor);
+  }
+};
+
+// Copied into the staging folder, then renamed into place: an interrupted copy never leaves a half-filled engine
+// folder (the next run removes the staging leftover and copies again). Modes set explicitly, whatever the umask.
+const installEngine = ({ source, target, staging, files, digest, dirMode, fileMode }) => {
+  rmSync(staging, { recursive: true, force: true });
+  const copied = files.map((path) => ({ path, content: readRegularFile(source, path) }));
+  const found = engineDigest(copied);
+  if (found !== digest) throw new Error(`the checkout changed while install-host ran (digest ${found}, planned ${digest}): run it again`);
+  const folders = engineFolders(files);
+  mkdirSync(staging);
+  for (const folder of folders) mkdirSync(join(staging, folder));
+  for (const { path, content } of copied) {
+    writeFileSync(join(staging, path), content, { flag: "wx" });
+    chmodSync(join(staging, path), fileMode);
+  }
+  for (const folder of ["", ...folders]) chmodSync(join(staging, folder), dirMode);
+  renameSync(staging, target);
+};
+
 /** Applies one plan action. */
 export const applyAction = async (action) => {
   switch (action.type) {
@@ -225,6 +262,10 @@ export const applyAction = async (action) => {
       return run("usermod", ["--append", "--groups", action.group, action.user]);
     case "daemonReload":
       return run("systemctl", ["daemon-reload"]);
+    case "installEngine":
+      return installEngine(action);
+    case "enableTimer":
+      return run("systemctl", ["enable", "--now", action.unit]);
     // sshd -t needs its privilege separation folder, which ssh.service creates only at the first connection.
     case "checkSshdConfig":
       mkdirSync("/run/sshd", { recursive: true, mode: 0o755 });

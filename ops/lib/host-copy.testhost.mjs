@@ -23,7 +23,7 @@ import { loadConfig } from "./config.mjs";
 import { TABLES } from "./firewall-content.mjs";
 import { parsePoolPath } from "./base-image-plan.mjs";
 import { newestBaseImage, vmPaths } from "./create-vm-plan.mjs";
-import { AUTHORIZED_KEYS, FACTORY, projectPaths } from "./layout.mjs";
+import { AUTHORIZED_KEYS, ENGINE_LINK, FACTORY, NODE_BIN, OPT_BASE, projectPaths } from "./layout.mjs";
 import { LIBVIRT_URI, domainAddress } from "./libvirt.mjs";
 import { vmName, vmSshOptions } from "./vm-content.mjs";
 import { INNER_NETWORK, SSH_DROPIN_FILE, SSH_SOCKET_DROPIN_FILE, sshDropinContent, sshSocketDropinContent } from "./provision-vm-plan.mjs";
@@ -379,14 +379,16 @@ step("DEV-R7: provision-vm clones the project in the test VM from the bare repo,
   assert.equal(remote.stdout.split(/\s/)[0], main.stdout.trim());
 });
 
+// The gate refuses deletions: factory removes the test branches locally, this run's and any an earlier one left.
+const removeGateBranches = () => {
+  const refs = asFactory("git", `--git-dir=${bareRepo}`, "for-each-ref", "--format=%(refname)", "refs/heads/test/gate-*").stdout.split("\n").filter(Boolean);
+  for (const ref of refs) assertRan(asFactory("git", `--git-dir=${bareRepo}`, "update-ref", "-d", ref), `delete ${ref}`);
+  // A pattern matches whole path components unless globbed: checked, so a silent miss can't return.
+  assert.equal(asFactory("git", `--git-dir=${bareRepo}`, "for-each-ref", "refs/heads/test/").stdout.trim(), "", "test branches left in the bare repo");
+};
+let gateBranch;
+
 step("DEV-R7: from the test VM, a branch of an allowed type goes through the gate and main is refused", () => {
-  // The gate refuses deletions: factory removes the test branches locally, this run's and any an earlier one left.
-  const removeGateBranches = () => {
-    const refs = asFactory("git", `--git-dir=${bareRepo}`, "for-each-ref", "--format=%(refname)", "refs/heads/test/gate-*").stdout.split("\n").filter(Boolean);
-    for (const ref of refs) assertRan(asFactory("git", `--git-dir=${bareRepo}`, "update-ref", "-d", ref), `delete ${ref}`);
-    // A pattern matches whole path components unless globbed: checked, so a silent miss can't return.
-    assert.equal(asFactory("git", `--git-dir=${bareRepo}`, "for-each-ref", "refs/heads/test/").stdout.trim(), "", "test branches left in the bare repo");
-  };
   removeGateBranches();
   const branch = `test/gate-${Date.now()}`;
   const commit = [
@@ -404,10 +406,61 @@ step("DEV-R7: from the test VM, a branch of an allowed type goes through the gat
   const refused = inTestVm(`cd ~/${project.name} && git push origin HEAD:main`);
   assert.notEqual(refused.status, 0, "the gate let main through");
   assert.match(refused.stderr, /factory: refused: refs\/heads\/main/, refused.stderr);
-  removeGateBranches();
   // main as it was: the checkout may have moved since it was seeded.
   assert.equal(asFactory("git", `--git-dir=${bareRepo}`, "rev-parse", "refs/heads/main").stdout.trim(), mainBefore);
+  gateBranch = branch;
 });
+
+// HRLY-S1: the copy's review queue, written by a pass run as factory, lists the branch the test VM pushed.
+const systemctl = (...args) => spawnSync("systemctl", args, { encoding: "utf8" }).stdout.trim();
+
+step("HRLY-R1, HRLY-R4, HRLY-R5: an hourly pass as factory, by hand and by its service, writes to-review.md, listing the branch pushed from the test VM", () => {
+  // HRLY-R5: install-host enabled and started the timer.
+  assert.equal(systemctl("is-enabled", "nbs-hourly.timer"), "enabled");
+  assert.equal(systemctl("is-active", "nbs-hourly.timer"), "active");
+  // The timer's own passes would take the lock or write the queue during the checks: held off for the step.
+  assertRan(sudo(["systemctl", "stop", "nbs-hourly.timer"]), "stop the timer");
+  // The restart is checked after the step, so its failure never hides the step's own.
+  let restarted;
+  try {
+    checkHourlyPassesAndEngine();
+  } finally {
+    restarted = sudo(["systemctl", "start", "nbs-hourly.timer"]);
+  }
+  assertRan(restarted, "start the timer again");
+  assert.equal(systemctl("is-active", "nbs-hourly.timer"), "active");
+  removeGateBranches();
+});
+
+const checkHourlyPassesAndEngine = () => {
+  // A pass the timer started just before is let finish (at most a minute: the copy's queue is small).
+  for (let waited = 0; systemctl("is-active", "nbs-hourly.service") === "activating"; waited += 1) {
+    assert.ok(waited < 60, `nbs-hourly.service still running after 60 s: ${systemctl("status", "nbs-hourly.service")}`);
+    spawnSync("sleep", ["1"]);
+  }
+  // factory can't enter agent's home: by hand too, the pass runs from the installed engine (HRLY-D4), with the
+  // factory's own Node (ADR-0004).
+  assertRan(asFactory(NODE_BIN, join(ENGINE_LINK, "ops", "hourly.mjs")), "hourly pass as factory");
+  const queue = asFactory("cat", join(config.root, "index", "to-review.md"));
+  assertRan(queue, "read to-review.md");
+  assert.ok(queue.stdout.split("\n").some((line) => line.startsWith(`| ${gateBranch} | 1 |`)), queue.stdout);
+  // HRLY-R5, HRLY-D4: install-host installed the engine, the service and its timer; the service runs a pass.
+  // The engine: root's, readable by factory, not writable by it (nor /opt/nbs above it).
+  const engine = realpathSync(ENGINE_LINK);
+  assert.equal(sudo(["stat", "-c", "%U", engine]).stdout.trim(), "root");
+  assert.equal(asFactory("test", "-r", join(engine, "ops", "hourly.mjs")).status, 0, "factory can't read the engine");
+  for (const path of [engine, join(engine, "ops"), join(engine, "ops", "hourly.mjs"), OPT_BASE]) assert.notEqual(asFactory("test", "-w", path).status, 0, `factory can write ${path}`);
+  assertRan(asFactory("rm", "-f", join(config.root, "index", "to-review.md")), "clear the queue");
+  assertRan(sudo(["systemctl", "start", "nbs-hourly.service"]), "start nbs-hourly.service");
+  assert.equal(systemctl("show", "nbs-hourly.service", "--property=Result", "--value"), "success");
+  const fromService = asFactory("cat", join(config.root, "index", "to-review.md"));
+  assertRan(fromService, "to-review.md written by the service");
+  assert.ok(fromService.stdout.split("\n").some((line) => line.startsWith(`| ${gateBranch} | 1 |`)), fromService.stdout);
+  // HRLY-R1: anyone but factory is refused before any change.
+  const refused = spawnSync(process.execPath, ["ops/hourly.mjs"], { cwd: REPO, encoding: "utf8" });
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /sudo -u factory/);
+};
 
 // DEV-D11: a stand-in for a LAN machine, in a network namespace of the dev VM joined by a veth pair: traffic to it
 // goes through the copy's forward rules (VM-R5: nothing to the LAN) and never leaves the dev VM. Removed after the run.
