@@ -65,11 +65,11 @@ Loop: a service relaunches the director headless every few minutes; each turn st
 1. The agent pushes its branch to the host's bare repo (user `factory`, `git-shell`, dedicated key).
 2. The `pre-receive` hook accepts the branch types of `CONTRIBUTING.md` (feat, fix, refactor, perf, test, docs, build, ci, chore, revert) and refuses `main`, history rewrites and deletions.
 3. The user reviews, pushes the branch to GitHub under their own account, opens the PR and squash-merges (`nbs pr`, to come; with the PR queue of [ADR-0011](adr/0011-user-commands-and-review-interface.md), proposed).
-4. The host fetches `main` from GitHub after each merge.
+4. After each merge, the user brings `main` in: fetched from GitHub into the user's checkout with their own credentials, then taken into the bare repo by `factory`, fast-forward only (`nbs pr`, [ADR-0015](adr/0015-factory-holds-no-github-credential.md), proposed).
 
 - No GitHub credential, personal key or production secret in a VM. Test keys only (third-party sandbox keys). A rule forbidding to read `.env` is not a protection.
 - Firewall on the host, not in the VM (the agent is root in its VM through Docker): the VMs reach the internet freely; they can't reach the host (except SSH to `factory`), the LAN or each other ([ADR-0005](adr/0005-vm-open-internet.md)). A domain allowlist is the option for a sensitive project, later.
-- Two identities on the host: `factory` (service account, nobody logs in; per project, a read-only token on the project repo to fetch `main` and a read-write token on its `-nbs-backup` repo, [ADR-0003](adr/0003-factory-reads-the-project-repo.md)) and the user (their usual credentials, unreadable by `factory` and the VMs; member of group `factory` to read the bare repos and the archive).
+- Two identities on the host: `factory` (service account, nobody logs in; no GitHub credential, [ADR-0015](adr/0015-factory-holds-no-github-credential.md), proposed, replacing ADR-0003's two tokens per project) and the user (their usual credentials, unreadable by `factory` and the VMs; member of group `factory` to read the bare repos and the archive).
 - From the second project on: one Git user per project.
 - Install: `ops/install-host.mjs` (once per machine, with `sudo`) creates `factory`, its folders and its own Node runtime ([ADR-0004](adr/0004-factory-node-runtime.md)); `ops/add-project.mjs <project>` adds a project. Both are idempotent. The systemd units (`User=factory`) come with the hourly service.
 
@@ -102,7 +102,7 @@ One workspace per project, next to the running factory ([ADR-0010](adr/0010-per-
 ```
 
 - What gets merged lives in Git (code, specs, ADRs, kit reports when they add something). The pre-PR report and raw logs live in the archive.
-- Hourly service on the host (`factory` account): rsync from the VMs without deletion, ccusage, index, push `--all --tags` of the mailboxes to `<project>-nbs-backup`. Never `--mirror`. Lock file; an unreachable VM is skipped.
+- Hourly service on the host (`factory` account): rsync from the VMs without deletion, ccusage, index. The push `--all --tags` of the mailboxes to `<project>-nbs-backup` (never `--mirror`) runs with the meeting job, under the user's account ([ADR-0015](adr/0015-factory-holds-no-github-credential.md), proposed). Lock file; an unreachable VM is skipped.
 - The installation's own data lives in one private **instance repo** (`data/`, `nobody-and-sons-data` on GitHub), written only by the user ([ADR-0006](adr/0006-instance-repo.md)): the host settings and the readable archive (director state, reports, `to-review.md`). A job running as the user copies them in and pushes; `factory` has no access to it.
 - Raw logs go to an encrypted file backup toward online storage, mirroring the workspaces, never into Git; storage chosen with step 6 (ADR-0010). Backups exclude the VM disks; the base image stays shared.
 - Deferred: long-term backup.
