@@ -17,3 +17,6 @@ export const parseProcStat = (text) => {
 /** DIR-R11: whether a process read now is the attempt's session: same boot, same start, not a zombie. */
 export const isSameProcess = (attempt, stat, bootId) =>
   stat !== null && stat.state !== "Z" && attempt.bootId !== undefined && attempt.bootId === bootId && attempt.startTicks === stat.startTicks;
+
+// DIR-S2b red-test stub.
+export const sessionRunning = () => false;

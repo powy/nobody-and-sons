@@ -21,3 +21,19 @@ test("DIR-R11: a session is its process only with the same boot and start time, 
   assert.equal(isSameProcess(attempt, null, "boot-1"), false, "gone");
   assert.equal(isSameProcess({ pid: 4242 }, parseProcStat(stat("claude")), "boot-1"), false, "an attempt without identity is never alive");
 });
+
+// DIR-S2b (from S2a's review): a session whose leader exited while its group lives on.
+test("DIR-S2b: a session runs while its leader is the same process, or, the leader gone, while its group lives on the same boot", async () => {
+  const { sessionRunning } = await import("./process.mjs");
+  const attempt = { pid: 4242, startTicks: "987654", bootId: "boot-1" };
+  const same = parseProcStat(stat("claude"));
+  const reused = parseProcStat(stat("claude", "S", 4242, "111"));
+  const zombie = parseProcStat(stat("claude", "Z"));
+  assert.equal(sessionRunning(attempt, { leader: same, groupAlive: false, bootId: "boot-1" }), true);
+  assert.equal(sessionRunning(attempt, { leader: null, groupAlive: true, bootId: "boot-1" }), true, "leader gone, group alive");
+  assert.equal(sessionRunning(attempt, { leader: zombie, groupAlive: true, bootId: "boot-1" }), true, "leader a zombie, group alive");
+  assert.equal(sessionRunning(attempt, { leader: null, groupAlive: false, bootId: "boot-1" }), false);
+  assert.equal(sessionRunning(attempt, { leader: reused, groupAlive: true, bootId: "boot-1" }), false, "the pid is another process's: never ours");
+  assert.equal(sessionRunning(attempt, { leader: null, groupAlive: true, bootId: "boot-2" }), false, "another boot");
+  assert.equal(sessionRunning({ pid: 4242 }, { leader: null, groupAlive: true, bootId: "boot-1" }), false, "no identity, never running");
+});

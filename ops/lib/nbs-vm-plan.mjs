@@ -512,3 +512,7 @@ export const planDirectorCancelVm = (project, vm) => {
   if (!hasScheduledStop(vm)) return { ...emptyPlan(), notes: [`no scheduled stop in ${vmName(project.name)}: nothing to cancel`] };
   return { ...emptyPlan(), actions: [cancelScheduledStopAction(project, vm)] };
 };
+
+// DIR-S2b red-test stubs (replaced by the implementation).
+export const directorUnit = () => "";
+export const cleanStopServiceScript = () => "";

@@ -3,7 +3,7 @@
 // Prerequisite: node, git and sh. Run: node --test skills/director/director-loop.integration.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -44,6 +44,8 @@ case "$mode" in
   quota) printf '%s\\n' '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","unifiedWindows":{"five_hour":{"utilization":1,"resetsAt":'$(($(date +%s) + 3600))',"status":"rejected"}}}}'; exit 1;;
   sleep) trap 'echo interrupted >> "$HOME/interrupted"; exit 130' INT; echo half > "half-$DIRECTOR_TASK.txt"; while :; do sleep 1; done;;
   dirty) echo left > "left-$DIRECTOR_TASK.txt";;
+  orphan) node -e 'process.on("SIGINT", () => { require("fs").appendFileSync(process.env.HOME + "/interrupted", "child\\n"); process.exit(130); }); setInterval(() => {}, 1000);' &
+          echo $! > "$HOME/child.pid";;
   warned) printf '%s\n' '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning"}}';;
 esac
 `;
@@ -371,4 +373,90 @@ test("DIR-S2a (review): one loop per project: a live loop's lock refuses a secon
   const taken = run(home, "--once", "shop");
   assert.equal(taken.status, 0, taken.stderr);
   assert.equal(existsSync(lock), false, "released at exit");
+});
+
+// DIR-S2b: the loop as its service runs it (no --once), from S2a's review.
+const startLoop = (home) => {
+  const child = spawn(process.execPath, [loop, "shop"], { env: { ...gitEnv, HOME: home, PATH: `${join(home, "bin")}:${process.env.PATH}` }, stdio: ["ignore", "pipe", "pipe"] });
+  const output = { stdout: "", stderr: "" };
+  child.stdout.on("data", (chunk) => (output.stdout += chunk));
+  child.stderr.on("data", (chunk) => (output.stderr += chunk));
+  const exit = new Promise((resolve) => child.on("exit", (code) => resolve(code)));
+  return { child, output, exit };
+};
+const within = (promise, ms, what) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`timed out: ${what}`)), ms))]);
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** The zombies whose parent is pid. */
+const zombiesOf = (pid) =>
+  readdirSync("/proc")
+    .filter((name) => /^\d+$/.test(name))
+    .map((name) => {
+      try {
+        const text = readFileSync(`/proc/${name}/stat`, "utf8");
+        const fields = text.slice(text.lastIndexOf(")") + 2).split(" ");
+        return { pid: Number(name), state: fields[0], ppid: Number(fields[1]) };
+      } catch {
+        return null;
+      }
+    })
+    .filter((process) => process?.ppid === pid && process.state === "Z");
+
+test("DIR-S2b: in its loop, an ended session is reaped during the pause, and a stop request ends the pause at once", async () => {
+  const home = makeHome("reap", { roadmap: "- a: First\n" });
+  const { child, output, exit } = startLoop(home);
+  try {
+    await within((async () => { while (!existsSync(join(folder(home), "tasks", "a.outcome.json"))) await delay(100); })(), 20_000, "a's answer");
+    await delay(1500);
+    assert.deepEqual(zombiesOf(child.pid), [], "no zombie left by the ended session");
+    writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+    const code = await within(exit, 15_000, "the loop's answer to the stop");
+    assert.equal(code, 0, output.stderr);
+    assert.ok(existsSync(join(folder(home), ".nbs-wrapped-up")));
+    assert.equal(taskState(home, "a").state, "done", "the session's answer judged at the stop");
+  } finally {
+    child.kill("SIGKILL");
+  }
+});
+
+test("DIR-S2b: a session whose leader exited while its group lives on is still running; a stop interrupts its group", () => {
+  const home = makeHome("orphan", { roadmap: "- a: First\n", modes: ["orphan"] });
+  step(home);
+  waitFor(() => existsSync(join(home, "child.pid")), "the session's child");
+  const leader = taskState(home, "a").attempts[0].pid;
+  waitFor(() => {
+    try {
+      return readFileSync(`/proc/${leader}/stat`, "utf8").includes(") Z ");
+    } catch {
+      return true;
+    }
+  }, "the session's leader to end");
+  step(home);
+  assert.equal(taskState(home, "a").state, "running", "its group still runs");
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  const result = run(home, "shop");
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.match(readFileSync(join(home, "interrupted"), "utf8"), /child/);
+  assert.equal(taskState(home, "a").attempts.at(-1).result, "stopped");
+  const childPid = Number(readFileSync(join(home, "child.pid"), "utf8"));
+  assert.equal(existsSync(`/proc/${childPid}`) && !readFileSync(`/proc/${childPid}/stat`, "utf8").includes(") Z "), false, "the child ended");
+});
+
+test("DIR-S2b: two loops taking over a stale lock at once: exactly one goes on", async () => {
+  const home = makeHome("race", { roadmap: "" });
+  const gone = spawnSync("true").pid;
+  const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+  writeFileSync(join(folder(home), ".nbs-loop.lock"), JSON.stringify({ pid: gone, startTicks: "1", bootId }));
+  const loops = [startLoop(home), startLoop(home)];
+  try {
+    await delay(3000);
+    const ended = loops.filter((one) => one.child.exitCode !== null);
+    assert.equal(ended.length, 1, loops.map((one) => one.output.stderr).join("\n"));
+    assert.equal(ended[0].child.exitCode, 2);
+    assert.match(ended[0].output.stderr, /another director-loop/);
+    writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+    const survivor = loops.find((one) => one.child.exitCode === null);
+    assert.equal(await within(survivor.exit, 15_000, "the survivor's answer to the stop"), 0);
+  } finally {
+    for (const one of loops) one.child.kill("SIGKILL");
+  }
 });

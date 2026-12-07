@@ -78,3 +78,6 @@ export const endAttempt = (task, { now, result, reason, question }, maxAttempts)
   }
   return { ...task, attempts, state: "waiting" };
 };
+
+// DIR-S2b red-test stub.
+export const checkFailure = () => undefined;

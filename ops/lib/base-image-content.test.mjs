@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { BUILD_UNIT, CHEZMOI_DATA, VM_LAYER, DOTFILES_PENDING, FAILURE_MARKER, MANAGED_SETTINGS, PACKAGES, SUCCESS_MARKER, buildMetaData, buildUserData, guestBuildScript } from "./base-image-content.mjs";
 
 const inputs = {
@@ -124,7 +124,9 @@ const layerInputs = {
 const layerScript = guestBuildScript(layerInputs);
 
 test("IMG-R14: the factory's VM layer is the director skill and its launcher, both present in this repo", () => {
-  assert.deepEqual(VM_LAYER.map((file) => [file.source, file.target, file.mode]), [
+  // DIR-S2b: plus the director's loop service (its scripts next to the skill, and its unit), checked below.
+  const service = (file) => file.source.endsWith(".mjs") || file.source.endsWith(".service");
+  assert.deepEqual(VM_LAYER.filter((file) => !service(file)).map((file) => [file.source, file.target, file.mode]), [
     ["skills/director/SKILL.md", "/home/agent/.claude/skills/director/SKILL.md", "644"],
     ["skills/director/nbs-director", "/usr/local/bin/nbs-director", "755"],
   ]);
@@ -184,4 +186,54 @@ test("IMG-R15: the build checks the factory's settings before reporting success,
   const guardLine = script.split("\n").find((candidate) => candidate.includes(GUARD_CHECK_COMMAND));
   assert.match(guardLine ?? "", /^runuser -u agent -- env HOME=\/home\/agent /);
   assert.match(script.slice(success), /env-guard-unattended=\$\(cat \/home\/agent\/\.local\/share\/nbs\/env-guard-unattended\.txt\)/);
+});
+
+// DIR-S2b (spec docs/specs/DIR-director.md, Contracts, "The loop service").
+test("DIR-S2b: the layer holds the loop's scripts, every one, next to the skill, root's, never a test", async () => {
+  const { readdirSync } = await import("node:fs");
+  const folder = new URL("../../skills/director/", import.meta.url);
+  const scripts = [
+    ...readdirSync(folder).filter((name) => name.endsWith(".mjs") && !/\.(test|integration|testhost)\.mjs$/.test(name)),
+    ...readdirSync(new URL("lib/", folder)).filter((name) => name.endsWith(".mjs") && !/\.(test|integration|testhost)\.mjs$/.test(name)).map((name) => `lib/${name}`),
+  ].sort();
+  assert.ok(scripts.includes("director-loop.mjs") && scripts.includes("director-gate.mjs") && scripts.includes("lib/tasks.mjs"));
+  const layered = VM_LAYER.filter((file) => file.source.endsWith(".mjs"));
+  assert.deepEqual(layered.map((file) => file.source.slice("skills/director/".length)).sort(), scripts);
+  for (const file of layered) {
+    assert.equal(file.target, `/home/agent/.claude/${file.source}`);
+    assert.equal(file.mode, "644");
+  }
+});
+
+test("DIR-S2b: the layer holds the loop's unit template, in systemd's user folder, root's", () => {
+  const unit = VM_LAYER.find((file) => file.source.endsWith(".service"));
+  assert.deepEqual([unit.source, unit.target, unit.mode], ["skills/director/nbs-director@.service", "/etc/systemd/user/nbs-director@.service", "644"]);
+});
+
+test("DIR-S2b: the unit runs the loop with the image's Node, in the checkout, restarted after a failure, its sessions ended with it", () => {
+  const text = readFileSync(new URL("../../skills/director/nbs-director@.service", import.meta.url), "utf8");
+  const lines = text.split("\n").map((line) => line.trim());
+  for (const line of [
+    "ExecStart=/opt/nbs/node/bin/node %h/.claude/skills/director/director-loop.mjs %i",
+    "WorkingDirectory=%h/%i",
+    "Environment=PATH=/opt/nbs/node/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin",
+    "Restart=on-failure",
+    "RestartSec=60",
+    "TimeoutStopSec=60",
+    "WantedBy=default.target",
+  ]) assert.ok(lines.includes(line), `missing: ${line}`);
+  assert.ok(!lines.some((line) => line.startsWith("KillMode=")), "DIR-D16: systemd's default kill mode");
+});
+
+test("DIR-S2b: the skill's folders under the home stay root's, the lib folder too; the agent lingers; the scripts are checked by Node", () => {
+  const layerScript = guestBuildScript({ ...inputs, vmLayer: VM_LAYER.map((file) => ({ target: file.target, mode: file.mode, base64: "eAo=" })) });
+  execFileSync("bash", ["-n"], { input: layerScript });
+  assert.match(layerScript, /install -d -m 755 -o root -g root \/home\/agent\/\.claude\/skills\/director\/lib\n/);
+  assert.ok(!layerScript.includes("install -d -o agent -g agent /home/agent/.claude/skills/director\n"), "the skill's own folder never handed to the agent");
+  const root = layerScript.indexOf("install -d -m 755 -o root -g root /home/agent/.claude/skills/director\n");
+  assert.ok(root >= 0);
+  assert.match(layerScript, /install -d -m 755 \/var\/lib\/systemd\/linger/);
+  assert.match(layerScript, /touch \/var\/lib\/systemd\/linger\/agent/);
+  assert.match(layerScript, /\/opt\/nbs\/node\/bin\/node --check \/home\/agent\/\.claude\/skills\/director\/director-loop\.mjs/);
+  assert.ok(layerScript.indexOf("touch /var/lib/systemd/linger/agent") < layerScript.indexOf("cloud-init clean"));
 });
