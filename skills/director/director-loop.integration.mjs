@@ -42,7 +42,8 @@ case "$mode" in
   blocked) printf '{"outcome":"blocked","summary":"needs a choice","question":"Which API?"}' > "$DIRECTOR_OUTCOME";;
   silent) ;;
   quota) printf '%s\\n' '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","unifiedWindows":{"five_hour":{"utilization":1,"resetsAt":'$(($(date +%s) + 3600))',"status":"rejected"}}}}'; exit 1;;
-  sleep) echo half > "half-$DIRECTOR_TASK.txt"; trap 'echo interrupted >> "$HOME/interrupted"; exit 130' INT; while :; do sleep 1; done;;
+  sleep) trap 'echo interrupted >> "$HOME/interrupted"; exit 130' INT; echo half > "half-$DIRECTOR_TASK.txt"; while :; do sleep 1; done;;
+  dirty) echo left > "left-$DIRECTOR_TASK.txt";;
 esac
 `;
 
@@ -104,6 +105,13 @@ const settle = (home, id) => {
   assert.fail(`${id} still running`);
 };
 const folder = (home) => join(home, "director", "shop");
+const waitFor = (condition, what = "condition") => {
+  for (let index = 0; index < 100; index += 1) {
+    if (condition()) return;
+    spawnSync("sleep", ["0.1"]);
+  }
+  assert.fail(`timed out waiting for ${what}`);
+};
 const taskState = (home, id) => {
   const path = join(folder(home), "tasks", `${id}.json`);
   return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined;
@@ -122,6 +130,8 @@ test("DIR-R3, DIR-Q6: one item: its session runs on its branch with its task; do
   assert.equal(done.state, "done", JSON.stringify(done));
   assert.deepEqual(mailboxBranches(home).sort(), ["feat/login", "main"]);
   assert.match(readFileSync(join(home, "sessions.seen"), "utf8"), /^login feat\/login feat\/login .*\/shop$/m);
+  const call = readFileSync(join(home, "claude.calls"), "utf8").split("\n").find((line) => line.includes("login"));
+  for (const part of ["-p", "--output-format stream-json", "--verbose", ".claude/skills/director/SKILL.md", join(folder(home), "tasks", "login.outcome.json"), "Log in"]) assert.ok(call.includes(part), part);
   const sessions = readdirSync(join(home, ".agent-workflow", "logs", "shop", "director", "sessions"));
   assert.ok(sessions.some((name) => name === done.attempts[0].session), sessions.join(", "));
   assert.match(folderLog(home), /login/, "the director's folder is committed");
@@ -138,6 +148,8 @@ test("DIR-R11, DIR-R14: an attempt without an answer is retried; after two it is
   const blocked = settle(home, "a");
   assert.equal(blocked.state, "blocked");
   assert.match(blocked.question, /without its answer/);
+  const taskCalls = readFileSync(join(home, "claude.calls"), "utf8").split("\n").filter((line) => line.startsWith("-p You are"));
+  assert.match(taskCalls[1], /without its answer/, "the retry is told what failed");
   step(home);
   assert.equal(settle(home, "b").state, "done");
   assert.deepEqual(mailboxBranches(home).sort(), ["feat/b", "main"]);
@@ -155,10 +167,10 @@ test("DIR-R15: a stop item as next item starts nothing; removed, the work resume
   const home = makeHome("stop-item", { roadmap: "- stop: meeting\n- a: First\n" });
   const result = step(home);
   assert.match(result.stdout, /stop.*meeting/);
-  assert.equal(sessionCount(home), 0);
+  assert.equal(taskState(home, "a"), undefined);
   writeFileSync(join(folder(home), "roadmap.md"), "- a: First\n");
   step(home);
-  assert.equal(sessionCount(home), 1);
+  assert.equal(taskState(home, "a").state, "running");
 });
 
 test("DIR-R12: a change written from outside is committed in the director's folder, saying so; .nbs-* files never are", () => {
@@ -166,15 +178,16 @@ test("DIR-R12: a change written from outside is committed in the director's fold
   writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ maxAttempts: 3 }));
   writeFileSync(join(folder(home), ".nbs-other"), "x");
   step(home);
-  assert.match(folderLog(home).split("\n")[0], /outside/);
-  assert.match(git(folder(home), "show", "--stat", "--format=", "HEAD"), /settings\.json/);
+  const outside = git(folder(home), "log", "--format=%H %s").split("\n").find((line) => / outside: /.test(line));
+  assert.ok(outside, folderLog(home));
+  assert.match(git(folder(home), "show", "--stat", "--format=", outside.split(" ")[0]), /settings\.json/);
   assert.doesNotMatch(git(folder(home), "log", "--stat", "--format="), /\.nbs-/);
 });
 
 test("DIR-R12, CMD-R12: a stop request: the running session is interrupted, its work committed, the loop answers wrapped-up and exits", () => {
   const home = makeHome("stop-request", { roadmap: "- a: First\n", modes: ["sleep"] });
   step(home);
-  spawnSync("sleep", ["1"]);
+  waitFor(() => existsSync(join(home, "shop", "half-a.txt")));
   writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
   const result = run(home, "shop");
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
@@ -185,6 +198,51 @@ test("DIR-R12, CMD-R12: a stop request: the running session is interrupted, its 
   assert.equal(task.attempts.at(-1).result, "stopped");
   assert.match(git(join(home, "shop"), "log", "-1", "--format=%s", "feat/a"), /^chore\(director\): work in progress of a, stopped$/);
   assert.equal(git(join(home, "shop"), "status", "--porcelain"), "");
+  assert.equal(git(folder(home), "status", "--porcelain", "--", ".", ":(exclude).nbs-*"), "", "the folder committed before the answer");
+});
+
+test("CMD-R12: a stop request with nothing running is answered at once", () => {
+  const home = makeHome("stop-idle", { roadmap: "- a: First\n" });
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  const result = run(home, "shop");
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(existsSync(join(folder(home), ".nbs-wrapped-up")));
+  assert.equal(taskState(home, "a"), undefined);
+});
+
+test("DIR-R11: past taskHours, the session is interrupted, its work committed, the attempt failed and retried", () => {
+  const home = makeHome("timeout", { roadmap: "- a: First\n", modes: ["sleep", "done"], settings: { taskHours: 0.0005 } });
+  step(home);
+  waitFor(() => existsSync(join(home, "shop", "half-a.txt")));
+  spawnSync("sleep", ["2"]);
+  const task = settle(home, "a");
+  assert.equal(task.state, "waiting");
+  assert.equal(task.attempts[0].result, "failed");
+  assert.match(task.attempts[0].reason, /hours/);
+  assert.match(git(join(home, "shop"), "log", "-1", "--format=%s", "feat/a"), /^chore\(director\): work in progress of a, failed$/);
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+});
+
+test("DIR-R11: what a failed session left uncommitted is committed on its branch: the next item still starts", () => {
+  const home = makeHome("dirty", { roadmap: "- a: First\n- b: Second\n", modes: ["dirty", "done"], settings: { maxAttempts: 1 } });
+  step(home);
+  assert.equal(settle(home, "a").state, "blocked");
+  assert.match(git(join(home, "shop"), "log", "-1", "--format=%s", "feat/a"), /^chore\(director\): work in progress of a, failed$/);
+  step(home);
+  assert.equal(settle(home, "b").state, "done");
+});
+
+test("DIR-Q6: a push the mailbox refuses blocks the task with the gate's answer; no new session for it", () => {
+  const home = makeHome("refused", { roadmap: "- a: First\n- b: Second\n", modes: ["done"] });
+  writeFileSync(join(home, "mailbox.git", "hooks", "pre-receive"), "#!/bin/sh\necho 'refused by the test gate' >&2\nexit 1\n", { mode: 0o755 });
+  step(home);
+  const task = settle(home, "a");
+  assert.equal(task.state, "blocked");
+  assert.match(task.question, /refused by the test gate/);
+  step(home);
+  assert.equal(taskState(home, "b").state, "running", "the next item goes on");
+  assert.equal(taskState(home, "a").attempts.length, 1);
 });
 
 test("DIR-R2: the gate says wait: no session starts", () => {

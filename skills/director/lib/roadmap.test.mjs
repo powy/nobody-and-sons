@@ -49,6 +49,8 @@ test("DIR-R4: a typo stops the loop and names the line, never reorders the work"
   refused("- a: First\n  - after: nowhere\n", /line 2.*after.*nowhere/);
   refused("- a: First\n  - branch: main\n", /line 2.*branch/);
   refused("- a: First\n  - branch: feat/Has Spaces\n", /line 2.*branch/);
+  refused("- a: First\n  - branch: wip/thing\n", /line 2.*branch.*feat/);
+  assert.equal(ok("- a: First\n  - branch: revert/x\n")[0].branch, "revert/x");
   refused("- Bad_Id: First\n", /line 1.*id/);
   refused("- a\n", /line 1/);
   refused("  - after: a\n", /line 1.*option.*no item/);

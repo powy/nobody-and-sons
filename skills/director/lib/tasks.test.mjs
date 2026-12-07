@@ -82,6 +82,7 @@ test("DIR-R11: the session's answer decides: done, blocked with its question; no
 
 test("DIR-R11: a session ended by the subscription's limit, or stopped on request, doesn't count as a failure", () => {
   assert.equal(judge({ quotaRefused: true }).result, "quota");
+  assert.equal(judge({ quotaRefused: true, outcomeText: JSON.stringify({ outcome: "done", summary: "built" }) }).result, "done", "a valid answer wins");
   assert.equal(judge({ alive: true, stopRequested: true }).result, "stopped");
 });
 
