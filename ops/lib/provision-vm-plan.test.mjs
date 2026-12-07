@@ -25,10 +25,20 @@ import {
 } from "./provision-vm-plan.mjs";
 import { SSH_SOCKET_DROPIN_FILE, sshSocketDropinContent } from "./provision-vm-plan.mjs";
 import { describeAction } from "./plan.mjs";
+import { authorizedLinesHash } from "./provision-vm-plan.mjs";
+import { logServeConfig, logServeScript } from "./log-serve.mjs";
 import { printable } from "./vm-content.mjs";
+import { MANAGED_SETTINGS } from "./base-image-content.mjs";
 
 const config = { hostName: "box", root: "/srv/nbs", libvirtPool: "scald", projects: [{ name: "shop", owner: "me", repo: "shop" }] };
-const freshVm = { repo: false, origin: "", hostKey: "", miseConfig: false, miseMissing: false, kit: false };
+// HRLY-R9: what the probe reports with no wrapper and no marked line: the hash of nothing.
+const NOTHING = createHash("sha256").update("").digest("hex");
+// VM-R11: a VM made from a current image has the factory's Claude settings already. The file holds the settings
+// without a final newline, as the image writes it (IMG-R12).
+const MANAGED = createHash("sha256").update(MANAGED_SETTINGS.trim()).digest("hex");
+const settingsRight = { claudeManaged: MANAGED, claudeBlockReads: false, claudeGuard: "deny", directorGoals: true, directorRepo: true, claudeTrust: "yes" };
+const freshVm = { repo: false, origin: "", hostKey: "", miseConfig: false, miseMissing: false, kit: false, logServe: NOTHING, logKeys: NOTHING, ...settingsRight };
+const settingsLines = `claude-managed=${MANAGED}\nclaude-block-reads=no\nclaude-guard=deny\ndirector-goals=yes\ndirector-repo=yes\nclaude-trust=yes\n`;
 const facts = {
   projectName: "shop",
   commands: Object.fromEntries(REQUIRED_TOOLS.map((tool) => [tool, `/usr/bin/${tool}`])),
@@ -43,6 +53,7 @@ const facts = {
   probe: freshVm,
   probeError: null,
   kitDir: "/factory/kit/project-kit",
+  publishedLogKeys: [],
 };
 const types = (plan) => plan.actions.map((action) => action.type);
 
@@ -87,7 +98,7 @@ test("VM-R7, VM-D14: no runtimes step before the repo exists; the plan says to r
 });
 
 test("VM-R7: each step done is skipped, so a run after a partial failure resumes", () => {
-  const done = { repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "", miseConfig: true, miseMissing: false, kit: true };
+  const done = { ...freshVm, repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "", miseConfig: true, miseMissing: false, kit: true };
   assert.deepEqual(types(planProvisionVm(config, { ...facts, probe: done })), ["checkClaude"]);
   assert.deepEqual(types(planProvisionVm(config, { ...facts, probe: { ...done, kit: false } })), ["copyKit", "installKit", "checkClaude"]);
 });
@@ -140,11 +151,11 @@ test("VM-R9: Claude is proved to work with one tiny headless call", () => {
 
 test("VM-R7: the probe only reads, and its answer is parsed into facts", () => {
   const script = probeScript({ project: "shop", hostAddress: "192.168.122.1" });
-  assert.doesNotMatch(script, /\b(clone|install|trust|rm|mv)\b/);
+  assert.doesNotMatch(script, /\b(clone|install|rm|mv)\b|\bmise trust\b/);
   assert.doesNotMatch(script, />>|[^2]>\s*[^/&]/, "no redirection except to /dev/null");
-  assert.deepEqual(parseProbe("repo=yes\norigin=nbs-host:/srv/nbs/shop.git\nhost=ssh-ed25519 AAAAC3NzaHostKey\nmise-config=yes\nmise-missing=yes\nkit=no\n"), {
+  assert.deepEqual(parseProbe(`repo=yes\norigin=nbs-host:/srv/nbs/shop.git\nhost=ssh-ed25519 AAAAC3NzaHostKey\nmise-config=yes\nmise-missing=yes\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines}`), {
     ok: true,
-    value: { repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "ssh-ed25519 AAAAC3NzaHostKey", miseConfig: true, miseMissing: true, kit: false, testHost: null },
+    value: { repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "ssh-ed25519 AAAAC3NzaHostKey", miseConfig: true, miseMissing: true, kit: false, testHost: null, logServe: NOTHING, logKeys: NOTHING, ...settingsRight },
   });
   assert.equal(parseProbe("bash: no job control in this shell\nrepo=maybe\n").ok, false);
   assert.equal(parseProbe("").ok, false);
@@ -170,8 +181,8 @@ test("VM-D12: a VM holding another key for the host stops before the clone, and 
 
 test("VM-D16: text from the VM is printable only: no escape sequences reach the terminal or the log", () => {
   assert.equal(printable("ok\x1b]52;c;ZWNobyBoaQ==\x07\r\nnext\tcol"), "ok?]52;c;ZWNobyBoaQ==??\nnext\tcol");
-  assert.equal(parseProbe("repo=yes\norigin=x\x1b[2Jy\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\n").ok, false);
-  assert.equal(parseProbe(`repo=yes\norigin=${"a".repeat(501)}\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\n`).ok, false);
+  assert.equal(parseProbe(`repo=yes\norigin=x\x1b[2Jy\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines}`).ok, false);
+  assert.equal(parseProbe(`repo=yes\norigin=${"a".repeat(501)}\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines}`).ok, false);
 });
 
 test("VM-R7: every step has a time limit, and the kit copy an rsync timeout", () => {
@@ -208,7 +219,7 @@ test("DEV-R4: only a testHost VM's probe reads the test-host state", () => {
 });
 
 test("DEV-R4: the probe's test-host answer is parsed and checked", () => {
-  const base = "repo=yes\norigin=nbs-host:/srv/nbs/shop.git\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\n";
+  const base = `repo=yes\norigin=nbs-host:/srv/nbs/shop.git\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines}`;
   const answer = `${base}th-missing=qemu-utils xorriso\nth-group=no\nth-net=\nth-own=192.168.122.50/24\nth-sshd=none\nth-marker=no\n`;
   const parsed = parseProbe(answer);
   assert.ok(parsed.ok);
@@ -345,7 +356,7 @@ test("DEV-R4: a held package counts as installed", () => {
 });
 
 test("DEV-R4: a VM without an IPv4 default route stops with a clear reason", () => {
-  const base = "repo=yes\norigin=nbs-host:/srv/nbs/shop.git\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\n";
+  const base = `repo=yes\norigin=nbs-host:/srv/nbs/shop.git\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines}`;
   const parsed = parseProbe(`${base}th-missing=\nth-group=yes\nth-net=\nth-own=\nth-sshd=none\nth-marker=no\n`);
   assert.ok(parsed.ok);
   const plan = planProvisionVm(testHostConfig, testHostFacts(parsed.value.testHost));
@@ -361,4 +372,245 @@ test("DEV-D3: on a test host, another key pinned for the host skips the checkout
   assert.match(testHost.notes.join("\n"), /checkout steps skipped: .*another key/);
   assert.match(planProvisionVm(config, { ...facts, probe: pinned }).stops.join("\n"), /another key/);
   assert.match(planProvisionVm(config, { ...facts, probe: { ...freshVm, repo: true, origin: "" } }).stops.join("\n"), /origin \(none\)/);
+});
+
+// HRLY-R9: the log key's side in the VM.
+const LOG_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOcurrentcurrentcurrentcurrentcurrentcurr";
+const NEXT_LOG_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOnextnextnextnextnextnextnextnextnextnext";
+const sha = (text) => createHash("sha256").update(text).digest("hex");
+const readyVm = { repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "ssh-ed25519 AAAAC3NzaHostKey", miseConfig: false, miseMissing: false, kit: true, logServe: NOTHING, logKeys: NOTHING, ...settingsRight };
+const keyed = (probe, published = [`${LOG_KEY} nbs-log-copy:shop\n`]) => ({ ...facts, probe, publishedLogKeys: published });
+
+test("HRLY-R9: the probe reports the wrapper's and the marked authorized_keys lines' hashes, read-only", () => {
+  const script = probeScript({ project: "shop", hostAddress: "192.168.122.1" });
+  assert.match(script, /log-serve=/);
+  assert.match(script, /log-keys=/);
+  assert.match(script, / nbs-log-copy:shop\$/);
+  assert.match(script, /LC_ALL=C sort/, "sorted bytewise, like authorizedLinesHash");
+  assert.doesNotMatch(script, />>|[^2]>\s*[^/&]/, "no redirection except to /dev/null");
+  const parsed = parseProbe(`repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${"a".repeat(64)}\nlog-keys=${"b".repeat(64)}\n${settingsLines}`);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.value.logServe, "a".repeat(64));
+  assert.equal(parsed.value.logKeys, "b".repeat(64));
+  assert.equal(parseProbe("repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=; rm -rf /\n").ok, false);
+});
+
+test("HRLY-R9: with a published key, the wrapper is installed and the key authorized; done again, nothing to do", () => {
+  const plan = planProvisionVm(config, keyed(readyVm));
+  assert.deepEqual(types(plan), ["installLogServe", "authorizeLogKeys", "checkClaude"]);
+  const [install, authorize] = plan.actions;
+  assert.match(install.script, /sudo -n/);
+  assert.match(install.script, /\/usr\/local\/libexec\/nbs\/log-serve/);
+  assert.deepEqual(authorize.lines, [`from="192.168.122.1",restrict,command="/usr/local/libexec/nbs/log-serve shop" ${LOG_KEY} nbs-log-copy:shop`]);
+  const lines = authorize.lines;
+  const done = planProvisionVm(config, keyed({ ...readyVm, logServe: sha(logServeScript("shop") + logServeConfig("shop")), logKeys: authorizedLinesHash(lines) }));
+  assert.deepEqual(types(done), ["checkClaude"]);
+});
+
+test("HRLY-R9: authorizing replaces only the marked lines: the user's key and others stay, the file is replaced whole", () => {
+  const { script } = planProvisionVm(config, keyed(readyVm)).actions.find((action) => action.type === "authorizeLogKeys");
+  assert.match(script, /grep -v -E ' nbs-log-copy:shop\$'/);
+  assert.match(script, /mktemp/);
+  assert.match(script, /mv -f/);
+  assert.match(script, /chmod 600/);
+});
+
+test("HRLY-R9, HRLY-D6: during a rotation both published keys are authorized; after it, only the new one", () => {
+  const both = planProvisionVm(config, keyed(readyVm, [`${LOG_KEY} nbs-log-copy:shop\n`, `${NEXT_LOG_KEY} nbs-log-copy:shop\n`]));
+  assert.equal(both.actions.find((action) => action.type === "authorizeLogKeys").lines.length, 2);
+  const oldOnly = authorizedLinesHash([`from="192.168.122.1",restrict,command="/usr/local/libexec/nbs/log-serve shop" ${LOG_KEY} nbs-log-copy:shop`]);
+  const after = planProvisionVm(config, keyed({ ...readyVm, logServe: sha(logServeScript("shop") + logServeConfig("shop")), logKeys: oldOnly }, [`${NEXT_LOG_KEY} nbs-log-copy:shop\n`]));
+  assert.deepEqual(after.actions.find((action) => action.type === "authorizeLogKeys").lines, [`from="192.168.122.1",restrict,command="/usr/local/libexec/nbs/log-serve shop" ${NEXT_LOG_KEY} nbs-log-copy:shop`]);
+});
+
+test("HRLY-R9: no published key yet: no log-key step, a note with the vm-log-key line", () => {
+  const plan = planProvisionVm(config, keyed({ ...readyVm, logKeys: authorizedLinesHash([]) }, []));
+  assert.deepEqual(types(plan), ["checkClaude"]);
+  assert.match(plan.notes.join("\n"), /sudo .*vm-log-key\.mjs shop/);
+});
+
+test("HRLY-R9: no published key any more, but marked lines left in the VM: they are removed", () => {
+  const plan = planProvisionVm(config, keyed({ ...readyVm, logKeys: "c".repeat(64) }, []));
+  assert.deepEqual(types(plan), ["authorizeLogKeys", "checkClaude"]);
+  assert.deepEqual(plan.actions[0].lines, []);
+});
+
+test("HRLY-R9: a published key that isn't one stops before anything is changed", () => {
+  const plan = planProvisionVm(config, keyed(readyVm, ["ssh-rsa AAAAB3 x\n"]));
+  assert.match(plan.stops.join("\n"), /vm-keys\/shop/);
+  assert.deepEqual(plan.actions, []);
+});
+
+test("HRLY-R9: the log-key steps' printed lines name the wrapper and the key's marker (the test host looks for them)", () => {
+  const [install, authorize] = planProvisionVm(config, keyed(readyVm)).actions;
+  assert.match(describeAction(install), /nbs\/log-serve/);
+  assert.match(describeAction(authorize), /nbs-log-copy:shop/);
+});
+
+test("HRLY-R9: the probe's two hash lines are required, and must be hashes", () => {
+  const base = "repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\n";
+  assert.equal(parseProbe(base).ok, false);
+  assert.equal(parseProbe(`${base}log-serve=${NOTHING}\n`).ok, false);
+  assert.equal(parseProbe(`${base}log-serve=\nlog-keys=${NOTHING}\n`).ok, false);
+  assert.equal(parseProbe(`${base}log-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines}`).ok, true);
+});
+
+test("HRLY-R9: the wrapper's settings are installed with it, and the probe hashes both", () => {
+  const [install] = planProvisionVm(config, keyed(readyVm)).actions;
+  assert.match(install.script, /\/usr\/local\/libexec\/nbs\/log-serve\.conf/);
+  assert.match(probeScript({ project: "shop", hostAddress: "192.168.122.1" }), /cat \/usr\/local\/libexec\/nbs\/log-serve \/usr\/local\/libexec\/nbs\/log-serve\.conf/);
+  const configOnlyChanged = planProvisionVm(config, keyed({ ...readyVm, logServe: sha(logServeScript("shop")) }));
+  assert.ok(types(configOnlyChanged).includes("installLogServe"));
+});
+
+test("HRLY-R9, HRLY-D6: a published key that can't be read stops: never taken as absent (that would revoke a working key)", () => {
+  const plan = planProvisionVm(config, { ...keyed({ ...readyVm, logKeys: "c".repeat(64) }), publishedLogKeys: { error: "/etc/nbs/vm-keys/shop.pub: EACCES" } });
+  assert.match(plan.stops.join("\n"), /can't be read: .*EACCES/);
+  assert.ok(!types(plan).includes("authorizeLogKeys"));
+});
+
+test("HRLY-R9: removing the marked lines says so: it doesn't read as an authorization", () => {
+  const [remove] = planProvisionVm(config, keyed({ ...readyVm, logKeys: "c".repeat(64) }, [])).actions;
+  assert.match(describeAction(remove), /^remove the factory's log-key lines marked nbs-log-copy:shop/);
+});
+
+test("HRLY-R9: a linked authorized_keys is never replaced by a plain file: the script stops", () => {
+  const { script } = planProvisionVm(config, keyed(readyVm)).actions.find((action) => action.type === "authorizeLogKeys");
+  assert.match(script, /\[ -L "\$f" \] && \{ echo "\$f is a link[^"]*" >&2; exit 1; \}/);
+  assert.ok(script.indexOf("-L") < script.indexOf("mktemp"), "checked before anything is written");
+});
+
+// VM-R11: the factory's Claude settings in an existing VM.
+test("VM-R11: the probe reads the managed settings' hash, whether the read restriction is set, and env-guard's unattended answer", async () => {
+  const { GUARD_CHECK_COMMAND } = await import("./vm-claude-settings.mjs");
+  const script = probeScript({ project: "shop", hostAddress: "192.168.122.1" });
+  assert.match(script, /claude-managed=\$\(cat \/etc\/claude-code\/managed-settings\.json 2>\/dev\/null \| sha256sum \| cut -d ' ' -f 1\)/);
+  assert.match(script, /claude-block-reads=\$\(yn grep -q blockReadsOutsideWorkingDirectories "\$HOME\/\.claude\/settings\.json"\)/);
+  assert.ok(script.includes(`claude-guard=$(${GUARD_CHECK_COMMAND})`));
+  const lines = `repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n`;
+  assert.equal(parseProbe(lines).ok, false, "the settings lines are required");
+  for (const bad of [settingsLines.replace(MANAGED, "nope"), settingsLines.replace("block-reads=no", "block-reads=maybe"), settingsLines.replace("guard=deny", "guard=whatever")]) assert.equal(parseProbe(lines + bad).ok, false, bad);
+  for (const guard of ["deny", "ask", "allow", "missing", "error"]) assert.equal(parseProbe(lines + settingsLines.replace("guard=deny", `guard=${guard}`)).value.claudeGuard, guard);
+});
+
+test("VM-R11: settings already right: nothing to do for them", () => {
+  const plan = planProvisionVm(config, facts);
+  assert.ok(!types(plan).some((type) => ["writeManagedSettings", "removeBlockReads"].includes(type)));
+  assert.doesNotMatch(plan.notes.join("\n"), /env-guard/);
+});
+
+test("VM-R11: other managed settings are replaced (root, 644); the read restriction is removed as agent; both before the Claude check", async () => {
+  const { removeBlockReadsCommand } = await import("./vm-claude-settings.mjs");
+  const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, claudeManaged: NOTHING, claudeBlockReads: true } });
+  const write = plan.actions.find((action) => action.type === "writeManagedSettings");
+  const remove = plan.actions.find((action) => action.type === "removeBlockReads");
+  assert.ok(write && remove, types(plan).join(", "));
+  assert.match(write.script, /sudo -n /);
+  assert.ok(write.script.includes(Buffer.from(MANAGED_SETTINGS.trim()).toString("base64")), "the image's content, base64 (no quoting)");
+  assert.match(write.script, /\/etc\/claude-code\/managed-settings\.json/);
+  assert.match(write.script, /644/);
+  assert.equal(remove.script, removeBlockReadsCommand("/home/agent/.claude/settings.json"));
+  assert.ok(types(plan).indexOf("removeBlockReads") < types(plan).indexOf("checkClaude"));
+  assert.ok(types(plan).indexOf("writeManagedSettings") < types(plan).indexOf("checkClaude"));
+  for (const action of [write, remove]) assert.ok(describeAction(action).length > 0);
+});
+
+test("VM-R11: env-guard not answering deny unattended is a note naming the kit's env-guard (IMG-D5): the dotfiles are the user's", () => {
+  for (const guard of ["ask", "allow", "missing", "error"]) {
+    const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, claudeGuard: guard } });
+    assert.deepEqual(plan.stops, [], guard);
+    assert.match(plan.notes.join("\n"), new RegExp(`env-guard in nbs-shop answers ${guard} unattended.*kit/agent-setup/core/bin/env-guard\\.mjs.*dotfiles.*run provision-vm again`), guard);
+  }
+});
+
+// VM-R12: a default goals.md for the director, written once.
+test("VM-R12: the probe says whether the director's goals.md is there (a link counts: never written through)", () => {
+  const script = probeScript({ project: "shop", hostAddress: "192.168.122.1" });
+  assert.ok(script.includes(`echo "director-goals=$(yn sh -c '[ -e "$HOME/director/shop/goals.md" ] || [ -L "$HOME/director/shop/goals.md" ]')"`), script);
+  assert.equal(parseProbe(`repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines.replace("director-goals=yes\n", "")}`).ok, false, "required");
+  assert.equal(parseProbe(`repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines.replace("director-goals=yes", "director-goals=no")}`).value.directorGoals, false);
+});
+
+test("VM-R12: no goals.md: the default is written as agent, private, never over a file (linked into place), with a note saying where to write the goals", async () => {
+  const { defaultGoals } = await import("./director-goals.mjs");
+  const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, directorGoals: false } });
+  const write = plan.actions.find((action) => action.type === "writeDefaultGoals");
+  assert.ok(write, types(plan).join(", "));
+  assert.equal(write.path, "/home/agent/director/shop/goals.md");
+  assert.ok(write.script.includes(Buffer.from(defaultGoals("shop")).toString("base64")), "the content, base64");
+  assert.match(write.script, /^umask 077; mkdir -p \/home\/agent\/director\/shop && /);
+  assert.match(write.script, /ln -T "\$t" \/home\/agent\/director\/shop\/goals\.md/);
+  assert.doesNotMatch(write.script, /sudo/);
+  assert.ok(types(plan).indexOf("writeDefaultGoals") < types(plan).indexOf("checkClaude"));
+  assert.match(plan.notes.join("\n"), /write the director's goals in nbs-shop:~\/director\/shop\/goals\.md/);
+  assert.ok(describeAction(write).includes("/home/agent/director/shop/goals.md"));
+});
+
+test("VM-R12: a goals.md already there (the user's) is never touched: no step, no note", () => {
+  const plan = planProvisionVm(config, facts);
+  assert.ok(!types(plan).includes("writeDefaultGoals"));
+  assert.doesNotMatch(plan.notes.join("\n"), /goals\.md/);
+});
+
+// VM-R14: the director's folder under git.
+test("VM-R14: the probe says whether the director's folder has its .git (required)", () => {
+  const script = probeScript({ project: "shop", hostAddress: "192.168.122.1" });
+  assert.ok(script.includes(`echo "director-repo=$(yn sh -c '[ -e "$HOME/director/shop/.git" ] || [ -L "$HOME/director/shop/.git" ]')"`), script);
+  assert.equal(parseProbe(`repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines.replace("director-repo=yes\n", "")}`).ok, false, "required");
+  assert.equal(parseProbe(`repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines.replace("director-repo=yes", "director-repo=no")}`).value.directorRepo, false);
+});
+
+test("VM-R14: no repo yet: one step makes it, as agent, after the default goals.md and before Claude's check", async () => {
+  const { initDirectorRepoScript } = await import("./director-goals.mjs");
+  const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, directorGoals: false, directorRepo: false } });
+  const init = plan.actions.find((action) => action.type === "initDirectorRepo");
+  assert.ok(init, types(plan).join(", "));
+  assert.equal(init.path, "/home/agent/director/shop");
+  assert.equal(init.script, initDirectorRepoScript("shop"));
+  assert.ok(types(plan).indexOf("writeDefaultGoals") < types(plan).indexOf("initDirectorRepo"));
+  assert.ok(types(plan).indexOf("initDirectorRepo") < types(plan).indexOf("checkClaude"));
+  assert.match(describeAction(init), /\/home\/agent\/director\/shop.*git/);
+});
+
+test("VM-R14: a repo already there: no step", () => {
+  assert.ok(!types(planProvisionVm(config, facts)).includes("initDirectorRepo"));
+});
+
+// VM-R15: the checkout and the director's folder trusted in advance (no folder-trust prompt at the first start).
+const probeWith = (lines) => `repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${lines}`;
+
+test("VM-R15: the probe asks whether both folders are trusted in ~/.claude.json (required: yes, no or error)", async () => {
+  const { trustCheckCommand } = await import("./vm-claude-settings.mjs");
+  const script = probeScript({ project: "shop", hostAddress: "192.168.122.1" });
+  assert.ok(script.includes(`echo "claude-trust=$(${trustCheckCommand("/home/agent/.claude.json", ["/home/agent/shop", "/home/agent/director/shop"])})"`), script);
+  assert.equal(parseProbe(probeWith(settingsLines.replace("claude-trust=yes\n", ""))).ok, false, "required");
+  for (const answer of ["yes", "no", "error"]) {
+    assert.equal(parseProbe(probeWith(settingsLines.replace("claude-trust=yes", `claude-trust=${answer}`))).value.claudeTrust, answer);
+  }
+  assert.equal(parseProbe(probeWith(settingsLines.replace("claude-trust=yes", "claude-trust=maybe"))).ok, false, "anything else refused");
+});
+
+test("VM-R15: not trusted yet: one step trusts the checkout and the director's folder, as agent, before Claude's check", async () => {
+  const { trustFoldersCommand } = await import("./vm-claude-settings.mjs");
+  const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, claudeTrust: "no" } });
+  const trust = plan.actions.find((action) => action.type === "trustFolders");
+  assert.ok(trust, types(plan).join(", "));
+  assert.equal(trust.path, "/home/agent/.claude.json");
+  assert.deepEqual(trust.folders, ["/home/agent/shop", "/home/agent/director/shop"]);
+  assert.equal(trust.script, trustFoldersCommand("/home/agent/.claude.json", ["/home/agent/shop", "/home/agent/director/shop"]));
+  assert.ok(types(plan).indexOf("trustFolders") < types(plan).indexOf("checkClaude"));
+  assert.ok(trust.timeoutMinutes > 0);
+  assert.match(describeAction(trust), /\/home\/agent\/shop.*\/home\/agent\/director\/shop/);
+});
+
+test("VM-R15: both already trusted: no step (a second run plans nothing)", () => {
+  assert.ok(!types(planProvisionVm(config, facts)).includes("trustFolders"));
+});
+
+test("VM-R15: ~/.claude.json not JSON, unreadable or a link: no step, a note says to fix it by hand", () => {
+  const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, claudeTrust: "error" } });
+  assert.deepEqual(plan.stops, []);
+  assert.ok(types(plan).includes("checkClaude"));
+  assert.ok(!types(plan).includes("trustFolders"));
+  assert.match(plan.notes.join("\n"), /~\/\.claude\.json.*nbs-shop/);
 });
