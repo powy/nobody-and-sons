@@ -39,7 +39,7 @@ const homeWith = (name, command) => {
   assert.equal(started.status, 0, started.stderr);
   return { home, env, marker: join(home, "interrupted") };
 };
-const fake = (home) => `node ${join(home, "fake.js")} ${join(home, "interrupted")}`;
+const fake = (home) => `exec node ${join(home, "fake.js")} ${join(home, "interrupted")}`;
 const sessionThere = (env) => runTmux(["-S", socket(), "has-session", "-t", "=director-shop"], env).status === 0;
 
 test("CMD-D17: the Ctrl-C after the wait reaches the director's pane (its process gets SIGINT)", () => {

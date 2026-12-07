@@ -21,9 +21,14 @@ test("tmux in tests: arguments without a socket first are refused, -S and -L are
 
 test("tmux in tests: the live servers are refused: -L default, a socket in tmux's own folder, or outside the scratch area", () => {
   assert.match(tmuxArgsRefusal(["-L", "default", "kill-server"]), /default server/);
-  assert.match(tmuxArgsRefusal(["-S", `/tmp/tmux-${process.getuid()}/default`, "kill-server"]), /scratch folder/);
-  assert.match(tmuxArgsRefusal(["-S", "relative/sock", "kill-server"]), /scratch folder/);
+  assert.match(tmuxArgsRefusal(["-S", `/tmp/tmux-${process.getuid()}/default`, "kill-server"]), /live server/);
+  assert.match(tmuxArgsRefusal(["-S", "relative/sock", "kill-server"]), /relative/);
   assert.match(tmuxArgsRefusal(["-S", "/run/user/sock", "kill-server"]), /scratch folder/);
+});
+
+test("tmux in tests: a script naming a live server is refused too", () => {
+  assert.match(tmuxScriptRefusal("tmux -L default kill-server"), /default server/);
+  assert.match(tmuxScriptRefusal(`tmux -S /tmp/tmux-${process.getuid()}/default kill-server`), /live server/);
 });
 
 test("tmux in tests: the director's own session is never named", () => {

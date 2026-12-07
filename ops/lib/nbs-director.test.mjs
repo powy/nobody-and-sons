@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { parseCommandLine } from "./nbs-plan.mjs";
 import { describeAction } from "./plan.mjs";
-import { WRAP_UP_MINUTES, cleanStopScript, parseWrappedUp, planDirectorHost, planDirectorStartVm, planDirectorStopVm, planStartVm, planStopVm } from "./nbs-vm-plan.mjs";
+import { WRAP_UP_MINUTES, cleanStopScript, stopOutputShown, wrapUpReport, parseWrappedUp, planDirectorHost, planDirectorStartVm, planDirectorStopVm, planStartVm, planStopVm } from "./nbs-vm-plan.mjs";
 import { initDirectorRepoScript } from "./director-goals.mjs";
 
 const shop = { name: "shop", vm: { memoryGiB: 4 } };
@@ -118,8 +118,7 @@ test("CMD-D17: every pane target of the clean stop ends with its colon (tmux fin
 });
 
 // Review round 1 (CMD-S5): new tests; the approved ones above are unchanged.
-test("CMD-R12 (review): the report for each outcome; the last result line counts; the heartbeat and result are not shown", async () => {
-  const { wrapUpReport, stopOutputShown } = await import("./nbs-vm-plan.mjs");
+test("CMD-R12 (review): the report for each outcome; the last result line counts; the heartbeat and result are not shown", () => {
   assert.match(wrapUpReport("nbs-shop", true), /wrapped up/);
   assert.match(wrapUpReport("nbs-shop", false), /didn't answer within 15 min.*stays in the VM's tree/);
   assert.match(wrapUpReport("nbs-shop", "gone"), /not running/);

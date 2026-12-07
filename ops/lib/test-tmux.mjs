@@ -19,12 +19,20 @@ const inside = (folder, path) => {
 /** The environment without the variables that tie tmux to the server the test runs in. */
 export const withoutTmux = (env) => Object.fromEntries(Object.entries(env).filter(([key]) => key !== "TMUX" && key !== "TMUX_PANE"));
 
+// The live servers: -L default, or a socket in tmux's own folder (relative paths can't be judged: refused too).
+const liveSocketRefusal = (flag, value) => {
+  if (flag === "-L" && value === "default") return "tmux in a test never uses the default server (-L default)";
+  if (flag === "-S" && (!isAbsolute(value) || inside(liveSocketFolder(), value))) return `a test's tmux socket is never a live server's (in ${liveSocketFolder()}) nor a relative path: ${value}`;
+  return null;
+};
+
 /** Why these tmux arguments are refused, or null: a socket must come first, and the director's session is never named. */
 export const tmuxArgsRefusal = (args) => {
   const [flag, value] = args;
   if ((flag !== "-S" && flag !== "-L") || !value) return `tmux in a test must name its own socket first (-S <file> or -L <name>): ${args.join(" ")}`;
-  if (flag === "-L" && value === "default") return "tmux in a test never uses the default server (-L default)";
-  if (flag === "-S" && (!isAbsolute(value) || inside(liveSocketFolder(), value) || !inside(tmpdir(), value))) return `a test's tmux socket is a file of its own scratch folder under ${tmpdir()}, never in ${liveSocketFolder()}: ${value}`;
+  const live = liveSocketRefusal(flag, value);
+  if (live) return live;
+  if (flag === "-S" && !inside(tmpdir(), value)) return `a test's tmux socket is a file of its own scratch folder under ${tmpdir()}, never in ${liveSocketFolder()}: ${value}`;
   if (args.some((arg) => arg.replace(/^=/, "") === DIRECTOR_SESSION)) return `a test never touches the session ${DIRECTOR_SESSION}`;
   return null;
 };
@@ -32,8 +40,12 @@ export const tmuxArgsRefusal = (args) => {
 /** Why a shell script is refused, or null: each tmux call in it names a socket, and it never names the director's session. */
 export const tmuxScriptRefusal = (script) => {
   const calls = [...script.matchAll(/(^|[\s;&|(`])tmux(?=[\s;]|$)/gm)];
-  const bare = calls.find((call) => !/^\s+-[SL]\s+\S/.test(script.slice(call.index + call[0].length)));
+  const sockets = calls.map((call) => /^\s+(-[SL])\s+(\S+)/.exec(script.slice(call.index + call[0].length)));
+  const bare = calls.find((call, index) => !sockets[index]);
   if (bare) return `tmux in a test's script must name its own socket (-S or -L): …${script.slice(bare.index, bare.index + 60)}`;
+  // Never the live servers (a script's own socket path is the test's to choose).
+  const live = sockets.map((match) => liveSocketRefusal(match[1], match[2])).find(Boolean);
+  if (live) return live;
   if (script.includes(DIRECTOR_SESSION)) return `a test's script never touches the session ${DIRECTOR_SESSION}`;
   return null;
 };

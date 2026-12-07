@@ -217,7 +217,8 @@ const ctrlCLadder = (session, exitSeconds, tmux) => [
   `  if [ $((SECONDS - start)) -ge ${exitSeconds} ] || ${shellInPane(session, tmux)}; then break; fi`,
   // Still running after a few seconds: one more pair, in case the first only interrupted a turn.
   `  if [ $pair = no ] && [ $((SECONDS - start)) -ge 3 ]; then pair=yes; ${tmux} send-keys -t ${paneOf(session)} C-c; sleep 0.3; ${tmux} send-keys -t ${paneOf(session)} C-c; fi`,
-  `  echo ${HEARTBEAT}; sleep 1`,
+  // Once Claude got Ctrl-C, the session is always closed: the host going away no longer ends the script here.
+  `  echo ${HEARTBEAT} 2>/dev/null || true; sleep 1`,
   `done`,
   `${tmux} kill-session -t =${session} 2>/dev/null || true`,
 ];
@@ -240,7 +241,7 @@ export const cleanStopScript = (project, wrapUpSeconds, { tmux = "tmux" } = {}) 
     `trap 'rm -f ${request}; exit 1' PIPE HUP TERM`,
     `rm -f ${answer}`,
     // VM-R14's exclude, for a director repo made before nbs had files there (never through a linked .git).
-    `if [ -d ${folder}/.git ] && [ ! -L ${folder}/.git ]; then grep -qxF '/.nbs-*' ${folder}/.git/info/exclude 2>/dev/null || { mkdir -p ${folder}/.git/info && echo '/.nbs-*' >> ${folder}/.git/info/exclude; }; fi`,
+    `if [ -d ${folder}/.git ] && [ ! -L ${folder}/.git ]; then grep -qxF '/.nbs-*' ${folder}/.git/info/exclude 2>/dev/null || { mkdir -p ${folder}/.git/info && printf '\\n/.nbs-*\\n' >> ${folder}/.git/info/exclude; }; fi`,
     `wrapped=gone`,
     `if ! ${shellInPane(session, tmux)}; then`,
     `  mkdir -p ${folder} && date -u +%Y-%m-%dT%H:%M:%SZ > ${request}`,
@@ -255,9 +256,13 @@ export const cleanStopScript = (project, wrapUpSeconds, { tmux = "tmux" } = {}) 
     `    if [ -e ${answer} ]; then wrapped=yes; break; fi`,
     `    if [ $((SECONDS - start)) -gt ${wrapUpSeconds} ]; then break; fi`,
     `    if ! ${tmux} has-session -t =${session} 2>/dev/null || ${shellInPane(session, tmux)}; then wrapped=gone; break; fi`,
-    `    echo ${HEARTBEAT}; sleep 1`,
+    // A failed write ends it too, whatever SIGPIPE's setting (the trap alone would miss an ignored SIGPIPE).
+    `    echo ${HEARTBEAT} || { rm -f ${request}; exit 1; }`,
+    `    sleep 1`,
     `  done`,
     `fi`,
+    // From here on Claude is stopped and its session closed, host or not (CMD-D14).
+    `trap '' PIPE; trap 'rm -f ${request}' HUP TERM`,
     ...ctrlCLadder(session, DIRECTOR_EXIT_SECONDS, tmux),
     `rm -f ${request} ${answer}`,
     `echo "wrapped-up=$wrapped"`,
