@@ -141,7 +141,7 @@ Ordered by cost of being wrong.
 | VM-S5 | `provision-vm`: the director's default goals.md | VM-R12 | Usable alone | branch `feat/director-default-goals` (from IMG-S5) | none | reviewed (1 round + arbiter); test host before merge |
 | VM-S6 | `create-vm`: libvirt's clean-traffic filter on each VM | VM-R13 | Usable alone: new VMs only; existing ones get a note | branch `feat/vm-traffic-filter` (from VM-S5) | none | reviewed (2 rounds + arbiter); test host passed 25/25 (2026-12-07, two test fixes approved by the arbiter) |
 | VM-S7 | `provision-vm` and the director skill: the director's folder under git | VM-R14 | Usable alone: new and existing VMs at their next provision-vm | branch `feat/director-folder-git` (from VM-S6) | none | reviewed (round 1 + arbiter); **decide VM-Q8 before running this provision-vm on the real host** |
-| VM-S8 | `provision-vm`: the checkout and the director's folder trusted in advance | VM-R15 | Usable alone: new and existing VMs at their next provision-vm | branch `feat/vm-folder-trust` (from VM-S7) | none | reviewed (1 round, no blocking finding); test host next |
+| VM-S8 | `provision-vm`: the checkout and the director's folder trusted in advance | VM-R15 | Usable alone: new and existing VMs at their next provision-vm | branch `feat/vm-folder-trust` (from VM-S7) | none | reviewed (1 round, no blocking finding); test host passed 27/27 (2026-12-07) |
 
 ### Slicing rationale
 The gate is the security boundary and testable alone (like HOST-S1). VM creation needs no root. The network slice touches the host's firewall: it is tried with a throwaway VM. It was split (2026-12-02): the firewall comes first, because a project VM already runs unattended with LAN access; the SSH server waits for the gate, the only thing it serves.
