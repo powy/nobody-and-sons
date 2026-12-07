@@ -37,7 +37,10 @@ mode=$(sed -n "\${n}p" "$HOME/stub.mode"); [ -n "$mode" ] || mode=$(tail -n 1 "$
 echo "$DIRECTOR_TASK $DIRECTOR_BRANCH $(git branch --show-current) $PWD" >> "$HOME/sessions.seen"
 cat "$HOME/event.json"
 case "$mode" in
-  done) echo "$DIRECTOR_TASK" > "work-$DIRECTOR_TASK.txt"; git add . && git commit -qm "feat: $DIRECTOR_TASK"
+  done|done-noreview|done-badreview) echo "$DIRECTOR_TASK" > "work-$DIRECTOR_TASK.txt"
+        # DIR-R8 (S3): the review document a done task's branch carries (none, or one lacking a heading, for the two others).
+        if [ "$mode" != done-noreview ]; then mkdir -p docs/reports; { printf '# %s\n\n## What and why\nwork\n\n## Decisions to confirm\nnone\n\n## How to check\ncat\n\n' "$DIRECTOR_TASK"; [ "$mode" = done-badreview ] || printf '## Test results\nfine\n\n'; printf '## Review time\n1 min\n'; } > "docs/reports/2026-12-07-2300Z_$DIRECTOR_TASK.md"; fi
+        git add . && git commit -qm "feat: $DIRECTOR_TASK"
         printf '{"outcome":"done","summary":"built %s"}' "$DIRECTOR_TASK" > "$DIRECTOR_OUTCOME";;
   blocked) printf '{"outcome":"blocked","summary":"needs a choice","question":"Which API?"}' > "$DIRECTOR_OUTCOME";;
   silent) ;;
@@ -505,4 +508,40 @@ test("DIR-S2b (review): in its loop, a settings typo starts nothing and doesn't 
   } finally {
     child.kill("SIGKILL");
   }
+});
+
+// DIR-S3: the review document and the task's rules.
+test("DIR-R8: a done task whose branch has no review document fails, and nothing is pushed", () => {
+  const home = makeHome("no-review", { roadmap: "- a: First\n", modes: ["done-noreview"], settings: { maxAttempts: 1 } });
+  step(home);
+  const task = settle(home, "a");
+  assert.equal(task.state, "blocked");
+  assert.equal(task.attempts[0].result, "failed");
+  assert.match(task.attempts[0].reason, /^no review document: /);
+  assert.ok(!mailboxBranches(home).includes("feat/a"), "not pushed");
+});
+
+test("DIR-R8: a review document missing a heading fails the attempt, naming it; the check command doesn't run", () => {
+  const home = makeHome("bad-review", { roadmap: "- a: First\n", modes: ["done-badreview"], settings: { maxAttempts: 1, checkCommand: "touch \"$HOME/checked\"" } });
+  step(home);
+  const task = settle(home, "a");
+  assert.match(task.attempts[0].reason, /no review document: .*Test results/);
+  assert.equal(existsSync(join(home, "checked")), false);
+  assert.ok(!mailboxBranches(home).includes("feat/a"));
+});
+
+test("DIR-R8: with its review document, a done task is pushed with it", () => {
+  const home = makeHome("review", { roadmap: "- a: First\n" });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  assert.match(git(join(home, "mailbox.git"), "show", "feat/a:docs/reports/2026-12-07-2300Z_a.md"), /## Review time/);
+});
+
+test("DIR-R7: the prompt names the task's rules first, then the director's", () => {
+  const home = makeHome("rules", { roadmap: "- a: First\n" });
+  step(home);
+  const call = taskCalls(home)[0];
+  const task = call.indexOf(".claude/skills/director/TASK.md");
+  assert.ok(task >= 0, call);
+  assert.ok(task < call.indexOf(".claude/skills/director/SKILL.md"));
 });
