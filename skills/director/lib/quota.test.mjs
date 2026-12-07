@@ -87,7 +87,7 @@ test("DIR-R2: the 5-hour window at or above its limit holds, until its reset", (
 });
 
 test("DIR-R2: the weekly limit holds until the weekly reset", () => {
-  const quotaEvent = event({ week: { usedPercent: 85, resetsAt: weekReset } });
+  const quotaEvent = event({ week: { usedPercent: 85, resetsAt: weekReset }, observedAt: at(weekStart + 6 * DAY + 2 * HOUR) });
   const decision = gateDecision(DEFAULT_SETTINGS, quotaEvent, at(weekStart + 6 * DAY + 2 * HOUR));
   assert.equal(decision.go, false);
   assert.deepEqual(decision.holds.map((hold) => hold.limit), ["week"]);
