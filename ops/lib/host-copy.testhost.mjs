@@ -633,6 +633,10 @@ const checkHourlyPassesAndEngine = () => {
   // HRLY-R6: a log written in the test VM now can only reach the archive through the service's own copy.
   const marker = `hourly-test/copied-${Date.now()}.md`;
   assertRan(inTestVm(`mkdir -p ~/.agent-workflow/logs/hourly-test && echo copied > ~/.agent-workflow/logs/${marker}`), "a log in the test VM");
+  // VM-Q8: what a root in the VM could plant for git to run on the host: a pager in the director's repo, a bare repo
+  // among the logs. Neither may reach the archive.
+  const planted = "~/.agent-workflow/logs/hourly-test/planted";
+  assertRan(inTestVm(`git -C ~/director/${project.name} config core.pager 'touch /tmp/nbs-planted-pager' && mkdir -p ${planted}/objects ${planted}/refs && echo 'ref: refs/heads/main' > ${planted}/HEAD`), "plant git config in the test VM");
   spawnSync("sleep", ["1"]); // the history folder is named to the second: never the by-hand pass's
   assertRan(sudo(["systemctl", "start", "nbs-hourly.service"]), "start nbs-hourly.service");
   assert.equal(systemctl("show", "nbs-hourly.service", "--property=Result", "--value"), "success", systemctl("status", "nbs-hourly.service"));
@@ -640,6 +644,10 @@ const checkHourlyPassesAndEngine = () => {
   const copied = asFactory("stat", "-c", "%U %a", join(archive, "vm-logs", "agent-workflow", marker));
   assertRan(copied, "the log copied by the service");
   assert.equal(copied.stdout.trim(), "factory 640");
+  // VM-Q8: the director's history arrives without its config; the planted bare repo has no HEAD, so it is no repo.
+  assert.equal(asFactory("test", "-e", join(archive, "state", ".git", "HEAD")).status, 0, "the director's history is copied");
+  for (const left of [join(archive, "state", ".git", "config"), join(archive, "state", ".git", "hooks"), join(archive, "vm-logs", "agent-workflow", "hourly-test", "planted", "HEAD")])
+    assert.notEqual(asFactory("test", "-e", left).status, 0, `${left} reached the archive`);
   // HRLY-R7: the VM's ccusage report, whole, factory's.
   const usage = asFactory("cat", join(archive, "usage.json"));
   assertRan(usage, "usage.json written by the service");
