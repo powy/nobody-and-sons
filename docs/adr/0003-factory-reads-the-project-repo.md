@@ -1,6 +1,6 @@
 # ADR-0003: `factory` reads the project repo and writes only to its backup repo
 
-- **Status:** accepted
+- **Status:** accepted; to be superseded by [ADR-0015](0015-factory-holds-no-github-credential.md) (proposed)
 - **Date:** 2026-12-02
 - **Related:** spec `docs/specs/HOST-host-install.md` (HOST-Q3, HOST-D4), `docs/design.md` ("Git flow and security")
 
