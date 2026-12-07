@@ -9,6 +9,9 @@ permissions:
 
 jobs:
   conventional-commits:
+    # Mergify's draft PRs carry their own titles ("merge queue: checking #N…"): the title of the
+    # PR itself is checked before it enters the queue (.mergify.yml, queue_conditions).
+    if: ${{ !startsWith(github.head_ref, 'mergify/merge-queue/') }}
     runs-on: ubuntu-latest
     steps:
       - uses: amannn/action-semantic-pull-request@0723387faaf9b38adef4775cd42cfd5155ed6017 # v5.5.3
