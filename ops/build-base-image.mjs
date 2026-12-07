@@ -4,7 +4,7 @@
 //
 // Usage: node ops/build-base-image.mjs [--host <name>] [--dry-run]
 import { execFileSync } from "node:child_process";
-import { accessSync, constants, existsSync } from "node:fs";
+import { accessSync, constants, existsSync, readdirSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -14,11 +14,11 @@ import { VM_LAYER } from "./lib/base-image-content.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { SECURE_PATH, applyPlan, findCommand } from "./lib/host.mjs";
 import { ubuntuArch, ubuntuImageFile } from "./lib/layout.mjs";
-import { applyPoolAction, observePrune, runWithCleanup } from "./lib/image-pool.mjs";
+import { applyPoolAction, observePrune, ownsStamp, runWithCleanup } from "./lib/image-pool.mjs";
 import { applyImageAction, freeBytesOf, virsh } from "./lib/libvirt.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 
-const FAILURE_HINT = "Nothing was published. The build's files were removed (IMG-R18); its console log stays in the pool (readable with sudo). A new run starts a new build.";
+const FAILURE_HINT = "Nothing was published. The build's files were removed (IMG-R18); if its VM started, its console log stays in the pool (readable with sudo). A new run starts a new build.";
 const USAGE = "Usage: node ops/build-base-image.mjs [--host <name>] [--dry-run]";
 const repoDir = fileURLToPath(new URL("..", import.meta.url));
 
@@ -96,9 +96,29 @@ const observeSpace = (pool, poolPath) => {
 };
 
 const POOL_ACTIONS = new Set(["removeImageFiles", "refreshPool"]);
-const applyBuildAction = (action) => (POOL_ACTIONS.has(action.type) ? applyPoolAction(action) : applyImageAction(action));
 
-const observe = (config) => {
+// IMG-R18 (review F3): the run owns its stamp, and so may clean up, once writeSeed has made the seed folder.
+let ownsItsStamp = false;
+const applyBuildAction = async (action) => {
+  if (POOL_ACTIONS.has(action.type)) return applyPoolAction(action);
+  if (action.type !== "writeSeed") return applyImageAction(action);
+  try {
+    await applyImageAction(action);
+    ownsItsStamp = true;
+  } catch (error) {
+    ownsItsStamp = ownsStamp(error, action.dir);
+    throw error;
+  }
+};
+
+/** Pool files and the build VM already named with this stamp: another build of the same minute (IMG-R18). */
+const stampTaken = (poolPath, stamp) => {
+  const files = readdirSync(poolPath).filter((name) => name.startsWith(`nbs-base-${stamp}.`));
+  const domains = virsh("list", "--all", "--name").split("\n").map((line) => line.trim());
+  return [...files, ...(domains.includes(`nbs-build-${stamp}`) ? [`nbs-build-${stamp}`] : [])];
+};
+
+const observe = (config, stamp) => {
   const pool = observePool(config.libvirtPool);
   const repo = observeRepo();
   const arch = ubuntuArch(process.arch);
@@ -109,6 +129,7 @@ const observe = (config) => {
     commands: Object.fromEntries(REQUIRED_TOOLS.map((name) => [name, findCommand(name)])),
     pool,
     space: pool.path ? observeSpace(config.libvirtPool, pool.path) : {},
+    stampTaken: pool.path ? stampTaken(pool.path, stamp) : [],
     upstreamExists: upstream ? existsSync(upstream) : false,
     ...repo,
     ...observeDotfiles(config.dotfilesSource ?? join(homedir(), ".local", "share", "chezmoi")),
@@ -128,13 +149,14 @@ const main = async () => {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
     return 1;
   }
-  const plan = planBaseImage(loaded.config, observe(loaded.config), stampOf(new Date()));
+  const stamp = stampOf(new Date());
+  const plan = planBaseImage(loaded.config, observe(loaded.config, stamp), stamp);
   console.log(formatPlan(`build-base-image: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
   if (plan.stops.length) return 1;
   if (commandLine.dryRun) return 0;
   console.log("");
   // IMG-R18: whatever stops the build (a failed step, a signal), its files go before the script exits.
-  return (await runWithCleanup(() => applyPlan(plan.actions, applyBuildAction, FAILURE_HINT), plan.cleanup)) ? 0 : 1;
+  return (await runWithCleanup(() => applyPlan(plan.actions, applyBuildAction, FAILURE_HINT), plan.cleanup, () => ownsItsStamp)) ? 0 : 1;
 };
 
 process.exitCode = await main();

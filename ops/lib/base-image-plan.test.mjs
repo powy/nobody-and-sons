@@ -190,3 +190,9 @@ test("IMG-R18: a published image's seed goes once it is published", () => {
   assert.equal(publish.seedDir, "/vm/nbs-base-20261202T0312Z.seed");
   assert.equal(publish.seedIso, "/vm/nbs-base-20261202T0312Z.seed.iso");
 });
+
+test("IMG-R18 (review F3): a stamp another build already uses stops the script before anything", () => {
+  const plan = planBaseImage(config, { ...facts, stampTaken: ["nbs-base-20261202T0312Z.seed"] }, stamp);
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops[0], /another build already uses the stamp 20261202T0312Z \(nbs-base-20261202T0312Z\.seed\): run again in a minute/);
+});

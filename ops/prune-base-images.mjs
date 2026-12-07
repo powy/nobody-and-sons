@@ -53,7 +53,14 @@ const main = async () => {
     console.error(`libvirt pool ${pool}: ${error ?? "has no folder (only directory pools are supported)"}`);
     return 1;
   }
-  const plan = planPrune(observePrune(pool, path));
+  let facts;
+  try {
+    facts = observePrune(pool, path);
+  } catch (error) {
+    console.error(`cannot read the pool folder ${path}: ${error.message.split("\n")[0]}`);
+    return 1;
+  }
+  const plan = planPrune(facts);
   console.log(formatPlan(`prune-base-images: pool ${pool} (${path})${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
   if (plan.stops.length) return 1;
   if (commandLine.dryRun || plan.actions.length === 0) return 0;

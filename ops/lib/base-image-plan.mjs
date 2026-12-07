@@ -98,6 +98,8 @@ export const imageManifest = (config, facts, stamp) => ({
 export const planBaseImage = (config, facts, stamp) => {
   const checks = planChecks(config, facts);
   if (checks.length) return { ...emptyPlan(), stops: checks };
+  // IMG-R18 (review F3): the stamp names every file of a build; another build of the same minute owns them.
+  if (facts.stampTaken?.length) return { ...emptyPlan(), stops: [`another build already uses the stamp ${stamp} (${facts.stampTaken.join(", ")}): run again in a minute`] };
   const space = planSpace(facts.pool.path, facts.space);
   if (space.stops.length) return { ...emptyPlan(), stops: space.stops };
   const arch = ubuntuArch(facts.arch);

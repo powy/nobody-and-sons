@@ -186,7 +186,7 @@ const bootAndWait = async ({ name, overlay, seedIso, statusDisk, statusSerial, c
   const deadline = Date.now() + timeoutMinutes * 60 * 1000;
   while (domainIsRunning(name)) {
     if (Date.now() > deadline) {
-      virsh("destroy", name); // forced power-off of the throwaway build VM; its disk is kept
+      virsh("destroy", name); // forced power-off of the throwaway build VM; build-base-image's cleanup removes its files
       throw new Error(`build VM still running after ${timeoutMinutes} min; console: ${consoleLog}`);
     }
     await sleep(POLL_INTERVAL_MS);

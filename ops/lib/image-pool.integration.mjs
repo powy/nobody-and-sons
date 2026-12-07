@@ -9,7 +9,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, wri
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyPoolAction, backingOfPoolDisks, observePoolFolder, poolEntries, removeBuildFiles } from "./image-pool.mjs";
+import { applyPoolAction, backingOfPoolDisks, observePoolFolder, ownsStamp, poolEntries, removeBuildFiles } from "./image-pool.mjs";
 import { applyImageAction } from "./libvirt.mjs";
 import { planPrune } from "./prune-images-plan.mjs";
 
@@ -142,20 +142,20 @@ test("IMG-R17: a backing file given as a relative name, or through a symlink, is
   assert.deepEqual(removed, [], "both older images are in use");
 });
 
-const runChild = async (body, signal) => {
+const runChild = async (body, signal, { owned = true, buildVm = null } = {}) => {
   const dir = mkdtempSync(join(scratch, "run-"));
   const overlay = join(dir, "nbs-base-20261207T0200Z.build.qcow2");
   const module = fileURLToPath(new URL("./image-pool.mjs", import.meta.url));
   const program = `
     import { writeFileSync } from "node:fs";
     import { runWithCleanup } from ${JSON.stringify(module)};
-    const cleanup = { buildVm: null, paths: [${JSON.stringify(overlay)}], manifest: "/nonexistent.json", image: "/nonexistent.qcow2" };
+    const cleanup = { buildVm: ${JSON.stringify(buildVm)}, paths: [${JSON.stringify(overlay)}], manifest: "/nonexistent.json", image: "/nonexistent.qcow2" };
     try {
       process.exitCode = (await runWithCleanup(async () => {
         writeFileSync(${JSON.stringify(overlay)}, "disk");
         console.log("ready");
         ${body}
-      }, cleanup)) ? 0 : 1;
+      }, cleanup, () => ${owned})) ? 0 : 1;
     } catch (error) {
       console.error(error.message);
       process.exitCode = 1;
@@ -191,4 +191,31 @@ test("IMG-R18: a build that succeeds keeps what it made", async () => {
   const { code, overlay } = await runChild("return true;");
   assert.equal(code, 0);
   assert.equal(existsSync(overlay), true);
+});
+
+test("IMG-R18 (review F3): a run that never claimed its stamp removes nothing: the files are another build's", async () => {
+  const { code, overlay } = await runChild('throw new Error("EEXIST");', null, { owned: false });
+  assert.notEqual(code, 0);
+  assert.equal(existsSync(overlay), true);
+});
+
+test("IMG-R18 (review F3): the seed folder is the claim: only its EEXIST means another build owns the stamp", () => {
+  const dir = join(scratch, "claim");
+  mkdirSync(dir);
+  let collision;
+  try {
+    mkdirSync(dir);
+  } catch (error) {
+    collision = error;
+  }
+  assert.equal(ownsStamp(collision, dir), false);
+  assert.equal(ownsStamp(collision, join(scratch, "other")), true);
+  assert.equal(ownsStamp(new Error("xorriso failed"), dir), true);
+  assert.equal(ownsStamp(undefined, dir), true);
+});
+
+test("IMG-R18 (review F1): a build VM that no longer exists is not an error: the files still go, quietly", async () => {
+  const { code, overlay } = await runChild('throw new Error("boom");', null, { buildVm: "nbs-build-19700101T0000Z" });
+  assert.notEqual(code, 0);
+  assert.equal(existsSync(overlay), false);
 });

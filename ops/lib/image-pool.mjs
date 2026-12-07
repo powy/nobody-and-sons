@@ -2,6 +2,7 @@
 // removing what the plan says, and a failed build's cleanup. Runs as the user, like build-base-image.
 import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { constants } from "node:os";
 import { join } from "node:path";
 import { SECURE_PATH } from "./host.mjs";
 import { LIBVIRT_URI } from "./libvirt.mjs";
@@ -57,7 +58,9 @@ export const backingOfPoolDisks = (poolPath, entries) =>
 
 const domainFacts = () => {
   const names = virshText("list", "--all", "--name").split("\n").map((line) => line.trim()).filter(Boolean);
-  const disks = names.flatMap((name) => parseDomainDisks(virshText("domblklist", name, "--details")).map((disk) => ({ name, disk })));
+  const listed = names.map((name) => ({ name, ...parseDomainDisks(virshText("domblklist", name, "--details")) }));
+  const disks = listed.flatMap(({ name, files }) => files.map((disk) => ({ name, disk })));
+  const others = listed.flatMap(({ name, others: rows }) => rows.map((row) => ({ disk: `${name}'s ${row.target} (${row.source})`, error: `a ${row.type} disk: its backing chain is not read` })));
   const chains = disks.map(({ name, disk }) => {
     const chain = backingChain(disk);
     if (!chain.error) return { disk, images: chain.images };
@@ -67,7 +70,7 @@ const domainFacts = () => {
   return {
     runningBuilds: names.map((name) => name.match(BUILD_DOMAIN)?.[1]).filter(Boolean),
     backing: chains.flatMap(({ disk, images }) => (images ?? []).map((image) => ({ image, by: disk }))),
-    unreadable: chains.filter((chain) => chain.error).map(({ disk, error }) => ({ disk, error })),
+    unreadable: [...chains.filter((chain) => chain.error).map(({ disk, error }) => ({ disk, error })), ...others],
   };
 };
 
@@ -85,7 +88,7 @@ export const observePrune = (pool, poolPath) => {
     const domains = domainFacts();
     return { ...folder, runningBuilds: domains.runningBuilds, backing: [...folder.backing, ...domains.backing], unreadable: [...folder.unreadable, ...domains.unreadable] };
   } catch (error) {
-    return { ...folder, runningBuilds: [], unreadable: [...folder.unreadable, { disk: "libvirt's list of VMs", error: firstLine(error) }] };
+    return { ...folder, runningBuilds: [], domainsError: firstLine(error) };
   }
 };
 
@@ -109,26 +112,44 @@ export const removeBuildFiles = (cleanup) => {
   if (!existsSync(cleanup.image)) rmSync(cleanup.manifest, { force: true });
 };
 
+const MISSING_DOMAIN = /failed to get domain|Domain not found|domain is not running/i;
+
+// IMG-R18: a VM already gone is the usual case; anything else is said, with the command, and never stops the cleanup.
 const destroyBuildVm = (name) => {
   try {
     virshText("destroy", name); // transient: destroying it removes it
-  } catch {
-    // not running: nothing to stop
+  } catch (error) {
+    if (!MISSING_DOMAIN.test(String(error.stderr))) console.error(`could not stop the build VM ${name} (${firstLine(error)}): stop it by hand with virsh --connect ${LIBVIRT_URI} destroy ${name}`);
   }
 };
 
+/**
+ * IMG-R18 (review F3): a build owns its stamp once it has made its seed folder (mkdir is atomic). An EEXIST on that
+ * folder means another build in the same minute owns it: this run's cleanup must remove nothing.
+ */
+export const ownsStamp = (error, seedDir) => !(error?.code === "EEXIST" && error?.path === seedDir);
+
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
 
-/** Runs the build; on failure or on a signal, cleans up first (IMG-R18). Returns work's result. */
-export const runWithCleanup = async (work, cleanup) => {
+/**
+ * Runs the build; on failure or on a signal, cleans up first (IMG-R18), if this run owns its stamp. Returns work's
+ * result. On a signal it ends the process itself (128 + the signal's number), after the cleanup.
+ */
+export const runWithCleanup = async (work, cleanup, owned = () => true) => {
+  // Never throws: a cleanup error must not hide the build's own failure, nor skip the exit on a signal.
   const clean = () => {
+    if (!owned()) return;
     if (cleanup.buildVm) destroyBuildVm(cleanup.buildVm);
-    removeBuildFiles(cleanup);
+    try {
+      removeBuildFiles(cleanup);
+    } catch (error) {
+      console.error(`could not remove every file of the build: ${firstLine(error)}; prune-base-images removes the rest`);
+    }
   };
   const onSignal = (signal) => {
     console.error(`\n${signal}: stopping the build and removing its files`);
     clean();
-    process.exit(128 + ({ SIGHUP: 1, SIGINT: 2, SIGTERM: 15 }[signal]));
+    process.exit(128 + constants.signals[signal]);
   };
   for (const signal of SIGNALS) process.on(signal, onSignal);
   try {

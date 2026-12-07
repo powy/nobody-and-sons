@@ -100,7 +100,7 @@ test("IMG-R17: the dry run's notes give the total space freed", () => {
   assert.match(plan.notes.join("\n"), new RegExp(`frees about ${(plan.freedBytes / GiB).toFixed(1)} GiB`));
 });
 
-test("IMG-R17: a domain's file disks are read from virsh domblklist --details; its seed ISO is not a disk", () => {
+test("IMG-R17 (review F4): a domain's disks are read from virsh domblklist --details; its seed ISO is not a disk; a disk that is not a file is named, never skipped", () => {
   const text = [
     " Type   Device   Target   Source",
     "----------------------------------------------------------------------",
@@ -110,7 +110,10 @@ test("IMG-R17: a domain's file disks are read from virsh domblklist --details; i
     " network disk    vdc      pool/volume",
     "",
   ].join("\n");
-  assert.deepEqual(parseDomainDisks(text), ["/var/lib/nbs-test-pool/nbs-sample.qcow2", "/srv/disks/with space.qcow2"]);
+  assert.deepEqual(parseDomainDisks(text), {
+    files: ["/var/lib/nbs-test-pool/nbs-sample.qcow2", "/srv/disks/with space.qcow2"],
+    others: [{ type: "network", target: "vdc", source: "pool/volume" }],
+  });
 });
 
 test("IMG-R17: a running domain's backing chain is read from its live XML when the disk cannot be", () => {
@@ -127,4 +130,10 @@ test("IMG-R17: a running domain's backing chain is read from its live XML when t
       </backingStore>
     </disk>`;
   assert.deepEqual(parseBackingStores(xml), ["/vm/mid.qcow2", "/vm/nbs-base-20261204T1346Z.qcow2"]);
+});
+
+test("IMG-R17 (review): libvirt's VMs that cannot be listed stop the prune with their own message", () => {
+  const plan = planPrune({ ...facts, domainsError: "failed to connect to the hypervisor" });
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops[0], /cannot list libvirt's VMs \(failed to connect to the hypervisor\): nothing is pruned on a guess/);
 });

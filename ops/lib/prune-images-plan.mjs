@@ -25,10 +25,12 @@ const keptStamps = (facts, newest) => {
 /**
  * The plan that prunes the base images of one pool by the keep rule (IMG-R17).
  * @param {{pool: string, poolPath: string, entries: {name: string, bytes: number}[], backing: {image: string, by: string}[],
- *   runningBuilds: string[], unreadable: {disk: string, error: string}[]}} facts
+ *   runningBuilds: string[], unreadable: {disk: string, error: string}[], domainsError?: string}} facts
  * @returns plan with freedBytes
  */
 export const planPrune = (facts) => {
+  if (facts.domainsError)
+    return { ...emptyPlan(), stops: [`cannot list libvirt's VMs (${facts.domainsError}): nothing is pruned on a guess`], freedBytes: 0 };
   if (facts.unreadable.length)
     return {
       ...emptyPlan(),
@@ -54,13 +56,22 @@ export const planPrune = (facts) => {
   };
 };
 
-/** File disks of a domain, from `virsh domblklist --details` (cdroms left out: a seed ISO has no backing file). */
-export const parseDomainDisks = (text) =>
-  text
+const NOT_DISKS = new Set(["cdrom", "floppy"]);
+
+/**
+ * A domain's disks, from `virsh domblklist --details`: file disks, whose chain qemu-img reads, and any other kind
+ * (block, volume, network), named so the prune stops rather than guess (IMG-R17). Cdroms are left out: a seed ISO has
+ * no backing file.
+ */
+export const parseDomainDisks = (text) => {
+  const rows = text
     .split("\n")
+    .slice(2) // header and its rule
     .map((line) => line.trim().split(/\s+/))
-    .filter((fields) => fields.length >= 4 && fields[0] === "file" && fields[1] === "disk")
-    .map((fields) => fields.slice(3).join(" "));
+    .filter((fields) => fields.length >= 4 && !NOT_DISKS.has(fields[1]))
+    .map(([type, , target, ...source]) => ({ type, target, source: source.join(" ") }));
+  return { files: rows.filter((row) => row.type === "file").map((row) => row.source), others: rows.filter((row) => row.type !== "file") };
+};
 
 /** Backing files of a running domain, from its live XML (`virsh dumpxml`): libvirt records the chain it opened. */
 export const parseBackingStores = (xml) => [...xml.matchAll(/<backingStore\b[^>]*>\s*<format[^>]*\/>\s*<source file='([^']+)'/g)].map((match) => match[1]);
