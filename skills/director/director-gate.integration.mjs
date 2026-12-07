@@ -144,3 +144,32 @@ test("DIR-R1: the project is the only folder in ~/director, or named; several wi
   assert.equal(run(home, ["shop"]).status, 0);
   assert.equal(run(home, ["../shop"]).status, 2, "a plain name only");
 });
+
+test("DIR-R2, DIR-D12: a probe that gave no data is not run again for 15 minutes: wait, saying when", () => {
+  const home = makeHome("backoff", { probe: JSON.stringify({ type: "result", subtype: "error" }), probeExit: 1 });
+  assert.equal(run(home).status, 1);
+  const second = run(home);
+  assert.equal(second.status, 1);
+  assert.equal(calls(home).trim().split("\n").length, 1, "one probe only");
+  assert.match(second.stdout, /next probe allowed at /);
+});
+
+test("DIR-R2: a newer session without any event hides nothing: the newest event among the last sessions counts", () => {
+  const home = makeHome("hidden");
+  const older = join(sessions(home), "task-1.jsonl");
+  writeFileSync(older, `${eventLine(0.3, 0.4)}\n`);
+  const past = new Date(Date.now() - 300_000);
+  utimesSync(older, past, past);
+  writeFileSync(join(sessions(home), "task-2.jsonl"), `${JSON.stringify({ type: "system", subtype: "init" })}\n`);
+  assert.equal(run(home).status, 0);
+  assert.equal(calls(home), "", "no probe needed");
+});
+
+test("DIR-R2: an unexpected error exits 2, never 1 (which means wait)", () => {
+  const home = makeHome("broken");
+  writeFileSync(join(sessions(home), "task-1.jsonl"), `${eventLine(0.3, 0.4)}\n`);
+  mkdirSync(join(home, "director", "shop", "status.json"));
+  const result = run(home);
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /director-gate: /);
+});
