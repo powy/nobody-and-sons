@@ -485,6 +485,7 @@ test("DIR-S2b (review): in its loop, a roadmap typo while a session runs: said, 
     const log = readFileSync(join(home, ".agent-workflow", "logs", "shop", "director", "loop.log"), "utf8");
     assert.match(log, /started attempt 1/);
     assert.match(log, /a stop was requested: wrapped up/);
+    assert.match(log, /roadmap\.md: line 1: .*nothing starts until it is fixed/);
   } finally {
     child.kill("SIGKILL");
   }

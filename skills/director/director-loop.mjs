@@ -311,6 +311,7 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   const roadmap = parseRoadmap(readIfPresent(join(paths.folder, "roadmap.md")) ?? "");
   if (!roadmap.ok && once) throw new UsageError(`roadmap.md: ${roadmap.error}`);
   if (!parsedSettings.ok) console.error(`settings.json: ${parsedSettings.error}: nothing starts until it is fixed`);
+  if (!roadmap.ok) console.error(`roadmap.md: ${roadmap.error}: nothing starts until it is fixed`);
   const settings = parsedSettings.ok ? parsedSettings.settings : lastSettings;
   const stopRequested = existsSync(join(paths.folder, ".nbs-stop-requested"));
   const tasks = readTasks(paths.tasks);
@@ -333,10 +334,7 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   // A step that ends an attempt starts nothing: the next step does.
   if (settled.length > 0) return { state: "running", settings };
   if (!parsedSettings.ok) return { state: "idle", settings };
-  if (!roadmap.ok) {
-    console.error(`roadmap.md: ${roadmap.error}: nothing starts until it is fixed`);
-    return { state: "idle", settings };
-  }
+  if (!roadmap.ok) return { state: "idle", settings };
   return { state: nextStep(paths, project, dryRun, roadmap, tasks, settings), settings };
 };
 
