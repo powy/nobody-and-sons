@@ -2,7 +2,8 @@
 // child process on a free port of its loopback address, with its run files in a scratch folder (XDG_STATE_HOME).
 // Prerequisite: node on the PATH. Reads config/hosts/nbs-nobody-and-sons.json (read only); the only command run is
 // `nbs start sample --dry-run`, which changes nothing (libvirt unreachable or no VM: it stops with the reason, so
-// it never ends with exit 0 here, and no real run is ever offered: the tests rely on that). The path dry run → form →
+// it doesn't end with exit 0, and no real run is offered: the tests rely on that). On a machine that has an nbs-sample
+// VM (a test host leaves one, shut off), the dry run succeeds: the test that needs it to fail skips, saying so. The path dry run → form →
 // real run is not exercised here (no VM); see the slice's report.
 // Run: node --test "ops/**/*.integration.mjs"
 import { test, before, after } from "node:test";
@@ -236,9 +237,13 @@ test("UI-R9: a browser that leaves during a run stops neither the command nor th
   assert.equal(runsKept().length, before + 1);
 });
 
-test("UI-R7: a dry run that doesn't end with exit 0 offers no real run", { timeout: 60000 }, async () => {
+test("UI-R7: a dry run that doesn't end with exit 0 offers no real run", { timeout: 60000 }, async (t) => {
   const { port, cookie, token } = await login();
   const page = await call(port, { method: "POST", path: "/run", cookie, body: `action=start&target=sample&token=${token}`, headers: { origin: `http://${ADDRESS}:${port}`, "sec-fetch-site": "same-origin" } });
+  if (/exited with 0\b/.test(page.body)) {
+    assert.match(page.body, /name="real"/, "a dry run that ends with 0 offers the real run");
+    return t.skip("nbs-sample exists here, so its dry run succeeds: this case needs a machine without it");
+  }
   assert.match(page.body, /exited with [1-9]/);
   assert.doesNotMatch(page.body, /name="real"/);
 });
