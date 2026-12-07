@@ -156,15 +156,16 @@ test("HRLY-D9 (S3-B2): a copy that eats the free space is stopped while it runs;
   }
 });
 
-test("HRLY-D9: a copy that eats the free inodes (many empty files) is stopped while it runs", async () => {
+test("HRLY-D9: a copy that eats the free inodes (many empty files) is stopped while it runs", async (t) => {
   const { statfsSync } = await import("node:fs");
   const many = join(vmHome, ".agent-workflow/logs/shop/many");
-  for (let index = 0; index < 4000; index += 1) write(join(many, `f${index}`), "");
-  write(join(vmHome, "director/shop/after-the-inode-stop.md"), "not this pass\n");
   const stats = statfsSync(config.root);
+  if (stats.files === 0) return t.skip("no fixed inode count here (btrfs)");
+  for (let index = 0; index < 10000; index += 1) write(join(many, `f${index}`), "");
+  write(join(vmHome, "director/shop/after-the-inode-stop.md"), "not this pass\n");
   lines.length = 0;
   try {
-    // The floor is 1000 inodes under what is free now: met at the start, crossed while 4000 files arrive.
+    // The floor is 1000 inodes under what is free now: met at the start, crossed while 10 000 files arrive.
     const status = await pass({ now: new Date("2026-12-06T05:30:00Z"), minFreeInodes: stats.ffree - 1000, freeCheckMs: 5 });
     assert.match(lines.join("\n"), /shop not copied: agent-workflow-logs stopped, and the modules after it not copied: only \d+ inodes free/);
     assert.equal(existsSync(join(archive(), "state/after-the-inode-stop.md")), false);

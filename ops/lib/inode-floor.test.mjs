@@ -38,6 +38,14 @@ test("HRLY-D9: a VM can't fill the archive's filesystem with empty files: below 
   assert.equal(planVmCopy({ project: "shop", archive, stamp: "s", keys, facts: ready }).copies.length, 3);
 });
 
+test("HRLY-D9: unknown inodes, or none counted (btrfs), never stop the hourly copy", () => {
+  for (const freeInodes of [null, { free: 0, total: 0 }]) {
+    const plan = planVmCopy({ project: "shop", archive, stamp: "s", keys, facts: { ...ready, freeInodes } });
+    assert.equal(plan.error, undefined, JSON.stringify(freeInodes));
+    assert.equal(plan.copies.length, 3);
+  }
+});
+
 test("VM-D9: pull-vm-logs stops below the inode floor too", () => {
   const config = { hostName: "box", root: "/srv/nbs", libvirtPool: "scald", projects: [{ name: "shop", owner: "me", repo: "shop" }] };
   const facts = {
@@ -56,6 +64,9 @@ test("VM-D9: pull-vm-logs stops below the inode floor too", () => {
     historyPath: `${archive}/history/s`,
     historyExists: false,
   };
+  for (const freeInodes of [null, { free: 0, total: 0 }]) {
+    assert.ok(!planPullLogs(config, { ...facts, freeInodes }, "s").stops.some((stop) => /inode/.test(stop)), JSON.stringify(freeInodes));
+  }
   const plan = planPullLogs(config, facts, "s");
   assert.ok(plan.stops.some((stop) => /10 inodes free for \/srv\/nbs\/archive\/shop: at least 50000 needed/.test(stop)), plan.stops.join("\n"));
 });
