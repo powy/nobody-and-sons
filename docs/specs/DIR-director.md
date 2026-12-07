@@ -74,6 +74,9 @@ Each project VM works through its roadmap unattended, one task at a time by defa
 - DIR-D5 (by: me, 2026-12-08): review is continuous: a review document always ready per task, the user reviews when they choose; no fixed meeting time. Why: fixed meetings at 9:00 and 18:00 were temporary and stop the work for no reason. ADR: [ADR-0016](../adr/0016-continuous-review.md) (proposed)
 - DIR-D7 (by: me, 2026-12-08): unreviewed branches never stop the roadmap; the limit (20) only stops inventing new items when the roadmap is empty. Why: work the user asked for goes on; only unasked work waits for review. ADR: none
 - DIR-D8 (by: me, 2026-12-08): a "stop" item in the roadmap halts the director when it is next. Why: a simple way to tell the director to stop, by editing the roadmap. ADR: none
+- DIR-D9 (by: director, 2026-12-07, from S1, to confirm): an unknown settings key or an invalid value stops the gate and names it, instead of taking the default. Why: a typo (`fiveHour` for `fiveHourPercent`) would otherwise silently run with the default limit. ADR: none
+- DIR-D10 (by: director, 2026-12-07, from S1, to confirm): the sessions' `stream-json` outputs are kept in the VM's log folder (`~/.agent-workflow/logs/<project>/director/sessions/`), so the host pulls them with the other raw logs; the probe runs `claude -p` with the smallest model (`haiku`) and one turn. Why: the quota is per account whatever the model; the probe should cost as little as possible. ADR: none
+- DIR-D11 (by: director, 2026-12-07, from S1, to confirm): the weekly pace counts whole hours since the reset (59 minutes into an hour count as the hour before), and the gate says when each limit frees: the window's reset, or the first whole hour at which the pace passes the week's use. "Below the pace" means 0 % used still holds in the first hour after a weekly reset. Why: DIR-Q8's default, on the cautious side; the time lets the loop sleep until then. ADR: none
 - DIR-D6 (by: me, 2026-12-08): our own director, not an external runner, for now. Why: one task at a time uses none of an external runner's parallel work, and it would bring its own branch names, state folders and control channel. ADR: none
 
 ## Rejected alternatives
@@ -101,7 +104,12 @@ The gate comes first: it is small, read-only, settles DIR-Q1 (where the quota da
 
 ## Contracts
 
-- The director's settings file (DIR-R1): keys and defaults (S1).
+- The director's settings file (DIR-R1, S1): `~/director/<project>/settings.json`, every key optional:
+  `{ "quota": { "fiveHourPercent": 80, "weekPercent": 80, "weeklyPacePercentPerDay": 18 }, "maxConcurrentTasks": 1, "keepGoing": false, "unreviewedLimit": 20 }`.
+  Percentages are numbers from 0 to 100; `maxConcurrentTasks` a whole number from 1; `unreviewedLimit` a whole number from 0. An invalid value or an unknown key stops the gate (exit 2) and names the key (DIR-D9).
+- Where the gate reads the quota (DIR-R2, S1): the `stream-json` output of every director session, one file per session in `~/.agent-workflow/logs/<project>/director/sessions/` (raw logs, pulled by the hourly copy, never deleted). The latest session is the file changed last; its last `rate_limit_event` counts, timed by its `written_at` (or the file's last change). The probe session is saved there too, as `<UTC stamp>-probe.jsonl` (DIR-D10).
+- `director-gate [--dry-run] [project]` (S1): prints `go`, or `wait` and each limit that holds with the time it frees; exit 0 go, 1 wait, 2 usage or settings error. `--dry-run` never runs the probe and never writes the status file. The project is the only folder of `~/director/` when not named.
+- The status file (DIR-R13, S1): `~/director/<project>/status.json`: `updatedAt`, `state` (`ready` or `waiting-for-quota` in S1; S2 adds the task states), `gate` (`go`, `holds`: `limit` = `five-hour`, `week`, `weekly-pace`, `subscription` or `no-data`, with `usedPercent`, `limitPercent`, `freesAt`), `quota` (`observedAt`, `fiveHour`, `week` with `pacePercent`), or `null` without data.
 - `roadmap.md` and `suggestions.md` formats (S2, S4).
 - Task state files and the status file (S2, S1).
 - The stop request of `nbs director stop` (CMD-S5) reused as is.

@@ -1,0 +1,47 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { gateStatus, gateReport } from "./status.mjs";
+
+const now = new Date("2026-12-09T01:00:00Z");
+const quota = {
+  status: "allowed",
+  fiveHour: { usedPercent: 81, resetsAt: Date.parse("2026-12-09T03:00:00Z") / 1000 },
+  week: { usedPercent: 30, resetsAt: Date.parse("2026-12-14T01:00:00Z") / 1000 },
+  observedAt: new Date("2026-12-09T00:58:00Z"),
+};
+const holding = {
+  go: false,
+  holds: [{ limit: "five-hour", usedPercent: 81, limitPercent: 80, freesAt: new Date("2026-12-09T03:00:00Z") }],
+  weeklyPacePercent: 36,
+};
+
+test("DIR-R13: the status file holds the state, the quota and the limit that holds the work back, and the step's time", () => {
+  assert.deepEqual(gateStatus(holding, quota, now), {
+    updatedAt: "2026-12-09T01:00:00.000Z",
+    state: "waiting-for-quota",
+    gate: {
+      go: false,
+      holds: [{ limit: "five-hour", usedPercent: 81, limitPercent: 80, freesAt: "2026-12-09T03:00:00.000Z" }],
+    },
+    quota: {
+      observedAt: "2026-12-09T00:58:00.000Z",
+      fiveHour: { usedPercent: 81, resetsAt: "2026-12-09T03:00:00.000Z" },
+      week: { usedPercent: 30, resetsAt: "2026-12-14T01:00:00.000Z", pacePercent: 36 },
+    },
+  });
+});
+
+test("DIR-R13: going ahead is the state 'ready'; no data leaves the quota out", () => {
+  const status = gateStatus({ go: false, holds: [{ limit: "no-data" }], weeklyPacePercent: undefined }, undefined, now);
+  assert.equal(status.state, "waiting-for-quota");
+  assert.equal(status.quota, null);
+  assert.equal(gateStatus({ go: true, holds: [], weeklyPacePercent: 36 }, quota, now).state, "ready");
+});
+
+test("DIR-R2: the report says go, or each limit that holds and when it frees", () => {
+  assert.match(gateReport({ go: true, holds: [], weeklyPacePercent: 36 }, quota), /^go\b/m);
+  const text = gateReport(holding, quota);
+  assert.match(text, /^wait\b/m);
+  assert.match(text, /5-hour window: 81 % used, limit 80 %, frees at 2026-12-09T03:00:00Z/);
+  assert.match(gateReport({ go: false, holds: [{ limit: "no-data" }] }, undefined), /no quota data/);
+});
