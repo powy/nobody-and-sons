@@ -8,6 +8,9 @@ import { AGENT, TEST_HOST_MARKER } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
 import { HOST_ALIAS, vmName, vmSshOptions } from "./vm-content.mjs";
 import { LOG_SERVE_CONFIG_PATH, LOG_SERVE_PATH, logKeyAuthorizedLines, logServeConfig, logServeScript } from "./log-serve.mjs";
+import { MANAGED_SETTINGS } from "./base-image-content.mjs";
+import { GUARD_CHECK_COMMAND, GUARD_DECISIONS, TRUST_ANSWERS, removeBlockReadsCommand, trustCheckCommand, trustFoldersCommand } from "./vm-claude-settings.mjs";
+import { directorFolder, goalsPath, initDirectorRepoScript, writeDefaultGoalsScript } from "./director-goals.mjs";
 import { keyComment, logKeyPaths } from "./vm-log-key-plan.mjs";
 
 export const REQUIRED_TOOLS = ["virsh", "ssh", "ssh-keygen", "ssh-add", "rsync"];
@@ -41,6 +44,11 @@ const TIMEOUT_MINUTES = {
   testHostMarker: 1,
   installLogServe: 1,
   authorizeLogKeys: 1,
+  writeManagedSettings: 1,
+  removeBlockReads: 1,
+  writeDefaultGoals: 1,
+  initDirectorRepo: 1,
+  trustFolders: 1,
 };
 
 /** DEV-R4: what a test-host VM needs to run the factory's scripts (x86 hosts: qemu-system-x86). */
@@ -166,6 +174,11 @@ export const probeScript = ({ project, hostAddress, testHost = false }) =>
     `echo "mise-missing=$( (cd "$r" 2>/dev/null && out=$(mise ls --missing 2>/dev/null) && [ -z "$out" ]) && echo no || echo yes)"`,
     `echo "kit=$(yn test -f "$r/AGENTS.md")"`,
     ...logCopyProbeLines(project),
+    ...claudeSettingsProbeLines(project),
+    // VM-R12: the director's goals.md, a link counted as there (never written through).
+    `echo "director-goals=$(yn sh -c '[ -e "$HOME/director/${project}/goals.md" ] || [ -L "$HOME/director/${project}/goals.md" ]')"`,
+    // VM-R14: the director's folder is a git repo (made whole or not at all: a .git there is a complete one).
+    `echo "director-repo=$(yn sh -c '[ -e "$HOME/director/${project}/.git" ] || [ -L "$HOME/director/${project}/.git" ]')"`,
     ...(testHost ? testHostProbeLines() : []),
   ].join("\n");
 
@@ -175,6 +188,25 @@ const logCopyProbeLines = (project) => [
   `echo "log-serve=$(cat ${LOG_SERVE_PATH} ${LOG_SERVE_CONFIG_PATH} 2>/dev/null | sha256sum | cut -d ' ' -f 1)"`,
   `echo "log-keys=$(grep -E ${shellQuote(markedLinePattern(project))} "$HOME/.ssh/authorized_keys" 2>/dev/null | LC_ALL=C sort | sha256sum | cut -d ' ' -f 1)"`,
 ];
+
+// VM-R11: the managed settings' hash (of nothing when missing), whether the dotfiles' read restriction is in the
+// agent's settings, and env-guard's unattended answer (GUARD_DECISIONS; it only reads). VM-R15: whether the project's
+// folders are trusted (TRUST_ANSWERS; it only reads).
+const claudeSettingsProbeLines = (project) => [
+  `echo "claude-managed=$(cat ${MANAGED_SETTINGS_PATH} 2>/dev/null | sha256sum | cut -d ' ' -f 1)"`,
+  `echo "claude-block-reads=$(yn grep -q blockReadsOutsideWorkingDirectories "$HOME/.claude/settings.json")"`,
+  `echo "claude-guard=$(${GUARD_CHECK_COMMAND})"`,
+  `echo "claude-trust=$(${trustCheckCommand(CLAUDE_STATE_PATH, trustedFolders(project))})"`,
+];
+
+/** VM-R15: Claude Code's per-user state, where folders are trusted. */
+const CLAUDE_STATE_PATH = `${AGENT_HOME}/.claude.json`;
+
+/** VM-R15: the folders Claude starts in, trusted in advance: the checkout and the director's folder. */
+const trustedFolders = (project) => [vmRepoDir(project), directorFolder(project)];
+
+/** IMG-R12, VM-R11: Claude Code's managed settings, root's, above the user's. */
+const MANAGED_SETTINGS_PATH = "/etc/claude-code/managed-settings.json";
 
 /** HRLY-R9: the authorized_keys lines provision-vm manages end with the key's comment (keyComment). */
 const markedLinePattern = (project) => ` ${keyComment(project)}$`;
@@ -202,9 +234,9 @@ const testHostProbeLines = () => [
   `echo "th-marker=$(yn test -f ${TEST_HOST_MARKER})"`,
 ];
 
-const PROBE_BOOLEANS = { repo: "repo", "mise-config": "miseConfig", "mise-missing": "miseMissing", kit: "kit" };
-/** HRLY-R9: hashes from the probe. */
-const PROBE_HASHES = { "log-serve": "logServe", "log-keys": "logKeys" };
+const PROBE_BOOLEANS = { repo: "repo", "mise-config": "miseConfig", "mise-missing": "miseMissing", kit: "kit", "claude-block-reads": "claudeBlockReads", "director-goals": "directorGoals", "director-repo": "directorRepo" };
+/** HRLY-R9, VM-R11: hashes from the probe. */
+const PROBE_HASHES = { "log-serve": "logServe", "log-keys": "logKeys", "claude-managed": "claudeManaged" };
 const HASH_VALUE = /^[0-9a-f]{64}$/;
 /** VM-D16: values read from the VM are printed later: printable ASCII only, and short. */
 const PRINTABLE_VALUE = /^[\x20-\x7e]{0,500}$/;
@@ -220,7 +252,7 @@ const TEST_HOST_VALUES = {
 };
 
 /** One line of the probe's answer: one of its keys, then its value. */
-const PROBE_LINE = new RegExp(`^(${["origin", "host", ...Object.keys(PROBE_BOOLEANS), ...Object.keys(PROBE_HASHES), ...Object.keys(TEST_HOST_VALUES)].join("|")})=(.*)$`);
+const PROBE_LINE = new RegExp(`^(${["origin", "host", "claude-guard", "claude-trust", ...Object.keys(PROBE_BOOLEANS), ...Object.keys(PROBE_HASHES), ...Object.keys(TEST_HOST_VALUES)].join("|")})=(.*)$`);
 
 /** The test-host part of the probe's answer: null when it has no `th-` line (not a test host). */
 const parseTestHost = (pairs) => {
@@ -259,19 +291,21 @@ export const parseProbe = (text) => {
       .filter(Boolean)
       .map((match) => [match[1], match[2].trim()]),
   );
-  const missing = ["origin", "host", ...Object.keys(PROBE_BOOLEANS), ...Object.keys(PROBE_HASHES)].filter((key) => !(key in pairs));
+  const missing = ["origin", "host", "claude-guard", "claude-trust", ...Object.keys(PROBE_BOOLEANS), ...Object.keys(PROBE_HASHES)].filter((key) => !(key in pairs));
   if (missing.length) return { ok: false, error: `the VM's answer lacks ${missing.join(", ")}` };
   const invalid = [
     ...Object.keys(PROBE_BOOLEANS).filter((key) => !["yes", "no"].includes(pairs[key])),
     ...["origin", "host"].filter((key) => !PRINTABLE_VALUE.test(pairs[key])),
     ...Object.keys(PROBE_HASHES).filter((key) => !HASH_VALUE.test(pairs[key])),
+    ...(GUARD_DECISIONS.includes(pairs["claude-guard"]) ? [] : ["claude-guard"]),
+    ...(TRUST_ANSWERS.includes(pairs["claude-trust"]) ? [] : ["claude-trust"]),
   ];
   if (invalid.length) return { ok: false, error: `the VM's answer has unexpected values for ${invalid.join(", ")}` };
   const testHost = parseTestHost(pairs);
   if (!testHost.ok) return testHost;
   const booleans = Object.fromEntries(Object.entries(PROBE_BOOLEANS).map(([key, name]) => [name, pairs[key] === "yes"]));
   const hashes = Object.fromEntries(Object.entries(PROBE_HASHES).map(([key, name]) => [name, pairs[key]]));
-  return { ok: true, value: { ...booleans, origin: pairs.origin, hostKey: pairs.host, testHost: testHost.value, ...hashes } };
+  return { ok: true, value: { ...booleans, origin: pairs.origin, hostKey: pairs.host, testHost: testHost.value, ...hashes, claudeGuard: pairs["claude-guard"], claudeTrust: pairs["claude-trust"] } };
 };
 
 /** VM-R9: Claude answered the check: the last non-empty line is "OK" (a trailing period allowed). */
@@ -335,6 +369,9 @@ export const planProvisionVm = (config, facts) => {
   if (testHost.stops.length) return { ...emptyPlan(), stops: testHost.stops };
   const logCopy = planLogCopy(facts);
   if (logCopy.stops.length) return { ...emptyPlan(), stops: logCopy.stops };
+  const settings = planClaudeSettings(facts);
+  const goals = planDefaultGoals(facts);
+  const repo = planDirectorRepo(facts);
   const checkout = planCheckout(config, project, facts);
   // On a test host, a checkout problem skips only the checkout steps (DEV-D3): the test-host steps don't depend on it,
   // and the checkout is left as it is, as VM-R7 requires. A plain VM stops, as before.
@@ -342,10 +379,58 @@ export const planProvisionVm = (config, facts) => {
   if (checkout.problem && !skipped) return { ...emptyPlan(), stops: [checkout.problem] };
   return {
     ...emptyPlan(),
-    actions: [...testHost.actions, ...logCopy.actions, ...(skipped ? [] : checkout.actions), vmAction("checkClaude", facts, { script: `claude -p 'Reply with the single word OK.'` })],
-    notes: [...testHost.notes, ...logCopy.notes, ...(skipped ? [`checkout steps skipped: ${checkout.problem}`] : checkout.notes)],
+    actions: [...testHost.actions, ...logCopy.actions, ...settings.actions, ...goals.actions, ...repo.actions, ...(skipped ? [] : checkout.actions), vmAction("checkClaude", facts, { script: `claude -p 'Reply with the single word OK.'` })],
+    notes: [...testHost.notes, ...logCopy.notes, ...settings.notes, ...goals.notes, ...repo.notes, ...(skipped ? [`checkout steps skipped: ${checkout.problem}`] : checkout.notes)],
   };
 };
+
+/**
+ * VM-R11: the factory's Claude settings (IMG-R15) in an existing VM: the managed settings as the image writes them
+ * (no final newline), the dotfiles' read restriction removed as agent; env-guard not denying unattended is a note
+ * (IMG-D5: the dotfiles are the user's). VM-R15: the checkout and the director's folder trusted in ~/.claude.json, as
+ * agent; a file that can't be used is a note.
+ */
+const planClaudeSettings = (facts) => {
+  const { probe } = facts;
+  const managed = MANAGED_SETTINGS.trim();
+  const folders = trustedFolders(facts.projectName);
+  const guard = probe.claudeGuard === "deny"
+    ? []
+    : [`env-guard in ${vmName(facts.projectName)} answers ${probe.claudeGuard} unattended${GUARD_DETAIL[probe.claudeGuard] ?? ""} (IMG-D5): bring kit/agent-setup/core/bin/env-guard.mjs into your dotfiles (dot_agent-workflow/bin/env-guard.mjs), apply them in the VM, then run provision-vm again (applying them puts the read restriction back)`];
+  return {
+    actions: [
+      ...(probe.claudeManaged === sha256(managed) ? [] : [vmAction("writeManagedSettings", facts, { path: MANAGED_SETTINGS_PATH, script: writeManagedSettingsScript(managed) })]),
+      ...(probe.claudeBlockReads ? [vmAction("removeBlockReads", facts, { path: `${AGENT_HOME}/.claude/settings.json`, script: removeBlockReadsCommand(`${AGENT_HOME}/.claude/settings.json`) })] : []),
+      ...(probe.claudeTrust === "no" ? [vmAction("trustFolders", facts, { path: CLAUDE_STATE_PATH, folders, script: trustFoldersCommand(CLAUDE_STATE_PATH, folders) })] : []),
+    ],
+    notes: [
+      ...guard,
+      ...(probe.claudeTrust === "error" ? [`~/.claude.json in ${vmName(facts.projectName)} can't be read as a JSON object, or is a link: fix it by hand (as agent), then run provision-vm again; until then Claude asks whether ${folders.join(" and ")} are trusted (VM-R15)`] : []),
+    ],
+  };
+};
+
+/** VM-R14: the director's folder made a git repo when it has none, as agent; the director commits it from then on. */
+const planDirectorRepo = (facts) => {
+  if (facts.probe.directorRepo) return { actions: [], notes: [] };
+  return { actions: [vmAction("initDirectorRepo", facts, { path: directorFolder(facts.projectName), script: initDirectorRepoScript(facts.projectName) })], notes: [] };
+};
+
+/** VM-R12: the director's default goals.md when there is none, written as agent; the user's is never touched. */
+const planDefaultGoals = (facts) => {
+  const project = facts.projectName;
+  if (facts.probe.directorGoals) return { actions: [], notes: [] };
+  return {
+    actions: [vmAction("writeDefaultGoals", facts, { path: goalsPath(project), script: writeDefaultGoalsScript(project) })],
+    notes: [`write the director's goals in ${vmName(project)}:~/director/${project}/goals.md (the default written here has none: the director has nothing to do until then)`],
+  };
+};
+
+const GUARD_DETAIL = { missing: " (no ~/.agent-workflow/bin/env-guard.mjs)", error: " (it failed or printed something else)" };
+
+// VM-R11: base64 through the shell (no quoting), installed root 644 in one step.
+const writeManagedSettingsScript = (content) =>
+  `t=$(mktemp) && printf %s ${Buffer.from(content).toString("base64")} | base64 -d > "$t" && sudo -n install -d -m 755 /etc/claude-code && sudo -n install -m 644 -o root -g root "$t" ${MANAGED_SETTINGS_PATH}; s=$?; rm -f "$t"; [ "$s" -eq 0 ] || exit 1`;
 
 /**
  * VM-R7: the steps that clone the project, install its runtimes and the kit, or the problem that prevents them.

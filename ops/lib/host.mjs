@@ -25,7 +25,7 @@ import {
 } from "node:fs";
 import { join } from "node:path";
 import { engineDigest, engineFolders } from "./engine.mjs";
-import { FACTORY, FACTORY_HOME, nodeReleaseFolder, nodeReleaseUrl } from "./layout.mjs";
+import { FACTORY, FACTORY_HOME, LIBVIRT_URI, nodeReleaseFolder, nodeReleaseUrl } from "./layout.mjs";
 import { describeAction, octal } from "./plan.mjs";
 import { LOG_SERVE_CHECK_ANSWER } from "./log-serve.mjs";
 import { logKeySshArgs, publicKeyLine } from "./vm-log-key-plan.mjs";
@@ -194,6 +194,9 @@ const replaceFile = (action) => {
   renameSync(temporary, action.path);
 };
 
+// HOST-R14: one virsh command on libvirt's system connection, its output shown.
+const virshCommand = (...args) => run("virsh", ["--connect", LIBVIRT_URI, ...args]);
+
 // HRLY-D4: root reads the user's checkout: only regular files, never through a link, the file's own or a folder's
 // on the way (a link could pull any file root can read into a folder readable by all). The copy must match the
 // planned digest, or nothing is switched.
@@ -295,6 +298,12 @@ export const applyAction = async (action) => {
       return run("usermod", ["--shell", action.shell, action.name]);
     case "appendLine":
       return appendLine(action);
+    case "definePool":
+      return virshCommand("pool-define-as", action.name, "dir", "--target", action.target);
+    case "startPool":
+      return virshCommand("pool-start", action.name);
+    case "autostartPool":
+      return virshCommand("pool-autostart", action.name);
     case "createDir":
       mkdirSync(action.path, { mode: action.mode });
       return setOwnerMode(action);

@@ -10,13 +10,18 @@ export const HOURLY_TIMER = "nbs-hourly.timer";
 
 /**
  * HRLY-R5: the service, oneshot as factory, limited in time, sandboxed: only the factory's root folder writable,
- * nothing shared with the host (devices, IPC), no network (S1 reads local repos only; S3 will open what it needs).
+ * nothing shared with the host (devices, IPC). HRLY-D10: its network reaches only the VMs' subnet (the copy) and local
+ * sockets (libvirt's, for their state); with no VM network known, no network at all. A VM sends what the copy writes:
+ * one file is capped by the kernel, memory and processes too, and new files are 640/750.
+ * @param {{hostName: string, root: string}} config
+ * @param {string|null} vmNetwork the addresses the service may reach (the VMs' subnet without the host's own address,
+ *   hourly-copy.mjs excludeAddress, space-separated), or null
  */
-export const hourlyServiceUnit = (config) =>
+export const hourlyServiceUnit = (config, vmNetwork) =>
   [
     "# Written by ops/install-host.mjs (docs/specs/HRLY-hourly-service.md): changes are replaced at its next run.",
     "[Unit]",
-    "Description=nbs hourly pass: the review queue (to-review.md)",
+    "Description=nbs hourly pass: the review queue (to-review.md) and the copy of the VMs' logs",
     "",
     "[Service]",
     "Type=oneshot",
@@ -30,12 +35,22 @@ export const hourlyServiceUnit = (config) =>
     "PrivateTmp=yes",
     "PrivateDevices=yes",
     "PrivateIPC=yes",
-    "PrivateNetwork=yes",
+    ...(vmNetwork ? ["IPAddressDeny=any", `IPAddressAllow=${vmNetwork}`, "RestrictAddressFamilies=AF_UNIX AF_INET"] : ["PrivateNetwork=yes"]),
     "ProtectKernelTunables=yes",
     "ProtectKernelModules=yes",
     "ProtectControlGroups=yes",
     "RestrictSUIDSGID=yes",
     "CapabilityBoundingSet=",
+    "RestrictNamespaces=yes",
+    "LockPersonality=yes",
+    "SystemCallArchitectures=native",
+    "UMask=0027",
+    "MemoryMax=1G",
+    // Out of memory, the kernel kills the largest process (rsync and its file list), not the pass: the others go on.
+    "OOMPolicy=continue",
+    "TasksMax=64",
+    // Above the copy's 200 MB per file (HRLY-D9), checked by the kernel, rsync's temporary files included.
+    "LimitFSIZE=210M",
     `ReadWritePaths=${config.root}`,
     "",
   ].join("\n");
@@ -80,12 +95,13 @@ const planEngine = (repoDir, engine) => {
  * @param {string} repoDir the checkout install-host runs from
  * @param {{engine: {files: Array<{path: string, content: string}>, notFolders: string[], link: {exists: boolean,
  *   isSymlink?: boolean, target?: string}, folderExists: boolean, notRegular: string[]}, units: {service: string|null, timer: string|null},
- *   timer: {enabled: boolean, active: boolean}}} facts files: the checkout's engine files; notFolders: `ops` or
+ *   timer: {enabled: boolean, active: boolean}, vmNetwork: string|null}} facts vmNetwork: the VMs' subnet (HRLY-D10); files: the checkout's engine files; notFolders: `ops` or
  *   `config` when not a real folder; notRegular: entries under them that are neither file nor folder (links); link: /opt/nbs/engine as observed; folderExists: the folder of this digest
  */
 export const planHourlyService = (config, repoDir, facts) => {
-  const units = combinePlans(planRootTextFile(HOURLY_SERVICE_PATH, hourlyServiceUnit(config), facts.units.service), planRootTextFile(HOURLY_TIMER_PATH, hourlyTimerUnit(), facts.units.timer));
+  const units = combinePlans(planRootTextFile(HOURLY_SERVICE_PATH, hourlyServiceUnit(config, facts.vmNetwork), facts.units.service), planRootTextFile(HOURLY_TIMER_PATH, hourlyTimerUnit(), facts.units.timer));
   const reload = units.actions.length ? { ...emptyPlan(), actions: [{ type: "daemonReload" }] } : emptyPlan();
   const timer = facts.timer.enabled && facts.timer.active ? emptyPlan() : { ...emptyPlan(), actions: [{ type: "enableTimer", unit: HOURLY_TIMER }] };
-  return combinePlans(planEngine(repoDir, facts.engine), units, reload, timer);
+  const waits = facts.vmNetwork ? emptyPlan() : { ...emptyPlan(), notes: ["libvirt network default has no IPv4 subnet (virsh net-dumpxml default): the hourly pass keeps no network, so its copy of the VMs' logs waits for it (run install-host again once it exists)"] };
+  return combinePlans(planEngine(repoDir, facts.engine), units, reload, timer, waits);
 };

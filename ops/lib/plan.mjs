@@ -19,6 +19,9 @@ export const combinePlans = (...plans) => ({
 
 /** A file mode as octal digits (`644`). */
 export const octal = (mode) => mode.toString(8);
+
+/** Bytes as GiB with one decimal for printed plans and messages; under 1 GiB, in MiB (a seed or a log). */
+export const gib = (bytes) => (bytes < 2 ** 30 ? `${Math.ceil(bytes / 2 ** 20)} MiB` : `${(bytes / 2 ** 30).toFixed(1)} GiB`);
 const ownership = ({ owner, group, mode }) => `${owner}:${group} ${octal(mode)}`;
 
 /**
@@ -65,6 +68,12 @@ export const describeAction = (action) => {
       return `set the login shell of ${action.name} to ${action.shell}`;
     case "appendLine":
       return `add ${action.line} to ${action.path}`;
+    case "definePool":
+      return `define libvirt pool ${action.name}: virsh pool-define-as ${action.name} dir --target ${action.target}`;
+    case "startPool":
+      return `start libvirt pool ${action.name}: virsh pool-start ${action.name}`;
+    case "autostartPool":
+      return `start libvirt pool ${action.name} at boot: virsh pool-autostart ${action.name}`;
     case "createDir":
       return `create directory ${action.path} (${ownership(action)})`;
     case "createFile":
@@ -118,7 +127,7 @@ export const describeAction = (action) => {
     case "pullFromVm":
       return `copy from ${action.name}: rsync ${action.args.map((arg) => (/[\s"]/.test(arg) ? `"${arg}"` : arg)).join(" ")}`;
     case "defineVm":
-      return `define VM ${action.name} (${action.vcpus} vCPU, ${action.memoryMiB} MiB, host CPU (${action.cpu}), ${action.autostart ? "starts with the host" : "doesn't start with the host"}) on ${action.disk} with seed ${action.seedIso}, and boot it`;
+      return `define VM ${action.name} (${action.vcpus} vCPU, ${action.memoryMiB} MiB, host CPU (${action.cpu}), interface filtered by ${action.filter} (address learned from DHCP), ${action.autostart ? "starts with the host" : "doesn't start with the host"}) on ${action.disk} with seed ${action.seedIso}, and boot it`;
     case "waitForVm":
       return `wait until ${action.name} answers over SSH (at most ${action.timeoutMinutes} min), record its host key in ${action.knownHostsFile}, save its push key's public half to ${action.pushKeyFile}`;
     case "trustHost":
@@ -141,6 +150,16 @@ export const describeAction = (action) => {
       return `write ${action.path} in ${action.name} (keeps agent's SSH) and ${action.socketPath} (ReusePort), check the SSH settings with sshd -t, then restart its SSH server`;
     case "testHostMarker":
       return `mark ${action.name} as a test host: ${action.path}`;
+    case "initDirectorRepo":
+      return `make the director's folder ${action.path} in ${action.name} a git repo (its own identity, a first commit of what it holds; the director commits it from then on)`;
+    case "writeDefaultGoals":
+      return `write the director's default ${action.path} in ${action.name} (no goal yet; never over an existing file)`;
+    case "writeManagedSettings":
+      return `write Claude's managed settings ${action.path} in ${action.name} (root, 644): no permission prompts, unattended`;
+    case "trustFolders":
+      return `trust ${action.folders.join(" and ")} in advance in ${action.path} in ${action.name}, as agent (no folder-trust prompt, VM-R15)`;
+    case "removeBlockReads":
+      return `remove the read restriction (blockReadsOutsideWorkingDirectories) from ${action.path} in ${action.name}, as agent`;
     case "installLogServe":
       return `install the log copy's read-only command ${action.path} and its rsync settings ${action.configPath} in ${action.name} (root)`;
     case "authorizeLogKeys":
@@ -186,7 +205,13 @@ export const describeAction = (action) => {
     case "removeTreeAsFactory":
       return `delete the folder ${action.path} and everything in it, as factory`;
     case "publishImage":
-      return `if the status disk says ${action.successMarker}: flatten into ${action.target} (read-only) with ${action.manifestPath}, refresh pool ${action.pool}`;
+      return `if the status disk says ${action.successMarker}: flatten into ${action.target} (read-only) with ${action.manifestPath}, remove the build's disk and seed, refresh pool ${action.pool}`;
+    case "removeImageFiles":
+      return `remove build ${action.stamp} (${gib(action.bytes)}): ${action.paths.join(", ")}`;
+    case "refreshPool":
+      return `refresh libvirt pool ${action.pool}`;
+    case "checkFreeSpace":
+      return `check that ${action.path} has ${gib(action.needBytes)} free, else stop before the build`;
     default:
       throw new Error(`unknown action type: ${action.type}`);
   }
