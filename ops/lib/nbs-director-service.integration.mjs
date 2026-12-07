@@ -1,6 +1,7 @@
 // Integration test of the clean stop of the director's loop service (spec docs/specs/DIR-director.md, Contracts, "The
 // loop service"; docs/specs/CMD-user-commands.md, CMD-R15, CMD-R12): the real script, run by bash, against a stub
-// systemctl on the PATH (it records its calls and answers the unit's state), then against the real loop.
+// systemctl on the PATH (it records its calls and answers the unit's state), then against the real loop; the probe and
+// the launcher nbs-director against stub systemctl and tmux (the unit template's path given by the test).
 // Prerequisite: bash, git, node. Changes nothing outside the scratch folder.
 // Run: node --test ops/lib/nbs-director-service.integration.mjs
 import { test, after } from "node:test";
@@ -9,7 +10,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cleanStopServiceScript, parseWrappedUp } from "./nbs-vm-plan.mjs";
+import { cleanStopServiceScript, parseVmProbe, parseWrappedUp, vmProbeScript } from "./nbs-vm-plan.mjs";
 
 const scratch = mkdtempSync(join(tmpdir(), "nbs-director-service-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -119,4 +120,89 @@ test("CMD-R15, DIR-R12: against the real loop: the stop request is answered by t
   loop.kill("SIGKILL");
   assert.equal(parseWrappedUp(result.stdout), true, result.stdout + result.stderr);
   assert.ok(Date.now() - started < 20_000, "answered without waiting out the loop's pause");
+});
+
+// The probe, run by bash: the director's state from the unit on a VM with the service, from tmux otherwise.
+const PROBE_SYSTEMCTL = `#!/bin/bash
+echo "XDG_RUNTIME_DIR=\${XDG_RUNTIME_DIR:-} $*" >> "$HOME/systemctl.calls"
+if [ "$1" = --user ] && [[ "$*" == *"-p ActiveState"* ]]; then cat "$HOME/unit-state"; fi
+exit 0
+`;
+const TMUX = `#!/bin/bash
+echo "$*" >> "$HOME/tmux.calls"
+[ "$1" = has-session ] && exit "$(cat "$HOME/tmux-has" 2>/dev/null || echo 1)"
+exit 0
+`;
+const probeHome = (name, { state, template }) => {
+  const home = join(scratch, name);
+  mkdirSync(join(home, "bin"), { recursive: true });
+  writeFileSync(join(home, "bin", "systemctl"), PROBE_SYSTEMCTL, { mode: 0o755 });
+  writeFileSync(join(home, "bin", "tmux"), TMUX, { mode: 0o755 });
+  if (state) writeFileSync(join(home, "unit-state"), `${state}\n`);
+  if (template) writeFileSync(join(home, "template.service"), "[Service]\n");
+  return home;
+};
+const runProbe = (home, unitTemplate) =>
+  spawnSync("bash", ["-c", vmProbeScript("shop", { unitTemplate })], { encoding: "utf8", env: env(home), timeout: 30_000 });
+
+test("CMD-R15: the probe on a VM with the service: the director runs while its unit is active, activating or deactivating; tmux not asked", () => {
+  for (const [state, running] of [["active", true], ["activating", true], ["deactivating", true], ["inactive", false], ["failed", false]]) {
+    const home = probeHome(`probe-${state}`, { state, template: true });
+    const result = runProbe(home, join(home, "template.service"));
+    assert.equal(result.status, 0, result.stderr);
+    const facts = parseVmProbe(result.stdout);
+    assert.equal(facts.ok, true, result.stdout);
+    assert.equal(facts.value.service, true);
+    assert.equal(facts.value.director, running, `${state}: ${result.stdout}`);
+    assert.equal(existsSync(join(home, "tmux.calls")), false, "tmux not asked");
+    const userCalls = calls(home).split("\n").filter((line) => line.includes(" --user "));
+    assert.ok(userCalls.length > 0);
+    for (const line of userCalls) assert.ok(line.startsWith(`XDG_RUNTIME_DIR=/run/user/${uid} `), line);
+  }
+});
+
+test("CMD-R15: the probe on a VM without the service asks tmux, as before", () => {
+  const home = probeHome("probe-tmux", {});
+  writeFileSync(join(home, "tmux-has"), "0");
+  const result = runProbe(home, join(home, "no-such.service"));
+  const facts = parseVmProbe(result.stdout);
+  assert.equal(facts.value.service ?? false, false);
+  assert.equal(facts.value.director, true);
+  assert.match(readFileSync(join(home, "tmux.calls"), "utf8"), /has-session -t =director-shop/);
+});
+
+test("CMD-R15: the probe's default unit template is the image's", () => {
+  assert.match(vmProbeScript("shop"), /test -f \/etc\/systemd\/user\/nbs-director@\.service/);
+});
+
+// The launcher nbs-director (VM-D8): on a VM with the service it starts nothing.
+const launcher = new URL("../../skills/director/nbs-director", import.meta.url).pathname;
+const launcherHome = (name, template) => {
+  const home = probeHome(name, { state: "active", template });
+  mkdirSync(join(home, "shop", ".git"), { recursive: true });
+  mkdirSync(join(home, "director", "shop"), { recursive: true });
+  writeFileSync(join(home, "director", "shop", "goals.md"), "# Goals\n");
+  writeFileSync(join(home, "bin", "claude"), `#!/bin/bash\necho started >> "$HOME/claude.calls"\n`, { mode: 0o755 });
+  return home;
+};
+const runLauncher = (home, template) =>
+  spawnSync("bash", [launcher, "shop"], { encoding: "utf8", env: { ...env(home), NBS_DIRECTOR_UNIT_TEMPLATE: template }, timeout: 30_000 });
+
+test("CMD-R15: nbs-director on a VM with the service starts nothing: it shows the unit and how to follow it", () => {
+  const home = launcherHome("launcher-service", true);
+  const result = runLauncher(home, join(home, "template.service"));
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /journalctl --user -fu nbs-director@shop/);
+  assert.match(calls(home), /--user .*nbs-director@shop/);
+  assert.equal(existsSync(join(home, "tmux.calls")), false, "no tmux session");
+  assert.equal(existsSync(join(home, "claude.calls")), false, "no claude");
+});
+
+test("CMD-R15: nbs-director on a VM without the service starts the tmux director, as before", () => {
+  const home = launcherHome("launcher-tmux", false);
+  const result = runLauncher(home, join(home, "no-such.service"));
+  assert.equal(result.status, 0, result.stderr);
+  const tmux = readFileSync(join(home, "tmux.calls"), "utf8");
+  assert.match(tmux, /new-session -d -s director-shop/);
+  assert.match(tmux, /send-keys -t =director-shop: claude '\/loop \/director' Enter/);
 });

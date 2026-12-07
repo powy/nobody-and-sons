@@ -375,7 +375,8 @@ test("DIR-S2a (review): one loop per project: a live loop's lock refuses a secon
   assert.equal(existsSync(lock), false, "released at exit");
 });
 
-// DIR-S2b: the loop as its service runs it (no --once), from S2a's review.
+// DIR-S2b: the loop as its service runs it (no --once), from S2a's review. The orphan test assumes ended processes
+// whose parent is gone are reaped (by PID 1 or a subreaper), as in the VM and the nbs dev VM.
 const startLoop = (home) => {
   const child = spawn(process.execPath, [loop, "shop"], { env: { ...gitEnv, HOME: home, PATH: `${join(home, "bin")}:${process.env.PATH}` }, stdio: ["ignore", "pipe", "pipe"] });
   const output = { stdout: "", stderr: "" };
@@ -438,7 +439,14 @@ test("DIR-S2b: a session whose leader exited while its group lives on is still r
   assert.match(readFileSync(join(home, "interrupted"), "utf8"), /child/);
   assert.equal(taskState(home, "a").attempts.at(-1).result, "stopped");
   const childPid = Number(readFileSync(join(home, "child.pid"), "utf8"));
-  assert.equal(existsSync(`/proc/${childPid}`) && !readFileSync(`/proc/${childPid}/stat`, "utf8").includes(") Z "), false, "the child ended");
+  const childLive = () => {
+    try {
+      return !readFileSync(`/proc/${childPid}/stat`, "utf8").includes(") Z ");
+    } catch {
+      return false;
+    }
+  };
+  assert.equal(childLive(), false, "the child ended");
 });
 
 test("DIR-S2b: two loops taking over a stale lock at once: exactly one goes on", async () => {

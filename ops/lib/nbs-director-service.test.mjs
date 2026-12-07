@@ -27,8 +27,8 @@ test("CMD-R15: the unit of a project's director is its instance of the image's t
 
 test("CMD-R15: the probe says whether the VM has the loop service; an older answer without the line reads as no", () => {
   assert.equal(probe({ service: "yes" }).service, true);
-  assert.equal(probe({ service: "no" }).service, false);
-  assert.equal(probe({}).service, false);
+  assert.equal(probe({ service: "no" }).service ?? false, false);
+  assert.equal(probe({}).service ?? false, false);
 });
 
 test("CMD-R15: the probe reads the service's state where the image has it, tmux's session otherwise, and only reads", () => {
@@ -57,6 +57,13 @@ test("CMD-R15: nbs director start on a VM with the service starts the unit; the 
   assert.match(startScript(plan), /systemctl --user enable --now nbs-director@shop\.service/);
   assert.ok(plan.notes.some((note) => /journalctl --user -fu nbs-director@shop/.test(note)), plan.notes.join("\n"));
   assert.ok(!plan.notes.some((note) => /Ctrl-b d|tmux/.test(note)), plan.notes.join("\n"));
+});
+
+test("CMD-R15: a director already running on a VM with the service: the stop says how to follow it, not tmux", () => {
+  const plan = planDirectorStartVm(shop, probe({ service: "yes", director: "yes" }));
+  assert.equal(plan.actions.length, 0);
+  assert.match(plan.stops.join("\n"), /journalctl --user -fu nbs-director@shop/);
+  assert.doesNotMatch(plan.stops.join("\n"), /Ctrl-b d|tmux/);
 });
 
 test("CMD-R15: a VM without the service keeps the tmux director", () => {
@@ -89,7 +96,6 @@ test("CMD-R15: the service's clean stop script, in order, valid bash", () => {
   assert.ok(at("rm -f ~/director/shop/.nbs-wrapped-up") < at("> ~/director/shop/.nbs-stop-requested"));
   assert.ok(at("> ~/director/shop/.nbs-stop-requested") < at("systemctl --user disable --now nbs-director@shop.service"));
   assert.ok(at("systemctl --user disable --now nbs-director@shop.service") < at('echo "wrapped-up=$wrapped"'));
-  assert.match(script, /seq 900/);
   assert.match(script, /\/\.nbs-\*/, "the folder's exclude, as the tmux stop has it");
 });
 

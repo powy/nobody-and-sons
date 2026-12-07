@@ -206,7 +206,9 @@ test("DIR-S2b: the layer holds the loop's scripts, every one, next to the skill,
 });
 
 test("DIR-S2b: the layer holds the loop's unit template, in systemd's user folder, root's", () => {
-  const unit = VM_LAYER.find((file) => file.source.endsWith(".service"));
+  const units = VM_LAYER.filter((file) => file.source.endsWith(".service"));
+  assert.equal(units.length, 1);
+  const unit = units[0];
   assert.deepEqual([unit.source, unit.target, unit.mode], ["skills/director/nbs-director@.service", "/etc/systemd/user/nbs-director@.service", "644"]);
 });
 
