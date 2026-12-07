@@ -47,7 +47,7 @@ const parseArguments = (args) => {
  */
 const reviewProblem = (checkout, task) => {
   const added = git(checkout, "diff", "--name-only", "--no-renames", "--diff-filter=A", "origin/main...HEAD", "--", "docs/reports/");
-  // A git failure is said as such: a new session writing a document wouldn't help.
+  // A git failure is said as such (not as a missing document), so the retry isn't sent to write one.
   if (added.status !== 0) return `can't list what ${task.branch} adds (git): ${added.err}`;
   const path = reviewDocumentOf(added.out.split("\n").filter(Boolean), task.id);
   if (path === null) return `no review document: ${task.branch} adds no docs/reports/…_${task.id}.md`;

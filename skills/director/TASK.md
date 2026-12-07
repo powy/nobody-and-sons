@@ -8,7 +8,7 @@ Read first: this file, then the project's AGENTS.md and `~/director/<project>/go
 
 ## Your scope
 - This item only. Not the next one, not the roadmap: the loop orders the work. **The director's folder (`~/director/<project>/`) is the loop's**: never write there, never run git there, except the one answer file below.
-- On this branch only, the one the loop checked out (its name is in `$DIRECTOR_BRANCH`): commit everything you do here, in small commits; leave nothing uncommitted. **Never create another branch**, even where a skill says to (the slice skill's branch, the feature skill's `docs/…` branch for PR 0): this branch is the task's, whatever it holds. Never commit on `main`.
+- On this branch only, the one the loop checked out (its name is in `$DIRECTOR_BRANCH`): commit everything you do here, in small commits; leave nothing uncommitted. **Never create another branch**, even where a skill or rule says to (the slice skill's branch, the feature skill's `docs/…` branch for PR 0, the director skill's "one branch per piece of work"): this branch is the task's, whatever it holds. Never commit on `main`.
 - **never push**: the loop pushes your branch once your answer is `done`, the review document is there and the project's checks pass.
 - One slice of work (DIR-Q2). If the item is a whole feature, this task is its spec (feature skill, up to the spec and its slices); list its slices, written as roadmap lines (`- <id>: <title>`), under "What and why", for the user to add to the roadmap.
 
