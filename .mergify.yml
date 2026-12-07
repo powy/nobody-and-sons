@@ -1,17 +1,27 @@
 # Merge queue (ADR-0017). A PR enters the queue only when the user asks for it (the queue button
 # of the Mergify check, or a `@mergifyio queue` comment): that request is the user's approval.
-# Mergify tests the PR merged with the latest main on a draft PR of its own, then merges it with
-# one merge commit, keeping its commits. A stacked PR is queued once its parent has merged and
-# GitHub has retargeted it to main.
+#
+# In-place checks: Mergify merges main into the PR's own branch (one "Merge branch 'main'"
+# commit), CI runs on the PR itself, and the PR is merged with one merge commit once the checks
+# pass. No temporary draft PRs. Mergify tests in place only when all of these hold: one check at a
+# time, batch_size 1, no check retries, and merge_conditions identical to queue_conditions.
+# A stacked PR is queued once its parent has merged and GitHub has retargeted it to main.
+merge_queue:
+  max_parallel_checks: 1
+
 queue_rules:
   - name: default
-    # Checked on the PR itself, before it enters the queue.
     queue_conditions:
       - base = main
       - check-success = conventional-commits
       - check-success = commit-titles
-    # Checked on Mergify's draft PR: the PR merged with the latest main.
+      - check-success = unit-tests
     merge_conditions:
+      - base = main
+      - check-success = conventional-commits
+      - check-success = commit-titles
       - check-success = unit-tests
     merge_method: merge
+    update_method: merge
     batch_size: 1
+    max_checks_retries: 0
