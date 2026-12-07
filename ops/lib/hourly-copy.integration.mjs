@@ -44,7 +44,9 @@ before(() => {
   write(join(vmHome, ".ssh/nbs_push"), "SECRET-PUSH-KEY\n");
   write(join(vmHome, "director/shop/progress.md"), "progress\n");
   write(join(scratch, "log-serve.conf"), logServeConfig("shop", vmHome));
-  script(join(scratch, "log-serve"), logServeScript("shop", join(scratch, "log-serve.conf")));
+  // ccusage's stand-in runs usage.sh, which each test may change (the real one runs in the test host's VM).
+  write(join(scratch, "usage.sh"), `printf '%s' '${JSON.stringify({ daily: [{ date: "2026-12-06", totalCost: 1.5 }] })}'\n`);
+  script(join(scratch, "log-serve"), logServeScript("shop", join(scratch, "log-serve.conf"), `sh ${join(scratch, "usage.sh")}`));
 
   // factory's keys: shop's and nokey's VMs run; only shop has its key.
   keysDir = join(scratch, "vm-keys");
@@ -99,6 +101,8 @@ test("HRLY-R6: a pass copies the three folders of a running VM into its archive;
   // A project with no VM is a note; a running VM without its key is an error: the pass goes on, and ends with 1.
   assert.match(lines.join("\n"), /idle.*nothing copied/);
   assert.match(lines.join("\n"), /nokey.*vm-log-key\.mjs nokey/);
+  // HRLY-R7: usage is asked only of a VM that was copied.
+  for (const project of ["idle", "nokey"]) assert.equal(existsSync(join(config.root, "archive", project, "usage.json")), false, project);
   assert.equal(status, 1);
   assert.ok(existsSync(join(config.root, "index", "to-review.md")), "the queue is still written");
 });
@@ -149,5 +153,36 @@ test("HRLY-D9 (S3-B2): a copy that eats the free space is stopped while it runs;
     assert.equal(status, 1);
   } finally {
     rmSync(big);
+  }
+});
+
+test("HRLY-R7: after the copy, the VM's usage report is written whole as usage.json; an answer that isn't one keeps the last", async () => {
+  lines.length = 0;
+  await pass({ now: new Date("2026-12-06T06:00:00Z") });
+  const usage = join(archive(), "usage.json");
+  assert.equal(JSON.parse(readFileSync(usage, "utf8")).daily[0].totalCost, 1.5);
+  const good = readFileSync(join(scratch, "usage.sh"), "utf8");
+  // Not a report; a VM that never answers (HRLY-D11: the pass waits at most its limit); more than 1 MiB.
+  const bad = [
+    ["echo 'ccusage: something went wrong'", /shop: usage not recorded: .*JSON/],
+    ["sleep 30", /shop: usage not recorded: no answer in time/],
+    // A VM that never stops writing: the reading stops at the limit, not at the time limit.
+    ["cat /dev/zero", /shop: usage not recorded: .*over 1048576 bytes/],
+  ];
+  try {
+    for (const [answer, reported] of bad) {
+      write(join(scratch, "usage.sh"), `${answer}\n`);
+      lines.length = 0;
+      const started = Date.now();
+      await pass({ now: new Date("2026-12-06T07:00:00Z"), usageTimeoutMs: 1000 });
+      assert.ok(Date.now() - started < 15 * 1000, `${answer}: the pass took ${Date.now() - started} ms`);
+      assert.equal(JSON.parse(readFileSync(usage, "utf8")).daily[0].totalCost, 1.5, `${answer}: the last good report stays`);
+      assert.match(lines.join("\n"), reported, answer);
+      // The logs were copied: the usage report alone never makes the project "not copied".
+      assert.doesNotMatch(lines.join("\n"), /shop not copied/, answer);
+      assert.deepEqual(readdirSync(archive()).filter((name) => name.startsWith("usage.json.")), [], "no temporary file left");
+    }
+  } finally {
+    write(join(scratch, "usage.sh"), good);
   }
 });
