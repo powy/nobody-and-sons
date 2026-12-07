@@ -9,15 +9,16 @@ import { homedir, hostname } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { REQUIRED_TOOLS, parsePoolActive, parsePoolPath, planBaseImage, stampOf } from "./lib/base-image-plan.mjs";
+import { BUILD_FREE_BYTES, REQUIRED_TOOLS, parsePoolActive, parsePoolPath, planBaseImage, stampOf } from "./lib/base-image-plan.mjs";
 import { VM_LAYER } from "./lib/base-image-content.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { SECURE_PATH, applyPlan, findCommand } from "./lib/host.mjs";
 import { ubuntuArch, ubuntuImageFile } from "./lib/layout.mjs";
-import { applyImageAction, virsh } from "./lib/libvirt.mjs";
+import { applyPoolAction, observePrune, runWithCleanup } from "./lib/image-pool.mjs";
+import { applyImageAction, freeBytesOf, virsh } from "./lib/libvirt.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 
-const FAILURE_HINT = "Nothing was published. A failed build keeps its disks as *.failed.* in the pool for inspection; a new run starts a new build.";
+const FAILURE_HINT = "Nothing was published. The build's files were removed (IMG-R18); its console log stays in the pool (readable with sudo). A new run starts a new build.";
 const USAGE = "Usage: node ops/build-base-image.mjs [--host <name>] [--dry-run]";
 const repoDir = fileURLToPath(new URL("..", import.meta.url));
 
@@ -84,6 +85,19 @@ const observeVmLayer = (commit) =>
     }
   });
 
+// IMG-R16: the keep rule's facts are read only when the pool is short of room.
+const observeSpace = (pool, poolPath) => {
+  try {
+    const freeBytes = freeBytesOf(poolPath);
+    return freeBytes >= BUILD_FREE_BYTES ? { freeBytes } : { freeBytes, prune: observePrune(pool, poolPath) };
+  } catch (error) {
+    return { error: error.message.split("\n")[0] };
+  }
+};
+
+const POOL_ACTIONS = new Set(["removeImageFiles", "refreshPool"]);
+const applyBuildAction = (action) => (POOL_ACTIONS.has(action.type) ? applyPoolAction(action) : applyImageAction(action));
+
 const observe = (config) => {
   const pool = observePool(config.libvirtPool);
   const repo = observeRepo();
@@ -94,6 +108,7 @@ const observe = (config) => {
     arch: process.arch,
     commands: Object.fromEntries(REQUIRED_TOOLS.map((name) => [name, findCommand(name)])),
     pool,
+    space: pool.path ? observeSpace(config.libvirtPool, pool.path) : {},
     upstreamExists: upstream ? existsSync(upstream) : false,
     ...repo,
     ...observeDotfiles(config.dotfilesSource ?? join(homedir(), ".local", "share", "chezmoi")),
@@ -118,7 +133,8 @@ const main = async () => {
   if (plan.stops.length) return 1;
   if (commandLine.dryRun) return 0;
   console.log("");
-  return (await applyPlan(plan.actions, applyImageAction, FAILURE_HINT)) ? 0 : 1;
+  // IMG-R18: whatever stops the build (a failed step, a signal), its files go before the script exits.
+  return (await runWithCleanup(() => applyPlan(plan.actions, applyBuildAction, FAILURE_HINT), plan.cleanup)) ? 0 : 1;
 };
 
 process.exitCode = await main();

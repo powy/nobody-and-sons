@@ -2,9 +2,13 @@
 // stamp, the plan that builds one new base image. The shell observes, applies, and talks to libvirt.
 import { STATUS_DISK_SERIAL, SUCCESS_MARKER, buildMetaData, buildUserData, guestBuildScript } from "./base-image-content.mjs";
 import { nodePlatform, ubuntuArch, ubuntuImageFile, ubuntuImageUrl } from "./layout.mjs";
-import { emptyPlan } from "./plan.mjs";
+import { emptyPlan, gib } from "./plan.mjs";
+import { planPrune } from "./prune-images-plan.mjs";
 
 export const REQUIRED_TOOLS = ["virsh", "virt-install", "qemu-img", "xorriso"];
+
+/** Free space a build needs in the pool (IMG-R16, IMG-D6): its disk grows to about the image size, then the flattened copy. */
+export const BUILD_FREE_BYTES = 14 * 2 ** 30;
 
 /** Build VM size: fits next to a desktop session (spec, Constraints). */
 const BUILD_VM = { memoryMiB: 2048, vcpus: 2, diskGiB: 20, timeoutMinutes: 45 };
@@ -50,6 +54,25 @@ const planChecks = (config, facts) => {
   ];
 };
 
+/**
+ * IMG-R16: room for the build, pruning by the keep rule first when short (IMG-R17).
+ * @param {{freeBytes?: number, error?: string, prune?: object}} space free bytes in the pool's filesystem, and
+ *   planPrune's facts when short of room
+ */
+const planSpace = (poolPath, space) => {
+  if (space.error) return { ...emptyPlan(), stops: [`cannot read the free space in ${poolPath}: ${space.error}`] };
+  if (space.freeBytes >= BUILD_FREE_BYTES) return emptyPlan();
+  const short = `${gib(space.freeBytes)} free in ${poolPath}; a build needs ${gib(BUILD_FREE_BYTES)}`;
+  const prune = planPrune(space.prune);
+  if (prune.stops.length) return { ...emptyPlan(), stops: [`${short}, and the keep rule cannot be applied:`, ...prune.stops] };
+  if (prune.actions.length === 0) return { ...emptyPlan(), stops: [`${short}, and there is nothing to prune (the newest image and those VMs use stay): free space there by hand`] };
+  const after = space.freeBytes + prune.freedBytes;
+  const outlook = after >= BUILD_FREE_BYTES
+    ? `${short}: pruning first`
+    : `${short}, still short after pruning: about ${gib(after)} free after pruning, a build needs ${gib(BUILD_FREE_BYTES)}: the build stops at the check`;
+  return { ...emptyPlan(), actions: [...prune.actions, { type: "checkFreeSpace", path: poolPath, needBytes: BUILD_FREE_BYTES }], notes: [outlook, ...prune.notes] };
+};
+
 /** The manifest written next to the image (IMG-R4). */
 export const imageManifest = (config, facts, stamp) => ({
   image: `nbs-base-${stamp}.qcow2`,
@@ -73,8 +96,10 @@ export const imageManifest = (config, facts, stamp) => ({
  * @param {string} stamp from stampOf(now)
  */
 export const planBaseImage = (config, facts, stamp) => {
-  const stops = planChecks(config, facts);
-  if (stops.length) return { ...emptyPlan(), stops };
+  const checks = planChecks(config, facts);
+  if (checks.length) return { ...emptyPlan(), stops: checks };
+  const space = planSpace(facts.pool.path, facts.space);
+  if (space.stops.length) return { ...emptyPlan(), stops: space.stops };
   const arch = ubuntuArch(facts.arch);
   const { ubuntuRelease, ubuntuBuild } = config.baseImage;
   const upstream = `${facts.pool.path}/${ubuntuImageFile(ubuntuRelease, ubuntuBuild, arch)}`;
@@ -87,6 +112,7 @@ export const planBaseImage = (config, facts, stamp) => {
   return {
     ...emptyPlan(),
     actions: [
+      ...space.actions,
       ...download,
       { type: "writeSeed", dir: paths.seedDir, iso: paths.seedIso, userData: buildUserData(script, facts.dotfilesArchiveBase64), metaData: buildMetaData(stamp) },
       { type: "createOverlay", backing: upstream, path: paths.overlay, sizeGiB: BUILD_VM.diskGiB },
@@ -95,6 +121,8 @@ export const planBaseImage = (config, facts, stamp) => {
         type: "publishImage",
         overlay: paths.overlay,
         statusDisk: paths.statusDisk,
+        seedDir: paths.seedDir,
+        seedIso: paths.seedIso,
         successMarker: SUCCESS_MARKER,
         target: paths.image,
         manifestPath: paths.manifest,
@@ -102,7 +130,15 @@ export const planBaseImage = (config, facts, stamp) => {
         pool: config.libvirtPool,
       },
     ],
+    // IMG-R18: what build-base-image removes when the build fails, whatever the failure. The console log stays.
+    cleanup: {
+      buildVm: `nbs-build-${stamp}`,
+      paths: [paths.overlay, paths.statusDisk, paths.seedDir, paths.seedIso, `${paths.image}.part`],
+      manifest: paths.manifest,
+      image: paths.image,
+    },
     notes: [
+      ...space.notes,
       ...(facts.repo.dirty ? ["the repo has uncommitted changes: the manifest notes the tree was not clean"] : []),
       ...(facts.dotfiles.dirty ? [`your dotfiles have uncommitted changes: the image gets their last commit only (${facts.dotfiles.commit.slice(0, 12)})`] : []),
     ],

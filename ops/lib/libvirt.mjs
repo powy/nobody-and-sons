@@ -2,11 +2,12 @@
 // Runs as the user, through qemu:///system (group libvirt); never needs root.
 import { execFileSync, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, chmodSync, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { join } from "node:path";
 import { SECURE_PATH } from "./host.mjs";
+import { gib } from "./plan.mjs";
 import { sshWaitHint, vmSshOptions } from "./vm-content.mjs";
 
 export const LIBVIRT_URI = "qemu:///system";
@@ -156,22 +157,7 @@ const domainIsRunning = (name, consecutiveErrors = 0) => {
   }
 };
 
-// IMG-R5: a build that did not succeed keeps its disks for inspection, under names nothing will mistake for an image.
-const keepAsFailed = ({ overlay, statusDisk }) => {
-  if (existsSync(overlay)) renameSync(overlay, overlay.replace(/\.qcow2$/, ".failed.qcow2"));
-  if (existsSync(statusDisk)) renameSync(statusDisk, statusDisk.replace(/\.raw$/, ".failed.raw"));
-};
-
 const STATUS_DISK_BYTES = 1024 * 1024;
-
-const runBuildVm = async (action) => {
-  try {
-    await bootAndWait(action);
-  } catch (error) {
-    keepAsFailed(action);
-    throw error;
-  }
-};
 
 const bootAndWait = async ({ name, overlay, seedIso, statusDisk, statusSerial, consoleLog, osVariant, memoryMiB, vcpus, timeoutMinutes }) => {
   // IMG-D1: the guest writes its result on this disk. The console log is rewritten by libvirt's log
@@ -207,10 +193,10 @@ const bootAndWait = async ({ name, overlay, seedIso, statusDisk, statusSerial, c
   }
 };
 
-const publishImage = ({ overlay, statusDisk, successMarker, target, manifestPath, manifest, pool }) => {
+// IMG-R18: a failed build's files are removed by build-base-image's cleanup (ops/lib/image-pool.mjs), whatever failed.
+const publishImage = ({ overlay, statusDisk, seedDir, seedIso, successMarker, target, manifestPath, manifest, pool }) => {
   const status = readFileSync(statusDisk, "utf8").replace(/\0+$/, "");
   if (!status.includes(successMarker)) {
-    keepAsFailed({ overlay, statusDisk });
     const failure = status.split("\n").find((line) => line.includes("NBS-BUILD-FAILED")) ?? "no result on the status disk (the build stopped before reporting: see the console log with sudo)";
     throw new Error(`build failed: ${failure.trim()}`);
   }
@@ -227,7 +213,21 @@ const publishImage = ({ overlay, statusDisk, successMarker, target, manifestPath
   }
   rmSync(overlay); // this build's own intermediate disk, now copied into the image
   rmSync(statusDisk); // its one line is now the manifest's buildResult
+  if (seedDir) rmSync(seedDir, { recursive: true, force: true }); // IMG-R18: the build VM is gone; the seed holds a copy of your dotfiles
+  if (seedIso) rmSync(seedIso, { force: true });
   virsh("pool-refresh", pool);
+};
+
+/** Free space for an unprivileged user in the filesystem holding path. */
+export const freeBytesOf = (path) => {
+  const stats = statfsSync(path);
+  return stats.bavail * stats.bsize;
+};
+
+// IMG-R16: measured again after the prune, before the build makes any file.
+const checkFreeSpace = ({ path, needBytes }) => {
+  const free = freeBytesOf(path);
+  if (free < needBytes) throw new Error(`only ${gib(free)} free in ${path} after pruning; a build needs ${gib(needBytes)}: free space there by hand, then run again (nothing of this build was made)`);
 };
 
 const sha256OfFile = async (path) => {
@@ -361,7 +361,9 @@ export const applyImageAction = async (action) => {
     case "createOverlay":
       return createOverlay(action);
     case "runBuildVm":
-      return runBuildVm(action);
+      return bootAndWait(action);
+    case "checkFreeSpace":
+      return checkFreeSpace(action);
     case "publishImage":
       return publishImage(action);
     default:
