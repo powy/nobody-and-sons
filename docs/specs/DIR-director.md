@@ -92,7 +92,7 @@ Feature flag: none (the loop service replaces the tmux director only when instal
 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| DIR-S1 | Quota gate: settings file, the sessions' `rate_limit_event` read (probe when stale), `director-gate [--dry-run]` says go or which limit holds; run from the checkout, installed in the VM by S2 | DIR-R1, R2, R13 | usable alone (read-only) | | none | built, in review |
+| DIR-S1 | Quota gate: settings file, the sessions' `rate_limit_event` read (probe when stale), `director-gate [--dry-run]` says go or which limit holds; run from the checkout, installed in the VM by S2 | DIR-R1, R2, R13 | usable alone (read-only) | | none | ready for PR |
 | DIR-S2 | Loop service, one task at a time: next roadmap item, stop item, headless session, task state, recovery, push to the mailbox | DIR-R3, R4, R11, R12, R14, R15 | usable alone (replaces the tmux director in new VMs) | | none | todo |
 | DIR-S3 | Unattended skills and the review document per task | DIR-R7, R8 | usable alone | | none | todo |
 | DIR-S4 | Filling the roadmap; keep going; suggestions; no new item past the unreviewed limit | DIR-R5, R9 | usable alone | | none | todo |
