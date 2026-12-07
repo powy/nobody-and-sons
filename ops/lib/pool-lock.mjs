@@ -51,8 +51,8 @@ const probe = () => ({ bootId: bootId(), startTimeOf });
 
 /**
  * Replaces a stale lock, under the `.break` lock: re-read there, the lock is removed only if still stale. Returns the
- * live holder found, {stuck: path} for a `.break` its dead run left, or null when this run may link again. A `.break` left by a run that died (in microseconds of
- * work) is never guessed away: removing it is the user's call.
+ * live holder found, {stuck: path} for a `.break` its dead run left, or null when this run may link again. A
+ * `.break` left by a run that died (in microseconds of work) is never guessed away: removing it is the user's call.
  */
 export const replaceStale = (path, temporary) => {
   const breakPath = `${path}.break`;
