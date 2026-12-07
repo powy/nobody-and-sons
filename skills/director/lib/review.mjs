@@ -4,7 +4,8 @@
 /** DIR-R8: the headings every review document holds, each followed by some text ("none" counts). */
 export const REVIEW_HEADINGS = ["What and why", "Decisions to confirm", "How to check", "Test results", "Review time"];
 
-const HEADING = /^## (.+?)\s*$/;
+// A level-2 heading, its optional closing #s and spaces around its text allowed.
+const HEADING = /^##[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*\r?$/;
 
 /** The text under each level-2 heading of a Markdown document, by heading. Later sections of the same heading are ignored. */
 const sections = (text) => {
