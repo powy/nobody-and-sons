@@ -14,7 +14,7 @@ test("DIR-R5: the roadmap is done when every item is done or blocked; an empty o
   assert.equal(roadmapDone(items("- a: A\n- b: B\n"), { a: task("done") }), false, "b not started");
   assert.equal(roadmapDone(items("- a: A\n"), { a: task("waiting") }), false);
   assert.equal(roadmapDone(items("- a: A\n"), { a: task("running") }), false);
-  assert.equal(roadmapDone(items("- a: A\n- b: B\n  - after: a\n"), { a: task("done") }), false, "an item waiting for a merge is left");
+  assert.equal(roadmapDone(items("- a: A\n- b: B\n  - after: a\n"), { a: task("done"), b: task("waiting") }), false, "an item waiting for a merge is left");
   assert.equal(roadmapDone(items("- a: A\n- stop\n"), { a: task("done") }), true, "a stop item is no work");
 });
 
@@ -28,6 +28,10 @@ test("DIR-R9: at the unreviewed limit or past it, nothing is filled; below it, a
   assert.deepEqual(fillDecision({ keepGoing: true, unreviewed: 20, limit: 20, lastFill: undefined, hashes }), { kind: "limit", unreviewed: 20, limit: 20 });
   assert.deepEqual(fillDecision({ keepGoing: true, unreviewed: 3, limit: 0, lastFill: undefined, hashes }), { kind: "limit", unreviewed: 3, limit: 0 });
   assert.deepEqual(fillDecision({ keepGoing: true, unreviewed: 19, limit: 20, lastFill: undefined, hashes }), { kind: "fill" });
+});
+
+test("DIR-R9: the limit holds before the unchanged-fill rule", () => {
+  assert.deepEqual(fillDecision({ keepGoing: true, unreviewed: 5, limit: 1, lastFill: { outcome: "nothing", hashes }, hashes }), { kind: "limit", unreviewed: 5, limit: 1 });
 });
 
 test("DIR-D19: a fill that added nothing isn't run again until goals, settings or roadmap change", () => {
@@ -54,9 +58,9 @@ test("DIR-D19: a fill appending items that each name their goal is accepted, its
 });
 
 test("DIR-D19: a fill is refused when an added item names no goal, the user's items changed or moved, or the roadmap breaks", () => {
-  const refused = (after, pattern) => {
+  const refused = (after, pattern, label = after) => {
     const result = checkFill(before, after);
-    assert.equal(result.ok, false, after);
+    assert.equal(result.ok, false, label);
     assert.match(result.error, pattern);
   };
   refused(`${before}- c: Third\n`, /c.*goal/);
@@ -66,4 +70,6 @@ test("DIR-D19: a fill is refused when an added item names no goal, the user's it
   refused("# Roadmap\n- a: First\n  - branch: fix/a\n", /items before the fill/, "an item removed");
   refused(`${before}- c: Third\n  - goal: G\n  - nope: x\n`, /roadmap/);
   refused(`${before}- stop\n`, /only items/);
+  refused("# Roadmap\n- a: First\n  - branch: fix/a\n- x: New\n  - goal: G\n- b: Second\n", /items before the fill/, "inserted in the middle");
+  refused("# Roadmap\n- x: New\n  - goal: G\n- a: First\n  - branch: fix/a\n- b: Second\n", /items before the fill/, "inserted at the top");
 });

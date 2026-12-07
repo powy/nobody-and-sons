@@ -42,6 +42,9 @@ if [ -n "$DIRECTOR_FILL" ]; then
     fill) printf -- '- b%s: Next\\n  - goal: Ship the shop\\n' "$f" >> roadmap.md; echo "- an idea outside the goals" >> suggestions.md
           printf '{"outcome":"filled","summary":"one item"}' > "$DIRECTOR_OUTCOME";;
     fill-nogoal) printf -- '- b%s: Next\\n' "$f" >> roadmap.md; printf '{"outcome":"filled","summary":"x"}' > "$DIRECTOR_OUTCOME";;
+    fill-sleep) trap 'echo fill-interrupted >> "$HOME/interrupted"; exit 130' INT; printf -- '- b%s: Half\\n  - goal: G\\n' "$f" >> roadmap.md; while :; do sleep 1; done;;
+    fill-newfile) printf -- '- b%s: Next\\n  - goal: G\\n' "$f" >> roadmap.md; echo notes > notes.md
+                  printf '{"outcome":"filled","summary":"x"}' > "$DIRECTOR_OUTCOME";;
     fill-goals) printf -- '- b%s: Next\\n  - goal: G\\n' "$f" >> roadmap.md; echo "tampered" >> goals.md
                 printf '{"outcome":"filled","summary":"x"}' > "$DIRECTOR_OUTCOME";;
     *) printf '{"outcome":"nothing","summary":"nothing serves the goals"}' > "$DIRECTOR_OUTCOME";;
@@ -682,5 +685,61 @@ test("DIR-D19: a fill waits for the quota gate like a task", () => {
   const home = makeHome("fill-quota", { roadmap: "", settings: { keepGoing: true }, fills: ["fill"], quota: event("allowed", 0.95) });
   const result = step(home);
   assert.match(result.stdout, /fill.*waits for the quota gate|waits for the quota gate.*fill/);
+  assert.equal(fillCount(home), 0);
+});
+
+test("DIR-R9, DIR-D7: unreviewed branches never stop the roadmap: past the limit, its items still run and are pushed", () => {
+  const home = makeHome("past-limit", { roadmap: "- a: First\n- b: Second\n", settings: { keepGoing: true, unreviewedLimit: 0 } });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  assert.equal(settle(home, "b").state, "done");
+  assert.ok(mailboxBranches(home).includes("feat/a") && mailboxBranches(home).includes("feat/b"));
+});
+
+test("DIR-D19: a stop request during a fill: the session interrupted, its result checked, the stop answered", () => {
+  const home = makeHome("fill-stop", { roadmap: "", settings: { keepGoing: true }, fills: ["fill-sleep"] });
+  step(home);
+  waitFor(() => readFileSync(join(folder(home), "roadmap.md"), "utf8").includes("b1"), "the fill's half item");
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  const result = run(home, "shop");
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.match(readFileSync(join(home, "interrupted"), "utf8"), /fill-interrupted/);
+  const state = JSON.parse(readFileSync(join(folder(home), "fill", "state.json"), "utf8"));
+  assert.equal(state.running, false);
+  assert.ok(existsSync(join(folder(home), ".nbs-wrapped-up")));
+  assert.match(folderLog(home), /^director: roadmap filled: b1$/m, "its result checked (a valid item, kept)");
+});
+
+test("DIR-D19: a fill past taskHours is ended and settled", () => {
+  const home = makeHome("fill-late", { roadmap: "", settings: { keepGoing: true, taskHours: 0.0005 }, fills: ["fill-sleep"] });
+  step(home);
+  waitFor(() => readFileSync(join(folder(home), "roadmap.md"), "utf8").includes("b1"), "the fill's half item");
+  spawnSync("sleep", ["2"]);
+  step(home);
+  const state = JSON.parse(readFileSync(join(folder(home), "fill", "state.json"), "utf8"));
+  assert.equal(state.running, false);
+  assert.match(readFileSync(join(home, "interrupted"), "utf8"), /fill-interrupted/);
+});
+
+test("DIR-D19: a file the fill adds is left, uncommitted, and said", () => {
+  const home = makeHome("fill-newfile", { roadmap: "", settings: { keepGoing: true }, fills: ["fill-newfile"] });
+  step(home);
+  let said = "";
+  for (let index = 0; index < 20 && !said.includes("notes.md"); index += 1) {
+    said += step(home).stdout;
+    spawnSync("sleep", ["0.2"]);
+  }
+  assert.match(said, /notes\.md/);
+  assert.ok(existsSync(join(folder(home), "notes.md")));
+  assert.match(git(folder(home), "status", "--porcelain", "--", "notes.md"), /^\?\? notes\.md$/);
+});
+
+test("DIR-R15, DIR-D19: a stop item next, keepGoing on: no fill", () => {
+  const home = makeHome("fill-stopitem", { roadmap: "- a: First\n- stop\n", settings: { keepGoing: true }, fills: ["fill"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  const result = step(home);
+  assert.match(result.stdout, /stop item next/);
   assert.equal(fillCount(home), 0);
 });
