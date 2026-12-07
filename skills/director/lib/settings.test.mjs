@@ -67,3 +67,18 @@ test("DIR-R1: every key at fault is named at once", () => {
   assert.match(parsed.error, /keepGoing/);
   assert.match(parsed.error, /quota\.weekPercent/);
 });
+
+test("DIR-R11 (S2a): taskHours, maxAttempts and checkCommand, with their defaults", () => {
+  assert.deepEqual(
+    [DEFAULT_SETTINGS.taskHours, DEFAULT_SETTINGS.maxAttempts, DEFAULT_SETTINGS.checkCommand],
+    [3, 2, null],
+  );
+  const { settings } = parseSettings(JSON.stringify({ taskHours: 1.5, maxAttempts: 3, checkCommand: "node --test" }));
+  assert.deepEqual([settings.taskHours, settings.maxAttempts, settings.checkCommand], [1.5, 3, "node --test"]);
+  for (const [key, value] of [["taskHours", 0], ["taskHours", "3"], ["maxAttempts", 0], ["maxAttempts", 1.5], ["checkCommand", ""], ["checkCommand", 3]]) {
+    const result = parseSettings(JSON.stringify({ [key]: value }));
+    assert.equal(result.ok, false, `${key}: ${value}`);
+    assert.match(result.error, new RegExp(key));
+  }
+  assert.equal(parseSettings(JSON.stringify({ checkCommand: null })).settings.checkCommand, null);
+});

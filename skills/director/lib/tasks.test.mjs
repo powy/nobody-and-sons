@@ -1,0 +1,114 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { endAttempt, judgeAttempt, nextItem, startAttempt } from "./tasks.mjs";
+
+const item = (id, extra = {}) => ({ id, title: id, branch: `feat/${id}`, after: [], areas: [], ...extra });
+const task = (id, state, attempts = []) => ({ id, branch: `feat/${id}`, state, attempts });
+const at = (iso) => new Date(iso);
+
+test("DIR-R4: the first item neither done nor blocked comes next", () => {
+  const items = [item("a"), item("b"), item("c")];
+  assert.deepEqual(nextItem(items, {}, new Set()), { kind: "item", item: items[0] });
+  assert.deepEqual(nextItem(items, { a: task("a", "done") }, new Set()), { kind: "item", item: items[1] });
+  assert.deepEqual(nextItem(items, { a: task("a", "done"), b: task("b", "blocked") }, new Set()), { kind: "item", item: items[2] });
+});
+
+test("DIR-R11: a waiting task (a failed attempt to retry, a quota or a stop) comes next again in its place", () => {
+  const items = [item("a"), item("b")];
+  assert.deepEqual(nextItem(items, { a: task("a", "waiting") }, new Set()), { kind: "item", item: items[0] });
+});
+
+test("DIR-R4, DIR-R14: an item waiting for an unmerged one is skipped, the next goes on; merged, it comes in its place", () => {
+  const items = [item("a"), item("b", { after: ["a"] }), item("c")];
+  const tasks = { a: task("a", "done") };
+  assert.deepEqual(nextItem(items, tasks, new Set()), { kind: "item", item: items[2] }, "a done but not merged");
+  assert.deepEqual(nextItem(items, tasks, new Set(["a"])), { kind: "item", item: items[1] });
+  assert.deepEqual(nextItem(items, { a: task("a", "blocked") }, new Set()), { kind: "item", item: items[2] }, "a blocked: b waits, c goes on");
+});
+
+test("DIR-R15: a stop item halts the director when it is next; work before it goes first; removed, the work resumes", () => {
+  const stop = { stop: true, reason: "meeting" };
+  assert.deepEqual(nextItem([stop, item("a")], {}, new Set()), { kind: "stop", reason: "meeting" });
+  assert.deepEqual(nextItem([item("a"), stop, item("b")], {}, new Set()), { kind: "item", item: item("a") });
+  assert.deepEqual(nextItem([item("a"), stop, item("b")], { a: task("a", "done") }, new Set()), { kind: "stop", reason: "meeting" });
+  assert.deepEqual(nextItem([item("a"), item("b")], { a: task("a", "done") }, new Set()), { kind: "item", item: item("b") });
+});
+
+test("DIR-R15: an item skipped for an unmerged dependency doesn't hide a stop item after it", () => {
+  const items = [item("b", { after: ["a"] }), { stop: true, reason: "" }, item("c")];
+  assert.deepEqual(nextItem(items, {}, new Set()), { kind: "stop", reason: "" });
+});
+
+test("DIR-R4: nothing left: says why (done, blocked, waiting for a merge)", () => {
+  const result = nextItem([item("a"), item("b"), item("c", { after: ["b"] })], { a: task("a", "done"), b: task("b", "blocked") }, new Set());
+  assert.equal(result.kind, "none");
+  assert.match(result.why, /1 done/);
+  assert.match(result.why, /1 blocked/);
+  assert.match(result.why, /1 waiting for a merge/);
+});
+
+test("DIR-R11: an attempt starts a task, or adds to its attempts, and marks it running", () => {
+  const first = startAttempt(undefined, item("a"), { now: at("2026-12-07T10:00:00Z"), session: "s1.jsonl", pid: 42 });
+  assert.deepEqual(first, { id: "a", branch: "feat/a", state: "running", attempts: [{ startedAt: "2026-12-07T10:00:00.000Z", session: "s1.jsonl", pid: 42 }] });
+  const failed = { ...first, state: "waiting", attempts: [{ ...first.attempts[0], endedAt: "2026-12-07T11:00:00.000Z", result: "failed", reason: "x" }] };
+  const second = startAttempt(failed, item("a"), { now: at("2026-12-07T12:00:00Z"), session: "s2.jsonl", pid: 43 });
+  assert.equal(second.state, "running");
+  assert.equal(second.attempts.length, 2);
+  assert.equal(failed.attempts.length, 1, "the input is never changed");
+});
+
+const running = { id: "a", branch: "feat/a", state: "running", attempts: [{ startedAt: "2026-12-07T10:00:00.000Z", session: "s1.jsonl", pid: 42 }] };
+const judge = (fields) => judgeAttempt({ task: running, now: at("2026-12-07T11:00:00Z"), alive: false, taskHours: 3, quotaRefused: false, stopRequested: false, outcomeText: undefined, ...fields });
+
+test("DIR-R11: a live session within its time is left running", () => {
+  assert.equal(judge({ alive: true }), null);
+});
+
+test("DIR-R11: past the time limit, the attempt fails and says so", () => {
+  const result = judge({ alive: true, now: at("2026-12-07T13:00:01Z") });
+  assert.equal(result.result, "failed");
+  assert.match(result.reason, /3 hours/);
+});
+
+test("DIR-R11: the session's answer decides: done, blocked with its question; none or a bad one fails, saying what was wrong", () => {
+  assert.deepEqual(judge({ outcomeText: JSON.stringify({ outcome: "done", summary: "built" }) }), { result: "done", reason: "built" });
+  assert.deepEqual(judge({ outcomeText: JSON.stringify({ outcome: "blocked", summary: "s", question: "Which API?" }) }), { result: "blocked", reason: "s", question: "Which API?" });
+  assert.match(judge({}).reason, /ended without its answer/);
+  assert.match(judge({ outcomeText: "{ not json" }).reason, /answer.*not JSON/);
+  assert.match(judge({ outcomeText: JSON.stringify({ outcome: "maybe" }) }).reason, /answer.*outcome/);
+  assert.match(judge({ outcomeText: JSON.stringify({ outcome: "blocked" }) }).reason, /question/);
+  assert.equal(judge({}).result, "failed");
+});
+
+test("DIR-R11: a session ended by the subscription's limit, or stopped on request, doesn't count as a failure", () => {
+  assert.equal(judge({ quotaRefused: true }).result, "quota");
+  assert.equal(judge({ alive: true, stopRequested: true }).result, "stopped");
+});
+
+test("DIR-R11: an ended attempt: done is done; failed is retried until maxAttempts, then blocked with what failed and a question", () => {
+  const end = (task, fields) => endAttempt(task, { now: at("2026-12-07T11:00:00Z"), ...fields }, 2);
+  assert.equal(end(running, { result: "done", reason: "built" }).state, "done");
+  const once = end(running, { result: "failed", reason: "tests fail" });
+  assert.equal(once.state, "waiting");
+  assert.deepEqual(once.attempts[0], { ...running.attempts[0], endedAt: "2026-12-07T11:00:00.000Z", result: "failed", reason: "tests fail" });
+  const again = startAttempt(once, item("a"), { now: at("2026-12-07T12:00:00Z"), session: "s2.jsonl", pid: 43 });
+  const twice = end(again, { result: "failed", reason: "still failing" });
+  assert.equal(twice.state, "blocked");
+  assert.match(twice.question, /tests fail/);
+  assert.match(twice.question, /still failing/);
+  assert.match(twice.question, /\?/);
+  assert.equal(running.state, "running", "the input is never changed");
+});
+
+test("DIR-R11: quota and stop wait without counting; blocked keeps the session's question", () => {
+  const end = (task, fields) => endAttempt(task, { now: at("2026-12-07T11:00:00Z"), ...fields }, 1);
+  assert.equal(end(running, { result: "quota", reason: "limit" }).state, "waiting");
+  const stopped = end(running, { result: "stopped", reason: "stop requested" });
+  assert.equal(stopped.state, "waiting");
+  const retried = end(startAttempt(stopped, item("a"), { now: at("2026-12-07T12:00:00Z"), session: "s2.jsonl", pid: 43 }), { result: "failed", reason: "x" });
+  assert.equal(retried.state, "blocked", "maxAttempts 1: the stopped attempt didn't count, the failed one did");
+  assert.deepEqual(
+    { state: end(running, { result: "blocked", reason: "s", question: "Which API?" }).state, question: end(running, { result: "blocked", reason: "s", question: "Which API?" }).question },
+    { state: "blocked", question: "Which API?" },
+  );
+});
