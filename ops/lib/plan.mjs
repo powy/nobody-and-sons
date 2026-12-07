@@ -168,6 +168,26 @@ export const describeAction = (action) => {
         : `remove the factory's log-key lines marked ${action.comment} from ${action.name}: no key is published (other authorized keys kept)`;
     case "checkClaude":
       return `prove Claude works in ${action.name} with one tiny headless call (${action.script})`;
+    case "startVm":
+      return `start ${action.name} (virsh start)`;
+    case "waitForSsh":
+      return `wait until ${action.name} answers over SSH (at most ${action.timeoutMinutes} min)`;
+    case "updateMain":
+      return `update main in ${action.name}, ${/merge --ff-only|main:main/.test(action.script) ? "fast-forward only" : "fetch only"}: ${action.script}`;
+    case "stopDirector":
+      return `stop the director in ${action.name}: ask it to wrap up (finish its step, commit, update progress.md) and wait for its answer (at most ${action.wrapUpMinutes} min), then Ctrl-C twice to Claude, wait for it to exit (at most ${action.exitSeconds} s), close its tmux session`;
+    case "scheduleStop":
+      return `schedule the director's clean stop in ${action.name} at ${action.at}: a system timer ${action.unit}, run as agent, replacing one already there (the time checked by systemd-analyze first)`;
+    case "cancelScheduledStop":
+      return `cancel the director's scheduled stop in ${action.name} (${[action.running ? "running now" : "", action.stopAt ? `next at ${action.stopAt}` : ""].filter(Boolean).join(", ")})`;
+    case "pushBranches":
+      return `push to the host's bare repo, from ${action.name}, one branch at a time, never forced: ${action.branches.join(", ")}`;
+    case "pullLogs":
+      return `copy ${action.name}'s logs and director files to the host (ops/pull-vm-logs.mjs ${action.project})`;
+    case "shutdownVm":
+      return `shut ${action.name} down (virsh shutdown) and wait until it is off (at most ${action.timeoutMinutes} min)`;
+    case "startDirector":
+      return `start the director in ${action.name}, detached: ${action.script}`;
     case "generateKey":
       return `make a new SSH key as factory: ssh-keygen -t ed25519 -N '' -C ${action.comment} -f ${action.path}`;
     case "writeAsFactory":
