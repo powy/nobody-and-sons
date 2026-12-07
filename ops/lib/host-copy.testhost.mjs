@@ -602,7 +602,7 @@ step("HRLY-R1, HRLY-R4, HRLY-R5, HRLY-R6, HRLY-R7: an hourly pass as factory, by
   // The restart is checked after the step, so its failure never hides the step's own.
   let restarted;
   try {
-    checkHourlyPassesAndEngine();
+    checkHourlyPassesAndEngine(t);
   } finally {
     restarted = sudo(["systemctl", "start", "nbs-hourly.timer"]);
   }
@@ -611,7 +611,7 @@ step("HRLY-R1, HRLY-R4, HRLY-R5, HRLY-R6, HRLY-R7: an hourly pass as factory, by
   removeGateBranches();
 });
 
-const checkHourlyPassesAndEngine = () => {
+const checkHourlyPassesAndEngine = (t) => {
   // A pass the timer started just before is let finish (at most a minute: the copy's queue is small).
   for (let waited = 0; systemctl("is-active", "nbs-hourly.service") === "activating"; waited += 1) {
     assert.ok(waited < 60, `nbs-hourly.service still running after 60 s: ${systemctl("status", "nbs-hourly.service")}`);
