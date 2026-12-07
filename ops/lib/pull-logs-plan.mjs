@@ -2,6 +2,7 @@
 // the plan that copies a project VM's logs and director files into the host archive. The VM is never
 // changed, and nothing in the archive is deleted or overwritten (VM-D9).
 import { projectPaths } from "./layout.mjs";
+import { copiedGitConfigNote, receiverFilterArgs } from "./copy-filters.mjs";
 import { emptyPlan, runStamp } from "./plan.mjs";
 import { vmName, vmSshOptions } from "./vm-content.mjs";
 
@@ -78,6 +79,8 @@ export const rsyncArgs = ({ address, knownHostsFile, source, dest, stamp }) => [
   "--ignore-missing-args",
   "--itemize-changes",
   "--info=skip1",
+  // VM-Q8: git's command-bearing files never reach the host.
+  ...receiverFilterArgs({ directorRepo: source.to === "state" }),
   "--rsh",
   ["ssh", ...vmSshOptions(knownHostsFile)].join(" "),
   `agent@${address}:${source.from}`,
@@ -111,8 +114,8 @@ const planChecks = (config, project, facts) => {
  * @param {object} facts projectName, commands, domainRunning, address, knownHostsFile, knownHostsExists,
  *   poolError (null when the libvirt pool was read), userKeyUsable (false, true or null when it can't be told),
  *   dest ({path, exists, writable, explicit}), freeBytes (in dest's filesystem, or null), freeInodes ({free, total}
- *   there, or null), existingDirs (the dest
- *   sub-folders that already exist), historyPath and historyExists (this run's history folder)
+ *   there, or null), existingDirs (the dest sub-folders that already exist), historyPath and historyExists (this
+ *   run's history folder), gitConfigCopied (a state/.git/config already in dest, VM-Q8)
  * @param {string} stamp UTC stamp to the second (runStamp)
  */
 export const planPullLogs = (config, facts, stamp) => {
@@ -134,6 +137,7 @@ export const planPullLogs = (config, facts, stamp) => {
     notes: [
       `copies only: nothing is deleted, on the VM or in ${facts.dest.path}; the previous copy of a file changed on the VM moves to ${historyDir(facts.dest.path, stamp)}/`,
       ...(facts.dest.explicit ? [] : [`archive folder: ${facts.dest.path} (from the config root)`]),
+      ...(facts.gitConfigCopied ? [copiedGitConfigNote(`${facts.dest.path}/state/.git/config`)] : []),
     ],
   };
 };
