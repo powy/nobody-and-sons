@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { REQUIRED_TOOLS, buildPaths, parsePoolActive, parsePoolPath, planBaseImage, stampOf } from "./base-image-plan.mjs";
+import { BUILD_FREE_BYTES, REQUIRED_TOOLS, buildPaths, parsePoolActive, parsePoolPath, planBaseImage, stampOf } from "./base-image-plan.mjs";
 
 const config = {
   node: { version: "24.23.0", sha256: { "linux-x64": "a".repeat(64) } },
@@ -19,6 +19,7 @@ const facts = {
   repo: { commit: "abc123", dirty: false },
   dotfiles: { source: "/home/me/.local/share/chezmoi", commit: "def456def456def", dirty: false },
   dotfilesArchiveBase64: "QQ==",
+  space: { freeBytes: 100 * 2 ** 30 },
 };
 const stamp = "20261202T0312Z";
 const types = (plan) => plan.actions.map((action) => action.type);
@@ -124,4 +125,68 @@ test("IMG-R14: an unreadable VM layer file stops the script; readable ones go in
   const seed = planBaseImage(config, { ...facts, vmLayer: layer }, stamp).actions.find((action) => action.type === "writeSeed");
   const script = Buffer.from(seed.userData.match(/path: \/opt\/nbs\/build\/build\.sh[\s\S]*?content: (\S+)/)[1], "base64").toString("utf8");
   assert.ok(script.includes("IyEvYmluL2Jhc2gK"));
+});
+
+const GiB = 2 ** 30;
+const pruneFacts = (entries, extra = {}) => ({ pool: "scald", poolPath: "/vm", entries, backing: [], runningBuilds: [], unreadable: [], ...extra });
+const oldImages = [
+  { name: "nbs-base-20261204T1346Z.qcow2", bytes: 6 * GiB },
+  { name: "nbs-base-20261204T1346Z.json", bytes: 1000 },
+  { name: "nbs-base-20261206T0111Z.qcow2", bytes: 7 * GiB },
+  { name: "nbs-base-20261206T0111Z.json", bytes: 1000 },
+];
+
+test("IMG-R16: a build needs room for its disk and the flattened copy: about 14 GiB", () => {
+  assert.equal(BUILD_FREE_BYTES, 14 * GiB);
+});
+
+test("IMG-R16: with enough free space, nothing is pruned", () => {
+  const plan = planBaseImage(config, { ...facts, space: { freeBytes: BUILD_FREE_BYTES, prune: pruneFacts(oldImages) } }, stamp);
+  assert.deepEqual(types(plan), ["downloadImage", "writeSeed", "createOverlay", "runBuildVm", "publishImage"]);
+});
+
+test("IMG-R16: short of space, the build first prunes by the keep rule, checks the space again, then builds", () => {
+  const plan = planBaseImage(config, { ...facts, space: { freeBytes: 10 * GiB, prune: pruneFacts(oldImages) } }, stamp);
+  assert.deepEqual(types(plan), ["removeImageFiles", "refreshPool", "checkFreeSpace", "downloadImage", "writeSeed", "createOverlay", "runBuildVm", "publishImage"]);
+  assert.deepEqual(plan.actions[0].paths, ["/vm/nbs-base-20261204T1346Z.json", "/vm/nbs-base-20261204T1346Z.qcow2"]);
+  assert.deepEqual(plan.actions[2], { type: "checkFreeSpace", path: "/vm", needBytes: BUILD_FREE_BYTES });
+  assert.deepEqual(plan.stops, []);
+});
+
+test("IMG-R16: when pruning cannot free enough, the plan prunes and then stops at the check, before any build file", () => {
+  const plan = planBaseImage(config, { ...facts, space: { freeBytes: 2 * GiB, prune: pruneFacts(oldImages) } }, stamp);
+  assert.deepEqual(types(plan).slice(0, 3), ["removeImageFiles", "refreshPool", "checkFreeSpace"]);
+  assert.match(plan.notes.join("\n"), /short.*about 8\.0 GiB free after pruning.*14\.0 GiB/);
+});
+
+test("IMG-R16: short of space with nothing to prune stops at once, with the numbers", () => {
+  const plan = planBaseImage(config, { ...facts, space: { freeBytes: 2 * GiB, prune: pruneFacts(oldImages.slice(2)) } }, stamp);
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops[0], /2\.0 GiB free in \/vm.*14\.0 GiB.*nothing to prune/);
+});
+
+test("IMG-R16: short of space when the keep rule cannot be applied stops, nothing removed", () => {
+  const plan = planBaseImage(config, { ...facts, space: { freeBytes: 2 * GiB, prune: pruneFacts(oldImages, { unreadable: [{ disk: "/vm/nbs-shop.qcow2", error: "Permission denied" }] }) } }, stamp);
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops.join("\n"), /nbs-shop\.qcow2.*Permission denied/);
+});
+
+test("IMG-R16: free space that cannot be read stops the script", () => {
+  assert.match(planBaseImage(config, { ...facts, space: { error: "ENOENT" } }, stamp).stops[0], /free space.*ENOENT/);
+});
+
+test("IMG-R18: a failed build's cleanup names its VM and every file it made, never the console log or a published image", () => {
+  const { cleanup } = planBaseImage(config, facts, stamp);
+  assert.deepEqual(cleanup, {
+    buildVm: "nbs-build-20261202T0312Z",
+    paths: ["/vm/nbs-base-20261202T0312Z.build.qcow2", "/vm/nbs-base-20261202T0312Z.status.raw", "/vm/nbs-base-20261202T0312Z.seed", "/vm/nbs-base-20261202T0312Z.seed.iso", "/vm/nbs-base-20261202T0312Z.qcow2.part"],
+    manifest: "/vm/nbs-base-20261202T0312Z.json",
+    image: "/vm/nbs-base-20261202T0312Z.qcow2",
+  });
+});
+
+test("IMG-R18: a published image's seed goes once it is published", () => {
+  const publish = planBaseImage(config, facts, stamp).actions.at(-1);
+  assert.equal(publish.seedDir, "/vm/nbs-base-20261202T0312Z.seed");
+  assert.equal(publish.seedIso, "/vm/nbs-base-20261202T0312Z.seed.iso");
 });
