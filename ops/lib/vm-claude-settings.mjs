@@ -191,6 +191,15 @@ export const trustCheckCommand = (file, folders) => nodeWithArgs(TRUST_CHECK_SOU
 /** VM-R15: the shell command that marks every folder trusted in `file` (run as the agent). */
 export const trustFoldersCommand = (file, folders) => nodeWithArgs(TRUST_WRITE_SOURCE, [file, ...folders]);
 
-// Contract only (feat/image-trust-home, IMG-R19): built after the red tests.
-export const trustHomeCommand = () => { throw new Error("not built yet"); };
-export const trustHomeCheckCommand = () => { throw new Error("not built yet"); };
+// IMG-R19: the image's build runs these inside its single-quoted `bash -c '…'`, where a shell-quoted argument would
+// end the quote: the home is passed bare, so only a plain absolute path is accepted.
+const plainHome = (home) => {
+  if (!/^\/[A-Za-z0-9._/-]+$/.test(home)) throw new Error(`the agent's home must be a plain absolute path: ${home}`);
+  return `${home}/.claude.json ${home}`;
+};
+
+/** IMG-R19: the build's command that trusts the agent's whole home in its ~/.claude.json (only that key added). */
+export const trustHomeCommand = (home) => nodeFromStdin(TRUST_WRITE_SOURCE, plainHome(home));
+
+/** IMG-R19: the build's check that the agent's home is trusted (TRUST_ANSWERS). It only reads. */
+export const trustHomeCheckCommand = (home) => nodeFromStdin(TRUST_CHECK_SOURCE, plainHome(home));

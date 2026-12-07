@@ -331,6 +331,7 @@ const IMAGE_SOURCES = [
   "ops/lib/base-image-plan.mjs",
   "ops/lib/layout.mjs",
   "ops/lib/libvirt.mjs",
+  "ops/lib/vm-claude-settings.mjs",
   "config/defaults.json",
   `config/hosts/${HOST_NAME}.json`,
   "skills/director",
