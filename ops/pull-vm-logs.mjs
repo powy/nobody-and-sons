@@ -4,11 +4,12 @@
 // on the VM or in the archive, and never changes the VM.
 //
 // Usage: node ops/pull-vm-logs.mjs <project> [--dest <folder>] [--host <name>] [--dry-run]
-import { accessSync, constants, existsSync, mkdirSync, statSync, statfsSync } from "node:fs";
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, statSync, statfsSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { LEFTOVER_GIT_FILES } from "./lib/copy-filters.mjs";
 import { parsePoolPath } from "./lib/base-image-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { vmPaths } from "./lib/create-vm-plan.mjs";
@@ -17,6 +18,16 @@ import { LIBVIRT_URI, domainAddress, tool, userKeyUsable, virsh } from "./lib/li
 import { REQUIRED_TOOLS, defaultDest, historyDir, planPullLogs, pullSources, runStamp } from "./lib/pull-logs-plan.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { vmName } from "./lib/vm-content.mjs";
+
+/** A path there, a link included (lstat: never followed). */
+const pathExists = (path) => {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 const USAGE = "Usage: node ops/pull-vm-logs.mjs <project> [--dest <folder>] [--host <name>] [--dry-run]";
 const FAILURE_HINT = "Nothing was deleted. Fix the cause and run again: files already copied are skipped.";
@@ -77,6 +88,8 @@ const observe = (config, commandLine, stamp) => {
     existingDirs: pullSources(commandLine.project)
       .map((source) => `${destPath}/${source.to}`)
       .filter((dir) => existsSync(dir)),
+    // VM-Q8: any of git's command files left by an older copy; a link counts too (lstat, never followed).
+    gitConfigCopied: LEFTOVER_GIT_FILES.some((name) => pathExists(join(destPath, "state", ".git", name))),
   };
 };
 

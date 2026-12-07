@@ -1,8 +1,9 @@
 // One hourly pass (spec docs/specs/HRLY-hourly-service.md, HRLY-S1, HRLY-S3): the I/O around the pure parts. Run by
 // ops/hourly.mjs as factory; the integration tests run it on a scratch root.
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { LEFTOVER_GIT_FILES } from "./copy-filters.mjs";
 import { parseDomainAddress } from "./create-vm-plan.mjs";
 import { MAX_USAGE_BYTES, parseUsage, planVmCopy } from "./hourly-copy.mjs";
 import { LOCK_FILE, lockHolder } from "./hourly-plan.mjs";
@@ -15,6 +16,16 @@ import { logKeySshArgs } from "./vm-log-key-plan.mjs";
 import { printable, vmName } from "./vm-content.mjs";
 import { bootId, startTimeOf } from "./proc.mjs";
 import { parseBranchRefs, reviewQueue } from "./to-review.mjs";
+
+/** A path there, a link included (lstat: never followed). */
+const pathExists = (path) => {
+  try {
+    lstatSync(path);
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 const GIT_TIMEOUT_MS = 60 * 1000;
 const GIT_MAX_BUFFER = 4 * 1024 * 1024;
@@ -205,6 +216,8 @@ const observeCopy = ({ root, project, keysDir, stamp }) => {
       freeBytes: freeBytes(root, archive),
       historyExists: existsSync(historyDir(archive, stamp)),
       existingDirs: LOG_MODULES(project).map(({ to }) => `${archive}/${to}`).filter((dir) => existsSync(dir)),
+      // VM-Q8: any of git's command files left by an older copy; a link counts too (lstat, never followed).
+      gitConfigCopied: LEFTOVER_GIT_FILES.some((name) => pathExists(join(archive, "state", ".git", name))),
     },
   };
 };

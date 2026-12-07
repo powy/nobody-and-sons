@@ -100,16 +100,20 @@ export const withTrustedFolders = (state, folders) => ({
 export const trustsFolders = (state, folders) => folders.every((folder) => state?.projects?.[folder]?.hasTrustDialogAccepted === true);
 
 /**
- * VM-R15: what the check prints: `yes` every folder trusted, `no`, `error` (the file can't be read, isn't a JSON
- * object whose `projects` and folder entries are objects, or isn't a plain file: a link is never written through).
+ * VM-R15: what the check prints: `yes` every folder trusted, `no`, or the kind of fault that keeps the file from
+ * being used (never rewritten: the user fixes it by hand): `error-link` not a plain file (a link is never written
+ * through), `error-read` can't be read, `error-json` not a JSON object, `error-projects` its `projects` isn't an
+ * object, `error-entry` a folder's entry under `projects` isn't an object. Fixed words: the VM's output stays short.
  */
-export const TRUST_ANSWERS = ["yes", "no", "error"];
+export const TRUST_FAULTS = ["link", "read", "json", "projects", "entry"];
+export const TRUST_ANSWERS = ["yes", "no", ...TRUST_FAULTS.map((fault) => `error-${fault}`)];
 
 const shellQuote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
 
 // The file's identity, to see whether a running Claude rewrote it meanwhile ("" when missing).
-// readState: a JSON object, or null when missing; anything else throws (and the check answers error).
+// readState: a JSON object, or null when missing; anything else throws, with the kind of fault (TRUST_FAULTS).
 const READ_STATE = `const fs = require("fs");
+const fault = (kind, text) => Object.assign(new Error(text), { kind });
 const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 const identity = (path) => {
   try {
@@ -124,18 +128,23 @@ const [path, ...folders] = process.argv.slice(2);
 const readState = () => {
   let text;
   try {
-    if (!fs.lstatSync(path).isFile()) throw new Error(path + " is not a plain file (a link?): never written through");
+    if (!fs.lstatSync(path).isFile()) throw fault("link", path + " is not a plain file (a link?): never written through");
     text = fs.readFileSync(path, "utf8");
   } catch (error) {
     if (error.code === "ENOENT") return null;
-    throw error;
+    throw error.kind ? error : fault("read", path + ": " + error.message);
   }
-  const state = JSON.parse(text);
-  if (!isObject(state)) throw new Error(path + " is not a JSON object");
+  let state;
+  try {
+    state = JSON.parse(text);
+  } catch (error) {
+    throw fault("json", path + " is not JSON: " + error.message);
+  }
+  if (!isObject(state)) throw fault("json", path + " is not a JSON object");
   // Anything but objects where the folders' entries go would be mangled by a rewrite: fixed by hand instead.
-  if (state.projects != null && !isObject(state.projects)) throw new Error(path + ": projects is not an object");
+  if (state.projects != null && !isObject(state.projects)) throw fault("projects", path + ": projects is not an object");
   const odd = folders.find((folder) => state.projects?.[folder] != null && !isObject(state.projects[folder]));
-  if (odd) throw new Error(path + ": the entry of " + odd + " is not an object");
+  if (odd) throw fault("entry", path + ": the entry of " + odd + " is not an object");
   return state;
 };
 const trustsFolders = ${trustsFolders.toString()};
@@ -145,8 +154,8 @@ const TRUST_CHECK_SOURCE = `${READ_STATE}let answer;
 try {
   const state = readState();
   answer = state && trustsFolders(state, folders) ? "yes" : "no";
-} catch {
-  answer = "error";
+} catch (error) {
+  answer = "error-" + (error.kind ?? "read");
 }
 console.log(answer);
 `;
