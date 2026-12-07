@@ -5,7 +5,9 @@ import { existsSync, lstatSync, readdirSync, realpathSync, rmSync } from "node:f
 import { constants } from "node:os";
 import { join } from "node:path";
 import { SECURE_PATH } from "./host.mjs";
+import { parsePoolPath } from "./base-image-plan.mjs";
 import { LIBVIRT_URI } from "./libvirt.mjs";
+import { heldMessage, releasePoolLock, takePoolLock } from "./pool-lock.mjs";
 import { parseBackingStores, parseDomainDisks } from "./prune-images-plan.mjs";
 
 const BUILD_DOMAIN = /^nbs-build-(\d{8}T\d{4}Z)$/;
@@ -163,7 +165,7 @@ export const runWithCleanup = async (work, cleanup, owned = () => true) => {
     try {
       removeBuildFiles(cleanup);
     } catch (error) {
-      console.error(`could not remove every file of the build: ${firstLine(error)}; prune-base-images removes the rest`);
+      console.error(`could not remove every file of the build: ${firstLine(error)}; prune removes the rest`);
     }
   };
   const onSignal = (signal) => {
@@ -181,5 +183,22 @@ export const runWithCleanup = async (work, cleanup, owned = () => true) => {
     throw error;
   } finally {
     for (const signal of SIGNALS) process.off(signal, onSignal);
+  }
+};
+
+/**
+ * PRN-R3: takes the lock of a libvirt pool for `what` (a script's name) until the process exits, whatever ends it
+ * (a return, process.exit on a signal, an uncaught error). Returns {ok, path} or {ok: false, message}.
+ */
+export const lockPool = (pool, what) => {
+  try {
+    const path = parsePoolPath(virshText("pool-dumpxml", pool));
+    if (!path) return { ok: false, message: `libvirt pool ${pool} has no folder (only directory pools are supported)` };
+    const taken = takePoolLock(path, what, new Date());
+    if (!taken.ok) return { ok: false, message: heldMessage(path, taken.holder) };
+    process.once("exit", () => releasePoolLock(path));
+    return { ok: true, path };
+  } catch (error) {
+    return { ok: false, message: `cannot take the lock of libvirt pool ${pool}: ${firstLine(error)}` };
   }
 };

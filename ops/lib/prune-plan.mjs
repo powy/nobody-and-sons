@@ -1,13 +1,49 @@
 // Pure core of ops/prune.mjs (spec docs/specs/PRN-pruning.md): its command line, the plans of its targets composed
 // into one, the guard on what may be removed (PRN-R10), and the report (PRN-R7).
+import { isAbsolute, join, normalize } from "node:path";
+import { parseArgs } from "node:util";
+import { emptyPlan, gib } from "./plan.mjs";
 
 /** The targets prune knows, in the order it runs them (PRN-R2). */
 export const TARGETS = ["base-images"];
 
 /** prune's command line (PRN-R2). */
 export const parsePruneArgs = (args) => {
-  throw new Error("not implemented");
+  try {
+    const { values } = parseArgs({
+      args,
+      options: { host: { type: "string" }, "dry-run": { type: "boolean" }, only: { type: "string", multiple: true }, help: { type: "boolean", short: "h" } },
+    });
+    const unknown = (values.only ?? []).filter((target) => !TARGETS.includes(target));
+    if (unknown.length) return { ok: false, error: `unknown target ${unknown.join(", ")}: ${TARGETS.join(", ")}` };
+    const only = values.only?.length ? TARGETS.filter((target) => values.only.includes(target)) : TARGETS;
+    return { ok: true, host: values.host, dryRun: Boolean(values["dry-run"]), only, help: Boolean(values.help) };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
 };
+
+/** True when `path` is `dir` or inside it (both absolute, normalized). */
+const within = (path, dir) => path === dir || path.startsWith(`${dir}/`);
+
+/** True when `path` is a direct child of `dir` (no `..`, no subfolder). */
+const childOf = (path, dir) => normalize(path) === path && path.startsWith(`${dir}/`) && !path.slice(dir.length + 1).includes("/");
+
+// PRN-R10: why a target's plan may not run, whatever produced it.
+const refusals = ({ plan, allowedDirs, forbiddenDirs }) => [
+  ...allowedDirs.flatMap((dir) =>
+    forbiddenDirs
+      .filter((forbidden) => within(dir, forbidden) || within(forbidden, dir))
+      .map((forbidden) => `its folder ${dir} ${dir === forbidden ? "is" : within(dir, forbidden) ? "is inside" : "holds"} ${forbidden}`),
+  ),
+  ...plan.actions
+    .filter((action) => action.type === "removeImageFiles")
+    .flatMap((action) => action.paths)
+    .filter((path) => !isAbsolute(path) || !allowedDirs.some((dir) => childOf(path, dir)))
+    .map((path) => `refusing to remove ${path}: outside ${allowedDirs.join(", ")}`),
+];
+
+const prefixed = (target, lines) => lines.map((line) => `${target}: ${line}`);
 
 /**
  * One plan from the targets' plans (PRN-R2, PRN-R10): a target whose plan stops, or removes a path outside its own
@@ -15,13 +51,27 @@ export const parsePruneArgs = (args) => {
  * @param {{target: string, plan: object, allowedDirs: string[], forbiddenDirs: string[]}[]} results
  */
 export const composePrune = (results) => {
-  throw new Error("not implemented");
+  const judged = results.map((result) => ({ ...result, notPruned: [...result.plan.stops, ...refusals(result)] }));
+  const pruned = judged.filter((result) => result.notPruned.length === 0);
+  const freedBytes = pruned.reduce((sum, result) => sum + result.plan.freedBytes, 0);
+  return {
+    ...emptyPlan(),
+    actions: pruned.flatMap((result) => result.plan.actions),
+    notes: [
+      ...judged.flatMap((result) => (result.notPruned.length ? prefixed(result.target, result.notPruned.map((reason) => `not pruned: ${reason}`)) : prefixed(result.target, result.plan.notes))),
+      ...(freedBytes ? [`in total, pruning frees about ${gib(freedBytes)}`] : []),
+    ],
+    failed: judged.filter((result) => result.notPruned.length).map((result) => result.target),
+    freedBytes,
+  };
 };
 
 /** The folders prune never removes anything in (PRN-R10): the factory's root (its archive inside) and the personal logs. */
-export const forbiddenFolders = (config, home) => {
-  throw new Error("not implemented");
-};
+export const forbiddenFolders = (config, home) => [config.root, join(home, ".agent-workflow")];
+
+const removalsOf = (plan) => plan.actions.filter((action) => action.type === "removeImageFiles");
+const entry = ({ stamp, paths, bytes }) => ({ stamp, paths, bytes });
+const bytesOf = (removals) => removals.reduce((sum, removal) => sum + removal.bytes, 0);
 
 /**
  * The report of one run (PRN-R7).
@@ -30,10 +80,36 @@ export const forbiddenFolders = (config, home) => {
  *   actually went, in order
  */
 export const pruneReport = ({ at, dryRun, results, done, applyError, disks }) => {
-  throw new Error("not implemented");
+  const targets = Object.fromEntries(
+    results.map((result) => {
+      const notPruned = [...result.plan.stops, ...refusals(result)];
+      const planned = notPruned.length ? [] : removalsOf(result.plan);
+      const removed = planned.filter((removal) => done.includes(removal));
+      return [
+        result.target,
+        {
+          planned: planned.map(entry),
+          removed: removed.map(entry),
+          kept: notPruned.length ? [] : result.plan.notes.filter((note) => note.startsWith("kept ")),
+          plannedBytes: bytesOf(planned),
+          freedBytes: bytesOf(removed),
+          notPruned,
+        },
+      ];
+    }),
+  );
+  const all = Object.values(targets);
+  return {
+    at: at.toISOString(),
+    dryRun,
+    failed: Boolean(applyError) || all.some((target) => target.notPruned.length > 0),
+    applyError,
+    targets,
+    plannedBytes: all.reduce((sum, target) => sum + target.plannedBytes, 0),
+    freedBytes: all.reduce((sum, target) => sum + target.freedBytes, 0),
+    disks,
+  };
 };
 
 /** The user's state folder: $XDG_STATE_HOME when absolute, else ~/.local/state (the interface's rule, UI-R10). */
-export const stateFolder = (env, home) => {
-  throw new Error("not implemented");
-};
+export const stateFolder = (env, home) => (env.XDG_STATE_HOME && isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : join(home, ".local", "state"));

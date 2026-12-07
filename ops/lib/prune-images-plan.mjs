@@ -1,5 +1,5 @@
 // Pure core of ops/prune-base-images.mjs and of build-base-image's free-space check (IMG-R16, R17).
-import { newestBaseImage } from "./create-vm-plan.mjs";
+import { BASE_IMAGE } from "./create-vm-plan.mjs";
 import { emptyPlan, gib } from "./plan.mjs";
 
 /** Every file a build leaves in the pool is named nbs-base-<stamp>.<something> (IMG-R4, buildPaths). */
@@ -9,6 +9,13 @@ const stampOfFile = (name) => name.match(BUILD_FILE)?.[1] ?? null;
 const sum = (entries) => entries.reduce((total, entry) => total + entry.bytes, 0);
 
 /** Why each stamp stays: newest, used by a disk, or a build in progress. */
+/** Published images (a .qcow2 with its .json), newest first. */
+const publishedNewestFirst = (names) => {
+  const all = new Set(names);
+  return names.filter((name) => BASE_IMAGE.test(name) && all.has(name.replace(/\.qcow2$/, ".json"))).sort().reverse();
+};
+
+// PRN-D5: the N newest by age, whatever their use; images in use are kept on top.
 const keptStamps = (facts, newest) => {
   const prefix = `${facts.poolPath}/`;
   const used = facts.backing
@@ -16,7 +23,7 @@ const keptStamps = (facts, newest) => {
     .map(({ image, by }) => ({ stamp: stampOfFile(image.slice(prefix.length)), reason: `used by ${by}` }))
     .filter(({ stamp }) => stamp !== null);
   return [
-    ...(newest ? [{ stamp: stampOfFile(newest), reason: "newest" }] : []),
+    ...newest.map((name) => ({ stamp: stampOfFile(name), reason: newest.length === 1 ? "newest" : `among the ${newest.length} newest` })),
     ...used,
     ...facts.runningBuilds.map((stamp) => ({ stamp, reason: "build in progress" })),
   ];
@@ -28,7 +35,7 @@ const keptStamps = (facts, newest) => {
  *   runningBuilds: string[], unreadable: {disk: string, error: string}[], domainsError?: string}} facts
  * @returns plan with freedBytes
  */
-export const planPrune = (facts) => {
+export const planPrune = (facts, { keepNewest } = { keepNewest: 1 }) => {
   if (facts.domainsError)
     return { ...emptyPlan(), stops: [`cannot list libvirt's VMs (${facts.domainsError}): nothing is pruned on a guess`], freedBytes: 0 };
   if (facts.unreadable.length)
@@ -37,7 +44,7 @@ export const planPrune = (facts) => {
       stops: facts.unreadable.map(({ disk, error }) => `cannot read the backing file of ${disk} (${error}): nothing is pruned on a guess`),
       freedBytes: 0,
     };
-  const newest = newestBaseImage(facts.entries.map((entry) => entry.name));
+  const newest = publishedNewestFirst(facts.entries.map((entry) => entry.name)).slice(0, keepNewest);
   const kept = keptStamps(facts, newest);
   const keptSet = new Set(kept.map(({ stamp }) => stamp));
   const candidates = facts.entries.filter((entry) => stampOfFile(entry.name) !== null && !keptSet.has(stampOfFile(entry.name)));

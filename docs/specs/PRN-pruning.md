@@ -65,7 +65,7 @@ Feature flag: none (nothing runs on a schedule until PRN-Q2 is answered; each sl
 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| PRN-S1 | `prune` with the `base-images` target, the `prune` config section, the pool lock (build, prune, create-vm) | PRN-R1 (base images), R2, R3, R7 (base images), R10 | Usable alone: a command; the build reads its limit from config | | | todo |
+| PRN-S1 | `prune` with the `base-images` target, the `prune` config section, the pool lock (build, prune, create-vm) | PRN-R1 (base images), R2, R3, R7 (base images), R10 | Usable alone: a command; the build reads its limit from config | not pushed yet (branch `feat/prune-tool`) | none yet | built, checks green; test host and review next |
 | PRN-S2 | The interface's run logs as a target | PRN-R1 (uiRuns), R5, R7 | Usable alone | | | todo |
 | PRN-S3 | Removed VMs reported | PRN-R1 (removedVms), R6, R7 | Usable alone: reports only | | | todo |
 | PRN-S4 | The host copy's chain prunes before each run | PRN-R4 | Test code only | | | todo |

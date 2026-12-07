@@ -7,8 +7,6 @@ import { planPrune } from "./prune-images-plan.mjs";
 
 export const REQUIRED_TOOLS = ["virsh", "virt-install", "qemu-img", "xorriso"];
 
-/** Free space a build needs in the pool (IMG-R16, IMG-D6): its disk grows to about the image size, then the flattened copy. */
-export const BUILD_FREE_BYTES = 14 * 2 ** 30;
 
 /** Build VM size: fits next to a desktop session (spec, Constraints). */
 const BUILD_VM = { memoryMiB: 2048, vcpus: 2, diskGiB: 20, timeoutMinutes: 45 };
@@ -59,11 +57,15 @@ const planChecks = (config, facts) => {
  * @param {{freeBytes?: number, error?: string, prune?: object}} space free bytes in the pool's filesystem, and
  *   planPrune's facts when short of room
  */
-const planSpace = (poolPath, space) => {
+/** Free space a build needs in the pool (IMG-R16, PRN-R1: prune.baseImages.buildFreeGiB). */
+export const buildFreeBytes = (config) => config.prune.baseImages.buildFreeGiB * 2 ** 30;
+
+const planSpace = (config, poolPath, space) => {
+  const BUILD_FREE_BYTES = buildFreeBytes(config);
   if (space.error) return { ...emptyPlan(), stops: [`cannot read the free space in ${poolPath}: ${space.error}`] };
   if (space.freeBytes >= BUILD_FREE_BYTES) return emptyPlan();
   const short = `${gib(space.freeBytes)} free in ${poolPath}; a build needs ${gib(BUILD_FREE_BYTES)}`;
-  const prune = planPrune(space.prune);
+  const prune = planPrune(space.prune, { keepNewest: config.prune.baseImages.keepNewest });
   if (prune.stops.length) return { ...emptyPlan(), stops: [`${short}, and the keep rule cannot be applied:`, ...prune.stops] };
   if (prune.actions.length === 0) return { ...emptyPlan(), stops: [`${short}, and there is nothing to prune (the newest image and those VMs use stay): free space there by hand`] };
   const after = space.freeBytes + prune.freedBytes;
@@ -101,7 +103,7 @@ export const planBaseImage = (config, facts, stamp) => {
   // IMG-R18 (review F3): the stamp names every file of a build; another build of the same minute owns them.
   if (facts.stampTaken?.error) return { ...emptyPlan(), stops: [`cannot tell whether the stamp ${stamp} is free (${facts.stampTaken.error})`] };
   if (facts.stampTaken?.length) return { ...emptyPlan(), stops: [`another build already uses the stamp ${stamp} (${facts.stampTaken.join(", ")}): run again in a minute`] };
-  const space = planSpace(facts.pool.path, facts.space);
+  const space = planSpace(config, facts.pool.path, facts.space);
   if (space.stops.length) return { ...emptyPlan(), stops: space.stops };
   const arch = ubuntuArch(facts.arch);
   const { ubuntuRelease, ubuntuBuild } = config.baseImage;

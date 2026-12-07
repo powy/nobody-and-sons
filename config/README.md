@@ -33,6 +33,8 @@ Unknown keys are refused, so a typo is never silently ignored.
 | `chezmoi.sha256` | object | per architecture | SHA-256 of `chezmoi_<version>_linux_<arch>.tar.gz` by Ubuntu architecture (`amd64`, `arm64`), from the release's `chezmoi_<version>_checksums.txt` on GitHub. |
 | `dotfiles.source` | absolute path | `~/.local/share/chezmoi` of the user running the build | Your chezmoi source checkout; the image gets its committed state (`git archive HEAD`, IMG-R9). Optional, usually unset. |
 | `libvirt.pool` | name | `default` | libvirt storage pool holding the images and VM disks. Set per host (`scald` here). |
+| `prune.baseImages.keepNewest` | whole number, 1–100 | `1` | Published base images `prune` keeps by age, on top of every image a VM disk uses ([PRN-R1](../docs/specs/PRN-pruning.md), PRN-D5). |
+| `prune.baseImages.buildFreeGiB` | whole number | `14` | Free space a base-image build needs in the pool; short of it, the build prunes first, then stops if still short (IMG-R16). |
 
 ## Updating the factory's Node
 1. Take the new version's checksums from `https://nodejs.org/dist/v<version>/SHASUMS256.txt` (lines ending in `linux-x64.tar.xz` and `linux-arm64.tar.xz`).
