@@ -17,6 +17,7 @@ import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { parseNetworkAddress } from "./lib/create-vm-plan.mjs";
 import { applyPlan, findCommand, isRoot, observeLink, observePath, readAccounts, readFileText } from "./lib/host.mjs";
 import { engineDigest, engineFolder, isEngineFile } from "./lib/engine.mjs";
+import { excludeAddress, vmNetwork } from "./lib/hourly-copy.mjs";
 import { HOURLY_SERVICE_PATH, HOURLY_TIMER, HOURLY_TIMER_PATH, planHourlyService } from "./lib/hourly-units.mjs";
 import { NODE_BASE_DESIRED, hostPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
 import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK } from "./lib/layout.mjs";
@@ -51,16 +52,18 @@ const observeGateCommands = (gateSource, accounts) => {
   return { dir, names: readdirSync(GIT_SHELL_COMMANDS_DIR), files: Object.fromEntries(files) };
 };
 
-// libvirt's bridge address, or why it can't be read (no libvirt or no network yet on a fresh host).
-const observeHostAddress = () => {
-  if (!findCommand("virsh")) return { hostAddress: null, hostAddressError: "virsh is not installed yet" };
+// libvirt's network default, or why it can't be read (no libvirt or no network yet on a fresh host).
+const readDefaultNetwork = () => {
+  if (!findCommand("virsh")) return { xml: null, error: "virsh is not installed yet" };
   try {
-    const xml = tool("virsh", ["--connect", LIBVIRT_URI, "net-dumpxml", "default"], { quiet: true });
-    return { hostAddress: parseNetworkAddress(xml), hostAddressError: null };
+    return { xml: tool("virsh", ["--connect", LIBVIRT_URI, "net-dumpxml", "default"], { quiet: true }), error: null };
   } catch (error) {
-    return { hostAddress: null, hostAddressError: (error.stderr?.toString() || error.message).trim().split("\n")[0] };
+    return { xml: null, error: (error.stderr?.toString() || error.message).trim().split("\n")[0] };
   }
 };
+
+// libvirt's bridge address, or why it can't be read.
+const observeHostAddress = ({ xml, error }) => (xml === null ? { hostAddress: null, hostAddressError: error } : { hostAddress: parseNetworkAddress(xml), hostAddressError: null });
 
 // `systemctl is-enabled` (or is-active) exits non-zero for a disabled (or stopped) unit and prints its state;
 // null when it can't tell (systemctl missing).
@@ -70,8 +73,8 @@ const unitState = (verb, unit) => {
 };
 
 // What the VMs' SSH server has (VM-R6). The socket matters only once sshd is installed (VM-D17).
-const observeSsh = (accounts) => ({
-  ...observeHostAddress(),
+const observeSsh = (accounts, network) => ({
+  ...observeHostAddress(network),
   sshdInstalled: Boolean(findCommand("sshd")),
   socketEnabled: findCommand("sshd") ? unitState("is-enabled", "ssh.socket") === "enabled" : null,
   sshdConfigText: readFileText(SSHD_CONFIG_PATH),
@@ -79,7 +82,7 @@ const observeSsh = (accounts) => ({
   paths: Object.fromEntries(SSH_SERVER_DIRS.map((path) => [path, observePath(path, accounts)])),
 });
 
-const observeHost = (config, accounts) => {
+const observeHost = (config, accounts, network) => {
   const release = nodeReleasePaths(config, process.arch);
   const gateSource = readFileSync(GATE_SOURCE, "utf8");
   const pathsToObserve = [NODE_BASE_DESIRED.path, parentOf(config.root), ...hostPaths(config.root).map((desired) => desired.path), release.bin];
@@ -98,7 +101,7 @@ const observeHost = (config, accounts) => {
     authorizedKeys: readFileText(AUTHORIZED_KEYS),
     gateSource,
     gateCommands: observeGateCommands(gateSource, accounts),
-    ssh: observeSsh(accounts),
+    ssh: observeSsh(accounts, network),
   };
 };
 
@@ -127,12 +130,21 @@ const observeEngineSources = () => {
   };
 };
 
-const observeHourly = () => {
+// HRLY-D10: the VMs' subnet without the host's own address on it, or null when either can't be read.
+const serviceAddresses = (xml) => {
+  const subnet = xml === null ? null : vmNetwork(xml);
+  const blocks = subnet ? excludeAddress(subnet, parseNetworkAddress(xml)) : null;
+  return blocks ? blocks.join(" ") : null;
+};
+
+const observeHourly = (network) => {
   const sources = observeEngineSources();
   return {
     engine: { ...sources, link: observeLink(ENGINE_LINK), folderExists: existsSync(engineFolder(engineDigest(sources.files))) },
     units: { service: readFileText(HOURLY_SERVICE_PATH), timer: readFileText(HOURLY_TIMER_PATH) },
     timer: { enabled: unitState("is-enabled", HOURLY_TIMER) === "enabled", active: unitState("is-active", HOURLY_TIMER) === "active" },
+    // HRLY-D10: the VMs' subnet, the only network the service may reach.
+    vmNetwork: serviceAddresses(network.xml),
   };
 };
 
@@ -162,7 +174,9 @@ const main = async () => {
   }
   // HRLY-R8: each project's log key once factory exists; HRLY-R5: the hourly service after everything it needs.
   const accounts = readAccounts();
-  const plan = combinePlans(planInstallHost(loaded.config, observeHost(loaded.config, accounts)), planLogKeys(loaded.config, accounts), planHourlyService(loaded.config, REPO_DIR, observeHourly()));
+  // libvirt's network default, read once: the VM's SSH server and the hourly service's sandbox agree on it.
+  const network = readDefaultNetwork();
+  const plan = combinePlans(planInstallHost(loaded.config, observeHost(loaded.config, accounts, network)), planLogKeys(loaded.config, accounts), planHourlyService(loaded.config, REPO_DIR, observeHourly(network)));
   console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
   if (plan.stops.length) return 1;
   if (commandLine.dryRun || !plan.actions.length) return 0;
