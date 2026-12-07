@@ -58,3 +58,8 @@ export const AGENT = "agent";
 
 /** Written by provision-vm in a test-host VM only (DEV-R4); the destructive tests refuse to run without it (DEV-R6, DEV-D1). */
 export const TEST_HOST_MARKER = "/etc/nbs/test-host";
+
+/** HRLY-R8: one SSH key per project VM, for factory only, to copy the VM's logs: `<project>/` folders here. */
+export const VM_KEYS_DIR = `${FACTORY_HOME}/vm-keys`;
+/** HRLY-D5: the public halves of those keys, readable by provision-vm (run as the user). */
+export const PUBLISHED_KEYS_DIR = "/etc/nbs/vm-keys";
