@@ -545,3 +545,33 @@ test("DIR-R7: the prompt names the task's rules first, then the director's", () 
   assert.ok(task >= 0, call);
   assert.ok(task < call.indexOf(".claude/skills/director/SKILL.md"));
 });
+
+test("DIR-R8: a report already on main doesn't count: the branch must add its own", () => {
+  const home = makeHome("old-review", { roadmap: "- a: First\n", modes: ["done-noreview"], settings: { maxAttempts: 1 } });
+  const other = join(home, "other");
+  git(home, "clone", "-q", join(home, "mailbox.git"), "other");
+  git(other, "config", "user.name", "u");
+  git(other, "config", "user.email", "u@u.invalid");
+  mkdirSync(join(other, "docs", "reports"), { recursive: true });
+  writeFileSync(join(other, "docs", "reports", "2026-12-01-0000Z_a.md"), "# Old\n\n## What and why\nx\n\n## Decisions to confirm\nnone\n\n## How to check\nx\n\n## Test results\nx\n\n## Review time\n1 min\n");
+  git(other, "add", ".");
+  git(other, "commit", "-qm", "docs: an older report");
+  git(other, "push", "-q", "origin", "main");
+  step(home);
+  const task = settle(home, "a");
+  assert.equal(task.state, "blocked");
+  assert.match(task.attempts[0].reason, /^no review document: /);
+  assert.ok(!mailboxBranches(home).includes("feat/a"));
+});
+
+test("DIR-R8: a document missing a heading fails the attempt; the retry that writes it whole is done and pushed", () => {
+  const home = makeHome("retry-review", { roadmap: "- a: First\n", modes: ["done-badreview", "done"] });
+  step(home);
+  const task = settle(home, "a");
+  assert.equal(task.state, "waiting");
+  assert.match(task.attempts[0].reason, /no review document: .*Test results/);
+  const done = settle(home, "a");
+  assert.equal(done.state, "done");
+  assert.equal(done.attempts.length, 2);
+  assert.ok(mailboxBranches(home).includes("feat/a"));
+});
