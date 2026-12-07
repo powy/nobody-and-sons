@@ -7,7 +7,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parsePoolPath } from "./base-image-plan.mjs";
@@ -25,6 +25,8 @@ const poolPath = parsePoolPath(virsh("pool-dumpxml", "default").stdout);
 const scratch = mkdtempSync(join(poolPath, "prune-test-"));
 // The VM's disk lives outside the pruned folder: only libvirt's list of the domain's disks can keep its image.
 const diskDir = mkdtempSync(join(poolPath, "prune-test-disk-"));
+// mkdtemp makes 700 folders; QEMU runs as libvirt-qemu and must reach the disks, like the pool's own folder (755).
+for (const dir of [scratch, diskDir]) chmodSync(dir, 0o755);
 const qcow2 = (path, backing) => execFileSync("qemu-img", ["create", "-q", "-f", "qcow2", ...(backing ? ["-F", "qcow2", "-b", backing] : []), path, "64M"]);
 const base = (stamp) => join(scratch, `nbs-base-${stamp}.qcow2`);
 
