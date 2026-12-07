@@ -60,3 +60,13 @@ test("HOST-R1: a plan that stops does not also say 'Nothing to do.'", () => {
 test("describeAction refuses an unknown action", () => {
   assert.throws(() => describeAction({ type: "nope" }), /unknown action type/);
 });
+
+test("IMG-R16, R17: the dry run describes the prune, the pool refresh and the space check", () => {
+  assert.equal(describeAction({ type: "removeImageFiles", stamp: "20261204T1346Z", paths: ["/vm/nbs-base-20261204T1346Z.json", "/vm/nbs-base-20261204T1346Z.qcow2"], bytes: 6.5 * 2 ** 30 }), "remove build 20261204T1346Z (6.5 GiB): /vm/nbs-base-20261204T1346Z.json, /vm/nbs-base-20261204T1346Z.qcow2");
+  assert.equal(describeAction({ type: "refreshPool", pool: "default" }), "refresh libvirt pool default");
+  assert.match(describeAction({ type: "checkFreeSpace", path: "/vm", needBytes: 14 * 2 ** 30 }), /\/vm has 14\.0 GiB free, else stop before the build/);
+});
+
+test("IMG-R18: the dry run says a published build's seed is removed", () => {
+  assert.match(describeAction({ type: "publishImage", successMarker: "OK", target: "/vm/i.qcow2", manifestPath: "/vm/i.json", pool: "p" }), /seed/);
+});
