@@ -84,7 +84,7 @@ Feature flag: none (nothing runs until the user runs the script)
 | IMG-S2 | `build-base-image`: download, transient build VM, publish | IMG-R1, R3–R5 | Usable alone | same PR | same report | in review |
 | IMG-S3 | Your dotfiles in the image, the VM's own agent layer, functional validation | IMG-R9–R13 | Usable alone: a new image file; older images untouched | not pushed yet (branch `feat/image-dotfiles`) | [report](../reports/IMG/S3_2026-12-02-0900Z_image-dotfiles.md) | built, not reviewed |
 | IMG-S4 | The factory's VM layer: director skill and launcher in the image | IMG-R14 | Usable alone: a new image file; existing VMs untouched | #13 | none | PR open; built (nbs-base-20261202T1432Z) and checked in a throwaway VM |
-| IMG-S6 | Pruning: a failed build cleans up, a free-space check before a build, `prune-base-images` | IMG-R16–R18 | Usable alone: removes only base-image files no VM uses | not pushed yet (branch `feat/prune-base-images`) | none yet | in progress |
+| IMG-S6 | Pruning: a failed build cleans up, a free-space check before a build, `prune-base-images` | IMG-R16–R18 | Usable alone: removes only base-image files no VM uses | not pushed yet (branch `feat/prune-base-images`) | [report](../reports/IMG/S6_2026-12-07-0029Z_prune-base-images.md) | reviewed (2 rounds + arbiter); IMG-F2 open (a lock, your call) |
 
 ### Slicing rationale
 What goes into the image is pure text generation and fully testable without a VM; the script that drives libvirt depends on it. Both ship in one PR, as one commit series.
