@@ -2,9 +2,19 @@
 // Inside a tmux session tmux follows $TMUX, the current server's socket, and ignores TMUX_TMPDIR: a test's
 // `kill-server` once killed the director's own server. So a test's tmux always names its own socket (-S or -L),
 // runs without TMUX and TMUX_PANE, and never touches the director's session. Not a test file itself.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { tmpdir } from "node:os";
+import { isAbsolute, relative } from "node:path";
+import { directorSession } from "./nbs-vm-plan.mjs";
 
-const DIRECTOR_SESSION = "director-nobody-and-sons";
+const DIRECTOR_SESSION = directorSession("nobody-and-sons");
+
+// The live servers' sockets: tmux's own folder for this user (where -L names and the default socket live).
+const liveSocketFolder = () => `${process.env.TMUX_TMPDIR || "/tmp"}/tmux-${process.getuid()}`;
+const inside = (folder, path) => {
+  const rest = relative(folder, path);
+  return rest === "" || (!rest.startsWith("..") && !isAbsolute(rest));
+};
 
 /** The environment without the variables that tie tmux to the server the test runs in. */
 export const withoutTmux = (env) => Object.fromEntries(Object.entries(env).filter(([key]) => key !== "TMUX" && key !== "TMUX_PANE"));
@@ -13,6 +23,8 @@ export const withoutTmux = (env) => Object.fromEntries(Object.entries(env).filte
 export const tmuxArgsRefusal = (args) => {
   const [flag, value] = args;
   if ((flag !== "-S" && flag !== "-L") || !value) return `tmux in a test must name its own socket first (-S <file> or -L <name>): ${args.join(" ")}`;
+  if (flag === "-L" && value === "default") return "tmux in a test never uses the default server (-L default)";
+  if (flag === "-S" && (!isAbsolute(value) || inside(liveSocketFolder(), value) || !inside(tmpdir(), value))) return `a test's tmux socket is a file of its own scratch folder under ${tmpdir()}, never in ${liveSocketFolder()}: ${value}`;
   if (args.some((arg) => arg.replace(/^=/, "") === DIRECTOR_SESSION)) return `a test never touches the session ${DIRECTOR_SESSION}`;
   return null;
 };
@@ -40,4 +52,10 @@ export const runTmux = (args, env) => {
 export const runTmuxScript = (script, env, timeout) => {
   refuseIf(tmuxScriptRefusal(script));
   return spawnSync("bash", ["-c", script], { env: withoutTmux(env), encoding: "utf8", timeout });
+};
+
+/** The same, started without waiting (a test that closes its pipe midway), checked first. */
+export const spawnTmuxScript = (script, env) => {
+  refuseIf(tmuxScriptRefusal(script));
+  return spawn("bash", ["-c", script], { env: withoutTmux(env), stdio: ["ignore", "pipe", "pipe"] });
 };

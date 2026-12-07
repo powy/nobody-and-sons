@@ -116,3 +116,35 @@ test("CMD-D17: every pane target of the clean stop ends with its colon (tmux fin
   const script = cleanStopScript("shop", 60);
   assert.doesNotMatch(script, /(send-keys|display-message)[^\n]*-t =director-shop(?!:)/, script);
 });
+
+// Review round 1 (CMD-S5): new tests; the approved ones above are unchanged.
+test("CMD-R12 (review): the report for each outcome; the last result line counts; the heartbeat and result are not shown", async () => {
+  const { wrapUpReport, stopOutputShown } = await import("./nbs-vm-plan.mjs");
+  assert.match(wrapUpReport("nbs-shop", true), /wrapped up/);
+  assert.match(wrapUpReport("nbs-shop", false), /didn't answer within 15 min.*stays in the VM's tree/);
+  assert.match(wrapUpReport("nbs-shop", "gone"), /not running/);
+  assert.match(wrapUpReport("nbs-shop", null), /couldn't read/);
+  assert.equal(parseWrappedUp("wrapped-up=yes\nwrapped-up=gone\n"), "gone");
+  assert.equal(parseWrappedUp("wrapped-up=yes\nwrapped-up=no\n"), false);
+  assert.equal(stopOutputShown("hello\nnbs-waiting\nnbs-waiting\nwrapped-up=no\n"), "hello\n");
+});
+
+test("CMD-R12 (review): a start removes a stop request or answer left behind, before the director starts", () => {
+  const script = planDirectorStartVm(shop, vm({})).actions[0].script;
+  assert.ok(script.indexOf(".nbs-stop-requested") < script.indexOf("new-session"), script);
+  assert.ok(script.indexOf(".nbs-wrapped-up") < script.indexOf("new-session"), script);
+  assert.match(script, /^rm -f /);
+  assert.doesNotMatch(script, /send-keys -t =?director-shop(?!:)/, "CMD-D17");
+});
+
+test("CMD-D13 (review): a paused or crashed VM stops nbs director stop (its director may be inside), shut off doesn't", () => {
+  for (const state of ["paused", "crashed"]) assert.match(planDirectorHost({ project: shop, domainState: state }, "stop").stops.join("\n"), new RegExp(`nbs-shop is ${state}`));
+  assert.deepEqual(planDirectorHost({ project: shop, domainState: "shut off" }, "stop").stops, []);
+});
+
+test("CMD-R12 (review): the clean stop adds the .nbs-* exclude to an older director repo before writing the request, and traps a lost host", () => {
+  const script = cleanStopScript("shop", 60);
+  assert.ok(script.indexOf("info/exclude") >= 0 && script.indexOf("info/exclude") < script.indexOf("date -u"), script);
+  assert.match(script, /! -L ~\/director\/shop\/\.git/, "never through a linked .git");
+  assert.match(script.split("\n")[0], /^trap .*PIPE/);
+});

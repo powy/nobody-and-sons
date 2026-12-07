@@ -25,6 +25,7 @@ import {
   planStopHost,
   planStopVm,
   shutdownTimeoutStop,
+  stopOutputShown,
   wrapUpReport,
 } from "./lib/nbs-vm-plan.mjs";
 import { formatPlan } from "./lib/plan.mjs";
@@ -45,17 +46,29 @@ const showVmOutput = ({ stdout, stderr }) => {
   for (const text of [stdout, stderr]) if (text.trim()) say(text.trimEnd().replace(/^/gm, "    "));
 };
 
+// CMD-R7: waits until the VM answers over SSH; `state.access` is how to reach it from then on.
+const connectVm = async (config, project, state, action) => {
+  const access = await waitForSsh(config, project, action.timeoutMinutes);
+  if (access.error) throw new Error(access.error);
+  state.access = access;
+  return undefined;
+};
+
+// CMD-R7, CMD-R11: the director started in its tmux session (VM-D8).
+const startDirector = (access, action) => {
+  const result = runInVm(access, action.script);
+  showVmOutput(result);
+  if (!result.ok) throw new Error(`the director did not start in ${action.name}: ${result.error}`);
+  return undefined;
+};
+
 // Applies one action of nbs start (CMD-R7). `state.access` is how to reach the VM, set once it answers.
 const applyStartAction = (config, project, state) => async (action) => {
   switch (action.type) {
     case "startVm":
       return startVm(action.name);
-    case "waitForSsh": {
-      const access = await waitForSsh(config, project, action.timeoutMinutes);
-      if (access.error) throw new Error(access.error);
-      state.access = access;
-      return undefined;
-    }
+    case "waitForSsh":
+      return connectVm(config, project, state, action);
     case "updateMain": {
       const result = runInVm(state.access, action.script);
       showVmOutput(result);
@@ -63,22 +76,20 @@ const applyStartAction = (config, project, state) => async (action) => {
       if (!result.ok) say(`  ! main was not updated in ${action.name}: ${result.error}; the director starts on the main it has`);
       return undefined;
     }
-    case "startDirector": {
-      const result = runInVm(state.access, action.script);
-      showVmOutput(result);
-      if (!result.ok) throw new Error(`the director did not start in ${action.name}: ${result.error}`);
-      return undefined;
-    }
+    case "startDirector":
+      return startDirector(state.access, action);
     default:
       throw new Error(`unknown action type: ${action.type}`);
   }
 };
 
 // CMD-R12, CMD-R14: the director's clean stop, for nbs stop and nbs director stop. SSH waits for the wrap-up, the
-// Ctrl-C ladder and a minute more. The script's own last line says whether the director answered.
+// Ctrl-C ladder and 3 minutes more (the login shell, a busy VM). The script's own last line says how it went. Ctrl-C
+// here ends the script in the VM too (its heartbeat fails): Claude is left running, the request removed.
+const STOP_SSH_MARGIN_SECONDS = 180;
 const stopDirector = (access, action) => {
-  const result = runInVm(access, action.script, (action.waitMinutes * 60 + action.seconds + 60) * 1000);
-  showVmOutput({ stdout: result.stdout.replace(/^wrapped-up=(yes|no)$/m, "").trim(), stderr: result.stderr });
+  const result = runInVm(access, action.script, (action.wrapUpMinutes * 60 + action.exitSeconds + STOP_SSH_MARGIN_SECONDS) * 1000);
+  showVmOutput({ stdout: stopOutputShown(result.stdout), stderr: result.stderr });
   if (!result.ok) throw new Error(`the director could not be stopped in ${action.name}: ${result.error}`);
   say(`  ${wrapUpReport(action.name, parseWrappedUp(result.stdout))}`);
   return undefined;
@@ -98,12 +109,8 @@ const listLines = (lines) => lines.map((line) => `  - ${line}`).join("\n");
 // Applies one action of nbs stop (CMD-R8). `state` carries the VM's access and what could not be brought back.
 const applyStopAction = (config, project, state, host) => async (action) => {
   switch (action.type) {
-    case "waitForSsh": {
-      const access = await waitForSsh(config, project, action.timeoutMinutes);
-      if (access.error) throw new Error(access.error);
-      state.access = access;
-      return undefined;
-    }
+    case "waitForSsh":
+      return connectVm(config, project, state, action);
     case "stopDirector":
       return stopDirector(state.access, action);
     case "pushBranches": {
@@ -188,18 +195,10 @@ const DIRECTOR_FAILURE_HINT = "Fix the cause and run the command again.";
 
 const applyDirectorAction = (config, project, state) => async (action) => {
   switch (action.type) {
-    case "waitForSsh": {
-      const access = await waitForSsh(config, project, action.timeoutMinutes);
-      if (access.error) throw new Error(access.error);
-      state.access = access;
-      return undefined;
-    }
-    case "startDirector": {
-      const result = runInVm(state.access, action.script);
-      showVmOutput(result);
-      if (!result.ok) throw new Error(`the director did not start in ${action.name}: ${result.error}`);
-      return undefined;
-    }
+    case "waitForSsh":
+      return connectVm(config, project, state, action);
+    case "startDirector":
+      return startDirector(state.access, action);
     case "stopDirector":
       return stopDirector(state.access, action);
     default:

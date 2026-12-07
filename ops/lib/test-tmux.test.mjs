@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { tmuxArgsRefusal, tmuxScriptRefusal, withoutTmux } from "./test-tmux.mjs";
 
@@ -14,8 +15,15 @@ test("tmux in tests: arguments without a socket first are refused, -S and -L are
   assert.match(tmuxArgsRefusal(["kill-server"]), /own socket/);
   assert.match(tmuxArgsRefusal(["has-session", "-S", "/x/sock"]), /own socket/);
   assert.match(tmuxArgsRefusal(["-S"]), /own socket/);
-  assert.equal(tmuxArgsRefusal(["-S", "/x/sock", "kill-server"]), null);
+  assert.equal(tmuxArgsRefusal(["-S", join(tmpdir(), "nbs-x", "sock"), "kill-server"]), null);
   assert.equal(tmuxArgsRefusal(["-L", "nbs-test-1", "new-session", "-d", "-s", "director-shop"]), null);
+});
+
+test("tmux in tests: the live servers are refused: -L default, a socket in tmux's own folder, or outside the scratch area", () => {
+  assert.match(tmuxArgsRefusal(["-L", "default", "kill-server"]), /default server/);
+  assert.match(tmuxArgsRefusal(["-S", `/tmp/tmux-${process.getuid()}/default`, "kill-server"]), /scratch folder/);
+  assert.match(tmuxArgsRefusal(["-S", "relative/sock", "kill-server"]), /scratch folder/);
+  assert.match(tmuxArgsRefusal(["-S", "/run/user/sock", "kill-server"]), /scratch folder/);
 });
 
 test("tmux in tests: the director's own session is never named", () => {
