@@ -19,6 +19,7 @@ import { applyPlan, findCommand, isRoot, observeLink, observePath, readAccounts,
 import { engineDigest, engineFolder, isEngineFile } from "./lib/engine.mjs";
 import { excludeAddress, vmNetwork } from "./lib/hourly-copy.mjs";
 import { HOURLY_SERVICE_PATH, HOURLY_TIMER, HOURLY_TIMER_PATH, planHourlyService } from "./lib/hourly-units.mjs";
+import { observeLibvirtPool } from "./lib/libvirt-pool-io.mjs";
 import { NODE_BASE_DESIRED, hostPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
 import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK } from "./lib/layout.mjs";
 import { LIBVIRT_URI, tool } from "./lib/libvirt.mjs";
@@ -172,11 +173,12 @@ const main = async () => {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
     return 1;
   }
-  // HRLY-R8: each project's log key once factory exists; HRLY-R5: the hourly service after everything it needs.
   const accounts = readAccounts();
   // libvirt's network default, read once: the VM's SSH server and the hourly service's sandbox agree on it.
   const network = readDefaultNetwork();
-  const plan = combinePlans(planInstallHost(loaded.config, observeHost(loaded.config, accounts, network)), planLogKeys(loaded.config, accounts), planHourlyService(loaded.config, REPO_DIR, observeHourly(network)));
+  const observed = { ...observeHost(loaded.config, accounts, network), libvirtPool: observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun }) };
+  // HRLY-R8: each project's log key once factory exists; HRLY-R5: the hourly service after everything it needs.
+  const plan = combinePlans(planInstallHost(loaded.config, observed), planLogKeys(loaded.config, accounts), planHourlyService(loaded.config, REPO_DIR, observeHourly(network)));
   console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
   if (plan.stops.length) return 1;
   if (commandLine.dryRun || !plan.actions.length) return 0;
