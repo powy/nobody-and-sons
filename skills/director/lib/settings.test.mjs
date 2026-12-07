@@ -9,6 +9,9 @@ test("DIR-R1: no settings file takes every default", () => {
     maxConcurrentTasks: 1,
     keepGoing: false,
     unreviewedLimit: 20,
+    taskHours: 3,
+    maxAttempts: 2,
+    checkCommand: null,
   });
 });
 
@@ -20,6 +23,9 @@ test("DIR-R1: a missing key takes its default; the keys given are kept", () => {
     maxConcurrentTasks: 1,
     keepGoing: true,
     unreviewedLimit: 20,
+    taskHours: 3,
+    maxAttempts: 2,
+    checkCommand: null,
   });
 });
 

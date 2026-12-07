@@ -133,7 +133,7 @@ test("DIR-R3, DIR-Q6: one item: its session runs on its branch with its task; do
   assert.deepEqual(mailboxBranches(home).sort(), ["feat/login", "main"]);
   assert.match(readFileSync(join(home, "sessions.seen"), "utf8"), /^login feat\/login feat\/login .*\/shop$/m);
   const [call] = taskCalls(home);
-  for (const part of ["-p", "--output-format stream-json", "--verbose", ".claude/skills/director/SKILL.md", join(folder(home), "tasks", "login.outcome.json"), "Log in"]) assert.ok(call.includes(part), part);
+  for (const part of ["-p\n", "\n--output-format\nstream-json\n", "\n--verbose\n", ".claude/skills/director/SKILL.md", join(folder(home), "tasks", "login.outcome.json"), "Log in"]) assert.ok(call.includes(part), part);
   const sessions = readdirSync(join(home, ".agent-workflow", "logs", "shop", "director", "sessions"));
   assert.ok(sessions.some((name) => name === done.attempts[0].session), sessions.join(", "));
   assert.match(folderLog(home), /login/, "the director's folder is committed");
