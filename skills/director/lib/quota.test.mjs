@@ -197,3 +197,8 @@ test("DIR-R11: a session's last rate_limit_event status is read whatever windows
   assert.equal(lastRateLimitStatus(`${refusal}\n${allowed}\n`), "allowed");
   assert.equal(lastRateLimitStatus('{"type":"result"}\n'), undefined);
 });
+
+test("DIR-R2, DIR-R11 (review): the subscription's allowed statuses are one set, warnings included", async () => {
+  const { ALLOWED_STATUSES } = await import("./quota.mjs");
+  assert.deepEqual([...ALLOWED_STATUSES].sort(), ["allowed", "allowed_warning"]);
+});

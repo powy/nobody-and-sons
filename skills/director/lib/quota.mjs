@@ -77,7 +77,7 @@ const paceFreesAt = (quotaSettings, weekResetsAt, usedPercent) => {
 };
 
 /** DIR-R2: the subscription's own statuses that still let a session run; the user's limits decide then. */
-const ALLOWED_STATUSES = new Set(["allowed", "allowed_warning"]);
+export const ALLOWED_STATUSES = new Set(["allowed", "allowed_warning"]);
 
 /** A window whose reset has passed starts again from zero. */
 const current = (window, nowSeconds) => (window.resetsAt <= nowSeconds ? { ...window, usedPercent: 0 } : window);

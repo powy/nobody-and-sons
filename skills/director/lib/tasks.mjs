@@ -16,13 +16,14 @@ export const nextItem = (items, tasks, merged) => {
 };
 
 /** DIR-R11: a new attempt of the item's task (a new task when there is none), running. */
-export const startAttempt = (task, item, { now, session, pid }) => ({
+// The roadmap's branch wins: a branch changed while the task waited is the one the session, the check and the push
+// use. `identity`: what tells the session's process from a later one with its pid (startTicks, bootId).
+export const startAttempt = (task, item, { now, session, pid, identity = {} }) => ({
+  ...task,
   id: item.id,
   branch: item.branch,
-  ...(task?.question ? { question: task.question } : {}),
-  ...task,
   state: "running",
-  attempts: [...(task?.attempts ?? []), { startedAt: now.toISOString(), session, pid }],
+  attempts: [...(task?.attempts ?? []), { startedAt: now.toISOString(), session, pid, ...identity }],
 });
 
 const HOUR_MS = 3_600_000;
@@ -52,7 +53,8 @@ const readAnswer = (text) => {
  * or blocked (its answer).
  */
 export const judgeAttempt = ({ task, now, alive, taskHours, quotaRefused, stopRequested, outcomeText }) => {
-  if (stopRequested) return { result: "stopped", reason: "a stop was requested" };
+  // A stop interrupts a live session; one that already ended is judged by its answer.
+  if (stopRequested && alive) return { result: "stopped", reason: "a stop was requested" };
   const started = new Date(task.attempts.at(-1).startedAt);
   if (alive && now - started > taskHours * HOUR_MS) return { result: "failed", reason: `the session ran past ${taskHours} hours` };
   if (alive) return null;

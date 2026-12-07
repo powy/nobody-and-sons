@@ -113,3 +113,15 @@ test("DIR-R11: quota and stop wait without counting; blocked keeps the session's
     { state: "blocked", question: "Which API?" },
   );
 });
+
+test("DIR-R11 (review): a branch changed in the roadmap while the task waited is the one the next attempt uses", () => {
+  const waiting = { id: "a", branch: "feat/a", state: "waiting", question: "q", attempts: [{ startedAt: "2026-12-07T10:00:00.000Z", session: "s1", pid: 1, endedAt: "2026-12-07T11:00:00.000Z", result: "failed", reason: "x" }] };
+  const next = startAttempt(waiting, item("a", { branch: "fix/a" }), { now: at("2026-12-07T12:00:00Z"), session: "s2", pid: 2, identity: { startTicks: "9", bootId: "b" } });
+  assert.equal(next.branch, "fix/a");
+  assert.equal(next.question, "q");
+  assert.deepEqual(next.attempts[1], { startedAt: "2026-12-07T12:00:00.000Z", session: "s2", pid: 2, startTicks: "9", bootId: "b" });
+});
+
+test("DIR-R11 (review): a stop requested after the session ended: judged by its answer, not stopped", () => {
+  assert.equal(judge({ stopRequested: true, outcomeText: JSON.stringify({ outcome: "done", summary: "built" }) }).result, "done");
+});

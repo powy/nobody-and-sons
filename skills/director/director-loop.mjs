@@ -6,12 +6,13 @@
 // go, start its session. A done branch is pushed to the mailbox (DIR-Q6). Exit 0; 2 for usage, a bad roadmap or
 // settings, or an unexpected error. --dry-run says the step it would take and changes nothing.
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { lastRateLimitStatus } from "./lib/quota.mjs";
+import { isSameProcess, parseProcStat } from "./lib/process.mjs";
+import { ALLOWED_STATUSES, lastRateLimitStatus } from "./lib/quota.mjs";
 import { parseRoadmap } from "./lib/roadmap.mjs";
 import { parseSettings } from "./lib/settings.mjs";
 import { endAttempt, judgeAttempt, nextItem, startAttempt } from "./lib/tasks.mjs";
@@ -20,6 +21,8 @@ const USAGE = "usage: director-loop [--dry-run] [--once] [project]";
 const GATE = join(dirname(fileURLToPath(import.meta.url)), "director-gate.mjs");
 const STEP_PAUSE_MS = 60_000;
 const STOP_GRACE_MS = 60_000;
+const FETCH_TIMEOUT_MS = 120_000;
+const HOUR_MS = 3_600_000;
 const SKILL = "~/.claude/skills/director/SKILL.md";
 
 class UsageError extends Error {}
@@ -52,8 +55,10 @@ const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 
 const stamp = (date) => date.toISOString().replace(/[-:]/g, "").replace(/\.(\d+)Z$/, ".$1Z");
 
 /** git in a folder: { status, out, err }. */
+// GIT_OPTIONAL_LOCKS=0: a status never refreshes the index (the dry run changes nothing).
+const GIT_ENV = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
 const git = (cwd, ...args) => {
-  const result = spawnSync("git", args, { cwd, encoding: "utf8" });
+  const result = spawnSync("git", args, { cwd, encoding: "utf8", env: GIT_ENV, timeout: FETCH_TIMEOUT_MS });
   return { status: result.status, out: (result.stdout ?? "").trim(), err: (result.stderr ?? "").trim() };
 };
 const mustGit = (cwd, ...args) => {
@@ -75,7 +80,7 @@ const commitFolder = (folder, message, paths = ["."]) => {
 /** DIR-R12: the paths changed from outside: anything but the loop's own (tasks/, status.json) and nbs's files. */
 const outsideChanges = (folder) => {
   if (git(folder, "rev-parse", "--git-dir").status !== 0) return [];
-  const listed = spawnSync("git", ["status", "--porcelain", "-z", "--untracked-files=all", "--", ".", NOT_NBS, ":(exclude)tasks", ":(exclude)status.json"], { cwd: folder, encoding: "utf8" }).stdout ?? "";
+  const listed = spawnSync("git", ["status", "--porcelain", "-z", "--untracked-files=all", "--", ".", NOT_NBS, ":(exclude)tasks", ":(exclude)status.json"], { cwd: folder, encoding: "utf8", env: GIT_ENV }).stdout ?? "";
   // -z: "XY path" entries ended by NUL; a rename adds its old path as the next entry (also changed from outside).
   return listed.split("\0").filter(Boolean).map((entry) => (/^[ MADRCU?!]{2} /.test(entry) ? entry.slice(3) : entry));
 };
@@ -97,26 +102,38 @@ const writeTask = (tasksFolder, task) => {
   renameSync(`${path}.tmp`, path);
 };
 
-/** Whether the attempt's session still runs: its process alive and a claude (a reused pid is not). */
-const sessionAlive = (pid) => {
+const readStat = (pid) => {
   try {
-    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    if (/\) Z /.test(stat)) return false;
-    return readFileSync(`/proc/${pid}/cmdline`, "utf8").includes("claude");
+    return parseProcStat(readFileSync(`/proc/${pid}/stat`, "utf8"));
   } catch {
-    return false;
+    return null;
   }
 };
+const bootId = () => readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+/** What tells a process from a later one with its pid: its start time and this boot. */
+const identityOf = (pid) => ({ startTicks: readStat(pid)?.startTicks, bootId: bootId() });
 
-/** DIR-R11: the session's own quota event said the subscription refused it. */
+/** DIR-R11: whether the attempt's session still runs: the same process (boot, start time), never a reused pid. */
+const sessionAlive = (attempt) => isSameProcess(attempt, readStat(attempt.pid), bootId());
+
+/** Whether any live process is still in the process group. */
+const groupAlive = (pgid) =>
+  readdirSync("/proc")
+    .filter((name) => /^\d+$/.test(name))
+    .some((pid) => {
+      const stat = readStat(pid);
+      return stat !== null && stat.pgrp === pgid && stat.state !== "Z";
+    });
+
+/** DIR-R11: the session's own quota event said the subscription refused it (a warning still allows). */
 const quotaRefused = (sessionPath) => {
   const status = existsSync(sessionPath) ? lastRateLimitStatus(readFileSync(sessionPath, "utf8")) : undefined;
-  return status !== undefined && status !== "allowed";
+  return status !== undefined && !ALLOWED_STATUSES.has(status);
 };
 
 /** DIR-R4: the done tasks whose branch the mailbox's main contains (fetched first). */
-const mergedTasks = (checkout, tasks) => {
-  git(checkout, "fetch", "-q", "origin");
+const mergedTasks = (checkout, tasks, dryRun) => {
+  if (!dryRun) git(checkout, "fetch", "-q", "origin");
   return new Set(
     Object.values(tasks)
       .filter((task) => task.state === "done")
@@ -125,28 +142,36 @@ const mergedTasks = (checkout, tasks) => {
   );
 };
 
-/** DIR-R11, CMD-R12: SIGINT to the session's group, SIGTERM after the grace time. */
-const interrupt = (pid) => {
+/**
+ * DIR-R11, CMD-R12: SIGINT to the session's process group, SIGTERM after the grace time, SIGKILL 10 s later. Only the
+ * group the session leads (checked first), never a bare pid. A group still alive after that is an error: the
+ * attempt is left running rather than ended under a session still writing in the checkout.
+ */
+const interrupt = (attempt) => {
+  const pgid = attempt.pid;
+  if (readStat(pgid)?.pgrp !== pgid) throw new Error(`the session ${pgid} doesn't lead its process group: not signalled`);
   const signal = (name) => {
     try {
-      process.kill(-pid, name);
-    } catch {
-      try {
-        process.kill(pid, name);
-      } catch {}
-    }
+      process.kill(-pgid, name);
+    } catch {}
+  };
+  const waitGone = (ms) => {
+    const deadline = Date.now() + ms;
+    while (groupAlive(pgid) && Date.now() < deadline) sleep(200);
+    return !groupAlive(pgid);
   };
   signal("SIGINT");
-  const deadline = Date.now() + STOP_GRACE_MS;
-  while (sessionAlive(pid) && Date.now() < deadline) sleep(200);
-  if (sessionAlive(pid)) signal("SIGTERM");
-  while (sessionAlive(pid) && Date.now() < deadline + 10_000) sleep(200);
+  if (waitGone(STOP_GRACE_MS)) return;
+  signal("SIGTERM");
+  if (waitGone(10_000)) return;
+  signal("SIGKILL");
+  if (!waitGone(5_000)) throw new Error(`the session's process group ${pgid} is still alive after SIGKILL: the attempt stays running`);
 };
 
 /** DIR-R11: what the session left uncommitted, committed on the task's branch, so the checkout is clean again. */
 const commitLeftovers = (checkout, task, result) => {
   if (!git(checkout, "status", "--porcelain").out) return;
-  if (git(checkout, "branch", "--show-current").out !== task.branch) git(checkout, "switch", "-q", task.branch);
+  if (git(checkout, "branch", "--show-current").out !== task.branch) mustGit(checkout, "switch", "-q", task.branch);
   mustGit(checkout, "add", "-A");
   mustGit(checkout, "commit", "-q", "-m", `chore(director): work in progress of ${task.id}, ${result}`);
 };
@@ -155,15 +180,29 @@ const commitLeftovers = (checkout, task, result) => {
  * DIR-R8 (S2a part), DIR-Q6: a done branch checked (checkCommand) and pushed: the result as it stands then. A failed
  * check fails the attempt; a refused push blocks the task, the gate's answer in its question.
  */
-const deliver = (checkout, task, settings, judged) => {
+const deliver = (paths, task, settings, judged) => {
+  const checkout = paths.checkout;
+  // The check and the push are of the task's branch, whatever the session left checked out.
+  if (git(checkout, "branch", "--show-current").out !== task.branch) mustGit(checkout, "switch", "-q", task.branch);
   if (settings.checkCommand !== null) {
-    const check = spawnSync("sh", ["-c", settings.checkCommand], { cwd: checkout, encoding: "utf8" });
-    if (check.status !== 0) return { result: "failed", reason: `the check command failed (exit ${check.status}): ${settings.checkCommand}` };
+    // Its output goes next to the session's (a raw log, appended), never into memory; bounded by taskHours.
+    const log = openSync(join(paths.sessions, `${task.attempts.at(-1).session}.check.log`), "a");
+    const check = spawnSync("sh", ["-c", settings.checkCommand], { cwd: checkout, stdio: ["ignore", log, log], timeout: settings.taskHours * HOUR_MS });
+    closeSync(log);
+    if (check.status !== 0) {
+      const how = check.status === null ? `killed (${check.signal ?? "timed out"})` : `exit ${check.status}`;
+      return { result: "failed", reason: `the check command failed (${how}): ${settings.checkCommand}` };
+    }
   }
   const push = git(checkout, "push", "-q", "origin", `${task.branch}:${task.branch}`);
   if (push.status === 0) return judged;
   const answer = push.err.split("\n").filter(Boolean).slice(-4).join(" ");
-  return { result: "blocked", reason: "the mailbox refused the push", question: `The mailbox refused the push of ${task.branch}: ${answer}. What should change?` };
+  // A refusal by the mailbox blocks at once (a new session wouldn't change it); a connection failure fails the
+  // attempt, which is retried.
+  if (/\[remote rejected\]|\[rejected\]|hook declined/.test(push.err)) {
+    return { result: "blocked", reason: "the mailbox refused the push", question: `The mailbox refused the push of ${task.branch}: ${answer}. What should change?` };
+  }
+  return { result: "failed", reason: `the push to the mailbox failed: ${answer || `exit ${push.status}`}` };
 };
 
 /** DIR-R11: ends the running attempt when it is over; returns the task as it now stands. */
@@ -171,7 +210,7 @@ const settleRunning = (paths, task, settings, { now, stopRequested, dryRun }) =>
   const attempt = task.attempts.at(-1);
   const sessionPath = join(paths.sessions, attempt.session);
   const outcomePath = join(paths.tasks, `${task.id}.outcome.json`);
-  const alive = sessionAlive(attempt.pid);
+  const alive = sessionAlive(attempt);
   const judged = judgeAttempt({ task, now, alive, taskHours: settings.taskHours, quotaRefused: quotaRefused(sessionPath), stopRequested, outcomeText: readIfPresent(outcomePath) });
   if (judged === null) {
     console.log(`${task.id}: its session is running (attempt ${task.attempts.length}, since ${attempt.startedAt})`);
@@ -181,9 +220,9 @@ const settleRunning = (paths, task, settings, { now, stopRequested, dryRun }) =>
     console.log(`(dry run) ${task.id}: would end its attempt as ${judged.result}: ${judged.reason}`);
     return task;
   }
-  if (alive) interrupt(attempt.pid);
+  if (alive) interrupt(attempt);
   commitLeftovers(paths.checkout, task, judged.result);
-  const result = judged.result === "done" ? deliver(paths.checkout, task, settings, judged) : judged;
+  const result = judged.result === "done" ? deliver(paths, task, settings, judged) : judged;
   const ended = endAttempt(task, { now: new Date(), ...result }, settings.maxAttempts);
   writeTask(paths.tasks, ended);
   commitFolder(paths.folder, `director: ${task.id} ${result.result}${result.reason ? `: ${result.reason}` : ""}`.slice(0, 200));
@@ -212,7 +251,8 @@ const prompt = (project, item, task, outcomePath) =>
 /** DIR-R3: switches the checkout to the task's branch (new: from the mailbox's main); null, or why it can't. */
 const switchBranch = (checkout, branch) => {
   if (git(checkout, "status", "--porcelain").out) return `uncommitted changes in ${checkout}: nothing starts until they are committed or put away`;
-  git(checkout, "fetch", "-q", "origin");
+  const fetch = git(checkout, "fetch", "-q", "origin");
+  if (fetch.status !== 0) return `can't fetch the mailbox: ${fetch.err || "timed out"}`;
   const exists = (ref) => git(checkout, "rev-parse", "-q", "--verify", ref).status === 0;
   const args = exists(`refs/heads/${branch}`) ? [branch] : exists(`refs/remotes/origin/${branch}`) ? ["-c", branch, "--track", `origin/${branch}`] : ["-c", branch, "--no-track", "origin/main"];
   const result = git(checkout, "switch", "-q", ...args);
@@ -240,8 +280,15 @@ const startSession = (paths, project, item, tasks, settings) => {
     env: { ...process.env, DIRECTOR_TASK: item.id, DIRECTOR_BRANCH: item.branch, DIRECTOR_OUTCOME: outcomePath },
   });
   closeSync(output);
+  // A session that can't start (no claude on the PATH) records no attempt: nothing ran, nothing counts.
+  child.on("error", (error) => console.error(`${item.id}: the session failed: ${error.message}`));
+  if (child.pid === undefined) {
+    console.log(`${item.id}: claude could not be started: no attempt recorded`);
+    return;
+  }
+  // S2a runs by hand: a long-lived loop leaves each ended session a zombie until it exits (reaped by S2b's service).
   child.unref();
-  const task = startAttempt(tasks[item.id], item, { now, session, pid: child.pid });
+  const task = startAttempt(tasks[item.id], item, { now, session, pid: child.pid, identity: identityOf(child.pid) });
   writeTask(paths.tasks, task);
   commitFolder(paths.folder, `director: start ${item.id} (attempt ${task.attempts.length})`);
   console.log(`${item.id}: started attempt ${task.attempts.length} on ${item.branch} (session ${session})`);
@@ -274,7 +321,7 @@ const step = (paths, project, dryRun) => {
   }
   // A step that ends an attempt starts nothing: the next step does.
   if (settled.length > 0) return "running";
-  const next = nextItem(roadmap.items, readTasks(paths.tasks), mergedTasks(paths.checkout, tasks));
+  const next = nextItem(roadmap.items, readTasks(paths.tasks), mergedTasks(paths.checkout, tasks, dryRun));
   if (next.kind === "stop") {
     console.log(`stop item next${next.reason ? `: ${next.reason}` : ""}: nothing starts until it is removed from the roadmap`);
     return "idle";
@@ -296,6 +343,32 @@ const step = (paths, project, dryRun) => {
   return "running";
 };
 
+/**
+ * One loop per director's folder: .nbs-loop.lock holds the running loop's pid and identity (never committed). A lock
+ * whose process is gone (or a later one with its pid) is stale and taken over.
+ */
+const takeLock = (path) => {
+  const mine = JSON.stringify({ pid: process.pid, ...identityOf(process.pid) });
+  try {
+    writeFileSync(path, mine, { flag: "wx" });
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    let holder;
+    try {
+      holder = JSON.parse(readFileSync(path, "utf8"));
+    } catch {
+      holder = {};
+    }
+    if (Number.isInteger(holder.pid) && sessionAlive(holder)) throw new UsageError(`another director-loop runs for this project (pid ${holder.pid}, ${path})`);
+    writeFileSync(path, mine);
+  }
+  process.on("exit", () => {
+    try {
+      if (readFileSync(path, "utf8") === mine) rmSync(path);
+    } catch {}
+  });
+};
+
 const main = (args) => {
   const { dryRun, once, project: named } = parseArguments(args);
   const home = homedir();
@@ -308,6 +381,7 @@ const main = (args) => {
     checkout: join(home, project),
     sessions: join(home, ".agent-workflow", "logs", project, "director", "sessions"),
   };
+  if (!dryRun) takeLock(join(folder, ".nbs-loop.lock"));
   for (;;) {
     const state = step(paths, project, dryRun);
     if (once || state === "stopped") return 0;
