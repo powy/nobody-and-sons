@@ -196,3 +196,9 @@ test("IMG-R18 (review F3): a stamp another build already uses stops the script b
   assert.deepEqual(plan.actions, []);
   assert.match(plan.stops[0], /another build already uses the stamp 20261202T0312Z \(nbs-base-20261202T0312Z\.seed\): run again in a minute/);
 });
+
+test("IMG-R18 (review round 2): a stamp whose use cannot be checked stops the script", () => {
+  const plan = planBaseImage(config, { ...facts, stampTaken: { error: "failed to connect to the hypervisor" } }, stamp);
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops[0], /cannot tell whether the stamp 20261202T0312Z is free \(failed to connect to the hypervisor\)/);
+});

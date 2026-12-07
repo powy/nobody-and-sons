@@ -14,11 +14,11 @@ import { VM_LAYER } from "./lib/base-image-content.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { SECURE_PATH, applyPlan, findCommand } from "./lib/host.mjs";
 import { ubuntuArch, ubuntuImageFile } from "./lib/layout.mjs";
-import { applyPoolAction, observePrune, ownsStamp, runWithCleanup } from "./lib/image-pool.mjs";
+import { applyPoolAction, claimingStamp, observePrune, runWithCleanup } from "./lib/image-pool.mjs";
 import { applyImageAction, freeBytesOf, virsh } from "./lib/libvirt.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 
-const FAILURE_HINT = "Nothing was published. The build's files were removed (IMG-R18); if its VM started, its console log stays in the pool (readable with sudo). A new run starts a new build.";
+const FAILURE_HINT = "Nothing was published. What this run made is removed as said above (IMG-R18); if its VM started, its console log stays in the pool (readable with sudo). A new run starts a new build.";
 const USAGE = "Usage: node ops/build-base-image.mjs [--host <name>] [--dry-run]";
 const repoDir = fileURLToPath(new URL("..", import.meta.url));
 
@@ -96,26 +96,17 @@ const observeSpace = (pool, poolPath) => {
 };
 
 const POOL_ACTIONS = new Set(["removeImageFiles", "refreshPool"]);
-
-// IMG-R18 (review F3): the run owns its stamp, and so may clean up, once writeSeed has made the seed folder.
-let ownsItsStamp = false;
-const applyBuildAction = async (action) => {
-  if (POOL_ACTIONS.has(action.type)) return applyPoolAction(action);
-  if (action.type !== "writeSeed") return applyImageAction(action);
-  try {
-    await applyImageAction(action);
-    ownsItsStamp = true;
-  } catch (error) {
-    ownsItsStamp = ownsStamp(error, action.dir);
-    throw error;
-  }
-};
+const applyBuildAction = (action) => (POOL_ACTIONS.has(action.type) ? applyPoolAction(action) : applyImageAction(action));
 
 /** Pool files and the build VM already named with this stamp: another build of the same minute (IMG-R18). */
 const stampTaken = (poolPath, stamp) => {
-  const files = readdirSync(poolPath).filter((name) => name.startsWith(`nbs-base-${stamp}.`));
-  const domains = virsh("list", "--all", "--name").split("\n").map((line) => line.trim());
-  return [...files, ...(domains.includes(`nbs-build-${stamp}`) ? [`nbs-build-${stamp}`] : [])];
+  try {
+    const files = readdirSync(poolPath).filter((name) => name.startsWith(`nbs-base-${stamp}.`));
+    const domains = virsh("list", "--all", "--name").split("\n").map((line) => line.trim());
+    return [...files, ...(domains.includes(`nbs-build-${stamp}`) ? [`nbs-build-${stamp}`] : [])];
+  } catch (error) {
+    return { error: firstErrorLine(error) };
+  }
 };
 
 const observe = (config, stamp) => {
@@ -156,7 +147,9 @@ const main = async () => {
   if (commandLine.dryRun) return 0;
   console.log("");
   // IMG-R18: whatever stops the build (a failed step, a signal), its files go before the script exits.
-  return (await runWithCleanup(() => applyPlan(plan.actions, applyBuildAction, FAILURE_HINT), plan.cleanup, () => ownsItsStamp)) ? 0 : 1;
+  // IMG-R18 (review F3): the run cleans up only once it owns its stamp (its seed folder made).
+  const claim = claimingStamp(applyBuildAction);
+  return (await runWithCleanup(() => applyPlan(plan.actions, claim.apply, FAILURE_HINT), plan.cleanup, claim.owned)) ? 0 : 1;
 };
 
 process.exitCode = await main();

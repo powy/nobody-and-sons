@@ -7,9 +7,9 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { applyPoolAction, backingOfPoolDisks, observePoolFolder, ownsStamp, poolEntries, removeBuildFiles } from "./image-pool.mjs";
+import { applyPoolAction, backingOfPoolDisks, claimingStamp, observePoolFolder, ownsStamp, poolEntries, removeBuildFiles } from "./image-pool.mjs";
 import { applyImageAction } from "./libvirt.mjs";
 import { planPrune } from "./prune-images-plan.mjs";
 
@@ -87,29 +87,8 @@ test("IMG-R18: a failed build's cleanup removes its files, keeps its console log
   assert.equal(existsSync(name("json")), true, "a published image keeps its manifest");
 });
 
-test("IMG-R18: a build stopped by a signal cleans up before it exits", async () => {
-  const dir = join(scratch, "signal");
-  mkdirSync(dir);
-  const overlay = join(dir, "nbs-base-20261207T0200Z.build.qcow2");
-  const module = fileURLToPath(new URL("./image-pool.mjs", import.meta.url));
-  const program = `
-    import { writeFileSync } from "node:fs";
-    import { runWithCleanup } from ${JSON.stringify(module)};
-    const cleanup = { buildVm: null, paths: [${JSON.stringify(overlay)}], manifest: "/nonexistent.json", image: "/nonexistent.qcow2" };
-    process.exitCode = await runWithCleanup(async () => {
-      writeFileSync(${JSON.stringify(overlay)}, "disk");
-      console.log("ready");
-      await new Promise((resolve) => setTimeout(resolve, 60000));
-      return true;
-    }, cleanup) ? 0 : 1;
-  `;
-  const child = spawn(process.execPath, ["--input-type=module", "-e", program], { stdio: ["ignore", "pipe", "inherit"] });
-  const exited = new Promise((resolve) => child.on("exit", (exitCode, signal) => resolve(exitCode ?? signal)));
-  const ready = await Promise.race([new Promise((resolve) => child.stdout.once("data", () => resolve(true))), exited.then(() => false)]);
-  assert.ok(ready, "the build started");
-  assert.equal(existsSync(overlay), true);
-  child.kill("SIGTERM");
-  const code = await exited;
+test("IMG-R18: a build stopped by a signal (SIGTERM) cleans up before it exits", async () => {
+  const { code, overlay } = await runChild("await new Promise((resolve) => setTimeout(resolve, 60000)); return true;", "SIGTERM");
   assert.notEqual(code, 0);
   assert.equal(existsSync(overlay), false);
 });
@@ -147,7 +126,8 @@ const runChild = async (body, signal, { owned = true, buildVm = null } = {}) => 
   const overlay = join(dir, "nbs-base-20261207T0200Z.build.qcow2");
   const module = fileURLToPath(new URL("./image-pool.mjs", import.meta.url));
   const program = `
-    import { writeFileSync } from "node:fs";
+    import { chmodSync, writeFileSync } from "node:fs";
+    import { dirname } from "node:path";
     import { runWithCleanup } from ${JSON.stringify(module)};
     const cleanup = { buildVm: ${JSON.stringify(buildVm)}, paths: [${JSON.stringify(overlay)}], manifest: "/nonexistent.json", image: "/nonexistent.qcow2" };
     try {
@@ -161,12 +141,16 @@ const runChild = async (body, signal, { owned = true, buildVm = null } = {}) => 
       process.exitCode = 1;
     }
   `;
-  const child = spawn(process.execPath, ["--input-type=module", "-e", program], { stdio: ["ignore", "pipe", "inherit"] });
+  const child = spawn(process.execPath, ["--input-type=module", "-e", program], { stdio: ["ignore", "pipe", "pipe"] });
+  let stderr = "";
+  child.stderr.on("data", (chunk) => {
+    stderr += chunk;
+  });
   const exited = new Promise((resolve) => child.on("exit", (exitCode, signalName) => resolve(exitCode ?? signalName)));
   const ready = await Promise.race([new Promise((resolve) => child.stdout.once("data", () => resolve(true))), exited.then(() => false)]);
   assert.ok(ready, "the build started");
   if (signal) child.kill(signal);
-  return { code: await exited, overlay };
+  return { code: await exited, overlay, stderr };
 };
 
 test("IMG-R18: a build whose step throws cleans up and fails", async () => {
@@ -215,7 +199,40 @@ test("IMG-R18 (review F3): the seed folder is the claim: only its EEXIST means a
 });
 
 test("IMG-R18 (review F1): a build VM that no longer exists is not an error: the files still go, quietly", async () => {
-  const { code, overlay } = await runChild('throw new Error("boom");', null, { buildVm: "nbs-build-19700101T0000Z" });
+  const { code, overlay, stderr } = await runChild('throw new Error("boom");', null, { buildVm: "nbs-build-19700101T0000Z" });
   assert.notEqual(code, 0);
   assert.equal(existsSync(overlay), false);
+  assert.doesNotMatch(stderr, /could not stop the build VM/);
+});
+
+test("IMG-R18 (review F5): a cleanup that cannot remove a file says so, and the build's own error is still the one reported", async () => {
+  const { code, overlay, stderr } = await runChild('chmodSync(dirname(cleanup.paths[0]), 0o555); throw new Error("the original failure");');
+  chmodSync(dirname(overlay), 0o755);
+  assert.notEqual(code, 0);
+  assert.match(stderr, /could not remove every file of the build/);
+  assert.match(stderr, /the original failure/);
+});
+
+test("IMG-R18 (review round 2): a run owns its stamp only once its seed folder was made", async () => {
+  const seedDir = "/pool/nbs-base-20261207T0300Z.seed";
+  const writeSeed = { type: "writeSeed", dir: seedDir };
+  const fails = (error) => async () => {
+    throw error;
+  };
+  const collision = Object.assign(new Error("EEXIST"), { code: "EEXIST", syscall: "mkdir", path: seedDir });
+  const denied = Object.assign(new Error("EACCES"), { code: "EACCES", syscall: "mkdir", path: seedDir });
+  const xorriso = new Error("xorriso failed");
+
+  const ok = claimingStamp(async () => {});
+  assert.equal(ok.owned(), false, "nothing made yet");
+  await ok.apply({ type: "verifyImage" });
+  assert.equal(ok.owned(), false, "a step before the seed makes no file with the stamp");
+  await ok.apply(writeSeed);
+  assert.equal(ok.owned(), true);
+
+  for (const [error, owned] of [[collision, false], [denied, false], [xorriso, true]]) {
+    const claim = claimingStamp(fails(error));
+    await assert.rejects(claim.apply(writeSeed));
+    assert.equal(claim.owned(), owned, error.message);
+  }
 });

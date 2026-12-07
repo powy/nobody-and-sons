@@ -124,10 +124,30 @@ const destroyBuildVm = (name) => {
 };
 
 /**
- * IMG-R18 (review F3): a build owns its stamp once it has made its seed folder (mkdir is atomic). An EEXIST on that
- * folder means another build in the same minute owns it: this run's cleanup must remove nothing.
+ * IMG-R18 (review F3): a build owns its stamp once it has made its seed folder (mkdir is atomic). When that mkdir
+ * failed (EEXIST: another build of the same minute owns it), this run made nothing and its cleanup removes nothing.
+ * A later error of writeSeed (xorriso) comes after the folder was made.
  */
-export const ownsStamp = (error, seedDir) => !(error?.code === "EEXIST" && error?.path === seedDir);
+export const ownsStamp = (error, seedDir) => !(error?.syscall === "mkdir" && error?.path === seedDir);
+
+/**
+ * Wraps a build's apply function so that the run knows when it owns its stamp: after writeSeed made the seed
+ * folder (IMG-R18). Returns the wrapped apply and owned(), for runWithCleanup.
+ */
+export const claimingStamp = (applyAction) => {
+  let owned = false;
+  const apply = async (action) => {
+    if (action.type !== "writeSeed") return applyAction(action);
+    try {
+      await applyAction(action);
+      owned = true;
+    } catch (error) {
+      owned = ownsStamp(error, action.dir);
+      throw error;
+    }
+  };
+  return { apply, owned: () => owned };
+};
 
 const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"];
 
@@ -147,7 +167,7 @@ export const runWithCleanup = async (work, cleanup, owned = () => true) => {
     }
   };
   const onSignal = (signal) => {
-    console.error(`\n${signal}: stopping the build and removing its files`);
+    console.error(owned() ? `\n${signal}: stopping the build and removing its files` : `\n${signal}: stopping; this run made no build file`);
     clean();
     process.exit(128 + constants.signals[signal]);
   };
