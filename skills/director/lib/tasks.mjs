@@ -79,5 +79,15 @@ export const endAttempt = (task, { now, result, reason, question }, maxAttempts)
   return { ...task, attempts, state: "waiting" };
 };
 
-// DIR-S2b red-test stub.
-export const checkFailure = () => undefined;
+
+/**
+ * DIR-S2b: why the check command failed, from spawnSync's result, or null when it passed: its exit, the signal that
+ * killed it, its time limit, or sh that couldn't start.
+ */
+export const checkFailure = (result, command) => {
+  if (result.status === 0) return null;
+  if (result.error?.code === "ETIMEDOUT") return `the check command failed (timed out): ${command}`;
+  if (result.error && result.status === null && result.signal === null) return `the check command couldn't start (${result.error.message}): ${command}`;
+  if (result.status === null) return `the check command failed (killed, ${result.signal}): ${command}`;
+  return `the check command failed (exit ${result.status}): ${command}`;
+};

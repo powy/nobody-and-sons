@@ -1,0 +1,23 @@
+# The director's loop of one project, as a user unit of agent (spec docs/specs/DIR-director.md, DIR-R3, DIR-D15,
+# Contracts, "The loop service"). Installed root's by the base image; an instance per project:
+#   systemctl --user enable --now nbs-director@<project>     (what nbs director start runs)
+# Follow it: journalctl --user -fu nbs-director@<project>. agent lingers, so it runs from boot without a login.
+[Unit]
+Description=nobody-and-sons: the director's loop of %i
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/%i
+# The image's Node, and claude where its installer puts it; no interactive shell needed.
+Environment=PATH=/opt/nbs/node/bin:%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/opt/nbs/node/bin/node %h/.claude/skills/director/director-loop.mjs %i
+# A failure restarts it a minute later (a crash, or a roadmap typo: logged, retried until fixed); its answer to a
+# stop request (exit 0) doesn't.
+Restart=on-failure
+RestartSec=60
+# DIR-D16: systemd's default kill mode: stopping the loop ends its sessions too (SIGTERM, then SIGKILL).
+TimeoutStopSec=60
+
+[Install]
+WantedBy=default.target

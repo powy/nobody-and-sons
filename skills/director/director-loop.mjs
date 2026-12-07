@@ -11,11 +11,11 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { isSameProcess, parseProcStat } from "./lib/process.mjs";
+import { isSameProcess, parseProcStat, sessionRunning } from "./lib/process.mjs";
 import { ALLOWED_STATUSES, lastRateLimitStatus } from "./lib/quota.mjs";
 import { parseRoadmap } from "./lib/roadmap.mjs";
 import { parseSettings } from "./lib/settings.mjs";
-import { endAttempt, judgeAttempt, nextItem, startAttempt } from "./lib/tasks.mjs";
+import { checkFailure, endAttempt, judgeAttempt, nextItem, startAttempt } from "./lib/tasks.mjs";
 
 const USAGE = "usage: director-loop [--dry-run] [--once] [project]";
 const GATE = join(dirname(fileURLToPath(import.meta.url)), "director-gate.mjs");
@@ -114,7 +114,9 @@ const bootId = () => readFileSync("/proc/sys/kernel/random/boot_id", "utf8").tri
 const identityOf = (pid) => ({ startTicks: readStat(pid)?.startTicks, bootId: bootId() });
 
 /** DIR-R11: whether the attempt's session still runs: the same process (boot, start time), never a reused pid. */
-const sessionAlive = (attempt) => isSameProcess(attempt, readStat(attempt.pid), bootId());
+const sessionAlive = (attempt) => sessionRunning(attempt, { leader: readStat(attempt.pid), groupAlive: groupAlive(attempt.pid), bootId: bootId() });
+/** Whether a process (the lock's holder) is the one recorded: same boot, same start, not a zombie. */
+const processAlive = (holder) => isSameProcess(holder, readStat(holder.pid), bootId());
 
 /** Whether any live process is still in the process group. */
 const groupAlive = (pgid) =>
@@ -149,7 +151,9 @@ const mergedTasks = (checkout, tasks, dryRun) => {
  */
 const interrupt = (attempt) => {
   const pgid = attempt.pid;
-  if (readStat(pgid)?.pgrp !== pgid) throw new Error(`the session ${pgid} doesn't lead its process group: not signalled`);
+  // sessionAlive checked it is ours: its leader (leading its group), or its group outliving the leader.
+  const leader = readStat(pgid);
+  if (leader !== null && leader.state !== "Z" && leader.pgrp !== pgid) throw new Error(`the session ${pgid} doesn't lead its process group: not signalled`);
   const signal = (name) => {
     try {
       process.kill(-pgid, name);
@@ -189,10 +193,8 @@ const deliver = (paths, task, settings, judged) => {
     const log = openSync(join(paths.sessions, `${task.attempts.at(-1).session}.check.log`), "a");
     const check = spawnSync("sh", ["-c", settings.checkCommand], { cwd: checkout, stdio: ["ignore", log, log], timeout: settings.taskHours * HOUR_MS });
     closeSync(log);
-    if (check.status !== 0) {
-      const how = check.status === null ? `killed (${check.signal ?? "timed out"})` : `exit ${check.status}`;
-      return { result: "failed", reason: `the check command failed (${how}): ${settings.checkCommand}` };
-    }
+    const failure = checkFailure(check, settings.checkCommand);
+    if (failure !== null) return { result: "failed", reason: failure };
   }
   const push = git(checkout, "push", "-q", "origin", `${task.branch}:${task.branch}`);
   if (push.status === 0) return judged;
@@ -359,9 +361,18 @@ const takeLock = (path) => {
     } catch {
       holder = {};
     }
-    if (Number.isInteger(holder.pid) && sessionAlive(holder)) throw new UsageError(`another director-loop runs for this project (pid ${holder.pid}, ${path})`);
+    if (Number.isInteger(holder.pid) && processAlive(holder)) throw new UsageError(`another director-loop runs for this project (pid ${holder.pid}, ${path})`);
     writeFileSync(path, mine);
   }
+  // Two loops taking over at once: the last writer holds it; each checks a moment later (DIR-S2b).
+  sleep(200);
+  let now;
+  try {
+    now = readFileSync(path, "utf8");
+  } catch {
+    now = "";
+  }
+  if (now !== mine) throw new UsageError(`another director-loop took the lock for this project first (${path})`);
   process.on("exit", () => {
     try {
       if (readFileSync(path, "utf8") === mine) rmSync(path);
@@ -369,7 +380,7 @@ const takeLock = (path) => {
   });
 };
 
-const main = (args) => {
+const main = async (args) => {
   const { dryRun, once, project: named } = parseArguments(args);
   const home = homedir();
   const project = chooseProject(named, home);
@@ -385,13 +396,24 @@ const main = (args) => {
   for (;;) {
     const state = step(paths, project, dryRun);
     if (once || state === "stopped") return 0;
-    sleep(STEP_PAUSE_MS);
+    await pause(join(folder, ".nbs-stop-requested"));
   }
 };
 
-try {
-  process.exitCode = main(process.argv.slice(2));
-} catch (error) {
-  console.error(`director-loop: ${error.message}`);
-  process.exitCode = 2;
-}
+/**
+ * DIR-S2b: the pause between steps, in the event loop so Node reaps ended sessions (no zombie); it ends at once on a
+ * stop request (checked each second).
+ */
+const pause = async (request) => {
+  for (let waited = 0; waited < STEP_PAUSE_MS && !existsSync(request); waited += 1000) await new Promise((resolve) => setTimeout(resolve, 1000));
+};
+
+main(process.argv.slice(2)).then(
+  (code) => {
+    process.exitCode = code;
+  },
+  (error) => {
+    console.error(`director-loop: ${error.message}`);
+    process.exitCode = 2;
+  },
+);

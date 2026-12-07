@@ -96,7 +96,7 @@ const stopDirector = (access, action) => {
   const result = runInVm(access, action.script, (action.wrapUpMinutes * 60 + action.exitSeconds + STOP_SSH_MARGIN_SECONDS) * 1000);
   showVmOutput({ stdout: stopOutputShown(result.stdout), stderr: result.stderr });
   if (!result.ok) throw new Error(`the director could not be stopped in ${action.name}: ${result.error}`);
-  say(`  ${wrapUpReport(action.name, parseWrappedUp(result.stdout))}`);
+  say(`  ${wrapUpReport(action.name, parseWrappedUp(result.stdout), { service: Boolean(action.service) })}`);
   return undefined;
 };
 
