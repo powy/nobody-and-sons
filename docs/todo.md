@@ -45,3 +45,9 @@
 - [ ] Numbers: parallel feature agents, review queue limit (from available review time), the validator's impact × effort grid.
 - [ ] Exact format of the quota state reported by Claude Code (to read on the VM).
 - [x] Fix two wording slips in the kit: slice skill description ("a slice of a the feature skill") and check skill scope line.
+
+## Review later (can wait)
+
+Choices taken by default and built on, waiting for a review: nothing is blocked by them, but changing one later means changing what was built.
+
+- [ ] Where the per-VM log keys live (HRLY-Q1, 2026-12-06). Settled: one key per VM, made and kept up to date automatically, so one VM's key can be renewed or removed without touching the others. Not settled: the private halves in `factory`'s home, `/var/lib/factory/vm-keys/<project>/` (owner `factory`, 700/600, with a copy of the VM's pinned host key), and the public halves in `/etc/nbs/vm-keys/` (HRLY-D5). Alternative: everything under `/etc/nbs/vm-keys/<project>/`, root-owned and readable by group `factory`, like the tokens.
