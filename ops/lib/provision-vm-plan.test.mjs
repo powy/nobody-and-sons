@@ -555,7 +555,7 @@ test("VM-R12: a goals.md already there (the user's) is never touched: no step, n
 // VM-R14: the director's folder under git.
 test("VM-R14: the probe says whether the director's folder has its .git (required)", () => {
   const script = probeScript({ project: "shop", hostAddress: "192.168.122.1" });
-  assert.ok(script.includes(`echo "director-repo=$(yn test -e "$HOME/director/shop/.git")"`), script);
+  assert.ok(script.includes(`echo "director-repo=$(yn sh -c '[ -e "$HOME/director/shop/.git" ] || [ -L "$HOME/director/shop/.git" ]')"`), script);
   assert.equal(parseProbe(`repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines.replace("director-repo=yes\n", "")}`).ok, false, "required");
   assert.equal(parseProbe(`repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines.replace("director-repo=yes", "director-repo=no")}`).value.directorRepo, false);
 });

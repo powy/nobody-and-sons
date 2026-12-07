@@ -94,3 +94,18 @@ test("VM-R14: a run cut off before the repo was complete leaves no repo to skip:
   assert.deepEqual(git(folder, "ls-files").stdout.trim().split("\n"), ["goals.md"]);
   assert.equal(git(folder, "config", "--local", "--get", "core.worktree").status, 1, "no worktree path recorded (the copy on the host reads it too)");
 });
+
+test("VM-R14 (review): a cut-off goals.md write's temporary file and a .git link to nothing: neither committed nor replaced", () => {
+  const folder = join(scratch, "leftovers", "director", "shop");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "goals.md"), "# goals\n");
+  writeFileSync(join(folder, ".goals.AbC123"), "half");
+  assert.equal(run(initDirectorRepoScript("shop", folder)).status, 0);
+  assert.deepEqual(git(folder, "ls-files").stdout.trim().split("\n"), ["goals.md"]);
+  assert.equal(git(folder, "config", "--local", "--get", "commit.gpgsign").stdout.trim(), "false", "later commits never sign");
+  const linked = join(scratch, "linked-git", "director", "shop");
+  mkdirSync(linked, { recursive: true });
+  symlinkSync(join(scratch, "nowhere"), join(linked, ".git"));
+  assert.equal(run(initDirectorRepoScript("shop", linked)).status, 0);
+  assert.ok(lstatSync(join(linked, ".git")).isSymbolicLink(), "the link left as it was");
+});
