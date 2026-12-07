@@ -22,12 +22,12 @@ const DAY = 24 * 3600 * 1000;
 const run = (date, kind = "dry-run") => `${date.toISOString().replaceAll(":", "-").replace(".", "-")}_create-vm_sample_${kind}.log`;
 const daysAgo = (days) => new Date(Date.now() - days * DAY);
 
-// 205 old logs (40 to 244 days back) plus 3 recent ones: the 200 newest stay, so the 5 oldest go; recent ones stay.
+// 202 old logs (40 to 241 days back) plus 3 recent ones: the 200 newest stay, so the 5 oldest go; recent ones stay.
 const seed = () => {
   const state = mkdtempSync(join(scratch, "state-"));
   const runs = join(state, "nbs", "ui-runs");
   mkdirSync(runs, { recursive: true });
-  const old = Array.from({ length: 205 }, (_, index) => run(daysAgo(40 + index)));
+  const old = Array.from({ length: 202 }, (_, index) => run(daysAgo(40 + index)));
   const recent = [1, 2, 3].map((days) => run(daysAgo(days), "real"));
   for (const name of [...old, ...recent, "notes.txt"]) writeFileSync(join(runs, name), "output\n");
   // A folder named like an old run file is not a run file: never touched.
@@ -55,7 +55,7 @@ test("PRN-R5, R7: a real run removes the oldest beyond the rule, keeps the rest 
   const result = prune(state);
   assert.equal(result.status, 0, result.stderr);
   const left = readdirSync(runs);
-  assert.equal(left.length, 205 - 5 + 3 + 1 + 1);
+  assert.equal(left.length, 202 - 5 + 3 + 1 + 1);
   for (const name of oldest) assert.equal(left.includes(name), false, `${name} goes`);
   for (const name of [...recent, "notes.txt", folder]) assert.ok(left.includes(name), `${name} stays`);
   const written = report(state);

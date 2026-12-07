@@ -45,8 +45,9 @@ const KNOWN_KEYS = {
   dotfiles: ["source"],
   libvirt: ["pool"],
   vm: VM_SIZE_KEYS,
-  prune: ["baseImages"],
+  prune: ["baseImages", "uiRuns"],
   "prune.baseImages": ["keepNewest", "buildFreeGiB"],
+  "prune.uiRuns": ["keepNewest", "keepDays"],
 };
 
 const isPlainObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -103,14 +104,19 @@ const checkNode = (merged) =>
   checkSection(merged, "node", (node) => [...checkVersion("node.version", node.version, NODE_VERSION, "24.11.1"), ...checkChecksums("node.sha256", node.sha256, NODE_PLATFORMS)]);
 
 // PRN-R1: the keep rules and limits of prune, one section.
-const PRUNE_LIMITS = { keepNewest: [1, 100], buildFreeGiB: [1, 10000] };
+const PRUNE_LIMITS = {
+  baseImages: { keepNewest: [1, 100], buildFreeGiB: [1, 10000] },
+  uiRuns: { keepNewest: [1, 100000], keepDays: [1, 3650] },
+};
 const checkPrune = (merged) =>
   checkSection(merged, "prune", (prune) =>
-    isPlainObject(prune.baseImages)
-      ? Object.entries(PRUNE_LIMITS)
-          .filter(([key, [low, high]]) => !Number.isInteger(prune.baseImages[key]) || prune.baseImages[key] < low || prune.baseImages[key] > high)
-          .map(([key, [low, high]]) => ({ key: `prune.baseImages.${key}`, reason: `must be a whole number from ${low} to ${high}` }))
-      : [{ key: "prune.baseImages", reason: "must be an object (see config/README.md)" }],
+    Object.entries(PRUNE_LIMITS).flatMap(([part, limits]) =>
+      isPlainObject(prune[part])
+        ? Object.entries(limits)
+            .filter(([key, [low, high]]) => !Number.isInteger(prune[part][key]) || prune[part][key] < low || prune[part][key] > high)
+            .map(([key, [low, high]]) => ({ key: `prune.${part}.${key}`, reason: `must be a whole number from ${low} to ${high}` }))
+        : [{ key: `prune.${part}`, reason: "must be an object (see config/README.md)" }],
+    ),
   );
 
 // IMG-R2: the pinned inputs of the base image.
@@ -201,7 +207,10 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
       dotfilesSource: merged.dotfiles?.source ?? null,
       libvirtPool: merged.libvirt.pool,
       vm: merged.vm,
-      prune: { baseImages: { keepNewest: merged.prune.baseImages.keepNewest, buildFreeGiB: merged.prune.baseImages.buildFreeGiB } },
+      prune: {
+        baseImages: { keepNewest: merged.prune.baseImages.keepNewest, buildFreeGiB: merged.prune.baseImages.buildFreeGiB },
+        uiRuns: { keepNewest: merged.prune.uiRuns.keepNewest, keepDays: merged.prune.uiRuns.keepDays },
+      },
       projects: Object.entries(merged.projects ?? {}).map(toProject(merged.vm)),
     },
   };
