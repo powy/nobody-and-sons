@@ -18,6 +18,7 @@ import {
   scheduledStopUnit,
   vmProbeScript,
 } from "./nbs-vm-plan.mjs";
+import { planDirectorHost } from "./nbs-vm-plan.mjs";
 
 const shop = { name: "shop", vm: { memoryGiB: 4 } };
 const vm = (fields) => ({ repo: true, goals: true, director: true, branch: "main", clean: true, branches: [], stopAt: "", ...fields });
@@ -105,8 +106,7 @@ test("CMD-R14: nbs stop cancels the scheduled stop of the VM it shuts down, befo
   assert.ok(!planStopVm(shop, vm({})).actions.some((action) => action.type === "cancelScheduledStop"));
 });
 
-test("CMD-R13: --at needs a running VM; --cancel on a VM shut off has nothing to cancel", async () => {
-  const { planDirectorHost } = await import("./nbs-vm-plan.mjs");
+test("CMD-R13: --at needs a running VM; --cancel on a VM shut off has nothing to cancel", () => {
   assert.match(planDirectorHost({ project: shop, domainState: "shut off" }, "schedule").stops.join("\n"), /only be scheduled in a running VM/);
   const cancel = planDirectorHost({ project: shop, domainState: "shut off" }, "cancel");
   assert.deepEqual([cancel.stops, cancel.actions], [[], []]);
@@ -119,4 +119,54 @@ test("CMD-R13: an older VM's probe (no stop-at key at all) shows and cancels not
   assert.ok(!planStopVm(shop, old).actions.some((action) => action.type === "cancelScheduledStop"));
   assert.doesNotMatch(planDirectorStopVm(shop, old).notes.join("\n"), /scheduled/);
   assert.match(planDirectorCancelVm(shop, old).notes.join("\n"), /no scheduled stop/);
+});
+
+// Review round 1 of CMD-S6 (ledger feat-director-stop-at-review.md).
+
+test("CMD-D19: a time starting with - (an option to systemd-analyze) is refused on the host", () => {
+  for (const at of ["--help", "-1d", " 10:00"]) assert.equal(parseCommandLine(["director", "stop", "shop", "--at", at]).ok, false, at);
+  assert.equal(parseCommandLine(["director", "stop", "shop", "--at", "*-*-* 10:00"]).ok, true);
+  assert.equal(parseCommandLine(["start", "shop", "--at", "10:00"]).ok, false, "only nbs director stop");
+});
+
+test("CMD-D19: a scheduled stop under way is read from the probe, shown, and blocks a new --at", () => {
+  const base = "repo=yes\ngoals=yes\ndirector=yes\nbranch=main\nclean=yes\nstop-at=\n";
+  assert.equal(parseVmProbe(`${base}stop-running=yes\n`).value.stopRunning, true);
+  assert.equal(parseVmProbe(`${base}stop-running=no\n`).value.stopRunning, undefined);
+  assert.match(vmProbeScript("shop"), /stop-running=.*nbs-director-stop-shop\.service/);
+  const running = vm({ stopRunning: true });
+  assert.match(planDirectorStopVm(shop, running).notes.join("\n"), /running now in nbs-shop/);
+  const again = planDirectorStopAtVm(shop, running, "11:00");
+  assert.deepEqual(again.actions, []);
+  assert.match(again.stops.join("\n"), /running now.*--cancel/);
+});
+
+test("CMD-D19: --cancel also ends a scheduled stop under way (timer and service)", () => {
+  const plan = planDirectorCancelVm(shop, vm({ stopRunning: true }));
+  assert.deepEqual(plan.actions.map((action) => action.type), ["cancelScheduledStop"]);
+  assert.match(plan.actions[0].script, /systemctl stop nbs-director-stop-shop\.timer nbs-director-stop-shop\.service/);
+  assert.match(describeAction(plan.actions[0]), /running now/);
+});
+
+test("CMD-R14, CMD-D19: nbs stop cancels a scheduled stop before the director's clean stop, and says so", () => {
+  const plan = planStopVm(shop, vm({ stopAt: "Mon 2026-12-07 10:00:00 UTC" }));
+  assert.deepEqual(plan.actions.map((action) => action.type).slice(0, 2), ["cancelScheduledStop", "stopDirector"]);
+  assert.match(plan.notes.join("\n"), /cancelled first/);
+  assert.doesNotMatch(plan.notes.join("\n"), /--cancel/, "nbs stop cancels it itself");
+});
+
+test("CMD-D19: the new script is written before the old timer goes, the timer gets the login PATH, repeats are said", () => {
+  const { script } = planDirectorStopAtVm(shop, vm({}), "10:00").actions[0];
+  const position = (text) => script.indexOf(text);
+  assert.ok(position("mv -fT") < position("systemctl stop"), "a failure leaves the old schedule standing");
+  assert.ok(position("command -v tmux") < position("mkdir -p"), "no tmux: nothing changes");
+  assert.match(script, /--setenv=PATH="\$PATH"/);
+  assert.match(script, /--iterations=2/);
+  assert.match(script, /repeats: next also at/);
+  assert.match(script, /trap 'rm -f "\$t"' EXIT/);
+});
+
+test("CMD-D19: --cancel or --at on a paused VM says to bring it back, not to stop its director", () => {
+  assert.match(planDirectorHost({ project: shop, domainState: "paused" }, "cancel").stops.join("\n"), /to cancel its scheduled stop/);
+  assert.match(planDirectorHost({ project: shop, domainState: "paused" }, "schedule").stops.join("\n"), /only be scheduled in a running VM/);
 });

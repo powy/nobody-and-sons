@@ -28,10 +28,14 @@ after(() => {
   cleanUp();
   rmSync(home, { recursive: true, force: true });
 });
+// Only the probe's scheduled-stop lines: the rest asks tmux, and tests never reach the live tmux server.
+const stopLines = vmProbeScript(project.name).split("\n").filter((line) => line.startsWith('echo "stop-'));
 const probedStopAt = () => {
-  const answer = bash(vmProbeScript(project.name));
-  const parsed = parseVmProbe(answer.stdout);
+  const answer = bash(stopLines.join("\n"));
+  assert.equal(stopLines.length, 2);
+  const parsed = parseVmProbe(`repo=no\ngoals=no\ndirector=no\nbranch=\nclean=yes\n${answer.stdout}`);
   assert.ok(parsed.ok, answer.stdout + answer.stderr);
+  assert.equal(parsed.value.stopRunning, undefined, "no stop under way");
   return parsed.value.stopAt ?? "";
 };
 const vm = { repo: false, goals: false, director: false, branch: "", clean: true, branches: [], stopAt: "" };
@@ -44,6 +48,8 @@ test("CMD-R13: a real timer is made as agent for the time given, the probe reads
   assert.match(probedStopAt(), /2099-01-01 10:00:00/);
   const user = spawnSync("systemctl", ["show", `${unit}.service`, "-p", "User", "--value"], { encoding: "utf8" });
   assert.equal(user.stdout.trim(), "agent");
+  const environment = spawnSync("systemctl", ["show", `${unit}.service`, "-p", "Environment", "--value"], { encoding: "utf8" });
+  assert.ok(environment.stdout.includes(`PATH=${env.PATH}`), environment.stdout);
   const second = bash(planDirectorStopAtVm(project, { ...vm, stopAt: probedStopAt() }, "2099-02-01 10:00").actions[0].script);
   assert.equal(second.status, 0, second.stderr);
   assert.match(probedStopAt(), /2099-02-01 10:00:00/);
@@ -58,7 +64,9 @@ test("CMD-R13: a past time is refused by the real systemd-analyze, and nothing c
 });
 
 test("CMD-R13: --cancel removes the timer and its script; the probe then reads none", () => {
-  const cancel = bash(planDirectorCancelVm(project, { ...vm, stopAt: probedStopAt() }).actions[0].script);
+  const stopAt = probedStopAt();
+  assert.notEqual(stopAt, "", "the first test left a timer to cancel");
+  const cancel = bash(planDirectorCancelVm(project, { ...vm, stopAt }).actions[0].script);
   assert.equal(cancel.status, 0, cancel.stderr);
   assert.equal(probedStopAt(), "");
   assert.equal(existsSync(join(home, ".local", "share", "nbs", `director-stop-${project.name}.sh`)), false);

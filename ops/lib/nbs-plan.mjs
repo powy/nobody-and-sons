@@ -39,7 +39,7 @@ const parsePort = (text) => {
 };
 
 /** CMD-R13: what a scheduled stop's time may hold: systemd calendar syntax, nothing the shell reads. */
-const STOP_TIME = /^[A-Za-z0-9 :*,.\/~+-]{1,64}$/;
+const STOP_TIME = /^[A-Za-z0-9*][A-Za-z0-9 :*,.\/~+-]{0,63}$/;
 
 /**
  * CMD-R1: the command line, parsed (pure).
@@ -70,9 +70,10 @@ export const parseCommandLine = (args) => {
   if (values["dry-run"] && spec.noDryRun) return { ok: false, error: `nbs ${named} has no --dry-run: it changes nothing by itself` };
   // CMD-R13: --at and --cancel, only for nbs director stop, never both; the time checked here first, then in the VM.
   const scheduling = values.at !== undefined || values.cancel;
+  // A command without a schedule has spec.schedule undefined, like its action: both checks are needed.
   if (scheduling && (!spec.schedule || spec.schedule !== action)) return { ok: false, error: `--at and --cancel are only for nbs director stop` };
   if (values.at !== undefined && values.cancel) return { ok: false, error: "--at and --cancel can't go together" };
-  if (values.at !== undefined && !STOP_TIME.test(values.at)) return { ok: false, error: `--at expects a systemd calendar time (letters, digits, spaces and : - * , . / ~ + only, at most 64): ${JSON.stringify(values.at)}` };
+  if (values.at !== undefined && !STOP_TIME.test(values.at)) return { ok: false, error: `--at expects a systemd calendar time (starting with a letter, a digit or *, then letters, digits, spaces and : - * , . / ~ + only, at most 64): ${JSON.stringify(values.at)}` };
   const port = spec.port ? parsePort(values.port) : null;
   if (port === undefined) return { ok: false, error: "--port expects a number from 1 to 65535" };
   return {

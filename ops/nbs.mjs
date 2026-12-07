@@ -48,7 +48,7 @@ const showVmOutput = ({ stdout, stderr }) => {
   for (const text of [stdout, stderr]) if (text.trim()) say(text.trimEnd().replace(/^/gm, "    "));
 };
 
-// CMD-R13, CMD-R14: schedules or cancels the director's clean stop in the VM; its output says when (systemd's time).
+// Runs a VM action's script, shows its output, and throws `what` on failure.
 const runVmScript = (access, action, what) => {
   const result = runInVm(access, action.script);
   showVmOutput(result);
@@ -65,12 +65,7 @@ const connectVm = async (config, project, state, action) => {
 };
 
 // CMD-R7, CMD-R11: the director started in its tmux session (VM-D8).
-const startDirector = (access, action) => {
-  const result = runInVm(access, action.script);
-  showVmOutput(result);
-  if (!result.ok) throw new Error(`the director did not start in ${action.name}: ${result.error}`);
-  return undefined;
-};
+const startDirector = (access, action) => runVmScript(access, action, "the director did not start");
 
 // Applies one action of nbs start (CMD-R7). `state.access` is how to reach the VM, set once it answers.
 const applyStartAction = (config, project, state) => async (action) => {
@@ -166,14 +161,15 @@ const stopInVm = async (project, state, apply) => {
   const probe = probeVm(state.access, project.name);
   if (!probe.ok) return failVm(`cannot read ${name}'s state over SSH: ${probe.error}`, STOP_FAILURE_HINT);
   const firstPlan = planStopVm(project, probe.value);
-  const director = firstPlan.actions.filter((action) => action.type === "stopDirector");
+  // CMD-R14, CMD-D19: a scheduled stop is cancelled before the director's clean stop, never alongside it.
+  const director = firstPlan.actions.filter((action) => ["cancelScheduledStop", "stopDirector"].includes(action.type));
   if (director.length) {
     say("");
     if (!(await applyPlan(director, apply, STOP_FAILURE_HINT))) return 1;
   }
   const after = director.length ? probeVm(state.access, project.name) : probe;
   if (!after.ok) return failVm(`cannot read ${name}'s state over SSH: ${after.error}`, STOP_FAILURE_HINT);
-  const plan = planStopVm(project, { ...after.value, director: false });
+  const plan = planStopVm(project, { ...after.value, director: false, stopAt: "", stopRunning: false });
   say(`\n${formatPlan(`In ${name}:`, plan)}\n`);
   if (!(await applyPlan(plan.actions, apply, STOP_FAILURE_HINT))) return 1;
   const left = leftBehind(state, name, project.name);
@@ -227,10 +223,25 @@ const applyDirectorAction = (config, project, state) => async (action) => {
   }
 };
 
+// CMD-R13: what nbs director does in the VM: start, stop now, schedule the stop (--at) or cancel it (--cancel).
+const DIRECTOR_VM_PLANS = {
+  start: (project, vm) => planDirectorStartVm(project, vm),
+  stop: (project, vm) => planDirectorStopVm(project, vm),
+  schedule: (project, vm, stopAt) => planDirectorStopAtVm(project, vm, stopAt),
+  cancel: (project, vm) => planDirectorCancelVm(project, vm),
+};
+const directorKind = ({ action, stopAt, cancel }) => {
+  if (stopAt) return "schedule";
+  if (cancel) return "cancel";
+  return action;
+};
+const DIRECTOR_OPTIONS = { start: "", stop: "", schedule: " --at '%s'", cancel: " --cancel" };
+
 const directorWork = async (config, project, { action, stopAt, cancel, dryRun, hostName }) => {
   const name = vmName(project.name);
-  const hostPlan = planDirectorHost({ project, ...observeDomain(name) }, stopAt ? "schedule" : cancel ? "cancel" : action);
-  const what = stopAt ? ` --at ${stopAt}` : cancel ? " --cancel" : "";
+  const kind = directorKind({ action, stopAt, cancel });
+  const hostPlan = planDirectorHost({ project, ...observeDomain(name) }, kind);
+  const what = DIRECTOR_OPTIONS[kind].replace("%s", stopAt);
   say(formatPlan(`nbs director ${action} ${project.name}${what}: host ${hostName}${dryRun ? " (dry run: nothing is changed)" : ""}`, hostPlan));
   if (hostPlan.stops.length) return 1;
   if (!hostPlan.actions.length) return 0;
@@ -245,15 +256,7 @@ const directorWork = async (config, project, { action, stopAt, cancel, dryRun, h
   }
   const probe = probeVm(state.access, project.name);
   if (!probe.ok) return failVm(`cannot read ${name}'s state over SSH: ${probe.error}`, DIRECTOR_FAILURE_HINT);
-  // CMD-R13: --at schedules the stop, --cancel removes it; otherwise start or stop now.
-  const vmPlan =
-    action === "start"
-      ? planDirectorStartVm(project, probe.value)
-      : stopAt
-        ? planDirectorStopAtVm(project, probe.value, stopAt)
-        : cancel
-          ? planDirectorCancelVm(project, probe.value)
-          : planDirectorStopVm(project, probe.value);
+  const vmPlan = DIRECTOR_VM_PLANS[kind](project, probe.value, stopAt);
   say(`\n${formatPlan(`In ${name}:`, vmPlan)}`);
   if (vmPlan.stops.length) return 1;
   if (dryRun || !vmPlan.actions.length) return 0;
