@@ -23,7 +23,7 @@ import { loadConfig } from "./config.mjs";
 import { TABLES } from "./firewall-content.mjs";
 import { parsePoolPath } from "./base-image-plan.mjs";
 import { newestBaseImage, vmPaths } from "./create-vm-plan.mjs";
-import { AUTHORIZED_KEYS, FACTORY, projectPaths } from "./layout.mjs";
+import { AUTHORIZED_KEYS, FACTORY, NODE_BIN, projectPaths } from "./layout.mjs";
 import { LIBVIRT_URI, domainAddress } from "./libvirt.mjs";
 import { vmName, vmSshOptions } from "./vm-content.mjs";
 import { INNER_NETWORK, SSH_DROPIN_FILE, SSH_SOCKET_DROPIN_FILE, sshDropinContent, sshSocketDropinContent } from "./provision-vm-plan.mjs";
@@ -347,14 +347,16 @@ step("DEV-R7: provision-vm clones the project in the test VM from the bare repo,
   assert.equal(remote.stdout.split(/\s/)[0], main.stdout.trim());
 });
 
+// The gate refuses deletions: factory removes the test branches locally, this run's and any an earlier one left.
+const removeGateBranches = () => {
+  const refs = asFactory("git", `--git-dir=${bareRepo}`, "for-each-ref", "--format=%(refname)", "refs/heads/test/gate-*").stdout.split("\n").filter(Boolean);
+  for (const ref of refs) assertRan(asFactory("git", `--git-dir=${bareRepo}`, "update-ref", "-d", ref), `delete ${ref}`);
+  // A pattern matches whole path components unless globbed: checked, so a silent miss can't return.
+  assert.equal(asFactory("git", `--git-dir=${bareRepo}`, "for-each-ref", "refs/heads/test/").stdout.trim(), "", "test branches left in the bare repo");
+};
+let gateBranch;
+
 step("DEV-R7: from the test VM, a branch of an allowed type goes through the gate and main is refused", () => {
-  // The gate refuses deletions: factory removes the test branches locally, this run's and any an earlier one left.
-  const removeGateBranches = () => {
-    const refs = asFactory("git", `--git-dir=${bareRepo}`, "for-each-ref", "--format=%(refname)", "refs/heads/test/gate-*").stdout.split("\n").filter(Boolean);
-    for (const ref of refs) assertRan(asFactory("git", `--git-dir=${bareRepo}`, "update-ref", "-d", ref), `delete ${ref}`);
-    // A pattern matches whole path components unless globbed: checked, so a silent miss can't return.
-    assert.equal(asFactory("git", `--git-dir=${bareRepo}`, "for-each-ref", "refs/heads/test/").stdout.trim(), "", "test branches left in the bare repo");
-  };
   removeGateBranches();
   const branch = `test/gate-${Date.now()}`;
   const commit = [
@@ -372,9 +374,32 @@ step("DEV-R7: from the test VM, a branch of an allowed type goes through the gat
   const refused = inTestVm(`cd ~/${project.name} && git push origin HEAD:main`);
   assert.notEqual(refused.status, 0, "the gate let main through");
   assert.match(refused.stderr, /factory: refused: refs\/heads\/main/, refused.stderr);
-  removeGateBranches();
   // main as it was: the checkout may have moved since it was seeded.
   assert.equal(asFactory("git", `--git-dir=${bareRepo}`, "rev-parse", "refs/heads/main").stdout.trim(), mainBefore);
+  gateBranch = branch;
+});
+
+// HRLY-S1: the copy's review queue, written by a pass run as factory, lists the branch the test VM pushed.
+step("HRLY-R1, HRLY-R4: an hourly pass as factory writes to-review.md, listing the branch pushed from the test VM", () => {
+  // factory can't enter agent's home: the pass runs from a copy of the engine it can read, as it will from the
+  // running factory's sources on a host.
+  const engine = mkdtempSync("/tmp/nbs-engine-");
+  chmodSync(engine, 0o755);
+  for (const folder of ["ops", "config"]) cpSync(join(REPO, folder), join(engine, folder), { recursive: true });
+  try {
+    // With the factory's own Node (ADR-0004), as the service runs it: this test's Node may sit in agent's home.
+    assertRan(asFactory(NODE_BIN, join(engine, "ops", "hourly.mjs")), "hourly pass as factory");
+  } finally {
+    rmSync(engine, { recursive: true, force: true });
+  }
+  const queue = asFactory("cat", join(config.root, "index", "to-review.md"));
+  assertRan(queue, "read to-review.md");
+  assert.ok(queue.stdout.split("\n").some((line) => line.startsWith(`| ${gateBranch} | 1 |`)), queue.stdout);
+  // HRLY-R1: anyone but factory is refused before any change.
+  const refused = spawnSync(process.execPath, ["ops/hourly.mjs"], { cwd: REPO, encoding: "utf8" });
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /sudo -u factory/);
+  removeGateBranches();
 });
 
 // DEV-D11: a stand-in for a LAN machine, in a network namespace of the dev VM joined by a veth pair: traffic to it
