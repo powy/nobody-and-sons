@@ -15,15 +15,27 @@ test("tmux in tests: arguments without a socket first are refused, -S and -L are
   assert.match(tmuxArgsRefusal(["kill-server"]), /own socket/);
   assert.match(tmuxArgsRefusal(["has-session", "-S", "/x/sock"]), /own socket/);
   assert.match(tmuxArgsRefusal(["-S"]), /own socket/);
-  assert.equal(tmuxArgsRefusal(["-S", join(tmpdir(), "nbs-x", "sock"), "kill-server"]), null);
+  assert.equal(tmuxArgsRefusal(["-S", "/x/sock", "kill-server"]), null);
   assert.equal(tmuxArgsRefusal(["-L", "nbs-test-1", "new-session", "-d", "-s", "director-shop"]), null);
 });
 
-test("tmux in tests: the live servers are refused: -L default, a socket in tmux's own folder, or outside the scratch area", () => {
+test("tmux in tests: the live servers are refused: -L default, a socket in tmux's own folders, a relative path", () => {
   assert.match(tmuxArgsRefusal(["-L", "default", "kill-server"]), /default server/);
   assert.match(tmuxArgsRefusal(["-S", `/tmp/tmux-${process.getuid()}/default`, "kill-server"]), /live server/);
   assert.match(tmuxArgsRefusal(["-S", "relative/sock", "kill-server"]), /relative/);
-  assert.match(tmuxArgsRefusal(["-S", "/run/user/sock", "kill-server"]), /scratch folder/);
+  assert.equal(tmuxArgsRefusal(["-S", join(tmpdir(), "nbs-x", "sock"), "kill-server"]), null);
+});
+
+test("tmux in tests: with TMUX_TMPDIR set, the live server's folder there is refused too", () => {
+  const saved = process.env.TMUX_TMPDIR;
+  process.env.TMUX_TMPDIR = "/var/tmp/elsewhere";
+  try {
+    assert.match(tmuxArgsRefusal(["-S", `/var/tmp/elsewhere/tmux-${process.getuid()}/default`, "kill-server"]), /live server/);
+    assert.match(tmuxArgsRefusal(["-S", `/tmp/tmux-${process.getuid()}/default`, "kill-server"]), /live server/);
+  } finally {
+    if (saved === undefined) delete process.env.TMUX_TMPDIR;
+    else process.env.TMUX_TMPDIR = saved;
+  }
 });
 
 test("tmux in tests: a script naming a live server is refused too", () => {

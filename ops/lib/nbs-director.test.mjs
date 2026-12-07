@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { parseCommandLine } from "./nbs-plan.mjs";
 import { describeAction } from "./plan.mjs";
-import { WRAP_UP_MINUTES, cleanStopScript, stopOutputShown, wrapUpReport, parseWrappedUp, planDirectorHost, planDirectorStartVm, planDirectorStopVm, planStartVm, planStopVm } from "./nbs-vm-plan.mjs";
+import { stopOutputShown, wrapUpReport } from "./nbs-vm-plan.mjs";
+import { WRAP_UP_MINUTES, cleanStopScript, parseWrappedUp, planDirectorHost, planDirectorStartVm, planDirectorStopVm, planStartVm, planStopVm } from "./nbs-vm-plan.mjs";
 import { initDirectorRepoScript } from "./director-goals.mjs";
 
 const shop = { name: "shop", vm: { memoryGiB: 4 } };

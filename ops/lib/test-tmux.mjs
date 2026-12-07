@@ -3,14 +3,14 @@
 // `kill-server` once killed the director's own server. So a test's tmux always names its own socket (-S or -L),
 // runs without TMUX and TMUX_PANE, and never touches the director's session. Not a test file itself.
 import { spawn, spawnSync } from "node:child_process";
-import { tmpdir } from "node:os";
 import { isAbsolute, relative } from "node:path";
 import { directorSession } from "./nbs-vm-plan.mjs";
 
 const DIRECTOR_SESSION = directorSession("nobody-and-sons");
 
-// The live servers' sockets: tmux's own folder for this user (where -L names and the default socket live).
-const liveSocketFolder = () => `${process.env.TMUX_TMPDIR || "/tmp"}/tmux-${process.getuid()}`;
+// The live servers' sockets: tmux's own folders for this user (where -L names and the default socket live), under
+// /tmp and under TMUX_TMPDIR when it is set.
+const liveSocketFolders = () => [...new Set(["/tmp", process.env.TMUX_TMPDIR].filter(Boolean))].map((root) => `${root}/tmux-${process.getuid()}`);
 const inside = (folder, path) => {
   const rest = relative(folder, path);
   return rest === "" || (!rest.startsWith("..") && !isAbsolute(rest));
@@ -22,7 +22,7 @@ export const withoutTmux = (env) => Object.fromEntries(Object.entries(env).filte
 // The live servers: -L default, or a socket in tmux's own folder (relative paths can't be judged: refused too).
 const liveSocketRefusal = (flag, value) => {
   if (flag === "-L" && value === "default") return "tmux in a test never uses the default server (-L default)";
-  if (flag === "-S" && (!isAbsolute(value) || inside(liveSocketFolder(), value))) return `a test's tmux socket is never a live server's (in ${liveSocketFolder()}) nor a relative path: ${value}`;
+  if (flag === "-S" && (!isAbsolute(value) || liveSocketFolders().some((folder) => inside(folder, value)))) return `a test's tmux socket is never a live server's (in ${liveSocketFolders().join(" or ")}) nor a relative path: ${value}`;
   return null;
 };
 
@@ -32,7 +32,6 @@ export const tmuxArgsRefusal = (args) => {
   if ((flag !== "-S" && flag !== "-L") || !value) return `tmux in a test must name its own socket first (-S <file> or -L <name>): ${args.join(" ")}`;
   const live = liveSocketRefusal(flag, value);
   if (live) return live;
-  if (flag === "-S" && !inside(tmpdir(), value)) return `a test's tmux socket is a file of its own scratch folder under ${tmpdir()}, never in ${liveSocketFolder()}: ${value}`;
   if (args.some((arg) => arg.replace(/^=/, "") === DIRECTOR_SESSION)) return `a test never touches the session ${DIRECTOR_SESSION}`;
   return null;
 };
