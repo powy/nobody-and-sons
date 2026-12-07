@@ -1,0 +1,91 @@
+// The hourly service as install-host installs it (spec docs/specs/HRLY-hourly-service.md, HRLY-R5, HRLY-D4): its
+// systemd units and the engine copy it runs. Pure.
+import { engineDigest, engineFolder } from "./engine.mjs";
+import { ENGINE_LINK, FACTORY, NODE_BIN } from "./layout.mjs";
+import { combinePlans, emptyPlan, planRootTextFile } from "./plan.mjs";
+
+export const HOURLY_SERVICE_PATH = "/etc/systemd/system/nbs-hourly.service";
+export const HOURLY_TIMER_PATH = "/etc/systemd/system/nbs-hourly.timer";
+export const HOURLY_TIMER = "nbs-hourly.timer";
+
+/**
+ * HRLY-R5: the service, oneshot as factory, limited in time, sandboxed: only the factory's root folder writable,
+ * nothing shared with the host (devices, IPC), no network (S1 reads local repos only; S3 will open what it needs).
+ */
+export const hourlyServiceUnit = (config) =>
+  [
+    "# Written by ops/install-host.mjs (docs/specs/HRLY-hourly-service.md): changes are replaced at its next run.",
+    "[Unit]",
+    "Description=nbs hourly pass: the review queue (to-review.md)",
+    "",
+    "[Service]",
+    "Type=oneshot",
+    `User=${FACTORY}`,
+    `Group=${FACTORY}`,
+    `ExecStart=${NODE_BIN} ${ENGINE_LINK}/ops/hourly.mjs --host ${config.hostName}`,
+    "TimeoutStartSec=15min",
+    "NoNewPrivileges=yes",
+    "ProtectSystem=strict",
+    "ProtectHome=yes",
+    "PrivateTmp=yes",
+    "PrivateDevices=yes",
+    "PrivateIPC=yes",
+    "PrivateNetwork=yes",
+    "ProtectKernelTunables=yes",
+    "ProtectKernelModules=yes",
+    "ProtectControlGroups=yes",
+    "RestrictSUIDSGID=yes",
+    "CapabilityBoundingSet=",
+    `ReadWritePaths=${config.root}`,
+    "",
+  ].join("\n");
+
+/** HRLY-R5: every hour; a pass missed while the host was off runs at the next boot. */
+export const hourlyTimerUnit = () =>
+  [
+    "# Written by ops/install-host.mjs (docs/specs/HRLY-hourly-service.md): changes are replaced at its next run.",
+    "[Unit]",
+    "Description=Runs nbs-hourly.service every hour",
+    "",
+    "[Timer]",
+    "OnCalendar=hourly",
+    "Persistent=true",
+    "",
+    "[Install]",
+    "WantedBy=timers.target",
+    "",
+  ].join("\n");
+
+// HRLY-D4: copied when its folder is missing, pointed to when the link points elsewhere. A link replaced by a
+// folder or file stops the script, like the Node link (planNode), and so does a checkout folder that isn't one.
+const planEngine = (repoDir, engine) => {
+  const notFolders = engine.notFolders.map((name) => `${repoDir}/${name} is not a folder (a link?): install-host copies only real files of the checkout (HRLY-D4)`);
+  const notRegular = engine.notRegular.map((path) => `${repoDir}/${path} is not a regular file or folder (a link?): install-host copies only real files of the checkout (HRLY-D4); remove it or replace it with the file`);
+  const notLink = engine.link.exists && !engine.link.isSymlink ? [`${ENGINE_LINK} exists and is not a symlink`] : [];
+  const stops = [...notFolders, ...notRegular, ...notLink];
+  if (stops.length) return { ...emptyPlan(), stops };
+  const digest = engineDigest(engine.files);
+  const folder = engineFolder(digest);
+  const folderName = folder.split("/").pop();
+  const install = engine.folderExists
+    ? []
+    : [{ type: "installEngine", source: repoDir, target: folder, staging: `${folder}.nbs-new`, files: engine.files.map((file) => file.path).sort(), digest, dirMode: 0o755, fileMode: 0o644 }];
+  const point = engine.link.exists && engine.link.target === folderName ? [] : [{ type: "pointLink", link: ENGINE_LINK, target: folderName }];
+  return { ...emptyPlan(), actions: [...install, ...point] };
+};
+
+/**
+ * HRLY-R5, HRLY-D4: the engine copy, the units and the timer.
+ * @param {{hostName: string, root: string}} config
+ * @param {string} repoDir the checkout install-host runs from
+ * @param {{engine: {files: Array<{path: string, content: string}>, notFolders: string[], link: {exists: boolean,
+ *   isSymlink?: boolean, target?: string}, folderExists: boolean, notRegular: string[]}, units: {service: string|null, timer: string|null},
+ *   timer: {enabled: boolean, active: boolean}}} facts files: the checkout's engine files; notFolders: `ops` or
+ *   `config` when not a real folder; notRegular: entries under them that are neither file nor folder (links); link: /opt/nbs/engine as observed; folderExists: the folder of this digest
+ */
+export const planHourlyService = (config, repoDir, facts) => {
+  const units = combinePlans(planRootTextFile(HOURLY_SERVICE_PATH, hourlyServiceUnit(config), facts.units.service), planRootTextFile(HOURLY_TIMER_PATH, hourlyTimerUnit(), facts.units.timer));
+  const reload = units.actions.length ? { ...emptyPlan(), actions: [{ type: "daemonReload" }] } : emptyPlan();
+  const timer = facts.timer.enabled && facts.timer.active ? emptyPlan() : { ...emptyPlan(), actions: [{ type: "enableTimer", unit: HOURLY_TIMER }] };
+  return combinePlans(planEngine(repoDir, facts.engine), units, reload, timer);
+};
