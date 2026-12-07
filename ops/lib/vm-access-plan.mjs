@@ -4,7 +4,7 @@
 // - one VM's push key in factory's authorized_keys, restricted to the gate (VM-R4, HOST-D6), by authorize-vm.
 import { hookFileContent } from "../hooks/hook-file.mjs";
 import { AUTHORIZED_KEYS, FACTORY, FACTORY_HOME, NODE_BIN } from "./layout.mjs";
-import { combinePlans, emptyPlan, planPath } from "./plan.mjs";
+import { combinePlans, emptyPlan, planPath, planRootTextFile } from "./plan.mjs";
 
 /**
  * VM-Q7: the only commands git-shell may run for factory. Root-owned, so factory can't add one; git-shell
@@ -85,12 +85,6 @@ FreeBind=yes
 
 const ROOT_DIR = (path) => ({ path, kind: "dir", owner: "root", group: "root", mode: 0o755 });
 
-// The files are only read as text, so they are observed as present files (planPath checks no owner on them).
-const planConfigFile = (path, content, observedText) => {
-  const desired = { path, kind: "file", owner: "root", group: "root", mode: 0o644, content };
-  if (observedText === null || observedText === undefined) return { ...emptyPlan(), actions: [{ type: "createFile", ...desired }] };
-  return observedText === content ? emptyPlan() : { ...emptyPlan(), actions: [{ type: "replaceFile", ...desired }] };
-};
 
 const planSshPackage = (facts) => {
   if (facts.sshdInstalled && facts.socketEnabled === false) return { ...emptyPlan(), stops: ["ssh.socket is disabled (sshd runs as ssh.service alone): the factory expects Ubuntu's socket activation (VM-D17); set the VMs' SSH server up by hand"] };
@@ -117,8 +111,8 @@ export const planSshServer = (facts) => {
   }
   const changes = combinePlans(
     ...SSH_SERVER_DIRS.map((path) => planPath(ROOT_DIR(path), facts.paths[path] ?? { exists: false })),
-    planConfigFile(SSHD_CONFIG_PATH, sshdConfig(facts.hostAddress), facts.sshdConfigText),
-    planConfigFile(SSH_SOCKET_DROPIN_PATH, SSH_SOCKET_DROPIN, facts.socketDropInText),
+    planRootTextFile(SSHD_CONFIG_PATH, sshdConfig(facts.hostAddress), facts.sshdConfigText),
+    planRootTextFile(SSH_SOCKET_DROPIN_PATH, SSH_SOCKET_DROPIN, facts.socketDropInText),
     planSshPackage(facts),
   );
   if (changes.stops.length) return { ...emptyPlan(), stops: changes.stops };
