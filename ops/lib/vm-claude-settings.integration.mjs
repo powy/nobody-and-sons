@@ -111,21 +111,21 @@ test("VM-R15: an existing ~/.claude.json keeps its other keys and its mode; a se
   assert.equal(readFileSync(statePath(home), "utf8"), text);
 });
 
-test("VM-R15: a ~/.claude.json that isn't JSON: the check says error, the step fails and leaves it as it was", () => {
+test("VM-R15: a ~/.claude.json that isn't JSON: the check says error-json, the step fails and leaves it as it was", () => {
   const home = homeWith("trust-broken");
   writeFileSync(statePath(home), "{ not json");
-  assert.equal(check(home).stdout.trim(), "error");
+  assert.equal(check(home).stdout.trim(), "error-json");
   const run = bash(trustFoldersCommand(statePath(home), FOLDERS), home);
   assert.notEqual(run.status, 0);
   assert.equal(readFileSync(statePath(home), "utf8"), "{ not json");
 });
 
-test("VM-R15: a ~/.claude.json that is a link: the check says error (a note, not a step), and the step never writes through it", () => {
+test("VM-R15: a ~/.claude.json that is a link: the check says error-link (a note, not a step), and the step never writes through it", () => {
   const home = homeWith("trust-link");
   const target = join(home, "elsewhere.json");
   writeFileSync(target, "{}");
   symlinkSync(target, statePath(home));
-  assert.equal(check(home).stdout.trim(), "error");
+  assert.equal(check(home).stdout.trim(), "error-link");
   const run = bash(trustFoldersCommand(statePath(home), FOLDERS), home);
   assert.notEqual(run.status, 0);
   assert.equal(readFileSync(target, "utf8"), "{}");
@@ -143,13 +143,19 @@ test("VM-R15: a leftover temporary file that is a link is removed, never written
   assert.equal(check(home).stdout.trim(), "yes");
 });
 
-test("VM-R15 (review): a projects value or a folder's entry that isn't an object: the check says error, the step leaves the file", () => {
-  for (const [name, state] of [["projects-string", { projects: "x" }], ["projects-array", { projects: [] }], ["entry-true", { projects: { "/home/agent/shop": true } }]]) {
+test("VM-R15 (review): a projects value or a folder's entry that isn't an object: the check names which, the step leaves the file", () => {
+  for (const [name, state, answer] of [["projects-string", { projects: "x" }, "error-projects"], ["projects-array", { projects: [] }, "error-projects"], ["entry-true", { projects: { "/home/agent/shop": true } }, "error-entry"], ["not-object", [1], "error-json"]]) {
     const home = homeWith(`trust-${name}`);
     const text = JSON.stringify(state);
     writeFileSync(statePath(home), text);
-    assert.equal(check(home).stdout.trim(), "error", name);
+    assert.equal(check(home).stdout.trim(), answer, name);
     assert.notEqual(bash(trustFoldersCommand(statePath(home), FOLDERS), home).status, 0, name);
     assert.equal(readFileSync(statePath(home), "utf8"), text, name);
   }
+});
+
+test("VM-R15: a ~/.claude.json agent can't read: the check says error-read", { skip: process.getuid?.() === 0 && "root reads any file" }, () => {
+  const home = homeWith("trust-unreadable");
+  writeFileSync(statePath(home), "{}", { mode: 0o000 });
+  assert.equal(check(home).stdout.trim(), "error-read");
 });

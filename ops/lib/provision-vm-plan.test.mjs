@@ -579,15 +579,17 @@ test("VM-R14: a repo already there: no step", () => {
 // VM-R15: the checkout and the director's folder trusted in advance (no folder-trust prompt at the first start).
 const probeWith = (lines) => `repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${lines}`;
 
-test("VM-R15: the probe asks whether both folders are trusted in ~/.claude.json (required: yes, no or error)", async () => {
+test("VM-R15: the probe asks whether both folders are trusted in ~/.claude.json (required: yes, no or the kind of error)", async () => {
   const { trustCheckCommand } = await import("./vm-claude-settings.mjs");
   const script = probeScript({ project: "shop", hostAddress: "192.168.122.1" });
   assert.ok(script.includes(`echo "claude-trust=$(${trustCheckCommand("/home/agent/.claude.json", ["/home/agent/shop", "/home/agent/director/shop"])})"`), script);
   assert.equal(parseProbe(probeWith(settingsLines.replace("claude-trust=yes\n", ""))).ok, false, "required");
-  for (const answer of ["yes", "no", "error"]) {
+  for (const answer of ["yes", "no", "error-link", "error-read", "error-json", "error-projects", "error-entry"]) {
     assert.equal(parseProbe(probeWith(settingsLines.replace("claude-trust=yes", `claude-trust=${answer}`))).value.claudeTrust, answer);
   }
-  assert.equal(parseProbe(probeWith(settingsLines.replace("claude-trust=yes", "claude-trust=maybe"))).ok, false, "anything else refused");
+  for (const refused of ["maybe", "error", "error-other"]) {
+    assert.equal(parseProbe(probeWith(settingsLines.replace("claude-trust=yes", `claude-trust=${refused}`))).ok, false, `${refused} refused`);
+  }
 });
 
 test("VM-R15: not trusted yet: one step trusts the checkout and the director's folder, as agent, before Claude's check", async () => {
@@ -607,10 +609,27 @@ test("VM-R15: both already trusted: no step (a second run plans nothing)", () =>
   assert.ok(!types(planProvisionVm(config, facts)).includes("trustFolders"));
 });
 
-test("VM-R15: ~/.claude.json not JSON, unreadable or a link: no step, a note says to fix it by hand", () => {
-  const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, claudeTrust: "error" } });
-  assert.deepEqual(plan.stops, []);
-  assert.ok(types(plan).includes("checkClaude"));
-  assert.ok(!types(plan).includes("trustFolders"));
-  assert.match(plan.notes.join("\n"), /~\/\.claude\.json.*nbs-shop/);
+test("VM-R15 (user, 2026-12-08): a broken ~/.claude.json is never rewritten: a clear warning says the trust prompt may appear and how to fix the file by hand", () => {
+  const fixes = {
+    "error-link": /is a link.*replace it with a plain file/,
+    "error-read": /can't be read.*owner and mode/,
+    "error-json": /isn't a JSON object.*repair it.*mv ~\/\.claude\.json/,
+    "error-projects": /"projects".*isn't an object/,
+    "error-entry": /entry.*under "projects".*isn't an object/,
+  };
+  for (const [answer, fix] of Object.entries(fixes)) {
+    const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, claudeTrust: answer } });
+    assert.deepEqual(plan.stops, [], answer);
+    assert.ok(types(plan).includes("checkClaude"), answer);
+    assert.ok(!types(plan).includes("trustFolders"), answer);
+    const warning = plan.notes.find((note) => note.includes(".claude.json"));
+    assert.ok(warning, answer);
+    assert.match(warning, /^Warning: ~\/\.claude\.json in nbs-shop /, answer);
+    assert.match(warning, /folder-trust prompt/, answer);
+    assert.match(warning, /\/home\/agent\/shop/, answer);
+    assert.match(warning, /stall/, answer);
+    assert.match(warning, /as agent/, answer);
+    assert.match(warning, fix, answer);
+    assert.match(warning, /run provision-vm again/, answer);
+  }
 });
