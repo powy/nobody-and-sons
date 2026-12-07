@@ -95,8 +95,8 @@ Feature flag: none (the loop service replaces the tmux director only when instal
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
 | DIR-S1 | Quota gate: settings file, the sessions' `rate_limit_event` read (probe when stale), `director-gate [--dry-run]` says go or which limit holds; run from the checkout, installed in the VM by S2 | DIR-R1, R2, R13 | usable alone (read-only) | | none | ready for PR |
-| DIR-S2a | Loop script, one task at a time: next roadmap item, stop item, headless session, task state, recovery, push to the mailbox; run by hand (`director-loop`) | DIR-R3, R4, R11, R12, R14, R15 | usable alone (by hand, next to the tmux director) | | none | in progress |
-| DIR-S2b | The loop as a systemd service of the VM, installed by `provision-vm`, driven by `nbs director start\|stop` | DIR-R3, R12 | replaces the tmux director in new VMs | | none | todo |
+| DIR-S2a | Loop script, one task at a time: next roadmap item, stop item, headless session, task state, recovery, push to the mailbox; run by hand (`director-loop`) | DIR-R3, R4, R11, R12, R14, R15 | usable alone (by hand, next to the tmux director) | | none | done (review: correctness + risk, 1 round, 4 blocking fixed) |
+| DIR-S2b | The loop as a systemd service of the VM, installed by `provision-vm`, driven by `nbs director start\|stop` | DIR-R3, R12 | replaces the tmux director in new VMs; also: reap ended sessions, signal a group whose leader has exited, take a stale lock atomically, tell a check `sh` couldn't start (S2a review) | | none | todo |
 | DIR-S3 | Unattended skills and the review document per task | DIR-R7, R8 | usable alone | | none | todo |
 | DIR-S4 | Filling the roadmap; keep going; suggestions; no new item past the unreviewed limit | DIR-R5, R9 | usable alone | | none | todo |
 | DIR-S5 | Main merged at task start | DIR-R10 | usable alone | | none | todo |
