@@ -74,7 +74,7 @@ test("CMD-R8, CMD-D5: after the wrap-up wait, a running director gets Ctrl-C twi
   // After the wrap-up wait: two Ctrl-C at once (CMD-D5); a later pair only if Claude is still there after a few seconds.
   const ladder = script.slice(script.lastIndexOf("\n", script.indexOf("C-c")) + 1);
   const firstWait = ladder.indexOf("for ");
-  assert.equal((ladder.slice(0, firstWait).match(/send-keys -t =?director-shop C-c/g) ?? []).length, 2, script);
+  assert.equal((ladder.slice(0, firstWait).match(/send-keys -t =?director-shop:? C-c/g) ?? []).length, 2, script);
   assert.match(ladder, /seq 60/);
   assert.match(script, /kill-session -t =?director-shop/);
 });

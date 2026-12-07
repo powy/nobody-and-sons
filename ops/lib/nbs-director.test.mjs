@@ -56,10 +56,10 @@ test("CMD-R12, CMD-D14, D15: the clean stop asks first (a request file and a typ
   assert.equal(script, cleanStopScript("shop", WRAP_UP_MINUTES * 60));
   const at = (text) => script.indexOf(text);
   assert.ok(at("~/director/shop/.nbs-stop-requested") >= 0, script);
-  assert.match(script, /tmux send-keys -t =director-shop -l /, "the message typed literally");
+  assert.match(script, /tmux send-keys -t =director-shop: -l /, "the message typed literally");
   assert.match(script, /wrap up/i);
   // The wait for the answer comes after the message, Ctrl-C after the wait (a leftover answer may be removed first).
-  const wait = script.indexOf(".nbs-wrapped-up", at("send-keys -t =director-shop -l"));
+  const wait = script.indexOf(".nbs-wrapped-up", at("send-keys -t =director-shop: -l"));
   assert.ok(wait > 0, "then it waits for the answer");
   assert.ok(at("C-c") > wait, "Ctrl-C only after the wait");
   assert.match(script, /kill-session -t =director-shop/);
@@ -108,6 +108,11 @@ test("CMD-R12: the clean stop's tmux command can be named, so a test's script us
   const { tmuxScriptRefusal } = await import("./test-tmux.mjs");
   const script = cleanStopScript("shop", 60, { tmux: "tmux -S /scratch/sock" });
   assert.equal(tmuxScriptRefusal(script), null, script);
-  assert.match(script, /tmux -S \/scratch\/sock send-keys -t =director-shop -l /);
+  assert.match(script, /tmux -S \/scratch\/sock send-keys -t =director-shop: -l /);
   assert.match(script, /tmux -S \/scratch\/sock kill-session -t =director-shop/);
+});
+
+test("CMD-D17: every pane target of the clean stop ends with its colon (tmux finds no pane for =<session> alone)", () => {
+  const script = cleanStopScript("shop", 60);
+  assert.doesNotMatch(script, /(send-keys|display-message)[^\n]*-t =director-shop(?!:)/, script);
 });
