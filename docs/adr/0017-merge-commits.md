@@ -13,7 +13,7 @@ PRs were squash-merged. A squash puts a new commit on `main` whose content equal
 - **A published branch is never rebased or force-pushed.** When it needs `main`, `main` is merged into it. Before a branch is first pushed, its own commits may be reordered, squashed or reworded.
 - **Stacked PRs:** each PR targets its parent's branch; the parent merges first; GitHub retargets the child to `main` when the parent's branch is deleted, and the child's diff then shows only its own commits.
 - **`git log --first-parent main`** gives the readable, one-line-per-PR history; the full graph keeps the details.
-- **Merge queue (optional, Mergify):** `merge_method: merge`, one PR per integration commit, a PR admitted by a label once its checks pass.
+- **Merge queue (optional, Mergify):** `merge_method: merge`, one PR per integration commit, a PR admitted only on the user's queue request (their approval), merged once its checks pass.
 
 ## Alternatives considered
 - **Keep squash, automate the restack:** removes the manual step but keeps a mechanism that fights the history; every tool down the line (the PR queue, the VM's view of what was merged) needs to know about it.
