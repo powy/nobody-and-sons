@@ -107,3 +107,8 @@ export const planPullLogs = (config, facts, stamp) => {
 
 /** Default archive folder of a project (design.md, "Archive and backup"). */
 export const defaultDest = (root, project) => projectPaths(root, project).archive;
+
+// Contract only (fix/hourly-inode-floor): built after the red tests.
+export const MIN_FREE_INODES = 0;
+export const inodeFloor = () => { throw new Error("not built yet"); };
+export const inodesTooFew = () => { throw new Error("not built yet"); };
