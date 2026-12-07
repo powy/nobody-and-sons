@@ -32,7 +32,7 @@ const ready = {
 const keys = { key: "/k/id", knownHostsFile: "/k/kh" };
 
 test("HRLY-D9: a VM can't fill the archive's filesystem with empty files: below the inode floor nothing is copied", () => {
-  const plan = planVmCopy({ project: "shop", archive, stamp: "s", keys, facts: { ...ready, freeInodes: { free: 900_000, total: 10_000_000 } } });
+  const plan = planVmCopy({ project: "shop", archive, stamp: "s", keys, facts: { ...ready, freeInodes: { free: 900_000, total: 100_000_000 } } });
   assert.deepEqual(plan.copies, []);
   assert.match(plan.error, /900000 inodes free for \/srv\/nbs\/archive\/shop: at least 1000000 needed/);
   assert.equal(planVmCopy({ project: "shop", archive, stamp: "s", keys, facts: ready }).copies.length, 3);
