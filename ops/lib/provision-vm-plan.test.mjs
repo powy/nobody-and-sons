@@ -36,9 +36,9 @@ const NOTHING = createHash("sha256").update("").digest("hex");
 // VM-R11: a VM made from a current image has the factory's Claude settings already. The file holds the settings
 // without a final newline, as the image writes it (IMG-R12).
 const MANAGED = createHash("sha256").update(MANAGED_SETTINGS.trim()).digest("hex");
-const settingsRight = { claudeManaged: MANAGED, claudeBlockReads: false, claudeGuard: "deny", directorGoals: true, directorRepo: true };
+const settingsRight = { claudeManaged: MANAGED, claudeBlockReads: false, claudeGuard: "deny", directorGoals: true, directorRepo: true, claudeTrust: "yes" };
 const freshVm = { repo: false, origin: "", hostKey: "", miseConfig: false, miseMissing: false, kit: false, logServe: NOTHING, logKeys: NOTHING, ...settingsRight };
-const settingsLines = `claude-managed=${MANAGED}\nclaude-block-reads=no\nclaude-guard=deny\ndirector-goals=yes\ndirector-repo=yes\n`;
+const settingsLines = `claude-managed=${MANAGED}\nclaude-block-reads=no\nclaude-guard=deny\ndirector-goals=yes\ndirector-repo=yes\nclaude-trust=yes\n`;
 const facts = {
   projectName: "shop",
   commands: Object.fromEntries(REQUIRED_TOOLS.map((tool) => [tool, `/usr/bin/${tool}`])),
@@ -151,7 +151,7 @@ test("VM-R9: Claude is proved to work with one tiny headless call", () => {
 
 test("VM-R7: the probe only reads, and its answer is parsed into facts", () => {
   const script = probeScript({ project: "shop", hostAddress: "192.168.122.1" });
-  assert.doesNotMatch(script, /\b(clone|install|trust|rm|mv)\b/);
+  assert.doesNotMatch(script, /\b(clone|install|rm|mv)\b|\bmise trust\b/);
   assert.doesNotMatch(script, />>|[^2]>\s*[^/&]/, "no redirection except to /dev/null");
   assert.deepEqual(parseProbe(`repo=yes\norigin=nbs-host:/srv/nbs/shop.git\nhost=ssh-ed25519 AAAAC3NzaHostKey\nmise-config=yes\nmise-missing=yes\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines}`), {
     ok: true,
@@ -574,4 +574,43 @@ test("VM-R14: no repo yet: one step makes it, as agent, after the default goals.
 
 test("VM-R14: a repo already there: no step", () => {
   assert.ok(!types(planProvisionVm(config, facts)).includes("initDirectorRepo"));
+});
+
+// VM-R15: the checkout and the director's folder trusted in advance (no folder-trust prompt at the first start).
+const probeWith = (lines) => `repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${lines}`;
+
+test("VM-R15: the probe asks whether both folders are trusted in ~/.claude.json (required: yes, no or error)", async () => {
+  const { trustCheckCommand } = await import("./vm-claude-settings.mjs");
+  const script = probeScript({ project: "shop", hostAddress: "192.168.122.1" });
+  assert.ok(script.includes(`echo "claude-trust=$(${trustCheckCommand("/home/agent/.claude.json", ["/home/agent/shop", "/home/agent/director/shop"])})"`), script);
+  assert.equal(parseProbe(probeWith(settingsLines.replace("claude-trust=yes\n", ""))).ok, false, "required");
+  for (const answer of ["yes", "no", "error"]) {
+    assert.equal(parseProbe(probeWith(settingsLines.replace("claude-trust=yes", `claude-trust=${answer}`))).value.claudeTrust, answer);
+  }
+  assert.equal(parseProbe(probeWith(settingsLines.replace("claude-trust=yes", "claude-trust=maybe"))).ok, false, "anything else refused");
+});
+
+test("VM-R15: not trusted yet: one step trusts the checkout and the director's folder, as agent, before Claude's check", async () => {
+  const { trustFoldersCommand } = await import("./vm-claude-settings.mjs");
+  const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, claudeTrust: "no" } });
+  const trust = plan.actions.find((action) => action.type === "trustFolders");
+  assert.ok(trust, types(plan).join(", "));
+  assert.equal(trust.path, "/home/agent/.claude.json");
+  assert.deepEqual(trust.folders, ["/home/agent/shop", "/home/agent/director/shop"]);
+  assert.equal(trust.script, trustFoldersCommand("/home/agent/.claude.json", ["/home/agent/shop", "/home/agent/director/shop"]));
+  assert.ok(types(plan).indexOf("trustFolders") < types(plan).indexOf("checkClaude"));
+  assert.ok(trust.timeoutMinutes > 0);
+  assert.match(describeAction(trust), /\/home\/agent\/shop.*\/home\/agent\/director\/shop/);
+});
+
+test("VM-R15: both already trusted: no step (a second run plans nothing)", () => {
+  assert.ok(!types(planProvisionVm(config, facts)).includes("trustFolders"));
+});
+
+test("VM-R15: ~/.claude.json not JSON, unreadable or a link: no step, a note says to fix it by hand", () => {
+  const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, claudeTrust: "error" } });
+  assert.deepEqual(plan.stops, []);
+  assert.ok(types(plan).includes("checkClaude"));
+  assert.ok(!types(plan).includes("trustFolders"));
+  assert.match(plan.notes.join("\n"), /~\/\.claude\.json.*nbs-shop/);
 });
