@@ -20,11 +20,28 @@ nobody-and-sons/
 ```
 Add a worktree from `factory/`: `git worktree add ../worktrees/<name> <branch>`. Never put one inside the repo: `node --test` and searches would see every copy.
 
-## Commits on your branch
-One clear line in English saying what the commit does. No required format: branch commits disappear when the PR is squash-merged.
+## Commits
+Every commit of a branch stays in `main`'s history ([ADR-0017](docs/adr/0017-merge-commits.md)): a commit message is a permanent engineering record, not a draft.
+
+- **One coherent change per commit.** Don't mix unrelated changes; don't split one change into meaningless steps.
+- **Title:** the same format as PR titles (below): `<type>(<scope>): <what this commit does, imperative>`; `style` is also accepted for a commit. Aim for 72 characters at most. The format is checked by CI.
+- **Body**, after a blank line, when the title alone doesn't say it: what changed and why; an important implementation choice; a behaviour change or side effect; a limitation or follow-up. Wrap at 72 characters.
+- **References**, when they exist: requirement and decision IDs (`DIR-R2`, `DIR-D3`), ADRs and docs by their repository path, issues by number. Never invent one.
+- **No empty titles:** `fix`, `wip`, `updates`, `changes`, `feedback`, `fix tests`, `address review` are refused. A commit that fixes a test or answers a review says what was wrong and what changed.
+
+```
+fix(hooks): refuse a branch deletion pushed with a zero new id
+
+The pre-receive hook tested the old id only, so a deletion sent as
+<old> 0000… <ref> was accepted. Test the new id as well.
+
+Refs: HOST-R9
+```
+
+**Before the first push**, your branch is yours: reorder, squash or reword its commits freely. **After it is pushed**, never rebase it or force-push: to bring in `main`, merge `main` into it. That merge commit keeps git's default message (`Merge branch 'main' into …`): a mechanical merge needs no justification.
 
 ## Pull requests
-**One PR = one commit on `main`** (squash and merge). The PR title becomes that commit's first line and the PR description its body, so write both as the permanent record.
+**One PR = one merge commit on `main`**, on top of the branch's own commits. No squash, no rebase merge. The merge commit's title is the PR title with its number, its body the PR description: write both as the permanent record.
 
 ### Title
 [Conventional Commits](https://www.conventionalcommits.org/), in English: `<type>(<scope>): <what this PR does, imperative>`. Checked by CI.
@@ -40,7 +57,10 @@ docs(adr): record the config format
 ```
 
 ### Description
-Short: a few lines on **why**, then the references that exist (ticket, requirement IDs, decisions, ADRs, report). No paraphrase of the diff, no list of files. Use the template (`.github/pull_request_template.md`): replace every `<…>` and delete the lines that don't apply.
+It becomes the body of the merge commit, so it must stand on its own: a few lines on **why** and what the PR brings, important decisions and behaviour changes, then the references that exist (ticket, requirement IDs, decisions, ADRs, report), the PR it depends on, how it was validated, known limits. No paraphrase of the diff, no list of files, no agent logs or chat. Use the template (`.github/pull_request_template.md`): replace every `<…>` and delete the lines that don't apply.
+
+### Stacked PRs
+A PR built on another targets that PR's branch. Merge the parent first: GitHub retargets the child to `main` when the parent's branch is deleted, and the child then shows only its own commits. No rebase is needed.
 
 ### Before merging
 - All checks pass: `main` must stay releasable at every commit.
@@ -70,4 +90,14 @@ Format rules:
 - **One home per piece of information:** a report doesn't restate the spec, it links to it.
 
 ## Finding the why later
-`git blame` on a line → its commit on `main` → the commit body (the PR description) links the ticket, spec, ADRs or report. `git grep RFD-R1` finds a requirement's spec, tests and reports together.
+`git blame` on a line → its commit, whose body says why → the PR's merge commit (the last line of `git log --first-parent --ancestry-path --merges --oneline <commit>..main`), whose body links the ticket, spec, ADRs or report. `git grep RFD-R1` finds a requirement's spec, tests and reports together.
+
+Reading the history:
+
+| To see | Command |
+|---|---|
+| One line per merged PR | `git log --first-parent --oneline main` |
+| The PRs with their descriptions | `git log --first-parent main` |
+| Every commit, as a graph | `git log --graph --oneline --all` |
+| Everything a PR brought | `git diff <merge-commit>^1 <merge-commit>` |
+| Undo a whole PR | `git revert -m 1 <merge-commit>` |
