@@ -51,20 +51,25 @@ const probe = () => ({ bootId: bootId(), startTimeOf });
 
 /**
  * Replaces a stale lock, under the `.break` lock: re-read there, the lock is removed only if still stale. Returns the
- * live holder found, or null when this run may link again. A `.break` left by a run that died (in microseconds of
+ * live holder found, {stuck: path} for a `.break` its dead run left, or null when this run may link again. A `.break` left by a run that died (in microseconds of
  * work) is never guessed away: removing it is the user's call.
  */
 export const replaceStale = (path, temporary) => {
   const breakPath = `${path}.break`;
   if (!linked(temporary, breakPath)) {
-    const breaker = lockHolder(readIfThere(breakPath), probe());
+    const breakText = readIfThere(breakPath);
+    if (breakText === null) return null; // its run just finished: try again
+    const breaker = lockHolder(breakText, probe());
     return breaker
       ? { pid: breaker.pid, what: `${breaker.what}, replacing a stale lock`, started: breaker.started }
-      : { pid: "?", what: `a stale ${breakPath} (remove it once no build, prune or create-vm runs)`, started: "?" };
+      : { stuck: breakPath };
   }
   try {
-    const holder = lockHolder(readIfThere(path), probe());
-    if (!holder) rmSync(path, { force: true });
+    // Only a lock read here and judged stale is removed: an empty name may be filled by a fast link or released at any
+    // moment, and must never lead to removing what came after (round 2, R2-B1).
+    const text = readIfThere(path);
+    const holder = lockHolder(text, probe());
+    if (text !== null && !holder) rmSync(path, { force: true });
     return holder;
   } finally {
     rmSync(breakPath, { force: true });
@@ -87,6 +92,7 @@ export const takePoolLock = (poolPath, what, now) => {
       if (holder) return { ok: false, holder };
       if (attempt < 3) {
         const replacing = replaceStale(path, temporary);
+        if (replacing?.stuck) return { ok: false, stuck: replacing.stuck };
         if (replacing) return { ok: false, holder: replacing };
       }
     }
@@ -108,6 +114,10 @@ export const releasePoolLock = (poolPath) => {
   }
   if (lock?.pid === process.pid) rmSync(path, { force: true });
 };
+
+/** The message for a `.break` left by a run that died while replacing a stale lock: nothing will clear it but the user. */
+export const stuckMessage = (breakPath) =>
+  `${breakPath} was left by a run that died while replacing a stale lock: remove it once no build, prune or create-vm runs, then run again (PRN-R3)`;
 
 /** The message for a held lock, the same for every script. */
 export const heldMessage = (poolPath, holder) =>

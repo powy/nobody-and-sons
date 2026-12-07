@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { SECURE_PATH } from "./host.mjs";
 import { parsePoolPath } from "./base-image-plan.mjs";
 import { LIBVIRT_URI } from "./libvirt.mjs";
-import { heldMessage, releasePoolLock, takePoolLock } from "./pool-lock.mjs";
+import { heldMessage, releasePoolLock, stuckMessage, takePoolLock } from "./pool-lock.mjs";
 import { parseBackingStores, parseDomainDisks } from "./prune-images-plan.mjs";
 
 const BUILD_DOMAIN = /^nbs-build-(\d{8}T\d{4}Z)$/;
@@ -196,7 +196,7 @@ export const lockPool = (pool, what) => {
     const path = parsePoolPath(virshText("pool-dumpxml", pool));
     if (!path) return { ok: false, message: `libvirt pool ${pool} has no folder (only directory pools are supported)` };
     const taken = takePoolLock(path, what, new Date());
-    if (!taken.ok) return { ok: false, message: heldMessage(path, taken.holder) };
+    if (!taken.ok) return { ok: false, message: taken.stuck ? stuckMessage(taken.stuck) : heldMessage(path, taken.holder) };
     process.once("exit", () => releasePoolLock(path));
     return { ok: true, path };
   } catch (error) {
