@@ -476,6 +476,18 @@ step("VM-R12: provision-vm wrote the director's default goals.md in the test VM,
   assert.equal(inTestVm(`cat ${goals}`).stdout, "# mine\n");
 });
 
+step("VM-R14: provision-vm made the director's folder a git repo, its first commit by the director with goals.md; it never commits again", () => {
+  const folder = `~/director/${project.name}`;
+  const log = inTestVm(`cd ${folder} && git log --format='%an|%s' && git ls-files`);
+  assertRan(log, "git log in the director's folder");
+  const [first, ...files] = log.stdout.trim().split("\n");
+  assert.match(first, new RegExp(`^director \\(nbs-${project.name}\\)\\|.*VM-R14`), log.stdout);
+  assert.ok(files.includes("goals.md"), log.stdout);
+  // The user's change of goals.md (the step above) is the director's to commit, at its next loop: provision-vm left it.
+  assert.equal(inTestVm(`cd ${folder} && git rev-list --count HEAD`).stdout.trim(), "1");
+  assert.equal(inTestVm(`stat -c '%U' ${folder}/.git`).stdout.trim(), "agent");
+});
+
 step("HRLY-R8, HRLY-D6: a key rotation never locks factory out: both keys during it, then only the new one", () => {
   const keys = logKeyPaths(project.name);
   const rotate = () => script("vm-log-key", project.name, "--rotate");

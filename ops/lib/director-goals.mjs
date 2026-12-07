@@ -44,3 +44,10 @@ export const writeDefaultGoalsScript = (project, folder = directorFolder(project
     `umask 077; mkdir -p ${folder} && t=$(mktemp ${folder}/.goals.XXXXXX) || exit 1`,
     `printf %s ${Buffer.from(defaultGoals(project)).toString("base64")} | base64 -d > "$t" && ln -T "$t" ${folder}/goals.md; s=$?; rm -f "$t"; exit $s`,
   ].join("; ");
+
+export const directorFolderPath = () => {
+  throw new Error("not implemented");
+};
+export const initDirectorRepoScript = () => {
+  throw new Error("not implemented");
+};

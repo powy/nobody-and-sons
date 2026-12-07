@@ -36,9 +36,9 @@ const NOTHING = createHash("sha256").update("").digest("hex");
 // VM-R11: a VM made from a current image has the factory's Claude settings already. The file holds the settings
 // without a final newline, as the image writes it (IMG-R12).
 const MANAGED = createHash("sha256").update(MANAGED_SETTINGS.trim()).digest("hex");
-const settingsRight = { claudeManaged: MANAGED, claudeBlockReads: false, claudeGuard: "deny", directorGoals: true };
+const settingsRight = { claudeManaged: MANAGED, claudeBlockReads: false, claudeGuard: "deny", directorGoals: true, directorRepo: true };
 const freshVm = { repo: false, origin: "", hostKey: "", miseConfig: false, miseMissing: false, kit: false, logServe: NOTHING, logKeys: NOTHING, ...settingsRight };
-const settingsLines = `claude-managed=${MANAGED}\nclaude-block-reads=no\nclaude-guard=deny\ndirector-goals=yes\n`;
+const settingsLines = `claude-managed=${MANAGED}\nclaude-block-reads=no\nclaude-guard=deny\ndirector-goals=yes\ndirector-repo=yes\n`;
 const facts = {
   projectName: "shop",
   commands: Object.fromEntries(REQUIRED_TOOLS.map((tool) => [tool, `/usr/bin/${tool}`])),
@@ -550,4 +550,28 @@ test("VM-R12: a goals.md already there (the user's) is never touched: no step, n
   const plan = planProvisionVm(config, facts);
   assert.ok(!types(plan).includes("writeDefaultGoals"));
   assert.doesNotMatch(plan.notes.join("\n"), /goals\.md/);
+});
+
+// VM-R14: the director's folder under git.
+test("VM-R14: the probe says whether the director's folder has its .git (required)", () => {
+  const script = probeScript({ project: "shop", hostAddress: "192.168.122.1" });
+  assert.ok(script.includes(`echo "director-repo=$(yn test -e "$HOME/director/shop/.git")"`), script);
+  assert.equal(parseProbe(`repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines.replace("director-repo=yes\n", "")}`).ok, false, "required");
+  assert.equal(parseProbe(`repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines.replace("director-repo=yes", "director-repo=no")}`).value.directorRepo, false);
+});
+
+test("VM-R14: no repo yet: one step makes it, as agent, after the default goals.md and before Claude's check", async () => {
+  const { initDirectorRepoScript } = await import("./director-goals.mjs");
+  const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, directorGoals: false, directorRepo: false } });
+  const init = plan.actions.find((action) => action.type === "initDirectorRepo");
+  assert.ok(init, types(plan).join(", "));
+  assert.equal(init.path, "/home/agent/director/shop");
+  assert.equal(init.script, initDirectorRepoScript("shop"));
+  assert.ok(types(plan).indexOf("writeDefaultGoals") < types(plan).indexOf("initDirectorRepo"));
+  assert.ok(types(plan).indexOf("initDirectorRepo") < types(plan).indexOf("checkClaude"));
+  assert.match(describeAction(init), /\/home\/agent\/director\/shop.*git/);
+});
+
+test("VM-R14: a repo already there: no step", () => {
+  assert.ok(!types(planProvisionVm(config, facts)).includes("initDirectorRepo"));
 });
