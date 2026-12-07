@@ -13,6 +13,7 @@ import { parsePoolActive, parsePoolPath, stampOf } from "./lib/base-image-plan.m
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { applyPlan, findCommand, quietly } from "./lib/host.mjs";
 import { LIBVIRT_URI, applyVmAction, tool, userKeyUsable, virsh } from "./lib/libvirt.mjs";
+import { lockPool } from "./lib/image-pool.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { userSshEntry, vmName } from "./lib/vm-content.mjs";
 
@@ -108,6 +109,12 @@ const main = async () => {
   const loaded = loadConfig(fileURLToPath(new URL("../config/", import.meta.url)), hostName);
   if (!loaded.ok) {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
+    return 1;
+  }
+  // PRN-R3, PRN-Q6: a VM made on an image between a prune's read and its delete would lose its backing file.
+  const lock = commandLine.dryRun ? { ok: true } : lockPool(loaded.config.libvirtPool, "create-vm");
+  if (!lock.ok) {
+    console.error(lock.message);
     return 1;
   }
   const facts = observe(loaded.config, commandLine);

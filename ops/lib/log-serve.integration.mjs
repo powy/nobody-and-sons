@@ -38,7 +38,8 @@ const wrapperFor = (home) => {
   const config = `${home}.conf`;
   const wrapper = `${home}.log-serve`;
   writeFileSync(config, logServeConfig("shop", home));
-  writeFileSync(wrapper, logServeScript("shop", config), { mode: 0o755 });
+  // ccusage's stand-in: the folder it runs in, as JSON (the real one runs in the test host's VM).
+  writeFileSync(wrapper, logServeScript("shop", config, `printf '{"daily":[],"pwd":"%s"}' "$PWD"`), { mode: 0o755 });
   return wrapper;
 };
 const home = makeHome("home");
@@ -204,4 +205,11 @@ test("HRLY-D7 (S6-F1): the server never reads a file outside its module as filte
     const result = pull(["-r", `--filter=${rule}`], "claude-projects/", dest, probed);
     assert.ok(result.status !== 0 || existsSync(join(dest, "-home-agent-shop/session.jsonl")), `${rule}: the server applied rules read from the login`);
   }
+});
+
+test("HRLY-R7: usage runs the usage command, in the home folder, nothing appended", () => {
+  const result = serve("usage");
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(JSON.parse(result.stdout), { daily: [], pwd: home });
+  for (const command of ["usage --since 2020", "usage; cat .claude/.credentials.json", "usage\nid"]) assert.notEqual(serve(command).status, 0, command);
 });

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { DAEMON_COMMAND, LOG_MODULES, LOG_SERVE_CHECK_ANSWER, LOG_SERVE_CONFIG_PATH, LOG_SERVE_PATH, logKeyAuthorizedLines, logServeConfig, logServeScript } from "./log-serve.mjs";
+import { DAEMON_COMMAND, USAGE_COMMAND, LOG_MODULES, LOG_SERVE_CHECK_ANSWER, LOG_SERVE_CONFIG_PATH, LOG_SERVE_PATH, logKeyAuthorizedLines, logServeConfig, logServeScript } from "./log-serve.mjs";
 import { pullSources } from "./pull-logs-plan.mjs";
 
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOcurrentcurrentcurrentcurrentcurrentcurr";
@@ -59,4 +59,10 @@ test("HRLY-D7: the daemon's settings: read-only, unlisted, links munged, link-fo
   assert.match(conf, /^\[claude-projects\]\n {2}path = \/home\/agent\/\.claude\/projects$/m);
   assert.match(conf, /^\[director\]\n {2}path = \/home\/agent\/director\/shop$/m);
   assert.doesNotMatch(conf, /credentials|nbs_push|\.ssh/);
+});
+
+test("HRLY-R7, HRLY-D11: `usage` runs the base image's pinned ccusage with the factory's Node, offline, as JSON, and nothing else", () => {
+  assert.equal(USAGE_COMMAND, "/opt/nbs/node/bin/node /home/agent/.local/share/nbs/ccusage/node_modules/ccusage/src/cli.js daily --json --offline");
+  const script = logServeScript("shop");
+  assert.ok(script.includes(`if [ "$cmd" = usage ]; then cd "$HOME" || deny; exec ${USAGE_COMMAND}; fi`), script);
 });

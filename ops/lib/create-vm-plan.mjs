@@ -8,7 +8,8 @@ export const REQUIRED_TOOLS = ["virsh", "virt-install", "qemu-img", "xorriso", "
 /** How long create-vm waits for the new VM to answer over SSH. */
 const BOOT_TIMEOUT_MINUTES = 10;
 
-const BASE_IMAGE = /^nbs-base-(\d{8}T\d{4}Z)\.qcow2$/;
+/** A published base image's file name (IMG-R4). */
+export const BASE_IMAGE = /^nbs-base-(\d{8}T\d{4}Z)\.qcow2$/;
 
 /** The newest published base image among the pool's file names (an image counts once its manifest exists). */
 export const newestBaseImage = (fileNames) => {

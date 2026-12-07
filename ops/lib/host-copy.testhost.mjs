@@ -270,6 +270,38 @@ step("DEV-D8: the copy's libvirt pool exists, active and writable by the user", 
   assertRan(spawnSync("test", ["-w", poolPath]), `${poolPath} writable`);
 });
 
+// HOST-R14: a pool of its own, never the copy's real one: made, checked, made again (nothing to do), then removed.
+const TEST_POOL = "nbs-pool-test";
+const removeTestPool = () => {
+  if (virsh("pool-info", TEST_POOL).status !== 0) return;
+  virsh("pool-destroy", TEST_POOL);
+  assertRan(virsh("pool-undefine", TEST_POOL), "pool-undefine");
+  sudo(["rmdir", `/var/lib/libvirt/images/nbs-${TEST_POOL}`]);
+};
+
+step("HOST-R14: libvirt-pool defines, starts and autostarts a missing pool in its own folder, writable by group libvirt; a second run plans nothing", () => {
+  removeTestPool(); // one an interrupted run left
+  try {
+    const dry = script("libvirt-pool", "--pool", TEST_POOL, "--dry-run");
+    assertRan(dry, "libvirt-pool --dry-run");
+    assert.match(dry.stdout, /pool-define-as nbs-pool-test dir/);
+    assert.notEqual(virsh("pool-info", TEST_POOL).status, 0, "the dry run defined the pool");
+    assertRan(script("libvirt-pool", "--pool", TEST_POOL), "libvirt-pool");
+    const info = virsh("pool-info", TEST_POOL).stdout;
+    assert.match(info, /^State:\s+running$/m);
+    assert.match(info, /^Autostart:\s+yes$/m);
+    const folder = `/var/lib/libvirt/images/nbs-${TEST_POOL}`;
+    assert.equal(parsePoolPath(virsh("pool-dumpxml", TEST_POOL).stdout), folder);
+    assert.equal(spawnSync("stat", ["-c", "%U %G %a", folder], { encoding: "utf8" }).stdout.trim(), "root libvirt 2775");
+    assertRan(spawnSync("test", ["-w", folder]), `${folder} writable by you (group libvirt)`);
+    const again = script("libvirt-pool", "--pool", TEST_POOL, "--dry-run");
+    assertRan(again, "libvirt-pool --dry-run, second time");
+    assert.match(again.stdout, /nothing to do/i, again.stdout);
+  } finally {
+    removeTestPool();
+  }
+});
+
 step("DEV-D9: the copy's dotfiles source is a git repo holding the dev VM's chezmoi files, committed", () => {
   assert.ok(config.dotfilesSource, "the copy's host file names no dotfiles.source");
   const source = resolve(config.dotfilesSource);
@@ -428,6 +460,7 @@ step("HRLY-R9: provision-vm authorized the log key behind nbs-log-serve; your ke
     asFactory("rsync", "--recursive", "--rsh", rsh, `agent@${testVm.address}::claude-projects/../`, `${dest}/climb/`);
     asFactory("rsync", "--recursive", "--rsh", rsh, "--filter=dir-merge /home/agent/.claude/.credentials.json", `agent@${testVm.address}::claude-projects/`, `${dest}/merge/`);
     const leaked = asFactory("find", dest, "(", "-name", ".credentials.json", "-o", "-name", "nbs_push", "-o", "-name", "settings.json", ")");
+    assertRan(leaked, "search the copies");
     assert.equal(leaked.stdout.trim(), "", "a file from outside the three folders was copied");
     assert.notEqual(asFactoryToVm("cat .claude/.credentials.json").status, 0, "factory ran a command of its own");
     assert.notEqual(asFactory(...logKeySsh(), "-t", `agent@${testVm.address}`).status, 0, "factory got a shell");
@@ -540,7 +573,7 @@ step("DEV-R7: from the test VM, a branch of an allowed type goes through the gat
 // HRLY-S1: the copy's review queue, written by a pass run as factory, lists the branch the test VM pushed.
 const systemctl = (...args) => spawnSync("systemctl", args, { encoding: "utf8" }).stdout.trim();
 
-step("HRLY-R1, HRLY-R4, HRLY-R5: an hourly pass as factory, by hand and by its service, writes to-review.md, listing the branch pushed from the test VM", () => {
+step("HRLY-R1, HRLY-R4, HRLY-R5, HRLY-R6, HRLY-R7: an hourly pass as factory, by hand and by its service, writes to-review.md, listing the branch pushed from the test VM, and copies the test VM's logs", () => {
   // HRLY-R5: install-host enabled and started the timer.
   assert.equal(systemctl("is-enabled", "nbs-hourly.timer"), "enabled");
   assert.equal(systemctl("is-active", "nbs-hourly.timer"), "active");
@@ -577,8 +610,36 @@ const checkHourlyPassesAndEngine = () => {
   assert.equal(asFactory("test", "-r", join(engine, "ops", "hourly.mjs")).status, 0, "factory can't read the engine");
   for (const path of [engine, join(engine, "ops"), join(engine, "ops", "hourly.mjs"), OPT_BASE]) assert.notEqual(asFactory("test", "-w", path).status, 0, `factory can write ${path}`);
   assertRan(asFactory("rm", "-f", join(config.root, "index", "to-review.md")), "clear the queue");
+  // HRLY-R6: a log written in the test VM now can only reach the archive through the service's own copy.
+  const marker = `hourly-test/copied-${Date.now()}.md`;
+  assertRan(inTestVm(`mkdir -p ~/.agent-workflow/logs/hourly-test && echo copied > ~/.agent-workflow/logs/${marker}`), "a log in the test VM");
+  spawnSync("sleep", ["1"]); // the history folder is named to the second: never the by-hand pass's
   assertRan(sudo(["systemctl", "start", "nbs-hourly.service"]), "start nbs-hourly.service");
-  assert.equal(systemctl("show", "nbs-hourly.service", "--property=Result", "--value"), "success");
+  assert.equal(systemctl("show", "nbs-hourly.service", "--property=Result", "--value"), "success", systemctl("status", "nbs-hourly.service"));
+  const archive = join(config.root, "archive", project.name);
+  const copied = asFactory("stat", "-c", "%U %a", join(archive, "vm-logs", "agent-workflow", marker));
+  assertRan(copied, "the log copied by the service");
+  assert.equal(copied.stdout.trim(), "factory 640");
+  // HRLY-R7: the VM's ccusage report, whole, factory's.
+  const usage = asFactory("cat", join(archive, "usage.json"));
+  assertRan(usage, "usage.json written by the service");
+  assert.ok(Array.isArray(JSON.parse(usage.stdout).daily), usage.stdout);
+  assert.equal(asFactory("stat", "-c", "%U %a", join(archive, "usage.json")).stdout.trim(), "factory 640");
+  const secrets = asFactory("find", archive, "(", "-name", ".credentials.json", "-o", "-name", "nbs_push", ")");
+  assertRan(secrets, "search the archive");
+  assert.equal(secrets.stdout.trim(), "", "a secret reached the archive");
+  // HRLY-R5, HRLY-D10: the service reaches the VMs' network only, enforced, not just written: a unit with its own
+  // network lines, as factory, reaches the test VM's SSH, never the host's address on the bridge nor the Internet.
+  assert.match(systemctl("show", "nbs-hourly.service", "--property=IPAddressDeny", "--value"), /0\.0\.0\.0\/0|any/);
+  const unitText = readFileSync("/etc/systemd/system/nbs-hourly.service", "utf8");
+  const networkLines = unitText.split("\n").filter((line) => /^(IPAddressDeny|IPAddressAllow|RestrictAddressFamilies)=/.test(line));
+  assert.equal(networkLines.length, 3, unitText);
+  const reaches = (address, port) =>
+    sudo(["systemd-run", "--wait", "--pipe", "--quiet", "-p", `User=${FACTORY}`, ...networkLines.flatMap((line) => ["-p", line]), "/usr/bin/timeout", "5", "/bin/bash", "-c", `exec 3<>/dev/tcp/${address}/${port}`]).status === 0;
+  assert.equal(reaches(testVm.address, 22), true, "the test VM's SSH");
+  assert.equal(reaches(INNER_NETWORK.address, 22), false, "the host's SSH on the bridge");
+  assert.equal(reaches(INNER_NETWORK.address, 53), false, "libvirt's DNS forwarder");
+  assert.equal(reaches("1.1.1.1", 443), false, "the Internet");
   const fromService = asFactory("cat", join(config.root, "index", "to-review.md"));
   assertRan(fromService, "to-review.md written by the service");
   assert.ok(fromService.stdout.split("\n").some((line) => line.startsWith(`| ${gateBranch} | 1 |`)), fromService.stdout);
