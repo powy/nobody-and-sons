@@ -6,9 +6,10 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { lstatSync, mkdtempSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
+import { engineDigest } from "./engine.mjs";
 import { applyAction, applyPlan, observeLink, observePath, readAccounts } from "./host.mjs";
 
 let scratch;
@@ -108,4 +109,57 @@ test("HOST-F4, VM-R4: appendLine refuses to follow a symlink planted in place of
   symlinkSync(target, planted);
   await assert.rejects(applyAction({ type: "appendLine", path: planted, line: "restrict,command=\"git-gate shop /srv/nbs\" ssh-ed25519 AAAA" }), /ELOOP/);
   assert.equal(readFileSync(target, "utf8"), "kept\n");
+});
+
+// HRLY-D4: a scratch checkout and the action install-host would plan for it.
+const engineCase = (name, files) => {
+  const source = join(scratch, `${name}-checkout`);
+  for (const [path, content] of Object.entries(files)) {
+    mkdirSync(join(source, path, ".."), { recursive: true });
+    writeFileSync(join(source, path), content);
+  }
+  const target = join(scratch, `${name}-engine`);
+  const list = Object.keys(files).sort();
+  const digest = engineDigest(list.map((path) => ({ path, content: files[path] })));
+  return { source, target, action: { type: "installEngine", source, target, staging: `${target}.nbs-new`, files: list, digest, dirMode: 0o755, fileMode: 0o644 } };
+};
+
+test("HRLY-D4: installEngine copies through a staging folder, clears its leftover, sets 755/644 whatever the umask", async () => {
+  const { target, action } = engineCase("copy", { "ops/hourly.mjs": "pass", "ops/lib/a.mjs": "a", "config/defaults.json": "{}" });
+  mkdirSync(action.staging);
+  writeFileSync(join(action.staging, "leftover"), "half");
+  const umask = process.umask(0o077);
+  try {
+    await applyAction(action);
+  } finally {
+    process.umask(umask);
+  }
+  assert.ok(!existsSync(action.staging));
+  assert.ok(!existsSync(join(target, "leftover")));
+  assert.equal(readFileSync(join(target, "ops", "lib", "a.mjs"), "utf8"), "a");
+  for (const folder of ["", "ops", "ops/lib", "config"]) assert.equal(statSync(join(target, folder)).mode & 0o777, 0o755, folder);
+  for (const file of ["ops/hourly.mjs", "ops/lib/a.mjs", "config/defaults.json"]) assert.equal(statSync(join(target, file)).mode & 0o777, 0o644, file);
+});
+
+test("HRLY-D4: installEngine refuses a link in the checkout, as a file or along the path, leaving no engine", async () => {
+  const file = engineCase("filelink", { "ops/hourly.mjs": "pass", "ops/x.mjs": "x" });
+  rmSync(join(file.source, "ops", "x.mjs"));
+  symlinkSync(join(file.source, "ops", "hourly.mjs"), join(file.source, "ops", "x.mjs"));
+  await assert.rejects(applyAction(file.action), /link|not a regular file|ELOOP/);
+  assert.ok(!existsSync(file.target));
+  const folder = engineCase("dirlink", { "ops/lib/a.mjs": "a" });
+  const elsewhere = join(scratch, "elsewhere");
+  mkdirSync(elsewhere);
+  writeFileSync(join(elsewhere, "a.mjs"), "a");
+  rmSync(join(folder.source, "ops", "lib"), { recursive: true });
+  symlinkSync(elsewhere, join(folder.source, "ops", "lib"));
+  await assert.rejects(applyAction(folder.action), /link/);
+  assert.ok(!existsSync(folder.target));
+});
+
+test("HRLY-D4: installEngine refuses a checkout changed since the plan, leaving no engine", async () => {
+  const { source, target, action } = engineCase("changed", { "ops/hourly.mjs": "pass" });
+  writeFileSync(join(source, "ops", "hourly.mjs"), "changed");
+  await assert.rejects(applyAction(action), /changed while install-host ran/);
+  assert.ok(!existsSync(target));
 });

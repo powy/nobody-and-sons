@@ -16,7 +16,7 @@ This repo (`nobody-and-sons`, short command `nbs`) is the factory itself: the sc
 - The two are expected to drift. Change each for its own reason; don't sync them by reflex.
 
 ## How we work
-- Rules for everyone (branches, PRs, document formats): `CONTRIBUTING.md`
+- Rules for everyone (branches, commits, PRs, document formats): `CONTRIBUTING.md`. PRs are merged with merge commits, so every commit stays in `main`'s history: write each commit message as a permanent record, and never rebase or force-push a pushed branch ([ADR-0017](docs/adr/0017-merge-commits.md)).
 - Coding conventions: `docs/conventions.md` (takes precedence over any personal conventions file)
 - Specs: `docs/specs/`, template `docs/specs/_template.md`
 - Reports: `docs/reports/`, template `docs/reports/_report-template.md` (only when a PR adds thinking not in the code or the spec)

@@ -1,0 +1,142 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { engineDigest, engineFolder } from "./engine.mjs";
+import { HOURLY_SERVICE_PATH, HOURLY_TIMER_PATH, hourlyServiceUnit, hourlyTimerUnit, planHourlyService } from "./hourly-units.mjs";
+import { ENGINE_LINK } from "./layout.mjs";
+
+const config = { hostName: "box", root: "/srv/x" };
+
+test("HRLY-R5: the service: oneshot as factory, the factory's Node on the installed engine, the host named", () => {
+  const unit = hourlyServiceUnit(config, "192.168.122.0/24");
+  assert.match(unit, /^Type=oneshot$/m);
+  assert.match(unit, /^User=factory$/m);
+  assert.match(unit, /^ExecStart=\/opt\/nbs\/node\/bin\/node \/opt\/nbs\/engine\/ops\/hourly\.mjs --host box$/m);
+});
+
+test("HRLY-R5: the service is limited in time and sandboxed: only the factory's root folder is writable", () => {
+  const unit = hourlyServiceUnit(config, "192.168.122.0/24");
+  assert.match(unit, /^TimeoutStartSec=15min$/m);
+  for (const line of ["NoNewPrivileges=yes", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "ReadWritePaths=/srv/x"]) assert.match(unit, new RegExp(`^${line}$`, "m"));
+  // Nothing shared with the host outside the root folder (/dev/shm, IPC).
+  for (const line of ["PrivateDevices=yes", "PrivateIPC=yes", "ProtectKernelTunables=yes", "ProtectKernelModules=yes", "ProtectControlGroups=yes", "RestrictSUIDSGID=yes", "CapabilityBoundingSet="])
+    assert.match(unit, new RegExp(`^${line}$`, "m"));
+});
+
+test("HRLY-R5, HRLY-D10: the network: only the VMs' own (the copy), libvirt's local socket (their state), nothing else", () => {
+  const unit = hourlyServiceUnit(config, "192.168.122.0/24");
+  assert.doesNotMatch(unit, /^PrivateNetwork=/m);
+  assert.match(unit, /^IPAddressDeny=any$/m);
+  assert.match(unit, /^IPAddressAllow=192\.168\.122\.0\/24$/m);
+  assert.match(unit, /^RestrictAddressFamilies=AF_UNIX AF_INET$/m);
+  // The key's folder is read, never written, by the pass.
+  assert.match(unit, /^ReadWritePaths=\/srv\/x$/m);
+  assert.ok(!unit.split("\n").some((line) => line.startsWith("ReadWritePaths=") && line.includes("vm-keys")));
+});
+
+test("HRLY-R5, HRLY-D10: with no VM network known, the service keeps no network at all, and install-host says the copy waits", () => {
+  const unit = hourlyServiceUnit(config, null);
+  assert.match(unit, /^PrivateNetwork=yes$/m);
+  assert.doesNotMatch(unit, /^IPAddressAllow=/m);
+  const plan = planHourlyService(config, "/home/me/nbs", { ...installed, vmNetwork: null, units: { service: unit, timer: hourlyTimerUnit() } });
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.notes.join("\n"), /libvirt network default.*copy/);
+});
+
+test("HRLY-D10: a VM network that appears (or changes) rewrites the service", () => {
+  const plan = planHourlyService(config, "/home/me/nbs", { ...installed, vmNetwork: "192.168.122.0/24", units: { service: hourlyServiceUnit(config, null), timer: hourlyTimerUnit() } });
+  assert.deepEqual(plan.actions.map((action) => action.type), ["replaceFile", "daemonReload"]);
+});
+
+test("HRLY-R5: the timer: hourly, persistent, wanted by timers.target", () => {
+  const unit = hourlyTimerUnit();
+  assert.match(unit, /^OnCalendar=hourly$/m);
+  assert.match(unit, /^Persistent=true$/m);
+  assert.match(unit, /^WantedBy=timers\.target$/m);
+  assert.equal(HOURLY_SERVICE_PATH, "/etc/systemd/system/nbs-hourly.service");
+  assert.equal(HOURLY_TIMER_PATH, "/etc/systemd/system/nbs-hourly.timer");
+});
+
+const files = [{ path: "ops/hourly.mjs", content: "x" }];
+const digest = engineDigest(files);
+const folderName = engineFolder(digest).split("/").pop();
+const linkTo = (target) => ({ exists: true, isSymlink: true, target });
+const noLink = { exists: false };
+const installed = {
+  engine: { files, notFolders: [], notRegular: [], link: linkTo(folderName), folderExists: true },
+  units: { service: hourlyServiceUnit(config, "192.168.122.0/24"), timer: hourlyTimerUnit() },
+  timer: { enabled: true, active: true },
+  vmNetwork: "192.168.122.0/24",
+};
+
+test("HRLY-R5: everything in place plans nothing (idempotent)", () => {
+  assert.deepEqual(planHourlyService(config, "/home/me/nbs", installed).actions, []);
+});
+
+test("HRLY-R5, HRLY-D4: a fresh host: engine copied, link pointed, units written, systemd reloaded, timer enabled and started", () => {
+  const plan = planHourlyService(config, "/home/me/nbs", { engine: { files, notFolders: [], notRegular: [], link: noLink, folderExists: false }, units: { service: null, timer: null }, timer: { enabled: false, active: false }, vmNetwork: "192.168.122.0/24" });
+  assert.deepEqual(plan.actions.map((action) => action.type), ["installEngine", "pointLink", "createFile", "createFile", "daemonReload", "enableTimer"]);
+  assert.equal(plan.actions[0].source, "/home/me/nbs");
+  assert.equal(plan.actions[0].target, engineFolder(digest));
+  assert.deepEqual(plan.actions[0].files, ["ops/hourly.mjs"]);
+  // Readable by all, whatever the umask or the checkout's modes (root's: install-host runs as root).
+  assert.equal(plan.actions[0].dirMode, 0o755);
+  assert.equal(plan.actions[0].fileMode, 0o644);
+  // Copied into a staging folder, renamed into place: an interrupted copy never leaves a half-filled engine folder.
+  assert.equal(plan.actions[0].staging, `${engineFolder(digest)}.nbs-new`);
+  assert.deepEqual(plan.actions[1], { type: "pointLink", link: ENGINE_LINK, target: folderName });
+});
+
+test("HRLY-D4: a changed checkout installs a new engine folder and points the link to it; the units stay", () => {
+  const changed = [{ path: "ops/hourly.mjs", content: "y" }];
+  const plan = planHourlyService(config, "/r", { ...installed, engine: { ...installed.engine, files: changed, folderExists: false } });
+  assert.deepEqual(plan.actions.map((action) => action.type), ["installEngine", "pointLink"]);
+});
+
+test("HRLY-D4: an engine folder already there (an earlier version back) is only pointed to", () => {
+  const plan = planHourlyService(config, "/r", { ...installed, engine: { ...installed.engine, link: linkTo("engine-other") } });
+  assert.deepEqual(plan.actions.map((action) => action.type), ["pointLink"]);
+});
+
+test("HRLY-R5: a changed unit is replaced and systemd reloaded; a timer stopped or disabled is enabled and started", () => {
+  const plan = planHourlyService(config, "/r", { ...installed, units: { ...installed.units, service: "old" } });
+  assert.deepEqual(plan.actions.map((action) => action.type), ["replaceFile", "daemonReload"]);
+  assert.deepEqual(planHourlyService(config, "/r", { ...installed, timer: { enabled: true, active: false } }).actions.map((action) => action.type), ["enableTimer"]);
+});
+
+test("HRLY-R5: the units are root's, 644", () => {
+  const plan = planHourlyService(config, "/r", { ...installed, units: { service: null, timer: null } });
+  for (const action of plan.actions.filter((each) => each.type === "createFile")) {
+    assert.equal(action.owner, "root");
+    assert.equal(action.mode, 0o644);
+  }
+});
+
+test("HRLY-D4: the link right but its folder gone (removed by hand): the engine is copied again", () => {
+  const plan = planHourlyService(config, "/r", { ...installed, engine: { ...installed.engine, folderExists: false } });
+  assert.deepEqual(plan.actions.map((action) => action.type), ["installEngine"]);
+});
+
+test("HRLY-D4: /opt/nbs/engine there but not a link stops the script, like the Node link", () => {
+  const plan = planHourlyService(config, "/r", { ...installed, engine: { ...installed.engine, link: { exists: true, isSymlink: false } } });
+  assert.equal(plan.actions.length, 0);
+  assert.match(plan.stops.join("\n"), /\/opt\/nbs\/engine exists and is not a symlink/);
+});
+
+test("HRLY-D4: a link (or any non-regular entry) inside ops or config stops the script: never skipped, never followed", () => {
+  const plan = planHourlyService(config, "/r", { ...installed, engine: { ...installed.engine, notRegular: ["ops/lib", "config/hosts/box.json"] } });
+  assert.equal(plan.actions.length, 0);
+  assert.match(plan.stops.join("\n"), /\/r\/ops\/lib is not a regular file or folder/);
+  assert.match(plan.stops.join("\n"), /\/r\/config\/hosts\/box\.json is not a regular file or folder/);
+});
+
+test("HRLY-D4: ops or config not a real folder in the checkout (a link) stops the script: root never follows it", () => {
+  const plan = planHourlyService(config, "/r", { ...installed, engine: { ...installed.engine, notFolders: ["config"] } });
+  assert.equal(plan.actions.length, 0);
+  assert.match(plan.stops.join("\n"), /\/r\/config is not a folder/);
+});
+
+test("HRLY-D9, HRLY-D10: what a VM sends is bounded by the kernel: one file, memory, processes; new files are 640/750", () => {
+  const unit = hourlyServiceUnit(config, "192.168.122.0/32 192.168.122.2/31");
+  for (const line of ["LimitFSIZE=210M", "MemoryMax=1G", "OOMPolicy=continue", "TasksMax=64", "UMask=0027", "RestrictNamespaces=yes", "LockPersonality=yes", "SystemCallArchitectures=native"]) assert.match(unit, new RegExp(`^${line}$`, "m"));
+  assert.match(unit, /^IPAddressAllow=192\.168\.122\.0\/32 192\.168\.122\.2\/31$/m);
+});
