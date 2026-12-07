@@ -28,8 +28,8 @@ import { engineDigest, engineFolders } from "./engine.mjs";
 import { FACTORY, FACTORY_HOME, nodeReleaseFolder, nodeReleaseUrl } from "./layout.mjs";
 import { describeAction, octal } from "./plan.mjs";
 import { LOG_SERVE_CHECK_ANSWER } from "./log-serve.mjs";
-import { publicKeyLine } from "./vm-log-key-plan.mjs";
-import { printable, vmSshOptions } from "./vm-content.mjs";
+import { logKeySshArgs, publicKeyLine } from "./vm-log-key-plan.mjs";
+import { printable } from "./vm-content.mjs";
 import { parseGroup, parsePasswd } from "./system-files.mjs";
 
 /** sudo's usual secure_path: commands are looked up and run with this PATH, never the caller's. */
@@ -267,7 +267,7 @@ const TEST_LOGIN_TIMEOUT_MS = 60 * 1000;
 // What the VM sends is never shown as is (VM-D16).
 const testLogin = ({ name, key, knownHostsFile, address }) => {
   const hint = `${name} did not answer the check with the new key: has provision-vm authorized it (run provision-vm, then --rotate again)?`;
-  const result = spawnSync("runuser", ["-u", FACTORY, "--", "ssh", "-F", "/dev/null", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", ...vmSshOptions(knownHostsFile), `agent@${address}`, "check"], {
+  const result = spawnSync("runuser", ["-u", FACTORY, "--", "ssh", ...logKeySshArgs({ key, knownHostsFile }), `agent@${address}`, "check"], {
     cwd: "/",
     env: { PATH: SECURE_PATH, LANG: "C.UTF-8", HOME: FACTORY_HOME },
     encoding: "utf8",
