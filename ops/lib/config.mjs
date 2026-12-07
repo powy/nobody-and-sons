@@ -35,7 +35,7 @@ const checkVmSizes = (prefix, sizes, required) =>
     : [{ key: prefix, reason: "must be an object (see config/README.md)" }];
 
 const KNOWN_KEYS = {
-  "": ["paths", "node", "projects", "baseImage", "claudeCode", "ccusage", "chezmoi", "dotfiles", "libvirt", "vm", "prune"],
+  "": ["paths", "node", "projects", "baseImage", "claudeCode", "ccusage", "chezmoi", "dotfiles", "libvirt", "vm"],
   paths: ["root"],
   node: ["version", "sha256"],
   baseImage: ["ubuntuRelease", "ubuntuBuild", "sha256"],
@@ -45,8 +45,6 @@ const KNOWN_KEYS = {
   dotfiles: ["source"],
   libvirt: ["pool"],
   vm: VM_SIZE_KEYS,
-  prune: ["baseImages"],
-  "prune.baseImages": ["keepNewest", "buildFreeGiB"],
 };
 
 const isPlainObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -67,7 +65,7 @@ const valueAt = (object, keyPath) => keyPath.split(".").reduce((value, key) => (
 
 const unknownKeys = (merged) =>
   Object.entries(KNOWN_KEYS).flatMap(([prefix, allowed]) => {
-    const section = prefix ? valueAt(merged, prefix) : merged;
+    const section = prefix ? merged[prefix] : merged;
     if (!isPlainObject(section)) return [];
     return Object.keys(section)
       .filter((key) => !allowed.includes(key))
@@ -101,17 +99,6 @@ const checkSection = (merged, name, check) => (isPlainObject(merged[name]) ? che
 
 const checkNode = (merged) =>
   checkSection(merged, "node", (node) => [...checkVersion("node.version", node.version, NODE_VERSION, "24.11.1"), ...checkChecksums("node.sha256", node.sha256, NODE_PLATFORMS)]);
-
-// PRN-R1: the keep rules and limits of prune, one section.
-const PRUNE_LIMITS = { keepNewest: [1, 100], buildFreeGiB: [1, 10000] };
-const checkPrune = (merged) =>
-  checkSection(merged, "prune", (prune) =>
-    isPlainObject(prune.baseImages)
-      ? Object.entries(PRUNE_LIMITS)
-          .filter(([key, [low, high]]) => !Number.isInteger(prune.baseImages[key]) || prune.baseImages[key] < low || prune.baseImages[key] > high)
-          .map(([key, [low, high]]) => ({ key: `prune.baseImages.${key}`, reason: `must be a whole number from ${low} to ${high}` }))
-      : [{ key: "prune.baseImages", reason: "must be an object (see config/README.md)" }],
-  );
 
 // IMG-R2: the pinned inputs of the base image.
 const checkImageInputs = (merged) => [
@@ -184,7 +171,6 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
     ...checkRoot(valueAt(merged, "paths.root")),
     ...checkNode(merged),
     ...checkImageInputs(merged),
-    ...checkPrune(merged),
     ...checkProjects(merged.projects ?? {}),
   ].map((error) => ({ file: error.file ?? fileOf(error.key), ...error }));
   if (errors.length) return { ok: false, errors };
@@ -201,7 +187,6 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
       dotfilesSource: merged.dotfiles?.source ?? null,
       libvirtPool: merged.libvirt.pool,
       vm: merged.vm,
-      prune: { baseImages: { keepNewest: merged.prune.baseImages.keepNewest, buildFreeGiB: merged.prune.baseImages.buildFreeGiB } },
       projects: Object.entries(merged.projects ?? {}).map(toProject(merged.vm)),
     },
   };
