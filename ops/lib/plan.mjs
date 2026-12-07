@@ -164,7 +164,7 @@ export const describeAction = (action) => {
     case "updateMain":
       return `update main in ${action.name}, ${/merge --ff-only|main:main/.test(action.script) ? "fast-forward only" : "fetch only"}: ${action.script}`;
     case "stopDirector":
-      return `stop the director in ${action.name}: Ctrl-C twice to Claude, wait for it to exit (at most ${action.seconds} s), close its tmux session`;
+      return `stop the director in ${action.name}: ask it to wrap up (finish its step, commit, update progress.md) and wait for its answer (at most ${action.waitMinutes} min), then Ctrl-C twice to Claude, wait for it to exit (at most ${action.seconds} s), close its tmux session`;
     case "pushBranches":
       return `push to the host's bare repo, from ${action.name}, one branch at a time, never forced: ${action.branches.join(", ")}`;
     case "pullLogs":

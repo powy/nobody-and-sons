@@ -129,20 +129,25 @@ export const planStartVm = (project, vm) => {
   if (!vm.repo) return { ...emptyPlan(), stops: [`${name} has no checkout ~/${project.name}: run nbs project init first`] };
   const update = { type: "updateMain", name, script: updateMainScript(project.name, vm) };
   const dirtyNote = vm.branch === "main" && !vm.clean ? [`main is checked out with uncommitted changes in ${name}: it was fetched, not fast-forwarded`] : [];
-  const join = `join the director: ssh -t ${name} nbs-director (detach with Ctrl-b d)`;
+  const join = joinNote(name);
   if (vm.director) return { ...emptyPlan(), actions: [update], notes: [...dirtyNote, `the director is already running in ${name}`, join] };
   if (!vm.goals) {
     return { ...emptyPlan(), stops: [`no goals for the director: write ~/director/${project.name}/goals.md in ${name}, then run again`] };
   }
+  return { ...emptyPlan(), actions: [update, startDirectorAction(project)], notes: [...dirtyNote, join] };
+};
+
+// VM-D8: the same session as nbs-director, typed into an interactive shell so the dotfiles put claude on the PATH.
+const startDirectorAction = (project) => {
   const session = directorSession(project.name);
-  // VM-D8: the same session as nbs-director, typed into an interactive shell so the dotfiles put claude on the PATH.
-  const start = {
+  return {
     type: "startDirector",
-    name,
+    name: vmName(project.name),
     script: `tmux new-session -d -s ${session} -c ~/${project.name} && tmux send-keys -t ${session} "claude '/loop /director'" Enter`,
   };
-  return { ...emptyPlan(), actions: [update, start], notes: [...dirtyNote, join] };
 };
+
+const joinNote = (name) => `join the director: ssh -t ${name} nbs-director (detach with Ctrl-b d)`;
 
 /** CMD-R8: how long nbs stop waits for the director (Claude) to exit after Ctrl-C, and for the VM to power off. */
 const DIRECTOR_EXIT_SECONDS = 60;
@@ -177,22 +182,87 @@ export const planStopHost = (facts) => {
   return { ...emptyPlan(), actions: [{ type: "waitForSsh", name, timeoutMinutes: SSH_WAIT_MINUTES }] };
 };
 
+/** CMD-D14: how long the clean stop waits for the director to wrap up. */
+export const WRAP_UP_MINUTES = 15;
+
+/** CMD-R12: the director's request and answer files, nbs's own (never committed in the director's folder). */
+const stopFiles = (project) => ({ request: `~/director/${project}/.nbs-stop-requested`, answer: `~/director/${project}/.nbs-wrapped-up` });
+
+/** CMD-R12, CMD-D15: the line typed into Claude's prompt (no quote: it goes between single quotes). */
+const wrapUpMessage = (project) =>
+  `nbs: please wrap up and stop now (Stopping in the director skill): finish your current step, commit, update progress.md, commit your folder, stop the loop, then write ~/director/${project}/.nbs-wrapped-up`;
+
 // CMD-D5: Claude Code exits on two Ctrl-C; the session is closed once it has, or after the wait anyway.
-// The pane's command is a shell again once Claude has exited.
-const stopDirectorScript = (session, seconds) =>
-  [
-    // CMD-D5 (unverified until DEV-S4): the first Ctrl-C may only interrupt a running turn; the second, soon after, exits.
-    `tmux send-keys -t =${session} C-c`,
-    `sleep 0.3`,
-    `tmux send-keys -t =${session} C-c`,
+// The pane's command is a shell again once Claude has exited. `tmux` is the command (tests name their own socket).
+// A pane target needs the colon: tmux 3.4 finds no pane for `=<session>` alone (CMD-D17); a session target doesn't.
+const paneOf = (session) => `=${session}:`;
+const ctrlCLadder = (session, seconds, tmux) => [
+  // CMD-D5 (unverified until DEV-S4): the first Ctrl-C may only interrupt a running turn; the second, soon after, exits.
+  `${tmux} send-keys -t ${paneOf(session)} C-c`,
+  `sleep 0.3`,
+  `${tmux} send-keys -t ${paneOf(session)} C-c`,
+  `for second in $(seq ${seconds}); do`,
+  `  case "$(${tmux} display-message -p -t ${paneOf(session)} '#{pane_current_command}' 2>/dev/null)" in bash|zsh|sh|fish|dash|"") break;; esac`,
+  // Still running after a few seconds: one more pair, in case the first only interrupted a turn.
+  `  if [ "$second" = 3 ]; then ${tmux} send-keys -t ${paneOf(session)} C-c; sleep 0.3; ${tmux} send-keys -t ${paneOf(session)} C-c; fi`,
+  `  sleep 1`,
+  `done`,
+  `${tmux} kill-session -t =${session} 2>/dev/null || true`,
+];
+
+/**
+ * CMD-R12, CMD-D15: the clean stop, run in the VM as agent: the director asked to wrap up (a request file and a typed
+ * message), its answer file awaited at most `seconds`, then CMD-D5's Ctrl-C, both files removed. The last line says
+ * whether it answered (parseWrappedUp). An answer left by an earlier stop is removed first: only this one counts.
+ * @param {string} project a checked project name
+ * @param {number} seconds the wrap-up wait
+ * @param {{tmux?: string}} [options] the tmux command (tests give their own socket)
+ */
+export const cleanStopScript = (project, seconds, { tmux = "tmux" } = {}) => {
+  const session = directorSession(project);
+  const { request, answer } = stopFiles(project);
+  return [
+    `rm -f ${answer}`,
+    `mkdir -p ~/director/${project} && date -u +%Y-%m-%dT%H:%M:%SZ > ${request}`,
+    // CMD-D15: typed literally, then Enter apart: an idle director wakes, a busy one queues it.
+    `${tmux} send-keys -t ${paneOf(session)} -l '${wrapUpMessage(project)}'`,
+    `sleep 0.5`,
+    `${tmux} send-keys -t ${paneOf(session)} Enter`,
+    `wrapped=no`,
+    // The wait ends early if the director answered, or if its session is gone (it exited by itself).
     `for second in $(seq ${seconds}); do`,
-    `  case "$(tmux display-message -p -t =${session} '#{pane_current_command}' 2>/dev/null)" in bash|zsh|sh|fish|dash|"") break;; esac`,
-    // Still running after a few seconds: one more pair, in case the first only interrupted a turn.
-    `  if [ "$second" = 3 ]; then tmux send-keys -t =${session} C-c; sleep 0.3; tmux send-keys -t =${session} C-c; fi`,
+    `  if [ -e ${answer} ]; then wrapped=yes; break; fi`,
+    `  ${tmux} has-session -t =${session} 2>/dev/null || break`,
     `  sleep 1`,
     `done`,
-    `tmux kill-session -t =${session} 2>/dev/null || true`,
+    ...ctrlCLadder(session, DIRECTOR_EXIT_SECONDS, tmux),
+    `rm -f ${request} ${answer}`,
+    `echo "wrapped-up=$wrapped"`,
   ].join("\n");
+};
+
+/** CMD-R12: whether the director wrapped up, from the clean stop's last line; null when the line is missing. */
+export const parseWrappedUp = (stdout) => {
+  const line = stdout.split("\n").find((candidate) => /^wrapped-up=(yes|no)$/.test(candidate.trim()));
+  return line === undefined ? null : line.trim() === "wrapped-up=yes";
+};
+
+/** CMD-R12: what nbs says after a clean stop, from parseWrappedUp's answer (null: the answer couldn't be read). */
+export const wrapUpReport = (name, wrapped) =>
+  wrapped === true
+    ? `the director in ${name} wrapped up, then was stopped`
+    : wrapped === false
+      ? `! the director in ${name} didn't answer within ${WRAP_UP_MINUTES} min: it was stopped with Ctrl-C anyway; its work since its last commit stays in the VM's tree`
+      : `! nbs couldn't read whether the director in ${name} wrapped up; it was stopped with Ctrl-C at the latest`;
+
+/** CMD-R12, CMD-R14: the director's clean stop, for nbs stop and nbs director stop alike. */
+const stopDirectorAction = (project) => ({
+  type: "stopDirector",
+  name: vmName(project.name),
+  waitMinutes: WRAP_UP_MINUTES,
+  seconds: DIRECTOR_EXIT_SECONDS,
+  script: cleanStopScript(project.name, WRAP_UP_MINUTES * 60),
+});
 
 // CMD-D6: one push per branch, never forced; a refused branch is reported and the others go on (no set -e).
 const pushBranchesScript = (project, branches) =>
@@ -213,7 +283,7 @@ export const planStopVm = (project, vm) => {
   const name = vmName(project.name);
   const { push, kept } = branchesToPush(vm.branches ?? []);
   const actions = [
-    ...(vm.director ? [{ type: "stopDirector", name, seconds: DIRECTOR_EXIT_SECONDS, script: stopDirectorScript(directorSession(project.name), DIRECTOR_EXIT_SECONDS) }] : []),
+    ...(vm.director ? [stopDirectorAction(project)] : []),
     ...(push.length ? [{ type: "pushBranches", name, branches: push, script: pushBranchesScript(project.name, push) }] : []),
     { type: "pullLogs", name, project: project.name },
     { type: "shutdownVm", name, timeoutMinutes: SHUTDOWN_WAIT_MINUTES },
@@ -240,19 +310,45 @@ export const parseNotPushed = (stdout) => {
   return line === undefined ? null : line.slice("not-pushed=".length).split(" ").filter(Boolean);
 };
 
-export const WRAP_UP_MINUTES = 0;
-export const cleanStopScript = () => {
-  throw new Error("not implemented");
+
+/**
+ * CMD-R11, CMD-R12: the host's side of nbs director start|stop (pure): the VM must be running.
+ * @param {{project: object, domainState: string|null, domainError?: string}} facts
+ * @param {"start"|"stop"} action
+ */
+export const planDirectorHost = (facts, action) => {
+  const name = vmName(facts.project.name);
+  if (facts.domainError) return { ...emptyPlan(), stops: [libvirtStop(name, facts.domainError)] };
+  if (facts.domainState === null) return { ...emptyPlan(), stops: [`${name} doesn't exist: run nbs project init first`] };
+  if (facts.domainState === "running") return { ...emptyPlan(), actions: [{ type: "waitForSsh", name, timeoutMinutes: SSH_WAIT_MINUTES }] };
+  if (action === "start") return { ...emptyPlan(), stops: [`${name} is not running (${facts.domainState}): start it with nbs start ${facts.project.name}`] };
+  return { ...emptyPlan(), notes: [`${name} is ${facts.domainState}, not running: no director to stop`] };
 };
-export const parseWrappedUp = () => {
-  throw new Error("not implemented");
+
+/**
+ * CMD-R11: the VM's side of nbs director start (pure): the director started as nbs start starts it; main untouched.
+ * @param {{name: string}} project
+ * @param {{repo: boolean, goals: boolean, director: boolean}} vm
+ */
+export const planDirectorStartVm = (project, vm) => {
+  const name = vmName(project.name);
+  if (vm.director) return { ...emptyPlan(), stops: [`the director is already running in ${name}: ${joinNote(name)}`] };
+  if (!vm.repo) return { ...emptyPlan(), stops: [`${name} has no checkout ~/${project.name}: run nbs project init first`] };
+  if (!vm.goals) return { ...emptyPlan(), stops: [`no goals for the director: write ~/director/${project.name}/goals.md in ${name}, then run again`] };
+  return { ...emptyPlan(), actions: [startDirectorAction(project)], notes: [joinNote(name)] };
 };
-export const planDirectorHost = () => {
-  throw new Error("not implemented");
-};
-export const planDirectorStartVm = () => {
-  throw new Error("not implemented");
-};
-export const planDirectorStopVm = () => {
-  throw new Error("not implemented");
+
+/**
+ * CMD-R12: the VM's side of nbs director stop (pure): the clean stop, or nothing to do.
+ * @param {{name: string}} project
+ * @param {{director: boolean}} vm
+ */
+export const planDirectorStopVm = (project, vm) => {
+  const name = vmName(project.name);
+  if (!vm.director) return { ...emptyPlan(), notes: [`no director running in ${name}: nothing to stop`] };
+  return {
+    ...emptyPlan(),
+    actions: [stopDirectorAction(project)],
+    notes: [`the director is asked to wrap up and given at most ${WRAP_UP_MINUTES} min; then Claude is ended with Ctrl-C and its session closed`],
+  };
 };
