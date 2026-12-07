@@ -469,6 +469,7 @@ const settleFill = (paths, settings, { stopRequested, dryRun }) => {
     refused: () => `director: roadmap fill refused: ${merged.reason}`.slice(0, 200),
     failed: () => "director: roadmap fill failed: it gave no answer",
     stopped: () => `director: roadmap fill stopped${merged.reason ? `: ${merged.reason}` : ""}`.slice(0, 200),
+    "set-aside": () => `director: roadmap fill set aside: ${merged.reason}`.slice(0, 200),
   }[merged.outcome]();
   commitFolder(paths.folder, message, ["roadmap.md", "suggestions.md"].filter((path) => existsSync(join(paths.folder, path))), { always: true });
   if (outcome?.summary) console.log(`the fill says: ${String(outcome.summary).slice(0, 300)}`);

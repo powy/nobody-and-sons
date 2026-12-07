@@ -60,7 +60,7 @@ const appended = (start, work) => (work.startsWith(start) ? work.slice(start.len
  * DIR-D19: a fill's copies merged back into the director's folder. `start`: roadmap.md and suggestions.md when the
  * fill started (also the copies it got); `live`: the folder's now (the user may have changed them meanwhile);
  * `work`: the fill's copies at its end; `cut`: it was ended (stop, taskHours) or refused by the quota; `answered`:
- * it wrote a valid outcome. Returns { outcome ("filled", "nothing", "refused", "failed", "stopped"), reason?,
+ * it wrote a valid outcome. Returns { outcome ("filled", "nothing", "refused", "failed", "stopped", "set-aside"), reason?,
  * added, roadmap? (the folder's new roadmap.md), suggestions? (its new suggestions.md), notes }.
  */
 export const mergeFill = ({ start, live, work, knownIds = [], cut = false, answered = true }) => {
@@ -71,7 +71,8 @@ export const mergeFill = ({ start, live, work, knownIds = [], cut = false, answe
   const emptyOutcome = cut ? "stopped" : answered ? "nothing" : "failed";
   if (work.roadmap === start.roadmap) return { outcome: emptyOutcome, added: [], suggestions, notes };
   if (live.roadmap !== start.roadmap) {
-    return { outcome: cut ? "stopped" : "refused", reason: "roadmap.md was changed in the folder during the fill: the user's version is kept", added: [], suggestions, notes };
+    // Set aside, not refused: the user's change is a change, so the next fill isn't held for it.
+    return { outcome: "set-aside", reason: "roadmap.md was changed in the folder during the fill: the user's version is kept", added: [], suggestions, notes };
   }
   const checked = checkFill(start.roadmap, work.roadmap, knownIds);
   if (!checked.ok) return { outcome: cut ? "stopped" : "refused", reason: checked.error, added: [], suggestions, notes };

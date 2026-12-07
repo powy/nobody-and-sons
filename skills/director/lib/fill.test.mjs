@@ -107,9 +107,10 @@ test("DIR-D19: a fill's copies merged back: its items taken, its added suggestio
   assert.equal(merged.suggestions, "- old idea\n- the user's own\n- new idea\n", "the user's edit kept");
 });
 
-test("DIR-D19: the user's roadmap changed during the fill wins: the fill refused, nothing of its roadmap taken", () => {
+test("DIR-D19: the user's roadmap changed during the fill wins: the fill set aside (holding nothing), nothing of its roadmap taken", () => {
   const merged = mergeFill({ start, live: { roadmap: `${before}- u: The user's\n`, suggestions: start.suggestions }, work: { roadmap: grown, suggestions: start.suggestions } });
-  assert.equal(merged.outcome, "refused");
+  assert.equal(merged.outcome, "set-aside");
+  assert.deepEqual(fillDecision({ keepGoing: true, unreviewed: 0, limit: 20, lastFill: { outcome: "set-aside", hashes }, hashes }), { kind: "fill" });
   assert.equal(merged.roadmap, undefined);
   assert.match(merged.reason, /changed in the folder during the fill/);
 });

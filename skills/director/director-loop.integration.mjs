@@ -32,7 +32,7 @@ const event = (status = "allowed", utilization = 0.1) =>
 const STUB = `#!/bin/sh
 { printf '%s\n' "$@"; echo "--- end of call ---"; } >> "$HOME/claude.calls"
 case "$*" in *"Reply with: ok"*) cat "$HOME/event.json"; exit 0;; esac
-# DIR-S4: a fill session (in the director's folder), its own modes in fill.mode, one per fill, the last repeating.
+# DIR-S4: a fill session (on copies, outside the director's folder), its own modes in fill.mode, one per fill, the last repeating.
 if [ -n "$DIRECTOR_FILL" ]; then
   f=$(cat "$HOME/fill.count" 2>/dev/null || echo 0); f=$((f + 1)); echo $f > "$HOME/fill.count"
   fill=$(sed -n "\${f}p" "$HOME/fill.mode" 2>/dev/null); [ -n "$fill" ] || fill=$(tail -n 1 "$HOME/fill.mode" 2>/dev/null)
@@ -638,7 +638,7 @@ test("DIR-R5, DIR-D19: keepGoing on: a fill session appends an item naming its g
   assert.equal(taskState(home, "b1").state, "running");
 });
 
-test("DIR-D19: a fill adding an item without a goal is refused: the roadmap restored, the reason said", () => {
+test("DIR-D19: a fill adding an item without a goal is refused: the roadmap unchanged, the reason said", () => {
   const home = makeHome("fill-nogoal", { roadmap: "- a: First\n", settings: { keepGoing: true }, fills: ["fill-nogoal", "fill-nothing"] });
   step(home);
   settle(home, "a");
@@ -733,7 +733,7 @@ test("DIR-D19: a file the fill adds stays in its copies, never in the director's
   assert.match(folderLog(home), /^director: roadmap filled: b1$/m);
 });
 
-test("DIR-D19: the user's edits to goals.md and roadmap.md during a fill are kept and committed as theirs; the fill refused", () => {
+test("DIR-D19: the user's edits to goals.md and roadmap.md during a fill are kept and committed as theirs; the fill set aside", () => {
   const home = makeHome("fill-user", { roadmap: "", settings: { keepGoing: true }, fills: ["fill-sleep"] });
   step(home);
   waitFor(() => existsSync(join(fillWork(home), "roadmap.md")) && readFileSync(join(fillWork(home), "roadmap.md"), "utf8").includes("b1"), "the fill's half item");
