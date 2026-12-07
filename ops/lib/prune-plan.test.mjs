@@ -1,0 +1,140 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { TARGETS, composePrune, forbiddenFolders, parsePruneArgs, pruneReport, stateFolder } from "./prune-plan.mjs";
+
+const GiB = 2 ** 30;
+const removal = (stamp, bytes, dir = "/vm") => ({ type: "removeImageFiles", stamp, paths: [`${dir}/nbs-base-${stamp}.json`, `${dir}/nbs-base-${stamp}.qcow2`], bytes });
+const imagesPlan = (actions, notes = []) => ({ stops: [], actions: actions.length ? [...actions, { type: "refreshPool", pool: "default" }] : [], notes, freedBytes: actions.reduce((sum, action) => sum + action.bytes, 0) });
+const result = (plan, extra = {}) => ({ target: "base-images", plan, allowedDirs: ["/vm"], forbiddenDirs: ["/srv/nbs", "/home/me/.agent-workflow"], ...extra });
+
+test("PRN-R2: the command line: --dry-run, --host, and --only with the known targets", () => {
+  assert.deepEqual(TARGETS, ["base-images"]);
+  assert.deepEqual(parsePruneArgs(["--dry-run"]), { ok: true, host: undefined, dryRun: true, only: ["base-images"], help: false });
+  assert.deepEqual(parsePruneArgs(["--host", "box", "--only", "base-images"]), { ok: true, host: "box", dryRun: false, only: ["base-images"], help: false });
+  const unknown = parsePruneArgs(["--only", "everything"]);
+  assert.equal(unknown.ok, false);
+  assert.match(unknown.error, /unknown target everything: base-images/);
+  assert.equal(parsePruneArgs(["--force"]).ok, false);
+});
+
+test("PRN-R2: each target's notes are named after it, and the total freed is given", () => {
+  const plan = composePrune([result(imagesPlan([removal("20261204T1346Z", 6 * GiB)], ["kept nbs-base-20261206T0111Z.qcow2: newest"]))]);
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(plan.actions.map((action) => action.type), ["removeImageFiles", "refreshPool"]);
+  assert.match(plan.notes.join("\n"), /base-images: kept nbs-base-20261206T0111Z\.qcow2: newest/);
+  assert.match(plan.notes.join("\n"), /in total, pruning frees about 6\.0 GiB/);
+  assert.equal(plan.freedBytes, 6 * GiB);
+  assert.deepEqual(plan.failed, []);
+});
+
+test("PRN-R2: a target that cannot be read safely is not pruned, says why, and fails the run; the others go on", () => {
+  const unreadable = { stops: ["cannot read the backing file of /vm/nbs-shop.qcow2 (Permission denied): nothing is pruned on a guess"], actions: [], notes: [], freedBytes: 0 };
+  const plan = composePrune([result(unreadable), result(imagesPlan([removal("20261204T1346Z", GiB, "/other")]), { target: "other-pool", allowedDirs: ["/other"] })]);
+  assert.deepEqual(plan.stops, [], "one target's problem never stops the others");
+  assert.deepEqual(plan.failed, ["base-images"]);
+  assert.match(plan.notes.join("\n"), /base-images: not pruned: cannot read the backing file of \/vm\/nbs-shop\.qcow2/);
+  assert.equal(plan.actions[0].paths[0], "/other/nbs-base-20261204T1346Z.json");
+});
+
+test("PRN-R10: a removal outside the target's own folder is refused, whatever produced it", () => {
+  const strays = [
+    { ...removal("20261204T1346Z", GiB), paths: ["/vm/../etc/passwd"] },
+    { ...removal("20261204T1346Z", GiB), paths: ["/vm/sub/nbs-base-20261204T1346Z.qcow2"] },
+    { ...removal("20261204T1346Z", GiB), paths: ["/elsewhere/nbs-base-20261204T1346Z.qcow2"] },
+    { ...removal("20261204T1346Z", GiB), paths: ["/vm"] },
+    { ...removal("20261204T1346Z", GiB), paths: ["/vm2/nbs-base-20261204T1346Z.qcow2"] },
+    { ...removal("20261204T1346Z", GiB), paths: ["nbs-base-20261204T1346Z.qcow2"] },
+    { ...removal("20261204T1346Z", GiB), paths: ["vm/nbs-base-20261204T1346Z.qcow2"] },
+  ];
+  for (const stray of strays) {
+    const plan = composePrune([result(imagesPlan([stray]))]);
+    assert.deepEqual(plan.actions, [], stray.paths[0]);
+    assert.deepEqual(plan.failed, ["base-images"]);
+    assert.match(plan.notes.join("\n"), /refusing to remove .* outside \/vm/);
+  }
+});
+
+test("PRN-R10: the factory's root itself is never removed, even as a direct child of a target's folder", () => {
+  const plan = composePrune([result(imagesPlan([{ ...removal("20261204T1346Z", GiB, "/srv"), paths: ["/srv/nbs"] }]), { allowedDirs: ["/srv"] })]);
+  assert.deepEqual(plan.actions, []);
+  assert.deepEqual(plan.failed, ["base-images"]);
+});
+
+test("PRN-R10: a folder whose name merely starts like the root's is not inside it", () => {
+  const plan = composePrune([result(imagesPlan([removal("20261204T1346Z", GiB, "/srv/nbs2/pool")]), { allowedDirs: ["/srv/nbs2/pool"] })]);
+  assert.deepEqual(plan.failed, []);
+  assert.equal(plan.actions.length, 2);
+});
+
+test("PRN-R10: the folders prune never touches come from the config and the home folder: the factory's root (its archive inside) and the personal logs", () => {
+  assert.deepEqual(forbiddenFolders({ root: "/srv/nbs" }, "/home/me"), ["/srv/nbs", "/home/me/.agent-workflow"]);
+});
+
+test("PRN-R10: a target whose folder lies in the factory's root or the personal logs is refused whole", () => {
+  for (const dir of ["/srv/nbs/pool", "/srv/nbs", "/home/me/.agent-workflow/logs"]) {
+    const plan = composePrune([result(imagesPlan([removal("20261204T1346Z", GiB, dir)]), { allowedDirs: [dir] })]);
+    assert.deepEqual(plan.actions, [], dir);
+    assert.match(plan.notes.join("\n"), /base-images: not pruned: .* (inside|is) (\/srv\/nbs|\/home\/me\/\.agent-workflow)/);
+  }
+});
+
+const disk = { path: "/vm", totalBytes: 40 * GiB, usedBytes: 18 * GiB, freeBytes: 20 * GiB };
+const at = new Date("2026-12-07T01:00:00Z");
+
+test("PRN-R7: a real run's report says per target what went, what stayed and why, the space freed, and each disk's use as df counts it", () => {
+  const gone = removal("20261204T1346Z", 6 * GiB);
+  const plan = imagesPlan([gone], ["kept nbs-base-20261206T0111Z.qcow2: newest"]);
+  const report = pruneReport({ at, dryRun: false, results: [result(plan)], done: [gone], applyError: null, disks: [disk] });
+  assert.deepEqual(report, {
+    at: "2026-12-07T01:00:00.000Z",
+    dryRun: false,
+    failed: false,
+    applyError: null,
+    targets: {
+      "base-images": {
+        planned: [{ stamp: "20261204T1346Z", paths: ["/vm/nbs-base-20261204T1346Z.json", "/vm/nbs-base-20261204T1346Z.qcow2"], bytes: 6 * GiB }],
+        removed: [{ stamp: "20261204T1346Z", paths: ["/vm/nbs-base-20261204T1346Z.json", "/vm/nbs-base-20261204T1346Z.qcow2"], bytes: 6 * GiB }],
+        kept: ["kept nbs-base-20261206T0111Z.qcow2: newest"],
+        plannedBytes: 6 * GiB,
+        freedBytes: 6 * GiB,
+        notPruned: [],
+      },
+    },
+    plannedBytes: 6 * GiB,
+    freedBytes: 6 * GiB,
+    disks: [disk],
+  });
+});
+
+test("PRN-R7: a dry run's report plans removals but frees nothing", () => {
+  const plan = imagesPlan([removal("20261204T1346Z", 6 * GiB)]);
+  const report = pruneReport({ at, dryRun: true, results: [result(plan)], done: [], applyError: null, disks: [] });
+  assert.equal(report.dryRun, true);
+  assert.equal(report.freedBytes, 0);
+  assert.equal(report.plannedBytes, 6 * GiB);
+  assert.deepEqual(report.targets["base-images"].removed, []);
+  assert.equal(report.targets["base-images"].planned.length, 1);
+});
+
+test("PRN-R7: a partial apply reports only what actually went, and the run as failed", () => {
+  const first = removal("20261204T1346Z", 6 * GiB);
+  const second = removal("20261204T1442Z", 5 * GiB);
+  const report = pruneReport({ at, dryRun: false, results: [result(imagesPlan([first, second]))], done: [first], applyError: "EACCES: permission denied", disks: [] });
+  assert.equal(report.failed, true);
+  assert.equal(report.applyError, "EACCES: permission denied");
+  assert.deepEqual(report.targets["base-images"].removed.map((entry) => entry.stamp), ["20261204T1346Z"]);
+  assert.equal(report.freedBytes, 6 * GiB);
+});
+
+test("PRN-R7: a target not pruned is named with why, and fails the run", () => {
+  const unreadable = { stops: ["cannot list libvirt's VMs (x): nothing is pruned on a guess"], actions: [], notes: [], freedBytes: 0 };
+  const report = pruneReport({ at, dryRun: true, results: [result(unreadable)], done: [], applyError: null, disks: [] });
+  assert.equal(report.failed, true);
+  assert.deepEqual(report.targets["base-images"].notPruned, ["cannot list libvirt's VMs (x): nothing is pruned on a guess"]);
+});
+
+test("PRN-R7: the report's folder is $XDG_STATE_HOME when it is absolute, else ~/.local/state, like the interface's run logs", () => {
+  assert.equal(stateFolder({ XDG_STATE_HOME: "/data/state" }, "/home/me"), "/data/state");
+  assert.equal(stateFolder({ XDG_STATE_HOME: "relative/state" }, "/home/me"), "/home/me/.local/state");
+  assert.equal(stateFolder({}, "/home/me"), "/home/me/.local/state");
+});

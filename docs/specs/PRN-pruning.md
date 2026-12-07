@@ -51,6 +51,10 @@ Ordered by cost of being wrong. "default" = taken by the director run, reversibl
 - PRN-D2 (by: agent): Disk use is observed twice, by whoever can: the hourly service (`factory`) for `<root>` and the pool's filesystem, every hour; `prune` for what it touched, when it runs. Why: `factory` can't read your home or delete in the pool (HRLY-D10), and the interface should still show the factory's disks every hour. ADR: none.
 - PRN-D3 (by: agent): The `removed-vms` target only reports until PRN-Q1 is answered. Why: deleting a VM disk is irreversible and may lose work. ADR: none.
 
+- PRN-D4 (by: agent, from the S1 test gate): A dry run neither takes nor waits for the pool's lock; a real run takes it before observing anything and keeps it until it ends. Why: a dry run changes nothing (like the hourly pass's dry run, HRLY); observing under the lock means the plan can't go stale before it is applied. ADR: none.
+- PRN-D5 (by: agent, from the S1 test gate): `keepNewest` counts the newest published images by age, whatever their use; every image a VM disk uses is kept on top. Why: the rule stays predictable ("the N newest, plus those in use"); counting only unused images would keep old images nobody asked for. ADR: none.
+- PRN-D6 (by: agent): A target not pruned (PRN-R2) makes `prune` exit 1 after the other targets were applied; the report marks the run failed. Why: a regular run must show up as failing while a target can't be pruned, without holding the others back. ADR: none.
+
 ## Rejected alternatives
 - The hourly service deletes (group `libvirt` or `ReadWritePaths` on the pool): widens a hardened service's rights; HRLY already rejected group `libvirt`.
 - Age-only keep rule for base images: an old image a VM still uses must stay whatever its age (IMG-R17).

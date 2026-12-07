@@ -7,12 +7,13 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parsePoolPath } from "./base-image-plan.mjs";
 import { applyPoolAction, observePrune } from "./image-pool.mjs";
 import { planPrune } from "./prune-images-plan.mjs";
+import { POOL_LOCK } from "./pool-lock.mjs";
 import { requireTestHost } from "./testhost-guard.mjs";
 
 requireTestHost();
@@ -28,6 +29,8 @@ const diskDir = mkdtempSync(join(poolPath, "prune-test-disk-"));
 // mkdtemp makes 700 folders; QEMU runs as libvirt-qemu and must reach the disks, like the pool's own folder (755).
 for (const dir of [scratch, diskDir]) chmodSync(dir, 0o755);
 const qcow2 = (path, backing) => execFileSync("qemu-img", ["create", "-q", "-f", "qcow2", ...(backing ? ["-F", "qcow2", "-b", backing] : []), path, "64M"]);
+// prune writes its report in the user's state folder (PRN-R7): a scratch one here, never the dev VM user's.
+const scratchState = () => mkdtempSync(join(scratch, "state-"));
 const base = (stamp) => join(scratch, `nbs-base-${stamp}.qcow2`);
 
 after(() => {
@@ -64,10 +67,46 @@ test("IMG-R17: a running VM's disk keeps its backing image; an unused older imag
   assert.match(virsh("domstate", DOMAIN).stdout, /running/, "the VM never noticed");
 });
 
-test("IMG-R17: prune-base-images --dry-run on the copy's pool reads every VM disk and changes nothing", () => {
+test("IMG-R17, PRN-R2: prune --dry-run on the copy's pool reads every VM disk and changes nothing", () => {
   const before = execFileSync("ls", ["-A", poolPath], { encoding: "utf8" });
-  const result = spawnSync(process.execPath, [join(REPO, "ops/prune-base-images.mjs"), "--dry-run"], { encoding: "utf8" });
+  const result = spawnSync(process.execPath, [join(REPO, "ops/prune.mjs"), "--dry-run"], { env: { ...process.env, XDG_STATE_HOME: scratchState() }, encoding: "utf8" });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /dry run: nothing is changed/);
   assert.equal(execFileSync("ls", ["-A", poolPath], { encoding: "utf8" }), before);
+});
+
+test("PRN-R3: while another process holds the pool's lock, prune, build-base-image and create-vm stop at once, naming it", async () => {
+  const module = join(REPO, "ops/lib/pool-lock.mjs");
+  const program = `
+    import { takePoolLock } from ${JSON.stringify(module)};
+    console.log(takePoolLock(${JSON.stringify(poolPath)}, "test holder", new Date()).ok ? "held" : "refused");
+    setTimeout(() => {}, 60000);
+  `;
+  const holder = (await import("node:child_process")).spawn(process.execPath, ["--input-type=module", "-e", program], { stdio: ["ignore", "pipe", "inherit"] });
+  try {
+    const said = await new Promise((resolve) => holder.stdout.once("data", (chunk) => resolve(String(chunk).trim())));
+    assert.equal(said, "held");
+    const before = execFileSync("ls", ["-A", poolPath], { encoding: "utf8" });
+    for (const script of [["ops/prune.mjs"], ["ops/build-base-image.mjs"], ["ops/create-vm.mjs", "sample"]]) {
+      const run = spawnSync(process.execPath, [join(REPO, script[0]), ...script.slice(1)], { encoding: "utf8", timeout: 60000 });
+      assert.equal(run.status, 1, `${script[0]}: ${run.stdout}${run.stderr}`);
+      assert.match(run.stdout + run.stderr, new RegExp(`held by test holder \\(PID ${holder.pid}`), script[0]);
+    }
+    assert.equal(execFileSync("ls", ["-A", poolPath], { encoding: "utf8" }), before, "nothing changed in the pool");
+    // PRN-D4: a dry run changes nothing, so it neither waits for nor takes the lock.
+    const dry = spawnSync(process.execPath, [join(REPO, "ops/prune.mjs"), "--dry-run"], { env: { ...process.env, XDG_STATE_HOME: scratchState() }, encoding: "utf8", timeout: 60000 });
+    assert.equal(dry.status, 0, dry.stdout + dry.stderr);
+    assert.equal(JSON.parse(readFileSync(join(poolPath, POOL_LOCK), "utf8")).pid, holder.pid, "the holder's lock stays");
+  } finally {
+    holder.kill("SIGKILL");
+    await new Promise((resolve) => holder.on("exit", resolve));
+  }
+  // The success path of a real run: lock taken (the killed holder's is stale), plan applied, report written, lock released.
+  const state = mkdtempSync(join(scratch, "state-"));
+  const real = spawnSync(process.execPath, [join(REPO, "ops/prune.mjs"), "--only", "base-images"], { encoding: "utf8", timeout: 120000, env: { ...process.env, XDG_STATE_HOME: state } });
+  assert.equal(real.status, 0, real.stdout + real.stderr);
+  const report = JSON.parse(readFileSync(join(state, "nbs", "prune", "last.json"), "utf8"));
+  assert.equal(report.dryRun, false);
+  assert.ok(report.targets["base-images"], "a base-images entry");
+  assert.equal(existsSync(join(poolPath, POOL_LOCK)), false, "the lock is released");
 });
