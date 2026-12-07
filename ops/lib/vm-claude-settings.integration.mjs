@@ -142,3 +142,14 @@ test("VM-R15: a leftover temporary file that is a link is removed, never written
   assert.equal(readFileSync(target, "utf8"), "keep");
   assert.equal(check(home).stdout.trim(), "yes");
 });
+
+test("VM-R15 (review): a projects value or a folder's entry that isn't an object: the check says error, the step leaves the file", () => {
+  for (const [name, state] of [["projects-string", { projects: "x" }], ["projects-array", { projects: [] }], ["entry-true", { projects: { "/home/agent/shop": true } }]]) {
+    const home = homeWith(`trust-${name}`);
+    const text = JSON.stringify(state);
+    writeFileSync(statePath(home), text);
+    assert.equal(check(home).stdout.trim(), "error", name);
+    assert.notEqual(bash(trustFoldersCommand(statePath(home), FOLDERS), home).status, 0, name);
+    assert.equal(readFileSync(statePath(home), "utf8"), text, name);
+  }
+});

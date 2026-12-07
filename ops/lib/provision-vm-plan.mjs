@@ -387,7 +387,8 @@ export const planProvisionVm = (config, facts) => {
 /**
  * VM-R11: the factory's Claude settings (IMG-R15) in an existing VM: the managed settings as the image writes them
  * (no final newline), the dotfiles' read restriction removed as agent; env-guard not denying unattended is a note
- * (IMG-D5: the dotfiles are the user's).
+ * (IMG-D5: the dotfiles are the user's). VM-R15: the checkout and the director's folder trusted in ~/.claude.json, as
+ * agent; a file that can't be used is a note.
  */
 const planClaudeSettings = (facts) => {
   const { probe } = facts;

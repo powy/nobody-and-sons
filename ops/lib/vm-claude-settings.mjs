@@ -18,8 +18,8 @@ export const withoutBlockReads = (settings) => {
   );
 };
 
-// A Node script run from stdin (`node - <args>`), sent base64-encoded: no quote reaches the shell that runs it (the
-// build's `bash -c '…'`, provision-vm's `bash -lic '…'`).
+// A Node script run from stdin (`node - <args>`), sent base64-encoded: none of its quotes reaches the shell that runs
+// it (the build's `bash -c '…'`, provision-vm's `bash -lic '…'`). `args` must already be shell-quoted.
 const nodeFromStdin = (source, args = "") => `printf %s ${Buffer.from(source).toString("base64")} | base64 -d | ${NODE_BIN} -${args ? ` ${args}` : ""}`;
 
 // The file rewritten only when the key is there (a temporary file renamed, its mode kept); missing: nothing to do;
@@ -99,38 +99,51 @@ export const withTrustedFolders = (state, folders) => ({
 /** VM-R15: whether every folder is trusted. */
 export const trustsFolders = (state, folders) => folders.every((folder) => state?.projects?.[folder]?.hasTrustDialogAccepted === true);
 
-/** VM-R15: what the check prints: `yes` both trusted, `no`, `error` (the file can't be read, isn't a JSON object, or isn't a plain file: a link is never written through). */
+/**
+ * VM-R15: what the check prints: `yes` every folder trusted, `no`, `error` (the file can't be read, isn't a JSON
+ * object whose `projects` and folder entries are objects, or isn't a plain file: a link is never written through).
+ */
 export const TRUST_ANSWERS = ["yes", "no", "error"];
 
-const quoted = (text) => `'${text.replaceAll("'", "'\\''")}'`;
+const shellQuote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
 
-// Read as a JSON object, or null when missing; anything else throws.
+// The file's identity, to see whether a running Claude rewrote it meanwhile ("" when missing).
+// readState: a JSON object, or null when missing; anything else throws (and the check answers error).
 const READ_STATE = `const fs = require("fs");
-const readState = (path) => {
+const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
+const identity = (path) => {
+  try {
+    const stat = fs.lstatSync(path);
+    return [stat.ino, stat.size, stat.mtimeMs].join(":");
+  } catch (error) {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  }
+};
+const [path, ...folders] = process.argv.slice(2);
+const readState = () => {
   let text;
   try {
     if (!fs.lstatSync(path).isFile()) throw new Error(path + " is not a plain file (a link?): never written through");
-  } catch (error) {
-    if (error.code === "ENOENT") return null;
-    throw error;
-  }
-  try {
     text = fs.readFileSync(path, "utf8");
   } catch (error) {
     if (error.code === "ENOENT") return null;
     throw error;
   }
   const state = JSON.parse(text);
-  if (!state || typeof state !== "object" || Array.isArray(state)) throw new Error(path + " is not a JSON object");
+  if (!isObject(state)) throw new Error(path + " is not a JSON object");
+  // Anything but objects where the folders' entries go would be mangled by a rewrite: fixed by hand instead.
+  if (state.projects != null && !isObject(state.projects)) throw new Error(path + ": projects is not an object");
+  const odd = folders.find((folder) => state.projects?.[folder] != null && !isObject(state.projects[folder]));
+  if (odd) throw new Error(path + ": the entry of " + odd + " is not an object");
   return state;
 };
 const trustsFolders = ${trustsFolders.toString()};
-const [path, ...folders] = process.argv.slice(2);
 `;
 
 const TRUST_CHECK_SOURCE = `${READ_STATE}let answer;
 try {
-  const state = readState(path);
+  const state = readState();
   answer = state && trustsFolders(state, folders) ? "yes" : "no";
 } catch {
   answer = "error";
@@ -139,36 +152,41 @@ console.log(answer);
 `;
 
 // Written whole: a temporary file of its own (one left by an interrupted run removed first), its mode the file's
-// (a new one 600), renamed into place; never through a link; unchanged when already trusted.
+// (a new one 600), flushed to disk, renamed into place; never through a link; unchanged when already trusted. A
+// file a running Claude rewrote meanwhile is left to it: the step fails, and the next provision-vm tries again.
 const TRUST_WRITE_SOURCE = `${READ_STATE}const withTrustedFolders = ${withTrustedFolders.toString()};
 const fail = (text) => {
   console.error(text);
   process.exit(1);
 };
-let existing;
-try {
-  existing = fs.lstatSync(path);
-} catch (error) {
-  if (error.code !== "ENOENT") throw error;
-}
-if (existing && !existing.isFile()) fail(path + " is not a plain file (a link?): not written through");
+const before = identity(path);
 let state;
 try {
-  state = readState(path) ?? {};
+  state = readState() ?? {};
 } catch (error) {
-  fail(path + " can't be read as JSON: " + error.message + " (fix it by hand)");
+  fail("can't use " + error.message.replace(path + ": ", path + " (") + (error.message.startsWith(path + ": ") ? ")" : "") + ": fix it by hand");
 }
 if (trustsFolders(state, folders)) process.exit(0);
-const mode = existing ? existing.mode & 0o777 : 0o600;
+const mode = before ? fs.lstatSync(path).mode & 0o777 : 0o600;
 const temporary = path + ".nbs-tmp";
 fs.rmSync(temporary, { force: true });
-fs.writeFileSync(temporary, JSON.stringify(withTrustedFolders(state, folders), null, 2) + "\\n", { flag: "wx", mode });
+const fd = fs.openSync(temporary, "wx", mode);
+fs.writeSync(fd, JSON.stringify(withTrustedFolders(state, folders), null, 2) + "\\n");
+fs.fsyncSync(fd);
+fs.closeSync(fd);
 fs.chmodSync(temporary, mode);
+if (identity(path) !== before) {
+  fs.rmSync(temporary, { force: true });
+  fail(path + " changed while it was being written (a running claude?): left as it is; run provision-vm again");
+}
 fs.renameSync(temporary, path);
 `;
 
+// The arguments go through the shell already quoted; the script itself is base64 (nodeFromStdin).
+const nodeWithArgs = (source, args) => nodeFromStdin(source, args.map(shellQuote).join(" "));
+
 /** VM-R15: the shell command that prints whether every folder is trusted in `file` (TRUST_ANSWERS). It only reads. */
-export const trustCheckCommand = (file, folders) => nodeFromStdin(TRUST_CHECK_SOURCE, [file, ...folders].map(quoted).join(" "));
+export const trustCheckCommand = (file, folders) => nodeWithArgs(TRUST_CHECK_SOURCE, [file, ...folders]);
 
 /** VM-R15: the shell command that marks every folder trusted in `file` (run as the agent). */
-export const trustFoldersCommand = (file, folders) => nodeFromStdin(TRUST_WRITE_SOURCE, [file, ...folders].map(quoted).join(" "));
+export const trustFoldersCommand = (file, folders) => nodeWithArgs(TRUST_WRITE_SOURCE, [file, ...folders]);
