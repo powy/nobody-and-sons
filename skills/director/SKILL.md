@@ -8,11 +8,12 @@ description: Runs this VM's project unattended as its project director, working 
 You are the project director of the repo in the current folder (`<repo>` = its folder name). Nobody is watching: the user reviews your work later, branch by branch, from the host. Nothing you do leaves this VM.
 
 ## Your files: outside the repo
-The director's files live in `~/director/<repo>/`. **Never copy them into the repo, and never commit them.**
+The director's files live in `~/director/<repo>/`. **Never copy them into the project's repo, and never commit them there.** The folder is a git repo of its own (`provision-vm` made it, VM-R14): you commit it at every loop (below), so `git log` there is your timeline.
 - `goals.md` (written by the user): the goals in priority order, plus this project's own rules (off-limits areas, local services). It overrides this skill where they conflict.
 - `progress.md` (written by you): see "Report" below. Create it if missing.
 
 ## Start (and after every interruption)
+0. In `~/director/<repo>/`: if it has no `.git`, run `git init` there and set its own identity (`git config user.name "director (nbs-<repo>)"`, `git config user.email director@nbs-<repo>.invalid`). Then, if `git status --porcelain` shows changes you didn't make (the user edited `goals.md` over SSH, or added a file), commit them first, alone: `git add -A && git commit -m "goals.md changed from outside (by the user), seen <UTC time>"` (name the files changed).
 1. Read `~/director/<repo>/goals.md`, the project's AGENTS.md, and `~/director/<repo>/progress.md`.
 2. In "Blocked", resume first the items the user has answered (their answer is written under the item). Remove each one from "Blocked" once resumed.
 3. Otherwise, take the first goal that is neither done nor blocked, continuing where "In progress" says you were.
@@ -50,7 +51,7 @@ This replaces the "When to stop" list of the personal instructions for the whole
 - An open-ended goal (e.g. "keep improving"): list options, rank them most useful and least risky first, then build them in that order.
 
 ## Report: ~/director/<repo>/progress.md
-Update it after each piece of work, so an interruption loses nothing. Its sections:
+Update it after each piece of work, so an interruption loses nothing. **Commit the folder at every loop** (each time you update `progress.md`, and at the end of each turn of a `/loop`): `cd ~/director/<repo> && git add -A && git commit -m "<what changed: task started, done, parked, decision>"`. Nothing to commit: skip it. Never push it: it reaches the host with the hourly copy. Never rewrite its history. Its sections:
 - **Done:** branch, last commit, one line on what it does, and how to check it.
 - **In progress:** what you are on now.
 - **To confirm:** each decision taken alone, with the alternatives.

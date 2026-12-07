@@ -141,6 +141,8 @@ export const describeAction = (action) => {
       return `write ${action.path} in ${action.name} (keeps agent's SSH) and ${action.socketPath} (ReusePort), check the SSH settings with sshd -t, then restart its SSH server`;
     case "testHostMarker":
       return `mark ${action.name} as a test host: ${action.path}`;
+    case "initDirectorRepo":
+      return `make the director's folder ${action.path} in ${action.name} a git repo (its own identity, a first commit of what it holds; the director commits it from then on)`;
     case "writeDefaultGoals":
       return `write the director's default ${action.path} in ${action.name} (no goal yet; never over an existing file)`;
     case "writeManagedSettings":

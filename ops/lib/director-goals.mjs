@@ -16,7 +16,8 @@ export const defaultGoals = (project) => `# Goals: ${project}
 
 Yours: written once by the factory when the project was set up (provision-vm); edit it freely, it is never
 rewritten. The director (\`nbs-director\`) reads it at every start and never changes it. Its report is
-\`progress.md\`, next to this file.
+\`progress.md\`, next to this file. This folder is a git repo: the director commits it at every loop (a change you make
+here too, saying so), so \`git log\` is its timeline.
 
 ## Goals, in priority order
 
@@ -45,9 +46,33 @@ export const writeDefaultGoalsScript = (project, folder = directorFolder(project
     `printf %s ${Buffer.from(defaultGoals(project)).toString("base64")} | base64 -d > "$t" && ln -T "$t" ${folder}/goals.md; s=$?; rm -f "$t"; exit $s`,
   ].join("; ");
 
-export const directorFolderPath = () => {
-  throw new Error("not implemented");
-};
-export const initDirectorRepoScript = () => {
-  throw new Error("not implemented");
+/** VM-D8, VM-R14: the director's folder of one project in the VM, a git repo of its own. */
+export const directorFolderPath = (project) => directorFolder(project);
+
+const NEW_GIT = ".git.nbs-new";
+
+/**
+ * VM-R14: the shell script that makes the director's folder a git repo, as agent, once: an existing `.git` (made
+ * here or the user's own) is left as it is. Made whole or not at all: init, its own identity (never the user's, set
+ * globally by the dotfiles) and the first commit of what the folder holds go into a temporary git folder, renamed to
+ * `.git` last; a cut-off run's leftover is removed first. No remote: it reaches the host with the hourly copy.
+ * `folder` is for tests only.
+ */
+export const initDirectorRepoScript = (project, folder = directorFolder(project)) => {
+  const git = `GIT_DIR=${NEW_GIT} GIT_WORK_TREE=. git`;
+  const steps = [
+    `rm -rf ${NEW_GIT}`,
+    `${git} init -q`,
+    // Never committed: the temporary git folder and a cut-off goals.md write's temporary file (VM-R12).
+    `mkdir -p ${NEW_GIT}/info`,
+    `printf '%s\\n' '/${NEW_GIT}' '/.goals.*' >> ${NEW_GIT}/info/exclude`,
+    `${git} config user.name 'director (nbs-${project})'`,
+    `${git} config user.email 'director@nbs-${project}.invalid'`,
+    // git init records the work tree's absolute path when GIT_WORK_TREE is set: not wanted in a folder copied elsewhere.
+    `{ ${git} config --unset core.worktree || true; }`,
+    `${git} add -A`,
+    `${git} -c commit.gpgsign=false commit -q --allow-empty -m 'The director'"'"'s folder becomes a git repo: what it held, as provision-vm found it (VM-R14)'`,
+    `mv -T ${NEW_GIT} .git`,
+  ];
+  return `cd ${folder} || exit 1; [ -e .git ] && exit 0; ${steps.join(" && ")}`;
 };
