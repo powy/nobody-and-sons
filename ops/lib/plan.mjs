@@ -18,6 +18,9 @@ export const combinePlans = (...plans) => ({
 });
 
 const octal = (mode) => mode.toString(8);
+
+/** Bytes as GiB with one decimal for printed plans and messages; under 1 GiB, in MiB (a seed or a log). */
+export const gib = (bytes) => (bytes < 2 ** 30 ? `${Math.ceil(bytes / 2 ** 20)} MiB` : `${(bytes / 2 ** 30).toFixed(1)} GiB`);
 const ownership = ({ owner, group, mode }) => `${owner}:${group} ${octal(mode)}`;
 
 /**
@@ -128,7 +131,13 @@ export const describeAction = (action) => {
     case "checkClaude":
       return `prove Claude works in ${action.name} with one tiny headless call (${action.script})`;
     case "publishImage":
-      return `if the status disk says ${action.successMarker}: flatten into ${action.target} (read-only) with ${action.manifestPath}, refresh pool ${action.pool}`;
+      return `if the status disk says ${action.successMarker}: flatten into ${action.target} (read-only) with ${action.manifestPath}, remove the build's disk and seed, refresh pool ${action.pool}`;
+    case "removeImageFiles":
+      return `remove build ${action.stamp} (${gib(action.bytes)}): ${action.paths.join(", ")}`;
+    case "refreshPool":
+      return `refresh libvirt pool ${action.pool}`;
+    case "checkFreeSpace":
+      return `check that ${action.path} has ${gib(action.needBytes)} free, else stop before the build`;
     default:
       throw new Error(`unknown action type: ${action.type}`);
   }
