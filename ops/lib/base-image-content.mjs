@@ -1,6 +1,7 @@
 // What goes into the base image (IMG-R6, R7, R8): the guest build script, the systemd unit that runs it
 // and the cloud-init user-data that installs both. Pure text generation from the parsed config;
 // ops/build-base-image.mjs writes the files.
+import { GUARD_CHECK_COMMAND, removeBlockReadsCommand } from "./vm-claude-settings.mjs";
 import { AGENT, chezmoiUrl, claudeCodeUrl, nodePlatform, nodeReleaseFolder, nodeReleaseUrl, ubuntuArch } from "./layout.mjs";
 
 /** Line the guest writes when the build succeeded (IMG-D1). */
@@ -35,10 +36,10 @@ export const VM_LAYER = [
 ];
 
 /**
- * The VM's own Claude Code layer (IMG-R12), root-owned, above the dotfiles' user settings: no permission
- * prompts. Ask rules from the dotfiles still prompt (or are denied headless); see IMG-Q7.
+ * The VM's own Claude Code layer (IMG-R12, IMG-R15), root-owned, above the dotfiles' user settings: no permission
+ * prompts, and unattended: env-guard answers "deny" instead of "ask" (IMG-D5: once the dotfiles' env-guard has it).
  */
-export const MANAGED_SETTINGS = `${JSON.stringify({ permissions: { defaultMode: "bypassPermissions" } }, null, 2)}\n`;
+export const MANAGED_SETTINGS = `${JSON.stringify({ permissions: { defaultMode: "bypassPermissions" }, env: { AGENT_WORKFLOW_UNATTENDED: "1" } }, null, 2)}\n`;
 
 /** apt-get's options in a VM: never wait on another apt run's lock, never stop on a config-file question. */
 export const APT_OPTIONS = "-o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold";
@@ -155,6 +156,11 @@ if grep -qF "${DOTFILES_PENDING}" ${agentHome}/.local/share/nbs/dotfiles-apply.l
   report "${FAILURE_MARKER} dotfiles: $(grep -A20 -F "${DOTFILES_PENDING}" ${agentHome}/.local/share/nbs/dotfiles-apply.log | tr '\\n' ' ')"
   exit 1
 fi
+# The dotfiles fully applied (IMG-R13), checked before the factory changes one of their files (IMG-R15).
+${asAgent('test -z "$(chezmoi diff --exclude=scripts)"')}
+
+# IMG-R15: the dotfiles' read restriction out of the agent's settings (a managed false doesn't override it).
+${asAgent(removeBlockReadsCommand(`${agentHome}/.claude/settings.json`))}
 
 # The factory's files (IMG-R14): from the repo, root-owned, after the dotfiles so chezmoi never manages them.
 ${layerWrites.join("\n")}
@@ -168,7 +174,13 @@ chmod 644 /etc/claude-code/managed-settings.json
 ${asAgent("python3 -m venv ~/.agent-workflow/venv")}
 
 # Proof the tools work, not just exist (IMG-R13): versions, no missing mise tool, the dotfiles fully applied.
-${asAgent(`claude --version | grep -F ${claudeCode.version}; codex --version; mise --version; test -z "$(mise ls --missing)"; test -z "$(chezmoi diff --exclude=scripts)"; node -e "process.exit(require(process.argv[1]).permissions?.ask?.length ? 1 : 0)" ~/.claude/settings.json; mise ls > ~/.local/share/nbs/mise-tools.txt`)}
+${asAgent(`claude --version | grep -F ${claudeCode.version}; codex --version; mise --version; test -z "$(mise ls --missing)"; node -e "process.exit(require(process.argv[1]).permissions?.ask?.length ? 1 : 0)" ~/.claude/settings.json; mise ls > ~/.local/share/nbs/mise-tools.txt`)}
+
+# The factory's Claude settings (IMG-R15): the managed file as written, no read restriction; env-guard's answer,
+# unattended, reported (IMG-D5: not a failure).
+cmp -s /etc/claude-code/managed-settings.json <(printf '%s' '${MANAGED_SETTINGS.trim()}')
+! grep -q blockReadsOutsideWorkingDirectories ${agentHome}/.claude/settings.json || { report "${FAILURE_MARKER} the read restriction is still in ${agentHome}/.claude/settings.json"; exit 1; }
+${asAgent(`${GUARD_CHECK_COMMAND} > ~/.local/share/nbs/env-guard-unattended.txt`)}
 
 ${layerChecks.length ? `# The factory's files are in place and usable (IMG-R14).\n${layerChecks.join("\n")}\n` : ""}
 # No credential, no cache and no identity left behind (IMG-R7).
@@ -178,7 +190,7 @@ rm -f /etc/ssh/ssh_host_*
 rm -rf /var/log/journal/*
 cloud-init clean --logs --machine-id
 
-report "${SUCCESS_MARKER} node=${node.version} claude-code=${claudeCode.version} ccusage=${ccusage.version} chezmoi=${chezmoi.version}
+report "${SUCCESS_MARKER} node=${node.version} claude-code=${claudeCode.version} ccusage=${ccusage.version} chezmoi=${chezmoi.version} env-guard-unattended=$(cat ${agentHome}/.local/share/nbs/env-guard-unattended.txt)
 $(cat ${agentHome}/.local/share/nbs/mise-tools.txt)"
 `;
 };

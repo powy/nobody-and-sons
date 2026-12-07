@@ -22,6 +22,7 @@ Create, with a few commands, the VM where one project's agents work, from the la
 - VM-R9: Claude login is done once by hand per VM (`ssh agent@<vm>`, then `claude`, `/login`; `design.md`). `provision-vm` then proves Claude works with one tiny headless call (`claude -p`), not just that the command exists; before the login it reports the login as the remaining manual step.
 - VM-R8: Everything idempotent with `--dry-run`, plan and apply split, like HOST and IMG.
 - VM-R10: `ops/pull-vm-logs.mjs <project> [--dest <folder>] [--dry-run]` runs on the host as the user, by hand, until the hourly service exists (step 6). It copies from the running VM, over SSH as `agent`, into `<root>/archive/<project>/` (or `--dest`):
+- VM-R11 (draft, IMG-S5): `provision-vm` puts the factory's Claude settings (IMG-R15) in an existing VM: its probe reads the managed settings' hash, whether `~/.claude/settings.json` holds `blockReadsOutsideWorkingDirectories`, and env-guard's unattended answer; a different file is replaced (root, 644, with `sudo -n`), the key is removed as agent, both before the Claude check; an answer other than `deny` is a note naming the kit's env-guard to bring into the dotfiles (IMG-D5). Done, a second run plans nothing for them.
   - `~/.agent-workflow/logs/` into `vm-logs/agent-workflow/`;
   - `~/.claude/projects/` (Claude Code's raw transcripts) into `vm-logs/claude/`;
   - `~/director/<project>/` into `state/`.

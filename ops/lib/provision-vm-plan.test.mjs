@@ -28,11 +28,17 @@ import { describeAction } from "./plan.mjs";
 import { authorizedLinesHash } from "./provision-vm-plan.mjs";
 import { logServeConfig, logServeScript } from "./log-serve.mjs";
 import { printable } from "./vm-content.mjs";
+import { MANAGED_SETTINGS } from "./base-image-content.mjs";
 
 const config = { hostName: "box", root: "/srv/nbs", libvirtPool: "scald", projects: [{ name: "shop", owner: "me", repo: "shop" }] };
 // HRLY-R9: what the probe reports with no wrapper and no marked line: the hash of nothing.
 const NOTHING = createHash("sha256").update("").digest("hex");
-const freshVm = { repo: false, origin: "", hostKey: "", miseConfig: false, miseMissing: false, kit: false, logServe: NOTHING, logKeys: NOTHING };
+// VM-R11: a VM made from a current image has the factory's Claude settings already. The file holds the settings
+// without a final newline, as the image writes it (IMG-R12).
+const MANAGED = createHash("sha256").update(MANAGED_SETTINGS.trim()).digest("hex");
+const settingsRight = { claudeManaged: MANAGED, claudeBlockReads: false, claudeGuard: "deny" };
+const freshVm = { repo: false, origin: "", hostKey: "", miseConfig: false, miseMissing: false, kit: false, logServe: NOTHING, logKeys: NOTHING, ...settingsRight };
+const settingsLines = `claude-managed=${MANAGED}\nclaude-block-reads=no\nclaude-guard=deny\n`;
 const facts = {
   projectName: "shop",
   commands: Object.fromEntries(REQUIRED_TOOLS.map((tool) => [tool, `/usr/bin/${tool}`])),
@@ -147,9 +153,9 @@ test("VM-R7: the probe only reads, and its answer is parsed into facts", () => {
   const script = probeScript({ project: "shop", hostAddress: "192.168.122.1" });
   assert.doesNotMatch(script, /\b(clone|install|trust|rm|mv)\b/);
   assert.doesNotMatch(script, />>|[^2]>\s*[^/&]/, "no redirection except to /dev/null");
-  assert.deepEqual(parseProbe(`repo=yes\norigin=nbs-host:/srv/nbs/shop.git\nhost=ssh-ed25519 AAAAC3NzaHostKey\nmise-config=yes\nmise-missing=yes\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n`), {
+  assert.deepEqual(parseProbe(`repo=yes\norigin=nbs-host:/srv/nbs/shop.git\nhost=ssh-ed25519 AAAAC3NzaHostKey\nmise-config=yes\nmise-missing=yes\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines}`), {
     ok: true,
-    value: { repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "ssh-ed25519 AAAAC3NzaHostKey", miseConfig: true, miseMissing: true, kit: false, testHost: null, logServe: NOTHING, logKeys: NOTHING },
+    value: { repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "ssh-ed25519 AAAAC3NzaHostKey", miseConfig: true, miseMissing: true, kit: false, testHost: null, logServe: NOTHING, logKeys: NOTHING, ...settingsRight },
   });
   assert.equal(parseProbe("bash: no job control in this shell\nrepo=maybe\n").ok, false);
   assert.equal(parseProbe("").ok, false);
@@ -175,8 +181,8 @@ test("VM-D12: a VM holding another key for the host stops before the clone, and 
 
 test("VM-D16: text from the VM is printable only: no escape sequences reach the terminal or the log", () => {
   assert.equal(printable("ok\x1b]52;c;ZWNobyBoaQ==\x07\r\nnext\tcol"), "ok?]52;c;ZWNobyBoaQ==??\nnext\tcol");
-  assert.equal(parseProbe(`repo=yes\norigin=x\x1b[2Jy\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n`).ok, false);
-  assert.equal(parseProbe(`repo=yes\norigin=${"a".repeat(501)}\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n`).ok, false);
+  assert.equal(parseProbe(`repo=yes\norigin=x\x1b[2Jy\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines}`).ok, false);
+  assert.equal(parseProbe(`repo=yes\norigin=${"a".repeat(501)}\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines}`).ok, false);
 });
 
 test("VM-R7: every step has a time limit, and the kit copy an rsync timeout", () => {
@@ -213,7 +219,7 @@ test("DEV-R4: only a testHost VM's probe reads the test-host state", () => {
 });
 
 test("DEV-R4: the probe's test-host answer is parsed and checked", () => {
-  const base = `repo=yes\norigin=nbs-host:/srv/nbs/shop.git\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n`;
+  const base = `repo=yes\norigin=nbs-host:/srv/nbs/shop.git\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines}`;
   const answer = `${base}th-missing=qemu-utils xorriso\nth-group=no\nth-net=\nth-own=192.168.122.50/24\nth-sshd=none\nth-marker=no\n`;
   const parsed = parseProbe(answer);
   assert.ok(parsed.ok);
@@ -350,7 +356,7 @@ test("DEV-R4: a held package counts as installed", () => {
 });
 
 test("DEV-R4: a VM without an IPv4 default route stops with a clear reason", () => {
-  const base = `repo=yes\norigin=nbs-host:/srv/nbs/shop.git\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n`;
+  const base = `repo=yes\norigin=nbs-host:/srv/nbs/shop.git\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines}`;
   const parsed = parseProbe(`${base}th-missing=\nth-group=yes\nth-net=\nth-own=\nth-sshd=none\nth-marker=no\n`);
   assert.ok(parsed.ok);
   const plan = planProvisionVm(testHostConfig, testHostFacts(parsed.value.testHost));
@@ -372,7 +378,7 @@ test("DEV-D3: on a test host, another key pinned for the host skips the checkout
 const LOG_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOcurrentcurrentcurrentcurrentcurrentcurr";
 const NEXT_LOG_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOnextnextnextnextnextnextnextnextnextnext";
 const sha = (text) => createHash("sha256").update(text).digest("hex");
-const readyVm = { repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "ssh-ed25519 AAAAC3NzaHostKey", miseConfig: false, miseMissing: false, kit: true, logServe: NOTHING, logKeys: NOTHING };
+const readyVm = { repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "ssh-ed25519 AAAAC3NzaHostKey", miseConfig: false, miseMissing: false, kit: true, logServe: NOTHING, logKeys: NOTHING, ...settingsRight };
 const keyed = (probe, published = [`${LOG_KEY} nbs-log-copy:shop\n`]) => ({ ...facts, probe, publishedLogKeys: published });
 
 test("HRLY-R9: the probe reports the wrapper's and the marked authorized_keys lines' hashes, read-only", () => {
@@ -382,7 +388,7 @@ test("HRLY-R9: the probe reports the wrapper's and the marked authorized_keys li
   assert.match(script, / nbs-log-copy:shop\$/);
   assert.match(script, /LC_ALL=C sort/, "sorted bytewise, like authorizedLinesHash");
   assert.doesNotMatch(script, />>|[^2]>\s*[^/&]/, "no redirection except to /dev/null");
-  const parsed = parseProbe(`repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${"a".repeat(64)}\nlog-keys=${"b".repeat(64)}\n`);
+  const parsed = parseProbe(`repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${"a".repeat(64)}\nlog-keys=${"b".repeat(64)}\n${settingsLines}`);
   assert.equal(parsed.ok, true);
   assert.equal(parsed.value.logServe, "a".repeat(64));
   assert.equal(parsed.value.logKeys, "b".repeat(64));
@@ -446,7 +452,7 @@ test("HRLY-R9: the probe's two hash lines are required, and must be hashes", () 
   assert.equal(parseProbe(base).ok, false);
   assert.equal(parseProbe(`${base}log-serve=${NOTHING}\n`).ok, false);
   assert.equal(parseProbe(`${base}log-serve=\nlog-keys=${NOTHING}\n`).ok, false);
-  assert.equal(parseProbe(`${base}log-serve=${NOTHING}\nlog-keys=${NOTHING}\n`).ok, true);
+  assert.equal(parseProbe(`${base}log-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines}`).ok, true);
 });
 
 test("HRLY-R9: the wrapper's settings are installed with it, and the probe hashes both", () => {
@@ -472,4 +478,47 @@ test("HRLY-R9: a linked authorized_keys is never replaced by a plain file: the s
   const { script } = planProvisionVm(config, keyed(readyVm)).actions.find((action) => action.type === "authorizeLogKeys");
   assert.match(script, /\[ -L "\$f" \] && \{ echo "\$f is a link[^"]*" >&2; exit 1; \}/);
   assert.ok(script.indexOf("-L") < script.indexOf("mktemp"), "checked before anything is written");
+});
+
+// VM-R11: the factory's Claude settings in an existing VM.
+test("VM-R11: the probe reads the managed settings' hash, whether the read restriction is set, and env-guard's unattended answer", async () => {
+  const { GUARD_CHECK_COMMAND } = await import("./vm-claude-settings.mjs");
+  const script = probeScript({ project: "shop", hostAddress: "192.168.122.1" });
+  assert.match(script, /claude-managed=\$\(cat \/etc\/claude-code\/managed-settings\.json 2>\/dev\/null \| sha256sum \| cut -d ' ' -f 1\)/);
+  assert.match(script, /claude-block-reads=\$\(yn grep -q blockReadsOutsideWorkingDirectories "\$HOME\/\.claude\/settings\.json"\)/);
+  assert.ok(script.includes(`claude-guard=$(${GUARD_CHECK_COMMAND})`));
+  const lines = `repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n`;
+  assert.equal(parseProbe(lines).ok, false, "the settings lines are required");
+  for (const bad of [settingsLines.replace(MANAGED, "nope"), settingsLines.replace("block-reads=no", "block-reads=maybe"), settingsLines.replace("guard=deny", "guard=whatever")]) assert.equal(parseProbe(lines + bad).ok, false, bad);
+  for (const guard of ["deny", "ask", "allow", "missing", "error"]) assert.equal(parseProbe(lines + settingsLines.replace("guard=deny", `guard=${guard}`)).value.claudeGuard, guard);
+});
+
+test("VM-R11: settings already right: nothing to do for them", () => {
+  const plan = planProvisionVm(config, facts);
+  assert.ok(!types(plan).some((type) => ["writeManagedSettings", "removeBlockReads"].includes(type)));
+  assert.doesNotMatch(plan.notes.join("\n"), /env-guard/);
+});
+
+test("VM-R11: other managed settings are replaced (root, 644); the read restriction is removed as agent; both before the Claude check", async () => {
+  const { removeBlockReadsCommand } = await import("./vm-claude-settings.mjs");
+  const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, claudeManaged: NOTHING, claudeBlockReads: true } });
+  const write = plan.actions.find((action) => action.type === "writeManagedSettings");
+  const remove = plan.actions.find((action) => action.type === "removeBlockReads");
+  assert.ok(write && remove, types(plan).join(", "));
+  assert.match(write.script, /sudo -n /);
+  assert.ok(write.script.includes(Buffer.from(MANAGED_SETTINGS.trim()).toString("base64")), "the image's content, base64 (no quoting)");
+  assert.match(write.script, /\/etc\/claude-code\/managed-settings\.json/);
+  assert.match(write.script, /644/);
+  assert.equal(remove.script, removeBlockReadsCommand("/home/agent/.claude/settings.json"));
+  assert.ok(types(plan).indexOf("removeBlockReads") < types(plan).indexOf("checkClaude"));
+  assert.ok(types(plan).indexOf("writeManagedSettings") < types(plan).indexOf("checkClaude"));
+  for (const action of [write, remove]) assert.ok(describeAction(action).length > 0);
+});
+
+test("VM-R11: env-guard not answering deny unattended is a note naming the kit's env-guard (IMG-D5): the dotfiles are the user's", () => {
+  for (const guard of ["ask", "allow", "missing", "error"]) {
+    const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, claudeGuard: guard } });
+    assert.deepEqual(plan.stops, [], guard);
+    assert.match(plan.notes.join("\n"), new RegExp(`env-guard in nbs-shop answers ${guard} unattended.*kit/agent-setup/core/bin/env-guard\\.mjs.*dotfiles.*run provision-vm again`), guard);
+  }
 });

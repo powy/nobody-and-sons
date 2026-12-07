@@ -28,6 +28,8 @@ import { logKeyPaths, logKeySshArgs } from "./vm-log-key-plan.mjs";
 import { LIBVIRT_URI, domainAddress } from "./libvirt.mjs";
 import { vmName, vmSshOptions } from "./vm-content.mjs";
 import { INNER_NETWORK, SSH_DROPIN_FILE, SSH_SOCKET_DROPIN_FILE, sshDropinContent, sshSocketDropinContent } from "./provision-vm-plan.mjs";
+import { MANAGED_SETTINGS } from "./base-image-content.mjs";
+import { GUARD_CHECK_COMMAND } from "./vm-claude-settings.mjs";
 import { requireTestHost } from "./testhost-guard.mjs";
 
 requireTestHost();
@@ -411,6 +413,32 @@ step("HRLY-R9: provision-vm authorized the log key behind nbs-log-serve; your ke
   const again = asUser("provision-vm", project.name, "--dry-run");
   assertRan(again, "provision-vm --dry-run");
   assert.doesNotMatch(again.stdout, LOG_KEY_STEPS, again.stdout);
+});
+
+step("IMG-R15, VM-R11: the test VM has the factory's Claude settings; provision-vm puts them back in an existing VM", () => {
+  const settings = () => ({
+    managed: inTestVm("cat /etc/claude-code/managed-settings.json").stdout,
+    blockReads: inTestVm("grep -c blockReadsOutsideWorkingDirectories ~/.claude/settings.json").stdout.trim(),
+    owner: inTestVm("stat -c %U ~/.claude/settings.json").stdout.trim(),
+  });
+  const expected = MANAGED_SETTINGS.trim();
+  // From the image (IMG-R15).
+  assert.deepEqual(settings(), { managed: expected, blockReads: "0", owner: "agent" });
+  // An existing VM made before them: the old managed settings and the dotfiles' restriction.
+  assertRan(inTestVm(`printf '%s' '{"permissions":{"defaultMode":"bypassPermissions"}}' | sudo -n tee /etc/claude-code/managed-settings.json >/dev/null`), "old managed settings");
+  assertRan(inTestVm(`/opt/nbs/node/bin/node -e 'const fs=require("fs");const p=process.argv[1];const s=JSON.parse(fs.readFileSync(p,"utf8"));s.permissions={...s.permissions,blockReadsOutsideWorkingDirectories:true};fs.writeFileSync(p,JSON.stringify(s,null,2)+"\\n")' ~/.claude/settings.json`), "restriction back");
+  const result = asUser("provision-vm", project.name);
+  assert.match(result.stdout, /managed settings/i, result.stdout);
+  assert.deepEqual(settings(), { managed: expected, blockReads: "0", owner: "agent" });
+  // The env-guard note appears exactly when the test VM's env-guard (from the copy's dotfiles) doesn't deny (IMG-D5).
+  const guard = inTestVm(GUARD_CHECK_COMMAND).stdout.trim();
+  assert.equal(/env-guard in nbs-\S+ answers/.test(result.stdout), guard !== "deny", `env-guard answers ${guard}`);
+  assert.equal(inTestVm("stat -c '%U %a' /etc/claude-code/managed-settings.json").stdout.trim(), "root 644");
+  // Done: a dry run plans nothing for them. Only its plan counts: the env-guard note (above) names the read
+  // restriction in its advice and stays as long as the copy's env-guard doesn't deny.
+  const dryRun = asUser("provision-vm", project.name, "--dry-run").stdout;
+  const planned = dryRun.split(/^Notes:$/m)[0];
+  assert.doesNotMatch(planned, /managed settings|read restriction/i, dryRun);
 });
 
 step("HRLY-R8, HRLY-D6: a key rotation never locks factory out: both keys during it, then only the new one", () => {
