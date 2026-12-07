@@ -188,7 +188,8 @@ export const runWithCleanup = async (work, cleanup, owned = () => true) => {
 
 /**
  * PRN-R3: takes the lock of a libvirt pool for `what` (a script's name) until the process exits, whatever ends it
- * (a return, process.exit on a signal, an uncaught error). Returns {ok, path} or {ok: false, message}.
+ * (a return, process.exit, an uncaught error); a signal without a handler (prune, create-vm) leaves it, judged stale
+ * afterwards since its process is gone. Returns {ok, path} or {ok: false, message}.
  */
 export const lockPool = (pool, what) => {
   try {

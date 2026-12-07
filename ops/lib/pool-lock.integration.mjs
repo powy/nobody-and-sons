@@ -8,7 +8,8 @@ import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { POOL_LOCK, releasePoolLock, takePoolLock } from "./pool-lock.mjs";
+import { POOL_LOCK, releasePoolLock, replaceStale, takePoolLock } from "./pool-lock.mjs";
+import { bootId, startTimeOf } from "./proc.mjs";
 import { writeReport } from "./prune-state.mjs";
 
 let scratch;
@@ -103,6 +104,72 @@ test("PRN-R3: the lock is taken exclusively: of six runs starting at once, exact
   );
   for (const child of runs) child.kill("SIGKILL");
   assert.deepEqual(said.filter((word) => word === "held").length, 1, said.join(" "));
+});
+
+test("PRN-R3 (review B1): of six runs starting at once on top of a stale lock (another boot's), exactly one gets it", async () => {
+  for (const round of [1, 2, 3]) {
+    const dir = mkdtempSync(join(scratch, `stale-${round}-`));
+    writeFileSync(join(dir, POOL_LOCK), JSON.stringify({ pid: 1, bootId: "another-boot", start: "1", what: "old", started: "yesterday" }));
+    const program = `
+      import { takePoolLock } from ${JSON.stringify(module)};
+      let said;
+      try {
+        said = takePoolLock(${JSON.stringify(dir)}, "racer", new Date()).ok ? "held" : "refused";
+      } catch (error) {
+        said = "error " + error.message;
+      }
+      console.log(said);
+      setTimeout(() => {}, 3000);
+    `;
+    const runs = Array.from({ length: 6 }, () => spawn(process.execPath, ["--input-type=module", "-e", program], { stdio: ["ignore", "pipe", "inherit"] }));
+    const said = await Promise.all(
+      runs.map((child) => new Promise((resolve) => {
+        child.stdout.once("data", (chunk) => resolve(String(chunk).trim()));
+        child.once("exit", () => resolve("exited"));
+      })),
+    );
+    for (const child of runs) child.kill("SIGKILL");
+    assert.equal(said.filter((word) => word === "held").length, 1, `round ${round}: ${said.join(" | ")}`);
+  }
+});
+
+// The race above rarely hits by chance; these pin the step that closes it: a stale lock is replaced only under the
+// `.break` lock, after reading it again there.
+const ownRecord = (what) => JSON.stringify({ bootId: bootId(), pid: process.pid, start: startTimeOf(process.pid), what, started: "now" });
+const staleRecord = JSON.stringify({ pid: 1, bootId: "another-boot", start: "1", what: "old", started: "yesterday" });
+const takeover = (name) => {
+  const dir = mkdtempSync(join(scratch, `${name}-`));
+  const temporary = join(dir, "racer.tmp");
+  writeFileSync(temporary, ownRecord("racer"));
+  return { dir, lock: join(dir, POOL_LOCK), temporary };
+};
+
+test("PRN-R3 (review B1): a run that judged the lock stale but finds a live run's lock when it comes to replace it keeps that lock", () => {
+  const { dir, lock, temporary } = takeover("replaced");
+  writeFileSync(lock, ownRecord("the run that replaced it first"));
+  assert.equal(replaceStale(lock, temporary).what, "the run that replaced it first");
+  assert.equal(JSON.parse(readFileSync(lock, "utf8")).what, "the run that replaced it first", "the live lock stays");
+  assert.deepEqual(readdirSync(dir).sort(), [POOL_LOCK, "racer.tmp"], "and no .break is left");
+});
+
+test("PRN-R3 (review B1): a lock still stale under the .break lock is removed, and the .break with it", () => {
+  const { dir, lock, temporary } = takeover("stale");
+  writeFileSync(lock, staleRecord);
+  assert.equal(replaceStale(lock, temporary), null);
+  assert.deepEqual(readdirSync(dir), ["racer.tmp"]);
+});
+
+test("PRN-R3 (review B1): while another run replaces a stale lock, this one stops; a .break left by a dead run is never guessed away", () => {
+  const live = takeover("breaking");
+  writeFileSync(live.lock, staleRecord);
+  writeFileSync(`${live.lock}.break`, ownRecord("prune"));
+  assert.match(replaceStale(live.lock, live.temporary).what, /prune, replacing a stale lock/);
+  assert.ok(existsSync(live.lock) && existsSync(`${live.lock}.break`), "nothing removed while it works");
+  const dead = takeover("dead-break");
+  writeFileSync(dead.lock, staleRecord);
+  writeFileSync(`${dead.lock}.break`, staleRecord);
+  assert.match(replaceStale(dead.lock, dead.temporary).what, /a stale .*nbs-pool\.lock\.break \(remove it once no build, prune or create-vm runs\)/);
+  assert.ok(existsSync(dead.lock) && existsSync(`${dead.lock}.break`), "left for the user");
 });
 
 test("PRN-R3: a lock that cannot be read stops the run with the error; it is never taken over", { skip: process.getuid() === 0 && "root reads any file" }, () => {

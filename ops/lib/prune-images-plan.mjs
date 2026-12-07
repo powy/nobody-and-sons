@@ -1,4 +1,4 @@
-// Pure core of ops/prune-base-images.mjs and of build-base-image's free-space check (IMG-R16, R17).
+// Pure core of prune's base-images target (ops/prune.mjs) and of build-base-image's free-space check (IMG-R16, R17).
 import { BASE_IMAGE } from "./create-vm-plan.mjs";
 import { emptyPlan, gib } from "./plan.mjs";
 
@@ -8,14 +8,14 @@ const BUILD_FILE = /^nbs-base-(\d{8}T\d{4}Z)\..+$/;
 const stampOfFile = (name) => name.match(BUILD_FILE)?.[1] ?? null;
 const sum = (entries) => entries.reduce((total, entry) => total + entry.bytes, 0);
 
-/** Why each stamp stays: newest, used by a disk, or a build in progress. */
 /** Published images (a .qcow2 with its .json), newest first. */
 const publishedNewestFirst = (names) => {
   const all = new Set(names);
   return names.filter((name) => BASE_IMAGE.test(name) && all.has(name.replace(/\.qcow2$/, ".json"))).sort().reverse();
 };
 
-// PRN-D5: the N newest by age, whatever their use; images in use are kept on top.
+/** Why each stamp stays: among the newest, used by a disk, or a build in progress. PRN-D5: the N newest by age, whatever
+ * their use; images in use are kept on top. */
 const keptStamps = (facts, newest) => {
   const prefix = `${facts.poolPath}/`;
   const used = facts.backing

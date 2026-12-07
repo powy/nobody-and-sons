@@ -1,6 +1,7 @@
 // The pool's lock (PRN-R3): builds, prunes and VM creations in one pool exclude each other. Same scheme as the hourly
-// service's lock (HRLY-R2, HRLY-D3): written whole, linked to its name, stale when its process is gone.
-import { linkSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+// service's lock (HRLY-R2, HRLY-D3): written whole, linked to its name, stale when its process is gone. A stale lock is
+// replaced only under a second, short lock (`.break`), so two runs can't both replace it (PRN-S1 review, B1).
+import { chmodSync, linkSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { bootId, startTimeOf } from "./proc.mjs";
 
@@ -29,21 +30,64 @@ export const lockHolder = (text, probe) => {
   return { pid: lock.pid, what: String(lock.what ?? "?"), started: String(lock.started ?? "?") };
 };
 
+/** This run's lock record; refused when /proc can't tell this boot or this process apart (a lock nobody could check). */
+export const lockRecord = ({ bootId, pid, start, what, now }) => {
+  if (!bootId || bootId === "unknown") return { error: "cannot read this boot's identity (/proc/sys/kernel/random/boot_id)" };
+  if (!start) return { error: `cannot read this process's start time (/proc/${pid}/stat)` };
+  return { ok: true, text: JSON.stringify({ bootId, pid, start, what, started: now.toISOString() }) };
+};
+
+const linked = (from, to) => {
+  try {
+    linkSync(from, to);
+    return true;
+  } catch (error) {
+    if (error.code === "EEXIST") return false;
+    throw error;
+  }
+};
+
+const probe = () => ({ bootId: bootId(), startTimeOf });
+
+/**
+ * Replaces a stale lock, under the `.break` lock: re-read there, the lock is removed only if still stale. Returns the
+ * live holder found, or null when this run may link again. A `.break` left by a run that died (in microseconds of
+ * work) is never guessed away: removing it is the user's call.
+ */
+export const replaceStale = (path, temporary) => {
+  const breakPath = `${path}.break`;
+  if (!linked(temporary, breakPath)) {
+    const breaker = lockHolder(readIfThere(breakPath), probe());
+    return breaker
+      ? { pid: breaker.pid, what: `${breaker.what}, replacing a stale lock`, started: breaker.started }
+      : { pid: "?", what: `a stale ${breakPath} (remove it once no build, prune or create-vm runs)`, started: "?" };
+  }
+  try {
+    const holder = lockHolder(readIfThere(path), probe());
+    if (!holder) rmSync(path, { force: true });
+    return holder;
+  } finally {
+    rmSync(breakPath, { force: true });
+  }
+};
+
 /** Takes the pool's lock for `what` (a script's name), or names the live run holding it. */
 export const takePoolLock = (poolPath, what, now) => {
   const path = join(poolPath, POOL_LOCK);
+  const record = lockRecord({ bootId: bootId(), pid: process.pid, start: startTimeOf(process.pid), what, now });
+  if (!record.ok) throw new Error(`cannot take the pool's lock: ${record.error}`);
   const temporary = `${path}.${process.pid}.tmp`;
-  writeFileSync(temporary, JSON.stringify({ bootId: bootId(), pid: process.pid, start: startTimeOf(process.pid), what, started: now.toISOString() }), { mode: 0o644 });
+  rmSync(temporary, { force: true }); // a leftover of a killed run that had this PID
+  writeFileSync(temporary, record.text, { flag: "wx" });
   try {
-    for (const attempt of [1, 2]) {
-      try {
-        linkSync(temporary, path);
-        return { ok: true };
-      } catch (error) {
-        if (error.code !== "EEXIST") throw error;
-        const holder = lockHolder(readIfThere(path), { bootId: bootId(), startTimeOf });
-        if (holder) return { ok: false, holder };
-        if (attempt === 1) rmSync(path, { force: true }); // stale
+    chmodSync(temporary, 0o644); // readable by the pool's group whatever the umask (review M2)
+    for (const attempt of [1, 2, 3]) {
+      if (linked(temporary, path)) return { ok: true };
+      const holder = lockHolder(readIfThere(path), probe());
+      if (holder) return { ok: false, holder };
+      if (attempt < 3) {
+        const replacing = replaceStale(path, temporary);
+        if (replacing) return { ok: false, holder: replacing };
       }
     }
     return { ok: false, holder: { pid: "?", what: "another run", started: "just now" } };

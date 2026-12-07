@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { TARGETS, composePrune, forbiddenFolders, parsePruneArgs, pruneReport, stateFolder } from "./prune-plan.mjs";
+import { TARGETS, composePrune, forbiddenFolders, parsePruneArgs, pruneReport, refusedReport, stateFolder } from "./prune-plan.mjs";
 
 const GiB = 2 ** 30;
 const removal = (stamp, bytes, dir = "/vm") => ({ type: "removeImageFiles", stamp, paths: [`${dir}/nbs-base-${stamp}.json`, `${dir}/nbs-base-${stamp}.qcow2`], bytes });
@@ -137,4 +137,18 @@ test("PRN-R7: the report's folder is $XDG_STATE_HOME when it is absolute, else ~
   assert.equal(stateFolder({ XDG_STATE_HOME: "/data/state" }, "/home/me"), "/data/state");
   assert.equal(stateFolder({ XDG_STATE_HOME: "relative/state" }, "/home/me"), "/home/me/.local/state");
   assert.equal(stateFolder({}, "/home/me"), "/home/me/.local/state");
+});
+
+test("PRN-R7 (review M4): a real run refused before any target (the pool's lock held) still writes its report, as failed and why", () => {
+  assert.deepEqual(refusedReport({ at, dryRun: false, reason: "the pool /vm is held by build-base-image (PID 7, since x)" }), {
+    at: "2026-12-07T01:00:00.000Z",
+    dryRun: false,
+    failed: true,
+    applyError: null,
+    refused: "the pool /vm is held by build-base-image (PID 7, since x)",
+    targets: {},
+    plannedBytes: 0,
+    freedBytes: 0,
+    disks: [],
+  });
 });

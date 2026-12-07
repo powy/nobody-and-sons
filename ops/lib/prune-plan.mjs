@@ -111,5 +111,18 @@ export const pruneReport = ({ at, dryRun, results, done, applyError, disks }) =>
   };
 };
 
+/** The report of a real run stopped before any target, the pool's lock held or not taken (PRN-R7, review M4). */
+export const refusedReport = ({ at, dryRun, reason }) => ({
+  at: at.toISOString(),
+  dryRun,
+  failed: true,
+  applyError: null,
+  refused: reason,
+  targets: {},
+  plannedBytes: 0,
+  freedBytes: 0,
+  disks: [],
+});
+
 /** The user's state folder: $XDG_STATE_HOME when absolute, else ~/.local/state (the interface's rule, UI-R10). */
 export const stateFolder = (env, home) => (env.XDG_STATE_HOME && isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : join(home, ".local", "state"));

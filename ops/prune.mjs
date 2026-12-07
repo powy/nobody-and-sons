@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { applyPoolAction, lockPool, observePrune } from "./lib/image-pool.mjs";
 import { describeAction, formatPlan } from "./lib/plan.mjs";
-import { TARGETS, composePrune, forbiddenFolders, parsePruneArgs, pruneReport, stateFolder } from "./lib/prune-plan.mjs";
+import { TARGETS, composePrune, forbiddenFolders, parsePruneArgs, pruneReport, refusedReport, stateFolder } from "./lib/prune-plan.mjs";
 import { planPrune } from "./lib/prune-images-plan.mjs";
 import { writeReport } from "./lib/prune-state.mjs";
 import { parsePoolPath } from "./lib/base-image-plan.mjs";
@@ -51,6 +51,9 @@ const baseImages = (config, forbiddenDirs) => {
   }
 };
 
+/** Each target's observer: its plan and the folders it may remove in (PRN-R10). One per name of TARGETS. */
+const OBSERVERS = { "base-images": baseImages };
+
 /** Each filesystem's use, as df counts it: used = (blocks − bfree) × bsize, free = what an unprivileged user may use. */
 const diskUse = (path) => {
   try {
@@ -77,6 +80,23 @@ const applyTracked = async (actions) => {
   return { done, applyError: null };
 };
 
+/** Writes the run's report (PRN-R7); returns 1 when it can't, undefined otherwise. */
+const saveReport = (report) => {
+  try {
+    writeReport(stateFolder(process.env, homedir()), report);
+    return undefined;
+  } catch (error) {
+    console.error(`cannot write the report: ${firstLine(error)}`);
+    return 1;
+  }
+};
+
+const applyUnlessDry = async (dryRun, actions) => {
+  if (dryRun || actions.length === 0) return { done: [], applyError: null };
+  console.log("");
+  return applyTracked(actions);
+};
+
 const main = async () => {
   const commandLine = parsePruneArgs(process.argv.slice(2));
   if (!commandLine.ok || commandLine.help) {
@@ -94,22 +114,16 @@ const main = async () => {
   const lock = commandLine.dryRun ? { ok: true } : lockPool(config.libvirtPool, "prune");
   if (!lock.ok) {
     console.error(lock.message);
-    return 1;
+    return saveReport(refusedReport({ at: new Date(), dryRun: false, reason: lock.message })) ?? 1;
   }
   const forbiddenDirs = forbiddenFolders(config, homedir()).map(real);
-  const results = commandLine.only.map((target) => (target === "base-images" ? baseImages(config, forbiddenDirs) : null)).filter(Boolean);
+  const results = commandLine.only.map((target) => OBSERVERS[target](config, forbiddenDirs));
   const plan = composePrune(results);
   console.log(formatPlan(`prune: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
-  const { done, applyError } = commandLine.dryRun || plan.actions.length === 0 ? { done: [], applyError: null } : (console.log(""), await applyTracked(plan.actions));
+  const { done, applyError } = await applyUnlessDry(commandLine.dryRun, plan.actions);
   const disks = results.flatMap((result) => result.allowedDirs).flatMap(diskUse);
   const report = pruneReport({ at: new Date(), dryRun: commandLine.dryRun, results, done, applyError, disks });
-  try {
-    writeReport(stateFolder(process.env, homedir()), report);
-  } catch (error) {
-    console.error(`cannot write the report: ${firstLine(error)}`);
-    return 1;
-  }
-  return report.failed ? 1 : 0;
+  return saveReport(report) ?? (report.failed ? 1 : 0);
 };
 
 process.exitCode = await main();

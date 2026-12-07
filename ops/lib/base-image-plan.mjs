@@ -7,7 +7,6 @@ import { planPrune } from "./prune-images-plan.mjs";
 
 export const REQUIRED_TOOLS = ["virsh", "virt-install", "qemu-img", "xorriso"];
 
-
 /** Build VM size: fits next to a desktop session (spec, Constraints). */
 const BUILD_VM = { memoryMiB: 2048, vcpus: 2, diskGiB: 20, timeoutMinutes: 45 };
 
@@ -52,27 +51,27 @@ const planChecks = (config, facts) => {
   ];
 };
 
+/** Free space a build needs in the pool (IMG-R16, PRN-R1: prune.baseImages.buildFreeGiB). */
+export const buildFreeBytes = (config) => config.prune.baseImages.buildFreeGiB * 2 ** 30;
+
 /**
  * IMG-R16: room for the build, pruning by the keep rule first when short (IMG-R17).
  * @param {{freeBytes?: number, error?: string, prune?: object}} space free bytes in the pool's filesystem, and
  *   planPrune's facts when short of room
  */
-/** Free space a build needs in the pool (IMG-R16, PRN-R1: prune.baseImages.buildFreeGiB). */
-export const buildFreeBytes = (config) => config.prune.baseImages.buildFreeGiB * 2 ** 30;
-
 const planSpace = (config, poolPath, space) => {
-  const BUILD_FREE_BYTES = buildFreeBytes(config);
+  const neededBytes = buildFreeBytes(config);
   if (space.error) return { ...emptyPlan(), stops: [`cannot read the free space in ${poolPath}: ${space.error}`] };
-  if (space.freeBytes >= BUILD_FREE_BYTES) return emptyPlan();
-  const short = `${gib(space.freeBytes)} free in ${poolPath}; a build needs ${gib(BUILD_FREE_BYTES)}`;
+  if (space.freeBytes >= neededBytes) return emptyPlan();
+  const short = `${gib(space.freeBytes)} free in ${poolPath}; a build needs ${gib(neededBytes)}`;
   const prune = planPrune(space.prune, { keepNewest: config.prune.baseImages.keepNewest });
   if (prune.stops.length) return { ...emptyPlan(), stops: [`${short}, and the keep rule cannot be applied:`, ...prune.stops] };
-  if (prune.actions.length === 0) return { ...emptyPlan(), stops: [`${short}, and there is nothing to prune (the newest image and those VMs use stay): free space there by hand`] };
+  if (prune.actions.length === 0) return { ...emptyPlan(), stops: [`${short}, and there is nothing to prune (the kept images, prune.baseImages.keepNewest, and those VMs use stay): free space there by hand`] };
   const after = space.freeBytes + prune.freedBytes;
-  const outlook = after >= BUILD_FREE_BYTES
+  const outlook = after >= neededBytes
     ? `${short}: pruning first`
-    : `${short}, still short after pruning: about ${gib(after)} free after pruning, a build needs ${gib(BUILD_FREE_BYTES)}: the build stops at the check`;
-  return { ...emptyPlan(), actions: [...prune.actions, { type: "checkFreeSpace", path: poolPath, needBytes: BUILD_FREE_BYTES }], notes: [outlook, ...prune.notes] };
+    : `${short}, still short after pruning: about ${gib(after)} free after pruning, a build needs ${gib(neededBytes)}: the build stops at the check`;
+  return { ...emptyPlan(), actions: [...prune.actions, { type: "checkFreeSpace", path: poolPath, needBytes: neededBytes }], notes: [outlook, ...prune.notes] };
 };
 
 /** The manifest written next to the image (IMG-R4). */

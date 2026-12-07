@@ -84,15 +84,23 @@ test("PRN-R3: while another process holds the pool's lock, prune, build-base-ima
   `;
   const holder = (await import("node:child_process")).spawn(process.execPath, ["--input-type=module", "-e", program], { stdio: ["ignore", "pipe", "inherit"] });
   try {
-    const said = await new Promise((resolve) => holder.stdout.once("data", (chunk) => resolve(String(chunk).trim())));
+    const said = await new Promise((resolve) => {
+      holder.stdout.once("data", (chunk) => resolve(String(chunk).trim()));
+      holder.once("exit", () => resolve("exited"));
+    });
     assert.equal(said, "held");
+    const heldState = scratchState();
     const before = execFileSync("ls", ["-A", poolPath], { encoding: "utf8" });
     for (const script of [["ops/prune.mjs"], ["ops/build-base-image.mjs"], ["ops/create-vm.mjs", "sample"]]) {
-      const run = spawnSync(process.execPath, [join(REPO, script[0]), ...script.slice(1)], { encoding: "utf8", timeout: 60000 });
+      const run = spawnSync(process.execPath, [join(REPO, script[0]), ...script.slice(1)], { encoding: "utf8", timeout: 60000, env: { ...process.env, XDG_STATE_HOME: heldState } });
       assert.equal(run.status, 1, `${script[0]}: ${run.stdout}${run.stderr}`);
       assert.match(run.stdout + run.stderr, new RegExp(`held by test holder \\(PID ${holder.pid}`), script[0]);
     }
     assert.equal(execFileSync("ls", ["-A", poolPath], { encoding: "utf8" }), before, "nothing changed in the pool");
+    // PRN-R7 (review M4): the refused prune still left its report, as failed, naming the holder.
+    const refused = JSON.parse(readFileSync(join(heldState, "nbs", "prune", "last.json"), "utf8"));
+    assert.equal(refused.failed, true);
+    assert.match(refused.refused, new RegExp(`held by test holder \\(PID ${holder.pid}`));
     // PRN-D4: a dry run changes nothing, so it neither waits for nor takes the lock.
     const dry = spawnSync(process.execPath, [join(REPO, "ops/prune.mjs"), "--dry-run"], { env: { ...process.env, XDG_STATE_HOME: scratchState() }, encoding: "utf8", timeout: 60000 });
     assert.equal(dry.status, 0, dry.stdout + dry.stderr);
