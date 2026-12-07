@@ -25,7 +25,8 @@ jobs:
       - run: node --test
 
   commit-titles:
-    if: github.event_name == 'pull_request'
+    # Not on Mergify's draft PRs: the PR's own commits are checked before it enters the queue.
+    if: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'mergify/merge-queue/') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

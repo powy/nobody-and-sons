@@ -5,11 +5,13 @@
 # GitHub has retargeted it to main.
 queue_rules:
   - name: default
+    # Checked on the PR itself, before it enters the queue.
     queue_conditions:
       - base = main
+      - check-success = conventional-commits
+      - check-success = commit-titles
+    # Checked on Mergify's draft PR: the PR merged with the latest main.
     merge_conditions:
       - check-success = unit-tests
-      - check-success = commit-titles
-      - check-success = conventional-commits
     merge_method: merge
     batch_size: 1
