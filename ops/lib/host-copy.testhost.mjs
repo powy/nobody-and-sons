@@ -23,7 +23,8 @@ import { loadConfig } from "./config.mjs";
 import { TABLES } from "./firewall-content.mjs";
 import { parsePoolPath } from "./base-image-plan.mjs";
 import { newestBaseImage, vmPaths } from "./create-vm-plan.mjs";
-import { AUTHORIZED_KEYS, ENGINE_LINK, FACTORY, NODE_BIN, OPT_BASE, projectPaths } from "./layout.mjs";
+import { AUTHORIZED_KEYS, ENGINE_LINK, FACTORY, NODE_BIN, OPT_BASE, VM_KEYS_DIR, projectPaths } from "./layout.mjs";
+import { logKeyPaths, logKeySshArgs } from "./vm-log-key-plan.mjs";
 import { LIBVIRT_URI, domainAddress } from "./libvirt.mjs";
 import { vmName, vmSshOptions } from "./vm-content.mjs";
 import { INNER_NETWORK, SSH_DROPIN_FILE, SSH_SOCKET_DROPIN_FILE, sshDropinContent, sshSocketDropinContent } from "./provision-vm-plan.mjs";
@@ -132,6 +133,16 @@ step("DEV-R7: agent's SSH drop-ins are in place before anything restarts sshd (D
 step("DEV-R7: install-host sets up the copy, and a second run plans nothing", () => {
   assertRan(script("install-host"), "install-host");
   assertNothingToDo("install-host");
+});
+
+step("HRLY-R8: install-host made the test project's log key in factory's home, 700/600, its public half published", () => {
+  const keys = logKeyPaths(project.name);
+  const mode = (path) => sudo(["stat", "-c", "%U:%G %a %F", path]).stdout.trim();
+  assert.equal(mode(VM_KEYS_DIR), "factory:factory 700 directory");
+  assert.equal(mode(keys.dir), "factory:factory 700 directory");
+  assert.equal(mode(keys.key), "factory:factory 600 regular file");
+  assert.equal(mode(keys.published), "root:root 644 regular file");
+  assert.match(readFileSync(keys.published, "utf8"), new RegExp("^ssh-ed25519 \\S+ nbs-log-copy:" + project.name + "\n$"));
 });
 
 step("DEV-R7: the copy's SSH server listens on the inner bridge and allows factory (VM-D17)", async () => {
@@ -357,6 +368,15 @@ step("DEV-R7: create-vm creates the test project's VM from the newest base image
   if (existsSync(PUSH_KEY)) assert.ok(!authorized.includes(keyOf(PUSH_KEY)));
 });
 
+step("HRLY-R8: vm-log-key copies the new test VM's pinned host key, then --check finds everything in place", () => {
+  assertRan(script("vm-log-key", project.name), "vm-log-key");
+  const check = script("vm-log-key", project.name, "--check");
+  assertRan(check, "vm-log-key --check");
+  assert.match(check.stdout, /key: 256 SHA256:/);
+  const pin = vmPaths(parsePoolPath(virsh("pool-dumpxml", config.libvirtPool).stdout), project.name).knownHosts;
+  assert.equal(sudo(["cat", logKeyPaths(project.name).knownHosts]).stdout, readFileSync(pin, "utf8"));
+});
+
 step("DEV-R7: authorize-vm lets the test VM's push key reach the gate, and a second run plans nothing", () => {
   assertRan(script("authorize-vm", project.name), "authorize-vm");
   assertNothingToDo("authorize-vm", [project.name]);
@@ -367,8 +387,13 @@ step("DEV-R7: authorize-vm lets the test VM's push key reach the gate, and a sec
   if (existsSync(PUSH_KEY)) assert.ok(!authorized.stdout.includes(readFileSync(PUSH_KEY, "utf8").split(" ")[1]), "the dev VM's push key is in the copy");
 });
 
+// HRLY-R9: what provision-vm prints for its log-key steps (pinned by provision-vm-plan.test.mjs).
+const LOG_KEY_STEPS = /nbs\/log-serve|nbs-log-copy:/;
+let firstProvision = "";
+
 step("DEV-R7: provision-vm clones the project in the test VM from the bare repo, and stops only at the Claude login", () => {
   const result = asUser("provision-vm", project.name);
+  firstProvision = result.stdout;
   // No Claude login in a test VM: provision-vm still exits 0, every step done but that one.
   assertRan(result, "provision-vm");
   assert.match(result.stdout, /^Provisioned, except the Claude login/m, result.stdout);
@@ -377,6 +402,75 @@ step("DEV-R7: provision-vm clones the project in the test VM from the bare repo,
   assertRan(remote, "ls-remote in the test VM");
   const main = asFactory("git", `--git-dir=${bareRepo}`, "rev-parse", "refs/heads/main");
   assert.equal(remote.stdout.split(/\s/)[0], main.stdout.trim());
+});
+
+// HRLY-R9: factory's own key to the test VM, as the hourly copy uses it: named key and known_hosts, nothing else.
+const logKeySsh = (key = logKeyPaths(project.name).key) => ["ssh", ...logKeySshArgs({ key, knownHostsFile: logKeyPaths(project.name).knownHosts })];
+const asFactoryToVm = (command, key) => asFactory(...logKeySsh(key), `agent@${testVm.address}`, command);
+const markedLines = () => {
+  const keys = inTestVm("cat ~/.ssh/authorized_keys");
+  assertRan(keys, "authorized_keys in the test VM");
+  return { all: keys.stdout, marked: keys.stdout.split("\n").filter((line) => line.endsWith(` nbs-log-copy:${project.name}`)) };
+};
+
+step("HRLY-R9: provision-vm authorized the log key behind nbs-log-serve; your key stays; factory copies the logs and can't read the Claude login", () => {
+  const { all, marked } = markedLines();
+  assert.ok(all.includes(readFileSync(`${USER_KEY}.pub`, "utf8").split(" ")[1]), "your key is still authorized");
+  // One key, or two while a rotation is under way (finished by the next step).
+  assert.equal(marked.length, existsSync(logKeyPaths(project.name).publishedNext) ? 2 : 1, all);
+  for (const line of marked) assert.match(line, /^from="[0-9.]+",restrict,command="\/usr\/local\/libexec\/nbs\/log-serve [a-z0-9-]+" ssh-ed25519 /);
+  assert.equal(asFactoryToVm("check").stdout.trim(), "nbs-log-serve ok");
+  const dest = asFactory("mktemp", "-d").stdout.trim();
+  try {
+    const rsh = logKeySsh().join(" ");
+    for (const module of ["agent-workflow-logs", "claude-projects", "director"]) {
+      assertRan(asFactory("rsync", "--recursive", "--times", "--rsh", rsh, `agent@${testVm.address}::${module}/`, `${dest}/${module}/`), `rsync of ${module} as factory`);
+    }
+    // HRLY-D7, S6-F1: the sender's form is refused; a path or a merge rule climbing out of a module brings nothing.
+    assert.notEqual(asFactory("rsync", "--recursive", "--rsh", rsh, `agent@${testVm.address}:.claude/`, `${dest}/sender/`).status, 0, "the sender's form was served");
+    asFactory("rsync", "--recursive", "--rsh", rsh, `agent@${testVm.address}::claude-projects/../`, `${dest}/climb/`);
+    asFactory("rsync", "--recursive", "--rsh", rsh, "--filter=dir-merge /home/agent/.claude/.credentials.json", `agent@${testVm.address}::claude-projects/`, `${dest}/merge/`);
+    const leaked = asFactory("find", dest, "(", "-name", ".credentials.json", "-o", "-name", "nbs_push", "-o", "-name", "settings.json", ")");
+    assert.equal(leaked.stdout.trim(), "", "a file from outside the three folders was copied");
+    assert.notEqual(asFactoryToVm("cat .claude/.credentials.json").status, 0, "factory ran a command of its own");
+    assert.notEqual(asFactory(...logKeySsh(), "-t", `agent@${testVm.address}`).status, 0, "factory got a shell");
+  } finally {
+    asFactory("rm", "-rf", "--", dest);
+  }
+  // The test VM is new at each run: its first provision-vm installed both; a second one plans neither.
+  assert.match(firstProvision, LOG_KEY_STEPS, "the first provision-vm printed no log-key step");
+  const again = asUser("provision-vm", project.name, "--dry-run");
+  assertRan(again, "provision-vm --dry-run");
+  assert.doesNotMatch(again.stdout, LOG_KEY_STEPS, again.stdout);
+});
+
+step("HRLY-R8, HRLY-D6: a key rotation never locks factory out: both keys during it, then only the new one", () => {
+  const keys = logKeyPaths(project.name);
+  const rotate = () => script("vm-log-key", project.name, "--rotate");
+  const provision = () => assertRan(asUser("provision-vm", project.name), "provision-vm");
+  // One left under way by an earlier run (or by hand): finish it first.
+  if (sudo(["test", "-e", keys.nextKey]).status === 0) {
+    provision();
+    assertRan(rotate(), "vm-log-key --rotate (finishing)");
+    provision();
+  }
+  const old = readFileSync(keys.published, "utf8").split(" ")[1];
+  assertRan(rotate(), "vm-log-key --rotate (first run)");
+  const next = readFileSync(keys.publishedNext, "utf8").split(" ")[1];
+  const early = rotate();
+  assert.notEqual(early.status, 0, "promoted before provision-vm authorized the new key");
+  assert.equal(readFileSync(keys.published, "utf8").split(" ")[1], old, "the old key stays current until the new one logs in");
+  provision();
+  assert.equal(markedLines().marked.length, 2, "both keys during the rotation");
+  assertRan(rotate(), "vm-log-key --rotate (second run)");
+  assert.equal(readFileSync(keys.published, "utf8").split(" ")[1], next);
+  assert.equal(existsSync(keys.publishedNext), false);
+  provision();
+  const { marked } = markedLines();
+  assert.equal(marked.length, 1);
+  assert.ok(marked[0].includes(next) && !marked[0].includes(old), "only the new key is left");
+  assert.equal(asFactoryToVm("check").stdout.trim(), "nbs-log-serve ok");
+  assertRan(script("vm-log-key", project.name, "--check"), "vm-log-key --check");
 });
 
 // The gate refuses deletions: factory removes the test branches locally, this run's and any an earlier one left.

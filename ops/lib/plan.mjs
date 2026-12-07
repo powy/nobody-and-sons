@@ -17,7 +17,8 @@ export const combinePlans = (...plans) => ({
   notes: plans.flatMap((plan) => plan.notes ?? []),
 });
 
-const octal = (mode) => mode.toString(8);
+/** A file mode as octal digits (`644`). */
+export const octal = (mode) => mode.toString(8);
 const ownership = ({ owner, group, mode }) => `${owner}:${group} ${octal(mode)}`;
 
 /**
@@ -146,8 +147,34 @@ export const describeAction = (action) => {
       return `write ${action.path} in ${action.name} (keeps agent's SSH) and ${action.socketPath} (ReusePort), check the SSH settings with sshd -t, then restart its SSH server`;
     case "testHostMarker":
       return `mark ${action.name} as a test host: ${action.path}`;
+    case "installLogServe":
+      return `install the log copy's read-only command ${action.path} and its rsync settings ${action.configPath} in ${action.name} (root)`;
+    case "authorizeLogKeys":
+      return action.lines.length
+        ? `authorize the factory's log key in ${action.name}: ${action.lines.length} line(s) marked ${action.comment}, forced to the read-only command (other authorized keys kept)`
+        : `remove the factory's log-key lines marked ${action.comment} from ${action.name}: no key is published (other authorized keys kept)`;
     case "checkClaude":
       return `prove Claude works in ${action.name} with one tiny headless call (${action.script})`;
+    case "generateKey":
+      return `make a new SSH key as factory: ssh-keygen -t ed25519 -N '' -C ${action.comment} -f ${action.path}`;
+    case "writeAsFactory":
+      return `write ${action.path} as factory (mode ${octal(action.mode)}), a copy of ${action.from}`;
+    case "publishKey":
+      return `publish the public half ${action.source} as ${action.target} (root:root 644), for provision-vm`;
+    case "testLogin":
+      return `log into ${action.name} (${action.address}) as factory with ${action.key} alone, its host key from ${action.knownHostsFile}: the VM must answer the check`;
+    case "promoteKey":
+      return `make ${action.from} the current key, as factory: rename it to ${action.to}, then its .pub; the old key is gone`;
+    case "finishPromote":
+      return `finish an interrupted key rotation, as factory: rename ${action.from} to ${action.to}`;
+    case "makeDirAsFactory":
+      return `create directory ${action.path} as factory (mode ${octal(action.mode)})`;
+    case "chmodAsFactory":
+      return `fix ${action.path} as factory: mode ${octal(action.from)} → ${octal(action.mode)}`;
+    case "removeFile":
+      return `delete ${action.path}`;
+    case "removeTreeAsFactory":
+      return `delete the folder ${action.path} and everything in it, as factory`;
     case "publishImage":
       return `if the status disk says ${action.successMarker}: flatten into ${action.target} (read-only) with ${action.manifestPath}, refresh pool ${action.pool}`;
     default:

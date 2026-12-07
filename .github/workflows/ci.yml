@@ -4,6 +4,9 @@ name: CI
 # Only the unit tests: the integration and test-host tests need a VM (AGENTS.md, Checks).
 on:
   pull_request:
+    # edited: a stacked PR retargeted to main (its parent merged) gets no other event, and the
+    # merge queue waits for these checks on the new base.
+    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
 

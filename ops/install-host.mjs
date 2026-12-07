@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Prepares this machine for the factory (spec docs/specs/HOST-host-install.md, HOST-S2):
 // prerequisites, the factory's Node in /opt/nbs, the `factory` account, the root folder;
-// and the VMs' access to the host: the gate's git-shell commands, the SSH server on libvirt's bridge (VM-R6, VM-Q7).
+// and the VMs' access to the host: the gate's git-shell commands, the SSH server on libvirt's bridge (VM-R6, VM-Q7);
+// each project's log key (HRLY-R8, ops/vm-log-key.mjs) and the hourly service (HRLY-R5).
 // Safe to run again: it plans only what is missing or wrong.
 //
 // Usage: node ops/install-host.mjs [--host <name>] [--dry-run]
@@ -21,7 +22,9 @@ import { observeLibvirtPool } from "./lib/libvirt-pool-io.mjs";
 import { NODE_BASE_DESIRED, hostPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
 import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK } from "./lib/layout.mjs";
 import { LIBVIRT_URI, tool } from "./lib/libvirt.mjs";
-import { combinePlans, formatPlan } from "./lib/plan.mjs";
+import { combinePlans, emptyPlan, formatPlan } from "./lib/plan.mjs";
+import { observeVmLogKey } from "./lib/vm-log-key.mjs";
+import { planVmLogKey, planVmLogKeyFolders } from "./lib/vm-log-key-plan.mjs";
 import { parseOsRelease, parseShells } from "./lib/system-files.mjs";
 import { GIT_SHELL_COMMANDS_DIR, SSHD_CONFIG_PATH, SSH_SERVER_DIRS, SSH_SOCKET_DROPIN_PATH, gateCommandFiles } from "./lib/vm-access-plan.mjs";
 
@@ -77,8 +80,7 @@ const observeSsh = (accounts) => ({
   paths: Object.fromEntries(SSH_SERVER_DIRS.map((path) => [path, observePath(path, accounts)])),
 });
 
-const observeHost = (config) => {
-  const accounts = readAccounts();
+const observeHost = (config, accounts) => {
   const release = nodeReleasePaths(config, process.arch);
   const gateSource = readFileSync(GATE_SOURCE, "utf8");
   const pathsToObserve = [NODE_BASE_DESIRED.path, parentOf(config.root), ...hostPaths(config.root).map((desired) => desired.path), release.bin];
@@ -135,6 +137,18 @@ const observeHourly = () => {
   };
 };
 
+// HRLY-F3: the folders all projects share, planned once. HRLY-D8: a project whose key can't be put right is a note,
+// not a stop: the rest of the host (and the other projects' keys) must not wait on it.
+const planLogKeys = (config, accounts) => {
+  const facts = config.projects.map((project) => observeVmLogKey(config, project.name, { accounts }));
+  const perProject = facts.map((projectFacts) => {
+    const plan = planVmLogKey(config, projectFacts, "ensure", { withFolders: false });
+    const name = projectFacts.projectName;
+    return plan.stops.length ? { ...emptyPlan(), notes: plan.stops.map((stop) => `vm-log-key ${name} left as it is: ${stop}; then run sudo node ops/vm-log-key.mjs ${name}`) } : plan;
+  });
+  return combinePlans(facts.length ? planVmLogKeyFolders(facts[0]) : emptyPlan(), ...perProject);
+};
+
 const main = async () => {
   const commandLine = parseCommandLine(process.argv.slice(2));
   if (!commandLine.ok || commandLine.help) {
@@ -147,9 +161,10 @@ const main = async () => {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
     return 1;
   }
-  const observed = { ...observeHost(loaded.config), libvirtPool: observeLibvirtPool(loaded.config.libvirtPool, readAccounts(), { dryRun: commandLine.dryRun }) };
-  // HRLY-R5: the hourly service comes after everything it needs (factory, its Node, the root folder).
-  const plan = combinePlans(planInstallHost(loaded.config, observed), planHourlyService(loaded.config, REPO_DIR, observeHourly()));
+  const accounts = readAccounts();
+  const observed = { ...observeHost(loaded.config, accounts), libvirtPool: observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun }) };
+  // HRLY-R8: each project's log key once factory exists; HRLY-R5: the hourly service after everything it needs.
+  const plan = combinePlans(planInstallHost(loaded.config, observed), planLogKeys(loaded.config, accounts), planHourlyService(loaded.config, REPO_DIR, observeHourly()));
   console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
   if (plan.stops.length) return 1;
   if (commandLine.dryRun || !plan.actions.length) return 0;
