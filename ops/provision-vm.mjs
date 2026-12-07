@@ -157,7 +157,8 @@ const applyAction = async (action, logFile) => {
     case "installLogServe":
     case "authorizeLogKeys":
     case "writeManagedSettings":
-    case "removeBlockReads": {
+    case "removeBlockReads":
+    case "writeDefaultGoals": {
       const { status } = await inVm(action, logFile);
       if (status !== 0) throw new Error(`${action.type} failed in ${action.name} (exit ${status})`);
       return "done";

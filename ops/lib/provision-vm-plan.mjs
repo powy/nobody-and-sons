@@ -10,6 +10,7 @@ import { HOST_ALIAS, vmName, vmSshOptions } from "./vm-content.mjs";
 import { LOG_SERVE_CONFIG_PATH, LOG_SERVE_PATH, logKeyAuthorizedLines, logServeConfig, logServeScript } from "./log-serve.mjs";
 import { MANAGED_SETTINGS } from "./base-image-content.mjs";
 import { GUARD_CHECK_COMMAND, GUARD_DECISIONS, removeBlockReadsCommand } from "./vm-claude-settings.mjs";
+import { goalsPath, writeDefaultGoalsScript } from "./director-goals.mjs";
 import { keyComment, logKeyPaths } from "./vm-log-key-plan.mjs";
 
 export const REQUIRED_TOOLS = ["virsh", "ssh", "ssh-keygen", "ssh-add", "rsync"];
@@ -45,6 +46,7 @@ const TIMEOUT_MINUTES = {
   authorizeLogKeys: 1,
   writeManagedSettings: 1,
   removeBlockReads: 1,
+  writeDefaultGoals: 1,
 };
 
 /** DEV-R4: what a test-host VM needs to run the factory's scripts (x86 hosts: qemu-system-x86). */
@@ -171,6 +173,8 @@ export const probeScript = ({ project, hostAddress, testHost = false }) =>
     `echo "kit=$(yn test -f "$r/AGENTS.md")"`,
     ...logCopyProbeLines(project),
     ...claudeSettingsProbeLines(),
+    // VM-R12: the director's goals.md, a link counted as there (never written through).
+    `echo "director-goals=$(yn sh -c '[ -e "$HOME/director/${project}/goals.md" ] || [ -L "$HOME/director/${project}/goals.md" ]')"`,
     ...(testHost ? testHostProbeLines() : []),
   ].join("\n");
 
@@ -218,7 +222,7 @@ const testHostProbeLines = () => [
   `echo "th-marker=$(yn test -f ${TEST_HOST_MARKER})"`,
 ];
 
-const PROBE_BOOLEANS = { repo: "repo", "mise-config": "miseConfig", "mise-missing": "miseMissing", kit: "kit", "claude-block-reads": "claudeBlockReads" };
+const PROBE_BOOLEANS = { repo: "repo", "mise-config": "miseConfig", "mise-missing": "miseMissing", kit: "kit", "claude-block-reads": "claudeBlockReads", "director-goals": "directorGoals" };
 /** HRLY-R9, VM-R11: hashes from the probe. */
 const PROBE_HASHES = { "log-serve": "logServe", "log-keys": "logKeys", "claude-managed": "claudeManaged" };
 const HASH_VALUE = /^[0-9a-f]{64}$/;
@@ -353,6 +357,7 @@ export const planProvisionVm = (config, facts) => {
   const logCopy = planLogCopy(facts);
   if (logCopy.stops.length) return { ...emptyPlan(), stops: logCopy.stops };
   const settings = planClaudeSettings(facts);
+  const goals = planDefaultGoals(facts);
   const checkout = planCheckout(config, project, facts);
   // On a test host, a checkout problem skips only the checkout steps (DEV-D3): the test-host steps don't depend on it,
   // and the checkout is left as it is, as VM-R7 requires. A plain VM stops, as before.
@@ -360,8 +365,8 @@ export const planProvisionVm = (config, facts) => {
   if (checkout.problem && !skipped) return { ...emptyPlan(), stops: [checkout.problem] };
   return {
     ...emptyPlan(),
-    actions: [...testHost.actions, ...logCopy.actions, ...settings.actions, ...(skipped ? [] : checkout.actions), vmAction("checkClaude", facts, { script: `claude -p 'Reply with the single word OK.'` })],
-    notes: [...testHost.notes, ...logCopy.notes, ...settings.notes, ...(skipped ? [`checkout steps skipped: ${checkout.problem}`] : checkout.notes)],
+    actions: [...testHost.actions, ...logCopy.actions, ...settings.actions, ...goals.actions, ...(skipped ? [] : checkout.actions), vmAction("checkClaude", facts, { script: `claude -p 'Reply with the single word OK.'` })],
+    notes: [...testHost.notes, ...logCopy.notes, ...settings.notes, ...goals.notes, ...(skipped ? [`checkout steps skipped: ${checkout.problem}`] : checkout.notes)],
   };
 };
 
@@ -382,6 +387,16 @@ const planClaudeSettings = (facts) => {
       ...(probe.claudeBlockReads ? [vmAction("removeBlockReads", facts, { path: `${AGENT_HOME}/.claude/settings.json`, script: removeBlockReadsCommand(`${AGENT_HOME}/.claude/settings.json`) })] : []),
     ],
     notes: guard,
+  };
+};
+
+/** VM-R12: the director's default goals.md when there is none, written as agent; the user's is never touched. */
+const planDefaultGoals = (facts) => {
+  const project = facts.projectName;
+  if (facts.probe.directorGoals) return { actions: [], notes: [] };
+  return {
+    actions: [vmAction("writeDefaultGoals", facts, { path: goalsPath(project), script: writeDefaultGoalsScript(project) })],
+    notes: [`write the director's goals in ${vmName(project)}:~/director/${project}/goals.md (the default written here has none: the director has nothing to do until then)`],
   };
 };
 

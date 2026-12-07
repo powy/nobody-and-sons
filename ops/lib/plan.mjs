@@ -150,6 +150,8 @@ export const describeAction = (action) => {
       return `write ${action.path} in ${action.name} (keeps agent's SSH) and ${action.socketPath} (ReusePort), check the SSH settings with sshd -t, then restart its SSH server`;
     case "testHostMarker":
       return `mark ${action.name} as a test host: ${action.path}`;
+    case "writeDefaultGoals":
+      return `write the director's default ${action.path} in ${action.name} (no goal yet; never over an existing file)`;
     case "writeManagedSettings":
       return `write Claude's managed settings ${action.path} in ${action.name} (root, 644): no permission prompts, unattended`;
     case "removeBlockReads":
