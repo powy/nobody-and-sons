@@ -1,0 +1,109 @@
+// Integration test of one hourly pass (spec docs/specs/HRLY-hourly-service.md, HRLY-S1): a scratch root with a
+// project's mailbox (a bare repo with branches made here), the pass run as this user (the factory check is the
+// script's, ops/hourly.mjs). Prerequisite: git. Changes nothing outside the scratch folder.
+// Run: node --test "ops/**/*.integration.mjs"
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { runPass } from "./hourly-pass.mjs";
+
+let scratch;
+let config;
+const lines = [];
+const say = (line) => lines.push(line);
+
+before(() => {
+  scratch = mkdtempSync(join(tmpdir(), "nbs-hourly-"));
+  const root = join(scratch, "srv");
+  execFileSync("mkdir", ["-p", join(root, "index")]);
+  const work = join(scratch, "work");
+  // Every commit at a fixed time: the queue sorts by committer date (HRLY-R4, %ct), never by chance.
+  let commitDate = {};
+  const git = (...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t.invalid", "-c", "init.defaultBranch=main", ...args], { cwd: work, encoding: "utf8", env: { ...process.env, ...commitDate } });
+  execFileSync("mkdir", ["-p", work]);
+  git("init", "--quiet");
+  commitDate = { GIT_COMMITTER_DATE: "2026-11-30T10:00:00Z", GIT_AUTHOR_DATE: "2026-11-30T10:00:00Z" };
+  git("commit", "--quiet", "--allow-empty", "-m", "init");
+  git("switch", "--quiet", "-c", "feat/old");
+  execFileSync("mkdir", ["-p", join(work, "docs/reports/A")]);
+  writeFileSync(join(work, "docs/reports/A/S1_x.md"), "# report\n");
+  writeFileSync(join(work, "docs/reports/A/diagram.png"), "not a report\n");
+  git("add", "--all");
+  commitDate = { GIT_COMMITTER_DATE: "2026-12-01T10:00:00Z", GIT_AUTHOR_DATE: "2026-12-01T10:00:00Z" };
+  git("commit", "--quiet", "-m", "feat: old | <b>");
+  git("switch", "--quiet", "main");
+  git("switch", "--quiet", "-c", "fix/merged");
+  git("switch", "--quiet", "main");
+  git("switch", "--quiet", "-c", "feat/new");
+  commitDate = { GIT_COMMITTER_DATE: "2026-12-02T10:00:00Z", GIT_AUTHOR_DATE: "2026-12-02T10:00:00Z" };
+  git("commit", "--quiet", "--allow-empty", "-m", "feat: new");
+  // A branch with no history in common with main: its reports are still listed.
+  git("switch", "--quiet", "--orphan", "feat/orphan");
+  execFileSync("mkdir", ["-p", join(work, "docs/reports/A")]);
+  writeFileSync(join(work, "docs/reports/A/S9_orphan.md"), "# orphan\n");
+  git("add", "docs/reports/A/S9_orphan.md");
+  git("commit", "--quiet", "-m", "feat: orphan");
+  git("switch", "--quiet", "main");
+  // A commit date no Date can hold, as a hostile VM could push (risk review, HRLY-R3).
+  const tree = git("rev-parse", "main^{tree}").trim();
+  const parent = git("rev-parse", "main").trim();
+  const forged = `tree ${tree}\nparent ${parent}\nauthor t <t@t.invalid> 99999999999999999 +0000\ncommitter t <t@t.invalid> 99999999999999999 +0000\n\nfeat: from the far future\n`;
+  writeFileSync(join(scratch, "forged"), forged);
+  const commit = execFileSync("git", ["hash-object", "-t", "commit", "-w", "--literally", join(scratch, "forged")], { cwd: work, encoding: "utf8" }).trim();
+  git("update-ref", "refs/heads/feat/future", commit);
+  execFileSync("git", ["clone", "--quiet", "--bare", work, join(root, "shop.git")]);
+  config = { hostName: "box", root, projects: [{ name: "shop" }, { name: "gone" }] };
+});
+after(() => rmSync(scratch, { recursive: true, force: true }));
+
+test("HRLY-R4: a pass writes to-review.md from the mailboxes: waiting branches, oldest first, with their reports", async () => {
+  const status = await runPass(config, { dryRun: false, say, now: new Date("2026-12-04T15:00:00Z") });
+  const text = readFileSync(join(config.root, "index", "to-review.md"), "utf8");
+  assert.match(text, /## shop/);
+  assert.ok(text.indexOf("feat/old") < text.indexOf("feat/new"), text);
+  assert.doesNotMatch(text, /fix\/merged/);
+  assert.match(text, /feat: old \\\| &lt;b&gt;/);
+  assert.match(text, /docs\/reports\/A\/S1_x\.md/);
+  assert.doesNotMatch(text, /diagram\.png/);
+  assert.match(text, /^\| feat\/orphan \| 1 \|.*docs\/reports\/A\/S9_orphan\.md/m);
+  assert.match(text, /^\| feat\/future \| 1 \| \? \|/m);
+  // HRLY-R3: a project without a mailbox is reported, the pass goes on, and ends with 1.
+  assert.match(text, /## gone\n\nCould not be read/);
+  assert.equal(status, 1);
+  assert.equal(readdirSync(join(config.root, "index")).filter((name) => name !== "to-review.md").length, 0, "a temporary file was left");
+  assert.equal(existsSync(join(config.root, "hourly.lock")), false, "the lock was left");
+});
+
+test("HRLY-R1: a dry run prints the queue and writes nothing", async () => {
+  rmSync(join(config.root, "index", "to-review.md"));
+  lines.length = 0;
+  await runPass(config, { dryRun: true, say, now: new Date() });
+  assert.equal(existsSync(join(config.root, "index", "to-review.md")), false);
+  assert.equal(existsSync(join(config.root, "hourly.lock")), false, "a dry run took the lock");
+  assert.match(lines.join("\n"), /## shop/);
+});
+
+test("HRLY-R2: a pass finding a live lock stops with 0, names it, and writes nothing", async () => {
+  const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+  const stat = readFileSync(`/proc/${process.pid}/stat`, "utf8");
+  const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  writeFileSync(join(config.root, "hourly.lock"), JSON.stringify({ bootId, pid: process.pid, start, started: "2026-12-04T14:00:00Z" }));
+  lines.length = 0;
+  const status = await runPass(config, { dryRun: false, say, now: new Date() });
+  assert.equal(status, 0);
+  assert.match(lines.join("\n"), new RegExp(`${process.pid}`));
+  assert.equal(existsSync(join(config.root, "index", "to-review.md")), false);
+  // Not this pass's: left as it was.
+  assert.equal(existsSync(join(config.root, "hourly.lock")), true);
+  rmSync(join(config.root, "hourly.lock"));
+});
+
+test("HRLY-R2: a stale lock (its process gone) is replaced, and the pass runs", async () => {
+  writeFileSync(join(config.root, "hourly.lock"), JSON.stringify({ bootId: "another-boot", pid: 4242, start: "x", started: "2026-12-01T00:00:00Z" }));
+  await runPass(config, { dryRun: false, say, now: new Date() });
+  assert.equal(existsSync(join(config.root, "index", "to-review.md")), true);
+  assert.equal(existsSync(join(config.root, "hourly.lock")), false);
+});
