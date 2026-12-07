@@ -3,6 +3,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { LEFTOVER_GIT_FILES } from "./copy-filters.mjs";
 import { parseDomainAddress } from "./create-vm-plan.mjs";
 import { MAX_USAGE_BYTES, parseUsage, planVmCopy } from "./hourly-copy.mjs";
 import { LOCK_FILE, lockHolder } from "./hourly-plan.mjs";
@@ -215,8 +216,8 @@ const observeCopy = ({ root, project, keysDir, stamp }) => {
       freeBytes: freeBytes(root, archive),
       historyExists: existsSync(historyDir(archive, stamp)),
       existingDirs: LOG_MODULES(project).map(({ to }) => `${archive}/${to}`).filter((dir) => existsSync(dir)),
-      // VM-Q8: a link counts too (lstat, never followed).
-      gitConfigCopied: pathExists(join(archive, "state", ".git", "config")),
+      // VM-Q8: any of git's command files left by an older copy; a link counts too (lstat, never followed).
+      gitConfigCopied: LEFTOVER_GIT_FILES.some((name) => pathExists(join(archive, "state", ".git", name))),
     },
   };
 };

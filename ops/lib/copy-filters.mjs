@@ -12,23 +12,34 @@ const DIRECTOR_REPO_RULES = [
   "+ /.git/",
   "- /.git/config",
   "- /.git/config.worktree",
-  "- /.git/hooks/",
-  "- /.git/info/",
-  "- /.git/modules/",
-  "- /.git/worktrees/",
+  // "***": the folder and everything in it, so a sender listing a file without its folder is refused too.
+  "- /.git/hooks/***",
+  "- /.git/info/***",
+  "- /.git/modules/***",
+  "- /.git/worktrees/***",
+  // An unfinished rebase or cherry-pick: `git status` would invite `--continue`, which runs its exec lines.
+  "- /.git/rebase-merge/***",
+  "- /.git/rebase-apply/***",
+  "- /.git/sequencer/***",
   "- /.git/commondir",
   "- /.git/objects/info/alternates",
   "- /.git/objects/info/http-alternates",
   "+ /.git/HEAD",
 ];
 
-/** Every other `.git` (a file or a folder, at any depth), and every file named HEAD: without one, git sees no repo. */
-const NO_REPO_RULES = ["- .git", "- HEAD"];
+/**
+ * Every other `.git` (a file or a folder, at any depth), and every file named HEAD: without one, git sees no repo.
+ * Work-tree files that point git at the user's own filters and diff tools (`.gitattributes`, `.lfsconfig`) too.
+ */
+const NO_REPO_RULES = ["- .git", "- HEAD", "- .gitattributes", "- .lfsconfig"];
 
 /** VM-Q8: rsync's --filter arguments for one copied folder; `directorRepo` for the director's folder (VM-R14). */
 export const receiverFilterArgs = ({ directorRepo }) =>
   [...(directorRepo ? DIRECTOR_REPO_RULES : []), ...NO_REPO_RULES].map((rule) => `--filter=${rule}`);
 
-/** VM-Q8: the note for a folder that already holds a VM-written git config, copied before these rules. */
+/** VM-Q8: the director repo's files, under `state/.git/`, that copies made before these rules may have left. */
+export const LEFTOVER_GIT_FILES = ["config", "config.worktree", "hooks", "info", "modules", "worktrees", "commondir", "objects/info/alternates"];
+
+/** VM-Q8: the note for a folder that already holds VM-written git files, copied before these rules. */
 export const copiedGitConfigNote = (path) =>
-  `${path} was copied from the VM before git's command files were left out: never run git in that folder (move or delete that file by hand)`;
+  `${path} (or another of git's command files) was copied from the VM before they were left out: never run git in that folder until you remove them by hand (${LEFTOVER_GIT_FILES.join(", ")})`;

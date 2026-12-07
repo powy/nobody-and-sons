@@ -9,6 +9,7 @@ import { homedir, hostname } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { LEFTOVER_GIT_FILES } from "./lib/copy-filters.mjs";
 import { parsePoolPath } from "./lib/base-image-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { vmPaths } from "./lib/create-vm-plan.mjs";
@@ -87,8 +88,8 @@ const observe = (config, commandLine, stamp) => {
     existingDirs: pullSources(commandLine.project)
       .map((source) => `${destPath}/${source.to}`)
       .filter((dir) => existsSync(dir)),
-    // VM-Q8: a link counts too (lstat, never followed).
-    gitConfigCopied: pathExists(join(destPath, "state", ".git", "config")),
+    // VM-Q8: any of git's command files left by an older copy; a link counts too (lstat, never followed).
+    gitConfigCopied: LEFTOVER_GIT_FILES.some((name) => pathExists(join(destPath, "state", ".git", name))),
   };
 };
 
