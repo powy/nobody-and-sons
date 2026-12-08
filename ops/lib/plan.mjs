@@ -74,6 +74,12 @@ export const describeAction = (action) => {
       return `set the login shell of ${action.name} to ${action.shell}`;
     case "appendLine":
       return `add ${action.line} to ${action.path}`;
+    case "renamePath":
+      return `move ${action.from} to ${action.to} (a rename: same filesystem)`;
+    case "copyTree":
+      return `copy ${action.from} into ${action.to}, keeping owners and modes (cp -a)`;
+    case "checkCopy":
+      return `check ${action.to} against ${action.from} (kinds, sizes, owners, modes${action.git ? "; git fsck as factory" : ""})`;
     case "labelFolder":
       return `label ${action.path} for VM disks (SELinux): semanage fcontext -a -t ${action.seType} '${fcontextSpec(action.path)}'; restorecon -R ${action.path}`;
     case "definePool":

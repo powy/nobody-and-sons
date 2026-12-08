@@ -1,0 +1,91 @@
+#!/usr/bin/env node
+// Moves one project's mailbox and archive from the old layout into its workspace (spec docs/specs/WS-workspaces.md,
+// WS-R10, WS-S5a): a rename on one filesystem; across filesystems a copy, its check, then a rename, the old copy left
+// for the user. Stops before any change while the project's VM runs or the hourly pass does. Safe to run again.
+// migrate-workspaces runs it through sudo for each project (WS-S5b).
+//
+// Usage: node ops/move-workspace.mjs <project> [--host <name>] [--dry-run]
+//   With sudo: sudo /opt/nbs/node/bin/node ops/move-workspace.mjs <project>
+import { execFileSync } from "node:child_process";
+import { hostname } from "node:os";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { findProject, workspaceFolders } from "./lib/add-project-plan.mjs";
+import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
+import { applyPlan, isRoot, observePath, readAccounts } from "./lib/host.mjs";
+import { readInstanceRecord } from "./lib/instance-record-io.mjs";
+import { LIBVIRT_URI } from "./lib/layout.mjs";
+import { applyMoveAction, observeMoves } from "./lib/move-workspace-io.mjs";
+import { planMoveProject } from "./lib/move-workspace-plan.mjs";
+import { formatPlan } from "./lib/plan.mjs";
+import { vmName } from "./lib/vm-content.mjs";
+
+const USAGE = "Usage: node ops/move-workspace.mjs <project> [--host <name>] [--dry-run]";
+
+const parseCommandLine = (args) => {
+  try {
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { host: { type: "string" }, "dry-run": { type: "boolean" }, help: { type: "boolean", short: "h" } } });
+    if (values.help) return { ok: true, help: true };
+    if (positionals.length !== 1) return { ok: false, error: "expected exactly one project name" };
+    return { ok: true, project: positionals[0], host: values.host, dryRun: Boolean(values["dry-run"]), help: false };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+};
+
+/** The VM's state as virsh names it, or null when there is none (or libvirt can't be asked). */
+const vmState = (project) => {
+  try {
+    return execFileSync("virsh", ["--connect", LIBVIRT_URI, "domstate", vmName(project)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
+  } catch {
+    return null;
+  }
+};
+
+const hourlyActive = () => {
+  try {
+    return execFileSync("systemctl", ["is-active", "nbs-hourly.service"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() === "active";
+  } catch {
+    return false;
+  }
+};
+
+const observe = (config, project) => {
+  const accounts = readAccounts();
+  return {
+    passwd: accounts.passwd,
+    paths: Object.fromEntries(workspaceFolders(config, project).map((path) => [path, observePath(path, accounts)])),
+    instanceRecord: readInstanceRecord(accounts),
+    vmState: vmState(project),
+    hourlyActive: hourlyActive(),
+    moves: observeMoves(config, project),
+  };
+};
+
+const main = async () => {
+  const commandLine = parseCommandLine(process.argv.slice(2));
+  if (!commandLine.ok || commandLine.help) {
+    console.error(commandLine.ok ? USAGE : `${commandLine.error}\n${USAGE}`);
+    return commandLine.ok ? 0 : 2;
+  }
+  const hostName = hostNameFrom(commandLine.host, hostname());
+  const loaded = loadConfig(fileURLToPath(new URL("../config/", import.meta.url)), hostName);
+  if (!loaded.ok) {
+    console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
+    return 1;
+  }
+  const found = findProject(loaded.config, commandLine.project);
+  // Only a declared project is observed: its name was checked when the config was parsed.
+  const plan = found.ok ? planMoveProject(loaded.config, found.project.name, observe(loaded.config, found.project.name)) : found.plan;
+  console.log(formatPlan(`move-workspace ${commandLine.project}: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
+  if (plan.stops.length) return 1;
+  if (commandLine.dryRun || !plan.actions.length) return 0;
+  if (!isRoot()) {
+    console.error("\nRun it with sudo to apply this plan (or add --dry-run). Nothing was changed.");
+    return 1;
+  }
+  console.log("");
+  return (await applyPlan(plan.actions, (action) => applyMoveAction(action))) ? 0 : 1;
+};
+
+process.exitCode = await main();

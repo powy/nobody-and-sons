@@ -9,14 +9,13 @@ import { accessSync, constants, readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { findProject, hasMainRef, planAddProject } from "./lib/add-project-plan.mjs";
+import { findProject, hasMainRef, planAddProject, workspaceFolders } from "./lib/add-project-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { applyPlan, isRoot, observePath, readAccounts, readFileText, run } from "./lib/host.mjs";
 import { factoryPaths, instanceFolder, oldLayoutNote, projectPaths, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { parseGitConfigList } from "./lib/system-files.mjs";
 import { readInstanceRecord } from "./lib/instance-record-io.mjs";
-import { parentsOf } from "./lib/workspace-check.mjs";
 
 const USAGE = "Usage: node ops/add-project.mjs <project> [--host <name>] [--dry-run]";
 
@@ -43,13 +42,6 @@ const readGitConfig = (repo) => {
   }
   // --file reads that file only: no safe.directory check, no other user's config.
   return parseGitConfigList(run("git", ["config", "--file", `${repo}/config`, "--list"], { capture: true }));
-};
-
-// WS-R3, R6: with workspaces.root, the workspace, its folders and every parent root checks (WS-S2b).
-const workspaceFolders = (config, projectName) => {
-  if (!usesWorkspaces(config)) return [];
-  const paths = workspacePaths(config, projectName);
-  return [...parentsOf(paths.workspace), ...parentsOf(instanceFolder(config)), paths.worktrees, paths.logs];
 };
 
 const observeProject = (config, projectName) => {
