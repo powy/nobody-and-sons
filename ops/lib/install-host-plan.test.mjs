@@ -247,3 +247,13 @@ test("HOST-R14: virsh without libvirt's daemon yet: the daemon's package is inst
   assert.ok(types(plan).includes("installPackages"));
   assert.match(plan.notes.join("\n"), /libvirt pool scald.*run install-host again/);
 });
+
+test("WS-D13 (review): with workspaces.root and no pool yet, install-host defines none: the instance's setup makes it in images/", () => {
+  const moved = { ...config, libvirtPool: "nbs", workspacesRoot: "/home/me/work" };
+  const missing = { ...installed().libvirtPool, pool: { exists: false } };
+  const plan = planInstallHost(moved, { ...installed(), libvirtPool: missing });
+  assert.equal(plan.actions.some((action) => ["definePool", "startPool", "autostartPool"].includes(action.type)), false);
+  assert.match(plan.notes.join("\n"), /nbs.*nobody-and-sons-instance\/images/);
+  assert.deepEqual(planInstallHost({ ...moved, libvirtPool: "scald" }, installed()).actions, [], "an existing pool the host names is kept as before");
+  assert.ok(types(planInstallHost({ ...config, libvirtPool: "nbs" }, { ...installed(), libvirtPool: missing })).includes("definePool"), "without the setting, as before");
+});

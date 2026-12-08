@@ -257,3 +257,8 @@ test("WS-D13 (by: user, 2026-12-08): with workspaces.root, the pool is the insta
   assert.equal(parse({ workspaces: { root: "/home/me/work" }, libvirt: { pool: "default" } }).config.libvirtPool, "default", "a host naming the defaults' pool keeps it");
   assert.equal(parse({}).config.libvirtPool, "default", "without the setting, as before (the defaults' pool)");
 });
+
+test("WS-D13 (review): libvirt.pool must be a name (a string): null or a number is refused, never read as the default", () => {
+  assert.deepEqual(parse({ workspaces: { root: "/home/me/work" }, libvirt: { pool: null } }).errors.map((error) => error.key), ["libvirt.pool"]);
+  assert.deepEqual(parse({ libvirt: { pool: 0 } }).errors.map((error) => error.key), ["libvirt.pool"]);
+});

@@ -154,7 +154,9 @@ const checkImageInputs = (merged) => [
     ? []
     : checkSection(merged, "dotfiles", (dotfiles) => (isSafeAbsolutePath(dotfiles.source) ? [] : [{ key: "dotfiles.source", reason: "must be an absolute path (letters, digits, . _ -)" }]))),
   ...checkVmSizes("vm", merged.vm, true),
-  ...checkSection(merged, "libvirt", (libvirt) => checkVersion("libvirt.pool", libvirt.pool, LIBVIRT_NAME, "default")),
+  ...checkSection(merged, "libvirt", (libvirt) =>
+    typeof libvirt.pool === "string" ? checkVersion("libvirt.pool", libvirt.pool, LIBVIRT_NAME, "default") : [{ key: "libvirt.pool", reason: "must be a pool name, like default" }],
+  ),
 ];
 
 const PROJECT_KEYS = ["github", "vm", "testHost"];

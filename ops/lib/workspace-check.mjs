@@ -34,7 +34,7 @@ export const checkTrustedFolder = (path, observed) =>
 const OTHERS_PASS = 0o001;
 
 /**
- * WS-R3, R6: factory reaches its mailbox and logs, and libvirt its disks, only by passing through the folders above
+ * WS-R3, R6: factory reaches its mailbox and logs only by passing through the folders above
  * them: every existing folder of the chain must let others pass (o+x).
  */
 export const checkTraversable = (path, observed) =>

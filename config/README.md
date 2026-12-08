@@ -33,7 +33,7 @@ Unknown keys are refused, so a typo is never silently ignored.
 | `chezmoi.version` | `"x.y.z"` | pinned | chezmoi installed in the base image to apply your dotfiles (IMG-R10). |
 | `chezmoi.sha256` | object | per architecture | SHA-256 of `chezmoi_<version>_linux_<arch>.tar.gz` by Ubuntu architecture (`amd64`, `arm64`), from the release's `chezmoi_<version>_checksums.txt` on GitHub. |
 | `dotfiles.source` | absolute path | `~/.local/share/chezmoi` of the user running the build | Your chezmoi source checkout; the image gets its committed state (`git archive HEAD`, IMG-R9). Optional, usually unset. |
-| `libvirt.pool` | name | `default` | libvirt storage pool holding the images and VM disks. Set per host (`scald` here). |
+| `libvirt.pool` | name | `default` | libvirt storage pool holding the images and VM disks. Set per host (`scald` here). With `workspaces.root` set, the pool is the instance's, `nbs`, unless the host file names one here (the defaults' value no longer applies then) ([WS-D13](../docs/specs/WS-workspaces.md)). |
 | `prune.baseImages.keepNewest` | whole number, 1–100 | `1` | Published base images `prune` keeps by age, on top of every image a VM disk uses ([PRN-R1](../docs/specs/PRN-pruning.md), PRN-D5). |
 | `prune.baseImages.buildFreeGiB` | whole number, 1–10000 | `14` | Free space a base-image build needs in the pool; short of it, the build prunes first, then stops if still short (IMG-R16). |
 | `prune.uiRuns.keepNewest` | whole number, 1–100000 | `200` | The interface's run logs `prune` keeps however old ([PRN-R5](../docs/specs/PRN-pruning.md)). |
