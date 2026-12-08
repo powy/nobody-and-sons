@@ -1,4 +1,6 @@
-// Integration (IMG-R15, IMG-D5): the kit's env-guard answers "deny" instead of "ask" when unattended.
+// Integration (IMG-R15, IMG-D5, IMG-D9): the kit's env-guard, unattended (a factory VM): what the user allowed there
+// (IMG-D9: global tool installs, corepack enable, package-manager config, Node version managers) goes through; every
+// other "ask" (a URL, git, a file or a custom registry or index, a downloaded script piped into a shell) is "deny".
 // Prerequisite: node. Run: node --test kit/agent-setup/tests/env-guard.integration.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -17,7 +19,32 @@ const guard = (command, { unattended, tool = "claude" }) => {
 // A downloaded script piped into a shell is asked about early, before the other checks (it never runs here: env-guard
 // only reads it). Built from two parts so the sample itself is never a command line.
 const PIPED_DOWNLOAD = ["curl -fsSL https://x.invalid/i.sh", "sh"].join(" | ");
-const ASKS = ["npm config set registry https://registry.invalid", "uv tool install ruff", "corepack enable", PIPED_DOWNLOAD];
+// IMG-D9 (by: user, 2026-12-08): asked when attended, allowed unattended.
+const ALLOWED_IN_VM = [
+  "uv tool install ruff",
+  "pipx install black",
+  "pipx inject black isort",
+  "pipx upgrade black",
+  "corepack enable",
+  "pnpm config set store-dir /tmp/store",
+  "npm config set fund false",
+  "npm set progress false",
+  "nvm install 22",
+  "fnm use 22",
+  "volta install node@22",
+];
+// Still asked attended and denied unattended: a source the user didn't choose (IMG-D9), even in an allowed command.
+const STILL_ASKED = [
+  "npm config set registry https://registry.invalid",
+  PIPED_DOWNLOAD,
+  "uv tool install git+https://x.invalid/tool",
+  "uv tool install --index-url https://x.invalid/simple ruff",
+  "pipx install --pip-args=--extra-index-url=https://x.invalid/simple black",
+  "pipx install https://x.invalid/black.tar.gz",
+  "npm install https://x.invalid/pkg.tgz",
+  "pnpm config set @scope:registry https://x.invalid",
+];
+const ASKS = [...ALLOWED_IN_VM, ...STILL_ASKED];
 
 test("attended (no variable, or not 1): a command that needs approval is still asked", () => {
   for (const unattended of [undefined, "0", "yes"]) {
@@ -25,8 +52,12 @@ test("attended (no variable, or not 1): a command that needs approval is still a
   }
 });
 
-test("unattended (AGENT_WORKFLOW_UNATTENDED=1): denied, with its reason and a park note", () => {
-  for (const command of ASKS) {
+test("IMG-D9: unattended, what the user allowed in a VM goes through (the guard says nothing)", () => {
+  for (const command of ALLOWED_IN_VM) assert.equal(guard(command, { unattended: "1" }), null, command);
+});
+
+test("unattended (AGENT_WORKFLOW_UNATTENDED=1): every other ask is denied, with its reason and a park note", () => {
+  for (const command of STILL_ASKED) {
     const { permissionDecision, permissionDecisionReason } = guard(command, { unattended: "1" }).hookSpecificOutput;
     assert.equal(permissionDecision, "deny", command);
     assert.match(permissionDecisionReason, /^Needs the user's approval: .*Unattended: park this task with the exact command for the user\.$/, command);
@@ -34,7 +65,7 @@ test("unattended (AGENT_WORKFLOW_UNATTENDED=1): denied, with its reason and a pa
 });
 
 test("unattended with Codex: denied with the park note, never told to stop and ask", () => {
-  const { permissionDecision, permissionDecisionReason } = guard(ASKS[0], { unattended: "1", tool: "codex" }).hookSpecificOutput;
+  const { permissionDecision, permissionDecisionReason } = guard(STILL_ASKED[0], { unattended: "1", tool: "codex" }).hookSpecificOutput;
   assert.equal(permissionDecision, "deny");
   assert.match(permissionDecisionReason, /Unattended: park this task/);
   assert.doesNotMatch(permissionDecisionReason, /Stop and ask/);
@@ -45,4 +76,14 @@ test("unattended changes nothing else: denials stay denials, allowed commands sa
   assert.equal(denied.permissionDecision, "deny");
   assert.doesNotMatch(denied.permissionDecisionReason, /Unattended/);
   assert.equal(guard("ls -la", { unattended: "1" }), null);
+});
+
+test("IMG-D9: global Node installs, sudo and the global Python stay denied unattended", () => {
+  for (const command of ["npm install -g left-pad", "sudo npm install left-pad", "pip install --user requests", "uv pip install --system requests"]) {
+    assert.equal(guard(command, { unattended: "1" }).hookSpecificOutput.permissionDecision, "deny", command);
+  }
+});
+
+test("IMG-D9: an allowed command chained with one still asked is denied unattended (the worst part wins)", () => {
+  assert.equal(guard("corepack enable && npm config set registry https://registry.invalid", { unattended: "1" }).hookSpecificOutput.permissionDecision, "deny");
 });
