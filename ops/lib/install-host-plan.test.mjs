@@ -443,6 +443,8 @@ test("PRN-R12 (S7 review): linger comes last in install-host's plan, and only fo
   const fresh = planInstallHost(config, { ...installed(), linger: false, groups: [] });
   assert.equal(fresh.actions.at(-1).type, "enableLinger");
   const odd = planInstallHost(config, { ...installed(), invokingUser: "--host=x", linger: false });
+  // A name that walks out of logind's folder makes its linger file "exist": the name is checked first.
+  assert.match(planInstallHost(config, { ...installed(), invokingUser: "../../../etc", linger: true }).notes.join("\n"), /not a plain user name/);
   assert.equal(odd.actions.some((action) => action.type === "enableLinger"), false);
   assert.match(odd.notes.join("\n"), /not a plain user name/);
 });

@@ -155,8 +155,9 @@ const USER_NAME = /^[a-z_][a-z0-9_-]*\$?$/i;
 
 const planLinger = (facts) => {
   const user = facts.invokingUser;
-  if (!user || user === "root" || facts.linger === true) return emptyPlan();
+  if (!user || user === "root") return emptyPlan();
   if (!USER_NAME.test(user)) return { ...emptyPlan(), notes: [`SUDO_USER ${JSON.stringify(user)} is not a plain user name: linger not enabled`] };
+  if (facts.linger === true) return emptyPlan();
   if (facts.linger !== false) return { ...emptyPlan(), notes: [`linger for ${user} can't be checked (no loginctl: no logind?): the prune timer then runs only while ${user} is logged in`] };
   return { ...emptyPlan(), actions: [{ type: "enableLinger", user }] };
 };
