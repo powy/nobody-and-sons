@@ -153,3 +153,46 @@ test("VM-R4, VM-R6: every action has a printed description", () => {
   ];
   for (const action of actions) assert.doesNotThrow(() => describeAction(action), action.type);
 });
+
+// ---- WS-R7, WS-S3a: with workspaces.root, the key's forced command names its mailbox ----
+const moved = { ...config, workspacesRoot: "/home/me/work" };
+const mailbox = "/home/me/work/shop-ws/development-buffer.git";
+
+test("WS-R7, WS-S3a: with the setting, the key line names the mailbox's exact path", () => {
+  const plan = planAuthorizeVm(moved, authorizeFacts);
+  assert.deepEqual(plan.actions.map((action) => action.line), [`restrict,command="git-gate shop ${mailbox}" ${PUSH_KEY}`]);
+  assert.equal(authorizedKeyLine("shop", mailbox, PUSH_KEY), `restrict,command="git-gate shop ${mailbox}" ${PUSH_KEY}`);
+});
+
+test("WS-R7, WS-S3a: an old-layout line for the project is never rewritten by authorize-vm (the migration does it): it stops", () => {
+  const plan = planAuthorizeVm(moved, { ...authorizeFacts, authorizedKeys: `${authorizedKeyLine("shop", "/srv/nbs", PUSH_KEY)}\n` });
+  assert.deepEqual(plan.actions, []);
+  assert.ok(plan.stops.length > 0);
+});
+
+test("WS-R7, WS-S3a: a mailbox path that can't be written in a forced command stops", () => {
+  const plan = planAuthorizeVm({ ...moved, workspacesRoot: "/home/me/my work" }, authorizeFacts);
+  assert.deepEqual(plan.actions, []);
+  assert.ok(plan.stops.some((stop) => stop.includes("forced command")));
+});
+
+test("WS-R7, WS-S3a: with the setting, a second run finds the mailbox line and plans nothing", () => {
+  const plan = planAuthorizeVm(moved, { ...authorizeFacts, authorizedKeys: `restrict,command="git-gate shop ${mailbox}" ${PUSH_KEY}\n` });
+  assert.deepEqual([plan.stops, plan.actions], [[], []]);
+});
+
+test("WS-R7, WS-S3a: the old-layout line's stop names the key's other restriction and says to fix it by hand or migrate", () => {
+  const plan = planAuthorizeVm(moved, { ...authorizeFacts, authorizedKeys: `${authorizedKeyLine("shop", "/srv/nbs", PUSH_KEY)}\n` });
+  assert.match(plan.stops.join("\n"), /already in .*authorized_keys.*(by hand|migrat)/);
+});
+
+test("WS-R3, WS-S3a: with the setting, the images' pool is not read: its error doesn't stop authorize-vm", () => {
+  const plan = planAuthorizeVm(moved, { ...authorizeFacts, poolError: "not found or not readable" });
+  assert.deepEqual(plan.stops, []);
+});
+
+test("WS-R7, WS-S3a: a mailbox path the gate would refuse (a folder starting with a dot) stops authorize-vm instead of locking the VM out", () => {
+  const plan = planAuthorizeVm({ ...moved, workspacesRoot: "/home/me/.nbs" }, authorizeFacts);
+  assert.deepEqual(plan.actions, []);
+  assert.ok(plan.stops.some((stop) => stop.includes("/home/me/.nbs/shop-ws/development-buffer.git")));
+});

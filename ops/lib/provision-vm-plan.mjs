@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { dirname } from "node:path";
 import { APT_OPTIONS } from "./base-image-content.mjs";
-import { AGENT, TEST_HOST_MARKER } from "./layout.mjs";
+import { AGENT, TEST_HOST_MARKER, projectPaths, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
 import { HOST_ALIAS, vmName, vmSshOptions } from "./vm-content.mjs";
 import { LOG_SERVE_CONFIG_PATH, LOG_SERVE_PATH, logKeyAuthorizedLines, logServeConfig, logServeScript } from "./log-serve.mjs";
@@ -32,6 +32,7 @@ const MISE_FILES = ["mise.toml", ".mise.toml", ".tool-versions", "mise/config.to
 /** Time limit of each step: the VM is untrusted, a stuck command must not block the run forever. */
 const TIMEOUT_MINUTES = {
   trustHost: 1,
+  setOrigin: 1,
   cloneRepo: 15,
   installRuntimes: 30,
   copyKit: 5,
@@ -135,7 +136,10 @@ const networksOverlap = (left, right) => left.base < right.base + right.size && 
 export const vmRepoDir = (project) => `${AGENT_HOME}/${project}`;
 
 /** The project's bare repo on the host, through the SSH alias create-vm writes in the VM (HOST_ALIAS, push key, factory). */
-export const cloneUrl = (root, project) => `${HOST_ALIAS}:${root}/${project}.git`;
+export const cloneUrl = (root, project) => `${HOST_ALIAS}:${projectPaths(root, project).bareRepo}`;
+
+/** WS-R7: the VM's origin: its mailbox with workspaces.root, today's bare repo otherwise. */
+export const originUrl = (config, project) => (usesWorkspaces(config) ? `${HOST_ALIAS}:${workspacePaths(config, project).mailbox}` : cloneUrl(config.root, project));
 
 /** A string as one word for a POSIX shell. */
 export const shellQuote = (text) => `'${text.replace(/'/g, `'\\''`)}'`;
@@ -331,7 +335,7 @@ export const reachChecks = (config, facts) => {
     ...(missingTools.length ? [`missing tools: ${missingTools.join(", ")} (Debian: rsync, openssh-client, libvirt-clients)`] : []),
     ...(project && !facts.domainRunning ? [`${name} is not running (virsh start ${name})`] : []),
     ...(project && facts.domainRunning && !facts.address ? [`${name} has no IPv4 address yet (virsh domifaddr ${name} --source lease)`] : []),
-    ...(facts.poolError ? [`libvirt pool ${config.libvirtPool}: ${facts.poolError} (is your user in group libvirt?)`] : []),
+    ...(facts.poolError && !usesWorkspaces(config) ? [`libvirt pool ${config.libvirtPool}: ${facts.poolError} (is your user in group libvirt?)`] : []),
     ...(project && !facts.poolError && /\s/.test(facts.knownHostsFile ?? "") ? [`${facts.knownHostsFile}: a path with spaces can't be passed to rsync's ssh`] : []),
     ...(project && !facts.poolError && !facts.knownHostsExists ? [`no recorded host key for ${name} at ${facts.knownHostsFile}: it is written by create-vm`] : []),
     ...(facts.userKeyUsable === false ? ["your SSH key can't be used without a terminal: load it with ssh-add (VM-D5)"] : []),
@@ -405,10 +409,31 @@ const planClaudeSettings = (facts) => {
     ],
     notes: [
       ...guard,
-      ...(probe.claudeTrust === "error" ? [`~/.claude.json in ${vmName(facts.projectName)} can't be read as a JSON object, or is a link: fix it by hand (as agent), then run provision-vm again; until then Claude asks whether ${folders.join(" and ")} are trusted (VM-R15)`] : []),
+      ...(TRUST_FIXES[probe.claudeTrust] ? [trustWarning(vmName(facts.projectName), folders, TRUST_FIXES[probe.claudeTrust])] : []),
     ],
   };
 };
+
+/**
+ * VM-R15 (user, 2026-12-08): what is wrong with a ~/.claude.json provision-vm can't use, and how to fix it by hand.
+ * The file is never rewritten: it may hold the login, and a rewrite of what can't be read would lose it.
+ */
+export const TRUST_FIXES = {
+  "error-link": {
+    problem: "is a link (or not a plain file)",
+    fix: 'replace it with a plain file holding what it points to: cp --remove-destination "$(readlink -f ~/.claude.json)" ~/.claude.json && chmod 600 ~/.claude.json',
+  },
+  "error-read": { problem: "can't be read", fix: "check its owner and mode (agent, 600): sudo chown agent: ~/.claude.json && chmod 600 ~/.claude.json" },
+  "error-json": {
+    problem: "isn't a JSON object",
+    fix: "repair it in an editor, or move it aside (mv ~/.claude.json ~/.claude.json.broken), then start claude once (it may ask you to log in again)",
+  },
+  "error-projects": { problem: 'has a "projects" key that isn\'t an object', fix: "make it {} in an editor (Claude rebuilds its entries)" },
+  "error-entry": { problem: 'has an entry under "projects" that isn\'t an object for one of the folders below', fix: "make that entry {} in an editor" },
+};
+
+const trustWarning = (vm, folders, { problem, fix }) =>
+  `Warning: ~/.claude.json in ${vm} ${problem}, so Claude may show its folder-trust prompt in ${folders.join(" and ")}, and an unattended director stalls there (VM-R15). To fix it by hand, in the VM as agent: ${fix}; then run provision-vm again.`;
 
 /** VM-R14: the director's folder made a git repo when it has none, as agent; the director commits it from then on. */
 const planDirectorRepo = (facts) => {
@@ -440,9 +465,11 @@ const planCheckout = (config, project, facts) => {
   const { probe } = facts;
   const name = vmName(project.name);
   const dir = vmRepoDir(project.name);
-  const url = cloneUrl(config.root, project.name);
+  const url = originUrl(config, project.name);
   const problem = (text) => ({ problem: text, actions: [], notes: [] });
-  if (probe.repo && probe.origin !== url) {
+  // WS-R10, WS-D5: the one origin changed: exactly this project's old-layout URL, once the host has moved.
+  const movedOrigin = usesWorkspaces(config) && probe.repo && probe.origin === cloneUrl(config.root, project.name);
+  if (probe.repo && probe.origin !== url && !movedOrigin) {
     return problem(`${dir} already exists in ${name} with origin ${probe.origin || "(none)"}, not ${url}: move it away by hand (it may hold work)`);
   }
   const needClone = !probe.repo;
@@ -457,6 +484,7 @@ const planCheckout = (config, project, facts) => {
   const quotedDir = shellQuote(dir);
 
   const actions = [
+    ...(movedOrigin ? [vmAction("setOrigin", facts, { dir, url, from: probe.origin, script: `cd ${quotedDir} && git remote set-url origin ${shellQuote(url)}` })] : []),
     ...(needClone && !probe.hostKey
       ? [vmAction("trustHost", facts, { line: hostLine, script: `mkdir -p ${AGENT_HOME}/.ssh && printf '%s\\n' ${shellQuote(hostLine)} >> ${AGENT_HOME}/.ssh/known_hosts` })]
       : []),

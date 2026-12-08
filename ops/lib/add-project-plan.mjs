@@ -1,8 +1,9 @@
 // Pure core of ops/add-project.mjs: from the config and the observed state, the plan that adds one
 // project to this host (HOST-R7, R8, R10–R12). The shell (add-project.mjs) observes and applies.
 import { hookFileContent } from "../hooks/hook-file.mjs";
-import { FACTORY, NODE_BIN, TOKENS_DIR, projectPaths } from "./layout.mjs";
+import { FACTORY, NODE_BIN, TOKENS_DIR, instanceFolder, projectPaths, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { combinePlans, emptyPlan, planPath } from "./plan.mjs";
+import { checkInstanceRecord, checkTraversable, checkTrustedFolder } from "./workspace-check.mjs";
 
 /** Push URL of `origin`: an unknown scheme, so any push to it fails before reaching GitHub (HOST-R10). */
 export const DISABLED_PUSH_URL = "nbs-push-disabled://origin-is-fetch-only";
@@ -74,9 +75,11 @@ const planHook = (hook, facts) => {
   return planPath(hook, facts.paths[hook.path] ?? { exists: false });
 };
 
-const planNewBareRepo = (repo, hooks, hook, project) => ({
+// WS-S2b: in a workspace (the user's), factory can't create the mailbox: root makes the empty folder first.
+const planNewBareRepo = (repo, hooks, hook, project, rootMakesFolder) => ({
   ...emptyPlan(),
   actions: [
+    ...(rootMakesFolder ? [{ type: "createDir", ...repoDesired(repo) }] : []),
     { type: "initBareRepo", path: repo, owner: FACTORY },
     ...planGitConfig(repo, new Map(), project),
     { type: "fixOwnerMode", path: hooks.path, kind: hooks.kind, owner: hooks.owner, group: hooks.group, mode: hooks.mode, from: `${FACTORY}:${FACTORY} (as created by git init)` },
@@ -84,14 +87,13 @@ const planNewBareRepo = (repo, hooks, hook, project) => ({
   ],
 });
 
-const planBareRepo = (project, root, facts) => {
-  const { bareRepo } = projectPaths(root, project.name);
+const planBareRepo = (project, bareRepo, facts, rootMakesFolder = false) => {
   const hooks = hooksDesired(bareRepo);
   const hook = hookDesired(bareRepo, facts.hookSource);
   const observed = facts.paths[bareRepo] ?? { exists: false };
-  if (!observed.exists && !observed.unreadable) return planNewBareRepo(bareRepo, hooks, hook, project);
+  if (!observed.exists && !observed.unreadable) return planNewBareRepo(bareRepo, hooks, hook, project, rootMakesFolder);
   if (observed.unreadable) return { ...emptyPlan(), notes: [`${bareRepo}: cannot be checked without root`] };
-  if (observed.kind !== "dir" || !facts.paths[`${bareRepo}/config`]?.exists) return { ...emptyPlan(), stops: [`${bareRepo} exists but is not a bare Git repo`] };
+  if (observed.kind !== "dir" || !facts.paths[`${bareRepo}/config`]?.exists) return { ...emptyPlan(), stops: [`${bareRepo} exists but is not a bare Git repo${rootMakesFolder ? " (an empty folder left by an interrupted run: remove it, then run again)" : ""}`] };
   const gitConfig = facts.gitConfig
     ? { ...emptyPlan(), actions: planGitConfig(bareRepo, facts.gitConfig, project) }
     : { ...emptyPlan(), notes: [`${bareRepo}/config: cannot be checked without root`] };
@@ -103,12 +105,10 @@ const planBareRepo = (project, root, facts) => {
   );
 };
 
-const planArchive = (project, root, facts) => {
-  const { archive, state } = projectPaths(root, project.name);
-  return combinePlans(
+const planArchive = ({ archive, state }, facts) =>
+  combinePlans(
     ...[archive, state].map((path) => planPath({ path, kind: "dir", owner: FACTORY, group: FACTORY, mode: 0o750 }, facts.paths[path] ?? { exists: false })),
   );
-};
 
 // HOST-F8: a token file only counts once it is factory's, mode 600 (ADR-0003); the script never touches its content.
 const tokenState = (observed) => {
@@ -128,27 +128,47 @@ const manualTokenSteps = (project, paths) => [
     ` same for ${paths.backupToken}`,
 ];
 
-const planTokensAndFetch = (project, root, facts) => {
-  const paths = projectPaths(root, project.name);
+const planTokensAndFetch = (project, root, bareRepo, facts) => {
+  const paths = projectPaths(root, project.name); // the token files: the same in both layouts
   const projectToken = tokenState(facts.paths[paths.projectToken]);
   const backupToken = tokenState(facts.paths[paths.backupToken]);
   const status = `Tokens: ${paths.projectToken} ${projectToken.text}, ${paths.backupToken} ${backupToken.text}`;
   const steps = projectToken.usable && backupToken.usable ? [] : manualTokenSteps(project, paths);
-  const fetch = projectToken.usable && !facts.mainFetched ? [{ type: "fetchMain", repo: paths.bareRepo }] : [];
+  const fetch = projectToken.usable && !facts.mainFetched ? [{ type: "fetchMain", repo: bareRepo }] : [];
   const fetchNote = projectToken.usable ? [] : ["main is fetched from GitHub once the project token is in place: run add-project again then"];
   return { ...emptyPlan(), actions: fetch, notes: [status, ...steps, ...fetchNote] };
 };
 
-const clientNote = (project, root) => {
-  const { bareRepo } = projectPaths(root, project.name);
-  return {
+const clientNote = (project, bareRepo) => ({
     ...emptyPlan(),
     notes: [
       `In your own clone of ${project.owner}/${project.repo}: git remote add factory ${bareRepo} (then git fetch factory to see the agents' branches).` +
         ` If Git reports "dubious ownership", add git config --global --add safe.directory ${bareRepo} to your own setup`,
     ],
-  };
+});
+
+// WS-R3, WS-D10: the workspace and worktrees/ are the user's, named by the workspaces' root they made.
+const planWorkspace = (config, paths, facts) => {
+  const owner = facts.paths[config.workspacesRoot];
+  if (!owner?.exists) return { ...emptyPlan(), stops: [`${config.workspacesRoot} cannot be checked: create it first, as your user`] };
+  if (owner.owner === "root")
+    return { ...emptyPlan(), stops: [`${config.workspacesRoot} is owned by root: it must be yours (the workspaces are created as its owner): chown it to your user`] };
+  if (!facts.passwd.some((entry) => entry.name === owner.owner))
+    return { ...emptyPlan(), stops: [`${config.workspacesRoot} is owned by ${owner.owner}, which is no account on this host: chown it to your user`] };
+  const foreign = [paths.workspace, paths.worktrees].filter((path) => facts.paths[path]?.exists && facts.paths[path].kind === "dir" && facts.paths[path].owner !== owner.owner);
+  if (foreign.length)
+    return { ...emptyPlan(), stops: foreign.map((path) => `${path} belongs to ${facts.paths[path].owner}, not to ${owner.owner} who owns ${config.workspacesRoot}: fix it by hand`) };
+  const desired = (path) => ({ path, kind: "dir", owner: owner.owner, group: owner.group, mode: 0o755 });
+  return combinePlans(planPath(desired(paths.workspace), facts.paths[paths.workspace] ?? { exists: false }), planPath(desired(paths.worktrees), facts.paths[paths.worktrees] ?? { exists: false }));
 };
+
+// WS-R6: before any change as root, the workspace's chain and the instance folder's are checked.
+const trustStops = (config, paths, facts) => [
+  ...checkTrustedFolder(paths.workspace, facts.paths),
+  ...checkTraversable(config.workspacesRoot, facts.paths), // the workspace itself is set to 755 below
+  ...checkTrustedFolder(instanceFolder(config), facts.paths),
+  ...checkInstanceRecord(config, facts.instanceRecord),
+];
 
 /**
  * The plan that adds a declared project to this host (pure).
@@ -160,10 +180,20 @@ const clientNote = (project, root) => {
 export const planAddProject = (config, project, facts) => {
   const installed = facts.passwd.some((entry) => entry.name === FACTORY) && facts.paths[config.root]?.exists;
   if (!installed) return { ...emptyPlan(), stops: [`the factory is not installed on this host: run ops/install-host.mjs first`] };
+  if (!usesWorkspaces(config)) {
+    const paths = projectPaths(config.root, project.name);
+    return combinePlans(planBareRepo(project, paths.bareRepo, facts), planArchive(paths, facts), planTokensAndFetch(project, config.root, paths.bareRepo, facts), clientNote(project, paths.bareRepo));
+  }
+  const paths = workspacePaths(config, project.name);
+  const stops = trustStops(config, paths, facts);
+  if (stops.length) return { ...emptyPlan(), stops };
+  const workspace = planWorkspace(config, paths, facts);
+  if (workspace.stops.length) return workspace;
   return combinePlans(
-    planBareRepo(project, config.root, facts),
-    planArchive(project, config.root, facts),
-    planTokensAndFetch(project, config.root, facts),
-    clientNote(project, config.root),
+    workspace,
+    planBareRepo(project, paths.mailbox, facts, true),
+    planArchive({ archive: paths.logs, state: paths.state }, facts),
+    planTokensAndFetch(project, config.root, paths.mailbox, facts),
+    clientNote(project, paths.mailbox),
   );
 };

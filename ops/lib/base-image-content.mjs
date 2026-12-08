@@ -1,8 +1,8 @@
 // What goes into the base image (IMG-R6, R7, R8): the guest build script, the systemd unit that runs it
 // and the cloud-init user-data that installs both. Pure text generation from the parsed config;
 // ops/build-base-image.mjs writes the files.
-import { GUARD_CHECK_COMMAND, removeBlockReadsCommand } from "./vm-claude-settings.mjs";
-import { AGENT, chezmoiUrl, claudeCodeUrl, nodePlatform, nodeReleaseFolder, nodeReleaseUrl, ubuntuArch } from "./layout.mjs";
+import { GUARD_CHECK_COMMAND, removeBlockReadsCommand, stripIdentityCommand, trustHomeCheckCommand, trustHomeCommand } from "./vm-claude-settings.mjs";
+import { AGENT, buildVmName, chezmoiUrl, claudeCodeUrl, nodePlatform, nodeReleaseFolder, nodeReleaseUrl, ubuntuArch } from "./layout.mjs";
 
 /** Line the guest writes when the build succeeded (IMG-D1). */
 export const SUCCESS_MARKER = "NBS-BUILD-OK";
@@ -30,8 +30,27 @@ export const DOTFILES_PENDING = "STILL PENDING";
  * IMG-R14: factory files installed in every VM, from this repo, root-owned, after the dotfiles (so chezmoi
  * never manages them): the director skill and its launcher (VM-D8). Paths are relative to the repo root.
  */
+const SKILL_FOLDER = `/home/${AGENT}/.claude/skills/director`;
+/** DIR-S2b: the director's loop and its gate, run by the loop service: next to the skill, as in this repo. */
+const LOOP_SCRIPTS = [
+  "director-gate.mjs",
+  "director-loop.mjs",
+  "lib/fill.mjs",
+  "lib/process.mjs",
+  "lib/quota.mjs",
+  "lib/roadmap.mjs",
+  "lib/review.mjs",
+  "lib/settings.mjs",
+  "lib/status.mjs",
+  "lib/tasks.mjs",
+];
 export const VM_LAYER = [
-  { source: "skills/director/SKILL.md", target: `/home/${AGENT}/.claude/skills/director/SKILL.md`, mode: "644" },
+  { source: "skills/director/SKILL.md", target: `${SKILL_FOLDER}/SKILL.md`, mode: "644" },
+  // DIR-S3: the task session's rules (DIR-D17).
+  { source: "skills/director/TASK.md", target: `${SKILL_FOLDER}/TASK.md`, mode: "644" },
+  ...LOOP_SCRIPTS.map((name) => ({ source: `skills/director/${name}`, target: `${SKILL_FOLDER}/${name}`, mode: "644" })),
+  // DIR-S2b: the loop service's template, a user unit of agent (DIR-D15).
+  { source: "skills/director/nbs-director@.service", target: "/etc/systemd/user/nbs-director@.service", mode: "644" },
   { source: "skills/director/nbs-director", target: "/usr/local/bin/nbs-director", mode: "755" },
 ];
 
@@ -48,11 +67,13 @@ const APT = `apt-get ${APT_OPTIONS}`;
 const parentOf = (path) => path.slice(0, path.lastIndexOf("/"));
 
 // The folders between the agent's home and a file's own folder: they stay the agent's (it adds its own skills
-// next to the factory's), only the file's own folder is root's. Empty outside the agent's home (/usr/local/bin exists).
-const agentOwnedParents = (agentHome, target) => {
+// next to the factory's), only the files' own folders are root's, and every folder under one of them (DIR-S2b: the
+// skill's lib/): `rootFolders`. Empty outside the agent's home (/usr/local/bin and /etc/systemd/user exist).
+const agentOwnedParents = (agentHome, target, rootFolders) => {
   if (!target.startsWith(`${agentHome}/`)) return [];
   const parts = parentOf(target).slice(agentHome.length + 1).split("/").slice(0, -1);
-  return parts.map((_, index) => `${agentHome}/${parts.slice(0, index + 1).join("/")}`);
+  const underRoot = (dir) => rootFolders.some((root) => dir === root || dir.startsWith(`${root}/`));
+  return parts.map((_, index) => `${agentHome}/${parts.slice(0, index + 1).join("/")}`).filter((dir) => !underRoot(dir));
 };
 
 /**
@@ -67,15 +88,20 @@ export const guestBuildScript = ({ arch, node, claudeCode, ccusage, chezmoi, vmL
   const agentHome = `/home/${AGENT}`;
   const asAgent = (command) => `runuser -u ${AGENT} -- env HOME=${agentHome} PATH=/opt/nbs/node/bin:${agentHome}/.local/bin:/usr/local/bin:/usr/bin:/bin bash -euo pipefail -c '${command}'`;
   const chezmoiArch = ubuntuArch(arch);
+  const rootFolders = vmLayer.map((file) => parentOf(file.target)).filter((dir) => dir.startsWith(`${agentHome}/`));
   const layerWrites = vmLayer.flatMap((file) => [
-    ...agentOwnedParents(agentHome, file.target).map((dir) => `install -d -o ${AGENT} -g ${AGENT} ${dir}`),
+    ...agentOwnedParents(agentHome, file.target, rootFolders).map((dir) => `install -d -o ${AGENT} -g ${AGENT} ${dir}`),
     ...(file.target.startsWith(`${agentHome}/`) ? [`install -d -m 755 -o root -g root ${parentOf(file.target)}`] : []),
     `printf '%s' '${file.base64}' | base64 -d > ${file.target}`,
     `chown root:root ${file.target}`,
     `chmod ${file.mode} ${file.target}`,
   ]);
-  // Every file has content; every executable is valid bash.
-  const layerChecks = vmLayer.flatMap((file) => [`test -s ${file.target}`, ...(file.mode === "755" ? [`bash -n ${file.target}`] : [])]);
+  // Every file has content; every executable is valid bash; every script is valid for the image's Node (DIR-S2b).
+  const layerChecks = vmLayer.flatMap((file) => [
+    `test -s ${file.target}`,
+    ...(file.mode === "755" ? [`bash -n ${file.target}`] : []),
+    ...(file.target.endsWith(".mjs") ? [`/opt/nbs/node/bin/node --check ${file.target}`] : []),
+  ]);
   return `#!/bin/bash
 # Base image build (docs/specs/IMG-base-image.md). Runs once, as root, in a throwaway build VM,
 # after cloud-init has finished (nbs-build.service), so cleaning cloud-init's state is final.
@@ -164,11 +190,18 @@ ${asAgent(removeBlockReadsCommand(`${agentHome}/.claude/settings.json`))}
 
 # The factory's files (IMG-R14): from the repo, root-owned, after the dotfiles so chezmoi never manages them.
 ${layerWrites.join("\n")}
+# DIR-S2b: agent lingers, so its user units (the director's loop service) run from boot without a login.
+install -d -m 755 /var/lib/systemd/linger
+touch /var/lib/systemd/linger/${AGENT}
 
 # The VM's own Claude Code layer (IMG-R12): no permission prompts; root-owned, above the dotfiles.
 install -d -m 755 /etc/claude-code
 printf '%s' '${MANAGED_SETTINGS.trim()}' > /etc/claude-code/managed-settings.json
 chmod 644 /etc/claude-code/managed-settings.json
+
+# IMG-R19: the agent's whole home trusted in its ~/.claude.json, as agent (only that key: no login, no identity), so
+# no folder of a VM (a checkout, a scratch clone) stops an unattended Claude on the folder-trust prompt.
+${asAgent(trustHomeCommand(agentHome))}
 
 # The shared Python venv of the agent workflow, created here, never copied.
 ${asAgent("python3 -m venv ~/.agent-workflow/venv")}
@@ -181,6 +214,12 @@ ${asAgent(`claude --version | grep -F ${claudeCode.version}; codex --version; mi
 cmp -s /etc/claude-code/managed-settings.json <(printf '%s' '${MANAGED_SETTINGS.trim()}')
 ! grep -q blockReadsOutsideWorkingDirectories ${agentHome}/.claude/settings.json || { report "${FAILURE_MARKER} the read restriction is still in ${agentHome}/.claude/settings.json"; exit 1; }
 ${asAgent(`${GUARD_CHECK_COMMAND} > ~/.local/share/nbs/env-guard-unattended.txt`)}
+# No Claude identity in the image (IMG-R7): claude install writes one, which every VM made from the image would share.
+${asAgent(`${stripIdentityCommand(agentHome)}; chmod 600 ~/.claude.json`)}
+trust=$(${asAgent(trustHomeCheckCommand(agentHome))})
+[ "$trust" = yes ] || { report "${FAILURE_MARKER} ${agentHome} is not trusted in ${agentHome}/.claude.json ($trust)"; exit 1; }
+[ "$(stat -c '%U %a' ${agentHome}/.claude.json)" = "agent 600" ] || { report "${FAILURE_MARKER} ${agentHome}/.claude.json is not the agent's, mode 600"; exit 1; }
+! grep -q -e '"userID"' -e '"machineID"' ${agentHome}/.claude.json || { report "${FAILURE_MARKER} a Claude identity is in ${agentHome}/.claude.json"; exit 1; }
 
 ${layerChecks.length ? `# The factory's files are in place and usable (IMG-R14).\n${layerChecks.join("\n")}\n` : ""}
 # No credential, no cache and no identity left behind (IMG-R7).
@@ -240,4 +279,4 @@ runcmd:
 `;
 
 /** The cloud-init meta-data: a fixed instance ID for the one-off build. */
-export const buildMetaData = (stamp) => `instance-id: nbs-build-${stamp}\nlocal-hostname: nbs-build\n`;
+export const buildMetaData = (stamp) => `instance-id: ${buildVmName(stamp)}\nlocal-hostname: nbs-build\n`;

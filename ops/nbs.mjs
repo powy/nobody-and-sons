@@ -16,6 +16,7 @@ import { formatCommand, shellLine, stepInvocation } from "./lib/nbs-steps.mjs";
 import { observeBaseImage, observeDomain, observeHost, probeVm, runInVm, shutDownVm, startVm, vmAccess, waitForSsh } from "./lib/nbs-vm.mjs";
 import {
   parseNotPushed,
+  parseServiceStopped,
   parseWrappedUp,
   planDirectorCancelVm,
   planDirectorHost,
@@ -96,7 +97,17 @@ const stopDirector = (access, action) => {
   const result = runInVm(access, action.script, (action.wrapUpMinutes * 60 + action.exitSeconds + STOP_SSH_MARGIN_SECONDS) * 1000);
   showVmOutput({ stdout: stopOutputShown(result.stdout), stderr: result.stderr });
   if (!result.ok) throw new Error(`the director could not be stopped in ${action.name}: ${result.error}`);
-  say(`  ${wrapUpReport(action.name, parseWrappedUp(result.stdout))}`);
+  say(`  ${wrapUpReport(action.name, parseWrappedUp(result.stdout), { service: Boolean(action.service) })}`);
+  // CMD-R15: the service's end is checked in the VM, never assumed.
+  if (action.service && parseServiceStopped(result.stdout) !== true) say(`  ! the director's service in ${action.name} may still run, or start at the next boot: check it with ssh ${action.name} systemctl --user status ${action.unit}`);
+  return undefined;
+};
+
+// CMD-R15: a service stopped but still enabled, disabled; a failure is said (the next stop tries again).
+const disableDirector = (access, action) => {
+  const result = runInVm(access, action.script);
+  showVmOutput(result);
+  say(result.ok ? `  the director's service in ${action.name} is disabled` : `  ! the director's service in ${action.name} could not be disabled (${result.error}): it may start at the next boot`);
   return undefined;
 };
 
@@ -118,6 +129,8 @@ const applyStopAction = (config, project, state, host) => async (action) => {
       return connectVm(config, project, state, action);
     case "stopDirector":
       return stopDirector(state.access, action);
+    case "disableDirector":
+      return disableDirector(state.access, action);
     case "cancelScheduledStop": {
       // CMD-R14: a transient timer goes with the shutdown anyway, so a failure here is said, never a stop.
       const result = runInVm(state.access, action.script);
@@ -214,6 +227,8 @@ const applyDirectorAction = (config, project, state) => async (action) => {
       return startDirector(state.access, action);
     case "stopDirector":
       return stopDirector(state.access, action);
+    case "disableDirector":
+      return disableDirector(state.access, action);
     case "scheduleStop":
       return runVmScript(state.access, action, "the stop could not be scheduled");
     case "cancelScheduledStop":

@@ -1,5 +1,6 @@
 #!/bin/bash
-# Start (or rejoin) the unattended director of a project in this VM, in tmux (VM-D8).
+# Start (or rejoin) the unattended director of a project in this VM, in tmux (VM-D8). In a VM whose image has the
+# director's loop service (DIR-S2b, CMD-R15), it starts nothing: it shows the service and how to follow it.
 # Usage: nbs-director [project]    (default: the only folder in ~/director)
 # Every command is printed before it runs. Bash, not Node: a tmux launcher that runs only inside the Linux VM.
 set -euo pipefail
@@ -26,6 +27,16 @@ goals="$HOME/director/$project/goals.md"
 session="director-$project"
 [ -d "$repo/.git" ] || { echo "No repo at $repo" >&2; exit 1; }
 [ -f "$goals" ] || { echo "No goals at $goals" >&2; exit 1; }
+
+# CMD-R15: the loop service is the director here: never a second one in tmux. (The template's path: for tests only.)
+unit_template=${NBS_DIRECTOR_UNIT_TEMPLATE:-/etc/systemd/user/nbs-director@.service}
+if [ -f "$unit_template" ]; then
+  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+  echo "The director of $project is the service nbs-director@$project here, not a tmux session:"
+  systemctl --user status --no-pager "nbs-director@$project" || true
+  echo "Follow it: journalctl --user -fu nbs-director@$project (start and stop it from the host: nbs director start|stop $project)"
+  exit 0
+fi
 
 join() {
   # Inside tmux already: switch to the session instead of nesting one tmux in another.
