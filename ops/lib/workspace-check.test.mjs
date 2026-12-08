@@ -1,7 +1,7 @@
 // Unit tests of the workspaces' trust check (spec docs/specs/WS-workspaces.md, WS-R6, slice WS-S2b).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkInstanceRecord, checkTrustedFolder, parentsOf } from "./workspace-check.mjs";
+import { checkInstanceRecord, checkTraversable, checkTrustedFolder, parentsOf } from "./workspace-check.mjs";
 
 const dir = (owner, group, mode) => ({ exists: true, kind: "dir", owner, group, mode });
 const clean = () => ({
@@ -53,4 +53,21 @@ test("WS-R6: /etc/nbs/instance.json naming another checkout than <root>/nobody-a
   assert.match(stops[0], /\/srv\/instance/);
   assert.match(stops[0], /\/home\/me\/work\/nobody-and-sons-instance\/data/);
   assert.match(checkInstanceRecord(moved, "not json")[0], /instance\.json/);
+});
+
+test("WS-R6: a sticky folder writable by others still stops (no exception for /tmp-like folders)", () => {
+  assert.match(checkTrustedFolder("/home/me/work", { ...clean(), "/home": dir("root", "root", 0o1777) })[0], /\/home.*writable by others/);
+});
+
+test("WS-R3, WS-R6: factory and libvirt only pass through: every existing folder of the chain must be traversable by others (o+x)", () => {
+  assert.deepEqual(checkTraversable("/home/me/work/shop-ws", { ...clean(), "/home/me": dir("me", "me", 0o751) }), []);
+  const stops = checkTraversable("/home/me/work/shop-ws", clean());
+  assert.equal(stops.length, 1);
+  assert.match(stops[0], /\/home\/me.*chmod o\+x/);
+});
+
+test("WS-R6, WS-R9: the instance record is not checked in the old layout; a record without a string path stops", () => {
+  assert.deepEqual(checkInstanceRecord({ root: "/srv/nbs", libvirtPool: "nbs" }, JSON.stringify({ path: "/srv/instance" })), []);
+  assert.match(checkInstanceRecord(moved, JSON.stringify({ other: 1 }))[0], /instance\.json/);
+  assert.match(checkInstanceRecord(moved, undefined)[0], /instance\.json.*cannot be read/);
 });

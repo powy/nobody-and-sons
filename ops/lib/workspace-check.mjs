@@ -2,3 +2,4 @@
 export const parentsOf = () => [];
 export const checkTrustedFolder = () => undefined;
 export const checkInstanceRecord = () => undefined;
+export const checkTraversable = () => undefined;
