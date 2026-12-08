@@ -93,6 +93,22 @@ test("LOGS-R11: a copy whose later copies are all missing has nothing to compare
   assert.deepEqual(report.noLaterCopy, { copies: 1, bytes: 50 });
 });
 
+test("LOGS-R11: a copy whose only later copy is shorter is rewritten, though nothing was compared; that later copy has none", () => {
+  const v1 = { stamp: S1, module: "state", path: "y.md", size: 80 };
+  const v2 = { stamp: S2, module: "state", path: "y.md", size: 40 };
+  // No candidate to compare with: the shell's flag is false.
+  assert.deepEqual(laterCopies({ history: [v1, v2], current: [] }), [
+    { copy: v1, candidates: [] },
+    { copy: v2, candidates: [] },
+  ]);
+  // reportArchive tells "a later copy exists" from history and current itself, not from the candidates.
+  const report = reportArchive({ history: [{ ...v1, isPrefixOfLater: false }, { ...v2, isPrefixOfLater: false }], current: [], skipped: 0, top: 10 });
+  assert.deepEqual(report.redundant, none);
+  assert.deepEqual(report.rewritten, { copies: 1, bytes: 80 });
+  assert.deepEqual(report.noLaterCopy, { copies: 1, bytes: 40 });
+  assert.deepEqual(report.modules, [{ module: "state", copies: 2, bytes: 120, redundant: none, rewritten: { copies: 1, bytes: 80 }, noLaterCopy: { copies: 1, bytes: 40 } }]);
+});
+
 test("LOGS-R11: the same path in two modules is two files: never compared with each other, counted apart", () => {
   const claude = { stamp: S1, module: "vm-logs/claude", path: "p/s.jsonl", size: 100 };
   const workflow = { stamp: S1, module: "vm-logs/agent-workflow", path: "p/s.jsonl", size: 100 };
