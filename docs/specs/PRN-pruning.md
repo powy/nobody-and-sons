@@ -60,6 +60,8 @@ Ordered by cost of being wrong. "default" = taken by the director run, reversibl
 - PRN-D8 (by: user, 2026-12-08, PRN-Q2): a daily systemd user timer runs `prune`, installed by `nbs factory init|update`, with `loginctl enable-linger` done once there (sudo asked once) (PRN-R12). Why: the recommended option; no reason given; proposed, to confirm: the hourly service keeps its rights (HRLY-D10). ADR: none.
 - PRN-D9 (by: user, 2026-12-08, provisional: to review again): PRN-R3's takeover of a stale pool lock, as built in PRN-S1 (stale when its process no longer runs as recorded, replaced under a second short lock `.break`), is accepted provisionally, to be reviewed again. ADR: none.
 - PRN-D10 (by: agent, 2026-12-08, from PRN-Q1's answer, to confirm): `nbs project remove` keeps the project's mailbox and archive. Why: the user's answer names the VM and its disk only; raw logs are never deleted (AGENTS.md), and the mailbox is what the check relies on. Alternative: remove the mailbox too, after the same check. ADR: none.
+- PRN-D11 (by: agent, from S2; numbered PRN-D7 on its branch): A run log's age is the date in its name (the run's start, UI-R10), not its mtime; the run in progress is the log whose name starts with the live marker's `started`, to the second (UI-D10, as the interface judges it, a command left by a killed server included). A marker that isn't JSON stops the target; a stale one counts as none. Why: names don't move when a file is copied; one run at a time (UI-R9). ADR: none.
+- PRN-D12 (by: agent, from S2's review; numbered PRN-D8 on its branch): A real run takes the pool's lock (PRN-R3) only when `base-images` is among its targets: the run logs aren't in the pool. The report keeps one disk entry per folder (the pool's, the run logs'), even when both are on one filesystem, so each folder is found by its path (PRN-R9). For run logs, "why kept" is a count and the rule, not one line per file (hundreds of small files). Why: what PRN-R3 protects is the pool; one entry per folder is what PRN-R7 names. ADR: none.
 
 ## Rejected alternatives
 - The hourly service deletes (group `libvirt` or `ReadWritePaths` on the pool): widens a hardened service's rights; HRLY already rejected group `libvirt`.
@@ -72,7 +74,7 @@ Feature flag: none (nothing runs on a schedule until PRN-S7's timer; each slice 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
 | PRN-S1 | `prune` with the `base-images` target, the `prune` config section, the pool lock (build, prune, create-vm) | PRN-R1 (base images), R2, R3, R7 (base images), R10 | Usable alone: a command; the build reads its limit from config | #46 | [S1](../reports/PRN/S1_2026-12-07-0056Z_prune-tool-base-images.md) | merged; reviewed (3 rounds); test-host rerun pending |
-| PRN-S2 | The interface's run logs as a target | PRN-R1 (uiRuns), R5, R7 | Usable alone | | | todo |
+| PRN-S2 | The interface's run logs as a target | PRN-R1 (uiRuns), R5, R7 | Usable alone | not pushed yet (branch `feat/prune-ui-runs`: `feat/prune-tool` + a merge of `feat/ui-real-runs`) | none | reviewed (1 round, no blocking finding); integration rerun when no test VM runs (UI-R7 needs none) |
 | PRN-S3 | Removed VMs reported | PRN-R1 (removedVms), R6, R7 | Usable alone: reports only | | | todo |
 | PRN-S4 | The host copy's chain prunes before each run | PRN-R4 | Test code only | | | todo |
 | PRN-S5 | The hourly service records disk use | PRN-R8 | Read-only, within HRLY's hardening | | | todo |
