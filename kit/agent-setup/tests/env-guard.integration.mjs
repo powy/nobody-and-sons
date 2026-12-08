@@ -104,6 +104,43 @@ test("IMG-D9: global Node installs, sudo and the global Python stay denied unatt
   }
 });
 
+// Added after the risk review (new tests; the approved ones are unchanged).
+const AFTER_REVIEW_DENIED = [
+  ["npm config set \\", "  registry https://registry.invalid"].join("\n"),
+  ["uv tool install \\", "  --index-url https://x.invalid/simple ruff"].join("\n"),
+  ["pipx install \\", "  --spec git+https://x.invalid/black black"].join("\n"),
+  "U=git+https://x.invalid/tool; uv tool install $U",
+  "K=registry V=https://x.invalid; npm config set $K $V",
+  'uv tool install "$(cat spec.txt)"',
+  ["uv tool install --with-requirements /dev/stdin <<EOF", "git+https://x.invalid/t", "EOF"].join("\n"),
+  "uv tool install --config-file /tmp/uv.toml ruff",
+  "uv tool install --with-requirements req.txt ruff",
+  "UV_CONFIG_FILE=/tmp/uv.toml uv tool install ruff",
+  "PIP_CONFIG_FILE=/tmp/pip.conf pipx install black",
+  "NPM_CONFIG_USERCONFIG=/tmp/npmrc npm config set fund false",
+  "sudo -H pipx install black",
+  "sudo -E uv tool install ruff",
+];
+
+test("IMG-D9 review: a continued line, a source elsewhere on the line, a file naming one, sudo with options: still asked, denied in a VM", () => {
+  for (const command of AFTER_REVIEW_DENIED) {
+    assert.equal(guard(command, {}).hookSpecificOutput.permissionDecision, "ask", command);
+    assert.equal(guard(command, { unattended: "1" }).hookSpecificOutput.permissionDecision, "deny", command);
+  }
+});
+
+test("IMG-D9 review: sudo's options no longer hide the command (a global install behind sudo -E is denied)", () => {
+  for (const command of ["sudo -E npm install -g x", "sudo -u root pip install x"]) {
+    assert.equal(guard(command, {}).hookSpecificOutput.permissionDecision, "deny", command);
+  }
+});
+
+test("IMG-D9 review: no false denial in a VM for a -f of pipx, a name holding 'registry', a path, UV_NO_INDEX", () => {
+  for (const command of ["pipx install -f black", "pipx install docker-registry-cli", "pnpm config set store-dir /tmp/registry-cache", "UV_NO_INDEX=1 uv tool install ruff"]) {
+    assert.equal(guard(command, { unattended: "1" }), null, command);
+  }
+});
+
 test("IMG-D9: an allowed command chained with one still asked is denied unattended (the worst part wins)", () => {
   assert.equal(guard("corepack enable && npm config set registry https://registry.invalid", { unattended: "1" }).hookSpecificOutput.permissionDecision, "deny");
 });

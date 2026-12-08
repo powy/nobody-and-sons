@@ -50,6 +50,7 @@ const inSharedVenv = (program) => norm(resolve(expandHome(program))).startsWith(
 const PYTHON = /^(python[0-9.]*|pip[0-9.]*|py)$/;
 const NODE_PM = new Set(["npm", "pnpm", "yarn", "bun"]);
 const REMOTE_SOURCE = /^(git\+|git:|https?:\/\/|ssh:|github:|gitlab:|bitbucket:|file:)/i;
+const SUDO_VALUE_OPTIONS = new Set(["-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U", "-D", "-R", "-T"]);
 const SOURCE_FLAGS = new Set(["-i", "--index-url", "--extra-index-url", "--trusted-host", "-f", "--find-links", "--registry", "--index"]);
 const REMOTE_SCRIPT = /\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^|]*\|\s*(sudo\s+)?(sh|bash|zsh|python[0-9.]*|node|iex|invoke-expression)\b/i;
 const WRAPPERS = new Set(["env", "time", "nohup", "exec", "command", "&", "call"]);
@@ -68,7 +69,15 @@ const parseSegment = (segment) => {
   while (tokens.length) {
     const head = tokens[0];
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(head)) assigns.push(tokens.shift());
-    else if (head === "sudo" || head === "doas") { sudo = true; tokens.shift(); }
+    else if (head === "sudo" || head === "doas") {
+      // Its options too (sudo -H, -E, -u root): the command is what follows them.
+      sudo = true;
+      tokens.shift();
+      while (tokens.length && tokens[0].startsWith("-")) {
+        const option = tokens.shift();
+        if (SUDO_VALUE_OPTIONS.has(option)) tokens.shift();
+      }
+    }
     else if (WRAPPERS.has(head.toLowerCase())) tokens.shift();
     else break;
   }
@@ -98,20 +107,32 @@ const sourceConcern = (name, args) => {
 
 // IMG-D9: a source named anywhere in a command the user allowed in a VM: a URL or git+/file:/ssh: form (also as a
 // flag's or variable's value), an index, registry or mirror flag, a registry config key, or such a variable in front.
+// Also a file the line points to that can name one (a config or requirements file), and an argument the shell expands
+// ($, a backtick): its value isn't on the line. pipx's -f is --force, not pip's --find-links.
 const SOURCE_FORM = /:\/\/|^(git\+|git:|file:|ssh:|github:|gitlab:|bitbucket:)/i;
-const VM_SOURCE_FLAGS = new Set([...SOURCE_FLAGS, "--default-index", "--node-dist-mirror", "--mirror"]);
-const namesSource = (args, assigns) =>
-  assigns.some((assign) => /INDEX|REGISTRY|MIRROR/i.test(assign.split("=")[0]) || SOURCE_FORM.test(assign.slice(assign.indexOf("=") + 1))) ||
+const VM_SOURCE_FLAGS = new Set([...SOURCE_FLAGS, "--default-index", "--node-dist-mirror", "--mirror", "--config-file", "--with-requirements", "-r", "--requirements", "--constraints", "-c"]);
+const SOURCE_VARIABLE = /(^|_)(INDEX_URL|DEFAULT_INDEX|INDEX_STRATEGY|FIND_LINKS|CONFIG_FILE)$|^UV_INDEX$|REGISTRY|MIRROR|USERCONFIG|GLOBALCONFIG/i;
+const configKey = (name, args) => {
+  const at = args[0] === "config" ? 2 : args[0] === "set" ? 1 : -1;
+  return at > 0 && (args[at - 1] === "set" || args[0] === "set") ? (args[at] ?? "").split("=")[0] : "";
+};
+const namesSource = (name, args, assigns) =>
+  assigns.some((assign) => SOURCE_VARIABLE.test(assign.split("=")[0]) || SOURCE_FORM.test(assign.slice(assign.indexOf("=") + 1))) ||
+  /registry/i.test(configKey(name, args)) ||
   args.some((arg) => {
     const value = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1).replace(/^["']/, "") : arg;
-    return SOURCE_FORM.test(arg) || SOURCE_FORM.test(value) || VM_SOURCE_FLAGS.has(arg.split("=")[0]) || /registry/i.test(arg);
+    const flag = arg.split("=")[0];
+    return SOURCE_FORM.test(arg) || SOURCE_FORM.test(value) || /[$`]/.test(arg) || (VM_SOURCE_FLAGS.has(flag) && !(name === "pipx" && flag === "-f"));
   });
+// The whole line, for what a part alone can't show: a source written elsewhere on it (a variable set in an earlier part,
+// a heredoc's lines), or a here-document or a substitution feeding the command.
+const LINE_SOURCE = /:\/\/|(^|[\s='"])(git\+|file:)|<<|\$\(|`/i;
 
 const checkSegment = ({ program, name, args, sudo, assigns = [] }, venvActive) => {
   const deny = (reason) => ({ decision: "deny", reason });
   const ask = (reason) => ({ decision: "ask", reason: `Needs the user's approval: ${reason}.` });
   // IMG-D9: asked when attended; allowed unattended (in a VM) unless it names a source or runs with sudo.
-  const vmAsk = (reason) => ({ ...ask(reason), inVm: !sudo && !namesSource(args, assigns) });
+  const vmAsk = (reason) => ({ ...ask(reason), inVm: !sudo && !namesSource(name, args, assigns) });
 
   // Python
   if (PYTHON.test(name)) {
@@ -160,14 +181,16 @@ const analyze = (command) => {
   if (REMOTE_SCRIPT.test(command)) return { decision: "ask", reason: "Needs the user's approval: piping a downloaded script into a shell or interpreter." };
   let venvActive = false;
   let worst = { decision: "allow" };
-  for (const segment of command.split(/&&|\|\||;|\||\r?\n/)) {
+  // A line continued with a backslash is one command (IMG-D9 review: split, its second half was read alone).
+  const joined = command.replace(/\\\r?\n/g, " ");
+  for (const segment of joined.split(/&&|\|\||;|\||\r?\n/)) {
     if (ACTIVATE.test(segment)) { venvActive = true; continue; }
     const parsed = parseSegment(segment);
     if (!parsed.program) continue;
     const result = checkSegment(parsed, venvActive);
     if (rank(result) > rank(worst)) worst = result;
   }
-  return worst;
+  return worst.inVm && LINE_SOURCE.test(joined) ? { ...worst, inVm: false } : worst;
 };
 
 // ---------- tool protocol ----------
