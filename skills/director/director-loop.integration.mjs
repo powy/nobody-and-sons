@@ -66,6 +66,7 @@ case "$mode" in
   silent) ;;
   quota) printf '%s\\n' '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","unifiedWindows":{"five_hour":{"utilization":1,"resetsAt":'$(($(date +%s) + 3600))',"status":"rejected"}}}}'; exit 1;;
   sleep) trap 'echo interrupted >> "$HOME/interrupted"; exit 130' INT; echo half > "half-$DIRECTOR_TASK.txt"; while :; do sleep 1; done;;
+  merge-half) git merge -q origin/main >/dev/null 2>&1; echo half-merged >> "$HOME/interrupted";;
   dirty) echo left > "left-$DIRECTOR_TASK.txt";;
   orphan) node -e 'process.on("SIGINT", () => { require("fs").appendFileSync(process.env.HOME + "/interrupted", "child\\n"); process.exit(130); }); setInterval(() => {}, 1000);' &
           echo $! > "$HOME/child.pid";;
@@ -905,4 +906,27 @@ test("DIR-R10: a merge failing for another reason: said, the merge aborted, the 
   assert.equal(sessionCount(home), 0);
   assert.equal(git(shop(home), "rev-parse", "feat/a"), earlier, "the branch as it was");
   assert.equal(git(shop(home), "status", "--porcelain"), "", "nothing left half merged");
+});
+
+test("DIR-S5 (review): a session leaving main's merge with conflicts unresolved: aborted, never committed; the retry is told again", () => {
+  const home = makeHome("main-half", { roadmap: "- a: First\n", modes: ["merge-half", "sleep"] });
+  const other = otherClone(home, "other");
+  git(other, "switch", "-q", "-c", "feat/a");
+  commitFile(other, "README.md", "the branch's readme\n", "feat: branch readme");
+  git(other, "push", "-q", "origin", "feat/a");
+  const tip = git(other, "rev-parse", "HEAD");
+  git(other, "switch", "-q", "main");
+  commitFile(other, "README.md", "main's readme\n", "docs: main readme");
+  git(other, "push", "-q", "origin", "main");
+  step(home);
+  waitFor(() => existsSync(join(home, "interrupted")), "the half merge");
+  const result = step(home);
+  assert.match(result.stdout, /a: its session left a merge with unresolved conflicts: aborted/);
+  assert.doesNotMatch(git(shop(home), "log", "--format=%s", "feat/a"), /work in progress/, "nothing committed");
+  assert.doesNotMatch(readFileSync(join(shop(home), "README.md"), "utf8"), /<<<<<<<|>>>>>>>/);
+  step(home);
+  assert.equal(git(shop(home), "rev-parse", "feat/a"), tip);
+  assert.match(calls(home).at(-1), /conflicts/, "the retry is told of the conflict again");
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  run(home, "shop");
 });
