@@ -112,12 +112,18 @@ export const observePoolFiles = (poolPath, wanted = () => true) => {
   return { poolPath: realPool, entries };
 };
 
-/** A domain's disk files; none when the domain went away meanwhile (a build VM is transient: PRN-S3 review). */
+const domainNames = () => virshText("list", "--all", "--name").split("\n").map((line) => line.trim()).filter(Boolean);
+
+/**
+ * A domain's disk files; none when the domain went away meanwhile (a build VM is transient: PRN-S3 review). virsh says
+ * "failed to get domain" for a lost connection too (domainState), so a domain counts as gone only when a fresh list,
+ * which succeeded, no longer names it; otherwise the error stands (the target stops: never a disk in use reported).
+ */
 const domainDiskFiles = (name) => {
   try {
     return parseDomainDisks(virshText("domblklist", name, "--details")).files.map(resolved);
   } catch (error) {
-    if (MISSING_DOMAIN.test(String(error.stderr))) return [];
+    if (MISSING_DOMAIN.test(String(error.stderr)) && !domainNames().includes(name)) return [];
     throw error;
   }
 };
@@ -130,7 +136,7 @@ const domainDiskFiles = (name) => {
 export const observeRemovedVms = (poolPath) => {
   const { poolPath: realPool, entries } = observePoolFiles(poolPath, isVmFileName);
   try {
-    const domains = virshText("list", "--all", "--name").split("\n").map((line) => line.trim()).filter(Boolean);
+    const domains = domainNames();
     const domainDisks = domains.flatMap(domainDiskFiles);
     return { poolPath: realPool, entries, domains, domainDisks };
   } catch (error) {
