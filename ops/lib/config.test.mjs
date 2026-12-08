@@ -220,9 +220,9 @@ test("PRN-R1, S2: the run logs' keep count and age are whole numbers from 1; unk
   assert.deepEqual(parse({ prune: { uiRuns: { keepWeeks: 1 } } }).errors.map((error) => error.key), ["prune.uiRuns.keepWeeks"]);
 });
 
-test("PRN-R1: the shipped defaults keep one image beyond those in use and ask 14 GiB for a build; run logs: 200 newest or 30 days (PRN-Q3)", () => {
+test("PRN-R1: the shipped defaults keep one image beyond those in use and ask 14 GiB for a build; run logs: 200 newest or 30 days (PRN-Q3); removed VMs: report", () => {
   const shipped = JSON.parse(readFileSync(new URL("../../config/defaults.json", import.meta.url), "utf8"));
-  assert.deepEqual(shipped.prune, { baseImages: { keepNewest: 1, buildFreeGiB: 14 }, uiRuns: { keepNewest: 200, keepDays: 30 } });
+  assert.deepEqual(shipped.prune, { baseImages: { keepNewest: 1, buildFreeGiB: 14 }, uiRuns: { keepNewest: 200, keepDays: 30 }, removedVms: { mode: "report" } });
 });
 
 test("WS-R1: workspaces.root is optional; unset, the parsed config has no workspacesRoot (today's layout, WS-R9)", () => {
