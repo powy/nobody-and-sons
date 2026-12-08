@@ -187,9 +187,17 @@ const appendLine = ({ path, line }) => {
   }
 };
 
+// HOST-F4: the temporary name may hold a leftover, or a link planted while the folder was factory's: it is removed
+// (rm never follows a link), then created anew, exclusively and without following a link.
 const replaceFile = (action) => {
   const temporary = `${action.path}.nbs-new`;
-  writeFileSync(temporary, action.content, { mode: action.mode });
+  rmSync(temporary, { force: true });
+  const descriptor = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, action.mode);
+  try {
+    writeFileSync(descriptor, action.content);
+  } finally {
+    closeSync(descriptor);
+  }
   setOwnerMode({ ...action, path: temporary });
   renameSync(temporary, action.path);
 };

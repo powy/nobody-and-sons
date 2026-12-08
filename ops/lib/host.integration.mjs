@@ -175,4 +175,5 @@ test("HOST-F4, HOST-R9: replaceFile never writes through a link planted at its t
   assert.equal(observePath(target, readAccounts()).mode, 0o600);
   assert.equal(readFileSync(path, "utf8"), "new");
   assert.equal(lstatSync(path).isSymbolicLink(), false);
+  assert.equal(existsSync(`${path}.nbs-new`), false);
 });
