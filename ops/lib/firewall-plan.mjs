@@ -29,7 +29,7 @@ export const planVmFirewall = (facts) => {
     ...(missingTools.length ? [`missing tools: ${missingTools.join(", ")} (Debian: nftables, systemd, libvirt-clients)`] : []),
     ...(facts.remove || !facts.network.error ? [] : [`libvirt network default: ${facts.network.error} (virsh net-info default)`]),
     // LNX-R3: no daemon to require the unit, so it couldn't fail closed.
-    ...(facts.remove || facts.libvirt !== null ? [] : ["libvirt isn't installed (neither libvirtd nor virtqemud): install it, then run again"]),
+    ...(facts.remove || facts.libvirt !== null ? [] : ["no libvirt daemon is enabled or active (libvirt isn't installed, or isn't set up): set it up, then run again"]),
   ];
   if (stops.length) return { ...emptyPlan(), stops };
   if (facts.remove && !facts.unitFile.exists && !facts.unitEnabled && facts.tablesLoaded.length === 0) {

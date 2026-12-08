@@ -290,16 +290,24 @@ step("LNX-R3 on Fedora: vm-firewall's unit is ordered before and required by vir
 }, { timeout: 30 * MINUTE });
 
 // LNX-R3, VM-D10: the behaviour, not only the wiring. With rules that can't load, neither daemon starts, directly or by
-// socket activation; vm-firewall puts the rules back and they start again. The VM is the test's own, thrown away after.
+// socket activation, and the firewall's unit is the one that failed. vm-firewall can't repair that alone (it reads the
+// network through virtqemud): the good file is put back by hand, as the runbook says, then libvirt starts and
+// vm-firewall has nothing left to fix. The VM is the test's own, thrown away after.
 step("LNX-R3 on Fedora: with the rules broken, virtqemud and virtnetworkd don't start (fail closed); vm-firewall recovers", () => {
   const isActive = (unit) => inVm(`systemctl is-active ${unit}`).stdout.trim();
   assertRan(inVm("sudo systemctl stop virtqemud.service virtnetworkd.service nbs-vm-firewall.service"), "stop the daemons and the firewall");
-  assertRan(inVm("echo 'this is not nftables' | sudo tee /etc/nbs/vm-firewall.nft > /dev/null"), "break the rules");
+  assertRan(inVm("sudo cp /etc/nbs/vm-firewall.nft /root/vm-firewall.nft.good && echo 'this is not nftables' | sudo tee /etc/nbs/vm-firewall.nft > /dev/null"), "break the rules");
   assert.notEqual(inVm("sudo systemctl start virtqemud.service").status, 0, "virtqemud started with the rules broken");
   assert.notEqual(inVm("sudo systemctl start virtnetworkd.service").status, 0, "virtnetworkd started with the rules broken");
   inVm("sudo virsh --connect qemu:///system list", { timeout: MINUTE }); // socket activation, expected to fail
   for (const unit of ["virtqemud.service", "virtnetworkd.service"]) assert.notEqual(isActive(unit), "active", `${unit} active with the rules broken`);
-  assertRan(inVm("sudo ./node nbs/ops/vm-firewall.mjs"), "vm-firewall after the rules were broken");
-  assertRan(inVm("sudo systemctl reset-failed virtqemud.service virtnetworkd.service virtqemud.socket virtnetworkd.socket; sudo systemctl start virtqemud.socket virtnetworkd.socket && sudo virsh --connect qemu:///system list"), "libvirt again");
+  assert.equal(inVm("systemctl is-failed nbs-vm-firewall.service").stdout.trim(), "failed", "the firewall's unit is the one that failed");
+  assertRan(inVm("sudo cp /root/vm-firewall.nft.good /etc/nbs/vm-firewall.nft"), "put the good rules back");
+  assertRan(
+    inVm("sudo systemctl reset-failed nbs-vm-firewall.service virtqemud.service virtnetworkd.service virtqemud.socket virtnetworkd.socket; sudo systemctl start virtqemud.socket virtnetworkd.socket && sudo virsh --connect qemu:///system list"),
+    "libvirt again",
+  );
   assert.equal(isActive("virtqemud.service"), "active");
+  assert.equal(isActive("nbs-vm-firewall.service"), "active");
+  assertRan(inVm("sudo ./node nbs/ops/vm-firewall.mjs"), "vm-firewall after the rules were put back");
 }, { timeout: 15 * MINUTE });
