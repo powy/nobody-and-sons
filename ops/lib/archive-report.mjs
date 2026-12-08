@@ -49,36 +49,52 @@ export const splitArchivePath = (relativePath, modules) => {
 export const copyPath = (archive, { stamp, module, path }) =>
   stamp === null ? `${archive}/${module}/${path}` : `${archive}/history/${stamp}/${module}/${path}`;
 
+// For each position of a list of sizes, the nearest later position whose size is at least as large, or -1: one pass
+// from the end with a stack of candidates, linear in the list's length.
+const nextAtLeastAsLong = (sizes) => {
+  const next = new Array(sizes.length).fill(-1);
+  const stack = [];
+  for (let index = sizes.length - 1; index >= 0; index -= 1) {
+    while (stack.length && sizes[stack.at(-1)] < sizes[index]) stack.pop();
+    if (stack.length) next[index] = stack.at(-1);
+    stack.push(index);
+  }
+  return next;
+};
+
 // Overview: every file's copies are grouped and sorted once, its history copies by stamp (stamps sort by time), its
-// current copy last. A copy's later copies are then the rest of its file's timeline, from its own position: nothing
-// is filtered or sorted per copy, so a file kept in thousands of history folders costs n log n, not n².
+// current copy last, with each history copy's nearest later history copy at least as long. Nothing is filtered or
+// sorted per copy, so a file kept in thousands of history folders costs n log n, not n².
 const fileTimelines = ({ history, current }) => {
   const currentByFile = groupBy(current, fileKey);
   const timelines = new Map();
   const positions = new Map();
   for (const [key, copies] of groupBy(history, fileKey)) {
-    const timeline = [
-      ...[...copies].sort((a, b) => byText(a.stamp, b.stamp)).map(({ stamp, module, path, size }) => ({ stamp, module, path, size })),
-      ...(currentByFile.get(key) ?? []).map(({ module, path, size }) => ({ stamp: null, module, path, size })),
-    ];
-    timelines.set(key, timeline);
-    timeline.forEach((entry, index) => entry.stamp !== null && positions.set(`${key}\0${entry.stamp}`, index));
+    const sorted = [...copies].sort((a, b) => byText(a.stamp, b.stamp)).map(({ stamp, module, path, size }) => ({ stamp, module, path, size }));
+    const currentCopy = (currentByFile.get(key) ?? []).map(({ module, path, size }) => ({ stamp: null, module, path, size }))[0] ?? null;
+    timelines.set(key, { sorted, nextLonger: nextAtLeastAsLong(sorted.map(({ size }) => size)), currentCopy });
+    sorted.forEach((entry, index) => positions.set(`${key}\0${entry.stamp}`, index));
   }
   const timelineOf = (copy) => ({ timeline: timelines.get(fileKey(copy)), index: positions.get(`${fileKey(copy)}\0${copy.stamp}`) });
   return { timelineOf };
 };
 
-// A copy's later copies at least as long as it (a shorter file can't start with it), nearest first, one at a time.
-function* candidatesAfter(timeline, index, size) {
-  for (let later = index + 1; later < timeline.length; later += 1) {
-    if (timeline[later].size >= size) yield timeline[later];
-  }
+// LOGS-R11: a copy's candidates, at most two, one at a time: its nearest later history copy at least as long (a
+// shorter file can't start with it), then the current copy when it is at least as long. Bounded so a file rewritten
+// on every pass (never a prefix) costs two comparisons per copy, not one per later copy; a copy that is a prefix of
+// some farther copy only is then counted rewritten: the redundant number can only undercount.
+function* candidatesAfter({ sorted, nextLonger, currentCopy }, index, size) {
+  if (nextLonger[index] !== -1) yield sorted[nextLonger[index]];
+  if (currentCopy && currentCopy.size >= size) yield currentCopy;
 }
 
+// Whether any later copy of the file exists (in a later history folder or the current tree).
+const hasLaterCopy = ({ sorted, currentCopy }, index) => index < sorted.length - 1 || currentCopy !== null;
+
 /**
- * For each history copy, the later copies of the same file it could be a byte prefix of: those in a later history
- * folder nearest first, then the current copy; only those at least as long. Lazy: each copy's candidates are a
- * generator, so the shell compares in this order, stops at the first that starts with the copy, and no full list of
+ * For each history copy, the at most two later copies of the same file it is compared with: its nearest later
+ * history copy at least as long, then the current copy when at least as long. Lazy: each copy's candidates are a
+ * generator, so the shell compares in this order, stops at the first that starts with the copy, and no list of
  * candidates is ever built.
  * @param {{history: Array<{stamp: string, module: string, path: string, size: number}>,
  *   current: Array<{module: string, path: string, size: number}>}} input
@@ -106,7 +122,7 @@ const add = (total, size) => ({ copies: total.copies + 1, bytes: total.bytes + s
 // or rewritten (a later copy exists, none starts with it, even when every later copy is shorter).
 const classOf = (copy, timelineOf) => {
   const { timeline, index } = timelineOf(copy);
-  if (index === timeline.length - 1) return "noLaterCopy";
+  if (!hasLaterCopy(timeline, index)) return "noLaterCopy";
   return copy.isPrefixOfLater ? "redundant" : "rewritten";
 };
 
@@ -120,7 +136,7 @@ const totalsOf = (copies) =>
  * The report's numbers (bookkeeping only: the byte comparisons are the shell's).
  * @param {{history: Array<{stamp: string, module: string, path: string, size: number, isPrefixOfLater: boolean}>,
  *   current: Array<{module: string, path: string, size: number}>, skipped: number, top: number}} input
- *   isPrefixOfLater: the copy is a byte prefix of one of its laterCopies candidates; skipped: entries neither files
+ *   isPrefixOfLater: the copy is a byte prefix of one of its (at most two) candidates; skipped: entries neither files
  *   nor folders (links...), never followed; top: how many of the largest files to list
  * @returns {{folders: number, copies: number, bytes: number, redundant: {copies: number, bytes: number},
  *   rewritten: {copies: number, bytes: number}, noLaterCopy: {copies: number, bytes: number}, skipped: number,
@@ -170,12 +186,14 @@ const shown = printableLine;
 
 /**
  * The printed report (no final newline).
- * @param {{project: string, archive: string, report: object}} input report as reportArchive returns it
+ * @param {{project: string, archive: string, report: object, notStamped?: number}} input report as reportArchive
+ *   returns it; notStamped: entries of history/ not named like a stamp (files or folders), not counted (0 if absent)
  */
-export const formatReport = ({ project, archive, report }) => {
-  const skippedLines = report.skipped
-    ? [`  not counted: ${counted(report.skipped, "entry", "entries")} neither a file nor a folder (links are never followed)`]
-    : [];
+export const formatReport = ({ project, archive, report, notStamped = 0 }) => {
+  const skippedLines = [
+    ...(report.skipped ? [`  not counted: ${counted(report.skipped, "entry", "entries")} neither a file nor a folder (links are never followed)`] : []),
+    ...(notStamped ? [`history/: ${counted(notStamped, "entry", "entries")} not named like a stamp, not counted`] : []),
+  ];
   const header = `archive-report ${shown(project)}: ${shown(archive)} (read only)`;
   if (report.copies === 0) return [header, "history/: empty", ...skippedLines].join("\n");
   const share = report.bytes ? ` (${Math.round((100 * report.redundant.bytes) / report.bytes)}%)` : "";

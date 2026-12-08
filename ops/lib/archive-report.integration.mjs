@@ -188,7 +188,7 @@ test("LOGS-R11: a wrong command line is exit 2 with the usage", () => {
   }
 });
 
-test("LOGS-R11: only folders named by a stamp are history folders: anything else in history/ is not counted", () => {
+test("LOGS-R11: only folders named by a stamp are history folders: anything else in history/ is not counted, on its own line", () => {
   const stray = join(archive, "history", "backup-old");
   const note = join(archive, "history", "notes.txt");
   write(join(stray, "state", "z.md"), "z".repeat(70));
@@ -198,7 +198,9 @@ test("LOGS-R11: only folders named by a stamp are history folders: anything else
     assert.equal(run.status, 0, run.stderr);
     const lines = run.stdout.split("\n");
     assert.ok(lines.includes("history/: 10 copies in 2 folders, 900 B"), run.stdout);
-    assert.ok(lines.includes("  not counted: 5 entries neither a file nor a folder (links are never followed)"), run.stdout);
+    // The links stay 3; the folder and the file not named like a stamp have their own line.
+    assert.ok(lines.includes("  not counted: 3 entries neither a file nor a folder (links are never followed)"), run.stdout);
+    assert.ok(lines.includes("history/: 2 entries not named like a stamp, not counted"), run.stdout);
     assert.doesNotMatch(run.stdout, /z\.md|backup-old|notes\.txt/);
   } finally {
     rmSync(stray, { recursive: true, force: true });

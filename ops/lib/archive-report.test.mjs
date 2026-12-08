@@ -328,3 +328,57 @@ test("LOGS-R11: text for one line of an error message: printable, no newline or 
   assert.equal(printableLine("/a/p/\u001b[31mred\nx\t.jsonl: EACCES"), "/a/p/?[31mred?x?.jsonl: EACCES");
   assert.equal(printableLine("plain"), "plain");
 });
+
+test("LOGS-R11: at most two comparisons per copy: a file rewritten on every pass, in 2,000 history folders, never a prefix", () => {
+  const stamps = Array.from({ length: 2000 }, (_, index) => new Date(Date.UTC(2026, 0, 1) + index * 3600_000).toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z"));
+  // Each copy longer than the one before (so every later copy is a candidate by size), none a prefix of another.
+  const history = stamps.map((stamp, index) => ({ stamp, module: "state", path: "progress.json", size: 100 + index }));
+  const current = [{ module: "state", path: "progress.json", size: 5000 }];
+  const start = performance.now();
+  let comparisons = 0;
+  // As the shell does when nothing matches: every candidate is compared.
+  const checked = prefixChecks({ history, current }).map(({ copy, candidates }) => {
+    let count = 0;
+    for (const _ of candidates) count += 1;
+    assert.ok(count <= 2, `${copy.stamp}: ${count} comparisons`);
+    comparisons += count;
+    return { ...copy, isPrefixOfLater: false };
+  });
+  const report = reportArchive({ history: checked, current, skipped: 0, top: 10 });
+  const elapsedMs = performance.now() - start;
+  // The nearest later copy and the current copy for each, the current copy alone for the last.
+  assert.equal(comparisons, 2 * 1999 + 1);
+  assert.deepEqual(report.rewritten, { copies: 2000, bytes: 2000 * 100 + (1999 * 2000) / 2 });
+  assert.ok(elapsedMs < 2000, `took ${Math.round(elapsedMs)} ms`);
+});
+
+test("LOGS-R11: the nearest later history copy compared is the nearest at least as long, past shorter ones", () => {
+  const S4 = "20261201T130000Z";
+  const history = [
+    { stamp: S1, module: "state", path: "x.md", size: 100 },
+    { stamp: S2, module: "state", path: "x.md", size: 50 },
+    { stamp: S3, module: "state", path: "x.md", size: 120 },
+    { stamp: S4, module: "state", path: "x.md", size: 130 },
+  ];
+  const current = [{ module: "state", path: "x.md", size: 90 }];
+  assert.deepEqual(
+    laterCopies({ history, current }).map(({ copy, candidates }) => [copy.stamp, candidates.map(({ stamp }) => stamp)]),
+    [
+      [S1, [S3]],
+      [S2, [S3, null]],
+      [S3, [S4]],
+      [S4, []],
+    ],
+  );
+});
+
+test("LOGS-R11: entries of history/ not named like a stamp get their own line, only when there are some", () => {
+  const empty = { folders: 0, copies: 0, bytes: 0, redundant: none, rewritten: none, noLaterCopy: none, skipped: 0, modules: [], largest: [] };
+  assert.equal(
+    formatReport({ project: "shop", archive: "/a", report: empty, notStamped: 2 }),
+    ["archive-report shop: /a (read only)", "history/: empty", "history/: 2 entries not named like a stamp, not counted"].join("\n"),
+  );
+  const lines = formatReport({ project: "shop", archive: "/a", report: fullReport, notStamped: 1 }).split("\n");
+  assert.equal(lines[6], "history/: 1 entry not named like a stamp, not counted");
+  assert.equal(formatReport({ project: "shop", archive: "/a", report: fullReport, notStamped: 0 }).includes("not named like a stamp"), false);
+});

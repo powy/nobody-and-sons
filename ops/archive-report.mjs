@@ -6,6 +6,9 @@
 // Usage: node ops/archive-report.mjs <project> [--host <name>] [--dest <folder>]
 // The archive is <root>/archive/<project> from the host's config (--host, default this machine's name). --dest
 // replaces it with any folder of the same layout (a pull-vm-logs copy): the config is then not read, and --host unused.
+// "Redundant" is a byte prefix of the copy's nearest later history copy at least as long, or of the current copy: at
+// most two comparisons per copy, so a file rewritten on every pass costs linear time. A copy that is a prefix of a
+// farther copy only is counted rewritten: the redundant number can only undercount.
 // Exit: 0 report printed; 1 the archive (or a folder or file in it) or the config unreadable, no report;
 // 2 wrong command line; 3 missing project (not declared in the host file, or no archive folder).
 import { closeSync, constants, fstatSync, lstatSync, openSync, readdirSync, readSync, statSync } from "node:fs";
@@ -82,8 +85,9 @@ const walk = (folder, prefix) => {
   return { files, skipped };
 };
 
-// The archive's copies: history/<stamp>/... and the current tree (everything else). history/ itself, or an entry in
-// it, that is not a folder named by a stamp counts as not counted.
+// The archive's copies: history/<stamp>/... and the current tree (everything else). A history/ that is not a folder
+// counts as skipped (neither file nor folder, or a file in its place); an entry of history/ that is not a folder
+// named by a stamp is counted apart, as notStamped.
 const observeArchive = (archive, modules) => {
   const top = reading(archive, () => readdirSync(archive)).sort();
   const historyFolder = `${archive}/history`;
@@ -94,22 +98,22 @@ const observeArchive = (archive, modules) => {
     const { files, skipped } = walk(`${historyFolder}/${stamp}`, "");
     return { copies: files.map(({ relativePath, size }) => ({ stamp, ...splitArchivePath(relativePath, modules), size })), skipped };
   });
-  const currentTree = { files: [], skipped: 0 };
-  for (const name of top.filter((entry) => entry !== "history")) {
-    const path = `${archive}/${name}`;
-    const stats = reading(path, () => lstatSync(path));
-    const part = stats.isDirectory() ? walk(path, name) : stats.isFile() ? { files: [{ relativePath: name, size: stats.size }], skipped: 0 } : { files: [], skipped: 1 };
-    currentTree.files.push(...part.files);
-    currentTree.skipped += part.skipped;
-  }
+  const inCurrent = top
+    .filter((entry) => entry !== "history")
+    .map((name) => {
+      const path = `${archive}/${name}`;
+      const stats = reading(path, () => lstatSync(path));
+      if (stats.isDirectory()) return walk(path, name);
+      return stats.isFile() ? { files: [{ relativePath: name, size: stats.size }], skipped: 0 } : { files: [], skipped: 1 };
+    });
   return {
     history: inHistory.flatMap(({ copies }) => copies),
-    current: currentTree.files.map(({ relativePath, size }) => ({ ...splitArchivePath(relativePath, modules), size })),
+    current: inCurrent.flatMap(({ files }) => files.map(({ relativePath, size }) => ({ ...splitArchivePath(relativePath, modules), size }))),
     skipped:
       (top.includes("history") && !historyIsFolder ? 1 : 0) +
-      (entries.length - stamps.length) +
       inHistory.reduce((sum, { skipped }) => sum + skipped, 0) +
-      currentTree.skipped,
+      inCurrent.reduce((sum, { skipped }) => sum + skipped, 0),
+    notStamped: entries.length - stamps.length,
   };
 };
 
@@ -207,7 +211,7 @@ const main = () => {
     const observed = observeArchive(archive, modules);
     const history = withPrefixChecks(archive, observed.history, observed.current);
     const report = reportArchive({ history, current: observed.current, skipped: observed.skipped, top: LARGEST_FILES });
-    console.log(formatReport({ project: commandLine.project, archive, report }));
+    console.log(formatReport({ project: commandLine.project, archive, report, notStamped: observed.notStamped }));
     return EXIT.done;
   } catch (error) {
     if (error.code !== "ARCHIVE_UNREADABLE") throw error;
