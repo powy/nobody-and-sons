@@ -81,6 +81,27 @@ export const sshdConfig = (hostAddress) =>
     "",
   ].join("\n");
 
+/**
+ * LNX-S5 review: sshd shared on purpose keeps its own login settings. sshd keeps the first value it reads of
+ * AuthenticationMethods, PasswordAuthentication, KbdInteractiveAuthentication and PermitRootLogin, and 10- is read
+ * before the distribution's: in VM-R6's file they would apply to every user. factory needs none of them (no password,
+ * git-shell, keys restricted to the gate), so the shared file holds only what adds up across files.
+ */
+export const sharedSshdConfig = (hostAddress) =>
+  [
+    "# Nobody & Sons (docs/specs/LNX-any-linux-host.md, LNX-R4): sshd is shared on purpose; the factory adds its address and user.",
+    "# The login settings stay the host's own (factory has no password, logs in to git-shell, with keys restricted to the gate).",
+    `ListenAddress ${hostAddress}`,
+    `AllowUsers ${FACTORY}`,
+    "",
+  ].join("\n");
+
+/** LNX-S5 review: what `sshd -T` must show before sshd.service is enabled (the factory's file is read). */
+export const sshdReadsFactory = (text, { listenAddress, user }) => [
+  ...(new RegExp(`^listenaddress ${listenAddress.replaceAll(".", "\\.")}:\\d+$`, "m").test(text) ? [] : [`ListenAddress ${listenAddress}`]),
+  ...(new RegExp(`^allowusers ${user}$`, "m").test(text) ? [] : [`AllowUsers ${user}`]),
+];
+
 /** The bridge appears when libvirt starts its network, after ssh.socket at boot: FreeBind lets the socket bind anyway. */
 export const SSH_SOCKET_DROPIN = `# Nobody & Sons (VM-R6): listen on libvirt's bridge address before the bridge exists.
 [Socket]
@@ -99,6 +120,9 @@ StartLimitIntervalSec=0
 [Service]
 Restart=on-failure
 RestartSec=5
+# Slower and slower, up to every 5 minutes, while the bridge isn't there (systemd 254+; older ones ignore these).
+RestartSteps=10
+RestartMaxDelaySec=5min
 `;
 
 const ROOT_DIR = (path) => ({ path, kind: "dir", owner: "root", group: "root", mode: 0o755 });
@@ -124,9 +148,14 @@ const APPLY_SSH = [{ type: "checkSshdConfig" }, { type: "daemonReload" }, { type
  */
 // LNX-R4, LNX-D4: an SSH server in use (not the factory's, not shared on purpose) is never taken over.
 const inUseStops = (facts) => {
+  const change = `the factory would write ${SSHD_CONFIG_PATH} (ListenAddress on libvirt's bridge, AllowUsers ${FACTORY}) and restart sshd`;
+  if (facts.sshInUse === true && facts.sshService === "sshd.service")
+    return [
+      `an SSH server is in use on this host (${facts.sshService}) and isn't the factory's: install-host won't take it over (LNX-R4); ${change}. To share it on purpose, add a drop-in in /etc/ssh/sshd_config.d numbered below 10 that sets your own AllowUsers and ListenAddress: AllowUsers listing every account that logs in today, ListenAddress the host's own addresses (not 0.0.0.0); your login settings stay yours. Or set the VMs' SSH server up by hand. Then run again`,
+    ];
   if (facts.sshInUse === true)
     return [
-      `an SSH server is in use on this host (${facts.sshService}) and isn't the factory's: install-host won't take it over (LNX-R4). To share it on purpose, add a drop-in in /etc/ssh/sshd_config.d that sets your own AllowUsers and ListenAddress (next to it, the factory would write ${SSHD_CONFIG_PATH} (ListenAddress on libvirt's bridge, AllowUsers ${FACTORY}) and restart sshd); or set the VMs' SSH server up by hand. Then run again`,
+      `an SSH server is in use on this host (${facts.sshService}) and isn't the factory's: install-host won't take it over (LNX-R4); ${change}. Sharing ${facts.sshService} with the factory (a drop-in with its own AllowUsers and ListenAddress) isn't set up by install-host: set the VMs' SSH server up by hand, then run again`,
     ];
   if (facts.sshInUse === "unknown") return ["can't tell whether the SSH server is in use (an sshd drop-in can't be read): run install-host as root (LNX-R4)"];
   return [];
@@ -134,9 +163,16 @@ const inUseStops = (facts) => {
 
 // LNX-R5: an sshd.service host. Its config and drop-in written (openssh-server installed after them, with dnf), checked,
 // then sshd.service enabled and restarted; also when it is stopped or disabled.
-const APPLY_SSHD_SERVICE = [{ type: "checkSshdConfig" }, { type: "daemonReload" }, { type: "restartService", unit: "sshd.service" }];
+// The check first makes missing host keys (a Fedora sshd never started has none) and reads sshd -T: the factory's file
+// must be read (an sshd_config without Include of sshd_config.d would start sshd with the distribution's defaults).
+const applySshdService = (hostAddress) => [
+  { type: "checkSshdConfig", makeHostKeys: true, expect: { listenAddress: hostAddress, user: FACTORY } },
+  { type: "daemonReload" },
+  { type: "restartService", unit: "sshd.service" },
+];
 const planSshdService = (facts) => {
   if (facts.sshService === "sshd.socket") return { ...emptyPlan(), stops: ["sshd runs by sshd.socket here: the factory sets up sshd.service only (LNX-R5); set the VMs' SSH server up by hand"] };
+  if (facts.serviceMasked) return { ...emptyPlan(), stops: ["sshd.service is masked: unmask it (sudo systemctl unmask sshd.service) or set the VMs' SSH server up by hand, then run again"] };
   const sshdPackage = facts.sshdInstalled
     ? emptyPlan()
     : facts.packageManager === "dnf"
@@ -144,13 +180,13 @@ const planSshdService = (facts) => {
       : { ...emptyPlan(), stops: ["sshd is missing: install openssh-server and run again (VM-R6)"] };
   const changes = combinePlans(
     ...SSHD_SERVICE_DIRS.map((path) => planPath(ROOT_DIR(path), facts.paths[path] ?? { exists: false })),
-    planRootTextFile(SSHD_CONFIG_PATH, sshdConfig(facts.hostAddress), facts.sshdConfigText),
+    planRootTextFile(SSHD_CONFIG_PATH, facts.sshShared === true ? sharedSshdConfig(facts.hostAddress) : sshdConfig(facts.hostAddress), facts.sshdConfigText),
     planRootTextFile(SSHD_SERVICE_DROPIN_PATH, SSHD_SERVICE_DROPIN, facts.serviceDropInText),
     sshdPackage,
   );
   if (changes.stops.length) return { ...emptyPlan(), stops: changes.stops };
   if (!changes.actions.length && facts.serviceRunning !== false) return changes;
-  return combinePlans(changes, { ...emptyPlan(), actions: APPLY_SSHD_SERVICE });
+  return combinePlans(changes, { ...emptyPlan(), actions: applySshdService(facts.hostAddress) });
 };
 
 export const planSshServer = (facts) => {
@@ -162,6 +198,11 @@ export const planSshServer = (facts) => {
   }
   // Observed outside the Debian family (sshService read): sshd.service. Unobserved facts keep the VM-R6 path.
   if (facts.debianFamily === false && facts.sshService !== undefined) return planSshdService(facts);
+  // LNX-S5 review: ssh.socket shared on purpose, before the factory's file exists: a wildcard ListenAddress beside the
+  // bridge's makes the socket fail (DEV-F5), and VM-R6's login settings would apply to every user. Hosts already set
+  // up (the factory's file there) keep VM-R6's path.
+  if (facts.sshShared === true && facts.sshdConfigText === null)
+    return { ...emptyPlan(), stops: ["sshd is shared on purpose here (a drop-in sets its own AllowUsers and ListenAddress) and started by ssh.socket: install-host doesn't add the factory beside it (a wildcard ListenAddress next to the bridge's makes the socket fail, and the factory's login settings would apply to every user); set the VMs' SSH server up by hand (LNX-R4)"] };
   const changes = combinePlans(
     ...SSH_SERVER_DIRS.map((path) => planPath(ROOT_DIR(path), facts.paths[path] ?? { exists: false })),
     planRootTextFile(SSHD_CONFIG_PATH, sshdConfig(facts.hostAddress), facts.sshdConfigText),

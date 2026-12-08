@@ -295,3 +295,63 @@ test("LNX-R5: outside the Debian family, sshd started by sshd.socket stops the p
   assert.deepEqual(plan.actions, []);
   assert.match(plan.stops.join("\n"), /sshd\.socket.*set the VMs' SSH server up by hand/);
 });
+
+// Added after the risk review (new tests; the approved ones are unchanged).
+import { sharedSshdConfig, sshdReadsFactory } from "./vm-access-plan.mjs";
+
+const LOGIN_LINES = /^(AuthenticationMethods|PasswordAuthentication|KbdInteractiveAuthentication|PermitRootLogin)\b/m;
+
+test("LNX-S5 review: sshd.service shared on purpose gets only the factory's address and user; its login settings stay the host's", () => {
+  const plan = planSshServer(fedoraSsh({ sshShared: true }));
+  const file = plan.actions.find((action) => action.path === SSHD_CONFIG_PATH);
+  assert.equal(file.content, sharedSshdConfig(ADDRESS));
+  assert.match(file.content, new RegExp(`^ListenAddress ${ADDRESS.replaceAll(".", "\\.")}$`, "m"));
+  assert.match(file.content, /^AllowUsers factory$/m);
+  assert.doesNotMatch(file.content, LOGIN_LINES);
+  assert.match(sshdConfig(ADDRESS), LOGIN_LINES, "not shared: VM-R6's file, unchanged");
+  assert.equal(planSshServer(fedoraSsh()).actions.find((action) => action.path === SSHD_CONFIG_PATH).content, sshdConfig(ADDRESS));
+});
+
+test("LNX-S5 review: ssh.socket shared on purpose with no factory file yet stops; a host already set up is unchanged", () => {
+  const debian = { hostAddress: ADDRESS, sshService: "ssh.socket", sshInUse: false, sshShared: true, sshdInstalled: true, socketEnabled: true, sshdConfigText: null, socketDropInText: null, paths: {} };
+  const plan = planSshServer(debian);
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops.join("\n"), /shared on purpose.*ssh\.socket.*set the VMs' SSH server up by hand/);
+  const setUp = { ...debian, sshdConfigText: sshdConfig(ADDRESS), socketDropInText: SSH_SOCKET_DROPIN, paths: { "/etc/ssh/sshd_config.d": rootDirAt, "/etc/systemd/system/ssh.socket.d": rootDirAt } };
+  assert.deepEqual(planSshServer(setUp), { stops: [], actions: [], notes: [] });
+});
+
+test("LNX-S5 review: the in-use stop advises sharing only for sshd.service, with every account and specific addresses", () => {
+  const service = planSshServer(fedoraSsh({ sshInUse: true })).stops.join("\n");
+  assert.match(service, /numbered below 10/);
+  assert.match(service, /every account that logs in today/);
+  assert.match(service, /not 0\.0\.0\.0/);
+  const socket = planSshServer(fedoraSsh({ sshInUse: true, sshService: "ssh.socket" })).stops.join("\n");
+  assert.match(socket, /isn't set up by install-host: set the VMs' SSH server up by hand/);
+  const sshdSocket = planSshServer(fedoraSsh({ sshInUse: true, sshService: "sshd.socket" })).stops.join("\n");
+  assert.doesNotMatch(sshdSocket, /numbered below 10/, "sshd.socket would stop again after sharing: never advised");
+});
+
+test("LNX-S5 review: a masked sshd.service stops with the fix", () => {
+  const plan = planSshServer(fedoraSsh({ serviceMasked: true, serviceRunning: false }));
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops.join("\n"), /sshd\.service is masked: unmask it/);
+});
+
+test("LNX-S5 review: on sshd.service the check makes missing host keys and needs sshd -T to read the factory's file", () => {
+  const check = planSshServer(fedoraSsh()).actions.find((action) => action.type === "checkSshdConfig");
+  assert.deepEqual(check, { type: "checkSshdConfig", makeHostKeys: true, expect: { listenAddress: ADDRESS, user: "factory" } });
+  assert.equal(
+    describeAction(check),
+    `make sshd's missing host keys (ssh-keygen -A), check the SSH server's whole config before applying it (sshd -t), and that sshd reads ListenAddress ${ADDRESS} and AllowUsers factory (sshd -T)`,
+  );
+  const reads = `port 22\nlistenaddress 0.0.0.0:22\nlistenaddress ${ADDRESS}:22\nallowusers nbstest\nallowusers factory\n`;
+  assert.deepEqual(sshdReadsFactory(reads, check.expect), []);
+  assert.deepEqual(sshdReadsFactory("port 22\nlistenaddress 0.0.0.0:22\n", check.expect), [`ListenAddress ${ADDRESS}`, "AllowUsers factory"]);
+  assert.deepEqual(sshdReadsFactory("listenaddress 192.168.122.10:22\nallowusers factoryx\n", check.expect), [`ListenAddress ${ADDRESS}`, "AllowUsers factory"]);
+});
+
+test("LNX-S5 review: sshd.service's retries slow down while the bridge isn't there", () => {
+  assert.match(SSHD_SERVICE_DROPIN, /^RestartSteps=\d+$/m);
+  assert.match(SSHD_SERVICE_DROPIN, /^RestartMaxDelaySec=5min$/m);
+});

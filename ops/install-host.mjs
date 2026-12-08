@@ -20,7 +20,7 @@ import { applyPlan, findCommand, isRoot, observeLink, observePath, readAccounts,
 import { readInstanceRecord } from "./lib/instance-record-io.mjs";
 import { parentsOf } from "./lib/workspace-check.mjs";
 import { engineDigest, engineFolder, isEngineFile } from "./lib/engine.mjs";
-import { hostProfile, hostProfileLine } from "./lib/host-facts.mjs";
+import { hostProfile, hostProfileLine, sshShared } from "./lib/host-facts.mjs";
 import { excludeAddress, vmNetwork } from "./lib/hourly-copy.mjs";
 import { HOURLY_SERVICE_PATH, HOURLY_TIMER, HOURLY_TIMER_PATH, planHourlyService } from "./lib/hourly-units.mjs";
 import { observeLibvirtPool } from "./lib/libvirt-pool-io.mjs";
@@ -88,7 +88,8 @@ const observeSsh = (accounts, network) => ({
   socketDropInText: readFileText(SSH_SOCKET_DROPIN_PATH),
   // LNX-R5: an sshd.service host's drop-in, and whether the service is enabled and running.
   serviceDropInText: readFileText(SSHD_SERVICE_DROPIN_PATH),
-  serviceRunning: findCommand("sshd") ? unitState("is-enabled", "sshd.service") === "enabled" && unitState("is-active", "sshd.service") === "active" : false,
+  serviceRunning: findCommand("sshd") ? unitFacts("sshd.service").enabled && unitFacts("sshd.service").active : false,
+  serviceMasked: unitFacts("sshd.service").masked,
   paths: Object.fromEntries([...new Set([...SSH_SERVER_DIRS, ...SSHD_SERVICE_DIRS])].map((path) => [path, observePath(path, accounts)])),
 });
 
@@ -157,14 +158,17 @@ const observeProfile = (osRelease) => {
     if (!units.has(name)) units.set(name, unitFacts(name));
     return units.get(name);
   };
-  return hostProfile({
+  const dropIns = sshdDropIns();
+  const profile = hostProfile({
     osRelease,
     ostreeBooted: existsSync("/run/ostree-booted"),
     commands: Object.fromEntries(["apt-get", "dnf", "rpm-ostree", "libvirtd", "virtqemud"].map((name) => [name, findCommand(name)])),
     unit,
-    dropIns: sshdDropIns(),
+    dropIns,
     selinuxEnforce: readFileText("/sys/fs/selinux/enforce"),
   });
+  // LNX-S5 review: without systemctl, no unit can be read: whether sshd is in use is unknown (a stop), never "no".
+  return { ...profile, sshInUse: findCommand("systemctl") ? profile.sshInUse : "unknown", sshShared: sshShared(dropIns) };
 };
 
 const observeHost = (config, accounts, network) => {
@@ -284,7 +288,7 @@ const main = async () => {
     libvirtSockets: Object.fromEntries(LIBVIRT_SOCKETS.map((name) => [name, unitFacts(name)])),
     libvirtConfig: observeLibvirtConfig(network),
   };
-  const observed = { ...host, ssh: { ...host.ssh, sshService: profile.sshService, sshInUse: profile.sshInUse }, packageManager: profile.packageManager, ...libvirtFacts, libvirtPool: { ...observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun, ...instancePool(loaded.config) }), ...instanceTrust(loaded.config, accounts) } };
+  const observed = { ...host, ssh: { ...host.ssh, sshService: profile.sshService, sshInUse: profile.sshInUse, sshShared: profile.sshShared }, packageManager: profile.packageManager, ...libvirtFacts, libvirtPool: { ...observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun, ...instancePool(loaded.config) }), ...instanceTrust(loaded.config, accounts) } };
   // HRLY-R8: each project's log key once factory exists; HRLY-R5: the hourly service after everything it needs.
   const plan = combinePlans(planInstallHost(loaded.config, observed), planLogKeys(loaded.config, accounts), planHourlyService(loaded.config, REPO_DIR, observeHourly(network)));
   console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}\n${hostProfileLine(profile)}`, plan));

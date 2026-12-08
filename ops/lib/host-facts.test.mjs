@@ -112,3 +112,18 @@ test("LNX-R1: the profile and its one line for the plan", () => {
 test("LNX-S3 review: an ostree-booted system without the rpm-ostree command has no known manager, never dnf", () => {
   assert.equal(packageManager({ ostreeBooted: true, commands: { dnf: "/usr/bin/dnf" } }), null);
 });
+
+// Added after the LNX-S5 risk review (new tests; the approved ones are unchanged).
+import { sshShared } from "./host-facts.mjs";
+
+test("LNX-S5 review: systemd-ssh-generator's sockets count as in use; sharing on purpose is its own fact", () => {
+  for (const name of ["sshd-vsock.socket", "sshd-unix-local.socket"]) {
+    assert.equal(sshInUse({ unit: units({ [name]: { enabled: false, active: true } }), dropIns: [] }), true, name);
+  }
+  const shared = [{ name: "05-me.conf", text: "AllowUsers alice\nListenAddress 10.0.0.5\n" }];
+  assert.equal(sshShared(shared), true);
+  assert.equal(sshShared([{ name: "10-nbs.conf", text: "ListenAddress 192.168.122.1\nAllowUsers factory\n" }]), false, "the factory's own file isn't sharing");
+  assert.equal(sshShared([{ name: "05-me.conf", text: "Match User alice\n  AllowUsers alice\n  ListenAddress 10.0.0.5\n" }]), false);
+  assert.equal(sshShared([{ name: "05-me.conf", text: undefined }]), false);
+  assert.equal(sshShared(undefined), "unknown");
+});

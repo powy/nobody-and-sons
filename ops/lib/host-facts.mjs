@@ -37,7 +37,8 @@ export const libvirtLayout = ({ unit, commands }) => {
 };
 
 // Sockets first: in socket mode the service shows active too. Fedora's sshd.socket counts (review of S1).
-const SSH_UNITS = ["ssh.socket", "sshd.socket", "ssh.service", "sshd.service"];
+// systemd-ssh-generator's sockets (systemd 256+: root over vsock or a local socket) count as in use too (LNX-S5 review).
+const SSH_UNITS = ["ssh.socket", "sshd.socket", "ssh.service", "sshd.service", "sshd-vsock.socket", "sshd-unix-local.socket"];
 
 /** LNX-R1: the SSH service: a socket, else the service in use. */
 export const sshService = (unit) => SSH_UNITS.find((name) => inUse(unit(name))) ?? "none";
@@ -62,6 +63,12 @@ const setsKeyword = (text, keyword) => {
  *   a text undefined: that file unreadable
  * @returns {true|false|"unknown"}
  */
+/** LNX-S5: a drop-in other than the factory's sets its own AllowUsers and ListenAddress (sharing on purpose); "unknown" unread. */
+export const sshShared = (dropIns) => {
+  if (dropIns === undefined) return "unknown";
+  return dropIns.some(({ name, text }) => name !== FACTORY_DROPIN && text !== undefined && setsKeyword(text, "AllowUsers") && setsKeyword(text, "ListenAddress"));
+};
+
 export const sshInUse = ({ unit, dropIns }) => {
   if (!SSH_UNITS.some((name) => inUse(unit(name)))) return false;
   if (dropIns === undefined) return "unknown";
