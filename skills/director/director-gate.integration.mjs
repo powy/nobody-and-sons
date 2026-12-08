@@ -213,3 +213,18 @@ test("DIR-D22 (review): the last status file's figure for the same week is a flo
   assert.equal(result.status, 1, result.stdout);
   assert.match(result.stdout, /week: 90 % used/);
 });
+
+test("DIR-D22 (review): the weekly floor survives a step without data, in the status file's weekFloor", () => {
+  const home = makeHome("week-floor-kept", { probe: "" });
+  const weekReset = nowSeconds() + 86400;
+  const statusPath = join(home, "director", "shop", "status.json");
+  writeFileSync(statusPath, JSON.stringify({ quota: { observedAt: new Date().toISOString(), week: { usedPercent: 90, resetsAt: new Date(weekReset * 1000).toISOString() } } }));
+  assert.equal(run(home).status, 1, "no data: wait");
+  const kept = JSON.parse(readFileSync(statusPath, "utf8"));
+  assert.equal(kept.quota, null);
+  assert.equal(kept.weekFloor.usedPercent, 90);
+  assert.equal(Date.parse(kept.weekFloor.resetsAt), weekReset * 1000);
+  writeFileSync(join(sessions(home), "task-9.jsonl"), `${weekOnlyLine(0, { weekReset })}\n`);
+  const result = run(home);
+  assert.match(result.stdout, /week: 90 % used/);
+});

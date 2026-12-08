@@ -69,12 +69,21 @@ const latestQuota = (events) => events.find((quota) => quota !== undefined) ?? u
 const earlierWeeks = (events, statusText) => {
   let previous;
   try {
-    previous = statusText === undefined ? undefined : JSON.parse(statusText)?.quota?.week;
+    previous = statusText === undefined ? undefined : JSON.parse(statusText);
   } catch {
     previous = undefined;
   }
-  const fromStatus = previous && typeof previous.resetsAt === "string" ? [{ usedPercent: previous.usedPercent, resetsAt: Date.parse(previous.resetsAt) / 1000 }] : [];
+  const fromStatus = [previous?.quota?.week, previous?.weekFloor]
+    .filter((week) => week && typeof week.resetsAt === "string")
+    .map((week) => ({ usedPercent: week.usedPercent, resetsAt: Date.parse(week.resetsAt) / 1000 }));
   return [...events.filter(Boolean).map((quota) => quota.week), ...fromStatus];
+};
+
+/** DIR-D22 (review): the highest weekly figure known, kept in the status file through steps without data. */
+const weekFloor = (quota, earlier) => {
+  const weeks = quota ? [quota.week] : earlier;
+  const best = weeks.filter((week) => Number.isFinite(week.usedPercent) && Number.isFinite(week.resetsAt)).sort((left, right) => right.resetsAt - left.resetsAt || right.usedPercent - left.usedPercent)[0];
+  return best ? { usedPercent: best.usedPercent, resetsAt: new Date(best.resetsAt * 1000).toISOString().replace(/\.\d{3}Z$/, "Z") } : undefined;
 };
 
 /** DIR-D12: when a probe may run again, if the newest probe gave no data less than the interval ago. */
@@ -142,7 +151,7 @@ const main = (args) => {
   const now = new Date();
   const decision = gateDecision(parsed.settings, quota, now, { nextProbeAt: waitForProbe });
   console.log(gateReport(decision, quota).trimEnd());
-  if (!dryRun) writeStatus(statusPath, gateStatus(decision, quota, now));
+  if (!dryRun) writeStatus(statusPath, { ...gateStatus(decision, quota, now), ...(weekFloor(quota, earlier) ? { weekFloor: weekFloor(quota, earlier) } : {}) });
   return decision.go ? 0 : 1;
 };
 
