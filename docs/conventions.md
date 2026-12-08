@@ -4,7 +4,9 @@ Rules for code that stays readable and consistent, whether written by people or 
 
 Where a rule can be checked by a tool (linter, type checker, architecture test), the tool enforces it; this document explains why.
 
-**In this repo:** scripts use Node's built-in modules only (ADR-0002), so there is no linter, type checker or schema library. Rules a tool would enforce elsewhere are checked in review, and parsers (rule 1) are small hand-written functions with unit tests.
+**In this repo:** scripts use Node's built-in modules only at run time (ADR-0002), so there is no linter or schema library. The one tool is TypeScript's type checker, dev-only (ADR-0018): `npx tsc` checks the converted modules (`ops/**/*.ts`). Other rules a tool would enforce elsewhere are checked in review, and parsers (rule 1) are small hand-written functions with unit tests.
+
+**TypeScript here (ADR-0018):** Node runs the `.ts` files itself by stripping their types, so only erasable syntax is allowed (`erasableSyntaxOnly`): no `enum`, no `namespace`, no parameter properties; use a union of strings or an object `as const`. Types are imported with `import type` (`verbatimModuleSyntax`), and imports name the file with its extension (`./config.ts`). A converted module states its types in TypeScript, not in JSDoc `@param`/`@returns` tags; the doc comment keeps the prose (rule 12). A module still `.mjs` keeps its JSDoc types until its conversion.
 
 ---
 
@@ -145,7 +147,7 @@ The flag is listed in the feature's spec. Removing it is its own task, done afte
 
 ## Enforced by tools
 
-**In this repo:** none yet; everything below is checked in review (see the note at the top).
+**In this repo:** the types, by `npx tsc` on `ops/**/*.ts` (CI's `typecheck`); everything below is checked in review (see the note at the top).
 
 These rules are checked automatically rather than in review:
 

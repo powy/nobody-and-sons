@@ -1,6 +1,6 @@
 # ADR-0002: Factory scripts use Node built-in modules only; configuration is JSON
 
-- **Status:** accepted; the location of the host file (`config/hosts/<host>.json`) is superseded by [ADR-0006](0006-instance-repo.md)
+- **Status:** accepted; the location of the host file (`config/hosts/<host>.json`) is superseded by [ADR-0006](0006-instance-repo.md); amended by [ADR-0018](0018-typescript-dev-only-typecheck.md) (TypeScript as a dev-only typecheck, proposed)
 - **Date:** 2026-12-01
 - **Related:** ADR-0001, `docs/design.md` ("This repo")
 
@@ -18,6 +18,6 @@ The factory's scripts run on the host as `factory` and set up VMs: they create a
 
 ## Consequences
 - No `npm install` on the host: a clone and `node` are enough to run any script.
-- No format, lint or typecheck tooling; those rules are checked in review (`docs/conventions.md`).
+- No format, lint or typecheck tooling; those rules are checked in review (`docs/conventions.md`). Amended by ADR-0018: a dev-only typecheck (`package.json`, a lockfile, `npx tsc` in CI); still nothing installed on a host.
 - Config files have no comments; `config/README.md` must be kept in step with the keys.
 - Tasks that a library would make easier (YAML, HTTP clients, argument parsing) are written with built-ins or reconsidered in a new ADR.

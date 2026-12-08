@@ -1,7 +1,7 @@
 name: CI
 
 # Runs on every PR, including the draft PRs of a merge queue, and on main after each merge.
-# Only the unit tests: the integration and test-host tests need a VM (AGENTS.md, Checks).
+# The unit tests and the typecheck: the integration and test-host tests need a VM (AGENTS.md, Checks).
 on:
   # A stacked PR retargeted to main gets no event at all (seen on #37, #38, #45): the merge
   # queue's in-place update of the PR starts its CI (.mergify.yml).
@@ -26,6 +26,17 @@ jobs:
           node-version: 24.23.0 # config/defaults.json, node.version
       - run: node --test
 
+  typecheck:
+    # TS-R3: on every PR and on main. TypeScript is dev-only (ADR-0018): installed here, never on a host.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.23.0 # config/defaults.json, node.version
+      - run: npm ci
+      - run: npx tsc
+
   commit-titles:
     # Not on Mergify's draft PRs: the PR's own commits are checked before it enters the queue.
     if: ${{ github.event_name == 'pull_request' && !startsWith(github.head_ref, 'mergify/merge-queue/') }}
@@ -34,4 +45,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+      # TS-R3: the pinned Node, which strips the types of the converted module it imports.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24.23.0 # config/defaults.json, node.version
       - run: node ops/check-commit-titles.mjs "${{ github.event.pull_request.base.sha }}" "${{ github.event.pull_request.head.sha }}"

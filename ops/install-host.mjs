@@ -16,7 +16,7 @@ import { parseArgs } from "node:util";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { parseNetworkAddress } from "./lib/create-vm-plan.mjs";
 import { applyPlan, findCommand, isRoot, observeLink, observePath, readAccounts, readFileText } from "./lib/host.mjs";
-import { engineDigest, engineFolder, isEngineFile } from "./lib/engine.mjs";
+import { ENGINE_ROOT_FILES, engineDigest, engineFolder, isEngineFile } from "./lib/engine.mjs";
 import { excludeAddress, vmNetwork } from "./lib/hourly-copy.mjs";
 import { HOURLY_SERVICE_PATH, HOURLY_TIMER, HOURLY_TIMER_PATH, planHourlyService } from "./lib/hourly-units.mjs";
 import { observeLibvirtPool } from "./lib/libvirt-pool-io.mjs";
@@ -122,7 +122,12 @@ const observeEngineSources = () => {
     });
   const notFolders = ENGINE_SOURCES.filter((name) => !lstatSync(join(REPO_DIR, name), { throwIfNoEntry: false })?.isDirectory());
   if (notFolders.length) return { files: [], notFolders, notRegular: [] };
-  const entries = ENGINE_SOURCES.flatMap((name) => walk(join(REPO_DIR, name)));
+  // TS-D9: the root files beside the folders (package.json), when present: a link there is refused like one below.
+  const rootFiles = ENGINE_ROOT_FILES.flatMap((name) => {
+    const stat = lstatSync(join(REPO_DIR, name), { throwIfNoEntry: false });
+    return stat ? [{ path: name, regular: stat.isFile() }] : [];
+  });
+  const entries = [...ENGINE_SOURCES.flatMap((name) => walk(join(REPO_DIR, name))), ...rootFiles];
   const paths = entries.filter((entry) => entry.regular && isEngineFile(entry.path)).map((entry) => entry.path);
   return {
     files: paths.map((path) => ({ path, content: readFileSync(join(REPO_DIR, path), "utf8") })),

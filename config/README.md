@@ -37,6 +37,7 @@ Unknown keys are refused, so a typo is never silently ignored.
 | `prune.baseImages.buildFreeGiB` | whole number, 1–10000 | `14` | Free space a base-image build needs in the pool; short of it, the build prunes first, then stops if still short (IMG-R16). |
 
 ## Updating the factory's Node
+The factory's scripts include TypeScript modules that Node runs by stripping their types (ADR-0018): any new version must strip types without a flag (`node -p process.features.typescript` prints a value).
 1. Take the new version's checksums from `https://nodejs.org/dist/v<version>/SHASUMS256.txt` (lines ending in `linux-x64.tar.xz` and `linux-arm64.tar.xz`).
 2. Change `node.version` and `node.sha256` in `defaults.json`, through a PR.
 3. Run `sudo /opt/nbs/node/bin/node ops/install-host.mjs` on each host: it unpacks the new release and switches `/opt/nbs/node`. The old release stays in `/opt/nbs` for rollback.

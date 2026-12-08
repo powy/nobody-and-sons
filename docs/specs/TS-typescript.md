@@ -1,7 +1,7 @@
 # TS: The code in TypeScript
 
 Scope: ts
-Status: draft (director run, 2026-12-08: written with the cautious default answers; TS-Q1 parked for the user)
+Status: draft (director run, 2026-12-08: written with the cautious default answers; TS-Q1 answered by the user the same day); TS-S1 done
 
 ## Goal
 The factory's library code (`ops/lib/`) is TypeScript, type-checked on every PR, while a host still runs a plain clone with `node` and nothing installed (ADR-0002 on the host, amended by proposed [ADR-0018](../adr/0018-typescript-dev-only-typecheck.md)). Asked by the user on 2026-12-08, "if possible": it is possible with Node 24's type stripping (checked on 24.23.0, see ADR-0018).
@@ -14,7 +14,7 @@ The factory's library code (`ops/lib/`) is TypeScript, type-checked on every PR,
 - Rewriting code while converting it. A slice adds types and changes only what the types need.
 
 ## Requirements
-- TS-R1: `package.json` (private, `"type": "module"`) has `typescript` as its only dev dependency, pinned to an exact version of at least 5.8 (`erasableSyntaxOnly`), with the lockfile committed. TS-Q1 may add `@types/node`. At run time Node reads only its `"type"` field (TS-D6): wherever converted code runs, a `package.json` saying `"type": "module"` is above it. That covers the clone, and the hourly service's engine copy under `/opt/nbs/`, which carries `package.json` (TS-R6). No code reads it, and `node_modules/` is ignored by git.
+- TS-R1: `package.json` (private, `"type": "module"`) has `typescript` as its only dev dependency, pinned to an exact version of at least 5.8 (`erasableSyntaxOnly`), with the lockfile committed. TS-Q1 adds `@types/node` (answered: yes, pinned to 24.x). At run time Node reads only its `"type"` field (TS-D6): wherever converted code runs, a `package.json` saying `"type": "module"` is above it. That covers the clone, and the hourly service's engine copy under `/opt/nbs/`, which carries `package.json` (TS-R6). No code reads it, and `node_modules/` is ignored by git.
 - TS-R2: `tsconfig.json` sets `strict`, `noEmit`, `erasableSyntaxOnly`, `verbatimModuleSyntax`, `allowImportingTsExtensions`, `module`/`moduleResolution` `nodenext`, and a `target` and `lib` Node 24 supports. It sets `allowJs: true` and `checkJs: false`: a `.ts` file may import a file that stays `.mjs` (the hook, `hook-file.mjs`, the files not converted yet), typed by inference, never checked. Its `include` is exactly `["ops/**/*.ts"]`, so a half-converted `ops/lib/` is checked file by file. `npx tsc` passes on `main` after each slice.
 - TS-R3: a CI job `typecheck` runs `npm ci` and `npx tsc` on every PR and on `main`. Its actions are pinned by SHA, like the other jobs. Every CI job that runs the repo's code sets up `config/defaults.json`'s `node.version`, `commit-titles` included: today it has no `setup-node`, and it runs `ops/check-commit-titles.mjs`. `.mergify.yml` adds `check-success = typecheck` to the merge protection, and its description names it.
 - TS-R4: a converted module is renamed with `git mv` (history kept), its imports name `.ts` files, and its JSDoc types become TypeScript types (the prose stays). Its test is converted in the same slice: `*.test.ts`, `*.integration.ts`, `*.testhost.ts`. `node --test` finds the unit tests with no pattern given.
@@ -41,7 +41,7 @@ The factory's library code (`ops/lib/`) is TypeScript, type-checked on every PR,
 ## Open questions
 | ID | Question | Default assumption | If wrong | Answer | Why |
 |---|---|---|---|---|---|
-| TS-Q1 | **Parked, a dependency.** `tsc` in strict mode needs the declarations of Node's built-in modules (`node:fs`, `node:child_process`…), which come from `@types/node`, a second dev-only package. Approve it? | Recommended: yes, dev-only, pinned to Node 24's declarations (`@types/node@24.x`, exact). Alternative: hand-written declarations for the built-ins the code uses (a file to maintain and keep right, never checked against Node). | Without it, TS-S1 can't make `tsc` pass on any module that imports a built-in. Every slice waits. | | |
+| TS-Q1 | **Parked, a dependency.** `tsc` in strict mode needs the declarations of Node's built-in modules (`node:fs`, `node:child_process`…), which come from `@types/node`, a second dev-only package. Approve it? | Recommended: yes, dev-only, pinned to Node 24's declarations (`@types/node@24.x`, exact). Alternative: hand-written declarations for the built-ins the code uses (a file to maintain and keep right, never checked against Node). | **Yes** (user, 2026-12-08): `@types/node` as a second dev-only package, pinned exactly to a 24.x version | `tsc` in strict mode needs Node's built-in declarations; hand-written ones would never be checked against Node. |
 | TS-Q2 | Convert the entry scripts `ops/*.mjs` too? | No: their names are contracts (systemd units, sudoers wrappers, docs, the user's commands). They keep `.mjs` and import the `.ts` library. | Entry scripts stay unchecked, but they are thin. Converting them later is a contract change of its own. | | |
 | TS-Q3 | Convert `kit/` and `skills/`? | No for `kit/`: it is a payload, installed into the user's dotfiles and run by other tools. `skills/` is left for later: its scripts run in VMs, where the pinned Node also strips types. | The kit stays unchecked. | | |
 | TS-Q4 | When do the conversions start? | TS-S1 (the tooling and one module no open branch changes) now. Each conversion slice only once the open stacks that change its files are merged (TS-D5). | Started earlier, every open branch touching a renamed file conflicts. | | |
@@ -66,7 +66,7 @@ The factory's library code (`ops/lib/`) is TypeScript, type-checked on every PR,
 ## Slices
 | ID | What | Requirements | Safe on main | Status |
 |---|---|---|---|---|
-| TS-S1 | The tooling: `package.json`, the lockfile, `tsconfig.json`, `.gitignore`, the CI job `typecheck` and its merge protection, `setup-node` in every job, the engine copy and the name checks (TS-R6), the docs with the minimum Node (TS-R5, TS-R7), and one module converted (TS-D7) | TS-R1–R7 | Usable alone: one module changes extension, and the host runs it as before | todo (**waits for TS-Q1**) |
+| TS-S1 | The tooling: `package.json`, the lockfile, `tsconfig.json`, `.gitignore`, the CI job `typecheck` and its merge protection, `setup-node` in every job, the engine copy and the name checks (TS-R6), the docs with the minimum Node (TS-R5, TS-R7), and one module converted (TS-D7) | TS-R1–R7 | Usable alone: one module changes extension, and the host runs it as before | done (`feat/ts-tooling`) |
 | TS-S2 | The pure config and layout modules (`config`, `layout`, `paths`, the units and step tables), and their tests | TS-R4–R6 | Usable alone | todo (TS-D5) |
 | TS-S3 | The pure plan modules (`*-plan.mjs`), one area per slice: VM and image; workspaces and migration; PR and meeting; pruning | TS-R4–R6 | Usable alone, each | todo (TS-D5) |
 | TS-S4 | The I/O modules of `ops/lib/` (libvirt, git, ssh, the hourly copy…), one area per slice, with their integration and test-host files | TS-R4–R6 | Usable alone, each; the test host runs the chain | todo (TS-D5) |
