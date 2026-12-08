@@ -32,6 +32,10 @@ test("AGC-R6: a section of the unattended file missing from the instructions is 
   assert.throws(() => vmInstructions("## Running git\nx\n", "## When to stop\nNever wait.\n"), /When to stop/);
 });
 
+test("AGC-R6: text before the unattended file's first section would be lost: it is an error", () => {
+  assert.throws(() => vmInstructions("## When to stop\nx\n", "Preamble.\n\n## When to stop\nNever wait.\n"), /before its first section/);
+});
+
 test("AGC-R6: the shipped VM instructions are unattended: never wait for the user, park instead, never push", () => {
   const vm = vmInstructions(read("core", "AGENTS.md"), read("core", "vm", "unattended.md"));
   assert.deepEqual(sections(vm), sections(read("core", "AGENTS.md")), "same sections, same order");
@@ -40,9 +44,13 @@ test("AGC-R6: the shipped VM instructions are unattended: never wait for the use
   assert.match(stop, /never wait/i);
   assert.match(stop, /park|blocked/i);
   assert.match(stop, /arbiter/i);
+  // It overrides, for the whole text, the other sections' "ask me" and "tell me before" (Decision log, Personal
+  // project notes, Python and Node environments): one rule an unattended agent can't read two ways.
+  assert.match(stop, /overrides any instruction elsewhere[^.]*ask/i);
   const commits = section(vm, "Commits and PRs");
   assert.match(commits, /never push/i);
-  assert.match(commits, /never (commit )?on `?main`?|branch/i);
+  assert.match(commits, /never on `?main`?/i);
+  assert.match(commits, /commit on a branch/i);
   assert.doesNotMatch(commits, /Ask before the first push/);
   assert.equal(section(vm, "Running git"), section(read("core", "AGENTS.md"), "Running git"), "other sections unchanged");
 });

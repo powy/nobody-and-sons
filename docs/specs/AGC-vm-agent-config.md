@@ -63,7 +63,7 @@ Goal 5c of the director run (user, 2026-12-08 and 2026-12-09). It settles the `d
     - *kept from the kit's settings:* its hooks (env-guard, session-log), its `deny` rules, and its `model`;
     - *dropped:* `permissions.ask` (IMG-R13), `blockReadsOutsideWorkingDirectories` (IMG-R15), and `enabledPlugins`.
   - **Codex's VM settings:** the kit's hooks and rules, with its interactive defaults. It is not set up to run unattended (AGC-Q8).
-  - **Unattended instructions:** the shared `AGENTS.md`'s "When to stop" and "Commits and PRs" are replaced by the autonomy rules of `docs/design.md`: never wait for the user, park instead, commit on branches, never push.
+  - **Unattended instructions:** the shared `AGENTS.md`'s "When to stop" and "Commits and PRs" are replaced by the autonomy rules of `docs/design.md` (`core/vm/unattended.md` in the kit): never wait for the user, park instead, commit on branches, never push. The new "When to stop" overrides every other section's instruction to ask the user or wait (Decision log, Personal project notes, Python and Node environments).
   - **Unchanged:** the director skill and launcher, and the managed settings (IMG-R12), stay root-owned and are installed by the image and `provision-vm`, as today. `install.mjs` never touches them.
 - AGC-R7: **The image installs the factory's configuration, not the dotfiles.**
   - **Agent configuration:** the build runs `install.mjs --vm` for Claude Code and Codex from the kit tree. It no longer unpacks or applies a dotfiles archive (no chezmoi).

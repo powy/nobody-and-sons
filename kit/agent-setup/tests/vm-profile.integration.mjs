@@ -46,16 +46,19 @@ test("AGC-R6: with --vm, an existing settings.json is replaced by the VM setting
   const settings = JSON.parse(readFileSync(join(home, ".claude", "settings.json"), "utf8"));
   assert.equal(settings.permissions.ask, undefined);
   assert.doesNotMatch(JSON.stringify(settings), /blockReadsOutsideWorkingDirectories/);
-  assert.ok(settings.hooks?.PreToolUse, "the kit's hooks (env-guard)");
+  assert.match(JSON.stringify(settings.hooks?.PreToolUse ?? []), /env-guard\.mjs/, "env-guard stays the hook");
   const kept = readdirSync(join(home, ".claude")).filter((name) => name.startsWith("settings.json.bak-"));
   assert.equal(kept.length, 1);
   assert.equal(readFileSync(join(home, ".claude", kept[0]), "utf8"), DOTFILES_SETTINGS);
   assert.equal(existsSync(join(home, ".claude", "settings.agent-workflow-suggested.json")), false);
 });
 
-test("AGC-R6: with --vm, the shared instructions (read through CLAUDE.md) are the unattended ones", () => {
+test("AGC-R6: with --vm, the shared instructions (read through CLAUDE.md) are the unattended ones; the director's folder stays", () => {
   const home = freshHome("instructions-vm");
+  mkdirSync(join(home, ".claude", "skills", "director"), { recursive: true });
+  writeFileSync(join(home, ".claude", "skills", "director", "SKILL.md"), "director skill\n");
   ran(install(home, "--tool", "claude", "--vm"));
+  assert.equal(readFileSync(join(home, ".claude", "skills", "director", "SKILL.md"), "utf8"), "director skill\n");
   const text = readFileSync(join(home, ".claude", "CLAUDE.md"), "utf8");
   assert.doesNotMatch(text, /Stop and ask only/);
   assert.match(text, /never wait/i);
@@ -72,6 +75,7 @@ test("AGC-R6: with --vm, Codex's config.toml and hooks.json are the kit's, the o
   assert.equal(readFileSync(join(home, ".codex", "hooks.json"), "utf8"), readFileSync(join(KIT, "adapters", "codex", "hooks.json"), "utf8"));
   const kept = readdirSync(join(home, ".codex")).filter((name) => name.includes(".bak-")).sort();
   assert.equal(kept.length, 2, kept.join(", "));
+  assert.equal(readFileSync(join(home, ".codex", "rules", "agent-workflow.rules"), "utf8"), readFileSync(join(KIT, "adapters", "codex", "agent-workflow.rules"), "utf8"), "the kit's rules");
   assert.equal(existsSync(join(home, ".codex", "config.agent-workflow-suggested.toml")), false);
 });
 
