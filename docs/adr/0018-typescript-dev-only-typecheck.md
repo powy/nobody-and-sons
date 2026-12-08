@@ -27,11 +27,15 @@ Checking the types needs the TypeScript compiler, an npm package.
   - `node` runs the `.ts` files directly.
 
   A runtime npm dependency still needs the user's approval and a new ADR.
+  Node reads `package.json` only for its `"type": "module"`. So it sits wherever the converted code runs: the clone, and the hourly engine copy, which carries it (TS-D9).
+  The minimum Node is one that strips types: the factory's pinned 24.x, and for the first `install-host`, the user's own Node (ADR-0004). An entry script refuses an older Node with a clear message (TS-R5).
 - **Not every file is converted:**
   - **The entry scripts keep their `.mjs` names.** These are `ops/*.mjs`, and those names are contracts: systemd units, sudoers wrappers, the docs, the user's commands. They import the converted library.
   - **The gate and the hook stay one standalone `.mjs` file each.** These are `ops/gate/git-gate.mjs` and `ops/hooks/pre-receive.mjs`. The hook is installed without an extension, and Node strips types only from a `.ts` file.
   - **`kit/` stays JavaScript.** It is a payload, installed into other tools and dotfiles.
 - **A CI job `typecheck`** (`npm ci`, then `npx tsc`) is a merge protection, next to `unit-tests`.
+  - `tsc` allows a `.ts` file to import a file that stays `.mjs`, without checking that file (`allowJs`, no `checkJs`).
+  - Every CI job that runs the repo's code uses the pinned Node.
 
 ## Alternatives considered
 - **JSDoc types checked by `tsc --checkJs`, no conversion:** no new syntax, and the same tooling cost (`typescript` in CI). Rejected because the user asked for TypeScript, and JSDoc types are wordier and weaker (casts, generics).
