@@ -213,7 +213,9 @@ step("WS-R10, WS-D5: provision-vm sets the VM's origin to the mailbox (shown in 
   await waitFor(`${vm} SSH`, () => inTestVm("true").status === 0, 5);
   const result = fromCheckout("provision-vm", project.name);
   assertRan(result, "provision-vm");
-  assert.match(result.stdout, /git remote set-url origin/, result.stdout);
+  // The plan describes the step (describeAction), naming both URLs; the log shows the command itself.
+  const described = `set /home/agent/${project.name}'s origin in ${vm} from nbs-host:${before.bareRepo} to ${originUrl(migrated, project.name)}`;
+  assert.ok(result.stdout.includes(described), `${described}\n${result.stdout}`);
   assert.equal(inTestVm(`git -C ~/${project.name} remote get-url origin`).stdout.trim(), originUrl(migrated, project.name));
 });
 
