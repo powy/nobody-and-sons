@@ -119,7 +119,8 @@ const observe = (config, commandLine) => {
     imageError: commandLine.image && !existsSync(commandLine.image) ? `--image ${commandLine.image}: no such file` : null,
     domainExists: dominfo !== null,
     domainInfo: dominfo === null ? null : parseDomainInfo(dominfo),
-    diskExists: paths ? existsSync(paths.disk) : false,
+    // WS-S2c: in a workspace, a dangling link at the disk's path counts too (lstat); today's layout as before.
+    diskExists: paths ? (usesWorkspaces(config) ? quietly(() => Boolean(lstatSync(paths.disk)), false) : existsSync(paths.disk)) : false,
     userPublicKey: readUserKey(),
     userPublicKeyPath: USER_KEY,
     userKeyUsable: userKeyUsable(USER_KEY, commands),
