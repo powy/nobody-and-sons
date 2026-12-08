@@ -118,14 +118,15 @@ const takeFromBundle = (paths, bundle, inMailbox) => {
   const header = readBundleHeader(bundle);
   const incoming = header.refs.get(ORIGIN_MAIN);
   if (!incoming) return { ok: false, error: `${paths.mainBundle} holds no ${ORIGIN_MAIN}` };
+  // Already there: nothing to index (a full pack per run would pile up in the mailbox, review of PRM-S2).
+  const current = inMailbox(["rev-parse", "--verify", "--quiet", "refs/heads/main"]);
+  const old = current.status === 0 ? current.stdout.trim() : null;
+  if (old === incoming) return { ok: true };
   const missing = header.prerequisites.filter((oid) => inMailbox(["cat-file", "-e", `${oid}^{commit}`]).status !== 0);
   if (missing.length) return { ok: false, error: `main not taken: the bundle needs commits the mailbox lacks (${missing.join(", ")}): write it from the mailbox's main (nbs pr --sync)` };
   const indexed = inMailbox(["index-pack", "--stdin", "--strict", "--fix-thin"], bundle);
   if (indexed.status !== 0) return { ok: false, error: `main not taken: the bundle's objects fail git's checks: ${failed(indexed)}` };
   // The pack is now in the mailbox; refused below (not a fast-forward), its objects stay unreachable until gc prunes them.
-  const current = inMailbox(["rev-parse", "--verify", "--quiet", "refs/heads/main"]);
-  const old = current.status === 0 ? current.stdout.trim() : null;
-  if (old === incoming) return { ok: true };
   if (old) {
     const ancestor = inMailbox(["merge-base", "--is-ancestor", old, incoming]);
     if (ancestor.status === 1) return { ok: false, error: `main not taken: ${incoming} is not a fast-forward of ${old} (rejected)` };
