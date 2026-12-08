@@ -25,3 +25,4 @@ By review only for now. Add an architecture check when `ops/` has enough scripts
 ## Reference modules
 - Plan/apply split for a script that changes the system: `ops/install-host.mjs` (shell: arguments, config, observation, print, apply) with `ops/lib/install-host-plan.mjs` (pure plan, unit-tested) and `ops/lib/host.mjs` (observe and apply helpers shared by the host scripts).
 - Config parsing at the edge (`docs/conventions.md` rule 1): `ops/lib/config.mjs`.
+- Every path of the layout: `ops/lib/layout.mjs` (WS-R2); the folders and files it names, on the host and in a VM: [layout.md](layout.md).
