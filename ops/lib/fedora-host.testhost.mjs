@@ -353,7 +353,8 @@ step("LNX-R4 on Fedora: without the sharing drop-in, sshd.service is in use and 
 // VMs' SSH server on sshd.service: sshd -T's values, the unit's drop-in, a connection on the bridge address.
 step("LNX-R5, LNX-D7 on Fedora: install-host's real run sets sshd.service up for the VMs, and converges", () => {
   // LNX-S5 review: sshd is shared on purpose here (the seed's drop-in): its login settings stay the host's own.
-  const LOGIN = /^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin|authenticationmethods) .*$/gm;
+  // sshd -T's keywords: lowercase on older OpenSSH, as written on Fedora 45 (`AuthenticationMethods any`).
+  const LOGIN = /^(passwordauthentication|kbdinteractiveauthentication|permitrootlogin|authenticationmethods) .*$/gim;
   const loginSettings = () => (inVm("sudo sshd -T").stdout.match(LOGIN) ?? []).sort();
   const loginBefore = loginSettings();
   assert.equal(loginBefore.length, 4, `sshd -T before the run:\n${loginBefore.join("\n")}`);
@@ -371,8 +372,8 @@ step("LNX-R5, LNX-D7 on Fedora: install-host's real run sets sshd.service up for
   assert.ok(bridge, xml);
   const settings = inVm("sudo sshd -T");
   assertRan(settings, "sshd -T");
-  assert.match(settings.stdout, new RegExp(`^listenaddress ${bridge.replaceAll(".", "\\.")}:22$`, "m"), settings.stdout);
-  assert.match(settings.stdout, /^allowusers factory$/m, settings.stdout);
+  assert.match(settings.stdout, new RegExp(`^listenaddress ${bridge.replaceAll(".", "\\.")}:22$`, "mi"), settings.stdout);
+  assert.match(settings.stdout, /^allowusers factory$/im, settings.stdout);
   assert.deepEqual(loginSettings(), loginBefore, "the host's login settings, unchanged by the factory (shared on purpose)");
   assertRan(inVm("sudo test -f /etc/ssh/sshd_config.d/10-nbs.conf && ! sudo grep -Eiq '^(PasswordAuthentication|KbdInteractiveAuthentication|PermitRootLogin|AuthenticationMethods)' /etc/ssh/sshd_config.d/10-nbs.conf"), "no login settings in the factory's shared file");
   const unit = inVm("systemctl show sshd.service -p After -p Restart -p RestartUSec -p StartLimitIntervalUSec").stdout;

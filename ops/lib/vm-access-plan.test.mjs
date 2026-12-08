@@ -355,3 +355,16 @@ test("LNX-S5 review: sshd.service's retries slow down while the bridge isn't the
   assert.match(SSHD_SERVICE_DROPIN, /^RestartSteps=\d+$/m);
   assert.match(SSHD_SERVICE_DROPIN, /^RestartMaxDelaySec=5min$/m);
 });
+
+test("LNX-S5 Fedora run: sshd -T's keywords are read in any case (Fedora 45 prints them as written)", () => {
+  const fedora45 = `Port 22\nListenAddress 0.0.0.0:22\nListenAddress ${ADDRESS}:22\nAllowUsers nbstest\nAllowUsers factory\nAuthenticationMethods any\n`;
+  assert.deepEqual(sshdReadsFactory(fedora45, { listenAddress: ADDRESS, user: "factory" }), []);
+  assert.deepEqual(sshdReadsFactory("Port 22\nAllowUsers nbstest\n", { listenAddress: ADDRESS, user: "factory" }), [`ListenAddress ${ADDRESS}`, "AllowUsers factory"]);
+});
+
+test("LNX-S5 gate follow-up: sshd -T's keyword in any case, its value exactly (sshd's user names are case-sensitive)", () => {
+  const expect = { listenAddress: ADDRESS, user: "factory" };
+  assert.deepEqual(sshdReadsFactory(`ListenAddress ${ADDRESS}:22\nAllowUsers FACTORY\n`, expect), ["AllowUsers factory"]);
+  assert.deepEqual(sshdReadsFactory(`listenaddress ${ADDRESS}:22\nallowusers factory\n`, expect), []);
+  assert.deepEqual(sshdReadsFactory(`ListenAddress ${ADDRESS}0:22\nAllowUsers factory\n`, expect), [`ListenAddress ${ADDRESS}`]);
+});

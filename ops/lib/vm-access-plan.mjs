@@ -96,11 +96,19 @@ export const sharedSshdConfig = (hostAddress) =>
     "",
   ].join("\n");
 
-/** LNX-S5 review: what `sshd -T` must show before sshd.service is enabled (the factory's file is read). */
-export const sshdReadsFactory = (text, { listenAddress, user }) => [
-  ...(new RegExp(`^listenaddress ${listenAddress.replaceAll(".", "\\.")}:\\d+$`, "m").test(text) ? [] : [`ListenAddress ${listenAddress}`]),
-  ...(new RegExp(`^allowusers ${user}$`, "m").test(text) ? [] : [`AllowUsers ${user}`]),
-];
+/**
+ * LNX-S5 review: what `sshd -T` must show before sshd.service is enabled (the factory's file is read). Keywords in any
+ * case: older OpenSSH prints them lowercase, Fedora 45's as written (`ListenAddress`, `AllowUsers`). Values compare
+ * exactly: sshd matches user names case-sensitively.
+ */
+export const sshdReadsFactory = (text, { listenAddress, user }) => {
+  const settings = text.split("\n").map((line) => line.trim().split(/\s+/));
+  const has = (keyword, matches) => settings.some(([name, value, ...rest]) => name?.toLowerCase() === keyword && rest.length === 0 && value !== undefined && matches(value));
+  return [
+    ...(has("listenaddress", (value) => new RegExp(`^${listenAddress.replaceAll(".", "\\.")}:\\d+$`).test(value)) ? [] : [`ListenAddress ${listenAddress}`]),
+    ...(has("allowusers", (value) => value === user) ? [] : [`AllowUsers ${user}`]),
+  ];
+};
 
 /** The bridge appears when libvirt starts its network, after ssh.socket at boot: FreeBind lets the socket bind anyway. */
 export const SSH_SOCKET_DROPIN = `# Nobody & Sons (VM-R6): listen on libvirt's bridge address before the bridge exists.
