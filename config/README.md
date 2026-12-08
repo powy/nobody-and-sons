@@ -36,6 +36,7 @@ Unknown keys are refused, so a typo is never silently ignored.
 | `mise.sha256` | object | per platform | SHA-256 of `mise-v<version>-<platform>.tar.gz` by platform (`linux-x64`, `linux-arm64`), as GitHub publishes it for the release asset (AGC-Q9). |
 | `codex.version` | `"x.y.z"` | pinned | Codex installed for the agent in `~/.local/bin` in the base image (release tag `rust-v<version>`, AGC-R7). |
 | `codex.sha256` | object | per platform | SHA-256 of `codex-<x86_64|aarch64>-unknown-linux-musl.tar.gz` by platform (`linux-x64`, `linux-arm64`), as GitHub publishes it (AGC-Q9). |
+| `git.name`, `git.email` | strings | none | The agents' git identity in the base image (AGC-D10, IMG-Q9): your name and your noreply address, so agent commits carry your name. Optional: without it agents commit as `nbs agent <agent@nbs.invalid>`, and the build says so. |
 | `uv.version` | `"x.y.z"` | pinned | uv installed for the agent through mise (`mise use --global uv@<version>`); mise checks its checksum (AGC-R7). |
 | `libvirt.pool` | name | `default` | libvirt storage pool holding the images and VM disks. Set per host (`scald` here). |
 | `prune.baseImages.keepNewest` | whole number, 1–100 | `1` | Published base images `prune` keeps by age, on top of every image a VM disk uses ([PRN-R1](../docs/specs/PRN-pruning.md), PRN-D5). |

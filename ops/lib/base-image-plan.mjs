@@ -75,6 +75,10 @@ const planSpace = (config, poolPath, space) => {
   return { ...emptyPlan(), actions: [...prune.actions, { type: "checkFreeSpace", path: poolPath, needBytes: neededBytes }], notes: [outlook, ...prune.notes] };
 };
 
+/** AGC-D10: the agents' commit identity when the config names none: the factory's, never a guess at the user's. */
+export const FACTORY_GIT_IDENTITY = { name: "nbs agent", email: "agent@nbs.invalid" };
+const gitIdentityOf = (config) => config.gitIdentity ?? FACTORY_GIT_IDENTITY;
+
 /** The manifest written next to the image (IMG-R4). */
 export const imageManifest = (config, facts, stamp) => ({
   image: `nbs-base-${stamp}.qcow2`,
@@ -89,6 +93,7 @@ export const imageManifest = (config, facts, stamp) => ({
   uv: { version: config.uv.version },
   // AGC-R7: what decides whether an image is still the kit's (the tree's digest, like a commit for one folder).
   kit: { tree: facts.kit.tree },
+  git: gitIdentityOf(config),
   repo: { commit: facts.repo.commit, uncommittedChanges: facts.repo.dirty },
 });
 
@@ -112,7 +117,7 @@ export const planBaseImage = (config, facts, stamp) => {
   const { ubuntuRelease, ubuntuBuild } = config.baseImage;
   const upstream = `${facts.pool.path}/${ubuntuImageFile(ubuntuRelease, ubuntuBuild, arch)}`;
   const paths = buildPaths(facts.pool.path, stamp);
-  const script = guestBuildScript({ arch: facts.arch, node: config.node, claudeCode: config.claudeCode, ccusage: config.ccusage, mise: config.mise, codex: config.codex, uv: config.uv, kitTree: facts.kit.tree, vmLayer: facts.vmLayer });
+  const script = guestBuildScript({ arch: facts.arch, node: config.node, claudeCode: config.claudeCode, ccusage: config.ccusage, mise: config.mise, codex: config.codex, uv: config.uv, kitTree: facts.kit.tree, gitIdentity: gitIdentityOf(config), vmLayer: facts.vmLayer });
   // IMG-R3: a file already in the pool is checked again before every build: anyone who can write there could have replaced it.
   const download = facts.upstreamExists
     ? [{ type: "verifyImage", sha256: config.baseImage.sha256[arch], path: upstream }]
@@ -149,6 +154,7 @@ export const planBaseImage = (config, facts, stamp) => {
       ...space.notes,
       ...(facts.repo.dirty ? ["the repo has uncommitted changes: the manifest notes the tree was not clean"] : []),
       ...(facts.kit.dirty ? ["kit/agent-setup has uncommitted changes: the image gets its last commit only"] : []),
+      ...(config.gitIdentity ? [] : [`no git identity in the config (git.name, git.email): agents commit as ${FACTORY_GIT_IDENTITY.name} <${FACTORY_GIT_IDENTITY.email}> (IMG-Q9 wants yours: set it in the host file)`]),
     ],
   };
 };

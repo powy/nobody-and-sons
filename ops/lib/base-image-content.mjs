@@ -67,10 +67,11 @@ const agentOwnedParents = (agentHome, target) => {
  * The bash script the build VM runs once as root (IMG-R6, R7), from nbs-build.service. It stops at the
  * first error; whatever happens, it reports on the status disk and the serial console, then powers off.
  * @param {{arch: string, node: {version, sha256}, claudeCode: {version, sha256}, ccusage: {version}, mise: {version, sha256},
- *   codex: {version, sha256}, uv: {version}, kitTree: string, vmLayer?: Array<{target: string, mode: string, base64: string}>}} inputs
- *   kitTree: the kit tree's digest (AGC-R7); vmLayer: VM_LAYER with each file's content (IMG-R14)
+ *   codex: {version, sha256}, uv: {version}, kitTree: string, gitIdentity: {name, email}, vmLayer?: Array<{target: string, mode: string, base64: string}>}} inputs
+ *   kitTree: the kit tree's digest (AGC-R7); gitIdentity: the agents' commit identity (AGC-D10); vmLayer: VM_LAYER with
+ *   each file's content (IMG-R14)
  */
-export const guestBuildScript = ({ arch, node, claudeCode, ccusage, mise, codex, uv, kitTree, vmLayer = [] }) => {
+export const guestBuildScript = ({ arch, node, claudeCode, ccusage, mise, codex, uv, kitTree, gitIdentity, vmLayer = [] }) => {
   const platform = nodePlatform(arch);
   const nodeFolder = nodeReleaseFolder(node.version, platform);
   const agentHome = `/home/${AGENT}`;
@@ -95,11 +96,13 @@ report() {
   echo "$*" > /dev/ttyS0 || true
   if [ -b "$STATUS_DISK" ]; then printf '%s\\n' "$*" | dd of="$STATUS_DISK" conv=notrunc status=none || true; fi
   sync
+  # The host reads the status disk's first line: a check's own failure line must not be written over by the trap.
+  case "$1" in ${FAILURE_MARKER}*) REPORTED=1 ;; esac
 }
 # Any exit, expected or not (set -e, set -u, a signal), reports and powers off: the host never waits for nothing.
 finish() {
   code=$?
-  if [ "$code" -ne 0 ]; then report "${FAILURE_MARKER} exit $code line \${FAILED_LINE:-unknown}\$(if [ -s "\${STEP_LOG:-}" ]; then printf '\\n'; tail -n 30 "$STEP_LOG"; fi)"; fi
+  if [ "$code" -ne 0 ] && [ -z "\${REPORTED:-}" ]; then report "${FAILURE_MARKER} exit $code line \${FAILED_LINE:-unknown}\$(if [ -s "\${STEP_LOG:-}" ]; then printf '\\n'; tail -n 30 "$STEP_LOG"; fi)"; fi
   systemctl poweroff --no-block
 }
 trap 'FAILED_LINE=$LINENO' ERR
@@ -114,6 +117,9 @@ systemctl stop apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.servi
 ${APT} update
 ${APT} -y upgrade
 ${APT} install -y ${PACKAGES.join(" ")}
+# AGC-R7: two tools under the names agents type (Ubuntu ships fd as fdfind, 7-Zip as 7zz).
+command -v fd >/dev/null || ln -s /usr/bin/fdfind /usr/local/bin/fd
+command -v 7z >/dev/null || ln -s /usr/bin/7zz /usr/local/bin/7z
 printf '%s\\n' 'APT::Periodic::Update-Package-Lists "1";' 'APT::Periodic::Unattended-Upgrade "1";' > /etc/apt/apt.conf.d/20auto-upgrades
 printf '%s\\n' 'Unattended-Upgrade::Automatic-Reboot "false";' > /etc/apt/apt.conf.d/52nbs-no-automatic-reboot
 systemctl enable docker
@@ -133,7 +139,8 @@ echo "${node.sha256[platform]}  /tmp/node.tar.xz" | sha256sum --check --strict
 tar -xJf /tmp/node.tar.xz -C /opt/nbs --no-same-owner
 ln -sfn ${nodeFolder} /opt/nbs/node
 rm -f /tmp/node.tar.xz
-echo 'export PATH="/opt/nbs/node/bin:$PATH"' > /etc/profile.d/nbs-node.sh
+# Appended: a project's own Node (mise's shims, AGC-R11) comes first; the factory's answers everywhere else.
+echo 'export PATH="$PATH:/opt/nbs/node/bin"' > /etc/profile.d/nbs-node.sh
 
 # Claude Code, pinned and checked, installed for the agent; the installed version must be the pinned one.
 ${asAgent(`mkdir -p ~/.claude/downloads ~/.local/bin; curl -fsSL --retry 3 -o ~/.claude/downloads/claude-${claudeCode.version} ${claudeCodeUrl(claudeCode.version, platform)}; echo "${claudeCode.sha256[platform]}  $HOME/.claude/downloads/claude-${claudeCode.version}" | sha256sum --check --strict; chmod +x ~/.claude/downloads/claude-${claudeCode.version}; ~/.claude/downloads/claude-${claudeCode.version} install ${claudeCode.version}; ~/.local/bin/claude --version | grep -F ${claudeCode.version}; rm -rf ~/.claude/downloads`)}
@@ -174,6 +181,11 @@ ${agentEnv} node ${KIT_DIR}/install.mjs --tool claude --vm --dry-run | grep -qx 
 ${agentEnv} node ${KIT_DIR}/install.mjs --tool codex --vm --dry-run | grep -qx 'Nothing to do.' || ${fail("install.mjs --tool codex --vm plans changes on a second run")}
 STEP_LOG=
 
+# The agents' git identity (AGC-D10, IMG-Q9): written as a file (any name is safe), the agent's own.
+printf '%s' '${Buffer.from(`[user]\n\tname = ${gitIdentity.name}\n\temail = ${gitIdentity.email}\n`, "utf8").toString("base64")}' | base64 -d > ${agentHome}/.gitconfig
+chown ${AGENT}:${AGENT} ${agentHome}/.gitconfig
+[ "$(runuser -u ${AGENT} -- env HOME=${agentHome} git config --global user.email)" = "${gitIdentity.email}" ] || ${fail("the agent's git identity is not set")}
+
 # The factory's files (IMG-R14): from the repo, root-owned, after the kit's install.
 ${layerWrites.join("\n")}
 
@@ -190,7 +202,7 @@ ${asAgent(trustHomeCommand(agentHome))}
 ${asAgent("python3 -m venv ~/.agent-workflow/venv")}
 
 # Proof the tools work, not just exist (IMG-R13): versions, no missing mise tool, no ask list.
-${asAgent(`claude --version | grep -F ${claudeCode.version}; codex --version; mise --version; test -z "$(mise ls --missing)"; node -e "process.exit(require(process.argv[1]).permissions?.ask?.length ? 1 : 0)" ~/.claude/settings.json; mise ls > ~/.local/share/nbs/mise-tools.txt`)}
+${asAgent(`claude --version | grep -F ${claudeCode.version}; codex --version; mise --version; mise ls --missing >/dev/null; test -z "$(mise ls --missing)"; node -e "process.exit(require(process.argv[1]).permissions?.ask?.length ? 1 : 0)" ~/.claude/settings.json; mise ls > ~/.local/share/nbs/mise-tools.txt; sha256sum "$(mise which uv)" >> ~/.local/share/nbs/mise-tools.txt`)}
 
 # The factory's Claude settings (IMG-R15): the managed file as written, no read restriction; env-guard's answer,
 # unattended, reported (IMG-D5: not a failure).
@@ -206,10 +218,11 @@ trust=$(${asAgent(trustHomeCheckCommand(agentHome))})
 
 # AGC-R11: the login shell finds every tool. AGC-R5: no effort level forced (it overrides every agent's own).
 # AGC-R13: the pinned Claude Code offers the flags the director passes.
-runuser -l ${AGENT} -c 'claude --version && codex --version && mise --version && uv --version'
+runuser -l ${AGENT} -c 'bash -ic "claude --version && codex --version && mise --version && uv --version | grep -F ${uv.version} && command -v fd && command -v 7z"'
 ! grep -q CLAUDE_CODE_EFFORT_LEVEL /etc/claude-code/managed-settings.json ${agentHome}/.claude/settings.json || ${fail("CLAUDE_CODE_EFFORT_LEVEL is set in the Claude settings")}
-runuser -l ${AGENT} -c 'test -z "\${CLAUDE_CODE_EFFORT_LEVEL+set}"' || ${fail("CLAUDE_CODE_EFFORT_LEVEL is set in the agent's login environment")}
-help=$(runuser -l ${AGENT} -c 'claude --help')
+envs=$(runuser -l ${AGENT} -c 'bash -ic env')
+! grep -q '^CLAUDE_CODE_EFFORT_LEVEL=' <<<"$envs" || ${fail("CLAUDE_CODE_EFFORT_LEVEL is set in the agent's login environment")}
+help=$(runuser -l ${AGENT} -c 'bash -ic "claude --help"')
 grep -q -e '--model' <<<"$help" || ${fail("the pinned Claude Code has no --model")}
 grep -q -e '--effort' <<<"$help" || ${fail("the pinned Claude Code has no --effort")}
 
