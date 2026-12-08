@@ -3,9 +3,8 @@
 // Runs as you, through libvirt (group libvirt): no sudo. Never recreates an existing VM.
 //
 // Usage: node ops/create-vm.mjs <project> [--image <file>] [--host <name>] [--dry-run]
-import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { homedir, hostname, userInfo } from "node:os";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -62,18 +61,42 @@ const observeTrafficFilter = () => {
   }
 };
 
-// WS-R8: SELinux's mode and the VM folder's label (stat %C); no SELinux tools: not enforcing.
+// WS-R8: SELinux's mode from the kernel (no selinuxfs: SELinux is off; any other failure is reported), and the VM
+// folder's label (stat %C, on the secure PATH).
 const observeSelinux = (folder) => {
-  const enforcing = quietly(() => execFileSync("getenforce", [], { encoding: "utf8" }).trim() === "Enforcing", false);
-  const labelled = enforcing && quietly(() => execFileSync("stat", ["-c", "%C", folder], { encoding: "utf8" }).includes(":virt_image_t:"), false);
+  let enforcing;
+  try {
+    enforcing = readFileSync("/sys/fs/selinux/enforce", "utf8").trim() === "1";
+  } catch (error) {
+    if (error.code !== "ENOENT") return { error: error.code ?? error.message };
+    enforcing = false;
+  }
+  const labelled = enforcing && quietly(() => tool("stat", ["-c", "%C", folder], { quiet: true }).includes(":virt_image_t:"), false);
   return { enforcing, labelled };
+};
+
+// WS-S2c: an earlier VM's files in the folder (lstat: a dangling link counts).
+const leftoversIn = (folder, project) => {
+  const files = vmPaths(folder, project);
+  return [files.disk, files.seedDir, files.seedIso, files.pushKey, files.knownHosts].filter((path) => quietly(() => Boolean(lstatSync(path)), false));
 };
 
 // WS-R8: with workspaces.root, the VM's own folder and pool (WS-S2c).
 const observeVmPlace = (config, project) => {
   if (!usesWorkspaces(config)) return {};
-  const { vmFolder, vmPool } = workspacePaths(config, project);
-  return { user: userInfo().username, vmFolder: observePath(vmFolder, readAccounts()), vmPool: observeVmPool(vmPool), selinux: observeSelinux(vmFolder) };
+  const { workspace, vmFolder, vmPool } = workspacePaths(config, project);
+  const accounts = readAccounts();
+  // The user's name as observePath writes owners (a uid alone when /etc/passwd lacks it), so the two compare.
+  const user = accounts.userName(process.getuid());
+  const disk = vmPaths(vmFolder, project).disk;
+  return {
+    user,
+    workspace: observePath(workspace, accounts),
+    vmFolder: observePath(vmFolder, accounts),
+    vmPool: observeVmPool(vmPool),
+    selinux: observeSelinux(vmFolder),
+    leftovers: leftoversIn(vmFolder, project).filter((path) => path !== disk), // the disk has its own stop (VM-R1)
+  };
 };
 
 // The folder of the VM's files: its workspace's with workspaces.root, the pool's otherwise.

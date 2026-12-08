@@ -352,3 +352,7 @@ test("WS-R8, WS-S2c: a pool on its folder written with a trailing slash is the s
   assert.deepEqual(unread.actions, []);
   assert.ok(unread.stops.some((stop) => /SELinux.*EACCES/.test(stop)));
 });
+
+test("WS-R9, WS-S2c: without the setting, leftovers are not looked at (today's behaviour)", () => {
+  assert.deepEqual(planCreateVm(config, { ...facts, leftovers: ["/vm/nbs-shop.known_hosts"] }, stamp).stops, []);
+});

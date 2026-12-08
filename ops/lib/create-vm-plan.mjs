@@ -152,26 +152,44 @@ const filterNote = (name, hostAddress) =>
   `${name} has no ${TRAFFIC_FILTER} filter learning its address from DHCP (VM-R13): ${VIRSH} edit ${name}, put <filterref filter='${TRAFFIC_FILTER}'><parameter name='CTRL_IP_LEARNING' value='dhcp'/><parameter name='DHCPSERVER' value='${hostAddress}'/></filterref> inside its <interface>, then shut the VM down and start it again (a reboot from inside keeps the old interface; ${FILTER_TOOLS.join(" and ")} must be installed, or it won't start)`;
 
 const OTHERS_PASS = 0o001;
+const GROUP_OR_OTHERS_WRITE = 0o022;
+const withoutTrailingSlash = (path) => (path && path.length > 1 ? path.replace(/\/+$/, "") : path);
+
+// WS-R3: the workspace add-project made, a folder, open to others (factory and qemu pass through it).
+const workspaceStops = (workspace, observed = { exists: false }) => {
+  if (observed.unreadable) return [`${workspace} can't be read`];
+  if (!observed.exists) return [`${workspace} doesn't exist: run add-project first (sudo node ops/add-project.mjs <project>)`];
+  if (observed.kind !== "dir") return [`${workspace} is not a folder: fix it by hand`];
+  if (!(observed.mode & OTHERS_PASS)) return [`${workspace} is closed to others (factory and qemu pass through it): chmod 755 ${workspace}`];
+  return [];
+};
+
+// WS-R8: what SELinux asks, or why it can't be known.
+const selinuxStops = (folder, exists, selinux = {}) => {
+  if (selinux.error) return [`SELinux's mode can't be read (${selinux.error}): check /sys/fs/selinux/enforce, then run again`];
+  if (!selinux.enforcing || selinux.labelled) return [];
+  return [`SELinux is enforcing and ${folder} is not labelled for VM disks: run${exists ? "" : ` mkdir -m 755 ${folder};`} sudo semanage fcontext -a -t virt_image_t '${folder}(/.*)?'; sudo restorecon -R ${folder}; then create-vm again`];
+};
 
 // WS-R8, WS-D11: with workspaces.root, the VM's folder (the user's, open to qemu) and its own dir pool. An existing
 // pool is never redefined (as HOST-R14).
-const planVmPlace = (folder, poolName, facts) => {
+const planVmPlace = ({ workspace, vmFolder: folder, vmPool: poolName }, facts) => {
   const observed = facts.vmFolder ?? { exists: false };
   const pool = facts.vmPool ?? { exists: false };
+  const outer = workspaceStops(workspace, facts.workspace);
+  if (outer.length) return { ...emptyPlan(), stops: outer };
   const stops = [
     ...(observed.unreadable ? [`${folder} can't be read`] : []),
     ...(observed.exists && observed.kind !== "dir" ? [`${folder} is not a folder (a link?): move it away, then run again`] : []),
     ...(observed.exists && observed.kind === "dir" && observed.owner !== facts.user ? [`${folder} belongs to ${observed.owner}, not to you (${facts.user}): fix it by hand`] : []),
     ...(observed.exists && observed.kind === "dir" && observed.owner === facts.user && !(observed.mode & OTHERS_PASS) ? [`${folder} is closed to others (libvirt's qemu reads the disk there): chmod 755 ${folder}`] : []),
+    ...(observed.exists && observed.kind === "dir" && observed.mode & GROUP_OR_OTHERS_WRITE ? [`${folder} is writable by group or others (they could plant files where the VM's disk goes): chmod 755 ${folder}`] : []),
+    ...(facts.leftovers ?? []).map((path) => `${path} is left from an earlier VM: move it away by hand, then run again`),
     ...(pool.error ? [`libvirt pool ${poolName} can't be read: ${pool.error}`] : []),
     ...(pool.exists && !["running", "inactive"].includes(pool.state) ? [`libvirt pool ${poolName} is ${pool.state ?? "in an unknown state"}: see virsh pool-info ${poolName}, then run again`] : []),
     ...(pool.exists && !pool.persistent ? [`libvirt pool ${poolName} is transient (gone at the next restart): remove it so create-vm defines it`] : []),
-    ...(pool.exists && pool.target !== folder ? [`libvirt pool ${poolName} is on ${pool.target ?? "an unknown folder"}, not ${folder}: remove it by hand (virsh pool-undefine), then run again`] : []),
-    ...(facts.selinux?.enforcing && !facts.selinux.labelled
-      ? [
-          `SELinux is enforcing and ${folder} is not labelled for VM disks: run${observed.exists ? "" : ` mkdir -m 755 ${folder};`} sudo semanage fcontext -a -t virt_image_t '${folder}(/.*)?'; sudo restorecon -R ${folder}; then create-vm again`,
-        ]
-      : []),
+    ...(pool.exists && withoutTrailingSlash(pool.target) !== folder ? [`libvirt pool ${poolName} is on ${pool.target ?? "an unknown folder"}, not ${folder}: remove it by hand (virsh pool-undefine), then run again`] : []),
+    ...selinuxStops(folder, observed.exists, facts.selinux),
   ];
   if (stops.length) return { ...emptyPlan(), stops };
   const actions = [
@@ -212,7 +230,7 @@ export const planCreateVm = (config, facts, stamp) => {
     };
   const filterChecks = filterStops(facts);
   if (filterChecks.length) return { ...emptyPlan(), stops: filterChecks };
-  const place = moved ? planVmPlace(moved.vmFolder, moved.vmPool, facts) : emptyPlan();
+  const place = moved ? planVmPlace(moved, facts) : emptyPlan();
   if (place.stops.length) return place;
   if (facts.diskExists) return { ...emptyPlan(), stops: [`${paths.disk} exists but no VM uses it: move it away by hand (it may hold work) and run again`] };
   // VM-D5: create-vm logs into the new VM without a terminal, so it can't ask for a passphrase.
