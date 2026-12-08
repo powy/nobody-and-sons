@@ -178,7 +178,7 @@ export const planDrops = (config, paths, facts) => {
   if (!usesWorkspaces(config) || !facts.owner?.owner) return emptyPlan();
   return combinePlans(
     planPath({ path: paths.factoryDrop, kind: "dir", owner: FACTORY, group: FACTORY, mode: 0o750 }, facts.paths[paths.factoryDrop] ?? { exists: false }),
-    planPath({ path: paths.userDrop, kind: "dir", owner: facts.owner.owner, group: FACTORY, mode: 0o750 }, facts.paths[paths.userDrop] ?? { exists: false }),
+    planPath({ path: paths.userDrop, kind: "dir", owner: facts.owner.owner, group: FACTORY, mode: 0o2750 }, facts.paths[paths.userDrop] ?? { exists: false }),
   );
 };
 
