@@ -128,6 +128,8 @@ test("IMG-R14: the factory's VM layer is the director skill and its launcher, bo
   const service = (file) => file.source.endsWith(".mjs") || file.source.endsWith(".service");
   assert.deepEqual(VM_LAYER.filter((file) => !service(file)).map((file) => [file.source, file.target, file.mode]), [
     ["skills/director/SKILL.md", "/home/agent/.claude/skills/director/SKILL.md", "644"],
+    // DIR-S3: the task session's rules (DIR-D17).
+    ["skills/director/TASK.md", "/home/agent/.claude/skills/director/TASK.md", "644"],
     ["skills/director/nbs-director", "/usr/local/bin/nbs-director", "755"],
   ]);
   for (const file of VM_LAYER) assert.ok(existsSync(new URL(`../../${file.source}`, import.meta.url)), file.source);

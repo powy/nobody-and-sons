@@ -14,6 +14,7 @@ import { format, parseArgs } from "node:util";
 import { isSameProcess, parseProcStat, sessionRunning } from "./lib/process.mjs";
 import { ALLOWED_STATUSES, lastRateLimitStatus } from "./lib/quota.mjs";
 import { parseRoadmap } from "./lib/roadmap.mjs";
+import { reviewDocumentOf, reviewDocumentProblems } from "./lib/review.mjs";
 import { parseSettings } from "./lib/settings.mjs";
 import { checkFailure, endAttempt, judgeAttempt, nextItem, startAttempt } from "./lib/tasks.mjs";
 
@@ -24,6 +25,8 @@ const STOP_GRACE_MS = 60_000;
 const FETCH_TIMEOUT_MS = 120_000;
 const HOUR_MS = 3_600_000;
 const SKILL = "~/.claude/skills/director/SKILL.md";
+// DIR-R7: the rules of a task session, read first (DIR-D17).
+const TASK_RULES = "~/.claude/skills/director/TASK.md";
 
 class UsageError extends Error {}
 
@@ -36,6 +39,22 @@ const parseArguments = (args) => {
   } catch (error) {
     throw new UsageError(error instanceof UsageError ? error.message : `${error.message}\n${USAGE}`);
   }
+};
+
+/**
+ * DIR-R8: what is wrong with the task's review document, or null: the branch must add one (relative to the mailbox's
+ * main as last fetched) under docs/reports/, named _<id>.md, with every heading and its text.
+ */
+const reviewProblem = (checkout, task) => {
+  const added = git(checkout, "diff", "--name-only", "--no-renames", "--diff-filter=A", "origin/main...HEAD", "--", "docs/reports/");
+  // A git failure is said as such (not as a missing document), so the retry isn't sent to write one.
+  if (added.status !== 0) return `can't list what ${task.branch} adds (git): ${added.err}`;
+  const path = reviewDocumentOf(added.out.split("\n").filter(Boolean), task.id);
+  if (path === null) return `no review document: ${task.branch} adds no docs/reports/…_${task.id}.md`;
+  const shown = git(checkout, "show", `HEAD:${path}`);
+  if (shown.status !== 0) return `can't read ${path} (git): ${shown.err}`;
+  const problems = reviewDocumentProblems(shown.out);
+  return problems.length ? `no review document: ${path}: ${problems.join(", ")}` : null;
 };
 
 /** The project named, or the only folder of ~/director (like director-gate). */
@@ -188,6 +207,8 @@ const deliver = (paths, task, settings, judged) => {
   const checkout = paths.checkout;
   // The check and the push are of the task's branch, whatever the session left checked out.
   if (git(checkout, "branch", "--show-current").out !== task.branch) mustGit(checkout, "switch", "-q", task.branch);
+  const review = reviewProblem(checkout, task);
+  if (review !== null) return { result: "failed", reason: review };
   if (settings.checkCommand !== null) {
     // Its output goes next to the session's (a raw log, appended), never into memory; bounded by taskHours.
     const log = openSync(join(paths.sessions, `${task.attempts.at(-1).session}.check.log`), "a");
@@ -242,7 +263,7 @@ const askGate = (project, dryRun) => {
 
 const prompt = (project, item, task, outcomePath) =>
   [
-    `You are the director of ${project}, working unattended. Follow ${SKILL} and the project's AGENTS.md.`,
+    `You are a task session of the director of ${project}, working unattended. Follow ${TASK_RULES} (a task session's rules: they say which parts of the director's rules in ${SKILL} apply to you) and the project's AGENTS.md.`,
     `Your task, one roadmap item: ${item.id}: ${item.title}. Work on the branch ${item.branch} (already checked out); commit your work there.`,
     task?.attempts.length ? `Earlier attempts of this task: ${task.attempts.map((attempt, index) => `attempt ${index + 1}: ${attempt.result}${attempt.reason ? ` (${attempt.reason})` : ""}`).join("; ")}.` : "",
     `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what you did>"} when the task is done and its checks pass, or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question, with your recommended answer>"} when it needs the user.`,
