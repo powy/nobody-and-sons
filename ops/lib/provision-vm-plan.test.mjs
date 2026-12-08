@@ -26,6 +26,7 @@ import {
 import { SSH_SOCKET_DROPIN_FILE, sshSocketDropinContent } from "./provision-vm-plan.mjs";
 import { describeAction } from "./plan.mjs";
 import { authorizedLinesHash } from "./provision-vm-plan.mjs";
+import { VM_AGENT_KIT_DIR, agentKitHash } from "./provision-vm-plan.mjs";
 import { logServeConfig, logServeScript } from "./log-serve.mjs";
 import { printable } from "./vm-content.mjs";
 import { MANAGED_SETTINGS } from "./base-image-content.mjs";
@@ -36,9 +37,11 @@ const NOTHING = createHash("sha256").update("").digest("hex");
 // VM-R11: a VM made from a current image has the factory's Claude settings already. The file holds the settings
 // without a final newline, as the image writes it (IMG-R12).
 const MANAGED = createHash("sha256").update(MANAGED_SETTINGS.trim()).digest("hex");
-const settingsRight = { claudeManaged: MANAGED, claudeBlockReads: false, claudeGuard: "deny", directorGoals: true, directorRepo: true, claudeTrust: "yes" };
+// AGC-R8: the agent kit staged in the VM is the host's, and its dry run plans nothing.
+const AGENT_KIT = "a".repeat(64);
+const settingsRight = { claudeManaged: MANAGED, claudeBlockReads: false, directorGoals: true, directorRepo: true, claudeTrust: "yes", agentKit: AGENT_KIT, agentKitPlan: "nothing", directorSession: false };
 const freshVm = { repo: false, origin: "", hostKey: "", miseConfig: false, miseMissing: false, kit: false, logServe: NOTHING, logKeys: NOTHING, ...settingsRight };
-const settingsLines = `claude-managed=${MANAGED}\nclaude-block-reads=no\nclaude-guard=deny\ndirector-goals=yes\ndirector-repo=yes\nclaude-trust=yes\n`;
+const settingsLines = `claude-managed=${MANAGED}\nclaude-block-reads=no\ndirector-goals=yes\ndirector-repo=yes\nclaude-trust=yes\nagent-kit=${AGENT_KIT}\nagent-kit-plan=nothing\ndirector-session=no\n`;
 const facts = {
   projectName: "shop",
   commands: Object.fromEntries(REQUIRED_TOOLS.map((tool) => [tool, `/usr/bin/${tool}`])),
@@ -53,6 +56,8 @@ const facts = {
   probe: freshVm,
   probeError: null,
   kitDir: "/factory/kit/project-kit",
+  agentKitDir: "/factory/kit/agent-setup",
+  agentKitHash: AGENT_KIT,
   publishedLogKeys: [],
 };
 const types = (plan) => plan.actions.map((action) => action.type);
@@ -481,16 +486,15 @@ test("HRLY-R9: a linked authorized_keys is never replaced by a plain file: the s
 });
 
 // VM-R11: the factory's Claude settings in an existing VM.
-test("VM-R11: the probe reads the managed settings' hash, whether the read restriction is set, and env-guard's unattended answer", async () => {
-  const { GUARD_CHECK_COMMAND } = await import("./vm-claude-settings.mjs");
+test("VM-R11: the probe reads the managed settings' hash and whether the read restriction is set (env-guard's answer no longer: AGC-R8)", () => {
   const script = probeScript({ project: "shop", hostAddress: "192.168.122.1" });
   assert.match(script, /claude-managed=\$\(cat \/etc\/claude-code\/managed-settings\.json 2>\/dev\/null \| sha256sum \| cut -d ' ' -f 1\)/);
   assert.match(script, /claude-block-reads=\$\(yn grep -q blockReadsOutsideWorkingDirectories "\$HOME\/\.claude\/settings\.json"\)/);
-  assert.ok(script.includes(`claude-guard=$(${GUARD_CHECK_COMMAND})`));
+  assert.doesNotMatch(script, /claude-guard=/);
   const lines = `repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n`;
   assert.equal(parseProbe(lines).ok, false, "the settings lines are required");
-  for (const bad of [settingsLines.replace(MANAGED, "nope"), settingsLines.replace("block-reads=no", "block-reads=maybe"), settingsLines.replace("guard=deny", "guard=whatever")]) assert.equal(parseProbe(lines + bad).ok, false, bad);
-  for (const guard of ["deny", "ask", "allow", "missing", "error"]) assert.equal(parseProbe(lines + settingsLines.replace("guard=deny", `guard=${guard}`)).value.claudeGuard, guard);
+  for (const bad of [settingsLines.replace(MANAGED, "nope"), settingsLines.replace("block-reads=no", "block-reads=maybe")]) assert.equal(parseProbe(lines + bad).ok, false, bad);
+  assert.equal(parseProbe(lines + settingsLines).ok, true);
 });
 
 test("VM-R11: settings already right: nothing to do for them", () => {
@@ -515,11 +519,9 @@ test("VM-R11: other managed settings are replaced (root, 644); the read restrict
   for (const action of [write, remove]) assert.ok(describeAction(action).length > 0);
 });
 
-test("VM-R11: env-guard not answering deny unattended is a note naming the kit's env-guard (IMG-D5): the dotfiles are the user's", () => {
-  for (const guard of ["ask", "allow", "missing", "error"]) {
-    const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, claudeGuard: guard } });
-    assert.deepEqual(plan.stops, [], guard);
-    assert.match(plan.notes.join("\n"), new RegExp(`env-guard in nbs-shop answers ${guard} unattended.*kit/agent-setup/core/bin/env-guard\\.mjs.*dotfiles.*run provision-vm again`), guard);
+test("AGC-R8: the env-guard note is retired: env-guard comes from the kit, which provision-vm brings", () => {
+  for (const probe of [freshVm, { ...freshVm, agentKit: NOTHING, agentKitPlan: "missing" }, { ...freshVm, agentKitPlan: "changes" }]) {
+    assert.doesNotMatch(planProvisionVm(config, { ...facts, probe }).notes.join("\n"), /env-guard|dotfiles/);
   }
 });
 
@@ -639,4 +641,87 @@ test("VM-R15 (user, 2026-12-08): a broken ~/.claude.json is never rewritten: a c
     assert.match(warning, fix, answer);
     assert.match(warning, /run provision-vm again/, answer);
   }
+});
+
+// AGC-R8: provision-vm brings every VM to the kit.
+const AGENT_KIT_PROBE = /^(agent-kit|agent-kit-plan|director-session)=/;
+
+test("AGC-R8: the probe reads the staged kit's tree hash, its dry run for Claude Code and Codex, and the director's tmux session", () => {
+  const script = probeScript({ project: "shop", hostAddress: "192.168.122.1" });
+  assert.equal(VM_AGENT_KIT_DIR, "/home/agent/.local/share/nbs/agent-kit");
+  assert.ok(script.includes("find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum"), "the hash of the actual files, never a stamp");
+  for (const tool of ["claude", "codex"]) assert.ok(script.includes("for t in claude codex"), tool);
+  assert.ok(script.includes('/opt/nbs/node/bin/node "$k/install.mjs" --tool "$t" --vm --dry-run'), "the factory's Node, the VM profile, a dry run");
+  assert.match(script, /grep -x 'Nothing to do\.'/);
+  assert.ok(script.includes('tmux has-session -t "=director-shop"'), "the director's own session, exact name");
+  assert.doesNotMatch(script, /tmux (kill|new|send)/, "it only reads");
+  const lines = `repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n`;
+  const parsed = parseProbe(lines + settingsLines);
+  assert.equal(parsed.ok, true, parsed.error);
+  assert.equal(parsed.value.agentKit, AGENT_KIT);
+  assert.equal(parsed.value.agentKitPlan, "nothing");
+  assert.equal(parsed.value.directorSession, false);
+  for (const value of ["changes", "missing"]) assert.equal(parseProbe(lines + settingsLines.replace("agent-kit-plan=nothing", `agent-kit-plan=${value}`)).value.agentKitPlan, value);
+  assert.equal(parseProbe(lines + settingsLines.replace("director-session=no", "director-session=yes")).value.directorSession, true);
+  for (const bad of [settingsLines.replace("agent-kit-plan=nothing", "agent-kit-plan=maybe"), settingsLines.replace(`agent-kit=${AGENT_KIT}`, "agent-kit=nope"), settingsLines.split("\n").filter((line) => !AGENT_KIT_PROBE.test(line)).join("\n")]) {
+    assert.equal(parseProbe(lines + bad).ok, false, bad);
+  }
+});
+
+test("AGC-R8: the host's kit hash is the probe's: sha256sum lines of ./path, sorted by bytes, hashed", () => {
+  const sha = (text) => createHash("sha256").update(text).digest("hex");
+  const files = [
+    { path: "install.mjs", content: Buffer.from("b") },
+    { path: "core/AGENTS.md", content: Buffer.from("a") },
+    { path: "Z.md", content: Buffer.from("") },
+  ];
+  // C order: "./Z.md" < "./core/AGENTS.md" < "./install.mjs" (uppercase first).
+  const expected = sha(`${sha("")}  ./Z.md\n${sha("a")}  ./core/AGENTS.md\n${sha("b")}  ./install.mjs\n`);
+  assert.equal(agentKitHash(files), expected);
+  assert.equal(agentKitHash([...files].reverse()), expected, "the order given doesn't matter");
+  assert.equal(agentKitHash([]), NOTHING, "an empty or missing folder: the hash of nothing");
+});
+
+test("AGC-R8: a VM whose kit is current and plans nothing gets no kit step (a second run plans nothing)", () => {
+  const plan = planProvisionVm(config, facts);
+  assert.ok(!types(plan).some((type) => ["copyAgentKit", "bringAgentKit"].includes(type)), types(plan).join(", "));
+});
+
+test("AGC-R8: a staged kit older than the host's (or none) is copied, then the VM is brought to it, last before the Claude check", () => {
+  for (const probe of [{ ...freshVm, agentKit: "b".repeat(64) }, { ...freshVm, agentKit: NOTHING, agentKitPlan: "missing" }]) {
+    const plan = planProvisionVm(config, { ...facts, probe });
+    const kinds = types(plan);
+    assert.deepEqual(kinds.slice(-3), ["copyAgentKit", "bringAgentKit", "checkClaude"], kinds.join(", "));
+    const copy = plan.actions.find((action) => action.type === "copyAgentKit");
+    assert.equal(copy.from, "/factory/kit/agent-setup");
+    assert.equal(copy.to, VM_AGENT_KIT_DIR);
+    for (const action of plan.actions.filter((action) => /AgentKit$/.test(action.type))) assert.ok(describeAction(action).length > 0);
+  }
+});
+
+test("AGC-R8: a current staged kit whose dry run plans changes (a hand change) is brought back, without a copy", () => {
+  const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, agentKitPlan: "changes" } });
+  assert.ok(types(plan).includes("bringAgentKit"));
+  assert.ok(!types(plan).includes("copyAgentKit"));
+});
+
+test("AGC-R8: bringing the kit checks the director's session first, installs both tools with --vm by the factory's Node, then checks a dry run plans nothing", () => {
+  const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, agentKitPlan: "changes" } });
+  const { script } = plan.actions.find((action) => action.type === "bringAgentKit");
+  const session = script.indexOf('tmux has-session -t "=director-shop"');
+  const install = script.indexOf('/opt/nbs/node/bin/node "$k/install.mjs" --tool "$t" --vm ||');
+  assert.ok(session >= 0 && install > session, "checked before anything is installed");
+  assert.match(script, /exit 3/, "a running director: its own exit code, nothing changed");
+  assert.ok(script.slice(session, install).includes("--dry-run"), "the files that would change are listed");
+  assert.ok(script.includes(`k=${shellQuote(VM_AGENT_KIT_DIR)}`));
+  assert.ok(script.slice(install).includes("--dry-run"), "checked afterwards");
+  assert.match(script.slice(install), /grep -qx 'Nothing to do\.'/);
+});
+
+test("AGC-R8: a running director with a kit to bring is a note: the kit step will stop with nothing changed", () => {
+  const running = planProvisionVm(config, { ...facts, probe: { ...freshVm, agentKitPlan: "changes", directorSession: true } });
+  assert.deepEqual(running.stops, []);
+  assert.match(running.notes.join("\n"), /director.*tmux session director-shop.*nbs-shop.*no agent file/i);
+  const idle = planProvisionVm(config, { ...facts, probe: { ...freshVm, directorSession: true } });
+  assert.doesNotMatch(idle.notes.join("\n"), /tmux session director-shop/, "nothing to bring: nothing to say");
 });

@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { VM_PROFILE_MARK, kitTomlPresent, vmClaudeSettings, vmInstructions } from "../lib/install-plan.mjs";
+import { FACTORY_NODE, withHookNode } from "../lib/install-plan.mjs";
 
 const KIT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (...parts) => readFileSync(join(KIT, ...parts), "utf8");
@@ -135,4 +136,28 @@ test("AGC-D9: Codex's config.toml stays current only with what Codex itself adds
 test("AGC-D9: the shipped VM text carries the profile mark that later installs look for", () => {
   assert.ok(vmInstructions(read("core", "AGENTS.md"), read("core", "vm", "unattended.md")).includes(VM_PROFILE_MARK));
   assert.ok(!read("core", "AGENTS.md").includes(VM_PROFILE_MARK));
+});
+
+test("AGC-D11: in a VM, every hook runs the factory's Node, never the PATH's (a project's mise Node could break env-guard)", () => {
+  assert.equal(FACTORY_NODE, "/opt/nbs/node/bin/node");
+  for (const [tool, file] of [["claude", "settings.json"], ["codex", "hooks.json"]]) {
+    const kit = JSON.parse(read("adapters", tool, file));
+    const original = structuredClone(kit);
+    const vm = withHookNode(kit, FACTORY_NODE);
+    assert.deepEqual(kit, original, "the input is never changed");
+    const commands = Object.values(vm.hooks).flat().flatMap((group) => group.hooks.map((hook) => hook.command));
+    assert.ok(commands.length > 0, tool);
+    for (const command of commands) assert.ok(command.startsWith('"/opt/nbs/node/bin/node" "$HOME/.agent-workflow/bin/'), command);
+    const kitCommands = Object.values(kit.hooks).flat().flatMap((group) => group.hooks.map((hook) => hook.command));
+    assert.deepEqual(commands.map((command) => command.replace('"/opt/nbs/node/bin/node" ', "node ")), kitCommands, "only the Node changes");
+    const windows = (hooks) => Object.values(hooks).flat().flatMap((group) => group.hooks.map((hook) => hook.commandWindows));
+    assert.deepEqual(windows(vm.hooks), windows(kit.hooks), "the Windows commands stay");
+    assert.deepEqual({ ...vm, hooks: undefined }, { ...kit, hooks: undefined }, "nothing else changes");
+  }
+});
+
+test("AGC-D11: a Node path the shell would read differently is refused", () => {
+  for (const path of ['/opt/a"b/node', "/opt/$HOME/node", "/opt/`x`/node", "/opt/a\\b/node", "node"]) {
+    assert.throws(() => withHookNode({ hooks: {} }, path), /Node/, path);
+  }
 });

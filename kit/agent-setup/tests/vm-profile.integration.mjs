@@ -9,6 +9,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { FACTORY_NODE, withHookNode } from "../lib/install-plan.mjs";
+
 const KIT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const scratch = mkdtempSync(join(tmpdir(), "nbs-kit-vm-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -72,7 +74,9 @@ test("AGC-R6: with --vm, Codex's config.toml and hooks.json are the kit's, the o
   writeFileSync(join(home, ".codex", "hooks.json"), "{}\n");
   ran(install(home, "--tool", "codex", "--vm"));
   assert.equal(readFileSync(join(home, ".codex", "config.toml"), "utf8"), readFileSync(join(KIT, "adapters", "codex", "config-suggested.toml"), "utf8"));
-  assert.equal(readFileSync(join(home, ".codex", "hooks.json"), "utf8"), readFileSync(join(KIT, "adapters", "codex", "hooks.json"), "utf8"));
+  // AGC-D11: the kit's hooks, run by the factory's Node.
+  const kitHooks = JSON.parse(readFileSync(join(KIT, "adapters", "codex", "hooks.json"), "utf8"));
+  assert.equal(readFileSync(join(home, ".codex", "hooks.json"), "utf8"), `${JSON.stringify(withHookNode(kitHooks, FACTORY_NODE), null, 2)}\n`);
   const kept = readdirSync(join(home, ".codex")).filter((name) => name.includes(".bak-")).sort();
   assert.equal(kept.length, 2, kept.join(", "));
   assert.equal(readFileSync(join(home, ".codex", "rules", "agent-workflow.rules"), "utf8"), readFileSync(join(KIT, "adapters", "codex", "agent-workflow.rules"), "utf8"), "the kit's rules");
@@ -176,4 +180,14 @@ test("AGC-R6: a replaced settings file keeps its permissions (a private config.t
   ran(install(home, "--tool", "codex", "--vm"));
   assert.equal(lstatSync(join(home, ".codex", "config.toml")).mode & 0o777, 0o600);
   assert.deepEqual(readdirSync(join(home, ".codex")).filter((name) => name.includes(".tmp-")), [], "no temporary file left");
+});
+
+test("AGC-D11: with --vm, Claude Code's hooks run the factory's Node; without --vm, they stay the kit's", () => {
+  const vm = freshHome("hook-node-vm");
+  ran(install(vm, "--tool", "claude", "--vm"));
+  const commands = (home) => Object.values(JSON.parse(readFileSync(join(home, ".claude", "settings.json"), "utf8")).hooks).flat().flatMap((group) => group.hooks.map((hook) => hook.command));
+  for (const command of commands(vm)) assert.ok(command.startsWith(`"${FACTORY_NODE}" `), command);
+  const plain = freshHome("hook-node-plain");
+  ran(install(plain, "--tool", "claude"));
+  for (const command of commands(plain)) assert.ok(command.startsWith("node "), command);
 });
