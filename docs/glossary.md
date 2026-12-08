@@ -32,3 +32,8 @@ One concept, one name, everywhere: in code, specs, tests, UI and conversations (
 | Meeting | One of the two daily sessions where the user triages proposals, orders the roadmap and reviews slices (schedule: `docs/design.md`) | `meeting` | "standup", "review" alone |
 | Hourly service | The host's systemd service that pulls from the VMs and pushes backups (steps: `docs/design.md`) | `hourlyService` | "cron", "sync" alone |
 | Quota | The Claude usage limits (5-hour window and weekly) shared by every session on the account | `quota` | "budget", "credits" |
+| Director's settings | The per-project limits of the director, `~/director/<project>/settings.json` in the VM (DIR-R1) | `settings` | "config" (the host's `config/` files) |
+| Quota gate | The director's check before a new task: the 5-hour window, the week and the weekly pace, from Claude Code's `rate_limit_event`; `director-gate` (DIR-R2) | `gateDecision`, `director-gate` | "gate" alone: the git gate (`ops/gate/`) refuses pushes |
+| Weekly pace | The share of the week usable so far: a percentage per day since the weekly reset, counted in whole hours, capped by the weekly limit (DIR-R2, DIR-D11) | `weeklyPacePercent` | "budget" |
+| Probe session | A one-line `claude -p` session run by the quota gate only to read fresh quota data (DIR-D10) | `runProbe` | "health check" |
+| Status file | The director's state for the host, `~/director/<project>/status.json` (DIR-R13) | `gateStatus` | `progress.md` (the director's report) |
