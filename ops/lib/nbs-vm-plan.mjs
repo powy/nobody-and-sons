@@ -459,7 +459,8 @@ const scheduleStopScript = (project, at, stopScript) => {
     // A valid time already past never elapses: systemd would make a timer that never fires.
     `if printf '%s\\n' "$c" | grep -q 'Next elapse: never'; then echo "the time '${at}' never comes (systemd: Next elapse: never)" >&2; exit 1; fi`,
     `next=$(printf '%s\\n' "$c" | sed -n 's/^ *Next elapse: //p' | head -n 1)`,
-    `again=$(printf '%s\\n' "$c" | sed -n 's/^ *Iteration #2: //p' | head -n 1)`,
+    // "Iteration #2:" ("Iter. #2:" in older systemd): a second elapse.
+    `again=$(printf '%s\\n' "$c" | sed -n 's/^ *Iter[a-z.]* #2: //p' | head -n 1)`,
     // CMD-D19 (by: user, 2026-12-08): a time with a second elapse repeats; refused, with the next elapse as a one-time
     // time: its UTC form when systemd prints one (a zone shown as an offset such as +03 is not a time systemd reads back).
     `once=$(printf '%s\\n' "$c" | sed -n 's/^ *(in UTC): //p' | head -n 1); [ -n "$once" ] || once=$next`,

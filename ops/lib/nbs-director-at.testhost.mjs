@@ -76,7 +76,7 @@ test("CMD-D19 (by: user, 2026-12-08): a repeating time is refused by the real sy
   const firstElapse = (output) => output.match(/^ *\(in UTC\): (.*)$/m)?.[1] ?? output.match(/^ *Next elapse: (.*)$/m)?.[1];
   const checked = analyze(suggested);
   assert.equal(checked.status, 0, checked.stderr);
-  assert.doesNotMatch(checked.stdout, /Iteration #2:|Next elapse: never/);
+  assert.doesNotMatch(checked.stdout, /Iter[a-z.]* #2:|Next elapse: never/);
   assert.equal(firstElapse(checked.stdout), firstElapse(analyze("*-*-* 10:00").stdout));
 });
 
