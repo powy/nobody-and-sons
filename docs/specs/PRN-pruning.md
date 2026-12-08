@@ -93,7 +93,7 @@ Bases: S1 on `feat/prune-base-images` (IMG-S6); S2 and S6 need the interface (`f
 
 ## Contracts
 - CLI: `node ops/prune.mjs [--host <name>] [--dry-run] [--only base-images|ui-runs|removed-vms]` (S1); `prune-base-images` removed (S1); `nbs project remove <project> [--dry-run]` (S8).
-- The user timer running `prune` daily, installed by `nbs factory init|update` (S7): `node ops/prune-timer.mjs [--host <name>] [--dry-run]` (the last step of `nbs factory init|update`), writing `~/.config/systemd/user/nbs-prune.service` and `nbs-prune.timer` (or under `$XDG_CONFIG_HOME`); `install-host` enables linger for the user who runs it through sudo (PRN-D16).
+- The user timer running `prune` daily, installed by `nbs factory init|update` (S7): `node ops/prune-timer.mjs [--host <name>] [--dry-run]` (the last step of `nbs factory init|update`), writing `~/.config/systemd/user/nbs-prune.service` and `nbs-prune.timer` (under the user manager's `XDG_CONFIG_HOME` when it sets one, PRN-D16); `install-host` enables linger for the user who runs it through sudo (PRN-D16).
 - Config keys `prune.baseImages.keepNewest`, `prune.baseImages.buildFreeGiB` (S1), `prune.uiRuns.keepNewest`, `prune.uiRuns.keepDays` (S2), `prune.removedVms.mode` (S3).
 - Files: `<pool>/nbs-pool.lock` (S1); `<state>/nbs/prune/last.json` (S1); `<index>/disks.json` (S5, PRN-D14: `{at, disks: [{what, path | pool, totalBytes, usedBytes, freeBytes} | {what, path | pool, error}]}`, one entry per folder).
 

@@ -382,7 +382,8 @@ step("PRN-R12: install-host enabled linger for the user; prune-timer installs th
   // One run of the service now: the engine's prune runs under the user manager (its groups, its state folder).
   // The timer stays on afterwards by design (a test host is a host); at 04:30 it may hold the pool's lock.
   const once = spawnSync("systemctl", ["--user", "start", "nbs-prune.service"], { encoding: "utf8", env: OWN_KEYS_ONLY, timeout: 15 * 60 * 1000 });
-  assert.equal(once.status, 0, once.stderr);
+  const journal = () => spawnSync("journalctl", ["--user", "-u", "nbs-prune.service", "-n", "50", "--no-pager"], { encoding: "utf8", env: OWN_KEYS_ONLY }).stdout;
+  assert.equal(once.status, 0, `${once.stderr}\n${journal()}`);
   const result = spawnSync("systemctl", ["--user", "show", "--property=Result", "nbs-prune.service"], { encoding: "utf8", env: OWN_KEYS_ONLY });
   assert.equal(result.stdout.trim(), "Result=success", result.stdout);
   const again = asUser("prune-timer", "--dry-run");

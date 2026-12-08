@@ -147,10 +147,21 @@ const planUserGroup = (facts) => {
 };
 
 /**
+ * PRN-R12, PRN-D16: linger for the user who runs install-host through sudo (never root), so their prune timer runs while
+ * they are logged out: the one root change it needs, made with the rest of install-host (sudo asked once).
+ */
+const planLinger = (facts) => {
+  const user = facts.invokingUser;
+  if (!user || user === "root" || facts.linger === true) return emptyPlan();
+  if (facts.linger !== false) return { ...emptyPlan(), notes: [`linger for ${user} can't be checked (no loginctl: no logind?): the prune timer then runs only while ${user} is logged in`] };
+  return { ...emptyPlan(), actions: [{ type: "enableLinger", user }] };
+};
+
+/**
  * The plan that prepares this machine (pure).
  * @param {{root: string, node: {version: string, sha256: object}}} config parsed config (ops/lib/config.mjs)
  * @param {object} facts observed by the shell: platform, arch, kvm, osRelease, commands (name → path|null),
- *   passwd, groups, shells, invokingUser, paths (path → observed), nodeLink ({exists, isSymlink, target}),
+ *   passwd, groups, shells, invokingUser, linger (invokingUser's: true, false, null when no user), paths (path → observed), nodeLink ({exists, isSymlink, target}),
  *   authorizedKeys (text; null when missing; undefined when unreadable), gateSource and gateCommands
  *   (planGateCommands), ssh (planSshServer)
  */
@@ -172,6 +183,7 @@ export const planInstallHost = (config, facts) => {
     planGateCommands(facts),
     planSshServer({ ...facts.ssh, debianFamily: isDebianFamily(facts.osRelease) }),
     planUserGroup(facts),
+    planLinger(facts),
     // HOST-R14: the config's libvirt pool, defined when missing. Its facts are read before anything is applied: on a
     // host without libvirt yet, the packages come in this run and the pool in the next.
     planPoolStep(config, facts.libvirtPool),

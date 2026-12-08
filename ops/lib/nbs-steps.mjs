@@ -19,6 +19,8 @@ export const STEPS = {
   "pull-vm-logs": { script: "pull-vm-logs.mjs", root: false, takesHost: true },
   "move-workspace": { script: "move-workspace.mjs", root: true, takesHost: true },
   "rewrite-gate-keys": { script: "rewrite-gate-keys.mjs", root: true, takesHost: true },
+  // PRN-R12: the daily prune timer, a user unit (linger is install-host's).
+  "prune-timer": { script: "prune-timer.mjs", root: false, takesHost: true },
 };
 
 /**

@@ -373,6 +373,8 @@ export const applyAction = async (action) => {
       return setOwnerMode(action);
     case "addToGroup":
       return run("usermod", ["--append", "--groups", action.group, action.user]);
+    case "enableLinger":
+      return run("loginctl", ["enable-linger", action.user]);
     case "generateKey":
       return generateKey(action);
     case "writeAsFactory":
