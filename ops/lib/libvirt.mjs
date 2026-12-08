@@ -1,6 +1,6 @@
 // I/O side of the VM scripts: downloads, disk images, libvirt (docs/architecture.md: thin shell).
 // Runs as the user, through qemu:///system (group libvirt); never needs root.
-import { execFileSync, spawn } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, chmodSync, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { Readable, Transform } from "node:stream";
@@ -373,4 +373,19 @@ export const applyImageAction = async (action) => {
     default:
       throw new Error(`unknown action type: ${action.type}`);
   }
+};
+
+const virshQuiet = (args) => spawnSync("virsh", ["--connect", LIBVIRT_URI, ...args], { encoding: "utf8", env: { PATH: SECURE_PATH, LANG: "C.UTF-8" }, stdio: ["ignore", "pipe", "pipe"] });
+
+/**
+ * A VM's state as virsh names it ("shut off", "running"…); null when libvirt has no such domain; "unknown" when
+ * libvirt can't tell (a stop for the callers: fails closed). virsh prints "failed to get domain" for a missing domain
+ * and for a lost connection alike, so the domain is first looked for in the full list.
+ */
+export const domainState = (name) => {
+  const list = virshQuiet(["list", "--all", "--name"]);
+  if (list.status !== 0) return "unknown";
+  if (!list.stdout.split("\n").map((line) => line.trim()).includes(name)) return null;
+  const state = virshQuiet(["domstate", name]);
+  return state.status === 0 && state.stdout.trim() ? state.stdout.trim() : "unknown";
 };
