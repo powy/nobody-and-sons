@@ -39,7 +39,8 @@ test("AGC-R4: Antigravity gets the model tier; an antigravity-effort line is ign
   const text = contentOf(result, "/h/.gemini/config/agents/arbiter.md");
   assert.match(text, /^model: pro$/m);
   assert.doesNotMatch(text, /effort/);
-  assert.match(result.notes.join("\n"), /arbiter.*antigravity-effort.*ignored.*no per-subagent effort/i);
+  const note = result.notes.join("\n");
+  for (const word of [/arbiter/, /antigravity-effort/, /ignored/i, /no per-subagent effort/i]) assert.match(note, word);
   assert.deepEqual(agentFiles("antigravity", agent("antigravity-model: pro\n"), DIRS).notes, []);
 });
 
@@ -53,7 +54,18 @@ test("AGC-R3: the four shipped agents declare the values of the spec", () => {
   const folder = join(KIT, "core", "agents");
   const shipped = readdirSync(folder).filter((file) => file.endsWith(".md")).map((file) => parseAgent(readFileSync(join(folder, file), "utf8")));
   assert.deepEqual(shipped.map((a) => a.name).sort(), Object.keys(expected).sort());
-  for (const a of shipped) for (const [key, value] of Object.entries(expected[a.name])) assert.equal(a.meta[key], value, `${a.name} ${key}`);
+  // Read back from the files each tool gets (the test plan's "read back from the generated files").
+  for (const a of shipped) {
+    const want = expected[a.name];
+    const claude = contentOf(agentFiles("claude", a, DIRS), `/h/.claude/agents/${a.name}.md`);
+    assert.match(claude, new RegExp(`^model: ${want["claude-model"]}$`, "m"), a.name);
+    assert.match(claude, new RegExp(`^effort: ${want["claude-effort"]}$`, "m"), a.name);
+    const codex = contentOf(agentFiles("codex", a, DIRS), `/h/.codex/agents/${a.name}.toml`);
+    assert.match(codex, new RegExp(`^model = "${want["codex-model"].replaceAll(".", "\\.")}"$`, "m"), a.name);
+    assert.match(codex, new RegExp(`^model_reasoning_effort = "${want["codex-effort"]}"$`, "m"), a.name);
+    const antigravity = contentOf(agentFiles("antigravity", a, DIRS), `/h/.gemini/config/agents/${a.name}.md`);
+    assert.match(antigravity, new RegExp(`^model: ${want["antigravity-model"]}$`, "m"), a.name);
+  }
 });
 
 test("AGC-R1: Claude Code links its instructions and each skill to the shared copy in ~/.agent-workflow", () => {
@@ -62,6 +74,14 @@ test("AGC-R1: Claude Code links its instructions and each skill to the shared co
     { path: "/h/.claude/skills/check", target: "/h/.agent-workflow/skills/check", kind: "dir" },
     { path: "/h/.claude/skills/slice", target: "/h/.agent-workflow/skills/slice", kind: "dir" },
   ]);
+});
+
+test("AGC-R1: Codex and Vibe use their own folders (CODEX_HOME, VIBE_HOME), wherever they are", () => {
+  const apart = { home: "/h", codexHome: "/c", vibeHome: "/v" };
+  assert.equal(desiredLinks("codex", apart, [])[0].path, "/c/AGENTS.md");
+  assert.equal(desiredLinks("vibe", apart, [])[0].path, "/v/AGENTS.md");
+  assert.ok(contentOf(agentFiles("codex", agent(), apart), "/c/agents/arbiter.toml"));
+  assert.ok(contentOf(agentFiles("vibe", agent(), apart), "/v/agents/arbiter.toml"));
 });
 
 test("AGC-R1: Codex, Antigravity, Vibe and the generic target follow the same rule", () => {
@@ -84,14 +104,22 @@ test("AGC-R1: a missing path is linked; a link already pointing at the target is
 test("AGC-R1: a file, a folder or another link in the way is moved aside before linking, never deleted", () => {
   for (const observed of [{ exists: true, isLink: false }, { exists: true, isLink: true, linkTarget: "/elsewhere" }]) {
     assert.deepEqual(linkAction(desiredDir, observed, "linux"), { type: "moveAsideThenLink", path: desiredDir.path, target: desiredDir.target, linkType: "dir" });
+    assert.deepEqual(linkAction(desiredFile, observed, "linux"), { type: "moveAsideThenLink", path: desiredFile.path, target: desiredFile.target, linkType: "file" });
   }
 });
 
-test("AGC-R1: on Windows, folders are junctions and files are copied", () => {
+test("AGC-R1: on Windows, folders are junctions (left alone once right) and files are copied", () => {
   assert.equal(linkAction(desiredDir, { exists: false }, "win32").linkType, "junction");
-  assert.deepEqual(linkAction(desiredFile, { exists: false }, "win32"), { type: "copy", path: desiredFile.path, source: desiredFile.target });
+  assert.deepEqual(linkAction(desiredDir, { exists: true, isLink: true, linkTarget: desiredDir.target }, "win32"), { type: "unchanged", path: desiredDir.path });
+  // A file is always a copy: install.mjs writes it as an owned file (unchanged when equal, else replaced and kept as .bak).
+  for (const observed of [{ exists: false }, { exists: true, isLink: false }]) {
+    assert.deepEqual(linkAction(desiredFile, observed, "win32"), { type: "copy", path: desiredFile.path, source: desiredFile.target });
+  }
 });
 
-test("AGC-R1: what is moved aside goes under ~/.agent-workflow/backups/<stamp>/, outside the tool's folders", () => {
+test("AGC-R1, AGC-D6: what is moved aside goes under ~/.agent-workflow/backups/<stamp>/, outside the tool's folders", () => {
   assert.equal(backupPath(DIRS.home, "/h/.claude/skills/check", "20261208-190000"), "/h/.agent-workflow/backups/20261208-190000/.claude/skills/check");
+  // A path outside home (CODEX_HOME elsewhere) stays inside the stamp's folder too.
+  const outside = backupPath(DIRS.home, "/opt/codex/AGENTS.md", "20261208-190000");
+  assert.equal(outside, "/h/.agent-workflow/backups/20261208-190000/_abs/opt/codex/AGENTS.md");
 });

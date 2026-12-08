@@ -1,5 +1,5 @@
 // Integration test of install.mjs in a scratch HOME (spec docs/specs/AGC-vm-agent-config.md, AGC-S1).
-// Prerequisite: none (Node only; writes only under a temporary folder, removed afterwards).
+// Prerequisite: Linux or macOS (it makes symbolic links); Node only; writes only under a temporary folder, removed afterwards.
 // Run: node --test kit/agent-setup/tests/install.integration.mjs
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
@@ -27,6 +27,17 @@ const install = (home, ...extra) => {
 };
 const ran = (result) => assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
 const linkOf = (path) => (lstatSync(path).isSymbolicLink() ? readlinkSync(path) : null);
+// Every entry under a folder: its path, and its link target or file content (folders by name only).
+const snapshot = (root) => {
+  const walk = (dir) =>
+    readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+      const path = join(dir, entry.name);
+      if (entry.isSymbolicLink()) return [[path, `-> ${readlinkSync(path)}`]];
+      if (entry.isDirectory()) return [[path, "dir"], ...walk(path)];
+      return [[path, readFileSync(path, "utf8")]];
+    });
+  return Object.fromEntries(walk(root));
+};
 
 test("AGC-R1: Claude Code's instructions and skills are links into ~/.agent-workflow, the shared copies written once", () => {
   const home = freshHome("claude");
@@ -39,13 +50,25 @@ test("AGC-R1: Claude Code's instructions and skills are links into ~/.agent-work
   }
 });
 
-test("AGC-R1, AGC-R2: a second run changes nothing; the agents carry their model and effort", () => {
+test("AGC-R1, AGC-R2: a second run changes nothing on disk, and a dry run then plans nothing; the agents carry their model and effort", () => {
   const home = freshHome("again");
   ran(install(home, "--tool", "claude"));
-  const second = install(home, "--tool", "claude");
-  ran(second);
-  assert.doesNotMatch(second.stdout, /^(Written|Previous versions kept|Moved aside)/m, second.stdout);
+  const before = snapshot(home);
+  ran(install(home, "--tool", "claude"));
+  assert.deepEqual(snapshot(home), before);
+  assert.equal(existsSync(join(home, ".agent-workflow", "backups")), false);
+  const dry = install(home, "--tool", "claude", "--dry-run");
+  ran(dry);
+  assert.doesNotMatch(dry.stdout, /^Would /m, dry.stdout);
   assert.match(readFileSync(join(home, ".claude", "agents", "arbiter.md"), "utf8"), /^effort: high$/m);
+});
+
+test("AGC-R5: the kit sets CLAUDE_CODE_EFFORT_LEVEL nowhere", () => {
+  const home = freshHome("no-effort-env");
+  ran(install(home, "--tool", "claude"));
+  ran(install(home, "--tool", "codex"));
+  const found = Object.entries(snapshot(home)).filter(([, content]) => content.includes("CLAUDE_CODE_EFFORT_LEVEL")).map(([path]) => path);
+  assert.deepEqual(found, []);
 });
 
 test("AGC-R1: a real skill folder and a file in the way are moved under ~/.agent-workflow/backups, never deleted", () => {
@@ -95,6 +118,17 @@ test("AGC-R1: --dry-run lists the links and writes nothing", () => {
   assert.deepEqual(readdirSync(home), []);
 });
 
+test("AGC-R1: --dry-run lists what would be moved aside, and moves nothing", () => {
+  const home = freshHome("dry-in-the-way");
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  writeFileSync(join(home, ".claude", "CLAUDE.md"), "my own instructions\n");
+  const before = snapshot(home);
+  const result = install(home, "--tool", "claude", "--dry-run");
+  ran(result);
+  assert.match(result.stdout, /\.claude\/CLAUDE\.md → ~\/\.agent-workflow\/backups\//);
+  assert.deepEqual(snapshot(home), before);
+});
+
 test("AGC-R1, AGC-R2: Codex links its instructions and skills, and its agents carry model_reasoning_effort", () => {
   const home = freshHome("codex");
   ran(install(home, "--tool", "codex"));
@@ -103,7 +137,7 @@ test("AGC-R1, AGC-R2: Codex links its instructions and skills, and its agents ca
   assert.match(readFileSync(join(home, ".codex", "agents", "reviewer-risk.toml"), "utf8"), /^model_reasoning_effort = "high"$/m);
 });
 
-test("AGC-R4: Antigravity's install says the effort lines are ignored", () => {
+test("AGC-R4: Antigravity's install says it has no per-subagent effort (the shipped agents have no antigravity-effort line)", () => {
   const home = freshHome("antigravity");
   const result = install(home, "--tool", "antigravity");
   ran(result);

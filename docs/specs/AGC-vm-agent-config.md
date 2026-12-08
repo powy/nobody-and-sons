@@ -36,7 +36,7 @@ Goal 5c of the director run (user, 2026-12-08 and 2026-12-09). It settles the `d
   - **What is generated per tool:** the agents' files, because each tool has its own format.
   - **Existing files:**
     - a link already pointing at the right place is left alone;
-    - a file or another link in the way is moved aside with the kit's `.bak-<stamp>` rule, never deleted;
+    - a file, a folder or another link in the way of a link is moved to `~/.agent-workflow/backups/<stamp>/` (its path from home; `_abs/` for a path outside home), never deleted (AGC-D6). Files the kit replaces in place (agents, settings) keep the `.bak-<stamp>` rule;
     - a skill name the kit doesn't ship (for example the root-owned `~/.claude/skills/director`, AGC-R6) is never touched.
   - **Windows:** folders are linked with junctions, which need no special right. Files are copied, owned by the kit, as today.
   - **`--dry-run`** lists every change.
@@ -129,6 +129,8 @@ Goal 5c of the director run (user, 2026-12-08 and 2026-12-09). It settles the `d
 - AGC-D4 (by: agent): `provision-vm` installs the kit tree from the host's engine checkout, which may be newer than the VM's image, and never from the project's checkout. Why: the VM's agent rules must not be changeable from inside the VM's own repo. ADR: none.
 - AGC-D5 (by: agent): the director skill and launcher stay root-owned, outside the kit. Why: the kit is the product installed on any machine (AGENTS.md, "Two copies of the project kit"), and the director is part of the factory's VM layer (IMG-R14). ADR: none.
 
+- AGC-D6 (by: agent, from AGC-S1): what `install.mjs` moves out of a link's way goes to `~/.agent-workflow/backups/<stamp>/<path from home>`, not beside it as `.bak-<stamp>`. Why: a skill folder kept inside `~/.claude/skills/` would be loaded again as a second copy of the skill. Other owned files keep the `.bak` rule. ADR: none.
+
 ## Rejected alternatives
 - **Keep the dotfiles, with a factory overlay** (the old `docs/todo.md` item): rejected by the user (AGC-D1). A personal change still reaches every VM unchecked.
 - **A fork of the kit for VMs:** two copies drift, as the kit and the dotfiles did (IMG-Q6).
@@ -164,9 +166,9 @@ Feature flag: none. Each slice is usable alone. The image and `provision-vm` cha
 ## Test plan
 | Requirement | Level(s) | Tests |
 |---|---|---|
-| AGC-R1, R2, R4 | unit (the install plan as a pure function), integration (a scratch `HOME`: links, `.bak` rule, the director folder untouched, second run plans nothing) | `kit/agent-setup/tests/` |
+| AGC-R1, R2, R4 | unit (the install plan as a pure function), integration (a scratch `HOME`: links, things in the way kept under `backups/<stamp>/`, the director folder untouched, a second run changes nothing on disk) | `kit/agent-setup/tests/` |
 | AGC-R3 | unit | each agent's lines read back from the generated files |
-| AGC-R5 | unit + test host | the image's checks; no `CLAUDE_CODE_EFFORT_LEVEL` in a provisioned VM's login environment |
+| AGC-R5 | integration + unit + test host | no file the kit writes names `CLAUDE_CODE_EFFORT_LEVEL` (AGC-S1); the image's checks; no `CLAUDE_CODE_EFFORT_LEVEL` in a provisioned VM's login environment |
 | AGC-R6 | unit + integration | an existing dotfiles `settings.json` is replaced and kept as `.bak`; `--vm` settings have no `ask`, no read restriction, no plugins; the instructions' unattended sections |
 | AGC-R7, R11 | unit (`base-image-content`), test host (a built image: tools present on the login PATH, no chezmoi state, `install.mjs --vm --dry-run` plans nothing) | `ops/lib/base-image-content.test.mjs`, `host-copy.testhost.mjs` |
 | AGC-R8 | unit (`provision-vm-plan`), test host (a VM from the old image brought to the kit; a hand change put back; a second run plans nothing; nothing changed while a `director-<project>` session exists) | `provision-vm-plan.test.mjs`, `host-copy.testhost.mjs` |
