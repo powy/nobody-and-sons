@@ -21,7 +21,7 @@ const refs = (gitDir) => git(scratch, `--git-dir=${gitDir}`, "for-each-ref", "--
 
 before(() => {
   scratch = mkdtempSync(join(tmpdir(), "nbs-bundles-"));
-  const names = Array.from({ length: 16 }, (_, index) => ({ name: `p${index}` }));
+  const names = Array.from({ length: 20 }, (_, index) => ({ name: `p${index}` }));
   config = { hostName: "box", root: join(scratch, "old"), workspacesRoot: join(scratch, "work"), libvirtPool: "scald", projects: [...names, { name: "empty" }] };
 });
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -217,4 +217,14 @@ test("review: a main.bundle with a second name (a hard link) is refused", () => 
   execFileSync("ln", [p.paths.mainBundle, join(scratch, `second-name-${p.project}`)]);
   assert.match(takeMain(config, p.project).error, /hard link/);
   assert.equal(ref(p.paths.mailbox, "refs/heads/main"), before);
+});
+
+test("review of PRM-S2: taking a main the mailbox already has indexes nothing (no pack per run)", () => {
+  const p = fresh();
+  writeMainBundle(p);
+  assert.equal(takeMain(config, p.project).ok, true);
+  const packs = () => readdirSync(join(p.paths.mailbox, "objects", "pack")).filter((name) => name.endsWith(".pack")).length;
+  const before = packs();
+  assert.equal(takeMain(config, p.project).ok, true);
+  assert.equal(packs(), before);
 });

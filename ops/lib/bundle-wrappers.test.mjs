@@ -114,9 +114,9 @@ test("ADR-0015, PRM-S0: add-project makes the two drops: factory's (factory, 750
   const plan = planDrops(config, paths, facts);
   assert.deepEqual(plan.actions, [
     { type: "createDir", path: paths.factoryDrop, kind: "dir", owner: FACTORY, group: FACTORY, mode: 0o750 },
-    { type: "createDir", path: paths.userDrop, kind: "dir", owner: "me", group: FACTORY, mode: 0o750 },
+    { type: "createDir", path: paths.userDrop, kind: "dir", owner: "me", group: FACTORY, mode: 0o2750 },
   ]);
-  const done = { owner: facts.owner, paths: { [paths.factoryDrop]: { exists: true, kind: "dir", owner: FACTORY, group: FACTORY, mode: 0o750 }, [paths.userDrop]: { exists: true, kind: "dir", owner: "me", group: FACTORY, mode: 0o750 } } };
+  const done = { owner: facts.owner, paths: { [paths.factoryDrop]: { exists: true, kind: "dir", owner: FACTORY, group: FACTORY, mode: 0o750 }, [paths.userDrop]: { exists: true, kind: "dir", owner: "me", group: FACTORY, mode: 0o2750 } } };
   assert.deepEqual(planDrops(config, paths, done).actions, []);
   assert.deepEqual(planDrops(oldLayout, workspacePaths(oldLayout, "shop"), facts), { stops: [], actions: [], notes: [] });
 });
