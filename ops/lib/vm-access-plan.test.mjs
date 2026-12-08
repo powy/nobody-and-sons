@@ -190,3 +190,9 @@ test("WS-R3, WS-S3a: with the setting, the images' pool is not read: its error d
   const plan = planAuthorizeVm(moved, { ...authorizeFacts, poolError: "not found or not readable" });
   assert.deepEqual(plan.stops, []);
 });
+
+test("WS-R7, WS-S3a: a mailbox path the gate would refuse (a folder starting with a dot) stops authorize-vm instead of locking the VM out", () => {
+  const plan = planAuthorizeVm({ ...moved, workspacesRoot: "/home/me/.nbs" }, authorizeFacts);
+  assert.deepEqual(plan.actions, []);
+  assert.ok(plan.stops.some((stop) => stop.includes("/home/me/.nbs/shop-ws/development-buffer.git")));
+});
