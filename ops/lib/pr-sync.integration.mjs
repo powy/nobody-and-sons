@@ -130,3 +130,30 @@ test("PRM-R3: the take is printed before it runs", () => {
   assert.equal(runSync(config, p.project, { ...p.options, take, say: (line) => said.push(line) }).ok, true);
   assert.equal(printedBefore, true);
 });
+
+test("PRM-D13, ADR-0015: origin not the host file's GitHub repo stops before any fetch; factory is not asked", () => {
+  const p = fresh();
+  const withRepo = { ...config, projects: config.projects.map((project) => (project.name === p.project ? { ...project, owner: "me", repo: "shop" } : project)) };
+  git(p.checkout, "config", "remote.origin.url", "git@github.com:someone/shop.git");
+  const before = maybeRef(join(p.checkout, ".git"), "refs/remotes/origin/main");
+  let asked = 0;
+  const result = runSync(withRepo, p.project, { ...p.options, take: () => ((asked += 1), { ok: true }) });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /someone\/shop/);
+  assert.equal(asked, 0);
+  assert.equal(maybeRef(join(p.checkout, ".git"), "refs/remotes/origin/main"), before);
+});
+
+test("PRM-R3: a failed fetch never leads to a take, so an older main.bundle left in the drop is never taken", () => {
+  const p = fresh();
+  assert.equal(runSync(config, p.project, p.options).ok, true);
+  const tip = maybeRef(p.paths.mailbox, "refs/heads/main");
+  git(p.seed, "commit", "-q", "--allow-empty", "-m", "Merge pull request #2 from me/feat/b");
+  git(p.seed, "push", "-q", p.origin, "main");
+  git(p.checkout, "config", "remote.origin.url", join(scratch, "no-such-origin.git"));
+  let asked = 0;
+  const result = runSync(config, p.project, { ...p.options, take: () => ((asked += 1), takeMain(config, p.project)) });
+  assert.equal(result.ok, false);
+  assert.equal(asked, 0);
+  assert.equal(maybeRef(p.paths.mailbox, "refs/heads/main"), tip);
+});

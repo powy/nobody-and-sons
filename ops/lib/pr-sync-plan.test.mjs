@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseCommandLine } from "./nbs-plan.mjs";
-import { syncDryRunLines, trackingRefusal } from "./pr-sync-plan.mjs";
+import { syncDryRunLines, takeWords, trackingRefusal } from "./pr-sync-plan.mjs";
 
 // PRM-S2: nbs pr <project> --sync (PRM-R3, R9).
 const config = { hostName: "box", root: "/srv/nbs", workspacesRoot: "/home/me/work", libvirtPool: "scald", projects: [{ name: "shop" }] };
@@ -46,4 +46,8 @@ test("PRM-R9: the dry run lists every command in order: fetch, check, bundle, th
     at = found;
   }
   assert.doesNotMatch(text, /push|--force/);
+});
+
+test("PRM-R3: the take's words, one function for the dry run and the real run", () => {
+  assert.deepEqual(takeWords("shop"), ["sudo", "-u", "factory", "/opt/nbs/bin/nbs-take-main", "shop"]);
 });
