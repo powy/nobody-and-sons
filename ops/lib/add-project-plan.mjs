@@ -1,8 +1,9 @@
 // Pure core of ops/add-project.mjs: from the config and the observed state, the plan that adds one
 // project to this host (HOST-R7, R8, R10–R12). The shell (add-project.mjs) observes and applies.
 import { hookFileContent } from "../hooks/hook-file.mjs";
-import { FACTORY, NODE_BIN, TOKENS_DIR, projectPaths } from "./layout.mjs";
+import { FACTORY, NODE_BIN, TOKENS_DIR, instanceFolder, projectPaths, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { combinePlans, emptyPlan, planPath } from "./plan.mjs";
+import { checkInstanceRecord, checkTraversable, checkTrustedFolder } from "./workspace-check.mjs";
 
 /** Push URL of `origin`: an unknown scheme, so any push to it fails before reaching GitHub (HOST-R10). */
 export const DISABLED_PUSH_URL = "nbs-push-disabled://origin-is-fetch-only";
@@ -84,8 +85,7 @@ const planNewBareRepo = (repo, hooks, hook, project) => ({
   ],
 });
 
-const planBareRepo = (project, root, facts) => {
-  const { bareRepo } = projectPaths(root, project.name);
+const planBareRepo = (project, bareRepo, facts) => {
   const hooks = hooksDesired(bareRepo);
   const hook = hookDesired(bareRepo, facts.hookSource);
   const observed = facts.paths[bareRepo] ?? { exists: false };
@@ -103,12 +103,10 @@ const planBareRepo = (project, root, facts) => {
   );
 };
 
-const planArchive = (project, root, facts) => {
-  const { archive, state } = projectPaths(root, project.name);
-  return combinePlans(
+const planArchive = ({ archive, state }, facts) =>
+  combinePlans(
     ...[archive, state].map((path) => planPath({ path, kind: "dir", owner: FACTORY, group: FACTORY, mode: 0o750 }, facts.paths[path] ?? { exists: false })),
   );
-};
 
 // HOST-F8: a token file only counts once it is factory's, mode 600 (ADR-0003); the script never touches its content.
 const tokenState = (observed) => {
@@ -139,16 +137,33 @@ const planTokensAndFetch = (project, root, facts) => {
   return { ...emptyPlan(), actions: fetch, notes: [status, ...steps, ...fetchNote] };
 };
 
-const clientNote = (project, root) => {
-  const { bareRepo } = projectPaths(root, project.name);
-  return {
+const clientNote = (project, bareRepo) => ({
     ...emptyPlan(),
     notes: [
       `In your own clone of ${project.owner}/${project.repo}: git remote add factory ${bareRepo} (then git fetch factory to see the agents' branches).` +
         ` If Git reports "dubious ownership", add git config --global --add safe.directory ${bareRepo} to your own setup`,
     ],
-  };
+});
+
+// WS-R3, WS-D10: the workspace and worktrees/ are the user's, named by the workspaces' root they made.
+const planWorkspace = (config, paths, facts) => {
+  const owner = facts.paths[config.workspacesRoot];
+  if (owner.owner === "root")
+    return { ...emptyPlan(), stops: [`${config.workspacesRoot} is owned by root: it must be yours (the workspaces are created as its owner): chown it to your user`] };
+  const observed = facts.paths[paths.workspace] ?? { exists: false };
+  if (observed.exists && observed.kind === "dir" && observed.owner !== owner.owner)
+    return { ...emptyPlan(), stops: [`${paths.workspace} belongs to ${observed.owner}, not to ${owner.owner} who owns ${config.workspacesRoot}: fix it by hand`] };
+  const desired = (path) => ({ path, kind: "dir", owner: owner.owner, group: owner.group, mode: 0o755 });
+  return combinePlans(planPath(desired(paths.workspace), observed), planPath(desired(paths.worktrees), facts.paths[paths.worktrees] ?? { exists: false }));
 };
+
+// WS-R6: before any change as root, the workspace's chain and the instance folder's are checked.
+const trustStops = (config, paths, facts) => [
+  ...checkTrustedFolder(paths.workspace, facts.paths),
+  ...checkTraversable(config.workspacesRoot, facts.paths), // the workspace itself is set to 755 below
+  ...checkTrustedFolder(instanceFolder(config), facts.paths),
+  ...checkInstanceRecord(config, facts.instanceRecord),
+];
 
 /**
  * The plan that adds a declared project to this host (pure).
@@ -160,10 +175,20 @@ const clientNote = (project, root) => {
 export const planAddProject = (config, project, facts) => {
   const installed = facts.passwd.some((entry) => entry.name === FACTORY) && facts.paths[config.root]?.exists;
   if (!installed) return { ...emptyPlan(), stops: [`the factory is not installed on this host: run ops/install-host.mjs first`] };
+  if (!usesWorkspaces(config)) {
+    const paths = projectPaths(config.root, project.name);
+    return combinePlans(planBareRepo(project, paths.bareRepo, facts), planArchive(paths, facts), planTokensAndFetch(project, config.root, facts), clientNote(project, paths.bareRepo));
+  }
+  const paths = workspacePaths(config, project.name);
+  const stops = trustStops(config, paths, facts);
+  if (stops.length) return { ...emptyPlan(), stops };
+  const workspace = planWorkspace(config, paths, facts);
+  if (workspace.stops.length) return workspace;
   return combinePlans(
-    planBareRepo(project, config.root, facts),
-    planArchive(project, config.root, facts),
+    workspace,
+    planBareRepo(project, paths.mailbox, facts),
+    planArchive({ archive: paths.logs, state: paths.state }, facts),
     planTokensAndFetch(project, config.root, facts),
-    clientNote(project, config.root),
+    clientNote(project, paths.mailbox),
   );
 };

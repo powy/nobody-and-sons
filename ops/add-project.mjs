@@ -12,9 +12,10 @@ import { parseArgs } from "node:util";
 import { findProject, hasMainRef, planAddProject } from "./lib/add-project-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { applyPlan, isRoot, observePath, readAccounts, readFileText, run } from "./lib/host.mjs";
-import { projectPaths } from "./lib/layout.mjs";
+import { INSTANCE_RECORD, instanceFolder, oldLayoutNote, projectPaths, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { parseGitConfigList } from "./lib/system-files.mjs";
+import { parentsOf } from "./lib/workspace-check.mjs";
 
 const USAGE = "Usage: node ops/add-project.mjs <project> [--host <name>] [--dry-run]";
 
@@ -43,28 +44,40 @@ const readGitConfig = (repo) => {
   return parseGitConfigList(run("git", ["config", "--file", `${repo}/config`, "--list"], { capture: true }));
 };
 
+// WS-R3, R6: with workspaces.root, the workspace, its folders and every parent root checks (WS-S2b).
+const workspaceFolders = (config, projectName) => {
+  if (!usesWorkspaces(config)) return [];
+  const paths = workspacePaths(config, projectName);
+  return [...parentsOf(paths.workspace), ...parentsOf(instanceFolder(config)), paths.worktrees, paths.logs];
+};
+
 const observeProject = (config, projectName) => {
   const accounts = readAccounts();
-  const paths = projectPaths(config.root, projectName);
+  const tokens = projectPaths(config.root, projectName);
+  const paths = { ...workspacePaths(config, projectName), projectToken: tokens.projectToken, backupToken: tokens.backupToken };
   const pathsToObserve = [
-    config.root,
-    paths.bareRepo,
-    `${paths.bareRepo}/config`,
-    `${paths.bareRepo}/hooks`,
-    `${paths.bareRepo}/hooks/pre-receive`,
-    paths.archive,
-    paths.state,
-    paths.projectToken,
-    paths.backupToken,
+    ...new Set([
+      config.root,
+      paths.mailbox,
+      `${paths.mailbox}/config`,
+      `${paths.mailbox}/hooks`,
+      `${paths.mailbox}/hooks/pre-receive`,
+      paths.logs,
+      paths.state,
+      paths.projectToken,
+      paths.backupToken,
+      ...workspaceFolders(config, projectName),
+    ]),
   ];
   const observed = Object.fromEntries(pathsToObserve.map((path) => [path, observePath(path, accounts)]));
   return {
     passwd: accounts.passwd,
     paths: observed,
     hookSource: readFileSync(new URL("./hooks/pre-receive.mjs", import.meta.url), "utf8"),
-    hookContent: readFileText(`${paths.bareRepo}/hooks/pre-receive`),
-    gitConfig: observed[paths.bareRepo].exists ? readGitConfig(paths.bareRepo) : new Map(),
-    mainFetched: hasMainRef(observePath(`${paths.bareRepo}/refs/heads/main`, accounts).exists === true, readFileText(`${paths.bareRepo}/packed-refs`)),
+    hookContent: readFileText(`${paths.mailbox}/hooks/pre-receive`),
+    gitConfig: observed[paths.mailbox].exists ? readGitConfig(paths.mailbox) : new Map(),
+    mainFetched: hasMainRef(observePath(`${paths.mailbox}/refs/heads/main`, accounts).exists === true, readFileText(`${paths.mailbox}/packed-refs`)),
+    instanceRecord: usesWorkspaces(config) ? readFileText(INSTANCE_RECORD) : null,
   };
 };
 
@@ -80,6 +93,8 @@ const main = async () => {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
     return 1;
   }
+  const note = oldLayoutNote(loaded.config);
+  if (note) console.error(`Note: ${note}`);
   const found = findProject(loaded.config, commandLine.project);
   // Only a declared project is observed: its name was checked when the config was parsed.
   const plan = found.ok ? planAddProject(loaded.config, found.project, observeProject(loaded.config, found.project.name)) : found.plan;
