@@ -74,7 +74,7 @@ Feature flag: none (LOGS-D4).
 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| LOGS-S1 | `ops/archive-report.mjs`: what `history/` holds and how much of it is redundant | LOGS-R11 | usable alone: read-only, writes nothing | | | done (`feat/logs-archive-report`) |
+| LOGS-S1 | `ops/archive-report.mjs`: what `history/` holds and how much of it is redundant | LOGS-R11 | usable alone: read-only, writes nothing | | | in review |
 | LOGS-S2 | The staging and promotion code (pure decision, file I/O, lock), not yet called | LOGS-R1–R7, R8 (lock), R13 | usable alone: nothing calls it | | | parked (LOGS-Q1) |
 | LOGS-S3 | The hourly pass and `pull-vm-logs` copy through staging and promotion, and report per module; the documentation of LOGS-R12 in the same PR | LOGS-R4, R5, R8, R9, R10, R12, R13 | the behaviour change; reverted by a code revert (format (a)). Before a revert, wait for a pass that leaves `incoming/` empty (the previous code doesn't promote it); `incoming/` is never deleted, a leftover in it stays until a pass of this code promotes it | | | parked (LOGS-Q1, LOGS-Q7) |
 | ~~LOGS-S4~~ | ~~Documentation~~ (removed: folded into S3, so `main` never describes `history/` the old way after S3) | | | | | removed |
@@ -83,7 +83,7 @@ Feature flag: none (LOGS-D4).
 S1 measures first: read-only, it needs no answer and gives the user the numbers behind LOGS-Q1 and LOGS-Q2 (how much `history/` holds, how much is redundant, which files really are rewritten). S2 is the code that decides and appends, tested alone in scratch folders, merged unused so `main` copies as before. S3 is the one behaviour change, made in both copies at once so they never follow two rules (LOGS-R8), with its documentation in the same PR so `main` never describes `history/` the old way; it also waits for LOGS-Q7, since it changes what `pull-vm-logs` may write. With format (a) the archive stays readable by the previous code, so a revert of S3 restores today's behaviour once `incoming/` is empty. ADR-0020 is accepted only once the user has answered LOGS-Q1. If the user picks format (b), S2 and S3 are rewritten for pieces before they start; S1 is unchanged.
 
 ## Contracts
-- `ops/archive-report.mjs`: its flags and output (S1).
+- `ops/archive-report.mjs`: its flags and output (S1); its exit codes: 0 report printed, 1 the archive (or a folder or file in it) or the config unreadable (no report), 2 wrong command line, 3 missing project (not declared in the host file, or no archive folder).
 - The archive's layout under `/srv/nbs/` (`<root>/archive/<project>/`): `incoming/<stamp>/<to>/` and `incoming.lock` (S2, used from S3); the meaning of `history/` (only rewritten files, from S3).
 - `ops/hourly.mjs`: flags unchanged; what it journals (S3).
 - `ops/pull-vm-logs.mjs`: what it may write and who may run it (LOGS-Q7, parked); what it prints (S3).

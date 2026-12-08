@@ -187,3 +187,21 @@ test("LOGS-R11: a wrong command line is exit 2 with the usage", () => {
     assert.match(run.stderr, /Usage: node ops\/archive-report\.mjs <project> \[--host <name>\] \[--dest <folder>\]/);
   }
 });
+
+test("LOGS-R11: only folders named by a stamp are history folders: anything else in history/ is not counted", () => {
+  const stray = join(archive, "history", "backup-old");
+  const note = join(archive, "history", "notes.txt");
+  write(join(stray, "state", "z.md"), "z".repeat(70));
+  write(note, "n".repeat(5));
+  try {
+    const run = report("shop", "--dest", archive);
+    assert.equal(run.status, 0, run.stderr);
+    const lines = run.stdout.split("\n");
+    assert.ok(lines.includes("history/: 10 copies in 2 folders, 900 B"), run.stdout);
+    assert.ok(lines.includes("  not counted: 5 entries neither a file nor a folder (links are never followed)"), run.stdout);
+    assert.doesNotMatch(run.stdout, /z\.md|backup-old|notes\.txt/);
+  } finally {
+    rmSync(stray, { recursive: true, force: true });
+    rmSync(note, { force: true });
+  }
+});

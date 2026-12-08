@@ -9,11 +9,23 @@ const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 // One file of the archive: the same module and path, whatever the folder (history stamp or current tree).
 const fileKey = ({ module, path }) => `${module}\0${path}`;
 
-const groupBy = (items, keyOf) =>
-  items.reduce((groups, item) => {
+// Linear: each group's array is built once and grown in place (a local value, never shared).
+const groupBy = (items, keyOf) => {
+  const groups = new Map();
+  for (const item of items) {
     const key = keyOf(item);
-    return groups.set(key, [...(groups.get(key) ?? []), item]);
-  }, new Map());
+    const group = groups.get(key);
+    if (group) group.push(item);
+    else groups.set(key, [item]);
+  }
+  return groups;
+};
+
+/** A history folder's name: a UTC stamp to the second (runStamp); anything else in history/ is not counted. */
+export const isStamp = (name) => /^\d{8}T\d{6}Z$/.test(name);
+
+/** Text for one line of a terminal or log (VM-D16): printable, with newlines and tabs as "?" too. */
+export const printableLine = (text) => printable(String(text)).replace(/[\n\t]/g, "?");
 
 /**
  * Splits a path relative to a history folder (`history/<stamp>/`) or to the archive into its module and the path
@@ -37,37 +49,64 @@ export const splitArchivePath = (relativePath, modules) => {
 export const copyPath = (archive, { stamp, module, path }) =>
   stamp === null ? `${archive}/${module}/${path}` : `${archive}/history/${stamp}/${module}/${path}`;
 
+// Overview: every file's copies are grouped and sorted once, its history copies by stamp (stamps sort by time), its
+// current copy last. A copy's later copies are then the rest of its file's timeline, from its own position: nothing
+// is filtered or sorted per copy, so a file kept in thousands of history folders costs n log n, not n².
+const fileTimelines = ({ history, current }) => {
+  const currentByFile = groupBy(current, fileKey);
+  const timelines = new Map();
+  const positions = new Map();
+  for (const [key, copies] of groupBy(history, fileKey)) {
+    const timeline = [
+      ...[...copies].sort((a, b) => byText(a.stamp, b.stamp)).map(({ stamp, module, path, size }) => ({ stamp, module, path, size })),
+      ...(currentByFile.get(key) ?? []).map(({ module, path, size }) => ({ stamp: null, module, path, size })),
+    ];
+    timelines.set(key, timeline);
+    timeline.forEach((entry, index) => entry.stamp !== null && positions.set(`${key}\0${entry.stamp}`, index));
+  }
+  const timelineOf = (copy) => ({ timeline: timelines.get(fileKey(copy)), index: positions.get(`${fileKey(copy)}\0${copy.stamp}`) });
+  return { timelineOf };
+};
+
+// A copy's later copies at least as long as it (a shorter file can't start with it), nearest first, one at a time.
+function* candidatesAfter(timeline, index, size) {
+  for (let later = index + 1; later < timeline.length; later += 1) {
+    if (timeline[later].size >= size) yield timeline[later];
+  }
+}
+
 /**
  * For each history copy, the later copies of the same file it could be a byte prefix of: those in a later history
- * folder (stamps sort by time) nearest first, then the current copy; only those at least as long (a shorter file
- * can't start with it). The shell compares in this order and stops at the first that starts with the copy.
+ * folder nearest first, then the current copy; only those at least as long. Lazy: each copy's candidates are a
+ * generator, so the shell compares in this order, stops at the first that starts with the copy, and no full list of
+ * candidates is ever built.
  * @param {{history: Array<{stamp: string, module: string, path: string, size: number}>,
  *   current: Array<{module: string, path: string, size: number}>}} input
- * @returns {Array<{copy: object, candidates: Array<{stamp: string|null, module: string, path: string, size: number}>}>}
+ * @returns {Array<{copy: object, candidates: Iterator<{stamp: string|null, module: string, path: string, size: number}>}>}
  *   in history's order, `copy` being the history entry as given
  */
-export const laterCopies = ({ history, current }) => {
-  const historyByFile = groupBy(history, fileKey);
-  const currentByFile = groupBy(current, fileKey);
+export const prefixChecks = ({ history, current }) => {
+  const { timelineOf } = fileTimelines({ history, current });
   return history.map((copy) => {
-    const later = (historyByFile.get(fileKey(copy)) ?? [])
-      .filter((other) => other.stamp > copy.stamp)
-      .sort((a, b) => byText(a.stamp, b.stamp))
-      .map(({ stamp, module, path, size }) => ({ stamp, module, path, size }));
-    const now = (currentByFile.get(fileKey(copy)) ?? []).map(({ module, path, size }) => ({ stamp: null, module, path, size }));
-    return { copy, candidates: [...later, ...now].filter((candidate) => candidate.size >= copy.size) };
+    const { timeline, index } = timelineOf(copy);
+    return { copy, candidates: candidatesAfter(timeline, index, copy.size) };
   });
 };
+
+/**
+ * prefixChecks with each copy's candidates as a full array (for tests and small archives; the shell uses
+ * prefixChecks).
+ */
+export const laterCopies = ({ history, current }) => prefixChecks({ history, current }).map(({ copy, candidates }) => ({ copy, candidates: [...candidates] }));
 
 const zero = () => ({ copies: 0, bytes: 0 });
 const add = (total, size) => ({ copies: total.copies + 1, bytes: total.bytes + size });
 
 // The class of one copy: no later copy (none in a later folder, none current), redundant (a prefix of a later copy),
 // or rewritten (a later copy exists, none starts with it, even when every later copy is shorter).
-const classOf = (copy, historyByFile, currentKeys) => {
-  const key = fileKey(copy);
-  const laterExists = currentKeys.has(key) || (historyByFile.get(key) ?? []).some((other) => other.stamp > copy.stamp);
-  if (!laterExists) return "noLaterCopy";
+const classOf = (copy, timelineOf) => {
+  const { timeline, index } = timelineOf(copy);
+  if (index === timeline.length - 1) return "noLaterCopy";
   return copy.isPrefixOfLater ? "redundant" : "rewritten";
 };
 
@@ -90,9 +129,8 @@ const totalsOf = (copies) =>
  *   modules in name order; largest: each file's copies summed, largest first, ties by module then path
  */
 export const reportArchive = ({ history, current, skipped, top }) => {
-  const historyByFile = groupBy(history, fileKey);
-  const currentKeys = new Set(current.map(fileKey));
-  const classed = history.map((copy) => ({ copy, kind: classOf(copy, historyByFile, currentKeys) }));
+  const { timelineOf } = fileTimelines({ history, current });
+  const classed = history.map((copy) => ({ copy, kind: classOf(copy, timelineOf) }));
   const modules = [...groupBy(classed, ({ copy }) => copy.module)]
     .sort(([a], [b]) => byText(a, b))
     .map(([module, copies]) => ({ module, ...totalsOf(copies) }));
@@ -128,7 +166,7 @@ export const formatBytes = (bytes) => {
 const counted = (count, one, many) => `${count} ${count === 1 ? one : many}`;
 const copiesText = ({ copies, bytes }) => `${counted(copies, "copy", "copies")}, ${formatBytes(bytes)}`;
 // VM-D16: names come from the VM; printable, and one line each.
-const shown = (text) => printable(text).replace(/[\n\t]/g, "?");
+const shown = printableLine;
 
 /**
  * The printed report (no final newline).

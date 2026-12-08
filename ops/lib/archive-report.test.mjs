@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { copyPath, formatBytes, formatReport, laterCopies, reportArchive, splitArchivePath } from "./archive-report.mjs";
+import { copyPath, formatBytes, formatReport, isStamp, laterCopies, prefixChecks, printableLine, reportArchive, splitArchivePath } from "./archive-report.mjs";
 
 // The archive's modules (pullSources' `to` folders, HRLY-D9).
 const MODULES = ["vm-logs/agent-workflow", "vm-logs/claude", "state"];
@@ -283,4 +283,48 @@ test("LOGS-R11: names the VM chose are made printable, one line each (VM-D16)", 
   assert.ok(text.includes("  bad?dir: 2 copies, 300 B;"), text);
   assert.ok(text.includes("  300 B  bad?dir/p/?[31mred?x?.jsonl: 2 copies, 300 B redundant"), text);
   assert.doesNotMatch(text, /[\x00-\x09\x0b-\x1f\x7f-\x9f]/);
+});
+
+test("LOGS-R11: prefixChecks gives each copy's candidates lazily, nearest first, in the same order as laterCopies", () => {
+  const history = [
+    { stamp: S2, module: "state", path: "x.md", size: 150 },
+    { stamp: S1, module: "state", path: "x.md", size: 100 },
+  ];
+  const current = [{ module: "state", path: "x.md", size: 150 }];
+  const checks = prefixChecks({ history, current });
+  assert.deepEqual(checks.map(({ copy }) => copy), history);
+  const s1 = checks[1].candidates;
+  assert.equal(typeof s1.next, "function", "an iterator, not a list");
+  assert.deepEqual(s1.next().value, { stamp: S2, module: "state", path: "x.md", size: 150 });
+  assert.deepEqual([...s1], [{ stamp: null, module: "state", path: "x.md", size: 150 }]);
+  assert.deepEqual(
+    laterCopies({ history, current }).map(({ candidates }) => candidates),
+    prefixChecks({ history, current }).map(({ candidates }) => [...candidates]),
+  );
+});
+
+test("LOGS-R11: one file kept in 5,000 history folders is checked and classed in near-linear time", () => {
+  const stamps = Array.from({ length: 5000 }, (_, index) => new Date(Date.UTC(2026, 0, 1) + index * 3600_000).toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z"));
+  const history = stamps.map((stamp, index) => ({ stamp, module: "vm-logs/claude", path: "p/s.jsonl", size: (index + 1) * 10 }));
+  const current = [{ module: "vm-logs/claude", path: "p/s.jsonl", size: 50_010 }];
+  const start = performance.now();
+  // As the shell does: the first candidate starts with the copy, so only it is taken.
+  const checked = prefixChecks({ history, current }).map(({ copy, candidates }) => ({ ...copy, isPrefixOfLater: !candidates.next().done }));
+  const report = reportArchive({ history: checked, current, skipped: 0, top: 10 });
+  const elapsedMs = performance.now() - start;
+  assert.deepEqual(report.redundant, { copies: 5000, bytes: 125_025_000 });
+  assert.equal(report.folders, 5000);
+  assert.ok(elapsedMs < 2000, `took ${Math.round(elapsedMs)} ms`);
+});
+
+test("LOGS-R11: only UTC stamps to the second name history folders", () => {
+  assert.equal(isStamp("20261201T100000Z"), true);
+  for (const name of ["20261201T100000", "2026-12-01T10:00:00Z", "backup-old", "20261201T100000Z.bak", "x20261201T100000Z", ""]) {
+    assert.equal(isStamp(name), false, name);
+  }
+});
+
+test("LOGS-R11: text for one line of an error message: printable, no newline or tab (VM-D16)", () => {
+  assert.equal(printableLine("/a/p/\u001b[31mred\nx\t.jsonl: EACCES"), "/a/p/?[31mred?x?.jsonl: EACCES");
+  assert.equal(printableLine("plain"), "plain");
 });
