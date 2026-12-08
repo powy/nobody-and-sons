@@ -37,8 +37,9 @@ const checkVmSizes = (prefix, sizes, required) =>
     : [{ key: prefix, reason: "must be an object (see config/README.md)" }];
 
 const KNOWN_KEYS = {
-  "": ["paths", "node", "projects", "baseImage", "claudeCode", "ccusage", "chezmoi", "dotfiles", "libvirt", "vm", "prune"],
+  "": ["paths", "workspaces", "node", "projects", "baseImage", "claudeCode", "ccusage", "chezmoi", "dotfiles", "libvirt", "vm", "prune"],
   paths: ["root"],
+  workspaces: ["root"],
   node: ["version", "sha256"],
   baseImage: ["ubuntuRelease", "ubuntuBuild", "sha256"],
   claudeCode: ["version", "sha256"],
@@ -86,6 +87,13 @@ const checkRoot = (root) =>
   isSafeAbsolutePath(root) && root.split("/").length >= 3
     ? []
     : [{ key: "paths.root", reason: `must be an absolute path at least two levels deep, like ${ROOT_EXAMPLE} (letters, digits, . _ -)` }];
+
+// WS-R1: optional; when set, checked like paths.root (HOST-F3).
+const checkWorkspacesRoot = (workspaces) => {
+  if (workspaces === undefined || (isPlainObject(workspaces) && workspaces.root === undefined)) return [];
+  if (!isPlainObject(workspaces)) return [{ key: "workspaces", reason: "must be an object (see config/README.md)" }];
+  return checkRoot(workspaces.root).map((error) => ({ ...error, key: "workspaces.root" }));
+};
 
 // A map platform → SHA-256, limited to the given platforms.
 const checkChecksums = (key, sums, platforms) =>
@@ -190,6 +198,7 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
     ...(HOST_NAME.test(hostName) ? [] : [{ file: files.host, key: "(host name)", reason: "lowercase letters, digits and dashes" }]),
     ...unknownKeys(merged),
     ...checkRoot(valueAt(merged, "paths.root")),
+    ...checkWorkspacesRoot(merged.workspaces),
     ...checkNode(merged),
     ...checkImageInputs(merged),
     ...checkPrune(merged),
@@ -201,6 +210,8 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
     config: {
       hostName,
       root: merged.paths.root,
+      // WS-R1, R9: only when set, so today's layout parses as before.
+      ...(merged.workspaces?.root === undefined ? {} : { workspacesRoot: merged.workspaces.root }),
       node: { version: merged.node.version, sha256: merged.node.sha256 },
       baseImage: { ubuntuRelease: merged.baseImage.ubuntuRelease, ubuntuBuild: merged.baseImage.ubuntuBuild, sha256: merged.baseImage.sha256 },
       claudeCode: { version: merged.claudeCode.version, sha256: merged.claudeCode.sha256 },

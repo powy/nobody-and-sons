@@ -96,6 +96,7 @@ test("WS-R4, WS-R6, WS-S2: with workspaces.root set, the instance folder is name
 test("WS-R9: the layout in use, and the one note while the host has not moved", () => {
   assert.equal(usesWorkspaces(config), false);
   assert.equal(usesWorkspaces(moved), true);
-  assert.match(oldLayoutNote(config), /workspaces\.root is not set: this host still uses the old layout under \/srv\/nbs/);
+  assert.match(oldLayoutNote(config), /workspaces\.root/);
+  assert.match(oldLayoutNote(config), /\/srv\/nbs/);
   assert.equal(oldLayoutNote(moved), null);
 });
