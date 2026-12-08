@@ -2,7 +2,7 @@
 // and the cloud-init user-data that installs both. Pure text generation from the parsed config;
 // ops/build-base-image.mjs writes the files.
 import { GUARD_CHECK_COMMAND, removeBlockReadsCommand, stripIdentityCommand, trustHomeCheckCommand, trustHomeCommand } from "./vm-claude-settings.mjs";
-import { AGENT, chezmoiUrl, claudeCodeUrl, nodePlatform, nodeReleaseFolder, nodeReleaseUrl, ubuntuArch } from "./layout.mjs";
+import { AGENT, buildVmName, chezmoiUrl, claudeCodeUrl, nodePlatform, nodeReleaseFolder, nodeReleaseUrl, ubuntuArch } from "./layout.mjs";
 
 /** Line the guest writes when the build succeeded (IMG-D1). */
 export const SUCCESS_MARKER = "NBS-BUILD-OK";
@@ -279,4 +279,4 @@ runcmd:
 `;
 
 /** The cloud-init meta-data: a fixed instance ID for the one-off build. */
-export const buildMetaData = (stamp) => `instance-id: nbs-build-${stamp}\nlocal-hostname: nbs-build\n`;
+export const buildMetaData = (stamp) => `instance-id: ${buildVmName(stamp)}\nlocal-hostname: nbs-build\n`;

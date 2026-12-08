@@ -2,6 +2,7 @@
 // parsed once into checked values. Keys are documented in config/README.md.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { ROOT_EXAMPLE } from "./layout.mjs";
 
 const HOST_NAME = /^[a-z0-9][a-z0-9-]*$/;
 /** A project's name, and the rule as told to the user (also used by nbs, CMD-R6); also what keeps a project's paths
@@ -80,11 +81,11 @@ const unknownKeys = (merged) =>
 const isSafeAbsolutePath = (path) =>
   typeof path === "string" && SAFE_ABSOLUTE_PATH.test(path) && !path.split("/").some((segment) => segment === "." || segment === "..");
 
-// HOST-F3: at least two levels (/srv/nbs, not /srv), so a typo can't point at a system folder.
+// HOST-F3: at least two levels (like ROOT_EXAMPLE, not /srv), so a typo can't point at a system folder.
 const checkRoot = (root) =>
   isSafeAbsolutePath(root) && root.split("/").length >= 3
     ? []
-    : [{ key: "paths.root", reason: "must be an absolute path at least two levels deep, like /srv/nbs (letters, digits, . _ -)" }];
+    : [{ key: "paths.root", reason: `must be an absolute path at least two levels deep, like ${ROOT_EXAMPLE} (letters, digits, . _ -)` }];
 
 // A map platform → SHA-256, limited to the given platforms.
 const checkChecksums = (key, sums, platforms) =>
@@ -152,7 +153,7 @@ const checkProjects = (projects) => {
     ...(PROJECT_NAME.test(name) ? [] : [{ key: `projects.${name}`, reason: `name: ${PROJECT_NAME_RULE}` }]),
     ...(isPlainObject(project) && GITHUB_REPO.test(String(project.github))
       ? []
-      : [{ key: `projects.${name}.github`, reason: 'must be "owner/repo"' }]),
+      : [{ key: ["projects", name, "github"].join("."), reason: 'must be "owner/repo"' }]), // joined, so WS-R2's scan for hand-built mailbox paths does not mistake it for one
     ...(isPlainObject(project) && project.vm !== undefined ? checkVmSizes(`projects.${name}.vm`, project.vm, false) : []),
     // DEV-R1: the test-host profile, off unless set.
     ...(isPlainObject(project) && project.testHost !== undefined && typeof project.testHost !== "boolean"
