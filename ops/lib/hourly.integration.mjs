@@ -5,7 +5,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runPass } from "./hourly-pass.mjs";
@@ -134,4 +134,22 @@ test("WS-R5, WS-S3b: with the setting, a pass reads the workspace's mailbox and 
   assert.equal(await runPass(moved, { dryRun: false, say, now: new Date("2026-12-03T11:00:00Z"), factory }), 0);
   assert.match(lines.join("\n"), /another pass is running/);
   rmSync(factory.hourlyLock);
+});
+
+test("WS-R5 (review): with the setting, a project whose development-logs is a link is skipped before anything is written through it", async () => {
+  const workspaces = join(scratch, "home", "linked");
+  const ws = join(workspaces, "shop-ws");
+  execFileSync("mkdir", ["-p", ws]);
+  execFileSync("cp", ["-a", join(config.root, "shop.git"), join(ws, "development-buffer.git")]);
+  const state = join(scratch, "state-linked");
+  execFileSync("mkdir", ["-p", join(state, "index")]);
+  symlinkSync(state, join(ws, "development-logs"));
+  const moved = { ...config, root: join(scratch, "no-root-linked"), workspacesRoot: workspaces, projects: [{ name: "shop" }] };
+  const factory = { state, hourlyLock: join(state, "hourly.lock"), index: join(state, "index"), toReview: join(state, "index", "to-review.md") };
+  lines.length = 0;
+  const status = await runPass(moved, { dryRun: false, say, now: new Date("2026-12-03T12:00:00Z"), factory });
+  assert.equal(status, 1);
+  assert.match(lines.join("\n"), /shop skipped: .*development-logs is a link/);
+  assert.doesNotMatch(readFileSync(factory.toReview, "utf8"), /feat\/new/, "the refused project's mailbox is not read either");
+  assert.deepEqual(readdirSync(state).sort(), ["index"], "nothing copied through the link");
 });

@@ -342,3 +342,10 @@ test("WS-D10, WS-S3b: with the setting, the factory counts as installed by its a
   const noState = planAddProject(moved, shop, { ...facts, paths: { ...facts.paths, "/var/lib/factory/state": { exists: false } } });
   assert.ok(noState.stops.some((stop) => stop.includes("not installed")));
 });
+
+test("WS-D10, WS-S3b review: a state folder that can't be read without root is not 'not installed': the plan says to use sudo or log in again", () => {
+  const facts = freshMoved();
+  const plan = planAddProject(moved, shop, { ...facts, paths: { ...facts.paths, "/var/lib/factory/state": { unreadable: true } } });
+  assert.equal(plan.stops.some((stop) => stop.includes("not installed")), false);
+  assert.ok(plan.stops.some((stop) => stop.includes("/var/lib/factory/state") && /sudo/.test(stop) && /log in again/.test(stop)), plan.stops.join("\n"));
+});

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { NODE_BASE_DESIRED, hostPaths, nodeReleasePaths, planInstallHost, requiredCommands } from "./install-host-plan.mjs";
+import { NODE_BASE_DESIRED, hostPaths, managedPaths, nodeReleasePaths, planInstallHost, requiredCommands } from "./install-host-plan.mjs";
 import { SSH_SOCKET_DROPIN, gateCommandFiles, sshdConfig } from "./vm-access-plan.mjs";
 
 const GATE_SOURCE = "#!/usr/bin/env node\n// gate\n";
@@ -283,4 +283,11 @@ test("WS-R5, WS-S3b: with the setting, a second run finds the state folders and 
   const plan = planInstallHost(moved, { ...facts, paths });
   assert.deepEqual(plan.stops, []);
   assert.deepEqual(plan.actions.filter((action) => action.type === "createDir" || action.type === "fixOwnerMode"), []);
+});
+
+test("WS-R5, WS-S3b review: a paths.root that is a prefix of the factory's home (as text) never drops the home from install-host's list", () => {
+  for (const root of ["/var/lib", "/var/lib/fac"]) {
+    const paths = managedPaths({ ...config, root, workspacesRoot: "/home/me/work" }).map((desired) => desired.path);
+    for (const kept of ["/var/lib/factory", "/var/lib/factory/.ssh", "/var/lib/factory/.ssh/authorized_keys"]) assert.ok(paths.includes(kept), `${root}: ${kept}`);
+  }
 });
