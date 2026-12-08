@@ -133,3 +133,8 @@ export const baseImageFiles = (folder, stamp) => {
     statusDisk: `${folder}/${name}.status.raw`,
   };
 };
+
+// WS-S2 red-test stubs.
+export const instanceFolder = () => undefined;
+export const usesWorkspaces = () => undefined;
+export const oldLayoutNote = () => undefined;

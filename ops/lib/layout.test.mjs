@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { baseImageFiles, BASE_IMAGE_FILE, BUILD_FILE, factoryPaths, isBaseImageFile, vmFiles, workspacePaths } from "./layout.mjs";
+import { baseImageFiles, BASE_IMAGE_FILE, BUILD_FILE, factoryPaths, instanceFolder, isBaseImageFile, oldLayoutNote, usesWorkspaces, vmFiles, workspacePaths } from "./layout.mjs";
 
 const config = { root: "/srv/nbs", libvirtPool: "nbs" };
 
@@ -72,4 +72,30 @@ test("WS-R2: no script builds a layout path by hand", () => {
       .flatMap((line, index) => forbidden.filter((text) => line.replace(allowed, "").includes(text)).map((text) => `${relative(ops, path)}:${index + 1}: ${text}`)),
   );
   assert.deepEqual(found, []);
+});
+
+const moved = { root: "/srv/nbs", libvirtPool: "nbs", workspacesRoot: "/home/me/work" };
+
+test("WS-R3, WS-R8, WS-S2: with workspaces.root set, a project's paths are in its workspace", () => {
+  assert.deepEqual(workspacePaths(moved, "shop"), {
+    workspace: "/home/me/work/shop-ws",
+    worktrees: "/home/me/work/shop-ws/worktrees",
+    mailbox: "/home/me/work/shop-ws/development-buffer.git",
+    logs: "/home/me/work/shop-ws/development-logs",
+    state: "/home/me/work/shop-ws/development-logs/state",
+    vmFolder: "/home/me/work/shop-ws/shop-vm-development",
+    vmPool: "nbs-vm-shop",
+  });
+});
+
+test("WS-R4, WS-R6, WS-S2: with workspaces.root set, the instance folder is named next to the workspaces", () => {
+  assert.equal(instanceFolder(moved), "/home/me/work/nobody-and-sons-instance");
+  assert.equal(instanceFolder(config), null);
+});
+
+test("WS-R9: the layout in use, and the one note while the host has not moved", () => {
+  assert.equal(usesWorkspaces(config), false);
+  assert.equal(usesWorkspaces(moved), true);
+  assert.match(oldLayoutNote(config), /workspaces\.root is not set: this host still uses the old layout under \/srv\/nbs/);
+  assert.equal(oldLayoutNote(moved), null);
 });
