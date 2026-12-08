@@ -68,8 +68,16 @@ test("CMD-D19 (by: user, 2026-12-08): a repeating time is refused by the real sy
   const result = bash(planDirectorStopAtVm(project, vm, "*-*-* 10:00").actions[0].script);
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /repeats/);
-  assert.match(result.stderr, /--at '\d{4}-\d{2}-\d{2} 10:00:00 [A-Z]+'/);
+  const suggested = result.stderr.match(/--at '([^']+)'/)?.[1];
+  assert.ok(suggested, result.stderr);
   assert.equal(probedStopAt(), before);
+  // The suggestion is a one-time time for the real systemd, at the refused time's first elapse.
+  const analyze = (time) => spawnSync("env", ["-u", "TZ", "systemd-analyze", "calendar", time, "--iterations=2"], { encoding: "utf8" });
+  const firstElapse = (output) => output.match(/^ *\(in UTC\): (.*)$/m)?.[1] ?? output.match(/^ *Next elapse: (.*)$/m)?.[1];
+  const checked = analyze(suggested);
+  assert.equal(checked.status, 0, checked.stderr);
+  assert.doesNotMatch(checked.stdout, /Iteration #2:|Next elapse: never/);
+  assert.equal(firstElapse(checked.stdout), firstElapse(analyze("*-*-* 10:00").stdout));
 });
 
 test("CMD-R13: --cancel removes the timer and its script; the probe then reads none", () => {
