@@ -830,6 +830,24 @@ step("DEV-R7, DEV-D11: from the test VM, the Internet and SSH to the bridge are 
 
 // After a failed step the test VM is left running, to look into; this step shuts it down, or the next run before a
 // base image build (one nested VM at a time).
+// PRN-R11: nbs project remove refuses while the VM holds a branch the mailbox lacks; once it is pushed, the dry run
+// plans the removal. The real removal is not part of the chain (it would rebuild the test VM each run, and the gate's
+// line for its key is root's): it was run once by hand (PRN-S8's report).
+step("PRN-R11: nbs project remove refuses while a VM branch is missing from the mailbox, naming it; once pushed, its dry run plans the removal", () => {
+  const branch = `test/remove-check-${Date.now()}`;
+  const made = inTestVm(`cd ~/${project.name} && git switch --quiet -c ${branch} && git -c user.name=t -c user.email=t@t.invalid commit --quiet --allow-empty -m "test: remove check" && git switch --quiet -`);
+  assert.equal(made.status, 0, made.stderr);
+  const refused = asUser("nbs", "project", "remove", project.name, "--dry-run");
+  assert.notEqual(refused.status, 0, refused.stdout);
+  assert.match(`${refused.stdout}${refused.stderr}`, new RegExp(branch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  const pushed = inTestVm(`cd ~/${project.name} && git push --quiet origin ${branch}`);
+  assert.equal(pushed.status, 0, pushed.stderr);
+  const planned = asUser("nbs", "project", "remove", project.name, "--dry-run");
+  assert.equal(planned.status, 0, `${planned.stdout}\n${planned.stderr}`);
+  assert.match(planned.stdout, /virsh undefine nbs-/);
+  assert.equal(domainState(), "running", "a dry run changes nothing");
+});
+
 step("DEV-R7: the test VM shuts down at the end, its memory back for the next run", async () => {
   await shutDownTestVm();
   assert.equal(domainState(), "shut off");
