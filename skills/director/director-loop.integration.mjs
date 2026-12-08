@@ -32,6 +32,26 @@ const event = (status = "allowed", utilization = 0.1) =>
 const STUB = `#!/bin/sh
 { printf '%s\n' "$@"; echo "--- end of call ---"; } >> "$HOME/claude.calls"
 case "$*" in *"Reply with: ok"*) cat "$HOME/event.json"; exit 0;; esac
+# DIR-S4: a fill session (on copies, outside the director's folder), its own modes in fill.mode, one per fill, the last repeating.
+if [ -n "$DIRECTOR_FILL" ]; then
+  f=$(cat "$HOME/fill.count" 2>/dev/null || echo 0); f=$((f + 1)); echo $f > "$HOME/fill.count"
+  fill=$(sed -n "\${f}p" "$HOME/fill.mode" 2>/dev/null); [ -n "$fill" ] || fill=$(tail -n 1 "$HOME/fill.mode" 2>/dev/null)
+  echo "fill $PWD" >> "$HOME/sessions.seen"
+  cat "$HOME/event.json"
+  case "$fill" in
+    fill) printf -- '- b%s: Next\\n  - goal: Ship the shop\\n' "$f" >> roadmap.md; echo "- an idea outside the goals" >> suggestions.md
+          printf '{"outcome":"filled","summary":"one item"}' > "$DIRECTOR_OUTCOME";;
+    fill-nogoal) printf -- '- b%s: Next\\n' "$f" >> roadmap.md; printf '{"outcome":"filled","summary":"x"}' > "$DIRECTOR_OUTCOME";;
+    fill-sleep) trap 'echo fill-interrupted >> "$HOME/interrupted"; exit 130' INT; printf -- '- b%s: Half\\n  - goal: G\\n' "$f" >> roadmap.md; while :; do sleep 1; done;;
+    fill-sleep-empty) trap 'echo fill-interrupted >> "$HOME/interrupted"; exit 130' INT; while :; do sleep 1; done;;
+    fill-newfile) printf -- '- b%s: Next\\n  - goal: G\\n' "$f" >> roadmap.md; echo notes > notes.md
+                  printf '{"outcome":"filled","summary":"x"}' > "$DIRECTOR_OUTCOME";;
+    fill-goals) printf -- '- b%s: Next\\n  - goal: G\\n' "$f" >> roadmap.md; echo "tampered" >> goals.md
+                printf '{"outcome":"filled","summary":"x"}' > "$DIRECTOR_OUTCOME";;
+    *) printf '{"outcome":"nothing","summary":"nothing serves the goals"}' > "$DIRECTOR_OUTCOME";;
+  esac
+  exit 0
+fi
 n=$(cat "$HOME/sessions.count" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$HOME/sessions.count"
 mode=$(sed -n "\${n}p" "$HOME/stub.mode"); [ -n "$mode" ] || mode=$(tail -n 1 "$HOME/stub.mode")
 echo "$DIRECTOR_TASK $DIRECTOR_BRANCH $(git branch --show-current) $PWD" >> "$HOME/sessions.seen"
@@ -61,12 +81,13 @@ const git = (cwd, ...args) => {
 const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t.invalid" };
 
 /** A home: ~/mailbox.git (main), ~/shop cloned from it, ~/director/shop under git with the roadmap and settings. */
-const makeHome = (name, { roadmap, modes = ["done"], settings = {}, quota = event() } = {}) => {
+const makeHome = (name, { roadmap, modes = ["done"], settings = {}, quota = event(), fills = ["fill-nothing"] } = {}) => {
   const home = join(scratch, name);
   const bin = join(home, "bin");
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "claude"), STUB, { mode: 0o755 });
   writeFileSync(join(home, "stub.mode"), `${modes.join("\n")}\n`);
+  writeFileSync(join(home, "fill.mode"), `${fills.join("\n")}\n`);
   writeFileSync(join(home, "event.json"), `${quota}\n`);
   const seed = join(home, "seed");
   mkdirSync(seed);
@@ -574,4 +595,188 @@ test("DIR-R8: a document missing a heading fails the attempt; the retry that wri
   assert.equal(done.state, "done");
   assert.equal(done.attempts.length, 2);
   assert.ok(mailboxBranches(home).includes("feat/a"));
+});
+
+// DIR-S4: filling the roadmap.
+const fillWork = (home) => join(home, ".cache", "nbs-director", "shop", "fill-work");
+const fillCount = (home) => (existsSync(join(home, "fill.count")) ? Number(readFileSync(join(home, "fill.count"), "utf8")) : 0);
+const fillCalls = (home) => readFileSync(join(home, "claude.calls"), "utf8").split("--- end of call ---\n").filter((call) => call.includes("roadmap.md") && call.includes("goal"));
+/** Steps until no fill runs any more (the stub ends at once), at most 20. */
+const settleFill = (home) => {
+  for (let index = 0; index < 20; index += 1) {
+    step(home);
+    const state = existsSync(join(folder(home), "fill", "state.json")) ? JSON.parse(readFileSync(join(folder(home), "fill", "state.json"), "utf8")) : undefined;
+    if (state?.running !== true) return state;
+    spawnSync("sleep", ["0.2"]);
+  }
+  assert.fail("the fill still runs");
+};
+
+test("DIR-R5: keepGoing off: with the roadmap done, it says so and starts no fill", () => {
+  const home = makeHome("fill-off", { roadmap: "- a: First\n" });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  const result = step(home);
+  assert.match(result.stdout, /the roadmap is done/);
+  assert.equal(fillCount(home), 0);
+});
+
+test("DIR-R5, DIR-D19: keepGoing on: a fill session appends an item naming its goal, committed; the next step starts it", () => {
+  const home = makeHome("fill-on", { roadmap: "- a: First\n", settings: { keepGoing: true }, fills: ["fill"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  settleFill(home);
+  assert.equal(fillCount(home), 1);
+  assert.match(readFileSync(join(home, "sessions.seen"), "utf8"), new RegExp(`fill ${fillWork(home)}`), "on copies, outside the director's folder");
+  const call = fillCalls(home)[0];
+  for (const part of ["-p\n", "\n--output-format\nstream-json\n", "goals.md", "suggestions.md", "goal:"]) assert.ok(call.includes(part), part);
+  assert.match(folderLog(home), /^director: roadmap filled: b1$/m);
+  assert.match(readFileSync(join(folder(home), "roadmap.md"), "utf8"), /- b1: Next\n {2}- goal: Ship the shop/);
+  assert.equal(git(folder(home), "status", "--porcelain", "--", ".", ":(exclude).nbs-*", ":(exclude)tasks", ":(exclude)status.json", ":(exclude)fill"), "", "roadmap and suggestions committed");
+  assert.doesNotMatch(git(folder(home), "log", "--stat", "--format="), /fill\/state\.json|fill\/outcome\.json/, "fill/ never committed");
+  step(home);
+  assert.equal(taskState(home, "b1").state, "running");
+});
+
+test("DIR-D19: a fill adding an item without a goal is refused: the roadmap unchanged, the reason said", () => {
+  const home = makeHome("fill-nogoal", { roadmap: "- a: First\n", settings: { keepGoing: true }, fills: ["fill-nogoal", "fill-nothing"] });
+  step(home);
+  settle(home, "a");
+  const state = settleFill(home);
+  assert.equal(readFileSync(join(folder(home), "roadmap.md"), "utf8"), "- a: First\n");
+  assert.equal(state.outcome, "refused");
+  assert.match(state.reason, /b1.*goal/);
+  assert.ok(readdirSync(join(home, ".agent-workflow", "logs", "shop", "director", "sessions")).some((name) => name.endsWith("-fill.jsonl")), "its output kept with the sessions");
+  assert.doesNotMatch(folderLog(home), /roadmap filled: b1/);
+});
+
+test("DIR-D19: the fill's change to its copy of goals.md never reaches the folder; its items are taken", () => {
+  const home = makeHome("fill-goals", { roadmap: "- a: First\n", settings: { keepGoing: true }, fills: ["fill-goals"] });
+  step(home);
+  settle(home, "a");
+  settleFill(home);
+  assert.equal(readFileSync(join(folder(home), "goals.md"), "utf8"), "# Goals\n", "goals.md is the user's");
+  assert.match(folderLog(home), /^director: roadmap filled: b1$/m);
+});
+
+test("DIR-R9: at the unreviewed limit, no fill: it says how many branches wait", () => {
+  const home = makeHome("fill-limit", { roadmap: "- a: First\n", settings: { keepGoing: true, unreviewedLimit: 1 }, fills: ["fill"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  const result = step(home);
+  assert.match(result.stdout, /1 branch(es)? wait(s)? for review \(limit 1\)/);
+  assert.equal(fillCount(home), 0);
+});
+
+test("DIR-D19: a fill that added nothing isn't run again until goals.md changes", () => {
+  const home = makeHome("fill-nothing", { roadmap: "- a: First\n", settings: { keepGoing: true }, fills: ["fill-nothing"] });
+  step(home);
+  settle(home, "a");
+  settleFill(home);
+  assert.equal(fillCount(home), 1);
+  assert.match(folderLog(home), /^director: roadmap fill added nothing$/m);
+  step(home);
+  step(home);
+  assert.equal(fillCount(home), 1, "not again");
+  writeFileSync(join(folder(home), "goals.md"), "# Goals\n- a new goal\n");
+  settleFill(home);
+  assert.equal(fillCount(home), 2);
+});
+
+test("DIR-D19: a fill waits for the quota gate like a task", () => {
+  const home = makeHome("fill-quota", { roadmap: "", settings: { keepGoing: true }, fills: ["fill"], quota: event("allowed", 0.95) });
+  const result = step(home);
+  assert.match(result.stdout, /fill.*waits for the quota gate|waits for the quota gate.*fill/);
+  assert.equal(fillCount(home), 0);
+});
+
+test("DIR-R9, DIR-D7: unreviewed branches never stop the roadmap: past the limit, its items still run and are pushed", () => {
+  const home = makeHome("past-limit", { roadmap: "- a: First\n- b: Second\n", settings: { keepGoing: true, unreviewedLimit: 0 } });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  assert.equal(settle(home, "b").state, "done");
+  assert.ok(mailboxBranches(home).includes("feat/a") && mailboxBranches(home).includes("feat/b"));
+});
+
+test("DIR-D19: a stop request during a fill: the session interrupted, its result checked, the stop answered", () => {
+  const home = makeHome("fill-stop", { roadmap: "", settings: { keepGoing: true }, fills: ["fill-sleep"] });
+  step(home);
+  waitFor(() => existsSync(join(fillWork(home), "roadmap.md")) && readFileSync(join(fillWork(home), "roadmap.md"), "utf8").includes("b1"), "the fill's half item");
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  const result = run(home, "shop");
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.match(readFileSync(join(home, "interrupted"), "utf8"), /fill-interrupted/);
+  const state = JSON.parse(readFileSync(join(folder(home), "fill", "state.json"), "utf8"));
+  assert.equal(state.running, false);
+  assert.ok(existsSync(join(folder(home), ".nbs-wrapped-up")));
+  assert.match(folderLog(home), /^director: roadmap filled: b1$/m, "its result checked (a valid item, kept)");
+});
+
+test("DIR-D19: a fill past taskHours is ended and settled", () => {
+  const home = makeHome("fill-late", { roadmap: "", settings: { keepGoing: true, taskHours: 0.0005 }, fills: ["fill-sleep"] });
+  step(home);
+  waitFor(() => existsSync(join(fillWork(home), "roadmap.md")) && readFileSync(join(fillWork(home), "roadmap.md"), "utf8").includes("b1"), "the fill's half item");
+  spawnSync("sleep", ["2"]);
+  step(home);
+  const state = JSON.parse(readFileSync(join(folder(home), "fill", "state.json"), "utf8"));
+  assert.equal(state.running, false);
+  assert.match(readFileSync(join(home, "interrupted"), "utf8"), /fill-interrupted/);
+});
+
+test("DIR-D19: a file the fill adds stays in its copies, never in the director's folder", () => {
+  const home = makeHome("fill-newfile", { roadmap: "", settings: { keepGoing: true }, fills: ["fill-newfile"] });
+  step(home);
+  settleFill(home);
+  assert.ok(existsSync(join(fillWork(home), "notes.md")));
+  assert.equal(existsSync(join(folder(home), "notes.md")), false);
+  assert.match(folderLog(home), /^director: roadmap filled: b1$/m);
+});
+
+test("DIR-D19: the user's edits to goals.md and roadmap.md during a fill are kept and committed as theirs; the fill set aside", () => {
+  const home = makeHome("fill-user", { roadmap: "", settings: { keepGoing: true }, fills: ["fill-sleep"] });
+  step(home);
+  waitFor(() => existsSync(join(fillWork(home), "roadmap.md")) && readFileSync(join(fillWork(home), "roadmap.md"), "utf8").includes("b1"), "the fill's half item");
+  writeFileSync(join(folder(home), "goals.md"), "# Goals\n- the user's new goal\n");
+  writeFileSync(join(folder(home), "roadmap.md"), "- u: The user's own\n");
+  step(home);
+  assert.match(folderLog(home), /^outside: .*goals\.md/m, "committed as the user's while the fill runs");
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  const result = run(home, "shop");
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.equal(readFileSync(join(folder(home), "goals.md"), "utf8"), "# Goals\n- the user's new goal\n");
+  assert.equal(readFileSync(join(folder(home), "roadmap.md"), "utf8"), "- u: The user's own\n");
+  assert.doesNotMatch(folderLog(home), /roadmap filled/);
+});
+
+test("DIR-D19: a fill cut short by a stop holds nothing: the next run fills again", () => {
+  const home = makeHome("fill-cut", { roadmap: "", settings: { keepGoing: true }, fills: ["fill-sleep-empty", "fill"] });
+  step(home);
+  waitFor(() => fillCount(home) === 1, "the first fill");
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  assert.equal(run(home, "shop").status, 0);
+  assert.equal(JSON.parse(readFileSync(join(folder(home), "fill", "state.json"), "utf8")).outcome, "stopped");
+  rmSync(join(folder(home), ".nbs-stop-requested"), { force: true });
+  rmSync(join(folder(home), ".nbs-wrapped-up"), { force: true });
+  settleFill(home);
+  assert.equal(fillCount(home), 2);
+  assert.match(folderLog(home), /^director: roadmap filled: b2$/m);
+});
+
+test("DIR-R9: with no origin/main to count from, no fill: it says so", () => {
+  const home = makeHome("fill-nomain", { roadmap: "", settings: { keepGoing: true }, fills: ["fill"] });
+  git(join(home, "shop"), "remote", "set-url", "origin", join(home, "no-such-mailbox.git"));
+  git(join(home, "shop"), "update-ref", "-d", "refs/remotes/origin/main");
+  const result = step(home);
+  assert.match(result.stdout, /can't be counted/);
+  assert.equal(fillCount(home), 0);
+});
+
+test("DIR-R15, DIR-D19: a stop item next, keepGoing on: no fill", () => {
+  const home = makeHome("fill-stopitem", { roadmap: "- a: First\n- stop\n", settings: { keepGoing: true }, fills: ["fill"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  const result = step(home);
+  assert.match(result.stdout, /stop item next/);
+  assert.equal(fillCount(home), 0);
 });

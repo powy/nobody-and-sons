@@ -61,3 +61,13 @@ test("DIR-R4: an item may wait for one further down (the order is the user's), n
   assert.deepEqual(ok("- a: First\n  - after: b\n- b: Second\n")[0].after, ["b"]);
   refused("- a: First\n  - after: a\n", /line 2.*itself/);
 });
+
+test("DIR-S4: an item's goal option is kept with it, only when given; twice is an error", () => {
+  const parsed = parseRoadmap("- a: First\n  - goal: Ship the shop\n- b: Second\n");
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.items[0].goal, "Ship the shop");
+  assert.equal("goal" in parsed.items[1], false);
+  const twice = parseRoadmap("- a: First\n  - goal: One\n  - goal: Two\n");
+  assert.equal(twice.ok, false);
+  assert.match(twice.error, /^line 3: .*goal/);
+});
