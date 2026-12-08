@@ -94,6 +94,10 @@ export const planBundleWrappers = (config, facts) => {
       notes: [`no sudoers rule for the bundle wrappers: ${config.workspacesRoot} must be owned by your own account (${user ?? "it can't be read"}), the one nbs pr runs as`],
     });
   }
+  // The rule is root-only (440): without root its text is unknown, never a reason to rewrite it.
+  if (facts.sudoers && facts.sudoers.text === undefined) {
+    return combinePlans(folder, { ...emptyPlan(), actions: wrappers, notes: [`${BUNDLE_SUDOERS}: cannot be checked without root`, ...sudoersMainNotes(facts.sudoersMain)] });
+  }
   const rule = planRootFile({ path: BUNDLE_SUDOERS, ...ROOT_FILE, mode: 0o440, content: sudoersContent(user) }, facts.sudoers ?? null, "installSudoers");
   return combinePlans(folder, { ...emptyPlan(), actions: [...wrappers, ...rule], notes: sudoersMainNotes(facts.sudoersMain) });
 };

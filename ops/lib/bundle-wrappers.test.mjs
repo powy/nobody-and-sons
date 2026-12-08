@@ -140,3 +140,9 @@ test("review, ADR-0013: a sudoers that ignores /etc/sudoers.d or asks for the ta
   assert.deepEqual(sudoersMainNotes(`Defaults !targetpw\n${debian}`), []);
   assert.match(planBundleWrappers(config, { ...installed(), sudoersMain: "root ALL=(ALL) ALL\n" }).notes.join("\n"), /sudoers\.d/);
 });
+
+test("review: without root the rule's text is unknown: a note, never a rewrite", () => {
+  const plan = planBundleWrappers(config, { ...installed(), sudoers: { ...installed().sudoers, text: undefined } });
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.notes.join("\n"), /cannot be checked without root/);
+});
