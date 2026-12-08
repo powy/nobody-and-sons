@@ -2,7 +2,7 @@
 
 - **Status:** proposed
 - **Date:** 2026-12-08
-- **Related:** spec `docs/specs/AGC-vm-agent-config.md` (AGC-D1, AGC-D2); revisits IMG-R9, IMG-D4, IMG-Q6 and IMG-R14; changes `design.md` ("Host and VMs", "Inside each VM"), marked proposed there
+- **Related:** spec `docs/specs/AGC-vm-agent-config.md` (AGC-D1, AGC-D2); revisits IMG-R9, IMG-D4, IMG-D5, IMG-Q6, IMG-R14 and VM-R11; changes `design.md` ("Host and VMs", "Inside each VM"), marked proposed there
 
 ## Context
 - **Where a VM's agent configuration comes from today:** the base image applies the user's dotfiles (chezmoi + mise, profile `common`). They hold the tools, the shell setup and the whole agent configuration: rules, skills, review agents, env-guard and hooks. The factory adds only a root-owned layer: managed settings with no permission prompts (IMG-R12), and the director skill and launcher.
@@ -13,10 +13,10 @@
 - **What the user wants** (goals, 2026-12-08 and 2026-12-09): the factory's rules, tested here, in every VM; the dotfiles optional; and each agent role run with a set model and effort.
 
 ## Decision
-- **The agent configuration:** the image and `provision-vm` install it from `kit/agent-setup/` at the engine's commit, with `install.mjs --vm`. The image no longer applies the dotfiles.
+- **The agent configuration:** the image and `provision-vm` install it from the kit tree (the committed `kit/agent-setup/` of the host's engine checkout), with `install.mjs --vm`. Codex is installed with the kit's rules but not run unattended; the director runs Claude Code. The image no longer applies the dotfiles.
 - **The tools:** the agents' tools come from a list the factory owns, pinned.
 - **The user's dotfiles:** optional, copied into a VM by hand by whoever wants them.
-- **Existing VMs:** `provision-vm` brings them to the kit at each run, keeping replaced files as backups. A changed rule or skill reaches them without a new image.
+- **Existing VMs:** `provision-vm` brings them to the kit at each run, keeping replaced files as backups. A changed rule or skill reaches them without a new image. This supersedes IMG-R14 for the agent files, and IMG-D5 and VM-R11's env-guard note (env-guard now comes from the kit).
 - **Model and effort per role:** declared once per agent in the kit (`<tool>-model`, `<tool>-effort`) and written by `install.mjs` in each tool's format. The director passes `--model` and `--effort` on each session it starts. `CLAUDE_CODE_EFFORT_LEVEL` is never set.
 
 ## Alternatives considered
