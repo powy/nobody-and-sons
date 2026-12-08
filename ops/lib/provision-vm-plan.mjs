@@ -4,12 +4,12 @@
 import { createHash } from "node:crypto";
 import { dirname } from "node:path";
 import { APT_OPTIONS } from "./base-image-content.mjs";
-import { AGENT, TEST_HOST_MARKER } from "./layout.mjs";
+import { AGENT, NODE_BIN, TEST_HOST_MARKER } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
 import { HOST_ALIAS, vmName, vmSshOptions } from "./vm-content.mjs";
 import { LOG_SERVE_CONFIG_PATH, LOG_SERVE_PATH, logKeyAuthorizedLines, logServeConfig, logServeScript } from "./log-serve.mjs";
 import { MANAGED_SETTINGS } from "./base-image-content.mjs";
-import { TRUST_ANSWERS, trustCheckCommand, trustFoldersCommand } from "./vm-claude-settings.mjs";
+import { GUARD_CHECK_COMMAND, TRUST_ANSWERS, trustCheckCommand, trustFoldersCommand } from "./vm-claude-settings.mjs";
 import { directorFolder, goalsPath, initDirectorRepoScript, writeDefaultGoalsScript } from "./director-goals.mjs";
 import { keyComment, logKeyPaths } from "./vm-log-key-plan.mjs";
 
@@ -47,7 +47,6 @@ const TIMEOUT_MINUTES = {
   installLogServe: 1,
   authorizeLogKeys: 1,
   writeManagedSettings: 1,
-  removeBlockReads: 1,
   writeDefaultGoals: 1,
   initDirectorRepo: 1,
   trustFolders: 1,
@@ -188,7 +187,7 @@ export const probeScript = ({ project, hostAddress, testHost = false }) =>
 /** AGC-R8: where provision-vm stages the factory's agent kit in a VM (the agent's own copy of kit/agent-setup). */
 export const VM_AGENT_KIT_DIR = `${AGENT_HOME}/.local/share/nbs/agent-kit`;
 /** AGC-D11: the factory's Node in a VM (the kit's FACTORY_NODE), never the PATH's: mise's shims come first there. */
-const VM_NODE = "/opt/nbs/node/bin/node";
+const VM_NODE = NODE_BIN;
 /** AGC-R8: the director's tmux session in the VM (skills/director/nbs-director), on the agent's own server. */
 const directorSession = (project) => `director-${project}`;
 const hasDirectorSession = (project) => `tmux has-session -t "=${directorSession(project)}"`;
@@ -212,6 +211,9 @@ const agentKitProbeLines = (project) => [
  * @param {Array<{path: string, content: Buffer}>} files paths relative to the kit, with /
  */
 export const agentKitHash = (files) => {
+  // sha256sum escapes a name holding \ or a newline: such a name would never hash the same on both sides.
+  const odd = files.find((file) => /[\\\n]/.test(file.path));
+  if (odd) throw new Error(`a file name sha256sum would escape (\\ or a newline): "${odd.path.replaceAll("\n", "\\n")}"`);
   const lines = files
     .map((file) => ({ key: Buffer.from(`./${file.path}`), line: `${createHash("sha256").update(file.content).digest("hex")}  ./${file.path}\n` }))
     .sort((left, right) => Buffer.compare(left.key, right.key))
@@ -226,12 +228,11 @@ const logCopyProbeLines = (project) => [
   `echo "log-keys=$(grep -E ${shellQuote(markedLinePattern(project))} "$HOME/.ssh/authorized_keys" 2>/dev/null | LC_ALL=C sort | sha256sum | cut -d ' ' -f 1)"`,
 ];
 
-// VM-R11: the managed settings' hash (of nothing when missing), and whether the dotfiles' read restriction is in the
-// agent's settings (env-guard's answer is no longer read: the kit brings it, AGC-R8). VM-R15: whether the project's
+// VM-R11: the managed settings' hash (of nothing when missing); the agent's own settings are the kit step's (AGC-R8).
+// VM-R15: whether the project's
 // folders are trusted (TRUST_ANSWERS; it only reads).
 const claudeSettingsProbeLines = (project) => [
   `echo "claude-managed=$(cat ${MANAGED_SETTINGS_PATH} 2>/dev/null | sha256sum | cut -d ' ' -f 1)"`,
-  `echo "claude-block-reads=$(yn grep -q blockReadsOutsideWorkingDirectories "$HOME/.claude/settings.json")"`,
   `echo "claude-trust=$(${trustCheckCommand(CLAUDE_STATE_PATH, trustedFolders(project))})"`,
 ];
 
@@ -270,7 +271,7 @@ const testHostProbeLines = () => [
   `echo "th-marker=$(yn test -f ${TEST_HOST_MARKER})"`,
 ];
 
-const PROBE_BOOLEANS = { repo: "repo", "mise-config": "miseConfig", "mise-missing": "miseMissing", kit: "kit", "claude-block-reads": "claudeBlockReads", "director-goals": "directorGoals", "director-repo": "directorRepo", "director-session": "directorSession" };
+const PROBE_BOOLEANS = { repo: "repo", "mise-config": "miseConfig", "mise-missing": "miseMissing", kit: "kit", "director-goals": "directorGoals", "director-repo": "directorRepo", "director-session": "directorSession" };
 /** HRLY-R9, VM-R11: hashes from the probe. */
 const PROBE_HASHES = { "log-serve": "logServe", "log-keys": "logKeys", "claude-managed": "claudeManaged", "agent-kit": "agentKit" };
 /** AGC-R8: what the staged kit's dry runs say. */
@@ -394,13 +395,17 @@ const vmAction = (type, facts, fields) => ({
  * @param {object} facts projectName, commands, domainRunning, address, knownHostsFile, knownHostsExists, poolError,
  *   userKeyUsable, hostAddress, hostKey (HOST_KEY_FILE's text, or null), probe (parseProbe's value, or null),
  *   probeError (why the VM's state couldn't be read, already printable, or null), kitDir (the project kit's folder on the host),
- *   publishedLogKeys (the texts of the log key's published halves, HRLY-D5: none, one, or two during a rotation)
+ *   publishedLogKeys (the texts of the log key's published halves, HRLY-D5: none, one, or two during a rotation),
+ *   agentKitDir (the kit tree to copy: kit/agent-setup at HEAD, unpacked), agentKitHash (agentKitHash of it),
+ *   agentKitDirty (the host's kit/agent-setup has uncommitted changes), agentKitError (why the tree couldn't be read, or null)
  */
 export const planProvisionVm = (config, facts) => {
   const checks = reachChecks(config, facts);
   if (checks.length) return { ...emptyPlan(), stops: checks };
   const project = config.projects.find((candidate) => candidate.name === facts.projectName);
   const name = vmName(project.name);
+  // AGC-R8: the kit tree must be read before anything changes in the VM.
+  if (facts.agentKitError) return { ...emptyPlan(), stops: [facts.agentKitError] };
   if (!facts.probe) return { ...emptyPlan(), stops: [`cannot read ${name}'s state over SSH: ${facts.probeError ?? "no answer"}`] };
 
   const testHost = project.testHost ? planTestHost(facts) : emptyPlan();
@@ -474,7 +479,8 @@ const trustWarning = (vm, folders, { problem, fix }) =>
 const planAgentKit = (facts) => {
   const { probe } = facts;
   const stale = probe.agentKit !== facts.agentKitHash || probe.agentKitPlan === "missing";
-  if (!stale && probe.agentKitPlan === "nothing") return { actions: [], notes: [] };
+  const dirty = facts.agentKitDirty ? ["kit/agent-setup has uncommitted changes: VMs get its last commit only (AGC-R8)"] : [];
+  if (!stale && probe.agentKitPlan === "nothing") return { actions: [], notes: dirty };
   const name = vmName(facts.projectName);
   const session = directorSession(facts.projectName);
   return {
@@ -482,9 +488,13 @@ const planAgentKit = (facts) => {
       ...(stale ? [vmAction("copyAgentKit", facts, { from: facts.agentKitDir, to: VM_AGENT_KIT_DIR })] : []),
       vmAction("bringAgentKit", facts, { dir: VM_AGENT_KIT_DIR, session, script: bringAgentKitScript(facts.projectName) }),
     ],
-    notes: probe.directorSession
-      ? [`the director runs (tmux session ${session} in ${name}): the agent kit step will list what would change and change no agent file; end the session (in the VM: tmux kill-session -t ${session}), then run provision-vm again (AGC-R8)`]
-      : [],
+    notes: [
+      ...dirty,
+      ...(probe.directorSession
+        ? [`the director runs (tmux session ${session} in ${name}): the agent kit step will list what would change and change no agent file; end the session (in the VM: tmux kill-session -t ${session}), then run provision-vm again (AGC-R8)`]
+        : []),
+      `Codex in ${name} skips its hooks (the command guard, the session log) until they are trusted: once the kit step has run, start codex there and trust them (AGC-Q8: Codex isn't run unattended)`,
+    ],
   };
 };
 
@@ -493,14 +503,18 @@ export const DIRECTOR_RUNNING_EXIT = 3;
 
 const bringAgentKitScript = (project) =>
   [
+    `[ -x ${VM_NODE} ] || { echo "no factory Node at ${VM_NODE} (AGC-D11): re-create this VM from a current base image"; exit 1; }`,
     `k=${shellQuote(VM_AGENT_KIT_DIR)}`,
     `if ${hasDirectorSession(project)} 2>/dev/null; then echo "the director runs (tmux session ${directorSession(project)}): no agent file changed; it would change:"; ${KIT_TOOLS}; do ${kitDryRun}; done; exit ${DIRECTOR_RUNNING_EXIT}; fi`,
     `${KIT_TOOLS}; do ${VM_NODE} "$k/install.mjs" --tool "$t" --vm || exit 1; done`,
     `${KIT_TOOLS}; do ${kitDryRun} | grep -qx 'Nothing to do.' || { echo "the kit still plans changes for $t"; exit 1; }; done`,
+    // AGC-D11: the guard the hooks run, by the factory's Node, denies unattended (a crash would let commands through).
+    `[ "$(${GUARD_CHECK_COMMAND})" = deny ] || { echo "env-guard doesn't deny unattended in this VM"; exit 1; }`,
   ].join("\n");
 
 /** AGC-R8: rsync arguments that stage the host's agent kit in the VM, its parent folder made first. */
-export const copyAgentKitArgs = (action) => [`--rsync-path=mkdir -p ${dirname(action.to)} && rsync`, ...copyKitArgs(action)];
+// Never through a link: --delete would empty whatever it points to. --checksum: by content, as the probe's hash.
+export const copyAgentKitArgs = (action) => [`--rsync-path=mkdir -p ${dirname(action.to)} && test ! -L ${dirname(action.to)} && test ! -L ${action.to} && rsync`, "--checksum", ...copyKitArgs(action)];
 
 /** VM-R14: the director's folder made a git repo when it has none, as agent; the director commits it from then on. */
 const planDirectorRepo = (facts) => {

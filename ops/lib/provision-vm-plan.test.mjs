@@ -762,6 +762,6 @@ test("AGC-R8: bringing the kit needs the factory's Node, and ends with env-guard
 
 test("AGC-R8: whenever the kit step runs, a note says Codex skips its hooks until they are trusted in the VM", () => {
   const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, agentKitPlan: "changes" } });
-  assert.match(plan.notes.join("\n"), /Codex in nbs-shop skips its hooks.*env-guard.*session log.*trust/i);
+  assert.match(plan.notes.join("\n"), /Codex in nbs-shop skips its hooks.*guard.*session log.*trust/i);
   assert.doesNotMatch(planProvisionVm(config, facts).notes.join("\n"), /Codex in nbs-shop/);
 });

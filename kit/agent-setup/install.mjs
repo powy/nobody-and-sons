@@ -101,6 +101,8 @@ const installConfig = (path, content) => {
   const suggestion = dot > path.lastIndexOf("/") && dot > path.lastIndexOf("\\")
     ? `${path.slice(0, dot)}.agent-workflow-suggested${path.slice(dot)}`
     : `${path}.agent-workflow-suggested`;
+  // Already suggested, as it is: nothing new to say (AGC-R8: the runs settle, the file stays the user's).
+  if (existsSync(suggestion) && readFileSync(suggestion, "utf8") === content) return report.unchanged.push(show(path));
   write(suggestion, content);
   report.suggested.push(`${show(suggestion)}  (merge into ${show(path)})`);
 };
