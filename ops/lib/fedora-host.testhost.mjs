@@ -12,7 +12,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -32,9 +32,9 @@ const IMAGE = join(POOL_DIR, FEDORA_IMAGE.file);
 const OVERLAY = join(POOL_DIR, `${DOMAIN}.qcow2`);
 const SEED = join(POOL_DIR, `${DOMAIN}-seed.iso`);
 // One fixed scratch folder, emptied at the start: a run killed before after() leaves nothing for long (its key
-// included). The lock folder in the pool makes a second run at the same time stop instead of destroying the first's VM.
+// included). The lock folder makes a second run at the same time stop instead of destroying the first's VM.
 const scratch = join(tmpdir(), "nbs-fedora-test");
-const LOCK = join(POOL_DIR, `${DOMAIN}.lock`);
+const LOCK = join(tmpdir(), "nbs-fedora-test.lock");
 const KEY = join(scratch, "id_ed25519");
 const MINUTE = 60 * 1000;
 
@@ -78,63 +78,85 @@ const removeVm = () => {
 
 let locked = false;
 
+// Only the run holding the lock cleans up: a run refused by the lock never touches the other run's VM or key.
 after(() => {
-  if (locked) {
-    removeVm();
-    rmSync(LOCK, { recursive: true, force: true });
-  }
-  if (!SKIP) rmSync(scratch, { recursive: true, force: true });
+  if (!locked) return;
+  removeVm();
+  rmSync(scratch, { recursive: true, force: true });
+  rmSync(LOCK, { recursive: true, force: true });
 });
 
-// The lock: taken by this run, or from a killed run whose process is gone (its pid no longer exists).
-const lockHolderGone = () => {
-  const pid = Number(readFileSync(join(LOCK, "pid"), { encoding: "utf8", flag: "r" }).trim());
+const pidAlive = (pid) => {
   try {
     process.kill(pid, 0);
-    return false;
+    return true;
   } catch (error) {
-    return error.code === "ESRCH";
+    if (error.code === "ESRCH") return false;
+    if (error.code === "EPERM") return true; // another user's process: alive
+    throw error;
   }
 };
+
+// The lock: a folder holding its pid, made aside then renamed into place, so it never exists without its pid (a
+// rename onto a folder that has content fails). A lock whose process is gone is taken over by renaming it aside
+// first: only one run's rename can succeed, so two runs can't both take it.
 const takeLock = () => {
-  try {
-    mkdirSync(LOCK);
-  } catch (error) {
-    if (error.code !== "EEXIST") throw error;
-    let gone;
+  const mine = `${LOCK}.${process.pid}`;
+  rmSync(mine, { recursive: true, force: true });
+  mkdirSync(mine);
+  writeFileSync(join(mine, "pid"), `${process.pid}\n`);
+  for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
-      gone = lockHolderGone();
+      renameSync(mine, LOCK);
+      return;
+    } catch (error) {
+      if (!["EEXIST", "ENOTEMPTY"].includes(error.code)) throw error;
+    }
+    let holder;
+    try {
+      holder = Number(readFileSync(join(LOCK, "pid"), "utf8").trim());
     } catch (error) {
       if (error.code !== "ENOENT") throw error;
-      gone = false; // no pid written yet: a run is taking it right now
+      continue; // released or taken over meanwhile: try again
     }
-    if (!gone) assert.fail(`${LOCK} is held: another Fedora run is going on`);
-    rmSync(LOCK, { recursive: true, force: true });
-    mkdirSync(LOCK);
+    if (pidAlive(holder)) {
+      rmSync(mine, { recursive: true, force: true });
+      assert.fail(`${LOCK} is held by process ${holder}: another Fedora run is going on (if ${holder} isn't one, remove the folder)`);
+    }
+    const stale = `${LOCK}.stale.${process.pid}`;
+    try {
+      renameSync(LOCK, stale);
+      rmSync(stale, { recursive: true, force: true });
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error; // another run took it over first: the next attempt sees its lock
+    }
   }
+  rmSync(mine, { recursive: true, force: true });
+  assert.fail(`${LOCK}: couldn't take the lock`);
 };
 
 // MemAvailable from /proc/meminfo, in bytes.
 const availableMemory = () => Number(/^MemAvailable:\s+(\d+) kB$/m.exec(readFileSync("/proc/meminfo", "utf8"))[1]) * 1024;
 
 step("LNX-R7: the Fedora test runs alone, with room on / and the test pool's filesystem", () => {
-  // Before anything (LNX-R7): the checks first; the pool's folder may not exist yet, so its parent is measured.
+  // Before anything (LNX-R7): alone, then the lock, then a killed run's leftovers (this test's own) removed, then
+  // disk and memory measured without them; the pool is defined only after. Its folder may not exist yet: its
+  // parent is measured.
   const running = virsh("list", "--name");
   assertRan(running, "virsh list");
+  const others = running.stdout.split("\n").map((line) => line.trim()).filter((name) => name && name !== DOMAIN);
+  assert.deepEqual(runRefusals({ runningDomains: others, free: [] }), []);
+  takeLock();
+  locked = true;
+  removeVm();
+  rmSync(scratch, { recursive: true, force: true });
+  mkdirSync(scratch, { mode: 0o700 });
   const free = ["/", dirname(POOL_DIR)].map((path) => {
     const stats = statfsSync(path);
     return { path, bytes: stats.bavail * stats.bsize };
   });
-  // This test's own VM, left by a killed run, isn't another one: it is removed once the lock is taken.
-  const others = running.stdout.split("\n").map((line) => line.trim()).filter((name) => name && name !== DOMAIN);
-  assert.deepEqual(runRefusals({ runningDomains: others, free, memoryBytes: availableMemory() }), []);
+  assert.deepEqual(runRefusals({ runningDomains: [], free, memoryBytes: availableMemory() }), []);
   assertRan(sudo([process.execPath, "ops/libvirt-pool.mjs", "--pool", FEDORA_POOL]), `libvirt-pool --pool ${FEDORA_POOL}`);
-  takeLock();
-  locked = true;
-  writeFileSync(join(LOCK, "pid"), `${process.pid}\n`);
-  removeVm(); // a killed earlier run's VM and files are this test's own
-  rmSync(scratch, { recursive: true, force: true });
-  mkdirSync(scratch, { mode: 0o700 });
 });
 
 step("LNX-R7, LNX-Q5: the pinned Fedora Cloud image, verified; images of an older pin removed", async () => {

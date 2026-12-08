@@ -66,7 +66,7 @@ Every host script was read.
     - it checks that no other nested VM runs;
     - it checks for free space: `/` and the test pool's filesystem need 10 GiB, plus 4 GiB for the run;
     - it checks for 2.5 GiB of memory available;
-    - otherwise it stops. A lock folder in the test pool (holding its pid) keeps a second run from destroying the first's VM; a killed run's lock is taken over once its process is gone.
+    - otherwise it stops. A lock folder (holding its pid) keeps a second run from destroying the first's VM; a killed run's lock is taken over once its process is gone, and its leftovers are removed before disk and memory are measured.
   - **The VM:**
     - It is defined by test-only code, not `create-vm`, which is Ubuntu-only: a Fedora Cloud image, pinned with its checksum in the test file, in the test pool (`nbs-test`).
     - It has 2 GiB of memory and `--cpu host-passthrough`, with its own seed.
