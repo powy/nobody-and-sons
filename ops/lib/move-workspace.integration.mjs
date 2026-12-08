@@ -11,6 +11,7 @@ import { accessSync, appendFileSync, constants, existsSync, mkdirSync, mkdtempSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applyMoveAction, observeMoves } from "./move-workspace-io.mjs";
+import { symlinkSync } from "node:fs";
 import { planMoves } from "./move-workspace-plan.mjs";
 
 let scratch;
@@ -135,4 +136,18 @@ test("WS-R10 (arbiter): a target that passes the tree check but fails git fsck i
   };
   const next = planMoves(config, "shop", observeMoves(config, "shop", { fsck: failing }));
   assert.match(next.stops.join("\n"), /development-buffer\.git exists with other content/);
+});
+
+test("WS-R10 (review): at apply time a source swapped for a link is refused, by the rename and by the copy's check", async () => {
+  const base = join(scratch, "swap");
+  mkdirSync(join(base, "real"), { recursive: true });
+  symlinkSync(join(base, "real"), join(base, "link"));
+  await assert.rejects(applyMoveAction({ type: "renamePath", from: join(base, "link"), to: join(base, "moved") }, { fsck }), /link\b.*not a folder/);
+  assert.equal(existsSync(join(base, "moved")), false);
+  symlinkSync(join(base, "real"), join(base, "copy.nbs-new"));
+  await assert.rejects(applyMoveAction({ type: "checkCopy", from: join(base, "link"), to: join(base, "copy.nbs-new"), git: false }, { fsck }), /not a folder/);
+});
+
+test("WS-R10 (review): without the setting nothing is observed (the old paths would be walked for nothing)", () => {
+  assert.deepEqual(observeMoves({ hostName: "box", root: join(scratch, "nowhere"), projects: [{ name: "shop" }] }, "shop", { fsck }), {});
 });

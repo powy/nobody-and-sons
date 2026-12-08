@@ -137,3 +137,23 @@ test("WS-R10 (arbiter): special mode bits count: a mailbox's setgid lost in a co
   const top = (mode) => [{ rel: ".", kind: "dir", size: 4096, uid: 990, gid: 990, mode }];
   assert.deepEqual(treeDifferences(top(0o42750), top(0o40750)), [".: mode 2750 → 750"]);
 });
+
+test("WS-R10 (review): the copies to one filesystem are counted together: each fitting alone, both together too big, stops", () => {
+  const each = { targetDev: 2, source: { exists: true, kind: "dir", dev: 1, bytes: 1000 }, targetFree: 1500 };
+  const plan = planMoveProject(config, "shop", facts({ mailbox: each, logs: each }));
+  assert.match(plan.stops.join("\n"), /1500 bytes free.*2200 needed/);
+  assert.deepEqual(plan.actions, []);
+});
+
+test("WS-R10 (review): the VM's state must be known and shut off; the hourly pass's state must be known and not running", () => {
+  for (const state of ["idle", "crashed", "unknown"]) assert.match(planMoveProject(config, "shop", { ...facts(), vmState: state }).stops.join("\n"), /VM nbs-shop/, state);
+  assert.deepEqual(planMoveProject(config, "shop", { ...facts(), vmState: null }).stops, [], "no VM at all");
+  assert.match(planMoveProject(config, "shop", { ...facts(), hourlyActive: null }).stops.join("\n"), /hourly pass.*can't be read/);
+});
+
+test("WS-R10 (review): a source or target that can't be read without root, or a match that can't be checked, stops: run with sudo", () => {
+  const unread = planMoveProject(config, "shop", facts({ logs: { source: { unreadable: true } } }));
+  assert.match(unread.stops.join("\n"), /\/srv\/nbs\/archive\/shop cannot be checked without root: run with sudo/);
+  const unchecked = planMoveProject(config, "shop", facts({ mailbox: { target: { exists: true, kind: "dir" }, matches: "unknown" } }));
+  assert.match(unchecked.stops.join("\n"), /development-buffer\.git can't be compared with \/srv\/nbs\/shop\.git without root: run with sudo/);
+});
