@@ -86,6 +86,12 @@ test("WS-R3, WS-R8, WS-S2: with workspaces.root set, a project's paths are in it
     logs: "/home/me/work/shop-ws/development-logs",
     state: "/home/me/work/shop-ws/development-logs/state",
     vmPool: "nbs",
+    // ADR-0015, PRM-D11
+    userDrop: "/home/me/work/shop-ws/drop",
+    mainBundle: "/home/me/work/shop-ws/drop/main.bundle",
+    factoryDrop: "/home/me/work/shop-ws/development-buffer-drop",
+    branchesBundle: "/home/me/work/shop-ws/development-buffer-drop/branches.bundle",
+    staging: "/home/me/work/shop-ws/staging.git",
   });
 });
 
