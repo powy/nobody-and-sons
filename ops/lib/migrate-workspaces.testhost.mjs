@@ -107,7 +107,10 @@ const inTestVm = (command) =>
 
 // A repo's branches and an archive's files, as factory sees them: what the move must keep.
 const branches = (gitDir) => asFactory("git", `--git-dir=${gitDir}`, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/").stdout;
-const files = (folder) => asFactory("find", folder, "-printf", "%P %y %s %m %u\\n").stdout.split("\n").filter(Boolean).sort();
+// A folder's size is the filesystem's own bookkeeping (it differs on a tmpfs): sizes are for files only, as the
+// migration's own check (treeDifferences).
+const files = (folder) =>
+  [...asFactory("find", folder, "-mindepth", "1", "-printf", "%P %y %m %u\\n").stdout.split("\n"), ...asFactory("find", folder, "-type", "f", "-printf", "%P size %s\\n").stdout.split("\n")].filter(Boolean).sort();
 
 // What a dry run or a stopped run must leave as it was.
 const snapshot = () => ({
