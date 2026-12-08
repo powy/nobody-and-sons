@@ -216,7 +216,15 @@ export const branchTitle = (config, project, branch, { base = "main", gh }) => {
 };
 
 /** PRM-R1: the branch into the checkout, pushed, its PR opened against its base (or the open one said). */
-const sendBranch = (config, project, branch, { base, gh, say, title, content }) => {
+/** A git command in the user's checkout, with the user's filtered environment (review of the batch). */
+export const checkoutGit = (config, project, args) => run("git", args, { cwd: checkoutPath(config, project) });
+
+/**
+ * PRM-R1: the branch into the checkout, pushed, its PR opened against its base (or the open one said). commit: the
+ * approved tip (PRM-D16): what is pushed, whatever the staging repo holds by then; it must be the fetched branch or
+ * behind it (the gate refuses rewrites), else nothing is pushed.
+ */
+export const sendBranch = (config, project, branch, { base = "main", gh, say, title, content, commit }) => {
   const paths = workspacePaths(config, project);
   const checkout = checkoutPath(config, project);
   const fetched = run("git", ["-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true", "fetch", "--no-tags", "--no-recurse-submodules", paths.staging, `refs/heads/${branch}:refs/heads/${branch}`], { cwd: checkout });
@@ -226,14 +234,17 @@ const sendBranch = (config, project, branch, { base, gh, say, title, content }) 
     if (/non-fast-forward|rejected/.test(why)) return stop(`${checkout}'s ${branch} has diverged from the mailbox's (only a fast-forward is taken): ${why}`);
     return stop(`${branch} can't be taken into ${checkout}: ${why}`);
   }
+  if (commit && run("git", ["merge-base", "--is-ancestor", commit, `refs/heads/${branch}`], { cwd: checkout }).status !== 0) {
+    return stop(`${branch} no longer holds the approved commit ${commit}: nothing was pushed`);
+  }
   const declared = config.projects.find((candidate) => candidate.name === project) ?? {};
   // Review: the push goes where gh opens the PR: origin must be the host file's repo.
   if (declared.owner && declared.repo) {
     const origin = run("git", ["remote", "get-url", "origin"], { cwd: checkout }).stdout.trim();
     if (!isProjectRemote(origin, declared.owner, declared.repo)) return stop(`${checkout}'s origin is ${origin || "missing"}, not github.com/${declared.owner}/${declared.repo} (the host file's): nothing was pushed`);
   }
-  say(`+ ${shellLine(pushWords(branch))}`);
-  const pushed = run("git", pushWords(branch).slice(1), { cwd: checkout });
+  say(`+ ${shellLine(pushWords(branch, commit))}`);
+  const pushed = run("git", pushWords(branch, commit).slice(1), { cwd: checkout });
   if (pushed.status !== 0) return stop(`the push to GitHub failed (only a fast-forward is pushed): ${failed(pushed)}`);
   // Review: gh is pointed at the project's own repo, not at whatever remote it would choose (upstream first).
   const ghEnv = declared.owner && declared.repo ? { GH_REPO: `${declared.owner}/${declared.repo}` } : {};

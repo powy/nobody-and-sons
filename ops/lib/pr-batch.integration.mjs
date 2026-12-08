@@ -317,3 +317,47 @@ test("PRM-D16: two branches both already in main are set aside, not taken for br
   assert.equal(user.asked.length, 0);
   assert.equal(said.filter((line) => /nothing to send/.test(line)).length, 2);
 });
+
+test("review: what is pushed is what was approved, even when the bundle and the staging repo are rewritten during the question", async () => {
+  const { freshStaging } = await import("./pr-io.mjs");
+  const p = fresh();
+  const approvedTip = ref(p.paths.mailbox, "refs/heads/feat/cart");
+  const confirm = () => {
+    git(p.seed, "checkout", "-q", "feat/cart");
+    git(p.seed, "commit", "-q", "--allow-empty", "-m", "feat(cart): after the question");
+    git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart");
+    // Another nbs command meanwhile: a new branches.bundle, read into the same staging repo.
+    freshStaging(p.paths, { bundle: p.options.bundle, factoryUid: process.getuid() });
+    return true;
+  };
+  const result = runBatch(config, p.project, ["feat/cart"], { ...p.options, confirm });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(ref(p.origin, "refs/heads/feat/cart"), approvedTip);
+  assert.doesNotMatch(creates(p)[0].stdin, /after the question/);
+});
+
+test("review: a branch whose open PR goes against another base stops before the question; an open PR is shown", () => {
+  const p = fresh();
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  writeFileSync(join(p.tools, "prs.json"), JSON.stringify([{ number: 7, state: "OPEN", headRefName: "feat/menu", baseRefName: "main", url: "https://example.invalid/pr/7" }]));
+  const user = answering(true);
+  const result = runBatch(config, p.project, ["feat/cart", "feat/menu"], { ...p.options, confirm: user.confirm });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /feat\/menu's open PR #7 goes against main, not feat\/cart/);
+  assert.equal(user.asked.length, 0);
+  writeFileSync(join(p.tools, "prs.json"), JSON.stringify([{ number: 8, state: "OPEN", headRefName: "feat/cart", baseRefName: "main", url: "https://example.invalid/pr/8" }]));
+  const again = answering(true);
+  assert.equal(runBatch(config, p.project, ["feat/cart"], { ...p.options, confirm: again.confirm }).ok, true);
+  assert.match(again.asked[0].join("\n"), /feat\/cart → main: .*PR #8 open/);
+});
+
+test("review: no checkout: stopped before factory or the user is asked", () => {
+  const p = fresh();
+  rmSync(p.checkout, { recursive: true });
+  let bundled = 0;
+  const user = answering(true);
+  const result = runBatch(config, p.project, ["feat/cart"], { ...p.options, bundle: () => ((bundled += 1), { ok: true }), confirm: user.confirm });
+  assert.match(result.error, /no checkout/);
+  assert.equal(bundled, 0);
+  assert.equal(user.asked.length, 0);
+});

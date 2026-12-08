@@ -47,7 +47,7 @@ export const approvalLines = (project, entries) => {
   const count = `${sending.length} branch${sending.length === 1 ? "" : "es"}`;
   return [
     `nbs pr ${project}: to GitHub, in this order (each pushed, then its PR opened against its base, or its open PR updated):`,
-    ...sending.map((entry, index) => `  ${index + 1}. ${entry.name} → ${entry.base}: ${entry.title}`),
+    ...sending.map((entry, index) => `  ${index + 1}. ${entry.name} → ${entry.base}: ${entry.title}${entry.openPr ? ` (PR #${entry.openPr} open: its new commits added)` : ""}`),
     ...entries.filter((entry) => entry.nothing).map((entry) => `  ${entry.name}: already in main, nothing to send`),
     `Push these ${count} to GitHub and open their PRs, yes or no?`,
   ];

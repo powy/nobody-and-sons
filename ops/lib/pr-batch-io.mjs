@@ -1,10 +1,10 @@
 // nbs pr <project> <branch>... (spec docs/specs/PRM-pr-and-meetings.md, PRM-R1, PRM-D15, by: user, 2026-12-08;
 // PRM-D16), run as the user: everything read first (one fresh bundle), the whole batch shown and approved once, then
 // each branch sent as in PRM-R1, its PR against its base. Nothing reaches GitHub before the approval.
-import { spawnSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { checkoutPath, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { approvalLines, batchOrder } from "./pr-batch-plan.mjs";
-import { branchTitle, freshStaging, runPr, stagingGit } from "./pr-io.mjs";
+import { branchTitle, checkoutGit, freshStaging, ghList, sendBranch, stagingGit } from "./pr-io.mjs";
 import { branchRefusal, prDryRunLines, printable } from "./pr-plan.mjs";
 
 const HEADS = "refs/heads/";
@@ -29,6 +29,8 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
   }
   const paths = workspacePaths(config, project);
   const checkout = checkoutPath(config, project);
+  // Review: no checkout, no question (and no sudo).
+  if (!existsSync(`${checkout}/.git`)) return stop(`no checkout at ${checkout}: clone the project there first`);
   let refs;
   try {
     refs = freshStaging(paths, { bundle, factoryUid });
@@ -37,12 +39,12 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
   }
   const missing = names.find((name) => !refs.has(`${HEADS}${name}`));
   if (missing) return stop(`the mailbox has no branch ${missing}: nothing was pushed`);
-  const head = spawnSync("git", ["symbolic-ref", "--quiet", "HEAD"], { cwd: checkout, encoding: "utf8" }).stdout?.trim();
+  const head = checkoutGit(config, project, ["symbolic-ref", "--quiet", "HEAD"]).stdout.trim();
   const checkedOut = names.find((name) => head === `${HEADS}${name}`);
   if (checkedOut) return stop(`${checkedOut} is checked out in ${checkout}: switch to another branch, then run again (nothing was pushed)`);
   // PRM-D16: the checkout's own branch of that name must lead to the mailbox's (only a fast-forward is taken).
   for (const name of names) {
-    const local = spawnSync("git", ["rev-parse", "--verify", "--quiet", `${HEADS}${name}`], { cwd: checkout, encoding: "utf8" });
+    const local = checkoutGit(config, project, ["rev-parse", "--verify", "--quiet", `${HEADS}${name}`]);
     if (local.status !== 0) continue;
     const sha = local.stdout.trim();
     const known = stagingGit(paths.staging, ["cat-file", "-e", `${sha}^{commit}`]).status === 0;
@@ -51,18 +53,21 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
     }
   }
   const ancestor = (a, b) => stagingGit(paths.staging, ["merge-base", "--is-ancestor", a, b]).status === 0;
-  const tip = (name) => stagingGit(paths.staging, ["rev-parse", "--verify", "--quiet", `${HEADS}${name}`]).stdout.trim();
+  // Review: ancestry read once per branch with for-each-ref (--merged: its ancestors; --contains: its descendants).
+  const branchSet = (args) => new Set(stagingGit(paths.staging, ["for-each-ref", "--format=%(refname)", ...args, HEADS]).stdout.split("\n").filter((ref) => ref.startsWith(HEADS)).map((ref) => ref.slice(HEADS.length)));
   const hasMain = refs.has(`${HEADS}main`);
-  const inMain = (name) => hasMain && ancestor(`${HEADS}${name}`, `${HEADS}main`);
+  const merged = hasMain ? branchSet(["--merged", `${HEADS}main`]) : new Set();
   // The mailbox's branches not yet in main: what a branch of the batch can be built on.
-  const open = [...refs.keys()].filter((ref) => ref.startsWith(HEADS) && ref !== `${HEADS}main`).map((ref) => ref.slice(HEADS.length)).filter((name) => !inMain(name));
+  const open = [...refs.keys()].filter((ref) => ref.startsWith(HEADS) && ref !== `${HEADS}main`).map((ref) => ref.slice(HEADS.length)).filter((name) => !merged.has(name));
   const toSend = names.filter((name) => open.includes(name));
-  const builtOn = (name) => open.filter((other) => other !== name && ancestor(`${HEADS}${other}`, `${HEADS}${name}`));
+  const below = new Map(toSend.map((name) => [name, branchSet(["--merged", `${HEADS}${name}`])]));
+  const above = new Map(toSend.map((name) => [name, branchSet(["--contains", `${HEADS}${name}`])]));
+  const builtOn = (name) => open.filter((other) => other !== name && below.get(name).has(other));
   // PRM-D16: a branch sharing commits not in main with another, without either built on the other's tip (built on an
   // older tip): its PR would carry the other's old commits.
   for (const name of toSend) {
     for (const other of open.filter((candidate) => candidate !== name)) {
-      if (ancestor(`${HEADS}${other}`, `${HEADS}${name}`) || ancestor(`${HEADS}${name}`, `${HEADS}${other}`)) continue;
+      if (below.get(name).has(other) || above.get(name).has(other)) continue;
       const base = stagingGit(paths.staging, ["merge-base", `${HEADS}${name}`, `${HEADS}${other}`]).stdout.trim();
       if (base && !(hasMain && ancestor(base, `${HEADS}main`))) {
         return stop(`${name} shares commits with ${other} that aren't in main, without being built on its tip (built on an older ${other}?): merge ${other} into ${name} in the VM, then run again; if ${other} is merged on GitHub already, run nbs pr <project> --sync first (nothing was pushed)`);
@@ -75,7 +80,16 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
   for (const { name, base } of planned.order) {
     const titled = branchTitle(config, project, name, { base, gh });
     if (titled.error) return stop(titled.error.startsWith(name) ? titled.error : `${name}: ${titled.error}`);
-    entries.push({ name, base, title: titled.title });
+    // Review: an open PR's own base, shown; one that differs from the computed base stops (its list would mislead).
+    const listed = ghList(config, project, gh, ["--head", name, "--state", "open", "--json", "number,url,baseRefName,headRepositoryOwner"]);
+    if (listed.error) return stop(listed.error);
+    const openPr = listed.prs[0];
+    if (openPr?.baseRefName && openPr.baseRefName !== base) {
+      return stop(`${name}'s open PR #${openPr.number} goes against ${openPr.baseRefName}, not ${base}: change its base on GitHub (or send them apart), then run again (nothing was pushed)`);
+    }
+    // PRM-D16: the approved tip, pushed as is after the question.
+    const commit = stagingGit(paths.staging, ["rev-parse", "--verify", "--quiet", `${HEADS}${name}^{commit}`]).stdout.trim();
+    entries.push({ name, base, title: titled.title, content: titled.content, commit, ...(openPr ? { openPr: openPr.number } : {}) });
   }
   const nothing = names.filter((name) => !open.includes(name)).map((name) => ({ name, nothing: true }));
   if (!entries.length) {
@@ -84,9 +98,9 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
   }
   if (!confirm(approvalLines(project, [...entries, ...nothing]).map(printable))) return stop("not approved: nothing was pushed");
   const sent = [];
-  for (const { name, base } of entries) {
-    // The bundle read above serves every branch: factory isn't asked again.
-    const result = runPr(config, project, name, { dryRun: false, bundle: () => ({ ok: true }), factoryUid, gh, base, say: sayRaw });
+  for (const { name, base, title, content, commit } of entries) {
+    // Review: what was shown is what goes: the approved commit, title and body; nothing read again after the question.
+    const result = sendBranch(config, project, name, { base, gh, title, content, commit, say });
     if (!result.ok) return stop(`${name}: ${result.error} (sent: ${sent.length ? sent.join(", ") : "none"}; the rest not sent)`);
     sent.push(name);
   }

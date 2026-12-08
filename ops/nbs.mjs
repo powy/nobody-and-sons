@@ -5,7 +5,7 @@
 //
 // Usage: node ops/nbs.mjs <command> [--host <name>] [--dry-run]   (node ops/nbs.mjs --help)
 import { spawnSync } from "node:child_process";
-import { closeSync, existsSync, openSync, readSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, openSync, readSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
@@ -400,6 +400,19 @@ const bundleAsFactory = (project) => () => {
  * PRM-D15: the batch shown and the one question asked on the terminal itself (/dev/tty: never a pipe, never a script);
  * only "yes" or "y" approves. No terminal: not approved.
  */
+const discardTypedAhead = () => {
+  let queued;
+  try {
+    queued = openSync("/dev/tty", constants.O_RDONLY | constants.O_NONBLOCK);
+    const buffer = Buffer.alloc(4096);
+    for (let i = 0; i < 256 && readSync(queued, buffer, 0, buffer.length, null) > 0; i += 1);
+  } catch {
+    // EAGAIN: nothing typed ahead.
+  } finally {
+    if (queued !== undefined) closeSync(queued);
+  }
+};
+
 const askOnTerminal = (lines) => {
   let tty;
   try {
@@ -409,15 +422,20 @@ const askOnTerminal = (lines) => {
     return false;
   }
   try {
+    // Review: what was typed before the list is shown never answers it.
+    discardTypedAhead();
     writeSync(tty, `${lines.join("\n")} `);
     const buffer = Buffer.alloc(256);
     let answer = "";
-    while (!answer.includes("\n")) {
+    while (!/[\r\n]/.test(answer) && answer.length < 1024) {
       const read = readSync(tty, buffer, 0, buffer.length, null);
       if (read === 0) break;
       answer += buffer.toString("utf8", 0, read);
     }
-    return approved(answer.split("\n")[0]);
+    return approved(answer.split(/[\r\n]/)[0]);
+  } catch {
+    console.error(terminalRefusal(false));
+    return false;
   } finally {
     closeSync(tty);
   }
