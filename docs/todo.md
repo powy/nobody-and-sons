@@ -14,7 +14,7 @@
 
 - [ ] The factory's own VM (ADR-0007): `install-host` on this host, `add-project nobody-and-sons` with its tokens and backup repo, `create-vm`, then the code through the gate. The orchestrator spec gets "never schedules work on the factory itself".
   - Until then, the nbs dev VM runs on the VM-D7 interim: push of `main` from the user's checkout, `git fetch vm`.
-- [x] Version the local `pre-push` guard of the user's checkout in `ops/` (HOST-S1-S3 report): `ops/hooks/pre-push.mjs`, linked from `.git/hooks/pre-push`. It refuses `main` only toward GitHub since 2026-12-03, so `main` can go to the nbs dev VM.
+- [x] Version the local `pre-push` guard of the user's checkout in `ops/` (HOST-S1-S3 report): `ops/hooks/pre-push.mjs`, installed from `main` by `node ops/install-pre-push.mjs`. It refuses `main` only toward GitHub since 2026-12-03, so `main` can go to the nbs dev VM.
 - [ ] Test-host profile of the nbs dev VM (ADR-0008): spec `docs/specs/DEV-test-host-profile.md`, slices DEV-S1 to S4.
 - [ ] Default size of a project VM: why 4 GiB, and a good middle ground. Likely smaller, since another computer may run several projects at once (e.g. picaron and mandarine); the nbs dev VM runs alone (DEV-Q1). Not a priority (user, 2026-12-03).
 - [ ] Host CPU side channels (ADR-0008): MDS unmitigated (no microcode) and SMT exposure on the i7 920. Decide on `nosmt` (halves the threads), and whether VM isolation on this CPU is enough before more projects.

@@ -8,6 +8,24 @@ const SHA = "a".repeat(40);
 const ZERO = "0".repeat(40);
 const line = (localRef, remoteRef, localSha = SHA) => `${localRef} ${localSha} ${remoteRef} ${ZERO}`;
 
+// Added after the risk review (new tests; the approved ones are unchanged).
+test("pre-push review: a trailing dot, www., any *.github.com host and the bracketed scp form are GitHub", () => {
+  for (const url of ["git@github.com.:o/r.git", "https://github.com./o/r.git", "https://www.github.com/o/r.git", "[git@github.com]:o/r.git", "git@SSH.GitHub.com:o/r.git"]) {
+    assert.equal(isGitHubUrl(url), true, url);
+  }
+  assert.equal(isGitHubUrl("https://github.community.invalid/o/r.git"), false);
+  assert.equal(isGitHubUrl("https://notgithub.com/o/r.git"), false);
+});
+
+test("pre-push review: an SSH alias resolving to GitHub counts (scp form and ssh://), an HTTPS host is never resolved", () => {
+  const resolve = (host) => ({ "gh-work": "github.com", "gh-dot": "GitHub.com.", vm: "192.168.122.10" })[host] ?? host;
+  assert.equal(isGitHubUrl("gh-work:o/r.git", resolve), true);
+  assert.equal(isGitHubUrl("ssh://git@gh-dot/o/r.git", resolve), true);
+  assert.equal(isGitHubUrl("agent@vm:/home/agent/x", resolve), false);
+  assert.equal(isGitHubUrl("https://gh-work/o/r.git", resolve), false);
+  assert.equal(pushRefusals("gh-work:o/r.git", line("refs/heads/main", "refs/heads/main"), resolve).length, 1);
+});
+
 test("pre-push: GitHub's URL forms are recognised, others are not", () => {
   for (const url of ["git@github.com:owner/repo.git", "git@github.com:owner/repo", "ssh://git@github.com/owner/repo.git", "https://github.com/owner/repo.git", "https://github.com/owner/repo", "https://user@github.com/owner/repo.git", "ssh://git@github.com:22/owner/repo.git", "https://GitHub.com/owner/repo", "ssh://git@ssh.github.com:443/owner/repo.git"]) {
     assert.equal(isGitHubUrl(url), true, url);
