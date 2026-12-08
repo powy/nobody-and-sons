@@ -107,7 +107,7 @@ Feature flag: none (the loop service replaces the tmux director only when instal
 | DIR-S3 | Unattended skills and the review document per task | DIR-R7, R8 | usable alone | | none | done (review: correctness, 1 round, 3 blocking fixed) |
 | DIR-S4 | Filling the roadmap; keep going; suggestions; no new item past the unreviewed limit | DIR-R5, R9 | usable alone | | none | done (review: correctness + risk, 1 round, 5 blocking fixed) |
 | DIR-S5 | Main merged at task start | DIR-R10 | usable alone | | none | done (review: correctness, 1 round, 1 blocking fixed) |
-| DIR-S6 | Concurrent tasks without overlap | DIR-R6 | default stays 1 | | none | in progress |
+| DIR-S6 | Concurrent tasks without overlap | DIR-R6 | default stays 1 | | none | done (review: correctness + risk, 1 round, none blocking) |
 
 ### Slicing rationale
 
