@@ -17,8 +17,8 @@ import { LIBVIRT_URI } from "./layout.mjs";
 const DOWNLOAD_TIMEOUT_MS = 60 * 60 * 1000;
 const POLL_INTERVAL_MS = 15 * 1000;
 
-// VM-D5: SSH_AUTH_SOCK is passed on so that ssh can use the keys loaded in your ssh-agent.
-const toolEnvironment = () => ({
+// VM-D5: SSH_AUTH_SOCK is passed on so that ssh can use the keys loaded in your ssh-agent. Also used by nbs (CMD-F15).
+export const toolEnvironment = () => ({
   PATH: SECURE_PATH,
   LANG: "C.UTF-8",
   HOME: process.env.HOME,

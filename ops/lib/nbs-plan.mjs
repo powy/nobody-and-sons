@@ -1,22 +1,32 @@
 // Pure core of ops/nbs.mjs, the user's commands (spec docs/specs/CMD-user-commands.md, ADR-0011):
 // the command line, and the steps each command composes.
 import { parseArgs } from "node:util";
+import { GITHUB_OWNER_PATTERN, GITHUB_REPO_PATTERN, PROJECT_NAME, PROJECT_NAME_RULE } from "./config.mjs";
 
 export const USAGE = [
   "Usage: node ops/nbs.mjs <command> [--host <name>] [--dry-run]",
-  "  factory init|update      set up or update the factory on this machine (install-host, vm-firewall, base image)",
+  "  factory init|update                      set up or update the factory on this machine (install-host, vm-firewall, base image)",
+  "  project init|update <owner/repo|name>    set up or update a project (add-project, create-vm, authorize-vm, provision-vm)",
+  "  start <project>                          start the work: the VM (if memory allows), main updated, the director",
+  "  stop <project>                           stop the work: the director, its branches pushed to the host, logs pulled, VM shut down",
   "",
   "Each command runs the scripts in ops/ in order, printing each one; run it again after fixing a stop.",
   "Steps that need root run through sudo. --dry-run runs every step's own --dry-run, as you, and changes nothing.",
   'To type nbs: alias nbs="node <this checkout>/ops/nbs.mjs" in your shell\'s rc file.',
 ].join("\n");
 
-const ACTIONS = { factory: ["init", "update"] };
+// Each command: its action words (none for start), and what its one argument is (none for factory).
+const COMMANDS = {
+  factory: { actions: ["init", "update"] },
+  project: { actions: ["init", "update"], target: "a GitHub address (owner/repo) or a project name" },
+  start: { target: "a project name" },
+  stop: { target: "a project name" },
+};
 
 /**
  * CMD-R1: the command line, parsed (pure).
  * @param {string[]} args process.argv without node and the script
- * @returns {{ok: true, help: true} | {ok: true, help: false, command: string, action: string, host?: string, dryRun: boolean}
+ * @returns {{ok: true, help: true} | {ok: true, help: false, command: string, action?: string, target?: string, host?: string, dryRun: boolean}
  *   | {ok: false, error: string}}
  */
 export const parseCommandLine = (args) => {
@@ -28,12 +38,17 @@ export const parseCommandLine = (args) => {
   }
   const { values, positionals } = parsed;
   if (values.help) return { ok: true, help: true };
-  const [command, action, ...rest] = positionals;
+  const [command, ...afterCommand] = positionals;
   if (!command) return { ok: false, error: "a command is expected" };
-  if (!ACTIONS[command]) return { ok: false, error: `unknown command: ${command}` };
-  if (!ACTIONS[command].includes(action)) return { ok: false, error: `nbs ${command} expects ${ACTIONS[command].join(" or ")}` };
-  if (rest.length) return { ok: false, error: `unexpected argument: ${rest[0]}` };
-  return { ok: true, help: false, command, action, host: values.host, dryRun: Boolean(values["dry-run"]) };
+  const spec = Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : null;
+  if (!spec) return { ok: false, error: `unknown command: ${command}` };
+  const [action, ...rest] = spec.actions ? afterCommand : [undefined, ...afterCommand];
+  if (spec.actions && !spec.actions.includes(action)) return { ok: false, error: `nbs ${command} expects ${spec.actions.join(" or ")}` };
+  const [target, ...extra] = spec.target ? rest : [undefined, ...rest];
+  const named = [command, action].filter(Boolean).join(" ");
+  if (spec.target && !target) return { ok: false, error: `nbs ${named} expects ${spec.target}` };
+  if (extra.length) return { ok: false, error: `unexpected argument: ${extra[0]}` };
+  return { ok: true, help: false, command, ...(action ? { action } : {}), ...(target ? { target } : {}), host: values.host, dryRun: Boolean(values["dry-run"]) };
 };
 
 /** CMD-R3: why nbs refuses to run as this user id, or null. */
@@ -60,3 +75,82 @@ export const baseImageDecision = (noBaseImage, dryRun, poolError) => {
   if (dryRun) return { run: true };
   return { run: false, stop: `the libvirt pool could not be read (${poolError ?? "unknown error"}), so it is unknown whether a base image exists, and none is built on a guess. Check that you are in group libvirt (log in again after install-host added you) and that the pool exists and is active (virsh pool-list --all)` };
 };
+
+// CMD-R6: GitHub's names, as the config reads them. The repo part is lazy so that a trailing .git is left out.
+const OWNER = GITHUB_OWNER_PATTERN;
+const REPO = `${GITHUB_REPO_PATTERN}?`;
+const ADDRESS_FORMS = [
+  new RegExp(`^(${OWNER})/(${REPO})(?:\\.git)?$`),
+  new RegExp(`^https://github\\.com/(${OWNER})/(${REPO})(?:\\.git)?/?$`),
+  new RegExp(`^git@github\\.com:(${OWNER})/(${REPO})(?:\\.git)?$`),
+];
+
+/**
+ * CMD-R6: the owner and repo of a GitHub address (`owner/repo`, `https://github.com/owner/repo[.git]`,
+ * `git@github.com:owner/repo[.git]`), or null when the text is none of them.
+ * @param {string} text
+ * @returns {{owner: string, repo: string} | null}
+ */
+export const parseGithubAddress = (text) => {
+  const match = ADDRESS_FORMS.map((form) => form.exec(text)).find(Boolean);
+  return match ? { owner: match[1], repo: match[2] } : null;
+};
+
+/** CMD-R6, CMD-D4: the JSON to merge into the host file to declare a project (never written by nbs). */
+export const configSnippet = (name, { owner, repo }) => JSON.stringify({ projects: { [name]: { github: `${owner}/${repo}` } } }, null, 2);
+
+const sameRepo = (project, { owner, repo }) => project.owner.toLowerCase() === owner.toLowerCase() && project.repo.toLowerCase() === repo.toLowerCase();
+
+/**
+ * The declared project of that name, or why there is none, with the declared ones (pure).
+ * @returns {{ok: true, project: object} | {ok: false, stop: string}}
+ */
+export const declaredProject = (config, name) => {
+  const project = config.projects.find((candidate) => candidate.name === name);
+  if (project) return { ok: true, project };
+  const declared = config.projects.map((candidate) => candidate.name).join(", ") || "none";
+  return { ok: false, stop: `a project declared in config/hosts/${config.hostName}.json (declared: ${declared})` };
+};
+
+/**
+ * CMD-R6: the declared project an nbs project command is about, by GitHub address or by name (pure).
+ * @param {{hostName: string, projects: Array<{name: string, owner: string, repo: string}>}} config parsed config
+ * @param {string} target the address or name the user typed
+ * @returns {{ok: true, project: object} | {ok: false, stop: string, snippet: string|null}} snippet: the JSON to add, when
+ *   the address is valid and its name usable
+ */
+export const projectFor = (config, target) => {
+  const hostFile = `config/hosts/${config.hostName}.json`;
+  const address = parseGithubAddress(target);
+  if (!address) {
+    const found = declaredProject(config, target);
+    return found.ok ? found : { ok: false, stop: `"${target}" is neither a GitHub address (owner/repo) nor ${found.stop}`, snippet: null };
+  }
+  const project = config.projects.find((candidate) => sameRepo(candidate, address));
+  if (project) return { ok: true, project };
+  const name = address.repo.toLowerCase();
+  if (!PROJECT_NAME.test(name)) {
+    return {
+      ok: false,
+      stop: `${address.owner}/${address.repo} is not declared in ${hostFile}, and "${name}" can't be its project name (${PROJECT_NAME_RULE}): add it there by hand under a name of your choice, then run again`,
+      snippet: null,
+    };
+  }
+  // A name already taken by another repo: the JSON would replace that project's entry, not add one (CMD-F8, CMD-D11).
+  const taken = config.projects.find((candidate) => candidate.name === name);
+  if (taken) {
+    return {
+      ok: false,
+      stop: `${address.owner}/${address.repo} is not declared in ${hostFile}, and its name "${name}" is already the project of ${taken.owner}/${taken.repo}: add it there by hand under another name, then run again`,
+      snippet: null,
+    };
+  }
+  return { ok: false, stop: `${address.owner}/${address.repo} is not declared in ${hostFile}: add this to it (merged with the projects already there), then run again`, snippet: configSnippet(name, address) };
+};
+
+/**
+ * CMD-R6: the steps of nbs project init and update, the same sequence (each script skips what is done).
+ * The manual steps (token files, the Claude login) are printed by the scripts themselves.
+ * @param {{name: string}} project
+ */
+export const projectSteps = (project) => ["add-project", "create-vm", "authorize-vm", "provision-vm"].map((step) => ({ step, args: [project.name] }));
