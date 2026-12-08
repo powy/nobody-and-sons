@@ -28,15 +28,16 @@ const parseCommandLine = (args) => {
 
 /**
  * factory's authorized_keys, read as factory (HRLY-F1: root never opens a file of factory's home through a link), one
- * byte past the limit so a longer file is seen: {text}, {tooLong}, or {text: undefined} when it can't be read (not root).
+ * byte past the limit so a longer file is seen: {text}, {tooLong}, {text: undefined} without root, or {failed} when
+ * factory can't read it (a FIFO's timeout, its own mode).
  */
 const readKeys = () => {
   if (!isRoot()) return { text: undefined };
   try {
     const text = runAsFactory("head", ["-c", String(KEYS_READ_MAX_BYTES + 1), "--", AUTHORIZED_KEYS], { capture: true, quiet: true, timeoutMs: 30 * 1000 });
     return Buffer.byteLength(text) > KEYS_READ_MAX_BYTES ? { text, tooLong: true } : { text };
-  } catch {
-    return { text: undefined };
+  } catch (error) {
+    return { failed: error.message };
   }
 };
 
@@ -56,6 +57,10 @@ const main = async () => {
   const facts = { sshDir: observePath(`${FACTORY_HOME}/.ssh`, accounts), keysFile: observePath(AUTHORIZED_KEYS, accounts) };
   // A missing file is seen by the observation; only one that exists is read.
   const keys = facts.keysFile.exists ? readKeys() : { text: null };
+  if (keys.failed) {
+    console.error(`${AUTHORIZED_KEYS} can't be read as factory (${keys.failed}): check it by hand. Nothing was changed.`);
+    return 1;
+  }
   Object.assign(facts, { authorizedKeys: keys.text, keysTooLong: Boolean(keys.tooLong) });
   const plan = planRewriteGateKeys(loaded.config, facts);
   console.log(formatPlan(`rewrite-gate-keys: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
