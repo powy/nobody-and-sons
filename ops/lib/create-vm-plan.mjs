@@ -2,7 +2,7 @@
 // the plan that creates one project VM. The shell observes, applies, and talks to libvirt.
 import { BASE_IMAGE_FILE, vmFiles } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
-import { vmMetaData, vmName, vmUserData } from "./vm-content.mjs";
+import { vmMetaData, vmUserData } from "./vm-content.mjs";
 
 export const REQUIRED_TOOLS = ["virsh", "virt-install", "qemu-img", "xorriso", "ssh", "ssh-keyscan", "ssh-keygen", "ssh-add"];
 

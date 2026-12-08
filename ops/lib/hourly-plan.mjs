@@ -2,9 +2,6 @@
 import { parseArgs } from "node:util";
 import { FACTORY, NODE_BIN } from "./layout.mjs";
 
-/** HRLY-R2: the lock file, in the factory's root folder. */
-export const LOCK_FILE = "hourly.lock";
-
 /** HRLY-R1: the command line. */
 export const parseHourlyArgs = (args) => {
   try {

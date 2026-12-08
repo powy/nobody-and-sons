@@ -1,7 +1,7 @@
 // Pure core of ops/build-base-image.mjs (IMG-R1, R3–R5): from the config, the observed host and a UTC
 // stamp, the plan that builds one new base image. The shell observes, applies, and talks to libvirt.
 import { STATUS_DISK_SERIAL, SUCCESS_MARKER, buildMetaData, buildUserData, guestBuildScript } from "./base-image-content.mjs";
-import { baseImageFiles, baseImageName, nodePlatform, ubuntuArch, ubuntuImageFile, ubuntuImageUrl } from "./layout.mjs";
+import { baseImageFiles, baseImageName, buildVmName, nodePlatform, ubuntuArch, ubuntuImageFile, ubuntuImageUrl } from "./layout.mjs";
 import { emptyPlan, gib } from "./plan.mjs";
 import { planPrune } from "./prune-images-plan.mjs";
 
@@ -108,7 +108,7 @@ export const planBaseImage = (config, facts, stamp) => {
       ...download,
       { type: "writeSeed", dir: paths.seedDir, iso: paths.seedIso, userData: buildUserData(script, facts.dotfilesArchiveBase64), metaData: buildMetaData(stamp) },
       { type: "createOverlay", backing: upstream, path: paths.overlay, sizeGiB: BUILD_VM.diskGiB },
-      { type: "runBuildVm", name: `nbs-build-${stamp}`, overlay: paths.overlay, seedIso: paths.seedIso, statusDisk: paths.statusDisk, statusSerial: STATUS_DISK_SERIAL, consoleLog: paths.consoleLog, osVariant: `ubuntu${ubuntuRelease}`, ...BUILD_VM },
+      { type: "runBuildVm", name: buildVmName(stamp), overlay: paths.overlay, seedIso: paths.seedIso, statusDisk: paths.statusDisk, statusSerial: STATUS_DISK_SERIAL, consoleLog: paths.consoleLog, osVariant: `ubuntu${ubuntuRelease}`, ...BUILD_VM },
       {
         type: "publishImage",
         overlay: paths.overlay,
@@ -124,7 +124,7 @@ export const planBaseImage = (config, facts, stamp) => {
     ],
     // IMG-R18: what build-base-image removes when the build fails, whatever the failure. The console log stays.
     cleanup: {
-      buildVm: `nbs-build-${stamp}`,
+      buildVm: buildVmName(stamp),
       paths: [paths.overlay, paths.statusDisk, paths.seedDir, paths.seedIso, `${paths.image}.part`],
       manifest: paths.manifest,
       image: paths.image,

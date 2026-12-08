@@ -3,7 +3,6 @@ import { BASE_IMAGE } from "./create-vm-plan.mjs";
 import { baseImageName, BUILD_FILE } from "./layout.mjs";
 import { emptyPlan, gib } from "./plan.mjs";
 
-
 const stampOfFile = (name) => name.match(BUILD_FILE)?.[1] ?? null;
 const sum = (entries) => entries.reduce((total, entry) => total + entry.bytes, 0);
 

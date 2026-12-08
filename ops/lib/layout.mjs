@@ -31,8 +31,8 @@ export const nodeReleaseUrl = (version, platform) => `https://nodejs.org/dist/v$
 /** Paths of one project under the factory's root folder. */
 export const projectPaths = (root, project) => ({
   bareRepo: `${root}/${project}.git`,
-  archive: `${root}/archive/${project}`,
-  state: `${root}/archive/${project}/state`,
+  archive: `${archiveRoot(root)}/${project}`,
+  state: `${archiveRoot(root)}/${project}/state`,
   projectToken: `${TOKENS_DIR}/${project}-project`,
   backupToken: `${TOKENS_DIR}/${project}-backup`,
 });
@@ -104,6 +104,11 @@ export const vmFiles = (folder, project) => {
     knownHosts: `${folder}/${name}.known_hosts`,
   };
 };
+
+/** The build VM's domain name, from its stamp (IMG-R18). */
+export const buildVmName = (stamp) => `nbs-build-${stamp}`;
+/** A build VM's domain name: its stamp in group 1. */
+export const BUILD_VM_NAME = /^nbs-build-(\d{8}T\d{4}Z)$/;
 
 /** A base image's name, from its build stamp (IMG-R4). */
 export const baseImageName = (stamp) => `nbs-base-${stamp}`;

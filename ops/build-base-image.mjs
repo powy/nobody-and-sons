@@ -13,7 +13,7 @@ import { REQUIRED_TOOLS, buildFreeBytes, parsePoolActive, parsePoolPath, planBas
 import { VM_LAYER } from "./lib/base-image-content.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { SECURE_PATH, applyPlan, findCommand } from "./lib/host.mjs";
-import { baseImageName, ubuntuArch, ubuntuImageFile } from "./lib/layout.mjs";
+import { baseImageName, buildVmName, ubuntuArch, ubuntuImageFile } from "./lib/layout.mjs";
 import { applyPoolAction, claimingStamp, lockPool, observePrune, runWithCleanup } from "./lib/image-pool.mjs";
 import { applyImageAction, freeBytesOf, virsh } from "./lib/libvirt.mjs";
 import { formatPlan } from "./lib/plan.mjs";
@@ -103,7 +103,7 @@ const stampTaken = (poolPath, stamp) => {
   try {
     const files = readdirSync(poolPath).filter((name) => name.startsWith(`${baseImageName(stamp)}.`));
     const domains = virsh("list", "--all", "--name").split("\n").map((line) => line.trim());
-    return [...files, ...(domains.includes(`nbs-build-${stamp}`) ? [`nbs-build-${stamp}`] : [])];
+    return [...files, ...(domains.includes(buildVmName(stamp)) ? [buildVmName(stamp)] : [])];
   } catch (error) {
     return { error: firstErrorLine(error) };
   }
