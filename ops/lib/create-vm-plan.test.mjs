@@ -247,6 +247,9 @@ test("WS-D13: with the setting, create-vm only uses the pool: no folder or pool 
   assert.deepEqual(plan.actions.map((action) => action.type), today.actions.map((action) => action.type));
   assert.equal(plan.actions.some((action) => ["createVmFolder", "definePool", "startPool", "autostartPool"].includes(action.type)), false);
   assert.ok(plan.actions.some((action) => action.type === "createOverlay" && action.path === "/vm/nbs-shop.qcow2"));
+  // Facts only the per-project code read change nothing any more.
+  const stale = { ...facts, workspace: { exists: true, kind: "dir", mode: 0o750 }, selinux: { enforcing: true, labelled: false }, leftovers: ["/x/nbs-shop.seed"], vmPool: { error: "x" } };
+  assert.deepEqual(planCreateVm(moved, stale, stamp), planCreateVm(config, stale, stamp));
 });
 
 test("WS-D13: with the setting, a missing or unusable pool stops create-vm as without (the instance's setup makes it)", () => {

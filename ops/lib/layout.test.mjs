@@ -107,4 +107,5 @@ test("WS-D13 (by: user, 2026-12-08): one pool for the instance: no VM folder or 
   assert.equal(workspacePaths({ ...moved, libvirtPool: "scald" }, "blog").vmPool, "scald");
   assert.equal(layout.vmFolderOf, undefined, "a VM's files are in the pool's folder, as libvirt says");
   assert.equal(layout.INSTANCE_POOL, "nbs");
+  assert.equal(factoryPaths(moved).imagesPool, workspacePaths(moved, "shop").vmPool, "the base images are in the same pool");
 });

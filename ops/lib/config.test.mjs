@@ -254,5 +254,6 @@ test("WS-R1, WS-R7: a workspaces.root with a folder name starting with a dot is 
 test("WS-D13 (by: user, 2026-12-08): with workspaces.root, the pool is the instance's, nbs, unless the host file names one", () => {
   assert.equal(parse({ workspaces: { root: "/home/me/work" } }).config.libvirtPool, "nbs");
   assert.equal(parse({ workspaces: { root: "/home/me/work" }, libvirt: { pool: "scald" } }).config.libvirtPool, "scald");
+  assert.equal(parse({ workspaces: { root: "/home/me/work" }, libvirt: { pool: "default" } }).config.libvirtPool, "default", "a host naming the defaults' pool keeps it");
   assert.equal(parse({}).config.libvirtPool, "default", "without the setting, as before (the defaults' pool)");
 });
