@@ -86,7 +86,7 @@ test("PRN-R12: without linger the timer runs only while you are logged in: said,
 
 test("PRN-R12: every action is described for the dry run", () => {
   const plan = planPruneTimer(WANT, { service: "old", timer: "old", enabled: false, active: false, linger: true });
-  const text = formatPlan(plan);
+  const text = formatPlan("prune-timer", plan);
   assert.match(text, /nbs-prune\.service/);
   assert.match(text, /systemctl --user daemon-reload/);
   assert.match(text, /systemctl --user enable --now nbs-prune\.timer/);
