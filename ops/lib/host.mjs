@@ -53,7 +53,7 @@ export const readFileText = (path) => {
     return readFileSync(path, "utf8");
   } catch (error) {
     if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
-    if (error.code === "EACCES") return undefined;
+    if (error.code === "EACCES" || error.code === "EISDIR") return undefined; // a folder can't be read as text either
     throw error;
   }
 };

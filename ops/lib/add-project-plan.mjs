@@ -75,9 +75,11 @@ const planHook = (hook, facts) => {
   return planPath(hook, facts.paths[hook.path] ?? { exists: false });
 };
 
-const planNewBareRepo = (repo, hooks, hook, project) => ({
+// WS-S2b: in a workspace (the user's), factory can't create the mailbox: root makes the empty folder first.
+const planNewBareRepo = (repo, hooks, hook, project, rootMakesFolder) => ({
   ...emptyPlan(),
   actions: [
+    ...(rootMakesFolder ? [{ type: "createDir", ...repoDesired(repo) }] : []),
     { type: "initBareRepo", path: repo, owner: FACTORY },
     ...planGitConfig(repo, new Map(), project),
     { type: "fixOwnerMode", path: hooks.path, kind: hooks.kind, owner: hooks.owner, group: hooks.group, mode: hooks.mode, from: `${FACTORY}:${FACTORY} (as created by git init)` },
@@ -85,13 +87,13 @@ const planNewBareRepo = (repo, hooks, hook, project) => ({
   ],
 });
 
-const planBareRepo = (project, bareRepo, facts) => {
+const planBareRepo = (project, bareRepo, facts, rootMakesFolder = false) => {
   const hooks = hooksDesired(bareRepo);
   const hook = hookDesired(bareRepo, facts.hookSource);
   const observed = facts.paths[bareRepo] ?? { exists: false };
-  if (!observed.exists && !observed.unreadable) return planNewBareRepo(bareRepo, hooks, hook, project);
+  if (!observed.exists && !observed.unreadable) return planNewBareRepo(bareRepo, hooks, hook, project, rootMakesFolder);
   if (observed.unreadable) return { ...emptyPlan(), notes: [`${bareRepo}: cannot be checked without root`] };
-  if (observed.kind !== "dir" || !facts.paths[`${bareRepo}/config`]?.exists) return { ...emptyPlan(), stops: [`${bareRepo} exists but is not a bare Git repo`] };
+  if (observed.kind !== "dir" || !facts.paths[`${bareRepo}/config`]?.exists) return { ...emptyPlan(), stops: [`${bareRepo} exists but is not a bare Git repo (an empty folder left by an interrupted run: remove it, then run again)`] };
   const gitConfig = facts.gitConfig
     ? { ...emptyPlan(), actions: planGitConfig(bareRepo, facts.gitConfig, project) }
     : { ...emptyPlan(), notes: [`${bareRepo}/config: cannot be checked without root`] };
@@ -148,13 +150,16 @@ const clientNote = (project, bareRepo) => ({
 // WS-R3, WS-D10: the workspace and worktrees/ are the user's, named by the workspaces' root they made.
 const planWorkspace = (config, paths, facts) => {
   const owner = facts.paths[config.workspacesRoot];
+  if (!owner?.exists) return { ...emptyPlan(), stops: [`${config.workspacesRoot} cannot be checked: create it first, as your user`] };
   if (owner.owner === "root")
     return { ...emptyPlan(), stops: [`${config.workspacesRoot} is owned by root: it must be yours (the workspaces are created as its owner): chown it to your user`] };
-  const observed = facts.paths[paths.workspace] ?? { exists: false };
-  if (observed.exists && observed.kind === "dir" && observed.owner !== owner.owner)
-    return { ...emptyPlan(), stops: [`${paths.workspace} belongs to ${observed.owner}, not to ${owner.owner} who owns ${config.workspacesRoot}: fix it by hand`] };
+  if (!facts.passwd.some((entry) => entry.name === owner.owner))
+    return { ...emptyPlan(), stops: [`${config.workspacesRoot} is owned by ${owner.owner}, which is no account on this host: chown it to your user`] };
+  const foreign = [paths.workspace, paths.worktrees].filter((path) => facts.paths[path]?.exists && facts.paths[path].kind === "dir" && facts.paths[path].owner !== owner.owner);
+  if (foreign.length)
+    return { ...emptyPlan(), stops: foreign.map((path) => `${path} belongs to ${facts.paths[path].owner}, not to ${owner.owner} who owns ${config.workspacesRoot}: fix it by hand`) };
   const desired = (path) => ({ path, kind: "dir", owner: owner.owner, group: owner.group, mode: 0o755 });
-  return combinePlans(planPath(desired(paths.workspace), observed), planPath(desired(paths.worktrees), facts.paths[paths.worktrees] ?? { exists: false }));
+  return combinePlans(planPath(desired(paths.workspace), facts.paths[paths.workspace] ?? { exists: false }), planPath(desired(paths.worktrees), facts.paths[paths.worktrees] ?? { exists: false }));
 };
 
 // WS-R6: before any change as root, the workspace's chain and the instance folder's are checked.
@@ -186,7 +191,7 @@ export const planAddProject = (config, project, facts) => {
   if (workspace.stops.length) return workspace;
   return combinePlans(
     workspace,
-    planBareRepo(project, paths.mailbox, facts),
+    planBareRepo(project, paths.mailbox, facts, true),
     planArchive({ archive: paths.logs, state: paths.state }, facts),
     planTokensAndFetch(project, config.root, facts),
     clientNote(project, paths.mailbox),
