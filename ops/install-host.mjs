@@ -17,6 +17,7 @@ import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { parseNetworkAddress } from "./lib/create-vm-plan.mjs";
 import { applyPlan, findCommand, isRoot, observeLink, observePath, readAccounts, readFileText } from "./lib/host.mjs";
 import { engineDigest, engineFolder, isEngineFile } from "./lib/engine.mjs";
+import { hostProfile, hostProfileLine } from "./lib/host-facts.mjs";
 import { excludeAddress, vmNetwork } from "./lib/hourly-copy.mjs";
 import { HOURLY_SERVICE_PATH, HOURLY_TIMER, HOURLY_TIMER_PATH, planHourlyService } from "./lib/hourly-units.mjs";
 import { observeLibvirtPool } from "./lib/libvirt-pool-io.mjs";
@@ -82,6 +83,42 @@ const observeSsh = (accounts, network) => ({
   socketDropInText: readFileText(SSH_SOCKET_DROPIN_PATH),
   paths: Object.fromEntries(SSH_SERVER_DIRS.map((path) => [path, observePath(path, accounts)])),
 });
+
+// LNX-R1: a unit's state as two booleans. "alias" (Ubuntu's sshd.service, an alias of ssh.service) counts for
+// nothing: the unit it names is read on its own.
+const unitFacts = (unit) => ({
+  enabled: ["enabled", "enabled-runtime"].includes(unitState("is-enabled", unit)),
+  active: unitState("is-active", unit) === "active",
+});
+
+const SSHD_DROPIN_DIR = "/etc/ssh/sshd_config.d";
+
+const sshdDropIns = () => {
+  try {
+    return readdirSync(SSHD_DROPIN_DIR)
+      .filter((name) => name.endsWith(".conf"))
+      .map((name) => ({ name, text: readFileText(join(SSHD_DROPIN_DIR, name)) ?? "" }));
+  } catch {
+    return [];
+  }
+};
+
+// LNX-R1: what kind of Linux host this is, shown under the plan's header; nothing acts on it yet (LNX-D1).
+const observeProfile = (osRelease) => {
+  const units = new Map();
+  const unit = (name) => {
+    if (!units.has(name)) units.set(name, unitFacts(name));
+    return units.get(name);
+  };
+  return hostProfile({
+    osRelease,
+    ostreeBooted: existsSync("/run/ostree-booted"),
+    commands: Object.fromEntries(["apt-get", "dnf", "rpm-ostree", "libvirtd", "virtqemud"].map((name) => [name, findCommand(name)])),
+    unit,
+    dropIns: sshdDropIns(),
+    selinuxEnforce: readFileText("/sys/fs/selinux/enforce"),
+  });
+};
 
 const observeHost = (config, accounts, network) => {
   const release = nodeReleasePaths(config, process.arch);
@@ -179,7 +216,7 @@ const main = async () => {
   const observed = { ...observeHost(loaded.config, accounts, network), libvirtPool: observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun }) };
   // HRLY-R8: each project's log key once factory exists; HRLY-R5: the hourly service after everything it needs.
   const plan = combinePlans(planInstallHost(loaded.config, observed), planLogKeys(loaded.config, accounts), planHourlyService(loaded.config, REPO_DIR, observeHourly(network)));
-  console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
+  console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}\n${hostProfileLine(observeProfile(observed.osRelease))}`, plan));
   if (plan.stops.length) return 1;
   if (commandLine.dryRun || !plan.actions.length) return 0;
   if (!isRoot()) {
