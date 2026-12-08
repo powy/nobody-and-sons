@@ -3,7 +3,7 @@
 // - the host's SSH server, on libvirt's bridge only, for factory only (VM-R6, VM-Q2), installed by install-host;
 // - one VM's push key in factory's authorized_keys, restricted to the gate (VM-R4, HOST-D6), by authorize-vm.
 import { hookFileContent } from "../hooks/hook-file.mjs";
-import { AUTHORIZED_KEYS, FACTORY, FACTORY_HOME, NODE_BIN } from "./layout.mjs";
+import { AUTHORIZED_KEYS, FACTORY, FACTORY_HOME, NODE_BIN, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { combinePlans, emptyPlan, planPath, planRootTextFile } from "./plan.mjs";
 
 /**
@@ -125,7 +125,10 @@ const ED25519_KEY = /^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( [A-Za-z0-9@._:-]+)?$/;
 // The root folder is written into the forced command: no quote, no space.
 const SAFE_ROOT = /^\/[A-Za-z0-9/._-]+$/;
 
-/** HOST-D6, VM-R4: a VM's key line, restricted to the gate for its project. */
+/** WS-R7: what the forced command names: the mailbox's exact path with workspaces.root, the factory's root otherwise. */
+export const gateTarget = (config, project) => (usesWorkspaces(config) ? workspacePaths(config, project).mailbox : config.root);
+
+/** HOST-D6, VM-R4: a VM's key line, restricted to the gate for its project (root: the mailbox's path, WS-R7). */
 export const authorizedKeyLine = (project, root, publicKey) => `restrict,command="${GATE_NAME} ${project} ${root}" ${publicKey}`;
 
 const parentOf = (path) => path.slice(0, path.lastIndexOf("/"));
@@ -139,8 +142,8 @@ const parsePushKey = (text) => {
 
 const authorizeChecks = (config, project, facts, pushKey) => [
   ...(project ? [] : [`unknown project ${facts.projectName}: declare it in the host file (projects.<name>.github)`]),
-  ...(SAFE_ROOT.test(config.root) ? [] : [`paths.root ${config.root} can't be written in a forced command (letters, digits, / . _ - only)`]),
-  ...(facts.poolError ? [`libvirt pool ${config.libvirtPool}: ${facts.poolError} (is your user in group libvirt?)`] : []),
+  ...(SAFE_ROOT.test(gateTarget(config, project?.name ?? facts.projectName)) ? [] : [`${usesWorkspaces(config) ? "the mailbox" : "paths.root"} ${gateTarget(config, project?.name ?? facts.projectName)} can't be written in a forced command (letters, digits, / . _ - only)`]),
+  ...(facts.poolError && !usesWorkspaces(config) ? [`libvirt pool ${config.libvirtPool}: ${facts.poolError} (is your user in group libvirt?)`] : []),
   ...(project && !facts.poolError && facts.pushKeyText === null ? [`no push key at ${facts.pushKeyFile}: it is saved by create-vm`] : []),
   ...(project && facts.pushKeyText === undefined ? [`${facts.pushKeyFile} can't be read by you: run with sudo`] : []),
   ...(project && typeof facts.pushKeyText === "string" && !pushKey ? [`${facts.pushKeyFile} is not one ed25519 public key: recreate it with create-vm`] : []),
@@ -162,7 +165,7 @@ export const planAuthorizeVm = (config, facts) => {
   const pushKey = parsePushKey(facts.pushKeyText);
   const stops = authorizeChecks(config, project, facts, pushKey);
   if (stops.length) return { ...emptyPlan(), stops };
-  const line = authorizedKeyLine(project.name, config.root, pushKey);
+  const line = authorizedKeyLine(project.name, gateTarget(config, project.name), pushKey);
   const append = { type: "appendLine", path: AUTHORIZED_KEYS, line };
   if (facts.authorizedKeys === undefined || facts.sshDir?.unreadable) {
     return { ...emptyPlan(), actions: [append], notes: [`${parentOf(AUTHORIZED_KEYS)} can't be checked without root: run with sudo to see whether the key is already there`] };

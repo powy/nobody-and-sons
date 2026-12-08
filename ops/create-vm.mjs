@@ -12,7 +12,7 @@ import { FILTER_TOOLS, REQUIRED_TOOLS, TRAFFIC_FILTER, classifyFilterLookup, par
 import { parsePoolActive, parsePoolPath, stampOf } from "./lib/base-image-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { applyPlan, findCommand, observePath, quietly, readAccounts } from "./lib/host.mjs";
-import { oldLayoutNote, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
+import { oldLayoutNote, usesWorkspaces, vmFolderOf, workspacePaths } from "./lib/layout.mjs";
 import { observePool as observeVmPool } from "./lib/libvirt-pool-io.mjs";
 import { LIBVIRT_URI, applyVmAction, tool, userKeyUsable, virsh } from "./lib/libvirt.mjs";
 import { lockPool } from "./lib/image-pool.mjs";
@@ -99,8 +99,6 @@ const observeVmPlace = (config, project) => {
   };
 };
 
-// The folder of the VM's files: its workspace's with workspaces.root, the pool's otherwise.
-const vmFolderOf = (config, project, poolPath) => (usesWorkspaces(config) ? workspacePaths(config, project).vmFolder : poolPath);
 
 const observe = (config, commandLine) => {
   const pool = observePool(config.libvirtPool);

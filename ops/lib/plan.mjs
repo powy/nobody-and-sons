@@ -133,6 +133,8 @@ export const describeAction = (action) => {
       return `define VM ${action.name} (${action.vcpus} vCPU, ${action.memoryMiB} MiB, host CPU (${action.cpu}), interface filtered by ${action.filter} (address learned from DHCP), ${action.autostart ? "starts with the host" : "doesn't start with the host"}) on ${action.disk} with seed ${action.seedIso}, and boot it`;
     case "waitForVm":
       return `wait until ${action.name} answers over SSH (at most ${action.timeoutMinutes} min), record its host key in ${action.knownHostsFile}, save its push key's public half to ${action.pushKeyFile}`;
+    case "setOrigin":
+      return `set ${action.dir}'s origin in ${action.name} from ${action.from} to ${action.url} (the host moved to the workspaces, WS-R10)`;
     case "trustHost":
       return `pin the host's SSH key in ${action.name} (${action.line})`;
     case "cloneRepo":
