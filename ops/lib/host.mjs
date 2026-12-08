@@ -301,6 +301,7 @@ const testLogin = ({ name, key, knownHostsFile, address }) => {
 export const applyAction = async (action) => {
   switch (action.type) {
     case "installPackages":
+      if (action.manager === "dnf") return run("dnf", ["install", "-y", ...action.packages]);
       run("apt-get", ["update"], { env: { DEBIAN_FRONTEND: "noninteractive" } });
       return run("apt-get", ["install", "-y", ...action.packages], { env: { DEBIAN_FRONTEND: "noninteractive" } });
     case "installNode":
