@@ -172,11 +172,12 @@ export const planStartVm = (project, vm) => {
  * start stops before the session is made). An older VM without the helper (its image predates AGC-S5): no flags, said.
  */
 const DIRECTOR_FLAGS = "~/.claude/skills/director/director-flags.mjs";
+const OLDER_VM_NOTE = "no director-flags.mjs in this VM (its image predates AGC-S5): the account's model and effort; settings.json's directorModel, directorEffort, taskModel and taskEffort need a newer image (this VM's loop refuses them as unknown keys)";
 /** AGC-R9: the loop service reads settings.json itself; checked here too, so an invalid file is said at start, not only in the journal. */
 const directorSettingsCheck = (project) =>
-  `if [ -f ${DIRECTOR_FLAGS} ]; then "\${NBS_NODE:-/opt/nbs/node/bin/node}" ${DIRECTOR_FLAGS} ${project} >/dev/null || exit 1; fi`;
+  `if [ -f ${DIRECTOR_FLAGS} ]; then "\${NBS_NODE:-/opt/nbs/node/bin/node}" ${DIRECTOR_FLAGS} ${project} >/dev/null || exit 1; else echo "${OLDER_VM_NOTE}"; fi`;
 const directorFlagsScript = (project) =>
-  `if [ -f ${DIRECTOR_FLAGS} ]; then f=$("\${NBS_NODE:-/opt/nbs/node/bin/node}" ${DIRECTOR_FLAGS} ${project}) || exit 1; else f=; echo "no director-flags.mjs in this VM (its image predates AGC-S5): the account's model and effort; settings.json's directorModel, directorEffort, taskModel and taskEffort need a newer image (this VM's loop refuses them as unknown keys)"; fi`;
+  `if [ -f ${DIRECTOR_FLAGS} ]; then f=$("\${NBS_NODE:-/opt/nbs/node/bin/node}" ${DIRECTOR_FLAGS} ${project}) || exit 1; else f=; echo "${OLDER_VM_NOTE}"; fi`;
 
 // CMD-R12: a stop request or answer left by a clean stop cut off midway would stop the new director at once: removed.
 // CMD-R15: with the loop service, its unit enabled (it runs until stopped, across reboots of the VM) and started.

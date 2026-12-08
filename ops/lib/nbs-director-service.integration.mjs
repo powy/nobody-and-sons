@@ -335,3 +335,12 @@ test("AGC-R9, DIR-D9: nbs start on a VM with the loop service refuses invalid se
   assert.equal(ok.status, 0, ok.stderr);
   assert.match(readFileSync(join(home, "systemctl.calls"), "utf8"), /--user enable --now nbs-director@shop\.service/);
 });
+
+test("AGC-R9: nbs start on an older VM with the loop service and no helper enables it, saying the new keys need a newer image", () => {
+  const home = startHome("start-service-old", { helper: false });
+  const script = planStartVm(shop, { repo: true, goals: true, director: false, branch: "main", clean: true, branches: [], service: true }).actions.find((action) => action.type === "startDirector").script;
+  const result = spawnSync("bash", ["-c", script], { encoding: "utf8", env: { ...env(home), NBS_NODE: process.execPath }, timeout: 30_000 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no director-flags\.mjs.*need a newer image/);
+  assert.match(readFileSync(join(home, "systemctl.calls"), "utf8"), /--user enable --now nbs-director@shop\.service/);
+});
