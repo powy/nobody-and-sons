@@ -1,6 +1,7 @@
 // Integration (IMG-R15, IMG-D5, IMG-D9): the kit's env-guard, unattended (a factory VM): what the user allowed there
 // (IMG-D9: global tool installs, corepack enable, package-manager config, Node version managers) goes through; every
-// other "ask" (a URL, git, a file or a custom registry or index, a downloaded script piped into a shell) is "deny".
+// other "ask" (a URL, git or a custom registry or index, a downloaded script piped into a shell; a file: source, the
+// guard's existing rule, kept by the agent) is "deny".
 // Prerequisite: node. Run: node --test kit/agent-setup/tests/env-guard.integration.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -43,6 +44,25 @@ const STILL_ASKED = [
   "pipx install https://x.invalid/black.tar.gz",
   "npm install https://x.invalid/pkg.tgz",
   "pnpm config set @scope:registry https://x.invalid",
+  // From the arbiter (IMG-D9 gate): a source named through a flag, a key=value, a variable in front, or a mirror.
+  "uv tool install --from=git+https://x.invalid/tool tool",
+  "uv tool install --from git+https://x.invalid/tool tool",
+  "uv tool install --with=https://x.invalid/extra.tar.gz ruff",
+  "uv tool install --default-index https://x.invalid/simple ruff",
+  "uv tool install file:///tmp/x.whl",
+  "pipx install --index-url https://x.invalid/simple black",
+  "pipx install --spec git+https://x.invalid/black black",
+  "pipx inject black git+https://x.invalid/isort",
+  "pipx upgrade --pip-args='--index-url https://x.invalid/simple' black",
+  "UV_INDEX_URL=https://x.invalid/simple uv tool install ruff",
+  "UV_DEFAULT_INDEX=https://x.invalid/simple uv tool install ruff",
+  "PIP_INDEX_URL=https://x.invalid/simple pipx install black",
+  "NVM_NODEJS_ORG_MIRROR=https://x.invalid nvm install 22",
+  "npm set registry=https://x.invalid",
+  "npm config set @scope:registry=https://x.invalid",
+  "yarn config set npmRegistryServer https://x.invalid",
+  "fnm install --node-dist-mirror https://x.invalid 22",
+  "volta install https://x.invalid/tool.tgz",
 ];
 const ASKS = [...ALLOWED_IN_VM, ...STILL_ASKED];
 
@@ -79,7 +99,7 @@ test("unattended changes nothing else: denials stay denials, allowed commands sa
 });
 
 test("IMG-D9: global Node installs, sudo and the global Python stay denied unattended", () => {
-  for (const command of ["npm install -g left-pad", "sudo npm install left-pad", "pip install --user requests", "uv pip install --system requests"]) {
+  for (const command of ["npm install -g left-pad", "sudo npm install left-pad", "pip install --user requests", "uv pip install --system requests", "sudo pipx install black", "sudo uv tool install ruff"]) {
     assert.equal(guard(command, { unattended: "1" }).hookSpecificOutput.permissionDecision, "deny", command);
   }
 });
