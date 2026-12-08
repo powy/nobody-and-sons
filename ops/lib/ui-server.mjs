@@ -9,7 +9,7 @@ import { homedir } from "node:os";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { quietly } from "./host.mjs";
-import { NODE_BIN, projectPaths } from "./layout.mjs";
+import { NODE_BIN, workspacePaths } from "./layout.mjs";
 import { observeBaseImage, observeDomain } from "./nbs-vm.mjs";
 import { parseMemAvailableKiB } from "./nbs-vm-plan.mjs";
 import {
@@ -177,7 +177,7 @@ const readFacts = (config) => {
       github: `${project.owner}/${project.repo}`,
       memoryGiB: project.vm.memoryGiB,
       ...observeDomain(vmName(project.name)),
-      ...readBareBranches(projectPaths(config.root, project.name).bareRepo),
+      ...readBareBranches(workspacePaths(config, project.name).mailbox),
     })),
   };
 };
