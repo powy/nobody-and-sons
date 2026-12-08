@@ -7,7 +7,7 @@ import { DEFAULT_UI_PORT } from "./ui.mjs";
 export const USAGE = [
   "Usage: node ops/nbs.mjs <command> [--host <name>] [--dry-run]",
   "  factory init|update                      set up or update the factory on this machine (install-host, vm-firewall, base image)",
-  "  project init|update <owner/repo|name>    set up or update a project (add-project, create-vm, authorize-vm, provision-vm)",
+  "  project init|update <owner/repo|name>    set up or update a project (add-project, create-vm, authorize-vm, vm-log-key, provision-vm)",
   "  start <project>                          start the work: the VM (if memory allows), main updated, the director",
   "  stop <project>                           stop the work: the director, its branches pushed to the host, logs pulled, VM shut down",
   "  ui [--port <n>]                          the interface on http://127.8.7.38:<n> (default 8738): every project's state",
@@ -177,4 +177,5 @@ export const projectFor = (config, target) => {
  * The manual steps (token files, the Claude login) are printed by the scripts themselves.
  * @param {{name: string}} project
  */
-export const projectSteps = (project) => ["add-project", "create-vm", "authorize-vm", "provision-vm"].map((step) => ({ step, args: [project.name] }));
+// HRLY-R10: vm-log-key after create-vm (it copies the VM's pinned host key), before provision-vm (which authorizes it).
+export const projectSteps = (project) => ["add-project", "create-vm", "authorize-vm", "vm-log-key", "provision-vm"].map((step) => ({ step, args: [project.name] }));

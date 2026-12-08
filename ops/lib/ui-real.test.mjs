@@ -75,7 +75,11 @@ const where = { repoDir: "/r", userNode: "/usr/bin/node", factoryNode: "/opt/nbs
 test("UI-R8: the terminal lines: first the one nbs line that runs every step in order, then the sudo lines of the root steps", () => {
   const lines = terminalLines(dry({ action: "project-update", target: "shop" }), { ...where, hostName: "box" });
   assert.equal(lines.nbsLine, "node /r/ops/nbs.mjs project update shop --host box");
-  assert.deepEqual(lines.sudoLines, ["sudo /opt/nbs/node/bin/node /r/ops/add-project.mjs shop --host box", "sudo /opt/nbs/node/bin/node /r/ops/authorize-vm.mjs shop --host box"]);
+  assert.deepEqual(lines.sudoLines, [
+    "sudo /opt/nbs/node/bin/node /r/ops/add-project.mjs shop --host box",
+    "sudo /opt/nbs/node/bin/node /r/ops/authorize-vm.mjs shop --host box",
+    "sudo /opt/nbs/node/bin/node /r/ops/vm-log-key.mjs shop --host box",
+  ]);
 });
 
 test("UI-R8: factory update's root steps, the firewall without --host as the script takes none", () => {
