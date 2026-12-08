@@ -188,3 +188,36 @@ test("DIR-R2: a window whose reset has passed counts from zero: its old numbers 
   const decision = gateDecision(DEFAULT_SETTINGS, quotaEvent, at(weekStart + 2 * DAY));
   assert.equal(decision.go, true);
 });
+
+// Seen since 2026-12-08 06:05 UTC: with no 5-hour window open, the event carries the weekly window alone.
+const weekOnly = (seven, status = "allowed") => ({
+  status,
+  resetsAt: 1797278400,
+  rateLimitType: "seven_day",
+  unifiedWindows: { seven_day: { utilization: seven, resetsAt: 1797278400, status } },
+});
+
+test("DIR-R2: an event with the weekly window alone is read: no 5-hour window open, 0 % used, its reset already passed", () => {
+  const found = lastRateLimitEvent(line(weekOnly(0.07), "2026-12-08T06:23:05.895Z"), new Date());
+  assert.deepEqual(found, {
+    status: "allowed",
+    fiveHour: { usedPercent: 0, resetsAt: Math.floor(Date.parse("2026-12-08T06:23:05.895Z") / 1000), status: "allowed" },
+    week: { usedPercent: 7, resetsAt: 1797278400, status: "allowed" },
+    observedAt: new Date("2026-12-08T06:23:05.895Z"),
+  });
+});
+
+test("DIR-R2: an event with the weekly window alone still lets the weekly limits decide", () => {
+  const now = new Date("2026-12-08T06:30:00Z");
+  const read = (seven, status) => lastRateLimitEvent(line(weekOnly(seven, status), "2026-12-08T06:23:05.895Z"), now);
+  const settings = { ...DEFAULT_SETTINGS, quota: { ...DEFAULT_SETTINGS.quota, weeklyPacePercentPerDay: 100 } };
+  assert.equal(gateDecision(settings, read(0.1), now).go, true);
+  assert.ok(gateDecision(settings, read(0.85), now).holds.some((hold) => hold.limit === "week"));
+  const refused = gateDecision(settings, read(0.1, "rejected"), now);
+  assert.deepEqual(refused.holds, [{ limit: "subscription", status: "rejected", freesAt: new Date(1797278400 * 1000) }]);
+});
+
+test("DIR-R2: an event with the 5-hour window alone still gives nothing (the week can't be judged)", () => {
+  const fiveOnly = { status: "allowed", unifiedWindows: { five_hour: { utilization: 0.1, resetsAt: 1796718600 } } };
+  assert.equal(lastRateLimitEvent(line(fiveOnly, "2026-12-08T06:23:05.895Z"), new Date()), undefined);
+});
