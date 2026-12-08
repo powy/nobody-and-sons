@@ -10,6 +10,9 @@ import { hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { FACTORY, NODE_BIN, oldLayoutNote, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
+import { lockPool } from "./lib/image-pool.mjs";
+import { planProjectRemove, recheckResult, runRemoveActions } from "./lib/project-remove-plan.mjs";
+import { applyRemoveAction, observeRemove } from "./lib/project-remove.mjs";
 import { hasMainRef } from "./lib/add-project-plan.mjs";
 import { USAGE, baseImageDecision, declaredProject, mainDecision, factorySteps, parseCommandLine, projectFor, projectSteps, rootRefusal } from "./lib/nbs-plan.mjs";
 import { runSteps } from "./lib/nbs-run.mjs";
@@ -32,7 +35,7 @@ import {
   stopOutputShown,
   wrapUpReport,
 } from "./lib/nbs-vm-plan.mjs";
-import { formatPlan } from "./lib/plan.mjs";
+import { describeAction, formatPlan } from "./lib/plan.mjs";
 import { applyPlan, readAccounts, readPlainFile } from "./lib/host.mjs";
 import { WRAPPERS } from "./lib/bundle-wrappers.mjs";
 import { runPr } from "./lib/pr-io.mjs";
@@ -376,6 +379,15 @@ const main = async () => {
     const work = { start: startWork, stop: stopWork, director: directorWork }[commandLine.command];
     return work(loaded.config, found.project, { action: commandLine.action, stopAt: commandLine.stopAt, cancel: commandLine.cancel, dryRun, hostName, host });
   }
+  // PRN-R11: a declared project only (CMD-R6's address form would plan a new one).
+  if (commandLine.command === "project" && commandLine.action === "remove") {
+    const found = declaredProject(loaded.config, commandLine.target);
+    if (!found.ok) {
+      console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
+      return 1;
+    }
+    return removeWork(loaded.config, found.project.name, { dryRun, hostName, host });
+  }
   // Each step is prepared when its turn comes: install-host may just have installed libvirt and the factory's Node.
   const prepare = (step) => () => {
     const invocation = stepInvocation(step, { repoDir, userNode: process.execPath, factoryNode: factoryNode(), host, dryRun });
@@ -429,6 +441,50 @@ const bundleAsFactory = (project) => () => {
   const words = ["sudo", "-u", FACTORY, wrapper, project];
   say(`+ ${shellLine(words)}`);
   return asFactory(words);
+};
+
+/** PRN-D17 (B2): the VM's logs and director files to the archive; a failure stops nbs project remove. */
+const pullLogsFor = (project, host) => {
+  const invocation = stepInvocation({ step: "pull-vm-logs", args: [project] }, { repoDir, userNode: process.execPath, factoryNode: null, host, dryRun: false });
+  say(formatCommand(invocation));
+  const result = spawnSync(invocation.command, invocation.args, { stdio: "inherit" });
+  return result.status === 0 ? { ok: true } : { ok: false, error: `pull-vm-logs ended with ${result.status ?? result.signal ?? result.error?.message}: nothing is removed until the logs are copied` };
+};
+
+// PRN-R11, PRN-D17: nbs project remove: the check (the VM over SSH, the mailbox through factory's bundle), the plan, and
+// a real run under the pool's lock that stops at the first failure, the check made again right before the destroy.
+const removeWork = (config, project, { dryRun, hostName, host }) => {
+  say(`nbs project remove ${project}: host ${hostName}${dryRun ? " (dry run: the VM and its files are kept; factory's bundle and your staging repo are refreshed to make the check)" : ""}`);
+  const factoryUid = usesWorkspaces(config) ? readAccounts().uid(FACTORY) : null;
+  if (factoryUid === undefined) {
+    console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
+    return 1;
+  }
+  const lock = dryRun || !usesWorkspaces(config) ? { ok: true } : lockPool(config.libvirtPool, "nbs project remove");
+  if (!lock.ok) {
+    console.error(`Cannot continue: ${lock.message}`);
+    return 1;
+  }
+  const options = { bundle: bundleAsFactory(project), factoryUid };
+  const observe = () => ({ ...observeRemove(config, project, options), hostFile: `config/hosts/${hostName}.json` });
+  const plan = planProjectRemove(project, observe());
+  console.log(formatPlan(`nbs project remove ${project}${dryRun ? " (dry run)" : ""}`, plan));
+  if (plan.stops.length) return 1;
+  if (dryRun) return 0;
+  const apply = (action) => {
+    say(`- ${describeAction(action)}`);
+    if (action.type === "pullLogs") return pullLogsFor(action.project, host);
+    if (action.type === "recheckRemove") return recheckResult(project, observe());
+    return applyRemoveAction(action);
+  };
+  const result = runRemoveActions(plan.actions, apply);
+  if (!result.ok) {
+    const touched = result.done.includes("destroyDomain");
+    console.error(`Cannot continue: ${result.error}${touched ? `\nDone before the failure: ${result.done.join(", ")}; the VM is stopped, so a new run would refuse: finish by hand what the plan above lists after it` : "\nNothing was removed."}`);
+    return 1;
+  }
+  say(`${vmName(project)} removed; its mailbox and archive are kept.`);
+  return 0;
 };
 
 // PRM-R6, R7: the meeting by hand; its reports under the user's ~/.local/state/nbs/meetings (PRM-Q5).

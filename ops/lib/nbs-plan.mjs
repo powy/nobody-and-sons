@@ -8,6 +8,7 @@ export const USAGE = [
   "Usage: node ops/nbs.mjs <command> [--host <name>] [--dry-run]",
   "  factory init|update                      set up or update the factory on this machine (install-host, vm-firewall, base image)",
   "  project init|update <owner/repo|name>    set up or update a project (add-project, create-vm, authorize-vm, vm-log-key, provision-vm)",
+  "  project remove <project>                 delete the VM and its disk files, only once the mailbox holds every branch of it (needs workspaces.root)",
   "  start <project>                          start the work: the VM (if memory allows), main updated, the director",
   "  stop <project>                           stop the work: the director (asked to wrap up first), its branches pushed to the host, logs pulled, VM shut down",
   "  director start|stop <project>            start the director in the running VM, or stop it cleanly (asked to wrap up first)",
@@ -26,7 +27,7 @@ export const USAGE = [
 // Each command: its action words (none for start), and what its one argument is (none for factory).
 const COMMANDS = {
   factory: { actions: ["init", "update"] },
-  project: { actions: ["init", "update"], target: "a GitHub address (owner/repo) or a project name" },
+  project: { actions: ["init", "update", "remove"], target: "a GitHub address (owner/repo) or a project name" },
   start: { target: "a project name" },
   stop: { target: "a project name" },
   // CMD-R11, CMD-R12: the director alone, in a running VM.

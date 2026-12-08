@@ -100,6 +100,14 @@ export const describeAction = (action) => {
       return `fix ${action.path}: ${action.from} → ${ownership(action)}`;
     case "addToGroup":
       return `add user ${action.user} to group ${action.group} (effective at their next login)`;
+    case "recheckRemove":
+      return `read ${action.name} and the mailbox again, and stop if anything changed the verdict (nbs project remove's check, right before the destroy)`;
+    case "destroyDomain":
+      return `stop ${action.name} at once (its check passed): virsh destroy ${action.name}`;
+    case "undefineDomain":
+      return `remove the VM ${action.name} from libvirt (its disks are removed below, by name): virsh undefine ${action.name}`;
+    case "removeVmFile":
+      return action.recursive ? `remove the folder ${action.path} and its contents` : `remove ${action.path}`;
     case "enableLinger":
       return `let ${action.user}'s user timers run while logged out (PRN-R12): loginctl enable-linger ${action.user}`;
     case "writeUserUnit":
