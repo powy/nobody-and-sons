@@ -6,7 +6,7 @@ import { emptyPlan, gib } from "./plan.mjs";
 import { factoryPaths, instanceFolder, usesWorkspaces, workspacePaths } from "./layout.mjs";
 
 /** The targets prune knows, in the order it runs them (PRN-R2). */
-export const TARGETS = ["base-images", "ui-runs"];
+export const TARGETS = ["base-images", "ui-runs", "removed-vms"];
 
 /** The actions that remove files: each has the paths it removes and their bytes. */
 const REMOVALS = new Set(["removeImageFiles", "removeRunLogs"]);

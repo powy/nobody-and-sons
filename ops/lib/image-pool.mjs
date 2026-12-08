@@ -84,6 +84,30 @@ export const observePoolFolder = (pool, poolPath) => {
   return { pool, poolPath: realPool, entries, ...backingOfPoolDisks(realPool, entries) };
 };
 
+/**
+ * PRN-R6: what the removed-vms target needs: the pool folder's entries with their size and last change (real paths),
+ * libvirt's domains and every disk file they use; domainsError when libvirt can't be read.
+ */
+/** PRN-R6: the pool folder's entries (real path), each with its size on disk and its last change (a folder: its own). */
+export const observePoolFiles = (poolPath) => {
+  const realPool = resolved(poolPath);
+  const entries = readdirSync(realPool)
+    .sort()
+    .map((name) => ({ name, bytes: diskBytes(join(realPool, name)), mtimeMs: lstatSync(join(realPool, name)).mtimeMs }));
+  return { poolPath: realPool, entries };
+};
+
+export const observeRemovedVms = (poolPath) => {
+  const { poolPath: realPool, entries } = observePoolFiles(poolPath);
+  try {
+    const domains = virshText("list", "--all", "--name").split("\n").map((line) => line.trim()).filter(Boolean);
+    const domainDisks = domains.flatMap((name) => parseDomainDisks(virshText("domblklist", name, "--details")).files.map(resolved));
+    return { poolPath: realPool, entries, domains, domainDisks };
+  } catch (error) {
+    return { poolPath: realPool, entries, domainsError: firstLine(error) };
+  }
+};
+
 /** observePoolFolder, plus every libvirt domain's disks and the builds in progress (IMG-R17). */
 export const observePrune = (pool, poolPath) => {
   const folder = observePoolFolder(pool, poolPath);
