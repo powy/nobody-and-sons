@@ -76,13 +76,13 @@ Feature flag: none (the timer is installed only by a real `install-host` run, wh
 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| HRLY-S1 | `ops/hourly.mjs`: the pass, the lock, `to-review.md` from the mailboxes | HRLY-R1–R4 | usable alone: run by hand as `factory` | branch `feat/hourly-review-queue` | none | reviewed (1 round + arbiter triage); test-host chain 18/18 |
-| HRLY-S2 | `install-host` installs the engine copy, the service and the timer | HRLY-R5, D4 | usable alone: the pass of S1, hourly | branch `feat/hourly-timer` | none | reviewed (1 round + arbiter triage); test-host chain 18/18 |
-| HRLY-S5 | `ops/vm-log-key.mjs`: the per-VM key, run by `install-host` | HRLY-R8 | usable alone: keys made, nothing uses them yet | branch `feat/hourly-vm-log-key` | | reviewed (2 rounds + arbiter) |
-| HRLY-S6 | `provision-vm` authorizes the key behind `nbs-log-serve` | HRLY-R9 | usable alone: a read-only access nothing uses yet | branch `feat/hourly-vm-log-access` | | reviewed (2 rounds + arbiter); test-host chain 22/22 |
+| HRLY-S1 | `ops/hourly.mjs`: the pass, the lock, `to-review.md` from the mailboxes | HRLY-R1–R4 | usable alone: run by hand as `factory` | #32 | none | merged; reviewed (1 round + arbiter triage); test-host chain 18/18 |
+| HRLY-S2 | `install-host` installs the engine copy, the service and the timer | HRLY-R5, D4 | usable alone: the pass of S1, hourly | #33 | none | merged; reviewed (1 round + arbiter triage); test-host chain 18/18 |
+| HRLY-S5 | `ops/vm-log-key.mjs`: the per-VM key, run by `install-host` | HRLY-R8 | usable alone: keys made, nothing uses them yet | #34 | | merged; reviewed (2 rounds + arbiter) |
+| HRLY-S6 | `provision-vm` authorizes the key behind `nbs-log-serve` | HRLY-R9 | usable alone: a read-only access nothing uses yet | #35 | | merged; reviewed (2 rounds + arbiter); test-host chain 22/22 |
 | HRLY-S7 | `nbs` and the interface run `vm-log-key` | HRLY-R10 | usable alone | | | todo |
-| HRLY-S3 | Copy from the VMs as `factory` | HRLY-R6, D9, D10 | usable alone: the hourly pass copies | branch `feat/hourly-log-copy` (from S6) | | reviewed (2 rounds + arbiter) |
-| HRLY-S4 | ccusage | HRLY-R7, D11 | after S3 | branch `feat/hourly-usage` (from S3) | | reviewed (1 round + arbiter) |
+| HRLY-S3 | Copy from the VMs as `factory` | HRLY-R6, D9, D10 | usable alone: the hourly pass copies | #36 | | merged; reviewed (2 rounds + arbiter) |
+| HRLY-S4 | ccusage | HRLY-R7, D11 | after S3 | #37 | | merged; reviewed (1 round + arbiter) |
 
 ### Slicing rationale
 S1 is the pass with what needs no new access: the mailboxes are `factory`'s already, so it is useful alone (the user's review queue) and testable in the host copy without a VM. S2 schedules it: a separate change to `install-host`, the one script that writes systemd units. S3 needed HRLY-Q1's answer, a security choice left to the user: answered, it adds three slices built before S3 (IDs are never renumbered, hence S5 to S7 before S3): the key on the host (S5), its authorization in the VM (S6), and the user's commands (S7, on the CMD stack). S4 needs S3's copy.
