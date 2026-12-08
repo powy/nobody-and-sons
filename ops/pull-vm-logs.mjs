@@ -57,13 +57,21 @@ const observeDest = (path, explicit) => ({
 });
 
 // Free bytes in the filesystem that will hold path (its nearest existing parent), or null when unknown.
-const freeBytes = (path) => {
-  const existing = (candidate) => (existsSync(candidate) || candidate === dirname(candidate) ? candidate : existing(dirname(candidate)));
-  return quietly(() => {
+// The nearest folder that exists, from `path` up (the destination may not exist yet).
+const existing = (candidate) => (existsSync(candidate) || candidate === dirname(candidate) ? candidate : existing(dirname(candidate)));
+
+const freeBytes = (path) =>
+  quietly(() => {
     const stats = statfsSync(existing(path));
     return stats.bavail * stats.bsize;
   }, null);
-};
+
+/** VM-D9: free inodes where the copy lands, or null (unread, or btrfs: no fixed count). */
+const freeInodes = (path) =>
+  quietly(() => {
+    const stats = statfsSync(existing(path));
+    return stats.files > 0 ? { free: stats.ffree, total: stats.files } : null;
+  }, null);
 
 const observe = (config, commandLine, stamp) => {
   const name = vmName(commandLine.project);
@@ -83,6 +91,7 @@ const observe = (config, commandLine, stamp) => {
     userKeyUsable: userKeyUsable(USER_KEY, commands),
     dest: observeDest(destPath, Boolean(commandLine.dest)),
     freeBytes: freeBytes(destPath),
+    freeInodes: freeInodes(destPath),
     historyPath: historyDir(destPath, stamp),
     historyExists: existsSync(historyDir(destPath, stamp)),
     existingDirs: pullSources(commandLine.project)
