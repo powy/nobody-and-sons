@@ -76,6 +76,7 @@ test("IMG-R4: the manifest records every pinned version and the repo commit", ()
     codex: { version: "0.174.0", sha256: "1".repeat(64) },
     uv: { version: "0.13.13" },
     kit: { tree: "0123456789abcdef0123456789abcdef01234567" },
+    git: { name: "nbs agent", email: "agent@nbs.invalid" },
     repo: { commit: "abc123", uncommittedChanges: false },
   });
 });
