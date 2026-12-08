@@ -58,3 +58,20 @@ test("WS-R7: an argument not ending in .git is still the old layout's root (exis
   assert.deepEqual(gateDecision("git-receive-pack '/srv/nbs/shop.git'", "shop", "/srv/nbs"), { ok: true, command: "git-receive-pack '/srv/nbs/shop.git'" });
   assert.equal(gateDecision(`git-receive-pack '${mailbox}'`, "shop", "/srv/nbs").ok, false);
 });
+
+test("WS-R7: with the mailbox's path, look-alike paths are refused", () => {
+  for (const path of [`${mailbox}x`, `${mailbox}.evil`, `/${mailbox}`, "shop-ws/development-buffer.git", `~${mailbox}`, mailbox.replace(".git", ""), mailbox.replace("/shop-ws/", "/shop-ws//")]) {
+    assert.equal(gateDecision(`git-receive-pack '${path}'`, "shop", mailbox).ok, false, path);
+  }
+});
+
+test("WS-R7: a .git argument that is not an absolute path of plain segments is refused, whatever the request", () => {
+  for (const argument of ["relative.git", "/a/../b.git", "/a//b.git", "/a/./b.git", "/a b/c.git"]) {
+    const decision = gateDecision(`git-receive-pack '${argument}'`, "shop", argument);
+    assert.equal(decision.ok, false, argument);
+  }
+});
+
+test("WS-R7: an invalid project is refused in the new form too", () => {
+  assert.equal(gateDecision(`git-receive-pack '${mailbox}'`, "../x", mailbox).ok, false);
+});

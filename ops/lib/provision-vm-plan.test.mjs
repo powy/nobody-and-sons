@@ -671,3 +671,18 @@ test("WS-R10, WS-S3a: without the setting, the old-layout URL is today's and not
   const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "", kit: true } });
   assert.deepEqual(types(plan), ["checkClaude"]);
 });
+
+test("WS-R10, WS-S3a: only the exact old-layout URL is rewritten: near-misses stop with the usual message", () => {
+  for (const origin of ["nbs-host:/srv/nbs/shop.git/", "nbs-host:/srv/nbs//shop.git", "nbs-host:/srv/nbs/shop", "other:/srv/nbs/shop.git"]) {
+    const plan = planProvisionVm(moved, { ...facts, probe: { ...freshVm, repo: true, origin } });
+    assert.deepEqual(plan.actions, [], origin);
+    assert.match(plan.stops.join("\n"), new RegExp(`not ${newUrl.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}: move it away by hand`), origin);
+  }
+});
+
+test("WS-R10, WS-S3a: the origin's change is described in the printed plan with both URLs", () => {
+  const plan = planProvisionVm(moved, { ...facts, probe: { ...freshVm, repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "ssh-ed25519 AAAAC3NzaHostKey", kit: true } });
+  const text = describeAction(plan.actions.find((action) => action.type === "setOrigin"));
+  assert.match(text, /nbs-host:\/srv\/nbs\/shop\.git/);
+  assert.match(text, /development-buffer\.git/);
+});

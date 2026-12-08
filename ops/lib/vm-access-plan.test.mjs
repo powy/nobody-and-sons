@@ -175,3 +175,18 @@ test("WS-R7, WS-S3a: a mailbox path that can't be written in a forced command st
   assert.deepEqual(plan.actions, []);
   assert.ok(plan.stops.some((stop) => stop.includes("forced command")));
 });
+
+test("WS-R7, WS-S3a: with the setting, a second run finds the mailbox line and plans nothing", () => {
+  const plan = planAuthorizeVm(moved, { ...authorizeFacts, authorizedKeys: `restrict,command="git-gate shop ${mailbox}" ${PUSH_KEY}\n` });
+  assert.deepEqual([plan.stops, plan.actions], [[], []]);
+});
+
+test("WS-R7, WS-S3a: the old-layout line's stop names the key's other restriction and says to fix it by hand or migrate", () => {
+  const plan = planAuthorizeVm(moved, { ...authorizeFacts, authorizedKeys: `${authorizedKeyLine("shop", "/srv/nbs", PUSH_KEY)}\n` });
+  assert.match(plan.stops.join("\n"), /already in .*authorized_keys.*(by hand|migrat)/);
+});
+
+test("WS-R3, WS-S3a: with the setting, the images' pool is not read: its error doesn't stop authorize-vm", () => {
+  const plan = planAuthorizeVm(moved, { ...authorizeFacts, poolError: "not found or not readable" });
+  assert.deepEqual(plan.stops, []);
+});
