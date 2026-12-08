@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { approvalLines, batchOrder } from "./pr-batch-plan.mjs";
+import { approvalLines, approved, batchOrder, terminalRefusal } from "./pr-batch-plan.mjs";
 
 // PRM-D15 (by: user, 2026-12-08): nbs pr asks one approval for a whole batch, after showing branches, titles, bases and
 // order. PRM-D16: the bases and the order.
@@ -41,4 +41,18 @@ test("PRM-D15: the approval shows every branch, numbered in order, with its titl
   assert.match(text, /fix\/c: already in main, nothing to send/);
   assert.match(lines.at(-1), /2 branches.*GitHub.*\?/);
   assert.equal(lines.filter((line) => line.endsWith("?")).length, 1);
+});
+
+test("PRM-D16: two branches at the same tip, or one built on two unrelated branches of the batch: stopped, both named", () => {
+  const same = batchOrder([{ name: "feat/a", ancestors: ["feat/b"] }, { name: "feat/b", ancestors: ["feat/a"] }]);
+  assert.match(same.error, /feat\/a.*feat\/b|feat\/b.*feat\/a/);
+  const two = batchOrder([{ name: "feat/a", ancestors: [] }, { name: "feat/b", ancestors: [] }, { name: "feat/c", ancestors: ["feat/a", "feat/b"] }]);
+  assert.match(two.error, /feat\/c.*feat\/a.*feat\/b/);
+});
+
+test("PRM-D15: only y or yes approves (spaces and case ignored); no terminal, no approval", () => {
+  for (const answer of ["y", "yes", " YES ", "Y\n"]) assert.equal(approved(answer), true, answer);
+  for (const answer of ["", "n", "no", "yess", "ye s", undefined, null]) assert.equal(approved(answer), false, String(answer));
+  assert.match(terminalRefusal(false), /terminal.*nothing was pushed/);
+  assert.equal(terminalRefusal(true), null);
 });

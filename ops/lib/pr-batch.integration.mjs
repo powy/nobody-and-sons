@@ -6,12 +6,11 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkoutPath, workspacePaths } from "./layout.mjs";
 import { bundleBranches } from "./bundle-wrappers-io.mjs";
-import { runPr } from "./pr-io.mjs";
 import { runBatch } from "./pr-batch-io.mjs";
 
 let scratch;
@@ -87,8 +86,6 @@ const fresh = () => {
 };
 
 const creates = (p) => calls(p.tools).filter((call) => call.args[1] === "create");
-const setPrs = (p, prs) => writeFileSync(join(p.tools, "prs.json"), JSON.stringify(prs));
-const syncOptions = (p) => ({ dryRun: false, take: () => takeMain(config, p.project), say: () => {} });
 
 /** A second branch from main in the mailbox, or on top of another branch (a stack). */
 const addBranch = (p, name, from, subjects) => {
@@ -107,9 +104,12 @@ test("PRM-D15: two branches: shown together, one approval, both pushed and their
   const p = fresh();
   addBranch(p, "fix/menu", "main", ["fix(menu): the typo"]);
   const user = answering(true);
-  const result = runBatch(config, p.project, ["feat/cart", "fix/menu"], { ...p.options, confirm: user.confirm });
+  let bundled = 0;
+  const bundle = () => ((bundled += 1), p.options.bundle());
+  const result = runBatch(config, p.project, ["feat/cart", "fix/menu"], { ...p.options, bundle, confirm: user.confirm });
   assert.equal(result.ok, true, result.error);
   assert.equal(user.asked.length, 1);
+  assert.equal(bundled, 1, "one bundle (one sudo password) for the whole batch");
   const shown = user.asked[0].join("\n");
   assert.match(shown, /1\. feat\/cart → main: feat\(cart\): add the cart/);
   assert.match(shown, /2\. fix\/menu → main: fix\(menu\): the typo/);
@@ -195,7 +195,6 @@ test("PRM-D16: a failure partway stops the rest and says which branches went", (
   git(other, "checkout", "-q", "-b", "fix/menu");
   git(other, "commit", "-q", "--allow-empty", "-m", "someone else");
   git(other, "push", "-q", "origin", "fix/menu");
-  git(p.checkout, "fetch", "-q", "origin", "fix/menu:fix/menu");
   const result = runBatch(config, p.project, ["feat/cart", "fix/menu"], { ...p.options, confirm: answering(true).confirm });
   assert.equal(result.ok, false);
   assert.match(result.error, /fix\/menu/);
@@ -217,4 +216,64 @@ test("PRM-R9: the batch's dry run says each branch's steps and the single questi
   assert.match(text, /feat\/cart/);
   assert.match(text, /fix\/menu/);
   assert.match(text, /one approval/);
+});
+
+test("PRM-D16: the checkout's own branch diverged from the mailbox's: the batch stops before the question", () => {
+  const p = fresh();
+  addBranch(p, "fix/menu", "main", ["fix(menu): the typo"]);
+  const other = join(scratch, `other-${p.project}`);
+  git(scratch, "clone", "-q", p.origin, other);
+  git(other, "checkout", "-q", "-b", "fix/menu");
+  git(other, "commit", "-q", "--allow-empty", "-m", "someone else");
+  git(other, "push", "-q", "origin", "fix/menu");
+  git(p.checkout, "fetch", "-q", "origin", "fix/menu:fix/menu");
+  const user = answering(true);
+  const result = runBatch(config, p.project, ["feat/cart", "fix/menu"], { ...p.options, confirm: user.confirm });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /fix\/menu/);
+  assert.equal(user.asked.length, 0);
+  assert.equal(maybeRef(p.origin, "refs/heads/feat/cart"), null);
+  assert.equal(creates(p).length, 0);
+});
+
+test("PRM-D15: what is pushed is what was approved, even if the mailbox moves during the question", () => {
+  const p = fresh();
+  const approvedTip = ref(p.paths.mailbox, "refs/heads/feat/cart");
+  const confirm = () => {
+    git(p.seed, "checkout", "-q", "feat/cart");
+    git(p.seed, "commit", "-q", "--allow-empty", "-m", "feat(cart): after the question");
+    git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart");
+    return true;
+  };
+  assert.equal(runBatch(config, p.project, ["feat/cart"], { ...p.options, confirm }).ok, true);
+  assert.equal(ref(p.origin, "refs/heads/feat/cart"), approvedTip);
+});
+
+test("PRM-D16: a branch the mailbox doesn't have stops the batch before the question; a name given twice counts once", () => {
+  const p = fresh();
+  const user = answering(true);
+  const result = runBatch(config, p.project, ["feat/cart", "feat/nothere"], { ...p.options, confirm: user.confirm });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /feat\/nothere/);
+  assert.equal(user.asked.length, 0);
+  const twice = answering(true);
+  assert.equal(runBatch(config, p.project, ["feat/cart", "feat/cart"], { ...p.options, confirm: twice.confirm }).ok, true);
+  assert.equal(twice.asked[0].filter((line) => /feat\/cart →/.test(line)).length, 1);
+  assert.equal(creates(p).length, 1);
+});
+
+test("PRM-D16: a branch sharing commits with another not yet in main, but not built on its tip, stops the batch", () => {
+  const p = fresh();
+  // feat/menu built on an older feat/cart; feat/cart got a fix since.
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  addBranch(p, "feat/cart", "feat/cart", []);
+  git(p.seed, "checkout", "-q", "feat/cart");
+  git(p.seed, "commit", "-q", "--allow-empty", "-m", "fix(cart): later");
+  git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart");
+  const user = answering(true);
+  const result = runBatch(config, p.project, ["feat/cart", "feat/menu"], { ...p.options, confirm: user.confirm });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /feat\/menu.*feat\/cart|feat\/cart.*feat\/menu/);
+  assert.equal(user.asked.length, 0);
+  assert.equal(creates(p).length, 0);
 });
