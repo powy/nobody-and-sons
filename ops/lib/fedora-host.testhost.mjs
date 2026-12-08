@@ -126,6 +126,12 @@ const takeLock = () => {
     const stale = `${LOCK}.stale.${process.pid}`;
     try {
       renameSync(LOCK, stale);
+      // Another run may have put its own lock in place since the pid was read: that one is put back.
+      if (Number(readFileSync(join(stale, "pid"), "utf8").trim()) !== holder) {
+        renameSync(stale, LOCK);
+        rmSync(mine, { recursive: true, force: true });
+        assert.fail(`${LOCK} was just taken by another Fedora run`);
+      }
       rmSync(stale, { recursive: true, force: true });
     } catch (error) {
       if (error.code !== "ENOENT") throw error; // another run took it over first: the next attempt sees its lock
