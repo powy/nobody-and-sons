@@ -265,3 +265,23 @@ step("LNX-R2 on Fedora: install-host plans the missing packages with dnf, under 
   const after = dryRun();
   assert.doesNotMatch(after.stdout, /install with dnf|missing commands/, `${after.stdout}\n${after.stderr}`);
 }, { timeout: 30 * MINUTE });
+
+// LNX-R3 on Fedora: the firewall's unit required by the separate daemons. libvirt's default network, its sockets and
+// nftables are set up by the test (LNX-S4b makes install-host do it).
+step("LNX-R3 on Fedora: vm-firewall's unit is ordered before and required by virtqemud and virtnetworkd, and loaded", () => {
+  assertRan(inVm("sudo dnf install -y libvirt-daemon-config-network libvirt-daemon-config-nwfilter nftables", { timeout: 20 * MINUTE }), "libvirt's network and nftables");
+  assertRan(inVm("sudo systemctl enable --now virtqemud.socket virtnetworkd.socket virtnwfilterd.socket && (sudo virsh --connect qemu:///system net-start default || true) && sudo virsh --connect qemu:///system net-info default"), "libvirt's default network");
+  const profile = dryRun();
+  assert.match(profile.stdout, /libvirt as separate daemons/, profile.stdout);
+  assertRan(inVm("sudo ./node nbs/ops/vm-firewall.mjs"), "vm-firewall");
+  const shown = inVm("systemctl show --property=RequiredBy --property=Before --property=ActiveState nbs-vm-firewall.service");
+  assertRan(shown, "systemctl show");
+  const requiredBy = /^RequiredBy=(.*)$/m.exec(shown.stdout)?.[1].split(/\s+/) ?? [];
+  const before = /^Before=(.*)$/m.exec(shown.stdout)?.[1].split(/\s+/) ?? [];
+  for (const daemon of ["virtqemud.service", "virtnetworkd.service"]) {
+    assert.ok(requiredBy.includes(daemon), `not required by ${daemon}:\n${shown.stdout}`);
+    assert.ok(before.includes(daemon), `not ordered before ${daemon}:\n${shown.stdout}`);
+  }
+  assert.match(shown.stdout, /^ActiveState=active$/m);
+  assertRan(inVm("sudo nft list table inet nbs_vm"), "the factory's table loaded");
+}, { timeout: 30 * MINUTE });

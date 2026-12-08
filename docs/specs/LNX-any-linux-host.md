@@ -116,6 +116,7 @@ Every host script was read.
   - **S6 (runbook):** apt-get installs Recommends (`virtinst` may bring desktop packages on a headless host).
   - **In S3 itself:** a RHEL-like host's `dnf` (ID_LIKE with rhel) gets no Fedora names: the plan stops with the commands. An ostree-booted system never gets `dnf`. Any package manager other than `apt-get` and `dnf` is refused when applying.
   ADR: none.
+- LNX-D9 (by: agent, to confirm): LNX-D8's S4 items get their own slice, LNX-S4b (after S4): libvirt's `default` network and `clean-traffic` filter checked as facts and brought on Fedora, the daemons' sockets enabled, libvirt's units read rather than its binaries, and `create-vm`'s other commands (`ebtables`, `iptables`, the ssh tools). S4 stays LNX-R3 alone, so each PR stays small; until S4b, the Fedora test sets the network up itself. ADR: none.
 - LNX-D5 (by: agent, to confirm): LNX-S1 and LNX-S2 build from `main`: they read facts and add a test file. The slices that change install-host's actions build on the top of the WS stack (`feat/ws-migrate-run`), or from `main` once it is merged. ADR: none.
 
 ## Rejected alternatives
@@ -129,6 +130,7 @@ Every host script was read.
 | LNX-S2 | The Fedora test environment; its first check: the facts on Fedora | LNX-R7 (first part) | Usable alone: an opt-in test file | the facts | done (`test/fedora-host`) |
 | LNX-S3 | Packages: the commands completed, `dnf` with Fedora's names, `rpm-ostree` stops with its line | LNX-R2 | Usable alone: Debian hosts get only the added commands | `install-host`'s packages through `dnf` | done (`feat/host-packages`) |
 | LNX-S4 | The firewall fail-closed with either daemon layout | LNX-R3 | Usable alone: `libvirtd` hosts unchanged | the unit required by `virtqemud` and `virtnetworkd` | todo (LNX-D5) |
+| LNX-S4b | libvirt's network, filter and units on Fedora, and `create-vm`'s other commands (LNX-D8, LNX-D9) | LNX-R2, LNX-R3 | Usable alone: Debian hosts already have them | `install-host` brings the network and the filter; the Fedora test no longer sets them up | todo |
 | LNX-S5 | The SSH server: an SSH server in use left alone on every family, and `sshd.service` hosts | LNX-R4, R5 | Usable alone: a host with `10-nbs.conf` is unchanged | `sshd -T`'s values, the unit's drop-in, a connection on the bridge address; `install-host`'s real run on Fedora, its `dnf` install included (LNX-D7) | todo (LNX-D5) |
 | LNX-S6 | SELinux labels for `factory`'s `.ssh`; the runbook | LNX-R6, R8 | Usable alone: no change where SELinux isn't enforcing | the labels, key login as `factory`, and the push through the gate from the namespace | todo (LNX-D5) |
 
