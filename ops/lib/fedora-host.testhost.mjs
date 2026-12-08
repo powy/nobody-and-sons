@@ -346,7 +346,7 @@ step("LNX-R4 on Fedora: without the sharing drop-in, sshd.service is in use and 
   );
   assert.match(run.stdout, /SSH by sshd\.service \(in use\)/, run.stdout);
   assert.match(run.stdout, /an SSH server is in use on this host \(sshd\.service\).*won't take it over/, run.stdout);
-  assertRan(inVm("test -f /etc/ssh/sshd_config.d/05-nbs-test.conf"), "the sharing drop-in is back");
+  assertRan(inVm("sudo test -f /etc/ssh/sshd_config.d/05-nbs-test.conf"), "the sharing drop-in is back");
 });
 
 // LNX-R5, LNX-D7: install-host's real run on Fedora, its dnf branch included (a package removed first), then the
