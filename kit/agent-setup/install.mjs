@@ -4,13 +4,17 @@
 //
 // Always installs the shared core into ~/.agent-workflow/ (instructions source, conventions, rules, scripts, agent definitions),
 // then the tool's own files: instructions, skills, review agents, hooks, permissions.
-// - Files owned by this package are replaced; if they differ from what's on disk, the old version is kept as <file>.bak-<date>.
+// - The instructions and skills live once in ~/.agent-workflow/; each tool's folder links to them (AGC-R1, spec
+//   docs/specs/AGC-vm-agent-config.md). Anything in the way of a link is moved to ~/.agent-workflow/backups/<date>/,
+//   never deleted. On Windows, folders are junctions and files are copied.
+// - Other files owned by this package are replaced; if they differ from what's on disk, the old version is kept as <file>.bak-<date>.
 // - Your own config files (settings.json, config.toml, hooks, permissions) are never overwritten: if one exists,
 //   the suggested version is written next to it for you to merge.
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
+import { agentFiles, backupPath, desiredLinks, linkAction, parseAgent } from "./lib/install-plan.mjs";
 
 const pkg = dirname(fileURLToPath(import.meta.url));
 const core = join(pkg, "core");
@@ -34,7 +38,7 @@ const workflowHome = join(home, ".agent-workflow");
 const pad = (n) => String(n).padStart(2, "0");
 const now = new Date();
 const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-const report = { written: [], backedUp: [], suggested: [], unchanged: [] };
+const report = { written: [], linked: [], backedUp: [], movedAside: [], suggested: [], unchanged: [], notes: [] };
 const show = (path) => (path.startsWith(home) ? `~/${relative(home, path).split("\\").join("/")}` : path);
 
 const write = (path, content) => {
@@ -80,40 +84,39 @@ const copyTreeOwned = (from, to) => {
   for (const file of walk(from)) installOwned(join(to, relative(from, file)), readFileSync(file, "utf8"));
 };
 
-// --- Review agents: one neutral source, converted to each tool's format ---
-const parseAgent = (file) => {
-  const text = readFileSync(file, "utf8");
-  const match = text.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
-  const meta = Object.fromEntries(match[1].split("\n").map((line) => {
-    const i = line.indexOf(":");
-    return [line.slice(0, i).trim(), line.slice(i + 1).trim()];
-  }));
-  return { name: meta.name, description: meta.description, models: meta, body: match[2].trim() };
+// --- Links (AGC-R1) ---
+const observe = (path) => {
+  try {
+    const stat = lstatSync(path);
+    return { exists: true, isLink: stat.isSymbolicLink(), linkTarget: stat.isSymbolicLink() ? readlinkSync(path) : undefined };
+  } catch {
+    return { exists: false };
+  }
 };
-const tomlString = (s) => JSON.stringify(s); // JSON string escaping is valid TOML basic-string escaping
-const READ_ONLY_NOTE = "You are read-only: never edit files, never run commands that change anything.";
 
-const agentWriters = {
-  claude: (a) => [[join(home, ".claude", "agents", `${a.name}.md`),
-    `---\nname: ${a.name}\ndescription: ${a.description}\ntools: Read, Grep, Glob\n${a.models["claude-model"] ? `model: ${a.models["claude-model"]}\n` : ""}---\n${a.body}\n`]],
-  codex: (a) => [[join(codexHome, "agents", `${a.name}.toml`),
-    `name = ${tomlString(a.name)}\ndescription = ${tomlString(a.description)}\n${a.models["codex-model"] ? `model = ${tomlString(a.models["codex-model"])}\n` : ""}developer_instructions = ${tomlString(`${READ_ONLY_NOTE}\n\n${a.body}`)}\n`]],
-  antigravity: (a) => [[join(home, ".gemini", "config", "agents", `${a.name}.md`),
-    `---\nname: ${a.name}\ndescription: ${a.description}\ntools:\n  - view_file\n  - grep_search\nmodel: ${a.models["antigravity-model"] ?? "inherit"}\nsubagent: true\n---\n${a.body}\n`]],
-  vibe: (a) => [
-    [join(vibeHome, "agents", `${a.name}.toml`),
-      `# ${a.description}\nagent_type = "subagent"\n${a.models["vibe-model"] ? `active_model = ${tomlString(a.models["vibe-model"])}\n` : ""}system_prompt_id = ${tomlString(a.name)}\ndisabled_tools = ["edit", "search_replace", "write_file", "bash"]\n`],
-    [join(vibeHome, "prompts", `${a.name}.md`), `${READ_ONLY_NOTE}\n\n${a.body}\n`],
-  ],
-  generic: () => [],
+const moveAside = (path) => {
+  const kept = backupPath(home, path, stamp);
+  report.movedAside.push(`${show(path)} → ${show(kept)}`);
+  if (dryRun) return;
+  mkdirSync(dirname(kept), { recursive: true });
+  renameSync(path, kept);
+};
+
+const installLink = (desired) => {
+  const action = linkAction(desired, observe(desired.path), process.platform);
+  if (action.type === "unchanged") return report.unchanged.push(show(action.path));
+  if (action.type === "copy") return installOwned(action.path, readFileSync(action.source, "utf8"));
+  if (action.type === "moveAsideThenLink") moveAside(action.path);
+  report.linked.push(`${show(action.path)} -> ${show(action.target)}`);
+  if (dryRun) return;
+  mkdirSync(dirname(action.path), { recursive: true });
+  symlinkSync(action.target, action.path, action.linkType);
 };
 
 // --- Per-tool targets ---
 const adapter = (...parts) => readFileSync(join(adapters, ...parts), "utf8");
 const targets = {
   claude: {
-    instructions: join(home, ".claude", "CLAUDE.md"),
-    skills: join(home, ".claude", "skills"),
     configs: [[join(home, ".claude", "settings.json"), adapter("claude", "settings.json")]],
     owned: [],
     steps: [
@@ -122,8 +125,6 @@ const targets = {
     ],
   },
   codex: {
-    instructions: join(codexHome, "AGENTS.md"),
-    skills: join(home, ".agents", "skills"),
     configs: [
       [join(codexHome, "hooks.json"), adapter("codex", "hooks.json")],
       [join(codexHome, "config.agent-workflow-suggested.toml"), adapter("codex", "config-suggested.toml")],
@@ -137,8 +138,6 @@ const targets = {
     ],
   },
   antigravity: {
-    instructions: join(home, ".gemini", "AGENTS.md"),
-    skills: join(home, ".gemini", "config", "skills"),
     configs: [
       [join(home, ".gemini", "config", "hooks.json"), adapter("antigravity", "hooks.json")],
       [join(home, ".gemini", "antigravity-cli", "settings.json"), adapter("antigravity", "cli-permissions.json")],
@@ -151,8 +150,6 @@ const targets = {
     ],
   },
   vibe: {
-    instructions: join(vibeHome, "AGENTS.md"),
-    skills: join(home, ".agents", "skills"),
     configs: [
       [join(vibeHome, "hooks.toml"), adapter("vibe", "hooks.toml")],
       [join(vibeHome, "config.agent-workflow-suggested.toml"), adapter("vibe", "config-suggested.toml")],
@@ -165,8 +162,6 @@ const targets = {
     ],
   },
   generic: {
-    instructions: null,
-    skills: join(home, ".agents", "skills"),
     configs: [],
     owned: [],
     steps: [
@@ -185,14 +180,19 @@ for (const file of ["conventions.md", "workflow-rules.md"]) installOwned(join(wo
 installOwned(join(workflowHome, "templates", "project-personal-notes.md"), readFileSync(join(core, "project-personal-notes.md"), "utf8"));
 copyTreeOwned(join(core, "bin"), join(workflowHome, "bin"));
 copyTreeOwned(join(core, "agents"), join(workflowHome, "agents"));
+copyTreeOwned(join(core, "skills"), join(workflowHome, "skills"));
 installConfig(join(workflowHome, "config.json"), readFileSync(join(core, "config.json"), "utf8"));
 if (!dryRun) for (const dir of ["logs", "projects", "archive"]) mkdirSync(join(workflowHome, dir), { recursive: true });
 
-// Tool
-if (t.instructions) installOwned(t.instructions, readFileSync(join(core, "AGENTS.md"), "utf8"));
-copyTreeOwned(join(core, "skills"), t.skills);
+// Tool: links to the shared instructions and skills, then the agents in the tool's format (AGC-R1, AGC-R2).
+const skillNames = readdirSync(join(core, "skills"), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
+for (const desired of desiredLinks(tool, { home, codexHome, vibeHome }, skillNames)) installLink(desired);
+// AGC-R4: said once per install, whatever the agents declare.
+if (tool === "antigravity") report.notes.push("Antigravity has no per-subagent effort: its agents get only their model tier (antigravity-model)");
 for (const file of readdirSync(join(core, "agents")).filter((f) => f.endsWith(".md"))) {
-  for (const [path, content] of agentWriters[tool](parseAgent(join(core, "agents", file)))) installOwned(path, content);
+  const { files, notes } = agentFiles(tool, parseAgent(readFileSync(join(core, "agents", file), "utf8")), { home, codexHome, vibeHome });
+  for (const [path, content] of files) installOwned(path, content);
+  report.notes.push(...notes);
 }
 for (const [path, content] of t.owned) installOwned(path, content);
 for (const [path, content] of t.configs) installConfig(path, content);
@@ -201,9 +201,12 @@ for (const [path, content] of t.configs) installConfig(path, content);
 const section = (title, items) => items.length && console.log(`\n${title} (${items.length}):\n${items.map((i) => `  ${i}`).join("\n")}`);
 console.log(`${dryRun ? "[dry run] " : ""}agent-workflow for ${tool}, home ${home}`);
 section(dryRun ? "Would write" : "Written", report.written);
+section(dryRun ? "Would link" : "Linked", report.linked);
+section(dryRun ? "Would move aside (kept, never deleted)" : "Moved aside (kept, never deleted)", report.movedAside);
 section("Previous versions kept", report.backedUp);
 section("Your config exists: suggestion written next to it, merge by hand", report.suggested);
 section("Already up to date", report.unchanged);
+section("Notes", report.notes);
 const venvReady = existsSync(join(workflowHome, "venv"));
 const common = venvReady ? [] : ["Create the shared Python venv once: python3 -m venv ~/.agent-workflow/venv (Windows: py -m venv %USERPROFILE%\\.agent-workflow\\venv). To use another path, set sharedVenv in ~/.agent-workflow/config.json."];
 console.log(`\nNext steps:\n${[...common, ...t.steps].map((s) => `  - ${s}`).join("\n")}`);

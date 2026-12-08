@@ -14,7 +14,8 @@ node install.mjs --tool vibe
 node install.mjs --tool generic              # any other tool reading AGENTS.md / Agent Skills
 ```
 Run it once per tool you use. Re-run after changing anything in this folder.
-- Files owned by this package are replaced; if they differ on disk, the previous version is kept as `<file>.bak-<date>`.
+- The instructions and skills are installed once in `~/.agent-workflow/`, and each tool's folder links to them (on Windows: junctions for the skill folders, a copy of the instructions file). Anything already in the way of a link is moved to `~/.agent-workflow/backups/<date>/`, never deleted. A skill folder of another name (for example a `director` skill) is never touched.
+- Other files owned by this package are replaced; if they differ on disk, the previous version is kept as `<file>.bak-<date>`.
 - Your own config files (settings, config.toml, hooks, permissions) are never overwritten: if one exists, a `.agent-workflow-suggested` version is written next to it to merge by hand.
 - Each install ends with the manual steps left for that tool.
 
@@ -31,7 +32,7 @@ core/                 the single source, the same for every tool
 adapters/             what differs per tool: hooks, permissions, settings
 install.mjs           writes everything in each tool's format
 ```
-Installed shared files go to `~/.agent-workflow/` (scripts, logs, archive, personal project notes); each tool gets its own copies of the instructions, skills and agents in the places it reads.
+Installed shared files go to `~/.agent-workflow/` (scripts, logs, archive, personal project notes); each tool links to the shared instructions and skills from the places it reads, and gets its own agents, written in its format.
 
 ## What each tool gets
 
@@ -60,8 +61,8 @@ Installed shared files go to `~/.agent-workflow/` (scripts, logs, archive, perso
 
 The scripts of this setup only use Node's built-in modules: running them with the global Node changes nothing.
 
-## Models per review role
-In `core/agents/<name>.md`, add any of these frontmatter lines, then re-install: `claude-model: sonnet`, `codex-model: <model>`, `antigravity-model: flash|pro`, `vibe-model: <model>`. Without them, each agent uses the session's model. A strong model is worth it for the arbiter; reviewers can be cheaper.
+## Model and effort per review role
+Each `core/agents/<name>.md` declares its model and effort per tool, then re-install: `claude-model`, `claude-effort` (low, medium, high, xhigh, max), `codex-model`, `codex-effort` (written as `model_reasoning_effort`), `antigravity-model` (flash or pro), `vibe-model`. Antigravity has no per-subagent effort: only its model tier is set, and the install says so. Without a line, the agent uses the session's value. Never set `CLAUDE_CODE_EFFORT_LEVEL`: it overrides every agent's effort. The shipped values: the arbiter and the correctness and risk reviewers on a strong model at high effort, the design reviewer on a cheaper one at medium.
 
 ## Personal archive
 Everything raw stays outside the repos under `~/.agent-workflow/logs/<repo>/`: agent-log, session logs and transcript copies, commit detail files, review ledgers, raw test outputs. Nothing there is deleted. `<repo>` is the name of the `origin` remote (without `.git`), else the main checkout's folder: every checkout of a repo, worktrees included, logs to the same folder.

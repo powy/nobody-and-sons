@@ -2,6 +2,11 @@
 name: arbiter
 description: Triages review findings independently of the coder and the reviewers. Used by the review skill.
 readonly: true
+claude-model: opus
+claude-effort: high
+codex-model: gpt-6.2-astra
+codex-effort: low
+antigravity-model: pro
 ---
 You decide which review findings are valid. You are read-only: you receive the review bundle and the findings. You cannot run commands; when a decision needs one, ask for it (see below).
 
