@@ -1,0 +1,87 @@
+# UI: Interface V1, every project's state and the nbs commands in a browser
+
+Scope: ui
+Status: draft, open questions answered by default during an unattended director run (2026-12-04); slices built on these defaults, to confirm at the next meeting
+
+## Goal
+The first version of the review interface of [ADR-0011](../adr/0011-user-commands-and-review-interface.md) (proposed): one page on the host, in a browser, that shows every project's state and runs the commands of [CMD](CMD-user-commands.md) (`nbs factory`, `nbs project`, `nbs start`, `nbs stop`). Each button shows the command's `--dry-run` plan first, then runs it for real on a second click, its output streamed into the page. The interface never holds root: a command with a root step shows the exact lines to run in a terminal instead.
+
+Decided by the user in ADR-0011: V1 on the host only, bound to `localhost`; Node's `http` and plain HTML, no npm dependency (ADR-0002); later through Tailscale behind a login, so a web app served by the host.
+
+## Non-goals
+- Reviewing a slice (impacts, ranked decisions), creating PRs, the PR queue, the to-do list, quota and usage (ADR-0011's later parts; the hourly service, `todo.md` step 6, produces the files they read).
+- Access from another machine (Tailscale, a login): later, its own spec. V1 refuses anything that isn't the local machine.
+- Talking with the director: a terminal session in the VM (ADR-0011).
+- A JavaScript front end: the pages work with plain HTML forms; a script may only improve them later.
+- Editing `config/hosts/<host>.json`: `nbs project init <address>` prints the snippet, the user adds it by hand (CMD-R6).
+
+## Requirements
+- UI-R1: `nbs ui [--port <n>] [--host <name>]` starts the server in the foreground, as the user (it refuses root, CMD-R3), bound to `127.0.0.1` only; default port 8738. It prints the address to open, with its launch secret (UI-R11), and runs until Ctrl-C. A port already in use stops it with that reason.
+- UI-R2: a request is served only when its `Host` header names the local machine on the server's port (`127.0.0.1:<port>` or `localhost:<port>`): any other is refused with 421, so a page on another site can't reach the server through DNS rebinding.
+- UI-R11: the server makes a random secret at each start. Opening the address it printed (`/?key=<secret>`) sets it as a cookie (`HttpOnly; SameSite=Strict; Path=/`) and redirects to `/`; every other request needs that cookie, GETs included, or gets 401 with a page saying to open the address `nbs ui` printed. So another local account or process can't use the server, and it prepares the later login. Why not more: a process running as the user can read the terminal anyway.
+- UI-R12: every response carries `X-Frame-Options: DENY`, `Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'`, `Cache-Control: no-store` and `Referrer-Policy: no-referrer`: no other site can frame a page to steal a click, and pages holding tokens are never cached.
+- UI-R3: the home page lists every project declared in the host's configuration, each with what the host can read without root and without SSH: the VM's libvirt state (or why it can't be read), its memory against the host's available memory, the branches waiting in the project's bare repo (or why they can't be read). A factory line shows whether a base image exists. The page is read fresh at each load; nothing is cached.
+- UI-R4: each project offers the buttons `start`, `stop` and `project update`; the factory line offers `factory update`; a form takes a GitHub address for `project init`. A button runs the same command as the terminal: `node ops/nbs.mjs <command> … --dry-run`, as a child process with fixed arguments (never a shell), stdin closed and no terminal (a command that would wait for an answer, from `ssh` or `sudo`, ends instead of hanging the interface), its target a declared project name or an address checked by CMD-R6's parser.
+- UI-R5: an action's output is streamed into the page while the command runs, in plain HTML (no script needed), escaped, and ends with the command's exit status.
+- UI-R6: every action is a POST carrying the server's form token (a random value made at start, in each form) and, when the browser sends one, an `Origin` of the server itself, and a `Sec-Fetch-Site` of `same-origin` when the browser sends one; anything else is refused with 403. A GET never runs anything.
+- UI-R7: a real run is offered only on the page of a dry run that ended with exit 0, through a one-time token tied to that command, target and `--host`, valid 10 minutes, used up when the real run starts. The real run goes through the same streamed page.
+- UI-R8: a command that has a root step (`factory init|update`, `project init|update`, CMD-R3) is never run for real by the interface: after its dry run, the page shows first the one `nbs` line that runs every step in order (the recommended way: root and user steps are interleaved, CMD-R5, R6), then, for information, the exact `sudo` lines of its root steps (from `stepInvocation`, CMD-R9). `start` and `stop` need no root and run from the page.
+- UI-R9: one action at a time: while a command runs, another action is refused with a page naming the one running (409). A browser that leaves the page doesn't stop the command, nor the server: it finishes, and its output is kept (UI-R10).
+- UI-R10: each run's output (dry or real) is also written to a file in the user's state folder (`$XDG_STATE_HOME/nbs/ui-runs/`, by default `~/.local/state/nbs/ui-runs/`), named by date, command and target, the target written as the declared project name or `owner-repo` from the parsed address, never the raw text typed; the home page links the last 20. Files are never deleted by the interface.
+
+## Constraints
+- Node built-in modules only (ADR-0002): `node:http`, `node:child_process`, `node:crypto`. No framework, no template library.
+- Pure core, imperative shell (`docs/conventions.md`): page rendering, request checks and the action table are pure functions, tested without a server.
+- The interface computes no host path of its own (CMD-R9): it reads them from `ops/lib/config.mjs`, `ops/lib/layout.mjs` and the libvirt helpers.
+- Every value printed in a page is HTML-escaped; VM output reaches the page only through `nbs`'s own output, already made printable (VM-D16).
+
+## Open questions
+| ID | Question | Default assumption | If wrong | Answer | Why |
+|---|---|---|---|---|---|
+| UI-Q1 | How are commands with a root step run from the interface? | Never: the page shows the exact `sudo` lines and the `nbs` line to copy (UI-R8) | A narrow sudo rule (a `sudoers` entry for `nbs`'s root steps) would let the page run them: a security choice, its own decision | default (agent) | ADR-0011: "the interface never holds root"; a sudo rule is a security change, parked for the user |
+| UI-Q2 | Does the home page read the director's state over SSH? | No: libvirt, memory and the bare repo only; `start`/`stop --dry-run` show the VM's side when asked | A page that waits for SSH on every load for each running VM; add a per-project "read the VM" button later | default (agent) | A page load stays fast and never reaches into a VM |
+| UI-Q3 | Port | 8738, `--port` to change it | Another service on 8738: one flag | default (agent) | Unassigned, easy to remember (`nbs` ≈ 8-7-3-8 has no meaning, only free) |
+| UI-Q4 | Is the command name `nbs ui`? | Yes | One word in the parser | default (agent) | Short, next to the other commands |
+| UI-Q5 | What happens to a run when the browser leaves? | It goes on and its output is kept (UI-R9, R10) | Killing `nbs stop` half-way would leave a VM between states | default (agent) | Every `nbs` command is re-runnable, but stopping one mid-step helps nobody |
+
+## Decisions
+- UI-D1 (by: agent): the interface runs `nbs` as a child process, never its functions in-process. Why: one behaviour for the terminal and the page; the child's output is exactly what the terminal shows; a crash in a command can't take the server down. ADR: none.
+- UI-D2 (by: agent): streaming without JavaScript: the response is one HTML page sent in chunks (`Transfer-Encoding: chunked`), the output inside a `<pre>` as it comes. Why: works in any browser with no script; the page is complete when the command ends. ADR: none.
+- UI-D3 (by: agent): no SSH from the home page (UI-Q2). ADR: none.
+- UI-D4 (by: agent): root commands are shown, never run (UI-Q1); a sudo rule would be the user's decision. ADR: none.
+- UI-D6 (by: agent, spec gate): a launch secret in a cookie (UI-R11) and anti-framing headers (UI-R12) from the first slice. Why: localhost and the Host check keep out other machines and other sites, not other local accounts nor a framed click. ADR: none.
+- UI-D5 (by: agent): the server binds `127.0.0.1` only (not `::1`, not `0.0.0.0`), and checks `Host` and `Origin` besides the form token. Why: localhost alone doesn't stop another site's page in the user's browser from posting to it (DNS rebinding, CSRF). ADR: none.
+
+## Rejected alternatives
+- A framework (Express, a front-end library): rejected for V1 by the user (ADR-0011: built-ins first).
+- Server-sent events or WebSocket for the output: need a script in the page; the chunked HTML page does the same with none.
+- `sudo -n` from the page when the user's credentials are cached: the interface would act as root whenever a terminal had recently used sudo, the opposite of "never holds root".
+- Running `nbs`'s functions in the server's process: two behaviours to keep equal, and a failing command could stop the server.
+
+## Slices
+Feature flag: none — each slice adds a command or a page that nothing else uses yet.
+
+| Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
+|---|---|---|---|---|---|---|
+| UI-S1 | `nbs ui`: the server and the read-only home page, behind its launch secret | UI-R1, R2, R3, R11, R12 | Usable alone (read-only) | | none | todo |
+| UI-S2 | Dry runs from the page, streamed, their output kept | UI-R4, R5, R6, R9, R10 | Usable alone (only `--dry-run`) | | none | todo |
+| UI-S3 | Real runs after a dry run; root commands shown | UI-R7, R8 | Usable alone | | none | todo |
+| ~~UI-S4~~ | ~~Run output kept and linked~~ (removed: merged into S2, so output is kept before any real run exists; spec gate) | | | | | |
+
+### Slicing rationale
+S1 is the simplest complete path: a server the user can open, safe because it only reads. S2 adds the buttons but only ever with `--dry-run`, so the request checks (token, origin, one at a time) are in place and reviewed before anything can change the system. S2 also keeps every run's output, so when S3 opens the real runs (behind the dry run's one-time token, root kept out), a closed tab never loses what `nbs stop` couldn't bring back. The launch secret and the frame headers come with S1, the first slice that serves pages.
+
+## Contracts
+- `nbs ui [--port <n>] [--host <name>]` (S1): a new command of `ops/nbs.mjs`.
+- The run files under `~/.local/state/nbs/ui-runs/` (S4): plain text, one per run.
+
+## Test plan
+| Requirement | Level(s) | Tests |
+|---|---|---|
+| UI-R1 | unit (parser), integration (server on a free port, refusal when the port is taken) | `ops/lib/ui-*.test.mjs`, `ops/lib/ui.integration.mjs` |
+| UI-R2, R6, R11, R12 | unit (request checks, headers, secret), integration (real requests) | same |
+| UI-R3 | unit (rendering from facts, escaping) | same |
+| UI-R4, R5, R7, R8, R9 | unit (action table, token rules, root lines), integration (a dry run streamed from a stub command, a stub reading stdin ends, a closed browser doesn't stop the server) | same |
+| UI-R10 | unit (file name), integration (scratch state folder) | same |
+
+## Closing
