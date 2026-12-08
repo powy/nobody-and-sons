@@ -57,7 +57,7 @@ docs(adr): record the config format
 ```
 
 ### Description
-It becomes the body of the merge commit, so it must stand on its own: a few lines on **why** and what the PR brings, important decisions and behaviour changes, then the references that exist (ticket, requirement IDs, decisions, ADRs, report), the PR it depends on, how it was validated, known limits. No paraphrase of the diff, no list of files, no agent logs or chat. Use the template (`.github/pull_request_template.md`): replace every `<…>` and delete the lines that don't apply.
+It becomes the body of the merge commit, so it must stand on its own: a few lines on **why** and what the PR brings, important decisions and behaviour changes, then the references that exist (ticket, requirement IDs, decisions, ADRs, report), the PR it depends on, how it was validated, known limits. No paraphrase of the diff, no list of files, no agent logs or chat. Write it impersonally, as a record read by anyone: "the notes", "what was decided", "as decided on <date>"; never "you", "your decision", "the user" or "I want". Only what stays true in the history: nothing temporary or conversational (merge order, review time, "still waiting for #N", "tests not run yet", replies to the reviewer). Those go in the review notes or a PR comment. Use the template (`.github/pull_request_template.md`): replace every `<…>` and delete the lines that don't apply.
 
 ### Stacked PRs
 A PR built on another targets that PR's branch. Merge the parent first: GitHub retargets the child to `main` when the parent's branch is deleted, and the child then shows only its own commits. No rebase is needed.
