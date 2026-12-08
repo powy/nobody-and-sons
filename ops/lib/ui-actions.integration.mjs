@@ -1,12 +1,15 @@
-// Integration test of nbs ui's actions (spec docs/specs/UI-review-interface.md, UI-S2): starts the real server as a
+// Integration test of nbs ui's actions (spec docs/specs/UI-review-interface.md, UI-S2, UI-S3): starts the real server as a
 // child process on a free port of its loopback address, with its run files in a scratch folder (XDG_STATE_HOME).
 // Prerequisite: node on the PATH. Reads config/hosts/nbs-nobody-and-sons.json (read only); the only command run is
-// `nbs start sample --dry-run`, which changes nothing (libvirt unreachable or no VM: it stops with the reason).
+// `nbs start sample --dry-run`, which changes nothing (libvirt unreachable or no VM: it stops with the reason, so
+// it doesn't end with exit 0, and no real run is offered: the tests rely on that). On a machine that has an nbs-sample
+// VM (a test host leaves one, shut off), the dry run succeeds: the test that needs it to fail skips, saying so. The path dry run → form →
+// real run is not exercised here (no VM); see the slice's report.
 // Run: node --test "ops/**/*.integration.mjs"
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -195,7 +198,7 @@ test("UI-R10: only kept run files are served, never another path", { timeout: 15
 test("UI-R9: a browser that leaves during a run stops neither the command nor the server", { timeout: 60000 }, async () => {
   const { port, cookie, token } = await login();
   const before = runsKept().length;
-  await new Promise((resolve) => {
+  const marker = await new Promise((resolve) => {
     const body = `action=start&target=sample&token=${token}`;
     const req = request({
       host: ADDRESS,
@@ -205,12 +208,18 @@ test("UI-R9: a browser that leaves during a run stops neither the command nor th
       headers: { host: `${ADDRESS}:${port}`, cookie, "content-type": "application/x-www-form-urlencoded", "content-length": Buffer.byteLength(body) },
     });
     req.on("response", (res) => {
+      // UI-D10: the server wrote the running command's marker before answering (read now, checked below).
+      const path = join(state, "nbs", "ui-runs", "running.json");
+      const text = existsSync(path) ? readFileSync(path, "utf8") : null;
       res.destroy();
-      resolve();
+      resolve(text);
     });
-    req.on("error", resolve);
+    req.on("error", () => resolve(null));
     req.end(body);
   });
+  assert.ok(marker, "no marker while the command ran");
+  assert.equal(typeof JSON.parse(marker).pgid, "number");
+  assert.equal(JSON.parse(marker).label, "nbs start sample --dry-run");
   // The run finishes on its own: its file ends with the command's output and its exit status.
   const finished = () => {
     const files = runsKept();
@@ -226,4 +235,49 @@ test("UI-R9: a browser that leaves during a run stops neither the command nor th
   const home = await call(port, { cookie });
   assert.equal(home.status, 200);
   assert.equal(runsKept().length, before + 1);
+});
+
+test("UI-R7: a dry run that doesn't end with exit 0 offers no real run", { timeout: 60000 }, async (t) => {
+  const { port, cookie, token } = await login();
+  const page = await call(port, { method: "POST", path: "/run", cookie, body: `action=start&target=sample&token=${token}`, headers: { origin: `http://${ADDRESS}:${port}`, "sec-fetch-site": "same-origin" } });
+  if (/exited with 0\b/.test(page.body)) {
+    assert.match(page.body, /name="real"/, "a dry run that ends with 0 offers the real run");
+    return t.skip("nbs-sample exists here, so its dry run succeeds: this case needs a machine without it");
+  }
+  assert.match(page.body, /exited with [1-9]/);
+  assert.doesNotMatch(page.body, /name="real"/);
+});
+
+test("UI-R7: a real run with a token the server never issued runs nothing and is refused with 403", { timeout: 15000 }, async () => {
+  const { port, cookie, token } = await login();
+  const before = runsKept().length;
+  const answer = await call(port, { method: "POST", path: "/run", cookie, body: `real=made-up&token=${token}`, headers: { origin: `http://${ADDRESS}:${port}`, "sec-fetch-site": "same-origin" } });
+  assert.equal(answer.status, 403);
+  assert.equal(runsKept().length, before);
+  assert.equal(runsKept().some((name) => name.endsWith("_real.log")), false);
+});
+
+test("UI-D10: a command left running by a killed server blocks new runs (409) until its process group has ended", { timeout: 30000 }, async () => {
+  // A process group standing for the orphaned command, and its marker where the server keeps it.
+  const orphan = spawn(process.execPath, ["-e", "setTimeout(() => {}, 60000)"], { detached: true, stdio: "ignore" });
+  children.push(orphan);
+  mkdirSync(join(state, "nbs", "ui-runs"), { recursive: true });
+  // As a killed server leaves it: this boot, its own process gone (pid 2 is a kernel thread: never a server), the
+  // command's group leader recorded with its start time (field 22 of /proc/<pid>/stat).
+  const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  const stat = readFileSync(`/proc/${orphan.pid}/stat`, "utf8");
+  const pgidStart = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  const marker = { bootId, holder: { pid: 2, start: "not-a-server" }, pgid: orphan.pid, pgidStart, label: "nbs stop sample", started: new Date().toISOString() };
+  writeFileSync(join(state, "nbs", "ui-runs", "running.json"), JSON.stringify(marker));
+  const { port, cookie, token } = await login();
+  const post = () => call(port, { method: "POST", path: "/run", cookie, body: `action=start&target=sample&token=${token}`, headers: { origin: `http://${ADDRESS}:${port}`, "sec-fetch-site": "same-origin" } });
+  const refused = await post();
+  assert.equal(refused.status, 409);
+  assert.match(refused.body, /nbs stop sample/);
+  process.kill(-orphan.pid, "SIGKILL");
+  await new Promise((resolve) => orphan.on("exit", resolve));
+  const accepted = await post();
+  assert.equal(accepted.status, 200);
+  assert.equal(existsSync(join(state, "nbs", "ui-runs", "running.json")), false);
 });

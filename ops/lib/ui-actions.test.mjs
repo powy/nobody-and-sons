@@ -78,7 +78,7 @@ test("UI-R5: the run page starts with the command line, escaped, and keeps the o
   assert.match(start, /<pre>$/);
 });
 
-test("UI-R5: the run page ends with the exit status, and offers no real run in this slice", () => {
+test("UI-R5: the run page ends with the exit status, and offers nothing unless asked to", () => {
   const ok = runPageEnd({ status: 0 });
   assert.match(ok, /^<\/pre>/);
   assert.match(ok, /exit 0|exited with 0/);
