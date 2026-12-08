@@ -920,8 +920,13 @@ test("DIR-S5 (review): a session leaving main's merge with conflicts unresolved:
   git(other, "push", "-q", "origin", "main");
   step(home);
   waitFor(() => existsSync(join(home, "interrupted")), "the half merge");
-  const result = step(home);
-  assert.match(result.stdout, /a: its session left a merge with unresolved conflicts: aborted/);
+  // Steps until the attempt is settled (the stub may still be exiting), keeping what they said.
+  let said = "";
+  for (let index = 0; index < 20 && taskState(home, "a").state === "running"; index += 1) {
+    said += step(home).stdout;
+    if (taskState(home, "a").state === "running") spawnSync("sleep", ["0.2"]);
+  }
+  assert.match(said, /a: its session left a merge with unresolved conflicts: aborted/);
   assert.doesNotMatch(git(shop(home), "log", "--format=%s", "feat/a"), /work in progress/, "nothing committed");
   assert.doesNotMatch(readFileSync(join(shop(home), "README.md"), "utf8"), /<<<<<<<|>>>>>>>/);
   step(home);
