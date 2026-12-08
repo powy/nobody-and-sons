@@ -10,7 +10,7 @@ const line = (localRef, remoteRef, localSha = SHA) => `${localRef} ${localSha} $
 
 // Added after the risk review (new tests; the approved ones are unchanged).
 test("pre-push review: a trailing dot, www., any *.github.com host and the bracketed scp form are GitHub", () => {
-  for (const url of ["git@github.com.:o/r.git", "https://github.com./o/r.git", "https://www.github.com/o/r.git", "[git@github.com]:o/r.git", "git@SSH.GitHub.com:o/r.git"]) {
+  for (const url of ["git@github.com.:o/r.git", "https://github.com./o/r.git", "https://www.github.com/o/r.git", "[git@github.com]:o/r.git", "git@SSH.GitHub.com:o/r.git", "[git@github.com:22]:o/r.git"]) {
     assert.equal(isGitHubUrl(url), true, url);
   }
   assert.equal(isGitHubUrl("https://github.community.invalid/o/r.git"), false);

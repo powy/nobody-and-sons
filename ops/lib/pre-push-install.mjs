@@ -23,17 +23,21 @@ exit 1
 
 /**
  * What the install does.
- * @param {{hooksDir: string, hookSource: string|null, wrapper: {kind: "none"|"file"|"other", text?: string, executable?: boolean},
+ * @param {{hooksDir: string, gitDir: string, hookSource: string|null, wrapper: {kind: "none"|"file"|"other", text?: string, executable?: boolean},
  *   installedHook: string|null, nodePath: string}} facts
  *   hookSource: ops/hooks/pre-push.mjs on main (null when main has none); wrapper: the current hooks/pre-push ("other"
- *   for a link or anything not a file); installedHook: the current hooks/pre-push.mjs
+ *   for a link or anything not a file); installedHook: the current hooks/pre-push.mjs; gitDir: the checkout's common
+ *   Git folder (a hooks folder outside it, core.hooksPath shared by other repos, is refused)
  * @returns {{ok: true, actions: {path: string, content: string, mode: number, why: string}[]} | {ok: false, error: string}}
  */
-export const planPrePushInstall = ({ hooksDir, hookSource, wrapper, installedHook, nodePath }) => {
-  if (hookSource === null) return { ok: false, error: "main has no ops/hooks/pre-push.mjs: merge the guard first, then run this again" };
+export const planPrePushInstall = ({ hooksDir, gitDir, hookSource, wrapper, installedHook, nodePath }) => {
+  if (!hooksDir.startsWith(`${gitDir}/`)) {
+    return { ok: false, error: `Git's hooks folder ${hooksDir} (core.hooksPath) is outside this checkout's ${gitDir}: other repos may use it, and the guard would refuse main toward GitHub in each of them; nothing was changed` };
+  }
+  if (hookSource === null) return { ok: false, error: "main has no ops/hooks/pre-push.mjs (read from refs/heads/main): merge the guard first, then run this again" };
   const wrapperPath = `${hooksDir}/pre-push`;
   if (wrapper.kind === "other" || (wrapper.kind === "file" && !wrapper.text.includes(WRAPPER_MARK))) {
-    return { ok: false, error: `${wrapperPath} is a hook that isn't the factory's guard: move it aside yourself (nothing was changed), then run this again` };
+    return { ok: false, error: `${wrapperPath} is a hook that isn't the factory's guard: move it aside yourself (the earlier link to ops/hooks/pre-push.mjs too) (nothing was changed), then run this again` };
   }
   const wanted = wrapperText(nodePath);
   return {

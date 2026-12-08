@@ -14,7 +14,9 @@
 // counts; `url.<base>.insteadOf` rewrites are applied by Git before the hook runs. Any host ending in github.com
 // counts, a trailing dot ignored. Scope: main is refused toward every GitHub repo, not only this one's.
 // What it can't cover: other clones (they have no hook), and changes made without git push (GitHub's web editor,
-// its API, a merge outside the queue).
+// its API, a merge outside the queue). The alias lookup is plain `ssh -G`: an alias defined only in a config given
+// by core.sshCommand or GIT_SSH_COMMAND (-F) isn't resolved, and when ssh -G fails the host is taken as written.
+// A checkout with the earlier link (.git/hooks/pre-push -> ops/hooks/pre-push.mjs): remove the link, then install.
 import { spawnSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -33,7 +35,7 @@ const hostOf = (url) => {
     }
   }
   const bracketed = /^\[(?:[^@\]]+@)?([^\]]+)\]:/.exec(url);
-  if (bracketed) return { host: bracketed[1], ssh: true };
+  if (bracketed) return { host: bracketed[1].replace(/^([^:]+):\d+$/, "$1"), ssh: true };
   const scp = /^(?:[^@/]+@)?([^:/[\]]+):/.exec(url);
   return scp ? { host: scp[1], ssh: true } : null;
 };

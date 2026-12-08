@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { WRAPPER_MARK, planPrePushInstall, wrapperText } from "./pre-push-install.mjs";
 
 // The checkout's pre-push guard, installed from main (risk review of the guard: never linked into the working tree).
-const base = { hooksDir: "/c/.git/hooks", hookSource: "// guard\n", wrapper: { kind: "none" }, installedHook: null, nodePath: "/usr/bin/node" };
+const base = { hooksDir: "/c/.git/hooks", gitDir: "/c/.git", hookSource: "// guard\n", wrapper: { kind: "none" }, installedHook: null, nodePath: "/usr/bin/node" };
 
 test("pre-push install: a first install writes the guard from main, then its wrapper (executable)", () => {
   const plan = planPrePushInstall(base);
@@ -27,6 +27,13 @@ test("pre-push install: refuses, changing nothing, when main has no guard or a p
     assert.equal(plan.ok, false);
     assert.match(plan.error, /isn't the factory's guard: move it aside/);
   }
+});
+
+test("pre-push install review: a hooks folder outside the checkout's Git folder (a shared core.hooksPath) is refused", () => {
+  const plan = planPrePushInstall({ ...base, hooksDir: "/home/u/.githooks" });
+  assert.equal(plan.ok, false);
+  assert.match(plan.error, /outside this checkout's \/c\/\.git: other repos may use it/);
+  assert.equal(planPrePushInstall({ ...base, hooksDir: "/c/.git-other/hooks" }).ok, false);
 });
 
 test("pre-push install: the wrapper runs the installing Node, else node on PATH, else refuses the push", () => {

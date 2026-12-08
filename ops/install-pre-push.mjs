@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Installs the pre-push guard into the user's checkout of this repo (docs/todo.md): ops/hooks/pre-push.mjs as it is
 // on main, into the hooks folder Git uses (core.hooksPath respected), with its wrapper. Idempotent; run it again after
-// a merge that changes the guard. It never replaces a pre-push hook that isn't the factory's.
+// a merge that changes the guard. It never replaces a pre-push hook that isn't the factory's, nor writes into a
+// hooks folder other repos share. Run it with main checked out (this script and its lib run from the working tree).
 // Usage: node ops/install-pre-push.mjs [--checkout <dir>] [--dry-run]
 import { spawnSync } from "node:child_process";
 import { chmodSync, lstatSync, readFileSync, renameSync, writeFileSync } from "node:fs";
@@ -49,9 +50,12 @@ const main = () => {
     return 1;
   }
   const hooksDir = hooks.stdout.trim();
-  const shown = git("show", "main:ops/hooks/pre-push.mjs");
+  const gitDir = git("rev-parse", "--path-format=absolute", "--git-common-dir").stdout.trim();
+  // refs/heads/main, never a tag named main.
+  const shown = git("show", "refs/heads/main:ops/hooks/pre-push.mjs");
   const plan = planPrePushInstall({
     hooksDir,
+    gitDir,
     hookSource: shown.status === 0 ? shown.stdout : null,
     wrapper: observeWrapper(`${hooksDir}/pre-push`),
     installedHook: readOrNull(`${hooksDir}/pre-push.mjs`),

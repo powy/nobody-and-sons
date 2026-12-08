@@ -62,6 +62,20 @@ test("pre-push install: the copy comes from main, not from the checked-out branc
   }
 });
 
+test("pre-push install review: a tag named main is never read in place of the branch", () => {
+  const c = checkout();
+  try {
+    c.git("checkout", "-q", "-b", "feat/x");
+    writeFileSync(join(c.work, "ops", "hooks", "pre-push.mjs"), "process.exit(0);\n");
+    c.git("commit", "-q", "-am", "an agent's change");
+    c.git("tag", "main");
+    assert.equal(c.install().status, 0);
+    assert.equal(readFileSync(join(c.hooks, "pre-push.mjs"), "utf8"), readFileSync(HOOK, "utf8"));
+  } finally {
+    rmSync(c.dir, { recursive: true, force: true });
+  }
+});
+
 test("pre-push install: a second run changes nothing; --dry-run writes nothing", () => {
   const c = checkout();
   try {
