@@ -165,7 +165,10 @@ const BACKUP_URL = /^(git@[A-Za-z0-9.-]+:[^\s]+|ssh:\/\/[^\s]+|https:\/\/[^\s]+|
 // A github.com URL must name the backup repo gh's GH_REPO names; an https URL never carries a user or password.
 const backupUrlFits = (url, github, name) => {
   if (typeof url !== "string" || !BACKUP_URL.test(url)) return false;
-  if (/^https:\/\/[^/]*@/.test(url)) return false;
+  if (/^(https|ssh):\/\/[^/]*:[^/@]*@/.test(url) || /^https:\/\/[^/]*@/.test(url)) return false;
+  // Review: whatever the form (an alias of github.com could reach the project repo), the last segment is the backup repo.
+  const last = url.replace(/\/+$/, "").split(/[/:]/).at(-1).replace(/\.git$/, "");
+  if (last.toLowerCase() !== `${name}-nbs-backup`) return false;
   const onGitHub = /^(?:https:\/\/|ssh:\/\/git@|git@)github\.com[:/]([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(url);
   if (/github\.com/i.test(url) && !onGitHub) return false;
   if (!onGitHub) return true;

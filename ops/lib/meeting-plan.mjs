@@ -1,8 +1,11 @@
 // The meeting (spec docs/specs/PRM-pr-and-meetings.md, PRM-S4: PRM-R5, R6, R7, PRM-D17): checks records read, the
 // branches' readiness, the director's open items, the report, the backup repo's URL. Pure.
-import { isOid, isProjectRemote } from "./pr-plan.mjs";
+import { isOid, isProjectRemote, printable } from "./pr-plan.mjs";
 
 export const RECORD_MAX = 64 * 1024;
+
+/** Review: text from the VM (or from git or gh) as one line of the report: escapes shown, line breaks and tabs spelled out. */
+export const oneLine = (text) => printable(String(text)).replace(/[\r\n\t]/g, (character) => JSON.stringify(character).slice(1, -1));
 const SHOWN = 12;
 
 /** PRM-R5: a checks record from its text: {sha, result, kind, at, log}, or {error}. */
@@ -17,7 +20,7 @@ export const parseChecksRecord = (text) => {
   if (value === null || typeof value !== "object" || Array.isArray(value)) return { error: "record unreadable: not an object" };
   if (!isOid(value.sha)) return { error: "record unreadable: sha is not a full commit id" };
   if (value.result !== "pass" && value.result !== "fail") return { error: "record unreadable: result is not pass or fail" };
-  const text64 = (field) => (typeof value[field] === "string" ? value[field].slice(0, 200) : "");
+  const text64 = (field) => (typeof value[field] === "string" ? oneLine(value[field].slice(0, 200)) : "");
   return { sha: value.sha, result: value.result, kind: text64("kind"), at: text64("at"), log: text64("log") };
 };
 
@@ -46,7 +49,7 @@ const section = (text, title) => {
   return lines
     .slice(start + 1, end < 0 ? undefined : end)
     .filter((line) => /^\s*[-*]\s+/.test(line) && !/^\s{2,}/.test(line))
-    .map((line) => line.replace(/^\s*[-*]\s+/, "").trim());
+    .map((line) => oneLine(line.replace(/^\s*[-*]\s+/, "").trim()));
 };
 
 /** PRM-R7: the director's "To confirm" and "Blocked" items from its progress.md. */
@@ -62,17 +65,20 @@ const WHY = {
   unreadable: (entry) => entry.why,
 };
 
-/** PRM-R7: the report of one run (prepare, or push with its outcomes): one screen per project. */
 /** PRM-R7: the quota line from the VM's usage report (HRLY-R7): its last day. */
 const quotaLine = (usage) => {
   const last = Array.isArray(usage?.daily) ? usage.daily.at(-1) : null;
   if (!last || typeof last !== "object") return "quota: not known";
   const tokens = Number.isFinite(last.totalTokens) ? `${last.totalTokens} tokens` : "tokens not given";
   const cost = Number.isFinite(last.totalCost) ? `, ${last.totalCost.toFixed(2)}` : "";
-  return `quota: ${String(last.date ?? "last day").slice(0, 20)}: ${tokens}${cost}`;
+  return `quota: ${oneLine(String(last.date ?? "last day").slice(0, 20))}: ${tokens}${cost}`;
 };
 
-export const reportText = ({ project, now, copyAt, entries, progress, pushes = null, usage = null }) => {
+/**
+ * PRM-R7: the report of one run (prepare, or push with its outcomes): one screen per project. Every value from the VM
+ * arrives as one line (oneLine): no line of the report is the VM's.
+ */
+export const reportText = ({ project, now, copyAt, entries, progress, pushes = null, usage = null, notes = [] }) => {
   const ready = entries.filter((entry) => entry.state === "ready");
   const others = entries.filter((entry) => entry.state !== "ready");
   return [
@@ -88,17 +94,18 @@ export const reportText = ({ project, now, copyAt, entries, progress, pushes = n
     "",
     "## Pushes",
     ...(pushes ?? [
-      `- prepared: the backup (every branch and tag, never forced) and a draft PR on ${project}-nbs-backup for each ready branch whose tip still matches its record`,
+      `- prepared: the backup (every branch, never forced) and a draft PR on ${project}-nbs-backup for each ready branch whose tip still matches its record`,
       `- run them: nbs meeting push ${project}`,
     ]),
     "- branches merged on GitHub: run nbs pr <project> --sync (it lists them)".replace("<project>", project),
     "",
     `## The director: blocked (${progress.blocked.length})`,
-    ...cut(progress.blocked, (item) => `- ${item}`),
+    ...cut(progress.blocked, (item) => `- ${oneLine(item)}`),
     "",
     `## The director: to confirm (${progress.toConfirm.length})`,
-    ...cut(progress.toConfirm, (item) => `- ${item}`),
+    ...cut(progress.toConfirm, (item) => `- ${oneLine(item)}`),
     "",
+    ...(notes.length ? ["## Notes", ...cut(notes, (note) => `- ${oneLine(note)}`), ""] : []),
   ].join("\n");
 };
 

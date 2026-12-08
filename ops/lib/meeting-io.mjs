@@ -1,29 +1,37 @@
 // The meeting by hand (spec docs/specs/PRM-pr-and-meetings.md, PRM-S4: PRM-R5, R6, R7, PRM-D17), run as the user.
 // prepare: the report, from the hourly copy and the staging repo; never the mailbox, the wrapper or gh; never a push.
 // push: one fresh bundle, the backup push from the staging repo, draft PRs on the backup repo for the branches whose
-// tip matches their passing record; never the project repo, never forced.
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+// tip matches their passing record and whose branch on GitHub's backup is that commit; never the project repo, never
+// forced. Everything the VM wrote reaches the report as one line (oneLine): no line of it is the VM's.
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { BRANCH_TYPES } from "../hooks/pre-receive.mjs";
 import { checkoutPath, usesWorkspaces, workspacePaths } from "./layout.mjs";
-import { backupUrlFor, parseChecksRecord, progressItems, readiness, RECORD_MAX, reportText } from "./meeting-plan.mjs";
+import { backupUrlFor, oneLine, parseChecksRecord, progressItems, readiness, RECORD_MAX, reportText } from "./meeting-plan.mjs";
 import { branchTitle, checkoutGit, freshStaging, ghList, stagingGit, userRun } from "./pr-io.mjs";
 import { branchRefusal, fitBody, isOid, prBody, printable } from "./pr-plan.mjs";
 import { shellLine } from "./nbs-steps.mjs";
 
 const HEADS = "refs/heads/";
 const PROGRESS_MAX = 1024 * 1024;
-const failed = (result) => (result.error ? result.error.message : String(result.stderr || result.stdout || "").trim().split("\n").slice(-3).join(" / "));
+const USAGE_MAX = 1024 * 1024;
+const RECORDS_MAX = 500;
+const failed = (result) => oneLine(result.error ? result.error.message : String(result.stderr || result.stdout || "").trim().split("\n").slice(-3).join(" / "));
 const stop = (error) => ({ ok: false, error: printable(error) });
 
-/** A regular file of at most max bytes, read without following a link; null otherwise. */
+/**
+ * A regular file read without following a link, at most max bytes: {text}, {tooBig: true}, or null (missing, a link,
+ * not a file, unreadable).
+ */
 const readPlain = (path, max) => {
   let descriptor;
   try {
     descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-    const stat = fstatSync(descriptor);
-    if (!stat.isFile()) return null;
-    if (stat.size > max) return "x".repeat(max + 1);
-    return readFileSync(descriptor, "utf8");
+    if (!fstatSync(descriptor).isFile()) return null;
+    const buffer = Buffer.alloc(max + 1);
+    let length = 0;
+    for (let read = 1; read > 0 && length <= max; length += read) read = readSync(descriptor, buffer, length, max + 1 - length, null);
+    return length > max ? { tooBig: true } : { text: buffer.toString("utf8", 0, length) };
   } catch {
     return null;
   } finally {
@@ -31,34 +39,52 @@ const readPlain = (path, max) => {
   }
 };
 
-/** PRM-R5: the checks records of the hourly copy, by branch ({error} when unreadable); names the gate refuses, noted. */
+const lstatOrNull = (path) => {
+  try {
+    return lstatSync(path, { throwIfNoEntry: false }) ?? null;
+  } catch {
+    return null;
+  }
+};
+
+const listOrEmpty = (dir) => {
+  try {
+    return readdirSync(dir).sort();
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * PRM-R5: the checks records of the hourly copy, by branch ({error} when unreadable): only checks/<type>/<slug>.json
+ * (a branch is <type>/<slug>, the slug without a slash), no link followed, at most RECORDS_MAX read; others noted.
+ */
 const readRecords = (checksDir) => {
   const records = new Map();
   const notes = [];
-  const walk = (dir) => {
-    let names;
-    try {
-      names = readdirSync(dir);
-    } catch {
-      return;
-    }
-    for (const name of names.sort()) {
-      const path = join(dir, name);
-      const stat = lstatSync(path, { throwIfNoEntry: false });
-      if (!stat || stat.isSymbolicLink()) continue;
-      if (stat.isDirectory()) walk(path);
-      else if (stat.isFile() && name.endsWith(".json")) {
-        const branch = relative(checksDir, path).slice(0, -".json".length).split(sep).join("/");
-        if (branchRefusal(branch)) {
-          notes.push(`a record whose name isn't a branch was not read: ${relative(checksDir, path)}`);
-          continue;
-        }
-        const text = readPlain(path, RECORD_MAX);
-        records.set(branch, text === null ? { error: "record unreadable" } : parseChecksRecord(text));
+  let seen = 0;
+  for (const type of BRANCH_TYPES) {
+    const typeDir = join(checksDir, type);
+    const stat = lstatOrNull(typeDir);
+    if (!stat || !stat.isDirectory()) continue;
+    for (const name of listOrEmpty(typeDir)) {
+      if (!name.endsWith(".json")) continue;
+      if (seen >= RECORDS_MAX) {
+        notes.push(`more than ${RECORDS_MAX} records: the rest not read`);
+        return { records, notes };
       }
+      seen += 1;
+      const branch = `${type}/${name.slice(0, -".json".length)}`;
+      if (branchRefusal(branch)) {
+        notes.push(`a record whose name isn't a branch was not read: ${JSON.stringify(`${type}/${name}`)}`);
+        continue;
+      }
+      const fileStat = lstatOrNull(join(typeDir, name));
+      if (!fileStat || !fileStat.isFile()) continue;
+      const read = readPlain(join(typeDir, name), RECORD_MAX);
+      records.set(branch, !read ? { error: "record unreadable" } : read.tooBig ? { error: "record unreadable: too big" } : parseChecksRecord(read.text));
     }
-  };
-  walk(checksDir);
+  }
   return { records, notes };
 };
 
@@ -72,12 +98,10 @@ const stagingTips = (staging) => {
       .split("\n")
       .filter(Boolean)
       .map((line) => line.split(" "))
-      .filter(([ref]) => ref !== `${HEADS}main`)
+      .filter(([ref, sha]) => ref !== `${HEADS}main` && !branchRefusal(ref.slice(HEADS.length)) && isOid(sha))
       .map(([ref, sha]) => [ref.slice(HEADS.length), sha]),
   );
 };
-
-const USAGE_MAX = 1024 * 1024;
 
 /**
  * PRM-D17: the hourly copy's time and the VM's usage, from usage.json, which each pass that records usage writes whole
@@ -85,78 +109,127 @@ const USAGE_MAX = 1024 * 1024;
  */
 const copyFacts = (logs) => {
   const path = join(logs, "usage.json");
-  const stat = lstatSync(path, { throwIfNoEntry: false });
+  const stat = lstatOrNull(path);
   if (!stat || !stat.isFile()) return { copyAt: null, usage: null };
-  const text = readPlain(path, USAGE_MAX);
+  const read = readPlain(path, USAGE_MAX);
   let usage = null;
   try {
-    usage = text && text.length <= USAGE_MAX ? JSON.parse(text) : null;
+    usage = read?.text ? JSON.parse(read.text) : null;
   } catch {
     usage = null;
   }
   return { copyAt: new Date(stat.mtimeMs).toISOString(), usage };
 };
 
-/** PRM-R7: the report written: <reportsDir>/<project>/<UTC stamp>.md, never over another. */
+/** PRM-R7: the report written: <reportsDir>/<project>/<UTC stamp><suffix>.md, never over another; its path. */
 const writeReport = (reportsDir, project, now, text, suffix = "") => {
   const dir = join(reportsDir, project);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const stamp = `${now.replace(/[:]/g, "").replace(/\.\d+Z$/, "Z")}${suffix}`;
   const free = [stamp, ...Array.from({ length: 50 }, (_, i) => `${stamp}-${i + 2}`)].find((name) => !existsSync(join(dir, `${name}.md`)));
+  if (!free) throw new Error(`no free report name for ${stamp} in ${dir}`);
   const path = join(dir, `${free}.md`);
   writeFileSync(path, text, { flag: "wx", mode: 0o600 });
   return path;
 };
 
+/** The report written, or (review) its text shown when it can't be: what was pushed is never lost. */
+const saveReport = (reportsDir, project, now, text, suffix, say) => {
+  try {
+    const report = writeReport(reportsDir, project, now, text, suffix);
+    say(`report: ${report}`);
+    return { report };
+  } catch (error) {
+    say("the report can't be written; here it is:");
+    for (const line of text.split("\n")) say(line);
+    return { error: `the report can't be written: ${oneLine(error.message)}` };
+  }
+};
+
 const gather = (config, project, tips) => {
   const paths = workspacePaths(config, project);
   const { records, notes } = readRecords(join(paths.state, "checks"));
-  const progressText = readPlain(join(paths.state, "progress.md"), PROGRESS_MAX);
-  const progress = progressItems(progressText && progressText.length <= PROGRESS_MAX ? progressText : "");
+  const progressRead = readPlain(join(paths.state, "progress.md"), PROGRESS_MAX);
+  const progress = progressItems(progressRead?.text ?? "");
   return { entries: readiness({ records, tips }), notes, progress, ...copyFacts(paths.logs) };
 };
 
 /**
  * PRM-R6, R7: nbs meeting prepare. Options: dryRun; now (UTC ISO); reportsDir; say (one line). Returns {ok, report?}.
  */
-export const prepareMeeting = (config, project, { dryRun, now, reportsDir, say }) => {
+export const prepareMeeting = (config, project, { dryRun, now, reportsDir, say: sayRaw }) => {
+  const say = (line) => sayRaw(printable(line));
   if (!usesWorkspaces(config)) return stop("nbs meeting needs workspaces.root (ADR-0015, PRM-D12)");
   const paths = workspacePaths(config, project);
   const facts = gather(config, project, stagingTips(paths.staging));
-  const text = reportText({ project, now, ...facts, pushes: null }) + facts.notes.map((note) => `- ${note}\n`).join("");
+  const text = reportText({ project, now, ...facts, pushes: null });
   if (dryRun) {
     say(`would write the report ${join(reportsDir, project, "<UTC stamp>.md")} (${text.split("\n").length} lines); nothing pushed, nothing asked`);
     return { ok: true };
   }
-  const report = writeReport(reportsDir, project, now, printable(text).replace(/\\x0a/g, "\n"));
-  say(`report: ${report}`);
-  return { ok: true, report };
+  const saved = saveReport(reportsDir, project, now, text, "", say);
+  return saved.error ? stop(saved.error) : { ok: true, report: saved.report };
 };
 
 /** PRM-D17: the backup repo's URL for the project, or an error. */
-const backupUrl = (config, project) => {
-  const declared = config.projects.find((candidate) => candidate.name === project) ?? { name: project };
+const backupUrl = (declared, config, project) => {
   const origin = checkoutGit(config, project, ["remote", "get-url", "origin"]);
   const url = backupUrlFor(declared, origin.status === 0 ? origin.stdout : "");
-  return url ? { url } : { error: `no backup URL for ${project}: set projects.${project}.backupUrl in the host file, or give the checkout an origin on github.com` };
+  return url ? { url } : { error: `no backup URL for ${project}: set projects.${project}.backupUrl in the host file, or give the checkout the project's GitHub repo as origin` };
 };
 
 const pushDryRunLines = (config, project, url) => [
   `sudo -u factory <nbs-bundle-branches> ${project} (one fresh branches.bundle into the staging repo)`,
   `${shellLine(["git", `--git-dir=${workspacePaths(config, project).staging}`, "push", url ?? "<backup URL>", "refs/heads/*:refs/heads/*"])} (never forced)`,
-  `for each branch whose tip matches its passing record: GH_REPO=<owner>/${project}-nbs-backup gh pr create --draft --base main --head <branch> (unless one is open)`,
+  `for each branch whose tip matches its passing record and whose branch on GitHub's backup is that commit (gh api): GH_REPO=<owner>/${project}-nbs-backup gh pr create --draft --base main --head <branch> (unless one is open)`,
   "a report of the run",
 ];
+
+/** Review: the commit GitHub's backup repo holds for a branch (gh api), or null. */
+const gitHubBackupTip = (config, project, gh, owner, backupRepo, branch) => {
+  const answered = userRun(gh, ["api", `repos/${owner}/${backupRepo}/git/ref/heads/${branch}`], { cwd: checkoutPath(config, project), env: { GH_REPO: `${owner}/${backupRepo}` } });
+  if (answered.status !== 0) return null;
+  try {
+    const sha = JSON.parse(answered.stdout)?.object?.sha;
+    return isOid(sha) ? sha : null;
+  } catch {
+    return null;
+  }
+};
+
+/** PRM-R6: one ready branch's draft PR on the backup repo, verified; the line the report gives it. */
+const draftFor = (config, project, { entry, tip, gh, owner, backupRepo, say }) => {
+  const open = ghList(config, project, gh, ["--head", entry.name, "--state", "open", "--json", "number,url,headRepositoryOwner"], { repo: backupRepo });
+  if (open.error) return `verified ready; gh: ${oneLine(open.error)}`;
+  if (open.prs.length) return `verified ready; draft PR open: ${oneLine(open.prs[0].url)}`;
+  // Review: a backupUrl that isn't GitHub's repo (a mirror, an alias) may not have reached it: the PR would show another commit.
+  const onGitHub = gitHubBackupTip(config, project, gh, owner, backupRepo, entry.name);
+  if (onGitHub !== tip) return `verified ready; GitHub's backup branch isn't the verified commit (${(onGitHub ?? "none").slice(0, 12)}): no draft PR`;
+  const titled = branchTitle(config, project, entry.name, { gh, commit: tip });
+  const title = titled.title ?? entry.name;
+  const titleNote = titled.title ? "" : " (titled with the branch name: no Conventional commit title)";
+  const body = `Checks: ${entry.record.kind || "checks"} passed on ${tip}, ${entry.record.at || "time unknown"} (log in the VM: ${entry.record.log || "?"}).\n\n${titled.content ? prBody(titled.content) : ""}`;
+  const words = ["pr", "create", "--draft", "--base", "main", "--head", entry.name, "--title", title, "--body-file", "-"];
+  say(`+ GH_REPO=${owner}/${backupRepo} ${shellLine(["gh", ...words])}`);
+  const created = userRun(gh, words, { cwd: checkoutPath(config, project), input: fitBody(body), env: { GH_REPO: `${owner}/${backupRepo}` } });
+  if (created.status !== 0) return `verified ready; draft PR failed: ${failed(created)}`;
+  return `verified ready; draft PR opened: ${oneLine(created.stdout.trim())}${titleNote}`;
+};
 
 /**
  * PRM-R6: nbs meeting push, run by the user. Options: dryRun; bundle(), factoryUid, gh as for nbs pr; now; reportsDir;
  * say. Returns {ok, error?, report?}.
  */
-export const pushMeeting = (config, project, { dryRun, bundle, factoryUid, gh, now, reportsDir, say = () => {} }) => {
+export const pushMeeting = (config, project, { dryRun, bundle, factoryUid, gh, now, reportsDir, say: sayRaw = () => {} }) => {
+  // Review: everything said may carry the VM's text (titles, names): shown safe.
+  const say = (line) => sayRaw(printable(line));
   if (!usesWorkspaces(config)) return stop("nbs meeting needs workspaces.root (ADR-0015, PRM-D12)");
   const paths = workspacePaths(config, project);
   if (!existsSync(`${checkoutPath(config, project)}/.git`)) return stop(`no checkout at ${checkoutPath(config, project)}: clone the project there first`);
-  const target = backupUrl(config, project);
+  const declared = config.projects.find((candidate) => candidate.name === project) ?? { name: project };
+  // Review: without the owner, gh would pick the checkout's repo (the project's): never.
+  if (!declared.owner) return stop(`${project} has no GitHub owner in the host file (its github key)`);
+  const target = backupUrl(declared, config, project);
   if (dryRun) {
     for (const line of pushDryRunLines(config, project, target.url)) say(line);
     if (target.error) say(target.error);
@@ -169,36 +242,25 @@ export const pushMeeting = (config, project, { dryRun, bundle, factoryUid, gh, n
   } catch (error) {
     return stop(error.message);
   }
-  const tips = stagingTips(paths.staging);
-  const facts = gather(config, project, tips);
-  const lines = [];
-  // The backup: everything the mailbox holds, as the bundle showed it; the backup repo refuses rewrites.
+  const facts = gather(config, project, stagingTips(paths.staging));
+  // The backup: every branch the mailbox holds (it holds no tags: the gate refuses them), as the bundle showed it; the
+  // backup repo refuses rewrites.
   const pushWords = ["push", target.url, "refs/heads/*:refs/heads/*"];
   say(`+ ${shellLine(["git", `--git-dir=${paths.staging}`, ...pushWords])}`);
   const pushed = stagingGit(paths.staging, pushWords);
+  const refused = pushed.status !== 0 ? String(pushed.stderr).split("\n").filter((line) => /\[rejected\]|\[remote rejected\]/.test(line)).map((line) => oneLine(line.trim())) : [];
   const backupFailed = pushed.status !== 0 ? `the backup push failed (never forced): ${failed(pushed)}` : null;
-  lines.push(backupFailed ? `- backup: push failed: ${failed(pushed)}` : `- backup: pushed to ${target.url}`);
+  const lines = backupFailed ? [`- backup: push failed: ${failed(pushed)}`, ...refused.slice(0, 10).map((line) => `  - ${line}`)] : [`- backup: pushed to ${oneLine(target.url)}`];
   const backupRepo = `${project}-nbs-backup`;
   const entries = facts.entries.map((entry) => {
     if (entry.state !== "ready") return entry;
     const tip = refs.get(`${HEADS}${entry.name}`);
     if (!isOid(tip) || tip !== entry.record.sha) return { ...entry, pushed: `passing record for ${entry.record.sha.slice(0, 12)}, but the tip doesn't match (${(tip ?? "gone").slice(0, 12)}): no draft PR` };
     if (backupFailed) return { ...entry, pushed: "verified ready; no draft PR: the backup push failed" };
-    const open = ghList(config, project, gh, ["--head", entry.name, "--state", "open", "--json", "number,url,headRepositoryOwner"], { repo: backupRepo });
-    if (open.error) return { ...entry, pushed: `verified ready; gh: ${open.error}` };
-    if (open.prs.length) return { ...entry, pushed: `verified ready; draft PR open: ${open.prs[0].url}` };
-    const titled = branchTitle(config, project, entry.name, { gh, commit: tip });
-    const title = titled.title ?? entry.name;
-    const body = `Checks: ${entry.record.kind || "checks"} passed on ${tip}, ${entry.record.at || "time unknown"} (log in the VM: ${entry.record.log || "?"}).\n\n${titled.content ? prBody(titled.content) : ""}`;
-    const words = ["pr", "create", "--draft", "--base", "main", "--head", entry.name, "--title", title, "--body-file", "-"];
-    say(`+ GH_REPO=<owner>/${backupRepo} ${shellLine(["gh", ...words])}`);
-    const declared = config.projects.find((candidate) => candidate.name === project) ?? {};
-    const created = userRun(gh, words, { cwd: checkoutPath(config, project), input: fitBody(body), env: declared.owner ? { GH_REPO: `${declared.owner}/${backupRepo}` } : {} });
-    if (created.status !== 0) return { ...entry, pushed: `verified ready; draft PR failed: ${failed(created)}` };
-    return { ...entry, pushed: `verified ready; draft PR opened: ${created.stdout.trim()}` };
+    return { ...entry, pushed: draftFor(config, project, { entry, tip, gh, owner: declared.owner, backupRepo, say }) };
   });
-  const text = reportText({ project, now, copyAt: facts.copyAt, usage: facts.usage, entries, progress: facts.progress, pushes: lines }) + facts.notes.map((note) => `- ${note}\n`).join("");
-  const report = writeReport(reportsDir, project, now, printable(text).replace(/\\x0a/g, "\n"), "-push");
-  say(`report: ${report}`);
-  return backupFailed ? { ok: false, error: printable(backupFailed), report } : { ok: true, report };
+  const text = reportText({ project, now, copyAt: facts.copyAt, usage: facts.usage, entries, progress: facts.progress, pushes: lines, notes: facts.notes });
+  const saved = saveReport(reportsDir, project, now, text, "-push", say);
+  if (backupFailed) return { ok: false, error: printable(backupFailed), report: saved.report };
+  return saved.error ? stop(saved.error) : { ok: true, report: saved.report };
 };

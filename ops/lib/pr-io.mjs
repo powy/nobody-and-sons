@@ -85,6 +85,7 @@ export const stagingGit = (staging, args) => inStaging(staging, args);
 /** The project's own PRs from gh pr list (PRM-R10): GH_REPO from the host file; null and an error when gh fails. */
 export const ghList = (config, project, gh, args, { repo } = {}) => {
   const declared = config.projects.find((candidate) => candidate.name === project) ?? {};
+  if (repo && !declared.owner) return { error: `${project} has no GitHub owner in the host file: gh can't be pointed at ${repo}` };
   // PRM-D17: repo names another repo of the owner (the backup repo).
   const env = declared.owner && (repo ?? declared.repo) ? { GH_REPO: `${declared.owner}/${repo ?? declared.repo}` } : {};
   const listed = run(gh, ["pr", "list", ...args], { cwd: checkoutPath(config, project), env });
