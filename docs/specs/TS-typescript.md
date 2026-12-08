@@ -15,8 +15,8 @@ The factory's library code (`ops/lib/`) is TypeScript, type-checked on every PR,
 
 ## Requirements
 - TS-R1: `package.json` (private, `"type": "module"`) has `typescript` as its only dev dependency, pinned to an exact version of at least 5.8 (`erasableSyntaxOnly`), with the lockfile committed. TS-Q1 adds `@types/node` (answered: yes, pinned to 24.x). At run time Node reads only its `"type"` field (TS-D6): wherever converted code runs, a `package.json` saying `"type": "module"` is above it. That covers the clone, and the hourly service's engine copy under `/opt/nbs/`, which carries `package.json` (TS-R6). No code reads it, and `node_modules/` is ignored by git.
-- TS-R2: `tsconfig.json` sets `strict`, `noEmit`, `erasableSyntaxOnly`, `verbatimModuleSyntax`, `allowImportingTsExtensions`, `module`/`moduleResolution` `nodenext`, and a `target` and `lib` Node 24 supports. It sets `allowJs: true` and `checkJs: false`: a `.ts` file may import a file that stays `.mjs` (the hook, `hook-file.mjs`, the files not converted yet), typed by inference, never checked. Its `include` is exactly `["ops/**/*.ts"]`, so a half-converted `ops/lib/` is checked file by file. `npx tsc` passes on `main` after each slice.
-- TS-R3: a CI job `typecheck` runs `npm ci` and `npx tsc` on every PR and on `main`. Its actions are pinned by SHA, like the other jobs. Every CI job that runs the repo's code sets up `config/defaults.json`'s `node.version`, `commit-titles` included: today it has no `setup-node`, and it runs `ops/check-commit-titles.mjs`. `.mergify.yml` adds `check-success = typecheck` to the merge protection, and its description names it.
+- TS-R2: `tsconfig.json` sets `strict`, `noEmit`, `erasableSyntaxOnly`, `verbatimModuleSyntax`, `allowImportingTsExtensions`, `module`/`moduleResolution` `nodenext`, and a `target` and `lib` Node 24 supports. It sets `allowJs: true` and `checkJs: false`: a `.ts` file may import a file that stays `.mjs` (the hook, `hook-file.mjs`, the files not converted yet), typed by inference, never checked. Its `include` is exactly `["ops/**/*.ts"]`, so a half-converted `ops/lib/` is checked file by file. `npm run typecheck` passes on `main` after each slice.
+- TS-R3: a CI job `typecheck` runs `npm ci --ignore-scripts` and `npm run typecheck` (the local `tsc`, TS-D11) on every PR and on `main`. Its actions are pinned by SHA, like the other jobs. Every CI job that runs the repo's code sets up `config/defaults.json`'s `node.version`, `commit-titles` included: today it has no `setup-node`, and it runs `ops/check-commit-titles.mjs`. `.mergify.yml` adds `check-success = typecheck` to the merge protection, and its description names it.
 - TS-R4: a converted module is renamed with `git mv` (history kept), its imports name `.ts` files, and its JSDoc types become TypeScript types (the prose stays). Its test is converted in the same slice: `*.test.ts`, `*.integration.ts`, `*.testhost.ts`. `node --test` finds the unit tests with no pattern given.
 - TS-R5: on a host or in a VM, every converted module runs with nothing installed. The minimum Node is one that strips types (`process.features.typescript` is set), with the factory's pinned 24.x as the reference. That covers the factory's Node and, for the first `install-host` (ADR-0004), the user's own Node. The install steps state that minimum. An older Node fails with its own loader error (`ERR_UNKNOWN_FILE_EXTENSION`) before any code runs (TS-D10). The test host checks this in `ops/lib/host-copy.testhost.mjs`, from a clone with no `node_modules`: an entry script that imports a converted module runs, and the hourly service runs from the engine copy with no warning about the module type.
 - TS-R6: the code and checks that select files by name keep working on `.ts`, and this ships in TS-S1, before any module the engine imports is converted:
@@ -25,7 +25,7 @@ The factory's library code (`ops/lib/`) is TypeScript, type-checked on every PR,
   - the test-name rules in AGENTS.md;
   - the integration and test-host commands, which take `{mjs,ts}`.
 - TS-R7: these docs are updated in the first slice, checked in review:
-  - AGENTS.md's Checks: a typecheck, `npm ci` once, then `npx tsc`;
+  - AGENTS.md's Checks: a typecheck, `npm ci` once, then `npm run typecheck`;
   - `docs/conventions.md`: types instead of JSDoc types, erasable syntax only, `import type`;
   - `docs/architecture.md`: what is TypeScript, what stays `.mjs`, and why;
   - ADR-0002's status line ("amended by ADR-0018") and its consequence "no typecheck tooling";
@@ -57,6 +57,7 @@ The factory's library code (`ops/lib/`) is TypeScript, type-checked on every PR,
 - TS-D8 (by: agent, from the spec gate): `allowJs` without `checkJs` instead of `.d.mts` declarations for the files that stay `.mjs`. Why: no second file to keep in step, and those files are already reviewed as JavaScript. ADR: none.
 - TS-D9 (by: agent, from the spec gate): the engine copy carries the root `package.json`. Why: Node reads its `"type"`, and nothing under `/opt/nbs/` would say it otherwise. Alternative: a minimal `{"type": "module"}` written by the copy, which would be a second source of truth. Consequence: a change to `package.json` (a TypeScript bump) changes the engine digest, and the host gets a new engine folder at its next update, which is harmless. ADR: ADR-0018.
 - TS-D10 (by: agent, from the spec gate, to confirm): no refusal of an older Node in the entry scripts; the minimum is in the install steps. Why: an ES module's static imports load before any of its code runs, so a check could only work if every entry script loaded its library with `await import()` after the check. That is a change to every entry script for one case: the first `install-host` on the user's own Node (the factory's Node is pinned and strips types). Alternative: that dynamic import, with a unit test forbidding static `.ts` imports in `ops/*.mjs`. ADR: ADR-0018.
+- TS-D11 (by: agent, from TS-S1's risk review): the typecheck runs as `npm run typecheck` (the script is `tsc`), never `npx tsc`, and CI installs with `npm ci --ignore-scripts`. Why: `npx tsc` without the install fetches and runs an unrelated registry package named `tsc`, for example in an agent's fresh worktree; `npm run` uses only the installed one and fails cleanly. No locked package has an install script; the flag guards a future bump. ADR: ADR-0018.
 
 ## Rejected alternatives
 - JSDoc and `checkJs`, with no conversion: rejected because the user asked for TypeScript (ADR-0018).
@@ -77,7 +78,7 @@ The factory's library code (`ops/lib/`) is TypeScript, type-checked on every PR,
 | TS-R1 | a unit test reading `package.json` (private, `type`, the only dev dependencies, exact pins) |
 | TS-R2 | a unit test reading `tsconfig.json`'s options; CI's `typecheck` |
 | TS-R3 | CI itself; a unit test reading `ci.yml` (every job that runs repo code has `setup-node` with `node.version`) and `.mergify.yml` |
-| TS-R4 | `npx tsc`; `node --test` finds the converted test; review (`git mv`) |
+| TS-R4 | `npm run typecheck`; `node --test` finds the converted test; review (`git mv`) |
 | TS-R5 | `host-copy.testhost.mjs`, the two steps of TS-R5; review (the install steps) |
 | TS-R6 | `engine.test.mjs` (`.ts` taken, `.ts` tests left out, `package.json` taken); `layout.test` |
 | TS-R7 | review only |
