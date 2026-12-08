@@ -2,7 +2,7 @@
 
 - **Status:** proposed
 - **Date:** 2026-12-08
-- **Related:** amends [ADR-0002](0002-node-built-in-modules-only.md) (its rule holds on hosts); ADR-0004 (the factory's own Node); spec [TS](../specs/TS-typescript.md); TS-D1 to TS-D7
+- **Related:** amends [ADR-0002](0002-node-built-in-modules-only.md) (its rule holds on hosts); ADR-0004 (the factory's own Node); spec [TS](../specs/TS-typescript.md); TS-D1 to TS-D10
 
 ## Context
 The user wants the code in TypeScript (2026-12-08). ADR-0002 keeps npm off the host: no `npm install`, no supply-chain exposure in the most privileged part of the system, and a clone plus `node` is enough to run any script. Its consequence was no typecheck at all: types live in JSDoc comments that nothing checks.
@@ -28,7 +28,7 @@ Checking the types needs the TypeScript compiler, an npm package.
 
   A runtime npm dependency still needs the user's approval and a new ADR.
   Node reads `package.json` only for its `"type": "module"`. So it sits wherever the converted code runs: the clone, and the hourly engine copy, which carries it (TS-D9).
-  The minimum Node is one that strips types: the factory's pinned 24.x, and for the first `install-host`, the user's own Node (ADR-0004). An entry script refuses an older Node with a clear message (TS-R5).
+  The minimum Node is one that strips types: the factory's pinned 24.x, and for the first `install-host`, the user's own Node (ADR-0004). The install steps state that minimum. An older Node stops with its own loader error before any code runs (TS-D10).
 - **Not every file is converted:**
   - **The entry scripts keep their `.mjs` names.** These are `ops/*.mjs`, and those names are contracts: systemd units, sudoers wrappers, the docs, the user's commands. They import the converted library.
   - **The gate and the hook stay one standalone `.mjs` file each.** These are `ops/gate/git-gate.mjs` and `ops/hooks/pre-receive.mjs`. The hook is installed without an extension, and Node strips types only from a `.ts` file.
@@ -46,6 +46,7 @@ Checking the types needs the TypeScript compiler, an npm package.
 ## Consequences
 - Types are checked on every PR: errors in config parsing, plans and facts show up before review.
 - The repo gains `package.json`, `package-lock.json` and `tsconfig.json`, and developers run `npm ci` once. A host clone never does, and `node_modules` stays out of git.
+- A change to `package.json` changes the engine copy's digest, so the host gets a new engine folder.
 - Node must keep type stripping. The factory pins its Node, so an upgrade is checked like any other.
 - TypeScript features that need a transform (`enum`, `namespace`, parameter properties) are not available.
 - The type check needs Node's type declarations (`@types/node`), a second dev-only package. It waits for the user's approval (TS-Q1).
