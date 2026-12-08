@@ -48,7 +48,11 @@ before(async () => {
   const config = { hostName: "box", root: join(scratch, "no-root"), workspacesRoot: join(scratch, "work"), libvirtPool: "none", projects: [{ name: "shop", owner: "me", repo: "shop", vm: { memoryGiB: 1 } }] };
   const lines = [];
   serveUi(config, { port, say: (line) => lines.push(line), complain: (line) => lines.push(line), runs: join(scratch, "runs"), handleSignals: false, onReady: (listening) => (server = listening) });
-  while (!lines.some((line) => line.includes("?key="))) await new Promise((resolve) => setTimeout(resolve, 20));
+  const until = Date.now() + 10000;
+  while (!lines.some((line) => line.includes("?key="))) {
+    if (Date.now() > until) throw new Error(`nbs ui did not start: ${lines.join("\n")}`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
   const key = lines.find((line) => line.includes("?key=")).match(/\?key=(\S+)/)[1];
   cookie = (await call(`/?key=${key}`)).headers["set-cookie"][0].split(";")[0];
 });

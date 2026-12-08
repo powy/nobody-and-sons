@@ -86,6 +86,7 @@ test("WS-R3, WS-S3c: with the setting, the default archive folder is the project
   assert.equal(archiveOf({ root: "/srv/nbs", workspacesRoot: "/home/me/work" }, "shop"), "/home/me/work/shop-ws/development-logs");
   assert.equal(archiveOf({ root: "/srv/nbs" }, "shop"), "/srv/nbs/archive/shop", "without the setting, as before");
   const dest = "/home/me/work/shop-ws/development-logs";
-  const plan = planPullLogs(config, { ...facts, dest: { ...facts.dest, path: dest, workspace: true } }, stamp);
+  const plan = planPullLogs({ ...config, workspacesRoot: "/home/me/work" }, { ...facts, dest: { ...facts.dest, path: dest, workspace: true } }, stamp);
   assert.ok(plan.notes.includes(`archive folder: ${dest} (the project's workspace)`), plan.notes.join("\n"));
+  assert.ok(planPullLogs(config, facts, stamp).notes.includes("archive folder: /srv/nbs/archive/shop (from the config root)"), "without the setting, as before");
 });
