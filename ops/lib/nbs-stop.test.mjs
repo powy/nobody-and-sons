@@ -67,14 +67,15 @@ test("CMD-R8: only the pre-receive hook's branch types are pushed, never main", 
   assert.deepEqual(kept, ["wip", "feat/UPPER", "refactor/", "feat/a/b"]);
 });
 
-test("CMD-R8: a running director is stopped first: Ctrl-C twice, at most 60 s, then its session closed", () => {
+test("CMD-R8, CMD-D5: after the wrap-up wait, a running director gets Ctrl-C twice, at most 60 s, then its session closed", () => {
   const plan = planStopVm(shop, vm({ director: true }));
   assert.equal(plan.actions[0].type, "stopDirector");
   const script = plan.actions[0].script;
-  // Two Ctrl-C at once (CMD-D5); a later pair only if Claude is still there after a few seconds.
-  const firstWait = script.indexOf("for ");
-  assert.equal((script.slice(0, firstWait).match(/send-keys -t =?director-shop C-c/g) ?? []).length, 2, script);
-  assert.match(script, /60/);
+  // After the wrap-up wait: two Ctrl-C at once (CMD-D5); a later pair only if Claude is still there after a few seconds.
+  const ladder = script.slice(script.lastIndexOf("\n", script.indexOf("C-c")) + 1);
+  const firstWait = ladder.indexOf("for ");
+  assert.equal((ladder.slice(0, firstWait).match(/send-keys -t =?director-shop:? C-c/g) ?? []).length, 2, script);
+  assert.match(ladder, /seq 60/);
   assert.match(script, /kill-session -t =?director-shop/);
 });
 
