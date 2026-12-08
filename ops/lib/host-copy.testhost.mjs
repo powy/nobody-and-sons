@@ -29,7 +29,7 @@ import { LIBVIRT_URI, domainAddress } from "./libvirt.mjs";
 import { vmName, vmSshOptions } from "./vm-content.mjs";
 import { INNER_NETWORK, SSH_DROPIN_FILE, SSH_SOCKET_DROPIN_FILE, shellQuote, sshDropinContent, sshSocketDropinContent } from "./provision-vm-plan.mjs";
 import { MANAGED_SETTINGS } from "./base-image-content.mjs";
-import { GUARD_CHECK_COMMAND } from "./vm-claude-settings.mjs";
+import { GUARD_CHECK_COMMAND, GUARD_SAMPLE_COMMAND } from "./vm-claude-settings.mjs";
 import { defaultGoals } from "./director-goals.mjs";
 import { requireTestHost } from "./testhost-guard.mjs";
 
@@ -611,7 +611,7 @@ step("AGC-R8, AGC-D11: provision-vm brings the test VM to the kit: a hand change
   try {
     assertRan(inTestVm(`bash -lic 'mkdir -p ${folder} && cd ${folder} && printf "[tools]\\nnode = \\"22.12.0\\"\\n" > mise.toml && mise trust --quiet && mise install --quiet'`), "a pinned Node");
     const guardHook = JSON.parse(inTestVm(`cat ${settingsFile}`).stdout).hooks.PreToolUse.flatMap((group) => group.hooks).find((hook) => hook.command.includes("env-guard.mjs")).command;
-    const input = JSON.stringify({ tool_name: "Bash", tool_input: { command: "git push origin main" }, cwd: "/home/agent/nbs-hook-node-check" });
+    const input = JSON.stringify({ tool_name: "Bash", tool_input: { command: GUARD_SAMPLE_COMMAND }, cwd: "/home/agent/nbs-hook-node-check" });
     const answer = inTestVm(`cd ${folder} && printf '%s' ${shellQuote(input)} | AGENT_WORKFLOW_UNATTENDED=1 bash -lic ${shellQuote(guardHook)}`);
     assertRan(answer, "env-guard in the pinned folder");
     assert.equal(JSON.parse(answer.stdout).hookSpecificOutput?.permissionDecision, "deny", answer.stdout);
