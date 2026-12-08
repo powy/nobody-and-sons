@@ -68,7 +68,7 @@ Feature flag: none (nothing runs on a schedule until PRN-Q2 is answered; each sl
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
 | PRN-S1 | `prune` with the `base-images` target, the `prune` config section, the pool lock (build, prune, create-vm) | PRN-R1 (base images), R2, R3, R7 (base images), R10 | Usable alone: a command; the build reads its limit from config | not pushed yet (branch `feat/prune-tool`) | [S1](../reports/PRN/S1_2026-12-07-0056Z_prune-tool-base-images.md) | reviewed (3 rounds); test-host rerun pending |
-| PRN-S2 | The interface's run logs as a target | PRN-R1 (uiRuns), R5, R7 | Usable alone | not pushed yet (branch `feat/prune-ui-runs`: `feat/prune-tool` + a merge of `feat/ui-real-runs`) | none | reviewed (1 round, no blocking finding); integration rerun when no test VM runs (UI-R7 needs none) |
+| PRN-S2 | The interface's run logs as a target | PRN-R1 (uiRuns), R5, R7 | Usable alone | not pushed yet (branch `feat/prune-ui-runs`: `feat/prune-tool` + a merge of `feat/ui-real-runs`) | none | done: reviewed (1 round, no blocking finding); integration rerun 2026-12-08 with no test VM: 196 pass, 1 skipped (the failing-dry-run case: nbs-sample exists on this VM) |
 | PRN-S3 | Removed VMs reported | PRN-R1 (removedVms), R6, R7 | Usable alone: reports only | | | todo |
 | PRN-S4 | The host copy's chain prunes before each run | PRN-R4 | Test code only | | | todo |
 | PRN-S5 | The hourly service records disk use | PRN-R8 | Read-only, within HRLY's hardening | | | todo |
