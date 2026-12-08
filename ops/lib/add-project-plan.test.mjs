@@ -208,6 +208,8 @@ const freshMoved = () => {
       "/home/me": dir("me", "me", 0o751),
       "/home/me/work": dir("me", "me", 0o755),
       "/home/me/work/nobody-and-sons-instance": dir("me", "me", 0o755),
+      // WS-S3b: with the setting, install-host's mark is the factory's state folder.
+      "/var/lib/factory/state": dir("factory", "factory", 0o750),
     },
   };
 };

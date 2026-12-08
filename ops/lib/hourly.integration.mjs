@@ -126,7 +126,10 @@ test("WS-R5, WS-S3b: with the setting, a pass reads the workspace's mailbox and 
   assert.equal(existsSync(factory.hourlyLock), false, "the lock is released");
   assert.equal(existsSync(noRoot), false, "nothing written under paths.root");
   // A live lock at the state folder's place: the pass stops there, with 0.
-  writeFileSync(factory.hourlyLock, JSON.stringify({ pid: process.pid, started: new Date().toISOString() }));
+  const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+  const stat = readFileSync(`/proc/${process.pid}/stat`, "utf8");
+  const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  writeFileSync(factory.hourlyLock, JSON.stringify({ bootId, pid: process.pid, start, started: "2026-12-03T10:59:00Z" }));
   lines.length = 0;
   assert.equal(await runPass(moved, { dryRun: false, say, now: new Date("2026-12-03T11:00:00Z"), factory }), 0);
   assert.match(lines.join("\n"), /another pass is running/);

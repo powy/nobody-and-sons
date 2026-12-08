@@ -219,8 +219,9 @@ test("WS-R5, WS-S3b: with the setting, the copy lands in the workspace's develop
   const status = await runPass(moved, { dryRun: false, say, keysDir, factory, now: new Date("2026-12-06T05:00:00Z") });
   assert.equal(status, 0, lines.join("\n"));
   const logs = join(workspaces, "shop-ws", "development-logs");
-  assert.equal(readFileSync(join(logs, "vm-logs/agent-workflow/shop/2026-12-06_main.md"), "utf8"), "first line\n");
+  // The VM file as the earlier tests left it.
+  assert.match(readFileSync(join(logs, "vm-logs/agent-workflow/shop/2026-12-06_main.md"), "utf8"), /^first line\n/);
   assert.equal(readFileSync(join(logs, "state/progress.md"), "utf8"), "progress\n");
-  assert.equal(existsSync(noRoot), false, "nothing under paths.root, and its free space never read");
+  assert.equal(existsSync(noRoot), false, "nothing under paths.root");
   assert.ok(existsSync(factory.toReview));
 });
