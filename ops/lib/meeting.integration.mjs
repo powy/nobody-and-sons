@@ -98,7 +98,6 @@ const meetingProject = (p) => {
     git(p.seed, "commit", "-q", "--allow-empty", "-m", subject);
     git(p.seed, "push", "-q", p.paths.mailbox, name);
   }
-  git(scratch, `--git-dir=${p.paths.mailbox}`, "tag", "v1", "refs/heads/main");
   return { backup, config: withMeeting, reportsDir };
 };
 const writeRecord = (p, branch, fields) => {
@@ -169,7 +168,7 @@ test("PRM-R5: a record that is a link, malformed, or for a refused branch name i
   assert.match(text, /fix\/menu.*record unreadable/);
 });
 
-test("PRM-R6: push: one fresh bundle; the backup gets every branch and tag; a draft PR on the backup repo for each branch whose tip matches its passing record", () => {
+test("PRM-R6: push: one fresh bundle; the backup gets every branch; a draft PR on the backup repo for each branch whose tip matches its passing record", () => {
   const p = fresh();
   const m = meetingProject(p);
   writeRecord(p, "feat/cart", {});
@@ -181,7 +180,6 @@ test("PRM-R6: push: one fresh bundle; the backup gets every branch and tag; a dr
   assert.equal(result.ok, true, result.error);
   assert.equal(bundled, 1);
   for (const name of ["main", "feat/cart", "fix/menu", "feat/wip"]) assert.equal(ref(m.backup, `refs/heads/${name}`), ref(p.paths.mailbox, `refs/heads/${name}`), name);
-  assert.equal(ref(m.backup, "refs/tags/v1"), ref(p.paths.mailbox, "refs/tags/v1"));
   const made = creates(p);
   assert.equal(made.length, 1);
   assert.equal(arg(made[0], "--head"), "feat/cart");
@@ -190,7 +188,8 @@ test("PRM-R6: push: one fresh bundle; the backup gets every branch and tag; a dr
   assert.match(made[0].stdin, /test-host/);
   assert.ok(readFileSync(join(p.tools, "gh-env"), "utf8").trim().split("\n").every((line) => line === `me/${p.project}-nbs-backup`));
   assert.equal(maybeRef(p.origin, "refs/heads/feat/cart"), null, "never the project repo");
-  assert.match(lastReport(m.reportsDir), /feat\/cart.*draft PR/);
+  assert.match(lastReport(m.reportsDir), /feat\/cart.*draft PR.*https:\/\/example\.invalid\/pr\/1/);
+  assert.ok(reports(m.reportsDir).at(-1).endsWith("2026-12-08T110000Z-push.md"));
 });
 
 test("PRM-R6: a passing record for an older tip gets no draft PR; the report says the tip doesn't match", () => {
@@ -213,8 +212,11 @@ test("PRM-R6: run again: an open draft PR is not opened twice; nothing changed i
   writeRecord(p, "feat/cart", {});
   assert.equal(pushMeeting(m.config, p.project, { ...p.options, now: NOW, reportsDir: m.reportsDir }).ok, true);
   writeFileSync(join(p.tools, "prs.json"), JSON.stringify([{ number: 3, state: "OPEN", headRefName: "feat/cart", url: "https://example.invalid/b/3", headRepositoryOwner: { login: "me" } }]));
+  const backupRefs = git(scratch, `--git-dir=${m.backup}`, "for-each-ref");
   assert.equal(pushMeeting(m.config, p.project, { ...p.options, now: "2026-12-08T12:00:00Z", reportsDir: m.reportsDir }).ok, true);
   assert.equal(creates(p).length, 1);
+  assert.equal(git(scratch, `--git-dir=${m.backup}`, "for-each-ref"), backupRefs);
+  assert.match(lastReport(m.reportsDir), /https:\/\/example\.invalid\/b\/3/);
 });
 
 test("PRM-R6: a backup push refused (the backup diverged): never forced; the run fails and the report says so", () => {
@@ -244,6 +246,18 @@ test("PRM-R9: push's dry run asks neither factory nor gh and pushes nothing", ()
   assert.equal(bundled, 0);
   assert.equal(calls(p.tools).length, 0);
   assert.equal(git(scratch, `--git-dir=${m.backup}`, "for-each-ref").length, 0);
+  assert.deepEqual(reports(m.reportsDir), []);
   assert.match(said.join("\n"), /git push/);
   assert.match(said.join("\n"), /--draft/);
+});
+
+test("PRM-R7, PRM-D17: the copy's time and the quota come from usage.json, which each hourly pass writes whole", () => {
+  const p = fresh();
+  const m = meetingProject(p);
+  mkdirSync(p.paths.logs, { recursive: true });
+  writeFileSync(join(p.paths.logs, "usage.json"), JSON.stringify({ daily: [{ date: "2026-12-08", totalTokens: 4321 }] }));
+  assert.equal(prepareMeeting(m.config, p.project, { dryRun: false, now: NOW, reportsDir: m.reportsDir, say: () => {} }).ok, true);
+  const text = lastReport(m.reportsDir);
+  assert.match(text, /4321 tokens/);
+  assert.match(text, new RegExp(`copy: ${new Date().toISOString().slice(0, 10)}`));
 });

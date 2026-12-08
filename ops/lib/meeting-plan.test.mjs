@@ -46,6 +46,7 @@ test("PRM-R7: the report: claimed ready, unverified; why others aren't; the push
       { name: "feat/e", state: "noRecord" },
     ],
     progress: { blocked: ["need a key"], toConfirm: Array.from({ length: 40 }, (_, i) => `choice ${i}`) },
+    usage: { daily: [{ date: "2026-12-07", totalTokens: 10 }, { date: "2026-12-08", totalTokens: 1234, totalCost: 5.5 }] },
   });
   assert.match(text, /feat\/a.*claimed ready, unverified/);
   assert.match(text, /feat\/b.*failed/);
@@ -55,16 +56,25 @@ test("PRM-R7: the report: claimed ready, unverified; why others aren't; the push
   assert.match(text, /backup/);
   assert.match(text, /need a key/);
   assert.match(text, /copy.*10:05/);
+  assert.match(text, /nbs pr shop --sync/);
+  assert.match(text, /2026-12-08.*1234 tokens/);
+  const bare = reportText({ project: "shop", now: "2026-12-08T11:00:00Z", copyAt: null, entries: [], progress: { blocked: [], toConfirm: [] } });
+  assert.match(bare, /copy time unknown/);
+  assert.match(bare, /quota: not known/);
   assert.ok(text.split("\n").length <= 60, "one screen");
   assert.match(text, /and \d+ more/);
 });
 
 test("PRM-D17: the backup repo's URL: the host file's backupUrl, else origin's form with <project>-nbs-backup", () => {
-  assert.equal(backupUrlFor({ name: "shop", owner: "me", backupUrl: "/srv/b.git" }, "git@github.com:me/shop.git"), "/srv/b.git");
-  assert.equal(backupUrlFor({ name: "shop", owner: "me" }, "git@github.com:me/shop.git"), "git@github.com:me/shop-nbs-backup.git");
-  assert.equal(backupUrlFor({ name: "shop", owner: "me" }, "https://github.com/me/shop"), "https://github.com/me/shop-nbs-backup.git");
-  assert.equal(backupUrlFor({ name: "shop", owner: "me" }, "ssh://git@github.com/me/shop.git"), "ssh://git@github.com/me/shop-nbs-backup.git");
-  assert.equal(backupUrlFor({ name: "shop", owner: "me" }, "/somewhere/else.git"), null);
+  const shop = { name: "shop", owner: "me", repo: "shop" };
+  assert.equal(backupUrlFor({ ...shop, backupUrl: "/srv/b.git" }, "git@github.com:me/shop.git"), "/srv/b.git");
+  assert.equal(backupUrlFor(shop, "git@github.com:me/shop.git"), "git@github.com:me/shop-nbs-backup.git");
+  assert.equal(backupUrlFor(shop, "https://github.com/me/shop"), "https://github.com/me/shop-nbs-backup.git");
+  assert.equal(backupUrlFor(shop, "ssh://git@github.com/me/shop.git"), "ssh://git@github.com/me/shop-nbs-backup.git");
+  assert.equal(backupUrlFor(shop, "/somewhere/else.git"), null);
+  // Review: never another owner's or another repo's backup (a fork, a stray origin).
+  assert.equal(backupUrlFor(shop, "git@github.com:other/shop.git"), null);
+  assert.equal(backupUrlFor(shop, "git@github.com:me/notshop.git"), null);
 });
 
 test("PRM-D17: projects.<name>.backupUrl is an optional host-file key, checked", () => {
@@ -73,7 +83,11 @@ test("PRM-D17: projects.<name>.backupUrl is an optional host-file key, checked",
   const parse = (backupUrl) => parseConfig({ defaults, host: { projects: { shop: { github: "me/shop", backupUrl } } }, hostName: "box", files });
   assert.equal(parse("git@github.com:me/shop-nbs-backup.git").config.projects[0].backupUrl, "git@github.com:me/shop-nbs-backup.git");
   assert.equal(parse("/srv/backups/shop.git").ok, true);
-  for (const bad of ["-oProxyCommand=x", "ext::sh -c x", "has space", 3]) assert.equal(parse(bad).ok, false, String(bad));
+  for (const bad of ["-oProxyCommand=x", "ext::sh -c x", "has space", 3, "git@github.com:me/other.git", "https://me:tok@github.com/me/shop-nbs-backup.git", "https://github.com/other/shop-nbs-backup.git"]) {
+    assert.equal(parse(bad).ok, false, String(bad));
+  }
+  assert.equal(parse("https://github.com/me/shop-nbs-backup.git").ok, true);
+  assert.equal(parse("git@my-alias:me/shop-nbs-backup.git").ok, true);
   assert.equal(parse(undefined).config.projects[0].backupUrl, undefined);
 });
 
@@ -93,4 +107,5 @@ test("PRM-R5: the director skill tells the director to write a checks record aft
   assert.match(skill, /~\/director\/<repo>\/checks\/<branch>\.json/);
   for (const field of ['"sha"', '"result"', '"pass"', '"fail"', '"kind"', '"at"', '"log"']) assert.ok(skill.includes(field), field);
   assert.match(skill, /tip/);
+  assert.match(skill, /checks\/feat\/cart\.json/);
 });
