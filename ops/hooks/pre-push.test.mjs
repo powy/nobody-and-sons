@@ -1,0 +1,45 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { isGitHubUrl, pushRefusals } from "./pre-push.mjs";
+
+// The local pre-push guard of the user's checkout (docs/todo.md): main reaches GitHub only through a merged PR,
+// while main may go anywhere else (the nbs dev VM's mailbox, a bare repo on the host).
+const SHA = "a".repeat(40);
+const ZERO = "0".repeat(40);
+const line = (localRef, remoteRef, localSha = SHA) => `${localRef} ${localSha} ${remoteRef} ${ZERO}`;
+
+test("pre-push: GitHub's URL forms are recognised, others are not", () => {
+  for (const url of ["git@github.com:owner/repo.git", "git@github.com:owner/repo", "ssh://git@github.com/owner/repo.git", "https://github.com/owner/repo.git", "https://github.com/owner/repo", "https://user@github.com/owner/repo.git"]) {
+    assert.equal(isGitHubUrl(url), true, url);
+  }
+  for (const url of ["factory@host:/srv/nbs/x.git", "/srv/nbs/workspaces/x/mailbox.git", "ssh://agent@192.168.122.10/home/agent/x", "https://github.com.evil.invalid/o/r.git", "https://gitlab.com/o/r.git", "git@notgithub.com:o/r.git"]) {
+    assert.equal(isGitHubUrl(url), false, url);
+  }
+});
+
+test("pre-push: toward GitHub, main is refused (update, creation, deletion, from another local ref)", () => {
+  const url = "git@github.com:owner/repo.git";
+  for (const input of [line("refs/heads/main", "refs/heads/main"), line("refs/heads/fix/x", "refs/heads/main"), line("(delete)", "refs/heads/main", ZERO)]) {
+    const refusals = pushRefusals(url, input);
+    assert.equal(refusals.length, 1, input);
+    assert.match(refusals[0], /refs\/heads\/main.*merged PR/, input);
+  }
+});
+
+test("pre-push: toward GitHub, other branches and tags pass", () => {
+  assert.deepEqual(pushRefusals("https://github.com/owner/repo.git", [line("refs/heads/feat/a", "refs/heads/feat/a"), line("refs/tags/v1", "refs/tags/v1")].join("\n")), []);
+});
+
+test("pre-push: toward another remote, main passes", () => {
+  assert.deepEqual(pushRefusals("ssh://agent@192.168.122.10/home/agent/nobody-and-sons", line("refs/heads/main", "refs/heads/main")), []);
+});
+
+test("pre-push: a push of several refs names each refused one; an empty input refuses nothing", () => {
+  const input = [line("refs/heads/feat/a", "refs/heads/feat/a"), line("refs/heads/main", "refs/heads/main"), ""].join("\n");
+  assert.equal(pushRefusals("git@github.com:o/r.git", input).length, 1);
+  assert.deepEqual(pushRefusals("git@github.com:o/r.git", ""), []);
+});
+
+test("pre-push: a line that can't be read refuses the push toward GitHub (never a silent pass)", () => {
+  assert.match(pushRefusals("git@github.com:o/r.git", "garbage")[0], /can't read/);
+});
