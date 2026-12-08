@@ -302,7 +302,10 @@ step("HOST-R14: libvirt-pool defines, starts and autostarts a missing pool in it
   }
 });
 
-step("DEV-D9: the copy's dotfiles source is a git repo holding the dev VM's chezmoi files, committed", () => {
+step("DEV-D9: the copy's dotfiles source is a git repo holding the dev VM's chezmoi files, committed", (t) => {
+  // Unused since AGC-S3: the image no longer reads the dotfiles (AGC-R7); the step stays until AGC-Q7 removes the key,
+  // and a dev VM made from an AGC-S3 image has no chezmoi folder to copy.
+  if (!existsSync(CHEZMOI_DIR)) return t.skip("no chezmoi folder in this VM: unused since AGC-S3");
   assert.ok(config.dotfilesSource, "the copy's host file names no dotfiles.source");
   const source = resolve(config.dotfilesSource);
   // Its content is replaced below: never anywhere but the copy's own folder, links resolved.
@@ -333,6 +336,7 @@ const IMAGE_SOURCES = [
   "ops/lib/libvirt.mjs",
   "ops/lib/vm-claude-settings.mjs",
   "config/defaults.json",
+  "ops/lib/config.mjs",
   `config/hosts/${HOST_NAME}.json`,
   "skills/director",
 ];
@@ -373,7 +377,8 @@ step("DEV-R7: create-vm creates the test project's VM from the newest base image
 });
 
 step("AGC-R7, R11, R5, R13: the test VM has the factory's tools on its login PATH, the kit installed with --vm, no dotfiles", () => {
-  const login = (command) => inTestVm(`bash -lc ${JSON.stringify(command)}`);
+  // bash -lic: an agent's terminal, login and interactive (VM-R7's loginShell).
+  const login = (command) => inTestVm(`bash -lic ${JSON.stringify(command)}`);
   const versions = login("claude --version && codex --version && mise --version && uv --version");
   assert.equal(versions.status, 0, versions.stderr);
   assert.match(versions.stdout, new RegExp(config.codex.version.replace(/\./g, "\\.")));
@@ -391,6 +396,17 @@ step("AGC-R7, R11, R5, R13: the test VM has the factory's tools on its login PAT
   // AGC-R13: the pinned Claude Code offers the flags the director passes.
   const help = login("claude --help").stdout;
   for (const flag of ["--model", "--effort"]) assert.ok(help.includes(flag), `claude --help: no ${flag}`);
+  // AGC-R11: a project's own runtime (VM-R7) is found through mise's shims, before the factory's Node; elsewhere the
+  // factory's Node answers (the kit's hooks run node from the PATH).
+  const pinned = "22.12.0";
+  assertRan(login(`mkdir -p ~/nbs-runtime-check && cd ~/nbs-runtime-check && printf '[tools]\\nnode = "${pinned}"\\n' > mise.toml && mise trust --quiet && mise install --quiet`), "a project's mise runtime");
+  assert.equal(login("cd ~/nbs-runtime-check && node --version").stdout.trim(), `v${pinned}`, "the project's Node");
+  assert.equal(login("cd ~ && node --version").stdout.trim(), `v${config.node.version}`, "the factory's Node elsewhere");
+  assertRan(inTestVm("rm -rf ~/nbs-runtime-check"), "clean up");
+  // AGC-D10, IMG-Q9: an agent commits without any -c: the image gave it an identity.
+  const commit = inTestVm("rm -rf /tmp/nbs-identity && git init -q /tmp/nbs-identity && cd /tmp/nbs-identity && git commit -q --allow-empty -m check && git log -1 --format=%ae && rm -rf /tmp/nbs-identity");
+  assert.equal(commit.status, 0, commit.stderr);
+  assert.equal(commit.stdout.trim(), config.gitIdentity?.email ?? "agent@nbs.invalid");
 });
 
 step("VM-R13: the test VM's interface carries clean-traffic: its own address reaches the host, a forged one doesn't", () => {
@@ -511,7 +527,7 @@ step("IMG-R15, VM-R11: the test VM has the factory's Claude settings; provision-
   const result = asUser("provision-vm", project.name);
   assert.match(result.stdout, /managed settings/i, result.stdout);
   assert.deepEqual(settings(), { managed: expected, blockReads: "0", owner: "agent" });
-  // The env-guard note appears exactly when the test VM's env-guard (from the copy's dotfiles) doesn't deny (IMG-D5).
+  // The env-guard note appears exactly when the test VM's env-guard (from the kit, AGC-R7) doesn't deny (IMG-D5).
   const guard = inTestVm(GUARD_CHECK_COMMAND).stdout.trim();
   assert.equal(/env-guard in nbs-\S+ answers/.test(result.stdout), guard !== "deny", `env-guard answers ${guard}`);
   assert.equal(inTestVm("stat -c '%U %a' /etc/claude-code/managed-settings.json").stdout.trim(), "root 644");

@@ -47,6 +47,7 @@ test("HOST-R2: an empty host file keeps every default", () => {
       mise: { version: "2026.12.5", sha256: { "linux-x64": "f".repeat(64) } },
       codex: { version: "0.174.0", sha256: { "linux-x64": "1".repeat(64) } },
       uv: { version: "0.13.13" },
+      gitIdentity: null,
       libvirtPool: "default",
       vm: { vcpus: 4, memoryGiB: 4, diskGiB: 40 },
       prune: { baseImages: { keepNewest: 1, buildFreeGiB: 14 } },
@@ -247,4 +248,10 @@ test("AGC-Q9: the shipped defaults pin mise, Codex and uv", async () => {
     assert.match(shipped.mise.sha256[platform], /^[0-9a-f]{64}$/, `mise ${platform}`);
     assert.match(shipped.codex.sha256[platform], /^[0-9a-f]{64}$/, `codex ${platform}`);
   }
+});
+
+test("AGC-D10: the agents' git identity is optional; when set, a plain name and an email", () => {
+  assert.deepEqual(parse({ git: { name: "Ada O'Lovelace", email: "ada@users.noreply.github.com" } }).config.gitIdentity, { name: "Ada O'Lovelace", email: "ada@users.noreply.github.com" });
+  assert.deepEqual(parse({ git: { name: "Ada\nEvil", email: "not an email" } }).errors.map((error) => error.key).sort(), ["git.email", "git.name"]);
+  assert.deepEqual(parse({ git: { name: "Ada" } }).errors.map((error) => error.key), ["git.email"]);
 });

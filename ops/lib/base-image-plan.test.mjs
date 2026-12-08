@@ -205,7 +205,7 @@ test("IMG-R18 (review round 2): a stamp whose use cannot be checked stops the sc
 
 // --- AGC-S3 ---
 
-test("AGC-R7: the kit tree's archive is what the build VM receives, and its digest is in the guest script", () => {
+test("AGC-R7: the kit tree's archive is what the build VM receives", () => {
   const seed = planBaseImage(config, facts, stamp).actions.find((action) => action.type === "writeSeed");
   assert.match(seed.userData, /path: \/opt\/nbs\/build\/kit\.tar\.gz\n.*\n.*\n\s+content: S0lU/);
   assert.doesNotMatch(seed.userData, /dotfiles/);
@@ -225,4 +225,16 @@ test("AGC-R7: a missing mise or Codex checksum for this platform stops the scrip
   assert.match(planBaseImage({ ...config, mise: { ...config.mise, sha256: {} } }, facts, stamp).stops[0], /mise\.sha256 has no checksum for linux-x64/);
   assert.match(planBaseImage({ ...config, codex: { ...config.codex, sha256: {} } }, facts, stamp).stops[0], /codex\.sha256 has no checksum for linux-x64/);
   assert.deepEqual(planBaseImage({ ...config, chezmoi: { version: "2.74.2", sha256: {} } }, facts, stamp).stops, []);
+});
+
+test("AGC-D10, IMG-Q9: the config's git identity goes into the image and its manifest", () => {
+  const plan = planBaseImage({ ...config, gitIdentity: { name: "Ada", email: "ada@users.noreply.github.com" } }, facts, stamp);
+  assert.deepEqual(plan.actions.at(-1).manifest.git, { name: "Ada", email: "ada@users.noreply.github.com" });
+  assert.doesNotMatch(plan.notes.join("\n"), /git identity/);
+});
+
+test("AGC-D10: without a git identity in the config, agents commit as the factory's, and the plan says so", () => {
+  const plan = planBaseImage({ ...config, gitIdentity: null }, facts, stamp);
+  assert.deepEqual(plan.actions.at(-1).manifest.git, { name: "nbs agent", email: "agent@nbs.invalid" });
+  assert.match(plan.notes.join("\n"), /no git identity in the config \(git\.name, git\.email\): agents commit as nbs agent <agent@nbs\.invalid>/);
 });

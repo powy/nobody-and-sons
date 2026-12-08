@@ -13,6 +13,7 @@ const inputs = {
   codex: { version: "0.174.0", sha256: { "linux-x64": "1".repeat(64) } },
   uv: { version: "0.13.13" },
   kitTree: "0123456789abcdef0123456789abcdef01234567",
+  gitIdentity: { name: "Ada O'Lovelace", email: "ada@users.noreply.github.com" },
 };
 const script = guestBuildScript(inputs);
 
@@ -237,7 +238,8 @@ test("AGC-R11: the login shell finds the agents' tools: ~/.local/bin and mise's 
   assert.match(AGENT_PROFILE, /mise activate bash --shims/);
   execFileSync("bash", ["-n"], { input: AGENT_PROFILE });
   assert.ok(script.includes("> /etc/profile.d/nbs-agent.sh"), "written by the build");
-  const check = "runuser -l agent -c 'claude --version && codex --version && mise --version && uv --version'";
+  // bash -lic: a login and interactive shell, as an agent's terminal (VM-R7's loginShell), so ~/.bashrc counts too.
+  const check = `runuser -l agent -c 'bash -ic "claude --version && codex --version && mise --version && uv --version | grep -F 0.13.13 && command -v fd && command -v 7z"'`;
   assert.ok(script.includes(check), "checked through a login shell");
   assert.ok(script.indexOf(check) < script.lastIndexOf(SUCCESS_MARKER));
 });
@@ -248,9 +250,11 @@ const FAILS_BUILD = /\|\| \{ report "NBS-BUILD-FAILED [^"]+"; exit 1; \}$/;
 
 test("AGC-R5: the build fails if CLAUDE_CODE_EFFORT_LEVEL is set in the managed settings, the agent's settings or its login environment", () => {
   const success = script.lastIndexOf(SUCCESS_MARKER);
+  const envs = script.indexOf("envs=$(runuser -l agent -c 'bash -ic env')");
+  assert.ok(envs > 0 && envs < success, "the login and interactive environment is read once");
   for (const check of [
     "! grep -q CLAUDE_CODE_EFFORT_LEVEL /etc/claude-code/managed-settings.json /home/agent/.claude/settings.json",
-    `runuser -l agent -c 'test -z "\${CLAUDE_CODE_EFFORT_LEVEL+set}"'`,
+    `! grep -q '^CLAUDE_CODE_EFFORT_LEVEL=' <<<"$envs"`,
   ]) {
     const line = agentLine(check);
     assert.ok(line.startsWith(check), check);
@@ -262,7 +266,7 @@ test("AGC-R5: the build fails if CLAUDE_CODE_EFFORT_LEVEL is set in the managed 
 
 test("AGC-R13: the build fails if the pinned Claude Code's help doesn't list --model and --effort (read once, then searched)", () => {
   const success = script.lastIndexOf(SUCCESS_MARKER);
-  const read = script.indexOf("help=$(runuser -l agent -c 'claude --help')");
+  const read = script.indexOf(`help=$(runuser -l agent -c 'bash -ic "claude --help"')`);
   assert.ok(read > 0 && read < success, "the help is read into a variable: grep -q can't break a pipe");
   for (const flag of ["--model", "--effort"]) {
     const line = agentLine(`grep -q -e '${flag}' <<<"$help"`);
@@ -287,4 +291,38 @@ test("AGC-R7: a failed agent step (uv, Codex, the kit's install) reports the end
     assert.match(agentLine(needle), />> ~\/\.local\/share\/nbs\/tools\.log 2>&1/, needle);
   }
   assert.match(script, /tail -n 30 "\$STEP_LOG"/);
+});
+
+// --- AGC-S3 review round 1 (risk and correctness) ---
+
+test("IMG-R5: a check's own failure line is the one the host reads: the exit trap doesn't write over it", () => {
+  assert.match(script, /^report\(\) \{[\s\S]*?case "\$1" in NBS-BUILD-FAILED\*\) REPORTED=1 ;; esac[\s\S]*?^\}$/m, "a failure report is remembered");
+  assert.match(script, /if \[ "\$code" -ne 0 \] && \[ -z "\$\{REPORTED:-\}" \]; then report "NBS-BUILD-FAILED exit/, "the trap reports only what nothing reported");
+});
+
+test("AGC-R11: the factory's Node comes after mise's shims on the login PATH, so a project's own runtime wins", () => {
+  assert.ok(script.includes(`echo 'export PATH="$PATH:/opt/nbs/node/bin"' > /etc/profile.d/nbs-node.sh`), "appended, not prepended");
+  assert.doesNotMatch(script, /export PATH="\/opt\/nbs\/node\/bin:\$PATH"/);
+});
+
+test("AGC-R7: fd and 7z answer to the names agents type", () => {
+  assert.ok(script.includes("command -v fd >/dev/null || ln -s /usr/bin/fdfind /usr/local/bin/fd"));
+  assert.ok(script.includes("command -v 7z >/dev/null || ln -s /usr/bin/7zz /usr/local/bin/7z"));
+  assert.ok(script.indexOf("/usr/local/bin/fd") > script.indexOf(`install -y ${PACKAGES.join(" ")}`));
+});
+
+test("AGC-R7: uv's hash is recorded with the tool list, and a failing missing-tool listing fails the build", () => {
+  const line = agentLine("mise ls --missing");
+  assert.ok(line.includes('mise ls --missing >/dev/null; test -z "$(mise ls --missing)"'), "the listing's own failure stops the build");
+  assert.ok(line.includes('sha256sum "$(mise which uv)" >> ~/.local/share/nbs/mise-tools.txt'), "uv's hash in the report");
+});
+
+test("AGC-D10, IMG-Q9: the agent's git identity is written as the agent and checked before success", () => {
+  const gitconfig = "[user]\n\tname = Ada O'Lovelace\n\temail = ada@users.noreply.github.com\n";
+  const write = script.indexOf(`printf '%s' '${Buffer.from(gitconfig).toString("base64")}' | base64 -d > /home/agent/.gitconfig`);
+  assert.ok(write > 0, "written from base64: any name is safe");
+  assert.ok(script.includes("chown agent:agent /home/agent/.gitconfig"));
+  const check = agentLine('[ "$(runuser -u agent -- env HOME=/home/agent git config --global user.email)" = "ada@users.noreply.github.com" ]');
+  assert.match(check, FAILS_BUILD);
+  assert.ok(script.indexOf(check) > write && script.indexOf(check) < script.lastIndexOf(SUCCESS_MARKER));
 });
