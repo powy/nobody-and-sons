@@ -2,7 +2,7 @@
 
 - **Status:** proposed
 - **Date:** 2026-12-08
-- **Related:** spec `docs/specs/AGC-vm-agent-config.md` (AGC-D1, AGC-D2); revisits IMG-R9, IMG-D4, IMG-Q6 and IMG-R14; changes `design.md` ("Host and VMs", "Inside each VM") once accepted
+- **Related:** spec `docs/specs/AGC-vm-agent-config.md` (AGC-D1, AGC-D2); revisits IMG-R9, IMG-D4, IMG-Q6 and IMG-R14; changes `design.md` ("Host and VMs", "Inside each VM"), marked proposed there
 
 ## Context
 - **Where a VM's agent configuration comes from today:** the base image applies the user's dotfiles (chezmoi + mise, profile `common`). They hold the tools, the shell setup and the whole agent configuration: rules, skills, review agents, env-guard and hooks. The factory adds only a root-owned layer: managed settings with no permission prompts (IMG-R12), and the director skill and launcher.
@@ -35,4 +35,4 @@
 - **To watch:**
   - the kit must stay usable on the user's machines too (`install.mjs` without `--vm`);
   - `dotfilesSource` and DEV-D9's dotfiles copy become unused until the user decides to remove them (AGC-Q7).
-- **`design.md` changes once this is accepted:** "Inside each VM" names the kit and the factory's tool list instead of the dotfiles.
+- **`design.md`:** "Inside each VM" names the kit and the factory's tool list instead of the dotfiles, marked proposed until this ADR is accepted.
