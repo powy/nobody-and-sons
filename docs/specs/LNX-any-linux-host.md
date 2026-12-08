@@ -1,7 +1,7 @@
 # LNX: The factory on any Linux host
 
 Scope: host
-Status: draft (director run, 2026-12-08: written with the cautious default answers; spec gate round 2)
+Status: draft (director run, 2026-12-08: written with the cautious default answers; spec gate: arbiter, 3 rounds)
 
 ## Goal
 The host scripts run on any Linux distribution with KVM and libvirt, as [ADR-0013](../adr/0013-any-linux-host.md) decided (accepted 2026-12-04). They check what the system offers instead of assuming Ubuntu, and stop with a clear message when something they need is missing. They are tested on Ubuntu 24.04 (today's test host) and on Fedora, the base of the next host (Bazzite). The VMs stay Ubuntu Server LTS on every host.
@@ -59,7 +59,7 @@ Every host script was read.
   - `ssh_home_t` on `factory`'s `.ssh`, the only thing `sshd` reads under that home;
   - the gate, `git-gate` under `factory`'s home, is run by `git-shell` as `factory`, and needs no type of its own. The Fedora test checks that a push through it works while enforcing.
 
-  When `semanage` is missing, the plan stops and names its package (`policycoreutils-python-utils`). Permissive and disabled hosts get no labels.
+  When `semanage` is missing on an enforcing host, a `dnf` host gets `policycoreutils-python-utils` with the other packages (LNX-R2). Elsewhere the plan stops and names that package. Permissive and disabled hosts get no labels.
 - LNX-R7: **a Fedora test environment.** `ops/lib/fedora-host.testhost.mjs` runs only when asked by name. The variable `NBS_TEST_FEDORA=1` lets it run; without it, it skips. It runs alone: `node --test --test-concurrency=1 ops/lib/fedora-host.testhost.mjs`. The `/etc/nbs/test-host` guard applies.
   - **Before anything:**
     - it checks that no other nested VM runs;
@@ -72,9 +72,13 @@ Every host script was read.
   - **Inside the VM,** it first checks for `/dev/kvm`, since `install-host` needs it, and fails clearly without it.
   - **The code:** a `git bundle` of the dev VM's HEAD is copied in over the test's SSH, as in DEV-D6. There is no clone and no credential.
   - **What it checks:** the facts, the packages through `dnf`, the firewall's dependencies, the SSH server on `sshd.service`, and SELinux enforcing with its labels.
+    - The SSH server is checked with `sshd -T` and a real connection on the bridge address, never with `ss`. The seed's sharing drop-in listens on `0.0.0.0`, so `sshd` may hold only that, which still reaches the bridge.
+  - **The test pool:** `nbs-test` is defined like any factory pool (HOST-D8: `/var/lib/libvirt/images/nbs-nbs-test`, `root:libvirt`, 2775). The test removes its overlay and seed itself. `prune --only base-images` leaves the pinned Fedora image alone, since it is no factory base image; the test deletes the old image when the pin changes.
   - **The push:** it pushes through the gate from a network namespace on the Fedora VM's bridge with a veth pair, as in DEV-D11. There is no third level of VM (DEV-Q2).
   - **Clean-up:** the overlay and the seed are removed after every run, failed or not, and only the pinned image is kept.
-- LNX-R8: the host runbook gives the steps per family. For Bazzite, that is the `rpm-ostree` line, the reboot, then `install-host` again, plus the check of `/opt` and `/srv` under `/var`.
+- LNX-R8: the host runbook gives the steps per family.
+  - For Bazzite: the `rpm-ostree` line, the reboot, then `install-host` again, plus the check of `/opt` and `/srv` under `/var`.
+  - Where firewalld runs (Bazzite has it): check that the factory's `nbs_vm` tables survive `firewall-cmd --reload`.
 
 ## Constraints
 - ADR-0002: built-in modules only. ADR-0004: the factory's own Node (the same tarball on Fedora).
@@ -115,8 +119,8 @@ Every host script was read.
 | LNX-S2 | The Fedora test environment; its first check: the facts on Fedora | LNX-R7 (first part) | Usable alone: an opt-in test file | the facts | todo |
 | LNX-S3 | Packages: the commands completed, `dnf` with Fedora's names, `rpm-ostree` stops with its line | LNX-R2 | Usable alone: Debian hosts get only the added commands | `install-host`'s packages through `dnf` | todo (LNX-D5) |
 | LNX-S4 | The firewall fail-closed with either daemon layout | LNX-R3 | Usable alone: `libvirtd` hosts unchanged | the unit required by `virtqemud` and `virtnetworkd` | todo (LNX-D5) |
-| LNX-S5 | SELinux labels for `factory`'s `.ssh` | LNX-R6 | Usable alone: no change where SELinux isn't enforcing | the labels; key login as `factory` | todo (LNX-D5) |
-| LNX-S6 | The SSH server: an SSH server in use left alone on every family, and `sshd.service` hosts; the runbook | LNX-R4, R5, R8 | Usable alone: a host with `10-nbs.conf` is unchanged | the SSH server, and the push through the gate from the namespace | todo (LNX-D5) |
+| LNX-S5 | The SSH server: an SSH server in use left alone on every family, and `sshd.service` hosts | LNX-R4, R5 | Usable alone: a host with `10-nbs.conf` is unchanged | `sshd -T`'s values, the unit's drop-in, a connection on the bridge address | todo (LNX-D5) |
+| LNX-S6 | SELinux labels for `factory`'s `.ssh`; the runbook | LNX-R6, R8 | Usable alone: no change where SELinux isn't enforcing | the labels, key login as `factory`, and the push through the gate from the namespace | todo (LNX-D5) |
 
 ## Slicing rationale
 - The facts come first: they are read-only, and each later slice acts on one of them.
@@ -124,8 +128,8 @@ Every host script was read.
 - The order follows what Fedora needs to get further:
   1. the packages, otherwise `install-host` stops at the missing commands;
   2. the firewall;
-  3. the labels, otherwise key login fails under enforcing;
-  4. then the SSH server and the push, which need all three.
+  3. the SSH server, otherwise the plan stops at "ssh.socket is disabled" and applies nothing;
+  4. then the labels, with the key login and the push, which need all three.
 - On the test VM, each slice checks only what the earlier ones make possible.
 
 ## Closing
