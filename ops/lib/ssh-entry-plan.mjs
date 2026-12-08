@@ -11,6 +11,10 @@ export const entryFileName = (project) => `nbs-${project}`;
 // A keyword line of ssh_config: the keyword in any case, then spaces or one "=" (with optional spaces), then its value.
 const keywordLine = (line) => line.trim().match(/^([A-Za-z]+)(?:\s*=\s*|\s+)(.*)$/);
 const BLOCK_KEYWORDS = ["host", "match"];
+// A value's words, without the double quotes ssh_config allows around each.
+const words = (value) => value.trim().split(/\s+/).map((word) => word.replace(/^"(.*)"$/, "$1"));
+// The include's path as ssh_config may spell it: relative to ~/.ssh, or with ~/.ssh/ before it.
+const OUR_INCLUDE_PATHS = ["config.d/nbs-*", "~/.ssh/config.d/nbs-*"];
 
 /**
  * Where ~/.ssh/config pulls in the entries: "present" when an `Include config.d/nbs-*` line comes before the first
@@ -23,31 +27,43 @@ export const includeState = (text) => {
     if (!match) continue;
     const keyword = match[1].toLowerCase();
     if (BLOCK_KEYWORDS.includes(keyword)) inBlock = true;
-    else if (keyword === "include" && match[2].trim().split(/\s+/).includes("config.d/nbs-*")) return inBlock ? "inBlock" : "present";
+    else if (keyword === "include" && words(match[2]).some((path) => OUR_INCLUDE_PATHS.includes(path))) return inBlock ? "inBlock" : "present";
   }
   return "absent";
 };
 
-/** Whether ~/.ssh/config has its own Host line naming the VM literally (a pattern such as `Host *` doesn't count). */
+/**
+ * Whether ~/.ssh/config has its own block for the VM: a Host line naming it literally (quoted or not), or a Match line
+ * whose host criterion names it. A pattern such as `Host *` doesn't count.
+ */
 export const hasOwnBlock = (text, host) =>
   text.split("\n").some((line) => {
     const match = keywordLine(line);
-    return match !== null && match[1].toLowerCase() === "host" && match[2].trim().split(/\s+/).includes(host);
+    if (match === null) return false;
+    const keyword = match[1].toLowerCase();
+    const values = words(match[2]);
+    if (keyword === "host") return values.includes(host);
+    if (keyword !== "match") return false;
+    // Match host a,b … : the criterion's values are comma-separated.
+    const index = values.findIndex((word) => word.toLowerCase() === "host");
+    return index >= 0 && (values[index + 1] ?? "").split(",").includes(host);
   });
 
 const byHand = (entryText) => `To add by hand: the line ${ENTRY_INCLUDE} at the top of ~/.ssh/config, and this entry in ~/.ssh/config.d/:\n${entryText.trimEnd()}`;
-const KIND_WORDS = { link: "a link", other: "neither a file nor a folder", missing: "missing" };
+const KIND_WORDS = { link: "a link", other: "neither a file nor a folder", missing: "missing", hardlinked: "a file with other hard links (a rewrite would detach it)", unreadable: "unreadable", "not-utf8": "not plain UTF-8 text (a rewrite could change its bytes)" };
 
 /**
  * The plan of the SSH entry step: actions (in order) and notes.
- * @param {{project: string, entryText: string|null, stamp: string, observed: {sshDir: {kind: string},
- *   config: {kind: string, text?: string, mode?: number}, configDir: {kind: string, mode?: number},
- *   entry: {kind: string, text?: string}}}} inputs entryText: null when the VM has no address (shut off, no lease)
+ * @param {{project: string, entryText: string|null, stamp: string, observed: {error?: string, sshDir: {kind: string},
+ *   config: {kind: string, text?: string, mode?: number, backedUp?: boolean}, configDir: {kind: string, mode?: number},
+ *   entry: {kind: string, text?: string}}}} inputs entryText: null when the VM has no address (shut off, no lease);
+ *   kinds: missing, file, dir, link, other, hardlinked, unreadable, not-utf8; backedUp: a config.bak-* holds the same bytes
  * @returns {{actions: object[], notes: string[]}}
  */
 export const planSshEntry = ({ project, entryText, stamp, observed }) => {
   const host = entryFileName(project);
   if (entryText === null) return { actions: [], notes: [`${host} has no address (shut off, or no lease yet): its SSH entry is written at the next run of create-vm once it runs.`] };
+  if (observed.error) return { actions: [], notes: [`~/.ssh could not be read (${observed.error}): nothing written. ${byHand(entryText)}`] };
   const { sshDir, config, configDir, entry } = observed;
   // Never through a link, nor over anything that isn't what it should be: nothing written, the entry printed.
   const wrong = [
@@ -70,7 +86,8 @@ export const planSshEntry = ({ project, entryText, stamp, observed }) => {
   const include = includeState(configText);
   if (include === "inBlock") notes.push(`~/.ssh/config has ${ENTRY_INCLUDE} only inside a Host or Match block, where it applies to that block alone: move it before the first block for the entries to work. Nothing added.`);
   if (include === "absent") {
-    if (config.kind === "file") actions.push({ type: "sshBackupConfig", to: `config.bak-${stamp}`, description: `copy ~/.ssh/config to ~/.ssh/config.bak-${stamp} (600)` });
+    // One backup per content: when dotfiles keep dropping the line, the same file isn't copied again and again.
+    if (config.kind === "file" && !config.backedUp) actions.push({ type: "sshBackupConfig", to: `config.bak-${stamp}`, description: `copy ~/.ssh/config to ~/.ssh/config.bak-${stamp} (600)` });
     actions.push({
       type: "sshWriteConfig",
       text: `${ENTRY_INCLUDE}\n${configText}`,

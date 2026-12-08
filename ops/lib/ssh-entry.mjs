@@ -1,29 +1,51 @@
 // create-vm's SSH entry for the user (VM-R16): what is in ~/.ssh, and the actions of ssh-entry-plan.mjs applied.
 // Files are written whole (a temporary file, flushed, renamed) and never through a link: the plan stops on links,
 // and each write here checks again just before it.
-import { closeSync, copyFileSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, writeSync, chmodSync } from "node:fs";
+import { closeSync, copyFileSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeSync, chmodSync } from "node:fs";
 import { join } from "node:path";
 import { entryFileName } from "./ssh-entry-plan.mjs";
 
 const kindOf = (stat) => (stat === undefined ? "missing" : stat.isSymbolicLink() ? "link" : stat.isFile() ? "file" : stat.isDirectory() ? "dir" : "other");
 const statOf = (path) => lstatSync(path, { throwIfNoEntry: false });
 
+// A regular file's text, only when it is plain UTF-8 (read and written back byte for byte) and has no other hard link
+// (a rename would detach it): otherwise its kind says why it is left alone.
 const observeFile = (path) => {
   const stat = statOf(path);
   const kind = kindOf(stat);
-  return kind === "file" ? { kind, text: readFileSync(path, "utf8"), mode: stat.mode & 0o777 } : { kind };
+  if (kind !== "file") return { kind };
+  if (stat.nlink > 1) return { kind: "hardlinked" };
+  const bytes = readFileSync(path);
+  const text = bytes.toString("utf8");
+  if (!Buffer.from(text, "utf8").equals(bytes)) return { kind: "not-utf8" };
+  return { kind, text, mode: stat.mode & 0o777 };
 };
 
-/** What the SSH entry step needs from the user's SSH folder (sshDir: ~/.ssh, or NBS_SSH_DIR in tests). */
+// Whether a config.bak-* already holds exactly these bytes.
+const backedUp = (sshDir, text) =>
+  readdirSync(sshDir)
+    .filter((name) => name.startsWith("config.bak-"))
+    .some((name) => kindOf(statOf(join(sshDir, name))) === "file" && readFileSync(join(sshDir, name), "utf8") === text);
+
+/**
+ * What the SSH entry step needs from the user's SSH folder (sshDir: ~/.ssh, or NBS_SSH_DIR in tests). A read that
+ * fails (a file root made unreadable) gives {error}: the step then writes nothing and says so, never a stack trace.
+ */
 export const observeSsh = (sshDir, project) => {
-  const configDir = statOf(join(sshDir, "config.d"));
-  const configDirKind = kindOf(configDir);
-  return {
-    sshDir: { kind: kindOf(statOf(sshDir)) },
-    config: observeFile(join(sshDir, "config")),
-    configDir: configDirKind === "dir" ? { kind: configDirKind, mode: configDir.mode & 0o777 } : { kind: configDirKind },
-    entry: configDirKind === "dir" ? observeFile(join(sshDir, "config.d", entryFileName(project))) : { kind: "missing" },
-  };
+  try {
+    const sshDirKind = kindOf(statOf(sshDir));
+    const configDir = statOf(join(sshDir, "config.d"));
+    const configDirKind = kindOf(configDir);
+    const config = sshDirKind === "dir" ? observeFile(join(sshDir, "config")) : { kind: "missing" };
+    return {
+      sshDir: { kind: sshDirKind },
+      config: config.kind === "file" ? { ...config, backedUp: backedUp(sshDir, config.text) } : config,
+      configDir: configDirKind === "dir" ? { kind: configDirKind, mode: configDir.mode & 0o777 } : { kind: configDirKind },
+      entry: configDirKind === "dir" ? observeFile(join(sshDir, "config.d", entryFileName(project))) : { kind: "missing" },
+    };
+  } catch (error) {
+    return { error: error.code ?? error.message, sshDir: { kind: "other" }, config: { kind: "other" }, configDir: { kind: "other" }, entry: { kind: "other" } };
+  }
 };
 
 // Written whole: a new temporary file (never an existing one: O_EXCL), flushed, then renamed over the target.
@@ -31,15 +53,27 @@ const writeWhole = (folder, name, temporary, text, mode) => {
   const target = join(folder, name);
   if (kindOf(statOf(target)) === "link") throw new Error(`${target} became a link: nothing written`);
   const temporaryPath = join(folder, temporary);
+  // A temporary file left by an earlier run that stopped midway (a full disk): removed when it is a plain file, so a
+  // rerun recovers; anything else there (a link) still stops the open below (O_EXCL, O_NOFOLLOW).
+  if (kindOf(statOf(temporaryPath)) === "file") unlinkSync(temporaryPath);
   const fd = openSync(temporaryPath, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, mode);
   try {
-    writeSync(fd, text);
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
+    try {
+      writeSync(fd, text);
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    chmodSync(temporaryPath, mode);
+    renameSync(temporaryPath, target);
+  } catch (error) {
+    try {
+      unlinkSync(temporaryPath);
+    } catch {
+      // Already renamed, or gone: nothing to clean.
+    }
+    throw error;
   }
-  chmodSync(temporaryPath, mode);
-  renameSync(temporaryPath, target);
 };
 
 /** Applies one action of planSshEntry in sshDir. */

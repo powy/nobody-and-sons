@@ -3,7 +3,7 @@
 // Run: node --test ops/lib/ssh-entry.integration.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applySshAction, observeSsh } from "./ssh-entry.mjs";
@@ -116,6 +116,70 @@ test("VM-R16: config.d or the entry as a link is observed as a link (lstat), and
     assert.deepEqual(run(ssh).actions, []);
     assert.equal(readFileSync(join(home, "target"), "utf8"), "mine\n");
     assert.equal(lstatSync(join(ssh, "config.d", "nbs-shop")).isSymbolicLink(), true);
+  } finally {
+    done();
+  }
+});
+
+test("VM-R16 (review): a temporary file left by a stopped run is cleared, and the rerun completes", () => {
+  const { ssh, done } = scratch();
+  try {
+    writeFileSync(join(ssh, "config"), "Host github.com\n");
+    mkdirSync(join(ssh, "config.d"), { mode: 0o700 });
+    writeFileSync(join(ssh, "config.d", ".nbs-shop.tmp"), "half");
+    writeFileSync(join(ssh, ".config.nbs.tmp"), "half");
+    run(ssh);
+    assert.equal(readFileSync(join(ssh, "config.d", "nbs-shop"), "utf8"), ENTRY);
+    assert.equal(readFileSync(join(ssh, "config"), "utf8"), "Include config.d/nbs-*\nHost github.com\n");
+    assert.deepEqual(readdirSync(join(ssh, "config.d")), ["nbs-shop"]);
+    assert.ok(!readdirSync(ssh).includes(".config.nbs.tmp"));
+  } finally {
+    done();
+  }
+});
+
+test("VM-R16 (review): when dotfiles drop the line, the next run adds it back without a second backup of the same file", () => {
+  const { ssh, done } = scratch();
+  try {
+    writeFileSync(join(ssh, "config"), "Host github.com\n");
+    run(ssh, "20261208T2300Z");
+    writeFileSync(join(ssh, "config"), "Host github.com\n");
+    const again = run(ssh, "20261208T2310Z");
+    assert.ok(!again.actions.some((action) => action.type === "sshBackupConfig"));
+    assert.deepEqual(readdirSync(ssh).filter((name) => name.startsWith("config.bak-")), ["config.bak-20261208T2300Z"]);
+    assert.equal(readFileSync(join(ssh, "config"), "utf8"), "Include config.d/nbs-*\nHost github.com\n");
+  } finally {
+    done();
+  }
+});
+
+test("VM-R16 (review): a hard-linked or non-UTF-8 config is observed as such and left byte for byte", () => {
+  const { home, ssh, done } = scratch();
+  try {
+    writeFileSync(join(home, "dotfile"), "Host github.com\n");
+    linkSync(join(home, "dotfile"), join(ssh, "config"));
+    assert.equal(observeSsh(ssh, "shop").config.kind, "hardlinked");
+    assert.deepEqual(run(ssh).actions, []);
+    assert.equal(readFileSync(join(home, "dotfile"), "utf8"), "Host github.com\n");
+    rmSync(join(ssh, "config"));
+    const latin1 = Buffer.from("# caf\xe9\nHost github.com\n", "latin1");
+    writeFileSync(join(ssh, "config"), latin1);
+    assert.equal(observeSsh(ssh, "shop").config.kind, "not-utf8");
+    assert.deepEqual(run(ssh).actions, []);
+    assert.ok(readFileSync(join(ssh, "config")).equals(latin1));
+  } finally {
+    done();
+  }
+});
+
+test("VM-R16 (review): an unreadable config gives an error to report, not a throw", { skip: process.getuid?.() === 0 && "root reads everything" }, () => {
+  const { ssh, done } = scratch();
+  try {
+    writeFileSync(join(ssh, "config"), "Host github.com\n");
+    chmodSync(join(ssh, "config"), 0o000);
+    const facts = observeSsh(ssh, "shop");
+    assert.equal(facts.error, "EACCES");
+    assert.deepEqual(planSshEntry({ project: "shop", entryText: ENTRY, observed: facts, stamp: "20261208T2300Z" }).actions, []);
   } finally {
     done();
   }

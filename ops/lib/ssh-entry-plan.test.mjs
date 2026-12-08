@@ -127,3 +127,38 @@ test("VM-R16: the shared plan printer describes every action of the step (create
   const text = formatPlan("SSH entry", { stops: [], ...result });
   for (const action of result.actions) assert.ok(text.includes(action.description), action.type);
 });
+
+test("VM-R16 (review): quoted or ~/.ssh/ spellings of the include count as present", () => {
+  assert.equal(includeState('Include "config.d/nbs-*"\nHost x\n'), "present");
+  assert.equal(includeState("Include ~/.ssh/config.d/nbs-*\n"), "present");
+  assert.equal(includeState("Include other/* config.d/nbs-*\n"), "present");
+  assert.equal(includeState("Include config.d/*\n"), "absent");
+});
+
+test("VM-Q10 (review): a quoted Host or a Match host naming the VM is the user's own block", () => {
+  assert.equal(hasOwnBlock('Host "nbs-shop"\n', "nbs-shop"), true);
+  assert.equal(hasOwnBlock("Match host nbs-shop\n  User me\n", "nbs-shop"), true);
+  assert.equal(hasOwnBlock("Match user me host a,nbs-shop\n", "nbs-shop"), true);
+  assert.equal(hasOwnBlock("Match host nbs-*\n", "nbs-shop"), false);
+  assert.equal(hasOwnBlock("Match user nbs-shop\n", "nbs-shop"), false);
+});
+
+test("VM-R16 (review): a config already backed up with the same bytes is not copied again", () => {
+  const result = plan(observed({ config: { kind: "file", text: "Host github.com\n", mode: 0o600, backedUp: true } }));
+  assert.ok(!types(result).includes("sshBackupConfig"));
+  assert.ok(types(result).includes("sshWriteConfig"));
+});
+
+test("VM-R16 (review): an unreadable ~/.ssh, a hard-linked or non-UTF-8 config: nothing written, the entry to add by hand", () => {
+  const cases = [
+    { ...observed(), error: "EACCES" },
+    observed({ config: { kind: "hardlinked" } }),
+    observed({ config: { kind: "not-utf8" } }),
+    observed({ entry: { kind: "hardlinked" } }),
+  ];
+  for (const facts of cases) {
+    const result = plan(facts);
+    assert.deepEqual(result.actions, [], JSON.stringify(facts));
+    assert.match(result.notes.join("\n"), /nothing written.*Host nbs-shop/s);
+  }
+});

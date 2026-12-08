@@ -103,15 +103,17 @@ const sshEntryStep = (project, poolPath, dryRun) => {
   const address = leaseAddress(paths.name);
   const entryText = address === null ? null : `${userSshEntry(project, address, paths.knownHosts)}\n`;
   const plan = { stops: [], ...planSshEntry({ project, entryText, stamp: runStamp(new Date()), observed: observeSsh(SSH_DIR, project) }) };
+  // Usable once written, or already in place: nothing in the way (no hand-written block, no link, an address).
+  const usable = address !== null && plan.notes.every((note) => !/nothing written/.test(note));
   console.log(`\n${formatPlan(`SSH entry for ${paths.name} in ${SSH_DIR}${dryRun ? " (dry run: nothing is changed)" : ""}`, plan)}`);
   if (dryRun) return true;
   try {
     for (const action of plan.actions) applySshAction(SSH_DIR, action);
   } catch (error) {
-    console.error(`The SSH entry could not be written: ${error.message}`);
+    console.error(`The SSH entry could not be written: ${error.message}\nThe VM itself is fine: fix the cause, then run create-vm again (it only writes the entry).`);
     return false;
   }
-  if (address !== null && plan.actions.length) console.log(`To log in as agent: ssh ${paths.name}`);
+  if (usable) console.log(`To log in as agent: ssh ${paths.name}`);
   return true;
 };
 
@@ -147,11 +149,13 @@ const main = async () => {
   const plan = planCreateVm(loaded.config, facts, stampOf(new Date()));
   console.log(formatPlan(`create-vm ${commandLine.project}: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
   if (plan.stops.length) return 1;
-  // VM-R16: an existing VM gets its entry too (its lease may have changed); a VM still to be made has no address yet.
-  if (commandLine.dryRun || plan.actions.length === 0) {
-    if (facts.domainExists || commandLine.dryRun) return sshEntryStep(commandLine.project, facts.pool.path, commandLine.dryRun) ? 0 : 1;
+  // VM-R16: an existing VM gets its entry too (its lease may have changed). A VM still to be made has no address yet:
+  // its dry run says when the entry comes instead of planning it.
+  if (commandLine.dryRun && !facts.domainExists) {
+    console.log(`\nSSH entry: written in ${join(SSH_DIR, "config.d", vmName(commandLine.project))} once the VM is created (its address is known only then).`);
     return 0;
   }
+  if (commandLine.dryRun || plan.actions.length === 0) return facts.domainExists ? (sshEntryStep(commandLine.project, facts.pool.path, commandLine.dryRun) ? 0 : 1) : 0;
   console.log("");
   const done = await applyPlan(plan.actions, applyVmAction, FAILURE_HINT);
   if (!done) return 1;
