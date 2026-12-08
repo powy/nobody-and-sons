@@ -60,3 +60,10 @@ test("DIR-R13, DIR-D22: the status file marks a 5-hour window not reported", () 
   assert.equal(gateStatus({ go: true, holds: [], weeklyPacePercent: 36 }, weekOnly, now).quota.fiveHour.reported, false);
   assert.equal("reported" in gateStatus({ go: true, holds: [], weeklyPacePercent: 36 }, quota, now).quota.fiveHour, false);
 });
+
+test("DIR-D22 (review): a week's use raised over the reported figure is said, in the report and the status file", () => {
+  const raised = { ...quota, week: { ...quota.week, usedPercent: 7, reportedPercent: 0 } };
+  assert.match(gateReport({ go: true, holds: [], weeklyPacePercent: 36 }, raised), /week 7 % \(reported 0 %, an earlier figure this week was higher\)/);
+  assert.equal(gateStatus({ go: true, holds: [], weeklyPacePercent: 36 }, raised, now).quota.week.reportedPercent, 0);
+  assert.equal("reportedPercent" in gateStatus({ go: true, holds: [], weeklyPacePercent: 36 }, quota, now).quota.week, false);
+});

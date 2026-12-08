@@ -176,3 +176,40 @@ test("DIR-R2: an unexpected error exits 2, never 1 (which means wait)", () => {
   assert.equal(result.status, 2);
   assert.match(result.stderr, /director-gate: /);
 });
+
+const weekOnlyLine = (seven, { writtenAt = new Date(), weekReset = nowSeconds() + 86400 } = {}) =>
+  JSON.stringify({
+    type: "rate_limit_event",
+    rate_limit_info: { status: "allowed", rateLimitType: "seven_day", unifiedWindows: { seven_day: { utilization: seven, resetsAt: weekReset, status: "allowed" } } },
+    written_at: writtenAt.toISOString(),
+  });
+
+test("DIR-D22 (review): a week-only event lower than an earlier session's figure for the same week: the earlier figure counts", () => {
+  const home = makeHome("week-floor");
+  const weekReset = nowSeconds() + 86400;
+  const old = join(sessions(home), "task-1.jsonl");
+  writeFileSync(old, `${eventLine(0.1, 0.85, { weekReset, writtenAt: new Date(Date.now() - 600_000) })}\n`);
+  const past = new Date(Date.now() - 600_000);
+  utimesSync(old, past, past);
+  writeFileSync(join(sessions(home), "probe-2.jsonl"), `${weekOnlyLine(0, { weekReset })}\n`);
+  const result = run(home);
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /week: 85 % used/);
+  const status = JSON.parse(readFileSync(join(home, "director", "shop", "status.json"), "utf8"));
+  assert.equal(status.quota.week.usedPercent, 85);
+  assert.equal(status.quota.week.reportedPercent, 0);
+  assert.equal(status.quota.fiveHour.reported, false);
+});
+
+test("DIR-D22 (review): the last status file's figure for the same week is a floor too, once the earlier sessions are out of reach", () => {
+  const home = makeHome("week-floor-status");
+  const weekReset = nowSeconds() + 86400;
+  writeFileSync(
+    join(home, "director", "shop", "status.json"),
+    JSON.stringify({ quota: { observedAt: new Date().toISOString(), week: { usedPercent: 90, resetsAt: new Date(weekReset * 1000).toISOString() } } }),
+  );
+  writeFileSync(join(sessions(home), "probe-1.jsonl"), `${weekOnlyLine(0, { weekReset })}\n`);
+  const result = run(home);
+  assert.equal(result.status, 1, result.stdout);
+  assert.match(result.stdout, /week: 90 % used/);
+});
