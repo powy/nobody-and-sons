@@ -1,4 +1,4 @@
-# ADR-0018: The archive grows a raw log by appending its verified new bytes; `history/` keeps only rewritten files
+# ADR-0020: The archive grows a raw log by appending its verified new bytes; `history/` keeps only rewritten files
 
 - **Status:** proposed
 - **Date:** 2026-12-08
