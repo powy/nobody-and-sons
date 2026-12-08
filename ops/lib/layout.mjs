@@ -82,7 +82,8 @@ export const oldLayoutNote = (config) =>
 /** WS-R3: a project's workspace folder, under the workspaces' root. */
 const workspaceFolder = (workspacesRoot, project) => `${workspacesRoot}/${project}-ws`;
 
-/** A project's paths (WS-R3, R8): with workspaces.root, its workspace; without, today's layout (WS-D8). */
+/** A project's paths (WS-R3): with workspaces.root, its workspace; without, today's layout (WS-D8). The VM's files are
+ * in the instance's pool in both (WS-D13). */
 export const workspacePaths = (config, project) => {
   if (!usesWorkspaces(config)) {
     const paths = projectPaths(config.root, project);
@@ -96,16 +97,15 @@ export const workspacePaths = (config, project) => {
     mailbox: `${workspace}/development-buffer.git`,
     logs,
     state: `${logs}/state`,
-    vmFolder: `${workspace}/${project}-vm-development`,
-    vmPool: `nbs-vm-${project}`,
+    vmPool: config.libvirtPool,
   };
 };
 
 /** INST-R3: the root-owned file naming the instance checkout. */
 export const INSTANCE_RECORD = "/etc/nbs/instance.json";
 
-/** WS-R3: the folder of a VM's files: its workspace's VM folder with workspaces.root, the pool's folder otherwise. */
-export const vmFolderOf = (config, project, poolPath) => (usesWorkspaces(config) ? workspacePaths(config, project).vmFolder : poolPath);
+/** WS-D13 (by: user, 2026-12-08): the instance's one pool (base images, every VM's files), unless the host names one. */
+export const INSTANCE_POOL = "nbs";
 
 /** WS-R4: the running factory's folder, next to the workspaces; null in today's layout. */
 export const instanceFolder = (config) => (usesWorkspaces(config) ? `${config.workspacesRoot}/nobody-and-sons-instance` : null);

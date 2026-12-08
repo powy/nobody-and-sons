@@ -337,23 +337,9 @@ export const userKeyUsable = (publicKeyPath, commands) => {
   return Boolean(fingerprint) && loaded.includes(fingerprint);
 };
 
-// WS-R8: the VM's folder, made by the user (mkdir fails on anything already there), its mode exact whatever the umask.
-const createVmFolder = ({ path, mode }) => {
-  mkdirSync(path, { mode });
-  chmodSync(path, mode);
-};
-
 /** Applies one action of the create-vm plan. */
 export const applyVmAction = async (action) => {
   switch (action.type) {
-    case "createVmFolder":
-      return createVmFolder(action);
-    case "definePool":
-      return virsh("pool-define-as", action.name, "dir", "--target", action.target);
-    case "startPool":
-      return virsh("pool-start", action.name);
-    case "autostartPool":
-      return virsh("pool-autostart", action.name);
     case "writeSeed":
       return writeSeed(action);
     case "createOverlay":
