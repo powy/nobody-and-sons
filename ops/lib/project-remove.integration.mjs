@@ -43,6 +43,8 @@ const vmHome = () => {
   git(repo, "worktree", "add", "-q", "-b", "feat/y", join(home, "shop-wt"));
   return { home, repo, tree: join(home, "shop-wt") };
 };
+/** What a run of the script must leave as it found: refs, status, stashes, worktrees. */
+const snapshot = (repo) => [["for-each-ref"], ["status", "--porcelain"], ["stash", "list"], ["worktree", "list", "--porcelain"]].map((args) => git(repo, ...args));
 const askVm = (home) => spawnSync("bash", ["-c", vmBranchesScript("shop")], { encoding: "utf8", env: cleanEnv({ HOME: home }), timeout: 30_000 });
 
 test("PRN-R11 (B3): the script's answer, read: each branch with its tip, nothing else when all is clean", () => {
@@ -76,8 +78,10 @@ test("PRN-D17 (B3, B4): untracked work in a linked worktree, a stash, detached H
   const third = join(vm.home, "shop-wt2");
   git(vm.repo, "worktree", "add", "-q", "--detach", third, "feat/x");
   const onBranch = git(third, "rev-parse", "HEAD");
+  const taken = snapshot(vm.repo);
   const answer = parseVmBranches(askVm(vm.home).stdout);
   assert.equal(answer.ok, true, answer.error);
+  assert.deepEqual(snapshot(vm.repo), taken, "the script only reads: refs, status, stashes and worktrees unchanged");
   assert.deepEqual(answer.dirty, [vm.tree]);
   assert.equal(answer.stash, true);
   assert.deepEqual(answer.detached, [

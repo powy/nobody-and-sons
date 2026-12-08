@@ -52,7 +52,10 @@ test("PRN-R11: the VM is asked, read-only, for its branches, each worktree's unc
   assert.match(script, /symbolic-ref/);
   assert.match(script, /stash list/);
   assert.match(script, /echo end$/, "an end marker, printed only once every read succeeded (B3: the integration test runs it)");
-  assert.doesNotMatch(script, /\b(push|commit|reset|checkout|rm|prune|gc)\b/, "reads only");
+  // Arbiter-approved change (the earlier /\b(push|commit|reset|checkout|rm|prune|gc)\b/ also matched the no-checkout
+  // answer line): git's writing subcommands on any git line, the shell's own deleting or moving commands anywhere.
+  assert.doesNotMatch(script, /\bgit\b[^\n]*\s(push|commit|reset|checkout|switch|restore|clean|rm|prune|gc|update-ref|fetch|pull|merge|rebase|drop|pop|clear|apply|remove|add)\b/, "git only reads");
+  assert.doesNotMatch(script, /(^|[\s;&|({])(rm|mv|truncate)\s/m, "no shell command that deletes or moves");
 });
 
 test("PRN-R11: the VM's answer is read into branches, dirty worktrees, detached HEADs and stashes; a cut or odd answer is an error", () => {
