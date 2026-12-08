@@ -5,7 +5,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkoutPath, workspacePaths } from "./layout.mjs";
@@ -28,7 +28,7 @@ const maybeRef = (gitDir, name) => {
 
 before(() => {
   scratch = mkdtempSync(join(tmpdir(), "nbs-pr-"));
-  config = { hostName: "box", root: join(scratch, "old"), workspacesRoot: join(scratch, "work"), libvirtPool: "scald", projects: Array.from({ length: 24 }, (_, i) => ({ name: `p${i}` })) };
+  config = { hostName: "box", root: join(scratch, "old"), workspacesRoot: join(scratch, "work"), libvirtPool: "scald", projects: Array.from({ length: 32 }, (_, i) => ({ name: `p${i}` })) };
 });
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -284,4 +284,50 @@ test("PRM-R9: the dry run changes nothing: no bundle asked, no staging repo, no 
   assert.equal(maybeRef(join(p.checkout, ".git"), "refs/heads/feat/cart"), null);
   assert.equal(calls(p.tools).length, 0);
   assert.match(said.join("\n"), /gh pr create/);
+});
+
+test("review: a report with an accented name is the body, whole", () => {
+  const p = fresh();
+  mkdirSync(join(p.seed, "docs", "reports"), { recursive: true });
+  writeFileSync(join(p.seed, "docs", "reports", "décision.md"), "# Décision\n");
+  git(p.seed, "add", ".");
+  git(p.seed, "commit", "-q", "-m", "docs(cart): the report");
+  git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart");
+  assert.equal(runPr(config, p.project, "feat/cart", p.options).ok, true);
+  assert.equal(creates(p)[0].stdin, "# Décision\n");
+});
+
+test("review: a title with control characters stops before the push; nothing printed carries them", () => {
+  const p = fresh();
+  git(p.seed, "commit", "-q", "--allow-empty", "-m", "x");
+  git(p.seed, "checkout", "-q", "-b", "fix/esc", "main");
+  git(p.seed, "commit", "-q", "--allow-empty", "-m", "fix(esc): a\x1b]52;c;aGk=\x07b");
+  git(p.seed, "push", "-q", p.paths.mailbox, "fix/esc");
+  const said = [];
+  const result = runPr(config, p.project, "fix/esc", { ...p.options, say: (line) => said.push(line) });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /control/);
+  assert.doesNotMatch([...said, result.error].join("\n"), /[\x00-\x08\x0b-\x1f\x7f]/);
+  nothingReachedGitHub(p, "fix/esc");
+});
+
+test("review: the staging repo keeps one pack, not a copy per run", () => {
+  const p = fresh();
+  for (let run = 0; run < 3; run += 1) {
+    git(p.seed, "commit", "-q", "--allow-empty", "-m", `test(cart): run ${run}`);
+    git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart");
+    assert.equal(runPr(config, p.project, "feat/cart", p.options).ok, true);
+  }
+  const packs = readdirSync(join(p.paths.staging, "objects", "pack")).filter((name) => name.endsWith(".pack"));
+  assert.equal(packs.length, 1, packs.join(", "));
+});
+
+test("review: gh is pointed at the project's own repo (GH_REPO), whatever the checkout's other remotes", () => {
+  const p = fresh();
+  const withRepo = { ...config, projects: config.projects.map((project) => (project.name === p.project ? { ...project, owner: "me", repo: "shop" } : project)) };
+  writeFileSync(join(p.tools, "gh-env"), "");
+  const stub = readFileSync(p.options.gh, "utf8").replace("const args = process.argv.slice(2);", `const args = process.argv.slice(2);\nfs.appendFileSync(${JSON.stringify(join(p.tools, "gh-env"))}, (process.env.GH_REPO ?? "") + "\\n");`);
+  writeFileSync(p.options.gh, stub);
+  assert.equal(runPr(withRepo, p.project, "feat/cart", p.options).ok, true);
+  assert.deepEqual(readFileSync(join(p.tools, "gh-env"), "utf8").trim().split("\n"), ["me/shop", "me/shop"]);
 });

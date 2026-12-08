@@ -6,14 +6,14 @@ import { spawnSync } from "node:child_process";
 import { closeSync, constants, existsSync, fstatSync, openSync } from "node:fs";
 import { checkoutPath, FACTORY, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { readBundleHeader } from "./bundle-wrappers-io.mjs";
-import { branchRefusal, ghCreateWords, prBody, prDryRunLines, prTitle, pushWords, stagingUpdates } from "./pr-plan.mjs";
+import { branchRefusal, bundleRefsRefusal, fitBody, ghCreateWords, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, stagingUpdates, titleRefusal } from "./pr-plan.mjs";
 import { shellLine } from "./nbs-steps.mjs";
 
 // The user's environment, without what would point git elsewhere (GIT_DIR, GIT_CONFIG_*…); SSH and askpass kept.
 const userEnv = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_") || /^GIT_(SSH|SSH_COMMAND|ASKPASS)$/.test(key)));
 
-const run = (command, args, { cwd = "/", input, stdin } = {}) =>
-  spawnSync(command, args, { cwd, encoding: "utf8", env: userEnv(), input, stdio: [stdin ?? (input === undefined ? "ignore" : "pipe"), "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
+const run = (command, args, { cwd = "/", input, stdin, env = {} } = {}) =>
+  spawnSync(command, args, { cwd, encoding: "utf8", env: { ...userEnv(), ...env }, input, stdio: [stdin ?? (input === undefined ? "ignore" : "pipe"), "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
 const failed = (result) => (result.error ? result.error.message : String(result.stderr || result.stdout || "").trim().split("\n").slice(-3).join(" / "));
 // The staging repo is the user's, written only by nbs pr: no hook ever runs in it.
 const inStaging = (staging, args, options) => run("git", ["-c", "core.hooksPath=/dev/null", `--git-dir=${staging}`, ...args], options);
@@ -44,6 +44,8 @@ const refreshStaging = (staging, descriptor) => {
     if (made.status !== 0) throw new Error(`the staging repo can't be made: ${failed(made)}`);
   }
   const header = readBundleHeader(descriptor);
+  const badNames = bundleRefsRefusal(header.refs);
+  if (badNames) throw new Error(badNames);
   const indexed = inStaging(staging, ["index-pack", "--stdin", "--strict", "--fix-thin"], { stdin: descriptor });
   if (indexed.status !== 0) throw new Error(`the mailbox's bundle fails git's checks: ${failed(indexed)}`);
   const listed = inStaging(staging, ["for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/"]);
@@ -54,6 +56,9 @@ const refreshStaging = (staging, descriptor) => {
     const updated = inStaging(staging, ["update-ref", "--stdin"], { input: `${updates.join("\n")}\n` });
     if (updated.status !== 0) throw new Error(`the staging repo's branches can't be updated: ${failed(updated)}`);
   }
+  // Each bundle is a full copy of the mailbox: one pack kept, what no branch reaches dropped (review).
+  const repacked = inStaging(staging, ["repack", "-a", "-d", "-q"]);
+  if (repacked.status !== 0) throw new Error(`the staging repo can't be repacked: ${failed(repacked)}`);
   return header.refs;
 };
 
@@ -65,7 +70,7 @@ const stop = (error) => ({ ok: false, error });
  */
 const branchContent = (staging, branch) => {
   const hasMain = inStaging(staging, ["rev-parse", "--verify", "--quiet", "refs/heads/main"]).status === 0;
-  const logged = inStaging(staging, ["log", "--reverse", "--format=%P%x09%s", `refs/heads/${branch}`, ...(hasMain ? ["--not", "refs/heads/main"] : [])]);
+  const logged = inStaging(staging, ["log", "--no-show-signature", "--reverse", "--format=%P%x09%s", `refs/heads/${branch}`, ...(hasMain ? ["--not", "refs/heads/main"] : [])]);
   if (logged.status !== 0) throw new Error(`the branch's commits can't be read: ${failed(logged)}`);
   const commits = logged.stdout
     .split("\n")
@@ -75,12 +80,17 @@ const branchContent = (staging, branch) => {
       return { subject: subject.join("\t"), merge: parents.split(" ").filter(Boolean).length > 1 };
     });
   if (!hasMain) return { commits, reports: [] };
-  const listed = inStaging(staging, ["diff", "--name-only", "--diff-filter=A", `refs/heads/main...refs/heads/${branch}`, "--", "docs/reports/"]);
+  // -z: names as they are (no quoting of accented names); each report read whole, or the run stops (review).
+  const listed = inStaging(staging, ["diff", "-z", "--name-only", "--diff-filter=A", `refs/heads/main...refs/heads/${branch}`, "--", "docs/reports/"]);
   if (listed.status !== 0) throw new Error(`the branch's reports can't be read: ${failed(listed)}`);
   const reports = listed.stdout
-    .split("\n")
+    .split("\0")
     .filter((path) => path && !path.split("/").pop().startsWith("_"))
-    .map((path) => ({ path, text: inStaging(staging, ["show", `refs/heads/${branch}:${path}`]).stdout }));
+    .map((path) => {
+      const shown = inStaging(staging, ["show", `refs/heads/${branch}:${path}`]);
+      if (shown.status !== 0) throw new Error(`the report ${path} can't be read: ${failed(shown)}`);
+      return { path, text: shown.stdout };
+    });
   return { commits, reports };
 };
 
@@ -88,7 +98,14 @@ const branchContent = (staging, branch) => {
  * PRM-R1: nbs pr. Options: dryRun; bundle() asks factory for branches.bundle ({ok, error}); factoryUid; gh (the gh
  * command); say (one line to the user). Returns {ok, error?}.
  */
-export const runPr = (config, project, branch, { dryRun, bundle, factoryUid, gh, say }) => {
+export const runPr = (config, project, branch, { dryRun, bundle, factoryUid, gh, say: sayRaw }) => {
+  // Review: everything printed may carry text from the mailbox: its control characters made visible.
+  const say = (line) => sayRaw(printable(line));
+  const result = prRun(config, project, branch, { dryRun, bundle, factoryUid, gh, say });
+  return result.ok ? result : { ok: false, error: printable(result.error) };
+};
+
+const prRun = (config, project, branch, { dryRun, bundle, factoryUid, gh, say }) => {
   if (!usesWorkspaces(config)) return stop("nbs pr needs workspaces.root: the bundles live in the workspaces (ADR-0015, PRM-D12)");
   const refusal = branchRefusal(branch);
   if (refusal) return stop(refusal);
@@ -120,6 +137,8 @@ export const runPr = (config, project, branch, { dryRun, bundle, factoryUid, gh,
     return stop(error.message);
   }
   const title = prTitle(branch, content.commits);
+  const badTitle = title && titleRefusal(title);
+  if (badTitle) return stop(`${badTitle}: nothing was pushed; fix the commit's subject in the VM`);
   if (!title) {
     return stop(
       [
@@ -132,7 +151,7 @@ export const runPr = (config, project, branch, { dryRun, bundle, factoryUid, gh,
   }
   const head = run("git", ["symbolic-ref", "--quiet", "HEAD"], { cwd: checkout }).stdout.trim();
   if (head === `refs/heads/${branch}`) return stop(`${branch} is checked out in ${checkout}: switch to another branch, then run again`);
-  const fetched = run("git", ["-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true", "fetch", "--no-tags", paths.staging, `refs/heads/${branch}:refs/heads/${branch}`], { cwd: checkout });
+  const fetched = run("git", ["-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true", "fetch", "--no-tags", "--no-recurse-submodules", paths.staging, `refs/heads/${branch}:refs/heads/${branch}`], { cwd: checkout });
   if (fetched.status !== 0) {
     const why = failed(fetched);
     if (/refusing to fetch into/.test(why)) return stop(`${branch} is checked out in a worktree of ${checkout}: ${why}`);
@@ -142,11 +161,14 @@ export const runPr = (config, project, branch, { dryRun, bundle, factoryUid, gh,
   say(`+ ${shellLine(pushWords(branch))}`);
   const pushed = run("git", pushWords(branch).slice(1), { cwd: checkout });
   if (pushed.status !== 0) return stop(`the push to GitHub failed (only a fast-forward is pushed): ${failed(pushed)}`);
-  const listed = run(gh, ["pr", "list", "--head", branch, "--state", "open", "--json", "number,url"], { cwd: checkout });
+  // Review: gh is pointed at the project's own repo, not at whatever remote it would choose (upstream first).
+  const declared = config.projects.find((candidate) => candidate.name === project) ?? {};
+  const ghEnv = declared.owner && declared.repo ? { GH_REPO: `${declared.owner}/${declared.repo}` } : {};
+  const listed = run(gh, ["pr", "list", "--head", branch, "--state", "open", "--json", "number,url,headRepositoryOwner"], { cwd: checkout, env: ghEnv });
   if (listed.status !== 0) return stop(`gh pr list failed: ${failed(listed)}`);
   let open;
   try {
-    open = JSON.parse(listed.stdout || "[]");
+    open = ownOpenPrs(JSON.parse(listed.stdout || "[]"), declared.owner);
   } catch {
     return stop(`gh pr list answered something that isn't JSON: ${listed.stdout.slice(0, 200)}`);
   }
@@ -156,7 +178,7 @@ export const runPr = (config, project, branch, { dryRun, bundle, factoryUid, gh,
   }
   const words = ghCreateWords(branch, title);
   say(`+ ${shellLine(words)}`);
-  const created = run(gh, words.slice(1), { cwd: checkout, input: prBody(content) });
+  const created = run(gh, words.slice(1), { cwd: checkout, input: fitBody(prBody(content)), env: ghEnv });
   if (created.status !== 0) return stop(`gh pr create failed: ${failed(created)}`);
   say(created.stdout.trim());
   return { ok: true };

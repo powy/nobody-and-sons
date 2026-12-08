@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { checkoutPath } from "./layout.mjs";
 import { parseCommandLine } from "./nbs-plan.mjs";
-import { branchRefusal, ghCreateWords, prBody, prDryRunLines, prTitle, stagingUpdates } from "./pr-plan.mjs";
+import { PR_BODY_MAX, branchRefusal, bundleRefsRefusal, fitBody, ghCreateWords, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, stagingUpdates, titleRefusal } from "./pr-plan.mjs";
 
 // PRM-S1: nbs pr <project> <branch> (PRM-R1, R2, R9).
 const config = { hostName: "box", root: "/srv/nbs", workspacesRoot: "/home/me/work", libvirtPool: "scald", projects: [{ name: "shop" }] };
@@ -102,4 +102,35 @@ test("PRM-R9: the dry run lists every command, in order, changing nothing", () =
     at = found;
   }
   assert.doesNotMatch(text, /--force|\+refs/);
+});
+
+test("review: text from the mailbox is printed with its control characters made visible; newlines and tabs kept", () => {
+  assert.equal(printable("a\x1b[2Kb\rc\x07d\x9be\tf\ng"), "a\\x1b[2Kb\\x0dc\\x07d\\x9be\tf\ng");
+  assert.equal(printable("plain é ✓"), "plain é ✓");
+});
+
+test("review: a title GitHub would refuse (over 256 characters, control characters) stops; a body over the limit is cut, saying so", () => {
+  assert.equal(titleRefusal("feat(cart): add"), null);
+  assert.match(titleRefusal(`feat(cart): ${"x".repeat(250)}`), /256/);
+  assert.match(titleRefusal("feat(cart): a\x1bb"), /control/);
+  assert.equal(fitBody("short\n"), "short\n");
+  const cut = fitBody("y".repeat(70_000));
+  assert.ok(cut.length <= PR_BODY_MAX);
+  assert.match(cut, /cut at/);
+});
+
+test("review: the bundle's branch names: only the gate's and main; anything else is refused by name", () => {
+  const ok = new Map([["refs/heads/main", "a".repeat(40)], ["refs/heads/feat/x", "b".repeat(40)], ["HEAD", "a".repeat(40)]]);
+  assert.equal(bundleRefsRefusal(ok), null);
+  assert.match(bundleRefsRefusal(new Map([["refs/heads/Weird name", "c".repeat(40)]])), /Weird/);
+  assert.match(bundleRefsRefusal(new Map([["refs/heads/feat/x\0y", "c".repeat(40)]])), /refs\/heads\/feat\/x/);
+});
+
+test("review: the open PRs gh lists are only those of the project's own repo (another fork's same-named branch is not ours)", () => {
+  const listed = [
+    { number: 1, url: "u1", headRepositoryOwner: { login: "someone" } },
+    { number: 2, url: "u2", headRepositoryOwner: { login: "me" } },
+  ];
+  assert.deepEqual(ownOpenPrs(listed, "me").map((pr) => pr.number), [2]);
+  assert.deepEqual(ownOpenPrs(listed, undefined).map((pr) => pr.number), [1, 2]);
 });

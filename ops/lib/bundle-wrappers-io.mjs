@@ -99,6 +99,7 @@ export const parseBundleHeader = (text) => {
       throw new Error(`unsupported bundle capability: ${line}`);
     }
     const [oid, name] = line.startsWith("-") ? [line.slice(1).split(" ")[0], null] : line.split(" ");
+    if (name === undefined || name === "") throw new Error(`a bundle ref line without a name: ${JSON.stringify(line)}`);
     if (!OID.test(oid)) throw new Error(`not a bundle line: ${JSON.stringify(line)}`);
     if (name === null) prerequisites.push(oid);
     else refs.set(name, oid);

@@ -67,11 +67,45 @@ export const prDryRunLines = (config, project, branch) => {
     `${shellLine(["git", "init", "--bare", paths.staging])} (when missing)`,
     `${shellLine(["git", `--git-dir=${paths.staging}`, "index-pack", "--stdin", "--strict", "--fix-thin"])} < the bundle's pack`,
     `${shellLine(["git", `--git-dir=${paths.staging}`, "update-ref", "--stdin"])} (its branches mirror the bundle's)`,
-    `${shellLine(["git", `--git-dir=${paths.staging}`, "log", "--reverse", `refs/heads/${branch}`, "--not", "refs/heads/main"])}: the title, the first commit with the branch's type (PRM-R2); none stops here`,
+    shellLine(["git", `--git-dir=${paths.staging}`, "repack", "-a", "-d", "-q"]),
+    `${shellLine(["git", `--git-dir=${paths.staging}`, "log", "--no-show-signature", "--reverse", `refs/heads/${branch}`, "--not", "refs/heads/main"])}: the title, the first commit with the branch's type (PRM-R2); none stops here`,
     `cd ${checkout}`,
-    shellLine(["git", "-c", "transfer.fsckObjects=true", "fetch", paths.staging, `refs/heads/${branch}:refs/heads/${branch}`]),
+    shellLine(["git", "-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true", "fetch", "--no-tags", "--no-recurse-submodules", paths.staging, `refs/heads/${branch}:refs/heads/${branch}`]),
     shellLine(pushWords(branch)),
-    shellLine(["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number,url"]),
+    `GH_REPO=<owner/repo> ${shellLine(["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number,url,headRepositoryOwner"])}`,
     `${shellLine(ghCreateWords(branch, "<title>"))} (when no PR is open)`,
   ];
 };
+
+// Control characters but newline and tab, C1 included: what a terminal would act on.
+const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
+
+/** Review: text from the mailbox (subjects, git's messages) made safe to print: each control character as \xNN. */
+export const printable = (text) => String(text).replace(CONTROL, (character) => `\\x${character.charCodeAt(0).toString(16).padStart(2, "0")}`);
+
+/** GitHub's limits on a PR's title and body (characters). */
+export const PR_TITLE_MAX = 256;
+export const PR_BODY_MAX = 65_000;
+
+/** Review: why GitHub (or the terminal) would refuse this title, or null; checked before the push. */
+export const titleRefusal = (title) => {
+  if (/[\x00-\x1f\x7f-\x9f]/.test(title)) return `the title has control characters: ${printable(title)}`;
+  if (title.length > PR_TITLE_MAX) return `the title is longer than ${PR_TITLE_MAX} characters (GitHub's limit): ${title.slice(0, 80)}…`;
+  return null;
+};
+
+/** Review: the body within GitHub's limit: cut, with a last line saying so. */
+export const fitBody = (body) => {
+  if (body.length <= PR_BODY_MAX) return body;
+  const note = `\n\n(cut at ${PR_BODY_MAX} characters: GitHub's limit; the whole text is in the branch)\n`;
+  return body.slice(0, PR_BODY_MAX - note.length) + note;
+};
+
+/** Review: the bundle's branches: the gate's names and main only (HEAD and other refs are left aside); null when fine. */
+export const bundleRefsRefusal = (refs) => {
+  const bad = [...refs.keys()].filter((name) => name.startsWith("refs/heads/") && name !== "refs/heads/main" && branchRefusal(name.slice("refs/heads/".length)) !== null);
+  return bad.length ? `the mailbox's bundle has branch names the gate would refuse: ${bad.map(printable).join(", ")}` : null;
+};
+
+/** Review: gh pr list --head matches any fork's branch of that name: only the project's own (when its owner is known). */
+export const ownOpenPrs = (listed, owner) => (owner ? listed.filter((pr) => pr.headRepositoryOwner?.login === owner) : listed);
