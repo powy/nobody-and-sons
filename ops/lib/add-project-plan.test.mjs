@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { hookFileContent } from "../hooks/hook-file.mjs";
 import { desiredGitConfig, findProject, hasMainRef, obsoleteGitKeys, planAddProject } from "./add-project-plan.mjs";
+import { describeAction } from "./plan.mjs";
 
 const shop = { name: "shop", owner: "someone", repo: "shop-app" };
 const config = { hostName: "box", root: "/srv/nbs", node: {}, projects: [shop] };
@@ -9,8 +10,6 @@ const hookSource = "#!/usr/bin/env node\nconsole.log('hook');\n";
 const installedHook = hookFileContent(hookSource, "/opt/nbs/node/bin/node");
 const repo = "/srv/nbs/shop.git";
 const dir = (owner, group, mode) => ({ exists: true, kind: "dir", owner, group, mode });
-const token = { exists: true, kind: "file", owner: "factory", group: "factory", mode: 0o600 };
-
 // PRM-S6: what ADR-0003's add-project wrote in every mailbox (the keys that used the tokens).
 const legacyKeys = [
   ["remote.origin.url", "https://project@github.com/someone/shop-app.git"],
@@ -65,7 +64,7 @@ test("HOST-R7: without install-host, the script stops", () => {
   assert.match(plan.stops[0], /install-host/);
 });
 
-test("HOST-R8, R10, R11: a new project gets its bare repo, settings, hook and archive, in order", () => {
+test("HOST-R8, R11: a new project gets its bare repo, settings, hook and archive, in order", () => {
   const plan = planAddProject(config, shop, fresh());
   assert.deepEqual(plan.stops, []);
   assert.deepEqual(types(plan), [
@@ -168,8 +167,22 @@ test("PRM-S6: a mailbox without main says main comes in through nbs pr <project>
 
 test("PRM-S6, ADR-0015: no note asks the user's git to read the mailbox; one says to remove such a remote from an earlier add-project", () => {
   const notes = planAddProject(config, shop, added()).notes.join("\n");
-  assert.doesNotMatch(notes, /git remote add factory|safe\.directory/);
+  assert.doesNotMatch(notes, /git remote add factory|--add safe\.directory/);
   assert.match(notes, /git remote remove factory/);
+  // The old note also had the user trust the mailbox in their global config: that entry goes too (--fixed-value: the path has dots).
+  assert.match(notes, /git config --global --fixed-value --unset-all safe\.directory \/srv\/nbs\/shop\.git/);
+});
+
+test("PRM-S6: removing a key is a plan action that says what it removes and from where (a dry run shows it)", () => {
+  const text = describeAction({ type: "unsetGitConfig", repo, key: "remote.origin.url" });
+  assert.match(text, /remote\.origin\.url/);
+  assert.match(text, /\/srv\/nbs\/shop\.git/);
+});
+
+test("PRM-S6: an /etc/nbs/tokens that can't be read without root still gets the note", () => {
+  const facts = added();
+  const notes = planAddProject(config, shop, { ...facts, paths: { ...facts.paths, "/etc/nbs/tokens": { unreadable: true } } }).notes.join("\n");
+  assert.match(notes, /sudo rm -r \/etc\/nbs\/tokens/);
 });
 
 test("HOST-R12: main is found loose or packed", () => {
@@ -303,8 +316,6 @@ test("WS-R6, WS-S2b: a second run with the setting plans no action", () => {
       [`${mailbox}/hooks/pre-receive`]: { exists: true, kind: "file", owner: "root", group: "root", mode: 0o755 },
       [`${ws}/development-logs`]: dir("factory", "factory", 0o750),
       [`${ws}/development-logs/state`]: dir("factory", "factory", 0o750),
-      "/etc/nbs/tokens/shop-project": token,
-      "/etc/nbs/tokens/shop-backup": token,
     },
   };
   const plan = planAddProject(moved, shop, done);

@@ -52,9 +52,11 @@ test("PRM-S6: the old remotes and the credential helper (a URL in its name) are 
 });
 
 test("PRM-S6: with no remote, the mailbox can't fetch from or push to GitHub by name", () => {
-  for (const args of [["fetch", "origin"], ["push", "backup", "main"]]) {
+  for (const args of [["fetch", "origin"], ["ls-remote", "backup"]]) {
     const result = spawnSync("git", ["--git-dir", bare, ...args], { env, encoding: "utf8" });
     assert.notEqual(result.status, 0, args.join(" "));
+    // Refused locally for want of a remote, never by GitHub or the network.
+    assert.match(result.stderr, /'(origin|backup)' does not appear to be a git repository/, args.join(" "));
   }
 });
 

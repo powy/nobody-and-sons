@@ -128,7 +128,7 @@ test("PRM-S6: no main in the mailbox stops before create-vm: clone the checkout,
 test("PRM-S6: the old layout has no way to bring main in: the stop says to move to the workspaces first", () => {
   const decision = mainDecision("shop", { workspaces: false, hasMain: false, dryRun: false });
   assert.equal(decision.run, false);
-  assert.match(decision.stop, /workspaces/);
+  assert.match(decision.stop, /workspaces\.root/);
 });
 
 test("PRM-S6: a mailbox the user can't read stops (never a guess); a dry run goes on", () => {
