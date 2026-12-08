@@ -178,6 +178,11 @@ const applySshdService = (hostAddress) => [
   { type: "daemonReload" },
   { type: "restartService", unit: "sshd.service" },
 ];
+// LNX-S5 Fedora run: a folder the distribution keeps stricter (Fedora's sshd_config.d is 700) is never loosened:
+// root's, and writable by nobody else, it is kept as it is.
+const keptRootDir = (observed) => observed.exists && observed.kind === "dir" && observed.owner === "root" && (observed.mode & 0o022) === 0;
+const planKeptRootDir = (path, observed) => (keptRootDir(observed) ? emptyPlan() : planPath(ROOT_DIR(path), observed));
+
 const planSshdService = (facts) => {
   if (facts.sshService === "sshd.socket") return { ...emptyPlan(), stops: ["sshd runs by sshd.socket here: the factory sets up sshd.service only (LNX-R5); set the VMs' SSH server up by hand"] };
   if (facts.serviceMasked) return { ...emptyPlan(), stops: ["sshd.service is masked: unmask it (sudo systemctl unmask sshd.service) or set the VMs' SSH server up by hand, then run again"] };
@@ -187,7 +192,7 @@ const planSshdService = (facts) => {
       ? { ...emptyPlan(), actions: [{ type: "installPackages", manager: "dnf", packages: ["openssh-server"] }] }
       : { ...emptyPlan(), stops: ["sshd is missing: install openssh-server and run again (VM-R6)"] };
   const changes = combinePlans(
-    ...SSHD_SERVICE_DIRS.map((path) => planPath(ROOT_DIR(path), facts.paths[path] ?? { exists: false })),
+    ...SSHD_SERVICE_DIRS.map((path) => planKeptRootDir(path, facts.paths[path] ?? { exists: false })),
     planRootTextFile(SSHD_CONFIG_PATH, facts.sshShared === true ? sharedSshdConfig(facts.hostAddress) : sshdConfig(facts.hostAddress), facts.sshdConfigText),
     planRootTextFile(SSHD_SERVICE_DROPIN_PATH, SSHD_SERVICE_DROPIN, facts.serviceDropInText),
     sshdPackage,

@@ -368,3 +368,13 @@ test("LNX-S5 gate follow-up: sshd -T's keyword in any case, its value exactly (s
   assert.deepEqual(sshdReadsFactory(`listenaddress ${ADDRESS}:22\nallowusers factory\n`, expect), []);
   assert.deepEqual(sshdReadsFactory(`ListenAddress ${ADDRESS}0:22\nAllowUsers factory\n`, expect), [`ListenAddress ${ADDRESS}`]);
 });
+
+test("LNX-S5 Fedora run: a stricter folder of the distribution (sshd_config.d at 700) is kept, never loosened", () => {
+  const strict = { exists: true, kind: "dir", owner: "root", group: "root", mode: 0o700 };
+  const plan = planSshServer({ ...fedoraConfigured(), paths: { "/etc/ssh/sshd_config.d": strict, "/etc/systemd/system/sshd.service.d": rootDirAt } });
+  assert.deepEqual(plan, { stops: [], actions: [], notes: [] });
+  const loose = planSshServer({ ...fedoraConfigured(), paths: { "/etc/ssh/sshd_config.d": { ...strict, mode: 0o777 }, "/etc/systemd/system/sshd.service.d": rootDirAt } });
+  assert.ok(loose.actions.some((action) => action.path === "/etc/ssh/sshd_config.d"), "writable by others: fixed");
+  const notRoot = planSshServer({ ...fedoraConfigured(), paths: { "/etc/ssh/sshd_config.d": { ...strict, owner: "nobody" }, "/etc/systemd/system/sshd.service.d": rootDirAt } });
+  assert.ok(notRoot.actions.some((action) => action.path === "/etc/ssh/sshd_config.d"), "not root's: fixed");
+});

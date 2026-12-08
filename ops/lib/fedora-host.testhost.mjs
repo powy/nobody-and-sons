@@ -361,7 +361,8 @@ step("LNX-R5, LNX-D7 on Fedora: install-host's real run sets sshd.service up for
   assertRan(inVm("sudo dnf remove -y xorriso", { timeout: 10 * MINUTE }), "remove a package install-host must bring back");
   const real = inVm("sudo ./node nbs/ops/install-host.mjs --host nbs-nobody-and-sons", { timeout: 30 * MINUTE });
   assertRan(real, "install-host's real run");
-  assert.match(real.stdout, /install with dnf: xorriso/, real.stdout);
+  assert.match(real.stdout, /install with dnf: (.+ )?xorriso\b/, real.stdout);
+  assert.doesNotMatch(real.stdout, /fix \/etc\/ssh\/sshd_config\.d/, "Fedora's sshd_config.d (700) is never loosened");
   assertRan(inVm("command -v xorriso"), "xorriso installed by install-host");
   const again = inVm("sudo ./node nbs/ops/install-host.mjs --host nbs-nobody-and-sons", { timeout: 30 * MINUTE });
   assertRan(again, "install-host's second real run");
