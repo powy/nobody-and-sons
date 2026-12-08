@@ -15,6 +15,7 @@ export const STEPS = {
   "create-vm": { script: "create-vm.mjs", root: false, takesHost: true },
   "authorize-vm": { script: "authorize-vm.mjs", root: true, takesHost: true },
   "provision-vm": { script: "provision-vm.mjs", root: false, takesHost: true },
+  "pull-vm-logs": { script: "pull-vm-logs.mjs", root: false, takesHost: true },
 };
 
 /**
