@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -1055,7 +1055,10 @@ test("DIR-R6, DIR-R2: the quota gate is asked before each start, also beside a r
   const home = makeHome("conc-gate", { roadmap: "- a: A\n  - areas: a\n- b: B\n  - areas: b\n", modes: ["sleep"], settings: { maxConcurrentTasks: 2 } });
   step(home);
   waitHalf(home, ["a"]);
-  writeFileSync(join(home, "event.json"), `${event("allowed", 0.95)}\n`);
+  // The quota rises while a runs: its session says so, where the gate reads it (the newest session files).
+  const sessions = join(home, ".agent-workflow", "logs", "shop", "director", "sessions");
+  const running = readdirSync(sessions).filter((name) => name.endsWith("-a.jsonl")).sort().at(-1);
+  appendFileSync(join(sessions, running), `${event("allowed", 0.95)}\n`);
   const result = step(home);
   assert.match(result.stdout, /b waits for the quota gate/);
   assert.equal(taskState(home, "b"), undefined);
