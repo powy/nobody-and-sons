@@ -243,3 +243,9 @@ test("WS-R1: workspaces.root in the defaults is refused (each host moves on its 
   const result = parse({}, { defaults: { ...defaults, workspaces: { root: "/home/me/work" } } });
   assert.deepEqual(result.errors.map((error) => [error.file, error.key]), [[files.defaults, "workspaces.root"]]);
 });
+
+test("WS-R1, WS-R7: a workspaces.root with a folder name starting with a dot is refused (the gate refuses such a mailbox)", () => {
+  const result = parse({ workspaces: { root: "/home/me/.nbs" } });
+  assert.deepEqual(result.errors.map((error) => error.key), ["workspaces.root"]);
+  assert.match(result.errors[0].reason, /dot/);
+});
