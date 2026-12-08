@@ -81,7 +81,7 @@ Feature flag: none (nothing runs on a schedule until PRN-S7's timer; each slice 
 | PRN-S3 | Removed VMs reported | PRN-R1 (removedVms), R6, R7 | Usable alone: reports only | | | done (`feat/prune-removed-vms`) |
 | PRN-S4 | The host copy's chain prunes before each run | PRN-R4 | Test code only | | | in progress (`test/prune-host-copy`) |
 | PRN-S5 | The hourly service records disk use | PRN-R8 | Read-only, within HRLY's hardening | | | done (`feat/hourly-disk-use`) |
-| PRN-S6 | The interface shows disk use and the last prune, and runs `prune` | PRN-R9 | Usable alone | | | in progress (`feat/ui-disks`) |
+| PRN-S6 | The interface shows disk use and the last prune, and runs `prune` | PRN-R9 | Usable alone | | | done (`feat/ui-disks`) |
 | PRN-S7 | Scheduled pruning: a daily systemd user timer runs `prune`, installed by `nbs factory init\|update` with `loginctl enable-linger` once | PRN-R12 | Usable alone: prunes only by the keep rules | | | todo |
 | PRN-S8 | `nbs project remove <project> [--dry-run]`: the VM and its disk deleted, refused unless the mailbox holds every branch of the VM (the missing ones named) | PRN-R11 | Usable alone: run by hand, refuses on any missing branch | | | todo |
 
