@@ -7,6 +7,7 @@ import { closeSync, constants, existsSync, fstatSync, openSync } from "node:fs";
 import { checkoutPath, FACTORY, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { readBundleHeader } from "./bundle-wrappers-io.mjs";
 import { branchRefusal, bundleRefsRefusal, isProjectRemote, fitBody, ghCreateWords, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, stagingUpdates, titleRefusal } from "./pr-plan.mjs";
+import { continuedTitle } from "./pr-merged-plan.mjs";
 import { shellLine } from "./nbs-steps.mjs";
 
 // The user's environment, without what would point git elsewhere (GIT_DIR, GIT_CONFIG_*…); SSH and askpass kept.
@@ -67,6 +68,34 @@ const refreshStaging = (staging, descriptor) => {
 
 const stop = (error) => ({ ok: false, error });
 
+/** PRM-D12: factory's fresh branches.bundle into the staging repo; its refs, or an Error thrown. Shared with PRM-S3. */
+export const freshStaging = (paths, { bundle, factoryUid }) => {
+  const asked = bundle();
+  if (!asked.ok) throw new Error(`factory's bundle: ${asked.error}`);
+  const descriptor = openBranchesBundle(paths.branchesBundle, factoryUid);
+  try {
+    return refreshStaging(paths.staging, descriptor);
+  } finally {
+    closeSync(descriptor);
+  }
+};
+
+/** A git command in the staging repo, hooks off (PRM-S3 reads its ancestry facts there). */
+export const stagingGit = (staging, args) => inStaging(staging, args);
+
+/** The project's own PRs from gh pr list (PRM-R10): GH_REPO from the host file; null and an error when gh fails. */
+export const ghList = (config, project, gh, args) => {
+  const declared = config.projects.find((candidate) => candidate.name === project) ?? {};
+  const env = declared.owner && declared.repo ? { GH_REPO: `${declared.owner}/${declared.repo}` } : {};
+  const listed = run(gh, ["pr", "list", ...args], { cwd: checkoutPath(config, project), env });
+  if (listed.status !== 0) return { error: `gh pr list failed: ${failed(listed)}` };
+  try {
+    return { prs: ownOpenPrs(JSON.parse(listed.stdout || "[]"), declared.owner) };
+  } catch {
+    return { error: `gh pr list answered something that isn't JSON: ${listed.stdout.slice(0, 200)}` };
+  }
+};
+
 /**
  * PRM-R2, PRM-D12: the branch's commits (oldest first) and the reports it adds, from the staging repo, counted from the
  * mailbox's main (the only main the branch can have merged): a stale origin/main in the checkout changes nothing.
@@ -108,6 +137,19 @@ export const runPr = (config, project, branch, { dryRun, bundle, factoryUid, gh,
   return result.ok ? result : { ok: false, error: printable(result.error) };
 };
 
+/**
+ * PRM-D14: the title of a branch sent again after its merge (its latest merged PR's head in the mailbox's main), from
+ * that PR's title; null otherwise (a squash, or never merged: nbs pr stops as in S1).
+ */
+const mergedTitle = (config, project, branch, { gh, staging }) => {
+  const listed = ghList(config, project, gh, ["--head", branch, "--state", "merged", "--json", "number,title,state,headRefName,headRefOid,headRepositoryOwner"]);
+  const merged = (listed.prs ?? []).filter((pr) => pr.state === "MERGED" && (!pr.headRefName || pr.headRefName === branch)).sort((a, b) => b.number - a.number)[0];
+  if (!merged?.headRefOid || !/^[0-9a-f]{40,64}$/.test(merged.headRefOid)) return null;
+  if (inStaging(staging, ["cat-file", "-e", `${merged.headRefOid}^{commit}`]).status !== 0) return null;
+  if (inStaging(staging, ["merge-base", "--is-ancestor", merged.headRefOid, "refs/heads/main"]).status !== 0) return null;
+  return continuedTitle(merged.title);
+};
+
 const prRun = (config, project, branch, { dryRun, bundle, factoryUid, gh, say }) => {
   if (!usesWorkspaces(config)) return stop("nbs pr needs workspaces.root: the bundles live in the workspaces (ADR-0015, PRM-D12)");
   const refusal = branchRefusal(branch);
@@ -119,27 +161,26 @@ const prRun = (config, project, branch, { dryRun, bundle, factoryUid, gh, say })
     return { ok: true };
   }
   if (!existsSync(`${checkout}/.git`)) return stop(`no checkout at ${checkout}: clone the project there first`);
-  const asked = bundle();
-  if (!asked.ok) return stop(`factory's bundle: ${asked.error}`);
   let refs;
   try {
-    const descriptor = openBranchesBundle(paths.branchesBundle, factoryUid);
-    try {
-      refs = refreshStaging(paths.staging, descriptor);
-    } finally {
-      closeSync(descriptor);
-    }
+    refs = freshStaging(paths, { bundle, factoryUid });
   } catch (error) {
     return stop(error.message);
   }
   if (!refs.has(`refs/heads/${branch}`)) return stop(`the mailbox has no branch ${branch}`);
+  // PRM-R4, PRM-D14: a branch whose tip is in the mailbox's main has nothing to send.
+  const hasMain = inStaging(paths.staging, ["rev-parse", "--verify", "--quiet", "refs/heads/main"]).status === 0;
+  if (hasMain && inStaging(paths.staging, ["merge-base", "--is-ancestor", `refs/heads/${branch}`, "refs/heads/main"]).status === 0) {
+    say(`${branch}'s tip is already in main: nothing new to send`);
+    return { ok: true };
+  }
   let content;
   try {
     content = branchContent(paths.staging, branch);
   } catch (error) {
     return stop(error.message);
   }
-  const title = prTitle(branch, content.commits);
+  const title = prTitle(branch, content.commits) ?? mergedTitle(config, project, branch, { gh, staging: paths.staging });
   const badTitle = title && titleRefusal(title);
   if (badTitle) return stop(`${badTitle}: nothing was pushed; fix the commit's subject in the VM`);
   if (!title) {
@@ -172,14 +213,9 @@ const prRun = (config, project, branch, { dryRun, bundle, factoryUid, gh, say })
   if (pushed.status !== 0) return stop(`the push to GitHub failed (only a fast-forward is pushed): ${failed(pushed)}`);
   // Review: gh is pointed at the project's own repo, not at whatever remote it would choose (upstream first).
   const ghEnv = declared.owner && declared.repo ? { GH_REPO: `${declared.owner}/${declared.repo}` } : {};
-  const listed = run(gh, ["pr", "list", "--head", branch, "--state", "open", "--json", "number,url,headRepositoryOwner"], { cwd: checkout, env: ghEnv });
-  if (listed.status !== 0) return stop(`gh pr list failed: ${failed(listed)}`);
-  let open;
-  try {
-    open = ownOpenPrs(JSON.parse(listed.stdout || "[]"), declared.owner);
-  } catch {
-    return stop(`gh pr list answered something that isn't JSON: ${listed.stdout.slice(0, 200)}`);
-  }
+  const listed = ghList(config, project, gh, ["--head", branch, "--state", "open", "--json", "number,url,headRepositoryOwner"]);
+  if (listed.error) return stop(listed.error);
+  const open = listed.prs;
   if (open.length) {
     say(`a PR is already open for ${branch}: ${open.map((pr) => pr.url).join(", ")} (it has the pushed commits)`);
     return { ok: true };
