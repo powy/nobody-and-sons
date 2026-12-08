@@ -447,6 +447,12 @@ step("LNX-R6 on Fedora: factory's .ssh labelled ssh_home_t; a VM's push through 
       ),
       "the VM stand-in on the bridge",
     );
+    // libvirt's bridge runs STP: a new port listens and learns for a few seconds before it forwards (ARP unanswered
+    // until then reads as "No route to host"). Wait for it, then for sshd to answer from the namespace.
+    const ready = inVm(
+      `for i in $(seq 1 30); do sudo bridge link show dev ${PUSH_NS}0 | grep -q 'state forwarding' && sudo ip netns exec ${PUSH_NS} timeout 3 bash -c '</dev/tcp/${bridge}/22' && exit 0; sleep 1; done; sudo bridge link show dev ${PUSH_NS}0; sudo ip netns exec ${PUSH_NS} ip neigh; sudo nft list ruleset | grep -n 'reject\\|drop' | head -40; exit 1`,
+    );
+    assertRan(ready, "the stand-in reaches sshd on the bridge");
     assertRan(
       inVm("git init -q ~/push-src && cd ~/push-src && GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid git commit -q --allow-empty -m 'LNX-S6 push'"),
       "a commit to push",
