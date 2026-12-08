@@ -149,20 +149,8 @@ test("CMD-R12 (review): the clean stop adds the .nbs-* exclude to an older direc
   assert.match(script.split("\n")[0], /^trap .*PIPE/);
 });
 
-test("AGC-R9: nbs start and nbs director start type claude with the director's flags from the VM's settings.json", () => {
+test("AGC-R9: nbs start reads the director's flags before it makes the session (behaviour: nbs-director-service.integration.mjs)", () => {
   const { script } = planStartVm(shop, vm({})).actions.find((action) => action.type === "startDirector");
-  const helper = script.indexOf("/opt/nbs/node/bin/node ~/.claude/skills/director/director-flags.mjs shop");
-  assert.ok(helper >= 0, script);
-  assert.ok(script.indexOf("tmux new-session") > helper, "invalid settings stop before the session is made");
-  assert.ok(script.includes(`"claude $f '/loop /director'"`), script);
-  // An older image without the helper: the account's defaults, said, never a stop.
-  assert.match(script, /no director-flags\.mjs/);
-});
-
-test("AGC-R9: nbs-director (in the VM) types claude with the director's flags, and stops on invalid settings", () => {
-  const text = readFileSync(new URL("../../skills/director/nbs-director", import.meta.url), "utf8");
-  const helper = text.indexOf('flags=$(/opt/nbs/node/bin/node "$HOME/.claude/skills/director/director-flags.mjs" "$project")');
-  assert.ok(helper >= 0);
-  assert.ok(text.indexOf("tmux new-session") > helper, "checked before the session is made");
-  assert.ok(text.includes(`"claude $flags '/loop /director'"`));
+  const helper = script.indexOf("director-flags.mjs shop");
+  assert.ok(helper >= 0 && script.indexOf("tmux new-session") > helper, script);
 });

@@ -21,12 +21,12 @@ const run = (name, settings, project = "shop") => {
 test("AGC-R9: no settings.json: the director's defaults, on one line", () => {
   const result = run("none");
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout, "--model opus --effort medium\n");
+  assert.equal(result.stdout, "--model 'opus' --effort 'medium'\n");
 });
 
 test("AGC-R9: the director role's keys of settings.json; the task role's never", () => {
   const result = run("set", JSON.stringify({ directorModel: "fable", directorEffort: "xhigh", taskModel: "sonnet" }));
-  assert.equal(result.stdout, "--model fable --effort xhigh\n");
+  assert.equal(result.stdout, "--model 'fable' --effort 'xhigh'\n", "quoted: the launchers type the line into a shell");
 });
 
 test("AGC-R9, DIR-D9: invalid settings stop with the reason, printing no flag", () => {

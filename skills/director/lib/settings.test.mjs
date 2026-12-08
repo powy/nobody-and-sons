@@ -31,6 +31,10 @@ test("DIR-R1: a missing key takes its default; the keys given are kept", () => {
     taskHours: 3,
     maxAttempts: 2,
     checkCommand: null,
+    directorModel: "opus",
+    directorEffort: "medium",
+    taskModel: "sonnet",
+    taskEffort: "medium",
   });
 });
 
@@ -94,7 +98,7 @@ test("DIR-R11 (S2a): taskHours, maxAttempts and checkCommand, with their default
   assert.equal(parseSettings(JSON.stringify({ checkCommand: null })).settings.checkCommand, null);
 });
 
-test("AGC-R9: each role's model and effort, defaults Opus medium for the director, Sonnet medium for tasks (AGC-Q5)", () => {
+test("AGC-R9: each role's model and effort, as settings.json gives them (aliases and full names)", () => {
   const { settings } = parseSettings(JSON.stringify({ directorModel: "fable", directorEffort: "high", taskModel: "claude-sonnet-5-5", taskEffort: "low" }));
   assert.deepEqual([settings.directorModel, settings.directorEffort, settings.taskModel, settings.taskEffort], ["fable", "high", "claude-sonnet-5-5", "low"]);
   for (const effort of ["low", "medium", "high", "xhigh", "max"]) assert.equal(parseSettings(JSON.stringify({ taskEffort: effort })).ok, true, effort);
