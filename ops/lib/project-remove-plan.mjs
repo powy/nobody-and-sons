@@ -23,6 +23,8 @@ export const vmBranchesScript = (project) =>
     // Run in the VM's login shell (bash -lic): whatever the dotfiles set (set -e, aliases, a git function) is undone.
     "set +e",
     "unalias -a 2>/dev/null",
+    // Review: a dotfiles function named like a builtin used here is undone too.
+    "unset -f cd echo printf read command find exit 2>/dev/null",
     // Read-only: git status takes no index lock and writes no refreshed index.
     "export GIT_OPTIONAL_LOCKS=0",
     // Every failure says why on stderr (runInVm reports its last line) and ends the script before the end marker.
@@ -70,6 +72,8 @@ export const unpulledScript = (project) =>
   [
     "set +e",
     "unalias -a 2>/dev/null",
+    // Review: a dotfiles function named like a builtin used here is undone too.
+    "unset -f cd echo printf read command find exit 2>/dev/null",
     "cd ~ || exit 1",
     `echo ${UNPULLED_BEGIN}`,
     `for folder in ${pullSources(project).map((source) => shellQuote(source.from)).join(" ")}; do`,
@@ -215,7 +219,8 @@ export const planProjectRemove = (project, facts) => {
     return refuse([`${name} has no VM (its domain is gone), so its checkout can't be checked (PRN-R11, PRN-D13): if you are sure no work is left in its files, delete them by hand: ${list(facts.files.map((file) => file.path)) || "none found"}`]);
   if (facts.domainState !== "running") return refuse([stateStop(name, project, facts.domainState)]);
   const director = directorStops(project, facts.probe);
-  const stops = [...director, ...(facts.probe?.ok ? workStops(project, facts.vm, facts.staging, facts.checks) : []), ...(facts.probe?.ok && facts.unpulled ? unpulledStops(facts.unpulled) : []), ...fileStops(project, facts.pool, facts.files)];
+  const stops = [...director, ...(facts.probe?.ok ? workStops(project, facts.vm, facts.staging, facts.checks) : []), // observeRemove sets unpulled whenever the probe answered (a read not made is {ok: false}); the plan's tests leave it out.
+    ...(facts.probe?.ok && facts.unpulled ? unpulledStops(facts.unpulled) : []), ...fileStops(project, facts.pool, facts.files)];
   if (stops.length) return refuse(stops);
   const count = facts.vm.branches.length;
   return {

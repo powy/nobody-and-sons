@@ -85,10 +85,11 @@ export const observeRemove = (config, project, { bundle, factoryUid }) => {
   if (access.error) return { ...located, probe: { ok: false, error: access.error } };
   const probe = probeVm(access, project);
   if (!probe.ok) return { ...located, probe };
-  const answer = runInVm(access, vmBranchesScript(project));
-  const vm = answer.ok ? parseVmBranches(answer.stdout) : { ok: false, error: answer.error };
+  // PRN-D17: read first, and kept on every path below: the plan checks it only when it is there.
   const left = runInVm(access, unpulledScript(project));
   const unpulled = left.ok ? parseUnpulled(left.stdout) : { ok: false, error: left.error };
+  const answer = runInVm(access, vmBranchesScript(project));
+  const vm = answer.ok ? parseVmBranches(answer.stdout) : { ok: false, error: answer.error };
   if (!vm.ok || !vm.checkout) return { ...located, probe, vm, unpulled };
   return { ...located, probe, vm, unpulled, ...mailboxChecks(paths, vm.branches, { bundle, factoryUid }) };
 };
