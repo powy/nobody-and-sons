@@ -22,8 +22,8 @@ const facts = (moves = {}) => ({
     "/home/me/work/nobody-and-sons-instance": dir("me", "me", 0o755),
   },
   moves: {
-    mailbox: { source: { exists: true, kind: "dir", dev: 1 }, target: { exists: false }, targetDev: 1, leftover: false, matches: null, ...moves.mailbox },
-    logs: { source: { exists: true, kind: "dir", dev: 1 }, target: { exists: false }, targetDev: 1, leftover: false, matches: null, ...moves.logs },
+    mailbox: { source: { exists: true, kind: "dir", dev: 1, bytes: 1000 }, target: { exists: false }, targetDev: 1, targetFree: 10 ** 9, leftover: false, matches: null, ...moves.mailbox },
+    logs: { source: { exists: true, kind: "dir", dev: 1, bytes: 1000 }, target: { exists: false }, targetDev: 1, targetFree: 10 ** 9, leftover: false, matches: null, ...moves.logs },
   },
 });
 
@@ -116,4 +116,24 @@ test("WS-R10: the plan says what each new step does", () => {
   assert.equal(describeAction({ type: "copyTree", from: "/a", to: "/b.nbs-new" }), "copy /a into /b.nbs-new, keeping owners and modes (cp -a)");
   assert.equal(describeAction({ type: "checkCopy", from: "/a", to: "/b.nbs-new", git: true }), "check /b.nbs-new against /a (kinds, sizes, owners, modes; git fsck as factory)");
   assert.equal(describeAction({ type: "checkCopy", from: "/a", to: "/b.nbs-new", git: false }), "check /b.nbs-new against /a (kinds, sizes, owners, modes)");
+});
+
+test("WS-R10 (arbiter): a copy across filesystems needs free space for the files plus 10 %: short, it stops before any change; a rename needs none", () => {
+  const short = planMoveProject(config, "shop", facts({ logs: { targetDev: 2, source: { exists: true, kind: "dir", dev: 1, bytes: 1000 }, targetFree: 1099 } }));
+  assert.match(short.stops.join("\n"), /development-logs: 1099 bytes free.*1100 needed/);
+  assert.deepEqual(short.actions, []);
+  assert.deepEqual(planMoveProject(config, "shop", facts({ logs: { targetDev: 2, targetFree: 1100 } })).stops, []);
+  assert.deepEqual(planMoveProject(config, "shop", facts({ logs: { targetFree: 0 } })).stops, [], "a rename uses no space");
+});
+
+test("WS-R10 (arbiter): a target that is a link or not a folder stops, even if it matches (never the old root through a link)", () => {
+  for (const kind of ["symlink", "file"]) {
+    const plan = planMoveProject(config, "shop", facts({ mailbox: { target: { exists: true, kind }, matches: true } }));
+    assert.match(plan.stops.join("\n"), /development-buffer\.git is not a folder/, kind);
+  }
+});
+
+test("WS-R10 (arbiter): special mode bits count: a mailbox's setgid lost in a copy is a difference", () => {
+  const top = (mode) => [{ rel: ".", kind: "dir", size: 4096, uid: 990, gid: 990, mode }];
+  assert.deepEqual(treeDifferences(top(0o42750), top(0o40750)), [".: mode 2750 → 750"]);
 });
