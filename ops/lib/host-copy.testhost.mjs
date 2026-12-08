@@ -620,6 +620,7 @@ step("TS-R5: from a clone with no node_modules, the factory's Node runs an entry
   try {
     assertRan(spawnSync("git", ["clone", "-q", "--no-local", REPO, clone], { encoding: "utf8" }), "clone the checkout");
     assert.equal(existsSync(join(clone, "node_modules")), false);
+    assert.ok(existsSync(join(clone, "ops/lib/commit-title.ts")) && !existsSync(join(clone, "ops/lib/commit-title.mjs")), "the converted module");
     const run = spawnSync(NODE_BIN, [join(clone, "ops", "check-commit-titles.mjs")], { encoding: "utf8", cwd: clone });
     assert.equal(run.status, 2, run.stderr);
     assert.equal(run.stderr, USAGE_ONLY);

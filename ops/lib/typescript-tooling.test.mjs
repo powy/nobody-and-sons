@@ -2,7 +2,10 @@
 // so the CI and Mergify files are read line by line.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
@@ -34,7 +37,11 @@ test("TS-R2: tsconfig.json checks ops/**/*.ts strictly, emits nothing, and allow
   assert.equal(options.checkJs, false);
   assert.equal(options.module.toLowerCase(), "nodenext");
   assert.equal(options.moduleResolution.toLowerCase(), "nodenext");
-  assert.ok(options.target, "a target Node 24 supports");
+  // Node 24 runs ES2024; a newer target or lib would let tsc pass code Node may not run.
+  const year = (value) => Number(String(value).toLowerCase().match(/^es(\d{4})/)?.[1]);
+  assert.ok(year(options.target) <= 2024, `target ${options.target}`);
+  assert.ok(options.lib?.length, "a lib Node 24 supports");
+  for (const lib of options.lib) assert.ok(year(lib.split(".")[0]) <= 2024, `lib ${lib}`);
   assert.deepEqual(include, ["ops/**/*.ts"]);
 });
 
@@ -56,6 +63,8 @@ test("TS-R3: CI's typecheck job runs npm ci then npx tsc, and every job running 
   const nodeVersion = JSON.parse(read("config/defaults.json")).node.version;
   const jobs = jobsOf(read(".github/workflows/ci.yml"));
   const typecheck = (jobs.typecheck ?? []).join("\n");
+  assert.ok(jobs.typecheck, "a typecheck job");
+  assert.doesNotMatch(typecheck, /^ {4}if:/m, "typecheck runs on PRs and on main");
   assert.match(typecheck, /run: npm ci\b/);
   assert.match(typecheck, /run: npx tsc\b/);
   assert.ok(typecheck.indexOf("npm ci") < typecheck.indexOf("npx tsc"));
@@ -73,6 +82,21 @@ test("TS-R3: Mergify's merge protection requires typecheck, and its description 
   const text = read(".mergify.yml");
   assert.match(text, /^ {6}- check-success = typecheck$/m);
   assert.match(text.match(/description: (.*)/)[1], /type/i);
+});
+
+test("TS-R4: node --test, with no pattern, finds and runs a *.test.ts file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "nbs-ts-find-"));
+  try {
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ type: "module" }));
+    writeFileSync(join(dir, "found.test.ts"), `import { test } from "node:test";\ntest("found", () => {});\n`);
+    // Without this runner's NODE_TEST_CONTEXT, the child reports on its own stdout (TAP: one line per count).
+    const { NODE_TEST_CONTEXT, ...env } = process.env;
+    const run = spawnSync(process.execPath, ["--test", "--test-reporter=tap"], { cwd: dir, encoding: "utf8", env });
+    assert.equal(run.status, 0, run.stdout + run.stderr);
+    assert.match(run.stdout, /^# pass 1$/m);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("TS-D7, TS-R4: commit-title is TypeScript, its test with it, and no .mjs copy is left", () => {
