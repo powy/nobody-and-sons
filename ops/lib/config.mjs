@@ -93,7 +93,10 @@ const checkRoot = (root, key = "paths.root", example = ROOT_EXAMPLE) =>
 const checkWorkspacesRoot = (workspaces) => {
   if (workspaces === undefined || (isPlainObject(workspaces) && workspaces.root === undefined)) return [];
   if (!isPlainObject(workspaces)) return [{ key: "workspaces", reason: "must be an object (see config/README.md)" }];
-  return checkRoot(workspaces.root, "workspaces.root", "/home/<you>/work");
+  const errors = checkRoot(workspaces.root, "workspaces.root", "/home/<you>/work");
+  // WS-R7: the gate allows only a mailbox of plain folder names, none starting with a dot.
+  if (!errors.length && workspaces.root.split("/").some((segment) => segment.startsWith("."))) return [{ key: "workspaces.root", reason: "no folder name may start with a dot (the gate refuses such a mailbox path)" }];
+  return errors;
 };
 
 // A map platform → SHA-256, limited to the given platforms.
