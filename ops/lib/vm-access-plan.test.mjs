@@ -209,6 +209,7 @@ const fedoraSsh = (extra = {}) => ({
   sshService: "sshd.service",
   sshInUse: false,
   sshdInstalled: true,
+  socketEnabled: false, // what observeSsh reads on Fedora: no ssh.socket there
   serviceRunning: true,
   sshdConfigText: null,
   serviceDropInText: null,
@@ -231,6 +232,7 @@ test("LNX-R4: an SSH server in use stops the plan on every family, before anythi
     assert.match(stops, new RegExp(`an SSH server is in use on this host \\(${facts.sshService}\\)`));
     assert.match(stops, /won't take it over \(LNX-R4\)/);
     assert.match(stops, /AllowUsers and ListenAddress/, "sharing on purpose, explained");
+    assert.match(stops, /would write \/etc\/ssh\/sshd_config\.d\/10-nbs\.conf \(ListenAddress on libvirt.s bridge, AllowUsers factory\) and restart sshd/, "what would change");
   }
 });
 
