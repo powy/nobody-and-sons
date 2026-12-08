@@ -187,3 +187,12 @@ test("PRN-R7, S2: the report lists the run logs planned and removed, without a s
     notPruned: [],
   });
 });
+
+test("WS-S4: with the setting, prune never removes in the state folder nor any project's logs or mailbox; the instance's pool stays prunable", () => {
+  const moved = { root: "/srv/nbs", workspacesRoot: "/home/me/work", projects: [{ name: "shop" }, { name: "blog" }] };
+  const forbidden = forbiddenFolders(moved, "/home/me");
+  for (const path of ["/var/lib/factory/state", "/home/me/work/shop-ws/development-logs", "/home/me/work/shop-ws/development-buffer.git", "/home/me/work/blog-ws/development-logs", "/home/me/work/blog-ws/development-buffer.git", "/home/me/.agent-workflow"])
+    assert.ok(forbidden.includes(path), path);
+  const images = "/home/me/work/nobody-and-sons-instance/images";
+  assert.equal(forbidden.some((folder) => images === folder || images.startsWith(`${folder}/`)), false, "the pool prune works on is never under a forbidden folder");
+});
