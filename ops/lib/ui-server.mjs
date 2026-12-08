@@ -3,7 +3,7 @@
 // never as root; listens on its own loopback address only (UI-R1, UI-D7).
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createWriteStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { finished } from "node:stream/promises";
@@ -21,6 +21,7 @@ import {
   admitRun,
   checkPost,
   issueRealToken,
+  realLabel,
   realOffer,
   RUNNING_MARKER,
   runningFromMarker,
@@ -70,7 +71,8 @@ const RECORD_MAX = 1024 * 1024;
 // PRN-R9: a record: null when there is none yet, else its parsed content or why it can't be read.
 const readRecord = (path, parse) => {
   const text = readPlainFile(path, RECORD_MAX);
-  if (text === null) return null;
+  // Only a missing file is "not yet": a link, a FIFO or a folder in its place is a problem to see (S6 review).
+  if (text === null) return quietly(() => lstatSync(path), null) === null ? null : { error: `${path} is not a regular file` };
   if (text === undefined) return { error: `${path} can't be read (access, or over 1 MiB)` };
   return parse(text);
 };
@@ -168,8 +170,7 @@ const offerFor = (server, action, result) => {
   if (offer.kind === "real") {
     const issued = issueRealToken(server.pending, action, { now: Date.now(), token: randomBytes(24).toString("base64url") });
     server.pending = issued.pending;
-    const label = ["nbs", ...action.command].join(" ");
-    return { kind: "real", label, realToken: issued.token, formToken: server.formToken };
+    return { ...offer, label: realLabel(action), realToken: issued.token, formToken: server.formToken };
   }
   if (offer.kind === "terminal") {
     const where = { repoDir: REPO_DIR, userNode: process.execPath, factoryNode: existsSync(NODE_BIN) ? NODE_BIN : null, hostName: server.config.hostName };
@@ -339,7 +340,7 @@ const run = async (server, action, response) => {
     response.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8" });
     page.write(runPageStart(action));
     const result = await ended;
-    file.end(`\nnbs ${runOutcome(result)}.\n`);
+    file.end(`\n${action.script ?? "nbs"} ${runOutcome(result)}.\n`);
     // The file is complete before the page says the run ended.
     await finished(file).catch(() => {});
     // UI-F19: the end goes out whatever the browser's pace: it is small, and holds the exit status.

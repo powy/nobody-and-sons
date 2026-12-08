@@ -23,11 +23,15 @@ const ACTIONS = {
   "factory-update": { words: ["factory", "update"], target: "none", real: "terminal" },
   "project-init": { words: ["project", "init"], target: "address", real: "terminal" },
   // PRN-R9: prune is its own script (ops/prune.mjs, its CLI the contract): no nbs subcommand; no root step.
-  prune: { words: [], target: "none", real: "page", script: "prune" },
+  // replans: its real run works out its plan again, under the pool's lock (PRN-R3): the dry run is not a promise.
+  prune: { words: [], target: "none", real: "page", script: "prune", replans: true },
 };
 
 // What a run is called on the page and in its file: the script's command, then its words.
 const labelWords = (script, command) => (script === "nbs" ? ["nbs", ...command] : [script, ...command]);
+
+/** UI-R7, PRN-D15: what a real run is called: on its button, its page and its file. */
+export const realLabel = (action) => labelWords(action.script ?? "nbs", action.command).join(" ");
 
 /** UI-R7: how long a real run stays available after its dry run. */
 export const REAL_TOKEN_MINUTES = 10;
@@ -86,7 +90,9 @@ export const uiAction = (request, context) => {
  */
 export const realOffer = (action, result) => {
   if (!action.dryRun || result.status !== 0) return { kind: "none" };
-  return { kind: ACTIONS[action.action].real === "page" ? "real" : "terminal" };
+  const spec = ACTIONS[action.action];
+  if (spec.real !== "page") return { kind: "terminal" };
+  return spec.replans ? { kind: "real", replans: true } : { kind: "real" };
 };
 
 /**
@@ -114,7 +120,7 @@ export const redeemRealToken = (pending, token, { now, hostName }) => {
   return {
     ok: true,
     pending: rest,
-    action: { ...action, args: [...action.command, "--host", hostName], label: labelWords(action.script ?? "nbs", action.command).join(" "), dryRun: false },
+    action: { ...action, args: [...action.command, "--host", hostName], label: realLabel(action), dryRun: false },
   };
 };
 
@@ -160,7 +166,9 @@ export const runPageStart = ({ label }) => `${pageHead(`nbs: ${label}`)}<p><a hr
 const offerHtml = (offer) => {
   if (offer.kind === "real") {
     return [
-      `<p>The plan above is what a real run does now. Real run, available ${REAL_TOKEN_MINUTES} minutes, once:</p>`,
+      offer.replans
+        ? `<p>A real run works out its plan again under the pool's lock, by the same keep rules: it may differ from the plan above if a build or another prune ran since. Real run, available ${REAL_TOKEN_MINUTES} minutes, once:</p>`
+        : `<p>The plan above is what a real run does now. Real run, available ${REAL_TOKEN_MINUTES} minutes, once:</p>`,
       '<form method="post" action="/run">',
       `<input type="hidden" name="token" value="${escapeHtml(offer.formToken)}">`,
       `<input type="hidden" name="real" value="${escapeHtml(offer.realToken)}">`,

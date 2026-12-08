@@ -1,7 +1,7 @@
 // PRN-S6 (PRN-R9): the interface shows the disks' use and the last prune, and runs prune like its other commands.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { issueRealToken, realOffer, redeemRealToken, RUN_FILE, runFileName, uiAction } from "./ui-actions.mjs";
+import { issueRealToken, realLabel, realOffer, redeemRealToken, RUN_FILE, runFileName, runPageEnd, uiAction } from "./ui-actions.mjs";
 import { parseDisksRecord, parseLastPrune, renderHome } from "./ui.mjs";
 
 const GIB = 2 ** 30;
@@ -143,4 +143,28 @@ test("PRN-R9: every value from the records is escaped", () => {
   });
   assert.doesNotMatch(page, /<b>root|<i>|<script>x|<at>|<t>/);
   assert.match(page, /&lt;b&gt;root/);
+});
+
+test("PRN-D15 (S6 review): prune's real-run button and page are named prune, never nbs", () => {
+  const dry = uiAction({ action: "prune" }, context);
+  assert.equal(realLabel(dry), "prune");
+  assert.equal(realLabel(uiAction({ action: "start", target: "shop" }, context)), "nbs start shop");
+  const end = runPageEnd({ status: 0 }, { ...realOffer(dry, { status: 0 }), label: realLabel(dry), realToken: "r", formToken: "f" }, "prune");
+  assert.match(end, /Run for real: prune</);
+  assert.match(end, /prune exited with 0/);
+});
+
+test("PRN-D15 (S6 review): prune's real run works out its plan again: the page never promises the dry run's plan", () => {
+  const dry = uiAction({ action: "prune" }, context);
+  const end = runPageEnd({ status: 0 }, { ...realOffer(dry, { status: 0 }), label: "prune", realToken: "r", formToken: "f" }, "prune");
+  assert.match(end, /works out its plan again under the pool's lock/);
+  assert.doesNotMatch(end, /The plan above is what a real run does now/);
+  const start = uiAction({ action: "start", target: "shop" }, context);
+  assert.match(runPageEnd({ status: 0 }, { ...realOffer(start, { status: 0 }), label: "nbs start shop", realToken: "r", formToken: "f" }), /The plan above is what a real run does now/);
+});
+
+test("PRN-R9 (S6 review): a disks record dated ahead of the clock is a problem, never a fresh one", () => {
+  const page = home({ disks: { ...RECORD, at: "2026-12-09T14:00:00.000Z" } });
+  assert.match(page, /class="problem">[^<]*recorded in the future[^<]*check the clock/);
+  assert.doesNotMatch(home({ disks: { ...RECORD, at: "2026-12-08T14:02:00.000Z" } }), /in the future/, "a little clock drift is not flagged");
 });

@@ -200,6 +200,8 @@ export const parseLastPrune = (text) => {
 const HOUR_MS = 60 * 60 * 1000;
 /** PRN-R9: a disks record older than this means the hourly service may not be running (it writes one each hour). */
 const DISKS_STALE_HOURS = 3;
+/** Clock drift tolerated before a record's date counts as in the future. */
+const FUTURE_HOURS = 0.1;
 
 const ago = (at, now) => {
   const hours = Math.floor((now.getTime() - Date.parse(at)) / HOUR_MS);
@@ -221,7 +223,10 @@ const disksPart = (disks, now) => {
   if (disks.error) return `<p>Disk use: ${problem(disks.error)}</p>`;
   const hours = (now.getTime() - Date.parse(disks.at)) / HOUR_MS;
   const age = `recorded ${ago(disks.at, now)}`;
-  const when = hours > DISKS_STALE_HOURS ? problem(`${age}: the hourly service may not be running (systemctl status nbs-hourly.timer)`) : escapeHtml(age);
+  // A date ahead of the clock would hide a stopped service (S6 review): said, with the date.
+  const when = hours < -FUTURE_HOURS
+    ? problem(`recorded in the future (${disks.at}): check the clock`)
+    : hours > DISKS_STALE_HOURS ? problem(`${age}: the hourly service may not be running (systemctl status nbs-hourly.timer)`) : escapeHtml(age);
   // PRN-D14: one row per folder, never added up: several may share a filesystem.
   const rows = disks.disks.map((disk) => `<tr><td>${escapeHtml(disk.what)}</td><td>${escapeHtml(disk.path ?? (disk.pool === undefined ? "" : `libvirt pool ${disk.pool}`))}</td><td>${diskUse(disk)}</td></tr>`);
   return `<p>Disk use, ${when} by the hourly service (one row per folder; rows may share a filesystem).</p><table><tr><th>What</th><th>Where</th><th>Use</th></tr>${rows.join("")}</table>`;
