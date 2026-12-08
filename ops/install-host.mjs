@@ -104,16 +104,19 @@ const sshdDropIns = () => {
     if (error.code === "EACCES") return undefined;
     throw error;
   }
+  // A name that reads as missing (a dangling link) is left out: sudo wouldn't help, and it sets nothing.
   return names
     .filter((name) => name.endsWith(".conf"))
     .map((name) => {
       try {
-        return { name, text: readFileText(join(SSHD_DROPIN_DIR, name)) ?? undefined };
+        const text = readFileText(join(SSHD_DROPIN_DIR, name));
+        return text === null ? null : { name, text };
       } catch (error) {
         if (error.code === "EISDIR") return { name, text: "" };
         throw error;
       }
-    });
+    })
+    .filter(Boolean);
 };
 
 // LNX-R1: what kind of Linux host this is, shown under the plan's header; nothing acts on it yet (LNX-D1).
