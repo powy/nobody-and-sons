@@ -63,6 +63,15 @@ test("CMD-R13: a past time is refused by the real systemd-analyze, and nothing c
   assert.equal(probedStopAt(), before);
 });
 
+test("CMD-D19 (by: user, 2026-12-08): a repeating time is refused by the real systemd-analyze, with its one-time form, and nothing changes", () => {
+  const before = probedStopAt();
+  const result = bash(planDirectorStopAtVm(project, vm, "*-*-* 10:00").actions[0].script);
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /repeats/);
+  assert.match(result.stderr, /--at '\d{4}-\d{2}-\d{2} 10:00:00 [A-Z]+'/);
+  assert.equal(probedStopAt(), before);
+});
+
 test("CMD-R13: --cancel removes the timer and its script; the probe then reads none", () => {
   const stopAt = probedStopAt();
   assert.notEqual(stopAt, "", "the first test left a timer to cancel");

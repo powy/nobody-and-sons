@@ -35,11 +35,26 @@ const run = (script, env) => spawnSync("bash", ["-c", script], { env, encoding: 
 const calls = (home) => (existsSync(join(home, "calls.log")) ? readFileSync(join(home, "calls.log"), "utf8") : "");
 const stopFile = (home) => join(home, ".local", "share", "nbs", "director-stop-shop.sh");
 
-test("CMD-D19: a repeating time is scheduled and said to repeat", () => {
-  const { env } = homeWithStubs("repeat");
+test("CMD-D19 (by: user, 2026-12-08): a repeating time is refused, nothing changes, and the one-time form is given", () => {
+  const { home, env } = homeWithStubs("repeat");
+  writeFileSync(join(home, "timer"), "");
   const result = run(planDirectorStopAtVm(shop, vm, "10:00").actions[0].script, { ...env, CALENDAR_REPEAT: "1" });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /'10:00' repeats/);
+  assert.match(result.stderr, /Mon 2026-12-07 10:00:00 UTC.*Tue 2026-12-08 10:00:00 UTC/);
+  assert.match(result.stderr, /--at '2026-12-07 10:00:00 UTC'/, "the one-time form of the next elapse");
+  assert.equal(existsSync(stopFile(home)), false, "no script written");
+  assert.equal(existsSync(join(home, "timer")), true, "the old timer stays");
+  assert.doesNotMatch(calls(home), /systemctl \[stop\]|systemd-run/);
+});
+
+test("CMD-D19: a one-time time is scheduled, with no word of repeating", () => {
+  const { home, env } = homeWithStubs("once");
+  const result = run(planDirectorStopAtVm(shop, vm, "2026-12-07 10:00").actions[0].script, env);
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /repeats: next also at Tue 2026-12-08 10:00:00 UTC.*--cancel/);
+  assert.match(result.stdout, /scheduled for: Mon 2026-12-07 10:00:00 UTC/);
+  assert.doesNotMatch(result.stdout + result.stderr, /repeat/);
+  assert.equal(existsSync(join(home, "timer")), true);
 });
 
 test("CMD-D19: the timer gets the login shell's PATH", () => {
