@@ -279,6 +279,7 @@ test("WS-R8, WS-S2c: a VM folder that is not the user's, not a folder or closed 
     [{ vmPool: { exists: true, state: "running", persistent: true, autostart: true, target: "/elsewhere" } }, /nbs-vm-shop.*\/elsewhere/],
     [{ vmPool: { exists: true, state: "running", persistent: false, autostart: false, target: vmFolder } }, /nbs-vm-shop.*transient/],
     [{ vmPool: { error: "access denied" } }, /nbs-vm-shop.*access denied/],
+    [{ vmPool: { exists: true, state: "degraded", persistent: true, autostart: true, target: vmFolder } }, /nbs-vm-shop.*degraded/],
   ];
   for (const [change, reason] of cases) {
     const plan = planCreateVm(moved, { ...movedFacts, ...change }, stamp);
@@ -293,7 +294,25 @@ test("WS-R8, WS-S2c: on an SELinux-enforcing host, an unlabelled VM folder stops
   const stop = plan.stops.join("\n");
   assert.match(stop, /sudo semanage fcontext -a -t virt_image_t '\/home\/me\/work\/shop-ws\/shop-vm-development\(\/\.\*\)\?'/);
   assert.match(stop, /sudo restorecon -R \/home\/me\/work\/shop-ws\/shop-vm-development/);
+  // The folder doesn't exist yet: made first, so the rule's label applies to it (restorecon fails on a missing path).
+  assert.ok(stop.indexOf("mkdir -m 755 /home/me/work/shop-ws/shop-vm-development") < stop.indexOf("semanage"));
+  assert.ok(stop.indexOf("mkdir -m 755") >= 0);
+  const there = planCreateVm(moved, { ...movedFacts, vmFolder: { exists: true, kind: "dir", owner: "me", mode: 0o755 }, selinux: { enforcing: true, labelled: false } }, stamp);
+  assert.deepEqual(there.actions, []);
+  assert.doesNotMatch(there.stops.join("\n"), /mkdir/);
+  assert.match(there.stops.join("\n"), /sudo restorecon -R \/home\/me\/work\/shop-ws\/shop-vm-development/);
   assert.deepEqual(planCreateVm(moved, { ...movedFacts, selinux: { enforcing: true, labelled: true } }, stamp).stops, []);
+});
+
+test("WS-R8, WS-S2c: a folder already there and no pool yet: the pool is defined on it, the folder left as it is", () => {
+  const plan = planCreateVm(moved, { ...movedFacts, vmFolder: { exists: true, kind: "dir", owner: "me", mode: 0o755 } }, stamp);
+  assert.deepEqual(types(plan), ["definePool", "startPool", "autostartPool", "createOverlay", "writeSeed", "defineVm", "waitForVm"]);
+});
+
+test("VM-R1, WS-S2c: a disk in the VM folder without its VM stops, as in the old layout", () => {
+  const plan = planCreateVm(moved, { ...movedFacts, vmFolder: { exists: true, kind: "dir", owner: "me", mode: 0o755 }, diskExists: true }, stamp);
+  assert.deepEqual(plan.actions, []);
+  assert.ok(plan.stops.some((stop) => stop.includes(`${vmFolder}/nbs-shop.qcow2`)));
 });
 
 test("WS-R8, WS-S2c: an existing VM is still left alone with the setting (VM-R1): no pool or folder step", () => {
