@@ -151,7 +151,9 @@ const gather = (config, project, tips) => {
   const { records, notes } = readRecords(join(paths.state, "checks"));
   const progressRead = readPlain(join(paths.state, "progress.md"), PROGRESS_MAX);
   const progress = progressItems(progressRead?.text ?? "");
-  return { entries: readiness({ records, tips }), notes, progress, ...copyFacts(paths.logs) };
+  // Review: an unread progress.md must not look like "nothing open".
+  const progressNote = progressRead?.tooBig ? ["progress.md not read: over 1 MiB"] : [];
+  return { entries: readiness({ records, tips }), notes: [...progressNote, ...notes], progress, ...copyFacts(paths.logs) };
 };
 
 /**
@@ -261,6 +263,6 @@ export const pushMeeting = (config, project, { dryRun, bundle, factoryUid, gh, n
   });
   const text = reportText({ project, now, copyAt: facts.copyAt, usage: facts.usage, entries, progress: facts.progress, pushes: lines, notes: facts.notes });
   const saved = saveReport(reportsDir, project, now, text, "-push", say);
-  if (backupFailed) return { ok: false, error: printable(backupFailed), report: saved.report };
+  if (backupFailed) return { ok: false, error: printable(saved.error ? `${backupFailed}; ${saved.error}` : backupFailed), report: saved.report };
   return saved.error ? stop(saved.error) : { ok: true, report: saved.report };
 };
