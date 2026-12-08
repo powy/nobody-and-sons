@@ -13,7 +13,7 @@ import { fileURLToPath } from "node:url";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { ENGINE_LINK } from "./lib/layout.mjs";
 import { describeAction, formatPlan } from "./lib/plan.mjs";
-import { PRUNE_TIMER, parseManagerEnvironment, planPruneTimer, stateHomeOf, userUnitPaths } from "./lib/prune-timer-plan.mjs";
+import { PRUNE_TIMER, parseManagerEnvironment, planPruneTimer, stateHomeOf, unitFolderError, userUnitPaths } from "./lib/prune-timer-plan.mjs";
 
 const USAGE = "Usage: node ops/prune-timer.mjs [--host <name>] [--dry-run]";
 const SYSTEMCTL_TIMEOUT_MS = 30_000;
@@ -37,14 +37,15 @@ const busError = () => {
 };
 
 // PRN-D16: the folder the user manager reads its units from is its own environment's.
-const managerPaths = () => {
+const managerEnvironment = () => {
   const shown = systemctlUser("show-environment");
-  const env = shown.status === 0 ? parseManagerEnvironment(shown.stdout) : process.env;
-  return userUnitPaths(env, env.HOME && isAbsolute(env.HOME) ? env.HOME : homedir());
+  return shown.status === 0 ? parseManagerEnvironment(shown.stdout) : process.env;
 };
+const pathsOf = (env) => userUnitPaths(env, env.HOME && isAbsolute(env.HOME) ? env.HOME : homedir());
 
-const observe = (paths, unreachable) => {
+const observe = (paths, unreachable, folderError) => {
   return {
+    ...(folderError ? { unitFolderError: folderError } : {}),
     service: readOrNull(paths.service),
     timer: readOrNull(paths.timer),
     enabled: unreachable ? null : systemctlUser("is-enabled", PRUNE_TIMER).stdout.trim() === "enabled",
@@ -59,6 +60,7 @@ const observe = (paths, unreachable) => {
 const writeWhole = (path, content) => {
   mkdirSync(dirname(path), { recursive: true });
   const temporary = `${path}.${process.pid}.tmp`;
+  rmSync(temporary, { force: true });
   try {
     writeFileSync(temporary, content, { flag: "wx", mode: 0o644 });
     renameSync(temporary, path);
@@ -106,8 +108,9 @@ const main = () => {
   }
   const dryRun = Boolean(values["dry-run"]);
   const unreachable = busError();
-  const paths = unreachable ? userUnitPaths(process.env, homedir()) : managerPaths();
-  const plan = planPruneTimer({ hostName, stateHome: stateHomeOf(process.env), paths, dryRun }, observe(paths, unreachable));
+  const env = unreachable ? process.env : managerEnvironment();
+  const paths = pathsOf(env);
+  const plan = planPruneTimer({ hostName, stateHome: stateHomeOf(process.env), paths, dryRun }, observe(paths, unreachable, unreachable ? null : unitFolderError(env)));
   console.log(formatPlan(`prune-timer: host ${hostName}${dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
   if (plan.stops.length) return 1;
   if (dryRun) return 0;

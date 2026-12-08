@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ENGINE_LINK, NODE_BIN } from "./layout.mjs";
 import { describeAction, formatPlan } from "./plan.mjs";
-import { PRUNE_TIMER, parseManagerEnvironment, planPruneTimer, pruneUnits, stateHomeOf, userUnitPaths } from "./prune-timer-plan.mjs";
+import { PRUNE_TIMER, parseManagerEnvironment, planPruneTimer, pruneUnits, stateHomeOf, unitFolderError, userUnitPaths } from "./prune-timer-plan.mjs";
 
 const PATHS = userUnitPaths({ HOME: "/home/me" }, "/home/me");
 const WANT = { hostName: "box", stateHome: null, paths: PATHS, dryRun: false };
@@ -120,4 +120,17 @@ test("PRN-D16 (gate): only an absolute XDG_STATE_HOME is carried into the unit",
   assert.equal(stateHomeOf({ XDG_STATE_HOME: "/data/state" }), "/data/state");
   assert.equal(stateHomeOf({ XDG_STATE_HOME: "state" }), null);
   assert.equal(stateHomeOf({}), null);
+});
+
+test("PRN-D15 (S7 review): with no state folder of the session, the unit unsets the manager's, so the page and the timer agree", () => {
+  assert.match(units.service, /^UnsetEnvironment=XDG_STATE_HOME$/m);
+  assert.doesNotMatch(pruneUnits({ ...WANT, stateHome: "/data/state" }).service, /UnsetEnvironment/);
+});
+
+test("PRN-D16 (S7 review): a manager's unit folder systemd shows quoted is never guessed: the plan stops", () => {
+  assert.equal(unitFolderError({ HOME: "/home/me" }), null);
+  assert.match(unitFolderError({ XDG_CONFIG_HOME: "$'/home/a b/cfg'" }), /XDG_CONFIG_HOME.*plain path/);
+  const plan = planPruneTimer(WANT, { ...installed, unitFolderError: "quoted" });
+  assert.deepEqual(plan.actions, []);
+  assert.deepEqual(plan.stops, ["quoted"]);
 });

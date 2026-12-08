@@ -17,6 +17,15 @@ export const parseManagerEnvironment = (text) =>
       .map((line) => [line.slice(0, line.indexOf("=")), line.slice(line.indexOf("=") + 1)]),
   );
 
+/**
+ * PRN-S7 review: why the manager's unit folder can't be known, or null: systemd shell-quotes a value with special
+ * characters ($'…' or "…"), and a guess would put the units where the manager never reads.
+ */
+export const unitFolderError = (env) => {
+  const quoted = ["XDG_CONFIG_HOME", "HOME"].find((key) => /^(\$'|")/.test(env[key] ?? ""));
+  return quoted ? `your user manager's ${quoted} has special characters (${env[quoted]}): its unit folder can't be known for sure; set a plain path, then run again` : null;
+};
+
 /** PRN-D16: the state folder the unit carries: the session's XDG_STATE_HOME when absolute (PRN-D15), else none. */
 export const stateHomeOf = (env) => (env.XDG_STATE_HOME && isAbsolute(env.XDG_STATE_HOME) ? env.XDG_STATE_HOME : null);
 
@@ -46,7 +55,8 @@ export const pruneUnits = ({ hostName, stateHome }) => ({
     "[Service]",
     "Type=oneshot",
     `ExecStart=${NODE_BIN} ${ENGINE_LINK}/ops/prune.mjs --host ${hostName}`,
-    ...(stateHome ? [`Environment=XDG_STATE_HOME=${stateHome}`] : []),
+    // PRN-D15: the page's state folder, never one the user manager has of its own.
+    ...(stateHome ? [`Environment=XDG_STATE_HOME=${stateHome}`] : ["UnsetEnvironment=XDG_STATE_HOME"]),
     "Nice=10",
     "IOSchedulingClass=idle",
     "NoNewPrivileges=yes",
@@ -87,6 +97,7 @@ export const planPruneTimer = (want, facts) => {
   if (facts.uid === 0) return { ...emptyPlan(), stops: ["prune-timer installs your own user timer: run it as you, not as root (CMD-R3)"] };
   if (want.stateHome && !PLAIN_PATH.test(want.stateHome))
     return { ...emptyPlan(), stops: [`XDG_STATE_HOME (${JSON.stringify(want.stateHome)}) has characters systemd would need quoted: set a plain absolute path, or unset it, then run again`] };
+  if (facts.unitFolderError) return { ...emptyPlan(), stops: [facts.unitFolderError] };
   if (facts.busError)
     return { ...emptyPlan(), stops: [`systemctl --user can't reach your user manager (${facts.busError}): run this from your own login session (XDG_RUNTIME_DIR set), then again`] };
   // PRN-D16: the timer runs the installed engine's prune: missing (none yet, or older than this code), it would fail daily.

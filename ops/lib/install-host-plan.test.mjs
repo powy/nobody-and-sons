@@ -438,3 +438,11 @@ test("PRN-R12: install-host enables linger for the user who ran it through sudo,
   assert.equal(unknown.actions.some((action) => action.type === "enableLinger"), false);
   assert.match(unknown.notes.join("\n"), /linger.*can't be checked/s);
 });
+
+test("PRN-R12 (S7 review): linger comes last in install-host's plan, and only for a plain user name", () => {
+  const fresh = planInstallHost(config, { ...installed(), linger: false, groups: [] });
+  assert.equal(fresh.actions.at(-1).type, "enableLinger");
+  const odd = planInstallHost(config, { ...installed(), invokingUser: "--host=x", linger: false });
+  assert.equal(odd.actions.some((action) => action.type === "enableLinger"), false);
+  assert.match(odd.notes.join("\n"), /not a plain user name/);
+});

@@ -150,9 +150,13 @@ const planUserGroup = (facts) => {
  * PRN-R12, PRN-D16: linger for the user who runs install-host through sudo (never root), so their prune timer runs while
  * they are logged out: the one root change it needs, made with the rest of install-host (sudo asked once).
  */
+// PRN-S7 review: a user name as useradd makes them; anything else (an option, a path) is never passed on.
+const USER_NAME = /^[a-z_][a-z0-9_-]*\$?$/i;
+
 const planLinger = (facts) => {
   const user = facts.invokingUser;
   if (!user || user === "root" || facts.linger === true) return emptyPlan();
+  if (!USER_NAME.test(user)) return { ...emptyPlan(), notes: [`SUDO_USER ${JSON.stringify(user)} is not a plain user name: linger not enabled`] };
   if (facts.linger !== false) return { ...emptyPlan(), notes: [`linger for ${user} can't be checked (no loginctl: no logind?): the prune timer then runs only while ${user} is logged in`] };
   return { ...emptyPlan(), actions: [{ type: "enableLinger", user }] };
 };
@@ -183,10 +187,11 @@ export const planInstallHost = (config, facts) => {
     planGateCommands(facts),
     planSshServer({ ...facts.ssh, debianFamily: isDebianFamily(facts.osRelease) }),
     planUserGroup(facts),
-    planLinger(facts),
     // HOST-R14: the config's libvirt pool, defined when missing. Its facts are read before anything is applied: on a
     // host without libvirt yet, the packages come in this run and the pool in the next.
     planPoolStep(config, facts.libvirtPool),
+    // PRN-S7 review: last, being optional (its failure is a warning).
+    planLinger(facts),
   );
 };
 
