@@ -167,8 +167,9 @@ const observeProfile = (osRelease) => {
     dropIns,
     selinuxEnforce: readFileText("/sys/fs/selinux/enforce"),
   });
-  // LNX-S5 review: without systemctl, no unit can be read: whether sshd is in use is unknown (a stop), never "no".
-  return { ...profile, sshInUse: findCommand("systemctl") ? profile.sshInUse : "unknown", sshShared: sshShared(dropIns) };
+  // LNX-S5 review: not booted with systemd (its own test: /run/systemd/system), no unit can be read: whether sshd is in
+  // use is unknown (a stop), never "no".
+  return { ...profile, sshInUse: existsSync("/run/systemd/system") ? profile.sshInUse : "unknown", sshShared: sshShared(dropIns) };
 };
 
 const observeHost = (config, accounts, network) => {

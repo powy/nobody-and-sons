@@ -116,10 +116,10 @@ test("LNX-S3 review: an ostree-booted system without the rpm-ostree command has 
 // Added after the LNX-S5 risk review (new tests; the approved ones are unchanged).
 import { sshShared } from "./host-facts.mjs";
 
-test("LNX-S5 review: systemd-ssh-generator's sockets count as in use; sharing on purpose is its own fact", () => {
-  for (const name of ["sshd-vsock.socket", "sshd-unix-local.socket"]) {
-    assert.equal(sshInUse({ unit: units({ [name]: { enabled: false, active: true } }), dropIns: [] }), true, name);
-  }
+test("LNX-S5 review: the vsock socket counts as in use, the local root-only one doesn't; sharing on purpose is its own fact", () => {
+  assert.equal(sshInUse({ unit: units({ "sshd-vsock.socket": { enabled: false, active: true } }), dropIns: [] }), true);
+  assert.equal(sshInUse({ unit: units({ "sshd-unix-local.socket": { enabled: false, active: true } }), dropIns: [] }), false, "Fedora 41+ makes it wherever sshd is installed");
+  assert.equal(sshService(units({ "sshd-unix-local.socket": { enabled: false, active: true } })), "none");
   const shared = [{ name: "05-me.conf", text: "AllowUsers alice\nListenAddress 10.0.0.5\n" }];
   assert.equal(sshShared(shared), true);
   assert.equal(sshShared([{ name: "10-nbs.conf", text: "ListenAddress 192.168.122.1\nAllowUsers factory\n" }]), false, "the factory's own file isn't sharing");

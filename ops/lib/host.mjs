@@ -7,6 +7,7 @@ import {
   appendFileSync,
   closeSync,
   constants,
+  existsSync,
   fchmodSync,
   chmodSync,
   fchownSync,
@@ -385,7 +386,8 @@ export const applyAction = async (action) => {
     // sshd -t needs its privilege separation folder, which ssh.service creates only at the first connection.
     case "checkSshdConfig": {
       mkdirSync("/run/sshd", { recursive: true, mode: 0o755 });
-      if (action.makeHostKeys) run("ssh-keygen", ["-A"]);
+      // Fedora's own way when it has one (sshd-keygen.target: keys labelled and grouped as sshd expects), else ssh-keygen -A.
+      if (action.makeHostKeys) existsSync("/usr/lib/systemd/system/sshd-keygen.target") ? run("systemctl", ["start", "sshd-keygen.target"]) : run("ssh-keygen", ["-A"]);
       run("sshd", ["-t"]);
       if (!action.expect) return undefined;
       const missing = sshdReadsFactory(run("sshd", ["-T"], { capture: true, quiet: true }), action.expect);

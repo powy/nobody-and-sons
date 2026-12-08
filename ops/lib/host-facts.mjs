@@ -37,8 +37,9 @@ export const libvirtLayout = ({ unit, commands }) => {
 };
 
 // Sockets first: in socket mode the service shows active too. Fedora's sshd.socket counts (review of S1).
-// systemd-ssh-generator's sockets (systemd 256+: root over vsock or a local socket) count as in use too (LNX-S5 review).
-const SSH_UNITS = ["ssh.socket", "sshd.socket", "ssh.service", "sshd.service", "sshd-vsock.socket", "sshd-unix-local.socket"];
+// systemd-ssh-generator's vsock socket (systemd 256+, inside a VM: root over vsock) counts as in use too (LNX-S5 review);
+// its sshd-unix-local.socket doesn't: it is local and root-only, made wherever sshd is installed, never remote access.
+const SSH_UNITS = ["ssh.socket", "sshd.socket", "ssh.service", "sshd.service", "sshd-vsock.socket"];
 
 /** LNX-R1: the SSH service: a socket, else the service in use. */
 export const sshService = (unit) => SSH_UNITS.find((name) => inUse(unit(name))) ?? "none";

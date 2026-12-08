@@ -321,11 +321,11 @@ test("LNX-S5 review: ssh.socket shared on purpose with no factory file yet stops
   assert.deepEqual(planSshServer(setUp), { stops: [], actions: [], notes: [] });
 });
 
-test("LNX-S5 review: the in-use stop advises sharing only for sshd.service, with every account and specific addresses", () => {
+test("LNX-S5 review: the in-use stop advises sharing only for sshd.service, with every account and 0.0.0.0", () => {
   const service = planSshServer(fedoraSsh({ sshInUse: true })).stops.join("\n");
   assert.match(service, /numbered below 10/);
   assert.match(service, /every account that logs in today/);
-  assert.match(service, /not 0\.0\.0\.0/);
+  assert.match(service, /ListenAddress 0\.0\.0\.0 \(it reaches libvirt's bridge too, also at boot/, "specific addresses lose the bridge at boot on sshd.service");
   const socket = planSshServer(fedoraSsh({ sshInUse: true, sshService: "ssh.socket" })).stops.join("\n");
   assert.match(socket, /isn't set up by install-host: set the VMs' SSH server up by hand/);
   const sshdSocket = planSshServer(fedoraSsh({ sshInUse: true, sshService: "sshd.socket" })).stops.join("\n");
