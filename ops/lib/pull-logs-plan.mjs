@@ -16,6 +16,37 @@ export const MAX_FILE_SIZE = "200M";
 /** Below this much free space in the archive folder's filesystem, nothing is copied. */
 export const MIN_FREE_BYTES = 5 * 1024 ** 3;
 
+/**
+ * HRLY-D9, VM-D9: free inodes kept on the archive's filesystem: a million, or 5 % of a smaller filesystem's. Empty
+ * files a VM sends never move the bytes floor, and the archive keeps every file.
+ */
+export const MIN_FREE_INODES = 1_000_000;
+const MIN_FREE_INODES_SHARE = 0.05;
+
+/** The inode floor of a filesystem with `total` inodes. */
+export const inodeFloor = (total) => Math.min(MIN_FREE_INODES, Math.ceil(total * MIN_FREE_INODES_SHARE));
+
+/**
+ * Below the floor (`floor`: tests only). Unknown (null), or no fixed count (btrfs makes inodes on demand and reports
+ * 0 in total), is never below.
+ * @param {{free: number, total: number}|null|undefined} inodes
+ */
+export const inodesTooFew = (inodes, floor) => Boolean(inodes) && inodes.total > 0 && inodes.free < (floor ?? inodeFloor(inodes.total));
+
+/**
+ * HRLY-D9: of several filesystems' readings ({path, free, total}, or null when unread), the one nearest its floor;
+ * null when none is read or counts inodes (btrfs: 0 in total). `floor`: tests only.
+ */
+export const nearestInodeFloor = (readings, floor) => {
+  const margin = (inodes) => inodes.free - (floor ?? inodeFloor(inodes.total));
+  const counted = readings.filter((inodes) => inodes && inodes.total > 0);
+  return counted.length ? counted.reduce((nearest, inodes) => (margin(inodes) < margin(nearest) ? inodes : nearest)) : null;
+};
+
+/** The words of an inode stop, naming the filesystem's folder when the reading has one (else `path`). */
+export const inodesStop = (inodes, path, floor) =>
+  `only ${inodes.free} inodes free for ${inodes.path ?? path}: at least ${floor ?? inodeFloor(inodes.total)} needed`;
+
 /** Where one run keeps the archive's previous copies of the files it replaces: outside every tree the VM writes into. */
 export const historyDir = (dest, stamp) => `${dest}/history/${stamp}`;
 
@@ -72,6 +103,7 @@ const planChecks = (config, project, facts) => {
     ...(facts.dest.exists || facts.dest.explicit ? [] : [`${facts.dest.path} does not exist: run install-host and add-project first, or give another folder with --dest`]),
     ...(facts.dest.exists && !facts.dest.writable ? [`${facts.dest.path} is not writable by you`] : []),
     ...(facts.freeBytes !== null && facts.freeBytes < MIN_FREE_BYTES ? [`only ${Math.floor(facts.freeBytes / 1024 ** 2)} MiB free for ${facts.dest.path}: at least ${MIN_FREE_BYTES / 1024 ** 3} GiB needed`] : []),
+    ...(inodesTooFew(facts.freeInodes) ? [inodesStop(facts.freeInodes, facts.dest.path)] : []),
     ...(facts.historyExists ? [`${facts.historyPath} already exists: wait a second and run again`] : []),
   ];
 };
@@ -81,9 +113,9 @@ const planChecks = (config, project, facts) => {
  * @param {object} config parsed config (ops/lib/config.mjs)
  * @param {object} facts projectName, commands, domainRunning, address, knownHostsFile, knownHostsExists,
  *   poolError (null when the libvirt pool was read), userKeyUsable (false, true or null when it can't be told),
- *   dest ({path, exists, writable, explicit}), freeBytes (in dest's filesystem, or null), existingDirs (the dest
- *   sub-folders that already exist), historyPath and historyExists (this run's history folder), gitConfigCopied (a
- *   state/.git/config already in dest, VM-Q8)
+ *   dest ({path, exists, writable, explicit}), freeBytes (in dest's filesystem, or null), freeInodes ({free, total}
+ *   there, or null), existingDirs (the dest sub-folders that already exist), historyPath and historyExists (this
+ *   run's history folder), gitConfigCopied (a state/.git/config already in dest, VM-Q8)
  * @param {string} stamp UTC stamp to the second (runStamp)
  */
 export const planPullLogs = (config, facts, stamp) => {
