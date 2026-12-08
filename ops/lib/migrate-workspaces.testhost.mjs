@@ -26,7 +26,7 @@ import { loadConfig } from "./config.mjs";
 import { vmPaths } from "./create-vm-plan.mjs";
 import { AUTHORIZED_KEYS, FACTORY, factoryPaths, projectPaths, workspacePaths } from "./layout.mjs";
 import { LIBVIRT_URI, domainAddress } from "./libvirt.mjs";
-import { originUrl } from "./provision-vm-plan.mjs";
+import { cloneUrl, originUrl } from "./provision-vm-plan.mjs";
 import { vmName, vmSshOptions } from "./vm-content.mjs";
 import { requireTestHost } from "./testhost-guard.mjs";
 
@@ -214,7 +214,7 @@ step("WS-R10, WS-D5: provision-vm sets the VM's origin to the mailbox (shown in 
   const result = fromCheckout("provision-vm", project.name);
   assertRan(result, "provision-vm");
   // The plan describes the step (describeAction), naming both URLs; the log shows the command itself.
-  const described = `set /home/agent/${project.name}'s origin in ${vm} from nbs-host:${before.bareRepo} to ${originUrl(migrated, project.name)}`;
+  const described = `set /home/agent/${project.name}'s origin in ${vm} from ${cloneUrl(old.root, project.name)} to ${originUrl(migrated, project.name)}`;
   assert.ok(result.stdout.includes(described), `${described}\n${result.stdout}`);
   assert.equal(inTestVm(`git -C ~/${project.name} remote get-url origin`).stdout.trim(), originUrl(migrated, project.name));
 });
