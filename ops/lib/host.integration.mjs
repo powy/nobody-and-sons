@@ -163,3 +163,16 @@ test("HRLY-D4: installEngine refuses a checkout changed since the plan, leaving 
   await assert.rejects(applyAction(action), /changed while install-host ran/);
   assert.ok(!existsSync(target));
 });
+
+test("HOST-F4, HOST-R9: replaceFile never writes through a link planted at its temporary name", async () => {
+  const path = join(scratch, "hook-linked");
+  const target = join(scratch, "precious-hook-target");
+  writeFileSync(path, "old");
+  writeFileSync(target, "precious", { mode: 0o600 });
+  symlinkSync(target, `${path}.nbs-new`);
+  await applyAction({ type: "replaceFile", ...mine(path, "file", 0o755, { content: "new" }) });
+  assert.equal(readFileSync(target, "utf8"), "precious");
+  assert.equal(observePath(target, readAccounts()).mode, 0o600);
+  assert.equal(readFileSync(path, "utf8"), "new");
+  assert.equal(lstatSync(path).isSymbolicLink(), false);
+});
