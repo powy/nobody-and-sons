@@ -13,6 +13,10 @@
 //   Ask:    installing from a URL, git, a file or a custom index/registry, global tools (pipx/uv tool install,
 //           corepack enable), and piping a downloaded script into a shell. Registry installs into the venv or
 //           node_modules need no approval.
+//   In a VM: unattended (AGENT_WORKFLOW_UNATTENDED=1, set by the factory) every "ask" is "deny", except what the user
+//           allowed there (IMG-D9): global tool installs, corepack enable, package-manager config, Node version
+//           managers, as long as the command names no source (a URL, git+, file:, an index, registry or mirror, in a
+//           word, a flag, a config key or a variable in front) and has no sudo.
 // Output follows each tool's hook protocol. On any internal error the guard stays silent (lets the command through).
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -60,15 +64,16 @@ const programName = (token) => token.split(/[\\/]/).pop().toLowerCase().replace(
 const parseSegment = (segment) => {
   const tokens = segment.trim().split(/\s+/).filter(Boolean).map((t) => t.replace(/^["']|["']$/g, ""));
   let sudo = false;
+  const assigns = [];
   while (tokens.length) {
     const head = tokens[0];
-    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(head)) tokens.shift();
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(head)) assigns.push(tokens.shift());
     else if (head === "sudo" || head === "doas") { sudo = true; tokens.shift(); }
     else if (WRAPPERS.has(head.toLowerCase())) tokens.shift();
     else break;
   }
   const [program = "", ...args] = tokens;
-  return { program, name: programName(program), args, sudo };
+  return { program, name: programName(program), args, sudo, assigns };
 };
 
 const isInstall = (name, args) => {
@@ -91,9 +96,22 @@ const sourceConcern = (name, args) => {
   return null;
 };
 
-const checkSegment = ({ program, name, args, sudo }, venvActive) => {
+// IMG-D9: a source named anywhere in a command the user allowed in a VM: a URL or git+/file:/ssh: form (also as a
+// flag's or variable's value), an index, registry or mirror flag, a registry config key, or such a variable in front.
+const SOURCE_FORM = /:\/\/|^(git\+|git:|file:|ssh:|github:|gitlab:|bitbucket:)/i;
+const VM_SOURCE_FLAGS = new Set([...SOURCE_FLAGS, "--default-index", "--node-dist-mirror", "--mirror"]);
+const namesSource = (args, assigns) =>
+  assigns.some((assign) => /INDEX|REGISTRY|MIRROR/i.test(assign.split("=")[0]) || SOURCE_FORM.test(assign.slice(assign.indexOf("=") + 1))) ||
+  args.some((arg) => {
+    const value = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1).replace(/^["']/, "") : arg;
+    return SOURCE_FORM.test(arg) || SOURCE_FORM.test(value) || VM_SOURCE_FLAGS.has(arg.split("=")[0]) || /registry/i.test(arg);
+  });
+
+const checkSegment = ({ program, name, args, sudo, assigns = [] }, venvActive) => {
   const deny = (reason) => ({ decision: "deny", reason });
   const ask = (reason) => ({ decision: "ask", reason: `Needs the user's approval: ${reason}.` });
+  // IMG-D9: asked when attended; allowed unattended (in a VM) unless it names a source or runs with sudo.
+  const vmAsk = (reason) => ({ ...ask(reason), inVm: !sudo && !namesSource(args, assigns) });
 
   // Python
   if (PYTHON.test(name)) {
@@ -108,9 +126,9 @@ const checkSegment = ({ program, name, args, sudo }, venvActive) => {
   }
   if (name === "uv") {
     if (args.includes("--system") || args.includes("--break-system-packages")) return deny(`\`uv ${args.join(" ")}\` targets the global Python. ${SETUP_HINT}`);
-    if (args[0] === "tool" && args[1] === "install") return ask(`\`uv tool install\` installs a tool globally`);
+    if (args[0] === "tool" && args[1] === "install") return vmAsk(`\`uv tool install\` installs a tool globally`);
   }
-  if (name === "pipx" && ["install", "inject", "upgrade"].includes(args[0])) return ask(`\`pipx ${args[0]}\` installs a tool globally`);
+  if (name === "pipx" && ["install", "inject", "upgrade"].includes(args[0])) return vmAsk(`\`pipx ${args[0]}\` installs a tool globally`);
 
   // Node
   if (NODE_PM.has(name) || ["npx", "pnpx", "bunx", "corepack"].includes(name)) {
@@ -121,14 +139,14 @@ const checkSegment = ({ program, name, args, sudo }, venvActive) => {
       return deny(`Global Node installs are not allowed. Install into the project instead (\`${name} add -D <pkg>\` / \`npm install --save-dev <pkg>\`) and run it with \`npx\` or a package script.`);
     }
     if (NODE_PM.has(name) && args[0] === "link") return deny(`\`${name} link\` uses the global Node folder. Use a local dependency or a workspace instead.`);
-    if (name === "corepack" && args[0] === "enable") return ask(`\`corepack enable\` writes global shims`);
+    if (name === "corepack" && args[0] === "enable") return vmAsk(`\`corepack enable\` writes global shims`);
     if (NODE_PM.has(name) && (["set", "delete"].includes(args[0]) || (args[0] === "config" && ["set", "delete", "edit"].includes(args[1])))) {
-      return ask(`\`${name} ${args.slice(0, 2).join(" ")}\` changes the user's global ${name} configuration`);
+      return vmAsk(`\`${name} ${args.slice(0, 2).join(" ")}\` changes the user's global ${name} configuration`);
     }
   }
   // Node version managers change the global Node
   if (["nvm", "fnm", "volta", "n"].includes(name) && ["install", "use", "alias", "default", "uninstall", "pin"].includes(args[0])) {
-    return ask(`\`${name} ${args[0]}\` changes the global Node installation`);
+    return vmAsk(`\`${name} ${args[0]}\` changes the global Node installation`);
   }
 
   const concern = sourceConcern(name, args);
@@ -136,7 +154,8 @@ const checkSegment = ({ program, name, args, sudo }, venvActive) => {
   return { decision: "allow" };
 };
 
-const RANK = { allow: 0, ask: 1, deny: 2 };
+// An ask the user allowed in a VM ranks below any other ask, so a line with both keeps the other (IMG-D9).
+const rank = (result) => ({ allow: 0, ask: result.inVm ? 1 : 2, deny: 3 })[result.decision];
 const analyze = (command) => {
   if (REMOTE_SCRIPT.test(command)) return { decision: "ask", reason: "Needs the user's approval: piping a downloaded script into a shell or interpreter." };
   let venvActive = false;
@@ -146,7 +165,7 @@ const analyze = (command) => {
     const parsed = parseSegment(segment);
     if (!parsed.program) continue;
     const result = checkSegment(parsed, venvActive);
-    if (RANK[result.decision] > RANK[worst.decision]) worst = result;
+    if (rank(result) > rank(worst)) worst = result;
   }
   return worst;
 };
@@ -161,7 +180,9 @@ const extractCommand = (raw) => {
 const respond = (result) => {
   // Unattended (factory VMs set AGENT_WORKFLOW_UNATTENDED=1): nobody answers a prompt, so "ask" becomes "deny"
   // with its reason, and the agent parks the task instead of waiting.
+  // IMG-D9: in a VM, what the user allowed there goes through.
   const unattended = process.env.AGENT_WORKFLOW_UNATTENDED === "1" && result.decision === "ask";
+  if (unattended && result.inVm) return;
   const { decision, reason } = unattended ? { decision: "deny", reason: `${result.reason} Unattended: park this task with the exact command for the user.` } : result;
   if (decision === "allow") return; // say nothing: the tool's own permission rules apply
   const stopNote = decision === "ask" ? " Stop and ask the user before retrying." : "";
