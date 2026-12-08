@@ -31,8 +31,8 @@ import { cloneUrl, originUrl } from "./provision-vm-plan.mjs";
 import { vmName, vmSshOptions } from "./vm-content.mjs";
 import { requireTestHost } from "./testhost-guard.mjs";
 
+requireTestHost();
 const ASKED = process.env.NBS_TEST_MIGRATION === "1";
-if (ASKED) requireTestHost();
 
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
 const HOST_NAME = "nbs-nobody-and-sons";
