@@ -152,7 +152,8 @@ const moveOrRelink = (path, kept) => {
     renameSync(path, kept);
   } catch (error) {
     if (error.code !== "EXDEV" || !lstatSync(path).isSymbolicLink()) throw error;
-    symlinkSync(readlinkSync(path), kept);
+    // Its target made absolute: a relative one (GNU Stow) would point nowhere from the backups folder.
+    symlinkSync(resolve(dirname(path), readlinkSync(path)), kept);
     unlinkSync(path);
   }
 };
