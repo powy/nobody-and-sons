@@ -107,3 +107,18 @@ test("HRLY-R2: a stale lock (its process gone) is replaced, and the pass runs", 
   assert.equal(existsSync(join(config.root, "index", "to-review.md")), true);
   assert.equal(existsSync(join(config.root, "hourly.lock")), false);
 });
+
+test("WS-R5, WS-S3b: with the setting, a pass reads the workspace's mailbox and writes the queue in the state folder", async () => {
+  const workspaces = join(scratch, "home", "work");
+  execFileSync("mkdir", ["-p", join(workspaces, "shop-ws")]);
+  execFileSync("cp", ["-a", join(config.root, "shop.git"), join(workspaces, "shop-ws", "development-buffer.git")]);
+  const state = join(scratch, "state");
+  execFileSync("mkdir", ["-p", join(state, "index")]);
+  const moved = { ...config, workspacesRoot: workspaces, projects: [{ name: "shop" }] };
+  const factory = { state, hourlyLock: join(state, "hourly.lock"), index: join(state, "index"), toReview: join(state, "index", "to-review.md") };
+  lines.length = 0;
+  await runPass(moved, { dryRun: false, say, now: new Date("2026-12-03T10:00:00Z"), factory });
+  const queue = readFileSync(factory.toReview, "utf8");
+  assert.match(queue, /feat\/new/);
+  assert.equal(existsSync(factory.hourlyLock), false, "the lock is released");
+});

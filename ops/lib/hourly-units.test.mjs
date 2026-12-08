@@ -140,3 +140,23 @@ test("HRLY-D9, HRLY-D10: what a VM sends is bounded by the kernel: one file, mem
   for (const line of ["LimitFSIZE=210M", "MemoryMax=1G", "OOMPolicy=continue", "TasksMax=64", "UMask=0027", "RestrictNamespaces=yes", "LockPersonality=yes", "SystemCallArchitectures=native"]) assert.match(unit, new RegExp(`^${line}$`, "m"));
   assert.match(unit, /^IPAddressAllow=192\.168\.122\.0\/32 192\.168\.122\.2\/31$/m);
 });
+
+test("WS-R5, WS-S3b: with the setting, only the state folder and each project's logs and mailbox are writable, a missing one never failing the unit", () => {
+  const moved = { hostName: "box", root: "/srv/x", workspacesRoot: "/home/me/work", libvirtPool: "nbs", projects: [{ name: "shop" }, { name: "blog" }] };
+  const writable = hourlyServiceUnit(moved, "192.168.122.0/24").split("\n").filter((line) => line.startsWith("ReadWritePaths="));
+  assert.deepEqual(writable, [
+    "ReadWritePaths=/var/lib/factory/state",
+    "ReadWritePaths=-/home/me/work/shop-ws/development-logs -/home/me/work/shop-ws/development-buffer.git",
+    "ReadWritePaths=-/home/me/work/blog-ws/development-logs -/home/me/work/blog-ws/development-buffer.git",
+  ]);
+  assert.ok(!writable.some((line) => /\/var\/lib\/factory( |$)|\/srv\/x/.test(line)), "never the factory's home (authorized_keys) nor paths.root");
+  // ProtectHome=yes would hide workspaces under /home: an empty /home (tmpfs) with only each project's two folders
+  // bound in, so no other file of any home is visible.
+  const unit = hourlyServiceUnit(moved, "192.168.122.0/24");
+  assert.match(unit, /^ProtectHome=tmpfs$/m);
+  assert.deepEqual(unit.split("\n").filter((line) => line.startsWith("BindPaths=")), [
+    "BindPaths=-/home/me/work/shop-ws/development-logs -/home/me/work/shop-ws/development-buffer.git",
+    "BindPaths=-/home/me/work/blog-ws/development-logs -/home/me/work/blog-ws/development-buffer.git",
+  ]);
+  assert.match(hourlyServiceUnit(config, "192.168.122.0/24"), /^ProtectHome=yes$/m, "without the setting, as before");
+});

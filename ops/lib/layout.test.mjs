@@ -109,3 +109,13 @@ test("WS-D13 (by: user, 2026-12-08): one pool for the instance: no VM folder or 
   assert.equal(layout.INSTANCE_POOL, "nbs");
   assert.equal(factoryPaths(moved).imagesPool, workspacePaths(moved, "shop").vmPool, "the base images are in the same pool");
 });
+
+test("WS-R5, WS-S3b (WS-Q3 by: user, 2026-12-08): with the setting, the factory's own state is in /var/lib/factory/state", () => {
+  assert.deepEqual(factoryPaths(moved), {
+    imagesPool: "nbs",
+    state: "/var/lib/factory/state",
+    hourlyLock: "/var/lib/factory/state/hourly.lock",
+    index: "/var/lib/factory/state/index",
+    toReview: "/var/lib/factory/state/index/to-review.md",
+  });
+});

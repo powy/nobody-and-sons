@@ -257,3 +257,16 @@ test("WS-D13 (review): with workspaces.root and no pool yet, install-host define
   assert.deepEqual(planInstallHost({ ...moved, libvirtPool: "scald" }, installed()).actions, [], "an existing pool the host names is kept as before");
   assert.ok(types(planInstallHost({ ...config, libvirtPool: "nbs" }, { ...installed(), libvirtPool: missing })).includes("definePool"), "without the setting, as before");
 });
+
+test("WS-R5, WS-S3b: with the setting, install-host makes the factory's state folder (factory, 750) and its index, never paths.root, archive/ or index/", () => {
+  const moved = { ...config, workspacesRoot: "/home/me/work" };
+  const plan = planInstallHost(moved, fresh());
+  const made = plan.actions.filter((action) => action.type === "createDir").map((action) => [action.path, action.owner, action.group, action.mode]);
+  assert.deepEqual(made.filter(([path]) => path.startsWith("/var/lib/factory/state")), [
+    ["/var/lib/factory/state", "factory", "factory", 0o750],
+    ["/var/lib/factory/state/index", "factory", "factory", 0o750],
+  ]);
+  assert.equal(plan.actions.some((action) => typeof action.path === "string" && action.path.startsWith(config.root)), false);
+  assert.equal(plan.stops.some((stop) => stop.includes("paths.root")), false, "paths.root is not checked with the setting");
+  assert.deepEqual(planInstallHost(config, fresh()).actions.filter((action) => action.path?.startsWith?.("/var/lib/factory/state")), [], "without the setting, as before");
+});
