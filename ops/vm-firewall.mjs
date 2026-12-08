@@ -56,7 +56,7 @@ const observeFile = (path) => {
   return { exists: typeof content === "string", content: content ?? null };
 };
 
-// LNX-R3: a unit's state as two booleans, for host-facts' libvirtLayout.
+// LNX-R3: a unit's state as two booleans, for firewallLayout.
 const unitFacts = (unit) => ({
   enabled: ["enabled", "enabled-runtime"].includes(capture("systemctl", ["is-enabled", unit]).trim()),
   active: capture("systemctl", ["is-active", unit]).trim() === "active",

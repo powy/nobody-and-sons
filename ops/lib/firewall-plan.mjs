@@ -36,8 +36,8 @@ export const firewallLayout = (unit) => {
  * @param {object} facts isRoot, commands ({name: path|null}), network ({bridge, hostAddress} or {error}),
  *   rulesFile and unitFile ({exists, content}), unitEnabled, tablesLoaded (names of the factory's tables
  *   present in the ruleset), remove (boolean), publicAddress (the network's public IPv4 address, or null when
- *   it couldn't be found: VM-D11), libvirt (host-facts' libvirtLayout: "libvirtd", "separate", null when not
- *   installed; absent: libvirtd, as before LNX-R3)
+ *   it couldn't be found: VM-D11), libvirt (firewallLayout: "libvirtd", "separate", "both", null when no unit
+ *   is enabled or active; absent: libvirtd, as before LNX-R3)
  * @returns {{stops: string[], actions: object[], notes: string[]}}
  */
 export const planVmFirewall = (facts) => {
