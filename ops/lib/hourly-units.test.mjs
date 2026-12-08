@@ -140,3 +140,9 @@ test("HRLY-D9, HRLY-D10: what a VM sends is bounded by the kernel: one file, mem
   for (const line of ["LimitFSIZE=210M", "MemoryMax=1G", "OOMPolicy=continue", "TasksMax=64", "UMask=0027", "RestrictNamespaces=yes", "LockPersonality=yes", "SystemCallArchitectures=native"]) assert.match(unit, new RegExp(`^${line}$`, "m"));
   assert.match(unit, /^IPAddressAllow=192\.168\.122\.0\/32 192\.168\.122\.2\/31$/m);
 });
+
+test("TS-D9: a missing root package.json stops the script: the engine's .ts modules need its \"type\"", () => {
+  const plan = planHourlyService(config, "/r", { ...installed, engine: { ...installed.engine, missing: ["package.json"] } });
+  assert.equal(plan.actions.length, 0);
+  assert.match(plan.stops.join("\n"), /\/r\/package\.json is missing/);
+});

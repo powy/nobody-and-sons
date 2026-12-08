@@ -20,7 +20,7 @@ The factory is infrastructure code: Node scripts, systemd units, git hooks, conf
 - `kit/` is copied as is by the factory. Nothing outside `kit/` imports from it; changes to it are product changes to the kit.
 
 ## TypeScript and JavaScript ([ADR-0018](adr/0018-typescript-dev-only-typecheck.md), `docs/specs/TS-typescript.md`)
-- **TypeScript (`.ts`):** the modules of `ops/lib/`, converted one area per slice (TS-S2 to S4), with their tests. Node 24 runs them by stripping their types: nothing is installed or built on a host. `npx tsc` checks them (dev-only, CI's `typecheck`).
+- **TypeScript (`.ts`):** the modules of `ops/lib/`, converted one area per slice (TS-S2 to S4), with their tests. Node 24 runs them by stripping their types: nothing is installed or built on a host. `npm run typecheck` checks them (dev-only, CI's `typecheck`).
 - **Stays `.mjs`:**
   - the entry scripts `ops/*.mjs`: their names are contracts (units, wrappers, docs, the user's commands);
   - the gate hook `ops/hooks/pre-receive.mjs` and the forced command `ops/gate/git-gate.mjs`: installed as standalone files, without the `.ts` extension Node needs to strip types;
@@ -29,7 +29,7 @@ The factory is infrastructure code: Node scripts, systemd units, git hooks, conf
 - The root `package.json` says `"type": "module"` for the `.ts` files; it travels with the engine copy to `/opt/nbs/` (TS-D9).
 
 ## Enforcement
-Types: `npx tsc` (CI's `typecheck`). The rest by review only for now. Add an architecture check when `ops/` has enough scripts for drift to matter.
+Types: `npm run typecheck` (CI's `typecheck`). The rest by review only for now. Add an architecture check when `ops/` has enough scripts for drift to matter.
 
 ## Reference modules
 - Plan/apply split for a script that changes the system: `ops/install-host.mjs` (shell: arguments, config, observation, print, apply) with `ops/lib/install-host-plan.mjs` (pure plan, unit-tested) and `ops/lib/host.mjs` (observe and apply helpers shared by the host scripts).

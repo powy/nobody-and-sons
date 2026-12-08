@@ -18,6 +18,6 @@ The factory's scripts run on the host as `factory` and set up VMs: they create a
 
 ## Consequences
 - No `npm install` on the host: a clone and `node` are enough to run any script.
-- No format, lint or typecheck tooling; those rules are checked in review (`docs/conventions.md`). Amended by ADR-0018: a dev-only typecheck (`package.json`, a lockfile, `npx tsc` in CI); still nothing installed on a host.
+- No format, lint or typecheck tooling; those rules are checked in review (`docs/conventions.md`). Amended by ADR-0018: a dev-only typecheck (`package.json`, a lockfile, `tsc` in CI); still nothing installed on a host.
 - Config files have no comments; `config/README.md` must be kept in step with the keys.
 - Tasks that a library would make easier (YAML, HTTP clients, argument parsing) are written with built-ins or reconsidered in a new ADR.

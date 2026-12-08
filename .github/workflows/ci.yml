@@ -34,8 +34,8 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24.23.0 # config/defaults.json, node.version
-      - run: npm ci
-      - run: npx tsc
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
 
   commit-titles:
     # Not on Mergify's draft PRs: the PR's own commits are checked before it enters the queue.

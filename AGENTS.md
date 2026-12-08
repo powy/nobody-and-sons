@@ -25,7 +25,7 @@ This repo (`nobody-and-sons`, short command `nbs`) is the factory itself: the sc
 ### How we build it
 - **One step at a time**, in the order of `docs/todo.md`. Finish and verify a step before starting the next.
 - **Teach while building.** I want to understand everything (libvirt, systemd, cloud-init, nftables, git hooks): before running a command I haven't seen, say in one line what it does and why. I must be able to rebuild a host without you.
-- **Scripts in Node** (`node` is the same command on Linux and Windows), built-in modules only, config in JSON ([ADR-0002](docs/adr/0002-node-built-in-modules-only.md)): no npm dependency without asking. `ops/lib/` is being converted to TypeScript, run by Node's type stripping with nothing installed; the entry scripts `ops/*.mjs` keep their names ([ADR-0018](docs/adr/0018-typescript-dev-only-typecheck.md), `docs/specs/TS-typescript.md`). Idempotent: safe to run twice. Every script that changes the system has `--dry-run`.
+- **Scripts in Node** (`node` is the same command on Linux and Windows), built-in modules only at run time, config in JSON ([ADR-0002](docs/adr/0002-node-built-in-modules-only.md)): no npm dependency without asking. `ops/lib/` is being converted to TypeScript, run by Node's type stripping with nothing installed; the entry scripts `ops/*.mjs` keep their names ([ADR-0018](docs/adr/0018-typescript-dev-only-typecheck.md), `docs/specs/TS-typescript.md`). Idempotent: safe to run twice. Every script that changes the system has `--dry-run`.
 - **Functional style by default**, and the conventions in `docs/conventions.md`.
 - **This repo is a project of the factory ([ADR-0007](docs/adr/0007-factory-developed-as-a-project.md)):** developed in its own VM, never by a Claude session without prompts on the host. Every change goes through a branch and a PR that I merge; nothing reaches the running factory until I merge it and run it on the host.
 - Infrastructure steps of `docs/todo.md` go through the slice skill as standalone tasks; pieces with real requirements (director, hourly service) go through the feature skill first.
@@ -45,7 +45,7 @@ This repo (`nobody-and-sons`, short command `nbs`) is the factory itself: the sc
 
 ## Checks
 ### Fast: run after every change
-- Typecheck ([ADR-0018](docs/adr/0018-typescript-dev-only-typecheck.md)): `npm ci` once (dev-only: `typescript` and `@types/node`, never on a host), then `npx tsc`. It checks `ops/**/*.ts`. Format and lint: none; keep the existing style by hand.
+- Typecheck ([ADR-0018](docs/adr/0018-typescript-dev-only-typecheck.md)): `npm ci` once (dev-only: `typescript` and `@types/node`, never on a host), then `npm run typecheck` (the local `tsc` only; `npx tsc` without the install would fetch an unrelated package). It checks `ops/**/*.ts`. Format and lint: none; keep the existing style by hand.
 - Syntax of changed scripts: `node --check <file>`
 - Unit tests: `node --test` (Node's built-in runner, default patterns: `*.test.mjs`, `*.test.ts` and the like). Never name an integration test that way.
 - Scripts that change the system: run with `--dry-run` and read the plan before any real run.
@@ -58,7 +58,7 @@ This repo (`nobody-and-sons`, short command `nbs`) is the factory itself: the sc
 - E2E: none yet (the first run by hand, step 5 of `docs/todo.md`, plays that role)
 - Coverage: `node --test --experimental-test-coverage`
 - Base branch: `main`
-- CI runs the full suite on PRs: no (only the PR title check)
+- CI on PRs: the unit tests, the typecheck, the commit titles and the PR title, all required to merge. Integration and test-host tests: no (they need a VM).
 
 ## Patterns
 - Architecture rules: `docs/architecture.md`

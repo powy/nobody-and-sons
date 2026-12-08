@@ -7,7 +7,7 @@ const TEST_FILE = /\.(test|integration|testhost)\.(mjs|ts)$/;
 /** TS-D9: the root package.json, for its "type": Node reads it above the copy's .ts files. */
 export const ENGINE_ROOT_FILES = ["package.json"];
 
-/** What the engine copy holds: the scripts of ops/ without their tests, and config/'s JSON. */
+/** What the engine copy holds: the scripts of ops/ (.mjs and .ts) without their tests, config/'s JSON, and the root files of ENGINE_ROOT_FILES. */
 export const isEngineFile = (path) =>
   !path.split("/").includes("..") &&
   ((path.startsWith("ops/") && (path.endsWith(".mjs") || path.endsWith(".ts")) && !TEST_FILE.test(path)) ||
