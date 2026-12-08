@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { configSnippet, parseCommandLine, parseGithubAddress, projectFor, projectSteps } from "./nbs-plan.mjs";
+import { declaredProject, configSnippet, parseCommandLine, parseGithubAddress, projectFor, projectSteps } from "./nbs-plan.mjs";
 import { stepInvocation } from "./nbs-steps.mjs";
 
 const shop = { name: "shop", owner: "Someone", repo: "Shop-App", vm: {}, testHost: false };
@@ -101,4 +101,12 @@ test("CMD-R6: an undeclared address whose name is already another project's stop
   assert.equal(found.ok, false);
   assert.equal(found.snippet, null);
   assert.match(found.stop, /Someone\/Shop-App/);
+});
+
+test("CMD-R7, CMD-R6: a declared project is found by name; otherwise the stop lists the declared ones", () => {
+  assert.equal(declaredProject(config, "shop").project, shop);
+  const missing = declaredProject(config, "blog");
+  assert.equal(missing.ok, false);
+  assert.match(missing.stop, /config\/hosts\/box\.json/);
+  assert.match(missing.stop, /shop/);
 });

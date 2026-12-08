@@ -168,6 +168,14 @@ export const describeAction = (action) => {
         : `remove the factory's log-key lines marked ${action.comment} from ${action.name}: no key is published (other authorized keys kept)`;
     case "checkClaude":
       return `prove Claude works in ${action.name} with one tiny headless call (${action.script})`;
+    case "startVm":
+      return `start ${action.name} (virsh start)`;
+    case "waitForSsh":
+      return `wait until ${action.name} answers over SSH (at most ${action.timeoutMinutes} min)`;
+    case "updateMain":
+      return `update main in ${action.name}, ${/merge --ff-only|main:main/.test(action.script) ? "fast-forward only" : "fetch only"}: ${action.script}`;
+    case "startDirector":
+      return `start the director in ${action.name}, detached: ${action.script}`;
     case "generateKey":
       return `make a new SSH key as factory: ssh-keygen -t ed25519 -N '' -C ${action.comment} -f ${action.path}`;
     case "writeAsFactory":
