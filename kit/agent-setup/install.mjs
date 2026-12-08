@@ -269,8 +269,6 @@ try {
   copyTreeOwned(join(core, "bin"), join(workflowHome, "bin"));
   copyTreeOwned(join(core, "agents"), join(workflowHome, "agents"));
   copyTreeOwned(join(core, "skills"), sharedSkills);
-  // AGC-D7: the list of what the kit installed, for a later version that drops one.
-  installOwned(join(sharedSkills, KIT_SKILLS_FILE), kitSkillsText(skillNames));
   installConfig(join(workflowHome, "config.json"), readFileSync(join(core, "config.json"), "utf8"));
   if (!dryRun) for (const dir of ["logs", "projects", "archive"]) mkdirSync(join(workflowHome, dir), { recursive: true });
 
@@ -286,6 +284,9 @@ try {
   }
   for (const [path, content] of t.owned) installOwned(path, content);
   for (const [path, content] of t.configs) installConfig(path, content);
+  // AGC-D7: the list of what the kit installed, written last: a run stopped earlier keeps the old list, so the next run
+  // still finds the skills it was dropping.
+  installOwned(join(sharedSkills, KIT_SKILLS_FILE), kitSkillsText(skillNames));
 } catch (error) {
   printReport();
   console.error(
