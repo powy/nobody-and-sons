@@ -46,6 +46,10 @@
     "baseImages": {
       "keepNewest": 1,
       "buildFreeGiB": 14
+    },
+    "uiRuns": {
+      "keepNewest": 200,
+      "keepDays": 30
     }
   },
   "projects": {}
