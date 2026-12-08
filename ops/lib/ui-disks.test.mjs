@@ -65,6 +65,7 @@ test("PRN-R9: last.json is parsed: when, dry or real, failed, and per target wha
     at: "2026-12-08T13:00:00.000Z",
     dryRun: false,
     failed: false,
+    reason: null,
     targets: [
       { target: "base-images", bytes: 6 * GIB, notPruned: 0 },
       { target: "ui-runs", bytes: 0, notPruned: 0 },
@@ -72,6 +73,12 @@ test("PRN-R9: last.json is parsed: when, dry or real, failed, and per target wha
   });
   const dry = parseLastPrune(JSON.stringify({ ...report, dryRun: true, failed: true, targets: { "base-images": { freedBytes: 0, plannedBytes: 2 * GIB, notPruned: ["libvirt can't be read"] } } }));
   assert.deepEqual(dry.targets, [{ target: "base-images", bytes: 2 * GIB, notPruned: 1 }], "a dry run: what it would free");
+  // A real run refused before any target (the pool's lock held: refusedReport), or failed while removing (applyError).
+  const refused = parseLastPrune(JSON.stringify({ at: report.at, dryRun: false, failed: true, applyError: null, refused: "the pool is locked by build-base-image (pid 42)", targets: {}, plannedBytes: 0, freedBytes: 0, disks: [] }));
+  assert.equal(refused.failed, true);
+  assert.equal(refused.reason, "the pool is locked by build-base-image (pid 42)");
+  assert.deepEqual(refused.targets, []);
+  assert.equal(parseLastPrune(JSON.stringify({ ...report, failed: true, applyError: "EACCES: permission denied, unlink" })).reason, "EACCES: permission denied, unlink");
   assert.match(parseLastPrune("[]").error, /not a prune report/);
   assert.match(parseLastPrune("{").error, /not JSON/);
 });
@@ -83,14 +90,20 @@ test("PRN-R9: the home page shows each disk entry, its use and free space, and w
   assert.match(page, /archive.*class="problem">[^<]*ENOENT/s);
   assert.match(page, /pool default.*20\.0 GiB used of 50\.0 GiB.*30\.0 GiB free/s);
   assert.match(page, /libvirt's figure as of its last pool refresh/, "PRN-D14: the pool's figure is not live");
-  assert.doesNotMatch(page, /total|175\.0 GiB|150\.0 GiB/i, "no sum over entries that may share a filesystem");
+  assert.doesNotMatch(page, /\b(60|85|150)\.0 GiB/, "no sum over entries that may share a filesystem");
+  // PRN-D14's label sits on the pool's row, and only there.
+  assert.match(page, /<tr><td>pool default<\/td>(?:(?!<\/tr>).)*libvirt's figure as of its last pool refresh/s);
+  assert.doesNotMatch(home({ disks: { ...RECORD, disks: RECORD.disks.slice(0, 1) } }), /last pool refresh/);
 });
 
 test("PRN-R9: the record's age is shown; an old record says the hourly service may not be running", () => {
   assert.match(home({ disks: RECORD }), /recorded 2 hours ago/);
+  assert.doesNotMatch(home({ disks: RECORD }), /nbs-hourly\.timer/, "a record 2 hours old is not flagged");
   const old = home({ disks: { ...RECORD, at: "2026-12-08T09:30:00.000Z" } });
   assert.match(old, /class="problem">[^<]*recorded 4 hours ago[^<]*nbs-hourly\.timer/);
-  assert.match(home({ disks: { ...RECORD, at: "2026-12-08T13:59:00.000Z" } }), /recorded 1 minute ago|recorded under an hour ago/);
+  const fresh = home({ disks: { ...RECORD, at: "2026-12-08T13:59:00.000Z" } });
+  assert.match(fresh, /recorded 1 minute ago|recorded under an hour ago/);
+  assert.doesNotMatch(fresh, /nbs-hourly\.timer/);
 });
 
 test("PRN-R9: no record yet, or one that can't be read, is said", () => {
@@ -107,6 +120,10 @@ test("PRN-R9: the last prune: when, dry or real, freed per target, and a failed 
   assert.match(dry, /dry run/);
   assert.match(dry, /base-images: would free 2\.0 GiB/);
   assert.match(dry, /class="problem">[^<]*not pruned/);
+  const refusedPage = home({ lastPrune: { at: "2026-12-08T13:00:00.000Z", dryRun: false, failed: true, reason: "the pool is locked by build-base-image (pid 42)", targets: [] } });
+  assert.match(refusedPage, /class="problem">[^<]*the pool is locked by build-base-image \(pid 42\)/);
+  const failedPage = home({ lastPrune: { at: "2026-12-08T13:00:00.000Z", dryRun: false, failed: true, reason: null, targets: [{ target: "ui-runs", bytes: 0, notPruned: 0 }] } });
+  assert.match(failedPage, /class="problem">[^<]*fail/);
   assert.match(home({ lastPrune: null }), /No prune yet/);
   assert.match(home({ lastPrune: { error: "not JSON" } }), /class="problem">[^<]*not JSON/);
 });
