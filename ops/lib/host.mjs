@@ -385,8 +385,8 @@ export const applyAction = async (action) => {
       return runAsFactory("git", ["init", "--quiet", "--bare", "--shared=0640", "--initial-branch=main", action.path]);
     case "setGitConfig":
       return runAsFactory("git", ["config", "--file", `${action.repo}/config`, "--replace-all", action.key, action.value]);
-    case "fetchMain":
-      return runAsFactory("git", ["--git-dir", action.repo, "fetch", "--quiet", "origin"]);
+    case "unsetGitConfig":
+      return runAsFactory("git", ["config", "--file", `${action.repo}/config`, "--unset-all", action.key]);
     default:
       throw new Error(`unknown action type: ${action.type}`);
   }

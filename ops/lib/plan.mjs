@@ -104,8 +104,8 @@ export const describeAction = (action) => {
       return `create bare repo ${action.path} as ${action.owner} (group-readable)`;
     case "setGitConfig":
       return `set ${action.key} in ${action.repo}`;
-    case "fetchMain":
-      return `fetch main from origin into ${action.repo}`;
+    case "unsetGitConfig":
+      return `remove ${action.key} from ${action.repo} (ADR-0015: the mailbox has no remote and no credential)`;
     case "verifyImage":
       return `check the SHA-256 of ${action.path} (already downloaded)`;
     case "downloadImage":

@@ -5,12 +5,13 @@
 //
 // Usage: node ops/nbs.mjs <command> [--host <name>] [--dry-run]   (node ops/nbs.mjs --help)
 import { spawnSync } from "node:child_process";
-import { closeSync, constants, existsSync, openSync, readSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, lstatSync, openSync, readFileSync, readSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
-import { FACTORY, NODE_BIN, oldLayoutNote } from "./lib/layout.mjs";
-import { USAGE, baseImageDecision, declaredProject, factorySteps, parseCommandLine, projectFor, projectSteps, rootRefusal } from "./lib/nbs-plan.mjs";
+import { FACTORY, NODE_BIN, oldLayoutNote, projectPaths, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
+import { hasMainRef } from "./lib/add-project-plan.mjs";
+import { USAGE, baseImageDecision, declaredProject, mainDecision, factorySteps, parseCommandLine, projectFor, projectSteps, rootRefusal } from "./lib/nbs-plan.mjs";
 import { runSteps } from "./lib/nbs-run.mjs";
 import { formatCommand, shellLine, stepInvocation } from "./lib/nbs-steps.mjs";
 import { observeBaseImage, observeDomain, observeHost, probeVm, runInVm, shutDownVm, startVm, vmAccess, waitForSsh } from "./lib/nbs-vm.mjs";
@@ -378,6 +379,12 @@ const main = async () => {
   // Each step is prepared when its turn comes: install-host may just have installed libvirt and the factory's Node.
   const prepare = (step) => () => {
     const invocation = stepInvocation(step, { repoDir, userNode: process.execPath, factoryNode: factoryNode(), host, dryRun });
+    // PRM-D18: no VM before main is in the mailbox (it comes in through nbs pr --sync only).
+    if (step.step === "create-vm") {
+      const workspaces = usesWorkspaces(loaded.config);
+      const decision = mainDecision(step.args[0], { workspaces, hasMain: observeMain(workspaces ? workspacePaths(loaded.config, step.args[0]).mailbox : projectPaths(loaded.config.root, step.args[0]).bareRepo), dryRun });
+      if (!decision.run) return { name: invocation.name, stop: decision.stop };
+    }
     if (step.step !== "build-base-image") return invocation;
     const pool = observeBaseImage(loaded.config.libvirtPool);
     const decision = baseImageDecision(pool.noBaseImage, dryRun, pool.error);
@@ -394,6 +401,22 @@ const main = async () => {
   const rerun = shellLine(["node", "ops/nbs.mjs", ...process.argv.slice(2)]);
   const result = await runSteps(steps.map(prepare), { dryRun, say, rerun });
   return result.ok ? 0 : 1;
+};
+
+/**
+ * PRM-D18: whether the factory's repo has main, read as the user (group factory) from its files, never by running git
+ * there (ADR-0015): true, false, or null when it can't be read.
+ */
+const observeMain = (repo) => {
+  try {
+    if (lstatSync(repo, { throwIfNoEntry: false }) === undefined) return false;
+    const loose = lstatSync(`${repo}/refs/heads/main`, { throwIfNoEntry: false });
+    if (loose) return loose.isFile();
+    const packed = lstatSync(`${repo}/packed-refs`, { throwIfNoEntry: false });
+    return hasMainRef(false, packed?.isFile() ? readFileSync(`${repo}/packed-refs`, "utf8") : null);
+  } catch {
+    return null;
+  }
 };
 
 // PRM-R1: nbs pr, with ADR-0015's wrapper run through sudo (it asks your password) and factory's uid from passwd.

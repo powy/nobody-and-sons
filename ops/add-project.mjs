@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Adds a project declared in config/hosts/<host>.json to this host (spec docs/specs/HOST-host-install.md, HOST-S3):
-// bare repo with its pre-receive hook and remotes, archive folders, then the manual steps left (tokens).
+// bare repo with its pre-receive hook (no remote, no token: ADR-0015), archive folders, then what is left to you
+// (main through nbs pr --sync, the old token folder).
 // Safe to run again: it plans only what is missing or wrong.
 //
 // Usage: node ops/add-project.mjs <project> [--host <name>] [--dry-run]
@@ -12,7 +13,7 @@ import { parseArgs } from "node:util";
 import { findProject, hasMainRef, planAddProject, workspaceFolders } from "./lib/add-project-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { applyPlan, isRoot, observePath, readAccounts, readFileText, run } from "./lib/host.mjs";
-import { factoryPaths, oldLayoutNote, projectPaths, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
+import { TOKENS_DIR, factoryPaths, oldLayoutNote, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { parseGitConfigList } from "./lib/system-files.mjs";
 import { readInstanceRecord } from "./lib/instance-record-io.mjs";
@@ -46,8 +47,7 @@ const readGitConfig = (repo) => {
 
 const observeProject = (config, projectName) => {
   const accounts = readAccounts();
-  const tokens = projectPaths(config.root, projectName);
-  const paths = { ...workspacePaths(config, projectName), projectToken: tokens.projectToken, backupToken: tokens.backupToken };
+  const paths = workspacePaths(config, projectName);
   const pathsToObserve = [
     ...new Set([
       config.root,
@@ -58,8 +58,7 @@ const observeProject = (config, projectName) => {
       `${paths.mailbox}/hooks/pre-receive`,
       paths.logs,
       paths.state,
-      paths.projectToken,
-      paths.backupToken,
+      TOKENS_DIR,
       ...workspaceFolders(config, projectName),
     ]),
   ];

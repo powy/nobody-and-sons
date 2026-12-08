@@ -7,7 +7,7 @@ Status: slices in progress (HRLY-Q1 answered by the user on 2026-12-06; Q2 and Q
 Step 6 of `docs/todo.md`, without its GitHub parts: a service on the host that, every hour, as `factory`, copies each project VM's logs and director state into the host's archive, records the Claude usage of each project with ccusage, and writes `to-review.md`, the queue of branches waiting for the user. Testable in the host copy of the nbs dev VM (ADR-0008, DEV spec).
 
 ## Non-goals
-- Pushing the mailboxes to `<project>-nbs-backup` on GitHub, and the user's job that pushes the archive into the instance repo (INST-R6): no GitHub in this run (no credential); their own slices later, with `--dry-run` and local bare repos.
+- Pushing the mailboxes to `<project>-nbs-backup` on GitHub, and the user's job that pushes the archive into the instance repo (INST-R6): no GitHub in this run (no credential); their own slices later, with `--dry-run` and local bare repos. Since ADR-0015, never by `factory`: the backup push is the user's, `nbs meeting push` (PRM-S4).
 - The encrypted online backup of the raw logs (ADR-0010: storage chosen with step 6): parked by the goals ("backup storage: park").
 - Moving the existing scripts to ADR-0010's workspaces: a spec of its own (goals). This feature reads the mailboxes where `add-project` puts them today.
 - The meeting report and the director (step 7).
