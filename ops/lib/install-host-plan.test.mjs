@@ -390,3 +390,11 @@ test("WS-R8, WS-S4: a pool found elsewhere than images/ is never labelled, even 
   const plan = planInstallHost(movedPool, poolFacts({ pool: there, selinux: { enforcing: true, label: null }, semanage: true }));
   assert.equal(types(plan).includes("labelFolder"), false);
 });
+
+test("WS-R6, WS-S4 (arbiter): labelling an existing pool's images/ is a root action too: an untrusted chain stops it", () => {
+  const there = { exists: true, state: "running", persistent: true, autostart: true, target: instanceImages };
+  const folder = { exists: true, isDir: true, isSymlink: false, owner: "root", group: "libvirt", mode: 0o2775 };
+  const plan = planInstallHost(movedPool, poolFacts({ pool: there, folder, selinux: { enforcing: true, label: null }, semanage: true, chain: { ...trustedChain(), "/home/me/work": dirOf("me", "me", 0o777) } }));
+  assert.match(plan.stops.join("\n"), /\/home\/me\/work is writable by others/);
+  assert.equal(types(plan).includes("labelFolder"), false);
+});
