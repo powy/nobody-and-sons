@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { NODE_BASE_DESIRED, hostPaths, managedPaths, nodeReleasePaths, planInstallHost, requiredCommands } from "./install-host-plan.mjs";
+import { NODE_BASE_DESIRED, hostPaths, managedPaths, nodeReleasePaths, packageFor, planInstallHost, requiredCommands } from "./install-host-plan.mjs";
 import { SSH_SOCKET_DROPIN, gateCommandFiles, sshdConfig } from "./vm-access-plan.mjs";
 import { describeAction } from "./plan.mjs";
 
@@ -418,4 +418,61 @@ test("WS-S4 (review): a pool nbs found elsewhere skips the instance folder's che
   const there = { exists: true, state: "running", persistent: true, autostart: true, target: "/data/pools/nbs" };
   const plan = planInstallHost(movedPool, poolFacts({ pool: there, chain: { ...trustedChain(), "/home/me": dirOf("me", "me", 0o750) } }));
   assert.deepEqual(plan.stops, []);
+});
+
+// LNX-R2 (docs/specs/LNX-any-linux-host.md): packages on any Linux host.
+const packageActions = (plan) => plan.actions.filter((action) => action.type === "installPackages");
+
+test("LNX-R2: the required commands include virt-install and xorriso (Debian: virtinst, xorriso)", () => {
+  const byCommand = Object.fromEntries(requiredCommands("x64").map((item) => [item.command, item.package]));
+  assert.equal(byCommand["virt-install"], "virtinst");
+  assert.equal(byCommand.xorriso, "xorriso");
+});
+
+test("LNX-R2: libvirt's daemon is libvirtd or virtqemud: either one is enough, neither is installed (Debian: libvirt-daemon-system)", () => {
+  const withVirtqemud = planInstallHost(config, { ...installed(), commands: { ...allCommands, libvirtd: null, virtqemud: "/usr/sbin/virtqemud" } });
+  assert.deepEqual(packageActions(withVirtqemud), []);
+  assert.deepEqual(withVirtqemud.stops, []);
+  const neither = planInstallHost(config, { ...installed(), commands: { ...allCommands, libvirtd: null, virtqemud: null }, packageManager: "apt-get" });
+  assert.deepEqual(packageActions(neither).map((action) => action.packages), [["libvirt-daemon-system"]]);
+});
+
+test("LNX-R2: one table gives every required command a Fedora package, on both architectures", () => {
+  for (const arch of ["x64", "arm64"]) {
+    for (const { command } of requiredCommands(arch)) assert.match(packageFor(command, "fedora") ?? "", /^[a-z0-9][a-z0-9+._-]*$/, `${arch} ${command}`);
+  }
+  assert.equal(packageFor("git-shell", "fedora"), "git-core");
+  assert.equal(packageFor("virsh", "fedora"), "libvirt-client");
+  assert.equal(packageFor("useradd", "fedora"), "shadow-utils");
+  assert.equal(packageFor("qemu-system-x86_64", "fedora"), "qemu-system-x86-core");
+  assert.equal(packageFor("virsh", "debian"), "libvirt-client".replace("client", "clients"), "the Debian name stays requiredCommands' own");
+});
+
+test("LNX-R2: with dnf, the missing commands' packages are installed under Fedora's names, each once", () => {
+  const fedora = { ...installed(), osRelease: { id: "fedora", idLike: [] }, packageManager: "dnf", commands: { ...allCommands, git: null, "git-shell": null, virsh: null, "virt-install": null } };
+  const plan = planInstallHost(config, fedora);
+  assert.deepEqual(packageActions(plan), [{ type: "installPackages", manager: "dnf", packages: ["git-core", "libvirt-client", "virt-install"] }]);
+  assert.doesNotMatch(plan.stops.join("\n"), /missing commands/);
+  assert.equal(describeAction(packageActions(plan)[0]), "install with dnf: git-core libvirt-client virt-install");
+});
+
+test("LNX-R2: with apt-get, the action says so; its description is unchanged", () => {
+  const plan = planInstallHost(config, { ...installed(), packageManager: "apt-get", commands: { ...allCommands, xorriso: null } });
+  assert.deepEqual(packageActions(plan), [{ type: "installPackages", manager: "apt-get", packages: ["xorriso"] }]);
+  assert.equal(describeAction(packageActions(plan)[0]), "install with apt-get (after apt-get update): xorriso");
+});
+
+test("LNX-R2: with rpm-ostree nothing is installed: the plan stops with the exact line, and says a reboot follows", () => {
+  const atomic = { ...installed(), osRelease: { id: "bazzite", idLike: ["fedora"] }, packageManager: "rpm-ostree", commands: { ...allCommands, git: null, "git-shell": null, xorriso: null } };
+  const plan = planInstallHost(config, atomic);
+  assert.deepEqual(packageActions(plan), []);
+  assert.deepEqual(plan.stops, [
+    "missing commands: git, git-shell, xorriso. This system is image-based (rpm-ostree): install them with `sudo rpm-ostree install git-core xorriso`, reboot, then run install-host again",
+  ]);
+});
+
+test("LNX-R2: with no known package manager, the stop names the commands, as before", () => {
+  const plan = planInstallHost(config, { ...installed(), osRelease: { id: "arch", idLike: [] }, packageManager: null, commands: { ...allCommands, xorriso: null } });
+  assert.deepEqual(packageActions(plan), []);
+  assert.match(plan.stops[0], /^missing commands: xorriso\. Install them \(Debian names: xorriso\) and run again$/);
 });

@@ -231,3 +231,17 @@ step("LNX-R1 on Fedora: install-host shows the Fedora host's facts; its SSH serv
   assert.doesNotMatch(`${run.stdout}${run.stderr}`, /^\s+at /m, `install-host crashed:\n${run.stdout}\n${run.stderr}`);
   assert.match(run.stdout, /^This host: fedora family, packages with dnf, libvirt not installed, SSH by sshd\.service, SELinux enforcing$/m, `${run.stdout}\n${run.stderr}`);
 });
+
+// LNX-R2 on Fedora: the plan's dnf line, installed as install-host installs it, leaves no command missing. The real run
+// waits for LNX-S5 (the SSH server): until then the plan stops on Fedora, so the line is applied here.
+step("LNX-R2 on Fedora: install-host plans the missing packages with dnf, under names dnf knows; once installed, none is missing", () => {
+  const before = inVm("sudo ./node nbs/ops/install-host.mjs --host nbs-nobody-and-sons --dry-run");
+  const line = /^\s+\d+\. install with dnf: (.+)$/m.exec(before.stdout);
+  assert.ok(line, `no dnf line in the plan:\n${before.stdout}\n${before.stderr}`);
+  assert.doesNotMatch(before.stdout, /missing commands/);
+  const packages = line[1].split(" ");
+  assert.ok(packages.includes("virt-install") && packages.includes("xorriso"), line[1]);
+  assertRan(inVm(`sudo dnf install -y ${packages.join(" ")}`, { timeout: 20 * MINUTE }), "dnf install");
+  const after = inVm("sudo ./node nbs/ops/install-host.mjs --host nbs-nobody-and-sons --dry-run");
+  assert.doesNotMatch(after.stdout, /install with dnf|missing commands/, `${after.stdout}\n${after.stderr}`);
+}, { timeout: 30 * MINUTE });
