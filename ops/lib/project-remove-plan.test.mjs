@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseCommandLine } from "./nbs-plan.mjs";
 import { describeAction, formatPlan } from "./plan.mjs";
-import { parseVmBranches, planProjectRemove, recheckResult, runRemoveActions, vmBranchesScript } from "./project-remove-plan.mjs";
+import { parseUnpulled, parseVmBranches, planProjectRemove, recheckResult, runRemoveActions, unpulledScript, vmBranchesScript } from "./project-remove-plan.mjs";
 
 const SHA = (digit) => digit.repeat(40);
 const FILES = [
@@ -215,6 +215,35 @@ test("PRN-D17 (B1): a failed second check never reaches the destroy", () => {
   const result = runRemoveActions(plan({}).actions, (action) => (action.type === "recheckRemove" ? { ok: false, error: "second check: feat/x changed" } : (done.push(action.type), { ok: true })));
   assert.equal(result.ok, false);
   assert.deepEqual(done, ["pullLogs"]);
+});
+
+// Added after the risk review (new tests; the approved ones are unchanged).
+
+test("PRN-D17 (review B3): the VM is asked, read-only, which files pull-vm-logs would leave: over its cap, links, special files", () => {
+  const script = unpulledScript("shop");
+  for (const folder of [".agent-workflow/logs/", ".claude/projects/", "director/shop/"]) assert.ok(script.includes(`'${folder}'`), folder);
+  assert.match(script, /-size \+200M/);
+  assert.match(script, /! -type f ! -type d/);
+  assert.match(script, /echo end$/);
+  assert.doesNotMatch(script, /(^|[\s;&|({])(rm|mv|truncate)\s|-delete|-exec/m, "reads only");
+});
+
+test("PRN-D17 (review B3): its answer is read; a cut one or an unusual name is an error", () => {
+  assert.deepEqual(parseUnpulled("dotfiles noise\nnbs-unpulled-begin\n.claude/projects/x/big.jsonl\nend\n"), { ok: true, paths: [".claude/projects/x/big.jsonl"] });
+  assert.deepEqual(parseUnpulled("nbs-unpulled-begin\nend\n"), { ok: true, paths: [] });
+  assert.equal(parseUnpulled("nbs-unpulled-begin\n.claude/x\n").ok, false);
+  assert.equal(parseUnpulled(".claude/x\nend\n").ok, false, "no begin marker");
+  assert.equal(parseUnpulled("nbs-unpulled-begin\na\u001bb\nend\n").ok, false);
+});
+
+test("PRN-D17 (review B3): a file pull-vm-logs would leave refuses (raw logs are never deleted), as does a list not made", () => {
+  assert.match(stopsOf({ unpulled: { ok: true, paths: [".claude/projects/x/big.jsonl"] } }), /big\.jsonl.*by hand/s);
+  assert.match(stopsOf({ unpulled: { ok: false, error: "cut short" } }), /cut short/);
+  assert.deepEqual(plan({ unpulled: { ok: true, paths: [] } }).stops, []);
+});
+
+test("PRN-D17 (review m2): a checkout with no branch has nothing shown safe: refused", () => {
+  assert.match(stopsOf({ vm: parseVmBranches("end\n"), checks: [] }), /no branch/);
 });
 
 test("PRN-R11: every action is described for the dry run", () => {

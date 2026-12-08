@@ -7,7 +7,7 @@ import { usesWorkspaces, vmFiles, workspacePaths } from "./layout.mjs";
 import { LIBVIRT_URI, tool } from "./libvirt.mjs";
 import { observeDomain, probeVm, runInVm, vmAccess } from "./nbs-vm.mjs";
 import { freshStaging, stagingGit } from "./pr-io.mjs";
-import { parseVmBranches, vmBranchesScript } from "./project-remove-plan.mjs";
+import { parseUnpulled, parseVmBranches, unpulledScript, vmBranchesScript } from "./project-remove-plan.mjs";
 import { vmName } from "./vm-content.mjs";
 
 const VIRSH_TIMEOUT_MS = 120_000;
@@ -24,10 +24,10 @@ export const branchContained = (staging, name, sha) => {
   const head = stagingGit(staging, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
   if (head.error || head.status > 1) return { contained: null, error: gitError(head) };
   if (head.status === 1) return { contained: false }; // no such branch
-  // A tip staging doesn't have is not contained (merge-base would fail on it).
-  const known = stagingGit(staging, ["cat-file", "-e", `${sha}^{commit}`]);
-  if (known.error) return { contained: null, error: gitError(known) };
-  if (known.status !== 0) return { contained: false };
+  // A tip staging doesn't have is not contained (exit 1 with --quiet; merge-base would fail on it); 128 is git failing.
+  const known = stagingGit(staging, ["rev-parse", "--verify", "--quiet", `${sha}^{commit}`]);
+  if (known.error || known.status > 1) return { contained: null, error: gitError(known) }; // review m3: a fatal error is a check not made
+  if (known.status === 1) return { contained: false };
   const ancestor = stagingGit(staging, ["merge-base", "--is-ancestor", sha, ref]);
   if (ancestor.error || ancestor.status > 1) return { contained: null, error: gitError(ancestor) };
   return { contained: ancestor.status === 0 };
@@ -87,8 +87,10 @@ export const observeRemove = (config, project, { bundle, factoryUid }) => {
   if (!probe.ok) return { ...located, probe };
   const answer = runInVm(access, vmBranchesScript(project));
   const vm = answer.ok ? parseVmBranches(answer.stdout) : { ok: false, error: answer.error };
-  if (!vm.ok || !vm.checkout) return { ...located, probe, vm };
-  return { ...located, probe, vm, ...mailboxChecks(paths, vm.branches, { bundle, factoryUid }) };
+  const left = runInVm(access, unpulledScript(project));
+  const unpulled = left.ok ? parseUnpulled(left.stdout) : { ok: false, error: left.error };
+  if (!vm.ok || !vm.checkout) return { ...located, probe, vm, unpulled };
+  return { ...located, probe, vm, unpulled, ...mailboxChecks(paths, vm.branches, { bundle, factoryUid }) };
 };
 
 /** PRN-R11: one action on libvirt or the pool; {ok: true} or {ok: false, error}. */

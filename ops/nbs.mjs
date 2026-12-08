@@ -479,8 +479,14 @@ const removeWork = (config, project, { dryRun, hostName, host }) => {
   };
   const result = runRemoveActions(plan.actions, apply);
   if (!result.ok) {
+    // Review m4: a destroy that timed out may still have happened.
     const touched = result.done.includes("destroyDomain");
-    console.error(`Cannot continue: ${result.error}${touched ? `\nDone before the failure: ${result.done.join(", ")}; the VM is stopped, so a new run would refuse: finish by hand what the plan above lists after it` : "\nNothing was removed."}`);
+    const after = touched
+      ? `\nDone before the failure: ${result.done.join(", ")}; the VM is stopped, so a new run would refuse: finish by hand what the plan above lists after it`
+      : result.done.includes("recheckRemove")
+        ? `\nThe VM may have been stopped all the same: check virsh --connect qemu:///system domstate ${vmName(project)}; nothing else was removed.`
+        : "\nNothing was removed.";
+    console.error(`Cannot continue: ${result.error}${after}`);
     return 1;
   }
   say(`${vmName(project)} removed; its mailbox and archive are kept.`);

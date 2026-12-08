@@ -4,6 +4,8 @@
 // ops/lib/project-remove.mjs.
 import { vmFiles } from "./layout.mjs";
 import { branchesToPush } from "./nbs-vm-plan.mjs";
+import { MAX_FILE_SIZE, pullSources } from "./pull-logs-plan.mjs";
+import { shellQuote } from "./provision-vm-plan.mjs";
 import { emptyPlan } from "./plan.mjs";
 import { vmName } from "./vm-content.mjs";
 
@@ -18,28 +20,75 @@ const END = "end";
  */
 export const vmBranchesScript = (project) =>
   [
-    "cd ~ || exit 1",
+    // Run in the VM's login shell (bash -lic): whatever the dotfiles set (set -e, aliases, a git function) is undone.
+    "set +e",
+    "unalias -a 2>/dev/null",
+    // Read-only: git status takes no index lock and writes no refreshed index.
+    "export GIT_OPTIONAL_LOCKS=0",
+    // Every failure says why on stderr (runInVm reports its last line) and ends the script before the end marker.
+    `fail() { printf 'nbs-remove: %s\\n' "$1" >&2; exit 1; }`,
+    'cd ~ || fail "no home folder"',
     // The login shell's own output (dotfiles) comes before this line and is never read.
     `echo ${BEGIN}`,
     `if [ ! -d ${project}/.git ]; then echo no-checkout; echo ${END}; exit 0; fi`,
-    `git -C ${project} for-each-ref --format='branch %(objectname) %(refname)' refs/heads/ 2>&1 || exit 1`,
-    `trees=$(git -C ${project} worktree list --porcelain 2>&1) || exit 1`,
+    `command git -C ${project} for-each-ref --format='branch %(objectname) %(refname)' refs/heads/ 2>&1 || fail "the branches can't be listed"`,
+    `trees=$(command git -C ${project} worktree list --porcelain 2>&1) || fail "the worktrees can't be listed: $trees"`,
+    "count=0",
     `while IFS= read -r line; do`,
-    `  case "$line" in "worktree "*) tree=\${line#worktree } ;; *) continue ;; esac`,
-    `  changes=$(git -C "$tree" status --porcelain 2>&1) || exit 1`,
+    // Each known line of the porcelain list; anything else (a path cut by a newline) is a read not made.
+    `  case "$line" in`,
+    `    "worktree "*) tree=\${line#worktree }; count=$((count + 1)) ;;`,
+    `    "HEAD "*|"branch "*|detached|bare|locked|"locked "*|prunable|"prunable "*|"") continue ;;`,
+    `    *) fail "an unexpected line in the worktree list: $line" ;;`,
+    `  esac`,
+    // Untracked files whatever status.showUntrackedFiles says; submodules whatever their ignore settings say.
+    `  changes=$(command git -C "$tree" status --porcelain --untracked-files=all --ignore-submodules=none 2>&1) || fail "$tree can't be read: $changes"`,
     `  if [ -n "$changes" ]; then printf 'dirty %s\\n' "$tree"; fi`,
-    `  git -C "$tree" symbolic-ref -q HEAD >/dev/null 2>&1; attached=$?`,
+    `  command git -C "$tree" symbolic-ref -q HEAD >/dev/null 2>&1; attached=$?`,
     `  if [ "$attached" -eq 1 ]; then`,
-    `    sha=$(git -C "$tree" rev-parse --verify -q HEAD 2>&1) || exit 1`,
-    `    on=$(git -C "$tree" for-each-ref --contains "$sha" --count=1 --format=x refs/heads/ 2>&1) || exit 1`,
-    `    if [ "$on" = x ]; then where=on-branch; elif [ -z "$on" ]; then where=off-branch; else exit 1; fi`,
+    `    sha=$(command git -C "$tree" rev-parse --verify -q HEAD 2>&1) || fail "the detached HEAD of $tree can't be read: $sha"`,
+    `    on=$(command git -C "$tree" for-each-ref --contains "$sha" --count=1 --format=x refs/heads/ 2>&1) || fail "the branches holding $sha can't be listed: $on"`,
+    `    if [ "$on" = x ]; then where=on-branch; elif [ -z "$on" ]; then where=off-branch; else fail "an odd answer about $sha: $on"; fi`,
     `    printf 'detached %s %s %s\\n' "$tree" "$sha" "$where"`,
-    `  elif [ "$attached" -ne 0 ]; then exit 1; fi`,
-    `done <<< "$trees"`,
-    `stashed=$(git -C ${project} stash list 2>&1) || exit 1`,
+    `  elif [ "$attached" -ne 0 ]; then fail "the HEAD of $tree can't be read"; fi`,
+    // A here-string bash can't set up (no room for its temporary file) skips the loop: never read as "all clean".
+    `done <<< "$trees" || fail "the worktree list can't be read"`,
+    `[ "$count" -ge 1 ] || fail "the worktree list names no worktree"`,
+    `stashed=$(command git -C ${project} stash list 2>&1) || fail "the stashes can't be listed: $stashed"`,
     `if [ -n "$stashed" ]; then echo stash; fi`,
     `echo ${END}`,
   ].join("\n");
+
+const UNPULLED_BEGIN = "nbs-unpulled-begin";
+
+/**
+ * PRN-D17: the read-only script listing what pull-vm-logs would leave in the VM (it copies plain files up to its size
+ * cap, VM-D9): files over the cap, links and special files, in each folder it copies. A find that fails ends the
+ * script before the end marker.
+ */
+export const unpulledScript = (project) =>
+  [
+    "set +e",
+    "unalias -a 2>/dev/null",
+    "cd ~ || exit 1",
+    `echo ${UNPULLED_BEGIN}`,
+    `for folder in ${pullSources(project).map((source) => shellQuote(source.from)).join(" ")}; do`,
+    `  [ -e "$folder" ] || continue`,
+    `  command find "$folder" \\( -type f -size +${MAX_FILE_SIZE} \\) -print -o \\( ! -type f ! -type d \\) -print || exit 1`,
+    "done",
+    `echo ${END}`,
+  ].join("\n");
+
+/** PRN-D17: the answer to unpulledScript: {ok: true, paths} or {ok: false, error}; a cut answer is an error. */
+export const parseUnpulled = (text) => {
+  const all = String(text).split("\n");
+  const begin = all.lastIndexOf(UNPULLED_BEGIN);
+  const lines = all.slice(begin + 1).filter((line) => line !== "");
+  if (begin < 0 || lines.at(-1) !== END) return { ok: false, error: "the list of files pull-vm-logs leaves was cut short: a read failed there" };
+  const paths = lines.slice(0, -1);
+  if (paths.some((path) => !PRINTABLE.test(path))) return { ok: false, error: "a file pull-vm-logs leaves has a name with unusual characters" };
+  return { ok: true, paths };
+};
 
 const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 // A branch name passed to git on the host: plain characters; no `..`, `//`, `/.`; no leading `-`, `/` or `.`; no
@@ -125,12 +174,22 @@ const workStops = (project, vm, staging, checks) => {
   const unchecked = vm.branches.filter((branch) => ![true, false].includes(checkOf(branch)?.contained));
   const offBranch = vm.detached.filter((head) => !head.onBranch);
   return [
+    // Review m2: commits are looked for on branches; a checkout with none has nothing shown safe.
+    ...(vm.branches.length ? [] : [`the VM's checkout ~/${project} has no branch: nothing to compare with the mailbox, so nothing is removed`]),
     ...missingStops(missing),
     ...unchecked.map((branch) => `branch ${branch.name} (${shortSha(branch.sha)}) could not be checked${checkOf(branch)?.error ? `: ${checkOf(branch).error}` : ""}: nothing is removed on an unverified check`),
     ...(vm.dirty.length ? [`uncommitted work in the VM (PRN-D17): ${list(vm.dirty)}: commit and push it, or discard it, then run again`] : []),
     ...(vm.stash ? ["the VM's checkout has a stash (PRN-D17): apply, commit and push it, or drop it, then run again"] : []),
     ...(offBranch.length ? [`a detached HEAD on no branch in the VM (PRN-D17): ${list(offBranch.map((head) => `${head.tree} (${shortSha(head.sha)})`))}: put a branch on it and push it, then run again`] : []),
   ];
+};
+
+/** PRN-D17 (review B3): what pull-vm-logs would leave in the VM goes with the disk: refused (raw logs are never deleted). */
+const unpulledStops = (unpulled) => {
+  if (!unpulled.ok) return [`what pull-vm-logs would leave in the VM can't be listed (${unpulled.error}): nothing is removed on an unverified check`];
+  return unpulled.paths.length
+    ? [`pull-vm-logs leaves these in the VM (over ${MAX_FILE_SIZE}, links or special files), so they would go with the disk: ${list(unpulled.paths)}: copy them out by hand, or delete them if they are not needed, then run again`]
+    : [];
 };
 
 /** PRN-R11 (m4): only the VM's own five names in the pool are ever removed. */
@@ -156,7 +215,7 @@ export const planProjectRemove = (project, facts) => {
     return refuse([`${name} has no VM (its domain is gone), so its checkout can't be checked (PRN-R11, PRN-D13): if you are sure no work is left in its files, delete them by hand: ${list(facts.files.map((file) => file.path)) || "none found"}`]);
   if (facts.domainState !== "running") return refuse([stateStop(name, project, facts.domainState)]);
   const director = directorStops(project, facts.probe);
-  const stops = [...director, ...(facts.probe?.ok ? workStops(project, facts.vm, facts.staging, facts.checks) : []), ...fileStops(project, facts.pool, facts.files)];
+  const stops = [...director, ...(facts.probe?.ok ? workStops(project, facts.vm, facts.staging, facts.checks) : []), ...(facts.probe?.ok && facts.unpulled ? unpulledStops(facts.unpulled) : []), ...fileStops(project, facts.pool, facts.files)];
   if (stops.length) return refuse(stops);
   const count = facts.vm.branches.length;
   return {

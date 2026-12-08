@@ -10,12 +10,12 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, ftruncateSync, mkdirSync, mkdtempSync, openSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { workspacePaths } from "./layout.mjs";
 import { bundleBranches } from "./bundle-wrappers-io.mjs";
-import { parseVmBranches, vmBranchesScript } from "./project-remove-plan.mjs";
+import { parseUnpulled, parseVmBranches, unpulledScript, vmBranchesScript } from "./project-remove-plan.mjs";
 import { mailboxChecks } from "./project-remove.mjs";
 
 let scratch;
@@ -105,6 +105,47 @@ test("PRN-R11 (B3): a read that fails (a worktree's folder gone, a broken ref) n
   writeFileSync(join(broken.repo, ".git", "refs", "heads", "bad"), "not a commit id\n");
   const second = askVm(broken.home);
   assert.equal(parseVmBranches(second.stdout).ok, false, second.stdout);
+});
+
+// Added after the risk review (new tests; the approved ones are unchanged).
+
+test("PRN-R11 (review M1): in the VM's login shell (bash -lic) with hostile dotfiles (set -e, a git alias and function, noise), the same answer", () => {
+  const vm = vmHome();
+  writeFileSync(join(vm.home, ".bash_profile"), "set -e\ngit() { echo fake-git-function; }\nalias git='echo fake-git'\necho dotfiles noise\n");
+  git(vm.repo, "switch", "-q", "--detach", "main");
+  const tip = git(vm.repo, "rev-parse", "HEAD");
+  const answer = spawnSync("bash", ["-lic", vmBranchesScript("shop")], { encoding: "utf8", env: cleanEnv({ HOME: vm.home }), timeout: 30_000 });
+  const read = parseVmBranches(answer.stdout);
+  assert.equal(read.ok, true, `${answer.stdout}\n${answer.stderr}`);
+  assert.deepEqual(read.branches.map((branch) => branch.name), ["feat/x", "feat/y", "main"]);
+  assert.deepEqual(read.detached, [{ tree: vm.repo, sha: tip, onBranch: true }]);
+});
+
+test("PRN-R11 (review M2, M3): a worktree path with a newline is a read not made, and the reason reaches stderr", () => {
+  const vm = vmHome();
+  mkdirSync(join(vm.home, "a"));
+  git(join(vm.home, "a"), "init", "-q");
+  git(vm.repo, "worktree", "add", "-q", "-b", "feat/z", join(vm.home, "a\nb"));
+  const answer = askVm(vm.home);
+  assert.equal(parseVmBranches(answer.stdout).ok, false, answer.stdout);
+  assert.match(answer.stderr, /nbs-remove: an unexpected line in the worktree list/);
+});
+
+test("PRN-D17 (review B3): the files pull-vm-logs would leave, listed: a link and a file over the cap; none in a clean home", () => {
+  const home = join(scratch, `home-${count++}`);
+  const logs = join(home, ".agent-workflow", "logs", "shop");
+  const projects = join(home, ".claude", "projects", "x");
+  mkdirSync(logs, { recursive: true });
+  mkdirSync(projects, { recursive: true });
+  mkdirSync(join(home, "director", "shop"), { recursive: true });
+  writeFileSync(join(logs, "small.log"), "fine\n");
+  const ask = () => parseUnpulled(spawnSync("bash", ["-c", unpulledScript("shop")], { encoding: "utf8", env: cleanEnv({ HOME: home }), timeout: 30_000 }).stdout);
+  assert.deepEqual(ask(), { ok: true, paths: [] });
+  const big = openSync(join(projects, "big.jsonl"), "w");
+  ftruncateSync(big, 201 * 1024 * 1024); // sparse: no disk used
+  closeSync(big);
+  symlinkSync("/etc/hostname", join(home, "director", "shop", "link"));
+  assert.deepEqual(ask().paths.sort(), [".claude/projects/x/big.jsonl", "director/shop/link"]);
 });
 
 // --- The host's side (ADR-0015) ------------------------------------------------------------------------------------
