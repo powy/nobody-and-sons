@@ -267,8 +267,8 @@ step("LNX-R2 on Fedora: install-host plans the missing packages with dnf, under 
 }, { timeout: 30 * MINUTE });
 
 // LNX-S4b on Fedora: install-host plans libvirt's sockets, then (once libvirt answers) the network and filter config
-// packages with the daemons' restart; applied by hand as in LNX-S3 (LNX-D7), then the network is active and the filter
-// exists, which create-vm needs.
+// packages, the daemons' restart and the network's start; applied by hand as in LNX-S3 (LNX-D7). Then the network is
+// active and the filter exists, which create-vm needs, and install-host has nothing left of it.
 step("LNX-S4b on Fedora: install-host brings libvirt's sockets, default network and clean-traffic filter", () => {
   const first = dryRun();
   const enable = /^\s+\d+\. enable and start (.+)$/m.exec(first.stdout);
@@ -279,20 +279,24 @@ step("LNX-S4b on Fedora: install-host brings libvirt's sockets, default network 
   const install = /^\s+\d+\. install with dnf: (.+)$/m.exec(second.stdout);
   assert.ok(install, `no config packages in the plan:\n${second.stdout}`);
   assert.deepEqual(install[1].split(" ").sort(), ["libvirt-daemon-config-network", "libvirt-daemon-config-nwfilter"]);
-  assert.match(second.stdout, /^\s+\d+\. restart virtnetworkd\.service virtnwfilterd\.service if running/m);
-  assertRan(inVm(`sudo dnf install -y ${install[1]} && sudo systemctl try-restart virtnetworkd.service virtnwfilterd.service`, { timeout: 20 * MINUTE }), "the config packages");
+  const restart = /^\s+\d+\. restart (.+) if running/m.exec(second.stdout);
+  assert.ok(restart, second.stdout);
+  assert.match(second.stdout, /^\s+\d+\. start libvirt's network default/m);
+  assertRan(
+    inVm(`sudo dnf install -y ${install[1]} && sudo systemctl try-restart ${restart[1]} && sudo virsh --connect qemu:///system net-start default`, { timeout: 20 * MINUTE }),
+    "the config packages, the restart, the network",
+  );
   const third = dryRun();
-  assert.doesNotMatch(third.stdout, /install with dnf|enable and start|restart virtnetworkd/, third.stdout);
+  assert.doesNotMatch(third.stdout, /install with dnf|enable and start|if running|start libvirt's network/, third.stdout);
   const network = inVm("sudo virsh --connect qemu:///system net-info default");
   assert.match(network.stdout, /^Active:\s+yes$/m, `${network.stdout}\n${network.stderr}`);
   assertRan(inVm("sudo virsh --connect qemu:///system nwfilter-dumpxml clean-traffic"), "the clean-traffic filter");
 }, { timeout: 30 * MINUTE });
 
-// LNX-R3 on Fedora: the firewall's unit required by the separate daemons. libvirt's default network, its sockets and
-// nftables are set up by the test (LNX-S4b makes install-host do it).
+// LNX-R3 on Fedora: the firewall's unit required by the separate daemons. libvirt's default network and sockets come
+// from the LNX-S4b step before; nftables (vm-firewall's, not install-host's) is installed here.
 step("LNX-R3 on Fedora: vm-firewall's unit is ordered before and required by virtqemud and virtnetworkd, and loaded", () => {
-  assertRan(inVm("sudo dnf install -y libvirt-daemon-config-network libvirt-daemon-config-nwfilter nftables", { timeout: 20 * MINUTE }), "libvirt's network and nftables");
-  assertRan(inVm("sudo systemctl enable --now virtqemud.socket virtnetworkd.socket virtnwfilterd.socket && (sudo virsh --connect qemu:///system net-start default || true)"), "libvirt's sockets");
+  assertRan(inVm("sudo dnf install -y nftables", { timeout: 20 * MINUTE }), "nftables");
   const network = inVm("sudo virsh --connect qemu:///system net-info default");
   assert.match(network.stdout, /^Active:\s+yes$/m, `libvirt's default network isn't active:\n${network.stdout}\n${network.stderr}`);
   const profile = dryRun();
