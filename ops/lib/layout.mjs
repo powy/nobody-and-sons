@@ -66,3 +66,12 @@ export const LIBVIRT_URI = "qemu:///system";
 export const VM_KEYS_DIR = `${FACTORY_HOME}/vm-keys`;
 /** HRLY-D5: the public halves of those keys, readable by provision-vm (run as the user). */
 export const PUBLISHED_KEYS_DIR = "/etc/nbs/vm-keys";
+
+// WS-S1 red-test stubs.
+export const workspacePaths = () => ({});
+export const factoryPaths = () => ({});
+export const vmFiles = () => ({});
+export const baseImageFiles = () => ({});
+export const BASE_IMAGE_FILE = /$^/;
+export const BUILD_FILE = /$^/;
+export const isBaseImageFile = () => undefined;

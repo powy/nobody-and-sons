@@ -1,0 +1,75 @@
+// Unit tests of the layout (spec docs/specs/WS-workspaces.md, WS-R2, slice WS-S1: every path from layout.mjs,
+// today's values, no change of behaviour).
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+import { baseImageFiles, BASE_IMAGE_FILE, BUILD_FILE, factoryPaths, isBaseImageFile, vmFiles, workspacePaths } from "./layout.mjs";
+
+const config = { root: "/srv/nbs", libvirtPool: "nbs" };
+
+test("WS-R2, WS-S1: a project's paths, today's values", () => {
+  assert.deepEqual(workspacePaths(config, "shop"), {
+    mailbox: "/srv/nbs/shop.git",
+    logs: "/srv/nbs/archive/shop",
+    state: "/srv/nbs/archive/shop/state",
+    vmPool: "nbs",
+  });
+});
+
+test("WS-R2, WS-S1: the factory's own paths, today's values", () => {
+  assert.deepEqual(factoryPaths(config), {
+    imagesPool: "nbs",
+    hourlyLock: "/srv/nbs/hourly.lock",
+    index: "/srv/nbs/index",
+    toReview: "/srv/nbs/index/to-review.md",
+  });
+});
+
+test("WS-R2, WS-S1: a VM's files in its folder, today's names", () => {
+  assert.deepEqual(vmFiles("/var/lib/libvirt/images/nbs", "shop"), {
+    name: "nbs-shop",
+    disk: "/var/lib/libvirt/images/nbs/nbs-shop.qcow2",
+    seedDir: "/var/lib/libvirt/images/nbs/nbs-shop.seed",
+    seedIso: "/var/lib/libvirt/images/nbs/nbs-shop.seed.iso",
+    pushKey: "/var/lib/libvirt/images/nbs/nbs-shop.push.pub",
+    knownHosts: "/var/lib/libvirt/images/nbs/nbs-shop.known_hosts",
+  });
+});
+
+test("WS-R2, WS-S1: a base image build's files and names, today's", () => {
+  assert.deepEqual(baseImageFiles("/pool", "20261208T0200Z"), {
+    name: "nbs-base-20261208T0200Z",
+    image: "/pool/nbs-base-20261208T0200Z.qcow2",
+    manifest: "/pool/nbs-base-20261208T0200Z.json",
+    overlay: "/pool/nbs-base-20261208T0200Z.build.qcow2",
+    seedDir: "/pool/nbs-base-20261208T0200Z.seed",
+    seedIso: "/pool/nbs-base-20261208T0200Z.seed.iso",
+    consoleLog: "/pool/nbs-base-20261208T0200Z.console.log",
+    statusDisk: "/pool/nbs-base-20261208T0200Z.status.raw",
+  });
+  assert.equal(BASE_IMAGE_FILE.exec("nbs-base-20261208T0200Z.qcow2")[1], "20261208T0200Z");
+  assert.equal(BASE_IMAGE_FILE.test("nbs-base-20261208T0200Z.build.qcow2"), false);
+  assert.equal(BUILD_FILE.exec("nbs-base-20261208T0200Z.console.log")[1], "20261208T0200Z");
+  assert.equal(isBaseImageFile("nbs-base-x.qcow2"), true);
+  assert.equal(isBaseImageFile("nbs-shop.qcow2"), false);
+});
+
+// WS-R2's test: no file but layout.mjs builds a path of the layout by hand. The gate is WS-R2's one exception: it is
+// installed as a single file (node: imports only); it still builds its mailbox path until WS-S3 (WS-R7) passes it in.
+test("WS-R2: no script builds a layout path by hand", () => {
+  const ops = fileURLToPath(new URL("../", import.meta.url));
+  const files = (folder) =>
+    readdirSync(folder, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? files(join(folder, entry.name)) : entry.name.endsWith(".mjs") ? [join(folder, entry.name)] : []));
+  const scanned = files(ops).filter((path) => !/\.(test|integration|testhost)\.mjs$/.test(path) && !path.endsWith("/lib/layout.mjs") && !relative(ops, path).startsWith("gate/"));
+  assert.ok(scanned.length > 20, "the scripts were found");
+  const forbidden = ["development-buffer", "development-logs", "-vm-development", "-ws/", "nobody-and-sons-instance", "/archive/", "/srv/nbs", "nbs-base-", "}.git"];
+  const allowed = "https://project@github.com/${project.owner}/${project.repo}.git";
+  const found = scanned.flatMap((path) =>
+    readFileSync(path, "utf8")
+      .split("\n")
+      .flatMap((line, index) => forbidden.filter((text) => line.replace(allowed, "").includes(text)).map((text) => `${relative(ops, path)}:${index + 1}: ${text}`)),
+  );
+  assert.deepEqual(found, []);
+});
