@@ -4,56 +4,71 @@ import { STEPS } from "./nbs-steps.mjs";
 import { migrationReport, migrationSteps, migrationStops } from "./migrate-plan.mjs";
 
 // WS-R10, WS-S5b: migrate-workspaces, run as the user: its stops, its steps (root ones through sudo), its report.
-const config = { hostName: "box", root: "/srv/nbs", workspacesRoot: "/home/me/work", libvirtPool: "nbs", projects: [{ name: "shop" }, { name: "blog" }] };
+// The host names its pool (the VM files' move to the instance pool is WS-S5c).
+const config = { hostName: "box", root: "/srv/nbs", workspacesRoot: "/home/me/work", libvirtPool: "scald", projects: [{ name: "shop" }, { name: "blog" }] };
 const context = { repoDir: "/home/me/nbs", userNode: "/usr/bin/node", factoryNode: "/opt/nbs/node/bin/node", host: "box", dryRun: false, timerActive: true };
 const quiet = { uid: 1000, vmStates: { shop: "shut off", blog: null }, hourlyActive: false, poolLock: null };
+const node = "/opt/nbs/node/bin/node";
+const script = (name) => `/home/me/nbs/ops/${name}.mjs`;
 
-test("WS-R10: the steps: the hourly timer held, each project's move, install-host, each project's forced command, the timer started again", () => {
+test("WS-R10: the steps: the timer held, every project's move checked (a root dry run) before any moves, the moves, install-host (which starts the timer again), the forced commands rewritten", () => {
   const steps = migrationSteps(config, context);
   assert.deepEqual(
     steps.map((step) => [step.name, step.command, ...step.args]),
     [
       ["hold the hourly timer", "sudo", "systemctl", "stop", "nbs-hourly.timer"],
-      ["move-workspace", "sudo", "/opt/nbs/node/bin/node", "/home/me/nbs/ops/move-workspace.mjs", "shop", "--host", "box"],
-      ["move-workspace", "sudo", "/opt/nbs/node/bin/node", "/home/me/nbs/ops/move-workspace.mjs", "blog", "--host", "box"],
-      ["install-host", "sudo", "/opt/nbs/node/bin/node", "/home/me/nbs/ops/install-host.mjs", "--host", "box"],
-      ["authorize-vm", "sudo", "/opt/nbs/node/bin/node", "/home/me/nbs/ops/authorize-vm.mjs", "shop", "--host", "box"],
-      ["authorize-vm", "sudo", "/opt/nbs/node/bin/node", "/home/me/nbs/ops/authorize-vm.mjs", "blog", "--host", "box"],
-      ["start the hourly timer again", "sudo", "systemctl", "start", "nbs-hourly.timer"],
+      ["check move-workspace", "sudo", node, script("move-workspace"), "shop", "--host", "box", "--dry-run"],
+      ["check move-workspace", "sudo", node, script("move-workspace"), "blog", "--host", "box", "--dry-run"],
+      ["move-workspace", "sudo", node, script("move-workspace"), "shop", "--host", "box"],
+      ["move-workspace", "sudo", node, script("move-workspace"), "blog", "--host", "box"],
+      ["install-host", "sudo", node, script("install-host"), "--host", "box"],
+      ["rewrite-gate-keys", "sudo", node, script("rewrite-gate-keys"), "--host", "box"],
     ],
   );
   assert.deepEqual(STEPS["move-workspace"], { script: "move-workspace.mjs", root: true, takesHost: true });
+  assert.deepEqual(STEPS["rewrite-gate-keys"], { script: "rewrite-gate-keys.mjs", root: true, takesHost: true });
 });
 
-test("WS-R10: a dry run runs each script's own --dry-run as the user and leaves the timer alone; a stopped timer is never started", () => {
+test("WS-R10: a dry run runs each script's own --dry-run as the user, leaves the timer alone, skips the checks (the moves' dry runs are them)", () => {
   const dry = migrationSteps(config, { ...context, dryRun: true });
-  assert.deepEqual(dry.filter((step) => step.skip).map((step) => step.name), ["hold the hourly timer", "start the hourly timer again"]);
+  assert.deepEqual(dry.filter((step) => step.skip).map((step) => step.name), ["hold the hourly timer", "check move-workspace", "check move-workspace"]);
   assert.ok(dry.filter((step) => !step.skip).every((step) => step.command === "/usr/bin/node" && step.args.at(-1) === "--dry-run"));
-  const stopped = migrationSteps(config, { ...context, timerActive: false });
-  assert.equal(stopped.some((step) => /timer/.test(step.name)), false);
+  for (const options of [context, { ...context, dryRun: true }]) {
+    const stopped = migrationSteps(config, { ...options, timerActive: false });
+    assert.equal(stopped.some((step) => /timer/.test(step.name)), false, "a stopped timer is not held");
+  }
 });
 
-test("WS-R10: stops before any step: no setting, run as root, a VM not shut off or unknown, the hourly pass running or unknown, the pool's lock held", () => {
+test("WS-R10: stops before any step: no setting, run as root, the instance pool not yet holding the VMs, a VM not shut off or unknown, the hourly pass running or unknown, the pool's lock held or unread", () => {
   assert.deepEqual(migrationStops(config, quiet), []);
   const cases = [
     [{ ...config, workspacesRoot: undefined }, quiet, /workspaces\.root is not set/],
-    [config, { ...quiet, uid: 0 }, /as you, not as root/],
+    [config, { ...quiet, uid: 0 }, /migrate-workspaces runs as you, not as root/],
+    [{ ...config, libvirtPool: "nbs" }, quiet, /VM files' move into the instance pool.*WS-S5c.*names its pool/],
     [config, { ...quiet, vmStates: { shop: "running", blog: null } }, /VM nbs-shop is running: shut it down \(nbs stop shop\)/],
     [config, { ...quiet, vmStates: { shop: "unknown", blog: null } }, /VM nbs-shop's state can't be read/],
     [config, { ...quiet, hourlyActive: true }, /hourly pass is running/],
     [config, { ...quiet, hourlyActive: null }, /hourly pass's state can't be read/],
-    [config, { ...quiet, poolLock: { what: "prune", pid: 4242, started: "2026-12-08T08:00:00Z" } }, /pool.*locked by prune \(pid 4242/],
-    [config, { ...quiet, poolLock: "unknown" }, /pool's lock can't be read/],
+    [config, { ...quiet, poolLock: { what: "prune", pid: 4242, started: "2026-12-08T08:00:00Z" } }, /pool scald is locked by prune \(pid 4242/],
+    [config, { ...quiet, poolLock: "unknown" }, /pool scald's lock can't be read/],
   ];
   for (const [conf, facts, reason] of cases) assert.match(migrationStops(conf, facts).join("\n"), reason);
 });
 
-test("WS-R10: the report says what is left to the user: provision-vm for each VM before its director resumes, the old copies and paths.root", () => {
-  const report = migrationReport(config, { ok: true }).join("\n");
+test("WS-R10: the report: provision-vm for each VM before its director resumes, the old copies and paths.root left, a left-behind copy", () => {
+  const report = migrationReport(config, { ok: true, failed: null, held: true }).join("\n");
   assert.match(report, /node ops\/provision-vm\.mjs shop.*before its director resumes/);
   assert.match(report, /node ops\/provision-vm\.mjs blog/);
   assert.match(report, /\/srv\/nbs is left \(factory's\).*remove it yourself/);
   assert.match(report, /a copy left behind.*makes a later run stop.*remove it first/);
-  const failed = migrationReport(config, { ok: false, timerHeld: true }).join("\n");
-  assert.match(failed, /hourly timer is still held.*sudo systemctl start nbs-hourly\.timer/);
+  assert.doesNotMatch(report, /timer/);
+});
+
+test("WS-R10: after a failure, the timer: still held before install-host, maybe held at install-host, started after it", () => {
+  for (const failed of ["check move-workspace", "move-workspace"]) {
+    assert.match(migrationReport(config, { ok: false, failed, held: true }).join("\n"), /hourly timer is still held.*sudo systemctl start nbs-hourly\.timer/, failed);
+  }
+  assert.match(migrationReport(config, { ok: false, failed: "install-host", held: true }).join("\n"), /hourly timer may still be held: check systemctl is-active nbs-hourly\.timer/);
+  assert.doesNotMatch(migrationReport(config, { ok: false, failed: "rewrite-gate-keys", held: true }).join("\n"), /timer/);
+  assert.doesNotMatch(migrationReport(config, { ok: false, failed: "move-workspace", held: false }).join("\n"), /timer/);
 });
