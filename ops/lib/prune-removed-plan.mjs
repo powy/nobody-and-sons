@@ -11,6 +11,11 @@ const VM_FILE = /^(nbs-[a-z][a-z0-9-]*)\.(qcow2|seed|seed\.iso|push\.pub|known_h
 
 const vmOf = (name) => (isBaseImageFile(name) ? null : (name.match(VM_FILE)?.[1] ?? null));
 
+/** True when the name is a project VM's file (PRN-D13): what the observer measures. */
+export const isVmFileName = (name) => vmOf(name) !== null;
+
+const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+
 const ago = (days) => (days === 0 ? "today" : days === 1 ? "1 day ago" : `${days} days ago`);
 
 /**
@@ -51,7 +56,7 @@ export const planRemovedVms = (facts, { projects, now }) => {
     notes: [
       ...removed.map(
         (vm) =>
-          `kept removed VM ${vm.vm}: ${vm.files.length} files, ${gib(vm.bytes)}, last changed ${ago(vm.ageDays)}: kept until you remove it (prune never deletes a VM disk; nbs project remove does, PRN-R11)`,
+          `kept removed VM ${vm.vm}: ${count(vm.files.length, "file")}, ${gib(vm.bytes)}, last changed ${ago(vm.ageDays)}: kept until you remove it (prune never deletes a VM disk, PRN-R11; nbs project remove can't check a VM whose domain is gone: delete these files by hand once you are sure no work is left in them)`,
       ),
       ...stillDefined.map((vm) => `${vm}: its project is not in the host config, but libvirt still defines or uses it: not a removed VM`),
     ],

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Prunes the factory's disks by the keep rules of the config's `prune` section (spec docs/specs/PRN-pruning.md).
-// Targets: base-images (IMG-R17 with prune.baseImages.keepNewest), ui-runs (PRN-R5), removed-vms (PRN-R6, reported only) and ui-runs (the interface's run logs, PRN-R5). A
+// Targets: base-images (IMG-R17 with prune.baseImages.keepNewest), ui-runs (the interface's run logs, PRN-R5),
+// removed-vms (PRN-R6, reported only). A
 // target that can't be read safely is not pruned and fails the run; the others go on (PRN-D6). Runs as you, through
 // libvirt (group libvirt), like build-base-image. A real run that prunes base images holds the pool's lock (PRN-R3,
 // PRN-D12); a dry run changes nothing and takes no lock (PRN-D4). Each run writes its report to
@@ -79,8 +80,8 @@ const removedVms = (config, forbiddenDirs) => {
   const folder = real(poolPath);
   try {
     const plan = planRemovedVms(observeRemovedVms(folder), { projects: config.projects.map((project) => project.name), now: new Date() });
-    // Nothing to remove: no folder is allowed (PRN-R10), so any removal would be refused.
-    return { target: "removed-vms", plan, allowedDirs: [], forbiddenDirs };
+    // Nothing to remove: no folder is allowed (PRN-R10), so any removal would be refused; the pool is only observed.
+    return { target: "removed-vms", plan, allowedDirs: [], observedDirs: [folder], forbiddenDirs };
   } catch (error) {
     return { target: "removed-vms", plan: notReadable(`cannot read the pool folder ${folder}: ${firstLine(error)}`), allowedDirs: [], forbiddenDirs };
   }
@@ -159,7 +160,8 @@ const main = async () => {
   const plan = composePrune(results);
   console.log(formatPlan(`prune: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
   const { done, applyError } = await applyUnlessDry(commandLine.dryRun, plan.actions);
-  const disks = results.flatMap((result) => result.allowedDirs).flatMap(diskUse);
+  // PRN-R7: each folder a target touched, once (removed-vms only observes the pool).
+  const disks = [...new Set(results.flatMap((result) => [...result.allowedDirs, ...(result.observedDirs ?? [])]))].flatMap(diskUse);
   const report = pruneReport({ at: new Date(), dryRun: commandLine.dryRun, results, done, applyError, disks });
   return saveReport(report) ?? (report.failed ? 1 : 0);
 };
