@@ -88,7 +88,7 @@ Goal 5c of the director run (user, 2026-12-08 and 2026-12-09). It settles the `d
     - IMG-R14: a changed rule or skill now reaches existing VMs at their next `provision-vm`, without a new image.
   - **Unchanged:** the managed settings and VM-R15's trust stay as they are.
   - **Retired with VM-R11's env-guard check:** its `removeBlockReads` step. `~/.claude/settings.json` is the kit's (AGC-R6), so only the kit step changes it, and never while the director runs.
-  - **Where the kit is staged:** the agent's `~/.local/share/nbs/agent-kit`, a mirror of the host's `kit/agent-setup` (rsync with `--delete`); the image's root-owned `/opt/nbs/kit` stays as it was built. The staged copy is current when its tree hash (each file's `sha256sum` line, sorted in C order, hashed) equals the host's.
+  - **Where the kit is staged:** the agent's `~/.local/share/nbs/agent-kit`, a mirror of the host's `kit/agent-setup` (rsync with `--delete`); the image's root-owned `/opt/nbs/kit` stays as it was built. It is the host checkout's folder as it is on disk, as for the project kit (VM-R7): the host runs what the user merged and pulled, and a local change there is theirs. The staged copy is current when its tree hash (each file's `sha256sum` line, sorted in C order, hashed) equals the host's.
 - AGC-R9: **The director runs each role with its model and effort.**
   - **Where they are set:** the director loop and the interactive launcher (`nbs-director`) pass `--model` and `--effort` on every `claude` command they start.
   - **The values:** they come from the director's `settings.json` (DIR-D9: an unknown key is still refused).

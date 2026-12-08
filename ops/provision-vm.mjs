@@ -8,7 +8,7 @@
 // Everything the VM prints is made printable before it reaches your terminal or the log (VM-D16).
 //
 // Usage: node ops/provision-vm.mjs <project> [--host <name>] [--dry-run]
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -25,6 +25,9 @@ import {
   REQUIRED_TOOLS,
   claudeAnswered,
   claudeNeedsLogin,
+  DIRECTOR_RUNNING_EXIT,
+  agentKitHash,
+  copyAgentKitArgs,
   copyKitArgs,
   loginShell,
   parseProbe,
@@ -40,6 +43,17 @@ const USAGE = "Usage: node ops/provision-vm.mjs <project> [--host <name>] [--dry
 const FAILURE_HINT = "Nothing is undone. Fix the cause and run again: the steps already done are skipped.";
 const USER_KEY = join(homedir(), ".ssh", "id_ed25519.pub");
 const KIT_DIR = fileURLToPath(new URL("../kit/project-kit", import.meta.url));
+/** AGC-R8: the factory's agent kit, staged in each VM. */
+const AGENT_KIT_DIR = fileURLToPath(new URL("../kit/agent-setup", import.meta.url));
+
+/** AGC-R8: the agent kit's regular files (what rsync copies), relative paths with /. */
+const agentKitFiles = (root) =>
+  readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => {
+      const path = join(entry.parentPath, entry.name);
+      return { path: path.slice(root.length + 1).split("\\").join("/"), content: readFileSync(path) };
+    });
 
 const parseCommandLine = (args) => {
   try {
@@ -102,6 +116,8 @@ const observe = (config, commandLine) => {
     hostAddress: quietly(() => parseNetworkAddress(virsh("net-dumpxml", "default")), null),
     hostKey: quietly(() => readFileSync(HOST_KEY_FILE, "utf8"), null),
     kitDir: KIT_DIR,
+    agentKitDir: AGENT_KIT_DIR,
+    agentKitHash: agentKitHash(agentKitFiles(AGENT_KIT_DIR)),
     publishedLogKeys: publishedLogKeys(commandLine.project),
   };
   if (reachChecks(config, facts).length) return { ...facts, probe: null, probeError: null };
@@ -141,6 +157,19 @@ const applyAction = async (action, logFile) => {
     case "copyKit": {
       const { status } = await streamed("rsync", copyKitArgs(action), action, logFile);
       if (status !== 0) throw new Error(`rsync failed (exit ${status})`);
+      return "done";
+    }
+    case "copyAgentKit": {
+      const { status } = await streamed("rsync", copyAgentKitArgs(action), action, logFile);
+      if (status !== 0) throw new Error(`rsync failed (exit ${status})`);
+      return "done";
+    }
+    case "bringAgentKit": {
+      const { status } = await inVm(action, logFile);
+      if (status === DIRECTOR_RUNNING_EXIT) {
+        throw new Error(`the director runs in ${action.name} (tmux session ${action.session}): no agent file changed; what would change is listed above. End the session (in the VM: tmux kill-session -t ${action.session}), then run provision-vm again (AGC-R8)`);
+      }
+      if (status !== 0) throw new Error(`bringAgentKit failed in ${action.name} (exit ${status})`);
       return "done";
     }
     case "checkClaude":

@@ -19,7 +19,7 @@ import { appendFileSync, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSy
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
-import { KIT_SKILLS_FILE, VM_PROFILE_MARK, kitTomlPresent, vmClaudeSettings, vmInstructions, agentFiles, allSkillsFolders, backupPath, crossDeviceMoves, desiredLinks, droppedSkills, kitSkillsText, linkAction, parseAgent, staleSkillLinks, uniquePath } from "./lib/install-plan.mjs";
+import { KIT_SKILLS_FILE, VM_PROFILE_MARK, kitTomlPresent, vmClaudeSettings, vmInstructions, agentFiles, allSkillsFolders, backupPath, crossDeviceMoves, desiredLinks, droppedSkills, kitSkillsText, linkAction, parseAgent, staleSkillLinks, uniquePath, FACTORY_NODE, withHookNode } from "./lib/install-plan.mjs";
 
 const pkg = dirname(fileURLToPath(import.meta.url));
 const core = join(pkg, "core");
@@ -225,7 +225,8 @@ const targets = {
   claude: {
     configs: [[join(home, ".claude", "settings.json"), adapter("claude", "settings.json")]],
     // AGC-R6: in a VM the settings are the kit's (owned), in their VM form.
-    vmOwned: () => [[join(home, ".claude", "settings.json"), `${JSON.stringify(vmClaudeSettings(JSON.parse(adapter("claude", "settings.json"))), null, 2)}\n`]],
+    // AGC-D11: its hooks run by the factory's Node, never the PATH's.
+    vmOwned: () => [[join(home, ".claude", "settings.json"), `${JSON.stringify(withHookNode(vmClaudeSettings(JSON.parse(adapter("claude", "settings.json"))), FACTORY_NODE), null, 2)}\n`]],
     owned: [],
     steps: [
       "Restart Claude Code. On first use, check that the session log (~/.agent-workflow/logs/<repo>/sessions/) records prompts and replies.",
@@ -241,7 +242,7 @@ const targets = {
     // AGC-R6, AGC-Q8: in a VM, the kit's hooks and its interactive defaults, owned (Codex isn't run unattended).
     // config.toml is current when its top level has the kit's settings: what Codex adds (trusted projects) stays.
     vmOwned: () => [
-      [join(codexHome, "hooks.json"), adapter("codex", "hooks.json")],
+      [join(codexHome, "hooks.json"), `${JSON.stringify(withHookNode(JSON.parse(adapter("codex", "hooks.json")), FACTORY_NODE), null, 2)}\n`],
       [join(codexHome, "config.toml"), adapter("codex", "config-suggested.toml"), (text) => kitTomlPresent(text, adapter("codex", "config-suggested.toml"))],
     ],
     vmSteps: [
