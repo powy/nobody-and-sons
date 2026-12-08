@@ -5,7 +5,7 @@
 //
 // Usage: node ops/nbs.mjs <command> [--host <name>] [--dry-run]   (node ops/nbs.mjs --help)
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { closeSync, existsSync, openSync, readSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
@@ -36,6 +36,8 @@ import { applyPlan, readAccounts } from "./lib/host.mjs";
 import { WRAPPERS } from "./lib/bundle-wrappers.mjs";
 import { runPr } from "./lib/pr-io.mjs";
 import { printable } from "./lib/pr-plan.mjs";
+import { runBatch } from "./lib/pr-batch-io.mjs";
+import { approved, terminalRefusal } from "./lib/pr-batch-plan.mjs";
 import { listBranches } from "./lib/pr-merged-io.mjs";
 import { runSync } from "./lib/pr-sync-io.mjs";
 import { takeWords } from "./lib/pr-sync-plan.mjs";
@@ -353,7 +355,7 @@ const main = async () => {
       console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
       return 1;
     }
-    return commandLine.sync ? syncWork(loaded.config, found.project.name, dryRun) : prWork(loaded.config, found.project.name, commandLine.branch, dryRun);
+    return commandLine.sync ? syncWork(loaded.config, found.project.name, dryRun) : prWork(loaded.config, found.project.name, commandLine.branches, dryRun);
   }
   if (["start", "stop", "director"].includes(commandLine.command)) {
     const found = declaredProject(loaded.config, commandLine.target);
@@ -394,15 +396,42 @@ const bundleAsFactory = (project) => () => {
   return asFactory(words);
 };
 
-const prWork = (config, project, branch, dryRun) => {
+/**
+ * PRM-D15: the batch shown and the one question asked on the terminal itself (/dev/tty: never a pipe, never a script);
+ * only "yes" or "y" approves. No terminal: not approved.
+ */
+const askOnTerminal = (lines) => {
+  let tty;
+  try {
+    tty = openSync("/dev/tty", "r+");
+  } catch {
+    console.error(terminalRefusal(false));
+    return false;
+  }
+  try {
+    writeSync(tty, `${lines.join("\n")} `);
+    const buffer = Buffer.alloc(256);
+    let answer = "";
+    while (!answer.includes("\n")) {
+      const read = readSync(tty, buffer, 0, buffer.length, null);
+      if (read === 0) break;
+      answer += buffer.toString("utf8", 0, read);
+    }
+    return approved(answer.split("\n")[0]);
+  } finally {
+    closeSync(tty);
+  }
+};
+
+const prWork = (config, project, branches, dryRun) => {
   const bundle = bundleAsFactory(project);
   const factoryUid = readAccounts().uid(FACTORY);
   if (factoryUid === undefined && !dryRun) {
     console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
     return 1;
   }
-  say(`nbs pr ${project} ${branch}${dryRun ? " (dry run: nothing is changed)" : ""}`);
-  const result = runPr(config, project, branch, { dryRun, bundle, factoryUid, gh: "gh", say });
+  say(`nbs pr ${project} ${branches.join(" ")}${dryRun ? " (dry run: nothing is changed)" : ""}`);
+  const result = runBatch(config, project, branches, { dryRun, bundle, factoryUid, gh: "gh", confirm: askOnTerminal, say });
   if (!result.ok) console.error(`Cannot continue: ${result.error}`);
   return result.ok ? 0 : 1;
 };

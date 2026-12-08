@@ -51,7 +51,7 @@ export const stagingUpdates = (bundleRefs, stagingRefs) => {
 };
 
 /** PRM-R2: gh pr create, its body read from stdin. */
-export const ghCreateWords = (branch, title) => ["gh", "pr", "create", "--base", "main", "--head", branch, "--title", title, "--body-file", "-"];
+export const ghCreateWords = (branch, title, base = "main") => ["gh", "pr", "create", "--base", base, "--head", branch, "--title", title, "--body-file", "-"];
 
 /** The push of the branch to GitHub: fast-forward only, never forced. */
 export const pushWords = (branch) => ["git", "push", "origin", `refs/heads/${branch}:refs/heads/${branch}`];

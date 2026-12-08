@@ -1,0 +1,60 @@
+// nbs pr with a batch of branches (spec docs/specs/PRM-pr-and-meetings.md, PRM-D15, by: user, 2026-12-08; PRM-D16):
+// each branch's base and the order, and the lines shown before the one approval. Pure.
+
+/**
+ * PRM-D16: the base of each branch (the nearest branch of the batch its tip descends from, else main) and the order
+ * (bases first, otherwise as given). A branch built on a mailbox branch left out of the batch: {error}.
+ * @param {Array<{name: string, ancestors: string[], outside?: string[]}>} branches ancestors: the batch's branches its
+ *   tip strictly descends from (none of them in main); outside: such branches of the mailbox not in the batch
+ */
+export const batchOrder = (branches) => {
+  const leftOut = branches.find((branch) => branch.outside?.length);
+  if (leftOut) {
+    const names = leftOut.outside.join(", ");
+    return { error: `${leftOut.name} is built on ${names}, not in the batch: add ${names} to it (its PR goes first), then run again; if ${names} is merged on GitHub already, run nbs pr <project> --sync first` };
+  }
+  const same = branches.find((branch) => branch.ancestors.some((name) => branches.find((other) => other.name === name)?.ancestors.includes(branch.name)));
+  if (same) {
+    const other = same.ancestors.find((name) => branches.find((candidate) => candidate.name === name)?.ancestors.includes(same.name));
+    return { error: `${same.name} and ${other} are at the same commit: send one of them` };
+  }
+  const byName = new Map(branches.map((branch) => [branch.name, branch]));
+  // The nearest ancestor is the one that itself descends from all the others: the one with the most ancestors.
+  const baseOf = (branch) => branch.ancestors.map((name) => byName.get(name)).sort((a, b) => b.ancestors.length - a.ancestors.length)[0]?.name ?? "main";
+  // The ancestors must be one chain (each built on the next): else there is no single base.
+  const forked = branches.find((branch) => {
+    const nearest = byName.get(baseOf(branch));
+    return nearest && branch.ancestors.some((name) => name !== nearest.name && !nearest.ancestors.includes(name));
+  });
+  if (forked) return { error: `${forked.name} is built on ${forked.ancestors.join(" and ")}, neither built on the other: no single base for its PR; send them apart` };
+  const placed = new Set();
+  const order = [];
+  while (order.length < branches.length) {
+    const next = branches.find((branch) => !placed.has(branch.name) && branch.ancestors.every((name) => placed.has(name)));
+    placed.add(next.name);
+    order.push({ name: next.name, base: baseOf(next) });
+  }
+  return { order };
+};
+
+/**
+ * PRM-D15: the lines shown before the one question: every branch to send, numbered in order, with its base and title;
+ * those already in main; the question last (the only line ending with "?").
+ * @param {Array<{name: string, base?: string, title?: string, nothing?: boolean}>} entries in order
+ */
+export const approvalLines = (project, entries) => {
+  const sending = entries.filter((entry) => !entry.nothing);
+  const count = `${sending.length} branch${sending.length === 1 ? "" : "es"}`;
+  return [
+    `nbs pr ${project}: to GitHub, in this order (each pushed, then its PR opened against its base, or its open PR updated):`,
+    ...sending.map((entry, index) => `  ${index + 1}. ${entry.name} → ${entry.base}: ${entry.title}`),
+    ...entries.filter((entry) => entry.nothing).map((entry) => `  ${entry.name}: already in main, nothing to send`),
+    `Push these ${count} to GitHub and open their PRs, yes or no?`,
+  ];
+};
+
+/** PRM-D15: the user's answer: only y or yes approves (spaces and case ignored). */
+export const approved = (answer) => typeof answer === "string" && /^(y|yes)$/i.test(answer.trim());
+
+/** PRM-D15: no terminal to ask on: not approved, said so; null with one. */
+export const terminalRefusal = (hasTerminal) => (hasTerminal ? null : "nbs pr asks its approval on a terminal: none here, so nothing was pushed");

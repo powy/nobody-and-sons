@@ -100,9 +100,10 @@ export const ghList = (config, project, gh, args) => {
  * PRM-R2, PRM-D12: the branch's commits (oldest first) and the reports it adds, from the staging repo, counted from the
  * mailbox's main (the only main the branch can have merged): a stale origin/main in the checkout changes nothing.
  */
-const branchContent = (staging, branch) => {
+const branchContent = (staging, branch, base = "main") => {
   const hasMain = inStaging(staging, ["rev-parse", "--verify", "--quiet", "refs/heads/main"]).status === 0;
-  const logged = inStaging(staging, ["log", "--no-show-signature", "--reverse", "--format=%P%x09%s", `refs/heads/${branch}`, ...(hasMain ? ["--not", "refs/heads/main"] : [])]);
+  const not = [...(hasMain ? ["refs/heads/main"] : []), ...(base !== "main" ? [`refs/heads/${base}`] : [])];
+  const logged = inStaging(staging, ["log", "--no-show-signature", "--reverse", "--format=%P%x09%s", `refs/heads/${branch}`, ...(not.length ? ["--not", ...not] : [])]);
   if (logged.status !== 0) throw new Error(`the branch's commits can't be read: ${failed(logged)}`);
   const commits = logged.stdout
     .split("\n")
@@ -113,7 +114,7 @@ const branchContent = (staging, branch) => {
     });
   if (!hasMain) return { commits, reports: [] };
   // -z: names as they are (no quoting of accented names); each report read whole, or the run stops (review).
-  const listed = inStaging(staging, ["diff", "-z", "--name-only", "--diff-filter=A", `refs/heads/main...refs/heads/${branch}`, "--", "docs/reports/"]);
+  const listed = inStaging(staging, ["diff", "-z", "--name-only", "--diff-filter=A", `refs/heads/${base}...refs/heads/${branch}`, "--", "docs/reports/"]);
   if (listed.status !== 0) throw new Error(`the branch's reports can't be read: ${failed(listed)}`);
   const reports = listed.stdout
     .split("\0")
@@ -130,10 +131,10 @@ const branchContent = (staging, branch) => {
  * PRM-R1: nbs pr. Options: dryRun; bundle() asks factory for branches.bundle ({ok, error}); factoryUid; gh (the gh
  * command); say (one line to the user). Returns {ok, error?}.
  */
-export const runPr = (config, project, branch, { dryRun, bundle, factoryUid, gh, say: sayRaw }) => {
+export const runPr = (config, project, branch, { dryRun, bundle, factoryUid, gh, base = "main", say: sayRaw }) => {
   // Review: everything printed may carry text from the mailbox: its control characters made visible.
   const say = (line) => sayRaw(printable(line));
-  const result = prRun(config, project, branch, { dryRun, bundle, factoryUid, gh, say });
+  const result = prRun(config, project, branch, { dryRun, bundle, factoryUid, gh, base, say });
   return result.ok ? result : { ok: false, error: printable(result.error) };
 };
 
@@ -151,7 +152,7 @@ const mergedTitle = (config, project, branch, { gh, staging }) => {
   return continuedTitle(merged.title);
 };
 
-const prRun = (config, project, branch, { dryRun, bundle, factoryUid, gh, say }) => {
+const prRun = (config, project, branch, { dryRun, bundle, factoryUid, gh, base, say }) => {
   if (!usesWorkspaces(config)) return stop("nbs pr needs workspaces.root: the bundles live in the workspaces (ADR-0015, PRM-D12)");
   const refusal = branchRefusal(branch);
   if (refusal) return stop(refusal);
@@ -175,29 +176,49 @@ const prRun = (config, project, branch, { dryRun, bundle, factoryUid, gh, say })
     say(`${branch}'s tip is already in main: nothing new to send`);
     return { ok: true };
   }
+  const titled = branchTitle(config, project, branch, { base, gh });
+  if (titled.error) return stop(titled.error);
+  const { title, content } = titled;
+  const head = run("git", ["symbolic-ref", "--quiet", "HEAD"], { cwd: checkout }).stdout.trim();
+  if (head === `refs/heads/${branch}`) return stop(`${branch} is checked out in ${checkout}: switch to another branch, then run again`);
+  return sendBranch(config, project, branch, { base, gh, say, title, content });
+};
+
+/**
+ * PRM-R2, PRM-D14, PRM-D16: a branch's title and content, from the staging repo, counted from its base: {title,
+ * content}, or {error} (no title: the lines to finish by hand). Shared with the batch, which reads them before asking.
+ */
+export const branchTitle = (config, project, branch, { base = "main", gh }) => {
+  const paths = workspacePaths(config, project);
+  const checkout = checkoutPath(config, project);
   let content;
   try {
-    content = branchContent(paths.staging, branch);
+    content = branchContent(paths.staging, branch, base);
   } catch (error) {
-    return stop(error.message);
+    return { error: error.message };
   }
   const continued = prTitle(branch, content.commits) ? null : mergedTitle(config, project, branch, { gh, staging: paths.staging });
-  if (continued?.error) return stop(continued.error);
+  if (continued?.error) return { error: continued.error };
   const title = prTitle(branch, content.commits) ?? continued;
   const badTitle = title && titleRefusal(title);
-  if (badTitle) return stop(`${badTitle}: nothing was pushed; fix the commit's subject in the VM`);
+  if (badTitle) return { error: `${branch}: ${badTitle}: nothing was pushed; fix the commit's subject in the VM` };
   if (!title) {
-    return stop(
-      [
+    return {
+      error: [
         `${branch} has no commit titled "${branch.split("/")[0]}(<scope>): …" (PRM-R2): nothing was pushed. To finish by hand, in ${checkout}:`,
         `  ${shellLine(["git", "fetch", paths.staging, `refs/heads/${branch}:refs/heads/${branch}`])}`,
         `  ${shellLine(pushWords(branch))}`,
-        `  ${shellLine(ghCreateWords(branch, "<type>(<scope>): <title>").slice(0, -2))} --body "…"`,
+        `  ${shellLine(ghCreateWords(branch, "<type>(<scope>): <title>", base).slice(0, -2))} --body "…"`,
       ].join("\n"),
-    );
+    };
   }
-  const head = run("git", ["symbolic-ref", "--quiet", "HEAD"], { cwd: checkout }).stdout.trim();
-  if (head === `refs/heads/${branch}`) return stop(`${branch} is checked out in ${checkout}: switch to another branch, then run again`);
+  return { title, content };
+};
+
+/** PRM-R1: the branch into the checkout, pushed, its PR opened against its base (or the open one said). */
+const sendBranch = (config, project, branch, { base, gh, say, title, content }) => {
+  const paths = workspacePaths(config, project);
+  const checkout = checkoutPath(config, project);
   const fetched = run("git", ["-c", "transfer.fsckObjects=true", "-c", "fetch.fsckObjects=true", "fetch", "--no-tags", "--no-recurse-submodules", paths.staging, `refs/heads/${branch}:refs/heads/${branch}`], { cwd: checkout });
   if (fetched.status !== 0) {
     const why = failed(fetched);
@@ -223,7 +244,7 @@ const prRun = (config, project, branch, { dryRun, bundle, factoryUid, gh, say })
     say(`a PR is already open for ${branch}: ${open.map((pr) => pr.url).join(", ")} (it has the pushed commits)`);
     return { ok: true };
   }
-  const words = ghCreateWords(branch, title);
+  const words = ghCreateWords(branch, title, base);
   say(`+ ${shellLine(words)}`);
   const created = run(gh, words.slice(1), { cwd: checkout, input: fitBody(prBody(content)), env: ghEnv });
   if (created.status !== 0) return stop(`gh pr create failed: ${failed(created)}`);
