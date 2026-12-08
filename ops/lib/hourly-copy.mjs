@@ -2,6 +2,7 @@
 // project VM, through factory's own key and the VM's nbs-log-serve, into the project's archive. Pure; hourly-pass.mjs
 // observes and runs it.
 import { LOG_MODULES } from "./log-serve.mjs";
+import { copiedGitConfigNote, receiverFilterArgs } from "./copy-filters.mjs";
 import { historyDir, MAX_FILE_SIZE, MIN_FREE_BYTES } from "./pull-logs-plan.mjs";
 import { logKeySshArgs } from "./vm-log-key-plan.mjs";
 import { vmName } from "./vm-content.mjs";
@@ -75,6 +76,8 @@ export const copyArgs = ({ address, keys, module, dest, stamp }) => [
   "--no-inc-recursive",
   // Files skipped for their size are named (as pull-vm-logs does), nothing else.
   "--info=skip1",
+  // VM-Q8: git's command-bearing files never reach the host.
+  ...receiverFilterArgs({ directorRepo: module.to === "state" }),
   "--rsh",
   ["ssh", ...logKeySshArgs(keys)].join(" "),
   `agent@${address}::${module.module}/`,
@@ -114,7 +117,7 @@ const stateError = (domain) => (typeof domain === "object" && domain !== null ? 
  * minFreeBytes: below it nothing is copied (tests only change it).
  * @param {{project: string, archive: string, stamp: string, minFreeBytes?: number, keys: {key: string, knownHostsFile: string}, facts: {domain:
  *   "running"|"off"|"absent"|{error: string}, address: string|null, addressError?: string, keyExists: boolean, knownHostsExists: boolean,
- *   freeBytes: number|null, historyExists: boolean, existingDirs: string[]}}} inputs
+ *   freeBytes: number|null, historyExists: boolean, existingDirs: string[], gitConfigCopied?: boolean}}} inputs
  * @returns {{copies: Array<{module: string, args: string[]}>, dirs: string[], note?: string, error?: string}}
  */
 export const planVmCopy = ({ project, archive, stamp, keys, facts, minFreeBytes = MIN_FREE_BYTES }) => {
@@ -133,5 +136,6 @@ export const planVmCopy = ({ project, archive, stamp, keys, facts, minFreeBytes 
   return {
     copies: modules.map((module) => ({ module: module.module, args: copyArgs({ address: facts.address, keys, module, dest: archive, stamp }) })),
     dirs: modules.map(({ to }) => `${archive}/${to}`).filter((dir) => !facts.existingDirs.includes(dir)),
+    ...(facts.gitConfigCopied ? { note: `${project}: ${copiedGitConfigNote(`${archive}/state/.git/config`)}` } : {}),
   };
 };

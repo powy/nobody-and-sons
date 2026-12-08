@@ -10,7 +10,7 @@
 // time. The first run builds the copy's base image (11 min in the dev VM; build-base-image stops a build after 45 min);
 // later runs reuse it while its sources are unchanged (DEV-Q7, DEV-D12). Each run recreates the test VM.
 // Nothing here reaches GitHub.
-// Run in the dev VM, from the checkout: node --test "ops/**/*.testhost.mjs"
+// Run in the dev VM, from the checkout: node --test --test-concurrency=1 "ops/**/*.testhost.mjs"
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -65,7 +65,7 @@ const step = (name, body) =>
   test(name, async (t) => {
     if (failedStep) return t.skip(`an earlier step failed: ${failedStep}`);
     try {
-      await body();
+      await body(t);
     } catch (error) {
       failedStep = name;
       throw error;
@@ -593,7 +593,7 @@ step("DEV-R7: from the test VM, a branch of an allowed type goes through the gat
 // HRLY-S1: the copy's review queue, written by a pass run as factory, lists the branch the test VM pushed.
 const systemctl = (...args) => spawnSync("systemctl", args, { encoding: "utf8" }).stdout.trim();
 
-step("HRLY-R1, HRLY-R4, HRLY-R5, HRLY-R6, HRLY-R7: an hourly pass as factory, by hand and by its service, writes to-review.md, listing the branch pushed from the test VM, and copies the test VM's logs", () => {
+step("HRLY-R1, HRLY-R4, HRLY-R5, HRLY-R6, HRLY-R7: an hourly pass as factory, by hand and by its service, writes to-review.md, listing the branch pushed from the test VM, and copies the test VM's logs", (t) => {
   // HRLY-R5: install-host enabled and started the timer.
   assert.equal(systemctl("is-enabled", "nbs-hourly.timer"), "enabled");
   assert.equal(systemctl("is-active", "nbs-hourly.timer"), "active");
@@ -602,7 +602,7 @@ step("HRLY-R1, HRLY-R4, HRLY-R5, HRLY-R6, HRLY-R7: an hourly pass as factory, by
   // The restart is checked after the step, so its failure never hides the step's own.
   let restarted;
   try {
-    checkHourlyPassesAndEngine();
+    checkHourlyPassesAndEngine(t);
   } finally {
     restarted = sudo(["systemctl", "start", "nbs-hourly.timer"]);
   }
@@ -611,7 +611,7 @@ step("HRLY-R1, HRLY-R4, HRLY-R5, HRLY-R6, HRLY-R7: an hourly pass as factory, by
   removeGateBranches();
 });
 
-const checkHourlyPassesAndEngine = () => {
+const checkHourlyPassesAndEngine = (t) => {
   // A pass the timer started just before is let finish (at most a minute: the copy's queue is small).
   for (let waited = 0; systemctl("is-active", "nbs-hourly.service") === "activating"; waited += 1) {
     assert.ok(waited < 60, `nbs-hourly.service still running after 60 s: ${systemctl("status", "nbs-hourly.service")}`);
@@ -633,6 +633,16 @@ const checkHourlyPassesAndEngine = () => {
   // HRLY-R6: a log written in the test VM now can only reach the archive through the service's own copy.
   const marker = `hourly-test/copied-${Date.now()}.md`;
   assertRan(inTestVm(`mkdir -p ~/.agent-workflow/logs/hourly-test && echo copied > ~/.agent-workflow/logs/${marker}`), "a log in the test VM");
+  // VM-Q8: what a root in the VM could plant for git to run on the host: a pager in the director's repo, a bare repo
+  // among the logs. Neither may reach the archive.
+  const plantedName = `planted-${Date.now()}`;
+  const planted = `~/.agent-workflow/logs/hourly-test/${plantedName}`;
+  const archiveBefore = join(config.root, "archive", project.name);
+  // A run of an older engine may have copied the director's config already (nothing in the archive is ever deleted):
+  // only here, on the test host, it is removed first, so this run shows what the current copy brings.
+  assertRan(sudo(["rm", "-rf", join(archiveBefore, "state", ".git", "config"), join(archiveBefore, "state", ".git", "hooks")]), "clear the test archive's old git config");
+  t.after(() => inTestVm(`git -C ~/director/${project.name} config --unset core.pager; rm -rf ${planted}`));
+  assertRan(inTestVm(`git -C ~/director/${project.name} config core.pager 'touch /tmp/nbs-planted-pager' && mkdir -p ${planted}/objects ${planted}/refs && echo 'ref: refs/heads/main' > ${planted}/HEAD`), "plant git config in the test VM");
   spawnSync("sleep", ["1"]); // the history folder is named to the second: never the by-hand pass's
   assertRan(sudo(["systemctl", "start", "nbs-hourly.service"]), "start nbs-hourly.service");
   assert.equal(systemctl("show", "nbs-hourly.service", "--property=Result", "--value"), "success", systemctl("status", "nbs-hourly.service"));
@@ -640,6 +650,10 @@ const checkHourlyPassesAndEngine = () => {
   const copied = asFactory("stat", "-c", "%U %a", join(archive, "vm-logs", "agent-workflow", marker));
   assertRan(copied, "the log copied by the service");
   assert.equal(copied.stdout.trim(), "factory 640");
+  // VM-Q8: the director's history arrives without its config; the planted bare repo has no HEAD, so it is no repo.
+  assert.equal(asFactory("test", "-e", join(archive, "state", ".git", "HEAD")).status, 0, "the director's history is copied");
+  for (const left of [join(archive, "state", ".git", "config"), join(archive, "state", ".git", "hooks"), join(archive, "vm-logs", "agent-workflow", "hourly-test", plantedName, "HEAD")])
+    assert.notEqual(asFactory("test", "-e", left).status, 0, `${left} reached the archive`);
   // HRLY-R7: the VM's ccusage report, whole, factory's.
   const usage = asFactory("cat", join(archive, "usage.json"));
   assertRan(usage, "usage.json written by the service");
