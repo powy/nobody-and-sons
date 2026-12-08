@@ -306,11 +306,27 @@ const installPackages = ({ manager = "apt-get", packages }) => {
   return run("apt-get", ["install", "-y", ...packages], { env: { DEBIAN_FRONTEND: "noninteractive" } });
 };
 
+// LNX-S4b: a network already active is fine (started meanwhile by its daemon's autostart).
+const startNetwork = (name) => {
+  try {
+    return run("virsh", ["--connect", "qemu:///system", "net-start", name]);
+  } catch (error) {
+    if (/already active/i.test(String(error.stderr ?? ""))) return undefined;
+    throw error;
+  }
+};
+
 /** Applies one plan action. */
 export const applyAction = async (action) => {
   switch (action.type) {
     case "installPackages":
       return installPackages(action);
+    case "enableUnits":
+      return run("systemctl", ["enable", "--now", ...action.units]);
+    case "tryRestartUnits":
+      return run("systemctl", ["try-restart", ...action.units]);
+    case "startNetwork":
+      return startNetwork(action.name);
     case "installNode":
       return installNode(action);
     case "pointLink":

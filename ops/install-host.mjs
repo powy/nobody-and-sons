@@ -14,7 +14,8 @@ import { hostname, userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
-import { parseNetworkAddress } from "./lib/create-vm-plan.mjs";
+import { TRAFFIC_FILTER, classifyFilterLookup, parseNetworkAddress } from "./lib/create-vm-plan.mjs";
+import { firewallLayout } from "./lib/firewall-plan.mjs";
 import { applyPlan, findCommand, isRoot, observeLink, observePath, readAccounts, readFileText } from "./lib/host.mjs";
 import { readInstanceRecord } from "./lib/instance-record-io.mjs";
 import { parentsOf } from "./lib/workspace-check.mjs";
@@ -23,7 +24,7 @@ import { hostProfile, hostProfileLine } from "./lib/host-facts.mjs";
 import { excludeAddress, vmNetwork } from "./lib/hourly-copy.mjs";
 import { HOURLY_SERVICE_PATH, HOURLY_TIMER, HOURLY_TIMER_PATH, planHourlyService } from "./lib/hourly-units.mjs";
 import { observeLibvirtPool } from "./lib/libvirt-pool-io.mjs";
-import { LIBVIRT_DAEMONS, NODE_BASE_DESIRED, managedPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
+import { LIBVIRT_DAEMONS, LIBVIRT_SOCKETS, NODE_BASE_DESIRED, managedPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
 import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK, instanceFolder, instancePoolFolder } from "./lib/layout.mjs";
 import { LIBVIRT_URI, tool } from "./lib/libvirt.mjs";
 import { combinePlans, emptyPlan, formatPlan } from "./lib/plan.mjs";
@@ -119,6 +120,21 @@ const sshdDropIns = () => {
       }
     })
     .filter(Boolean);
+};
+
+// LNX-S4b: libvirt's default network and clean-traffic filter: present, inactive (the network only), missing, or
+// unknown when libvirt can't be read (with the error).
+const NETWORK_MISSING = /Network not found|no network with matching name/i;
+const observeLibvirtConfig = (network) => {
+  if (!findCommand("virsh")) return { network: "unknown", filter: "unknown", error: "virsh is not installed yet" };
+  const virsh = (...args) => spawnSync("virsh", ["--connect", LIBVIRT_URI, ...args], { encoding: "utf8", timeout: 60 * 1000 });
+  const info = network.xml === null ? null : virsh("net-info", "default");
+  const networkState = network.xml !== null ? (/^Active:\s+yes$/m.test(info.stdout ?? "") ? "present" : "inactive") : NETWORK_MISSING.test(network.error ?? "") ? "missing" : "unknown";
+  const lookup = virsh("nwfilter-dumpxml", TRAFFIC_FILTER);
+  const filter = classifyFilterLookup({ ok: lookup.status === 0, stderr: lookup.stderr ?? "" });
+  const filterState = filter === true ? "present" : filter === false ? "missing" : "unknown";
+  const error = networkState === "unknown" ? network.error : filterState === "unknown" ? filter.error : undefined;
+  return { network: networkState, filter: filterState, ...(error ? { error } : {}) };
 };
 
 // LNX-R1: what kind of Linux host this is, shown under the plan's header; nothing acts on it yet (LNX-D1).
@@ -249,7 +265,13 @@ const main = async () => {
   const host = observeHost(loaded.config, accounts, network);
   // LNX-R1, LNX-R2: the host's profile, shown under the header; its package manager decides how packages come.
   const profile = observeProfile(host.osRelease);
-  const observed = { ...host, packageManager: profile.packageManager, libvirtPool: { ...observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun, ...instancePool(loaded.config) }), ...instanceTrust(loaded.config, accounts) } };
+  // LNX-S4b: libvirt's units (layout, sockets) and its network and filter, for the dnf hosts' setup.
+  const libvirtFacts = {
+    libvirtLayout: firewallLayout(unitFacts),
+    libvirtSockets: Object.fromEntries(LIBVIRT_SOCKETS.map((name) => [name, unitFacts(name)])),
+    libvirtConfig: observeLibvirtConfig(network),
+  };
+  const observed = { ...host, packageManager: profile.packageManager, ...libvirtFacts, libvirtPool: { ...observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun, ...instancePool(loaded.config) }), ...instanceTrust(loaded.config, accounts) } };
   // HRLY-R8: each project's log key once factory exists; HRLY-R5: the hourly service after everything it needs.
   const plan = combinePlans(planInstallHost(loaded.config, observed), planLogKeys(loaded.config, accounts), planHourlyService(loaded.config, REPO_DIR, observeHourly(network)));
   console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}\n${hostProfileLine(profile)}`, plan));

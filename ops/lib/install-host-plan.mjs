@@ -28,6 +28,13 @@ const PACKAGES = {
   usermod: { debian: "passwd", fedora: "shadow-utils" },
   "virt-install": { debian: "virtinst", fedora: "virt-install" },
   xorriso: { debian: "xorriso", fedora: "xorriso" },
+  // LNX-S4b: create-vm's other commands (its FILTER_TOOLS and REQUIRED_TOOLS).
+  ebtables: { debian: "ebtables", fedora: "iptables-nft" },
+  iptables: { debian: "iptables", fedora: "iptables-nft" },
+  ssh: { debian: "openssh-client", fedora: "openssh-clients" },
+  "ssh-keyscan": { debian: "openssh-client", fedora: "openssh-clients" },
+  "ssh-keygen": { debian: "openssh-client", fedora: "openssh-clients" },
+  "ssh-add": { debian: "openssh-client", fedora: "openssh-clients" },
 };
 
 /** LNX-R2: the package that provides a required command in a family ("debian" or "fedora"), or null. */
@@ -38,7 +45,7 @@ export const LIBVIRT_DAEMONS = ["libvirtd", "virtqemud"];
 
 /** Commands the factory needs on the host, with the Debian package that provides each (HOST-R3, LNX-R2). */
 export const requiredCommands = (arch) =>
-  ["git", "git-shell", "rsync", "virsh", "libvirtd", ...(QEMU_BY_ARCH[arch] ? [QEMU_BY_ARCH[arch]] : []), "qemu-img", "tar", "xz", "runuser", "useradd", "usermod", "virt-install", "xorriso"].map(
+  ["git", "git-shell", "rsync", "virsh", "libvirtd", ...(QEMU_BY_ARCH[arch] ? [QEMU_BY_ARCH[arch]] : []), "qemu-img", "tar", "xz", "runuser", "useradd", "usermod", "virt-install", "xorriso", "ebtables", "iptables", "ssh", "ssh-keyscan", "ssh-keygen", "ssh-add"].map(
     (command) => ({ command, package: packageFor(command, "debian") }),
   );
 
@@ -98,19 +105,64 @@ const managerOf = (facts) => {
 
 const FAMILY_OF_MANAGER = { "apt-get": "debian", dnf: "fedora", "rpm-ostree": "fedora" };
 
+// LNX-S4b: Fedora's config packages for libvirt's default network and clean-traffic filter, found missing (dnf only).
+const CONFIG_PACKAGES = { network: "libvirt-daemon-config-network", filter: "libvirt-daemon-config-nwfilter" };
+const missingConfig = (facts) => (managerOf(facts) === "dnf" ? ["network", "filter"].filter((kind) => facts.libvirtConfig?.[kind] === "missing") : []);
+
 const planPrerequisites = (facts) => {
   const missing = requiredCommands(facts.arch).filter(({ command }) => !found(facts.commands, command));
-  if (!missing.length) return emptyPlan();
+  const config = missingConfig(facts).map((kind) => CONFIG_PACKAGES[kind]);
+  if (!missing.length && !config.length) return emptyPlan();
+  if (!missing.length) return { ...emptyPlan(), actions: [{ type: "installPackages", manager: "dnf", packages: config }] };
   const manager = managerOf(facts);
   const family = FAMILY_OF_MANAGER[manager];
   const packages = [...new Set(missing.map((item) => (family ? packageFor(item.command, family) : item.package)))];
   const commands = missing.map((item) => item.command).join(", ");
-  if (manager === "apt-get" || manager === "dnf") return { ...emptyPlan(), actions: [{ type: "installPackages", manager, packages }] };
+  if (manager === "apt-get" || manager === "dnf") return { ...emptyPlan(), actions: [{ type: "installPackages", manager, packages: [...packages, ...config] }] };
   // LNX-D2: an image-based system is never layered nor rebooted by the factory: the user does it.
   if (manager === "rpm-ostree") {
     return { ...emptyPlan(), stops: [`missing commands: ${commands}. This system is image-based (rpm-ostree): install them with \`sudo rpm-ostree install ${packages.join(" ")}\`, reboot, then run install-host again`] };
   }
   return { ...emptyPlan(), stops: [`missing commands: ${commands}. Install them (Debian names: ${packages.join(" ")}) and run again`] };
+};
+
+/** LNX-S4b: the separate daemons' sockets install-host enables and starts on a dnf host (VMs, network, filter, pool, virt-install's). */
+export const LIBVIRT_SOCKETS = ["virtqemud.socket", "virtnetworkd.socket", "virtnwfilterd.socket", "virtstoraged.socket", "virtnodedevd.socket", "virtsecretd.socket"];
+
+const DAEMON_OF = { network: "virtnetworkd.service", filter: "virtnwfilterd.service" };
+
+// The daemons that read a config kind, per layout (firewallLayout): libvirtd, the separate one, or both.
+const daemonsFor = (kind, layout) => [...(layout === "libvirtd" || layout === "both" ? ["libvirtd.service"] : []), ...(layout === "libvirtd" ? [] : [DAEMON_OF[kind]])];
+
+/**
+ * LNX-S4b (LNX-D8, LNX-D9), dnf hosts only: the sockets not both enabled and started, enabled and started (with the
+ * separate daemons, or none yet); after a config package, its daemons restarted (they read the new configuration);
+ * the default network started when it came now or is inactive (libvirt autostarts it only at the daemon's first start
+ * of a boot). What can't be read yet waits for the next run, said in a note.
+ */
+const planLibvirtSetup = (facts) => {
+  if (managerOf(facts) !== "dnf") return emptyPlan();
+  const layout = facts.libvirtLayout;
+  const sockets =
+    facts.libvirtSockets && (layout === null || layout === "separate")
+      ? LIBVIRT_SOCKETS.filter((name) => !(facts.libvirtSockets[name]?.enabled && facts.libvirtSockets[name]?.active))
+      : [];
+  const kinds = missingConfig(facts);
+  const restart = [...new Set(kinds.flatMap((kind) => daemonsFor(kind, layout ?? "separate")))];
+  const network = facts.libvirtConfig?.network;
+  const unknown = facts.libvirtConfig && ["network", "filter"].some((kind) => facts.libvirtConfig[kind] === "unknown");
+  return {
+    ...emptyPlan(),
+    actions: [
+      ...(sockets.length ? [{ type: "enableUnits", units: sockets }] : []),
+      ...(restart.length ? [{ type: "tryRestartUnits", units: restart }] : []),
+      ...(network === "missing" || network === "inactive" ? [{ type: "startNetwork", name: "default" }] : []),
+    ],
+    notes: [
+      ...(sockets.length ? ["libvirt's sockets start in this run: its network and filter are checked on the next one; run install-host again"] : []),
+      ...(unknown && !sockets.length ? [`libvirt's network and filter can't be read yet (${facts.libvirtConfig.error ?? "no answer"}): run install-host again once libvirt answers`] : []),
+    ],
+  };
 };
 
 const planNode = (config, facts) => {
@@ -196,6 +248,7 @@ export const planInstallHost = (config, facts) => {
   return combinePlans(
     kvm,
     planPrerequisites(facts),
+    planLibvirtSetup(facts),
     planPath(NODE_BASE_DESIRED, facts.paths[NODE_BASE] ?? { exists: false }),
     planNode(config, facts),
     planAccount(facts, gitShell),

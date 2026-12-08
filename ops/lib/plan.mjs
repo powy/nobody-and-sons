@@ -64,6 +64,12 @@ export const describeAction = (action) => {
   switch (action.type) {
     case "installPackages":
       return action.manager === "dnf" ? `install with dnf: ${action.packages.join(" ")}` : `install with apt-get (after apt-get update): ${action.packages.join(" ")}`;
+    case "enableUnits":
+      return `enable and start ${action.units.join(" ")}`;
+    case "tryRestartUnits":
+      return `restart ${action.units.join(" ")} if running (they read the new configuration)`;
+    case "startNetwork":
+      return `start libvirt's network ${action.name} (libvirt autostarts it only at the daemon's first start of a boot)`;
     case "installNode":
       return `download Node ${action.version} (${action.platform}) from nodejs.org, check its SHA-256, unpack into ${action.target}`;
     case "pointLink":
