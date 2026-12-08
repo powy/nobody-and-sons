@@ -14,6 +14,7 @@ export const USAGE = [
   "  director stop <project> --at <time>      schedule that clean stop in the VM (a systemd calendar time); --cancel removes it",
   "  ui [--port <n>]                          the interface on http://127.8.7.38:<n> (default 8738): every project's state",
   "  pr <project> <branch>                    a branch of the mailbox to GitHub, then its PR (needs workspaces.root)",
+  "  pr <project> --sync                      GitHub's main into the checkout, then into the mailbox (after a merge)",
   "",
   "Each command runs the scripts in ops/ in order, printing each one; run it again after fixing a stop.",
   "Steps that need root run through sudo. --dry-run runs every step's own --dry-run, as you, and changes nothing.",
@@ -31,7 +32,7 @@ const COMMANDS = {
   // UI-R1: the interface; it changes nothing by itself (its actions have their own dry run, UI-Q6).
   ui: { port: true, noDryRun: true },
   // PRM-R1: a branch of the mailbox to GitHub, then its PR.
-  pr: { target: "a project name", branch: "a branch (<type>/<slug>)" },
+  pr: { target: "a project name", branch: "a branch (<type>/<slug>)", sync: true },
 };
 
 // UI-R1: the port of nbs ui, the default when absent; undefined when not a port number.
@@ -53,7 +54,7 @@ const STOP_TIME = /^[A-Za-z0-9*][A-Za-z0-9 :*,.\/~+-]{0,63}$/;
 export const parseCommandLine = (args) => {
   let parsed;
   try {
-    parsed = parseArgs({ args, allowPositionals: true, options: { host: { type: "string" }, "dry-run": { type: "boolean" }, port: { type: "string" }, at: { type: "string" }, cancel: { type: "boolean" }, help: { type: "boolean", short: "h" } } });
+    parsed = parseArgs({ args, allowPositionals: true, options: { host: { type: "string" }, "dry-run": { type: "boolean" }, port: { type: "string" }, at: { type: "string" }, cancel: { type: "boolean" }, sync: { type: "boolean" }, help: { type: "boolean", short: "h" } } });
   } catch (error) {
     return { ok: false, error: error.message };
   }
@@ -66,10 +67,13 @@ export const parseCommandLine = (args) => {
   const [action, ...rest] = spec.actions ? afterCommand : [undefined, ...afterCommand];
   if (spec.actions && !spec.actions.includes(action)) return { ok: false, error: `nbs ${command} expects ${spec.actions.join(" or ")}` };
   const [target, ...afterTarget] = spec.target ? rest : [undefined, ...rest];
-  const [branch, ...extra] = spec.branch ? afterTarget : [undefined, ...afterTarget];
+  const syncing = Boolean(values.sync);
+  if (syncing && !spec.sync) return { ok: false, error: `--sync is only for nbs pr` };
+  const [branch, ...extra] = spec.branch && !syncing ? afterTarget : [undefined, ...afterTarget];
   const named = [command, action].filter(Boolean).join(" ");
   if (spec.target && !target) return { ok: false, error: `nbs ${named} expects ${spec.target}` };
-  if (spec.branch && !branch) return { ok: false, error: `nbs ${named} expects ${spec.branch} after the project` };
+  if (syncing && extra.length) return { ok: false, error: `nbs pr <project> --sync takes no branch (--sync brings main in)` };
+  if (spec.branch && !syncing && !branch) return { ok: false, error: `nbs ${named} expects ${spec.branch} after the project` };
   if (extra.length) return { ok: false, error: `unexpected argument: ${extra[0]}` };
   if (values.port !== undefined && !spec.port) return { ok: false, error: `nbs ${named} has no --port` };
   if (values["dry-run"] && spec.noDryRun) return { ok: false, error: `nbs ${named} has no --dry-run: it changes nothing by itself` };
@@ -88,6 +92,7 @@ export const parseCommandLine = (args) => {
     ...(action ? { action } : {}),
     ...(target ? { target } : {}),
     ...(branch ? { branch } : {}),
+    ...(spec.sync ? { sync: syncing } : {}),
     ...(port ? { port } : {}),
     host: values.host,
     dryRun: Boolean(values["dry-run"]),
