@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseCommandLine } from "./nbs-plan.mjs";
 import { describeAction, formatPlan } from "./plan.mjs";
-import { parseVmBranches, planProjectRemove, runRemoveActions, vmBranchesScript } from "./project-remove-plan.mjs";
+import { parseVmBranches, planProjectRemove, recheckResult, runRemoveActions, vmBranchesScript } from "./project-remove-plan.mjs";
 
 const SHA = (digit) => digit.repeat(40);
 const FILES = [
@@ -186,6 +186,32 @@ test("PRN-D17 (B2): the run stops at the first failed action: a failed log copy 
   const all = runRemoveActions(plan({}).actions, (action) => (done.push(action.type), { ok: true }));
   assert.equal(all.ok, true);
   assert.deepEqual(done.slice(0, 3), ["pullLogs", "recheckRemove", "destroyDomain"]);
+});
+
+test("PRN-D17 (B1): the second check, right before the destroy, refuses on whatever changed since the first", () => {
+  assert.deepEqual(recheckResult("shop", clean()), { ok: true });
+  const changed = [
+    // a commit on feat/x since the first check, not in the mailbox
+    { vm: parseVmBranches(`branch ${SHA("a")} refs/heads/main\nbranch ${SHA("f")} refs/heads/feat/x\nend\n`), checks: [clean().checks[0], { name: "feat/x", sha: SHA("f"), contained: false }] },
+    // a director started since
+    { probe: { ok: true, value: { ...IDLE.value, director: true } } },
+    // a new untracked file
+    { vm: parseVmBranches(`${ANSWER.replace("end\n", "")}dirty /home/agent/shop\nend\n`) },
+    // the VM no longer answers
+    { probe: { ok: false, error: "ssh: timed out" } },
+  ];
+  for (const facts of changed) {
+    const result = recheckResult("shop", { ...clean(), ...facts });
+    assert.equal(result.ok, false, JSON.stringify(facts));
+    assert.match(result.error, /changed|again|second check/);
+  }
+});
+
+test("PRN-D17 (B1): a failed second check never reaches the destroy", () => {
+  const done = [];
+  const result = runRemoveActions(plan({}).actions, (action) => (action.type === "recheckRemove" ? { ok: false, error: "second check: feat/x changed" } : (done.push(action.type), { ok: true })));
+  assert.equal(result.ok, false);
+  assert.deepEqual(done, ["pullLogs"]);
 });
 
 test("PRN-R11: every action is described for the dry run", () => {
