@@ -331,6 +331,7 @@ const IMAGE_SOURCES = [
   "ops/lib/base-image-plan.mjs",
   "ops/lib/layout.mjs",
   "ops/lib/libvirt.mjs",
+  "ops/lib/vm-claude-settings.mjs",
   "config/defaults.json",
   `config/hosts/${HOST_NAME}.json`,
   "skills/director",
@@ -526,6 +527,8 @@ step("VM-R15: provision-vm trusted the checkout and the director's folder in the
   assertRan(read, "~/.claude.json in the test VM");
   const projects = JSON.parse(read.stdout).projects ?? {};
   for (const folder of [`/home/agent/${project.name}`, `/home/agent/director/${project.name}`]) assert.equal(projects[folder]?.hasTrustDialogAccepted, true, folder);
+  // IMG-R19: the base image trusts all of the agent's home, on top of provision-vm's marks.
+  assert.equal(projects["/home/agent"]?.hasTrustDialogAccepted, true, "/home/agent from the base image");
   assert.equal(inTestVm("stat -c '%U %a' ~/.claude.json").stdout.trim(), "agent 600");
 });
 
