@@ -755,6 +755,16 @@ const blockedDrops = () => {
   return Number(packets);
 };
 
+step("PRN-R8: the hourly service, in its sandbox, recorded the copy's disks: the root, the archive and the pool", () => {
+  const read = asFactory("cat", join(config.root, "index", "disks.json"));
+  assertRan(read, "read disks.json written by the service");
+  const disks = JSON.parse(read.stdout).disks;
+  for (const what of ["root", "archive", `pool ${config.libvirtPool}`]) {
+    const disk = disks.find((each) => each.what === what);
+    assert.ok(disk && disk.totalBytes > 0 && disk.freeBytes >= 0, `${what}: ${JSON.stringify(disk)}`);
+  }
+});
+
 step("DEV-R7, DEV-D11: from the test VM, the Internet and SSH to the bridge are reached; the host's other ports and the LAN are not", async () => {
   lanStarted = true;
   lan = lanStandIn();

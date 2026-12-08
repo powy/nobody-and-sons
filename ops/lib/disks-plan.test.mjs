@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { disksRecord, diskFolders, parsePoolInfo } from "./disks-plan.mjs";
+import { disksRecord, diskFolders, fsUse, parsePoolInfo, poolInfoArgs } from "./disks-plan.mjs";
 
 const POOL_INFO = `Name:           default
 UUID:           f4f8c21f-9c64-4732-8703-8fb8239f2f87
@@ -19,6 +19,21 @@ test("PRN-R8: the pool's filesystem from virsh -r pool-info --bytes: total, used
 test("PRN-R8: a pool-info without byte counts (an inactive pool, or units) is not guessed", () => {
   assert.equal(parsePoolInfo("Name: default\nState: inactive\n"), null);
   assert.equal(parsePoolInfo(POOL_INFO.replace("Capacity:       40483942400", "Capacity:       37.70 GiB")), null);
+});
+
+test("PRN-R8, PRN-D14: a folder's use from statfs: free is what an unprivileged writer gets (bavail), used counts root's reserve as free (blocks - bfree), as libvirt counts a directory pool", () => {
+  assert.deepEqual(fsUse({ blocks: 100, bfree: 30, bavail: 20, bsize: 4096 }), { totalBytes: 409600, usedBytes: 70 * 4096, freeBytes: 20 * 4096 });
+});
+
+test("PRN-R8: the pool is asked read-only (factory isn't in group libvirt, HRLY), in bytes, on the system libvirt", () => {
+  assert.deepEqual(poolInfoArgs("qemu:///system", "default"), ["--readonly", "--connect", "qemu:///system", "pool-info", "--bytes", "default"]);
+});
+
+test("PRN-R8, WS-R5: a project the pass refused is recorded with its refusal, never read through", () => {
+  const moved = { root: "/srv/nbs", workspacesRoot: "/home/me/work", projects: [{ name: "shop" }, { name: "blog" }] };
+  const folders = diskFolders(moved, { state: "/s", index: "/s/index" }, new Map([["blog", "development-logs is a link"]]));
+  assert.deepEqual(folders[2], { what: "logs of blog", path: "/home/me/work/blog-ws/development-logs", error: "not read: development-logs is a link" });
+  assert.equal(folders[1].error, undefined);
 });
 
 test("PRN-R8: the folders recorded: the old layout's root and archive; with workspaces, the state folder and each project's logs", () => {

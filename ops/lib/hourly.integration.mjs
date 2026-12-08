@@ -73,7 +73,7 @@ test("HRLY-R4: a pass writes to-review.md from the mailboxes: waiting branches, 
   // HRLY-R3: a project without a mailbox is reported, the pass goes on, and ends with 1.
   assert.match(text, /## gone\n\nCould not be read/);
   assert.equal(status, 1);
-  assert.equal(readdirSync(join(config.root, "index")).filter((name) => name !== "to-review.md").length, 0, "a temporary file was left");
+  assert.deepEqual(readdirSync(join(config.root, "index")).filter((name) => !["to-review.md", "disks.json"].includes(name)), [], "a temporary file was left");
   assert.equal(existsSync(join(config.root, "hourly.lock")), false, "the lock was left");
 });
 
@@ -173,16 +173,70 @@ test("PRN-R8: a pass records the disks' use in index/disks.json, whole; the pool
   assert.deepEqual(readdirSync(join(config.root, "index")).filter((name) => name.endsWith(".tmp")), [], "written whole");
 });
 
-test("PRN-R8: libvirt that can't answer is recorded as such, and the pass's status doesn't change for it", async () => {
-  const poolInfo = () => {
+const goodPool = () => "Capacity:       1000\nAllocation:     400\nAvailable:      600\n";
+const freshRoot = (name) => {
+  const root = join(scratch, name);
+  execFileSync("mkdir", ["-p", join(root, "index")]);
+  return { ...config, root, projects: [], libvirtPool: "default" };
+};
+const diskOf = (root, test) => JSON.parse(readFileSync(join(root, "index", "disks.json"), "utf8")).disks.find(test);
+
+test("PRN-R8, PRN-D14: what can't be read (libvirt, an inactive pool, a missing archive) is recorded as such, and the pass still ends with 0", async () => {
+  const fresh = freshRoot("disks-status");
+  const blind = () => {
     throw Object.assign(new Error("virsh failed"), { stderr: "error: failed to connect to the hypervisor" });
   };
-  const withPool = { ...config, libvirtPool: "default" };
-  const plain = await runPass(withPool, { dryRun: false, say, now: new Date("2026-12-08T12:00:00Z"), poolInfo: () => "Capacity: 1\nAllocation: 0\nAvailable: 1\n" });
-  const blind = await runPass(withPool, { dryRun: false, say, now: new Date("2026-12-08T13:00:00Z"), poolInfo });
-  assert.equal(blind, plain);
-  const record = JSON.parse(readFileSync(join(config.root, "index", "disks.json"), "utf8"));
-  assert.match(record.disks.find((disk) => disk.pool === "default").error, /failed to connect/);
+  assert.equal(await runPass(fresh, { dryRun: false, say, now: new Date("2026-12-08T12:00:00Z"), poolInfo: goodPool }), 0);
+  assert.equal(diskOf(fresh.root, (disk) => disk.pool).totalBytes, 1000);
+  assert.equal(await runPass(fresh, { dryRun: false, say, now: new Date("2026-12-08T13:00:00Z"), poolInfo: blind }), 0);
+  assert.match(diskOf(fresh.root, (disk) => disk.pool).error, /failed to connect/);
+  assert.equal(await runPass(fresh, { dryRun: false, say, now: new Date("2026-12-08T14:00:00Z"), poolInfo: () => "Name: default\nState: inactive\n" }), 0);
+  const inactive = diskOf(fresh.root, (disk) => disk.pool);
+  assert.match(inactive.error, /no byte counts/);
+  assert.equal(inactive.totalBytes, undefined, "never zeros");
+  // No archive folder in this root: an error, never its parent's filesystem.
+  const archive = diskOf(fresh.root, (disk) => disk.what === "archive");
+  assert.match(archive.error, /ENOENT|no such file/);
+  assert.equal(archive.totalBytes, undefined);
+  assert.equal(diskOf(fresh.root, (disk) => disk.what === "root").totalBytes > 0, true);
+});
+
+test("PRN-R8: disks.json that can't be written is said; the pass ends as it would have, its lock released, no temporary file left", async () => {
+  const fresh = freshRoot("disks-unwritable");
+  execFileSync("mkdir", ["-p", join(fresh.root, "index", "disks.json", "in-the-way")]);
+  lines.length = 0;
+  assert.equal(await runPass(fresh, { dryRun: false, say, now: new Date("2026-12-08T12:00:00Z"), poolInfo: goodPool }), 0);
+  assert.match(lines.join("\n"), /disks\.json not written: /);
+  assert.equal(existsSync(join(fresh.root, "hourly.lock")), false, "the lock is released");
+  assert.deepEqual(readdirSync(join(fresh.root, "index")).filter((name) => name.endsWith(".tmp")), []);
+  assert.equal(existsSync(join(fresh.root, "index", "to-review.md")), true, "the queue is still written");
+});
+
+test("PRN-R8, WS-R5: with workspaces, disks.json is in the state folder's index: the state folder, each trusted project's logs; a refused or missing project is an error, never read through", async () => {
+  const workspaces = join(scratch, "home", "disks");
+  const shop = join(workspaces, "shop-ws");
+  execFileSync("mkdir", ["-p", join(shop, "development-logs"), join(workspaces, "linked-ws")]);
+  execFileSync("cp", ["-a", join(config.root, "shop.git"), join(shop, "development-buffer.git")]);
+  const elsewhere = join(scratch, "elsewhere");
+  execFileSync("mkdir", ["-p", elsewhere]);
+  symlinkSync(elsewhere, join(workspaces, "linked-ws", "development-logs"));
+  const state = join(scratch, "state-disks");
+  execFileSync("mkdir", ["-p", join(state, "index")]);
+  const noRoot = join(scratch, "no-root-disks");
+  const moved = { ...config, root: noRoot, workspacesRoot: workspaces, libvirtPool: "nbs", projects: [{ name: "shop" }, { name: "linked" }, { name: "missing" }] };
+  const factory = { state, hourlyLock: join(state, "hourly.lock"), index: join(state, "index"), toReview: join(state, "index", "to-review.md") };
+  await runPass(moved, { dryRun: false, say, now: new Date("2026-12-08T12:00:00Z"), factory, poolInfo: goodPool });
+  assert.equal(existsSync(noRoot), false, "nothing written under paths.root");
+  const disks = JSON.parse(readFileSync(join(state, "index", "disks.json"), "utf8")).disks;
+  const named = (what) => disks.find((disk) => disk.what === what);
+  assert.equal(named("state").path, state);
+  assert.ok(named("state").totalBytes > 0);
+  assert.ok(named("logs of shop").totalBytes > 0);
+  assert.match(named("logs of linked").error, /link/);
+  assert.equal(named("logs of linked").totalBytes, undefined, "a refused project is never read through its link");
+  assert.ok(named("logs of missing").error, "a missing workspace is an error");
+  assert.equal(named("logs of missing").totalBytes, undefined, "never the filesystem of a folder above it");
+  assert.equal(named("pool nbs").totalBytes, 1000);
 });
 
 test("PRN-R8: a dry run says what it would record and writes no disks.json", async () => {
