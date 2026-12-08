@@ -16,6 +16,7 @@ import { parseArgs } from "node:util";
 import { parsePoolPath } from "./lib/base-image-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { parseNetworkAddress, vmPaths } from "./lib/create-vm-plan.mjs";
+import { oldLayoutNote, usesWorkspaces, vmFolderOf } from "./lib/layout.mjs";
 import { applyPlan, findCommand, quietly } from "./lib/host.mjs";
 import { LIBVIRT_URI, domainAddress, tool, toolStreamed, userKeyUsable, virsh } from "./lib/libvirt.mjs";
 import { describeAction, formatPlan, runStamp } from "./lib/plan.mjs";
@@ -87,7 +88,8 @@ const readVmState = ({ project, address, knownHostsFile, hostAddress, testHost }
 const observe = (config, commandLine) => {
   const name = vmName(commandLine.project);
   const commands = Object.fromEntries(REQUIRED_TOOLS.map((command) => [command, findCommand(command)]));
-  const poolPath = quietly(() => parsePoolPath(virsh("pool-dumpxml", config.libvirtPool)), null);
+  // WS-R3: with workspaces.root the VM's files are in its workspace's VM folder; otherwise in the pool's folder.
+  const poolPath = vmFolderOf(config, commandLine.project, usesWorkspaces(config) ? null : quietly(() => parsePoolPath(virsh("pool-dumpxml", config.libvirtPool)), null));
   const knownHostsFile = poolPath ? vmPaths(poolPath, commandLine.project).knownHosts : null;
   const domainRunning = quietly(() => tool("virsh", ["--connect", LIBVIRT_URI, "domstate", name], { quiet: true }).trim() === "running", false);
   const facts = {
@@ -151,6 +153,7 @@ const applyAction = async (action, logFile) => {
     case "testHostSshd":
     case "testHostMarker":
     case "trustHost":
+    case "setOrigin":
     case "cloneRepo":
     case "installRuntimes":
     case "installKit":
@@ -198,6 +201,8 @@ const main = async () => {
     console.error(`provision-vm: unknown project ${commandLine.project}: declare it in the host file (projects.<name>.github)`);
     return 1;
   }
+  const note = oldLayoutNote(loaded.config);
+  if (note) console.error(`Note: ${note}`);
   const facts = observe(loaded.config, commandLine);
   const plan = planProvisionVm(loaded.config, facts);
   const dryRunNote = commandLine.dryRun ? ` (dry run: nothing is changed${facts.probe ? "; the VM's state was only read" : ""})` : "";

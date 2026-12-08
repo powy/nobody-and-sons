@@ -640,3 +640,53 @@ test("VM-R15 (user, 2026-12-08): a broken ~/.claude.json is never rewritten: a c
     assert.match(warning, /run provision-vm again/, answer);
   }
 });
+
+// ---- WS-R7, WS-R10, WS-S3a: with workspaces.root, the VM's origin is its mailbox ----
+const moved = { ...config, workspacesRoot: "/home/me/work" };
+const newUrl = "nbs-host:/home/me/work/shop-ws/development-buffer.git";
+
+test("WS-R7, WS-S3a: with the setting, the clone comes from the mailbox", () => {
+  const plan = planProvisionVm(moved, facts);
+  assert.equal(plan.actions.find((action) => action.type === "cloneRepo").url, newUrl);
+});
+
+test("WS-R10, WS-S3a: an origin that is exactly the project's old-layout URL is set to the mailbox, shown in the plan", () => {
+  const plan = planProvisionVm(moved, { ...facts, probe: { ...freshVm, repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "ssh-ed25519 AAAAC3NzaHostKey", kit: true } });
+  assert.deepEqual(plan.stops, []);
+  const set = plan.actions.find((action) => action.type === "setOrigin");
+  assert.equal(set.url, newUrl);
+  assert.equal(set.script, `cd '/home/agent/shop' && git remote set-url origin '${newUrl}'`);
+  assert.ok(types(plan).indexOf("setOrigin") === 0);
+});
+
+test("WS-R10, WS-S3a: any other origin is still never touched; an origin already on the mailbox plans nothing for it", () => {
+  const other = planProvisionVm(moved, { ...facts, probe: { ...freshVm, repo: true, origin: "nbs-host:/srv/nbs/blog.git" } });
+  assert.deepEqual(other.actions, []);
+  assert.ok(other.stops.length > 0);
+  const done = planProvisionVm(moved, { ...facts, probe: { ...freshVm, repo: true, origin: newUrl, hostKey: "", kit: true } });
+  assert.deepEqual(types(done), ["checkClaude"]);
+});
+
+test("WS-R10, WS-S3a: without the setting, the old-layout URL is today's and nothing is rewritten", () => {
+  const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "", kit: true } });
+  assert.deepEqual(types(plan), ["checkClaude"]);
+});
+
+test("WS-R10, WS-S3a: only the exact old-layout URL is rewritten: near-misses stop with the usual message", () => {
+  for (const origin of ["nbs-host:/srv/nbs/shop.git/", "nbs-host:/srv/nbs//shop.git", "nbs-host:/srv/nbs/shop", "other:/srv/nbs/shop.git"]) {
+    const plan = planProvisionVm(moved, { ...facts, probe: { ...freshVm, repo: true, origin } });
+    assert.deepEqual(plan.actions, [], origin);
+    assert.match(plan.stops.join("\n"), new RegExp(`not ${newUrl.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}: move it away by hand`), origin);
+  }
+});
+
+test("WS-R10, WS-S3a: the origin's change is described in the printed plan with both URLs", () => {
+  const plan = planProvisionVm(moved, { ...facts, probe: { ...freshVm, repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "ssh-ed25519 AAAAC3NzaHostKey", kit: true } });
+  const text = describeAction(plan.actions.find((action) => action.type === "setOrigin"));
+  assert.match(text, /nbs-host:\/srv\/nbs\/shop\.git/);
+  assert.match(text, /development-buffer\.git/);
+});
+
+test("WS-R3, WS-S3a: with the setting, the images' pool is not read: its error doesn't stop provision-vm", () => {
+  assert.deepEqual(planProvisionVm(moved, { ...facts, poolError: "not found or not readable" }).stops, []);
+});

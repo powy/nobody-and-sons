@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { baseImageFiles, BASE_IMAGE_FILE, BUILD_FILE, factoryPaths, instanceFolder, isBaseImageFile, oldLayoutNote, usesWorkspaces, vmFiles, workspacePaths } from "./layout.mjs";
+import { baseImageFiles, BASE_IMAGE_FILE, BUILD_FILE, factoryPaths, instanceFolder, isBaseImageFile, oldLayoutNote, usesWorkspaces, vmFiles, vmFolderOf, workspacePaths } from "./layout.mjs";
 
 const config = { root: "/srv/nbs", libvirtPool: "nbs" };
 
@@ -99,4 +99,10 @@ test("WS-R9: the layout in use, and the one note while the host has not moved", 
   assert.match(oldLayoutNote(config), /workspaces\.root/);
   assert.match(oldLayoutNote(config), /\/srv\/nbs/);
   assert.equal(oldLayoutNote(moved), null);
+});
+
+test("WS-R3, WS-S3a: a VM's files are in its workspace's VM folder with the setting, in the pool's folder without", () => {
+  assert.equal(vmFolderOf(moved, "shop", "/var/lib/libvirt/images/nbs"), "/home/me/work/shop-ws/shop-vm-development");
+  assert.equal(vmFolderOf(config, "shop", "/var/lib/libvirt/images/nbs"), "/var/lib/libvirt/images/nbs");
+  assert.equal(vmFolderOf(config, "shop", null), null);
 });

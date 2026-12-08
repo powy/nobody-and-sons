@@ -104,6 +104,9 @@ export const workspacePaths = (config, project) => {
 /** INST-R3: the root-owned file naming the instance checkout. */
 export const INSTANCE_RECORD = "/etc/nbs/instance.json";
 
+/** WS-R3: the folder of a VM's files: its workspace's VM folder with workspaces.root, the pool's folder otherwise. */
+export const vmFolderOf = (config, project, poolPath) => (usesWorkspaces(config) ? workspacePaths(config, project).vmFolder : poolPath);
+
 /** WS-R4: the running factory's folder, next to the workspaces; null in today's layout. */
 export const instanceFolder = (config) => (usesWorkspaces(config) ? `${config.workspacesRoot}/nobody-and-sons-instance` : null);
 

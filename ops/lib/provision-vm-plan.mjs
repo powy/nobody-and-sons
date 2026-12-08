@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { dirname } from "node:path";
 import { APT_OPTIONS } from "./base-image-content.mjs";
-import { AGENT, TEST_HOST_MARKER, projectPaths } from "./layout.mjs";
+import { AGENT, TEST_HOST_MARKER, projectPaths, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
 import { HOST_ALIAS, vmName, vmSshOptions } from "./vm-content.mjs";
 import { LOG_SERVE_CONFIG_PATH, LOG_SERVE_PATH, logKeyAuthorizedLines, logServeConfig, logServeScript } from "./log-serve.mjs";
@@ -32,6 +32,7 @@ const MISE_FILES = ["mise.toml", ".mise.toml", ".tool-versions", "mise/config.to
 /** Time limit of each step: the VM is untrusted, a stuck command must not block the run forever. */
 const TIMEOUT_MINUTES = {
   trustHost: 1,
+  setOrigin: 1,
   cloneRepo: 15,
   installRuntimes: 30,
   copyKit: 5,
@@ -136,6 +137,9 @@ export const vmRepoDir = (project) => `${AGENT_HOME}/${project}`;
 
 /** The project's bare repo on the host, through the SSH alias create-vm writes in the VM (HOST_ALIAS, push key, factory). */
 export const cloneUrl = (root, project) => `${HOST_ALIAS}:${projectPaths(root, project).bareRepo}`;
+
+/** WS-R7: the VM's origin: its mailbox with workspaces.root, today's bare repo otherwise. */
+export const originUrl = (config, project) => (usesWorkspaces(config) ? `${HOST_ALIAS}:${workspacePaths(config, project).mailbox}` : cloneUrl(config.root, project));
 
 /** A string as one word for a POSIX shell. */
 export const shellQuote = (text) => `'${text.replace(/'/g, `'\\''`)}'`;
@@ -331,7 +335,7 @@ export const reachChecks = (config, facts) => {
     ...(missingTools.length ? [`missing tools: ${missingTools.join(", ")} (Debian: rsync, openssh-client, libvirt-clients)`] : []),
     ...(project && !facts.domainRunning ? [`${name} is not running (virsh start ${name})`] : []),
     ...(project && facts.domainRunning && !facts.address ? [`${name} has no IPv4 address yet (virsh domifaddr ${name} --source lease)`] : []),
-    ...(facts.poolError ? [`libvirt pool ${config.libvirtPool}: ${facts.poolError} (is your user in group libvirt?)`] : []),
+    ...(facts.poolError && !usesWorkspaces(config) ? [`libvirt pool ${config.libvirtPool}: ${facts.poolError} (is your user in group libvirt?)`] : []),
     ...(project && !facts.poolError && /\s/.test(facts.knownHostsFile ?? "") ? [`${facts.knownHostsFile}: a path with spaces can't be passed to rsync's ssh`] : []),
     ...(project && !facts.poolError && !facts.knownHostsExists ? [`no recorded host key for ${name} at ${facts.knownHostsFile}: it is written by create-vm`] : []),
     ...(facts.userKeyUsable === false ? ["your SSH key can't be used without a terminal: load it with ssh-add (VM-D5)"] : []),
@@ -461,9 +465,11 @@ const planCheckout = (config, project, facts) => {
   const { probe } = facts;
   const name = vmName(project.name);
   const dir = vmRepoDir(project.name);
-  const url = cloneUrl(config.root, project.name);
+  const url = originUrl(config, project.name);
   const problem = (text) => ({ problem: text, actions: [], notes: [] });
-  if (probe.repo && probe.origin !== url) {
+  // WS-R10, WS-D5: the one origin changed: exactly this project's old-layout URL, once the host has moved.
+  const movedOrigin = usesWorkspaces(config) && probe.repo && probe.origin === cloneUrl(config.root, project.name);
+  if (probe.repo && probe.origin !== url && !movedOrigin) {
     return problem(`${dir} already exists in ${name} with origin ${probe.origin || "(none)"}, not ${url}: move it away by hand (it may hold work)`);
   }
   const needClone = !probe.repo;
@@ -478,6 +484,7 @@ const planCheckout = (config, project, facts) => {
   const quotedDir = shellQuote(dir);
 
   const actions = [
+    ...(movedOrigin ? [vmAction("setOrigin", facts, { dir, url, from: probe.origin, script: `cd ${quotedDir} && git remote set-url origin ${shellQuote(url)}` })] : []),
     ...(needClone && !probe.hostKey
       ? [vmAction("trustHost", facts, { line: hostLine, script: `mkdir -p ${AGENT_HOME}/.ssh && printf '%s\\n' ${shellQuote(hostLine)} >> ${AGENT_HOME}/.ssh/known_hosts` })]
       : []),
