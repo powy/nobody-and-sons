@@ -12,7 +12,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -31,33 +31,41 @@ const POOL_DIR = poolFolder(FEDORA_POOL);
 const IMAGE = join(POOL_DIR, FEDORA_IMAGE.file);
 const OVERLAY = join(POOL_DIR, `${DOMAIN}.qcow2`);
 const SEED = join(POOL_DIR, `${DOMAIN}-seed.iso`);
-const scratch = mkdtempSync(join(tmpdir(), "nbs-fedora-test-"));
+// One fixed scratch folder, emptied at the start: a run killed before after() leaves nothing for long (its key
+// included). The lock folder in the pool makes a second run at the same time stop instead of destroying the first's VM.
+const scratch = join(tmpdir(), "nbs-fedora-test");
+const LOCK = join(POOL_DIR, `${DOMAIN}.lock`);
 const KEY = join(scratch, "id_ed25519");
+const MINUTE = 60 * 1000;
 
-const sudo = (args) => spawnSync("sudo", ["-n", ...args], { cwd: REPO, encoding: "utf8" });
+const sudo = (args) => spawnSync("sudo", ["-n", ...args], { cwd: REPO, encoding: "utf8", timeout: 5 * MINUTE });
 const virsh = (...args) => spawnSync("virsh", ["--connect", LIBVIRT_URI, ...args], { encoding: "utf8" });
 const assertRan = (result, what) => assert.equal(result.status, 0, `${what}\n${result.stdout}\n${result.stderr}`);
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
-// The VM's own test key, never an agent's (DEV-D10); its host key recorded on first contact, on libvirt's bridge.
+// The VM's own test key, never an agent's nor the user's ssh config (DEV-D10, as logKeySshArgs); its host key recorded
+// on first contact, on libvirt's bridge. A stalled connection ends (ServerAlive): a synchronous call can't be timed out.
 const { SSH_AUTH_SOCK: _agentSocket, ...OWN_KEYS_ONLY } = process.env;
-const SSH_OPTIONS = ["-i", KEY, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=accept-new", "-o", `UserKnownHostsFile=${join(scratch, "known_hosts")}`];
+const SSH_OPTIONS = [
+  "-F", "/dev/null", "-i", KEY,
+  "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none", "-o", "ForwardAgent=no", "-o", "ClearAllForwardings=yes",
+  "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4",
+  "-o", "StrictHostKeyChecking=accept-new", "-o", `UserKnownHostsFile=${join(scratch, "known_hosts")}`,
+];
 let address = null;
 const inVm = (command, { timeout = 10 * 60 * 1000 } = {}) =>
   spawnSync("ssh", [...SSH_OPTIONS, `${USER}@${address}`, command], { encoding: "utf8", env: OWN_KEYS_ONLY, timeout, maxBuffer: 16 * 1024 * 1024 });
-const copyIn = (source, target) => spawnSync("scp", ["-q", ...SSH_OPTIONS, source, `${USER}@${address}:${target}`], { encoding: "utf8", env: OWN_KEYS_ONLY });
+const copyIn = (source, target) => spawnSync("scp", ["-q", ...SSH_OPTIONS, source, `${USER}@${address}:${target}`], { encoding: "utf8", env: OWN_KEYS_ONLY, timeout: 10 * MINUTE });
 
-// DEV-D7: one step per test; after a failed step the rest is skipped, never run on a half-built VM.
+// DEV-D7: one step per test; after a failed step the rest is skipped, never run on a half-built VM. A step counts as
+// failed until its body ends well: one node:test timed out (its body still running) stops the next ones too.
 let failedStep = null;
-const step = (name, body, { timeout = 15 * 60 * 1000 } = {}) =>
+const step = (name, body, { timeout = 15 * MINUTE } = {}) =>
   test(name, { skip: SKIP, timeout }, async (t) => {
     if (failedStep) return t.skip(`an earlier step failed: ${failedStep}`);
-    try {
-      await body();
-    } catch (error) {
-      failedStep = name;
-      throw error;
-    }
+    failedStep = name;
+    await body();
+    failedStep = null;
   });
 
 // LNX-R7: the overlay and the seed removed after every run, failed or not; only the pinned image is kept.
@@ -68,13 +76,48 @@ const removeVm = () => {
   rmSync(SEED, { force: true });
 };
 
+let locked = false;
+
 after(() => {
-  if (!SKIP) removeVm();
-  rmSync(scratch, { recursive: true, force: true });
+  if (locked) {
+    removeVm();
+    rmSync(LOCK, { recursive: true, force: true });
+  }
+  if (!SKIP) rmSync(scratch, { recursive: true, force: true });
 });
 
+// The lock: taken by this run, or from a killed run whose process is gone (its pid no longer exists).
+const lockHolderGone = () => {
+  const pid = Number(readFileSync(join(LOCK, "pid"), { encoding: "utf8", flag: "r" }).trim());
+  try {
+    process.kill(pid, 0);
+    return false;
+  } catch (error) {
+    return error.code === "ESRCH";
+  }
+};
+const takeLock = () => {
+  try {
+    mkdirSync(LOCK);
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    let gone;
+    try {
+      gone = lockHolderGone();
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+      gone = false; // no pid written yet: a run is taking it right now
+    }
+    if (!gone) assert.fail(`${LOCK} is held: another Fedora run is going on`);
+    rmSync(LOCK, { recursive: true, force: true });
+    mkdirSync(LOCK);
+  }
+};
+
+// MemAvailable from /proc/meminfo, in bytes.
+const availableMemory = () => Number(/^MemAvailable:\s+(\d+) kB$/m.exec(readFileSync("/proc/meminfo", "utf8"))[1]) * 1024;
+
 step("LNX-R7: the Fedora test runs alone, with room on / and the test pool's filesystem", () => {
-  removeVm(); // a crashed earlier run's VM is this test's own
   // Before anything (LNX-R7): the checks first; the pool's folder may not exist yet, so its parent is measured.
   const running = virsh("list", "--name");
   assertRan(running, "virsh list");
@@ -82,8 +125,16 @@ step("LNX-R7: the Fedora test runs alone, with room on / and the test pool's fil
     const stats = statfsSync(path);
     return { path, bytes: stats.bavail * stats.bsize };
   });
-  assert.deepEqual(runRefusals({ runningDomains: running.stdout.split("\n").map((line) => line.trim()).filter(Boolean), free }), []);
+  // This test's own VM, left by a killed run, isn't another one: it is removed once the lock is taken.
+  const others = running.stdout.split("\n").map((line) => line.trim()).filter((name) => name && name !== DOMAIN);
+  assert.deepEqual(runRefusals({ runningDomains: others, free, memoryBytes: availableMemory() }), []);
   assertRan(sudo([process.execPath, "ops/libvirt-pool.mjs", "--pool", FEDORA_POOL]), `libvirt-pool --pool ${FEDORA_POOL}`);
+  takeLock();
+  locked = true;
+  writeFileSync(join(LOCK, "pid"), `${process.pid}\n`);
+  removeVm(); // a killed earlier run's VM and files are this test's own
+  rmSync(scratch, { recursive: true, force: true });
+  mkdirSync(scratch, { mode: 0o700 });
 });
 
 step("LNX-R7, LNX-Q5: the pinned Fedora Cloud image, verified; images of an older pin removed", async () => {
@@ -102,7 +153,8 @@ step("LNX-R7: the Fedora VM boots from its own seed (2 GiB, host-passthrough) an
   writeFileSync(join(seedDir, "user-data"), userData);
   writeFileSync(join(seedDir, "meta-data"), metaData);
   execFileSync("xorriso", ["-as", "mkisofs", "-quiet", "-output", SEED, "-volid", "cidata", "-joliet", "-rock", join(seedDir, "user-data"), join(seedDir, "meta-data")]);
-  execFileSync("qemu-img", ["create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", IMAGE, OVERLAY, "20G"]);
+  // 10G: the run fits in the 4 GiB checked for, and the overlay can't eat into the 10 kept (later slices add dnf installs).
+  execFileSync("qemu-img", ["create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", IMAGE, OVERLAY, "10G"]);
   for (const path of [SEED, OVERLAY]) chmodSync(path, 0o644);
   execFileSync("virt-install", [
     "--connect", LIBVIRT_URI,
@@ -118,7 +170,7 @@ step("LNX-R7: the Fedora VM boots from its own seed (2 GiB, host-passthrough) an
     "--network", "network=default,model=virtio",
     "--graphics", "none",
     "--noautoconsole",
-  ], { stdio: "inherit" });
+  ], { stdio: "inherit", timeout: 5 * MINUTE });
   const deadline = Date.now() + 10 * 60 * 1000;
   while (Date.now() < deadline) {
     address ??= domainAddress(DOMAIN);
@@ -137,9 +189,10 @@ step("LNX-R7: the Fedora VM has /dev/kvm (install-host needs it)", () => {
   assert.equal(kvm.status, 0, "no /dev/kvm in the Fedora VM: nested virtualization is off in the dev VM (kvm_intel or kvm_amd nested=1, and --cpu host-passthrough)");
 });
 
+// The test's own Node, not the factory's tarball, until a real install-host run brings that one (LNX-S3).
 step("LNX-R7, DEV-D6: the checkout goes in as a git bundle of HEAD, with this test's Node", () => {
   const bundle = join(scratch, "checkout.bundle");
-  execFileSync("git", ["bundle", "create", "--quiet", bundle, "HEAD"], { cwd: REPO });
+  execFileSync("git", ["bundle", "create", "--quiet", bundle, "HEAD"], { cwd: REPO, timeout: 5 * MINUTE });
   assertRan(copyIn(bundle, "checkout.bundle"), "copy the bundle");
   assertRan(copyIn(process.execPath, "node"), "copy Node");
   assertRan(inVm("rm -rf nbs && git clone --quiet checkout.bundle nbs && chmod 755 node && ./node --version"), "clone the bundle");
