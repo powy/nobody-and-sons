@@ -11,6 +11,8 @@ test("LNX-R1: the distribution family from /etc/os-release's ID and ID_LIKE", ()
   assert.equal(distributionFamily({ id: "fedora", idLike: [] }), "fedora");
   assert.equal(distributionFamily({ id: "bazzite", idLike: ["fedora"] }), "fedora");
   assert.equal(distributionFamily({ id: "rocky", idLike: ["rhel", "centos", "fedora"] }), "fedora");
+  assert.equal(distributionFamily({ id: "elementary", idLike: ["ubuntu"] }), "debian");
+  assert.equal(distributionFamily({ id: "x", idLike: ["rhel"] }), "other", "a lone rhel: the cautious other");
   assert.equal(distributionFamily({ id: "arch", idLike: [] }), "other");
   assert.equal(distributionFamily({ id: "", idLike: [] }), "other");
 });
@@ -25,6 +27,7 @@ test("LNX-R1: the package manager: rpm-ostree when the system is ostree-booted, 
 test("LNX-R1: libvirt's daemon layout: separate daemons when virtqemud is enabled or active, else libvirtd, else what is installed", () => {
   assert.equal(libvirtLayout({ unit: units({ "virtqemud.socket": { enabled: true, active: false } }), commands: { libvirtd: "/usr/sbin/libvirtd", virtqemud: "/usr/sbin/virtqemud" } }), "separate");
   assert.equal(libvirtLayout({ unit: units({ "libvirtd.service": { enabled: true, active: true } }), commands: { libvirtd: "/usr/sbin/libvirtd" } }), "libvirtd");
+  assert.equal(libvirtLayout({ unit: units({ "libvirtd.service": { enabled: true, active: true } }), commands: { libvirtd: "/usr/sbin/libvirtd", virtqemud: "/usr/sbin/virtqemud" } }), "libvirtd", "both installed: the enabled unit wins");
   assert.equal(libvirtLayout({ unit: units({}), commands: { virtqemud: "/usr/sbin/virtqemud" } }), "separate");
   assert.equal(libvirtLayout({ unit: units({}), commands: { libvirtd: "/usr/sbin/libvirtd" } }), "libvirtd");
   assert.equal(libvirtLayout({ unit: units({}), commands: {} }), null);
@@ -42,6 +45,10 @@ test("LNX-R4: an SSH server is in use when enabled or active, without the factor
   assert.equal(sshInUse({ unit: on, dropIns: [] }), true);
   assert.equal(sshInUse({ unit: on, dropIns: [{ name: "50-cloud-init.conf", text: "PasswordAuthentication no\n" }] }), true);
   assert.equal(sshInUse({ unit: on, dropIns: [{ name: "10-nbs.conf", text: "ListenAddress 192.168.122.1\nAllowUsers factory\n" }] }), false, "the factory's own");
+  assert.equal(sshInUse({ unit: on, dropIns: [{ name: "10-nbs.conf", text: "" }] }), false, "the factory's own, by its name alone");
+  assert.equal(sshInUse({ unit: units({ "ssh.socket": { enabled: true, active: false } }), dropIns: [] }), true, "enabled, not active");
+  assert.equal(sshInUse({ unit: units({ "ssh.service": { enabled: false, active: true } }), dropIns: [] }), true, "active, not enabled");
+  assert.equal(sshInUse({ unit: on, dropIns: [{ name: "30-y.conf", text: "  listenaddress 10.0.0.2\nallowusers bob\n" }] }), false, "keywords in any case, leading spaces");
   assert.equal(sshInUse({ unit: on, dropIns: [{ name: "05-nbs-dev.conf", text: "ListenAddress 0.0.0.0\nAllowUsers agent\n" }] }), false, "sharing on purpose (DEV-R4)");
   assert.equal(sshInUse({ unit: on, dropIns: [{ name: "20-x.conf", text: "AllowUsers agent\n" }] }), true, "AllowUsers alone is not sharing");
   assert.equal(sshInUse({ unit: on, dropIns: [{ name: "20-x.conf", text: "# ListenAddress 1.2.3.4\n# AllowUsers bob\n" }] }), true, "comments count for nothing");

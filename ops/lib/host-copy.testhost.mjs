@@ -141,7 +141,7 @@ step("DEV-R7: install-host sets up the copy, and a second run plans nothing", ()
 step("LNX-R1: install-host shows this Ubuntu host's profile; its SSH server is not \"in use\" (10-nbs.conf, and DEV-R4's sharing drop-in)", () => {
   const result = script("install-host", "--dry-run");
   assertRan(result, "install-host --dry-run");
-  assert.match(result.stdout, /^This host: debian family, packages with apt-get, libvirt as (libvirtd|separate daemons), SSH by ssh\.socket, SELinux (disabled|permissive|enforcing)$/m, result.stdout);
+  assert.match(result.stdout, /^This host: debian family, packages with apt-get, libvirt as libvirtd, SSH by ssh\.socket, SELinux disabled$/m, result.stdout);
 });
 
 step("HRLY-R8: install-host made the test project's log key in factory's home, 700/600, its public half published", () => {
