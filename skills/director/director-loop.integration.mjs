@@ -935,3 +935,105 @@ test("DIR-S5 (review): a session leaving main's merge with conflicts unresolved:
   writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
   run(home, "shop");
 });
+
+// DIR-S6: concurrent tasks (DIR-R6, DIR-D21).
+const worktree = (home, id) => join(home, "shop-tasks", id);
+const seen = (home) => (existsSync(join(home, "sessions.seen")) ? readFileSync(join(home, "sessions.seen"), "utf8").split("\n").filter(Boolean) : []);
+const stopAll = (home) => {
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  const result = run(home, "shop");
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  return result;
+};
+
+test("DIR-R6: two items with apart areas run at once, each in its own worktree on its branch", () => {
+  const home = makeHome("conc-two", { roadmap: "- a: First\n  - areas: src/a\n- b: Second\n  - areas: src/b\n", modes: ["sleep"], settings: { maxConcurrentTasks: 2 } });
+  step(home);
+  step(home);
+  assert.equal(taskState(home, "a").state, "running");
+  assert.equal(taskState(home, "b").state, "running");
+  assert.deepEqual(seen(home), [`a feat/a feat/a ${worktree(home, "a")}`, `b feat/b feat/b ${worktree(home, "b")}`]);
+  assert.equal(taskState(home, "a").attempts[0].checkout, worktree(home, "a"));
+  assert.equal(git(shop(home), "branch", "--show-current"), "main", "the checkout is left alone");
+  stopAll(home);
+  assert.equal(taskState(home, "a").state, "waiting");
+  assert.equal(taskState(home, "b").state, "waiting");
+  for (const id of ["a", "b"]) {
+    assert.match(git(shop(home), "log", "-1", "--format=%s", `feat/${id}`), new RegExp(`^chore\\(director\\): work in progress of ${id}, stopped$`), "leftovers committed in its worktree");
+    assert.equal(existsSync(worktree(home, id)), false, "a clean worktree removed once its attempt ended");
+  }
+});
+
+test("DIR-R6: the maximum holds: a third item waits while two run", () => {
+  const home = makeHome("conc-max", { roadmap: "- a: A\n  - areas: a\n- b: B\n  - areas: b\n- c: C\n  - areas: c\n", modes: ["sleep"], settings: { maxConcurrentTasks: 2 } });
+  step(home);
+  step(home);
+  step(home);
+  assert.equal(taskState(home, "c"), undefined);
+  assert.equal(sessionCount(home), 2);
+  stopAll(home);
+});
+
+test("DIR-R6: an item overlapping a running one waits; a later one apart starts in its place", () => {
+  const home = makeHome("conc-overlap", { roadmap: "- a: A\n  - areas: src\n- b: B\n  - areas: src/api\n- c: C\n  - areas: docs\n", modes: ["sleep"], settings: { maxConcurrentTasks: 3 } });
+  step(home);
+  step(home);
+  const result = step(home);
+  assert.equal(taskState(home, "b"), undefined, "b overlaps a");
+  assert.equal(taskState(home, "c").state, "running");
+  assert.match(result.stdout, /1 waiting for a running task's areas/);
+  stopAll(home);
+});
+
+test("DIR-D21: an item without areas runs alone", () => {
+  const home = makeHome("conc-noareas", { roadmap: "- a: A\n- b: B\n  - areas: docs\n", modes: ["sleep"], settings: { maxConcurrentTasks: 2 } });
+  step(home);
+  step(home);
+  assert.equal(taskState(home, "a").state, "running");
+  assert.equal(taskState(home, "b"), undefined);
+  stopAll(home);
+});
+
+test("DIR-R6: concurrent tasks done: each checked, pushed from its worktree, the worktree removed", () => {
+  const home = makeHome("conc-done", { roadmap: "- a: A\n  - areas: a\n- b: B\n  - areas: b\n", modes: ["done"], settings: { maxConcurrentTasks: 2 } });
+  step(home);
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  assert.equal(settle(home, "b").state, "done");
+  assert.deepEqual(mailboxBranches(home).sort(), ["feat/a", "feat/b", "main"]);
+  assert.equal(existsSync(worktree(home, "a")) || existsSync(worktree(home, "b")), false);
+  assert.match(git(join(home, "mailbox.git"), "log", "-1", "--format=%s", "feat/b"), /^feat: b$/);
+});
+
+test("DIR-D21: the branch checked out in the checkout (an earlier run at 1): a clean checkout detached, the worktree made", () => {
+  const home = makeHome("conc-checkedout", { roadmap: "- a: A\n  - areas: a\n", modes: ["silent", "sleep"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "waiting");
+  assert.equal(git(shop(home), "branch", "--show-current"), "feat/a");
+  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ maxConcurrentTasks: 2 }));
+  step(home);
+  assert.equal(taskState(home, "a").state, "running");
+  assert.equal(seen(home).at(-1), `a feat/a feat/a ${worktree(home, "a")}`);
+  assert.equal(git(shop(home), "branch", "--show-current"), "", "detached");
+  stopAll(home);
+});
+
+test("DIR-D21: a dirty worktree left from an earlier attempt: said, the task doesn't start", () => {
+  const home = makeHome("conc-dirty", { roadmap: "- a: A\n  - areas: a\n", modes: ["sleep"], settings: { maxConcurrentTasks: 2 } });
+  git(shop(home), "worktree", "add", "-q", "-b", "feat/a", worktree(home, "a"), "origin/main");
+  writeFileSync(join(worktree(home, "a"), "stray.txt"), "left by hand");
+  const result = step(home);
+  assert.match(result.stdout, /a: .*shop-tasks\/a.*(uncommitted|dirty)/);
+  assert.equal(taskState(home, "a"), undefined);
+  assert.ok(existsSync(join(worktree(home, "a"), "stray.txt")), "nothing lost");
+});
+
+test("DIR-R6: with the maximum at 1 (the default), a task still runs in the checkout and nothing starts beside it", () => {
+  const home = makeHome("conc-one", { roadmap: "- a: A\n  - areas: a\n- b: B\n  - areas: b\n", modes: ["sleep"] });
+  step(home);
+  step(home);
+  assert.equal(taskState(home, "b"), undefined);
+  assert.equal(seen(home)[0], `a feat/a feat/a ${shop(home)}`);
+  assert.equal("checkout" in taskState(home, "a").attempts[0], false);
+  stopAll(home);
+});

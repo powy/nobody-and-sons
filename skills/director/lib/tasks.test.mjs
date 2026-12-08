@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { endAttempt, judgeAttempt, nextItem, startAttempt } from "./tasks.mjs";
+import { areasOverlap, endAttempt, judgeAttempt, nextItem, startAttempt } from "./tasks.mjs";
 
 const item = (id, extra = {}) => ({ id, title: id, branch: `feat/${id}`, after: [], areas: [], ...extra });
 const task = (id, state, attempts = []) => ({ id, branch: `feat/${id}`, state, attempts });
@@ -133,4 +133,51 @@ test("DIR-S2b (from S2a's review): why a check failed: its exit, its signal, its
   assert.equal(checkFailure({ status: null, signal: "SIGTERM" }, "make test"), "the check command failed (killed, SIGTERM): make test");
   assert.equal(checkFailure({ status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" } }, "make test"), "the check command failed (timed out): make test");
   assert.equal(checkFailure({ status: null, signal: null, error: { code: "ENOENT", message: "spawnSync sh ENOENT" } }, "make test"), "the check command couldn't start (spawnSync sh ENOENT): make test");
+});
+
+// DIR-S6: concurrent tasks (DIR-R6, DIR-D21).
+
+test("DIR-R6: two areas overlap when one is the other or a folder inside it", () => {
+  assert.equal(areasOverlap(["src"], ["src/api"]), true);
+  assert.equal(areasOverlap(["src/api"], ["src"]), true);
+  assert.equal(areasOverlap(["src/api"], ["src/api"]), true);
+  assert.equal(areasOverlap(["src"], ["srcs"]), false, "a common text prefix is not a common folder");
+  assert.equal(areasOverlap(["src/api", "docs"], ["web", "docs/adr"]), true, "any pair");
+  assert.equal(areasOverlap(["src/api"], ["src/web"]), false);
+  assert.equal(areasOverlap(["./src/"], ["src/api"]), true, "./ and a trailing / are ignored");
+});
+
+test("DIR-D21: an item without areas overlaps every item", () => {
+  assert.equal(areasOverlap([], ["src"]), true);
+  assert.equal(areasOverlap(["src"], []), true);
+  assert.equal(areasOverlap([], []), true);
+});
+
+test("DIR-R6: running items are skipped; the first whose areas overlap no running task's comes next", () => {
+  const items = [item("a", { areas: ["src"] }), item("b", { areas: ["src/api"] }), item("c", { areas: ["docs"] })];
+  const result = nextItem(items, { a: task("a", "running") }, new Set(), [["src"]]);
+  assert.equal(result.kind, "item");
+  assert.equal(result.item.id, "c");
+});
+
+test("DIR-R6: nothing can start beside the running ones: says how many run and how many they hold", () => {
+  const items = [item("a", { areas: ["src"] }), item("b", { areas: ["src/api"] }), item("c"), item("d", { areas: ["web"] })];
+  const result = nextItem(items, { a: task("a", "running"), d: task("d", "done") }, new Set(), [["src"]]);
+  assert.equal(result.kind, "none");
+  assert.match(result.why, /1 done/);
+  assert.match(result.why, /1 running/);
+  assert.match(result.why, /2 waiting for a running task's areas/);
+});
+
+test("DIR-R6: without running tasks, areas change nothing (the maximum at 1 is as before)", () => {
+  const items = [item("a", { areas: ["src"] }), item("b")];
+  assert.equal(nextItem(items, {}, new Set()).item.id, "a");
+  assert.equal(nextItem(items, {}, new Set(), []).item.id, "a");
+});
+
+test("DIR-S6: an attempt records the worktree it runs in, when it has one", () => {
+  const started = startAttempt(undefined, item("a"), { now: at("2026-12-08T02:00:00Z"), session: "s.jsonl", pid: 7, identity: {}, checkout: "/home/agent/shop-tasks/a" });
+  assert.equal(started.attempts[0].checkout, "/home/agent/shop-tasks/a");
+  const inCheckout = startAttempt(undefined, item("a"), { now: at("2026-12-08T02:00:00Z"), session: "s.jsonl", pid: 7, identity: {} });
+  assert.equal("checkout" in inCheckout.attempts[0], false);
 });

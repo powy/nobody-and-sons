@@ -91,3 +91,6 @@ export const checkFailure = (result, command) => {
   if (result.status === null) return `the check command failed (killed, ${result.signal}): ${command}`;
   return `the check command failed (exit ${result.status}): ${command}`;
 };
+
+// DIR-S6 red-test stub.
+export const areasOverlap = () => undefined;
