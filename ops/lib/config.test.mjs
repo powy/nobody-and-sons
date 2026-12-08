@@ -224,3 +224,22 @@ test("PRN-R1: the shipped defaults keep one image beyond those in use and ask 14
   const shipped = JSON.parse(readFileSync(new URL("../../config/defaults.json", import.meta.url), "utf8"));
   assert.deepEqual(shipped.prune, { baseImages: { keepNewest: 1, buildFreeGiB: 14 }, uiRuns: { keepNewest: 200, keepDays: 30 } });
 });
+
+test("WS-R1: workspaces.root is optional; unset, the parsed config has no workspacesRoot (today's layout, WS-R9)", () => {
+  assert.equal("workspacesRoot" in parse({}).config, false);
+  assert.equal(parse({ workspaces: { root: "/home/me/work" } }).config.workspacesRoot, "/home/me/work");
+});
+
+test("WS-R1: workspaces.root is checked like paths.root (absolute, plain segments, two levels at least)", () => {
+  for (const root of ["/srv", "relative/path", "/home/me/../etc", "/home/me/a b", "/home/me/", 42]) {
+    const result = parse({ workspaces: { root } });
+    assert.equal(result.ok, false, String(root));
+    assert.deepEqual(result.errors.map((error) => error.key), ["workspaces.root"], String(root));
+  }
+  assert.deepEqual(parse({ workspaces: { other: 1 } }).errors.map((error) => error.key), ["workspaces.other"]);
+});
+
+test("WS-R1: workspaces.root in the defaults is refused (each host moves on its own)", () => {
+  const result = parse({}, { defaults: { ...defaults, workspaces: { root: "/home/me/work" } } });
+  assert.deepEqual(result.errors.map((error) => [error.file, error.key]), [[files.defaults, "workspaces.root"]]);
+});

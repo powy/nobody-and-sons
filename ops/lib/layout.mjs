@@ -72,11 +72,37 @@ export const PUBLISHED_KEYS_DIR = "/etc/nbs/vm-keys";
 /** HOST-F3's example of a root folder, in messages. */
 export const ROOT_EXAMPLE = "/srv/nbs";
 
-/** A project's paths: its mailbox, its logs (the archive) and their state, the pool its VM lives in. */
+/** WS-R9: the new layout is used once the host file sets workspaces.root; until then, today's. */
+export const usesWorkspaces = (config) => typeof config.workspacesRoot === "string";
+
+/** WS-R9: what a script says once while the host has not moved to the workspaces. */
+export const oldLayoutNote = (config) =>
+  usesWorkspaces(config) ? null : `workspaces.root is not set: this host still uses the old layout under ${config.root} (the workspaces migration, WS-S5, moves it)`;
+
+/** WS-R3: a project's workspace folder, under the workspaces' root. */
+const workspaceFolder = (workspacesRoot, project) => `${workspacesRoot}/${project}-ws`;
+
+/** A project's paths (WS-R3, R8): with workspaces.root, its workspace; without, today's layout (WS-D8). */
 export const workspacePaths = (config, project) => {
-  const paths = projectPaths(config.root, project);
-  return { mailbox: paths.bareRepo, logs: paths.archive, state: paths.state, vmPool: config.libvirtPool };
+  if (!usesWorkspaces(config)) {
+    const paths = projectPaths(config.root, project);
+    return { mailbox: paths.bareRepo, logs: paths.archive, state: paths.state, vmPool: config.libvirtPool };
+  }
+  const workspace = workspaceFolder(config.workspacesRoot, project);
+  const logs = `${workspace}/development-logs`;
+  return {
+    workspace,
+    worktrees: `${workspace}/worktrees`,
+    mailbox: `${workspace}/development-buffer.git`,
+    logs,
+    state: `${logs}/state`,
+    vmFolder: `${workspace}/${project}-vm-development`,
+    vmPool: `nbs-vm-${project}`,
+  };
 };
+
+/** WS-R4: the running factory's folder, next to the workspaces; null in today's layout. */
+export const instanceFolder = (config) => (usesWorkspaces(config) ? `${config.workspacesRoot}/nobody-and-sons-instance` : null);
 
 /** The folder of every project's logs (the archive's root), created by install-host. */
 export const archiveRoot = (root) => `${root}/archive`;
