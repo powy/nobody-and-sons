@@ -188,9 +188,17 @@ const appendLine = ({ path, line }) => {
   }
 };
 
+// HOST-F4, WS-R7: also used on factory's authorized_keys, in a folder factory owns: a leftover (or a planted link) at the
+// temporary path is removed (unlink never follows a link), and the new file is created, never opened through a link.
 const replaceFile = (action) => {
   const temporary = `${action.path}.nbs-new`;
-  writeFileSync(temporary, action.content, { mode: action.mode });
+  rmSync(temporary, { force: true });
+  const descriptor = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, action.mode);
+  try {
+    writeFileSync(descriptor, action.content);
+  } finally {
+    closeSync(descriptor);
+  }
   setOwnerMode({ ...action, path: temporary });
   renameSync(temporary, action.path);
 };
