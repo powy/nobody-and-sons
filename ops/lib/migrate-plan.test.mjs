@@ -35,10 +35,12 @@ test("WS-R10: a dry run runs each script's own --dry-run as the user, leaves the
   const dry = migrationSteps(config, { ...context, dryRun: true });
   assert.deepEqual(dry.filter((step) => step.skip).map((step) => step.name), ["hold the hourly timer", "check move-workspace", "check move-workspace"]);
   assert.ok(dry.filter((step) => !step.skip).every((step) => step.command === "/usr/bin/node" && step.args.at(-1) === "--dry-run"));
-  for (const options of [context, { ...context, dryRun: true }]) {
-    const stopped = migrationSteps(config, { ...options, timerActive: false });
-    assert.equal(stopped.some((step) => /timer/.test(step.name)), false, "a stopped timer is not held");
-  }
+  const dryStopped = migrationSteps(config, { ...context, dryRun: true, timerActive: false });
+  assert.equal(dryStopped.some((step) => /timer/.test(step.name)), false, "a dry run with a stopped timer has no timer step");
+  // A real run always disables it, even one found stopped (an enabled but stopped timer would start after a reboot);
+  // disabling a disabled timer changes nothing, and install-host enables it at its end.
+  const realStopped = migrationSteps(config, { ...context, timerActive: false });
+  assert.deepEqual(realStopped[0], { name: "hold the hourly timer", command: "sudo", args: ["systemctl", "disable", "--now", "nbs-hourly.timer"] });
 });
 
 test("WS-R10: stops before any step: no setting, run as root, the instance pool not yet holding the VMs, a VM not shut off or unknown, the hourly pass running or unknown, the pool's lock held or unread", () => {
