@@ -83,16 +83,17 @@ const isSafeAbsolutePath = (path) =>
   typeof path === "string" && SAFE_ABSOLUTE_PATH.test(path) && !path.split("/").some((segment) => segment === "." || segment === "..");
 
 // HOST-F3: at least two levels (like ROOT_EXAMPLE, not /srv), so a typo can't point at a system folder.
-const checkRoot = (root) =>
+const checkRoot = (root, key = "paths.root", example = ROOT_EXAMPLE) =>
   isSafeAbsolutePath(root) && root.split("/").length >= 3
     ? []
-    : [{ key: "paths.root", reason: `must be an absolute path at least two levels deep, like ${ROOT_EXAMPLE} (letters, digits, . _ -)` }];
+    : [{ key, reason: `must be an absolute path at least two levels deep, like ${example} (letters, digits, . _ -)` }];
 
-// WS-R1: optional; when set, checked like paths.root (HOST-F3).
+// WS-R1: optional, in the host file only (in the defaults it would move every host at once); when set, checked
+// like paths.root (HOST-F3).
 const checkWorkspacesRoot = (workspaces) => {
   if (workspaces === undefined || (isPlainObject(workspaces) && workspaces.root === undefined)) return [];
   if (!isPlainObject(workspaces)) return [{ key: "workspaces", reason: "must be an object (see config/README.md)" }];
-  return checkRoot(workspaces.root).map((error) => ({ ...error, key: "workspaces.root" }));
+  return checkRoot(workspaces.root, "workspaces.root", "/home/<you>/work");
 };
 
 // A map platform → SHA-256, limited to the given platforms.
@@ -198,7 +199,9 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
     ...(HOST_NAME.test(hostName) ? [] : [{ file: files.host, key: "(host name)", reason: "lowercase letters, digits and dashes" }]),
     ...unknownKeys(merged),
     ...checkRoot(valueAt(merged, "paths.root")),
-    ...checkWorkspacesRoot(merged.workspaces),
+    ...(valueAt(defaults, "workspaces.root") === undefined
+      ? checkWorkspacesRoot(merged.workspaces)
+      : [{ file: files.defaults, key: "workspaces.root", reason: "set it in the host file only (each host moves on its own)" }]),
     ...checkNode(merged),
     ...checkImageInputs(merged),
     ...checkPrune(merged),

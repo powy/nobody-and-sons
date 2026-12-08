@@ -238,3 +238,8 @@ test("WS-R1: workspaces.root is checked like paths.root (absolute, plain segment
   }
   assert.deepEqual(parse({ workspaces: { other: 1 } }).errors.map((error) => error.key), ["workspaces.other"]);
 });
+
+test("WS-R1: workspaces.root in the defaults is refused (each host moves on its own)", () => {
+  const result = parse({}, { defaults: { ...defaults, workspaces: { root: "/home/me/work" } } });
+  assert.deepEqual(result.errors.map((error) => [error.file, error.key]), [[files.defaults, "workspaces.root"]]);
+});

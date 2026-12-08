@@ -77,7 +77,7 @@ export const usesWorkspaces = (config) => typeof config.workspacesRoot === "stri
 
 /** WS-R9: what a script says once while the host has not moved to the workspaces. */
 export const oldLayoutNote = (config) =>
-  usesWorkspaces(config) ? null : `workspaces.root is not set: this host still uses the old layout under ${config.root} (ops/migrate-workspaces.mjs moves it)`;
+  usesWorkspaces(config) ? null : `workspaces.root is not set: this host still uses the old layout under ${config.root} (the workspaces migration, WS-S5, moves it)`;
 
 /** WS-R3: a project's workspace folder, under the workspaces' root. */
 const workspaceFolder = (workspacesRoot, project) => `${workspacesRoot}/${project}-ws`;
