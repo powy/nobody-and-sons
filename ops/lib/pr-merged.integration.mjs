@@ -46,7 +46,14 @@ const args = process.argv.slice(2);
 let stdin = "";
 try { stdin = args.includes("--body-file") ? fs.readFileSync(0, "utf8") : ""; } catch {}
 fs.appendFileSync(${JSON.stringify(join(dir, "calls.jsonl"))}, JSON.stringify({ args, stdin, cwd: process.cwd() }) + "\\n");
-if (args[0] === "pr" && args[1] === "list") process.stdout.write(fs.existsSync(${JSON.stringify(join(dir, "prs.json"))}) ? fs.readFileSync(${JSON.stringify(join(dir, "prs.json"))}, "utf8") : "[]");
+if (args[0] === "pr" && args[1] === "list") {
+  // As gh: --state open (the default), merged, closed or all; --head <branch>.
+  const all = fs.existsSync(${JSON.stringify(join(dir, "prs.json"))}) ? JSON.parse(fs.readFileSync(${JSON.stringify(join(dir, "prs.json"))}, "utf8")) : [];
+  const state = args.includes("--state") ? args[args.indexOf("--state") + 1] : "open";
+  const head = args.includes("--head") ? args[args.indexOf("--head") + 1] : null;
+  const kept = all.filter((pr) => (state === "all" || (pr.state ?? "OPEN") === state.toUpperCase()) && (!head || !pr.headRefName || pr.headRefName === head));
+  process.stdout.write(JSON.stringify(kept));
+}
 if (args[0] === "pr" && args[1] === "create") process.stdout.write("https://example.invalid/pr/1\\n");
 `,
     { mode: 0o755 },
@@ -108,7 +115,7 @@ test("PRM-R4, R3: a branch merged on GitHub is listed as merged after nbs pr --s
   const said = [];
   const again = runPr(config, p.project, "feat/cart", { ...p.options, say: (line) => said.push(line) });
   assert.equal(again.ok, true, again.error);
-  assert.match(said.join("\n"), /merged.*nothing (new )?to send/);
+  assert.match(said.join("\n"), /in main.*nothing (new )?to send/);
   assert.equal(creates(p).length, 1);
   assert.equal(ref(p.origin, "refs/heads/main"), ref(p.paths.mailbox, "refs/heads/main"));
   assert.equal(maybeRef(p.origin, "refs/heads/feat/cart"), null, "not pushed again");
@@ -143,6 +150,12 @@ test("PRM-R4: closed without merge and deleted on GitHub: listed so; a branch wi
   setPrs(p, [mergedPr("feat/cart", ref(p.paths.mailbox, "refs/heads/feat/cart"), { state: "CLOSED" })]);
   assert.equal(runSync(config, p.project, syncOptions(p)).ok, true);
   assert.deepEqual(listBranches(config, p.project, p.options).entries, [{ kind: "deletedUnmerged", name: "feat/cart", pr: 1 }]);
+  const said = [];
+  const empty = runPr(config, p.project, "feat/empty", { ...p.options, say: (line) => said.push(line) });
+  assert.equal(empty.ok, true, empty.error);
+  assert.match(said.join("\n"), /in main.*nothing (new )?to send/);
+  assert.doesNotMatch(said.join("\n"), /merged/);
+  assert.equal(creates(p).length, 1);
 });
 
 test("PRM-R3: the listing uses a fresh bundle and says what it found; another owner's PR of the same name doesn't count", () => {
@@ -152,10 +165,44 @@ test("PRM-R3: the listing uses a fresh bundle and says what it found; another ow
   const withRepo = { ...config, projects: config.projects.map((project) => (project.name === p.project ? { ...project, owner: "me", repo: "shop" } : project)) };
   setPrs(p, [mergedPr("feat/cart", head, { headRepositoryOwner: { login: "someone" } })]);
   assert.equal(runSync(config, p.project, syncOptions(p)).ok, true);
+  writeFileSync(join(p.tools, "gh-env"), "");
+  writeFileSync(p.options.gh, readFileSync(p.options.gh, "utf8").replace("const args = process.argv.slice(2);", `const args = process.argv.slice(2);\nfs.appendFileSync(${JSON.stringify(join(p.tools, "gh-env"))}, (process.env.GH_REPO ?? "") + "\\n");`));
   let asked = 0;
   const said = [];
   const listed = listBranches(withRepo, p.project, { ...p.options, bundle: () => ((asked += 1), p.options.bundle()), say: (line) => said.push(line) });
   assert.equal(asked, 1);
   assert.deepEqual(listed.entries, []);
+  const listing = calls(p.tools).at(-1);
+  assert.deepEqual(listing.args.slice(0, 4), ["pr", "list", "--state", "all"]);
+  assert.equal(readFileSync(join(p.tools, "gh-env"), "utf8").trim().split("\n").at(-1), "me/shop");
+  assert.equal(creates(p).length, 1);
   assert.match(said.join("\n"), /no branch merged or deleted/);
+});
+
+test("PRM-D14: no title of its own and no merged PR whose head is in main: nbs pr stops as in S1, GitHub untouched", () => {
+  const p = fresh();
+  git(p.seed, "checkout", "-q", "-b", "feat/untitled", "main");
+  git(p.seed, "commit", "-q", "--allow-empty", "-m", "wip");
+  git(p.seed, "push", "-q", p.paths.mailbox, "feat/untitled");
+  // A merged PR of that name whose head main doesn't have (a squash, say).
+  setPrs(p, [mergedPr("feat/untitled", "c".repeat(40), { title: "feat(x): old" })]);
+  const result = runPr(config, p.project, "feat/untitled", p.options);
+  assert.equal(result.ok, false);
+  assert.match(result.error, /has no commit titled/);
+  assert.equal(maybeRef(p.origin, "refs/heads/feat/untitled"), null);
+  assert.equal(creates(p).length, 0);
+});
+
+test("PRM-R9: the listing's dry run says its steps and asks neither factory nor gh", () => {
+  const p = fresh();
+  let asked = 0;
+  const said = [];
+  const result = listBranches(config, p.project, { ...p.options, dryRun: true, bundle: () => ((asked += 1), { ok: true }), say: (line) => said.push(line) });
+  assert.equal(result.ok, true);
+  assert.equal(asked, 0);
+  assert.equal(calls(p.tools).length, 0);
+  const text = said.join("\n");
+  assert.match(text, /nbs-bundle-branches/);
+  assert.match(text, /gh pr list --state all/);
+  assert.match(text, /git ls-remote origin/);
 });

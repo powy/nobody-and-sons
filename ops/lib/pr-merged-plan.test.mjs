@@ -45,3 +45,18 @@ test("PRM-R4: the new PR of a branch pushed to after its merge: the merged PR's 
   assert.equal(continuedTitle("feat(cart): add the cart (continued)"), "feat(cart): add the cart (continued)");
   assert.equal(continuedTitle(`feat(cart): ${"x".repeat(250)}`).length <= 256, true);
 });
+
+test("PRM-R4: a branch never sent (no PR, not on GitHub, not in main) is not listed", () => {
+  assert.equal(branchStatus({ name: "feat/new", tipInMain: false, onGitHub: false, prs: [], mergedHeadInMain: false, commitsSince: [{ subject: "feat(new): x" }] }), null);
+});
+
+test("PRM-D14: merged then a follow-up PR open: not listed (the open PR carries it)", () => {
+  const prs = [pr({ number: 1, state: "MERGED" }), pr({ number: 2, state: "OPEN" })];
+  assert.equal(branchStatus({ name: "feat/cart", tipInMain: false, onGitHub: true, prs, mergedHeadInMain: true, commitsSince: [{ subject: "test(cart): more" }] }), null);
+});
+
+test("PRM-R4: two merged PRs: the latest is named; still on GitHub after its merge: merged all the same", () => {
+  const prs = [pr({ number: 1, state: "MERGED" }), pr({ number: 2, state: "MERGED" })];
+  assert.deepEqual(branchStatus({ name: "feat/cart", tipInMain: true, onGitHub: false, prs, mergedHeadInMain: true, commitsSince: [] }), { kind: "merged", name: "feat/cart", pr: 2 });
+  assert.deepEqual(branchStatus({ name: "feat/cart", tipInMain: true, onGitHub: true, prs: [pr({ state: "MERGED" })], mergedHeadInMain: true, commitsSince: [] }), { kind: "merged", name: "feat/cart", pr: 1 });
+});
