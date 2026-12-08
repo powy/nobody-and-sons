@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseCommandLine } from "./nbs-plan.mjs";
-import { syncDryRunLines, takeWords, trackingRefusal } from "./pr-sync-plan.mjs";
+import { mainBundleWords, remoteMainSha, syncDryRunLines, takeWords, trackingRefusal } from "./pr-sync-plan.mjs";
 
 // PRM-S2: nbs pr <project> --sync (PRM-R3, R9).
 const config = { hostName: "box", root: "/srv/nbs", workspacesRoot: "/home/me/work", libvirtPool: "scald", projects: [{ name: "shop" }] };
@@ -50,4 +50,17 @@ test("PRM-R9: the dry run lists every command in order: fetch, check, bundle, th
 
 test("PRM-R3: the take's words, one function for the dry run and the real run", () => {
   assert.deepEqual(takeWords("shop"), ["sudo", "-u", "factory", "/opt/nbs/bin/nbs-take-main", "shop"]);
+});
+
+test("review: only the exact refs/heads/main line of ls-remote counts", () => {
+  const a = "a".repeat(40);
+  const b = "b".repeat(40);
+  assert.equal(remoteMainSha(`${b}\trefs/heads/a/refs/heads/main\n${a}\trefs/heads/main\n`), a);
+  assert.equal(remoteMainSha(`${b}\trefs/heads/x/refs/heads/main\n`), null);
+  assert.equal(remoteMainSha(""), null);
+});
+
+test("review: the bundle carries only what is new when the mailbox's main is known", () => {
+  assert.deepEqual(mainBundleWords("/d/main.bundle.new", "t", null), ["git", "bundle", "create", "--quiet", "/d/main.bundle.new", "refs/remotes/origin/main"]);
+  assert.deepEqual(mainBundleWords("/d/main.bundle.new", "t", "k".repeat(40)).at(-1), `^${"k".repeat(40)}`);
 });

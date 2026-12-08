@@ -4,7 +4,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkoutPath, workspacePaths } from "./layout.mjs";
@@ -156,4 +156,39 @@ test("PRM-R3: a failed fetch never leads to a take, so an older main.bundle left
   assert.equal(result.ok, false);
   assert.equal(asked, 0);
   assert.equal(maybeRef(p.paths.mailbox, "refs/heads/main"), tip);
+});
+
+test("review: main.bundle is given to factory's group; a group the account isn't in stops, saying to log in again", () => {
+  const p = fresh();
+  assert.equal(runSync(config, p.project, { ...p.options, factoryGid: process.getgid() }).ok, true);
+  assert.equal(statSync(p.paths.mainBundle).gid, process.getgid());
+  const p2 = fresh();
+  let asked = 0;
+  const result = runSync(config, p2.project, { ...p2.options, factoryGid: 0, take: () => ((asked += 1), { ok: true }) });
+  if (process.getgroups().includes(0)) return; // a test account in group root can give the file to it
+  assert.equal(result.ok, false);
+  assert.match(result.error, /log in again/);
+  assert.equal(asked, 0);
+  assert.equal(existsSync(`${p2.paths.mainBundle}.new`), false);
+});
+
+test("review: once the mailbox's main is known (the staging repo), the bundle holds only the new commits", () => {
+  const p = fresh();
+  assert.equal(runSync(config, p.project, p.options).ok, true);
+  // The user's staging repo knows the mailbox's main (as nbs pr leaves it).
+  git(scratch, "init", "-q", "--bare", p.paths.staging);
+  git(scratch, `--git-dir=${p.paths.staging}`, "fetch", "-q", p.paths.mailbox, "refs/heads/main:refs/heads/main");
+  const known = maybeRef(p.paths.mailbox, "refs/heads/main");
+  git(p.seed, "commit", "-q", "--allow-empty", "-m", "Merge pull request #3 from me/feat/c");
+  git(p.seed, "push", "-q", p.origin, "main");
+  assert.equal(runSync(config, p.project, p.options).ok, true);
+  // Its header names the known main as a prerequisite: everything before it stays out.
+  assert.match(readFileSync(p.paths.mainBundle).subarray(0, 4096).toString("latin1"), new RegExp(`\\n-${known}`));
+  assert.equal(maybeRef(p.paths.mailbox, "refs/heads/main"), maybeRef(p.origin, "refs/heads/main"));
+});
+
+test("review: the dry run runs the read-only checks too: no checkout stops it", () => {
+  const p = fresh();
+  rmSync(p.checkout, { recursive: true });
+  assert.match(runSync(config, p.project, { ...p.options, dryRun: true }).error, /checkout/);
 });
