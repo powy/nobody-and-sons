@@ -157,6 +157,9 @@ test("PRN-R7 (review M4): a real run refused before any target (the pool's lock 
 test("PRN-R3, S2: a real run takes the pool's lock only when it prunes base images; the run logs need none", () => {
   assert.equal(needsPoolLock(["base-images", "ui-runs"]), true);
   assert.equal(needsPoolLock(["ui-runs"]), false);
+  // PRN-S3: removed VMs are only read: no lock.
+  assert.equal(needsPoolLock(["removed-vms"]), false);
+  assert.equal(needsPoolLock(["ui-runs", "removed-vms"]), false);
 });
 
 const RUNS = "/home/me/.local/state/nbs/ui-runs";
