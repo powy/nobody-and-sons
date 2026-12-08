@@ -30,18 +30,18 @@ export const projectMoves = (config, project) => {
 const planMove = ({ from, to, git }, facts) => {
   const copy = `${to}${IN_PROGRESS}`;
   if (facts.leftover) return { ...emptyPlan(), stops: [`${copy} is left from an interrupted copy: remove it (sudo rm -rf ${copy}), then run again`] };
+  const unread = [[from, facts.source], [to, facts.target]].filter(([, observed]) => observed.unreadable).map(([path]) => `${path} cannot be checked without root: run with sudo`);
+  if (unread.length) return { ...emptyPlan(), stops: unread };
   if (!facts.source.exists) return facts.target.exists ? emptyPlan() : { ...emptyPlan(), notes: [`${from} doesn't exist: nothing to move`] };
   if (facts.source.kind !== "dir") return { ...emptyPlan(), stops: [`${from} is not a folder (a link?): move it by hand`] };
   if (facts.target.exists && facts.target.kind !== "dir") return { ...emptyPlan(), stops: [`${to} is not a folder (a link?): move it away by hand, then run again`] };
+  if (facts.target.exists && facts.matches === "unknown") return { ...emptyPlan(), stops: [`${to} can't be compared with ${from} without root: run with sudo`] };
   if (facts.target.exists) {
     return facts.matches
       ? { ...emptyPlan(), notes: [`${to} already matches ${from}: ${from} is left, remove it yourself once you no longer need it`] }
       : { ...emptyPlan(), stops: [`${to} exists with other content than ${from}: move one of them away by hand, then run again`] };
   }
   if (facts.source.dev === facts.targetDev) return { ...emptyPlan(), actions: [{ type: "renamePath", from, to }] };
-  // The spec's constraint: a copy needs the files' size plus 10 % free on the target.
-  const needed = Math.ceil(facts.source.bytes * 1.1);
-  if (facts.targetFree < needed) return { ...emptyPlan(), stops: [`${to}: ${facts.targetFree} bytes free on its filesystem, ${needed} needed to copy ${from} (its size plus 10 %): free some space, then run again`] };
   return {
     ...emptyPlan(),
     actions: [
@@ -53,11 +53,32 @@ const planMove = ({ from, to, git }, facts) => {
   };
 };
 
+/**
+ * The spec's constraint: the copies to one filesystem need their files' size plus 10 % free there, counted together
+ * (bytes: the blocks the files use; free: what non-root processes may use).
+ */
+const spaceStops = (config, project, moves, plans) => {
+  const copies = projectMoves(config, project).filter((move, index) => plans[index].actions.some((action) => action.type === "copyTree"));
+  const byDevice = Map.groupBy(copies, (move) => moves[move.what].targetDev);
+  return [...byDevice.values()].flatMap((group) => {
+    const needed = Math.ceil(group.reduce((sum, move) => sum + moves[move.what].source.bytes, 0) * 1.1);
+    const free = Math.min(...group.map((move) => moves[move.what].targetFree));
+    return free < needed ? [`${group.map((move) => move.to).join(" and ")}: ${free} bytes free on their filesystem, ${needed} needed to copy ${group.map((move) => move.from).join(" and ")} (their size plus 10 %): free some space, then run again`] : [];
+  });
+};
+
 /** WS-R10: the moves' plan, a stop in either stopping both (pure). */
 export const planMoves = (config, project, moves) => {
   const plans = projectMoves(config, project).map((move) => planMove(move, moves[move.what]));
-  const stops = plans.flatMap((plan) => plan.stops);
+  const stops = [...plans.flatMap((plan) => plan.stops), ...(plans.some((plan) => plan.stops.length) ? [] : spaceStops(config, project, moves, plans))];
   return stops.length ? { ...emptyPlan(), stops, notes: plans.flatMap((plan) => plan.notes) } : combinePlans(...plans);
+};
+
+/** Only a VM known to be shut off (or no VM at all: null) lets the move go on. */
+const vmStops = (project, state) => {
+  if (state === null || state === "shut off") return [];
+  if (state === "unknown") return [`VM ${vmName(project)}'s state can't be read (virsh domstate ${vmName(project)}): check libvirt, then run again`];
+  return [`VM ${vmName(project)} is ${state}: shut it down (nbs stop ${project}), then run again`];
 };
 
 /**
@@ -66,14 +87,15 @@ export const planMoves = (config, project, moves) => {
  * @param {object} config parsed config
  * @param {string} project
  * @param {object} facts passwd, paths, instanceRecord (as add-project), vmState (virsh domstate, null without VM),
- *   hourlyActive, moves ({mailbox, logs}: each move's facts)
+ *   or "unknown"), hourlyActive (true, false, or null when unread), moves ({mailbox, logs}: each move's facts)
  */
 export const planMoveProject = (config, project, facts) => {
   if (!usesWorkspaces(config)) return { ...emptyPlan(), stops: ["workspaces.root is not set in the host file: set it first (WS-R9), then run again"] };
   const paths = workspacePaths(config, project);
   const stops = [
-    ...(["running", "paused", "in shutdown", "pmsuspended"].includes(facts.vmState) ? [`VM ${vmName(project)} is ${facts.vmState}: shut it down (nbs stop ${project}), then run again`] : []),
-    ...(facts.hourlyActive ? ["the hourly pass is running: wait for it to end (systemctl status nbs-hourly.service), then run again"] : []),
+    ...vmStops(project, facts.vmState),
+    ...(facts.hourlyActive === true ? ["the hourly pass is running: wait for it to end (systemctl status nbs-hourly.service), then run again"] : []),
+    ...(facts.hourlyActive === null ? ["the hourly pass's state can't be read (systemctl show nbs-hourly.service): check it, then run again"] : []),
     ...trustStops(config, paths, facts),
   ];
   if (stops.length) return { ...emptyPlan(), stops };

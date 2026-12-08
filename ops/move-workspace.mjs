@@ -6,13 +6,14 @@
 //
 // Usage: node ops/move-workspace.mjs <project> [--host <name>] [--dry-run]
 //   With sudo: sudo /opt/nbs/node/bin/node ops/move-workspace.mjs <project>
-import { execFileSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { findProject, workspaceFolders } from "./lib/add-project-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
-import { applyPlan, isRoot, observePath, readAccounts } from "./lib/host.mjs";
+import { applyPlan, isRoot, observePath, readAccounts, run, SECURE_PATH } from "./lib/host.mjs";
+import { HOURLY_SERVICE, HOURLY_TIMER } from "./lib/hourly-units.mjs";
 import { readInstanceRecord } from "./lib/instance-record-io.mjs";
 import { LIBVIRT_URI } from "./lib/layout.mjs";
 import { applyMoveAction, observeMoves } from "./lib/move-workspace-io.mjs";
@@ -33,22 +34,25 @@ const parseCommandLine = (args) => {
   }
 };
 
-/** The VM's state as virsh names it, or null when there is none (or libvirt can't be asked). */
+/** The VM's state as virsh names it; null when there is no such VM; "unknown" when libvirt can't tell (fails closed). */
 const vmState = (project) => {
-  try {
-    return execFileSync("virsh", ["--connect", LIBVIRT_URI, "domstate", vmName(project)], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
-  } catch {
-    return null;
-  }
+  const result = spawnSync("virsh", ["--connect", LIBVIRT_URI, "domstate", vmName(project)], { encoding: "utf8", env: { PATH: SECURE_PATH, LANG: "C.UTF-8" } });
+  if (result.status === 0) return result.stdout.trim();
+  return /failed to get domain|Domain not found/i.test(result.stderr ?? "") ? null : "unknown";
 };
 
+// A oneshot service is "activating" while it runs: every state but inactive and failed counts as running.
+const IDLE_STATES = ["inactive", "failed"];
+
+/** Whether the hourly pass runs: true, false, or null when systemd can't tell (fails closed). */
 const hourlyActive = () => {
-  try {
-    return execFileSync("systemctl", ["is-active", "nbs-hourly.service"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim() === "active";
-  } catch {
-    return false;
-  }
+  const result = spawnSync("systemctl", ["show", "-p", "ActiveState", "--value", HOURLY_SERVICE], { encoding: "utf8", env: { PATH: SECURE_PATH, LANG: "C.UTF-8" } });
+  const state = result.status === 0 ? result.stdout.trim() : "";
+  return state === "" ? null : !IDLE_STATES.includes(state);
 };
+
+/** Whether the hourly timer is active (so the run holds it and starts it again at the end). */
+const timerActive = () => spawnSync("systemctl", ["is-active", "--quiet", HOURLY_TIMER], { env: { PATH: SECURE_PATH } }).status === 0;
 
 const observe = (config, project) => {
   const accounts = readAccounts();
@@ -75,17 +79,28 @@ const main = async () => {
     return 1;
   }
   const found = findProject(loaded.config, commandLine.project);
-  // Only a declared project is observed: its name was checked when the config was parsed.
-  const plan = found.ok ? planMoveProject(loaded.config, found.project.name, observe(loaded.config, found.project.name)) : found.plan;
-  console.log(formatPlan(`move-workspace ${commandLine.project}: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
-  if (plan.stops.length) return 1;
-  if (commandLine.dryRun || !plan.actions.length) return 0;
-  if (!isRoot()) {
-    console.error("\nRun it with sudo to apply this plan (or add --dry-run). Nothing was changed.");
+  if (!found.ok) {
+    console.log(formatPlan(`move-workspace ${commandLine.project}: host ${hostName}`, found.plan));
     return 1;
   }
-  console.log("");
-  return (await applyPlan(plan.actions, (action) => applyMoveAction(action))) ? 0 : 1;
+  // A real run holds the hourly timer (no pass starts mid-move), then plans from what it sees with the timer held.
+  const holdTimer = !commandLine.dryRun && isRoot() && timerActive();
+  if (holdTimer) run("systemctl", ["stop", HOURLY_TIMER]);
+  try {
+    // Only a declared project is observed: its name was checked when the config was parsed.
+    const plan = planMoveProject(loaded.config, found.project.name, observe(loaded.config, found.project.name));
+    console.log(formatPlan(`move-workspace ${commandLine.project}: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
+    if (plan.stops.length) return 1;
+    if (commandLine.dryRun || !plan.actions.length) return 0;
+    if (!isRoot()) {
+      console.error("\nRun it with sudo to apply this plan (or add --dry-run). Nothing was changed.");
+      return 1;
+    }
+    console.log("");
+    return (await applyPlan(plan.actions, (action) => applyMoveAction(action))) ? 0 : 1;
+  } finally {
+    if (holdTimer) run("systemctl", ["start", HOURLY_TIMER]);
+  }
 };
 
 process.exitCode = await main();
