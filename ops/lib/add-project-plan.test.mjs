@@ -199,6 +199,7 @@ const freshMoved = () => {
   const facts = fresh();
   return {
     ...facts,
+    passwd: [...facts.passwd, { name: "me", uid: 1000, gid: 1000, home: "/home/me", shell: "/bin/bash" }],
     instanceRecord: null,
     paths: {
       ...facts.paths,
@@ -218,7 +219,11 @@ test("WS-R3, WS-S2b: with the setting, a new project gets its workspace and work
     { type: "createDir", path: ws, kind: "dir", owner: "me", group: "me", mode: 0o755 },
     { type: "createDir", path: `${ws}/worktrees`, kind: "dir", owner: "me", group: "me", mode: 0o755 },
   ]);
-  assert.deepEqual(plan.actions[2], { type: "initBareRepo", path: mailbox, owner: "factory" });
+  // The workspace is the user's: root creates the mailbox's folder for factory, which then initialises it (WS-S2b review).
+  assert.deepEqual(plan.actions.slice(2, 4), [
+    { type: "createDir", path: mailbox, kind: "dir", owner: "factory", group: "factory", mode: 0o2750 },
+    { type: "initBareRepo", path: mailbox, owner: "factory" },
+  ]);
   assert.deepEqual(plan.actions.at(-3).path, `${mailbox}/hooks/pre-receive`);
   assert.deepEqual(plan.actions.slice(-2).map((action) => [action.type, action.path, action.owner, action.mode]), [
     ["createDir", `${ws}/development-logs`, "factory", 0o750],
@@ -268,6 +273,7 @@ test("WS-R6, WS-S2b: a second run with the setting plans no action", () => {
   const facts = freshMoved();
   const done = {
     ...added(),
+    passwd: facts.passwd,
     instanceRecord: null,
     paths: {
       ...facts.paths,
@@ -307,4 +313,14 @@ test("WS-D10, WS-S2b: a workspaces root owned by root stops (the workspace would
   const plan = planAddProject(moved, shop, { ...facts, paths: { ...facts.paths, "/home/me/work": dir("root", "root", 0o755) } });
   assert.deepEqual(plan.actions, []);
   assert.ok(plan.stops.some((stop) => stop.includes("/home/me/work") && stop.includes("root")));
+});
+
+test("WS-D10, WS-S2b: worktrees/ of another user stops like the workspace; an owner with no account name stops", () => {
+  const facts = freshMoved();
+  const other = planAddProject(moved, shop, { ...facts, paths: { ...facts.paths, [ws]: dir("me", "me", 0o755), [`${ws}/worktrees`]: dir("other", "other", 0o755) } });
+  assert.deepEqual(other.actions, []);
+  assert.ok(other.stops.some((stop) => stop.includes(`${ws}/worktrees`) && stop.includes("other")));
+  const numeric = planAddProject(moved, shop, { ...facts, paths: { ...facts.paths, "/home/me/work": dir("1001", "1001", 0o755) } });
+  assert.deepEqual(numeric.actions, []);
+  assert.ok(numeric.stops.some((stop) => stop.includes("/home/me/work") && stop.includes("1001")));
 });
