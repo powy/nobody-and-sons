@@ -167,7 +167,7 @@ Ordered by cost of being wrong.
 | VM-S6 | `create-vm`: libvirt's clean-traffic filter on each VM | VM-R13 | Usable alone: new VMs only; existing ones get a note | branch `feat/vm-traffic-filter` (from VM-S5) | none | reviewed (2 rounds + arbiter); test host passed 25/25 (2026-12-07, two test fixes approved by the arbiter) |
 | VM-S7 | `provision-vm` and the director skill: the director's folder under git | VM-R14 | Usable alone: new and existing VMs at their next provision-vm | branch `feat/director-folder-git` (from VM-S6) | none | reviewed (round 1 + arbiter); **decide VM-Q8 before running this provision-vm on the real host** |
 | VM-S8 | `provision-vm`: the checkout and the director's folder trusted in advance | VM-R15 | Usable alone: new and existing VMs at their next provision-vm | branch `feat/vm-folder-trust` (from VM-S7) | none | reviewed (1 round, no blocking finding); test host passed 27/27 (2026-12-07) |
-| VM-S9 | `create-vm` writes the SSH entry and the include (VM-Q9, Q10) | VM-R16 | Usable alone: the printed entry becomes a written one; a hand-written block is left alone | | | todo |
+| VM-S9 | `create-vm` writes the SSH entry and the include (VM-Q9, Q10) | VM-R16 | Usable alone: the printed entry becomes a written one; a hand-written block is left alone | | | done (`feat/vm-ssh-entry`) |
 | VM-S10 | `create-vm --reseed`: the user's key into an existing VM (VM-D6) | VM-R17 | Usable alone: an option nothing calls; refused on a running VM | | | parked (VM-Q13) |
 
 ### Slicing rationale
