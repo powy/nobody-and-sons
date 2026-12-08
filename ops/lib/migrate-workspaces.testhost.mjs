@@ -11,7 +11,8 @@
 // reboot): host-copy.testhost.mjs, run again, keeps the old bare repo and archive (left by the copy) and rewrites the
 // units and the forced command for the old layout; the next run of this file empties the tmpfs before moving again.
 // Prerequisite: host-copy.testhost.mjs has run in this dev VM (the old layout, the test VM nbs-sample); passwordless
-// sudo; about 2.5 GiB of free memory for the test VM, and 1 GiB for the tmpfs.
+// sudo; about 2.5 GiB of free memory for the test VM. The tmpfs is limited to 8 GiB (a cap, not memory taken: the moved
+// data is a few MiB), because the hourly pass needs 5 GiB free on the logs' filesystem before it copies.
 // Never beside host-copy.testhost.mjs (node --test runs files in parallel; each refuses while the other's is asked):
 //   NBS_TEST_MIGRATION=1 node --test ops/lib/migrate-workspaces.testhost.mjs
 import { test, after } from "node:test";
@@ -150,7 +151,7 @@ step("WS-R11: the host copy in the old layout, with a pushed branch and the arch
   if (sudo(["mountpoint", "-q", WORKSPACES_ROOT]).status === 0) assertRan(sudo(["umount", WORKSPACES_ROOT]), "unmount the earlier run's tmpfs");
   assertRan(sudo(["rm", "-rf", WORKSPACES_ROOT]), "remove the earlier run's workspaces root");
   assertRan(sudo(["mkdir", "-m", "755", WORKSPACES_ROOT]), "make the mount point");
-  assertRan(sudo(["mount", "-t", "tmpfs", "-o", `size=1g,mode=755,uid=${uid},gid=${gid}`, "nbs-ws-test", WORKSPACES_ROOT]), "mount the tmpfs");
+  assertRan(sudo(["mount", "-t", "tmpfs", "-o", `size=8g,mode=755,uid=${uid},gid=${gid}`, "nbs-ws-test", WORKSPACES_ROOT]), "mount the tmpfs");
   assert.notEqual(spawnSync("stat", ["-c", "%d", WORKSPACES_ROOT], { encoding: "utf8" }).stdout, sudo(["stat", "-c", "%d", old.root]).stdout, "the same filesystem");
   checkout = mkdtempSync(join(tmpdir(), "nbs-migrate-"));
   cpSync(REPO, checkout, { recursive: true, filter: (source) => !source.split("/").includes(".git") });
