@@ -191,3 +191,17 @@ test("AGC-D11: with --vm, Claude Code's hooks run the factory's Node; without --
   ran(install(plain, "--tool", "claude"));
   for (const command of commands(plain)) assert.ok(command.startsWith("node "), command);
 });
+
+test("AGC-R8: a config.json of the user's own (dotfiles copied by hand) stays theirs, and once suggested, a dry run plans nothing", () => {
+  const home = freshHome("own-config-vm");
+  mkdirSync(join(home, ".agent-workflow"), { recursive: true });
+  const own = `${JSON.stringify({ sharedVenv: "~/my-venv" }, null, 2)}\n`;
+  writeFileSync(join(home, ".agent-workflow", "config.json"), own);
+  for (const tool of ["claude", "codex"]) ran(install(home, "--tool", tool, "--vm"));
+  assert.equal(readFileSync(join(home, ".agent-workflow", "config.json"), "utf8"), own, "the user's, never replaced");
+  assert.ok(existsSync(join(home, ".agent-workflow", "config.agent-workflow-suggested.json")), "the kit's next to it");
+  for (const tool of ["claude", "codex"]) assert.match(install(home, "--tool", tool, "--vm", "--dry-run").stdout, /^Nothing to do\.$/m, tool);
+  // A suggestion that is not the kit's any more (an older kit, or edited) is written again.
+  writeFileSync(join(home, ".agent-workflow", "config.agent-workflow-suggested.json"), "{}\n");
+  assert.doesNotMatch(install(home, "--tool", "claude", "--vm", "--dry-run").stdout, /^Nothing to do\.$/m);
+});

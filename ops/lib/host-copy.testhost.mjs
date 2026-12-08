@@ -595,8 +595,9 @@ step("AGC-R8, AGC-D11: provision-vm brings the test VM to the kit: a hand change
     assertRan(inTestVm(`tmux new-session -d -s ${session} sleep 600`), "a director session");
     const refused = asUser("provision-vm", project.name);
     assert.notEqual(refused.status, 0, refused.stdout);
-    assert.match(`${refused.stdout}${refused.stderr}`, new RegExp(`tmux session ${session}`), refused.stdout);
-    assert.match(refused.stdout, /settings\.json/, "the file that would change");
+    // The step's own refusal (not the plan's note), and the dry run's listing.
+    assert.match(`${refused.stdout}${refused.stderr}`, /no agent file changed; what would change is listed above/, refused.stdout);
+    assert.match(refused.stdout, /it would change:[\s\S]*\.claude\/settings\.json/, "the file that would change");
     assert.equal(inTestVm(`sha256sum < ${settingsFile}`).stdout, changed, "nothing changed while the director runs");
   } finally {
     endSession();
@@ -606,6 +607,14 @@ step("AGC-R8, AGC-D11: provision-vm brings the test VM to the kit: a hand change
   for (const command of hookCommands()) assert.ok(command.startsWith('"/opt/nbs/node/bin/node" '), command);
   assert.equal(backups(), backupsBefore + 1, "the hand-changed file kept aside");
   assert.doesNotMatch(planned(), /agent kit/i, "a second run plans nothing");
+  // A config.json of the user's own (dotfiles copied by hand): it stays theirs, and the runs settle.
+  const ownConfig = '{ "sharedVenv": "~/my-venv" }';
+  assertRan(inTestVm(`printf '%s\\n' ${shellQuote(ownConfig)} > ~/.agent-workflow/config.json`), "own config.json");
+  assert.match(planned(), /agent kit/i);
+  assertRan(asUser("provision-vm", project.name), "provision-vm with an own config.json");
+  assert.equal(inTestVm("cat ~/.agent-workflow/config.json").stdout, `${ownConfig}\n`, "the user's config.json kept");
+  assert.doesNotMatch(planned(), /agent kit/i, "settled: a second run plans nothing");
+  assertRan(inTestVm("cp ~/.agent-workflow/config.agent-workflow-suggested.json ~/.agent-workflow/config.json && rm ~/.agent-workflow/config.agent-workflow-suggested.json"), "the kit's config.json back");
   // AGC-D11: in a folder that pins another Node through mise, env-guard still runs, on the factory's Node, and denies.
   const folder = "~/nbs-hook-node-check";
   try {

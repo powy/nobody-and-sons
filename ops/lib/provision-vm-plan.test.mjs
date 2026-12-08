@@ -39,9 +39,9 @@ const NOTHING = createHash("sha256").update("").digest("hex");
 const MANAGED = createHash("sha256").update(MANAGED_SETTINGS.trim()).digest("hex");
 // AGC-R8: the agent kit staged in the VM is the host's, and its dry run plans nothing.
 const AGENT_KIT = "a".repeat(64);
-const settingsRight = { claudeManaged: MANAGED, claudeBlockReads: false, directorGoals: true, directorRepo: true, claudeTrust: "yes", agentKit: AGENT_KIT, agentKitPlan: "nothing", directorSession: false };
+const settingsRight = { claudeManaged: MANAGED, directorGoals: true, directorRepo: true, claudeTrust: "yes", agentKit: AGENT_KIT, agentKitPlan: "nothing", directorSession: false };
 const freshVm = { repo: false, origin: "", hostKey: "", miseConfig: false, miseMissing: false, kit: false, logServe: NOTHING, logKeys: NOTHING, ...settingsRight };
-const settingsLines = `claude-managed=${MANAGED}\nclaude-block-reads=no\ndirector-goals=yes\ndirector-repo=yes\nclaude-trust=yes\nagent-kit=${AGENT_KIT}\nagent-kit-plan=nothing\ndirector-session=no\n`;
+const settingsLines = `claude-managed=${MANAGED}\ndirector-goals=yes\ndirector-repo=yes\nclaude-trust=yes\nagent-kit=${AGENT_KIT}\nagent-kit-plan=nothing\ndirector-session=no\n`;
 const facts = {
   projectName: "shop",
   commands: Object.fromEntries(REQUIRED_TOOLS.map((tool) => [tool, `/usr/bin/${tool}`])),
@@ -489,28 +489,27 @@ test("HRLY-R9: a linked authorized_keys is never replaced by a plain file: the s
 });
 
 // VM-R11: the factory's Claude settings in an existing VM.
-test("VM-R11: the probe reads the managed settings' hash and whether the read restriction is set (env-guard's answer no longer: AGC-R8)", () => {
+test("VM-R11: the probe reads the managed settings' hash (the read restriction and env-guard's answer no longer: AGC-R8)", () => {
   const script = probeScript({ project: "shop", hostAddress: "192.168.122.1" });
   assert.match(script, /claude-managed=\$\(cat \/etc\/claude-code\/managed-settings\.json 2>\/dev\/null \| sha256sum \| cut -d ' ' -f 1\)/);
-  assert.match(script, /claude-block-reads=\$\(yn grep -q blockReadsOutsideWorkingDirectories "\$HOME\/\.claude\/settings\.json"\)/);
+  assert.doesNotMatch(script, /claude-block-reads=/, "the read restriction is the kit step's (AGC-R8)");
   assert.doesNotMatch(script, /claude-guard=/);
   const lines = `repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n`;
   assert.equal(parseProbe(lines).ok, false, "the settings lines are required");
-  for (const bad of [settingsLines.replace(MANAGED, "nope"), settingsLines.replace("block-reads=no", "block-reads=maybe")]) assert.equal(parseProbe(lines + bad).ok, false, bad);
+  assert.equal(parseProbe(lines + settingsLines.replace(MANAGED, "nope")).ok, false);
   assert.equal(parseProbe(lines + settingsLines).ok, true);
 });
 
 test("VM-R11: settings already right: nothing to do for them", () => {
   const plan = planProvisionVm(config, facts);
-  assert.ok(!types(plan).some((type) => ["writeManagedSettings", "removeBlockReads"].includes(type)));
+  assert.ok(!types(plan).includes("writeManagedSettings"));
   assert.doesNotMatch(plan.notes.join("\n"), /env-guard/);
 });
 
 test("VM-R11, AGC-R8: other managed settings are replaced (root, 644) before the Claude check; the read restriction goes with the kit step", () => {
-  const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, claudeManaged: NOTHING, claudeBlockReads: true, agentKitPlan: "changes" } });
+  const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, claudeManaged: NOTHING, agentKitPlan: "changes" } });
   const write = plan.actions.find((action) => action.type === "writeManagedSettings");
   assert.ok(write, types(plan).join(", "));
-  assert.ok(!types(plan).includes("removeBlockReads"), "settings.json is the kit's (AGC-R6): only its step changes it");
   assert.ok(types(plan).includes("bringAgentKit"));
   assert.match(write.script, /sudo -n /);
   assert.ok(write.script.includes(Buffer.from(MANAGED_SETTINGS.trim()).toString("base64")), "the image's content, base64 (no quoting)");
@@ -719,19 +718,14 @@ test("AGC-R8: bringing the kit checks the director's session first, installs bot
   assert.match(script.slice(install), /grep -qx 'Nothing to do\.'/);
 });
 
-test("AGC-R8: while the director runs, no step but the kit's touches an agent file, and the kit's refuses by itself", () => {
-  const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, claudeBlockReads: true, agentKitPlan: "changes", directorSession: true } });
-  assert.ok(!types(plan).includes("removeBlockReads"), types(plan).join(", "));
-  assert.ok(types(plan).includes("bringAgentKit"));
-});
-
 test("AGC-R8: the staged kit mirrors the host's: a file the kit dropped is removed from the copy", () => {
   const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, agentKit: NOTHING, agentKitPlan: "missing" } });
   const args = copyAgentKitArgs(plan.actions.find((action) => action.type === "copyAgentKit"));
   assert.ok(args.includes("--delete"));
   assert.equal(args.at(-2), "/factory/kit/agent-setup/");
   assert.equal(args.at(-1), `agent@192.168.122.50:${VM_AGENT_KIT_DIR}/`);
-  assert.ok(args.includes(`--rsync-path=mkdir -p /home/agent/.local/share/nbs && rsync`), "its parent made first (an older VM has none)");
+  assert.ok(args.includes(`--rsync-path=mkdir -p /home/agent/.local/share/nbs && test ! -L /home/agent/.local/share/nbs && test ! -L ${VM_AGENT_KIT_DIR} && rsync`), "its parent made first (an older VM has none); never through a link (--delete would empty its target)");
+  assert.ok(args.includes("--checksum"), "by content: a file changed in the VM with its time kept is copied again");
 });
 
 test("AGC-R8: a running director with a kit to bring is a note: the kit step will stop with nothing changed", () => {
@@ -740,4 +734,34 @@ test("AGC-R8: a running director with a kit to bring is a note: the kit step wil
   assert.match(running.notes.join("\n"), /director.*tmux session director-shop.*nbs-shop.*no agent file/i);
   const idle = planProvisionVm(config, { ...facts, probe: { ...freshVm, directorSession: true } });
   assert.doesNotMatch(idle.notes.join("\n"), /tmux session director-shop/, "nothing to bring: nothing to say");
+});
+
+test("AGC-R8: the kit copied is the host's committed tree; local changes in the host's folder are a note, never copied", () => {
+  const dirty = planProvisionVm(config, { ...facts, agentKitDirty: true, probe: { ...freshVm, agentKit: NOTHING, agentKitPlan: "missing" } });
+  assert.match(dirty.notes.join("\n"), /kit\/agent-setup has uncommitted changes.*last commit/);
+  assert.doesNotMatch(planProvisionVm(config, facts).notes.join("\n"), /uncommitted changes/);
+});
+
+test("AGC-R8: a kit tree the host can't read (no checkout, a name sha256sum would escape) stops the run before the VM is changed", () => {
+  const plan = planProvisionVm(config, { ...facts, agentKitError: "kit/agent-setup: not in a git checkout" });
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops.join("\n"), /kit\/agent-setup: not in a git checkout/);
+  assert.throws(() => agentKitHash([{ path: "a\\b", content: Buffer.from("") }]), /a\\b/);
+  assert.throws(() => agentKitHash([{ path: "a\nb", content: Buffer.from("") }]), /name/);
+});
+
+test("AGC-R8: bringing the kit needs the factory's Node, and ends with env-guard denying unattended", async () => {
+  const { GUARD_CHECK_COMMAND } = await import("./vm-claude-settings.mjs");
+  const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, agentKitPlan: "changes" } });
+  const { script } = plan.actions.find((action) => action.type === "bringAgentKit");
+  assert.ok(script.startsWith("[ -x /opt/nbs/node/bin/node ] || {"), script.split("\n")[0]);
+  assert.match(script.split("\n")[0], /re-create/);
+  const lines = script.split("\n");
+  assert.ok(lines.at(-1).includes(GUARD_CHECK_COMMAND) && /= deny/.test(lines.at(-1)), lines.at(-1));
+});
+
+test("AGC-R8: whenever the kit step runs, a note says Codex skips its hooks until they are trusted in the VM", () => {
+  const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, agentKitPlan: "changes" } });
+  assert.match(plan.notes.join("\n"), /Codex in nbs-shop skips its hooks.*env-guard.*session log.*trust/i);
+  assert.doesNotMatch(planProvisionVm(config, facts).notes.join("\n"), /Codex in nbs-shop/);
 });
