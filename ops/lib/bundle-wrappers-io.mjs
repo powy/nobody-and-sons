@@ -77,7 +77,7 @@ const OID = /^[0-9a-f]{40}$/;
  * A bundle's header, read byte by byte from the descriptor so that its offset is left at the pack (pure but for the
  * reads). v2, or v3 with only object-format=sha1. Returns {refs: Map, prerequisites: [oid]} or throws.
  */
-const readBundleHeader = (descriptor) => {
+export const readBundleHeader = (descriptor) => {
   const bytes = [];
   const one = Buffer.alloc(1);
   while (bytes.length < BUNDLE_HEADER_MAX_BYTES) {

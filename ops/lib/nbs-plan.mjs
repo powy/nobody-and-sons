@@ -13,6 +13,7 @@ export const USAGE = [
   "  director start|stop <project>            start the director in the running VM, or stop it cleanly (asked to wrap up first)",
   "  director stop <project> --at <time>      schedule that clean stop in the VM (a systemd calendar time); --cancel removes it",
   "  ui [--port <n>]                          the interface on http://127.8.7.38:<n> (default 8738): every project's state",
+  "  pr <project> <branch>                    a branch of the mailbox to GitHub, then its PR (needs workspaces.root)",
   "",
   "Each command runs the scripts in ops/ in order, printing each one; run it again after fixing a stop.",
   "Steps that need root run through sudo. --dry-run runs every step's own --dry-run, as you, and changes nothing.",
@@ -29,6 +30,8 @@ const COMMANDS = {
   director: { actions: ["start", "stop"], target: "a project name", schedule: "stop" },
   // UI-R1: the interface; it changes nothing by itself (its actions have their own dry run, UI-Q6).
   ui: { port: true, noDryRun: true },
+  // PRM-R1: a branch of the mailbox to GitHub, then its PR.
+  pr: { target: "a project name", branch: "a branch (<type>/<slug>)" },
 };
 
 // UI-R1: the port of nbs ui, the default when absent; undefined when not a port number.
@@ -62,9 +65,11 @@ export const parseCommandLine = (args) => {
   if (!spec) return { ok: false, error: `unknown command: ${command}` };
   const [action, ...rest] = spec.actions ? afterCommand : [undefined, ...afterCommand];
   if (spec.actions && !spec.actions.includes(action)) return { ok: false, error: `nbs ${command} expects ${spec.actions.join(" or ")}` };
-  const [target, ...extra] = spec.target ? rest : [undefined, ...rest];
+  const [target, ...afterTarget] = spec.target ? rest : [undefined, ...rest];
+  const [branch, ...extra] = spec.branch ? afterTarget : [undefined, ...afterTarget];
   const named = [command, action].filter(Boolean).join(" ");
   if (spec.target && !target) return { ok: false, error: `nbs ${named} expects ${spec.target}` };
+  if (spec.branch && !branch) return { ok: false, error: `nbs ${named} expects ${spec.branch} after the project` };
   if (extra.length) return { ok: false, error: `unexpected argument: ${extra[0]}` };
   if (values.port !== undefined && !spec.port) return { ok: false, error: `nbs ${named} has no --port` };
   if (values["dry-run"] && spec.noDryRun) return { ok: false, error: `nbs ${named} has no --dry-run: it changes nothing by itself` };
@@ -82,6 +87,7 @@ export const parseCommandLine = (args) => {
     command,
     ...(action ? { action } : {}),
     ...(target ? { target } : {}),
+    ...(branch ? { branch } : {}),
     ...(port ? { port } : {}),
     host: values.host,
     dryRun: Boolean(values["dry-run"]),
