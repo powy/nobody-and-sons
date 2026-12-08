@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { agentFiles, backupPath, desiredLinks, linkAction, parseAgent } from "../lib/install-plan.mjs";
+import { agentFiles, backupPath, crossDeviceMoves, desiredLinks, linkAction, parseAgent, samePath, staleSkillLinks, uniquePath } from "../lib/install-plan.mjs";
 
 const KIT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DIRS = { home: "/h", codexHome: "/h/.codex", vibeHome: "/h/.vibe" };
@@ -122,4 +122,48 @@ test("AGC-R1, AGC-D6: what is moved aside goes under ~/.agent-workflow/backups/<
   // A path outside home (CODEX_HOME elsewhere) stays inside the stamp's folder too.
   const outside = backupPath(DIRS.home, "/opt/codex/AGENTS.md", "20261208-190000");
   assert.equal(outside, "/h/.agent-workflow/backups/20261208-190000/_abs/opt/codex/AGENTS.md");
+});
+
+// Added after AGC-S1's reviews (new tests; the approved ones are unchanged).
+test("AGC-S1 review: an agent file with a BOM and CRLF reads like LF; a colon or # in the description stays text", () => {
+  const a = parseAgent("\uFEFF---\r\nname: arbiter\r\ndescription: Decides: what # stays\r\nclaude-model: opus\r\n---\r\nLine one.\r\nLine two.\r\n");
+  assert.equal(a.description, "Decides: what # stays");
+  assert.equal(a.meta["claude-model"], "opus");
+  assert.equal(a.body, "Line one.\nLine two.");
+  const text = contentOf(agentFiles("claude", a, DIRS), "/h/.claude/agents/arbiter.md");
+  assert.match(text, /^description: "Decides: what # stays"$/m);
+  assert.doesNotMatch(text, /\r/);
+});
+
+test("AGC-S1 review: a path that already is the target through a linked folder is left alone (no self-link)", () => {
+  assert.deepEqual(linkAction(desiredDir, { exists: true, isLink: false, samePlace: true }, "linux"), { type: "unchanged", path: desiredDir.path });
+  assert.deepEqual(linkAction(desiredFile, { exists: true, isLink: false, samePlace: true }, "win32"), { type: "unchanged", path: desiredFile.path });
+});
+
+test("AGC-S1 review: a link's target counts as the same written another way (Windows prefix, trailing separator, case)", () => {
+  assert.ok(samePath("\\\\?\\C:\\Users\\a\\.agent-workflow\\skills\\check\\", "c:\\users\\a\\.agent-workflow\\skills\\check", "win32"));
+  assert.ok(samePath("/h/.agent-workflow/skills/check/", "/h/.agent-workflow/skills/check", "linux"));
+  assert.ok(!samePath("/H/.agent-workflow", "/h/.agent-workflow", "linux"));
+  assert.deepEqual(linkAction(desiredDir, { exists: true, isLink: true, linkTarget: `${desiredDir.target}/` }, "linux"), { type: "unchanged", path: desiredDir.path });
+});
+
+test("AGC-S1 review: on Windows, a link at the instructions file is moved aside, never written through", () => {
+  assert.deepEqual(linkAction(desiredFile, { exists: true, isLink: true, linkTarget: "C:\\dotfiles\\CLAUDE.md" }, "win32"), { type: "moveAsideThenCopy", path: desiredFile.path, source: desiredFile.target });
+});
+
+test("AGC-D7: links into the shared skills for a skill the kit no longer ships are stale; nothing else is", () => {
+  const entries = [
+    { name: "old", isLink: true, linkTarget: "/h/.agent-workflow/skills/old" },
+    { name: "check", isLink: true, linkTarget: "/h/.agent-workflow/skills/check" },
+    { name: "director", isLink: false },
+    { name: "mine", isLink: true, linkTarget: "/elsewhere/mine" },
+  ];
+  assert.deepEqual(staleSkillLinks(entries, "/h/.agent-workflow/skills", ["check"], "linux"), ["old"]);
+});
+
+test("AGC-S1 review: a backup name already taken gets -1, -2…; a move across filesystems is found before anything changes", () => {
+  const taken = new Set(["/b/x", "/b/x-1"]);
+  assert.equal(uniquePath("/b/x", (path) => taken.has(path)), "/b/x-2");
+  assert.equal(uniquePath("/b/y", (path) => taken.has(path)), "/b/y");
+  assert.deepEqual(crossDeviceMoves([{ path: "/a", fromDevice: 1, toDevice: 1 }, { path: "/c", fromDevice: 1, toDevice: 2 }]).map((move) => move.path), ["/c"]);
 });

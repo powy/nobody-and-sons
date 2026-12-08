@@ -10,11 +10,11 @@
 // - Other files owned by this package are replaced; if they differ from what's on disk, the old version is kept as <file>.bak-<date>.
 // - Your own config files (settings.json, config.toml, hooks, permissions) are never overwritten: if one exists,
 //   the suggested version is written next to it for you to merge.
-import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
-import { dirname, join, relative } from "node:path";
+import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
-import { agentFiles, backupPath, desiredLinks, linkAction, parseAgent } from "./lib/install-plan.mjs";
+import { agentFiles, backupPath, crossDeviceMoves, desiredLinks, linkAction, parseAgent, skillsFolder, staleSkillLinks, uniquePath } from "./lib/install-plan.mjs";
 
 const pkg = dirname(fileURLToPath(import.meta.url));
 const core = join(pkg, "core");
@@ -24,22 +24,28 @@ const args = process.argv.slice(2);
 const argValue = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 const tool = argValue("--tool");
 const dryRun = args.includes("--dry-run");
-const home = argValue("--home") ?? homedir();
+// Absolute: a link's target is read from the link's own folder, so a relative home would make every link dangle.
+const home = resolve(argValue("--home") ?? homedir());
 const TOOLS = ["claude", "codex", "antigravity", "vibe", "generic"];
 if (!TOOLS.includes(tool)) {
   console.error(`usage: node install.mjs --tool <${TOOLS.join("|")}> [--dry-run] [--home <dir>]`);
   process.exit(1);
 }
 
-const codexHome = process.env.CODEX_HOME && !argValue("--home") ? process.env.CODEX_HOME : join(home, ".codex");
-const vibeHome = process.env.VIBE_HOME && !argValue("--home") ? process.env.VIBE_HOME : join(home, ".vibe");
+const codexHome = resolve(process.env.CODEX_HOME && !argValue("--home") ? process.env.CODEX_HOME : join(home, ".codex"));
+const vibeHome = resolve(process.env.VIBE_HOME && !argValue("--home") ? process.env.VIBE_HOME : join(home, ".vibe"));
 const workflowHome = join(home, ".agent-workflow");
+const dirs = { home, codexHome, vibeHome };
 
-const pad = (n) => String(n).padStart(2, "0");
+// UTC, to the second; a second run in the same second gets its own backup folder (uniquePath).
 const now = new Date();
-const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+const stamp = now.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z").replace("T", "-");
+const backupStamp = basename(uniquePath(join(workflowHome, "backups", stamp), existsSync));
 const report = { written: [], linked: [], backedUp: [], movedAside: [], suggested: [], unchanged: [], notes: [] };
-const show = (path) => (path.startsWith(home) ? `~/${relative(home, path).split("\\").join("/")}` : path);
+const show = (path) => {
+  const inside = relative(home, path);
+  return inside && !inside.startsWith("..") && !inside.startsWith("/") && !/^[A-Za-z]:/.test(inside) ? `~/${inside.split("\\").join("/")}` : path;
+};
 
 const write = (path, content) => {
   if (dryRun) return;
@@ -52,8 +58,9 @@ const installOwned = (path, content) => {
   if (existsSync(path)) {
     const current = readFileSync(path, "utf8");
     if (current === content) return report.unchanged.push(show(path));
-    if (!dryRun) copyFileSync(path, `${path}.bak-${stamp}`);
-    report.backedUp.push(`${show(path)} → ${show(path)}.bak-${stamp}`);
+    const kept = uniquePath(`${path}.bak-${stamp}`, existsSync);
+    if (!dryRun) copyFileSync(path, kept);
+    report.backedUp.push(`${show(path)} → ${show(kept)}`);
   }
   write(path, content);
   report.written.push(show(path));
@@ -85,32 +92,74 @@ const copyTreeOwned = (from, to) => {
 };
 
 // --- Links (AGC-R1) ---
-const observe = (path) => {
+// A path's real place: its folder's real path (links followed) plus its name; the nearest existing folder when missing.
+const realPlace = (path) => {
+  try {
+    return join(realpathSync(dirname(path)), basename(path));
+  } catch {
+    return dirname(path) === path ? path : join(realPlace(dirname(path)), basename(path));
+  }
+};
+const observe = (path, target) => {
+  const samePlace = realPlace(path) === realPlace(target);
   try {
     const stat = lstatSync(path);
-    return { exists: true, isLink: stat.isSymbolicLink(), linkTarget: stat.isSymbolicLink() ? readlinkSync(path) : undefined };
+    const isLink = stat.isSymbolicLink();
+    return { exists: true, isLink, linkTarget: isLink ? resolve(dirname(path), readlinkSync(path)) : undefined, samePlace };
   } catch {
-    return { exists: false };
+    return { exists: false, samePlace };
+  }
+};
+// The device a path is on: its own, or its nearest existing folder's.
+const deviceOf = (path) => {
+  try {
+    return lstatSync(path).dev;
+  } catch {
+    return dirname(path) === path ? undefined : deviceOf(dirname(path));
   }
 };
 
+const backupRoot = join(workflowHome, "backups", backupStamp);
 const moveAside = (path) => {
-  const kept = backupPath(home, path, stamp);
+  const kept = backupPath(home, path, backupStamp);
   report.movedAside.push(`${show(path)} → ${show(kept)}`);
   if (dryRun) return;
   mkdirSync(dirname(kept), { recursive: true });
   renameSync(path, kept);
+  // A record written as each move happens, so a run stopped halfway still says what it moved.
+  appendFileSync(join(backupRoot, "moved.txt"), `${path} -> ${kept}\n`);
 };
 
-const installLink = (desired) => {
-  const action = linkAction(desired, observe(desired.path), process.platform);
+// The kit's own source for a shared file, for a Windows copy: never the installed copy, which a dry run hasn't written.
+const kitSource = (shared) => (shared === join(workflowHome, "AGENTS.md") ? join(core, "AGENTS.md") : shared);
+
+const applyLink = (action) => {
   if (action.type === "unchanged") return report.unchanged.push(show(action.path));
-  if (action.type === "copy") return installOwned(action.path, readFileSync(action.source, "utf8"));
+  if (action.type === "moveAsideThenCopy") moveAside(action.path);
+  if (action.type === "copy" || action.type === "moveAsideThenCopy") return installOwned(action.path, readFileSync(kitSource(action.source), "utf8"));
   if (action.type === "moveAsideThenLink") moveAside(action.path);
   report.linked.push(`${show(action.path)} -> ${show(action.target)}`);
   if (dryRun) return;
   mkdirSync(dirname(action.path), { recursive: true });
   symlinkSync(action.target, action.path, action.linkType);
+};
+
+// AGC-D7: links of a tool's skills folder into shared skills the kit no longer ships, and those shared copies.
+const staleSkills = (skillNames) => {
+  const folder = skillsFolder(tool, dirs);
+  const sharedSkills = join(workflowHome, "skills");
+  const entries = existsSync(folder)
+    ? readdirSync(folder, { withFileTypes: true }).map((entry) => {
+        const path = join(folder, entry.name);
+        const isLink = entry.isSymbolicLink();
+        return { name: entry.name, isLink, linkTarget: isLink ? resolve(folder, readlinkSync(path)) : undefined };
+      })
+    : [];
+  const links = staleSkillLinks(entries, sharedSkills, skillNames, process.platform).map((name) => join(folder, name));
+  const shared = existsSync(sharedSkills)
+    ? readdirSync(sharedSkills, { withFileTypes: true }).filter((entry) => !skillNames.includes(entry.name)).map((entry) => join(sharedSkills, entry.name))
+    : [];
+  return [...links, ...shared];
 };
 
 // --- Per-tool targets ---
@@ -173,40 +222,67 @@ const targets = {
 
 // --- Install ---
 const t = targets[tool];
-
-// Shared core
-installOwned(join(workflowHome, "AGENTS.md"), readFileSync(join(core, "AGENTS.md"), "utf8"));
-for (const file of ["conventions.md", "workflow-rules.md"]) installOwned(join(workflowHome, file), readFileSync(join(core, file), "utf8"));
-installOwned(join(workflowHome, "templates", "project-personal-notes.md"), readFileSync(join(core, "project-personal-notes.md"), "utf8"));
-copyTreeOwned(join(core, "bin"), join(workflowHome, "bin"));
-copyTreeOwned(join(core, "agents"), join(workflowHome, "agents"));
-copyTreeOwned(join(core, "skills"), join(workflowHome, "skills"));
-installConfig(join(workflowHome, "config.json"), readFileSync(join(core, "config.json"), "utf8"));
-if (!dryRun) for (const dir of ["logs", "projects", "archive"]) mkdirSync(join(workflowHome, dir), { recursive: true });
-
-// Tool: links to the shared instructions and skills, then the agents in the tool's format (AGC-R1, AGC-R2).
 const skillNames = readdirSync(join(core, "skills"), { withFileTypes: true }).filter((entry) => entry.isDirectory()).map((entry) => entry.name);
-for (const desired of desiredLinks(tool, { home, codexHome, vibeHome }, skillNames)) installLink(desired);
-// AGC-R4: said once per install, whatever the agents declare.
-if (tool === "antigravity") report.notes.push("Antigravity has no per-subagent effort: its agents get only their model tier (antigravity-model)");
-for (const file of readdirSync(join(core, "agents")).filter((f) => f.endsWith(".md"))) {
-  const { files, notes } = agentFiles(tool, parseAgent(readFileSync(join(core, "agents", file), "utf8")), { home, codexHome, vibeHome });
-  for (const [path, content] of files) installOwned(path, content);
-  report.notes.push(...notes);
+
+// Plan the links and what they move aside before changing anything (AGC-R1): a move a rename can't do (another
+// filesystem) stops the run here, with nothing changed.
+const linkActions = desiredLinks(tool, dirs, skillNames).map((desired) => linkAction(desired, observe(desired.path, desired.target), process.platform));
+const stale = staleSkills(skillNames);
+const moves = [...linkActions.filter((action) => action.type.startsWith("moveAside")).map((action) => action.path), ...stale];
+const blocked = crossDeviceMoves(moves.map((path) => ({ path, fromDevice: deviceOf(path), toDevice: deviceOf(backupPath(home, path, backupStamp)) })));
+if (blocked.length) {
+  console.error(`Nothing changed: these must be moved aside into ${show(backupRoot)}, which is on another filesystem (a rename can't move them):\n${blocked.map((move) => `  ${show(move.path)}`).join("\n")}\nMove them yourself (or point ~/.agent-workflow at the same filesystem), then run again.`);
+  process.exit(1);
 }
-for (const [path, content] of t.owned) installOwned(path, content);
-for (const [path, content] of t.configs) installConfig(path, content);
+
+const printReport = () => {
+  const section = (title, items) => items.length && console.log(`\n${title} (${items.length}):\n${items.map((i) => `  ${i}`).join("\n")}`);
+  console.log(`${dryRun ? "[dry run] " : ""}agent-workflow for ${tool}, home ${home}`);
+  section(dryRun ? "Would write" : "Written", report.written);
+  section(dryRun ? "Would move aside (kept, never deleted)" : "Moved aside (kept, never deleted)", report.movedAside);
+  section(dryRun ? "Would link" : "Linked", report.linked);
+  section(dryRun ? "Would keep previous versions" : "Previous versions kept", report.backedUp);
+  section(dryRun ? "Would write a suggestion next to your config, to merge by hand" : "Your config exists: suggestion written next to it, merge by hand", report.suggested);
+  section("Already up to date", report.unchanged);
+  section("Notes", report.notes);
+  const changes = report.written.length + report.movedAside.length + report.linked.length + report.backedUp.length + report.suggested.length;
+  if (changes === 0) console.log("\nNothing to do.");
+  if (report.movedAside.length)
+    console.log(`\nTo restore something moved aside: remove the link in its place, then move it back from ${show(backupRoot)} (list in moved.txt there).`);
+};
+
+try {
+  // Shared core
+  installOwned(join(workflowHome, "AGENTS.md"), readFileSync(join(core, "AGENTS.md"), "utf8"));
+  for (const file of ["conventions.md", "workflow-rules.md"]) installOwned(join(workflowHome, file), readFileSync(join(core, file), "utf8"));
+  installOwned(join(workflowHome, "templates", "project-personal-notes.md"), readFileSync(join(core, "project-personal-notes.md"), "utf8"));
+  copyTreeOwned(join(core, "bin"), join(workflowHome, "bin"));
+  copyTreeOwned(join(core, "agents"), join(workflowHome, "agents"));
+  copyTreeOwned(join(core, "skills"), join(workflowHome, "skills"));
+  installConfig(join(workflowHome, "config.json"), readFileSync(join(core, "config.json"), "utf8"));
+  if (!dryRun) for (const dir of ["logs", "projects", "archive"]) mkdirSync(join(workflowHome, dir), { recursive: true });
+
+  // Tool: links to the shared instructions and skills, then the agents in the tool's format (AGC-R1, AGC-R2).
+  for (const path of stale) moveAside(path);
+  for (const action of linkActions) applyLink(action);
+  // AGC-R4: said once per install, whatever the agents declare.
+  if (tool === "antigravity") report.notes.push("Antigravity has no per-subagent effort: its agents get only their model tier (antigravity-model)");
+  for (const file of readdirSync(join(core, "agents")).filter((f) => f.endsWith(".md"))) {
+    const { files, notes } = agentFiles(tool, parseAgent(readFileSync(join(core, "agents", file), "utf8")), dirs);
+    for (const [path, content] of files) installOwned(path, content);
+    report.notes.push(...notes);
+  }
+  for (const [path, content] of t.owned) installOwned(path, content);
+  for (const [path, content] of t.configs) installConfig(path, content);
+} catch (error) {
+  printReport();
+  console.error(`\nStopped: ${error.message}\nWhat is listed above was done; anything moved aside is in ${show(backupRoot)} (moved.txt).`);
+  process.exit(1);
+}
 
 // --- Report ---
-const section = (title, items) => items.length && console.log(`\n${title} (${items.length}):\n${items.map((i) => `  ${i}`).join("\n")}`);
-console.log(`${dryRun ? "[dry run] " : ""}agent-workflow for ${tool}, home ${home}`);
-section(dryRun ? "Would write" : "Written", report.written);
-section(dryRun ? "Would link" : "Linked", report.linked);
-section(dryRun ? "Would move aside (kept, never deleted)" : "Moved aside (kept, never deleted)", report.movedAside);
-section("Previous versions kept", report.backedUp);
-section("Your config exists: suggestion written next to it, merge by hand", report.suggested);
-section("Already up to date", report.unchanged);
-section("Notes", report.notes);
+printReport();
 const venvReady = existsSync(join(workflowHome, "venv"));
 const common = venvReady ? [] : ["Create the shared Python venv once: python3 -m venv ~/.agent-workflow/venv (Windows: py -m venv %USERPROFILE%\\.agent-workflow\\venv). To use another path, set sharedVenv in ~/.agent-workflow/config.json."];
-console.log(`\nNext steps:\n${[...common, ...t.steps].map((s) => `  - ${s}`).join("\n")}`);
+const linkedNote = tool === "generic" ? [] : ["Your tool's instructions file now links to ~/.agent-workflow/AGENTS.md (Windows: a copy): an edit through it (a tool's memory command) changes every tool's instructions, and the next install puts the kit's version back (yours kept as .bak). Keep personal additions elsewhere (personal project notes). If a dotfiles manager writes that file, it will put a file back each time: let it stop managing it."];
+console.log(`\nNext steps:\n${[...common, ...linkedNote, ...t.steps].map((step) => `  - ${step}`).join("\n")}`);

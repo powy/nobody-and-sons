@@ -3,12 +3,14 @@
 import { isAbsolute, join, relative } from "node:path";
 
 /** A neutral agent source: `---` frontmatter (name, description, <tool>-model, <tool>-effort…), then its body. */
-export const parseAgent = (text) => {
-  const match = text.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n([\s\S]*)$/);
+export const parseAgent = (raw) => {
+  // A BOM or Windows line endings (an editor's choice) read the same as plain LF.
+  const text = raw.replace(/^﻿/, "").replace(/\r\n/g, "\n");
+  const match = text.match(/^---\n([\s\S]*?)\n---\n([\s\S]*)$/);
   if (!match) throw new Error("an agent file starts with a --- frontmatter block");
   const meta = Object.fromEntries(
     match[1]
-      .split(/\r?\n/)
+      .split("\n")
       .filter((line) => line.includes(":"))
       .map((line) => [line.slice(0, line.indexOf(":")).trim(), line.slice(line.indexOf(":") + 1).trim()]),
   );
@@ -16,6 +18,7 @@ export const parseAgent = (text) => {
 };
 
 const tomlString = (s) => JSON.stringify(s); // JSON string escaping is valid TOML basic-string escaping
+const yamlString = (s) => JSON.stringify(s); // and a valid YAML double-quoted scalar: a colon or # in a description stays text
 const READ_ONLY_NOTE = "You are read-only: never edit files, never run commands that change anything.";
 const line = (key, value, format = (v) => v) => (value ? `${key}${format(value)}\n` : "");
 
@@ -23,7 +26,7 @@ const WRITERS = {
   claude: (a, { home }) => [
     [
       join(home, ".claude", "agents", `${a.name}.md`),
-      `---\nname: ${a.name}\ndescription: ${a.description}\ntools: Read, Grep, Glob\n${line("model: ", a.meta["claude-model"])}${line("effort: ", a.meta["claude-effort"])}---\n${a.body}\n`,
+      `---\nname: ${a.name}\ndescription: ${yamlString(a.description)}\ntools: Read, Grep, Glob\n${line("model: ", a.meta["claude-model"])}${line("effort: ", a.meta["claude-effort"])}---\n${a.body}\n`,
     ],
   ],
   codex: (a, { codexHome }) => [
@@ -35,7 +38,7 @@ const WRITERS = {
   antigravity: (a, { home }) => [
     [
       join(home, ".gemini", "config", "agents", `${a.name}.md`),
-      `---\nname: ${a.name}\ndescription: ${a.description}\ntools:\n  - view_file\n  - grep_search\nmodel: ${a.meta["antigravity-model"] ?? "inherit"}\nsubagent: true\n---\n${a.body}\n`,
+      `---\nname: ${a.name}\ndescription: ${yamlString(a.description)}\ntools:\n  - view_file\n  - grep_search\nmodel: ${a.meta["antigravity-model"] ?? "inherit"}\nsubagent: true\n---\n${a.body}\n`,
     ],
   ],
   vibe: (a, { vibeHome }) => [
@@ -70,6 +73,9 @@ const toolFolders = (tool, { home, codexHome, vibeHome }) =>
     generic: { instructions: null, skills: join(home, ".agents", "skills") },
   })[tool];
 
+/** The folder where a tool reads its skills (where stale links of removed skills are looked for). */
+export const skillsFolder = (tool, dirs) => toolFolders(tool, dirs).skills;
+
 /**
  * AGC-R1: the links a tool needs: its instructions to the shared AGENTS.md, each of the kit's skills to its shared copy.
  * Only the kit's own skill names: any other folder there (the root-owned director skill) is never touched.
@@ -84,17 +90,44 @@ export const desiredLinks = (tool, dirs, skillNames) => {
 };
 
 /**
- * AGC-R1: what to do at one link's path, from what is there. Windows: junctions for folders (no special right), files copied.
- * @param {{exists: boolean, isLink?: boolean, linkTarget?: string}} observed
+ * Two absolute paths naming the same place, the way a link's target is written back: Windows' `\\?\` prefix and a
+ * trailing separator don't count, nor case on Windows.
+ */
+export const samePath = (a, b, platform) => {
+  const plain = (p) => {
+    const bare = p.replace(/^\\\\\?\\/, "").replace(/[\\/]+$/, "");
+    return platform === "win32" ? bare.toLowerCase().replaceAll("/", "\\") : bare;
+  };
+  return plain(a) === plain(b);
+};
+
+/**
+ * AGC-R1: what to do at one link's path, from what is there. Windows: junctions for folders (no special right), files
+ * copied (a link at that path is moved aside first, never written through).
+ * @param {{exists: boolean, isLink?: boolean, linkTarget?: string, samePlace?: boolean}} observed
+ *   linkTarget: the link's target made absolute; samePlace: the path already is the target, through a linked folder
+ *   (e.g. ~/.claude/skills itself linked to ~/.agent-workflow/skills).
  */
 export const linkAction = (desired, observed, platform) => {
   const { path, target, kind } = desired;
-  if (platform === "win32" && kind === "file") return { type: "copy", path, source: target };
+  if (observed.samePlace) return { type: "unchanged", path };
+  if (platform === "win32" && kind === "file")
+    return observed.isLink ? { type: "moveAsideThenCopy", path, source: target } : { type: "copy", path, source: target };
   const linkType = platform === "win32" ? "junction" : kind;
   if (!observed.exists) return { type: "link", path, target, linkType };
-  if (observed.isLink && observed.linkTarget === target) return { type: "unchanged", path };
+  if (observed.isLink && observed.linkTarget && samePath(observed.linkTarget, target, platform)) return { type: "unchanged", path };
   return { type: "moveAsideThenLink", path, target, linkType };
 };
+
+/**
+ * AGC-D7: entries of a tool's skills folder that are links into the shared skills for a skill the kit no longer ships.
+ * Anything else there (a real folder, a link elsewhere, the director skill) is never touched.
+ * @param {Array<{name: string, isLink: boolean, linkTarget?: string}>} entries
+ */
+export const staleSkillLinks = (entries, sharedSkills, skillNames, platform) =>
+  entries
+    .filter((entry) => entry.isLink && !skillNames.includes(entry.name) && entry.linkTarget && samePath(entry.linkTarget, join(sharedSkills, entry.name), platform))
+    .map((entry) => entry.name);
 
 /** AGC-R1: where something in the way is kept: outside the tools' folders, so a kept skill is never loaded twice. */
 // A path outside home (CODEX_HOME elsewhere) is kept under _abs/, its absolute path without the root (or drive letter's colon).
@@ -103,3 +136,12 @@ export const backupPath = (home, path, stamp) => {
   const kept = inside && !inside.startsWith("..") && !isAbsolute(inside) ? inside : join("_abs", path.replace(/^[A-Za-z]:/, (drive) => drive[0]).replace(/^[\\/]+/, ""));
   return join(home, ".agent-workflow", "backups", stamp, kept);
 };
+
+/** The first of `path`, `path-1`, `path-2`… that doesn't exist: two runs in the same second never share a backup. */
+export const uniquePath = (path, exists, n = 0) => {
+  const candidate = n === 0 ? path : `${path}-${n}`;
+  return exists(candidate) ? uniquePath(path, exists, n + 1) : candidate;
+};
+
+/** Moves that a rename can't do (another filesystem): install.mjs stops before changing anything if there is one. */
+export const crossDeviceMoves = (moves) => moves.filter((move) => move.fromDevice !== move.toDevice);

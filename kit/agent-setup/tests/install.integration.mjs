@@ -65,8 +65,7 @@ test("AGC-R1, AGC-R2: a second run changes nothing on disk, and a dry run then p
 
 test("AGC-R5: the kit sets CLAUDE_CODE_EFFORT_LEVEL nowhere", () => {
   const home = freshHome("no-effort-env");
-  ran(install(home, "--tool", "claude"));
-  ran(install(home, "--tool", "codex"));
+  for (const tool of ["claude", "codex", "antigravity", "vibe"]) ran(install(home, "--tool", tool));
   const found = Object.entries(snapshot(home)).filter(([, content]) => content.includes("CLAUDE_CODE_EFFORT_LEVEL")).map(([path]) => path);
   assert.deepEqual(found, []);
 });
@@ -143,4 +142,52 @@ test("AGC-R4: Antigravity's install says it has no per-subagent effort (the ship
   ran(result);
   assert.match(result.stdout, /no per-subagent effort/i);
   assert.doesNotMatch(readFileSync(join(home, ".gemini", "config", "agents", "arbiter.md"), "utf8"), /effort/);
+});
+
+// Added after AGC-S1's reviews (new tests).
+test("AGC-S1 review: a relative --home still makes links that resolve", () => {
+  const home = freshHome("relative");
+  const result = spawnSync(process.execPath, [join(KIT, "install.mjs"), "--home", "relative", "--tool", "claude"], { cwd: scratch, encoding: "utf8", env: { ...process.env, HOME: home } });
+  ran(result);
+  assert.ok(existsSync(join(home, ".claude", "skills", SKILLS[0], "SKILL.md")));
+  assert.equal(readFileSync(join(home, ".claude", "CLAUDE.md"), "utf8"), readFileSync(join(KIT, "core", "AGENTS.md"), "utf8"));
+});
+
+test("AGC-S1 review: a tool's skills folder already linked to the shared skills is left alone, never made a self-link", () => {
+  const home = freshHome("linked-folder");
+  mkdirSync(join(home, ".agent-workflow", "skills"), { recursive: true });
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  symlinkSync(join(home, ".agent-workflow", "skills"), join(home, ".claude", "skills"));
+  ran(install(home, "--tool", "claude"));
+  for (const skill of SKILLS) {
+    assert.equal(lstatSync(join(home, ".agent-workflow", "skills", skill)).isDirectory(), true, `${skill} is still the real shared copy`);
+    assert.ok(existsSync(join(home, ".claude", "skills", skill, "SKILL.md")));
+  }
+  assert.equal(existsSync(join(home, ".agent-workflow", "backups")), false);
+  const before = snapshot(home);
+  ran(install(home, "--tool", "claude"));
+  assert.deepEqual(snapshot(home), before);
+});
+
+test("AGC-D7: a skill the kit no longer ships: its link and its shared copy are moved aside, the director's folder stays", () => {
+  const home = freshHome("removed-skill");
+  ran(install(home, "--tool", "claude"));
+  mkdirSync(join(home, ".agent-workflow", "skills", "old"), { recursive: true });
+  writeFileSync(join(home, ".agent-workflow", "skills", "old", "SKILL.md"), "old skill\n");
+  symlinkSync(join(home, ".agent-workflow", "skills", "old"), join(home, ".claude", "skills", "old"));
+  mkdirSync(join(home, ".claude", "skills", "director"));
+  const result = install(home, "--tool", "claude");
+  ran(result);
+  assert.equal(existsSync(join(home, ".claude", "skills", "old")), false);
+  assert.equal(existsSync(join(home, ".agent-workflow", "skills", "old")), false);
+  assert.ok(existsSync(join(home, ".claude", "skills", "director")));
+  const [stamp] = readdirSync(join(home, ".agent-workflow", "backups"));
+  assert.equal(readFileSync(join(home, ".agent-workflow", "backups", stamp, ".agent-workflow", "skills", "old", "SKILL.md"), "utf8"), "old skill\n");
+  assert.match(readFileSync(join(home, ".agent-workflow", "backups", stamp, "moved.txt"), "utf8"), /skills\/old/);
+});
+
+test("AGC-S1 review: a dry run on an installed home says there is nothing to do", () => {
+  const home = freshHome("nothing");
+  ran(install(home, "--tool", "claude"));
+  assert.match(install(home, "--tool", "claude", "--dry-run").stdout, /^Nothing to do\.$/m);
 });

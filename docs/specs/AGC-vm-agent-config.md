@@ -37,7 +37,7 @@ Goal 5c of the director run (user, 2026-12-08 and 2026-12-09). It settles the `d
   - **Existing files:**
     - a link already pointing at the right place is left alone;
     - a file, a folder or another link in the way of a link is moved to `~/.agent-workflow/backups/<stamp>/` (its path from home; `_abs/` for a path outside home), never deleted (AGC-D6). Files the kit replaces in place (agents, settings) keep the `.bak-<stamp>` rule;
-    - a skill name the kit doesn't ship (for example the root-owned `~/.claude/skills/director`, AGC-R6) is never touched.
+    - a skill name the kit doesn't ship (for example the root-owned `~/.claude/skills/director`, AGC-R6) is never touched, unless it is a link into the shared skills for a skill the kit no longer ships (AGC-D7).
   - **Windows:** folders are linked with junctions, which need no special right. Files are copied, owned by the kit, as today.
   - **`--dry-run`** lists every change.
 - AGC-R2: **Model and effort per role, declared once.**
@@ -130,6 +130,9 @@ Goal 5c of the director run (user, 2026-12-08 and 2026-12-09). It settles the `d
 - AGC-D5 (by: agent): the director skill and launcher stay root-owned, outside the kit. Why: the kit is the product installed on any machine (AGENTS.md, "Two copies of the project kit"), and the director is part of the factory's VM layer (IMG-R14). ADR: none.
 
 - AGC-D6 (by: agent, from AGC-S1): what `install.mjs` moves out of a link's way goes to `~/.agent-workflow/backups/<stamp>/<path from home>`, not beside it as `.bak-<stamp>`. Why: a skill folder kept inside `~/.claude/skills/` would be loaded again as a second copy of the skill. Other owned files keep the `.bak` rule. ADR: none.
+
+- AGC-D7 (by: agent, from AGC-S1's review): a skill the kit no longer ships is moved aside at the next install: its shared copy in `~/.agent-workflow/skills/`, and any tool's link to it. Why: otherwise a VM brought to the kit (AGC-R8) still runs a skill the kit dropped. Only links into the shared skills are touched, so the director's folder and the user's own skills stay. ADR: none.
+- AGC-D8 (by: agent, from AGC-S1's review): `install.mjs` plans every link and move before changing anything, and stops with nothing changed when a move would cross filesystems (a rename can't do it). Each move is recorded in `backups/<stamp>/moved.txt` as it happens, and the report is printed even when a step fails. Why: a run that stops halfway must say what it moved. ADR: none.
 
 ## Rejected alternatives
 - **Keep the dotfiles, with a factory overlay** (the old `docs/todo.md` item): rejected by the user (AGC-D1). A personal change still reaches every VM unchecked.
