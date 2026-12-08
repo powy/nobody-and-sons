@@ -816,19 +816,39 @@ test("DIR-R10: a branch already in the mailbox, main moved on since: main merged
   git(shop(home), "merge-base", "--is-ancestor", earlier, "HEAD"); // the branch's work kept as it was (git asserts status 0)
   assert.ok(existsSync(join(shop(home), "news.txt")) && existsSync(join(shop(home), "earlier.txt")));
   assert.equal(taskState(home, "a").state, "running");
+  assert.doesNotMatch(calls(home).at(-1), /conflicts/, "no conflict, nothing said of one");
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  run(home, "shop");
+});
+
+test("DIR-R10: a branch in the mailbox with no work of its own, main moved on: a fast-forward, said", () => {
+  const home = makeHome("main-ff", { roadmap: "- a: First\n", modes: ["sleep"] });
+  const other = otherClone(home, "other");
+  git(other, "push", "-q", "origin", "main:feat/a");
+  commitFile(other, "news.txt", "main moved", "feat: main moved on");
+  git(other, "push", "-q", "origin", "main");
+  const result = step(home);
+  assert.match(result.stdout, /a: main merged into feat\/a/);
+  assert.equal(git(shop(home), "rev-parse", "HEAD"), git(shop(home), "rev-parse", "origin/main"), "a fast-forward: no merge commit");
   writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
   run(home, "shop");
 });
 
 test("DIR-R10: a retried task gets main as it is at its new attempt", () => {
-  const home = makeHome("main-retry", { roadmap: "- a: First\n", modes: ["silent", "done"] });
+  // Attempt 1 leaves work uncommitted: the loop commits it on the branch (DIR-R11); attempt 2 must keep it.
+  const home = makeHome("main-retry", { roadmap: "- a: First\n", modes: ["dirty", "done"] });
   step(home);
   settle(home, "a");
+  const wip = git(shop(home), "rev-parse", "feat/a");
   const other = otherClone(home, "other");
   commitFile(other, "news.txt", "main moved", "feat: main moved on");
   git(other, "push", "-q", "origin", "main");
   assert.equal(settle(home, "a").state, "done");
-  assert.ok(git(join(home, "mailbox.git"), "ls-tree", "--name-only", "feat/a").split("\n").includes("news.txt"));
+  const mailbox = join(home, "mailbox.git");
+  const files = git(mailbox, "ls-tree", "--name-only", "feat/a").split("\n");
+  assert.ok(files.includes("news.txt") && files.includes("left-a.txt"), files.join(", "));
+  git(mailbox, "merge-base", "--is-ancestor", wip, "feat/a"); // the earlier attempt's work kept (git asserts status 0)
+  assert.match(git(mailbox, "log", "--format=%s", "feat/a"), /^Merge branch 'main' into feat\/a$/m);
 });
 
 test("DIR-R10: a new branch starts from the mailbox's main: nothing to merge, nothing said", () => {
@@ -870,6 +890,7 @@ test("DIR-R10: a merge failing for another reason: said, the merge aborted, the 
   git(other, "switch", "-q", "-c", "feat/a");
   commitFile(other, "earlier.txt", "earlier work", "feat: earlier work");
   git(other, "push", "-q", "origin", "feat/a");
+  const earlier = git(other, "rev-parse", "HEAD");
   git(other, "switch", "-q", "main");
   commitFile(other, "news.txt", "main moved", "feat: main moved on");
   git(other, "push", "-q", "origin", "main");
@@ -877,8 +898,11 @@ test("DIR-R10: a merge failing for another reason: said, the merge aborted, the 
   git(shop(home), "config", "--unset", "user.name");
   git(shop(home), "config", "--unset", "user.email");
   git(shop(home), "config", "user.useConfigOnly", "true");
-  const result = spawnSync(process.execPath, [loop, "--once", "shop"], { encoding: "utf8", env: { ...Object.fromEntries(Object.entries(gitEnv).filter(([key]) => !key.startsWith("GIT_AUTHOR") && !key.startsWith("GIT_COMMITTER"))), HOME: home, PATH: `${join(home, "bin")}:${process.env.PATH}`, GIT_CONFIG_NOSYSTEM: "1", EMAIL: "" } });
+  const bare = Object.fromEntries(Object.entries(gitEnv).filter(([key]) => !/^(GIT_AUTHOR|GIT_COMMITTER|GIT_CONFIG|XDG_CONFIG_HOME$|EMAIL$)/.test(key)));
+  const result = spawnSync(process.execPath, [loop, "--once", "shop"], { encoding: "utf8", timeout: 60_000, env: { ...bare, HOME: home, PATH: `${join(home, "bin")}:${process.env.PATH}`, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
   assert.match(result.stdout, /a: can't merge main into feat\/a/);
   assert.equal(taskState(home, "a"), undefined, "not started");
-  assert.equal(existsSync(join(shop(home), ".git", "MERGE_HEAD")), false);
+  assert.equal(sessionCount(home), 0);
+  assert.equal(git(shop(home), "rev-parse", "feat/a"), earlier, "the branch as it was");
+  assert.equal(git(shop(home), "status", "--porcelain"), "", "nothing left half merged");
 });
