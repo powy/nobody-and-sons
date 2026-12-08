@@ -32,6 +32,15 @@ Create, with a few commands, the VM where one project's agents work, from the la
   - `~/director/<project>/` into `state/`.
 
   The plan prints the exact `rsync` commands, and `--dry-run` doesn't contact the VM. Rules: VM-D9.
+- VM-R16 (draft, VM-S9, `docs/todo.md`, 2026-12-09): `create-vm` writes the user's SSH entry for the VM instead of printing it. Principle (todo): a command typed the same way each time becomes a script that prints what it runs.
+  - **The entry:** `~/.ssh/config.d/nbs-<project>` (folder 700, file 600) holds the block `create-vm` prints today (`Host nbs-<project>`, `HostName` the VM's lease address, `User agent`, `UserKnownHostsFile` the VM's recorded host keys, `ForwardAgent no`). The file is the factory's: rewritten when its content changes (a new lease address), left alone when it is the same.
+  - **The include:** `~/.ssh/config` gets, once, `Include config.d/nbs-*` as its first line (OpenSSH applies an `Include` below a `Host` block only inside that block). The file is copied to `~/.ssh/config.bak-<UTC stamp>` before the change; a missing `~/.ssh/config` is created (600) with that line alone. Nothing else in it is changed.
+  - **A hand-written block:** when `~/.ssh/config` has its own `Host` line naming `nbs-<project>`, the step writes nothing in `~/.ssh/` and says to remove that block (VM-Q10).
+  - **When:** each run of `create-vm` once the VM runs, a new VM or an existing one (the lease may change). `--dry-run` shows the plan and changes nothing.
+- VM-R17 (draft, VM-S10, `docs/todo.md`, VM-D6): `create-vm <project> --reseed [--dry-run]` puts the user's current public key (`~/.ssh/id_ed25519.pub`, as at creation) into an existing VM by re-seeding it (VM-D6), never by recreating it.
+  - **Refused while the VM runs** (VM-Q11): the plan says how to stop it (`virsh --connect qemu:///system shutdown nbs-<project>`, or `nbs stop` once it exists), so a running director is never cut off by this script.
+  - **Steps:** a new seed with the key and a new instance ID (the push key is kept: the first-boot script keeps it, VM-D6); start; wait for the VM's SSH; record its new host keys the way `create-vm` records them at creation (the old file kept as `.bak-<stamp>`); rewrite the SSH entry (VM-R16); log in with the new key once to prove it.
+  - **Checked by the slice before it is built:** what the first-boot script does on a second run (VM-D6 step 3 says it rewrites `authorized_keys` and keeps the push key; anything else it does again is listed in the slice's report).
 
 ## Open questions
 Ordered by cost of being wrong.
@@ -46,6 +55,10 @@ Ordered by cost of being wrong.
 | VM-Q7 | `factory`'s login shell is `git-shell`, so sshd runs a key's forced command as `git-shell -c "git-gate <project>"`. `git-shell` runs only Git commands, or custom ones from `~factory/git-shell-commands/`, a folder HOST-R4 forbids today. | Allow that folder, owned by root, holding exactly `git-gate` and `no-interactive-login` (which makes `git-shell` refuse interactive use, as `git-shell`'s manual describes); HOST-R4 and `install-host` check for exactly these two files instead of the folder's absence. Keeps `git-shell` as the shell, so a key without `command=` still gets nothing but Git. | Alternative: give `factory` `/bin/sh` and rely on `restrict,command=` alone: simpler, but a key added by mistake without `command=` would get a shell. | Default: the root-owned folder with exactly these two files (HOST-R4 changed). | User (2026-12-03): a key added without `command=` still gets nothing but Git. |
 | VM-Q8 | How does the user read the director's git timeline (VM-R14) on the host safely? The copied `.git` comes from the VM, which can set config that makes git run commands (`core.pager`, `core.fsmonitor`, `diff.external`, `include.path`), and `pull-vm-logs`' copy is the user's own, so git's ownership check doesn't stop it. | **Parked** (security, the user's). Recommended: both copies (hourly, `pull-vm-logs`), for all three folders they copy (a root in the VM can plant a `.git` in any of them, VM-R14 or not), leave out git's command-bearing files on the receiving side (`.git/config`, `.git/hooks/`, `.git/info/`, `.git/objects/info/alternates`, `.git/commondir`, `.git/worktrees/`, and a `.git` that is a file); git reads the rest with its defaults; a test-host check that a planted `core.pager` doesn't reach the copy; and never a `safe.directory` under the archive. Until then the timeline is read in the VM. | Running git in the copy as it is: the VM runs commands on the host as the user (GitHub credentials). | parked | |
 | VM-Q6 | Which repo is the first project? (`todo.md`: still to be chosen.) | None yet: the scripts take any project declared in `config/hosts/<host>.json`. | Nothing to change. | picaron-website | User (2026-12-02): the first real project. Declared in the host file outside the engine repo (INST). |
+| VM-Q9 | Where the SSH entries go, and how `~/.ssh/config` reaches them (VM-R16). | One file per VM in `~/.ssh/config.d/`, pulled in by `Include config.d/nbs-*` (only the factory's files, never another tool's), added once as the first line, after a backup of the file. | A user who wants the entries elsewhere moves the line; the files stay where they are. | default (agent) | Cautious: one line added to the user's file, backed up first; the entries are files the factory owns whole. |
+| VM-Q10 | `~/.ssh/config` already has its own `Host nbs-<project>` block (written by hand from today's printed entry). | Write nothing in `~/.ssh/`, say so and how to remove it: OpenSSH takes the first value of each option, so two blocks would mix silently. | The user removes their block once; the next run writes the entry. | default (agent) | Cautious: never edit the user's own lines. |
+| VM-Q11 | `--reseed` on a running VM. | Refused: the user stops it first (the director may be working). | One more command for the user. | default (agent) | Cautious: the script never stops a VM the user didn't stop. |
+| VM-Q12 | Where the new key comes from (VM-R17). | The same path as at creation, `~/.ssh/id_ed25519.pub`: the user replaces their key there first. No `--key` option. | A user with a key elsewhere copies its public half there. | default (agent) | Cautious: no new contract; the scripts read one key path. |
 
 ## Decisions (draft)
 - VM-D1 (by: agent): The VM's push key is generated inside the VM and only its public half comes out (status disk, as IMG-D1). Why: no private key ever exists on the host or in a seed file. ADR: none.
@@ -124,6 +137,7 @@ Ordered by cost of being wrong.
 
 - VM-D18 (by: agent, from VM-S1): `authorize-vm` appends the key line once. It stops, and leaves the file to the user, when the same key is already there with another restriction, or another key is already restricted to the same project (a recreated VM). Why: the script never removes a key; a removed key cuts a VM off, a wrong one opens a repo. ADR: none.
 - VM-D19 (by: user, 2026-12-03): New VMs are created without autostart; the user starts the one they work on. Why: the host (about 11.7 GiB) can't hold all VMs at once, and one VM runs at a time while the factory is worked on (DEV-Q1). ADR: ADR-0009.
+- VM-D20 (by: agent, PR 0 of VM-S9/S10, to confirm): `create-vm` keeps its name and gains the SSH entry and `--reseed` rather than a new script. Why: the entry is the last step of making a VM usable, and the re-seed is `create-vm`'s seed step run again on an existing disk. ADR: none.
 
 ## Rejected alternatives
 - A domain allowlist through a proxy on the host (VM-Q1): too restrictive for current use (ADR-0005).
@@ -142,6 +156,8 @@ Ordered by cost of being wrong.
 | VM-S6 | `create-vm`: libvirt's clean-traffic filter on each VM | VM-R13 | Usable alone: new VMs only; existing ones get a note | branch `feat/vm-traffic-filter` (from VM-S5) | none | reviewed (2 rounds + arbiter); test host passed 25/25 (2026-12-07, two test fixes approved by the arbiter) |
 | VM-S7 | `provision-vm` and the director skill: the director's folder under git | VM-R14 | Usable alone: new and existing VMs at their next provision-vm | branch `feat/director-folder-git` (from VM-S6) | none | reviewed (round 1 + arbiter); **decide VM-Q8 before running this provision-vm on the real host** |
 | VM-S8 | `provision-vm`: the checkout and the director's folder trusted in advance | VM-R15 | Usable alone: new and existing VMs at their next provision-vm | branch `feat/vm-folder-trust` (from VM-S7) | none | reviewed (1 round, no blocking finding); test host passed 27/27 (2026-12-07) |
+| VM-S9 | `create-vm` writes the SSH entry and the include (VM-Q9, Q10) | VM-R16 | Usable alone: the printed entry becomes a written one; a hand-written block is left alone | | | todo |
+| VM-S10 | `create-vm --reseed`: the user's key into an existing VM (VM-D6) | VM-R17 | Usable alone: an option nothing calls; refused on a running VM | | | todo |
 
 ### Slicing rationale
 The gate is the security boundary and testable alone (like HOST-S1). VM creation needs no root. The network slice touches the host's firewall: it is tried with a throwaway VM. It was split (2026-12-02): the firewall comes first, because a project VM already runs unattended with LAN access; the SSH server waits for the gate, the only thing it serves.
@@ -153,5 +169,7 @@ The gate is the security boundary and testable alone (like HOST-S1). VM creation
 | VM-R6, VM-Q7 | unit (plans); first real run of `install-host` by the user, `--dry-run` first | `ops/lib/vm-access-plan.test.mjs`, `ops/lib/install-host-plan.test.mjs` |
 | VM-R1–R3 | unit (plan, seed content); first real VM by the user | |
 | VM-R5, R6 | throwaway VM: allowed and refused destinations | |
+| VM-R16 | unit (the plan from an observed `~/.ssh`: no config, no include, include present, same entry, changed address, hand-written block; a second run plans nothing); integration (a scratch HOME) | |
+| VM-R17 | unit (the plan: running VM refused, the steps in order, `--dry-run`); test host (re-seed the test VM, log in with the new key, the push key unchanged) | |
 
 ## Closing
