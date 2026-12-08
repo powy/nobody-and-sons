@@ -11,12 +11,15 @@
 //   never deleted. On Windows, folders are junctions and files are copied.
 // - Other files owned by this package are replaced; if they differ from what's on disk, the old version is kept as <file>.bak-<date>.
 // - Your own config files (settings.json, config.toml, hooks, permissions) are never overwritten: if one exists,
-//   the suggested version is written next to it for you to merge.
+//   the suggested version is written next to it for you to merge. With --vm they are the kit's (owned), except what
+//   Codex adds to its config.toml.
+// - An owned file that is a link (a dotfiles manager's) is moved aside, never written through; files are written whole
+//   (a temporary file renamed over), so a tool never reads half of one.
 import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
-import { KIT_SKILLS_FILE, vmClaudeSettings, vmInstructions, agentFiles, allSkillsFolders, backupPath, crossDeviceMoves, desiredLinks, droppedSkills, kitSkillsText, linkAction, parseAgent, staleSkillLinks, uniquePath } from "./lib/install-plan.mjs";
+import { KIT_SKILLS_FILE, kitTomlPresent, vmClaudeSettings, vmInstructions, agentFiles, allSkillsFolders, backupPath, crossDeviceMoves, desiredLinks, droppedSkills, kitSkillsText, linkAction, parseAgent, staleSkillLinks, uniquePath } from "./lib/install-plan.mjs";
 
 const pkg = dirname(fileURLToPath(import.meta.url));
 const core = join(pkg, "core");
@@ -58,14 +61,19 @@ const show = (path) => {
 const write = (path, content) => {
   if (dryRun) return;
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, content);
+  const temporary = `${path}.tmp-${process.pid}`;
+  writeFileSync(temporary, content);
+  renameSync(temporary, path);
 };
+const isLink = (path) => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
 
-// A file this package owns: replace it, keeping a backup if it changed.
-const installOwned = (path, content) => {
-  if (existsSync(path)) {
+// A file this package owns: replace it, keeping a backup if it changed. `isCurrent` says whether what's there is
+// already right (by default: the same text). A link in its place is moved aside first (AGC-R1).
+const installOwned = (path, content, isCurrent = (text) => text === content) => {
+  if (isLink(path)) moveAside(path);
+  else if (existsSync(path)) {
     const current = readFileSync(path, "utf8");
-    if (current === content) return report.unchanged.push(show(path));
+    if (isCurrent(current)) return report.unchanged.push(show(path));
     const kept = uniquePath(`${path}.bak-${stamp}`, existsSync);
     if (!dryRun) copyFileSync(path, kept);
     report.backedUp.push(`${show(path)} → ${show(kept)}`);
@@ -140,11 +148,19 @@ const moveAside = (path) => {
 };
 
 // The kit's own source for a shared file, for a Windows copy: never the installed copy, which a dry run hasn't written.
-const kitSource = (shared) => (shared === join(workflowHome, "AGENTS.md") ? join(core, "AGENTS.md") : shared);
-const kitText = (shared) =>
-  vm && shared === join(workflowHome, "AGENTS.md")
-    ? vmInstructions(readFileSync(join(core, "AGENTS.md"), "utf8"), readFileSync(join(core, "vm", "unattended.md"), "utf8"))
-    : readFileSync(kitSource(shared), "utf8");
+// AGC-R6: the shared instructions, in their VM form with --vm (read by every tool through its link).
+const sharedAgents = join(workflowHome, "AGENTS.md");
+const personalText = readFileSync(join(core, "AGENTS.md"), "utf8");
+const vmText = vmInstructions(personalText, readFileSync(join(core, "vm", "unattended.md"), "utf8"));
+const instructionsText = vm ? vmText : personalText;
+const kitText = (shared) => (shared === sharedAgents ? instructionsText : readFileSync(shared, "utf8"));
+
+// AGC-R6: a home with the VM profile keeps it: an install without --vm would bring back "stop and ask" to an
+// unattended agent. Checked before anything is changed.
+if (!vm && existsSync(sharedAgents) && readFileSync(sharedAgents, "utf8") === vmText) {
+  console.error(`This home has the factory VM profile (${show(sharedAgents)}): run the install with --vm (${VM_TOOLS.join(" or ")}). Nothing was changed.`);
+  process.exit(1);
+}
 
 const applyLink = (action) => {
   if (action.type === "unchanged") return report.unchanged.push(show(action.path));
@@ -199,9 +215,14 @@ const targets = {
     ],
     owned: [[join(codexHome, "rules", "agent-workflow.rules"), adapter("codex", "agent-workflow.rules")]],
     // AGC-R6, AGC-Q8: in a VM, the kit's hooks and its interactive defaults, owned (Codex isn't run unattended).
+    // config.toml is current when its top level has the kit's settings: what Codex adds (trusted projects) stays.
     vmOwned: () => [
       [join(codexHome, "hooks.json"), adapter("codex", "hooks.json")],
-      [join(codexHome, "config.toml"), adapter("codex", "config-suggested.toml")],
+      [join(codexHome, "config.toml"), adapter("codex", "config-suggested.toml"), (text) => kitTomlPresent(text, adapter("codex", "config-suggested.toml"))],
+    ],
+    vmSteps: [
+      "~/.codex/config.toml has the kit's approval policy and sandbox (its interactive defaults); a previous one is kept as .bak.",
+      "Start Codex and trust the new hooks when asked: Codex skips hooks until they're reviewed.",
     ],
     steps: [
       "Merge ~/.codex/config.agent-workflow-suggested.toml into ~/.codex/config.toml (approval policy and sandbox).",
@@ -283,8 +304,7 @@ const printReport = () => {
 try {
   // Shared core
   // AGC-R6: in a VM, the shared instructions are the unattended ones (read by every tool through its link).
-  const instructions = readFileSync(join(core, "AGENTS.md"), "utf8");
-  installOwned(join(workflowHome, "AGENTS.md"), vm ? vmInstructions(instructions, readFileSync(join(core, "vm", "unattended.md"), "utf8")) : instructions);
+  installOwned(sharedAgents, instructionsText);
   for (const file of ["conventions.md", "workflow-rules.md"]) installOwned(join(workflowHome, file), readFileSync(join(core, file), "utf8"));
   installOwned(join(workflowHome, "templates", "project-personal-notes.md"), readFileSync(join(core, "project-personal-notes.md"), "utf8"));
   copyTreeOwned(join(core, "bin"), join(workflowHome, "bin"));
@@ -304,7 +324,7 @@ try {
     report.notes.push(...notes);
   }
   for (const [path, content] of t.owned) installOwned(path, content);
-  if (vm) for (const [path, content] of t.vmOwned()) installOwned(path, content);
+  if (vm) for (const [path, content, isCurrent] of t.vmOwned()) installOwned(path, content, isCurrent);
   else for (const [path, content] of t.configs) installConfig(path, content);
   // AGC-D7: the list of what the kit installed, written last: a run stopped earlier keeps the old list, so the next run
   // still finds the skills it was dropping.
@@ -324,4 +344,4 @@ printReport();
 const venvReady = existsSync(join(workflowHome, "venv"));
 const common = venvReady ? [] : ["Create the shared Python venv once: python3 -m venv ~/.agent-workflow/venv (Windows: py -m venv %USERPROFILE%\\.agent-workflow\\venv). To use another path, set sharedVenv in ~/.agent-workflow/config.json."];
 const linkedNote = tool === "generic" ? [] : ["Your tool's instructions file now links to ~/.agent-workflow/AGENTS.md (Windows: a copy): an edit through it (a tool's memory command) changes every tool's instructions, and the next install puts the kit's version back (yours kept as .bak). Keep personal additions elsewhere (personal project notes). If a dotfiles manager writes that file, it will put a file back each time: let it stop managing it."];
-console.log(`\nNext steps:\n${[...common, ...linkedNote, ...t.steps].map((step) => `  - ${step}`).join("\n")}`);
+console.log(`\nNext steps:\n${[...common, ...linkedNote, ...(vm && t.vmSteps ? t.vmSteps : t.steps)].map((step) => `  - ${step}`).join("\n")}`);

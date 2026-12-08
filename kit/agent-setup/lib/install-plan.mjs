@@ -165,9 +165,26 @@ export const crossDeviceMoves = (moves) => moves.filter((move) => move.fromDevic
 
 // --- The VM profile (AGC-R6, install.mjs --vm) ---
 
+// Plain line ends, no byte-order mark: the VM text is the same from a Windows checkout.
+const plainLines = (text) => text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+
+// Where each "## " heading starts, skipping lines inside a fenced code block (``` or ~~~).
+const headingStarts = (text) =>
+  text.split("\n").reduce(
+    (state, line) => {
+      const heading = !state.inFence && /^## (.+)$/.exec(line);
+      return {
+        inFence: /^\s*(```|~~~)/.test(line) ? !state.inFence : state.inFence,
+        at: state.at + line.length + 1,
+        starts: heading ? [...state.starts, { heading: heading[1].trim(), at: state.at }] : state.starts,
+      };
+    },
+    { inFence: false, at: 0, starts: [] },
+  ).starts;
+
 // A markdown text cut at its "## " headings: what comes before the first one, then each section with its heading.
 const splitSections = (text) => {
-  const starts = [...text.matchAll(/^## (.+)$/gm)].map((match) => ({ heading: match[1].trim(), at: match.index }));
+  const starts = headingStarts(text);
   const head = text.slice(0, starts[0]?.at ?? text.length);
   return { head, sections: starts.map((start, i) => ({ heading: start.heading, text: text.slice(start.at, starts[i + 1]?.at ?? text.length) })) };
 };
@@ -177,10 +194,12 @@ const splitSections = (text) => {
  * in `agents`; every other section stays as it is. A heading `agents` doesn't have is an error, never silently dropped.
  */
 export const vmInstructions = (agents, unattended) => {
-  const base = splitSections(agents);
-  const replacing = splitSections(unattended);
+  const base = splitSections(plainLines(agents));
+  const replacing = splitSections(plainLines(unattended));
   if (replacing.head.trim()) throw new Error("the unattended instructions have text before its first section: it would be lost");
   const replacements = replacing.sections;
+  const twice = replacements.filter((r, i) => replacements.findIndex((other) => other.heading === r.heading) !== i);
+  if (twice.length) throw new Error(`the unattended instructions have "## ${twice[0].heading}" twice`);
   const missing = replacements.filter((replacement) => !base.sections.some((section) => section.heading === replacement.heading));
   if (missing.length) throw new Error(`the instructions have no section ${missing.map((m) => `"## ${m.heading}"`).join(", ")} to replace`);
   const textOf = (section, isLast) => {
@@ -201,4 +220,20 @@ export const vmClaudeSettings = (settings) => {
   const { blockReadsOutsideWorkingDirectories: _top, enabledPlugins: _plugins, permissions = {}, ...rest } = settings;
   const { ask: _ask, blockReadsOutsideWorkingDirectories: _inner, ...kept } = permissions;
   return { ...rest, permissions: kept };
+};
+
+/**
+ * AGC-R6, AGC-R8: whether Codex's config.toml already has the kit's settings: each of the kit's settings lines is set,
+ * exactly once, in the file's top level (before its first table). What Codex adds later (a trusted project's table,
+ * other keys) is left alone, so a second install changes nothing.
+ */
+export const kitTomlPresent = (existing, kit) => {
+  const settingsLines = (text) => {
+    const lines = plainLines(text).split("\n").map((line) => line.trim());
+    const firstTable = lines.findIndex((line) => line.startsWith("["));
+    return (firstTable < 0 ? lines : lines.slice(0, firstTable)).filter((line) => line && !line.startsWith("#"));
+  };
+  const keyOf = (line) => line.split("=")[0].trim();
+  const top = settingsLines(existing);
+  return settingsLines(kit).every((line) => top.includes(line) && top.filter((other) => keyOf(other) === keyOf(line)).length === 1);
 };
