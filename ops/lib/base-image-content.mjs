@@ -33,6 +33,7 @@ export const DOTFILES_PENDING = "STILL PENDING";
 const SKILL_FOLDER = `/home/${AGENT}/.claude/skills/director`;
 /** DIR-S2b: the director's loop and its gate, run by the loop service: next to the skill, as in this repo. */
 const LOOP_SCRIPTS = [
+  "director-flags.mjs",
   "director-gate.mjs",
   "director-loop.mjs",
   "lib/fill.mjs",

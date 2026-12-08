@@ -167,6 +167,14 @@ export const planStartVm = (project, vm) => {
 };
 
 // VM-D8: the same session as nbs-director, typed into an interactive shell so the dotfiles put claude on the PATH.
+/**
+ * AGC-R9: `f` set to the director's claude flags from the VM's settings.json (invalid settings: the reason, and the
+ * start stops before the session is made). An older VM without the helper (its image predates AGC-S5): no flags, said.
+ */
+const DIRECTOR_FLAGS = "~/.claude/skills/director/director-flags.mjs";
+const directorFlagsScript = (project) =>
+  `if [ -f ${DIRECTOR_FLAGS} ]; then f=$("\${NBS_NODE:-/opt/nbs/node/bin/node}" ${DIRECTOR_FLAGS} ${project}) || exit 1; else f=; echo "no director-flags.mjs in this VM (its image predates AGC-S5): the account's model and effort"; fi`;
+
 // CMD-R12: a stop request or answer left by a clean stop cut off midway would stop the new director at once: removed.
 // CMD-R15: with the loop service, its unit enabled (it runs until stopped, across reboots of the VM) and started.
 const startDirectorAction = (project, vm) => {
@@ -178,7 +186,7 @@ const startDirectorAction = (project, vm) => {
   return {
     type: "startDirector",
     name: vmName(project.name),
-    script: `rm -f ${request} ${answer} && tmux new-session -d -s ${session} -c ~/${project.name} && tmux send-keys -t ${paneOf(session)} "claude '/loop /director'" Enter`,
+    script: `rm -f ${request} ${answer} && ${directorFlagsScript(project.name)} && tmux new-session -d -s ${session} -c ~/${project.name} && tmux send-keys -t ${paneOf(session)} "claude $f '/loop /director'" Enter`,
   };
 };
 

@@ -256,7 +256,9 @@ test("AGC-R9, DIR-D9: nbs-director with invalid settings stops with the reason: 
   const result = runLauncher(home, join(home, "no-such.service"));
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /directorEffort/);
-  assert.equal(existsSync(join(home, "tmux.calls")), false, "no tmux session");
+  // Asking whether one runs (to rejoin it) is fine; making a session or typing into one is not.
+  const tmux = existsSync(join(home, "tmux.calls")) ? readFileSync(join(home, "tmux.calls"), "utf8") : "";
+  assert.doesNotMatch(tmux, /new-session|send-keys/, "no tmux session");
   assert.equal(existsSync(join(home, "claude.calls")), false, "no claude");
 });
 
