@@ -13,7 +13,7 @@ const PROJECT_NAME = /^[a-z][a-z0-9-]*$/;
 const GIT_SERVICES = ["git-receive-pack", "git-upload-pack"];
 // WS-R7: the mailbox named by the forced command: an absolute path of plain segments (no ., .., empty or spaced one).
 const PLAIN_PATH = /^(\/[A-Za-z0-9_-][A-Za-z0-9._-]*)+$/;
-const isPlainPath = (path) => PLAIN_PATH.test(path) && !path.split("/").some((segment) => segment === "." || segment === "..");
+export const isPlainPath = (path) => PLAIN_PATH.test(path) && !path.split("/").some((segment) => segment === "." || segment === "..");
 
 /**
  * Whether a VM's SSH request is allowed (pure).

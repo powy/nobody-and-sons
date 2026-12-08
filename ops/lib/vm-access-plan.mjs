@@ -2,6 +2,7 @@
 // - the gate's commands in factory's git-shell-commands (VM-Q7), installed by install-host;
 // - the host's SSH server, on libvirt's bridge only, for factory only (VM-R6, VM-Q2), installed by install-host;
 // - one VM's push key in factory's authorized_keys, restricted to the gate (VM-R4, HOST-D6), by authorize-vm.
+import { isPlainPath } from "../gate/git-gate.mjs";
 import { hookFileContent } from "../hooks/hook-file.mjs";
 import { AUTHORIZED_KEYS, FACTORY, FACTORY_HOME, NODE_BIN, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { combinePlans, emptyPlan, planPath, planRootTextFile } from "./plan.mjs";
@@ -142,7 +143,8 @@ const parsePushKey = (text) => {
 
 const authorizeChecks = (config, project, facts, pushKey) => [
   ...(project ? [] : [`unknown project ${facts.projectName}: declare it in the host file (projects.<name>.github)`]),
-  ...(SAFE_ROOT.test(gateTarget(config, project?.name ?? facts.projectName)) ? [] : [`${usesWorkspaces(config) ? "the mailbox" : "paths.root"} ${gateTarget(config, project?.name ?? facts.projectName)} can't be written in a forced command (letters, digits, / . _ - only)`]),
+  // WS-R7: a mailbox is checked with the gate's own rule, so authorize-vm never writes a line the gate refuses.
+  ...((usesWorkspaces(config) ? isPlainPath : (path) => SAFE_ROOT.test(path))(gateTarget(config, project?.name ?? facts.projectName)) ? [] : [`${usesWorkspaces(config) ? "the mailbox" : "paths.root"} ${gateTarget(config, project?.name ?? facts.projectName)} can't be written in a forced command (letters, digits, / . _ - only)`]),
   ...(facts.poolError && !usesWorkspaces(config) ? [`libvirt pool ${config.libvirtPool}: ${facts.poolError} (is your user in group libvirt?)`] : []),
   ...(project && !facts.poolError && facts.pushKeyText === null ? [`no push key at ${facts.pushKeyFile}: it is saved by create-vm`] : []),
   ...(project && facts.pushKeyText === undefined ? [`${facts.pushKeyFile} can't be read by you: run with sudo`] : []),
