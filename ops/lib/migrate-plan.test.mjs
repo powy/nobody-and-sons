@@ -11,12 +11,14 @@ const quiet = { uid: 1000, vmStates: { shop: "shut off", blog: null }, hourlyAct
 const node = "/opt/nbs/node/bin/node";
 const script = (name) => `/home/me/nbs/ops/${name}.mjs`;
 
+// The timer is disabled, not only stopped: a reboot mid-migration must not start the old engine (review); install-host
+// enables it again (enableTimer, when not both enabled and active).
 test("WS-R10: the steps: the timer held, every project's move checked (a root dry run) before any moves, the moves, install-host (which starts the timer again), the forced commands rewritten", () => {
   const steps = migrationSteps(config, context);
   assert.deepEqual(
     steps.map((step) => [step.name, step.command, ...step.args]),
     [
-      ["hold the hourly timer", "sudo", "systemctl", "stop", "nbs-hourly.timer"],
+      ["hold the hourly timer", "sudo", "systemctl", "disable", "--now", "nbs-hourly.timer"],
       ["check move-workspace", "sudo", node, script("move-workspace"), "shop", "--host", "box", "--dry-run"],
       ["check move-workspace", "sudo", node, script("move-workspace"), "blog", "--host", "box", "--dry-run"],
       ["move-workspace", "sudo", node, script("move-workspace"), "shop", "--host", "box"],
@@ -66,9 +68,9 @@ test("WS-R10: the report: provision-vm for each VM before its director resumes, 
 
 test("WS-R10: after a failure, the timer: still held before install-host, maybe held at install-host, started after it", () => {
   for (const failed of ["check move-workspace", "move-workspace"]) {
-    assert.match(migrationReport(config, { ok: false, failed, held: true }).join("\n"), /hourly timer is still held.*sudo systemctl start nbs-hourly\.timer/, failed);
+    assert.match(migrationReport(config, { ok: false, failed, held: true }).join("\n"), /hourly timer is still held \(disabled\).*sudo systemctl enable --now nbs-hourly\.timer/, failed);
   }
-  assert.match(migrationReport(config, { ok: false, failed: "install-host", held: true }).join("\n"), /hourly timer may still be held: check systemctl is-active nbs-hourly\.timer/);
+  assert.match(migrationReport(config, { ok: false, failed: "install-host", held: true }).join("\n"), /hourly timer may still be held: check systemctl is-enabled nbs-hourly\.timer.*sudo systemctl enable --now nbs-hourly\.timer/);
   assert.doesNotMatch(migrationReport(config, { ok: false, failed: "rewrite-gate-keys", held: true }).join("\n"), /timer/);
   assert.doesNotMatch(migrationReport(config, { ok: false, failed: "move-workspace", held: false }).join("\n"), /timer/);
 });

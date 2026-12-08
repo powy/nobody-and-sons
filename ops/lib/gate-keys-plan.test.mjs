@@ -49,3 +49,14 @@ test("WS-R7: without the setting, a missing or unreadable file, or a .ssh that i
   assert.match(planRewriteGateKeys(config, facts(undefined)).stops.join("\n"), /can't be read without root: run with sudo/);
   assert.match(planRewriteGateKeys(config, { authorizedKeys: "", sshDir: { exists: true, kind: "symlink" } }).stops.join("\n"), /\.ssh is not a folder \(symlink\): check it by hand/);
 });
+
+test("WS-R7 (review): a commented-out line naming a project is kept as it is, as authorize-vm ignores it", () => {
+  const comment = `# restrict,command="git-gate shop /srv/nbs" ${shopKey}`;
+  const plan = planRewriteGateKeys(config, facts(`${comment}\n${old("shop", shopKey)}\n`));
+  assert.deepEqual(plan.stops, []);
+  assert.equal(plan.actions[0].content, `${comment}\n${moved("shop", shopKey)}\n`);
+});
+
+test("WS-R7 (review): a file longer than read (factory reads it, with a limit) stops: never written back cut short", () => {
+  assert.match(planRewriteGateKeys(config, { ...facts("x"), keysTooLong: true }).stops.join("\n"), /authorized_keys is longer than \d+ bytes: check it by hand/);
+});
