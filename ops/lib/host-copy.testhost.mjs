@@ -63,6 +63,8 @@ const virsh = (...args) => spawnSync("virsh", ["--connect", LIBVIRT_URI, ...args
 let failedStep = null;
 const step = (name, body) =>
   test(name, async (t) => {
+    // WS-D15: never beside the migration's run, which moves this copy (node --test runs files in parallel).
+    if (process.env.NBS_TEST_MIGRATION === "1") return t.skip("NBS_TEST_MIGRATION=1: the migration's run is asked; run this file without it");
     if (failedStep) return t.skip(`an earlier step failed: ${failedStep}`);
     try {
       await body(t);
