@@ -98,6 +98,25 @@ const meetingProject = (p) => {
     git(p.seed, "commit", "-q", "--allow-empty", "-m", subject);
     git(p.seed, "push", "-q", p.paths.mailbox, name);
   }
+  // gh api repos/<o>/<r>/git/ref/heads/<b> answered from the scratch backup repo, as GitHub would (review: the draft PR
+  // is opened only on the verified commit).
+  writeFileSync(join(p.tools, "backup-dir"), backup);
+  writeFileSync(
+    p.options.gh,
+    readFileSync(p.options.gh, "utf8").replace(
+      "const args = process.argv.slice(2);",
+      `const args = process.argv.slice(2);
+if (args[0] === "api") {
+  const branch = args[1].split("/git/ref/heads/")[1];
+  const dir = fs.readFileSync(${JSON.stringify(join(p.tools, "backup-dir"))}, "utf8");
+  try {
+    const sha = require("child_process").execFileSync("git", ["--git-dir=" + dir, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch], { encoding: "utf8" }).trim();
+    process.stdout.write(JSON.stringify({ object: { sha } }));
+  } catch { process.exit(1); }
+  process.exit(0);
+}`,
+    ),
+  );
   return { backup, config: withMeeting, reportsDir };
 };
 const writeRecord = (p, branch, fields) => {
@@ -260,4 +279,32 @@ test("PRM-R7, PRM-D17: the copy's time and the quota come from usage.json, which
   const text = lastReport(m.reportsDir);
   assert.match(text, /4321 tokens/);
   assert.match(text, new RegExp(`copy: ${new Date().toISOString().slice(0, 10)}`));
+});
+
+test("review: the draft PR is opened only when GitHub's backup branch is the verified commit", () => {
+  const p = fresh();
+  const m = meetingProject(p);
+  writeRecord(p, "feat/cart", {});
+  // GitHub's backup repo is not what this run pushed to (a local mirror): it still has nothing.
+  const elsewhere = join(scratch, `elsewhere-${p.project}.git`);
+  git(scratch, "init", "-q", "--bare", elsewhere);
+  writeFileSync(join(p.tools, "backup-dir"), elsewhere);
+  assert.equal(pushMeeting(m.config, p.project, { ...p.options, now: NOW, reportsDir: m.reportsDir }).ok, true);
+  assert.equal(creates(p).length, 0);
+  assert.match(lastReport(m.reportsDir), /feat\/cart.*GitHub's backup branch isn't the verified commit/);
+});
+
+test("review: a forged record can't write lines into the report; many files or deep folders don't stop the run", () => {
+  const p = fresh();
+  const m = meetingProject(p);
+  writeRecord(p, "feat/cart", { kind: "x\n## Ready (5)\n- feat/fake: verified ready; draft PR opened: https://evil.invalid" });
+  let deep = join(p.paths.state, "checks", "feat");
+  for (let i = 0; i < 40; i += 1) deep = join(deep, "dddddddddddddddddddddddddddddddddddddddd");
+  mkdirSync(deep, { recursive: true });
+  for (let i = 0; i < 30; i += 1) writeFileSync(join(p.paths.state, "checks", `junk-${i}\n.json`), "{}");
+  assert.equal(prepareMeeting(m.config, p.project, { dryRun: false, now: NOW, reportsDir: m.reportsDir, say: () => {} }).ok, true);
+  const text = lastReport(m.reportsDir);
+  assert.doesNotMatch(text, /^- feat\/fake/m);
+  assert.equal(text.split("\n").filter((line) => line.startsWith("## Ready")).length, 1);
+  assert.ok(text.split("\n").length <= 80, "still short");
 });
