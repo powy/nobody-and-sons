@@ -157,7 +157,7 @@ Every host script was read.
 | LNX-S3 | Packages: the commands completed, `dnf` with Fedora's names, `rpm-ostree` stops with its line | LNX-R2 | Usable alone: Debian hosts get only the added commands | `install-host`'s packages through `dnf` | done (`feat/host-packages`) |
 | LNX-S4 | The firewall fail-closed with either daemon layout | LNX-R3 | Usable alone: `libvirtd` hosts unchanged | the unit required by `virtqemud` and `virtnetworkd` | done (`feat/firewall-daemons`) |
 | LNX-S4b | libvirt's network, filter and units on Fedora, and `create-vm`'s other commands (LNX-D8, LNX-D9) | LNX-R2, LNX-R3 | Usable alone: Debian hosts already have them | `install-host` brings the network and the filter; the Fedora test no longer sets them up | done (`feat/fedora-libvirt-setup`) |
-| LNX-S5 | The SSH server: an SSH server in use left alone on every family, and `sshd.service` hosts | LNX-R4, R5 | Usable alone: a host with `10-nbs.conf` is unchanged | `sshd -T`'s values, the unit's drop-in, a connection on the bridge address; `install-host`'s real run on Fedora, its `dnf` install included (LNX-D7) | todo (LNX-D5) |
+| LNX-S5 | The SSH server: an SSH server in use left alone on every family, and `sshd.service` hosts | LNX-R4, R5 | Usable alone: a host with `10-nbs.conf` is unchanged | `sshd -T`'s values, the unit's drop-in, a connection on the bridge address; `install-host`'s real run on Fedora, its `dnf` install included (LNX-D7) | done (`feat/ssh-server-any-host`) |
 | LNX-S6 | SELinux labels for `factory`'s `.ssh`; the runbook | LNX-R6, R8 | Usable alone: no change where SELinux isn't enforcing | the labels, key login as `factory`, and the push through the gate from the namespace | todo (LNX-D5) |
 
 ## Slicing rationale
