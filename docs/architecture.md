@@ -8,7 +8,7 @@ The factory is infrastructure code: Node scripts, systemd units, git hooks, conf
 | Host scripts, units and hooks | `ops/` | `config/`, `templates/` |
 | Configuration (no secrets) | `config/` | nothing |
 | Templates (reports, cards) | `templates/` | nothing |
-| Agent skills | `skills/` | `templates/`, `agents/` (by name) |
+| Agent skills, and the director's scripts in the VM (`skills/director/`: `nbs-director`, `director-gate.mjs` and its `lib/`) | `skills/` | `templates/`, `agents/` (by name) |
 | Reviewer and arbiter agents | `agents/` | nothing |
 | Distributed kit (payload) | `kit/` | nothing in this repo |
 

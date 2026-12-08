@@ -1,0 +1,204 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { DEFAULT_SETTINGS } from "./settings.mjs";
+import { gateDecision, lastRateLimitEvent, weeklyPacePercent } from "./quota.mjs";
+
+const HOUR = 3600;
+const DAY = 24 * HOUR;
+// A week that started on Monday 2026-12-07 01:00 UTC.
+const weekStart = Date.UTC(2026, 11, 7, 1) / 1000;
+const weekReset = weekStart + 7 * DAY;
+const at = (seconds) => new Date(seconds * 1000);
+
+const event = (over = {}) => ({
+  status: "allowed",
+  fiveHour: { usedPercent: 10, resetsAt: weekStart + 2 * DAY + 3 * HOUR },
+  week: { usedPercent: 20, resetsAt: weekReset },
+  observedAt: at(weekStart + 2 * DAY),
+  ...over,
+});
+
+const line = (info, writtenAt) =>
+  JSON.stringify({ type: "rate_limit_event", rate_limit_info: info, session_id: "s", ...(writtenAt ? { written_at: writtenAt } : {}) });
+
+const info = (five, seven, status = "allowed") => ({
+  status,
+  resetsAt: 1796682000,
+  rateLimitType: "five_hour",
+  unifiedWindows: {
+    five_hour: { utilization: five, resetsAt: 1796682000, status },
+    seven_day: { utilization: seven, resetsAt: 1796673600, status: "allowed" },
+  },
+});
+
+test("DIR-R2: the last rate_limit_event of a session's stream-json output is read, with its time", () => {
+  const text = [
+    JSON.stringify({ type: "system", subtype: "init" }),
+    line(info(0.05, 0.4), "2026-12-07T18:00:00.000Z"),
+    JSON.stringify({ type: "assistant", message: {} }),
+    line(info(0.08, 0.43), "2026-12-07T18:58:32.395Z"),
+    JSON.stringify({ type: "result", subtype: "success" }),
+    "",
+  ].join("\n");
+  const found = lastRateLimitEvent(text, new Date("2026-12-07T19:30:00Z"));
+  assert.deepEqual(found, {
+    status: "allowed",
+    fiveHour: { usedPercent: 8, resetsAt: 1796682000, status: "allowed" },
+    week: { usedPercent: 43, resetsAt: 1796673600, status: "allowed" },
+    observedAt: new Date("2026-12-07T18:58:32.395Z"),
+  });
+});
+
+test("DIR-R2: without written_at, the event takes the time given (the file's last change)", () => {
+  const found = lastRateLimitEvent(line(info(0.1, 0.2)), new Date("2026-12-07T19:30:00Z"));
+  assert.deepEqual(found.observedAt, new Date("2026-12-07T19:30:00Z"));
+});
+
+test("DIR-R2: no event, a cut-off line or an event without both windows gives nothing", () => {
+  assert.equal(lastRateLimitEvent("", new Date()), undefined);
+  assert.equal(lastRateLimitEvent('{"type":"rate_limit_event","rate_li', new Date()), undefined);
+  const partial = { status: "allowed", unifiedWindows: { five_hour: { utilization: 0.1, resetsAt: 1 } } };
+  assert.equal(lastRateLimitEvent(line(partial), new Date()), undefined);
+});
+
+test("DIR-R2, DIR-Q8: the weekly pace is 18 % per whole hour-counted day since the reset, never above the weekly limit", () => {
+  const quota = DEFAULT_SETTINGS.quota;
+  assert.equal(weeklyPacePercent(quota, weekReset, at(weekStart)), 0);
+  assert.equal(weeklyPacePercent(quota, weekReset, at(weekStart + DAY)), 18);
+  assert.equal(weeklyPacePercent(quota, weekReset, at(weekStart + 2 * DAY)), 36);
+  assert.equal(weeklyPacePercent(quota, weekReset, at(weekStart + DAY + 12 * HOUR)), 27);
+  // Counted hour by hour: 59 minutes into an hour count as the hour before.
+  assert.equal(weeklyPacePercent(quota, weekReset, at(weekStart + 2 * HOUR + 59 * 60)), 1.5);
+  assert.equal(weeklyPacePercent(quota, weekReset, at(weekStart + 6 * DAY)), 80);
+});
+
+test("DIR-R2: under every limit, the gate says go", () => {
+  const decision = gateDecision(DEFAULT_SETTINGS, event(), at(weekStart + 2 * DAY));
+  assert.equal(decision.go, true);
+  assert.deepEqual(decision.holds, []);
+  assert.equal(decision.weeklyPacePercent, 36);
+});
+
+test("DIR-R2: the 5-hour window at or above its limit holds, until its reset", () => {
+  const quotaEvent = event({ fiveHour: { usedPercent: 80, resetsAt: weekStart + 2 * DAY + 3 * HOUR } });
+  const decision = gateDecision(DEFAULT_SETTINGS, quotaEvent, at(weekStart + 2 * DAY));
+  assert.equal(decision.go, false);
+  assert.deepEqual(decision.holds, [{ limit: "five-hour", usedPercent: 80, limitPercent: 80, freesAt: at(weekStart + 2 * DAY + 3 * HOUR) }]);
+});
+
+test("DIR-R2: the weekly limit holds until the weekly reset", () => {
+  const quotaEvent = event({ week: { usedPercent: 85, resetsAt: weekReset }, observedAt: at(weekStart + 6 * DAY + 2 * HOUR) });
+  const decision = gateDecision(DEFAULT_SETTINGS, quotaEvent, at(weekStart + 6 * DAY + 2 * HOUR));
+  assert.equal(decision.go, false);
+  assert.deepEqual(decision.holds.map((hold) => hold.limit), ["week"]);
+  assert.deepEqual(decision.holds[0].freesAt, at(weekReset));
+});
+
+test("DIR-R2: ahead of the weekly pace holds until the pace catches up, on a whole hour", () => {
+  // Day 2 + 0 h: pace 36 %; 40 % used → the pace reaches 40.5 % at 54 h.
+  const quotaEvent = event({ week: { usedPercent: 40, resetsAt: weekReset } });
+  const decision = gateDecision(DEFAULT_SETTINGS, quotaEvent, at(weekStart + 2 * DAY));
+  assert.equal(decision.go, false);
+  assert.deepEqual(decision.holds, [{ limit: "weekly-pace", usedPercent: 40, limitPercent: 36, freesAt: at(weekStart + 54 * HOUR) }]);
+});
+
+test("DIR-R2: right after the weekly reset the pace is 0 %: any use holds the work until the next hours", () => {
+  const quotaEvent = event({ week: { usedPercent: 0.5, resetsAt: weekReset }, observedAt: at(weekStart + 10 * 60) });
+  const decision = gateDecision(DEFAULT_SETTINGS, quotaEvent, at(weekStart + 10 * 60));
+  assert.equal(decision.go, false);
+  assert.deepEqual(decision.holds[0].freesAt, at(weekStart + HOUR));
+});
+
+test("DIR-R2: a window the subscription already refuses holds, whatever its numbers", () => {
+  const decision = gateDecision(DEFAULT_SETTINGS, event({ status: "rejected" }), at(weekStart + 2 * DAY));
+  assert.equal(decision.go, false);
+  assert.equal(decision.holds[0].limit, "subscription");
+});
+
+test("DIR-R2: several limits holding are all named", () => {
+  const quotaEvent = event({ fiveHour: { usedPercent: 95, resetsAt: weekStart + 2 * DAY + HOUR }, week: { usedPercent: 90, resetsAt: weekReset } });
+  const decision = gateDecision(DEFAULT_SETTINGS, quotaEvent, at(weekStart + 2 * DAY));
+  assert.deepEqual(decision.holds.map((hold) => hold.limit), ["five-hour", "week", "weekly-pace"]);
+  // Used at or over the weekly limit, the pace never catches up: it frees at the weekly reset.
+  assert.deepEqual(decision.holds[2].freesAt, at(weekReset));
+});
+
+test("DIR-R2: a warning from the subscription is still allowed: the user's limits decide", () => {
+  const decision = gateDecision(DEFAULT_SETTINGS, event({ status: "allowed_warning" }), at(weekStart + 2 * DAY));
+  assert.equal(decision.go, true);
+});
+
+test("DIR-R2: utilization is turned into a percentage rounded to two decimals", () => {
+  const found = lastRateLimitEvent(line(info(0.57, 0.123456)), new Date());
+  assert.equal(found.fiveHour.usedPercent, 57);
+  assert.equal(found.week.usedPercent, 12.35);
+});
+
+test("DIR-R2, DIR-D11: data from before a weekly reset counts the new week from zero, at the new week's pace", () => {
+  const reset = weekStart + 2 * DAY - 60;
+  const quotaEvent = event({ week: { usedPercent: 79, resetsAt: reset }, observedAt: at(weekStart + 2 * DAY - 120) });
+  const decision = gateDecision(DEFAULT_SETTINGS, quotaEvent, at(weekStart + 2 * DAY));
+  assert.equal(decision.go, false);
+  assert.deepEqual(decision.holds, [{ limit: "weekly-pace", usedPercent: 0, limitPercent: 0, freesAt: at(reset + HOUR) }]);
+  assert.equal(decision.weeklyPacePercent, 0);
+});
+
+test("DIR-R2: a refusing weekly window holds until the weekly reset, not the 5-hour one", () => {
+  const quotaEvent = event({ week: { usedPercent: 50, resetsAt: weekReset, status: "rejected" }, observedAt: at(weekStart + 4 * DAY) });
+  const decision = gateDecision(DEFAULT_SETTINGS, quotaEvent, at(weekStart + 4 * DAY));
+  assert.deepEqual(decision.holds[0], { limit: "subscription", status: "rejected", freesAt: at(weekReset) });
+});
+
+test("DIR-R2: a window without its own status takes the event's", () => {
+  const bare = { status: "rejected", unifiedWindows: { five_hour: { utilization: 0.1, resetsAt: 2e9 }, seven_day: { utilization: 0.1, resetsAt: 2e9 } } };
+  const found = lastRateLimitEvent(line(bare), new Date());
+  assert.equal(found.fiveHour.status, "rejected");
+  assert.equal(found.week.status, "rejected");
+});
+
+test("DIR-R2: an event dated more than a minute ahead counts as no data", () => {
+  const decision = gateDecision(DEFAULT_SETTINGS, event({ observedAt: at(weekStart + 2 * DAY + 120) }), at(weekStart + 2 * DAY));
+  assert.equal(decision.holds[0].limit, "no-data");
+});
+
+test("DIR-R2, DIR-D12: no data while a probe may not run yet holds until the next probe is allowed", () => {
+  const nextProbeAt = at(weekStart + 2 * DAY + 600);
+  const decision = gateDecision(DEFAULT_SETTINGS, undefined, at(weekStart + 2 * DAY), { nextProbeAt });
+  assert.deepEqual(decision.holds, [{ limit: "no-data", freesAt: nextProbeAt }]);
+});
+
+test("DIR-R2, DIR-D11: in the first hour after the weekly reset the pace is 0 %: even 0 % used holds (below the pace)", () => {
+  const quotaEvent = event({ week: { usedPercent: 0, resetsAt: weekReset }, observedAt: at(weekStart + 30 * 60) });
+  const decision = gateDecision(DEFAULT_SETTINGS, quotaEvent, at(weekStart + 30 * 60));
+  assert.equal(decision.go, false);
+  assert.deepEqual(decision.holds[0].freesAt, at(weekStart + HOUR));
+});
+
+test("DIR-R2: no data, or data older than an hour, counts as over the limit", () => {
+  const none = gateDecision(DEFAULT_SETTINGS, undefined, at(weekStart + 2 * DAY));
+  assert.equal(none.go, false);
+  assert.equal(none.holds[0].limit, "no-data");
+  const stale = gateDecision(DEFAULT_SETTINGS, event({ observedAt: at(weekStart + 2 * DAY - HOUR - 1) }), at(weekStart + 2 * DAY));
+  assert.equal(stale.go, false);
+  assert.equal(stale.holds[0].limit, "no-data");
+});
+
+test("DIR-R2: a window whose reset has passed counts from zero: its old numbers are history", () => {
+  const quotaEvent = event({ fiveHour: { usedPercent: 95, resetsAt: weekStart + 2 * DAY - 60 } });
+  const decision = gateDecision(DEFAULT_SETTINGS, quotaEvent, at(weekStart + 2 * DAY));
+  assert.equal(decision.go, true);
+});
+
+test("DIR-R11: a session's last rate_limit_event status is read whatever windows it carries", async () => {
+  const { lastRateLimitStatus } = await import("./quota.mjs");
+  const refusal = JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", unifiedWindows: { five_hour: { utilization: 1 } } } });
+  const allowed = JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "allowed" } });
+  assert.equal(lastRateLimitStatus(`${allowed}\nnot json\n${refusal}\n`), "rejected");
+  assert.equal(lastRateLimitStatus(`${refusal}\n${allowed}\n`), "allowed");
+  assert.equal(lastRateLimitStatus('{"type":"result"}\n'), undefined);
+});
+
+test("DIR-R2, DIR-R11 (review): the subscription's allowed statuses are one set, warnings included", async () => {
+  const { ALLOWED_STATUSES } = await import("./quota.mjs");
+  assert.deepEqual([...ALLOWED_STATUSES].sort(), ["allowed", "allowed_warning"]);
+});

@@ -31,8 +31,8 @@ export const nodeReleaseUrl = (version, platform) => `https://nodejs.org/dist/v$
 /** Paths of one project under the factory's root folder. */
 export const projectPaths = (root, project) => ({
   bareRepo: `${root}/${project}.git`,
-  archive: `${root}/archive/${project}`,
-  state: `${root}/archive/${project}/state`,
+  archive: `${archiveRoot(root)}/${project}`,
+  state: `${archiveRoot(root)}/${project}/state`,
   projectToken: `${TOKENS_DIR}/${project}-project`,
   backupToken: `${TOKENS_DIR}/${project}-backup`,
 });
@@ -66,3 +66,102 @@ export const LIBVIRT_URI = "qemu:///system";
 export const VM_KEYS_DIR = `${FACTORY_HOME}/vm-keys`;
 /** HRLY-D5: the public halves of those keys, readable by provision-vm (run as the user). */
 export const PUBLISHED_KEYS_DIR = "/etc/nbs/vm-keys";
+
+// ---- WS-R2, WS-S1: every path of the layout, built here (today's layout; WS-D8). ----
+
+/** HOST-F3's example of a root folder, in messages. */
+export const ROOT_EXAMPLE = "/srv/nbs";
+
+/** WS-R9: the new layout is used once the host file sets workspaces.root; until then, today's. */
+export const usesWorkspaces = (config) => typeof config.workspacesRoot === "string";
+
+/** WS-R9: what a script says once while the host has not moved to the workspaces. */
+export const oldLayoutNote = (config) =>
+  usesWorkspaces(config) ? null : `workspaces.root is not set: this host still uses the old layout under ${config.root} (the workspaces migration, WS-S5, moves it)`;
+
+/** WS-R3: a project's workspace folder, under the workspaces' root. */
+const workspaceFolder = (workspacesRoot, project) => `${workspacesRoot}/${project}-ws`;
+
+/** A project's paths (WS-R3, R8): with workspaces.root, its workspace; without, today's layout (WS-D8). */
+export const workspacePaths = (config, project) => {
+  if (!usesWorkspaces(config)) {
+    const paths = projectPaths(config.root, project);
+    return { mailbox: paths.bareRepo, logs: paths.archive, state: paths.state, vmPool: config.libvirtPool };
+  }
+  const workspace = workspaceFolder(config.workspacesRoot, project);
+  const logs = `${workspace}/development-logs`;
+  return {
+    workspace,
+    worktrees: `${workspace}/worktrees`,
+    mailbox: `${workspace}/development-buffer.git`,
+    logs,
+    state: `${logs}/state`,
+    vmFolder: `${workspace}/${project}-vm-development`,
+    vmPool: `nbs-vm-${project}`,
+  };
+};
+
+/** INST-R3: the root-owned file naming the instance checkout. */
+export const INSTANCE_RECORD = "/etc/nbs/instance.json";
+
+/** WS-R3: the folder of a VM's files: its workspace's VM folder with workspaces.root, the pool's folder otherwise. */
+export const vmFolderOf = (config, project, poolPath) => (usesWorkspaces(config) ? workspacePaths(config, project).vmFolder : poolPath);
+
+/** WS-R4: the running factory's folder, next to the workspaces; null in today's layout. */
+export const instanceFolder = (config) => (usesWorkspaces(config) ? `${config.workspacesRoot}/nobody-and-sons-instance` : null);
+
+/** The folder of every project's logs (the archive's root), created by install-host. */
+export const archiveRoot = (root) => `${root}/archive`;
+
+/** The factory's own paths: the images' pool, the hourly pass's lock and the review queue. */
+export const factoryPaths = (config) => ({
+  imagesPool: config.libvirtPool,
+  hourlyLock: `${config.root}/hourly.lock`,
+  index: `${config.root}/index`,
+  toReview: `${config.root}/index/to-review.md`,
+});
+
+/** Name of the libvirt domain (and the hostname) of a project's VM. */
+export const vmName = (project) => `nbs-${project}`;
+
+/** A project VM's files in its folder (today: the pool's folder). */
+export const vmFiles = (folder, project) => {
+  const name = vmName(project);
+  return {
+    name,
+    disk: `${folder}/${name}.qcow2`,
+    seedDir: `${folder}/${name}.seed`,
+    seedIso: `${folder}/${name}.seed.iso`,
+    pushKey: `${folder}/${name}.push.pub`,
+    knownHosts: `${folder}/${name}.known_hosts`,
+  };
+};
+
+/** The build VM's domain name, from its stamp (IMG-R18). */
+export const buildVmName = (stamp) => `nbs-build-${stamp}`;
+/** A build VM's domain name: its stamp in group 1. */
+export const BUILD_VM_NAME = /^nbs-build-(\d{8}T\d{4}Z)$/;
+
+/** A base image's name, from its build stamp (IMG-R4). */
+export const baseImageName = (stamp) => `nbs-base-${stamp}`;
+/** A published base image's file (IMG-R4): its stamp in group 1. */
+export const BASE_IMAGE_FILE = /^nbs-base-(\d{8}T\d{4}Z)\.qcow2$/;
+/** Every file a build leaves in the pool (IMG-R4): its stamp in group 1. */
+export const BUILD_FILE = /^nbs-base-(\d{8}T\d{4}Z)\..+$/;
+/** A file of the base images (any build's), by its name. */
+export const isBaseImageFile = (name) => name.startsWith("nbs-base-");
+
+/** One build's files, all in the images' folder (today: the pool's folder). */
+export const baseImageFiles = (folder, stamp) => {
+  const name = baseImageName(stamp);
+  return {
+    name,
+    image: `${folder}/${name}.qcow2`,
+    manifest: `${folder}/${name}.json`,
+    overlay: `${folder}/${name}.build.qcow2`,
+    seedDir: `${folder}/${name}.seed`,
+    seedIso: `${folder}/${name}.seed.iso`,
+    consoleLog: `${folder}/${name}.console.log`,
+    statusDisk: `${folder}/${name}.status.raw`,
+  };
+};

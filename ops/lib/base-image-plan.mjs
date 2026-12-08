@@ -1,7 +1,7 @@
 // Pure core of ops/build-base-image.mjs (IMG-R1, R3–R5): from the config, the observed host and a UTC
 // stamp, the plan that builds one new base image. The shell observes, applies, and talks to libvirt.
 import { STATUS_DISK_SERIAL, SUCCESS_MARKER, buildMetaData, buildUserData, guestBuildScript } from "./base-image-content.mjs";
-import { nodePlatform, ubuntuArch, ubuntuImageFile, ubuntuImageUrl } from "./layout.mjs";
+import { baseImageFiles, baseImageName, buildVmName, nodePlatform, ubuntuArch, ubuntuImageFile, ubuntuImageUrl } from "./layout.mjs";
 import { emptyPlan, gib } from "./plan.mjs";
 import { planPrune } from "./prune-images-plan.mjs";
 
@@ -13,20 +13,8 @@ const BUILD_VM = { memoryMiB: 2048, vcpus: 2, diskGiB: 20, timeoutMinutes: 45 };
 /** A UTC stamp for file names: 2026-12-02T03:12:45Z → 20261202T0312Z. */
 export const stampOf = (date) => date.toISOString().replace(/[-:]/g, "").replace(/\d{2}\.\d{3}Z$/, "Z");
 
-/** Paths of one build, all in the pool's folder. */
-export const buildPaths = (poolPath, stamp) => {
-  const name = `nbs-base-${stamp}`;
-  return {
-    name,
-    image: `${poolPath}/${name}.qcow2`,
-    manifest: `${poolPath}/${name}.json`,
-    overlay: `${poolPath}/${name}.build.qcow2`,
-    seedDir: `${poolPath}/${name}.seed`,
-    seedIso: `${poolPath}/${name}.seed.iso`,
-    consoleLog: `${poolPath}/${name}.console.log`,
-    statusDisk: `${poolPath}/${name}.status.raw`,
-  };
-};
+/** Paths of one build, all in the pool's folder (layout.mjs's baseImageFiles, WS-R2). */
+export const buildPaths = baseImageFiles;
 
 const planChecks = (config, facts) => {
   if (facts.platform !== "linux") return [`the factory runs on Linux (this is ${facts.platform})`];
@@ -76,7 +64,7 @@ const planSpace = (config, poolPath, space) => {
 
 /** The manifest written next to the image (IMG-R4). */
 export const imageManifest = (config, facts, stamp) => ({
-  image: `nbs-base-${stamp}.qcow2`,
+  image: `${baseImageName(stamp)}.qcow2`,
   built: stamp,
   arch: facts.arch,
   ubuntu: { release: config.baseImage.ubuntuRelease, build: config.baseImage.ubuntuBuild, sha256: config.baseImage.sha256[ubuntuArch(facts.arch)] },
@@ -120,7 +108,7 @@ export const planBaseImage = (config, facts, stamp) => {
       ...download,
       { type: "writeSeed", dir: paths.seedDir, iso: paths.seedIso, userData: buildUserData(script, facts.dotfilesArchiveBase64), metaData: buildMetaData(stamp) },
       { type: "createOverlay", backing: upstream, path: paths.overlay, sizeGiB: BUILD_VM.diskGiB },
-      { type: "runBuildVm", name: `nbs-build-${stamp}`, overlay: paths.overlay, seedIso: paths.seedIso, statusDisk: paths.statusDisk, statusSerial: STATUS_DISK_SERIAL, consoleLog: paths.consoleLog, osVariant: `ubuntu${ubuntuRelease}`, ...BUILD_VM },
+      { type: "runBuildVm", name: buildVmName(stamp), overlay: paths.overlay, seedIso: paths.seedIso, statusDisk: paths.statusDisk, statusSerial: STATUS_DISK_SERIAL, consoleLog: paths.consoleLog, osVariant: `ubuntu${ubuntuRelease}`, ...BUILD_VM },
       {
         type: "publishImage",
         overlay: paths.overlay,
@@ -136,7 +124,7 @@ export const planBaseImage = (config, facts, stamp) => {
     ],
     // IMG-R18: what build-base-image removes when the build fails, whatever the failure. The console log stays.
     cleanup: {
-      buildVm: `nbs-build-${stamp}`,
+      buildVm: buildVmName(stamp),
       paths: [paths.overlay, paths.statusDisk, paths.seedDir, paths.seedIso, `${paths.image}.part`],
       manifest: paths.manifest,
       image: paths.image,
