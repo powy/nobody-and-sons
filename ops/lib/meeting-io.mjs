@@ -7,7 +7,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, open
 import { join } from "node:path";
 import { BRANCH_TYPES } from "../hooks/pre-receive.mjs";
 import { checkoutPath, usesWorkspaces, workspacePaths } from "./layout.mjs";
-import { backupUrlFor, newRecordKeys, oneLine, parseChecksRecord, parsePrepared, preparedText, progressItems, readiness, RECORD_MAX, recordKeys, reportText } from "./meeting-plan.mjs";
+import { backupUrlFor, keyBranch, newRecordKeys, oneLine, parseChecksRecord, parsePrepared, preparedText, progressItems, readiness, RECORD_MAX, recordKeys, reportText } from "./meeting-plan.mjs";
 import { branchTitle, checkoutGit, freshStaging, ghList, stagingGit, userRun } from "./pr-io.mjs";
 import { branchRefusal, fitBody, isOid, prBody, printable } from "./pr-plan.mjs";
 import { shellLine } from "./nbs-steps.mjs";
@@ -73,12 +73,17 @@ const readRecords = (checksDir) => {
     if (!stat || !stat.isDirectory()) continue;
     for (const name of listOrEmpty(typeDir)) {
       if (!name.endsWith(".json")) continue;
+      const branch = `${type}/${name.slice(0, -".json".length)}`;
       if (seen >= RECORDS_MAX) {
-        notes.push(`more than ${RECORDS_MAX} records: the rest not read`);
-        return { records, notes };
+        // PRM-S5 review: past the cap a record isn't read, but still counted by its size and time, so a new one
+        // (the copy never deletes: old records pile up) brings a report that names it, never "nothing new".
+        if (seen === RECORDS_MAX) notes.push(`more than ${RECORDS_MAX} records: the rest not read (each named "not read")`);
+        seen += 1;
+        const over = branchRefusal(branch) ? null : lstatOrNull(join(typeDir, name));
+        if (over?.isFile()) records.set(branch, { error: `not read: over ${RECORDS_MAX} records (${over.size} bytes, changed ${new Date(over.mtimeMs).toISOString()})` });
+        continue;
       }
       seen += 1;
-      const branch = `${type}/${name.slice(0, -".json".length)}`;
       if (branchRefusal(branch)) {
         notes.push(`a record whose name isn't a branch was not read: ${JSON.stringify(`${type}/${name}`)}`);
         continue;
@@ -97,6 +102,8 @@ const stagingTips = (staging) => {
   if (!existsSync(staging)) return new Map();
   const hasMain = stagingGit(staging, ["rev-parse", "--verify", "--quiet", `${HEADS}main`]).status === 0;
   const listed = stagingGit(staging, ["for-each-ref", "--format=%(refname) %(objectname)", ...(hasMain ? ["--no-merged", `${HEADS}main`] : []), HEADS]);
+  // PRM-S5 review: git that can't run or fails gives no tips (each record then reads as a tip not seen), never a throw.
+  if (listed.status !== 0 || typeof listed.stdout !== "string") return new Map();
   return new Map(
     listed.stdout
       .split("\n")
@@ -170,11 +177,14 @@ export const prepareMeeting = (config, project, { dryRun, now, reportsDir, say: 
   const facts = gather(config, project, stagingTips(paths.staging));
   const preparedPath = join(reportsDir, project, PREPARED);
   // PRM-D19: the timer's run (--new) acts only on a record no report covered; a list that can't be read covers nothing.
-  if (onlyNew && newRecordKeys(facts.keys, parsePrepared(readPlain(preparedPath, PREPARED_MAX)?.text ?? "")).length === 0) {
+  const fresh = newRecordKeys(facts.keys, parsePrepared(readPlain(preparedPath, PREPARED_MAX)?.text ?? ""));
+  if (onlyNew && fresh.length === 0) {
     say(`${project}: nothing new since the last report (no checks record arrived)`);
     return { ok: true, nothingNew: true };
   }
-  const text = reportText({ project, now, ...facts, pushes: null });
+  // PRM-S5 review: what is new heads the report, never cut, so marking it covered never hides it.
+  const freshBranches = new Set(fresh.map(keyBranch));
+  const text = reportText({ project, now, ...facts, fresh: facts.entries.filter((entry) => freshBranches.has(entry.name)), pushes: null });
   if (dryRun) {
     say(`would write the report ${join(reportsDir, project, "<UTC stamp>.md")} (${text.split("\n").length} lines); nothing pushed, nothing asked`);
     return { ok: true };
@@ -193,7 +203,13 @@ export const prepareMeeting = (config, project, { dryRun, now, reportsDir, say: 
  */
 export const prepareMeetings = (config, projects, { dryRun, now, reportsDir, say, complain = say }) => {
   const failed = projects.filter((project) => {
-    const result = prepareMeeting(config, project, { dryRun, now, reportsDir, say, onlyNew: true });
+    // PRM-S5 review: a project that throws is one failure, never the end of the run.
+    let result;
+    try {
+      result = prepareMeeting(config, project, { dryRun, now, reportsDir, say, onlyNew: true });
+    } catch (error) {
+      result = { ok: false, error: oneLine(error.message) };
+    }
     if (!result.ok) complain(`${project}: ${result.error}`);
     return !result.ok;
   });
@@ -209,7 +225,11 @@ const writePrepared = (path, keys) => {
     renameSync(temporary, path);
     return null;
   } catch (error) {
-    rmSync(temporary, { force: true });
+    try {
+      rmSync(temporary, { force: true });
+    } catch {
+      // a folder at the temporary name: left; the message below says the records weren't noted
+    }
     return oneLine(error.message);
   }
 };

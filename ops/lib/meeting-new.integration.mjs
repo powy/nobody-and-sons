@@ -127,6 +127,43 @@ test("PRM-D19: several projects: one that fails never stops the others, and the 
   assert.equal(readdirSync(join(reportsDir, fine.project)).filter((name) => name.endsWith(".md")).length, 1, "the other project's report written");
 });
 
+// Added after the risk review (new tests; the approved ones are unchanged).
+
+test("PRM-S5 review: a new record among many old ones heads the report, never hidden by the cut lists", () => {
+  const w = world();
+  for (let i = 0; i < 14; i += 1) w.record(`feat/a${String(i).padStart(2, "0")}`, "a", "pass", "t0");
+  prepare(w);
+  w.record("feat/zz", "b", "pass", "2026-12-08T12:00:00Z");
+  const run = prepare(w, { now: "2026-12-08T13:20:00Z" });
+  const text = readFileSync(run.report, "utf8");
+  assert.match(text.split("## Ready")[0], /## New since the last report \(1\)\n- feat\/zz:/);
+});
+
+test("PRM-S5 review: past 500 records, a new one still brings a report that names it", () => {
+  const w = world();
+  for (let i = 0; i < 501; i += 1) w.record(`feat/a${String(i).padStart(3, "0")}`, "a", "pass", "t0");
+  prepare(w);
+  assert.equal(prepare(w, { now: "2026-12-08T13:20:00Z" }).nothingNew, true);
+  w.record("feat/zz", "b", "pass", "2026-12-08T12:00:00Z");
+  const run = prepare(w, { now: "2026-12-08T14:20:00Z" });
+  assert.ok(run.report, "a report, not nothing new");
+  assert.match(readFileSync(run.report, "utf8").split("## Ready")[0], /feat\/zz: .*not read: over 500 records/);
+});
+
+test("PRM-S5 review: a folder where prepared.json's temporary file goes: said, and the other projects still run", () => {
+  const first = world();
+  const second = world();
+  first.record("feat/cart", "a", "pass", "t1");
+  second.record("feat/menu", "b", "pass", "t1");
+  const reportsDir = join(scratch, `shared-${count++}`);
+  mkdirSync(join(reportsDir, first.project, `prepared.json.${process.pid}.tmp`), { recursive: true });
+  const said = [];
+  const run = prepareMeetings(config, [first.project, second.project], { dryRun: false, now: NOW, reportsDir, say: (line) => said.push(line) });
+  assert.equal(run.ok, true);
+  assert.match(said.join("\n"), /can't be noted/);
+  assert.equal(readdirSync(join(reportsDir, second.project)).filter((name) => name.endsWith(".md")).length, 1);
+});
+
 test("PRM-D19: an unreadable list of records covered means prepare again (an extra report, never a missed one)", () => {
   const w = world();
   w.record("feat/cart", "a", "pass", "2026-12-08T11:00:00Z");

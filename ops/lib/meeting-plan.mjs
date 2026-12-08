@@ -20,6 +20,9 @@ export const meetingProjects = (config, target) => config.projects.map((project)
 export const recordKeys = (records) =>
   [...records.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([branch, record]) => (record.error ? `${branch} unreadable ${record.error}` : `${branch} ${record.sha} ${record.result} ${record.at}`));
 
+/** PRM-D19: the branch a key is for (its first word: a branch name has no space). */
+export const keyBranch = (key) => key.split(" ")[0];
+
 /** PRM-D19: the keys no report covered yet; prepared null (no list, or unreadable) covers nothing. */
 export const newRecordKeys = (keys, prepared) => (prepared ? keys.filter((key) => !prepared.includes(key)) : keys);
 
@@ -105,7 +108,7 @@ const quotaLine = (usage) => {
  * PRM-R7: the report of one run (prepare, or push with its outcomes): one screen per project. Every value from the VM
  * arrives as one line (oneLine): no line of the report is the VM's.
  */
-export const reportText = ({ project, now, copyAt, entries, progress, pushes = null, usage = null, notes = [] }) => {
+export const reportText = ({ project, now, copyAt, entries, progress, pushes = null, usage = null, notes = [], fresh = [] }) => {
   const ready = entries.filter((entry) => entry.state === "ready");
   const others = entries.filter((entry) => entry.state !== "ready");
   return [
@@ -113,6 +116,8 @@ export const reportText = ({ project, now, copyAt, entries, progress, pushes = n
     "",
     `Hourly copy: ${copyAt ?? "copy time unknown"}; ${quotaLine(usage)}.`,
     "",
+    // PRM-S5 review: the records no earlier report covered, all of them (the lists below are cut).
+    ...(fresh.length ? [`## New since the last report (${fresh.length})`, ...fresh.map((entry) => `- ${entry.name}: ${entry.pushed ?? WHY[entry.state](entry)}`), ""] : []),
     `## Ready (${ready.length})`,
     ...cut(ready, (entry) => `- ${entry.name}: ${entry.pushed ?? WHY.ready(entry)}`),
     "",

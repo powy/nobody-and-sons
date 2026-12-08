@@ -83,4 +83,6 @@ export const migrationReport = (config, { ok, failed, held }) => [
   ...config.projects.map((project) => `Run node ops/provision-vm.mjs ${project.name} before its director resumes: until then the VM pushes to the old path, which the gate refuses`),
   `${config.root} is left (factory's), with any copy made across filesystems: remove it yourself once you no longer need it (raw logs are never deleted by a script)`,
   "Note: a copy left behind makes a later run stop once the new one has changed (a push, a log pull): remove it first",
+  // PRM-S5 review: the meeting job isn't installed on the old layout (the approved WS-R10 test keeps "timer" out of a success).
+  ...(ok ? ["Then run nbs factory update from your own login session: it installs the hourly meeting job (PRM-S5), which the old layout had none of"] : []),
 ];

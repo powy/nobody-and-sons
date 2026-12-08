@@ -3,7 +3,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ENGINE_LINK, NODE_BIN } from "./layout.mjs";
-import { meetingProjects, newRecordKeys, parsePrepared, preparedText, recordKeys } from "./meeting-plan.mjs";
+import { keyBranch, meetingProjects, newRecordKeys, parsePrepared, preparedText, recordKeys, reportText } from "./meeting-plan.mjs";
+import { migrationReport } from "./migrate-plan.mjs";
 import { MEETING_TIMER, meetingTimerPaths, meetingUnits, planMeetingTimer } from "./meeting-timer-plan.mjs";
 import { parseCommandLine } from "./nbs-plan.mjs";
 import { STEPS, stepInvocation } from "./nbs-steps.mjs";
@@ -53,6 +54,23 @@ test("PRM-R6, PRM-D19: only the records no report has covered are new; an unread
   assert.deepEqual(newRecordKeys(keys, null), keys);
   assert.deepEqual(parsePrepared(preparedText(keys)), [...keys].sort());
   for (const bad of ["", "not json", "[1, 2]", '{"keys": "x"}', '{"keys": [1]}']) assert.equal(parsePrepared(bad), null, bad);
+});
+
+// Added after the risk review (new tests; the approved ones are unchanged).
+
+test("PRM-S5 review: what is new heads the report, all of it, while the lists below are cut", () => {
+  const entries = Array.from({ length: 15 }, (_, i) => ({ name: `feat/b${String(i).padStart(2, "0")}`, state: "ready", record: { sha: SHA("a"), kind: "checks", at: "t" } }));
+  const text = reportText({ project: "shop", now: "n", copyAt: null, entries, progress: { blocked: [], toConfirm: [] }, fresh: entries });
+  const section = text.split("## New since the last report (15)")[1].split("## Ready")[0];
+  assert.equal(section.trim().split("\n").length, 15);
+  assert.match(text, /and 3 more/);
+  assert.doesNotMatch(reportText({ project: "shop", now: "n", copyAt: null, entries, progress: { blocked: [], toConfirm: [] } }), /New since/);
+  assert.equal(keyBranch(recordKeys(new Map([["feat/x", { error: "e r r" }]]))[0]), "feat/x");
+});
+
+test("PRM-S5 review: after a migration, the report says to run nbs factory update for the meeting job", () => {
+  const config = { root: "/srv/nbs", projects: [] };
+  assert.match(migrationReport(config, { ok: true, failed: null, held: true }).join("\n"), /nbs factory update.*meeting job/);
 });
 
 test("PRM-D7: the timer fires every hour at 20 past, after the hourly copy, and runs the installed engine's nbs meeting prepare --new", () => {
