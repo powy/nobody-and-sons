@@ -132,6 +132,7 @@ Every host script was read.
   - **Debian hosts** don't read these facts at all (dnf only).
   - **Left for later:** an inactive network is started but its autostart isn't turned back on (`net-autostart`); Debian's `ebtables` package name (the legacy one; whether Debian's `iptables` provides `ebtables` is to check on a Debian host); `nbs factory init` reaching `vm-firewall` while `install-host` still asks for another run (CMD).
   ADR: none.
+- LNX-D12 (by: agent, from the S5 gate, to confirm): LNX-R4's "unknown" (an sshd drop-in unreadable) stops the plan and asks for a run as root. A real run is always as root and reads every drop-in, so only a dry run without sudo meets it (on Fedora, where `sshd_config.d`'s files aren't world-readable, always). The `sshd.service` path applies outside the Debian family once the SSH service was observed; `sshd.socket` there stops (set up by hand). The drop-in's `After=` names both `libvirtd.service` and `virtnetworkd.service` (ordering against a unit not installed does nothing); the Fedora test checks it with `systemctl show`, never by a reboot. ADR: none.
 - LNX-D5 (by: agent, to confirm): LNX-S1 and LNX-S2 build from `main`: they read facts and add a test file. The slices that change install-host's actions build on the top of the WS stack (`feat/ws-migrate-run`), or from `main` once it is merged. ADR: none.
 
 ## Rejected alternatives

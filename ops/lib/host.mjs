@@ -385,6 +385,9 @@ export const applyAction = async (action) => {
     case "checkSshdConfig":
       mkdirSync("/run/sshd", { recursive: true, mode: 0o755 });
       return run("sshd", ["-t"]);
+    case "restartService":
+      run("systemctl", ["enable", action.unit]);
+      return run("systemctl", ["restart", action.unit]);
     case "restartSocket":
       run("systemctl", ["stop", action.service]);
       return run("systemctl", ["restart", action.unit]);

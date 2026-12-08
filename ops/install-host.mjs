@@ -31,7 +31,7 @@ import { combinePlans, emptyPlan, formatPlan } from "./lib/plan.mjs";
 import { observeVmLogKey } from "./lib/vm-log-key.mjs";
 import { planVmLogKey, planVmLogKeyFolders } from "./lib/vm-log-key-plan.mjs";
 import { parseOsRelease, parseShells } from "./lib/system-files.mjs";
-import { GIT_SHELL_COMMANDS_DIR, SSHD_CONFIG_PATH, SSH_SERVER_DIRS, SSH_SOCKET_DROPIN_PATH, gateCommandFiles } from "./lib/vm-access-plan.mjs";
+import { GIT_SHELL_COMMANDS_DIR, SSHD_CONFIG_PATH, SSHD_SERVICE_DIRS, SSHD_SERVICE_DROPIN_PATH, SSH_SERVER_DIRS, SSH_SOCKET_DROPIN_PATH, gateCommandFiles } from "./lib/vm-access-plan.mjs";
 
 const GATE_SOURCE = new URL("./gate/git-gate.mjs", import.meta.url);
 
@@ -86,7 +86,10 @@ const observeSsh = (accounts, network) => ({
   socketEnabled: findCommand("sshd") ? unitState("is-enabled", "ssh.socket") === "enabled" : null,
   sshdConfigText: readFileText(SSHD_CONFIG_PATH),
   socketDropInText: readFileText(SSH_SOCKET_DROPIN_PATH),
-  paths: Object.fromEntries(SSH_SERVER_DIRS.map((path) => [path, observePath(path, accounts)])),
+  // LNX-R5: an sshd.service host's drop-in, and whether the service is enabled and running.
+  serviceDropInText: readFileText(SSHD_SERVICE_DROPIN_PATH),
+  serviceRunning: findCommand("sshd") ? unitState("is-enabled", "sshd.service") === "enabled" && unitState("is-active", "sshd.service") === "active" : false,
+  paths: Object.fromEntries([...new Set([...SSH_SERVER_DIRS, ...SSHD_SERVICE_DIRS])].map((path) => [path, observePath(path, accounts)])),
 });
 
 // LNX-R1: a unit's state as two booleans. Ubuntu's sshd.service is an alias of ssh.service: is-enabled says "alias"
@@ -281,7 +284,7 @@ const main = async () => {
     libvirtSockets: Object.fromEntries(LIBVIRT_SOCKETS.map((name) => [name, unitFacts(name)])),
     libvirtConfig: observeLibvirtConfig(network),
   };
-  const observed = { ...host, packageManager: profile.packageManager, ...libvirtFacts, libvirtPool: { ...observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun, ...instancePool(loaded.config) }), ...instanceTrust(loaded.config, accounts) } };
+  const observed = { ...host, ssh: { ...host.ssh, sshService: profile.sshService, sshInUse: profile.sshInUse }, packageManager: profile.packageManager, ...libvirtFacts, libvirtPool: { ...observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun, ...instancePool(loaded.config) }), ...instanceTrust(loaded.config, accounts) } };
   // HRLY-R8: each project's log key once factory exists; HRLY-R5: the hourly service after everything it needs.
   const plan = combinePlans(planInstallHost(loaded.config, observed), planLogKeys(loaded.config, accounts), planHourlyService(loaded.config, REPO_DIR, observeHourly(network)));
   console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}\n${hostProfileLine(profile)}`, plan));
