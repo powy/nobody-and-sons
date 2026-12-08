@@ -614,6 +614,7 @@ step("AGC-R8, AGC-D11: provision-vm brings the test VM to the kit: a hand change
     const input = JSON.stringify({ tool_name: "Bash", tool_input: { command: GUARD_SAMPLE_COMMAND }, cwd: "/home/agent/nbs-hook-node-check" });
     const answer = inTestVm(`cd ${folder} && printf '%s' ${shellQuote(input)} | AGENT_WORKFLOW_UNATTENDED=1 bash -lic ${shellQuote(guardHook)}`);
     assertRan(answer, "env-guard in the pinned folder");
+    assert.notEqual(answer.stdout.trim(), "", "env-guard printed nothing");
     assert.equal(JSON.parse(answer.stdout).hookSpecificOutput?.permissionDecision, "deny", answer.stdout);
   } finally {
     inTestVm(`rm -rf ${folder}`);
