@@ -64,7 +64,7 @@ Every host script was read.
 - LNX-R7: **a Fedora test environment.** `ops/lib/fedora-host.testhost.mjs` runs only when asked by name. The variable `NBS_TEST_FEDORA=1` lets it run; without it, it skips. It runs alone: `node --test --test-concurrency=1 ops/lib/fedora-host.testhost.mjs`. The `/etc/nbs/test-host` guard applies.
   - **Before anything:**
     - it checks that no other nested VM runs;
-    - it checks for free space: `/` and the test pool's filesystem need 10 GB, plus 4 GB for the run;
+    - it checks for free space: `/` and the test pool's filesystem need 10 GiB, plus 4 GiB for the run;
     - otherwise it stops.
   - **The VM:**
     - It is defined by test-only code, not `create-vm`, which is Ubuntu-only: a Fedora Cloud image, pinned with its checksum in the test file, in the test pool (`nbs-test`).

@@ -14,7 +14,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LIBVIRT_URI, domainAddress, downloadVerified } from "./libvirt.mjs";
 import { poolFolder } from "./libvirt-pool-plan.mjs";
@@ -75,14 +75,15 @@ after(() => {
 
 step("LNX-R7: the Fedora test runs alone, with room on / and the test pool's filesystem", () => {
   removeVm(); // a crashed earlier run's VM is this test's own
-  assertRan(sudo([process.execPath, "ops/libvirt-pool.mjs", "--pool", FEDORA_POOL]), `libvirt-pool --pool ${FEDORA_POOL}`);
+  // Before anything (LNX-R7): the checks first; the pool's folder may not exist yet, so its parent is measured.
   const running = virsh("list", "--name");
   assertRan(running, "virsh list");
-  const free = ["/", POOL_DIR].map((path) => {
+  const free = ["/", dirname(POOL_DIR)].map((path) => {
     const stats = statfsSync(path);
     return { path, bytes: stats.bavail * stats.bsize };
   });
   assert.deepEqual(runRefusals({ runningDomains: running.stdout.split("\n").map((line) => line.trim()).filter(Boolean), free }), []);
+  assertRan(sudo([process.execPath, "ops/libvirt-pool.mjs", "--pool", FEDORA_POOL]), `libvirt-pool --pool ${FEDORA_POOL}`);
 });
 
 step("LNX-R7, LNX-Q5: the pinned Fedora Cloud image, verified; images of an older pin removed", async () => {
@@ -125,7 +126,9 @@ step("LNX-R7: the Fedora VM boots from its own seed (2 GiB, host-passthrough) an
     await sleep(5000);
   }
   assert.ok(address, `${DOMAIN} has no address after 10 min`);
-  assertRan(inVm("cloud-init status --wait"), "cloud-init in the Fedora VM");
+  // Exit 2: done with recoverable errors (deprecation warnings); the status line decides.
+  const cloudInit = inVm("cloud-init status --wait --long");
+  assert.ok([0, 2].includes(cloudInit.status) && /^status: done$/m.test(cloudInit.stdout), `cloud-init in the Fedora VM\n${cloudInit.stdout}\n${cloudInit.stderr}`);
 }, { timeout: 20 * 60 * 1000 });
 
 step("LNX-R7: the Fedora VM has /dev/kvm (install-host needs it)", () => {
