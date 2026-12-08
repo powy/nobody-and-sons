@@ -76,6 +76,23 @@ const toolFolders = (tool, { home, codexHome, vibeHome }) =>
 /** The folder where a tool reads its skills (where stale links of removed skills are looked for). */
 export const skillsFolder = (tool, dirs) => toolFolders(tool, dirs).skills;
 
+/** Every tool's skills folder, once each: a dropped skill's links are looked for in all of them (AGC-D7). */
+export const allSkillsFolders = (dirs) => [...new Set(["claude", "codex", "antigravity", "vibe", "generic"].map((tool) => skillsFolder(tool, dirs)))];
+
+/** The list of skills the kit installed, kept in ~/.agent-workflow/skills/ (one name per line). */
+export const KIT_SKILLS_FILE = ".kit-skills";
+export const kitSkillsText = (skillNames) => `${[...skillNames].sort().join("\n")}\n`;
+
+/**
+ * AGC-D7: the skills the kit installed before (its list, or null when there is none yet) and no longer ships. A skill
+ * the kit never listed (the user's own, even in the shared folder) is never dropped.
+ */
+export const droppedSkills = (previousListText, skillNames) =>
+  (previousListText ?? "")
+    .split(/\r?\n/)
+    .map((name) => name.trim())
+    .filter((name) => name && !name.includes("/") && !name.includes("\\") && name !== "." && name !== ".." && !skillNames.includes(name));
+
 /**
  * AGC-R1: the links a tool needs: its instructions to the shared AGENTS.md, each of the kit's skills to its shared copy.
  * Only the kit's own skill names: any other folder there (the root-owned director skill) is never touched.

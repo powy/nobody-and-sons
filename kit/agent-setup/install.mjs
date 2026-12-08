@@ -10,11 +10,11 @@
 // - Other files owned by this package are replaced; if they differ from what's on disk, the old version is kept as <file>.bak-<date>.
 // - Your own config files (settings.json, config.toml, hooks, permissions) are never overwritten: if one exists,
 //   the suggested version is written next to it for you to merge.
-import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
-import { agentFiles, backupPath, crossDeviceMoves, desiredLinks, linkAction, parseAgent, skillsFolder, staleSkillLinks, uniquePath } from "./lib/install-plan.mjs";
+import { KIT_SKILLS_FILE, agentFiles, allSkillsFolders, backupPath, crossDeviceMoves, desiredLinks, droppedSkills, kitSkillsText, linkAction, parseAgent, staleSkillLinks, uniquePath } from "./lib/install-plan.mjs";
 
 const pkg = dirname(fileURLToPath(import.meta.url));
 const core = join(pkg, "core");
@@ -110,12 +110,13 @@ const observe = (path, target) => {
     return { exists: false, samePlace };
   }
 };
-// The device a path is on: its own, or its nearest existing folder's.
-const deviceOf = (path) => {
+// The device a path is on: its own (lstat: a link to move stays where it is), or for a destination, where its nearest
+// existing folder really is (stat: ~/.agent-workflow may itself be a link to another disk).
+const deviceOf = (path, { follow = false } = {}) => {
   try {
-    return lstatSync(path).dev;
+    return (follow ? statSync(path) : lstatSync(path)).dev;
   } catch {
-    return dirname(path) === path ? undefined : deviceOf(dirname(path));
+    return dirname(path) === path ? undefined : deviceOf(dirname(path), { follow: true });
   }
 };
 
@@ -144,21 +145,25 @@ const applyLink = (action) => {
   symlinkSync(action.target, action.path, action.linkType);
 };
 
-// AGC-D7: links of a tool's skills folder into shared skills the kit no longer ships, and those shared copies.
+// AGC-D7: skills the kit installed before and no longer ships: their shared copies, and every tool's links to them.
+// Only names on the kit's own list (~/.agent-workflow/skills/.kit-skills): the user's own skills are never moved.
+const sharedSkills = join(workflowHome, "skills");
+const readOrNull = (path) => (existsSync(path) ? readFileSync(path, "utf8") : null);
 const staleSkills = (skillNames) => {
-  const folder = skillsFolder(tool, dirs);
-  const sharedSkills = join(workflowHome, "skills");
-  const entries = existsSync(folder)
-    ? readdirSync(folder, { withFileTypes: true }).map((entry) => {
-        const path = join(folder, entry.name);
-        const isLink = entry.isSymbolicLink();
-        return { name: entry.name, isLink, linkTarget: isLink ? resolve(folder, readlinkSync(path)) : undefined };
-      })
-    : [];
-  const links = staleSkillLinks(entries, sharedSkills, skillNames, process.platform).map((name) => join(folder, name));
-  const shared = existsSync(sharedSkills)
-    ? readdirSync(sharedSkills, { withFileTypes: true }).filter((entry) => !skillNames.includes(entry.name)).map((entry) => join(sharedSkills, entry.name))
-    : [];
+  const dropped = droppedSkills(readOrNull(join(sharedSkills, KIT_SKILLS_FILE)), skillNames);
+  if (dropped.length === 0) return [];
+  const links = allSkillsFolders(dirs)
+    .filter((folder) => existsSync(folder) && realPlace(join(folder, "x")) !== realPlace(join(sharedSkills, "x")))
+    .flatMap((folder) => {
+      const entries = readdirSync(folder, { withFileTypes: true })
+        .filter((entry) => dropped.includes(entry.name))
+        .map((entry) => {
+          const isLink = entry.isSymbolicLink();
+          return { name: entry.name, isLink, linkTarget: isLink ? resolve(folder, readlinkSync(join(folder, entry.name))) : undefined };
+        });
+      return staleSkillLinks(entries, sharedSkills, skillNames, process.platform).map((name) => join(folder, name));
+    });
+  const shared = dropped.map((name) => join(sharedSkills, name)).filter((path) => existsSync(path));
   return [...links, ...shared];
 };
 
@@ -229,9 +234,14 @@ const skillNames = readdirSync(join(core, "skills"), { withFileTypes: true }).fi
 const linkActions = desiredLinks(tool, dirs, skillNames).map((desired) => linkAction(desired, observe(desired.path, desired.target), process.platform));
 const stale = staleSkills(skillNames);
 const moves = [...linkActions.filter((action) => action.type.startsWith("moveAside")).map((action) => action.path), ...stale];
-const blocked = crossDeviceMoves(moves.map((path) => ({ path, fromDevice: deviceOf(path), toDevice: deviceOf(backupPath(home, path, backupStamp)) })));
+const blocked = crossDeviceMoves(moves.map((path) => ({ path, fromDevice: deviceOf(path), toDevice: deviceOf(backupPath(home, path, backupStamp), { follow: true }) })));
 if (blocked.length) {
-  console.error(`Nothing changed: these must be moved aside into ${show(backupRoot)}, which is on another filesystem (a rename can't move them):\n${blocked.map((move) => `  ${show(move.path)}`).join("\n")}\nMove them yourself (or point ~/.agent-workflow at the same filesystem), then run again.`);
+  const list = blocked.map((move) => `  ${show(move.path)}`).join("\n");
+  console.error(
+    dryRun
+      ? `[dry run] A real run would stop here, changing nothing: these would have to be moved aside into ${show(backupRoot)}, on another filesystem (a rename can't move them):\n${list}`
+      : `Nothing changed: these must be moved aside into ${show(backupRoot)}, which is on another filesystem (a rename can't move them):\n${list}\nMove them yourself (or point ~/.agent-workflow at the same filesystem), then run again.`,
+  );
   process.exit(1);
 }
 
@@ -258,7 +268,9 @@ try {
   installOwned(join(workflowHome, "templates", "project-personal-notes.md"), readFileSync(join(core, "project-personal-notes.md"), "utf8"));
   copyTreeOwned(join(core, "bin"), join(workflowHome, "bin"));
   copyTreeOwned(join(core, "agents"), join(workflowHome, "agents"));
-  copyTreeOwned(join(core, "skills"), join(workflowHome, "skills"));
+  copyTreeOwned(join(core, "skills"), sharedSkills);
+  // AGC-D7: the list of what the kit installed, for a later version that drops one.
+  installOwned(join(sharedSkills, KIT_SKILLS_FILE), kitSkillsText(skillNames));
   installConfig(join(workflowHome, "config.json"), readFileSync(join(core, "config.json"), "utf8"));
   if (!dryRun) for (const dir of ["logs", "projects", "archive"]) mkdirSync(join(workflowHome, dir), { recursive: true });
 
@@ -276,7 +288,11 @@ try {
   for (const [path, content] of t.configs) installConfig(path, content);
 } catch (error) {
   printReport();
-  console.error(`\nStopped: ${error.message}\nWhat is listed above was done; anything moved aside is in ${show(backupRoot)} (moved.txt).`);
+  console.error(
+    dryRun
+      ? `\n[dry run] Stopped while planning: ${error.message}\nNothing was changed.`
+      : `\nStopped: ${error.message}\nWhat is listed above was done; anything moved aside is in ${show(backupRoot)} (moved.txt).`,
+  );
   process.exit(1);
 }
 

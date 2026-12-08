@@ -131,7 +131,7 @@ Goal 5c of the director run (user, 2026-12-08 and 2026-12-09). It settles the `d
 
 - AGC-D6 (by: agent, from AGC-S1): what `install.mjs` moves out of a link's way goes to `~/.agent-workflow/backups/<stamp>/<path from home>`, not beside it as `.bak-<stamp>`. Why: a skill folder kept inside `~/.claude/skills/` would be loaded again as a second copy of the skill. Other owned files keep the `.bak` rule. ADR: none.
 
-- AGC-D7 (by: agent, from AGC-S1's review): a skill the kit no longer ships is moved aside at the next install: its shared copy in `~/.agent-workflow/skills/`, and any tool's link to it. Why: otherwise a VM brought to the kit (AGC-R8) still runs a skill the kit dropped. Only links into the shared skills are touched, so the director's folder and the user's own skills stay. ADR: none.
+- AGC-D7 (by: agent, from AGC-S1's reviews): a skill the kit installed before (listed in `~/.agent-workflow/skills/.kit-skills`, written at each install) and no longer ships is moved aside at the next install: its shared copy, and every tool's link to it (all known skills folders). Why: otherwise a VM brought to the kit (AGC-R8) still runs a skill the kit dropped. A skill the kit never listed is the user's own and is never moved, even inside `~/.agent-workflow/skills/`; links elsewhere and the director's folder are never touched. ADR: none.
 - AGC-D8 (by: agent, from AGC-S1's review): `install.mjs` plans every link and move before changing anything, and stops with nothing changed when a move would cross filesystems (a rename can't do it). Each move is recorded in `backups/<stamp>/moved.txt` as it happens, and the report is printed even when a step fails. Why: a run that stops halfway must say what it moved. ADR: none.
 
 ## Rejected alternatives

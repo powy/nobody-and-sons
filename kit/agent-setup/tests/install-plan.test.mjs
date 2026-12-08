@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { agentFiles, backupPath, crossDeviceMoves, desiredLinks, linkAction, parseAgent, samePath, staleSkillLinks, uniquePath } from "../lib/install-plan.mjs";
+import { agentFiles, allSkillsFolders, backupPath, crossDeviceMoves, desiredLinks, droppedSkills, kitSkillsText, linkAction, parseAgent, samePath, staleSkillLinks, uniquePath } from "../lib/install-plan.mjs";
 
 const KIT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const DIRS = { home: "/h", codexHome: "/h/.codex", vibeHome: "/h/.vibe" };
@@ -166,4 +166,11 @@ test("AGC-S1 review: a backup name already taken gets -1, -2…; a move across f
   assert.equal(uniquePath("/b/x", (path) => taken.has(path)), "/b/x-2");
   assert.equal(uniquePath("/b/y", (path) => taken.has(path)), "/b/y");
   assert.deepEqual(crossDeviceMoves([{ path: "/a", fromDevice: 1, toDevice: 1 }, { path: "/c", fromDevice: 1, toDevice: 2 }]).map((move) => move.path), ["/c"]);
+});
+
+test("AGC-D7: only skills on the kit's own list, no longer shipped, are dropped; every tool's skills folder is looked at", () => {
+  assert.deepEqual(droppedSkills(kitSkillsText(["check", "old"]), ["check", "slice"]), ["old"]);
+  assert.deepEqual(droppedSkills(null, ["check"]), []);
+  assert.deepEqual(droppedSkills("../etc\n.\nold\n", []), ["old"]);
+  assert.deepEqual(allSkillsFolders(DIRS).sort(), ["/h/.agents/skills", "/h/.claude/skills", "/h/.gemini/config/skills"]);
 });
