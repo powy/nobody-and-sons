@@ -15,7 +15,7 @@ import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { applyPlan, isRoot, observePath, readAccounts, run, SECURE_PATH } from "./lib/host.mjs";
 import { HOURLY_SERVICE, HOURLY_TIMER } from "./lib/hourly-units.mjs";
 import { readInstanceRecord } from "./lib/instance-record-io.mjs";
-import { LIBVIRT_URI } from "./lib/layout.mjs";
+import { domainState } from "./lib/libvirt.mjs";
 import { applyMoveAction, observeMoves } from "./lib/move-workspace-io.mjs";
 import { planMoveProject } from "./lib/move-workspace-plan.mjs";
 import { formatPlan } from "./lib/plan.mjs";
@@ -34,12 +34,8 @@ const parseCommandLine = (args) => {
   }
 };
 
-/** The VM's state as virsh names it; null when there is no such VM; "unknown" when libvirt can't tell (fails closed). */
-const vmState = (project) => {
-  const result = spawnSync("virsh", ["--connect", LIBVIRT_URI, "domstate", vmName(project)], { encoding: "utf8", env: { PATH: SECURE_PATH, LANG: "C.UTF-8" } });
-  if (result.status === 0) return result.stdout.trim();
-  return /failed to get domain|Domain not found/i.test(result.stderr ?? "") ? null : "unknown";
-};
+/** The VM's state; null without such a VM; "unknown" when libvirt can't tell (fails closed). */
+const vmState = (project) => domainState(vmName(project));
 
 // A oneshot service is "activating" while it runs: every state but inactive and failed counts as running.
 const IDLE_STATES = ["inactive", "failed"];
