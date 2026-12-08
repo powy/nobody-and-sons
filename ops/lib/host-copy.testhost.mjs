@@ -583,8 +583,12 @@ step("AGC-R8, AGC-D11: provision-vm brings the test VM to the kit: a hand change
   for (const command of hookCommands()) assert.ok(command.startsWith('"/opt/nbs/node/bin/node" '), command);
   assert.doesNotMatch(planned(), /agent kit/i);
   // A hand change, as an older image or the dotfiles left it: the hooks run the PATH's Node.
-  assertRan(inTestVm(`sed -i 's#"/opt/nbs/node/bin/node" #node #' ${settingsFile}`), "hand change");
+  const before = inTestVm(`sha256sum < ${settingsFile}`).stdout;
+  assertRan(inTestVm(`/opt/nbs/node/bin/node -e 'const fs=require("fs");const p=process.argv[1];const s=JSON.parse(fs.readFileSync(p,"utf8"));for(const g of Object.values(s.hooks).flat())for(const h of g.hooks)h.command=h.command.replace(/^"[^"]*" /,"node ");fs.writeFileSync(p,JSON.stringify(s,null,2)+"\\n")' ${settingsFile}`), "hand change");
   const changed = inTestVm(`sha256sum < ${settingsFile}`).stdout;
+  assert.notEqual(changed, before, "the hand change changed the file");
+  const backups = () => inTestVm("ls ~/.claude").stdout.split("\n").filter((name) => name.startsWith("settings.json.bak-")).length;
+  const backupsBefore = backups();
   assert.match(planned(), /agent kit/i);
   // While the director's session exists, provision-vm changes no agent file and names what would change.
   try {
@@ -600,7 +604,7 @@ step("AGC-R8, AGC-D11: provision-vm brings the test VM to the kit: a hand change
   // Without it, the change is put back, the hand-changed file kept aside.
   assertRan(asUser("provision-vm", project.name), "provision-vm");
   for (const command of hookCommands()) assert.ok(command.startsWith('"/opt/nbs/node/bin/node" '), command);
-  assert.match(inTestVm("ls ~/.claude").stdout, /settings\.json\.bak-/, "the old file kept");
+  assert.equal(backups(), backupsBefore + 1, "the hand-changed file kept aside");
   assert.doesNotMatch(planned(), /agent kit/i, "a second run plans nothing");
   // AGC-D11: in a folder that pins another Node through mise, env-guard still runs, on the factory's Node, and denies.
   const folder = "~/nbs-hook-node-check";
