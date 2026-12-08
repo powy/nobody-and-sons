@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { kitTomlPresent, vmClaudeSettings, vmInstructions } from "../lib/install-plan.mjs";
+import { VM_PROFILE_MARK, kitTomlPresent, vmClaudeSettings, vmInstructions } from "../lib/install-plan.mjs";
 
 const KIT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (...parts) => readFileSync(join(KIT, ...parts), "utf8");
@@ -119,4 +119,20 @@ test("AGC-R6: Codex's config.toml is current when its top level has the kit's se
   assert.equal(kitTomlPresent('approval_policy = "never"\nsandbox_mode = "workspace-write"\n', kit), false);
   assert.equal(kitTomlPresent('[profiles.a]\napproval_policy = "on-request"\nsandbox_mode = "workspace-write"\n', kit), false, "inside a table is not the top level");
   assert.equal(kitTomlPresent('approval_policy = "on-request"\nsandbox_mode = "danger-full-access"\nsandbox_mode = "workspace-write"\n', kit), false, "a key set twice is not trusted");
+});
+
+// --- Review round 2 (arbiter, risk, correctness) ---
+
+test("AGC-D9: Codex's config.toml stays current only with what Codex itself adds: trusted projects, its model keys", () => {
+  const kit = 'approval_policy = "on-request"\nsandbox_mode = "workspace-write"\n';
+  assert.equal(kitTomlPresent('approval_policy="on-request"\nsandbox_mode   =   "workspace-write"\n', kit), true, "spacing around = doesn't matter");
+  assert.equal(kitTomlPresent(`${kit}model_reasoning_effort = "high"\n[projects.'/srv/x']\ntrust_level = "trusted"\n`, kit), true);
+  assert.equal(kitTomlPresent(`${kit}\n[mcp_servers.x]\ncommand = "x"\n`, kit), false, "a dotfiles table is not Codex's");
+  assert.equal(kitTomlPresent(`${kit}\n[sandbox_workspace_write]\nnetwork_access = true\n`, kit), false);
+  assert.equal(kitTomlPresent(`${kit}notify = ["x"]\n`, kit), false, "another top-level key is not Codex's");
+});
+
+test("AGC-D9: the shipped VM text carries the profile mark that later installs look for", () => {
+  assert.ok(vmInstructions(read("core", "AGENTS.md"), read("core", "vm", "unattended.md")).includes(VM_PROFILE_MARK));
+  assert.ok(!read("core", "AGENTS.md").includes(VM_PROFILE_MARK));
 });

@@ -4,7 +4,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -146,6 +146,7 @@ test("AGC-R6: in a home with the VM profile, an install without --vm stops with 
     const result = install(home, "--tool", tool);
     assert.notEqual(result.status, 0, tool);
     assert.match(result.stderr, /--vm/);
+    assert.match(result.stderr, /to leave (it|the profile)/i, "says how to leave the profile");
   }
   assert.deepEqual(snapshot(home), before);
 });
@@ -154,4 +155,25 @@ test("AGC-R6: with --vm, Codex's next steps don't send the user to a suggestion 
   const result = install(freshHome("codex-steps-vm"), "--tool", "codex", "--vm");
   ran(result);
   assert.doesNotMatch(result.stdout, /agent-workflow-suggested/);
+});
+
+// --- Review round 2 (arbiter, risk, correctness) ---
+
+test("AGC-D9: the VM profile is recognised by its mark, also in instructions from an older kit", () => {
+  const home = freshHome("older-profile-vm");
+  ran(install(home, "--tool", "claude", "--vm"));
+  appendFileSync(join(home, ".agent-workflow", "AGENTS.md"), "\n## A section an older kit had\nText.\n");
+  const before = snapshot(home);
+  assert.notEqual(install(home, "--tool", "claude").status, 0);
+  assert.deepEqual(snapshot(home), before);
+});
+
+test("AGC-R6: a replaced settings file keeps its permissions (a private config.toml stays private)", () => {
+  const home = freshHome("mode-vm");
+  mkdirSync(join(home, ".codex"), { recursive: true });
+  writeFileSync(join(home, ".codex", "config.toml"), 'approval_policy = "never"\n');
+  chmodSync(join(home, ".codex", "config.toml"), 0o600);
+  ran(install(home, "--tool", "codex", "--vm"));
+  assert.equal(lstatSync(join(home, ".codex", "config.toml")).mode & 0o777, 0o600);
+  assert.deepEqual(readdirSync(join(home, ".codex")).filter((name) => name.includes(".tmp-")), [], "no temporary file left");
 });
