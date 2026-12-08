@@ -139,6 +139,12 @@ const planPrerequisites = (facts) => {
   return { ...emptyPlan(), stops: [`missing commands: ${commands}. Install them (Debian names: ${packages.join(" ")}) and run again`] };
 };
 
+/**
+ * LNX-S4b: a failed `virsh net-dumpxml default`, read from all of its message (C locale): "missing" when libvirt says
+ * the network doesn't exist (Fedora 45 says so on the second line, after "failed to get network"), else "unknown".
+ */
+export const networkLookupState = (message) => (/Network not found|no network with matching name/i.test(message ?? "") ? "missing" : "unknown");
+
 /** LNX-S4b: the separate daemons' sockets install-host enables and starts on a dnf host (VMs, network, filter, pool, virt-install's). */
 export const LIBVIRT_SOCKETS = ["virtqemud.socket", "virtnetworkd.socket", "virtnwfilterd.socket", "virtstoraged.socket", "virtnodedevd.socket", "virtsecretd.socket"];
 

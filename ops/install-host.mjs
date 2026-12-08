@@ -24,7 +24,7 @@ import { hostProfile, hostProfileLine } from "./lib/host-facts.mjs";
 import { excludeAddress, vmNetwork } from "./lib/hourly-copy.mjs";
 import { HOURLY_SERVICE_PATH, HOURLY_TIMER, HOURLY_TIMER_PATH, planHourlyService } from "./lib/hourly-units.mjs";
 import { observeLibvirtPool } from "./lib/libvirt-pool-io.mjs";
-import { LIBVIRT_DAEMONS, LIBVIRT_SOCKETS, NODE_BASE_DESIRED, managedPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
+import { LIBVIRT_DAEMONS, LIBVIRT_SOCKETS, NODE_BASE_DESIRED, networkLookupState, managedPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
 import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK, instanceFolder, instancePoolFolder } from "./lib/layout.mjs";
 import { LIBVIRT_URI, tool, toolEnvironment } from "./lib/libvirt.mjs";
 import { combinePlans, emptyPlan, formatPlan } from "./lib/plan.mjs";
@@ -63,7 +63,9 @@ const readDefaultNetwork = () => {
   try {
     return { xml: tool("virsh", ["--connect", LIBVIRT_URI, "net-dumpxml", "default"], { quiet: true, timeoutMs: 60 * 1000 }), error: null };
   } catch (error) {
-    return { xml: null, error: (error.stderr?.toString() || error.message).trim().split("\n")[0] };
+    const text = (error.stderr?.toString() || error.message).trim();
+    // error: virsh's first line, for the notes; detail: all of it (Fedora 45 says "Network not found" on the second line).
+    return { xml: null, error: text.split("\n")[0], detail: text };
   }
 };
 
@@ -124,7 +126,6 @@ const sshdDropIns = () => {
 
 // LNX-S4b: libvirt's default network and clean-traffic filter: present, inactive (the network only), missing, or
 // unknown when libvirt can't be read (with the error).
-const NETWORK_MISSING = /Network not found|no network with matching name/i;
 // virsh in the C locale with SECURE_PATH (its English messages are what is read), never waiting more than a minute.
 const virshQuiet = (...args) =>
   spawnSync("virsh", ["--connect", LIBVIRT_URI, ...args], { cwd: "/", encoding: "utf8", env: toolEnvironment(), stdio: ["ignore", "pipe", "pipe"], timeout: 60 * 1000 });
@@ -136,7 +137,7 @@ const observeLibvirtConfig = (network) => {
   const virsh = virshQuiet;
   const info = network.xml === null ? null : virsh("net-info", "default");
   const infoState = () => (info.status !== 0 ? "unknown" : /^Active:\s+yes$/m.test(info.stdout ?? "") ? "present" : "inactive");
-  const networkState = network.xml !== null ? infoState() : NETWORK_MISSING.test(network.error ?? "") ? "missing" : "unknown";
+  const networkState = network.xml !== null ? infoState() : networkLookupState(network.detail ?? network.error);
   const lookup = virsh("nwfilter-dumpxml", TRAFFIC_FILTER);
   const filter = classifyFilterLookup({ ok: lookup.status === 0, stderr: lookup.stderr ?? "" });
   const filterState = filter === true ? "present" : filter === false ? "missing" : "unknown";

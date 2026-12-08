@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { NODE_BASE_DESIRED, hostPaths, managedPaths, nodeReleasePaths, packageFor, planInstallHost, requiredCommands } from "./install-host-plan.mjs";
+import { NODE_BASE_DESIRED, hostPaths, managedPaths, nodeReleasePaths, packageFor, planInstallHost, requiredCommands, networkLookupState } from "./install-host-plan.mjs";
 import { SSH_SOCKET_DROPIN, gateCommandFiles, sshdConfig } from "./vm-access-plan.mjs";
 import { describeAction } from "./plan.mjs";
 
@@ -599,4 +599,12 @@ test("LNX-S4b review: the sockets' note only when the network and filter couldn'
   const plan = planInstallHost(config, fedoraHost({ libvirtSockets: oneOff }));
   assert.deepEqual(ofType(plan, "enableUnits").map((action) => action.units), [["virtsecretd.socket"]]);
   assert.doesNotMatch(plan.notes.join("\n"), /run install-host again/);
+});
+
+test("LNX-S4b Fedora run: a missing network is read from all of virsh's message, not its first line", () => {
+  const fedora45 = "error: failed to get network 'default'\nerror: Network not found: no network with matching name 'default'";
+  assert.equal(networkLookupState(fedora45), "missing");
+  assert.equal(networkLookupState("error: failed to get network 'default'"), "unknown");
+  assert.equal(networkLookupState("error: failed to connect to the hypervisor\nerror: Failed to connect socket to '/var/run/libvirt/virtnetworkd-sock': No such file or directory"), "unknown");
+  assert.equal(networkLookupState(undefined), "unknown");
 });
