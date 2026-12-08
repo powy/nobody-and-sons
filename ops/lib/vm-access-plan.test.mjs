@@ -153,3 +153,25 @@ test("VM-R4, VM-R6: every action has a printed description", () => {
   ];
   for (const action of actions) assert.doesNotThrow(() => describeAction(action), action.type);
 });
+
+// ---- WS-R7, WS-S3a: with workspaces.root, the key's forced command names its mailbox ----
+const moved = { ...config, workspacesRoot: "/home/me/work" };
+const mailbox = "/home/me/work/shop-ws/development-buffer.git";
+
+test("WS-R7, WS-S3a: with the setting, the key line names the mailbox's exact path", () => {
+  const plan = planAuthorizeVm(moved, authorizeFacts);
+  assert.deepEqual(plan.actions.map((action) => action.line), [`restrict,command="git-gate shop ${mailbox}" ${PUSH_KEY}`]);
+  assert.equal(authorizedKeyLine("shop", mailbox, PUSH_KEY), `restrict,command="git-gate shop ${mailbox}" ${PUSH_KEY}`);
+});
+
+test("WS-R7, WS-S3a: an old-layout line for the project is never rewritten by authorize-vm (the migration does it): it stops", () => {
+  const plan = planAuthorizeVm(moved, { ...authorizeFacts, authorizedKeys: `${authorizedKeyLine("shop", "/srv/nbs", PUSH_KEY)}\n` });
+  assert.deepEqual(plan.actions, []);
+  assert.ok(plan.stops.length > 0);
+});
+
+test("WS-R7, WS-S3a: a mailbox path that can't be written in a forced command stops", () => {
+  const plan = planAuthorizeVm({ ...moved, workspacesRoot: "/home/me/my work" }, authorizeFacts);
+  assert.deepEqual(plan.actions, []);
+  assert.ok(plan.stops.some((stop) => stop.includes("forced command")));
+});
