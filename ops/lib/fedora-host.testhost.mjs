@@ -1,0 +1,148 @@
+// Fedora test environment (LNX-R7, docs/specs/LNX-any-linux-host.md, LNX-S2): a Fedora Cloud VM started from the nbs
+// dev VM, where the factory's host scripts run on Fedora. Its first check: install-host shows the Fedora host's facts
+// (LNX-R1). Later slices add theirs (packages, firewall, SSH server, SELinux labels).
+// CHANGES THE SYSTEM: refuses to run without /etc/nbs/test-host, so never on the real host (DEV-R6).
+// Opt-in and alone: it skips unless NBS_TEST_FEDORA=1, and refuses while another nested VM runs.
+// Prerequisites: the nbs dev VM after `provision-vm` with testHost (DEV-R4), nested KVM, passwordless sudo, Internet
+// access (the pinned Fedora Cloud image, about 600 MB, downloaded once into the pool nbs-test; dnf in the VM), 14 GiB
+// free on / and on the pool's filesystem, about 2.5 GiB of free memory.
+// Run in the dev VM, from the checkout, after the host copy's chain (it defines libvirt's default network):
+//   NBS_TEST_FEDORA=1 node --test --test-concurrency=1 ops/lib/fedora-host.testhost.mjs
+// Nothing here reaches GitHub: the code goes in as a git bundle of HEAD (DEV-D6).
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { LIBVIRT_URI, domainAddress, downloadVerified } from "./libvirt.mjs";
+import { poolFolder } from "./libvirt-pool-plan.mjs";
+import { FEDORA_IMAGE, FEDORA_POOL, fedoraSeed, runRefusals, staleFedoraImages } from "./fedora-test.mjs";
+import { requireTestHost } from "./testhost-guard.mjs";
+
+requireTestHost();
+
+const SKIP = process.env.NBS_TEST_FEDORA === "1" ? false : "set NBS_TEST_FEDORA=1 to run the Fedora host test (LNX-R7)";
+const REPO = fileURLToPath(new URL("../../", import.meta.url));
+const DOMAIN = "nbs-fedora-test";
+const USER = "nbstest";
+const POOL_DIR = poolFolder(FEDORA_POOL);
+const IMAGE = join(POOL_DIR, FEDORA_IMAGE.file);
+const OVERLAY = join(POOL_DIR, `${DOMAIN}.qcow2`);
+const SEED = join(POOL_DIR, `${DOMAIN}-seed.iso`);
+const scratch = mkdtempSync(join(tmpdir(), "nbs-fedora-test-"));
+const KEY = join(scratch, "id_ed25519");
+
+const sudo = (args) => spawnSync("sudo", ["-n", ...args], { cwd: REPO, encoding: "utf8" });
+const virsh = (...args) => spawnSync("virsh", ["--connect", LIBVIRT_URI, ...args], { encoding: "utf8" });
+const assertRan = (result, what) => assert.equal(result.status, 0, `${what}\n${result.stdout}\n${result.stderr}`);
+const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
+
+// The VM's own test key, never an agent's (DEV-D10); its host key recorded on first contact, on libvirt's bridge.
+const { SSH_AUTH_SOCK: _agentSocket, ...OWN_KEYS_ONLY } = process.env;
+const SSH_OPTIONS = ["-i", KEY, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "StrictHostKeyChecking=accept-new", "-o", `UserKnownHostsFile=${join(scratch, "known_hosts")}`];
+let address = null;
+const inVm = (command, { timeout = 10 * 60 * 1000 } = {}) =>
+  spawnSync("ssh", [...SSH_OPTIONS, `${USER}@${address}`, command], { encoding: "utf8", env: OWN_KEYS_ONLY, timeout, maxBuffer: 16 * 1024 * 1024 });
+const copyIn = (source, target) => spawnSync("scp", ["-q", ...SSH_OPTIONS, source, `${USER}@${address}:${target}`], { encoding: "utf8", env: OWN_KEYS_ONLY });
+
+// DEV-D7: one step per test; after a failed step the rest is skipped, never run on a half-built VM.
+let failedStep = null;
+const step = (name, body, { timeout = 15 * 60 * 1000 } = {}) =>
+  test(name, { skip: SKIP, timeout }, async (t) => {
+    if (failedStep) return t.skip(`an earlier step failed: ${failedStep}`);
+    try {
+      await body();
+    } catch (error) {
+      failedStep = name;
+      throw error;
+    }
+  });
+
+// LNX-R7: the overlay and the seed removed after every run, failed or not; only the pinned image is kept.
+const removeVm = () => {
+  virsh("destroy", DOMAIN);
+  virsh("undefine", DOMAIN, "--nvram");
+  rmSync(OVERLAY, { force: true });
+  rmSync(SEED, { force: true });
+};
+
+after(() => {
+  if (!SKIP) removeVm();
+  rmSync(scratch, { recursive: true, force: true });
+});
+
+step("LNX-R7: the Fedora test runs alone, with room on / and the test pool's filesystem", () => {
+  removeVm(); // a crashed earlier run's VM is this test's own
+  assertRan(sudo([process.execPath, "ops/libvirt-pool.mjs", "--pool", FEDORA_POOL]), `libvirt-pool --pool ${FEDORA_POOL}`);
+  const running = virsh("list", "--name");
+  assertRan(running, "virsh list");
+  const free = ["/", POOL_DIR].map((path) => {
+    const stats = statfsSync(path);
+    return { path, bytes: stats.bavail * stats.bsize };
+  });
+  assert.deepEqual(runRefusals({ runningDomains: running.stdout.split("\n").map((line) => line.trim()).filter(Boolean), free }), []);
+});
+
+step("LNX-R7, LNX-Q5: the pinned Fedora Cloud image, verified; images of an older pin removed", async () => {
+  for (const name of staleFedoraImages(readdirSync(POOL_DIR))) rmSync(join(POOL_DIR, name), { force: true });
+  if (!existsSync(IMAGE)) await downloadVerified({ url: FEDORA_IMAGE.url, sha256: FEDORA_IMAGE.sha256, target: IMAGE });
+  const sum = execFileSync("sha256sum", [IMAGE], { encoding: "utf8" }).split(" ")[0];
+  assert.equal(sum, FEDORA_IMAGE.sha256, `${IMAGE} doesn't match its pin: move it away and run again`);
+}, { timeout: 30 * 60 * 1000 });
+
+step("LNX-R7: the Fedora VM boots from its own seed (2 GiB, host-passthrough) and answers on SSH", async () => {
+  execFileSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "nbs-fedora-test", "-f", KEY]);
+  const publicKey = execFileSync("ssh-keygen", ["-y", "-f", KEY], { encoding: "utf8" }).trim();
+  const seedDir = join(scratch, "seed");
+  mkdirSync(seedDir);
+  const { userData, metaData } = fedoraSeed({ user: USER, publicKey, name: DOMAIN });
+  writeFileSync(join(seedDir, "user-data"), userData);
+  writeFileSync(join(seedDir, "meta-data"), metaData);
+  execFileSync("xorriso", ["-as", "mkisofs", "-quiet", "-output", SEED, "-volid", "cidata", "-joliet", "-rock", join(seedDir, "user-data"), join(seedDir, "meta-data")]);
+  execFileSync("qemu-img", ["create", "-q", "-f", "qcow2", "-F", "qcow2", "-b", IMAGE, OVERLAY, "20G"]);
+  for (const path of [SEED, OVERLAY]) chmodSync(path, 0o644);
+  execFileSync("virt-install", [
+    "--connect", LIBVIRT_URI,
+    "--name", DOMAIN,
+    "--transient",
+    "--import",
+    "--memory", "2048",
+    "--vcpus", "2",
+    "--cpu", "host-passthrough",
+    "--os-variant", "fedora-unknown",
+    "--disk", `path=${OVERLAY},format=qcow2,bus=virtio`,
+    "--disk", `path=${SEED},device=cdrom`,
+    "--network", "network=default,model=virtio",
+    "--graphics", "none",
+    "--noautoconsole",
+  ], { stdio: "inherit" });
+  const deadline = Date.now() + 10 * 60 * 1000;
+  while (Date.now() < deadline) {
+    address ??= domainAddress(DOMAIN);
+    if (address && inVm("true", { timeout: 20 * 1000 }).status === 0) break;
+    await sleep(5000);
+  }
+  assert.ok(address, `${DOMAIN} has no address after 10 min`);
+  assertRan(inVm("cloud-init status --wait"), "cloud-init in the Fedora VM");
+}, { timeout: 20 * 60 * 1000 });
+
+step("LNX-R7: the Fedora VM has /dev/kvm (install-host needs it)", () => {
+  const kvm = inVm("test -c /dev/kvm");
+  assert.equal(kvm.status, 0, "no /dev/kvm in the Fedora VM: nested virtualization is off in the dev VM (kvm_intel or kvm_amd nested=1, and --cpu host-passthrough)");
+});
+
+step("LNX-R7, DEV-D6: the checkout goes in as a git bundle of HEAD, with this test's Node", () => {
+  const bundle = join(scratch, "checkout.bundle");
+  execFileSync("git", ["bundle", "create", "--quiet", bundle, "HEAD"], { cwd: REPO });
+  assertRan(copyIn(bundle, "checkout.bundle"), "copy the bundle");
+  assertRan(copyIn(process.execPath, "node"), "copy Node");
+  assertRan(inVm("rm -rf nbs && git clone --quiet checkout.bundle nbs && chmod 755 node && ./node --version"), "clone the bundle");
+});
+
+step("LNX-R1 on Fedora: install-host shows the Fedora host's facts; its SSH server, shared on purpose, is not in use", () => {
+  const run = inVm("sudo ./node nbs/ops/install-host.mjs --host nbs-nobody-and-sons --dry-run");
+  assert.doesNotMatch(`${run.stdout}${run.stderr}`, /^\s+at /m, `install-host crashed:\n${run.stdout}\n${run.stderr}`);
+  assert.match(run.stdout, /^This host: fedora family, packages with dnf, libvirt not installed, SSH by sshd\.service, SELinux enforcing$/m, `${run.stdout}\n${run.stderr}`);
+});
