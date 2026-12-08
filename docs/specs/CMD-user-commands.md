@@ -1,0 +1,93 @@
+# CMD: The user's commands (`nbs`)
+
+Scope: nbs
+Status: draft, open questions answered by default during an unattended director run (2026-12-04); slices built on these defaults, to confirm at the next meeting
+
+## Goal
+One entry point, `nbs`, for the few things the user does with the factory ([ADR-0011](../adr/0011-user-commands-and-review-interface.md)): set up or update the factory on a machine, set up or update a project from its GitHub address, start the work on a project and stop it. Each command composes the scripts that exist, does everything it can, and where only the user can act (a token, the Claude login, a line of config, a `sudo` password) it stops with the exact lines to copy, then goes on when run again.
+
+## Non-goals
+- Moving the scripts to the workspaces' layout of [ADR-0010](../adr/0010-per-project-workspaces.md): a spec of its own. The commands keep `/srv/nbs` and one libvirt pool, as the scripts do today (CMD-R9 keeps that move small).
+- The review interface (ADR-0011): its own spec, built on these commands.
+- `nbs pr`, the PR queue, the local copy of each project's branches: no GitHub credential in the dev VM; later.
+- Updating the dotfiles or the factory's VM layer in a running VM (`todo.md`: "Dotfiles update in a running VM"); start updates `main` only (CMD-D7).
+- Writing the host's config file, or anything in the instance repo (ADR-0006): the commands print what to add.
+- Putting `nbs` on the user's PATH: the command is `node ops/nbs.mjs …`; `--help` prints the alias line to add to the shell.
+
+## Requirements
+- CMD-R1: One entry point, `ops/nbs.mjs`: `nbs factory init|update`, `nbs project init|update <address|name>`, `nbs start <project>`, `nbs stop <project>`, each with `--host <name>` and `--dry-run`; `--help` prints the usage. An unknown command or a wrong argument prints the usage and exits 2, before anything runs.
+- CMD-R2: A command composes the existing scripts as child processes, in a fixed order, with their own flags; each script stays usable alone. Every command is printed before it runs (`+ …`). At the first step that fails or stops, `nbs` stops, names the step, and says to run the same `nbs` command again once the cause is fixed (the scripts skip what is already done). Exit code 1.
+- CMD-R3: A step that needs root runs as `sudo <node> ops/<script>.mjs …`, with the factory's Node (`/opt/nbs/node/bin/node`) once it exists, the running Node before that. `nbs` itself never runs as root: started with `sudo`, it refuses and says why.
+- CMD-R4: `--dry-run` runs every step with its own `--dry-run`, as the user, never with `sudo`, and changes nothing. It shows every step's plan even when one of them stops, and says that later steps depend on the earlier ones (a plan may stop only because an earlier step hasn't run). A step that can't be planned without root says so.
+- CMD-R5: `nbs factory init` and `nbs factory update` run the same steps: `install-host` (root), `vm-firewall` (root), then `build-base-image` only when the libvirt pool holds no published base image. An existing image is never rebuilt by these commands: a new one is built with `ops/build-base-image.mjs` alone.
+- CMD-R6: `nbs project init|update` takes a GitHub address (`owner/repo`, `https://github.com/owner/repo[.git]`, `git@github.com:owner/repo[.git]`) or the name of a declared project. The project is the one whose `github` matches the address (case-insensitive), or with that name. When none is declared, it stops before any step and prints the exact JSON to add to `config/hosts/<host>.json`, with the project's name from the repo's name (lowercased; a name the config would refuse stops with the rule). Then the steps: `add-project` (root), `create-vm`, `authorize-vm` (root), `provision-vm`. The manual steps (token files, Claude login) are printed by those scripts.
+- CMD-R7: `nbs start <project>`:
+  1. If the VM is not running: the host's available memory (`MemAvailable`) must cover the VM's memory (its config) plus a margin of 512 MiB, or it stops with both numbers and the running VMs. Then `virsh start`.
+  2. Wait until the VM answers over SSH (at most 5 minutes).
+  3. Update `main` in the VM's checkout from its `origin` (the host's bare repo): fetch, then fast-forward `main` only (checked out: only with a clean tree; otherwise the ref alone). Never touches another branch, never merges anything else.
+  4. Start the director when it is not running: the same tmux session as `nbs-director` (VM-D8), detached. Without `~/director/<project>/goals.md` in the VM, it stops and says where to write it.
+  5. Print how to join the director (`ssh -t nbs-<project> nbs-director`).
+- CMD-R8: `nbs stop <project>`, when the VM is running (otherwise nothing to do, exit 0):
+  1. Stop the director: interrupt Claude in its tmux session (Ctrl-C twice), wait at most 60 seconds for it to exit, then close the session.
+  2. Bring back the work: push each local branch of an allowed type (the `pre-receive` hook's types; never `main`) to `origin`, each on its own, without force. A branch the hook refuses is reported and the others go on. Then `pull-vm-logs` copies the logs and the director's files.
+  3. Shut the VM down (`virsh shutdown`) and wait at most 3 minutes. If it is still running, stop with the command to force it (`virsh destroy`), never run by `nbs`.
+- CMD-R9: `nbs` computes no host path of its own: the root folder, the bare repo, the pool and the VM's files come from `ops/lib/config.mjs`, `ops/lib/layout.mjs` and `vmPaths`, the scripts' names and their root flag from one table (`ops/lib/nbs-steps.mjs`). Moving to ADR-0010's layout changes those modules, not the commands.
+- CMD-R10: `nbs start|stop --dry-run` reads the VM's state (libvirt, one read-only SSH call when it runs) and prints the plan, changing nothing.
+
+## Constraints
+- Node built-in modules only (ADR-0002), JSON config; pure core, imperative shell (`docs/architecture.md`).
+- Idempotent: every command, run twice or after a failure, finishes the job without breaking what exists (ADR-0011).
+- Any Linux host (ADR-0013): nothing distribution-specific in `nbs` itself; the scripts it runs carry their own checks.
+- Testable in the host copy of the nbs dev VM; nothing reaches GitHub.
+
+## Open questions
+| ID | Question | Default assumption | If wrong | Answer | Why |
+|---|---|---|---|---|---|
+| CMD-Q1 | Does `nbs` run the root steps itself with `sudo` (password asked in the terminal), or print the `sudo` command and stop? | It runs `sudo` itself, printing the command first (CMD-D2) | One more stop per root step; a small change in the runner | default, to confirm | The password prompt is already the user acting; printing and stopping would mean three re-runs for a fresh project |
+| CMD-Q2 | How is the director stopped "properly"? | Ctrl-C twice to Claude, wait 60 s, close tmux (CMD-D5) | A director interrupted mid-edit leaves uncommitted changes in the VM's tree (kept on disk, resumed at next start) | default, to confirm | Deterministic and quick; asking the director to wrap up needs a protocol it doesn't have yet |
+| CMD-Q3 | Who pushes the branches back at stop, since the director never pushes? | `nbs stop` runs the push in the VM over SSH, through the VM's push key and the gate (CMD-D6) | Branches the user didn't want on the host get there; the hook already limits them to allowed types | default, to confirm | Keeps "VMs push only to the bare repo"; the director stays without push |
+| CMD-Q4 | Command names | `nbs factory init|update`, `nbs project init|update`, `nbs start`, `nbs stop` | Renaming is cheap before the interface uses them | default, to confirm | ADR-0011 leaves names to the spec |
+
+## Decisions
+- CMD-D1 (by: agent): Compose by running the scripts as child processes, not by importing their plans. Why: the scripts observe the system inside their `main()`; the goal says to compose them as they are, and a child process keeps each script's own checks, root test and output. ADR: none.
+- CMD-D2 (by: agent, to confirm, CMD-Q1): Root steps run through `sudo` from `nbs`, printed first. Why: fewest manual steps (ADR-0011) while the user still types the password. The interface (its own spec) shows the command instead of running it. ADR: none.
+- CMD-D3 (by: agent): `factory update` is `factory init`; the base image is built only when none exists. Why: every step is idempotent, so one sequence covers both; rebuilding an image takes long and makes a new file (IMG), so it stays an explicit act. ADR: none.
+- CMD-D4 (by: agent): `nbs` never writes `config/hosts/<host>.json`; it prints the JSON to add. Why: the host file is the user's (instance repo, ADR-0006), and a factory checkout under review must not change the running host's config. ADR: none.
+- CMD-D5 (by: agent, to confirm, CMD-Q2): The director is stopped with Ctrl-C twice to Claude in its tmux session. Why: Claude Code exits on two Ctrl-C and writes its transcript; the director's work is in Git and `progress.md` after each piece (director skill), and uncommitted changes stay on the VM's disk. ADR: none.
+- CMD-D6 (by: agent, to confirm, CMD-Q3): `nbs stop` pushes the VM's branches of allowed types from inside the VM, over SSH, one push per branch, never forced. Why: the director never pushes; per-branch pushes keep one refused branch from blocking the others; the hook stays the guard. ADR: none.
+- CMD-D7 (by: agent): `nbs start` updates `main` only (fast-forward). Dotfiles and the factory layer are a todo item of their own. Why: they need a design (same source as IMG-R9) that doesn't exist yet. ADR: none.
+- CMD-D8 (by: agent): Memory margin 512 MiB over the VM's configured memory, measured on `MemAvailable`. Why: the host keeps room for itself and libvirt; ADR-0009 (11.7 GiB host, 4 to 6 GiB VMs) shows the risk is running two VMs, which this check catches. ADR: none.
+- CMD-D9 (by: agent): `nbs` never runs `virsh destroy`. Why: a forced stop can lose the VM's unwritten data; it is the user's choice. ADR: none.
+
+## Rejected alternatives
+- **Import the scripts' plan functions and apply them in one process:** one plan for the whole command, but each script's observation lives in its shell; moving it out is a refactor of every script, against the goal "compose them as they are".
+- **Read the scripts' `--dry-run` output to skip done steps:** parses human text; the scripts already skip what is done.
+- **Write the host config from `nbs project init`:** fewer steps, but writes the user's instance data (CMD-D4).
+
+## Slices
+Feature flag: none (each slice adds a command; nothing existing changes)
+
+| Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
+|---|---|---|---|---|---|---|
+| CMD-S1 | Entry point and `nbs factory init|update` | CMD-R1–R5, R9 | Usable alone: a new script | | none | todo |
+| CMD-S2 | `nbs project init|update` from a GitHub address | CMD-R6 | Usable alone | | none | todo |
+| CMD-S3 | `nbs start` | CMD-R7, R10 | Usable alone | | none | todo |
+| CMD-S4 | `nbs stop` | CMD-R8, R10 | Usable alone | | none | todo |
+
+### Slicing rationale
+S1 builds the runner (printing, `sudo`, dry-run, stop at the first failure) on the simplest command, so S2 only adds an address parser and a step list. S3 and S4 add the commands that talk to a running VM; they share VM observation (S3 introduces it). Each slice adds a command and touches no existing script, so `main` stays as it is for everything else. The slices stack (each branch starts from the previous one) because they share `ops/nbs.mjs`.
+
+## Contracts
+- `ops/nbs.mjs` command line (CMD-R1): a new `ops/` script interface (AGENTS.md, Contracts).
+
+## Test plan
+| Requirement | Level(s) | Tests |
+|---|---|---|
+| CMD-R1 | unit (argument parser), integration (exit codes of `node ops/nbs.mjs`) | `ops/lib/nbs-plan.test.mjs`, `ops/lib/nbs.integration.mjs` |
+| CMD-R2–R4 | unit (step lists, commands built), integration (runner against scratch scripts) | same |
+| CMD-R5 | unit | `ops/lib/nbs-plan.test.mjs` |
+| CMD-R6 | unit (address parser, project lookup, config snippet) | same |
+| CMD-R7, R8, R10 | unit (start and stop plans from observed state, memory parser) | `ops/lib/nbs-vm-plan.test.mjs`; for real in the host copy once DEV-S4 gives it a test VM |
+| CMD-R9 | review | |
+
+## Closing
