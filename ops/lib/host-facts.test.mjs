@@ -1,0 +1,76 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { distributionFamily, hostProfile, hostProfileLine, libvirtLayout, packageManager, selinuxMode, sshInUse, sshService } from "./host-facts.mjs";
+
+// LNX-R1: the host's facts, read and shown, nothing acted on yet (LNX-D1).
+const units = (states) => (unit) => states[unit] ?? { enabled: false, active: false };
+
+test("LNX-R1: the distribution family from /etc/os-release's ID and ID_LIKE", () => {
+  assert.equal(distributionFamily({ id: "ubuntu", idLike: ["debian"] }), "debian");
+  assert.equal(distributionFamily({ id: "debian", idLike: [] }), "debian");
+  assert.equal(distributionFamily({ id: "fedora", idLike: [] }), "fedora");
+  assert.equal(distributionFamily({ id: "bazzite", idLike: ["fedora"] }), "fedora");
+  assert.equal(distributionFamily({ id: "rocky", idLike: ["rhel", "centos", "fedora"] }), "fedora");
+  assert.equal(distributionFamily({ id: "arch", idLike: [] }), "other");
+  assert.equal(distributionFamily({ id: "", idLike: [] }), "other");
+});
+
+test("LNX-R1: the package manager: rpm-ostree when the system is ostree-booted, else apt-get or dnf, else none", () => {
+  assert.equal(packageManager({ ostreeBooted: true, commands: { "rpm-ostree": "/usr/bin/rpm-ostree", dnf: "/usr/bin/dnf" } }), "rpm-ostree");
+  assert.equal(packageManager({ ostreeBooted: false, commands: { "apt-get": "/usr/bin/apt-get" } }), "apt-get");
+  assert.equal(packageManager({ ostreeBooted: false, commands: { dnf: "/usr/bin/dnf" } }), "dnf");
+  assert.equal(packageManager({ ostreeBooted: false, commands: {} }), null);
+});
+
+test("LNX-R1: libvirt's daemon layout: separate daemons when virtqemud is enabled or active, else libvirtd, else what is installed", () => {
+  assert.equal(libvirtLayout({ unit: units({ "virtqemud.socket": { enabled: true, active: false } }), commands: { libvirtd: "/usr/sbin/libvirtd", virtqemud: "/usr/sbin/virtqemud" } }), "separate");
+  assert.equal(libvirtLayout({ unit: units({ "libvirtd.service": { enabled: true, active: true } }), commands: { libvirtd: "/usr/sbin/libvirtd" } }), "libvirtd");
+  assert.equal(libvirtLayout({ unit: units({}), commands: { virtqemud: "/usr/sbin/virtqemud" } }), "separate");
+  assert.equal(libvirtLayout({ unit: units({}), commands: { libvirtd: "/usr/sbin/libvirtd" } }), "libvirtd");
+  assert.equal(libvirtLayout({ unit: units({}), commands: {} }), null);
+});
+
+test("LNX-R1: the SSH service: ssh.socket, else ssh.service or sshd.service, else none", () => {
+  assert.equal(sshService(units({ "ssh.socket": { enabled: true, active: true }, "ssh.service": { enabled: false, active: true } })), "ssh.socket");
+  assert.equal(sshService(units({ "sshd.service": { enabled: true, active: true } })), "sshd.service");
+  assert.equal(sshService(units({ "ssh.service": { enabled: false, active: true } })), "ssh.service");
+  assert.equal(sshService(units({})), "none");
+});
+
+test("LNX-R4: an SSH server is in use when enabled or active, without the factory's 10-nbs.conf and without a sharing drop-in", () => {
+  const on = units({ "sshd.service": { enabled: true, active: true } });
+  assert.equal(sshInUse({ unit: on, dropIns: [] }), true);
+  assert.equal(sshInUse({ unit: on, dropIns: [{ name: "50-cloud-init.conf", text: "PasswordAuthentication no\n" }] }), true);
+  assert.equal(sshInUse({ unit: on, dropIns: [{ name: "10-nbs.conf", text: "ListenAddress 192.168.122.1\nAllowUsers factory\n" }] }), false, "the factory's own");
+  assert.equal(sshInUse({ unit: on, dropIns: [{ name: "05-nbs-dev.conf", text: "ListenAddress 0.0.0.0\nAllowUsers agent\n" }] }), false, "sharing on purpose (DEV-R4)");
+  assert.equal(sshInUse({ unit: on, dropIns: [{ name: "20-x.conf", text: "AllowUsers agent\n" }] }), true, "AllowUsers alone is not sharing");
+  assert.equal(sshInUse({ unit: on, dropIns: [{ name: "20-x.conf", text: "# ListenAddress 1.2.3.4\n# AllowUsers bob\n" }] }), true, "comments count for nothing");
+  assert.equal(sshInUse({ unit: units({}), dropIns: [] }), false, "no SSH server running or enabled");
+});
+
+test("LNX-R1: SELinux: enforcing, permissive, or disabled when /sys/fs/selinux/enforce is absent", () => {
+  assert.equal(selinuxMode("1\n"), "enforcing");
+  assert.equal(selinuxMode("0"), "permissive");
+  assert.equal(selinuxMode(null), "disabled");
+});
+
+test("LNX-R1: the profile and its one line for the plan", () => {
+  const profile = hostProfile({
+    osRelease: { id: "fedora", idLike: [] },
+    ostreeBooted: false,
+    commands: { dnf: "/usr/bin/dnf", virtqemud: "/usr/sbin/virtqemud" },
+    unit: units({ "virtqemud.socket": { enabled: true, active: true }, "sshd.service": { enabled: true, active: true } }),
+    dropIns: [],
+    selinuxEnforce: "1",
+  });
+  assert.deepEqual(profile, { family: "fedora", packageManager: "dnf", libvirt: "separate", sshService: "sshd.service", sshInUse: true, selinux: "enforcing" });
+  assert.equal(hostProfileLine(profile), "This host: fedora family, packages with dnf, libvirt as separate daemons, SSH by sshd.service (in use), SELinux enforcing");
+  assert.equal(
+    hostProfileLine({ family: "debian", packageManager: "apt-get", libvirt: "libvirtd", sshService: "ssh.socket", sshInUse: false, selinux: "disabled" }),
+    "This host: debian family, packages with apt-get, libvirt as libvirtd, SSH by ssh.socket, SELinux disabled",
+  );
+  assert.equal(
+    hostProfileLine({ family: "other", packageManager: null, libvirt: null, sshService: "none", sshInUse: false, selinux: "disabled" }),
+    "This host: other family, no known package manager, libvirt not installed, no SSH server, SELinux disabled",
+  );
+});
