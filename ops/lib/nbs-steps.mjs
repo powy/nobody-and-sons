@@ -11,6 +11,10 @@ export const STEPS = {
   "install-host": { script: "install-host.mjs", root: true, takesHost: true },
   "vm-firewall": { script: "vm-firewall.mjs", root: true, takesHost: false },
   "build-base-image": { script: "build-base-image.mjs", root: false, takesHost: true },
+  "add-project": { script: "add-project.mjs", root: true, takesHost: true },
+  "create-vm": { script: "create-vm.mjs", root: false, takesHost: true },
+  "authorize-vm": { script: "authorize-vm.mjs", root: true, takesHost: true },
+  "provision-vm": { script: "provision-vm.mjs", root: false, takesHost: true },
 };
 
 /**

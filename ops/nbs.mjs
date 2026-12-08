@@ -12,7 +12,7 @@ import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { newestBaseImage } from "./lib/create-vm-plan.mjs";
 import { NODE_BIN } from "./lib/layout.mjs";
 import { LIBVIRT_URI, tool } from "./lib/libvirt.mjs";
-import { USAGE, baseImageDecision, factorySteps, parseCommandLine, rootRefusal } from "./lib/nbs-plan.mjs";
+import { USAGE, baseImageDecision, factorySteps, parseCommandLine, projectFor, projectSteps, rootRefusal } from "./lib/nbs-plan.mjs";
 import { runSteps } from "./lib/nbs-run.mjs";
 import { shellLine, stepInvocation } from "./lib/nbs-steps.mjs";
 
@@ -61,9 +61,16 @@ const main = async () => {
     const decision = baseImageDecision(pool.noBaseImage, dryRun, pool.error);
     return decision.run ? invocation : { name: invocation.name, ...(decision.skip ? { skip: decision.skip } : { stop: decision.stop }) };
   };
-  say(`nbs ${commandLine.command} ${commandLine.action}: host ${hostName}`);
+  // CMD-R6: a project command first finds its project; an undeclared one stops before any step, with the JSON to add.
+  const found = commandLine.command === "project" ? projectFor(loaded.config, commandLine.target) : null;
+  if (found && !found.ok) {
+    console.error(`Cannot continue: ${found.stop}${found.snippet ? `\n\n${found.snippet}` : ""}`);
+    return 1;
+  }
+  const steps = found ? projectSteps(found.project) : factorySteps();
+  say(`nbs ${commandLine.command} ${commandLine.action}${found ? ` ${found.project.name}` : ""}: host ${hostName}`);
   const rerun = shellLine(["node", "ops/nbs.mjs", ...process.argv.slice(2)]);
-  const result = await runSteps(factorySteps().map(prepare), { dryRun, say, rerun });
+  const result = await runSteps(steps.map(prepare), { dryRun, say, rerun });
   return result.ok ? 0 : 1;
 };
 

@@ -20,7 +20,7 @@ One entry point, `nbs`, for the few things the user does with the factory ([ADR-
 - CMD-R3: A step that needs root runs as `sudo <node> ops/<script>.mjs …`, with the factory's Node (`/opt/nbs/node/bin/node`) once it exists, the running Node before that. `nbs` itself never runs as root: started with `sudo`, it refuses and says why.
 - CMD-R4: `--dry-run` runs every step with its own `--dry-run`, as the user, never with `sudo`, and changes nothing. It shows every step's plan even when one of them stops, and says that later steps depend on the earlier ones (a plan may stop only because an earlier step hasn't run). A step that can't be planned without root says so.
 - CMD-R5: `nbs factory init` and `nbs factory update` run the same steps: `install-host` (root), `vm-firewall` (root), then `build-base-image` only when the libvirt pool holds no published base image. An existing image is never rebuilt by these commands: a new one is built with `ops/build-base-image.mjs` alone.
-- CMD-R6: `nbs project init|update` takes a GitHub address (`owner/repo`, `https://github.com/owner/repo[.git]`, `git@github.com:owner/repo[.git]`) or the name of a declared project. The project is the one whose `github` matches the address (case-insensitive), or with that name. When none is declared, it stops before any step and prints the exact JSON to add to `config/hosts/<host>.json`, with the project's name from the repo's name (lowercased; a name the config would refuse stops with the rule). Then the steps: `add-project` (root), `create-vm`, `authorize-vm` (root), `provision-vm`. The manual steps (token files, Claude login) are printed by those scripts.
+- CMD-R6: `nbs project init|update` takes a GitHub address (`owner/repo`, `https://github.com/owner/repo[.git]`, `git@github.com:owner/repo[.git]`) or the name of a declared project. The project is the one whose `github` matches the address (case-insensitive), or with that name. An undeclared name stops with the list of declared projects. When no project has the address, it stops before any step and prints the exact JSON to add to `config/hosts/<host>.json` (unless that name is already taken, CMD-D11), with the project's name from the repo's name (lowercased; a name the config would refuse stops with the rule). Then the steps: `add-project` (root), `create-vm`, `authorize-vm` (root), `provision-vm`. The manual steps (token files, Claude login) are printed by those scripts.
 - CMD-R7: `nbs start <project>`:
   1. If the VM is not running: the host's available memory (`MemAvailable`) must cover the VM's memory (its config) plus a margin of 512 MiB, or it stops with both numbers and the running VMs. Then `virsh start`.
   2. Wait until the VM answers over SSH (at most 5 minutes).
@@ -58,6 +58,7 @@ One entry point, `nbs`, for the few things the user does with the factory ([ADR-
 - CMD-D7 (by: agent): `nbs start` updates `main` only (fast-forward). Dotfiles and the factory layer are a todo item of their own. Why: they need a design (same source as IMG-R9) that doesn't exist yet. ADR: none.
 - CMD-D8 (by: agent): Memory margin 512 MiB over the VM's configured memory, measured on `MemAvailable`. Why: the host keeps room for itself and libvirt; ADR-0009 (11.7 GiB host, 4 to 6 GiB VMs) shows the risk is running two VMs, which this check catches. ADR: none.
 - CMD-D9 (by: agent): `nbs` never runs `virsh destroy`. Why: a forced stop can lose the VM's unwritten data; it is the user's choice. ADR: none.
+- CMD-D11 (by: agent, from S2): An undeclared name stops with the list of declared projects; an undeclared address whose derived name is already another project's stops without JSON. Why: the user sees what exists; JSON naming a taken project would replace its entry instead of adding one. ADR: none.
 - CMD-D10 (by: agent, from S1 review, CMD-F1): Each step is prepared only when its turn comes (the factory's Node, the base image), and a libvirt pool that can't be read stops a real `factory init` instead of skipping the image; a dry run still shows `build-base-image`'s own plan. Why: `install-host` installs libvirt and the factory's Node, so state read before it is wrong on a fresh host; `build-base-image` always builds a new image, so it never runs on a guess. On a fresh host the first run usually stops there, until the user logs in again to join group `libvirt`. ADR: none.
 
 ## Rejected alternatives
@@ -71,7 +72,7 @@ Feature flag: none (each slice adds a command; nothing existing changes)
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
 | CMD-S1 | Entry point and `nbs factory init|update` | CMD-R1–R5, R9 | Usable alone: a new script | branch `feat/nbs-factory-commands` | none | in review |
-| CMD-S2 | `nbs project init|update` from a GitHub address | CMD-R6 | Usable alone | | none | todo |
+| CMD-S2 | `nbs project init|update` from a GitHub address | CMD-R6 | Usable alone | branch `feat/nbs-project-commands` | none | in review |
 | CMD-S3 | `nbs start` | CMD-R7, R10 | Usable alone | | none | todo |
 | CMD-S4 | `nbs stop` | CMD-R8, R10 | Usable alone | | none | todo |
 
@@ -87,7 +88,7 @@ S1 builds the runner (printing, `sudo`, dry-run, stop at the first failure) on t
 | CMD-R1 | unit (argument parser), integration (exit codes of `node ops/nbs.mjs`) | `ops/lib/nbs-plan.test.mjs`, `ops/lib/nbs.integration.mjs` |
 | CMD-R2–R4 | unit (step lists, commands built), integration (runner against scratch scripts) | same |
 | CMD-R5 | unit | `ops/lib/nbs-plan.test.mjs` |
-| CMD-R6 | unit (address parser, project lookup, config snippet) | same |
+| CMD-R6 | unit (address parser, project lookup, config snippet), integration (undeclared address) | `ops/lib/nbs-project.test.mjs`, `ops/lib/nbs.integration.mjs` |
 | CMD-R7, R8, R10 | unit (start and stop plans from observed state, memory parser) | `ops/lib/nbs-vm-plan.test.mjs`; for real in the host copy once DEV-S4 gives it a test VM |
 | CMD-R9 | review | |
 
