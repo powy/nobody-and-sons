@@ -31,7 +31,7 @@ const checkVmSizes = (prefix, sizes, required) =>
     : [{ key: prefix, reason: "must be an object (see config/README.md)" }];
 
 const KNOWN_KEYS = {
-  "": ["paths", "node", "projects", "baseImage", "claudeCode", "ccusage", "chezmoi", "dotfiles", "libvirt", "vm", "prune"],
+  "": ["paths", "node", "projects", "baseImage", "claudeCode", "ccusage", "chezmoi", "dotfiles", "mise", "codex", "uv", "libvirt", "vm", "prune"],
   paths: ["root"],
   node: ["version", "sha256"],
   baseImage: ["ubuntuRelease", "ubuntuBuild", "sha256"],
@@ -39,6 +39,9 @@ const KNOWN_KEYS = {
   ccusage: ["version"],
   chezmoi: ["version", "sha256"],
   dotfiles: ["source"],
+  mise: ["version", "sha256"],
+  codex: ["version", "sha256"],
+  uv: ["version"],
   libvirt: ["pool"],
   vm: VM_SIZE_KEYS,
   prune: ["baseImages"],
@@ -129,6 +132,10 @@ const checkImageInputs = (merged) => [
   ...(merged.dotfiles === undefined
     ? []
     : checkSection(merged, "dotfiles", (dotfiles) => (isSafeAbsolutePath(dotfiles.source) ? [] : [{ key: "dotfiles.source", reason: "must be an absolute path (letters, digits, . _ -)" }]))),
+  // AGC-R7, AGC-Q9: the agents' tools the image installs, pinned.
+  ...checkSection(merged, "mise", (mise) => [...checkVersion("mise.version", mise.version, NODE_VERSION, "2026.12.5"), ...checkChecksums("mise.sha256", mise.sha256, NODE_PLATFORMS)]),
+  ...checkSection(merged, "codex", (codex) => [...checkVersion("codex.version", codex.version, NODE_VERSION, "0.174.0"), ...checkChecksums("codex.sha256", codex.sha256, NODE_PLATFORMS)]),
+  ...checkSection(merged, "uv", (uv) => checkVersion("uv.version", uv.version, NODE_VERSION, "0.13.13")),
   ...checkVmSizes("vm", merged.vm, true),
   ...checkSection(merged, "libvirt", (libvirt) => checkVersion("libvirt.pool", libvirt.pool, LIBVIRT_NAME, "default")),
 ];
@@ -195,6 +202,9 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
       ccusage: { version: merged.ccusage.version },
       chezmoi: { version: merged.chezmoi.version, sha256: merged.chezmoi.sha256 },
       dotfilesSource: merged.dotfiles?.source ?? null,
+      mise: { version: merged.mise.version, sha256: merged.mise.sha256 },
+      codex: { version: merged.codex.version, sha256: merged.codex.sha256 },
+      uv: { version: merged.uv.version },
       libvirtPool: merged.libvirt.pool,
       vm: merged.vm,
       prune: { baseImages: { keepNewest: merged.prune.baseImages.keepNewest, buildFreeGiB: merged.prune.baseImages.buildFreeGiB } },

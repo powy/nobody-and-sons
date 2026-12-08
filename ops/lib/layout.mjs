@@ -50,8 +50,12 @@ export const ubuntuImageFile = (release, build, ubuntuArchName) => `ubuntu-${rel
 /** Download URL of a Claude Code release binary, as Anthropic's installer uses it. */
 export const claudeCodeUrl = (version, platform) => `https://downloads.claude.ai/claude-code-releases/${version}/${platform}/claude`;
 
-/** chezmoi's release tarball for an Ubuntu architecture (amd64, arm64), from GitHub (IMG-R10). */
-export const chezmoiUrl = (version, arch) => `https://github.com/twpayne/chezmoi/releases/download/v${version}/chezmoi_${version}_linux_${arch}.tar.gz`;
+/** mise's release tarball for a Node-style platform (linux-x64, linux-arm64), from GitHub (AGC-R7). */
+export const miseUrl = (version, platform) => `https://github.com/jdx/mise/releases/download/v${version}/mise-v${version}-${platform}.tar.gz`;
+/** The file inside Codex's release tarball for a platform (the static musl build, AGC-R7). */
+export const codexAsset = (platform) => `codex-${{ "linux-x64": "x86_64", "linux-arm64": "aarch64" }[platform]}-unknown-linux-musl`;
+/** Codex's release tarball for a platform, from GitHub (AGC-R7). */
+export const codexUrl = (version, platform) => `https://github.com/openai/codex/releases/download/rust-v${version}/${codexAsset(platform)}.tar.gz`;
 
 /** The account the agents run as inside every VM (IMG-Q4). */
 export const AGENT = "agent";

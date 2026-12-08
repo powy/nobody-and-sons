@@ -5,7 +5,7 @@
 // Usage: node ops/build-base-image.mjs [--host <name>] [--dry-run]
 import { execFileSync } from "node:child_process";
 import { accessSync, constants, existsSync, readdirSync } from "node:fs";
-import { homedir, hostname } from "node:os";
+import { hostname } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -56,26 +56,28 @@ const firstErrorLine = (error) => (error.stderr?.toString() || error.message).sp
 
 const observeRepo = () => {
   try {
-    return { repo: { commit: git("rev-parse", "HEAD").trim(), dirty: git("status", "--porcelain", "--", "config", "ops", "skills") /* skills: the VM layer's source (IMG-R14) */.trim() !== "" } };
+    return { repo: { commit: git("rev-parse", "HEAD").trim(), dirty: git("status", "--porcelain", "--", "config", "ops", "skills", "kit/agent-setup") /* skills: the VM layer's source (IMG-R14); the kit (AGC-R7) */.trim() !== "" } };
   } catch (error) {
     return { repo: { error: error.message.split("\n")[0] } };
   }
 };
 
-// IMG-R9, R7: only the committed files of your dotfiles go into the image (git archive), never ignored or local ones.
-const observeDotfiles = (source) => {
-  const gitIn = (...args) => gitBytes(source, ...args);
+// AGC-R7: the kit tree at the manifest's commit (git archive: never local changes), and its digest for the manifest.
+const observeKit = (commit) => {
   try {
     return {
-      dotfiles: { source, commit: gitIn("rev-parse", "HEAD").toString().trim(), dirty: gitIn("status", "--porcelain").toString().trim() !== "" },
-      dotfilesArchiveBase64: gitIn("archive", "--format=tar.gz", "HEAD").toString("base64"),
+      kit: {
+        tree: git("rev-parse", `${commit}:kit/agent-setup`).trim(),
+        dirty: git("status", "--porcelain", "--", "kit/agent-setup").trim() !== "",
+        archiveBase64: gitBytes(repoDir, "archive", "--format=tar.gz", `${commit}:kit/agent-setup`).toString("base64"),
+      },
     };
   } catch (error) {
-    return { dotfiles: { source, error: firstErrorLine(error) }, dotfilesArchiveBase64: "" };
+    return { kit: { error: firstErrorLine(error) } };
   }
 };
 
-// IMG-R14: the factory's VM files at the manifest's commit (like the dotfiles: never local changes).
+// IMG-R14: the factory's VM files at the manifest's commit (like the kit: never local changes).
 const observeVmLayer = (commit) =>
   VM_LAYER.map((file) => {
     try {
@@ -123,7 +125,7 @@ const observe = (config, stamp) => {
     stampTaken: pool.path ? stampTaken(pool.path, stamp) : [],
     upstreamExists: upstream ? existsSync(upstream) : false,
     ...repo,
-    ...observeDotfiles(config.dotfilesSource ?? join(homedir(), ".local", "share", "chezmoi")),
+    ...(repo.repo.commit ? observeKit(repo.repo.commit) : { kit: { error: "no repo commit" } }),
     vmLayer: repo.repo.commit ? observeVmLayer(repo.repo.commit) : [],
   };
 };
