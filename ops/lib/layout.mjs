@@ -107,6 +107,9 @@ export const INSTANCE_RECORD = "/etc/nbs/instance.json";
 /** WS-D13 (by: user, 2026-12-08): the instance's one pool (base images, every VM's files), unless the host names one. */
 export const INSTANCE_POOL = "nbs";
 
+/** WS-R4: the instance pool's folder, when this instance makes its pool (workspaces.root, the host naming none), else null. */
+export const instancePoolFolder = (config) => (usesWorkspaces(config) && config.libvirtPool === INSTANCE_POOL ? `${instanceFolder(config)}/images` : null);
+
 /** WS-R4: the running factory's folder, next to the workspaces; null in today's layout. */
 export const instanceFolder = (config) => (usesWorkspaces(config) ? `${config.workspacesRoot}/nobody-and-sons-instance` : null);
 

@@ -71,6 +71,8 @@ export const describeAction = (action) => {
       return `set the login shell of ${action.name} to ${action.shell}`;
     case "appendLine":
       return `add ${action.line} to ${action.path}`;
+    case "labelFolder":
+      return `label ${action.path} for VM disks (SELinux): semanage fcontext -a -t ${action.seType} '${action.path}(/.*)?'; restorecon -R ${action.path}`;
     case "definePool":
       return `define libvirt pool ${action.name}: virsh pool-define-as ${action.name} dir --target ${action.target}`;
     case "startPool":

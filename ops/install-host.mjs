@@ -16,12 +16,14 @@ import { parseArgs } from "node:util";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { parseNetworkAddress } from "./lib/create-vm-plan.mjs";
 import { applyPlan, findCommand, isRoot, observeLink, observePath, readAccounts, readFileText } from "./lib/host.mjs";
+import { readInstanceRecord } from "./lib/instance-record-io.mjs";
+import { parentsOf } from "./lib/workspace-check.mjs";
 import { engineDigest, engineFolder, isEngineFile } from "./lib/engine.mjs";
 import { excludeAddress, vmNetwork } from "./lib/hourly-copy.mjs";
 import { HOURLY_SERVICE_PATH, HOURLY_TIMER, HOURLY_TIMER_PATH, planHourlyService } from "./lib/hourly-units.mjs";
 import { observeLibvirtPool } from "./lib/libvirt-pool-io.mjs";
 import { NODE_BASE_DESIRED, managedPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
-import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK } from "./lib/layout.mjs";
+import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK, instanceFolder, instancePoolFolder } from "./lib/layout.mjs";
 import { LIBVIRT_URI, tool } from "./lib/libvirt.mjs";
 import { combinePlans, emptyPlan, formatPlan } from "./lib/plan.mjs";
 import { observeVmLogKey } from "./lib/vm-log-key.mjs";
@@ -161,6 +163,21 @@ const planLogKeys = (config, accounts) => {
   return combinePlans(facts.length ? planVmLogKeyFolders(facts[0]) : emptyPlan(), ...perProject);
 };
 
+/** WS-S4: the instance's pool is observed at its images/ folder, with its parent and SELinux; any other as before. */
+const instancePool = (config) => {
+  const folder = instancePoolFolder(config);
+  return folder === null ? {} : { folder, selinux: true };
+};
+
+/** WS-R6: the chain above the instance's images/ and the instance record, checked before root acts there. */
+const instanceTrust = (config, accounts) => {
+  const folder = instancePoolFolder(config);
+  if (folder === null) return {};
+  const chain = Object.fromEntries(parentsOf(folder).map((path) => [path, observePath(path, accounts)]));
+  // The instance folder's existence is read from the chain, so the two facts can't disagree.
+  return { chain, instance: { exists: chain[instanceFolder(config)]?.exists === true }, instanceRecord: readInstanceRecord(accounts) };
+};
+
 const main = async () => {
   const commandLine = parseCommandLine(process.argv.slice(2));
   if (!commandLine.ok || commandLine.help) {
@@ -176,7 +193,7 @@ const main = async () => {
   const accounts = readAccounts();
   // libvirt's network default, read once: the VM's SSH server and the hourly service's sandbox agree on it.
   const network = readDefaultNetwork();
-  const observed = { ...observeHost(loaded.config, accounts, network), libvirtPool: observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun }) };
+  const observed = { ...observeHost(loaded.config, accounts, network), libvirtPool: { ...observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun, ...instancePool(loaded.config) }), ...instanceTrust(loaded.config, accounts) } };
   // HRLY-R8: each project's log key once factory exists; HRLY-R5: the hourly service after everything it needs.
   const plan = combinePlans(planInstallHost(loaded.config, observed), planLogKeys(loaded.config, accounts), planHourlyService(loaded.config, REPO_DIR, observeHourly(network)));
   console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));

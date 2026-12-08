@@ -63,16 +63,15 @@ const folderStops = (path, folder) => {
  *   virsh: libvirt is installed (virsh and its daemon); pool: null without libvirt (targetError: its folder unread);
  *   root false in a dry run: libvirt's state out of reach is a note, not a stop; folder: poolFolder(name) as observed
  */
-export const planLibvirtPool = (name, facts) => {
+export const planLibvirtPool = (name, facts, path = poolFolder(name)) => {
   if (!POOL_NAME.test(name)) return { ...emptyPlan(), stops: [`libvirt pool name ${JSON.stringify(name)}: a pool name is letters, digits and dashes`] };
   if (!facts.virsh) return { ...emptyPlan(), notes: [`libvirt pool ${name}: libvirt is not installed yet: run install-host again once it is, to define the pool`] };
   if (facts.pool?.error) {
     const why = `libvirt pool ${name} can't be read: ${facts.pool.error}`;
     return facts.root === false && facts.dryRun ? { ...emptyPlan(), notes: [`${why} (run with sudo to see it)`] } : { ...emptyPlan(), stops: [why] };
   }
-  if (facts.pool.exists) return planExistingPool(name, facts.pool);
+  if (facts.pool.exists) return planExistingPool(name, facts.pool, path);
   if (!facts.libvirtGroup) return { ...emptyPlan(), stops: [`group libvirt doesn't exist: is libvirt installed? (the pool's folder is root:libvirt ${octal(FOLDER.mode)}, HOST-D8)`] };
-  const path = poolFolder(name);
   const stops = folderStops(path, facts.folder);
   if (stops.length) return { ...emptyPlan(), stops };
   return {
@@ -88,13 +87,13 @@ export const planLibvirtPool = (name, facts) => {
 
 // HOST-R14: an existing pool is never redefined: started, set to start at boot; one in another state, or transient,
 // stops (pool-start or pool-autostart would fail on every run); one at another folder is named (HOST-D8).
-const planExistingPool = (name, pool) => {
+const planExistingPool = (name, pool, path) => {
   if (!["running", "inactive"].includes(pool.state)) return { ...emptyPlan(), stops: [`libvirt pool ${name} is ${pool.state ?? "in an unknown state"}: see \`virsh pool-info ${name}\`, then run again`] };
   if (!pool.persistent) return { ...emptyPlan(), stops: [`libvirt pool ${name} is transient (gone at the next restart): define it persistently by hand, or remove it so this step defines it`] };
   const elsewhere = pool.targetError
     ? [`libvirt pool ${name}: its folder can't be read (${pool.targetError}): check \`virsh pool-dumpxml ${name}\`; you must be able to write there`]
-    : pool.target && pool.target !== poolFolder(name)
-      ? [`libvirt pool ${name} already exists at ${pool.target}, not ${poolFolder(name)} (HOST-D8): kept as it is; you must be able to write there, or set another pool name in the host file`]
+    : pool.target && pool.target !== path
+      ? [`libvirt pool ${name} already exists at ${pool.target}, not ${path} (HOST-D8): kept as it is; you must be able to write there, or set another pool name in the host file`]
       : [];
   return {
     ...emptyPlan(),

@@ -298,6 +298,8 @@ export const applyAction = async (action) => {
       return run("usermod", ["--shell", action.shell, action.name]);
     case "appendLine":
       return appendLine(action);
+    case "labelFolder":
+      return labelFolder(action);
     case "definePool":
       return virshCommand("pool-define-as", action.name, "dir", "--target", action.target);
     case "startPool":
@@ -358,6 +360,17 @@ export const applyAction = async (action) => {
     default:
       throw new Error(`unknown action type: ${action.type}`);
   }
+};
+
+/** WS-R8 (ADR-0013): SELinux's file-context rule for a folder and all below it (added, or changed if one exists), then applied. */
+const labelFolder = ({ path, seType }) => {
+  const spec = `${path}(/.*)?`;
+  try {
+    run("semanage", ["fcontext", "-a", "-t", seType, spec], { quiet: true });
+  } catch {
+    run("semanage", ["fcontext", "-m", "-t", seType, spec]);
+  }
+  return run("restorecon", ["-R", path]);
 };
 
 /**

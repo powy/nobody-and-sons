@@ -15,6 +15,7 @@ import { applyPlan, isRoot, observePath, readAccounts, readFileText, run } from 
 import { INSTANCE_RECORD, factoryPaths, instanceFolder, oldLayoutNote, projectPaths, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { parseGitConfigList } from "./lib/system-files.mjs";
+import { readInstanceRecord } from "./lib/instance-record-io.mjs";
 import { parentsOf } from "./lib/workspace-check.mjs";
 
 const USAGE = "Usage: node ops/add-project.mjs <project> [--host <name>] [--dry-run]";
@@ -49,13 +50,6 @@ const workspaceFolders = (config, projectName) => {
   if (!usesWorkspaces(config)) return [];
   const paths = workspacePaths(config, projectName);
   return [...parentsOf(paths.workspace), ...parentsOf(instanceFolder(config)), paths.worktrees, paths.logs];
-};
-
-// WS-R6: the record's text; anything there but a file reads as no record at all ("" stops: not {"path": …}).
-const readInstanceRecord = (accounts) => {
-  const observed = observePath(INSTANCE_RECORD, accounts);
-  if (observed.exists && observed.kind !== "file") return "";
-  return readFileText(INSTANCE_RECORD);
 };
 
 const observeProject = (config, projectName) => {
