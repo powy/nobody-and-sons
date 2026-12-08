@@ -51,6 +51,13 @@ const workspaceFolders = (config, projectName) => {
   return [...parentsOf(paths.workspace), ...parentsOf(instanceFolder(config)), paths.worktrees, paths.logs];
 };
 
+// WS-R6: the record's text; anything there but a file reads as no record at all ("" stops: not {"path": …}).
+const readInstanceRecord = (accounts) => {
+  const observed = observePath(INSTANCE_RECORD, accounts);
+  if (observed.exists && observed.kind !== "file") return "";
+  return readFileText(INSTANCE_RECORD);
+};
+
 const observeProject = (config, projectName) => {
   const accounts = readAccounts();
   const tokens = projectPaths(config.root, projectName);
@@ -77,7 +84,7 @@ const observeProject = (config, projectName) => {
     hookContent: readFileText(`${paths.mailbox}/hooks/pre-receive`),
     gitConfig: observed[paths.mailbox].exists ? readGitConfig(paths.mailbox) : new Map(),
     mainFetched: hasMainRef(observePath(`${paths.mailbox}/refs/heads/main`, accounts).exists === true, readFileText(`${paths.mailbox}/packed-refs`)),
-    instanceRecord: usesWorkspaces(config) ? readFileText(INSTANCE_RECORD) : null,
+    instanceRecord: usesWorkspaces(config) ? readInstanceRecord(accounts) : null,
   };
 };
 

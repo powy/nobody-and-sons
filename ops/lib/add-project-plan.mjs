@@ -93,7 +93,7 @@ const planBareRepo = (project, bareRepo, facts, rootMakesFolder = false) => {
   const observed = facts.paths[bareRepo] ?? { exists: false };
   if (!observed.exists && !observed.unreadable) return planNewBareRepo(bareRepo, hooks, hook, project, rootMakesFolder);
   if (observed.unreadable) return { ...emptyPlan(), notes: [`${bareRepo}: cannot be checked without root`] };
-  if (observed.kind !== "dir" || !facts.paths[`${bareRepo}/config`]?.exists) return { ...emptyPlan(), stops: [`${bareRepo} exists but is not a bare Git repo (an empty folder left by an interrupted run: remove it, then run again)`] };
+  if (observed.kind !== "dir" || !facts.paths[`${bareRepo}/config`]?.exists) return { ...emptyPlan(), stops: [`${bareRepo} exists but is not a bare Git repo${rootMakesFolder ? " (an empty folder left by an interrupted run: remove it, then run again)" : ""}`] };
   const gitConfig = facts.gitConfig
     ? { ...emptyPlan(), actions: planGitConfig(bareRepo, facts.gitConfig, project) }
     : { ...emptyPlan(), notes: [`${bareRepo}/config: cannot be checked without root`] };
@@ -128,13 +128,13 @@ const manualTokenSteps = (project, paths) => [
     ` same for ${paths.backupToken}`,
 ];
 
-const planTokensAndFetch = (project, root, facts) => {
-  const paths = projectPaths(root, project.name);
+const planTokensAndFetch = (project, root, bareRepo, facts) => {
+  const paths = projectPaths(root, project.name); // the token files: the same in both layouts
   const projectToken = tokenState(facts.paths[paths.projectToken]);
   const backupToken = tokenState(facts.paths[paths.backupToken]);
   const status = `Tokens: ${paths.projectToken} ${projectToken.text}, ${paths.backupToken} ${backupToken.text}`;
   const steps = projectToken.usable && backupToken.usable ? [] : manualTokenSteps(project, paths);
-  const fetch = projectToken.usable && !facts.mainFetched ? [{ type: "fetchMain", repo: paths.bareRepo }] : [];
+  const fetch = projectToken.usable && !facts.mainFetched ? [{ type: "fetchMain", repo: bareRepo }] : [];
   const fetchNote = projectToken.usable ? [] : ["main is fetched from GitHub once the project token is in place: run add-project again then"];
   return { ...emptyPlan(), actions: fetch, notes: [status, ...steps, ...fetchNote] };
 };
@@ -182,7 +182,7 @@ export const planAddProject = (config, project, facts) => {
   if (!installed) return { ...emptyPlan(), stops: [`the factory is not installed on this host: run ops/install-host.mjs first`] };
   if (!usesWorkspaces(config)) {
     const paths = projectPaths(config.root, project.name);
-    return combinePlans(planBareRepo(project, paths.bareRepo, facts), planArchive(paths, facts), planTokensAndFetch(project, config.root, facts), clientNote(project, paths.bareRepo));
+    return combinePlans(planBareRepo(project, paths.bareRepo, facts), planArchive(paths, facts), planTokensAndFetch(project, config.root, paths.bareRepo, facts), clientNote(project, paths.bareRepo));
   }
   const paths = workspacePaths(config, project.name);
   const stops = trustStops(config, paths, facts);
@@ -193,7 +193,7 @@ export const planAddProject = (config, project, facts) => {
     workspace,
     planBareRepo(project, paths.mailbox, facts, true),
     planArchive({ archive: paths.logs, state: paths.state }, facts),
-    planTokensAndFetch(project, config.root, facts),
+    planTokensAndFetch(project, config.root, paths.mailbox, facts),
     clientNote(project, paths.mailbox),
   );
 };
