@@ -579,15 +579,17 @@ test("VM-R14: a repo already there: no step", () => {
 // VM-R15: the checkout and the director's folder trusted in advance (no folder-trust prompt at the first start).
 const probeWith = (lines) => `repo=no\norigin=\nhost=\nmise-config=no\nmise-missing=no\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${lines}`;
 
-test("VM-R15: the probe asks whether both folders are trusted in ~/.claude.json (required: yes, no or error)", async () => {
+test("VM-R15: the probe asks whether both folders are trusted in ~/.claude.json (required: yes, no or the kind of error)", async () => {
   const { trustCheckCommand } = await import("./vm-claude-settings.mjs");
   const script = probeScript({ project: "shop", hostAddress: "192.168.122.1" });
   assert.ok(script.includes(`echo "claude-trust=$(${trustCheckCommand("/home/agent/.claude.json", ["/home/agent/shop", "/home/agent/director/shop"])})"`), script);
   assert.equal(parseProbe(probeWith(settingsLines.replace("claude-trust=yes\n", ""))).ok, false, "required");
-  for (const answer of ["yes", "no", "error"]) {
+  for (const answer of ["yes", "no", "error-link", "error-read", "error-json", "error-projects", "error-entry"]) {
     assert.equal(parseProbe(probeWith(settingsLines.replace("claude-trust=yes", `claude-trust=${answer}`))).value.claudeTrust, answer);
   }
-  assert.equal(parseProbe(probeWith(settingsLines.replace("claude-trust=yes", "claude-trust=maybe"))).ok, false, "anything else refused");
+  for (const refused of ["maybe", "error", "error-other"]) {
+    assert.equal(parseProbe(probeWith(settingsLines.replace("claude-trust=yes", `claude-trust=${refused}`))).ok, false, `${refused} refused`);
+  }
 });
 
 test("VM-R15: not trusted yet: one step trusts the checkout and the director's folder, as agent, before Claude's check", async () => {
@@ -607,10 +609,84 @@ test("VM-R15: both already trusted: no step (a second run plans nothing)", () =>
   assert.ok(!types(planProvisionVm(config, facts)).includes("trustFolders"));
 });
 
-test("VM-R15: ~/.claude.json not JSON, unreadable or a link: no step, a note says to fix it by hand", () => {
-  const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, claudeTrust: "error" } });
+test("VM-R15 (user, 2026-12-08): a broken ~/.claude.json is never rewritten: a clear warning says the trust prompt may appear and how to fix the file by hand", async () => {
+  const fixes = {
+    "error-link": /is a link.*replace it with a plain file.*chmod 600/,
+    "error-read": /can't be read.*owner and mode/,
+    "error-json": /isn't a JSON object.*repair it.*mv ~\/\.claude\.json/,
+    "error-projects": /"projects".*isn't an object.*make it \{\}/,
+    "error-entry": /entry under "projects".*isn't an object.*make that entry \{\}/,
+  };
+  const { TRUST_ANSWERS } = await import("./vm-claude-settings.mjs");
+  // Every fault the probe can report has its warning: a new one without it would stall a director silently.
+  assert.deepEqual(Object.keys(fixes), TRUST_ANSWERS.filter((answer) => answer.startsWith("error-")));
+  for (const answer of ["yes", "no"]) {
+    const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, claudeTrust: answer } });
+    assert.ok(!plan.notes.some((note) => note.includes(".claude.json")), answer);
+  }
+  for (const [answer, fix] of Object.entries(fixes)) {
+    const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, claudeTrust: answer } });
+    assert.deepEqual(plan.stops, [], answer);
+    assert.ok(types(plan).includes("checkClaude"), answer);
+    assert.ok(!types(plan).includes("trustFolders"), answer);
+    const warning = plan.notes.find((note) => note.includes(".claude.json"));
+    assert.ok(warning, answer);
+    assert.match(warning, /^Warning: ~\/\.claude\.json in nbs-shop /, answer);
+    assert.match(warning, /folder-trust prompt/, answer);
+    assert.match(warning, /\/home\/agent\/shop/, answer);
+    assert.match(warning, /stall/, answer);
+    assert.match(warning, /as agent/, answer);
+    assert.match(warning, fix, answer);
+    assert.match(warning, /run provision-vm again/, answer);
+  }
+});
+
+// ---- WS-R7, WS-R10, WS-S3a: with workspaces.root, the VM's origin is its mailbox ----
+const moved = { ...config, workspacesRoot: "/home/me/work" };
+const newUrl = "nbs-host:/home/me/work/shop-ws/development-buffer.git";
+
+test("WS-R7, WS-S3a: with the setting, the clone comes from the mailbox", () => {
+  const plan = planProvisionVm(moved, facts);
+  assert.equal(plan.actions.find((action) => action.type === "cloneRepo").url, newUrl);
+});
+
+test("WS-R10, WS-S3a: an origin that is exactly the project's old-layout URL is set to the mailbox, shown in the plan", () => {
+  const plan = planProvisionVm(moved, { ...facts, probe: { ...freshVm, repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "ssh-ed25519 AAAAC3NzaHostKey", kit: true } });
   assert.deepEqual(plan.stops, []);
-  assert.ok(types(plan).includes("checkClaude"));
-  assert.ok(!types(plan).includes("trustFolders"));
-  assert.match(plan.notes.join("\n"), /~\/\.claude\.json.*nbs-shop/);
+  const set = plan.actions.find((action) => action.type === "setOrigin");
+  assert.equal(set.url, newUrl);
+  assert.equal(set.script, `cd '/home/agent/shop' && git remote set-url origin '${newUrl}'`);
+  assert.ok(types(plan).indexOf("setOrigin") === 0);
+});
+
+test("WS-R10, WS-S3a: any other origin is still never touched; an origin already on the mailbox plans nothing for it", () => {
+  const other = planProvisionVm(moved, { ...facts, probe: { ...freshVm, repo: true, origin: "nbs-host:/srv/nbs/blog.git" } });
+  assert.deepEqual(other.actions, []);
+  assert.ok(other.stops.length > 0);
+  const done = planProvisionVm(moved, { ...facts, probe: { ...freshVm, repo: true, origin: newUrl, hostKey: "", kit: true } });
+  assert.deepEqual(types(done), ["checkClaude"]);
+});
+
+test("WS-R10, WS-S3a: without the setting, the old-layout URL is today's and nothing is rewritten", () => {
+  const plan = planProvisionVm(config, { ...facts, probe: { ...freshVm, repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "", kit: true } });
+  assert.deepEqual(types(plan), ["checkClaude"]);
+});
+
+test("WS-R10, WS-S3a: only the exact old-layout URL is rewritten: near-misses stop with the usual message", () => {
+  for (const origin of ["nbs-host:/srv/nbs/shop.git/", "nbs-host:/srv/nbs//shop.git", "nbs-host:/srv/nbs/shop", "other:/srv/nbs/shop.git"]) {
+    const plan = planProvisionVm(moved, { ...facts, probe: { ...freshVm, repo: true, origin } });
+    assert.deepEqual(plan.actions, [], origin);
+    assert.match(plan.stops.join("\n"), new RegExp(`not ${newUrl.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}: move it away by hand`), origin);
+  }
+});
+
+test("WS-R10, WS-S3a: the origin's change is described in the printed plan with both URLs", () => {
+  const plan = planProvisionVm(moved, { ...facts, probe: { ...freshVm, repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "ssh-ed25519 AAAAC3NzaHostKey", kit: true } });
+  const text = describeAction(plan.actions.find((action) => action.type === "setOrigin"));
+  assert.match(text, /nbs-host:\/srv\/nbs\/shop\.git/);
+  assert.match(text, /development-buffer\.git/);
+});
+
+test("WS-R3, WS-S3a: with the setting, the images' pool is not read: its error doesn't stop provision-vm", () => {
+  assert.deepEqual(planProvisionVm(moved, { ...facts, poolError: "not found or not readable" }).stops, []);
 });

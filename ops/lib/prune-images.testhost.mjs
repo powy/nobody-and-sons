@@ -3,7 +3,7 @@
 // (it waits at "no bootable device": enough for QEMU to hold its disk), in a scratch folder inside the copy's pool.
 // Prerequisites: the nbs dev VM after provision-vm with testHost (/etc/nbs/test-host), libvirt's pool `default`
 // active (the host copy's chain defines it), about 300 MiB of free memory.
-// Run: node --test "ops/**/*.testhost.mjs"
+// Run: node --test --test-concurrency=1 "ops/**/*.testhost.mjs"
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
