@@ -47,3 +47,10 @@ test("DIR-R2: the report says go, or each limit that holds and when it frees", (
   assert.match(text, /5-hour window: 81 % used, limit 80 %, frees at 2026-12-09T03:00:00Z/);
   assert.match(gateReport({ go: false, holds: [{ limit: "no-data" }] }, undefined), /no quota data/);
 });
+
+test("DIR-R2: a 5-hour window not reported is said so in the report, never as 0 %", () => {
+  const weekOnly = { ...quota, fiveHour: { usedPercent: 0, resetsAt: Date.parse("2026-12-09T00:58:00Z") / 1000, reported: false } };
+  const text = gateReport({ go: true, holds: [], weeklyPacePercent: 36 }, weekOnly);
+  assert.match(text, /5-hour window not reported/);
+  assert.doesNotMatch(text, /5-hour window 0 %/);
+});

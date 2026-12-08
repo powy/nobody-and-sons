@@ -189,7 +189,8 @@ test("DIR-R2: a window whose reset has passed counts from zero: its old numbers 
   assert.equal(decision.go, true);
 });
 
-// Seen since 2026-12-08 06:05 UTC: with no 5-hour window open, the event carries the weekly window alone.
+// Seen since 2026-12-08 06:05 UTC: the event carries the weekly window alone, though a 5-hour window was still open
+// (05:02's event gave it until 08:30): the 5-hour window is not reported.
 const weekOnly = (seven, status = "allowed") => ({
   status,
   resetsAt: 1797278400,
@@ -197,17 +198,17 @@ const weekOnly = (seven, status = "allowed") => ({
   unifiedWindows: { seven_day: { utilization: seven, resetsAt: 1797278400, status } },
 });
 
-test("DIR-R2: an event with the weekly window alone is read: no 5-hour window open, 0 % used, its reset already passed", () => {
+test("DIR-R2: an event with the weekly window alone is read: the 5-hour window marked not reported (0 %, its reset passed)", () => {
   const found = lastRateLimitEvent(line(weekOnly(0.07), "2026-12-08T06:23:05.895Z"), new Date());
   assert.deepEqual(found, {
     status: "allowed",
-    fiveHour: { usedPercent: 0, resetsAt: Math.floor(Date.parse("2026-12-08T06:23:05.895Z") / 1000), status: "allowed" },
+    fiveHour: { usedPercent: 0, resetsAt: Math.floor(Date.parse("2026-12-08T06:23:05.895Z") / 1000), status: "allowed", reported: false },
     week: { usedPercent: 7, resetsAt: 1797278400, status: "allowed" },
     observedAt: new Date("2026-12-08T06:23:05.895Z"),
   });
 });
 
-test("DIR-R2: an event with the weekly window alone still lets the weekly limits decide", () => {
+test("DIR-R2: with the 5-hour window not reported, the weekly limits still decide", () => {
   const now = new Date("2026-12-08T06:30:00Z");
   const read = (seven, status) => lastRateLimitEvent(line(weekOnly(seven, status), "2026-12-08T06:23:05.895Z"), now);
   const settings = { ...DEFAULT_SETTINGS, quota: { ...DEFAULT_SETTINGS.quota, weeklyPacePercentPerDay: 100 } };
@@ -220,4 +221,21 @@ test("DIR-R2: an event with the weekly window alone still lets the weekly limits
 test("DIR-R2: an event with the 5-hour window alone still gives nothing (the week can't be judged)", () => {
   const fiveOnly = { status: "allowed", unifiedWindows: { five_hour: { utilization: 0.1, resetsAt: 1796718600 } } };
   assert.equal(lastRateLimitEvent(line(fiveOnly, "2026-12-08T06:23:05.895Z"), new Date()), undefined);
+});
+
+test("DIR-R2: with the 5-hour window not reported, a refusing overall status holds until the weekly reset", () => {
+  const now = new Date("2026-12-08T06:30:00Z");
+  const info = { ...weekOnly(0.1), status: "rejected" };
+  const decision = gateDecision(DEFAULT_SETTINGS, lastRateLimitEvent(line(info, "2026-12-08T06:23:05.895Z"), now), now);
+  assert.equal(decision.go, false);
+  assert.deepEqual(decision.holds.filter((hold) => hold.limit === "subscription"), [{ limit: "subscription", status: "rejected", freesAt: new Date(1797278400 * 1000) }]);
+});
+
+test("DIR-R2: a week-only event without written_at takes the file's time, and the newest event wins over an older full one", () => {
+  const fileTime = new Date("2026-12-08T06:25:00Z");
+  const text = [line(info(0.3, 0.2), "2026-12-08T05:00:00.000Z"), line(weekOnly(0.07))].join("\n");
+  const found = lastRateLimitEvent(text, fileTime);
+  assert.deepEqual(found.observedAt, fileTime);
+  assert.equal(found.fiveHour.reported, false);
+  assert.ok(found.fiveHour.resetsAt <= fileTime.getTime() / 1000);
 });
