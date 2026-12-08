@@ -54,3 +54,9 @@ test("DIR-R2: a 5-hour window not reported is said so in the report, never as 0 
   assert.match(text, /5-hour window not reported/);
   assert.doesNotMatch(text, /5-hour window 0 %/);
 });
+
+test("DIR-R13, DIR-D22: the status file marks a 5-hour window not reported", () => {
+  const weekOnly = { ...quota, fiveHour: { usedPercent: 0, resetsAt: Date.parse("2026-12-09T00:58:00Z") / 1000, reported: false } };
+  assert.equal(gateStatus({ go: true, holds: [], weeklyPacePercent: 36 }, weekOnly, now).quota.fiveHour.reported, false);
+  assert.equal("reported" in gateStatus({ go: true, holds: [], weeklyPacePercent: 36 }, quota, now).quota.fiveHour, false);
+});

@@ -15,7 +15,7 @@ export const gateStatus = (decision, quota, now) => ({
   quota: quota
     ? {
         observedAt: iso(quota.observedAt),
-        fiveHour: { usedPercent: quota.fiveHour.usedPercent, resetsAt: isoSeconds(quota.fiveHour.resetsAt) },
+        fiveHour: { usedPercent: quota.fiveHour.usedPercent, resetsAt: isoSeconds(quota.fiveHour.resetsAt), ...(quota.fiveHour.reported === false ? { reported: false } : {}) },
         week: { usedPercent: quota.week.usedPercent, resetsAt: isoSeconds(quota.week.resetsAt), pacePercent: decision.weeklyPacePercent ?? null },
       }
     : null,
@@ -34,7 +34,7 @@ const holdLine = (hold) => {
 /** DIR-R2: what director-gate prints: `go`, or `wait` and each limit that holds. */
 export const gateReport = (decision, quota) => {
   const seen = quota
-    ? `quota at ${shortTime(quota.observedAt)}: 5-hour window ${round(quota.fiveHour.usedPercent)} %, week ${round(quota.week.usedPercent)} %` +
+    ? `quota at ${shortTime(quota.observedAt)}: 5-hour window ${quota.fiveHour.reported === false ? "not reported" : `${round(quota.fiveHour.usedPercent)} %`}, week ${round(quota.week.usedPercent)} %` +
       (decision.weeklyPacePercent === undefined ? "" : ` (pace ${round(decision.weeklyPacePercent)} %)`)
     : "quota: no data";
   return decision.go ? `go\n${seen}\n` : `wait\n${decision.holds.map(holdLine).join("\n")}\n${seen}\n`;
