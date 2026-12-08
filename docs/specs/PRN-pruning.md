@@ -80,7 +80,7 @@ Feature flag: none (nothing runs on a schedule until PRN-S7's timer; each slice 
 | PRN-S3 | Removed VMs reported | PRN-R1 (removedVms), R6, R7 | Usable alone: reports only | | | done (`feat/prune-removed-vms`) |
 | PRN-S4 | The host copy's chain prunes before each run | PRN-R4 | Test code only | | | in progress (`test/prune-host-copy`) |
 | PRN-S5 | The hourly service records disk use | PRN-R8 | Read-only, within HRLY's hardening | | | done (`feat/hourly-disk-use`) |
-| PRN-S6 | The interface shows disk use and the last prune, and runs `prune` | PRN-R9 | Usable alone | | | todo |
+| PRN-S6 | The interface shows disk use and the last prune, and runs `prune` | PRN-R9 | Usable alone | | | in progress (`feat/ui-disks`) |
 | PRN-S7 | Scheduled pruning: a daily systemd user timer runs `prune`, installed by `nbs factory init\|update` with `loginctl enable-linger` once | PRN-R12 | Usable alone: prunes only by the keep rules | | | todo |
 | PRN-S8 | `nbs project remove <project> [--dry-run]`: the VM and its disk deleted, refused unless the mailbox holds every branch of the VM (the missing ones named) | PRN-R11 | Usable alone: run by hand, refuses on any missing branch | | | todo |
 
@@ -105,7 +105,7 @@ Bases: S1 on `feat/prune-base-images` (IMG-S6); S2 and S6 need the interface (`f
 | PRN-R5 | unit; integration (scratch state folder with a running marker) | |
 | PRN-R7, R8 | unit (report content); integration (written whole) | |
 | PRN-R8 | unit (folders, statfs, pool arguments, record); integration (written whole, failures, workspaces); test host (the service's pass, in its sandbox, records the copy's disks) | `ops/lib/disks-plan.test.mjs`, `ops/lib/hourly.integration.mjs`, `ops/lib/host-copy.testhost.mjs` |
-| PRN-R9 | unit (page content from given files) | |
+| PRN-R9 | unit (page content from given files); integration (prune's dry run from the page) | `ops/lib/ui-disks.test.mjs`, `ops/lib/ui-actions.integration.mjs` |
 | PRN-R11 | unit (plan and refusal from observed branches); test host (a VM with a branch missing from the mailbox refused, then removed once pushed) | |
 | PRN-R12 | unit (units and plan); test host (timer active, linger set once) | |
 
