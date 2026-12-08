@@ -127,7 +127,8 @@ step("LNX-R7: the Fedora VM boots from its own seed (2 GiB, host-passthrough) an
   }
   assert.ok(address, `${DOMAIN} has no address after 10 min`);
   // Exit 2: done with recoverable errors (deprecation warnings); the status line decides.
-  const cloudInit = inVm("cloud-init status --wait --long");
+  // --wait prints its progress dots on the status line: the status is read again, alone.
+  const cloudInit = inVm("cloud-init status --wait > /dev/null; cloud-init status --long");
   assert.ok([0, 2].includes(cloudInit.status) && /^status: done$/m.test(cloudInit.stdout), `cloud-init in the Fedora VM\n${cloudInit.stdout}\n${cloudInit.stderr}`);
 }, { timeout: 20 * 60 * 1000 });
 
