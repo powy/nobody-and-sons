@@ -324,3 +324,9 @@ test("WS-D10, WS-S2b: worktrees/ of another user stops like the workspace; an ow
   assert.deepEqual(numeric.actions, []);
   assert.ok(numeric.stops.some((stop) => stop.includes("/home/me/work") && stop.includes("1001")));
 });
+
+test("WS-S2b: with the setting, main is fetched into the mailbox, never into the old layout's repo", () => {
+  const facts = freshMoved();
+  const plan = planAddProject(moved, shop, { ...facts, paths: { ...facts.paths, "/etc/nbs/tokens/shop-project": token, "/etc/nbs/tokens/shop-backup": token } });
+  assert.deepEqual(plan.actions.filter((action) => action.type === "fetchMain"), [{ type: "fetchMain", repo: mailbox }]);
+});
