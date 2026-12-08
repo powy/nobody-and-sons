@@ -160,3 +160,13 @@ test("WS-R5, WS-S3b: with the setting, only the state folder and each project's 
   ]);
   assert.match(hourlyServiceUnit(config, "192.168.122.0/24"), /^ProtectHome=yes$/m, "without the setting, as before");
 });
+
+test("WS-R5 (S3b review): with the setting, the workspaces root is an empty read-only tmpfs under the bound folders, in or outside /home", () => {
+  for (const workspacesRoot of ["/home/me/work", "/scald/work"]) {
+    const unit = hourlyServiceUnit({ hostName: "box", root: "/srv/x", workspacesRoot, libvirtPool: "nbs", projects: [{ name: "shop" }] }, "192.168.122.0/24").split("\n");
+    const tmpfs = unit.indexOf(`TemporaryFileSystem=${workspacesRoot}:ro`);
+    assert.ok(tmpfs > 0, workspacesRoot);
+    assert.ok(tmpfs < unit.findIndex((line) => line.startsWith("BindPaths=")), "before the bound folders");
+  }
+  assert.doesNotMatch(hourlyServiceUnit({ hostName: "box", root: "/srv/x" }, "192.168.122.0/24"), /TemporaryFileSystem=/, "without the setting, as before");
+});
