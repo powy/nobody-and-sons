@@ -93,6 +93,12 @@ const observeSsh = (accounts, network) => ({
   paths: Object.fromEntries([...new Set([...SSH_SERVER_DIRS, ...SSHD_SERVICE_DIRS])].map((path) => [path, observePath(path, accounts)])),
 });
 
+// A path's SELinux label (stat's %C), or null when it is missing or can't be read.
+const selinuxLabel = (path) => {
+  const result = spawnSync("stat", ["-c", "%C", "--", path], { cwd: "/", encoding: "utf8", env: toolEnvironment(), stdio: ["ignore", "pipe", "ignore"], timeout: 60 * 1000 });
+  return result.status === 0 ? result.stdout.trim() || null : null;
+};
+
 // LNX-R1: a unit's state as two booleans. Ubuntu's sshd.service is an alias of ssh.service: is-enabled says "alias"
 // (not enabled) and is-active gives ssh.service's state; harmless, since ssh.service comes first in the SSH units.
 const unitFacts = (unit) => {
@@ -289,7 +295,9 @@ const main = async () => {
     libvirtSockets: Object.fromEntries(LIBVIRT_SOCKETS.map((name) => [name, unitFacts(name)])),
     libvirtConfig: observeLibvirtConfig(network),
   };
-  const observed = { ...host, ssh: { ...host.ssh, sshService: profile.sshService, sshInUse: profile.sshInUse, sshShared: profile.sshShared, sshSharedOnAll: profile.sshSharedOnAll }, packageManager: profile.packageManager, ...libvirtFacts, libvirtPool: { ...observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun, ...instancePool(loaded.config) }), ...instanceTrust(loaded.config, accounts) } };
+  // LNX-R6: SELinux's mode, factory's .ssh label (null: missing or unread) and semanage, for the label sshd needs.
+  const factorySsh = { selinux: profile.selinux, label: selinuxLabel(parentOf(AUTHORIZED_KEYS)), semanage: Boolean(findCommand("semanage")) };
+  const observed = { ...host, factorySsh, ssh: { ...host.ssh, sshService: profile.sshService, sshInUse: profile.sshInUse, sshShared: profile.sshShared, sshSharedOnAll: profile.sshSharedOnAll }, packageManager: profile.packageManager, ...libvirtFacts, libvirtPool: { ...observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun, ...instancePool(loaded.config) }), ...instanceTrust(loaded.config, accounts) } };
   // HRLY-R8: each project's log key once factory exists; HRLY-R5: the hourly service after everything it needs.
   const plan = combinePlans(planInstallHost(loaded.config, observed), planLogKeys(loaded.config, accounts), planHourlyService(loaded.config, REPO_DIR, observeHourly(network)));
   console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}\n${hostProfileLine(profile)}`, plan));

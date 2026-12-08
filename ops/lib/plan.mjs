@@ -60,6 +60,9 @@ export const planRootTextFile = (path, content, observedText) => {
 // A long list (the first prune of months of run logs) shows its first names and its last; the report has them all.
 const namesShown = (names) => (names.length <= 6 ? names.join(", ") : `${names.slice(0, 3).join(", ")}, … ${names.length - 4} more …, ${names.at(-1)}`);
 
+// What each SELinux label is for, in labelFolder's line.
+const LABEL_PURPOSE = { virt_image_t: "for VM disks ", ssh_home_t: "for sshd (factory's keys) " };
+
 export const describeAction = (action) => {
   switch (action.type) {
     case "installPackages":
@@ -87,7 +90,7 @@ export const describeAction = (action) => {
     case "checkCopy":
       return `check ${action.to} against ${action.from} (kinds, sizes, owners, modes${action.git ? "; git fsck as factory" : ""})`;
     case "labelFolder":
-      return `label ${action.path} for VM disks (SELinux): semanage fcontext -a -t ${action.seType} '${fcontextSpec(action.path)}'; restorecon -R ${action.path}`;
+      return `label ${action.path} ${LABEL_PURPOSE[action.seType] ?? ""}(SELinux): semanage fcontext -a -t ${action.seType} '${fcontextSpec(action.path)}'; restorecon -R ${action.path}`;
     case "definePool":
       return `define libvirt pool ${action.name}: virsh pool-define-as ${action.name} dir --target ${action.target}`;
     case "startPool":

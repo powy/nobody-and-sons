@@ -122,9 +122,34 @@ const configRemovedStops = (facts) =>
         .filter((kind) => facts.libvirtConfig?.[kind] === "missing" && facts.libvirtConfig.packages?.[kind])
         .map((kind) => `libvirt's ${kind === "network" ? "default network" : "clean-traffic filter"} is missing although ${CONFIG_PACKAGES[kind]} is installed (removed by hand?): ${REMOVED_FIX[kind]}, then run again`);
 
+// LNX-R6: where SELinux enforces, sshd reads factory's .ssh only labelled ssh_home_t (persisting: semanage fcontext,
+// then restorecon). "label" to do, "semanage" missing first, "unknown" mode, or "none".
+const SSH_HOME = "ssh_home_t";
+const SEMANAGE_PACKAGE = "policycoreutils-python-utils";
+const factorySshNeeds = (facts) => {
+  const observed = facts.factorySsh;
+  if (!observed) return "none";
+  if (observed.selinux === "unknown") return "unknown";
+  if (observed.selinux !== "enforcing" || observed.label?.split(":")[2] === SSH_HOME) return "none";
+  return observed.semanage ? "label" : "semanage";
+};
+
+const planFactorySshLabel = (facts) => {
+  const needs = factorySshNeeds(facts);
+  const path = parentOf(AUTHORIZED_KEYS);
+  if (needs === "unknown") return { ...emptyPlan(), stops: [`SELinux's mode can't be read (/sys/fs/selinux/enforce): run install-host as root (LNX-R6)`] };
+  if (needs === "semanage" && managerOf(facts) === "rpm-ostree")
+    return { ...emptyPlan(), stops: [`SELinux is enforcing and ${path} needs the label ${SSH_HOME}: this system is image-based (rpm-ostree): install semanage with \`sudo rpm-ostree install ${SEMANAGE_PACKAGE}\`, reboot, then run install-host again`] };
+  if (needs === "semanage" && managerOf(facts) !== "dnf")
+    return { ...emptyPlan(), stops: [`SELinux is enforcing and ${path} needs the label ${SSH_HOME}: install semanage (package ${SEMANAGE_PACKAGE}), then run again`] };
+  if (needs === "none") return emptyPlan();
+  return { ...emptyPlan(), actions: [{ type: "labelFolder", path, seType: SSH_HOME }] };
+};
+
 const planPrerequisites = (facts) => {
   const missing = requiredCommands(facts.arch).filter(({ command }) => !found(facts.commands, command));
-  const config = missingConfig(facts).map((kind) => CONFIG_PACKAGES[kind]);
+  // dnf brings Fedora's libvirt config packages (LNX-S4b) and semanage (LNX-R6) in the same install.
+  const config = [...missingConfig(facts).map((kind) => CONFIG_PACKAGES[kind]), ...(factorySshNeeds(facts) === "semanage" && managerOf(facts) === "dnf" ? [SEMANAGE_PACKAGE] : [])];
   if (!missing.length && !config.length) return emptyPlan();
   if (!missing.length) return { ...emptyPlan(), actions: [{ type: "installPackages", manager: "dnf", packages: config }] };
   const manager = managerOf(facts);
@@ -279,6 +304,8 @@ export const planInstallHost = (config, facts) => {
     ...(usesWorkspaces(config) ? [] : [planRootFolder(config.root, facts)]),
     planAuthorizedKeys(facts),
     ...managedPaths(config).map((desired) => planPath(desired, facts.paths[desired.path] ?? { exists: false })),
+    // LNX-R6: labelled once managedPaths has made factory's .ssh.
+    planFactorySshLabel(facts),
     planGateCommands(facts),
     planSshServer({ ...facts.ssh, debianFamily: isDebianFamily(facts.osRelease), packageManager: managerOf(facts) }),
     planUserGroup(facts),
