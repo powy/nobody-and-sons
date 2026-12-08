@@ -296,7 +296,7 @@ const main = async () => {
     libvirtConfig: observeLibvirtConfig(network),
   };
   // LNX-R6: SELinux's mode, factory's .ssh label (null: missing or unread) and semanage, for the label sshd needs.
-  const factorySsh = { selinux: profile.selinux, label: selinuxLabel(parentOf(AUTHORIZED_KEYS)), semanage: Boolean(findCommand("semanage")) };
+  const factorySsh = { selinux: profile.selinux, label: selinuxLabel(parentOf(AUTHORIZED_KEYS)), keysLabel: selinuxLabel(AUTHORIZED_KEYS), semanage: Boolean(findCommand("semanage")) };
   const observed = { ...host, factorySsh, ssh: { ...host.ssh, sshService: profile.sshService, sshInUse: profile.sshInUse, sshShared: profile.sshShared, sshSharedOnAll: profile.sshSharedOnAll }, packageManager: profile.packageManager, ...libvirtFacts, libvirtPool: { ...observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun, ...instancePool(loaded.config) }), ...instanceTrust(loaded.config, accounts) } };
   // HRLY-R8: each project's log key once factory exists; HRLY-R5: the hourly service after everything it needs.
   const plan = combinePlans(planInstallHost(loaded.config, observed), planLogKeys(loaded.config, accounts), planHourlyService(loaded.config, REPO_DIR, observeHourly(network)));

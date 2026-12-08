@@ -130,7 +130,9 @@ const factorySshNeeds = (facts) => {
   const observed = facts.factorySsh;
   if (!observed) return "none";
   if (observed.selinux === "unknown") return "unknown";
-  if (observed.selinux !== "enforcing" || observed.label?.split(":")[2] === SSH_HOME) return "none";
+  // The folder and authorized_keys (when it exists): a chcon without -R leaves the file var_lib_t (LNX-S6 review).
+  const labelled = [observed.label, ...(observed.keysLabel ? [observed.keysLabel] : [])].every((label) => label?.split(":")[2] === SSH_HOME);
+  if (observed.selinux !== "enforcing" || labelled) return "none";
   return observed.semanage ? "label" : "semanage";
 };
 
@@ -159,7 +161,7 @@ const planPrerequisites = (facts) => {
   if (manager === "apt-get" || manager === "dnf") return { ...emptyPlan(), actions: [{ type: "installPackages", manager, packages: [...packages, ...config] }] };
   // LNX-D2: an image-based system is never layered nor rebooted by the factory: the user does it.
   if (manager === "rpm-ostree") {
-    return { ...emptyPlan(), stops: [`missing commands: ${commands}. This system is image-based (rpm-ostree): install them with \`sudo rpm-ostree install ${packages.join(" ")}\`, reboot, then run install-host again`] };
+    return { ...emptyPlan(), stops: [`missing commands: ${commands}. This system is image-based (rpm-ostree): install them with \`sudo rpm-ostree install ${[...packages, ...(factorySshNeeds(facts) === "semanage" ? [SEMANAGE_PACKAGE] : [])].join(" ")}\`, reboot, then run install-host again`] };
   }
   return { ...emptyPlan(), stops: [`missing commands: ${commands}. Install them (Debian names: ${packages.join(" ")}) and run again`] };
 };

@@ -663,3 +663,16 @@ test("LNX-R6, LNX-D2: on rpm-ostree, missing semanage gives the rpm-ostree line,
   assert.match(plan.stops.join("\n"), /needs the label ssh_home_t: .*sudo rpm-ostree install policycoreutils-python-utils.*reboot, then run install-host again/);
   assert.deepEqual(labelActions(plan), []);
 });
+
+// Added after the LNX-S6 risk review (new tests; the approved ones are unchanged).
+test("LNX-S6 review: authorized_keys not ssh_home_t (a chcon without -R) is labelled too", () => {
+  const plan = planInstallHost(config, fedoraHost({ factorySsh: sshLabel({ label: "system_u:object_r:ssh_home_t:s0", keysLabel: "system_u:object_r:var_lib_t:s0" }) }));
+  assert.deepEqual(labelActions(plan), [{ type: "labelFolder", path: FACTORY_SSH, seType: "ssh_home_t" }]);
+  const both = planInstallHost(config, fedoraHost({ factorySsh: sshLabel({ label: "system_u:object_r:ssh_home_t:s0", keysLabel: "system_u:object_r:ssh_home_t:s0" }) }));
+  assert.deepEqual(labelActions(both), []);
+});
+
+test("LNX-S6 review: on rpm-ostree, semanage's package joins the missing commands' line (one reboot)", () => {
+  const plan = planInstallHost(config, fedoraHost({ packageManager: "rpm-ostree", commands: { ...allCommands, xorriso: null }, factorySsh: sshLabel({ semanage: false }) }));
+  assert.match(plan.stops.join("\n"), /sudo rpm-ostree install xorriso policycoreutils-python-utils`/);
+});
