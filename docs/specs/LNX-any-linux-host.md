@@ -119,7 +119,7 @@ Every host script was read.
 | ID | What | Requirements | Safe on main | Fedora check | Status |
 |---|---|---|---|---|---|
 | LNX-S1 | The host's facts read and shown in `install-host`'s plan | LNX-R1 | Usable alone: it only reads and reports | none yet | done (`feat/host-facts`) |
-| LNX-S2 | The Fedora test environment; its first check: the facts on Fedora | LNX-R7 (first part) | Usable alone: an opt-in test file | the facts | in review (`test/fedora-host`) |
+| LNX-S2 | The Fedora test environment; its first check: the facts on Fedora | LNX-R7 (first part) | Usable alone: an opt-in test file | the facts | done (`test/fedora-host`) |
 | LNX-S3 | Packages: the commands completed, `dnf` with Fedora's names, `rpm-ostree` stops with its line | LNX-R2 | Usable alone: Debian hosts get only the added commands | `install-host`'s packages through `dnf` | todo (LNX-D5) |
 | LNX-S4 | The firewall fail-closed with either daemon layout | LNX-R3 | Usable alone: `libvirtd` hosts unchanged | the unit required by `virtqemud` and `virtnetworkd` | todo (LNX-D5) |
 | LNX-S5 | The SSH server: an SSH server in use left alone on every family, and `sshd.service` hosts | LNX-R4, R5 | Usable alone: a host with `10-nbs.conf` is unchanged | `sshd -T`'s values, the unit's drop-in, a connection on the bridge address | todo (LNX-D5) |
