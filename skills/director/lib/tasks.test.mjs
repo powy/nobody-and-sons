@@ -181,3 +181,8 @@ test("DIR-S6: an attempt records the worktree it runs in, when it has one", () =
   const inCheckout = startAttempt(undefined, item("a"), { now: at("2026-12-08T02:00:00Z"), session: "s.jsonl", pid: 7, identity: {} });
   assert.equal("checkout" in inCheckout.attempts[0], false);
 });
+
+test("DIR-R6: a running item is never next, even when its areas aren't among the busy ones", () => {
+  const items = [item("a", { areas: ["src"] }), item("b", { areas: ["docs"] })];
+  assert.equal(nextItem(items, { a: task("a", "running") }, new Set(), []).item.id, "b");
+});

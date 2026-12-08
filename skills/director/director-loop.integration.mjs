@@ -939,6 +939,11 @@ test("DIR-S5 (review): a session leaving main's merge with conflicts unresolved:
 // DIR-S6: concurrent tasks (DIR-R6, DIR-D21).
 const worktree = (home, id) => join(home, "shop-tasks", id);
 const seen = (home) => (existsSync(join(home, "sessions.seen")) ? readFileSync(join(home, "sessions.seen"), "utf8").split("\n").filter(Boolean) : []);
+/** Waits until the sleeping stub sessions of these ids have written their half files (their trap is set). */
+const waitHalf = (home, ids, place = (id) => worktree(home, id)) => {
+  waitFor(() => ids.every((id) => existsSync(join(place(id), `half-${id}.txt`))), `the sessions of ${ids.join(", ")}`);
+  waitFor(() => seen(home).length >= ids.length, "their lines in sessions.seen");
+};
 const stopAll = (home) => {
   writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
   const result = run(home, "shop");
@@ -950,6 +955,7 @@ test("DIR-R6: two items with apart areas run at once, each in its own worktree o
   const home = makeHome("conc-two", { roadmap: "- a: First\n  - areas: src/a\n- b: Second\n  - areas: src/b\n", modes: ["sleep"], settings: { maxConcurrentTasks: 2 } });
   step(home);
   step(home);
+  waitHalf(home, ["a", "b"]);
   assert.equal(taskState(home, "a").state, "running");
   assert.equal(taskState(home, "b").state, "running");
   assert.deepEqual(seen(home), [`a feat/a feat/a ${worktree(home, "a")}`, `b feat/b feat/b ${worktree(home, "b")}`]);
@@ -969,6 +975,7 @@ test("DIR-R6: the maximum holds: a third item waits while two run", () => {
   step(home);
   step(home);
   step(home);
+  waitHalf(home, ["a", "b"]);
   assert.equal(taskState(home, "c"), undefined);
   assert.equal(sessionCount(home), 2);
   stopAll(home);
@@ -982,6 +989,7 @@ test("DIR-R6: an item overlapping a running one waits; a later one apart starts 
   assert.equal(taskState(home, "b"), undefined, "b overlaps a");
   assert.equal(taskState(home, "c").state, "running");
   assert.match(result.stdout, /1 waiting for a running task's areas/);
+  waitHalf(home, ["a", "c"]);
   stopAll(home);
 });
 
@@ -991,11 +999,12 @@ test("DIR-D21: an item without areas runs alone", () => {
   step(home);
   assert.equal(taskState(home, "a").state, "running");
   assert.equal(taskState(home, "b"), undefined);
+  waitHalf(home, ["a"]);
   stopAll(home);
 });
 
 test("DIR-R6: concurrent tasks done: each checked, pushed from its worktree, the worktree removed", () => {
-  const home = makeHome("conc-done", { roadmap: "- a: A\n  - areas: a\n- b: B\n  - areas: b\n", modes: ["done"], settings: { maxConcurrentTasks: 2 } });
+  const home = makeHome("conc-done", { roadmap: "- a: A\n  - areas: a\n- b: B\n  - areas: b\n", modes: ["done"], settings: { maxConcurrentTasks: 2, checkCommand: 'echo "$PWD $(git branch --show-current)" >> "$HOME/checked"' } });
   step(home);
   step(home);
   assert.equal(settle(home, "a").state, "done");
@@ -1003,6 +1012,8 @@ test("DIR-R6: concurrent tasks done: each checked, pushed from its worktree, the
   assert.deepEqual(mailboxBranches(home).sort(), ["feat/a", "feat/b", "main"]);
   assert.equal(existsSync(worktree(home, "a")) || existsSync(worktree(home, "b")), false);
   assert.match(git(join(home, "mailbox.git"), "log", "-1", "--format=%s", "feat/b"), /^feat: b$/);
+  const checked = readFileSync(join(home, "checked"), "utf8").split("\n").filter(Boolean).sort();
+  assert.deepEqual(checked, [`${worktree(home, "a")} feat/a`, `${worktree(home, "b")} feat/b`], "each check in its worktree, on its branch");
 });
 
 test("DIR-D21: the branch checked out in the checkout (an earlier run at 1): a clean checkout detached, the worktree made", () => {
@@ -1012,6 +1023,7 @@ test("DIR-D21: the branch checked out in the checkout (an earlier run at 1): a c
   assert.equal(git(shop(home), "branch", "--show-current"), "feat/a");
   writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ maxConcurrentTasks: 2 }));
   step(home);
+  waitFor(() => existsSync(join(worktree(home, "a"), "half-a.txt")) && seen(home).length === 2, "the second session");
   assert.equal(taskState(home, "a").state, "running");
   assert.equal(seen(home).at(-1), `a feat/a feat/a ${worktree(home, "a")}`);
   assert.equal(git(shop(home), "branch", "--show-current"), "", "detached");
@@ -1032,8 +1044,46 @@ test("DIR-R6: with the maximum at 1 (the default), a task still runs in the chec
   const home = makeHome("conc-one", { roadmap: "- a: A\n  - areas: a\n- b: B\n  - areas: b\n", modes: ["sleep"] });
   step(home);
   step(home);
+  waitHalf(home, ["a"], () => shop(home));
   assert.equal(taskState(home, "b"), undefined);
   assert.equal(seen(home)[0], `a feat/a feat/a ${shop(home)}`);
   assert.equal("checkout" in taskState(home, "a").attempts[0], false);
   stopAll(home);
+});
+
+test("DIR-R6, DIR-R2: the quota gate is asked before each start, also beside a running task", () => {
+  const home = makeHome("conc-gate", { roadmap: "- a: A\n  - areas: a\n- b: B\n  - areas: b\n", modes: ["sleep"], settings: { maxConcurrentTasks: 2 } });
+  step(home);
+  waitHalf(home, ["a"]);
+  writeFileSync(join(home, "event.json"), `${event("allowed", 0.95)}\n`);
+  const result = step(home);
+  assert.match(result.stdout, /b waits for the quota gate/);
+  assert.equal(taskState(home, "b"), undefined);
+  assert.equal(sessionCount(home), 1);
+  stopAll(home);
+});
+
+test("DIR-R5, DIR-R6: no fill beside a running task, even with keepGoing and room for more", () => {
+  const home = makeHome("conc-fill", { roadmap: "- a: A\n", modes: ["sleep"], settings: { maxConcurrentTasks: 2, keepGoing: true }, fills: ["fill"] });
+  step(home);
+  waitHalf(home, ["a"]);
+  const result = step(home);
+  step(home);
+  assert.match(result.stdout, /nothing left: .*1 running/);
+  assert.equal(fillCount(home), 0);
+  assert.ok(!seen(home).some((line) => line.startsWith("fill ")));
+  stopAll(home);
+});
+
+test("DIR-D21: the branch checked out in a dirty checkout: said, the task doesn't start, nothing touched", () => {
+  const home = makeHome("conc-dirtycheckout", { roadmap: "- a: A\n  - areas: a\n", modes: ["silent", "sleep"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "waiting");
+  writeFileSync(join(shop(home), "mine.txt"), "the user's");
+  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ maxConcurrentTasks: 2 }));
+  const result = step(home);
+  assert.match(result.stdout, /a: feat\/a is checked out in .*uncommitted/);
+  assert.equal(taskState(home, "a").state, "waiting");
+  assert.equal(git(shop(home), "branch", "--show-current"), "feat/a");
+  assert.ok(existsSync(join(shop(home), "mine.txt")));
 });
