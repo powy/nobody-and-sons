@@ -36,6 +36,8 @@ const installed = () => ({
   groups: [{ name: "factory", gid: 998, members: ["alice"] }],
   shells: ["/bin/sh", "/usr/bin/git-shell"],
   invokingUser: "alice",
+  // PRN-R12: linger already on for alice (install-host enabled it).
+  linger: true,
   paths: {
     ...Object.fromEntries([NODE_BASE_DESIRED, ...hostPaths(config.root)].map((desired) => [desired.path, observedAsDesired(desired)])),
     [release.bin]: { exists: true, kind: "file" },
@@ -422,4 +424,13 @@ test("WS-S4 (review): a pool nbs found elsewhere skips the instance folder's che
 
 test("PRM-S6, ADR-0015: install-host makes no token folder: factory holds no GitHub credential", () => {
   assert.equal(hostPaths("/srv/nbs").some((desired) => desired.path.startsWith("/etc/nbs/tokens")), false);
+});
+
+test("PRN-R12: install-host enables linger for the user who ran it through sudo, once, so the prune timer runs while logged out", () => {
+  const plan = planInstallHost(config, { ...installed(), linger: false });
+  assert.deepEqual(plan.actions, [{ type: "enableLinger", user: "alice" }]);
+  assert.match(describeAction(plan.actions[0]), /loginctl enable-linger alice/);
+  assert.deepEqual(planInstallHost(config, installed()).actions, [], "on already: nothing");
+  assert.equal(planInstallHost(config, { ...installed(), invokingUser: null, linger: null }).actions.some((action) => action.type === "enableLinger"), false, "no user to enable it for");
+  assert.equal(planInstallHost(config, { ...installed(), invokingUser: "root", linger: false }).actions.some((action) => action.type === "enableLinger"), false, "never for root");
 });

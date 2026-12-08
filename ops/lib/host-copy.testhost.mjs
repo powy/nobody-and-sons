@@ -17,7 +17,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { connect, createServer } from "node:net";
-import { homedir, hostname } from "node:os";
+import { homedir, hostname, userInfo } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "./config.mjs";
@@ -368,6 +368,18 @@ step("DEV-R7, DEV-Q7: the copy has a base image of the current image code: built
   const image = newestBaseImage(readdirSync(poolPath));
   assert.ok(image, "no base image in the pool after the build");
   assert.ok(existsSync(join(poolPath, image.replace(/\.qcow2$/, ".json"))), `${image}: no manifest`);
+});
+
+// PRN-R12: what nbs factory init|update leaves for pruning: linger on for the user, the daily timer enabled.
+step("PRN-R12: install-host enabled linger for the user; prune-timer installs the daily timer, enabled, and a second run plans nothing", () => {
+  const user = userInfo().username;
+  assert.ok(existsSync(`/var/lib/systemd/linger/${user}`), `no linger for ${user}`);
+  assertRan(asUser("prune-timer"), "prune-timer");
+  const enabled = spawnSync("systemctl", ["--user", "is-enabled", "nbs-prune.timer"], { encoding: "utf8", env: OWN_KEYS_ONLY });
+  assert.equal(enabled.stdout.trim(), "enabled", enabled.stderr);
+  const again = asUser("prune-timer", "--dry-run");
+  assertRan(again, "prune-timer --dry-run");
+  assert.match(again.stdout, /^Nothing to do\.$/m, again.stdout);
 });
 
 step("DEV-R7: create-vm creates the test project's VM from the newest base image, and it runs", async () => {
