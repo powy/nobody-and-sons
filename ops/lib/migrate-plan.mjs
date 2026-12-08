@@ -42,15 +42,14 @@ export const migrationStops = (config, facts) => {
 const HOLD = "hold the hourly timer";
 const CHECK = "check move-workspace";
 // The steps between the hold and install-host: a failure there leaves the timer held; at install-host, maybe (it starts
-// it at its end); a failed hold holds nothing.
+// it at its end), and at the hold itself (disable --now may have done half its work).
 const BEFORE_INSTALL = [CHECK, "move-workspace"];
 
 /**
  * WS-R10, WS-D14: the steps: the hourly timer held (between the moves and install-host the hourly pass would still run
- * the old engine), every project's move checked by a root dry run before the first move (a target with other content
+ * the old engine; disabled, not only stopped, so a reboot mid-migration doesn't start it), every project's move checked by a root dry run before the first move (a target with other content
  * or too little space stops before any change), each project's data moved, install-host (the state folder, the units,
  * the instance's pool; it starts the timer again, after rewriting the engine and units), the forced commands (WS-R7).
- * A timer that was stopped is not held.
  * @param {object} config parsed config
  * @param {{repoDir, userNode, factoryNode, host, dryRun, timerActive: boolean}} context
  */
@@ -62,9 +61,10 @@ export const migrationSteps = (config, { timerActive, ...context }) => {
     const real = step("move-workspace", [project]);
     return { name: CHECK, command: real.command, args: [...real.args, "--dry-run"] };
   };
-  const hold = context.dryRun ? { name: HOLD, skip: "a dry run leaves the timer as it is" } : { name: HOLD, command: "sudo", args: ["systemctl", "stop", HOURLY_TIMER] };
+  const hold = context.dryRun ? { name: HOLD, skip: "a dry run leaves the timer as it is" } : { name: HOLD, command: "sudo", args: ["systemctl", "disable", "--now", HOURLY_TIMER] };
   return [
-    ...(timerActive ? [hold] : []),
+    // A real run always holds (a disabled timer is unchanged); a dry run shows the hold only for a running timer.
+    ...(timerActive || !context.dryRun ? [hold] : []),
     ...config.projects.map((project) => check(project.name)),
     ...config.projects.map((project) => step("move-workspace", [project.name])),
     step("install-host"),
@@ -74,11 +74,12 @@ export const migrationSteps = (config, { timerActive, ...context }) => {
 
 /**
  * WS-R10: what the user must still do, after the steps' own output (pure).
- * @param {{ok: boolean, failed: string|null, held: boolean}} outcome failed: the step that failed; held: the run held the timer
+ * @param {{ok: boolean, failed: string|null, held: boolean}} outcome failed: the step that failed; held: the run held the
+ *   timer, or found it disabled (an earlier run's hold)
  */
 export const migrationReport = (config, { ok, failed, held }) => [
-  ...(!ok && held && BEFORE_INSTALL.includes(failed) ? [`The hourly timer is still held: once the migration is done (or given up), sudo systemctl start ${HOURLY_TIMER}`] : []),
-  ...(!ok && held && failed === "install-host" ? [`The hourly timer may still be held: check systemctl is-active ${HOURLY_TIMER} (sudo systemctl start ${HOURLY_TIMER} once the migration is done or given up)`] : []),
+  ...(!ok && held && BEFORE_INSTALL.includes(failed) ? [`The hourly timer is still held (disabled): the next run's install-host enables it again; to give the migration up, sudo systemctl enable --now ${HOURLY_TIMER}`] : []),
+  ...(!ok && held && [HOLD, "install-host"].includes(failed) ? [`The hourly timer may still be held: check systemctl is-enabled ${HOURLY_TIMER} (the next run's install-host enables it again; to give the migration up, sudo systemctl enable --now ${HOURLY_TIMER})`] : []),
   ...config.projects.map((project) => `Run node ops/provision-vm.mjs ${project.name} before its director resumes: until then the VM pushes to the old path, which the gate refuses`),
   `${config.root} is left (factory's), with any copy made across filesystems: remove it yourself once you no longer need it (raw logs are never deleted by a script)`,
   "Note: a copy left behind makes a later run stop once the new one has changed (a push, a log pull): remove it first",

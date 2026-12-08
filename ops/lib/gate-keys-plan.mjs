@@ -9,11 +9,16 @@ import { authorizedKeyLine, gateTarget } from "./vm-access-plan.mjs";
 // The key part of a line authorize-vm wrote: one ed25519 public key with at most one comment word (as VM-R4 checks).
 const ED25519_KEY = /^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( [A-Za-z0-9@._:-]+)?$/;
 
+/** Most bytes rewrite-gate-keys reads of authorized_keys (as factory): a longer file stops, never written back cut short. */
+export const KEYS_READ_MAX_BYTES = 256 * 1024;
+
 const parentOf = (path) => path.slice(0, path.lastIndexOf("/"));
 
 /** One line's fate: kept as it is, rewritten, or a stop (pure). */
 const rewriteLine = (config, raw) => {
   const line = raw.trim();
+  // A comment is kept as it is, as authorize-vm ignores it.
+  if (line.startsWith("#")) return { line: raw };
   const project = config.projects.find((candidate) => line.includes(`command="git-gate ${candidate.name} `));
   if (!project) return { line: raw };
   const mailbox = gateTarget(config, project.name);
@@ -32,7 +37,8 @@ const rewriteLine = (config, raw) => {
  * WS-R7: the rewrite of factory's authorized_keys, written whole and renamed into place (pure).
  * @param {object} config parsed config (with workspaces.root)
  * @param {{authorizedKeys: string|null|undefined, sshDir: object}} facts authorizedKeys null when missing,
- *   undefined when it can't be read (without root); sshDir, keysFile: observePath of factory's .ssh and authorized_keys
+ *   undefined when it can't be read (without root); sshDir, keysFile: observePath of factory's .ssh and authorized_keys;
+ *   keysTooLong: the file is longer than KEYS_READ_MAX_BYTES
  */
 export const planRewriteGateKeys = (config, facts) => {
   if (!usesWorkspaces(config)) return { ...emptyPlan(), stops: ["workspaces.root is not set in the host file: set it first (WS-R9), then run again"] };
@@ -40,6 +46,7 @@ export const planRewriteGateKeys = (config, facts) => {
     ...(facts.sshDir?.exists && facts.sshDir.kind !== "dir" ? [`${parentOf(AUTHORIZED_KEYS)} is not a folder (${facts.sshDir.kind}): check it by hand`] : []),
     // Root writes the file's content back: only into a plain file, never through a link factory put there.
     ...(facts.keysFile?.exists && facts.keysFile.kind !== "file" ? [`${AUTHORIZED_KEYS} is not a plain file (${facts.keysFile.kind}): check it by hand`] : []),
+    ...(facts.keysTooLong ? [`${AUTHORIZED_KEYS} is longer than ${KEYS_READ_MAX_BYTES} bytes: check it by hand`] : []),
     ...(facts.authorizedKeys === null ? [`${AUTHORIZED_KEYS} is missing: run install-host first`] : []),
     ...(facts.authorizedKeys === undefined || facts.sshDir?.unreadable ? [`${AUTHORIZED_KEYS} can't be read without root: run with sudo`] : []),
     // WS-R7: never write a line the gate would refuse.

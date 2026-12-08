@@ -9,8 +9,8 @@ import { hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
-import { planRewriteGateKeys } from "./lib/gate-keys-plan.mjs";
-import { applyPlan, isRoot, observePath, readAccounts, readFileText } from "./lib/host.mjs";
+import { KEYS_READ_MAX_BYTES, planRewriteGateKeys } from "./lib/gate-keys-plan.mjs";
+import { applyPlan, isRoot, observePath, readAccounts, runAsFactory } from "./lib/host.mjs";
 import { AUTHORIZED_KEYS, FACTORY_HOME } from "./lib/layout.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 
@@ -23,6 +23,20 @@ const parseCommandLine = (args) => {
     return { ok: true, host: values.host, dryRun: Boolean(values["dry-run"]), help: Boolean(values.help) };
   } catch (error) {
     return { ok: false, error: error.message };
+  }
+};
+
+/**
+ * factory's authorized_keys, read as factory (HRLY-F1: root never opens a file of factory's home through a link), one
+ * byte past the limit so a longer file is seen: {text}, {tooLong}, or {text: undefined} when it can't be read (not root).
+ */
+const readKeys = () => {
+  if (!isRoot()) return { text: undefined };
+  try {
+    const text = runAsFactory("head", ["-c", String(KEYS_READ_MAX_BYTES + 1), "--", AUTHORIZED_KEYS], { capture: true, quiet: true, timeoutMs: 30 * 1000 });
+    return Buffer.byteLength(text) > KEYS_READ_MAX_BYTES ? { text, tooLong: true } : { text };
+  } catch {
+    return { text: undefined };
   }
 };
 
@@ -39,7 +53,10 @@ const main = async () => {
     return 1;
   }
   const accounts = readAccounts();
-  const facts = { sshDir: observePath(`${FACTORY_HOME}/.ssh`, accounts), keysFile: observePath(AUTHORIZED_KEYS, accounts), authorizedKeys: readFileText(AUTHORIZED_KEYS) };
+  const facts = { sshDir: observePath(`${FACTORY_HOME}/.ssh`, accounts), keysFile: observePath(AUTHORIZED_KEYS, accounts) };
+  // A missing file is seen by the observation; only one that exists is read.
+  const keys = facts.keysFile.exists ? readKeys() : { text: null };
+  Object.assign(facts, { authorizedKeys: keys.text, keysTooLong: Boolean(keys.tooLong) });
   const plan = planRewriteGateKeys(loaded.config, facts);
   console.log(formatPlan(`rewrite-gate-keys: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
   if (plan.stops.length) return 1;

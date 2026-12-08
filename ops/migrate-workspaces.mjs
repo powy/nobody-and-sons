@@ -15,6 +15,7 @@ import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { SECURE_PATH } from "./lib/host.mjs";
 import { HOURLY_SERVICE, HOURLY_TIMER } from "./lib/hourly-units.mjs";
 import { LIBVIRT_URI, NODE_BIN } from "./lib/layout.mjs";
+import { domainState } from "./lib/libvirt.mjs";
 import { migrationReport, migrationSteps, migrationStops } from "./lib/migrate-plan.mjs";
 import { shellLine } from "./lib/nbs-steps.mjs";
 import { runSteps } from "./lib/nbs-run.mjs";
@@ -38,11 +39,7 @@ const parseCommandLine = (args) => {
 };
 
 /** A VM's state; null without such a VM; "unknown" when libvirt can't tell (fails closed). */
-const vmState = (project) => {
-  const result = spawnSync("virsh", ["--connect", LIBVIRT_URI, "domstate", vmName(project)], { encoding: "utf8", env: ENV });
-  if (result.status === 0) return result.stdout.trim();
-  return /failed to get domain|Domain not found/i.test(result.stderr ?? "") ? null : "unknown";
-};
+const vmState = (project) => domainState(vmName(project));
 
 /** The hourly pass: running in every state but inactive and failed (a oneshot is "activating"); null when unread. */
 const hourlyActive = () => {
@@ -57,13 +54,14 @@ const poolLock = (pool) => {
   if (xml.status !== 0) return /no storage pool|Storage pool not found/i.test(xml.stderr ?? "") ? null : "unknown";
   const folder = parsePoolPath(xml.stdout);
   if (!folder) return "unknown";
-  const path = `${folder}/${POOL_LOCK}`;
-  if (!existsSync(path)) return null;
+  let text;
   try {
-    return lockHolder(readFileSync(path, "utf8"), { bootId: bootId(), startTimeOf });
-  } catch {
-    return "unknown";
+    text = readFileSync(`${folder}/${POOL_LOCK}`, "utf8");
+  } catch (error) {
+    // Only a missing lock is free: a folder the user can't pass through is "unknown" (fails closed).
+    return error.code === "ENOENT" || error.code === "ENOTDIR" ? null : "unknown";
   }
+  return lockHolder(text, { bootId: bootId(), startTimeOf });
 };
 
 const timerActive = () => spawnSync("systemctl", ["is-active", "--quiet", HOURLY_TIMER], { env: ENV }).status === 0;
@@ -90,12 +88,13 @@ const main = async () => {
   }
   const active = timerActive();
   const steps = migrationSteps(config, { repoDir, userNode: process.execPath, factoryNode: existsSync(NODE_BIN) ? NODE_BIN : null, host: commandLine.host, dryRun: commandLine.dryRun, timerActive: active });
-  const held = active && !commandLine.dryRun;
+  // A real run always disables the timer (WS-D14): until install-host has run, it is held.
+  const held = !commandLine.dryRun;
   if (held) {
     // Ctrl-C reaches the step running in the foreground too; this line says what may be left held.
     for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
       process.once(signal, () => {
-        console.error(`\nInterrupted. The hourly timer may still be held: check systemctl is-active ${HOURLY_TIMER} (sudo systemctl start ${HOURLY_TIMER} once the migration is done or given up).`);
+        console.error(`\nInterrupted. The hourly timer may still be held: check systemctl is-enabled ${HOURLY_TIMER} (the next run's install-host enables it again; to give the migration up, sudo systemctl enable --now ${HOURLY_TIMER}).`);
         process.exit(130);
       });
     }

@@ -188,19 +188,25 @@ const appendLine = ({ path, line }) => {
   }
 };
 
-// HOST-F4, WS-R7: also used on factory's authorized_keys, in a folder factory owns: a leftover (or a planted link) at the
-// temporary path is removed (unlink never follows a link), and the new file is created, never opened through a link.
+// HOST-F4, HRLY-F1, WS-R7: a file factory owns (its authorized_keys) is written by factory itself: root never creates
+// or chowns anything in a folder factory could swap for a link between the plan and the write. Any other file: a
+// leftover (or a planted link) at the temporary path is removed (unlink never follows a link), the new file is created
+// (never opened through a link), given its owner and mode through that same descriptor, then renamed into place.
 const replaceFile = (action) => {
+  if (action.owner === FACTORY) return writeAsFactory(action);
   const temporary = `${action.path}.nbs-new`;
+  const accounts = readAccounts();
   rmSync(temporary, { force: true });
-  const descriptor = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, action.mode);
+  const descriptor = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try {
     writeFileSync(descriptor, action.content);
+    fchownSync(descriptor, accounts.uid(action.owner), accounts.gid(action.group));
+    fchmodSync(descriptor, action.mode); // after chown, which clears setuid/setgid bits
   } finally {
     closeSync(descriptor);
   }
-  setOwnerMode({ ...action, path: temporary });
   renameSync(temporary, action.path);
+  return undefined;
 };
 
 // HOST-R14: one virsh command on libvirt's system connection, its output shown.
