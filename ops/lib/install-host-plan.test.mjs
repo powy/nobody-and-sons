@@ -398,3 +398,24 @@ test("WS-R6, WS-S4 (arbiter): labelling an existing pool's images/ is a root act
   assert.match(plan.stops.join("\n"), /\/home\/me\/work is writable by others/);
   assert.equal(types(plan).includes("labelFolder"), false);
 });
+
+test("WS-S4 (review): the file-context rule escapes the path's regex characters (a dot in the workspaces root)", () => {
+  const dotted = "/home/me/my.work/nobody-and-sons-instance/images";
+  assert.equal(
+    describeAction({ type: "labelFolder", path: dotted, seType: "virt_image_t" }),
+    `label ${dotted} for VM disks (SELinux): semanage fcontext -a -t virt_image_t '/home/me/my\\.work/nobody-and-sons-instance/images(/.*)?'; restorecon -R ${dotted}`,
+  );
+});
+
+test("WS-S4 (review): a pool nbs defined on images/ whose folder is gone stops, saying what to do; nothing is labelled", () => {
+  const there = { exists: true, state: "running", persistent: true, autostart: true, target: instanceImages };
+  const plan = planInstallHost(movedPool, poolFacts({ pool: there, folder: { exists: false }, selinux: { enforcing: true, label: null }, semanage: true }));
+  assert.match(plan.stops.join("\n"), /libvirt pool nbs.*\/home\/me\/work\/nobody-and-sons-instance\/images.*missing/);
+  assert.equal(types(plan).includes("labelFolder"), false);
+});
+
+test("WS-S4 (review): a pool nbs found elsewhere skips the instance folder's checks: nothing is done there, nothing stops", () => {
+  const there = { exists: true, state: "running", persistent: true, autostart: true, target: "/data/pools/nbs" };
+  const plan = planInstallHost(movedPool, poolFacts({ pool: there, chain: { ...trustedChain(), "/home/me": dirOf("me", "me", 0o750) } }));
+  assert.deepEqual(plan.stops, []);
+});
