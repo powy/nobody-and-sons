@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { formatPlan } from "./plan.mjs";
 import { ENTRY_INCLUDE, entryFileName, hasOwnBlock, includeState, planSshEntry } from "./ssh-entry-plan.mjs";
 
 const ENTRY = "Host nbs-shop\n  HostName 192.0.2.10\n  User agent\n  UserKnownHostsFile /pool/nbs-shop.known_hosts\n  ForwardAgent no\n";
@@ -119,4 +120,10 @@ test("VM-R16: no address (the VM shut off, or no lease yet): nothing written, sa
 test("VM-R16: when the line is added, a note says dotfiles managing ~/.ssh/config may drop it", () => {
   const result = plan(observed());
   assert.match(result.notes.join("\n"), /dotfiles.*source/s);
+});
+
+test("VM-R16: the shared plan printer describes every action of the step (create-vm prints it)", () => {
+  const result = plan(observed({ configDir: { kind: "missing" } }));
+  const text = formatPlan("SSH entry", { stops: [], ...result });
+  for (const action of result.actions) assert.ok(text.includes(action.description), action.type);
 });
