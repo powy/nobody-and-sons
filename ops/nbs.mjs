@@ -9,7 +9,7 @@ import { existsSync } from "node:fs";
 import { hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
-import { NODE_BIN } from "./lib/layout.mjs";
+import { NODE_BIN, oldLayoutNote } from "./lib/layout.mjs";
 import { USAGE, baseImageDecision, declaredProject, factorySteps, parseCommandLine, projectFor, projectSteps, rootRefusal } from "./lib/nbs-plan.mjs";
 import { runSteps } from "./lib/nbs-run.mjs";
 import { formatCommand, shellLine, stepInvocation } from "./lib/nbs-steps.mjs";
@@ -335,7 +335,12 @@ const main = async () => {
     return 1;
   }
   const { dryRun, host } = commandLine;
-  if (commandLine.command === "ui") return serveUi(loaded.config, { port: commandLine.port, say, complain: (line) => console.error(line) });
+  if (commandLine.command === "ui") {
+    // WS-R9: a host that hasn't moved to the workspaces is told once.
+    const note = oldLayoutNote(loaded.config);
+    if (note) console.error(`Note: ${note}`);
+    return serveUi(loaded.config, { port: commandLine.port, say, complain: (line) => console.error(line) });
+  }
   if (["start", "stop", "director"].includes(commandLine.command)) {
     const found = declaredProject(loaded.config, commandLine.target);
     if (!found.ok) {

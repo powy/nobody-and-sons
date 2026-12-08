@@ -14,7 +14,7 @@ import { parsePoolPath } from "./lib/base-image-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { vmPaths } from "./lib/create-vm-plan.mjs";
 import { applyPlan, findCommand, quietly } from "./lib/host.mjs";
-import { oldLayoutNote, usesWorkspaces } from "./lib/layout.mjs";
+import { oldLayoutNote } from "./lib/layout.mjs";
 import { LIBVIRT_URI, domainAddress, tool, userKeyUsable, virsh } from "./lib/libvirt.mjs";
 import { REQUIRED_TOOLS, archiveOf, historyDir, planPullLogs, pullSources, runStamp } from "./lib/pull-logs-plan.mjs";
 import { formatPlan } from "./lib/plan.mjs";
@@ -90,7 +90,7 @@ const observe = (config, commandLine, stamp) => {
     knownHostsExists: poolPath ? existsSync(knownHostsFile) : false,
     poolError: poolPath ? null : "not found, not readable, or not a directory pool",
     userKeyUsable: userKeyUsable(USER_KEY, commands),
-    dest: { ...observeDest(destPath, Boolean(commandLine.dest)), workspace: usesWorkspaces(config) },
+    dest: observeDest(destPath, Boolean(commandLine.dest)),
     freeBytes: freeBytes(destPath),
     freeInodes: freeInodes(destPath),
     historyPath: historyDir(destPath, stamp),
