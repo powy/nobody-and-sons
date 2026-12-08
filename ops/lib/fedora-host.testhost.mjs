@@ -337,3 +337,47 @@ step("LNX-R3 on Fedora: with the rules broken, virtqemud and virtnetworkd don't 
   assert.equal(isActive("nbs-vm-firewall.service"), "active");
   assertRan(inVm("sudo ./node nbs/ops/vm-firewall.mjs"), "vm-firewall after the rules were put back");
 }, { timeout: 15 * MINUTE });
+
+// LNX-R4 on Fedora: the seed's drop-in shares sshd on purpose. Without it, sshd.service is in use, and install-host
+// stops without touching it. One shell moves the drop-in aside and back, so the test never loses its access.
+step("LNX-R4 on Fedora: without the sharing drop-in, sshd.service is in use and install-host stops", () => {
+  const run = inVm(
+    "sudo mv /etc/ssh/sshd_config.d/05-nbs-test.conf /root/05-nbs-test.conf && { sudo ./node nbs/ops/install-host.mjs --host nbs-nobody-and-sons --dry-run; sudo mv /root/05-nbs-test.conf /etc/ssh/sshd_config.d/05-nbs-test.conf; }",
+  );
+  assert.match(run.stdout, /SSH by sshd\.service \(in use\)/, run.stdout);
+  assert.match(run.stdout, /an SSH server is in use on this host \(sshd\.service\).*won't take it over/, run.stdout);
+  assertRan(inVm("test -f /etc/ssh/sshd_config.d/05-nbs-test.conf"), "the sharing drop-in is back");
+});
+
+// LNX-R5, LNX-D7: install-host's real run on Fedora, its dnf branch included (a package removed first), then the
+// VMs' SSH server on sshd.service: sshd -T's values, the unit's drop-in, a connection on the bridge address.
+step("LNX-R5, LNX-D7 on Fedora: install-host's real run sets sshd.service up for the VMs, and converges", () => {
+  assertRan(inVm("sudo dnf remove -y xorriso", { timeout: 10 * MINUTE }), "remove a package install-host must bring back");
+  const real = inVm("sudo ./node nbs/ops/install-host.mjs --host nbs-nobody-and-sons", { timeout: 30 * MINUTE });
+  assertRan(real, "install-host's real run");
+  assert.match(real.stdout, /install with dnf: xorriso/, real.stdout);
+  assertRan(inVm("command -v xorriso"), "xorriso installed by install-host");
+  const again = inVm("sudo ./node nbs/ops/install-host.mjs --host nbs-nobody-and-sons", { timeout: 30 * MINUTE });
+  assertRan(again, "install-host's second real run");
+  const last = dryRun();
+  assert.doesNotMatch(last.stdout, /Cannot continue|^\s+\d+\. /m, `install-host has more to do:\n${last.stdout}`);
+  const xml = inVm("sudo virsh --connect qemu:///system net-dumpxml default").stdout;
+  const bridge = /<ip address='([\d.]+)'/.exec(xml)?.[1];
+  assert.ok(bridge, xml);
+  const settings = inVm("sudo sshd -T");
+  assertRan(settings, "sshd -T");
+  assert.match(settings.stdout, new RegExp(`^listenaddress ${bridge.replaceAll(".", "\\.")}:22$`, "m"), settings.stdout);
+  assert.match(settings.stdout, /^allowusers factory$/m, settings.stdout);
+  assert.match(settings.stdout, /^passwordauthentication no$/m, settings.stdout);
+  const unit = inVm("systemctl show sshd.service -p After -p Restart -p RestartUSec -p StartLimitIntervalUSec").stdout;
+  assert.match(unit, /^After=.*virtnetworkd\.service/m, unit);
+  assert.match(unit, /^Restart=on-failure$/m, unit);
+  assert.match(unit, /^RestartUSec=5s$/m, unit);
+  assert.match(unit, /^StartLimitIntervalUSec=0$/m, unit);
+  assert.equal(inVm("systemctl is-enabled sshd.service").stdout.trim(), "enabled");
+  assert.equal(inVm("systemctl is-active sshd.service").stdout.trim(), "active");
+  assertRan(inVm(`ssh-keyscan -T 10 ${bridge}`), "sshd answers on the bridge address");
+  const login = inVm(`ssh -F /dev/null -o BatchMode=yes -o IdentityAgent=none -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null factory@${bridge} true`);
+  assert.notEqual(login.status, 0);
+  assert.match(login.stderr, /Permission denied \(publickey\)/, login.stderr);
+}, { timeout: 75 * MINUTE });
