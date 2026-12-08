@@ -1,6 +1,6 @@
 # Nobody & Sons
 
-A software factory with nobody in it. Coding agents work on your projects around the clock, each project in its own virtual machine. You review their branches when you choose, and merge what you accept.
+A family business with nobody in it. Coding agents work on your projects around the clock, each project in its own virtual machine. You review their branches when you choose, and merge what you accept.
 
 Short command: `nbs`. Status: being built; the order and what is still open are in [docs/todo.md](docs/todo.md).
 
