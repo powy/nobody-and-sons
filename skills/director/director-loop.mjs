@@ -241,11 +241,12 @@ const deliver = (paths, task, settings, judged, checkout = paths.checkout) => {
 };
 
 /** DIR-R11: ends the running attempt when it is over; returns the task as it now stands. */
-const settleRunning = (paths, task, settings, { now, stopRequested, dryRun }) => {
+// `signalled`: the tasks whose session got the stop's SIGINT this step: alive when the stop came, judged as such.
+const settleRunning = (paths, task, settings, { now, stopRequested, dryRun, signalled = new Set() }) => {
   const attempt = task.attempts.at(-1);
   const sessionPath = join(paths.sessions, attempt.session);
   const outcomePath = join(paths.tasks, `${task.id}.outcome.json`);
-  const alive = sessionAlive(attempt);
+  const alive = signalled.has(task.id) || sessionAlive(attempt);
   const judged = judgeAttempt({ task, now, alive, taskHours: settings.taskHours, quotaRefused: quotaRefused(sessionPath), stopRequested, outcomeText: readIfPresent(outcomePath) });
   if (judged === null) {
     console.log(`${task.id}: its session is running (attempt ${task.attempts.length}, since ${attempt.startedAt})`);
@@ -253,14 +254,21 @@ const settleRunning = (paths, task, settings, { now, stopRequested, dryRun }) =>
   }
   if (dryRun) {
     console.log(`(dry run) ${task.id}: would end its attempt as ${judged.result}: ${judged.reason}`);
-    return task;
+    return { ...task, wouldEnd: true };
   }
   if (alive) interrupt(attempt);
-  // S6: an attempt in a worktree ends there.
+  // S6: an attempt in a worktree ends there; a worktree gone (removed by hand) fails the attempt, no git run there.
   const checkout = attempt.checkout ?? paths.checkout;
-  commitLeftovers(checkout, task, judged.result);
-  const result = judged.result === "done" ? deliver(paths, task, settings, judged, checkout) : judged;
-  if (attempt.checkout) removeWorktree(paths.checkout, attempt.checkout);
+  const gone = attempt.checkout !== undefined && !existsSync(attempt.checkout);
+  // A worktree whose HEAD left the task's branch may hold commits only its HEAD's history knows: it is kept.
+  const offBranch = attempt.checkout !== undefined && !gone && git(checkout, "branch", "--show-current").out !== task.branch;
+  if (!gone) commitLeftovers(checkout, task, judged.result);
+  const result = gone ? { result: "failed", reason: `its worktree ${attempt.checkout} is gone` } : judged.result === "done" ? deliver(paths, task, settings, judged, checkout) : judged;
+  if (attempt.checkout && !gone) {
+    if (offBranch) console.log(`the worktree ${attempt.checkout} is kept: its session left ${task.branch} (HEAD elsewhere), commits may be there`);
+    else removeWorktree(paths.checkout, attempt.checkout);
+  }
+  if (gone) git(paths.checkout, "worktree", "prune");
   const ended = endAttempt(task, { now: new Date(), ...result }, settings.maxAttempts);
   writeTask(paths.tasks, ended);
   commitFolder(paths.folder, `director: ${task.id} ${result.result}${result.reason ? `: ${result.reason}` : ""}`.slice(0, 200));
@@ -312,6 +320,8 @@ const mergeMain = (checkout, branch) => {
 
 /** DIR-R3: switches the checkout to the task's branch (new: from the mailbox's main); null, or why it can't. */
 const switchBranch = (checkout, branch) => {
+  // S6 (review): records of worktrees whose folder is gone would hold their branch.
+  git(checkout, "worktree", "prune");
   if (git(checkout, "status", "--porcelain").out) return `uncommitted changes in ${checkout}: nothing starts until they are committed or put away`;
   const fetch = git(checkout, "fetch", "-q", "origin");
   if (fetch.status !== 0) return `can't fetch the mailbox: ${fetch.err || "timed out"}`;
@@ -331,7 +341,7 @@ const removeWorktree = (checkout, worktree) => {
  * DIR-R6, DIR-D21: a worktree of the checkout for the item, on its branch (local, else the mailbox's, else new from
  * the mailbox's main): { checkout } or { problem }. A worktree left there is removed first, when clean.
  */
-const prepareWorktree = (paths, item) => {
+const prepareWorktree = (paths, item, running = []) => {
   const checkout = paths.checkout;
   const path = join(paths.worktrees, item.id);
   const fetch = git(checkout, "fetch", "-q", "origin");
@@ -346,6 +356,8 @@ const prepareWorktree = (paths, item) => {
   }
   // A branch checked out in the checkout (an earlier run at 1) can't have a worktree: the checkout leaves it.
   if (git(checkout, "branch", "--show-current").out === item.branch) {
+    const inCheckout = running.find((task) => task.attempts.at(-1).checkout === undefined);
+    if (inCheckout) return { problem: `${item.branch} is checked out in ${checkout}, where ${inCheckout.id} runs: it waits for its end` };
     if (git(checkout, "status", "--porcelain").out) return { problem: `${item.branch} is checked out in ${checkout} with uncommitted changes: nothing starts until they are committed or put away` };
     const detached = git(checkout, "switch", "-q", "--detach");
     if (detached.status !== 0) return { problem: `can't detach ${checkout} from ${item.branch}: ${detached.err}` };
@@ -359,9 +371,9 @@ const prepareWorktree = (paths, item) => {
 };
 
 /** DIR-R3: one headless session for the item, detached, its output in the sessions folder. */
-const startSession = (paths, project, item, tasks, settings) => {
+const startSession = (paths, project, item, tasks, settings, running = []) => {
   // S6: above one task at once, each in its own worktree; at one, in the checkout as before.
-  const place = settings.maxConcurrentTasks > 1 ? prepareWorktree(paths, item) : { problem: switchBranch(paths.checkout, item.branch), inCheckout: true };
+  const place = settings.maxConcurrentTasks > 1 ? prepareWorktree(paths, item, running) : { problem: switchBranch(paths.checkout, item.branch), inCheckout: true };
   if (place.problem) {
     console.log(`${item.id}: ${place.problem}`);
     return;
@@ -553,7 +565,7 @@ const settleFill = (paths, settings, { stopRequested, dryRun }) => {
   commitFolder(paths.folder, message, ["roadmap.md", "suggestions.md"].filter((path) => existsSync(join(paths.folder, path))), { always: true });
   if (outcome?.summary) console.log(`the fill says: ${String(outcome.summary).slice(0, 300)}`);
   const dirty = git(paths.checkout, "status", "--porcelain");
-  if (dirty.status === 0 && dirty.out.trim()) console.log(`the fill left changes in the checkout ${paths.checkout}: the next task can't start until they are dealt with`);
+  if (dirty.status === 0 && dirty.out.trim()) console.log(`the fill left changes in the checkout ${paths.checkout}: a task in the checkout can't start until they are dealt with`);
   // The hashes after the merge: a fill that held waits for a change made after it.
   const ended = { running: false, startedAt: state.startedAt, endedAt: new Date().toISOString(), session: state.session, outcome: merged.outcome, ...(merged.reason ? { reason: merged.reason } : {}), added: merged.added, hashes: fillHashes(paths.folder) };
   writeFill(paths.fill, ended);
@@ -580,11 +592,24 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   const settings = parsedSettings.ok ? parsedSettings.settings : lastSettings;
   const stopRequested = existsSync(join(paths.folder, ".nbs-stop-requested"));
   const tasks = readTasks(paths.tasks);
+  // S6 (review): on a stop, every running session gets its SIGINT at once; each is then settled in turn.
+  const signalled = new Set();
+  if (stopRequested && settings && !dryRun) {
+    for (const task of Object.values(tasks).filter((task) => task.state === "running")) {
+      const attempt = task.attempts.at(-1);
+      if (sessionAlive(attempt)) {
+        signalled.add(task.id);
+        try {
+          process.kill(-attempt.pid, "SIGINT");
+        } catch {}
+      }
+    }
+  }
   // Without settings ever read (wrong from the start), the running attempt waits for them; a stop is still answered.
   const settled = settings
     ? Object.values(tasks)
         .filter((task) => task.state === "running")
-        .map((task) => settleRunning(paths, task, settings, { now: new Date(), stopRequested, dryRun }))
+        .map((task) => settleRunning(paths, task, settings, { now: new Date(), stopRequested, dryRun, signalled }))
     : [];
   const fill = settings ? settleFill(paths, settings, { stopRequested, dryRun }) : readFill(paths.fill);
   if (stopRequested) {
@@ -598,7 +623,7 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
     return { state: "stopped", settings };
   }
   // A step that ends an attempt (or a fill) starts nothing: the next step does. A running fill holds the roadmap.
-  const running = settled.filter((task) => task.state === "running");
+  const running = settled.filter((task) => task.state === "running" && !task.wouldEnd);
   if (settled.length > running.length || fill?.running || fill?.endedNow) return { state: "running", settings };
   if (!parsedSettings.ok || !roadmap.ok) return { state: running.length ? "running" : "idle", settings };
   // DIR-R6: one more task while fewer than the maximum run.
@@ -617,7 +642,8 @@ const nextStep = (paths, project, dryRun, roadmap, tasks, settings, running = []
     return "idle";
   }
   if (next.kind === "none") {
-    if (!roadmapDone(roadmap.items, readTasks(paths.tasks))) {
+    // A fill only with nothing running (S6: a running task whose item left the roadmap isn't in roadmapDone's view).
+    if (running.length > 0 || !roadmapDone(roadmap.items, readTasks(paths.tasks))) {
       console.log(next.why);
       return "idle";
     }
@@ -632,7 +658,7 @@ const nextStep = (paths, project, dryRun, roadmap, tasks, settings, running = []
     console.log(`(dry run) would start ${next.item.id} on ${next.item.branch}`);
     return "idle";
   }
-  startSession(paths, project, next.item, readTasks(paths.tasks), settings);
+  startSession(paths, project, next.item, readTasks(paths.tasks), settings, running);
   return "running";
 };
 

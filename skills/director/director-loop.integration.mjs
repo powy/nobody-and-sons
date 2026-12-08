@@ -1090,3 +1090,43 @@ test("DIR-D21: the branch checked out in a dirty checkout: said, the task doesn'
   assert.equal(git(shop(home), "branch", "--show-current"), "feat/a");
   assert.ok(existsSync(join(shop(home), "mine.txt")));
 });
+
+// DIR-S6 review round 1.
+test("DIR-S6 (review): no fill beside a running task whose item left the roadmap", () => {
+  const home = makeHome("conc-fillgone", { roadmap: "- a: A\n  - areas: a\n", modes: ["sleep"], settings: { maxConcurrentTasks: 2, keepGoing: true }, fills: ["fill"] });
+  step(home);
+  waitHalf(home, ["a"]);
+  writeFileSync(join(folder(home), "roadmap.md"), "- b: B\n  - areas: b\n");
+  writeFileSync(join(folder(home), "tasks", "b.json"), JSON.stringify({ id: "b", branch: "feat/b", state: "done", attempts: [] }));
+  step(home);
+  step(home);
+  assert.equal(fillCount(home), 0);
+  stopAll(home);
+});
+
+test("DIR-S6 (review): a worktree removed by hand while its attempt runs: the attempt fails, the loop goes on", () => {
+  const home = makeHome("conc-gone", { roadmap: "- a: A\n  - areas: a\n", modes: ["done-noreview", "sleep"], settings: { maxConcurrentTasks: 2 } });
+  step(home);
+  waitFor(() => existsSync(join(home, "sessions.seen")), "the session");
+  waitFor(() => existsSync(join(folder(home), "tasks", "a.outcome.json")), "its answer");
+  rmSync(worktree(home, "a"), { recursive: true, force: true });
+  const result = step(home);
+  assert.equal(result.status, 0);
+  assert.equal(taskState(home, "a").attempts[0].result, "failed");
+  assert.match(taskState(home, "a").attempts[0].reason, /worktree .* is gone/);
+});
+
+test("DIR-S6 (review): the checkout is never detached under a task running in it", () => {
+  const home = makeHome("conc-nodetach", { roadmap: "- a: A\n  - areas: a\n- b: B\n  - areas: b\n  - branch: feat/a\n", modes: ["sleep"] });
+  step(home);
+  waitHalf(home, ["a"], () => shop(home));
+  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ maxConcurrentTasks: 2 }));
+  // The session's half file is in the checkout: committed by hand, as a session would between its steps.
+  git(shop(home), "add", ".");
+  git(shop(home), "commit", "-qm", "wip");
+  const result = step(home);
+  assert.match(result.stdout, /b: feat\/a is checked out in .*where a runs/);
+  assert.equal(git(shop(home), "branch", "--show-current"), "feat/a", "not detached");
+  assert.equal(taskState(home, "b"), undefined);
+  stopAll(home);
+});
