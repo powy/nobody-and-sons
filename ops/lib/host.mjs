@@ -209,6 +209,19 @@ const replaceFile = (action) => {
   return undefined;
 };
 
+// PRM-S0: a sudoers file is checked by visudo before sudo ever reads it: a broken rule would lock sudo out.
+const installSudoers = ({ path, content }) => {
+  const temporary = `${path}.nbs-new`;
+  replaceFile({ path: temporary, content, kind: "file", owner: "root", group: "root", mode: 0o440 });
+  try {
+    run("visudo", ["-cqf", temporary]);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw new Error(`visudo refused ${temporary}: ${error.message}`);
+  }
+  renameSync(temporary, path);
+};
+
 // HOST-R14: one virsh command on libvirt's system connection, its output shown.
 const virshCommand = (...args) => run("virsh", ["--connect", LIBVIRT_URI, ...args]);
 
@@ -329,6 +342,8 @@ export const applyAction = async (action) => {
       return setOwnerMode(action);
     case "replaceFile":
       return replaceFile(action);
+    case "installSudoers":
+      return installSudoers(action);
     case "fixOwnerMode":
       return setOwnerMode(action);
     case "addToGroup":

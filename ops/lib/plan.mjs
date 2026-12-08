@@ -25,7 +25,7 @@ export const octal = (mode) => mode.toString(8);
 
 /** Bytes as GiB with one decimal for printed plans and messages; under 1 GiB, in MiB (a seed or a log). */
 export const gib = (bytes) => (bytes < 2 ** 30 ? `${Math.ceil(bytes / 2 ** 20)} MiB` : `${(bytes / 2 ** 30).toFixed(1)} GiB`);
-const ownership = ({ owner, group, mode }) => `${owner}:${group} ${octal(mode)}`;
+export const ownership = ({ owner, group, mode }) => `${owner}:${group} ${octal(mode)}`;
 
 /**
  * Plans one directory or file the script manages (HOST-R6): create it when missing, fix its owner
@@ -94,6 +94,8 @@ export const describeAction = (action) => {
       return `create file ${action.path} (${ownership(action)})`;
     case "replaceFile":
       return `update ${action.path} to the current version (${ownership(action)})`;
+    case "installSudoers":
+      return `install the sudoers rule ${action.path} (root, 440), checked by visudo -c before it is put in place: ${action.content.split("\n").filter((line) => line && !line.startsWith("#")).join("; ")}`;
     case "fixOwnerMode":
       return `fix ${action.path}: ${action.from} → ${ownership(action)}`;
     case "addToGroup":
