@@ -85,7 +85,25 @@ const main = async () => {
   }
   // A real run holds the hourly timer (no pass starts mid-move), then plans from what it sees with the timer held.
   const holdTimer = !commandLine.dryRun && isRoot() && timerActive();
-  if (holdTimer) run("systemctl", ["stop", HOURLY_TIMER]);
+  const release = () => {
+    if (!holdTimer) return;
+    try {
+      run("systemctl", ["start", HOURLY_TIMER]);
+    } catch (error) {
+      console.error(`\nThe hourly timer could not be started again (${error.message}): run sudo systemctl start ${HOURLY_TIMER}`);
+    }
+  };
+  if (holdTimer) {
+    run("systemctl", ["stop", HOURLY_TIMER]);
+    console.error(`The hourly timer is held during the move (if this run is killed: sudo systemctl start ${HOURLY_TIMER}).`);
+    // Ctrl-C or a stop: the timer is started again before leaving (a copy in progress is left as .nbs-new: the next run says so).
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+      process.once(signal, () => {
+        release();
+        process.exit(130);
+      });
+    }
+  }
   try {
     // Only a declared project is observed: its name was checked when the config was parsed.
     const plan = planMoveProject(loaded.config, found.project.name, observe(loaded.config, found.project.name));
@@ -99,7 +117,7 @@ const main = async () => {
     console.log("");
     return (await applyPlan(plan.actions, (action) => applyMoveAction(action))) ? 0 : 1;
   } finally {
-    if (holdTimer) run("systemctl", ["start", HOURLY_TIMER]);
+    release();
   }
 };
 

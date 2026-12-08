@@ -48,14 +48,21 @@ const isFolder = (path) => {
   return Boolean(stat && stat !== UNREADABLE && stat.isDirectory());
 };
 
-/** The tree's bytes, or 0 when part of it can't be read (the plan then stops on the unreadable facts or the copy). */
-const treeBytesOrZero = (root) => {
+/** The tree's bytes, or null when part of it can't be read (the source then counts as unreadable: the plan stops). */
+const treeBytesOrNull = (root) => {
   try {
     return treeBytes(root);
   } catch (error) {
-    if (error.code === "EACCES") return 0;
+    if (error.code === "EACCES") return null;
     throw error;
   }
+};
+
+/** The source's facts: unreadable when its root or any entry below can't be read without root. */
+const observeSource = (path, stat) => {
+  if (!stat || stat === UNREADABLE || !stat.isDirectory()) return observed(stat, (found) => ({ dev: found.dev, bytes: 0 }));
+  const bytes = treeBytesOrNull(path);
+  return bytes === null ? { unreadable: true } : { exists: true, kind: "dir", dev: stat.dev, bytes };
 };
 
 /** The bytes a tree's entries take on disk, folders included (what a copy uses, small files rounded up to a block). */
@@ -104,7 +111,7 @@ export const observeMoves = (config, project, { fsck = isRoot() ? fsckAsFactory 
       return [
         what,
         {
-          source: observed(source, (stat) => ({ dev: stat.dev, bytes: stat.isDirectory() ? treeBytesOrZero(from) : 0 })),
+          source: observeSource(from, source),
           target: observed(target),
           targetDev: deviceOf(dirname(to)),
           targetFree: freeBytes(dirname(to)),
