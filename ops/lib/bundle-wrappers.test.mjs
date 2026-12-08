@@ -20,51 +20,77 @@ test("ADR-0015: the workspace names the two drop folders, their bundles and the 
   for (const key of ["userDrop", "mainBundle", "factoryDrop", "branchesBundle", "staging"]) assert.equal(old[key], undefined, key);
 });
 
-test("ADR-0015: each wrapper takes exactly one argument, the project, and runs the engine's script with the host's name, from /", () => {
+test("ADR-0015: each wrapper takes exactly one argument, the project, and runs the engine's script with the host's name, from /, in an empty environment", () => {
   assert.deepEqual(Object.keys(WRAPPERS), ["/opt/nbs/bin/nbs-take-main", "/opt/nbs/bin/nbs-bundle-branches"]);
   const text = wrapperContent("/opt/nbs/bin/nbs-take-main", "box");
   assert.match(text, /^#!\/bin\/sh\n/);
   assert.match(text, /\[ "\$#" -eq 1 \] \|\| /);
   assert.match(text, /\ncd \/ \|\| exit 1\n/);
-  assert.match(text, /\nexec \/opt\/nbs\/node\/bin\/node \/opt\/nbs\/engine\/ops\/factory-take-main\.mjs 'box' "\$1"\n$/);
+  assert.match(text, /\nexec \/usr\/bin\/env -i PATH=\/usr\/bin:\/bin HOME=\/var\/lib\/factory \/opt\/nbs\/node\/bin\/node \/opt\/nbs\/engine\/ops\/factory-take-main\.mjs 'box' "\$1"\n$/);
   assert.match(wrapperContent("/opt/nbs/bin/nbs-bundle-branches", "box"), /ops\/factory-bundle-branches\.mjs 'box' "\$1"\n$/);
+  for (const bad of ["Box", "b'x", "", "-x"]) assert.throws(() => wrapperContent("/opt/nbs/bin/nbs-take-main", bad), /host/, bad);
 });
 
-test("ADR-0015: the sudoers rule lets the user run the two wrappers as factory, with their password, nothing else", () => {
-  const text = sudoersContent("me");
-  assert.match(text, /^me ALL=\(factory\) \/opt\/nbs\/bin\/nbs-take-main, \/opt\/nbs\/bin\/nbs-bundle-branches$/m);
-  assert.doesNotMatch(text, /NOPASSWD|SETENV|ALL\s*$/m);
+test("ADR-0015: the sudoers file holds exactly one rule: the user runs the two wrappers as factory, with their password", () => {
+  const rules = sudoersContent("me").split("\n").filter((line) => line.trim() && !line.trimStart().startsWith("#"));
+  assert.deepEqual(rules, ["me ALL=(factory) /opt/nbs/bin/nbs-take-main, /opt/nbs/bin/nbs-bundle-branches"]);
   assert.equal(BUNDLE_SUDOERS, "/etc/sudoers.d/60-nbs-bundles");
 });
 
-test("PRM-S0: install-host installs the wrappers (root, 755) and the sudoers rule (checked by visudo) for the workspaces root's owner", () => {
-  const facts = { workspacesOwner: "me", wrappers: {}, sudoers: null, visudo: true };
-  const plan = planBundleWrappers(config, facts);
+const root = (text, mode = 0o755) => ({ text, owner: "root", group: "root", mode });
+const installed = () => ({
+  workspacesOwner: "me",
+  visudo: true,
+  binDir: { exists: true, kind: "dir", owner: "root", group: "root", mode: 0o755 },
+  wrappers: Object.fromEntries(Object.keys(WRAPPERS).map((path) => [path, root(wrapperContent(path, "box"))])),
+  sudoers: root(sudoersContent("me"), 0o440),
+});
+
+test("PRM-S0: install-host makes /opt/nbs/bin, the wrappers (root, 755) and the sudoers rule (root, 440, checked by visudo) for the workspaces root's owner", () => {
+  const plan = planBundleWrappers(config, { workspacesOwner: "me", visudo: true, binDir: { exists: false }, wrappers: {}, sudoers: null });
   assert.deepEqual(plan.stops, []);
   assert.deepEqual(
     plan.actions.map(({ type, path, owner, group, mode }) => ({ type, path, owner, group, mode })),
     [
+      { type: "createDir", path: "/opt/nbs/bin", owner: "root", group: "root", mode: 0o755 },
       { type: "createFile", path: "/opt/nbs/bin/nbs-take-main", owner: "root", group: "root", mode: 0o755 },
       { type: "createFile", path: "/opt/nbs/bin/nbs-bundle-branches", owner: "root", group: "root", mode: 0o755 },
-      { type: "installSudoers", path: BUNDLE_SUDOERS, owner: undefined, group: undefined, mode: undefined },
+      { type: "installSudoers", path: BUNDLE_SUDOERS, owner: "root", group: "root", mode: 0o440 },
     ],
   );
-  assert.equal(plan.actions[2].content, sudoersContent("me"));
-  assert.match(describeAction(plan.actions[2]), /checked by visudo -c/);
-  const installed = { workspacesOwner: "me", wrappers: Object.fromEntries(Object.keys(WRAPPERS).map((path) => [path, wrapperContent(path, "box")])), sudoers: sudoersContent("me"), visudo: true };
-  assert.deepEqual(planBundleWrappers(config, installed), { stops: [], actions: [], notes: [] });
-  const changed = planBundleWrappers(config, { ...installed, wrappers: { ...installed.wrappers, "/opt/nbs/bin/nbs-take-main": "old" }, sudoers: "old" });
-  assert.deepEqual(changed.actions.map((action) => action.type), ["replaceFile", "installSudoers"]);
+  assert.equal(plan.actions[3].content, sudoersContent("me"));
+  assert.match(describeAction(plan.actions[3]), /checked by visudo -c/);
+  assert.deepEqual(planBundleWrappers(config, installed()), { stops: [], actions: [], notes: [] });
+});
+
+test("PRM-S0: a changed text is replaced; a wrapper, the rule or /opt/nbs/bin with another owner or mode is put back", () => {
+  const facts = installed();
+  const changed = planBundleWrappers(config, { ...facts, wrappers: { ...facts.wrappers, "/opt/nbs/bin/nbs-take-main": root("old") }, sudoers: root("old", 0o440) });
+  assert.deepEqual(changed.actions.map((action) => [action.type, action.path]), [["replaceFile", "/opt/nbs/bin/nbs-take-main"], ["installSudoers", BUNDLE_SUDOERS]]);
+  const drift = planBundleWrappers(config, {
+    ...facts,
+    binDir: { ...facts.binDir, mode: 0o777 },
+    wrappers: { ...facts.wrappers, "/opt/nbs/bin/nbs-bundle-branches": { ...root(wrapperContent("/opt/nbs/bin/nbs-bundle-branches", "box")), owner: "me", mode: 0o775 } },
+    sudoers: { ...root(sudoersContent("me"), 0o640) },
+  });
+  assert.deepEqual(
+    drift.actions.map(({ type, path, owner, group, mode }) => ({ type, path, owner, group, mode })),
+    [
+      { type: "fixOwnerMode", path: "/opt/nbs/bin", owner: "root", group: "root", mode: 0o755 },
+      { type: "fixOwnerMode", path: "/opt/nbs/bin/nbs-bundle-branches", owner: "root", group: "root", mode: 0o755 },
+      { type: "fixOwnerMode", path: BUNDLE_SUDOERS, owner: "root", group: "root", mode: 0o440 },
+    ],
+  );
 });
 
 test("PRM-S0: without the setting nothing; an owner that can't be named in sudoers, or no visudo, plans no rule and says why", () => {
-  assert.deepEqual(planBundleWrappers(oldLayout, { workspacesOwner: "me", wrappers: {}, sudoers: null, visudo: true }), { stops: [], actions: [], notes: [] });
+  assert.deepEqual(planBundleWrappers(oldLayout, { ...installed(), wrappers: {}, sudoers: null }), { stops: [], actions: [], notes: [] });
   for (const owner of [null, "root", "Bad Name"]) {
-    const plan = planBundleWrappers(config, { workspacesOwner: owner, wrappers: {}, sudoers: null, visudo: true });
+    const plan = planBundleWrappers(config, { ...installed(), workspacesOwner: owner, sudoers: null });
     assert.equal(plan.actions.some((action) => action.type === "installSudoers"), false, String(owner));
     assert.match(plan.notes.join("\n"), /sudoers rule for the bundle wrappers/, String(owner));
   }
-  assert.match(planBundleWrappers(config, { workspacesOwner: "me", wrappers: {}, sudoers: null, visudo: false }).stops.join("\n"), /visudo/);
+  assert.match(planBundleWrappers(config, { ...installed(), visudo: false }).stops.join("\n"), /visudo/);
 });
 
 test("ADR-0015: a wrapper's arguments: this host, then one declared project of the gate's pattern, with the setting", () => {
