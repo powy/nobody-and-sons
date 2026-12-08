@@ -1,7 +1,7 @@
 # IMG: Base image for the project VMs
 
 Scope: image
-Status: IMG-S1–S2 in review; IMG-S3 (your dotfiles in the image) drafted, approved, in progress
+Status: IMG-S1–S2 in review; IMG-S3 (your dotfiles in the image) drafted, approved, in progress (its dotfiles part superseded by AGC-S3: the image no longer applies them; see docs/specs/AGC-vm-agent-config.md)
 
 ## Goal
 Build, with one command and without root, the credential-free Ubuntu Server image every project VM starts from: Docker, the factory's Node, Claude Code, ccusage, agent-setup for Claude and the shared Python venv, automatic security updates. Each build is a new read-only file; rebuilding never changes an image in use. Step 3 of `docs/todo.md`; it implements "Host and VMs" in `docs/design.md`.

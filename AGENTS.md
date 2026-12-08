@@ -41,7 +41,7 @@ This repo (`nobody-and-sons`, short command `nbs`) is the factory itself: the sc
 ## Host and VMs
 - Any Linux host with KVM + libvirt (ADR-0013): check what the system offers (package manager, SSH service, SELinux) instead of assuming Ubuntu.
 - VMs: Ubuntu Server LTS, libvirt/KVM + cloud-init, from a base image without any credential. A rebuilt base image is a new file, never an in-place change.
-- Inside each VM: the user's dotfiles (chezmoi + mise, profile `common`) for the tools and the agent configuration, its env-guard active, Claude Code without permission prompts (IMG-R12), one shared Python venv per VM (never the global Python, never global npm installs). Agent logs are written to `~/.agent-workflow/logs/<repo>/`: that is the folder the host pulls into the archive.
+- Inside each VM: the factory's tools (AGC-R7) and the agent configuration from `kit/agent-setup/` (`install.mjs --vm`, brought back by every `provision-vm`, AGC-R8), its env-guard active, Claude Code without permission prompts (IMG-R12); the user's dotfiles only if copied by hand (`docs/runbooks/vm-dotfiles.md`); one shared Python venv per VM (never the global Python, never global npm installs). Agent logs are written to `~/.agent-workflow/logs/<repo>/`: that is the folder the host pulls into the archive.
 
 ## Checks
 ### Fast: run after every change
