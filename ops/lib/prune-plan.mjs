@@ -5,7 +5,11 @@ import { parseArgs } from "node:util";
 import { emptyPlan, gib } from "./plan.mjs";
 
 /** The targets prune knows, in the order it runs them (PRN-R2). */
-export const TARGETS = ["base-images"];
+export const TARGETS = ["base-images", "ui-runs"];
+
+/** The actions that remove files: each has the paths it removes and their bytes. */
+const REMOVALS = new Set(["removeImageFiles", "removeRunLogs"]);
+export const isRemoval = (action) => REMOVALS.has(action.type);
 
 /** prune's command line (PRN-R2). */
 export const parsePruneArgs = (args) => {
@@ -37,7 +41,7 @@ const refusals = ({ plan, allowedDirs, forbiddenDirs }) => [
       .map((forbidden) => `its folder ${dir} ${dir === forbidden ? "is" : within(dir, forbidden) ? "is inside" : "holds"} ${forbidden}`),
   ),
   ...plan.actions
-    .filter((action) => action.type === "removeImageFiles")
+    .filter(isRemoval)
     .flatMap((action) => action.paths)
     .filter((path) => !isAbsolute(path) || !allowedDirs.some((dir) => childOf(path, dir)))
     .map((path) => `refusing to remove ${path}: outside ${allowedDirs.join(", ")}`),
@@ -66,11 +70,14 @@ export const composePrune = (results) => {
   };
 };
 
+/** PRN-R3: a real run holds the pool's lock only when it prunes the pool (base images); run logs aren't in it. */
+export const needsPoolLock = (only) => only.includes("base-images");
+
 /** The folders prune never removes anything in (PRN-R10): the factory's root (its archive inside) and the personal logs. */
 export const forbiddenFolders = (config, home) => [config.root, join(home, ".agent-workflow")];
 
-const removalsOf = (plan) => plan.actions.filter((action) => action.type === "removeImageFiles");
-const entry = ({ stamp, paths, bytes }) => ({ stamp, paths, bytes });
+const removalsOf = (plan) => plan.actions.filter(isRemoval);
+const entry = ({ stamp, paths, bytes }) => (stamp === undefined ? { paths, bytes } : { stamp, paths, bytes });
 const bytesOf = (removals) => removals.reduce((sum, removal) => sum + removal.bytes, 0);
 
 /**
