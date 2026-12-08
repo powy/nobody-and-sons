@@ -17,8 +17,10 @@ import { observeBaseImage, observeDomain, observeHost, probeVm, runInVm, shutDow
 import {
   parseNotPushed,
   parseWrappedUp,
+  planDirectorCancelVm,
   planDirectorHost,
   planDirectorStartVm,
+  planDirectorStopAtVm,
   planDirectorStopVm,
   planStartHost,
   planStartVm,
@@ -46,6 +48,14 @@ const showVmOutput = ({ stdout, stderr }) => {
   for (const text of [stdout, stderr]) if (text.trim()) say(text.trimEnd().replace(/^/gm, "    "));
 };
 
+// Runs a VM action's script, shows its output, and throws `what` on failure.
+const runVmScript = (access, action, what) => {
+  const result = runInVm(access, action.script);
+  showVmOutput(result);
+  if (!result.ok) throw new Error(`${what} in ${action.name}: ${result.error}`);
+  return undefined;
+};
+
 // CMD-R7: waits until the VM answers over SSH; `state.access` is how to reach it from then on.
 const connectVm = async (config, project, state, action) => {
   const access = await waitForSsh(config, project, action.timeoutMinutes);
@@ -55,12 +65,7 @@ const connectVm = async (config, project, state, action) => {
 };
 
 // CMD-R7, CMD-R11: the director started in its tmux session (VM-D8).
-const startDirector = (access, action) => {
-  const result = runInVm(access, action.script);
-  showVmOutput(result);
-  if (!result.ok) throw new Error(`the director did not start in ${action.name}: ${result.error}`);
-  return undefined;
-};
+const startDirector = (access, action) => runVmScript(access, action, "the director did not start");
 
 // Applies one action of nbs start (CMD-R7). `state.access` is how to reach the VM, set once it answers.
 const applyStartAction = (config, project, state) => async (action) => {
@@ -113,6 +118,13 @@ const applyStopAction = (config, project, state, host) => async (action) => {
       return connectVm(config, project, state, action);
     case "stopDirector":
       return stopDirector(state.access, action);
+    case "cancelScheduledStop": {
+      // CMD-R14: a transient timer goes with the shutdown anyway, so a failure here is said, never a stop.
+      const result = runInVm(state.access, action.script);
+      showVmOutput(result);
+      if (!result.ok) say(`  ! the scheduled stop in ${action.name} could not be cancelled (${result.error}); the shutdown removes it`);
+      return undefined;
+    }
     case "pushBranches": {
       // CMD-D6, CMD-F32: a branch that can't be pushed is collected and named at the end; the stop goes on.
       const result = runInVm(state.access, action.script);
@@ -149,14 +161,15 @@ const stopInVm = async (project, state, apply) => {
   const probe = probeVm(state.access, project.name);
   if (!probe.ok) return failVm(`cannot read ${name}'s state over SSH: ${probe.error}`, STOP_FAILURE_HINT);
   const firstPlan = planStopVm(project, probe.value);
-  const director = firstPlan.actions.filter((action) => action.type === "stopDirector");
+  // CMD-R14, CMD-D19: a scheduled stop is cancelled before the director's clean stop, never alongside it.
+  const director = firstPlan.actions.filter((action) => ["cancelScheduledStop", "stopDirector"].includes(action.type));
   if (director.length) {
     say("");
     if (!(await applyPlan(director, apply, STOP_FAILURE_HINT))) return 1;
   }
   const after = director.length ? probeVm(state.access, project.name) : probe;
   if (!after.ok) return failVm(`cannot read ${name}'s state over SSH: ${after.error}`, STOP_FAILURE_HINT);
-  const plan = planStopVm(project, { ...after.value, director: false });
+  const plan = planStopVm(project, { ...after.value, director: false, stopAt: "", stopRunning: false });
   say(`\n${formatPlan(`In ${name}:`, plan)}\n`);
   if (!(await applyPlan(plan.actions, apply, STOP_FAILURE_HINT))) return 1;
   const left = leftBehind(state, name, project.name);
@@ -201,15 +214,35 @@ const applyDirectorAction = (config, project, state) => async (action) => {
       return startDirector(state.access, action);
     case "stopDirector":
       return stopDirector(state.access, action);
+    case "scheduleStop":
+      return runVmScript(state.access, action, "the stop could not be scheduled");
+    case "cancelScheduledStop":
+      return runVmScript(state.access, action, "the scheduled stop could not be cancelled");
     default:
       throw new Error(`unknown action type: ${action.type}`);
   }
 };
 
-const directorWork = async (config, project, { action, dryRun, hostName }) => {
+// CMD-R13: what nbs director does in the VM: start, stop now, schedule the stop (--at) or cancel it (--cancel).
+const DIRECTOR_VM_PLANS = {
+  start: (project, vm) => planDirectorStartVm(project, vm),
+  stop: (project, vm) => planDirectorStopVm(project, vm),
+  schedule: (project, vm, stopAt) => planDirectorStopAtVm(project, vm, stopAt),
+  cancel: (project, vm) => planDirectorCancelVm(project, vm),
+};
+const directorKind = ({ action, stopAt, cancel }) => {
+  if (stopAt) return "schedule";
+  if (cancel) return "cancel";
+  return action;
+};
+const DIRECTOR_OPTIONS = { start: "", stop: "", schedule: " --at '%s'", cancel: " --cancel" };
+
+const directorWork = async (config, project, { action, stopAt, cancel, dryRun, hostName }) => {
   const name = vmName(project.name);
-  const hostPlan = planDirectorHost({ project, ...observeDomain(name) }, action);
-  say(formatPlan(`nbs director ${action} ${project.name}: host ${hostName}${dryRun ? " (dry run: nothing is changed)" : ""}`, hostPlan));
+  const kind = directorKind({ action, stopAt, cancel });
+  const hostPlan = planDirectorHost({ project, ...observeDomain(name) }, kind);
+  const what = DIRECTOR_OPTIONS[kind].replace("%s", stopAt);
+  say(formatPlan(`nbs director ${action} ${project.name}${what}: host ${hostName}${dryRun ? " (dry run: nothing is changed)" : ""}`, hostPlan));
   if (hostPlan.stops.length) return 1;
   if (!hostPlan.actions.length) return 0;
   const state = { access: null };
@@ -223,7 +256,7 @@ const directorWork = async (config, project, { action, dryRun, hostName }) => {
   }
   const probe = probeVm(state.access, project.name);
   if (!probe.ok) return failVm(`cannot read ${name}'s state over SSH: ${probe.error}`, DIRECTOR_FAILURE_HINT);
-  const vmPlan = (action === "start" ? planDirectorStartVm : planDirectorStopVm)(project, probe.value);
+  const vmPlan = DIRECTOR_VM_PLANS[kind](project, probe.value, stopAt);
   say(`\n${formatPlan(`In ${name}:`, vmPlan)}`);
   if (vmPlan.stops.length) return 1;
   if (dryRun || !vmPlan.actions.length) return 0;
@@ -295,7 +328,7 @@ const main = async () => {
       return 1;
     }
     const work = { start: startWork, stop: stopWork, director: directorWork }[commandLine.command];
-    return work(loaded.config, found.project, { action: commandLine.action, dryRun, hostName, host });
+    return work(loaded.config, found.project, { action: commandLine.action, stopAt: commandLine.stopAt, cancel: commandLine.cancel, dryRun, hostName, host });
   }
   // Each step is prepared when its turn comes: install-host may just have installed libvirt and the factory's Node.
   const prepare = (step) => () => {

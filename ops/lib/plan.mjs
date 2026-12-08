@@ -179,6 +179,10 @@ export const describeAction = (action) => {
       return `update main in ${action.name}, ${/merge --ff-only|main:main/.test(action.script) ? "fast-forward only" : "fetch only"}: ${action.script}`;
     case "stopDirector":
       return `stop the director in ${action.name}: ask it to wrap up (finish its step, commit, update progress.md) and wait for its answer (at most ${action.wrapUpMinutes} min), then Ctrl-C twice to Claude, wait for it to exit (at most ${action.exitSeconds} s), close its tmux session`;
+    case "scheduleStop":
+      return `schedule the director's clean stop in ${action.name} at ${action.at}: a system timer ${action.unit}, run as agent, replacing one already there (the time checked by systemd-analyze first)`;
+    case "cancelScheduledStop":
+      return `cancel the director's scheduled stop in ${action.name} (${[action.running ? "running now" : "", action.stopAt ? `next at ${action.stopAt}` : ""].filter(Boolean).join(", ")})`;
     case "pushBranches":
       return `push to the host's bare repo, from ${action.name}, one branch at a time, never forced: ${action.branches.join(", ")}`;
     case "pullLogs":

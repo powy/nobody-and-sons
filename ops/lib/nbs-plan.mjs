@@ -11,6 +11,7 @@ export const USAGE = [
   "  start <project>                          start the work: the VM (if memory allows), main updated, the director",
   "  stop <project>                           stop the work: the director (asked to wrap up first), its branches pushed to the host, logs pulled, VM shut down",
   "  director start|stop <project>            start the director in the running VM, or stop it cleanly (asked to wrap up first)",
+  "  director stop <project> --at <time>      schedule that clean stop in the VM (a systemd calendar time); --cancel removes it",
   "  ui [--port <n>]                          the interface on http://127.8.7.38:<n> (default 8738): every project's state",
   "",
   "Each command runs the scripts in ops/ in order, printing each one; run it again after fixing a stop.",
@@ -25,7 +26,7 @@ const COMMANDS = {
   start: { target: "a project name" },
   stop: { target: "a project name" },
   // CMD-R11, CMD-R12: the director alone, in a running VM.
-  director: { actions: ["start", "stop"], target: "a project name" },
+  director: { actions: ["start", "stop"], target: "a project name", schedule: "stop" },
   // UI-R1: the interface; it changes nothing by itself (its actions have their own dry run, UI-Q6).
   ui: { port: true, noDryRun: true },
 };
@@ -37,6 +38,9 @@ const parsePort = (text) => {
   return port >= 1 && port <= 65535 ? port : undefined;
 };
 
+/** CMD-R13: what a scheduled stop's time may hold: systemd calendar syntax, nothing the shell reads. */
+const STOP_TIME = /^[A-Za-z0-9*][A-Za-z0-9 :*,.\/~+-]{0,63}$/;
+
 /**
  * CMD-R1: the command line, parsed (pure).
  * @param {string[]} args process.argv without node and the script
@@ -46,7 +50,7 @@ const parsePort = (text) => {
 export const parseCommandLine = (args) => {
   let parsed;
   try {
-    parsed = parseArgs({ args, allowPositionals: true, options: { host: { type: "string" }, "dry-run": { type: "boolean" }, port: { type: "string" }, help: { type: "boolean", short: "h" } } });
+    parsed = parseArgs({ args, allowPositionals: true, options: { host: { type: "string" }, "dry-run": { type: "boolean" }, port: { type: "string" }, at: { type: "string" }, cancel: { type: "boolean" }, help: { type: "boolean", short: "h" } } });
   } catch (error) {
     return { ok: false, error: error.message };
   }
@@ -64,6 +68,12 @@ export const parseCommandLine = (args) => {
   if (extra.length) return { ok: false, error: `unexpected argument: ${extra[0]}` };
   if (values.port !== undefined && !spec.port) return { ok: false, error: `nbs ${named} has no --port` };
   if (values["dry-run"] && spec.noDryRun) return { ok: false, error: `nbs ${named} has no --dry-run: it changes nothing by itself` };
+  // CMD-R13: --at and --cancel, only for nbs director stop, never both; the time checked here first, then in the VM.
+  const scheduling = values.at !== undefined || values.cancel;
+  // A command without a schedule has spec.schedule undefined, like its action: both checks are needed.
+  if (scheduling && (!spec.schedule || spec.schedule !== action)) return { ok: false, error: `--at and --cancel are only for nbs director stop` };
+  if (values.at !== undefined && values.cancel) return { ok: false, error: "--at and --cancel can't go together" };
+  if (values.at !== undefined && !STOP_TIME.test(values.at)) return { ok: false, error: `--at expects a systemd calendar time (starting with a letter, a digit or *, then letters, digits, spaces and : - * , . / ~ + only, at most 64): ${JSON.stringify(values.at)}` };
   const port = spec.port ? parsePort(values.port) : null;
   if (port === undefined) return { ok: false, error: "--port expects a number from 1 to 65535" };
   return {
@@ -75,6 +85,7 @@ export const parseCommandLine = (args) => {
     ...(port ? { port } : {}),
     host: values.host,
     dryRun: Boolean(values["dry-run"]),
+    ...(spec.schedule ? { stopAt: values.at ?? null, cancel: Boolean(values.cancel) } : {}),
   };
 };
 
