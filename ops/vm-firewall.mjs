@@ -7,8 +7,9 @@ import { closeSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync, writeSyn
 import { dirname } from "node:path";
 import { parseArgs } from "node:util";
 import { parseNetworkAddress } from "./lib/create-vm-plan.mjs";
-import { RULES_PATH, UNIT_NAME, UNIT_PATH } from "./lib/firewall-content.mjs";
+import { RULES_PATH, UNIT_NAME, UNIT_PATH, firewallDaemons, requiredByAll } from "./lib/firewall-content.mjs";
 import { REQUIRED_TOOLS, planVmFirewall } from "./lib/firewall-plan.mjs";
+import { libvirtLayout } from "./lib/host-facts.mjs";
 import { applyPlan, findCommand, isRoot, readFileText, run } from "./lib/host.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 
@@ -56,20 +57,28 @@ const observeFile = (path) => {
   return { exists: typeof content === "string", content: content ?? null };
 };
 
+// LNX-R3: a unit's state as two booleans, for host-facts' libvirtLayout.
+const unitFacts = (unit) => ({
+  enabled: ["enabled", "enabled-runtime"].includes(capture("systemctl", ["is-enabled", unit]).trim()),
+  active: capture("systemctl", ["is-active", unit]).trim() === "active",
+});
+
 const observe = (remove) => {
   const commands = Object.fromEntries(REQUIRED_TOOLS.map((name) => [name, findCommand(name)]));
   const root = isRoot();
+  const libvirt = commands.systemctl ? libvirtLayout({ unit: unitFacts, commands: { libvirtd: findCommand("libvirtd"), virtqemud: findCommand("virtqemud") } }) : null;
   return {
+    libvirt,
     isRoot: root,
     commands,
     network: observeNetwork(commands),
     rulesFile: observeFile(RULES_PATH),
     unitFile: observeFile(UNIT_PATH),
-    // Enabled means its [Install] links exist too: libvirtd requires it (fail closed, VM-D10).
+    // Enabled means its [Install] links exist too: every daemon of the layout requires it (fail closed, VM-D10, LNX-R3).
     unitEnabled:
       root && commands.systemctl
         ? capture("systemctl", ["is-enabled", UNIT_NAME]).trim() === "enabled" &&
-          capture("systemctl", ["show", "--property=RequiredBy", "--value", UNIT_NAME]).split(/\s+/).includes("libvirtd.service")
+          requiredByAll(capture("systemctl", ["show", "--property=RequiredBy", "--value", UNIT_NAME]), firewallDaemons(libvirt ?? "libvirtd"))
         : false,
     tablesLoaded: root && commands.nft ? capture("nft", ["list", "tables"]).split("\n").map((line) => line.replace(/^table\s+/, "").trim()).filter(Boolean) : [],
     remove,
@@ -121,7 +130,7 @@ const applyFirewallAction = async (action) => {
     // Reload when running (ExecReload: one transaction, no gap), start otherwise.
     case "restartUnit":
       return run("systemctl", ["reload-or-restart", action.unit]);
-    // libvirtd requires the unit: ignoring dependencies stops the firewall alone, not libvirt.
+    // libvirt's daemons require the unit: ignoring dependencies stops the firewall alone, not libvirt.
     case "stopUnit":
       return run("systemctl", ["stop", "--job-mode=ignore-dependencies", action.unit]);
     case "disableUnit":
