@@ -251,7 +251,7 @@ test("HOST-R14: virsh without libvirt's daemon yet: the daemon's package is inst
 
 test("WS-D13, WS-S4: with workspaces.root and no pool yet, install-host makes the instance's pool nbs in its images/ (root:libvirt 2775)", () => {
   const moved = { ...config, libvirtPool: "nbs", workspacesRoot: "/home/me/work" };
-  const missing = { ...installed().libvirtPool, pool: { exists: false }, folder: { exists: false }, instance: { exists: true } };
+  const missing = { ...installed().libvirtPool, pool: { exists: false }, folder: { exists: false }, instance: { exists: true }, chain: trustedChain(), instanceRecord: null };
   const plan = planInstallHost(moved, { ...installed(), libvirtPool: missing });
   assert.deepEqual(plan.stops, []);
   const images = "/home/me/work/nobody-and-sons-instance/images";
@@ -302,13 +302,22 @@ test("WS-R5, WS-S3b review: a paths.root that is a prefix of the factory's home 
 
 const movedPool = { ...config, libvirtPool: "nbs", workspacesRoot: "/home/me/work" };
 const instanceImages = "/home/me/work/nobody-and-sons-instance/images";
-const poolFacts = (extra) => ({ ...installed(), libvirtPool: { ...installed().libvirtPool, pool: { exists: false }, folder: { exists: false }, instance: { exists: true }, ...extra } });
+const dirOf = (owner, group, mode) => ({ exists: true, kind: "dir", owner, group, mode });
+/** WS-R6: the chain above images/ as a well-kept host has it (the user's folders, others may pass). */
+const trustedChain = () => ({
+  "/": dirOf("root", "root", 0o755),
+  "/home": dirOf("root", "root", 0o755),
+  "/home/me": dirOf("me", "me", 0o751),
+  "/home/me/work": dirOf("me", "me", 0o755),
+  "/home/me/work/nobody-and-sons-instance": dirOf("me", "me", 0o755),
+});
+const poolFacts = (extra) => ({ ...installed(), libvirtPool: { ...installed().libvirtPool, pool: { exists: false }, folder: { exists: false }, instance: { exists: true }, chain: trustedChain(), instanceRecord: null, ...extra } });
 
 test("WS-R4, WS-S4: a missing instance folder (the user's, never made by install-host) leaves the pool for the next run, with a note", () => {
   const plan = planInstallHost(movedPool, poolFacts({ instance: { exists: false } }));
   assert.deepEqual(plan.stops, []);
   assert.equal(plan.actions.some((action) => /Pool$/.test(action.type) || action.path === instanceImages), false);
-  assert.match(plan.notes.join("\n"), /\/home\/me\/work\/nobody-and-sons-instance.*(yours, 755).*install-host again/);
+  assert.match(plan.notes.join("\n"), /\/home\/me\/work\/nobody-and-sons-instance.*\(yours, 755\).*install-host again/);
 });
 
 test("WS-R4, WS-S4: an existing pool nbs in images/ plans nothing and no note; one elsewhere is kept and named against images/", () => {
@@ -347,4 +356,37 @@ test("WS-S4: the plan says what labelling does, with the commands", () => {
     describeAction({ type: "labelFolder", path: instanceImages, seType: "virt_image_t" }),
     `label ${instanceImages} for VM disks (SELinux): semanage fcontext -a -t virt_image_t '${instanceImages}(/.*)?'; restorecon -R ${instanceImages}`,
   );
+});
+
+test("WS-R6, WS-S4: before acting as root in the instance folder, its chain is checked: a link, factory's folder, one others can write or can't pass, or another instance record stops before any change", () => {
+  const actsOnImages = (plan) => plan.actions.some((action) => action.path === instanceImages || /Pool$/.test(action.type) || action.type === "labelFolder");
+  const inst = "/home/me/work/nobody-and-sons-instance";
+  const cases = [
+    [{ ...trustedChain(), [inst]: { exists: true, kind: "symlink", owner: "me", group: "me", mode: 0o777 } }, /nobody-and-sons-instance is a link/],
+    [{ ...trustedChain(), [inst]: dirOf("factory", "factory", 0o755) }, /nobody-and-sons-instance is owned by factory/],
+    [{ ...trustedChain(), "/home/me/work": dirOf("me", "me", 0o777) }, /\/home\/me\/work is writable by others/],
+    [{ ...trustedChain(), "/home/me": dirOf("me", "me", 0o750) }, /\/home\/me does not let others pass/],
+  ];
+  for (const [chain, reason] of cases) {
+    const plan = planInstallHost(movedPool, poolFacts({ chain }));
+    assert.match(plan.stops.join("\n"), reason);
+    assert.equal(actsOnImages(plan), false);
+  }
+  const other = planInstallHost(movedPool, poolFacts({ instanceRecord: JSON.stringify({ path: "/elsewhere/data" }) }));
+  assert.match(other.stops.join("\n"), /instance\.json names the instance checkout \/elsewhere\/data/);
+  assert.match(planInstallHost(movedPool, poolFacts({ chain: { ...trustedChain(), [`${inst}/images`]: { exists: true, kind: "symlink", owner: "me", group: "me", mode: 0o777 } } })).stops.join("\n"), /images is a link/, "images/ itself, if there, as well");
+});
+
+test("WS-R4, WS-S4: with the setting, a pool the host names that doesn't exist is never defined (nothing is made for a named pool): a note says to define it", () => {
+  const named = { ...movedPool, libvirtPool: "scald" };
+  const plan = planInstallHost(named, poolFacts({}));
+  assert.deepEqual(plan.stops, []);
+  assert.equal(plan.actions.some((action) => /Pool$/.test(action.type) || action.type === "createDir" && /scald/.test(action.path)), false);
+  assert.match(plan.notes.join("\n"), /libvirt pool scald.*host file.*doesn't exist.*define it/);
+});
+
+test("WS-R8, WS-S4: a pool found elsewhere than images/ is never labelled, even with SELinux enforcing", () => {
+  const there = { exists: true, state: "running", persistent: true, autostart: true, target: "/data/pools/nbs" };
+  const plan = planInstallHost(movedPool, poolFacts({ pool: there, selinux: { enforcing: true, label: null }, semanage: true }));
+  assert.equal(types(plan).includes("labelFolder"), false);
 });
