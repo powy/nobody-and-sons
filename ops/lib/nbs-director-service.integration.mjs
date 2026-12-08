@@ -319,3 +319,19 @@ test("AGC-R9: a running director is rejoined even when settings.json has since b
   assert.match(tmux, /^(attach|switch-client) -t director-shop$/m);
   assert.doesNotMatch(tmux, /new-session|send-keys/);
 });
+
+test("AGC-R9, DIR-D9: nbs start on a VM with the loop service refuses invalid settings before enabling it", () => {
+  const home = startHome("start-service-bad", { settings: { directorModel: "-x" } });
+  writeFileSync(join(home, "template.service"), "[Service]\n");
+  const script = planStartVm(shop, { repo: true, goals: true, director: false, branch: "main", clean: true, branches: [], service: true }).actions.find((action) => action.type === "startDirector").script;
+  const result = spawnSync("bash", ["-c", script], { encoding: "utf8", env: { ...env(home), NBS_NODE: process.execPath }, timeout: 30_000 });
+  assert.notEqual(result.status, 0);
+  assert.match(`${result.stdout}${result.stderr}`, /directorModel/);
+  const systemctl = existsSync(join(home, "systemctl.calls")) ? readFileSync(join(home, "systemctl.calls"), "utf8") : "";
+  assert.doesNotMatch(systemctl, /enable/, "the service never enabled");
+  // Valid settings: enabled as before.
+  writeFileSync(join(home, "director", "shop", "settings.json"), JSON.stringify({ directorModel: "opus" }));
+  const ok = spawnSync("bash", ["-c", script], { encoding: "utf8", env: { ...env(home), NBS_NODE: process.execPath }, timeout: 30_000 });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(readFileSync(join(home, "systemctl.calls"), "utf8"), /--user enable --now nbs-director@shop\.service/);
+});
