@@ -243,6 +243,8 @@ const vmFolder = "/home/me/work/shop-ws/shop-vm-development";
 const movedFacts = {
   ...facts,
   user: "me",
+  workspace: { exists: true, kind: "dir", owner: "me", mode: 0o755 },
+  leftovers: [],
   vmFolder: { exists: false },
   vmPool: { exists: false },
   selinux: { enforcing: false, labelled: false },
@@ -320,4 +322,33 @@ test("WS-R8, WS-S2c: an existing VM is still left alone with the setting (VM-R1)
   const plan = planCreateVm(moved, { ...movedFacts, domainExists: true, domainInfo: { vcpus: 4, memoryMiB: 4096 } }, stamp);
   assert.deepEqual(plan.actions, []);
   assert.ok(plan.notes.some((note) => note.includes("never recreated")));
+});
+
+test("WS-R3, WS-S2c: the workspace must be there (add-project), a folder, open to others; the VM folder must not be writable by group or others", () => {
+  const cases = [
+    [{ workspace: { exists: false } }, /shop-ws.*add-project/],
+    [{ workspace: { exists: true, kind: "file", owner: "me", mode: 0o644 } }, /shop-ws.*not a folder/],
+    [{ workspace: { exists: true, kind: "dir", owner: "me", mode: 0o750 } }, /shop-ws.*chmod/],
+    [{ vmFolder: { exists: true, kind: "dir", owner: "me", mode: 0o775 } }, /shop-vm-development.*writable/],
+    [{ vmFolder: { exists: true, kind: "dir", owner: "me", mode: 0o757 } }, /shop-vm-development.*writable/],
+  ];
+  for (const [change, reason] of cases) {
+    const plan = planCreateVm(moved, { ...movedFacts, ...change }, stamp);
+    assert.deepEqual(plan.actions, [], String(reason));
+    assert.ok(plan.stops.some((stop) => reason.test(stop)), String(reason));
+  }
+});
+
+test("WS-S2c: an earlier VM's files left in the folder (seed, push key, known hosts) stop, naming them", () => {
+  const plan = planCreateVm(moved, { ...movedFacts, vmFolder: { exists: true, kind: "dir", owner: "me", mode: 0o755 }, leftovers: [`${vmFolder}/nbs-shop.known_hosts`] }, stamp);
+  assert.deepEqual(plan.actions, []);
+  assert.ok(plan.stops.some((stop) => stop.includes(`${vmFolder}/nbs-shop.known_hosts`)));
+});
+
+test("WS-R8, WS-S2c: a pool on its folder written with a trailing slash is the same folder; SELinux unread stops", () => {
+  const ready = { ...movedFacts, vmFolder: { exists: true, kind: "dir", owner: "me", mode: 0o755 }, vmPool: { exists: true, state: "running", persistent: true, autostart: true, target: `${vmFolder}/` } };
+  assert.deepEqual(planCreateVm(moved, ready, stamp).stops, []);
+  const unread = planCreateVm(moved, { ...movedFacts, selinux: { error: "EACCES" } }, stamp);
+  assert.deepEqual(unread.actions, []);
+  assert.ok(unread.stops.some((stop) => /SELinux.*EACCES/.test(stop)));
 });
