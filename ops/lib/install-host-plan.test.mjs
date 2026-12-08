@@ -485,3 +485,11 @@ test("LNX-R2: with no known package manager, the stop names the commands, as bef
   assert.deepEqual(packageActions(plan), []);
   assert.match(plan.stops[0], /^missing commands: xorriso\. Install them \(Debian names: xorriso\) and run again$/);
 });
+
+// Added after the review (new tests; the approved ones are unchanged).
+test("LNX-S3 review: a RHEL-like host with dnf gets no Fedora names: the plan stops with the commands", () => {
+  const rocky = { ...installed(), osRelease: { id: "rocky", idLike: ["rhel", "centos", "fedora"] }, packageManager: "dnf", commands: { ...allCommands, xorriso: null } };
+  const plan = planInstallHost(config, rocky);
+  assert.deepEqual(packageActions(plan), []);
+  assert.match(plan.stops[0], /^missing commands: xorriso\. Install them/);
+});

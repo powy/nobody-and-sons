@@ -88,7 +88,13 @@ const found = (commands, command) => (command === "libvirtd" ? LIBVIRT_DAEMONS.s
 
 // LNX-R2: the package manager install-host observed (host-facts' packageManager); absent (older callers): apt-get on
 // the Debian family, as before.
-const managerOf = (facts) => (facts.packageManager !== undefined ? facts.packageManager : isDebianFamily(facts.osRelease) ? "apt-get" : null);
+// The Fedora names are Fedora's own: a RHEL-like host (Rocky, Alma: ID_LIKE with rhel) lacks some of them
+// (qemu-system-x86-core), so its dnf counts as no known manager and the plan stops with the commands.
+const isRhelLike = ({ id, idLike }) => ["rhel", "centos", "rocky", "almalinux"].includes(id) || idLike.includes("rhel");
+const managerOf = (facts) => {
+  if (facts.packageManager === undefined) return isDebianFamily(facts.osRelease) ? "apt-get" : null;
+  return facts.packageManager === "dnf" && isRhelLike(facts.osRelease) ? null : facts.packageManager;
+};
 
 const FAMILY_OF_MANAGER = { "apt-get": "debian", dnf: "fedora", "rpm-ostree": "fedora" };
 

@@ -297,13 +297,20 @@ const testLogin = ({ name, key, knownHostsFile, address }) => {
   throw new Error(`${hint}${result.error ? ` (${result.error.message})` : said ? ` (ssh: ${said})` : ""}`);
 };
 
+// LNX-R2: apt-get (also for an action naming no manager: vm-access-plan's openssh-server) or dnf; any other manager is
+// refused, never run as apt-get.
+const installPackages = ({ manager = "apt-get", packages }) => {
+  if (manager === "dnf") return run("dnf", ["install", "-y", ...packages]);
+  if (manager !== "apt-get") throw new Error(`unknown package manager: ${manager}`);
+  run("apt-get", ["update"], { env: { DEBIAN_FRONTEND: "noninteractive" } });
+  return run("apt-get", ["install", "-y", ...packages], { env: { DEBIAN_FRONTEND: "noninteractive" } });
+};
+
 /** Applies one plan action. */
 export const applyAction = async (action) => {
   switch (action.type) {
     case "installPackages":
-      if (action.manager === "dnf") return run("dnf", ["install", "-y", ...action.packages]);
-      run("apt-get", ["update"], { env: { DEBIAN_FRONTEND: "noninteractive" } });
-      return run("apt-get", ["install", "-y", ...action.packages], { env: { DEBIAN_FRONTEND: "noninteractive" } });
+      return installPackages(action);
     case "installNode":
       return installNode(action);
     case "pointLink":

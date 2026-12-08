@@ -110,6 +110,12 @@ Every host script was read.
 - LNX-D4 (by: agent, to confirm, LNX-Q3): an SSH server in use stops the plan on every family, with sharing set up on purpose recognised. It changes VM-D17's behaviour on a host without `10-nbs.conf`. ADR: none.
 - LNX-D6 (by: agent, from the S1 review): libvirt's layout, when no unit is enabled or active and both binaries are installed, is a guess (`separate`); LNX-S4 (the firewall) reads the units, never this fallback. ADR: none.
 - LNX-D7 (by: agent, from the S3 gate): S3's Fedora check applies `install-host`'s own `dnf` line and checks every Fedora name of the table with `dnf repoquery`; the real `install-host` run on Fedora, `applyAction`'s `dnf` branch included, is part of S5's check (until S5 the plan stops at the SSH server on Fedora). ADR: none.
+- LNX-D8 (by: agent, from the S3 review, to confirm): left to later slices, recorded so they aren't lost.
+  - **S4:** on Fedora, `libvirt-daemon-kvm` brings neither the `default` network nor the `clean-traffic` filter (Debian's `libvirt-daemon-system` pulls both). They are checked as facts (the network and the filter exist), not through a command, so a host that has the daemon without them is caught too; dnf installs units without starting them, so the daemons' sockets may need enabling. A daemon binary found doesn't prove the system units and the `libvirt` group exist: S4 reads the units.
+  - **S4:** `create-vm` also needs `ebtables`, `iptables` and the ssh client tools, which `install-host` doesn't check yet.
+  - **S6 (runbook):** apt-get installs Recommends (`virtinst` may bring desktop packages on a headless host).
+  - **In S3 itself:** a RHEL-like host's `dnf` (ID_LIKE with rhel) gets no Fedora names: the plan stops with the commands. An ostree-booted system never gets `dnf`. Any package manager other than `apt-get` and `dnf` is refused when applying.
+  ADR: none.
 - LNX-D5 (by: agent, to confirm): LNX-S1 and LNX-S2 build from `main`: they read facts and add a test file. The slices that change install-host's actions build on the top of the WS stack (`feat/ws-migrate-run`), or from `main` once it is merged. ADR: none.
 
 ## Rejected alternatives
