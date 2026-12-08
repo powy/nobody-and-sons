@@ -433,4 +433,8 @@ test("PRN-R12: install-host enables linger for the user who ran it through sudo,
   assert.deepEqual(planInstallHost(config, installed()).actions, [], "on already: nothing");
   assert.equal(planInstallHost(config, { ...installed(), invokingUser: null, linger: null }).actions.some((action) => action.type === "enableLinger"), false, "no user to enable it for");
   assert.equal(planInstallHost(config, { ...installed(), invokingUser: "root", linger: false }).actions.some((action) => action.type === "enableLinger"), false, "never for root");
+  // No logind (no loginctl): linger can't be checked: said, never an action that would fail the run.
+  const unknown = planInstallHost(config, { ...installed(), linger: null });
+  assert.equal(unknown.actions.some((action) => action.type === "enableLinger"), false);
+  assert.match(unknown.notes.join("\n"), /linger.*can't be checked/s);
 });
