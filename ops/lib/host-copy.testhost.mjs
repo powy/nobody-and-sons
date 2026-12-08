@@ -645,7 +645,8 @@ const checkHourlyPassesAndEngine = (t) => {
   assert.equal(sudo(["stat", "-c", "%U", engine]).stdout.trim(), "root");
   assert.equal(asFactory("test", "-r", join(engine, "ops", "hourly.mjs")).status, 0, "factory can't read the engine");
   for (const path of [engine, join(engine, "ops"), join(engine, "ops", "hourly.mjs"), OPT_BASE]) assert.notEqual(asFactory("test", "-w", path).status, 0, `factory can write ${path}`);
-  assertRan(asFactory("rm", "-f", join(config.root, "index", "to-review.md")), "clear the queue");
+  // PRN-R8: the by-hand pass wrote disks.json too: cleared, so the step after the service reads only what the service wrote.
+  assertRan(asFactory("rm", "-f", join(config.root, "index", "to-review.md"), join(config.root, "index", "disks.json")), "clear the queue and the disks record");
   // HRLY-R6: a log written in the test VM now can only reach the archive through the service's own copy.
   const marker = `hourly-test/copied-${Date.now()}.md`;
   assertRan(inTestVm(`mkdir -p ~/.agent-workflow/logs/hourly-test && echo copied > ~/.agent-workflow/logs/${marker}`), "a log in the test VM");
