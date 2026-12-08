@@ -1,7 +1,7 @@
 // What goes into the base image (IMG-R6, R7, R8): the guest build script, the systemd unit that runs it
 // and the cloud-init user-data that installs both. Pure text generation from the parsed config;
 // ops/build-base-image.mjs writes the files.
-import { GUARD_CHECK_COMMAND, removeBlockReadsCommand } from "./vm-claude-settings.mjs";
+import { GUARD_CHECK_COMMAND, removeBlockReadsCommand, stripIdentityCommand, trustHomeCheckCommand, trustHomeCommand } from "./vm-claude-settings.mjs";
 import { AGENT, chezmoiUrl, claudeCodeUrl, nodePlatform, nodeReleaseFolder, nodeReleaseUrl, ubuntuArch } from "./layout.mjs";
 
 /** Line the guest writes when the build succeeded (IMG-D1). */
@@ -195,6 +195,10 @@ install -d -m 755 /etc/claude-code
 printf '%s' '${MANAGED_SETTINGS.trim()}' > /etc/claude-code/managed-settings.json
 chmod 644 /etc/claude-code/managed-settings.json
 
+# IMG-R19: the agent's whole home trusted in its ~/.claude.json, as agent (only that key: no login, no identity), so
+# no folder of a VM (a checkout, a scratch clone) stops an unattended Claude on the folder-trust prompt.
+${asAgent(trustHomeCommand(agentHome))}
+
 # The shared Python venv of the agent workflow, created here, never copied.
 ${asAgent("python3 -m venv ~/.agent-workflow/venv")}
 
@@ -206,6 +210,12 @@ ${asAgent(`claude --version | grep -F ${claudeCode.version}; codex --version; mi
 cmp -s /etc/claude-code/managed-settings.json <(printf '%s' '${MANAGED_SETTINGS.trim()}')
 ! grep -q blockReadsOutsideWorkingDirectories ${agentHome}/.claude/settings.json || { report "${FAILURE_MARKER} the read restriction is still in ${agentHome}/.claude/settings.json"; exit 1; }
 ${asAgent(`${GUARD_CHECK_COMMAND} > ~/.local/share/nbs/env-guard-unattended.txt`)}
+# No Claude identity in the image (IMG-R7): claude install writes one, which every VM made from the image would share.
+${asAgent(`${stripIdentityCommand(agentHome)}; chmod 600 ~/.claude.json`)}
+trust=$(${asAgent(trustHomeCheckCommand(agentHome))})
+[ "$trust" = yes ] || { report "${FAILURE_MARKER} ${agentHome} is not trusted in ${agentHome}/.claude.json ($trust)"; exit 1; }
+[ "$(stat -c '%U %a' ${agentHome}/.claude.json)" = "agent 600" ] || { report "${FAILURE_MARKER} ${agentHome}/.claude.json is not the agent's, mode 600"; exit 1; }
+! grep -q -e '"userID"' -e '"machineID"' ${agentHome}/.claude.json || { report "${FAILURE_MARKER} a Claude identity is in ${agentHome}/.claude.json"; exit 1; }
 
 ${layerChecks.length ? `# The factory's files are in place and usable (IMG-R14).\n${layerChecks.join("\n")}\n` : ""}
 # No credential, no cache and no identity left behind (IMG-R7).

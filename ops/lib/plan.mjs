@@ -54,6 +54,9 @@ export const planRootTextFile = (path, content, observedText) => {
 };
 
 /** One line describing an action, for the printed plan. */
+// A long list (the first prune of months of run logs) shows its first names and its last; the report has them all.
+const namesShown = (names) => (names.length <= 6 ? names.join(", ") : `${names.slice(0, 3).join(", ")}, … ${names.length - 4} more …, ${names.at(-1)}`);
+
 export const describeAction = (action) => {
   switch (action.type) {
     case "installPackages":
@@ -215,6 +218,8 @@ export const describeAction = (action) => {
       return `if the status disk says ${action.successMarker}: flatten into ${action.target} (read-only) with ${action.manifestPath}, remove the build's disk and seed, refresh pool ${action.pool}`;
     case "removeImageFiles":
       return `remove build ${action.stamp} (${gib(action.bytes)}): ${action.paths.join(", ")}`;
+    case "removeRunLogs":
+      return `remove ${action.paths.length} run logs of the interface (${gib(action.bytes)}) in ${action.dir}: ${namesShown(action.paths.map((path) => path.slice(action.dir.length + 1)))}`;
     case "refreshPool":
       return `refresh libvirt pool ${action.pool}`;
     case "checkFreeSpace":

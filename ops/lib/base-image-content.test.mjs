@@ -239,3 +239,28 @@ test("DIR-S2b: the skill's folders under the home stay root's, the lib folder to
   assert.match(layerScript, /\/opt\/nbs\/node\/bin\/node --check \/home\/agent\/\.claude\/skills\/director\/director-loop\.mjs/);
   assert.ok(layerScript.indexOf("touch /var/lib/systemd/linger/agent") < layerScript.indexOf("cloud-init clean"));
 });
+
+test("IMG-R19 (user, 2026-12-08): the image trusts all of /home/agent, as agent, after the dotfiles, and checks it before success", async () => {
+  const { removeBlockReadsCommand, trustHomeCommand, trustHomeCheckCommand } = await import("./vm-claude-settings.mjs");
+  const write = script.indexOf(trustHomeCommand("/home/agent"));
+  assert.ok(write > 0, "the trust is written");
+  assert.ok(write > script.indexOf(removeBlockReadsCommand("/home/agent/.claude/settings.json")), "after the dotfiles and their check");
+  const line = script.split("\n").find((candidate) => candidate.includes(trustHomeCommand("/home/agent")));
+  assert.match(line, /^runuser -u agent -- env HOME=\/home\/agent /, "as the agent: the file stays the agent's");
+  const success = script.lastIndexOf(SUCCESS_MARKER);
+  const check = script.indexOf(trustHomeCheckCommand("/home/agent"));
+  assert.ok(check > write && check < success, "checked before the success line");
+  assert.match(script.slice(check, success), /FAILURE|exit 1/, "a failed check fails the build");
+});
+
+test("IMG-R7, IMG-R19: no Claude identity is left in the image's ~/.claude.json", async () => {
+  const { trustHomeCommand } = await import("./vm-claude-settings.mjs");
+  const success = script.lastIndexOf(SUCCESS_MARKER);
+  const lines = script.split("\n");
+  const check = lines.find((line) => line.includes("/home/agent/.claude.json") && line.includes('"userID"') && line.includes('"machineID"') && !line.trimStart().startsWith("#"));
+  assert.ok(check, "a command reads the file and refuses either key");
+  const at = script.indexOf(check);
+  assert.ok(at > script.indexOf(trustHomeCommand("/home/agent")), "after the trust is written");
+  assert.match(check + script.slice(at + check.length, success), /FAILURE|exit 1/, "a found identity fails the build");
+  assert.ok(at < success);
+});
