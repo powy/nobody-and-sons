@@ -632,7 +632,8 @@ test("LNX-R6: enforcing, factory's .ssh not ssh_home_t: labelled after the folde
     describeAction(labelActions(plan)[0]),
     "label /var/lib/factory/.ssh for sshd (factory's keys) (SELinux): semanage fcontext -a -t ssh_home_t '/var/lib/factory/\\.ssh(/.*)?'; restorecon -R /var/lib/factory/.ssh",
   );
-  const fresh = planInstallHost(config, fedoraHost({ factorySsh: sshLabel({ label: null }), accounts: { users: {}, groups: {} } }));
+  const { [FACTORY_SSH]: _made, ...withoutSsh } = installed().paths;
+  const fresh = planInstallHost(config, fedoraHost({ factorySsh: sshLabel({ label: null }), paths: withoutSsh }));
   const made = fresh.actions.findIndex((action) => action.path === FACTORY_SSH && action.type !== "labelFolder");
   const labelled = fresh.actions.findIndex((action) => action.type === "labelFolder" && action.path === FACTORY_SSH);
   assert.ok(made >= 0 && labelled > made, "made first, then labelled");
@@ -655,4 +656,10 @@ test("LNX-R6: enforcing without semanage: dnf brings policycoreutils-python-util
 test("LNX-R6: SELinux's mode unreadable stops", () => {
   const plan = planInstallHost(config, fedoraHost({ factorySsh: sshLabel({ selinux: "unknown" }) }));
   assert.match(plan.stops.join("\n"), /SELinux's mode can't be read.*run install-host as root/);
+});
+
+test("LNX-R6, LNX-D2: on rpm-ostree, missing semanage gives the rpm-ostree line, a reboot and a run again", () => {
+  const plan = planInstallHost(config, fedoraHost({ packageManager: "rpm-ostree", factorySsh: sshLabel({ semanage: false }) }));
+  assert.match(plan.stops.join("\n"), /needs the label ssh_home_t: .*sudo rpm-ostree install policycoreutils-python-utils.*reboot, then run install-host again/);
+  assert.deepEqual(labelActions(plan), []);
 });
