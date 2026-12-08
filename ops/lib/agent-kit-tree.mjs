@@ -26,11 +26,12 @@ const firstLine = (output) => String(output ?? "").trim().split("\n")[0];
 export const readAgentKitTree = (repoDir) => {
   const git = (args, options = {}) => spawnSync("git", args, { cwd: repoDir, maxBuffer: 64 * 1024 * 1024, ...options });
   const archive = git(["archive", "--format=tar", "HEAD:kit/agent-setup"]);
-  if (archive.status !== 0) return { agentKitError: `kit/agent-setup: git archive failed: ${firstLine(archive.stderr)}` };
+  if (archive.status !== 0) return { agentKitError: `kit/agent-setup: git archive failed: ${archive.error?.message ?? firstLine(archive.stderr)}` };
   const dir = mkdtempSync(join(tmpdir(), "nbs-agent-kit-"));
+  // Removed at exit; an interrupted run (Ctrl-C) leaves it in the temp folder: the committed kit, no secret, private.
   process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
   const unpacked = spawnSync("tar", ["-x", "-C", dir], { input: archive.stdout });
-  if (unpacked.status !== 0) return { agentKitError: `kit/agent-setup: tar failed: ${firstLine(unpacked.stderr)}` };
+  if (unpacked.status !== 0) return { agentKitError: `kit/agent-setup: tar failed: ${unpacked.error?.message ?? firstLine(unpacked.stderr)}` };
   try {
     const status = git(["status", "--porcelain", "--", "kit/agent-setup"], { encoding: "utf8" });
     return { agentKitDir: dir, agentKitHash: agentKitHash(treeFiles(dir)), agentKitDirty: status.stdout.trim() !== "", agentKitError: null };

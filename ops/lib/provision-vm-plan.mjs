@@ -229,8 +229,7 @@ const logCopyProbeLines = (project) => [
 ];
 
 // VM-R11: the managed settings' hash (of nothing when missing); the agent's own settings are the kit step's (AGC-R8).
-// VM-R15: whether the project's
-// folders are trusted (TRUST_ANSWERS; it only reads).
+// VM-R15: whether the project's folders are trusted (TRUST_ANSWERS; it only reads).
 const claudeSettingsProbeLines = (project) => [
   `echo "claude-managed=$(cat ${MANAGED_SETTINGS_PATH} 2>/dev/null | sha256sum | cut -d ' ' -f 1)"`,
   `echo "claude-trust=$(${trustCheckCommand(CLAUDE_STATE_PATH, trustedFolders(project))})"`,
