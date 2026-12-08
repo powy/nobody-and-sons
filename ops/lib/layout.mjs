@@ -113,13 +113,16 @@ export const instanceFolder = (config) => (usesWorkspaces(config) ? `${config.wo
 /** The folder of every project's logs (the archive's root), created by install-host. */
 export const archiveRoot = (root) => `${root}/archive`;
 
-/** The factory's own paths: the images' pool, the hourly pass's lock and the review queue. */
-export const factoryPaths = (config) => ({
-  imagesPool: config.libvirtPool,
-  hourlyLock: `${config.root}/hourly.lock`,
-  index: `${config.root}/index`,
-  toReview: `${config.root}/index/to-review.md`,
-});
+/** WS-R5 (WS-Q3, ADR-0014): the factory's own state with workspaces.root, never /var/lib/factory itself. */
+export const FACTORY_STATE = `${FACTORY_HOME}/state`;
+
+/** The factory's own paths: the images' pool, the hourly pass's lock and the review queue (WS-R5: in the state folder). */
+export const factoryPaths = (config) => {
+  if (!usesWorkspaces(config)) {
+    return { imagesPool: config.libvirtPool, hourlyLock: `${config.root}/hourly.lock`, index: `${config.root}/index`, toReview: `${config.root}/index/to-review.md` };
+  }
+  return { imagesPool: config.libvirtPool, state: FACTORY_STATE, hourlyLock: `${FACTORY_STATE}/hourly.lock`, index: `${FACTORY_STATE}/index`, toReview: `${FACTORY_STATE}/index/to-review.md` };
+};
 
 /** Name of the libvirt domain (and the hostname) of a project's VM. */
 export const vmName = (project) => `nbs-${project}`;

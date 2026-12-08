@@ -7,7 +7,7 @@ import { LEFTOVER_GIT_FILES } from "./copy-filters.mjs";
 import { parseDomainAddress } from "./create-vm-plan.mjs";
 import { MAX_USAGE_BYTES, parseUsage, planVmCopy } from "./hourly-copy.mjs";
 import { lockHolder } from "./hourly-plan.mjs";
-import { factoryPaths, projectPaths, VM_KEYS_DIR } from "./layout.mjs";
+import { factoryPaths, usesWorkspaces, VM_KEYS_DIR, workspacePaths } from "./layout.mjs";
 import { LIBVIRT_URI } from "./libvirt.mjs";
 import { LOG_MODULES } from "./log-serve.mjs";
 import { runStamp } from "./plan.mjs";
@@ -63,8 +63,8 @@ const readBranch = (git, name) => {
 };
 
 /** HRLY-D1, HRLY-R3: a mailbox's branches; null branches and the reason when the mailbox can't be read. */
-const readMailbox = (root, project, deadline) => {
-  const gitDir = projectPaths(root, project.name).bareRepo;
+const readMailbox = (config, project, deadline) => {
+  const gitDir = workspacePaths(config, project.name).mailbox;
   const git = (...args) => {
     const options = typeof args.at(-1) === "object" ? args.pop() : {};
     try {
@@ -216,8 +216,8 @@ const freeInodes = (root, archive, minFreeInodes) => nearestInodeFloor([inodesOf
 const KILL_AFTER_MS = 10 * 1000;
 
 /** HRLY-R6: what planVmCopy needs about one project, read from libvirt, factory's key folder and the archive. */
-const observeCopy = ({ root, project, keysDir, stamp, minFreeInodes }) => {
-  const { archive, state } = projectPaths(root, project);
+const observeCopy = ({ root, config, project, keysDir, stamp, minFreeInodes }) => {
+  const { logs: archive, state } = workspacePaths(config, project);
   const keys = { key: join(keysDir, project, "id_ed25519"), knownHostsFile: join(keysDir, project, "known_hosts") };
   const domain = observeDomain(vmName(project));
   return {
@@ -353,9 +353,9 @@ const recordUsage = async ({ archive, keys, address, deadline, usageTimeoutMs })
 };
 
 /** HRLY-R6: copies one project's VM; null when done (or nothing to do), else why not (every module is tried). */
-const copyProject = async ({ root, project, keysDir, stamp, dryRun, say, deadline, minFreeBytes, minFreeInodes, checkMs, usageTimeoutMs }) => {
+const copyProject = async ({ root, config, project, keysDir, stamp, dryRun, say, deadline, minFreeBytes, minFreeInodes, checkMs, usageTimeoutMs }) => {
   if (Date.now() >= deadline) return "not copied: the pass's time is up";
-  const observed = observeCopy({ root, project, keysDir, stamp, minFreeInodes });
+  const observed = observeCopy({ root, config, project, keysDir, stamp, minFreeInodes });
   const plan = planVmCopy({ project, stamp, minFreeBytes, minFreeInodes, ...observed });
   if (plan.note) say(`hourly: ${plan.note}`);
   if (plan.error) return plan.error;
@@ -413,6 +413,9 @@ const copyProject = async ({ root, project, keysDir, stamp, dryRun, say, deadlin
   return null;
 };
 
+/** HRLY-D9: the folder whose filesystem holds the mailboxes: paths.root, or (WS-R3) the project's mailbox. */
+const spaceRoot = (config, project) => (usesWorkspaces(config) ? workspacePaths(config, project).mailbox : config.root);
+
 /**
  * HRLY-R6: every project's copy, each within its share of the time left, starting with a different project each hour
  * (a slow VM never keeps the same others waiting). The projects not copied, with why.
@@ -426,7 +429,7 @@ const copyAll = async ({ config, keysDir, stamp, dryRun, say, now, deadline, min
     const share = Math.max(60 * 1000, Math.floor((deadline - Date.now()) / (order.length - index)));
     // Anything unexpected is this project's error: the others are still copied (HRLY-D9).
     try {
-      const error = await copyProject({ root: config.root, project: name, keysDir, stamp, dryRun, say, deadline: Math.min(deadline, Date.now() + share), minFreeBytes, minFreeInodes, checkMs, usageTimeoutMs });
+      const error = await copyProject({ root: spaceRoot(config, name), config, project: name, keysDir, stamp, dryRun, say, deadline: Math.min(deadline, Date.now() + share), minFreeBytes, minFreeInodes, checkMs, usageTimeoutMs });
       if (error !== null) notCopied.push({ name, error });
     } catch (error) {
       notCopied.push({ name, error: firstLine(error) });
@@ -443,8 +446,8 @@ const copyAll = async ({ config, keysDir, stamp, dryRun, say, now, deadline, min
  *   keysDir: factory's log keys; minFreeBytes, minFreeInodes, freeCheckMs: the free-space and inode floors and how often
  *   they are read (tests only)
  */
-export const runPass = async (config, { dryRun, say, now, keysDir = VM_KEYS_DIR, minFreeBytes = MIN_FREE_BYTES, minFreeInodes, freeCheckMs = FREE_CHECK_MS, usageTimeoutMs = USAGE_TIMEOUT_MS }) => {
-  const lockPath = factoryPaths(config).hourlyLock;
+export const runPass = async (config, { dryRun, say, now, factory = factoryPaths(config), keysDir = VM_KEYS_DIR, minFreeBytes = MIN_FREE_BYTES, minFreeInodes, freeCheckMs = FREE_CHECK_MS, usageTimeoutMs = USAGE_TIMEOUT_MS }) => {
+  const lockPath = factory.hourlyLock;
   const lock = dryRun ? { ok: true } : takeLock(lockPath, now);
   if (!lock.ok) {
     say(`hourly: another pass is running (pid ${lock.holder.pid}, since ${lock.holder.started}): nothing to do.`);
@@ -453,11 +456,11 @@ export const runPass = async (config, { dryRun, say, now, keysDir = VM_KEYS_DIR,
   try {
     const start = Date.now();
     const deadline = start + PASS_TIME_LIMIT_MS;
-    const projects = config.projects.map((project) => readMailbox(config.root, project, deadline));
+    const projects = config.projects.map((project) => readMailbox(config, project, deadline));
     for (const project of projects.filter((each) => each.branches === null)) say(`hourly: ${project.name} skipped: ${project.error}`);
     for (const project of projects.filter((each) => each.notRead)) say(`hourly: ${project.name}: ${project.notRead} branches not read (limit or time)`);
     const queue = reviewQueue(projects, now);
-    const target = factoryPaths(config).toReview;
+    const target = factory.toReview;
     // The queue's text is already printable (markdownCell): safe for a terminal.
     if (dryRun) say(`hourly (dry run): would write ${target}:\n\n${queue}`);
     else writeWhole(target, queue);

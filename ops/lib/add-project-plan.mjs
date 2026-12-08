@@ -1,7 +1,7 @@
 // Pure core of ops/add-project.mjs: from the config and the observed state, the plan that adds one
 // project to this host (HOST-R7, R8, R10–R12). The shell (add-project.mjs) observes and applies.
 import { hookFileContent } from "../hooks/hook-file.mjs";
-import { FACTORY, NODE_BIN, TOKENS_DIR, instanceFolder, projectPaths, usesWorkspaces, workspacePaths } from "./layout.mjs";
+import { FACTORY, NODE_BIN, TOKENS_DIR, factoryPaths, instanceFolder, projectPaths, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { combinePlans, emptyPlan, planPath } from "./plan.mjs";
 import { checkInstanceRecord, checkTraversable, checkTrustedFolder } from "./workspace-check.mjs";
 
@@ -178,7 +178,8 @@ const trustStops = (config, paths, facts) => [
  *   unreadable), hookContent (string, null when missing, undefined when unreadable), hookSource, mainFetched
  */
 export const planAddProject = (config, project, facts) => {
-  const installed = facts.passwd.some((entry) => entry.name === FACTORY) && facts.paths[config.root]?.exists;
+  // WS-D10, WS-R5: with workspaces.root install-host makes the factory's state folder, no longer paths.root.
+  const installed = facts.passwd.some((entry) => entry.name === FACTORY) && facts.paths[usesWorkspaces(config) ? factoryPaths(config).state : config.root]?.exists;
   if (!installed) return { ...emptyPlan(), stops: [`the factory is not installed on this host: run ops/install-host.mjs first`] };
   if (!usesWorkspaces(config)) {
     const paths = projectPaths(config.root, project.name);

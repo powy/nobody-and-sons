@@ -20,7 +20,7 @@ import { engineDigest, engineFolder, isEngineFile } from "./lib/engine.mjs";
 import { excludeAddress, vmNetwork } from "./lib/hourly-copy.mjs";
 import { HOURLY_SERVICE_PATH, HOURLY_TIMER, HOURLY_TIMER_PATH, planHourlyService } from "./lib/hourly-units.mjs";
 import { observeLibvirtPool } from "./lib/libvirt-pool-io.mjs";
-import { NODE_BASE_DESIRED, hostPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
+import { NODE_BASE_DESIRED, managedPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
 import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK } from "./lib/layout.mjs";
 import { LIBVIRT_URI, tool } from "./lib/libvirt.mjs";
 import { combinePlans, emptyPlan, formatPlan } from "./lib/plan.mjs";
@@ -86,7 +86,7 @@ const observeSsh = (accounts, network) => ({
 const observeHost = (config, accounts, network) => {
   const release = nodeReleasePaths(config, process.arch);
   const gateSource = readFileSync(GATE_SOURCE, "utf8");
-  const pathsToObserve = [NODE_BASE_DESIRED.path, parentOf(config.root), ...hostPaths(config.root).map((desired) => desired.path), release.bin];
+  const pathsToObserve = [NODE_BASE_DESIRED.path, parentOf(config.root), ...managedPaths(config).map((desired) => desired.path), release.bin];
   return {
     platform: process.platform,
     arch: process.arch,

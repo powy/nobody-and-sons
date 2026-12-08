@@ -1,6 +1,6 @@
 # ADR-0014: The factory's own state lives in /var/lib/factory/state/
 
-- **Status:** proposed (written unattended by the director, 2026-12-07; accepted provisionally by the user on 2026-12-08, to review again: WS-D2)
+- **Status:** accepted (by the user, 2026-12-08: WS-Q3 decided, no longer provisional; the user may revisit it). Written unattended by the director, 2026-12-07.
 - **Date:** 2026-12-07
 - **Related:** spec WS (docs/specs/WS-workspaces.md, WS-R5, WS-D2), ADR-0010 (workspaces), ADR-0006 and INST-R5 (the instance folder), HRLY spec (the hourly service)
 

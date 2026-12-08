@@ -1,7 +1,7 @@
 // The hourly service as install-host installs it (spec docs/specs/HRLY-hourly-service.md, HRLY-R5, HRLY-D4): its
 // systemd units and the engine copy it runs. Pure.
 import { engineDigest, engineFolder } from "./engine.mjs";
-import { ENGINE_LINK, FACTORY, NODE_BIN } from "./layout.mjs";
+import { ENGINE_LINK, FACTORY, NODE_BIN, factoryPaths, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { combinePlans, emptyPlan, planRootTextFile } from "./plan.mjs";
 
 export const HOURLY_SERVICE_PATH = "/etc/systemd/system/nbs-hourly.service";
@@ -31,7 +31,7 @@ export const hourlyServiceUnit = (config, vmNetwork) =>
     "TimeoutStartSec=15min",
     "NoNewPrivileges=yes",
     "ProtectSystem=strict",
-    "ProtectHome=yes",
+    ...(usesWorkspaces(config) ? ["ProtectHome=tmpfs"] : ["ProtectHome=yes"]),
     "PrivateTmp=yes",
     "PrivateDevices=yes",
     "PrivateIPC=yes",
@@ -51,9 +51,20 @@ export const hourlyServiceUnit = (config, vmNetwork) =>
     "TasksMax=64",
     // Above the copy's 200 MB per file (HRLY-D9), checked by the kernel, rsync's temporary files included.
     "LimitFSIZE=210M",
-    `ReadWritePaths=${config.root}`,
+    ...writablePaths(config),
     "",
   ].join("\n");
+
+/**
+ * WS-R5: what the pass may write. With workspaces.root: the state folder, and each project's logs and mailbox, optional
+ * (`-`: a missing workspace never fails the unit), bound into an empty /home (ProtectHome=tmpfs) so no other file of a
+ * home is visible. Never /var/lib/factory itself (authorized_keys).
+ */
+const writablePaths = (config) => {
+  if (!usesWorkspaces(config)) return [`ReadWritePaths=${config.root}`];
+  const projects = (config.projects ?? []).map((project) => workspacePaths(config, project.name)).map(({ logs, mailbox }) => `-${logs} -${mailbox}`);
+  return [`ReadWritePaths=${factoryPaths(config).state}`, ...projects.map((paths) => `ReadWritePaths=${paths}`), ...projects.map((paths) => `BindPaths=${paths}`)];
+};
 
 /** HRLY-R5: every hour; a pass missed while the host was off runs at the next boot. */
 export const hourlyTimerUnit = () =>
