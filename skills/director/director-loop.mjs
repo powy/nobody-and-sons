@@ -267,15 +267,32 @@ const askGate = (project, dryRun) => {
   return { go: gate.status === 0, report };
 };
 
-const prompt = (project, item, task, outcomePath) =>
+const prompt = (project, item, task, outcomePath, conflict) =>
   [
     `You are a task session of the director of ${project}, working unattended. Follow ${TASK_RULES} (a task session's rules: they say which parts of the director's rules in ${SKILL} apply to you) and the project's AGENTS.md.`,
     `Your task, one roadmap item: ${item.id}: ${item.title}. Work on the branch ${item.branch} (already checked out); commit your work there.`,
+    conflict ? `The mailbox's main conflicts with ${item.branch} (${conflict.join(", ")}): before anything else, merge origin/main into it and resolve the conflicts in a merge commit, never a rebase.` : "",
     task?.attempts.length ? `Earlier attempts of this task: ${task.attempts.map((attempt, index) => `attempt ${index + 1}: ${attempt.result}${attempt.reason ? ` (${attempt.reason})` : ""}`).join("; ")}.` : "",
     `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what you did>"} when the task is done and its checks pass, or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question, with your recommended answer>"} when it needs the user.`,
   ]
     .filter(Boolean)
     .join("\n\n");
+
+/**
+ * DIR-R10, DIR-D20: main merged into the task's branch (checked out, clean): { merged } (it changed the branch),
+ * { conflict } (aborted: the branch as it was; the session merges), or { problem } (aborted: the task doesn't start).
+ */
+const mergeMain = (checkout, branch) => {
+  const before = git(checkout, "rev-parse", "HEAD").out;
+  const merge = git(checkout, "merge", "-q", "--no-edit", "-m", `Merge branch 'main' into ${branch}`, "origin/main");
+  if (merge.status === 0) return { merged: git(checkout, "rev-parse", "HEAD").out !== before };
+  const conflicted = git(checkout, "diff", "--name-only", "--diff-filter=U").out;
+  // A merge left in progress is aborted; one refused before it began (nothing to abort) leaves the branch as it was.
+  if (git(checkout, "rev-parse", "-q", "--verify", "MERGE_HEAD").status === 0) git(checkout, "merge", "--abort");
+  if (git(checkout, "rev-parse", "HEAD").out !== before) git(checkout, "reset", "-q", "--hard", before);
+  if (conflicted) return { conflict: conflicted.split("\n") };
+  return { problem: `can't merge main into ${branch}: ${(merge.err || merge.out).trim().split("\n").at(-1)}` };
+};
 
 /** DIR-R3: switches the checkout to the task's branch (new: from the mailbox's main); null, or why it can't. */
 const switchBranch = (checkout, branch) => {
@@ -295,6 +312,13 @@ const startSession = (paths, project, item, tasks, settings) => {
     console.log(`${item.id}: ${problem}`);
     return;
   }
+  const main = mergeMain(paths.checkout, item.branch);
+  if (main.problem) {
+    console.log(`${item.id}: ${main.problem}`);
+    return;
+  }
+  if (main.merged) console.log(`${item.id}: main merged into ${item.branch}`);
+  if (main.conflict) console.log(`${item.id}: main conflicts with ${item.branch} (${main.conflict.join(", ")}): the session merges it`);
   const now = new Date();
   const session = `${stamp(now)}-${process.pid}-${item.id}.jsonl`;
   mkdirSync(paths.sessions, { recursive: true });
@@ -302,7 +326,7 @@ const startSession = (paths, project, item, tasks, settings) => {
   const outcomePath = join(paths.tasks, `${item.id}.outcome.json`);
   if (existsSync(outcomePath)) renameSync(outcomePath, `${outcomePath}.${stamp(now)}`);
   const output = openSync(join(paths.sessions, session), "a");
-  const child = spawn("claude", ["-p", prompt(project, item, tasks[item.id], outcomePath), "--output-format", "stream-json", "--verbose"], {
+  const child = spawn("claude", ["-p", prompt(project, item, tasks[item.id], outcomePath, main.conflict), "--output-format", "stream-json", "--verbose"], {
     cwd: paths.checkout,
     detached: true,
     stdio: ["ignore", output, output],
