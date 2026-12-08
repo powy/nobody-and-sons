@@ -63,6 +63,11 @@ test("describeAction refuses an unknown action", () => {
 
 test("IMG-R16, R17: the dry run describes the prune, the pool refresh and the space check", () => {
   assert.equal(describeAction({ type: "removeImageFiles", stamp: "20261204T1346Z", paths: ["/vm/nbs-base-20261204T1346Z.json", "/vm/nbs-base-20261204T1346Z.qcow2"], bytes: 6.5 * 2 ** 30 }), "remove build 20261204T1346Z (6.5 GiB): /vm/nbs-base-20261204T1346Z.json, /vm/nbs-base-20261204T1346Z.qcow2");
+  assert.equal(
+    describeAction({ type: "removeRunLogs", dir: "/s/nbs/ui-runs", paths: ["/s/nbs/ui-runs/a_real.log", "/s/nbs/ui-runs/b_dry-run.log"], bytes: 3 * 2 ** 20 }),
+    "remove 2 run logs of the interface (3 MiB) in /s/nbs/ui-runs: a_real.log, b_dry-run.log",
+    "PRN-R5",
+  );
   assert.equal(describeAction({ type: "refreshPool", pool: "default" }), "refresh libvirt pool default");
   assert.match(describeAction({ type: "checkFreeSpace", path: "/vm", needBytes: 14 * 2 ** 30 }), /\/vm has 14\.0 GiB free, else stop before the build/);
 });

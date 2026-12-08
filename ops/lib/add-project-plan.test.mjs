@@ -188,3 +188,145 @@ test("HOST-F8: a token file with the wrong owner or mode is reported and main is
   assert.deepEqual(plan.actions, []);
   assert.match(plan.notes.join("\n"), /shop-project present but root:root 600, expected factory:factory 600/);
 });
+
+// ---- WS-S2b: with workspaces.root set (WS-R3, R6) ----
+const moved = { ...config, workspacesRoot: "/home/me/work" };
+const ws = "/home/me/work/shop-ws";
+const mailbox = `${ws}/development-buffer.git`;
+
+/** A host with install-host done, the user's workspaces root ready, nothing of the project. */
+const freshMoved = () => {
+  const facts = fresh();
+  return {
+    ...facts,
+    passwd: [...facts.passwd, { name: "me", uid: 1000, gid: 1000, home: "/home/me", shell: "/bin/bash" }],
+    instanceRecord: null,
+    paths: {
+      ...facts.paths,
+      "/": dir("root", "root", 0o755),
+      "/home": dir("root", "root", 0o755),
+      "/home/me": dir("me", "me", 0o751),
+      "/home/me/work": dir("me", "me", 0o755),
+      "/home/me/work/nobody-and-sons-instance": dir("me", "me", 0o755),
+    },
+  };
+};
+
+test("WS-R3, WS-S2b: with the setting, a new project gets its workspace and worktrees (the user's, 755), then its mailbox and logs in it", () => {
+  const plan = planAddProject(moved, shop, freshMoved());
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(plan.actions.slice(0, 2), [
+    { type: "createDir", path: ws, kind: "dir", owner: "me", group: "me", mode: 0o755 },
+    { type: "createDir", path: `${ws}/worktrees`, kind: "dir", owner: "me", group: "me", mode: 0o755 },
+  ]);
+  // The workspace is the user's: root creates the mailbox's folder for factory, which then initialises it (WS-S2b review).
+  assert.deepEqual(plan.actions.slice(2, 4), [
+    { type: "createDir", path: mailbox, kind: "dir", owner: "factory", group: "factory", mode: 0o2750 },
+    { type: "initBareRepo", path: mailbox, owner: "factory" },
+  ]);
+  assert.deepEqual(plan.actions.at(-3).path, `${mailbox}/hooks/pre-receive`);
+  assert.deepEqual(plan.actions.slice(-2).map((action) => [action.type, action.path, action.owner, action.mode]), [
+    ["createDir", `${ws}/development-logs`, "factory", 0o750],
+    ["createDir", `${ws}/development-logs/state`, "factory", 0o750],
+  ]);
+  assert.equal(plan.actions.some((action) => /^\/srv\/nbs\/(shop|archive)/.test(action.path ?? action.repo)), false);
+  assert.ok(plan.notes.some((note) => note.includes(`git remote add factory ${mailbox}`)));
+});
+
+test("WS-R6, WS-S2b: an unsafe workspaces root, workspace or instance folder stops the script before any change, naming the folder", () => {
+  const cases = [
+    ["/home/me/work", dir("factory", "factory", 0o755), "/home/me/work"],
+    ["/home/me", dir("me", "factory", 0o770), "/home/me"],
+    [ws, dir("me", "me", 0o757), ws],
+    ["/home/me/work/nobody-and-sons-instance", { exists: true, kind: "symlink", owner: "me", group: "me", mode: 0o777 }, "nobody-and-sons-instance"],
+  ];
+  for (const [path, observed, named] of cases) {
+    const facts = freshMoved();
+    const plan = planAddProject(moved, shop, { ...facts, paths: { ...facts.paths, [path]: observed } });
+    assert.deepEqual(plan.actions, [], path);
+    assert.ok(plan.stops.some((stop) => stop.includes(named)), path);
+  }
+});
+
+test("WS-R6, WS-S2b: a missing workspaces root stops (the user creates it); a missing instance folder does not", () => {
+  const facts = freshMoved();
+  const { "/home/me/work": _, ...noRoot } = facts.paths;
+  assert.ok(planAddProject(moved, shop, { ...facts, paths: noRoot }).stops.some((stop) => stop.includes("/home/me/work")));
+  const { "/home/me/work/nobody-and-sons-instance": __, ...noInstance } = facts.paths;
+  assert.deepEqual(planAddProject(moved, shop, { ...facts, paths: noInstance }).stops, []);
+});
+
+test("WS-R3, WS-S2b: a workspace already there and owned by someone else than the workspaces root's owner stops", () => {
+  const facts = freshMoved();
+  const plan = planAddProject(moved, shop, { ...facts, paths: { ...facts.paths, [ws]: dir("other", "other", 0o755) } });
+  assert.deepEqual(plan.actions, []);
+  assert.ok(plan.stops.some((stop) => stop.includes(ws) && stop.includes("other")));
+});
+
+test("WS-R6, WS-S2b: /etc/nbs/instance.json naming another instance checkout stops, naming both", () => {
+  const plan = planAddProject(moved, shop, { ...freshMoved(), instanceRecord: JSON.stringify({ path: "/srv/elsewhere" }) });
+  assert.deepEqual(plan.actions, []);
+  assert.ok(plan.stops.some((stop) => stop.includes("/srv/elsewhere") && stop.includes("/home/me/work/nobody-and-sons-instance/data")));
+});
+
+test("WS-R6, WS-S2b: a second run with the setting plans no action", () => {
+  const facts = freshMoved();
+  const done = {
+    ...added(),
+    passwd: facts.passwd,
+    instanceRecord: null,
+    paths: {
+      ...facts.paths,
+      [ws]: dir("me", "me", 0o755),
+      [`${ws}/worktrees`]: dir("me", "me", 0o755),
+      [mailbox]: dir("factory", "factory", 0o2750),
+      [`${mailbox}/config`]: { exists: true, kind: "file" },
+      [`${mailbox}/hooks`]: dir("root", "root", 0o755),
+      [`${mailbox}/hooks/pre-receive`]: { exists: true, kind: "file", owner: "root", group: "root", mode: 0o755 },
+      [`${ws}/development-logs`]: dir("factory", "factory", 0o750),
+      [`${ws}/development-logs/state`]: dir("factory", "factory", 0o750),
+      "/etc/nbs/tokens/shop-project": token,
+      "/etc/nbs/tokens/shop-backup": token,
+    },
+  };
+  const plan = planAddProject(moved, shop, done);
+  assert.deepEqual([plan.stops, plan.actions], [[], []]);
+});
+
+test("WS-R3, WS-R6, WS-S2b: a folder of the workspace's chain that others can't pass through stops (Ubuntu's 750 home)", () => {
+  const facts = freshMoved();
+  const plan = planAddProject(moved, shop, { ...facts, paths: { ...facts.paths, "/home/me": dir("me", "me", 0o750) } });
+  assert.deepEqual(plan.actions, []);
+  assert.ok(plan.stops.some((stop) => stop.includes("/home/me") && stop.includes("o+x")));
+});
+
+test("WS-R3, WS-S2b: the user's workspace at another mode is set back to 755; a worktrees that is not a folder stops", () => {
+  const facts = freshMoved();
+  const plan = planAddProject(moved, shop, { ...facts, paths: { ...facts.paths, [ws]: dir("me", "me", 0o700) } });
+  assert.deepEqual(plan.actions[0], { type: "fixOwnerMode", path: ws, kind: "dir", owner: "me", group: "me", mode: 0o755, from: "me:me 700" });
+  const file = planAddProject(moved, shop, { ...facts, paths: { ...facts.paths, [`${ws}/worktrees`]: { exists: true, kind: "file", owner: "me", group: "me", mode: 0o644 } } });
+  assert.ok(file.stops.some((stop) => stop.includes(`${ws}/worktrees`)));
+});
+
+test("WS-D10, WS-S2b: a workspaces root owned by root stops (the workspace would be root's, not the user's)", () => {
+  const facts = freshMoved();
+  const plan = planAddProject(moved, shop, { ...facts, paths: { ...facts.paths, "/home/me/work": dir("root", "root", 0o755) } });
+  assert.deepEqual(plan.actions, []);
+  assert.ok(plan.stops.some((stop) => stop.includes("/home/me/work") && stop.includes("root")));
+});
+
+test("WS-D10, WS-S2b: worktrees/ of another user stops like the workspace; an owner with no account name stops", () => {
+  const facts = freshMoved();
+  const other = planAddProject(moved, shop, { ...facts, paths: { ...facts.paths, [ws]: dir("me", "me", 0o755), [`${ws}/worktrees`]: dir("other", "other", 0o755) } });
+  assert.deepEqual(other.actions, []);
+  assert.ok(other.stops.some((stop) => stop.includes(`${ws}/worktrees`) && stop.includes("other")));
+  const numeric = planAddProject(moved, shop, { ...facts, paths: { ...facts.paths, "/home/me/work": dir("1001", "1001", 0o755) } });
+  assert.deepEqual(numeric.actions, []);
+  assert.ok(numeric.stops.some((stop) => stop.includes("/home/me/work") && stop.includes("1001")));
+});
+
+test("WS-S2b: with the setting, main is fetched into the mailbox, never into the old layout's repo", () => {
+  const facts = freshMoved();
+  const plan = planAddProject(moved, shop, { ...facts, paths: { ...facts.paths, "/etc/nbs/tokens/shop-project": token, "/etc/nbs/tokens/shop-backup": token } });
+  assert.deepEqual(plan.actions.filter((action) => action.type === "fetchMain"), [{ type: "fetchMain", repo: mailbox }]);
+});

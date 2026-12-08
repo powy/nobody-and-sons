@@ -14,6 +14,7 @@ Unknown keys are refused, so a typo is never silently ignored.
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `paths.root` | absolute path | `/srv/nbs` | The factory's root folder: bare repos, archive, review index ([HOST-Q4](../docs/specs/HOST-host-install.md)). Owned by `factory`, readable by group `factory`. Not the VM disks: those go to a libvirt pool. |
+| `workspaces.root` | absolute path | unset | The workspaces' root ([WS-R1](../docs/specs/WS-workspaces.md), [ADR-0010](../docs/adr/0010-per-project-workspaces.md)): the parent of every `<project>-ws/` and of `nobody-and-sons-instance/`; checked like `paths.root`. Unset, the host keeps the old layout under `paths.root` and the scripts say so (WS-R9). Set it in the host file only, after `ops/migrate-workspaces.mjs` (WS-S5) has moved the host. |
 | `node.version` | `"major.minor.patch"` | current Node 24 LTS | Release of the factory's own Node, installed by `install-host` in `/opt/nbs` ([ADR-0004](../docs/adr/0004-factory-node-runtime.md)). |
 | `node.sha256` | object | one entry per platform | SHA-256 of `node-v<version>-<platform>.tar.xz`, by platform (`linux-x64`, `linux-arm64`), from the release's `SHASUMS256.txt`. The download is refused if it does not match. |
 | `projects` | object | `{}` | Projects on this host, by name (lowercase letters, digits, dashes, starting with a letter). Usually set in the host file. |
@@ -35,6 +36,8 @@ Unknown keys are refused, so a typo is never silently ignored.
 | `libvirt.pool` | name | `default` | libvirt storage pool holding the images and VM disks. Set per host (`scald` here). |
 | `prune.baseImages.keepNewest` | whole number, 1–100 | `1` | Published base images `prune` keeps by age, on top of every image a VM disk uses ([PRN-R1](../docs/specs/PRN-pruning.md), PRN-D5). |
 | `prune.baseImages.buildFreeGiB` | whole number, 1–10000 | `14` | Free space a base-image build needs in the pool; short of it, the build prunes first, then stops if still short (IMG-R16). |
+| `prune.uiRuns.keepNewest` | whole number, 1–100000 | `200` | The interface's run logs `prune` keeps however old ([PRN-R5](../docs/specs/PRN-pruning.md)). |
+| `prune.uiRuns.keepDays` | whole number, 1–3650 | `30` | Run logs younger than this many days stay however many. The run in progress always stays. |
 
 ## Updating the factory's Node
 1. Take the new version's checksums from `https://nodejs.org/dist/v<version>/SHASUMS256.txt` (lines ending in `linux-x64.tar.xz` and `linux-arm64.tar.xz`).

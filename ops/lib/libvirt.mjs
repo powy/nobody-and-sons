@@ -17,8 +17,8 @@ import { LIBVIRT_URI } from "./layout.mjs";
 const DOWNLOAD_TIMEOUT_MS = 60 * 60 * 1000;
 const POLL_INTERVAL_MS = 15 * 1000;
 
-// VM-D5: SSH_AUTH_SOCK is passed on so that ssh can use the keys loaded in your ssh-agent.
-const toolEnvironment = () => ({
+// VM-D5: SSH_AUTH_SOCK is passed on so that ssh can use the keys loaded in your ssh-agent. Also used by nbs (CMD-F15).
+export const toolEnvironment = () => ({
   PATH: SECURE_PATH,
   LANG: "C.UTF-8",
   HOME: process.env.HOME,
@@ -337,9 +337,23 @@ export const userKeyUsable = (publicKeyPath, commands) => {
   return Boolean(fingerprint) && loaded.includes(fingerprint);
 };
 
+// WS-R8: the VM's folder, made by the user (mkdir fails on anything already there), its mode exact whatever the umask.
+const createVmFolder = ({ path, mode }) => {
+  mkdirSync(path, { mode });
+  chmodSync(path, mode);
+};
+
 /** Applies one action of the create-vm plan. */
 export const applyVmAction = async (action) => {
   switch (action.type) {
+    case "createVmFolder":
+      return createVmFolder(action);
+    case "definePool":
+      return virsh("pool-define-as", action.name, "dir", "--target", action.target);
+    case "startPool":
+      return virsh("pool-start", action.name);
+    case "autostartPool":
+      return virsh("pool-autostart", action.name);
     case "writeSeed":
       return writeSeed(action);
     case "createOverlay":

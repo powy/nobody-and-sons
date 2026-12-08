@@ -278,3 +278,17 @@ test("DIR-D22 (review): an unreported 5-hour window never makes a refusal free e
   const holds = gateDecision(DEFAULT_SETTINGS, quota, now).holds.filter((hold) => hold.limit === "subscription");
   assert.deepEqual(holds, [{ limit: "subscription", status: "rejected", freesAt: new Date(1797278400 * 1000) }]);
 });
+
+test("DIR-R11: a session's last rate_limit_event status is read whatever windows it carries", async () => {
+  const { lastRateLimitStatus } = await import("./quota.mjs");
+  const refusal = JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "rejected", unifiedWindows: { five_hour: { utilization: 1 } } } });
+  const allowed = JSON.stringify({ type: "rate_limit_event", rate_limit_info: { status: "allowed" } });
+  assert.equal(lastRateLimitStatus(`${allowed}\nnot json\n${refusal}\n`), "rejected");
+  assert.equal(lastRateLimitStatus(`${refusal}\n${allowed}\n`), "allowed");
+  assert.equal(lastRateLimitStatus('{"type":"result"}\n'), undefined);
+});
+
+test("DIR-R2, DIR-R11 (review): the subscription's allowed statuses are one set, warnings included", async () => {
+  const { ALLOWED_STATUSES } = await import("./quota.mjs");
+  assert.deepEqual([...ALLOWED_STATUSES].sort(), ["allowed", "allowed_warning"]);
+});
