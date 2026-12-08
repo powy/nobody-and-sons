@@ -58,7 +58,8 @@ test("WS-R2, WS-S1: a base image build's files and names, today's", () => {
 });
 
 // WS-R2's test: no file but layout.mjs builds a path of the layout by hand. The gate is WS-R2's one exception: it is
-// installed as a single file (node: imports only); it still builds its mailbox path until WS-S3 (WS-R7) passes it in.
+// installed as a single file (node: imports only); it receives its mailbox path (WS-R7) and still builds the old
+// layout's from an old-form argument until WS-S6.
 test("WS-R2: no script builds a layout path by hand", () => {
   const ops = fileURLToPath(new URL("../", import.meta.url));
   const files = (folder) =>

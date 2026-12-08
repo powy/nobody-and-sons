@@ -13,7 +13,8 @@
 // Prerequisite: host-copy.testhost.mjs has run in this dev VM (the old layout, the test VM nbs-sample); passwordless
 // sudo; about 2.5 GiB of free memory for the test VM. The tmpfs is limited to 8 GiB (a cap, not memory taken: the moved
 // data is a few MiB), because the hourly pass needs 5 GiB free on the logs' filesystem before it copies.
-// Never beside host-copy.testhost.mjs (node --test runs files in parallel; each refuses while the other's is asked):
+// Never beside host-copy.testhost.mjs (node --test runs files in parallel): host-copy skips its steps while this
+// file's variable is set, and this file skips its steps unless it is set:
 //   NBS_TEST_MIGRATION=1 node --test ops/lib/migrate-workspaces.testhost.mjs
 import { test, after } from "node:test";
 import assert from "node:assert/strict";

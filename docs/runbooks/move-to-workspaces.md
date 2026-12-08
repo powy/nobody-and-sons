@@ -12,7 +12,9 @@ It moves, per project:
 
 The factory's own state (the hourly lock, `index/to-review.md`) is not copied: install-host makes `/var/lib/factory/state/`, and the next hourly pass writes a new `to-review.md` there ([ADR-0014](../adr/0014-factory-state-folder.md)).
 
-**Not supported yet:** a host whose host file names no `libvirt.pool`. Its VMs would have to move into the instance pool `nbs`, and `migrate-workspaces` stops with a message saying so. A host that names its pool keeps it, and no VM file moves.
+**Not supported yet:** a host whose pool would be the instance's `nbs`: its host file names no `libvirt.pool`, or names `nbs` itself. Its VMs would have to move into the instance pool, and `migrate-workspaces` stops with a message saying so. A host that names another pool keeps it, and no VM file moves.
+
+Run every command below from your checkout of this repo. `sudo "$(mise which node)"` runs your own Node as root: `sudo node` would find no Node, or the distribution's, too old for these scripts.
 
 ## 0. Pick the moment
 - Pick a time with no meeting, while the VMs can stay off: the copy runs at disk speed when the workspaces are on another filesystem than `paths.root`.
@@ -57,7 +59,7 @@ node ops/migrate-workspaces.mjs --dry-run
 ```
 - **Who runs it:** you, never root. Each step that needs root runs through `sudo`, and the command is printed before it runs (CMD-D2).
 - **What a dry run does:** it runs each step with its own `--dry-run`, as you, and changes nothing.
-- **Why it stops early:** factory's folders and `authorized_keys` can't be read without root. So the move and key steps stop with "run with sudo".
+- **What it can't see:** some steps may say they could not plan, "run with sudo". `rewrite-gate-keys` always does (only `factory` reads its `authorized_keys`); `move-workspace` does when you can't read `factory`'s folders (you can once you are in group `factory`, which install-host set up). The run still goes through every step.
 
 To see the whole plan root sees, still without changing anything:
 ```
@@ -77,11 +79,11 @@ The steps, and what each does by hand:
 
 1. **Hold the hourly timer** with `sudo systemctl disable --now nbs-hourly.timer`.
    - It stops the timer and keeps it off across a reboot. Otherwise the old engine would run on half-moved data.
-2. **Check every move** first, with `sudo node ops/move-workspace.mjs <project> --dry-run`. Anything that would stop a move stops the run here, before anything moves:
+2. **Check every move** first, with `sudo "$(mise which node)" ops/move-workspace.mjs <project> --dry-run`. Anything that would stop a move stops the run here, before anything moves:
    - a target with other content;
    - a leftover `.nbs-new`;
    - too little space.
-3. **Move each project** with `sudo node ops/move-workspace.mjs <project>`. First it makes `<project>-ws/` and `worktrees/` (yours, 755). Then, on one filesystem:
+3. **Move each project** with `sudo "$(mise which node)" ops/move-workspace.mjs <project>`. First it makes `<project>-ws/` and `worktrees/` (yours, 755). Then, on one filesystem:
    ```
    mv <paths.root>/<project>.git <ws>/development-buffer.git      # rename(2): owners, modes and root's hooks/ unchanged
    mv <paths.root>/archive/<project> <ws>/development-logs
@@ -94,17 +96,17 @@ The steps, and what each does by hand:
    mv <to>.nbs-new <to>
    ```
    - The old copy is left where it was, and the report names it: raw logs are never deleted by a script.
-4. **Run install-host**, `sudo node ops/install-host.mjs`, for the new layout:
+4. **Run install-host**, `sudo "$(mise which node)" ops/install-host.mjs`, for the new layout:
    - the state folder `/var/lib/factory/state/`;
    - the hourly units, sandboxed to each workspace's `development-logs/` and mailbox;
    - `systemctl enable --now nbs-hourly.timer` again.
-5. **Rewrite the forced commands**, `sudo node ops/rewrite-gate-keys.mjs`.
+5. **Rewrite the forced commands**, `sudo "$(mise which node)" ops/rewrite-gate-keys.mjs`.
    - Only a line exactly as `authorize-vm` wrote it is rewritten; any other line naming a project stops the run.
    - `factory` reads and writes the file itself.
 
 **The report at the end** says what is left to do:
 - run `provision-vm` for each project;
-- remove `paths.root` once you no longer need it;
+- remove the folder `<paths.root>` once you no longer need it (keep the key in the host file until WS-S6);
 - if the run stopped, the timer's state.
 
 ## 6. If it stops
@@ -114,14 +116,17 @@ The run is resumable: each step plans only what is left, and a second run after 
 - **The timer**: the run holds it until install-host turns it back on.
   - Check it with `systemctl is-enabled nbs-hourly.timer`.
   - The next complete run turns it back on.
-  - To give the migration up, turn it back on yourself with `sudo systemctl enable --now nbs-hourly.timer`, and take `workspaces` out of the host file.
+  - Giving the migration up is simple only before anything has moved (a stop at a check): turn the timer back on yourself with `sudo systemctl enable --now nbs-hourly.timer`, and take `workspaces` out of the host file.
+- **Once a folder has moved**, the way out is forward: fix the cause and run again. Going back means undoing each step by hand: move each renamed folder back with `sudo mv` (a copied one is still in its old place), put each forced command back to `command="git-gate <project> <paths.root>"` if `rewrite-gate-keys` ran (as `factory`, in `/var/lib/factory/.ssh/authorized_keys`), take `workspaces` out of the host file, then run `sudo "$(mise which node)" ops/install-host.mjs` again for the old layout's units.
 
 ## 7. Start the VMs again
+For each project:
 ```
-node ops/provision-vm.mjs <project>                   # each project: sets the VM's origin to the mailbox (git remote set-url, shown in its plan)
-node ops/nbs.mjs start <project>
+virsh --connect qemu:///system start nbs-<project>     # provision-vm needs the VM running
+node ops/provision-vm.mjs <project>                    # sets the VM's origin to the mailbox (shown in its plan)
+node ops/nbs.mjs start <project>                       # starts the director
 ```
-- **Until `provision-vm` runs**, the VM still pushes to the old path, and the gate refuses it. `provision-vm` changes only an `origin` that is exactly the project's old URL; any other origin stops it, as before (WS-D5).
+- **Not `nbs start` first:** it fetches from `origin`, which still names the old path until `provision-vm` has run; the gate refuses it. Until then, the VM's pushes are refused too. `provision-vm` changes only an `origin` that is exactly the project's old URL; any other origin stops it, as before (WS-D5).
 - **`~/.ssh/config`**: nothing changes, because the VM files stay in their pool, so `UserKnownHostsFile` keeps its path.
 
 ## 8. Check, then clean up
