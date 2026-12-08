@@ -435,6 +435,11 @@ test("LNX-R2: libvirt's daemon is libvirtd or virtqemud: either one is enough, n
   assert.deepEqual(withVirtqemud.stops, []);
   const neither = planInstallHost(config, { ...installed(), commands: { ...allCommands, libvirtd: null, virtqemud: null }, packageManager: "apt-get" });
   assert.deepEqual(packageActions(neither).map((action) => action.packages), [["libvirt-daemon-system"]]);
+  const withLibvirtd = planInstallHost(config, { ...installed(), commands: { ...allCommands, libvirtd: "/usr/sbin/libvirtd", virtqemud: null } });
+  assert.deepEqual(packageActions(withLibvirtd), [], "Ubuntu: libvirtd alone is enough");
+  assert.deepEqual(withLibvirtd.stops, []);
+  const neitherOnFedora = planInstallHost(config, { ...installed(), osRelease: { id: "fedora", idLike: [] }, packageManager: "dnf", commands: { ...allCommands, libvirtd: null, virtqemud: null } });
+  assert.deepEqual(packageActions(neitherOnFedora).map((action) => action.packages), [["libvirt-daemon-kvm"]]);
 });
 
 test("LNX-R2: one table gives every required command a Fedora package, on both architectures", () => {
@@ -445,7 +450,7 @@ test("LNX-R2: one table gives every required command a Fedora package, on both a
   assert.equal(packageFor("virsh", "fedora"), "libvirt-client");
   assert.equal(packageFor("useradd", "fedora"), "shadow-utils");
   assert.equal(packageFor("qemu-system-x86_64", "fedora"), "qemu-system-x86-core");
-  assert.equal(packageFor("virsh", "debian"), "libvirt-client".replace("client", "clients"), "the Debian name stays requiredCommands' own");
+  assert.equal(packageFor("virsh", "debian"), "libvirt-clients", "the Debian name stays requiredCommands' own");
 });
 
 test("LNX-R2: with dnf, the missing commands' packages are installed under Fedora's names, each once", () => {
@@ -460,6 +465,10 @@ test("LNX-R2: with apt-get, the action says so; its description is unchanged", (
   const plan = planInstallHost(config, { ...installed(), packageManager: "apt-get", commands: { ...allCommands, xorriso: null } });
   assert.deepEqual(packageActions(plan), [{ type: "installPackages", manager: "apt-get", packages: ["xorriso"] }]);
   assert.equal(describeAction(packageActions(plan)[0]), "install with apt-get (after apt-get update): xorriso");
+});
+
+test("LNX-R2: an action without a manager (vm-access-plan's openssh-server) keeps apt-get's description", () => {
+  assert.equal(describeAction({ type: "installPackages", packages: ["openssh-server"] }), "install with apt-get (after apt-get update): openssh-server");
 });
 
 test("LNX-R2: with rpm-ostree nothing is installed: the plan stops with the exact line, and says a reboot follows", () => {
