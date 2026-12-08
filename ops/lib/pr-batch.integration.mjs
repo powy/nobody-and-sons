@@ -1,0 +1,220 @@
+// Integration test of nbs pr with a batch of branches, approved once (PRM-D15, by: user, 2026-12-08; PRM-D16), on scratch repos:
+// GitHub stood in for by a local bare
+// `origin`, gh by a stub that records its calls, ADR-0015's wrapper by a call to bundleBranches as the current user
+// (tests can't use sudo), factory's uid by the current user's.
+// Prerequisites: git on the PATH. Run: node --test "ops/**/*.integration.mjs"
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { checkoutPath, workspacePaths } from "./layout.mjs";
+import { bundleBranches } from "./bundle-wrappers-io.mjs";
+import { runPr } from "./pr-io.mjs";
+import { runBatch } from "./pr-batch-io.mjs";
+
+let scratch;
+let config;
+let count = 0;
+const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t.invalid", ...args], { cwd, encoding: "utf8", env: cleanEnv() }).trim();
+const ref = (gitDir, name) => git(scratch, `--git-dir=${gitDir}`, "rev-parse", "--verify", "--quiet", name);
+const maybeRef = (gitDir, name) => {
+  try {
+    return ref(gitDir, name);
+  } catch {
+    return null;
+  }
+};
+
+before(() => {
+  scratch = mkdtempSync(join(tmpdir(), "nbs-batch-"));
+  config = { hostName: "box", root: join(scratch, "old"), workspacesRoot: join(scratch, "work"), libvirtPool: "scald", projects: Array.from({ length: 32 }, (_, i) => ({ name: `p${i}` })) };
+});
+after(() => rmSync(scratch, { recursive: true, force: true }));
+
+/** gh stood in for: records each call (args and stdin) as a JSON line; `pr list` answers from prs.json. */
+const ghStub = (dir) => {
+  const path = join(dir, "gh");
+  writeFileSync(
+    path,
+    `#!/usr/bin/env node
+const fs = require("fs");
+const args = process.argv.slice(2);
+let stdin = "";
+try { stdin = args.includes("--body-file") ? fs.readFileSync(0, "utf8") : ""; } catch {}
+fs.appendFileSync(${JSON.stringify(join(dir, "calls.jsonl"))}, JSON.stringify({ args, stdin, cwd: process.cwd() }) + "\\n");
+if (args[0] === "pr" && args[1] === "list") {
+  // As gh: --state open (the default), merged, closed or all; --head <branch>.
+  const all = fs.existsSync(${JSON.stringify(join(dir, "prs.json"))}) ? JSON.parse(fs.readFileSync(${JSON.stringify(join(dir, "prs.json"))}, "utf8")) : [];
+  const state = args.includes("--state") ? args[args.indexOf("--state") + 1] : "open";
+  const head = args.includes("--head") ? args[args.indexOf("--head") + 1] : null;
+  const kept = all.filter((pr) => (state === "all" || (pr.state ?? "OPEN") === state.toUpperCase()) && (!head || !pr.headRefName || pr.headRefName === head));
+  process.stdout.write(JSON.stringify(kept));
+}
+if (args[0] === "pr" && args[1] === "create") process.stdout.write("https://example.invalid/pr/1\\n");
+`,
+    { mode: 0o755 },
+  );
+  return path;
+};
+const calls = (dir) => (existsSync(join(dir, "calls.jsonl")) ? readFileSync(join(dir, "calls.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []);
+
+/** A project: origin (GitHub) with main; the user's checkout cloned from it; the mailbox with main and feat/cart. */
+const fresh = () => {
+  const project = `p${count++}`;
+  const paths = workspacePaths(config, project);
+  const checkout = checkoutPath(config, project);
+  const origin = join(scratch, `origin-${project}.git`);
+  const tools = join(scratch, `tools-${project}`);
+  mkdirSync(tools, { recursive: true });
+  for (const folder of [paths.userDrop, paths.factoryDrop]) mkdirSync(folder, { recursive: true });
+  const seed = join(scratch, `seed-${project}`);
+  mkdirSync(seed);
+  git(seed, "init", "-q", "-b", "main");
+  git(seed, "commit", "-q", "--allow-empty", "-m", "chore: first");
+  git(scratch, "clone", "-q", "--bare", seed, origin);
+  git(scratch, "clone", "-q", origin, checkout);
+  git(scratch, "clone", "-q", "--bare", seed, paths.mailbox);
+  // The agent's branch, as it reaches the mailbox through the gate.
+  git(seed, "checkout", "-q", "-b", "feat/cart");
+  git(seed, "commit", "-q", "--allow-empty", "-m", "wip");
+  git(seed, "commit", "-q", "--allow-empty", "-m", "feat(cart): add the cart");
+  git(seed, "push", "-q", paths.mailbox, "feat/cart");
+  const options = { dryRun: false, bundle: () => bundleBranches(config, project), factoryUid: process.getuid(), gh: ghStub(tools), say: () => {} };
+  return { project, paths, checkout, origin, seed, tools, options };
+};
+
+const creates = (p) => calls(p.tools).filter((call) => call.args[1] === "create");
+const setPrs = (p, prs) => writeFileSync(join(p.tools, "prs.json"), JSON.stringify(prs));
+const syncOptions = (p) => ({ dryRun: false, take: () => takeMain(config, p.project), say: () => {} });
+
+/** A second branch from main in the mailbox, or on top of another branch (a stack). */
+const addBranch = (p, name, from, subjects) => {
+  git(p.seed, "checkout", "-q", "-B", name, from);
+  for (const subject of subjects) git(p.seed, "commit", "-q", "--allow-empty", "-m", subject);
+  git(p.seed, "push", "-q", p.paths.mailbox, name);
+};
+const arg = (call, flag) => call.args[call.args.indexOf(flag) + 1];
+/** The user's answer, recorded: each call gets the lines shown. */
+const answering = (answer) => {
+  const asked = [];
+  return { asked, confirm: (lines) => (asked.push(lines), answer) };
+};
+
+test("PRM-D15: two branches: shown together, one approval, both pushed and their PRs opened against main", () => {
+  const p = fresh();
+  addBranch(p, "fix/menu", "main", ["fix(menu): the typo"]);
+  const user = answering(true);
+  const result = runBatch(config, p.project, ["feat/cart", "fix/menu"], { ...p.options, confirm: user.confirm });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(user.asked.length, 1);
+  const shown = user.asked[0].join("\n");
+  assert.match(shown, /1\. feat\/cart → main: feat\(cart\): add the cart/);
+  assert.match(shown, /2\. fix\/menu → main: fix\(menu\): the typo/);
+  assert.equal(ref(p.origin, "refs/heads/feat/cart"), ref(p.paths.mailbox, "refs/heads/feat/cart"));
+  assert.equal(ref(p.origin, "refs/heads/fix/menu"), ref(p.paths.mailbox, "refs/heads/fix/menu"));
+  assert.deepEqual(creates(p).map((call) => [arg(call, "--head"), arg(call, "--base")]), [["feat/cart", "main"], ["fix/menu", "main"]]);
+});
+
+test("PRM-D16: a stack given in any order: its base first, the next PR against it, with only its own commits", () => {
+  const p = fresh();
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  const user = answering(true);
+  const result = runBatch(config, p.project, ["feat/menu", "feat/cart"], { ...p.options, confirm: user.confirm });
+  assert.equal(result.ok, true, result.error);
+  assert.match(user.asked[0].join("\n"), /1\. feat\/cart → main[\s\S]*2\. feat\/menu → feat\/cart: feat\(menu\): the menu/);
+  const made = creates(p);
+  assert.deepEqual(made.map((call) => [arg(call, "--head"), arg(call, "--base")]), [["feat/cart", "main"], ["feat/menu", "feat/cart"]]);
+  assert.equal(made[1].stdin, "- feat(menu): the menu\n");
+});
+
+test("PRM-D15: declined: nothing pushed, no PR, and the run says so", () => {
+  const p = fresh();
+  const user = answering(false);
+  const result = runBatch(config, p.project, ["feat/cart"], { ...p.options, confirm: user.confirm });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /not approved: nothing was pushed/);
+  assert.equal(user.asked.length, 1);
+  assert.equal(maybeRef(p.origin, "refs/heads/feat/cart"), null);
+  assert.equal(creates(p).length, 0);
+});
+
+test("PRM-D15: one branch of the batch can't go (no title): the whole batch stops before the question", () => {
+  const p = fresh();
+  addBranch(p, "fix/untitled", "main", ["wip"]);
+  const user = answering(true);
+  const result = runBatch(config, p.project, ["feat/cart", "fix/untitled"], { ...p.options, confirm: user.confirm });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /fix\/untitled.*has no commit titled/s);
+  assert.equal(user.asked.length, 0);
+  assert.equal(maybeRef(p.origin, "refs/heads/feat/cart"), null);
+  assert.equal(creates(p).length, 0);
+});
+
+test("PRM-D16: a branch built on a mailbox branch left out of the batch stops it before the question", () => {
+  const p = fresh();
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  const user = answering(true);
+  const result = runBatch(config, p.project, ["feat/menu"], { ...p.options, confirm: user.confirm });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /add feat\/cart/);
+  assert.equal(user.asked.length, 0);
+  assert.equal(creates(p).length, 0);
+});
+
+test("PRM-D15: a branch already in main is shown as nothing to send; the others go, after one approval", () => {
+  const p = fresh();
+  addBranch(p, "feat/empty", "main", []);
+  const user = answering(true);
+  const result = runBatch(config, p.project, ["feat/empty", "feat/cart"], { ...p.options, confirm: user.confirm });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(user.asked.length, 1);
+  assert.match(user.asked[0].join("\n"), /feat\/empty: already in main, nothing to send/);
+  assert.deepEqual(creates(p).map((call) => arg(call, "--head")), ["feat/cart"]);
+});
+
+test("PRM-D15: only branches with nothing to send: nothing asked", () => {
+  const p = fresh();
+  addBranch(p, "feat/empty", "main", []);
+  const user = answering(true);
+  const said = [];
+  const result = runBatch(config, p.project, ["feat/empty"], { ...p.options, confirm: user.confirm, say: (line) => said.push(line) });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(user.asked.length, 0);
+  assert.match(said.join("\n"), /nothing to send/);
+});
+
+test("PRM-D16: a failure partway stops the rest and says which branches went", () => {
+  const p = fresh();
+  addBranch(p, "fix/menu", "main", ["fix(menu): the typo"]);
+  // GitHub's fix/menu has diverged: its push is refused (fast-forward only).
+  const other = join(scratch, `other-${p.project}`);
+  git(scratch, "clone", "-q", p.origin, other);
+  git(other, "checkout", "-q", "-b", "fix/menu");
+  git(other, "commit", "-q", "--allow-empty", "-m", "someone else");
+  git(other, "push", "-q", "origin", "fix/menu");
+  git(p.checkout, "fetch", "-q", "origin", "fix/menu:fix/menu");
+  const result = runBatch(config, p.project, ["feat/cart", "fix/menu"], { ...p.options, confirm: answering(true).confirm });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /fix\/menu/);
+  assert.match(result.error, /sent: feat\/cart/);
+  assert.deepEqual(creates(p).map((call) => arg(call, "--head")), ["feat/cart"]);
+});
+
+test("PRM-R9: the batch's dry run says each branch's steps and the single question; asks nothing of factory, gh or the user", () => {
+  const p = fresh();
+  let bundled = 0;
+  const user = answering(true);
+  const said = [];
+  const result = runBatch(config, p.project, ["feat/cart", "fix/menu"], { ...p.options, dryRun: true, bundle: () => ((bundled += 1), { ok: true }), confirm: user.confirm, say: (line) => said.push(line) });
+  assert.equal(result.ok, true);
+  assert.equal(bundled, 0);
+  assert.equal(user.asked.length, 0);
+  assert.equal(calls(p.tools).length, 0);
+  const text = said.join("\n");
+  assert.match(text, /feat\/cart/);
+  assert.match(text, /fix\/menu/);
+  assert.match(text, /one approval/);
+});

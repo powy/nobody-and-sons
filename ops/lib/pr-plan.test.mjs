@@ -16,7 +16,9 @@ test("PRM-R1: nbs pr takes a project and a branch; both are required", () => {
   assert.equal(parsed.dryRun, true);
   assert.match(parseCommandLine(["pr", "shop"]).error, /branch/);
   assert.match(parseCommandLine(["pr"]).error, /project/);
-  assert.match(parseCommandLine(["pr", "shop", "feat/a", "feat/b"]).error, /unexpected argument/);
+  // PRM-D15 (by: user, 2026-12-08): several branches make one batch, approved once.
+  assert.deepEqual(parseCommandLine(["pr", "shop", "feat/a", "feat/b"]).branches, ["feat/a", "feat/b"]);
+  assert.deepEqual(parsed.branches, ["feat/cart"]);
 });
 
 test("PRM-Q1: with the workspaces, the user's checkout is <root>/<p>-ws/<p>; without them, none", () => {
