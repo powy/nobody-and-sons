@@ -91,12 +91,16 @@ export const firewallRules = ({ bridge, hostAddress, publicAddress = null }) => 
   ].join("\n");
 };
 
+const SEPARATE_DAEMONS = ["virtqemud.service", "virtnetworkd.service"];
+
 /**
- * LNX-R3: the daemons that can start a VM or its network, per libvirt layout (host-facts' libvirtLayout): libvirtd,
- * or the separate daemons' QEMU driver (the VMs, autostarted ones included) and network driver (the bridge).
- * @param {"libvirtd"|"separate"} layout
+ * LNX-R3: the daemons that can start a VM or its network, per libvirt layout (firewallLayout): libvirtd, the separate
+ * daemons' QEMU driver (the VMs, autostarted ones included) and network driver (the bridge), or all three when both
+ * layouts are enabled (each can start VMs at boot).
+ * @param {"libvirtd"|"separate"|"both"} layout
  */
-export const firewallDaemons = (layout) => (layout === "separate" ? ["virtqemud.service", "virtnetworkd.service"] : ["libvirtd.service"]);
+export const firewallDaemons = (layout) =>
+  layout === "separate" ? SEPARATE_DAEMONS : layout === "both" ? ["libvirtd.service", ...SEPARATE_DAEMONS] : ["libvirtd.service"];
 
 /** LNX-R3: true when systemctl's RequiredBy value (space-separated units) names every daemon. */
 export const requiredByAll = (requiredByText, daemons) => {

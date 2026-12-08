@@ -213,3 +213,24 @@ test("LNX-R3: --remove works on a host without libvirt: no stop, the unit stoppe
   assert.deepEqual(plan.stops, []);
   assert.deepEqual(types(plan), ["stopUnit", "disableUnit"]);
 });
+
+// Added after the review (new tests; the approved ones are unchanged).
+test("LNX-S4 review: both layouts enabled: the unit is required by libvirtd and the separate daemons", () => {
+  const states = (enabled, active = []) => (name) => ({ enabled: enabled.includes(name), active: active.includes(name) });
+  assert.equal(firewallLayout(states(["libvirtd.service", "virtqemud.socket"])), "both");
+  assert.deepEqual(firewallDaemons("both"), ["libvirtd.service", "virtqemud.service", "virtnetworkd.service"]);
+  assert.match(firewallUnit(firewallDaemons("both")), /^RequiredBy=libvirtd\.service virtqemud\.service virtnetworkd\.service$/m);
+});
+
+test("LNX-S4 review: enablement decides: a daemon only active (started on demand) can't change the layout", () => {
+  const states = (enabled, active = []) => (name) => ({ enabled: enabled.includes(name), active: active.includes(name) });
+  assert.equal(firewallLayout(states(["libvirtd.service"], ["virtqemud.service"])), "libvirtd");
+  assert.equal(firewallLayout(states(["virtqemud.socket"], ["libvirtd.service"])), "separate");
+  assert.equal(firewallLayout(states([], ["libvirtd.service"])), "libvirtd");
+});
+
+test("LNX-S4 review: systemctl missing gives one stop, not also the libvirt one", () => {
+  const plan = planVmFirewall({ ...installed(), libvirt: null, commands: { ...installed().commands, systemctl: null } });
+  assert.equal(plan.stops.length, 1);
+  assert.match(plan.stops[0], /missing tools: systemctl/);
+});
