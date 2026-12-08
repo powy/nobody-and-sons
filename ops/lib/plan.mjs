@@ -177,7 +177,10 @@ export const describeAction = (action) => {
       return `wait until ${action.name} answers over SSH (at most ${action.timeoutMinutes} min)`;
     case "updateMain":
       return `update main in ${action.name}, ${/merge --ff-only|main:main/.test(action.script) ? "fast-forward only" : "fetch only"}: ${action.script}`;
+    case "disableDirector":
+      return `disable the director's service in ${action.name}, stopped but still enabled (it would start at the next boot): systemctl --user disable --now ${action.unit}`;
     case "stopDirector":
+      if (action.service) return `stop the director in ${action.name}: ask its loop to wrap up (a stop request: it ends its task's session, commits, answers) and wait for its answer (at most ${action.wrapUpMinutes} min), then disable and stop its service ${action.unit}`;
       return `stop the director in ${action.name}: ask it to wrap up (finish its step, commit, update progress.md) and wait for its answer (at most ${action.wrapUpMinutes} min), then Ctrl-C twice to Claude, wait for it to exit (at most ${action.exitSeconds} s), close its tmux session`;
     case "scheduleStop":
       return `schedule the director's clean stop in ${action.name} at ${action.at}: a system timer ${action.unit}, run as agent, replacing one already there (the time checked by systemd-analyze first)`;

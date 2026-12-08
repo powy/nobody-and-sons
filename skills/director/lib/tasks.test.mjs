@@ -125,3 +125,12 @@ test("DIR-R11 (review): a branch changed in the roadmap while the task waited is
 test("DIR-R11 (review): a stop requested after the session ended: judged by its answer, not stopped", () => {
   assert.equal(judge({ stopRequested: true, outcomeText: JSON.stringify({ outcome: "done", summary: "built" }) }).result, "done");
 });
+
+test("DIR-S2b (from S2a's review): why a check failed: its exit, its signal, its time limit, or sh that couldn't start", async () => {
+  const { checkFailure } = await import("./tasks.mjs");
+  assert.equal(checkFailure({ status: 0 }, "make test"), null);
+  assert.equal(checkFailure({ status: 3, signal: null }, "make test"), "the check command failed (exit 3): make test");
+  assert.equal(checkFailure({ status: null, signal: "SIGTERM" }, "make test"), "the check command failed (killed, SIGTERM): make test");
+  assert.equal(checkFailure({ status: null, signal: "SIGTERM", error: { code: "ETIMEDOUT" } }, "make test"), "the check command failed (timed out): make test");
+  assert.equal(checkFailure({ status: null, signal: null, error: { code: "ENOENT", message: "spawnSync sh ENOENT" } }, "make test"), "the check command couldn't start (spawnSync sh ENOENT): make test");
+});

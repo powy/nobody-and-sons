@@ -6,16 +6,16 @@
 // go, start its session. A done branch is pushed to the mailbox (DIR-Q6). Exit 0; 2 for usage, a bad roadmap or
 // settings, or an unexpected error. --dry-run says the step it would take and changes nothing.
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { parseArgs } from "node:util";
-import { isSameProcess, parseProcStat } from "./lib/process.mjs";
+import { format, parseArgs } from "node:util";
+import { isSameProcess, parseProcStat, sessionRunning } from "./lib/process.mjs";
 import { ALLOWED_STATUSES, lastRateLimitStatus } from "./lib/quota.mjs";
 import { parseRoadmap } from "./lib/roadmap.mjs";
 import { parseSettings } from "./lib/settings.mjs";
-import { endAttempt, judgeAttempt, nextItem, startAttempt } from "./lib/tasks.mjs";
+import { checkFailure, endAttempt, judgeAttempt, nextItem, startAttempt } from "./lib/tasks.mjs";
 
 const USAGE = "usage: director-loop [--dry-run] [--once] [project]";
 const GATE = join(dirname(fileURLToPath(import.meta.url)), "director-gate.mjs");
@@ -114,7 +114,9 @@ const bootId = () => readFileSync("/proc/sys/kernel/random/boot_id", "utf8").tri
 const identityOf = (pid) => ({ startTicks: readStat(pid)?.startTicks, bootId: bootId() });
 
 /** DIR-R11: whether the attempt's session still runs: the same process (boot, start time), never a reused pid. */
-const sessionAlive = (attempt) => isSameProcess(attempt, readStat(attempt.pid), bootId());
+const sessionAlive = (attempt) => sessionRunning(attempt, { leader: readStat(attempt.pid), groupAlive: groupAlive(attempt.pid), bootId: bootId() });
+/** Whether a process (the lock's holder) is the one recorded: same boot, same start, not a zombie. */
+const processAlive = (holder) => isSameProcess(holder, readStat(holder.pid), bootId());
 
 /** Whether any live process is still in the process group. */
 const groupAlive = (pgid) =>
@@ -149,7 +151,9 @@ const mergedTasks = (checkout, tasks, dryRun) => {
  */
 const interrupt = (attempt) => {
   const pgid = attempt.pid;
-  if (readStat(pgid)?.pgrp !== pgid) throw new Error(`the session ${pgid} doesn't lead its process group: not signalled`);
+  // sessionAlive checked it is ours: its leader (leading its group), or its group outliving the leader.
+  const leader = readStat(pgid);
+  if (leader !== null && leader.state !== "Z" && leader.pgrp !== pgid) throw new Error(`the session ${pgid} doesn't lead its process group: not signalled`);
   const signal = (name) => {
     try {
       process.kill(-pgid, name);
@@ -189,10 +193,8 @@ const deliver = (paths, task, settings, judged) => {
     const log = openSync(join(paths.sessions, `${task.attempts.at(-1).session}.check.log`), "a");
     const check = spawnSync("sh", ["-c", settings.checkCommand], { cwd: checkout, stdio: ["ignore", log, log], timeout: settings.taskHours * HOUR_MS });
     closeSync(log);
-    if (check.status !== 0) {
-      const how = check.status === null ? `killed (${check.signal ?? "timed out"})` : `exit ${check.status}`;
-      return { result: "failed", reason: `the check command failed (${how}): ${settings.checkCommand}` };
-    }
+    const failure = checkFailure(check, settings.checkCommand);
+    if (failure !== null) return { result: "failed", reason: failure };
   }
   const push = git(checkout, "push", "-q", "origin", `${task.branch}:${task.branch}`);
   if (push.status === 0) return judged;
@@ -294,33 +296,50 @@ const startSession = (paths, project, item, tasks, settings) => {
   console.log(`${item.id}: started attempt ${task.attempts.length} on ${item.branch} (session ${session})`);
 };
 
-/** One step of the loop; returns "stopped" when a stop request was answered. */
-const step = (paths, project, dryRun) => {
+/**
+ * One step of the loop: { state ("stopped" when a stop request was answered), settings (the ones it used) }.
+ * DIR-S2b: in the long-lived loop (not `once`), a settings.json or roadmap.md the user got wrong is said and starts
+ * nothing, but never ends the loop: the running attempt is still settled (with the last good settings) and a stop
+ * request still answered. By hand (`once`), it stops the loop with its line, as before.
+ */
+const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   const outside = outsideChanges(paths.folder);
   if (outside.length && !dryRun) commitFolder(paths.folder, `outside: ${outside.join(", ")} changed`, outside);
   if (outside.length && dryRun) console.log(`(dry run) would commit what changed from outside: ${outside.join(", ")}`);
   const parsedSettings = parseSettings(readIfPresent(join(paths.folder, "settings.json")));
-  if (!parsedSettings.ok) throw new UsageError(`settings.json: ${parsedSettings.error}`);
+  if (!parsedSettings.ok && once) throw new UsageError(`settings.json: ${parsedSettings.error}`);
   const roadmap = parseRoadmap(readIfPresent(join(paths.folder, "roadmap.md")) ?? "");
-  if (!roadmap.ok) throw new UsageError(`roadmap.md: ${roadmap.error}`);
-  const settings = parsedSettings.settings;
+  if (!roadmap.ok && once) throw new UsageError(`roadmap.md: ${roadmap.error}`);
+  if (!parsedSettings.ok) console.error(`settings.json: ${parsedSettings.error}: nothing starts until it is fixed`);
+  if (!roadmap.ok) console.error(`roadmap.md: ${roadmap.error}: nothing starts until it is fixed`);
+  const settings = parsedSettings.ok ? parsedSettings.settings : lastSettings;
   const stopRequested = existsSync(join(paths.folder, ".nbs-stop-requested"));
   const tasks = readTasks(paths.tasks);
-  const settled = Object.values(tasks)
-    .filter((task) => task.state === "running")
-    .map((task) => settleRunning(paths, task, settings, { now: new Date(), stopRequested, dryRun }));
+  // Without settings ever read (wrong from the start), the running attempt waits for them; a stop is still answered.
+  const settled = settings
+    ? Object.values(tasks)
+        .filter((task) => task.state === "running")
+        .map((task) => settleRunning(paths, task, settings, { now: new Date(), stopRequested, dryRun }))
+    : [];
   if (stopRequested) {
     if (dryRun) {
       console.log("(dry run) a stop is requested: would answer wrapped-up and exit");
-      return "stopped";
+      return { state: "stopped", settings };
     }
     commitFolder(paths.folder, "director: stopped on request");
     writeFileSync(join(paths.folder, ".nbs-wrapped-up"), `${new Date().toISOString()}\n`);
     console.log("a stop was requested: wrapped up");
-    return "stopped";
+    return { state: "stopped", settings };
   }
   // A step that ends an attempt starts nothing: the next step does.
-  if (settled.length > 0) return "running";
+  if (settled.length > 0) return { state: "running", settings };
+  if (!parsedSettings.ok) return { state: "idle", settings };
+  if (!roadmap.ok) return { state: "idle", settings };
+  return { state: nextStep(paths, project, dryRun, roadmap, tasks, settings), settings };
+};
+
+/** The rest of a step: the next item started, if the roadmap, the quota gate and the checkout allow it. */
+const nextStep = (paths, project, dryRun, roadmap, tasks, settings) => {
   const next = nextItem(roadmap.items, readTasks(paths.tasks), mergedTasks(paths.checkout, tasks, dryRun));
   if (next.kind === "stop") {
     console.log(`stop item next${next.reason ? `: ${next.reason}` : ""}: nothing starts until it is removed from the roadmap`);
@@ -359,9 +378,18 @@ const takeLock = (path) => {
     } catch {
       holder = {};
     }
-    if (Number.isInteger(holder.pid) && sessionAlive(holder)) throw new UsageError(`another director-loop runs for this project (pid ${holder.pid}, ${path})`);
+    if (Number.isInteger(holder.pid) && processAlive(holder)) throw new UsageError(`another director-loop runs for this project (pid ${holder.pid}, ${path})`);
     writeFileSync(path, mine);
   }
+  // Two loops taking over at once: the last writer holds it; each checks a moment later (DIR-S2b).
+  sleep(200);
+  let now;
+  try {
+    now = readFileSync(path, "utf8");
+  } catch {
+    now = "";
+  }
+  if (now !== mine) throw new UsageError(`another director-loop took the lock for this project first (${path})`);
   process.on("exit", () => {
     try {
       if (readFileSync(path, "utf8") === mine) rmSync(path);
@@ -369,7 +397,7 @@ const takeLock = (path) => {
   });
 };
 
-const main = (args) => {
+const main = async (args) => {
   const { dryRun, once, project: named } = parseArguments(args);
   const home = homedir();
   const project = chooseProject(named, home);
@@ -382,16 +410,43 @@ const main = (args) => {
     sessions: join(home, ".agent-workflow", "logs", project, "director", "sessions"),
   };
   if (!dryRun) takeLock(join(folder, ".nbs-loop.lock"));
+  // DIR-S2b: the long-lived loop's own record, next to its sessions (pulled with them; appended, never rewritten).
+  if (!dryRun && !once) logTo(join(dirname(paths.sessions), "loop.log"));
+  let lastSettings;
   for (;;) {
-    const state = step(paths, project, dryRun);
+    const { state, settings } = step(paths, project, dryRun, { once, lastSettings });
+    lastSettings = settings ?? lastSettings;
     if (once || state === "stopped") return 0;
-    sleep(STEP_PAUSE_MS);
+    await pause(join(folder, ".nbs-stop-requested"));
   }
 };
 
-try {
-  process.exitCode = main(process.argv.slice(2));
-} catch (error) {
-  console.error(`director-loop: ${error.message}`);
-  process.exitCode = 2;
-}
+/** DIR-S2b: every line the loop says is also appended, timed, to its log file. */
+const logTo = (path) => {
+  mkdirSync(dirname(path), { recursive: true });
+  for (const name of ["log", "error"]) {
+    const say = console[name];
+    console[name] = (...args) => {
+      say(...args);
+      appendFileSync(path, `${new Date().toISOString()} ${format(...args)}\n`);
+    };
+  }
+};
+
+/**
+ * DIR-S2b: the pause between steps, in the event loop so Node reaps ended sessions (no zombie); it ends at once on a
+ * stop request (checked each second).
+ */
+const pause = async (request) => {
+  for (let waited = 0; waited < STEP_PAUSE_MS && !existsSync(request); waited += 1000) await new Promise((resolve) => setTimeout(resolve, 1000));
+};
+
+main(process.argv.slice(2)).then(
+  (code) => {
+    process.exitCode = code;
+  },
+  (error) => {
+    console.error(`director-loop: ${error.message}`);
+    process.exitCode = 2;
+  },
+);
