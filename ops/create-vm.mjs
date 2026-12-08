@@ -3,7 +3,7 @@
 // Runs as you, through libvirt (group libvirt): no sudo. Never recreates an existing VM.
 //
 // Usage: node ops/create-vm.mjs <project> [--image <file>] [--host <name>] [--dry-run]
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -11,7 +11,9 @@ import { parseArgs } from "node:util";
 import { FILTER_TOOLS, REQUIRED_TOOLS, TRAFFIC_FILTER, classifyFilterLookup, parseDomainFilter, parseDomainInfo, parseNetworkAddress, planCreateVm, vmPaths } from "./lib/create-vm-plan.mjs";
 import { parsePoolActive, parsePoolPath, stampOf } from "./lib/base-image-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
-import { applyPlan, findCommand, quietly } from "./lib/host.mjs";
+import { applyPlan, findCommand, observePath, quietly, readAccounts } from "./lib/host.mjs";
+import { oldLayoutNote, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
+import { observePool as observeVmPool } from "./lib/libvirt-pool-io.mjs";
 import { LIBVIRT_URI, applyVmAction, tool, userKeyUsable, virsh } from "./lib/libvirt.mjs";
 import { lockPool } from "./lib/image-pool.mjs";
 import { formatPlan } from "./lib/plan.mjs";
@@ -59,10 +61,52 @@ const observeTrafficFilter = () => {
   }
 };
 
+// WS-R8: SELinux's mode from the kernel (no selinuxfs: SELinux is off; any other failure is reported), and the VM
+// folder's label (stat %C, on the secure PATH).
+const observeSelinux = (folder) => {
+  let enforcing;
+  try {
+    enforcing = readFileSync("/sys/fs/selinux/enforce", "utf8").trim() === "1";
+  } catch (error) {
+    if (error.code !== "ENOENT") return { error: error.code ?? error.message };
+    enforcing = false;
+  }
+  const labelled = enforcing && quietly(() => tool("stat", ["-c", "%C", folder], { quiet: true }).includes(":virt_image_t:"), false);
+  return { enforcing, labelled };
+};
+
+// WS-S2c: an earlier VM's files in the folder (lstat: a dangling link counts).
+const leftoversIn = (folder, project) => {
+  const files = vmPaths(folder, project);
+  return [files.disk, files.seedDir, files.seedIso, files.pushKey, files.knownHosts].filter((path) => quietly(() => Boolean(lstatSync(path)), false));
+};
+
+// WS-R8: with workspaces.root, the VM's own folder and pool (WS-S2c).
+const observeVmPlace = (config, project) => {
+  if (!usesWorkspaces(config)) return {};
+  const { workspace, vmFolder, vmPool } = workspacePaths(config, project);
+  const accounts = readAccounts();
+  // The user's name as observePath writes owners (a uid alone when /etc/passwd lacks it), so the two compare.
+  const user = accounts.userName(process.getuid());
+  const disk = vmPaths(vmFolder, project).disk;
+  return {
+    user,
+    workspace: observePath(workspace, accounts),
+    vmFolder: observePath(vmFolder, accounts),
+    vmPool: observeVmPool(vmPool),
+    selinux: observeSelinux(vmFolder),
+    leftovers: leftoversIn(vmFolder, project).filter((path) => path !== disk), // the disk has its own stop (VM-R1)
+  };
+};
+
+// The folder of the VM's files: its workspace's with workspaces.root, the pool's otherwise.
+const vmFolderOf = (config, project, poolPath) => (usesWorkspaces(config) ? workspacePaths(config, project).vmFolder : poolPath);
+
 const observe = (config, commandLine) => {
   const pool = observePool(config.libvirtPool);
   const commands = Object.fromEntries([...REQUIRED_TOOLS, ...FILTER_TOOLS].map((name) => [name, findCommand(name)]));
-  const paths = pool.path ? vmPaths(pool.path, commandLine.project) : null;
+  const folder = vmFolderOf(config, commandLine.project, pool.path);
+  const paths = folder ? vmPaths(folder, commandLine.project) : null;
   // One read tells both whether the VM exists and its current size (DEV-R3).
   const hostAddress = quietly(() => parseNetworkAddress(virsh("net-dumpxml", "default")), null);
   const dominfo = quietly(() => tool("virsh", ["--connect", LIBVIRT_URI, "dominfo", vmName(commandLine.project)], { quiet: true }), null);
@@ -75,18 +119,20 @@ const observe = (config, commandLine) => {
     imageError: commandLine.image && !existsSync(commandLine.image) ? `--image ${commandLine.image}: no such file` : null,
     domainExists: dominfo !== null,
     domainInfo: dominfo === null ? null : parseDomainInfo(dominfo),
-    diskExists: paths ? existsSync(paths.disk) : false,
+    // WS-S2c: in a workspace, a dangling link at the disk's path counts too (lstat); today's layout as before.
+    diskExists: paths ? (usesWorkspaces(config) ? quietly(() => Boolean(lstatSync(paths.disk)), false) : existsSync(paths.disk)) : false,
     userPublicKey: readUserKey(),
     userPublicKeyPath: USER_KEY,
     userKeyUsable: userKeyUsable(USER_KEY, commands),
     hostAddress,
     trafficFilter: observeTrafficFilter(),
     domainFiltered: dominfo === null ? null : quietly(() => parseDomainFilter(virsh("dumpxml", vmName(commandLine.project)), hostAddress), null),
+    ...(config.projects.some((project) => project.name === commandLine.project) ? observeVmPlace(config, commandLine.project) : {}),
   };
 };
 
-const nextSteps = (project, poolPath) => {
-  const paths = vmPaths(poolPath, project);
+const nextSteps = (project, folder) => {
+  const paths = vmPaths(folder, project);
   const address = quietly(() => virsh("domifaddr", paths.name, "--source", "lease").match(/ipv4\s+([0-9.]+)\//)?.[1], "<address>");
   return [
     "",
@@ -117,6 +163,8 @@ const main = async () => {
     console.error(lock.message);
     return 1;
   }
+  const note = oldLayoutNote(loaded.config);
+  if (note) console.error(`Note: ${note}`);
   const facts = observe(loaded.config, commandLine);
   const plan = planCreateVm(loaded.config, facts, stampOf(new Date()));
   console.log(formatPlan(`create-vm ${commandLine.project}: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
@@ -124,7 +172,7 @@ const main = async () => {
   if (commandLine.dryRun || plan.actions.length === 0) return 0;
   console.log("");
   const done = await applyPlan(plan.actions, applyVmAction, FAILURE_HINT);
-  if (done) console.log(nextSteps(commandLine.project, facts.pool.path));
+  if (done) console.log(nextSteps(commandLine.project, vmFolderOf(loaded.config, commandLine.project, facts.pool.path)));
   return done ? 0 : 1;
 };
 
