@@ -391,7 +391,7 @@ export const applyAction = async (action) => {
       run("sshd", ["-t"]);
       if (!action.expect) return undefined;
       const missing = sshdReadsFactory(run("sshd", ["-T"], { capture: true, quiet: true }), action.expect);
-      if (missing.length) throw new Error(`sshd doesn't read the factory's settings (${missing.join(", ")} missing from sshd -T): does sshd_config include sshd_config.d/*.conf? Nothing was restarted`);
+      if (missing.length) throw new Error(`sshd -T isn't safe to apply: ${missing.join("; ")}. Does sshd_config include sshd_config.d/*.conf, and does any other file set ListenAddress? Nothing was restarted`);
       return undefined;
     }
     case "restartService":

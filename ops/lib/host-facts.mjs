@@ -70,6 +70,29 @@ export const sshShared = (dropIns) => {
   return dropIns.some(({ name, text }) => name !== FACTORY_DROPIN && text !== undefined && setsKeyword(text, "AllowUsers") && setsKeyword(text, "ListenAddress"));
 };
 
+// A keyword's values for every connection (before the first Match block), in either form.
+const keywordValues = (text, keyword) => {
+  const lines = text.split("\n");
+  const firstMatch = lines.findIndex((line) => /^\s*match(\s|=)/i.test(line));
+  return (firstMatch === -1 ? lines : lines.slice(0, firstMatch))
+    .map((line) => new RegExp(`^\\s*${keyword}(?:\\s*=\\s*|\\s+)(\\S+)`, "i").exec(line)?.[1])
+    .filter((value) => value !== undefined);
+};
+
+/**
+ * LNX-S5 Fedora run: sharing on purpose that listens on every IPv4 address (0.0.0.0, port 22 or unset). That covers
+ * libvirt's bridge; an address of the bridge's own beside it would make sshd bind the bridge first and lose 0.0.0.0.
+ */
+export const sshSharedOnAll = (dropIns) =>
+  dropIns !== undefined &&
+  dropIns.some(
+    ({ name, text }) =>
+      name !== FACTORY_DROPIN &&
+      text !== undefined &&
+      setsKeyword(text, "AllowUsers") &&
+      keywordValues(text, "ListenAddress").some((value) => /^0\.0\.0\.0(:22)?$/.test(value)),
+  );
+
 export const sshInUse = ({ unit, dropIns }) => {
   if (!SSH_UNITS.some((name) => inUse(unit(name)))) return false;
   if (dropIns === undefined) return "unknown";

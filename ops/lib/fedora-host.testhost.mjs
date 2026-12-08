@@ -363,6 +363,7 @@ step("LNX-R5, LNX-D7 on Fedora: install-host's real run sets sshd.service up for
   assertRan(real, "install-host's real run");
   assert.match(real.stdout, /install with dnf: (.+ )?xorriso\b/, real.stdout);
   assert.doesNotMatch(real.stdout, /fix \/etc\/ssh\/sshd_config\.d/, "Fedora's sshd_config.d (700) is never loosened");
+  assertRan(inVm("true"), "the test's own SSH access, kept through sshd's restart (LNX-R4)");
   assertRan(inVm("command -v xorriso"), "xorriso installed by install-host");
   const again = inVm("sudo ./node nbs/ops/install-host.mjs --host nbs-nobody-and-sons", { timeout: 30 * MINUTE });
   assertRan(again, "install-host's second real run");
@@ -373,7 +374,9 @@ step("LNX-R5, LNX-D7 on Fedora: install-host's real run sets sshd.service up for
   assert.ok(bridge, xml);
   const settings = inVm("sudo sshd -T");
   assertRan(settings, "sshd -T");
-  assert.match(settings.stdout, new RegExp(`^listenaddress ${bridge.replaceAll(".", "\\.")}:22$`, "mi"), settings.stdout);
+  // Shared on 0.0.0.0 (the seed's drop-in), sshd listens there, which reaches the bridge; never the bridge alone.
+  assert.match(settings.stdout, /^listenaddress 0\.0\.0\.0:22$/im, settings.stdout);
+  assert.doesNotMatch(settings.stdout, new RegExp(`^listenaddress ${bridge.replaceAll(".", "\\.")}:22$`, "mi"), "the bridge's address beside 0.0.0.0 locks the host's users out");
   assert.match(settings.stdout, /^allowusers factory$/im, settings.stdout);
   assert.deepEqual(loginSettings(), loginBefore, "the host's login settings, unchanged by the factory (shared on purpose)");
   assertRan(inVm("sudo test -f /etc/ssh/sshd_config.d/10-nbs.conf && ! sudo grep -Eiq '^(PasswordAuthentication|KbdInteractiveAuthentication|PermitRootLogin|AuthenticationMethods)' /etc/ssh/sshd_config.d/10-nbs.conf"), "no login settings in the factory's shared file");

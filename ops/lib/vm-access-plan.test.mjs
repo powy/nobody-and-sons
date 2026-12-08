@@ -345,10 +345,10 @@ test("LNX-S5 review: on sshd.service the check makes missing host keys and needs
     describeAction(check),
     `make sshd's missing host keys (ssh-keygen -A), check the SSH server's whole config before applying it (sshd -t), and that sshd reads ListenAddress ${ADDRESS} and AllowUsers factory (sshd -T)`,
   );
-  const reads = `port 22\nlistenaddress 0.0.0.0:22\nlistenaddress ${ADDRESS}:22\nallowusers nbstest\nallowusers factory\n`;
+  const reads = `port 22\nlistenaddress 10.0.0.5:22\nlistenaddress ${ADDRESS}:22\nallowusers nbstest\nallowusers factory\n`;
   assert.deepEqual(sshdReadsFactory(reads, check.expect), []);
-  assert.deepEqual(sshdReadsFactory("port 22\nlistenaddress 0.0.0.0:22\n", check.expect), [`ListenAddress ${ADDRESS}`, "AllowUsers factory"]);
-  assert.deepEqual(sshdReadsFactory("listenaddress 192.168.122.10:22\nallowusers factoryx\n", check.expect), [`ListenAddress ${ADDRESS}`, "AllowUsers factory"]);
+  assert.deepEqual(sshdReadsFactory("port 22\nlistenaddress 10.0.0.5:22\n", check.expect), [`ListenAddress ${ADDRESS} on port 22 (the VMs push there)`, "AllowUsers factory"]);
+  assert.deepEqual(sshdReadsFactory("listenaddress 192.168.122.10:22\nallowusers factoryx\n", check.expect), [`ListenAddress ${ADDRESS} on port 22 (the VMs push there)`, "AllowUsers factory"]);
 });
 
 test("LNX-S5 review: sshd.service's retries slow down while the bridge isn't there", () => {
@@ -357,16 +357,16 @@ test("LNX-S5 review: sshd.service's retries slow down while the bridge isn't the
 });
 
 test("LNX-S5 Fedora run: sshd -T's keywords are read in any case (Fedora 45 prints them as written)", () => {
-  const fedora45 = `Port 22\nListenAddress 0.0.0.0:22\nListenAddress ${ADDRESS}:22\nAllowUsers nbstest\nAllowUsers factory\nAuthenticationMethods any\n`;
+  const fedora45 = `Port 22\nListenAddress ${ADDRESS}:22\nAllowUsers nbstest\nAllowUsers factory\nAuthenticationMethods any\n`;
   assert.deepEqual(sshdReadsFactory(fedora45, { listenAddress: ADDRESS, user: "factory" }), []);
-  assert.deepEqual(sshdReadsFactory("Port 22\nAllowUsers nbstest\n", { listenAddress: ADDRESS, user: "factory" }), [`ListenAddress ${ADDRESS}`, "AllowUsers factory"]);
+  assert.deepEqual(sshdReadsFactory("Port 22\nAllowUsers nbstest\n", { listenAddress: ADDRESS, user: "factory" }), [`ListenAddress ${ADDRESS} on port 22 (the VMs push there)`, "AllowUsers factory"]);
 });
 
 test("LNX-S5 gate follow-up: sshd -T's keyword in any case, its value exactly (sshd's user names are case-sensitive)", () => {
   const expect = { listenAddress: ADDRESS, user: "factory" };
   assert.deepEqual(sshdReadsFactory(`ListenAddress ${ADDRESS}:22\nAllowUsers FACTORY\n`, expect), ["AllowUsers factory"]);
   assert.deepEqual(sshdReadsFactory(`listenaddress ${ADDRESS}:22\nallowusers factory\n`, expect), []);
-  assert.deepEqual(sshdReadsFactory(`ListenAddress ${ADDRESS}0:22\nAllowUsers factory\n`, expect), [`ListenAddress ${ADDRESS}`]);
+  assert.deepEqual(sshdReadsFactory(`ListenAddress ${ADDRESS}0:22\nAllowUsers factory\n`, expect), [`ListenAddress ${ADDRESS} on port 22 (the VMs push there)`]);
 });
 
 test("LNX-S5 Fedora run: a stricter folder of the distribution (sshd_config.d at 700) is kept, never loosened", () => {
@@ -377,4 +377,27 @@ test("LNX-S5 Fedora run: a stricter folder of the distribution (sshd_config.d at
   assert.ok(loose.actions.some((action) => action.path === "/etc/ssh/sshd_config.d"), "writable by others: fixed");
   const notRoot = planSshServer({ ...fedoraConfigured(), paths: { "/etc/ssh/sshd_config.d": { ...strict, owner: "nobody" }, "/etc/systemd/system/sshd.service.d": rootDirAt } });
   assert.ok(notRoot.actions.some((action) => action.path === "/etc/ssh/sshd_config.d"), "not root's: fixed");
+});
+
+test("LNX-S5 Fedora run: sshd.service shared on 0.0.0.0 gets no address of the factory's (it would be bound first and lose 0.0.0.0)", () => {
+  const plan = planSshServer(fedoraSsh({ sshShared: true, sshSharedOnAll: true }));
+  const file = plan.actions.find((action) => action.path === SSHD_CONFIG_PATH);
+  assert.equal(file.content, sharedSshdConfig(ADDRESS, { onAll: true }));
+  assert.doesNotMatch(file.content, /^ListenAddress/m);
+  assert.match(file.content, /^AllowUsers factory$/m);
+  assert.deepEqual(plan.actions.find((action) => action.type === "checkSshdConfig").expect, { listenAddress: "0.0.0.0", user: "factory" });
+  const specific = planSshServer(fedoraSsh({ sshShared: true, sshSharedOnAll: false }));
+  assert.match(specific.actions.find((action) => action.path === SSHD_CONFIG_PATH).content, new RegExp(`^ListenAddress ${ADDRESS.replaceAll(".", "\\.")}$`, "m"));
+  assert.equal(specific.actions.find((action) => action.type === "checkSshdConfig").expect.listenAddress, ADDRESS);
+});
+
+test("LNX-S5 Fedora run: the check before sshd restarts refuses 0.0.0.0 beside another address on its port, and needs port 22", () => {
+  const onAll = { listenAddress: "0.0.0.0", user: "factory" };
+  assert.deepEqual(sshdReadsFactory("ListenAddress 0.0.0.0:22\nAllowUsers factory\n", onAll), []);
+  const clash = sshdReadsFactory(`ListenAddress 0.0.0.0:22\nListenAddress ${ADDRESS}:22\nAllowUsers factory\n`, onAll);
+  assert.equal(clash.length, 1);
+  assert.match(clash[0], new RegExp(`^ListenAddress ${ADDRESS.replaceAll(".", "\\.")}:22 beside 0\\.0\\.0\\.0 on the same port`));
+  assert.deepEqual(sshdReadsFactory("ListenAddress 0.0.0.0:2222\nAllowUsers factory\n", onAll), ["ListenAddress 0.0.0.0 on port 22 (the VMs push there)"]);
+  assert.deepEqual(sshdReadsFactory(`ListenAddress 0.0.0.0:2222\nListenAddress ${ADDRESS}:22\nAllowUsers factory\n`, { listenAddress: ADDRESS, user: "factory" }), [], "other ports don't clash");
+  assert.deepEqual(sshdReadsFactory(`ListenAddress ${ADDRESS}:2222\nAllowUsers factory\n`, { listenAddress: ADDRESS, user: "factory" }), [`ListenAddress ${ADDRESS} on port 22 (the VMs push there)`]);
 });

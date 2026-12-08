@@ -127,3 +127,15 @@ test("LNX-S5 review: the vsock socket counts as in use, the local root-only one 
   assert.equal(sshShared([{ name: "05-me.conf", text: undefined }]), false);
   assert.equal(sshShared(undefined), "unknown");
 });
+
+import { sshSharedOnAll } from "./host-facts.mjs";
+
+test("LNX-S5 Fedora run: sharing on purpose on 0.0.0.0 is told apart (it covers the bridge)", () => {
+  assert.equal(sshSharedOnAll([{ name: "05-nbs-test.conf", text: "AllowUsers nbstest\nListenAddress 0.0.0.0\n" }]), true);
+  assert.equal(sshSharedOnAll([{ name: "05-me.conf", text: "AllowUsers alice\nListenAddress=0.0.0.0:22\n" }]), true);
+  assert.equal(sshSharedOnAll([{ name: "05-me.conf", text: "AllowUsers alice\nListenAddress 10.0.0.5\n" }]), false);
+  assert.equal(sshSharedOnAll([{ name: "05-me.conf", text: "AllowUsers alice\nListenAddress 0.0.0.0:2222\n" }]), false, "another port doesn't serve the VMs");
+  assert.equal(sshSharedOnAll([{ name: "05-me.conf", text: "AllowUsers alice\nMatch User bob\n  ListenAddress 0.0.0.0\n" }]), false);
+  assert.equal(sshSharedOnAll([{ name: "10-nbs.conf", text: "AllowUsers factory\nListenAddress 0.0.0.0\n" }]), false);
+  assert.equal(sshSharedOnAll(undefined), false);
+});

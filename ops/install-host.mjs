@@ -20,7 +20,7 @@ import { applyPlan, findCommand, isRoot, observeLink, observePath, readAccounts,
 import { readInstanceRecord } from "./lib/instance-record-io.mjs";
 import { parentsOf } from "./lib/workspace-check.mjs";
 import { engineDigest, engineFolder, isEngineFile } from "./lib/engine.mjs";
-import { hostProfile, hostProfileLine, sshShared } from "./lib/host-facts.mjs";
+import { hostProfile, hostProfileLine, sshShared, sshSharedOnAll } from "./lib/host-facts.mjs";
 import { excludeAddress, vmNetwork } from "./lib/hourly-copy.mjs";
 import { HOURLY_SERVICE_PATH, HOURLY_TIMER, HOURLY_TIMER_PATH, planHourlyService } from "./lib/hourly-units.mjs";
 import { observeLibvirtPool } from "./lib/libvirt-pool-io.mjs";
@@ -169,7 +169,7 @@ const observeProfile = (osRelease) => {
   });
   // LNX-S5 review: not booted with systemd (its own test: /run/systemd/system), no unit can be read: whether sshd is in
   // use is unknown (a stop), never "no".
-  return { ...profile, sshInUse: existsSync("/run/systemd/system") ? profile.sshInUse : "unknown", sshShared: sshShared(dropIns) };
+  return { ...profile, sshInUse: existsSync("/run/systemd/system") ? profile.sshInUse : "unknown", sshShared: sshShared(dropIns), sshSharedOnAll: sshSharedOnAll(dropIns) };
 };
 
 const observeHost = (config, accounts, network) => {
@@ -289,7 +289,7 @@ const main = async () => {
     libvirtSockets: Object.fromEntries(LIBVIRT_SOCKETS.map((name) => [name, unitFacts(name)])),
     libvirtConfig: observeLibvirtConfig(network),
   };
-  const observed = { ...host, ssh: { ...host.ssh, sshService: profile.sshService, sshInUse: profile.sshInUse, sshShared: profile.sshShared }, packageManager: profile.packageManager, ...libvirtFacts, libvirtPool: { ...observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun, ...instancePool(loaded.config) }), ...instanceTrust(loaded.config, accounts) } };
+  const observed = { ...host, ssh: { ...host.ssh, sshService: profile.sshService, sshInUse: profile.sshInUse, sshShared: profile.sshShared, sshSharedOnAll: profile.sshSharedOnAll }, packageManager: profile.packageManager, ...libvirtFacts, libvirtPool: { ...observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun, ...instancePool(loaded.config) }), ...instanceTrust(loaded.config, accounts) } };
   // HRLY-R8: each project's log key once factory exists; HRLY-R5: the hourly service after everything it needs.
   const plan = combinePlans(planInstallHost(loaded.config, observed), planLogKeys(loaded.config, accounts), planHourlyService(loaded.config, REPO_DIR, observeHourly(network)));
   console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}\n${hostProfileLine(profile)}`, plan));
