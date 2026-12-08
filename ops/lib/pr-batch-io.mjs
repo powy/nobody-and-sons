@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { checkoutPath, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { approvalLines, batchOrder } from "./pr-batch-plan.mjs";
 import { branchTitle, checkoutGit, freshStaging, ghList, sendBranch, stagingGit } from "./pr-io.mjs";
-import { branchRefusal, prDryRunLines, printable } from "./pr-plan.mjs";
+import { branchRefusal, isOid, prDryRunLines, printable } from "./pr-plan.mjs";
 
 const HEADS = "refs/heads/";
 const stop = (error) => ({ ok: false, error: printable(error) });
@@ -78,7 +78,10 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
   if (planned.error) return stop(`${planned.error} (nothing was pushed)`);
   const entries = [];
   for (const { name, base } of planned.order) {
-    const titled = branchTitle(config, project, name, { base, gh });
+    // Review: the commit first (the bundle's), then its title and body: all three describe the same commit.
+    const commit = refs.get(`${HEADS}${name}`);
+    if (!isOid(commit)) return stop(`the bundle names no commit for ${name}: nothing was pushed`);
+    const titled = branchTitle(config, project, name, { base, gh, commit });
     if (titled.error) return stop(titled.error.startsWith(name) ? titled.error : `${name}: ${titled.error}`);
     // Review: an open PR's own base, shown; one that differs from the computed base stops (its list would mislead).
     const listed = ghList(config, project, gh, ["--head", name, "--state", "open", "--json", "number,url,baseRefName,headRepositoryOwner"]);
@@ -87,8 +90,6 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
     if (openPr?.baseRefName && openPr.baseRefName !== base) {
       return stop(`${name}'s open PR #${openPr.number} goes against ${openPr.baseRefName}, not ${base}: change its base on GitHub (or send them apart), then run again (nothing was pushed)`);
     }
-    // PRM-D16: the approved tip, pushed as is after the question.
-    const commit = stagingGit(paths.staging, ["rev-parse", "--verify", "--quiet", `${HEADS}${name}^{commit}`]).stdout.trim();
     entries.push({ name, base, title: titled.title, content: titled.content, commit, ...(openPr ? { openPr: openPr.number } : {}) });
   }
   const nothing = names.filter((name) => !open.includes(name)).map((name) => ({ name, nothing: true }));

@@ -100,10 +100,10 @@ export const ghList = (config, project, gh, args) => {
  * PRM-R2, PRM-D12: the branch's commits (oldest first) and the reports it adds, from the staging repo, counted from the
  * mailbox's main (the only main the branch can have merged): a stale origin/main in the checkout changes nothing.
  */
-const branchContent = (staging, branch, base = "main") => {
+const branchContent = (staging, branch, base = "main", at = `refs/heads/${branch}`) => {
   const hasMain = inStaging(staging, ["rev-parse", "--verify", "--quiet", "refs/heads/main"]).status === 0;
   const not = [...(hasMain ? ["refs/heads/main"] : []), ...(base !== "main" ? [`refs/heads/${base}`] : [])];
-  const logged = inStaging(staging, ["log", "--no-show-signature", "--reverse", "--format=%P%x09%s", `refs/heads/${branch}`, ...(not.length ? ["--not", ...not] : [])]);
+  const logged = inStaging(staging, ["log", "--no-show-signature", "--reverse", "--format=%P%x09%s", at, ...(not.length ? ["--not", ...not] : [])]);
   if (logged.status !== 0) throw new Error(`the branch's commits can't be read: ${failed(logged)}`);
   const commits = logged.stdout
     .split("\n")
@@ -114,13 +114,13 @@ const branchContent = (staging, branch, base = "main") => {
     });
   if (!hasMain) return { commits, reports: [] };
   // -z: names as they are (no quoting of accented names); each report read whole, or the run stops (review).
-  const listed = inStaging(staging, ["diff", "-z", "--name-only", "--diff-filter=A", `refs/heads/${base}...refs/heads/${branch}`, "--", "docs/reports/"]);
+  const listed = inStaging(staging, ["diff", "-z", "--name-only", "--diff-filter=A", `refs/heads/${base}...${at}`, "--", "docs/reports/"]);
   if (listed.status !== 0) throw new Error(`the branch's reports can't be read: ${failed(listed)}`);
   const reports = listed.stdout
     .split("\0")
     .filter((path) => path && !path.split("/").pop().startsWith("_"))
     .map((path) => {
-      const shown = inStaging(staging, ["show", `refs/heads/${branch}:${path}`]);
+      const shown = inStaging(staging, ["show", `${at}:${path}`]);
       if (shown.status !== 0) throw new Error(`the report ${path} can't be read: ${failed(shown)}`);
       return { path, text: shown.stdout };
     });
@@ -176,24 +176,27 @@ const prRun = (config, project, branch, { dryRun, bundle, factoryUid, gh, base, 
     say(`${branch}'s tip is already in main: nothing new to send`);
     return { ok: true };
   }
-  const titled = branchTitle(config, project, branch, { base, gh });
+  // Review: the commit the bundle names, pinned: the title, the body and the push all come from it.
+  const commit = refs.get(`refs/heads/${branch}`);
+  if (!isOid(commit)) return stop(`the bundle names no commit for ${branch}`);
+  const titled = branchTitle(config, project, branch, { base, gh, commit });
   if (titled.error) return stop(titled.error);
   const { title, content } = titled;
   const head = run("git", ["symbolic-ref", "--quiet", "HEAD"], { cwd: checkout }).stdout.trim();
   if (head === `refs/heads/${branch}`) return stop(`${branch} is checked out in ${checkout}: switch to another branch, then run again`);
-  return sendBranch(config, project, branch, { base, gh, say, title, content });
+  return sendBranch(config, project, branch, { base, gh, say, title, content, commit });
 };
 
 /**
  * PRM-R2, PRM-D14, PRM-D16: a branch's title and content, from the staging repo, counted from its base: {title,
  * content}, or {error} (no title: the lines to finish by hand). Shared with the batch, which reads them before asking.
  */
-export const branchTitle = (config, project, branch, { base = "main", gh }) => {
+export const branchTitle = (config, project, branch, { base = "main", gh, commit }) => {
   const paths = workspacePaths(config, project);
   const checkout = checkoutPath(config, project);
   let content;
   try {
-    content = branchContent(paths.staging, branch, base);
+    content = branchContent(paths.staging, branch, base, commit);
   } catch (error) {
     return { error: error.message };
   }
@@ -215,7 +218,6 @@ export const branchTitle = (config, project, branch, { base = "main", gh }) => {
   return { title, content };
 };
 
-/** PRM-R1: the branch into the checkout, pushed, its PR opened against its base (or the open one said). */
 /** A git command in the user's checkout, with the user's filtered environment (review of the batch). */
 export const checkoutGit = (config, project, args) => run("git", args, { cwd: checkoutPath(config, project) });
 
@@ -234,6 +236,7 @@ export const sendBranch = (config, project, branch, { base = "main", gh, say, ti
     if (/non-fast-forward|rejected/.test(why)) return stop(`${checkout}'s ${branch} has diverged from the mailbox's (only a fast-forward is taken): ${why}`);
     return stop(`${branch} can't be taken into ${checkout}: ${why}`);
   }
+  if (commit !== undefined && !isOid(commit)) return stop(`${branch}: no approved commit to push: nothing was pushed`);
   if (commit && run("git", ["merge-base", "--is-ancestor", commit, `refs/heads/${branch}`], { cwd: checkout }).status !== 0) {
     return stop(`${branch} no longer holds the approved commit ${commit}: nothing was pushed`);
   }

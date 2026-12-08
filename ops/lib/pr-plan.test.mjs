@@ -157,3 +157,7 @@ test("review of the batch: printable shows the other invisible characters; a pus
   assert.deepEqual(pushWords("feat/x", "a".repeat(40)), ["git", "push", "origin", `${"a".repeat(40)}:refs/heads/feat/x`]);
   assert.deepEqual(pushWords("feat/x"), ["git", "push", "origin", "refs/heads/feat/x:refs/heads/feat/x"]);
 });
+
+test("review of the batch: a push never becomes a delete: an empty or odd source is refused", () => {
+  for (const commit of ["", "main", `-${"a".repeat(39)}`, null]) assert.throws(() => pushWords("feat/x", commit), /not a commit id/);
+});

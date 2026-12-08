@@ -54,7 +54,11 @@ export const stagingUpdates = (bundleRefs, stagingRefs) => {
 export const ghCreateWords = (branch, title, base = "main") => ["gh", "pr", "create", "--base", base, "--head", branch, "--title", title, "--body-file", "-"];
 
 /** The push of the branch to GitHub: fast-forward only, never forced. */
-export const pushWords = (branch, commit) => ["git", "push", "origin", `${commit ?? `refs/heads/${branch}`}:refs/heads/${branch}`];
+export const pushWords = (branch, commit) => {
+  // Review: an empty source would make the refspec a delete (":refs/heads/<b>"): only a full id or the branch itself.
+  if (commit !== undefined && !isOid(commit)) throw new Error(`not a commit id: ${JSON.stringify(commit)}`);
+  return ["git", "push", "origin", `${commit ?? `refs/heads/${branch}`}:refs/heads/${branch}`];
+};
 
 /** PRM-R9: what nbs pr runs, in order, as lines to read (the dry run). */
 export const prDryRunLines = (config, project, branch) => {
