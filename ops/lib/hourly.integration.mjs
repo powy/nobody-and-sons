@@ -153,3 +153,43 @@ test("WS-R5 (review): with the setting, a project whose development-logs is a li
   assert.doesNotMatch(readFileSync(factory.toReview, "utf8"), /feat\/new/, "the refused project's mailbox is not read either");
   assert.deepEqual(readdirSync(state).sort(), ["index"], "nothing copied through the link");
 });
+
+test("PRN-R8: a pass records the disks' use in index/disks.json, whole; the pool through libvirt read-only", async () => {
+  const asked = [];
+  const poolInfo = (pool) => {
+    asked.push(pool);
+    return "Name: default\nCapacity:       1000\nAllocation:     400\nAvailable:      600\n";
+  };
+  lines.length = 0;
+  await runPass({ ...config, libvirtPool: "default" }, { dryRun: false, say, now: new Date("2026-12-08T12:00:00Z"), poolInfo });
+  const record = JSON.parse(readFileSync(join(config.root, "index", "disks.json"), "utf8"));
+  assert.equal(record.at, "2026-12-08T12:00:00.000Z");
+  const root = record.disks.find((disk) => disk.what === "root");
+  assert.equal(root.path, config.root);
+  assert.ok(root.totalBytes > 0 && root.freeBytes >= 0 && root.usedBytes >= 0, "the root's filesystem, from statfs");
+  assert.ok(record.disks.some((disk) => disk.what === "archive"), "the archive's folder, read or why not");
+  assert.deepEqual(record.disks.find((disk) => disk.pool === "default"), { what: "pool default", pool: "default", totalBytes: 1000, usedBytes: 400, freeBytes: 600 });
+  assert.deepEqual(asked, ["default"]);
+  assert.deepEqual(readdirSync(join(config.root, "index")).filter((name) => name.endsWith(".tmp")), [], "written whole");
+});
+
+test("PRN-R8: libvirt that can't answer is recorded as such, and the pass's status doesn't change for it", async () => {
+  const poolInfo = () => {
+    throw Object.assign(new Error("virsh failed"), { stderr: "error: failed to connect to the hypervisor" });
+  };
+  const withPool = { ...config, libvirtPool: "default" };
+  const plain = await runPass(withPool, { dryRun: false, say, now: new Date("2026-12-08T12:00:00Z"), poolInfo: () => "Capacity: 1\nAllocation: 0\nAvailable: 1\n" });
+  const blind = await runPass(withPool, { dryRun: false, say, now: new Date("2026-12-08T13:00:00Z"), poolInfo });
+  assert.equal(blind, plain);
+  const record = JSON.parse(readFileSync(join(config.root, "index", "disks.json"), "utf8"));
+  assert.match(record.disks.find((disk) => disk.pool === "default").error, /failed to connect/);
+});
+
+test("PRN-R8: a dry run says what it would record and writes no disks.json", async () => {
+  const fresh = join(scratch, "dry-root");
+  execFileSync("mkdir", ["-p", join(fresh, "index")]);
+  lines.length = 0;
+  await runPass({ ...config, root: fresh, projects: [] }, { dryRun: true, say, now: new Date(), poolInfo: () => "Capacity: 1\nAllocation: 0\nAvailable: 1\n" });
+  assert.equal(existsSync(join(fresh, "index", "disks.json")), false);
+  assert.match(lines.join("\n"), /would write .*disks\.json/);
+});
