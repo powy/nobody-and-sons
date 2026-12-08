@@ -162,3 +162,43 @@ export const uniquePath = (path, exists, n = 0) => {
 
 /** Moves that a rename can't do (another filesystem): install.mjs stops before changing anything if there is one. */
 export const crossDeviceMoves = (moves) => moves.filter((move) => move.fromDevice !== move.toDevice);
+
+// --- The VM profile (AGC-R6, install.mjs --vm) ---
+
+// A markdown text cut at its "## " headings: what comes before the first one, then each section with its heading.
+const splitSections = (text) => {
+  const starts = [...text.matchAll(/^## (.+)$/gm)].map((match) => ({ heading: match[1].trim(), at: match.index }));
+  const head = text.slice(0, starts[0]?.at ?? text.length);
+  return { head, sections: starts.map((start, i) => ({ heading: start.heading, text: text.slice(start.at, starts[i + 1]?.at ?? text.length) })) };
+};
+
+/**
+ * AGC-R6: the instructions for an unattended VM: each section of `unattended` replaces the section of the same heading
+ * in `agents`; every other section stays as it is. A heading `agents` doesn't have is an error, never silently dropped.
+ */
+export const vmInstructions = (agents, unattended) => {
+  const base = splitSections(agents);
+  const replacing = splitSections(unattended);
+  if (replacing.head.trim()) throw new Error("the unattended instructions have text before its first section: it would be lost");
+  const replacements = replacing.sections;
+  const missing = replacements.filter((replacement) => !base.sections.some((section) => section.heading === replacement.heading));
+  if (missing.length) throw new Error(`the instructions have no section ${missing.map((m) => `"## ${m.heading}"`).join(", ")} to replace`);
+  const textOf = (section, isLast) => {
+    const replacement = replacements.find((r) => r.heading === section.heading);
+    if (!replacement) return section.text;
+    // Keep the blank line that separated the section from the next one.
+    const body = replacement.text.replace(/\n*$/, "\n");
+    return isLast ? body : `${body}\n`;
+  };
+  return base.head + base.sections.map((section, i) => textOf(section, i === base.sections.length - 1)).join("");
+};
+
+/**
+ * AGC-R6: Claude Code's settings for an unattended VM: the kit's, without the ask list (nobody answers, IMG-R13), the
+ * read restriction (IMG-R15) and plugins. Hooks (env-guard, session-log), allow and deny rules and the model are kept.
+ */
+export const vmClaudeSettings = (settings) => {
+  const { blockReadsOutsideWorkingDirectories: _top, enabledPlugins: _plugins, permissions = {}, ...rest } = settings;
+  const { ask: _ask, blockReadsOutsideWorkingDirectories: _inner, ...kept } = permissions;
+  return { ...rest, permissions: kept };
+};

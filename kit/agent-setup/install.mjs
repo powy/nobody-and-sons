@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // install.mjs — installs the agent workflow for one coding tool.
-// Usage: node install.mjs --tool <claude|codex|antigravity|vibe|generic> [--dry-run] [--home <dir>]
+// Usage: node install.mjs --tool <claude|codex|antigravity|vibe|generic> [--vm] [--dry-run] [--home <dir>]
+// --vm (claude and codex only): the profile of a factory VM (AGC-R6): unattended instructions, and the tool's settings
+//   files owned by the kit (replaced, the old one kept as .bak) instead of suggested.
 //
 // Always installs the shared core into ~/.agent-workflow/ (instructions source, conventions, rules, scripts, agent definitions),
 // then the tool's own files: instructions, skills, review agents, hooks, permissions.
@@ -14,7 +16,7 @@ import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFil
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
-import { KIT_SKILLS_FILE, agentFiles, allSkillsFolders, backupPath, crossDeviceMoves, desiredLinks, droppedSkills, kitSkillsText, linkAction, parseAgent, staleSkillLinks, uniquePath } from "./lib/install-plan.mjs";
+import { KIT_SKILLS_FILE, vmClaudeSettings, vmInstructions, agentFiles, allSkillsFolders, backupPath, crossDeviceMoves, desiredLinks, droppedSkills, kitSkillsText, linkAction, parseAgent, staleSkillLinks, uniquePath } from "./lib/install-plan.mjs";
 
 const pkg = dirname(fileURLToPath(import.meta.url));
 const core = join(pkg, "core");
@@ -24,11 +26,17 @@ const args = process.argv.slice(2);
 const argValue = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 const tool = argValue("--tool");
 const dryRun = args.includes("--dry-run");
+const vm = args.includes("--vm");
 // Absolute: a link's target is read from the link's own folder, so a relative home would make every link dangle.
 const home = resolve(argValue("--home") ?? homedir());
 const TOOLS = ["claude", "codex", "antigravity", "vibe", "generic"];
 if (!TOOLS.includes(tool)) {
-  console.error(`usage: node install.mjs --tool <${TOOLS.join("|")}> [--dry-run] [--home <dir>]`);
+  console.error(`usage: node install.mjs --tool <${TOOLS.join("|")}> [--vm] [--dry-run] [--home <dir>]`);
+  process.exit(1);
+}
+const VM_TOOLS = ["claude", "codex"];
+if (vm && !VM_TOOLS.includes(tool)) {
+  console.error(`--vm is for the tools a factory VM runs: ${VM_TOOLS.join(", ")} (AGC-R6), not ${tool}.`);
   process.exit(1);
 }
 
@@ -133,11 +141,15 @@ const moveAside = (path) => {
 
 // The kit's own source for a shared file, for a Windows copy: never the installed copy, which a dry run hasn't written.
 const kitSource = (shared) => (shared === join(workflowHome, "AGENTS.md") ? join(core, "AGENTS.md") : shared);
+const kitText = (shared) =>
+  vm && shared === join(workflowHome, "AGENTS.md")
+    ? vmInstructions(readFileSync(join(core, "AGENTS.md"), "utf8"), readFileSync(join(core, "vm", "unattended.md"), "utf8"))
+    : readFileSync(kitSource(shared), "utf8");
 
 const applyLink = (action) => {
   if (action.type === "unchanged") return report.unchanged.push(show(action.path));
   if (action.type === "moveAsideThenCopy") moveAside(action.path);
-  if (action.type === "copy" || action.type === "moveAsideThenCopy") return installOwned(action.path, readFileSync(kitSource(action.source), "utf8"));
+  if (action.type === "copy" || action.type === "moveAsideThenCopy") return installOwned(action.path, kitText(action.source));
   if (action.type === "moveAsideThenLink") moveAside(action.path);
   report.linked.push(`${show(action.path)} -> ${show(action.target)}`);
   if (dryRun) return;
@@ -172,6 +184,8 @@ const adapter = (...parts) => readFileSync(join(adapters, ...parts), "utf8");
 const targets = {
   claude: {
     configs: [[join(home, ".claude", "settings.json"), adapter("claude", "settings.json")]],
+    // AGC-R6: in a VM the settings are the kit's (owned), in their VM form.
+    vmOwned: () => [[join(home, ".claude", "settings.json"), `${JSON.stringify(vmClaudeSettings(JSON.parse(adapter("claude", "settings.json"))), null, 2)}\n`]],
     owned: [],
     steps: [
       "Restart Claude Code. On first use, check that the session log (~/.agent-workflow/logs/<repo>/sessions/) records prompts and replies.",
@@ -184,6 +198,11 @@ const targets = {
       [join(codexHome, "config.agent-workflow-suggested.toml"), adapter("codex", "config-suggested.toml")],
     ],
     owned: [[join(codexHome, "rules", "agent-workflow.rules"), adapter("codex", "agent-workflow.rules")]],
+    // AGC-R6, AGC-Q8: in a VM, the kit's hooks and its interactive defaults, owned (Codex isn't run unattended).
+    vmOwned: () => [
+      [join(codexHome, "hooks.json"), adapter("codex", "hooks.json")],
+      [join(codexHome, "config.toml"), adapter("codex", "config-suggested.toml")],
+    ],
     steps: [
       "Merge ~/.codex/config.agent-workflow-suggested.toml into ~/.codex/config.toml (approval policy and sandbox).",
       "Start Codex and trust the new hooks when asked: Codex skips hooks until they're reviewed.",
@@ -247,7 +266,7 @@ if (blocked.length) {
 
 const printReport = () => {
   const section = (title, items) => items.length && console.log(`\n${title} (${items.length}):\n${items.map((i) => `  ${i}`).join("\n")}`);
-  console.log(`${dryRun ? "[dry run] " : ""}agent-workflow for ${tool}, home ${home}`);
+  console.log(`${dryRun ? "[dry run] " : ""}agent-workflow for ${tool}${vm ? " (factory VM profile)" : ""}, home ${home}`);
   section(dryRun ? "Would write" : "Written", report.written);
   section(dryRun ? "Would move aside (kept, never deleted)" : "Moved aside (kept, never deleted)", report.movedAside);
   section(dryRun ? "Would link" : "Linked", report.linked);
@@ -263,7 +282,9 @@ const printReport = () => {
 
 try {
   // Shared core
-  installOwned(join(workflowHome, "AGENTS.md"), readFileSync(join(core, "AGENTS.md"), "utf8"));
+  // AGC-R6: in a VM, the shared instructions are the unattended ones (read by every tool through its link).
+  const instructions = readFileSync(join(core, "AGENTS.md"), "utf8");
+  installOwned(join(workflowHome, "AGENTS.md"), vm ? vmInstructions(instructions, readFileSync(join(core, "vm", "unattended.md"), "utf8")) : instructions);
   for (const file of ["conventions.md", "workflow-rules.md"]) installOwned(join(workflowHome, file), readFileSync(join(core, file), "utf8"));
   installOwned(join(workflowHome, "templates", "project-personal-notes.md"), readFileSync(join(core, "project-personal-notes.md"), "utf8"));
   copyTreeOwned(join(core, "bin"), join(workflowHome, "bin"));
@@ -283,7 +304,8 @@ try {
     report.notes.push(...notes);
   }
   for (const [path, content] of t.owned) installOwned(path, content);
-  for (const [path, content] of t.configs) installConfig(path, content);
+  if (vm) for (const [path, content] of t.vmOwned()) installOwned(path, content);
+  else for (const [path, content] of t.configs) installConfig(path, content);
   // AGC-D7: the list of what the kit installed, written last: a run stopped earlier keeps the old list, so the next run
   // still finds the skills it was dropping.
   installOwned(join(sharedSkills, KIT_SKILLS_FILE), kitSkillsText(skillNames));
