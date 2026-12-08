@@ -21,6 +21,8 @@ export const STEPS = {
   "rewrite-gate-keys": { script: "rewrite-gate-keys.mjs", root: true, takesHost: true },
   // PRN-R12: the daily prune timer, a user unit (linger is install-host's).
   "prune-timer": { script: "prune-timer.mjs", root: false, takesHost: true },
+  // PRM-S5: the hourly meeting job's user timer.
+  "meeting-timer": { script: "meeting-timer.mjs", root: false, takesHost: true },
 };
 
 /**

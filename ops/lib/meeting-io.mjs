@@ -3,11 +3,11 @@
 // push: one fresh bundle, the backup push from the staging repo, draft PRs on the backup repo for the branches whose
 // tip matches their passing record and whose branch on GitHub's backup is that commit; never the project repo, never
 // forced. Everything the VM wrote reaches the report as one line (oneLine): no line of it is the VM's.
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BRANCH_TYPES } from "../hooks/pre-receive.mjs";
 import { checkoutPath, usesWorkspaces, workspacePaths } from "./layout.mjs";
-import { backupUrlFor, oneLine, parseChecksRecord, progressItems, readiness, RECORD_MAX, reportText } from "./meeting-plan.mjs";
+import { backupUrlFor, newRecordKeys, oneLine, parseChecksRecord, parsePrepared, preparedText, progressItems, readiness, RECORD_MAX, recordKeys, reportText } from "./meeting-plan.mjs";
 import { branchTitle, checkoutGit, freshStaging, ghList, stagingGit, userRun } from "./pr-io.mjs";
 import { branchRefusal, fitBody, isOid, prBody, printable } from "./pr-plan.mjs";
 import { shellLine } from "./nbs-steps.mjs";
@@ -18,6 +18,10 @@ const USAGE_MAX = 1024 * 1024;
 const RECORDS_MAX = 500;
 const failed = (result) => oneLine(result.error ? result.error.message : String(result.stderr || result.stdout || "").trim().split("\n").slice(-3).join(" / "));
 const stop = (error) => ({ ok: false, error: printable(error) });
+
+// PRM-D19: the keys of the records the reports covered, per project, next to its reports.
+const PREPARED = "prepared.json";
+const PREPARED_MAX = 1024 * 1024;
 
 /**
  * A regular file read without following a link, at most max bytes: {text}, {tooBig: true}, or null (missing, a link,
@@ -153,24 +157,61 @@ const gather = (config, project, tips) => {
   const progress = progressItems(progressRead?.text ?? "");
   // Review: an unread progress.md must not look like "nothing open".
   const progressNote = progressRead?.tooBig ? ["progress.md not read: over 1 MiB"] : [];
-  return { entries: readiness({ records, tips }), notes: [...progressNote, ...notes], progress, ...copyFacts(paths.logs) };
+  return { entries: readiness({ records, tips }), notes: [...progressNote, ...notes], progress, keys: recordKeys(records), ...copyFacts(paths.logs) };
 };
 
 /**
  * PRM-R6, R7: nbs meeting prepare. Options: dryRun; now (UTC ISO); reportsDir; say (one line). Returns {ok, report?}.
  */
-export const prepareMeeting = (config, project, { dryRun, now, reportsDir, say: sayRaw }) => {
+export const prepareMeeting = (config, project, { dryRun, now, reportsDir, say: sayRaw, onlyNew = false }) => {
   const say = (line) => sayRaw(printable(line));
   if (!usesWorkspaces(config)) return stop("nbs meeting needs workspaces.root (ADR-0015, PRM-D12)");
   const paths = workspacePaths(config, project);
   const facts = gather(config, project, stagingTips(paths.staging));
+  const preparedPath = join(reportsDir, project, PREPARED);
+  // PRM-D19: the timer's run (--new) acts only on a record no report covered; a list that can't be read covers nothing.
+  if (onlyNew && newRecordKeys(facts.keys, parsePrepared(readPlain(preparedPath, PREPARED_MAX)?.text ?? "")).length === 0) {
+    say(`${project}: nothing new since the last report (no checks record arrived)`);
+    return { ok: true, nothingNew: true };
+  }
   const text = reportText({ project, now, ...facts, pushes: null });
   if (dryRun) {
     say(`would write the report ${join(reportsDir, project, "<UTC stamp>.md")} (${text.split("\n").length} lines); nothing pushed, nothing asked`);
     return { ok: true };
   }
   const saved = saveReport(reportsDir, project, now, text, "", say);
-  return saved.error ? stop(saved.error) : { ok: true, report: saved.report };
+  if (saved.error) return stop(saved.error);
+  // PRM-D19: written after the report, never before: a report that can't be written leaves its records new.
+  const marked = writePrepared(preparedPath, facts.keys);
+  if (marked) say(`the records this report covers can't be noted (${marked}): the next run of the timer writes another report`);
+  return { ok: true, report: saved.report };
+};
+
+/**
+ * PRM-D19: the timer's run, nbs meeting prepare --new over several projects: each in turn, one that fails (said)
+ * never stopping the others. Returns {ok, failed: [project…]}.
+ */
+export const prepareMeetings = (config, projects, { dryRun, now, reportsDir, say, complain = say }) => {
+  const failed = projects.filter((project) => {
+    const result = prepareMeeting(config, project, { dryRun, now, reportsDir, say, onlyNew: true });
+    if (!result.ok) complain(`${project}: ${result.error}`);
+    return !result.ok;
+  });
+  return { ok: failed.length === 0, failed };
+};
+
+/** PRM-D19: the keys covered, written whole (aside, then renamed); an error's message, or null. */
+const writePrepared = (path, keys) => {
+  const temporary = `${path}.${process.pid}.tmp`;
+  try {
+    rmSync(temporary, { force: true });
+    writeFileSync(temporary, preparedText(keys), { flag: "wx", mode: 0o600 });
+    renameSync(temporary, path);
+    return null;
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    return oneLine(error.message);
+  }
 };
 
 /** PRM-D17: the backup repo's URL for the project, or an error. */

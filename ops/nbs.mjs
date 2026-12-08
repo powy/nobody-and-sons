@@ -41,7 +41,8 @@ import { WRAPPERS } from "./lib/bundle-wrappers.mjs";
 import { runPr } from "./lib/pr-io.mjs";
 import { printable } from "./lib/pr-plan.mjs";
 import { runBatch } from "./lib/pr-batch-io.mjs";
-import { prepareMeeting, pushMeeting } from "./lib/meeting-io.mjs";
+import { prepareMeeting, prepareMeetings, pushMeeting } from "./lib/meeting-io.mjs";
+import { meetingProjects } from "./lib/meeting-plan.mjs";
 import { approved, terminalRefusal } from "./lib/pr-batch-plan.mjs";
 import { listBranches } from "./lib/pr-merged-io.mjs";
 import { runSync } from "./lib/pr-sync-io.mjs";
@@ -362,13 +363,15 @@ const main = async () => {
     }
     return commandLine.sync ? syncWork(loaded.config, found.project.name, dryRun) : prWork(loaded.config, found.project.name, commandLine.branches, dryRun);
   }
+  // PRM-D19: the timer's run, every declared project.
+  if (commandLine.command === "meeting" && commandLine.onlyNew && !commandLine.target) return meetingNewWork(loaded.config, dryRun);
   if (commandLine.command === "meeting") {
     const found = declaredProject(loaded.config, commandLine.target);
     if (!found.ok) {
       console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
       return 1;
     }
-    return meetingWork(loaded.config, found.project.name, commandLine.action, dryRun);
+    return meetingWork(loaded.config, found.project.name, commandLine.action, dryRun, commandLine.onlyNew);
   }
   if (["start", "stop", "director"].includes(commandLine.command)) {
     const found = declaredProject(loaded.config, commandLine.target);
@@ -494,12 +497,15 @@ const removeWork = (config, project, { dryRun, hostName, host }) => {
 };
 
 // PRM-R6, R7: the meeting by hand; its reports under the user's ~/.local/state/nbs/meetings (PRM-Q5).
-const meetingWork = (config, project, action, dryRun) => {
-  const reportsDir = `${process.env.HOME}/.local/state/nbs/meetings`;
-  const now = new Date().toISOString().replace(/\.\d+Z$/, "Z");
-  say(`nbs meeting ${action} ${project}${dryRun ? " (dry run: nothing is changed)" : ""}`);
+const meetingReportsDir = () => `${process.env.HOME}/.local/state/nbs/meetings`;
+const meetingNow = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
+
+const meetingWork = (config, project, action, dryRun, onlyNew = false) => {
+  const reportsDir = meetingReportsDir();
+  const now = meetingNow();
+  say(`nbs meeting ${action} ${project}${onlyNew ? " --new" : ""}${dryRun ? " (dry run: nothing is changed)" : ""}`);
   if (action === "prepare") {
-    const result = prepareMeeting(config, project, { dryRun, now, reportsDir, say });
+    const result = prepareMeeting(config, project, { dryRun, now, reportsDir, say, onlyNew });
     if (!result.ok) console.error(`Cannot continue: ${result.error}`);
     return result.ok ? 0 : 1;
   }
@@ -511,6 +517,16 @@ const meetingWork = (config, project, action, dryRun) => {
   const result = pushMeeting(config, project, { dryRun, bundle: bundleAsFactory(project), factoryUid, gh: "gh", now, reportsDir, say });
   if (!result.ok) console.error(`Cannot continue: ${result.error}${result.report ? ` (report: ${result.report})` : ""}`);
   return result.ok ? 0 : 1;
+};
+
+// PRM-D19: nbs meeting prepare --new, the timer's run: each declared project in turn, one failing never stopping the
+// others; the exit code says whether any failed.
+const meetingNewWork = (config, dryRun) => {
+  const reportsDir = meetingReportsDir();
+  const now = meetingNow();
+  say(`nbs meeting prepare --new${dryRun ? " (dry run: nothing is changed)" : ""}`);
+  const run = prepareMeetings(config, meetingProjects(config, undefined), { dryRun, now, reportsDir, say, complain: (line) => console.error(line) });
+  return run.ok ? 0 : 1;
 };
 
 /**

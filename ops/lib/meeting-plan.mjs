@@ -9,6 +9,33 @@ export const oneLine = (text) => printable(String(text)).replace(/[\r\n\t]/g, (c
 const SHOWN = 12;
 
 /** PRM-R5: a checks record from its text: {sha, result, kind, at, log}, or {error}. */
+/** PRM-D19: the projects a meeting run covers: the one named, or every declared one. */
+export const meetingProjects = (config, target) => config.projects.map((project) => project.name).filter((name) => !target || name === target);
+
+/**
+ * PRM-D19: each record's key: its branch and what it says (tip, result, time), or its error when unreadable, so a
+ * record changed in place is a new key.
+ * @param {Map<string, object>} records by branch, as readRecords gives them
+ */
+export const recordKeys = (records) =>
+  [...records.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([branch, record]) => (record.error ? `${branch} unreadable ${record.error}` : `${branch} ${record.sha} ${record.result} ${record.at}`));
+
+/** PRM-D19: the keys no report covered yet; prepared null (no list, or unreadable) covers nothing. */
+export const newRecordKeys = (keys, prepared) => (prepared ? keys.filter((key) => !prepared.includes(key)) : keys);
+
+/** PRM-D19: the list of keys covered, read: an array of strings, or null when it isn't one. */
+export const parsePrepared = (text) => {
+  try {
+    const value = JSON.parse(text);
+    return Array.isArray(value?.keys) && value.keys.every((key) => typeof key === "string") ? [...value.keys].sort() : null;
+  } catch {
+    return null;
+  }
+};
+
+/** PRM-D19: the list of keys covered, as written (sorted, once each). */
+export const preparedText = (keys) => `${JSON.stringify({ keys: [...new Set(keys)].sort() }, null, 2)}\n`;
+
 export const parseChecksRecord = (text) => {
   if (text.length > RECORD_MAX) return { error: "record unreadable: too big" };
   let value;
