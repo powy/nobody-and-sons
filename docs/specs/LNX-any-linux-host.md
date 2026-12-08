@@ -126,6 +126,12 @@ Every host script was read.
   - **Rules that fail to load** can't be repaired by `vm-firewall` alone on a host with the separate daemons (it reads the network through `virtqemud`, which then can't start), nor on a libvirtd host (VM-D10): the runbook (S6) says to put the file back by hand (or fix it), then start libvirt. Unlikely: `vm-firewall` writes the rules only after `nft --check` accepts them.
   - LNX-D9's "libvirt's units read rather than its binaries" is about `install-host`'s check of the daemon; the firewall's own reading is LNX-D6, bound in S4.
   ADR: none.
+- LNX-D11 (by: agent, from the S4b risk review, to confirm):
+  - **virsh is read in the C locale** (its English messages are parsed), with a one-minute limit; a failed read is "unknown", never "inactive".
+  - **A network or filter removed by hand** while its config package is installed stops `install-host` with the fix (`virsh net-define …`, or `dnf reinstall …`), never a reinstall that changes nothing. **A masked socket** stops too.
+  - **Debian hosts** don't read these facts at all (dnf only).
+  - **Left for later:** an inactive network is started but its autostart isn't turned back on (`net-autostart`); Debian's `ebtables` package name (the legacy one; whether Debian's `iptables` provides `ebtables` is to check on a Debian host); `nbs factory init` reaching `vm-firewall` while `install-host` still asks for another run (CMD).
+  ADR: none.
 - LNX-D5 (by: agent, to confirm): LNX-S1 and LNX-S2 build from `main`: they read facts and add a test file. The slices that change install-host's actions build on the top of the WS stack (`feat/ws-migrate-run`), or from `main` once it is merged. ADR: none.
 
 ## Rejected alternatives

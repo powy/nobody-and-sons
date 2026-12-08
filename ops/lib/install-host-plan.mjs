@@ -107,7 +107,20 @@ const FAMILY_OF_MANAGER = { "apt-get": "debian", dnf: "fedora", "rpm-ostree": "f
 
 // LNX-S4b: Fedora's config packages for libvirt's default network and clean-traffic filter, found missing (dnf only).
 const CONFIG_PACKAGES = { network: "libvirt-daemon-config-network", filter: "libvirt-daemon-config-nwfilter" };
-const missingConfig = (facts) => (managerOf(facts) === "dnf" ? ["network", "filter"].filter((kind) => facts.libvirtConfig?.[kind] === "missing") : []);
+// A kind whose package is already installed was removed by hand: a stop (configRemovedStops), never a reinstall.
+const missingConfig = (facts) =>
+  managerOf(facts) === "dnf" ? ["network", "filter"].filter((kind) => facts.libvirtConfig?.[kind] === "missing" && !facts.libvirtConfig.packages?.[kind]) : [];
+
+const REMOVED_FIX = {
+  network: "define it again (sudo virsh net-define /usr/share/libvirt/networks/default.xml; sudo virsh net-autostart default)",
+  filter: "reinstall it (sudo dnf reinstall libvirt-daemon-config-nwfilter)",
+};
+const configRemovedStops = (facts) =>
+  managerOf(facts) !== "dnf"
+    ? []
+    : ["network", "filter"]
+        .filter((kind) => facts.libvirtConfig?.[kind] === "missing" && facts.libvirtConfig.packages?.[kind])
+        .map((kind) => `libvirt's ${kind === "network" ? "default network" : "clean-traffic filter"} is missing although ${CONFIG_PACKAGES[kind]} is installed (removed by hand?): ${REMOVED_FIX[kind]}, then run again`);
 
 const planPrerequisites = (facts) => {
   const missing = requiredCommands(facts.arch).filter(({ command }) => !found(facts.commands, command));
@@ -143,24 +156,28 @@ const daemonsFor = (kind, layout) => [...(layout === "libvirtd" || layout === "b
 const planLibvirtSetup = (facts) => {
   if (managerOf(facts) !== "dnf") return emptyPlan();
   const layout = facts.libvirtLayout;
-  const sockets =
-    facts.libvirtSockets && (layout === null || layout === "separate")
-      ? LIBVIRT_SOCKETS.filter((name) => !(facts.libvirtSockets[name]?.enabled && facts.libvirtSockets[name]?.active))
-      : [];
+  const watched = facts.libvirtSockets && (layout === null || layout === "separate") ? LIBVIRT_SOCKETS : [];
+  const masked = watched.filter((name) => facts.libvirtSockets[name]?.masked);
+  const sockets = watched.filter((name) => !masked.includes(name) && !(facts.libvirtSockets[name]?.enabled && facts.libvirtSockets[name]?.active));
+  const stops = [
+    ...masked.map((name) => `${name} is masked: unmask it (sudo systemctl unmask ${name}) or set libvirt up by hand, then run again`),
+    ...configRemovedStops(facts),
+  ];
   const kinds = missingConfig(facts);
   const restart = [...new Set(kinds.flatMap((kind) => daemonsFor(kind, layout ?? "separate")))];
   const network = facts.libvirtConfig?.network;
-  const unknown = facts.libvirtConfig && ["network", "filter"].some((kind) => facts.libvirtConfig[kind] === "unknown");
+  const unread = !facts.libvirtConfig || ["network", "filter"].some((kind) => facts.libvirtConfig[kind] === "unknown");
   return {
     ...emptyPlan(),
+    stops,
     actions: [
       ...(sockets.length ? [{ type: "enableUnits", units: sockets }] : []),
       ...(restart.length ? [{ type: "tryRestartUnits", units: restart }] : []),
-      ...(network === "missing" || network === "inactive" ? [{ type: "startNetwork", name: "default" }] : []),
+      ...(kinds.includes("network") || network === "inactive" ? [{ type: "startNetwork", name: "default" }] : []),
     ],
     notes: [
-      ...(sockets.length ? ["libvirt's sockets start in this run: its network and filter are checked on the next one; run install-host again"] : []),
-      ...(unknown && !sockets.length ? [`libvirt's network and filter can't be read yet (${facts.libvirtConfig.error ?? "no answer"}): run install-host again once libvirt answers`] : []),
+      ...(sockets.length && unread ? ["this plan enables libvirt's sockets: its network and filter are read on the next run; run install-host again"] : []),
+      ...(facts.libvirtConfig && unread && !sockets.length ? [`libvirt's network and filter can't be read yet (${facts.libvirtConfig.error ?? "no answer"}): run install-host again once libvirt answers`] : []),
     ],
   };
 };

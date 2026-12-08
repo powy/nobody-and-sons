@@ -575,3 +575,28 @@ test("LNX-S4b: with dnf, the sockets not both enabled and started are enabled an
   assert.deepEqual(ofType(enabledNotStarted, "enableUnits").map((action) => action.units), [SOCKETS]);
   assert.deepEqual(ofType(planInstallHost(config, fedoraHost({ libvirtLayout: "libvirtd", libvirtSockets: socketStates([], []) })), "enableUnits"), [], "libvirtd's own layout: its sockets aren't these");
 });
+
+// Added after the review (new tests; the approved ones are unchanged).
+test("LNX-S4b review: a network or filter removed by hand (its package installed) stops with the fix, never a reinstall", () => {
+  const plan = planInstallHost(config, fedoraHost({ libvirtConfig: { network: "missing", filter: "missing", packages: { network: true, filter: true } } }));
+  assert.deepEqual(packageActions(plan), []);
+  for (const type of ["tryRestartUnits", "startNetwork"]) assert.deepEqual(ofType(plan, type), [], type);
+  assert.match(plan.stops.join("\n"), /default network is missing although libvirt-daemon-config-network is installed.*net-define/);
+  assert.match(plan.stops.join("\n"), /clean-traffic filter is missing although libvirt-daemon-config-nwfilter is installed.*dnf reinstall/);
+  const onlyNetworkGone = planInstallHost(config, fedoraHost({ libvirtConfig: { network: "missing", filter: "missing", packages: { network: true, filter: false } } }));
+  assert.deepEqual(packageActions(onlyNetworkGone).map((action) => action.packages), [["libvirt-daemon-config-nwfilter"]]);
+});
+
+test("LNX-S4b review: a masked socket stops with the fix; it is never enabled", () => {
+  const sockets = { ...socketStates(), "virtnodedevd.socket": { enabled: false, active: false, masked: true } };
+  const plan = planInstallHost(config, fedoraHost({ libvirtSockets: sockets }));
+  assert.deepEqual(ofType(plan, "enableUnits"), []);
+  assert.match(plan.stops.join("\n"), /virtnodedevd\.socket is masked: unmask it/);
+});
+
+test("LNX-S4b review: the sockets' note only when the network and filter couldn't be read", () => {
+  const oneOff = socketStates(SOCKETS.filter((name) => name !== "virtsecretd.socket"));
+  const plan = planInstallHost(config, fedoraHost({ libvirtSockets: oneOff }));
+  assert.deepEqual(ofType(plan, "enableUnits").map((action) => action.units), [["virtsecretd.socket"]]);
+  assert.doesNotMatch(plan.notes.join("\n"), /run install-host again/);
+});
