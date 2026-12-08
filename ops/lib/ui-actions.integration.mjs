@@ -1,0 +1,229 @@
+// Integration test of nbs ui's actions (spec docs/specs/UI-review-interface.md, UI-S2): starts the real server as a
+// child process on a free port of its loopback address, with its run files in a scratch folder (XDG_STATE_HOME).
+// Prerequisite: node on the PATH. Reads config/hosts/nbs-nobody-and-sons.json (read only); the only command run is
+// `nbs start sample --dry-run`, which changes nothing (libvirt unreachable or no VM: it stops with the reason).
+// Run: node --test "ops/**/*.integration.mjs"
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { createServer, request } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { runChild } from "./ui-server.mjs";
+
+const NBS = fileURLToPath(new URL("../nbs.mjs", import.meta.url));
+const ADDRESS = "127.8.7.38";
+const children = [];
+let state;
+before(() => {
+  state = mkdtempSync(join(tmpdir(), "nbs-ui-state-"));
+});
+after(() => {
+  children.forEach((child) => child.kill());
+  rmSync(state, { recursive: true, force: true });
+});
+
+const freePort = () =>
+  new Promise((resolve) => {
+    const probe = createServer().listen(0, ADDRESS, () => {
+      const { port } = probe.address();
+      probe.close(() => resolve(port));
+    });
+  });
+
+const startUi = async () => {
+  const port = await freePort();
+  return new Promise((resolve, reject) => {
+    const child = spawn(process.execPath, [NBS, "ui", "--port", String(port), "--host", "nbs-nobody-and-sons"], {
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, XDG_STATE_HOME: state },
+    });
+    children.push(child);
+    let output = "";
+    child.stdout.on("data", (chunk) => {
+      output += chunk;
+      const key = output.match(/\?key=(\S+)/)?.[1];
+      if (key) resolve({ port, key });
+    });
+    child.stderr.on("data", (chunk) => (output += chunk));
+    child.on("exit", () => reject(new Error(output)));
+  });
+};
+
+const call = (port, { method = "GET", path = "/", cookie, body, headers = {} } = {}) =>
+  new Promise((resolve, reject) => {
+    const req = request(
+      {
+        host: ADDRESS,
+        port,
+        method,
+        path,
+        headers: {
+          host: `${ADDRESS}:${port}`,
+          ...(cookie ? { cookie } : {}),
+          ...(body ? { "content-type": "application/x-www-form-urlencoded", "content-length": Buffer.byteLength(body) } : {}),
+          ...headers,
+        },
+      },
+      (res) => {
+        let text = "";
+        res.setEncoding("utf8");
+        res.on("data", (chunk) => (text += chunk));
+        res.on("end", () => resolve({ status: res.statusCode, body: text, headers: res.headers }));
+      },
+    );
+    req.on("error", reject);
+    req.end(body);
+  });
+
+const login = async () => {
+  const { port, key } = await startUi();
+  const answer = await call(port, { path: `/?key=${key}` });
+  const cookie = answer.headers["set-cookie"][0].split(";")[0];
+  const home = await call(port, { cookie });
+  const token = home.body.match(/name="token" value="([^"]+)"/)?.[1];
+  assert.ok(token, home.body.slice(0, 500));
+  return { port, cookie, token };
+};
+
+const runsKept = () => (existsSync(join(state, "nbs", "ui-runs")) ? readdirSync(join(state, "nbs", "ui-runs")) : []);
+
+test("UI-R4: a command has no terminal: opening /dev/tty fails, so ssh, sudo or git can't prompt and wait", { timeout: 15000 }, async () => {
+  const chunks = [];
+  const result = await runChild({
+    command: process.execPath,
+    args: ["-e", "try { require('fs').openSync('/dev/tty', 'r'); console.log('tty opened'); } catch (error) { console.log('no tty:', error.code); }"],
+    onOutput: (text) => chunks.push(text),
+  });
+  assert.equal(result.status, 0);
+  assert.match(chunks.join(""), /no tty/);
+});
+
+test("UI-R4: a command gets no graphical session nor askpass program, and git never prompts", { timeout: 15000 }, async () => {
+  const saved = { DISPLAY: process.env.DISPLAY, SSH_ASKPASS: process.env.SSH_ASKPASS };
+  process.env.DISPLAY = ":0";
+  process.env.SSH_ASKPASS = "/usr/bin/ssh-askpass";
+  const chunks = [];
+  try {
+    await runChild({
+      command: process.execPath,
+      args: ["-e", "console.log(JSON.stringify([process.env.DISPLAY ?? null, process.env.SSH_ASKPASS ?? null, process.env.GIT_TERMINAL_PROMPT, process.env.SSH_ASKPASS_REQUIRE]))"],
+      onOutput: (text) => chunks.push(text),
+    });
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+  assert.deepEqual(JSON.parse(chunks.join("")), [null, null, "0", "never"]);
+});
+
+test("UI-D9: a command past its time limit is stopped, with what it started", { timeout: 15000 }, async () => {
+  const started = Date.now();
+  const result = await runChild({
+    command: process.execPath,
+    args: ["-e", "require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'inherit' }); setTimeout(() => {}, 60000);"],
+    onOutput: () => {},
+    timeoutMs: 500,
+  });
+  assert.equal(result.timedOut, true);
+  assert.ok(Date.now() - started < 10000);
+});
+
+test("UI-R4: a command reading stdin gets end of file at once: it can never wait for an answer", { timeout: 15000 }, async () => {
+  const chunks = [];
+  const result = await runChild({
+    command: process.execPath,
+    args: ["-e", "let n=0; process.stdin.on('data', (d) => (n += d.length)); process.stdin.on('end', () => { console.log('stdin closed after', n); process.exit(3); });"],
+    onOutput: (text) => chunks.push(text),
+  });
+  assert.equal(result.status, 3);
+  assert.match(chunks.join(""), /stdin closed after 0/);
+});
+
+test("UI-R4, UI-R5, UI-R10: a dry run from the page streams nbs's output with its exit status, and keeps it in a file", { timeout: 60000 }, async () => {
+  const { port, cookie, token } = await login();
+  const before = runsKept().length;
+  // The headers a browser sends with the page's form (Referrer-Policy: same-origin).
+  const page = await call(port, { method: "POST", path: "/run", cookie, body: `action=start&target=sample&token=${token}`, headers: { origin: `http://${ADDRESS}:${port}`, "sec-fetch-site": "same-origin" } });
+  assert.equal(page.status, 200);
+  assert.equal(page.headers["transfer-encoding"], "chunked");
+  assert.match(page.body, /nbs start sample --dry-run/);
+  assert.match(page.body, /nbs-sample/);
+  assert.match(page.body, /exit(ed with)? \d/);
+  assert.equal(page.headers["x-frame-options"], "DENY");
+  const kept = runsKept();
+  assert.equal(kept.length, before + 1);
+  const file = kept.find((name) => name.includes("_start_sample_dry-run"));
+  assert.ok(file, kept.join(", "));
+  assert.match(readFileSync(join(state, "nbs", "ui-runs", file), "utf8"), /nbs-sample/);
+  const shown = await call(port, { path: `/runs/${file}`, cookie });
+  assert.equal(shown.status, 200);
+  assert.match(shown.headers["content-type"], /text\/plain/);
+  assert.match(shown.body, /nbs-sample/);
+});
+
+test("UI-R6: a POST without the form token, or from another origin, runs nothing and is refused with 403", { timeout: 15000 }, async () => {
+  const { port, cookie, token } = await login();
+  const before = runsKept().length;
+  const noToken = await call(port, { method: "POST", path: "/run", cookie, body: "action=start&target=sample" });
+  const otherOrigin = await call(port, { method: "POST", path: "/run", cookie, body: `action=start&target=sample&token=${token}`, headers: { origin: "http://evil.example" } });
+  assert.equal(noToken.status, 403);
+  assert.equal(otherOrigin.status, 403);
+  assert.equal(runsKept().length, before);
+});
+
+test("UI-R6: a GET never runs anything", { timeout: 15000 }, async () => {
+  const { port, cookie, token } = await login();
+  const before = runsKept().length;
+  const answer = await call(port, { path: `/run?action=start&target=sample&token=${token}`, cookie });
+  assert.equal(answer.status, 405);
+  assert.equal(runsKept().length, before);
+});
+
+test("UI-R10: only kept run files are served, never another path", { timeout: 15000 }, async () => {
+  const { port, cookie } = await login();
+  for (const path of ["/runs/..%2F..%2Fetc%2Fpasswd", "/runs/../ui-runs", "/runs/notes.txt"]) {
+    const answer = await call(port, { path, cookie });
+    assert.equal(answer.status, 404, path);
+  }
+});
+
+test("UI-R9: a browser that leaves during a run stops neither the command nor the server", { timeout: 60000 }, async () => {
+  const { port, cookie, token } = await login();
+  const before = runsKept().length;
+  await new Promise((resolve) => {
+    const body = `action=start&target=sample&token=${token}`;
+    const req = request({
+      host: ADDRESS,
+      port,
+      method: "POST",
+      path: "/run",
+      headers: { host: `${ADDRESS}:${port}`, cookie, "content-type": "application/x-www-form-urlencoded", "content-length": Buffer.byteLength(body) },
+    });
+    req.on("response", (res) => {
+      res.destroy();
+      resolve();
+    });
+    req.on("error", resolve);
+    req.end(body);
+  });
+  // The run finishes on its own: its file ends with the command's output and its exit status.
+  const finished = () => {
+    const files = runsKept();
+    if (files.length === before) return null;
+    const text = readFileSync(join(state, "nbs", "ui-runs", files.sort().at(-1)), "utf8");
+    return /exit(ed with)? \d/.test(text) ? text : null;
+  };
+  const deadline = Date.now() + 45000;
+  while (!finished() && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 200));
+  const text = finished();
+  assert.ok(text, "the run file never got its exit status");
+  assert.match(text, /nbs-sample/);
+  const home = await call(port, { cookie });
+  assert.equal(home.status, 200);
+  assert.equal(runsKept().length, before + 1);
+});

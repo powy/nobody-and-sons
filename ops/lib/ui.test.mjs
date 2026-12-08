@@ -82,8 +82,9 @@ test("UI-R3: every value from the host is escaped in the page", () => {
   assert.doesNotMatch(page, /<img src=x>/);
 });
 
-test("UI-R3: the home page has no form or button yet: it only reads (UI-S1)", () => {
-  assert.doesNotMatch(renderHome(facts), /<form|<button/);
+test("UI-R3, UI-R7: the home page's forms carry only the token, the action and the target: nothing that could ask for a real run", () => {
+  const names = [...renderHome({ ...facts, formToken: "t" }).matchAll(/<input[^>]*name="([^"]+)"/g)].map((match) => match[1]);
+  assert.deepEqual([...new Set(names)].sort(), ["action", "target", "token"]);
 });
 
 const SECRET = "s3cr3t-value-0123456789abcdef";
@@ -108,11 +109,11 @@ test("UI-R11: a request with the cookie is served; one without it, or with a wro
   assert.equal(authorizeRequest({ url: "/?key=wrong", secret: SECRET }).status, 401);
 });
 
-test("UI-R12: every response forbids framing, caching and referrers, and limits what a page may load", () => {
+test("UI-R12: every response forbids framing, caching and referrers to other sites, and limits what a page may load", () => {
   assert.equal(SECURITY_HEADERS["X-Frame-Options"], "DENY");
   assert.equal(SECURITY_HEADERS["Content-Security-Policy"], "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'");
   assert.equal(SECURITY_HEADERS["Cache-Control"], "no-store");
-  assert.equal(SECURITY_HEADERS["Referrer-Policy"], "no-referrer");
+  assert.equal(SECURITY_HEADERS["Referrer-Policy"], "same-origin");
 });
 
 test("UI-R11: each port has its own cookie, so two servers never overwrite each other's", () => {
