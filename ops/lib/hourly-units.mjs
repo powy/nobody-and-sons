@@ -64,7 +64,14 @@ export const hourlyServiceUnit = (config, vmNetwork) =>
 const writablePaths = (config) => {
   if (!usesWorkspaces(config)) return [`ReadWritePaths=${config.root}`];
   const projects = (config.projects ?? []).map((project) => workspacePaths(config, project.name)).map(({ logs, mailbox }) => `-${logs} -${mailbox}`);
-  return [`ReadWritePaths=${factoryPaths(config).state}`, ...projects.map((paths) => `ReadWritePaths=${paths}`), ...projects.map((paths) => `BindPaths=${paths}`)];
+  // An empty read-only tmpfs over the workspaces root, in or outside /home: the folders above the bound ones are then
+  // systemd's, so none can be swapped for a link during the pass (S3b review).
+  return [
+    `ReadWritePaths=${factoryPaths(config).state}`,
+    ...projects.map((paths) => `ReadWritePaths=${paths}`),
+    `TemporaryFileSystem=${config.workspacesRoot}:ro`,
+    ...projects.map((paths) => `BindPaths=${paths}`),
+  ];
 };
 
 /** HRLY-R5: every hour; a pass missed while the host was off runs at the next boot. */
