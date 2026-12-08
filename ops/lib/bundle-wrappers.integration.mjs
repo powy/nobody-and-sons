@@ -21,7 +21,7 @@ const refs = (gitDir) => git(scratch, `--git-dir=${gitDir}`, "for-each-ref", "--
 
 before(() => {
   scratch = mkdtempSync(join(tmpdir(), "nbs-bundles-"));
-  const names = Array.from({ length: 12 }, (_, index) => ({ name: `p${index}` }));
+  const names = Array.from({ length: 16 }, (_, index) => ({ name: `p${index}` }));
   config = { hostName: "box", root: join(scratch, "old"), workspacesRoot: join(scratch, "work"), libvirtPool: "scald", projects: [...names, { name: "empty" }] };
 });
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -188,4 +188,33 @@ test("ADR-0015: never from the environment: hostile GIT_* variables change neith
       else process.env[key] = value;
     }
   }
+});
+
+test("review, ADR-0015: a mailbox swapped for a repo with hooks: no hook runs as factory; a mailbox that is a link is refused", () => {
+  const p = fresh();
+  writeMainBundle(p);
+  const marker = join(scratch, `hook-ran-${p.project}`);
+  const aside = join(scratch, `real-mailbox-${p.project}`);
+  renameSync(p.paths.mailbox, aside);
+  git(scratch, "init", "-q", "--bare", p.paths.mailbox);
+  for (const hook of ["reference-transaction", "post-index-change"]) {
+    writeFileSync(join(p.paths.mailbox, "hooks", hook), `#!/bin/sh\necho ran > '${marker}'\n`, { mode: 0o755 });
+  }
+  git(scratch, `--git-dir=${p.paths.mailbox}`, "config", "core.hooksPath", join(p.paths.mailbox, "hooks"));
+  takeMain(config, p.project);
+  bundleBranches(config, p.project);
+  assert.equal(existsSync(marker), false, "a hook ran");
+  rmSync(p.paths.mailbox, { recursive: true });
+  symlinkSync(aside, p.paths.mailbox);
+  assert.match(takeMain(config, p.project).error, /not a folder/);
+  assert.match(bundleBranches(config, p.project).error, /not a folder/);
+});
+
+test("review: a main.bundle with a second name (a hard link) is refused", () => {
+  const p = fresh();
+  writeMainBundle(p);
+  const before = ref(p.paths.mailbox, "refs/heads/main");
+  execFileSync("ln", [p.paths.mainBundle, join(scratch, `second-name-${p.project}`)]);
+  assert.match(takeMain(config, p.project).error, /hard link/);
+  assert.equal(ref(p.paths.mailbox, "refs/heads/main"), before);
 });

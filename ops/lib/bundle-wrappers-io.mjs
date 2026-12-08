@@ -7,9 +7,42 @@ import { closeSync, constants, fchmodSync, fstatSync, openSync, readSync, rename
 import { workspacePaths } from "./layout.mjs";
 import { SECURE_PATH } from "./host.mjs";
 
-// git as factory: an explicit environment (nothing of the caller's: no GIT_*, no config but the mailbox's), from /.
+// git as factory: an explicit environment (nothing of the caller's: no GIT_*, no config but the mailbox's), from /,
+// never a hook (core.hooksPath on the command line wins over the repo's config): no code of anyone's runs as factory.
 const GIT_ENV = { PATH: SECURE_PATH, LANG: "C.UTF-8", HOME: "/nonexistent", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" };
-const git = (args, stdio = ["ignore", "pipe", "pipe"]) => spawnSync("git", args, { cwd: "/", encoding: "utf8", env: GIT_ENV, stdio, maxBuffer: 16 * 1024 * 1024 });
+const MAILBOX_FD = 3;
+/**
+ * git in the mailbox opened by openMailbox: given as /proc/self/fd/3 (the folder opened and checked, never its name
+ * again), with stdin and stdout as asked.
+ */
+const mailboxGit = (mailbox) => (args, stdin = "ignore", stdout = "pipe") =>
+  spawnSync("git", ["-c", "core.hooksPath=/dev/null", `--git-dir=/proc/self/fd/${MAILBOX_FD}`, ...args], {
+    cwd: "/",
+    encoding: "utf8",
+    env: GIT_ENV,
+    stdio: [stdin, stdout, "pipe", mailbox],
+    maxBuffer: 16 * 1024 * 1024,
+  });
+
+/**
+ * The mailbox, opened without following a link and refused unless it is this account's (factory's): the workspace
+ * around it is the user's, who could rename it and put a repo of their own in its place.
+ */
+const openMailbox = (path) => {
+  let descriptor;
+  try {
+    descriptor = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  } catch (error) {
+    if (error.code === "ENOENT") throw new Error(`no mailbox at ${path}: add-project makes it`);
+    if (error.code === "ELOOP" || error.code === "ENOTDIR") throw new Error(`${path} is not a folder (a link?): refused`);
+    throw error;
+  }
+  if (fstatSync(descriptor).uid !== process.geteuid()) {
+    closeSync(descriptor);
+    throw new Error(`${path} is not this account's: refused`);
+  }
+  return descriptor;
+};
 
 const failed = (result) => (result.error ? result.error.message : String(result.stderr || result.stdout || "").trim().split("\n").slice(-3).join(" / "));
 
@@ -80,24 +113,24 @@ export const parseBundleHeader = (text) => {
  * descends from the current main (a fast-forward), with update-ref's old-value check. No other ref, no tag. The bundle
  * is read from the descriptor opened here, never by name.
  */
-const takeFromBundle = (paths, bundle) => {
+const takeFromBundle = (paths, bundle, inMailbox) => {
   const header = readBundleHeader(bundle);
   const incoming = header.refs.get(ORIGIN_MAIN);
   if (!incoming) return { ok: false, error: `${paths.mainBundle} holds no ${ORIGIN_MAIN}` };
-  const missing = header.prerequisites.filter((oid) => git(["--git-dir", paths.mailbox, "cat-file", "-e", `${oid}^{commit}`]).status !== 0);
+  const missing = header.prerequisites.filter((oid) => inMailbox(["cat-file", "-e", `${oid}^{commit}`]).status !== 0);
   if (missing.length) return { ok: false, error: `main not taken: the bundle needs commits the mailbox lacks (${missing.join(", ")}): write it from the mailbox's main (nbs pr --sync)` };
-  const indexed = git(["--git-dir", paths.mailbox, "index-pack", "--stdin", "--strict", "--fix-thin"], [bundle, "pipe", "pipe"]);
+  const indexed = inMailbox(["index-pack", "--stdin", "--strict", "--fix-thin"], bundle);
   if (indexed.status !== 0) return { ok: false, error: `main not taken: the bundle's objects fail git's checks: ${failed(indexed)}` };
   // The pack is now in the mailbox; refused below (not a fast-forward), its objects stay unreachable until gc prunes them.
-  const current = git(["--git-dir", paths.mailbox, "rev-parse", "--verify", "--quiet", "refs/heads/main"]);
+  const current = inMailbox(["rev-parse", "--verify", "--quiet", "refs/heads/main"]);
   const old = current.status === 0 ? current.stdout.trim() : null;
   if (old === incoming) return { ok: true };
   if (old) {
-    const ancestor = git(["--git-dir", paths.mailbox, "merge-base", "--is-ancestor", old, incoming]);
+    const ancestor = inMailbox(["merge-base", "--is-ancestor", old, incoming]);
     if (ancestor.status === 1) return { ok: false, error: `main not taken: ${incoming} is not a fast-forward of ${old} (rejected)` };
     if (ancestor.status !== 0) return { ok: false, error: `main not taken: ${failed(ancestor)}` };
   }
-  const updated = git(["--git-dir", paths.mailbox, "update-ref", "-m", "nbs take-main (ADR-0015)", "refs/heads/main", incoming, old ?? "0".repeat(40)]);
+  const updated = inMailbox(["update-ref", "-m", "nbs take-main (ADR-0015)", "refs/heads/main", incoming, old ?? "0".repeat(40)]);
   return updated.status === 0 ? { ok: true } : { ok: false, error: `main not taken: ${failed(updated)}` };
 };
 
@@ -118,7 +151,13 @@ export const takeMain = (config, project) => {
               throw error;
             }
           },
-          (bundle) => (fstatSync(bundle).isFile() ? takeFromBundle(paths, bundle) : { ok: false, error: `${paths.mainBundle} is not a regular file` }),
+          (bundle) => {
+            const stat = fstatSync(bundle);
+            if (!stat.isFile()) return { ok: false, error: `${paths.mainBundle} is not a regular file` };
+            // A hard link would be another file's content under the user's name: one name only.
+            if (stat.nlink !== 1) return { ok: false, error: `${paths.mainBundle} has ${stat.nlink} names (a hard link): write it again` };
+            return withDescriptor(() => openMailbox(paths.mailbox), (mailbox) => takeFromBundle(paths, bundle, mailboxGit(mailbox)));
+          },
         ),
     );
   } catch (error) {
@@ -132,7 +171,15 @@ export const takeMain = (config, project) => {
  */
 export const bundleBranches = (config, project) => {
   const paths = workspacePaths(config, project);
-  const refs = git(["--git-dir", paths.mailbox, "for-each-ref", "--count=1", "--format=%(refname)"]);
+  try {
+    return withDescriptor(() => openMailbox(paths.mailbox), (mailbox) => bundleFrom(paths, mailboxGit(mailbox)));
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+};
+
+const bundleFrom = (paths, inMailbox) => {
+  const refs = inMailbox(["for-each-ref", "--count=1", "--format=%(refname)"]);
   if (refs.status !== 0) return { ok: false, error: `the mailbox can't be read: ${failed(refs)}` };
   if (!refs.stdout.trim()) return { ok: false, error: `the mailbox ${paths.mailbox} has no branch yet: nothing to bundle` };
   try {
@@ -147,7 +194,7 @@ export const bundleBranches = (config, project) => {
           () => openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o640),
           (out) => {
             fchmodSync(out, 0o640);
-            return git(["--git-dir", paths.mailbox, "bundle", "create", "--quiet", "-", "--all"], ["ignore", out, "pipe"]);
+            return inMailbox(["bundle", "create", "--quiet", "-", "--all"], "ignore", out);
           },
         );
         if (created.status !== 0) {

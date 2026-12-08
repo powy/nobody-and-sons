@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { FACTORY, workspacePaths } from "./layout.mjs";
 import { planDrops } from "./add-project-plan.mjs";
 import { describeAction } from "./plan.mjs";
-import { BUNDLE_SUDOERS, WRAPPERS, parseWrapperArgs, planBundleWrappers, sudoersContent, wrapperContent } from "./bundle-wrappers.mjs";
+import { BUNDLE_SUDOERS, WRAPPERS, parseWrapperArgs, planBundleWrappers, sudoersContent, sudoersMainNotes, wrapperContent } from "./bundle-wrappers.mjs";
 
 // PRM-S0, ADR-0015: the host side of the bundles: the paths, the two root-owned wrappers, their sudoers rule, the drops.
 const config = { hostName: "box", root: "/srv/nbs", workspacesRoot: "/home/me/work", libvirtPool: "scald", projects: [{ name: "shop" }, { name: "blog" }] };
@@ -119,4 +119,24 @@ test("ADR-0015, PRM-S0: add-project makes the two drops: factory's (factory, 750
   const done = { owner: facts.owner, paths: { [paths.factoryDrop]: { exists: true, kind: "dir", owner: FACTORY, group: FACTORY, mode: 0o750 }, [paths.userDrop]: { exists: true, kind: "dir", owner: "me", group: FACTORY, mode: 0o750 } } };
   assert.deepEqual(planDrops(config, paths, done).actions, []);
   assert.deepEqual(planDrops(oldLayout, workspacePaths(oldLayout, "shop"), facts), { stops: [], actions: [], notes: [] });
+});
+
+test("review, PRM-S0: the rule is removed when the setting goes or the owner can't be named; never left for a former owner", () => {
+  assert.deepEqual(planBundleWrappers(oldLayout, installed()).actions, [{ type: "removeFile", path: BUNDLE_SUDOERS }]);
+  assert.deepEqual(planBundleWrappers(oldLayout, { ...installed(), sudoers: null }).actions, []);
+  assert.deepEqual(
+    planBundleWrappers(config, { ...installed(), workspacesOwner: "root" }).actions.map((action) => [action.type, action.path]),
+    [["removeFile", BUNDLE_SUDOERS]],
+  );
+});
+
+test("review, ADR-0013: a sudoers that ignores /etc/sudoers.d or asks for the target's password is said; a usual one says nothing", () => {
+  const debian = "Defaults\tenv_reset\nroot\tALL=(ALL:ALL) ALL\n@includedir /etc/sudoers.d\n";
+  assert.deepEqual(sudoersMainNotes(debian), []);
+  assert.deepEqual(sudoersMainNotes("root ALL=(ALL) ALL\n#includedir /etc/sudoers.d\n"), []);
+  assert.deepEqual(sudoersMainNotes(undefined), []);
+  assert.match(sudoersMainNotes("root ALL=(ALL) ALL\n# @includedir /etc/sudoers.d\n").join("\n"), /does not read \/etc\/sudoers\.d/);
+  assert.match(sudoersMainNotes(`Defaults targetpw\n${debian}`).join("\n"), /target account's password/);
+  assert.deepEqual(sudoersMainNotes(`Defaults !targetpw\n${debian}`), []);
+  assert.match(planBundleWrappers(config, { ...installed(), sudoersMain: "root ALL=(ALL) ALL\n" }).notes.join("\n"), /sudoers\.d/);
 });

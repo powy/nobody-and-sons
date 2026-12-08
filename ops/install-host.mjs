@@ -192,6 +192,7 @@ const observeBundles = (config, accounts) => ({
   binDir: observePath(WRAPPERS_DIR, accounts),
   wrappers: Object.fromEntries(Object.keys(WRAPPERS).map((path) => [path, observeRootFile(path, accounts)])),
   sudoers: observeRootFile(BUNDLE_SUDOERS, accounts),
+  sudoersMain: readFileText("/etc/sudoers"),
   visudo: findCommand("visudo") !== null,
 });
 

@@ -62,8 +62,27 @@ const planRootFile = (desired, observed, replaceType = "replaceFile") => {
  *   sudoers: object|null}} facts binDir as planPath observes it; wrappers and sudoers: {text, owner, group, mode}, or
  *   null when missing
  */
+const removeRule = (facts) => (facts.sudoers ? [{ type: "removeFile", path: BUNDLE_SUDOERS }] : []);
+
+/**
+ * What this host's /etc/sudoers would do to the rule (ADR-0013: any Linux): ignore it (no includedir of
+ * /etc/sudoers.d, Arch's default), or ask for factory's password, which it has none (targetpw or runaspw, openSUSE's).
+ * Notes only; nothing when the file can't be read (not root).
+ */
+export const sudoersMainNotes = (text) => {
+  if (typeof text !== "string") return [];
+  const active = text.split("\n").filter((line) => !/^\s*#(?!include)/.test(line));
+  const includes = active.some((line) => /^\s*[#@]includedir\s+\/etc\/sudoers\.d\/?\s*$/.test(line));
+  const otherPassword = active.some((line) => /^\s*Defaults\b/.test(line) && /(^|[\s,])(targetpw|runaspw)\b/.test(line));
+  return [
+    ...(includes ? [] : [`/etc/sudoers does not read /etc/sudoers.d (no active includedir): ${BUNDLE_SUDOERS} will be ignored and nbs pr refused; add "@includedir /etc/sudoers.d" with visudo`]),
+    ...(otherPassword ? ["/etc/sudoers asks for the target account's password (targetpw or runaspw): factory has none, so the bundle wrappers can't be run; remove that default with visudo"] : []),
+  ];
+};
+
 export const planBundleWrappers = (config, facts) => {
-  if (!usesWorkspaces(config)) return emptyPlan();
+  // Without the setting no rule stays behind (review, PRM-S0): it was only ever for the workspaces' owner.
+  if (!usesWorkspaces(config)) return { ...emptyPlan(), actions: removeRule(facts) };
   if (!facts.visudo) return { ...emptyPlan(), stops: ["visudo is missing (sudo's own checker): install sudo, then run again"] };
   const folder = planPath({ path: WRAPPERS_DIR, kind: "dir", owner: "root", group: "root", mode: 0o755 }, facts.binDir ?? { exists: false });
   const wrappers = Object.keys(WRAPPERS).flatMap((path) => planRootFile({ path, ...ROOT_FILE, mode: 0o755, content: wrapperContent(path, config.hostName) }, facts.wrappers[path] ?? null));
@@ -71,12 +90,12 @@ export const planBundleWrappers = (config, facts) => {
   if (!user || user === "root" || !SUDOERS_USER.test(user)) {
     return combinePlans(folder, {
       ...emptyPlan(),
-      actions: wrappers,
+      actions: [...wrappers, ...removeRule(facts)],
       notes: [`no sudoers rule for the bundle wrappers: ${config.workspacesRoot} must be owned by your own account (${user ?? "it can't be read"}), the one nbs pr runs as`],
     });
   }
   const rule = planRootFile({ path: BUNDLE_SUDOERS, ...ROOT_FILE, mode: 0o440, content: sudoersContent(user) }, facts.sudoers ?? null, "installSudoers");
-  return combinePlans(folder, { ...emptyPlan(), actions: [...wrappers, ...rule] });
+  return combinePlans(folder, { ...emptyPlan(), actions: [...wrappers, ...rule], notes: sudoersMainNotes(facts.sudoersMain) });
 };
 
 /**
