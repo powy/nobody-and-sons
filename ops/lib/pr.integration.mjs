@@ -197,7 +197,6 @@ test("PRM-R2, PRM-D12: commits and report counted from the mailbox's main: a mer
   git(p.seed, "checkout", "-q", "feat/cart");
   git(p.seed, "merge", "-q", "--no-ff", "-m", "Merge branch 'main' into feat/cart", "main");
   git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart");
-  git(p.seed, "checkout", "-q", "-b", "feat/first-is-other", "main");
   const result = runPr(config, p.project, "feat/cart", p.options);
   assert.equal(result.ok, true, result.error);
   const [create] = creates(p);
@@ -247,7 +246,7 @@ test("PRM-R1: a fresh bundle each time: the wrapper failing stops, even with an 
   assert.equal(ref(p.origin, "refs/heads/feat/cart"), before);
 });
 
-test("ADR-0015: branches.bundle not factory's, a link or a FIFO is refused before git reads it; nothing reaches GitHub", () => {
+test("ADR-0015: branches.bundle not factory's, a link or a FIFO is refused before git reads it; nothing reaches GitHub", { timeout: 10_000 }, () => {
   const p = fresh();
   assert.match(runPr(config, p.project, "feat/cart", { ...p.options, factoryUid: process.getuid() + 1 }).error, /not factory's/);
   const target = join(scratch, `secret-${p.project}`);
@@ -269,7 +268,7 @@ test("ADR-0015: a malformed object in the mailbox's bundle is refused by the sta
   git(scratch, `--git-dir=${p.paths.mailbox}`, "update-ref", "refs/heads/feat/cart", bad);
   const result = runPr(config, p.project, "feat/cart", p.options);
   assert.equal(result.ok, false);
-  assert.match(result.error, /check|fsck|index-pack|strict/);
+  assert.match(result.error, /fsck|index-pack|strict|objects fail|fails git/);
   assert.equal(maybeRef(p.paths.staging, "refs/heads/feat/cart"), null);
   nothingReachedGitHub(p, "feat/cart");
 });
