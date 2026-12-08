@@ -88,7 +88,7 @@ const creates = (p) => calls(p.tools).filter((call) => call.args[1] === "create"
 
 /** The meeting's world: the project declared with its owner and a scratch backup repo; the director's state as the hourly copy leaves it. */
 const meetingProject = (p) => {
-  const backup = join(scratch, `backup-${p.project}.git`);
+  const backup = join(scratch, `backup-${p.project}`, `${p.project}-nbs-backup.git`);
   git(scratch, "init", "-q", "--bare", backup);
   const withMeeting = { ...config, projects: config.projects.map((project) => (project.name === p.project ? { ...project, owner: "me", repo: "shop", backupUrl: backup } : project)) };
   const reportsDir = join(scratch, `reports-${p.project}`);
@@ -107,6 +107,7 @@ const meetingProject = (p) => {
       "const args = process.argv.slice(2);",
       `const args = process.argv.slice(2);
 if (args[0] === "api") {
+  fs.appendFileSync(${JSON.stringify(join(p.tools, "calls.jsonl"))}, JSON.stringify({ args, stdin: "", cwd: process.cwd() }) + "\\n");
   const branch = args[1].split("/git/ref/heads/")[1];
   const dir = fs.readFileSync(${JSON.stringify(join(p.tools, "backup-dir"))}, "utf8");
   try {
@@ -207,6 +208,8 @@ test("PRM-R6: push: one fresh bundle; the backup gets every branch; a draft PR o
   assert.match(made[0].stdin, /test-host/);
   assert.ok(readFileSync(join(p.tools, "gh-env"), "utf8").trim().split("\n").every((line) => line === `me/${p.project}-nbs-backup`));
   assert.equal(maybeRef(p.origin, "refs/heads/feat/cart"), null, "never the project repo");
+  const api = calls(p.tools).filter((call) => call.args[0] === "api");
+  assert.deepEqual(api.map((call) => call.args[1]), [`repos/me/${p.project}-nbs-backup/git/ref/heads/feat/cart`]);
   assert.match(lastReport(m.reportsDir), /feat\/cart.*draft PR.*https:\/\/example\.invalid\/pr\/1/);
   assert.ok(reports(m.reportsDir).at(-1).endsWith("2026-12-08T110000Z-push.md"));
 });
@@ -292,6 +295,14 @@ test("review: the draft PR is opened only when GitHub's backup branch is the ver
   assert.equal(pushMeeting(m.config, p.project, { ...p.options, now: NOW, reportsDir: m.reportsDir }).ok, true);
   assert.equal(creates(p).length, 0);
   assert.match(lastReport(m.reportsDir), /feat\/cart.*GitHub's backup branch isn't the verified commit/);
+  // GitHub's branch there, at another commit: no draft PR either.
+  const seedClone = join(scratch, `elsewhere-clone-${p.project}`);
+  git(scratch, "clone", "-q", elsewhere, seedClone);
+  git(seedClone, "checkout", "-q", "-b", "feat/cart");
+  git(seedClone, "commit", "-q", "--allow-empty", "-m", "other");
+  git(seedClone, "push", "-q", "origin", "feat/cart");
+  assert.equal(pushMeeting(m.config, p.project, { ...p.options, now: "2026-12-08T12:00:00Z", reportsDir: m.reportsDir }).ok, true);
+  assert.equal(creates(p).length, 0);
 });
 
 test("review: a forged record can't write lines into the report; many files or deep folders don't stop the run", () => {

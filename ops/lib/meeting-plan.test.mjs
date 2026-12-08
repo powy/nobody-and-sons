@@ -67,7 +67,7 @@ test("PRM-R7: the report: claimed ready, unverified; why others aren't; the push
 
 test("PRM-D17: the backup repo's URL: the host file's backupUrl, else origin's form with <project>-nbs-backup", () => {
   const shop = { name: "shop", owner: "me", repo: "shop" };
-  assert.equal(backupUrlFor({ ...shop, backupUrl: "/srv/b.git" }, "git@github.com:me/shop.git"), "/srv/b.git");
+  assert.equal(backupUrlFor({ ...shop, backupUrl: "/srv/shop-nbs-backup.git" }, "git@github.com:me/shop.git"), "/srv/shop-nbs-backup.git");
   assert.equal(backupUrlFor(shop, "git@github.com:me/shop.git"), "git@github.com:me/shop-nbs-backup.git");
   assert.equal(backupUrlFor(shop, "https://github.com/me/shop"), "https://github.com/me/shop-nbs-backup.git");
   assert.equal(backupUrlFor(shop, "ssh://git@github.com/me/shop.git"), "ssh://git@github.com/me/shop-nbs-backup.git");
