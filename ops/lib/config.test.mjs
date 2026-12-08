@@ -231,6 +231,13 @@ test("AGC-Q9: mise and Codex are pinned by version and checksum per platform, uv
   assert.deepEqual(result.errors.map((error) => error.key).sort(), ["codex.sha256.linux-x64", "codex.version", "mise.sha256.amd64", "mise.version", "uv.version"]);
 });
 
+test("AGC-Q9: a missing mise, codex or uv section is reported", () => {
+  for (const key of ["mise", "codex", "uv"]) {
+    const { [key]: _gone, ...without } = defaults;
+    assert.deepEqual(parseConfig({ defaults: without, host: {}, hostName: "box", files }).errors.map((error) => error.key), [key], key);
+  }
+});
+
 test("AGC-Q9: the shipped defaults pin mise, Codex and uv", async () => {
   const shipped = JSON.parse(readFileSync(fileURLToPath(new URL("../../config/defaults.json", import.meta.url)), "utf8"));
   assert.equal(shipped.mise.version, "2026.12.5");

@@ -69,7 +69,7 @@ Goal 5c of the director run (user, 2026-12-08 and 2026-12-09). It settles the `d
   - **Agent configuration:** the build runs `install.mjs --vm` for Claude Code and Codex from the kit tree. It no longer unpacks or applies a dotfiles archive (no chezmoi).
   - **Tools:** the agents' tools come from a factory-owned list, pinned in `config/defaults.json` (AGC-Q9) and checksum-checked where the vendor publishes a checksum:
     - **apt:** the CLI tools of the dotfiles' `common` profile that agents use: git, tmux, ripgrep, fd-find, jq, curl, wget, rsync, zip, unzip, 7zip, tree, shellcheck, shfmt, entr, lsof, dnsutils, openssh-client;
-    - **mise:** a pinned release binary, with uv through mise at a pinned version;
+    - **mise:** a pinned release binary, with uv through mise at a pinned version (uv's checksum is checked by mise when it downloads it, not by the factory);
     - **Claude Code:** as today;
     - **Codex:** a pinned release binary into `~/.local/bin`, never a global npm install.
     - **Left out:** `gh` (VMs hold no GitHub credential) and the shell niceties (starship, atuin, zoxide, eza, yazi, lazygit, fastfetch, btop, dust, neovim). A user who wants them copies their dotfiles by hand.
@@ -99,8 +99,8 @@ Goal 5c of the director run (user, 2026-12-08 and 2026-12-09). It settles the `d
   - **Checked on the test host:** `bash -lic 'claude --version && codex --version && mise --version'` works, and a project's mise runtime (VM-R7) is found through the shims.
 - AGC-R12: **The home is trusted.** The VM's whole home is trusted in Claude Code's per-user state, as IMG-R19 says on the unmerged branch `feat/image-trust-home` (IMG-S7, the user's VM-R15 decision of 2026-12-08). AGC-S3 builds on that branch, and `provision-vm` keeps VM-R15's marks.
 - AGC-R13: **Enforced, checked at the pinned versions.**
-  - **On the test host:** the pinned Claude Code accepts `--model` and `--effort` and loads the agents' `effort:` field, and the pinned Codex accepts the generated agent files. A refused flag or field fails the check, so the director never starts sessions that fail.
-  - **In a VM with a Claude login (this nbs dev VM), once, by hand:** a subagent's model and effort are seen to apply, recorded in the AGC-S5 report.
+  - **In the image build and on the test host:** the pinned Claude Code's help lists `--model` and `--effort`; a missing flag fails the build, so the director never starts sessions that fail. Without a Claude login nothing more can be run (AGC-S3's finding).
+  - **In a VM with a Claude login (this nbs dev VM), once, by hand:** the agents' `effort:` field loads and a subagent's model and effort are seen to apply, and the pinned Codex accepts the generated agent files; recorded in the AGC-S5 report.
 
 ## Constraints
 - Node built-in modules only (ADR-0002). `install.mjs` stays one tool for every machine: the VM profile is an option, not a fork.
@@ -178,7 +178,7 @@ Feature flag: none. Each slice is usable alone. The image and `provision-vm` cha
 | AGC-R8 | unit (`provision-vm-plan`), test host (a VM from the old image brought to the kit; a hand change put back; a second run plans nothing; nothing changed while a `director-<project>` session exists) | `provision-vm-plan.test.mjs`, `host-copy.testhost.mjs` |
 | AGC-R9 | unit + integration (the loop's command lines) | `skills/director/` tests |
 | AGC-R12 | test host | the home's trust in `~/.claude.json` |
-| AGC-R13 | test host (flags and fields accepted at the pinned versions); by hand once in a logged-in VM | `host-copy.testhost.mjs`; AGC-S5 report |
+| AGC-R13 | unit + test host (the pinned Claude Code's help lists `--model` and `--effort`); by hand once in a logged-in VM (the `effort:` field, Codex's agent files) | `base-image-content.test.mjs`, `host-copy.testhost.mjs`; AGC-S5 report |
 | AGC-R10 | none (runbook) | |
 
 ## Closing

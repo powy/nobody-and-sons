@@ -242,23 +242,49 @@ test("AGC-R11: the login shell finds the agents' tools: ~/.local/bin and mise's 
   assert.ok(script.indexOf(check) < script.lastIndexOf(SUCCESS_MARKER));
 });
 
+// A check line that fails the build when its test fails: under set -e a line starting with "!" never stops the
+// script, so the line itself must carry the failure report.
+const FAILS_BUILD = /\|\| \{ report "NBS-BUILD-FAILED [^"]+"; exit 1; \}$/;
+
 test("AGC-R5: the build fails if CLAUDE_CODE_EFFORT_LEVEL is set in the managed settings, the agent's settings or its login environment", () => {
   const success = script.lastIndexOf(SUCCESS_MARKER);
   for (const check of [
     "! grep -q CLAUDE_CODE_EFFORT_LEVEL /etc/claude-code/managed-settings.json /home/agent/.claude/settings.json",
     `runuser -l agent -c 'test -z "\${CLAUDE_CODE_EFFORT_LEVEL+set}"'`,
   ]) {
-    assert.ok(script.includes(check), check);
+    const line = agentLine(check);
+    assert.ok(line.startsWith(check), check);
+    assert.match(line, FAILS_BUILD, `${check}: fails the build`);
     assert.ok(script.indexOf(check) < success, check);
   }
   assert.doesNotMatch(MANAGED_SETTINGS, /CLAUDE_CODE_EFFORT_LEVEL/);
 });
 
-test("AGC-R13: the build fails if the pinned Claude Code doesn't offer --model and --effort", () => {
+test("AGC-R13: the build fails if the pinned Claude Code's help doesn't list --model and --effort (read once, then searched)", () => {
   const success = script.lastIndexOf(SUCCESS_MARKER);
+  const read = script.indexOf("help=$(runuser -l agent -c 'claude --help')");
+  assert.ok(read > 0 && read < success, "the help is read into a variable: grep -q can't break a pipe");
   for (const flag of ["--model", "--effort"]) {
-    const check = `runuser -l agent -c 'claude --help' | grep -q -e '${flag}'`;
-    assert.ok(script.includes(check), check);
-    assert.ok(script.indexOf(check) < success);
+    const line = agentLine(`grep -q -e '${flag}' <<<"$help"`);
+    assert.match(line, FAILS_BUILD, flag);
+    assert.ok(script.indexOf(line) > read && script.indexOf(line) < success, flag);
   }
+});
+
+test("AGC-R7: on arm64, mise and Codex come from their arm64 builds", () => {
+  const arm = guestBuildScript({ ...inputs, arch: "arm64", node: { version: "24.23.0", sha256: { "linux-arm64": "a".repeat(64) } }, claudeCode: { version: "2.1.330", sha256: { "linux-arm64": "b".repeat(64) } }, mise: { version: "2026.12.5", sha256: { "linux-arm64": "2".repeat(64) } }, codex: { version: "0.174.0", sha256: { "linux-arm64": "3".repeat(64) } } });
+  assert.match(arm, /mise-v2026\.12\.5-linux-arm64\.tar\.gz/);
+  assert.match(arm, /rust-v0\.174\.0\/codex-aarch64-unknown-linux-musl\.tar\.gz/);
+  assert.match(arm, /install -m 755 [^;]*codex-aarch64-unknown-linux-musl ~\/\.local\/bin\/codex/);
+  assert.ok(arm.includes(`"${"2".repeat(64)}  /tmp/mise.tar.gz"`) && arm.includes(`"${"3".repeat(64)}  $HOME/.local/share/nbs/codex.tar.gz"`));
+});
+
+test("AGC-R7: a failed agent step (uv, Codex, the kit's install) reports the end of its output", () => {
+  const log = "/home/agent/.local/share/nbs/tools.log";
+  const set = script.indexOf(`STEP_LOG=${log}`);
+  assert.ok(set > 0 && set < script.indexOf("mise use --global"), "STEP_LOG is set before the agent steps");
+  for (const needle of ["mise use --global uv@0.13.13", "codex-x86_64-unknown-linux-musl.tar.gz", "node /opt/nbs/kit/install.mjs --tool claude --vm", "node /opt/nbs/kit/install.mjs --tool codex --vm"]) {
+    assert.match(agentLine(needle), />> ~\/\.local\/share\/nbs\/tools\.log 2>&1/, needle);
+  }
+  assert.match(script, /tail -n 30 "\$STEP_LOG"/);
 });

@@ -211,6 +211,12 @@ test("AGC-R7: the kit tree's archive is what the build VM receives, and its dige
   assert.doesNotMatch(seed.userData, /dotfiles/);
 });
 
+test("AGC-R7: uncommitted changes in kit/agent-setup are noted: only its last commit goes in", () => {
+  const dirty = planBaseImage(config, { ...facts, kit: { ...facts.kit, dirty: true } }, stamp);
+  assert.match(dirty.notes.join("\n"), /kit\/agent-setup has uncommitted changes: the image gets its last commit only/);
+  assert.doesNotMatch(planBaseImage(config, facts, stamp).notes.join("\n"), /kit\/agent-setup/);
+});
+
 test("AGC-R7: a kit tree git can't read stops the script", () => {
   assert.match(planBaseImage(config, { ...facts, kit: { error: "not a tree" } }, stamp).stops[0], /cannot read kit\/agent-setup .*not a tree/);
 });
