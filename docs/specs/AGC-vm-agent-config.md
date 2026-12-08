@@ -37,7 +37,7 @@ Goal 5c of the director run (user, 2026-12-08 and 2026-12-09). It settles the `d
   - **Existing files:**
     - a link already pointing at the right place is left alone;
     - a file, a folder or another link in the way of a link is moved to `~/.agent-workflow/backups/<stamp>/` (its path from home; `_abs/` for a path outside home), never deleted (AGC-D6). Files the kit replaces in place (agents, settings) keep the `.bak-<stamp>` rule;
-    - a skill name the kit doesn't ship (for example the root-owned `~/.claude/skills/director`, AGC-R6) is never touched, unless it is a link into the shared skills for a skill the kit no longer ships (AGC-D7).
+    - a skill name the kit doesn't ship (for example the root-owned `~/.claude/skills/director`, AGC-R6) is never touched, unless it is a link into the shared skills for a skill on the kit's list that the kit no longer ships (AGC-D7).
   - **Windows:** folders are linked with junctions, which need no special right. Files are copied, owned by the kit, as today.
   - **`--dry-run`** lists every change.
 - AGC-R2: **Model and effort per role, declared once.**
@@ -146,7 +146,7 @@ Feature flag: none. Each slice is usable alone. The image and `provision-vm` cha
 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| AGC-S1 | `install.mjs`: shared files once in `~/.agent-workflow/`, linked from each tool; `<tool>-effort` lines; the four agents' values; Antigravity's note | AGC-R1–R5 | Usable alone: nothing in the factory runs `install.mjs` yet; the user runs it by hand | | | todo |
+| AGC-S1 | `install.mjs`: shared files once in `~/.agent-workflow/`, linked from each tool; `<tool>-effort` lines; the four agents' values; Antigravity's note | AGC-R1–R5 | Usable alone: nothing in the factory runs `install.mjs` yet; the user runs it by hand | | `docs/reports/AGC/S1_2026-12-08-1950Z_kit-shared-links.md` | done (`feat/kit-shared-links`) |
 | AGC-S2 | `install.mjs --vm`: the settings files it owns, VM settings, unattended instructions | AGC-R6 | Usable alone: an option nothing calls yet | | | todo |
 | AGC-S3 | The image: the factory's tool list and login shell, `install.mjs --vm`, no dotfiles; the manifest keyed on the kit tree; the pins' new config keys; the enforcement check at the pinned versions. Built on `feat/image-trust-home` (AGC-R12) | AGC-R5, R7, R11, R12, R13 | Usable alone: a new image is a new file; VMs change only when re-created from it | | | todo |
 | AGC-S4 | `provision-vm` brings every VM to the kit, never while the director runs; VM-R11's env-guard note retired | AGC-R8 | Usable alone: a VM changes at its next `provision-vm`, with backups | | | todo |
