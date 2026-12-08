@@ -84,8 +84,8 @@ const observeSsh = (accounts, network) => ({
   paths: Object.fromEntries(SSH_SERVER_DIRS.map((path) => [path, observePath(path, accounts)])),
 });
 
-// LNX-R1: a unit's state as two booleans. "alias" (Ubuntu's sshd.service, an alias of ssh.service) counts for
-// nothing: the unit it names is read on its own.
+// LNX-R1: a unit's state as two booleans. Ubuntu's sshd.service is an alias of ssh.service: is-enabled says "alias"
+// (not enabled) and is-active gives ssh.service's state; harmless, since ssh.service comes first in the SSH units.
 const unitFacts = (unit) => ({
   enabled: ["enabled", "enabled-runtime"].includes(unitState("is-enabled", unit)),
   active: unitState("is-active", unit) === "active",
@@ -93,14 +93,27 @@ const unitFacts = (unit) => ({
 
 const SSHD_DROPIN_DIR = "/etc/ssh/sshd_config.d";
 
+// LNX-R4: the drop-ins, a text undefined when that one can't be read; undefined when the folder can't be read, [] when
+// it doesn't exist.
 const sshdDropIns = () => {
+  let names;
   try {
-    return readdirSync(SSHD_DROPIN_DIR)
-      .filter((name) => name.endsWith(".conf"))
-      .map((name) => ({ name, text: readFileText(join(SSHD_DROPIN_DIR, name)) ?? "" }));
-  } catch {
-    return [];
+    names = readdirSync(SSHD_DROPIN_DIR);
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return [];
+    if (error.code === "EACCES") return undefined;
+    throw error;
   }
+  return names
+    .filter((name) => name.endsWith(".conf"))
+    .map((name) => {
+      try {
+        return { name, text: readFileText(join(SSHD_DROPIN_DIR, name)) ?? undefined };
+      } catch (error) {
+        if (error.code === "EISDIR") return { name, text: "" };
+        throw error;
+      }
+    });
 };
 
 // LNX-R1: what kind of Linux host this is, shown under the plan's header; nothing acts on it yet (LNX-D1).

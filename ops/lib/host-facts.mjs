@@ -1,5 +1,6 @@
 // The host's facts (LNX-R1, docs/specs/LNX-any-linux-host.md): what kind of Linux host this is, read and shown in
 // install-host's plan before anything acts on it (LNX-D1). Pure: install-host.mjs observes, these decide.
+import { SSHD_CONFIG_PATH } from "./vm-access-plan.mjs";
 
 /** LNX-R1: the family, from /etc/os-release's ID and ID_LIKE (parseOsRelease): debian, fedora, or other. */
 export const distributionFamily = ({ id, idLike }) => {
@@ -32,28 +33,46 @@ export const libvirtLayout = ({ unit, commands }) => {
   return null;
 };
 
-const SSH_UNITS = ["ssh.socket", "ssh.service", "sshd.service"];
+// Sockets first: in socket mode the service shows active too. Fedora's sshd.socket counts (review of S1).
+const SSH_UNITS = ["ssh.socket", "sshd.socket", "ssh.service", "sshd.service"];
 
-/** LNX-R1: the SSH service: ssh.socket (in socket mode ssh.service shows active too), else the service in use. */
+/** LNX-R1: the SSH service: a socket, else the service in use. */
 export const sshService = (unit) => SSH_UNITS.find((name) => inUse(unit(name))) ?? "none";
 
-/** The factory's own drop-in (VM-R6). */
-const FACTORY_DROPIN = "10-nbs.conf";
+/** The factory's own drop-in (VM-R6), by its name. */
+const FACTORY_DROPIN = SSHD_CONFIG_PATH.slice(SSHD_CONFIG_PATH.lastIndexOf("/") + 1);
 
-const setsKeyword = (text, keyword) => text.split("\n").some((line) => new RegExp(`^\\s*${keyword}\\s+\\S`, "i").test(line));
+// A keyword set for every connection: `Keyword value` or `Keyword=value`, before the first Match block (a setting
+// inside one covers only the connections it matches, never sharing set up on purpose).
+const setsKeyword = (text, keyword) => {
+  const lines = text.split("\n");
+  const firstMatch = lines.findIndex((line) => /^\s*match(\s|=)/i.test(line));
+  return (firstMatch === -1 ? lines : lines.slice(0, firstMatch)).some((line) => new RegExp(`^\\s*${keyword}(\\s*=\\s*|\\s+)\\S`, "i").test(line));
+};
 
 /**
  * LNX-R4: an SSH server in use for something else: enabled or active, without the factory's 10-nbs.conf, and without
  * a drop-in setting both its own AllowUsers and its own ListenAddress (sharing set up on purpose, as DEV-R4 does).
- * @param {{unit: (name: string) => {enabled: boolean, active: boolean}, dropIns: {name: string, text: string}[]}} facts
+ * "unknown" when that can't be told: the drop-ins' folder, or one of them, unreadable (run without sudo).
+ * @param {{unit: (name: string) => {enabled: boolean, active: boolean},
+ *   dropIns: {name: string, text: string|undefined}[]|undefined}} facts dropIns undefined: the folder unreadable;
+ *   a text undefined: that file unreadable
+ * @returns {true|false|"unknown"}
  */
-export const sshInUse = ({ unit, dropIns }) =>
-  SSH_UNITS.some((name) => inUse(unit(name))) &&
-  !dropIns.some(({ name }) => name === FACTORY_DROPIN) &&
-  !dropIns.some(({ text }) => setsKeyword(text, "AllowUsers") && setsKeyword(text, "ListenAddress"));
+export const sshInUse = ({ unit, dropIns }) => {
+  if (!SSH_UNITS.some((name) => inUse(unit(name)))) return false;
+  if (dropIns === undefined) return "unknown";
+  if (dropIns.some(({ name }) => name === FACTORY_DROPIN)) return false;
+  if (dropIns.some(({ text }) => text !== undefined && setsKeyword(text, "AllowUsers") && setsKeyword(text, "ListenAddress"))) return false;
+  return dropIns.some(({ text }) => text === undefined) ? "unknown" : true;
+};
 
-/** LNX-R1: SELinux's mode from /sys/fs/selinux/enforce's content (null: absent). */
-export const selinuxMode = (enforceText) => (enforceText === null ? "disabled" : enforceText.trim() === "1" ? "enforcing" : "permissive");
+/** LNX-R1: SELinux's mode from /sys/fs/selinux/enforce's content (null: absent; undefined: unreadable, "unknown"). */
+export const selinuxMode = (enforceText) => {
+  if (enforceText === null) return "disabled";
+  if (enforceText === undefined) return "unknown";
+  return enforceText.trim() === "1" ? "enforcing" : "permissive";
+};
 
 /** LNX-R1: the host's profile from what install-host observed. */
 export const hostProfile = ({ osRelease, ostreeBooted, commands, unit, dropIns, selinuxEnforce }) => ({
@@ -65,6 +84,8 @@ export const hostProfile = ({ osRelease, ostreeBooted, commands, unit, dropIns, 
   selinux: selinuxMode(selinuxEnforce),
 });
 
+const IN_USE_WORDS = { true: " (in use)", false: "", unknown: " (in use: unknown, run with sudo)" };
+
 const LIBVIRT_WORDS = { libvirtd: "libvirt as libvirtd", separate: "libvirt as separate daemons" };
 
 /** LNX-R1: the profile's line under install-host's plan header. */
@@ -73,6 +94,6 @@ export const hostProfileLine = (profile) =>
     `This host: ${profile.family} family`,
     profile.packageManager ? `packages with ${profile.packageManager}` : "no known package manager",
     LIBVIRT_WORDS[profile.libvirt] ?? "libvirt not installed",
-    profile.sshService === "none" ? "no SSH server" : `SSH by ${profile.sshService}${profile.sshInUse ? " (in use)" : ""}`,
+    profile.sshService === "none" ? "no SSH server" : `SSH by ${profile.sshService}${IN_USE_WORDS[String(profile.sshInUse)]}`,
     `SELinux ${profile.selinux}`,
   ].join(", ");

@@ -45,11 +45,12 @@ Every host script was read.
   - **Elsewhere:** the stop names the commands, as today.
 - LNX-R3: **the VM firewall stays fail-closed with either daemon layout.** Its unit is ordered before, and required by, every daemon that can start a VM or its network on that host: `libvirtd.service`, or `virtqemud.service` and `virtnetworkd.service`. `vm-firewall`'s check reads the same list.
 - LNX-R4: **an SSH server in use is never taken over, on every family.** This is a change to VM-D17, to confirm.
-  - **What "in use" means:** `sshd` is enabled or active (`ssh.socket`, `ssh.service` or `sshd.service`), the factory's `10-nbs.conf` is absent, and no file in `sshd_config.d` sets both its own `AllowUsers` and its own `ListenAddress`.
+  - **What "in use" means:** `sshd` is enabled or active (`ssh.socket`, `sshd.socket`, `ssh.service` or `sshd.service`), the factory's `10-nbs.conf` is absent, and no file in `sshd_config.d` sets both its own `AllowUsers` and its own `ListenAddress`.
   - **A file that sets both** is sharing set up on purpose, as DEV-R4 does for the nbs dev VM's copy (`05-nbs-dev.conf`).
   - **When it is in use,** the plan stops, says what would change and how to set it up by hand, and changes nothing.
   - **A host with `10-nbs.conf`** (today's host) is unaffected.
-  - **How it's observed:** systemd's unit states, and the files of `sshd_config.d`, read as plain text.
+  - **How it's observed:** systemd's unit states, and the files of `sshd_config.d`, read as plain text. A setting counts in either form, `Keyword value` or `Keyword=value`, and only before the first `Match` block.
+  - **When it can't be told** (the folder, or a drop-in, unreadable: a run without sudo), it is "unknown", never a guess. LNX-S5 decides what unknown means for the plan.
 - LNX-R5: **an `sshd.service` host (no socket).** The VMs' SSH server is the same as on Ubuntu (VM-R6): `ListenAddress` on the bridge address, and only `factory` with a key may log in.
   - The configuration is written and checked (`sshd -t`) before `sshd.service` is enabled, started or restarted.
   - A drop-in for `sshd.service` orders it after the host's network daemon (`virtnetworkd.service` or `libvirtd.service`), with `Restart=on-failure`, `RestartSec=5` and `StartLimitIntervalSec=0`, so it keeps trying until the bridge exists.
@@ -106,6 +107,7 @@ Every host script was read.
 
   ADR: none.
 - LNX-D4 (by: agent, to confirm, LNX-Q3): an SSH server in use stops the plan on every family, with sharing set up on purpose recognised. It changes VM-D17's behaviour on a host without `10-nbs.conf`. ADR: none.
+- LNX-D6 (by: agent, from the S1 review): libvirt's layout, when no unit is enabled or active and both binaries are installed, is a guess (`separate`); LNX-S4 (the firewall) reads the units, never this fallback. ADR: none.
 - LNX-D5 (by: agent, to confirm): LNX-S1 and LNX-S2 build from `main`: they read facts and add a test file. The slices that change install-host's actions build on the top of the WS stack (`feat/ws-migrate-run`), or from `main` once it is merged. ADR: none.
 
 ## Rejected alternatives
