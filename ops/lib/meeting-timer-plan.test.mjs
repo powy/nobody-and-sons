@@ -25,10 +25,11 @@ test("PRM-R6, PRM-D19: nbs meeting prepare --new, for every project or one; --ne
   assert.equal(parseCommandLine(["start", "shop", "--new"]).ok, false);
 });
 
-test("PRM-D19: the projects a run covers: every declared one, or the one named", () => {
+test("PRM-D19: the projects a run covers: every declared one, or the one named; one no longer declared, none", () => {
   const config = { projects: [{ name: "shop" }, { name: "blog" }] };
   assert.deepEqual(meetingProjects(config, undefined), ["shop", "blog"]);
   assert.deepEqual(meetingProjects(config, "blog"), ["blog"]);
+  assert.deepEqual(meetingProjects(config, "gone"), []);
 });
 
 test("PRM-D19: each record has a key: its branch and what it says; an unreadable one is keyed by its error", () => {
@@ -42,6 +43,7 @@ test("PRM-D19: each record has a key: its branch and what it says; an unreadable
   assert.ok(keys[1].includes("fix/y") && keys[1].includes("not JSON"));
   const again = recordKeys(new Map([["feat/x", { sha: SHA("a"), result: "fail", kind: "checks", at: "2026-12-08T11:00:00Z", log: "l" }]]));
   assert.notEqual(again[0], keys[0], "a new record for the same branch is a new key");
+  assert.deepEqual(recordKeys(new Map(records)), keys, "the same records, the same keys (nothing of the run's own, such as the time)");
 });
 
 test("PRM-R6, PRM-D19: only the records no report has covered are new; an unreadable prepared list covers nothing", () => {
@@ -56,7 +58,9 @@ test("PRM-R6, PRM-D19: only the records no report has covered are new; an unread
 test("PRM-D7: the timer fires every hour at 20 past, after the hourly copy, and runs the installed engine's nbs meeting prepare --new", () => {
   const units = meetingUnits({ hostName: "box" });
   assert.match(units.service, /^Type=oneshot$/m);
-  assert.ok(units.service.includes(`ExecStart=${NODE_BIN} ${ENGINE_LINK}/ops/nbs.mjs meeting prepare --new --host box`), units.service);
+  const exec = `ExecStart=${NODE_BIN} ${ENGINE_LINK}/ops/nbs.mjs meeting prepare --new --host box`;
+  assert.ok(units.service.split("\n").includes(exec), units.service);
+  assert.doesNotMatch(units.service, /--dry-run|nbs-hourly|sudo|^Environment=/m, "a real run that never starts the copy, never sudo (PRM-D7)");
   assert.match(units.service, /^NoNewPrivileges=yes$/m);
   assert.match(units.service, /^TimeoutStartSec=/m);
   assert.match(units.timer, /^OnCalendar=\*-\*-\* \*:20:00$/m);

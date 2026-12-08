@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { workspacePaths } from "./layout.mjs";
-import { prepareMeeting } from "./meeting-io.mjs";
+import { prepareMeeting, prepareMeetings } from "./meeting-io.mjs";
 
 let scratch;
 let config;
@@ -87,6 +87,44 @@ test("PRM-D19: a dry run writes neither the report nor the list of records cover
   assert.deepEqual(w.reports(), []);
   assert.equal(existsSync(join(w.reportsDir, w.project, "prepared.json")), false);
   assert.match(dry.said.join("\n"), /would write/);
+});
+
+test("PRM-D19: a report that can't be written leaves its records new: the next run writes it", () => {
+  const w = world();
+  w.record("feat/cart", "a", "pass", "2026-12-08T11:00:00Z");
+  const dir = join(w.reportsDir, w.project);
+  mkdirSync(dir, { recursive: true });
+  // Every name the report could take at NOW is taken: the folder stays writable, the report finds no free name.
+  const stamp = NOW.replace(/[:]/g, "");
+  for (const name of [stamp, ...Array.from({ length: 50 }, (_, i) => `${stamp}-${i + 2}`)]) writeFileSync(join(dir, `${name}.md`), "taken\n");
+  const failed = prepare(w);
+  assert.equal(failed.ok, false);
+  assert.equal(existsSync(join(dir, "prepared.json")), false, "never marked without its report");
+  const next = prepare(w, { now: "2026-12-08T13:20:00Z" });
+  assert.ok(next.report, next.error);
+});
+
+test("PRM-D19: an unreadable record brings one report, not one every hour", () => {
+  const w = world();
+  writeFileSync(join(w.paths.state, "checks", "feat", "cart.json"), "not json");
+  assert.ok(prepare(w).report);
+  assert.equal(prepare(w, { now: "2026-12-08T13:20:00Z" }).nothingNew, true);
+  assert.equal(w.reports().length, 1);
+});
+
+test("PRM-D19: several projects: one that fails never stops the others, and the run says it failed", () => {
+  const broken = world();
+  const fine = world();
+  broken.record("feat/cart", "a", "pass", "2026-12-08T11:00:00Z");
+  fine.record("feat/menu", "b", "pass", "2026-12-08T11:00:00Z");
+  const reportsDir = join(scratch, `shared-${count++}`);
+  mkdirSync(reportsDir);
+  writeFileSync(join(reportsDir, broken.project), "a file where the project's reports folder should be");
+  const said = [];
+  const run = prepareMeetings(config, [broken.project, fine.project], { dryRun: false, now: NOW, reportsDir, say: (line) => said.push(line) });
+  assert.equal(run.ok, false);
+  assert.deepEqual(run.failed, [broken.project]);
+  assert.equal(readdirSync(join(reportsDir, fine.project)).filter((name) => name.endsWith(".md")).length, 1, "the other project's report written");
 });
 
 test("PRM-D19: an unreadable list of records covered means prepare again (an extra report, never a missed one)", () => {
