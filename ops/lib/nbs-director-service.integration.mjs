@@ -308,3 +308,14 @@ test("AGC-R9: without the test overrides, both launchers run the image's Node an
   assert.ok(startScript().includes("${NBS_NODE:-/opt/nbs/node/bin/node}"), "nbs start's Node");
   assert.ok(startScript().includes("~/.claude/skills/director/director-flags.mjs"), "nbs start's helper");
 });
+
+test("AGC-R9: a running director is rejoined even when settings.json has since become invalid: no flags needed to attach", () => {
+  const home = launcherHome("launcher-rejoin-bad", false);
+  writeFileSync(join(home, "tmux-has"), "0");
+  writeFileSync(join(home, "director", "shop", "settings.json"), JSON.stringify({ directorEffort: "huge" }));
+  const result = runLauncher(home, join(home, "no-such.service"));
+  assert.equal(result.status, 0, result.stderr);
+  const tmux = readFileSync(join(home, "tmux.calls"), "utf8");
+  assert.match(tmux, /^(attach|switch-client) -t director-shop$/m);
+  assert.doesNotMatch(tmux, /new-session|send-keys/);
+});
