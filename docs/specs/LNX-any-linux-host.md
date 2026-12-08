@@ -117,7 +117,7 @@ Every host script was read.
 ## Slices
 | ID | What | Requirements | Safe on main | Fedora check | Status |
 |---|---|---|---|---|---|
-| LNX-S1 | The host's facts read and shown in `install-host`'s plan | LNX-R1 | Usable alone: it only reads and reports | none yet | in review (`feat/host-facts`) |
+| LNX-S1 | The host's facts read and shown in `install-host`'s plan | LNX-R1 | Usable alone: it only reads and reports | none yet | done (`feat/host-facts`) |
 | LNX-S2 | The Fedora test environment; its first check: the facts on Fedora | LNX-R7 (first part) | Usable alone: an opt-in test file | the facts | todo |
 | LNX-S3 | Packages: the commands completed, `dnf` with Fedora's names, `rpm-ostree` stops with its line | LNX-R2 | Usable alone: Debian hosts get only the added commands | `install-host`'s packages through `dnf` | todo (LNX-D5) |
 | LNX-S4 | The firewall fail-closed with either daemon layout | LNX-R3 | Usable alone: `libvirtd` hosts unchanged | the unit required by `virtqemud` and `virtnetworkd` | todo (LNX-D5) |
