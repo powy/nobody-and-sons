@@ -266,6 +266,28 @@ step("LNX-R2 on Fedora: install-host plans the missing packages with dnf, under 
   assert.doesNotMatch(after.stdout, /install with dnf|missing commands/, `${after.stdout}\n${after.stderr}`);
 }, { timeout: 30 * MINUTE });
 
+// LNX-S4b on Fedora: install-host plans libvirt's sockets, then (once libvirt answers) the network and filter config
+// packages with the daemons' restart; applied by hand as in LNX-S3 (LNX-D7), then the network is active and the filter
+// exists, which create-vm needs.
+step("LNX-S4b on Fedora: install-host brings libvirt's sockets, default network and clean-traffic filter", () => {
+  const first = dryRun();
+  const enable = /^\s+\d+\. enable and start (.+)$/m.exec(first.stdout);
+  assert.ok(enable, `no sockets to enable in the plan:\n${first.stdout}`);
+  assertRan(inVm(`sudo systemctl enable --now ${enable[1]}`), "enable the sockets");
+  const second = dryRun();
+  assert.doesNotMatch(second.stdout, /enable and start/, second.stdout);
+  const install = /^\s+\d+\. install with dnf: (.+)$/m.exec(second.stdout);
+  assert.ok(install, `no config packages in the plan:\n${second.stdout}`);
+  assert.deepEqual(install[1].split(" ").sort(), ["libvirt-daemon-config-network", "libvirt-daemon-config-nwfilter"]);
+  assert.match(second.stdout, /^\s+\d+\. restart virtnetworkd\.service virtnwfilterd\.service if running/m);
+  assertRan(inVm(`sudo dnf install -y ${install[1]} && sudo systemctl try-restart virtnetworkd.service virtnwfilterd.service`, { timeout: 20 * MINUTE }), "the config packages");
+  const third = dryRun();
+  assert.doesNotMatch(third.stdout, /install with dnf|enable and start|restart virtnetworkd/, third.stdout);
+  const network = inVm("sudo virsh --connect qemu:///system net-info default");
+  assert.match(network.stdout, /^Active:\s+yes$/m, `${network.stdout}\n${network.stderr}`);
+  assertRan(inVm("sudo virsh --connect qemu:///system nwfilter-dumpxml clean-traffic"), "the clean-traffic filter");
+}, { timeout: 30 * MINUTE });
+
 // LNX-R3 on Fedora: the firewall's unit required by the separate daemons. libvirt's default network, its sockets and
 // nftables are set up by the test (LNX-S4b makes install-host do it).
 step("LNX-R3 on Fedora: vm-firewall's unit is ordered before and required by virtqemud and virtnetworkd, and loaded", () => {

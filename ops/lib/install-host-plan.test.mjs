@@ -493,3 +493,52 @@ test("LNX-S3 review: a RHEL-like host with dnf gets no Fedora names: the plan st
   assert.deepEqual(packageActions(plan), []);
   assert.match(plan.stops[0], /^missing commands: xorriso\. Install them/);
 });
+
+// LNX-S4b (LNX-D8, LNX-D9): libvirt's network, filter and sockets on Fedora; create-vm's other commands.
+const fedoraHost = (extra = {}) => ({ ...installed(), osRelease: { id: "fedora", idLike: [] }, packageManager: "dnf", ...extra });
+const SOCKETS = ["virtqemud.socket", "virtnetworkd.socket", "virtnwfilterd.socket", "virtstoraged.socket", "virtnodedevd.socket", "virtsecretd.socket"];
+
+test("LNX-S4b: create-vm's other commands are required too: ebtables, iptables and the ssh client tools", () => {
+  const byCommand = Object.fromEntries(requiredCommands("x64").map((item) => [item.command, item.package]));
+  assert.deepEqual(
+    ["ebtables", "iptables", "ssh", "ssh-keyscan", "ssh-keygen", "ssh-add"].map((command) => [byCommand[command], packageFor(command, "fedora")]),
+    [["ebtables", "iptables-nft"], ["iptables", "iptables-nft"], ["openssh-client", "openssh-clients"], ["openssh-client", "openssh-clients"], ["openssh-client", "openssh-clients"], ["openssh-client", "openssh-clients"]],
+  );
+});
+
+test("LNX-S4b: with dnf, a missing default network or clean-traffic filter brings Fedora's config packages, then restarts their daemons", () => {
+  const plan = planInstallHost(config, fedoraHost({ libvirtLayout: "separate", libvirtConfig: { network: "missing", filter: "missing" } }));
+  assert.deepEqual(packageActions(plan), [{ type: "installPackages", manager: "dnf", packages: ["libvirt-daemon-config-network", "libvirt-daemon-config-nwfilter"] }]);
+  const restart = plan.actions.find((action) => action.type === "tryRestartUnits");
+  assert.deepEqual(restart, { type: "tryRestartUnits", units: ["virtnetworkd.service", "virtnwfilterd.service"] });
+  assert.ok(plan.actions.indexOf(restart) > plan.actions.indexOf(packageActions(plan)[0]), "restarted after the install");
+  assert.equal(describeAction(restart), "restart virtnetworkd.service virtnwfilterd.service if running (they read the new configuration)");
+  const onlyFilter = planInstallHost(config, fedoraHost({ libvirtLayout: "separate", libvirtConfig: { network: "present", filter: "missing" } }));
+  assert.deepEqual(packageActions(onlyFilter).map((action) => action.packages), [["libvirt-daemon-config-nwfilter"]]);
+});
+
+test("LNX-S4b: a missing package and a missing config package go in one dnf install", () => {
+  const plan = planInstallHost(config, fedoraHost({ commands: { ...allCommands, xorriso: null }, libvirtLayout: "separate", libvirtConfig: { network: "missing", filter: "present" } }));
+  assert.deepEqual(packageActions(plan).map((action) => action.packages), [["xorriso", "libvirt-daemon-config-network"]]);
+});
+
+test("LNX-S4b: present, unknown (libvirt not reachable yet) or not observed: nothing for the config; apt hosts never", () => {
+  for (const libvirtConfig of [{ network: "present", filter: "present" }, { network: "unknown", filter: "unknown" }, undefined]) {
+    assert.deepEqual(packageActions(planInstallHost(config, fedoraHost({ libvirtLayout: "separate", libvirtConfig }))), [], JSON.stringify(libvirtConfig));
+  }
+  const debian = planInstallHost(config, { ...installed(), packageManager: "apt-get", libvirtLayout: "libvirtd", libvirtConfig: { network: "missing", filter: "missing" } });
+  assert.deepEqual(packageActions(debian), []);
+  assert.equal(debian.actions.some((action) => action.type === "tryRestartUnits"), false);
+});
+
+test("LNX-S4b: with dnf and no libvirt unit enabled or active, the separate daemons' sockets are enabled and started, after the packages", () => {
+  const plan = planInstallHost(config, fedoraHost({ commands: { ...allCommands, libvirtd: null, virtqemud: null }, libvirtLayout: null }));
+  const enable = plan.actions.find((action) => action.type === "enableUnits");
+  assert.deepEqual(enable, { type: "enableUnits", units: SOCKETS });
+  assert.ok(plan.actions.indexOf(enable) > plan.actions.indexOf(packageActions(plan)[0]));
+  assert.equal(describeAction(enable), `enable and start ${SOCKETS.join(" ")}`);
+  for (const layout of ["separate", "libvirtd", "both", undefined]) {
+    assert.equal(planInstallHost(config, fedoraHost({ libvirtLayout: layout })).actions.some((action) => action.type === "enableUnits"), false, String(layout));
+  }
+  assert.equal(planInstallHost(config, { ...installed(), packageManager: "apt-get", libvirtLayout: null }).actions.some((action) => action.type === "enableUnits"), false, "apt hosts: unchanged");
+});
