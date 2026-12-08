@@ -1,0 +1,101 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { checkoutPath } from "./layout.mjs";
+import { parseCommandLine } from "./nbs-plan.mjs";
+import { branchRefusal, ghCreateWords, prBody, prDryRunLines, prTitle, stagingUpdates } from "./pr-plan.mjs";
+
+// PRM-S1: nbs pr <project> <branch> (PRM-R1, R2, R9).
+const config = { hostName: "box", root: "/srv/nbs", workspacesRoot: "/home/me/work", libvirtPool: "scald", projects: [{ name: "shop" }] };
+
+test("PRM-R1: nbs pr takes a project and a branch; both are required", () => {
+  const parsed = parseCommandLine(["pr", "shop", "feat/cart", "--dry-run"]);
+  assert.equal(parsed.ok, true);
+  assert.equal(parsed.command, "pr");
+  assert.equal(parsed.target, "shop");
+  assert.equal(parsed.branch, "feat/cart");
+  assert.equal(parsed.dryRun, true);
+  assert.match(parseCommandLine(["pr", "shop"]).error, /branch/);
+  assert.match(parseCommandLine(["pr"]).error, /project/);
+  assert.match(parseCommandLine(["pr", "shop", "feat/a", "feat/b"]).error, /unexpected argument/);
+});
+
+test("PRM-Q1: with the workspaces, the user's checkout is <root>/<p>-ws/<p>; without them, none", () => {
+  assert.equal(checkoutPath(config, "shop"), "/home/me/work/shop-ws/shop");
+  assert.equal(checkoutPath({ ...config, workspacesRoot: undefined }, "shop"), null);
+});
+
+test("PRM-R1: only a branch the gate accepts: <type>/<slug>", () => {
+  for (const ok of ["feat/cart", "fix/a.b-2", "docs/x"]) assert.equal(branchRefusal(ok), null, ok);
+  for (const bad of ["main", "feat/Cart", "feat/../x", "wip/x", "--force", "feat/", "feat/a/b", "refs/heads/feat/x"]) assert.match(branchRefusal(bad), /branch/, bad);
+});
+
+test("PRM-R2: the title is the subject of the first commit with the branch's type; merges skipped; none gives null", () => {
+  const commits = [
+    { subject: "Merge branch 'main' into feat/cart" },
+    { subject: "wip" },
+    { subject: "fix(cart): a typo" },
+    { subject: "feat(cart): add the cart" },
+    { subject: "feat(cart): more" },
+  ];
+  assert.equal(prTitle("feat/cart", commits), "feat(cart): add the cart");
+  assert.equal(prTitle("fix/cart", commits), "fix(cart): a typo");
+  assert.equal(prTitle("feat/x", [{ subject: "feat!: drop the old API" }]), "feat!: drop the old API");
+  assert.equal(prTitle("feat/x", [{ subject: "feat: plain" }]), "feat: plain");
+  assert.equal(prTitle("docs/x", commits), null);
+  assert.equal(prTitle("feat/x", [{ subject: "feature(x): not the type" }]), null);
+});
+
+test("PRM-R2: the body is the branch's one added report, else the list of its commits (merges left out)", () => {
+  const commits = [{ subject: "feat(cart): add" }, { subject: "Merge branch 'main' into feat/cart" }, { subject: "test(cart): more" }];
+  assert.equal(prBody({ reports: [{ path: "docs/reports/cart.md", text: "# Cart\n" }], commits }), "# Cart\n");
+  assert.equal(prBody({ reports: [], commits }), "- feat(cart): add\n- test(cart): more\n");
+  assert.equal(prBody({ reports: [{ path: "a", text: "A" }, { path: "b", text: "B" }], commits }), "- feat(cart): add\n- test(cart): more\n");
+});
+
+test("PRM-R1: the staging repo mirrors the bundle's branches: created, moved, deleted; nothing else", () => {
+  const bundle = new Map([
+    ["refs/heads/main", "a".repeat(40)],
+    ["refs/heads/feat/new", "b".repeat(40)],
+    ["refs/heads/feat/moved", "c".repeat(40)],
+    ["HEAD", "a".repeat(40)],
+    ["refs/tags/v1", "d".repeat(40)],
+  ]);
+  const staging = new Map([
+    ["refs/heads/main", "a".repeat(40)],
+    ["refs/heads/feat/moved", "e".repeat(40)],
+    ["refs/heads/feat/gone", "f".repeat(40)],
+  ]);
+  assert.deepEqual(stagingUpdates(bundle, staging), [
+    `update refs/heads/feat/moved ${"c".repeat(40)} ${"e".repeat(40)}`,
+    `create refs/heads/feat/new ${"b".repeat(40)}`,
+    `delete refs/heads/feat/gone ${"f".repeat(40)}`,
+  ]);
+  assert.deepEqual(stagingUpdates(bundle, new Map([...bundle].filter(([name]) => name.startsWith("refs/heads/")))), []);
+});
+
+test("PRM-R2: the gh line to finish by hand, and the one nbs pr runs", () => {
+  assert.deepEqual(ghCreateWords("feat/cart", "feat(cart): add"), ["gh", "pr", "create", "--base", "main", "--head", "feat/cart", "--title", "feat(cart): add", "--body-file", "-"]);
+});
+
+test("PRM-R9: the dry run lists every command, in order, changing nothing", () => {
+  const lines = prDryRunLines(config, "shop", "feat/cart");
+  const text = lines.join("\n");
+  const order = [
+    "sudo -u factory /opt/nbs/bin/nbs-bundle-branches shop",
+    "/home/me/work/shop-ws/development-buffer-drop/branches.bundle",
+    "index-pack --stdin --strict",
+    "/home/me/work/shop-ws/staging.git",
+    "fetch",
+    "refs/heads/feat/cart:refs/heads/feat/cart",
+    "push origin refs/heads/feat/cart:refs/heads/feat/cart",
+    "gh pr list --head feat/cart --state open",
+    "gh pr create --base main --head feat/cart",
+  ];
+  let at = -1;
+  for (const part of order) {
+    const found = text.indexOf(part, at + 1);
+    assert.ok(found > at, `${part} after the previous step`);
+    at = found;
+  }
+  assert.doesNotMatch(text, /--force|\+refs/);
+});
