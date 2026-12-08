@@ -60,3 +60,14 @@ test("PRM-R4: two merged PRs: the latest is named; still on GitHub after its mer
   assert.deepEqual(branchStatus({ name: "feat/cart", tipInMain: true, onGitHub: false, prs, mergedHeadInMain: true, commitsSince: [] }), { kind: "merged", name: "feat/cart", pr: 2 });
   assert.deepEqual(branchStatus({ name: "feat/cart", tipInMain: true, onGitHub: true, prs: [pr({ state: "MERGED" })], mergedHeadInMain: true, commitsSince: [] }), { kind: "merged", name: "feat/cart", pr: 1 });
 });
+
+test("review: a long list of commits since is cut at 50; the continued title never cuts a character in half", () => {
+  const commits = Array.from({ length: 60 }, (_, i) => `test(x): ${i}`);
+  const text = formatListing("shop", [{ kind: "mergedWithWork", name: "feat/x", pr: 1, commits }]).join("\n");
+  assert.match(text, /… and 10 more/);
+  assert.doesNotMatch(text, /test\(x\): 55/);
+  const title = continuedTitle(`feat(x): ${"😀".repeat(200)}`);
+  assert.equal(title.endsWith(" (continued)"), true);
+  assert.equal(title.includes("�"), false);
+  assert.equal([...title].length <= 256, true);
+});

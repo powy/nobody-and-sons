@@ -26,19 +26,22 @@ export const formatListing = (project, entries) => {
   if (!entries.length) return [`${project}: no branch merged or deleted on GitHub`];
   return entries.flatMap((entry) => {
     if (entry.kind === "merged") return [`${entry.name}: merged (PR #${entry.pr}): nothing new; the VM may delete it`];
-    if (entry.kind === "deletedUnmerged") return [`${entry.name}: deleted on GitHub without being merged (PR #${entry.pr}), closed: the VM may delete it`];
+    if (entry.kind === "deletedUnmerged") return [`${entry.name}: deleted on GitHub without being merged (PR #${entry.pr}), closed: see whether it holds work to keep`];
     return [
       `${entry.name}: merged (PR #${entry.pr}), ${entry.commits.length} commit${entry.commits.length === 1 ? "" : "s"} since:`,
-      ...entry.commits.map((subject) => `  - ${subject}`),
+      ...entry.commits.slice(0, SHOWN).map((subject) => `  - ${subject}`),
+      ...(entry.commits.length > SHOWN ? [`  … and ${entry.commits.length - SHOWN} more`] : []),
       `  send them: nbs pr ${project} ${entry.name}`,
     ];
   });
 };
 
 const CONTINUED = " (continued)";
+const SHOWN = 50;
 
 /** PRM-D14: the title of a branch's new PR after its merge, from the merged PR's title; within GitHub's limit. */
 export const continuedTitle = (mergedTitle) => {
   const base = mergedTitle.endsWith(CONTINUED) ? mergedTitle.slice(0, -CONTINUED.length) : mergedTitle;
-  return `${base.slice(0, PR_TITLE_MAX - CONTINUED.length)}${CONTINUED}`;
+  // By code points: an emoji is never cut in half (review).
+  return `${[...base].slice(0, PR_TITLE_MAX - CONTINUED.length).join("")}${CONTINUED}`;
 };

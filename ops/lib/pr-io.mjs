@@ -6,11 +6,10 @@ import { spawnSync } from "node:child_process";
 import { closeSync, constants, existsSync, fstatSync, openSync } from "node:fs";
 import { checkoutPath, FACTORY, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { readBundleHeader } from "./bundle-wrappers-io.mjs";
-import { branchRefusal, bundleRefsRefusal, isProjectRemote, fitBody, ghCreateWords, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, stagingUpdates, titleRefusal } from "./pr-plan.mjs";
+import { branchRefusal, bundleRefsRefusal, isOid, isProjectRemote, fitBody, ghCreateWords, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, stagingUpdates, titleRefusal } from "./pr-plan.mjs";
 import { continuedTitle } from "./pr-merged-plan.mjs";
 import { shellLine } from "./nbs-steps.mjs";
 
-// The user's environment, without what would point git elsewhere (GIT_DIR, GIT_CONFIG_*…); SSH and askpass kept.
 // The user's environment, without what would point git elsewhere or weaken it (GIT_DIR, GIT_CONFIG_*, GIT_SSL_NO_VERIFY…);
 // SSH, askpass and a corporate CA kept.
 export const userEnv = () =>
@@ -90,7 +89,8 @@ export const ghList = (config, project, gh, args) => {
   const listed = run(gh, ["pr", "list", ...args], { cwd: checkoutPath(config, project), env });
   if (listed.status !== 0) return { error: `gh pr list failed: ${failed(listed)}` };
   try {
-    return { prs: ownOpenPrs(JSON.parse(listed.stdout || "[]"), declared.owner) };
+    const all = JSON.parse(listed.stdout || "[]");
+    return { prs: ownOpenPrs(all, declared.owner), count: all.length };
   } catch {
     return { error: `gh pr list answered something that isn't JSON: ${listed.stdout.slice(0, 200)}` };
   }
@@ -143,8 +143,9 @@ export const runPr = (config, project, branch, { dryRun, bundle, factoryUid, gh,
  */
 const mergedTitle = (config, project, branch, { gh, staging }) => {
   const listed = ghList(config, project, gh, ["--head", branch, "--state", "merged", "--json", "number,title,state,headRefName,headRefOid,headRepositoryOwner"]);
-  const merged = (listed.prs ?? []).filter((pr) => pr.state === "MERGED" && (!pr.headRefName || pr.headRefName === branch)).sort((a, b) => b.number - a.number)[0];
-  if (!merged?.headRefOid || !/^[0-9a-f]{40,64}$/.test(merged.headRefOid)) return null;
+  if (listed.error) return { error: listed.error };
+  const merged = listed.prs.filter((pr) => pr.state === "MERGED" && pr.headRefName === branch).sort((a, b) => b.number - a.number)[0];
+  if (!isOid(merged?.headRefOid)) return null;
   if (inStaging(staging, ["cat-file", "-e", `${merged.headRefOid}^{commit}`]).status !== 0) return null;
   if (inStaging(staging, ["merge-base", "--is-ancestor", merged.headRefOid, "refs/heads/main"]).status !== 0) return null;
   return continuedTitle(merged.title);
@@ -180,7 +181,9 @@ const prRun = (config, project, branch, { dryRun, bundle, factoryUid, gh, say })
   } catch (error) {
     return stop(error.message);
   }
-  const title = prTitle(branch, content.commits) ?? mergedTitle(config, project, branch, { gh, staging: paths.staging });
+  const continued = prTitle(branch, content.commits) ? null : mergedTitle(config, project, branch, { gh, staging: paths.staging });
+  if (continued?.error) return stop(continued.error);
+  const title = prTitle(branch, content.commits) ?? continued;
   const badTitle = title && titleRefusal(title);
   if (badTitle) return stop(`${badTitle}: nothing was pushed; fix the commit's subject in the VM`);
   if (!title) {

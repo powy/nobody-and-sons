@@ -206,3 +206,16 @@ test("PRM-R9: the listing's dry run says its steps and asks neither factory nor 
   assert.match(text, /gh pr list --state all/);
   assert.match(text, /git ls-remote origin/);
 });
+
+test("review: origin not the repo gh reads: branches deleted there aren't looked for (nothing called deleted)", () => {
+  const p = fresh();
+  assert.equal(runPr(config, p.project, "feat/cart", p.options).ok, true);
+  git(scratch, `--git-dir=${p.origin}`, "update-ref", "-d", "refs/heads/feat/cart");
+  setPrs(p, [mergedPr("feat/cart", ref(p.paths.mailbox, "refs/heads/feat/cart"), { state: "CLOSED" })]);
+  const withRepo = { ...config, projects: config.projects.map((project) => (project.name === p.project ? { ...project, owner: "me", repo: "shop" } : project)) };
+  const said = [];
+  const listed = listBranches(withRepo, p.project, { ...p.options, say: (line) => said.push(line) });
+  assert.equal(listed.ok, true, listed.error);
+  assert.deepEqual(listed.entries, []);
+  assert.match(said.join("\n"), /origin isn't github.com\/me\/shop/);
+});

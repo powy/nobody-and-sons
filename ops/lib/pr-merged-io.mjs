@@ -6,7 +6,9 @@ import { checkoutPath, FACTORY, usesWorkspaces, workspacePaths, WRAPPERS_DIR } f
 import { shellLine } from "./nbs-steps.mjs";
 import { freshStaging, ghList, stagingGit, userEnv } from "./pr-io.mjs";
 import { branchStatus, formatListing } from "./pr-merged-plan.mjs";
-import { printable } from "./pr-plan.mjs";
+import { isOid, isProjectRemote, printable } from "./pr-plan.mjs";
+
+const GH_LIMIT = 1000;
 
 const HEADS = "refs/heads/";
 const failed = (result) => (result.error ? result.error.message : String(result.stderr || result.stdout || "").trim().split("\n").slice(-3).join(" / "));
@@ -24,14 +26,18 @@ const gitHubBranches = (checkout) => {
   return { names: new Set(names) };
 };
 
-/** PRM-R4: one branch's facts, from the staging repo (the mailbox as the bundle showed it). */
+/**
+ * PRM-R4: one branch's facts, from the staging repo (the mailbox as the bundle showed it). Only what branchStatus can
+ * use is read: the commits since main only for a merged branch whose tip isn't in main (review: cost per branch).
+ */
 const branchFacts = (staging, name, prs, onGitHub) => {
   const ancestor = (commit, of) => stagingGit(staging, ["merge-base", "--is-ancestor", commit, of]).status === 0;
   const tipInMain = ancestor(`${HEADS}${name}`, `${HEADS}main`);
   const merged = prs.filter((pr) => pr.state === "MERGED").sort((a, b) => b.number - a.number)[0];
-  const known = merged?.headRefOid && stagingGit(staging, ["cat-file", "-e", `${merged.headRefOid}^{commit}`]).status === 0;
+  const known = isOid(merged?.headRefOid) && stagingGit(staging, ["cat-file", "-e", `${merged.headRefOid}^{commit}`]).status === 0;
   const mergedHeadInMain = Boolean(known && ancestor(merged.headRefOid, `${HEADS}main`));
-  const logged = tipInMain ? { status: 0, stdout: "" } : stagingGit(staging, ["log", "--no-show-signature", "--reverse", "--format=%P%x09%s", `${HEADS}${name}`, "--not", `${HEADS}main`]);
+  const needsLog = merged && !tipInMain && mergedHeadInMain;
+  const logged = !needsLog ? { status: 0, stdout: "" } : stagingGit(staging, ["log", "--no-show-signature", "--reverse", "--format=%P%x09%s", `${HEADS}${name}`, "--not", `${HEADS}main`]);
   if (logged.status !== 0) throw new Error(`${name}'s commits can't be read: ${failed(logged)}`);
   const commitsSince = logged.stdout
     .split("\n")
@@ -74,17 +80,31 @@ export const listBranches = (config, project, { dryRun, bundle, factoryUid, gh, 
   if (!refs.has(`${HEADS}main`)) return stop("the mailbox has no main yet: run nbs pr --sync first");
   const listed = ghList(config, project, gh, ["--state", "all", "--limit", "1000", "--json", LIST_JSON]);
   if (listed.error) return stop(listed.error);
-  const onGitHub = gitHubBranches(checkout);
-  if (onGitHub.error) return stop(onGitHub.error);
-  const names = [...refs.keys()].filter((ref) => ref.startsWith(HEADS) && ref !== `${HEADS}main`).map((ref) => ref.slice(HEADS.length)).sort();
-  let entries;
-  try {
-    entries = names
-      .map((name) => branchStatus(branchFacts(paths.staging, name, listed.prs.filter((pr) => pr.headRefName === name), onGitHub.names.has(name))))
-      .filter(Boolean);
-  } catch (error) {
-    return stop(error.message);
+  if (listed.count >= GH_LIMIT) say(`only the newest ${GH_LIMIT} PRs were read: older branches may be missing from this listing`);
+  // Review: branches deleted on GitHub are looked for only when origin is the repo gh reads (GH_REPO).
+  const declared = config.projects.find((candidate) => candidate.name === project) ?? {};
+  const origin = spawnSync("git", ["remote", "get-url", "origin"], { cwd: checkout, encoding: "utf8", env: userEnv() });
+  const sameRepo = !declared.owner || !declared.repo || (origin.status === 0 && isProjectRemote(origin.stdout, declared.owner, declared.repo));
+  let onGitHub = { names: null };
+  if (sameRepo) {
+    onGitHub = gitHubBranches(checkout);
+    if (onGitHub.error) return stop(onGitHub.error);
+  } else {
+    say(`${checkout}'s origin isn't github.com/${declared.owner}/${declared.repo}: branches deleted there aren't looked for`);
   }
+  const names = [...refs.keys()].filter((ref) => ref.startsWith(HEADS) && ref !== `${HEADS}main`).map((ref) => ref.slice(HEADS.length)).sort();
+  // A branch without a PR is never listed: nothing read for it. One unreadable branch doesn't stop the others (review).
+  const entries = names.flatMap((name) => {
+    const prs = listed.prs.filter((pr) => pr.headRefName === name);
+    if (!prs.length) return [];
+    try {
+      const status = branchStatus(branchFacts(paths.staging, name, prs, onGitHub.names ? onGitHub.names.has(name) : true));
+      return status ? [status] : [];
+    } catch (error) {
+      say(printable(`${name}: can't be read (${error.message})`));
+      return [];
+    }
+  });
   for (const line of formatListing(project, entries)) say(printable(line));
   return { ok: true, entries };
 };
