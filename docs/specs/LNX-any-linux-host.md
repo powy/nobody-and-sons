@@ -117,6 +117,12 @@ Every host script was read.
   - **In S3 itself:** a RHEL-like host's `dnf` (ID_LIKE with rhel) gets no Fedora names: the plan stops with the commands. An ostree-booted system never gets `dnf`. Any package manager other than `apt-get` and `dnf` is refused when applying.
   ADR: none.
 - LNX-D9 (by: agent, to confirm): LNX-D8's S4 items get their own slice, LNX-S4b (after S4): libvirt's `default` network and `clean-traffic` filter checked as facts and brought on Fedora, the daemons' sockets enabled, libvirt's units read rather than its binaries, and `create-vm`'s other commands (`ebtables`, `iptables`, the ssh tools). S4 stays LNX-R3 alone, so each PR stays small; until S4b, the Fedora test sets the network up itself. ADR: none.
+- LNX-D10 (by: agent, from the S4 gate, to confirm):
+  - **The layout for the firewall** comes from libvirt's units alone (LNX-D6): a unit enabled or active, never the binaries. No unit in use is "libvirt isn't installed".
+  - **"libvirt isn't installed" stops `vm-firewall`** (`--remove` excepted): without a daemon to require it, the unit couldn't fail closed.
+  - **A layout changed after the firewall is installed** (on Fedora, `libvirtd.service` enabled later, as old guides say) isn't required by the new daemon until `vm-firewall` runs again: the rules still load at boot (`WantedBy=multi-user.target`), only the fail-closed link is missing. The runbook (S6) says to run `vm-firewall` again after changing libvirt's layout; requiring every libvirt daemon whose unit exists would change libvirtd hosts.
+  - LNX-D9's "libvirt's units read rather than its binaries" is about `install-host`'s check of the daemon; the firewall's own reading is LNX-D6, bound in S4.
+  ADR: none.
 - LNX-D5 (by: agent, to confirm): LNX-S1 and LNX-S2 build from `main`: they read facts and add a test file. The slices that change install-host's actions build on the top of the WS stack (`feat/ws-migrate-run`), or from `main` once it is merged. ADR: none.
 
 ## Rejected alternatives

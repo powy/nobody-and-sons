@@ -8,8 +8,7 @@ import { dirname } from "node:path";
 import { parseArgs } from "node:util";
 import { parseNetworkAddress } from "./lib/create-vm-plan.mjs";
 import { RULES_PATH, UNIT_NAME, UNIT_PATH, firewallDaemons, requiredByAll } from "./lib/firewall-content.mjs";
-import { REQUIRED_TOOLS, planVmFirewall } from "./lib/firewall-plan.mjs";
-import { libvirtLayout } from "./lib/host-facts.mjs";
+import { REQUIRED_TOOLS, firewallLayout, planVmFirewall } from "./lib/firewall-plan.mjs";
 import { applyPlan, findCommand, isRoot, readFileText, run } from "./lib/host.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 
@@ -66,7 +65,7 @@ const unitFacts = (unit) => ({
 const observe = (remove) => {
   const commands = Object.fromEntries(REQUIRED_TOOLS.map((name) => [name, findCommand(name)]));
   const root = isRoot();
-  const libvirt = commands.systemctl ? libvirtLayout({ unit: unitFacts, commands: { libvirtd: findCommand("libvirtd"), virtqemud: findCommand("virtqemud") } }) : null;
+  const libvirt = commands.systemctl ? firewallLayout(unitFacts) : null;
   return {
     libvirt,
     isRoot: root,

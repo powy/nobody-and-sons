@@ -2,6 +2,10 @@
 // refreshes or removes the VM firewall. The shell observes (as root), checks the rules with `nft -c`
 // and applies.
 import { RULES_PATH, TABLES, UNIT_NAME, UNIT_PATH, firewallDaemons, firewallRules, firewallUnit } from "./firewall-content.mjs";
+import { libvirtLayout } from "./host-facts.mjs";
+
+/** LNX-R3, LNX-D6: libvirt's layout from its units alone (enabled or active), never its binaries; null when none is. */
+export const firewallLayout = (unit) => libvirtLayout({ unit, commands: {} });
 import { emptyPlan } from "./plan.mjs";
 
 export const REQUIRED_TOOLS = ["nft", "systemctl", "virsh"];

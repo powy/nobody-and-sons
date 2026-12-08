@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BLOCKED_RANGES, RULES_PATH, TABLES, UNIT_NAME, UNIT_PATH, firewallDaemons, firewallRules, firewallUnit, requiredByAll } from "./firewall-content.mjs";
-import { REQUIRED_TOOLS, planVmFirewall } from "./firewall-plan.mjs";
+import { REQUIRED_TOOLS, firewallLayout, planVmFirewall } from "./firewall-plan.mjs";
 
 const network = { bridge: "virbr0", hostAddress: "192.168.122.1" };
 const rules = () => firewallRules(network);
@@ -198,4 +198,18 @@ test("LNX-R3: enabled means required by every daemon of the layout (systemctl sh
   assert.equal(requiredByAll("virtqemud.service", SEPARATE), false);
   assert.equal(requiredByAll("libvirtd.service", SEPARATE), false);
   assert.equal(requiredByAll("", ["libvirtd.service"]), false);
+});
+
+test("LNX-R3, LNX-D6: the layout comes from libvirt's units alone: binaries installed but no unit in use give none", () => {
+  const states = (enabled) => (name) => ({ enabled: enabled.includes(name), active: false });
+  assert.equal(firewallLayout(states([])), null);
+  assert.equal(firewallLayout(states(["libvirtd.service"])), "libvirtd");
+  assert.equal(firewallLayout(states(["virtqemud.socket"])), "separate");
+  assert.equal(firewallLayout((name) => ({ enabled: false, active: name === "virtqemud.service" })), "separate");
+});
+
+test("LNX-R3: --remove works on a host without libvirt: no stop, the unit stopped and disabled", () => {
+  const plan = planVmFirewall({ ...installed(), libvirt: null, remove: true });
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(types(plan), ["stopUnit", "disableUnit"]);
 });
