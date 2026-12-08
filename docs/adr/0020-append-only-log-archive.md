@@ -1,8 +1,8 @@
 # ADR-0020: The archive grows a raw log by appending its verified new bytes; `history/` keeps only rewritten files
 
-- **Status:** proposed
+- **Status:** proposed (accepted only once the user has answered LOGS-Q1)
 - **Date:** 2026-12-08
-- **Related:** spec [LOGS](../specs/LOGS-log-retrieval.md) (LOGS-D1, LOGS-Q1, parked), HRLY-D9, VM-D9; changes `docs/design.md` ("Archive and backup") once accepted (LOGS-S4)
+- **Related:** spec [LOGS](../specs/LOGS-log-retrieval.md) (LOGS-D1, LOGS-Q1, parked), HRLY-D9, VM-D9; changes `docs/design.md` ("Archive and backup") and, with format (a), AGENTS.md's invariant, in LOGS-S3
 
 ## Context
 The archive receives every VM's raw logs each hour. Today a file that changed in the VM is copied again whole and the archive's previous copy moves to `history/<stamp>/`. Raw logs only grow, so almost every history copy is a prefix of the next one: a file that reaches size S over n passes leaves about n × S / 2 in `history/` (about 1 GB a day for one long Claude Code session, measured in the nbs dev VM, twice with the kit's own copy of the transcript). The invariant "raw logs are never deleted or rewritten" must hold, and the archive's layout is read by the review interface, the instance repo's copy (INST-R6), the future backup (ADR-0010) and the workspaces' migration (WS).
@@ -10,8 +10,9 @@ The archive receives every VM's raw logs each hour. Today a file that changed in
 ## Decision
 - rsync receives into a staging folder of the pass; the host then compares each received file with its archive copy.
 - When the archive copy is a byte prefix of the received file, the missing bytes are appended to the archive copy (append-only, no link followed, flushed); nothing goes to `history/`.
-- Any other change keeps today's rule: the archive copy moves to `history/<stamp>/`, the received copy takes its place.
-- "Never rewritten" means: a byte once in the archive never changes; a raw log's file may grow.
+- Any other change keeps today's rule: the archive copy moves to the current pass's `history/<stamp>/`, the received copy takes its place.
+- Only `factory` writes the factory's archive; `pull-vm-logs` applies the same rule only in a folder of the user's (LOGS-Q7, parked).
+- "Never rewritten" means: a byte once in the archive never changes; a raw log's file may grow. Pending LOGS-Q1 (user).
 - What `history/` already holds stays as it is.
 
 ## Alternatives considered
