@@ -3,7 +3,7 @@
 // Targets: base-images (IMG-R17 with prune.baseImages.keepNewest) and ui-runs (the interface's run logs, PRN-R5). A
 // target that can't be read safely is not pruned and fails the run; the others go on (PRN-D6). Runs as you, through
 // libvirt (group libvirt), like build-base-image. A real run that prunes base images holds the pool's lock (PRN-R3,
-// PRN-D8); a dry run changes nothing and takes no lock (PRN-D4). Each run writes its report to
+// PRN-D12); a dry run changes nothing and takes no lock (PRN-D4). Each run writes its report to
 // <state>/nbs/prune/last.json (PRN-R7).
 //
 // Usage: node ops/prune.mjs [--host <name>] [--dry-run] [--only <target>]
