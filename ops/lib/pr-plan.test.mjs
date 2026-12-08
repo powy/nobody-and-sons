@@ -31,7 +31,8 @@ test("PRM-R1: only a branch the gate accepts: <type>/<slug>", () => {
 
 test("PRM-R2: the title is the subject of the first commit with the branch's type; merges skipped; none gives null", () => {
   const commits = [
-    { subject: "Merge branch 'main' into feat/cart" },
+    { subject: "Merge branch 'main' into feat/cart", merge: true },
+    { subject: "feat(other): a merged commit's subject", merge: true },
     { subject: "wip" },
     { subject: "fix(cart): a typo" },
     { subject: "feat(cart): add the cart" },
@@ -45,11 +46,11 @@ test("PRM-R2: the title is the subject of the first commit with the branch's typ
   assert.equal(prTitle("feat/x", [{ subject: "feature(x): not the type" }]), null);
 });
 
-test("PRM-R2: the body is the branch's one added report, else the list of its commits (merges left out)", () => {
-  const commits = [{ subject: "feat(cart): add" }, { subject: "Merge branch 'main' into feat/cart" }, { subject: "test(cart): more" }];
+test("PRM-R2: the body is the branch's one added report, else the list of its commits (merge commits left out, by their parents)", () => {
+  const commits = [{ subject: "feat(cart): add" }, { subject: "Merge branch 'main' into feat/cart", merge: true }, { subject: "Merge sort: faster" }, { subject: "test(cart): more" }];
   assert.equal(prBody({ reports: [{ path: "docs/reports/cart.md", text: "# Cart\n" }], commits }), "# Cart\n");
-  assert.equal(prBody({ reports: [], commits }), "- feat(cart): add\n- test(cart): more\n");
-  assert.equal(prBody({ reports: [{ path: "a", text: "A" }, { path: "b", text: "B" }], commits }), "- feat(cart): add\n- test(cart): more\n");
+  assert.equal(prBody({ reports: [], commits }), "- feat(cart): add\n- Merge sort: faster\n- test(cart): more\n");
+  assert.equal(prBody({ reports: [{ path: "a", text: "A" }, { path: "b", text: "B" }], commits }), "- feat(cart): add\n- Merge sort: faster\n- test(cart): more\n");
 });
 
 test("PRM-R1: the staging repo mirrors the bundle's branches: created, moved, deleted; nothing else", () => {
@@ -65,10 +66,11 @@ test("PRM-R1: the staging repo mirrors the bundle's branches: created, moved, de
     ["refs/heads/feat/moved", "e".repeat(40)],
     ["refs/heads/feat/gone", "f".repeat(40)],
   ]);
-  assert.deepEqual(stagingUpdates(bundle, staging), [
-    `update refs/heads/feat/moved ${"c".repeat(40)} ${"e".repeat(40)}`,
+  // One update-ref --stdin transaction: the order of its lines doesn't matter.
+  assert.deepEqual([...stagingUpdates(bundle, staging)].sort(), [
     `create refs/heads/feat/new ${"b".repeat(40)}`,
     `delete refs/heads/feat/gone ${"f".repeat(40)}`,
+    `update refs/heads/feat/moved ${"c".repeat(40)} ${"e".repeat(40)}`,
   ]);
   assert.deepEqual(stagingUpdates(bundle, new Map([...bundle].filter(([name]) => name.startsWith("refs/heads/")))), []);
 });
@@ -85,7 +87,9 @@ test("PRM-R9: the dry run lists every command, in order, changing nothing", () =
     "/home/me/work/shop-ws/development-buffer-drop/branches.bundle",
     "index-pack --stdin --strict",
     "/home/me/work/shop-ws/staging.git",
-    "fetch",
+    "update-ref --stdin",
+    "refs/heads/feat/cart --not refs/heads/main",
+    "transfer.fsckObjects=true fetch",
     "refs/heads/feat/cart:refs/heads/feat/cart",
     "push origin refs/heads/feat/cart:refs/heads/feat/cart",
     "gh pr list --head feat/cart --state open",

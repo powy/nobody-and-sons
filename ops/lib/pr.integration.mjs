@@ -5,7 +5,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkoutPath, workspacePaths } from "./layout.mjs";
@@ -28,7 +28,7 @@ const maybeRef = (gitDir, name) => {
 
 before(() => {
   scratch = mkdtempSync(join(tmpdir(), "nbs-pr-"));
-  config = { hostName: "box", root: join(scratch, "old"), workspacesRoot: join(scratch, "work"), libvirtPool: "scald", projects: Array.from({ length: 16 }, (_, i) => ({ name: `p${i}` })) };
+  config = { hostName: "box", root: join(scratch, "old"), workspacesRoot: join(scratch, "work"), libvirtPool: "scald", projects: Array.from({ length: 24 }, (_, i) => ({ name: `p${i}` })) };
 });
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -77,6 +77,13 @@ const fresh = () => {
   return { project, paths, checkout, origin, seed, tools, options };
 };
 
+const creates = (p) => calls(p.tools).filter((call) => call.args[1] === "create");
+/** Every stop: nothing reached GitHub, neither the branch nor a PR. */
+const nothingReachedGitHub = (p, branch) => {
+  assert.equal(maybeRef(p.origin, `refs/heads/${branch}`), null, "pushed");
+  assert.equal(creates(p).length, 0, "a PR was opened");
+};
+
 test("PRM-R1, R2: the branch goes mailbox → staging → checkout → origin, and its PR is opened with the branch's title", () => {
   const p = fresh();
   const result = runPr(config, p.project, "feat/cart", p.options);
@@ -85,10 +92,23 @@ test("PRM-R1, R2: the branch goes mailbox → staging → checkout → origin, a
   assert.equal(ref(p.paths.staging, "refs/heads/feat/cart"), head);
   assert.equal(ref(join(p.checkout, ".git"), "refs/heads/feat/cart"), head);
   assert.equal(ref(p.origin, "refs/heads/feat/cart"), head);
-  const create = calls(p.tools).find((call) => call.args[1] === "create");
+  const [create] = creates(p);
   assert.deepEqual(create.args, ["pr", "create", "--base", "main", "--head", "feat/cart", "--title", "feat(cart): add the cart", "--body-file", "-"]);
   assert.equal(create.stdin, "- wip\n- feat(cart): add the cart\n");
   assert.equal(create.cwd, p.checkout);
+});
+
+test("PRM-R1: no git process of the user runs in the mailbox: with the mailbox gone once bundled, the run still succeeds", () => {
+  const p = fresh();
+  const away = `${p.paths.mailbox}.away`;
+  const bundle = () => {
+    const result = bundleBranches(config, p.project);
+    renameSync(p.paths.mailbox, away);
+    return result;
+  };
+  const result = runPr(config, p.project, "feat/cart", { ...p.options, bundle });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(ref(p.origin, "refs/heads/feat/cart"), ref(away, "refs/heads/feat/cart"));
 });
 
 test("PRM-R1: a second run with an open PR says so and opens none; new commits are pushed and the PR keeps them", () => {
@@ -102,10 +122,21 @@ test("PRM-R1: a second run with an open PR says so and opens none; new commits a
   git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart");
   assert.equal(runPr(config, p.project, "feat/cart", p.options).ok, true);
   assert.equal(ref(p.origin, "refs/heads/feat/cart"), ref(p.paths.mailbox, "refs/heads/feat/cart"));
-  assert.equal(calls(p.tools).filter((call) => call.args[1] === "create").length, 1);
+  assert.equal(creates(p).length, 1);
 });
 
-test("PRM-R1: a local branch of that name that diverged stops it; origin unchanged, no PR", () => {
+test("PRM-R1: after the PR is gone and GitHub's branch deleted, new commits are pushed again and a new PR opened", () => {
+  const p = fresh();
+  assert.equal(runPr(config, p.project, "feat/cart", p.options).ok, true);
+  git(scratch, `--git-dir=${p.origin}`, "update-ref", "-d", "refs/heads/feat/cart");
+  git(p.seed, "commit", "-q", "--allow-empty", "-m", "test(cart): after the merge");
+  git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart");
+  assert.equal(runPr(config, p.project, "feat/cart", p.options).ok, true);
+  assert.equal(ref(p.origin, "refs/heads/feat/cart"), ref(p.paths.mailbox, "refs/heads/feat/cart"));
+  assert.equal(creates(p).length, 2);
+});
+
+test("PRM-R1: a local branch of that name that diverged stops it; nothing reaches GitHub", () => {
   const p = fresh();
   git(p.checkout, "checkout", "-q", "-b", "feat/cart");
   git(p.checkout, "commit", "-q", "--allow-empty", "-m", "feat(cart): mine");
@@ -113,16 +144,33 @@ test("PRM-R1: a local branch of that name that diverged stops it; origin unchang
   const result = runPr(config, p.project, "feat/cart", p.options);
   assert.equal(result.ok, false);
   assert.match(result.error, /diverged|fast-forward|rejected/);
-  assert.equal(maybeRef(p.origin, "refs/heads/feat/cart"), null);
-  assert.equal(calls(p.tools).filter((call) => call.args[1] === "create").length, 0);
+  nothingReachedGitHub(p, "feat/cart");
 });
 
-test("PRM-R1: the branch checked out in the checkout stops it, saying so", () => {
+test("PRM-R1: GitHub's branch with a commit the mailbox lacks: the push is refused (fast-forward only), no PR", () => {
+  const p = fresh();
+  assert.equal(runPr(config, p.project, "feat/cart", p.options).ok, true);
+  const other = join(scratch, `other-${p.project}`);
+  git(scratch, "clone", "-q", "-b", "feat/cart", p.origin, other);
+  git(other, "commit", "-q", "--allow-empty", "-m", "feat(cart): on GitHub only");
+  git(other, "push", "-q", "origin", "feat/cart");
+  const onGitHub = ref(p.origin, "refs/heads/feat/cart");
+  git(p.seed, "commit", "-q", "--allow-empty", "-m", "test(cart): in the mailbox");
+  git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart");
+  const result = runPr(config, p.project, "feat/cart", p.options);
+  assert.equal(result.ok, false);
+  assert.match(result.error, /push/);
+  assert.equal(ref(p.origin, "refs/heads/feat/cart"), onGitHub);
+  assert.equal(creates(p).length, 1);
+});
+
+test("PRM-R1: the branch checked out in the checkout stops it, saying so; nothing reaches GitHub", () => {
   const p = fresh();
   git(p.checkout, "checkout", "-q", "-b", "feat/cart");
   const result = runPr(config, p.project, "feat/cart", p.options);
   assert.equal(result.ok, false);
   assert.match(result.error, /checked out/);
+  nothingReachedGitHub(p, "feat/cart");
 });
 
 test("PRM-R2: no commit with the branch's type stops before the push, printing the lines to finish by hand", () => {
@@ -134,7 +182,38 @@ test("PRM-R2: no commit with the branch's type stops before the push, printing t
   assert.equal(result.ok, false);
   assert.match(result.error, /git push origin refs\/heads\/fix\/other:refs\/heads\/fix\/other/);
   assert.match(result.error, /gh pr create --base main --head fix\/other --title/);
-  assert.equal(maybeRef(p.origin, "refs/heads/fix/other"), null);
+  nothingReachedGitHub(p, "fix/other");
+});
+
+test("PRM-R2, PRM-D12: commits and report counted from the mailbox's main: a merged newer main and a stale origin/main change nothing", () => {
+  const p = fresh();
+  // Another PR merged into main (on GitHub and so in the mailbox), with its report; the checkout's origin/main stays old.
+  git(p.seed, "checkout", "-q", "main");
+  mkdirSync(join(p.seed, "docs", "reports"), { recursive: true });
+  writeFileSync(join(p.seed, "docs", "reports", "other.md"), "# Other\n");
+  git(p.seed, "add", ".");
+  git(p.seed, "commit", "-q", "-m", "feat(other): x");
+  git(p.seed, "push", "-q", p.paths.mailbox, "main");
+  git(p.seed, "checkout", "-q", "feat/cart");
+  git(p.seed, "merge", "-q", "--no-ff", "-m", "Merge branch 'main' into feat/cart", "main");
+  git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart");
+  git(p.seed, "checkout", "-q", "-b", "feat/first-is-other", "main");
+  const result = runPr(config, p.project, "feat/cart", p.options);
+  assert.equal(result.ok, true, result.error);
+  const [create] = creates(p);
+  assert.equal(create.args[create.args.indexOf("--title") + 1], "feat(cart): add the cart");
+  assert.doesNotMatch(create.stdin, /Other|feat\(other\)/);
+});
+
+test("PRM-R2: the branch's one added report is the PR's body", () => {
+  const p = fresh();
+  mkdirSync(join(p.seed, "docs", "reports"), { recursive: true });
+  writeFileSync(join(p.seed, "docs", "reports", "cart.md"), "# The cart\n\nWhy it is built so.\n");
+  git(p.seed, "add", ".");
+  git(p.seed, "commit", "-q", "-m", "docs(cart): the report");
+  git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart");
+  assert.equal(runPr(config, p.project, "feat/cart", p.options).ok, true);
+  assert.equal(creates(p)[0].stdin, "# The cart\n\nWhy it is built so.\n");
 });
 
 test("PRM-R1: a branch the mailbox doesn't have, or a name the gate refuses, stops; nothing pushed", () => {
@@ -144,17 +223,44 @@ test("PRM-R1: a branch the mailbox doesn't have, or a name the gate refuses, sto
   assert.equal(calls(p.tools).length, 0);
 });
 
-test("ADR-0015: branches.bundle not factory's, or a link, is refused before git reads it", () => {
+test("PRM-D12: no checkout, or no workspaces, stops before factory is asked for anything", () => {
+  const p = fresh();
+  let asked = 0;
+  const options = { ...p.options, bundle: () => ((asked += 1), { ok: true }) };
+  rmSync(p.checkout, { recursive: true });
+  assert.match(runPr(config, p.project, "feat/cart", options).error, /checkout/);
+  assert.match(runPr({ ...config, workspacesRoot: undefined }, p.project, "feat/cart", options).error, /workspaces/);
+  assert.equal(asked, 0);
+});
+
+test("PRM-R1: a fresh bundle each time: the wrapper failing stops, even with an older bundle in the drop", () => {
+  const p = fresh();
+  assert.equal(runPr(config, p.project, "feat/cart", p.options).ok, true);
+  const staging = git(scratch, `--git-dir=${p.paths.staging}`, "for-each-ref");
+  git(p.seed, "commit", "-q", "--allow-empty", "-m", "test(cart): newer");
+  git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart");
+  const before = ref(p.origin, "refs/heads/feat/cart");
+  const result = runPr(config, p.project, "feat/cart", { ...p.options, bundle: () => ({ ok: false, error: "sudo: a password is required" }) });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /a password is required/);
+  assert.equal(git(scratch, `--git-dir=${p.paths.staging}`, "for-each-ref"), staging);
+  assert.equal(ref(p.origin, "refs/heads/feat/cart"), before);
+});
+
+test("ADR-0015: branches.bundle not factory's, a link or a FIFO is refused before git reads it; nothing reaches GitHub", () => {
   const p = fresh();
   assert.match(runPr(config, p.project, "feat/cart", { ...p.options, factoryUid: process.getuid() + 1 }).error, /not factory's/);
   const target = join(scratch, `secret-${p.project}`);
   writeFileSync(target, "x");
   const linked = { ...p.options, bundle: () => (rmSync(p.paths.branchesBundle, { force: true }), symlinkSync(target, p.paths.branchesBundle), { ok: true }) };
   assert.match(runPr(config, p.project, "feat/cart", linked).error, /not a regular file|link/);
+  const fifo = { ...p.options, bundle: () => (rmSync(p.paths.branchesBundle, { force: true }), execFileSync("mkfifo", [p.paths.branchesBundle]), { ok: true }) };
+  assert.match(runPr(config, p.project, "feat/cart", fifo).error, /not a regular file/);
   assert.equal(existsSync(p.paths.staging) && maybeRef(p.paths.staging, "refs/heads/feat/cart") !== null, false);
+  nothingReachedGitHub(p, "feat/cart");
 });
 
-test("ADR-0015: a malformed object in the mailbox's bundle is refused by the staging repo's checks", () => {
+test("ADR-0015: a malformed object in the mailbox's bundle is refused by the staging repo's checks; nothing reaches GitHub", () => {
   const p = fresh();
   const tree = git(p.seed, "rev-parse", "HEAD^{tree}");
   const file = join(p.tools, "bad");
@@ -163,7 +269,9 @@ test("ADR-0015: a malformed object in the mailbox's bundle is refused by the sta
   git(scratch, `--git-dir=${p.paths.mailbox}`, "update-ref", "refs/heads/feat/cart", bad);
   const result = runPr(config, p.project, "feat/cart", p.options);
   assert.equal(result.ok, false);
-  assert.equal(maybeRef(p.origin, "refs/heads/feat/cart"), null);
+  assert.match(result.error, /check|fsck|index-pack|strict/);
+  assert.equal(maybeRef(p.paths.staging, "refs/heads/feat/cart"), null);
+  nothingReachedGitHub(p, "feat/cart");
 });
 
 test("PRM-R9: the dry run changes nothing: no bundle asked, no staging repo, no push, no gh call", () => {
@@ -177,13 +285,4 @@ test("PRM-R9: the dry run changes nothing: no bundle asked, no staging repo, no 
   assert.equal(maybeRef(join(p.checkout, ".git"), "refs/heads/feat/cart"), null);
   assert.equal(calls(p.tools).length, 0);
   assert.match(said.join("\n"), /gh pr create/);
-});
-
-test("PRM-R1: no git process of the user runs in the mailbox (only the bundle, asked of factory)", () => {
-  const p = fresh();
-  const before = git(scratch, "-C", p.paths.mailbox, "for-each-ref", "--format=%(refname) %(objectname)");
-  const mailboxStat = execFileSync("find", [p.paths.mailbox, "-newer", p.paths.factoryDrop, "-print"], { encoding: "utf8" });
-  assert.equal(runPr(config, p.project, "feat/cart", { ...p.options, bundle: () => ({ ok: true }) }).ok, false, "no bundle yet: it stops");
-  assert.equal(git(scratch, "-C", p.paths.mailbox, "for-each-ref", "--format=%(refname) %(objectname)"), before);
-  assert.equal(execFileSync("find", [p.paths.mailbox, "-newer", p.paths.factoryDrop, "-print"], { encoding: "utf8" }), mailboxStat);
 });
