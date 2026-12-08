@@ -277,3 +277,43 @@ test("PRM-D16: a branch sharing commits with another not yet in main, but not bu
   assert.equal(user.asked.length, 0);
   assert.equal(creates(p).length, 0);
 });
+
+test("PRM-R1, PRM-D16: a batch sent again: the checkout's branch behind the mailbox's goes (fast-forward); an open PR is said, none created", () => {
+  const p = fresh();
+  assert.equal(runBatch(config, p.project, ["feat/cart"], { ...p.options, confirm: answering(true).confirm }).ok, true);
+  git(p.seed, "checkout", "-q", "feat/cart");
+  git(p.seed, "commit", "-q", "--allow-empty", "-m", "feat(cart): more");
+  git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart");
+  writeFileSync(join(p.tools, "prs.json"), JSON.stringify([{ number: 1, state: "OPEN", headRefName: "feat/cart", url: "https://example.invalid/pr/1" }]));
+  const user = answering(true);
+  const result = runBatch(config, p.project, ["feat/cart"], { ...p.options, confirm: user.confirm });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(user.asked.length, 1);
+  assert.equal(ref(p.origin, "refs/heads/feat/cart"), ref(p.paths.mailbox, "refs/heads/feat/cart"));
+  assert.equal(creates(p).length, 1);
+});
+
+test("PRM-D16: the shared-commits rule counts the whole mailbox: a branch built on an older tip of one left out stops too", () => {
+  const p = fresh();
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  git(p.seed, "checkout", "-q", "feat/cart");
+  git(p.seed, "commit", "-q", "--allow-empty", "-m", "fix(cart): later");
+  git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart");
+  const user = answering(true);
+  const result = runBatch(config, p.project, ["feat/menu"], { ...p.options, confirm: user.confirm });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /feat\/menu.*feat\/cart/);
+  assert.equal(user.asked.length, 0);
+});
+
+test("PRM-D16: two branches both already in main are set aside, not taken for branches at the same tip", () => {
+  const p = fresh();
+  addBranch(p, "feat/empty", "main", []);
+  addBranch(p, "fix/empty", "main", []);
+  const user = answering(true);
+  const said = [];
+  const result = runBatch(config, p.project, ["feat/empty", "fix/empty"], { ...p.options, confirm: user.confirm, say: (line) => said.push(line) });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(user.asked.length, 0);
+  assert.equal(said.filter((line) => /nothing to send/.test(line)).length, 2);
+});
