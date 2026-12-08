@@ -8,9 +8,9 @@
 // Everything the VM prints is made printable before it reaches your terminal or the log (VM-D16).
 //
 // Usage: node ops/provision-vm.mjs <project> [--host <name>] [--dry-run]
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { spawnSync } from "node:child_process";
-import { homedir, hostname, tmpdir } from "node:os";
+import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { homedir, hostname } from "node:os";
+import { readAgentKitTree } from "./lib/agent-kit-tree.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -27,7 +27,6 @@ import {
   claudeAnswered,
   claudeNeedsLogin,
   DIRECTOR_RUNNING_EXIT,
-  agentKitHash,
   copyAgentKitArgs,
   copyKitArgs,
   loginShell,
@@ -44,38 +43,6 @@ const USAGE = "Usage: node ops/provision-vm.mjs <project> [--host <name>] [--dry
 const FAILURE_HINT = "Nothing is undone. Fix the cause and run again: the steps already done are skipped.";
 const USER_KEY = join(homedir(), ".ssh", "id_ed25519.pub");
 const KIT_DIR = fileURLToPath(new URL("../kit/project-kit", import.meta.url));
-const REPO_DIR = fileURLToPath(new URL("..", import.meta.url));
-
-/** AGC-R8: the agent kit's regular files (what rsync copies), relative paths. */
-const agentKitFiles = (root) =>
-  readdirSync(root, { recursive: true, withFileTypes: true })
-    .filter((entry) => entry.isFile())
-    .map((entry) => {
-      const path = join(entry.parentPath, entry.name);
-      return { path: path.slice(root.length + 1), content: readFileSync(path) };
-    });
-
-const gitIn = (args, options = {}) => spawnSync("git", args, { cwd: REPO_DIR, maxBuffer: 64 * 1024 * 1024, ...options });
-
-/**
- * AGC-R8: the kit tree as committed (git archive HEAD:kit/agent-setup, as the base image takes it), unpacked in a
- * temporary folder removed at exit: never the folder's local changes, nor its ignored files. An error is a plan stop.
- */
-const observeAgentKit = () => {
-  const archive = gitIn(["archive", "--format=tar", "HEAD:kit/agent-setup"]);
-  if (archive.status !== 0) return { agentKitError: `kit/agent-setup: git archive failed: ${String(archive.stderr).trim().split("\n")[0]}` };
-  const dir = mkdtempSync(join(tmpdir(), "nbs-agent-kit-"));
-  process.on("exit", () => rmSync(dir, { recursive: true, force: true }));
-  const unpacked = spawnSync("tar", ["-x", "-C", dir], { input: archive.stdout });
-  if (unpacked.status !== 0) return { agentKitError: `kit/agent-setup: tar failed: ${String(unpacked.stderr).trim().split("\n")[0]}` };
-  try {
-    const status = gitIn(["status", "--porcelain", "--", "kit/agent-setup"], { encoding: "utf8" });
-    return { agentKitDir: dir, agentKitHash: agentKitHash(agentKitFiles(dir)), agentKitDirty: status.stdout.trim() !== "", agentKitError: null };
-  } catch (error) {
-    return { agentKitError: `kit/agent-setup: ${error.message}` };
-  }
-};
-
 const parseCommandLine = (args) => {
   try {
     const { values, positionals } = parseArgs({
@@ -137,7 +104,7 @@ const observe = (config, commandLine) => {
     hostAddress: quietly(() => parseNetworkAddress(virsh("net-dumpxml", "default")), null),
     hostKey: quietly(() => readFileSync(HOST_KEY_FILE, "utf8"), null),
     kitDir: KIT_DIR,
-    ...observeAgentKit(),
+    ...readAgentKitTree(fileURLToPath(new URL("..", import.meta.url))),
     publishedLogKeys: publishedLogKeys(commandLine.project),
   };
   if (reachChecks(config, facts).length) return { ...facts, probe: null, probeError: null };

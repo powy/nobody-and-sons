@@ -28,8 +28,8 @@ try {
 `;
 
 /**
- * IMG-R15, VM-R11: the shell command that prints env-guard's answer, unattended, to GUARD_SAMPLE_COMMAND (one of
- * GUARD_DECISIONS), run as the agent. It only reads.
+ * IMG-R15, AGC-R8: the shell command that prints env-guard's answer, unattended, to GUARD_SAMPLE_COMMAND (deny, ask,
+ * allow; missing without env-guard; error when it fails), run as the agent. It only reads.
  */
 export const GUARD_CHECK_COMMAND = nodeFromStdin(GUARD_SOURCE);
 
