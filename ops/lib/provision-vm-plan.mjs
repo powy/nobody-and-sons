@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { dirname } from "node:path";
 import { APT_OPTIONS } from "./base-image-content.mjs";
-import { AGENT, TEST_HOST_MARKER } from "./layout.mjs";
+import { AGENT, TEST_HOST_MARKER, projectPaths } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
 import { HOST_ALIAS, vmName, vmSshOptions } from "./vm-content.mjs";
 import { LOG_SERVE_CONFIG_PATH, LOG_SERVE_PATH, logKeyAuthorizedLines, logServeConfig, logServeScript } from "./log-serve.mjs";
@@ -135,7 +135,7 @@ const networksOverlap = (left, right) => left.base < right.base + right.size && 
 export const vmRepoDir = (project) => `${AGENT_HOME}/${project}`;
 
 /** The project's bare repo on the host, through the SSH alias create-vm writes in the VM (HOST_ALIAS, push key, factory). */
-export const cloneUrl = (root, project) => `${HOST_ALIAS}:${root}/${project}.git`;
+export const cloneUrl = (root, project) => `${HOST_ALIAS}:${projectPaths(root, project).bareRepo}`;
 
 /** A string as one word for a POSIX shell. */
 export const shellQuote = (text) => `'${text.replace(/'/g, `'\\''`)}'`;

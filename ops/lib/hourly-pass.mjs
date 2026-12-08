@@ -7,7 +7,7 @@ import { LEFTOVER_GIT_FILES } from "./copy-filters.mjs";
 import { parseDomainAddress } from "./create-vm-plan.mjs";
 import { MAX_USAGE_BYTES, parseUsage, planVmCopy } from "./hourly-copy.mjs";
 import { LOCK_FILE, lockHolder } from "./hourly-plan.mjs";
-import { projectPaths, VM_KEYS_DIR } from "./layout.mjs";
+import { factoryPaths, projectPaths, VM_KEYS_DIR } from "./layout.mjs";
 import { LIBVIRT_URI } from "./libvirt.mjs";
 import { LOG_MODULES } from "./log-serve.mjs";
 import { runStamp } from "./plan.mjs";
@@ -444,7 +444,7 @@ const copyAll = async ({ config, keysDir, stamp, dryRun, say, now, deadline, min
  *   they are read (tests only)
  */
 export const runPass = async (config, { dryRun, say, now, keysDir = VM_KEYS_DIR, minFreeBytes = MIN_FREE_BYTES, minFreeInodes, freeCheckMs = FREE_CHECK_MS, usageTimeoutMs = USAGE_TIMEOUT_MS }) => {
-  const lockPath = join(config.root, LOCK_FILE);
+  const lockPath = factoryPaths(config).hourlyLock;
   const lock = dryRun ? { ok: true } : takeLock(lockPath, now);
   if (!lock.ok) {
     say(`hourly: another pass is running (pid ${lock.holder.pid}, since ${lock.holder.started}): nothing to do.`);
@@ -457,7 +457,7 @@ export const runPass = async (config, { dryRun, say, now, keysDir = VM_KEYS_DIR,
     for (const project of projects.filter((each) => each.branches === null)) say(`hourly: ${project.name} skipped: ${project.error}`);
     for (const project of projects.filter((each) => each.notRead)) say(`hourly: ${project.name}: ${project.notRead} branches not read (limit or time)`);
     const queue = reviewQueue(projects, now);
-    const target = join(config.root, "index", "to-review.md");
+    const target = factoryPaths(config).toReview;
     // The queue's text is already printable (markdownCell): safe for a terminal.
     if (dryRun) say(`hourly (dry run): would write ${target}:\n\n${queue}`);
     else writeWhole(target, queue);

@@ -1,5 +1,6 @@
 // Pure core of ops/create-vm.mjs (VM-R1–R3): from the config, the observed host and a UTC stamp,
 // the plan that creates one project VM. The shell observes, applies, and talks to libvirt.
+import { BASE_IMAGE_FILE, vmFiles } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
 import { vmMetaData, vmName, vmUserData } from "./vm-content.mjs";
 
@@ -9,7 +10,7 @@ export const REQUIRED_TOOLS = ["virsh", "virt-install", "qemu-img", "xorriso", "
 const BOOT_TIMEOUT_MINUTES = 10;
 
 /** A published base image's file name (IMG-R4). */
-export const BASE_IMAGE = /^nbs-base-(\d{8}T\d{4}Z)\.qcow2$/;
+export const BASE_IMAGE = BASE_IMAGE_FILE;
 
 /** The newest published base image among the pool's file names (an image counts once its manifest exists). */
 export const newestBaseImage = (fileNames) => {
@@ -110,18 +111,8 @@ const resizeNotes = (name, actual, wanted) => {
   ];
 };
 
-/** Paths of one project VM, all in the pool's folder. */
-export const vmPaths = (poolPath, project) => {
-  const name = vmName(project);
-  return {
-    name,
-    disk: `${poolPath}/${name}.qcow2`,
-    seedDir: `${poolPath}/${name}.seed`,
-    seedIso: `${poolPath}/${name}.seed.iso`,
-    pushKey: `${poolPath}/${name}.push.pub`,
-    knownHosts: `${poolPath}/${name}.known_hosts`,
-  };
-};
+/** Paths of one project VM, all in the pool's folder (layout.mjs's vmFiles, WS-R2). */
+export const vmPaths = vmFiles;
 
 const planChecks = (config, project, facts, imagePath) => {
   const missingTools = REQUIRED_TOOLS.filter((tool) => !facts.commands[tool]);

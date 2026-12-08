@@ -67,11 +67,64 @@ export const VM_KEYS_DIR = `${FACTORY_HOME}/vm-keys`;
 /** HRLY-D5: the public halves of those keys, readable by provision-vm (run as the user). */
 export const PUBLISHED_KEYS_DIR = "/etc/nbs/vm-keys";
 
-// WS-S1 red-test stubs.
-export const workspacePaths = () => ({});
-export const factoryPaths = () => ({});
-export const vmFiles = () => ({});
-export const baseImageFiles = () => ({});
-export const BASE_IMAGE_FILE = /$^/;
-export const BUILD_FILE = /$^/;
-export const isBaseImageFile = () => undefined;
+// ---- WS-R2, WS-S1: every path of the layout, built here (today's layout; WS-D8). ----
+
+/** HOST-F3's example of a root folder, in messages. */
+export const ROOT_EXAMPLE = "/srv/nbs";
+
+/** A project's paths: its mailbox, its logs (the archive) and their state, the pool its VM lives in. */
+export const workspacePaths = (config, project) => {
+  const paths = projectPaths(config.root, project);
+  return { mailbox: paths.bareRepo, logs: paths.archive, state: paths.state, vmPool: config.libvirtPool };
+};
+
+/** The folder of every project's logs (the archive's root), created by install-host. */
+export const archiveRoot = (root) => `${root}/archive`;
+
+/** The factory's own paths: the images' pool, the hourly pass's lock and the review queue. */
+export const factoryPaths = (config) => ({
+  imagesPool: config.libvirtPool,
+  hourlyLock: `${config.root}/hourly.lock`,
+  index: `${config.root}/index`,
+  toReview: `${config.root}/index/to-review.md`,
+});
+
+/** Name of the libvirt domain (and the hostname) of a project's VM. */
+export const vmName = (project) => `nbs-${project}`;
+
+/** A project VM's files in its folder (today: the pool's folder). */
+export const vmFiles = (folder, project) => {
+  const name = vmName(project);
+  return {
+    name,
+    disk: `${folder}/${name}.qcow2`,
+    seedDir: `${folder}/${name}.seed`,
+    seedIso: `${folder}/${name}.seed.iso`,
+    pushKey: `${folder}/${name}.push.pub`,
+    knownHosts: `${folder}/${name}.known_hosts`,
+  };
+};
+
+/** A base image's name, from its build stamp (IMG-R4). */
+export const baseImageName = (stamp) => `nbs-base-${stamp}`;
+/** A published base image's file (IMG-R4): its stamp in group 1. */
+export const BASE_IMAGE_FILE = /^nbs-base-(\d{8}T\d{4}Z)\.qcow2$/;
+/** Every file a build leaves in the pool (IMG-R4): its stamp in group 1. */
+export const BUILD_FILE = /^nbs-base-(\d{8}T\d{4}Z)\..+$/;
+/** A file of the base images (any build's), by its name. */
+export const isBaseImageFile = (name) => name.startsWith("nbs-base-");
+
+/** One build's files, all in the images' folder (today: the pool's folder). */
+export const baseImageFiles = (folder, stamp) => {
+  const name = baseImageName(stamp);
+  return {
+    name,
+    image: `${folder}/${name}.qcow2`,
+    manifest: `${folder}/${name}.json`,
+    overlay: `${folder}/${name}.build.qcow2`,
+    seedDir: `${folder}/${name}.seed`,
+    seedIso: `${folder}/${name}.seed.iso`,
+    consoleLog: `${folder}/${name}.console.log`,
+    statusDisk: `${folder}/${name}.status.raw`,
+  };
+};
