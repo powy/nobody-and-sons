@@ -222,18 +222,34 @@ export const vmClaudeSettings = (settings) => {
   return { ...rest, permissions: kept };
 };
 
+// AGC-D9: what Codex itself writes into its config.toml: a trusted project's table, and its model choice (/model).
+const CODEX_OWN_KEYS = ["model", "model_reasoning_effort"];
+const CODEX_OWN_TABLE = /^\[projects\.("[^"]*"|'[^']*')\]$/;
+
 /**
- * AGC-R6, AGC-R8: whether Codex's config.toml already has the kit's settings: each of the kit's settings lines is set,
- * exactly once, in the file's top level (before its first table). What Codex adds later (a trusted project's table,
- * other keys) is left alone, so a second install changes nothing.
+ * AGC-R6, AGC-D9: whether Codex's config.toml already has the kit's settings and nothing but what Codex itself adds:
+ * each of the kit's keys set once, to the kit's value (spacing around "=" ignored), in the top level; other top-level
+ * keys only Codex's model keys; tables only trusted projects. Then a second install changes nothing; anything else
+ * (a dotfiles table, a hand change) makes the file the kit's again, the old one kept as .bak (AGC-R8).
  */
 export const kitTomlPresent = (existing, kit) => {
-  const settingsLines = (text) => {
-    const lines = plainLines(text).split("\n").map((line) => line.trim());
-    const firstTable = lines.findIndex((line) => line.startsWith("["));
-    return (firstTable < 0 ? lines : lines.slice(0, firstTable)).filter((line) => line && !line.startsWith("#"));
+  const meaningful = (text) => plainLines(text).split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
+  const setting = (line) => {
+    const at = line.indexOf("=");
+    return { key: line.slice(0, at).trim(), value: line.slice(at + 1).trim() };
   };
-  const keyOf = (line) => line.split("=")[0].trim();
-  const top = settingsLines(existing);
-  return settingsLines(kit).every((line) => top.includes(line) && top.filter((other) => keyOf(other) === keyOf(line)).length === 1);
+  const lines = meaningful(existing);
+  const firstTable = lines.findIndex((line) => line.startsWith("["));
+  const top = (firstTable < 0 ? lines : lines.slice(0, firstTable)).map(setting);
+  const tables = lines.filter((line) => line.startsWith("["));
+  const kitSettings = meaningful(kit).map(setting);
+  const kitKeys = kitSettings.map((s) => s.key);
+  return (
+    kitSettings.every((wanted) => top.filter((s) => s.key === wanted.key).length === 1 && top.some((s) => s.key === wanted.key && s.value === wanted.value)) &&
+    top.every((s) => kitKeys.includes(s.key) || CODEX_OWN_KEYS.includes(s.key)) &&
+    tables.every((line) => CODEX_OWN_TABLE.test(line))
+  );
 };
+
+/** AGC-D9: the sentence that marks the VM profile's instructions; a later install recognises the profile by it. */
+export const VM_PROFILE_MARK = "You work unattended in a factory VM";

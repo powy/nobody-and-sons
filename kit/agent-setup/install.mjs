@@ -15,11 +15,11 @@
 //   Codex adds to its config.toml.
 // - An owned file that is a link (a dotfiles manager's) is moved aside, never written through; files are written whole
 //   (a temporary file renamed over), so a tool never reads half of one.
-import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
-import { KIT_SKILLS_FILE, kitTomlPresent, vmClaudeSettings, vmInstructions, agentFiles, allSkillsFolders, backupPath, crossDeviceMoves, desiredLinks, droppedSkills, kitSkillsText, linkAction, parseAgent, staleSkillLinks, uniquePath } from "./lib/install-plan.mjs";
+import { KIT_SKILLS_FILE, VM_PROFILE_MARK, kitTomlPresent, vmClaudeSettings, vmInstructions, agentFiles, allSkillsFolders, backupPath, crossDeviceMoves, desiredLinks, droppedSkills, kitSkillsText, linkAction, parseAgent, staleSkillLinks, uniquePath } from "./lib/install-plan.mjs";
 
 const pkg = dirname(fileURLToPath(import.meta.url));
 const core = join(pkg, "core");
@@ -62,8 +62,16 @@ const write = (path, content) => {
   if (dryRun) return;
   mkdirSync(dirname(path), { recursive: true });
   const temporary = `${path}.tmp-${process.pid}`;
-  writeFileSync(temporary, content);
-  renameSync(temporary, path);
+  try {
+    writeFileSync(temporary, content);
+    // A replaced file keeps its permissions (a private config stays private).
+    const previous = statSync(path, { throwIfNoEntry: false });
+    if (previous) chmodSync(temporary, previous.mode & 0o7777);
+    renameSync(temporary, path);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
 };
 const isLink = (path) => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
 
@@ -137,12 +145,23 @@ const deviceOf = (path, { follow = false } = {}) => {
 };
 
 const backupRoot = join(workflowHome, "backups", backupStamp);
+// A link found in an owned file's place isn't in the plan's cross-filesystem check (AGC-D8): if a rename can't move it,
+// the same link is made in the backups folder, then the original link (never its target) is removed. Nothing is lost.
+const moveOrRelink = (path, kept) => {
+  try {
+    renameSync(path, kept);
+  } catch (error) {
+    if (error.code !== "EXDEV" || !lstatSync(path).isSymbolicLink()) throw error;
+    symlinkSync(readlinkSync(path), kept);
+    unlinkSync(path);
+  }
+};
 const moveAside = (path) => {
   const kept = backupPath(home, path, backupStamp);
   report.movedAside.push(`${show(path)} → ${show(kept)}`);
   if (dryRun) return;
   mkdirSync(dirname(kept), { recursive: true });
-  renameSync(path, kept);
+  moveOrRelink(path, kept);
   // A record written as each move happens, so a run stopped halfway still says what it moved.
   appendFileSync(join(backupRoot, "moved.txt"), `${path} -> ${kept}\n`);
 };
@@ -157,8 +176,12 @@ const kitText = (shared) => (shared === sharedAgents ? instructionsText : readFi
 
 // AGC-R6: a home with the VM profile keeps it: an install without --vm would bring back "stop and ask" to an
 // unattended agent. Checked before anything is changed.
-if (!vm && existsSync(sharedAgents) && readFileSync(sharedAgents, "utf8") === vmText) {
-  console.error(`This home has the factory VM profile (${show(sharedAgents)}): run the install with --vm (${VM_TOOLS.join(" or ")}). Nothing was changed.`);
+// AGC-D9: recognised by its mark, so instructions from an older kit count too.
+if (!vm && existsSync(sharedAgents) && readFileSync(sharedAgents, "utf8").includes(VM_PROFILE_MARK)) {
+  console.error(
+    `This home has the factory VM profile (${show(sharedAgents)}): run the install with --vm (${VM_TOOLS.join(" or ")}). Nothing was changed.\n` +
+      `To leave the profile (a personal machine installed with --vm by mistake): move ${show(sharedAgents)} aside, put back your settings from their .bak files, then install again without --vm.`,
+  );
   process.exit(1);
 }
 
