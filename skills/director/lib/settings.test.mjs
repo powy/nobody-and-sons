@@ -106,7 +106,7 @@ test("AGC-R9: each role's model and effort, as settings.json gives them (aliases
 });
 
 test("AGC-R9: a model or effort the claude command line could misread is refused, naming the key (DIR-D9)", () => {
-  for (const [key, value] of [["directorModel", ""], ["directorModel", "opus; rm -rf ~"], ["directorModel", "-p"], ["taskModel", "son net"], ["taskModel", 3], ["directorEffort", "huge"], ["taskEffort", "Medium"], ["taskEffort", null]]) {
+  for (const [key, value] of [["directorModel", ""], ["directorModel", "opus; rm -rf ~"], ["directorModel", "-p"], ["directorModel", "opus'x"], ["taskModel", "son net"], ["taskModel", 3], ["directorEffort", "huge"], ["taskEffort", "Medium"], ["taskEffort", null]]) {
     const result = parseSettings(JSON.stringify({ [key]: value }));
     assert.equal(result.ok, false, `${key}: ${value}`);
     assert.match(result.error, new RegExp(key));

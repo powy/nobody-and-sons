@@ -298,3 +298,11 @@ test("AGC-R9: nbs start in an older VM without the helper starts the director on
   assert.match(result.stdout, /no director-flags\.mjs/);
   assert.deepEqual(argsOf(home, typedLine(home)), ["/loop /director"]);
 });
+
+test("AGC-R9: without the test overrides, both launchers run the image's Node and helper, never the PATH's node", () => {
+  const text = readFileSync(launcher, "utf8");
+  assert.ok(text.includes("${NBS_NODE:-/opt/nbs/node/bin/node}"), "nbs-director's Node");
+  assert.ok(text.includes("${NBS_DIRECTOR_FLAGS:-$HOME/.claude/skills/director/director-flags.mjs}"), "nbs-director's helper");
+  assert.ok(startScript().includes("${NBS_NODE:-/opt/nbs/node/bin/node}"), "nbs start's Node");
+  assert.ok(startScript().includes("~/.claude/skills/director/director-flags.mjs"), "nbs start's helper");
+});
