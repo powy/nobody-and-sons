@@ -4,7 +4,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -108,4 +108,50 @@ test("AGC-R6: without --vm, an existing settings.json stays the user's (a sugges
   assert.equal(readFileSync(join(home, ".claude", "settings.json"), "utf8"), DOTFILES_SETTINGS);
   assert.ok(existsSync(join(home, ".claude", "settings.agent-workflow-suggested.json")));
   assert.match(readFileSync(join(home, ".claude", "CLAUDE.md"), "utf8"), /Stop and ask only/);
+});
+
+// --- Review round 1 (risk and correctness) ---
+
+test("AGC-R1, AGC-R6: with --vm, a settings.json that is a link (stow, chezmoi) is moved aside, never written through", () => {
+  const home = freshHome("linked-settings-vm");
+  mkdirSync(join(home, "dotfiles"), { recursive: true });
+  writeFileSync(join(home, "dotfiles", "settings.json"), DOTFILES_SETTINGS);
+  mkdirSync(join(home, ".claude"), { recursive: true });
+  symlinkSync(join(home, "dotfiles", "settings.json"), join(home, ".claude", "settings.json"));
+  ran(install(home, "--tool", "claude", "--vm"));
+  assert.equal(readFileSync(join(home, "dotfiles", "settings.json"), "utf8"), DOTFILES_SETTINGS, "the dotfiles' own file is untouched");
+  assert.equal(lstatSync(join(home, ".claude", "settings.json")).isSymbolicLink(), false);
+  assert.match(readFileSync(join(home, ".claude", "settings.json"), "utf8"), /env-guard\.mjs/);
+  const backups = readdirSync(join(home, ".agent-workflow", "backups"));
+  assert.equal(backups.length, 1);
+  assert.match(readFileSync(join(home, ".agent-workflow", "backups", backups[0], "moved.txt"), "utf8"), /settings\.json/);
+});
+
+test("AGC-R6, AGC-R8: what Codex adds to its config.toml after a --vm install (a trusted project) survives the next one", () => {
+  const home = freshHome("codex-trust-vm");
+  ran(install(home, "--tool", "codex", "--vm"));
+  const trusted = '\n[projects."/home/agent/repo"]\ntrust_level = "trusted"\n';
+  appendFileSync(join(home, ".codex", "config.toml"), trusted);
+  const before = snapshot(home);
+  ran(install(home, "--tool", "codex", "--vm"));
+  assert.deepEqual(snapshot(home), before);
+  assert.match(install(home, "--tool", "codex", "--vm", "--dry-run").stdout, /^Nothing to do\.$/m);
+});
+
+test("AGC-R6: in a home with the VM profile, an install without --vm stops with nothing changed", () => {
+  const home = freshHome("profile-kept-vm");
+  ran(install(home, "--tool", "claude", "--vm"));
+  const before = snapshot(home);
+  for (const tool of ["claude", "codex", "vibe"]) {
+    const result = install(home, "--tool", tool);
+    assert.notEqual(result.status, 0, tool);
+    assert.match(result.stderr, /--vm/);
+  }
+  assert.deepEqual(snapshot(home), before);
+});
+
+test("AGC-R6: with --vm, Codex's next steps don't send the user to a suggestion file", () => {
+  const result = install(freshHome("codex-steps-vm"), "--tool", "codex", "--vm");
+  ran(result);
+  assert.doesNotMatch(result.stdout, /agent-workflow-suggested/);
 });

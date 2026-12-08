@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { vmClaudeSettings, vmInstructions } from "../lib/install-plan.mjs";
+import { kitTomlPresent, vmClaudeSettings, vmInstructions } from "../lib/install-plan.mjs";
 
 const KIT = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (...parts) => readFileSync(join(KIT, ...parts), "utf8");
@@ -72,4 +72,51 @@ test("AGC-R6: Claude Code's VM settings drop ask, the read restriction and plugi
 test("AGC-R6: the read restriction is dropped wherever it sits (top level or under permissions)", () => {
   const vm = vmClaudeSettings({ blockReadsOutsideWorkingDirectories: true, permissions: { blockReadsOutsideWorkingDirectories: true, ask: ["Bash(x)"], deny: ["Read(.env)"] } });
   assert.deepEqual(vm, { permissions: { deny: ["Read(.env)"] } });
+});
+
+// --- Review round 1 (risk and correctness) ---
+
+test("AGC-R6: the shipped VM text keeps the spec approval for the user, and makes When stuck stop the task, not the run", () => {
+  const stop = section(vmInstructions(read("core", "AGENTS.md"), read("core", "vm", "unattended.md")), "When to stop");
+  assert.match(stop, /spec approval/i);
+  assert.match(stop, /never start a slice of an unapproved spec/i);
+  assert.match(stop, /overrides any instruction elsewhere[^.]*stop/i, "When stuck's 'Stop' is overridden too");
+});
+
+test("AGC-R6: the VM text's commit rule still covers PR descriptions", () => {
+  const commits = section(vmInstructions(read("core", "AGENTS.md"), read("core", "vm", "unattended.md")), "Commits and PRs");
+  assert.match(commits, /Commits and PR descriptions contain only the change itself/);
+});
+
+test("AGC-R6: Windows line endings in either text give the same instructions, with plain line ends", () => {
+  const agents = "# T\n\n## When to stop\nAsk.\n\n## Running git\nPlain.\n";
+  const unattended = "## When to stop\nNever wait.\n";
+  const crlf = (text) => text.replace(/\n/g, "\r\n");
+  const expected = vmInstructions(agents, unattended);
+  assert.equal(vmInstructions(crlf(agents), crlf(unattended)), expected);
+  assert.equal(vmInstructions(`\uFEFF${crlf(agents)}`, unattended), expected);
+  assert.doesNotMatch(expected, /\r/);
+});
+
+test("AGC-R6: a '## ' line inside a code block is not a heading", () => {
+  const agents = "## When to stop\nAsk.\n\n```md\n## Not a heading\n```\nStill this section.\n\n## Running git\nPlain.\n";
+  const vm = vmInstructions(agents, "## When to stop\nNever wait.\n");
+  assert.deepEqual(sections(vm), ["When to stop", "Running git"]);
+  assert.doesNotMatch(vm, /Not a heading|Still this section/);
+  const fenced = vmInstructions("## When to stop\nx\n", "## When to stop\nA.\n\n```\n## Kept as text\n```\n");
+  assert.match(fenced, /```\n## Kept as text\n```/, "a fenced heading in the unattended text is part of its section");
+});
+
+test("AGC-R6: a heading twice in the unattended file is an error, never one silently dropped", () => {
+  assert.throws(() => vmInstructions("## When to stop\nx\n", "## When to stop\nA.\n\n## When to stop\nB.\n"), /twice|When to stop/);
+});
+
+test("AGC-R6: Codex's config.toml is current when its top level has the kit's settings, whatever Codex added after", () => {
+  const kit = "# comment\napproval_policy = \"on-request\"\nsandbox_mode = \"workspace-write\"\n";
+  assert.equal(kitTomlPresent(kit, kit), true);
+  assert.equal(kitTomlPresent(`${kit}\n[projects."/home/agent/repo"]\ntrust_level = "trusted"\n`, kit), true);
+  assert.equal(kitTomlPresent('approval_policy = "on-request"\r\nsandbox_mode = "workspace-write"\r\nmodel = "x"\n', kit), true);
+  assert.equal(kitTomlPresent('approval_policy = "never"\nsandbox_mode = "workspace-write"\n', kit), false);
+  assert.equal(kitTomlPresent('[profiles.a]\napproval_policy = "on-request"\nsandbox_mode = "workspace-write"\n', kit), false, "inside a table is not the top level");
+  assert.equal(kitTomlPresent('approval_policy = "on-request"\nsandbox_mode = "danger-full-access"\nsandbox_mode = "workspace-write"\n', kit), false, "a key set twice is not trusted");
 });
