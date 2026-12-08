@@ -14,7 +14,7 @@ The todo item of 2026-12-08 asks for a limit on unreviewed work, so the director
 ## Decision
 - A roadmap item may start on top of an unmerged item it depends on (stacking), when that item's branch is finished and waiting for review.
 - The work a new task would sit on (the attempts of the unmerged branches below it) stays under a limit, a setting of the director (`stackLimitHours`, default 4 hours). At the limit, the item waits for a merge and the director turns to independent items.
-- Nothing stacks on a spec waiting for approval: its slices wait for its merge.
+- Nothing stacks on a spec waiting for approval: a branch that adds a spec, or changes a spec whose `Status:` header is `draft` on `main`. Its slices wait for its merge. A slice branch that only updates an approved spec (its Slices table) can be a base.
 - The other limits stay: the roadmap is never stopped by the number of unreviewed branches (DIR-D7); inventing new items stops at the unreviewed limit (DIR-R9).
 
 ## Alternatives considered
@@ -24,7 +24,7 @@ The todo item of 2026-12-08 asks for a limit on unreviewed work, so the director
 - **A limit counted from the review documents' estimated review time:** free text written by the model, not readable by a script with confidence.
 
 ## Consequences
-- `design.md` ("Slices") changes with ADR-0016: "the gap with `main` never exceeds half a day of work" is enforced by the director's stack limit; "slices are merged at every meeting" goes.
+- `design.md` ("Slices") changes with ADR-0016: "the gap with `main` never exceeds half a day of work" becomes "bounded: the stack below a new task stays under `stackLimitHours`"; "slices are merged at every meeting" goes.
 - The director's settings gain a key, and DIR-R4's rule for `after` changes (REV-S3). A limit of 0 keeps today's behaviour.
 - A rejected base puts the branches stacked on it back in question, as the design already says; the review report shows each branch's base so the user reviews bases first.
 - `nbs pr`'s batch already opens a stacked branch's PR against its base (PRM-D16).
