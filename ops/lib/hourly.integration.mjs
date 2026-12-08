@@ -114,11 +114,21 @@ test("WS-R5, WS-S3b: with the setting, a pass reads the workspace's mailbox and 
   execFileSync("cp", ["-a", join(config.root, "shop.git"), join(workspaces, "shop-ws", "development-buffer.git")]);
   const state = join(scratch, "state");
   execFileSync("mkdir", ["-p", join(state, "index")]);
-  const moved = { ...config, workspacesRoot: workspaces, projects: [{ name: "shop" }] };
+  // A branch only the workspace's mailbox has, and no paths.root at all: nothing may come from, or go to, the old layout.
+  execFileSync("git", ["--git-dir", join(workspaces, "shop-ws", "development-buffer.git"), "update-ref", "refs/heads/feat/only-in-workspace", "refs/heads/feat/new"]);
+  const noRoot = join(scratch, "no-root");
+  const moved = { ...config, root: noRoot, workspacesRoot: workspaces, projects: [{ name: "shop" }] };
   const factory = { state, hourlyLock: join(state, "hourly.lock"), index: join(state, "index"), toReview: join(state, "index", "to-review.md") };
   lines.length = 0;
   await runPass(moved, { dryRun: false, say, now: new Date("2026-12-03T10:00:00Z"), factory });
   const queue = readFileSync(factory.toReview, "utf8");
-  assert.match(queue, /feat\/new/);
+  assert.match(queue, /feat\/only-in-workspace/);
   assert.equal(existsSync(factory.hourlyLock), false, "the lock is released");
+  assert.equal(existsSync(noRoot), false, "nothing written under paths.root");
+  // A live lock at the state folder's place: the pass stops there, with 0.
+  writeFileSync(factory.hourlyLock, JSON.stringify({ pid: process.pid, started: new Date().toISOString() }));
+  lines.length = 0;
+  assert.equal(await runPass(moved, { dryRun: false, say, now: new Date("2026-12-03T11:00:00Z"), factory }), 0);
+  assert.match(lines.join("\n"), /another pass is running/);
+  rmSync(factory.hourlyLock);
 });

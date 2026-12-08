@@ -254,7 +254,7 @@ test("WS-D13 (review): with workspaces.root and no pool yet, install-host define
   const plan = planInstallHost(moved, { ...installed(), libvirtPool: missing });
   assert.equal(plan.actions.some((action) => ["definePool", "startPool", "autostartPool"].includes(action.type)), false);
   assert.match(plan.notes.join("\n"), /nbs.*nobody-and-sons-instance\/images/);
-  assert.deepEqual(planInstallHost({ ...moved, libvirtPool: "scald" }, installed()).actions, [], "an existing pool the host names is kept as before");
+  assert.deepEqual(planInstallHost({ ...moved, libvirtPool: "scald" }, installed()).actions.filter((action) => /Pool$/.test(action.type)), [], "an existing pool the host names is kept as before");
   assert.ok(types(planInstallHost({ ...config, libvirtPool: "nbs" }, { ...installed(), libvirtPool: missing })).includes("definePool"), "without the setting, as before");
 });
 
@@ -267,6 +267,20 @@ test("WS-R5, WS-S3b: with the setting, install-host makes the factory's state fo
     ["/var/lib/factory/state/index", "factory", "factory", 0o750],
   ]);
   assert.equal(plan.actions.some((action) => typeof action.path === "string" && action.path.startsWith(config.root)), false);
-  assert.equal(plan.stops.some((stop) => stop.includes("paths.root")), false, "paths.root is not checked with the setting");
+  // Facts that make today's paths.root check stop (its parent missing): with the setting, nothing stops.
+  const noRoot = { ...fresh(), paths: {} };
+  assert.ok(planInstallHost(config, noRoot).stops.some((stop) => stop.includes("paths.root")), "without the setting it stops");
+  assert.equal(planInstallHost(moved, noRoot).stops.some((stop) => stop.includes("paths.root")), false, "paths.root is not checked with the setting");
   assert.deepEqual(planInstallHost(config, fresh()).actions.filter((action) => action.path?.startsWith?.("/var/lib/factory/state")), [], "without the setting, as before");
+});
+
+test("WS-R5, WS-S3b: with the setting, a second run finds the state folders and plans nothing for them", () => {
+  const moved = { ...config, workspacesRoot: "/home/me/work" };
+  const state = { exists: true, kind: "dir", owner: "factory", group: "factory", mode: 0o750 };
+  const facts = installed();
+  const paths = { ...facts.paths, "/var/lib/factory/state": state, "/var/lib/factory/state/index": state };
+  for (const path of Object.keys(paths)) if (path.startsWith(config.root)) delete paths[path];
+  const plan = planInstallHost(moved, { ...facts, paths });
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(plan.actions.filter((action) => action.type === "createDir" || action.type === "fixOwnerMode"), []);
 });

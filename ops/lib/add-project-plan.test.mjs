@@ -330,3 +330,13 @@ test("WS-S2b: with the setting, main is fetched into the mailbox, never into the
   const plan = planAddProject(moved, shop, { ...facts, paths: { ...facts.paths, "/etc/nbs/tokens/shop-project": token, "/etc/nbs/tokens/shop-backup": token } });
   assert.deepEqual(plan.actions.filter((action) => action.type === "fetchMain"), [{ type: "fetchMain", repo: mailbox }]);
 });
+
+test("WS-D10, WS-S3b: with the setting, the factory counts as installed by its account and its state folder, not paths.root", () => {
+  const facts = freshMoved();
+  const withoutRoot = Object.fromEntries(Object.entries(facts.paths).filter(([path]) => !path.startsWith(config.root)));
+  const state = { exists: true, kind: "dir", owner: "factory", group: "factory", mode: 0o750 };
+  const installedHere = planAddProject(moved, shop, { ...facts, paths: { ...withoutRoot, "/var/lib/factory/state": state } });
+  assert.equal(installedHere.stops.some((stop) => stop.includes("not installed")), false);
+  const noState = planAddProject(moved, shop, { ...facts, paths: { ...facts.paths, "/var/lib/factory/state": { exists: false } } });
+  assert.ok(noState.stops.some((stop) => stop.includes("not installed")));
+});
