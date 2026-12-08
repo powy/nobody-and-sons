@@ -297,6 +297,7 @@ test("WS-R8, WS-S2c: on an SELinux-enforcing host, an unlabelled VM folder stops
   // The folder doesn't exist yet: made first, so the rule's label applies to it (restorecon fails on a missing path).
   assert.ok(stop.indexOf("mkdir -m 755 /home/me/work/shop-ws/shop-vm-development") < stop.indexOf("semanage"));
   assert.ok(stop.indexOf("mkdir -m 755") >= 0);
+  assert.ok(stop.indexOf("semanage") < stop.indexOf("restorecon"));
   const there = planCreateVm(moved, { ...movedFacts, vmFolder: { exists: true, kind: "dir", owner: "me", mode: 0o755 }, selinux: { enforcing: true, labelled: false } }, stamp);
   assert.deepEqual(there.actions, []);
   assert.doesNotMatch(there.stops.join("\n"), /mkdir/);

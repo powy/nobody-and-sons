@@ -1,6 +1,6 @@
 // Pure core of ops/create-vm.mjs (VM-R1–R3): from the config, the observed host and a UTC stamp,
 // the plan that creates one project VM. The shell observes, applies, and talks to libvirt.
-import { BASE_IMAGE_FILE, vmFiles } from "./layout.mjs";
+import { BASE_IMAGE_FILE, usesWorkspaces, vmFiles, workspacePaths } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
 import { vmMetaData, vmUserData } from "./vm-content.mjs";
 
@@ -151,6 +151,38 @@ const trafficFilterStop = (observed) => {
 const filterNote = (name, hostAddress) =>
   `${name} has no ${TRAFFIC_FILTER} filter learning its address from DHCP (VM-R13): ${VIRSH} edit ${name}, put <filterref filter='${TRAFFIC_FILTER}'><parameter name='CTRL_IP_LEARNING' value='dhcp'/><parameter name='DHCPSERVER' value='${hostAddress}'/></filterref> inside its <interface>, then shut the VM down and start it again (a reboot from inside keeps the old interface; ${FILTER_TOOLS.join(" and ")} must be installed, or it won't start)`;
 
+const OTHERS_PASS = 0o001;
+
+// WS-R8, WS-D11: with workspaces.root, the VM's folder (the user's, open to qemu) and its own dir pool. An existing
+// pool is never redefined (as HOST-R14).
+const planVmPlace = (folder, poolName, facts) => {
+  const observed = facts.vmFolder ?? { exists: false };
+  const pool = facts.vmPool ?? { exists: false };
+  const stops = [
+    ...(observed.unreadable ? [`${folder} can't be read`] : []),
+    ...(observed.exists && observed.kind !== "dir" ? [`${folder} is not a folder (a link?): move it away, then run again`] : []),
+    ...(observed.exists && observed.kind === "dir" && observed.owner !== facts.user ? [`${folder} belongs to ${observed.owner}, not to you (${facts.user}): fix it by hand`] : []),
+    ...(observed.exists && observed.kind === "dir" && observed.owner === facts.user && !(observed.mode & OTHERS_PASS) ? [`${folder} is closed to others (libvirt's qemu reads the disk there): chmod 755 ${folder}`] : []),
+    ...(pool.error ? [`libvirt pool ${poolName} can't be read: ${pool.error}`] : []),
+    ...(pool.exists && !["running", "inactive"].includes(pool.state) ? [`libvirt pool ${poolName} is ${pool.state ?? "in an unknown state"}: see virsh pool-info ${poolName}, then run again`] : []),
+    ...(pool.exists && !pool.persistent ? [`libvirt pool ${poolName} is transient (gone at the next restart): remove it so create-vm defines it`] : []),
+    ...(pool.exists && pool.target !== folder ? [`libvirt pool ${poolName} is on ${pool.target ?? "an unknown folder"}, not ${folder}: remove it by hand (virsh pool-undefine), then run again`] : []),
+    ...(facts.selinux?.enforcing && !facts.selinux.labelled
+      ? [
+          `SELinux is enforcing and ${folder} is not labelled for VM disks: run${observed.exists ? "" : ` mkdir -m 755 ${folder};`} sudo semanage fcontext -a -t virt_image_t '${folder}(/.*)?'; sudo restorecon -R ${folder}; then create-vm again`,
+        ]
+      : []),
+  ];
+  if (stops.length) return { ...emptyPlan(), stops };
+  const actions = [
+    ...(observed.exists ? [] : [{ type: "createVmFolder", path: folder, mode: 0o755 }]),
+    ...(pool.exists ? [] : [{ type: "definePool", name: poolName, target: folder }]),
+    ...(pool.exists && pool.state === "running" ? [] : [{ type: "startPool", name: poolName }]),
+    ...(pool.exists && pool.autostart ? [] : [{ type: "autostartPool", name: poolName }]),
+  ];
+  return { ...emptyPlan(), actions };
+};
+
 /**
  * The plan that creates one project VM (pure). An existing VM is never recreated (VM-R1).
  * @param {object} config parsed config (ops/lib/config.mjs)
@@ -166,7 +198,8 @@ export const planCreateVm = (config, facts, stamp) => {
   const imagePath = facts.image ?? (newest ? `${facts.pool.path}/${newest}` : null);
   const stops = planChecks(config, project, facts, imagePath);
   if (stops.length) return { ...emptyPlan(), stops };
-  const paths = vmPaths(facts.pool.path, project.name);
+  const moved = usesWorkspaces(config) ? workspacePaths(config, project.name) : null;
+  const paths = vmPaths(moved ? moved.vmFolder : facts.pool.path, project.name);
   const { vcpus, memoryGiB, diskGiB } = project.vm;
   if (facts.domainExists)
     return {
@@ -179,12 +212,15 @@ export const planCreateVm = (config, facts, stamp) => {
     };
   const filterChecks = filterStops(facts);
   if (filterChecks.length) return { ...emptyPlan(), stops: filterChecks };
+  const place = moved ? planVmPlace(moved.vmFolder, moved.vmPool, facts) : emptyPlan();
+  if (place.stops.length) return place;
   if (facts.diskExists) return { ...emptyPlan(), stops: [`${paths.disk} exists but no VM uses it: move it away by hand (it may hold work) and run again`] };
   // VM-D5: create-vm logs into the new VM without a terminal, so it can't ask for a passphrase.
   if (facts.userKeyUsable === false) return { ...emptyPlan(), stops: [`your SSH key ${facts.userPublicKeyPath.replace(/\.pub$/, "")} can't be used without a terminal: load it with ssh-add (VM-D5)`] };
   return {
     ...emptyPlan(),
     actions: [
+      ...place.actions,
       { type: "createOverlay", backing: imagePath, path: paths.disk, sizeGiB: diskGiB },
       {
         type: "writeSeed",
