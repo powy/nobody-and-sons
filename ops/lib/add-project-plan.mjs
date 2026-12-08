@@ -112,7 +112,7 @@ const credentialNotes = (config, project, bareRepo, facts) => [
   ...(facts.paths[TOKENS_DIR]?.exists || facts.paths[TOKENS_DIR]?.unreadable
     ? [`${TOKENS_DIR} is no longer used (ADR-0015): revoke its tokens on GitHub first (Settings → Developer settings → Fine-grained tokens), then: sudo rm -r ${TOKENS_DIR}`]
     : []),
-  `If your own clone has a remote to the factory's repo (named factory, from an earlier add-project), remove it: git remote remove factory; and remove its trust from your global config: git config --global --fixed-value --unset-all safe.directory ${bareRepo} (it exits 5 when the entry was never added: nothing to do) (ADR-0015: your git never reads the factory's repo; nbs pr brings the branches)`,
+  `If your own clone has a remote to the factory's repo (named factory, from an earlier add-project), remove it: git remote remove factory; and remove its trust from your global config: git config --global --fixed-value --unset-all safe.directory ${bareRepo} (it exits 5 when the entry was never added: nothing to do) (ADR-0015: your git should never read the factory's repo; nbs pr brings the branches)`,
 ];
 
 // WS-R3, WS-D10: the workspace and worktrees/ are the user's, named by the workspaces' root they made.

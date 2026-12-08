@@ -142,10 +142,10 @@ export const baseImageDecision = (noBaseImage, dryRun, poolError) => {
  */
 export const mainDecision = (project, { workspaces, hasMain, dryRun }) => {
   if (hasMain === true || dryRun) return { run: true };
+  if (hasMain === null)
+    return { run: false, stop: `the factory's repo of ${project} can't be read, so it is unknown whether main is in it: log in again if install-host has just added you to group factory, then run this again` };
   if (!workspaces)
     return { run: false, stop: `the factory's repo of ${project} has no main, and only nbs pr brings it in, which needs workspaces.root (ADR-0015): move this host to the workspaces first, then run this again` };
-  if (hasMain === null)
-    return { run: false, stop: `the mailbox of ${project} can't be read, so it is unknown whether main is in it: log in again if install-host has just added you to group factory, then run this again` };
   return { run: false, stop: `the mailbox of ${project} has no main yet (ADR-0015: it comes in through you): clone the project at its checkout if not done, run nbs pr ${project} --sync, then run this again` };
 };
 
