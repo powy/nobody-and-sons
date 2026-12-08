@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_SETTINGS, parseSettings } from "./settings.mjs";
+import { claudeFlags } from "./settings.mjs";
 
 test("DIR-R1: no settings file takes every default", () => {
   assert.deepEqual(parseSettings(undefined), { ok: true, settings: DEFAULT_SETTINGS });
@@ -12,6 +13,10 @@ test("DIR-R1: no settings file takes every default", () => {
     taskHours: 3,
     maxAttempts: 2,
     checkCommand: null,
+    directorModel: "opus",
+    directorEffort: "medium",
+    taskModel: "sonnet",
+    taskEffort: "medium",
   });
 });
 
@@ -87,4 +92,25 @@ test("DIR-R11 (S2a): taskHours, maxAttempts and checkCommand, with their default
     assert.match(result.error, new RegExp(key));
   }
   assert.equal(parseSettings(JSON.stringify({ checkCommand: null })).settings.checkCommand, null);
+});
+
+test("AGC-R9: each role's model and effort, defaults Opus medium for the director, Sonnet medium for tasks (AGC-Q5)", () => {
+  const { settings } = parseSettings(JSON.stringify({ directorModel: "fable", directorEffort: "high", taskModel: "claude-sonnet-5-5", taskEffort: "low" }));
+  assert.deepEqual([settings.directorModel, settings.directorEffort, settings.taskModel, settings.taskEffort], ["fable", "high", "claude-sonnet-5-5", "low"]);
+  for (const effort of ["low", "medium", "high", "xhigh", "max"]) assert.equal(parseSettings(JSON.stringify({ taskEffort: effort })).ok, true, effort);
+  assert.equal(parseSettings(JSON.stringify({ directorModel: "claude-opus-5-5[1m]" })).ok, true, "a full name, with its context suffix");
+});
+
+test("AGC-R9: a model or effort the claude command line could misread is refused, naming the key (DIR-D9)", () => {
+  for (const [key, value] of [["directorModel", ""], ["directorModel", "opus; rm -rf ~"], ["directorModel", "-p"], ["taskModel", "son net"], ["taskModel", 3], ["directorEffort", "huge"], ["taskEffort", "Medium"], ["taskEffort", null]]) {
+    const result = parseSettings(JSON.stringify({ [key]: value }));
+    assert.equal(result.ok, false, `${key}: ${value}`);
+    assert.match(result.error, new RegExp(key));
+  }
+});
+
+test("AGC-R9: claudeFlags gives --model and --effort for a role, in that order", () => {
+  assert.deepEqual(claudeFlags(DEFAULT_SETTINGS, "director"), ["--model", "opus", "--effort", "medium"]);
+  assert.deepEqual(claudeFlags(DEFAULT_SETTINGS, "task"), ["--model", "sonnet", "--effort", "medium"]);
+  assert.throws(() => claudeFlags(DEFAULT_SETTINGS, "reviewer"), /role/);
 });
