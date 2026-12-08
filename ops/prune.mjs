@@ -22,7 +22,10 @@ import { planPrune } from "./lib/prune-images-plan.mjs";
 import { planRemovedVms } from "./lib/prune-removed-plan.mjs";
 import { writeReport } from "./lib/prune-state.mjs";
 import { parsePoolPath } from "./lib/base-image-plan.mjs";
-import { virsh } from "./lib/libvirt.mjs";
+import { LIBVIRT_URI, tool } from "./lib/libvirt.mjs";
+
+// PRN-S3 review: every libvirt read of prune is timed: a stuck libvirtd stops its target, never the run or the lock.
+const virshRead = (...args) => tool("virsh", ["--connect", LIBVIRT_URI, ...args], { timeoutMs: 120_000 });
 
 const USAGE = `Usage: node ops/prune.mjs [--host <name>] [--dry-run] [--only ${TARGETS.join("|")}]`;
 
@@ -43,7 +46,7 @@ const notReadable = (reason) => ({ stops: [reason], actions: [], notes: [], free
 const baseImages = (config, forbiddenDirs) => {
   let poolPath;
   try {
-    poolPath = parsePoolPath(virsh("pool-dumpxml", config.libvirtPool));
+    poolPath = parsePoolPath(virshRead("pool-dumpxml", config.libvirtPool));
   } catch (error) {
     return { target: "base-images", plan: notReadable(`libvirt pool ${config.libvirtPool}: ${firstLine(error)}`), allowedDirs: [], forbiddenDirs };
   }
@@ -72,7 +75,7 @@ const uiRuns = (config, forbiddenDirs) => {
 const removedVms = (config, forbiddenDirs) => {
   let poolPath;
   try {
-    poolPath = parsePoolPath(virsh("pool-dumpxml", config.libvirtPool));
+    poolPath = parsePoolPath(virshRead("pool-dumpxml", config.libvirtPool));
   } catch (error) {
     return { target: "removed-vms", plan: notReadable(`libvirt pool ${config.libvirtPool}: ${firstLine(error)}`), allowedDirs: [], forbiddenDirs };
   }
@@ -83,7 +86,7 @@ const removedVms = (config, forbiddenDirs) => {
     // Nothing to remove: no folder is allowed (PRN-R10), so any removal would be refused; the pool is only observed.
     return { target: "removed-vms", plan, allowedDirs: [], observedDirs: [folder], forbiddenDirs };
   } catch (error) {
-    return { target: "removed-vms", plan: notReadable(`cannot read the pool folder ${folder}: ${firstLine(error)}`), allowedDirs: [], forbiddenDirs };
+    return { target: "removed-vms", plan: notReadable(`cannot read the pool folder ${folder}: ${firstLine(error)}`), allowedDirs: [], observedDirs: [folder], forbiddenDirs };
   }
 };
 
