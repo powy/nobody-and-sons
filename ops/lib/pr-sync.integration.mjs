@@ -1,0 +1,132 @@
+// Integration test of nbs pr --sync (PRM-S2, PRM-R3, R9, R10) on scratch repos: GitHub stood in for by a local bare
+// `origin`, ADR-0015's take-main wrapper by a call to takeMain as the current user (tests can't use sudo).
+// Prerequisites: git on the PATH. Run: node --test "ops/**/*.integration.mjs"
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { checkoutPath, workspacePaths } from "./layout.mjs";
+import { takeMain } from "./bundle-wrappers-io.mjs";
+import { runSync } from "./pr-sync-io.mjs";
+
+let scratch;
+let config;
+let count = 0;
+const cleanEnv = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_")));
+const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t.invalid", ...args], { cwd, encoding: "utf8", env: cleanEnv() }).trim();
+const maybeRef = (gitDir, name) => {
+  try {
+    return git(scratch, `--git-dir=${gitDir}`, "rev-parse", "--verify", "--quiet", name);
+  } catch {
+    return null;
+  }
+};
+
+before(() => {
+  scratch = mkdtempSync(join(tmpdir(), "nbs-sync-"));
+  config = { hostName: "box", root: join(scratch, "old"), workspacesRoot: join(scratch, "work"), libvirtPool: "scald", projects: Array.from({ length: 16 }, (_, i) => ({ name: `p${i}` })) };
+});
+after(() => rmSync(scratch, { recursive: true, force: true }));
+
+/** origin (GitHub) with main two commits ahead of the mailbox's; the user's checkout cloned before the second. */
+const fresh = ({ emptyMailbox = false } = {}) => {
+  const project = `p${count++}`;
+  const paths = workspacePaths(config, project);
+  const checkout = checkoutPath(config, project);
+  const origin = join(scratch, `origin-${project}.git`);
+  for (const folder of [paths.userDrop, paths.factoryDrop]) mkdirSync(folder, { recursive: true });
+  const seed = join(scratch, `seed-${project}`);
+  mkdirSync(seed);
+  git(seed, "init", "-q", "-b", "main");
+  git(seed, "commit", "-q", "--allow-empty", "-m", "chore: first");
+  git(scratch, "clone", "-q", "--bare", seed, origin);
+  if (emptyMailbox) git(scratch, "init", "-q", "--bare", paths.mailbox);
+  else git(scratch, "clone", "-q", "--bare", seed, paths.mailbox);
+  git(scratch, "clone", "-q", origin, checkout);
+  git(seed, "commit", "-q", "--allow-empty", "-m", "Merge pull request #1 from me/feat/a");
+  git(seed, "push", "-q", origin, "main");
+  const options = { dryRun: false, take: () => takeMain(config, project), say: () => {} };
+  return { project, paths, checkout, origin, seed, options };
+};
+
+test("PRM-R3: GitHub's main comes into the checkout's origin/main, then into the mailbox's main, fast-forward", () => {
+  const p = fresh();
+  const localMain = maybeRef(join(p.checkout, ".git"), "refs/heads/main");
+  const result = runSync(config, p.project, p.options);
+  assert.equal(result.ok, true, result.error);
+  const github = maybeRef(p.origin, "refs/heads/main");
+  assert.equal(maybeRef(join(p.checkout, ".git"), "refs/remotes/origin/main"), github);
+  assert.equal(maybeRef(p.paths.mailbox, "refs/heads/main"), github);
+  assert.equal(maybeRef(join(p.checkout, ".git"), "refs/heads/main"), localMain, "the user's own main is not touched");
+  assert.equal(runSync(config, p.project, p.options).ok, true, "a second run: already up to date");
+});
+
+test("PRM-R3: a new project's first main: the empty mailbox gets GitHub's main", () => {
+  const p = fresh({ emptyMailbox: true });
+  assert.equal(runSync(config, p.project, p.options).ok, true);
+  assert.equal(maybeRef(p.paths.mailbox, "refs/heads/main"), maybeRef(p.origin, "refs/heads/main"));
+});
+
+test("PRM-R3, ADR-0015: main.bundle holds only origin/main, is a regular file readable by group factory, not by others", () => {
+  const p = fresh();
+  assert.equal(runSync(config, p.project, p.options).ok, true);
+  assert.deepEqual(git(scratch, "bundle", "list-heads", p.paths.mainBundle).split("\n").map((line) => line.split(" ")[1]), ["refs/remotes/origin/main"]);
+  const mode = statSync(p.paths.mainBundle).mode & 0o777;
+  assert.equal(mode, 0o640);
+});
+
+test("PRM-R3: a mailbox main GitHub doesn't have: factory's take refuses it, the error is said, nothing else changes", () => {
+  const p = fresh();
+  const tip = git(scratch, `--git-dir=${p.paths.mailbox}`, "commit-tree", "-p", "HEAD", "-m", "local only", git(scratch, `--git-dir=${p.paths.mailbox}`, "rev-parse", "HEAD^{tree}"));
+  git(scratch, `--git-dir=${p.paths.mailbox}`, "update-ref", "refs/heads/main", tip);
+  const result = runSync(config, p.project, p.options);
+  assert.equal(result.ok, false);
+  assert.match(result.error, /fast-forward/);
+  assert.equal(maybeRef(p.paths.mailbox, "refs/heads/main"), tip);
+});
+
+test("PRM-R3: the take failing (sudo refused) stops with its error", () => {
+  const p = fresh();
+  const result = runSync(config, p.project, { ...p.options, take: () => ({ ok: false, error: "sudo: 3 incorrect password attempts" }) });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /incorrect password/);
+});
+
+test("PRM-R3: no checkout, no origin, or no workspaces stops before factory is asked", () => {
+  const p = fresh();
+  let asked = 0;
+  const options = { ...p.options, take: () => ((asked += 1), { ok: true }) };
+  git(p.checkout, "remote", "remove", "origin");
+  assert.match(runSync(config, p.project, options).error, /origin/);
+  rmSync(p.checkout, { recursive: true });
+  assert.match(runSync(config, p.project, options).error, /checkout/);
+  assert.match(runSync({ ...config, workspacesRoot: undefined }, p.project, options).error, /workspaces/);
+  assert.equal(asked, 0);
+});
+
+test("PRM-R9: the dry run changes nothing: no fetch, no bundle, no take", () => {
+  const p = fresh();
+  let asked = false;
+  const said = [];
+  const before = maybeRef(join(p.checkout, ".git"), "refs/remotes/origin/main");
+  const result = runSync(config, p.project, { dryRun: true, take: () => ((asked = true), { ok: true }), say: (line) => said.push(line) });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(asked, false);
+  assert.equal(existsSync(p.paths.mainBundle), false);
+  assert.equal(maybeRef(join(p.checkout, ".git"), "refs/remotes/origin/main"), before);
+  assert.match(said.join("\n"), /nbs-take-main/);
+});
+
+test("PRM-R3: the take is printed before it runs", () => {
+  const p = fresh();
+  const said = [];
+  let printedBefore = false;
+  const take = () => {
+    printedBefore = said.some((line) => line.includes("nbs-take-main"));
+    return takeMain(config, p.project);
+  };
+  assert.equal(runSync(config, p.project, { ...p.options, take, say: (line) => said.push(line) }).ok, true);
+  assert.equal(printedBefore, true);
+});
