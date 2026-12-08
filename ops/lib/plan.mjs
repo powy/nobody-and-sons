@@ -4,6 +4,9 @@
 // - actions: what the shell applies, in order; each has a `type` and its parameters (see describeAction);
 // - notes: what the user should know or do by hand.
 
+/** SELinux's file-context rule for a folder and all below it: the path's regex characters escaped (WS-S4 review). */
+export const fcontextSpec = (path) => `${path.replace(/[.\\+*?^$()[\]{}|]/g, "\\$&")}(/.*)?`;
+
 /** UTC stamp to the second, naming one run's files (pull-vm-logs' history folder VM-D9, provision-vm's log). */
 export const runStamp = (date) => date.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
 
@@ -72,7 +75,7 @@ export const describeAction = (action) => {
     case "appendLine":
       return `add ${action.line} to ${action.path}`;
     case "labelFolder":
-      return `label ${action.path} for VM disks (SELinux): semanage fcontext -a -t ${action.seType} '${action.path}(/.*)?'; restorecon -R ${action.path}`;
+      return `label ${action.path} for VM disks (SELinux): semanage fcontext -a -t ${action.seType} '${fcontextSpec(action.path)}'; restorecon -R ${action.path}`;
     case "definePool":
       return `define libvirt pool ${action.name}: virsh pool-define-as ${action.name} dir --target ${action.target}`;
     case "startPool":

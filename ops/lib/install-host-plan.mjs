@@ -207,6 +207,11 @@ const planPoolStep = (config, poolFacts) => {
   }
   if (images === null) return planLibvirtPool(config.libvirtPool, poolFacts);
   if (!poolFacts?.virsh || poolFacts.pool?.error) return planLibvirtPool(config.libvirtPool, poolFacts, images);
+  // A pool found elsewhere: nothing is done in the instance folder, so its checks don't apply (S4 review).
+  if (poolFacts.pool?.exists && poolFacts.pool.target !== images) return planLibvirtPool(config.libvirtPool, poolFacts, images);
+  if (poolFacts.pool?.exists && poolFacts.folder?.exists === false) {
+    return { ...emptyPlan(), stops: [`libvirt pool ${config.libvirtPool} is defined on ${images}, which is missing: recreate the folder (root:libvirt 2775) or undefine the pool (virsh pool-undefine ${config.libvirtPool}), then run again`] };
+  }
   // WS-R6: root acts in the user's instance folder only once its chain can be trusted; qemu must pass through it.
   const chain = poolFacts.chain ?? {};
   const trust = [
@@ -220,8 +225,7 @@ const planPoolStep = (config, poolFacts) => {
     return { ...emptyPlan(), notes: [`the instance folder ${instanceFolder(config)} doesn't exist: create it (yours, 755), then run install-host again to make the pool ${config.libvirtPool} in its images/`] };
   }
   const plan = planLibvirtPool(config.libvirtPool, poolFacts, images);
-  // WS-R8: only images/ is labelled; a pool found elsewhere is the user's to label.
-  if (plan.stops.length || (poolFacts.pool?.exists && poolFacts.pool.target !== images)) return plan;
+  if (plan.stops.length) return plan;
   const selinux = selinuxNeeds(images, poolFacts);
   if (selinux.stops.length) return { ...emptyPlan(), stops: selinux.stops };
   if (!selinux.label) return plan;

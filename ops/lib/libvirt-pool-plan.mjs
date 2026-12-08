@@ -2,6 +2,7 @@
 // and what was observed, the plan that defines, starts and autostarts a missing pool. Run by install-host for the
 // config's pool and by ops/libvirt-pool.mjs alone.
 import { parseArgs } from "node:util";
+import { usesWorkspaces } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
 
 /** HOST-D8: libvirt's images folder (labelled for VM disks on SELinux hosts), one folder of its own per pool. */
@@ -101,3 +102,10 @@ const planExistingPool = (name, pool, path) => {
     notes: elsewhere,
   };
 };
+
+/**
+ * WS-D13 (S4 review): with workspaces.root the pool is the instance's, made by install-host in images/ after checking
+ * the instance folder; run alone this step would put it in libvirt's folder. The refusal, or null.
+ */
+export const poolScriptRefusal = (config) =>
+  usesWorkspaces(config) ? "with workspaces.root the pool is the instance's: run sudo node ops/install-host.mjs, which makes it in the instance folder's images/ (a pool the host names is never made)" : null;
