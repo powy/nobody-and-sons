@@ -216,8 +216,7 @@ const commitLeftovers = (checkout, task, result) => {
  * DIR-R8 (S2a part), DIR-Q6: a done branch checked (checkCommand) and pushed: the result as it stands then. A failed
  * check fails the attempt; a refused push blocks the task, the gate's answer in its question.
  */
-const deliver = (paths, task, settings, judged) => {
-  const checkout = paths.checkout;
+const deliver = (paths, task, settings, judged, checkout = paths.checkout) => {
   // The check and the push are of the task's branch, whatever the session left checked out.
   if (git(checkout, "branch", "--show-current").out !== task.branch) mustGit(checkout, "switch", "-q", task.branch);
   const review = reviewProblem(checkout, task);
@@ -257,8 +256,11 @@ const settleRunning = (paths, task, settings, { now, stopRequested, dryRun }) =>
     return task;
   }
   if (alive) interrupt(attempt);
-  commitLeftovers(paths.checkout, task, judged.result);
-  const result = judged.result === "done" ? deliver(paths, task, settings, judged) : judged;
+  // S6: an attempt in a worktree ends there.
+  const checkout = attempt.checkout ?? paths.checkout;
+  commitLeftovers(checkout, task, judged.result);
+  const result = judged.result === "done" ? deliver(paths, task, settings, judged, checkout) : judged;
+  if (attempt.checkout) removeWorktree(paths.checkout, attempt.checkout);
   const ended = endAttempt(task, { now: new Date(), ...result }, settings.maxAttempts);
   writeTask(paths.tasks, ended);
   commitFolder(paths.folder, `director: ${task.id} ${result.result}${result.reason ? `: ${result.reason}` : ""}`.slice(0, 200));
@@ -319,14 +321,53 @@ const switchBranch = (checkout, branch) => {
   return result.status === 0 ? null : `can't switch to ${branch}: ${result.err}`;
 };
 
+/** DIR-D21: a worktree whose attempt ended, removed when clean (its work is on its branch); otherwise kept, said. */
+const removeWorktree = (checkout, worktree) => {
+  const removed = git(checkout, "worktree", "remove", worktree);
+  if (removed.status !== 0) console.log(`the worktree ${worktree} is kept: ${removed.err}`);
+};
+
+/**
+ * DIR-R6, DIR-D21: a worktree of the checkout for the item, on its branch (local, else the mailbox's, else new from
+ * the mailbox's main): { checkout } or { problem }. A worktree left there is removed first, when clean.
+ */
+const prepareWorktree = (paths, item) => {
+  const checkout = paths.checkout;
+  const path = join(paths.worktrees, item.id);
+  const fetch = git(checkout, "fetch", "-q", "origin");
+  if (fetch.status !== 0) return { problem: `can't fetch the mailbox: ${fetch.err || "timed out"}` };
+  git(checkout, "worktree", "prune");
+  if (existsSync(path)) {
+    const status = git(path, "status", "--porcelain");
+    if (status.status !== 0) return { problem: `${path} is in the way and isn't a worktree of ${checkout}: nothing starts until it is moved` };
+    if (status.out) return { problem: `${path} has uncommitted changes: nothing starts until they are committed or put away` };
+    const removed = git(checkout, "worktree", "remove", path);
+    if (removed.status !== 0) return { problem: `can't remove the earlier worktree ${path}: ${removed.err}` };
+  }
+  // A branch checked out in the checkout (an earlier run at 1) can't have a worktree: the checkout leaves it.
+  if (git(checkout, "branch", "--show-current").out === item.branch) {
+    if (git(checkout, "status", "--porcelain").out) return { problem: `${item.branch} is checked out in ${checkout} with uncommitted changes: nothing starts until they are committed or put away` };
+    const detached = git(checkout, "switch", "-q", "--detach");
+    if (detached.status !== 0) return { problem: `can't detach ${checkout} from ${item.branch}: ${detached.err}` };
+  }
+  mkdirSync(paths.worktrees, { recursive: true });
+  const exists = (ref) => git(checkout, "rev-parse", "-q", "--verify", ref).status === 0;
+  const branch = item.branch;
+  const args = exists(`refs/heads/${branch}`) ? [path, branch] : exists(`refs/remotes/origin/${branch}`) ? ["--track", "-b", branch, path, `origin/${branch}`] : ["--no-track", "-b", branch, path, "origin/main"];
+  const added = git(checkout, "worktree", "add", "-q", ...args);
+  return added.status === 0 ? { checkout: path } : { problem: `can't make a worktree for ${branch}: ${added.err}` };
+};
+
 /** DIR-R3: one headless session for the item, detached, its output in the sessions folder. */
 const startSession = (paths, project, item, tasks, settings) => {
-  const problem = switchBranch(paths.checkout, item.branch);
-  if (problem) {
-    console.log(`${item.id}: ${problem}`);
+  // S6: above one task at once, each in its own worktree; at one, in the checkout as before.
+  const place = settings.maxConcurrentTasks > 1 ? prepareWorktree(paths, item) : { problem: switchBranch(paths.checkout, item.branch), inCheckout: true };
+  if (place.problem) {
+    console.log(`${item.id}: ${place.problem}`);
     return;
   }
-  const main = mergeMain(paths.checkout, item.branch);
+  const checkout = place.inCheckout ? paths.checkout : place.checkout;
+  const main = mergeMain(checkout, item.branch);
   if (main.problem) {
     console.log(`${item.id}: ${main.problem}`);
     return;
@@ -341,7 +382,7 @@ const startSession = (paths, project, item, tasks, settings) => {
   if (existsSync(outcomePath)) renameSync(outcomePath, `${outcomePath}.${stamp(now)}`);
   const output = openSync(join(paths.sessions, session), "a");
   const child = spawn("claude", ["-p", prompt(project, item, tasks[item.id], outcomePath, main.conflict), "--output-format", "stream-json", "--verbose"], {
-    cwd: paths.checkout,
+    cwd: checkout,
     detached: true,
     stdio: ["ignore", output, output],
     env: { ...process.env, DIRECTOR_TASK: item.id, DIRECTOR_BRANCH: item.branch, DIRECTOR_OUTCOME: outcomePath },
@@ -355,10 +396,10 @@ const startSession = (paths, project, item, tasks, settings) => {
   }
   // S2a runs by hand: a long-lived loop leaves each ended session a zombie until it exits (reaped by S2b's service).
   child.unref();
-  const task = startAttempt(tasks[item.id], item, { now, session, pid: child.pid, identity: identityOf(child.pid) });
+  const task = startAttempt(tasks[item.id], item, { now, session, pid: child.pid, identity: identityOf(child.pid), checkout: place.inCheckout ? undefined : checkout });
   writeTask(paths.tasks, task);
   commitFolder(paths.folder, `director: start ${item.id} (attempt ${task.attempts.length})`);
-  console.log(`${item.id}: started attempt ${task.attempts.length} on ${item.branch} (session ${session})`);
+  console.log(`${item.id}: started attempt ${task.attempts.length} on ${item.branch}${place.inCheckout ? "" : ` in ${checkout}`} (session ${session})`);
 };
 
 // ---- DIR-S4: filling the roadmap ----
@@ -557,15 +598,20 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
     return { state: "stopped", settings };
   }
   // A step that ends an attempt (or a fill) starts nothing: the next step does. A running fill holds the roadmap.
-  if (settled.length > 0 || fill?.running || fill?.endedNow) return { state: "running", settings };
-  if (!parsedSettings.ok) return { state: "idle", settings };
-  if (!roadmap.ok) return { state: "idle", settings };
-  return { state: nextStep(paths, project, dryRun, roadmap, tasks, settings), settings };
+  const running = settled.filter((task) => task.state === "running");
+  if (settled.length > running.length || fill?.running || fill?.endedNow) return { state: "running", settings };
+  if (!parsedSettings.ok || !roadmap.ok) return { state: running.length ? "running" : "idle", settings };
+  // DIR-R6: one more task while fewer than the maximum run.
+  if (running.length >= settings.maxConcurrentTasks) return { state: "running", settings };
+  const started = nextStep(paths, project, dryRun, roadmap, tasks, settings, running);
+  return { state: running.length ? "running" : started, settings };
 };
 
 /** The rest of a step: the next item started, if the roadmap, the quota gate and the checkout allow it. */
-const nextStep = (paths, project, dryRun, roadmap, tasks, settings) => {
-  const next = nextItem(roadmap.items, readTasks(paths.tasks), mergedTasks(paths.checkout, tasks, dryRun));
+const nextStep = (paths, project, dryRun, roadmap, tasks, settings, running = []) => {
+  // DIR-R6: the areas of the running tasks, from their items as the roadmap says now (an item gone: everything).
+  const busy = running.map((task) => roadmap.items.find((item) => item.id === task.id)?.areas ?? []);
+  const next = nextItem(roadmap.items, readTasks(paths.tasks), mergedTasks(paths.checkout, tasks, dryRun), busy);
   if (next.kind === "stop") {
     console.log(`stop item next${next.reason ? `: ${next.reason}` : ""}: nothing starts until it is removed from the roadmap`);
     return "idle";
@@ -635,6 +681,7 @@ const main = async (args) => {
     folder,
     tasks: join(folder, "tasks"),
     fill: join(folder, "fill"),
+    worktrees: join(home, `${project}-tasks`),
     fillWork: join(home, ".cache", "nbs-director", project, "fill-work"),
     checkout: join(home, project),
     sessions: join(home, ".agent-workflow", "logs", project, "director", "sessions"),
