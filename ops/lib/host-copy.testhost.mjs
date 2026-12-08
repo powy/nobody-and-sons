@@ -340,9 +340,9 @@ const imageUpToDate = (image) => {
   if (image === null) return false;
   const manifest = JSON.parse(readFileSync(join(poolPath, image.replace(/\.qcow2$/, ".json")), "utf8"));
   const commit = manifest.repo?.commit;
-  // Commit to commit: what the image records (IMG-R14), against HEAD; and the dotfiles' commit (DEV-D9).
-  const dotfiles = spawnSync("git", ["rev-parse", "HEAD"], { cwd: config.dotfilesSource, encoding: "utf8" }).stdout.trim();
-  return Boolean(commit) && manifest.dotfiles?.commit === dotfiles && spawnSync("git", ["diff", "--quiet", commit, "HEAD", "--", ...IMAGE_SOURCES], { cwd: REPO }).status === 0;
+  // Commit to commit: what the image records (IMG-R14), against HEAD; and the kit tree's digest (AGC-R7).
+  const kitTree = spawnSync("git", ["rev-parse", "HEAD:kit/agent-setup"], { cwd: REPO, encoding: "utf8" }).stdout.trim();
+  return Boolean(commit) && manifest.kit?.tree === kitTree && spawnSync("git", ["diff", "--quiet", commit, "HEAD", "--", ...IMAGE_SOURCES], { cwd: REPO }).status === 0;
 };
 
 step("DEV-R7, DEV-Q7: the copy has a base image of the current image code: built when there is none, reused otherwise", async () => {
@@ -370,6 +370,27 @@ step("DEV-R7: create-vm creates the test project's VM from the newest base image
   const authorized = inTestVm("cat ~/.ssh/authorized_keys").stdout;
   assert.ok(authorized.includes(keyOf(`${USER_KEY}.pub`)));
   if (existsSync(PUSH_KEY)) assert.ok(!authorized.includes(keyOf(PUSH_KEY)));
+});
+
+step("AGC-R7, R11, R5, R13: the test VM has the factory's tools on its login PATH, the kit installed with --vm, no dotfiles", () => {
+  const login = (command) => inTestVm(`bash -lc ${JSON.stringify(command)}`);
+  const versions = login("claude --version && codex --version && mise --version && uv --version");
+  assert.equal(versions.status, 0, versions.stderr);
+  assert.match(versions.stdout, new RegExp(config.codex.version.replace(/\./g, "\\.")));
+  assert.match(versions.stdout, new RegExp(config.uv.version.replace(/\./g, "\\.")));
+  // No dotfiles state: chezmoi never ran.
+  assert.equal(inTestVm("test ! -e ~/.local/share/chezmoi && test ! -e ~/.config/chezmoi && ! command -v chezmoi").status, 0, "chezmoi state in the test VM");
+  // The kit is installed as the VM profile: a dry run of each tool plans nothing.
+  for (const tool of ["claude", "codex"]) {
+    const dryRun = login(`node /opt/nbs/kit/install.mjs --tool ${tool} --vm --dry-run`);
+    assert.match(dryRun.stdout, /^Nothing to do\.$/m, `${tool}: ${dryRun.stdout}${dryRun.stderr}`);
+  }
+  assert.match(inTestVm("cat ~/.agent-workflow/AGENTS.md").stdout, /You work unattended in a factory VM/);
+  // AGC-R5: no effort level forced anywhere.
+  assert.equal(login('test -z "${CLAUDE_CODE_EFFORT_LEVEL+set}" && ! grep -q CLAUDE_CODE_EFFORT_LEVEL /etc/claude-code/managed-settings.json ~/.claude/settings.json').status, 0, "CLAUDE_CODE_EFFORT_LEVEL is set");
+  // AGC-R13: the pinned Claude Code offers the flags the director passes.
+  const help = login("claude --help").stdout;
+  for (const flag of ["--model", "--effort"]) assert.ok(help.includes(flag), `claude --help: no ${flag}`);
 });
 
 step("VM-R13: the test VM's interface carries clean-traffic: its own address reaches the host, a forged one doesn't", () => {

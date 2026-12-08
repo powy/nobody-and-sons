@@ -2,14 +2,17 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { BUILD_UNIT, CHEZMOI_DATA, VM_LAYER, DOTFILES_PENDING, FAILURE_MARKER, MANAGED_SETTINGS, PACKAGES, SUCCESS_MARKER, buildMetaData, buildUserData, guestBuildScript } from "./base-image-content.mjs";
+import { AGENT_APT_TOOLS, AGENT_PROFILE, BUILD_UNIT, KIT_DIR, VM_LAYER, FAILURE_MARKER, MANAGED_SETTINGS, PACKAGES, SUCCESS_MARKER, buildMetaData, buildUserData, guestBuildScript } from "./base-image-content.mjs";
 
 const inputs = {
   arch: "x64",
   node: { version: "24.23.0", sha256: { "linux-x64": "a".repeat(64) } },
   claudeCode: { version: "2.1.330", sha256: { "linux-x64": "b".repeat(64) } },
   ccusage: { version: "20.1.2" },
-  chezmoi: { version: "2.74.2", sha256: { amd64: "e".repeat(64) } },
+  mise: { version: "2026.12.5", sha256: { "linux-x64": "f".repeat(64) } },
+  codex: { version: "0.174.0", sha256: { "linux-x64": "1".repeat(64) } },
+  uv: { version: "0.13.13" },
+  kitTree: "0123456789abcdef0123456789abcdef01234567",
 };
 const script = guestBuildScript(inputs);
 
@@ -23,7 +26,7 @@ test("IMG-R5: the guest script stops at the first error and reports on the statu
   assert.match(script, new RegExp(`report "${FAILURE_MARKER} exit`));
   assert.match(script, /systemctl poweroff --no-block/);
   assert.match(script, /^\[ -b "\$STATUS_DISK" \]$/m, "a missing status disk fails the build at once");
-  assert.match(script, new RegExp(`report "${SUCCESS_MARKER} node=24.23.0 claude-code=2.1.330 ccusage=20.1.2 chezmoi=2.74.2`));
+  assert.match(script, new RegExp(`report "${SUCCESS_MARKER} node=24.23.0 claude-code=2.1.330 ccusage=20.1.2 mise=2026.12.5 codex=0.174.0 uv=0.13.13 kit=0123456789abcdef0123456789abcdef01234567`));
   assert.match(script, /^STATUS_DISK=\/dev\/disk\/by-id\/virtio-nbs-status$/m);
   assert.match(script, /dd of="\$STATUS_DISK" conv=notrunc/, "the result is also written on the status disk (IMG-D1)");
   assert.ok(script.lastIndexOf(SUCCESS_MARKER) > script.indexOf("cloud-init clean"), "success is reported after the cleanup");
@@ -51,7 +54,6 @@ test("IMG-R6: ccusage and the venv are installed for the agent, never globally",
   assert.match(script, /claude --version \| grep -F 2.1.330/, "the installed Claude Code is the pinned version");
   assert.match(script, /npm install --no-fund --no-audit --ignore-scripts --prefix ~\/.local\/share\/nbs\/ccusage ccusage@20\.1\.2/);
   assert.doesNotMatch(script, /npm install (-g|--global)/);
-  assert.doesNotMatch(script, /install\.mjs --tool claude/, "the agent configuration comes from the dotfiles (IMG-Q6)");
   assert.match(script, /python3 -m venv ~\/.agent-workflow\/venv/);
 });
 
@@ -83,34 +85,13 @@ test("IMG-Q4: the agent gets sudo without a password, checked by visudo", () => 
   assert.match(script, /^visudo -cf \/etc\/sudoers\.d\/90-nbs-agent$/m);
 });
 
-test("IMG-R10: chezmoi is downloaded at the pinned version and checked", () => {
-  assert.match(script, /chezmoi\/releases\/download\/v2\.74\.2\/chezmoi_2\.74\.2_linux_amd64\.tar\.gz/);
-  assert.match(script, new RegExp(`"${"e".repeat(64)}  /tmp/chezmoi.tar.gz" \\| sha256sum --check --strict`));
-  assert.match(script, /^HOME=\/root chezmoi --version \| grep -F 2\.74\.2/m, "chezmoi needs HOME, unset for root in a systemd unit");
-});
-
-test("IMG-R9, R11: the dotfiles are applied as the agent, without prompts, common profile only", () => {
-  assert.equal(CHEZMOI_DATA, "[data]\n    workstation = false\n    desktop = false\n    gaming = false\n    factoryVm = true\n");
-  assert.ok(script.includes(`printf '%s' '${CHEZMOI_DATA}' > /home/agent/.config/chezmoi/chezmoi.toml`), "the answers are written before init, which then asks nothing");
-  assert.match(script, /^tar -xzf \/opt\/nbs\/build\/dotfiles\.tar\.gz -C \/home\/agent\/\.local\/share\/chezmoi --no-same-owner\nchown -R agent:agent \/home\/agent\/\.local$/m, "the archive is root-only: root unpacks, the agent owns the result");
-  assert.match(script, /runuser -u agent -- .*\{ chezmoi init --no-tty <\/dev\/null && chezmoi apply --no-tty <\/dev\/null; \} > ~\/\.local\/share\/nbs\/dotfiles-apply\.log 2>&1/);
-  assert.ok(script.indexOf("chezmoi.toml") < script.indexOf("chezmoi init"));
-  assert.match(script, /tail -n 30 "\$STEP_LOG"/, "a failed apply reports the end of its output");
-  assert.ok(script.indexOf("chezmoi apply") > script.indexOf("claude-code-releases"), "the pinned Claude Code is installed first, so the dotfiles skip it");
-});
-
-test("IMG-R11: tools the dotfiles report as not installed fail the build", () => {
-  assert.equal(DOTFILES_PENDING, "STILL PENDING");
-  assert.match(script, /if grep -qF "STILL PENDING" \/home\/agent\/\.local\/share\/nbs\/dotfiles-apply\.log; then\n  report "NBS-BUILD-FAILED dotfiles: .*\n  exit 1\nfi/);
-});
-
 test("IMG-R12, IMG-R15: the VM's managed settings run Claude Code without permission prompts, unattended", () => {
   assert.deepEqual(JSON.parse(MANAGED_SETTINGS), { permissions: { defaultMode: "bypassPermissions" }, env: { AGENT_WORKFLOW_UNATTENDED: "1" } });
   assert.ok(script.includes(`printf '%s' '${MANAGED_SETTINGS.trim()}' > /etc/claude-code/managed-settings.json`));
 });
 
 test("IMG-R13: the build proves the tools work before reporting success", () => {
-  for (const check of ["codex --version", 'test -z "$(mise ls --missing)"', 'test -z "$(chezmoi diff --exclude=scripts)"', 'node -e "process.exit(require(process.argv[1]).permissions?.ask?.length ? 1 : 0)" ~/.claude/settings.json']) assert.ok(script.includes(check), check);
+  for (const check of ["codex --version", 'test -z "$(mise ls --missing)"', 'node -e "process.exit(require(process.argv[1]).permissions?.ask?.length ? 1 : 0)" ~/.claude/settings.json']) assert.ok(script.includes(check), check);
   assert.ok(script.indexOf("mise ls --missing") < script.lastIndexOf(SUCCESS_MARKER));
 });
 
@@ -131,12 +112,12 @@ test("IMG-R14: the factory's VM layer is the director skill and its launcher, bo
   for (const file of VM_LAYER) assert.ok(existsSync(new URL(`../../${file.source}`, import.meta.url)), file.source);
 });
 
-test("IMG-R14: each layer file is written from its content, root-owned with its mode, after the dotfiles are applied", () => {
+test("IMG-R14: each layer file is written from its content, root-owned with its mode, after the kit is installed", () => {
   execFileSync("bash", ["-n"], { input: layerScript });
-  const applied = layerScript.indexOf("chezmoi apply");
+  const applied = layerScript.lastIndexOf("install.mjs --tool");
   for (const file of layerInputs.vmLayer) {
     const write = layerScript.indexOf(`printf '%s' '${file.base64}' | base64 -d > ${file.target}`);
-    assert.ok(write > applied, `${file.target} written after chezmoi apply`);
+    assert.ok(write > applied, `${file.target} written after install.mjs --vm`);
     assert.ok(layerScript.includes(`chown root:root ${file.target}`), `${file.target} owned by root`);
     assert.ok(layerScript.includes(`chmod ${file.mode} ${file.target}`), `${file.target} mode ${file.mode}`);
   }
@@ -159,17 +140,6 @@ test("IMG-R14: folders the build creates in the agent's home stay the agent's; o
   assert.ok(layerScript.includes("test -s /usr/local/bin/nbs-director"), "every file is checked for content");
 });
 
-test("IMG-R15: after the dotfiles (checked fully applied first), the build removes the read restriction from the agent's settings", async () => {
-  const { removeBlockReadsCommand } = await import("./vm-claude-settings.mjs");
-  const removal = script.indexOf(removeBlockReadsCommand("/home/agent/.claude/settings.json"));
-  assert.ok(removal > script.indexOf("chezmoi apply --no-tty"), "after the dotfiles");
-  assert.ok(script.indexOf('test -z "$(chezmoi diff --exclude=scripts)"') > script.indexOf("chezmoi apply --no-tty"));
-  assert.ok(script.indexOf('test -z "$(chezmoi diff --exclude=scripts)"') < removal, "the dotfiles' check sees them as applied, before the factory's change");
-  // As the agent, never root: the file stays the agent's.
-  const line = script.split("\n").find((candidate) => candidate.includes(removeBlockReadsCommand("/home/agent/.claude/settings.json")));
-  assert.match(line, /^runuser -u agent -- env HOME=\/home\/agent /);
-});
-
 test("IMG-R15: the build checks the factory's settings before reporting success, and reports env-guard's unattended answer", async () => {
   const { GUARD_CHECK_COMMAND } = await import("./vm-claude-settings.mjs");
   const success = script.lastIndexOf(SUCCESS_MARKER);
@@ -186,11 +156,11 @@ test("IMG-R15: the build checks the factory's settings before reporting success,
   assert.match(script.slice(success), /env-guard-unattended=\$\(cat \/home\/agent\/\.local\/share\/nbs\/env-guard-unattended\.txt\)/);
 });
 
-test("IMG-R19 (user, 2026-12-08): the image trusts all of /home/agent, as agent, after the dotfiles, and checks it before success", async () => {
-  const { removeBlockReadsCommand, trustHomeCommand, trustHomeCheckCommand } = await import("./vm-claude-settings.mjs");
+test("IMG-R19 (user, 2026-12-08): the image trusts all of /home/agent, as agent, after the kit, and checks it before success", async () => {
+  const { trustHomeCommand, trustHomeCheckCommand } = await import("./vm-claude-settings.mjs");
   const write = script.indexOf(trustHomeCommand("/home/agent"));
   assert.ok(write > 0, "the trust is written");
-  assert.ok(write > script.indexOf(removeBlockReadsCommand("/home/agent/.claude/settings.json")), "after the dotfiles and their check");
+  assert.ok(write > script.lastIndexOf("install.mjs --tool"), "after the kit's install");
   const line = script.split("\n").find((candidate) => candidate.includes(trustHomeCommand("/home/agent")));
   assert.match(line, /^runuser -u agent -- env HOME=\/home\/agent /, "as the agent: the file stays the agent's");
   const success = script.lastIndexOf(SUCCESS_MARKER);
@@ -209,4 +179,86 @@ test("IMG-R7, IMG-R19: no Claude identity is left in the image's ~/.claude.json"
   assert.ok(at > script.indexOf(trustHomeCommand("/home/agent")), "after the trust is written");
   assert.match(check + script.slice(at + check.length, success), /FAILURE|exit 1/, "a found identity fails the build");
   assert.ok(at < success);
+});
+
+// --- AGC-S3: the factory's configuration, not the dotfiles (docs/specs/AGC-vm-agent-config.md) ---
+
+const agentLine = (needle) => script.split("\n").find((line) => line.includes(needle) && !line.trimStart().startsWith("#")) ?? "";
+
+test("AGC-R7: no dotfiles: nothing of chezmoi in the build or the user-data", () => {
+  assert.doesNotMatch(script, /chezmoi|dotfiles/i);
+  assert.doesNotMatch(buildUserData(script, "S0lU"), /chezmoi|dotfiles/i);
+});
+
+test("AGC-R7: the agents' CLI tools come from apt, from the factory's list; no gh, no shell niceties", () => {
+  assert.deepEqual(AGENT_APT_TOOLS, ["git", "tmux", "ripgrep", "fd-find", "jq", "curl", "wget", "rsync", "zip", "unzip", "7zip", "tree", "shellcheck", "shfmt", "entr", "lsof", "dnsutils", "openssh-client"]);
+  for (const name of AGENT_APT_TOOLS) assert.ok(PACKAGES.includes(name), name);
+  for (const left of ["gh", "starship", "atuin", "zoxide", "eza", "yazi", "lazygit", "fastfetch", "btop", "dust", "neovim"]) assert.ok(!PACKAGES.includes(left), left);
+});
+
+test("AGC-R7: mise is a pinned release binary, checked, for every account; uv comes through mise at its pin", () => {
+  assert.match(script, /jdx\/mise\/releases\/download\/v2026\.12\.5\/mise-v2026\.12\.5-linux-x64\.tar\.gz/);
+  assert.match(script, new RegExp(`"${"f".repeat(64)}  /tmp/mise.tar.gz" \\| sha256sum --check --strict`));
+  assert.match(script, /^install -m 755 \/tmp\/mise\/mise\/bin\/mise \/usr\/local\/bin\/mise$/m);
+  assert.match(script, /mise --version \| grep -F 2026\.12\.5/);
+  assert.match(agentLine("mise use --global uv@0.13.13"), /^runuser -u agent -- /, "uv for the agent, at its pin");
+});
+
+test("AGC-R7: Codex is a pinned release binary in the agent's ~/.local/bin, checked; never a global npm install", () => {
+  assert.match(script, /openai\/codex\/releases\/download\/rust-v0\.174\.0\/codex-x86_64-unknown-linux-musl\.tar\.gz/);
+  const line = agentLine("codex-x86_64-unknown-linux-musl.tar.gz");
+  assert.match(line, /^runuser -u agent -- /);
+  assert.ok(line.includes(`"${"1".repeat(64)}  $HOME/.local/share/nbs/codex.tar.gz" | sha256sum --check --strict`), line);
+  assert.match(line, /install -m 755 [^;]*codex-x86_64-unknown-linux-musl ~\/\.local\/bin\/codex/);
+  assert.match(line, /~\/\.local\/bin\/codex --version \| grep -F 0\.174\.0/);
+  assert.doesNotMatch(script, /npm install (-g|--global)/);
+});
+
+test("AGC-R7: the kit tree is unpacked root-owned, then installed as the agent with --vm for Claude Code and Codex, and a second run plans nothing", () => {
+  assert.equal(KIT_DIR, "/opt/nbs/kit");
+  assert.match(script, /^tar -xzf \/opt\/nbs\/build\/kit\.tar\.gz -C \/opt\/nbs\/kit --no-same-owner$/m);
+  assert.match(script, /^chmod -R u=rwX,go=rX \/opt\/nbs\/kit$/m, "readable by the agent, written only by root");
+  for (const tool of ["claude", "codex"]) {
+    const install = agentLine(`node /opt/nbs/kit/install.mjs --tool ${tool} --vm`);
+    assert.match(install, /^runuser -u agent -- /, tool);
+    assert.ok(script.includes(`node /opt/nbs/kit/install.mjs --tool ${tool} --vm --dry-run | grep -qx 'Nothing to do.'`), `${tool}: a second run plans nothing`);
+  }
+  assert.ok(script.indexOf("install.mjs --tool claude --vm") > script.indexOf("claude-code-releases"), "Claude Code is installed first");
+  assert.ok(script.indexOf("install.mjs --tool claude --vm") < script.indexOf("/etc/claude-code/managed-settings.json"));
+});
+
+test("AGC-R7: the user-data carries the kit tree's archive, root-only", () => {
+  const userData = buildUserData(script, "S0lU");
+  assert.match(userData, /- path: \/opt\/nbs\/build\/kit\.tar\.gz\n\s+permissions: "0600"\n\s+encoding: b64\n\s+content: S0lU\n/);
+});
+
+test("AGC-R11: the login shell finds the agents' tools: ~/.local/bin and mise's shims, from /etc/profile.d/nbs-agent.sh", () => {
+  assert.match(AGENT_PROFILE, /^export PATH="\$HOME\/\.local\/bin:\$PATH"$/m);
+  assert.match(AGENT_PROFILE, /mise activate bash --shims/);
+  execFileSync("bash", ["-n"], { input: AGENT_PROFILE });
+  assert.ok(script.includes("> /etc/profile.d/nbs-agent.sh"), "written by the build");
+  const check = "runuser -l agent -c 'claude --version && codex --version && mise --version && uv --version'";
+  assert.ok(script.includes(check), "checked through a login shell");
+  assert.ok(script.indexOf(check) < script.lastIndexOf(SUCCESS_MARKER));
+});
+
+test("AGC-R5: the build fails if CLAUDE_CODE_EFFORT_LEVEL is set in the managed settings, the agent's settings or its login environment", () => {
+  const success = script.lastIndexOf(SUCCESS_MARKER);
+  for (const check of [
+    "! grep -q CLAUDE_CODE_EFFORT_LEVEL /etc/claude-code/managed-settings.json /home/agent/.claude/settings.json",
+    `runuser -l agent -c 'test -z "\${CLAUDE_CODE_EFFORT_LEVEL+set}"'`,
+  ]) {
+    assert.ok(script.includes(check), check);
+    assert.ok(script.indexOf(check) < success, check);
+  }
+  assert.doesNotMatch(MANAGED_SETTINGS, /CLAUDE_CODE_EFFORT_LEVEL/);
+});
+
+test("AGC-R13: the build fails if the pinned Claude Code doesn't offer --model and --effort", () => {
+  const success = script.lastIndexOf(SUCCESS_MARKER);
+  for (const flag of ["--model", "--effort"]) {
+    const check = `runuser -l agent -c 'claude --help' | grep -q -e '${flag}'`;
+    assert.ok(script.includes(check), check);
+    assert.ok(script.indexOf(check) < success);
+  }
 });

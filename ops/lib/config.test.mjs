@@ -14,6 +14,9 @@ const defaults = {
   claudeCode: { version: "2.1.330", sha256: { "linux-x64": "d".repeat(64) } },
   ccusage: { version: "20.1.2" },
   chezmoi: { version: "2.74.2", sha256: { amd64: "e".repeat(64) } },
+  mise: { version: "2026.12.5", sha256: { "linux-x64": "f".repeat(64) } },
+  codex: { version: "0.174.0", sha256: { "linux-x64": "1".repeat(64) } },
+  uv: { version: "0.13.13" },
   libvirt: { pool: "default" },
   vm: { vcpus: 4, memoryGiB: 4, diskGiB: 40 },
   prune: { baseImages: { keepNewest: 1, buildFreeGiB: 14 } },
@@ -41,6 +44,9 @@ test("HOST-R2: an empty host file keeps every default", () => {
       ccusage: { version: "20.1.2" },
       chezmoi: { version: "2.74.2", sha256: { amd64: "e".repeat(64) } },
       dotfilesSource: null,
+      mise: { version: "2026.12.5", sha256: { "linux-x64": "f".repeat(64) } },
+      codex: { version: "0.174.0", sha256: { "linux-x64": "1".repeat(64) } },
+      uv: { version: "0.13.13" },
       libvirtPool: "default",
       vm: { vcpus: 4, memoryGiB: 4, diskGiB: 40 },
       prune: { baseImages: { keepNewest: 1, buildFreeGiB: 14 } },
@@ -216,4 +222,22 @@ test("PRN-R1: a keep count below 1, a limit that is not a whole number, or an un
 test("PRN-R1: the shipped defaults keep one image beyond those in use and ask 14 GiB for a build", () => {
   const shipped = JSON.parse(readFileSync(new URL("../../config/defaults.json", import.meta.url), "utf8"));
   assert.deepEqual(shipped.prune, { baseImages: { keepNewest: 1, buildFreeGiB: 14 } });
+});
+
+// --- AGC-S3, AGC-Q9 ---
+
+test("AGC-Q9: mise and Codex are pinned by version and checksum per platform, uv by version", () => {
+  const result = parse({ mise: { version: "latest", sha256: { amd64: "f".repeat(64) } }, codex: { version: "0.174", sha256: { "linux-x64": "nope" } }, uv: { version: "" } });
+  assert.deepEqual(result.errors.map((error) => error.key).sort(), ["codex.sha256.linux-x64", "codex.version", "mise.sha256.amd64", "mise.version", "uv.version"]);
+});
+
+test("AGC-Q9: the shipped defaults pin mise, Codex and uv", async () => {
+  const shipped = JSON.parse(readFileSync(fileURLToPath(new URL("../../config/defaults.json", import.meta.url)), "utf8"));
+  assert.equal(shipped.mise.version, "2026.12.5");
+  assert.equal(shipped.codex.version, "0.174.0");
+  assert.equal(shipped.uv.version, "0.13.13");
+  for (const platform of ["linux-x64", "linux-arm64"]) {
+    assert.match(shipped.mise.sha256[platform], /^[0-9a-f]{64}$/, `mise ${platform}`);
+    assert.match(shipped.codex.sha256[platform], /^[0-9a-f]{64}$/, `codex ${platform}`);
+  }
 });
