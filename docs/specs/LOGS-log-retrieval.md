@@ -74,7 +74,7 @@ Feature flag: none (LOGS-D4).
 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| LOGS-S1 | `ops/archive-report.mjs`: what `history/` holds and how much of it is redundant | LOGS-R11 | usable alone: read-only, writes nothing | | | todo |
+| LOGS-S1 | `ops/archive-report.mjs`: what `history/` holds and how much of it is redundant | LOGS-R11 | usable alone: read-only, writes nothing | | | done (`feat/logs-archive-report`) |
 | LOGS-S2 | The staging and promotion code (pure decision, file I/O, lock), not yet called | LOGS-R1–R7, R8 (lock), R13 | usable alone: nothing calls it | | | parked (LOGS-Q1) |
 | LOGS-S3 | The hourly pass and `pull-vm-logs` copy through staging and promotion, and report per module; the documentation of LOGS-R12 in the same PR | LOGS-R4, R5, R8, R9, R10, R12, R13 | the behaviour change; reverted by a code revert (format (a)). Before a revert, wait for a pass that leaves `incoming/` empty (the previous code doesn't promote it); `incoming/` is never deleted, a leftover in it stays until a pass of this code promotes it | | | parked (LOGS-Q1, LOGS-Q7) |
 | ~~LOGS-S4~~ | ~~Documentation~~ (removed: folded into S3, so `main` never describes `history/` the old way after S3) | | | | | removed |
