@@ -237,122 +237,20 @@ test("VM-R13: whether a domain's XML has the filter on an interface", () => {
   assert.equal(parseDomainFilter(xml("<filterref filter='clean-traffic'><parameter name='CTRL_IP_LEARNING' value='dhcp'/><parameter name='DHCPSERVER' value='192.168.122.9'/></filterref>"), "192.168.122.1"), false);
 });
 
-// ---- WS-S2c: with workspaces.root set, the VM lives in its workspace, in its own pool (WS-R3, WS-R8) ----
+// ---- WS-D13 (by: user, 2026-12-08): with workspaces.root set, the VM's files go to the instance pool, as today ----
 const moved = { ...config, root: "/srv/nbs", workspacesRoot: "/home/me/work" };
-const vmFolder = "/home/me/work/shop-ws/shop-vm-development";
-const movedFacts = {
-  ...facts,
-  user: "me",
-  workspace: { exists: true, kind: "dir", owner: "me", mode: 0o755 },
-  leftovers: [],
-  vmFolder: { exists: false },
-  vmPool: { exists: false },
-  selinux: { enforcing: false, labelled: false },
-};
 
-test("WS-R8, WS-S2c: a missing VM folder and pool are made (the user's folder, 755; a dir pool nbs-vm-<project>, started and autostarted), then the VM in it", () => {
-  const plan = planCreateVm(moved, movedFacts, stamp);
+test("WS-D13: with the setting, create-vm only uses the pool: no folder or pool made, the VM's files in the pool's folder", () => {
+  const plan = planCreateVm(moved, facts, stamp);
+  const today = planCreateVm(config, facts, stamp);
   assert.deepEqual(plan.stops, []);
-  assert.deepEqual(plan.actions.slice(0, 4), [
-    { type: "createVmFolder", path: vmFolder, mode: 0o755 },
-    { type: "definePool", name: "nbs-vm-shop", target: vmFolder },
-    { type: "startPool", name: "nbs-vm-shop" },
-    { type: "autostartPool", name: "nbs-vm-shop" },
-  ]);
-  assert.deepEqual(types(plan).slice(4), ["createOverlay", "writeSeed", "defineVm", "waitForVm"]);
-  // The base image still comes from the images' pool (WS-S4 moves it).
-  assert.deepEqual(plan.actions[4], { type: "createOverlay", backing: "/vm/nbs-base-20261201T1656Z.qcow2", path: `${vmFolder}/nbs-shop.qcow2`, sizeGiB: 40 });
-  assert.equal(plan.actions[6].disk, `${vmFolder}/nbs-shop.qcow2`);
-  assert.equal(plan.actions[7].pushKeyFile, `${vmFolder}/nbs-shop.push.pub`);
+  assert.deepEqual(plan.actions.map((action) => action.type), today.actions.map((action) => action.type));
+  assert.equal(plan.actions.some((action) => ["createVmFolder", "definePool", "startPool", "autostartPool"].includes(action.type)), false);
+  assert.ok(plan.actions.some((action) => action.type === "createOverlay" && action.path === "/vm/nbs-shop.qcow2"));
 });
 
-test("WS-R8, WS-S2c: a pool in place, running and autostarted, on its folder, plans only the VM", () => {
-  const ready = { ...movedFacts, vmFolder: { exists: true, kind: "dir", owner: "me", mode: 0o755 }, vmPool: { exists: true, state: "running", persistent: true, autostart: true, target: vmFolder } };
-  assert.deepEqual(types(planCreateVm(moved, ready, stamp)), ["createOverlay", "writeSeed", "defineVm", "waitForVm"]);
-  const stopped = { ...ready, vmPool: { ...ready.vmPool, state: "inactive", autostart: false } };
-  assert.deepEqual(types(planCreateVm(moved, stopped, stamp)).slice(0, 2), ["startPool", "autostartPool"]);
-});
-
-test("WS-R8, WS-S2c: a VM folder that is not the user's, not a folder or closed to others, or a pool elsewhere, transient or unreadable, stops before anything is made", () => {
-  const cases = [
-    [{ vmFolder: { exists: true, kind: "dir", owner: "root", mode: 0o755 } }, /shop-vm-development.*root/],
-    [{ vmFolder: { exists: true, kind: "symlink", owner: "me", mode: 0o777 } }, /shop-vm-development.*not a folder/],
-    [{ vmFolder: { exists: true, kind: "dir", owner: "me", mode: 0o750 } }, /shop-vm-development.*chmod 755/],
-    [{ vmPool: { exists: true, state: "running", persistent: true, autostart: true, target: "/elsewhere" } }, /nbs-vm-shop.*\/elsewhere/],
-    [{ vmPool: { exists: true, state: "running", persistent: false, autostart: false, target: vmFolder } }, /nbs-vm-shop.*transient/],
-    [{ vmPool: { error: "access denied" } }, /nbs-vm-shop.*access denied/],
-    [{ vmPool: { exists: true, state: "degraded", persistent: true, autostart: true, target: vmFolder } }, /nbs-vm-shop.*degraded/],
-  ];
-  for (const [change, reason] of cases) {
-    const plan = planCreateVm(moved, { ...movedFacts, ...change }, stamp);
-    assert.deepEqual(plan.actions, [], String(reason));
-    assert.ok(plan.stops.some((stop) => reason.test(stop)), String(reason));
-  }
-});
-
-test("WS-R8, WS-S2c: on an SELinux-enforcing host, an unlabelled VM folder stops with the root commands to run", () => {
-  const plan = planCreateVm(moved, { ...movedFacts, selinux: { enforcing: true, labelled: false } }, stamp);
+test("WS-D13: with the setting, a missing or unusable pool stops create-vm as without (the instance's setup makes it)", () => {
+  const plan = planCreateVm(moved, { ...facts, pool: { path: null, error: "not found" } }, stamp);
   assert.deepEqual(plan.actions, []);
-  const stop = plan.stops.join("\n");
-  assert.match(stop, /sudo semanage fcontext -a -t virt_image_t '\/home\/me\/work\/shop-ws\/shop-vm-development\(\/\.\*\)\?'/);
-  assert.match(stop, /sudo restorecon -R \/home\/me\/work\/shop-ws\/shop-vm-development/);
-  // The folder doesn't exist yet: made first, so the rule's label applies to it (restorecon fails on a missing path).
-  assert.ok(stop.indexOf("mkdir -m 755 /home/me/work/shop-ws/shop-vm-development") < stop.indexOf("semanage"));
-  assert.ok(stop.indexOf("mkdir -m 755") >= 0);
-  assert.ok(stop.indexOf("semanage") < stop.indexOf("restorecon"));
-  const there = planCreateVm(moved, { ...movedFacts, vmFolder: { exists: true, kind: "dir", owner: "me", mode: 0o755 }, selinux: { enforcing: true, labelled: false } }, stamp);
-  assert.deepEqual(there.actions, []);
-  assert.doesNotMatch(there.stops.join("\n"), /mkdir/);
-  assert.match(there.stops.join("\n"), /sudo restorecon -R \/home\/me\/work\/shop-ws\/shop-vm-development/);
-  assert.deepEqual(planCreateVm(moved, { ...movedFacts, selinux: { enforcing: true, labelled: true } }, stamp).stops, []);
-});
-
-test("WS-R8, WS-S2c: a folder already there and no pool yet: the pool is defined on it, the folder left as it is", () => {
-  const plan = planCreateVm(moved, { ...movedFacts, vmFolder: { exists: true, kind: "dir", owner: "me", mode: 0o755 } }, stamp);
-  assert.deepEqual(types(plan), ["definePool", "startPool", "autostartPool", "createOverlay", "writeSeed", "defineVm", "waitForVm"]);
-});
-
-test("VM-R1, WS-S2c: a disk in the VM folder without its VM stops, as in the old layout", () => {
-  const plan = planCreateVm(moved, { ...movedFacts, vmFolder: { exists: true, kind: "dir", owner: "me", mode: 0o755 }, diskExists: true }, stamp);
-  assert.deepEqual(plan.actions, []);
-  assert.ok(plan.stops.some((stop) => stop.includes(`${vmFolder}/nbs-shop.qcow2`)));
-});
-
-test("WS-R8, WS-S2c: an existing VM is still left alone with the setting (VM-R1): no pool or folder step", () => {
-  const plan = planCreateVm(moved, { ...movedFacts, domainExists: true, domainInfo: { vcpus: 4, memoryMiB: 4096 } }, stamp);
-  assert.deepEqual(plan.actions, []);
-  assert.ok(plan.notes.some((note) => note.includes("never recreated")));
-});
-
-test("WS-R3, WS-S2c: the workspace must be there (add-project), a folder, open to others; the VM folder must not be writable by group or others", () => {
-  const cases = [
-    [{ workspace: { exists: false } }, /shop-ws.*add-project/],
-    [{ workspace: { exists: true, kind: "file", owner: "me", mode: 0o644 } }, /shop-ws.*not a folder/],
-    [{ workspace: { exists: true, kind: "dir", owner: "me", mode: 0o750 } }, /shop-ws.*chmod/],
-    [{ vmFolder: { exists: true, kind: "dir", owner: "me", mode: 0o775 } }, /shop-vm-development.*writable/],
-    [{ vmFolder: { exists: true, kind: "dir", owner: "me", mode: 0o757 } }, /shop-vm-development.*writable/],
-  ];
-  for (const [change, reason] of cases) {
-    const plan = planCreateVm(moved, { ...movedFacts, ...change }, stamp);
-    assert.deepEqual(plan.actions, [], String(reason));
-    assert.ok(plan.stops.some((stop) => reason.test(stop)), String(reason));
-  }
-});
-
-test("WS-S2c: an earlier VM's files left in the folder (seed, push key, known hosts) stop, naming them", () => {
-  const plan = planCreateVm(moved, { ...movedFacts, vmFolder: { exists: true, kind: "dir", owner: "me", mode: 0o755 }, leftovers: [`${vmFolder}/nbs-shop.known_hosts`] }, stamp);
-  assert.deepEqual(plan.actions, []);
-  assert.ok(plan.stops.some((stop) => stop.includes(`${vmFolder}/nbs-shop.known_hosts`)));
-});
-
-test("WS-R8, WS-S2c: a pool on its folder written with a trailing slash is the same folder; SELinux unread stops", () => {
-  const ready = { ...movedFacts, vmFolder: { exists: true, kind: "dir", owner: "me", mode: 0o755 }, vmPool: { exists: true, state: "running", persistent: true, autostart: true, target: `${vmFolder}/` } };
-  assert.deepEqual(planCreateVm(moved, ready, stamp).stops, []);
-  const unread = planCreateVm(moved, { ...movedFacts, selinux: { error: "EACCES" } }, stamp);
-  assert.deepEqual(unread.actions, []);
-  assert.ok(unread.stops.some((stop) => /SELinux.*EACCES/.test(stop)));
-});
-
-test("WS-R9, WS-S2c: without the setting, leftovers are not looked at (today's behaviour)", () => {
-  assert.deepEqual(planCreateVm(config, { ...facts, leftovers: ["/vm/nbs-shop.known_hosts"] }, stamp).stops, []);
+  assert.deepEqual(plan.stops, planCreateVm(config, { ...facts, pool: { path: null, error: "not found" } }, stamp).stops);
 });
