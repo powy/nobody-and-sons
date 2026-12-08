@@ -66,6 +66,7 @@ case "$mode" in
   silent) ;;
   quota) printf '%s\\n' '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","unifiedWindows":{"five_hour":{"utilization":1,"resetsAt":'$(($(date +%s) + 3600))',"status":"rejected"}}}}'; exit 1;;
   sleep) trap 'echo interrupted >> "$HOME/interrupted"; exit 130' INT; echo half > "half-$DIRECTOR_TASK.txt"; while :; do sleep 1; done;;
+  merge-half) git merge -q origin/main >/dev/null 2>&1; echo half-merged >> "$HOME/interrupted";;
   dirty) echo left > "left-$DIRECTOR_TASK.txt";;
   orphan) node -e 'process.on("SIGINT", () => { require("fs").appendFileSync(process.env.HOME + "/interrupted", "child\\n"); process.exit(130); }); setInterval(() => {}, 1000);' &
           echo $! > "$HOME/child.pid";;
@@ -779,4 +780,158 @@ test("DIR-R15, DIR-D19: a stop item next, keepGoing on: no fill", () => {
   const result = step(home);
   assert.match(result.stdout, /stop item next/);
   assert.equal(fillCount(home), 0);
+});
+
+// DIR-S5: main follows (DIR-R10, DIR-D20).
+/** A clone of the mailbox in home/<name>, to play the user (or an earlier session) pushing to it. */
+const otherClone = (home, name) => {
+  const other = join(home, name);
+  git(home, "clone", "-q", join(home, "mailbox.git"), name);
+  git(other, "config", "user.name", "u");
+  git(other, "config", "user.email", "u@u.invalid");
+  return other;
+};
+const commitFile = (repo, file, text, message) => {
+  writeFileSync(join(repo, file), text);
+  git(repo, "add", ".");
+  git(repo, "commit", "-qm", message);
+};
+const shop = (home) => join(home, "shop");
+const calls = (home) => readFileSync(join(home, "claude.calls"), "utf8").split("--- end of call ---\n").filter((call) => call.includes("-p\n") && !call.includes("Reply with: ok"));
+
+test("DIR-R10: a branch already in the mailbox, main moved on since: main merged in at start, a merge commit, the branch's work kept", () => {
+  const home = makeHome("main-follows", { roadmap: "- a: First\n", modes: ["sleep"] });
+  const other = otherClone(home, "other");
+  git(other, "switch", "-q", "-c", "feat/a");
+  commitFile(other, "earlier.txt", "earlier work", "feat: earlier work");
+  git(other, "push", "-q", "origin", "feat/a");
+  const earlier = git(other, "rev-parse", "HEAD");
+  git(other, "switch", "-q", "main");
+  commitFile(other, "news.txt", "main moved", "feat: main moved on");
+  git(other, "push", "-q", "origin", "main");
+  const result = step(home);
+  assert.match(result.stdout, /a: main merged into feat\/a/);
+  assert.equal(git(shop(home), "branch", "--show-current"), "feat/a");
+  assert.equal(git(shop(home), "log", "-1", "--format=%s"), "Merge branch 'main' into feat/a");
+  assert.equal(git(shop(home), "log", "-1", "--format=%P").split(" ").length, 2, "a merge commit");
+  git(shop(home), "merge-base", "--is-ancestor", earlier, "HEAD"); // the branch's work kept as it was (git asserts status 0)
+  assert.ok(existsSync(join(shop(home), "news.txt")) && existsSync(join(shop(home), "earlier.txt")));
+  assert.equal(taskState(home, "a").state, "running");
+  assert.doesNotMatch(calls(home).at(-1), /conflicts/, "no conflict, nothing said of one");
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  run(home, "shop");
+});
+
+test("DIR-R10: a branch in the mailbox with no work of its own, main moved on: a fast-forward, said", () => {
+  const home = makeHome("main-ff", { roadmap: "- a: First\n", modes: ["sleep"] });
+  const other = otherClone(home, "other");
+  git(other, "push", "-q", "origin", "main:feat/a");
+  commitFile(other, "news.txt", "main moved", "feat: main moved on");
+  git(other, "push", "-q", "origin", "main");
+  const result = step(home);
+  assert.match(result.stdout, /a: main merged into feat\/a/);
+  assert.equal(git(shop(home), "rev-parse", "HEAD"), git(shop(home), "rev-parse", "origin/main"), "a fast-forward: no merge commit");
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  run(home, "shop");
+});
+
+test("DIR-R10: a retried task gets main as it is at its new attempt", () => {
+  // Attempt 1 leaves work uncommitted: the loop commits it on the branch (DIR-R11); attempt 2 must keep it.
+  const home = makeHome("main-retry", { roadmap: "- a: First\n", modes: ["dirty", "done"] });
+  step(home);
+  settle(home, "a");
+  const wip = git(shop(home), "rev-parse", "feat/a");
+  const other = otherClone(home, "other");
+  commitFile(other, "news.txt", "main moved", "feat: main moved on");
+  git(other, "push", "-q", "origin", "main");
+  assert.equal(settle(home, "a").state, "done");
+  const mailbox = join(home, "mailbox.git");
+  const files = git(mailbox, "ls-tree", "--name-only", "feat/a").split("\n");
+  assert.ok(files.includes("news.txt") && files.includes("left-a.txt"), files.join(", "));
+  git(mailbox, "merge-base", "--is-ancestor", wip, "feat/a"); // the earlier attempt's work kept (git asserts status 0)
+  assert.match(git(mailbox, "log", "--format=%s", "feat/a"), /^Merge branch 'main' into feat\/a$/m);
+});
+
+test("DIR-R10: a new branch starts from the mailbox's main: nothing to merge, nothing said", () => {
+  const home = makeHome("main-new", { roadmap: "- a: First\n", modes: ["sleep"] });
+  const result = step(home);
+  assert.doesNotMatch(result.stdout, /main merged/);
+  assert.equal(git(shop(home), "rev-parse", "HEAD"), git(shop(home), "rev-parse", "origin/main"));
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  run(home, "shop");
+});
+
+test("DIR-D20: main conflicting with the branch: the merge aborted, the session starts on its branch as it was, told to merge main first", () => {
+  const home = makeHome("main-conflict", { roadmap: "- a: First\n", modes: ["sleep"] });
+  const other = otherClone(home, "other");
+  git(other, "switch", "-q", "-c", "feat/a");
+  commitFile(other, "README.md", "the branch's readme\n", "feat: branch readme");
+  git(other, "push", "-q", "origin", "feat/a");
+  const tip = git(other, "rev-parse", "HEAD");
+  git(other, "switch", "-q", "main");
+  commitFile(other, "README.md", "main's readme\n", "docs: main readme");
+  git(other, "push", "-q", "origin", "main");
+  const result = step(home);
+  assert.match(result.stdout, /a: main conflicts with feat\/a/);
+  assert.equal(git(shop(home), "rev-parse", "HEAD"), tip, "the branch as it was");
+  assert.equal(git(shop(home), "status", "--porcelain", "--untracked-files=no"), "", "no merge left half done");
+  assert.equal(existsSync(join(shop(home), ".git", "MERGE_HEAD")), false);
+  assert.equal(taskState(home, "a").state, "running");
+  const call = calls(home).at(-1);
+  assert.match(call, /conflicts/);
+  assert.match(call, /merge origin\/main/);
+  assert.match(call, /never a rebase/);
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  run(home, "shop");
+});
+
+test("DIR-R10: a merge failing for another reason: said, the merge aborted, the task not started", () => {
+  const home = makeHome("main-fail", { roadmap: "- a: First\n", modes: ["sleep"] });
+  const other = otherClone(home, "other");
+  git(other, "switch", "-q", "-c", "feat/a");
+  commitFile(other, "earlier.txt", "earlier work", "feat: earlier work");
+  git(other, "push", "-q", "origin", "feat/a");
+  const earlier = git(other, "rev-parse", "HEAD");
+  git(other, "switch", "-q", "main");
+  commitFile(other, "news.txt", "main moved", "feat: main moved on");
+  git(other, "push", "-q", "origin", "main");
+  // No identity for the merge commit, and none guessed: git refuses to commit it.
+  git(shop(home), "config", "--unset", "user.name");
+  git(shop(home), "config", "--unset", "user.email");
+  git(shop(home), "config", "user.useConfigOnly", "true");
+  const bare = Object.fromEntries(Object.entries(gitEnv).filter(([key]) => !/^(GIT_AUTHOR|GIT_COMMITTER|GIT_CONFIG|XDG_CONFIG_HOME$|EMAIL$)/.test(key)));
+  const result = spawnSync(process.execPath, [loop, "--once", "shop"], { encoding: "utf8", timeout: 60_000, env: { ...bare, HOME: home, PATH: `${join(home, "bin")}:${process.env.PATH}`, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+  assert.match(result.stdout, /a: can't merge main into feat\/a/);
+  assert.equal(taskState(home, "a"), undefined, "not started");
+  assert.equal(sessionCount(home), 0);
+  assert.equal(git(shop(home), "rev-parse", "feat/a"), earlier, "the branch as it was");
+  assert.equal(git(shop(home), "status", "--porcelain"), "", "nothing left half merged");
+});
+
+test("DIR-S5 (review): a session leaving main's merge with conflicts unresolved: aborted, never committed; the retry is told again", () => {
+  const home = makeHome("main-half", { roadmap: "- a: First\n", modes: ["merge-half", "sleep"] });
+  const other = otherClone(home, "other");
+  git(other, "switch", "-q", "-c", "feat/a");
+  commitFile(other, "README.md", "the branch's readme\n", "feat: branch readme");
+  git(other, "push", "-q", "origin", "feat/a");
+  const tip = git(other, "rev-parse", "HEAD");
+  git(other, "switch", "-q", "main");
+  commitFile(other, "README.md", "main's readme\n", "docs: main readme");
+  git(other, "push", "-q", "origin", "main");
+  step(home);
+  waitFor(() => existsSync(join(home, "interrupted")), "the half merge");
+  // Steps until the attempt is settled (the stub may still be exiting), keeping what they said.
+  let said = "";
+  for (let index = 0; index < 20 && taskState(home, "a").state === "running"; index += 1) {
+    said += step(home).stdout;
+    if (taskState(home, "a").state === "running") spawnSync("sleep", ["0.2"]);
+  }
+  assert.match(said, /a: its session left a merge with unresolved conflicts: aborted/);
+  assert.doesNotMatch(git(shop(home), "log", "--format=%s", "feat/a"), /work in progress/, "nothing committed");
+  assert.doesNotMatch(readFileSync(join(shop(home), "README.md"), "utf8"), /<<<<<<<|>>>>>>>/);
+  step(home);
+  assert.equal(git(shop(home), "rev-parse", "feat/a"), tip);
+  assert.match(calls(home).at(-1), /conflicts/, "the retry is told of the conflict again");
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  run(home, "shop");
 });
