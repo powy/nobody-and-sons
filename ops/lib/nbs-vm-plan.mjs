@@ -444,7 +444,7 @@ const unscheduleLines = (project, { running = false } = {}) => {
   ];
 };
 
-// CMD-R13, CMD-D19: nothing changes until the time is checked by systemd (and a time that never comes refused), tmux
+// CMD-R13, CMD-D19: nothing changes until the time is checked by systemd (a time that never comes or repeats refused), tmux
 // is found and no scheduled stop is under way; the new script is written before the old timer goes, so a failure
 // leaves the old schedule standing; the timer gets the login shell's PATH (the director's tmux). `at` passed the
 // host's STOP_TIME check.
@@ -460,6 +460,10 @@ const scheduleStopScript = (project, at, stopScript) => {
     `if printf '%s\\n' "$c" | grep -q 'Next elapse: never'; then echo "the time '${at}' never comes (systemd: Next elapse: never)" >&2; exit 1; fi`,
     `next=$(printf '%s\\n' "$c" | sed -n 's/^ *Next elapse: //p' | head -n 1)`,
     `again=$(printf '%s\\n' "$c" | sed -n 's/^ *Iteration #2: //p' | head -n 1)`,
+    // CMD-D19 (by: user, 2026-12-08): a time with a second elapse repeats; refused, with the next elapse as a one-time
+    // time: its UTC form when systemd prints one (a zone shown as an offset such as +03 is not a time systemd reads back).
+    `once=$(printf '%s\\n' "$c" | sed -n 's/^ *(in UTC): //p' | head -n 1); [ -n "$once" ] || once=$next`,
+    `if [ -n "$again" ]; then echo "the time '${at}' repeats (next at $next, then $again, and so on): a scheduled stop happens once; give a date and a time, e.g. --at '\${once#* }'" >&2; exit 1; fi`,
     `command -v tmux >/dev/null || { echo "no tmux on agent's PATH: a scheduled stop could not reach the director" >&2; exit 1; }`,
     `case "$(systemctl show ${unit}.service -p ActiveState --value 2>/dev/null)" in ${RUNNING_STATES}) echo "a scheduled stop of the director is running now: wait for it (at most ${WRAP_UP_MINUTES + 1} min) or cancel it with --cancel" >&2; exit 1;; esac`,
     `mkdir -p ${folder}`,
@@ -470,7 +474,6 @@ const scheduleStopScript = (project, at, stopScript) => {
     ...unscheduleLines(project),
     `sudo -n systemd-run --uid=${AGENT} --unit=${unit} --on-calendar='${at}' --setenv=PATH="$PATH" --timer-property=AccuracySec=1s --description='nbs: the clean stop of the director of ${project}' /bin/bash "${scheduledStopFile(project).replace(/^~/, "$HOME")}" || { echo "systemd-run failed: no stop is scheduled now (an earlier one was removed)" >&2; exit 1; }`,
     `echo "scheduled for: $next"`,
-    `if [ -n "$again" ]; then echo "repeats: next also at $again, and so on until nbs director stop ${project} --cancel"; fi`,
   ].join("\n");
 };
 
