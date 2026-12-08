@@ -14,7 +14,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { homedir, hostname } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
@@ -367,7 +367,10 @@ step("DEV-R7: create-vm creates the test project's VM from the newest base image
   const paths = vmPaths(poolPath, project.name);
   stopStrayBuildVms();
   removeTestVm(paths);
-  assertRan(asUser("create-vm", project.name), "create-vm");
+  const created = asUser("create-vm", project.name);
+  assertRan(created, "create-vm");
+  // VM-R16: the entry is written, not printed for the user to paste.
+  assert.doesNotMatch(created.stdout, /add this to ~\/\.ssh\/config/);
   await waitFor(`${vm} address`, () => domainAddress(vm) !== null, 5);
   testVm = { address: domainAddress(vm), knownHosts: paths.knownHosts, pushKey: paths.pushKey };
   assert.ok(existsSync(paths.pushKey), `${paths.pushKey}: create-vm saved no push key`);
@@ -386,6 +389,22 @@ step("VM-R16: create-vm wrote the test VM's SSH entry and the include (in the sc
   assertRan(asUser("create-vm", project.name), "create-vm again");
   assert.equal(readFileSync(join(SCRATCH_SSH, "config.d", vm), "utf8"), entry);
   assert.deepEqual(readdirSync(SCRATCH_SSH).sort(), ["config", "config.d"]);
+  // An existing VM gets its entry back when it changed (a new lease): --dry-run leaves it, a run restores it.
+  const tampered = entry.replace(testVm.address, "192.0.2.250");
+  writeFileSync(join(SCRATCH_SSH, "config.d", vm), tampered);
+  assertRan(asUser("create-vm", project.name, "--dry-run"), "create-vm --dry-run");
+  assert.equal(readFileSync(join(SCRATCH_SSH, "config.d", vm), "utf8"), tampered, "--dry-run changes nothing");
+  assertRan(asUser("create-vm", project.name), "create-vm on the existing VM");
+  assert.equal(readFileSync(join(SCRATCH_SSH, "config.d", vm), "utf8"), entry);
+  // VM-Q10: a hand-written block for the VM: exit 0 (the VM is fine), nothing changed, the output says to remove it.
+  const config = `${readFileSync(join(SCRATCH_SSH, "config"), "utf8")}Host ${vm}\n  User me\n`;
+  writeFileSync(join(SCRATCH_SSH, "config"), config);
+  writeFileSync(join(SCRATCH_SSH, "config.d", vm), tampered);
+  const own = asUser("create-vm", project.name);
+  assertRan(own, "create-vm with a hand-written block");
+  assert.match(own.stdout, /remove that block/);
+  assert.equal(readFileSync(join(SCRATCH_SSH, "config"), "utf8"), config);
+  assert.equal(readFileSync(join(SCRATCH_SSH, "config.d", vm), "utf8"), tampered);
   assert.equal(existsSync(REAL_SSH_CONFIG) ? readFileSync(REAL_SSH_CONFIG, "utf8") : null, realSshConfigBefore);
 });
 

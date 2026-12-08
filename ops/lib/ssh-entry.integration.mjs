@@ -28,7 +28,9 @@ test("VM-R16: on a real folder, the entry and the include are written, the confi
   try {
     writeFileSync(join(ssh, "config"), "Host github.com\n  User git\n", { mode: 0o640 });
     chmodSync(join(ssh, "config"), 0o640);
+    const inodeBefore = statSync(join(ssh, "config")).ino;
     run(ssh);
+    assert.notEqual(statSync(join(ssh, "config")).ino, inodeBefore, "written whole: a new file renamed over the old one");
     assert.equal(readFileSync(join(ssh, "config.d", "nbs-shop"), "utf8"), ENTRY);
     assert.equal(mode(join(ssh, "config.d")), 0o700);
     assert.equal(mode(join(ssh, "config.d", "nbs-shop")), 0o600);
@@ -39,6 +41,14 @@ test("VM-R16: on a real folder, the entry and the include are written, the confi
     assert.deepEqual(readdirSync(ssh).filter((name) => name.includes("tmp")), [], "no temporary file left");
     assert.deepEqual(readdirSync(join(ssh, "config.d")), ["nbs-shop"]);
     assert.deepEqual(run(ssh, "20261208T2301Z").actions, []);
+    // A changed entry (a new lease, here by hand) is rewritten whole, 600 again.
+    writeFileSync(join(ssh, "config.d", "nbs-shop"), ENTRY.replace("192.0.2.10", "192.0.2.99"));
+    chmodSync(join(ssh, "config.d", "nbs-shop"), 0o644);
+    const entryInode = statSync(join(ssh, "config.d", "nbs-shop")).ino;
+    assert.equal(run(ssh, "20261208T2302Z").actions.length, 1);
+    assert.equal(readFileSync(join(ssh, "config.d", "nbs-shop"), "utf8"), ENTRY);
+    assert.equal(mode(join(ssh, "config.d", "nbs-shop")), 0o600);
+    assert.notEqual(statSync(join(ssh, "config.d", "nbs-shop")).ino, entryInode);
   } finally {
     done();
   }
@@ -83,6 +93,29 @@ test("VM-R16: the observation of each path: missing, file with its text and mode
     assert.deepEqual(facts.entry, { kind: "file", text: ENTRY, mode: mode(join(ssh, "config.d", "nbs-shop")) });
     assert.equal(facts.config.text, "Host y\n");
     assert.equal(observeSsh(join(home, "none"), "shop").sshDir.kind, "missing");
+  } finally {
+    done();
+  }
+});
+
+test("VM-R16: config.d or the entry as a link is observed as a link (lstat), and its target is never written", () => {
+  const { home, ssh, done } = scratch();
+  try {
+    // config.d a link to another folder.
+    mkdirSync(join(home, "elsewhere"));
+    symlinkSync(join(home, "elsewhere"), join(ssh, "config.d"));
+    assert.equal(observeSsh(ssh, "shop").configDir.kind, "link");
+    assert.deepEqual(run(ssh).actions, []);
+    assert.deepEqual(readdirSync(join(home, "elsewhere")), []);
+    rmSync(join(ssh, "config.d"));
+    // The entry a link to another file.
+    mkdirSync(join(ssh, "config.d"), { mode: 0o700 });
+    writeFileSync(join(home, "target"), "mine\n");
+    symlinkSync(join(home, "target"), join(ssh, "config.d", "nbs-shop"));
+    assert.equal(observeSsh(ssh, "shop").entry.kind, "link");
+    assert.deepEqual(run(ssh).actions, []);
+    assert.equal(readFileSync(join(home, "target"), "utf8"), "mine\n");
+    assert.equal(lstatSync(join(ssh, "config.d", "nbs-shop")).isSymbolicLink(), true);
   } finally {
     done();
   }

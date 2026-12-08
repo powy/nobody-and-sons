@@ -39,7 +39,7 @@ Create, with a few commands, the VM where one project's agents work, from the la
     - it is written whole (a temporary file in `~/.ssh/`, flushed, renamed), keeping its mode;
     - a missing `~/.ssh/config` is created (600) with that line alone;
     - nothing else in it changes.
-  - **Never through a link:** when `~/.ssh/config`, `~/.ssh/config.d` or the entry's file is a link, the step writes nothing in `~/.ssh/` and prints the entry and the line to add by hand.
+  - **Never through a link:** when `~/.ssh/config`, `~/.ssh/config.d` or the entry's file is a link (or anything but a file or folder), or `~/.ssh` itself is missing or a link, the step writes nothing in `~/.ssh/` and prints the entry and the line to add by hand.
   - **Dotfiles:** if the user's dotfiles manage `~/.ssh/config`, applying them may drop the line. The next run adds it again, and its note says to put the line in the dotfiles' source instead.
   - **A hand-written block:** when `~/.ssh/config` has its own `Host` line naming `nbs-<project>` literally (keyword in any case, `Host=` form too; a pattern like `Host *` doesn't count), the step writes nothing in `~/.ssh/` and says to remove that block (VM-Q10). `create-vm` still ends with exit 0: the VM itself is fine.
   - **When:** each run of `create-vm` once the VM runs, a new VM or an existing one (the lease may change). An existing VM that is shut off has no lease: a note, nothing written. `--dry-run` shows the plan and changes nothing.

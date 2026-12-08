@@ -64,6 +64,7 @@ test("VM-R16: a missing ~/.ssh/config is created, 600, with the include alone: n
 test("VM-R16: a second run plans nothing: same entry, include present", () => {
   const result = plan(observed({ config: { kind: "file", text: "Include config.d/nbs-*\nHost github.com\n", mode: 0o600 }, entry: { kind: "file", text: ENTRY } }));
   assert.deepEqual(result.actions, []);
+  assert.doesNotMatch(result.notes.join("\n"), /dotfiles/, "no dotfiles note when nothing is added");
 });
 
 test("VM-R16: a new lease address rewrites the entry only", () => {
@@ -105,6 +106,7 @@ test("VM-R16: something other than a file or folder in their place (or no ~/.ssh
 test("VM-R16: config.d with a looser mode is left as it is, with a note (the user's folder)", () => {
   const result = plan(observed({ configDir: { kind: "dir", mode: 0o755 } }));
   assert.ok(!types(result).includes("sshMakeDir"));
+  assert.ok(types(result).includes("sshWriteEntry"), "the note never stops the step");
   assert.match(result.notes.join("\n"), /config\.d.*755/);
 });
 
@@ -116,5 +118,5 @@ test("VM-R16: no address (the VM shut off, or no lease yet): nothing written, sa
 
 test("VM-R16: when the line is added, a note says dotfiles managing ~/.ssh/config may drop it", () => {
   const result = plan(observed());
-  assert.match(result.notes.join("\n"), /dotfiles/);
+  assert.match(result.notes.join("\n"), /dotfiles.*source/s);
 });
