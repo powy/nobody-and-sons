@@ -43,6 +43,42 @@ const knownMailboxMain = (paths, checkout, tracking) => {
   return git(checkout, ["merge-base", "--is-ancestor", known, tracking]).status === 0 ? known : null;
 };
 
+/** main.bundle written aside, checked, given to group factory, renamed; an error text, or null (PRM-D13). */
+const writeMainBundle = (paths, checkout, tracking, known, factoryGid) => {
+  const temporary = `${paths.mainBundle}.new`;
+  try {
+    // A run killed during bundle create leaves its lock: removed, never stopping the next run.
+    for (const leftover of [temporary, `${temporary}.lock`]) rmSync(leftover, { force: true });
+    const words = mainBundleWords(temporary, tracking, known);
+    const bundled = git(checkout, words.slice(1));
+    if (bundled.status !== 0) {
+      rmSync(temporary, { force: true });
+      return `main.bundle can't be written: ${failed(bundled)}`;
+    }
+    // Review: the bundle holds exactly what was checked against GitHub.
+    const heads = git(checkout, ["bundle", "list-heads", temporary]);
+    if (heads.status !== 0 || heads.stdout.trim() !== `${tracking} refs/remotes/origin/main`) {
+      rmSync(temporary, { force: true });
+      return `main.bundle doesn't hold ${tracking} alone (origin/main moved during the run?): run again`;
+    }
+    // Review: factory reads it as group factory (the drop is setgid 2750; set here too, for a drop made before).
+    if (factoryGid !== undefined) {
+      try {
+        chownSync(temporary, -1, factoryGid);
+      } catch (error) {
+        rmSync(temporary, { force: true });
+        if (error.code === "EPERM") return "main.bundle can't be given to group factory: your account isn't in it yet (install-host adds it): log in again, then run again";
+        throw error;
+      }
+    }
+    chmodSync(temporary, 0o640);
+    renameSync(temporary, paths.mainBundle);
+  } catch (error) {
+    return `main.bundle can't be written: ${error.message}`;
+  }
+  return null;
+};
+
 /**
  * PRM-R3: nbs pr --sync. Options: dryRun; take() has factory take main.bundle ({ok, error}); factoryGid (the bundle's
  * group, so factory can read it; none in tests run as one user); say (one line). Returns {ok, error?}.
@@ -64,39 +100,19 @@ export const runSync = (config, project, { dryRun, take, factoryGid, say }) => {
   if (remote.status !== 0) return stop(`git ls-remote origin failed: ${failed(remote)}`);
   const mismatch = trackingRefusal(tracking, remoteMainSha(remote.stdout));
   if (mismatch) return stop(mismatch);
-  const temporary = `${paths.mainBundle}.new`;
-  try {
-    // A run killed during bundle create leaves its lock: removed, never stopping the next run.
-    for (const leftover of [temporary, `${temporary}.lock`]) rmSync(leftover, { force: true });
-    const words = mainBundleWords(temporary, tracking, knownMailboxMain(paths, checkout, tracking));
-    const bundled = git(checkout, words.slice(1));
-    if (bundled.status !== 0) {
-      rmSync(temporary, { force: true });
-      return stop(`main.bundle can't be written: ${failed(bundled)}`);
-    }
-    // Review: the bundle holds exactly what was checked against GitHub.
-    const heads = git(checkout, ["bundle", "list-heads", temporary]);
-    if (heads.status !== 0 || heads.stdout.trim() !== `${tracking} refs/remotes/origin/main`) {
-      rmSync(temporary, { force: true });
-      return stop(`main.bundle doesn't hold ${tracking} alone (origin/main moved during the run?): run again`);
-    }
-    // Review: factory reads it as group factory (the drop is setgid 2750; set here too, for a drop made before).
-    if (factoryGid !== undefined) {
-      try {
-        chownSync(temporary, -1, factoryGid);
-      } catch (error) {
-        rmSync(temporary, { force: true });
-        if (error.code === "EPERM") return stop("main.bundle can't be given to group factory: your account isn't in it yet (install-host adds it): log in again, then run again");
-        throw error;
-      }
-    }
-    chmodSync(temporary, 0o640);
-    renameSync(temporary, paths.mainBundle);
-  } catch (error) {
-    return stop(`main.bundle can't be written: ${error.message}`);
-  }
+  const known = knownMailboxMain(paths, checkout, tracking);
+  const written = writeMainBundle(paths, checkout, tracking, known, factoryGid);
+  if (written) return stop(written);
   say(`+ ${shellLine(takeWords(project))}`);
-  const taken = take();
+  let taken = take();
+  // Review: a mailbox that lacks the main the staging repo remembers (rebuilt since): one full bundle, then again.
+  if (!taken.ok && known && /lacks/.test(taken.error)) {
+    say("the mailbox lacks the main the staging repo remembers: writing the whole history once");
+    const full = writeMainBundle(paths, checkout, tracking, null, factoryGid);
+    if (full) return stop(full);
+    say(`+ ${shellLine(takeWords(project))}`);
+    taken = take();
+  }
   if (!taken.ok) return stop(`factory's take of main: ${taken.error}`);
   say(`the mailbox's main is now GitHub's main, ${tracking}`);
   return { ok: true };

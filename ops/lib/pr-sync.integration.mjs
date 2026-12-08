@@ -192,3 +192,19 @@ test("review: the dry run runs the read-only checks too: no checkout stops it", 
   rmSync(p.checkout, { recursive: true });
   assert.match(runSync(config, p.project, { ...p.options, dryRun: true }).error, /checkout/);
 });
+
+test("review: a mailbox rebuilt since (it lacks the main the staging repo remembers) gets one full bundle, then main", () => {
+  const p = fresh();
+  assert.equal(runSync(config, p.project, p.options).ok, true);
+  git(scratch, "init", "-q", "--bare", p.paths.staging);
+  git(scratch, `--git-dir=${p.paths.staging}`, "fetch", "-q", p.paths.mailbox, "refs/heads/main:refs/heads/main");
+  git(p.seed, "commit", "-q", "--allow-empty", "-m", "Merge pull request #4 from me/feat/d");
+  git(p.seed, "push", "-q", p.origin, "main");
+  rmSync(p.paths.mailbox, { recursive: true });
+  git(scratch, "init", "-q", "--bare", p.paths.mailbox);
+  const said = [];
+  const result = runSync(config, p.project, { ...p.options, say: (line) => said.push(line) });
+  assert.equal(result.ok, true, result.error);
+  assert.match(said.join("\n"), /whole history once/);
+  assert.equal(maybeRef(p.paths.mailbox, "refs/heads/main"), maybeRef(p.origin, "refs/heads/main"));
+});
