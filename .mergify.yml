@@ -1,7 +1,8 @@
 # Merge queue (ADR-0017). A PR enters the queue only when the user asks for it (the queue button
 # of the Mergify check, or a `@mergifyio queue` comment): that request is the user's approval.
 #
-# Parallel checks: Mergify tests up to 3 queued PRs at once, each on a temporary draft PR
+# Parallel checks: Mergify tests up to 5 queued PRs at once (its default max_parallel_checks),
+# each on a temporary draft PR
 # (branch mergify/merge-queue/*) holding main and the PRs ahead of it in the queue, then merges
 # the PR with one merge commit. The draft PRs use up PR numbers. The title checks skip them
 # (.github/workflows): Mergify gives them their own titles.
@@ -9,9 +10,6 @@
 # The checks are merge protections, not queue conditions: a PR enters the queue even when CI never
 # ran on its head (a stacked PR GitHub retargeted to main gets no CI event). Mergify never merges
 # a PR while an active protection is unmet.
-merge_queue:
-  max_parallel_checks: 3
-
 queue_rules:
   - name: default
     queue_conditions:
