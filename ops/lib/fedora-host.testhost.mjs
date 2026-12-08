@@ -18,6 +18,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LIBVIRT_URI, domainAddress, downloadVerified } from "./libvirt.mjs";
 import { poolFolder } from "./libvirt-pool-plan.mjs";
+import { vmPaths } from "./create-vm-plan.mjs";
 import { FEDORA_IMAGE, FEDORA_POOL, fedoraSeed, runRefusals, staleFedoraImages } from "./fedora-test.mjs";
 import { requireTestHost } from "./testhost-guard.mjs";
 
@@ -395,3 +396,24 @@ step("LNX-R5, LNX-D7 on Fedora: install-host's real run sets sshd.service up for
   const shadow = inVm("sudo getent shadow factory").stdout.split(":")[1] ?? "";
   assert.match(shadow, /^[!*]/, "factory's password is locked");
 }, { timeout: 75 * MINUTE });
+
+// LNX-R6 on Fedora (SELinux enforcing): install-host labelled factory's .ssh ssh_home_t with a rule that survives a
+// relabel; a VM's push key, authorized by authorize-vm, logs in as factory and reaches the gate. A whole push needs
+// add-project (the project's GitHub repo), out of reach here: the gate answering proves sshd read the keys.
+step("LNX-R6 on Fedora: factory's .ssh labelled ssh_home_t; a gate-restricted key logs in as factory", () => {
+  assert.equal(inVm("getenforce").stdout.trim(), "Enforcing");
+  assert.match(inVm("sudo ls -Zd /var/lib/factory/.ssh").stdout, /:ssh_home_t:/);
+  assert.match(inVm("sudo semanage fcontext -l -C").stdout, /^\/var\/lib\/factory\/\\\.ssh\(\/\.\*\)\?\s.*:ssh_home_t:/m, "a local rule, kept across a relabel");
+  assert.equal(inVm("sudo restorecon -Rnv /var/lib/factory/.ssh").stdout.trim(), "", "a relabel changes nothing");
+  const pushKey = vmPaths(poolFolder("default"), "sample").pushKey;
+  assertRan(
+    inVm(`rm -f ~/vm-push ~/vm-push.pub && ssh-keygen -q -t ed25519 -N '' -C nbs-test-push -f ~/vm-push && sudo mkdir -p "${dirname(pushKey)}" && sudo cp ~/vm-push.pub "${pushKey}"`),
+    "a VM's push key where create-vm saves it",
+  );
+  assertRan(inVm("sudo ./node nbs/ops/authorize-vm.mjs sample --host nbs-nobody-and-sons"), "authorize-vm");
+  const bridge = /<ip address='([\d.]+)'/.exec(inVm("sudo virsh --connect qemu:///system net-dumpxml default").stdout)?.[1];
+  assert.ok(bridge);
+  const login = inVm(`ssh -F /dev/null -i ~/vm-push -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null factory@${bridge} git-upload-pack sample.git < /dev/null`);
+  assert.notEqual(login.status, 255, `ssh itself failed:\n${login.stderr}`);
+  assert.doesNotMatch(login.stderr, /Permission denied/, login.stderr);
+}, { timeout: 15 * MINUTE });

@@ -619,3 +619,40 @@ test("LNX-S5: on a dnf host, install-host plans openssh-server through dnf", () 
   );
   assert.ok(plan.actions.some((action) => action.type === "restartService"));
 });
+
+// LNX-S6 (LNX-R6): where SELinux is enforcing, factory's .ssh labelled ssh_home_t (persisting across a relabel).
+const FACTORY_SSH = "/var/lib/factory/.ssh";
+const sshLabel = (extra = {}) => ({ selinux: "enforcing", label: "system_u:object_r:var_lib_t:s0", semanage: true, ...extra });
+const labelActions = (plan) => plan.actions.filter((action) => action.type === "labelFolder" && action.path === FACTORY_SSH);
+
+test("LNX-R6: enforcing, factory's .ssh not ssh_home_t: labelled after the folder is made", () => {
+  const plan = planInstallHost(config, fedoraHost({ factorySsh: sshLabel() }));
+  assert.deepEqual(labelActions(plan), [{ type: "labelFolder", path: FACTORY_SSH, seType: "ssh_home_t" }]);
+  assert.equal(
+    describeAction(labelActions(plan)[0]),
+    "label /var/lib/factory/.ssh for sshd (factory's keys) (SELinux): semanage fcontext -a -t ssh_home_t '/var/lib/factory/\\.ssh(/.*)?'; restorecon -R /var/lib/factory/.ssh",
+  );
+  const fresh = planInstallHost(config, fedoraHost({ factorySsh: sshLabel({ label: null }), accounts: { users: {}, groups: {} } }));
+  const made = fresh.actions.findIndex((action) => action.path === FACTORY_SSH && action.type !== "labelFolder");
+  const labelled = fresh.actions.findIndex((action) => action.type === "labelFolder" && action.path === FACTORY_SSH);
+  assert.ok(made >= 0 && labelled > made, "made first, then labelled");
+});
+
+test("LNX-R6: already ssh_home_t, permissive, disabled or not observed: no label", () => {
+  for (const factorySsh of [sshLabel({ label: "system_u:object_r:ssh_home_t:s0" }), sshLabel({ selinux: "permissive" }), sshLabel({ selinux: "disabled", semanage: false }), undefined]) {
+    assert.deepEqual(labelActions(planInstallHost(config, fedoraHost({ factorySsh }))), [], JSON.stringify(factorySsh));
+  }
+});
+
+test("LNX-R6: enforcing without semanage: dnf brings policycoreutils-python-utils with the other packages; elsewhere a stop", () => {
+  const dnf = planInstallHost(config, fedoraHost({ factorySsh: sshLabel({ semanage: false }), commands: { ...allCommands, xorriso: null } }));
+  assert.deepEqual(packageActions(dnf).map((action) => action.packages), [["xorriso", "policycoreutils-python-utils"]]);
+  assert.equal(labelActions(dnf).length, 1, "labelled once semanage is installed, in the same run");
+  const other = planInstallHost(config, { ...installed(), osRelease: { id: "arch", idLike: [] }, packageManager: null, factorySsh: sshLabel({ semanage: false }) });
+  assert.match(other.stops.join("\n"), /SELinux is enforcing and \/var\/lib\/factory\/\.ssh needs the label ssh_home_t: install semanage \(package policycoreutils-python-utils\)/);
+});
+
+test("LNX-R6: SELinux's mode unreadable stops", () => {
+  const plan = planInstallHost(config, fedoraHost({ factorySsh: sshLabel({ selinux: "unknown" }) }));
+  assert.match(plan.stops.join("\n"), /SELinux's mode can't be read.*run install-host as root/);
+});
