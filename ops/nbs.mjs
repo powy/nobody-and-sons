@@ -37,6 +37,7 @@ import { WRAPPERS } from "./lib/bundle-wrappers.mjs";
 import { runPr } from "./lib/pr-io.mjs";
 import { printable } from "./lib/pr-plan.mjs";
 import { runBatch } from "./lib/pr-batch-io.mjs";
+import { prepareMeeting, pushMeeting } from "./lib/meeting-io.mjs";
 import { approved, terminalRefusal } from "./lib/pr-batch-plan.mjs";
 import { listBranches } from "./lib/pr-merged-io.mjs";
 import { runSync } from "./lib/pr-sync-io.mjs";
@@ -357,6 +358,14 @@ const main = async () => {
     }
     return commandLine.sync ? syncWork(loaded.config, found.project.name, dryRun) : prWork(loaded.config, found.project.name, commandLine.branches, dryRun);
   }
+  if (commandLine.command === "meeting") {
+    const found = declaredProject(loaded.config, commandLine.target);
+    if (!found.ok) {
+      console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
+      return 1;
+    }
+    return meetingWork(loaded.config, found.project.name, commandLine.action, dryRun);
+  }
   if (["start", "stop", "director"].includes(commandLine.command)) {
     const found = declaredProject(loaded.config, commandLine.target);
     if (!found.ok) {
@@ -394,6 +403,26 @@ const bundleAsFactory = (project) => () => {
   const words = ["sudo", "-u", FACTORY, wrapper, project];
   say(`+ ${shellLine(words)}`);
   return asFactory(words);
+};
+
+// PRM-R6, R7: the meeting by hand; its reports under the user's ~/.local/state/nbs/meetings (PRM-Q5).
+const meetingWork = (config, project, action, dryRun) => {
+  const reportsDir = `${process.env.HOME}/.local/state/nbs/meetings`;
+  const now = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+  say(`nbs meeting ${action} ${project}${dryRun ? " (dry run: nothing is changed)" : ""}`);
+  if (action === "prepare") {
+    const result = prepareMeeting(config, project, { dryRun, now, reportsDir, say });
+    if (!result.ok) console.error(`Cannot continue: ${result.error}`);
+    return result.ok ? 0 : 1;
+  }
+  const factoryUid = readAccounts().uid(FACTORY);
+  if (factoryUid === undefined && !dryRun) {
+    console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
+    return 1;
+  }
+  const result = pushMeeting(config, project, { dryRun, bundle: bundleAsFactory(project), factoryUid, gh: "gh", now, reportsDir, say });
+  if (!result.ok) console.error(`Cannot continue: ${result.error}${result.report ? ` (report: ${result.report})` : ""}`);
+  return result.ok ? 0 : 1;
 };
 
 /**

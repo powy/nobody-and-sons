@@ -159,7 +159,19 @@ const checkImageInputs = (merged) => [
   ),
 ];
 
-const PROJECT_KEYS = ["github", "vm", "testHost"];
+const PROJECT_KEYS = ["github", "vm", "testHost", "backupUrl"];
+// PRM-D17: the backup repo's URL, when not derived from origin: a git@, ssh:// or https:// URL, or an absolute path.
+const BACKUP_URL = /^(git@[A-Za-z0-9.-]+:[^\s]+|ssh:\/\/[^\s]+|https:\/\/[^\s]+|\/[^\s]*)$/;
+// A github.com URL must name the backup repo gh's GH_REPO names; an https URL never carries a user or password.
+const backupUrlFits = (url, github, name) => {
+  if (typeof url !== "string" || !BACKUP_URL.test(url)) return false;
+  if (/^https:\/\/[^/]*@/.test(url)) return false;
+  const onGitHub = /^(?:https:\/\/|ssh:\/\/git@|git@)github\.com[:/]([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(url);
+  if (/github\.com/i.test(url) && !onGitHub) return false;
+  if (!onGitHub) return true;
+  const owner = String(github ?? "").split("/")[0].toLowerCase();
+  return onGitHub[1].toLowerCase() === owner && onGitHub[2].toLowerCase() === `${name}-nbs-backup`;
+};
 
 const checkProjects = (projects) => {
   if (!isPlainObject(projects)) return [{ key: "projects", reason: "must be an object (may be empty)" }];
@@ -173,6 +185,9 @@ const checkProjects = (projects) => {
     ...(isPlainObject(project) && project.testHost !== undefined && typeof project.testHost !== "boolean"
       ? [{ key: `projects.${name}.testHost`, reason: "must be true or false" }]
       : []),
+    ...(isPlainObject(project) && project.backupUrl !== undefined && !backupUrlFits(project.backupUrl, project.github, name)
+      ? [{ key: `projects.${name}.backupUrl`, reason: `must be a git@, ssh:// or https:// URL, or an absolute path, of the backup repo <owner>/${name}-nbs-backup, without a user or password` }]
+      : []),
     ...(isPlainObject(project) ? Object.keys(project).filter((key) => !PROJECT_KEYS.includes(key)) : []).map((key) => ({
       key: `projects.${name}.${key}`,
       reason: "unknown key (see config/README.md)",
@@ -180,9 +195,9 @@ const checkProjects = (projects) => {
   ]);
 };
 
-const toProject = (vmDefaults) => ([name, { github, vm, testHost }]) => {
+const toProject = (vmDefaults) => ([name, { github, vm, testHost, backupUrl }]) => {
   const [, owner, repo] = github.match(GITHUB_REPO);
-  return { name, owner, repo, vm: { ...vmDefaults, ...vm }, testHost: testHost ?? false };
+  return { name, owner, repo, vm: { ...vmDefaults, ...vm }, testHost: testHost ?? false, ...(backupUrl ? { backupUrl } : {}) };
 };
 
 /**
