@@ -83,14 +83,14 @@ const ssh = (access, remoteCommand, timeoutMs) =>
  * @returns {{ok: true, stdout: string, stderr: string} | {ok: false, stdout: string, stderr: string, error: string}}
  *   stdout and stderr made printable
  */
-export const runInVm = (access, script) => {
-  const result = ssh(access, loginShell(script), VM_COMMAND_TIMEOUT_MS);
+export const runInVm = (access, script, timeoutMs = VM_COMMAND_TIMEOUT_MS) => {
+  const result = ssh(access, loginShell(script), timeoutMs);
   const stdout = printable(result.stdout ?? "");
   const stderr = printable(result.stderr ?? "");
   if (result.status === 0) return { ok: true, stdout, stderr };
   const why =
     result.error?.code === "ETIMEDOUT"
-      ? `no answer within ${VM_COMMAND_TIMEOUT_MS / 60000} min`
+      ? `no answer within ${Math.round(timeoutMs / 60000)} min`
       : result.error?.code === "ENOBUFS"
         ? `stopped: more than ${VM_OUTPUT_MAX_BYTES / 1024 ** 2} MiB of output`
         : result.error

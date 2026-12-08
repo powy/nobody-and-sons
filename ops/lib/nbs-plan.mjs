@@ -9,7 +9,8 @@ export const USAGE = [
   "  factory init|update                      set up or update the factory on this machine (install-host, vm-firewall, base image)",
   "  project init|update <owner/repo|name>    set up or update a project (add-project, create-vm, authorize-vm, vm-log-key, provision-vm)",
   "  start <project>                          start the work: the VM (if memory allows), main updated, the director",
-  "  stop <project>                           stop the work: the director, its branches pushed to the host, logs pulled, VM shut down",
+  "  stop <project>                           stop the work: the director (asked to wrap up first), its branches pushed to the host, logs pulled, VM shut down",
+  "  director start|stop <project>            start the director in the running VM, or stop it cleanly (asked to wrap up first)",
   "  ui [--port <n>]                          the interface on http://127.8.7.38:<n> (default 8738): every project's state",
   "",
   "Each command runs the scripts in ops/ in order, printing each one; run it again after fixing a stop.",
@@ -23,6 +24,8 @@ const COMMANDS = {
   project: { actions: ["init", "update"], target: "a GitHub address (owner/repo) or a project name" },
   start: { target: "a project name" },
   stop: { target: "a project name" },
+  // CMD-R11, CMD-R12: the director alone, in a running VM.
+  director: { actions: ["start", "stop"], target: "a project name" },
   // UI-R1: the interface; it changes nothing by itself (its actions have their own dry run, UI-Q6).
   ui: { port: true, noDryRun: true },
 };
