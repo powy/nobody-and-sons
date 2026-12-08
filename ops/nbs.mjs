@@ -35,6 +35,7 @@ import { formatPlan } from "./lib/plan.mjs";
 import { applyPlan, readAccounts } from "./lib/host.mjs";
 import { WRAPPERS } from "./lib/bundle-wrappers.mjs";
 import { runPr } from "./lib/pr-io.mjs";
+import { printable } from "./lib/pr-plan.mjs";
 import { vmName } from "./lib/vm-content.mjs";
 import { serveUi } from "./lib/ui-server.mjs";
 
@@ -387,7 +388,9 @@ const prWork = (config, project, branch, dryRun) => {
   const bundle = () => {
     const words = ["sudo", "-u", FACTORY, wrapper, project];
     say(`+ ${shellLine(words)}`);
-    const result = spawnSync(words[0], words.slice(1), { stdio: "inherit" });
+    // sudo's password prompt goes to the terminal itself; the wrapper's output may repeat the mailbox's text: shown as printable.
+    const result = spawnSync(words[0], words.slice(1), { stdio: ["inherit", "pipe", "pipe"], encoding: "utf8" });
+    for (const line of `${result.stdout ?? ""}${result.stderr ?? ""}`.split("\n").filter(Boolean)) say(printable(line));
     return result.status === 0 ? { ok: true } : { ok: false, error: result.error ? result.error.message : `${wrapper} exited with ${result.status}` };
   };
   const factoryUid = readAccounts().uid(FACTORY);

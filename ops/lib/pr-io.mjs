@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { closeSync, constants, existsSync, fstatSync, openSync } from "node:fs";
 import { checkoutPath, FACTORY, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { readBundleHeader } from "./bundle-wrappers-io.mjs";
-import { branchRefusal, bundleRefsRefusal, fitBody, ghCreateWords, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, stagingUpdates, titleRefusal } from "./pr-plan.mjs";
+import { branchRefusal, bundleRefsRefusal, isProjectRemote, fitBody, ghCreateWords, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, stagingUpdates, titleRefusal } from "./pr-plan.mjs";
 import { shellLine } from "./nbs-steps.mjs";
 
 // The user's environment, without what would point git elsewhere (GIT_DIR, GIT_CONFIG_*…); SSH and askpass kept.
@@ -158,11 +158,16 @@ const prRun = (config, project, branch, { dryRun, bundle, factoryUid, gh, say })
     if (/non-fast-forward|rejected/.test(why)) return stop(`${checkout}'s ${branch} has diverged from the mailbox's (only a fast-forward is taken): ${why}`);
     return stop(`${branch} can't be taken into ${checkout}: ${why}`);
   }
+  const declared = config.projects.find((candidate) => candidate.name === project) ?? {};
+  // Review: the push goes where gh opens the PR: origin must be the host file's repo.
+  if (declared.owner && declared.repo) {
+    const origin = run("git", ["remote", "get-url", "origin"], { cwd: checkout }).stdout.trim();
+    if (!isProjectRemote(origin, declared.owner, declared.repo)) return stop(`${checkout}'s origin is ${origin || "missing"}, not github.com/${declared.owner}/${declared.repo} (the host file's): nothing was pushed`);
+  }
   say(`+ ${shellLine(pushWords(branch))}`);
   const pushed = run("git", pushWords(branch).slice(1), { cwd: checkout });
   if (pushed.status !== 0) return stop(`the push to GitHub failed (only a fast-forward is pushed): ${failed(pushed)}`);
   // Review: gh is pointed at the project's own repo, not at whatever remote it would choose (upstream first).
-  const declared = config.projects.find((candidate) => candidate.name === project) ?? {};
   const ghEnv = declared.owner && declared.repo ? { GH_REPO: `${declared.owner}/${declared.repo}` } : {};
   const listed = run(gh, ["pr", "list", "--head", branch, "--state", "open", "--json", "number,url,headRepositoryOwner"], { cwd: checkout, env: ghEnv });
   if (listed.status !== 0) return stop(`gh pr list failed: ${failed(listed)}`);

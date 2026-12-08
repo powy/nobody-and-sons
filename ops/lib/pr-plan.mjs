@@ -73,7 +73,7 @@ export const prDryRunLines = (config, project, branch) => {
     shellLine(["git", "-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true", "fetch", "--no-tags", "--no-recurse-submodules", paths.staging, `refs/heads/${branch}:refs/heads/${branch}`]),
     shellLine(pushWords(branch)),
     `GH_REPO=<owner/repo> ${shellLine(["gh", "pr", "list", "--head", branch, "--state", "open", "--json", "number,url,headRepositoryOwner"])}`,
-    `${shellLine(ghCreateWords(branch, "<title>"))} (when no PR is open)`,
+    `GH_REPO=<owner/repo> ${shellLine(ghCreateWords(branch, "<title>"))} (when no PR is open)`,
   ];
 };
 
@@ -108,4 +108,10 @@ export const bundleRefsRefusal = (refs) => {
 };
 
 /** Review: gh pr list --head matches any fork's branch of that name: only the project's own (when its owner is known). */
-export const ownOpenPrs = (listed, owner) => (owner ? listed.filter((pr) => pr.headRepositoryOwner?.login === owner) : listed);
+export const ownOpenPrs = (listed, owner) => (owner ? listed.filter((pr) => pr.headRepositoryOwner?.login?.toLowerCase() === owner.toLowerCase()) : listed);
+
+/** Review: whether origin's URL is the project's GitHub repo (https, ssh or scp-like, .git or not; case ignored). */
+export const isProjectRemote = (url, owner, repo) => {
+  const match = /^(?:https:\/\/|ssh:\/\/git@|git@)github\.com[:/]([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(url.trim());
+  return Boolean(match) && match[1].toLowerCase() === owner.toLowerCase() && match[2].toLowerCase() === repo.toLowerCase();
+};

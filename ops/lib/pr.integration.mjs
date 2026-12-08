@@ -328,6 +328,20 @@ test("review: gh is pointed at the project's own repo (GH_REPO), whatever the ch
   writeFileSync(join(p.tools, "gh-env"), "");
   const stub = readFileSync(p.options.gh, "utf8").replace("const args = process.argv.slice(2);", `const args = process.argv.slice(2);\nfs.appendFileSync(${JSON.stringify(join(p.tools, "gh-env"))}, (process.env.GH_REPO ?? "") + "\\n");`);
   writeFileSync(p.options.gh, stub);
+  // origin names GitHub's repo; the push goes to the local stand-in.
+  git(p.checkout, "config", "remote.origin.pushurl", p.origin);
+  git(p.checkout, "config", "remote.origin.url", "git@github.com:Me/shop.git");
   assert.equal(runPr(withRepo, p.project, "feat/cart", p.options).ok, true);
   assert.deepEqual(readFileSync(join(p.tools, "gh-env"), "utf8").trim().split("\n"), ["me/shop", "me/shop"]);
+});
+
+test("review: origin not the host file's GitHub repo stops before the push", () => {
+  const p = fresh();
+  const withRepo = { ...config, projects: config.projects.map((project) => (project.name === p.project ? { ...project, owner: "me", repo: "shop" } : project)) };
+  git(p.checkout, "config", "remote.origin.pushurl", p.origin);
+  git(p.checkout, "config", "remote.origin.url", "git@github.com:someone/shop.git");
+  const result = runPr(withRepo, p.project, "feat/cart", p.options);
+  assert.equal(result.ok, false);
+  assert.match(result.error, /someone\/shop/);
+  nothingReachedGitHub(p, "feat/cart");
 });

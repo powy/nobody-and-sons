@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { checkoutPath } from "./layout.mjs";
 import { parseCommandLine } from "./nbs-plan.mjs";
-import { PR_BODY_MAX, branchRefusal, bundleRefsRefusal, fitBody, ghCreateWords, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, stagingUpdates, titleRefusal } from "./pr-plan.mjs";
+import { PR_BODY_MAX, branchRefusal, bundleRefsRefusal, fitBody, ghCreateWords, isProjectRemote, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, stagingUpdates, titleRefusal } from "./pr-plan.mjs";
 
 // PRM-S1: nbs pr <project> <branch> (PRM-R1, R2, R9).
 const config = { hostName: "box", root: "/srv/nbs", workspacesRoot: "/home/me/work", libvirtPool: "scald", projects: [{ name: "shop" }] };
@@ -133,4 +133,10 @@ test("review: the open PRs gh lists are only those of the project's own repo (an
   ];
   assert.deepEqual(ownOpenPrs(listed, "me").map((pr) => pr.number), [2]);
   assert.deepEqual(ownOpenPrs(listed, undefined).map((pr) => pr.number), [1, 2]);
+});
+
+test("review: logins and origin's URL compared without case; origin must be the project's GitHub repo", () => {
+  assert.deepEqual(ownOpenPrs([{ number: 3, headRepositoryOwner: { login: "thierry" } }], "Thierry").map((pr) => pr.number), [3]);
+  for (const url of ["git@github.com:me/shop.git", "https://github.com/Me/Shop", "ssh://git@github.com/me/shop.git", "https://github.com/me/shop.git/"]) assert.equal(isProjectRemote(url, "me", "shop"), true, url);
+  for (const url of ["git@github.com:other/shop.git", "https://gitlab.com/me/shop", "/srv/origin.git", "https://github.com/me/shop-fork"]) assert.equal(isProjectRemote(url, "me", "shop"), false, url);
 });
