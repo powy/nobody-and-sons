@@ -50,7 +50,7 @@ const inSharedVenv = (program) => norm(resolve(expandHome(program))).startsWith(
 const PYTHON = /^(python[0-9.]*|pip[0-9.]*|py)$/;
 const NODE_PM = new Set(["npm", "pnpm", "yarn", "bun"]);
 const REMOTE_SOURCE = /^(git\+|git:|https?:\/\/|ssh:|github:|gitlab:|bitbucket:|file:)/i;
-const SUDO_VALUE_OPTIONS = new Set(["-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U", "-D", "-R", "-T"]);
+const SUDO_VALUE_OPTIONS = new Set(["-u", "-g", "-C", "-h", "-p", "-r", "-t", "-U", "-D", "-R", "-T", "--user", "--group", "--host", "--prompt", "--role", "--type", "--other-user", "--chdir", "--chroot", "--close-from", "--command-timeout"]);
 const SOURCE_FLAGS = new Set(["-i", "--index-url", "--extra-index-url", "--trusted-host", "-f", "--find-links", "--registry", "--index"]);
 const REMOTE_SCRIPT = /\b(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^|]*\|\s*(sudo\s+)?(sh|bash|zsh|python[0-9.]*|node|iex|invoke-expression)\b/i;
 const WRAPPERS = new Set(["env", "time", "nohup", "exec", "command", "&", "call"]);
@@ -110,8 +110,9 @@ const sourceConcern = (name, args) => {
 // Also a file the line points to that can name one (a config or requirements file), and an argument the shell expands
 // ($, a backtick): its value isn't on the line. pipx's -f is --force, not pip's --find-links.
 const SOURCE_FORM = /:\/\/|^(git\+|git:|file:|ssh:|github:|gitlab:|bitbucket:)/i;
-const VM_SOURCE_FLAGS = new Set([...SOURCE_FLAGS, "--default-index", "--node-dist-mirror", "--mirror", "--config-file", "--with-requirements", "-r", "--requirements", "--constraints", "-c"]);
-const SOURCE_VARIABLE = /(^|_)(INDEX_URL|DEFAULT_INDEX|INDEX_STRATEGY|FIND_LINKS|CONFIG_FILE)$|^UV_INDEX$|REGISTRY|MIRROR|USERCONFIG|GLOBALCONFIG/i;
+const VM_SOURCE_FLAGS = new Set([...SOURCE_FLAGS, "--default-index", "--node-dist-mirror", "--mirror", "--config-file", "--with-requirements", "-r", "--requirement", "--requirements", "-c", "--constraint", "--constraints"]);
+// Also one that moves where the tool reads its config (HOME, XDG_CONFIG_HOME, yarn's rc file name).
+const SOURCE_VARIABLE = /(^|_)(INDEX_URL|DEFAULT_INDEX|INDEX_STRATEGY|FIND_LINKS|CONFIG_FILE)$|^UV_INDEX$|REGISTRY|MIRROR|USERCONFIG|GLOBALCONFIG|^HOME$|XDG_CONFIG_HOME|RC_FILENAME/i;
 const configKey = (name, args) => {
   const at = args[0] === "config" ? 2 : args[0] === "set" ? 1 : -1;
   return at > 0 && (args[at - 1] === "set" || args[0] === "set") ? (args[at] ?? "").split("=")[0] : "";
@@ -122,7 +123,9 @@ const namesSource = (name, args, assigns) =>
   args.some((arg) => {
     const value = arg.includes("=") ? arg.slice(arg.indexOf("=") + 1).replace(/^["']/, "") : arg;
     const flag = arg.split("=")[0];
-    return SOURCE_FORM.test(arg) || SOURCE_FORM.test(value) || /[$`]/.test(arg) || (VM_SOURCE_FLAGS.has(flag) && !(name === "pipx" && flag === "-f"));
+    // A flag inside a value too (--pip-args="-r req.txt").
+    const inner = value.split(/\s+/)[0];
+    return SOURCE_FORM.test(arg) || SOURCE_FORM.test(value) || /[$`]/.test(arg) || (VM_SOURCE_FLAGS.has(flag) && !(name === "pipx" && flag === "-f")) || (inner !== arg && VM_SOURCE_FLAGS.has(inner));
   });
 // The whole line, for what a part alone can't show: a source written elsewhere on it (a variable set in an earlier part,
 // a heredoc's lines), or a here-document or a substitution feeding the command.
@@ -178,11 +181,11 @@ const checkSegment = ({ program, name, args, sudo, assigns = [] }, venvActive) =
 // An ask the user allowed in a VM ranks below any other ask, so a line with both keeps the other (IMG-D9).
 const rank = (result) => ({ allow: 0, ask: result.inVm ? 1 : 2, deny: 3 })[result.decision];
 const analyze = (command) => {
-  if (REMOTE_SCRIPT.test(command)) return { decision: "ask", reason: "Needs the user's approval: piping a downloaded script into a shell or interpreter." };
-  let venvActive = false;
-  let worst = { decision: "allow" };
   // A line continued with a backslash is one command (IMG-D9 review: split, its second half was read alone).
   const joined = command.replace(/\\\r?\n/g, " ");
+  if (REMOTE_SCRIPT.test(joined)) return { decision: "ask", reason: "Needs the user's approval: piping a downloaded script into a shell or interpreter." };
+  let venvActive = false;
+  let worst = { decision: "allow" };
   for (const segment of joined.split(/&&|\|\||;|\||\r?\n/)) {
     if (ACTIVATE.test(segment)) { venvActive = true; continue; }
     const parsed = parseSegment(segment);
