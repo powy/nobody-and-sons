@@ -74,3 +74,12 @@ test("HOST-F6: an unreadable token fails the helper instead of sending an empty 
   assert.notEqual(result.status, 0);
   assert.doesNotMatch(result.stdout, /password=/);
 });
+
+test("WS-S2b: git init --bare in an empty folder root made (the workspace's mailbox) keeps 2750", () => {
+  const made = join(scratch, "shop-ws", "development-buffer.git");
+  mkdirSync(made, { recursive: true, mode: 0o2750 });
+  execFileSync("chmod", ["2750", made]);
+  execFileSync("git", ["init", "--quiet", "--bare", "--shared=0640", "--initial-branch=main", made], { env });
+  assert.equal((statSync(made).mode & 0o7777).toString(8), "2750");
+  assert.equal(execFileSync("git", ["--git-dir", made, "rev-parse", "--is-bare-repository"], { env, encoding: "utf8" }).trim(), "true");
+});

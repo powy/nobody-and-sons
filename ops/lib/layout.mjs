@@ -101,6 +101,9 @@ export const workspacePaths = (config, project) => {
   };
 };
 
+/** INST-R3: the root-owned file naming the instance checkout. */
+export const INSTANCE_RECORD = "/etc/nbs/instance.json";
+
 /** WS-R4: the running factory's folder, next to the workspaces; null in today's layout. */
 export const instanceFolder = (config) => (usesWorkspaces(config) ? `${config.workspacesRoot}/nobody-and-sons-instance` : null);
 
