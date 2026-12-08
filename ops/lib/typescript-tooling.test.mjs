@@ -59,15 +59,18 @@ const jobsOf = (text) => {
   return jobs;
 };
 
-test("TS-R3: CI's typecheck job runs npm ci then npx tsc, and every job running the repo's code sets up the pinned Node", () => {
+test("TS-R3: CI's typecheck job runs npm ci then the local tsc (npm run typecheck), and every job running the repo's code sets up the pinned Node", () => {
   const nodeVersion = JSON.parse(read("config/defaults.json")).node.version;
   const jobs = jobsOf(read(".github/workflows/ci.yml"));
   const typecheck = (jobs.typecheck ?? []).join("\n");
   assert.ok(jobs.typecheck, "a typecheck job");
   assert.doesNotMatch(typecheck, /^ {4}if:/m, "typecheck runs on PRs and on main");
   assert.match(typecheck, /run: npm ci\b/);
-  assert.match(typecheck, /run: npx tsc\b/);
-  assert.ok(typecheck.indexOf("npm ci") < typecheck.indexOf("npx tsc"));
+  // The local tsc only: `npx tsc` without the install would fetch an unrelated package named tsc (review).
+  assert.match(typecheck, /run: npm run typecheck\b/);
+  assert.doesNotMatch(typecheck, /npx tsc/);
+  assert.equal(JSON.parse(read("package.json")).scripts.typecheck, "tsc");
+  assert.ok(typecheck.indexOf("npm ci") < typecheck.indexOf("npm run typecheck"));
   for (const [name, lines] of Object.entries(jobs)) {
     const text = lines.join("\n");
     for (const uses of text.matchAll(/uses: ([^\s#]+)/g)) assert.match(uses[1], /@[0-9a-f]{40}$/, `${name}: ${uses[1]} pinned by SHA`);
