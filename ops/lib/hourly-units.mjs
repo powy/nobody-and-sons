@@ -9,7 +9,8 @@ export const HOURLY_TIMER_PATH = "/etc/systemd/system/nbs-hourly.timer";
 export const HOURLY_TIMER = "nbs-hourly.timer";
 
 /**
- * HRLY-R5: the service, oneshot as factory, limited in time, sandboxed: only the factory's root folder writable,
+ * HRLY-R5: the service, oneshot as factory, limited in time, sandboxed: only the factory's root folder writable (with workspaces.root,
+ * WS-R5: the state folder and each project's logs and mailbox),
  * nothing shared with the host (devices, IPC). HRLY-D10: its network reaches only the VMs' subnet (the copy) and local
  * sockets (libvirt's, for their state); with no VM network known, no network at all. A VM sends what the copy writes:
  * one file is capped by the kernel, memory and processes too, and new files are 640/750.

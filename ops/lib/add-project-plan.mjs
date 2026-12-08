@@ -179,7 +179,12 @@ const trustStops = (config, paths, facts) => [
  */
 export const planAddProject = (config, project, facts) => {
   // WS-D10, WS-R5: with workspaces.root install-host makes the factory's state folder, no longer paths.root.
-  const installed = facts.passwd.some((entry) => entry.name === FACTORY) && facts.paths[usesWorkspaces(config) ? factoryPaths(config).state : config.root]?.exists;
+  const mark = usesWorkspaces(config) ? factoryPaths(config).state : config.root;
+  const hasAccount = facts.passwd.some((entry) => entry.name === FACTORY);
+  if (hasAccount && facts.paths[mark]?.unreadable) {
+    return { ...emptyPlan(), stops: [`cannot check ${mark} (factory's, 750): run with sudo, or log in again if install-host has just added you to group factory`] };
+  }
+  const installed = hasAccount && facts.paths[mark]?.exists;
   if (!installed) return { ...emptyPlan(), stops: [`the factory is not installed on this host: run ops/install-host.mjs first`] };
   if (!usesWorkspaces(config)) {
     const paths = projectPaths(config.root, project.name);
