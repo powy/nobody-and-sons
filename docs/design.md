@@ -4,10 +4,10 @@ Versioned record of the decisions taken while designing the factory (November 20
 
 ## Goal
 
-Agents move my projects forward around the clock, each while its VM is started ([ADR-0009](adr/0009-vms-started-by-hand.md)). I review, decide and learn at each meeting (twice a day by default, [ADR-0012](adr/0012-meeting-times-are-a-setting.md)) without writing the code myself, while keeping full understanding of what was done and why.
+Agents move my projects forward around the clock, each while its VM is started ([ADR-0009](adr/0009-vms-started-by-hand.md)). I review, decide and learn whenever I choose to review (no fixed meeting time, [ADR-0016](adr/0016-continuous-review.md), proposed) without writing the code myself, while keeping full understanding of what was done and why.
 
 - Priority: a factory that runs correctly. Costs come second.
-- V1: one project (to be chosen), one VM, one director, meetings at the configured times.
+- V1: one project (to be chosen), one VM, one director, reviewed whenever the user chooses.
 
 ## Names
 
@@ -21,7 +21,7 @@ Agents move my projects forward around the clock, each while its VM is started (
 | Role | Does | Never does |
 |---|---|---|
 | The user | Product owner: vision, validates features and their priority, reviews, merges, opens PRs | Write the code |
-| Director | Project manager of the VM: roadmap, proposals, launches feature agents, meeting report | Code; reorder the roadmap on its own |
+| Director | Project manager of the VM: roadmap, proposals, launches feature agents, review report | Code; reorder the roadmap on its own |
 | Feature agent | One feature, slice by slice, with the slice, check and review skills | Touch `main`, push to GitHub |
 | Reviewers and arbiter | Independent read-only checks; the arbiter approves red tests | Modify the code |
 
@@ -36,18 +36,18 @@ Files, in a per-project state folder inside the VM, outside the repo (copied eve
 
 Feature lifecycle: proposed → to discuss → prioritized or rejected (with its reason, so it doesn't come back) → in progress → to review → merged.
 
-Proposals: when idle, one to three per axis, guided by the vision, until at least one day of work is queued. Nothing is coded without validation in a meeting.
+Proposals: when idle, one to three per axis, guided by the vision, until at least one day of work is queued. Nothing is coded without validation in a review.
 
 Proposal card: what (plus a mockup or diagram for UI), why (every claim sourced or marked unverified), rejected alternatives, effort and code area, decision asked (yes, no, refine).
 
-Meeting, in two passes: triage the cards (yes, no, refine), then order the yeses in the roadmap. At first, an interactive session with the director in the VM. Features on different axes may run in parallel once their code areas are checked for overlap.
+Review, in two passes: triage the cards (yes, no, refine), then order the yeses in the roadmap. At first, an interactive session with the director in the VM. Features on different axes may run in parallel once their code areas are checked for overlap.
 
 Loop: a service relaunches the director headless every few minutes; each turn starts from a fresh context and reads its state from the files.
 
 ## Feature agent autonomy
 
-- Choices are identified in the spec, each with a default assumption, and settled by the user in a meeting together with the spec approval. This is the only mandatory stop for the user.
-- Unforeseen reversible choice: take the most cautious option, write it in the report, raise it at the next meeting.
+- Choices are identified in the spec, each with a default assumption, and settled by the user in a review together with the spec approval. This is the only mandatory stop for the user.
+- Unforeseen reversible choice: take the most cautious option, write it in the report, raise it at the next review.
 - Irreversible or high-impact choice (data model, security, major dependency, contract): the feature becomes "blocked" and the agent takes another one.
 - Red tests are approved by the arbiter.
 
@@ -55,8 +55,8 @@ Loop: a service relaunches the director headless every few minutes; each turn st
 
 - Kit vocabulary kept: one slice = one PR, several commits on its branch.
 - The feature agent chains its slices without waiting; each one passes its tests, check, review and the arbiter, and starts from the previous one.
-- In a meeting, the user reviews the finished slices and merges, in order, those they accept. The gap with `main` never exceeds half a day of work.
-- A rejected slice puts the slices built on it back in question; the stack stays short because slices are merged at every meeting.
+- When they review, the user reads the finished slices and merges, in order, those they accept. The gap with `main` never exceeds half a day of work.
+- A rejected slice puts the slices built on it back in question; the stack stays short because slices are merged at every review.
 - Safeguards: feature flag (`FLAG-CLEANUP` comment) as soon as a slice exposes something unfinished; two-step migrations (add in a compatible way, remove later in a separate task); never a destructive migration in a slice.
 - A pushed branch is never rebased: the agent merges `main` into it.
 - PRs are merged with one merge commit each, keeping every commit of the branch; so every commit message is a permanent record ([ADR-0017](adr/0017-merge-commits.md), proposed). Read `main` with `git log --first-parent`.
@@ -105,7 +105,7 @@ One workspace per project, next to the running factory ([ADR-0010](adr/0010-per-
 
 - The factory's own state (the hourly lock, `index/to-review.md`) lives in `/var/lib/factory/state/` (`factory`, 750; the user reads it through group `factory`), outside every workspace and never the top of `factory`'s home ([ADR-0014](adr/0014-factory-state-folder.md)). One libvirt pool for the instance, `nbs` by default, or a pool the host names (WS-D13).
 - What gets merged lives in Git (code, specs, ADRs, kit reports when they add something). The pre-PR report and raw logs live in the archive.
-- Hourly service on the host (`factory` account): rsync from the VMs without deletion, ccusage, index. Lock file; an unreachable VM is skipped. The backup push `--all --tags` to `<project>-nbs-backup` (never `--mirror`) runs with the meeting job, under the user's account, from a bundle of the mailbox that `factory` writes on demand ([ADR-0015](adr/0015-factory-holds-no-github-credential.md), proposed).
+- Hourly service on the host (`factory` account): rsync from the VMs without deletion, ccusage, index. Lock file; an unreachable VM is skipped. The backup push `--all --tags` to `<project>-nbs-backup` (never `--mirror`) runs with `nbs review push` (formerly `nbs meeting push`, which still works), under the user's account, from a bundle of the mailbox that `factory` writes on demand ([ADR-0015](adr/0015-factory-holds-no-github-credential.md), proposed).
 - The installation's own data lives in one private **instance repo** (`data/`, `nobody-and-sons-data` on GitHub), written only by the user ([ADR-0006](adr/0006-instance-repo.md)): the host settings and the readable archive (director state, reports, `to-review.md`). A job running as the user copies them in and pushes; `factory` has no access to it.
 - Raw logs go to an encrypted file backup toward online storage, mirroring the workspaces, never into Git; storage chosen with step 6 (ADR-0010). Backups exclude the VM disks; the base image stays shared.
 - Deferred: long-term backup.
@@ -115,16 +115,16 @@ One workspace per project, next to the running factory ([ADR-0010](adr/0010-per-
 - Principles: action first, automation second; as few manual steps as possible (a command stops, prints exactly what the user must do, waits and goes on); every command re-runnable and idempotent, with `--dry-run`.
 - Commands: factory init/update on a machine; project init/update from a GitHub address; start the work on a project (memory check, VM start, files updated, director started); stop it (director stopped properly, latest work brought back, VM shut down).
 - A local copy of each project's branches, reports and logs, kept up to date and read-only from the VM's side, so reviewing never needs the VM.
-- One review interface in the factory (technology to choose): every project's state, review of finished slices with their impacts and decisions ranked, creating the PR, the to-do list. Until it exists, the meeting report and `to-review.md` carry the same information.
+- One review interface in the factory (technology to choose): every project's state, review of finished slices with their impacts and decisions ranked, creating the PR, the to-do list. Until it exists, the review report and `to-review.md` carry the same information.
 - PR queue: creating a PR merges the current `main` into the branch first, then merges it with a merge commit once CI passes ([ADR-0017](adr/0017-merge-commits.md)), one PR after the other, under the user's account.
 
 ## Rhythm and quota
 
-- Meetings at the times set in the configuration, one or several a day (default 9:00 and 18:00, [ADR-0012](adr/0012-meeting-times-are-a-setting.md)); the report is built from a snapshot. A command postpones the meeting (reminder after two postponements); without an answer, work resumes and only low-impact decisions apply by default.
-- Meeting report: decisions needed, then slices to review with their estimated time, then information (progress, blockers, consumption per task, quota).
+- No fixed meeting time ([ADR-0016](adr/0016-continuous-review.md), proposed; it replaces ADR-0012's meeting times): a review report is prepared after each hourly copy that brings a finished task, and by hand with `nbs review prepare`; the user reviews whenever they choose, and the work never stops for it. Without an answer, work goes on and only low-impact decisions apply by default.
+- Review report: decisions needed, then slices to review with their estimated time, then information (progress, blockers, consumption per task, quota).
 - One quota shared by chat, interactive Claude Code and headless (a split announced for June 2026 was suspended; to watch). Max plan for now.
 - Rules enforced by the loop script, thresholds in configuration: no new feature under 30 % of weekly quota left; pause all agents at 90 % of the 5-hour window. The script follows the limits actually reported (Max or Ultra).
-- Consumption: raw Claude Code logs archived, ccusage per task, quota state in the meeting report.
+- Consumption: raw Claude Code logs archived, ccusage per task, quota state in the review report.
 
 ## This repo
 
