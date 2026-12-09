@@ -2,7 +2,7 @@
 // stops checked as the user before any step, the steps (each root one through sudo, printed first, as nbs runs them:
 // CMD-D2), the report.
 import { HOURLY_TIMER } from "./hourly-units.mjs";
-import { checkoutPath, INSTANCE_POOL, movedFromRecord, usesWorkspaces } from "./layout.mjs";
+import { checkoutPath, INSTANCE_POOL, movedFromRecord, usesWorkspaces, vmName } from "./layout.mjs";
 import { NOT_SPLIT, projectMoves } from "./move-workspace-plan.mjs";
 import { fromStops, parseRecord, recordStops } from "./moved-record.ts";
 import { stepInvocation } from "./nbs-steps.mjs";
@@ -122,6 +122,8 @@ export const migrationSteps = (config, { timerActive, from, fromPool, checkouts 
 
 // The steps before install-host: a failure there leaves the timer held; at install-host, maybe (it starts it at its
 // end), and at the hold itself (disable --now may have done half its work).
+// Review of LAY-S6 (B3): before the record, the run stopped at its checks: nothing has changed, the move can be given up.
+const atChecks = (failed) => [CHECK, CHECK_STATE, CHECK_CHECKOUTS, CHECK_VMS].includes(failed);
 const beforeInstall = (failed) => [CHECK, CHECK_STATE, CHECK_CHECKOUTS, "move-checkouts", RECORD, "move-user-state", "move-workspace", CHECK_VMS, MOVE_VMS, DROP_KEY].includes(failed) || failed?.startsWith("record the moves of ");
 
 /**
@@ -131,9 +133,13 @@ const beforeInstall = (failed) => [CHECK, CHECK_STATE, CHECK_CHECKOUTS, "move-ch
  *   fromPool: the pool the VM files moved from (LAY-S5b)
  */
 export const migrationReport = (config, { ok, failed, held, from, fromPool, checkouts = [] }) => [
-  ...(!ok && held && beforeInstall(failed) ? [`The hourly timer is still held (disabled): the next run's install-host enables it again; to give the migration up, sudo systemctl enable --now ${HOURLY_TIMER}`] : []),
-  ...(!ok && held && [HOLD, "install-host"].includes(failed) ? [`The hourly timer may still be held: check systemctl is-enabled ${HOURLY_TIMER} (the next run's install-host enables it again; to give the migration up, sudo systemctl enable --now ${HOURLY_TIMER})`] : []),
-  ...config.projects.map((project) => `Run node ops/provision-vm.mjs ${project.name} before its director resumes: until then the VM pushes to the old path, which the gate refuses`),
+  ...(!ok && held && atChecks(failed) ? [`The hourly timer is still held (disabled): the next run's install-host enables it again; nothing has moved yet (the run stopped at its checks): to give the migration up, sudo systemctl enable --now ${HOURLY_TIMER}, then take layout out of the host file`] : []),
+  ...(!ok && held && beforeInstall(failed) && !atChecks(failed) ? [`The hourly timer is still held (disabled): files may have moved: fix what the step names and run the same command again; its install-host enables the timer again`] : []),
+  ...(!ok && held && failed === HOLD ? [`The hourly timer may still be held: check systemctl is-enabled ${HOURLY_TIMER} (the next run's install-host enables it again; nothing has moved yet: to give the migration up, sudo systemctl enable --now ${HOURLY_TIMER})`] : []),
+  ...(!ok && held && failed === "install-host" ? [`The hourly timer may still be held: check systemctl is-enabled ${HOURLY_TIMER} (the next run's install-host enables it again: fix what it names and run the same command again)`] : []),
+  // Review of LAY-S6 (B1): provision-vm needs the VM running, and nbs start would start the director too, which pushes to
+  // the old path until provision-vm has run. With --from-pool, the VM files' report gives the whole order.
+  ...(fromPool && ok ? [] : config.projects.map((project) => `Start ${project.name}'s VM without its director (virsh --connect qemu:///system start ${vmName(project.name)}), then run node ops/provision-vm.mjs ${project.name} before its director resumes (node ops/nbs.mjs start ${project.name}): until then the VM pushes to the old path, which the gate refuses`)),
   `${from} is left (factory's), with any copy made across filesystems: remove it yourself once you no longer need it (raw logs are never deleted by a script)`,
   `The copies left behind are kept: a later run counts those recorded as moved in ${movedFromRecord(config)} as done; nothing has to be removed for it`,
   // PRM-S5 review: the meeting job isn't installed on the old layout (the approved WS-R10 test keeps "timer" out of a success).
@@ -153,8 +159,9 @@ const vmFilesReport = (config, { ok, failed, from, fromPool }) => {
     ...(ok
       ? [
           `libvirt.pool was removed from ${hostFile}: commit that file in the factory's checkout (git add ${hostFile}); leave ${hostFile}.before-lay-s5b, the old file kept beside it, out of the commit`,
-          `The pool ${fromPool} is left defined, with what in its folder isn't the factory's: remove it yourself once nothing uses it (virsh pool-undefine ${fromPool})`,
-          ...config.projects.map((project) => `Start ${project.name}'s VM with node ops/create-vm.mjs ${project.name}: it rewrites ~/.ssh/config.d/nbs-${project.name} with the known_hosts file's new path`),
+          `The pool ${fromPool} is left defined, with what in its folder isn't the factory's: once nothing uses it, virsh --connect qemu:///system pool-destroy ${fromPool}, then virsh --connect qemu:///system pool-undefine ${fromPool} (libvirt forgets the pool; its folder and the files in it stay)`,
+          // Review of LAY-S6 (B1): create-vm never starts an existing domain; provision-vm needs the VM running; the director last.
+          ...config.projects.map((project) => `Bring ${project.name}'s VM back, in this order: virsh --connect qemu:///system start ${vmName(project.name)} (the VM alone, not its director); node ops/create-vm.mjs ${project.name} (it rewrites ~/.ssh/config.d/nbs-${project.name} with the known_hosts file's new path); node ops/provision-vm.mjs ${project.name} (the VM's origin to its mailbox: until then it pushes to the old path, which the gate refuses); ssh nbs-${project.name} true (it answers); node ops/nbs.mjs start ${project.name} (its director, last)`),
         ]
       : []),
   ];
