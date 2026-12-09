@@ -77,7 +77,7 @@ const OID = /^[0-9a-f]{40}$/;
  * A bundle's header, read byte by byte from the descriptor so that its offset is left at the pack (pure but for the
  * reads). v2, or v3 with only object-format=sha1. Returns {refs: Map, prerequisites: [oid]} or throws.
  */
-const readBundleHeader = (descriptor) => {
+export const readBundleHeader = (descriptor) => {
   const bytes = [];
   const one = Buffer.alloc(1);
   while (bytes.length < BUNDLE_HEADER_MAX_BYTES) {
@@ -99,6 +99,7 @@ export const parseBundleHeader = (text) => {
       throw new Error(`unsupported bundle capability: ${line}`);
     }
     const [oid, name] = line.startsWith("-") ? [line.slice(1).split(" ")[0], null] : line.split(" ");
+    if (name === undefined || name === "") throw new Error(`a bundle ref line without a name: ${JSON.stringify(line)}`);
     if (!OID.test(oid)) throw new Error(`not a bundle line: ${JSON.stringify(line)}`);
     if (name === null) prerequisites.push(oid);
     else refs.set(name, oid);
