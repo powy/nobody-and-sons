@@ -25,7 +25,7 @@ export const octal = (mode) => mode.toString(8);
 
 /** Bytes as GiB with one decimal for printed plans and messages; under 1 GiB, in MiB (a seed or a log). */
 export const gib = (bytes) => (bytes < 2 ** 30 ? `${Math.ceil(bytes / 2 ** 20)} MiB` : `${(bytes / 2 ** 30).toFixed(1)} GiB`);
-const ownership = ({ owner, group, mode }) => `${owner}:${group} ${octal(mode)}`;
+export const ownership = ({ owner, group, mode }) => `${owner}:${group} ${octal(mode)}`;
 
 /**
  * Plans one directory or file the script manages (HOST-R6): create it when missing, fix its owner
@@ -100,16 +100,36 @@ export const describeAction = (action) => {
       return `create file ${action.path} (${ownership(action)})`;
     case "replaceFile":
       return `update ${action.path} to the current version (${ownership(action)})`;
+    case "installSudoers":
+      return `install the sudoers rule ${action.path} (root, 440), checked by visudo -c before it is put in place: ${action.content.split("\n").filter((line) => line && !line.startsWith("#")).join("; ")}`;
     case "fixOwnerMode":
       return `fix ${action.path}: ${action.from} → ${ownership(action)}`;
     case "addToGroup":
       return `add user ${action.user} to group ${action.group} (effective at their next login)`;
+    case "recheckRemove":
+      return `read ${action.name} and the mailbox again, and stop if anything changed the verdict (nbs project remove's check, right before the destroy)`;
+    case "destroyDomain":
+      return `stop ${action.name} at once (its check passed): virsh destroy ${action.name}`;
+    case "undefineDomain":
+      return `remove the VM ${action.name} from libvirt (its disks are removed below, by name): virsh undefine ${action.name}`;
+    case "removeVmFile":
+      return action.recursive ? `remove the folder ${action.path} and its contents` : `remove ${action.path}`;
+    case "enableLinger":
+      return `let ${action.user}'s user timers run while logged out (PRN-R12): loginctl enable-linger ${action.user}`;
+    case "writeUserUnit":
+      return `write ${action.path} (yours, 644)`;
+    case "userDaemonReload":
+      return "make your systemd read the new units: systemctl --user daemon-reload";
+    case "enableUserTimer":
+      return `start ${action.unit} now and with your user manager: systemctl --user enable --now ${action.unit}`;
+    case "restartUserTimer":
+      return `restart ${action.unit} so its new schedule applies: systemctl --user restart ${action.unit}`;
     case "initBareRepo":
       return `create bare repo ${action.path} as ${action.owner} (group-readable)`;
     case "setGitConfig":
       return `set ${action.key} in ${action.repo}`;
-    case "fetchMain":
-      return `fetch main from origin into ${action.repo}`;
+    case "unsetGitConfig":
+      return `remove ${action.key} from ${action.repo} (ADR-0015: the mailbox has no remote and no credential)`;
     case "verifyImage":
       return `check the SHA-256 of ${action.path} (already downloaded)`;
     case "downloadImage":

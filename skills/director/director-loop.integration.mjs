@@ -162,6 +162,8 @@ test("DIR-R3, DIR-Q6: one item: its session runs on its branch with its task; do
   assert.match(readFileSync(join(home, "sessions.seen"), "utf8"), /^login feat\/login feat\/login .*\/shop$/m);
   const [call] = taskCalls(home);
   for (const part of ["-p\n", "\n--output-format\nstream-json\n", "\n--verbose\n", ".claude/skills/director/SKILL.md", join(folder(home), "tasks", "login.outcome.json"), "Log in"]) assert.ok(call.includes(part), part);
+  // AGC-R9: a task session runs on the task role's model and effort (the defaults here).
+  assert.ok(call.includes("\n--model\nsonnet\n--effort\nmedium\n"), call);
   const sessions = readdirSync(join(home, ".agent-workflow", "logs", "shop", "director", "sessions"));
   assert.ok(sessions.some((name) => name === done.attempts[0].session), sessions.join(", "));
   assert.match(folderLog(home), /login/, "the director's folder is committed");
@@ -631,6 +633,8 @@ test("DIR-R5, DIR-D19: keepGoing on: a fill session appends an item naming its g
   assert.match(readFileSync(join(home, "sessions.seen"), "utf8"), new RegExp(`fill ${fillWork(home)}`), "on copies, outside the director's folder");
   const call = fillCalls(home)[0];
   for (const part of ["-p\n", "\n--output-format\nstream-json\n", "goals.md", "suggestions.md", "goal:"]) assert.ok(call.includes(part), part);
+  // AGC-R9: the roadmap fill is a director session.
+  assert.ok(call.includes("\n--model\nopus\n--effort\nmedium\n"), call);
   assert.match(folderLog(home), /^director: roadmap filled: b1$/m);
   assert.match(readFileSync(join(folder(home), "roadmap.md"), "utf8"), /- b1: Next\n {2}- goal: Ship the shop/);
   assert.equal(git(folder(home), "status", "--porcelain", "--", ".", ":(exclude).nbs-*", ":(exclude)tasks", ":(exclude)status.json", ":(exclude)fill"), "", "roadmap and suggestions committed");
@@ -1129,4 +1133,13 @@ test("DIR-S6 (review): the checkout is never detached under a task running in it
   assert.equal(git(shop(home), "branch", "--show-current"), "feat/a", "not detached");
   assert.equal(taskState(home, "b"), undefined);
   stopAll(home);
+});
+
+test("AGC-R9: the models and efforts of settings.json reach the task and fill sessions", () => {
+  const home = makeHome("roles", { roadmap: "- a: First\n", settings: { keepGoing: true, taskModel: "fable", taskEffort: "low", directorModel: "claude-opus-5-5", directorEffort: "high" }, fills: ["fill"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  settleFill(home);
+  assert.ok(taskCalls(home).find((call) => call.includes("First")).includes("\n--model\nfable\n--effort\nlow\n"));
+  assert.ok(fillCalls(home)[0].includes("\n--model\nclaude-opus-5-5\n--effort\nhigh\n"));
 });

@@ -10,7 +10,8 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cleanStopServiceScript, parseServiceStopped, parseVmProbe, parseWrappedUp, vmProbeScript } from "./nbs-vm-plan.mjs";
+import { cleanStopServiceScript, parseServiceStopped, parseVmProbe, parseWrappedUp, planStartVm, vmProbeScript } from "./nbs-vm-plan.mjs";
+import { symlinkSync } from "node:fs";
 
 const scratch = mkdtempSync(join(tmpdir(), "nbs-director-service-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
@@ -198,8 +199,10 @@ const launcherHome = (name, template) => {
   writeFileSync(join(home, "bin", "claude"), `#!/bin/bash\necho started >> "$HOME/claude.calls"\n`, { mode: 0o755 });
   return home;
 };
+const FLAGS_HELPER = new URL("../../skills/director/director-flags.mjs", import.meta.url).pathname;
+const directorEnv = (home) => ({ ...env(home), NBS_NODE: process.execPath, NBS_DIRECTOR_FLAGS: FLAGS_HELPER });
 const runLauncher = (home, template) =>
-  spawnSync("bash", [launcher, "shop"], { encoding: "utf8", env: { ...env(home), NBS_DIRECTOR_UNIT_TEMPLATE: template }, timeout: 30_000 });
+  spawnSync("bash", [launcher, "shop"], { encoding: "utf8", env: { ...directorEnv(home), NBS_DIRECTOR_UNIT_TEMPLATE: template }, timeout: 30_000 });
 
 test("CMD-R15: nbs-director on a VM with the service starts nothing: it shows the unit and how to follow it", () => {
   const home = launcherHome("launcher-service", true);
@@ -217,7 +220,7 @@ test("CMD-R15: nbs-director on a VM without the service starts the tmux director
   assert.equal(result.status, 0, result.stderr);
   const tmux = readFileSync(join(home, "tmux.calls"), "utf8");
   assert.match(tmux, /new-session -d -s director-shop/);
-  assert.match(tmux, /send-keys -t =director-shop: claude '\/loop \/director' Enter/);
+  assert.match(tmux, /send-keys -t =director-shop: claude --model 'opus' --effort 'medium' '\/loop \/director' Enter/, "AGC-R9: the director's defaults");
 });
 
 test("CMD-R15 (review): the probe says the service is enabled", () => {
@@ -226,4 +229,118 @@ test("CMD-R15 (review): the probe says the service is enabled", () => {
   const facts = parseVmProbe(runProbe(home, join(home, "template.service")).stdout);
   assert.equal(facts.value.director, false);
   assert.equal(facts.value.enabled, true);
+});
+
+// AGC-R9: the typed line, run by bash as the pane's shell would, in the checkout: the arguments claude gets.
+const typedLine = (home) => readFileSync(join(home, "tmux.calls"), "utf8").split("\n").find((line) => line.includes("send-keys")).replace(/^.*send-keys -t =director-shop: /, "").replace(/ Enter$/, "");
+const argsOf = (home, line) => {
+  writeFileSync(join(home, "bin", "claude"), `#!/bin/bash\nprintf '%s\\n' "$@" > "$HOME/claude.args"\n`, { mode: 0o755 });
+  const ran = spawnSync("bash", ["-c", line], { cwd: join(home, "shop"), encoding: "utf8", env: env(home) });
+  assert.equal(ran.status, 0, ran.stderr);
+  return readFileSync(join(home, "claude.args"), "utf8").trim().split("\n");
+};
+
+test("AGC-R9: nbs-director types claude with the director's model and effort from settings.json, reaching claude as written", () => {
+  const home = launcherHome("launcher-flags", false);
+  writeFileSync(join(home, "director", "shop", "settings.json"), JSON.stringify({ directorModel: "claude-opus-5-5[1m]", directorEffort: "high", taskModel: "haiku" }));
+  // A file the unquoted pattern would match: the shell must not put it in the model's place.
+  writeFileSync(join(home, "shop", "claude-opus-5-51"), "");
+  const result = runLauncher(home, join(home, "no-such.service"));
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(argsOf(home, typedLine(home)), ["--model", "claude-opus-5-5[1m]", "--effort", "high", "/loop /director"]);
+});
+
+test("AGC-R9, DIR-D9: nbs-director with invalid settings stops with the reason: no session, no claude", () => {
+  const home = launcherHome("launcher-bad", false);
+  writeFileSync(join(home, "director", "shop", "settings.json"), JSON.stringify({ directorEffort: "huge" }));
+  const result = runLauncher(home, join(home, "no-such.service"));
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /directorEffort/);
+  // Asking whether one runs (to rejoin it) is fine; making a session or typing into one is not.
+  const tmux = existsSync(join(home, "tmux.calls")) ? readFileSync(join(home, "tmux.calls"), "utf8") : "";
+  assert.doesNotMatch(tmux, /new-session|send-keys/, "no tmux session");
+  assert.equal(existsSync(join(home, "claude.calls")), false, "no claude");
+});
+
+// The host's nbs start / nbs director start script, run by bash in a home like the VM's (the helper where the image
+// puts it, linked to this repo's).
+const shop = { name: "shop", vm: { memoryGiB: 4 } };
+const startScript = () => planStartVm(shop, { repo: true, goals: true, director: false, branch: "main", clean: true, branches: [] }).actions.find((action) => action.type === "startDirector").script;
+const startHome = (name, { helper = true, settings } = {}) => {
+  const home = launcherHome(name, false);
+  if (helper) {
+    mkdirSync(join(home, ".claude", "skills", "director"), { recursive: true });
+    symlinkSync(FLAGS_HELPER, join(home, ".claude", "skills", "director", "director-flags.mjs"));
+  }
+  if (settings) writeFileSync(join(home, "director", "shop", "settings.json"), JSON.stringify(settings));
+  return home;
+};
+const runStart = (home) => spawnSync("bash", ["-c", startScript()], { encoding: "utf8", env: { ...env(home), NBS_NODE: process.execPath }, timeout: 30_000 });
+
+test("AGC-R9: nbs start types claude with the director's flags from the VM's settings.json", () => {
+  const home = startHome("start-flags", { settings: { directorModel: "fable", directorEffort: "xhigh" } });
+  const result = runStart(home);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(readFileSync(join(home, "tmux.calls"), "utf8"), /new-session -d -s director-shop/);
+  assert.deepEqual(argsOf(home, typedLine(home)), ["--model", "fable", "--effort", "xhigh", "/loop /director"]);
+});
+
+test("AGC-R9, DIR-D9: nbs start with invalid settings stops before the session is made", () => {
+  const home = startHome("start-bad", { settings: { taskEffort: 7 } });
+  const result = runStart(home);
+  assert.notEqual(result.status, 0);
+  assert.match(`${result.stdout}${result.stderr}`, /taskEffort/);
+  assert.equal(existsSync(join(home, "tmux.calls")), false, "no tmux session");
+});
+
+test("AGC-R9: nbs start in an older VM without the helper starts the director on the account's defaults, and says so", () => {
+  const home = startHome("start-old", { helper: false, settings: { directorModel: "fable" } });
+  const result = runStart(home);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no director-flags\.mjs/);
+  assert.deepEqual(argsOf(home, typedLine(home)), ["/loop /director"]);
+});
+
+test("AGC-R9: without the test overrides, both launchers run the image's Node and helper, never the PATH's node", () => {
+  const text = readFileSync(launcher, "utf8");
+  assert.ok(text.includes("${NBS_NODE:-/opt/nbs/node/bin/node}"), "nbs-director's Node");
+  assert.ok(text.includes("${NBS_DIRECTOR_FLAGS:-$HOME/.claude/skills/director/director-flags.mjs}"), "nbs-director's helper");
+  assert.ok(startScript().includes("${NBS_NODE:-/opt/nbs/node/bin/node}"), "nbs start's Node");
+  assert.ok(startScript().includes("~/.claude/skills/director/director-flags.mjs"), "nbs start's helper");
+});
+
+test("AGC-R9: a running director is rejoined even when settings.json has since become invalid: no flags needed to attach", () => {
+  const home = launcherHome("launcher-rejoin-bad", false);
+  writeFileSync(join(home, "tmux-has"), "0");
+  writeFileSync(join(home, "director", "shop", "settings.json"), JSON.stringify({ directorEffort: "huge" }));
+  const result = runLauncher(home, join(home, "no-such.service"));
+  assert.equal(result.status, 0, result.stderr);
+  const tmux = readFileSync(join(home, "tmux.calls"), "utf8");
+  assert.match(tmux, /^(attach|switch-client) -t director-shop$/m);
+  assert.doesNotMatch(tmux, /new-session|send-keys/);
+});
+
+test("AGC-R9, DIR-D9: nbs start on a VM with the loop service refuses invalid settings before enabling it", () => {
+  const home = startHome("start-service-bad", { settings: { directorModel: "-x" } });
+  writeFileSync(join(home, "template.service"), "[Service]\n");
+  const script = planStartVm(shop, { repo: true, goals: true, director: false, branch: "main", clean: true, branches: [], service: true }).actions.find((action) => action.type === "startDirector").script;
+  const result = spawnSync("bash", ["-c", script], { encoding: "utf8", env: { ...env(home), NBS_NODE: process.execPath }, timeout: 30_000 });
+  assert.notEqual(result.status, 0);
+  assert.match(`${result.stdout}${result.stderr}`, /directorModel/);
+  const systemctl = existsSync(join(home, "systemctl.calls")) ? readFileSync(join(home, "systemctl.calls"), "utf8") : "";
+  assert.doesNotMatch(systemctl, /enable/, "the service never enabled");
+  // Valid settings: enabled as before.
+  writeFileSync(join(home, "director", "shop", "settings.json"), JSON.stringify({ directorModel: "opus" }));
+  const ok = spawnSync("bash", ["-c", script], { encoding: "utf8", env: { ...env(home), NBS_NODE: process.execPath }, timeout: 30_000 });
+  assert.equal(ok.status, 0, ok.stderr);
+  assert.match(readFileSync(join(home, "systemctl.calls"), "utf8"), /--user enable --now nbs-director@shop\.service/);
+});
+
+test("AGC-R9: nbs start on an older VM with the loop service and no helper enables it, saying the new keys need a newer image", () => {
+  const home = startHome("start-service-old", { helper: false });
+  const script = planStartVm(shop, { repo: true, goals: true, director: false, branch: "main", clean: true, branches: [], service: true }).actions.find((action) => action.type === "startDirector").script;
+  const result = spawnSync("bash", ["-c", script], { encoding: "utf8", env: { ...env(home), NBS_NODE: process.execPath }, timeout: 30_000 });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /no director-flags\.mjs.*need a newer image/);
+  assert.match(readFileSync(join(home, "systemctl.calls"), "utf8"), /--user enable --now nbs-director@shop\.service/);
 });

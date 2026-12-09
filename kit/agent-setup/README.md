@@ -14,7 +14,8 @@ node install.mjs --tool vibe
 node install.mjs --tool generic              # any other tool reading AGENTS.md / Agent Skills
 ```
 Run it once per tool you use. Re-run after changing anything in this folder.
-- Files owned by this package are replaced; if they differ on disk, the previous version is kept as `<file>.bak-<date>`.
+- The instructions and skills are installed once in `~/.agent-workflow/`, and each tool's folder links to them (on Windows: junctions for the skill folders, a copy of the instructions file). Anything already in the way of a link is moved to `~/.agent-workflow/backups/<date>/` (a path outside home under `_abs/`), never deleted, and listed in `moved.txt` there; to restore, remove the link and move it back. A skill folder of another name (for example a `director` skill) is never touched; a skill the kit installed before (listed in `~/.agent-workflow/skills/.kit-skills`) and no longer ships is moved aside with every tool's link to it; your own skills, even in `~/.agent-workflow/skills/`, are never moved. Everything is planned first: if something would have to move to another filesystem, nothing changes and the install says what to move by hand. Your instructions file becomes a link to the shared `AGENTS.md`: an edit through it changes every tool's instructions until the next install puts the kit's version back.
+- Other files owned by this package are replaced; if they differ on disk, the previous version is kept as `<file>.bak-<date>`.
 - Your own config files (settings, config.toml, hooks, permissions) are never overwritten: if one exists, a `.agent-workflow-suggested` version is written next to it to merge by hand.
 - Each install ends with the manual steps left for that tool.
 
@@ -31,7 +32,7 @@ core/                 the single source, the same for every tool
 adapters/             what differs per tool: hooks, permissions, settings
 install.mjs           writes everything in each tool's format
 ```
-Installed shared files go to `~/.agent-workflow/` (scripts, logs, archive, personal project notes); each tool gets its own copies of the instructions, skills and agents in the places it reads.
+Installed shared files go to `~/.agent-workflow/` (scripts, logs, archive, personal project notes); each tool links to the shared instructions and skills from the places it reads, and gets its own agents, written in its format.
 
 ## What each tool gets
 
@@ -60,8 +61,15 @@ Installed shared files go to `~/.agent-workflow/` (scripts, logs, archive, perso
 
 The scripts of this setup only use Node's built-in modules: running them with the global Node changes nothing.
 
-## Models per review role
-In `core/agents/<name>.md`, add any of these frontmatter lines, then re-install: `claude-model: sonnet`, `codex-model: <model>`, `antigravity-model: flash|pro`, `vibe-model: <model>`. Without them, each agent uses the session's model. A strong model is worth it for the arbiter; reviewers can be cheaper.
+## Model and effort per review role
+Each `core/agents/<name>.md` declares its model and effort per tool, then re-install: `claude-model`, `claude-effort` (low, medium, high, xhigh, max), `codex-model`, `codex-effort` (written as `model_reasoning_effort`), `antigravity-model` (flash or pro), `vibe-model`. Antigravity has no per-subagent effort: only its model tier is set, and the install says so. Without a line, the agent uses the session's value. Never set `CLAUDE_CODE_EFFORT_LEVEL`: it overrides every agent's effort. The shipped values: the arbiter and the correctness and risk reviewers on a strong model at high effort, the design reviewer on a cheaper one at medium.
+
+## In a factory VM: `--vm`
+The factory installs the kit in its project VMs with `--vm` (Claude Code and Codex only). Differences from a personal install:
+- the shared `AGENTS.md` is the unattended version: its "When to stop" and "Commits and PRs" sections are replaced by `core/vm/unattended.md` (never wait for the user, park instead, the arbiter approves tests, never push);
+- the tool's settings files belong to the kit and are replaced (the old one kept as `.bak`): Claude Code's `settings.json` without the ask list, the read restriction or plugins (hooks, allow and deny rules and the model kept); Codex's `config.toml` (its interactive defaults: Codex isn't run unattended) and `hooks.json`.
+
+Never use `--vm` on your own machine: it replaces your settings.
 
 ## Personal archive
 Everything raw stays outside the repos under `~/.agent-workflow/logs/<repo>/`: agent-log, session logs and transcript copies, commit detail files, review ledgers, raw test outputs. Nothing there is deleted. `<repo>` is the name of the `origin` remote (without `.git`), else the main checkout's folder: every checkout of a repo, worktrees included, logs to the same folder.

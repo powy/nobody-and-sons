@@ -10,11 +10,15 @@ import { parsePoolPath } from "./base-image-plan.mjs";
 import { LIBVIRT_URI } from "./libvirt.mjs";
 import { heldMessage, releasePoolLock, stuckMessage, takePoolLock } from "./pool-lock.mjs";
 import { parseBackingStores, parseDomainDisks } from "./prune-images-plan.mjs";
+import { isVmFileName } from "./prune-removed-plan.mjs";
 
 const BUILD_DOMAIN = BUILD_VM_NAME;
 
+// PRN-S3 review: a stuck libvirt or qemu-img fails its call after TOOL_TIMEOUT_MS instead of holding the whole run (and
+// the pool's lock): the target that called it stops, the others go on (PRN-D1).
+const TOOL_TIMEOUT_MS = 120_000;
 const toolText = (command, args) =>
-  execFileSync(command, args, { encoding: "utf8", env: { PATH: SECURE_PATH, LANG: "C.UTF-8" }, stdio: ["ignore", "pipe", "pipe"] });
+  execFileSync(command, args, { encoding: "utf8", env: { PATH: SECURE_PATH, LANG: "C.UTF-8" }, stdio: ["ignore", "pipe", "pipe"], timeout: TOOL_TIMEOUT_MS });
 const virshText = (...args) => toolText("virsh", ["--connect", LIBVIRT_URI, ...args]);
 const firstLine = (error) => (error.stderr?.toString().trim() || error.message).split("\n")[0];
 
@@ -82,6 +86,62 @@ export const observePoolFolder = (pool, poolPath) => {
   const realPool = resolved(poolPath);
   const entries = poolEntries(realPool);
   return { pool, poolPath: realPool, entries, ...backingOfPoolDisks(realPool, entries) };
+};
+
+/** An entry's size on disk and last change, or null when it went away meanwhile (a build cleaning up: PRN-S3 review). */
+const entryFacts = (folder, name) => {
+  try {
+    return { name, bytes: diskBytes(join(folder, name)), mtimeMs: lstatSync(join(folder, name)).mtimeMs };
+  } catch (error) {
+    if (error.code === "ENOENT") return null;
+    throw error;
+  }
+};
+
+/**
+ * PRN-R6: the pool folder's entries (real path) whose name `wanted` accepts, each with its size on disk and its last
+ * change (a folder: its own); an entry gone meanwhile is left out.
+ */
+export const observePoolFiles = (poolPath, wanted = () => true) => {
+  const realPool = resolved(poolPath);
+  const entries = readdirSync(realPool)
+    .filter(wanted)
+    .sort()
+    .map((name) => entryFacts(realPool, name))
+    .filter(Boolean);
+  return { poolPath: realPool, entries };
+};
+
+const domainNames = () => virshText("list", "--all", "--name").split("\n").map((line) => line.trim()).filter(Boolean);
+
+/**
+ * A domain's disk files; none when the domain went away meanwhile (a build VM is transient: PRN-S3 review). virsh says
+ * "failed to get domain" for a lost connection too (domainState), so a domain counts as gone only when a fresh list,
+ * which succeeded, no longer names it; otherwise the error stands (the target stops: never a disk in use reported).
+ */
+const domainDiskFiles = (name) => {
+  try {
+    return parseDomainDisks(virshText("domblklist", name, "--details")).files.map(resolved);
+  } catch (error) {
+    if (MISSING_DOMAIN.test(String(error.stderr)) && !domainNames().includes(name)) return [];
+    throw error;
+  }
+};
+
+/**
+ * PRN-R6: what the removed-vms target needs: the pool's VM files (only those: an unrelated folder is never walked) with
+ * their size and last change (real paths), libvirt's domains and every disk file they use; domainsError when libvirt
+ * can't be read.
+ */
+export const observeRemovedVms = (poolPath) => {
+  const { poolPath: realPool, entries } = observePoolFiles(poolPath, isVmFileName);
+  try {
+    const domains = domainNames();
+    const domainDisks = domains.flatMap(domainDiskFiles);
+    return { poolPath: realPool, entries, domains, domainDisks };
+  } catch (error) {
+    return { poolPath: realPool, entries, domainsError: firstLine(error) };
+  }
 };
 
 /** observePoolFolder, plus every libvirt domain's disks and the builds in progress (IMG-R17). */

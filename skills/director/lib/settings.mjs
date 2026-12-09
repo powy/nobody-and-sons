@@ -11,6 +11,11 @@ export const DEFAULT_SETTINGS = Object.freeze({
   taskHours: 3,
   maxAttempts: 2,
   checkCommand: null,
+  // AGC-R9, AGC-Q5 (to confirm): each role's model and effort, passed to every claude the director starts.
+  directorModel: "opus",
+  directorEffort: "medium",
+  taskModel: "sonnet",
+  taskEffort: "medium",
 });
 
 const isPlainObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -19,6 +24,14 @@ const isWholeFrom = (minimum) => (value) => Number.isInteger(value) && value >= 
 const isBoolean = (value) => typeof value === "boolean";
 const isPositive = (value) => typeof value === "number" && Number.isFinite(value) && value > 0;
 const isCommandOrNull = (value) => value === null || (typeof value === "string" && value.trim() !== "");
+
+// AGC-R9: a model alias or full name (an optional [..] suffix), never read as an option or split by a shell.
+const isModel = (value) => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,99}(\[[A-Za-z0-9]{1,10}\])?$/.test(value);
+/** AGC-R9: the effort levels of `claude --effort`. */
+export const EFFORTS = Object.freeze(["low", "medium", "high", "xhigh", "max"]);
+const isEffort = (value) => EFFORTS.includes(value);
+const MODEL = { check: isModel, expected: "a model alias or full name (letters, digits, . _ -), e.g. opus or claude-opus-5-5" };
+const EFFORT = { check: isEffort, expected: `one of ${EFFORTS.join(", ")}` };
 
 const PERCENT = { check: isPercent, expected: "a percentage from 0 to 100" };
 const QUOTA_KEYS = { fiveHourPercent: PERCENT, weekPercent: PERCENT, weeklyPacePercentPerDay: PERCENT };
@@ -29,6 +42,19 @@ const TOP_KEYS = {
   taskHours: { check: isPositive, expected: "a number above 0" },
   maxAttempts: { check: isWholeFrom(1), expected: "a whole number from 1" },
   checkCommand: { check: isCommandOrNull, expected: "a shell command, or null" },
+  directorModel: MODEL,
+  directorEffort: EFFORT,
+  taskModel: MODEL,
+  taskEffort: EFFORT,
+};
+
+const ROLES = { director: ["directorModel", "directorEffort"], task: ["taskModel", "taskEffort"] };
+
+/** AGC-R9: the claude flags of a role (director: the director's own sessions; task: the implementers'). */
+export const claudeFlags = (settings, role) => {
+  if (!Object.hasOwn(ROLES, role)) throw new Error(`unknown role: ${role} (director or task)`);
+  const [model, effort] = ROLES[role];
+  return ["--model", settings[model], "--effort", settings[effort]];
 };
 
 /** Every problem of `given` against `keys` (named under `prefix`). DIR-D9: unknown keys too, own keys only. */
