@@ -177,14 +177,21 @@ const readCopyFile = (path) => {
  * one whose id isn't its file's name is not read (its review document is never looked for).
  */
 const readTasks = (tasksDir) => {
-  const names = listOrEmpty(tasksDir).filter((name) => name.endsWith(".json") && !name.endsWith(".outcome.json"));
-  const notes = names.length > RECORDS_MAX ? [`more than ${RECORDS_MAX} task files: the rest not read`] : [];
+  // Review: task files are never deleted, so past the cap the newest are read (by time changed, then name), and the
+  // others named: a waiting branch or a question is never dropped for its name.
+  const names = listOrEmpty(tasksDir)
+    .filter((name) => name.endsWith(".json") && !name.endsWith(".outcome.json"))
+    .map((name) => ({ name, at: lstatOrNull(join(tasksDir, name))?.mtimeMs ?? 0 }))
+    .sort((a, b) => b.at - a.at || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+    .map((entry) => entry.name);
+  const skipped = names.slice(RECORDS_MAX).sort();
+  const notes = skipped.length ? [`${skipped.length} older task files not read (over ${RECORDS_MAX}): ${skipped.slice(0, 10).map((name) => `tasks/${name}`).join(", ")}${skipped.length > 10 ? ", …" : ""}`] : [];
   const tasks = [];
   for (const name of names.slice(0, RECORDS_MAX)) {
     const read = readCopyFile(join(tasksDir, name));
     const task = !read ? null : read.error ? { error: read.error } : parseTaskState(read.text);
     const named = task && !task.error && `${task.id}.json` !== name ? { error: "not read: its id is not its file's name" } : task;
-    if (named?.error) notes.push(`tasks/${oneLine(name)} ${named.error.startsWith("not read") ? named.error : `not read: ${named.error}`}`);
+    if (named?.error) notes.push(`tasks/${name} ${named.error.startsWith("not read") ? named.error : `not read: ${named.error}`}`);
     else if (named) tasks.push(named);
   }
   return { tasks, notes };
@@ -221,22 +228,28 @@ const loopFacts = (paths, entries, listed) => {
   const suggestionsRead = readCopyFile(join(paths.state, "suggestions.md"));
   const statusRead = readCopyFile(join(paths.state, "status.json"));
   let status = null;
+  const statusNotes = [];
   try {
     status = statusRead?.text ? JSON.parse(statusRead.text) : null;
   } catch {
-    status = null;
+    // Review: never silent: the quota holds would vanish from the list without a word.
+    statusNotes.push("status.json not read: not JSON");
   }
   const settle = settleList({
-    blocked: tasks.filter((task) => task.state === "blocked").map((task) => ({ branch: task.branch, question: task.question })),
-    decisions: waiting.flatMap((entry) => entry.decisions.map((decision) => ({ branch: entry.branch, decision }))),
+    blocked: tasks.filter((task) => task.state === "blocked").map((task) => ({ branch: task.branch, question: task.question, where: `tasks/${task.id}.json` })),
+    decisions: waiting.flatMap((entry) => entry.decisions.map((decision) => ({ branch: entry.branch, decision, where: entry.document }))),
     suggestions: newSuggestions(suggestionLines(suggestionsRead?.text ?? ""), listed),
     status,
   });
   const unread = [[suggestionsRead, "suggestions.md"], [statusRead, "status.json"]].filter(([read]) => read?.error).map(([read, name]) => `${name} ${read.error}`);
-  return { waiting, settle, shown: shownSuggestions(settle), loopNotes: [...notes, ...unread] };
+  // Review: the memory keeps only the suggestions still in the file (it never grows past what the file holds).
+  const current = new Set(suggestionLines(suggestionsRead?.text ?? ""));
+  return { waiting, settle, shown: shownSuggestions(settle), stillListed: (listed ?? []).filter((line) => current.has(line)), loopNotes: [...notes, ...unread, ...statusNotes] };
 };
 
-const gather = (config, project, tips, listed = null) => {
+// Review: loop false leaves out the loop director's files (and their git checks), for a timer run that may stop at
+// "nothing new"; withLoop adds them.
+const gather = (config, project, tips, listed = null, { loop = true } = {}) => {
   const paths = workspacePaths(config, project);
   const { records, notes } = readRecords(join(paths.state, "checks"));
   const progressRead = readPlain(join(paths.state, "progress.md"), PROGRESS_MAX);
@@ -244,8 +257,13 @@ const gather = (config, project, tips, listed = null) => {
   // Review: an unread progress.md must not look like "nothing open".
   const progressNote = progressRead?.tooBig ? ["progress.md not read: over 1 MiB"] : [];
   const entries = readiness({ records, tips });
-  const { loopNotes, ...loop } = loopFacts(paths, entries, listed);
-  return { entries, notes: [...progressNote, ...notes, ...loopNotes], progress, keys: recordKeys(records), ...loop, ...copyFacts(paths.logs) };
+  const base = { entries, notes: [...progressNote, ...notes], progress, keys: recordKeys(records), ...copyFacts(paths.logs) };
+  return loop ? withLoop(paths, base, listed) : base;
+};
+
+const withLoop = (paths, base, listed) => {
+  const { loopNotes, ...facts } = loopFacts(paths, base.entries, listed);
+  return { ...base, notes: [...base.notes, ...loopNotes], ...facts };
 };
 
 /**
@@ -258,13 +276,14 @@ export const prepareMeeting = (config, project, { dryRun, now, reportsDir, say: 
   const preparedPath = join(reportsDir, project, PREPARED);
   const preparedRead = readPlain(preparedPath, PREPARED_MAX)?.text ?? "";
   const listed = parsePreparedSuggestions(preparedRead);
-  const facts = gather(config, project, stagingTips(paths.staging), listed);
+  const recordFacts = gather(config, project, stagingTips(paths.staging), listed, { loop: false });
   // PRM-D19: the timer's run (--new) acts only on a record no report covered; a list that can't be read covers nothing.
-  const fresh = newRecordKeys(facts.keys, parsePrepared(preparedRead));
+  const fresh = newRecordKeys(recordFacts.keys, parsePrepared(preparedRead));
   if (onlyNew && fresh.length === 0) {
     say(`${project}: nothing new since the last report (no checks record arrived)`);
     return { ok: true, nothingNew: true };
   }
+  const facts = withLoop(paths, recordFacts, listed);
   // REV-R4: a run by hand says how old the copy it reads is.
   say(`${project}: hourly copy ${facts.copyAt ?? "time unknown"} (${copyAge(facts.copyAt, now)})`);
   // PRM-S5 review: what is new heads the report, never cut, so marking it covered never hides it.
@@ -278,7 +297,7 @@ export const prepareMeeting = (config, project, { dryRun, now, reportsDir, say: 
   if (saved.error) return stop(saved.error);
   // PRM-D19: written after the report, never before: a report that can't be written leaves its records new.
   // REV-R7: the suggestions this report listed are listed no more (those listed before stay so).
-  const marked = writePrepared(preparedPath, facts.keys, [...(listed ?? []), ...facts.shown]);
+  const marked = writePrepared(preparedPath, facts.keys, [...facts.stillListed, ...facts.shown]);
   if (marked) say(`the records this report covers can't be noted (${marked}): the next run of the timer writes another report`);
   return { ok: true, report: saved.report };
 };

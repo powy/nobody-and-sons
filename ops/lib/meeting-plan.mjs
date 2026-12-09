@@ -101,8 +101,9 @@ export const progressItems = (text) => ({ toConfirm: section(text, "to confirm")
 const cut = (items, render) => [...items.slice(0, SHOWN).map(render), ...(items.length > SHOWN ? [`- … and ${items.length - SHOWN} more`] : [])];
 const short = (sha) => (sha ? sha.slice(0, 12) : "?");
 const WHY = {
-  ready: (entry) => `claimed ready, unverified (${entry.record.kind || "checks"} passed on ${short(entry.record.sha)}, ${entry.record.at || "time unknown"})`,
-  failed: (entry) => `failed (${entry.record.kind || "checks"} on ${short(entry.record.sha)}, log ${entry.record.log || "?"})`,
+  // REV-R8 (review): a record's fields are the VM's: escaped.
+  ready: (entry) => `claimed ready, unverified (${untrusted(entry.record.kind || "checks")} passed on ${short(entry.record.sha)}, ${untrusted(entry.record.at || "time unknown")})`,
+  failed: (entry) => `failed (${untrusted(entry.record.kind || "checks")} on ${short(entry.record.sha)}, log ${untrusted(entry.record.log || "?")})`,
   older: (entry) => `record for an older tip: the tip doesn't match its record (${short(entry.record.sha)}): run the checks again`,
   noRecord: () => "no checks record",
   noChecks: (entry) => `no checks run (the project sets no check command; pushed at ${short(entry.record.sha)}): not ready`,
@@ -159,12 +160,12 @@ export const reportText = ({ project, now, copyAt, entries, progress, pushes = n
     "- branches merged on GitHub: run nbs pr <project> --sync (it lists them)".replace("<project>", project),
     "",
     `## The director: blocked (${progress.blocked.length})`,
-    ...cut(progress.blocked, (item) => `- ${oneLine(item)}`),
+    ...cut(progress.blocked, (item) => `- ${untrusted(item, "progress.md")}`),
     "",
     `## The director: to confirm (${progress.toConfirm.length})`,
-    ...cut(progress.toConfirm, (item) => `- ${oneLine(item)}`),
+    ...cut(progress.toConfirm, (item) => `- ${untrusted(item, "progress.md")}`),
     "",
-    ...(notes.length ? ["## Notes", ...cut(notes, (note) => `- ${oneLine(note)}`), ""] : []),
+    ...(notes.length ? ["## Notes", ...cut(notes, (note) => `- ${untrusted(note)}`), ""] : []),
   ].join("\n");
 };
 

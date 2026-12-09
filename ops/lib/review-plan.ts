@@ -14,10 +14,20 @@ export const FILE_MAX = 64 * 1024;
 const TEXT_MAX = 300;
 
 /**
- * REV-R8: text from the VM as one line of the report: printable (oneLine), and with the characters that would make
- * Markdown or HTML of it (links, images, tags, code, emphasis) escaped: shown, never followed.
+ * REV-R8: text from the VM as one line of the report, as to-review.md's cells are (markdownCell): printable, format
+ * characters shown as "?", and the characters that would make Markdown or HTML of it (links, images, tags, code)
+ * escaped: shown, never followed. Cut at TEXT_MAX characters (whole ones), the cut said with where the whole text is.
  */
-export const untrusted = (text: unknown): string => oneLine(String(text ?? "").slice(0, TEXT_MAX)).replace(/[<>&]/g, (character) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" })[character] ?? character).replace(/[\\`*_[\]()!#|]/g, (character) => `\\${character}`);
+export const untrusted = (value: unknown, where = ""): string => {
+  const characters = [...String(value ?? "")];
+  const cut = characters.length > TEXT_MAX;
+  const kept = characters.slice(0, TEXT_MAX).join("");
+  const shown = oneLine(kept)
+    .replace(/[\p{Cf}\u2028\u2029]/gu, "?")
+    .replace(/[<>&]/g, (character) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" })[character] ?? character)
+    .replace(/[\\`*_[\]()!#|]/g, (character) => `\\${character}`);
+  return cut ? `${shown} …${where ? ` (cut: the whole in ${where})` : " (cut)"}` : shown;
+};
 
 export type TaskState = { id: string; branch: string; state: string; question: string; tip: string | null; base: string | null; pushedAt: string | null };
 
@@ -160,17 +170,17 @@ export const settleList = ({
   suggestions,
   status,
 }: {
-  blocked: { branch: string; question: string }[];
-  decisions: { branch: string; decision: string }[];
+  blocked: { branch: string; question: string; where?: string }[];
+  decisions: { branch: string; decision: string; where?: string }[];
   suggestions: string[];
   status: unknown;
 }): SettleEntry[] => {
   const gate = status && typeof status === "object" ? ((status as Record<string, unknown>).gate as Record<string, unknown> | undefined) : undefined;
   const holds = gate && gate.go === false && Array.isArray(gate.holds) ? gate.holds.filter((hold): hold is Record<string, unknown> => hold !== null && typeof hold === "object") : [];
   return [
-    ...blocked.map((task): SettleEntry => ({ kind: "blocked", text: `${untrusted(task.branch)}: ${untrusted(task.question || "blocked, no question given")}`, answerIn: "roadmap.md" })),
-    ...decisions.map((entry): SettleEntry => ({ kind: "decision", text: `${untrusted(entry.branch)}: ${untrusted(entry.decision)}`, answerIn: "goals.md" })),
-    ...suggestions.map((line): SettleEntry => ({ kind: "suggestion", text: untrusted(line), answerIn: "roadmap.md", line })),
+    ...blocked.map((task): SettleEntry => ({ kind: "blocked", text: `${untrusted(task.branch)}: ${untrusted(task.question || "blocked, no question given", task.where)}`, answerIn: "roadmap.md" })),
+    ...decisions.map((entry): SettleEntry => ({ kind: "decision", text: `${untrusted(entry.branch)}: ${untrusted(entry.decision, entry.where)}`, answerIn: "goals.md" })),
+    ...suggestions.map((line): SettleEntry => ({ kind: "suggestion", text: untrusted(line, "suggestions.md"), answerIn: "roadmap.md", line })),
     ...holds.map((hold): SettleEntry => ({ kind: "limit", text: holdText(hold), answerIn: "settings.json" })),
   ];
 };
