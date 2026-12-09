@@ -9,7 +9,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { parseSettings } from "./lib/settings.mjs";
-import { gateDecision, isFresh, lastRateLimitEvent } from "./lib/quota.mjs";
+import { gateDecision, isFresh, lastRateLimitEvent, withWeekFloor } from "./lib/quota.mjs";
 import { gateReport, gateStatus } from "./lib/status.mjs";
 
 // DIR-D10: the smallest model, one turn: the quota is per account, the probe should cost as little as possible.
@@ -59,12 +59,32 @@ const sessionFiles = (sessionsFolder) =>
         .sort((left, right) => right.changed - left.changed)
     : [];
 
-/** DIR-D10: the quota event of the newest session output that holds one, among the last few. */
-const latestQuota = (files) =>
-  files
-    .slice(0, SESSIONS_READ)
-    .map((file) => lastRateLimitEvent(readFileSync(file.path, "utf8"), file.changed))
-    .find((quota) => quota !== undefined);
+/** The last event of each of the newest few session outputs (undefined: none; null: a refusal that can't be read). */
+const recentEvents = (files) => files.slice(0, SESSIONS_READ).map((file) => lastRateLimitEvent(readFileSync(file.path, "utf8"), file.changed));
+
+/** DIR-D10: the quota event of the newest session output that holds one, among the last few; null ends the search. */
+const latestQuota = (events) => events.find((quota) => quota !== undefined) ?? undefined;
+
+/** DIR-D22 (review): the weekly figures seen before: the recent sessions' and the last status file's. */
+const earlierWeeks = (events, statusText) => {
+  let previous;
+  try {
+    previous = statusText === undefined ? undefined : JSON.parse(statusText);
+  } catch {
+    previous = undefined;
+  }
+  const fromStatus = [previous?.quota?.week, previous?.weekFloor]
+    .filter((week) => week && typeof week.resetsAt === "string")
+    .map((week) => ({ usedPercent: week.usedPercent, resetsAt: Date.parse(week.resetsAt) / 1000 }));
+  return [...events.filter(Boolean).map((quota) => quota.week), ...fromStatus];
+};
+
+/** DIR-D22 (review): the highest weekly figure known, kept in the status file through steps without data. */
+const weekFloor = (quota, earlier) => {
+  const weeks = quota ? [quota.week] : earlier;
+  const best = weeks.filter((week) => Number.isFinite(week.usedPercent) && Number.isFinite(week.resetsAt)).sort((left, right) => right.resetsAt - left.resetsAt || right.usedPercent - left.usedPercent)[0];
+  return best ? { usedPercent: best.usedPercent, resetsAt: new Date(best.resetsAt * 1000).toISOString().replace(/\.\d{3}Z$/, "Z") } : undefined;
+};
 
 /** DIR-D12: when a probe may run again, if the newest probe gave no data less than the interval ago. */
 const nextProbeAt = (files, now) => {
@@ -114,21 +134,24 @@ const main = (args) => {
 
   const sessionsFolder = join(home, ".agent-workflow", "logs", project, "director", "sessions");
   const files = sessionFiles(sessionsFolder);
-  let quota = latestQuota(files);
+  const events = recentEvents(files);
+  const statusPath = join(folder, "status.json");
+  const earlier = earlierWeeks(events, readIfPresent(statusPath));
+  let quota = withWeekFloor(latestQuota(events), earlier);
   let waitForProbe = isFresh(quota, new Date()) ? undefined : nextProbeAt(files, new Date());
   if (!isFresh(quota, new Date()) && !waitForProbe) {
     if (dryRun) console.log(`(dry run) no quota data from the last hour: would run a probe: claude ${PROBE_ARGS.join(" ")}`);
     else {
       const probed = runProbe(sessionsFolder, home);
       // DIR-D12: a probe that gave nothing is the last one for a while: the hold says until when.
-      if (probed) quota = probed;
+      if (probed) quota = withWeekFloor(probed, earlier);
       else waitForProbe = new Date(Date.now() + PROBE_INTERVAL_MS);
     }
   }
   const now = new Date();
   const decision = gateDecision(parsed.settings, quota, now, { nextProbeAt: waitForProbe });
   console.log(gateReport(decision, quota).trimEnd());
-  if (!dryRun) writeStatus(join(folder, "status.json"), gateStatus(decision, quota, now));
+  if (!dryRun) writeStatus(statusPath, { ...gateStatus(decision, quota, now), ...(weekFloor(quota, earlier) ? { weekFloor: weekFloor(quota, earlier) } : {}) });
   return decision.go ? 0 : 1;
 };
 
