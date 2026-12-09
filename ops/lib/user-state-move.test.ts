@@ -2,7 +2,7 @@
 // LAY-R6, LAY-R8, LAY-S5a), and of the old root's record (LAY-D8).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseMovedFrom, planUserStateMoves, recordMoved, userStateMoves } from "./user-state-move.ts";
+import { parseMovedFrom, planRecordMoved, planUserStateMoves, recordMoved, userStateMoves } from "./user-state-move.ts";
 
 const config = { hostName: "box", root: "/home/me/work", layout: "split", libvirtPool: "scald", projects: [{ name: "shop" }] };
 const state = "/home/me/work/nbs-instance/state";
@@ -151,4 +151,52 @@ test("LAY-D9: migrate-layout records each finished move-workspace's targets: app
   const again = recordMoved(first.text, "/srv/nbs", ["/x/exchange/shop/logs", "/x/exchange/blog/logs"]);
   assert.deepEqual(JSON.parse(again.ok ? again.text : "null").moved, ["/x/exchange/shop/mailbox.git", "/x/exchange/shop/logs", "/x/exchange/blog/logs"]);
   for (const text of [null, recorded("/srv/other"), "nope"]) assert.equal(recordMoved(text, "/srv/nbs", ["/x"]).ok, false, String(text));
+});
+
+// Arbiter, round 3 (gap 1): a copy across filesystems leaves its source; interrupted before the final record, the
+// rerun finds the target matching it and records the move, so a later run (LAY-S5b's) never stops on the user's own logs.
+test("LAY-D9: across filesystems, interrupted before the final record: the target matching its left source is recorded as moved by the rerun, nothing copied again", () => {
+  const plan = planUserStateMoves(config, {}, "/home/me", facts({ uiRuns: move({ target: { exists: true, kind: "dir" }, matches: true, targetDev: 2 }) }, { record: recorded("/srv/nbs") }));
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(moves(plan), []);
+  assert.deepEqual(plan.actions.map((action) => action.path), [record]);
+  assert.deepEqual(JSON.parse(plan.actions[0].content as string), { from: "/srv/nbs", moved: [`${state}/ui-runs`] });
+  // Changed afterwards (an interface run), the next run counts it moved: a note, never a stop.
+  const later = planUserStateMoves(config, {}, "/home/me", facts({ uiRuns: move({ target: { exists: true, kind: "dir" }, matches: false, targetDev: 2 }) }, { record: plan.actions[0].content as string }));
+  assert.deepEqual(later.stops, []);
+  assert.match(later.notes.join("\n"), /ui-runs: already moved/);
+});
+
+// Arbiter, round 3 (gap 2): one rule everywhere: a record without `moved` has no move recorded.
+test("LAY-D9: a record without moved is this --from's record with no move recorded: other content stops, the moves go on and are recorded, migrate-layout's appends work", () => {
+  const bare = `${JSON.stringify({ from: "/srv/nbs" })}\n`;
+  const other = planUserStateMoves(config, {}, "/home/me", facts({ uiRuns: move({ target: { exists: true, kind: "dir" }, matches: false }) }, { record: bare }));
+  assert.match(other.stops.join("\n"), /ui-runs exists with other content and is not recorded as moved/);
+  const fresh = planUserStateMoves(config, {}, "/home/me", facts({}, { record: bare }));
+  assert.deepEqual(JSON.parse(recordWrites(fresh).at(-1)?.content as string), { from: "/srv/nbs", moved: [`${state}/ui-runs`] });
+  assert.deepEqual(planUserStateMoves(config, {}, "/home/me", facts({}, { record: bare }), { recordOnly: true }).actions, [], "a record already");
+  const appended = recordMoved(bare, "/srv/nbs", ["/x/logs"]);
+  assert.deepEqual(appended.ok ? JSON.parse(appended.text) : null, { from: "/srv/nbs", moved: ["/x/logs"] });
+  assert.equal(parseMovedFrom(bare), "/srv/nbs");
+});
+
+test("LAY-D9: migrate-layout's record of a project's moves (move-user-state --record-moved): appended once; nothing when listed; stops without a record, with another root's, without --from or the setting", () => {
+  const targets = ["/home/me/work/exchange/shop/mailbox.git", "/home/me/work/exchange/shop/logs"];
+  const plan = planRecordMoved(config, "/srv/nbs", recorded("/srv/nbs", [`${state}/ui-runs`]), targets);
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(plan.actions.map((action) => action.path), [record]);
+  assert.deepEqual(JSON.parse(plan.actions[0].content as string).moved, [`${state}/ui-runs`, ...targets]);
+  assert.deepEqual(planRecordMoved(config, "/srv/nbs", recorded("/srv/nbs", targets), targets).actions, [], "listed already");
+  const cases: Array<[Parameters<typeof planRecordMoved>, RegExp]> = [
+    [[config, "/srv/nbs", null, targets], /moved-from\.json is missing: migrate-layout records the old root first/],
+    [[config, "/srv/nbs", recorded("/srv/other"), targets], /records a move from \/srv\/other/],
+    [[config, "/srv/nbs", "nope", targets], /moved-from\.json can't be read/],
+    [[config, undefined, recorded("/srv/nbs"), targets], /--from <old root> is needed/],
+    [[{ ...config, layout: undefined }, "/srv/nbs", recorded("/srv/nbs"), targets], /layout is not split/],
+  ];
+  for (const [args, reason] of cases) {
+    const stopped = planRecordMoved(...args);
+    assert.match(stopped.stops.join("\n"), reason);
+    assert.deepEqual(stopped.actions, []);
+  }
 });

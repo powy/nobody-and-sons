@@ -1,26 +1,27 @@
 #!/usr/bin/env node
-// Moves each VM's forced command from the old root to its project's mailbox (spec docs/specs/WS-workspaces.md, WS-R7,
-// WS-S5b), a step of migrate-workspaces: only the exact line authorize-vm wrote is rewritten, same key; any other
-// line naming a declared project stops. The file is written whole and renamed into place. Safe to run again.
+// Moves each VM's forced command from the old root (--from) to its project's mailbox (spec docs/specs/WS-workspaces.md,
+// WS-R7, WS-S5b; LAY-R8, LAY-S5a), a step of migrate-layout: only the exact line authorize-vm wrote is rewritten, same
+// key; any other line naming a declared project stops. The file is written whole and renamed into place. Safe to run
+// again.
 //
-// Usage: node ops/rewrite-gate-keys.mjs [--host <name>] [--dry-run]
-//   Real run (authorized_keys belongs to factory):  sudo "$(mise which node)" ops/rewrite-gate-keys.mjs
+// Usage: node ops/rewrite-gate-keys.mjs --from <old root> [--host <name>] [--dry-run]
+//   Real run (authorized_keys belongs to factory):  sudo "$(mise which node)" ops/rewrite-gate-keys.mjs --from <old root>
 import { hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { KEYS_READ_MAX_BYTES, planRewriteGateKeys } from "./lib/gate-keys-plan.mjs";
 import { applyPlan, isRoot, observePath, readAccounts, runAsFactory } from "./lib/host.mjs";
-import { AUTHORIZED_KEYS, FACTORY_HOME, splitNotBuilt } from "./lib/layout.mjs";
+import { AUTHORIZED_KEYS, FACTORY_HOME } from "./lib/layout.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 
-const USAGE = "Usage: node ops/rewrite-gate-keys.mjs [--host <name>] [--dry-run]";
+const USAGE = "Usage: node ops/rewrite-gate-keys.mjs --from <old root> [--host <name>] [--dry-run]";
 
 const parseCommandLine = (args) => {
   try {
-    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { host: { type: "string" }, "dry-run": { type: "boolean" }, help: { type: "boolean", short: "h" } } });
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { from: { type: "string" }, host: { type: "string" }, "dry-run": { type: "boolean" }, help: { type: "boolean", short: "h" } } });
     if (!values.help && positionals.length) return { ok: false, error: "no positional argument expected" };
-    return { ok: true, host: values.host, dryRun: Boolean(values["dry-run"]), help: Boolean(values.help) };
+    return { ok: true, from: values.from, host: values.host, dryRun: Boolean(values["dry-run"]), help: Boolean(values.help) };
   } catch (error) {
     return { ok: false, error: error.message };
   }
@@ -53,14 +54,8 @@ const main = async () => {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
     return 1;
   }
-  // LAY-R7: with the split layout, only once its slice is built (review of LAY-S1).
-  const notBuilt = splitNotBuilt(loaded.config, "rewrite-gate-keys");
-  if (notBuilt) {
-    console.error(notBuilt);
-    return 1;
-  }
   const accounts = readAccounts();
-  const facts = { sshDir: observePath(`${FACTORY_HOME}/.ssh`, accounts), keysFile: observePath(AUTHORIZED_KEYS, accounts) };
+  const facts = { from: commandLine.from, sshDir: observePath(`${FACTORY_HOME}/.ssh`, accounts), keysFile: observePath(AUTHORIZED_KEYS, accounts) };
   // A missing file is seen by the observation; only one that exists is read.
   const keys = facts.keysFile.exists ? readKeys() : { text: null };
   if (keys.failed) {

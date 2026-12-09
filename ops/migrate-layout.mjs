@@ -1,10 +1,12 @@
 #!/usr/bin/env node
-// Moves this host from the old layout to the workspaces (spec docs/specs/WS-workspaces.md, WS-R10, WS-S5b, WS-D14):
-// checks, as you, that nothing runs (the VMs, the hourly pass, the pool's users), then runs each step, those needing
-// root through sudo, printed first: every move checked, each project's data moved, install-host, the forced commands;
-// the hourly timer held until install-host starts it again. Safe to run again: each step plans only what is left.
+// Moves this host from the old layout, under the old root given by --from, to the split layout under paths.root (spec
+// docs/specs/LAY-layout.md, LAY-R8, LAY-S5a, LAY-D9; from WS-R10, WS-S5b, WS-D14): checks, as you, that nothing runs
+// (the VMs, the hourly pass, the pool's users), then runs each step, those needing root through sudo, printed first:
+// every move checked, the old root recorded, your run logs moved, each project's data moved and recorded, install-host,
+// the forced commands; the hourly timer held until install-host starts it again. Safe to run again: each step plans
+// only what is left, and a move the record lists is done. The VM files stay in the pool the host file names (LAY-S5b).
 //
-// Usage: node ops/migrate-workspaces.mjs [--host <name>] [--dry-run]
+// Usage: node ops/migrate-layout.mjs --from <old root> [--host <name>] [--dry-run]
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { hostname } from "node:os";
@@ -14,7 +16,7 @@ import { parsePoolPath } from "./lib/base-image-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { SECURE_PATH } from "./lib/host.mjs";
 import { HOURLY_SERVICE, HOURLY_TIMER } from "./lib/hourly-units.mjs";
-import { LIBVIRT_URI, NODE_BIN, splitNotBuilt } from "./lib/layout.mjs";
+import { LIBVIRT_URI, NODE_BIN } from "./lib/layout.mjs";
 import { domainState } from "./lib/libvirt.mjs";
 import { migrationReport, migrationSteps, migrationStops } from "./lib/migrate-plan.mjs";
 import { shellLine } from "./lib/nbs-steps.mjs";
@@ -23,16 +25,16 @@ import { lockHolder, POOL_LOCK } from "./lib/pool-lock.mjs";
 import { bootId, startTimeOf } from "./lib/proc.mjs";
 import { vmName } from "./lib/vm-content.mjs";
 
-const USAGE = "Usage: node ops/migrate-workspaces.mjs [--host <name>] [--dry-run]";
+const USAGE = "Usage: node ops/migrate-layout.mjs --from <old root> [--host <name>] [--dry-run]";
 const repoDir = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 const ENV = { PATH: SECURE_PATH, LANG: "C.UTF-8" };
 
 const parseCommandLine = (args) => {
   try {
-    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { host: { type: "string" }, "dry-run": { type: "boolean" }, help: { type: "boolean", short: "h" } } });
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { from: { type: "string" }, host: { type: "string" }, "dry-run": { type: "boolean" }, help: { type: "boolean", short: "h" } } });
     if (values.help) return { ok: true, help: true };
     if (positionals.length) return { ok: false, error: "no positional argument expected" };
-    return { ok: true, host: values.host, dryRun: Boolean(values["dry-run"]), help: false };
+    return { ok: true, from: values.from, host: values.host, dryRun: Boolean(values["dry-run"]), help: false };
   } catch (error) {
     return { ok: false, error: error.message };
   }
@@ -78,22 +80,16 @@ const main = async () => {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
     return 1;
   }
-  // LAY-R7: with the split layout, only once its slice is built (review of LAY-S1).
-  const notBuilt = splitNotBuilt(loaded.config, "migrate-workspaces");
-  if (notBuilt) {
-    console.error(notBuilt);
-    return 1;
-  }
   const { config } = loaded;
-  const facts = { uid: process.getuid(), vmStates: Object.fromEntries(config.projects.map((project) => [project.name, vmState(project.name)])), hourlyActive: hourlyActive(), poolLock: poolLock(config.libvirtPool) };
+  const facts = { from: commandLine.from, uid: process.getuid(), vmStates: Object.fromEntries(config.projects.map((project) => [project.name, vmState(project.name)])), hourlyActive: hourlyActive(), poolLock: poolLock(config.libvirtPool) };
   const stops = migrationStops(config, facts);
-  console.log(`migrate-workspaces: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`);
+  console.log(`migrate-layout: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`);
   if (stops.length) {
     console.log(`\nCannot continue:\n${stops.map((stop) => `  - ${stop}`).join("\n")}`);
     return 1;
   }
   const active = timerActive();
-  const steps = migrationSteps(config, { repoDir, userNode: process.execPath, factoryNode: existsSync(NODE_BIN) ? NODE_BIN : null, host: commandLine.host, dryRun: commandLine.dryRun, timerActive: active });
+  const steps = migrationSteps(config, { repoDir, userNode: process.execPath, factoryNode: existsSync(NODE_BIN) ? NODE_BIN : null, host: commandLine.host, dryRun: commandLine.dryRun, timerActive: active, from: commandLine.from });
   // A real run always disables the timer (WS-D14): until install-host has run, it is held.
   const held = !commandLine.dryRun;
   if (held) {
@@ -105,10 +101,10 @@ const main = async () => {
       });
     }
   }
-  const result = await runSteps(steps, { dryRun: commandLine.dryRun, say: (line) => console.log(line), rerun: shellLine(["node", "ops/migrate-workspaces.mjs", ...process.argv.slice(2)]) });
+  const result = await runSteps(steps, { dryRun: commandLine.dryRun, say: (line) => console.log(line), rerun: shellLine(["node", "ops/migrate-layout.mjs", ...process.argv.slice(2)]) });
   if (!commandLine.dryRun) {
     console.log("");
-    for (const line of migrationReport(config, { ok: result.ok, failed: result.failed, held })) console.log(line);
+    for (const line of migrationReport(config, { ok: result.ok, failed: result.failed, held, from: commandLine.from })) console.log(line);
   }
   return result.ok ? 0 : 1;
 };

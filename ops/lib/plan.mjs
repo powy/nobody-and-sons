@@ -103,6 +103,10 @@ export const describeAction = (action) => {
       return `copy ${action.from} into ${action.to}, keeping owners and modes (cp -a)`;
     case "checkCopy":
       return `check ${action.to} against ${action.from} (kinds, sizes, owners, modes${action.git ? "; git fsck as factory" : ""})`;
+    case "makeUserDir":
+      return `create folder ${action.path} (yours, ${action.mode.toString(8)})`;
+    case "writeUserFile":
+      return `write ${action.path}${action.description ? ` (${action.description})` : ""}`;
     case "labelFolder":
       return `label ${action.path} ${LABEL_PURPOSE[action.seType] ?? ""}(SELinux): semanage fcontext -a -t ${action.seType} '${fcontextSpec(action.path)}'; restorecon -R ${action.path}`;
     case "definePool":

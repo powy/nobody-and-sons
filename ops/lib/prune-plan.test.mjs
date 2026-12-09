@@ -222,3 +222,9 @@ test("LAY-D8 (review of the LAY-S5a tests, m1): a record that exists but can't b
   assert.match(source, /oldRootGuard\(/);
   assert.match(source, /forbiddenFolders\(config, homedir\(\), guard\.from\)/);
 });
+
+// Arbiter, round 3 (gap 2): one rule everywhere: a record without `moved` is a record (no move recorded), never unreadable.
+test("LAY-D8, D9: prune reads a record without moved as the move's record: its old root forbidden", () => {
+  assert.deepEqual(oldRootGuard(`${JSON.stringify({ from: "/srv/nbs" })}\n`), { ok: true, from: "/srv/nbs" });
+  assert.equal(oldRootGuard(JSON.stringify({ from: "/srv/nbs", moved: "x" })).ok, false, "a moved that isn't a list: unreadable");
+});

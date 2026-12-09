@@ -232,7 +232,8 @@ test("LAY-R3, R8: an exchange/ or exchange/shop/ that is a link, not factory's o
 test("LAY-R3, R8: every step below factory's exchange/shop/ walks there from the new root, and every source from its root (the old root's folders are factory's too): no link followed on the way", () => {
   for (const extra of [{}, { mailbox: { targetDev: 2 }, logs: { targetDev: 2 } }]) {
     const plan = planMoveProject(config, "shop", facts(extra));
-    const below = plan.actions.filter((action) => (action.to ?? action.path)?.startsWith(`${ex}/`));
+    // Every step root takes below it; factory's own (makeDirAsFactory: its own process, never walked, LAY-S3) aside.
+    const below = plan.actions.filter((action) => (action.to ?? action.path)?.startsWith(`${ex}/`) && !action.type.endsWith("AsFactory"));
     assert.ok(below.length >= 2);
     for (const action of below) assert.equal(action.walkFrom, "/home/me/work", `${action.type} ${action.to ?? action.path}`);
     for (const action of moveActions(plan)) assert.equal(action.sourceWalkFrom, action.from.startsWith("/srv/nbs/") ? "/srv/nbs" : "/home/me/work", `${action.type} ${action.from}`);
@@ -285,4 +286,14 @@ test("LAY-R2, R8: the move makes exchange/shop/'s drops as add-project does: fro
   assert.deepEqual([drop(`${ex}/to-vm`)?.type, drop(`${ex}/to-vm`)?.owner, drop(`${ex}/to-vm`)?.group, drop(`${ex}/to-vm`)?.mode, drop(`${ex}/to-vm`)?.walkFrom], ["createDir", "me", "factory", 0o2750, "/home/me/work"]);
   const there = { ...facts().paths, [`${ex}/from-vm`]: dir("factory", "factory", 0o2750), [`${ex}/to-vm`]: dir("me", "factory", 0o2750) };
   assert.equal(planMoveProject(config, "shop", { ...facts(), paths: there }).actions.some((action) => action.path?.endsWith("-vm")), false, "made already: nothing");
+});
+
+// Arbiter, round 3 (gap 2): one rule everywhere: a record without `moved` has no move recorded.
+test("LAY-D9: a record without moved names this --from with no move recorded: a target with other content stops; nothing moved yet goes on", () => {
+  const bare = `${JSON.stringify({ from: "/srv/nbs" })}\n`;
+  const changed = { target: { exists: true, kind: "dir" }, matches: false };
+  assert.match(planMoveProject(config, "shop", { ...facts({ logs: changed }), record: bare }).stops.join("\n"), /logs exists with other content and is not recorded as moved/);
+  const fresh = planMoveProject(config, "shop", { ...facts(), record: bare });
+  assert.deepEqual(fresh.stops, []);
+  assert.equal(moveActions(fresh).length, 2);
 });

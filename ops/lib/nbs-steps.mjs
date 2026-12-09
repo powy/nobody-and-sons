@@ -18,6 +18,8 @@ export const STEPS = {
   "provision-vm": { script: "provision-vm.mjs", root: false, takesHost: true },
   "move-workspace": { script: "move-workspace.mjs", root: true, takesHost: true },
   "rewrite-gate-keys": { script: "rewrite-gate-keys.mjs", root: true, takesHost: true },
+  // LAY-R8: the user's run logs and the move's record, as the user.
+  "move-user-state": { script: "move-user-state.mjs", root: false, takesHost: true },
   // PRN-R12: the daily prune timer, a user unit (linger is install-host's).
   "prune-timer": { script: "prune-timer.mjs", root: false, takesHost: true },
   // PRM-S5: the hourly meeting job's user timer.

@@ -1,9 +1,10 @@
 // The I/O of one project's move into its workspace (spec docs/specs/WS-workspaces.md, WS-R10, WS-S5a): what the plan
 // needs, read from the filesystem without following links, and the three steps it adds (rename, copy, check).
-import { existsSync, lstatSync, readdirSync, renameSync, statfsSync, statSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { closeSync, existsSync, lstatSync, readdirSync, renameSync, statfsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { usesWorkspaces } from "./layout.mjs";
-import { applyAction, isRoot, run, runAsFactory } from "./host.mjs";
+import { applyAction, isRoot, run, runAsFactory, SECURE_PATH, walkTo } from "./host.mjs";
 import { IN_PROGRESS, projectMoves, treeDifferences } from "./move-workspace-plan.mjs";
 
 const kindOf = (stat) => (stat.isSymbolicLink() ? "symlink" : stat.isDirectory() ? "dir" : stat.isFile() ? "file" : "other");
@@ -98,62 +99,99 @@ const passes = (from, to, git, fsck) => {
 };
 
 /**
- * WS-R10: each move's facts for planMoves.
- * @param {{fsck?: (gitDir: string) => void}} [options] fsck: the repository check (tests run it as themselves)
+ * WS-R10, LAY-R8: each move's facts for planMoves, the old paths under --from's root (nothing without it).
+ * @param {{fsck?: (gitDir: string) => void, from?: string}} [options] fsck: the repository check (tests run it as themselves)
  */
-export const observeMoves = (config, project, { fsck = isRoot() ? fsckAsFactory : null } = {}) =>
-  !usesWorkspaces(config) ? {} : Object.fromEntries(
-    projectMoves(config, project).map(({ what, from, to, git }) => {
-      const source = lstatOrNull(from);
-      const target = lstatOrNull(to);
-      const isDir = (stat) => stat && stat !== UNREADABLE && stat.isDirectory();
-      const both = isDir(source) && isDir(target);
-      return [
-        what,
-        {
-          source: observeSource(from, source),
-          target: observed(target),
-          targetDev: deviceOf(dirname(to)),
-          targetFree: freeBytes(dirname(to)),
-          leftover: lstatOrNull(`${to}${IN_PROGRESS}`) !== null,
-
-          matches: both ? passes(from, to, git, fsck) : null,
-        },
-      ];
-    }),
-  );
+export const observeMoves = (config, project, { fsck = isRoot() ? fsckAsFactory : null, from } = {}) =>
+  !usesWorkspaces(config) || !from ? {} : Object.fromEntries(projectMoves(config, project, from).map((move) => [move.what, observeMove(move, { fsck })]));
 
 /**
- * WS-R10: applies one action of the move's plan; any other type goes to host.mjs.
+ * WS-R10, LAY-R8: one move's facts for planTreeMove, from lstat (never following the move's own paths).
+ * @param {{from: string, to: string, git: boolean}} move
+ * @param {{fsck: ((gitDir: string) => void) | null}} options
+ */
+export const observeMove = ({ from, to, git }, { fsck }) => {
+  const source = lstatOrNull(from);
+  const target = lstatOrNull(to);
+  const isDir = (stat) => stat && stat !== UNREADABLE && stat.isDirectory();
+  const both = isDir(source) && isDir(target);
+  return {
+    source: observeSource(from, source),
+    target: observed(target),
+    targetDev: deviceOf(dirname(to)),
+    targetFree: freeBytes(dirname(to)),
+    leftover: lstatOrNull(`${to}${IN_PROGRESS}`) !== null,
+    matches: both ? passes(from, to, git, fsck) : null,
+  };
+};
+
+/**
+ * LAY-R3: an action's paths opened through their walks (no link followed from the root on the way), each as
+ * /proc/self/fd/<fd>/<name>; the descriptors closed after, whatever happens. Errors name the real paths.
+ */
+const throughWalks = async (action, body) => {
+  const opened = [];
+  try {
+    const target = action.walkFrom === undefined ? null : walkTo(action.walkFrom, action.to);
+    if (target) opened.push(target);
+    const source = action.sourceWalkFrom === undefined ? null : walkTo(action.sourceWalkFrom, action.from);
+    if (source) opened.push(source);
+    try {
+      return await body({ from: source?.path ?? action.from, to: target?.path ?? action.to, fds: opened.map((walked) => walked.descriptor) });
+    } catch (error) {
+      const real = [[source?.path, action.from], [target?.path, action.to]].reduce((text, [through, path]) => (through ? text.split(through).join(path) : text), String(error.message));
+      throw new Error(real);
+    }
+  } finally {
+    for (const walked of opened) closeSync(walked.descriptor);
+  }
+};
+
+/** cp -a through the walked folders: the child gets the descriptors as its fds 3 and up (it can't use this process's). */
+const copyThrough = (action, { from, to, fds }) => {
+  const inChild = (path) => fds.reduce((text, fd, index) => text.replace(`/proc/self/fd/${fd}/`, `/proc/self/fd/${3 + index}/`), path);
+  const result = spawnSync("cp", ["-a", "--no-target-directory", "--", inChild(from), inChild(to)], { stdio: ["ignore", "inherit", "pipe", ...fds], encoding: "utf8", env: { PATH: SECURE_PATH, LANG: "C.UTF-8" } });
+  if (result.status !== 0) throw new Error(`cp -a ${action.from} ${action.to} failed: ${(result.stderr || result.error?.message || "").trim()}`);
+};
+
+/**
+ * WS-R10: applies one action of the move's plan; any other type goes to host.mjs. LAY-R3: walkFrom (the target's
+ * root) and sourceWalkFrom (the source's) are walked, never following a link on the way.
  * @param {object} action
- * @param {{fsck?: (gitDir: string) => void}} [options] fsck: the repository check (tests run it as themselves)
+ * @param {{fsck?: (gitDir: string) => void}} [options] fsck: the repository check (tests run it as themselves; by its
+ *   real path: it runs in another process)
  */
 export const applyMoveAction = async (action, { fsck = fsckAsFactory } = {}) => {
   switch (action.type) {
-    case "renamePath": {
-      // rename(2) replaces an empty folder silently: the target must still be missing; the source still a folder.
-      if (lstatOrNull(action.to)) throw new Error(`${action.to} appeared since the plan: nothing moved, run again`);
-      if (!isFolder(action.from)) throw new Error(`${action.from} is not a folder (a link?) since the plan: nothing moved`);
-      try {
-        renameSync(action.from, action.to);
-      } catch (error) {
-        // A bind mount looks like one filesystem but isn't: nothing moved, nothing lost.
-        if (error.code === "EXDEV") throw new Error(`${action.from} and ${action.to} are on different mounts (a bind mount?): nothing moved; move it by hand, or mount the target's filesystem directly, then run again`);
-        throw error;
-      }
-      if (!isFolder(action.to)) throw new Error(`${action.to} is not a folder after the move: check it by hand`);
-      return undefined;
-    }
+    case "renamePath":
+      return throughWalks(action, ({ from, to }) => {
+        // rename(2) replaces an empty folder silently: the target must still be missing; the source still a folder.
+        if (lstatOrNull(to)) throw new Error(`${action.to} appeared since the plan: nothing moved, run again`);
+        if (!isFolder(from)) throw new Error(`${action.from} is not a folder (a link?) since the plan: nothing moved`);
+        try {
+          renameSync(from, to);
+        } catch (error) {
+          // A bind mount looks like one filesystem but isn't: nothing moved, nothing lost.
+          if (error.code === "EXDEV") throw new Error(`${action.from} and ${action.to} are on different mounts (a bind mount?): nothing moved; move it by hand, or mount the target's filesystem directly, then run again`);
+          throw error;
+        }
+        if (!isFolder(to)) throw new Error(`${action.to} is not a folder after the move: check it by hand`);
+        return undefined;
+      });
     case "copyTree":
-      if (!isFolder(action.from)) throw new Error(`${action.from} is not a folder (a link?) since the plan: nothing copied`);
-      return run("cp", ["-a", "--no-target-directory", "--", action.from, action.to]);
-    case "checkCopy": {
-      if (!isFolder(action.from) || !isFolder(action.to)) throw new Error(`${action.from} or ${action.to} is not a folder (a link?): the copy is not checked; remove ${action.to}, then run again`);
-      const differences = treeDifferences(walkTree(action.from), walkTree(action.to));
-      if (differences.length) throw new Error(`the copy ${action.to} differs from ${action.from}: ${differences.slice(0, 10).join("; ")}${differences.length > 10 ? "; …" : ""} (left in place: remove it, then run again)`);
-      if (action.git) fsck(action.to);
-      return undefined;
-    }
+      return throughWalks(action, (paths) => {
+        if (!isFolder(paths.from)) throw new Error(`${action.from} is not a folder (a link?) since the plan: nothing copied`);
+        if (action.walkFrom === undefined && action.sourceWalkFrom === undefined) return run("cp", ["-a", "--no-target-directory", "--", action.from, action.to]);
+        return copyThrough(action, paths);
+      });
+    case "checkCopy":
+      return throughWalks(action, ({ from, to }) => {
+        if (!isFolder(from) || !isFolder(to)) throw new Error(`${action.from} or ${action.to} is not a folder (a link?): the copy is not checked; remove ${action.to}, then run again`);
+        const differences = treeDifferences(walkTree(from), walkTree(to));
+        if (differences.length) throw new Error(`the copy ${action.to} differs from ${action.from}: ${differences.slice(0, 10).join("; ")}${differences.length > 10 ? "; …" : ""} (left in place: remove it, then run again)`);
+        if (action.git) fsck(action.to);
+        return undefined;
+      });
     default:
       return applyAction(action);
   }
