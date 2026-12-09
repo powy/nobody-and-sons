@@ -7,6 +7,7 @@ import { combinePlans, emptyPlan, planRootTextFile } from "./plan.mjs";
 export const HOURLY_SERVICE_PATH = "/etc/systemd/system/nbs-hourly.service";
 export const HOURLY_TIMER_PATH = "/etc/systemd/system/nbs-hourly.timer";
 export const HOURLY_TIMER = "nbs-hourly.timer";
+export const HOURLY_SERVICE = "nbs-hourly.service";
 
 /**
  * HRLY-R5: the service, oneshot as factory, limited in time, sandboxed: only the factory's root folder writable (with workspaces.root,

@@ -3,7 +3,7 @@
 import { hookFileContent } from "../hooks/hook-file.mjs";
 import { FACTORY, NODE_BIN, TOKENS_DIR, factoryPaths, instanceFolder, projectPaths, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { combinePlans, emptyPlan, planPath } from "./plan.mjs";
-import { checkInstanceRecord, checkTraversable, checkTrustedFolder } from "./workspace-check.mjs";
+import { checkInstanceRecord, checkTraversable, checkTrustedFolder, parentsOf } from "./workspace-check.mjs";
 
 /** Push URL of `origin`: an unknown scheme, so any push to it fails before reaching GitHub (HOST-R10). */
 export const DISABLED_PUSH_URL = "nbs-push-disabled://origin-is-fetch-only";
@@ -148,7 +148,7 @@ const clientNote = (project, bareRepo) => ({
 });
 
 // WS-R3, WS-D10: the workspace and worktrees/ are the user's, named by the workspaces' root they made.
-const planWorkspace = (config, paths, facts) => {
+export const planWorkspace = (config, paths, facts) => {
   const owner = facts.paths[config.workspacesRoot];
   if (!owner?.exists) return { ...emptyPlan(), stops: [`${config.workspacesRoot} cannot be checked: create it first, as your user`] };
   if (owner.owner === "root")
@@ -162,8 +162,15 @@ const planWorkspace = (config, paths, facts) => {
   return combinePlans(planPath(desired(paths.workspace), facts.paths[paths.workspace] ?? { exists: false }), planPath(desired(paths.worktrees), facts.paths[paths.worktrees] ?? { exists: false }));
 };
 
+// WS-R3, R6: with workspaces.root, the workspace, its folders and every parent root checks (WS-S2b); also move-workspace's (WS-S5a).
+export const workspaceFolders = (config, projectName) => {
+  if (!usesWorkspaces(config)) return [];
+  const paths = workspacePaths(config, projectName);
+  return [...parentsOf(paths.workspace), ...parentsOf(instanceFolder(config)), paths.worktrees, paths.logs];
+};
+
 // WS-R6: before any change as root, the workspace's chain and the instance folder's are checked.
-const trustStops = (config, paths, facts) => [
+export const trustStops = (config, paths, facts) => [
   ...checkTrustedFolder(paths.workspace, facts.paths),
   ...checkTraversable(config.workspacesRoot, facts.paths), // the workspace itself is set to 755 below
   ...checkTrustedFolder(instanceFolder(config), facts.paths),
