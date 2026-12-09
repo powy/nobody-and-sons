@@ -31,7 +31,7 @@ LAY-S5a moved a host's projects and run logs, but only on a host whose host file
     - another domain using a moving file;
     - a declared VM's definition naming anything else in the old pool: another file, a `dev`, a `dir`, a kernel, a loader, an nvram or a volume of the pool;
     - a managed-save image, or snapshots.
-- **LAY-D15: SELinux.** A renamed file keeps its old label. `move-vm-files` runs `restorecon -R vms/` only when `vms/` already carries `virt_image_t`, that is when its rule is in place, and the run changes something or finds an entry of `vms/` with another type (review, R-S1: a run stopped before its relabel re-plans it). A `vms/` made now is labelled by `install-host`, which runs right after in the same migration. A `restorecon` before the rule exists would label the files wrongly.
+- **LAY-D15: SELinux.** A renamed file keeps its old label. `move-vm-files` runs `restorecon -R vms/` only when `vms/` already carries `virt_image_t`, that is when its rule is in place, and the run changes something or `restorecon -R -n -v vms/` would change a label (review, R-S1: a run stopped before its relabel re-plans it; re-review, S1: libvirt's own types, `virt_content_t` and `svirt_image_t`, are customizable and never listed, so they don't make every rerun relabel). A `vms/` made now is labelled by `install-host`, which runs right after in the same migration. A `restorecon` before the rule exists would label the files wrongly.
 - **LAY-D16 (by: agent, the director; review, C-B1): the root may sit inside the old pool's folder** (pool `/mnt/scald`, root `/mnt/scald/nobody-and-sons`, plausible under LAY-Q6).
   - A path under `vms/` is never an old-folder path: in the scan of a definition, its relocation, and the drop step's check.
   - The root's own entry, and any ancestor of `vms/`, is left out of the note that lists what the user may remove.
@@ -61,6 +61,12 @@ LAY-S5a moved a host's projects and run logs, but only on a host whose host file
     - the report names the exact file to commit and says to leave the backup out (m5);
     - comments on `dumpxml --inactive` without `--security-info` and on the rename's race (m4).
 
+- **After the risk re-review of LAY-S5b:**
+  - **S1:** the relabel is decided by `restorecon -R -n -v vms/` (its "Would relabel" lines; none, nothing), after the same walk check as the relabel. Comparing each entry's type with `virt_image_t` never settled: libvirt labels base images and seeds with its own customizable types.
+  - **M1:** a path counts as under `vms/` only without a `.`, `..` or empty segment, as `walkTo` reads it. Such a path of the old folder stops the run, whatever the domain.
+  - **M2:** observe stats each domain's `<source file=>` (all domains, following links, read-only; a missing file is no match) and each entry of the old folder and `vms/`. A source that is a moving file (same device and inode) under another path, such as a link or bind mount to the old folder, stops the run.
+  - **M3:** a temporary host file of a live pid (another run, or a reused pid) is named in the stop, to remove by hand.
+
 ## Findings
 - **The walk from `/`.** `walkTo` (`host.mjs`) refused `/` as its starting folder: it required a path under `<walkFrom>/`. The old pool's folder can be anywhere, so a walk from `/` now uses `/` as its prefix.
 - **`qemu-img info` and moved backing files.** Without `--backing-chain` and with `-U`, `qemu-img info` reads a disk's backing path from its header even when the backing file has moved away, which is a stopped run's state (review, B4b).
@@ -84,7 +90,7 @@ LAY-S5a moved a host's projects and run logs, but only on a host whose host file
   - should run `migrate-layout --from-pool` with a pool of its own, not the shared test pool;
   - a VM there is then started with `create-vm`, whose SSH entry gets the new `known_hosts` path.
 - **The old pool** stays defined; the user removes it.
-- **The relabel on real SELinux (R-S1) is untested.** The Fedora test-host cases (`fedora-host.testhost.mjs`, LNX-R7) never run `move-vm-files`: they check only `install-host`'s labelling (factory's `.ssh`, the pool's folder). `move-vm-files`' `restorecon -R vms/` after a rename, and the replan of a run stopped before it, are checked only by the unit tests. LAY-S6 should run the move on an enforcing Fedora host and check each file of `vms/` is `virt_image_t` afterwards. The Fedora cases weren't run for this review either: see Verification.
+- **The relabel on real SELinux (R-S1) is untested.** The Fedora test-host cases (`fedora-host.testhost.mjs`, LNX-R7) never run `move-vm-files`: they check only `install-host`'s labelling (factory's `.ssh`, the pool's folder). `move-vm-files`' `restorecon -R vms/` after a rename, and the replan of a run stopped before it, are checked only by the unit tests. LAY-S6 should run the move on an enforcing Fedora host, then check that `restorecon -R -n -v vms/` lists nothing (libvirt's own types stay as libvirt set them) and that a second run plans no relabel. The Fedora cases weren't run for this review either: see Verification.
 - **A test-host disk budget:** the Fedora run needs 14 GiB on `/`, and the dev VM had 23 GiB free after the prune. Growing the dev VM's disk, or a smaller Fedora disk, would let LAY-S6 run it.
 
 ## Verification
@@ -103,3 +109,4 @@ LAY-S5a moved a host's projects and run logs, but only on a host whose host file
     - `migrate-layout.testhost.mjs` with `NBS_TEST_MIGRATION=1`: 8 pass;
     - the full suite, after `prune --only base-images`: 56 pass, 0 fail, 22 skipped (the same 8 migration and 14 Fedora cases);
     - the Fedora cases (`NBS_TEST_FEDORA=1`): **not run.** `df` showed 23.03 GiB free on `/` before and after the prune; the run needs 14 GiB, which would leave 9.03 GiB, under the 10 GB floor.
+  - After the risk re-review: typecheck clean; unit 1369 pass, 0 fail; integration, run alone, 588 pass, 0 fail, 1 skipped (UI-R7); `vm-files-move.testhost.ts` alone, after the coordinator's go: 5 pass, 0 fail (the change doesn't reach the migration, so its test-host file wasn't rerun).
