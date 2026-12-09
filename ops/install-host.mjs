@@ -20,6 +20,7 @@ import { BUNDLE_SUDOERS, WRAPPERS, planBundleWrappers } from "./lib/bundle-wrapp
 import { readInstanceRecord } from "./lib/instance-record-io.mjs";
 import { parentsOf } from "./lib/workspace-check.mjs";
 import { engineDigest, engineFolder, isEngineFile } from "./lib/engine.mjs";
+import { hostProfile, hostProfileLine } from "./lib/host-facts.mjs";
 import { excludeAddress, vmNetwork } from "./lib/hourly-copy.mjs";
 import { HOURLY_SERVICE_PATH, HOURLY_TIMER, HOURLY_TIMER_PATH, planHourlyService } from "./lib/hourly-units.mjs";
 import { observeLibvirtPool } from "./lib/libvirt-pool-io.mjs";
@@ -85,6 +86,58 @@ const observeSsh = (accounts, network) => ({
   socketDropInText: readFileText(SSH_SOCKET_DROPIN_PATH),
   paths: Object.fromEntries(SSH_SERVER_DIRS.map((path) => [path, observePath(path, accounts)])),
 });
+
+// LNX-R1: a unit's state as two booleans. Ubuntu's sshd.service is an alias of ssh.service: is-enabled says "alias"
+// (not enabled) and is-active gives ssh.service's state; harmless, since ssh.service comes first in the SSH units.
+const unitFacts = (unit) => ({
+  enabled: ["enabled", "enabled-runtime"].includes(unitState("is-enabled", unit)),
+  active: unitState("is-active", unit) === "active",
+});
+
+const SSHD_DROPIN_DIR = "/etc/ssh/sshd_config.d";
+
+// LNX-R4: the drop-ins, a text undefined when that one can't be read; undefined when the folder can't be read, [] when
+// it doesn't exist.
+const sshdDropIns = () => {
+  let names;
+  try {
+    names = readdirSync(SSHD_DROPIN_DIR);
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return [];
+    if (error.code === "EACCES") return undefined;
+    throw error;
+  }
+  // A name that reads as missing (a dangling link) is left out: sudo wouldn't help, and it sets nothing.
+  return names
+    .filter((name) => name.endsWith(".conf"))
+    .map((name) => {
+      try {
+        const text = readFileText(join(SSHD_DROPIN_DIR, name));
+        return text === null ? null : { name, text };
+      } catch (error) {
+        if (error.code === "EISDIR") return { name, text: "" };
+        throw error;
+      }
+    })
+    .filter(Boolean);
+};
+
+// LNX-R1: what kind of Linux host this is, shown under the plan's header; nothing acts on it yet (LNX-D1).
+const observeProfile = (osRelease) => {
+  const units = new Map();
+  const unit = (name) => {
+    if (!units.has(name)) units.set(name, unitFacts(name));
+    return units.get(name);
+  };
+  return hostProfile({
+    osRelease,
+    ostreeBooted: existsSync("/run/ostree-booted"),
+    commands: Object.fromEntries(["apt-get", "dnf", "rpm-ostree", "libvirtd", "virtqemud"].map((name) => [name, findCommand(name)])),
+    unit,
+    dropIns: sshdDropIns(),
+    selinuxEnforce: readFileText("/sys/fs/selinux/enforce"),
+  });
+};
 
 const observeHost = (config, accounts, network) => {
   const invokingUser = isRoot() ? (process.env.SUDO_USER ?? null) : userInfo().username;
@@ -220,7 +273,7 @@ const main = async () => {
     // PRM-S0: after the engine the wrappers run.
     planBundleWrappers(loaded.config, observeBundles(loaded.config, accounts)),
   );
-  console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
+  console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}\n${hostProfileLine(observeProfile(observed.osRelease))}`, plan));
   if (plan.stops.length) return 1;
   if (commandLine.dryRun || !plan.actions.length) return 0;
   if (!isRoot()) {

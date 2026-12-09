@@ -80,7 +80,7 @@ Feature flag: none (the timer is installed only by a real `install-host` run, wh
 | HRLY-S2 | `install-host` installs the engine copy, the service and the timer | HRLY-R5, D4 | usable alone: the pass of S1, hourly | #33 | none | merged; reviewed (1 round + arbiter triage); test-host chain 18/18 |
 | HRLY-S5 | `ops/vm-log-key.mjs`: the per-VM key, run by `install-host` | HRLY-R8 | usable alone: keys made, nothing uses them yet | #34 | | merged; reviewed (2 rounds + arbiter) |
 | HRLY-S6 | `provision-vm` authorizes the key behind `nbs-log-serve` | HRLY-R9 | usable alone: a read-only access nothing uses yet | #35 | | merged; reviewed (2 rounds + arbiter); test-host chain 22/22 |
-| HRLY-S7 | `nbs` and the interface run `vm-log-key` | HRLY-R10 | usable alone | branch `feat/nbs-vm-log-key` (from `feat/ui-real-runs`, S6 merged in) | | reviewed (1 round, minor fixed) |
+| HRLY-S7 | `nbs` and the interface run `vm-log-key` | HRLY-R10 | usable alone | #84 | | reviewed (1 round, minor fixed) |
 | HRLY-S3 | Copy from the VMs as `factory` | HRLY-R6, D9, D10 | usable alone: the hourly pass copies | #36 | | merged; reviewed (2 rounds + arbiter) |
 | HRLY-S4 | ccusage | HRLY-R7, D11 | after S3 | #37 | | merged; reviewed (1 round + arbiter) |
 
