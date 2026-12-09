@@ -9,7 +9,7 @@ import { closeSync, constants, existsSync, lstatSync, openSync, readSync, writeS
 import { hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
-import { FACTORY, NODE_BIN, oldLayoutNote, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
+import { ENGINE_LINK, FACTORY, NODE_BIN, oldLayoutNote, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
 import { lockPool } from "./lib/image-pool.mjs";
 import { planProjectRemove, recheckResult, runRemoveActions } from "./lib/project-remove-plan.mjs";
 import { applyRemoveAction, observeRemove } from "./lib/project-remove.mjs";
@@ -36,7 +36,7 @@ import {
   wrapUpReport,
   stopLeftBehind,
 } from "./lib/nbs-vm-plan.mjs";
-import { hourlyNowCommands } from "./lib/hourly-units.mjs";
+import { HOURLY_SERVICE, HOURLY_TIMER, hourlyNowCommands, hourlyNowFailure, hourlyNowRefusal } from "./lib/hourly-units.mjs";
 import { describeAction, formatPlan } from "./lib/plan.mjs";
 import { applyPlan, readAccounts, readPlainFile } from "./lib/host.mjs";
 import { WRAPPERS } from "./lib/bundle-wrappers.mjs";
@@ -135,19 +135,24 @@ const STOP_FAILURE_HINT = "Fix the cause and run nbs stop again: what is done is
  * LOGS-D6: the logs copied now by the hourly pass (one mechanism, two triggers): started, and started again after a
  * pass that was running. The first failure ends it, with its reason; null when every pass ended well.
  */
-const runHourlyNow = () => {
-  const state = spawnSync("systemctl", ["is-active", "nbs-hourly.service"], { encoding: "utf8" });
-  for (const words of hourlyNowCommands(state.error ? "" : state.stdout)) {
+const runHourlyNow = (project, hostName) => {
+  const installed = loadConfig(`${ENGINE_LINK}/config/`, hostName);
+  const timer = spawnSync("systemctl", ["is-enabled", HOURLY_TIMER], { encoding: "utf8" });
+  const refusal = hourlyNowRefusal(project, { projects: installed.ok ? installed.config.projects.map(({ name }) => name) : null, timerState: timer.stdout ?? "" });
+  if (refusal) return refusal;
+  const state = spawnSync("systemctl", ["is-active", HOURLY_SERVICE], { encoding: "utf8" });
+  const since = new Date().toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC");
+  for (const words of hourlyNowCommands(state.error ? "" : state.stdout, { interactive: Boolean(process.stdin.isTTY) })) {
     say(`+ ${shellLine(words)}`);
     const result = spawnSync(words[0], words.slice(1), { stdio: "inherit" });
-    if (result.status !== 0) return `${shellLine(words)} ended with ${result.status ?? result.signal ?? result.error?.message} (75: another pass, run by hand, held the lock)`;
+    if (result.status !== 0) return hourlyNowFailure(words, result.status, since);
   }
   return null;
 };
 const listLines = (lines) => lines.map((line) => `  - ${line}`).join("\n");
 
 // Applies one action of nbs stop (CMD-R8). `state` carries the VM's access and what could not be brought back.
-const applyStopAction = (config, project, state, host) => async (action) => {
+const applyStopAction = (config, project, state, hostName) => async (action) => {
   switch (action.type) {
     case "waitForSsh":
       return connectVm(config, project, state, action);
@@ -172,7 +177,7 @@ const applyStopAction = (config, project, state, host) => async (action) => {
     }
     case "pullLogs": {
       // CMD-F33: the logs stay on the VM's disk, so a partial or failed copy is reported and the shutdown goes on.
-      const failure = runHourlyNow();
+      const failure = runHourlyNow(project.name, hostName);
       if (failure) state.logsIncomplete = failure;
       return undefined;
     }
@@ -216,14 +221,14 @@ const stopInVm = async (project, state, apply) => {
   return 1;
 };
 
-const stopWork = async (config, project, { dryRun, hostName, host }) => {
+const stopWork = async (config, project, { dryRun, hostName }) => {
   const name = vmName(project.name);
   const hostPlan = planStopHost({ project, ...observeDomain(name) });
   say(formatPlan(`nbs stop ${project.name}: host ${hostName}${dryRun ? " (dry run: nothing is changed)" : ""}`, hostPlan));
   if (hostPlan.stops.length) return 1;
   if (!hostPlan.actions.length) return 0;
   const state = { access: null, notPushed: [], logsIncomplete: null };
-  const apply = applyStopAction(config, project, state, host);
+  const apply = applyStopAction(config, project, state, hostName);
   if (!dryRun) {
     say("");
     if (!(await applyPlan(hostPlan.actions, apply, STOP_FAILURE_HINT))) return 1;
@@ -397,7 +402,7 @@ const main = async () => {
       console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
       return 1;
     }
-    return removeWork(loaded.config, found.project.name, { dryRun, hostName, host });
+    return removeWork(loaded.config, found.project.name, { dryRun, hostName });
   }
   // Each step is prepared when its turn comes: install-host may just have installed libvirt and the factory's Node.
   const prepare = (step) => () => {
@@ -455,14 +460,14 @@ const bundleAsFactory = (project) => () => {
 };
 
 /** PRN-D17 (B2), LOGS-D6: the VM's logs and director files to the archive by the hourly pass; any failure stops nbs project remove. */
-const pullLogsFor = () => {
-  const failure = runHourlyNow();
+const pullLogsFor = (project, hostName) => {
+  const failure = runHourlyNow(project, hostName);
   return failure ? { ok: false, error: `${failure}: nothing is removed until the logs are copied` } : { ok: true };
 };
 
 // PRN-R11, PRN-D17: nbs project remove: the check (the VM over SSH, the mailbox through factory's bundle), the plan, and
 // a real run under the pool's lock that stops at the first failure, the check made again right before the destroy.
-const removeWork = (config, project, { dryRun, hostName, host }) => {
+const removeWork = (config, project, { dryRun, hostName }) => {
   say(`nbs project remove ${project}: host ${hostName}${dryRun ? " (dry run: the VM and its files are kept; factory's bundle and your staging repo are refreshed to make the check)" : ""}`);
   const factoryUid = usesWorkspaces(config) ? readAccounts().uid(FACTORY) : null;
   if (factoryUid === undefined) {
@@ -482,7 +487,7 @@ const removeWork = (config, project, { dryRun, hostName, host }) => {
   if (dryRun) return 0;
   const apply = (action) => {
     say(`- ${describeAction(action)}`);
-    if (action.type === "pullLogs") return pullLogsFor();
+    if (action.type === "pullLogs") return pullLogsFor(action.project, hostName);
     if (action.type === "recheckRemove") return recheckResult(project, observe());
     return applyRemoveAction(action);
   };

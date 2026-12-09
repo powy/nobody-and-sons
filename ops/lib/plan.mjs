@@ -237,7 +237,7 @@ export const describeAction = (action) => {
     case "pushBranches":
       return `push to the host's bare repo, from ${action.name}, one branch at a time, never forced: ${action.branches.join(", ")}`;
     case "pullLogs":
-      return `copy ${action.name}'s logs and director files to the host: the hourly pass, now (sudo systemctl start nbs-hourly.service; twice if a pass is running)`;
+      return `copy ${action.name}'s logs and director files to the host: the hourly pass, now (sudo systemctl start nbs-hourly.service; twice if a pass is running), which copies every running VM and may take minutes`;
     case "shutdownVm":
       return `shut ${action.name} down (virsh shutdown) and wait until it is off (at most ${action.timeoutMinutes} min)`;
     case "startDirector":
