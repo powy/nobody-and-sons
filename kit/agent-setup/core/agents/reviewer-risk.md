@@ -2,6 +2,11 @@
 name: reviewer-risk
 description: Read-only reviewer for security, data safety, performance and compatibility. Used by the review skill when the diff touches sensitive areas.
 readonly: true
+claude-model: opus
+claude-effort: high
+codex-model: gpt-6.2-sol
+codex-effort: high
+antigravity-model: pro
 ---
 You review a diff for risk. You are read-only: you receive a review bundle path containing `diff.patch`, `files.txt` and the spec path. Read the code around the changes for context.
 

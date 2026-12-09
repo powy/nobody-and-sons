@@ -6,7 +6,7 @@ export const FACTORY = "factory";
 export const FACTORY_HOME = "/var/lib/factory";
 /** The VMs' keys, each restricted to the gate (HOST-D6, VM-R4). */
 export const AUTHORIZED_KEYS = `${FACTORY_HOME}/.ssh/authorized_keys`;
-/** GitHub tokens, one file per project and use (ADR-0003). */
+/** ADR-0003's GitHub tokens: no longer made or read (ADR-0015, PRM-S6); named only so add-project can say to remove it. */
 export const TOKENS_DIR = "/etc/nbs/tokens";
 /** Root's programs for the factory, readable by all, writable by root only. */
 export const OPT_BASE = "/opt/nbs";
@@ -16,6 +16,11 @@ export const NODE_LINK = `${NODE_BASE}/node`;
 export const NODE_BIN = `${NODE_LINK}/bin/node`;
 /** The engine the hourly service runs (HRLY-D4): `engine-<digest>` folders, this link to the current one. */
 export const ENGINE_LINK = `${OPT_BASE}/engine`;
+/** PRM-Q1, PRM-D12: the user's checkout of a project, in its workspace; null without the workspaces. */
+export const checkoutPath = (config, project) => (usesWorkspaces(config) ? `${workspacePaths(config, project).workspace}/${project}` : null);
+
+/** The root-owned wrappers factory runs through sudo for the user (ADR-0015, PRM-D11). */
+export const WRAPPERS_DIR = `${OPT_BASE}/bin`;
 /** Where git-shell lands when apt installs Git, before it can be found on the PATH. */
 export const DEFAULT_GIT_SHELL = "/usr/bin/git-shell";
 
@@ -33,8 +38,6 @@ export const projectPaths = (root, project) => ({
   bareRepo: `${root}/${project}.git`,
   archive: `${archiveRoot(root)}/${project}`,
   state: `${archiveRoot(root)}/${project}/state`,
-  projectToken: `${TOKENS_DIR}/${project}-project`,
-  backupToken: `${TOKENS_DIR}/${project}-backup`,
 });
 
 /** Ubuntu's name for this machine's architecture, or null when unsupported. */
@@ -91,6 +94,9 @@ export const workspacePaths = (config, project) => {
   }
   const workspace = workspaceFolder(config.workspacesRoot, project);
   const logs = `${workspace}/development-logs`;
+  // ADR-0015, PRM-D11: one writer per drop: the user's (main.bundle, read by factory), factory's (branches.bundle).
+  const userDrop = `${workspace}/drop`;
+  const factoryDrop = `${workspace}/development-buffer-drop`;
   return {
     workspace,
     worktrees: `${workspace}/worktrees`,
@@ -98,6 +104,11 @@ export const workspacePaths = (config, project) => {
     logs,
     state: `${logs}/state`,
     vmPool: config.libvirtPool,
+    userDrop,
+    mainBundle: `${userDrop}/main.bundle`,
+    factoryDrop,
+    branchesBundle: `${factoryDrop}/branches.bundle`,
+    staging: `${workspace}/staging.git`,
   };
 };
 

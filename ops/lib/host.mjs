@@ -19,6 +19,7 @@ import {
   readlinkSync,
   realpathSync,
   renameSync,
+  readSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -56,6 +57,30 @@ export const readFileText = (path) => {
     if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
     if (error.code === "EACCES") return undefined;
     throw error;
+  }
+};
+
+/**
+ * PRM-S6 review: a file in a folder factory can write (a mailbox's packed-refs), read without following a link, without
+ * waiting on a FIFO, and at most max bytes: its text; null when missing or not a regular file; undefined when it can't
+ * be read (access, or over max).
+ */
+export const readPlainFile = (path, max) => {
+  let descriptor;
+  try {
+    descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = fstatSync(descriptor);
+    if (!stat.isFile()) return null;
+    if (stat.size > max) return undefined;
+    const buffer = Buffer.alloc(max + 1);
+    let length = 0;
+    for (let read = 1; read > 0 && length <= max; length += read) read = readSync(descriptor, buffer, length, max + 1 - length, null);
+    return length > max ? undefined : buffer.toString("utf8", 0, length);
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code)) return null;
+    return undefined;
+  } finally {
+    if (descriptor !== undefined) closeSync(descriptor);
   }
 };
 
@@ -124,7 +149,7 @@ export const run = (command, args, { env = {}, capture = false, input, timeoutMs
 
 /**
  * Runs a command as `factory` (root only), with its own HOME so no other user's config is read.
- * Git never prompts (HOST-R13): a missing or wrong token fails instead of asking on the terminal.
+ * Git never prompts (HOST-R13): anything that would ask fails instead (ADR-0015: no credential to give).
  */
 export const runAsFactory = (command, args, options = {}) =>
   run("runuser", ["-u", FACTORY, "--", command, ...args], {
@@ -207,6 +232,19 @@ const replaceFile = (action) => {
   }
   renameSync(temporary, action.path);
   return undefined;
+};
+
+// PRM-S0: a sudoers file is checked by visudo before sudo ever reads it: a broken rule would lock sudo out.
+const installSudoers = ({ path, content }) => {
+  const temporary = `${path}.nbs-new`;
+  replaceFile({ path: temporary, content, kind: "file", owner: "root", group: "root", mode: 0o440 });
+  try {
+    run("visudo", ["-cqf", temporary]);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw new Error(`visudo refused ${temporary}: ${error.message}`);
+  }
+  renameSync(temporary, path);
 };
 
 // HOST-R14: one virsh command on libvirt's system connection, its output shown.
@@ -351,10 +389,20 @@ export const applyAction = async (action) => {
       return setOwnerMode(action);
     case "replaceFile":
       return replaceFile(action);
+    case "installSudoers":
+      return installSudoers(action);
     case "fixOwnerMode":
       return setOwnerMode(action);
     case "addToGroup":
       return run("usermod", ["--append", "--groups", action.group, action.user]);
+    // PRN-S7 review: the one optional action: a failure (logind masked, no such user) is said, and the rest goes on.
+    case "enableLinger":
+      try {
+        return run("loginctl", ["enable-linger", "--", action.user], { timeoutMs: 30_000 });
+      } catch (error) {
+        console.error(`  warning: linger not enabled (${error.message.split("\n")[0]}): the prune timer runs only while ${action.user} is logged in`);
+        return undefined;
+      }
     case "generateKey":
       return generateKey(action);
     case "writeAsFactory":
@@ -392,8 +440,8 @@ export const applyAction = async (action) => {
       return runAsFactory("git", ["init", "--quiet", "--bare", "--shared=0640", "--initial-branch=main", action.path]);
     case "setGitConfig":
       return runAsFactory("git", ["config", "--file", `${action.repo}/config`, "--replace-all", action.key, action.value]);
-    case "fetchMain":
-      return runAsFactory("git", ["--git-dir", action.repo, "fetch", "--quiet", "origin"]);
+    case "unsetGitConfig":
+      return runAsFactory("git", ["config", "--file", `${action.repo}/config`, "--unset-all", action.key]);
     default:
       throw new Error(`unknown action type: ${action.type}`);
   }

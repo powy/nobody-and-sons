@@ -17,15 +17,16 @@ import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { TRAFFIC_FILTER, classifyFilterLookup, parseNetworkAddress } from "./lib/create-vm-plan.mjs";
 import { firewallLayout } from "./lib/firewall-plan.mjs";
 import { applyPlan, findCommand, isRoot, observeLink, observePath, readAccounts, readFileText } from "./lib/host.mjs";
+import { BUNDLE_SUDOERS, WRAPPERS, planBundleWrappers } from "./lib/bundle-wrappers.mjs";
 import { readInstanceRecord } from "./lib/instance-record-io.mjs";
 import { parentsOf } from "./lib/workspace-check.mjs";
-import { engineDigest, engineFolder, isEngineFile } from "./lib/engine.mjs";
+import { ENGINE_ROOT_FILES, engineDigest, engineFolder, isEngineFile } from "./lib/engine.mjs";
 import { hostProfile, hostProfileLine } from "./lib/host-facts.mjs";
 import { excludeAddress, vmNetwork } from "./lib/hourly-copy.mjs";
 import { HOURLY_SERVICE_PATH, HOURLY_TIMER, HOURLY_TIMER_PATH, planHourlyService } from "./lib/hourly-units.mjs";
 import { observeLibvirtPool } from "./lib/libvirt-pool-io.mjs";
 import { LIBVIRT_DAEMONS, LIBVIRT_SOCKETS, NODE_BASE_DESIRED, networkLookupState, managedPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
-import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK, instanceFolder, instancePoolFolder } from "./lib/layout.mjs";
+import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK, WRAPPERS_DIR, instanceFolder, instancePoolFolder, usesWorkspaces } from "./lib/layout.mjs";
 import { LIBVIRT_URI, tool, toolEnvironment } from "./lib/libvirt.mjs";
 import { combinePlans, emptyPlan, formatPlan } from "./lib/plan.mjs";
 import { observeVmLogKey } from "./lib/vm-log-key.mjs";
@@ -165,6 +166,7 @@ const observeProfile = (osRelease) => {
 };
 
 const observeHost = (config, accounts, network) => {
+  const invokingUser = isRoot() ? (process.env.SUDO_USER ?? null) : userInfo().username;
   const release = nodeReleasePaths(config, process.arch);
   const gateSource = readFileSync(GATE_SOURCE, "utf8");
   const pathsToObserve = [NODE_BASE_DESIRED.path, parentOf(config.root), ...managedPaths(config).map((desired) => desired.path), release.bin];
@@ -177,7 +179,9 @@ const observeHost = (config, accounts, network) => {
     passwd: accounts.passwd,
     groups: accounts.groups,
     shells: parseShells(readFileText("/etc/shells") ?? ""),
-    invokingUser: isRoot() ? (process.env.SUDO_USER ?? null) : userInfo().username,
+    invokingUser,
+    // PRN-R12: logind's record of the users whose managers run without a login.
+    linger: invokingUser && findCommand("loginctl") ? existsSync(`/var/lib/systemd/linger/${invokingUser}`) : null,
     paths: Object.fromEntries(pathsToObserve.map((path) => [path, observePath(path, accounts)])),
     nodeLink: observeLink(NODE_LINK),
     authorizedKeys: readFileText(AUTHORIZED_KEYS),
@@ -192,7 +196,8 @@ const REPO_DIR = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, ""
 const ENGINE_SOURCES = ["ops", "config"];
 
 // HRLY-D4: the checkout's engine files, regular files only: links are never followed nor copied. A top folder
-// that isn't one (notFolders) or a link under it (notRegular) stops the plan, so nothing is silently left out.
+// that isn't one (notFolders), a link under it or in a root file's place (notRegular), or a missing root file (missing)
+// stops the plan, so nothing is silently left out.
 const observeEngineSources = () => {
   const walk = (dir) =>
     readdirSync(dir).flatMap((name) => {
@@ -202,13 +207,18 @@ const observeEngineSources = () => {
       return [{ path: relative(REPO_DIR, path), regular: stat.isFile() }];
     });
   const notFolders = ENGINE_SOURCES.filter((name) => !lstatSync(join(REPO_DIR, name), { throwIfNoEntry: false })?.isDirectory());
-  if (notFolders.length) return { files: [], notFolders, notRegular: [] };
-  const entries = ENGINE_SOURCES.flatMap((name) => walk(join(REPO_DIR, name)));
+  if (notFolders.length) return { files: [], notFolders, notRegular: [], missing: [] };
+  // TS-D9: the root files beside the folders (package.json), when present: a link there is refused like one below.
+  const rootStats = ENGINE_ROOT_FILES.map((name) => ({ name, stat: lstatSync(join(REPO_DIR, name), { throwIfNoEntry: false }) }));
+  const rootFiles = rootStats.flatMap(({ name, stat }) => (stat ? [{ path: name, regular: stat.isFile() }] : []));
+  const missing = rootStats.filter(({ stat }) => !stat).map(({ name }) => name);
+  const entries = [...ENGINE_SOURCES.flatMap((name) => walk(join(REPO_DIR, name))), ...rootFiles];
   const paths = entries.filter((entry) => entry.regular && isEngineFile(entry.path)).map((entry) => entry.path);
   return {
     files: paths.map((path) => ({ path, content: readFileSync(join(REPO_DIR, path), "utf8") })),
     notFolders: [],
     notRegular: entries.filter((entry) => !entry.regular).map((entry) => entry.path),
+    missing,
   };
 };
 
@@ -257,6 +267,23 @@ const instanceTrust = (config, accounts) => {
   return { chain, instance: { exists: chain[instanceFolder(config)]?.exists === true }, instanceRecord: readInstanceRecord(accounts) };
 };
 
+// A root file written whole: its text, owner and mode; null when missing; anything but a regular file is rewritten.
+const observeRootFile = (path, accounts) => {
+  const observed = observePath(path, accounts);
+  if (!observed.exists) return null;
+  return { text: observed.kind === "file" ? readFileText(path) : undefined, owner: observed.owner, group: observed.group, mode: observed.mode };
+};
+
+// PRM-S0: the bundle wrappers, their sudoers rule, and the user they are for (the workspaces root's owner, WS-D10).
+const observeBundles = (config, accounts) => ({
+  workspacesOwner: usesWorkspaces(config) ? (observePath(config.workspacesRoot, accounts).owner ?? null) : null,
+  binDir: observePath(WRAPPERS_DIR, accounts),
+  wrappers: Object.fromEntries(Object.keys(WRAPPERS).map((path) => [path, observeRootFile(path, accounts)])),
+  sudoers: observeRootFile(BUNDLE_SUDOERS, accounts),
+  sudoersMain: readFileText("/etc/sudoers"),
+  visudo: findCommand("visudo") !== null,
+});
+
 const main = async () => {
   const commandLine = parseCommandLine(process.argv.slice(2));
   if (!commandLine.ok || commandLine.help) {
@@ -283,7 +310,10 @@ const main = async () => {
   };
   const observed = { ...host, packageManager: profile.packageManager, ...libvirtFacts, libvirtPool: { ...observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun, ...instancePool(loaded.config) }), ...instanceTrust(loaded.config, accounts) } };
   // HRLY-R8: each project's log key once factory exists; HRLY-R5: the hourly service after everything it needs.
-  const plan = combinePlans(planInstallHost(loaded.config, observed), planLogKeys(loaded.config, accounts), planHourlyService(loaded.config, REPO_DIR, observeHourly(network)));
+  const plan = combinePlans(planInstallHost(loaded.config, observed), planLogKeys(loaded.config, accounts), planHourlyService(loaded.config, REPO_DIR, observeHourly(network)),
+    // PRM-S0: after the engine the wrappers run.
+    planBundleWrappers(loaded.config, observeBundles(loaded.config, accounts)),
+  );
   console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}\n${hostProfileLine(profile)}`, plan));
   if (plan.stops.length) return 1;
   if (commandLine.dryRun || !plan.actions.length) return 0;

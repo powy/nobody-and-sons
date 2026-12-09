@@ -150,6 +150,99 @@ const baseImageLine = (factory) => {
   return problem(`the pool can't be read: ${factory.poolError ?? "unknown reason"}`);
 };
 
+const BYTES_IN_GIB = 2 ** 30;
+const gibOfBytes = (bytes) => `${(bytes / BYTES_IN_GIB).toFixed(1)} GiB`;
+const parseJson = (text) => {
+  try {
+    return { value: JSON.parse(text) };
+  } catch {
+    return { error: "not JSON" };
+  }
+};
+const isObject = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
+const isDate = (text) => typeof text === "string" && !Number.isNaN(Date.parse(text));
+const isCount = (value) => Number.isSafeInteger(value) && value >= 0;
+
+// PRN-D14: one disk entry as the hourly service writes it; anything else is shown as malformed, never guessed.
+const diskEntry = (entry) => {
+  if (!isObject(entry)) return { what: "?", error: "malformed entry" };
+  const what = typeof entry.what === "string" ? entry.what : "?";
+  const where = typeof entry.path === "string" ? { path: entry.path } : typeof entry.pool === "string" ? { pool: entry.pool } : null;
+  if (where && typeof entry.error === "string") return { what, ...where, error: entry.error };
+  if (where && [entry.totalBytes, entry.usedBytes, entry.freeBytes].every(isCount)) return { what, ...where, totalBytes: entry.totalBytes, usedBytes: entry.usedBytes, freeBytes: entry.freeBytes };
+  return { what, ...(where ?? {}), error: "malformed entry" };
+};
+
+/** PRN-R9: the hourly service's disks.json (PRN-R8, PRN-D14), or why it isn't one. */
+export const parseDisksRecord = (text) => {
+  const parsed = parseJson(text);
+  if (parsed.error) return parsed;
+  const record = parsed.value;
+  if (!isObject(record) || !isDate(record.at) || !Array.isArray(record.disks)) return { error: "not a disks record" };
+  return { at: record.at, disks: record.disks.map(diskEntry) };
+};
+
+/** PRN-R9: prune's last.json (PRN-R7): when, dry or real, failed, and per target what it freed (or would free). */
+export const parseLastPrune = (text) => {
+  const parsed = parseJson(text);
+  if (parsed.error) return parsed;
+  const report = parsed.value;
+  if (!isObject(report) || !isDate(report.at) || typeof report.dryRun !== "boolean" || !isObject(report.targets)) return { error: "not a prune report" };
+  const targets = Object.entries(report.targets).map(([target, result]) => {
+    const bytes = isObject(result) ? (report.dryRun ? result.plannedBytes : result.freedBytes) : 0;
+    return { target, bytes: isCount(bytes) ? bytes : 0, notPruned: isObject(result) && Array.isArray(result.notPruned) ? result.notPruned.length : 0 };
+  });
+  // PRN-D15: why a run failed as a whole: refused before any target (the pool's lock), or an error while removing.
+  const reason = [report.refused, report.applyError].find((text) => typeof text === "string" && text) ?? null;
+  return { at: report.at, dryRun: report.dryRun, failed: Boolean(report.failed), reason, targets };
+};
+
+const HOUR_MS = 60 * 60 * 1000;
+/** PRN-R9: a disks record older than this means the hourly service may not be running (it writes one each hour). */
+const DISKS_STALE_HOURS = 3;
+/** Clock drift tolerated before a record's date counts as in the future. */
+const FUTURE_HOURS = 0.1;
+
+const ago = (at, now) => {
+  const hours = Math.floor((now.getTime() - Date.parse(at)) / HOUR_MS);
+  if (Number.isNaN(hours)) return "at an unknown time";
+  if (hours < 1) return "under an hour ago";
+  if (hours < 48) return `${hours} hour${hours === 1 ? "" : "s"} ago`;
+  return `${Math.floor(hours / 24)} days ago`;
+};
+
+const diskUse = (disk) => {
+  if (disk.error !== undefined) return problem(disk.error);
+  const use = `${gibOfBytes(disk.usedBytes)} used of ${gibOfBytes(disk.totalBytes)}, ${gibOfBytes(disk.freeBytes)} free`;
+  // PRN-D14: libvirt counts its pool at its last refresh, not live.
+  return disk.pool === undefined ? use : `${use} (libvirt's figure as of its last pool refresh)`;
+};
+
+const disksPart = (disks, now) => {
+  if (!disks) return "<p>Disk use: not recorded yet: the hourly service writes it each hour.</p>";
+  if (disks.error) return `<p>Disk use: ${problem(disks.error)}</p>`;
+  const hours = (now.getTime() - Date.parse(disks.at)) / HOUR_MS;
+  const age = `recorded ${ago(disks.at, now)}`;
+  // A date ahead of the clock would hide a stopped service (S6 review): said, with the date.
+  const when = hours < -FUTURE_HOURS
+    ? problem(`recorded in the future (${disks.at}): check the clock`)
+    : hours > DISKS_STALE_HOURS ? problem(`${age}: the hourly service may not be running (systemctl status nbs-hourly.timer)`) : escapeHtml(age);
+  // PRN-D14: one row per folder, never added up: several may share a filesystem.
+  const rows = disks.disks.map((disk) => `<tr><td>${escapeHtml(disk.what)}</td><td>${escapeHtml(disk.path ?? (disk.pool === undefined ? "" : `libvirt pool ${disk.pool}`))}</td><td>${diskUse(disk)}</td></tr>`);
+  return `<p>Disk use, ${when} by the hourly service (one row per folder; rows may share a filesystem).</p><table><tr><th>What</th><th>Where</th><th>Use</th></tr>${rows.join("")}</table>`;
+};
+
+const prunePart = (last, now) => {
+  if (!last) return "<p>No prune yet.</p>";
+  if (last.error) return `<p>Last prune: ${problem(last.error)}</p>`;
+  const kind = last.dryRun ? "dry run" : "real";
+  // PRN-D15: a failed run never looks clean: its reason, else a pointer to its run.
+  const failed = last.failed ? ` ${problem(last.reason ? `failed: ${last.reason}` : "failed: some targets were not pruned, see its run")}` : "";
+  const target = (each) =>
+    `<li>${escapeHtml(last.dryRun ? `${each.target}: would free ${gibOfBytes(each.bytes)}` : `${each.target}: ${gibOfBytes(each.bytes)} freed`)}${each.notPruned > 0 ? ` ${problem("not pruned: see its run")}` : ""}</li>`;
+  return `<p>Last prune: ${escapeHtml(`${last.at} (${ago(last.at, now)}), ${kind}`)}${failed}</p><ul>${last.targets.map(target).join("")}</ul>`;
+};
+
 /**
  * UI-R3, UI-R4: the home page, from what the host read, with its dry-run buttons (pure).
  * @param {{hostName: string, memAvailableKiB: number|null, factory: {baseImage: boolean|null, poolError?: string},
@@ -176,6 +269,10 @@ export const renderHome = (facts) => {
       projects,
       `<p>New project: ${initForm(facts.formToken)}</p>`,
       "<p>Read when this page was loaded. Reload to read again. Each button shows the command's dry run: nothing is changed.</p>",
+      "<h2>Disks</h2>",
+      disksPart(facts.disks, facts.now ?? new Date()),
+      prunePart(facts.lastPrune, facts.now ?? new Date()),
+      `<p>${actionForm(facts.formToken, "prune", "prune (dry run)")} removes what the keep rules allow, after its dry run.</p>`,
       "<h2>Last runs</h2>",
       runsList(facts.runs ?? []),
     ].join("\n"),
