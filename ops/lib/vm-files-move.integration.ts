@@ -8,7 +8,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { lockRecord, POOL_LOCK } from "./pool-lock.mjs";
@@ -41,6 +41,7 @@ const oldPool = (name: string, { rootIn = scratch } = {}) => {
   const root = join(rootIn, name, "new");
   mkdirSync(old, { recursive: true });
   mkdirSync(join(root, "vms"), { recursive: true });
+  chmodSync(join(root, "vms"), 0o2775);
   execFileSync("qemu-img", ["create", "-q", "-f", "qcow2", join(old, base), "16M"]);
   execFileSync("qemu-img", ["create", "-q", "-f", "qcow2", "-b", join(old, base), "-F", "qcow2", join(old, "nbs-shop.qcow2")]);
   mkdirSync(join(old, "nbs-shop.seed"));
@@ -83,6 +84,10 @@ const libvirt = (old: string, { nbsFolder = null as string | null } = {}) => {
   return { virsh, defined };
 };
 
+// vms/ is root:libvirt 2775 on a host (made by move-vm-files or install-host); this test runs unprivileged, so the
+// owner's and group's names are read as those (the mode is the real one).
+const AS_ROOT = { userName: () => "root", groupName: () => "libvirt" };
+
 type Plan = { stops: string[]; actions: Array<Record<string, unknown>>; notes: string[] };
 const apply = async (plan: Plan, virsh: unknown) => {
   for (const action of plan.actions) await applyVmFilesAction(action, { virsh });
@@ -91,7 +96,7 @@ const apply = async (plan: Plan, virsh: unknown) => {
 test("LAY-R8: observed: the old pool's folder and files, vms/ and the filesystems, each disk's backing path (the real qemu-img), the domains, the pools' locks", { skip: !qemuImg && "qemu-img is not installed" }, () => {
   const { old, config } = oldPool("observe");
   const { virsh } = libvirt(old);
-  const facts = observeVmFilesMove(config, "scald", { virsh }) as Record<string, any>;
+  const facts = observeVmFilesMove(config, "scald", { virsh, accounts: AS_ROOT }) as Record<string, any>;
   assert.deepEqual(facts.oldPool, { folder: old });
   assert.equal(facts.oldFolder.kind, "dir");
   assert.equal(facts.vms.kind, "dir");
@@ -109,7 +114,7 @@ test("LAY-R8: observed: the old pool's folder and files, vms/ and the filesystem
 test("LAY-R8, WS-S5c: the real move: each file in vms/, the disk backed by the base image's new path (metadata only), the definition given to libvirt; a second observation plans nothing; the old pool's other file left", { skip: !qemuImg && "qemu-img is not installed" }, async () => {
   const { old, vms, config } = oldPool("move");
   const { virsh, defined } = libvirt(old);
-  const plan = planVmFilesMove(config, observeVmFilesMove(config, "scald", { virsh })) as Plan;
+  const plan = planVmFilesMove(config, observeVmFilesMove(config, "scald", { virsh, accounts: AS_ROOT })) as Plan;
   assert.deepEqual(plan.stops, []);
   await apply(plan, virsh);
   assert.equal(backingOf(join(vms, "nbs-shop.qcow2")), join(vms, base));
@@ -117,7 +122,7 @@ test("LAY-R8, WS-S5c: the real move: each file in vms/, the disk backed by the b
   assert.deepEqual(defined, [xmlIn(vms)]);
   assert.equal(existsSync(join(old, "user-disk.img")), true);
   assert.equal(existsSync(join(old, "nbs-shop.qcow2")), false);
-  const again = planVmFilesMove(config, observeVmFilesMove(config, "scald", { virsh })) as Plan;
+  const again = planVmFilesMove(config, observeVmFilesMove(config, "scald", { virsh, accounts: AS_ROOT })) as Plan;
   assert.deepEqual(again.stops, []);
   assert.deepEqual(again.actions, []);
 });
@@ -126,13 +131,13 @@ test("LAY-R8 (review of the LAY-S5b tests, B4b): a run stopped after the base im
   const { old, vms, config } = oldPool("stopped");
   const { virsh } = libvirt(old);
   execFileSync("mv", [join(old, base), join(vms, base)]);
-  const facts = observeVmFilesMove(config, "scald", { virsh }) as Record<string, any>;
+  const facts = observeVmFilesMove(config, "scald", { virsh, accounts: AS_ROOT }) as Record<string, any>;
   assert.deepEqual(facts.disks[join(old, "nbs-shop.qcow2")], { backing: join(old, base) });
   const plan = planVmFilesMove(config, facts) as Plan;
   assert.deepEqual(plan.stops, []);
   await apply(plan, virsh);
   assert.equal(backingOf(join(vms, "nbs-shop.qcow2")), join(vms, base));
-  assert.deepEqual((planVmFilesMove(config, observeVmFilesMove(config, "scald", { virsh })) as Plan).actions, []);
+  assert.deepEqual((planVmFilesMove(config, observeVmFilesMove(config, "scald", { virsh, accounts: AS_ROOT })) as Plan).actions, []);
 });
 
 test("LAY-R8 (review of the LAY-S5b tests, B3): a real run holds the old pool's lock, and nbs's when it is defined, from before it observes to its last action: a lock held by another stops it, nothing moved; its own released at the end", { skip: !qemuImg && "qemu-img is not installed" }, async () => {
@@ -143,25 +148,25 @@ test("LAY-R8 (review of the LAY-S5b tests, B3): a real run holds the old pool's 
   };
   const held = oldPool("held");
   writeFileSync(join(held.old, POOL_LOCK), live());
-  const first = await moveVmFiles(held.config, "scald", { virsh: libvirt(held.old).virsh, dryRun: false, now: new Date() });
+  const first = await moveVmFiles(held.config, "scald", { virsh: libvirt(held.old).virsh, dryRun: false, now: new Date(), accounts: AS_ROOT });
   assert.equal(first.ok, false);
   assert.match(first.error, /locked by prune/);
   assert.equal(existsSync(join(held.old, "nbs-shop.qcow2")), true);
   assert.deepEqual(readdirSync(held.vms), []);
   const heldNbs = oldPool("held-nbs");
   writeFileSync(join(heldNbs.vms, POOL_LOCK), live());
-  const second = await moveVmFiles(heldNbs.config, "scald", { virsh: libvirt(heldNbs.old, { nbsFolder: heldNbs.vms }).virsh, dryRun: false, now: new Date() });
+  const second = await moveVmFiles(heldNbs.config, "scald", { virsh: libvirt(heldNbs.old, { nbsFolder: heldNbs.vms }).virsh, dryRun: false, now: new Date(), accounts: AS_ROOT });
   assert.equal(second.ok, false);
   assert.match(second.error, /locked by prune/);
   assert.equal(existsSync(join(heldNbs.old, "nbs-shop.qcow2")), true);
   const free = oldPool("free");
-  const done = await moveVmFiles(free.config, "scald", { virsh: libvirt(free.old).virsh, dryRun: false, now: new Date() });
+  const done = await moveVmFiles(free.config, "scald", { virsh: libvirt(free.old).virsh, dryRun: false, now: new Date(), accounts: AS_ROOT });
   assert.equal(done.ok, true, done.error);
   assert.equal(existsSync(join(free.vms, "nbs-shop.qcow2")), true);
   assert.equal(existsSync(join(free.old, POOL_LOCK)), false, "its own lock released");
   // A dry run takes no lock and changes nothing.
   const dry = oldPool("dry");
-  const planned = await moveVmFiles(dry.config, "scald", { virsh: libvirt(dry.old).virsh, dryRun: true, now: new Date() });
+  const planned = await moveVmFiles(dry.config, "scald", { virsh: libvirt(dry.old).virsh, dryRun: true, now: new Date(), accounts: AS_ROOT });
   assert.equal(planned.ok, true);
   assert.equal(existsSync(join(dry.old, "nbs-shop.qcow2")), true);
   assert.equal(existsSync(join(dry.old, POOL_LOCK)), false);
@@ -199,7 +204,7 @@ test("LAY-R8, LAY-R3: a rename never replaces what appeared at the target since 
 
 test("LAY-D11 (review of the LAY-S5b tests, m5): vms/ on another filesystem (a tmpfs) than the old pool: observed, and the plan stops before any change", { skip: (!qemuImg && "qemu-img is not installed") || (!shmUsable && "/dev/shm is not another writable filesystem") }, () => {
   const { old, config } = oldPool("tmpfs", { rootIn: shm ?? scratch });
-  const facts = observeVmFilesMove(config, "scald", { virsh: libvirt(old).virsh }) as Record<string, any>;
+  const facts = observeVmFilesMove(config, "scald", { virsh: libvirt(old).virsh, accounts: AS_ROOT }) as Record<string, any>;
   assert.notEqual(facts.oldFolder.dev, facts.vms.dev);
   const plan = planVmFilesMove(config, facts) as Plan;
   assert.match(plan.stops.join("\n"), /different filesystems: the VM files move only by a rename \(LAY-D11\)/);
@@ -209,7 +214,7 @@ test("LAY-D11 (review of the LAY-S5b tests, m5): vms/ on another filesystem (a t
 test("LAY-Q6, LAY-D12: libvirt.pool removed from a scratch host file: written whole (no temporary file left), its mode kept, the old file kept beside it; a second run changes nothing", { skip: !qemuImg && "qemu-img is not installed" }, async () => {
   const { old, vms, config } = oldPool("host-file");
   const { virsh } = libvirt(old);
-  await apply(planVmFilesMove(config, observeVmFilesMove(config, "scald", { virsh })) as Plan, virsh);
+  await apply(planVmFilesMove(config, observeVmFilesMove(config, "scald", { virsh, accounts: AS_ROOT })) as Plan, virsh);
   const hosts = join(scratch, "host-file", "config", "hosts");
   mkdirSync(hosts, { recursive: true });
   const path = join(hosts, "box.json");

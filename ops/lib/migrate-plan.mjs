@@ -6,21 +6,8 @@ import { INSTANCE_POOL, movedFromRecord, usesWorkspaces } from "./layout.mjs";
 import { NOT_SPLIT, projectMoves } from "./move-workspace-plan.mjs";
 import { fromStops, parseRecord, recordStops } from "./moved-record.ts";
 import { stepInvocation } from "./nbs-steps.mjs";
-import { vmName } from "./vm-content.mjs";
+import { fromPoolStops, poolLockStops, runningVmStops, vmsFolder } from "./vm-files-move.ts";
 
-/** A VM's state lets the migration go on only when known to be shut off, or when there is no VM (null). */
-const vmStop = (project, state) => {
-  if (state === null || state === "shut off") return [];
-  if (state === "unknown") return [`VM ${vmName(project)}'s state can't be read (virsh domstate ${vmName(project)}): check libvirt, then run again`];
-  return [`VM ${vmName(project)} is ${state}: shut it down (nbs stop ${project}), then run again`];
-};
-
-/** The pool's lock (PRN-R3): its live holder stops the run, and so does a lock that can't be read. */
-const lockStop = (pool, lock) => {
-  if (lock === null) return [];
-  if (lock === "unknown") return [`the pool ${pool}'s lock can't be read: check the pool (virsh pool-dumpxml ${pool}), then run again`];
-  return [`the pool ${pool} is locked by ${lock.what} (pid ${lock.pid}, since ${lock.started}): wait for it to end, then run again`];
-};
 
 /** The old copies --from must hold one of: each declared project's bare repo and archive. */
 export const oldCopies = (config, from) => config.projects.flatMap((project) => projectMoves(config, project.name, from).map((move) => move.from));
@@ -40,9 +27,9 @@ const oldLayoutStops = (config, from, observed, recorded) => {
 /**
  * WS-R10, LAY-R8: what stops the move before any step (pure).
  * @param {object} config parsed config
- * @param {{from: string, oldLayout: {folder: string, found: boolean}, record: string|null, uid: number, vmStates: Object<string, string|null>, hourlyActive: boolean|null, poolLock: object|null|"unknown"}} facts
+ * @param {{from: string, fromPool?: string, oldLayout: {folder: string, found: boolean}, record: string|null, uid: number, vmStates: Object<string, string|null>, hourlyActive: boolean|null, poolLock: object|null|"unknown"}} facts
  *   vmStates: each project's VM state, null without a VM, "unknown" unread; poolLock: its live holder, null, or unread
- *   (read from config.libvirtPool: the pool that holds the VMs, since a host whose VMs must move waits for WS-S5c)
+ *   (read from the pool that holds the VMs: --from-pool when given, else the one the host file names)
  */
 export const migrationStops = (config, facts) => {
   if (!usesWorkspaces(config)) return [NOT_SPLIT];
@@ -56,13 +43,17 @@ export const migrationStops = (config, facts) => {
   // Review of LAY-S5a (C-B1): --from must hold a declared project's old copy, unless the record names it (a resume).
   const oldLayout = oldLayoutStops(config, facts.from, facts.oldLayout, record !== null);
   if (oldLayout.length) return oldLayout;
-  // WS-D14, LAY-D5: moving the VM files into vms/ (the instance pool) is LAY-S5b; until then the VMs stay in the pool the host names.
-  if (config.libvirtPool === INSTANCE_POOL) return [`the VM files' move into vms/ (the instance pool ${INSTANCE_POOL}) is not built yet (LAY-S5b): until then the move runs only on a host whose host file names its pool (libvirt.pool)`];
+  // LAY-S5b, LAY-Q6, D12: the VM files move with --from-pool (the host file names that pool until the move drops it);
+  // without it, the VMs stay in the pool the host file names, and a host file naming none needs it.
+  if (facts.fromPool !== undefined) {
+    const pool = fromPoolStops(config, facts.fromPool);
+    if (pool.length) return pool;
+  } else if (config.libvirtPool === INSTANCE_POOL) return ["the host file names no pool: give --from-pool <pool>, the pool your VMs are in (the host file's libvirt.pool before the move removed it, LAY-Q6)"];
   return [
-    ...config.projects.flatMap((project) => vmStop(project.name, facts.vmStates[project.name] ?? null)),
+    ...runningVmStops(config, facts.vmStates, facts.fromPool),
     ...(facts.hourlyActive === true ? ["the hourly pass is running: wait for it to end (systemctl status nbs-hourly.service), then run again"] : []),
     ...(facts.hourlyActive === null ? ["the hourly pass's state can't be read (systemctl show nbs-hourly.service): check it, then run again"] : []),
-    ...lockStop(config.libvirtPool, facts.poolLock),
+    ...poolLockStops(facts.fromPool ?? config.libvirtPool, facts.poolLock ?? null),
   ];
 };
 
@@ -71,6 +62,9 @@ const CHECK = "check move-workspace";
 const CHECK_STATE = "check move-user-state";
 const RECORD = "record the old root";
 const recordMovesOf = (project) => `record the moves of ${project}`;
+const CHECK_VMS = "check move-vm-files";
+const MOVE_VMS = "move-vm-files";
+const DROP_KEY = "drop libvirt.pool from the host file";
 
 /**
  * WS-R10, LAY-R8, D9: the steps: the hourly timer held (between the moves and install-host the hourly pass would still
@@ -83,7 +77,7 @@ const recordMovesOf = (project) => `record the moves of ${project}`;
  * @param {object} config parsed config
  * @param {{repoDir, userNode, factoryNode, host, dryRun, timerActive: boolean, from: string}} context
  */
-export const migrationSteps = (config, { timerActive, from, ...context }) => {
+export const migrationSteps = (config, { timerActive, from, fromPool, ...context }) => {
   const step = (name, args = []) => stepInvocation({ step: name, args }, context);
   const fromArgs = ["--from", from];
   const named = (name, invocation) => ({ ...invocation, name });
@@ -99,6 +93,8 @@ export const migrationSteps = (config, { timerActive, from, ...context }) => {
     ...(timerActive || !context.dryRun ? [hold] : []),
     check(CHECK_STATE, () => step("move-user-state", fromArgs)),
     ...config.projects.map((project) => check(CHECK, () => step("move-workspace", [project.name, ...fromArgs]))),
+    // LAY-S5b: the VM files' move checked with the others, before any change.
+    ...(fromPool ? [check(CHECK_VMS, () => step("move-vm-files", ["--from-pool", fromPool]))] : []),
     named(RECORD, step("move-user-state", [...fromArgs, "--record-only"])),
     step("move-user-state", fromArgs),
     // Review of LAY-S5a (S1): a dry run has no record to append to: the records are skipped, as the checks are.
@@ -106,6 +102,9 @@ export const migrationSteps = (config, { timerActive, from, ...context }) => {
       step("move-workspace", [project.name, ...fromArgs]),
       context.dryRun ? { name: recordMovesOf(project.name), skip: "a dry run records nothing (the record step's own dry run above says what it would)" } : named(recordMovesOf(project.name), step("move-user-state", [...fromArgs, "--record-moved", project.name])),
     ]),
+    // LAY-S5b, LAY-D12: the VM files into vms/ (root), then libvirt.pool dropped from the host file (the user's), once
+    // they have all moved; install-host then defines the pool nbs in vms/ (LAY-R4).
+    ...(fromPool ? [step("move-vm-files", ["--from-pool", fromPool]), named(DROP_KEY, step("drop-pool-key", ["--from-pool", fromPool, "--drop-pool-key"]))] : []),
     step("install-host"),
     step("rewrite-gate-keys", fromArgs),
   ];
@@ -113,14 +112,15 @@ export const migrationSteps = (config, { timerActive, from, ...context }) => {
 
 // The steps before install-host: a failure there leaves the timer held; at install-host, maybe (it starts it at its
 // end), and at the hold itself (disable --now may have done half its work).
-const beforeInstall = (failed) => [CHECK, CHECK_STATE, RECORD, "move-user-state", "move-workspace"].includes(failed) || failed?.startsWith("record the moves of ");
+const beforeInstall = (failed) => [CHECK, CHECK_STATE, RECORD, "move-user-state", "move-workspace", CHECK_VMS, MOVE_VMS, DROP_KEY].includes(failed) || failed?.startsWith("record the moves of ");
 
 /**
  * WS-R10, LAY-D9: what the user must still do, after the steps' own output (pure).
- * @param {{ok: boolean, failed: string|null, held: boolean, from: string}} outcome failed: the step that failed; held: the
- *   run held the timer, or found it disabled (an earlier run's hold); from: the old root
+ * @param {{ok: boolean, failed: string|null, held: boolean, from: string, fromPool?: string}} outcome failed: the step
+ *   that failed; held: the run held the timer, or found it disabled (an earlier run's hold); from: the old root;
+ *   fromPool: the pool the VM files moved from (LAY-S5b)
  */
-export const migrationReport = (config, { ok, failed, held, from }) => [
+export const migrationReport = (config, { ok, failed, held, from, fromPool }) => [
   ...(!ok && held && beforeInstall(failed) ? [`The hourly timer is still held (disabled): the next run's install-host enables it again; to give the migration up, sudo systemctl enable --now ${HOURLY_TIMER}`] : []),
   ...(!ok && held && [HOLD, "install-host"].includes(failed) ? [`The hourly timer may still be held: check systemctl is-enabled ${HOURLY_TIMER} (the next run's install-host enables it again; to give the migration up, sudo systemctl enable --now ${HOURLY_TIMER})`] : []),
   ...config.projects.map((project) => `Run node ops/provision-vm.mjs ${project.name} before its director resumes: until then the VM pushes to the old path, which the gate refuses`),
@@ -128,4 +128,22 @@ export const migrationReport = (config, { ok, failed, held, from }) => [
   `The copies left behind are kept: a later run counts those recorded as moved in ${movedFromRecord(config)} as done; nothing has to be removed for it`,
   // PRM-S5 review: the meeting job isn't installed on the old layout (the approved WS-R10 test keeps "timer" out of a success).
   ...(ok ? ["Then run nbs factory update from your own login session: it installs the hourly meeting job (PRM-S5), which the old layout had none of"] : []),
+  ...vmFilesReport(config, { ok, failed, from, fromPool }),
 ];
+
+/** LAY-S5b, LAY-Q6, D12: the VM files' part of the report. */
+const vmFilesReport = (config, { ok, failed, from, fromPool }) => {
+  const hostFile = `config/hosts/${config.hostName}.json`;
+  if (!fromPool) return ok && config.libvirtPool !== INSTANCE_POOL ? [`To move the VM files and base images into ${vmsFolder(config)} as well (LAY-Q6): run node ops/migrate-layout.mjs --from ${from} --from-pool ${config.libvirtPool} (it removes libvirt.pool from the host file once they have moved)`] : [];
+  return [
+    // Files may have moved, and the pool nbs isn't defined before install-host: nbs stop and create-vm don't work yet.
+    ...([MOVE_VMS, DROP_KEY, "install-host"].includes(failed) ? [`Keep the VMs stopped until install-host has run: run migrate-layout --from ${from} --from-pool ${fromPool} again`] : []),
+    ...(ok
+      ? [
+          `libvirt.pool was removed from ${hostFile} (the old file kept as ${hostFile}.before-lay-s5b): commit it in the factory's checkout`,
+          `The pool ${fromPool} is left defined, with what in its folder isn't the factory's: remove it yourself once nothing uses it (virsh pool-undefine ${fromPool})`,
+          ...config.projects.map((project) => `Start ${project.name}'s VM with node ops/create-vm.mjs ${project.name}: it rewrites ~/.ssh/config.d/nbs-${project.name} with the known_hosts file's new path`),
+        ]
+      : []),
+  ];
+};
