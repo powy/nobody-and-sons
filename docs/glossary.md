@@ -11,10 +11,13 @@ One concept, one name, everywhere: in code, specs, tests, UI and conversations (
 | Host copy | A stand-in for the host inside the nbs dev VM, with its own `factory` user, root folder and test VMs; holds no real credential | to set in its spec | "staging", "the host" |
 | Base image | The credential-free Ubuntu image every VM is created from; rebuilt as a new file, never changed in place | `baseImage` | "template", "golden image" |
 | `factory` | The host's service account that receives pushes from the VMs and runs the hourly service | `factory` | `nobody` (a Linux system user) |
-| Bare repo | The project's Git repo on the host, the only place a VM can push to (layout: `docs/design.md`) | `bareRepo` | "mirror", "origin" (origin is GitHub) |
+| Bare repo | The project's Git repo on the host, the only place a VM can push to (layout: `docs/design.md`); in the workspaces, the mailbox | `bareRepo` | "mirror", "origin" (origin is GitHub) |
 | Backup repo | `<project>-nbs-backup` on GitHub, which receives the bare repo's branches | `backupRepo` | "mirror" (never `--mirror`) |
-| Root folder | The factory's folder on the host (default `/srv/nbs`, key `paths.root`): bare repos, archive, review index. Not the VM disks | `root` | "data dir", "workspace" |
-| Token file | One GitHub token per file in `/etc/nbs/tokens/`: `<project>-project` (read the project repo) and `<project>-backup` (write the backup repo), [ADR-0003](adr/0003-factory-reads-the-project-repo.md) | `projectToken`, `backupToken` | "secret", "credentials" alone |
+| Root folder | Old layout only (retired by WS, removed with WS-S6): the factory's folder on the host (default `/srv/nbs`, key `paths.root`): bare repos, archive, review index | `root` | "data dir", "workspace" |
+| Workspaces root | The folder holding every project's workspace and the instance folder (key `workspaces.root`, [ADR-0010](adr/0010-per-project-workspaces.md)) | `workspacesRoot` | "root folder" (the old layout's `paths.root`) |
+| Workspace | One project's folder on the host, `<workspaces root>/<project>-ws/`: the user's checkout, `worktrees/`, the mailbox, `development-logs/` | `workspace` (`workspacePaths`) | "project folder", "root folder" |
+| Mailbox | A project's bare repo in its workspace, `development-buffer.git`, the only place its VM can push to (through the gate); `factory`'s, with the old bare repo's remotes (`origin`, GitHub, fetch only; `backup`) | `mailbox` | "bare repo" alone (the old layout's name), "origin" |
+| Token file | ADR-0003's GitHub tokens in `/etc/nbs/tokens/`: no longer used ([ADR-0015](adr/0015-factory-holds-no-github-credential.md), PRM-D18): revoke them on GitHub, then remove the folder. |
 | Factory's Node | The root-owned Node release in `/opt/nbs/node` that every factory script and hook runs on, [ADR-0004](adr/0004-factory-node-runtime.md) | `NODE_BIN` | "system Node", the user's Node (mise) |
 | Plan | What a host script computed from the config and the observed state: stops (reasons not to change anything), actions (applied in order), notes (for the user). `--dry-run` prints it | `plan` (`stops`, `actions`, `notes`) | "diff", "changes" |
 | Director | The agent that manages one project in its VM: roadmap, proposals, launches feature agents, meeting report. It never codes | `director` | "orchestrator", "manager", "scheduler" |
@@ -32,3 +35,8 @@ One concept, one name, everywhere: in code, specs, tests, UI and conversations (
 | Meeting | One of the two daily sessions where the user triages proposals, orders the roadmap and reviews slices (schedule: `docs/design.md`) | `meeting` | "standup", "review" alone |
 | Hourly service | The host's systemd service that pulls from the VMs and pushes backups (steps: `docs/design.md`) | `hourlyService` | "cron", "sync" alone |
 | Quota | The Claude usage limits (5-hour window and weekly) shared by every session on the account | `quota` | "budget", "credits" |
+| Director's settings | The per-project limits of the director, `~/director/<project>/settings.json` in the VM (DIR-R1) | `settings` | "config" (the host's `config/` files) |
+| Quota gate | The director's check before a new task: the 5-hour window, the week and the weekly pace, from Claude Code's `rate_limit_event`; `director-gate` (DIR-R2) | `gateDecision`, `director-gate` | "gate" alone: the git gate (`ops/gate/`) refuses pushes |
+| Weekly pace | The share of the week usable so far: a percentage per day since the weekly reset, counted in whole hours, capped by the weekly limit (DIR-R2, DIR-D11) | `weeklyPacePercent` | "budget" |
+| Probe session | A one-line `claude -p` session run by the quota gate only to read fresh quota data (DIR-D10) | `runProbe` | "health check" |
+| Status file | The director's state for the host, `~/director/<project>/status.json` (DIR-R13) | `gateStatus` | `progress.md` (the director's report) |

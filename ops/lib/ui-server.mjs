@@ -1,0 +1,487 @@
+// Interface V1, imperative part (spec docs/specs/UI-review-interface.md): reads the host's facts and serves the pages
+// built by ops/lib/ui.mjs, and runs the nbs commands the page asks for (ops/lib/ui-actions.mjs). Runs as the user,
+// never as root; listens on its own loopback address only (UI-R1, UI-D7).
+import { spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { createWriteStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { homedir } from "node:os";
+import { finished } from "node:stream/promises";
+import { fileURLToPath } from "node:url";
+import { join } from "node:path";
+import { quietly, readPlainFile } from "./host.mjs";
+import { factoryPaths, NODE_BIN, workspacePaths } from "./layout.mjs";
+import { stateFolder } from "./prune-plan.mjs";
+import { observeBaseImage, observeDomain } from "./nbs-vm.mjs";
+import { parseMemAvailableKiB } from "./nbs-vm-plan.mjs";
+import {
+  FORM_MAX_LENGTH,
+  RUN_FILE,
+  RUN_TIMEOUT_MINUTES,
+  admitRun,
+  checkPost,
+  issueRealToken,
+  realLabel,
+  realOffer,
+  RUNNING_MARKER,
+  runningFromMarker,
+  startReal,
+  terminalLines,
+  latestRuns,
+  parseForm,
+  runFileName,
+  runOutcome,
+  runPageChunk,
+  runPageEnd,
+  runPageStart,
+  runsDir,
+  uiAction,
+} from "./ui-actions.mjs";
+import {
+  SECURITY_HEADERS,
+  UI_ADDRESS,
+  authorizeRequest,
+  baseImageExists,
+  hostAllowed,
+  parseBareBranches,
+  refusalPage,
+  parseDisksRecord,
+  parseLastPrune,
+  renderHome,
+  requestPath,
+  securityHeaderLines,
+} from "./ui.mjs";
+import { vmName } from "./vm-content.mjs";
+
+// UI-R3: the branches in the project's bare repo, read as the user (group factory). The repo belongs to factory, so
+// git is told this one folder is trusted; nothing is written.
+const readBareBranches = (bareRepo) => {
+  const result = spawnSync("git", ["-c", `safe.directory=${bareRepo}`, `--git-dir=${bareRepo}`, "for-each-ref", "--format=%(refname)", "refs/heads/"], { encoding: "utf8", timeout: 10000 });
+  if (result.status === 0) return { branches: parseBareBranches(result.stdout) };
+  const reason = (result.stderr || result.error?.message || `git exited with ${result.status}`).trim().split("\n").at(-1);
+  return { branches: null, branchesError: reason };
+};
+
+const NBS = fileURLToPath(new URL("../nbs.mjs", import.meta.url));
+const PRUNE = fileURLToPath(new URL("../prune.mjs", import.meta.url));
+
+/** PRN-R9: the records the home page reads are small; anything larger is not one of them. */
+const RECORD_MAX = 1024 * 1024;
+
+// PRN-R9: a record: null when there is none yet, else its parsed content or why it can't be read.
+const readRecord = (path, parse) => {
+  const text = readPlainFile(path, RECORD_MAX);
+  // Only a missing file is "not yet": a link, a FIFO or a folder in its place is a problem to see (S6 review).
+  if (text === null) return quietly(() => lstatSync(path), null) === null ? null : { error: `${path} is not a regular file` };
+  if (text === undefined) return { error: `${path} can't be read (access, or over 1 MiB)` };
+  return parse(text);
+};
+const REPO_DIR = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/, "");
+
+// UI-D10: this boot's identity, and a process's start time (field 22 of /proc/<pid>/stat, after the command name,
+// which may hold spaces): together they tell the very process recorded from another that got its ID later.
+const readBootId = () => quietly(() => readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(), "unknown");
+const startTimeOf = (pid) =>
+  quietly(() => {
+    const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+    return stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19] ?? null;
+  }, null);
+
+/** UI-D9: SIGTERM to a whole process group, then SIGKILL if it is still there after the grace time. */
+const stopGroup = (pgid) => {
+  const signal = (name) => quietly(() => process.kill(-pgid, name), null);
+  signal("SIGTERM");
+  setTimeout(() => signal("SIGKILL"), KILL_GRACE_MS).unref();
+};
+
+const markerPath = (server) => `${server.runs}/${RUNNING_MARKER}`;
+const readMarker = (server) => quietly(() => readFileSync(markerPath(server), "utf8"), null);
+
+/**
+ * UI-D10: a command a killed server left behind, from the marker. A stale marker is removed; a command past its time
+ * limit (UI-D9) is stopped, as its own server would have done.
+ */
+const leftBehind = (server) => {
+  if (!existsSync(markerPath(server))) return null;
+  const left = runningFromMarker(readMarker(server), { bootId: server.bootId, startTimeOf, now: Date.now(), markerPath: markerPath(server) });
+  if (!left) {
+    quietly(() => rmSync(markerPath(server), { force: true }), null);
+    return null;
+  }
+  if (left.overdue) {
+    server.complain(`nbs ui: ${left.label}, left by an earlier nbs ui, is past its time limit: stopping it.`);
+    stopGroup(left.pgid);
+  }
+  return left;
+};
+
+/** UI-R9, UI-D10: the command running: this server's, or one a killed server left behind. */
+const currentRun = (server) => server.running ?? leftBehind(server);
+
+/**
+ * UI-D10: takes the marker as a lock before the command starts (created only if absent, so two servers sharing the
+ * runs folder never both get in; never through a link planted there). Retried once after a stale marker is removed.
+ * @returns {{ok: true} | {ok: false, running: object}}
+ */
+const claimMarker = (server, action, started) => {
+  const marker = { bootId: server.bootId, holder: { pid: process.pid, start: startTimeOf(process.pid) }, pgid: null, pgidStart: null, label: action.label, started };
+  for (const attempt of [1, 2]) {
+    try {
+      writeFileSync(markerPath(server), JSON.stringify(marker), { flag: "wx", mode: 0o600 });
+      return { ok: true, marker };
+    } catch (error) {
+      if (error.code !== "EEXIST") {
+        server.complain(`nbs ui: cannot write ${markerPath(server)} (${error.message}): a restarted nbs ui would not know this command runs.`);
+        return { ok: true, marker: null };
+      }
+      const left = leftBehind(server);
+      if (left) return { ok: false, running: left };
+      if (attempt === 2) break;
+    }
+  }
+  return { ok: false, running: { label: "a command of another nbs ui", started: "just now" } };
+};
+
+/** UI-D10: the command's process group, recorded once it has started (written whole: renamed over the marker). */
+const recordGroup = (server, marker, pgid) => {
+  const temporary = `${markerPath(server)}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temporary, JSON.stringify({ ...marker, pgid, pgidStart: startTimeOf(pgid) }), { flag: "wx", mode: 0o600 });
+    renameSync(temporary, markerPath(server));
+  } catch (error) {
+    quietly(() => rmSync(temporary, { force: true }), null);
+    server.complain(`nbs ui: cannot record the running command in ${markerPath(server)}: ${error.message}`);
+  }
+};
+
+/** UI-D10: the run is over: the marker goes (only this server's), and the next action is admitted. Safe to call twice. */
+const releaseRun = (server) => {
+  const marker = quietly(() => JSON.parse(readMarker(server) ?? "null"), null);
+  if (marker?.holder?.pid === process.pid) quietly(() => rmSync(markerPath(server), { force: true }), null);
+  server.running = null;
+};
+
+/**
+ * UI-R7, UI-R8: what the end of a run offers, with what it needs: a fresh one-time token kept in the server's pending
+ * ones for a real run, or the terminal lines (sudo through the factory's Node once install-host has put it there).
+ */
+const offerFor = (server, action, result) => {
+  const offer = realOffer(action, result);
+  if (offer.kind === "real") {
+    const issued = issueRealToken(server.pending, action, { now: Date.now(), token: randomBytes(24).toString("base64url") });
+    server.pending = issued.pending;
+    return { ...offer, label: realLabel(action), realToken: issued.token, formToken: server.formToken };
+  }
+  if (offer.kind === "terminal") {
+    const where = { repoDir: REPO_DIR, userNode: process.execPath, factoryNode: existsSync(NODE_BIN) ? NODE_BIN : null, hostName: server.config.hostName };
+    return { kind: "terminal", ...terminalLines(action, where) };
+  }
+  return offer;
+};
+
+/** UI-R10: the run files kept, newest first; none when the folder doesn't exist yet. */
+const keptRuns = (folder) => (existsSync(folder) ? latestRuns(readdirSync(folder)) : []);
+
+/** UI-R3: what the home page shows, read fresh at each load, without root and without SSH (UI-D3). */
+const readFacts = (config) => {
+  const pool = observeBaseImage(config.libvirtPool);
+  return {
+    hostName: config.hostName,
+    memAvailableKiB: quietly(() => parseMemAvailableKiB(readFileSync("/proc/meminfo", "utf8")), null),
+    factory: { baseImage: baseImageExists(pool), ...(pool.error ? { poolError: pool.error } : {}) },
+    projects: config.projects.map((project) => ({
+      name: project.name,
+      github: `${project.owner}/${project.repo}`,
+      memoryGiB: project.vm.memoryGiB,
+      ...observeDomain(vmName(project.name)),
+      ...readBareBranches(workspacePaths(config, project.name).mailbox),
+    })),
+    // PRN-R9: the hourly service's disks record (in its index: the user is in group factory) and prune's last report.
+    disks: readRecord(join(factoryPaths(config).index, "disks.json"), parseDisksRecord),
+    lastPrune: readRecord(join(stateFolder(process.env, homedir()), "nbs", "prune", "last.json"), parseLastPrune),
+    now: new Date(),
+  };
+};
+
+const send = (response, status, body, extraHeaders = {}) => {
+  response.writeHead(status, { ...SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8", ...extraHeaders });
+  response.end(body);
+};
+
+// UI-R4: no graphical prompt either: git and ssh may open one (askpass) when a desktop session is visible.
+const childEnvironment = (env) => {
+  const { DISPLAY: _display, WAYLAND_DISPLAY: _wayland, SSH_ASKPASS: _askpass, GIT_ASKPASS: _gitAskpass, ...rest } = env;
+  return { ...rest, GIT_TERMINAL_PROMPT: "0", SSH_ASKPASS_REQUIRE: "never" };
+};
+
+/** UI-D9: after SIGTERM, how long a run's processes get before SIGKILL. */
+const KILL_GRACE_MS = 10000;
+
+/**
+ * UI-R4, UI-D9: runs a command with stdin closed and no terminal: in a session of its own (`detached`), so opening
+ * /dev/tty fails and ssh, sudo or git can't prompt and wait. Passes its output (stdout and stderr, as text) on as it
+ * comes. Past `timeoutMs`, or when `onStart`'s stop function is called, its whole process group gets SIGTERM, then
+ * SIGKILL. Resolves when it has ended: exit status or signal, `timedOut`, or `error` when it couldn't start.
+ * @param {{command: string, args: string[], onOutput: (text: string) => void, timeoutMs?: number, onStart?: (stop: () => void, pgid: number) => void}} options
+ */
+export const runChild = ({ command, args, onOutput, timeoutMs, onStart }) =>
+  new Promise((resolve) => {
+    const child = spawn(command, args, { stdio: ["ignore", "pipe", "pipe"], detached: true, env: childEnvironment(process.env) });
+    let timedOut = false;
+    const signalGroup = (signal) => {
+      try {
+        process.kill(-child.pid, signal);
+      } catch {
+        // Already gone.
+      }
+    };
+    const stop = () => {
+      signalGroup("SIGTERM");
+      setTimeout(() => signalGroup("SIGKILL"), KILL_GRACE_MS).unref();
+    };
+    const timer = timeoutMs
+      ? setTimeout(() => {
+          timedOut = true;
+          stop();
+        }, timeoutMs)
+      : null;
+    for (const stream of [child.stdout, child.stderr]) {
+      stream.setEncoding("utf8");
+      stream.on("data", onOutput);
+    }
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      resolve({ status: null, signal: null, error: error.message });
+    });
+    child.on("close", (status, signal) => {
+      clearTimeout(timer);
+      // The group may still hold processes the command left behind: they go with it.
+      signalGroup("SIGKILL");
+      resolve({ status, signal, ...(timedOut ? { timedOut } : {}) });
+    });
+    if (child.pid) onStart?.(stop, child.pid);
+  });
+
+/** UI-R6: a form body, read up to its limit; null when longer or when the client left before sending it all. */
+const readBody = (request) =>
+  new Promise((resolve) => {
+    let body = "";
+    request.setEncoding("utf8");
+    request.on("data", (chunk) => {
+      body += chunk;
+      if (body.length > FORM_MAX_LENGTH) resolve(null);
+    });
+    request.on("end", () => resolve(body.length > FORM_MAX_LENGTH ? null : body));
+    request.on("close", () => resolve(null));
+    request.on("error", () => resolve(null));
+  });
+
+/**
+ * UI-R5: the page side of a run. Output goes to the browser while it keeps up; when it reads slowly, chunks are left
+ * out (the run file has them all) rather than piled up in memory, and the page says so at the end.
+ */
+const pageWriter = (response) => {
+  const state = { waiting: false, skipped: false };
+  const write = (html) => {
+    if (response.destroyed) return;
+    if (state.waiting) {
+      state.skipped = true;
+      return;
+    }
+    if (!response.write(html)) {
+      state.waiting = true;
+      response.once("drain", () => {
+        state.waiting = false;
+        if (state.skipped) response.write("\n[…]\n");
+      });
+    }
+  };
+  return { write, skipped: () => state.skipped };
+};
+
+/**
+ * UI-R4, UI-R5, UI-R9, UI-R10: one action: its output streamed into the page and written to its run file. A browser
+ * that leaves only stops the page; the command goes on and its file is completed.
+ */
+const run = async (server, action, response) => {
+  const started = new Date();
+  const startedText = started.toISOString().replace(/\.\d+Z$/, "Z");
+  mkdirSync(server.runs, { recursive: true, mode: 0o700 });
+  const claim = claimMarker(server, action, startedText);
+  if (!claim.ok) {
+    const refused = admitRun(claim.running);
+    return send(response, refused.status, refused.page);
+  }
+  server.running = { label: action.label, started: startedText, stop: null };
+  try {
+    let fileError = null;
+    const file = createWriteStream(`${server.runs}/${runFileName(started, action)}`, { flags: "wx", mode: 0o600 });
+    file.on("error", (error) => {
+      fileError = error.message;
+      server.complain(`nbs ui: cannot write the run file: ${error.message}`);
+    });
+    const page = pageWriter(response);
+    file.write(`${action.label}\nstarted ${server.running.started}\n\n`);
+    // The command starts (and its marker is written, UI-D10) before the page's headers go out; its output comes later.
+    const ended = runChild({
+      command: process.execPath,
+      args: [action.script === "prune" ? server.pruneScript : server.nbsScript, ...action.args],
+      timeoutMs: RUN_TIMEOUT_MINUTES * 60 * 1000,
+      onStart: (stop, pgid) => {
+        server.running.stop = stop;
+        // UI-D10: the marker names the command's group as it starts; a server killed meanwhile leaves it behind.
+        if (claim.marker) recordGroup(server, claim.marker, pgid);
+      },
+      onOutput: (text) => {
+        file.write(text);
+        page.write(runPageChunk(text));
+      },
+    });
+    response.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8" });
+    page.write(runPageStart(action));
+    const result = await ended;
+    file.end(`\n${action.script ?? "nbs"} ${runOutcome(result)}.\n`);
+    // The file is complete before the page says the run ended.
+    await finished(file).catch(() => {});
+    // UI-F19: the end goes out whatever the browser's pace: it is small, and holds the exit status.
+    const offer = offerFor(server, action, result);
+    // Nothing runs any more once the page says so.
+    releaseRun(server);
+    if (!response.destroyed) response.end(runPageEnd({ ...result, ...(fileError ? { fileError } : {}), pageSkipped: page.skipped() }, offer, action.script ?? "nbs"));
+  } finally {
+    releaseRun(server);
+    server.afterRun?.();
+  }
+};
+
+const runRequest = async (server, request, response) => {
+  const body = await readBody(request);
+  if (body === null) {
+    if (request.destroyed) return undefined;
+    send(response, 413, refusalPage(413), { Connection: "close" });
+    return response.once("finish", () => request.destroy());
+  }
+  const fields = parseForm(body) ?? {};
+  const refusal = checkPost({ headers: request.headers, token: fields.token, formToken: server.formToken, port: server.port });
+  if (refusal) return send(response, 403, refusalPage(403, refusal));
+  const running = currentRun(server);
+  // UI-R7: a real run only through the token its dry run's page carried, used up as it starts (kept when refused).
+  if (fields.real !== undefined) {
+    const started = startReal(server.pending, running, fields.real, { now: Date.now(), hostName: server.config.hostName });
+    server.pending = started.pending;
+    if (!started.ok) return send(response, started.status, started.page ?? refusalPage(started.status, started.error));
+    return run(server, started.action, response);
+  }
+  const admitted = admitRun(running);
+  if (!admitted.ok) return send(response, admitted.status, admitted.page);
+  const action = uiAction(fields, { projects: server.config.projects, hostName: server.config.hostName });
+  if (!action.ok) return send(response, 400, refusalPage(400, action.error));
+  return run(server, action, response);
+};
+
+const showRun = (server, name, response) => {
+  if (!RUN_FILE.test(name) || !existsSync(`${server.runs}/${name}`)) return send(response, 404, refusalPage(404));
+  response.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "text/plain; charset=utf-8" });
+  return response.end(readFileSync(`${server.runs}/${name}`));
+};
+
+/** UI-R2, UI-R11, UI-R12: one request, checked in that order: host, secret, then the page or the action. */
+const route = (server, request, response) => {
+  if (!hostAllowed(request.headers.host, server.port)) return send(response, 421, refusalPage(421));
+  const access = authorizeRequest({ url: request.url, cookie: request.headers.cookie, secret: server.secret, port: server.port });
+  if (access.kind === "refuse") return send(response, access.status, refusalPage(access.status));
+  if (access.kind === "login") return send(response, 303, "", { Location: access.location, "Set-Cookie": access.setCookie });
+  const path = requestPath(request.url);
+  if (path === null) return send(response, 400, refusalPage(400));
+  if (path === "/run") return request.method === "POST" ? runRequest(server, request, response) : send(response, 405, refusalPage(405), { Allow: "POST" });
+  if (path.startsWith("/runs/")) return request.method === "GET" ? showRun(server, path.slice("/runs/".length), response) : send(response, 405, refusalPage(405), { Allow: "GET" });
+  if (path !== "/") return send(response, 404, refusalPage(404));
+  if (request.method !== "GET") return send(response, 405, refusalPage(405), { Allow: "GET" });
+  return send(response, 200, renderHome({ ...readFacts(server.config), formToken: server.formToken, runs: keptRuns(server.runs) }));
+};
+
+// UI-F2: one failing request answers 500 and is reported in the terminal; it never stops the server.
+const handle = (server) => async (request, response) => {
+  try {
+    await route(server, request, response);
+  } catch (error) {
+    server.complain(`nbs ui: ${request.method} failed: ${error.stack ?? error.message}`);
+    if (!response.headersSent) send(response, 500, refusalPage(500));
+    else response.destroy();
+  }
+};
+
+// UI-R12, UI-F4: the answers Node gives on its own (malformed request, timeout) carry the security headers too.
+const answerClientError = (error, socket) => {
+  if (!socket.writable) return socket.destroy();
+  const status = error.code === "HPE_HEADER_OVERFLOW" ? "431 Request Header Fields Too Large" : "400 Bad Request";
+  return socket.end([`HTTP/1.1 ${status}`, ...securityHeaderLines(), "Content-Length: 0", "Connection: close", "", ""].join("\r\n"));
+};
+
+/**
+ * UI-R1: serves the interface until the process is stopped. Resolves to an exit code when the server can't start.
+ * @param {object} config the host's configuration (ops/lib/config.mjs)
+ * @param {{port: number, say: (line: string) => void, complain: (line: string) => void, nbsScript?: string, runs?: string,
+ *   handleSignals?: boolean, onReady?: (server: import("node:http").Server) => void}} options the last four for tests:
+ *   another script in place of ops/nbs.mjs, another runs folder, no signal handlers, the server once listening
+ */
+export const serveUi = (config, { port, say, complain, nbsScript = NBS, pruneScript = PRUNE, runs, handleSignals = true, onReady }) =>
+  new Promise((resolve) => {
+    // UI-R6, UI-R9, UI-R10: the server's state: its secrets, the folder of its run files, the command running.
+    const state = {
+      config,
+      port,
+      complain,
+      secret: randomBytes(24).toString("base64url"),
+      formToken: randomBytes(24).toString("base64url"),
+      runs: runs ?? runsDir(process.env, homedir()),
+      nbsScript,
+      pruneScript,
+      bootId: readBootId(),
+      running: null,
+      afterRun: null,
+      // UI-R7: the real runs offered, by one-time token.
+      pending: new Map(),
+    };
+    const server = createServer(handle(state));
+    // UI-D8: Ctrl-C (or SIGTERM) never cuts a command short by surprise: the first waits for the one running to end,
+    // a second stops it with its whole process group. The command runs in a session of its own (UI-R4), so it doesn't
+    // get the terminal's Ctrl-C itself.
+    const quit = () => {
+      if (!state.running) {
+        say("nbs ui stopped.");
+        process.exit(0);
+      }
+      if (state.afterRun) {
+        complain(`nbs ui: stopping ${state.running.label} now.`);
+        state.running.stop?.();
+        return;
+      }
+      server.close();
+      complain(`nbs ui: waiting for ${state.running.label} to end, then stopping. Ctrl-C again stops it now.`);
+      state.afterRun = () => {
+        say("nbs ui stopped.");
+        setImmediate(() => process.exit(0));
+      };
+    };
+    if (handleSignals) {
+      process.on("SIGINT", quit);
+      process.on("SIGTERM", quit);
+      // The terminal closed: nobody can press Ctrl-C again, so the command gets its time to end, as after one Ctrl-C.
+      process.on("SIGHUP", quit);
+    }
+    server.on("clientError", answerClientError);
+    server.on("error", (error) => {
+      complain(
+        error.code === "EADDRINUSE"
+          ? `nbs ui: port ${port} is in use by another program: choose another with --port.`
+          : `nbs ui: cannot listen on ${UI_ADDRESS}:${port}: ${error.message}`,
+      );
+      resolve(1);
+    });
+    server.listen(port, UI_ADDRESS, () => {
+      say(`nbs ui for ${config.hostName}: open http://${UI_ADDRESS}:${port}/?key=${state.secret}`);
+      say("Only this machine can reach it, and only with that address. Ctrl-C stops it.");
+      onReady?.(server);
+    });
+  });

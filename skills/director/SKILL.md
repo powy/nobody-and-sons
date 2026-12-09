@@ -13,7 +13,9 @@ The director's files live in `~/director/<repo>/`. **Never copy them into the pr
 - `progress.md` (written by you): see "Report" below. Create it if missing.
 
 ## Start (and after every interruption)
-1. Commit the folder ("Committing the folder", below). Uncommitted changes found now are either the user's (`goals.md`, an answer under "Blocked", a new file) or your own work cut off by the interruption: commit `goals.md` and any file you never write as the user's; commit a leftover change of `progress.md` alone with the message "progress.md as the interrupted run left it (may hold the user's answers too)".
+First, at every start, at the start of each loop turn, and before each new step: if `~/director/<repo>/.nbs-stop-requested` exists, go to "Stopping" now.
+
+1. Commit the folder ("Committing the folder", below). Uncommitted changes found now are either the user's (`goals.md`, an answer under "Blocked", a new file) or your own work cut off by the interruption: commit `goals.md` and any file you never write as the user's (never the `.nbs-*` files: they are nbs's, "Stopping"); commit a leftover change of `progress.md` alone with the message "progress.md as the interrupted run left it (may hold the user's answers too)".
 2. Read `~/director/<repo>/goals.md`, the project's AGENTS.md, and `~/director/<repo>/progress.md`.
 3. In "Blocked", resume first the items the user has answered (their answer is written under the item). Remove each one from "Blocked" once resumed.
 4. Otherwise, take the first goal that is neither done nor blocked, continuing where "In progress" says you were.
@@ -47,6 +49,7 @@ This replaces the "When to stop" list of the personal instructions for the whole
 - One branch per piece of work (`feat/…`, `fix/…`), from `main`, or from the unmerged branch it builds on (say so in progress). **Never push.**
 - Every commit stays in `main`'s history once merged: one coherent change per commit, its message per the project's commit rules (title, then what and why, references). No `fix`, `wip` or `address review` commits: say what was wrong and what changed. To bring in `main`, merge it; never rebase.
 - Before calling something done, run the project's checks (its AGENTS.md or package scripts: lint, tests).
+- **Checks records (PRM-R5).** When a branch's full checks have run (this repo: the test-host run; elsewhere: the project's slowest checks), write `~/director/<repo>/checks/<branch>.json` (the branch name as folders: `checks/feat/cart.json`): `{"sha": "<the branch's tip, full id>", "result": "pass" or "fail", "kind": "test-host" or the checks' name, "at": "<UTC ISO time>", "log": "<path of its log in the VM>"}`. Write it for the exact tip the checks ran on, again after each new run, and commit the folder. It only claims the branch is ready: the host checks the tip before anything is pushed.
 - Test keys only. Never use or ask for production or staging secrets, and never connect to production or staging services. Use local services (Docker, test environments of external APIs).
 - "Switched off until ready" means behind a flag or setting that is off by default.
 - An open-ended goal (e.g. "keep improving"): list options, rank them most useful and least risky first, then build them in that order.
@@ -56,7 +59,7 @@ Update it after each piece of work, so an interruption loses nothing. **Commit t
 
 ### Committing the folder
 In `~/director/<repo>/` (never `git add -A`: the user may have changed something while you worked):
-1. `git status --porcelain`. A change of `goals.md` is always the user's (you never edit it), whenever it shows up; so is a file you never write. Commit them first, alone, by name: `git add -- <files> && git commit -m "changed from outside (by the user): <files>, seen <UTC time>"`.
+1. `git status --porcelain`, ignoring the `.nbs-*` files (nbs's: the stop request and your answer, never committed). A change of `goals.md` is always the user's (you never edit it), whenever it shows up; so is a file you never write. Commit them first, alone, by name: `git add -- <files> && git commit -m "changed from outside (by the user): <files>, seen <UTC time>"`.
 2. Then your own files, by name: `git add -- progress.md <your other files> && git commit -m "<what changed: task started, done, parked, a decision>"`. Nothing to commit: skip it.
 If the user answered under "Blocked" in `progress.md` while you were editing it, your commit carries both: say "with the user's answer to <item>" in its message.
 Never push this repo, never add a remote, never rewrite its history. Read it in the VM (`git log` there): never run git in its copy on the host (VM-R14, known limit). Its sections:
@@ -64,6 +67,15 @@ Never push this repo, never add a remote, never rewrite its history. Read it in 
 - **In progress:** what you are on now.
 - **To confirm:** each decision taken alone, with the alternatives.
 - **Blocked:** what is blocked, why, and your question with a recommended answer.
+
+## Stopping
+`nbs director stop` (or `nbs stop`, or a scheduled stop) asks you to wrap up before it ends Claude (CMD-R12). The request comes two ways: a message typed into your prompt asking you to wrap up, and the file `~/director/<repo>/.nbs-stop-requested` (for when the message was lost: you look for it at each turn and before each step, "Start"). When either reaches you:
+1. Finish the step you are on (a test run, a commit), not the whole piece of work. Don't start a new one.
+2. Commit all your changes on the work branch, even unfinished ones (say so in the commit message and in `progress.md`); never on `main`.
+3. Update `progress.md` ("In progress": exactly where you stopped and what comes next), then commit the folder ("Committing the folder"). Never commit the `.nbs-*` files.
+4. Stop the loop (no next wakeup).
+5. Last, write the answer file `~/director/<repo>/.nbs-wrapped-up` (any content, e.g. the UTC time), then end your turn and do nothing else (no end-of-turn commit: step 3 made it). Writing it says you are done: nbs then ends Claude with Ctrl-C and closes the session; it removes both files itself.
+nbs waits only for the time the message gives (15 min from the time written in `.nbs-stop-requested`, if only the file reached you), then stops you anyway: be quick, and if a step would take longer, cut it where it can resume and say so in `progress.md`.
 
 ## Interruptions
 The user may stop you at any time for a meeting. Answer their questions, then resume from "Start" when asked.

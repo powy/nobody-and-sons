@@ -5,3 +5,6 @@
 secrets/
 *.key
 *.pem
+
+# The dev-only TypeScript tooling (ADR-0018): installed by npm ci, never committed
+node_modules/

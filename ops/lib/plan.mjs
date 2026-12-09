@@ -4,6 +4,9 @@
 // - actions: what the shell applies, in order; each has a `type` and its parameters (see describeAction);
 // - notes: what the user should know or do by hand.
 
+/** SELinux's file-context rule for a folder and all below it: the path's regex characters escaped (WS-S4 review). */
+export const fcontextSpec = (path) => `${path.replace(/[.\\+*?^$()[\]{}|]/g, "\\$&")}(/.*)?`;
+
 /** UTC stamp to the second, naming one run's files (pull-vm-logs' history folder VM-D9, provision-vm's log). */
 export const runStamp = (date) => date.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
 
@@ -22,7 +25,7 @@ export const octal = (mode) => mode.toString(8);
 
 /** Bytes as GiB with one decimal for printed plans and messages; under 1 GiB, in MiB (a seed or a log). */
 export const gib = (bytes) => (bytes < 2 ** 30 ? `${Math.ceil(bytes / 2 ** 20)} MiB` : `${(bytes / 2 ** 30).toFixed(1)} GiB`);
-const ownership = ({ owner, group, mode }) => `${owner}:${group} ${octal(mode)}`;
+export const ownership = ({ owner, group, mode }) => `${owner}:${group} ${octal(mode)}`;
 
 /**
  * Plans one directory or file the script manages (HOST-R6): create it when missing, fix its owner
@@ -54,10 +57,13 @@ export const planRootTextFile = (path, content, observedText) => {
 };
 
 /** One line describing an action, for the printed plan. */
+// A long list (the first prune of months of run logs) shows its first names and its last; the report has them all.
+const namesShown = (names) => (names.length <= 6 ? names.join(", ") : `${names.slice(0, 3).join(", ")}, … ${names.length - 4} more …, ${names.at(-1)}`);
+
 export const describeAction = (action) => {
   switch (action.type) {
     case "installPackages":
-      return `install with apt-get (after apt-get update): ${action.packages.join(" ")}`;
+      return action.manager === "dnf" ? `install with dnf: ${action.packages.join(" ")}` : `install with apt-get (after apt-get update): ${action.packages.join(" ")}`;
     case "installNode":
       return `download Node ${action.version} (${action.platform}) from nodejs.org, check its SHA-256, unpack into ${action.target}`;
     case "pointLink":
@@ -68,6 +74,14 @@ export const describeAction = (action) => {
       return `set the login shell of ${action.name} to ${action.shell}`;
     case "appendLine":
       return `add ${action.line} to ${action.path}`;
+    case "renamePath":
+      return `move ${action.from} to ${action.to} (a rename: same filesystem)`;
+    case "copyTree":
+      return `copy ${action.from} into ${action.to}, keeping owners and modes (cp -a)`;
+    case "checkCopy":
+      return `check ${action.to} against ${action.from} (kinds, sizes, owners, modes${action.git ? "; git fsck as factory" : ""})`;
+    case "labelFolder":
+      return `label ${action.path} for VM disks (SELinux): semanage fcontext -a -t ${action.seType} '${fcontextSpec(action.path)}'; restorecon -R ${action.path}`;
     case "definePool":
       return `define libvirt pool ${action.name}: virsh pool-define-as ${action.name} dir --target ${action.target}`;
     case "startPool":
@@ -80,16 +94,36 @@ export const describeAction = (action) => {
       return `create file ${action.path} (${ownership(action)})`;
     case "replaceFile":
       return `update ${action.path} to the current version (${ownership(action)})`;
+    case "installSudoers":
+      return `install the sudoers rule ${action.path} (root, 440), checked by visudo -c before it is put in place: ${action.content.split("\n").filter((line) => line && !line.startsWith("#")).join("; ")}`;
     case "fixOwnerMode":
       return `fix ${action.path}: ${action.from} → ${ownership(action)}`;
     case "addToGroup":
       return `add user ${action.user} to group ${action.group} (effective at their next login)`;
+    case "recheckRemove":
+      return `read ${action.name} and the mailbox again, and stop if anything changed the verdict (nbs project remove's check, right before the destroy)`;
+    case "destroyDomain":
+      return `stop ${action.name} at once (its check passed): virsh destroy ${action.name}`;
+    case "undefineDomain":
+      return `remove the VM ${action.name} from libvirt (its disks are removed below, by name): virsh undefine ${action.name}`;
+    case "removeVmFile":
+      return action.recursive ? `remove the folder ${action.path} and its contents` : `remove ${action.path}`;
+    case "enableLinger":
+      return `let ${action.user}'s user timers run while logged out (PRN-R12): loginctl enable-linger ${action.user}`;
+    case "writeUserUnit":
+      return `write ${action.path} (yours, 644)`;
+    case "userDaemonReload":
+      return "make your systemd read the new units: systemctl --user daemon-reload";
+    case "enableUserTimer":
+      return `start ${action.unit} now and with your user manager: systemctl --user enable --now ${action.unit}`;
+    case "restartUserTimer":
+      return `restart ${action.unit} so its new schedule applies: systemctl --user restart ${action.unit}`;
     case "initBareRepo":
       return `create bare repo ${action.path} as ${action.owner} (group-readable)`;
     case "setGitConfig":
       return `set ${action.key} in ${action.repo}`;
-    case "fetchMain":
-      return `fetch main from origin into ${action.repo}`;
+    case "unsetGitConfig":
+      return `remove ${action.key} from ${action.repo} (ADR-0015: the mailbox has no remote and no credential)`;
     case "verifyImage":
       return `check the SHA-256 of ${action.path} (already downloaded)`;
     case "downloadImage":
@@ -130,6 +164,8 @@ export const describeAction = (action) => {
       return `define VM ${action.name} (${action.vcpus} vCPU, ${action.memoryMiB} MiB, host CPU (${action.cpu}), interface filtered by ${action.filter} (address learned from DHCP), ${action.autostart ? "starts with the host" : "doesn't start with the host"}) on ${action.disk} with seed ${action.seedIso}, and boot it`;
     case "waitForVm":
       return `wait until ${action.name} answers over SSH (at most ${action.timeoutMinutes} min), record its host key in ${action.knownHostsFile}, save its push key's public half to ${action.pushKeyFile}`;
+    case "setOrigin":
+      return `set ${action.dir}'s origin in ${action.name} from ${action.from} to ${action.url} (the host moved to the workspaces, WS-R10)`;
     case "trustHost":
       return `pin the host's SSH key in ${action.name} (${action.line})`;
     case "cloneRepo":
@@ -168,6 +204,29 @@ export const describeAction = (action) => {
         : `remove the factory's log-key lines marked ${action.comment} from ${action.name}: no key is published (other authorized keys kept)`;
     case "checkClaude":
       return `prove Claude works in ${action.name} with one tiny headless call (${action.script})`;
+    case "startVm":
+      return `start ${action.name} (virsh start)`;
+    case "waitForSsh":
+      return `wait until ${action.name} answers over SSH (at most ${action.timeoutMinutes} min)`;
+    case "updateMain":
+      return `update main in ${action.name}, ${/merge --ff-only|main:main/.test(action.script) ? "fast-forward only" : "fetch only"}: ${action.script}`;
+    case "disableDirector":
+      return `disable the director's service in ${action.name}, stopped but still enabled (it would start at the next boot): systemctl --user disable --now ${action.unit}`;
+    case "stopDirector":
+      if (action.service) return `stop the director in ${action.name}: ask its loop to wrap up (a stop request: it ends its task's session, commits, answers) and wait for its answer (at most ${action.wrapUpMinutes} min), then disable and stop its service ${action.unit}`;
+      return `stop the director in ${action.name}: ask it to wrap up (finish its step, commit, update progress.md) and wait for its answer (at most ${action.wrapUpMinutes} min), then Ctrl-C twice to Claude, wait for it to exit (at most ${action.exitSeconds} s), close its tmux session`;
+    case "scheduleStop":
+      return `schedule the director's clean stop in ${action.name} at ${action.at}: a system timer ${action.unit}, run as agent, replacing one already there (the time checked by systemd-analyze first)`;
+    case "cancelScheduledStop":
+      return `cancel the director's scheduled stop in ${action.name} (${[action.running ? "running now" : "", action.stopAt ? `next at ${action.stopAt}` : ""].filter(Boolean).join(", ")})`;
+    case "pushBranches":
+      return `push to the host's bare repo, from ${action.name}, one branch at a time, never forced: ${action.branches.join(", ")}`;
+    case "pullLogs":
+      return `copy ${action.name}'s logs and director files to the host (ops/pull-vm-logs.mjs ${action.project})`;
+    case "shutdownVm":
+      return `shut ${action.name} down (virsh shutdown) and wait until it is off (at most ${action.timeoutMinutes} min)`;
+    case "startDirector":
+      return `start the director in ${action.name}, detached: ${action.script}`;
     case "generateKey":
       return `make a new SSH key as factory: ssh-keygen -t ed25519 -N '' -C ${action.comment} -f ${action.path}`;
     case "writeAsFactory":
@@ -192,6 +251,8 @@ export const describeAction = (action) => {
       return `if the status disk says ${action.successMarker}: flatten into ${action.target} (read-only) with ${action.manifestPath}, remove the build's disk and seed, refresh pool ${action.pool}`;
     case "removeImageFiles":
       return `remove build ${action.stamp} (${gib(action.bytes)}): ${action.paths.join(", ")}`;
+    case "removeRunLogs":
+      return `remove ${action.paths.length} run logs of the interface (${gib(action.bytes)}) in ${action.dir}: ${namesShown(action.paths.map((path) => path.slice(action.dir.length + 1)))}`;
     case "refreshPool":
       return `refresh libvirt pool ${action.pool}`;
     case "checkFreeSpace":

@@ -1,0 +1,120 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { DEFAULT_SETTINGS, parseSettings } from "./settings.mjs";
+import { claudeFlags } from "./settings.mjs";
+
+test("DIR-R1: no settings file takes every default", () => {
+  assert.deepEqual(parseSettings(undefined), { ok: true, settings: DEFAULT_SETTINGS });
+  assert.deepEqual(DEFAULT_SETTINGS, {
+    quota: { fiveHourPercent: 80, weekPercent: 80, weeklyPacePercentPerDay: 18 },
+    maxConcurrentTasks: 1,
+    keepGoing: false,
+    unreviewedLimit: 20,
+    taskHours: 3,
+    maxAttempts: 2,
+    checkCommand: null,
+    directorModel: "opus",
+    directorEffort: "medium",
+    taskModel: "sonnet",
+    taskEffort: "medium",
+  });
+});
+
+test("DIR-R1: a missing key takes its default; the keys given are kept", () => {
+  const parsed = parseSettings(JSON.stringify({ quota: { fiveHourPercent: 50 }, keepGoing: true }));
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.settings, {
+    quota: { fiveHourPercent: 50, weekPercent: 80, weeklyPacePercentPerDay: 18 },
+    maxConcurrentTasks: 1,
+    keepGoing: true,
+    unreviewedLimit: 20,
+    taskHours: 3,
+    maxAttempts: 2,
+    checkCommand: null,
+    directorModel: "opus",
+    directorEffort: "medium",
+    taskModel: "sonnet",
+    taskEffort: "medium",
+  });
+});
+
+test("DIR-R1: invalid JSON is refused with a reason", () => {
+  const parsed = parseSettings("{ not json");
+  assert.equal(parsed.ok, false);
+  assert.match(parsed.error, /JSON/);
+});
+
+test("DIR-R1: invalid values are refused, naming the key", () => {
+  const cases = [
+    [{ quota: { fiveHourPercent: 120 } }, /quota\.fiveHourPercent/],
+    [{ quota: { weekPercent: -1 } }, /quota\.weekPercent/],
+    [{ quota: { weeklyPacePercentPerDay: "18" } }, /quota\.weeklyPacePercentPerDay/],
+    [{ quota: 3 }, /quota/],
+    [{ maxConcurrentTasks: 0 }, /maxConcurrentTasks/],
+    [{ maxConcurrentTasks: 1.5 }, /maxConcurrentTasks/],
+    [{ keepGoing: "yes" }, /keepGoing/],
+    [{ unreviewedLimit: -3 }, /unreviewedLimit/],
+    [[], /object/],
+  ];
+  for (const [value, reason] of cases) {
+    const parsed = parseSettings(JSON.stringify(value));
+    assert.equal(parsed.ok, false, JSON.stringify(value));
+    assert.match(parsed.error, reason);
+  }
+});
+
+test("DIR-R1: an unknown key is refused, so a typo never silently takes a default", () => {
+  const parsed = parseSettings(JSON.stringify({ quota: { fiveHour: 50 } }));
+  assert.equal(parsed.ok, false);
+  assert.match(parsed.error, /quota\.fiveHour\b/);
+});
+
+test("DIR-R1, DIR-D9: keys every JavaScript object inherits are unknown keys too", () => {
+  for (const text of ['{"toString": 1}', '{"quota": {"constructor": 1}}', '{"__proto__": 1}']) {
+    const parsed = parseSettings(text);
+    assert.equal(parsed.ok, false, text);
+    assert.match(parsed.error, /unknown key/);
+  }
+});
+
+test("DIR-R1: every key at fault is named at once", () => {
+  const parsed = parseSettings(JSON.stringify({ keepGoing: 1, quota: { weekPercent: 101 } }));
+  assert.match(parsed.error, /keepGoing/);
+  assert.match(parsed.error, /quota\.weekPercent/);
+});
+
+test("DIR-R11 (S2a): taskHours, maxAttempts and checkCommand, with their defaults", () => {
+  assert.deepEqual(
+    [DEFAULT_SETTINGS.taskHours, DEFAULT_SETTINGS.maxAttempts, DEFAULT_SETTINGS.checkCommand],
+    [3, 2, null],
+  );
+  const { settings } = parseSettings(JSON.stringify({ taskHours: 1.5, maxAttempts: 3, checkCommand: "node --test" }));
+  assert.deepEqual([settings.taskHours, settings.maxAttempts, settings.checkCommand], [1.5, 3, "node --test"]);
+  for (const [key, value] of [["taskHours", 0], ["taskHours", "3"], ["maxAttempts", 0], ["maxAttempts", 1.5], ["checkCommand", ""], ["checkCommand", 3]]) {
+    const result = parseSettings(JSON.stringify({ [key]: value }));
+    assert.equal(result.ok, false, `${key}: ${value}`);
+    assert.match(result.error, new RegExp(key));
+  }
+  assert.equal(parseSettings(JSON.stringify({ checkCommand: null })).settings.checkCommand, null);
+});
+
+test("AGC-R9: each role's model and effort, as settings.json gives them (aliases and full names)", () => {
+  const { settings } = parseSettings(JSON.stringify({ directorModel: "fable", directorEffort: "high", taskModel: "claude-sonnet-5-5", taskEffort: "low" }));
+  assert.deepEqual([settings.directorModel, settings.directorEffort, settings.taskModel, settings.taskEffort], ["fable", "high", "claude-sonnet-5-5", "low"]);
+  for (const effort of ["low", "medium", "high", "xhigh", "max"]) assert.equal(parseSettings(JSON.stringify({ taskEffort: effort })).ok, true, effort);
+  assert.equal(parseSettings(JSON.stringify({ directorModel: "claude-opus-5-5[1m]" })).ok, true, "a full name, with its context suffix");
+});
+
+test("AGC-R9: a model or effort the claude command line could misread is refused, naming the key (DIR-D9)", () => {
+  for (const [key, value] of [["directorModel", ""], ["directorModel", "opus; rm -rf ~"], ["directorModel", "-p"], ["directorModel", "opus'x"], ["taskModel", "son net"], ["taskModel", 3], ["directorEffort", "huge"], ["taskEffort", "Medium"], ["taskEffort", null]]) {
+    const result = parseSettings(JSON.stringify({ [key]: value }));
+    assert.equal(result.ok, false, `${key}: ${value}`);
+    assert.match(result.error, new RegExp(key));
+  }
+});
+
+test("AGC-R9: claudeFlags gives --model and --effort for a role, in that order", () => {
+  assert.deepEqual(claudeFlags(DEFAULT_SETTINGS, "director"), ["--model", "opus", "--effort", "medium"]);
+  assert.deepEqual(claudeFlags(DEFAULT_SETTINGS, "task"), ["--model", "sonnet", "--effort", "medium"]);
+  assert.throws(() => claudeFlags(DEFAULT_SETTINGS, "reviewer"), /role/);
+});
