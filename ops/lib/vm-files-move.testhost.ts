@@ -1,9 +1,10 @@
 // Test-host run of the VM files' move into vms/ (spec docs/specs/LAY-layout.md, LAY-R8, LAY-Q6, LAY-S5b; review of the
 // LAY-S5b tests, B5): a throwaway directory pool in a scratch folder, a base image and a VM disk backed by it (qemu-img
-// create), a domain defined on them (never started: nothing boots); move-vm-files run through sudo as migrate-layout
-// runs it, from a scratch checkout whose host file (never config/hosts/*) names the throwaway pool; then the host
-// file's edit as the user (LAY-D12). Checks: the definition's paths, the disk's backing path, the old pool still
-// defined, a second run planning nothing.
+// create), a domain defined on them; move-vm-files run through sudo as migrate-layout runs it, from a scratch checkout
+// whose host file (never config/hosts/*) names the throwaway pool; then the host file's edit as the user (LAY-D12).
+// Checks: the definition's paths, the disk's backing path, the old pool still defined, the moved domain starting (LAY-S6,
+// LAY-R9: qemu opens the moved, rebased chain at its new paths; no OS: it sits in the firmware, then is destroyed), a
+// second run planning nothing.
 // CHANGES THE SYSTEM: refuses to run without /etc/nbs/test-host, so never on the real host (DEV-R6). It never touches the
 // shared test pool, nor any domain or pool it didn't make; it removes what it made (its pool, its domain, its scratch).
 // Prerequisite: libvirt (qemu:///system, this user in group libvirt), qemu-img, passwordless sudo.
@@ -11,7 +12,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,6 +45,7 @@ const backingOf = (disk: string) => JSON.parse(execFileSync("qemu-img", ["info",
 
 // Only what this file made: its domain, its pool, its scratch folder (vms/ is root's: removed through sudo).
 after(() => {
+  virsh("destroy", DOMAIN);
   virsh("undefine", DOMAIN);
   virsh("pool-destroy", POOL);
   virsh("pool-undefine", POOL);
@@ -76,7 +78,9 @@ const step = (name: string, body: () => void | Promise<void>) =>
     }
   });
 
-step("setup: a throwaway pool with a base image and a VM disk backed by it, a domain defined on them (never started), a scratch checkout whose host file names the pool", () => {
+step("setup: a throwaway pool with a base image and a VM disk backed by it, a domain defined on them (not started), a scratch checkout whose host file names the pool", () => {
+  // qemu (another user) must reach the files through the scratch folder (mkdtemp makes it 700): 711, the scratch only.
+  chmodSync(scratch, 0o711);
   mkdirSync(old);
   mkdirSync(root);
   execFileSync("qemu-img", ["create", "-q", "-f", "qcow2", join(old, BASE), "64M"]);
@@ -114,7 +118,13 @@ step("LAY-R8, WS-S5c: the move: the files in vms/ (root:libvirt 2775), the disk 
   assert.doesNotMatch(xml, new RegExp(`${old}/`));
   assert.equal(virsh("pool-info", POOL).status, 0, "the old pool is left defined");
   assert.equal(readFileSync(join(old, "not-ours.img"), "utf8"), "stays\n");
-  assert.equal(virsh("domstate", DOMAIN).stdout.trim(), "shut off", "never started");
+  assert.equal(virsh("domstate", DOMAIN).stdout.trim(), "shut off", "not started yet");
+});
+
+step("LAY-R9 (LAY-S6): the moved domain starts: qemu opens its disk and the base image at their new paths in vms/", () => {
+  assertRan(virsh("start", DOMAIN), "virsh start");
+  assert.equal(virsh("domstate", DOMAIN).stdout.trim(), "running");
+  assertRan(virsh("destroy", DOMAIN), "virsh destroy");
 });
 
 step("LAY-R8: a second run plans nothing", () => {
