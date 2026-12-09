@@ -1,6 +1,6 @@
 // Pure core of ops/install-host.mjs: from the config and the observed state of the machine, the plan
 // that prepares it for the factory (HOST-R3 to R6, R13). The shell (install-host.mjs) observes and applies.
-import { AUTHORIZED_KEYS, DEFAULT_GIT_SHELL, FACTORY, FACTORY_HOME, NODE_BASE, NODE_LINK, archiveRoot, factoryPaths, instancePoolFolder, nodePlatform, nodeReleaseFolder, usesWorkspaces } from "./layout.mjs";
+import { AUTHORIZED_KEYS, DEFAULT_GIT_SHELL, FACTORY, FACTORY_HOME, NODE_BASE, NODE_LINK, archiveRoot, factoryPaths, instancePoolFolder, nodePlatform, nodeReleaseFolder, splitFolders, usesWorkspaces } from "./layout.mjs";
 import { combinePlans, emptyPlan, planPath } from "./plan.mjs";
 import { planLibvirtPool } from "./libvirt-pool-plan.mjs";
 import { planGateCommands, planSshServer } from "./vm-access-plan.mjs";
@@ -77,9 +77,22 @@ const statePaths = (config) => {
   return [state, index].map((path) => ({ path, kind: "dir", owner: FACTORY, group: FACTORY, mode: 0o750 }));
 };
 
-/** What install-host manages for this config: hostPaths, or (WS-R5) its first entries and the state folder. */
-export const managedPaths = (config) =>
-  usesWorkspaces(config) ? [...hostPaths(config.root).filter((desired) => !rootFolders(config.root).includes(desired.path)), ...statePaths(config)] : hostPaths(config.root);
+/**
+ * LAY-R2, R4: with the split layout, the root's folders install-host makes, in order: the projects and instance folders (the
+ * root's owner's, 755), exchange/ (factory's, 2750), before exchange/state/. user: the root's owner and group as
+ * observed (null when only the paths are wanted).
+ */
+const splitPaths = (config, user) => {
+  const folders = splitFolders(config.root);
+  const users = (path) => ({ path, kind: "dir", owner: user?.owner ?? null, group: user?.group ?? null, mode: 0o755 });
+  return [users(folders.projects), users(folders.instance), { path: folders.exchange, kind: "dir", owner: FACTORY, group: FACTORY, mode: 0o2750 }];
+};
+
+/** What install-host manages for this config: hostPaths, or (WS-R5, LAY-R4) its first entries, the root's folders and the state folder. */
+export const managedPaths = (config, user = null) =>
+  usesWorkspaces(config)
+    ? [...hostPaths(config.root).filter((desired) => !rootFolders(config.root).includes(desired.path)), ...splitPaths(config, user), ...statePaths(config)]
+    : hostPaths(config.root);
 
 /** Desired state of the folder of the factory's Node releases (ADR-0004): created before the download. */
 export const NODE_BASE_DESIRED = { path: NODE_BASE, kind: "dir", owner: "root", group: "root", mode: 0o755 };
@@ -249,6 +262,44 @@ export const parentOf = (path) => path.slice(0, path.lastIndexOf("/")) || "/";
 
 // HOST-F3: the root folder is created by the script or already belongs to factory; an existing folder
 // owned by someone else (a typo such as /srv or /home) is never taken over.
+/**
+ * LAY-R3, R4: the split layout's root: made by the user who runs install-host through sudo (never by the script), a
+ * folder they own, its chain trusted (WS-R6), passable by factory on its way to exchange/; projects/ and
+ * the instance folder trusted when present, exchange/ factory's folder when present (never taken over).
+ */
+const planSplitRoot = (config, facts) => {
+  const root = config.root;
+  const user = facts.invokingUser;
+  const stop = (...stops) => ({ ...emptyPlan(), stops });
+  if (!user) return stop(`the factory root ${root} is the user's who runs install-host: run it with sudo from your own account`);
+  const observed = facts.paths[root] ?? { exists: false };
+  if (observed.unreadable) return stop(`${root} cannot be checked (run with sudo)`);
+  if (!observed.exists) return stop(`the factory root ${root} doesn't exist: create it as yours (LAY-R4): sudo mkdir -p ${root} && sudo chown ${user}: ${root}, then run again`);
+  if (observed.kind === "symlink") return stop(`${root} is a link (never followed): make the factory root a folder of yours`);
+  if (observed.kind !== "dir") return stop(`${root} is not a folder: make the factory root a folder of yours`);
+  if (observed.owner !== user) return stop(`${root} belongs to ${observed.owner}, not to ${user} who runs install-host: sudo chown ${user}: ${root}, then run again`);
+  const folders = splitFolders(root);
+  const exchange = facts.paths[folders.exchange];
+  const exchangeStops = !exchange?.exists
+    ? []
+    : exchange.kind === "symlink"
+      ? [`${folders.exchange} is a link (never followed): remove it, then run again`]
+      : exchange.kind !== "dir"
+        ? [`${folders.exchange} is not a folder: remove it, then run again`]
+        : exchange.owner !== FACTORY
+          ? [`${folders.exchange} belongs to ${exchange.owner}, not to ${FACTORY}: the script never takes over a folder; fix it by hand`]
+          : [];
+  const stops = [
+    ...new Set([
+      ...checkTrustedFolder(root, facts.paths),
+      ...checkTraversable(root, facts.paths, "factory goes through it to exchange/"),
+      ...[folders.projects, folders.instance].flatMap((path) => (facts.paths[path]?.exists || facts.paths[path]?.unreadable ? checkTrustedFolder(path, facts.paths) : [])),
+      ...exchangeStops,
+    ]),
+  ];
+  return stops.length ? stop(...stops) : emptyPlan();
+};
+
 const planRootFolder = (root, facts) => {
   const observed = facts.paths[root] ?? { exists: false };
   const parent = facts.paths[parentOf(root)] ?? { exists: false };
@@ -318,9 +369,9 @@ export const planInstallHost = (config, facts) => {
     planNode(config, facts),
     planAccount(facts, gitShell),
     planShells(facts, gitShell),
-    ...(usesWorkspaces(config) ? [] : [planRootFolder(config.root, facts)]),
+    usesWorkspaces(config) ? planSplitRoot(config, facts) : planRootFolder(config.root, facts),
     planAuthorizedKeys(facts),
-    ...managedPaths(config).map((desired) => planPath(desired, facts.paths[desired.path] ?? { exists: false })),
+    ...managedPaths(config, facts.paths[config.root]).map((desired) => planPath(desired, facts.paths[desired.path] ?? { exists: false })),
     // LNX-R6: labelled once managedPaths has made factory's .ssh.
     planFactorySshLabel(facts),
     planGateCommands(facts),

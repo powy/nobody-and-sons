@@ -95,7 +95,7 @@ export const oldLayoutNote = (config) =>
 // LAY-R7 (review of LAY-S1): the scripts whose split side comes in a later slice. install-host doesn't make exchange/ yet
 // and add-project would act as root in exchange/<project>/ unchecked (LAY-S2, LAY-R3/R4); the WS migration's pieces
 // read their old root from paths.root, the new root with the split layout (LAY-S5, --from).
-const SPLIT_LATER = { "install-host": "LAY-S2", "add-project": "LAY-S2", "migrate-workspaces": "LAY-S5", "move-workspace": "LAY-S5", "rewrite-gate-keys": "LAY-S5" };
+const SPLIT_LATER = { "migrate-workspaces": "LAY-S5", "move-workspace": "LAY-S5", "rewrite-gate-keys": "LAY-S5" };
 
 /** LAY-R7: why a script must not act yet with the split layout (its slice not built), or null. */
 export const splitNotBuilt = (config, script) =>
@@ -127,6 +127,7 @@ export const workspacePaths = (config, project) => {
   return {
     workspace,
     worktrees: `${workspace}/worktrees`,
+    exchange,
     mailbox: `${exchange}/mailbox.git`,
     logs,
     state: `${logs}/state`,

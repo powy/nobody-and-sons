@@ -1,7 +1,7 @@
 // Pure core of ops/add-project.mjs: from the config and the observed state, the plan that adds one
 // project to this host (HOST-R7, R8, R11; ADR-0015, PRM-D18: no remote, no token). The shell observes and applies.
 import { hookFileContent } from "../hooks/hook-file.mjs";
-import { FACTORY, NODE_BIN, TOKENS_DIR, checkoutPath, factoryPaths, instanceFolder, projectPaths, usesWorkspaces, workspacePaths } from "./layout.mjs";
+import { FACTORY, NODE_BIN, TOKENS_DIR, checkoutPath, factoryPaths, instanceFolder, projectPaths, splitFolders, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { combinePlans, emptyPlan, planPath } from "./plan.mjs";
 import { checkInstanceRecord, checkTraversable, checkTrustedFolder, parentsOf } from "./workspace-check.mjs";
 
@@ -134,7 +134,7 @@ export const planWorkspace = (config, paths, facts) => {
 export const workspaceFolders = (config, projectName) => {
   if (!usesWorkspaces(config)) return [];
   const paths = workspacePaths(config, projectName);
-  return [...parentsOf(paths.workspace), ...parentsOf(instanceFolder(config)), paths.worktrees, paths.logs, paths.userDrop, paths.factoryDrop];
+  return [...parentsOf(paths.workspace), ...parentsOf(instanceFolder(config)), splitFolders(config.root).exchange, paths.exchange, paths.worktrees, paths.logs, paths.userDrop, paths.factoryDrop];
 };
 
 /**
@@ -150,7 +150,27 @@ export const planDrops = (config, paths, facts) => {
   );
 };
 
-// WS-R6: before any change as root, the workspace's chain and the instance folder's are checked.
+/**
+ * LAY-R3, R4 (LAY-S2): exchange/ (made by install-host) and exchange/<project>/, when there: factory's folders, never
+ * a link; root acts in them only then.
+ */
+const factoryFolderStops = (path, observed, missing) => {
+  if (!observed?.exists && !observed?.unreadable) return missing === null ? [] : [missing];
+  if (observed.unreadable) return [`${path} cannot be checked (run with sudo)`];
+  if (observed.kind === "symlink") return [`${path} is a link (never followed): fix it by hand`];
+  if (observed.kind !== "dir") return [`${path} is not a folder: fix it by hand`];
+  return observed.owner === FACTORY ? [] : [`${path} belongs to ${observed.owner}, not to ${FACTORY}: fix it by hand`];
+};
+
+const exchangeStops = (config, paths, facts) => {
+  const exchange = splitFolders(config.root).exchange;
+  return [
+    ...factoryFolderStops(exchange, facts.paths[exchange], `${exchange} doesn't exist: run install-host first (it makes the split layout's folders)`),
+    ...factoryFolderStops(paths.exchange, facts.paths[paths.exchange], null),
+  ];
+};
+
+// WS-R6: before any change as root, the workspace's chain and the instance folder's are checked (also move-workspace's).
 export const trustStops = (config, paths, facts) => [
   ...checkTrustedFolder(paths.workspace, facts.paths),
   ...checkTraversable(config.root, facts.paths), // the workspace itself is set to 755 below
@@ -179,14 +199,18 @@ export const planAddProject = (config, project, facts) => {
     return combinePlans(planBareRepo(project, paths.bareRepo, facts), planArchive(paths, facts), { ...emptyPlan(), notes: credentialNotes(config, project, paths.bareRepo, facts) });
   }
   const paths = workspacePaths(config, project.name);
-  const stops = trustStops(config, paths, facts);
+  // LAY-S2: add-project's own, exchange/ and exchange/<project>/ (move-workspace's turn comes with LAY-S5).
+  const stops = [...exchangeStops(config, paths, facts), ...trustStops(config, paths, facts)];
   if (stops.length) return { ...emptyPlan(), stops };
   const workspace = planWorkspace(config, paths, facts);
   if (workspace.stops.length) return workspace;
   return combinePlans(
     workspace,
+    // LAY-R2, R4: exchange/<project>/, factory's (2750); the drops and the mailbox in it.
+    planPath({ path: paths.exchange, kind: "dir", owner: FACTORY, group: FACTORY, mode: 0o2750 }, facts.paths[paths.exchange] ?? { exists: false }),
     planDrops(config, paths, { owner: facts.paths[config.root], paths: facts.paths }),
-    planBareRepo(project, paths.mailbox, facts, true),
+    // LAY-S2: in factory's exchange/<project>/, factory makes the mailbox itself (git init): root makes no folder there.
+    planBareRepo(project, paths.mailbox, facts),
     planArchive({ archive: paths.logs, state: paths.state }, facts),
     { ...emptyPlan(), notes: credentialNotes(config, project, paths.mailbox, facts) },
   );
