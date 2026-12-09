@@ -24,6 +24,7 @@ LAY-S1 gave the split layout its paths but stopped install-host and add-project 
 
 ## Verification
 - Typecheck clean; `node --check` on install-host and add-project.
-- Unit 1285 pass, integration 554 pass (1 skip), test host 51 pass (22 skipped by design).
+- Unit 1285 pass, integration 554 pass (1 skip).
+- Test host: the first run failed while building the base image inside its VM (`NBS-BUILD-FAILED exit 100`, apt's code: the image code is untouched by this slice), so the other steps were skipped. The run again: 51 pass, 0 fail, 22 skipped (steps run only when asked by name).
 - Red check: 12 failures on S1's code (the new install-host, add-project and layout tests).
 - Arbiter and reviewer agents not run: a fork can't start agents (see the PR's note to the coordinator).
