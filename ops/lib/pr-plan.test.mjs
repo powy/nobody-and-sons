@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { checkoutPath } from "./layout.mjs";
 import { parseCommandLine } from "./nbs-plan.mjs";
-import { PR_BODY_MAX, branchRefusal, bundleRefsRefusal, fitBody, ghCreateWords, isProjectRemote, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, stagingUpdates, titleRefusal } from "./pr-plan.mjs";
+import { PR_BODY_MAX, branchRefusal, bundleRefsRefusal, fitBody, ghCreateWords, isProjectRemote, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, stagingUpdates, titleRefusal } from "./pr-plan.mjs";
 
 // PRM-S1: nbs pr <project> <branch> (PRM-R1, R2, R9).
 const config = { hostName: "box", root: "/srv/nbs", workspacesRoot: "/home/me/work", libvirtPool: "scald", projects: [{ name: "shop" }] };
@@ -16,7 +16,9 @@ test("PRM-R1: nbs pr takes a project and a branch; both are required", () => {
   assert.equal(parsed.dryRun, true);
   assert.match(parseCommandLine(["pr", "shop"]).error, /branch/);
   assert.match(parseCommandLine(["pr"]).error, /project/);
-  assert.match(parseCommandLine(["pr", "shop", "feat/a", "feat/b"]).error, /unexpected argument/);
+  // PRM-D15 (by: user, 2026-12-08): several branches make one batch, approved once.
+  assert.deepEqual(parseCommandLine(["pr", "shop", "feat/a", "feat/b"]).branches, ["feat/a", "feat/b"]);
+  assert.deepEqual(parsed.branches, ["feat/cart"]);
 });
 
 test("PRM-Q1: with the workspaces, the user's checkout is <root>/<p>-ws/<p>; without them, none", () => {
@@ -148,4 +150,14 @@ test("review of PRM-S3: printable shows bidi and zero-width characters; isOid ta
   assert.equal(isOid("a".repeat(64)), true);
   assert.equal(isOid("refs/heads/main"), false);
   assert.equal(isOid(`-${"a".repeat(39)}`), false);
+});
+
+test("review of the batch: printable shows the other invisible characters; a push can name the approved commit", () => {
+  assert.equal(printable("a­b﻿c⁠d\u{e0041}e"), "a\\xadb\\ufeffc\\u2060d\\u{e0041}e");
+  assert.deepEqual(pushWords("feat/x", "a".repeat(40)), ["git", "push", "origin", `${"a".repeat(40)}:refs/heads/feat/x`]);
+  assert.deepEqual(pushWords("feat/x"), ["git", "push", "origin", "refs/heads/feat/x:refs/heads/feat/x"]);
+});
+
+test("review of the batch: a push never becomes a delete: an empty or odd source is refused", () => {
+  for (const commit of ["", "main", `-${"a".repeat(39)}`, null]) assert.throws(() => pushWords("feat/x", commit), /not a commit id/);
 });
