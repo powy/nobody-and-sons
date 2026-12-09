@@ -10,9 +10,12 @@ export const distributionFamily = ({ id, idLike }) => {
   return "other";
 };
 
-/** LNX-R1: rpm-ostree on an ostree-booted system (it ships dnf too), else apt-get, else dnf; null when none. */
+/**
+ * LNX-R1: rpm-ostree on an ostree-booted system (it ships dnf too), else apt-get, else dnf; null when none. An
+ * ostree-booted system never gets dnf, even without the rpm-ostree command (LNX-D2: never layered by the factory).
+ */
 export const packageManager = ({ ostreeBooted, commands }) => {
-  if (ostreeBooted && commands["rpm-ostree"]) return "rpm-ostree";
+  if (ostreeBooted) return commands["rpm-ostree"] ? "rpm-ostree" : null;
   if (commands["apt-get"]) return "apt-get";
   if (commands.dnf) return "dnf";
   return null;

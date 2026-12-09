@@ -3,11 +3,16 @@
 import { createHash } from "node:crypto";
 import { OPT_BASE } from "./layout.mjs";
 
-const TEST_FILE = /\.(test|integration|testhost)\.mjs$/;
+const TEST_FILE = /\.(test|integration|testhost)\.(mjs|ts)$/;
+/** TS-D9: the root package.json, for its "type": Node reads it above the copy's .ts files. */
+export const ENGINE_ROOT_FILES = ["package.json"];
 
-/** What the engine copy holds: the scripts of ops/ without their tests, and config/'s JSON. */
+/** What the engine copy holds: the scripts of ops/ (.mjs and .ts) without their tests, config/'s JSON, and the root files of ENGINE_ROOT_FILES. */
 export const isEngineFile = (path) =>
-  !path.split("/").includes("..") && ((path.startsWith("ops/") && path.endsWith(".mjs") && !TEST_FILE.test(path)) || (path.startsWith("config/") && path.endsWith(".json")));
+  !path.split("/").includes("..") &&
+  ((path.startsWith("ops/") && (path.endsWith(".mjs") || path.endsWith(".ts")) && !TEST_FILE.test(path)) ||
+    (path.startsWith("config/") && path.endsWith(".json")) ||
+    ENGINE_ROOT_FILES.includes(path));
 
 const byPath = (a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0);
 
