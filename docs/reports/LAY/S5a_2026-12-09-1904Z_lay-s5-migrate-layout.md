@@ -28,6 +28,10 @@ WS-S5 built the move's pieces (`move-workspace`, `rewrite-gate-keys`, `migrate-w
   - The copy, its check and `git fsck` run in `<new root>/.nbs-move/<project>-<what>`, on `exchange/`'s filesystem; only the final rename goes into `exchange/<project>/`, through the walk. Before, root's `cp -a` wrote `<target>.nbs-new` by name inside factory's `exchange/<project>/`, where factory could put a link.
   - `copyTree` refuses a walked target and a target that exists already (`cp -a` would merge into it, following its links). A leftover staged copy stops the run and says `sudo rm -rf` it.
   - **Refined after the test-host run (coordinator):** `git fsck` runs as factory (root never runs git on factory's repos), so factory must reach the staged mailbox, but never while `cp -a` writes there: the subfolders it already gave factory would be factory's to change mid-copy. `.nbs-move/` is made root's, 700; before each copy it is closed again (root's, 700); only once `cp` has exited is it opened (group factory, 710: factory reaches a copy by name, never lists the folder or changes its entries), through the walk from the root, for the check; then the rename. A folder found at root's 700 or root:factory 710 (a run's own state) is accepted; anything else stops with the `chown`/`chmod 700` fix. A first fix made it 710 from the start; the coordinator's review of it replaced that.
+  - **Scoped risk re-review of the fixes (R-B1 closed), three minors applied:**
+    - Root's own check (`treeDifferences`, a walk of the staged copy) ran while the folder was open to factory, who could swap a subfolder for a link between `lstat` and `readdir`. Now the order is: closed, copy, root's check (no git), and only for the mailbox: opened, factory's `git fsck` (its own step, `fsckCopy`), then the rename. The archive's copy is never opened to factory.
+    - Two runs at once shared `.nbs-move/`. A real `move-workspace` run now holds root's lock `<root>/.nbs-move.lock` from before it observes until it ends; a held lock stops, naming its holder. It uses the pool lock's scheme (`takeLock`: written whole, linked to its name, never through a link, stale once its process is gone), since Node has no `flock`. It sits beside `.nbs-move/`, not in it, because it must exist before the plan makes or checks that folder; the pool lock itself guards other work in factory's pool (logged).
+    - A staged copy the user can't see (a dry run, root's 700 folder) was reported as a leftover. It is now a note, "cannot be checked without root: the real run (sudo) stops if an interrupted copy is left there".
   - The user's own copies (`move-user-state`) keep `<target>.nbs-new`: the user's own folder.
 - **Step order** (LAY-D9, review m1 and n2):
   1. hold the hourly timer;
@@ -62,6 +66,7 @@ WS-S5 built the move's pieces (`move-workspace`, `rewrite-gate-keys`, `migrate-w
   - `migrate-plan.test.mjs`: a dry run also skips the `record the moves of <project>` steps (S1).
   - `migrate-layout.testhost.mjs`: the leftover is `.nbs-move/<project>-mailbox`; the dry run must exit 0 (S1).
   - The `.nbs-move/` mode tests went 700 → 710 → 700 with a gate around each copy (LAY-D10 refined), each change its own red commit.
+  - Re-review: the cross-filesystem test expects root's `checkCopy` without git, then `fsckCopy`; the walk test leaves `fsckCopy` aside (no source: factory's own process). Both tests were written earlier in this round.
   - `migrate-layout.testhost.mjs`, the `provision-vm` step: it first sets the test VM's origin back to the old root's URL. The test VM outlives a run, and a second run in a row found its origin already moved (a setup fix; no assertion changed).
 
 ## Findings
@@ -93,7 +98,8 @@ WS-S5 built the move's pieces (`move-workspace`, `rewrite-gate-keys`, `migrate-w
 - **Fast checks:** typecheck clean; `node --check` on every changed script.
 - **Unit:** 1342 pass, 0 fail (1330 before the review).
 - **Integration:** 575 pass, 1 fail on the full run: `HRLY-D9 (S3-B2)` in `hourly-copy.integration.mjs`, untouched by this branch, sets its floor from the disk's free space, which the base-image prune running beside it changed mid-pass. Run alone afterwards: 16 of 16 pass.
-- **Red check:** each review fix has its own red test commit before it (071e62c, ee2fecf, ee50bd9, 0227e8e).
+- **Red check:** each review fix has its own red test commit before it (071e62c, ee2fecf, ee50bd9, 0227e8e; re-review: cc8058e, ee6cd47, b8fc149 before 640c6d8).
+- **After the re-review (640c6d8):** typecheck clean; unit 1344 pass, 0 fail; integration run alone 576 pass, 0 fail, 1 skipped; `migrate-layout.testhost.mjs` by name 8 of 8 (`.nbs-move/` left root's 700 after the last copy, the lock released). Output: `integration-rereview.tap`, `testhost-migration-rereview.tap`.
 - **Test host, after the review:**
   - `migrate-layout.testhost.mjs`, asked by name: 8 of 8 pass on the final code. The runs before stopped on the dry run (`rewrite-gate-keys`), on factory's `git fsck` in `.nbs-move/`, and on the test VM's origin left moved by the previous run, each fixed above.
   - Full suite (pruned first, no sudo): 51 pass, 0 fail, 22 skipped by design.
