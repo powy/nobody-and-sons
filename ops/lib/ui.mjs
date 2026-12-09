@@ -1,0 +1,194 @@
+// Interface V1, pure part (spec docs/specs/UI-review-interface.md): request checks, security headers and the pages.
+// The server (ops/lib/ui-server.mjs) reads the facts and sends what these functions return.
+import { timingSafeEqual } from "node:crypto";
+
+/** UI-R1, UI-Q3: the port nbs ui listens on unless --port says otherwise. */
+export const DEFAULT_UI_PORT = 8738;
+
+/**
+ * UI-R1, UI-D7: the loopback address nbs ui alone listens on. Browsers share cookies between all ports of one host,
+ * so on 127.0.0.1 the launch secret would reach every local server the browser visits (a project's dev server, another
+ * account's listener). Linux routes all of 127.0.0.0/8 to the loopback interface, so this address needs no setup.
+ */
+export const UI_ADDRESS = "127.8.7.38";
+
+/** UI-R11: the cookie holding the launch secret, one per port so two servers never overwrite each other's. */
+const sessionCookie = (port) => `nbs_ui_${port}`;
+
+/** UI-R12: sent with every response: no framing (clickjacking), no caching of pages holding tokens, no referrer. */
+export const SECURITY_HEADERS = {
+  "X-Frame-Options": "DENY",
+  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+  "Cache-Control": "no-store",
+  // UI-F10: not no-referrer: under it a browser sends its forms' POSTs with Origin: null, and UI-R6 refuses them.
+  "Referrer-Policy": "same-origin",
+  "X-Content-Type-Options": "nosniff",
+};
+
+/** UI-R12: the security headers as raw header lines, for the answers Node gives before the handler (clientError). */
+export const securityHeaderLines = () => Object.entries(SECURITY_HEADERS).map(([name, value]) => `${name}: ${value}`);
+
+const HTML_ESCAPES = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+
+/** UI-R3: text made safe for HTML, in content and in quoted attributes. */
+export const escapeHtml = (text) => String(text).replace(/[&<>"']/g, (char) => HTML_ESCAPES[char]);
+
+/** UI-R2: whether a request's Host header names this server, on its own loopback address (no DNS rebinding). */
+export const hostAllowed = (host, port) => host === `${UI_ADDRESS}:${port}`;
+
+/** The path of a request target, or null when it can't be parsed (a local client may send anything). */
+export const requestPath = (url) => {
+  try {
+    return new URL(url, `http://${UI_ADDRESS}`).pathname;
+  } catch {
+    return null;
+  }
+};
+
+/** UI-R3: whether a base image exists, from observeBaseImage: true, false, or null when the pool can't be read. */
+export const baseImageExists = (pool) => (pool.noBaseImage === null ? null : !pool.noBaseImage);
+
+/** UI-R3: the branches of a bare repo from `git for-each-ref --format=%(refname) refs/heads/`, main left out. */
+export const parseBareBranches = (stdout) =>
+  stdout
+    .split("\n")
+    .filter(Boolean)
+    .map((ref) => ref.replace(/^refs\/heads\//, ""))
+    .filter((name) => name !== "main");
+
+const sameSecret = (given, secret) => {
+  if (typeof given !== "string") return false;
+  const a = Buffer.from(given);
+  const b = Buffer.from(secret);
+  return a.length === b.length && timingSafeEqual(a, b);
+};
+
+const cookieValue = (header, name) =>
+  (header ?? "")
+    .split(";")
+    .map((part) => part.trim())
+    .find((part) => part.startsWith(`${name}=`))
+    ?.slice(name.length + 1);
+
+/**
+ * UI-R11: what to do with a request, from its URL, its Cookie header, the launch secret and the port (pure).
+ * @returns {{kind: "ok"} | {kind: "login", location: string, setCookie: string} | {kind: "refuse", status: number}}
+ */
+export const authorizeRequest = ({ url, cookie, secret, port }) => {
+  if (sameSecret(cookieValue(cookie, sessionCookie(port)), secret)) return { kind: "ok" };
+  if (sameSecret(queryKey(url), secret)) return { kind: "login", location: "/", setCookie: `${sessionCookie(port)}=${secret}; HttpOnly; SameSite=Strict; Path=/` };
+  return { kind: "refuse", status: 401 };
+};
+
+const queryKey = (url) => {
+  try {
+    return new URL(url, `http://${UI_ADDRESS}`).searchParams.get("key");
+  } catch {
+    return null;
+  }
+};
+
+const GIB_IN_KIB = 1024 * 1024;
+const gib = (kib) => `${(kib / GIB_IN_KIB).toFixed(1)} GiB`;
+
+/** A page's beginning, up to and including <body>: the run page streams the rest (UI-D2). */
+export const pageHead = (title) =>
+  [
+    "<!DOCTYPE html>",
+    '<html lang="en"><head><meta charset="utf-8">',
+    `<title>${escapeHtml(title)}</title>`,
+    "<style>body{font-family:sans-serif;margin:2em;max-width:60em}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:.3em .6em;text-align:left;vertical-align:top}.problem{color:#a00}form{display:inline}pre{background:#f4f4f4;padding:1em;white-space:pre-wrap}</style>",
+    "</head><body>",
+  ].join("\n");
+
+/** A whole page. */
+export const page = (title, body) => `${pageHead(title)}${body}</body></html>`;
+
+// UI-R4, UI-R6: one button: a POST form to /run carrying the form token. Every action is a dry run first (UI-R7).
+const actionForm = (formToken, action, label, target) =>
+  [
+    '<form method="post" action="/run">',
+    `<input type="hidden" name="token" value="${escapeHtml(formToken)}">`,
+    `<input type="hidden" name="action" value="${escapeHtml(action)}">`,
+    target === undefined ? "" : `<input type="hidden" name="target" value="${escapeHtml(target)}">`,
+    `<button>${escapeHtml(label)}</button>`,
+    "</form>",
+  ].join("");
+
+const initForm = (formToken) =>
+  [
+    '<form method="post" action="/run">',
+    `<input type="hidden" name="token" value="${escapeHtml(formToken)}">`,
+    '<input type="hidden" name="action" value="project-init">',
+    '<label>GitHub address <input name="target" placeholder="owner/repo" required></label> ',
+    "<button>project init (dry run)</button>",
+    "</form>",
+  ].join("");
+
+const runsList = (runs) =>
+  runs.length
+    ? `<ul>${runs.map((name) => `<li><a href="/runs/${escapeHtml(name)}">${escapeHtml(name)}</a></li>`).join("")}</ul>`
+    : "<p>None yet.</p>";
+
+const problem = (text) => `<span class="problem">${escapeHtml(text)}</span>`;
+
+const vmCell = (project) => {
+  if (project.domainError) return problem(`libvirt can't be read: ${project.domainError}`);
+  if (project.domainState === null) return "no VM yet (nbs project init)";
+  return escapeHtml(project.domainState);
+};
+
+const branchesCell = (project) => {
+  if (project.branches === null) return problem(`can't be read: ${project.branchesError ?? "unknown reason"}`);
+  if (!project.branches.length) return "none";
+  return `<ul>${project.branches.map((branch) => `<li>${escapeHtml(branch)}</li>`).join("")}</ul>`;
+};
+
+const baseImageLine = (factory) => {
+  if (factory.baseImage === true) return "a base image exists";
+  if (factory.baseImage === false) return "no base image yet (nbs factory init)";
+  return problem(`the pool can't be read: ${factory.poolError ?? "unknown reason"}`);
+};
+
+/**
+ * UI-R3, UI-R4: the home page, from what the host read, with its dry-run buttons (pure).
+ * @param {{hostName: string, memAvailableKiB: number|null, factory: {baseImage: boolean|null, poolError?: string},
+ *   projects: Array<{name: string, github: string, memoryGiB: number, domainState: string|null, domainError?: string,
+ *   branches: string[]|null, branchesError?: string}>, formToken: string, runs?: string[]}} facts
+ */
+export const renderHome = (facts) => {
+  const actions = (name) =>
+    [["start", "start"], ["stop", "stop"], ["project-update", "project update"]].map(([action, label]) => actionForm(facts.formToken, action, label, name)).join(" ");
+  const memory = facts.memAvailableKiB === null ? problem("unknown (/proc/meminfo cannot be read)") : `${gib(facts.memAvailableKiB)} available`;
+  const rows = facts.projects.map(
+    (project) =>
+      `<tr><td>${escapeHtml(project.name)}</td><td>${escapeHtml(project.github)}</td><td>${vmCell(project)}</td><td>${escapeHtml(project.memoryGiB)} GiB</td><td>${branchesCell(project)}</td><td>${actions(project.name)}</td></tr>`,
+  );
+  const projects = rows.length
+    ? `<table><tr><th>Project</th><th>GitHub</th><th>VM</th><th>VM memory</th><th>Branches waiting on the host</th><th>Dry run</th></tr>${rows.join("")}</table>`
+    : `<p>No project declared. Add one to <code>config/hosts/${escapeHtml(facts.hostName)}.json</code> (<code>nbs project init &lt;owner/repo&gt;</code> prints the lines).</p>`;
+  return page(
+    `nbs: ${facts.hostName}`,
+    [
+      `<h1>nbs on ${escapeHtml(facts.hostName)}</h1>`,
+      `<p>Factory: ${baseImageLine(facts.factory)}. Host memory: ${memory}. ${actionForm(facts.formToken, "factory-update", "factory update")}</p>`,
+      "<h2>Projects</h2>",
+      projects,
+      `<p>New project: ${initForm(facts.formToken)}</p>`,
+      "<p>Read when this page was loaded. Reload to read again. Each button shows the command's dry run: nothing is changed.</p>",
+      "<h2>Last runs</h2>",
+      runsList(facts.runs ?? []),
+    ].join("\n"),
+  );
+};
+
+const REFUSALS = { 403: "Refused", 413: "Request too long", 400: "Bad request", 404: "Not found", 405: "Method not allowed here", 421: "Refused: this server answers only its own address", 500: "Internal error: see the terminal where nbs ui runs" };
+
+/** UI-R2, UI-R6, UI-R11: the short pages of a refused request, with the reason when there is one. */
+export const refusalPage = (status, reason) =>
+  page(
+    "nbs: refused",
+    status === 401
+      ? "<h1>Open the address nbs ui printed</h1><p>This server answers only the browser that opened the address with its key, printed in the terminal where <code>nbs ui</code> runs.</p>"
+      : `<h1>${escapeHtml(REFUSALS[status] ?? `Refused (${status})`)}</h1>${reason ? `<p>${escapeHtml(reason)}. <a href="/">Back</a></p>` : ""}`,
+  );

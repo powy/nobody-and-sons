@@ -1,9 +1,10 @@
 // Pure core of ops/install-host.mjs: from the config and the observed state of the machine, the plan
 // that prepares it for the factory (HOST-R3 to R6, R13). The shell (install-host.mjs) observes and applies.
-import { AUTHORIZED_KEYS, DEFAULT_GIT_SHELL, FACTORY, FACTORY_HOME, NODE_BASE, NODE_LINK, TOKENS_DIR, nodePlatform, nodeReleaseFolder } from "./layout.mjs";
+import { AUTHORIZED_KEYS, DEFAULT_GIT_SHELL, FACTORY, FACTORY_HOME, NODE_BASE, NODE_LINK, archiveRoot, factoryPaths, instanceFolder, instancePoolFolder, nodePlatform, nodeReleaseFolder, usesWorkspaces } from "./layout.mjs";
 import { combinePlans, emptyPlan, planPath } from "./plan.mjs";
 import { planLibvirtPool } from "./libvirt-pool-plan.mjs";
 import { planGateCommands, planSshServer } from "./vm-access-plan.mjs";
+import { checkInstanceRecord, checkTraversable, checkTrustedFolder } from "./workspace-check.mjs";
 
 const QEMU_BY_ARCH = {
   x64: { command: "qemu-system-x86_64", package: "qemu-system-x86" },
@@ -39,12 +40,24 @@ export const hostPaths = (root) => {
     factoryOwned(`${FACTORY_HOME}/.ssh`, 0o700),
     { path: AUTHORIZED_KEYS, kind: "file", owner: FACTORY, group: FACTORY, mode: 0o600, content: "" },
     { path: "/etc/nbs", kind: "dir", owner: "root", group: "root", mode: 0o755 },
-    { path: TOKENS_DIR, kind: "dir", owner: "root", group: FACTORY, mode: 0o750 },
     factoryOwned(root, 0o750),
-    factoryOwned(`${root}/archive`, 0o750),
-    factoryOwned(`${root}/index`, 0o750),
+    factoryOwned(archiveRoot(root), 0o750),
+    factoryOwned(factoryPaths({ root }).index, 0o750),
   ];
 };
+
+/** paths.root's own folders, named exactly (never a text prefix: a root may be /var/lib, above factory's home). */
+const rootFolders = (root) => [root, archiveRoot(root), factoryPaths({ root }).index];
+
+/** WS-R5: with workspaces.root, the factory's state folder and its index instead of paths.root's folders. */
+const statePaths = (config) => {
+  const { state, index } = factoryPaths(config);
+  return [state, index].map((path) => ({ path, kind: "dir", owner: FACTORY, group: FACTORY, mode: 0o750 }));
+};
+
+/** What install-host manages for this config: hostPaths, or (WS-R5) its first entries and the state folder. */
+export const managedPaths = (config) =>
+  usesWorkspaces(config) ? [...hostPaths(config.root).filter((desired) => !rootFolders(config.root).includes(desired.path)), ...statePaths(config)] : hostPaths(config.root);
 
 /** Desired state of the folder of the factory's Node releases (ADR-0004): created before the download. */
 export const NODE_BASE_DESIRED = { path: NODE_BASE, kind: "dir", owner: "root", group: "root", mode: 0o755 };
@@ -153,14 +166,68 @@ export const planInstallHost = (config, facts) => {
     planNode(config, facts),
     planAccount(facts, gitShell),
     planShells(facts, gitShell),
-    planRootFolder(config.root, facts),
+    ...(usesWorkspaces(config) ? [] : [planRootFolder(config.root, facts)]),
     planAuthorizedKeys(facts),
-    ...hostPaths(config.root).map((desired) => planPath(desired, facts.paths[desired.path] ?? { exists: false })),
+    ...managedPaths(config).map((desired) => planPath(desired, facts.paths[desired.path] ?? { exists: false })),
     planGateCommands(facts),
     planSshServer({ ...facts.ssh, debianFamily: isDebianFamily(facts.osRelease) }),
     planUserGroup(facts),
     // HOST-R14: the config's libvirt pool, defined when missing. Its facts are read before anything is applied: on a
     // host without libvirt yet, the packages come in this run and the pool in the next.
-    planLibvirtPool(config.libvirtPool, facts.libvirtPool),
+    planPoolStep(config, facts.libvirtPool),
   );
+};
+
+const VIRT_IMAGE = "virt_image_t";
+
+/** WS-R8 (ADR-0013): on SELinux enforcing, the pool's folder needs the VM-disk label; a stop, a label to set, or nothing. */
+const selinuxNeeds = (path, facts) => {
+  const selinux = facts.selinux;
+  if (!selinux) return { stops: [], label: false };
+  if (selinux.error) return { stops: [`SELinux's mode can't be read (${selinux.error}): check /sys/fs/selinux/enforce, then run again`], label: false };
+  if (!selinux.enforcing || selinux.label?.split(":")[2] === VIRT_IMAGE) return { stops: [], label: false };
+  if (!facts.semanage) return { stops: [`SELinux is enforcing and ${path} needs the label ${VIRT_IMAGE}: install semanage (package policycoreutils-python-utils), then run again`], label: false };
+  return { stops: [], label: true };
+};
+
+/**
+ * WS-D13, WS-S4: with workspaces.root and no pool named by the host, the instance's pool, made in its images/ folder
+ * (never in libvirt's own folder); its folder labelled on SELinux before the pool is defined. A missing instance
+ * folder (the user's, named by INST, never made here) leaves it for the next run. Otherwise HOST-R14 as before.
+ */
+const planPoolStep = (config, poolFacts) => {
+  const images = instancePoolFolder(config);
+  const missing = poolFacts?.virsh && !poolFacts.pool?.error && poolFacts.pool?.exists === false;
+  if (images === null && usesWorkspaces(config)) {
+    // WS-R4: nothing is made for a pool the host names.
+    return missing
+      ? { ...emptyPlan(), notes: [`libvirt pool ${config.libvirtPool} (named in the host file) doesn't exist: define it yourself (virsh pool-define-as), or remove libvirt.pool from the host file to use the instance's pool`] }
+      : planLibvirtPool(config.libvirtPool, poolFacts);
+  }
+  if (images === null) return planLibvirtPool(config.libvirtPool, poolFacts);
+  if (!poolFacts?.virsh || poolFacts.pool?.error) return planLibvirtPool(config.libvirtPool, poolFacts, images);
+  // A pool found elsewhere: nothing is done in the instance folder, so its checks don't apply (S4 review).
+  if (poolFacts.pool?.exists && poolFacts.pool.target !== images) return planLibvirtPool(config.libvirtPool, poolFacts, images);
+  if (poolFacts.pool?.exists && poolFacts.folder?.exists === false) {
+    return { ...emptyPlan(), stops: [`libvirt pool ${config.libvirtPool} is defined on ${images}, which is missing: recreate the folder (root:libvirt 2775) or undefine the pool (virsh pool-undefine ${config.libvirtPool}), then run again`] };
+  }
+  // WS-R6: root acts in the user's instance folder only once its chain can be trusted; qemu must pass through it.
+  const chain = poolFacts.chain ?? {};
+  const trust = [
+    ...checkTrustedFolder(instanceFolder(config), chain),
+    ...(chain[images]?.exists ? checkTrustedFolder(images, chain) : []),
+    ...checkTraversable(images, chain, "qemu goes through it to the VMs' disks"),
+    ...checkInstanceRecord(config, poolFacts.instanceRecord),
+  ];
+  if (trust.length) return { ...emptyPlan(), stops: trust };
+  if (missing && poolFacts.instance?.exists === false) {
+    return { ...emptyPlan(), notes: [`the instance folder ${instanceFolder(config)} doesn't exist: create it (yours, 755), then run install-host again to make the pool ${config.libvirtPool} in its images/`] };
+  }
+  const plan = planLibvirtPool(config.libvirtPool, poolFacts, images);
+  if (plan.stops.length) return plan;
+  const selinux = selinuxNeeds(images, poolFacts);
+  if (selinux.stops.length) return { ...emptyPlan(), stops: selinux.stops };
+  if (!selinux.label) return plan;
+  const at = plan.actions.findIndex((action) => action.type === "createDir" && action.path === images) + 1;
+  return { ...plan, actions: [...plan.actions.slice(0, at), { type: "labelFolder", path: images, seType: VIRT_IMAGE }, ...plan.actions.slice(at)] };
 };

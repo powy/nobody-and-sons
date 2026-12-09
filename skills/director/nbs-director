@@ -1,5 +1,6 @@
 #!/bin/bash
-# Start (or rejoin) the unattended director of a project in this VM, in tmux (VM-D8).
+# Start (or rejoin) the unattended director of a project in this VM, in tmux (VM-D8). In a VM whose image has the
+# director's loop service (DIR-S2b, CMD-R15), it starts nothing: it shows the service and how to follow it.
 # Usage: nbs-director [project]    (default: the only folder in ~/director)
 # Every command is printed before it runs. Bash, not Node: a tmux launcher that runs only inside the Linux VM.
 set -euo pipefail
@@ -27,6 +28,16 @@ session="director-$project"
 [ -d "$repo/.git" ] || { echo "No repo at $repo" >&2; exit 1; }
 [ -f "$goals" ] || { echo "No goals at $goals" >&2; exit 1; }
 
+# CMD-R15: the loop service is the director here: never a second one in tmux. (The template's path: for tests only.)
+unit_template=${NBS_DIRECTOR_UNIT_TEMPLATE:-/etc/systemd/user/nbs-director@.service}
+if [ -f "$unit_template" ]; then
+  export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
+  echo "The director of $project is the service nbs-director@$project here, not a tmux session:"
+  systemctl --user status --no-pager "nbs-director@$project" || true
+  echo "Follow it: journalctl --user -fu nbs-director@$project (start and stop it from the host: nbs director start|stop $project)"
+  exit 0
+fi
+
 join() {
   # Inside tmux already: switch to the session instead of nesting one tmux in another.
   if [ -n "${TMUX:-}" ]; then run tmux switch-client -t "$session"; else run tmux attach -t "$session"; fi
@@ -39,8 +50,11 @@ if tmux has-session -t "=$session" 2>/dev/null; then
 fi
 
 echo "Starting the director of $project (detach with Ctrl-b d; it keeps running)."
+# A stop request or answer left by a clean stop cut off midway would stop the new director at once (CMD-R12).
+run rm -f "$HOME/director/$project/.nbs-stop-requested" "$HOME/director/$project/.nbs-wrapped-up"
 # A detached session with an interactive shell in the repo...
 run tmux new-session -d -s "$session" -c "$repo"
-# ...where Claude Code is typed as if by hand: the director skill, repeated by /loop at its own pace.
-run tmux send-keys -t "$session" "claude '/loop /director'" Enter
+# ...where Claude Code is typed as if by hand: the director skill, repeated by /loop at its own pace (pane target
+# with its colon, CMD-D17).
+run tmux send-keys -t "=$session:" "claude '/loop /director'" Enter
 join

@@ -1,0 +1,120 @@
+#!/usr/bin/env node
+// Moves one project's mailbox and archive from the old layout into its workspace (spec docs/specs/WS-workspaces.md,
+// WS-R10, WS-S5a): a rename on one filesystem; across filesystems a copy, its check, then a rename, the old copy left
+// for the user. Stops before any change while the project's VM runs or the hourly pass does. Safe to run again.
+// migrate-workspaces runs it through sudo for each project (WS-S5b).
+//
+// Usage: node ops/move-workspace.mjs <project> [--host <name>] [--dry-run]
+//   With sudo: sudo /opt/nbs/node/bin/node ops/move-workspace.mjs <project>
+import { spawnSync } from "node:child_process";
+import { hostname } from "node:os";
+import { fileURLToPath } from "node:url";
+import { parseArgs } from "node:util";
+import { findProject, workspaceFolders } from "./lib/add-project-plan.mjs";
+import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
+import { applyPlan, isRoot, observePath, readAccounts, run, SECURE_PATH } from "./lib/host.mjs";
+import { HOURLY_SERVICE, HOURLY_TIMER } from "./lib/hourly-units.mjs";
+import { readInstanceRecord } from "./lib/instance-record-io.mjs";
+import { domainState } from "./lib/libvirt.mjs";
+import { applyMoveAction, observeMoves } from "./lib/move-workspace-io.mjs";
+import { planMoveProject } from "./lib/move-workspace-plan.mjs";
+import { formatPlan } from "./lib/plan.mjs";
+import { vmName } from "./lib/vm-content.mjs";
+
+const USAGE = "Usage: node ops/move-workspace.mjs <project> [--host <name>] [--dry-run]";
+
+const parseCommandLine = (args) => {
+  try {
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { host: { type: "string" }, "dry-run": { type: "boolean" }, help: { type: "boolean", short: "h" } } });
+    if (values.help) return { ok: true, help: true };
+    if (positionals.length !== 1) return { ok: false, error: "expected exactly one project name" };
+    return { ok: true, project: positionals[0], host: values.host, dryRun: Boolean(values["dry-run"]), help: false };
+  } catch (error) {
+    return { ok: false, error: error.message };
+  }
+};
+
+/** The VM's state; null without such a VM; "unknown" when libvirt can't tell (fails closed). */
+const vmState = (project) => domainState(vmName(project));
+
+// A oneshot service is "activating" while it runs: every state but inactive and failed counts as running.
+const IDLE_STATES = ["inactive", "failed"];
+
+/** Whether the hourly pass runs: true, false, or null when systemd can't tell (fails closed). */
+const hourlyActive = () => {
+  const result = spawnSync("systemctl", ["show", "-p", "ActiveState", "--value", HOURLY_SERVICE], { encoding: "utf8", env: { PATH: SECURE_PATH, LANG: "C.UTF-8" } });
+  const state = result.status === 0 ? result.stdout.trim() : "";
+  return state === "" ? null : !IDLE_STATES.includes(state);
+};
+
+/** Whether the hourly timer is active (so the run holds it and starts it again at the end). */
+const timerActive = () => spawnSync("systemctl", ["is-active", "--quiet", HOURLY_TIMER], { env: { PATH: SECURE_PATH } }).status === 0;
+
+const observe = (config, project) => {
+  const accounts = readAccounts();
+  return {
+    passwd: accounts.passwd,
+    paths: Object.fromEntries(workspaceFolders(config, project).map((path) => [path, observePath(path, accounts)])),
+    instanceRecord: readInstanceRecord(accounts),
+    vmState: vmState(project),
+    hourlyActive: hourlyActive(),
+    moves: observeMoves(config, project),
+  };
+};
+
+const main = async () => {
+  const commandLine = parseCommandLine(process.argv.slice(2));
+  if (!commandLine.ok || commandLine.help) {
+    console.error(commandLine.ok ? USAGE : `${commandLine.error}\n${USAGE}`);
+    return commandLine.ok ? 0 : 2;
+  }
+  const hostName = hostNameFrom(commandLine.host, hostname());
+  const loaded = loadConfig(fileURLToPath(new URL("../config/", import.meta.url)), hostName);
+  if (!loaded.ok) {
+    console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
+    return 1;
+  }
+  const found = findProject(loaded.config, commandLine.project);
+  if (!found.ok) {
+    console.log(formatPlan(`move-workspace ${commandLine.project}: host ${hostName}`, found.plan));
+    return 1;
+  }
+  // A real run holds the hourly timer (no pass starts mid-move), then plans from what it sees with the timer held.
+  const holdTimer = !commandLine.dryRun && isRoot() && timerActive();
+  const release = () => {
+    if (!holdTimer) return;
+    try {
+      run("systemctl", ["start", HOURLY_TIMER]);
+    } catch (error) {
+      console.error(`\nThe hourly timer could not be started again (${error.message}): run sudo systemctl start ${HOURLY_TIMER}`);
+    }
+  };
+  if (holdTimer) {
+    run("systemctl", ["stop", HOURLY_TIMER]);
+    console.error(`The hourly timer is held during the move (if this run is killed: sudo systemctl start ${HOURLY_TIMER}).`);
+    // Ctrl-C or a stop: the timer is started again before leaving (a copy in progress is left as .nbs-new: the next run says so).
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+      process.once(signal, () => {
+        release();
+        process.exit(130);
+      });
+    }
+  }
+  try {
+    // Only a declared project is observed: its name was checked when the config was parsed.
+    const plan = planMoveProject(loaded.config, found.project.name, observe(loaded.config, found.project.name));
+    console.log(formatPlan(`move-workspace ${commandLine.project}: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
+    if (plan.stops.length) return 1;
+    if (commandLine.dryRun || !plan.actions.length) return 0;
+    if (!isRoot()) {
+      console.error("\nRun it with sudo to apply this plan (or add --dry-run). Nothing was changed.");
+      return 1;
+    }
+    console.log("");
+    return (await applyPlan(plan.actions, (action) => applyMoveAction(action))) ? 0 : 1;
+  } finally {
+    release();
+  }
+};
+
+process.exitCode = await main();
