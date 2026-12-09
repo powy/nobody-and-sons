@@ -1,0 +1,42 @@
+# feat(layout): migrate-layout --checkout moves the user's checkouts into their workspaces
+
+- **Task ID:** 2026-12-09-2203Z_lay-s5c-checkouts
+- **Spec / slice:** docs/specs/LAY-layout.md, LAY-S5c (LAY-R8; LAY-Q5, by: user)
+- **Ticket:** none
+- **PR:** to open · base: feat/layout-vms (LAY-S5b)
+- **Feature flag:** the host-file key `layout: "split"` (LAY-Q1)
+
+## Context
+LAY-S5a and S5b moved the factory's data, the run logs and the VM files. LAY-Q5 (by: user) asks the move to move the user's checkouts too, followed by `git worktree repair`, and LAY-R8 asks it to refuse a checkout with uncommitted changes in a worktree it would break. This slice adds that last part of LAY-R8.
+
+## Decisions made during the work
+- **LAY-D17: the user names each checkout**, `--checkout <project>=<path>`, repeatable, passed on by `migrate-layout`. The old layout has no checkout path (`checkoutPath` is null there), and guessing from CONTRIBUTING's convention would move the wrong folder on a host that doesn't follow it. A project without the flag is left, with a note saying how to move it or where to clone it.
+- **LAY-D18: a user script of its own, `ops/move-checkouts.mjs`.** `migrate-layout` runs it right after `move-user-state`, before the projects' data, and checks it (its dry run) with the other moves before any change. Never as root: the checkouts are the user's, and factory never reaches them, so no walk and no `sudo`. It records its own proven moves in the move's record, as `move-user-state` does.
+- **LAY-D19: which worktree "would break".** `git worktree repair` can't fix a worktree that is missing (on an unmounted disk) or whose `.git` file the user can't rewrite. Either stops the move before any change, uncommitted changes or not, and the stop names them; a locked missing one names `git worktree unlock` (`git worktree prune` skips it). This is stricter than LAY-R8 ("with uncommitted changes"): a missing worktree's changes can't be seen, and a clean one would still lose its link.
+- **LAY-D20: across filesystems, copy, check, rename; the old copy untouched.**
+  - The copy is `cp -a` into `<target>.nbs-new` (the user's own folder), checked (the whole tree: kinds, sizes, owners, modes; then `git fsck` as the user), then renamed into place. What git doesn't track (untracked and ignored files, stashes, hooks, local config) is part of the tree, so the check covers it.
+  - Every move is recorded right after its rename, before the worktrees' links change: a resume never relies on the copy still matching the old one.
+  - The old copy is left as it was. A note says commits made there won't be in the target, that its records still name the user's worktrees (no `git worktree` command there), and gives `rm -rf` for once the target is checked.
+- **The worktrees inside a checkout are relinked by the move, never by git's repair** (see the experiment below): the checkout's record of each (`.git/worktrees/<id>/gitdir`) is written first, then the worktree's own `.git` file; a nested worktree counts as done only when both name the target. The worktrees outside it are repaired by `git worktree repair <their paths>` from the new place; a note gives the `git worktree move` command to bring each into the workspace's `worktrees/`.
+- **The workspace folder and its `worktrees/`** are made as add-project makes them (the user's, 755, WS-Q7) when missing.
+- **A local config value naming a path under the old place** (`core.hooksPath`, `include.path`…) gets a note; it isn't rewritten.
+
+## The git experiment (round 1 of the gate, B1)
+On this VM's git 2.43.0: a checkout with a worktree inside it (`.worktrees/try`) and one beside it, copied with `cp -a`, then `git worktree repair` run from the copy.
+- **Without arguments:** git rewrote the *old* copy's nested `.git` to point at the new repository, while the new nested `.git` still pointed at the old one; the worktree beside was fixed correctly.
+- **With the nested path as argument:** git followed the copy's nested `.git` (still naming the old repository) and rewrote the old repository's `gitdir` record.
+- **With the copy's two links for the nested worktree written to the target first, then `git worktree repair` without arguments:** the old copy's three link files stayed byte-identical; the nested worktree worked from the copy with its untracked file; the worktree beside pointed at the copy; `git worktree list` showed nothing prunable.
+
+The integration tests pin that last behaviour: the old checkout's links byte-identical after a copy, both worktrees working with their changes. Nothing beyond `git worktree repair` (git 2.30) is needed.
+
+## Approved tests changed
+- **`checkout-move.integration.ts`**: its scratch root now starts with the record `migrate-layout` writes first (its "record the old root" step runs before `move-checkouts`). A setup change, no assertion changed: the approved unit test pins a record written before the first move when none exists, while the approved cross-filesystem step list assumed it was already there.
+
+## Verification
+- **The gate:** two rounds of the arbiter. Round 1 (3 blocking, all in the cross-filesystem case): the nested worktree and the old copy never asserted (B1, which led to the experiment); resuming without relying on the copy still matching (B2); the copy's check covering what git doesn't track (B3). Round 2: approved, with one minor folded in as a new unit case (a nested worktree done only when both links name the target).
+- **Checks:** typecheck clean; unit 1384 pass, 0 fail; `checkout-move.integration.ts` 6 of 6 (same filesystem, its resume, across filesystems on `/dev/shm`, its resume, the check rejecting a copy missing an untracked file, the stops for a worktree it would break). The full integration suite: 593 pass, 1 skipped, 1 fail: `hourly-copy.integration.mjs`'s HRLY-D9 (S3-B2) test, which this branch doesn't touch, passes alone; it measures free space while the copy runs, so the other files writing in parallel are the likely cause. The migration test-host file: to run, with the director's approval.
+
+## Open points
+- **For the docs branch:** LAY-D17 to D20 into the spec; `--checkout` in the runbook and `config/README.md` (LAY-S6).
+- **LAY-S6:** the end-to-end run covers a checkout with a worktree on the test host (the arbiter's m4).
+- **Not covered:** submodules with an absolute `core.worktree` (relative since git 1.7.10, the default); the user's shell history and editor settings (a note only).
