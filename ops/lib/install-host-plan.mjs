@@ -1,7 +1,7 @@
 // Pure core of ops/install-host.mjs: from the config and the observed state of the machine, the plan
 // that prepares it for the factory (HOST-R3 to R6, R13). The shell (install-host.mjs) observes and applies.
 import { AUTHORIZED_KEYS, DEFAULT_GIT_SHELL, FACTORY, FACTORY_HOME, NODE_BASE, NODE_LINK, archiveRoot, factoryPaths, instancePoolFolder, nodePlatform, nodeReleaseFolder, splitFolders, usesWorkspaces } from "./layout.mjs";
-import { combinePlans, emptyPlan, planPath } from "./plan.mjs";
+import { combinePlans, emptyPlan, planFactoryDir, planPath } from "./plan.mjs";
 import { planLibvirtPool } from "./libvirt-pool-plan.mjs";
 import { planGateCommands, planSshServer } from "./vm-access-plan.mjs";
 import { checkInstanceRecord, checkTraversable, checkTrustedFolder } from "./workspace-check.mjs";
@@ -71,10 +71,13 @@ export const hostPaths = (root) => {
 /** paths.root's own folders, named exactly (never a text prefix: a root may be /var/lib, above factory's home). */
 const rootFolders = (root) => [root, archiveRoot(root), factoryPaths({ root }).index];
 
-/** WS-R5: with the split layout, the factory's state folder and its index instead of paths.root's folders. */
+/**
+ * WS-R5: with the split layout, the factory's state folder and its index instead of paths.root's folders. Review of
+ * LAY-S2: made by factory in its exchange/ (2750, as exchange/'s setgid gives them), root acting nowhere below it.
+ */
 const statePaths = (config) => {
   const { state, index } = factoryPaths(config);
-  return [state, index].map((path) => ({ path, kind: "dir", owner: FACTORY, group: FACTORY, mode: 0o750 }));
+  return [state, index].map((path) => ({ path, kind: "dir", owner: FACTORY, group: FACTORY, mode: 0o2750, asFactory: true }));
 };
 
 /**
@@ -271,7 +274,8 @@ const planSplitRoot = (config, facts) => {
   const root = config.root;
   const user = facts.invokingUser;
   const stop = (...stops) => ({ ...emptyPlan(), stops });
-  if (!user) return stop(`the factory root ${root} is the user's who runs install-host: run it with sudo from your own account`);
+  // Review: sudo from root's own shell (SUDO_USER=root) is no user either.
+  if (!user || user === "root") return stop(`the factory root ${root} is the user's who runs install-host: run it with sudo from your own account`);
   const observed = facts.paths[root] ?? { exists: false };
   if (observed.unreadable) return stop(`${root} cannot be checked (run with sudo)`);
   if (!observed.exists) return stop(`the factory root ${root} doesn't exist: create it as yours (LAY-R4): sudo mkdir -p ${root} && sudo chown ${user}: ${root}, then run again`);
@@ -294,6 +298,10 @@ const planSplitRoot = (config, facts) => {
       ...checkTrustedFolder(root, facts.paths),
       ...checkTraversable(root, facts.paths, "factory goes through it to exchange/"),
       ...[folders.projects, folders.instance].flatMap((path) => (facts.paths[path]?.exists || facts.paths[path]?.unreadable ? checkTrustedFolder(path, facts.paths) : [])),
+      // Review C2: another account's projects or instance folder is never chowned: a stop.
+      ...[folders.projects, folders.instance]
+        .filter((path) => facts.paths[path]?.exists && facts.paths[path].kind === "dir" && facts.paths[path].owner !== user && facts.paths[path].owner !== FACTORY)
+        .map((path) => `${path} belongs to ${facts.paths[path].owner}, not to ${user} who owns ${root}: fix it by hand`),
       ...exchangeStops,
     ]),
   ];
@@ -361,6 +369,7 @@ export const planInstallHost = (config, facts) => {
   if (!nodePlatform(facts.arch) || !QEMU_BY_ARCH[facts.arch]) return { ...emptyPlan(), stops: [`unsupported architecture: ${facts.arch} (x64 and arm64 are supported)`] };
   const kvm = facts.kvm ? emptyPlan() : { ...emptyPlan(), stops: ["/dev/kvm is missing: enable virtualization (VT-x/AMD-V) in the firmware"] };
   const gitShell = facts.commands["git-shell"] ?? DEFAULT_GIT_SHELL;
+  const rootPlan = usesWorkspaces(config) ? planSplitRoot(config, facts) : planRootFolder(config.root, facts);
   return combinePlans(
     kvm,
     planPrerequisites(facts),
@@ -369,9 +378,12 @@ export const planInstallHost = (config, facts) => {
     planNode(config, facts),
     planAccount(facts, gitShell),
     planShells(facts, gitShell),
-    usesWorkspaces(config) ? planSplitRoot(config, facts) : planRootFolder(config.root, facts),
+    rootPlan,
     planAuthorizedKeys(facts),
-    ...managedPaths(config, facts.paths[config.root]).map((desired) => planPath(desired, facts.paths[desired.path] ?? { exists: false })),
+    // Review of LAY-S2: a root that stops plans nothing inside it.
+    ...managedPaths(config, facts.paths[config.root])
+      .filter((desired) => !(rootPlan.stops.length && desired.path.startsWith(`${config.root}/`)))
+      .map((desired) => (desired.asFactory ? planFactoryDir(desired.path, facts.paths[desired.path] ?? { exists: false }, desired.mode) : planPath(desired, facts.paths[desired.path] ?? { exists: false }))),
     // LNX-R6: labelled once managedPaths has made factory's .ssh.
     planFactorySshLabel(facts),
     planGateCommands(facts),
@@ -400,7 +412,7 @@ const selinuxNeeds = (path, facts) => {
 /**
  * WS-D13, WS-S4: with the split layout, and no pool named by the host, the instance's pool, made in vms/
  * (never in libvirt's own folder); its folder labelled on SELinux before the pool is defined. A missing root
- * (the user's, never made here, LAY-R4) leaves it for the next run. Otherwise HOST-R14 as before.
+ * (the user's, never made here) stops the plan (planSplitRoot, LAY-R4). Otherwise HOST-R14 as before.
  */
 const planPoolStep = (config, poolFacts) => {
   const images = instancePoolFolder(config);
@@ -428,9 +440,8 @@ const planPoolStep = (config, poolFacts) => {
     ...checkInstanceRecord(config, poolFacts.instanceRecord),
   ];
   if (trust.length) return { ...emptyPlan(), stops: trust };
-  if (missing && poolFacts.instance?.exists === false) {
-    return { ...emptyPlan(), notes: [`the factory root ${config.root} doesn't exist: create it (yours, 755), then run install-host again to make the pool ${config.libvirtPool} in its vms/`] };
-  }
+  // A missing root stops the plan already (planSplitRoot, LAY-R4): nothing to make here then.
+  if (poolFacts.instance?.exists === false) return emptyPlan();
   const plan = planLibvirtPool(config.libvirtPool, poolFacts, images);
   if (plan.stops.length) return plan;
   const selinux = selinuxNeeds(images, poolFacts);
