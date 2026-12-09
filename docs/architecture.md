@@ -20,8 +20,17 @@ The factory is infrastructure code: Node scripts, systemd units, git hooks, conf
 - Every host path of the layout (workspaces, mailbox, logs, the instance folder and pool, the factory's state) is built in one module, `ops/lib/layout.mjs`, from the config; no other file builds one by hand. A unit test (`ops/lib/layout.test.mjs`) fails on the layout's names in any other script of `ops/` ([WS-R2](specs/WS-workspaces.md)); test files are not scanned. The gate (`ops/gate/`) is the one exception and is not scanned: installed as a single file, it receives its mailbox's path in its arguments, and still builds the old layout's path from an old-form argument until WS-S6.
 - `kit/` is copied as is by the factory. Nothing outside `kit/` imports from it; changes to it are product changes to the kit.
 
+## TypeScript and JavaScript ([ADR-0018](adr/0018-typescript-dev-only-typecheck.md), `docs/specs/TS-typescript.md`)
+- **TypeScript (`.ts`):** the modules of `ops/lib/`, converted one area per slice (TS-S2 to S4), with their tests. Node 24 runs them by stripping their types: nothing is installed or built on a host. `npm run typecheck` checks them (dev-only, CI's `typecheck`).
+- **Stays `.mjs`:**
+  - the entry scripts `ops/*.mjs`: their names are contracts (units, wrappers, docs, the user's commands);
+  - the gate hook `ops/hooks/pre-receive.mjs` and the forced command `ops/gate/git-gate.mjs`: installed as standalone files, without the `.ts` extension Node needs to strip types;
+  - `kit/` (a payload run by other tools) and, for now, `skills/`.
+- A `.ts` module may import a `.mjs` one (`allowJs`, typed by inference, never checked).
+- The root `package.json` says `"type": "module"` for the `.ts` files; it travels with the engine copy to `/opt/nbs/` (TS-D9).
+
 ## Enforcement
-By review, plus one check: the layout scan of `ops/lib/layout.test.mjs` (WS-R2). Add more architecture checks when `ops/` has enough scripts for drift to matter.
+Types: `npm run typecheck` (CI's `typecheck`). The layout scan of `ops/lib/layout.test.mjs` (WS-R2). The rest by review only for now. Add more architecture checks when `ops/` has enough scripts for drift to matter.
 
 ## Reference modules
 - Plan/apply split for a script that changes the system: `ops/install-host.mjs` (shell: arguments, config, observation, print, apply) with `ops/lib/install-host-plan.mjs` (pure plan, unit-tested) and `ops/lib/host.mjs` (observe and apply helpers shared by the host scripts).

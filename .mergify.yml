@@ -22,10 +22,11 @@ queue_rules:
 
 merge_protections:
   - name: CI and titles
-    description: The unit tests, the PR title and every commit title pass on the PR's head.
+    description: The unit tests, the typecheck, the PR title and every commit title pass on the PR's head.
     if:
       - base = main
     success_conditions:
       - check-success = unit-tests
+      - check-success = typecheck
       - check-success = commit-titles
       - check-success = conventional-commits

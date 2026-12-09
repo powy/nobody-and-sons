@@ -141,6 +141,12 @@ test("HRLY-D9, HRLY-D10: what a VM sends is bounded by the kernel: one file, mem
   assert.match(unit, /^IPAddressAllow=192\.168\.122\.0\/32 192\.168\.122\.2\/31$/m);
 });
 
+test("TS-D9: a missing root package.json stops the script: the engine's .ts modules need its \"type\"", () => {
+  const plan = planHourlyService(config, "/r", { ...installed, engine: { ...installed.engine, missing: ["package.json"] } });
+  assert.equal(plan.actions.length, 0);
+  assert.match(plan.stops.join("\n"), /\/r\/package\.json is missing/);
+});
+
 test("WS-R5, WS-S3b: with the setting, only the state folder and each project's logs and mailbox are writable, a missing one never failing the unit", () => {
   const moved = { hostName: "box", root: "/srv/x", workspacesRoot: "/home/me/work", libvirtPool: "nbs", projects: [{ name: "shop" }, { name: "blog" }] };
   const writable = hourlyServiceUnit(moved, "192.168.122.0/24").split("\n").filter((line) => line.startsWith("ReadWritePaths="));

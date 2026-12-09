@@ -63,7 +63,7 @@ const namesShown = (names) => (names.length <= 6 ? names.join(", ") : `${names.s
 export const describeAction = (action) => {
   switch (action.type) {
     case "installPackages":
-      return `install with apt-get (after apt-get update): ${action.packages.join(" ")}`;
+      return action.manager === "dnf" ? `install with dnf: ${action.packages.join(" ")}` : `install with apt-get (after apt-get update): ${action.packages.join(" ")}`;
     case "installNode":
       return `download Node ${action.version} (${action.platform}) from nodejs.org, check its SHA-256, unpack into ${action.target}`;
     case "pointLink":
