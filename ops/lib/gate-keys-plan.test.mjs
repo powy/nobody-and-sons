@@ -72,3 +72,16 @@ test("LAY-R8 (LAY-S5a): the old lines are those naming --from's root; without --
   const elsewhere = planRewriteGateKeys(config, { ...facts(`${old("shop", shopKey)}\n`), from: "/srv/other" });
   assert.match(elsewhere.stops.join("\n"), /a line for shop that is not the one authorize-vm wrote/);
 });
+
+test("WS-R7, LAY-R8 (test-host run of the LAY-S5a review): a file factory's .ssh hides is unreadable, never missing; a dry run without root notes it and goes through, a real run stops", () => {
+  const hidden = { ...facts(null), keysFile: { unreadable: true } };
+  assert.match(planRewriteGateKeys(config, hidden).stops.join("\n"), /can't be read without root: run with sudo/);
+  assert.doesNotMatch(planRewriteGateKeys(config, hidden).stops.join("\n"), /is missing/);
+  for (const unreadable of [facts(undefined), hidden, { ...facts(undefined), sshDir: { unreadable: true } }]) {
+    const dry = planRewriteGateKeys(config, { ...unreadable, dryRun: true });
+    assert.deepEqual(dry.stops, []);
+    assert.deepEqual(dry.actions, []);
+    assert.match(dry.notes.join("\n"), /authorized_keys can't be read without root: the forced commands' rewrite is not checked \(sudo .*rewrite-gate-keys\.mjs --from \/srv\/nbs --dry-run shows it\)/);
+  }
+  assert.match(planRewriteGateKeys(config, { ...facts(null), dryRun: true }).stops.join("\n"), /is missing: run install-host first/, "a file really missing still stops a dry run");
+});
