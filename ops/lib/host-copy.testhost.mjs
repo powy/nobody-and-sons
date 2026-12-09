@@ -1,6 +1,7 @@
 // Test-host run (DEV-R7, spec docs/specs/DEV-test-host-profile.md, DEV-S3 and DEV-S4): the factory's host scripts
 // run for real in the host copy inside the nbs dev VM, in the order of a real host install, then a test VM under it:
-// base image, create-vm, authorize-vm, provision-vm up to the Claude login, a push through the gate, the firewall.
+// prune (PRN-R4), base image, create-vm, authorize-vm, provision-vm up to the Claude login, a push through the gate, the
+// firewall.
 // The steps depend on each other, so they stay in this one file (node --test runs files in parallel) and
 // a failed step skips the ones after it (DEV-D7).
 // CHANGES THE SYSTEM: refuses to run without /etc/nbs/test-host, so never on the real host (DEV-R6).
@@ -352,6 +353,16 @@ const imageUpToDate = (image) => {
   const dotfiles = spawnSync("git", ["rev-parse", "HEAD"], { cwd: config.dotfilesSource, encoding: "utf8" }).stdout.trim();
   return Boolean(commit) && manifest.dotfiles?.commit === dotfiles && spawnSync("git", ["diff", "--quiet", commit, "HEAD", "--", ...IMAGE_SOURCES], { cwd: REPO }).status === 0;
 };
+
+// PRN-R4: the copy's pool follows the same keep rule as a real host, so it never fills up (the 2026-12-06 full disk).
+step("PRN-R4: prune runs before the base-image check, and leaves nothing it would still remove", () => {
+  const pruned = asUser("prune", "--only", "base-images");
+  assertRan(pruned, "prune --only base-images");
+  const again = asUser("prune", "--dry-run", "--only", "base-images");
+  assertRan(again, "prune --dry-run --only base-images");
+  // The exit codes above catch a target not pruned (its reason is a note, next to "Nothing to do.").
+  assert.match(again.stdout, /^Nothing to do\.$/m, `the pool still holds images prune would remove:\n${again.stdout}\n(the real run said:\n${pruned.stdout})`);
+});
 
 step("DEV-R7, DEV-Q7: the copy has a base image of the current image code: built when there is none, reused otherwise", async () => {
   if (!imageUpToDate(newestBaseImage(readdirSync(poolPath)))) {
