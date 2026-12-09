@@ -14,7 +14,7 @@ import { lockPool } from "./lib/image-pool.mjs";
 import { planProjectRemove, recheckResult, runRemoveActions } from "./lib/project-remove-plan.mjs";
 import { applyRemoveAction, observeRemove } from "./lib/project-remove.mjs";
 import { hasMainRef } from "./lib/add-project-plan.mjs";
-import { USAGE, baseImageDecision, declaredProject, mainDecision, factorySteps, parseCommandLine, projectFor, projectSteps, rootRefusal } from "./lib/nbs-plan.mjs";
+import { USAGE, baseImageDecision, declaredProject, mainDecision, factorySteps, parseCommandLine, projectFor, projectSteps, rootRefusal, warnsAboutDisks } from "./lib/nbs-plan.mjs";
 import { runSteps } from "./lib/nbs-run.mjs";
 import { formatCommand, shellLine, stepInvocation } from "./lib/nbs-steps.mjs";
 import { observeBaseImage, observeDomain, observeHost, probeVm, runInVm, shutDownVm, startVm, vmAccess, waitForSsh } from "./lib/nbs-vm.mjs";
@@ -48,7 +48,8 @@ import { listBranches } from "./lib/pr-merged-io.mjs";
 import { runSync } from "./lib/pr-sync-io.mjs";
 import { takeWords } from "./lib/pr-sync-plan.mjs";
 import { vmName } from "./lib/vm-content.mjs";
-import { serveUi } from "./lib/ui-server.mjs";
+import { readDisksRecord, serveUi } from "./lib/ui-server.mjs";
+import { warnAboutDisks } from "./lib/disk-warning.mjs";
 
 const repoDir = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 const say = (line) => console.log(line);
@@ -349,6 +350,8 @@ const main = async () => {
     return 1;
   }
   const { dryRun, host } = commandLine;
+  // HRLY-D12: the disk warnings, on stderr, before the plan of a run started by hand; never an exit status.
+  if (warnsAboutDisks(commandLine)) warnAboutDisks(loaded.config, { read: readDisksRecord, now: new Date(), complain: (line) => console.error(line) });
   if (commandLine.command === "ui") {
     // WS-R9: a host that hasn't moved to the workspaces is told once.
     const note = oldLayoutNote(loaded.config);

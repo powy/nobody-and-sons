@@ -1,6 +1,7 @@
 // Interface V1, pure part (spec docs/specs/UI-review-interface.md): request checks, security headers and the pages.
 // The server (ops/lib/ui-server.mjs) reads the facts and sends what these functions return.
 import { timingSafeEqual } from "node:crypto";
+import { ago, diskWarnings, DISKS_STALE_HOURS, FUTURE_HOURS, gibOfBytes, HOUR_MS } from "./disk-warning.mjs";
 
 /** UI-R1, UI-Q3: the port nbs ui listens on unless --port says otherwise. */
 export const DEFAULT_UI_PORT = 8738;
@@ -150,8 +151,6 @@ const baseImageLine = (factory) => {
   return problem(`the pool can't be read: ${factory.poolError ?? "unknown reason"}`);
 };
 
-const BYTES_IN_GIB = 2 ** 30;
-const gibOfBytes = (bytes) => `${(bytes / BYTES_IN_GIB).toFixed(1)} GiB`;
 const parseJson = (text) => {
   try {
     return { value: JSON.parse(text) };
@@ -197,20 +196,6 @@ export const parseLastPrune = (text) => {
   return { at: report.at, dryRun: report.dryRun, failed: Boolean(report.failed), reason, targets };
 };
 
-const HOUR_MS = 60 * 60 * 1000;
-/** PRN-R9: a disks record older than this means the hourly service may not be running (it writes one each hour). */
-const DISKS_STALE_HOURS = 3;
-/** Clock drift tolerated before a record's date counts as in the future. */
-const FUTURE_HOURS = 0.1;
-
-const ago = (at, now) => {
-  const hours = Math.floor((now.getTime() - Date.parse(at)) / HOUR_MS);
-  if (Number.isNaN(hours)) return "at an unknown time";
-  if (hours < 1) return "under an hour ago";
-  if (hours < 48) return `${hours} hour${hours === 1 ? "" : "s"} ago`;
-  return `${Math.floor(hours / 24)} days ago`;
-};
-
 const diskUse = (disk) => {
   if (disk.error !== undefined) return problem(disk.error);
   const use = `${gibOfBytes(disk.usedBytes)} used of ${gibOfBytes(disk.totalBytes)}, ${gibOfBytes(disk.freeBytes)} free`;
@@ -230,6 +215,12 @@ const disksPart = (disks, now) => {
   // PRN-D14: one row per folder, never added up: several may share a filesystem.
   const rows = disks.disks.map((disk) => `<tr><td>${escapeHtml(disk.what)}</td><td>${escapeHtml(disk.path ?? (disk.pool === undefined ? "" : `libvirt pool ${disk.pool}`))}</td><td>${diskUse(disk)}</td></tr>`);
   return `<p>Disk use, ${when} by the hourly service (one row per folder; rows may share a filesystem).</p><table><tr><th>What</th><th>Where</th><th>Use</th></tr>${rows.join("")}</table>`;
+};
+
+// HRLY-D12: the disk warnings at the top of the page, seen without scrolling; the Disks section keeps the details.
+const diskWarningPart = (disks, now) => {
+  const warnings = diskWarnings(disks, now);
+  return warnings.length ? `<ul>${warnings.map((warning) => `<li>${problem(warning)}</li>`).join("")}</ul>` : "";
 };
 
 const prunePart = (last, now) => {
@@ -264,6 +255,7 @@ export const renderHome = (facts) => {
     `nbs: ${facts.hostName}`,
     [
       `<h1>nbs on ${escapeHtml(facts.hostName)}</h1>`,
+      diskWarningPart(facts.disks, facts.now ?? new Date()),
       `<p>Factory: ${baseImageLine(facts.factory)}. Host memory: ${memory}. ${actionForm(facts.formToken, "factory-update", "factory update")}</p>`,
       "<h2>Projects</h2>",
       projects,

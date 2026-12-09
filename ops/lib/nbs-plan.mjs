@@ -235,3 +235,11 @@ export const projectFor = (config, target) => {
  */
 // HRLY-R10: vm-log-key after create-vm (it copies the VM's pinned host key), before provision-vm (which authorizes it).
 export const projectSteps = (project) => ["add-project", "create-vm", "authorize-vm", "vm-log-key", "provision-vm"].map((step) => ({ step, args: [project.name] }));
+
+/**
+ * HRLY-D12: whether a run prints the disk warnings: the runs the user starts by hand before work or a review
+ * (`start <project>`, `meeting prepare <project>`); never the timer's `meeting prepare --new` with no project.
+ * @param {{command: string, action?: string, target?: string}} commandLine a parsed command line (ok)
+ */
+export const warnsAboutDisks = ({ command, action, target }) =>
+  command === "start" || (command === "meeting" && action === "prepare" && Boolean(target));
