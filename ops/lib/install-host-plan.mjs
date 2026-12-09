@@ -1,6 +1,6 @@
 // Pure core of ops/install-host.mjs: from the config and the observed state of the machine, the plan
 // that prepares it for the factory (HOST-R3 to R6, R13). The shell (install-host.mjs) observes and applies.
-import { AUTHORIZED_KEYS, DEFAULT_GIT_SHELL, FACTORY, FACTORY_HOME, NODE_BASE, NODE_LINK, archiveRoot, factoryPaths, instanceFolder, instancePoolFolder, nodePlatform, nodeReleaseFolder, usesWorkspaces } from "./layout.mjs";
+import { AUTHORIZED_KEYS, DEFAULT_GIT_SHELL, FACTORY, FACTORY_HOME, NODE_BASE, NODE_LINK, archiveRoot, factoryPaths, instancePoolFolder, nodePlatform, nodeReleaseFolder, usesWorkspaces } from "./layout.mjs";
 import { combinePlans, emptyPlan, planPath } from "./plan.mjs";
 import { planLibvirtPool } from "./libvirt-pool-plan.mjs";
 import { planGateCommands, planSshServer } from "./vm-access-plan.mjs";
@@ -71,7 +71,7 @@ export const hostPaths = (root) => {
 /** paths.root's own folders, named exactly (never a text prefix: a root may be /var/lib, above factory's home). */
 const rootFolders = (root) => [root, archiveRoot(root), factoryPaths({ root }).index];
 
-/** WS-R5: with workspaces.root, the factory's state folder and its index instead of paths.root's folders. */
+/** WS-R5: with the split layout, the factory's state folder and its index instead of paths.root's folders. */
 const statePaths = (config) => {
   const { state, index } = factoryPaths(config);
   return [state, index].map((path) => ({ path, kind: "dir", owner: FACTORY, group: FACTORY, mode: 0o750 }));
@@ -347,9 +347,9 @@ const selinuxNeeds = (path, facts) => {
 };
 
 /**
- * WS-D13, WS-S4: with workspaces.root and no pool named by the host, the instance's pool, made in its images/ folder
- * (never in libvirt's own folder); its folder labelled on SELinux before the pool is defined. A missing instance
- * folder (the user's, named by INST, never made here) leaves it for the next run. Otherwise HOST-R14 as before.
+ * WS-D13, WS-S4: with the split layout, and no pool named by the host, the instance's pool, made in vms/
+ * (never in libvirt's own folder); its folder labelled on SELinux before the pool is defined. A missing root
+ * (the user's, never made here, LAY-R4) leaves it for the next run. Otherwise HOST-R14 as before.
  */
 const planPoolStep = (config, poolFacts) => {
   const images = instancePoolFolder(config);
@@ -367,17 +367,18 @@ const planPoolStep = (config, poolFacts) => {
   if (poolFacts.pool?.exists && poolFacts.folder?.exists === false) {
     return { ...emptyPlan(), stops: [`libvirt pool ${config.libvirtPool} is defined on ${images}, which is missing: recreate the folder (root:libvirt 2775) or undefine the pool (virsh pool-undefine ${config.libvirtPool}), then run again`] };
   }
-  // WS-R6: root acts in the user's instance folder only once its chain can be trusted; qemu must pass through it.
+  // WS-R6, LAY-R3: root acts in the user's root (vms/ sits in it) only once its chain can be trusted; qemu must pass
+  // through it.
   const chain = poolFacts.chain ?? {};
   const trust = [
-    ...checkTrustedFolder(instanceFolder(config), chain),
+    ...checkTrustedFolder(config.root, chain),
     ...(chain[images]?.exists ? checkTrustedFolder(images, chain) : []),
     ...checkTraversable(images, chain, "qemu goes through it to the VMs' disks"),
     ...checkInstanceRecord(config, poolFacts.instanceRecord),
   ];
   if (trust.length) return { ...emptyPlan(), stops: trust };
   if (missing && poolFacts.instance?.exists === false) {
-    return { ...emptyPlan(), notes: [`the instance folder ${instanceFolder(config)} doesn't exist: create it (yours, 755), then run install-host again to make the pool ${config.libvirtPool} in its images/`] };
+    return { ...emptyPlan(), notes: [`the factory root ${config.root} doesn't exist: create it (yours, 755), then run install-host again to make the pool ${config.libvirtPool} in its vms/`] };
   }
   const plan = planLibvirtPool(config.libvirtPool, poolFacts, images);
   if (plan.stops.length) return plan;

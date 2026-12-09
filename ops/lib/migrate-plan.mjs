@@ -27,7 +27,7 @@ const lockStop = (pool, lock) => {
  *   (read from config.libvirtPool: the pool that holds the VMs, since a host whose VMs must move waits for WS-S5c)
  */
 export const migrationStops = (config, facts) => {
-  if (!usesWorkspaces(config)) return ["workspaces.root is not set in the host file: set it first (WS-R9), then run again"];
+  if (!usesWorkspaces(config)) return ["layout is not split in the host file: set it first (LAY-R7), then run again"];
   if (facts.uid === 0) return ["migrate-workspaces runs as you, not as root: run it without sudo (it runs the steps that need root through sudo itself)"];
   // WS-D14: moving the VM files into the instance pool is WS-S5c; until then the VMs stay in the pool the host names.
   if (config.libvirtPool === INSTANCE_POOL) return [`the VM files' move into the instance pool (${INSTANCE_POOL}) is not built yet (WS-S5c): until then the migration runs only on a host whose host file names its pool (libvirt.pool)`];

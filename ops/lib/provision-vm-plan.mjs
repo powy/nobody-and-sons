@@ -139,7 +139,7 @@ export const vmRepoDir = (project) => `${AGENT_HOME}/${project}`;
 /** The project's bare repo on the host, through the SSH alias create-vm writes in the VM (HOST_ALIAS, push key, factory). */
 export const cloneUrl = (root, project) => `${HOST_ALIAS}:${projectPaths(root, project).bareRepo}`;
 
-/** WS-R7: the VM's origin: its mailbox with workspaces.root, today's bare repo otherwise. */
+/** WS-R7: the VM's origin: its mailbox with the split layout, today's bare repo otherwise. */
 export const originUrl = (config, project) => (usesWorkspaces(config) ? `${HOST_ALIAS}:${workspacePaths(config, project).mailbox}` : cloneUrl(config.root, project));
 
 /** A string as one word for a POSIX shell. */

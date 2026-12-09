@@ -108,7 +108,7 @@ const credentialNotes = (config, project, bareRepo, facts) => [
     ? []
     : usesWorkspaces(config)
       ? [`main is not in the mailbox yet: it comes in through you (ADR-0015): clone ${project.owner}/${project.repo} at ${checkoutPath(config, project.name)}, then run nbs pr ${project.name} --sync`]
-      : [`main is not in ${bareRepo}, and only nbs pr brings it in, which needs workspaces.root: move this host to the workspaces first (ADR-0015)`]),
+      : [`main is not in ${bareRepo}, and only nbs pr brings it in, which needs the split layout: move this host to the split layout first (LAY-S5) (ADR-0015)`]),
   ...(facts.paths[TOKENS_DIR]?.exists || facts.paths[TOKENS_DIR]?.unreadable
     ? [`${TOKENS_DIR} is no longer used (ADR-0015): revoke its tokens on GitHub first (Settings → Developer settings → Fine-grained tokens), then: sudo rm -r ${TOKENS_DIR}`]
     : []),
@@ -117,20 +117,20 @@ const credentialNotes = (config, project, bareRepo, facts) => [
 
 // WS-R3, WS-D10: the workspace and worktrees/ are the user's, named by the workspaces' root they made.
 export const planWorkspace = (config, paths, facts) => {
-  const owner = facts.paths[config.workspacesRoot];
-  if (!owner?.exists) return { ...emptyPlan(), stops: [`${config.workspacesRoot} cannot be checked: create it first, as your user`] };
+  const owner = facts.paths[config.root];
+  if (!owner?.exists) return { ...emptyPlan(), stops: [`${config.root} cannot be checked: create it first, as your user`] };
   if (owner.owner === "root")
-    return { ...emptyPlan(), stops: [`${config.workspacesRoot} is owned by root: it must be yours (the workspaces are created as its owner): chown it to your user`] };
+    return { ...emptyPlan(), stops: [`${config.root} is owned by root: it must be yours (the workspaces are created as its owner): chown it to your user`] };
   if (!facts.passwd.some((entry) => entry.name === owner.owner))
-    return { ...emptyPlan(), stops: [`${config.workspacesRoot} is owned by ${owner.owner}, which is no account on this host: chown it to your user`] };
+    return { ...emptyPlan(), stops: [`${config.root} is owned by ${owner.owner}, which is no account on this host: chown it to your user`] };
   const foreign = [paths.workspace, paths.worktrees].filter((path) => facts.paths[path]?.exists && facts.paths[path].kind === "dir" && facts.paths[path].owner !== owner.owner);
   if (foreign.length)
-    return { ...emptyPlan(), stops: foreign.map((path) => `${path} belongs to ${facts.paths[path].owner}, not to ${owner.owner} who owns ${config.workspacesRoot}: fix it by hand`) };
+    return { ...emptyPlan(), stops: foreign.map((path) => `${path} belongs to ${facts.paths[path].owner}, not to ${owner.owner} who owns ${config.root}: fix it by hand`) };
   const desired = (path) => ({ path, kind: "dir", owner: owner.owner, group: owner.group, mode: 0o755 });
   return combinePlans(planPath(desired(paths.workspace), facts.paths[paths.workspace] ?? { exists: false }), planPath(desired(paths.worktrees), facts.paths[paths.worktrees] ?? { exists: false }));
 };
 
-// WS-R3, R6: with workspaces.root, the workspace, its folders and every parent root checks (WS-S2b); also move-workspace's (WS-S5a).
+// WS-R3, R6: with the split layout, the workspace, its folders and every parent root checks (WS-S2b); also move-workspace's (WS-S5a).
 export const workspaceFolders = (config, projectName) => {
   if (!usesWorkspaces(config)) return [];
   const paths = workspacePaths(config, projectName);
@@ -139,8 +139,8 @@ export const workspaceFolders = (config, projectName) => {
 
 /**
  * ADR-0015, PRM-D11: the two drops, one writer each: factory's (factory, 750: branches.bundle) and the user's (the
- * workspaces root's owner, group factory, 750: main.bundle, read by factory). Nothing in the old layout (pure).
- * @param {{owner?: {owner: string}, paths: object}} facts owner: the workspaces root as observed
+ * factory root's owner, group factory, 750: main.bundle, read by factory). Nothing in the old layout (pure).
+ * @param {{owner?: {owner: string}, paths: object}} facts owner: the factory root as observed
  */
 export const planDrops = (config, paths, facts) => {
   if (!usesWorkspaces(config) || !facts.owner?.owner) return emptyPlan();
@@ -153,7 +153,7 @@ export const planDrops = (config, paths, facts) => {
 // WS-R6: before any change as root, the workspace's chain and the instance folder's are checked.
 export const trustStops = (config, paths, facts) => [
   ...checkTrustedFolder(paths.workspace, facts.paths),
-  ...checkTraversable(config.workspacesRoot, facts.paths), // the workspace itself is set to 755 below
+  ...checkTraversable(config.root, facts.paths), // the workspace itself is set to 755 below
   ...checkTrustedFolder(instanceFolder(config), facts.paths),
   ...checkInstanceRecord(config, facts.instanceRecord),
 ];
@@ -166,7 +166,7 @@ export const trustStops = (config, paths, facts) => [
  *   unreadable), hookContent (string, null when missing, undefined when unreadable), hookSource, mainFetched
  */
 export const planAddProject = (config, project, facts) => {
-  // WS-D10, WS-R5: with workspaces.root install-host makes the factory's state folder, no longer paths.root.
+  // WS-D10, WS-R5: with the split layout, install-host makes the factory's state folder, no longer paths.root.
   const mark = usesWorkspaces(config) ? factoryPaths(config).state : config.root;
   const hasAccount = facts.passwd.some((entry) => entry.name === FACTORY);
   if (hasAccount && facts.paths[mark]?.unreadable) {
@@ -185,7 +185,7 @@ export const planAddProject = (config, project, facts) => {
   if (workspace.stops.length) return workspace;
   return combinePlans(
     workspace,
-    planDrops(config, paths, { owner: facts.paths[config.workspacesRoot], paths: facts.paths }),
+    planDrops(config, paths, { owner: facts.paths[config.root], paths: facts.paths }),
     planBareRepo(project, paths.mailbox, facts, true),
     planArchive({ archive: paths.logs, state: paths.state }, facts),
     { ...emptyPlan(), notes: credentialNotes(config, project, paths.mailbox, facts) },

@@ -43,7 +43,7 @@ export const hourlyNowFailure = (words, status, since) => {
 };
 
 /**
- * HRLY-R5: the service, oneshot as factory, limited in time, sandboxed: only the factory's root folder writable (with workspaces.root,
+ * HRLY-R5: the service, oneshot as factory, limited in time, sandboxed: only the factory's root folder writable (with the split layout,
  * WS-R5: the state folder and each project's logs and mailbox),
  * nothing shared with the host (devices, IPC). HRLY-D10: its network reaches only the VMs' subnet (the copy) and local
  * sockets (libvirt's, for their state); with no VM network known, no network at all. A VM sends what the copy writes:
@@ -91,19 +91,21 @@ export const hourlyServiceUnit = (config, vmNetwork) =>
   ].join("\n");
 
 /**
- * WS-R5: what the pass may write. With workspaces.root: the state folder, and each project's logs and mailbox, optional
+ * WS-R5: what the pass may write. With the split layout: the state folder, and each project's logs and mailbox, optional
  * (`-`: a missing workspace never fails the unit), bound into an empty /home (ProtectHome=tmpfs) so no other file of a
  * home is visible. Never /var/lib/factory itself (authorized_keys).
  */
 const writablePaths = (config) => {
   if (!usesWorkspaces(config)) return [`ReadWritePaths=${config.root}`];
   const projects = (config.projects ?? []).map((project) => workspacePaths(config, project.name)).map(({ logs, mailbox }) => `-${logs} -${mailbox}`);
-  // An empty read-only tmpfs over the workspaces root, in or outside /home: the folders above the bound ones are then
+  // An empty read-only tmpfs over the factory root, in or outside /home: the folders above the bound ones are then
   // systemd's, so none can be swapped for a link during the pass (S3b review).
+  // LAY-R2: the state folder is under the root too (exchange/state/), so it is bound like the projects' folders.
   return [
     `ReadWritePaths=${factoryPaths(config).state}`,
     ...projects.map((paths) => `ReadWritePaths=${paths}`),
-    `TemporaryFileSystem=${config.workspacesRoot}:ro`,
+    `TemporaryFileSystem=${config.root}:ro`,
+    `BindPaths=${factoryPaths(config).state}`,
     ...projects.map((paths) => `BindPaths=${paths}`),
   ];
 };
