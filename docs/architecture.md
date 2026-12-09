@@ -17,10 +17,11 @@ The factory is infrastructure code: Node scripts, systemd units, git hooks, conf
 - Scripts in `ops/` follow `docs/conventions.md` rule 4: a pure core that computes a plan (what to create, change or skip) from config and the observed state, and a thin shell that reads the state and applies the plan. `--dry-run` prints the plan and stops. This is what makes them testable with `node --test` and safe to run twice.
 - Config and state files are parsed once at the script's entry into checked values (`docs/conventions.md` rule 1).
 - Secrets never live in the repo: scripts read them from paths outside it, given in `config/hosts/<host>.json`.
+- Every host path of the layout (workspaces, mailbox, logs, the instance folder and pool, the factory's state) is built in one module, `ops/lib/layout.mjs`, from the config; no other file builds one by hand. A unit test (`ops/lib/layout.test.mjs`) fails on the layout's names in any other script of `ops/` ([WS-R2](specs/WS-workspaces.md)); test files are not scanned. The gate (`ops/gate/`) is the one exception and is not scanned: installed as a single file, it receives its mailbox's path in its arguments, and still builds the old layout's path from an old-form argument until WS-S6.
 - `kit/` is copied as is by the factory. Nothing outside `kit/` imports from it; changes to it are product changes to the kit.
 
 ## Enforcement
-By review only for now. Add an architecture check when `ops/` has enough scripts for drift to matter.
+By review, plus one check: the layout scan of `ops/lib/layout.test.mjs` (WS-R2). Add more architecture checks when `ops/` has enough scripts for drift to matter.
 
 ## Reference modules
 - Plan/apply split for a script that changes the system: `ops/install-host.mjs` (shell: arguments, config, observation, print, apply) with `ops/lib/install-host-plan.mjs` (pure plan, unit-tested) and `ops/lib/host.mjs` (observe and apply helpers shared by the host scripts).
