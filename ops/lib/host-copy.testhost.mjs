@@ -15,10 +15,10 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { homedir, hostname, userInfo } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "./config.mjs";
 import { TABLES } from "./firewall-content.mjs";
@@ -212,7 +212,6 @@ step("DEV-R7: agent's SSH still works with the VM firewall loaded", async () => 
 const POOL_DIR = "/var/lib/nbs-test-pool";
 const USER_KEY = join(homedir(), ".ssh", "id_ed25519");
 const PUSH_KEY = join(homedir(), ".ssh", "nbs_push.pub");
-const CHEZMOI_DIR = join(homedir(), ".local", "share", "chezmoi");
 const vm = vmName(project.name);
 let poolPath;
 let testVm;
@@ -316,31 +315,6 @@ step("HOST-R14: libvirt-pool defines, starts and autostarts a missing pool in it
   } finally {
     removeTestPool();
   }
-});
-
-step("DEV-D9: the copy's dotfiles source is a git repo holding the dev VM's chezmoi files, committed", (t) => {
-  // Unused since AGC-S3: the image no longer reads the dotfiles (AGC-R7); the step stays until AGC-Q7 removes the key,
-  // and a dev VM made from an AGC-S3 image has no chezmoi folder to copy.
-  if (!existsSync(CHEZMOI_DIR)) return t.skip("no chezmoi folder in this VM: unused since AGC-S3");
-  assert.ok(config.dotfilesSource, "the copy's host file names no dotfiles.source");
-  const source = resolve(config.dotfilesSource);
-  // Its content is replaced below: never anywhere but the copy's own folder, links resolved.
-  const own = join(homedir(), ".local", "share", "nbs-test-host");
-  assert.ok(source.startsWith(own + sep), `${source} is not the copy's dotfiles folder`);
-  mkdirSync(source, { recursive: true });
-  const real = realpathSync(source);
-  assert.ok(real.startsWith(realpathSync(own) + sep), `${source} leads to ${real}, outside the copy's folder`);
-  assert.ok(real !== realpathSync(CHEZMOI_DIR) && !real.startsWith(realpathSync(CHEZMOI_DIR) + sep), `${source} is the chezmoi folder`);
-  const inSource = (...args) => spawnSync("git", args, { cwd: source, encoding: "utf8" });
-  if (!existsSync(join(source, ".git"))) assertRan(inSource("init", "--quiet"), "git init");
-  // The chezmoi folder's files as they are: added, never the folder itself changed.
-  for (const name of readdirSync(source)) if (name !== ".git") rmSync(join(source, name), { recursive: true, force: true });
-  for (const name of readdirSync(CHEZMOI_DIR)) if (name !== ".git") cpSync(join(CHEZMOI_DIR, name), join(source, name), { recursive: true });
-  assertRan(inSource("add", "--all"), "git add");
-  if (inSource("status", "--porcelain").stdout.trim()) {
-    assertRan(inSource("-c", "user.name=nbs test host", "-c", "user.email=test-host@nbs.invalid", "commit", "--quiet", "-m", "dotfiles of the nbs dev VM"), "git commit");
-  }
-  assert.equal(inSource("status", "--porcelain").stdout.trim(), "");
 });
 
 // DEV-Q7: what goes into a base image; an image built from a commit where these were the same is reused.
