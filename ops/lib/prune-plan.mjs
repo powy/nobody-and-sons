@@ -3,6 +3,7 @@
 import { isAbsolute, join, normalize } from "node:path";
 import { parseArgs } from "node:util";
 import { emptyPlan, gib } from "./plan.mjs";
+import { factoryPaths, instanceFolder, usesWorkspaces, workspacePaths } from "./layout.mjs";
 
 /** The targets prune knows, in the order it runs them (PRN-R2). */
 export const TARGETS = ["base-images", "ui-runs"];
@@ -73,8 +74,18 @@ export const composePrune = (results) => {
 /** PRN-R3: a real run holds the pool's lock only when it prunes the pool (base images); run logs aren't in it. */
 export const needsPoolLock = (only) => only.includes("base-images");
 
-/** The folders prune never removes anything in (PRN-R10): the factory's root (its archive inside) and the personal logs. */
-export const forbiddenFolders = (config, home) => [config.root, join(home, ".agent-workflow")];
+/**
+ * The folders prune never removes anything in (PRN-R10): the factory's root (its archive inside) and the personal logs;
+ * with workspaces.root (WS-S4) also the factory's state, each project's workspace and the instance's sources/ and data/,
+ * never the workspaces root nor the instance folder, which hold the instance's pool prune works on.
+ */
+export const forbiddenFolders = (config, home) => [
+  config.root,
+  join(home, ".agent-workflow"),
+  ...(usesWorkspaces(config)
+    ? [factoryPaths(config).state, ...(config.projects ?? []).map(({ name }) => workspacePaths(config, name).workspace), `${instanceFolder(config)}/sources`, `${instanceFolder(config)}/data`]
+    : []),
+];
 
 const removalsOf = (plan) => plan.actions.filter(isRemoval);
 const entry = ({ stamp, paths, bytes }) => (stamp === undefined ? { paths, bytes } : { stamp, paths, bytes });

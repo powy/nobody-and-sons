@@ -26,6 +26,7 @@ import {
 import { join } from "node:path";
 import { engineDigest, engineFolders } from "./engine.mjs";
 import { FACTORY, FACTORY_HOME, LIBVIRT_URI, nodeReleaseFolder, nodeReleaseUrl } from "./layout.mjs";
+import { fcontextSpec } from "./plan.mjs";
 import { describeAction, octal } from "./plan.mjs";
 import { LOG_SERVE_CHECK_ANSWER } from "./log-serve.mjs";
 import { logKeySshArgs, publicKeyLine } from "./vm-log-key-plan.mjs";
@@ -306,6 +307,8 @@ export const applyAction = async (action) => {
       return run("usermod", ["--shell", action.shell, action.name]);
     case "appendLine":
       return appendLine(action);
+    case "labelFolder":
+      return labelFolder(action);
     case "definePool":
       return virshCommand("pool-define-as", action.name, "dir", "--target", action.target);
     case "startPool":
@@ -366,6 +369,21 @@ export const applyAction = async (action) => {
     default:
       throw new Error(`unknown action type: ${action.type}`);
   }
+};
+
+/**
+ * WS-R8 (ADR-0013): SELinux's file-context rule for a folder and all below it, then applied. A rule already defined
+ * for the same spec (an earlier run whose restorecon failed) is changed; any other failure stops with its own message.
+ */
+const labelFolder = ({ path, seType }) => {
+  const spec = fcontextSpec(path);
+  const added = spawnSync("semanage", ["fcontext", "-a", "-t", seType, spec], { encoding: "utf8", cwd: "/", env: { PATH: SECURE_PATH, LANG: "C.UTF-8" } });
+  if (added.status !== 0) {
+    const why = `${added.stderr ?? ""}${added.error?.message ?? ""}`.trim();
+    if (!/already defined/i.test(why)) throw new Error(`semanage fcontext -a failed: ${why || `exit ${added.status}`}`);
+    run("semanage", ["fcontext", "-m", "-t", seType, spec]);
+  }
+  return run("restorecon", ["-R", path]);
 };
 
 /**
