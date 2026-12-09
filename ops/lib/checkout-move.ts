@@ -2,6 +2,7 @@
 // LAY-R8, LAY-Q5, LAY-S5c, LAY-D17…D20): the checkouts named with --checkout <project>=<path> (the old layout doesn't
 // know where they are), each moved as the user (a rename, else a copy, its check and a rename), recorded right after,
 // then its worktrees' links rewritten (the nested ones, by the move) and repaired (the others, by git worktree repair).
+import { dirname, isAbsolute, resolve } from "node:path";
 import { checkoutPath, movedFromRecord, splitFolders, workspacePaths } from "./layout.mjs";
 import { copySpaceStops, moveDone, NOT_SPLIT, planTreeMove } from "./move-workspace-plan.mjs";
 import { fromStops, isPlainAbsolute, parseRecord, recordStops, recordText, withMoved } from "./moved-record.ts";
@@ -10,14 +11,16 @@ import type { MoveRecord } from "./moved-record.ts";
 type Config = { root: string; layout?: string; hostName?: string; projects: Array<{ name: string }> };
 type Action = Record<string, unknown>;
 type Plan = { stops: string[]; actions: Action[]; notes: string[] };
-type Observed = { exists?: boolean; kind?: string; git?: string; dev?: number; bytes?: number; unreadable?: boolean };
+/** real: the folder's real path (realpath); git: main, linked (a worktree), submodule, separate (--separate-git-dir) or none; foreign: an entry not the user's. */
+type Observed = { exists?: boolean; kind?: string; git?: string; dev?: number; bytes?: number; unreadable?: boolean; real?: string; foreign?: string | null };
 /**
  * A worktree of the checkout, as read from the checkout's .git/worktrees/<id>/: its path (as recorded; a nested one
  * may still name the old place), whether it is there, whether its .git file can be rewritten, its uncommitted changes
  * (true, false, "unknown"), whether it is locked; points: the checkout its .git file names; backlink: the path the
  * checkout's record of it names.
  */
-type Worktree = { id: string; path: string; exists: boolean; writable: boolean; locked?: boolean; dirty: boolean | "unknown"; points: string | null; backlink?: string };
+export type Worktree = { id: string; path: string | null; emptyRecord?: boolean; exists: boolean; writable: boolean; locked?: boolean; dirty: boolean | "unknown"; points: string | null; backlink?: string };
+type ConfigPath = { key: string; value: string; file?: string };
 /** One checkout's facts: move-workspace's move facts (source with git: main/linked/none), the workspace and its worktrees/ folder, the worktrees, the local config's paths under the old place. */
 type CheckoutFacts = Record<string, unknown> & {
   source?: Observed;
@@ -25,12 +28,38 @@ type CheckoutFacts = Record<string, unknown> & {
   workspace?: Observed;
   worktreesFolder?: Observed;
   worktrees?: Worktree[];
-  configPaths?: Array<{ key: string; value: string }>;
+  configPaths?: ConfigPath[];
 };
 type Facts = { from?: string; record?: string | null; checkouts: Record<string, string>; observed: Record<string, CheckoutFacts | undefined> };
 
 const empty = (): Plan => ({ stops: [], actions: [], notes: [] });
 const within = (path: string, dir: string): boolean => path === dir || path.startsWith(`${dir}/`);
+
+/**
+ * Review of LAY-S5c (B2): the worktree a checkout's record (.git/worktrees/<id>/gitdir) names, absolute or relative to
+ * the record's own folder (git >= 2.48, worktree.useRelativePaths); null when the record is empty.
+ */
+export const worktreeOfRecord = (recordDir: string, text: string): string | null => {
+  const named = text.trim();
+  return named ? dirname(isAbsolute(named) ? named : resolve(recordDir, named)) : null;
+};
+
+/** Review of LAY-S5c (B2): the checkout a worktree's .git file names (gitdir: <checkout>/.git/worktrees/<id>, absolute or relative to the worktree), or null. */
+export const checkoutOfLink = (worktree: string, id: string, text: string): string | null => {
+  const named = text.match(/^gitdir: (.+)$/m)?.[1].trim();
+  if (!named) return null;
+  const gitdir = isAbsolute(named) ? resolve(named) : resolve(worktree, named);
+  const suffix = `/.git/worktrees/${id}`;
+  return gitdir.endsWith(suffix) ? gitdir.slice(0, -suffix.length) : null;
+};
+
+/** Review m5, review of LAY-S5c (minor): the config entries naming the old place: in their value, or in their key (includeIf.gitdir:<old>/). */
+export const configPathsUnder = (listing: string, old: string, file: string): ConfigPath[] =>
+  listing
+    .split("\n")
+    .filter((line) => line.includes("="))
+    .map((line) => ({ key: line.slice(0, line.indexOf("=")), value: line.slice(line.indexOf("=") + 1), file }))
+    .filter(({ key, value }) => value === old || value.includes(`${old}/`) || key.includes(`${old}/`));
 
 /** LAY-D17: --checkout <project>=<path>, by project (the first given wins: checkoutArgStops refuses a second). */
 export const parseCheckoutArgs = (args: string[]): Record<string, string> =>
@@ -45,6 +74,7 @@ export const checkoutArgStops = (config: Config, args: string[]): string[] => {
   const declared = config.projects.map((project) => project.name);
   const projects = splitFolders(config.root).projects;
   const seen = new Set<string>();
+  const given: string[] = [];
   return args.flatMap((arg) => {
     const at = arg.indexOf("=");
     if (at <= 0) return [`--checkout ${arg}: give <project>=<path>`];
@@ -56,6 +86,10 @@ export const checkoutArgStops = (config: Config, args: string[]): string[] => {
     if (!isPlainAbsolute(path)) return [`--checkout ${project}=${path}: a plain absolute path is needed (no empty, . or .. segments, not /)`];
     if (path === checkoutPath(config, project)) return [`--checkout ${project}=${path} is already in place: drop --checkout ${project}`];
     if (within(path, projects) || within(projects, path)) return [`--checkout ${project}=${path} overlaps ${projects}, where the checkouts go: give the checkout's old place`];
+    // Review of LAY-S5c (S4): one checkout can't be moved twice, nor one inside another.
+    const overlap = given.find((other) => within(path, other.slice(other.indexOf("=") + 1)) || within(other.slice(other.indexOf("=") + 1), path));
+    given.push(arg);
+    if (overlap) return [`--checkout ${arg} overlaps --checkout ${overlap}: give each checkout's own folder, none inside another`];
     return [];
   });
 };
@@ -69,8 +103,16 @@ const userFolder = (path: string, observed: Observed | undefined): Plan => {
 /** A worktree's place once moved: a nested one (under the old place) under the target, the others where they are. */
 const placeOf = (path: string, old: string, target: string): string => (within(path, old) ? `${target}${path.slice(old.length)}` : path);
 
+const SOURCE_KINDS: Record<string, (old: string) => string> = {
+  linked: (old) => `${old} is a linked worktree, not the main checkout: give the main checkout (git rev-parse --git-common-dir in it names its .git)`,
+  submodule: (old) => `${old} is a submodule's checkout (its repository is in its superproject's .git/modules/): give the superproject's checkout, or move it by hand`,
+  separate: (old) => `${old} keeps its repository elsewhere (--separate-git-dir): its .git file names it: move it by hand (git worktree repair, then)`,
+  none: (old) => `${old} is not a git checkout (no .git folder): give the main checkout`,
+};
+
 /** LAY-D19: why the repair would break a worktree: missing, or its .git file can't be rewritten; its changes named. */
 const worktreeStops = (project: string, worktree: Worktree): string[] => {
+  if (worktree.emptyRecord) return [`worktree ${worktree.id} of ${project}: its record .git/worktrees/${worktree.id}/gitdir is empty: git can't find it, so the repair would leave it: repair it by hand (git worktree repair <its path>) or git worktree prune, then run again`];
   const changes = worktree.dirty === true ? ", which has uncommitted changes," : "";
   if (!worktree.exists) {
     const unlock = worktree.locked ? `git worktree unlock ${worktree.path}, then ` : "";
@@ -92,19 +134,23 @@ const planOne = (config: Config, project: string, old: string, facts: CheckoutFa
   const source = facts.source ?? { exists: false };
   const targetFacts = facts.target ?? { exists: false };
   const early = [...folders.flatMap((plan) => plan.stops)];
-  if (source.exists && !targetFacts.exists && source.kind === "dir" && source.git !== "main") {
-    early.push(source.git === "linked" ? `${old} is a linked worktree, not the main checkout: give the main checkout (git rev-parse --git-common-dir in it names its .git)` : `${old} is not a git checkout (no .git folder): give the main checkout`);
-  }
+  // Review of LAY-S5c (B1): git records real paths: through a link, a nested worktree wouldn't be seen as nested.
+  if (source.exists && source.real !== undefined && source.real !== old) early.push(`${old} is reached through a link: give the real path: ${source.real}`);
+  if (source.exists && !targetFacts.exists && source.kind === "dir" && source.git !== "main") early.push((SOURCE_KINDS[source.git ?? "none"] ?? SOURCE_KINDS.none)(old));
   if (early.length) return { ...empty(), stops: early, done: null };
   const tree = planTreeMove({ from: old, to: target, git: true, keep: null }, { ...facts, source, target: targetFacts }, { recorded }) as Plan;
   if (tree.stops.length) return { ...tree, done: null };
   const moving = tree.actions.length > 0;
   const done = moving || moveDone({ to: target }, { ...facts, source, target: targetFacts }, recorded);
   if (!done) return { ...tree, done: null };
-  const worktrees = (facts.worktrees ?? []).map((worktree) => ({ ...worktree, place: placeOf(worktree.path, old, target), nested: within(worktree.path, old) || within(worktree.path, target) }));
+  const lost = (facts.worktrees ?? []).filter((worktree) => worktree.emptyRecord || worktree.path === null);
+  const worktrees = (facts.worktrees ?? [])
+    .filter((worktree) => !lost.includes(worktree))
+    .map((worktree) => ({ ...worktree, path: worktree.path as string, place: placeOf(worktree.path as string, old, target), nested: within(worktree.path as string, old) || within(worktree.path as string, target) }));
   const relink = worktrees.filter((worktree) => worktree.nested && (moving || worktree.points !== target || (worktree.backlink !== undefined && worktree.backlink !== worktree.place)));
   const repair = worktrees.filter((worktree) => !worktree.nested && (moving || worktree.points !== target));
-  const involved = moving ? worktrees : [...relink, ...repair];
+  // Review of LAY-S5c (minor): a worktree with an empty record stops whenever the move or the repair runs.
+  const involved = [...(moving || relink.length || repair.length ? lost : []), ...(moving ? worktrees : [...relink, ...repair])];
   const stops = involved.flatMap((worktree) => worktreeStops(project, worktree));
   if (stops.length) return { ...empty(), stops, notes: tree.notes, done: null };
   const copied = tree.actions.some((action) => action.type === "copyTree");
@@ -121,7 +167,11 @@ const planOne = (config: Config, project: string, old: string, facts: CheckoutFa
       ...(copied ? [`don't work in ${old}: commits made there won't be in ${target}; its records still name your worktrees (don't run git worktree commands in it); rm -rf ${old} once you have checked ${target}`] : []),
       ...(moving ? [`Editors and shells open in ${old} still point there: reopen them in ${target}`] : []),
       ...(moving ? worktrees.filter((worktree) => !worktree.nested).map((worktree) => `${worktree.path} stays where it is (repaired): git worktree move ${worktree.path} ${ws.worktrees}/${worktree.path.slice(worktree.path.lastIndexOf("/") + 1)} to have it with the others`) : []),
-      ...(facts.configPaths ?? []).map(({ key, value }) => `${key} names ${value}, under the old place: change it (git config ${key} …) once moved`),
+      ...(facts.configPaths ?? []).map(({ key, value, file }) =>
+        key.includes(`${old}/`)
+          ? `${key} names the old place in its key: rename it once moved (git config${file === "config.worktree" ? " --worktree" : ""} --rename-section, or edit .git/${file ?? "config"})`
+          : `${key} names ${value}, under the old place: change it (git config${file === "config.worktree" ? " --worktree" : ""} ${key} …) once moved`,
+      ),
     ],
     done: target,
   };

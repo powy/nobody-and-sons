@@ -108,7 +108,7 @@ export const describeAction = (action) => {
     case "relinkWorktrees":
       return `point ${action.worktrees.map((worktree) => worktree.path).join(", ")} and ${action.checkout}'s records of ${action.worktrees.length > 1 ? "them" : "it"} at each other (worktrees inside the moved checkout; git worktree repair, run from a copy, would rewrite the old copy's)`;
     case "repairWorktrees":
-      return `git worktree repair in ${action.checkout}${action.paths.length ? ` (${action.paths.join(", ")})` : ""}: the worktrees find the checkout at its new place`;
+      return `git worktree repair in ${action.checkout}: the worktrees it records${action.paths.length ? ` (${action.paths.join(", ")})` : ""} find it at its new place`;
     case "makeUserDir":
       return `create folder ${action.path} (yours, ${action.mode.toString(8)})`;
     case "writeUserFile":

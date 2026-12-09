@@ -38,7 +38,9 @@ const KEEP = { mailbox: "the pushed branches", logs: "the raw logs" };
  * recorded: the targets the move's record lists as moved; walk: {target, source} the roots the actions walk from
  * (LAY-R3), none for the user's own folders; staging: where a copy is made and checked before its rename (default
  * <target>.nbs-new, the user's own folder; root's <root>/.nbs-move/<project>-<what> for a move into exchange/, LAY-D10);
- * asRoot: the folders are root's or factory's (the messages say sudo).
+ * asRoot: the folders are root's or factory's (the messages say sudo); without, the user's own move (review of LAY-S5c,
+ *   S3): a folder it can't read is to fix (its owner) or remove, never to run with sudo; a copy stops on an entry not the
+ *   user's (facts.source.foreign: cp -a as the user can't keep its owner).
  * @param {{from: string, to: string, git: boolean, keep: string|null}} move
  * @param {object} facts
  * @param {{recorded?: string[], walk?: {target?: string, source?: string}, staging?: string, asRoot?: boolean}} [options]
@@ -48,22 +50,25 @@ export const planTreeMove = ({ from, to, git, keep }, facts, { recorded = [], wa
   const sourced = (action, sourceRoot) => ({ ...action, ...(sourceRoot ? { sourceWalkFrom: sourceRoot } : {}) });
   const walked = (action, sourceRoot) => ({ ...sourced(action, sourceRoot), ...(walk.target ? { walkFrom: walk.target } : {}) });
   // Re-review of LAY-S5a (3): a staged copy the user can't see is unknown, never a leftover (the real run is root's).
-  const unseen = facts.leftover === "unreadable" ? [`${staging} cannot be checked without root: the real run (sudo) stops if an interrupted copy is left there`] : [];
+  const unreadByYou = (path) => `${path} can't be read by you: fix its owner (sudo chown -R "$(id -un)" ${path}) or remove it, then run again`;
+  const unseen = facts.leftover !== "unreadable" ? [] : asRoot ? [`${staging} cannot be checked without root: the real run (sudo) stops if an interrupted copy is left there`] : [unreadByYou(staging)];
+  if (!asRoot && unseen.length) return { ...emptyPlan(), stops: unseen };
   if (facts.leftover === true) return { ...emptyPlan(), stops: [`${staging} is left from an interrupted copy: remove it (${sudo}rm -rf ${staging}), then run again`] };
-  const unread = [[from, facts.source], [to, facts.target]].filter(([, observed]) => observed.unreadable).map(([path]) => `${path} cannot be checked without root: run with sudo`);
+  const unread = [[from, facts.source], [to, facts.target]].filter(([, observed]) => observed.unreadable).map(([path]) => (asRoot ? `${path} cannot be checked without root: run with sudo` : unreadByYou(path)));
   if (unread.length) return { ...emptyPlan(), stops: unread };
   if (!facts.source.exists) return facts.target.exists ? emptyPlan() : { ...emptyPlan(), notes: [`${from} doesn't exist: nothing to move`] };
   if (facts.source.kind !== "dir") return { ...emptyPlan(), stops: [`${from} is not a folder (a link?): move it by hand`] };
   if (facts.target.exists && facts.target.kind !== "dir") return { ...emptyPlan(), stops: [`${to} is not a folder (a link?): move it away by hand, then run again`] };
   // LAY-D9: a finished move, recorded: the target may have changed since (pushes, the hourly pass, the interface).
   if (facts.target.exists && recorded.includes(to)) return { ...emptyPlan(), notes: [`${to}: already moved: the old copy left at ${from}`] };
-  if (facts.target.exists && facts.matches === "unknown") return { ...emptyPlan(), stops: [`${to} can't be compared with ${from} without root: run with sudo`] };
+  if (facts.target.exists && facts.matches === "unknown") return { ...emptyPlan(), stops: [asRoot ? `${to} can't be compared with ${from} without root: run with sudo` : `${to} can't be compared with ${from}: part of one can't be read by you: fix its owner (sudo chown -R "$(id -un)" …) or remove it, then run again`] };
   if (facts.target.exists) {
     return facts.matches
       ? { ...emptyPlan(), notes: [`${to} already matches ${from}: ${from} is left, remove it yourself once you no longer need it`] }
       : { ...emptyPlan(), stops: [`${to} exists with other content and is not recorded as moved: move its files aside (not ${from}${keep ? `: ${keep}` : ""}), then run again${asRoot ? " (factory's folder: with sudo)" : ""}`] };
   }
   if (facts.source.dev === facts.targetDev) return { ...emptyPlan(), actions: [walked({ type: "renamePath", from, to }, walk.source)] };
+  if (!asRoot && facts.source.foreign) return { ...emptyPlan(), stops: [`${facts.source.foreign} is not yours: a copy made by you can't keep its owner (another filesystem: ${from} is copied, not renamed): fix its owner (sudo chown -R "$(id -un)" ${from}) or move ${from} by hand, then run again`] };
   // LAY-D10: the staged copy is renamed into place: on the target's filesystem.
   const stagingFolder = staging.slice(0, staging.lastIndexOf("/"));
   if (facts.stagingDev !== undefined && facts.stagingDev !== facts.targetDev) return { ...emptyPlan(), stops: [`${stagingFolder} is on another filesystem than ${to.slice(0, to.lastIndexOf("/"))}: the copy is staged there, then renamed into place; mount them together, then run again`] };

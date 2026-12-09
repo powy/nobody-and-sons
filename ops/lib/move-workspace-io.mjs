@@ -110,24 +110,34 @@ export const observeMoves = (config, project, { fsck = isRoot() ? fsckAsFactory 
 /**
  * WS-R10, LAY-R8: one move's facts for planTreeMove, from lstat (never following the move's own paths).
  * @param {{from: string, to: string, git: boolean}} move
- * @param {{fsck: ((gitDir: string) => void) | null, staging?: string}} options staging: where the copy is staged (LAY-D10;
- *   <target>.nbs-new by default)
+ * @param {{fsck: ((gitDir: string) => void) | null, staging?: string, owner?: number}} options staging: where the copy is
+ *   staged (LAY-D10; <target>.nbs-new by default); owner: the user's uid, for the user's own moves (review of LAY-S5c,
+ *   S3): a copy across filesystems names the first entry not theirs (source.foreign), which cp -a can't keep
  */
-export const observeMove = ({ from, to, git }, { fsck, staging = `${to}${IN_PROGRESS}` }) => {
+export const observeMove = ({ from, to, git }, { fsck, staging = `${to}${IN_PROGRESS}`, owner }) => {
   const source = lstatOrNull(from);
   const target = lstatOrNull(to);
   const isDir = (stat) => stat && stat !== UNREADABLE && stat.isDirectory();
   const both = isDir(source) && isDir(target);
+  const targetDev = deviceOf(dirname(to));
+  const sourceFacts = observeSource(from, source);
+  const copied = owner !== undefined && sourceFacts.exists && sourceFacts.kind === "dir" && sourceFacts.dev !== targetDev;
   return {
-    source: observeSource(from, source),
+    source: copied ? { ...sourceFacts, foreign: foreignEntry(from, owner) } : sourceFacts,
     target: observed(target),
-    targetDev: deviceOf(dirname(to)),
+    targetDev,
     targetFree: freeBytes(dirname(to)),
     // Re-review of LAY-S5a (3): unseen (a dry run as the user, root's 700 folder) is not a leftover.
     leftover: stagedState(lstatOrNull(staging)),
     stagingDev: deviceOf(dirname(staging)),
     matches: both ? passes(from, to, git, fsck) : null,
   };
+};
+
+/** The first entry of a tree not owned by uid (its path), or null. */
+const foreignEntry = (root, uid) => {
+  const entry = walkTree(root).find((found) => found.uid !== uid);
+  return entry ? (entry.rel === "." ? root : join(root, entry.rel)) : null;
 };
 
 /** A staged copy's state: true when there, false when not, "unreadable" when it can't be seen. */
