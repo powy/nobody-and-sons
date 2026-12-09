@@ -12,7 +12,7 @@ import { parseArgs } from "node:util";
 import { findProject, hasMainRef, planAddProject } from "./lib/add-project-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { applyPlan, isRoot, observePath, readAccounts, readFileText, run } from "./lib/host.mjs";
-import { INSTANCE_RECORD, instanceFolder, oldLayoutNote, projectPaths, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
+import { INSTANCE_RECORD, factoryPaths, instanceFolder, oldLayoutNote, projectPaths, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { parseGitConfigList } from "./lib/system-files.mjs";
 import { parentsOf } from "./lib/workspace-check.mjs";
@@ -65,6 +65,7 @@ const observeProject = (config, projectName) => {
   const pathsToObserve = [
     ...new Set([
       config.root,
+      ...(usesWorkspaces(config) ? [factoryPaths(config).state] : []),
       paths.mailbox,
       `${paths.mailbox}/config`,
       `${paths.mailbox}/hooks`,

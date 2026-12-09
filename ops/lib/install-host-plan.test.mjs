@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { NODE_BASE_DESIRED, hostPaths, nodeReleasePaths, planInstallHost, requiredCommands } from "./install-host-plan.mjs";
+import { NODE_BASE_DESIRED, hostPaths, managedPaths, nodeReleasePaths, planInstallHost, requiredCommands } from "./install-host-plan.mjs";
 import { SSH_SOCKET_DROPIN, gateCommandFiles, sshdConfig } from "./vm-access-plan.mjs";
 
 const GATE_SOURCE = "#!/usr/bin/env node\n// gate\n";
@@ -254,6 +254,40 @@ test("WS-D13 (review): with workspaces.root and no pool yet, install-host define
   const plan = planInstallHost(moved, { ...installed(), libvirtPool: missing });
   assert.equal(plan.actions.some((action) => ["definePool", "startPool", "autostartPool"].includes(action.type)), false);
   assert.match(plan.notes.join("\n"), /nbs.*nobody-and-sons-instance\/images/);
-  assert.deepEqual(planInstallHost({ ...moved, libvirtPool: "scald" }, installed()).actions, [], "an existing pool the host names is kept as before");
+  assert.deepEqual(planInstallHost({ ...moved, libvirtPool: "scald" }, installed()).actions.filter((action) => /Pool$/.test(action.type)), [], "an existing pool the host names is kept as before");
   assert.ok(types(planInstallHost({ ...config, libvirtPool: "nbs" }, { ...installed(), libvirtPool: missing })).includes("definePool"), "without the setting, as before");
+});
+
+test("WS-R5, WS-S3b: with the setting, install-host makes the factory's state folder (factory, 750) and its index, never paths.root, archive/ or index/", () => {
+  const moved = { ...config, workspacesRoot: "/home/me/work" };
+  const plan = planInstallHost(moved, fresh());
+  const made = plan.actions.filter((action) => action.type === "createDir").map((action) => [action.path, action.owner, action.group, action.mode]);
+  assert.deepEqual(made.filter(([path]) => path.startsWith("/var/lib/factory/state")), [
+    ["/var/lib/factory/state", "factory", "factory", 0o750],
+    ["/var/lib/factory/state/index", "factory", "factory", 0o750],
+  ]);
+  assert.equal(plan.actions.some((action) => typeof action.path === "string" && action.path.startsWith(config.root)), false);
+  // Facts that make today's paths.root check stop (its parent missing): with the setting, nothing stops.
+  const noRoot = { ...fresh(), paths: {} };
+  assert.ok(planInstallHost(config, noRoot).stops.some((stop) => stop.includes("paths.root")), "without the setting it stops");
+  assert.equal(planInstallHost(moved, noRoot).stops.some((stop) => stop.includes("paths.root")), false, "paths.root is not checked with the setting");
+  assert.deepEqual(planInstallHost(config, fresh()).actions.filter((action) => action.path?.startsWith?.("/var/lib/factory/state")), [], "without the setting, as before");
+});
+
+test("WS-R5, WS-S3b: with the setting, a second run finds the state folders and plans nothing for them", () => {
+  const moved = { ...config, workspacesRoot: "/home/me/work" };
+  const state = { exists: true, kind: "dir", owner: "factory", group: "factory", mode: 0o750 };
+  const facts = installed();
+  const paths = { ...facts.paths, "/var/lib/factory/state": state, "/var/lib/factory/state/index": state };
+  for (const path of Object.keys(paths)) if (path.startsWith(config.root)) delete paths[path];
+  const plan = planInstallHost(moved, { ...facts, paths });
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(plan.actions.filter((action) => action.type === "createDir" || action.type === "fixOwnerMode"), []);
+});
+
+test("WS-R5, WS-S3b review: a paths.root that is a prefix of the factory's home (as text) never drops the home from install-host's list", () => {
+  for (const root of ["/var/lib", "/var/lib/fac"]) {
+    const paths = managedPaths({ ...config, root, workspacesRoot: "/home/me/work" }).map((desired) => desired.path);
+    for (const kept of ["/var/lib/factory", "/var/lib/factory/.ssh", "/var/lib/factory/.ssh/authorized_keys"]) assert.ok(paths.includes(kept), `${root}: ${kept}`);
+  }
 });

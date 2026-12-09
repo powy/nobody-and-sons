@@ -94,15 +94,16 @@ One workspace per project, next to the running factory ([ADR-0010](adr/0010-per-
   nobody-and-sons-instance/                the factory running on this machine (the user's)
     sources/                               the engine as root runs it: main only
     data/                                  private instance repo: host settings, archive of readable files
+    images/                                the instance's libvirt pool (nbs): base images and every VM's disk, seed and keys
   nobody-and-sons-ws/                      developing the factory: a workspace like the others
   <project>-ws/                            the user's
     <project>/                             the user's checkout
     worktrees/                             local work by the user or an agent the user runs
     development-buffer.git/                the mailbox: bare repo the VMs push to (factory; no remotes)
     development-logs/                      pulled from the VM (factory): pre-PR reports, director state, raw logs
-    <project>-vm-development/              the VM's overlay disk, its own libvirt pool
 ```
 
+- The factory's own state (the hourly lock, `index/to-review.md`) lives in `/var/lib/factory/state/` (`factory`, 750; the user reads it through group `factory`), outside every workspace and never the top of `factory`'s home ([ADR-0014](adr/0014-factory-state-folder.md)). One libvirt pool for the instance, `nbs` by default, or a pool the host names (WS-D13).
 - What gets merged lives in Git (code, specs, ADRs, kit reports when they add something). The pre-PR report and raw logs live in the archive.
 - Hourly service on the host (`factory` account): rsync from the VMs without deletion, ccusage, index. Lock file; an unreachable VM is skipped. The backup push `--all --tags` to `<project>-nbs-backup` (never `--mirror`) runs with the meeting job, under the user's account, from a bundle of the mailbox that `factory` writes on demand ([ADR-0015](adr/0015-factory-holds-no-github-credential.md), proposed).
 - The installation's own data lives in one private **instance repo** (`data/`, `nobody-and-sons-data` on GitHub), written only by the user ([ADR-0006](adr/0006-instance-repo.md)): the host settings and the readable archive (director state, reports, `to-review.md`). A job running as the user copies them in and pushes; `factory` has no access to it.
