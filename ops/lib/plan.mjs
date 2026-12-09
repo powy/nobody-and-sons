@@ -60,10 +60,19 @@ export const planRootTextFile = (path, content, observedText) => {
 // A long list (the first prune of months of run logs) shows its first names and its last; the report has them all.
 const namesShown = (names) => (names.length <= 6 ? names.join(", ") : `${names.slice(0, 3).join(", ")}, … ${names.length - 4} more …, ${names.at(-1)}`);
 
+// What each SELinux label is for, in labelFolder's line.
+const LABEL_PURPOSE = { virt_image_t: "for VM disks ", ssh_home_t: "for sshd (factory's keys) " };
+
 export const describeAction = (action) => {
   switch (action.type) {
     case "installPackages":
       return action.manager === "dnf" ? `install with dnf: ${action.packages.join(" ")}` : `install with apt-get (after apt-get update): ${action.packages.join(" ")}`;
+    case "enableUnits":
+      return `enable and start ${action.units.join(" ")}`;
+    case "tryRestartUnits":
+      return `restart ${action.units.join(" ")} if running (they read the new configuration)`;
+    case "startNetwork":
+      return `start libvirt's network ${action.name} (libvirt autostarts it only at the daemon's first start of a boot)`;
     case "installNode":
       return `download Node ${action.version} (${action.platform}) from nodejs.org, check its SHA-256, unpack into ${action.target}`;
     case "pointLink":
@@ -81,7 +90,7 @@ export const describeAction = (action) => {
     case "checkCopy":
       return `check ${action.to} against ${action.from} (kinds, sizes, owners, modes${action.git ? "; git fsck as factory" : ""})`;
     case "labelFolder":
-      return `label ${action.path} for VM disks (SELinux): semanage fcontext -a -t ${action.seType} '${fcontextSpec(action.path)}'; restorecon -R ${action.path}`;
+      return `label ${action.path} ${LABEL_PURPOSE[action.seType] ?? ""}(SELinux): semanage fcontext -a -t ${action.seType} '${fcontextSpec(action.path)}'; restorecon -R ${action.path}`;
     case "definePool":
       return `define libvirt pool ${action.name}: virsh pool-define-as ${action.name} dir --target ${action.target}`;
     case "startPool":
@@ -149,7 +158,11 @@ export const describeAction = (action) => {
     case "restartUnit":
       return `load the rules now, in one transaction: systemctl reload-or-restart ${action.unit}`;
     case "checkSshdConfig":
-      return "check the SSH server's whole config before applying it: sshd -t";
+      return action.expect
+        ? `make sshd's missing host keys (ssh-keygen -A), check the SSH server's whole config before applying it (sshd -t), and that sshd reads ListenAddress ${action.expect.listenAddress} and AllowUsers ${action.expect.user} (sshd -T)`
+        : "check the SSH server's whole config before applying it: sshd -t";
+    case "restartService":
+      return `apply the new SSH settings: systemctl enable ${action.unit}, then systemctl restart ${action.unit}`;
     case "restartSocket":
       return `apply the new SSH settings: systemctl stop ${action.service} (a running sshd keeps its old ones), then systemctl restart ${action.unit}`;
     case "stopUnit":
@@ -176,6 +189,10 @@ export const describeAction = (action) => {
       return `copy the project kit ${action.from} to ${action.name}:${action.to}`;
     case "installKit":
       return `install the project kit into ${action.dir} in ${action.name} (never overwrites a file)`;
+    case "copyAgentKit":
+      return `copy the factory's agent kit ${action.from} to ${action.name}:${action.to}`;
+    case "bringAgentKit":
+      return `bring ${action.name} to the agent kit in ${action.dir} (install.mjs --vm for Claude Code and Codex, old files kept as .bak-<stamp>), unless the director runs (tmux session ${action.session})`;
     case "testHostPackages":
       return `install in ${action.name}, as root with apt-get (after apt-get update): ${action.packages.join(" ")}`;
     case "testHostGroup":
@@ -194,8 +211,6 @@ export const describeAction = (action) => {
       return `write Claude's managed settings ${action.path} in ${action.name} (root, 644): no permission prompts, unattended`;
     case "trustFolders":
       return `trust ${action.folders.join(" and ")} in advance in ${action.path} in ${action.name}, as agent (no folder-trust prompt, VM-R15)`;
-    case "removeBlockReads":
-      return `remove the read restriction (blockReadsOutsideWorkingDirectories) from ${action.path} in ${action.name}, as agent`;
     case "installLogServe":
       return `install the log copy's read-only command ${action.path} and its rsync settings ${action.configPath} in ${action.name} (root)`;
     case "authorizeLogKeys":

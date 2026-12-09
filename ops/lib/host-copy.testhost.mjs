@@ -28,9 +28,9 @@ import { AUTHORIZED_KEYS, ENGINE_LINK, FACTORY, NODE_BIN, OPT_BASE, VM_KEYS_DIR,
 import { logKeyPaths, logKeySshArgs } from "./vm-log-key-plan.mjs";
 import { LIBVIRT_URI, domainAddress } from "./libvirt.mjs";
 import { vmName, vmSshOptions } from "./vm-content.mjs";
-import { INNER_NETWORK, SSH_DROPIN_FILE, SSH_SOCKET_DROPIN_FILE, sshDropinContent, sshSocketDropinContent } from "./provision-vm-plan.mjs";
+import { INNER_NETWORK, SSH_DROPIN_FILE, SSH_SOCKET_DROPIN_FILE, shellQuote, sshDropinContent, sshSocketDropinContent } from "./provision-vm-plan.mjs";
 import { MANAGED_SETTINGS } from "./base-image-content.mjs";
-import { GUARD_CHECK_COMMAND } from "./vm-claude-settings.mjs";
+import { GUARD_CHECK_COMMAND, GUARD_SAMPLE_COMMAND } from "./vm-claude-settings.mjs";
 import { defaultGoals } from "./director-goals.mjs";
 import { requireTestHost } from "./testhost-guard.mjs";
 
@@ -318,7 +318,10 @@ step("HOST-R14: libvirt-pool defines, starts and autostarts a missing pool in it
   }
 });
 
-step("DEV-D9: the copy's dotfiles source is a git repo holding the dev VM's chezmoi files, committed", () => {
+step("DEV-D9: the copy's dotfiles source is a git repo holding the dev VM's chezmoi files, committed", (t) => {
+  // Unused since AGC-S3: the image no longer reads the dotfiles (AGC-R7); the step stays until AGC-Q7 removes the key,
+  // and a dev VM made from an AGC-S3 image has no chezmoi folder to copy.
+  if (!existsSync(CHEZMOI_DIR)) return t.skip("no chezmoi folder in this VM: unused since AGC-S3");
   assert.ok(config.dotfilesSource, "the copy's host file names no dotfiles.source");
   const source = resolve(config.dotfilesSource);
   // Its content is replaced below: never anywhere but the copy's own folder, links resolved.
@@ -349,6 +352,7 @@ const IMAGE_SOURCES = [
   "ops/lib/libvirt.mjs",
   "ops/lib/vm-claude-settings.mjs",
   "config/defaults.json",
+  "ops/lib/config.mjs",
   `config/hosts/${HOST_NAME}.json`,
   "skills/director",
 ];
@@ -356,9 +360,9 @@ const imageUpToDate = (image) => {
   if (image === null) return false;
   const manifest = JSON.parse(readFileSync(join(poolPath, image.replace(/\.qcow2$/, ".json")), "utf8"));
   const commit = manifest.repo?.commit;
-  // Commit to commit: what the image records (IMG-R14), against HEAD; and the dotfiles' commit (DEV-D9).
-  const dotfiles = spawnSync("git", ["rev-parse", "HEAD"], { cwd: config.dotfilesSource, encoding: "utf8" }).stdout.trim();
-  return Boolean(commit) && manifest.dotfiles?.commit === dotfiles && spawnSync("git", ["diff", "--quiet", commit, "HEAD", "--", ...IMAGE_SOURCES], { cwd: REPO }).status === 0;
+  // Commit to commit: what the image records (IMG-R14), against HEAD; and the kit tree's digest (AGC-R7).
+  const kitTree = spawnSync("git", ["rev-parse", "HEAD:kit/agent-setup"], { cwd: REPO, encoding: "utf8" }).stdout.trim();
+  return Boolean(commit) && manifest.kit?.tree === kitTree && spawnSync("git", ["diff", "--quiet", commit, "HEAD", "--", ...IMAGE_SOURCES], { cwd: REPO }).status === 0;
 };
 
 // PRN-R4: the copy's pool follows the same keep rule as a real host, so it never fills up (the 2026-12-06 full disk).
@@ -447,6 +451,39 @@ step("VM-R16: create-vm wrote the test VM's SSH entry and the include (in the sc
   assert.equal(readFileSync(join(SCRATCH_SSH, "config"), "utf8"), config);
   assert.equal(readFileSync(join(SCRATCH_SSH, "config.d", vm), "utf8"), tampered);
   assert.equal(existsSync(REAL_SSH_CONFIG) ? readFileSync(REAL_SSH_CONFIG, "utf8") : null, realSshConfigBefore);
+});
+
+step("AGC-R7, R11, R5, R13: the test VM has the factory's tools on its login PATH, the kit installed with --vm, no dotfiles", () => {
+  // bash -lic: an agent's terminal, login and interactive (VM-R7's loginShell).
+  const login = (command) => inTestVm(`bash -lic ${JSON.stringify(command)}`);
+  const versions = login("claude --version && codex --version && mise --version && uv --version");
+  assert.equal(versions.status, 0, versions.stderr);
+  assert.match(versions.stdout, new RegExp(config.codex.version.replace(/\./g, "\\.")));
+  assert.match(versions.stdout, new RegExp(config.uv.version.replace(/\./g, "\\.")));
+  // No dotfiles state: chezmoi never ran.
+  assert.equal(inTestVm("test ! -e ~/.local/share/chezmoi && test ! -e ~/.config/chezmoi && ! command -v chezmoi").status, 0, "chezmoi state in the test VM");
+  // The kit is installed as the VM profile: a dry run of each tool plans nothing.
+  for (const tool of ["claude", "codex"]) {
+    const dryRun = login(`node /opt/nbs/kit/install.mjs --tool ${tool} --vm --dry-run`);
+    assert.match(dryRun.stdout, /^Nothing to do\.$/m, `${tool}: ${dryRun.stdout}${dryRun.stderr}`);
+  }
+  assert.match(inTestVm("cat ~/.agent-workflow/AGENTS.md").stdout, /You work unattended in a factory VM/);
+  // AGC-R5: no effort level forced anywhere.
+  assert.equal(login('test -z "${CLAUDE_CODE_EFFORT_LEVEL+set}" && ! grep -q CLAUDE_CODE_EFFORT_LEVEL /etc/claude-code/managed-settings.json ~/.claude/settings.json').status, 0, "CLAUDE_CODE_EFFORT_LEVEL is set");
+  // AGC-R13: the pinned Claude Code offers the flags the director passes.
+  const help = login("claude --help").stdout;
+  for (const flag of ["--model", "--effort"]) assert.ok(help.includes(flag), `claude --help: no ${flag}`);
+  // AGC-R11: a project's own runtime (VM-R7) is found through mise's shims, before the factory's Node; elsewhere the
+  // factory's Node answers (the kit's hooks run node from the PATH).
+  const pinned = "22.12.0";
+  assertRan(login(`mkdir -p ~/nbs-runtime-check && cd ~/nbs-runtime-check && printf '[tools]\\nnode = "${pinned}"\\n' > mise.toml && mise trust --quiet && mise install --quiet`), "a project's mise runtime");
+  assert.equal(login("cd ~/nbs-runtime-check && node --version").stdout.trim(), `v${pinned}`, "the project's Node");
+  assert.equal(login("cd ~ && node --version").stdout.trim(), `v${config.node.version}`, "the factory's Node elsewhere");
+  assertRan(inTestVm("rm -rf ~/nbs-runtime-check"), "clean up");
+  // AGC-D10, IMG-Q9: an agent commits without any -c: the image gave it an identity.
+  const commit = inTestVm("rm -rf /tmp/nbs-identity && git init -q /tmp/nbs-identity && cd /tmp/nbs-identity && git commit -q --allow-empty -m check && git log -1 --format=%ae && rm -rf /tmp/nbs-identity");
+  assert.equal(commit.status, 0, commit.stderr);
+  assert.equal(commit.stdout.trim(), config.gitIdentity?.email ?? "agent@nbs.invalid");
 });
 
 step("VM-R13: the test VM's interface carries clean-traffic: its own address reaches the host, a forged one doesn't", () => {
@@ -567,12 +604,11 @@ step("IMG-R15, VM-R11: the test VM has the factory's Claude settings; provision-
   const result = asUser("provision-vm", project.name);
   assert.match(result.stdout, /managed settings/i, result.stdout);
   assert.deepEqual(settings(), { managed: expected, blockReads: "0", owner: "agent" });
-  // The env-guard note appears exactly when the test VM's env-guard (from the copy's dotfiles) doesn't deny (IMG-D5).
-  const guard = inTestVm(GUARD_CHECK_COMMAND).stdout.trim();
-  assert.equal(/env-guard in nbs-\S+ answers/.test(result.stdout), guard !== "deny", `env-guard answers ${guard}`);
+  // AGC-R8: env-guard comes from the kit, which provision-vm brings: no env-guard note, and it denies unattended.
+  assert.doesNotMatch(result.stdout, /env-guard in nbs-\S+ answers/, result.stdout);
+  assert.equal(inTestVm(GUARD_CHECK_COMMAND).stdout.trim(), "deny");
   assert.equal(inTestVm("stat -c '%U %a' /etc/claude-code/managed-settings.json").stdout.trim(), "root 644");
-  // Done: a dry run plans nothing for them. Only its plan counts: the env-guard note (above) names the read
-  // restriction in its advice and stays as long as the copy's env-guard doesn't deny.
+  // Done: a dry run plans nothing for them (only its plan counts, not its notes).
   const dryRun = asUser("provision-vm", project.name, "--dry-run").stdout;
   const planned = dryRun.split(/^Notes:$/m)[0];
   assert.doesNotMatch(planned, /managed settings|read restriction/i, dryRun);
@@ -607,6 +643,68 @@ step("VM-R15: provision-vm trusted the checkout and the director's folder in the
   // IMG-R19: the base image trusts all of the agent's home, on top of provision-vm's marks.
   assert.equal(projects["/home/agent"]?.hasTrustDialogAccepted, true, "/home/agent from the base image");
   assert.equal(inTestVm("stat -c '%U %a' ~/.claude.json").stdout.trim(), "agent 600");
+});
+
+step("AGC-R8, AGC-D11: provision-vm brings the test VM to the kit: a hand change put back, never while the director runs; then nothing to plan", () => {
+  const settingsFile = "~/.claude/settings.json";
+  const hookCommands = () => Object.values(JSON.parse(inTestVm(`cat ${settingsFile}`).stdout).hooks).flat().flatMap((group) => group.hooks.map((hook) => hook.command));
+  const planned = () => {
+    const dryRun = asUser("provision-vm", project.name, "--dry-run");
+    assertRan(dryRun, "provision-vm --dry-run");
+    return dryRun.stdout.split(/^Notes:$/m)[0];
+  };
+  const session = `director-${project.name}`;
+  // The test VM's own tmux server, as agent (the director's): never this VM's, never kill-server.
+  const endSession = () => inTestVm(`tmux kill-session -t =${session} 2>/dev/null; true`);
+  // Brought to the kit by the provision-vm runs above: every hook runs the factory's Node (AGC-D11), nothing to plan.
+  for (const command of hookCommands()) assert.ok(command.startsWith('"/opt/nbs/node/bin/node" '), command);
+  assert.doesNotMatch(planned(), /agent kit/i);
+  // A hand change, as an older image or the dotfiles left it: the hooks run the PATH's Node.
+  const before = inTestVm(`sha256sum < ${settingsFile}`).stdout;
+  assertRan(inTestVm(`/opt/nbs/node/bin/node -e 'const fs=require("fs");const p=process.argv[1];const s=JSON.parse(fs.readFileSync(p,"utf8"));for(const g of Object.values(s.hooks).flat())for(const h of g.hooks)h.command=h.command.replace(/^"[^"]*" /,"node ");fs.writeFileSync(p,JSON.stringify(s,null,2)+"\\n")' ${settingsFile}`), "hand change");
+  const changed = inTestVm(`sha256sum < ${settingsFile}`).stdout;
+  assert.notEqual(changed, before, "the hand change changed the file");
+  const backups = () => inTestVm("ls ~/.claude").stdout.split("\n").filter((name) => name.startsWith("settings.json.bak-")).length;
+  const backupsBefore = backups();
+  assert.match(planned(), /agent kit/i);
+  // While the director's session exists, provision-vm changes no agent file and names what would change.
+  try {
+    assertRan(inTestVm(`tmux new-session -d -s ${session} sleep 600`), "a director session");
+    const refused = asUser("provision-vm", project.name);
+    assert.notEqual(refused.status, 0, refused.stdout);
+    // The step's own refusal (not the plan's note), and the dry run's listing.
+    assert.match(`${refused.stdout}${refused.stderr}`, /no agent file changed; what would change is listed above/, refused.stdout);
+    assert.match(refused.stdout, /it would change:[\s\S]*\.claude\/settings\.json/, "the file that would change");
+    assert.equal(inTestVm(`sha256sum < ${settingsFile}`).stdout, changed, "nothing changed while the director runs");
+  } finally {
+    endSession();
+  }
+  // Without it, the change is put back, the hand-changed file kept aside.
+  assertRan(asUser("provision-vm", project.name), "provision-vm");
+  for (const command of hookCommands()) assert.ok(command.startsWith('"/opt/nbs/node/bin/node" '), command);
+  assert.equal(backups(), backupsBefore + 1, "the hand-changed file kept aside");
+  assert.doesNotMatch(planned(), /agent kit/i, "a second run plans nothing");
+  // A config.json of the user's own (dotfiles copied by hand): it stays theirs, and the runs settle.
+  const ownConfig = '{ "sharedVenv": "~/my-venv" }';
+  assertRan(inTestVm(`printf '%s\\n' ${shellQuote(ownConfig)} > ~/.agent-workflow/config.json`), "own config.json");
+  assert.match(planned(), /agent kit/i);
+  assertRan(asUser("provision-vm", project.name), "provision-vm with an own config.json");
+  assert.equal(inTestVm("cat ~/.agent-workflow/config.json").stdout, `${ownConfig}\n`, "the user's config.json kept");
+  assert.doesNotMatch(planned(), /agent kit/i, "settled: a second run plans nothing");
+  assertRan(inTestVm("cp ~/.agent-workflow/config.agent-workflow-suggested.json ~/.agent-workflow/config.json && rm ~/.agent-workflow/config.agent-workflow-suggested.json"), "the kit's config.json back");
+  // AGC-D11: in a folder that pins another Node through mise, env-guard still runs, on the factory's Node, and denies.
+  const folder = "~/nbs-hook-node-check";
+  try {
+    assertRan(inTestVm(`bash -lic 'mkdir -p ${folder} && cd ${folder} && printf "[tools]\\nnode = \\"22.12.0\\"\\n" > mise.toml && mise trust --quiet && mise install --quiet'`), "a pinned Node");
+    const guardHook = JSON.parse(inTestVm(`cat ${settingsFile}`).stdout).hooks.PreToolUse.flatMap((group) => group.hooks).find((hook) => hook.command.includes("env-guard.mjs")).command;
+    const input = JSON.stringify({ tool_name: "Bash", tool_input: { command: GUARD_SAMPLE_COMMAND }, cwd: "/home/agent/nbs-hook-node-check" });
+    const answer = inTestVm(`cd ${folder} && printf '%s' ${shellQuote(input)} | AGENT_WORKFLOW_UNATTENDED=1 bash -lic ${shellQuote(guardHook)}`);
+    assertRan(answer, "env-guard in the pinned folder");
+    assert.notEqual(answer.stdout.trim(), "", "env-guard printed nothing");
+    assert.equal(JSON.parse(answer.stdout).hookSpecificOutput?.permissionDecision, "deny", answer.stdout);
+  } finally {
+    inTestVm(`rm -rf ${folder}`);
+  }
 });
 
 step("HRLY-R8, HRLY-D6: a key rotation never locks factory out: both keys during it, then only the new one", () => {

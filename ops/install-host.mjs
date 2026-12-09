@@ -14,24 +14,25 @@ import { hostname, userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
-import { parseNetworkAddress } from "./lib/create-vm-plan.mjs";
+import { TRAFFIC_FILTER, classifyFilterLookup, parseNetworkAddress } from "./lib/create-vm-plan.mjs";
+import { firewallLayout } from "./lib/firewall-plan.mjs";
 import { applyPlan, findCommand, isRoot, observeLink, observePath, readAccounts, readFileText } from "./lib/host.mjs";
 import { BUNDLE_SUDOERS, WRAPPERS, planBundleWrappers } from "./lib/bundle-wrappers.mjs";
 import { readInstanceRecord } from "./lib/instance-record-io.mjs";
 import { parentsOf } from "./lib/workspace-check.mjs";
 import { ENGINE_ROOT_FILES, engineDigest, engineFolder, isEngineFile } from "./lib/engine.mjs";
-import { hostProfile, hostProfileLine } from "./lib/host-facts.mjs";
+import { hostProfile, hostProfileLine, sshShared, sshSharedOnAll } from "./lib/host-facts.mjs";
 import { excludeAddress, vmNetwork } from "./lib/hourly-copy.mjs";
 import { HOURLY_SERVICE_PATH, HOURLY_TIMER, HOURLY_TIMER_PATH, planHourlyService } from "./lib/hourly-units.mjs";
 import { observeLibvirtPool } from "./lib/libvirt-pool-io.mjs";
-import { LIBVIRT_DAEMONS, NODE_BASE_DESIRED, managedPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
+import { LIBVIRT_DAEMONS, LIBVIRT_SOCKETS, NODE_BASE_DESIRED, networkLookupState, managedPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
 import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK, WRAPPERS_DIR, instanceFolder, instancePoolFolder, usesWorkspaces } from "./lib/layout.mjs";
-import { LIBVIRT_URI, tool } from "./lib/libvirt.mjs";
+import { LIBVIRT_URI, tool, toolEnvironment } from "./lib/libvirt.mjs";
 import { combinePlans, emptyPlan, formatPlan } from "./lib/plan.mjs";
 import { observeVmLogKey } from "./lib/vm-log-key.mjs";
 import { planVmLogKey, planVmLogKeyFolders } from "./lib/vm-log-key-plan.mjs";
 import { parseOsRelease, parseShells } from "./lib/system-files.mjs";
-import { GIT_SHELL_COMMANDS_DIR, SSHD_CONFIG_PATH, SSH_SERVER_DIRS, SSH_SOCKET_DROPIN_PATH, gateCommandFiles } from "./lib/vm-access-plan.mjs";
+import { GIT_SHELL_COMMANDS_DIR, SSHD_CONFIG_PATH, SSHD_SERVICE_DIRS, SSHD_SERVICE_DROPIN_PATH, SSH_SERVER_DIRS, SSH_SOCKET_DROPIN_PATH, gateCommandFiles } from "./lib/vm-access-plan.mjs";
 
 const GATE_SOURCE = new URL("./gate/git-gate.mjs", import.meta.url);
 
@@ -61,9 +62,11 @@ const observeGateCommands = (gateSource, accounts) => {
 const readDefaultNetwork = () => {
   if (!findCommand("virsh")) return { xml: null, error: "virsh is not installed yet" };
   try {
-    return { xml: tool("virsh", ["--connect", LIBVIRT_URI, "net-dumpxml", "default"], { quiet: true }), error: null };
+    return { xml: tool("virsh", ["--connect", LIBVIRT_URI, "net-dumpxml", "default"], { quiet: true, timeoutMs: 60 * 1000 }), error: null };
   } catch (error) {
-    return { xml: null, error: (error.stderr?.toString() || error.message).trim().split("\n")[0] };
+    const text = (error.stderr?.toString() || error.message).trim();
+    // error: virsh's first line, for the notes; detail: all of it (Fedora 45 says "Network not found" on the second line).
+    return { xml: null, error: text.split("\n")[0], detail: text };
   }
 };
 
@@ -84,15 +87,25 @@ const observeSsh = (accounts, network) => ({
   socketEnabled: findCommand("sshd") ? unitState("is-enabled", "ssh.socket") === "enabled" : null,
   sshdConfigText: readFileText(SSHD_CONFIG_PATH),
   socketDropInText: readFileText(SSH_SOCKET_DROPIN_PATH),
-  paths: Object.fromEntries(SSH_SERVER_DIRS.map((path) => [path, observePath(path, accounts)])),
+  // LNX-R5: an sshd.service host's drop-in, and whether the service is enabled and running.
+  serviceDropInText: readFileText(SSHD_SERVICE_DROPIN_PATH),
+  serviceRunning: findCommand("sshd") ? unitFacts("sshd.service").enabled && unitFacts("sshd.service").active : false,
+  serviceMasked: unitFacts("sshd.service").masked,
+  paths: Object.fromEntries([...new Set([...SSH_SERVER_DIRS, ...SSHD_SERVICE_DIRS])].map((path) => [path, observePath(path, accounts)])),
 });
+
+// A path's SELinux label (stat's %C), or null when it is missing or can't be read.
+const selinuxLabel = (path) => {
+  const result = spawnSync("stat", ["-c", "%C", "--", path], { cwd: "/", encoding: "utf8", env: toolEnvironment(), stdio: ["ignore", "pipe", "ignore"], timeout: 60 * 1000 });
+  return result.status === 0 ? result.stdout.trim() || null : null;
+};
 
 // LNX-R1: a unit's state as two booleans. Ubuntu's sshd.service is an alias of ssh.service: is-enabled says "alias"
 // (not enabled) and is-active gives ssh.service's state; harmless, since ssh.service comes first in the SSH units.
-const unitFacts = (unit) => ({
-  enabled: ["enabled", "enabled-runtime"].includes(unitState("is-enabled", unit)),
-  active: unitState("is-active", unit) === "active",
-});
+const unitFacts = (unit) => {
+  const enabled = unitState("is-enabled", unit);
+  return { enabled: ["enabled", "enabled-runtime"].includes(enabled), active: unitState("is-active", unit) === "active", masked: enabled === "masked" };
+};
 
 const SSHD_DROPIN_DIR = "/etc/ssh/sshd_config.d";
 
@@ -122,6 +135,29 @@ const sshdDropIns = () => {
     .filter(Boolean);
 };
 
+// LNX-S4b: libvirt's default network and clean-traffic filter: present, inactive (the network only), missing, or
+// unknown when libvirt can't be read (with the error).
+// virsh in the C locale with SECURE_PATH (its English messages are what is read), never waiting more than a minute.
+const virshQuiet = (...args) =>
+  spawnSync("virsh", ["--connect", LIBVIRT_URI, ...args], { cwd: "/", encoding: "utf8", env: toolEnvironment(), stdio: ["ignore", "pipe", "pipe"], timeout: 60 * 1000 });
+// Fedora's config packages already installed: a network or filter missing then was removed by hand (a stop, not a reinstall).
+const CONFIG_RPMS = { network: "libvirt-daemon-config-network", filter: "libvirt-daemon-config-nwfilter" };
+const rpmInstalled = (name) => spawnSync("rpm", ["-q", "--quiet", name], { cwd: "/", env: toolEnvironment(), stdio: "ignore", timeout: 60 * 1000 }).status === 0;
+const observeLibvirtConfig = (network) => {
+  if (!findCommand("virsh")) return { network: "unknown", filter: "unknown", error: "virsh is not installed yet" };
+  const virsh = virshQuiet;
+  const info = network.xml === null ? null : virsh("net-info", "default");
+  const infoState = () => (info.status !== 0 ? "unknown" : /^Active:\s+yes$/m.test(info.stdout ?? "") ? "present" : "inactive");
+  const networkState = network.xml !== null ? infoState() : networkLookupState(network.detail ?? network.error);
+  const lookup = virsh("nwfilter-dumpxml", TRAFFIC_FILTER);
+  const filter = classifyFilterLookup({ ok: lookup.status === 0, stderr: lookup.stderr ?? "" });
+  const filterState = filter === true ? "present" : filter === false ? "missing" : "unknown";
+  const networkError = network.xml === null ? network.error : (info.stderr || info.error?.message || "no answer").trim().split("\n")[0];
+  const error = networkState === "unknown" ? networkError : filterState === "unknown" ? filter.error : undefined;
+  const packages = Object.fromEntries(Object.entries(CONFIG_RPMS).map(([kind, name]) => [kind, findCommand("rpm") ? rpmInstalled(name) : false]));
+  return { network: networkState, filter: filterState, packages, ...(error ? { error } : {}) };
+};
+
 // LNX-R1: what kind of Linux host this is, shown under the plan's header; nothing acts on it yet (LNX-D1).
 const observeProfile = (osRelease) => {
   const units = new Map();
@@ -129,14 +165,18 @@ const observeProfile = (osRelease) => {
     if (!units.has(name)) units.set(name, unitFacts(name));
     return units.get(name);
   };
-  return hostProfile({
+  const dropIns = sshdDropIns();
+  const profile = hostProfile({
     osRelease,
     ostreeBooted: existsSync("/run/ostree-booted"),
     commands: Object.fromEntries(["apt-get", "dnf", "rpm-ostree", "libvirtd", "virtqemud"].map((name) => [name, findCommand(name)])),
     unit,
-    dropIns: sshdDropIns(),
+    dropIns,
     selinuxEnforce: readFileText("/sys/fs/selinux/enforce"),
   });
+  // LNX-S5 review: not booted with systemd (its own test: /run/systemd/system), no unit can be read: whether sshd is in
+  // use is unknown (a stop), never "no".
+  return { ...profile, sshInUse: existsSync("/run/systemd/system") ? profile.sshInUse : "unknown", sshShared: sshShared(dropIns), sshSharedOnAll: sshSharedOnAll(dropIns) };
 };
 
 const observeHost = (config, accounts, network) => {
@@ -276,7 +316,15 @@ const main = async () => {
   const host = observeHost(loaded.config, accounts, network);
   // LNX-R1, LNX-R2: the host's profile, shown under the header; its package manager decides how packages come.
   const profile = observeProfile(host.osRelease);
-  const observed = { ...host, packageManager: profile.packageManager, libvirtPool: { ...observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun, ...instancePool(loaded.config) }), ...instanceTrust(loaded.config, accounts) } };
+  // LNX-S4b: libvirt's units (layout, sockets) and its network and filter, for the dnf hosts' setup (read there only).
+  const libvirtFacts = profile.packageManager !== "dnf" ? {} : {
+    libvirtLayout: firewallLayout(unitFacts),
+    libvirtSockets: Object.fromEntries(LIBVIRT_SOCKETS.map((name) => [name, unitFacts(name)])),
+    libvirtConfig: observeLibvirtConfig(network),
+  };
+  // LNX-R6: SELinux's mode, factory's .ssh label (null: missing or unread) and semanage, for the label sshd needs.
+  const factorySsh = { selinux: profile.selinux, label: selinuxLabel(parentOf(AUTHORIZED_KEYS)), keysLabel: selinuxLabel(AUTHORIZED_KEYS), semanage: Boolean(findCommand("semanage")) };
+  const observed = { ...host, factorySsh, ssh: { ...host.ssh, sshService: profile.sshService, sshInUse: profile.sshInUse, sshShared: profile.sshShared, sshSharedOnAll: profile.sshSharedOnAll }, packageManager: profile.packageManager, ...libvirtFacts, libvirtPool: { ...observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun, ...instancePool(loaded.config) }), ...instanceTrust(loaded.config, accounts) } };
   // HRLY-R8: each project's log key once factory exists; HRLY-R5: the hourly service after everything it needs.
   const plan = combinePlans(planInstallHost(loaded.config, observed), planLogKeys(loaded.config, accounts), planHourlyService(loaded.config, REPO_DIR, observeHourly(network)),
     // PRM-S0: after the engine the wrappers run.

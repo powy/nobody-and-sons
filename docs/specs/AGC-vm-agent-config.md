@@ -36,8 +36,8 @@ Goal 5c of the director run (user, 2026-12-08 and 2026-12-09). It settles the `d
   - **What is generated per tool:** the agents' files, because each tool has its own format.
   - **Existing files:**
     - a link already pointing at the right place is left alone;
-    - a file or another link in the way is moved aside with the kit's `.bak-<stamp>` rule, never deleted;
-    - a skill name the kit doesn't ship (for example the root-owned `~/.claude/skills/director`, AGC-R6) is never touched.
+    - a file, a folder or another link in the way of a link is moved to `~/.agent-workflow/backups/<stamp>/` (its path from home; `_abs/` for a path outside home), never deleted (AGC-D6). Files the kit replaces in place (agents, settings) keep the `.bak-<stamp>` rule;
+    - a skill name the kit doesn't ship (for example the root-owned `~/.claude/skills/director`, AGC-R6) is never touched, unless it is a link into the shared skills for a skill on the kit's list that the kit no longer ships (AGC-D7).
   - **Windows:** folders are linked with junctions, which need no special right. Files are copied, owned by the kit, as today.
   - **`--dry-run`** lists every change.
 - AGC-R2: **Model and effort per role, declared once.**
@@ -63,13 +63,13 @@ Goal 5c of the director run (user, 2026-12-08 and 2026-12-09). It settles the `d
     - *kept from the kit's settings:* its hooks (env-guard, session-log), its `deny` rules, and its `model`;
     - *dropped:* `permissions.ask` (IMG-R13), `blockReadsOutsideWorkingDirectories` (IMG-R15), and `enabledPlugins`.
   - **Codex's VM settings:** the kit's hooks and rules, with its interactive defaults. It is not set up to run unattended (AGC-Q8).
-  - **Unattended instructions:** the shared `AGENTS.md`'s "When to stop" and "Commits and PRs" are replaced by the autonomy rules of `docs/design.md`: never wait for the user, park instead, commit on branches, never push.
+  - **Unattended instructions:** the shared `AGENTS.md`'s "When to stop" and "Commits and PRs" are replaced by the autonomy rules of `docs/design.md` (`core/vm/unattended.md` in the kit): never wait for the user, park instead, commit on branches, never push. The new "When to stop" overrides every other section's instruction to ask the user, wait or stop (Decision log, When stuck, Personal project notes, Python and Node environments); spec approval stays the user's unless the running skill says otherwise (the director's). Codex's `config.toml` is left alone when it has the kit's settings and only what Codex itself writes (trusted projects, its model keys; exact rule in AGC-D9); Claude Code's `settings.json` is owned whole: a setting a session saves there is reset at the next install (kept as .bak). An owned file that is a link is moved aside, never written through (AGC-R1). A home with the VM profile refuses an install without `--vm` (AGC-D9).
   - **Unchanged:** the director skill and launcher, and the managed settings (IMG-R12), stay root-owned and are installed by the image and `provision-vm`, as today. `install.mjs` never touches them.
 - AGC-R7: **The image installs the factory's configuration, not the dotfiles.**
   - **Agent configuration:** the build runs `install.mjs --vm` for Claude Code and Codex from the kit tree. It no longer unpacks or applies a dotfiles archive (no chezmoi).
   - **Tools:** the agents' tools come from a factory-owned list, pinned in `config/defaults.json` (AGC-Q9) and checksum-checked where the vendor publishes a checksum:
     - **apt:** the CLI tools of the dotfiles' `common` profile that agents use: git, tmux, ripgrep, fd-find, jq, curl, wget, rsync, zip, unzip, 7zip, tree, shellcheck, shfmt, entr, lsof, dnsutils, openssh-client;
-    - **mise:** a pinned release binary, with uv through mise at a pinned version;
+    - **mise:** a pinned release binary, with uv through mise at a pinned version (uv's checksum is checked by mise when it downloads it, not by the factory);
     - **Claude Code:** as today;
     - **Codex:** a pinned release binary into `~/.local/bin`, never a global npm install.
     - **Left out:** `gh` (VMs hold no GitHub credential) and the shell niceties (starship, atuin, zoxide, eza, yazi, lazygit, fastfetch, btop, dust, neovim). A user who wants them copies their dotfiles by hand.
@@ -87,6 +87,8 @@ Goal 5c of the director run (user, 2026-12-08 and 2026-12-09). It settles the `d
     - IMG-D5;
     - IMG-R14: a changed rule or skill now reaches existing VMs at their next `provision-vm`, without a new image.
   - **Unchanged:** the managed settings and VM-R15's trust stay as they are.
+  - **Retired with VM-R11's env-guard check:** its `removeBlockReads` step. `~/.claude/settings.json` is the kit's (AGC-R6), so only the kit step changes it, and never while the director runs.
+  - **Where the kit is staged:** the agent's `~/.local/share/nbs/agent-kit`, a mirror of the host's `kit/agent-setup` (rsync with `--delete`); the image's root-owned `/opt/nbs/kit` stays as it was built. It is the kit tree as committed (`git archive HEAD:kit/agent-setup`, as for the image): local changes and ignored files in the host's folder are never copied, and a plan note says when there are some. A config file the user keeps (`~/.agent-workflow/config.json` differing from the kit's) stays theirs: once the kit's suggestion is next to it, an install counts it as unchanged, on every machine, so the runs settle.
 - AGC-R9: **The director runs each role with its model and effort.**
   - **Where they are set:** the director loop and the interactive launcher (`nbs-director`) pass `--model` and `--effort` on every `claude` command they start.
   - **The values:** they come from the director's `settings.json` (DIR-D9: an unknown key is still refused).
@@ -99,8 +101,9 @@ Goal 5c of the director run (user, 2026-12-08 and 2026-12-09). It settles the `d
   - **Checked on the test host:** `bash -lic 'claude --version && codex --version && mise --version'` works, and a project's mise runtime (VM-R7) is found through the shims.
 - AGC-R12: **The home is trusted.** The VM's whole home is trusted in Claude Code's per-user state, as IMG-R19 says on the unmerged branch `feat/image-trust-home` (IMG-S7, the user's VM-R15 decision of 2026-12-08). AGC-S3 builds on that branch, and `provision-vm` keeps VM-R15's marks.
 - AGC-R13: **Enforced, checked at the pinned versions.**
-  - **On the test host:** the pinned Claude Code accepts `--model` and `--effort` and loads the agents' `effort:` field, and the pinned Codex accepts the generated agent files. A refused flag or field fails the check, so the director never starts sessions that fail.
-  - **In a VM with a Claude login (this nbs dev VM), once, by hand:** a subagent's model and effort are seen to apply, recorded in the AGC-S5 report.
+  - **In the image build and on the test host:** the pinned Claude Code's help lists `--model` and `--effort`; a missing flag fails the build, so the director never starts sessions that fail. Without a Claude login nothing more can be run (AGC-S3's finding).
+  - **In a VM with a Claude login (this nbs dev VM), once, by hand:** the agents' `effort:` field loads and a subagent's model and effort are seen to apply, and the pinned Codex accepts the generated agent files; recorded in the AGC-S5 report and below.
+  - **Result (2026-12-08, Claude Code 2.1.339, Codex 0.173.0, done in AGC-S6 because it needs both stacks):** the four generated Claude agent files load (the session lists them, the debug log flags none, and flags an invalid `effort: bogus` in a probe file, so the field is read); a probe subagent with `model: haiku` ran on claude-haiku-5-5. The effort level itself is not visible from outside: its applying can't be seen, only that the field is read and valid. Codex starts with the generated files and its config parses, but checks agent files only in a session, and this VM has no Codex login: that check is open, asked of the user.
 
 ## Constraints
 - Node built-in modules only (ADR-0002). `install.mjs` stays one tool for every machine: the VM profile is an option, not a fork.
@@ -129,6 +132,14 @@ Goal 5c of the director run (user, 2026-12-08 and 2026-12-09). It settles the `d
 - AGC-D4 (by: agent): `provision-vm` installs the kit tree from the host's engine checkout, which may be newer than the VM's image, and never from the project's checkout. Why: the VM's agent rules must not be changeable from inside the VM's own repo. ADR: none.
 - AGC-D5 (by: agent): the director skill and launcher stay root-owned, outside the kit. Why: the kit is the product installed on any machine (AGENTS.md, "Two copies of the project kit"), and the director is part of the factory's VM layer (IMG-R14). ADR: none.
 
+- AGC-D6 (by: agent, from AGC-S1): what `install.mjs` moves out of a link's way goes to `~/.agent-workflow/backups/<stamp>/<path from home>`, not beside it as `.bak-<stamp>`. Why: a skill folder kept inside `~/.claude/skills/` would be loaded again as a second copy of the skill. Other owned files keep the `.bak` rule. ADR: none.
+
+- AGC-D7 (by: agent, from AGC-S1's reviews): a skill the kit installed before (listed in `~/.agent-workflow/skills/.kit-skills`, written at each install) and no longer ships is moved aside at the next install: its shared copy, and every tool's link to it (all known skills folders). Why: otherwise a VM brought to the kit (AGC-R8) still runs a skill the kit dropped. A skill the kit never listed is the user's own and is never moved, even inside `~/.agent-workflow/skills/`; links elsewhere and the director's folder are never touched. ADR: none.
+- AGC-D10 (by: agent, from AGC-S3's review, to confirm): **the agents' git identity.** The dotfiles gave it (IMG-Q9: the user's name and noreply address); without them a VM has none and `git commit` fails. The image now writes `~/.gitconfig` from an optional config key `git: {name, email}` (the host file); without it, agents commit as `nbs agent <agent@nbs.invalid>` and the build says so. Why: commits must work, and the factory never reads the dotfiles (AGC-R7); a guess at the user's name would be wrong. Alternatives: per-project identity set by `provision-vm` (the director folder's way); a factory identity always (reverses IMG-Q9). ADR: none.
+- AGC-D11 (by: agent, from AGC-S3's review): **the login PATH's order.** `/etc/profile.d/nbs-node.sh` appends the factory's Node instead of prepending it, so mise's shims (`nbs-agent.sh`) come first: a project's own Node wins in its folder, the factory's everywhere else. Checked on the test host with a pinned Node. Why: with the dotfiles, mise was activated last; the factory's Node first would silently run a project's tests on Node 24. Known risk, left to AGC-S4: the kit's hooks run `node` from the PATH, so in a folder that pins an old Node through mise, env-guard runs on that Node, and a crash there is a non-blocking hook error (the command goes ahead). It was the same with the dotfiles. AGC-S4 makes `install.mjs --vm` write the hooks with the factory's Node, `/opt/nbs/node/bin/node` (`FACTORY_NODE`), with a test-host check that env-guard still denies in such a folder. A fixed path, not `process.execPath`: that resolves the `/opt/nbs/node` link to a versioned folder, which a Node update moves (HOST-D5), and ADR-0004 already has factory code call the factory's Node by that path; the `--vm` profile is the factory's only. Not a new flag of `install.mjs`: one more thing for the image and `provision-vm` to keep equal. Alternatives: one profile file with a fixed order. ADR: none.
+- AGC-D9 (by: agent, from AGC-S2's review): two exceptions to "with `--vm` the settings files are the kit's, replaced". (1) Codex's `config.toml` counts as current, and is left alone, when it sets each of the kit's keys once to the kit's value and otherwise has only what Codex itself writes: `[projects."…"]` tables (trusted projects) and the `model` and `model_reasoning_effort` keys; anything else (a dotfiles table, a hand change) makes it the kit's again, the old one kept as .bak. (2) A home whose shared `AGENTS.md` carries the VM profile's mark ("You work unattended in a factory VM") refuses an install without `--vm`, nothing changed, and says how to leave the profile. Why: (1) Codex records project trust in that file, and replacing it at every provision would reset it and never let a second run plan nothing; (2) a plain install would bring "stop and ask" back to an agent nobody answers. Alternatives: (1) replace the whole file and document the reset, or merge TOML keys (no parser in Node's built-ins); (2) a warning only. ADR: none.
+- AGC-D8 (by: agent, from AGC-S1's review): `install.mjs` plans every link and move before changing anything, and stops with nothing changed when a move would cross filesystems (a rename can't do it). A link found in an owned file's place (AGC-S2) is moved too; if a rename can't (another filesystem), the same link is made in the backups folder and the original link removed, which loses nothing. Each move is recorded in `backups/<stamp>/moved.txt` as it happens, and the report is printed even when a step fails. Why: a run that stops halfway must say what it moved. ADR: none.
+
 ## Rejected alternatives
 - **Keep the dotfiles, with a factory overlay** (the old `docs/todo.md` item): rejected by the user (AGC-D1). A personal change still reaches every VM unchecked.
 - **A fork of the kit for VMs:** two copies drift, as the kit and the dotfiles did (IMG-Q6).
@@ -141,12 +152,12 @@ Feature flag: none. Each slice is usable alone. The image and `provision-vm` cha
 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| AGC-S1 | `install.mjs`: shared files once in `~/.agent-workflow/`, linked from each tool; `<tool>-effort` lines; the four agents' values; Antigravity's note | AGC-R1–R5 | Usable alone: nothing in the factory runs `install.mjs` yet; the user runs it by hand | | | todo |
-| AGC-S2 | `install.mjs --vm`: the settings files it owns, VM settings, unattended instructions | AGC-R6 | Usable alone: an option nothing calls yet | | | todo |
-| AGC-S3 | The image: the factory's tool list and login shell, `install.mjs --vm`, no dotfiles; the manifest keyed on the kit tree; the pins' new config keys; the enforcement check at the pinned versions. Built on `feat/image-trust-home` (AGC-R12) | AGC-R5, R7, R11, R12, R13 | Usable alone: a new image is a new file; VMs change only when re-created from it | | | todo |
-| AGC-S4 | `provision-vm` brings every VM to the kit, never while the director runs; VM-R11's env-guard note retired | AGC-R8 | Usable alone: a VM changes at its next `provision-vm`, with backups | | | todo |
-| AGC-S5 | The director loop and launcher pass `--model` and `--effort` from `settings.json`; the check by hand in a logged-in VM | AGC-R9, R13 | Usable alone: the defaults are the values above | | | todo |
-| AGC-S6 | Runbook: dotfiles by hand. The project's `AGENTS.md` ("Host and VMs"), the IMG and VM specs, and `config/README.md` brought in line | AGC-R10 | Docs only | | | todo |
+| AGC-S1 | `install.mjs`: shared files once in `~/.agent-workflow/`, linked from each tool; `<tool>-effort` lines; the four agents' values; Antigravity's note | AGC-R1–R5 | Usable alone: nothing in the factory runs `install.mjs` yet; the user runs it by hand | | `docs/reports/AGC/S1_2026-12-08-1950Z_kit-shared-links.md` | done (`feat/kit-shared-links`) |
+| AGC-S2 | `install.mjs --vm`: the settings files it owns, VM settings, unattended instructions | AGC-R6 | Usable alone: an option nothing calls yet | | — (decisions in AGC-D9) | done (`feat/kit-vm-profile`) |
+| AGC-S3 | The image: the factory's tool list and login shell, `install.mjs --vm`, no dotfiles; the manifest keyed on the kit tree; the pins' new config keys; the enforcement check at the pinned versions. Built on `feat/image-trust-home` (AGC-R12) | AGC-R5, R7, R11, R12, R13 | Usable alone: a new image is a new file; VMs change only when re-created from it | | — (decisions in AGC-D10, AGC-D11) | done (`feat/image-kit-agents`) |
+| AGC-S4 | `provision-vm` brings every VM to the kit, never while the director runs; VM-R11's env-guard note retired; the VM hooks run the factory's Node, not the PATH's (AGC-D11) | AGC-R8 | Usable alone: a VM changes at its next `provision-vm`, with backups | | — (decisions in AGC-R8, AGC-D11) | done (`feat/provision-kit`) |
+| AGC-S5 | The director loop and launcher pass `--model` and `--effort` from `settings.json`; the check by hand in a logged-in VM | AGC-R9, R13 | Usable alone: the defaults are the values above | | [report](../reports/AGC/S5_AGC-S5.md), on its branch | done (`feat/director-model-effort`, on the director stack: merges after it and after AGC-S3), except, in AGC-R13's check by hand, Codex's agent files (needs a Codex login) and an effort seen to apply (not observable) |
+| AGC-S6 | Runbook: dotfiles by hand. The project's `AGENTS.md` ("Host and VMs"), the IMG and VM specs, and `config/README.md` brought in line | AGC-R10 | Docs only | | — | done (`docs/agc-runbook`) |
 
 ### Slicing rationale
 - **The kit first (S1, S2):** it is the content every later slice installs. Its tests run in a scratch home, without a VM.
@@ -164,15 +175,15 @@ Feature flag: none. Each slice is usable alone. The image and `provision-vm` cha
 ## Test plan
 | Requirement | Level(s) | Tests |
 |---|---|---|
-| AGC-R1, R2, R4 | unit (the install plan as a pure function), integration (a scratch `HOME`: links, `.bak` rule, the director folder untouched, second run plans nothing) | `kit/agent-setup/tests/` |
+| AGC-R1, R2, R4 | unit (the install plan as a pure function), integration (a scratch `HOME`: links, things in the way kept under `backups/<stamp>/`, the director folder untouched, a second run changes nothing on disk) | `kit/agent-setup/tests/` |
 | AGC-R3 | unit | each agent's lines read back from the generated files |
-| AGC-R5 | unit + test host | the image's checks; no `CLAUDE_CODE_EFFORT_LEVEL` in a provisioned VM's login environment |
+| AGC-R5 | integration + unit + test host | no file the kit writes names `CLAUDE_CODE_EFFORT_LEVEL` (AGC-S1); the image's checks; no `CLAUDE_CODE_EFFORT_LEVEL` in a provisioned VM's login environment |
 | AGC-R6 | unit + integration | an existing dotfiles `settings.json` is replaced and kept as `.bak`; `--vm` settings have no `ask`, no read restriction, no plugins; the instructions' unattended sections |
 | AGC-R7, R11 | unit (`base-image-content`), test host (a built image: tools present on the login PATH, no chezmoi state, `install.mjs --vm --dry-run` plans nothing) | `ops/lib/base-image-content.test.mjs`, `host-copy.testhost.mjs` |
-| AGC-R8 | unit (`provision-vm-plan`), test host (a VM from the old image brought to the kit; a hand change put back; a second run plans nothing; nothing changed while a `director-<project>` session exists) | `provision-vm-plan.test.mjs`, `host-copy.testhost.mjs` |
+| AGC-R8 | unit (`provision-vm-plan`), test host (a hand change put back, standing for a VM from the old image: building that image needs the dotfiles, which the factory no longer reads; a second run plans nothing; nothing changed while a `director-<project>` session exists) | `provision-vm-plan.test.mjs`, `host-copy.testhost.mjs` |
 | AGC-R9 | unit + integration (the loop's command lines) | `skills/director/` tests |
 | AGC-R12 | test host | the home's trust in `~/.claude.json` |
-| AGC-R13 | test host (flags and fields accepted at the pinned versions); by hand once in a logged-in VM | `host-copy.testhost.mjs`; AGC-S5 report |
+| AGC-R13 | unit + test host (the pinned Claude Code's help lists `--model` and `--effort`); by hand once in a logged-in VM (the `effort:` field, Codex's agent files) | `base-image-content.test.mjs`, `host-copy.testhost.mjs`; AGC-S5 report |
 | AGC-R10 | none (runbook) | |
 
 ## Closing

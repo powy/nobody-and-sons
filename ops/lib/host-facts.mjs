@@ -37,7 +37,9 @@ export const libvirtLayout = ({ unit, commands }) => {
 };
 
 // Sockets first: in socket mode the service shows active too. Fedora's sshd.socket counts (review of S1).
-const SSH_UNITS = ["ssh.socket", "sshd.socket", "ssh.service", "sshd.service"];
+// systemd-ssh-generator's vsock socket (systemd 256+, inside a VM: root over vsock) counts as in use too (LNX-S5 review);
+// its sshd-unix-local.socket doesn't: it is local and root-only, made wherever sshd is installed, never remote access.
+const SSH_UNITS = ["ssh.socket", "sshd.socket", "ssh.service", "sshd.service", "sshd-vsock.socket"];
 
 /** LNX-R1: the SSH service: a socket, else the service in use. */
 export const sshService = (unit) => SSH_UNITS.find((name) => inUse(unit(name))) ?? "none";
@@ -62,6 +64,35 @@ const setsKeyword = (text, keyword) => {
  *   a text undefined: that file unreadable
  * @returns {true|false|"unknown"}
  */
+/** LNX-S5: a drop-in other than the factory's sets its own AllowUsers and ListenAddress (sharing on purpose); "unknown" unread. */
+export const sshShared = (dropIns) => {
+  if (dropIns === undefined) return "unknown";
+  return dropIns.some(({ name, text }) => name !== FACTORY_DROPIN && text !== undefined && setsKeyword(text, "AllowUsers") && setsKeyword(text, "ListenAddress"));
+};
+
+// A keyword's values for every connection (before the first Match block), in either form.
+const keywordValues = (text, keyword) => {
+  const lines = text.split("\n");
+  const firstMatch = lines.findIndex((line) => /^\s*match(\s|=)/i.test(line));
+  return (firstMatch === -1 ? lines : lines.slice(0, firstMatch))
+    .map((line) => new RegExp(`^\\s*${keyword}(?:\\s*=\\s*|\\s+)(\\S+)`, "i").exec(line)?.[1])
+    .filter((value) => value !== undefined);
+};
+
+/**
+ * LNX-S5 Fedora run: sharing on purpose that listens on every IPv4 address (0.0.0.0, port 22 or unset). That covers
+ * libvirt's bridge; an address of the bridge's own beside it would make sshd bind the bridge first and lose 0.0.0.0.
+ */
+export const sshSharedOnAll = (dropIns) =>
+  dropIns !== undefined &&
+  dropIns.some(
+    ({ name, text }) =>
+      name !== FACTORY_DROPIN &&
+      text !== undefined &&
+      setsKeyword(text, "AllowUsers") &&
+      keywordValues(text, "ListenAddress").some((value) => /^0\.0\.0\.0(:22)?$/.test(value)),
+  );
+
 export const sshInUse = ({ unit, dropIns }) => {
   if (!SSH_UNITS.some((name) => inUse(unit(name)))) return false;
   if (dropIns === undefined) return "unknown";

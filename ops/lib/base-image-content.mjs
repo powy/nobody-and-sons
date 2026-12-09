@@ -1,8 +1,8 @@
 // What goes into the base image (IMG-R6, R7, R8): the guest build script, the systemd unit that runs it
 // and the cloud-init user-data that installs both. Pure text generation from the parsed config;
 // ops/build-base-image.mjs writes the files.
-import { GUARD_CHECK_COMMAND, removeBlockReadsCommand, stripIdentityCommand, trustHomeCheckCommand, trustHomeCommand } from "./vm-claude-settings.mjs";
-import { AGENT, buildVmName, chezmoiUrl, claudeCodeUrl, nodePlatform, nodeReleaseFolder, nodeReleaseUrl, ubuntuArch } from "./layout.mjs";
+import { GUARD_CHECK_COMMAND, stripIdentityCommand, trustHomeCheckCommand, trustHomeCommand } from "./vm-claude-settings.mjs";
+import { AGENT, buildVmName, claudeCodeUrl, codexAsset, codexUrl, miseUrl, nodePlatform, nodeReleaseFolder, nodeReleaseUrl } from "./layout.mjs";
 
 /** Line the guest writes when the build succeeded (IMG-D1). */
 export const SUCCESS_MARKER = "NBS-BUILD-OK";
@@ -11,24 +11,32 @@ export const FAILURE_MARKER = "NBS-BUILD-FAILED";
 /** Serial number of the small raw disk the guest writes its result on (IMG-D1); the guest sees it under /dev/disk/by-id. */
 export const STATUS_DISK_SERIAL = "nbs-status";
 
-export const PACKAGES = ["git", "rsync", "curl", "ca-certificates", "jq", "zstd", "python3-venv", "docker.io", "docker-compose-v2", "unattended-upgrades"];
-
-/** Path of the dotfiles archive (the committed chezmoi source) written into the build VM by cloud-init (IMG-R9). */
-const DOTFILES_ARCHIVE = "/opt/nbs/build/dotfiles.tar.gz";
-
 /**
- * The chezmoi data of a project VM (IMG-R11), written before `chezmoi init`: the dotfiles' `promptBoolOnce`
- * questions find their answers there and ask nothing. Profile `common` only; `factoryVm` tells the dotfiles
- * they run in a factory VM (IMG-Q10).
+ * AGC-R7: the command-line tools agents use, from apt: the factory's own list (no `gh`: VMs hold no GitHub
+ * credential; no shell niceties). A human who wants more copies their dotfiles by hand (AGC-R10).
  */
-export const CHEZMOI_DATA = "[data]\n    workstation = false\n    desktop = false\n    gaming = false\n    factoryVm = true\n";
+export const AGENT_APT_TOOLS = ["git", "tmux", "ripgrep", "fd-find", "jq", "curl", "wget", "rsync", "zip", "unzip", "7zip", "tree", "shellcheck", "shfmt", "entr", "lsof", "dnsutils", "openssh-client"];
 
-/** Line the dotfiles' install scripts print when a tool could not be installed (IMG-R11). */
-export const DOTFILES_PENDING = "STILL PENDING";
+const BASE_PACKAGES = ["git", "rsync", "curl", "ca-certificates", "jq", "zstd", "python3-venv", "docker.io", "docker-compose-v2", "unattended-upgrades"];
+export const PACKAGES = [...BASE_PACKAGES, ...AGENT_APT_TOOLS.filter((name) => !BASE_PACKAGES.includes(name))];
+
+/** The kit tree's archive (git archive of kit/agent-setup at the manifest's commit), written by cloud-init (AGC-R7). */
+const KIT_ARCHIVE = "/opt/nbs/build/kit.tar.gz";
+/** Where the image keeps the kit, root-owned and readable: `install.mjs --vm` runs from there (AGC-R7, AGC-R8). */
+export const KIT_DIR = "/opt/nbs/kit";
 
 /**
- * IMG-R14: factory files installed in every VM, from this repo, root-owned, after the dotfiles (so chezmoi
- * never manages them): the director skill and its launcher (VM-D8). Paths are relative to the repo root.
+ * AGC-R11: every login shell's PATH finds the agents' tools: their own ~/.local/bin (Claude Code, Codex) and mise's
+ * shims (uv, a project's runtimes). Written to /etc/profile.d/nbs-agent.sh.
+ */
+export const AGENT_PROFILE = `# The agents' tools on every login shell's PATH (AGC-R11): their own bin, and mise's shims.
+export PATH="$HOME/.local/bin:$PATH"
+if command -v mise >/dev/null 2>&1; then eval "$(mise activate bash --shims)"; fi
+`;
+
+/**
+ * IMG-R14: factory files installed in every VM, from this repo, root-owned, after the kit's install (which never
+ * touches a skill it didn't ship): the director skill and its launcher (VM-D8). Paths are relative to the repo root.
  */
 const SKILL_FOLDER = `/home/${AGENT}/.claude/skills/director`;
 /** DIR-S2b: the director's loop and its gate, run by the loop service: next to the skill, as in this repo. */
@@ -56,8 +64,8 @@ export const VM_LAYER = [
 ];
 
 /**
- * The VM's own Claude Code layer (IMG-R12, IMG-R15), root-owned, above the dotfiles' user settings: no permission
- * prompts, and unattended: env-guard answers "deny" instead of "ask" (IMG-D5: once the dotfiles' env-guard has it).
+ * The VM's own Claude Code layer (IMG-R12, IMG-R15), root-owned, above the agent's user settings: no permission
+ * prompts, and unattended: env-guard answers "deny" instead of "ask".
  */
 export const MANAGED_SETTINGS = `${JSON.stringify({ permissions: { defaultMode: "bypassPermissions" }, env: { AGENT_WORKFLOW_UNATTENDED: "1" } }, null, 2)}\n`;
 
@@ -80,15 +88,18 @@ const agentOwnedParents = (agentHome, target, rootFolders) => {
 /**
  * The bash script the build VM runs once as root (IMG-R6, R7), from nbs-build.service. It stops at the
  * first error; whatever happens, it reports on the status disk and the serial console, then powers off.
- * @param {{arch: string, node: {version, sha256}, claudeCode: {version, sha256}, ccusage: {version}, chezmoi: {version, sha256},
- *   vmLayer?: Array<{target: string, mode: string, base64: string}>}} inputs vmLayer: VM_LAYER with each file's content (IMG-R14)
+ * @param {{arch: string, node: {version, sha256}, claudeCode: {version, sha256}, ccusage: {version}, mise: {version, sha256},
+ *   codex: {version, sha256}, uv: {version}, kitTree: string, gitIdentity: {name, email}, vmLayer?: Array<{target: string, mode: string, base64: string}>}} inputs
+ *   kitTree: the kit tree's digest (AGC-R7); gitIdentity: the agents' commit identity (AGC-D10); vmLayer: VM_LAYER with
+ *   each file's content (IMG-R14)
  */
-export const guestBuildScript = ({ arch, node, claudeCode, ccusage, chezmoi, vmLayer = [] }) => {
+export const guestBuildScript = ({ arch, node, claudeCode, ccusage, mise, codex, uv, kitTree, gitIdentity, vmLayer = [] }) => {
   const platform = nodePlatform(arch);
   const nodeFolder = nodeReleaseFolder(node.version, platform);
   const agentHome = `/home/${AGENT}`;
-  const asAgent = (command) => `runuser -u ${AGENT} -- env HOME=${agentHome} PATH=/opt/nbs/node/bin:${agentHome}/.local/bin:/usr/local/bin:/usr/bin:/bin bash -euo pipefail -c '${command}'`;
-  const chezmoiArch = ubuntuArch(arch);
+  const agentEnv = `runuser -u ${AGENT} -- env HOME=${agentHome} PATH=/opt/nbs/node/bin:${agentHome}/.local/bin:/usr/local/bin:/usr/bin:/bin`;
+  const asAgent = (command) => `${agentEnv} bash -euo pipefail -c '${command}'`;
+  const fail = (what) => `{ report "${FAILURE_MARKER} ${what}"; exit 1; }`;
   const rootFolders = vmLayer.map((file) => parentOf(file.target)).filter((dir) => dir.startsWith(`${agentHome}/`));
   const layerWrites = vmLayer.flatMap((file) => [
     ...agentOwnedParents(agentHome, file.target, rootFolders).map((dir) => `install -d -o ${AGENT} -g ${AGENT} ${dir}`),
@@ -112,11 +123,13 @@ report() {
   echo "$*" > /dev/ttyS0 || true
   if [ -b "$STATUS_DISK" ]; then printf '%s\\n' "$*" | dd of="$STATUS_DISK" conv=notrunc status=none || true; fi
   sync
+  # The host reads the status disk's first line: a check's own failure line must not be written over by the trap.
+  case "$1" in ${FAILURE_MARKER}*) REPORTED=1 ;; esac
 }
 # Any exit, expected or not (set -e, set -u, a signal), reports and powers off: the host never waits for nothing.
 finish() {
   code=$?
-  if [ "$code" -ne 0 ]; then report "${FAILURE_MARKER} exit $code line \${FAILED_LINE:-unknown}\$(if [ -s "\${STEP_LOG:-}" ]; then printf '\\n'; tail -n 30 "$STEP_LOG"; fi)"; fi
+  if [ "$code" -ne 0 ] && [ -z "\${REPORTED:-}" ]; then report "${FAILURE_MARKER} exit $code line \${FAILED_LINE:-unknown}\$(if [ -s "\${STEP_LOG:-}" ]; then printf '\\n'; tail -n 30 "$STEP_LOG"; fi)"; fi
   systemctl poweroff --no-block
 }
 trap 'FAILED_LINE=$LINENO' ERR
@@ -131,12 +144,15 @@ systemctl stop apt-daily.timer apt-daily-upgrade.timer unattended-upgrades.servi
 ${APT} update
 ${APT} -y upgrade
 ${APT} install -y ${PACKAGES.join(" ")}
+# AGC-R7: two tools under the names agents type (Ubuntu ships fd as fdfind, 7-Zip as 7zz).
+command -v fd >/dev/null || ln -s /usr/bin/fdfind /usr/local/bin/fd
+command -v 7z >/dev/null || ln -s /usr/bin/7zz /usr/local/bin/7z
 printf '%s\\n' 'APT::Periodic::Update-Package-Lists "1";' 'APT::Periodic::Unattended-Upgrade "1";' > /etc/apt/apt.conf.d/20auto-upgrades
 printf '%s\\n' 'Unattended-Upgrade::Automatic-Reboot "false";' > /etc/apt/apt.conf.d/52nbs-no-automatic-reboot
 systemctl enable docker
 
 # The agent's account: no password; sudo without a password (IMG-Q4): Docker already makes it root in its VM,
-# and the dotfiles install their APT packages with sudo. The VM and the host firewall are the boundary.
+# and agents install APT packages with sudo. The VM and the host firewall are the boundary.
 useradd --create-home --shell /bin/bash --groups docker ${AGENT}
 passwd --lock ${AGENT}
 printf '%s\\n' '${AGENT} ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/90-nbs-agent
@@ -150,7 +166,8 @@ echo "${node.sha256[platform]}  /tmp/node.tar.xz" | sha256sum --check --strict
 tar -xJf /tmp/node.tar.xz -C /opt/nbs --no-same-owner
 ln -sfn ${nodeFolder} /opt/nbs/node
 rm -f /tmp/node.tar.xz
-echo 'export PATH="/opt/nbs/node/bin:$PATH"' > /etc/profile.d/nbs-node.sh
+# Appended: a project's own Node (mise's shims, AGC-R11) comes first; the factory's answers everywhere else.
+echo 'export PATH="$PATH:/opt/nbs/node/bin"' > /etc/profile.d/nbs-node.sh
 
 # Claude Code, pinned and checked, installed for the agent; the installed version must be the pinned one.
 ${asAgent(`mkdir -p ~/.claude/downloads ~/.local/bin; curl -fsSL --retry 3 -o ~/.claude/downloads/claude-${claudeCode.version} ${claudeCodeUrl(claudeCode.version, platform)}; echo "${claudeCode.sha256[platform]}  $HOME/.claude/downloads/claude-${claudeCode.version}" | sha256sum --check --strict; chmod +x ~/.claude/downloads/claude-${claudeCode.version}; ~/.claude/downloads/claude-${claudeCode.version} install ${claudeCode.version}; ~/.local/bin/claude --version | grep -F ${claudeCode.version}; rm -rf ~/.claude/downloads`)}
@@ -158,44 +175,51 @@ ${asAgent(`mkdir -p ~/.claude/downloads ~/.local/bin; curl -fsSL --retry 3 -o ~/
 # ccusage, pinned, in its own folder (no global npm install), without running package scripts.
 ${asAgent(`npm install --no-fund --no-audit --ignore-scripts --prefix ~/.local/share/nbs/ccusage ccusage@${ccusage.version}; ln -sfn ~/.local/share/nbs/ccusage/node_modules/.bin/ccusage ~/.local/bin/ccusage`)}
 
-# The user's dotfiles (IMG-R9–R11): chezmoi pinned and checked, the committed source unpacked for the agent,
-# profiles given on the command line, nothing prompts. They bring the shared tools (mise) and the agent
-# configuration (~/.claude, ~/.agent-workflow, ~/.codex); Node and Claude Code above are found and skipped.
-curl -fsSL --retry 3 -o /tmp/chezmoi.tar.gz ${chezmoiUrl(chezmoi.version, chezmoiArch)}
-echo "${chezmoi.sha256[chezmoiArch]}  /tmp/chezmoi.tar.gz" | sha256sum --check --strict
-mkdir -p /tmp/chezmoi
-tar -xzf /tmp/chezmoi.tar.gz -C /tmp/chezmoi --no-same-owner chezmoi
-install -m 755 /tmp/chezmoi/chezmoi /usr/local/bin/chezmoi
-rm -rf /tmp/chezmoi /tmp/chezmoi.tar.gz
-HOME=/root chezmoi --version | grep -F ${chezmoi.version}  # chezmoi refuses to start without HOME, which systemd leaves unset for root
-install -d -o ${AGENT} -g ${AGENT} ${agentHome}/.local ${agentHome}/.local/share ${agentHome}/.local/share/chezmoi
-# The archive is root-only (0600): unpacked by root, then given to the agent.
-tar -xzf ${DOTFILES_ARCHIVE} -C ${agentHome}/.local/share/chezmoi --no-same-owner
-chown -R ${AGENT}:${AGENT} ${agentHome}/.local
-install -d -o ${AGENT} -g ${AGENT} ${agentHome}/.config ${agentHome}/.config/chezmoi ${agentHome}/.local/share/nbs
-printf '%s' '${CHEZMOI_DATA}' > ${agentHome}/.config/chezmoi/chezmoi.toml
-chown ${AGENT}:${AGENT} ${agentHome}/.config/chezmoi/chezmoi.toml
-# A failure in the next two steps reports the end of their output (STEP_LOG).
-STEP_LOG=${agentHome}/.local/share/nbs/dotfiles-apply.log
-${asAgent(`{ chezmoi init --no-tty </dev/null && chezmoi apply --no-tty </dev/null; } > ~/.local/share/nbs/dotfiles-apply.log 2>&1`)}
+# A failed agent step (uv, Codex, the kit's install) reports the end of its output (STEP_LOG).
+install -d -o ${AGENT} -g ${AGENT} ${agentHome}/.local ${agentHome}/.local/share ${agentHome}/.local/share/nbs
+STEP_LOG=${agentHome}/.local/share/nbs/tools.log
+
+# mise (AGC-R7), pinned and checked, for every account (root-owned); uv through it, for the agent, at its pin.
+curl -fsSL --retry 3 -o /tmp/mise.tar.gz ${miseUrl(mise.version, platform)}
+echo "${mise.sha256[platform]}  /tmp/mise.tar.gz" | sha256sum --check --strict
+mkdir -p /tmp/mise
+tar -xzf /tmp/mise.tar.gz -C /tmp/mise --no-same-owner
+install -m 755 /tmp/mise/mise/bin/mise /usr/local/bin/mise
+rm -rf /tmp/mise /tmp/mise.tar.gz
+HOME=/root mise --version | grep -F ${mise.version}
+${asAgent(`mise use --global uv@${uv.version} >> ~/.local/share/nbs/tools.log 2>&1`)}
+
+# Codex (AGC-R7): the pinned release binary, checked, in the agent's own bin (never a global npm install).
+${asAgent(`{ mkdir -p ~/.local/bin ~/.local/share/nbs; curl -fsSL --retry 3 -o ~/.local/share/nbs/codex.tar.gz ${codexUrl(codex.version, platform)}; echo "${codex.sha256[platform]}  $HOME/.local/share/nbs/codex.tar.gz" | sha256sum --check --strict; tar -xzf ~/.local/share/nbs/codex.tar.gz -C ~/.local/share/nbs; install -m 755 ~/.local/share/nbs/${codexAsset(platform)} ~/.local/bin/codex; rm -f ~/.local/share/nbs/codex.tar.gz ~/.local/share/nbs/${codexAsset(platform)}; ~/.local/bin/codex --version | grep -F ${codex.version}; } >> ~/.local/share/nbs/tools.log 2>&1`)}
+
+# The agents' tools on every login shell's PATH (AGC-R11).
+printf '%s' '${Buffer.from(AGENT_PROFILE, "utf8").toString("base64")}' | base64 -d > /etc/profile.d/nbs-agent.sh
+chmod 644 /etc/profile.d/nbs-agent.sh
+
+# The factory's agent configuration (AGC-R7): the kit tree at the manifest's commit, kept root-owned and readable,
+# installed as the agent with the VM profile (AGC-R6) for Claude Code and Codex; a second run must plan nothing.
+install -d -m 755 ${KIT_DIR}
+tar -xzf ${KIT_ARCHIVE} -C ${KIT_DIR} --no-same-owner
+chown -R root:root ${KIT_DIR}
+chmod -R u=rwX,go=rX ${KIT_DIR}
+${asAgent(`node ${KIT_DIR}/install.mjs --tool claude --vm >> ~/.local/share/nbs/tools.log 2>&1`)}
+${asAgent(`node ${KIT_DIR}/install.mjs --tool codex --vm >> ~/.local/share/nbs/tools.log 2>&1`)}
+${agentEnv} node ${KIT_DIR}/install.mjs --tool claude --vm --dry-run | grep -qx 'Nothing to do.' || ${fail("install.mjs --tool claude --vm plans changes on a second run")}
+${agentEnv} node ${KIT_DIR}/install.mjs --tool codex --vm --dry-run | grep -qx 'Nothing to do.' || ${fail("install.mjs --tool codex --vm plans changes on a second run")}
 STEP_LOG=
-if grep -qF "${DOTFILES_PENDING}" ${agentHome}/.local/share/nbs/dotfiles-apply.log; then
-  report "${FAILURE_MARKER} dotfiles: $(grep -A20 -F "${DOTFILES_PENDING}" ${agentHome}/.local/share/nbs/dotfiles-apply.log | tr '\\n' ' ')"
-  exit 1
-fi
-# The dotfiles fully applied (IMG-R13), checked before the factory changes one of their files (IMG-R15).
-${asAgent('test -z "$(chezmoi diff --exclude=scripts)"')}
 
-# IMG-R15: the dotfiles' read restriction out of the agent's settings (a managed false doesn't override it).
-${asAgent(removeBlockReadsCommand(`${agentHome}/.claude/settings.json`))}
+# The agents' git identity (AGC-D10, IMG-Q9): written as a file (any name is safe), the agent's own.
+printf '%s' '${Buffer.from(`[user]\n\tname = ${gitIdentity.name}\n\temail = ${gitIdentity.email}\n`, "utf8").toString("base64")}' | base64 -d > ${agentHome}/.gitconfig
+chown ${AGENT}:${AGENT} ${agentHome}/.gitconfig
+[ "$(runuser -u ${AGENT} -- env HOME=${agentHome} git config --global user.email)" = "${gitIdentity.email}" ] || ${fail("the agent's git identity is not set")}
 
-# The factory's files (IMG-R14): from the repo, root-owned, after the dotfiles so chezmoi never manages them.
+# The factory's files (IMG-R14): from the repo, root-owned, after the kit's install.
 ${layerWrites.join("\n")}
 # DIR-S2b: agent lingers, so its user units (the director's loop service) run from boot without a login.
 install -d -m 755 /var/lib/systemd/linger
 touch /var/lib/systemd/linger/${AGENT}
 
-# The VM's own Claude Code layer (IMG-R12): no permission prompts; root-owned, above the dotfiles.
+# The VM's own Claude Code layer (IMG-R12): no permission prompts; root-owned, above the agent's settings.
 install -d -m 755 /etc/claude-code
 printf '%s' '${MANAGED_SETTINGS.trim()}' > /etc/claude-code/managed-settings.json
 chmod 644 /etc/claude-code/managed-settings.json
@@ -207,8 +231,8 @@ ${asAgent(trustHomeCommand(agentHome))}
 # The shared Python venv of the agent workflow, created here, never copied.
 ${asAgent("python3 -m venv ~/.agent-workflow/venv")}
 
-# Proof the tools work, not just exist (IMG-R13): versions, no missing mise tool, the dotfiles fully applied.
-${asAgent(`claude --version | grep -F ${claudeCode.version}; codex --version; mise --version; test -z "$(mise ls --missing)"; node -e "process.exit(require(process.argv[1]).permissions?.ask?.length ? 1 : 0)" ~/.claude/settings.json; mise ls > ~/.local/share/nbs/mise-tools.txt`)}
+# Proof the tools work, not just exist (IMG-R13): versions, no missing mise tool, no ask list.
+${asAgent(`claude --version | grep -F ${claudeCode.version}; codex --version; mise --version; mise ls --missing >/dev/null; test -z "$(mise ls --missing)"; node -e "process.exit(require(process.argv[1]).permissions?.ask?.length ? 1 : 0)" ~/.claude/settings.json; mise ls > ~/.local/share/nbs/mise-tools.txt; sha256sum "$(mise which uv)" >> ~/.local/share/nbs/mise-tools.txt`)}
 
 # The factory's Claude settings (IMG-R15): the managed file as written, no read restriction; env-guard's answer,
 # unattended, reported (IMG-D5: not a failure).
@@ -222,6 +246,16 @@ trust=$(${asAgent(trustHomeCheckCommand(agentHome))})
 [ "$(stat -c '%U %a' ${agentHome}/.claude.json)" = "agent 600" ] || { report "${FAILURE_MARKER} ${agentHome}/.claude.json is not the agent's, mode 600"; exit 1; }
 ! grep -q -e '"userID"' -e '"machineID"' ${agentHome}/.claude.json || { report "${FAILURE_MARKER} a Claude identity is in ${agentHome}/.claude.json"; exit 1; }
 
+# AGC-R11: the login shell finds every tool. AGC-R5: no effort level forced (it overrides every agent's own).
+# AGC-R13: the pinned Claude Code offers the flags the director passes.
+runuser -l ${AGENT} -c 'bash -ic "claude --version && codex --version && mise --version && uv --version | grep -F ${uv.version} && command -v fd && command -v 7z"'
+! grep -q CLAUDE_CODE_EFFORT_LEVEL /etc/claude-code/managed-settings.json ${agentHome}/.claude/settings.json || ${fail("CLAUDE_CODE_EFFORT_LEVEL is set in the Claude settings")}
+envs=$(runuser -l ${AGENT} -c 'bash -ic env')
+! grep -q '^CLAUDE_CODE_EFFORT_LEVEL=' <<<"$envs" || ${fail("CLAUDE_CODE_EFFORT_LEVEL is set in the agent's login environment")}
+help=$(runuser -l ${AGENT} -c 'bash -ic "claude --help"')
+grep -q -e '--model' <<<"$help" || ${fail("the pinned Claude Code has no --model")}
+grep -q -e '--effort' <<<"$help" || ${fail("the pinned Claude Code has no --effort")}
+
 ${layerChecks.length ? `# The factory's files are in place and usable (IMG-R14).\n${layerChecks.join("\n")}\n` : ""}
 # No credential, no cache and no identity left behind (IMG-R7).
 rm -rf ${agentHome}/.npm ${agentHome}/.cache /opt/nbs/build /etc/systemd/system/nbs-build.service
@@ -230,7 +264,7 @@ rm -f /etc/ssh/ssh_host_*
 rm -rf /var/log/journal/*
 cloud-init clean --logs --machine-id
 
-report "${SUCCESS_MARKER} node=${node.version} claude-code=${claudeCode.version} ccusage=${ccusage.version} chezmoi=${chezmoi.version} env-guard-unattended=$(cat ${agentHome}/.local/share/nbs/env-guard-unattended.txt)
+report "${SUCCESS_MARKER} node=${node.version} claude-code=${claudeCode.version} ccusage=${ccusage.version} mise=${mise.version} codex=${codex.version} uv=${uv.version} kit=${kitTree} env-guard-unattended=$(cat ${agentHome}/.local/share/nbs/env-guard-unattended.txt)
 $(cat ${agentHome}/.local/share/nbs/mise-tools.txt)"
 `;
 };
@@ -252,11 +286,11 @@ const base64 = (text) => Buffer.from(text, "utf8").toString("base64");
 
 /**
  * The cloud-init user-data of the build VM (IMG-R8): no user, no key, no password; it writes the build
- * script, its unit and the dotfiles archive, then queues the unit to start after cloud-init.
+ * script, its unit and the kit's archive, then queues the unit to start after cloud-init.
  * @param {string} script from guestBuildScript
- * @param {string} dotfilesArchiveBase64 the committed chezmoi source as a .tar.gz, base64-encoded (IMG-R9)
+ * @param {string} kitArchiveBase64 the kit tree (kit/agent-setup at the manifest's commit) as a .tar.gz, base64-encoded (AGC-R7)
  */
-export const buildUserData = (script, dotfilesArchiveBase64) => `#cloud-config
+export const buildUserData = (script, kitArchiveBase64) => `#cloud-config
 # Build VM of the factory's base image (docs/specs/IMG-base-image.md). Holds no credential.
 users: []
 ssh_pwauth: false
@@ -270,10 +304,10 @@ write_files:
     permissions: "0644"
     encoding: b64
     content: ${base64(BUILD_UNIT)}
-  - path: ${DOTFILES_ARCHIVE}
+  - path: ${KIT_ARCHIVE}
     permissions: "0600"
     encoding: b64
-    content: ${dotfilesArchiveBase64}
+    content: ${kitArchiveBase64}
 runcmd:
   - [systemctl, daemon-reload]
   - [systemctl, start, --no-block, nbs-build.service]

@@ -1,4 +1,5 @@
-# Settings to merge into ~/.codex/config.toml (the installer never overwrites that file).
+# Settings for ~/.codex/config.toml. A personal install writes them next to it, to merge by hand (never overwriting it);
+# a factory VM install (--vm) makes them the file itself.
 # Check the values against the Codex configuration reference for your version.
 
 # Ask before anything that needs to leave the sandbox; work freely inside the workspace.

@@ -31,9 +31,15 @@ Unknown keys are refused, so a typo is never silently ignored.
 | `claudeCode.version` | `"x.y.z"` | pinned | Claude Code installed in the base image. |
 | `claudeCode.sha256` | object | per platform | SHA-256 of the `claude` binary by platform (`linux-x64`, `linux-arm64`), from `https://downloads.claude.ai/claude-code-releases/<version>/manifest.json`. |
 | `ccusage.version` | `"x.y.z"` | pinned | ccusage installed for the agent in the base image. |
-| `chezmoi.version` | `"x.y.z"` | pinned | chezmoi installed in the base image to apply your dotfiles (IMG-R10). |
-| `chezmoi.sha256` | object | per architecture | SHA-256 of `chezmoi_<version>_linux_<arch>.tar.gz` by Ubuntu architecture (`amd64`, `arm64`), from the release's `chezmoi_<version>_checksums.txt` on GitHub. |
-| `dotfiles.source` | absolute path | `~/.local/share/chezmoi` of the user running the build | Your chezmoi source checkout; the image gets its committed state (`git archive HEAD`, IMG-R9). Optional, usually unset. |
+| `chezmoi.version` | `"x.y.z"` | pinned | Unused since AGC-S3: the image no longer applies dotfiles (AGC-R7). Kept until the user decides to remove it (AGC-Q7). |
+| `chezmoi.sha256` | object | per architecture | Unused since AGC-S3 (see `chezmoi.version`). |
+| `dotfiles.source` | absolute path | none | Unused since AGC-S3 (AGC-R7, AGC-Q7). Optional. |
+| `mise.version` | `"x.y.z"` | pinned | mise installed in the base image, root-owned in `/usr/local/bin` (AGC-R7). |
+| `mise.sha256` | object | per platform | SHA-256 of `mise-v<version>-<platform>.tar.gz` by platform (`linux-x64`, `linux-arm64`), as GitHub publishes it for the release asset (AGC-Q9). |
+| `codex.version` | `"x.y.z"` | pinned | Codex installed for the agent in `~/.local/bin` in the base image (release tag `rust-v<version>`, AGC-R7). |
+| `codex.sha256` | object | per platform | SHA-256 of `codex-<x86_64|aarch64>-unknown-linux-musl.tar.gz` by platform (`linux-x64`, `linux-arm64`), as GitHub publishes it (AGC-Q9). |
+| `git.name`, `git.email` | strings | none | The agents' git identity in the base image (AGC-D10, IMG-Q9): your name and your noreply address, so agent commits carry your name. Optional: without it agents commit as `nbs agent <agent@nbs.invalid>`, and the build says so. |
+| `uv.version` | `"x.y.z"` | pinned | uv installed for the agent through mise (`mise use --global uv@<version>`); mise checks its checksum (AGC-R7). |
 | `libvirt.pool` | name | `default` | libvirt storage pool holding the images and VM disks. Set per host (`scald` here). With `workspaces.root` set, the pool is the instance's, `nbs`, unless the host file names one here (the defaults' value no longer applies then); install-host makes `nbs` in the instance folder's `images/` when it is missing (a host naming `nbs` gets the same), never a pool named here ([WS-D13](../docs/specs/WS-workspaces.md)). |
 | `prune.baseImages.keepNewest` | whole number, 1–100 | `1` | Published base images `prune` keeps by age, on top of every image a VM disk uses ([PRN-R1](../docs/specs/PRN-pruning.md), PRN-D5). |
 | `prune.baseImages.buildFreeGiB` | whole number, 1–10000 | `14` | Free space a base-image build needs in the pool; short of it, the build prunes first, then stops if still short (IMG-R16). |

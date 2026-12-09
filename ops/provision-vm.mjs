@@ -10,6 +10,7 @@
 // Usage: node ops/provision-vm.mjs <project> [--host <name>] [--dry-run]
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
+import { readAgentKitTree } from "./lib/agent-kit-tree.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -26,6 +27,8 @@ import {
   REQUIRED_TOOLS,
   claudeAnswered,
   claudeNeedsLogin,
+  DIRECTOR_RUNNING_EXIT,
+  copyAgentKitArgs,
   copyKitArgs,
   loginShell,
   parseProbe,
@@ -41,7 +44,6 @@ const USAGE = "Usage: node ops/provision-vm.mjs <project> [--host <name>] [--dry
 const FAILURE_HINT = "Nothing is undone. Fix the cause and run again: the steps already done are skipped.";
 const USER_KEY = join(homedir(), ".ssh", "id_ed25519.pub");
 const KIT_DIR = fileURLToPath(new URL("../kit/project-kit", import.meta.url));
-
 const parseCommandLine = (args) => {
   try {
     const { values, positionals } = parseArgs({
@@ -103,6 +105,7 @@ const observe = (config, commandLine) => {
     hostAddress: quietly(() => parseNetworkAddress(virsh("net-dumpxml", "default")), null),
     hostKey: quietly(() => readFileSync(HOST_KEY_FILE, "utf8"), null),
     kitDir: KIT_DIR,
+    ...readAgentKitTree(fileURLToPath(new URL("..", import.meta.url))),
     publishedLogKeys: publishedLogKeys(commandLine.project),
   };
   if (reachChecks(config, facts).length) return { ...facts, probe: null, probeError: null };
@@ -144,6 +147,19 @@ const applyAction = async (action, logFile) => {
       if (status !== 0) throw new Error(`rsync failed (exit ${status})`);
       return "done";
     }
+    case "copyAgentKit": {
+      const { status } = await streamed("rsync", copyAgentKitArgs(action), action, logFile);
+      if (status !== 0) throw new Error(`rsync failed (exit ${status})`);
+      return "done";
+    }
+    case "bringAgentKit": {
+      const { status } = await inVm(action, logFile);
+      if (status === DIRECTOR_RUNNING_EXIT) {
+        throw new Error(`the director runs in ${action.name} (tmux session ${action.session}): no agent file changed; what would change is listed above. End the session (in the VM: tmux kill-session -t ${action.session}), then run provision-vm again (AGC-R8)`);
+      }
+      if (status !== 0) throw new Error(`bringAgentKit failed in ${action.name} (exit ${status})`);
+      return "done";
+    }
     case "checkClaude":
       return checkClaude(action, logFile);
     case "testHostPackages":
@@ -159,7 +175,6 @@ const applyAction = async (action, logFile) => {
     case "installLogServe":
     case "authorizeLogKeys":
     case "writeManagedSettings":
-    case "removeBlockReads":
     case "trustFolders":
     case "writeDefaultGoals":
     case "initDirectorRepo": {
