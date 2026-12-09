@@ -1,8 +1,8 @@
 # ADR-0016: Review is continuous, with no fixed meeting time
 
-- **Status:** proposed
+- **Status:** accepted (user, 2026-12-09, REV-Q7; the meeting preparation is replaced by a "prepare review" job run on demand, REV-D4)
 - **Date:** 2026-12-08
-- **Related:** supersedes [ADR-0012](0012-meeting-times-are-a-setting.md) once accepted; spec decision DIR-D5 ([DIR](../specs/DIR-director.md))
+- **Related:** supersedes [ADR-0012](0012-meeting-times-are-a-setting.md); [ADR-0022](0022-turns-over-the-roadmap.md) (how the director moves between items without meetings); spec decision DIR-D5 ([DIR](../specs/DIR-director.md))
 
 ## Context
 The design organised the user's work around meetings at set times (ADR-0012: a list of times, default 9:00 and 18:00). In practice the two daily meetings were a temporary rhythm: the director runs were stopped and restarted around them, and work waited for the next slot. The user wants to review whenever they choose.
