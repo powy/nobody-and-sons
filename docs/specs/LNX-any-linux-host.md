@@ -154,6 +154,9 @@ Every host script was read.
   - The shared `10-nbs.conf` says `AllowUsers factory@<subnet>`, the subnet read from libvirt's network `default` (the same reading as HRLY-D10's, `vmNetwork`); the check before `sshd.service` restarts (LNX-D13) needs `sshd -T` to show that value exactly (OpenSSH prints it as written). A host shared before gets the new line, the check and a restart on the next `install-host` run.
   - **Shared, with the subnet unreadable, the plan stops** (by: agent, cautious, to confirm): writing `AllowUsers factory` would allow every address again. Alternative: fall back to the bare line with a note.
   - **Not shared, unchanged** (VM-R6's `AllowUsers factory`): sshd listens on the bridge only there. Alternative, left for later: the subnet in both files, one line of code, but a change of every Ubuntu host already set up (a rewrite and a socket restart).
+  - **Left for later** (from the risk review):
+    - The user's own drop-in, read first, can undo the restriction: an `AllowUsers` pattern there that matches factory from anywhere (`*`, `f*`, `factory`) still lets it in, and the check still passes (it looks for the factory's value, not for the absence of a wider one). The runbook asks for the named accounts that log in today.
+    - A host shared through `ssh.socket` that was set up before (VM-R6's file kept, LNX-D13) keeps the bare `AllowUsers factory`, while the user's `ListenAddress 0.0.0.0` reaches every address.
   ADR: none.
 - LNX-D5 (by: agent, to confirm): LNX-S1 and LNX-S2 build from `main`: they read facts and add a test file. The slices that change install-host's actions build on the top of the WS stack (`feat/ws-migrate-run`), or from `main` once it is merged. ADR: none.
 

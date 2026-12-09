@@ -234,7 +234,7 @@ test("LNX-R4: an SSH server in use stops the plan on every family, before anythi
     assert.match(stops, new RegExp(`an SSH server is in use on this host \\(${facts.sshService}\\)`));
     assert.match(stops, /won't take it over \(LNX-R4\)/);
     assert.match(stops, /AllowUsers and ListenAddress/, "sharing on purpose, explained");
-    assert.match(stops, /would write \/etc\/ssh\/sshd_config\.d\/10-nbs\.conf \(ListenAddress on libvirt.s bridge, AllowUsers factory\) and restart sshd/, "what would change");
+    assert.match(stops, /would write \/etc\/ssh\/sshd_config\.d\/10-nbs\.conf \(ListenAddress on libvirt.s bridge, AllowUsers factory, or factory@<the VMs. subnet> when shared\) and restart sshd/, "what would change");
   }
 });
 

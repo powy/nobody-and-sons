@@ -171,7 +171,7 @@ const APPLY_SSH = [{ type: "checkSshdConfig" }, { type: "daemonReload" }, { type
  */
 // LNX-R4, LNX-D4: an SSH server in use (not the factory's, not shared on purpose) is never taken over.
 const inUseStops = (facts) => {
-  const change = `the factory would write ${SSHD_CONFIG_PATH} (ListenAddress on libvirt's bridge, AllowUsers ${FACTORY}) and restart sshd`;
+  const change = `the factory would write ${SSHD_CONFIG_PATH} (ListenAddress on libvirt's bridge, AllowUsers ${FACTORY}, or ${FACTORY}@<the VMs' subnet> when shared) and restart sshd`;
   if (facts.sshInUse === true && facts.sshService === "sshd.service")
     return [
       `an SSH server is in use on this host (${facts.sshService}) and isn't the factory's: install-host won't take it over (LNX-R4); ${change}. To share it on purpose, add a drop-in in /etc/ssh/sshd_config.d numbered below 10 that sets your own AllowUsers and ListenAddress: AllowUsers listing every account that logs in today, ListenAddress 0.0.0.0 (it reaches libvirt's bridge too, also at boot before the bridge exists; specific addresses would leave the bridge unbound until sshd restarts); your login settings stay yours. Or set the VMs' SSH server up by hand. Then run again`,
