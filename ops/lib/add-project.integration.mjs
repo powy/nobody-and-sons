@@ -64,10 +64,11 @@ test("HOST-R8: git init --shared=0640 gives the mode add-project expects (2750)"
   assert.equal((statSync(bare).mode & 0o7777).toString(8), "2750");
 });
 
-test("WS-S2b: git init --bare in an empty folder root made (the workspace's mailbox) keeps 2750", () => {
-  const made = join(scratch, "exchange", "shop", "mailbox.git");
-  mkdirSync(made, { recursive: true, mode: 0o2750 });
-  execFileSync("chmod", ["2750", made]);
+test("LAY-S2 (review): git init --bare inside exchange/<project>/ (2750, setgid) makes the mailbox 2750", () => {
+  const exchange = join(scratch, "exchange", "shop");
+  mkdirSync(exchange, { recursive: true });
+  execFileSync("chmod", ["2750", exchange]);
+  const made = join(exchange, "mailbox.git");
   execFileSync("git", ["init", "--quiet", "--bare", "--shared=0640", "--initial-branch=main", made], { env });
   assert.equal((statSync(made).mode & 0o7777).toString(8), "2750");
   assert.equal(execFileSync("git", ["--git-dir", made, "rev-parse", "--is-bare-repository"], { env, encoding: "utf8" }).trim(), "true");
