@@ -60,10 +60,10 @@ const xmlIn = (folder: string) => `<domain><name>nbs-shop</name><devices><disk t
  * of its last refresh (review of LAY-S5b, R-S4); state.active false: the pool isn't started; state.defined false: the
  * user ran virsh pool-undefine scald (C-S2).
  */
-const libvirt = (old: string, { nbsFolder = null as string | null } = {}) => {
+const libvirt = (old: string, { nbsFolder = null as string | null, domainXml = null as string | null } = {}) => {
   const defined: string[] = [];
   const state = { active: true, defined: true };
-  let xml = xmlIn(old);
+  let xml = domainXml ?? xmlIn(old);
   let volumes = readdirSync(old);
   const notFound = (pool: string) => Object.assign(new Error("virsh failed"), { stderr: `error: failed to get pool '${pool}'\nerror: Storage pool not found: no storage pool with matching name '${pool}'\n` });
   const inactive = () => Object.assign(new Error("virsh failed"), { stderr: "error: Requested operation is not valid: storage pool 'scald' is not active\n" });
@@ -308,4 +308,30 @@ test("Review of LAY-S5b, C-S2: once moved, the key dropped and the old pool unde
   writeFileSync(join(hosts, "box.json"), `{\n  "layout": "split",\n  "libvirt": {\n  }\n}\n`);
   assert.deepEqual((planDropPoolKey(keyGone, observeDropPoolKey(keyGone, "scald", join(hosts, "box.json"), { virsh })) as Plan).actions, []);
   void vms;
+});
+
+// ---- Re-review of LAY-S5b (risk) ----
+test("Re-review of LAY-S5b, M2: a definition naming a moving disk through a link to the old folder: observed as the same file (device and inode), and the plan stops", { skip: !qemuImg && "qemu-img is not installed" }, () => {
+  const { old, config } = oldPool("alias");
+  const link = join(scratch, "alias", "pool-link");
+  symlinkSync(old, link);
+  const { virsh } = libvirt(old, { domainXml: xmlIn(old).replace(`${old}/nbs-shop.qcow2`, `${link}/nbs-shop.qcow2`) });
+  const plan = planVmFilesMove(config, observeVmFilesMove(config, "scald", { virsh, accounts: AS_ROOT })) as Plan;
+  assert.match(plan.stops.join("\n"), new RegExp(`domain nbs-shop names ${link.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/nbs-shop\\.qcow2, the same file as .*/old/nbs-shop\\.qcow2, which moves`));
+  assert.deepEqual(plan.actions, []);
+});
+
+test("Re-review of LAY-S5b, M3: a temporary host file of a live process (another run, or a reused pid) stops the write and is named, to remove by hand", async () => {
+  const hosts = join(scratch, "reused-pid", "config", "hosts");
+  mkdirSync(hosts, { recursive: true });
+  const path = join(hosts, "box.json");
+  const before = `{\n  "layout": "split",\n  "libvirt": {\n    "pool": "scald"\n  }\n}\n`;
+  writeFileSync(path, before);
+  const temporary = join(hosts, `.box.json.nbs-write-${process.ppid}.tmp`);
+  writeFileSync(temporary, "half\n");
+  await assert.rejects(
+    applyHostFileAction({ type: "replaceHostFile", path, text: "{}\n", mode: 0o644, backup: `${path}.before-lay-s5b`, before }),
+    (error: Error) => error.message.includes(temporary) && /remove it by hand/.test(error.message),
+  );
+  assert.equal(readFileSync(path, "utf8"), before);
 });

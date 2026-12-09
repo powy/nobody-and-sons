@@ -3,7 +3,7 @@
 // definition with its files' new paths, and libvirt.pool removed from the host file once every file has moved.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { domainUsesFolder, dropPoolKey, parseVolList, planDropPoolKey, planVmFilesMove, relocateDomainXml, vmFilesToMove } from "./vm-files-move.ts";
+import { domainUsesFolder, dropPoolKey, parseRestoreconDryRun, parseVolList, planDropPoolKey, planVmFilesMove, relocateDomainXml, vmFilesToMove } from "./vm-files-move.ts";
 
 // LAY-Q6 (by: user): the move drops libvirt.pool from the host file. Until it has (LAY-D12, by: agent, the director:
 // the last step before install-host, once every file has moved), the host file still names the old pool.
@@ -329,8 +329,9 @@ test("Review of LAY-S5b, C-B2: --from-pool takes every name the host file's libv
   assert.match((planVmFilesMove(config, facts({ fromPool: "-x" })) as Plan).stops.join("\n"), /--from-pool -x: not a pool name/);
 });
 
-test("LAY-D15 (review of LAY-S5b, R-S1): vms/ relabelled whenever SELinux enforces, vms/ is labelled, and something is planned or an entry of vms/ has another type (a run stopped before its relabel)", () => {
-  const selinux = (mislabelled: string[]) => ({ selinux: { enforcing: true, vmsType: "virt_image_t", mislabelled } });
+test("LAY-D15 (review of LAY-S5b, R-S1; re-review, S1): vms/ relabelled whenever SELinux enforces, vms/ is labelled, and something is planned or restorecon -R -n -v would change a label in vms/ (a run stopped before its relabel); libvirt's own types, which restorecon leaves, never count", () => {
+  // relabel: what restorecon -R -n -v vms/ would change (libvirt's virt_content_t, svirt_image_t are customizable: never listed).
+  const selinux = (relabel: string[]) => ({ selinux: { enforcing: true, vmsType: "virt_image_t", relabel } });
   const label = { type: "labelTree", path: vms, walkFrom: config.root };
   assert.deepEqual((planVmFilesMove(config, doneFacts(selinux(["nbs-shop.qcow2"]))) as Plan).actions, [label]);
   assert.deepEqual((planVmFilesMove(config, doneFacts(selinux([]))) as Plan).actions, []);
@@ -393,4 +394,42 @@ test("Review of LAY-S5b (C): the drop step's dry run, before the files have move
   assert.match(plan.notes.join("\n"), /dry run: \/data\/scald\/nbs-shop\.qcow2 and domain nbs-shop still use the pool scald: libvirt\.pool is removed once move-vm-files, the step before this one, has moved them/);
   // A real run still stops.
   assert.match((planDropPoolKey(config, dropFacts({ remaining: { files: [`${old}/nbs-shop.qcow2`], domains: [] } })) as Plan).stops.join("\n"), /haven't all moved/);
+});
+
+// ---- Re-review of LAY-S5b (risk) ----
+test("Re-review of LAY-S5b, S1: restorecon -n -v's lines read as the paths it would relabel (either wording); none, nothing", () => {
+  const out = "Would relabel /srv/nobody-and-sons/vms/nbs-shop.qcow2 from unconfined_u:object_r:user_tmp_t:s0 to unconfined_u:object_r:virt_image_t:s0\nRelabeled /srv/nobody-and-sons/vms/nbs-base-20261201T1000Z.qcow2 from system_u:object_r:default_t:s0 to system_u:object_r:virt_image_t:s0\n";
+  assert.deepEqual(parseRestoreconDryRun(out), ["/srv/nobody-and-sons/vms/nbs-shop.qcow2", "/srv/nobody-and-sons/vms/nbs-base-20261201T1000Z.qcow2"]);
+  assert.deepEqual(parseRestoreconDryRun(""), []);
+});
+
+test("Re-review of LAY-S5b, M1: a path under vms/ counts as vms/'s only without a ., .. or empty segment after it; else it stops", () => {
+  const outer = "/mnt/scald";
+  const inner = { ...config, root: "/mnt/scald/nobody-and-sons" };
+  const innerVms = "/mnt/scald/nobody-and-sons/vms";
+  const odd = domain("nbs-shop", innerVms, `\n    <disk type='file' device='disk'><source file='${innerVms}/../vms/extra.img'/></disk>`);
+  const done = facts({ oldPool: { folder: outer }, vms: VMS_DIR, oldEntries: [...NOT_OURS, "nobody-and-sons"], newEntries: [...BASE_FILES, ...SHOP_FILES], disks: SHOP_DISKS(innerVms), domains: { "nbs-shop": odd } });
+  const plan = planVmFilesMove(inner, done) as Plan;
+  assert.match(plan.stops.join("\n"), /domain nbs-shop names \/mnt\/scald\/nobody-and-sons\/vms\/\.\.\/vms\/extra\.img, a path with a \., \.\. or empty segment: change its definition by hand, then run again/);
+  assert.deepEqual(plan.actions, []);
+  assert.equal(domainUsesFolder(odd.xml, outer, innerVms), true);
+  // In the old folder itself too, whatever the domain.
+  const dotted = facts({ domains: { "nbs-shop": domain("nbs-shop", old), "user-vm": domain("user-vm", "/x", `\n    <disk type='file' device='disk'><source file='${old}/./${base}'/></disk>`) } });
+  assert.match((planVmFilesMove(config, dotted) as Plan).stops.join("\n"), /domain user-vm names \/data\/scald\/\.\/nbs-base-20261201T1000Z\.qcow2, a path with a \., \.\. or empty segment/);
+});
+
+test("Re-review of LAY-S5b, M2: any domain's <source file=> that is the same file (device and inode) as one that moves, under another path, stops; a missing file is no match", () => {
+  const ids = { entryIds: { "nbs-shop.qcow2": "7:100", [base]: "7:101" } };
+  const alias = "/var/lib/libvirt/images/scald-link/nbs-shop.qcow2";
+  const declared = facts({ ...ids, domains: { "nbs-shop": domain("nbs-shop", old, `\n    <disk type='file' device='disk'><source file='${alias}'/></disk>`) }, sourceIds: { "nbs-shop": [{ path: `${old}/nbs-shop.qcow2`, id: "7:100" }, { path: alias, id: "7:100" }] } });
+  const plan = planVmFilesMove(config, declared) as Plan;
+  assert.match(plan.stops.join("\n"), /domain nbs-shop names \/var\/lib\/libvirt\/images\/scald-link\/nbs-shop\.qcow2, the same file as \/data\/scald\/nbs-shop\.qcow2, which moves: change its definition by hand, then run again/);
+  assert.deepEqual(plan.actions, []);
+  const other = facts({ ...ids, domains: { "nbs-shop": domain("nbs-shop", old), "user-vm": domain("user-vm", "/x") }, sourceIds: { "user-vm": [{ path: "/x/user-vm.qcow2", id: "7:101" }] } });
+  assert.match((planVmFilesMove(config, other) as Plan).stops.join("\n"), /domain user-vm names \/x\/user-vm\.qcow2, the same file as \/data\/scald\/nbs-base-20261201T1000Z\.qcow2, which moves/);
+  // Its own paths (the old one, rewritten; the new one) and files of no moving id: no stop.
+  const own = facts({ ...ids, sourceIds: { "nbs-shop": [{ path: `${old}/nbs-shop.qcow2`, id: "7:100" }], "user-vm": [{ path: "/var/lib/libvirt/images/user-vm.qcow2", id: "7:555" }] } });
+  assert.deepEqual((planVmFilesMove(config, own) as Plan).stops, []);
+  const moved = doneFacts({ entryIds: { "nbs-shop.qcow2": "7:100" }, sourceIds: { "nbs-shop": [{ path: `${vms}/nbs-shop.qcow2`, id: "7:100" }] } });
+  assert.deepEqual((planVmFilesMove(config, moved) as Plan).stops, []);
 });
