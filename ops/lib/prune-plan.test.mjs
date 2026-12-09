@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { TARGETS, composePrune, forbiddenFolders, parsePruneArgs, pruneReport, refusedReport, stateFolder } from "./prune-plan.mjs";
+import { TARGETS, composePrune, forbiddenFolders, needsPoolLock, parsePruneArgs, pruneReport, refusedReport, stateFolder } from "./prune-plan.mjs";
 
 const GiB = 2 ** 30;
 const removal = (stamp, bytes, dir = "/vm") => ({ type: "removeImageFiles", stamp, paths: [`${dir}/nbs-base-${stamp}.json`, `${dir}/nbs-base-${stamp}.qcow2`], bytes });
@@ -8,12 +8,13 @@ const imagesPlan = (actions, notes = []) => ({ stops: [], actions: actions.lengt
 const result = (plan, extra = {}) => ({ target: "base-images", plan, allowedDirs: ["/vm"], forbiddenDirs: ["/srv/nbs", "/home/me/.agent-workflow"], ...extra });
 
 test("PRN-R2: the command line: --dry-run, --host, and --only with the known targets", () => {
-  assert.deepEqual(TARGETS, ["base-images"]);
-  assert.deepEqual(parsePruneArgs(["--dry-run"]), { ok: true, host: undefined, dryRun: true, only: ["base-images"], help: false });
+  assert.deepEqual(TARGETS, ["base-images", "ui-runs"]);
+  assert.deepEqual(parsePruneArgs(["--dry-run"]), { ok: true, host: undefined, dryRun: true, only: ["base-images", "ui-runs"], help: false });
+  assert.deepEqual(parsePruneArgs(["--only", "ui-runs"]).only, ["ui-runs"]);
   assert.deepEqual(parsePruneArgs(["--host", "box", "--only", "base-images"]), { ok: true, host: "box", dryRun: false, only: ["base-images"], help: false });
   const unknown = parsePruneArgs(["--only", "everything"]);
   assert.equal(unknown.ok, false);
-  assert.match(unknown.error, /unknown target everything: base-images/);
+  assert.match(unknown.error, /unknown target everything: base-images, ui-runs/);
   assert.equal(parsePruneArgs(["--force"]).ok, false);
 });
 
@@ -151,4 +152,47 @@ test("PRN-R7 (review M4): a real run refused before any target (the pool's lock 
     freedBytes: 0,
     disks: [],
   });
+});
+
+test("PRN-R3, S2: a real run takes the pool's lock only when it prunes base images; the run logs need none", () => {
+  assert.equal(needsPoolLock(["base-images", "ui-runs"]), true);
+  assert.equal(needsPoolLock(["ui-runs"]), false);
+});
+
+const RUNS = "/home/me/.local/state/nbs/ui-runs";
+const runLogs = (paths, bytes = 2048) => ({
+  target: "ui-runs",
+  plan: { stops: [], actions: [{ type: "removeRunLogs", dir: RUNS, paths, bytes }], notes: ["kept 3 run logs: the 200 newest or younger than 30 days", "pruning frees about 2.0 KiB"], freedBytes: bytes },
+  allowedDirs: [RUNS],
+  forbiddenDirs: ["/srv/nbs", "/home/me/.agent-workflow"],
+});
+
+test("PRN-R5, R10: run logs are removed only inside the run logs' folder", () => {
+  assert.deepEqual(composePrune([runLogs([`${RUNS}/a.log`])]).failed, []);
+  const outside = composePrune([runLogs([`${RUNS}/a.log`, "/home/me/.ssh/id_ed25519"])]);
+  assert.deepEqual(outside.failed, ["ui-runs"]);
+  assert.deepEqual(outside.actions, []);
+  assert.ok(outside.notes.some((note) => note.includes("ui-runs: not pruned: refusing to remove /home/me/.ssh/id_ed25519")));
+});
+
+test("PRN-R7, S2: the report lists the run logs planned and removed, without a stamp", () => {
+  const result = runLogs([`${RUNS}/a.log`, `${RUNS}/b.log`]);
+  const report = pruneReport({ at, dryRun: false, results: [result], done: result.plan.actions, applyError: null, disks: [] });
+  assert.deepEqual(report.targets["ui-runs"], {
+    planned: [{ paths: [`${RUNS}/a.log`, `${RUNS}/b.log`], bytes: 2048 }],
+    removed: [{ paths: [`${RUNS}/a.log`, `${RUNS}/b.log`], bytes: 2048 }],
+    kept: ["kept 3 run logs: the 200 newest or younger than 30 days"],
+    plannedBytes: 2048,
+    freedBytes: 2048,
+    notPruned: [],
+  });
+});
+
+test("WS-S4: with the setting, prune never removes in the state folder, any project's workspace, nor the instance's sources/ and data/; the instance's pool stays prunable", () => {
+  const moved = { root: "/srv/nbs", workspacesRoot: "/home/me/work", projects: [{ name: "shop" }, { name: "blog" }] };
+  const forbidden = forbiddenFolders(moved, "/home/me");
+  for (const path of ["/var/lib/factory/state", "/home/me/work/shop-ws", "/home/me/work/blog-ws", "/home/me/work/nobody-and-sons-instance/sources", "/home/me/work/nobody-and-sons-instance/data", "/home/me/.agent-workflow"])
+    assert.ok(forbidden.includes(path), path);
+  const images = "/home/me/work/nobody-and-sons-instance/images";
+  assert.equal(forbidden.some((folder) => images === folder || images.startsWith(`${folder}/`)), false, "the pool prune works on is never under a forbidden folder");
 });
