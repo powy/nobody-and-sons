@@ -72,17 +72,18 @@ Loop: a service relaunches the director headless every few minutes; each turn st
 - Firewall on the host, not in the VM (the agent is root in its VM through Docker): the VMs reach the internet freely; they can't reach the host (except SSH to `factory`), the LAN or each other ([ADR-0005](adr/0005-vm-open-internet.md)). A domain allowlist is the option for a sensitive project, later.
 - Two identities on the host: `factory` (service account, nobody logs in; no GitHub credential, [ADR-0015](adr/0015-factory-holds-no-github-credential.md), proposed, replacing ADR-0003's two tokens per project) and the user (their usual credentials, unreadable by `factory` and the VMs; member of group `factory` to read the bare repos and the archive).
 - From the second project on: one Git user per project.
-- Install: `ops/install-host.mjs` (once per machine, with `sudo`) creates `factory`, its folders and its own Node runtime ([ADR-0004](adr/0004-factory-node-runtime.md)); `ops/add-project.mjs <project>` adds a project. Both are idempotent. The systemd units (`User=factory`) come with the hourly service.
+- Install: `ops/install-host.mjs` (once per machine, with `sudo`) creates `factory`, its folders and its own Node runtime ([ADR-0004](adr/0004-factory-node-runtime.md)); its first run uses your own Node, which must strip types: Node 24, the factory's pinned line, or newer (`node -p process.features.typescript` prints a value, not `undefined`; once its modules are converted, an older Node stops with `ERR_UNKNOWN_FILE_EXTENSION` before anything runs, TS-R5, TS-D10); `ops/add-project.mjs <project>` adds a project. Both are idempotent. The systemd units (`User=factory`) come with the hourly service.
 
 ## Host and VMs
 
 - Any Linux host with KVM + libvirt: the scripts check what the system offers instead of assuming a distribution; tested on Ubuntu 24.04, Bazzite next ([ADR-0013](adr/0013-any-linux-host.md)).
 - Each VM disk has a size cap, with discard enabled.
 - VMs: Ubuntu Server LTS, one per project, from a base image without any credential. Docker inside the VM for tests. Claude login done once by hand per VM.
-- Inside each VM: the user's dotfiles (chezmoi + mise, profile `common`: shared tools and the agent configuration, env-guard active), plus the factory's VM layer (Claude Code without permission prompts, IMG-R12); one shared Python venv. Agent logs go to `~/.agent-workflow/logs/<repo>/`, which the host pulls into the archive.
+- Inside each VM: the factory's agent configuration from `kit/agent-setup/` (rules, skills, review agents, env-guard active, VM settings) and the factory's own tool list; the user's dotfiles are optional, copied by hand ([ADR-0019](adr/0019-vm-agent-config-from-the-kit.md), proposed; until it is built, the image still applies the dotfiles). Plus the factory's VM layer (Claude Code without permission prompts, IMG-R12); one shared Python venv. Agent logs go to `~/.agent-workflow/logs/<repo>/`, which the host pulls into the archive.
 - A project lives on one host. Configuration per host, in the instance repo ([ADR-0006](adr/0006-instance-repo.md)).
 - On reboot, systemd units restart on their own; VMs don't, the user starts the one they work on ([ADR-0009](adr/0009-vms-started-by-hand.md)). Once a VM is started, its director service restarts on its own.
 - Automatic security updates on the host and in the VMs; reboots when no feature is running; project package updates are tasks on their own branch, reviewed like features.
+- Every folder and file the factory uses, on the host and in a VM, with its owner and its reason: [layout.md](layout.md).
 
 ## Archive and backup
 
@@ -93,15 +94,16 @@ One workspace per project, next to the running factory ([ADR-0010](adr/0010-per-
   nobody-and-sons-instance/                the factory running on this machine (the user's)
     sources/                               the engine as root runs it: main only
     data/                                  private instance repo: host settings, archive of readable files
+    images/                                the instance's libvirt pool (nbs): base images and every VM's disk, seed and keys
   nobody-and-sons-ws/                      developing the factory: a workspace like the others
   <project>-ws/                            the user's
     <project>/                             the user's checkout
     worktrees/                             local work by the user or an agent the user runs
     development-buffer.git/                the mailbox: bare repo the VMs push to (factory; no remotes)
     development-logs/                      pulled from the VM (factory): pre-PR reports, director state, raw logs
-    <project>-vm-development/              the VM's overlay disk, its own libvirt pool
 ```
 
+- The factory's own state (the hourly lock, `index/to-review.md`) lives in `/var/lib/factory/state/` (`factory`, 750; the user reads it through group `factory`), outside every workspace and never the top of `factory`'s home ([ADR-0014](adr/0014-factory-state-folder.md)). One libvirt pool for the instance, `nbs` by default, or a pool the host names (WS-D13).
 - What gets merged lives in Git (code, specs, ADRs, kit reports when they add something). The pre-PR report and raw logs live in the archive.
 - Hourly service on the host (`factory` account): rsync from the VMs without deletion, ccusage, index. Lock file; an unreachable VM is skipped. The backup push `--all --tags` to `<project>-nbs-backup` (never `--mirror`) runs with the meeting job, under the user's account, from a bundle of the mailbox that `factory` writes on demand ([ADR-0015](adr/0015-factory-holds-no-github-credential.md), proposed).
 - The installation's own data lives in one private **instance repo** (`data/`, `nobody-and-sons-data` on GitHub), written only by the user ([ADR-0006](adr/0006-instance-repo.md)): the host settings and the readable archive (director state, reports, `to-review.md`). A job running as the user copies them in and pushes; `factory` has no access to it.
@@ -129,5 +131,5 @@ One workspace per project, next to the running factory ([ADR-0010](adr/0010-per-
 - A project of the factory like any other, in its own VM; nothing reaches the running factory until the user merges it and runs it on the host. The orchestrator never schedules work on the factory itself ([ADR-0007](adr/0007-factory-developed-as-a-project.md)).
 - Its VM, the nbs dev VM, has a test-host profile set in the config: libvirt and nested KVM, a host copy to run the factory's scripts against. Same trust boundaries as every project; the copy never cuts the dev VM's own access; nothing built in it reaches the host. Nested virtualization stays available in every VM ([ADR-0008](adr/0008-nbs-dev-vm-test-host-profile.md)).
 - Script if deterministic, skill if it needs judgment, configuration if it varies per host or project. Secrets outside the repo.
-- Scripts in Node, built-in modules only; configuration in JSON ([ADR-0002](adr/0002-node-built-in-modules-only.md)).
+- Scripts in Node, built-in modules only at run time; configuration in JSON ([ADR-0002](adr/0002-node-built-in-modules-only.md)). `ops/lib/` becomes TypeScript, run by Node's type stripping and checked by a dev-only `tsc` in CI; the entry scripts stay `.mjs` ([ADR-0018](adr/0018-typescript-dev-only-typecheck.md), proposed).
 - The kit (multi-tool agent-setup, and project-kit) is copied in `kit/` and evolves separately from the personal version. Later, the other tools of the kit (Codex, Antigravity, Vibe) will give second opinions, such as a multi-model validator.

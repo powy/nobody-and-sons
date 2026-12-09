@@ -1,18 +1,16 @@
 # Merge queue (ADR-0017). A PR enters the queue only when the user asks for it (the queue button
 # of the Mergify check, or a `@mergifyio queue` comment): that request is the user's approval.
 #
-# In-place checks: Mergify merges main into the PR's own branch (one "Merge branch 'main'"
-# commit); that push starts CI on the PR itself, and the PR is merged with one merge commit once
-# the merge protections below pass. No temporary draft PRs. Mergify tests in place only when all
-# of these hold: one check at a time, batch_size 1, no check retries, and merge_conditions empty
-# or identical to queue_conditions.
+# Parallel checks: Mergify tests up to 5 queued PRs at once (its default max_parallel_checks),
+# each on a temporary draft PR
+# (branch mergify/merge-queue/*) holding main and the PRs ahead of it in the queue, then merges
+# the PR with one merge commit. The draft PRs use up PR numbers. The title checks pass on them
+# without checking (.github/workflows): Mergify gives them their own titles, and a skipped check
+# does not meet `check-success` below.
 #
 # The checks are merge protections, not queue conditions: a PR enters the queue even when CI never
-# ran on its head (a stacked PR GitHub retargeted to main gets no CI event), and the queue's own
-# update then runs CI. Mergify never merges a PR while an active protection is unmet.
-merge_queue:
-  max_parallel_checks: 1
-
+# ran on its head (a stacked PR GitHub retargeted to main gets no CI event). Mergify never merges
+# a PR while an active protection is unmet.
 queue_rules:
   - name: default
     queue_conditions:
@@ -24,10 +22,11 @@ queue_rules:
 
 merge_protections:
   - name: CI and titles
-    description: The unit tests, the PR title and every commit title pass on the PR's head.
+    description: The unit tests, the typecheck, the PR title and every commit title pass on the PR's head.
     if:
       - base = main
     success_conditions:
       - check-success = unit-tests
+      - check-success = typecheck
       - check-success = commit-titles
       - check-success = conventional-commits

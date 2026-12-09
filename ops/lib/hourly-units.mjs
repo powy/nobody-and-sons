@@ -1,15 +1,17 @@
 // The hourly service as install-host installs it (spec docs/specs/HRLY-hourly-service.md, HRLY-R5, HRLY-D4): its
 // systemd units and the engine copy it runs. Pure.
 import { engineDigest, engineFolder } from "./engine.mjs";
-import { ENGINE_LINK, FACTORY, NODE_BIN } from "./layout.mjs";
+import { ENGINE_LINK, FACTORY, NODE_BIN, factoryPaths, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { combinePlans, emptyPlan, planRootTextFile } from "./plan.mjs";
 
 export const HOURLY_SERVICE_PATH = "/etc/systemd/system/nbs-hourly.service";
 export const HOURLY_TIMER_PATH = "/etc/systemd/system/nbs-hourly.timer";
 export const HOURLY_TIMER = "nbs-hourly.timer";
+export const HOURLY_SERVICE = "nbs-hourly.service";
 
 /**
- * HRLY-R5: the service, oneshot as factory, limited in time, sandboxed: only the factory's root folder writable,
+ * HRLY-R5: the service, oneshot as factory, limited in time, sandboxed: only the factory's root folder writable (with workspaces.root,
+ * WS-R5: the state folder and each project's logs and mailbox),
  * nothing shared with the host (devices, IPC). HRLY-D10: its network reaches only the VMs' subnet (the copy) and local
  * sockets (libvirt's, for their state); with no VM network known, no network at all. A VM sends what the copy writes:
  * one file is capped by the kernel, memory and processes too, and new files are 640/750.
@@ -31,7 +33,7 @@ export const hourlyServiceUnit = (config, vmNetwork) =>
     "TimeoutStartSec=15min",
     "NoNewPrivileges=yes",
     "ProtectSystem=strict",
-    "ProtectHome=yes",
+    ...(usesWorkspaces(config) ? ["ProtectHome=tmpfs"] : ["ProtectHome=yes"]),
     "PrivateTmp=yes",
     "PrivateDevices=yes",
     "PrivateIPC=yes",
@@ -51,9 +53,27 @@ export const hourlyServiceUnit = (config, vmNetwork) =>
     "TasksMax=64",
     // Above the copy's 200 MB per file (HRLY-D9), checked by the kernel, rsync's temporary files included.
     "LimitFSIZE=210M",
-    `ReadWritePaths=${config.root}`,
+    ...writablePaths(config),
     "",
   ].join("\n");
+
+/**
+ * WS-R5: what the pass may write. With workspaces.root: the state folder, and each project's logs and mailbox, optional
+ * (`-`: a missing workspace never fails the unit), bound into an empty /home (ProtectHome=tmpfs) so no other file of a
+ * home is visible. Never /var/lib/factory itself (authorized_keys).
+ */
+const writablePaths = (config) => {
+  if (!usesWorkspaces(config)) return [`ReadWritePaths=${config.root}`];
+  const projects = (config.projects ?? []).map((project) => workspacePaths(config, project.name)).map(({ logs, mailbox }) => `-${logs} -${mailbox}`);
+  // An empty read-only tmpfs over the workspaces root, in or outside /home: the folders above the bound ones are then
+  // systemd's, so none can be swapped for a link during the pass (S3b review).
+  return [
+    `ReadWritePaths=${factoryPaths(config).state}`,
+    ...projects.map((paths) => `ReadWritePaths=${paths}`),
+    `TemporaryFileSystem=${config.workspacesRoot}:ro`,
+    ...projects.map((paths) => `BindPaths=${paths}`),
+  ];
+};
 
 /** HRLY-R5: every hour; a pass missed while the host was off runs at the next boot. */
 export const hourlyTimerUnit = () =>
@@ -77,7 +97,9 @@ const planEngine = (repoDir, engine) => {
   const notFolders = engine.notFolders.map((name) => `${repoDir}/${name} is not a folder (a link?): install-host copies only real files of the checkout (HRLY-D4)`);
   const notRegular = engine.notRegular.map((path) => `${repoDir}/${path} is not a regular file or folder (a link?): install-host copies only real files of the checkout (HRLY-D4); remove it or replace it with the file`);
   const notLink = engine.link.exists && !engine.link.isSymlink ? [`${ENGINE_LINK} exists and is not a symlink`] : [];
-  const stops = [...notFolders, ...notRegular, ...notLink];
+  // TS-D9: package.json's "type" makes Node load the engine's .ts modules as ES modules, without a warning.
+  const missing = (engine.missing ?? []).map((path) => `${repoDir}/${path} is missing: the engine copy needs it (TS-D9: its "type" for the .ts modules); restore it from git`);
+  const stops = [...notFolders, ...notRegular, ...missing, ...notLink];
   if (stops.length) return { ...emptyPlan(), stops };
   const digest = engineDigest(engine.files);
   const folder = engineFolder(digest);
@@ -94,9 +116,9 @@ const planEngine = (repoDir, engine) => {
  * @param {{hostName: string, root: string}} config
  * @param {string} repoDir the checkout install-host runs from
  * @param {{engine: {files: Array<{path: string, content: string}>, notFolders: string[], link: {exists: boolean,
- *   isSymlink?: boolean, target?: string}, folderExists: boolean, notRegular: string[]}, units: {service: string|null, timer: string|null},
+ *   isSymlink?: boolean, target?: string}, folderExists: boolean, notRegular: string[], missing?: string[]}, units: {service: string|null, timer: string|null},
  *   timer: {enabled: boolean, active: boolean}, vmNetwork: string|null}} facts vmNetwork: the VMs' subnet (HRLY-D10); files: the checkout's engine files; notFolders: `ops` or
- *   `config` when not a real folder; notRegular: entries under them that are neither file nor folder (links); link: /opt/nbs/engine as observed; folderExists: the folder of this digest
+ *   `config` when not a real folder; notRegular: entries under them, or root files (ENGINE_ROOT_FILES), that are neither file nor folder (links); missing: root files absent; link: /opt/nbs/engine as observed; folderExists: the folder of this digest
  */
 export const planHourlyService = (config, repoDir, facts) => {
   const units = combinePlans(planRootTextFile(HOURLY_SERVICE_PATH, hourlyServiceUnit(config, facts.vmNetwork), facts.units.service), planRootTextFile(HOURLY_TIMER_PATH, hourlyTimerUnit(), facts.units.timer));
