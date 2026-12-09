@@ -36,6 +36,8 @@ import { applyPlan, readAccounts } from "./lib/host.mjs";
 import { WRAPPERS } from "./lib/bundle-wrappers.mjs";
 import { runPr } from "./lib/pr-io.mjs";
 import { printable } from "./lib/pr-plan.mjs";
+import { runSync } from "./lib/pr-sync-io.mjs";
+import { takeWords } from "./lib/pr-sync-plan.mjs";
 import { vmName } from "./lib/vm-content.mjs";
 import { serveUi } from "./lib/ui-server.mjs";
 
@@ -350,7 +352,7 @@ const main = async () => {
       console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
       return 1;
     }
-    return prWork(loaded.config, found.project.name, commandLine.branch, dryRun);
+    return commandLine.sync ? syncWork(loaded.config, found.project.name, dryRun) : prWork(loaded.config, found.project.name, commandLine.branch, dryRun);
   }
   if (["start", "stop", "director"].includes(commandLine.command)) {
     const found = declaredProject(loaded.config, commandLine.target);
@@ -388,10 +390,7 @@ const prWork = (config, project, branch, dryRun) => {
   const bundle = () => {
     const words = ["sudo", "-u", FACTORY, wrapper, project];
     say(`+ ${shellLine(words)}`);
-    // sudo's password prompt goes to the terminal itself; the wrapper's output may repeat the mailbox's text: shown as printable.
-    const result = spawnSync(words[0], words.slice(1), { stdio: ["inherit", "pipe", "pipe"], encoding: "utf8" });
-    for (const line of `${result.stdout ?? ""}${result.stderr ?? ""}`.split("\n").filter(Boolean)) say(printable(line));
-    return result.status === 0 ? { ok: true } : { ok: false, error: result.error ? result.error.message : `${wrapper} exited with ${result.status}` };
+    return asFactory(words);
   };
   const factoryUid = readAccounts().uid(FACTORY);
   if (factoryUid === undefined && !dryRun) {
@@ -400,6 +399,27 @@ const prWork = (config, project, branch, dryRun) => {
   }
   say(`nbs pr ${project} ${branch}${dryRun ? " (dry run: nothing is changed)" : ""}`);
   const result = runPr(config, project, branch, { dryRun, bundle, factoryUid, gh: "gh", say });
+  if (!result.ok) console.error(`Cannot continue: ${result.error}`);
+  return result.ok ? 0 : 1;
+};
+
+// A root-owned wrapper run as factory through sudo (its password prompt on the terminal), its output shown printable.
+const asFactory = (words) => {
+  // No stdin for the wrapper: sudo asks the password on the terminal itself; nothing run as factory reads the terminal.
+  const result = spawnSync(words[0], words.slice(1), { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
+  for (const line of `${result.stdout ?? ""}${result.stderr ?? ""}`.split("\n").filter(Boolean)) say(printable(line));
+  return result.status === 0 ? { ok: true } : { ok: false, error: result.error ? result.error.message : `${words[3]} exited with ${result.status}` };
+};
+
+// PRM-R3: nbs pr --sync, with ADR-0015's take-main wrapper.
+const syncWork = (config, project, dryRun) => {
+  const factoryGid = readAccounts().gid(FACTORY);
+  if (factoryGid === undefined && !dryRun) {
+    console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
+    return 1;
+  }
+  say(`nbs pr ${project} --sync${dryRun ? " (dry run: nothing is changed)" : ""}`);
+  const result = runSync(config, project, { dryRun, take: () => asFactory(takeWords(project)), factoryGid, say });
   if (!result.ok) console.error(`Cannot continue: ${result.error}`);
   return result.ok ? 0 : 1;
 };
