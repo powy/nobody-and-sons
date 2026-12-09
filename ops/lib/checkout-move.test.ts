@@ -90,6 +90,17 @@ test("LAY-R8, LAY-S5c: across filesystems, a copy, its check (git included) and 
   assert.deepEqual(full.actions, []);
 });
 
+test("LAY-R8 (found by LAY-S6): on a new root install-host hasn't touched, projects/ is made first (the user's, 755, as install-host makes it), before the workspace; a projects/ that isn't a folder stops", () => {
+  const plan = planCheckoutMoves(config, facts(before({ projectsFolder: { exists: false }, workspace: { exists: false }, worktreesFolder: { exists: false } })));
+  assert.deepEqual(plan.actions.slice(0, 3), [
+    { type: "makeUserDir", path: "/srv/nobody-and-sons/projects", mode: 0o755 },
+    { type: "makeUserDir", path: ws, mode: 0o755 },
+    { type: "makeUserDir", path: `${ws}/worktrees`, mode: 0o755 },
+  ]);
+  assert.deepEqual(planCheckoutMoves(config, facts(before({ projectsFolder: { exists: true, kind: "dir" } }))).actions.filter((action) => action.path === "/srv/nobody-and-sons/projects"), []);
+  assert.match(planCheckoutMoves(config, facts(before({ projectsFolder: { exists: true, kind: "symlink" } }))).stops.join("\n"), /\/srv\/nobody-and-sons\/projects is not a folder/);
+});
+
 test("LAY-R8, LAY-S5c: the workspace folder and its worktrees/ made as add-project makes them (the user's, 755) when missing; a workspace that isn't a folder stops", () => {
   const plan = planCheckoutMoves(config, facts(before({ workspace: { exists: false }, worktreesFolder: { exists: false } })));
   assert.deepEqual(plan.actions.slice(0, 2), [
