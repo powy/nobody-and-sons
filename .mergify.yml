@@ -7,9 +7,15 @@
 # of these hold: one check at a time, batch_size 1, no check retries, and merge_conditions empty
 # or identical to queue_conditions.
 #
+# Parallel checks on draft PRs were tried and dropped (2026-12-09): a stacked PR GitHub retargets
+# to main gets no CI event, so its required checks never reported and it waited in the queue; the
+# draft PRs also met the title checks' skip and a one-minute timeout. One PR at a time costs about
+# a minute each. The title checks still pass without checking on a draft PR (.github/workflows),
+# should one appear.
+#
 # The checks are merge protections, not queue conditions: a PR enters the queue even when CI never
-# ran on its head (a stacked PR GitHub retargeted to main gets no CI event), and the queue's own
-# update then runs CI. Mergify never merges a PR while an active protection is unmet.
+# ran on its head, and the queue's own update then runs CI. Mergify never merges a PR while an
+# active protection is unmet.
 merge_queue:
   max_parallel_checks: 1
 
@@ -24,10 +30,11 @@ queue_rules:
 
 merge_protections:
   - name: CI and titles
-    description: The unit tests, the PR title and every commit title pass on the PR's head.
+    description: The unit tests, the typecheck, the PR title and every commit title pass on the PR's head.
     if:
       - base = main
     success_conditions:
       - check-success = unit-tests
+      - check-success = typecheck
       - check-success = commit-titles
       - check-success = conventional-commits

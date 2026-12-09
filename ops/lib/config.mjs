@@ -2,11 +2,17 @@
 // parsed once into checked values. Keys are documented in config/README.md.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { INSTANCE_POOL, ROOT_EXAMPLE } from "./layout.mjs";
 
 const HOST_NAME = /^[a-z0-9][a-z0-9-]*$/;
-/** A project's name: also what keeps a project's paths inside their folders (HRLY-R8). */
+/** A project's name, and the rule as told to the user (also used by nbs, CMD-R6); also what keeps a project's paths
+ * inside their folders (HRLY-R8). */
 export const PROJECT_NAME = /^[a-z][a-z0-9-]*$/;
-const GITHUB_REPO = /^([A-Za-z0-9][A-Za-z0-9-]*)\/([A-Za-z0-9._-]+)$/;
+export const PROJECT_NAME_RULE = "lowercase letters, digits and dashes, starting with a letter";
+/** GitHub's owner and repo names, as fragments of a regular expression (also used by nbs, CMD-R6). */
+export const GITHUB_OWNER_PATTERN = "[A-Za-z0-9][A-Za-z0-9-]*";
+export const GITHUB_REPO_PATTERN = "[A-Za-z0-9._-]+";
+const GITHUB_REPO = new RegExp(`^(${GITHUB_OWNER_PATTERN})/(${GITHUB_REPO_PATTERN})$`);
 const NODE_VERSION = /^\d+\.\d+\.\d+$/;
 const SHA256 = /^[0-9a-f]{64}$/;
 const NODE_PLATFORMS = ["linux-x64", "linux-arm64"];
@@ -31,8 +37,9 @@ const checkVmSizes = (prefix, sizes, required) =>
     : [{ key: prefix, reason: "must be an object (see config/README.md)" }];
 
 const KNOWN_KEYS = {
-  "": ["paths", "node", "projects", "baseImage", "claudeCode", "ccusage", "chezmoi", "dotfiles", "mise", "codex", "uv", "git", "libvirt", "vm", "prune"],
+  "": ["paths", "workspaces", "node", "projects", "baseImage", "claudeCode", "ccusage", "chezmoi", "dotfiles", "mise", "codex", "uv", "git", "libvirt", "vm", "prune"],
   paths: ["root"],
+  workspaces: ["root"],
   node: ["version", "sha256"],
   baseImage: ["ubuntuRelease", "ubuntuBuild", "sha256"],
   claudeCode: ["version", "sha256"],
@@ -45,8 +52,10 @@ const KNOWN_KEYS = {
   git: ["name", "email"],
   libvirt: ["pool"],
   vm: VM_SIZE_KEYS,
-  prune: ["baseImages"],
+  prune: ["baseImages", "uiRuns", "removedVms"],
   "prune.baseImages": ["keepNewest", "buildFreeGiB"],
+  "prune.uiRuns": ["keepNewest", "keepDays"],
+  "prune.removedVms": ["mode"],
 };
 
 const isPlainObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -78,11 +87,22 @@ const unknownKeys = (merged) =>
 const isSafeAbsolutePath = (path) =>
   typeof path === "string" && SAFE_ABSOLUTE_PATH.test(path) && !path.split("/").some((segment) => segment === "." || segment === "..");
 
-// HOST-F3: at least two levels (/srv/nbs, not /srv), so a typo can't point at a system folder.
-const checkRoot = (root) =>
+// HOST-F3: at least two levels (like ROOT_EXAMPLE, not /srv), so a typo can't point at a system folder.
+const checkRoot = (root, key = "paths.root", example = ROOT_EXAMPLE) =>
   isSafeAbsolutePath(root) && root.split("/").length >= 3
     ? []
-    : [{ key: "paths.root", reason: "must be an absolute path at least two levels deep, like /srv/nbs (letters, digits, . _ -)" }];
+    : [{ key, reason: `must be an absolute path at least two levels deep, like ${example} (letters, digits, . _ -)` }];
+
+// WS-R1: optional, in the host file only (in the defaults it would move every host at once); when set, checked
+// like paths.root (HOST-F3).
+const checkWorkspacesRoot = (workspaces) => {
+  if (workspaces === undefined || (isPlainObject(workspaces) && workspaces.root === undefined)) return [];
+  if (!isPlainObject(workspaces)) return [{ key: "workspaces", reason: "must be an object (see config/README.md)" }];
+  const errors = checkRoot(workspaces.root, "workspaces.root", "/home/<you>/work");
+  // WS-R7: the gate allows only a mailbox of plain folder names, none starting with a dot.
+  if (!errors.length && workspaces.root.split("/").some((segment) => segment.startsWith("."))) return [{ key: "workspaces.root", reason: "no folder name may start with a dot (the gate refuses such a mailbox path)" }];
+  return errors;
+};
 
 // A map platform → SHA-256, limited to the given platforms.
 const checkChecksums = (key, sums, platforms) =>
@@ -106,14 +126,26 @@ const checkNode = (merged) =>
   checkSection(merged, "node", (node) => [...checkVersion("node.version", node.version, NODE_VERSION, "24.11.1"), ...checkChecksums("node.sha256", node.sha256, NODE_PLATFORMS)]);
 
 // PRN-R1: the keep rules and limits of prune, one section.
-const PRUNE_LIMITS = { keepNewest: [1, 100], buildFreeGiB: [1, 10000] };
+const PRUNE_LIMITS = {
+  baseImages: { keepNewest: [1, 100], buildFreeGiB: [1, 10000] },
+  uiRuns: { keepNewest: [1, 100000], keepDays: [1, 3650] },
+};
 const checkPrune = (merged) =>
   checkSection(merged, "prune", (prune) =>
-    isPlainObject(prune.baseImages)
-      ? Object.entries(PRUNE_LIMITS)
-          .filter(([key, [low, high]]) => !Number.isInteger(prune.baseImages[key]) || prune.baseImages[key] < low || prune.baseImages[key] > high)
-          .map(([key, [low, high]]) => ({ key: `prune.baseImages.${key}`, reason: `must be a whole number from ${low} to ${high}` }))
-      : [{ key: "prune.baseImages", reason: "must be an object (see config/README.md)" }],
+    Object.entries(PRUNE_LIMITS).flatMap(([part, limits]) =>
+      isPlainObject(prune[part])
+        ? Object.entries(limits)
+            .filter(([key, [low, high]]) => !Number.isInteger(prune[part][key]) || prune[part][key] < low || prune[part][key] > high)
+            .map(([key, [low, high]]) => ({ key: `prune.${part}.${key}`, reason: `must be a whole number from ${low} to ${high}` }))
+        : [{ key: `prune.${part}`, reason: "must be an object (see config/README.md)" }],
+    ).concat(
+      // PRN-R1, PRN-Q1: prune never deletes a VM disk: report is the only mode.
+      !isPlainObject(prune.removedVms)
+        ? [{ key: "prune.removedVms", reason: "must be an object (see config/README.md)" }]
+        : prune.removedVms.mode === "report"
+          ? []
+          : [{ key: "prune.removedVms.mode", reason: 'must be "report": prune never deletes a VM disk (PRN-R11: nbs project remove does)' }],
+    ),
   );
 
 // IMG-R2: the pinned inputs of the base image.
@@ -148,22 +180,42 @@ const checkImageInputs = (merged) => [
         ...(GIT_EMAIL.test(String(git.email ?? "")) ? [] : [{ key: "git.email", reason: "must be an email, e.g. 1234+ada@users.noreply.github.com" }]),
       ])),
   ...checkVmSizes("vm", merged.vm, true),
-  ...checkSection(merged, "libvirt", (libvirt) => checkVersion("libvirt.pool", libvirt.pool, LIBVIRT_NAME, "default")),
+  ...checkSection(merged, "libvirt", (libvirt) =>
+    typeof libvirt.pool === "string" ? checkVersion("libvirt.pool", libvirt.pool, LIBVIRT_NAME, "default") : [{ key: "libvirt.pool", reason: "must be a pool name, like default" }],
+  ),
 ];
 
-const PROJECT_KEYS = ["github", "vm", "testHost"];
+const PROJECT_KEYS = ["github", "vm", "testHost", "backupUrl"];
+// PRM-D17: the backup repo's URL, when not derived from origin: a git@, ssh:// or https:// URL, or an absolute path.
+const BACKUP_URL = /^(git@[A-Za-z0-9.-]+:[^\s]+|ssh:\/\/[^\s]+|https:\/\/[^\s]+|\/[^\s]*)$/;
+// A github.com URL must name the backup repo gh's GH_REPO names; an https URL never carries a user or password.
+const backupUrlFits = (url, github, name) => {
+  if (typeof url !== "string" || !BACKUP_URL.test(url)) return false;
+  if (/^(https|ssh):\/\/[^/]*:[^/@]*@/.test(url) || /^https:\/\/[^/]*@/.test(url)) return false;
+  // Review: whatever the form (an alias of github.com could reach the project repo), the last segment is the backup repo.
+  const last = url.replace(/\/+$/, "").split(/[/:]/).at(-1).replace(/\.git$/, "");
+  if (last.toLowerCase() !== `${name}-nbs-backup`) return false;
+  const onGitHub = /^(?:https:\/\/|ssh:\/\/git@|git@)github\.com[:/]([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(url);
+  if (/github\.com/i.test(url) && !onGitHub) return false;
+  if (!onGitHub) return true;
+  const owner = String(github ?? "").split("/")[0].toLowerCase();
+  return onGitHub[1].toLowerCase() === owner && onGitHub[2].toLowerCase() === `${name}-nbs-backup`;
+};
 
 const checkProjects = (projects) => {
   if (!isPlainObject(projects)) return [{ key: "projects", reason: "must be an object (may be empty)" }];
   return Object.entries(projects).flatMap(([name, project]) => [
-    ...(PROJECT_NAME.test(name) ? [] : [{ key: `projects.${name}`, reason: "name: lowercase letters, digits and dashes, starting with a letter" }]),
+    ...(PROJECT_NAME.test(name) ? [] : [{ key: `projects.${name}`, reason: `name: ${PROJECT_NAME_RULE}` }]),
     ...(isPlainObject(project) && GITHUB_REPO.test(String(project.github))
       ? []
-      : [{ key: `projects.${name}.github`, reason: 'must be "owner/repo"' }]),
+      : [{ key: ["projects", name, "github"].join("."), reason: 'must be "owner/repo"' }]), // joined, so WS-R2's scan for hand-built mailbox paths does not mistake it for one
     ...(isPlainObject(project) && project.vm !== undefined ? checkVmSizes(`projects.${name}.vm`, project.vm, false) : []),
     // DEV-R1: the test-host profile, off unless set.
     ...(isPlainObject(project) && project.testHost !== undefined && typeof project.testHost !== "boolean"
       ? [{ key: `projects.${name}.testHost`, reason: "must be true or false" }]
+      : []),
+    ...(isPlainObject(project) && project.backupUrl !== undefined && !backupUrlFits(project.backupUrl, project.github, name)
+      ? [{ key: `projects.${name}.backupUrl`, reason: `must be a git@, ssh:// or https:// URL, or an absolute path, of the backup repo <owner>/${name}-nbs-backup, without a user or password` }]
       : []),
     ...(isPlainObject(project) ? Object.keys(project).filter((key) => !PROJECT_KEYS.includes(key)) : []).map((key) => ({
       key: `projects.${name}.${key}`,
@@ -172,9 +224,9 @@ const checkProjects = (projects) => {
   ]);
 };
 
-const toProject = (vmDefaults) => ([name, { github, vm, testHost }]) => {
+const toProject = (vmDefaults) => ([name, { github, vm, testHost, backupUrl }]) => {
   const [, owner, repo] = github.match(GITHUB_REPO);
-  return { name, owner, repo, vm: { ...vmDefaults, ...vm }, testHost: testHost ?? false };
+  return { name, owner, repo, vm: { ...vmDefaults, ...vm }, testHost: testHost ?? false, ...(backupUrl ? { backupUrl } : {}) };
 };
 
 /**
@@ -196,6 +248,9 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
     ...(HOST_NAME.test(hostName) ? [] : [{ file: files.host, key: "(host name)", reason: "lowercase letters, digits and dashes" }]),
     ...unknownKeys(merged),
     ...checkRoot(valueAt(merged, "paths.root")),
+    ...(valueAt(defaults, "workspaces.root") === undefined
+      ? checkWorkspacesRoot(merged.workspaces)
+      : [{ file: files.defaults, key: "workspaces.root", reason: "set it in the host file only (each host moves on its own)" }]),
     ...checkNode(merged),
     ...checkImageInputs(merged),
     ...checkPrune(merged),
@@ -207,6 +262,8 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
     config: {
       hostName,
       root: merged.paths.root,
+      // WS-R1, R9: only when set, so today's layout parses as before.
+      ...(merged.workspaces?.root === undefined ? {} : { workspacesRoot: merged.workspaces.root }),
       node: { version: merged.node.version, sha256: merged.node.sha256 },
       baseImage: { ubuntuRelease: merged.baseImage.ubuntuRelease, ubuntuBuild: merged.baseImage.ubuntuBuild, sha256: merged.baseImage.sha256 },
       claudeCode: { version: merged.claudeCode.version, sha256: merged.claudeCode.sha256 },
@@ -217,9 +274,14 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
       codex: { version: merged.codex.version, sha256: merged.codex.sha256 },
       uv: { version: merged.uv.version },
       gitIdentity: merged.git ? { name: merged.git.name, email: merged.git.email } : null,
-      libvirtPool: merged.libvirt.pool,
+      // WS-D13: with workspaces.root, the instance's pool unless the host file names one; without, as before.
+      libvirtPool: merged.workspaces?.root === undefined ? merged.libvirt.pool : (host.libvirt?.pool ?? INSTANCE_POOL),
       vm: merged.vm,
-      prune: { baseImages: { keepNewest: merged.prune.baseImages.keepNewest, buildFreeGiB: merged.prune.baseImages.buildFreeGiB } },
+      prune: {
+        baseImages: { keepNewest: merged.prune.baseImages.keepNewest, buildFreeGiB: merged.prune.baseImages.buildFreeGiB },
+        uiRuns: { keepNewest: merged.prune.uiRuns.keepNewest, keepDays: merged.prune.uiRuns.keepDays },
+        removedVms: { mode: merged.prune.removedVms.mode },
+      },
       projects: Object.entries(merged.projects ?? {}).map(toProject(merged.vm)),
     },
   };

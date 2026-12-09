@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // One pass of the hourly service (spec docs/specs/HRLY-hourly-service.md): writes index/to-review.md, the branches
 // waiting in the projects' mailboxes. Runs as factory, by its systemd timer or by hand, from a checkout factory can
-// read, with the factory's Node (ADR-0004). One pass at a time (a lock in the root folder); a project or branch that
+// read, with the factory's Node (ADR-0004). One pass at a time (a lock in the root folder, or with workspaces.root in /var/lib/factory/state); a project or branch that
 // can't be read is reported, the pass goes on.
 //
 // Usage: sudo -u factory /opt/nbs/node/bin/node ops/hourly.mjs [--host <name>] [--dry-run]

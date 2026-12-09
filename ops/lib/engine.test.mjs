@@ -22,3 +22,8 @@ test("HRLY-D4: the folders of a copy: every ancestor of every file, once, parent
   assert.deepEqual(engineFolders(["ops/hourly.mjs", "ops/lib/a.mjs", "ops/lib/b.mjs", "config/hosts/box.json"]), ["config", "config/hosts", "ops", "ops/lib"]);
   assert.deepEqual(engineFolders([]), []);
 });
+
+test("TS-R6, TS-D9: the engine takes ops/'s TypeScript and the root package.json (its \"type\"), never a TypeScript test", () => {
+  for (const path of ["ops/lib/commit-title.ts", "ops/x.ts", "package.json"]) assert.ok(isEngineFile(path), path);
+  for (const path of ["ops/lib/a.test.ts", "ops/lib/a.integration.ts", "ops/lib/a.testhost.ts", "kit/x.ts", "ops/x.d.ts.map", "package-lock.json", "tsconfig.json", "node_modules/typescript/package.json", "ops/package.json.bak"]) assert.ok(!isEngineFile(path), path);
+});

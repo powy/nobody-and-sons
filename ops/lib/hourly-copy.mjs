@@ -3,7 +3,7 @@
 // observes and runs it.
 import { LOG_MODULES } from "./log-serve.mjs";
 import { copiedGitConfigNote, receiverFilterArgs } from "./copy-filters.mjs";
-import { historyDir, MAX_FILE_SIZE, MIN_FREE_BYTES } from "./pull-logs-plan.mjs";
+import { historyDir, inodesStop, inodesTooFew, MAX_FILE_SIZE, MIN_FREE_BYTES } from "./pull-logs-plan.mjs";
 import { logKeySshArgs } from "./vm-log-key-plan.mjs";
 import { vmName } from "./vm-content.mjs";
 
@@ -114,13 +114,14 @@ const stateError = (domain) => (typeof domain === "object" && domain !== null ? 
 /**
  * HRLY-R6, HRLY-D9: what one pass does for one project: the copies (and the archive folders to make first), a note
  * when there is nothing to copy from, or the error that keeps a running VM from being copied.
- * minFreeBytes: below it nothing is copied (tests only change it).
- * @param {{project: string, archive: string, stamp: string, minFreeBytes?: number, keys: {key: string, knownHostsFile: string}, facts: {domain:
+ * minFreeBytes, minFreeInodes: below them nothing is copied (tests only change them; the inode floor is otherwise
+ * inodeFloor's).
+ * @param {{project: string, archive: string, stamp: string, minFreeBytes?: number, minFreeInodes?: number, keys: {key: string, knownHostsFile: string}, facts: {domain:
  *   "running"|"off"|"absent"|{error: string}, address: string|null, addressError?: string, keyExists: boolean, knownHostsExists: boolean,
- *   freeBytes: number|null, historyExists: boolean, existingDirs: string[], gitConfigCopied?: boolean}}} inputs
+ *   freeBytes: number|null, freeInodes?: {free: number, total: number}|null, historyExists: boolean, existingDirs: string[], gitConfigCopied?: boolean}}} inputs
  * @returns {{copies: Array<{module: string, args: string[]}>, dirs: string[], note?: string, error?: string}}
  */
-export const planVmCopy = ({ project, archive, stamp, keys, facts, minFreeBytes = MIN_FREE_BYTES }) => {
+export const planVmCopy = ({ project, archive, stamp, keys, facts, minFreeBytes = MIN_FREE_BYTES, minFreeInodes }) => {
   const name = vmName(project);
   const nothing = (fields) => ({ copies: [], dirs: [], ...fields });
   if (facts.domain === "absent") return nothing({ note: `${project}: no VM ${name} yet: nothing copied` });
@@ -131,6 +132,7 @@ export const planVmCopy = ({ project, archive, stamp, keys, facts, minFreeBytes 
   if (ipv4Number(facts.address) === null) return nothing({ error: `${name} has no IPv4 address yet (virsh domifaddr ${name} --source lease)` });
   if (!facts.keyExists || !facts.knownHostsExists) return nothing({ error: `no log key or pinned host key for ${project} in ${keys.key.replace(/\/[^/]+$/, "")}: run sudo node ops/vm-log-key.mjs ${project}, then provision-vm ${project}` });
   if (facts.freeBytes !== null && facts.freeBytes < minFreeBytes) return nothing({ error: `only ${Math.floor(facts.freeBytes / 1024 ** 2)} MiB free for ${archive}: at least ${Math.ceil(minFreeBytes / 1024 ** 2)} MiB needed` });
+  if (inodesTooFew(facts.freeInodes, minFreeInodes)) return nothing({ error: inodesStop(facts.freeInodes, archive, minFreeInodes) });
   if (facts.historyExists) return nothing({ error: `${historyDir(archive, stamp)} already exists: another copy ran this second` });
   const modules = LOG_MODULES(project);
   return {
