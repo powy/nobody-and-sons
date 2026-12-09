@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { lockHolder, parseHourlyArgs, userRefusal } from "./hourly-plan.mjs";
+import { lockHolder, parseHourlyArgs, userRefusal, unsafeWorkspaceFolders } from "./hourly-plan.mjs";
 
 test("HRLY-R1: the command line: --host and --dry-run, nothing else", () => {
   assert.deepEqual(parseHourlyArgs([]), { ok: true, host: undefined, dryRun: false });
@@ -35,4 +35,19 @@ test("HRLY-R2: a lock that isn't one is stale", () => {
   for (const text of [null, "", "{", JSON.stringify({}), lock({ pid: 1 }), lock({ pid: "4242" }), lock({ start: null })]) {
     assert.equal(lockHolder(text, probe({ 4242: "s4242", 1: "s1" })), null, String(text));
   }
+});
+
+// WS-R5, WS-S3b review: systemd follows links in BindPaths= at each start, and a workspace is the user's.
+test("WS-R5 (review): a project's logs folder or mailbox that is a link, not a folder, someone else's, or a protected folder is refused", () => {
+  const dir = (ino, uid = 990) => ({ exists: true, link: false, dir: true, uid, dev: 1, ino });
+  const guards = [{ name: "/var/lib/factory", dev: 1, ino: 10 }, { name: "/var/lib/factory/state", dev: 1, ino: 11 }];
+  const check = (logs, mailbox, others = []) => unsafeWorkspaceFolders({ logs: { path: "/w/shop-ws/development-logs", ...logs }, mailbox: { path: "/w/shop-ws/development-buffer.git", ...mailbox } }, { uid: 990, guards, others });
+  assert.equal(check(dir(20), dir(21)), null);
+  assert.equal(check({ exists: false }, { exists: false }), null, "missing: the pass's own messages say so");
+  assert.match(check({ ...dir(20), link: true }, dir(21)), /development-logs is a link/);
+  assert.match(check(dir(20), { ...dir(21), dir: false }), /development-buffer\.git is not a folder/);
+  assert.match(check(dir(20, 1000), dir(21)), /development-logs is not owned by the account running the pass/);
+  assert.match(check(dir(11), dir(21)), /development-logs is \/var\/lib\/factory\/state/);
+  assert.match(check(dir(20), dir(21), [{ name: "blog's development-logs", dev: 1, ino: 21 }]), /development-buffer\.git is blog's development-logs/);
+  assert.match(check(dir(20), dir(20)), /development-buffer\.git is .*development-logs/);
 });
