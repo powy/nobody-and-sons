@@ -420,6 +420,10 @@ test("WS-S4 (review): a pool nbs found elsewhere skips the instance folder's che
   assert.deepEqual(plan.stops, []);
 });
 
+test("PRM-S6, ADR-0015: install-host makes no token folder: factory holds no GitHub credential", () => {
+  assert.equal(hostPaths("/srv/nbs").some((desired) => desired.path.startsWith("/etc/nbs/tokens")), false);
+});
+
 // LNX-R2 (docs/specs/LNX-any-linux-host.md): packages on any Linux host.
 const packageActions = (plan) => plan.actions.filter((action) => action.type === "installPackages");
 

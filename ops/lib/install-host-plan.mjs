@@ -1,6 +1,6 @@
 // Pure core of ops/install-host.mjs: from the config and the observed state of the machine, the plan
 // that prepares it for the factory (HOST-R3 to R6, R13). The shell (install-host.mjs) observes and applies.
-import { AUTHORIZED_KEYS, DEFAULT_GIT_SHELL, FACTORY, FACTORY_HOME, NODE_BASE, NODE_LINK, TOKENS_DIR, archiveRoot, factoryPaths, instanceFolder, instancePoolFolder, nodePlatform, nodeReleaseFolder, usesWorkspaces } from "./layout.mjs";
+import { AUTHORIZED_KEYS, DEFAULT_GIT_SHELL, FACTORY, FACTORY_HOME, NODE_BASE, NODE_LINK, archiveRoot, factoryPaths, instanceFolder, instancePoolFolder, nodePlatform, nodeReleaseFolder, usesWorkspaces } from "./layout.mjs";
 import { combinePlans, emptyPlan, planPath } from "./plan.mjs";
 import { planLibvirtPool } from "./libvirt-pool-plan.mjs";
 import { planGateCommands, planSshServer } from "./vm-access-plan.mjs";
@@ -55,7 +55,6 @@ export const hostPaths = (root) => {
     factoryOwned(`${FACTORY_HOME}/.ssh`, 0o700),
     { path: AUTHORIZED_KEYS, kind: "file", owner: FACTORY, group: FACTORY, mode: 0o600, content: "" },
     { path: "/etc/nbs", kind: "dir", owner: "root", group: "root", mode: 0o755 },
-    { path: TOKENS_DIR, kind: "dir", owner: "root", group: FACTORY, mode: 0o750 },
     factoryOwned(root, 0o750),
     factoryOwned(archiveRoot(root), 0o750),
     factoryOwned(factoryPaths({ root }).index, 0o750),

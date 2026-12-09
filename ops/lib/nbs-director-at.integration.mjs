@@ -77,7 +77,7 @@ test("CMD-R13: a time that never comes (past): refused before anything changes, 
 
 test("CMD-R13: --cancel stops the timer and removes the script", () => {
   const { home, env } = homeWithStubs("cancel");
-  const scheduled = planDirectorStopAtVm(shop, vm, "10:00").actions[0];
+  const scheduled = planDirectorStopAtVm(shop, vm, "2026-12-07 10:00").actions[0];
   assert.equal(run(scheduled.script, env).status, 0);
   const cancel = planDirectorCancelVm(shop, { ...vm, stopAt: "Mon 2026-12-07 10:00:00 UTC" }).actions[0];
   const result = run(cancel.script, env);
@@ -90,7 +90,7 @@ test("CMD-R13: --cancel stops the timer and removes the script", () => {
 // A fired or never-made timer: stop fails (exit 5), and neither --at nor --cancel may fail for it.
 test("CMD-R13: the first --at in a VM (no timer yet) and a cancel after the timer fired both succeed", () => {
   const { home, env } = homeWithStubs("first");
-  const action = planDirectorStopAtVm(shop, vm, "10:00").actions[0];
+  const action = planDirectorStopAtVm(shop, vm, "2026-12-07 10:00").actions[0];
   const first = run(action.script, env);
   assert.equal(first.status, 0, first.stderr);
   rmSync(join(home, "timer"));

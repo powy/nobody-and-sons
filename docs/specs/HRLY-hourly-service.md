@@ -7,7 +7,7 @@ Status: slices in progress (HRLY-Q1 answered by the user on 2026-12-06; Q2 and Q
 Step 6 of `docs/todo.md`, without its GitHub parts: a service on the host that, every hour, as `factory`, copies each project VM's logs and director state into the host's archive, records the Claude usage of each project with ccusage, and writes `to-review.md`, the queue of branches waiting for the user. Testable in the host copy of the nbs dev VM (ADR-0008, DEV spec).
 
 ## Non-goals
-- Pushing the mailboxes to `<project>-nbs-backup` on GitHub, and the user's job that pushes the archive into the instance repo (INST-R6): no GitHub in this run (no credential); their own slices later, with `--dry-run` and local bare repos.
+- Pushing the mailboxes to `<project>-nbs-backup` on GitHub, and the user's job that pushes the archive into the instance repo (INST-R6): no GitHub in this run (no credential); their own slices later, with `--dry-run` and local bare repos. Since ADR-0015, never by `factory`: the backup push is the user's, `nbs meeting push` (PRM-S4).
 - The encrypted online backup of the raw logs (ADR-0010: storage chosen with step 6): parked by the goals ("backup storage: park").
 - Moving the existing scripts to ADR-0010's workspaces: a spec of its own (goals). This feature reads the mailboxes where `add-project` puts them today.
 - The meeting report and the director (step 7).
@@ -80,7 +80,7 @@ Feature flag: none (the timer is installed only by a real `install-host` run, wh
 | HRLY-S2 | `install-host` installs the engine copy, the service and the timer | HRLY-R5, D4 | usable alone: the pass of S1, hourly | #33 | none | merged; reviewed (1 round + arbiter triage); test-host chain 18/18 |
 | HRLY-S5 | `ops/vm-log-key.mjs`: the per-VM key, run by `install-host` | HRLY-R8 | usable alone: keys made, nothing uses them yet | #34 | | merged; reviewed (2 rounds + arbiter) |
 | HRLY-S6 | `provision-vm` authorizes the key behind `nbs-log-serve` | HRLY-R9 | usable alone: a read-only access nothing uses yet | #35 | | merged; reviewed (2 rounds + arbiter); test-host chain 22/22 |
-| HRLY-S7 | `nbs` and the interface run `vm-log-key` | HRLY-R10 | usable alone | branch `feat/nbs-vm-log-key` (from `feat/ui-real-runs`, S6 merged in) | | reviewed (1 round, minor fixed) |
+| HRLY-S7 | `nbs` and the interface run `vm-log-key` | HRLY-R10 | usable alone | #84 | | reviewed (1 round, minor fixed) |
 | HRLY-S3 | Copy from the VMs as `factory` | HRLY-R6, D9, D10 | usable alone: the hourly pass copies | #36 | | merged; reviewed (2 rounds + arbiter) |
 | HRLY-S4 | ccusage | HRLY-R7, D11 | after S3 | #37 | | merged; reviewed (1 round + arbiter) |
 

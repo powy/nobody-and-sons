@@ -5,12 +5,13 @@
 //
 // Usage: node ops/nbs.mjs <command> [--host <name>] [--dry-run]   (node ops/nbs.mjs --help)
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { closeSync, constants, existsSync, lstatSync, openSync, readSync, writeSync } from "node:fs";
 import { hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
-import { NODE_BIN, oldLayoutNote } from "./lib/layout.mjs";
-import { USAGE, baseImageDecision, declaredProject, factorySteps, parseCommandLine, projectFor, projectSteps, rootRefusal } from "./lib/nbs-plan.mjs";
+import { FACTORY, NODE_BIN, oldLayoutNote, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
+import { hasMainRef } from "./lib/add-project-plan.mjs";
+import { USAGE, baseImageDecision, declaredProject, mainDecision, factorySteps, parseCommandLine, projectFor, projectSteps, rootRefusal } from "./lib/nbs-plan.mjs";
 import { runSteps } from "./lib/nbs-run.mjs";
 import { formatCommand, shellLine, stepInvocation } from "./lib/nbs-steps.mjs";
 import { observeBaseImage, observeDomain, observeHost, probeVm, runInVm, shutDownVm, startVm, vmAccess, waitForSsh } from "./lib/nbs-vm.mjs";
@@ -32,7 +33,16 @@ import {
   wrapUpReport,
 } from "./lib/nbs-vm-plan.mjs";
 import { formatPlan } from "./lib/plan.mjs";
-import { applyPlan } from "./lib/host.mjs";
+import { applyPlan, readAccounts, readPlainFile } from "./lib/host.mjs";
+import { WRAPPERS } from "./lib/bundle-wrappers.mjs";
+import { runPr } from "./lib/pr-io.mjs";
+import { printable } from "./lib/pr-plan.mjs";
+import { runBatch } from "./lib/pr-batch-io.mjs";
+import { prepareMeeting, pushMeeting } from "./lib/meeting-io.mjs";
+import { approved, terminalRefusal } from "./lib/pr-batch-plan.mjs";
+import { listBranches } from "./lib/pr-merged-io.mjs";
+import { runSync } from "./lib/pr-sync-io.mjs";
+import { takeWords } from "./lib/pr-sync-plan.mjs";
 import { vmName } from "./lib/vm-content.mjs";
 import { serveUi } from "./lib/ui-server.mjs";
 
@@ -341,6 +351,22 @@ const main = async () => {
     if (note) console.error(`Note: ${note}`);
     return serveUi(loaded.config, { port: commandLine.port, say, complain: (line) => console.error(line) });
   }
+  if (commandLine.command === "pr") {
+    const found = declaredProject(loaded.config, commandLine.target);
+    if (!found.ok) {
+      console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
+      return 1;
+    }
+    return commandLine.sync ? syncWork(loaded.config, found.project.name, dryRun) : prWork(loaded.config, found.project.name, commandLine.branches, dryRun);
+  }
+  if (commandLine.command === "meeting") {
+    const found = declaredProject(loaded.config, commandLine.target);
+    if (!found.ok) {
+      console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
+      return 1;
+    }
+    return meetingWork(loaded.config, found.project.name, commandLine.action, dryRun);
+  }
   if (["start", "stop", "director"].includes(commandLine.command)) {
     const found = declaredProject(loaded.config, commandLine.target);
     if (!found.ok) {
@@ -353,6 +379,12 @@ const main = async () => {
   // Each step is prepared when its turn comes: install-host may just have installed libvirt and the factory's Node.
   const prepare = (step) => () => {
     const invocation = stepInvocation(step, { repoDir, userNode: process.execPath, factoryNode: factoryNode(), host, dryRun });
+    // PRM-D18: no VM before main is in the mailbox (it comes in through nbs pr --sync only).
+    if (step.step === "create-vm") {
+      const workspaces = usesWorkspaces(loaded.config);
+      const decision = mainDecision(step.args[0], { workspaces, hasMain: observeMain(workspacePaths(loaded.config, step.args[0]).mailbox), dryRun });
+      if (!decision.run) return { name: invocation.name, stop: decision.stop };
+    }
     if (step.step !== "build-base-image") return invocation;
     const pool = observeBaseImage(loaded.config.libvirtPool);
     const decision = baseImageDecision(pool.noBaseImage, dryRun, pool.error);
@@ -369,6 +401,139 @@ const main = async () => {
   const rerun = shellLine(["node", "ops/nbs.mjs", ...process.argv.slice(2)]);
   const result = await runSteps(steps.map(prepare), { dryRun, say, rerun });
   return result.ok ? 0 : 1;
+};
+
+/**
+ * PRM-D18: whether the factory's repo has main, read as the user (group factory) from its files, never by running git
+ * there (ADR-0015): true, false, or null when it can't be read.
+ */
+const observeMain = (repo) => {
+  let folder, loose;
+  try {
+    folder = lstatSync(repo, { throwIfNoEntry: false });
+    if (!folder?.isDirectory()) return false; // missing, or not a folder: no main (PRM-S6 review)
+    loose = lstatSync(`${repo}/refs/heads/main`, { throwIfNoEntry: false });
+  } catch (error) {
+    return error.code === "ENOTDIR" ? false : null;
+  }
+  if (loose) return loose.isFile();
+  // A FIFO or a link planted there is never waited on or followed; a huge file can't be read (null: stop).
+  const packed = readPlainFile(`${repo}/packed-refs`, 16 * 1024 * 1024);
+  return packed === undefined ? null : hasMainRef(false, packed);
+};
+
+// PRM-R1: nbs pr, with ADR-0015's wrapper run through sudo (it asks your password) and factory's uid from passwd.
+/** ADR-0015: factory's branches.bundle, through the wrapper (sudo asks your password). */
+const bundleAsFactory = (project) => () => {
+  const wrapper = Object.keys(WRAPPERS).find((path) => path.endsWith("/nbs-bundle-branches"));
+  const words = ["sudo", "-u", FACTORY, wrapper, project];
+  say(`+ ${shellLine(words)}`);
+  return asFactory(words);
+};
+
+// PRM-R6, R7: the meeting by hand; its reports under the user's ~/.local/state/nbs/meetings (PRM-Q5).
+const meetingWork = (config, project, action, dryRun) => {
+  const reportsDir = `${process.env.HOME}/.local/state/nbs/meetings`;
+  const now = new Date().toISOString().replace(/\.\d+Z$/, "Z");
+  say(`nbs meeting ${action} ${project}${dryRun ? " (dry run: nothing is changed)" : ""}`);
+  if (action === "prepare") {
+    const result = prepareMeeting(config, project, { dryRun, now, reportsDir, say });
+    if (!result.ok) console.error(`Cannot continue: ${result.error}`);
+    return result.ok ? 0 : 1;
+  }
+  const factoryUid = readAccounts().uid(FACTORY);
+  if (factoryUid === undefined && !dryRun) {
+    console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
+    return 1;
+  }
+  const result = pushMeeting(config, project, { dryRun, bundle: bundleAsFactory(project), factoryUid, gh: "gh", now, reportsDir, say });
+  if (!result.ok) console.error(`Cannot continue: ${result.error}${result.report ? ` (report: ${result.report})` : ""}`);
+  return result.ok ? 0 : 1;
+};
+
+/**
+ * PRM-D15: the batch shown and the one question asked on the terminal itself (/dev/tty: never a pipe, never a script);
+ * only "yes" or "y" approves. No terminal: not approved.
+ */
+const discardTypedAhead = () => {
+  let queued;
+  try {
+    queued = openSync("/dev/tty", constants.O_RDONLY | constants.O_NONBLOCK);
+    const buffer = Buffer.alloc(4096);
+    for (let i = 0; i < 256 && readSync(queued, buffer, 0, buffer.length, null) > 0; i += 1);
+  } catch {
+    // EAGAIN: nothing typed ahead.
+  } finally {
+    if (queued !== undefined) closeSync(queued);
+  }
+};
+
+const askOnTerminal = (lines) => {
+  let tty;
+  try {
+    tty = openSync("/dev/tty", "r+");
+  } catch {
+    console.error(terminalRefusal(false));
+    return false;
+  }
+  try {
+    // Review: what was typed before the list is shown never answers it.
+    discardTypedAhead();
+    writeSync(tty, `${lines.join("\n")} `);
+    const buffer = Buffer.alloc(256);
+    let answer = "";
+    while (!/[\r\n]/.test(answer) && answer.length < 1024) {
+      const read = readSync(tty, buffer, 0, buffer.length, null);
+      if (read === 0) break;
+      answer += buffer.toString("utf8", 0, read);
+    }
+    return approved(answer.split(/[\r\n]/)[0]);
+  } catch {
+    console.error(terminalRefusal(false));
+    return false;
+  } finally {
+    closeSync(tty);
+  }
+};
+
+const prWork = (config, project, branches, dryRun) => {
+  const bundle = bundleAsFactory(project);
+  const factoryUid = readAccounts().uid(FACTORY);
+  if (factoryUid === undefined && !dryRun) {
+    console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
+    return 1;
+  }
+  say(`nbs pr ${project} ${branches.join(" ")}${dryRun ? " (dry run: nothing is changed)" : ""}`);
+  const result = runBatch(config, project, branches, { dryRun, bundle, factoryUid, gh: "gh", confirm: askOnTerminal, say });
+  if (!result.ok) console.error(`Cannot continue: ${result.error}`);
+  return result.ok ? 0 : 1;
+};
+
+// A root-owned wrapper run as factory through sudo (its password prompt on the terminal), its output shown printable.
+const asFactory = (words) => {
+  // No stdin for the wrapper: sudo asks the password on the terminal itself; nothing run as factory reads the terminal.
+  const result = spawnSync(words[0], words.slice(1), { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
+  for (const line of `${result.stdout ?? ""}${result.stderr ?? ""}`.split("\n").filter(Boolean)) say(printable(line));
+  return result.status === 0 ? { ok: true } : { ok: false, error: result.error ? result.error.message : `${words[3]} exited with ${result.status}` };
+};
+
+// PRM-R3: nbs pr --sync, with ADR-0015's take-main wrapper.
+const syncWork = (config, project, dryRun) => {
+  const factoryGid = readAccounts().gid(FACTORY);
+  if (factoryGid === undefined && !dryRun) {
+    console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
+    return 1;
+  }
+  say(`nbs pr ${project} --sync${dryRun ? " (dry run: nothing is changed)" : ""}`);
+  const result = runSync(config, project, { dryRun, take: () => asFactory(takeWords(project)), factoryGid, say });
+  if (!result.ok) {
+    console.error(`Cannot continue: ${result.error}`);
+    return 1;
+  }
+  // PRM-R3, PRM-D14: main is in; the branches merged or deleted on GitHub, listed (its steps only, in a dry run).
+  const listed = listBranches(config, project, { dryRun, bundle: bundleAsFactory(project), factoryUid: readAccounts().uid(FACTORY), gh: "gh", say });
+  if (!listed.ok) console.error(`main is in, but the branches can't be listed: ${listed.error}`);
+  return listed.ok ? 0 : 1;
 };
 
 process.exitCode = await main();

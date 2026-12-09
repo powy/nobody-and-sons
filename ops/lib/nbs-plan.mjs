@@ -13,6 +13,10 @@ export const USAGE = [
   "  director start|stop <project>            start the director in the running VM, or stop it cleanly (asked to wrap up first)",
   "  director stop <project> --at <time>      schedule that clean stop in the VM (a systemd calendar time); --cancel removes it",
   "  ui [--port <n>]                          the interface on http://127.8.7.38:<n> (default 8738): every project's state",
+  "  pr <project> <branch>...                 branches of the mailbox to GitHub, then their PRs, after one approval (needs workspaces.root)",
+  "  pr <project> --sync                      GitHub's main into the checkout, then into the mailbox (after a merge)",
+  "  meeting prepare <project>                the meeting report, from the last hourly copy (pushes nothing)",
+  "  meeting push <project>                   the backup push and draft PRs on the backup repo for ready branches",
   "",
   "Each command runs the scripts in ops/ in order, printing each one; run it again after fixing a stop.",
   "Steps that need root run through sudo. --dry-run runs every step's own --dry-run, as you, and changes nothing.",
@@ -29,6 +33,10 @@ const COMMANDS = {
   director: { actions: ["start", "stop"], target: "a project name", schedule: "stop" },
   // UI-R1: the interface; it changes nothing by itself (its actions have their own dry run, UI-Q6).
   ui: { port: true, noDryRun: true },
+  // PRM-R1: a branch of the mailbox to GitHub, then its PR.
+  // PRM-R6: the meeting, by hand: prepare (the report) and push (the user's pushes to the backup repo).
+  meeting: { actions: ["prepare", "push"], target: "a project name" },
+  pr: { target: "a project name", branch: "a branch (<type>/<slug>)", branches: true, sync: true },
 };
 
 // UI-R1: the port of nbs ui, the default when absent; undefined when not a port number.
@@ -50,7 +58,7 @@ const STOP_TIME = /^[A-Za-z0-9*][A-Za-z0-9 :*,.\/~+-]{0,63}$/;
 export const parseCommandLine = (args) => {
   let parsed;
   try {
-    parsed = parseArgs({ args, allowPositionals: true, options: { host: { type: "string" }, "dry-run": { type: "boolean" }, port: { type: "string" }, at: { type: "string" }, cancel: { type: "boolean" }, help: { type: "boolean", short: "h" } } });
+    parsed = parseArgs({ args, allowPositionals: true, options: { host: { type: "string" }, "dry-run": { type: "boolean" }, port: { type: "string" }, at: { type: "string" }, cancel: { type: "boolean" }, sync: { type: "boolean" }, help: { type: "boolean", short: "h" } } });
   } catch (error) {
     return { ok: false, error: error.message };
   }
@@ -62,9 +70,16 @@ export const parseCommandLine = (args) => {
   if (!spec) return { ok: false, error: `unknown command: ${command}` };
   const [action, ...rest] = spec.actions ? afterCommand : [undefined, ...afterCommand];
   if (spec.actions && !spec.actions.includes(action)) return { ok: false, error: `nbs ${command} expects ${spec.actions.join(" or ")}` };
-  const [target, ...extra] = spec.target ? rest : [undefined, ...rest];
+  const [target, ...afterTarget] = spec.target ? rest : [undefined, ...rest];
+  const syncing = Boolean(values.sync);
+  if (syncing && !spec.sync) return { ok: false, error: `--sync is only for nbs pr` };
+  // PRM-D15: nbs pr takes one branch or a batch of them.
+  const [branch, ...afterBranch] = spec.branch && !syncing ? afterTarget : [undefined, ...afterTarget];
+  const extra = spec.branches && !syncing ? [] : afterBranch;
   const named = [command, action].filter(Boolean).join(" ");
   if (spec.target && !target) return { ok: false, error: `nbs ${named} expects ${spec.target}` };
+  if (syncing && extra.length) return { ok: false, error: `nbs pr <project> --sync takes no branch (--sync brings main in)` };
+  if (spec.branch && !syncing && !branch) return { ok: false, error: `nbs ${named} expects ${spec.branch} after the project` };
   if (extra.length) return { ok: false, error: `unexpected argument: ${extra[0]}` };
   if (values.port !== undefined && !spec.port) return { ok: false, error: `nbs ${named} has no --port` };
   if (values["dry-run"] && spec.noDryRun) return { ok: false, error: `nbs ${named} has no --dry-run: it changes nothing by itself` };
@@ -82,6 +97,9 @@ export const parseCommandLine = (args) => {
     command,
     ...(action ? { action } : {}),
     ...(target ? { target } : {}),
+    ...(branch ? { branch } : {}),
+    ...(spec.branches && branch ? { branches: [branch, ...afterBranch] } : {}),
+    ...(spec.sync ? { sync: syncing } : {}),
     ...(port ? { port } : {}),
     host: values.host,
     dryRun: Boolean(values["dry-run"]),
@@ -112,6 +130,23 @@ export const baseImageDecision = (noBaseImage, dryRun, poolError) => {
   if (noBaseImage === false) return { run: false, skip: "a base image is already published (to build a new one: node ops/build-base-image.mjs)" };
   if (dryRun) return { run: true };
   return { run: false, stop: `the libvirt pool could not be read (${poolError ?? "unknown error"}), so it is unknown whether a base image exists, and none is built on a guess. Check that you are in group libvirt (log in again after install-host added you) and that the pool exists and is active (virsh pool-list --all)` };
+};
+
+/**
+ * PRM-D18: whether project init|update goes on to create-vm, from the mailbox's main as the user read it (pure):
+ * factory holds no GitHub credential (ADR-0015), so main comes in only through nbs pr <project> --sync; a VM would
+ * otherwise clone an empty repo. Never a guess: an unreadable mailbox stops a real run; a dry run goes on.
+ * @param {string} project
+ * @param {{workspaces: boolean, hasMain: boolean|null, dryRun: boolean}} facts hasMain null: the mailbox can't be read
+ * @returns {{run: true} | {run: false, stop: string}}
+ */
+export const mainDecision = (project, { workspaces, hasMain, dryRun }) => {
+  if (hasMain === true || dryRun) return { run: true };
+  if (hasMain === null)
+    return { run: false, stop: `the factory's repo of ${project} can't be read (or its packed-refs is over 16 MiB), so it is unknown whether main is in it: log in again if install-host has just added you to group factory, then run this again` };
+  if (!workspaces)
+    return { run: false, stop: `the factory's repo of ${project} has no main, and only nbs pr brings it in, which needs workspaces.root (ADR-0015): move this host to the workspaces first, then run this again` };
+  return { run: false, stop: `the mailbox of ${project} has no main yet (ADR-0015: it comes in through you): clone the project at its checkout if not done, run nbs pr ${project} --sync, then run this again` };
 };
 
 // CMD-R6: GitHub's names, as the config reads them. The repo part is lazy so that a trailing .git is left out.
@@ -188,7 +223,8 @@ export const projectFor = (config, target) => {
 
 /**
  * CMD-R6: the steps of nbs project init and update, the same sequence (each script skips what is done).
- * The manual steps (token files, the Claude login) are printed by the scripts themselves.
+ * The manual steps (main through nbs pr --sync, the Claude login) are printed by the scripts themselves; create-vm
+ * waits for main in the mailbox (mainDecision).
  * @param {{name: string}} project
  */
 // HRLY-R10: vm-log-key after create-vm (it copies the VM's pinned host key), before provision-vm (which authorizes it).
