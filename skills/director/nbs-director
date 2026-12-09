@@ -49,12 +49,15 @@ if tmux has-session -t "=$session" 2>/dev/null; then
   exit 0
 fi
 
-echo "Starting the director of $project (detach with Ctrl-b d; it keeps running)."
+# AGC-R9: the director's model and effort, from its settings.json (invalid settings stop here, before anything starts).
+# (The Node and the helper's path: for tests only, like the unit template above.)
+flags=$("${NBS_NODE:-/opt/nbs/node/bin/node}" "${NBS_DIRECTOR_FLAGS:-$HOME/.claude/skills/director/director-flags.mjs}" "$project")
+echo "Starting the director of $project with $flags (detach with Ctrl-b d; it keeps running)."
 # A stop request or answer left by a clean stop cut off midway would stop the new director at once (CMD-R12).
 run rm -f "$HOME/director/$project/.nbs-stop-requested" "$HOME/director/$project/.nbs-wrapped-up"
 # A detached session with an interactive shell in the repo...
 run tmux new-session -d -s "$session" -c "$repo"
 # ...where Claude Code is typed as if by hand: the director skill, repeated by /loop at its own pace (pane target
 # with its colon, CMD-D17).
-run tmux send-keys -t "=$session:" "claude '/loop /director'" Enter
+run tmux send-keys -t "=$session:" "claude $flags '/loop /director'" Enter
 join
