@@ -140,3 +140,12 @@ test("review: logins and origin's URL compared without case; origin must be the 
   for (const url of ["git@github.com:me/shop.git", "https://github.com/Me/Shop", "ssh://git@github.com/me/shop.git", "https://github.com/me/shop.git/"]) assert.equal(isProjectRemote(url, "me", "shop"), true, url);
   for (const url of ["git@github.com:other/shop.git", "https://gitlab.com/me/shop", "/srv/origin.git", "https://github.com/me/shop-fork"]) assert.equal(isProjectRemote(url, "me", "shop"), false, url);
 });
+
+test("review of PRM-S3: printable shows bidi and zero-width characters; isOid takes only full ids", async () => {
+  const { isOid } = await import("./pr-plan.mjs");
+  assert.equal(printable("a‮b​c"), "a\\u202eb\\u200bc");
+  assert.equal(isOid("a".repeat(40)), true);
+  assert.equal(isOid("a".repeat(64)), true);
+  assert.equal(isOid("refs/heads/main"), false);
+  assert.equal(isOid(`-${"a".repeat(39)}`), false);
+});

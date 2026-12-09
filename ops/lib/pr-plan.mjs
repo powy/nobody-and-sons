@@ -78,10 +78,18 @@ export const prDryRunLines = (config, project, branch) => {
 };
 
 // Control characters but newline and tab, C1 included: what a terminal would act on.
-const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f]/g;
+// Review of PRM-S3: bidi and zero-width characters too (they reorder or hide what the terminal shows).
+const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g;
 
 /** Review: text from the mailbox (subjects, git's messages) made safe to print: each control character as \xNN. */
-export const printable = (text) => String(text).replace(CONTROL, (character) => `\\x${character.charCodeAt(0).toString(16).padStart(2, "0")}`);
+export const printable = (text) =>
+  String(text).replace(CONTROL, (character) => {
+    const code = character.charCodeAt(0);
+    return code > 0xff ? `\\u${code.toString(16).padStart(4, "0")}` : `\\x${code.toString(16).padStart(2, "0")}`;
+  });
+
+/** A full object id (sha1 or sha256), as gh's headRefOid must be before it reaches git (review of PRM-S3). */
+export const isOid = (text) => typeof text === "string" && /^([0-9a-f]{40}|[0-9a-f]{64})$/.test(text);
 
 /** GitHub's limits on a PR's title and body (characters). */
 export const PR_TITLE_MAX = 256;
