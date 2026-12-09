@@ -162,3 +162,94 @@ export const uniquePath = (path, exists, n = 0) => {
 
 /** Moves that a rename can't do (another filesystem): install.mjs stops before changing anything if there is one. */
 export const crossDeviceMoves = (moves) => moves.filter((move) => move.fromDevice !== move.toDevice);
+
+// --- The VM profile (AGC-R6, install.mjs --vm) ---
+
+// Plain line ends, no byte-order mark: the VM text is the same from a Windows checkout.
+const plainLines = (text) => text.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n");
+
+// Where each "## " heading starts, skipping lines inside a fenced code block (``` or ~~~).
+const headingStarts = (text) =>
+  text.split("\n").reduce(
+    (state, line) => {
+      const heading = !state.inFence && /^## (.+)$/.exec(line);
+      return {
+        inFence: /^\s*(```|~~~)/.test(line) ? !state.inFence : state.inFence,
+        at: state.at + line.length + 1,
+        starts: heading ? [...state.starts, { heading: heading[1].trim(), at: state.at }] : state.starts,
+      };
+    },
+    { inFence: false, at: 0, starts: [] },
+  ).starts;
+
+// A markdown text cut at its "## " headings: what comes before the first one, then each section with its heading.
+const splitSections = (text) => {
+  const starts = headingStarts(text);
+  const head = text.slice(0, starts[0]?.at ?? text.length);
+  return { head, sections: starts.map((start, i) => ({ heading: start.heading, text: text.slice(start.at, starts[i + 1]?.at ?? text.length) })) };
+};
+
+/**
+ * AGC-R6: the instructions for an unattended VM: each section of `unattended` replaces the section of the same heading
+ * in `agents`; every other section stays as it is. A heading `agents` doesn't have is an error, never silently dropped.
+ */
+export const vmInstructions = (agents, unattended) => {
+  const base = splitSections(plainLines(agents));
+  const replacing = splitSections(plainLines(unattended));
+  if (replacing.head.trim()) throw new Error("the unattended instructions have text before its first section: it would be lost");
+  const replacements = replacing.sections;
+  const twice = replacements.filter((r, i) => replacements.findIndex((other) => other.heading === r.heading) !== i);
+  if (twice.length) throw new Error(`the unattended instructions have "## ${twice[0].heading}" twice`);
+  const missing = replacements.filter((replacement) => !base.sections.some((section) => section.heading === replacement.heading));
+  if (missing.length) throw new Error(`the instructions have no section ${missing.map((m) => `"## ${m.heading}"`).join(", ")} to replace`);
+  const textOf = (section, isLast) => {
+    const replacement = replacements.find((r) => r.heading === section.heading);
+    if (!replacement) return section.text;
+    // Keep the blank line that separated the section from the next one.
+    const body = replacement.text.replace(/\n*$/, "\n");
+    return isLast ? body : `${body}\n`;
+  };
+  return base.head + base.sections.map((section, i) => textOf(section, i === base.sections.length - 1)).join("");
+};
+
+/**
+ * AGC-R6: Claude Code's settings for an unattended VM: the kit's, without the ask list (nobody answers, IMG-R13), the
+ * read restriction (IMG-R15) and plugins. Hooks (env-guard, session-log), allow and deny rules and the model are kept.
+ */
+export const vmClaudeSettings = (settings) => {
+  const { blockReadsOutsideWorkingDirectories: _top, enabledPlugins: _plugins, permissions = {}, ...rest } = settings;
+  const { ask: _ask, blockReadsOutsideWorkingDirectories: _inner, ...kept } = permissions;
+  return { ...rest, permissions: kept };
+};
+
+// AGC-D9: what Codex itself writes into its config.toml: a trusted project's table, and its model choice (/model).
+const CODEX_OWN_KEYS = ["model", "model_reasoning_effort"];
+const CODEX_OWN_TABLE = /^\[projects\.("[^"]*"|'[^']*')\]$/;
+
+/**
+ * AGC-R6, AGC-D9: whether Codex's config.toml already has the kit's settings and nothing but what Codex itself adds:
+ * each of the kit's keys set once, to the kit's value (spacing around "=" ignored), in the top level; other top-level
+ * keys only Codex's model keys; tables only trusted projects. Then a second install changes nothing; anything else
+ * (a dotfiles table, a hand change) makes the file the kit's again, the old one kept as .bak (AGC-R8).
+ */
+export const kitTomlPresent = (existing, kit) => {
+  const meaningful = (text) => plainLines(text).split("\n").map((line) => line.trim()).filter((line) => line && !line.startsWith("#"));
+  const setting = (line) => {
+    const at = line.indexOf("=");
+    return { key: line.slice(0, at).trim(), value: line.slice(at + 1).trim() };
+  };
+  const lines = meaningful(existing);
+  const firstTable = lines.findIndex((line) => line.startsWith("["));
+  const top = (firstTable < 0 ? lines : lines.slice(0, firstTable)).map(setting);
+  const tables = lines.filter((line) => line.startsWith("["));
+  const kitSettings = meaningful(kit).map(setting);
+  const kitKeys = kitSettings.map((s) => s.key);
+  return (
+    kitSettings.every((wanted) => top.filter((s) => s.key === wanted.key).length === 1 && top.some((s) => s.key === wanted.key && s.value === wanted.value)) &&
+    top.every((s) => kitKeys.includes(s.key) || CODEX_OWN_KEYS.includes(s.key)) &&
+    tables.every((line) => CODEX_OWN_TABLE.test(line))
+  );
+};
+
+/** AGC-D9: the sentence that marks the VM profile's instructions; a later install recognises the profile by it. */
+export const VM_PROFILE_MARK = "You work unattended in a factory VM";

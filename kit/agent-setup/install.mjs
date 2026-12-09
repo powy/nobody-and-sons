@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // install.mjs — installs the agent workflow for one coding tool.
-// Usage: node install.mjs --tool <claude|codex|antigravity|vibe|generic> [--dry-run] [--home <dir>]
+// Usage: node install.mjs --tool <claude|codex|antigravity|vibe|generic> [--vm] [--dry-run] [--home <dir>]
+// --vm (claude and codex only): the profile of a factory VM (AGC-R6): unattended instructions, and the tool's settings
+//   files owned by the kit (replaced, the old one kept as .bak) instead of suggested.
 //
 // Always installs the shared core into ~/.agent-workflow/ (instructions source, conventions, rules, scripts, agent definitions),
 // then the tool's own files: instructions, skills, review agents, hooks, permissions.
@@ -9,12 +11,15 @@
 //   never deleted. On Windows, folders are junctions and files are copied.
 // - Other files owned by this package are replaced; if they differ from what's on disk, the old version is kept as <file>.bak-<date>.
 // - Your own config files (settings.json, config.toml, hooks, permissions) are never overwritten: if one exists,
-//   the suggested version is written next to it for you to merge.
-import { appendFileSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+//   the suggested version is written next to it for you to merge. With --vm they are the kit's (owned), except what
+//   Codex adds to its config.toml.
+// - An owned file that is a link (a dotfiles manager's) is moved aside, never written through; files are written whole
+//   (a temporary file renamed over), so a tool never reads half of one.
+import { appendFileSync, chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { homedir } from "node:os";
-import { KIT_SKILLS_FILE, agentFiles, allSkillsFolders, backupPath, crossDeviceMoves, desiredLinks, droppedSkills, kitSkillsText, linkAction, parseAgent, staleSkillLinks, uniquePath } from "./lib/install-plan.mjs";
+import { KIT_SKILLS_FILE, VM_PROFILE_MARK, kitTomlPresent, vmClaudeSettings, vmInstructions, agentFiles, allSkillsFolders, backupPath, crossDeviceMoves, desiredLinks, droppedSkills, kitSkillsText, linkAction, parseAgent, staleSkillLinks, uniquePath } from "./lib/install-plan.mjs";
 
 const pkg = dirname(fileURLToPath(import.meta.url));
 const core = join(pkg, "core");
@@ -24,11 +29,17 @@ const args = process.argv.slice(2);
 const argValue = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
 const tool = argValue("--tool");
 const dryRun = args.includes("--dry-run");
+const vm = args.includes("--vm");
 // Absolute: a link's target is read from the link's own folder, so a relative home would make every link dangle.
 const home = resolve(argValue("--home") ?? homedir());
 const TOOLS = ["claude", "codex", "antigravity", "vibe", "generic"];
 if (!TOOLS.includes(tool)) {
-  console.error(`usage: node install.mjs --tool <${TOOLS.join("|")}> [--dry-run] [--home <dir>]`);
+  console.error(`usage: node install.mjs --tool <${TOOLS.join("|")}> [--vm] [--dry-run] [--home <dir>]`);
+  process.exit(1);
+}
+const VM_TOOLS = ["claude", "codex"];
+if (vm && !VM_TOOLS.includes(tool)) {
+  console.error(`--vm is for the tools a factory VM runs: ${VM_TOOLS.join(", ")} (AGC-R6), not ${tool}.`);
   process.exit(1);
 }
 
@@ -50,14 +61,27 @@ const show = (path) => {
 const write = (path, content) => {
   if (dryRun) return;
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, content);
+  const temporary = `${path}.tmp-${process.pid}`;
+  try {
+    writeFileSync(temporary, content);
+    // A replaced file keeps its permissions (a private config stays private).
+    const previous = statSync(path, { throwIfNoEntry: false });
+    if (previous) chmodSync(temporary, previous.mode & 0o7777);
+    renameSync(temporary, path);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw error;
+  }
 };
+const isLink = (path) => lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink() ?? false;
 
-// A file this package owns: replace it, keeping a backup if it changed.
-const installOwned = (path, content) => {
-  if (existsSync(path)) {
+// A file this package owns: replace it, keeping a backup if it changed. `isCurrent` says whether what's there is
+// already right (by default: the same text). A link in its place is moved aside first (AGC-R1).
+const installOwned = (path, content, isCurrent = (text) => text === content) => {
+  if (isLink(path)) moveAside(path);
+  else if (existsSync(path)) {
     const current = readFileSync(path, "utf8");
-    if (current === content) return report.unchanged.push(show(path));
+    if (isCurrent(current)) return report.unchanged.push(show(path));
     const kept = uniquePath(`${path}.bak-${stamp}`, existsSync);
     if (!dryRun) copyFileSync(path, kept);
     report.backedUp.push(`${show(path)} → ${show(kept)}`);
@@ -121,23 +145,51 @@ const deviceOf = (path, { follow = false } = {}) => {
 };
 
 const backupRoot = join(workflowHome, "backups", backupStamp);
+// A link found in an owned file's place isn't in the plan's cross-filesystem check (AGC-D8): if a rename can't move it,
+// the same link is made in the backups folder, then the original link (never its target) is removed. Nothing is lost.
+const moveOrRelink = (path, kept) => {
+  try {
+    renameSync(path, kept);
+  } catch (error) {
+    if (error.code !== "EXDEV" || !lstatSync(path).isSymbolicLink()) throw error;
+    // Its target made absolute: a relative one (GNU Stow) would point nowhere from the backups folder.
+    symlinkSync(resolve(dirname(path), readlinkSync(path)), kept);
+    unlinkSync(path);
+  }
+};
 const moveAside = (path) => {
   const kept = backupPath(home, path, backupStamp);
   report.movedAside.push(`${show(path)} → ${show(kept)}`);
   if (dryRun) return;
   mkdirSync(dirname(kept), { recursive: true });
-  renameSync(path, kept);
+  moveOrRelink(path, kept);
   // A record written as each move happens, so a run stopped halfway still says what it moved.
   appendFileSync(join(backupRoot, "moved.txt"), `${path} -> ${kept}\n`);
 };
 
 // The kit's own source for a shared file, for a Windows copy: never the installed copy, which a dry run hasn't written.
-const kitSource = (shared) => (shared === join(workflowHome, "AGENTS.md") ? join(core, "AGENTS.md") : shared);
+// AGC-R6: the shared instructions, in their VM form with --vm (read by every tool through its link).
+const sharedAgents = join(workflowHome, "AGENTS.md");
+const personalText = readFileSync(join(core, "AGENTS.md"), "utf8");
+const vmText = vmInstructions(personalText, readFileSync(join(core, "vm", "unattended.md"), "utf8"));
+const instructionsText = vm ? vmText : personalText;
+const kitText = (shared) => (shared === sharedAgents ? instructionsText : readFileSync(shared, "utf8"));
+
+// AGC-R6: a home with the VM profile keeps it: an install without --vm would bring back "stop and ask" to an
+// unattended agent. Checked before anything is changed.
+// AGC-D9: recognised by its mark, so instructions from an older kit count too.
+if (!vm && existsSync(sharedAgents) && readFileSync(sharedAgents, "utf8").includes(VM_PROFILE_MARK)) {
+  console.error(
+    `This home has the factory VM profile (${show(sharedAgents)}): run the install with --vm (${VM_TOOLS.join(" or ")}). Nothing was changed.\n` +
+      `To leave the profile (a personal machine installed with --vm by mistake): move ${show(sharedAgents)} aside, put back your settings from their .bak files, then install again without --vm.`,
+  );
+  process.exit(1);
+}
 
 const applyLink = (action) => {
   if (action.type === "unchanged") return report.unchanged.push(show(action.path));
   if (action.type === "moveAsideThenCopy") moveAside(action.path);
-  if (action.type === "copy" || action.type === "moveAsideThenCopy") return installOwned(action.path, readFileSync(kitSource(action.source), "utf8"));
+  if (action.type === "copy" || action.type === "moveAsideThenCopy") return installOwned(action.path, kitText(action.source));
   if (action.type === "moveAsideThenLink") moveAside(action.path);
   report.linked.push(`${show(action.path)} -> ${show(action.target)}`);
   if (dryRun) return;
@@ -172,6 +224,8 @@ const adapter = (...parts) => readFileSync(join(adapters, ...parts), "utf8");
 const targets = {
   claude: {
     configs: [[join(home, ".claude", "settings.json"), adapter("claude", "settings.json")]],
+    // AGC-R6: in a VM the settings are the kit's (owned), in their VM form.
+    vmOwned: () => [[join(home, ".claude", "settings.json"), `${JSON.stringify(vmClaudeSettings(JSON.parse(adapter("claude", "settings.json"))), null, 2)}\n`]],
     owned: [],
     steps: [
       "Restart Claude Code. On first use, check that the session log (~/.agent-workflow/logs/<repo>/sessions/) records prompts and replies.",
@@ -184,6 +238,16 @@ const targets = {
       [join(codexHome, "config.agent-workflow-suggested.toml"), adapter("codex", "config-suggested.toml")],
     ],
     owned: [[join(codexHome, "rules", "agent-workflow.rules"), adapter("codex", "agent-workflow.rules")]],
+    // AGC-R6, AGC-Q8: in a VM, the kit's hooks and its interactive defaults, owned (Codex isn't run unattended).
+    // config.toml is current when its top level has the kit's settings: what Codex adds (trusted projects) stays.
+    vmOwned: () => [
+      [join(codexHome, "hooks.json"), adapter("codex", "hooks.json")],
+      [join(codexHome, "config.toml"), adapter("codex", "config-suggested.toml"), (text) => kitTomlPresent(text, adapter("codex", "config-suggested.toml"))],
+    ],
+    vmSteps: [
+      "~/.codex/config.toml has the kit's approval policy and sandbox (its interactive defaults); a previous one is kept as .bak.",
+      "Start Codex and trust the new hooks when asked: Codex skips hooks until they're reviewed.",
+    ],
     steps: [
       "Merge ~/.codex/config.agent-workflow-suggested.toml into ~/.codex/config.toml (approval policy and sandbox).",
       "Start Codex and trust the new hooks when asked: Codex skips hooks until they're reviewed.",
@@ -247,7 +311,7 @@ if (blocked.length) {
 
 const printReport = () => {
   const section = (title, items) => items.length && console.log(`\n${title} (${items.length}):\n${items.map((i) => `  ${i}`).join("\n")}`);
-  console.log(`${dryRun ? "[dry run] " : ""}agent-workflow for ${tool}, home ${home}`);
+  console.log(`${dryRun ? "[dry run] " : ""}agent-workflow for ${tool}${vm ? " (factory VM profile)" : ""}, home ${home}`);
   section(dryRun ? "Would write" : "Written", report.written);
   section(dryRun ? "Would move aside (kept, never deleted)" : "Moved aside (kept, never deleted)", report.movedAside);
   section(dryRun ? "Would link" : "Linked", report.linked);
@@ -263,7 +327,8 @@ const printReport = () => {
 
 try {
   // Shared core
-  installOwned(join(workflowHome, "AGENTS.md"), readFileSync(join(core, "AGENTS.md"), "utf8"));
+  // AGC-R6: in a VM, the shared instructions are the unattended ones (read by every tool through its link).
+  installOwned(sharedAgents, instructionsText);
   for (const file of ["conventions.md", "workflow-rules.md"]) installOwned(join(workflowHome, file), readFileSync(join(core, file), "utf8"));
   installOwned(join(workflowHome, "templates", "project-personal-notes.md"), readFileSync(join(core, "project-personal-notes.md"), "utf8"));
   copyTreeOwned(join(core, "bin"), join(workflowHome, "bin"));
@@ -283,7 +348,8 @@ try {
     report.notes.push(...notes);
   }
   for (const [path, content] of t.owned) installOwned(path, content);
-  for (const [path, content] of t.configs) installConfig(path, content);
+  if (vm) for (const [path, content, isCurrent] of t.vmOwned()) installOwned(path, content, isCurrent);
+  else for (const [path, content] of t.configs) installConfig(path, content);
   // AGC-D7: the list of what the kit installed, written last: a run stopped earlier keeps the old list, so the next run
   // still finds the skills it was dropping.
   installOwned(join(sharedSkills, KIT_SKILLS_FILE), kitSkillsText(skillNames));
@@ -302,4 +368,4 @@ printReport();
 const venvReady = existsSync(join(workflowHome, "venv"));
 const common = venvReady ? [] : ["Create the shared Python venv once: python3 -m venv ~/.agent-workflow/venv (Windows: py -m venv %USERPROFILE%\\.agent-workflow\\venv). To use another path, set sharedVenv in ~/.agent-workflow/config.json."];
 const linkedNote = tool === "generic" ? [] : ["Your tool's instructions file now links to ~/.agent-workflow/AGENTS.md (Windows: a copy): an edit through it (a tool's memory command) changes every tool's instructions, and the next install puts the kit's version back (yours kept as .bak). Keep personal additions elsewhere (personal project notes). If a dotfiles manager writes that file, it will put a file back each time: let it stop managing it."];
-console.log(`\nNext steps:\n${[...common, ...linkedNote, ...t.steps].map((step) => `  - ${step}`).join("\n")}`);
+console.log(`\nNext steps:\n${[...common, ...linkedNote, ...(vm && t.vmSteps ? t.vmSteps : t.steps)].map((step) => `  - ${step}`).join("\n")}`);
