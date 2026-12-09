@@ -549,8 +549,10 @@ const planCheckout = (config, project, facts) => {
   const dir = vmRepoDir(project.name);
   const url = originUrl(config, project.name);
   const problem = (text) => ({ problem: text, actions: [], notes: [] });
-  // WS-R10, WS-D5: the one origin changed: exactly this project's old-layout URL, once the host has moved.
-  const movedOrigin = usesWorkspaces(config) && probe.repo && probe.origin === cloneUrl(config.root, project.name);
+  // WS-R10, WS-D5: the one origin changed: exactly this project's old-layout URL, once the host has moved; LAY-R8: the
+  // old root is the move's record's (facts.movedFrom), or paths.root's for a host moved under one root.
+  const oldRoots = [config.root, ...(facts.movedFrom ? [facts.movedFrom] : [])];
+  const movedOrigin = usesWorkspaces(config) && probe.repo && oldRoots.some((root) => probe.origin === cloneUrl(root, project.name));
   if (probe.repo && probe.origin !== url && !movedOrigin) {
     return problem(`${dir} already exists in ${name} with origin ${probe.origin || "(none)"}, not ${url}: move it away by hand (it may hold work)`);
   }
