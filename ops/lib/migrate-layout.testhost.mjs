@@ -208,9 +208,11 @@ step("WS-R10, LAY-D10: a leftover staged copy (an interrupted copy) stops the ru
   // exchange/ and exchange/<project>/ as install-host and the move make them (factory's, 2750), a leftover copy in it.
   assertRan(sudo(["install", "-d", "-o", FACTORY, "-g", FACTORY, "-m", "2750", splitFolders(NEW_ROOT).exchange]), "exchange/");
   assertRan(sudo(["install", "-d", "-o", FACTORY, "-g", FACTORY, "-m", "2750", moved.exchange]), "exchange/<project>/");
-  // LAY-D10 (review of LAY-S5a): a copy is staged in root's <root>/.nbs-move/ (700).
+  // LAY-D10 (review of LAY-S5a): a copy is staged in root's <root>/.nbs-move/ (group factory, 710: factory runs git fsck
+  // on the staged mailbox).
   const leftover = join(NEW_ROOT, ".nbs-move", `${project.name}-mailbox`);
-  assertRan(sudo(["install", "-d", "-o", "root", "-g", "root", "-m", "700", join(NEW_ROOT, ".nbs-move"), leftover]), "a leftover staged copy");
+  assertRan(sudo(["install", "-d", "-o", "root", "-g", FACTORY, "-m", "710", join(NEW_ROOT, ".nbs-move")]), "the staging folder");
+  assertRan(sudo(["install", "-d", "-o", "root", "-g", "root", "-m", "700", leftover]), "a leftover staged copy");
   const was = snapshot();
   const result = await migrate();
   assert.notEqual(result.status, 0, result.stdout);

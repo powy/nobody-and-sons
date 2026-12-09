@@ -320,23 +320,27 @@ test("LAY-R4, R8: projects/ missing (install-host comes after the moves), the mo
 
 // ---- Review of LAY-S5a ----
 // R-B1, LAY-D10 (by: agent, the director): root never writes by name in factory's exchange/: a copy is made and checked
-// in <root>/.nbs-move/<project>-<what>, root's (700), on exchange/'s filesystem, then renamed in through the walk.
-test("LAY-D10: a copy across filesystems first makes root's staging folder .nbs-move/ (root's, 700) when missing, before the copy; a rename on one filesystem needs none", () => {
+// in <root>/.nbs-move/<project>-<what>, root's, on exchange/'s filesystem, then renamed in through the walk.
+// Test-host run of the review: git fsck runs as factory on the staged mailbox, so the folder is root's, group factory,
+// 710: factory goes through it to a copy it knows the name of, never lists it, never adds or removes an entry.
+test("LAY-D10: a copy across filesystems first makes root's staging folder .nbs-move/ (root's, group factory, 710) when missing, before the copy; a rename on one filesystem needs none", () => {
   const plan = planMoveProject(config, "shop", facts({ mailbox: { targetDev: 2 } }));
   const made = plan.actions.find((action) => action.path === staging);
-  assert.deepEqual([made?.type, made?.owner, made?.group, made?.mode], ["createDir", "root", "root", 0o700]);
+  assert.deepEqual([made?.type, made?.owner, made?.group, made?.mode], ["createDir", "root", "factory", 0o710]);
   assert.ok(plan.actions.indexOf(made) < plan.actions.findIndex((action) => action.type === "copyTree"));
   assert.equal(planMoveProject(config, "shop", facts()).actions.some((action) => action.path === staging), false);
-  const there = planMoveProject(config, "shop", { ...facts({ mailbox: { targetDev: 2 } }), paths: { ...facts().paths, [staging]: dir("root", "root", 0o700) } });
+  const there = planMoveProject(config, "shop", { ...facts({ mailbox: { targetDev: 2 } }), paths: { ...facts().paths, [staging]: dir("root", "factory", 0o710) } });
   assert.equal(there.actions.some((action) => action.path === staging), false, "there already: nothing");
 });
 
-test("LAY-D10: a staging folder that is a link, not a folder or not root's stops before any change; one on another filesystem than exchange/ stops", () => {
+test("LAY-D10: a staging folder that is a link, not a folder, not root's, or not group factory 710 stops before any change; one on another filesystem than exchange/ stops", () => {
   const cases = [
     [{ exists: true, kind: "symlink" }, /\.nbs-move is a link/],
     [{ exists: true, kind: "file", owner: "root", group: "root", mode: 0o600 }, /\.nbs-move is not a folder/],
     [dir("factory", "factory", 0o700), /\.nbs-move belongs to factory, not to root/],
-    [dir("root", "factory", 0o770), /\.nbs-move is writable by others than root/],
+    [dir("root", "factory", 0o770), /\.nbs-move must be root's, group factory, 710 .*sudo chown root:factory \/home\/me\/work\/\.nbs-move && sudo chmod 710 \/home\/me\/work\/\.nbs-move/],
+    [dir("root", "root", 0o700), /\.nbs-move must be root's, group factory, 710 \(factory checks the staged mailbox with git fsck\)/],
+    [dir("root", "factory", 0o750), /\.nbs-move must be root's, group factory, 710/],
   ];
   for (const [observed, reason] of cases) {
     const plan = planMoveProject(config, "shop", { ...facts({ mailbox: { targetDev: 2 } }), paths: { ...facts().paths, [staging]: observed } });
