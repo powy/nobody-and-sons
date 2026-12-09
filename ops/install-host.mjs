@@ -16,12 +16,16 @@ import { parseArgs } from "node:util";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { parseNetworkAddress } from "./lib/create-vm-plan.mjs";
 import { applyPlan, findCommand, isRoot, observeLink, observePath, readAccounts, readFileText } from "./lib/host.mjs";
+import { BUNDLE_SUDOERS, WRAPPERS, planBundleWrappers } from "./lib/bundle-wrappers.mjs";
+import { readInstanceRecord } from "./lib/instance-record-io.mjs";
+import { parentsOf } from "./lib/workspace-check.mjs";
 import { ENGINE_ROOT_FILES, engineDigest, engineFolder, isEngineFile } from "./lib/engine.mjs";
+import { hostProfile, hostProfileLine } from "./lib/host-facts.mjs";
 import { excludeAddress, vmNetwork } from "./lib/hourly-copy.mjs";
 import { HOURLY_SERVICE_PATH, HOURLY_TIMER, HOURLY_TIMER_PATH, planHourlyService } from "./lib/hourly-units.mjs";
 import { observeLibvirtPool } from "./lib/libvirt-pool-io.mjs";
-import { NODE_BASE_DESIRED, hostPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
-import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK } from "./lib/layout.mjs";
+import { NODE_BASE_DESIRED, managedPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
+import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK, WRAPPERS_DIR, instanceFolder, instancePoolFolder, usesWorkspaces } from "./lib/layout.mjs";
 import { LIBVIRT_URI, tool } from "./lib/libvirt.mjs";
 import { combinePlans, emptyPlan, formatPlan } from "./lib/plan.mjs";
 import { observeVmLogKey } from "./lib/vm-log-key.mjs";
@@ -83,10 +87,62 @@ const observeSsh = (accounts, network) => ({
   paths: Object.fromEntries(SSH_SERVER_DIRS.map((path) => [path, observePath(path, accounts)])),
 });
 
+// LNX-R1: a unit's state as two booleans. Ubuntu's sshd.service is an alias of ssh.service: is-enabled says "alias"
+// (not enabled) and is-active gives ssh.service's state; harmless, since ssh.service comes first in the SSH units.
+const unitFacts = (unit) => ({
+  enabled: ["enabled", "enabled-runtime"].includes(unitState("is-enabled", unit)),
+  active: unitState("is-active", unit) === "active",
+});
+
+const SSHD_DROPIN_DIR = "/etc/ssh/sshd_config.d";
+
+// LNX-R4: the drop-ins, a text undefined when that one can't be read; undefined when the folder can't be read, [] when
+// it doesn't exist.
+const sshdDropIns = () => {
+  let names;
+  try {
+    names = readdirSync(SSHD_DROPIN_DIR);
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return [];
+    if (error.code === "EACCES") return undefined;
+    throw error;
+  }
+  // A name that reads as missing (a dangling link) is left out: sudo wouldn't help, and it sets nothing.
+  return names
+    .filter((name) => name.endsWith(".conf"))
+    .map((name) => {
+      try {
+        const text = readFileText(join(SSHD_DROPIN_DIR, name));
+        return text === null ? null : { name, text };
+      } catch (error) {
+        if (error.code === "EISDIR") return { name, text: "" };
+        throw error;
+      }
+    })
+    .filter(Boolean);
+};
+
+// LNX-R1: what kind of Linux host this is, shown under the plan's header; nothing acts on it yet (LNX-D1).
+const observeProfile = (osRelease) => {
+  const units = new Map();
+  const unit = (name) => {
+    if (!units.has(name)) units.set(name, unitFacts(name));
+    return units.get(name);
+  };
+  return hostProfile({
+    osRelease,
+    ostreeBooted: existsSync("/run/ostree-booted"),
+    commands: Object.fromEntries(["apt-get", "dnf", "rpm-ostree", "libvirtd", "virtqemud"].map((name) => [name, findCommand(name)])),
+    unit,
+    dropIns: sshdDropIns(),
+    selinuxEnforce: readFileText("/sys/fs/selinux/enforce"),
+  });
+};
+
 const observeHost = (config, accounts, network) => {
   const release = nodeReleasePaths(config, process.arch);
   const gateSource = readFileSync(GATE_SOURCE, "utf8");
-  const pathsToObserve = [NODE_BASE_DESIRED.path, parentOf(config.root), ...hostPaths(config.root).map((desired) => desired.path), release.bin];
+  const pathsToObserve = [NODE_BASE_DESIRED.path, parentOf(config.root), ...managedPaths(config).map((desired) => desired.path), release.bin];
   return {
     platform: process.platform,
     arch: process.arch,
@@ -167,6 +223,38 @@ const planLogKeys = (config, accounts) => {
   return combinePlans(facts.length ? planVmLogKeyFolders(facts[0]) : emptyPlan(), ...perProject);
 };
 
+/** WS-S4: the instance's pool is observed at its images/ folder, with its parent and SELinux; any other as before. */
+const instancePool = (config) => {
+  const folder = instancePoolFolder(config);
+  return folder === null ? {} : { folder, selinux: true };
+};
+
+/** WS-R6: the chain above the instance's images/ and the instance record, checked before root acts there. */
+const instanceTrust = (config, accounts) => {
+  const folder = instancePoolFolder(config);
+  if (folder === null) return {};
+  const chain = Object.fromEntries(parentsOf(folder).map((path) => [path, observePath(path, accounts)]));
+  // The instance folder's existence is read from the chain, so the two facts can't disagree.
+  return { chain, instance: { exists: chain[instanceFolder(config)]?.exists === true }, instanceRecord: readInstanceRecord(accounts) };
+};
+
+// A root file written whole: its text, owner and mode; null when missing; anything but a regular file is rewritten.
+const observeRootFile = (path, accounts) => {
+  const observed = observePath(path, accounts);
+  if (!observed.exists) return null;
+  return { text: observed.kind === "file" ? readFileText(path) : undefined, owner: observed.owner, group: observed.group, mode: observed.mode };
+};
+
+// PRM-S0: the bundle wrappers, their sudoers rule, and the user they are for (the workspaces root's owner, WS-D10).
+const observeBundles = (config, accounts) => ({
+  workspacesOwner: usesWorkspaces(config) ? (observePath(config.workspacesRoot, accounts).owner ?? null) : null,
+  binDir: observePath(WRAPPERS_DIR, accounts),
+  wrappers: Object.fromEntries(Object.keys(WRAPPERS).map((path) => [path, observeRootFile(path, accounts)])),
+  sudoers: observeRootFile(BUNDLE_SUDOERS, accounts),
+  sudoersMain: readFileText("/etc/sudoers"),
+  visudo: findCommand("visudo") !== null,
+});
+
 const main = async () => {
   const commandLine = parseCommandLine(process.argv.slice(2));
   if (!commandLine.ok || commandLine.help) {
@@ -182,10 +270,13 @@ const main = async () => {
   const accounts = readAccounts();
   // libvirt's network default, read once: the VM's SSH server and the hourly service's sandbox agree on it.
   const network = readDefaultNetwork();
-  const observed = { ...observeHost(loaded.config, accounts, network), libvirtPool: observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun }) };
+  const observed = { ...observeHost(loaded.config, accounts, network), libvirtPool: { ...observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun, ...instancePool(loaded.config) }), ...instanceTrust(loaded.config, accounts) } };
   // HRLY-R8: each project's log key once factory exists; HRLY-R5: the hourly service after everything it needs.
-  const plan = combinePlans(planInstallHost(loaded.config, observed), planLogKeys(loaded.config, accounts), planHourlyService(loaded.config, REPO_DIR, observeHourly(network)));
-  console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
+  const plan = combinePlans(planInstallHost(loaded.config, observed), planLogKeys(loaded.config, accounts), planHourlyService(loaded.config, REPO_DIR, observeHourly(network)),
+    // PRM-S0: after the engine the wrappers run.
+    planBundleWrappers(loaded.config, observeBundles(loaded.config, accounts)),
+  );
+  console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}\n${hostProfileLine(observeProfile(observed.osRelease))}`, plan));
   if (plan.stops.length) return 1;
   if (commandLine.dryRun || !plan.actions.length) return 0;
   if (!isRoot()) {

@@ -7,17 +7,19 @@ JSON files read by the scripts in `ops/` ([ADR-0002](../docs/adr/0002-node-built
 
 Unknown keys are refused, so a typo is never silently ignored.
 
-`hosts/nbs-nobody-and-sons.json` is not a real machine: it is the host copy inside the factory's own dev VM, where the test-host tests run ([DEV-R5](../docs/specs/DEV-test-host-profile.md)). Its project's GitHub repo is a placeholder, never fetched (the copy has no token), under an owner GitHub can't register (two dashes in a row).
+`hosts/nbs-nobody-and-sons.json` is not a real machine: it is the host copy inside the factory's own dev VM, where the test-host tests run ([DEV-R5](../docs/specs/DEV-test-host-profile.md)). Its project's GitHub repo is a placeholder, never fetched (nothing on the host fetches from GitHub: ADR-0015), under an owner GitHub can't register (two dashes in a row).
 
 ## Keys
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `paths.root` | absolute path | `/srv/nbs` | The factory's root folder: bare repos, archive, review index ([HOST-Q4](../docs/specs/HOST-host-install.md)). Owned by `factory`, readable by group `factory`. Not the VM disks: those go to a libvirt pool. |
+| `workspaces.root` | absolute path | unset | The workspaces' root ([WS-R1](../docs/specs/WS-workspaces.md), [ADR-0010](../docs/adr/0010-per-project-workspaces.md)): the parent of every `<project>-ws/` and of `nobody-and-sons-instance/`; checked like `paths.root`, and no folder name may start with a dot (the gate refuses such a mailbox path). Unset, the host keeps the old layout under `paths.root` and the scripts say so (WS-R9). Set it in the host file only; on a host already running, set it, then run `ops/migrate-workspaces.mjs` before anything else (it needs the setting: runbook [move-to-workspaces](../docs/runbooks/move-to-workspaces.md)). `paths.root` is then read only to find the old layout, and is removed after the user's host has moved (WS-S6). |
 | `node.version` | `"major.minor.patch"` | current Node 24 LTS | Release of the factory's own Node, installed by `install-host` in `/opt/nbs` ([ADR-0004](../docs/adr/0004-factory-node-runtime.md)). |
 | `node.sha256` | object | one entry per platform | SHA-256 of `node-v<version>-<platform>.tar.xz`, by platform (`linux-x64`, `linux-arm64`), from the release's `SHASUMS256.txt`. The download is refused if it does not match. |
 | `projects` | object | `{}` | Projects on this host, by name (lowercase letters, digits, dashes, starting with a letter). Usually set in the host file. |
 | `projects.<name>.github` | `"owner/repo"` | — | The project's GitHub repo. Its backup repo is `<owner>/<name>-nbs-backup`. |
+| `projects.<name>.backupUrl` | git URL or absolute path | unset | Another address of the backup repo `<owner>/<name>-nbs-backup` for `nbs meeting push` (an SSH host alias, a local mirror): a `git@`, `ssh://` or `https://` URL, or an absolute path, whose last segment is `<name>-nbs-backup` (or `.git` after it), whatever the host (an alias of github.com could otherwise name the project repo); no password in it. Unset: built from the checkout's `origin` when it is the project's repo ([PRM-D17](../docs/specs/PRM-pr-and-meetings.md)). |
 | `projects.<name>.vm` | object | `{}` | Sizes of this project's VM, overriding `vm.*` key by key ([VM](../docs/specs/VM-project-vm.md)). |
 | `projects.<name>.testHost` | `true` / `false` | `false` | Test-host profile for this project's VM: `provision-vm` gives it libvirt, an inner network on `192.168.123.0/24`, an SSH drop-in that keeps `agent`'s access, and the marker `/etc/nbs/test-host` (DEV-R4); later, a host copy to run the factory's scripts against ([DEV](../docs/specs/DEV-test-host-profile.md), [ADR-0008](../docs/adr/0008-nbs-dev-vm-test-host-profile.md)). Only for the factory's own repo. |
 | `vm.vcpus` | whole number | `4` | Virtual CPUs of a project VM. |
@@ -32,9 +34,11 @@ Unknown keys are refused, so a typo is never silently ignored.
 | `chezmoi.version` | `"x.y.z"` | pinned | chezmoi installed in the base image to apply your dotfiles (IMG-R10). |
 | `chezmoi.sha256` | object | per architecture | SHA-256 of `chezmoi_<version>_linux_<arch>.tar.gz` by Ubuntu architecture (`amd64`, `arm64`), from the release's `chezmoi_<version>_checksums.txt` on GitHub. |
 | `dotfiles.source` | absolute path | `~/.local/share/chezmoi` of the user running the build | Your chezmoi source checkout; the image gets its committed state (`git archive HEAD`, IMG-R9). Optional, usually unset. |
-| `libvirt.pool` | name | `default` | libvirt storage pool holding the images and VM disks. Set per host (`scald` here). |
+| `libvirt.pool` | name | `default` | libvirt storage pool holding the images and VM disks. Set per host (`scald` here). With `workspaces.root` set, the pool is the instance's, `nbs`, unless the host file names one here (the defaults' value no longer applies then); install-host makes `nbs` in the instance folder's `images/` when it is missing (a host naming `nbs` gets the same), never a pool named here ([WS-D13](../docs/specs/WS-workspaces.md)). |
 | `prune.baseImages.keepNewest` | whole number, 1–100 | `1` | Published base images `prune` keeps by age, on top of every image a VM disk uses ([PRN-R1](../docs/specs/PRN-pruning.md), PRN-D5). |
 | `prune.baseImages.buildFreeGiB` | whole number, 1–10000 | `14` | Free space a base-image build needs in the pool; short of it, the build prunes first, then stops if still short (IMG-R16). |
+| `prune.uiRuns.keepNewest` | whole number, 1–100000 | `200` | The interface's run logs `prune` keeps however old ([PRN-R5](../docs/specs/PRN-pruning.md)). |
+| `prune.uiRuns.keepDays` | whole number, 1–3650 | `30` | Run logs younger than this many days stay however many. The run in progress always stays. |
 
 ## Updating the factory's Node
 The factory's scripts include TypeScript modules that Node runs by stripping their types (ADR-0018): any new version must strip types without a flag (`node -p process.features.typescript` prints a value).

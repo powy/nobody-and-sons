@@ -5,12 +5,13 @@ import { existsSync, lstatSync, readdirSync, realpathSync, rmSync } from "node:f
 import { constants } from "node:os";
 import { join } from "node:path";
 import { SECURE_PATH } from "./host.mjs";
+import { BUILD_VM_NAME, isBaseImageFile } from "./layout.mjs";
 import { parsePoolPath } from "./base-image-plan.mjs";
 import { LIBVIRT_URI } from "./libvirt.mjs";
 import { heldMessage, releasePoolLock, stuckMessage, takePoolLock } from "./pool-lock.mjs";
 import { parseBackingStores, parseDomainDisks } from "./prune-images-plan.mjs";
 
-const BUILD_DOMAIN = /^nbs-build-(\d{8}T\d{4}Z)$/;
+const BUILD_DOMAIN = BUILD_VM_NAME;
 
 const toolText = (command, args) =>
   execFileSync(command, args, { encoding: "utf8", env: { PATH: SECURE_PATH, LANG: "C.UTF-8" }, stdio: ["ignore", "pipe", "pipe"] });
@@ -56,7 +57,7 @@ const chainsOf = (disks) => {
 
 /** The base images that the pool's other qcow2 disks use as backing files (whole chains). */
 export const backingOfPoolDisks = (poolPath, entries) =>
-  chainsOf(entries.filter((entry) => entry.name.endsWith(".qcow2") && !entry.name.startsWith("nbs-base-")).map((entry) => join(poolPath, entry.name)));
+  chainsOf(entries.filter((entry) => entry.name.endsWith(".qcow2") && !isBaseImageFile(entry.name)).map((entry) => join(poolPath, entry.name)));
 
 const domainFacts = () => {
   const names = virshText("list", "--all", "--name").split("\n").map((line) => line.trim()).filter(Boolean);

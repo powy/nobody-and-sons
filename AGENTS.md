@@ -53,8 +53,8 @@ This repo (`nobody-and-sons`, short command `nbs`) is the factory itself: the sc
 
 ### Tests
 - Unit: `node --test` (pure functions: plans, parsers, config)
-- Integration: files named `*.integration.mjs` (or `.ts` once converted), outside the runner's default patterns, run explicitly with `node --test "ops/**/*.integration.{mjs,ts}" "kit/**/*.integration.mjs"` on a throwaway test VM or a scratch directory, never on the live host state. Prerequisite noted in each file's header.
-- Test host: files named `*.testhost.mjs` (or `.ts`) change the system (host install, firewall, VMs). They run only in the nbs dev VM after `provision-vm` with `testHost`, with `node --test "ops/**/*.testhost.{mjs,ts}"`, and refuse anywhere without `/etc/nbs/test-host` ([DEV](docs/specs/DEV-test-host-profile.md)). Never on the real host.
+- Integration: files named `*.integration.mjs` (or `.ts` once converted), outside the runner's default patterns, run explicitly with `node --test "ops/**/*.integration.{mjs,ts}" "skills/**/*.integration.mjs" "kit/**/*.integration.mjs"` on a throwaway test VM or a scratch directory, never on the live host state. Prerequisite noted in each file's header.
+- Test host: files named `*.testhost.mjs` (or `.ts`) change the system (host install, firewall, VMs). They run only in the nbs dev VM after `provision-vm` with `testHost`, with `node --test --test-concurrency=1 "ops/**/*.testhost.{mjs,ts}"` (one file at a time: the files share the test pool and its lock), and refuse anywhere without `/etc/nbs/test-host` ([DEV](docs/specs/DEV-test-host-profile.md)). Never on the real host.
 - E2E: none yet (the first run by hand, step 5 of `docs/todo.md`, plays that role)
 - Coverage: `node --test --experimental-test-coverage`
 - Base branch: `main`
