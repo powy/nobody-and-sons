@@ -40,19 +40,23 @@ const rewriteLine = (config, from, raw) => {
  * @param {object} config parsed config (with the split layout)
  * @param {{from: string, authorizedKeys: string|null|undefined, sshDir: object}} facts from: the old root (--from); authorizedKeys null when missing,
  *   undefined when it can't be read (without root); sshDir, keysFile: observePath of factory's .ssh and authorized_keys;
- *   keysTooLong: the file is longer than KEYS_READ_MAX_BYTES
+ *   keysTooLong: the file is longer than KEYS_READ_MAX_BYTES; dryRun: a dry run (unreadable: a note, not a stop)
  */
 export const planRewriteGateKeys = (config, facts) => {
   if (!usesWorkspaces(config)) return { ...emptyPlan(), stops: [NOT_SPLIT] };
   const wrongFrom = fromStops(config, facts.from);
   if (wrongFrom.length) return { ...emptyPlan(), stops: wrongFrom };
+  // Test-host run of the LAY-S5a review: a file factory's .ssh hides from the user is unreadable, not missing.
+  const unreadable = facts.authorizedKeys === undefined || Boolean(facts.sshDir?.unreadable) || Boolean(facts.keysFile?.unreadable);
+  // migrate-layout's dry run runs every step as the user: it goes through, saying what it couldn't check.
+  if (unreadable && facts.dryRun) return { ...emptyPlan(), notes: [`${AUTHORIZED_KEYS} can't be read without root: the forced commands' rewrite is not checked (sudo "$(mise which node)" ops/rewrite-gate-keys.mjs --from ${facts.from} --dry-run shows it)`] };
   const early = [
     ...(facts.sshDir?.exists && facts.sshDir.kind !== "dir" ? [`${parentOf(AUTHORIZED_KEYS)} is not a folder (${facts.sshDir.kind}): check it by hand`] : []),
     // Root writes the file's content back: only into a plain file, never through a link factory put there.
     ...(facts.keysFile?.exists && facts.keysFile.kind !== "file" ? [`${AUTHORIZED_KEYS} is not a plain file (${facts.keysFile.kind}): check it by hand`] : []),
     ...(facts.keysTooLong ? [`${AUTHORIZED_KEYS} is longer than ${KEYS_READ_MAX_BYTES} bytes: check it by hand`] : []),
-    ...(facts.authorizedKeys === null ? [`${AUTHORIZED_KEYS} is missing: run install-host first`] : []),
-    ...(facts.authorizedKeys === undefined || facts.sshDir?.unreadable ? [`${AUTHORIZED_KEYS} can't be read without root: run with sudo`] : []),
+    ...(facts.authorizedKeys === null && !unreadable ? [`${AUTHORIZED_KEYS} is missing: run install-host first`] : []),
+    ...(unreadable ? [`${AUTHORIZED_KEYS} can't be read without root: run with sudo`] : []),
     // WS-R7: never write a line the gate would refuse.
     ...config.projects.map((project) => gateTarget(config, project.name)).filter((mailbox) => !isPlainPath(mailbox)).map((mailbox) => `the mailbox ${mailbox} can't be written in a forced command (letters, digits, / . _ - only; no folder name starting with a dot)`),
   ];

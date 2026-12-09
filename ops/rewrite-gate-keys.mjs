@@ -55,7 +55,7 @@ const main = async () => {
     return 1;
   }
   const accounts = readAccounts();
-  const facts = { from: commandLine.from, sshDir: observePath(`${FACTORY_HOME}/.ssh`, accounts), keysFile: observePath(AUTHORIZED_KEYS, accounts) };
+  const facts = { from: commandLine.from, dryRun: commandLine.dryRun, sshDir: observePath(`${FACTORY_HOME}/.ssh`, accounts), keysFile: observePath(AUTHORIZED_KEYS, accounts) };
   // A missing file is seen by the observation; only one that exists is read.
   const keys = facts.keysFile.exists ? readKeys() : { text: null };
   if (keys.failed) {
