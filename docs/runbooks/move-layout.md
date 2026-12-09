@@ -20,7 +20,7 @@ Run every command below from your checkout of this repo, as yourself. `migrate-l
 ## 0. Pick the moment
 - A time with no meeting, while the VMs can stay off. On one filesystem every move is a rename (instant); across filesystems the mailboxes, archives, run logs and checkouts are copied at disk speed and checked first. The VM files move only by rename: `vms/` must be on the same filesystem as the old pool's folder (LAY-D11).
 - Every VM shut off, no hourly pass running, the pool's lock free (no `build-base-image` or `prune` running): `migrate-layout` checks each and stops before any change.
-- Commit or stash nothing special in your checkouts: uncommitted files move with them. A worktree whose record git can't follow stops the move of that checkout, named, with what to run.
+- Your checkouts need no commit or stash first: uncommitted files move with them. A worktree whose record git can't follow (missing, or its `.git` file not writable by you) stops the move before any change, named, with what to run.
 
 ## 1. Stop the VMs
 ```
@@ -32,20 +32,22 @@ systemctl status nbs-hourly.service                   # "inactive (dead)": no pa
 ## 2. Make the factory root
 `<root>` is `paths.root`: an absolute path of plain segments, at least two levels deep, no folder name starting with a dot (LAY-R1). Default `/srv/nobody-and-sons`. Put it on the disk that should hold the VM disks: with `--from-pool`, on the same filesystem as the old pool's folder.
 ```
+virsh --connect qemu:///system pool-dumpxml <pool> | grep '<path>'   # the old pool's folder
 sudo mkdir -p <root> && sudo chown "$USER": <root> && chmod 755 <root>
-namei -l <root>/x                                     # every parent: none factory's, none group- or other-writable, no link
-df <root> /var/lib/libvirt/images/<pool folder>       # same filesystem ("Mounted on" alike) for a rename of the VM files
+namei -l <root>                                       # <root> and every parent: none factory's, none group- or other-writable, no link
+df <root> <old pool's folder>                         # same filesystem ("Mounted on" alike) for a rename of the VM files
 ```
+- `pool-dumpxml` prints the pool's definition; its `<path>` line is the pool's folder.
 - `namei -l` walks a path and prints each component's owner and mode: the chain the scripts check (LAY-R3).
 
 ## 3. Switch the host file
-In `config/hosts/<host>.json`, add the switch and the new root:
+In `config/hosts/<host>.json`, add the switch and set `paths.root` to the new root (its old value, if the file had one, is what you give `--from` below):
 ```
 "layout": "split",
 "paths": { "root": "<root>" }
 ```
 - Leave `libvirt.pool` as it is: with `--from-pool` the move removes it once the VM files have moved (LAY-Q6, LAY-D12). Without `--from-pool`, the VMs stay in that pool.
-- `paths.root` without a value would be `/srv/nobody-and-sons` in the split layout. The old root is given to the move with `--from`.
+- Left unset, `paths.root` is `/srv/nobody-and-sons` in the split layout (and was `/srv/nbs`, the old root, before the switch).
 - From now on, every script uses the new layout. Run the move before anything else.
 
 ## 4. Read the plan
@@ -71,12 +73,12 @@ node ops/migrate-layout.mjs --from <old root> --from-pool <pool> --checkout <pro
 ```
 The steps, and what each does by hand:
 1. **Hold the hourly timer:** `sudo systemctl disable --now nbs-hourly.timer` (a reboot mid-move won't start it).
-2. **Check every move** by its dry run (`move-user-state`, `move-checkouts`, `move-workspace` per project, `move-vm-files`): a target holding something else, too little space, a leftover staged copy, a running VM: it stops here, before any change.
+2. **Check every move step** by its dry run (`move-user-state`, `move-checkouts`, `move-workspace` per project, `move-vm-files`): a target holding something else, too little space, a leftover staged copy, a running VM: it stops here, before any change.
 3. **Record the old root** in `nbs-instance/state/moved-from.json` (`move-user-state --record-only`; it makes `nbs-instance/state/`).
 4. **Your run logs** into `nbs-instance/state/` (`move-user-state`, as you).
 5. **Your checkouts** into `projects/<project>-ws/<project>/` (`move-checkouts`, as you): it makes `projects/`, the workspace and `worktrees/` when missing; then rewrites the links of the worktrees inside the checkout and runs `git worktree repair` for the others, so `git worktree list` shows none "prunable".
 6. **Each project's mailbox and logs** into `exchange/<project>/` (`move-workspace`, root), then recorded as moved in `moved-from.json`.
-7. **The VM files** into `vms/` (`move-vm-files --from-pool`, root): each file renamed, each disk's backing path rewritten (`qemu-img rebase -u`), each domain pointed at its files' new paths. Then **`--drop-pool-key`** (as you): `libvirt.pool` is removed from the host file, the old file kept as `config/hosts/<host>.json.before-lay-s5b`.
+7. **The VM files** into `vms/` (`move-vm-files --from-pool`, root): each file renamed, each disk's backing path rewritten (`qemu-img rebase -u`: `-u`, unsafe mode, only rewrites the path written in the disk's header, without reading or copying any data; the base image is the same file, renamed), each domain pointed at its files' new paths. Then **`--drop-pool-key`** (as you): `libvirt.pool` is removed from the host file, the old file kept as `config/hosts/<host>.json.before-lay-s5b`.
 8. **install-host** (root): the root's four folders with their owners, `exchange/state/`, the pool `nbs` in `vms/`, the hourly units for `exchange/`; it enables the timer again.
 9. **The forced commands** (`rewrite-gate-keys`, root): each VM's line now names its mailbox.
 
@@ -91,31 +93,53 @@ virsh --connect qemu:///system pool-list --all        # nbs active, the old pool
 
 ## 6. If it stops
 Fix what it names, then run the same command again: each step plans only what is left, and a move recorded in `moved-from.json` counts as done even though its old copy is still there. A second run after a success prints "Nothing to do." for every step.
-- A failure before install-host leaves the timer held, and the report says so. To give the move up: `sudo systemctl enable --now nbs-hourly.timer` (and take the switch out of the host file).
+- A failure before install-host leaves the timer held, and the report says so.
+- **Giving the move up** is possible only while the run stopped at its checks (step 2, before "record the old root"): nothing has changed yet. Then `sudo systemctl enable --now nbs-hourly.timer` and take `layout` (and the new `paths.root`) out of the host file. From step 3 on, files may have moved: the only way out is to fix what the step names and run the same command again.
 - After a failure at `move-vm-files`, `--drop-pool-key` or install-host, keep the VMs stopped until a run gets past install-host: the pool `nbs` isn't defined before.
 - A leftover `.nbs-move/` or `<target>.nbs-new` from an interrupted copy: the stop names it and says what to remove.
 
 ## 7. After the move
+Bring each VM back, one project at a time, in this order (the report prints the same lines):
 ```
-node ops/provision-vm.mjs <project>                   # each project, before its director resumes: the VM's remote points at the new mailbox
-node ops/create-vm.mjs <project>                      # after --from-pool: rewrites ~/.ssh/config.d/nbs-<project> with known_hosts' new path
-node ops/nbs.mjs start <project>; ssh nbs-<project> true   # the VM boots from vms/ and answers (the test host starts a moved domain, not over SSH)
-nbs factory update                                    # from your own login session: installs the meeting job (PRM-S5)
+virsh --connect qemu:///system start nbs-<project>    # the VM alone: nbs start would start its director too, which pushes to the old path
+node ops/create-vm.mjs <project>                      # after --from-pool only: rewrites ~/.ssh/config.d/nbs-<project> with known_hosts' new path (it never starts an existing VM)
+node ops/provision-vm.mjs <project>                   # needs the VM running: points the VM's origin at the new mailbox
+ssh nbs-<project> true                                # the VM booted from its moved files and answers (the test host starts a moved domain, not over SSH)
+node ops/nbs.mjs start <project>                      # last: its director resumes, pushing to the new mailbox
+```
+Then, once for the host:
+```
+node ops/nbs.mjs factory update                       # from your own login session: installs the meeting job (PRM-S5)
 ```
 - **Commit the host file** in the factory's checkout: `git add config/hosts/<host>.json` (the switch, the new root, `libvirt.pool` gone). Leave `config/hosts/<host>.json.before-lay-s5b` out of the commit.
-- **SELinux** (Fedora and other enforcing hosts): `vms/` must carry the image label. `restorecon -R -n -v <root>/vms` must list nothing; if it lists files, run it without `-n`. This step is not covered by the test host.
+- **SELinux** (Fedora and other enforcing hosts): `vms/` must carry the image label, or qemu can't open the disks. `sudo restorecon -R -n -v <root>/vms` must list nothing (`restorecon` sets each file's label to the one the policy names for its path; `-n` only shows what it would change, `-v` lists it); if it lists files, run `sudo restorecon -R -v <root>/vms`. Not covered by the test host.
+- **After the first meeting:** its report is in `<root>/nbs-instance/state/meetings/<project>/`, and nothing new in `~/.local/state/nbs/meetings/`. Not covered by the test host.
 
 ## 8. What is left behind, and when to remove it
 Nothing is deleted by the move (raw logs are never deleted by a script). Remove each by hand, when its condition holds:
 
 | Left | When to remove it |
 |---|---|
-| `<old root>/` (`<project>.git`, `archive/`: factory's) | after a meeting has read the moved logs and a backup of `exchange/` has run: `sudo rm -rf <old root>` |
+| `<old root>/<project>.git` and `<old root>/archive/<project>/` of each moved project (factory's) | after a meeting has read the moved logs and a backup of `exchange/` has run, one project at a time (see below) |
+| anything else in `<old root>/` (a project no longer declared, files of your own) | nothing moved it: it stays until you decide what to do with it |
 | `~/.local/state/nbs/` (copied across filesystems) | once `nbs-instance/state/` holds the runs you want |
 | your old checkouts (copied across filesystems) | after checking the moved one (`git status`, `git worktree list`); work made in the old copy isn't in the new one |
-| the old pool, still defined, with what isn't the factory's | when nothing else uses it: `virsh pool-undefine <pool>` |
+| the old pool, still defined, with what isn't the factory's | when nothing else uses it: `virsh --connect qemu:///system pool-destroy <pool>`, then `virsh --connect qemu:///system pool-undefine <pool>`. libvirt forgets the pool (destroy stops it, undefine removes its definition); its folder and the files in it stay |
+| `<root>/.nbs-move/`, `<root>/.nbs-move.lock` (root's) | empty after a finished move; a staged copy left in it by an interrupted run is named by the next run's stop, with what to remove |
 | `config/hosts/<host>.json.before-lay-s5b` | once the committed host file works; never commit it |
 | `nbs-instance/state/moved-from.json` | keep it: prune won't touch the old root while it names it, and a later run counts its moves as done |
+
+Removing the old root's copies: list first, then remove only what moved, each after checking its new copy. Raw logs are never deleted by an instruction that doesn't name what it deletes.
+```
+sudo ls -la <old root> <old root>/archive                                # what is there: only the declared projects' copies go
+sudo diff -rq <old root>/archive/<project> <root>/exchange/<project>/logs   # expected: "Only in <root>/exchange/…" lines and grown logs (see below)
+sudo rm -rf <old root>/archive/<project>                                  # only after that check
+diff <(sudo -u factory git --git-dir <old root>/<project>.git for-each-ref) <(sudo -u factory git --git-dir <root>/exchange/<project>/mailbox.git for-each-ref)
+                                                                          # expected: only ">" lines (branches pushed since the move)
+sudo rm -rf <old root>/<project>.git                                      # only after that check
+```
+- `diff -rq` compares two trees and prints only the names of files that differ or exist on one side. "Only in <root>/exchange/…" is a log copied since the move. "Files … differ" is expected for a log that grew since: `sudo cmp <old file> <new file>` must say `EOF on <old file>` (the old one is the start of the new one). A line "Only in <old root>/…", or a `cmp` naming a differing byte, means the old copy holds something the new one doesn't: keep it and look.
+- `for-each-ref` lists every branch and tag with its commit, run as `factory` (git refuses a repository owned by another user). A "<" line is a ref the moved mailbox lacks or has elsewhere: keep the old copy and look, unless the same branch has a ">" line too (pushed again since the move).
 
 ## 9. Backup
 The file backup of the root ([design](../design.md#archive-and-backup)) leaves out:
