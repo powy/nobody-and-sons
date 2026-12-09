@@ -99,7 +99,9 @@ const observeArchive = (archive, modules) => {
     return { copies: files.map(({ relativePath, size }) => ({ stamp, ...splitArchivePath(relativePath, modules), size })), skipped };
   });
   const inCurrent = top
-    .filter((entry) => entry !== "history")
+    // LOGS-S3 (review): incoming/ and its lock hold what a pass has not promoted yet, and change while it runs: not
+    // the current tree, never walked.
+    .filter((entry) => entry !== "history" && entry !== "incoming" && !entry.startsWith("incoming."))
     .map((name) => {
       const path = `${archive}/${name}`;
       const stats = reading(path, () => lstatSync(path));

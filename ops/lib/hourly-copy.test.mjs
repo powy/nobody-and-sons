@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { copyArgs, excludeAddress, planVmCopy, vmNetwork } from "./hourly-copy.mjs";
+import { copyArgs, excludeAddress, planVmCopy, vmNetwork, withEarlierBases } from "./hourly-copy.mjs";
 import { LOG_MODULES } from "./log-serve.mjs";
 import { logKeySshArgs } from "./vm-log-key-plan.mjs";
 
@@ -98,4 +98,21 @@ test("HRLY-R7, HRLY-D11: the VM's usage report is kept only when it is a JSON ob
     assert.equal(parsed.ok, false, bad.slice(0, 40));
     assert.match(parsed.error, /usage/);
   }
+});
+
+test("LOGS-R4 (review): a killed receiver's temporary file stays outside the staging folder; each file is flushed before its rename", () => {
+  const args = copyArgs({ address: "192.168.122.50", keys, module: LOG_MODULES("shop")[1], dest: archive, stamp });
+  assert.ok(args.includes(`--temp-dir=${archive}/incoming/.partial`), args.join(" "));
+  assert.ok(args.includes("--fsync"));
+});
+
+test("LOGS-R5 (review): earlier staging folders still holding the module are bases after the archive's own, newest first, at most rsync's 20 in all", () => {
+  const args = copyArgs({ address: "192.168.122.50", keys, module: LOG_MODULES("shop")[1], dest: archive, stamp });
+  const with2 = withEarlierBases(args, archive, "vm-logs/claude", ["20261206T020000Z", "20261206T010000Z"]);
+  const bases = with2.filter((arg) => arg.startsWith("--compare-dest="));
+  assert.deepEqual(bases, [`--compare-dest=${archive}/vm-logs/claude/`, `--compare-dest=${archive}/incoming/20261206T020000Z/vm-logs/claude/`, `--compare-dest=${archive}/incoming/20261206T010000Z/vm-logs/claude/`]);
+  assert.deepEqual(with2.slice(-2), args.slice(-2), "source and destination last");
+  assert.deepEqual(withEarlierBases(args, archive, "vm-logs/claude", []), args);
+  const many = Array.from({ length: 30 }, (_, at) => `202612${String(at).padStart(2, "0")}T000000Z`);
+  assert.equal(withEarlierBases(args, archive, "vm-logs/claude", many).filter((arg) => arg.startsWith("--compare-dest=")).length, 20);
 });

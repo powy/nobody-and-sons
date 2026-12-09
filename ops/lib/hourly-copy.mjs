@@ -5,7 +5,7 @@ import { LOG_MODULES } from "./log-serve.mjs";
 import { copiedGitConfigNote, receiverFilterArgs } from "./copy-filters.mjs";
 import { historyDir, inodesStop, inodesTooFew, MAX_FILE_SIZE, MIN_FREE_BYTES } from "./pull-logs-plan.mjs";
 import { logKeySshArgs } from "./vm-log-key-plan.mjs";
-import { stagingDir } from "./layout.mjs";
+import { partialDir, stagingDir } from "./layout.mjs";
 import { vmName } from "./vm-content.mjs";
 
 const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
@@ -72,6 +72,10 @@ export const copyArgs = ({ address, keys, module, dest, stamp }) => [
   "--chmod=D750,F640",
   `--max-size=${MAX_FILE_SIZE}`,
   `--compare-dest=${dest}/${module.to}/`,
+  // Review: a receiver killed mid-file leaves its temporary file here, outside every staging folder (never promoted);
+  // each file reaches the disk before its rename into staging.
+  `--temp-dir=${partialDir(dest)}`,
+  "--fsync",
   "--timeout=120",
   // The whole file list first: a sender's late list entries can't steer where files land (CVE-2024-12087).
   "--no-inc-recursive",
@@ -141,4 +145,18 @@ export const planVmCopy = ({ project, archive, stamp, keys, facts, minFreeBytes 
     dirs: modules.map(({ to }) => `${archive}/${to}`).filter((dir) => !facts.existingDirs.includes(dir)),
     ...(facts.gitConfigCopied ? { note: `${project}: ${copiedGitConfigNote(`${archive}/state/.git/config`)}` } : {}),
   };
+};
+
+/** rsync's limit on --compare-dest folders, the archive's own included. */
+const MAX_BASES = 20;
+
+/**
+ * Review (risk S1): the copy's args with the earlier staging folders still holding entries of the module added as
+ * further bases, after the archive's own (rsync stops at the first exact match): a copy waiting there is never staged
+ * again. `earlier` is the stamps' folders, newest first.
+ */
+export const withEarlierBases = (args, dest, to, earlier) => {
+  const at = args.findIndex((arg) => arg.startsWith("--compare-dest="));
+  const bases = earlier.slice(0, MAX_BASES - 1).map((stamp) => `--compare-dest=${stagingDir(dest, stamp)}/${to}/`);
+  return at < 0 ? args : [...args.slice(0, at + 1), ...bases, ...args.slice(at + 1)];
 };

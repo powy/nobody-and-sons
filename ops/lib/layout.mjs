@@ -142,6 +142,9 @@ export const incomingPaths = (dest) => ({
   replaced: `${dest}/incoming/.replaced`,
 });
 
+/** Review: rsync's temporary files during a copy, never a stamp's name (so never promoted). */
+export const partialDir = (dest) => `${incomingPaths(dest).incoming}/.partial`;
+
 /** LOGS-R4: one pass's staging folder, `<dest>/incoming/<stamp>` (the stamp to the second, runStamp). */
 export const stagingDir = (dest, stamp) => `${incomingPaths(dest).incoming}/${stamp}`;
 

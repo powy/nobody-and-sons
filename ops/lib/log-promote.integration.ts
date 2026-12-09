@@ -394,3 +394,15 @@ test("LOGS-R7: a link one level up the module's archive folder (`<dest>/vm-logs`
   assert.equal(counts.leftStaged.length, 1);
   assert.deepEqual(readdirSync(join(elsewhere, "claude")), [], "nothing written through the link");
 });
+
+test("LOGS-R5 (review): past the pass's time, the walk stops: what is left stays staged, said once per folder, promoted by a later run", () => {
+  const { dest, history } = destination("deadline");
+  for (const name of ["a", "b", "c"]) put(staged(dest, "20261209T140000Z", `state/${name}.md`), name);
+  const said: string[] = [];
+  const counts = promoteAll(dest, history, (line) => said.push(line), Date.now() - 1);
+  assert.equal(counts.new, 0);
+  assert.equal(existsSync(join(dest, "state")), false, "nothing promoted");
+  assert.equal(said.filter((line) => /time is up/.test(line)).length, 1, said.join("\n"));
+  assert.deepEqual(filesUnder(join(incomingPaths(dest).incoming, "20261209T140000Z")), ["state/a.md", "state/b.md", "state/c.md"]);
+  assert.equal(promoteAll(dest, history).new, 3, "a later run promotes them");
+});

@@ -6,13 +6,13 @@ import { dirname, join } from "node:path";
 import { LEFTOVER_GIT_FILES } from "./copy-filters.mjs";
 import { diskFolders, disksRecord, fsUse, parsePoolInfo, poolInfoArgs } from "./disks-plan.mjs";
 import { parseDomainAddress } from "./create-vm-plan.mjs";
-import { MAX_USAGE_BYTES, parseUsage, planVmCopy } from "./hourly-copy.mjs";
+import { MAX_USAGE_BYTES, parseUsage, planVmCopy, withEarlierBases } from "./hourly-copy.mjs";
 import { lockHolder, unsafeWorkspaceFolders } from "./hourly-plan.mjs";
-import { FACTORY_HOME, factoryPaths, usesWorkspaces, VM_KEYS_DIR, workspacePaths } from "./layout.mjs";
+import { FACTORY_HOME, factoryPaths, partialDir, usesWorkspaces, VM_KEYS_DIR, workspacePaths } from "./layout.mjs";
 import { LIBVIRT_URI } from "./libvirt.mjs";
 import { LOG_MODULES } from "./log-serve.mjs";
 import { countsLine } from "./log-promote.ts";
-import { makeStagingFolder, promoteAll, promoteStaged, releaseIncomingLock, takeIncomingLock } from "./log-promote-io.ts";
+import { earlierStaged, makeStagingFolder, promoteAll, promoteStaged, releaseIncomingLock, takeIncomingLock } from "./log-promote-io.ts";
 import { runStamp } from "./plan.mjs";
 import { historyDir, inodesStop, inodesTooFew, MIN_FREE_BYTES, nearestInodeFloor } from "./pull-logs-plan.mjs";
 import { logKeySshArgs } from "./vm-log-key-plan.mjs";
@@ -457,14 +457,19 @@ const stageAndPromote = async ({ archive, history, copies, project, stamp, now, 
   // LOGS-D6) and HRLY-R2's lock keeps them apart: a lock found held is an error, never a pass that copied nothing.
   const lock = takeIncomingLock(archive, "the hourly pass", now);
   if (!lock.ok) {
-    errors.push("holder" in lock ? `${archive}/incoming.lock is held (pid ${lock.holder.pid}, since ${lock.holder.started}): nothing staged or promoted` : lock.stuck);
+    errors.push(
+      "holder" in lock
+        ? `${archive}/incoming.lock is held (pid ${lock.holder.pid}, since ${lock.holder.started}): nothing staged or promoted`
+        : `${lock.stuck} was left by a run that died while replacing a stale lock of ${archive}: remove it by hand once no pass runs`,
+    );
     return;
   }
   try {
-    const leftovers = promoteAll(archive, history, sayIn);
+    const leftovers = promoteAll(archive, history, sayIn, deadline);
     if (Object.values(leftovers).some((value) => (Array.isArray(value) ? value.length : value))) sayIn(`earlier staging folders: ${countsLine(leftovers)}`);
     if (leftovers.leftStaged.length) errors.push(`${leftovers.leftStaged.length} entries of earlier staging folders left staged`);
     const staging = makeStagingFolder(archive, stamp);
+    mkdirSync(partialDir(archive), { recursive: true, mode: 0o750 });
     const modules = new Map(LOG_MODULES(project).map(({ module, to }) => [module, to]));
     try {
       for (const { module, args } of copies) {
@@ -474,12 +479,19 @@ const stageAndPromote = async ({ archive, history, copies, project, stamp, now, 
           break;
         }
         const to = modules.get(module);
-        mkdirSync(join(staging, to), { recursive: true, mode: 0o750 });
-        const result = await runRsync(args, { root, archive, timeoutMs: left, minFreeBytes, minFreeInodes, checkMs });
+        // Each module is tried, whatever the one before did (review: a folder not made skips only its module).
+        try {
+          mkdirSync(join(staging, to), { recursive: true, mode: 0o750 });
+        } catch (error) {
+          errors.push(`${module}: ${firstLine(error)}`);
+          continue;
+        }
+        const bases = withEarlierBases(args, archive, to, earlierStaged(archive, stamp, to));
+        const result = await runRsync(bases, { root, archive, timeoutMs: left, minFreeBytes, minFreeInodes, checkMs });
         for (const line of skippedLines(result.stdout)) sayIn(`${module}: ${line}`);
-        // LOGS-R5: what the copy staged is promoted whatever it ended with (each staged file is whole: rsync renames it
-        // into place once received).
-        const counts = promoteStaged(archive, history, stamp, to, sayIn);
+        // LOGS-R5: what the copy staged is promoted whatever it ended with: rsync writes each file in the partial folder
+        // and renames it into staging only once whole and flushed (--temp-dir, --fsync).
+        const counts = promoteStaged(archive, history, stamp, to, sayIn, deadline);
         sayIn(`${to}: ${countsLine(counts)}`);
         if (counts.leftStaged.length) errors.push(`${to}: ${counts.leftStaged.length} left staged`);
         // Stopped for space or time: the modules after it would meet the same.
@@ -492,11 +504,14 @@ const stageAndPromote = async ({ archive, history, copies, project, stamp, now, 
         else if (result.status !== 0) errors.push(`${module}: ${rsyncError(result)}`);
       }
     } finally {
-      // LOGS-R5: a staging folder is removed only when empty; what stays waits for the next pass.
-      try {
-        rmdirSync(staging);
-      } catch {
-        // Not empty: kept, named above.
+      // LOGS-R5: a staging folder is removed only when empty; what stays waits for the next pass. The partial folder
+      // too: a file left there by a killed receiver is kept (never promoted, never deleted).
+      for (const folder of [staging, partialDir(archive)]) {
+        try {
+          rmdirSync(folder);
+        } catch {
+          // Not empty: kept.
+        }
       }
     }
   } catch (error) {
