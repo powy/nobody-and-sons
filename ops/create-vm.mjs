@@ -1,6 +1,6 @@
 #!/usr/bin/env node
-// Creates the VM of one project from the newest base image (spec docs/specs/VM-project-vm.md, VM-R1–R3).
-// Runs as you, through libvirt (group libvirt): no sudo. Never recreates an existing VM.
+// Creates the VM of one project from the newest base image (spec docs/specs/VM-project-vm.md, VM-R1–R3), then writes
+// your SSH entry for it (VM-R16). Runs as you, through libvirt (group libvirt): no sudo. Never recreates an existing VM.
 //
 // Usage: node ops/create-vm.mjs <project> [--image <file>] [--host <name>] [--dry-run]
 import { existsSync, readdirSync, readFileSync } from "node:fs";
@@ -16,10 +16,16 @@ import { LIBVIRT_URI, applyVmAction, tool, userKeyUsable, virsh } from "./lib/li
 import { lockPool } from "./lib/image-pool.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { userSshEntry, vmName } from "./lib/vm-content.mjs";
+import { runStamp } from "./lib/plan.mjs";
+import { planSshEntry } from "./lib/ssh-entry-plan.mjs";
+import { applySshAction, observeSsh } from "./lib/ssh-entry.mjs";
 
 const USAGE = "Usage: node ops/create-vm.mjs <project> [--image <file>] [--host <name>] [--dry-run]";
 const FAILURE_HINT = "The VM may exist half-made: `virsh list --all` shows it. Fix the cause, then remove what was created by hand (virsh undefine, the disk) before running again.";
 const USER_KEY = join(homedir(), ".ssh", "id_ed25519.pub");
+// VM-R16: where your SSH entry goes. NBS_SSH_DIR is for tests only (the test host's chain must never write the dev
+// VM's own ~/.ssh), like the director's NBS_DIRECTOR_UNIT_TEMPLATE.
+const SSH_DIR = process.env.NBS_SSH_DIR || join(homedir(), ".ssh");
 // A one-line OpenSSH public key: it is written inside single quotes in the first-boot script.
 const PUBLIC_KEY_LINE = /^(ssh-ed25519|ssh-rsa|ecdsa-sha2-nistp\d+) [A-Za-z0-9+/=]+( [^'\n]*)?$/;
 
@@ -85,15 +91,37 @@ const observe = (config, commandLine) => {
   };
 };
 
+// The VM's address from libvirt's DHCP lease, or null (shut off, or no lease yet).
+const leaseAddress = (name) => quietly(() => virsh("domifaddr", name, "--source", "lease").match(/ipv4\s+([0-9.]+)\//)?.[1] ?? null, null);
+
+/**
+ * VM-R16: the SSH entry step, on every run once the VM exists: planned from ~/.ssh, printed, applied unless --dry-run.
+ * A hand-written block or a link is a note, not a failure: the VM itself is fine. Returns false only when a write failed.
+ */
+const sshEntryStep = (project, poolPath, dryRun) => {
+  const paths = vmPaths(poolPath, project);
+  const address = leaseAddress(paths.name);
+  const entryText = address === null ? null : `${userSshEntry(project, address, paths.knownHosts)}\n`;
+  const plan = { stops: [], ...planSshEntry({ project, entryText, stamp: runStamp(new Date()), observed: observeSsh(SSH_DIR, project) }) };
+  // Usable once written, or already in place: nothing in the way (no hand-written block, no link, an address).
+  const usable = address !== null && plan.notes.every((note) => !/nothing written/.test(note));
+  console.log(`\n${formatPlan(`SSH entry for ${paths.name} in ${SSH_DIR}${dryRun ? " (dry run: nothing is changed)" : ""}`, plan)}`);
+  if (dryRun) return true;
+  try {
+    for (const action of plan.actions) applySshAction(SSH_DIR, action);
+  } catch (error) {
+    console.error(`The SSH entry could not be written: ${error.message}\nThe VM itself is fine: fix the cause, then run create-vm again (it only writes the entry).`);
+    return false;
+  }
+  if (usable) console.log(`To log in as agent: ssh ${paths.name}`);
+  return true;
+};
+
 const nextSteps = (project, poolPath) => {
   const paths = vmPaths(poolPath, project);
-  const address = quietly(() => virsh("domifaddr", paths.name, "--source", "lease").match(/ipv4\s+([0-9.]+)\//)?.[1], "<address>");
   return [
     "",
-    `${paths.name} is running. To log in as agent, add this to ~/.ssh/config, then run: ssh ${paths.name}`,
-    "",
-    userSshEntry(project, address, paths.knownHosts),
-    "",
+    `${paths.name} is running.`,
     `Its push key (public half) is in ${paths.pushKey}; authorizing it on the host is the next step (VM-R4).`,
     `It doesn't start with the host (ADR-0009): whenever it is stopped, start it with virsh --connect qemu:///system start ${paths.name}`,
   ].join("\n");
@@ -121,11 +149,18 @@ const main = async () => {
   const plan = planCreateVm(loaded.config, facts, stampOf(new Date()));
   console.log(formatPlan(`create-vm ${commandLine.project}: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
   if (plan.stops.length) return 1;
-  if (commandLine.dryRun || plan.actions.length === 0) return 0;
+  // VM-R16: an existing VM gets its entry too (its lease may have changed). A VM still to be made has no address yet:
+  // its dry run says when the entry comes instead of planning it.
+  if (commandLine.dryRun && !facts.domainExists) {
+    console.log(`\nSSH entry: written in ${join(SSH_DIR, "config.d", vmName(commandLine.project))} once the VM is created (its address is known only then).`);
+    return 0;
+  }
+  if (commandLine.dryRun || plan.actions.length === 0) return facts.domainExists ? (sshEntryStep(commandLine.project, facts.pool.path, commandLine.dryRun) ? 0 : 1) : 0;
   console.log("");
   const done = await applyPlan(plan.actions, applyVmAction, FAILURE_HINT);
-  if (done) console.log(nextSteps(commandLine.project, facts.pool.path));
-  return done ? 0 : 1;
+  if (!done) return 1;
+  console.log(nextSteps(commandLine.project, facts.pool.path));
+  return sshEntryStep(commandLine.project, facts.pool.path, false) ? 0 : 1;
 };
 
 process.exitCode = await main();

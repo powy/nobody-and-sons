@@ -270,6 +270,12 @@ export const describeAction = (action) => {
       return `remove ${action.paths.length} run logs of the interface (${gib(action.bytes)}) in ${action.dir}: ${namesShown(action.paths.map((path) => path.slice(action.dir.length + 1)))}`;
     case "refreshPool":
       return `refresh libvirt pool ${action.pool}`;
+    // VM-R16: the SSH entry step describes its own actions (ssh-entry-plan.mjs).
+    case "sshMakeDir":
+    case "sshWriteEntry":
+    case "sshBackupConfig":
+    case "sshWriteConfig":
+      return action.description;
     case "checkFreeSpace":
       return `check that ${action.path} has ${gib(action.needBytes)} free, else stop before the build`;
     default:

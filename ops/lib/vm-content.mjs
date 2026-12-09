@@ -100,6 +100,6 @@ export const sshWaitHint = (stderr) => {
   return null;
 };
 
-/** The entry to add to your ~/.ssh/config to reach the VM as `ssh nbs-<project>` (printed, never written). */
+/** The entry to add to your ~/.ssh/config to reach the VM as `ssh nbs-<project>` (written by create-vm into ~/.ssh/config.d/, VM-R16). */
 export const userSshEntry = (project, address, knownHostsFile) =>
   [`Host ${vmName(project)}`, `  HostName ${address}`, `  User ${AGENT}`, `  UserKnownHostsFile ${knownHostsFile}`, "  ForwardAgent no"].join("\n");

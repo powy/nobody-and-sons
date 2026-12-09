@@ -40,7 +40,7 @@ Create, with a few commands, the VM where one project's agents work, from the la
     - it is written whole (a temporary file in `~/.ssh/`, flushed, renamed), keeping its mode;
     - a missing `~/.ssh/config` is created (600) with that line alone;
     - nothing else in it changes.
-  - **Never through a link:** when `~/.ssh/config`, `~/.ssh/config.d` or the entry's file is a link, the step writes nothing in `~/.ssh/` and prints the entry and the line to add by hand.
+  - **Never through a link:** when `~/.ssh/config`, `~/.ssh/config.d` or the entry's file is a link (or anything but a file or folder), or `~/.ssh` itself is missing or a link, the step writes nothing in `~/.ssh/` and prints the entry and the line to add by hand.
   - **Dotfiles:** if the user's dotfiles manage `~/.ssh/config`, applying them may drop the line. The next run adds it again, and its note says to put the line in the dotfiles' source instead.
   - **A hand-written block:** when `~/.ssh/config` has its own `Host` line naming `nbs-<project>` literally (keyword in any case, `Host=` form too; a pattern like `Host *` doesn't count), the step writes nothing in `~/.ssh/` and says to remove that block (VM-Q10). `create-vm` still ends with exit 0: the VM itself is fine.
   - **When:** each run of `create-vm` once the VM runs, a new VM or an existing one (the lease may change). An existing VM that is shut off has no lease: a note, nothing written. `--dry-run` shows the plan and changes nothing.
@@ -78,7 +78,7 @@ Ordered by cost of being wrong.
 - VM-D2 (by: agent): VM disks are overlays on a base image file that is never changed (`design.md`), so several VMs share it and a new base image never affects existing VMs. Why: disk space and the "new file, never in place" rule. ADR: none.
 - VM-D3 (by: user, VM-Q1): VMs have open internet access; the host firewall blocks the host (except SSH to `factory`), the LAN and the other VMs. Why: an allowlist restricts the agent too much for current use; it stays the option for a sensitive project. ADR: [ADR-0005](../adr/0005-vm-open-internet.md).
 
-- VM-D5 (by: agent, from the first VM): `create-vm` logs in with `BatchMode`, so a key with a passphrase must already be in ssh-agent. When it isn't, `create-vm` stops before creating anything and says to run `ssh-add`. `SSH_AUTH_SOCK` is passed to the tools it runs, and its ssh calls never forward the agent (`ForwardAgent=no`, also in the printed `~/.ssh/config` entry).
+- VM-D5 (by: agent, from the first VM): `create-vm` logs in with `BatchMode`, so a key with a passphrase must already be in ssh-agent. When it isn't, `create-vm` stops before creating anything and says to run `ssh-add`. `SSH_AUTH_SOCK` is passed to the tools it runs, and its ssh calls never forward the agent (`ForwardAgent=no`, also in the written SSH entry (VM-R16)).
   While it waits, each kind of SSH error is explained once (a refused key, a changed host key), and the wait goes on. A refused key is normal for a moment: sshd answers before the first-boot script installs the user's key.
   Why: the first run waited silently on an empty agent, and the cleaned tool environment hid the agent anyway. ADR: none.
 - VM-D6 (by: user, 2026-12-02): To change the user's key on an existing VM, re-seed it rather than recreate it:
@@ -170,7 +170,7 @@ Ordered by cost of being wrong.
 | VM-S6 | `create-vm`: libvirt's clean-traffic filter on each VM | VM-R13 | Usable alone: new VMs only; existing ones get a note | #40 | none | merged; reviewed (2 rounds + arbiter); test host passed 25/25 (2026-12-07, two test fixes approved by the arbiter) |
 | VM-S7 | `provision-vm` and the director skill: the director's folder under git | VM-R14 | Usable alone: new and existing VMs at their next provision-vm | #41 | none | merged; reviewed (round 1 + arbiter); VM-Q8 answered: copies filtered by `fix/vm-copy-git-files` |
 | VM-S8 | `provision-vm`: the checkout and the director's folder trusted in advance | VM-R15 | Usable alone: new and existing VMs at their next provision-vm | #42 | none | merged; reviewed (1 round, no blocking finding); test host passed 27/27 (2026-12-07) |
-| VM-S9 | `create-vm` writes the SSH entry and the include (VM-Q9, Q10) | VM-R16 | Usable alone: the printed entry becomes a written one; a hand-written block is left alone | | | todo |
+| VM-S9 | `create-vm` writes the SSH entry and the include (VM-Q9, Q10) | VM-R16 | Usable alone: the printed entry becomes a written one; a hand-written block is left alone | | [report](../reports/VM/S9_2026-12-08-2300Z_ssh-entry.md) | done (`feat/vm-ssh-entry`) |
 | VM-S10 | `create-vm --reseed`: the user's key into an existing VM (VM-D6) | VM-R17 | Usable alone: an option nothing calls; refused on a running VM | | | parked (VM-Q13) |
 
 ### Slicing rationale
@@ -183,7 +183,7 @@ The gate is the security boundary and testable alone (like HOST-S1). VM creation
 | VM-R6, VM-Q7 | unit (plans); first real run of `install-host` by the user, `--dry-run` first | `ops/lib/vm-access-plan.test.mjs`, `ops/lib/install-host-plan.test.mjs` |
 | VM-R1–R3 | unit (plan, seed content); first real VM by the user | |
 | VM-R5, R6 | throwaway VM: allowed and refused destinations | |
-| VM-R16 | unit (the plan from an observed `~/.ssh`: no config; no include; include present on line 1, lower but before the first `Host`, in `Include=` form; include only inside a block; same entry; changed address; hand-written block, `Host=` form, and `Host *` not counted; a link in place of the config, the folder or the entry; a shut-off VM; a second run plans nothing); integration (a scratch HOME: the file written whole, its mode kept, the backup 600) | |
+| VM-R16 | unit (the plan from an observed `~/.ssh`: no config; no include; include present on line 1, lower but before the first `Host`, in `Include=` form; include only inside a block; same entry; changed address; hand-written block, `Host=` form, and `Host *` not counted; a link in place of the config, the folder or the entry; a shut-off VM; a second run plans nothing); integration (a scratch HOME: the file written whole, its mode kept, the backup 600) | `ops/lib/ssh-entry-plan.test.mjs`, `ops/lib/ssh-entry.integration.mjs`, `ops/lib/host-copy.testhost.mjs` (VM-R16 step) |
 | VM-R17 | unit (the plan: a missing VM, each state other than shut off, `--image` with it, a bad or unusable key: all stop before any change; the steps in order; `--dry-run`); test host (re-seed the test VM, log in with the new key, the push key unchanged, the host keys as VM-Q13 decides) | |
 
 ## Closing

@@ -15,7 +15,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { homedir, hostname, userInfo } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
@@ -55,7 +55,13 @@ const asFactory = (...args) => sudo(["-u", FACTORY, "-H", ...args], { cwd: "/" }
 const assertRan = (result, what) => assert.equal(result.status, 0, `${what}\n${result.stdout}\n${result.stderr}`);
 const git = (...args) => execFileSync("git", args, { cwd: REPO, encoding: "utf8" }).trim();
 // No ssh-agent: the copy uses its own test key alone, never keys a forwarded agent may hold (DEV-D10).
-const { SSH_AUTH_SOCK: _agentSocket, ...OWN_KEYS_ONLY } = process.env;
+const { SSH_AUTH_SOCK: _agentSocket, ...NO_AGENT } = process.env;
+// VM-R16: create-vm writes the user's SSH entry; here into a scratch folder (test-only override, like the director's
+// NBS_DIRECTOR_UNIT_TEMPLATE), never into this dev VM's own ~/.ssh, which holds its push alias.
+const SCRATCH_SSH = mkdtempSync("/tmp/nbs-ssh-entry-");
+const OWN_KEYS_ONLY = { ...NO_AGENT, NBS_SSH_DIR: SCRATCH_SSH };
+const REAL_SSH_CONFIG = join(homedir(), ".ssh", "config");
+const realSshConfigBefore = existsSync(REAL_SSH_CONFIG) ? readFileSync(REAL_SSH_CONFIG, "utf8") : null;
 // The scripts that run as the user (create-vm, provision-vm, build-base-image): agent plays the user (DEV-D10).
 const asUser = (name, ...args) => spawnSync(process.execPath, [`ops/${name}.mjs`, ...args], { cwd: REPO, encoding: "utf8", env: OWN_KEYS_ONLY, maxBuffer: 64 * 1024 * 1024 });
 const virsh = (...args) => spawnSync("virsh", ["--connect", LIBVIRT_URI, ...args], { encoding: "utf8" });
@@ -128,6 +134,7 @@ const assertNothingToDo = (name, args = [], tries = 1) => {
 
 let scratch;
 after(() => scratch && rmSync(scratch, { recursive: true, force: true }));
+after(() => rmSync(SCRATCH_SSH, { recursive: true, force: true }));
 
 step("DEV-R7: agent's SSH drop-ins are in place before anything restarts sshd (DEV-R4, DEV-D5)", () => {
   // Without them, install-host's bridge address on port 22 would fail ssh.socket and lock agent out.
@@ -405,7 +412,10 @@ step("DEV-R7: create-vm creates the test project's VM from the newest base image
   const paths = vmPaths(poolPath, project.name);
   stopStrayBuildVms();
   removeTestVm(paths);
-  assertRan(asUser("create-vm", project.name), "create-vm");
+  const created = asUser("create-vm", project.name);
+  assertRan(created, "create-vm");
+  // VM-R16: the entry is written, not printed for the user to paste.
+  assert.doesNotMatch(created.stdout, /add this to ~\/\.ssh\/config/);
   await waitFor(`${vm} address`, () => domainAddress(vm) !== null, 5);
   testVm = { address: domainAddress(vm), knownHosts: paths.knownHosts, pushKey: paths.pushKey };
   assert.ok(existsSync(paths.pushKey), `${paths.pushKey}: create-vm saved no push key`);
@@ -414,6 +424,33 @@ step("DEV-R7: create-vm creates the test project's VM from the newest base image
   const authorized = inTestVm("cat ~/.ssh/authorized_keys").stdout;
   assert.ok(authorized.includes(keyOf(`${USER_KEY}.pub`)));
   if (existsSync(PUSH_KEY)) assert.ok(!authorized.includes(keyOf(PUSH_KEY)));
+});
+
+step("VM-R16: create-vm wrote the test VM's SSH entry and the include (in the scratch folder), and a second run changes nothing; the real ~/.ssh/config is untouched", () => {
+  const entry = readFileSync(join(SCRATCH_SSH, "config.d", vm), "utf8");
+  assert.match(entry, new RegExp(`^Host ${vm}\n  HostName ${testVm.address.replaceAll(".", "\\.")}\n  User agent\n`));
+  assert.ok(entry.includes(`UserKnownHostsFile ${testVm.knownHosts}`), entry);
+  assert.equal(readFileSync(join(SCRATCH_SSH, "config"), "utf8"), "Include config.d/nbs-*\n");
+  assertRan(asUser("create-vm", project.name), "create-vm again");
+  assert.equal(readFileSync(join(SCRATCH_SSH, "config.d", vm), "utf8"), entry);
+  assert.deepEqual(readdirSync(SCRATCH_SSH).sort(), ["config", "config.d"]);
+  // An existing VM gets its entry back when it changed (a new lease): --dry-run leaves it, a run restores it.
+  const tampered = entry.replace(testVm.address, "192.0.2.250");
+  writeFileSync(join(SCRATCH_SSH, "config.d", vm), tampered);
+  assertRan(asUser("create-vm", project.name, "--dry-run"), "create-vm --dry-run");
+  assert.equal(readFileSync(join(SCRATCH_SSH, "config.d", vm), "utf8"), tampered, "--dry-run changes nothing");
+  assertRan(asUser("create-vm", project.name), "create-vm on the existing VM");
+  assert.equal(readFileSync(join(SCRATCH_SSH, "config.d", vm), "utf8"), entry);
+  // VM-Q10: a hand-written block for the VM: exit 0 (the VM is fine), nothing changed, the output says to remove it.
+  const config = `${readFileSync(join(SCRATCH_SSH, "config"), "utf8")}Host ${vm}\n  User me\n`;
+  writeFileSync(join(SCRATCH_SSH, "config"), config);
+  writeFileSync(join(SCRATCH_SSH, "config.d", vm), tampered);
+  const own = asUser("create-vm", project.name);
+  assertRan(own, "create-vm with a hand-written block");
+  assert.match(own.stdout, /remove that block/);
+  assert.equal(readFileSync(join(SCRATCH_SSH, "config"), "utf8"), config);
+  assert.equal(readFileSync(join(SCRATCH_SSH, "config.d", vm), "utf8"), tampered);
+  assert.equal(existsSync(REAL_SSH_CONFIG) ? readFileSync(REAL_SSH_CONFIG, "utf8") : null, realSshConfigBefore);
 });
 
 step("AGC-R7, R11, R5, R13: the test VM has the factory's tools on its login PATH, the kit installed with --vm, no dotfiles", () => {
