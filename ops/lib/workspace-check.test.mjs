@@ -64,6 +64,8 @@ test("WS-R3, WS-R6: factory and libvirt only pass through: every existing folder
   const stops = checkTraversable("/home/me/work/shop-ws", clean());
   assert.equal(stops.length, 1);
   assert.match(stops[0], /\/home\/me.*chmod o\+x/);
+  assert.match(stops[0], /factory/);
+  assert.doesNotMatch(stops[0], /libvirt/, "WS-D13: the VMs' files are in the instance pool: libvirt never goes through a workspace");
 });
 
 test("WS-R6, WS-R9: the instance record is not checked in the old layout; a record without a string path stops", () => {

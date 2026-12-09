@@ -5,7 +5,8 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { baseImageFiles, BASE_IMAGE_FILE, BUILD_FILE, factoryPaths, instanceFolder, isBaseImageFile, oldLayoutNote, usesWorkspaces, vmFiles, vmFolderOf, workspacePaths } from "./layout.mjs";
+import { baseImageFiles, BASE_IMAGE_FILE, BUILD_FILE, factoryPaths, instanceFolder, isBaseImageFile, oldLayoutNote, usesWorkspaces, vmFiles, workspacePaths } from "./layout.mjs";
+import * as layout from "./layout.mjs";
 
 const config = { root: "/srv/nbs", libvirtPool: "nbs" };
 
@@ -83,8 +84,7 @@ test("WS-R3, WS-R8, WS-S2: with workspaces.root set, a project's paths are in it
     mailbox: "/home/me/work/shop-ws/development-buffer.git",
     logs: "/home/me/work/shop-ws/development-logs",
     state: "/home/me/work/shop-ws/development-logs/state",
-    vmFolder: "/home/me/work/shop-ws/shop-vm-development",
-    vmPool: "nbs-vm-shop",
+    vmPool: "nbs",
   });
 });
 
@@ -101,8 +101,11 @@ test("WS-R9: the layout in use, and the one note while the host has not moved", 
   assert.equal(oldLayoutNote(moved), null);
 });
 
-test("WS-R3, WS-S3a: a VM's files are in its workspace's VM folder with the setting, in the pool's folder without", () => {
-  assert.equal(vmFolderOf(moved, "shop", "/var/lib/libvirt/images/nbs"), "/home/me/work/shop-ws/shop-vm-development");
-  assert.equal(vmFolderOf(config, "shop", "/var/lib/libvirt/images/nbs"), "/var/lib/libvirt/images/nbs");
-  assert.equal(vmFolderOf(config, "shop", null), null);
+test("WS-D13 (by: user, 2026-12-08): one pool for the instance: no VM folder or pool per project, with or without the setting", () => {
+  assert.equal("vmFolder" in workspacePaths(moved, "shop"), false);
+  assert.equal(workspacePaths(moved, "shop").vmPool, moved.libvirtPool);
+  assert.equal(workspacePaths({ ...moved, libvirtPool: "scald" }, "blog").vmPool, "scald");
+  assert.equal(layout.vmFolderOf, undefined, "a VM's files are in the pool's folder, as libvirt says");
+  assert.equal(layout.INSTANCE_POOL, "nbs");
+  assert.equal(factoryPaths(moved).imagesPool, workspacePaths(moved, "shop").vmPool, "the base images are in the same pool");
 });

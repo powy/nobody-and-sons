@@ -2,7 +2,7 @@
 // parsed once into checked values. Keys are documented in config/README.md.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { ROOT_EXAMPLE } from "./layout.mjs";
+import { INSTANCE_POOL, ROOT_EXAMPLE } from "./layout.mjs";
 
 const HOST_NAME = /^[a-z0-9][a-z0-9-]*$/;
 /** A project's name, and the rule as told to the user (also used by nbs, CMD-R6); also what keeps a project's paths
@@ -154,7 +154,9 @@ const checkImageInputs = (merged) => [
     ? []
     : checkSection(merged, "dotfiles", (dotfiles) => (isSafeAbsolutePath(dotfiles.source) ? [] : [{ key: "dotfiles.source", reason: "must be an absolute path (letters, digits, . _ -)" }]))),
   ...checkVmSizes("vm", merged.vm, true),
-  ...checkSection(merged, "libvirt", (libvirt) => checkVersion("libvirt.pool", libvirt.pool, LIBVIRT_NAME, "default")),
+  ...checkSection(merged, "libvirt", (libvirt) =>
+    typeof libvirt.pool === "string" ? checkVersion("libvirt.pool", libvirt.pool, LIBVIRT_NAME, "default") : [{ key: "libvirt.pool", reason: "must be a pool name, like default" }],
+  ),
 ];
 
 const PROJECT_KEYS = ["github", "vm", "testHost"];
@@ -224,7 +226,8 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
       ccusage: { version: merged.ccusage.version },
       chezmoi: { version: merged.chezmoi.version, sha256: merged.chezmoi.sha256 },
       dotfilesSource: merged.dotfiles?.source ?? null,
-      libvirtPool: merged.libvirt.pool,
+      // WS-D13: with workspaces.root, the instance's pool unless the host file names one; without, as before.
+      libvirtPool: merged.workspaces?.root === undefined ? merged.libvirt.pool : (host.libvirt?.pool ?? INSTANCE_POOL),
       vm: merged.vm,
       prune: {
         baseImages: { keepNewest: merged.prune.baseImages.keepNewest, buildFreeGiB: merged.prune.baseImages.buildFreeGiB },

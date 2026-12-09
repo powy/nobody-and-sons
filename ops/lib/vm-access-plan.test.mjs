@@ -186,9 +186,9 @@ test("WS-R7, WS-S3a: the old-layout line's stop names the key's other restrictio
   assert.match(plan.stops.join("\n"), /already in .*authorized_keys.*(by hand|migrat)/);
 });
 
-test("WS-R3, WS-S3a: with the setting, the images' pool is not read: its error doesn't stop authorize-vm", () => {
+test("WS-D13: with the setting, the push key is in the instance pool: the pool's error stops authorize-vm, as without", () => {
   const plan = planAuthorizeVm(moved, { ...authorizeFacts, poolError: "not found or not readable" });
-  assert.deepEqual(plan.stops, []);
+  assert.ok(plan.stops.some((stop) => stop.includes("not found or not readable")));
 });
 
 test("WS-R7, WS-S3a: a mailbox path the gate would refuse (a folder starting with a dot) stops authorize-vm instead of locking the VM out", () => {
