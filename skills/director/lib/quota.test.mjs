@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DEFAULT_SETTINGS } from "./settings.mjs";
-import { gateDecision, lastRateLimitEvent, weeklyPacePercent } from "./quota.mjs";
+import { gateDecision, lastRateLimitEvent, weeklyPacePercent, withWeekFloor } from "./quota.mjs";
 
 const HOUR = 3600;
 const DAY = 24 * HOUR;
@@ -187,6 +187,96 @@ test("DIR-R2: a window whose reset has passed counts from zero: its old numbers 
   const quotaEvent = event({ fiveHour: { usedPercent: 95, resetsAt: weekStart + 2 * DAY - 60 } });
   const decision = gateDecision(DEFAULT_SETTINGS, quotaEvent, at(weekStart + 2 * DAY));
   assert.equal(decision.go, true);
+});
+
+// Seen since 2026-12-08 06:05 UTC: the event carries the weekly window alone, though a 5-hour window was still open
+// (05:02's event gave it until 08:30): the 5-hour window is not reported.
+const weekOnly = (seven, status = "allowed") => ({
+  status,
+  resetsAt: 1797278400,
+  rateLimitType: "seven_day",
+  unifiedWindows: { seven_day: { utilization: seven, resetsAt: 1797278400, status } },
+});
+
+test("DIR-R2: an event with the weekly window alone is read: the 5-hour window marked not reported (0 %, its reset passed)", () => {
+  const found = lastRateLimitEvent(line(weekOnly(0.07), "2026-12-08T06:23:05.895Z"), new Date());
+  assert.deepEqual(found, {
+    status: "allowed",
+    fiveHour: { usedPercent: 0, resetsAt: Math.floor(Date.parse("2026-12-08T06:23:05.895Z") / 1000), status: "allowed", reported: false },
+    week: { usedPercent: 7, resetsAt: 1797278400, status: "allowed" },
+    observedAt: new Date("2026-12-08T06:23:05.895Z"),
+  });
+});
+
+test("DIR-R2: with the 5-hour window not reported, the weekly limits still decide", () => {
+  const now = new Date("2026-12-08T06:30:00Z");
+  const read = (seven, status) => lastRateLimitEvent(line(weekOnly(seven, status), "2026-12-08T06:23:05.895Z"), now);
+  const settings = { ...DEFAULT_SETTINGS, quota: { ...DEFAULT_SETTINGS.quota, weeklyPacePercentPerDay: 100 } };
+  assert.equal(gateDecision(settings, read(0.1), now).go, true);
+  assert.ok(gateDecision(settings, read(0.85), now).holds.some((hold) => hold.limit === "week"));
+  const refused = gateDecision(settings, read(0.1, "rejected"), now);
+  assert.deepEqual(refused.holds, [{ limit: "subscription", status: "rejected", freesAt: new Date(1797278400 * 1000) }]);
+});
+
+test("DIR-R2: an event with the 5-hour window alone still gives nothing (the week can't be judged)", () => {
+  const fiveOnly = { status: "allowed", unifiedWindows: { five_hour: { utilization: 0.1, resetsAt: 1796718600 } } };
+  assert.equal(lastRateLimitEvent(line(fiveOnly, "2026-12-08T06:23:05.895Z"), new Date()), undefined);
+});
+
+test("DIR-R2: with the 5-hour window not reported, a refusing overall status holds until the weekly reset", () => {
+  const now = new Date("2026-12-08T06:30:00Z");
+  const info = { ...weekOnly(0.1), status: "rejected" };
+  const decision = gateDecision(DEFAULT_SETTINGS, lastRateLimitEvent(line(info, "2026-12-08T06:23:05.895Z"), now), now);
+  assert.equal(decision.go, false);
+  assert.deepEqual(decision.holds.filter((hold) => hold.limit === "subscription"), [{ limit: "subscription", status: "rejected", freesAt: new Date(1797278400 * 1000) }]);
+});
+
+test("DIR-R2: a week-only event without written_at takes the file's time, and the newest event wins over an older full one", () => {
+  const fileTime = new Date("2026-12-08T06:25:00Z");
+  const text = [line(info(0.3, 0.2), "2026-12-08T05:00:00.000Z"), line(weekOnly(0.07))].join("\n");
+  const found = lastRateLimitEvent(text, fileTime);
+  assert.deepEqual(found.observedAt, fileTime);
+  assert.equal(found.fiveHour.reported, false);
+  assert.ok(found.fiveHour.resetsAt <= fileTime.getTime() / 1000);
+});
+
+test("DIR-D22 (review): the week's use never goes down within one week: the highest earlier figure for the same reset counts", () => {
+  const now = new Date("2026-12-08T06:30:00Z");
+  const quota = lastRateLimitEvent(line(weekOnly(0), "2026-12-08T06:23:05.895Z"), now);
+  const raised = withWeekFloor(quota, [{ usedPercent: 7, resetsAt: 1797278400 }, { usedPercent: 6, resetsAt: 1797278400 }, { usedPercent: 50, resetsAt: 1796673600 }]);
+  assert.deepEqual(raised.week, { usedPercent: 7, resetsAt: 1797278400, status: "allowed", reportedPercent: 0 });
+  assert.deepEqual(withWeekFloor(quota, [{ usedPercent: 50, resetsAt: 1796673600 }]), quota, "another week's figure is history");
+  const higher = lastRateLimitEvent(line(weekOnly(0.2), "2026-12-08T06:23:05.895Z"), now);
+  assert.deepEqual(withWeekFloor(higher, [{ usedPercent: 7, resetsAt: 1797278400 }]), higher, "a higher figure stands");
+  assert.equal(withWeekFloor(undefined, [{ usedPercent: 7, resetsAt: 1797278400 }]), undefined);
+});
+
+test("DIR-D22 (review): a raised week's use is what the limits judge", () => {
+  const now = new Date("2026-12-08T06:30:00Z");
+  const quota = withWeekFloor(lastRateLimitEvent(line(weekOnly(0), "2026-12-08T06:23:05.895Z"), now), [{ usedPercent: 85, resetsAt: 1797278400 }]);
+  assert.ok(gateDecision(DEFAULT_SETTINGS, quota, now).holds.some((hold) => hold.limit === "week" && hold.usedPercent === 85));
+});
+
+test("DIR-D22 (review): the newest event refusing work, unreadable for its windows, ends the search: no older event lets work start", () => {
+  const fiveOnlyRefusing = { status: "rejected", rateLimitType: "five_hour", unifiedWindows: { five_hour: { utilization: 1, resetsAt: 1796718600 } } };
+  const text = [line(weekOnly(0.1), "2026-12-08T06:20:00.000Z"), line(fiveOnlyRefusing, "2026-12-08T06:25:00.000Z")].join("\n");
+  assert.equal(lastRateLimitEvent(text, new Date()), null);
+  const allowedFiveOnly = { ...fiveOnlyRefusing, status: "allowed" };
+  const older = [line(weekOnly(0.1), "2026-12-08T06:20:00.000Z"), line(allowedFiveOnly, "2026-12-08T06:25:00.000Z")].join("\n");
+  assert.equal(lastRateLimitEvent(older, new Date()).week.usedPercent, 10, "an allowed unreadable event hides nothing");
+});
+
+test("DIR-D22 (review): five_hour: null is read like a missing window", () => {
+  const info = { ...weekOnly(0.07), unifiedWindows: { five_hour: null, seven_day: { utilization: 0.07, resetsAt: 1797278400, status: "allowed" } } };
+  assert.equal(lastRateLimitEvent(line(info, "2026-12-08T06:23:05.895Z"), new Date()).fiveHour.reported, false);
+});
+
+test("DIR-D22 (review): an unreported 5-hour window never makes a refusal free early, even for an event dated slightly ahead", () => {
+  const now = new Date("2026-12-08T06:30:00Z");
+  const info = { ...weekOnly(0.01), status: "rejected", unifiedWindows: { seven_day: { utilization: 0.01, resetsAt: 1797278400, status: "allowed" } } };
+  const quota = lastRateLimitEvent(line(info, "2026-12-08T06:30:30.000Z"), now);
+  const holds = gateDecision(DEFAULT_SETTINGS, quota, now).holds.filter((hold) => hold.limit === "subscription");
+  assert.deepEqual(holds, [{ limit: "subscription", status: "rejected", freesAt: new Date(1797278400 * 1000) }]);
 });
 
 test("DIR-R11: a session's last rate_limit_event status is read whatever windows it carries", async () => {
