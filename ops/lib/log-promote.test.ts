@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { addCounts, emptyCounts, needsPrefixCheck, promotionOf, stagingOrder } from "./log-promote.ts";
 import type { Entry } from "./log-promote.ts";
 import { incomingPaths } from "./layout.mjs";
+import { runStamp } from "./plan.mjs";
 
 const absent: Entry = { kind: "absent" };
 const dir: Entry = { kind: "dir" };
@@ -52,10 +53,13 @@ test("LOGS-R7: a link, device, socket or FIFO on either side is refused, whateve
 });
 
 test("LOGS-R5: staging folders are promoted oldest first; names that aren't a pass's stamp are not staging folders", () => {
-  const names = ["20261209T1400Z", ".replaced", "20261208T2300Z", "20261209T0900Z", "notes", "20261209T0900Z.tmp", "2026-12-09"];
-  assert.deepEqual(stagingOrder(names), ["20261208T2300Z", "20261209T0900Z", "20261209T1400Z"]);
+  const names = ["20261209T140000Z", ".replaced", "20261208T230000Z", "20261209T090000Z", "notes", "20261209T090000Z.tmp", "2026-12-09"];
+  assert.deepEqual(stagingOrder(names), ["20261208T230000Z", "20261209T090000Z", "20261209T140000Z"]);
   assert.deepEqual(stagingOrder([]), []);
-  assert.deepEqual(names[0], "20261209T1400Z", "the input is left as it was");
+  // A pass names its staging folder with runStamp, to the second (review of LOGS-S3: a minute stamp was expected).
+  const stamp = runStamp(new Date("2026-12-09T14:00:05Z"));
+  assert.deepEqual(stagingOrder([stamp, "20261209T1400Z"]), [stamp], "the pass's own stamp; a minute stamp is not one");
+  assert.deepEqual(names[0], "20261209T140000Z", "the input is left as it was");
 });
 
 test("LOGS-R10: counts add up, the inputs untouched", () => {
