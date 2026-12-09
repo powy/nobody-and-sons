@@ -83,9 +83,11 @@ export const freshStaging = (paths, { bundle, factoryUid }) => {
 export const stagingGit = (staging, args) => inStaging(staging, args);
 
 /** The project's own PRs from gh pr list (PRM-R10): GH_REPO from the host file; null and an error when gh fails. */
-export const ghList = (config, project, gh, args) => {
+export const ghList = (config, project, gh, args, { repo } = {}) => {
   const declared = config.projects.find((candidate) => candidate.name === project) ?? {};
-  const env = declared.owner && declared.repo ? { GH_REPO: `${declared.owner}/${declared.repo}` } : {};
+  if (repo && !declared.owner) return { error: `${project} has no GitHub owner in the host file: gh can't be pointed at ${repo}` };
+  // PRM-D17: repo names another repo of the owner (the backup repo).
+  const env = declared.owner && (repo ?? declared.repo) ? { GH_REPO: `${declared.owner}/${repo ?? declared.repo}` } : {};
   const listed = run(gh, ["pr", "list", ...args], { cwd: checkoutPath(config, project), env });
   if (listed.status !== 0) return { error: `gh pr list failed: ${failed(listed)}` };
   try {
@@ -217,6 +219,9 @@ export const branchTitle = (config, project, branch, { base = "main", gh, commit
   }
   return { title, content };
 };
+
+/** A command run as the user, with the user's filtered environment (the meeting's gh calls). */
+export const userRun = (command, args, options) => run(command, args, options);
 
 /** A git command in the user's checkout, with the user's filtered environment (review of the batch). */
 export const checkoutGit = (config, project, args) => run("git", args, { cwd: checkoutPath(config, project) });
