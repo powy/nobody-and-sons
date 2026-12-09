@@ -2,7 +2,7 @@
 // scratch root. Prerequisite: none.
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { userStateRefusal } from "./user-state.mjs";
@@ -22,4 +22,12 @@ test("LAY-R6: with the split layout, no instance folder (missing, a link, a file
   mkdirSync(join(root, "nbs-instance"));
   assert.equal(userStateRefusal(split), null);
   assert.equal(userStateRefusal({ root: join(scratch, "none"), libvirtPool: "scald" }), null, "the old layout: as before");
+});
+
+test("LAY-R6 (review of LAY-S4): a root that can't be read through says why, not that the instance folder is missing", () => {
+  const file = join(scratch, "a-file");
+  writeFileSync(file, "");
+  const refusal = userStateRefusal({ root: file, libvirtPool: "nbs", layout: "split" });
+  assert.match(refusal, /ENOTDIR/);
+  assert.doesNotMatch(refusal, /is missing/);
 });

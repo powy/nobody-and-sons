@@ -205,8 +205,24 @@ test("LAY-R6: every writer and reader of the user's run logs takes its folder fr
   for (const [name, keys] of Object.entries(users)) {
     const source = readFileSync(join(ops, name), "utf8");
     assert.match(source, /userStatePaths\(/, `${name} asks userStatePaths`);
-    for (const key of keys) assert.match(source, new RegExp(`\\.${key}\\b`), `${name} uses .${key}`);
+    // Review of LAY-S4: the key read off userStatePaths(...) itself (its arguments may call homedir()), not any .prune.
+    for (const key of keys) assert.match(source, new RegExp(`userStatePaths\\((?:[^()]|\\([^()]*\\))*\\)\\.${key}\\b`), `${name} uses userStatePaths(...).${key}`);
     assert.doesNotMatch(source, /\.local\/state|"\.local", "state"|XDG_STATE_HOME|\brunsDir\(|\bstateFolder\(/, `${name} builds no state path itself`);
     if (keys.includes("prune")) assert.doesNotMatch(source, /"nbs", "prune"|\bwriteReport\(/, `${name}: the prune folder from userStatePaths, written by writeReportIn`);
   }
+});
+
+test("LAY-R6, LAY-R4 (review of LAY-S4): each writer of the user's state asks userStateRefusal before it writes; provision-vm after its dry run", () => {
+  const ops = fileURLToPath(new URL("..", import.meta.url));
+  const source = (name) => readFileSync(join(ops, name), "utf8");
+  // provision-vm: a real run needs libvirt and a VM to get that far, so its order is read from the source.
+  const provision = source("provision-vm.mjs");
+  const dryReturn = provision.indexOf("if (commandLine.dryRun) return 0;");
+  const asked = provision.indexOf("userStateRefusal(loaded.config)");
+  const written = provision.indexOf("mkdirSync(dirname(logFile)");
+  assert.ok(dryReturn > 0 && asked > dryReturn && written > asked, "provision-vm: dry run, then the refusal, then the log");
+  // nbs ui: the run file's folder is made only once the refusal is asked.
+  const ui = source("lib/ui-server.mjs");
+  const run = ui.slice(ui.indexOf("const run = async"));
+  assert.ok(run.indexOf("userStateRefusal(server.config)") > 0 && run.indexOf("userStateRefusal(server.config)") < run.indexOf("mkdirSync(server.runs"), "nbs ui: refused before its run file");
 });
