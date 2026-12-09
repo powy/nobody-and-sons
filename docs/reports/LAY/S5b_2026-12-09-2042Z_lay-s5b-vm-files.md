@@ -31,7 +31,11 @@ LAY-S5a moved a host's projects and run logs, but only on a host whose host file
     - another domain using a moving file;
     - a declared VM's definition naming anything else in the old pool: another file, a `dev`, a `dir`, a kernel, a loader, an nvram or a volume of the pool;
     - a managed-save image, or snapshots.
-- **LAY-D15: SELinux.** A renamed file keeps its old label. `move-vm-files` runs `restorecon -R vms/` after its renames only when `vms/` already carries `virt_image_t`, that is when its rule is in place. A `vms/` made now is labelled by `install-host`, which runs right after in the same migration. A `restorecon` before the rule exists would label the files wrongly.
+- **LAY-D15: SELinux.** A renamed file keeps its old label. `move-vm-files` runs `restorecon -R vms/` only when `vms/` already carries `virt_image_t`, that is when its rule is in place, and the run changes something or finds an entry of `vms/` with another type (review, R-S1: a run stopped before its relabel re-plans it). A `vms/` made now is labelled by `install-host`, which runs right after in the same migration. A `restorecon` before the rule exists would label the files wrongly.
+- **LAY-D16 (by: agent, the director; review, C-B1): the root may sit inside the old pool's folder** (pool `/mnt/scald`, root `/mnt/scald/nobody-and-sons`, plausible under LAY-Q6).
+  - A path under `vms/` is never an old-folder path: in the scan of a definition, its relocation, and the drop step's check.
+  - The root's own entry, and any ancestor of `vms/`, is left out of the note that lists what the user may remove.
+  - Only the reverse stops: the old folder inside `vms/`, or equal to it.
 - **A running VM's stop (review, B1):**
   - **Without `--from-pool`:** the message gives `nbs stop <p>`.
   - **With it:** the VM's files may have moved, and `nbs stop` reads the VM's `known_hosts` file in the pool the host file names, so the message gives `sudo virsh shutdown nbs-<p>`.
@@ -42,13 +46,29 @@ LAY-S5a moved a host's projects and run logs, but only on a host whose host file
   - **Refusals:** a held lock refuses the run.
   - **Other checks:** `nbs` defined at another folder than `vms/` stops the run.
 
+- **After the review of LAY-S5b:**
+  - **Pool names (C-B2):** `--from-pool` takes the host file's rule for `libvirt.pool` (`LIBVIRT_NAME`, now exported by `config.mjs`).
+  - **Definitions written another way (R-S3, C-S1):** every old-folder path in a definition, as is, XML-escaped or in a `qemu:arg`, must be a rewritten `<source file=>`; and a declared VM whose disk moves must name `<vms>/nbs-<p>.qcow2` once relocated (an alias of the old folder doesn't). Else the run stops, naming it. Another domain using a moving image as a volume of the old pool stops too (m3).
+  - **The drop step lists the pool through libvirt (R-S4):** as the user, `virsh vol-list <old>` (read against each volume's path), since the folder may be root's (Ubuntu's `/var/lib/libvirt/images` is 711). `move-vm-files` refreshes the old pool after its renames, and on a rerun that finds libvirt's list stale. Only a pool that isn't active is read from its folder; a folder you can't read then stops, naming `pool-start`. Picked over a marker file left by the root step: no new state.
+  - **Disks through their walk (R-S2):** `qemu-img info` and `rebase -u` get the disk as the file its walk opened (`O_NOFOLLOW`, a regular file), as fd 3 (`/proc/self/fd/3`). The integration test runs the real `qemu-img` this way.
+  - **A rerun after the advised `virsh pool-undefine` (C-S2):** the key gone and the old pool missing, `move-vm-files` plans nothing, with a note.
+  - **Minor:**
+    - a dry run as you that can't read the old folder stops, saying to run it through `sudo`;
+    - the drop step's dry run (migrate-layout's, before anything has moved) gives a note, not a stop;
+    - the pool's lock isn't listed as the user's;
+    - the host file is synced to disk before its rename, and a temporary file of a dead writer is removed (a live one stops);
+    - the old folder is observed through its walk (m1), `vms/` made through its walk from the root (m2);
+    - the report names the exact file to commit and says to leave the backup out (m5);
+    - comments on `dumpxml --inactive` without `--security-info` and on the rename's race (m4).
+
 ## Findings
 - **The walk from `/`.** `walkTo` (`host.mjs`) refused `/` as its starting folder: it required a path under `<walkFrom>/`. The old pool's folder can be anywhere, so a walk from `/` now uses `/` as its prefix.
 - **`qemu-img info` and moved backing files.** Without `--backing-chain` and with `-U`, `qemu-img info` reads a disk's backing path from its header even when the backing file has moved away, which is a stopped run's state (review, B4b).
 - **virsh can't read a Node pipe as `/dev/stdin`.** The first test-host run failed at `virsh define /dev/stdin` with "No such device or address": Node's stdio pipes are sockets, and opening a socket through `/proc/self/fd/0` gives ENXIO. `systemVirsh` now writes its input to a private file (0600 in a fresh 0700 folder, removed after) and gives that file as virsh's stdin. The `virsh` function keeps its call shape, so the approved stub is unchanged. The stubbed integration test couldn't see this.
-- **`restorecon` and links.** `restorecon -R` follows the path it's given, so `labelTree` opens `vms/` itself with `O_NOFOLLOW` and hands it to `restorecon` as its fd 3.
+- **`restorecon` and links.** `restorecon` doesn't follow a final link, so a `/proc/self/fd` path would be skipped silently (review, R-S1). `labelTree` checks `vms/` through its walk, then gives `restorecon -R` its real path; members of libvirt can't replace `vms/` itself, whose parent is the user's.
 
 ## Approved tests changed
+- **Review of LAY-S5b:** `rebaseDisk` and `createDir` actions carry `walkFrom`; the pool-name stop has new wording; the left-files note no longer lists the pool's lock; the host-file sample holds only `libvirt.pool` (the edit's generic cases use a made-up sibling key); the migration report's line names the file to commit. My first red commit of the review had three errors of its own (the stub listed the folder after it was closed to the test; a 711 folder is still its owner's to list; one migrate-plan regex kept the old wording), corrected in the next commit.
 - **After the gate, `vm-files-move.integration.ts`:** an unprivileged test can't make a root-owned folder. Its `vms/` is now made with mode 2775, and its owner and group are read as `root:libvirt` through an `accounts` option of `observeVmFilesMove` and `moveVmFiles`. On a host, that option defaults to the real accounts.
 - **At round 3 of the gate:** once the key is gone, the running-VM stop no longer offers "put the key back": the key is removed only after every file has moved, so restoring it can't make `nbs stop` work. This tightens the tests.
 - **Before the gate (rounds 1–3), `migrate-plan.test.mjs`:** the S5a stop for a host file naming no pool ("not built yet, LAY-S5b") now asks for `--from-pool`.
@@ -64,15 +84,22 @@ LAY-S5a moved a host's projects and run logs, but only on a host whose host file
   - should run `migrate-layout --from-pool` with a pool of its own, not the shared test pool;
   - a VM there is then started with `create-vm`, whose SSH entry gets the new `known_hosts` path.
 - **The old pool** stays defined; the user removes it.
+- **The relabel on real SELinux (R-S1) is untested.** The Fedora test-host cases (`fedora-host.testhost.mjs`, LNX-R7) never run `move-vm-files`: they check only `install-host`'s labelling (factory's `.ssh`, the pool's folder). `move-vm-files`' `restorecon -R vms/` after a rename, and the replan of a run stopped before it, are checked only by the unit tests. LAY-S6 should run the move on an enforcing Fedora host and check each file of `vms/` is `virt_image_t` afterwards. The Fedora cases weren't run for this review either: see Verification.
+- **A test-host disk budget:** the Fedora run needs 14 GiB on `/`, and the dev VM had 23 GiB free after the prune. Growing the dev VM's disk, or a smaller Fedora disk, would let LAY-S6 run it.
 
 ## Verification
 - **Arbiter:** 3 rounds before any code (B1–B5, B1', minors m1–m8).
 - **Checks:**
   - Typecheck: clean.
-  - Unit: 1358 pass, 0 fail.
-  - Integration, run alone: 583 pass, 0 fail, 1 skipped.
+  - Unit: 1358 pass, 0 fail; after the review, 1366 pass, 0 fail.
+  - Integration, run alone: 583 pass, 0 fail, 1 skipped; after the review, 586 pass, 0 fail, 1 skipped (UI-R7, which needs a machine without `nbs-sample`).
   - Test host, after the director's go, one run at a time:
     - `prune --only base-images`: nothing to remove;
     - `vm-files-move.testhost.ts`: 5 pass after the `/dev/stdin` fix (the first run failed there and its cleanup left nothing);
     - `migrate-layout.testhost.mjs` with `NBS_TEST_MIGRATION=1`: 8 pass;
     - the full suite: 56 pass, 0 fail, 22 skipped (8 migration cases, asked by name only; 14 Fedora cases, without `NBS_TEST_FEDORA`).
+  - Test host after the review, one run at a time, after the coordinator's go:
+    - `vm-files-move.testhost.ts`: 5 pass;
+    - `migrate-layout.testhost.mjs` with `NBS_TEST_MIGRATION=1`: 8 pass;
+    - the full suite, after `prune --only base-images`: 56 pass, 0 fail, 22 skipped (the same 8 migration and 14 Fedora cases);
+    - the Fedora cases (`NBS_TEST_FEDORA=1`): **not run.** `df` showed 23.03 GiB free on `/` before and after the prune; the run needs 14 GiB, which would leave 9.03 GiB, under the 10 GB floor.
