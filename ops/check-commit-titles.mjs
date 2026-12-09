@@ -3,7 +3,7 @@
 // Usage: node ops/check-commit-titles.mjs <base> <head>
 // Merge commits are skipped: a mechanical merge keeps git's default message.
 import { execFileSync } from "node:child_process";
-import { titleProblems } from "./lib/commit-title.mjs";
+import { titleProblems } from "./lib/commit-title.ts";
 
 const [base, head] = process.argv.slice(2);
 if (!base || !head) {

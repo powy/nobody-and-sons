@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Adds a project declared in config/hosts/<host>.json to this host (spec docs/specs/HOST-host-install.md, HOST-S3):
-// bare repo with its pre-receive hook and remotes, archive folders, then the manual steps left (tokens).
+// bare repo with its pre-receive hook (no remote, no token: ADR-0015), archive folders, then what is left to you
+// (main through nbs pr --sync, the old token folder).
 // Safe to run again: it plans only what is missing or wrong.
 //
 // Usage: node ops/add-project.mjs <project> [--host <name>] [--dry-run]
@@ -9,12 +10,13 @@ import { accessSync, constants, readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { findProject, hasMainRef, planAddProject } from "./lib/add-project-plan.mjs";
+import { findProject, hasMainRef, planAddProject, workspaceFolders } from "./lib/add-project-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
-import { applyPlan, isRoot, observePath, readAccounts, readFileText, run } from "./lib/host.mjs";
-import { projectPaths } from "./lib/layout.mjs";
+import { applyPlan, isRoot, observePath, readAccounts, readFileText, readPlainFile, run } from "./lib/host.mjs";
+import { TOKENS_DIR, factoryPaths, oldLayoutNote, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { parseGitConfigList } from "./lib/system-files.mjs";
+import { readInstanceRecord } from "./lib/instance-record-io.mjs";
 
 const USAGE = "Usage: node ops/add-project.mjs <project> [--host <name>] [--dry-run]";
 
@@ -43,28 +45,35 @@ const readGitConfig = (repo) => {
   return parseGitConfigList(run("git", ["config", "--file", `${repo}/config`, "--list"], { capture: true }));
 };
 
+const PACKED_REFS_MAX = 16 * 1024 * 1024;
+
 const observeProject = (config, projectName) => {
   const accounts = readAccounts();
-  const paths = projectPaths(config.root, projectName);
+  const paths = workspacePaths(config, projectName);
   const pathsToObserve = [
-    config.root,
-    paths.bareRepo,
-    `${paths.bareRepo}/config`,
-    `${paths.bareRepo}/hooks`,
-    `${paths.bareRepo}/hooks/pre-receive`,
-    paths.archive,
-    paths.state,
-    paths.projectToken,
-    paths.backupToken,
+    ...new Set([
+      config.root,
+      ...(usesWorkspaces(config) ? [factoryPaths(config).state] : []),
+      paths.mailbox,
+      `${paths.mailbox}/config`,
+      `${paths.mailbox}/hooks`,
+      `${paths.mailbox}/hooks/pre-receive`,
+      paths.logs,
+      paths.state,
+      TOKENS_DIR,
+      ...workspaceFolders(config, projectName),
+    ]),
   ];
   const observed = Object.fromEntries(pathsToObserve.map((path) => [path, observePath(path, accounts)]));
   return {
     passwd: accounts.passwd,
     paths: observed,
     hookSource: readFileSync(new URL("./hooks/pre-receive.mjs", import.meta.url), "utf8"),
-    hookContent: readFileText(`${paths.bareRepo}/hooks/pre-receive`),
-    gitConfig: observed[paths.bareRepo].exists ? readGitConfig(paths.bareRepo) : new Map(),
-    mainFetched: hasMainRef(observePath(`${paths.bareRepo}/refs/heads/main`, accounts).exists === true, readFileText(`${paths.bareRepo}/packed-refs`)),
+    hookContent: readFileText(`${paths.mailbox}/hooks/pre-receive`),
+    gitConfig: observed[paths.mailbox].exists ? readGitConfig(paths.mailbox) : new Map(),
+    // HOST-F4, PRM-S6 review: root follows no link factory could plant, and waits on no FIFO.
+    mainFetched: hasMainRef(observePath(`${paths.mailbox}/refs/heads/main`, accounts).kind === "file", readPlainFile(`${paths.mailbox}/packed-refs`, PACKED_REFS_MAX) ?? null),
+    instanceRecord: usesWorkspaces(config) ? readInstanceRecord(accounts) : null,
   };
 };
 
@@ -80,6 +89,8 @@ const main = async () => {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
     return 1;
   }
+  const note = oldLayoutNote(loaded.config);
+  if (note) console.error(`Note: ${note}`);
   const found = findProject(loaded.config, commandLine.project);
   // Only a declared project is observed: its name was checked when the config was parsed.
   const plan = found.ok ? planAddProject(loaded.config, found.project, observeProject(loaded.config, found.project.name)) : found.plan;

@@ -28,12 +28,11 @@ export const EMPTY_SUBJECTS = [
   "misc",
 ];
 
-/**
- * Why a commit title breaks the rules, or null when it follows them.
- * @param {string} title the commit's first line
- * @returns {string|null}
- */
-export const titleProblem = (title) => {
+/** A commit as `git log` gives it: its hash and its first line. */
+export type Commit = { sha: string; title: string };
+
+/** Why a commit title (the commit's first line) breaks the rules, or null when it follows them. */
+export const titleProblem = (title: string): string | null => {
   if (GIT_REVERT.test(title)) return null;
   const match = CONVENTIONAL.exec(title);
   if (!match)
@@ -43,13 +42,8 @@ export const titleProblem = (title) => {
   return null;
 };
 
-/**
- * The problems of a list of commits; empty when all follow the rules.
- * @param {{sha: string, title: string}[]} commits
- * @returns {string[]}
- */
-export const titleProblems = (commits) =>
+/** The problems of a list of commits; empty when all follow the rules. */
+export const titleProblems = (commits: readonly Commit[]): string[] =>
   commits
     .map(({ sha, title }) => ({ sha, problem: titleProblem(title) }))
-    .filter(({ problem }) => problem)
-    .map(({ sha, problem }) => `${sha.slice(0, 7)} ${problem}`);
+    .flatMap(({ sha, problem }) => (problem === null ? [] : [`${sha.slice(0, 7)} ${problem}`]));

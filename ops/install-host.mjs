@@ -14,15 +14,20 @@ import { hostname, userInfo } from "node:os";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
-import { parseNetworkAddress } from "./lib/create-vm-plan.mjs";
+import { TRAFFIC_FILTER, classifyFilterLookup, parseNetworkAddress } from "./lib/create-vm-plan.mjs";
+import { firewallLayout } from "./lib/firewall-plan.mjs";
 import { applyPlan, findCommand, isRoot, observeLink, observePath, readAccounts, readFileText } from "./lib/host.mjs";
-import { engineDigest, engineFolder, isEngineFile } from "./lib/engine.mjs";
+import { BUNDLE_SUDOERS, WRAPPERS, planBundleWrappers } from "./lib/bundle-wrappers.mjs";
+import { readInstanceRecord } from "./lib/instance-record-io.mjs";
+import { parentsOf } from "./lib/workspace-check.mjs";
+import { ENGINE_ROOT_FILES, engineDigest, engineFolder, isEngineFile } from "./lib/engine.mjs";
+import { hostProfile, hostProfileLine } from "./lib/host-facts.mjs";
 import { excludeAddress, vmNetwork } from "./lib/hourly-copy.mjs";
 import { HOURLY_SERVICE_PATH, HOURLY_TIMER, HOURLY_TIMER_PATH, planHourlyService } from "./lib/hourly-units.mjs";
 import { observeLibvirtPool } from "./lib/libvirt-pool-io.mjs";
-import { NODE_BASE_DESIRED, hostPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
-import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK } from "./lib/layout.mjs";
-import { LIBVIRT_URI, tool } from "./lib/libvirt.mjs";
+import { LIBVIRT_DAEMONS, LIBVIRT_SOCKETS, NODE_BASE_DESIRED, networkLookupState, managedPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
+import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK, WRAPPERS_DIR, instanceFolder, instancePoolFolder, usesWorkspaces } from "./lib/layout.mjs";
+import { LIBVIRT_URI, tool, toolEnvironment } from "./lib/libvirt.mjs";
 import { combinePlans, emptyPlan, formatPlan } from "./lib/plan.mjs";
 import { observeVmLogKey } from "./lib/vm-log-key.mjs";
 import { planVmLogKey, planVmLogKeyFolders } from "./lib/vm-log-key-plan.mjs";
@@ -57,9 +62,11 @@ const observeGateCommands = (gateSource, accounts) => {
 const readDefaultNetwork = () => {
   if (!findCommand("virsh")) return { xml: null, error: "virsh is not installed yet" };
   try {
-    return { xml: tool("virsh", ["--connect", LIBVIRT_URI, "net-dumpxml", "default"], { quiet: true }), error: null };
+    return { xml: tool("virsh", ["--connect", LIBVIRT_URI, "net-dumpxml", "default"], { quiet: true, timeoutMs: 60 * 1000 }), error: null };
   } catch (error) {
-    return { xml: null, error: (error.stderr?.toString() || error.message).trim().split("\n")[0] };
+    const text = (error.stderr?.toString() || error.message).trim();
+    // error: virsh's first line, for the notes; detail: all of it (Fedora 45 says "Network not found" on the second line).
+    return { xml: null, error: text.split("\n")[0], detail: text };
   }
 };
 
@@ -83,20 +90,98 @@ const observeSsh = (accounts, network) => ({
   paths: Object.fromEntries(SSH_SERVER_DIRS.map((path) => [path, observePath(path, accounts)])),
 });
 
+// LNX-R1: a unit's state as two booleans. Ubuntu's sshd.service is an alias of ssh.service: is-enabled says "alias"
+// (not enabled) and is-active gives ssh.service's state; harmless, since ssh.service comes first in the SSH units.
+const unitFacts = (unit) => {
+  const enabled = unitState("is-enabled", unit);
+  return { enabled: ["enabled", "enabled-runtime"].includes(enabled), active: unitState("is-active", unit) === "active", masked: enabled === "masked" };
+};
+
+const SSHD_DROPIN_DIR = "/etc/ssh/sshd_config.d";
+
+// LNX-R4: the drop-ins, a text undefined when that one can't be read; undefined when the folder can't be read, [] when
+// it doesn't exist.
+const sshdDropIns = () => {
+  let names;
+  try {
+    names = readdirSync(SSHD_DROPIN_DIR);
+  } catch (error) {
+    if (error.code === "ENOENT" || error.code === "ENOTDIR") return [];
+    if (error.code === "EACCES") return undefined;
+    throw error;
+  }
+  // A name that reads as missing (a dangling link) is left out: sudo wouldn't help, and it sets nothing.
+  return names
+    .filter((name) => name.endsWith(".conf"))
+    .map((name) => {
+      try {
+        const text = readFileText(join(SSHD_DROPIN_DIR, name));
+        return text === null ? null : { name, text };
+      } catch (error) {
+        if (error.code === "EISDIR") return { name, text: "" };
+        throw error;
+      }
+    })
+    .filter(Boolean);
+};
+
+// LNX-S4b: libvirt's default network and clean-traffic filter: present, inactive (the network only), missing, or
+// unknown when libvirt can't be read (with the error).
+// virsh in the C locale with SECURE_PATH (its English messages are what is read), never waiting more than a minute.
+const virshQuiet = (...args) =>
+  spawnSync("virsh", ["--connect", LIBVIRT_URI, ...args], { cwd: "/", encoding: "utf8", env: toolEnvironment(), stdio: ["ignore", "pipe", "pipe"], timeout: 60 * 1000 });
+// Fedora's config packages already installed: a network or filter missing then was removed by hand (a stop, not a reinstall).
+const CONFIG_RPMS = { network: "libvirt-daemon-config-network", filter: "libvirt-daemon-config-nwfilter" };
+const rpmInstalled = (name) => spawnSync("rpm", ["-q", "--quiet", name], { cwd: "/", env: toolEnvironment(), stdio: "ignore", timeout: 60 * 1000 }).status === 0;
+const observeLibvirtConfig = (network) => {
+  if (!findCommand("virsh")) return { network: "unknown", filter: "unknown", error: "virsh is not installed yet" };
+  const virsh = virshQuiet;
+  const info = network.xml === null ? null : virsh("net-info", "default");
+  const infoState = () => (info.status !== 0 ? "unknown" : /^Active:\s+yes$/m.test(info.stdout ?? "") ? "present" : "inactive");
+  const networkState = network.xml !== null ? infoState() : networkLookupState(network.detail ?? network.error);
+  const lookup = virsh("nwfilter-dumpxml", TRAFFIC_FILTER);
+  const filter = classifyFilterLookup({ ok: lookup.status === 0, stderr: lookup.stderr ?? "" });
+  const filterState = filter === true ? "present" : filter === false ? "missing" : "unknown";
+  const networkError = network.xml === null ? network.error : (info.stderr || info.error?.message || "no answer").trim().split("\n")[0];
+  const error = networkState === "unknown" ? networkError : filterState === "unknown" ? filter.error : undefined;
+  const packages = Object.fromEntries(Object.entries(CONFIG_RPMS).map(([kind, name]) => [kind, findCommand("rpm") ? rpmInstalled(name) : false]));
+  return { network: networkState, filter: filterState, packages, ...(error ? { error } : {}) };
+};
+
+// LNX-R1: what kind of Linux host this is, shown under the plan's header; nothing acts on it yet (LNX-D1).
+const observeProfile = (osRelease) => {
+  const units = new Map();
+  const unit = (name) => {
+    if (!units.has(name)) units.set(name, unitFacts(name));
+    return units.get(name);
+  };
+  return hostProfile({
+    osRelease,
+    ostreeBooted: existsSync("/run/ostree-booted"),
+    commands: Object.fromEntries(["apt-get", "dnf", "rpm-ostree", "libvirtd", "virtqemud"].map((name) => [name, findCommand(name)])),
+    unit,
+    dropIns: sshdDropIns(),
+    selinuxEnforce: readFileText("/sys/fs/selinux/enforce"),
+  });
+};
+
 const observeHost = (config, accounts, network) => {
+  const invokingUser = isRoot() ? (process.env.SUDO_USER ?? null) : userInfo().username;
   const release = nodeReleasePaths(config, process.arch);
   const gateSource = readFileSync(GATE_SOURCE, "utf8");
-  const pathsToObserve = [NODE_BASE_DESIRED.path, parentOf(config.root), ...hostPaths(config.root).map((desired) => desired.path), release.bin];
+  const pathsToObserve = [NODE_BASE_DESIRED.path, parentOf(config.root), ...managedPaths(config).map((desired) => desired.path), release.bin];
   return {
     platform: process.platform,
     arch: process.arch,
     kvm: existsSync("/dev/kvm"),
     osRelease: parseOsRelease(readFileText("/etc/os-release") ?? ""),
-    commands: Object.fromEntries(requiredCommands(process.arch).map(({ command }) => [command, findCommand(command)])),
+    commands: Object.fromEntries([...requiredCommands(process.arch).map(({ command }) => command), ...LIBVIRT_DAEMONS].map((command) => [command, findCommand(command)])),
     passwd: accounts.passwd,
     groups: accounts.groups,
     shells: parseShells(readFileText("/etc/shells") ?? ""),
-    invokingUser: isRoot() ? (process.env.SUDO_USER ?? null) : userInfo().username,
+    invokingUser,
+    // PRN-R12: logind's record of the users whose managers run without a login.
+    linger: invokingUser && findCommand("loginctl") ? existsSync(`/var/lib/systemd/linger/${invokingUser}`) : null,
     paths: Object.fromEntries(pathsToObserve.map((path) => [path, observePath(path, accounts)])),
     nodeLink: observeLink(NODE_LINK),
     authorizedKeys: readFileText(AUTHORIZED_KEYS),
@@ -111,7 +196,8 @@ const REPO_DIR = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, ""
 const ENGINE_SOURCES = ["ops", "config"];
 
 // HRLY-D4: the checkout's engine files, regular files only: links are never followed nor copied. A top folder
-// that isn't one (notFolders) or a link under it (notRegular) stops the plan, so nothing is silently left out.
+// that isn't one (notFolders), a link under it or in a root file's place (notRegular), or a missing root file (missing)
+// stops the plan, so nothing is silently left out.
 const observeEngineSources = () => {
   const walk = (dir) =>
     readdirSync(dir).flatMap((name) => {
@@ -121,13 +207,18 @@ const observeEngineSources = () => {
       return [{ path: relative(REPO_DIR, path), regular: stat.isFile() }];
     });
   const notFolders = ENGINE_SOURCES.filter((name) => !lstatSync(join(REPO_DIR, name), { throwIfNoEntry: false })?.isDirectory());
-  if (notFolders.length) return { files: [], notFolders, notRegular: [] };
-  const entries = ENGINE_SOURCES.flatMap((name) => walk(join(REPO_DIR, name)));
+  if (notFolders.length) return { files: [], notFolders, notRegular: [], missing: [] };
+  // TS-D9: the root files beside the folders (package.json), when present: a link there is refused like one below.
+  const rootStats = ENGINE_ROOT_FILES.map((name) => ({ name, stat: lstatSync(join(REPO_DIR, name), { throwIfNoEntry: false }) }));
+  const rootFiles = rootStats.flatMap(({ name, stat }) => (stat ? [{ path: name, regular: stat.isFile() }] : []));
+  const missing = rootStats.filter(({ stat }) => !stat).map(({ name }) => name);
+  const entries = [...ENGINE_SOURCES.flatMap((name) => walk(join(REPO_DIR, name))), ...rootFiles];
   const paths = entries.filter((entry) => entry.regular && isEngineFile(entry.path)).map((entry) => entry.path);
   return {
     files: paths.map((path) => ({ path, content: readFileSync(join(REPO_DIR, path), "utf8") })),
     notFolders: [],
     notRegular: entries.filter((entry) => !entry.regular).map((entry) => entry.path),
+    missing,
   };
 };
 
@@ -161,6 +252,38 @@ const planLogKeys = (config, accounts) => {
   return combinePlans(facts.length ? planVmLogKeyFolders(facts[0]) : emptyPlan(), ...perProject);
 };
 
+/** WS-S4: the instance's pool is observed at its images/ folder, with its parent and SELinux; any other as before. */
+const instancePool = (config) => {
+  const folder = instancePoolFolder(config);
+  return folder === null ? {} : { folder, selinux: true };
+};
+
+/** WS-R6: the chain above the instance's images/ and the instance record, checked before root acts there. */
+const instanceTrust = (config, accounts) => {
+  const folder = instancePoolFolder(config);
+  if (folder === null) return {};
+  const chain = Object.fromEntries(parentsOf(folder).map((path) => [path, observePath(path, accounts)]));
+  // The instance folder's existence is read from the chain, so the two facts can't disagree.
+  return { chain, instance: { exists: chain[instanceFolder(config)]?.exists === true }, instanceRecord: readInstanceRecord(accounts) };
+};
+
+// A root file written whole: its text, owner and mode; null when missing; anything but a regular file is rewritten.
+const observeRootFile = (path, accounts) => {
+  const observed = observePath(path, accounts);
+  if (!observed.exists) return null;
+  return { text: observed.kind === "file" ? readFileText(path) : undefined, owner: observed.owner, group: observed.group, mode: observed.mode };
+};
+
+// PRM-S0: the bundle wrappers, their sudoers rule, and the user they are for (the workspaces root's owner, WS-D10).
+const observeBundles = (config, accounts) => ({
+  workspacesOwner: usesWorkspaces(config) ? (observePath(config.workspacesRoot, accounts).owner ?? null) : null,
+  binDir: observePath(WRAPPERS_DIR, accounts),
+  wrappers: Object.fromEntries(Object.keys(WRAPPERS).map((path) => [path, observeRootFile(path, accounts)])),
+  sudoers: observeRootFile(BUNDLE_SUDOERS, accounts),
+  sudoersMain: readFileText("/etc/sudoers"),
+  visudo: findCommand("visudo") !== null,
+});
+
 const main = async () => {
   const commandLine = parseCommandLine(process.argv.slice(2));
   if (!commandLine.ok || commandLine.help) {
@@ -176,10 +299,22 @@ const main = async () => {
   const accounts = readAccounts();
   // libvirt's network default, read once: the VM's SSH server and the hourly service's sandbox agree on it.
   const network = readDefaultNetwork();
-  const observed = { ...observeHost(loaded.config, accounts, network), libvirtPool: observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun }) };
+  const host = observeHost(loaded.config, accounts, network);
+  // LNX-R1, LNX-R2: the host's profile, shown under the header; its package manager decides how packages come.
+  const profile = observeProfile(host.osRelease);
+  // LNX-S4b: libvirt's units (layout, sockets) and its network and filter, for the dnf hosts' setup (read there only).
+  const libvirtFacts = profile.packageManager !== "dnf" ? {} : {
+    libvirtLayout: firewallLayout(unitFacts),
+    libvirtSockets: Object.fromEntries(LIBVIRT_SOCKETS.map((name) => [name, unitFacts(name)])),
+    libvirtConfig: observeLibvirtConfig(network),
+  };
+  const observed = { ...host, packageManager: profile.packageManager, ...libvirtFacts, libvirtPool: { ...observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun, ...instancePool(loaded.config) }), ...instanceTrust(loaded.config, accounts) } };
   // HRLY-R8: each project's log key once factory exists; HRLY-R5: the hourly service after everything it needs.
-  const plan = combinePlans(planInstallHost(loaded.config, observed), planLogKeys(loaded.config, accounts), planHourlyService(loaded.config, REPO_DIR, observeHourly(network)));
-  console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
+  const plan = combinePlans(planInstallHost(loaded.config, observed), planLogKeys(loaded.config, accounts), planHourlyService(loaded.config, REPO_DIR, observeHourly(network)),
+    // PRM-S0: after the engine the wrappers run.
+    planBundleWrappers(loaded.config, observeBundles(loaded.config, accounts)),
+  );
+  console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}\n${hostProfileLine(profile)}`, plan));
   if (plan.stops.length) return 1;
   if (commandLine.dryRun || !plan.actions.length) return 0;
   if (!isRoot()) {

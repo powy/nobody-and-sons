@@ -156,6 +156,26 @@ test("HRLY-D9 (S3-B2): a copy that eats the free space is stopped while it runs;
   }
 });
 
+test("HRLY-D9: a copy that eats the free inodes (many empty files) is stopped while it runs", async (t) => {
+  const { statfsSync } = await import("node:fs");
+  const many = join(vmHome, ".agent-workflow/logs/shop/many");
+  if (statfsSync(config.root).files === 0) return t.skip("no fixed inode count here (btrfs)");
+  for (let index = 0; index < 10000; index += 1) write(join(many, `f${index}`), "");
+  write(join(vmHome, "director/shop/after-the-inode-stop.md"), "not this pass\n");
+  // Read after the VM's files are made: the scratch "VM" shares the archive's filesystem.
+  const stats = statfsSync(config.root);
+  lines.length = 0;
+  try {
+    // The floor is 1000 inodes under what is free now: met at the start, crossed while 10 000 files arrive.
+    const status = await pass({ now: new Date("2026-12-06T05:30:00Z"), minFreeInodes: stats.ffree - 1000, freeCheckMs: 5 });
+    assert.match(lines.join("\n"), /shop not copied: agent-workflow-logs stopped, and the modules after it not copied: only \d+ inodes free/);
+    assert.equal(existsSync(join(archive(), "state/after-the-inode-stop.md")), false);
+    assert.equal(status, 1);
+  } finally {
+    rmSync(many, { recursive: true, force: true });
+  }
+});
+
 test("HRLY-R7: after the copy, the VM's usage report is written whole as usage.json; an answer that isn't one keeps the last", async () => {
   lines.length = 0;
   await pass({ now: new Date("2026-12-06T06:00:00Z") });
@@ -185,4 +205,25 @@ test("HRLY-R7: after the copy, the VM's usage report is written whole as usage.j
   } finally {
     write(join(scratch, "usage.sh"), good);
   }
+});
+
+test("WS-R5, WS-S3b: with the setting, the copy lands in the workspace's development-logs, and paths.root is never touched", async () => {
+  const workspaces = join(scratch, "home", "work");
+  execFileSync("git", ["init", "--quiet", "--bare", join(workspaces, "shop-ws", "development-buffer.git")]);
+  const state = join(scratch, "factory-state");
+  mkdirSync(join(state, "index"), { recursive: true });
+  const factory = { state, hourlyLock: join(state, "hourly.lock"), index: join(state, "index"), toReview: join(state, "index", "to-review.md") };
+  const noRoot = join(scratch, "no-root");
+  const moved = { ...config, root: noRoot, workspacesRoot: workspaces, libvirtPool: "nbs", projects: [{ name: "shop" }] };
+  // An earlier test removed progress.md from the VM: a director file of this test.
+  write(join(vmHome, "director/shop/workspaces.md"), "in the workspace\n");
+  lines.length = 0;
+  const status = await runPass(moved, { dryRun: false, say, keysDir, factory, now: new Date("2026-12-06T05:00:00Z") });
+  assert.equal(status, 0, lines.join("\n"));
+  const logs = join(workspaces, "shop-ws", "development-logs");
+  // The VM file as the earlier tests left it.
+  assert.match(readFileSync(join(logs, "vm-logs/agent-workflow/shop/2026-12-06_main.md"), "utf8"), /^first line\n/);
+  assert.equal(readFileSync(join(logs, "state/workspaces.md"), "utf8"), "in the workspace\n");
+  assert.equal(existsSync(noRoot), false, "nothing under paths.root");
+  assert.ok(existsSync(factory.toReview));
 });

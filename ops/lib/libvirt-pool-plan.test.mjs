@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { describeAction } from "./plan.mjs";
-import { parsePoolArgs, parsePoolInfo, planLibvirtPool, poolFolder, poolInfoError } from "./libvirt-pool-plan.mjs";
+import { parsePoolArgs, parsePoolInfo, planLibvirtPool, poolFolder, poolInfoError, poolScriptRefusal } from "./libvirt-pool-plan.mjs";
 
 const missing = { virsh: true, libvirtGroup: true, pool: { exists: false }, folder: { exists: false } };
 const types = (plan) => plan.actions.map((action) => action.type);
@@ -103,4 +103,9 @@ test("HOST-R14: ops/libvirt-pool.mjs takes --host, --pool and --dry-run; a pool 
 
 test("HOST-R14: the configured pool's name is checked too before anything", () => {
   assert.match(planLibvirtPool("../etc", missing).stops.join("\n"), /pool name/);
+});
+
+test("WS-D13, WS-S4 (review): with workspaces.root the pool step alone refuses: the instance's pool is install-host's (images/, the chain checked)", () => {
+  assert.match(poolScriptRefusal({ root: "/srv/nbs", workspacesRoot: "/home/me/work", libvirtPool: "nbs" }), /workspaces\.root.*install-host/);
+  assert.equal(poolScriptRefusal({ root: "/srv/nbs", libvirtPool: "scald" }), null, "without the setting, as before");
 });
