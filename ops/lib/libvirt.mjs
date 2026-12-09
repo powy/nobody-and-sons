@@ -215,7 +215,7 @@ const publishImage = ({ overlay, statusDisk, seedDir, seedIso, successMarker, ta
   }
   rmSync(overlay); // this build's own intermediate disk, now copied into the image
   rmSync(statusDisk); // its one line is now the manifest's buildResult
-  if (seedDir) rmSync(seedDir, { recursive: true, force: true }); // IMG-R18: the build VM is gone; the seed holds a copy of your dotfiles
+  if (seedDir) rmSync(seedDir, { recursive: true, force: true }); // IMG-R18: the build VM is gone; the seed holds the kit's archive
   if (seedIso) rmSync(seedIso, { force: true });
   virsh("pool-refresh", pool);
 };

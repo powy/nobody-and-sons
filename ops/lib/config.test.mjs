@@ -14,6 +14,9 @@ const defaults = {
   claudeCode: { version: "2.1.330", sha256: { "linux-x64": "d".repeat(64) } },
   ccusage: { version: "20.1.2" },
   chezmoi: { version: "2.74.2", sha256: { amd64: "e".repeat(64) } },
+  mise: { version: "2026.12.5", sha256: { "linux-x64": "f".repeat(64) } },
+  codex: { version: "0.174.0", sha256: { "linux-x64": "1".repeat(64) } },
+  uv: { version: "0.13.13" },
   libvirt: { pool: "default" },
   vm: { vcpus: 4, memoryGiB: 4, diskGiB: 40 },
   prune: { baseImages: { keepNewest: 1, buildFreeGiB: 14 }, uiRuns: { keepNewest: 200, keepDays: 30 }, removedVms: { mode: "report" } },
@@ -41,6 +44,10 @@ test("HOST-R2: an empty host file keeps every default", () => {
       ccusage: { version: "20.1.2" },
       chezmoi: { version: "2.74.2", sha256: { amd64: "e".repeat(64) } },
       dotfilesSource: null,
+      mise: { version: "2026.12.5", sha256: { "linux-x64": "f".repeat(64) } },
+      codex: { version: "0.174.0", sha256: { "linux-x64": "1".repeat(64) } },
+      uv: { version: "0.13.13" },
+      gitIdentity: null,
       libvirtPool: "default",
       vm: { vcpus: 4, memoryGiB: 4, diskGiB: 40 },
       prune: { baseImages: { keepNewest: 1, buildFreeGiB: 14 }, uiRuns: { keepNewest: 200, keepDays: 30 }, removedVms: { mode: "report" } },
@@ -267,4 +274,35 @@ test("PRN-R1, PRN-S3: prune.removedVms.mode is report, the only value: prune nev
   assert.deepEqual(parse({ prune: { removedVms: { mode: "report" } } }).config.prune.removedVms, { mode: "report" });
   for (const mode of ["delete", "", 1]) assert.deepEqual(parse({ prune: { removedVms: { mode } } }).errors.map((error) => error.key), ["prune.removedVms.mode"], String(mode));
   assert.deepEqual(parse({ prune: { removedVms: { graceDays: 30 } } }).errors.map((error) => error.key), ["prune.removedVms.graceDays"]);
+});
+
+// --- AGC-S3, AGC-Q9 ---
+
+test("AGC-Q9: mise and Codex are pinned by version and checksum per platform, uv by version", () => {
+  const result = parse({ mise: { version: "latest", sha256: { amd64: "f".repeat(64) } }, codex: { version: "0.174", sha256: { "linux-x64": "nope" } }, uv: { version: "" } });
+  assert.deepEqual(result.errors.map((error) => error.key).sort(), ["codex.sha256.linux-x64", "codex.version", "mise.sha256.amd64", "mise.version", "uv.version"]);
+});
+
+test("AGC-Q9: a missing mise, codex or uv section is reported", () => {
+  for (const key of ["mise", "codex", "uv"]) {
+    const { [key]: _gone, ...without } = defaults;
+    assert.deepEqual(parseConfig({ defaults: without, host: {}, hostName: "box", files }).errors.map((error) => error.key), [key], key);
+  }
+});
+
+test("AGC-Q9: the shipped defaults pin mise, Codex and uv", async () => {
+  const shipped = JSON.parse(readFileSync(fileURLToPath(new URL("../../config/defaults.json", import.meta.url)), "utf8"));
+  assert.equal(shipped.mise.version, "2026.12.5");
+  assert.equal(shipped.codex.version, "0.174.0");
+  assert.equal(shipped.uv.version, "0.13.13");
+  for (const platform of ["linux-x64", "linux-arm64"]) {
+    assert.match(shipped.mise.sha256[platform], /^[0-9a-f]{64}$/, `mise ${platform}`);
+    assert.match(shipped.codex.sha256[platform], /^[0-9a-f]{64}$/, `codex ${platform}`);
+  }
+});
+
+test("AGC-D10: the agents' git identity is optional; when set, a plain name and an email", () => {
+  assert.deepEqual(parse({ git: { name: "Ada O'Lovelace", email: "ada@users.noreply.github.com" } }).config.gitIdentity, { name: "Ada O'Lovelace", email: "ada@users.noreply.github.com" });
+  assert.deepEqual(parse({ git: { name: "Ada\nEvil", email: "not an email" } }).errors.map((error) => error.key).sort(), ["git.email", "git.name"]);
+  assert.deepEqual(parse({ git: { name: "Ada" } }).errors.map((error) => error.key), ["git.email"]);
 });

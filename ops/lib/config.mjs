@@ -37,7 +37,7 @@ const checkVmSizes = (prefix, sizes, required) =>
     : [{ key: prefix, reason: "must be an object (see config/README.md)" }];
 
 const KNOWN_KEYS = {
-  "": ["paths", "workspaces", "node", "projects", "baseImage", "claudeCode", "ccusage", "chezmoi", "dotfiles", "libvirt", "vm", "prune"],
+  "": ["paths", "workspaces", "node", "projects", "baseImage", "claudeCode", "ccusage", "chezmoi", "dotfiles", "mise", "codex", "uv", "git", "libvirt", "vm", "prune"],
   paths: ["root"],
   workspaces: ["root"],
   node: ["version", "sha256"],
@@ -46,6 +46,10 @@ const KNOWN_KEYS = {
   ccusage: ["version"],
   chezmoi: ["version", "sha256"],
   dotfiles: ["source"],
+  mise: ["version", "sha256"],
+  codex: ["version", "sha256"],
+  uv: ["version"],
+  git: ["name", "email"],
   libvirt: ["pool"],
   vm: VM_SIZE_KEYS,
   prune: ["baseImages", "uiRuns", "removedVms"],
@@ -113,6 +117,9 @@ const checkChecksums = (key, sums, platforms) =>
 
 const checkVersion = (key, value, pattern, example) => (pattern.test(String(value)) ? [] : [{ key, reason: `must look like ${example}` }]);
 
+// AGC-D10: the agents' git identity: a plain name (letters, spaces, . ' -) and an email, safe in a gitconfig file.
+const GIT_NAME = /^[\p{L}\p{M}][\p{L}\p{M} .'-]{0,99}$/u;
+const GIT_EMAIL = /^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
 const checkSection = (merged, name, check) => (isPlainObject(merged[name]) ? check(merged[name]) : [{ key: name, reason: "must be an object (see config/README.md)" }]);
 
 const checkNode = (merged) =>
@@ -157,10 +164,21 @@ const checkImageInputs = (merged) => [
     ...checkVersion("chezmoi.version", chezmoi.version, NODE_VERSION, "2.74.2"),
     ...checkChecksums("chezmoi.sha256", chezmoi.sha256, UBUNTU_ARCHES),
   ]),
-  // IMG-R9: optional; the build defaults to ~/.local/share/chezmoi of the user running it.
+  // IMG-R9: optional; unused since AGC-S3 (the image no longer reads the dotfiles), kept until AGC-Q7.
   ...(merged.dotfiles === undefined
     ? []
     : checkSection(merged, "dotfiles", (dotfiles) => (isSafeAbsolutePath(dotfiles.source) ? [] : [{ key: "dotfiles.source", reason: "must be an absolute path (letters, digits, . _ -)" }]))),
+  // AGC-R7, AGC-Q9: the agents' tools the image installs, pinned.
+  ...checkSection(merged, "mise", (mise) => [...checkVersion("mise.version", mise.version, NODE_VERSION, "2026.12.5"), ...checkChecksums("mise.sha256", mise.sha256, NODE_PLATFORMS)]),
+  ...checkSection(merged, "codex", (codex) => [...checkVersion("codex.version", codex.version, NODE_VERSION, "0.174.0"), ...checkChecksums("codex.sha256", codex.sha256, NODE_PLATFORMS)]),
+  ...checkSection(merged, "uv", (uv) => checkVersion("uv.version", uv.version, NODE_VERSION, "0.13.13")),
+  // AGC-D10: optional; without it the image commits as the factory's identity.
+  ...(merged.git === undefined
+    ? []
+    : checkSection(merged, "git", (git) => [
+        ...(GIT_NAME.test(String(git.name ?? "")) ? [] : [{ key: "git.name", reason: "must be a plain name (letters, spaces, . ' -), e.g. Ada Lovelace" }]),
+        ...(GIT_EMAIL.test(String(git.email ?? "")) ? [] : [{ key: "git.email", reason: "must be an email, e.g. 1234+ada@users.noreply.github.com" }]),
+      ])),
   ...checkVmSizes("vm", merged.vm, true),
   ...checkSection(merged, "libvirt", (libvirt) =>
     typeof libvirt.pool === "string" ? checkVersion("libvirt.pool", libvirt.pool, LIBVIRT_NAME, "default") : [{ key: "libvirt.pool", reason: "must be a pool name, like default" }],
@@ -252,6 +270,10 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
       ccusage: { version: merged.ccusage.version },
       chezmoi: { version: merged.chezmoi.version, sha256: merged.chezmoi.sha256 },
       dotfilesSource: merged.dotfiles?.source ?? null,
+      mise: { version: merged.mise.version, sha256: merged.mise.sha256 },
+      codex: { version: merged.codex.version, sha256: merged.codex.sha256 },
+      uv: { version: merged.uv.version },
+      gitIdentity: merged.git ? { name: merged.git.name, email: merged.git.email } : null,
       // WS-D13: with workspaces.root, the instance's pool unless the host file names one; without, as before.
       libvirtPool: merged.workspaces?.root === undefined ? merged.libvirt.pool : (host.libvirt?.pool ?? INSTANCE_POOL),
       vm: merged.vm,

@@ -7,7 +7,9 @@ const config = {
   baseImage: { ubuntuRelease: "24.04", ubuntuBuild: "20261017", sha256: { amd64: "c".repeat(64) } },
   claudeCode: { version: "2.1.330", sha256: { "linux-x64": "d".repeat(64) } },
   ccusage: { version: "20.1.2" },
-  chezmoi: { version: "2.74.2", sha256: { amd64: "e".repeat(64) } },
+  mise: { version: "2026.12.5", sha256: { "linux-x64": "f".repeat(64) } },
+  codex: { version: "0.174.0", sha256: { "linux-x64": "1".repeat(64) } },
+  uv: { version: "0.13.13" },
   libvirtPool: "scald",
   prune: { baseImages: { keepNewest: 1, buildFreeGiB: 14 } },
 };
@@ -19,8 +21,7 @@ const facts = {
   pool: { path: "/vm", active: true, writable: true },
   upstreamExists: false,
   repo: { commit: "abc123", dirty: false },
-  dotfiles: { source: "/home/me/.local/share/chezmoi", commit: "def456def456def", dirty: false },
-  dotfilesArchiveBase64: "QQ==",
+  kit: { tree: "0123456789abcdef0123456789abcdef01234567", archiveBase64: "S0lU" },
   space: { freeBytes: 100 * 2 ** 30 },
 };
 const stamp = "20261202T0312Z";
@@ -71,8 +72,11 @@ test("IMG-R4: the manifest records every pinned version and the repo commit", ()
     node: { version: "24.23.0", sha256: "a".repeat(64) },
     claudeCode: { version: "2.1.330", sha256: "d".repeat(64) },
     ccusage: { version: "20.1.2" },
-    chezmoi: { version: "2.74.2", sha256: "e".repeat(64) },
-    dotfiles: { source: "/home/me/.local/share/chezmoi", commit: "def456def456def", uncommittedChanges: false },
+    mise: { version: "2026.12.5", sha256: "f".repeat(64) },
+    codex: { version: "0.174.0", sha256: "1".repeat(64) },
+    uv: { version: "0.13.13" },
+    kit: { tree: "0123456789abcdef0123456789abcdef01234567" },
+    git: { name: "nbs agent", email: "agent@nbs.invalid" },
     repo: { commit: "abc123", uncommittedChanges: false },
   });
 });
@@ -102,22 +106,6 @@ test("IMG-R1: pool folder and state are read from virsh output", () => {
   assert.equal(parsePoolPath("<pool type='dir'>\n  <target>\n    <path>/scald/virtual-machines</path>\n  </target>\n</pool>"), "/scald/virtual-machines");
   assert.equal(parsePoolActive("Name:           scald\nState:          running\n"), true);
   assert.equal(parsePoolActive("State:          inactive\n"), false);
-});
-
-test("IMG-R9: unreadable dotfiles stop the script; uncommitted ones are noted, only their last commit goes in", () => {
-  const unreadable = planBaseImage(config, { ...facts, dotfiles: { source: "/nowhere", error: "not a git repository" } }, stamp);
-  assert.match(unreadable.stops[0], /dotfiles at \/nowhere .*not a git repository/);
-  const dirty = planBaseImage(config, { ...facts, dotfiles: { ...facts.dotfiles, dirty: true } }, stamp);
-  assert.match(dirty.notes.join("\n"), /dotfiles have uncommitted changes: the image gets their last commit only \(def456def456\)/);
-});
-
-test("IMG-R9: the dotfiles archive is what the build VM receives", () => {
-  const seed = planBaseImage(config, facts, stamp).actions.find((action) => action.type === "writeSeed");
-  assert.match(seed.userData, /path: \/opt\/nbs\/build\/dotfiles\.tar\.gz\n.*\n.*\n\s+content: QQ==/);
-});
-
-test("IMG-R10: a missing chezmoi checksum for this architecture stops the script", () => {
-  assert.match(planBaseImage({ ...config, chezmoi: { version: "2.74.2", sha256: {} } }, facts, stamp).stops[0], /chezmoi\.sha256 has no checksum for amd64/);
 });
 
 test("IMG-R14: an unreadable VM layer file stops the script; readable ones go into the guest script", () => {
@@ -214,4 +202,40 @@ test("IMG-R18 (review round 2): a stamp whose use cannot be checked stops the sc
   const plan = planBaseImage(config, { ...facts, stampTaken: { error: "failed to connect to the hypervisor" } }, stamp);
   assert.deepEqual(plan.actions, []);
   assert.match(plan.stops[0], /cannot tell whether the stamp 20261202T0312Z is free \(failed to connect to the hypervisor\)/);
+});
+
+// --- AGC-S3 ---
+
+test("AGC-R7: the kit tree's archive is what the build VM receives", () => {
+  const seed = planBaseImage(config, facts, stamp).actions.find((action) => action.type === "writeSeed");
+  assert.match(seed.userData, /path: \/opt\/nbs\/build\/kit\.tar\.gz\n.*\n.*\n\s+content: S0lU/);
+  assert.doesNotMatch(seed.userData, /dotfiles/);
+});
+
+test("AGC-R7: uncommitted changes in kit/agent-setup are noted: only its last commit goes in", () => {
+  const dirty = planBaseImage(config, { ...facts, kit: { ...facts.kit, dirty: true } }, stamp);
+  assert.match(dirty.notes.join("\n"), /kit\/agent-setup has uncommitted changes: the image gets its last commit only/);
+  assert.doesNotMatch(planBaseImage(config, facts, stamp).notes.join("\n"), /kit\/agent-setup/);
+});
+
+test("AGC-R7: a kit tree git can't read stops the script", () => {
+  assert.match(planBaseImage(config, { ...facts, kit: { error: "not a tree" } }, stamp).stops[0], /cannot read kit\/agent-setup .*not a tree/);
+});
+
+test("AGC-R7: a missing mise or Codex checksum for this platform stops the script; chezmoi's is no longer needed", () => {
+  assert.match(planBaseImage({ ...config, mise: { ...config.mise, sha256: {} } }, facts, stamp).stops[0], /mise\.sha256 has no checksum for linux-x64/);
+  assert.match(planBaseImage({ ...config, codex: { ...config.codex, sha256: {} } }, facts, stamp).stops[0], /codex\.sha256 has no checksum for linux-x64/);
+  assert.deepEqual(planBaseImage({ ...config, chezmoi: { version: "2.74.2", sha256: {} } }, facts, stamp).stops, []);
+});
+
+test("AGC-D10, IMG-Q9: the config's git identity goes into the image and its manifest", () => {
+  const plan = planBaseImage({ ...config, gitIdentity: { name: "Ada", email: "ada@users.noreply.github.com" } }, facts, stamp);
+  assert.deepEqual(plan.actions.at(-1).manifest.git, { name: "Ada", email: "ada@users.noreply.github.com" });
+  assert.doesNotMatch(plan.notes.join("\n"), /git identity/);
+});
+
+test("AGC-D10: without a git identity in the config, agents commit as the factory's, and the plan says so", () => {
+  const plan = planBaseImage({ ...config, gitIdentity: null }, facts, stamp);
+  assert.deepEqual(plan.actions.at(-1).manifest.git, { name: "nbs agent", email: "agent@nbs.invalid" });
+  assert.match(plan.notes.join("\n"), /no git identity in the config \(git\.name, git\.email\): agents commit as nbs agent <agent@nbs\.invalid>/);
 });
