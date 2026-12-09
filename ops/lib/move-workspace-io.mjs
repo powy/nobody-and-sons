@@ -2,10 +2,10 @@
 // needs, read from the filesystem without following links, and the three steps it adds (rename, copy, check).
 import { spawnSync } from "node:child_process";
 import { closeSync, existsSync, lstatSync, readdirSync, renameSync, statfsSync, statSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { usesWorkspaces } from "./layout.mjs";
-import { applyAction, isRoot, run, runAsFactory, SECURE_PATH, walkTo } from "./host.mjs";
-import { IN_PROGRESS, projectMoves, treeDifferences } from "./move-workspace-plan.mjs";
+import { applyAction, isRoot, runAsFactory, SECURE_PATH, walkTo } from "./host.mjs";
+import { IN_PROGRESS, projectMoves, stagingPath, treeDifferences } from "./move-workspace-plan.mjs";
 
 const kindOf = (stat) => (stat.isSymbolicLink() ? "symlink" : stat.isDirectory() ? "dir" : stat.isFile() ? "file" : "other");
 
@@ -103,14 +103,17 @@ const passes = (from, to, git, fsck) => {
  * @param {{fsck?: (gitDir: string) => void, from?: string}} [options] fsck: the repository check (tests run it as themselves)
  */
 export const observeMoves = (config, project, { fsck = isRoot() ? fsckAsFactory : null, from } = {}) =>
-  !usesWorkspaces(config) || !from ? {} : Object.fromEntries(projectMoves(config, project, from).map((move) => [move.what, observeMove(move, { fsck })]));
+  !usesWorkspaces(config) || !from
+    ? {}
+    : Object.fromEntries(projectMoves(config, project, from).map((move) => [move.what, observeMove(move, { fsck, staging: stagingPath(config, project, move.what) })]));
 
 /**
  * WS-R10, LAY-R8: one move's facts for planTreeMove, from lstat (never following the move's own paths).
  * @param {{from: string, to: string, git: boolean}} move
- * @param {{fsck: ((gitDir: string) => void) | null}} options
+ * @param {{fsck: ((gitDir: string) => void) | null, staging?: string}} options staging: where the copy is staged (LAY-D10;
+ *   <target>.nbs-new by default)
  */
-export const observeMove = ({ from, to, git }, { fsck }) => {
+export const observeMove = ({ from, to, git }, { fsck, staging = `${to}${IN_PROGRESS}` }) => {
   const source = lstatOrNull(from);
   const target = lstatOrNull(to);
   const isDir = (stat) => stat && stat !== UNREADABLE && stat.isDirectory();
@@ -120,7 +123,8 @@ export const observeMove = ({ from, to, git }, { fsck }) => {
     target: observed(target),
     targetDev: deviceOf(dirname(to)),
     targetFree: freeBytes(dirname(to)),
-    leftover: lstatOrNull(`${to}${IN_PROGRESS}`) !== null,
+    leftover: lstatOrNull(staging) !== null,
+    stagingDev: deviceOf(dirname(staging)),
     matches: both ? passes(from, to, git, fsck) : null,
   };
 };
@@ -137,7 +141,7 @@ const throughWalks = async (action, body) => {
     const source = action.sourceWalkFrom === undefined ? null : walkTo(action.sourceWalkFrom, action.from);
     if (source) opened.push(source);
     try {
-      return await body({ from: source?.path ?? action.from, to: target?.path ?? action.to, fds: opened.map((walked) => walked.descriptor) });
+      return await body({ from: source?.path ?? action.from, to: target?.path ?? action.to, source, target });
     } catch (error) {
       const real = [[source?.path, action.from], [target?.path, action.to]].reduce((text, [through, path]) => (through ? text.split(through).join(path) : text), String(error.message));
       throw new Error(real);
@@ -147,10 +151,14 @@ const throughWalks = async (action, body) => {
   }
 };
 
-/** cp -a through the walked folders: the child gets the descriptors as its fds 3 and up (it can't use this process's). */
-const copyThrough = (action, { from, to, fds }) => {
-  const inChild = (path) => fds.reduce((text, fd, index) => text.replace(`/proc/self/fd/${fd}/`, `/proc/self/fd/${3 + index}/`), path);
-  const result = spawnSync("cp", ["-a", "--no-target-directory", "--", inChild(from), inChild(to)], { stdio: ["ignore", "inherit", "pipe", ...fds], encoding: "utf8", env: { PATH: SECURE_PATH, LANG: "C.UTF-8" } });
+/**
+ * cp -a, the source through its walked folder (the child gets the descriptor as its fd 3: it can't use this process's);
+ * the target by its path (the staging folder, root's or the user's own, never walked).
+ */
+const copyThrough = (action, { source }) => {
+  const from = source ? `/proc/self/fd/3/${basename(action.from)}` : action.from;
+  const fds = source ? [source.descriptor] : [];
+  const result = spawnSync("cp", ["-a", "--no-target-directory", "--", from, action.to], { stdio: ["ignore", "inherit", "pipe", ...fds], encoding: "utf8", env: { PATH: SECURE_PATH, LANG: "C.UTF-8" } });
   if (result.status !== 0) throw new Error(`cp -a ${action.from} ${action.to} failed: ${(result.stderr || result.error?.message || "").trim()}`);
 };
 
@@ -179,9 +187,11 @@ export const applyMoveAction = async (action, { fsck = fsckAsFactory } = {}) => 
         return undefined;
       });
     case "copyTree":
+      // LAY-D10: never into a target there already (cp -a would merge into it, following its links).
+      if (action.walkFrom !== undefined) throw new Error(`${action.to}: a copy is staged, never made in a walked folder: refused (a plan error)`);
       return throughWalks(action, (paths) => {
+        if (lstatOrNull(action.to) !== null) throw new Error(`${action.to} exists already (appeared since the plan): nothing copied; remove it, then run again`);
         if (!isFolder(paths.from)) throw new Error(`${action.from} is not a folder (a link?) since the plan: nothing copied`);
-        if (action.walkFrom === undefined && action.sourceWalkFrom === undefined) return run("cp", ["-a", "--no-target-directory", "--", action.from, action.to]);
         return copyThrough(action, paths);
       });
     case "checkCopy":

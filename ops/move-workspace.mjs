@@ -13,15 +13,16 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { findProject, workspaceFolders } from "./lib/add-project-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
-import { movedFromRecord } from "./lib/layout.mjs";
+import { movedFromRecord, usesWorkspaces } from "./lib/layout.mjs";
 import { applyPlan, isRoot, observePath, readAccounts, run, SECURE_PATH } from "./lib/host.mjs";
 import { HOURLY_SERVICE, HOURLY_TIMER } from "./lib/hourly-units.mjs";
 import { readInstanceRecord } from "./lib/instance-record-io.mjs";
 import { domainState } from "./lib/libvirt.mjs";
 import { readRecordText } from "./lib/moved-record-io.ts";
 import { applyMoveAction, observeMoves } from "./lib/move-workspace-io.mjs";
-import { planMoveProject } from "./lib/move-workspace-plan.mjs";
-import { formatPlan } from "./lib/plan.mjs";
+import { planMoveProject, stagingFolder } from "./lib/move-workspace-plan.mjs";
+import { fromStops } from "./lib/moved-record.ts";
+import { emptyPlan, formatPlan } from "./lib/plan.mjs";
 import { vmName } from "./lib/vm-content.mjs";
 
 const USAGE = "Usage: node ops/move-workspace.mjs <project> --from <old root> [--host <name>] [--dry-run]";
@@ -59,7 +60,8 @@ const observe = (config, project, from) => {
     from,
     record: readRecordText(movedFromRecord(config)),
     passwd: accounts.passwd,
-    paths: Object.fromEntries(workspaceFolders(config, project).map((path) => [path, observePath(path, accounts)])),
+    // LAY-D10: and root's staging folder for the copies.
+    paths: Object.fromEntries([...workspaceFolders(config, project), stagingFolder(config)].map((path) => [path, observePath(path, accounts)])),
     instanceRecord: readInstanceRecord(accounts),
     vmState: vmState(project),
     hourlyActive: hourlyActive(),
@@ -82,6 +84,12 @@ const main = async () => {
   const found = findProject(loaded.config, commandLine.project);
   if (!found.ok) {
     console.log(formatPlan(`move-workspace ${commandLine.project}: host ${hostName}`, found.plan));
+    return 1;
+  }
+  // Review of LAY-S5a (risk-5): --from checked before anything is observed as root.
+  const wrongFrom = usesWorkspaces(loaded.config) ? fromStops(loaded.config, commandLine.from) : [];
+  if (wrongFrom.length) {
+    console.log(formatPlan(`move-workspace ${commandLine.project}: host ${hostName}`, { ...emptyPlan(), stops: wrongFrom }));
     return 1;
   }
   // A real run holds the hourly timer (no pass starts mid-move), then plans from what it sees with the timer held.

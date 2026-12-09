@@ -165,9 +165,9 @@ test("LAY-R3, R8 (LAY-S5a): the moves into exchange/shop/ walk from the root: ex
   for (const action of plan.actions) await assert.rejects(applyMoveAction(action, { fsck }), /link|ELOOP|ENOTDIR/, action.type);
   assert.deepEqual(readdirSync(elsewhere), [], "nothing written through the link");
   assert.equal(existsSync(join(old, "shop.git")), true, "nothing moved");
-  // The same for a copy across filesystems (cp -a into the walked folder).
+  // A copy is never made in the walked folder (LAY-D10, review of LAY-S5a): one asked for is a plan error, never run.
   const copy = { type: "copyTree", from: join(old, "shop.git"), to: join(work, "mailbox.git.nbs-new"), walkFrom: root };
-  await assert.rejects(applyMoveAction(copy, { fsck }), /link|ELOOP|ENOTDIR/);
+  await assert.rejects(applyMoveAction(copy, { fsck }), /plan error/);
   assert.deepEqual(readdirSync(elsewhere), []);
 });
 
@@ -191,11 +191,12 @@ test("LAY-R3, R8 (review of the LAY-S5a tests, m4): the sources walk from --from
   symlinkSync(elsewhere, join(old, "archive"));
   const logs = plan.actions.find((action) => action.type === "renamePath" && action.to === join(work, "logs"));
   await assert.rejects(applyMoveAction(logs, { fsck }), /link|ELOOP|ENOTDIR/);
-  const copy = { type: "copyTree", from: join(old, "archive", "shop"), to: join(work, "logs.nbs-new"), walkFrom: root, sourceWalkFrom: old };
+  // The copy into root's staging folder (LAY-D10, review of LAY-S5a): its source walked too.
+  const copy = { type: "copyTree", from: join(old, "archive", "shop"), to: join(root, ".nbs-move", "shop-logs"), sourceWalkFrom: old };
   await assert.rejects(applyMoveAction(copy, { fsck }), /link|ELOOP|ENOTDIR/);
   assert.equal(readFileSync(join(elsewhere, "shop", "not-factory-s"), "utf8"), "x\n");
   assert.equal(existsSync(join(work, "logs")), false);
-  assert.equal(existsSync(join(work, "logs.nbs-new")), false);
+  assert.equal(existsSync(join(root, ".nbs-move", "shop-logs")), false);
 });
 
 test("LAY-D10 (review of LAY-S5a): a copy writes nothing in exchange/shop/ before its final rename, and refuses a target that already exists (never merged into)", { skip: !shmUsable && "no tmpfs at /dev/shm" }, async () => {

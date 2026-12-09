@@ -32,18 +32,22 @@ export const projectMoves = (config, project, from) => {
 const KEEP = { mailbox: "the pushed branches", logs: "the raw logs" };
 
 /**
- * WS-R10, LAY-D9: one move's plan from its facts: source {exists, kind, dev, bytes}, target {exists, kind}, targetDev
- * (the target's folder's device), targetFree (bytes free there), leftover (a <target>.nbs-new is there), matches (the
- * target and the source pass the copy's check; null when not compared). recorded: the targets the move's record lists as
- * moved; walk: {target, source} the roots the actions walk from (LAY-R3), none for the user's own folders.
+ * WS-R10, LAY-D9, D10: one move's plan from its facts: source {exists, kind, dev, bytes}, target {exists, kind},
+ * targetDev (the target's folder's device), targetFree (bytes free there), leftover (the staged copy is there),
+ * stagingDev (its folder's device), matches (the target and the source pass the copy's check; null when not compared).
+ * recorded: the targets the move's record lists as moved; walk: {target, source} the roots the actions walk from
+ * (LAY-R3), none for the user's own folders; staging: where a copy is made and checked before its rename (default
+ * <target>.nbs-new, the user's own folder; root's <root>/.nbs-move/<project>-<what> for a move into exchange/, LAY-D10);
+ * asRoot: the folders are root's or factory's (the messages say sudo).
  * @param {{from: string, to: string, git: boolean, keep: string|null}} move
  * @param {object} facts
- * @param {{recorded?: string[], walk?: {target?: string, source?: string}}} [options]
+ * @param {{recorded?: string[], walk?: {target?: string, source?: string}, staging?: string, asRoot?: boolean}} [options]
  */
-export const planTreeMove = ({ from, to, git, keep }, facts, { recorded = [], walk = {} } = {}) => {
-  const copy = `${to}${IN_PROGRESS}`;
-  const walked = (action, sourceRoot) => ({ ...action, ...(walk.target ? { walkFrom: walk.target } : {}), ...(sourceRoot ? { sourceWalkFrom: sourceRoot } : {}) });
-  if (facts.leftover) return { ...emptyPlan(), stops: [`${copy} is left from an interrupted copy: remove it (sudo rm -rf ${copy}), then run again`] };
+export const planTreeMove = ({ from, to, git, keep }, facts, { recorded = [], walk = {}, staging = `${to}${IN_PROGRESS}`, asRoot = false } = {}) => {
+  const sudo = asRoot ? "sudo " : "";
+  const sourced = (action, sourceRoot) => ({ ...action, ...(sourceRoot ? { sourceWalkFrom: sourceRoot } : {}) });
+  const walked = (action, sourceRoot) => ({ ...sourced(action, sourceRoot), ...(walk.target ? { walkFrom: walk.target } : {}) });
+  if (facts.leftover) return { ...emptyPlan(), stops: [`${staging} is left from an interrupted copy: remove it (${sudo}rm -rf ${staging}), then run again`] };
   const unread = [[from, facts.source], [to, facts.target]].filter(([, observed]) => observed.unreadable).map(([path]) => `${path} cannot be checked without root: run with sudo`);
   if (unread.length) return { ...emptyPlan(), stops: unread };
   if (!facts.source.exists) return facts.target.exists ? emptyPlan() : { ...emptyPlan(), notes: [`${from} doesn't exist: nothing to move`] };
@@ -55,15 +59,19 @@ export const planTreeMove = ({ from, to, git, keep }, facts, { recorded = [], wa
   if (facts.target.exists) {
     return facts.matches
       ? { ...emptyPlan(), notes: [`${to} already matches ${from}: ${from} is left, remove it yourself once you no longer need it`] }
-      : { ...emptyPlan(), stops: [`${to} exists with other content and is not recorded as moved: move its files aside (not ${from}${keep ? `: ${keep}` : ""}), then run again`] };
+      : { ...emptyPlan(), stops: [`${to} exists with other content and is not recorded as moved: move its files aside (not ${from}${keep ? `: ${keep}` : ""}), then run again${asRoot ? " (factory's folder: with sudo)" : ""}`] };
   }
   if (facts.source.dev === facts.targetDev) return { ...emptyPlan(), actions: [walked({ type: "renamePath", from, to }, walk.source)] };
+  // LAY-D10: the staged copy is renamed into place: on the target's filesystem.
+  const stagingFolder = staging.slice(0, staging.lastIndexOf("/"));
+  if (facts.stagingDev !== undefined && facts.stagingDev !== facts.targetDev) return { ...emptyPlan(), stops: [`${stagingFolder} is on another filesystem than ${to.slice(0, to.lastIndexOf("/"))}: the copy is staged there, then renamed into place; mount them together, then run again`] };
   return {
     ...emptyPlan(),
     actions: [
-      walked({ type: "copyTree", from, to: copy }, walk.source),
-      walked({ type: "checkCopy", from, to: copy, git }, walk.source),
-      walked({ type: "renamePath", from: copy, to }, walk.target),
+      // The staged copy is the user's own folder, or root's (LAY-D10): never walked; only the source and the final target are.
+      sourced({ type: "copyTree", from, to: staging }, walk.source),
+      sourced({ type: "checkCopy", from, to: staging, git }, walk.source),
+      walked({ type: "renamePath", from: staging, to }, walk.target),
     ],
     notes: [`${from} is left (another filesystem: copied, not moved): remove it yourself once you no longer need it`],
   };
@@ -79,17 +87,24 @@ export const moveDone = ({ to }, facts, recorded = []) =>
 
 /**
  * The spec's constraint: the copies to one filesystem need their files' size plus 10 % free there, counted together
- * (bytes: the blocks the files use; free: what non-root processes may use).
+ * (bytes: the blocks the files use; free: what non-root processes may use). Each entry: a move, its facts, its plan.
+ * @param {Array<{move: {from: string, to: string}, facts: any, plan: {actions: object[]}}>} entries
  */
-const spaceStops = (config, project, moves, plans, from) => {
-  const copies = projectMoves(config, project, from).filter((move, index) => plans[index].actions.some((action) => action.type === "copyTree"));
-  const byDevice = Map.groupBy(copies, (move) => moves[move.what].targetDev);
+export const copySpaceStops = (entries) => {
+  const copies = entries.filter((entry) => entry.plan.actions.some((action) => action.type === "copyTree"));
+  const byDevice = Map.groupBy(copies, (entry) => entry.facts.targetDev);
   return [...byDevice.values()].flatMap((group) => {
-    const needed = Math.ceil(group.reduce((sum, move) => sum + moves[move.what].source.bytes, 0) * 1.1);
-    const free = Math.min(...group.map((move) => moves[move.what].targetFree));
-    return free < needed ? [`${group.map((move) => move.to).join(" and ")}: ${free} bytes free on their filesystem, ${needed} needed to copy ${group.map((move) => move.from).join(" and ")} (their size plus 10 %): free some space, then run again`] : [];
+    const needed = Math.ceil(group.reduce((sum, entry) => sum + entry.facts.source.bytes, 0) * 1.1);
+    const free = Math.min(...group.map((entry) => entry.facts.targetFree));
+    return free < needed ? [`${group.map((entry) => entry.move.to).join(" and ")}: ${free} bytes free on their filesystem, ${needed} needed to copy ${group.map((entry) => entry.move.from).join(" and ")} (their size plus 10 %): free some space, then run again`] : [];
   });
 };
+
+/** LAY-D10: root's staging folder for the copies into exchange/: <root>/.nbs-move/. */
+export const stagingFolder = (config) => `${config.root}/.nbs-move`;
+
+/** LAY-D10: one move's staged copy, <root>/.nbs-move/<project>-<what>. */
+export const stagingPath = (config, project, what) => `${stagingFolder(config)}/${project}-${what}`;
 
 /**
  * WS-R10, LAY-R8: the moves' plan, a stop in either stopping both (pure); each action walks to its target from the new
@@ -97,8 +112,12 @@ const spaceStops = (config, project, moves, plans, from) => {
  * @param {string[]} [recorded] the targets the record lists as moved (LAY-D9)
  */
 export const planMoves = (config, project, moves, from, recorded = []) => {
-  const plans = projectMoves(config, project, from).map((move) => planTreeMove({ ...move, keep: KEEP[move.what] }, moves[move.what], { recorded, walk: { target: config.root, source: from } }));
-  const stops = [...plans.flatMap((plan) => plan.stops), ...(plans.some((plan) => plan.stops.length) ? [] : spaceStops(config, project, moves, plans, from))];
+  const list = projectMoves(config, project, from);
+  const plans = list.map((move) =>
+    planTreeMove({ ...move, keep: KEEP[move.what] }, moves[move.what], { recorded, walk: { target: config.root, source: from }, staging: stagingPath(config, project, move.what), asRoot: true }),
+  );
+  const entries = list.map((move, index) => ({ move, facts: moves[move.what], plan: plans[index] }));
+  const stops = [...plans.flatMap((plan) => plan.stops), ...(plans.some((plan) => plan.stops.length) ? [] : copySpaceStops(entries))];
   return stops.length ? { ...emptyPlan(), stops, notes: plans.flatMap((plan) => plan.notes) } : combinePlans(...plans);
 };
 
@@ -107,6 +126,17 @@ const vmStops = (project, state) => {
   if (state === null || state === "shut off") return [];
   if (state === "unknown") return [`VM ${vmName(project)}'s state can't be read (virsh domstate ${vmName(project)}): check libvirt, then run again`];
   return [`VM ${vmName(project)} is ${state}: shut it down (nbs stop ${project}), then run again`];
+};
+
+/** LAY-D10: root's staging folder: made (root's, 700) when missing; a link, not a folder, another's or open to others stops. */
+const planStaging = (path, observed) => {
+  if (!observed?.exists && !observed?.unreadable) return planPath({ path, kind: "dir", owner: "root", group: "root", mode: 0o700 }, { exists: false });
+  if (observed.unreadable) return { ...emptyPlan(), stops: [`${path} cannot be checked without root: run with sudo`] };
+  if (observed.kind === "symlink") return { ...emptyPlan(), stops: [`${path} is a link (never followed): remove it by hand (sudo rm ${path}), then run again`] };
+  if (observed.kind !== "dir") return { ...emptyPlan(), stops: [`${path} is not a folder: remove it by hand, then run again`] };
+  if (observed.owner !== "root") return { ...emptyPlan(), stops: [`${path} belongs to ${observed.owner}, not to root: the copies are staged in root's own folder; remove it by hand, then run again`] };
+  if (observed.mode & 0o077) return { ...emptyPlan(), stops: [`${path} is writable by others than root (or readable): fix it by hand (sudo chmod 700 ${path}), then run again`] };
+  return emptyPlan();
 };
 
 /**
@@ -162,9 +192,13 @@ export const planMoveProject = (config, project, facts) => {
   const recorded = record && record !== "unreadable" ? record.moved : [];
   const moves = planMoves(config, project, facts.moves, facts.from, recorded);
   if (moves.stops.length) return moves;
+  // LAY-D10: root's staging folder, when a copy is planned: root's own, 700, never another's or a link.
+  const copying = moves.actions.some((action) => action.type === "copyTree");
+  const staging = copying ? planStaging(stagingFolder(config), facts.paths[stagingFolder(config)]) : emptyPlan();
+  if (staging.stops.length) return staging;
   const drops = planDrops(config, paths, { owner: facts.paths[config.root], paths: facts.paths });
   const plan = combinePlans(workspace, exchange, drops);
-  return combinePlans({ ...plan, actions: plan.actions.map((action) => walkedBelow(action, paths.exchange, config.root)) }, moves);
+  return combinePlans({ ...plan, actions: plan.actions.map((action) => walkedBelow(action, paths.exchange, config.root)) }, staging, moves);
 };
 
 /**

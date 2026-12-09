@@ -3,8 +3,8 @@
 // CMD-D2), the report.
 import { HOURLY_TIMER } from "./hourly-units.mjs";
 import { INSTANCE_POOL, movedFromRecord, usesWorkspaces } from "./layout.mjs";
-import { NOT_SPLIT } from "./move-workspace-plan.mjs";
-import { fromStops } from "./moved-record.ts";
+import { NOT_SPLIT, projectMoves } from "./move-workspace-plan.mjs";
+import { fromStops, parseRecord, recordStops } from "./moved-record.ts";
 import { stepInvocation } from "./nbs-steps.mjs";
 import { vmName } from "./vm-content.mjs";
 
@@ -22,10 +22,25 @@ const lockStop = (pool, lock) => {
   return [`the pool ${pool} is locked by ${lock.what} (pid ${lock.pid}, since ${lock.started}): wait for it to end, then run again`];
 };
 
+/** The old copies --from must hold one of: each declared project's bare repo and archive. */
+export const oldCopies = (config, from) => config.projects.flatMap((project) => projectMoves(config, project.name, from).map((move) => move.from));
+
+/**
+ * Review of LAY-S5a (C-B1): --from as observed by the user: folder "dir", "missing", "other" or "unreadable"; found:
+ * one of oldCopies exists. A recorded move from it is a resume: its copies may be renamed away already.
+ */
+const oldLayoutStops = (config, from, observed, recorded) => {
+  if (observed?.folder === "missing") return [`--from ${from} doesn't exist: give the old layout's root (paths.root before the switch)`];
+  if (observed?.folder === "other") return [`--from ${from} is not a folder: give the old layout's root (paths.root before the switch)`];
+  if (observed?.folder === "unreadable") return [`--from ${from} can't be read as you: log in again if install-host has just added you to group factory, then run again`];
+  if (observed?.found || recorded) return [];
+  return [`--from ${from} holds no old layout of a declared project (${oldCopies(config, from).join(", ")}): check --from`];
+};
+
 /**
  * WS-R10, LAY-R8: what stops the move before any step (pure).
  * @param {object} config parsed config
- * @param {{from: string, uid: number, vmStates: Object<string, string|null>, hourlyActive: boolean|null, poolLock: object|null|"unknown"}} facts
+ * @param {{from: string, oldLayout: {folder: string, found: boolean}, record: string|null, uid: number, vmStates: Object<string, string|null>, hourlyActive: boolean|null, poolLock: object|null|"unknown"}} facts
  *   vmStates: each project's VM state, null without a VM, "unknown" unread; poolLock: its live holder, null, or unread
  *   (read from config.libvirtPool: the pool that holds the VMs, since a host whose VMs must move waits for WS-S5c)
  */
@@ -34,6 +49,13 @@ export const migrationStops = (config, facts) => {
   if (facts.uid === 0) return ["migrate-layout runs as you, not as root: run it without sudo (it runs the steps that need root through sudo itself)"];
   const wrongFrom = fromStops(config, facts.from);
   if (wrongFrom.length) return wrongFrom;
+  // Review of LAY-S5a (S2): the record read before the timer is held: another root's, or unreadable, stops here.
+  const record = parseRecord(facts.record);
+  const recorded = recordStops(record, facts.from, movedFromRecord(config));
+  if (recorded.length) return recorded;
+  // Review of LAY-S5a (C-B1): --from must hold a declared project's old copy, unless the record names it (a resume).
+  const oldLayout = oldLayoutStops(config, facts.from, facts.oldLayout, record !== null);
+  if (oldLayout.length) return oldLayout;
   // WS-D14, LAY-D5: moving the VM files into vms/ (the instance pool) is LAY-S5b; until then the VMs stay in the pool the host names.
   if (config.libvirtPool === INSTANCE_POOL) return [`the VM files' move into vms/ (the instance pool ${INSTANCE_POOL}) is not built yet (LAY-S5b): until then the move runs only on a host whose host file names its pool (libvirt.pool)`];
   return [
@@ -79,7 +101,11 @@ export const migrationSteps = (config, { timerActive, from, ...context }) => {
     ...config.projects.map((project) => check(CHECK, () => step("move-workspace", [project.name, ...fromArgs]))),
     named(RECORD, step("move-user-state", [...fromArgs, "--record-only"])),
     step("move-user-state", fromArgs),
-    ...config.projects.flatMap((project) => [step("move-workspace", [project.name, ...fromArgs]), named(recordMovesOf(project.name), step("move-user-state", [...fromArgs, "--record-moved", project.name]))]),
+    // Review of LAY-S5a (S1): a dry run has no record to append to: the records are skipped, as the checks are.
+    ...config.projects.flatMap((project) => [
+      step("move-workspace", [project.name, ...fromArgs]),
+      context.dryRun ? { name: recordMovesOf(project.name), skip: "a dry run records nothing (the record step's own dry run above says what it would)" } : named(recordMovesOf(project.name), step("move-user-state", [...fromArgs, "--record-moved", project.name])),
+    ]),
     step("install-host"),
     step("rewrite-gate-keys", fromArgs),
   ];

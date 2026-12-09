@@ -8,7 +8,7 @@
 //
 // Usage: node ops/migrate-layout.mjs --from <old root> [--host <name>] [--dry-run]
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -16,9 +16,10 @@ import { parsePoolPath } from "./lib/base-image-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { SECURE_PATH } from "./lib/host.mjs";
 import { HOURLY_SERVICE, HOURLY_TIMER } from "./lib/hourly-units.mjs";
-import { LIBVIRT_URI, NODE_BIN } from "./lib/layout.mjs";
+import { LIBVIRT_URI, NODE_BIN, movedFromRecord, usesWorkspaces } from "./lib/layout.mjs";
 import { domainState } from "./lib/libvirt.mjs";
-import { migrationReport, migrationSteps, migrationStops } from "./lib/migrate-plan.mjs";
+import { migrationReport, migrationSteps, migrationStops, oldCopies } from "./lib/migrate-plan.mjs";
+import { readRecordText } from "./lib/moved-record-io.ts";
 import { shellLine } from "./lib/nbs-steps.mjs";
 import { runSteps } from "./lib/nbs-run.mjs";
 import { lockHolder, POOL_LOCK } from "./lib/pool-lock.mjs";
@@ -66,6 +67,20 @@ const poolLock = (pool) => {
   return lockHolder(text, { bootId: bootId(), startTimeOf });
 };
 
+/** Review of LAY-S5a (C-B1): --from as you see it: the folder's kind, and whether a declared project's old copy is there. */
+const observeOldLayout = (config, from) => {
+  const kind = (path) => {
+    try {
+      return lstatSync(path).isDirectory() ? "dir" : "other";
+    } catch (error) {
+      return error.code === "ENOENT" || error.code === "ENOTDIR" ? "missing" : "unreadable";
+    }
+  };
+  if (!from || !usesWorkspaces(config)) return { folder: "dir", found: false };
+  const folder = kind(from);
+  return { folder, found: folder === "dir" && oldCopies(config, from).some((path) => kind(path) !== "missing") };
+};
+
 const timerActive = () => spawnSync("systemctl", ["is-active", "--quiet", HOURLY_TIMER], { env: ENV }).status === 0;
 
 const main = async () => {
@@ -81,7 +96,7 @@ const main = async () => {
     return 1;
   }
   const { config } = loaded;
-  const facts = { from: commandLine.from, uid: process.getuid(), vmStates: Object.fromEntries(config.projects.map((project) => [project.name, vmState(project.name)])), hourlyActive: hourlyActive(), poolLock: poolLock(config.libvirtPool) };
+  const facts = { from: commandLine.from, oldLayout: observeOldLayout(config, commandLine.from), record: usesWorkspaces(config) ? readRecordText(movedFromRecord(config)) : null, uid: process.getuid(), vmStates: Object.fromEntries(config.projects.map((project) => [project.name, vmState(project.name)])), hourlyActive: hourlyActive(), poolLock: poolLock(config.libvirtPool) };
   const stops = migrationStops(config, facts);
   console.log(`migrate-layout: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`);
   if (stops.length) {

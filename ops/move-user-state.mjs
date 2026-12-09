@@ -4,6 +4,8 @@
 // the old root (--from) and each finished move (spec docs/specs/LAY-layout.md, LAY-R6, LAY-R8, LAY-S5a, LAY-D8, D9). Run
 // as you, by migrate-layout: --record-only first (the record before any move), then the move, then --record-moved
 // <project> after each project's move-workspace. Safe to run again.
+// --record-only and --record-moved are migrate-layout's own steps: --record-moved records only the moves it sees done
+// (the target there, its source gone or matching it), never every target of the project.
 //
 // Usage: node ops/move-user-state.mjs --from <old root> [--record-only | --record-moved <project>] [--host <name>] [--dry-run]
 import { homedir, hostname } from "node:os";
@@ -11,14 +13,18 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { findProject } from "./lib/add-project-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
-import { movedFromRecord } from "./lib/layout.mjs";
+import { movedFromRecord, usesWorkspaces } from "./lib/layout.mjs";
 import { readRecordText } from "./lib/moved-record-io.ts";
-import { projectMoves } from "./lib/move-workspace-plan.mjs";
+import { observeMove } from "./lib/move-workspace-io.mjs";
+import { NOT_SPLIT, projectMoves } from "./lib/move-workspace-plan.mjs";
 import { describeAction, formatPlan } from "./lib/plan.mjs";
 import { applyUserStateAction, observeUserState } from "./lib/user-state-move-io.ts";
-import { planRecordMoved, planUserStateMoves } from "./lib/user-state-move.ts";
+import { planRecordMoved, planUserStateMoves, provenTargets } from "./lib/user-state-move.ts";
 
-const USAGE = "Usage: node ops/move-user-state.mjs --from <old root> [--record-only | --record-moved <project>] [--host <name>] [--dry-run]";
+const USAGE = [
+  "Usage: node ops/move-user-state.mjs --from <old root> [--record-only | --record-moved <project>] [--host <name>] [--dry-run]",
+  "  --record-only and --record-moved are migrate-layout's own steps (--record-moved records only the moves seen done).",
+].join("\n");
 
 const parseCommandLine = (args) => {
   try {
@@ -51,6 +57,11 @@ const main = async () => {
     return 1;
   }
   const { config } = loaded;
+  // Review of LAY-S5a (m1): nothing to observe on the old layout.
+  if (!usesWorkspaces(config)) {
+    console.error(NOT_SPLIT);
+    return 1;
+  }
   const title = `move-user-state${commandLine.recordMoved ? ` --record-moved ${commandLine.recordMoved}` : commandLine.recordOnly ? " --record-only" : ""}: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`;
   let plan;
   if (commandLine.recordMoved !== undefined) {
@@ -59,8 +70,11 @@ const main = async () => {
       console.log(formatPlan(title, found.plan));
       return 1;
     }
-    const targets = commandLine.from ? projectMoves(config, found.project.name, commandLine.from).map((move) => move.to) : [];
-    plan = planRecordMoved(config, commandLine.from, readRecordText(movedFromRecord(config)), targets);
+    // Review of LAY-S5a (C-B1): only the moves seen done, as you see them (the trees compared; git fsck is
+    // move-workspace's, as factory, at the copy's check).
+    const moves = commandLine.from ? projectMoves(config, found.project.name, commandLine.from) : [];
+    const observed = Object.fromEntries(moves.map((move) => [move.what, observeMove(move, { fsck: () => undefined })]));
+    plan = planRecordMoved(config, commandLine.from, readRecordText(movedFromRecord(config)), provenTargets(moves, observed));
   } else {
     plan = planUserStateMoves(config, process.env, homedir(), observeUserState(config, process.env, homedir(), commandLine.from), { recordOnly: commandLine.recordOnly });
   }

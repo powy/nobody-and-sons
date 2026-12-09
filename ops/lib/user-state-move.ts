@@ -2,7 +2,7 @@
 // LAY-R6, LAY-R8, LAY-S5a), and of the move's record (LAY-D8, D9): the old root and each finished move's target,
 // written by the user (ops/move-user-state.mjs, run by migrate-layout).
 import { instanceFolder, movedFromRecord, userStatePaths } from "./layout.mjs";
-import { moveDone, NOT_SPLIT, planTreeMove } from "./move-workspace-plan.mjs";
+import { copySpaceStops, moveDone, NOT_SPLIT, planTreeMove } from "./move-workspace-plan.mjs";
 import { fromStops, parseRecord, recordStops, recordText, withMoved } from "./moved-record.ts";
 import type { MoveRecord } from "./moved-record.ts";
 
@@ -27,6 +27,19 @@ export const userStateMoves = (config: Config, env: Env, home: string): Array<{ 
   const neu = userStatePaths(config, env, home) as Record<string, string>;
   return WHAT.map((what) => ({ what, from: old[what], to: neu[what] }));
 };
+
+/** LAY-R8 (review of LAY-S5a, m3): provision-vm's fact: the old root the record names, null without one, "unreadable". */
+export const movedFromFact = (text: string | null | undefined): string | null | "unreadable" => {
+  const record = parseRecord(text);
+  return record === null || record === "unreadable" ? record : record.from;
+};
+
+/**
+ * LAY-D9 (review of LAY-S5a, C-B1): the targets proven moved: there, and their source gone (renamed) or matching
+ * (copied); never a target whose source never existed, or one that doesn't match.
+ */
+export const provenTargets = (moves: Array<{ what: string; to: string }>, observed: Record<string, MoveFacts>): string[] =>
+  moves.filter((move) => observed[move.what] && moveDone(move, observed[move.what])).map((move) => move.to);
 
 /** LAY-D8: the old root the record names, or null when missing or not a record. */
 export const parseMovedFrom = (text: string | null | undefined): string | null => {
@@ -74,7 +87,9 @@ export const planUserStateMoves = (
   const moves = userStateMoves(config, env, home);
   const observed = (what: string): MoveFacts => facts.moves?.[what] ?? { source: { exists: false }, target: { exists: false } };
   const plans = moves.map((move) => planTreeMove({ ...move, git: false, keep: null }, observed(move.what), { recorded: current.moved }) as Plan);
-  const moveStops = plans.flatMap((plan) => plan.stops);
+  // Review of LAY-S5a (S3): the copies need their size plus 10 % free on the target's filesystem, counted together.
+  const planStops = plans.flatMap((plan) => plan.stops);
+  const moveStops = planStops.length ? planStops : copySpaceStops(moves.map((move, index) => ({ move, facts: observed(move.what), plan: plans[index] })));
   if (moveStops.length) return { ...empty(), stops: moveStops, notes: plans.flatMap((plan) => plan.notes) };
   const moving = moves.filter((_, index) => plans[index].actions.length);
   const finished = moves.filter((move) => moving.includes(move) || moveDone(move, observed(move.what), current.moved)).map((move) => move.to);
