@@ -245,7 +245,8 @@ test("LAY-R3, R8: every step below factory's exchange/shop/ walks there from the
     const below = plan.actions.filter((action) => (action.to ?? action.path)?.startsWith(`${ex}/`) && !action.type.endsWith("AsFactory"));
     assert.ok(below.length >= 2);
     for (const action of below) assert.equal(action.walkFrom, "/home/me/work", `${action.type} ${action.to ?? action.path}`);
-    for (const action of moveActions(plan)) assert.equal(action.sourceWalkFrom, action.from.startsWith("/srv/nbs/") ? "/srv/nbs" : "/home/me/work", `${action.type} ${action.from}`);
+    // fsckCopy has no source: factory's own process, by the real path (re-review of LAY-S5a, 1).
+    for (const action of moveActions(plan).filter((action) => action.type !== "fsckCopy")) assert.equal(action.sourceWalkFrom, action.from.startsWith("/srv/nbs/") ? "/srv/nbs" : "/home/me/work", `${action.type} ${action.from}`);
     assert.equal(plan.actions.find((action) => action.path === ws)?.walkFrom, undefined, "the user's workspace: no walk");
   }
 });
