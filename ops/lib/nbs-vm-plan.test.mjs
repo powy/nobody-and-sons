@@ -103,7 +103,8 @@ test("CMD-R7: the director starts in its tmux session, as nbs-director does, det
   assert.match(start.script, /tmux new-session -d -s director-shop/);
   // In the checkout, as nbs-director opens it (-c, or a cd before it).
   assert.match(start.script, /(-c|cd) ~\/shop\b/);
-  assert.match(start.script, /claude '\/loop \/director'/);
+  // AGC-R9: with the director's flags read from the VM's settings.json in between.
+  assert.match(start.script, /claude \S+ '\/loop \/director'/);
 });
 
 test("CMD-R7: a director already running is left as it is", () => {

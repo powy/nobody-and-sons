@@ -167,18 +167,30 @@ export const planStartVm = (project, vm) => {
 };
 
 // VM-D8: the same session as nbs-director, typed into an interactive shell so the dotfiles put claude on the PATH.
+/**
+ * AGC-R9: `f` set to the director's claude flags from the VM's settings.json (invalid settings: the reason, and the
+ * start stops before the session is made). An older VM without the helper (its image predates AGC-S5): no flags, said.
+ */
+const DIRECTOR_FLAGS = "~/.claude/skills/director/director-flags.mjs";
+const OLDER_VM_NOTE = "no director-flags.mjs in this VM (its image predates AGC-S5): the account's model and effort; settings.json's directorModel, directorEffort, taskModel and taskEffort need a newer image (this VM's loop refuses them as unknown keys)";
+/** AGC-R9: the loop service reads settings.json itself; checked here too, so an invalid file is said at start, not only in the journal. */
+const directorSettingsCheck = (project) =>
+  `if [ -f ${DIRECTOR_FLAGS} ]; then "\${NBS_NODE:-/opt/nbs/node/bin/node}" ${DIRECTOR_FLAGS} ${project} >/dev/null || exit 1; else echo "${OLDER_VM_NOTE}"; fi`;
+const directorFlagsScript = (project) =>
+  `if [ -f ${DIRECTOR_FLAGS} ]; then f=$("\${NBS_NODE:-/opt/nbs/node/bin/node}" ${DIRECTOR_FLAGS} ${project}) || exit 1; else f=; echo "${OLDER_VM_NOTE}"; fi`;
+
 // CMD-R12: a stop request or answer left by a clean stop cut off midway would stop the new director at once: removed.
 // CMD-R15: with the loop service, its unit enabled (it runs until stopped, across reboots of the VM) and started.
 const startDirectorAction = (project, vm) => {
   const session = directorSession(project.name);
   const { request, answer } = stopFiles(project.name);
   if (vm.service) {
-    return { type: "startDirector", name: vmName(project.name), service: true, script: `rm -f ${request} ${answer} && ${USER_BUS} && systemctl --user enable --now ${directorUnit(project.name)}` };
+    return { type: "startDirector", name: vmName(project.name), service: true, script: `rm -f ${request} ${answer} && ${directorSettingsCheck(project.name)} && ${USER_BUS} && systemctl --user enable --now ${directorUnit(project.name)}` };
   }
   return {
     type: "startDirector",
     name: vmName(project.name),
-    script: `rm -f ${request} ${answer} && tmux new-session -d -s ${session} -c ~/${project.name} && tmux send-keys -t ${paneOf(session)} "claude '/loop /director'" Enter`,
+    script: `rm -f ${request} ${answer} && ${directorFlagsScript(project.name)} && tmux new-session -d -s ${session} -c ~/${project.name} && tmux send-keys -t ${paneOf(session)} "claude $f '/loop /director'" Enter`,
   };
 };
 
