@@ -2,7 +2,7 @@
 // planVmFilesMove and planDropPoolKey need, and their actions. libvirt is reached through one function (virsh), so the
 // tests give a stub; qemu-img is run for real.
 import { execFileSync, spawnSync } from "node:child_process";
-import { closeSync, constants, fchmodSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { parsePoolPath } from "./base-image-plan.mjs";
@@ -10,7 +10,7 @@ import { applyAction, observePath, readAccounts, SECURE_PATH, walkTo } from "./h
 import { INSTANCE_POOL, LIBVIRT_URI, vmName } from "./layout.mjs";
 import { lockHolder, POOL_LOCK, releasePoolLock, takePoolLock } from "./pool-lock.mjs";
 import { bootId, startTimeOf } from "./proc.mjs";
-import { fromPoolStops, planVmFilesMove, vmFilesToMove, vmsFolder } from "./vm-files-move.ts";
+import { domainUsesFolder, fromPoolStops, parseVolList, planVmFilesMove, vmFilesToMove, vmsFolder } from "./vm-files-move.ts";
 
 type Config = { hostName?: string; root: string; layout?: string; libvirtPool: string; projects: Array<{ name: string }> };
 type Action = Record<string, unknown>;
@@ -47,6 +47,31 @@ export const systemVirsh: Virsh = (args, input) => {
 const errorText = (error: unknown) => String((error as { stderr?: unknown }).stderr ?? "").trim() || (error as Error).message;
 const firstLine = (error: unknown) => errorText(error).split("\n").filter(Boolean).at(-1) ?? "failed";
 const NOT_FOUND = /storage pool not found|no storage pool with matching name/i;
+const NOT_ACTIVE = /is not active/i;
+const IMAGE_LABEL = "virt_image_t";
+
+/**
+ * Review of LAY-S5b, R-S2: a file opened through its walk (never a link on the way, nor at its end) and given to a
+ * tool as its fd 3 (/proc/self/fd/3): the tool works on that file, whatever its path names by then.
+ */
+const throughOpenFile = <T>(walkFrom: string, path: string, body: (fd: number) => T): T => {
+  const walked = walkTo(walkFrom, path);
+  let fd: number | undefined;
+  try {
+    try {
+      fd = openSync(walked.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    } catch {
+      throw new Error(`${path} is a link or not a file: never followed`);
+    }
+    if (!fstatSync(fd).isFile()) throw new Error(`${path} is a link or not a file: never followed`);
+    return body(fd);
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+    closeSync(walked.descriptor);
+  }
+};
+const AS_FD = "/proc/self/fd/3";
+const qemuImg = (args: string[], fd: number) => execFileSync("qemu-img", args, { encoding: "utf8", env: ENV, stdio: ["ignore", "pipe", "pipe", fd], timeout: TOOL_TIMEOUT_MS });
 
 /** A pool's folder: {folder}, {missing}, or {error}. */
 const poolFolderOf = (virsh: Virsh, pool: string): { folder: string } | { missing: true } | { error: string } => {
@@ -68,11 +93,13 @@ const kindOf = (path: string): { kind: string; dev?: number } => {
   }
 };
 
-/** A disk's backing path as written in its header (never opened: the file may have moved already). */
-const diskBacking = (path: string): { backing: string | null } | { error: string } => {
+/**
+ * A disk's backing path as written in its header (the backing file never opened: it may have moved already), read
+ * through the disk's walk (R-S2). A relative backing path stays as written: the plan reads it from the disk's folder.
+ */
+const diskBacking = (walkFrom: string, path: string): { backing: string | null } | { error: string } => {
   try {
-    if (!lstatSync(path).isFile()) return { error: "a link or not a file" };
-    const info = JSON.parse(execFileSync("qemu-img", ["info", "-U", "--output=json", path], { encoding: "utf8", env: ENV, stdio: ["ignore", "pipe", "pipe"], timeout: TOOL_TIMEOUT_MS }));
+    const info = JSON.parse(throughOpenFile(walkFrom, path, (fd) => qemuImg(["info", "-U", "--output=json", AS_FD], fd)));
     return { backing: info["backing-filename"] ?? null };
   } catch (error) {
     return { error: firstLine(error) };
@@ -91,16 +118,29 @@ const lockIn = (folder: string) => {
   return lockHolder(text, { bootId: bootId(), startTimeOf });
 };
 
-const selinuxOf = (vms: string) => {
+/** SELinux: whether it enforces, vms/'s type, and the entries of vms/ with another type (review of LAY-S5b, R-S1). */
+const selinuxOf = (vms: string, entries: string[]) => {
   let enforcing = false;
   try {
     enforcing = readFileSync("/sys/fs/selinux/enforce", "utf8").trim() === "1";
   } catch {
     enforcing = false;
   }
-  if (!enforcing) return { enforcing, vmsType: null };
-  const label = spawnSync("stat", ["-c", "%C", "--", vms], { encoding: "utf8", env: ENV });
-  return { enforcing, vmsType: label.status === 0 ? (label.stdout.trim().split(":")[2] ?? null) : null };
+  if (!enforcing) return { enforcing, vmsType: null, mislabelled: [] };
+  const typeOf = (line: string) => line.trim().split(":")[2] ?? null;
+  const label = spawnSync("stat", ["-c", "%C", "--", vms, ...entries.map((name) => join(vms, name))], { encoding: "utf8", env: ENV });
+  const lines = label.status === 0 ? label.stdout.split("\n").filter(Boolean) : [];
+  const types = lines.length === entries.length + 1 ? lines.map(typeOf) : [null, ...entries.map(() => null)];
+  return { enforcing, vmsType: types[0], mislabelled: entries.filter((_, index) => types[index + 1] !== IMAGE_LABEL) };
+};
+
+/** libvirt's list of a pool's volumes (as of its last refresh): {names}, {inactive}, or {error}. */
+const volumesOf = (virsh: Virsh, pool: string, folder: string): { names: string[] } | { inactive: true } | { error: string } => {
+  try {
+    return { names: parseVolList(virsh(["vol-list", pool]), folder) };
+  } catch (error) {
+    return NOT_ACTIVE.test(errorText(error)) ? { inactive: true } : { error: firstLine(error) };
+  }
 };
 
 const listDomains = (virsh: Virsh) => virsh(["list", "--all", "--name"]).split("\n").map((line) => line.trim()).filter(Boolean);
@@ -116,14 +156,25 @@ export const observeVmFilesMove = (config: Config, fromPool: string, { virsh = s
   const nbsPool = "folder" in nbs ? { defined: true, folder: nbs.folder } : "missing" in nbs ? { defined: false } : { defined: true, folder: null, error: nbs.error };
   if (!("folder" in oldPool)) return { fromPool, oldPool };
   const old = oldPool.folder;
-  const oldFolder = kindOf(old);
+  // Review of LAY-S5b, m1: the old folder reached through its walk from /: a link on the way is never followed.
+  let oldWalk: { descriptor: number; path: string } | null = null;
+  try {
+    oldWalk = walkTo("/", old);
+  } catch {
+    oldWalk = null;
+  }
+  try {
+  const oldFolder = oldWalk ? kindOf(oldWalk.path) : { kind: "link" };
   const seen = observePath(vms, accounts);
   const vmsKind = kindOf(vms);
   const vmsFacts = vmsKind.kind === "dir" ? { kind: "dir", owner: seen.owner, group: seen.group, mode: seen.mode, dev: vmsKind.dev } : { kind: vmsKind.kind };
   const entries = (folder: string, kind: string) => (kind === "dir" ? readdirSync(folder).sort() : []);
-  const oldEntries = entries(old, oldFolder.kind);
+  const oldEntries = oldWalk ? entries(oldWalk.path, oldFolder.kind) : [];
   const newEntries = entries(vms, vmsKind.kind);
-  const disks = Object.fromEntries([...oldEntries.map((name) => join(old, name)), ...newEntries.map((name) => join(vms, name))].filter((path) => path.endsWith(".qcow2")).map((path) => [path, diskBacking(path)]));
+  const disks = Object.fromEntries([
+    ...oldEntries.filter((name) => name.endsWith(".qcow2")).map((name) => [join(old, name), diskBacking("/", join(old, name))]),
+    ...newEntries.filter((name) => name.endsWith(".qcow2")).map((name) => [join(vms, name), diskBacking(config.root, join(vms, name))]),
+  ]);
   const declared = new Set(config.projects.map((project) => vmName(project.name)));
   let names: string[] = [];
   let listError: string | null = null;
@@ -134,6 +185,8 @@ export const observeVmFilesMove = (config: Config, fromPool: string, { virsh = s
   }
   const domainFacts = (name: string) => {
     try {
+      // Without --security-info: a graphics password would be left out, and lost by the define. The factory's VMs have
+      // none (create-vm sets no passwd); a declared VM given one by hand loses it (review of LAY-S5b, C).
       const xml = virsh(["dumpxml", "--inactive", name]);
       if (!declared.has(name)) return { xml, managedSave: false, snapshots: 0 };
       const managedSave = /^Managed save:\s+yes$/m.test(virsh(["dominfo", name]));
@@ -163,7 +216,8 @@ export const observeVmFilesMove = (config: Config, fromPool: string, { virsh = s
     vms: vmsFacts,
     rootDev: kindOf(config.root).dev,
     nbsPool,
-    selinux: selinuxOf(vms),
+    selinux: selinuxOf(vms, vmsKind.kind === "dir" ? newEntries : []),
+    oldVolumes: volumesOf(virsh, fromPool, old),
     oldEntries,
     newEntries,
     disks,
@@ -171,6 +225,9 @@ export const observeVmFilesMove = (config: Config, fromPool: string, { virsh = s
     vmStates,
     poolLocks: heldLocks ? { old: null, nbs: null } : { old: oldFolder.kind === "dir" ? lockIn(old) : null, nbs: nbsPool.defined && nbsPool.folder ? lockIn(nbsPool.folder) : null },
   };
+  } finally {
+    if (oldWalk) closeSync(oldWalk.descriptor);
+  }
 };
 
 const isLinkOrNotFile = (path: string) => {
@@ -217,7 +274,10 @@ export const applyVmFilesAction = async (action: Action, options: { virsh?: unkn
   switch (action.type) {
     case "moveVmFile":
       return throughWalks(action, ({ from, to }) => {
-        // rename(2) replaces a file silently: the target must still be missing; the source never a link.
+        // rename(2) replaces a file silently: the target must still be missing; the source never a link. Between this
+        // check and the rename, a member of libvirt (vms/ is root:libvirt 2775) could make the target: rename(2) would
+        // replace it (never follow it); Node has no renameat2(RENAME_NOREPLACE). The pools' locks keep the factory's own
+        // writers out (review of LAY-S5b, m4).
         if (exists(to)) throw new Error(`${action.to} appeared since the plan: nothing moved, run again`);
         if (!exists(from)) throw new Error(`${action.from} is gone since the plan: nothing moved, run again`);
         if (lstatSync(from).isSymbolicLink()) throw new Error(`${action.from} is a link since the plan: nothing moved`);
@@ -229,34 +289,32 @@ export const applyVmFilesAction = async (action: Action, options: { virsh?: unkn
         }
       });
     case "rebaseDisk": {
-      const disk = action.disk as string;
-      if (isLinkOrNotFile(disk)) throw new Error(`${disk} is a link or not a file: never followed`);
-      // -u: the header only (the backing file's content is the same, only its path changed).
-      execFileSync("qemu-img", ["rebase", "-u", "-f", "qcow2", "-b", action.backing as string, "-F", action.format as string, disk], { env: ENV, stdio: ["ignore", "pipe", "pipe"], timeout: TOOL_TIMEOUT_MS });
+      // -u: the header only (the backing file's content is the same, only its path changed). The disk given as the
+      // file its walk opened (R-S2).
+      throughOpenFile((action.walkFrom as string | undefined) ?? "/", action.disk as string, (fd) => qemuImg(["rebase", "-u", "-f", "qcow2", "-b", action.backing as string, "-F", action.format as string, AS_FD], fd));
       return;
     }
+    case "refreshPool":
+      // R-S4: libvirt's list of the old pool's volumes, read by the drop step as the user.
+      virsh(["pool-refresh", action.pool as string]);
+      return;
     case "defineDomain": {
       for (const file of action.files as string[]) if (isLinkOrNotFile(file)) throw new Error(`${file} is a link or not a file: the definition isn't given to libvirt`);
       virsh(["define", "/dev/stdin"], action.xml as string);
       return;
     }
     case "labelTree": {
+      // R-S1: vms/ checked through its walk (a folder, never a link), then restorecon by its real path: restorecon
+      // doesn't follow a final link, so a /proc/self/fd path would be skipped. vms/ itself can't be replaced by a
+      // member of libvirt: its parent, the root, is the user's.
       const walked = walkTo(action.walkFrom as string, action.path as string);
-      let folder: number | undefined;
       try {
-        // vms/ itself opened without following a link: restorecon gets that folder, never where a link points.
-        try {
-          folder = openSync(walked.path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
-        } catch {
-          throw new Error(`${action.path} is a link or not a folder: never followed`);
-        }
-        // The child gets the folder as its fd 3 (it can't use this process's descriptors).
-        const result = spawnSync("restorecon", ["-R", "/proc/self/fd/3"], { encoding: "utf8", env: ENV, stdio: ["ignore", "pipe", "pipe", folder] });
-        if (result.status !== 0) throw new Error(`restorecon -R ${action.path} failed: ${(result.stderr || result.error?.message || "").trim()}`);
+        if (kindOf(walked.path).kind !== "dir") throw new Error(`${action.path} is a link or not a folder: never followed`);
       } finally {
-        if (folder !== undefined) closeSync(folder);
         closeSync(walked.descriptor);
       }
+      const result = spawnSync("restorecon", ["-R", action.path as string], { encoding: "utf8", env: ENV });
+      if (result.status !== 0) throw new Error(`restorecon -R ${action.path} failed: ${(result.stderr || result.error?.message || "").trim()}`);
       return;
     }
     default:
@@ -277,6 +335,8 @@ export const describeVmFilesAction = (action: Action): string => {
       return `virsh define ${action.name}, its files at their new paths (${(action.files as string[]).join(", ")})`;
     case "labelTree":
       return `restorecon -R ${action.path} (SELinux: a renamed file keeps its old label)`;
+    case "refreshPool":
+      return `refresh libvirt pool ${action.pool} (its list of volumes, read by the drop step)`;
     case "replaceHostFile":
       return `remove libvirt.pool from ${action.path} (the old file kept as ${action.backup})`;
     default:
@@ -297,7 +357,15 @@ export const moveVmFiles = async (
   const early = fromPoolStops(config, fromPool);
   if (early.length) return { ok: false, error: early.join("\n") };
   if (dryRun) {
-    const plan = planVmFilesMove(config, observeVmFilesMove(config, fromPool, { virsh, accounts }));
+    let observed: Record<string, unknown>;
+    try {
+      observed = observeVmFilesMove(config, fromPool, { virsh, accounts });
+    } catch (error) {
+      // Review of LAY-S5b (C): a dry run as you, the pool's folder root's (711): said, never a crash.
+      const stop = `the pool ${fromPool}'s files can't be read as you (${firstLine(error)}): run it through sudo to see the whole plan`;
+      return { ok: false, plan: { stops: [stop], actions: [], notes: [] }, error: stop };
+    }
+    const plan = planVmFilesMove(config, observed);
     return { ok: plan.stops.length === 0, plan, error: plan.stops.join("\n") };
   }
   const old = poolFolderOf(virsh, fromPool);
@@ -348,14 +416,27 @@ export const observeDropPoolKey = (config: Config, fromPool: string, path: strin
     if ("error" in old) throw new Error(old.error);
     if ("missing" in old) remaining = { files: [], domains: [] };
     else {
-      const files = vmFilesToMove(config, readdirSync(old.folder)).sort().map((name) => join(old.folder, name));
+      // Review of LAY-S5b, R-S4: the folder may be root's (Ubuntu's /var/lib/libvirt/images is 711): its files listed
+      // through libvirt (the root step refreshed the list); only a pool not started is read from its folder.
+      const listed = volumesOf(virsh, fromPool, old.folder);
+      let names: string[];
+      if ("names" in listed) names = listed.names;
+      else if ("inactive" in listed) {
+        try {
+          names = readdirSync(old.folder);
+        } catch (error) {
+          throw new Error(`the pool ${fromPool} isn't active and its folder ${old.folder} can't be read as you (${(error as NodeJS.ErrnoException).code ?? "failed"}): start it (sudo virsh pool-start ${fromPool}), then run again`);
+        }
+      } else throw new Error(listed.error);
+      const files = vmFilesToMove(config, names).sort().map((name) => join(old.folder, name));
       const declared = config.projects.map((project) => vmName(project.name));
-      const names = listDomains(virsh).filter((name) => declared.includes(name));
-      const domains = names.filter((name) => virsh(["dumpxml", "--inactive", name]).includes(`${old.folder}/`));
+      const domainNames = listDomains(virsh).filter((name) => declared.includes(name));
+      const vms = vmsFolder(config);
+      const domains = domainNames.filter((name) => domainUsesFolder(virsh(["dumpxml", "--inactive", name]), old.folder, vms));
       remaining = { files, domains };
     }
   } catch (error) {
-    remaining = { error: firstLine(error) };
+    remaining = { error: (error as { stderr?: unknown }).stderr ? firstLine(error) : (error as Error).message };
   }
   return { fromPool, hostFile, backup, remaining };
 };
@@ -371,13 +452,37 @@ export const applyHostFileAction = async (action: Action): Promise<void> => {
   writeWhole(path, action.text as string, action.mode as number);
 };
 
+const alive = (pid: number) => {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+};
+
+/** Review of LAY-S5b (C): a temporary file of a writer that died is removed; one of a live writer stops this one. */
+const clearStaleTemporaries = (path: string) => {
+  const prefix = `.${basename(path)}.nbs-write-`;
+  for (const name of readdirSync(dirname(path))) {
+    if (!name.startsWith(prefix) || !name.endsWith(".tmp")) continue;
+    const digits = name.slice(prefix.length, -".tmp".length);
+    if (!/^\d+$/.test(digits) || Number(digits) === process.pid) continue;
+    if (alive(Number(digits))) throw new Error(`${join(dirname(path), name)}: another run (pid ${digits}) is writing ${path}: wait for it to end, then run again`);
+    rmSync(join(dirname(path), name), { force: true });
+  }
+};
+
 const writeWhole = (path: string, text: string, mode: number) => {
+  clearStaleTemporaries(path);
   const temporary = join(dirname(path), `.${basename(path)}.nbs-write-${process.pid}.tmp`);
   rmSync(temporary, { force: true });
   const descriptor = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
   try {
     writeFileSync(descriptor, text);
     fchmodSync(descriptor, mode);
+    // On disk before the rename: a crash leaves the old file or the new one whole, never an empty one.
+    fsyncSync(descriptor);
   } finally {
     closeSync(descriptor);
   }

@@ -46,7 +46,7 @@ const dropPoolKey = async (config, commandLine, title) => {
     return 1;
   }
   const path = `${configDir}hosts/${config.hostName}.json`;
-  const plan = planDropPoolKey(config, observeDropPoolKey(config, commandLine.fromPool, path));
+  const plan = planDropPoolKey(config, observeDropPoolKey(config, commandLine.fromPool, path), { dryRun: commandLine.dryRun });
   console.log(formatVmFilesPlan(title, plan));
   if (plan.stops.length) return 1;
   if (commandLine.dryRun) return 0;

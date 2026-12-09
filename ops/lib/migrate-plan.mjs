@@ -140,7 +140,7 @@ const vmFilesReport = (config, { ok, failed, from, fromPool }) => {
     ...([MOVE_VMS, DROP_KEY, "install-host"].includes(failed) ? [`Keep the VMs stopped until install-host has run: run migrate-layout --from ${from} --from-pool ${fromPool} again`] : []),
     ...(ok
       ? [
-          `libvirt.pool was removed from ${hostFile} (the old file kept as ${hostFile}.before-lay-s5b): commit it in the factory's checkout`,
+          `libvirt.pool was removed from ${hostFile}: commit that file in the factory's checkout (git add ${hostFile}); leave ${hostFile}.before-lay-s5b, the old file kept beside it, out of the commit`,
           `The pool ${fromPool} is left defined, with what in its folder isn't the factory's: remove it yourself once nothing uses it (virsh pool-undefine ${fromPool})`,
           ...config.projects.map((project) => `Start ${project.name}'s VM with node ops/create-vm.mjs ${project.name}: it rewrites ~/.ssh/config.d/nbs-${project.name} with the known_hosts file's new path`),
         ]
