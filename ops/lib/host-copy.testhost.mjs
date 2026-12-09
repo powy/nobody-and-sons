@@ -1,6 +1,7 @@
 // Test-host run (DEV-R7, spec docs/specs/DEV-test-host-profile.md, DEV-S3 and DEV-S4): the factory's host scripts
 // run for real in the host copy inside the nbs dev VM, in the order of a real host install, then a test VM under it:
-// base image, create-vm, authorize-vm, provision-vm up to the Claude login, a push through the gate, the firewall.
+// prune (PRN-R4), base image, create-vm, authorize-vm, provision-vm up to the Claude login, a push through the gate, the
+// firewall.
 // The steps depend on each other, so they stay in this one file (node --test runs files in parallel) and
 // a failed step skips the ones after it (DEV-D7).
 // CHANGES THE SYSTEM: refuses to run without /etc/nbs/test-host, so never on the real host (DEV-R6).
@@ -353,6 +354,16 @@ const imageUpToDate = (image) => {
   return Boolean(commit) && manifest.dotfiles?.commit === dotfiles && spawnSync("git", ["diff", "--quiet", commit, "HEAD", "--", ...IMAGE_SOURCES], { cwd: REPO }).status === 0;
 };
 
+// PRN-R4: the copy's pool follows the same keep rule as a real host, so it never fills up (the 2026-12-06 full disk).
+step("PRN-R4: prune runs before the base-image check, and leaves nothing it would still remove", () => {
+  const pruned = asUser("prune", "--only", "base-images");
+  assertRan(pruned, "prune --only base-images");
+  const again = asUser("prune", "--dry-run", "--only", "base-images");
+  assertRan(again, "prune --dry-run --only base-images");
+  // The exit codes above catch a target not pruned (its reason is a note, next to "Nothing to do.").
+  assert.match(again.stdout, /^Nothing to do\.$/m, `the pool still holds images prune would remove:\n${again.stdout}\n(the real run said:\n${pruned.stdout})`);
+});
+
 step("DEV-R7, DEV-Q7: the copy has a base image of the current image code: built when there is none, reused otherwise", async () => {
   if (!imageUpToDate(newestBaseImage(readdirSync(poolPath)))) {
     // One nested VM at a time: a test VM left running by a failed run goes down before the build VM starts.
@@ -620,6 +631,33 @@ step("HRLY-R1, HRLY-R4, HRLY-R5, HRLY-R6, HRLY-R7: an hourly pass as factory, by
   assertRan(restarted, "start the timer again");
   assert.equal(systemctl("is-active", "nbs-hourly.timer"), "active");
   removeGateBranches();
+});
+
+// TS-R5: an entry script that imports a converted module loads it before running anything: its usage error (exit 2,
+// nothing else on stderr) proves the import worked, and that Node gave no warning about the module type.
+const USAGE_ONLY = "usage: node ops/check-commit-titles.mjs <base> <head>\n";
+
+step("TS-R5: from a clone with no node_modules, the factory's Node runs an entry script importing a converted module, with no warning", () => {
+  const clone = join(mkdtempSync("/tmp/nbs-ts-clone-"), "repo");
+  try {
+    assertRan(spawnSync("git", ["clone", "-q", "--no-local", REPO, clone], { encoding: "utf8" }), "clone the checkout");
+    assert.equal(existsSync(join(clone, "node_modules")), false);
+    assert.ok(existsSync(join(clone, "ops/lib/commit-title.ts")) && !existsSync(join(clone, "ops/lib/commit-title.mjs")), "the converted module");
+    const run = spawnSync(NODE_BIN, [join(clone, "ops", "check-commit-titles.mjs")], { encoding: "utf8", cwd: clone });
+    assert.equal(run.status, 2, run.stderr);
+    assert.equal(run.stderr, USAGE_ONLY);
+  } finally {
+    rmSync(dirname(clone), { recursive: true, force: true });
+  }
+});
+
+step("TS-R5, TS-R6, TS-D9: the engine copy carries package.json and the converted module, never its test; as factory, it loads with no warning", () => {
+  const engine = realpathSync(ENGINE_LINK);
+  for (const path of ["package.json", "ops/lib/commit-title.ts"]) assert.equal(asFactory("test", "-r", join(engine, path)).status, 0, path);
+  assert.notEqual(asFactory("test", "-e", join(engine, "ops/lib/commit-title.test.ts")).status, 0, "a test in the engine");
+  const run = asFactory(NODE_BIN, join(engine, "ops", "check-commit-titles.mjs"));
+  assert.equal(run.status, 2, run.stderr);
+  assert.equal(run.stderr, USAGE_ONLY);
 });
 
 const checkHourlyPassesAndEngine = (t) => {
