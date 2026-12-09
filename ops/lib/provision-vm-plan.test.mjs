@@ -14,7 +14,6 @@ import {
   claudeNeedsLogin,
   cloneUrl,
   copyKitArgs,
-  hostKnownHostsLine,
   loginShell,
   parseProbe,
   planProvisionVm,
@@ -82,8 +81,9 @@ test("VM-R7: a fresh VM gets the host's key, the clone, the kit, then the Claude
 
 test("VM-R7: the host key is pinned from the host's own file, never trusted on first use", () => {
   assert.equal(HOST_KEY_FILE, "/etc/ssh/ssh_host_ed25519_key.pub");
-  assert.equal(hostKnownHostsLine("192.168.122.1", "ssh-ed25519 AAAAC3NzaHostKey root@box\n"), "192.168.122.1 ssh-ed25519 AAAAC3NzaHostKey");
-  assert.equal(hostKnownHostsLine("192.168.122.1", "garbage"), null);
+  // The key file's comment is left out of the pinned line; a file that isn't an ed25519 key pins nothing.
+  assert.match(planProvisionVm(config, { ...facts, hostKey: "ssh-ed25519 AAAAC3NzaHostKey root@box\n" }).actions[0].script, /192\.168\.122\.1 ssh-ed25519 AAAAC3NzaHostKey(?! root@box)/);
+  assert.match(planProvisionVm(config, { ...facts, hostKey: "garbage" }).stops.join("\n"), /no usable SSH key of the host/);
   const trust = planProvisionVm(config, facts).actions[0];
   assert.match(trust.script, /192\.168\.122\.1 ssh-ed25519 AAAAC3NzaHostKey/);
   assert.match(trust.script, /\.ssh\/known_hosts/);
