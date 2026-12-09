@@ -201,9 +201,11 @@ test("WS-R7, WS-S3a: a mailbox path the gate would refuse (a folder starting wit
 
 // LNX-S5 (LNX-R4, LNX-R5, LNX-D3, LNX-D4): an SSH server in use is never taken over; sshd.service hosts.
 const ADDRESS = "192.168.122.1";
+const SUBNET = "192.168.122.0/24";
 const rootDirAt = { exists: true, kind: "dir", owner: "root", group: "root", mode: 0o755 };
 const fedoraSsh = (extra = {}) => ({
   hostAddress: ADDRESS,
+  vmSubnet: SUBNET,
   debianFamily: false,
   packageManager: "dnf",
   sshService: "sshd.service",
@@ -296,7 +298,7 @@ test("LNX-R5: outside the Debian family, sshd started by sshd.socket stops the p
   assert.match(plan.stops.join("\n"), /sshd\.socket.*set the VMs' SSH server up by hand/);
 });
 
-// Added after the risk review (new tests; the approved ones are unchanged).
+// Added after the risk review (new tests; the approved ones are unchanged, except two shared-file tests' AllowUsers line for LNX-D15).
 import { sharedSshdConfig, sshdReadsFactory } from "./vm-access-plan.mjs";
 
 const LOGIN_LINES = /^(AuthenticationMethods|PasswordAuthentication|KbdInteractiveAuthentication|PermitRootLogin)\b/m;
@@ -304,9 +306,9 @@ const LOGIN_LINES = /^(AuthenticationMethods|PasswordAuthentication|KbdInteracti
 test("LNX-S5 review: sshd.service shared on purpose gets only the factory's address and user; its login settings stay the host's", () => {
   const plan = planSshServer(fedoraSsh({ sshShared: true }));
   const file = plan.actions.find((action) => action.path === SSHD_CONFIG_PATH);
-  assert.equal(file.content, sharedSshdConfig(ADDRESS));
+  assert.equal(file.content, sharedSshdConfig(ADDRESS, { subnet: SUBNET }));
   assert.match(file.content, new RegExp(`^ListenAddress ${ADDRESS.replaceAll(".", "\\.")}$`, "m"));
-  assert.match(file.content, /^AllowUsers factory$/m);
+  assert.match(file.content, /^AllowUsers factory@192\.168\.122\.0\/24$/m);
   assert.doesNotMatch(file.content, LOGIN_LINES);
   assert.match(sshdConfig(ADDRESS), LOGIN_LINES, "not shared: VM-R6's file, unchanged");
   assert.equal(planSshServer(fedoraSsh()).actions.find((action) => action.path === SSHD_CONFIG_PATH).content, sshdConfig(ADDRESS));
@@ -382,10 +384,10 @@ test("LNX-S5 Fedora run: a stricter folder of the distribution (sshd_config.d at
 test("LNX-S5 Fedora run: sshd.service shared on 0.0.0.0 gets no address of the factory's (it would be bound first and lose 0.0.0.0)", () => {
   const plan = planSshServer(fedoraSsh({ sshShared: true, sshSharedOnAll: true }));
   const file = plan.actions.find((action) => action.path === SSHD_CONFIG_PATH);
-  assert.equal(file.content, sharedSshdConfig(ADDRESS, { onAll: true }));
+  assert.equal(file.content, sharedSshdConfig(ADDRESS, { onAll: true, subnet: SUBNET }));
   assert.doesNotMatch(file.content, /^ListenAddress/m);
-  assert.match(file.content, /^AllowUsers factory$/m);
-  assert.deepEqual(plan.actions.find((action) => action.type === "checkSshdConfig").expect, { listenAddress: "0.0.0.0", user: "factory" });
+  assert.match(file.content, /^AllowUsers factory@192\.168\.122\.0\/24$/m);
+  assert.deepEqual(plan.actions.find((action) => action.type === "checkSshdConfig").expect, { listenAddress: "0.0.0.0", user: `factory@${SUBNET}` });
   const specific = planSshServer(fedoraSsh({ sshShared: true, sshSharedOnAll: false }));
   assert.match(specific.actions.find((action) => action.path === SSHD_CONFIG_PATH).content, new RegExp(`^ListenAddress ${ADDRESS.replaceAll(".", "\\.")}$`, "m"));
   assert.equal(specific.actions.find((action) => action.type === "checkSshdConfig").expect.listenAddress, ADDRESS);
@@ -400,4 +402,47 @@ test("LNX-S5 Fedora run: the check before sshd restarts refuses 0.0.0.0 beside a
   assert.deepEqual(sshdReadsFactory("ListenAddress 0.0.0.0:2222\nAllowUsers factory\n", onAll), ["ListenAddress 0.0.0.0 on port 22 (the VMs push there)"]);
   assert.deepEqual(sshdReadsFactory(`ListenAddress 0.0.0.0:2222\nListenAddress ${ADDRESS}:22\nAllowUsers factory\n`, { listenAddress: ADDRESS, user: "factory" }), [], "other ports don't clash");
   assert.deepEqual(sshdReadsFactory(`ListenAddress ${ADDRESS}:2222\nAllowUsers factory\n`, { listenAddress: ADDRESS, user: "factory" }), [`ListenAddress ${ADDRESS} on port 22 (the VMs push there)`]);
+});
+
+// LNX-D15 (user, 2026-12-09): on a shared sshd, factory logs in from the VMs' subnet only.
+test("LNX-D15: shared sshd.service limits factory to the VMs' subnet, on 0.0.0.0 and on specific addresses", () => {
+  for (const onAll of [false, true]) {
+    const plan = planSshServer(fedoraSsh({ sshShared: true, sshSharedOnAll: onAll }));
+    const file = plan.actions.find((action) => action.path === SSHD_CONFIG_PATH);
+    assert.match(file.content, /^AllowUsers factory@192\.168\.122\.0\/24$/m);
+    assert.doesNotMatch(file.content, /^AllowUsers factory$/m);
+    const check = plan.actions.find((action) => action.type === "checkSshdConfig");
+    assert.equal(check.expect.user, "factory@192.168.122.0/24");
+    assert.match(describeAction(check), /AllowUsers factory@192\.168\.122\.0\/24 \(sshd -T\)/);
+  }
+});
+
+test("LNX-D15: not shared, the factory's file is VM-R6's, unchanged (sshd listens on the bridge only)", () => {
+  const plan = planSshServer(fedoraSsh());
+  assert.equal(plan.actions.find((action) => action.path === SSHD_CONFIG_PATH).content, sshdConfig(ADDRESS));
+  assert.equal(plan.actions.find((action) => action.type === "checkSshdConfig").expect.user, "factory");
+  const noSubnet = planSshServer(fedoraSsh({ vmSubnet: null }));
+  assert.deepEqual(noSubnet.stops, [], "the subnet is needed only when shared");
+  assert.equal(noSubnet.actions.find((action) => action.path === SSHD_CONFIG_PATH).content, sshdConfig(ADDRESS));
+});
+
+test("LNX-D15: shared, with the VMs' subnet unreadable, stops before writing anything", () => {
+  const plan = planSshServer(fedoraSsh({ sshShared: true, vmSubnet: null }));
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops.join("\n"), /VMs' subnet.*libvirt's network default/);
+});
+
+test("LNX-D15: a host shared before (AllowUsers factory) gets the subnet line, then the check and the restart", () => {
+  const before = sharedSshdConfig(ADDRESS, { subnet: SUBNET }).replace(/^AllowUsers .*$/m, "AllowUsers factory");
+  const plan = planSshServer(fedoraSsh({ sshShared: true, sshdConfigText: before, serviceDropInText: SSHD_SERVICE_DROPIN, paths: { "/etc/ssh/sshd_config.d": rootDirAt, "/etc/systemd/system/sshd.service.d": rootDirAt } }));
+  assert.match(plan.actions.find((action) => action.path === SSHD_CONFIG_PATH).content, /^AllowUsers factory@192\.168\.122\.0\/24$/m);
+  assert.deepEqual(plan.actions.slice(-3).map((action) => action.type), ["checkSshdConfig", "daemonReload", "restartService"]);
+});
+
+test("LNX-D15: sshd -T must show factory@<subnet> exactly; a bare factory or another subnet doesn't count", () => {
+  const expect = { listenAddress: "0.0.0.0", user: "factory@192.168.122.0/24" };
+  // As OpenSSH 9.6's sshd -T prints it (checked with sshd -T -f on a scratch config).
+  assert.deepEqual(sshdReadsFactory("listenaddress 0.0.0.0:22\nallowusers nbstest\nallowusers factory@192.168.122.0/24\n", expect), []);
+  assert.deepEqual(sshdReadsFactory("listenaddress 0.0.0.0:22\nallowusers factory\n", expect), ["AllowUsers factory@192.168.122.0/24"]);
+  assert.deepEqual(sshdReadsFactory("listenaddress 0.0.0.0:22\nallowusers factory@10.0.0.0/8\n", expect), ["AllowUsers factory@192.168.122.0/24"]);
 });
