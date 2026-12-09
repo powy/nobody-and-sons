@@ -48,9 +48,10 @@ const KNOWN_KEYS = {
   dotfiles: ["source"],
   libvirt: ["pool"],
   vm: VM_SIZE_KEYS,
-  prune: ["baseImages", "uiRuns"],
+  prune: ["baseImages", "uiRuns", "removedVms"],
   "prune.baseImages": ["keepNewest", "buildFreeGiB"],
   "prune.uiRuns": ["keepNewest", "keepDays"],
+  "prune.removedVms": ["mode"],
 };
 
 const isPlainObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -130,6 +131,13 @@ const checkPrune = (merged) =>
             .filter(([key, [low, high]]) => !Number.isInteger(prune[part][key]) || prune[part][key] < low || prune[part][key] > high)
             .map(([key, [low, high]]) => ({ key: `prune.${part}.${key}`, reason: `must be a whole number from ${low} to ${high}` }))
         : [{ key: `prune.${part}`, reason: "must be an object (see config/README.md)" }],
+    ).concat(
+      // PRN-R1, PRN-Q1: prune never deletes a VM disk: report is the only mode.
+      !isPlainObject(prune.removedVms)
+        ? [{ key: "prune.removedVms", reason: "must be an object (see config/README.md)" }]
+        : prune.removedVms.mode === "report"
+          ? []
+          : [{ key: "prune.removedVms.mode", reason: 'must be "report": prune never deletes a VM disk (PRN-R11: nbs project remove does)' }],
     ),
   );
 
@@ -159,7 +167,22 @@ const checkImageInputs = (merged) => [
   ),
 ];
 
-const PROJECT_KEYS = ["github", "vm", "testHost"];
+const PROJECT_KEYS = ["github", "vm", "testHost", "backupUrl"];
+// PRM-D17: the backup repo's URL, when not derived from origin: a git@, ssh:// or https:// URL, or an absolute path.
+const BACKUP_URL = /^(git@[A-Za-z0-9.-]+:[^\s]+|ssh:\/\/[^\s]+|https:\/\/[^\s]+|\/[^\s]*)$/;
+// A github.com URL must name the backup repo gh's GH_REPO names; an https URL never carries a user or password.
+const backupUrlFits = (url, github, name) => {
+  if (typeof url !== "string" || !BACKUP_URL.test(url)) return false;
+  if (/^(https|ssh):\/\/[^/]*:[^/@]*@/.test(url) || /^https:\/\/[^/]*@/.test(url)) return false;
+  // Review: whatever the form (an alias of github.com could reach the project repo), the last segment is the backup repo.
+  const last = url.replace(/\/+$/, "").split(/[/:]/).at(-1).replace(/\.git$/, "");
+  if (last.toLowerCase() !== `${name}-nbs-backup`) return false;
+  const onGitHub = /^(?:https:\/\/|ssh:\/\/git@|git@)github\.com[:/]([^/]+)\/([^/]+?)(?:\.git)?\/?$/i.exec(url);
+  if (/github\.com/i.test(url) && !onGitHub) return false;
+  if (!onGitHub) return true;
+  const owner = String(github ?? "").split("/")[0].toLowerCase();
+  return onGitHub[1].toLowerCase() === owner && onGitHub[2].toLowerCase() === `${name}-nbs-backup`;
+};
 
 const checkProjects = (projects) => {
   if (!isPlainObject(projects)) return [{ key: "projects", reason: "must be an object (may be empty)" }];
@@ -173,6 +196,9 @@ const checkProjects = (projects) => {
     ...(isPlainObject(project) && project.testHost !== undefined && typeof project.testHost !== "boolean"
       ? [{ key: `projects.${name}.testHost`, reason: "must be true or false" }]
       : []),
+    ...(isPlainObject(project) && project.backupUrl !== undefined && !backupUrlFits(project.backupUrl, project.github, name)
+      ? [{ key: `projects.${name}.backupUrl`, reason: `must be a git@, ssh:// or https:// URL, or an absolute path, of the backup repo <owner>/${name}-nbs-backup, without a user or password` }]
+      : []),
     ...(isPlainObject(project) ? Object.keys(project).filter((key) => !PROJECT_KEYS.includes(key)) : []).map((key) => ({
       key: `projects.${name}.${key}`,
       reason: "unknown key (see config/README.md)",
@@ -180,9 +206,9 @@ const checkProjects = (projects) => {
   ]);
 };
 
-const toProject = (vmDefaults) => ([name, { github, vm, testHost }]) => {
+const toProject = (vmDefaults) => ([name, { github, vm, testHost, backupUrl }]) => {
   const [, owner, repo] = github.match(GITHUB_REPO);
-  return { name, owner, repo, vm: { ...vmDefaults, ...vm }, testHost: testHost ?? false };
+  return { name, owner, repo, vm: { ...vmDefaults, ...vm }, testHost: testHost ?? false, ...(backupUrl ? { backupUrl } : {}) };
 };
 
 /**
@@ -232,6 +258,7 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
       prune: {
         baseImages: { keepNewest: merged.prune.baseImages.keepNewest, buildFreeGiB: merged.prune.baseImages.buildFreeGiB },
         uiRuns: { keepNewest: merged.prune.uiRuns.keepNewest, keepDays: merged.prune.uiRuns.keepDays },
+        removedVms: { mode: merged.prune.removedVms.mode },
       },
       projects: Object.entries(merged.projects ?? {}).map(toProject(merged.vm)),
     },

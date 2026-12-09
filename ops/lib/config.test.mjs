@@ -16,7 +16,7 @@ const defaults = {
   chezmoi: { version: "2.74.2", sha256: { amd64: "e".repeat(64) } },
   libvirt: { pool: "default" },
   vm: { vcpus: 4, memoryGiB: 4, diskGiB: 40 },
-  prune: { baseImages: { keepNewest: 1, buildFreeGiB: 14 }, uiRuns: { keepNewest: 200, keepDays: 30 } },
+  prune: { baseImages: { keepNewest: 1, buildFreeGiB: 14 }, uiRuns: { keepNewest: 200, keepDays: 30 }, removedVms: { mode: "report" } },
   projects: {},
 };
 const parse = (host, overrides = {}) => parseConfig({ defaults, host, hostName: "box", files, ...overrides });
@@ -43,7 +43,7 @@ test("HOST-R2: an empty host file keeps every default", () => {
       dotfilesSource: null,
       libvirtPool: "default",
       vm: { vcpus: 4, memoryGiB: 4, diskGiB: 40 },
-      prune: { baseImages: { keepNewest: 1, buildFreeGiB: 14 }, uiRuns: { keepNewest: 200, keepDays: 30 } },
+      prune: { baseImages: { keepNewest: 1, buildFreeGiB: 14 }, uiRuns: { keepNewest: 200, keepDays: 30 }, removedVms: { mode: "report" } },
       projects: [],
     },
   });
@@ -203,7 +203,7 @@ test("VM-R2: VM sizes are whole numbers in range, with known keys only", () => {
 });
 
 test("PRN-R1: the keep rules and limits are one config section, overridden key by key", () => {
-  assert.deepEqual(parse({ prune: { baseImages: { keepNewest: 3 } } }).config.prune, { baseImages: { keepNewest: 3, buildFreeGiB: 14 }, uiRuns: { keepNewest: 200, keepDays: 30 } });
+  assert.deepEqual(parse({ prune: { baseImages: { keepNewest: 3 } } }).config.prune, { baseImages: { keepNewest: 3, buildFreeGiB: 14 }, uiRuns: { keepNewest: 200, keepDays: 30 }, removedVms: { mode: "report" } });
   assert.deepEqual(parse({ prune: { uiRuns: { keepDays: 7 } } }).config.prune.uiRuns, { keepNewest: 200, keepDays: 7 }, "PRN-R1, S2: the run logs' rule");
 });
 
@@ -220,9 +220,9 @@ test("PRN-R1, S2: the run logs' keep count and age are whole numbers from 1; unk
   assert.deepEqual(parse({ prune: { uiRuns: { keepWeeks: 1 } } }).errors.map((error) => error.key), ["prune.uiRuns.keepWeeks"]);
 });
 
-test("PRN-R1: the shipped defaults keep one image beyond those in use and ask 14 GiB for a build; run logs: 200 newest or 30 days (PRN-Q3)", () => {
+test("PRN-R1: the shipped defaults keep one image beyond those in use and ask 14 GiB for a build; run logs: 200 newest or 30 days (PRN-Q3); removed VMs: report", () => {
   const shipped = JSON.parse(readFileSync(new URL("../../config/defaults.json", import.meta.url), "utf8"));
-  assert.deepEqual(shipped.prune, { baseImages: { keepNewest: 1, buildFreeGiB: 14 }, uiRuns: { keepNewest: 200, keepDays: 30 } });
+  assert.deepEqual(shipped.prune, { baseImages: { keepNewest: 1, buildFreeGiB: 14 }, uiRuns: { keepNewest: 200, keepDays: 30 }, removedVms: { mode: "report" } });
 });
 
 test("WS-R1: workspaces.root is optional; unset, the parsed config has no workspacesRoot (today's layout, WS-R9)", () => {
@@ -261,4 +261,10 @@ test("WS-D13 (by: user, 2026-12-08): with workspaces.root, the pool is the insta
 test("WS-D13 (review): libvirt.pool must be a name (a string): null or a number is refused, never read as the default", () => {
   assert.deepEqual(parse({ workspaces: { root: "/home/me/work" }, libvirt: { pool: null } }).errors.map((error) => error.key), ["libvirt.pool"]);
   assert.deepEqual(parse({ libvirt: { pool: 0 } }).errors.map((error) => error.key), ["libvirt.pool"]);
+});
+
+test("PRN-R1, PRN-S3: prune.removedVms.mode is report, the only value: prune never deletes a VM disk (PRN-Q1, PRN-R11)", () => {
+  assert.deepEqual(parse({ prune: { removedVms: { mode: "report" } } }).config.prune.removedVms, { mode: "report" });
+  for (const mode of ["delete", "", 1]) assert.deepEqual(parse({ prune: { removedVms: { mode } } }).errors.map((error) => error.key), ["prune.removedVms.mode"], String(mode));
+  assert.deepEqual(parse({ prune: { removedVms: { graceDays: 30 } } }).errors.map((error) => error.key), ["prune.removedVms.graceDays"]);
 });

@@ -7,7 +7,7 @@ JSON files read by the scripts in `ops/` ([ADR-0002](../docs/adr/0002-node-built
 
 Unknown keys are refused, so a typo is never silently ignored.
 
-`hosts/nbs-nobody-and-sons.json` is not a real machine: it is the host copy inside the factory's own dev VM, where the test-host tests run ([DEV-R5](../docs/specs/DEV-test-host-profile.md)). Its project's GitHub repo is a placeholder, never fetched (the copy has no token), under an owner GitHub can't register (two dashes in a row).
+`hosts/nbs-nobody-and-sons.json` is not a real machine: it is the host copy inside the factory's own dev VM, where the test-host tests run ([DEV-R5](../docs/specs/DEV-test-host-profile.md)). Its project's GitHub repo is a placeholder, never fetched (nothing on the host fetches from GitHub: ADR-0015), under an owner GitHub can't register (two dashes in a row).
 
 ## Keys
 
@@ -19,6 +19,7 @@ Unknown keys are refused, so a typo is never silently ignored.
 | `node.sha256` | object | one entry per platform | SHA-256 of `node-v<version>-<platform>.tar.xz`, by platform (`linux-x64`, `linux-arm64`), from the release's `SHASUMS256.txt`. The download is refused if it does not match. |
 | `projects` | object | `{}` | Projects on this host, by name (lowercase letters, digits, dashes, starting with a letter). Usually set in the host file. |
 | `projects.<name>.github` | `"owner/repo"` | — | The project's GitHub repo. Its backup repo is `<owner>/<name>-nbs-backup`. |
+| `projects.<name>.backupUrl` | git URL or absolute path | unset | Another address of the backup repo `<owner>/<name>-nbs-backup` for `nbs meeting push` (an SSH host alias, a local mirror): a `git@`, `ssh://` or `https://` URL, or an absolute path, whose last segment is `<name>-nbs-backup` (or `.git` after it), whatever the host (an alias of github.com could otherwise name the project repo); no password in it. Unset: built from the checkout's `origin` when it is the project's repo ([PRM-D17](../docs/specs/PRM-pr-and-meetings.md)). |
 | `projects.<name>.vm` | object | `{}` | Sizes of this project's VM, overriding `vm.*` key by key ([VM](../docs/specs/VM-project-vm.md)). |
 | `projects.<name>.testHost` | `true` / `false` | `false` | Test-host profile for this project's VM: `provision-vm` gives it libvirt, an inner network on `192.168.123.0/24`, an SSH drop-in that keeps `agent`'s access, and the marker `/etc/nbs/test-host` (DEV-R4); later, a host copy to run the factory's scripts against ([DEV](../docs/specs/DEV-test-host-profile.md), [ADR-0008](../docs/adr/0008-nbs-dev-vm-test-host-profile.md)). Only for the factory's own repo. |
 | `vm.vcpus` | whole number | `4` | Virtual CPUs of a project VM. |
@@ -38,8 +39,10 @@ Unknown keys are refused, so a typo is never silently ignored.
 | `prune.baseImages.buildFreeGiB` | whole number, 1–10000 | `14` | Free space a base-image build needs in the pool; short of it, the build prunes first, then stops if still short (IMG-R16). |
 | `prune.uiRuns.keepNewest` | whole number, 1–100000 | `200` | The interface's run logs `prune` keeps however old ([PRN-R5](../docs/specs/PRN-pruning.md)). |
 | `prune.uiRuns.keepDays` | whole number, 1–3650 | `30` | Run logs younger than this many days stay however many. The run in progress always stays. |
+| `prune.removedVms.mode` | `"report"` only | `"report"` | The VM files of projects gone from the host config are listed with their size and age, never deleted ([PRN-R6](../docs/specs/PRN-pruning.md)): `prune` never deletes a VM disk (PRN-R11). |
 
 ## Updating the factory's Node
+The factory's scripts include TypeScript modules that Node runs by stripping their types (ADR-0018): any new version must strip types without a flag (`node -p process.features.typescript` prints a value).
 1. Take the new version's checksums from `https://nodejs.org/dist/v<version>/SHASUMS256.txt` (lines ending in `linux-x64.tar.xz` and `linux-arm64.tar.xz`).
 2. Change `node.version` and `node.sha256` in `defaults.json`, through a PR.
 3. Run `sudo /opt/nbs/node/bin/node ops/install-host.mjs` on each host: it unpacks the new release and switches `/opt/nbs/node`. The old release stays in `/opt/nbs` for rollback.

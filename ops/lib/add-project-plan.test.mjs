@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { hookFileContent } from "../hooks/hook-file.mjs";
-import { DISABLED_PUSH_URL, desiredGitConfig, findProject, hasMainRef, planAddProject } from "./add-project-plan.mjs";
+import { desiredGitConfig, findProject, hasMainRef, obsoleteGitKeys, planAddProject } from "./add-project-plan.mjs";
+import { describeAction } from "./plan.mjs";
 
 const shop = { name: "shop", owner: "someone", repo: "shop-app" };
 const config = { hostName: "box", root: "/srv/nbs", node: {}, projects: [shop] };
@@ -9,9 +10,16 @@ const hookSource = "#!/usr/bin/env node\nconsole.log('hook');\n";
 const installedHook = hookFileContent(hookSource, "/opt/nbs/node/bin/node");
 const repo = "/srv/nbs/shop.git";
 const dir = (owner, group, mode) => ({ exists: true, kind: "dir", owner, group, mode });
-const token = { exists: true, kind: "file", owner: "factory", group: "factory", mode: 0o600 };
+// PRM-S6: what ADR-0003's add-project wrote in every mailbox (the keys that used the tokens).
+const legacyKeys = [
+  ["remote.origin.url", "https://project@github.com/someone/shop-app.git"],
+  ["remote.origin.pushurl", "nbs-push-disabled://origin-is-fetch-only"],
+  ["remote.origin.fetch", "refs/heads/main:refs/heads/main"],
+  ["remote.backup.url", "https://backup@github.com/someone/shop-nbs-backup.git"],
+  ["credential.https://github.com.helper", "!f() { :; }; f"],
+];
 
-/** A host where add-project shop already ran, tokens saved and main fetched. */
+/** A host where add-project shop already ran (PRM-S6: no token, no remote) and main came in. */
 const added = () => ({
   passwd: [{ name: "factory", uid: 998, gid: 998, home: "/var/lib/factory", shell: "/usr/bin/git-shell" }],
   hookSource,
@@ -26,8 +34,6 @@ const added = () => ({
     [`${repo}/hooks/pre-receive`]: { exists: true, kind: "file", owner: "root", group: "root", mode: 0o755 },
     "/srv/nbs/archive/shop": dir("factory", "factory", 0o750),
     "/srv/nbs/archive/shop/state": dir("factory", "factory", 0o750),
-    "/etc/nbs/tokens/shop-project": token,
-    "/etc/nbs/tokens/shop-backup": token,
   },
 });
 
@@ -58,7 +64,7 @@ test("HOST-R7: without install-host, the script stops", () => {
   assert.match(plan.stops[0], /install-host/);
 });
 
-test("HOST-R8, R10, R11: a new project gets its bare repo, settings, hook and archive, in order", () => {
+test("HOST-R8, R11: a new project gets its bare repo, settings, hook and archive, in order", () => {
   const plan = planAddProject(config, shop, fresh());
   assert.deepEqual(plan.stops, []);
   assert.deepEqual(types(plan), [
@@ -79,12 +85,8 @@ test("HOST-R8: the repo refuses deletions and non-fast-forwards on its own", () 
   assert.equal(settings["receive.denynonfastforwards"], "true");
 });
 
-test("HOST-R10: origin is the project repo, fetch-only, main only; backup is <owner>/<project>-nbs-backup", () => {
-  const settings = Object.fromEntries(desiredGitConfig(shop));
-  assert.equal(settings["remote.origin.url"], "https://project@github.com/someone/shop-app.git");
-  assert.equal(settings["remote.origin.pushurl"], DISABLED_PUSH_URL);
-  assert.equal(settings["remote.origin.fetch"], "refs/heads/main:refs/heads/main");
-  assert.equal(settings["remote.backup.url"], "https://backup@github.com/someone/shop-nbs-backup.git");
+test("ADR-0015, PRM-S6: the mailbox has no remote and no credential helper: only its own settings", () => {
+  assert.deepEqual(desiredGitConfig(shop).map(([key]) => key), ["core.sharedrepository", "receive.denydeletes", "receive.denynonfastforwards"]);
 });
 
 test("HOST-R6: a changed setting is set back, the others are left alone", () => {
@@ -97,7 +99,7 @@ test("HOST-R6: a changed setting is set back, the others are left alone", () => 
 
 test("HOST-R6: a multi-valued setting is replaced by the single desired value", () => {
   const facts = added();
-  const gitConfig = new Map(facts.gitConfig).set("remote.origin.fetch", ["refs/heads/main:refs/heads/main", "+refs/heads/*:refs/heads/*"]);
+  const gitConfig = new Map(facts.gitConfig).set("receive.denydeletes", ["true", "false"]);
   assert.deepEqual(types(planAddProject(config, shop, { ...facts, gitConfig })), ["setGitConfig"]);
 });
 
@@ -129,31 +131,58 @@ test("HOST-R1: without root, unreadable parts become notes", () => {
   assert.equal(plan.notes.filter((note) => /without root/.test(note)).length, 2);
 });
 
-test("HOST-R12: with no token yet, the manual steps are printed and nothing is fetched", () => {
-  const plan = planAddProject(config, shop, fresh());
-  assert.equal(types(plan).includes("fetchMain"), false);
-  const notes = plan.notes.join("\n");
-  assert.match(notes, /\/etc\/nbs\/tokens\/shop-project missing, \/etc\/nbs\/tokens\/shop-backup missing/);
-  assert.match(notes, /someone\/shop-nbs-backup/);
-  assert.match(notes, /Contents: Read-only/);
-  assert.match(notes, /Contents: Read and write/);
-  assert.match(notes, /install -o factory -g factory -m 600/);
-});
-
-test("HOST-R12: once the project token is present, main is fetched, once", () => {
+test("PRM-S6: an existing mailbox loses every remote and credential key (ADR-0003's tokens); nothing else is unset", () => {
   const facts = added();
-  assert.deepEqual(planAddProject(config, shop, { ...facts, mainFetched: false }).actions, [{ type: "fetchMain", repo }]);
-  assert.deepEqual(planAddProject(config, shop, facts).actions, []);
+  const gitConfig = new Map([...facts.gitConfig, ...legacyKeys.map(([key, value]) => [key, [value]])]);
+  const plan = planAddProject(config, shop, { ...facts, gitConfig });
+  assert.deepEqual(plan.actions, legacyKeys.map(([key]) => ({ type: "unsetGitConfig", repo, key })));
+  assert.deepEqual(obsoleteGitKeys(gitConfig), legacyKeys.map(([key]) => key));
+  assert.deepEqual(obsoleteGitKeys(facts.gitConfig), []);
+  // Any other remote or credential key goes too: the mailbox has no remote (ADR-0015).
+  assert.deepEqual(obsoleteGitKeys(new Map([["remote.factory.url", ["x"]], ["credential.helper", ["store"]], ["core.bare", ["true"]]])), ["remote.factory.url", "credential.helper"]);
 });
 
-test("HOST-R12: with both tokens present, no token step is printed", () => {
+test("PRM-S6: no action ever fetches from GitHub, and no token step is printed", () => {
+  for (const facts of [fresh(), { ...added(), mainFetched: false }]) {
+    const plan = planAddProject(config, shop, facts);
+    assert.equal(plan.actions.some((action) => action.type === "fetchMain"), false);
+    assert.doesNotMatch(plan.notes.join("\n"), /Fine-grained|install -o factory|\/etc\/nbs\/tokens/);
+  }
+});
+
+test("PRM-S6: while /etc/nbs/tokens remains, a note says to revoke the tokens on GitHub first, then remove it; no action touches it", () => {
+  const facts = added();
+  const plan = planAddProject(config, shop, { ...facts, paths: { ...facts.paths, "/etc/nbs/tokens": dir("root", "factory", 0o750) } });
+  const notes = plan.notes.join("\n");
+  assert.match(notes, /revoke .*on GitHub first/);
+  assert.match(notes, /sudo rm -r \/etc\/nbs\/tokens/);
+  assert.equal(plan.actions.some((action) => (action.path ?? "").startsWith("/etc/nbs")), false);
+});
+
+test("PRM-S6: a mailbox without main says main comes in through nbs pr <project> --sync (the old layout: move to the workspaces first)", () => {
+  assert.match(planAddProject(moved, shop, freshMoved()).notes.join("\n"), /nbs pr shop --sync/);
+  assert.match(planAddProject(config, shop, fresh()).notes.join("\n"), /workspaces\.root/);
+  assert.doesNotMatch(planAddProject(config, shop, added()).notes.join("\n"), /--sync/);
+});
+
+test("PRM-S6, ADR-0015: no note asks the user's git to read the mailbox; one says to remove such a remote from an earlier add-project", () => {
   const notes = planAddProject(config, shop, added()).notes.join("\n");
-  assert.match(notes, /shop-project present, \/etc\/nbs\/tokens\/shop-backup present/);
-  assert.doesNotMatch(notes, /Fine-grained tokens/);
+  assert.doesNotMatch(notes, /git remote add factory|--add safe\.directory/);
+  assert.match(notes, /git remote remove factory/);
+  // The old note also had the user trust the mailbox in their global config: that entry goes too (--fixed-value: the path has dots).
+  assert.match(notes, /git config --global --fixed-value --unset-all safe\.directory \/srv\/nbs\/shop\.git/);
 });
 
-test("HOST-Q2: the notes say how to fetch the agents' branches into the user's clone", () => {
-  assert.match(planAddProject(config, shop, added()).notes.join("\n"), /git remote add factory \/srv\/nbs\/shop.git/);
+test("PRM-S6: removing a key is a plan action that says what it removes and from where (a dry run shows it)", () => {
+  const text = describeAction({ type: "unsetGitConfig", repo, key: "remote.origin.url" });
+  assert.match(text, /remote\.origin\.url/);
+  assert.match(text, /\/srv\/nbs\/shop\.git/);
+});
+
+test("PRM-S6: an /etc/nbs/tokens that can't be read without root still gets the note", () => {
+  const facts = added();
+  const notes = planAddProject(config, shop, { ...facts, paths: { ...facts.paths, "/etc/nbs/tokens": { unreadable: true } } }).notes.join("\n");
+  assert.match(notes, /sudo rm -r \/etc\/nbs\/tokens/);
 });
 
 test("HOST-R12: main is found loose or packed", () => {
@@ -181,13 +210,6 @@ test("HOST-R1: an existing bare repo unreadable without root becomes a note", ()
   assert.match(plan.notes[0], /shop.git: cannot be checked without root/);
 });
 
-test("HOST-F8: a token file with the wrong owner or mode is reported and main is not fetched", () => {
-  const facts = added();
-  const paths = { ...facts.paths, "/etc/nbs/tokens/shop-project": { ...token, owner: "root", group: "root" } };
-  const plan = planAddProject(config, shop, { ...facts, paths, mainFetched: false });
-  assert.deepEqual(plan.actions, []);
-  assert.match(plan.notes.join("\n"), /shop-project present but root:root 600, expected factory:factory 600/);
-});
 
 // ---- WS-S2b: with workspaces.root set (WS-R3, R6) ----
 const moved = { ...config, workspacesRoot: "/home/me/work" };
@@ -221,8 +243,13 @@ test("WS-R3, WS-S2b: with the setting, a new project gets its workspace and work
     { type: "createDir", path: ws, kind: "dir", owner: "me", group: "me", mode: 0o755 },
     { type: "createDir", path: `${ws}/worktrees`, kind: "dir", owner: "me", group: "me", mode: 0o755 },
   ]);
+  // ADR-0015, PRM-S0: then the two drops, one writer each.
+  assert.deepEqual(plan.actions.slice(2, 4).map((action) => [action.path, action.owner, action.group, action.mode]), [
+    [`${ws}/development-buffer-drop`, "factory", "factory", 0o750],
+    [`${ws}/drop`, "me", "factory", 0o2750],
+  ]);
   // The workspace is the user's: root creates the mailbox's folder for factory, which then initialises it (WS-S2b review).
-  assert.deepEqual(plan.actions.slice(2, 4), [
+  assert.deepEqual(plan.actions.slice(4, 6), [
     { type: "createDir", path: mailbox, kind: "dir", owner: "factory", group: "factory", mode: 0o2750 },
     { type: "initBareRepo", path: mailbox, owner: "factory" },
   ]);
@@ -232,7 +259,7 @@ test("WS-R3, WS-S2b: with the setting, a new project gets its workspace and work
     ["createDir", `${ws}/development-logs/state`, "factory", 0o750],
   ]);
   assert.equal(plan.actions.some((action) => /^\/srv\/nbs\/(shop|archive)/.test(action.path ?? action.repo)), false);
-  assert.ok(plan.notes.some((note) => note.includes(`git remote add factory ${mailbox}`)));
+  assert.equal(plan.notes.some((note) => note.includes("git remote add factory")), false);
 });
 
 test("WS-R6, WS-S2b: an unsafe workspaces root, workspace or instance folder stops the script before any change, naming the folder", () => {
@@ -281,14 +308,14 @@ test("WS-R6, WS-S2b: a second run with the setting plans no action", () => {
       ...facts.paths,
       [ws]: dir("me", "me", 0o755),
       [`${ws}/worktrees`]: dir("me", "me", 0o755),
+      [`${ws}/development-buffer-drop`]: dir("factory", "factory", 0o750),
+      [`${ws}/drop`]: dir("me", "factory", 0o2750),
       [mailbox]: dir("factory", "factory", 0o2750),
       [`${mailbox}/config`]: { exists: true, kind: "file" },
       [`${mailbox}/hooks`]: dir("root", "root", 0o755),
       [`${mailbox}/hooks/pre-receive`]: { exists: true, kind: "file", owner: "root", group: "root", mode: 0o755 },
       [`${ws}/development-logs`]: dir("factory", "factory", 0o750),
       [`${ws}/development-logs/state`]: dir("factory", "factory", 0o750),
-      "/etc/nbs/tokens/shop-project": token,
-      "/etc/nbs/tokens/shop-backup": token,
     },
   };
   const plan = planAddProject(moved, shop, done);
@@ -327,10 +354,9 @@ test("WS-D10, WS-S2b: worktrees/ of another user stops like the workspace; an ow
   assert.ok(numeric.stops.some((stop) => stop.includes("/home/me/work") && stop.includes("1001")));
 });
 
-test("WS-S2b: with the setting, main is fetched into the mailbox, never into the old layout's repo", () => {
-  const facts = freshMoved();
-  const plan = planAddProject(moved, shop, { ...facts, paths: { ...facts.paths, "/etc/nbs/tokens/shop-project": token, "/etc/nbs/tokens/shop-backup": token } });
-  assert.deepEqual(plan.actions.filter((action) => action.type === "fetchMain"), [{ type: "fetchMain", repo: mailbox }]);
+test("WS-S2b, PRM-S6: with the setting, the mailbox gets no remote and nothing is fetched", () => {
+  const plan = planAddProject(moved, shop, freshMoved());
+  assert.equal(plan.actions.some((action) => action.type === "fetchMain" || /^(remote|credential)\./.test(action.key ?? "")), false);
 });
 
 test("WS-D10, WS-S3b: with the setting, the factory counts as installed by its account and its state folder, not paths.root", () => {

@@ -167,18 +167,30 @@ export const planStartVm = (project, vm) => {
 };
 
 // VM-D8: the same session as nbs-director, typed into an interactive shell so the dotfiles put claude on the PATH.
+/**
+ * AGC-R9: `f` set to the director's claude flags from the VM's settings.json (invalid settings: the reason, and the
+ * start stops before the session is made). An older VM without the helper (its image predates AGC-S5): no flags, said.
+ */
+const DIRECTOR_FLAGS = "~/.claude/skills/director/director-flags.mjs";
+const OLDER_VM_NOTE = "no director-flags.mjs in this VM (its image predates AGC-S5): the account's model and effort; settings.json's directorModel, directorEffort, taskModel and taskEffort need a newer image (this VM's loop refuses them as unknown keys)";
+/** AGC-R9: the loop service reads settings.json itself; checked here too, so an invalid file is said at start, not only in the journal. */
+const directorSettingsCheck = (project) =>
+  `if [ -f ${DIRECTOR_FLAGS} ]; then "\${NBS_NODE:-/opt/nbs/node/bin/node}" ${DIRECTOR_FLAGS} ${project} >/dev/null || exit 1; else echo "${OLDER_VM_NOTE}"; fi`;
+const directorFlagsScript = (project) =>
+  `if [ -f ${DIRECTOR_FLAGS} ]; then f=$("\${NBS_NODE:-/opt/nbs/node/bin/node}" ${DIRECTOR_FLAGS} ${project}) || exit 1; else f=; echo "${OLDER_VM_NOTE}"; fi`;
+
 // CMD-R12: a stop request or answer left by a clean stop cut off midway would stop the new director at once: removed.
 // CMD-R15: with the loop service, its unit enabled (it runs until stopped, across reboots of the VM) and started.
 const startDirectorAction = (project, vm) => {
   const session = directorSession(project.name);
   const { request, answer } = stopFiles(project.name);
   if (vm.service) {
-    return { type: "startDirector", name: vmName(project.name), service: true, script: `rm -f ${request} ${answer} && ${USER_BUS} && systemctl --user enable --now ${directorUnit(project.name)}` };
+    return { type: "startDirector", name: vmName(project.name), service: true, script: `rm -f ${request} ${answer} && ${directorSettingsCheck(project.name)} && ${USER_BUS} && systemctl --user enable --now ${directorUnit(project.name)}` };
   }
   return {
     type: "startDirector",
     name: vmName(project.name),
-    script: `rm -f ${request} ${answer} && tmux new-session -d -s ${session} -c ~/${project.name} && tmux send-keys -t ${paneOf(session)} "claude '/loop /director'" Enter`,
+    script: `rm -f ${request} ${answer} && ${directorFlagsScript(project.name)} && tmux new-session -d -s ${session} -c ~/${project.name} && tmux send-keys -t ${paneOf(session)} "claude $f '/loop /director'" Enter`,
   };
 };
 
@@ -548,7 +560,7 @@ const unscheduleLines = (project, { running = false } = {}) => {
   ];
 };
 
-// CMD-R13, CMD-D19: nothing changes until the time is checked by systemd (and a time that never comes refused), tmux
+// CMD-R13, CMD-D19: nothing changes until the time is checked by systemd (a time that never comes or repeats refused), tmux
 // is found and no scheduled stop is under way; the new script is written before the old timer goes, so a failure
 // leaves the old schedule standing; the timer gets the login shell's PATH (the director's tmux). `at` passed the
 // host's STOP_TIME check.
@@ -563,7 +575,12 @@ const scheduleStopScript = (project, at, stopScript, { service = false } = {}) =
     // A valid time already past never elapses: systemd would make a timer that never fires.
     `if printf '%s\\n' "$c" | grep -q 'Next elapse: never'; then echo "the time '${at}' never comes (systemd: Next elapse: never)" >&2; exit 1; fi`,
     `next=$(printf '%s\\n' "$c" | sed -n 's/^ *Next elapse: //p' | head -n 1)`,
-    `again=$(printf '%s\\n' "$c" | sed -n 's/^ *Iteration #2: //p' | head -n 1)`,
+    // "Iteration #2:" ("Iter. #2:" in older systemd): a second elapse.
+    `again=$(printf '%s\\n' "$c" | sed -n 's/^ *Iter[a-z.]* #2: //p' | head -n 1)`,
+    // CMD-D19 (by: user, 2026-12-08): a time with a second elapse repeats; refused, with the next elapse as a one-time
+    // time: its UTC form when systemd prints one (a zone shown as an offset such as +03 is not a time systemd reads back).
+    `once=$(printf '%s\\n' "$c" | sed -n 's/^ *(in UTC): //p' | head -n 1); [ -n "$once" ] || once=$next`,
+    `if [ -n "$again" ]; then echo "the time '${at}' repeats (next at $next, then $again, and so on): a scheduled stop happens once; give a date and a time, e.g. --at '\${once#* }'" >&2; exit 1; fi`,
     ...(service ? [] : [`command -v tmux >/dev/null || { echo "no tmux on agent's PATH: a scheduled stop could not reach the director" >&2; exit 1; }`]),
     `case "$(systemctl show ${unit}.service -p ActiveState --value 2>/dev/null)" in ${RUNNING_STATES}) echo "a scheduled stop of the director is running now: wait for it (at most ${WRAP_UP_MINUTES + 1} min) or cancel it with --cancel" >&2; exit 1;; esac`,
     `mkdir -p ${folder}`,
@@ -574,7 +591,6 @@ const scheduleStopScript = (project, at, stopScript, { service = false } = {}) =
     ...unscheduleLines(project),
     `sudo -n systemd-run --uid=${AGENT} --unit=${unit} --on-calendar='${at}' --setenv=PATH="$PATH" --timer-property=AccuracySec=1s --description='nbs: the clean stop of the director of ${project}' /bin/bash "${scheduledStopFile(project).replace(/^~/, "$HOME")}" || { echo "systemd-run failed: no stop is scheduled now (an earlier one was removed)" >&2; exit 1; }`,
     `echo "scheduled for: $next"`,
-    `if [ -n "$again" ]; then echo "repeats: next also at $again, and so on until nbs director stop ${project} --cancel"; fi`,
   ].join("\n");
 };
 
