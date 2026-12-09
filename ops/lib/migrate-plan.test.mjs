@@ -61,7 +61,8 @@ test("WS-R10: stops before any step: no setting, run as root, the instance pool 
   const cases = [
     [{ ...config, layout: undefined }, quiet, /layout is not split in the host file: set layout: "split" there, then run migrate-layout --from <old root>/],
     [config, { ...quiet, uid: 0 }, /migrate-layout runs as you, not as root/],
-    [{ ...config, libvirtPool: "nbs" }, quiet, /VM files' move into vms\/.*LAY-S5b.*names its pool/],
+    // LAY-S5b: a host file naming no pool needs --from-pool (the pool the VMs are in), the old "not built yet" stop gone.
+    [{ ...config, libvirtPool: "nbs" }, quiet, /the host file names no pool: give --from-pool <pool>, the pool your VMs are in \(the host file's libvirt\.pool before the move removed it, LAY-Q6\)/],
     [config, { ...quiet, from: undefined }, /--from <old root> is needed/],
     [config, { ...quiet, from: "/srv/nobody-and-sons/old" }, /--from \/srv\/nobody-and-sons\/old overlaps the new root/],
     [config, { ...quiet, from: "nbs" }, /--from nbs: an absolute path/],
@@ -110,4 +111,75 @@ test("LAY-R8 (review C-B1, S2): stops before any step: --from missing, not a fol
   for (const [facts, reason] of cases) assert.match(migrationStops(config, facts).join("\n"), reason);
   // A resume: the old copies renamed away, the record names this --from.
   assert.deepEqual(migrationStops(config, { ...quiet, oldLayout: { folder: "dir", found: false }, record: `${JSON.stringify({ from: "/srv/nbs", moved: [] })}\n` }), []);
+});
+
+// ---- LAY-S5b: the VM files and base images into vms/ (LAY-R8, LAY-Q6; from WS-S5c) ----
+// LAY-Q6 (by: user): the move drops libvirt.pool from the host file. LAY-D12 (by: agent, the director): the host file
+// names the old pool until every VM file has moved; then the move removes the key, as the user, its last step before
+// install-host (which then defines the pool nbs in vms/). --from-pool names the old pool (when the key is gone already).
+const keyGone = { ...config, libvirtPool: "nbs" };
+const withPool = { ...context, fromPool: "scald" };
+const quietPool = { ...quiet, fromPool: "scald" };
+const DROP = "drop libvirt.pool from the host file";
+
+test("LAY-R8, LAY-S5b, LAY-D12: with --from-pool, the VM files' move checked with the others, run after the projects' moves, then the key dropped as the user, before install-host", () => {
+  const steps = migrationSteps(config, withPool).map((step) => [step.name, step.command, ...step.args]);
+  const names = steps.map(([name]) => name);
+  assert.deepEqual(steps.find(([name]) => name === "check move-vm-files"), ["check move-vm-files", "sudo", node, script("move-vm-files"), "--from-pool", "scald", "--host", "box", "--dry-run"]);
+  assert.deepEqual(steps.find(([name]) => name === "move-vm-files"), ["move-vm-files", "sudo", node, script("move-vm-files"), "--from-pool", "scald", "--host", "box"]);
+  assert.deepEqual(steps.find(([name]) => name === DROP), [DROP, "/usr/bin/node", script("move-vm-files"), "--from-pool", "scald", "--drop-pool-key", "--host", "box"]);
+  assert.ok(names.indexOf("check move-vm-files") < names.indexOf("record the old root"), "checked before any change");
+  assert.ok(names.indexOf("check move-vm-files") > names.lastIndexOf("check move-workspace"));
+  assert.ok(names.indexOf("move-vm-files") > names.indexOf("record the moves of blog"), "after the projects' moves");
+  assert.equal(names.indexOf(DROP), names.indexOf("move-vm-files") + 1, "the key dropped right after every file has moved");
+  assert.equal(names.indexOf("install-host"), names.indexOf(DROP) + 1, "then install-host, which defines the pool nbs in vms/");
+  assert.deepEqual(STEPS["move-vm-files"], { script: "move-vm-files.mjs", root: true, takesHost: true });
+  // The same steps once the key is gone (a resume): --from-pool names the old pool.
+  assert.deepEqual(migrationSteps(keyGone, withPool), migrationSteps(config, withPool));
+  // Without --from-pool (the host names its pool, the VM files left there for now): S5a's steps as they were.
+  assert.equal(migrationSteps(config, context).some((step) => /vm-files|libvirt\.pool/.test(step.name)), false);
+  // A dry run: the check skipped (the move's own dry run is it); the move's and the edit's dry runs as the user.
+  const dry = migrationSteps(config, { ...withPool, dryRun: true });
+  assert.equal(dry.find((step) => step.name === "check move-vm-files").skip !== undefined, true);
+  assert.deepEqual(dry.find((step) => step.name === "move-vm-files"), { name: "move-vm-files", command: "/usr/bin/node", args: [script("move-vm-files"), "--from-pool", "scald", "--host", "box", "--dry-run"] });
+  assert.deepEqual(dry.find((step) => step.name === DROP), { name: DROP, command: "/usr/bin/node", args: [script("move-vm-files"), "--from-pool", "scald", "--drop-pool-key", "--host", "box", "--dry-run"] });
+});
+
+test("LAY-R8, LAY-Q6, LAY-S5b: stops before any step: the key naming another pool than --from-pool, the key gone without --from-pool, --from-pool the instance pool or not a pool name; the old pool's lock read from --from-pool", () => {
+  assert.deepEqual(migrationStops(config, quietPool), []);
+  assert.deepEqual(migrationStops(keyGone, quietPool), []);
+  const cases = [
+    [{ ...config, libvirtPool: "tank" }, quietPool, /the host file names the pool tank \(libvirt\.pool\), not --from-pool scald: check --from-pool/],
+    [keyGone, { ...quiet, fromPool: "nbs" }, /--from-pool nbs is the instance pool itself/],
+    [config, { ...quiet, fromPool: "../x" }, /--from-pool \.\.\/x: a pool name is letters, digits and dashes/],
+    [keyGone, { ...quietPool, poolLock: { what: "prune", pid: 4242, started: "2026-12-08T08:00:00Z" } }, /pool scald is locked by prune \(pid 4242/],
+    [keyGone, { ...quietPool, poolLock: "unknown" }, /pool scald's lock can't be read/],
+    // Review of the LAY-S5b tests, B1: a running VM's stop gives a command that works in each state.
+    // Round 3 (B1'): with --from-pool the VM's files may have moved already (nbs stop then fails: its known_hosts is no
+    // longer in the old folder): sudo virsh shutdown, always; nbs stop only without --from-pool.
+    [config, { ...quietPool, vmStates: { shop: "running", blog: null } }, /VM nbs-shop is running: shut it down with sudo virsh shutdown nbs-shop \(nbs stop shop works only while its files are still in the pool scald\), then run again/],
+    [config, { ...quiet, vmStates: { shop: "running", blog: null } }, /VM nbs-shop is running: shut it down \(nbs stop shop\), then run again/],
+    [keyGone, { ...quietPool, vmStates: { shop: "running", blog: null } }, /VM nbs-shop is running: shut it down with sudo virsh shutdown nbs-shop \(nbs stop needs the pool, gone from the host file until the migration has run install-host\), then run again$/],
+  ];
+  for (const [conf, facts, reason] of cases) assert.match(migrationStops(conf, facts).join("\n"), reason);
+});
+
+test("LAY-R8, LAY-Q6, LAY-S5b, LAY-D12: the report: without --from-pool, how to move the VM files too; with it, the host file to commit and its old copy, the old pool left, each VM started by create-vm; stopped between the edit and install-host, the VMs kept stopped", () => {
+  const named = migrationReport(config, { ok: true, failed: null, held: true, from: "/srv/nbs" }).join("\n");
+  assert.match(named, /To move the VM files and base images into \/srv\/nobody-and-sons\/vms as well \(LAY-Q6\): run node ops\/migrate-layout\.mjs --from \/srv\/nbs --from-pool scald \(it removes libvirt\.pool from the host file once they have moved\)/);
+  const report = migrationReport(config, { ok: true, failed: null, held: true, from: "/srv/nbs", fromPool: "scald" }).join("\n");
+  assert.match(report, /libvirt\.pool was removed from config\/hosts\/box\.json \(the old file kept as config\/hosts\/box\.json\.before-lay-s5b\): commit it in the factory's checkout/);
+  assert.match(report, /The pool scald is left defined, with what in its folder isn't the factory's: remove it yourself once nothing uses it \(virsh pool-undefine scald\)/);
+  assert.match(report, /node ops\/create-vm\.mjs shop.*rewrites ~\/\.ssh\/config\.d\/nbs-shop with the known_hosts file's new path/);
+  assert.doesNotMatch(report, /To move the VM files/);
+  for (const failed of ["check move-vm-files", "move-vm-files", DROP]) {
+    assert.match(migrationReport(config, { ok: false, failed, held: true, from: "/srv/nbs", fromPool: "scald" }).join("\n"), /hourly timer is still held \(disabled\)/, failed);
+  }
+  // Stopped once files may have moved, before install-host has defined nbs: the VMs have no pool the scripts know yet
+  // (round 3, B1': whatever the key was at the run's start).
+  for (const conf of [config, keyGone]) {
+    for (const failed of ["move-vm-files", DROP, "install-host"]) {
+      assert.match(migrationReport(conf, { ok: false, failed, held: true, from: "/srv/nbs", fromPool: "scald" }).join("\n"), /Keep the VMs stopped until install-host has run: run migrate-layout --from \/srv\/nbs --from-pool scald again/, `${conf.libvirtPool} ${failed}`);
+    }
+  }
 });
