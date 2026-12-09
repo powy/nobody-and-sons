@@ -101,7 +101,7 @@ Ordered by cost of being wrong.
 
   Why: the user wants it to keep working unattended, and the brief and the director's state are not part of the project. ADR: none.
 
-- VM-D9 (by: agent, 2026-12-02, after review): `pull-vm-logs` copies only, from the host side ("raw logs are never deleted or rewritten"; "VMs never write to the archive"). The VM is treated as hostile. Free inodes count too: below a million, or 5 % of a smaller filesystem's, the copy doesn't start (HRLY-D9).
+- VM-D9 (by: agent, 2026-12-02, after review; **changed by LOGS**: `pull-vm-logs` is retired, LOGS-D6, and the hourly pass copies through staging and promotion, LOGS-S3; the rules below hold for that copy): `pull-vm-logs` copies only, from the host side ("raw logs are never deleted or rewritten"; "VMs never write to the archive"). The VM is treated as hostile. Free inodes count too: below a million, or 5 % of a smaller filesystem's, the copy doesn't start (HRLY-D9).
   - No `--delete`, on either side.
   - A file that changed on the VM is copied again. The archive's previous copy moves to `history/<UTC stamp to the second>/`, outside the trees the VM writes into, so the VM can't choose or forge backup names. A run stops if its history folder already exists.
   - Symbolic links are skipped, and files over 200 MB are skipped and named. `--no-inc-recursive` and `--timeout=120` are set.
