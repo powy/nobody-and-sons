@@ -62,7 +62,7 @@ Installed shared files go to `~/.agent-workflow/` (scripts, logs, archive, perso
 The scripts of this setup only use Node's built-in modules: running them with the global Node changes nothing.
 
 ## Model and effort per review role
-Each `core/agents/<name>.md` declares its model and effort per tool, then re-install: `claude-model`, `claude-effort` (low, medium, high, xhigh, max), `codex-model`, `codex-effort` (written as `model_reasoning_effort`), `antigravity-model` (flash or pro), `vibe-model`. Antigravity has no per-subagent effort: only its model tier is set, and the install says so. Without a line, the agent uses the session's value. Never set `CLAUDE_CODE_EFFORT_LEVEL`: it overrides every agent's effort. The shipped values: the arbiter and the correctness and risk reviewers on a strong model at high effort, the design reviewer on a cheaper one at medium.
+Each `core/agents/<name>.md` declares its model and effort per tool, then re-install: `claude-model`, `claude-effort` (low, medium, high, xhigh, max), `codex-model`, `codex-effort` (written as `model_reasoning_effort`), `antigravity-model` (flash or pro), `vibe-model`. Antigravity has no per-subagent effort: only its model tier is set, and the install says so. Without a line, the agent uses the session's value. Never set `CLAUDE_CODE_EFFORT_LEVEL`: it overrides every agent's effort. The shipped values: the arbiter and the correctness and risk reviewers on a strong model at high effort, the design reviewer on a cheaper one (in Claude Code, Sonnet at high effort).
 
 ## In a factory VM: `--vm`
 The factory installs the kit in its project VMs with `--vm` (Claude Code and Codex only). Differences from a personal install:
