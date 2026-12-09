@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { describeAction } from "./plan.mjs";
-import { planMoveProject, projectMoves, treeDifferences } from "./move-workspace-plan.mjs";
+import { planMoveProject, projectMoves, stagingLock, stagingLockStops, treeDifferences } from "./move-workspace-plan.mjs";
 
 // WS-R10, WS-S5a: one project's mailbox and archive moved from the old layout into its workspace.
 const config = { hostName: "box", root: "/home/me/work", layout: "split", libvirtPool: "nbs", projects: [{ name: "shop" }] };
@@ -342,12 +342,46 @@ test("LAY-D10 refined: a copy across filesystems first makes root's staging fold
   }
 });
 
-test("LAY-D10 refined: each copy runs with the staging folder closed (root's, 700); it is opened to factory (group factory, 710) only after the copy, before the check, through the walk", () => {
+// Re-review of LAY-S5a (1): root's own check (treeDifferences, a walk of the staged copy) runs with the folder still
+// closed; it is opened to factory only for factory's git fsck of the mailbox, then the rename. The archive's copy
+// (no git) is never opened to factory.
+test("LAY-D10 refined: each copy and root's check run with the staging folder closed (root's, 700); it is opened to factory (group factory, 710) only for git fsck, through the walk", () => {
   const left = dir("root", "factory", 0o710); // an earlier run's state: closed again before any copy
   const plan = planMoveProject(config, "shop", { ...facts({ mailbox: { targetDev: 2 }, logs: { targetDev: 2 } }), paths: { ...facts().paths, [staging]: left } });
   assert.deepEqual(plan.stops, []);
-  const kinds = plan.actions.filter((action) => ["copyTree", "checkCopy", "renamePath"].includes(action.type) || action.path === staging).map((action) => (like(action, close) ? "close" : like(action, open) ? "open" : `${action.type} ${action.to.split("/").at(-1)}`));
-  assert.deepEqual(kinds, ["close", "copyTree shop-mailbox", "open", "checkCopy shop-mailbox", "renamePath mailbox.git", "close", "copyTree shop-logs", "open", "checkCopy shop-logs", "renamePath logs"]);
+  const kinds = plan.actions
+    .filter((action) => ["copyTree", "checkCopy", "fsckCopy", "renamePath"].includes(action.type) || action.path === staging)
+    .map((action) => (like(action, close) ? "close" : like(action, open) ? "open" : `${action.type} ${(action.to ?? action.path).split("/").at(-1)}`));
+  assert.deepEqual(kinds, ["close", "copyTree shop-mailbox", "checkCopy shop-mailbox", "open", "fsckCopy shop-mailbox", "renamePath mailbox.git", "close", "copyTree shop-logs", "checkCopy shop-logs", "renamePath logs"]);
+  assert.ok(plan.actions.filter((action) => action.type === "checkCopy").every((action) => !action.git), "root's check never runs git: factory's fsck is its own step");
+  assert.deepEqual(plan.actions.find((action) => action.type === "fsckCopy"), { type: "fsckCopy", path: `${staging}/shop-mailbox` });
+  assert.match(describeAction({ type: "fsckCopy", path: `${staging}/shop-mailbox` }), /git fsck .*\.nbs-move\/shop-mailbox as factory/);
+});
+
+// Re-review of LAY-S5a (3): a staged copy the user can't see (root's 700 folder, a dry run as the user) is never
+// reported as a leftover: it can't be checked without root, which a dry run notes.
+test("LAY-D10 (re-review 3): a staged copy that can't be seen without root is a note, never a leftover", () => {
+  const plan = planMoveProject(config, "shop", facts({ mailbox: { leftover: "unreadable", targetDev: 2 } }));
+  assert.deepEqual(plan.stops, []);
+  assert.doesNotMatch(plan.notes.join("\n"), /left from an interrupted copy/);
+  assert.match(plan.notes.join("\n"), /\/home\/me\/work\/\.nbs-move\/shop-mailbox cannot be checked without root: the real run \(sudo\) stops if an interrupted copy is left there/);
+});
+
+// Re-review of LAY-S5a (2): two moves at once would share .nbs-move/ (one's opening exposes the other's copy in progress;
+// two on one project merge their cp -a): a real run holds root's lock <root>/.nbs-move.lock (the pool lock's scheme:
+// written whole, linked to its name, never through a link, stale once its process is gone) from before it observes until
+// it ends; a held lock stops.
+test("LAY-D10 (re-review 2): a real move holds <root>/.nbs-move.lock for the whole run; a held or stuck lock stops", () => {
+  assert.equal(stagingLock(config), "/home/me/work/.nbs-move.lock");
+  assert.deepEqual(stagingLockStops({ ok: true }, stagingLock(config)), []);
+  assert.match(stagingLockStops({ ok: false, holder: { pid: 42, what: "move-workspace shop", started: "2026-12-09T20:00:00.000Z" } }, stagingLock(config)).join("\n"), /\/home\/me\/work\/\.nbs-move\.lock is held by move-workspace shop \(PID 42, since 2026-12-09T20:00:00\.000Z\): another move is running; wait for it to end, then run again/);
+  assert.match(stagingLockStops({ ok: false, stuck: "/home/me/work/.nbs-move.lock.break" }, stagingLock(config)).join("\n"), /\.nbs-move\.lock\.break was left by a run that died/);
+  const source = readFileSync(fileURLToPath(new URL("../move-workspace.mjs", import.meta.url)), "utf8");
+  const main = source.slice(source.indexOf("const main = async"));
+  const taken = main.indexOf("takeLock(stagingLock(");
+  assert.ok(taken > 0 && taken < main.indexOf("observe(loaded.config"), "the lock is taken before the move is observed");
+  assert.ok(taken < main.indexOf('run("systemctl", ["stop"'), "and before the timer is held");
+  assert.match(main, /finally \{[^}]*releaseLock\(stagingLock\(/s, "and released in a finally");
 });
 
 test("LAY-D10 refined: a staging folder that is a link, not a folder, not root's, or neither 700 nor group factory 710 stops before any change; one on another filesystem than exchange/ stops", () => {

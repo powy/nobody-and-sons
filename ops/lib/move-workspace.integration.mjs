@@ -10,7 +10,7 @@ import { execFileSync } from "node:child_process";
 import { accessSync, appendFileSync, constants, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applyMoveAction, observeMoves } from "./move-workspace-io.mjs";
+import { applyMoveAction, observeMove, observeMoves } from "./move-workspace-io.mjs";
 import { symlinkSync } from "node:fs";
 import { planMoves } from "./move-workspace-plan.mjs";
 
@@ -210,4 +210,22 @@ test("LAY-D10 (review of LAY-S5a): a copy writes nothing in exchange/shop/ befor
   assert.deepEqual(readdirSync(work), [], "nothing in exchange/shop/ before the rename");
   // A copy into a target there already (made by someone else since the plan) is refused, whatever it holds.
   await assert.rejects(applyMoveAction(copy, { fsck }), /exists already|appeared since the plan/);
+});
+
+// Re-review of LAY-S5a (3): a staged copy behind a folder the user can't pass (root's 700 .nbs-move/) is unreadable,
+// never a leftover.
+test("LAY-D10 (re-review 3): a staging path that can't be checked is observed as unreadable, not as a leftover", () => {
+  const base = mkdtempSync(join(scratch, "hidden-"));
+  const closed = join(base, ".nbs-move");
+  mkdirSync(join(closed, "shop-mailbox"), { recursive: true });
+  mkdirSync(join(base, "old.git"));
+  execFileSync("chmod", ["000", closed]);
+  try {
+    const facts = observeMove({ from: join(base, "old.git"), to: join(base, "mailbox.git"), git: true }, { fsck: null, staging: join(closed, "shop-mailbox") });
+    assert.equal(facts.leftover, "unreadable");
+    const none = observeMove({ from: join(base, "old.git"), to: join(base, "mailbox.git"), git: true }, { fsck: null, staging: join(base, "nothing-here") });
+    assert.equal(none.leftover, false);
+  } finally {
+    execFileSync("chmod", ["700", closed]);
+  }
 });
