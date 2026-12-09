@@ -10,9 +10,10 @@
 The command keeps its subcommands, flags and behaviour under its new name. The rest of the meeting vocabulary (units, state, modules) is left as it is, on purpose: see below.
 
 ## Decisions made during the work
-- **The old name stays as an alias.** `nbs meeting …` parses as `nbs review …`, prints one line on stderr (`nbs meeting is now nbs review: it runs the same`), then runs the same. A host's installed timer unit runs `nbs meeting prepare --new`, and the user's habits still use it; nothing needs a reinstall. The old name's own refusals already name `nbs review`. Alternatives: remove the old name; give it a removal date.
+- **The old name stays as an alias.** `nbs meeting …` parses as `nbs review …`, prints one line on stderr (`nbs meeting is now nbs review: it runs the same`), then runs the same. It serves the user's habits and any host whose timer unit hasn't been rewritten yet. A refusal under the old name prints that line first too (review of REV-S5), and its errors name `nbs review`. Alternatives: remove the old name; give it a removal date.
+- **The timer runs the new name** (review of REV-S5, the director's decision): the service's `ExecStart` is `ops/nbs.mjs review prepare --new --host <h>`. `planUserTimer` rewrites the service on the next `nbs factory update`, after install-host has updated the engine, so no manual step is needed; until then the installed unit's `nbs meeting` runs through the alias.
 - **Left unchanged, for the user to decide** (each a contract or on-disk state; renaming needs a reinstall or a migration on every host):
-  - the units `nbs-meeting.timer` and `nbs-meeting.service`, their `ExecStart` (still `nbs meeting prepare --new`, which the alias serves) and their `Description=` lines;
+  - the units' names `nbs-meeting.timer` and `nbs-meeting.service`, and their `Description=` lines;
   - `meeting-timer-plan.mjs`'s notes and the `meeting-timer` step of `nbs factory init|update`;
   - the state folder `meetings/` and `prepared.json`;
   - the module names `meeting-*.mjs`;
@@ -26,4 +27,4 @@ The command keeps its subcommands, flags and behaviour under its new name. The r
 - The list above, if the user wants the rename to go further (with a unit reinstall and a state-folder move).
 
 ## Verification
-Arbiter: 2 rounds (round 1 asked for the run's heading on stdout to be tested under both names). Approved tests changed: two lines expecting `nbs review push` in the report (`meeting-plan.test.mjs:55`, `meeting.integration.mjs:158`). Typecheck clean; unit 1266/0; integration (`nbs`, `meeting`) 25/0; the full integration suite, run alone, 522 pass, 0 fail, 1 skipped. No test-host run: no test-host file runs `nbs meeting`.
+Arbiter: 2 rounds (round 1 asked for the run's heading on stdout to be tested under both names). Approved tests changed: two lines expecting `nbs review push` in the report (`meeting-plan.test.mjs:55`, `meeting.integration.mjs:158`), and the timer's expected `ExecStart` (`meeting-timer-plan.test.mjs`, after the review). Correctness review: nothing blocking; applied (the timer's `ExecStart`, the note on a refusal, the dependency on #192 in the PR text). The timer's run now prints `nbs review prepare --new …` as its heading on stdout (its journal); nothing reads it. Typecheck clean; unit 1267/0; integration (`nbs`, `meeting`) 26/0; the full integration suite, run alone, 523 pass, 0 fail, 1 skipped. No test-host run: no test-host file runs `nbs meeting`.
