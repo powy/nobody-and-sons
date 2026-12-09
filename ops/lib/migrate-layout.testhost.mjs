@@ -186,6 +186,11 @@ step("LAY-R9: the host copy in the old layout, with a pushed branch, the archive
   cpSync(REPO, checkout, { recursive: true, filter: (source) => !source.split("/").includes(".git") });
   const hostFile = join(checkout, "config", "hosts", `${HOST_NAME}.json`);
   writeFileSync(hostFile, `${JSON.stringify({ ...JSON.parse(readFileSync(hostFile, "utf8")), layout: "split", paths: { root: NEW_ROOT } }, null, 2)}\n`);
+  // provision-vm sends kit/agent-setup with git archive of the checkout's commit (AGC-R8): the copy is a repo of its own.
+  const git = (...args) => assertRan(spawnSync("git", ["-c", "user.name=nbs-test", "-c", "user.email=test@nbs.invalid", ...args], { cwd: checkout, encoding: "utf8" }), `git ${args[0]} in the scratch checkout`);
+  git("init", "--quiet", "-b", "main");
+  git("add", "--all");
+  git("commit", "--quiet", "-m", "test: the scratch checkout of migrate-layout.testhost");
 });
 
 step("LAY-R8: a dry run changes nothing and shows every step", async () => {

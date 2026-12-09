@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import {
   HOST_KEY_FILE,
   INNER_NETWORK,
@@ -815,4 +817,23 @@ test("WS-R10, WS-S3a: the origin's change is described in the printed plan with 
 
 test("WS-D13: with the setting, the VM's known_hosts is in the instance pool: the pool's error stops provision-vm, as without", () => {
   assert.ok(planProvisionVm(moved, { ...facts, poolError: "not found or not readable" }).stops.some((stop) => stop.includes("not found or not readable")));
+});
+
+// LAY-S5a (test-host run): with --from, the old root is not the new one: provision-vm reads it from the move's record
+// (LAY-D8), and the origin exception (WS-D5) is exactly that root's old-layout URL.
+test("LAY-R8, WS-D5: the origin exception follows the move's record: the old root's URL is set to the new root's mailbox; without a record, it stops as any other origin", () => {
+  const split = { ...config, root: "/srv/nobody-and-sons", layout: "split" };
+  const probe = { ...freshVm, repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "ssh-ed25519 AAAAC3NzaHostKey", kit: true };
+  const plan = planProvisionVm(split, { ...facts, movedFrom: "/srv/nbs", probe });
+  assert.deepEqual(plan.stops, []);
+  assert.equal(plan.actions.find((action) => action.type === "setOrigin")?.url, "nbs-host:/srv/nobody-and-sons/exchange/shop/mailbox.git");
+  const unrecorded = planProvisionVm(split, { ...facts, movedFrom: null, probe });
+  assert.match(unrecorded.stops.join("\n"), /already exists in nbs-shop with origin nbs-host:\/srv\/nbs\/shop\.git/);
+  const otherRoot = planProvisionVm(split, { ...facts, movedFrom: "/srv/other", probe });
+  assert.ok(otherRoot.stops.length > 0, "another old root recorded: not this origin's");
+});
+
+test("LAY-R8: provision-vm passes the record's old root to its plan (a script: its source is checked)", () => {
+  const source = readFileSync(fileURLToPath(new URL("../provision-vm.mjs", import.meta.url)), "utf8");
+  assert.match(source, /movedFrom: parseMovedFrom\(readRecordText\(movedFromRecord\(/);
 });
