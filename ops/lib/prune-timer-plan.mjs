@@ -1,5 +1,6 @@
 // PRN-R12 (PRN-D8, PRN-D16): the daily systemd user timer that runs prune as the user: its units and the plan that
-// puts them in place (pure). The reads and systemctl --user are in ops/prune-timer.mjs.
+// puts them in place (pure); the plan is shared by the meeting timer (PRM-S5, ops/lib/meeting-timer-plan.mjs). The
+// reads and systemctl --user are in ops/lib/user-timer-io.mjs.
 import { isAbsolute, join } from "node:path";
 import { ENGINE_LINK, NODE_BIN } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
@@ -33,10 +34,13 @@ export const stateHomeOf = (env) => (env.XDG_STATE_HOME && isAbsolute(env.XDG_ST
  * PRN-R12: where the user's units live, from the user manager's environment (PRN-D16: the folder it reads, not the
  * installing shell's): $XDG_CONFIG_HOME when absolute, else ~/.config (systemd's own rule).
  */
-export const userUnitPaths = (env, home) => {
+export const userUnitPaths = (env, home) => unitPaths(env, home, UNIT);
+
+/** PRM-S5: the same folder, for any of nbs's user timers (<unit>.service and <unit>.timer). */
+export const unitPaths = (env, home, unit) => {
   const config = env.XDG_CONFIG_HOME && isAbsolute(env.XDG_CONFIG_HOME) ? env.XDG_CONFIG_HOME : join(home, ".config");
   const folder = join(config, "systemd", "user");
-  return { service: join(folder, PRUNE_SERVICE), timer: join(folder, PRUNE_TIMER) };
+  return { service: join(folder, `${unit}.service`), timer: join(folder, `${unit}.timer`) };
 };
 
 // A value systemd reads as is in Environment= (no quoting, no specifier, no space).
@@ -94,23 +98,31 @@ const lingerNotes = (linger) => {
  *   uid: number, engine: boolean, busError?: string}} facts engine: the installed engine has ops/prune.mjs
  */
 export const planPruneTimer = (want, facts) => {
-  if (facts.uid === 0) return { ...emptyPlan(), stops: ["prune-timer installs your own user timer: run it as you, not as root (CMD-R3)"] };
-  if (want.stateHome && !PLAIN_PATH.test(want.stateHome))
+  if (facts.uid !== 0 && want.stateHome && !PLAIN_PATH.test(want.stateHome))
     return { ...emptyPlan(), stops: [`XDG_STATE_HOME (${JSON.stringify(want.stateHome)}) has characters systemd would need quoted: set a plain absolute path, or unset it, then run again`] };
+  return planUserTimer({ step: "prune-timer", engineFile: "ops/prune.mjs", timer: PRUNE_TIMER, units: pruneUnits }, want, facts);
+};
+
+/**
+ * PRN-R12, PRM-S5: the plan of any of nbs's user timers (pure).
+ * @param {{step: string, engineFile: string, timer: string, units: (want: object) => {service: string, timer: string}}} spec
+ */
+export const planUserTimer = (spec, want, facts) => {
+  if (facts.uid === 0) return { ...emptyPlan(), stops: [`${spec.step} installs your own user timer: run it as you, not as root (CMD-R3)`] };
   if (facts.unitFolderError) return { ...emptyPlan(), stops: [facts.unitFolderError] };
   if (facts.busError)
     return { ...emptyPlan(), stops: [`systemctl --user can't reach your user manager (${facts.busError}): run this from your own login session (XDG_RUNTIME_DIR set), then again`] };
-  // PRN-D16: the timer runs the installed engine's prune: missing (none yet, or older than this code), it would fail daily.
-  const engineMissing = facts.engine ? null : `the installed engine has no ops/prune.mjs (none yet, or older than this code)`;
+  // PRN-D16: the timer runs the installed engine: missing (none yet, or older than this code), it would fail each time.
+  const engineMissing = facts.engine ? null : `the installed engine has no ${spec.engineFile} (none yet, or older than this code)`;
   if (engineMissing && !want.dryRun) return { ...emptyPlan(), stops: [`${engineMissing}: run nbs factory update (install-host installs the engine), then again`] };
-  const units = pruneUnits(want);
+  const units = spec.units(want);
   const writes = [
     ...(facts.service === units.service ? [] : [{ type: "writeUserUnit", path: want.paths.service, content: units.service }]),
     ...(facts.timer === units.timer ? [] : [{ type: "writeUserUnit", path: want.paths.timer, content: units.timer }]),
   ];
   const timerChanged = facts.timer !== units.timer;
   const running = facts.enabled === true && facts.active === true;
-  const start = running ? (timerChanged && facts.timer !== null ? [{ type: "restartUserTimer", unit: PRUNE_TIMER }] : []) : [{ type: "enableUserTimer", unit: PRUNE_TIMER }];
+  const start = running ? (timerChanged && facts.timer !== null ? [{ type: "restartUserTimer", unit: spec.timer }] : []) : [{ type: "enableUserTimer", unit: spec.timer }];
   return {
     ...emptyPlan(),
     actions: [...writes, ...(writes.length ? [{ type: "userDaemonReload" }] : []), ...start],

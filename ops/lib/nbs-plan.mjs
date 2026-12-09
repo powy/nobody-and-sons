@@ -17,6 +17,7 @@ export const USAGE = [
   "  pr <project> <branch>...                 branches of the mailbox to GitHub, then their PRs, after one approval (needs workspaces.root)",
   "  pr <project> --sync                      GitHub's main into the checkout, then into the mailbox (after a merge)",
   "  meeting prepare <project>                the meeting report, from the last hourly copy (pushes nothing)",
+  "  meeting prepare [<project>] --new        the same, for every project (or one), only when a checks record arrived (the hourly timer's run)",
   "  meeting push <project>                   the backup push and draft PRs on the backup repo for ready branches",
   "",
   "Each command runs the scripts in ops/ in order, printing each one; run it again after fixing a stop.",
@@ -36,7 +37,8 @@ const COMMANDS = {
   ui: { port: true, noDryRun: true },
   // PRM-R1: a branch of the mailbox to GitHub, then its PR.
   // PRM-R6: the meeting, by hand: prepare (the report) and push (the user's pushes to the backup repo).
-  meeting: { actions: ["prepare", "push"], target: "a project name" },
+  // PRM-D19: --new, the timer's run: every project (or the one named), a report only when a checks record arrived.
+  meeting: { actions: ["prepare", "push"], target: "a project name", onlyNew: "prepare" },
   pr: { target: "a project name", branch: "a branch (<type>/<slug>)", branches: true, sync: true },
 };
 
@@ -59,7 +61,7 @@ const STOP_TIME = /^[A-Za-z0-9*][A-Za-z0-9 :*,.\/~+-]{0,63}$/;
 export const parseCommandLine = (args) => {
   let parsed;
   try {
-    parsed = parseArgs({ args, allowPositionals: true, options: { host: { type: "string" }, "dry-run": { type: "boolean" }, port: { type: "string" }, at: { type: "string" }, cancel: { type: "boolean" }, sync: { type: "boolean" }, help: { type: "boolean", short: "h" } } });
+    parsed = parseArgs({ args, allowPositionals: true, options: { host: { type: "string" }, "dry-run": { type: "boolean" }, port: { type: "string" }, at: { type: "string" }, cancel: { type: "boolean" }, sync: { type: "boolean" }, new: { type: "boolean" }, help: { type: "boolean", short: "h" } } });
   } catch (error) {
     return { ok: false, error: error.message };
   }
@@ -78,7 +80,9 @@ export const parseCommandLine = (args) => {
   const [branch, ...afterBranch] = spec.branch && !syncing ? afterTarget : [undefined, ...afterTarget];
   const extra = spec.branches && !syncing ? [] : afterBranch;
   const named = [command, action].filter(Boolean).join(" ");
-  if (spec.target && !target) return { ok: false, error: `nbs ${named} expects ${spec.target}` };
+  const onlyNew = Boolean(values.new);
+  if (onlyNew && (!spec.onlyNew || spec.onlyNew !== action)) return { ok: false, error: "--new is only for nbs meeting prepare" };
+  if (spec.target && !target && !onlyNew) return { ok: false, error: `nbs ${named} expects ${spec.target}` };
   if (syncing && extra.length) return { ok: false, error: `nbs pr <project> --sync takes no branch (--sync brings main in)` };
   if (spec.branch && !syncing && !branch) return { ok: false, error: `nbs ${named} expects ${spec.branch} after the project` };
   if (extra.length) return { ok: false, error: `unexpected argument: ${extra[0]}` };
@@ -101,6 +105,7 @@ export const parseCommandLine = (args) => {
     ...(branch ? { branch } : {}),
     ...(spec.branches && branch ? { branches: [branch, ...afterBranch] } : {}),
     ...(spec.sync ? { sync: syncing } : {}),
+    ...(spec.onlyNew ? { onlyNew } : {}),
     ...(port ? { port } : {}),
     host: values.host,
     dryRun: Boolean(values["dry-run"]),
@@ -116,7 +121,7 @@ export const rootRefusal = (uid) =>
  * CMD-R5, CMD-D3, PRN-R12: the steps of nbs factory init and update, the same sequence, ending with the prune timer. build-base-image is decided just before
  * it runs (baseImageDecision), once the steps before it have installed libvirt.
  */
-export const factorySteps = () => [{ step: "install-host" }, { step: "vm-firewall" }, { step: "build-base-image" }, { step: "prune-timer" }];
+export const factorySteps = () => [{ step: "install-host" }, { step: "vm-firewall" }, { step: "build-base-image" }, { step: "prune-timer" }, { step: "meeting-timer" }];
 
 /**
  * CMD-R5: whether build-base-image runs, from the pool as observed just before it (pure). It always builds a new image,
