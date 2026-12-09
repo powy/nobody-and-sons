@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { NODE_BASE_DESIRED, hostPaths, managedPaths, nodeReleasePaths, planInstallHost, requiredCommands } from "./install-host-plan.mjs";
+import { NODE_BASE_DESIRED, hostPaths, managedPaths, nodeReleasePaths, packageFor, planInstallHost, requiredCommands } from "./install-host-plan.mjs";
 import { SSH_SOCKET_DROPIN, gateCommandFiles, sshdConfig } from "./vm-access-plan.mjs";
 import { describeAction } from "./plan.mjs";
 
@@ -36,6 +36,8 @@ const installed = () => ({
   groups: [{ name: "factory", gid: 998, members: ["alice"] }],
   shells: ["/bin/sh", "/usr/bin/git-shell"],
   invokingUser: "alice",
+  // PRN-R12: linger already on for alice (install-host enabled it).
+  linger: true,
   paths: {
     ...Object.fromEntries([NODE_BASE_DESIRED, ...hostPaths(config.root)].map((desired) => [desired.path, observedAsDesired(desired)])),
     [release.bin]: { exists: true, kind: "file" },
@@ -422,4 +424,101 @@ test("WS-S4 (review): a pool nbs found elsewhere skips the instance folder's che
 
 test("PRM-S6, ADR-0015: install-host makes no token folder: factory holds no GitHub credential", () => {
   assert.equal(hostPaths("/srv/nbs").some((desired) => desired.path.startsWith("/etc/nbs/tokens")), false);
+});
+
+test("PRN-R12: install-host enables linger for the user who ran it through sudo, once, so the prune timer runs while logged out", () => {
+  const plan = planInstallHost(config, { ...installed(), linger: false });
+  assert.deepEqual(plan.actions, [{ type: "enableLinger", user: "alice" }]);
+  assert.match(describeAction(plan.actions[0]), /loginctl enable-linger alice/);
+  assert.deepEqual(planInstallHost(config, installed()).actions, [], "on already: nothing");
+  assert.equal(planInstallHost(config, { ...installed(), invokingUser: null, linger: null }).actions.some((action) => action.type === "enableLinger"), false, "no user to enable it for");
+  assert.equal(planInstallHost(config, { ...installed(), invokingUser: "root", linger: false }).actions.some((action) => action.type === "enableLinger"), false, "never for root");
+  // No logind (no loginctl): linger can't be checked: said, never an action that would fail the run.
+  const unknown = planInstallHost(config, { ...installed(), linger: null });
+  assert.equal(unknown.actions.some((action) => action.type === "enableLinger"), false);
+  assert.match(unknown.notes.join("\n"), /linger.*can't be checked/s);
+});
+
+test("PRN-R12 (S7 review): linger comes last in install-host's plan, and only for a plain user name", () => {
+  const fresh = planInstallHost(config, { ...installed(), linger: false, groups: [] });
+  assert.equal(fresh.actions.at(-1).type, "enableLinger");
+  const odd = planInstallHost(config, { ...installed(), invokingUser: "--host=x", linger: false });
+  // A name that walks out of logind's folder makes its linger file "exist": the name is checked first.
+  assert.match(planInstallHost(config, { ...installed(), invokingUser: "../../../etc", linger: true }).notes.join("\n"), /not a plain user name/);
+  assert.equal(odd.actions.some((action) => action.type === "enableLinger"), false);
+  assert.match(odd.notes.join("\n"), /not a plain user name/);
+});
+
+// LNX-R2 (docs/specs/LNX-any-linux-host.md): packages on any Linux host.
+const packageActions = (plan) => plan.actions.filter((action) => action.type === "installPackages");
+
+test("LNX-R2: the required commands include virt-install and xorriso (Debian: virtinst, xorriso)", () => {
+  const byCommand = Object.fromEntries(requiredCommands("x64").map((item) => [item.command, item.package]));
+  assert.equal(byCommand["virt-install"], "virtinst");
+  assert.equal(byCommand.xorriso, "xorriso");
+});
+
+test("LNX-R2: libvirt's daemon is libvirtd or virtqemud: either one is enough, neither is installed (Debian: libvirt-daemon-system)", () => {
+  const withVirtqemud = planInstallHost(config, { ...installed(), commands: { ...allCommands, libvirtd: null, virtqemud: "/usr/sbin/virtqemud" } });
+  assert.deepEqual(packageActions(withVirtqemud), []);
+  assert.deepEqual(withVirtqemud.stops, []);
+  const neither = planInstallHost(config, { ...installed(), commands: { ...allCommands, libvirtd: null, virtqemud: null }, packageManager: "apt-get" });
+  assert.deepEqual(packageActions(neither).map((action) => action.packages), [["libvirt-daemon-system"]]);
+  const withLibvirtd = planInstallHost(config, { ...installed(), commands: { ...allCommands, libvirtd: "/usr/sbin/libvirtd", virtqemud: null } });
+  assert.deepEqual(packageActions(withLibvirtd), [], "Ubuntu: libvirtd alone is enough");
+  assert.deepEqual(withLibvirtd.stops, []);
+  const neitherOnFedora = planInstallHost(config, { ...installed(), osRelease: { id: "fedora", idLike: [] }, packageManager: "dnf", commands: { ...allCommands, libvirtd: null, virtqemud: null } });
+  assert.deepEqual(packageActions(neitherOnFedora).map((action) => action.packages), [["libvirt-daemon-kvm"]]);
+});
+
+test("LNX-R2: one table gives every required command a Fedora package, on both architectures", () => {
+  for (const arch of ["x64", "arm64"]) {
+    for (const { command } of requiredCommands(arch)) assert.match(packageFor(command, "fedora") ?? "", /^[a-z0-9][a-z0-9+._-]*$/, `${arch} ${command}`);
+  }
+  assert.equal(packageFor("git-shell", "fedora"), "git-core");
+  assert.equal(packageFor("virsh", "fedora"), "libvirt-client");
+  assert.equal(packageFor("useradd", "fedora"), "shadow-utils");
+  assert.equal(packageFor("qemu-system-x86_64", "fedora"), "qemu-system-x86-core");
+  assert.equal(packageFor("virsh", "debian"), "libvirt-clients", "the Debian name stays requiredCommands' own");
+});
+
+test("LNX-R2: with dnf, the missing commands' packages are installed under Fedora's names, each once", () => {
+  const fedora = { ...installed(), osRelease: { id: "fedora", idLike: [] }, packageManager: "dnf", commands: { ...allCommands, git: null, "git-shell": null, virsh: null, "virt-install": null } };
+  const plan = planInstallHost(config, fedora);
+  assert.deepEqual(packageActions(plan), [{ type: "installPackages", manager: "dnf", packages: ["git-core", "libvirt-client", "virt-install"] }]);
+  assert.doesNotMatch(plan.stops.join("\n"), /missing commands/);
+  assert.equal(describeAction(packageActions(plan)[0]), "install with dnf: git-core libvirt-client virt-install");
+});
+
+test("LNX-R2: with apt-get, the action says so; its description is unchanged", () => {
+  const plan = planInstallHost(config, { ...installed(), packageManager: "apt-get", commands: { ...allCommands, xorriso: null } });
+  assert.deepEqual(packageActions(plan), [{ type: "installPackages", manager: "apt-get", packages: ["xorriso"] }]);
+  assert.equal(describeAction(packageActions(plan)[0]), "install with apt-get (after apt-get update): xorriso");
+});
+
+test("LNX-R2: an action without a manager (vm-access-plan's openssh-server) keeps apt-get's description", () => {
+  assert.equal(describeAction({ type: "installPackages", packages: ["openssh-server"] }), "install with apt-get (after apt-get update): openssh-server");
+});
+
+test("LNX-R2: with rpm-ostree nothing is installed: the plan stops with the exact line, and says a reboot follows", () => {
+  const atomic = { ...installed(), osRelease: { id: "bazzite", idLike: ["fedora"] }, packageManager: "rpm-ostree", commands: { ...allCommands, git: null, "git-shell": null, xorriso: null } };
+  const plan = planInstallHost(config, atomic);
+  assert.deepEqual(packageActions(plan), []);
+  assert.deepEqual(plan.stops, [
+    "missing commands: git, git-shell, xorriso. This system is image-based (rpm-ostree): install them with `sudo rpm-ostree install git-core xorriso`, reboot, then run install-host again",
+  ]);
+});
+
+test("LNX-R2: with no known package manager, the stop names the commands, as before", () => {
+  const plan = planInstallHost(config, { ...installed(), osRelease: { id: "arch", idLike: [] }, packageManager: null, commands: { ...allCommands, xorriso: null } });
+  assert.deepEqual(packageActions(plan), []);
+  assert.match(plan.stops[0], /^missing commands: xorriso\. Install them \(Debian names: xorriso\) and run again$/);
+});
+
+// Added after the review (new tests; the approved ones are unchanged).
+test("LNX-S3 review: a RHEL-like host with dnf gets no Fedora names: the plan stops with the commands", () => {
+  const rocky = { ...installed(), osRelease: { id: "rocky", idLike: ["rhel", "centos", "fedora"] }, packageManager: "dnf", commands: { ...allCommands, xorriso: null } };
+  const plan = planInstallHost(config, rocky);
+  assert.deepEqual(packageActions(plan), []);
+  assert.match(plan.stops[0], /^missing commands: xorriso\. Install them/);
 });

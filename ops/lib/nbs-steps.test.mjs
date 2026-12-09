@@ -52,3 +52,10 @@ test("CMD-R2: the printed command starts with + and quotes what has spaces or qu
   assert.equal(formatCommand({ command: "sudo", args: ["/opt/node", "/r/ops/x.mjs", "--host", "box"] }), "+ sudo /opt/node /r/ops/x.mjs --host box");
   assert.equal(formatCommand({ command: "/a b/node", args: ["it's"] }), `+ '/a b/node' 'it'\\''s'`);
 });
+
+test("PRN-R12: prune-timer is a user step (never through sudo) that takes the host, and has a dry run", () => {
+  assert.equal(STEPS["prune-timer"].root, false);
+  const where = { repoDir: "/r", userNode: "/u/node", factoryNode: "/f/node", host: "box" };
+  assert.deepEqual(stepInvocation({ step: "prune-timer" }, { ...where, dryRun: false }), { name: "prune-timer", command: "/u/node", args: ["/r/ops/prune-timer.mjs", "--host", "box"] });
+  assert.deepEqual(stepInvocation({ step: "prune-timer" }, { ...where, dryRun: true }).args, ["/r/ops/prune-timer.mjs", "--host", "box", "--dry-run"]);
+});

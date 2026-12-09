@@ -10,6 +10,9 @@ import { hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { FACTORY, NODE_BIN, oldLayoutNote, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
+import { lockPool } from "./lib/image-pool.mjs";
+import { planProjectRemove, recheckResult, runRemoveActions } from "./lib/project-remove-plan.mjs";
+import { applyRemoveAction, observeRemove } from "./lib/project-remove.mjs";
 import { hasMainRef } from "./lib/add-project-plan.mjs";
 import { USAGE, baseImageDecision, declaredProject, mainDecision, factorySteps, parseCommandLine, projectFor, projectSteps, rootRefusal } from "./lib/nbs-plan.mjs";
 import { runSteps } from "./lib/nbs-run.mjs";
@@ -32,13 +35,14 @@ import {
   stopOutputShown,
   wrapUpReport,
 } from "./lib/nbs-vm-plan.mjs";
-import { formatPlan } from "./lib/plan.mjs";
+import { describeAction, formatPlan } from "./lib/plan.mjs";
 import { applyPlan, readAccounts, readPlainFile } from "./lib/host.mjs";
 import { WRAPPERS } from "./lib/bundle-wrappers.mjs";
 import { runPr } from "./lib/pr-io.mjs";
 import { printable } from "./lib/pr-plan.mjs";
 import { runBatch } from "./lib/pr-batch-io.mjs";
-import { prepareMeeting, pushMeeting } from "./lib/meeting-io.mjs";
+import { prepareMeeting, prepareMeetings, pushMeeting } from "./lib/meeting-io.mjs";
+import { meetingProjects } from "./lib/meeting-plan.mjs";
 import { approved, terminalRefusal } from "./lib/pr-batch-plan.mjs";
 import { listBranches } from "./lib/pr-merged-io.mjs";
 import { runSync } from "./lib/pr-sync-io.mjs";
@@ -359,13 +363,15 @@ const main = async () => {
     }
     return commandLine.sync ? syncWork(loaded.config, found.project.name, dryRun) : prWork(loaded.config, found.project.name, commandLine.branches, dryRun);
   }
+  // PRM-D19: the timer's run, every declared project.
+  if (commandLine.command === "meeting" && commandLine.onlyNew && !commandLine.target) return meetingNewWork(loaded.config, dryRun);
   if (commandLine.command === "meeting") {
     const found = declaredProject(loaded.config, commandLine.target);
     if (!found.ok) {
       console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
       return 1;
     }
-    return meetingWork(loaded.config, found.project.name, commandLine.action, dryRun);
+    return meetingWork(loaded.config, found.project.name, commandLine.action, dryRun, commandLine.onlyNew);
   }
   if (["start", "stop", "director"].includes(commandLine.command)) {
     const found = declaredProject(loaded.config, commandLine.target);
@@ -375,6 +381,15 @@ const main = async () => {
     }
     const work = { start: startWork, stop: stopWork, director: directorWork }[commandLine.command];
     return work(loaded.config, found.project, { action: commandLine.action, stopAt: commandLine.stopAt, cancel: commandLine.cancel, dryRun, hostName, host });
+  }
+  // PRN-R11: a declared project only (CMD-R6's address form would plan a new one).
+  if (commandLine.command === "project" && commandLine.action === "remove") {
+    const found = declaredProject(loaded.config, commandLine.target);
+    if (!found.ok) {
+      console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
+      return 1;
+    }
+    return removeWork(loaded.config, found.project.name, { dryRun, hostName, host });
   }
   // Each step is prepared when its turn comes: install-host may just have installed libvirt and the factory's Node.
   const prepare = (step) => () => {
@@ -431,13 +446,66 @@ const bundleAsFactory = (project) => () => {
   return asFactory(words);
 };
 
+/** PRN-D17 (B2): the VM's logs and director files to the archive; a failure stops nbs project remove. */
+const pullLogsFor = (project, host) => {
+  const invocation = stepInvocation({ step: "pull-vm-logs", args: [project] }, { repoDir, userNode: process.execPath, factoryNode: null, host, dryRun: false });
+  say(formatCommand(invocation));
+  const result = spawnSync(invocation.command, invocation.args, { stdio: "inherit" });
+  return result.status === 0 ? { ok: true } : { ok: false, error: `pull-vm-logs ended with ${result.status ?? result.signal ?? result.error?.message}: nothing is removed until the logs are copied` };
+};
+
+// PRN-R11, PRN-D17: nbs project remove: the check (the VM over SSH, the mailbox through factory's bundle), the plan, and
+// a real run under the pool's lock that stops at the first failure, the check made again right before the destroy.
+const removeWork = (config, project, { dryRun, hostName, host }) => {
+  say(`nbs project remove ${project}: host ${hostName}${dryRun ? " (dry run: the VM and its files are kept; factory's bundle and your staging repo are refreshed to make the check)" : ""}`);
+  const factoryUid = usesWorkspaces(config) ? readAccounts().uid(FACTORY) : null;
+  if (factoryUid === undefined) {
+    console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
+    return 1;
+  }
+  const lock = dryRun || !usesWorkspaces(config) ? { ok: true } : lockPool(config.libvirtPool, "nbs project remove");
+  if (!lock.ok) {
+    console.error(`Cannot continue: ${lock.message}`);
+    return 1;
+  }
+  const options = { bundle: bundleAsFactory(project), factoryUid };
+  const observe = () => ({ ...observeRemove(config, project, options), hostFile: `config/hosts/${hostName}.json` });
+  const plan = planProjectRemove(project, observe());
+  console.log(formatPlan(`nbs project remove ${project}${dryRun ? " (dry run)" : ""}`, plan));
+  if (plan.stops.length) return 1;
+  if (dryRun) return 0;
+  const apply = (action) => {
+    say(`- ${describeAction(action)}`);
+    if (action.type === "pullLogs") return pullLogsFor(action.project, host);
+    if (action.type === "recheckRemove") return recheckResult(project, observe());
+    return applyRemoveAction(action);
+  };
+  const result = runRemoveActions(plan.actions, apply);
+  if (!result.ok) {
+    // Review m4: a destroy that timed out may still have happened.
+    const touched = result.done.includes("destroyDomain");
+    const after = touched
+      ? `\nDone before the failure: ${result.done.join(", ")}; the VM is stopped, so a new run would refuse: finish by hand what the plan above lists after it`
+      : result.done.includes("recheckRemove")
+        ? `\nThe VM may have been stopped all the same: check virsh --connect qemu:///system domstate ${vmName(project)}; nothing else was removed.`
+        : "\nNothing was removed.";
+    console.error(`Cannot continue: ${result.error}${after}`);
+    return 1;
+  }
+  say(`${vmName(project)} removed; its mailbox and archive are kept.`);
+  return 0;
+};
+
 // PRM-R6, R7: the meeting by hand; its reports under the user's ~/.local/state/nbs/meetings (PRM-Q5).
-const meetingWork = (config, project, action, dryRun) => {
-  const reportsDir = `${process.env.HOME}/.local/state/nbs/meetings`;
-  const now = new Date().toISOString().replace(/\.\d+Z$/, "Z");
-  say(`nbs meeting ${action} ${project}${dryRun ? " (dry run: nothing is changed)" : ""}`);
+const meetingReportsDir = () => `${process.env.HOME}/.local/state/nbs/meetings`;
+const meetingNow = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
+
+const meetingWork = (config, project, action, dryRun, onlyNew = false) => {
+  const reportsDir = meetingReportsDir();
+  const now = meetingNow();
+  say(`nbs meeting ${action} ${project}${onlyNew ? " --new" : ""}${dryRun ? " (dry run: nothing is changed)" : ""}`);
   if (action === "prepare") {
-    const result = prepareMeeting(config, project, { dryRun, now, reportsDir, say });
+    const result = prepareMeeting(config, project, { dryRun, now, reportsDir, say, onlyNew });
     if (!result.ok) console.error(`Cannot continue: ${result.error}`);
     return result.ok ? 0 : 1;
   }
@@ -449,6 +517,16 @@ const meetingWork = (config, project, action, dryRun) => {
   const result = pushMeeting(config, project, { dryRun, bundle: bundleAsFactory(project), factoryUid, gh: "gh", now, reportsDir, say });
   if (!result.ok) console.error(`Cannot continue: ${result.error}${result.report ? ` (report: ${result.report})` : ""}`);
   return result.ok ? 0 : 1;
+};
+
+// PRM-D19: nbs meeting prepare --new, the timer's run: each declared project in turn, one failing never stopping the
+// others; the exit code says whether any failed.
+const meetingNewWork = (config, dryRun) => {
+  const reportsDir = meetingReportsDir();
+  const now = meetingNow();
+  say(`nbs meeting prepare --new${dryRun ? " (dry run: nothing is changed)" : ""}`);
+  const run = prepareMeetings(config, meetingProjects(config, undefined), { dryRun, now, reportsDir, say, complain: (line) => console.error(line) });
+  return run.ok ? 0 : 1;
 };
 
 /**

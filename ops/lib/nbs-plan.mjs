@@ -8,6 +8,7 @@ export const USAGE = [
   "Usage: node ops/nbs.mjs <command> [--host <name>] [--dry-run]",
   "  factory init|update                      set up or update the factory on this machine (install-host, vm-firewall, base image)",
   "  project init|update <owner/repo|name>    set up or update a project (add-project, create-vm, authorize-vm, vm-log-key, provision-vm)",
+  "  project remove <project>                 delete the VM and its disk files, only once the mailbox holds every branch of it (needs workspaces.root)",
   "  start <project>                          start the work: the VM (if memory allows), main updated, the director",
   "  stop <project>                           stop the work: the director (asked to wrap up first), its branches pushed to the host, logs pulled, VM shut down",
   "  director start|stop <project>            start the director in the running VM, or stop it cleanly (asked to wrap up first)",
@@ -16,6 +17,7 @@ export const USAGE = [
   "  pr <project> <branch>...                 branches of the mailbox to GitHub, then their PRs, after one approval (needs workspaces.root)",
   "  pr <project> --sync                      GitHub's main into the checkout, then into the mailbox (after a merge)",
   "  meeting prepare <project>                the meeting report, from the last hourly copy (pushes nothing)",
+  "  meeting prepare [<project>] --new        the same, for every project (or one), only when a checks record arrived (the hourly timer's run)",
   "  meeting push <project>                   the backup push and draft PRs on the backup repo for ready branches",
   "",
   "Each command runs the scripts in ops/ in order, printing each one; run it again after fixing a stop.",
@@ -26,7 +28,7 @@ export const USAGE = [
 // Each command: its action words (none for start), and what its one argument is (none for factory).
 const COMMANDS = {
   factory: { actions: ["init", "update"] },
-  project: { actions: ["init", "update"], target: "a GitHub address (owner/repo) or a project name" },
+  project: { actions: ["init", "update", "remove"], target: "a GitHub address (owner/repo) or a project name" },
   start: { target: "a project name" },
   stop: { target: "a project name" },
   // CMD-R11, CMD-R12: the director alone, in a running VM.
@@ -35,7 +37,8 @@ const COMMANDS = {
   ui: { port: true, noDryRun: true },
   // PRM-R1: a branch of the mailbox to GitHub, then its PR.
   // PRM-R6: the meeting, by hand: prepare (the report) and push (the user's pushes to the backup repo).
-  meeting: { actions: ["prepare", "push"], target: "a project name" },
+  // PRM-D19: --new, the timer's run: every project (or the one named), a report only when a checks record arrived.
+  meeting: { actions: ["prepare", "push"], target: "a project name", onlyNew: "prepare" },
   pr: { target: "a project name", branch: "a branch (<type>/<slug>)", branches: true, sync: true },
 };
 
@@ -58,7 +61,7 @@ const STOP_TIME = /^[A-Za-z0-9*][A-Za-z0-9 :*,.\/~+-]{0,63}$/;
 export const parseCommandLine = (args) => {
   let parsed;
   try {
-    parsed = parseArgs({ args, allowPositionals: true, options: { host: { type: "string" }, "dry-run": { type: "boolean" }, port: { type: "string" }, at: { type: "string" }, cancel: { type: "boolean" }, sync: { type: "boolean" }, help: { type: "boolean", short: "h" } } });
+    parsed = parseArgs({ args, allowPositionals: true, options: { host: { type: "string" }, "dry-run": { type: "boolean" }, port: { type: "string" }, at: { type: "string" }, cancel: { type: "boolean" }, sync: { type: "boolean" }, new: { type: "boolean" }, help: { type: "boolean", short: "h" } } });
   } catch (error) {
     return { ok: false, error: error.message };
   }
@@ -77,7 +80,9 @@ export const parseCommandLine = (args) => {
   const [branch, ...afterBranch] = spec.branch && !syncing ? afterTarget : [undefined, ...afterTarget];
   const extra = spec.branches && !syncing ? [] : afterBranch;
   const named = [command, action].filter(Boolean).join(" ");
-  if (spec.target && !target) return { ok: false, error: `nbs ${named} expects ${spec.target}` };
+  const onlyNew = Boolean(values.new);
+  if (onlyNew && (!spec.onlyNew || spec.onlyNew !== action)) return { ok: false, error: "--new is only for nbs meeting prepare" };
+  if (spec.target && !target && !onlyNew) return { ok: false, error: `nbs ${named} expects ${spec.target}` };
   if (syncing && extra.length) return { ok: false, error: `nbs pr <project> --sync takes no branch (--sync brings main in)` };
   if (spec.branch && !syncing && !branch) return { ok: false, error: `nbs ${named} expects ${spec.branch} after the project` };
   if (extra.length) return { ok: false, error: `unexpected argument: ${extra[0]}` };
@@ -100,6 +105,7 @@ export const parseCommandLine = (args) => {
     ...(branch ? { branch } : {}),
     ...(spec.branches && branch ? { branches: [branch, ...afterBranch] } : {}),
     ...(spec.sync ? { sync: syncing } : {}),
+    ...(spec.onlyNew ? { onlyNew } : {}),
     ...(port ? { port } : {}),
     host: values.host,
     dryRun: Boolean(values["dry-run"]),
@@ -112,10 +118,10 @@ export const rootRefusal = (uid) =>
   uid === 0 ? "nbs runs as you, not as root: run it without sudo (it runs the steps that need root through sudo itself)." : null;
 
 /**
- * CMD-R5, CMD-D3: the steps of nbs factory init and update, the same sequence. build-base-image is decided just before
+ * CMD-R5, CMD-D3, PRN-R12: the steps of nbs factory init and update, the same sequence, ending with the prune timer. build-base-image is decided just before
  * it runs (baseImageDecision), once the steps before it have installed libvirt.
  */
-export const factorySteps = () => [{ step: "install-host" }, { step: "vm-firewall" }, { step: "build-base-image" }];
+export const factorySteps = () => [{ step: "install-host" }, { step: "vm-firewall" }, { step: "build-base-image" }, { step: "prune-timer" }, { step: "meeting-timer" }];
 
 /**
  * CMD-R5: whether build-base-image runs, from the pool as observed just before it (pure). It always builds a new image,

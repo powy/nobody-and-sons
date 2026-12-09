@@ -335,12 +335,20 @@ const testLogin = ({ name, key, knownHostsFile, address }) => {
   throw new Error(`${hint}${result.error ? ` (${result.error.message})` : said ? ` (ssh: ${said})` : ""}`);
 };
 
+// LNX-R2: apt-get (also for an action naming no manager: vm-access-plan's openssh-server) or dnf; any other manager is
+// refused, never run as apt-get.
+const installPackages = ({ manager = "apt-get", packages }) => {
+  if (manager === "dnf") return run("dnf", ["install", "-y", ...packages]);
+  if (manager !== "apt-get") throw new Error(`unknown package manager: ${manager}`);
+  run("apt-get", ["update"], { env: { DEBIAN_FRONTEND: "noninteractive" } });
+  return run("apt-get", ["install", "-y", ...packages], { env: { DEBIAN_FRONTEND: "noninteractive" } });
+};
+
 /** Applies one plan action. */
 export const applyAction = async (action) => {
   switch (action.type) {
     case "installPackages":
-      run("apt-get", ["update"], { env: { DEBIAN_FRONTEND: "noninteractive" } });
-      return run("apt-get", ["install", "-y", ...action.packages], { env: { DEBIAN_FRONTEND: "noninteractive" } });
+      return installPackages(action);
     case "installNode":
       return installNode(action);
     case "pointLink":
@@ -373,6 +381,14 @@ export const applyAction = async (action) => {
       return setOwnerMode(action);
     case "addToGroup":
       return run("usermod", ["--append", "--groups", action.group, action.user]);
+    // PRN-S7 review: the one optional action: a failure (logind masked, no such user) is said, and the rest goes on.
+    case "enableLinger":
+      try {
+        return run("loginctl", ["enable-linger", "--", action.user], { timeoutMs: 30_000 });
+      } catch (error) {
+        console.error(`  warning: linger not enabled (${error.message.split("\n")[0]}): the prune timer runs only while ${action.user} is logged in`);
+        return undefined;
+      }
     case "generateKey":
       return generateKey(action);
     case "writeAsFactory":

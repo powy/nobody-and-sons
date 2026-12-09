@@ -63,7 +63,7 @@ const namesShown = (names) => (names.length <= 6 ? names.join(", ") : `${names.s
 export const describeAction = (action) => {
   switch (action.type) {
     case "installPackages":
-      return `install with apt-get (after apt-get update): ${action.packages.join(" ")}`;
+      return action.manager === "dnf" ? `install with dnf: ${action.packages.join(" ")}` : `install with apt-get (after apt-get update): ${action.packages.join(" ")}`;
     case "installNode":
       return `download Node ${action.version} (${action.platform}) from nodejs.org, check its SHA-256, unpack into ${action.target}`;
     case "pointLink":
@@ -100,6 +100,24 @@ export const describeAction = (action) => {
       return `fix ${action.path}: ${action.from} → ${ownership(action)}`;
     case "addToGroup":
       return `add user ${action.user} to group ${action.group} (effective at their next login)`;
+    case "recheckRemove":
+      return `read ${action.name} and the mailbox again, and stop if anything changed the verdict (nbs project remove's check, right before the destroy)`;
+    case "destroyDomain":
+      return `stop ${action.name} at once (its check passed): virsh destroy ${action.name}`;
+    case "undefineDomain":
+      return `remove the VM ${action.name} from libvirt (its disks are removed below, by name): virsh undefine ${action.name}`;
+    case "removeVmFile":
+      return action.recursive ? `remove the folder ${action.path} and its contents` : `remove ${action.path}`;
+    case "enableLinger":
+      return `let ${action.user}'s user timers run while logged out (PRN-R12): loginctl enable-linger ${action.user}`;
+    case "writeUserUnit":
+      return `write ${action.path} (yours, 644)`;
+    case "userDaemonReload":
+      return "make your systemd read the new units: systemctl --user daemon-reload";
+    case "enableUserTimer":
+      return `start ${action.unit} now and with your user manager: systemctl --user enable --now ${action.unit}`;
+    case "restartUserTimer":
+      return `restart ${action.unit} so its new schedule applies: systemctl --user restart ${action.unit}`;
     case "initBareRepo":
       return `create bare repo ${action.path} as ${action.owner} (group-readable)`;
     case "setGitConfig":

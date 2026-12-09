@@ -1,6 +1,7 @@
 // Test-host run (DEV-R7, spec docs/specs/DEV-test-host-profile.md, DEV-S3 and DEV-S4): the factory's host scripts
 // run for real in the host copy inside the nbs dev VM, in the order of a real host install, then a test VM under it:
-// base image, create-vm, authorize-vm, provision-vm up to the Claude login, a push through the gate, the firewall.
+// prune (PRN-R4), base image, create-vm, authorize-vm, provision-vm up to the Claude login, a push through the gate, the
+// firewall.
 // The steps depend on each other, so they stay in this one file (node --test runs files in parallel) and
 // a failed step skips the ones after it (DEV-D7).
 // CHANGES THE SYSTEM: refuses to run without /etc/nbs/test-host, so never on the real host (DEV-R6).
@@ -16,7 +17,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
-import { homedir, hostname } from "node:os";
+import { homedir, hostname, userInfo } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "./config.mjs";
@@ -360,6 +361,16 @@ const imageUpToDate = (image) => {
   return Boolean(commit) && manifest.dotfiles?.commit === dotfiles && spawnSync("git", ["diff", "--quiet", commit, "HEAD", "--", ...IMAGE_SOURCES], { cwd: REPO }).status === 0;
 };
 
+// PRN-R4: the copy's pool follows the same keep rule as a real host, so it never fills up (the 2026-12-06 full disk).
+step("PRN-R4: prune runs before the base-image check, and leaves nothing it would still remove", () => {
+  const pruned = asUser("prune", "--only", "base-images");
+  assertRan(pruned, "prune --only base-images");
+  const again = asUser("prune", "--dry-run", "--only", "base-images");
+  assertRan(again, "prune --dry-run --only base-images");
+  // The exit codes above catch a target not pruned (its reason is a note, next to "Nothing to do.").
+  assert.match(again.stdout, /^Nothing to do\.$/m, `the pool still holds images prune would remove:\n${again.stdout}\n(the real run said:\n${pruned.stdout})`);
+});
+
 step("DEV-R7, DEV-Q7: the copy has a base image of the current image code: built when there is none, reused otherwise", async () => {
   if (!imageUpToDate(newestBaseImage(readdirSync(poolPath)))) {
     // One nested VM at a time: a test VM left running by a failed run goes down before the build VM starts.
@@ -370,6 +381,27 @@ step("DEV-R7, DEV-Q7: the copy has a base image of the current image code: built
   const image = newestBaseImage(readdirSync(poolPath));
   assert.ok(image, "no base image in the pool after the build");
   assert.ok(existsSync(join(poolPath, image.replace(/\.qcow2$/, ".json"))), `${image}: no manifest`);
+});
+
+// PRN-R12: what nbs factory init|update leaves for pruning: linger on for the user, the daily timer enabled.
+step("PRN-R12: install-host enabled linger for the user; prune-timer installs the daily timer, enabled, and a second run plans nothing", () => {
+  const user = userInfo().username;
+  assert.ok(existsSync(`/var/lib/systemd/linger/${user}`), `no linger for ${user}`);
+  assertRan(asUser("prune-timer"), "prune-timer");
+  const enabled = spawnSync("systemctl", ["--user", "is-enabled", "nbs-prune.timer"], { encoding: "utf8", env: OWN_KEYS_ONLY });
+  assert.equal(enabled.stdout.trim(), "enabled", enabled.stderr);
+  const active = spawnSync("systemctl", ["--user", "is-active", "nbs-prune.timer"], { encoding: "utf8", env: OWN_KEYS_ONLY });
+  assert.equal(active.stdout.trim(), "active", active.stderr);
+  // One run of the service now: the engine's prune runs under the user manager (its groups, its state folder).
+  // The timer stays on afterwards by design (a test host is a host); at 04:30 it may hold the pool's lock.
+  const once = spawnSync("systemctl", ["--user", "start", "nbs-prune.service"], { encoding: "utf8", env: OWN_KEYS_ONLY, timeout: 15 * 60 * 1000 });
+  const journal = () => spawnSync("journalctl", ["--user", "-u", "nbs-prune.service", "-n", "50", "--no-pager"], { encoding: "utf8", env: OWN_KEYS_ONLY }).stdout;
+  assert.equal(once.status, 0, `${once.stderr}\n${journal()}`);
+  const result = spawnSync("systemctl", ["--user", "show", "--property=Result", "nbs-prune.service"], { encoding: "utf8", env: OWN_KEYS_ONLY });
+  assert.equal(result.stdout.trim(), "Result=success", result.stdout);
+  const again = asUser("prune-timer", "--dry-run");
+  assertRan(again, "prune-timer --dry-run");
+  assert.match(again.stdout, /^Nothing to do\.$/m, again.stdout);
 });
 
 step("DEV-R7: create-vm creates the test project's VM from the newest base image, and it runs", async () => {
@@ -659,6 +691,33 @@ step("HRLY-R1, HRLY-R4, HRLY-R5, HRLY-R6, HRLY-R7: an hourly pass as factory, by
   removeGateBranches();
 });
 
+// TS-R5: an entry script that imports a converted module loads it before running anything: its usage error (exit 2,
+// nothing else on stderr) proves the import worked, and that Node gave no warning about the module type.
+const USAGE_ONLY = "usage: node ops/check-commit-titles.mjs <base> <head>\n";
+
+step("TS-R5: from a clone with no node_modules, the factory's Node runs an entry script importing a converted module, with no warning", () => {
+  const clone = join(mkdtempSync("/tmp/nbs-ts-clone-"), "repo");
+  try {
+    assertRan(spawnSync("git", ["clone", "-q", "--no-local", REPO, clone], { encoding: "utf8" }), "clone the checkout");
+    assert.equal(existsSync(join(clone, "node_modules")), false);
+    assert.ok(existsSync(join(clone, "ops/lib/commit-title.ts")) && !existsSync(join(clone, "ops/lib/commit-title.mjs")), "the converted module");
+    const run = spawnSync(NODE_BIN, [join(clone, "ops", "check-commit-titles.mjs")], { encoding: "utf8", cwd: clone });
+    assert.equal(run.status, 2, run.stderr);
+    assert.equal(run.stderr, USAGE_ONLY);
+  } finally {
+    rmSync(dirname(clone), { recursive: true, force: true });
+  }
+});
+
+step("TS-R5, TS-R6, TS-D9: the engine copy carries package.json and the converted module, never its test; as factory, it loads with no warning", () => {
+  const engine = realpathSync(ENGINE_LINK);
+  for (const path of ["package.json", "ops/lib/commit-title.ts"]) assert.equal(asFactory("test", "-r", join(engine, path)).status, 0, path);
+  assert.notEqual(asFactory("test", "-e", join(engine, "ops/lib/commit-title.test.ts")).status, 0, "a test in the engine");
+  const run = asFactory(NODE_BIN, join(engine, "ops", "check-commit-titles.mjs"));
+  assert.equal(run.status, 2, run.stderr);
+  assert.equal(run.stderr, USAGE_ONLY);
+});
+
 const checkHourlyPassesAndEngine = (t) => {
   // A pass the timer started just before is let finish (at most a minute: the copy's queue is small).
   for (let waited = 0; systemctl("is-active", "nbs-hourly.service") === "activating"; waited += 1) {
@@ -677,7 +736,8 @@ const checkHourlyPassesAndEngine = (t) => {
   assert.equal(sudo(["stat", "-c", "%U", engine]).stdout.trim(), "root");
   assert.equal(asFactory("test", "-r", join(engine, "ops", "hourly.mjs")).status, 0, "factory can't read the engine");
   for (const path of [engine, join(engine, "ops"), join(engine, "ops", "hourly.mjs"), OPT_BASE]) assert.notEqual(asFactory("test", "-w", path).status, 0, `factory can write ${path}`);
-  assertRan(asFactory("rm", "-f", join(config.root, "index", "to-review.md")), "clear the queue");
+  // PRN-R8: the by-hand pass wrote disks.json too: cleared, so the step after the service reads only what the service wrote.
+  assertRan(asFactory("rm", "-f", join(config.root, "index", "to-review.md"), join(config.root, "index", "disks.json")), "clear the queue and the disks record");
   // HRLY-R6: a log written in the test VM now can only reach the archive through the service's own copy.
   const marker = `hourly-test/copied-${Date.now()}.md`;
   assertRan(inTestVm(`mkdir -p ~/.agent-workflow/logs/hourly-test && echo copied > ~/.agent-workflow/logs/${marker}`), "a log in the test VM");
@@ -787,6 +847,16 @@ const blockedDrops = () => {
   return Number(packets);
 };
 
+step("PRN-R8: the hourly service, in its sandbox, recorded the copy's disks: the root, the archive and the pool", () => {
+  const read = asFactory("cat", join(config.root, "index", "disks.json"));
+  assertRan(read, "read disks.json written by the service");
+  const disks = JSON.parse(read.stdout).disks;
+  for (const what of ["root", "archive", `pool ${config.libvirtPool}`]) {
+    const disk = disks.find((each) => each.what === what);
+    assert.ok(disk && disk.totalBytes > 0 && disk.freeBytes >= 0, `${what}: ${JSON.stringify(disk)}`);
+  }
+});
+
 step("DEV-R7, DEV-D11: from the test VM, the Internet and SSH to the bridge are reached; the host's other ports and the LAN are not", async () => {
   lanStarted = true;
   lan = lanStandIn();
@@ -825,6 +895,27 @@ step("DEV-R7, DEV-D11: from the test VM, the Internet and SSH to the bridge are 
     assert.equal(lan.connections(), counted, "the LAN stand-in got a connection from the test VM");
   } finally {
     listener.close();
+  }
+});
+
+// PRM-S5: on the old layout nbs meeting can't run, so meeting-timer installs nothing and says why (PRM-D19).
+step("PRM-S5: meeting-timer on the old layout installs no timer and says why", () => {
+  const run = asUser("meeting-timer");
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+  assert.match(run.stdout, /workspaces\.root/);
+  const listed = spawnSync("systemctl", ["--user", "list-unit-files", "nbs-meeting.timer", "--no-legend"], { encoding: "utf8" });
+  assert.doesNotMatch(listed.stdout, /nbs-meeting\.timer/);
+});
+
+// PRN-R11, PRN-D17: the host copy uses the old layout (no workspaces.root), where the mailbox can't be read through
+// factory's bundle (ADR-0015): nbs project remove refuses there, before any SSH or sudo, and the VM stays as it is. The
+// mailbox check itself is covered by project-remove.integration.mjs; the real removal is run by hand (PRN-S8's report).
+step("PRN-R11: nbs project remove refuses on the old layout (ADR-0015: no bundle to read the mailbox through), the VM untouched", () => {
+  for (const args of [["--dry-run"], []]) {
+    const refused = asUser("nbs", "project", "remove", project.name, ...args);
+    assert.notEqual(refused.status, 0, refused.stdout);
+    assert.match(`${refused.stdout}${refused.stderr}`, /workspaces\.root/);
+    assert.equal(domainState(), "running", "refused: the VM is untouched");
   }
 });
 

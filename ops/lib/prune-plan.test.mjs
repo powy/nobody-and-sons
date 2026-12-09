@@ -8,13 +8,13 @@ const imagesPlan = (actions, notes = []) => ({ stops: [], actions: actions.lengt
 const result = (plan, extra = {}) => ({ target: "base-images", plan, allowedDirs: ["/vm"], forbiddenDirs: ["/srv/nbs", "/home/me/.agent-workflow"], ...extra });
 
 test("PRN-R2: the command line: --dry-run, --host, and --only with the known targets", () => {
-  assert.deepEqual(TARGETS, ["base-images", "ui-runs"]);
-  assert.deepEqual(parsePruneArgs(["--dry-run"]), { ok: true, host: undefined, dryRun: true, only: ["base-images", "ui-runs"], help: false });
+  assert.deepEqual(TARGETS, ["base-images", "ui-runs", "removed-vms"]);
+  assert.deepEqual(parsePruneArgs(["--dry-run"]), { ok: true, host: undefined, dryRun: true, only: ["base-images", "ui-runs", "removed-vms"], help: false });
   assert.deepEqual(parsePruneArgs(["--only", "ui-runs"]).only, ["ui-runs"]);
   assert.deepEqual(parsePruneArgs(["--host", "box", "--only", "base-images"]), { ok: true, host: "box", dryRun: false, only: ["base-images"], help: false });
   const unknown = parsePruneArgs(["--only", "everything"]);
   assert.equal(unknown.ok, false);
-  assert.match(unknown.error, /unknown target everything: base-images, ui-runs/);
+  assert.match(unknown.error, /unknown target everything: base-images, ui-runs, removed-vms/);
   assert.equal(parsePruneArgs(["--force"]).ok, false);
 });
 
@@ -157,6 +157,9 @@ test("PRN-R7 (review M4): a real run refused before any target (the pool's lock 
 test("PRN-R3, S2: a real run takes the pool's lock only when it prunes base images; the run logs need none", () => {
   assert.equal(needsPoolLock(["base-images", "ui-runs"]), true);
   assert.equal(needsPoolLock(["ui-runs"]), false);
+  // PRN-S3: removed VMs are only read: no lock.
+  assert.equal(needsPoolLock(["removed-vms"]), false);
+  assert.equal(needsPoolLock(["ui-runs", "removed-vms"]), false);
 });
 
 const RUNS = "/home/me/.local/state/nbs/ui-runs";

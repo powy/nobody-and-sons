@@ -50,6 +50,9 @@
     "uiRuns": {
       "keepNewest": 200,
       "keepDays": 30
+    },
+    "removedVms": {
+      "mode": "report"
     }
   },
   "projects": {}
