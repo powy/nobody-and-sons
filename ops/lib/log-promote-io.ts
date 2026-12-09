@@ -1,11 +1,11 @@
-// LOGS-S2: the file I/O of the promotion (spec docs/specs/LOGS-log-retrieval.md, LOGS-R1 to R8, R13, LOGS-D5): the
-// destination's lock, the pass's staging folder, and the walk that promotes staged entries into the destination. Not
-// called yet: LOGS-S3 switches the hourly pass to it. The decisions are log-promote.ts's.
+// LOGS-S2, S3: the file I/O of the promotion (spec docs/specs/LOGS-log-retrieval.md, LOGS-R1 to R8, R13, LOGS-D5): the
+// destination's lock, the pass's staging folder, and the walk that promotes staged entries into the destination. The
+// hourly pass calls it (ops/lib/hourly-pass.mjs). The decisions are log-promote.ts's.
 import { chmodSync, closeSync, constants, fstatSync, fsyncSync, futimesSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmdirSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { addCounts, emptyCounts, needsPrefixCheck, promotionOf, stagingOrder } from "./log-promote.ts";
 import type { Counts, Entry } from "./log-promote.ts";
-import { incomingPaths } from "./layout.mjs";
+import { incomingPaths, stagingDir } from "./layout.mjs";
 import { releaseLock, takeLock } from "./pool-lock.mjs";
 import { printableLine } from "./vm-content.mjs";
 
@@ -34,7 +34,7 @@ export const makeStagingFolder = (dest: string, stamp: string): string => {
   const { incoming } = incomingPaths(dest);
   makeFolders(incoming);
   if (observe(incoming).kind !== "dir") throw new Error(`${incoming} is not a folder (a link or a file?): remove it by hand`);
-  const path = join(incoming, stamp);
+  const path = stagingDir(dest, stamp);
   mkdirSync(path, { mode: FOLDER_MODE });
   chmodSync(path, FOLDER_MODE);
   flushFolder(incoming);
@@ -350,4 +350,39 @@ export const promoteAll = (dest: string, historyDir: string, say: Say = () => {}
         : leftWith(say, stamp, "a stamp's name that is not a folder"),
     )
     .reduce(addCounts, recovered);
+};
+
+/** The folders of `to` under `dest`, outermost first: `a/b` gives `<dest>/a`, `<dest>/a/b`. */
+const foldersOf = (dest: string, to: string): string[] =>
+  to
+    .split("/")
+    .filter(Boolean)
+    .map((_, at, parts) => join(dest, ...parts.slice(0, at + 1)));
+
+/**
+ * LOGS-R5: after one module's copy, its staged entries (`incoming/<stamp>/<to>`) promoted into `<dest>/<to>`, every
+ * move to history going to `historyDir`; the folders it empties removed up to the stamp's own folder (the caller's to
+ * remove at the end of the pass). Earlier stamps are promoteAll's. LOGS-R7: each folder of `<to>` in the destination
+ * is a real folder, made 750 when missing; one that isn't (a link?) leaves the module staged, said.
+ */
+export const promoteStaged = (dest: string, historyDir: string, stamp: string, to: string, say: Say = () => {}): Counts => {
+  const { replaced } = incomingPaths(dest);
+  const root = stagingDir(dest, stamp);
+  const staged = join(root, to);
+  const label = `${stamp}/${to}`;
+  try {
+    const entry = observe(staged);
+    if (entry.kind === "absent") return emptyCounts();
+    if (entry.kind !== "dir") return leftWith(say, label, "not a folder");
+    for (const folder of foldersOf(dest, to)) {
+      const kind = observe(folder).kind;
+      if (kind === "absent") makeFolders(folder);
+      else if (kind !== "dir") return leftWith(say, label, `the archive's ${to} is not a folder (a link?): nothing promoted`);
+    }
+    const counts = promoteFolder({ dest, history: historyDir, replaced, root, label: stamp, say }, to);
+    removeEmptyUpTo(dirname(staged), root);
+    return counts;
+  } catch (error) {
+    return leftWith(say, label, reasonOf(error));
+  }
 };
