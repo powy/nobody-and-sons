@@ -381,6 +381,14 @@ export const applyAction = async (action) => {
       return setOwnerMode(action);
     case "addToGroup":
       return run("usermod", ["--append", "--groups", action.group, action.user]);
+    // PRN-S7 review: the one optional action: a failure (logind masked, no such user) is said, and the rest goes on.
+    case "enableLinger":
+      try {
+        return run("loginctl", ["enable-linger", "--", action.user], { timeoutMs: 30_000 });
+      } catch (error) {
+        console.error(`  warning: linger not enabled (${error.message.split("\n")[0]}): the prune timer runs only while ${action.user} is logged in`);
+        return undefined;
+      }
     case "generateKey":
       return generateKey(action);
     case "writeAsFactory":

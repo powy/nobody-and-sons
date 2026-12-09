@@ -17,7 +17,7 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
 import { connect, createServer } from "node:net";
-import { homedir, hostname } from "node:os";
+import { homedir, hostname, userInfo } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "./config.mjs";
@@ -374,6 +374,27 @@ step("DEV-R7, DEV-Q7: the copy has a base image of the current image code: built
   const image = newestBaseImage(readdirSync(poolPath));
   assert.ok(image, "no base image in the pool after the build");
   assert.ok(existsSync(join(poolPath, image.replace(/\.qcow2$/, ".json"))), `${image}: no manifest`);
+});
+
+// PRN-R12: what nbs factory init|update leaves for pruning: linger on for the user, the daily timer enabled.
+step("PRN-R12: install-host enabled linger for the user; prune-timer installs the daily timer, enabled, and a second run plans nothing", () => {
+  const user = userInfo().username;
+  assert.ok(existsSync(`/var/lib/systemd/linger/${user}`), `no linger for ${user}`);
+  assertRan(asUser("prune-timer"), "prune-timer");
+  const enabled = spawnSync("systemctl", ["--user", "is-enabled", "nbs-prune.timer"], { encoding: "utf8", env: OWN_KEYS_ONLY });
+  assert.equal(enabled.stdout.trim(), "enabled", enabled.stderr);
+  const active = spawnSync("systemctl", ["--user", "is-active", "nbs-prune.timer"], { encoding: "utf8", env: OWN_KEYS_ONLY });
+  assert.equal(active.stdout.trim(), "active", active.stderr);
+  // One run of the service now: the engine's prune runs under the user manager (its groups, its state folder).
+  // The timer stays on afterwards by design (a test host is a host); at 04:30 it may hold the pool's lock.
+  const once = spawnSync("systemctl", ["--user", "start", "nbs-prune.service"], { encoding: "utf8", env: OWN_KEYS_ONLY, timeout: 15 * 60 * 1000 });
+  const journal = () => spawnSync("journalctl", ["--user", "-u", "nbs-prune.service", "-n", "50", "--no-pager"], { encoding: "utf8", env: OWN_KEYS_ONLY }).stdout;
+  assert.equal(once.status, 0, `${once.stderr}\n${journal()}`);
+  const result = spawnSync("systemctl", ["--user", "show", "--property=Result", "nbs-prune.service"], { encoding: "utf8", env: OWN_KEYS_ONLY });
+  assert.equal(result.stdout.trim(), "Result=success", result.stdout);
+  const again = asUser("prune-timer", "--dry-run");
+  assertRan(again, "prune-timer --dry-run");
+  assert.match(again.stdout, /^Nothing to do\.$/m, again.stdout);
 });
 
 step("DEV-R7: create-vm creates the test project's VM from the newest base image, and it runs", async () => {

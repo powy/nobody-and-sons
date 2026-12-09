@@ -140,6 +140,7 @@ const observeProfile = (osRelease) => {
 };
 
 const observeHost = (config, accounts, network) => {
+  const invokingUser = isRoot() ? (process.env.SUDO_USER ?? null) : userInfo().username;
   const release = nodeReleasePaths(config, process.arch);
   const gateSource = readFileSync(GATE_SOURCE, "utf8");
   const pathsToObserve = [NODE_BASE_DESIRED.path, parentOf(config.root), ...managedPaths(config).map((desired) => desired.path), release.bin];
@@ -152,7 +153,9 @@ const observeHost = (config, accounts, network) => {
     passwd: accounts.passwd,
     groups: accounts.groups,
     shells: parseShells(readFileText("/etc/shells") ?? ""),
-    invokingUser: isRoot() ? (process.env.SUDO_USER ?? null) : userInfo().username,
+    invokingUser,
+    // PRN-R12: logind's record of the users whose managers run without a login.
+    linger: invokingUser && findCommand("loginctl") ? existsSync(`/var/lib/systemd/linger/${invokingUser}`) : null,
     paths: Object.fromEntries(pathsToObserve.map((path) => [path, observePath(path, accounts)])),
     nodeLink: observeLink(NODE_LINK),
     authorizedKeys: readFileText(AUTHORIZED_KEYS),
