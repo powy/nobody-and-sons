@@ -861,6 +861,18 @@ step("DEV-R7, DEV-D11: from the test VM, the Internet and SSH to the bridge are 
   }
 });
 
+// PRN-R11, PRN-D17: the host copy uses the old layout (no workspaces.root), where the mailbox can't be read through
+// factory's bundle (ADR-0015): nbs project remove refuses there, before any SSH or sudo, and the VM stays as it is. The
+// mailbox check itself is covered by project-remove.integration.mjs; the real removal is run by hand (PRN-S8's report).
+step("PRN-R11: nbs project remove refuses on the old layout (ADR-0015: no bundle to read the mailbox through), the VM untouched", () => {
+  for (const args of [["--dry-run"], []]) {
+    const refused = asUser("nbs", "project", "remove", project.name, ...args);
+    assert.notEqual(refused.status, 0, refused.stdout);
+    assert.match(`${refused.stdout}${refused.stderr}`, /workspaces\.root/);
+    assert.equal(domainState(), "running", "refused: the VM is untouched");
+  }
+});
+
 // After a failed step the test VM is left running, to look into; this step shuts it down, or the next run before a
 // base image build (one nested VM at a time).
 step("DEV-R7: the test VM shuts down at the end, its memory back for the next run", async () => {
