@@ -19,6 +19,7 @@ import {
   readlinkSync,
   realpathSync,
   renameSync,
+  readSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -26,6 +27,7 @@ import {
 import { join } from "node:path";
 import { engineDigest, engineFolders } from "./engine.mjs";
 import { FACTORY, FACTORY_HOME, LIBVIRT_URI, nodeReleaseFolder, nodeReleaseUrl } from "./layout.mjs";
+import { fcontextSpec } from "./plan.mjs";
 import { describeAction, octal } from "./plan.mjs";
 import { LOG_SERVE_CHECK_ANSWER } from "./log-serve.mjs";
 import { logKeySshArgs, publicKeyLine } from "./vm-log-key-plan.mjs";
@@ -55,6 +57,30 @@ export const readFileText = (path) => {
     if (error.code === "ENOENT" || error.code === "ENOTDIR") return null;
     if (error.code === "EACCES") return undefined;
     throw error;
+  }
+};
+
+/**
+ * PRM-S6 review: a file in a folder factory can write (a mailbox's packed-refs), read without following a link, without
+ * waiting on a FIFO, and at most max bytes: its text; null when missing or not a regular file; undefined when it can't
+ * be read (access, or over max).
+ */
+export const readPlainFile = (path, max) => {
+  let descriptor;
+  try {
+    descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const stat = fstatSync(descriptor);
+    if (!stat.isFile()) return null;
+    if (stat.size > max) return undefined;
+    const buffer = Buffer.alloc(max + 1);
+    let length = 0;
+    for (let read = 1; read > 0 && length <= max; length += read) read = readSync(descriptor, buffer, length, max + 1 - length, null);
+    return length > max ? undefined : buffer.toString("utf8", 0, length);
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code)) return null;
+    return undefined;
+  } finally {
+    if (descriptor !== undefined) closeSync(descriptor);
   }
 };
 
@@ -123,7 +149,7 @@ export const run = (command, args, { env = {}, capture = false, input, timeoutMs
 
 /**
  * Runs a command as `factory` (root only), with its own HOME so no other user's config is read.
- * Git never prompts (HOST-R13): a missing or wrong token fails instead of asking on the terminal.
+ * Git never prompts (HOST-R13): anything that would ask fails instead (ADR-0015: no credential to give).
  */
 export const runAsFactory = (command, args, options = {}) =>
   run("runuser", ["-u", FACTORY, "--", command, ...args], {
@@ -187,11 +213,38 @@ const appendLine = ({ path, line }) => {
   }
 };
 
+// HOST-F4, HRLY-F1, WS-R7: a file factory owns (its authorized_keys) is written by factory itself: root never creates
+// or chowns anything in a folder factory could swap for a link between the plan and the write. Any other file: a
+// leftover (or a planted link) at the temporary path is removed (unlink never follows a link), the new file is created
+// (never opened through a link), given its owner and mode through that same descriptor, then renamed into place.
 const replaceFile = (action) => {
+  if (action.owner === FACTORY) return writeAsFactory(action);
   const temporary = `${action.path}.nbs-new`;
-  writeFileSync(temporary, action.content, { mode: action.mode });
-  setOwnerMode({ ...action, path: temporary });
+  const accounts = readAccounts();
+  rmSync(temporary, { force: true });
+  const descriptor = openSync(temporary, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  try {
+    writeFileSync(descriptor, action.content);
+    fchownSync(descriptor, accounts.uid(action.owner), accounts.gid(action.group));
+    fchmodSync(descriptor, action.mode); // after chown, which clears setuid/setgid bits
+  } finally {
+    closeSync(descriptor);
+  }
   renameSync(temporary, action.path);
+  return undefined;
+};
+
+// PRM-S0: a sudoers file is checked by visudo before sudo ever reads it: a broken rule would lock sudo out.
+const installSudoers = ({ path, content }) => {
+  const temporary = `${path}.nbs-new`;
+  replaceFile({ path: temporary, content, kind: "file", owner: "root", group: "root", mode: 0o440 });
+  try {
+    run("visudo", ["-cqf", temporary]);
+  } catch (error) {
+    rmSync(temporary, { force: true });
+    throw new Error(`visudo refused ${temporary}: ${error.message}`);
+  }
+  renameSync(temporary, path);
 };
 
 // HOST-R14: one virsh command on libvirt's system connection, its output shown.
@@ -282,12 +335,34 @@ const testLogin = ({ name, key, knownHostsFile, address }) => {
   throw new Error(`${hint}${result.error ? ` (${result.error.message})` : said ? ` (ssh: ${said})` : ""}`);
 };
 
+// LNX-R2: apt-get (also for an action naming no manager: vm-access-plan's openssh-server) or dnf; any other manager is
+// refused, never run as apt-get.
+const installPackages = ({ manager = "apt-get", packages }) => {
+  if (manager === "dnf") return run("dnf", ["install", "-y", ...packages]);
+  if (manager !== "apt-get") throw new Error(`unknown package manager: ${manager}`);
+  run("apt-get", ["update"], { env: { DEBIAN_FRONTEND: "noninteractive" } });
+  return run("apt-get", ["install", "-y", ...packages], { env: { DEBIAN_FRONTEND: "noninteractive" } });
+};
+
+// LNX-S4b: a network already active is fine (started meanwhile by its daemon's autostart). virsh runs in the C locale,
+// so its message can be read; any other failure is shown.
+const startNetwork = (name) => {
+  const result = spawnSync("virsh", ["--connect", LIBVIRT_URI, "net-start", name], { cwd: "/", encoding: "utf8", env: { PATH: SECURE_PATH, LANG: "C.UTF-8" }, stdio: ["ignore", "pipe", "pipe"], timeout: 120 * 1000 });
+  if (result.status === 0 || /already active/i.test(result.stderr ?? "")) return undefined;
+  throw new Error(`virsh net-start ${name} failed: ${(result.stderr || result.error?.message || "no answer").trim()}`);
+};
+
 /** Applies one plan action. */
 export const applyAction = async (action) => {
   switch (action.type) {
     case "installPackages":
-      run("apt-get", ["update"], { env: { DEBIAN_FRONTEND: "noninteractive" } });
-      return run("apt-get", ["install", "-y", ...action.packages], { env: { DEBIAN_FRONTEND: "noninteractive" } });
+      return installPackages(action);
+    case "enableUnits":
+      return run("systemctl", ["enable", "--now", ...action.units]);
+    case "tryRestartUnits":
+      return run("systemctl", ["try-restart", ...action.units]);
+    case "startNetwork":
+      return startNetwork(action.name);
     case "installNode":
       return installNode(action);
     case "pointLink":
@@ -298,6 +373,8 @@ export const applyAction = async (action) => {
       return run("usermod", ["--shell", action.shell, action.name]);
     case "appendLine":
       return appendLine(action);
+    case "labelFolder":
+      return labelFolder(action);
     case "definePool":
       return virshCommand("pool-define-as", action.name, "dir", "--target", action.target);
     case "startPool":
@@ -312,10 +389,20 @@ export const applyAction = async (action) => {
       return setOwnerMode(action);
     case "replaceFile":
       return replaceFile(action);
+    case "installSudoers":
+      return installSudoers(action);
     case "fixOwnerMode":
       return setOwnerMode(action);
     case "addToGroup":
       return run("usermod", ["--append", "--groups", action.group, action.user]);
+    // PRN-S7 review: the one optional action: a failure (logind masked, no such user) is said, and the rest goes on.
+    case "enableLinger":
+      try {
+        return run("loginctl", ["enable-linger", "--", action.user], { timeoutMs: 30_000 });
+      } catch (error) {
+        console.error(`  warning: linger not enabled (${error.message.split("\n")[0]}): the prune timer runs only while ${action.user} is logged in`);
+        return undefined;
+      }
     case "generateKey":
       return generateKey(action);
     case "writeAsFactory":
@@ -353,11 +440,26 @@ export const applyAction = async (action) => {
       return runAsFactory("git", ["init", "--quiet", "--bare", "--shared=0640", "--initial-branch=main", action.path]);
     case "setGitConfig":
       return runAsFactory("git", ["config", "--file", `${action.repo}/config`, "--replace-all", action.key, action.value]);
-    case "fetchMain":
-      return runAsFactory("git", ["--git-dir", action.repo, "fetch", "--quiet", "origin"]);
+    case "unsetGitConfig":
+      return runAsFactory("git", ["config", "--file", `${action.repo}/config`, "--unset-all", action.key]);
     default:
       throw new Error(`unknown action type: ${action.type}`);
   }
+};
+
+/**
+ * WS-R8 (ADR-0013): SELinux's file-context rule for a folder and all below it, then applied. A rule already defined
+ * for the same spec (an earlier run whose restorecon failed) is changed; any other failure stops with its own message.
+ */
+const labelFolder = ({ path, seType }) => {
+  const spec = fcontextSpec(path);
+  const added = spawnSync("semanage", ["fcontext", "-a", "-t", seType, spec], { encoding: "utf8", cwd: "/", env: { PATH: SECURE_PATH, LANG: "C.UTF-8" } });
+  if (added.status !== 0) {
+    const why = `${added.stderr ?? ""}${added.error?.message ?? ""}`.trim();
+    if (!/already defined/i.test(why)) throw new Error(`semanage fcontext -a failed: ${why || `exit ${added.status}`}`);
+    run("semanage", ["fcontext", "-m", "-t", seType, spec]);
+  }
+  return run("restorecon", ["-R", path]);
 };
 
 /**

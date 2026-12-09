@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { MIN_FREE_BYTES, REQUIRED_TOOLS, defaultDest, planPullLogs, pullSources, rsyncArgs, runStamp } from "./pull-logs-plan.mjs";
+import { MIN_FREE_BYTES, REQUIRED_TOOLS, archiveOf, defaultDest, planPullLogs, pullSources, rsyncArgs, runStamp } from "./pull-logs-plan.mjs";
 import { describeAction } from "./plan.mjs";
 
 const config = { hostName: "box", root: "/srv/nbs", libvirtPool: "scald", projects: [{ name: "shop", owner: "me", repo: "shop" }] };
@@ -80,4 +80,13 @@ test("VM-R10: stops before anything when the VM, its host key, your key or the a
 test("VM-D9: each run's history folder is named to the second, so two runs never share one", () => {
   assert.equal(runStamp(new Date("2026-12-02T14:00:05.678Z")), "20261202T140005Z");
   assert.notEqual(runStamp(new Date("2026-12-02T14:00:05Z")), runStamp(new Date("2026-12-02T14:00:06Z")));
+});
+
+test("WS-R3, WS-S3c: with the setting, the default archive folder is the project's development-logs, and the note says so", () => {
+  assert.equal(archiveOf({ root: "/srv/nbs", workspacesRoot: "/home/me/work" }, "shop"), "/home/me/work/shop-ws/development-logs");
+  assert.equal(archiveOf({ root: "/srv/nbs" }, "shop"), "/srv/nbs/archive/shop", "without the setting, as before");
+  const dest = "/home/me/work/shop-ws/development-logs";
+  const plan = planPullLogs({ ...config, workspacesRoot: "/home/me/work" }, { ...facts, dest: { ...facts.dest, path: dest, workspace: true } }, stamp);
+  assert.ok(plan.notes.includes(`archive folder: ${dest} (the project's workspace)`), plan.notes.join("\n"));
+  assert.ok(planPullLogs(config, facts, stamp).notes.includes("archive folder: /srv/nbs/archive/shop (from the config root)"), "without the setting, as before");
 });

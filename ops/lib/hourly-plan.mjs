@@ -2,9 +2,6 @@
 import { parseArgs } from "node:util";
 import { FACTORY, NODE_BIN } from "./layout.mjs";
 
-/** HRLY-R2: the lock file, in the factory's root folder. */
-export const LOCK_FILE = "hourly.lock";
-
 /** HRLY-R1: the command line. */
 export const parseHourlyArgs = (args) => {
   try {
@@ -40,4 +37,28 @@ export const lockHolder = (text, { bootId, startTimeOf }) => {
   const valid = Number.isInteger(lock?.pid) && lock.pid > 1 && typeof lock.start === "string" && typeof lock.bootId === "string" && typeof lock.started === "string";
   if (!valid || lock.bootId !== bootId || startTimeOf(lock.pid) !== lock.start) return null;
   return { pid: lock.pid, started: lock.started };
+};
+
+/**
+ * WS-R5 (S3b review): why a project's logs folder or mailbox can't be used, or null. systemd follows links in BindPaths=
+ * at each start, and the workspace above them is the user's: each must be a real folder of the account running the pass,
+ * and none of the protected folders (factory's home, its .ssh, the state folder, the log keys) or another project's.
+ * A missing folder is left to the pass's own messages.
+ * @param {{logs: object, mailbox: object}} folders observed: path, exists, link, dir, uid, dev, ino
+ * @param {{uid: number, guards: Array<{name, dev, ino}>, others: Array<{name, dev, ino}>}} context
+ */
+export const unsafeWorkspaceFolders = (folders, { uid, guards, others }) => {
+  const named = (folder) => folder.path.split("/").at(-1);
+  const sameAs = (folder, list) => list.find((guard) => guard.dev === folder.dev && guard.ino === folder.ino);
+  const seen = [];
+  for (const folder of [folders.logs, folders.mailbox]) {
+    if (!folder.exists) continue;
+    if (folder.link) return `${named(folder)} is a link`;
+    if (!folder.dir) return `${named(folder)} is not a folder`;
+    if (folder.uid !== uid) return `${named(folder)} is not owned by the account running the pass`;
+    const same = sameAs(folder, [...guards, ...others, ...seen]);
+    if (same) return `${named(folder)} is ${same.name}`;
+    seen.push({ name: folder.path, dev: folder.dev, ino: folder.ino });
+  }
+  return null;
 };

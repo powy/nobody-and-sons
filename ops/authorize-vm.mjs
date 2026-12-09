@@ -13,7 +13,7 @@ import { parsePoolPath } from "./lib/base-image-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { vmPaths } from "./lib/create-vm-plan.mjs";
 import { applyPlan, isRoot, observePath, readAccounts, readFileText } from "./lib/host.mjs";
-import { AUTHORIZED_KEYS, FACTORY_HOME } from "./lib/layout.mjs";
+import { AUTHORIZED_KEYS, FACTORY_HOME, oldLayoutNote } from "./lib/layout.mjs";
 import { virsh } from "./lib/libvirt.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { GIT_SHELL_COMMANDS_DIR, planAuthorizeVm } from "./lib/vm-access-plan.mjs";
@@ -69,6 +69,8 @@ const main = async () => {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
     return 1;
   }
+  const note = oldLayoutNote(loaded.config);
+  if (note) console.error(`Note: ${note}`);
   const plan = planAuthorizeVm(loaded.config, observe(loaded.config, commandLine.project));
   console.log(formatPlan(`authorize-vm ${commandLine.project}: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
   if (plan.stops.length) return 1;

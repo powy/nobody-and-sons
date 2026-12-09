@@ -1,0 +1,755 @@
+#!/usr/bin/env node
+// director-loop [--dry-run] [--once] [project] (spec docs/specs/DIR-director.md, DIR-S2a): sequences the director's
+// tasks, one headless claude session each, within the quota gate (director-gate). Each step: commit what changed in
+// the director's folder from outside (DIR-R12); end the running attempt when its session is gone, past its time or a
+// stop is requested (DIR-R11); with nothing running, take the next roadmap item (DIR-R4, R14, R15) and, on the gate's
+// go, start its session. A done branch is pushed to the mailbox (DIR-Q6). Exit 0; 2 for usage, a bad roadmap or
+// settings, or an unexpected error. --dry-run says the step it would take and changes nothing.
+import { spawn, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { format, parseArgs } from "node:util";
+import { isSameProcess, parseProcStat, sessionRunning } from "./lib/process.mjs";
+import { ALLOWED_STATUSES, lastRateLimitStatus } from "./lib/quota.mjs";
+import { parseRoadmap } from "./lib/roadmap.mjs";
+import { countUnreviewed, fillDecision, mergeFill, roadmapDone } from "./lib/fill.mjs";
+import { reviewDocumentOf, reviewDocumentProblems } from "./lib/review.mjs";
+import { claudeFlags, parseSettings } from "./lib/settings.mjs";
+import { checkFailure, endAttempt, judgeAttempt, nextItem, startAttempt } from "./lib/tasks.mjs";
+
+const USAGE = "usage: director-loop [--dry-run] [--once] [project]";
+const GATE = join(dirname(fileURLToPath(import.meta.url)), "director-gate.mjs");
+const STEP_PAUSE_MS = 60_000;
+const STOP_GRACE_MS = 60_000;
+const FETCH_TIMEOUT_MS = 120_000;
+const HOUR_MS = 3_600_000;
+const SKILL = "~/.claude/skills/director/SKILL.md";
+// DIR-R7: the rules of a task session, read first (DIR-D17).
+const TASK_RULES = "~/.claude/skills/director/TASK.md";
+
+class UsageError extends Error {}
+
+const parseArguments = (args) => {
+  try {
+    const options = { "dry-run": { type: "boolean", default: false }, once: { type: "boolean", default: false } };
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options });
+    if (positionals.length > 1) throw new UsageError(USAGE);
+    return { dryRun: values["dry-run"], once: values.once, project: positionals[0] };
+  } catch (error) {
+    throw new UsageError(error instanceof UsageError ? error.message : `${error.message}\n${USAGE}`);
+  }
+};
+
+/**
+ * DIR-R8: what is wrong with the task's review document, or null: the branch must add one (relative to the mailbox's
+ * main as last fetched) under docs/reports/, named _<id>.md, with every heading and its text.
+ */
+const reviewProblem = (checkout, task) => {
+  const added = git(checkout, "diff", "--name-only", "--no-renames", "--diff-filter=A", "origin/main...HEAD", "--", "docs/reports/");
+  // A git failure is said as such (not as a missing document), so the retry isn't sent to write one.
+  if (added.status !== 0) return `can't list what ${task.branch} adds (git): ${added.err}`;
+  const path = reviewDocumentOf(added.out.split("\n").filter(Boolean), task.id);
+  if (path === null) return `no review document: ${task.branch} adds no docs/reports/…_${task.id}.md`;
+  const shown = git(checkout, "show", `HEAD:${path}`);
+  if (shown.status !== 0) return `can't read ${path} (git): ${shown.err}`;
+  const problems = reviewDocumentProblems(shown.out);
+  return problems.length ? `no review document: ${path}: ${problems.join(", ")}` : null;
+};
+
+/** The project named, or the only folder of ~/director (like director-gate). */
+const chooseProject = (named, home) => {
+  if (named !== undefined) {
+    if (!/^[A-Za-z0-9_-]+$/.test(named)) throw new UsageError(`not a project name: ${named} (letters, digits, - and _ only)`);
+    return named;
+  }
+  const folder = join(home, "director");
+  const projects = existsSync(folder) ? readdirSync(folder, { withFileTypes: true }).filter((entry) => entry.isDirectory()) : [];
+  if (projects.length !== 1) throw new UsageError(`several or no projects in ~/director: say which one: ${USAGE}`);
+  return projects[0].name;
+};
+
+const readIfPresent = (path) => (existsSync(path) ? readFileSync(path, "utf8") : undefined);
+const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+const stamp = (date) => date.toISOString().replace(/[-:]/g, "").replace(/\.(\d+)Z$/, ".$1Z");
+
+/** git in a folder: { status, out, err }. */
+// GIT_OPTIONAL_LOCKS=0: a status never refreshes the index (the dry run changes nothing).
+const GIT_ENV = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
+const git = (cwd, ...args) => {
+  const result = spawnSync("git", args, { cwd, encoding: "utf8", env: GIT_ENV, timeout: FETCH_TIMEOUT_MS });
+  return { status: result.status, out: (result.stdout ?? "").trim(), err: (result.stderr ?? "").trim() };
+};
+const mustGit = (cwd, ...args) => {
+  const result = git(cwd, ...args);
+  if (result.status !== 0) throw new Error(`git ${args.join(" ")} in ${cwd}: ${result.err}`);
+  return result.out;
+};
+
+// .nbs-* files are nbs's, never committed (CMD-R12).
+const NOT_NBS = ":(exclude).nbs-*";
+// DIR-S4: the fill's state and answer are the loop's scratch, never committed.
+const NOT_FILL = ":(exclude)fill";
+
+/** DIR-R12, VM-R14: commits the folder's changes with this message, when it is a git repo and anything changed. */
+// `always`: committed even with nothing staged (S4: a fill's end is recorded in the folder's history either way).
+const commitFolder = (folder, message, paths = ["."], { always = false } = {}) => {
+  if (git(folder, "rev-parse", "--git-dir").status !== 0) return;
+  if (paths.length > 0) mustGit(folder, "add", "-A", "--", ...paths, NOT_NBS, NOT_FILL);
+  if (git(folder, "diff", "--cached", "--quiet").status !== 0) mustGit(folder, "commit", "-q", "-m", message);
+  else if (always) mustGit(folder, "commit", "-q", "--allow-empty", "-m", message);
+};
+
+/** DIR-R12: the paths changed from outside: anything but the loop's own (tasks/, status.json) and nbs's files. */
+const outsideChanges = (folder) => {
+  if (git(folder, "rev-parse", "--git-dir").status !== 0) return [];
+  const listed = spawnSync("git", ["status", "--porcelain", "-z", "--untracked-files=all", "--", ".", NOT_NBS, NOT_FILL, ":(exclude)tasks", ":(exclude)status.json"], { cwd: folder, encoding: "utf8", env: GIT_ENV }).stdout ?? "";
+  // -z: "XY path" entries ended by NUL; a rename adds its old path as the next entry (also changed from outside).
+  return listed.split("\0").filter(Boolean).map((entry) => (/^[ MADRCU?!]{2} /.test(entry) ? entry.slice(3) : entry));
+};
+
+const readTasks = (tasksFolder) =>
+  existsSync(tasksFolder)
+    ? Object.fromEntries(
+        readdirSync(tasksFolder)
+          .filter((name) => name.endsWith(".json") && !name.endsWith(".outcome.json"))
+          .map((name) => JSON.parse(readFileSync(join(tasksFolder, name), "utf8")))
+          .map((task) => [task.id, task]),
+      )
+    : {};
+
+const writeTask = (tasksFolder, task) => {
+  mkdirSync(tasksFolder, { recursive: true });
+  const path = join(tasksFolder, `${task.id}.json`);
+  writeFileSync(`${path}.tmp`, `${JSON.stringify(task, null, 2)}\n`);
+  renameSync(`${path}.tmp`, path);
+};
+
+const readStat = (pid) => {
+  try {
+    return parseProcStat(readFileSync(`/proc/${pid}/stat`, "utf8"));
+  } catch {
+    return null;
+  }
+};
+const bootId = () => readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+/** What tells a process from a later one with its pid: its start time and this boot. */
+const identityOf = (pid) => ({ startTicks: readStat(pid)?.startTicks, bootId: bootId() });
+
+/** DIR-R11: whether the attempt's session still runs: the same process (boot, start time), never a reused pid. */
+const sessionAlive = (attempt) => sessionRunning(attempt, { leader: readStat(attempt.pid), groupAlive: groupAlive(attempt.pid), bootId: bootId() });
+/** Whether a process (the lock's holder) is the one recorded: same boot, same start, not a zombie. */
+const processAlive = (holder) => isSameProcess(holder, readStat(holder.pid), bootId());
+
+/** Whether any live process is still in the process group. */
+const groupAlive = (pgid) =>
+  readdirSync("/proc")
+    .filter((name) => /^\d+$/.test(name))
+    .some((pid) => {
+      const stat = readStat(pid);
+      return stat !== null && stat.pgrp === pgid && stat.state !== "Z";
+    });
+
+/** DIR-R11: the session's own quota event said the subscription refused it (a warning still allows). */
+const quotaRefused = (sessionPath) => {
+  const status = existsSync(sessionPath) ? lastRateLimitStatus(readFileSync(sessionPath, "utf8")) : undefined;
+  return status !== undefined && !ALLOWED_STATUSES.has(status);
+};
+
+/** DIR-R4: the done tasks whose branch the mailbox's main contains (fetched first). */
+const mergedTasks = (checkout, tasks, dryRun) => {
+  if (!dryRun) git(checkout, "fetch", "-q", "origin");
+  return new Set(
+    Object.values(tasks)
+      .filter((task) => task.state === "done")
+      .filter((task) => git(checkout, "merge-base", "--is-ancestor", `origin/${task.branch}`, "origin/main").status === 0)
+      .map((task) => task.id),
+  );
+};
+
+/**
+ * DIR-R11, CMD-R12: SIGINT to the session's process group, SIGTERM after the grace time, SIGKILL 10 s later. Only the
+ * group the session leads (checked first), never a bare pid. A group still alive after that is an error: the
+ * attempt is left running rather than ended under a session still writing in the checkout.
+ */
+const interrupt = (attempt) => {
+  const pgid = attempt.pid;
+  // sessionAlive checked it is ours: its leader (leading its group), or its group outliving the leader.
+  const leader = readStat(pgid);
+  if (leader !== null && leader.state !== "Z" && leader.pgrp !== pgid) throw new Error(`the session ${pgid} doesn't lead its process group: not signalled`);
+  const signal = (name) => {
+    try {
+      process.kill(-pgid, name);
+    } catch {}
+  };
+  const waitGone = (ms) => {
+    const deadline = Date.now() + ms;
+    while (groupAlive(pgid) && Date.now() < deadline) sleep(200);
+    return !groupAlive(pgid);
+  };
+  signal("SIGINT");
+  if (waitGone(STOP_GRACE_MS)) return;
+  signal("SIGTERM");
+  if (waitGone(10_000)) return;
+  signal("SIGKILL");
+  if (!waitGone(5_000)) throw new Error(`the session's process group ${pgid} is still alive after SIGKILL: the attempt stays running`);
+};
+
+/** DIR-R11: what the session left uncommitted, committed on the task's branch, so the checkout is clean again. */
+// DIR-S5 (review): a merge the session left with conflicts unresolved is aborted, never committed with its markers:
+// the next attempt meets the conflict again and is told of it. A merge it resolved is committed as the merge.
+const commitLeftovers = (checkout, task, result) => {
+  const merging = git(checkout, "rev-parse", "-q", "--verify", "MERGE_HEAD").status === 0;
+  if (merging && git(checkout, "diff", "--name-only", "--diff-filter=U").out) {
+    mustGit(checkout, "merge", "--abort");
+    console.log(`${task.id}: its session left a merge with unresolved conflicts: aborted`);
+  }
+  if (!git(checkout, "status", "--porcelain").out) return;
+  if (git(checkout, "branch", "--show-current").out !== task.branch) mustGit(checkout, "switch", "-q", task.branch);
+  mustGit(checkout, "add", "-A");
+  mustGit(checkout, "commit", "-q", "-m", `chore(director): work in progress of ${task.id}, ${result}`);
+};
+
+/**
+ * DIR-R8 (S2a part), DIR-Q6: a done branch checked (checkCommand) and pushed: the result as it stands then. A failed
+ * check fails the attempt; a refused push blocks the task, the gate's answer in its question.
+ */
+const deliver = (paths, task, settings, judged, checkout = paths.checkout) => {
+  // The check and the push are of the task's branch, whatever the session left checked out.
+  if (git(checkout, "branch", "--show-current").out !== task.branch) mustGit(checkout, "switch", "-q", task.branch);
+  const review = reviewProblem(checkout, task);
+  if (review !== null) return { result: "failed", reason: review };
+  if (settings.checkCommand !== null) {
+    // Its output goes next to the session's (a raw log, appended), never into memory; bounded by taskHours.
+    const log = openSync(join(paths.sessions, `${task.attempts.at(-1).session}.check.log`), "a");
+    const check = spawnSync("sh", ["-c", settings.checkCommand], { cwd: checkout, stdio: ["ignore", log, log], timeout: settings.taskHours * HOUR_MS });
+    closeSync(log);
+    const failure = checkFailure(check, settings.checkCommand);
+    if (failure !== null) return { result: "failed", reason: failure };
+  }
+  const push = git(checkout, "push", "-q", "origin", `${task.branch}:${task.branch}`);
+  if (push.status === 0) return judged;
+  const answer = push.err.split("\n").filter(Boolean).slice(-4).join(" ");
+  // A refusal by the mailbox blocks at once (a new session wouldn't change it); a connection failure fails the
+  // attempt, which is retried.
+  if (/\[remote rejected\]|\[rejected\]|hook declined/.test(push.err)) {
+    return { result: "blocked", reason: "the mailbox refused the push", question: `The mailbox refused the push of ${task.branch}: ${answer}. What should change?` };
+  }
+  return { result: "failed", reason: `the push to the mailbox failed: ${answer || `exit ${push.status}`}` };
+};
+
+/** DIR-R11: ends the running attempt when it is over; returns the task as it now stands. */
+// `signalled`: the tasks whose session got the stop's SIGINT this step: alive when the stop came, judged as such.
+const settleRunning = (paths, task, settings, { now, stopRequested, dryRun, signalled = new Set() }) => {
+  const attempt = task.attempts.at(-1);
+  const sessionPath = join(paths.sessions, attempt.session);
+  const outcomePath = join(paths.tasks, `${task.id}.outcome.json`);
+  const alive = signalled.has(task.id) || sessionAlive(attempt);
+  const judged = judgeAttempt({ task, now, alive, taskHours: settings.taskHours, quotaRefused: quotaRefused(sessionPath), stopRequested, outcomeText: readIfPresent(outcomePath) });
+  if (judged === null) {
+    console.log(`${task.id}: its session is running (attempt ${task.attempts.length}, since ${attempt.startedAt})`);
+    return task;
+  }
+  if (dryRun) {
+    console.log(`(dry run) ${task.id}: would end its attempt as ${judged.result}: ${judged.reason}`);
+    return { ...task, wouldEnd: true };
+  }
+  if (alive) interrupt(attempt);
+  // S6: an attempt in a worktree ends there; a worktree gone (removed by hand) fails the attempt, no git run there.
+  const checkout = attempt.checkout ?? paths.checkout;
+  const gone = attempt.checkout !== undefined && !existsSync(attempt.checkout);
+  // A worktree whose HEAD left the task's branch may hold commits only its HEAD's history knows: it is kept.
+  const offBranch = attempt.checkout !== undefined && !gone && git(checkout, "branch", "--show-current").out !== task.branch;
+  if (!gone) commitLeftovers(checkout, task, judged.result);
+  const result = gone ? { result: "failed", reason: `its worktree ${attempt.checkout} is gone` } : judged.result === "done" ? deliver(paths, task, settings, judged, checkout) : judged;
+  if (attempt.checkout && !gone) {
+    if (offBranch) console.log(`the worktree ${attempt.checkout} is kept: its session left ${task.branch} (HEAD elsewhere), commits may be there`);
+    else removeWorktree(paths.checkout, attempt.checkout);
+  }
+  if (gone) git(paths.checkout, "worktree", "prune");
+  const ended = endAttempt(task, { now: new Date(), ...result }, settings.maxAttempts);
+  writeTask(paths.tasks, ended);
+  commitFolder(paths.folder, `director: ${task.id} ${result.result}${result.reason ? `: ${result.reason}` : ""}`.slice(0, 200));
+  console.log(`${task.id}: attempt ${ended.attempts.length} ${result.result}${result.reason ? `: ${result.reason}` : ""}; task ${ended.state}`);
+  return ended;
+};
+
+/** DIR-R2: the gate, as a script: { go, report }. Its errors are said, and wait. */
+const askGate = (project, dryRun) => {
+  const gate = spawnSync(process.execPath, [GATE, ...(dryRun ? ["--dry-run"] : []), project], { encoding: "utf8" });
+  const report = `${gate.stdout}${gate.stderr}`.trim();
+  if (gate.status === 2 || gate.status === null) console.error(`director-gate failed: ${report}`);
+  return { go: gate.status === 0, report };
+};
+
+const prompt = (project, item, task, outcomePath, conflict) =>
+  [
+    `You are a task session of the director of ${project}, working unattended. Follow ${TASK_RULES} (a task session's rules: they say which parts of the director's rules in ${SKILL} apply to you) and the project's AGENTS.md.`,
+    `Your task, one roadmap item: ${item.id}: ${item.title}. Work on the branch ${item.branch} (already checked out); commit your work there.`,
+    conflict ? `The mailbox's main conflicts with ${item.branch} (${listed(conflict)}): before anything else, merge origin/main into it and resolve the conflicts in a merge commit, never a rebase.` : "",
+    task?.attempts.length ? `Earlier attempts of this task: ${task.attempts.map((attempt, index) => `attempt ${index + 1}: ${attempt.result}${attempt.reason ? ` (${attempt.reason})` : ""}`).join("; ")}.` : "",
+    `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what you did>"} when the task is done and its checks pass, or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question, with your recommended answer>"} when it needs the user.`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+/**
+ * DIR-R10, DIR-D20: main merged into the task's branch (checked out, clean): { merged } (it changed the branch),
+ * { conflict } (aborted: the branch as it was; the session merges), or { problem } (aborted: the task doesn't start).
+ */
+/** Paths for a line: the first 20, then how many more. */
+const listed = (paths) => (paths.length > 20 ? `${paths.slice(0, 20).join(", ")} and ${paths.length - 20} more` : paths.join(", "));
+
+const mergeMain = (checkout, branch) => {
+  const before = git(checkout, "rev-parse", "HEAD").out;
+  // --ff: a fast-forward when possible, whatever merge.ff the checkout's config says.
+  const merge = git(checkout, "merge", "-q", "--ff", "--no-edit", "-m", `Merge branch 'main' into ${branch}`, "origin/main");
+  if (merge.status === 0) return { merged: git(checkout, "rev-parse", "HEAD").out !== before };
+  const conflicted = git(checkout, "diff", "--name-only", "--diff-filter=U").out;
+  // A merge left in progress is aborted; one refused before it began (nothing to abort) leaves the branch as it was.
+  if (git(checkout, "rev-parse", "-q", "--verify", "MERGE_HEAD").status === 0) git(checkout, "merge", "--abort");
+  if (git(checkout, "rev-parse", "HEAD").out !== before) git(checkout, "reset", "-q", "--hard", before);
+  const clean = git(checkout, "rev-parse", "-q", "--verify", "MERGE_HEAD").status !== 0 && git(checkout, "status", "--porcelain").out === "" && git(checkout, "rev-parse", "HEAD").out === before;
+  if (!clean) return { problem: `can't merge main into ${branch}, and the checkout couldn't be put back as it was: see ${checkout}` };
+  if (conflicted) return { conflict: conflicted.split("\n") };
+  const why = merge.status === null ? "timed out" : (merge.err || merge.out).trim().split("\n").at(-1);
+  return { problem: `can't merge main into ${branch}: ${why}` };
+};
+
+/** DIR-R3: switches the checkout to the task's branch (new: from the mailbox's main); null, or why it can't. */
+const switchBranch = (checkout, branch) => {
+  // S6 (review): records of worktrees whose folder is gone would hold their branch.
+  git(checkout, "worktree", "prune");
+  if (git(checkout, "status", "--porcelain").out) return `uncommitted changes in ${checkout}: nothing starts until they are committed or put away`;
+  const fetch = git(checkout, "fetch", "-q", "origin");
+  if (fetch.status !== 0) return `can't fetch the mailbox: ${fetch.err || "timed out"}`;
+  const exists = (ref) => git(checkout, "rev-parse", "-q", "--verify", ref).status === 0;
+  const args = exists(`refs/heads/${branch}`) ? [branch] : exists(`refs/remotes/origin/${branch}`) ? ["-c", branch, "--track", `origin/${branch}`] : ["-c", branch, "--no-track", "origin/main"];
+  const result = git(checkout, "switch", "-q", ...args);
+  return result.status === 0 ? null : `can't switch to ${branch}: ${result.err}`;
+};
+
+/** DIR-D21: a worktree whose attempt ended, removed when clean (its work is on its branch); otherwise kept, said. */
+const removeWorktree = (checkout, worktree) => {
+  const removed = git(checkout, "worktree", "remove", worktree);
+  if (removed.status !== 0) console.log(`the worktree ${worktree} is kept: ${removed.err}`);
+};
+
+/**
+ * DIR-R6, DIR-D21: a worktree of the checkout for the item, on its branch (local, else the mailbox's, else new from
+ * the mailbox's main): { checkout } or { problem }. A worktree left there is removed first, when clean.
+ */
+const prepareWorktree = (paths, item, running = []) => {
+  const checkout = paths.checkout;
+  const path = join(paths.worktrees, item.id);
+  const fetch = git(checkout, "fetch", "-q", "origin");
+  if (fetch.status !== 0) return { problem: `can't fetch the mailbox: ${fetch.err || "timed out"}` };
+  git(checkout, "worktree", "prune");
+  if (existsSync(path)) {
+    const status = git(path, "status", "--porcelain");
+    if (status.status !== 0) return { problem: `${path} is in the way and isn't a worktree of ${checkout}: nothing starts until it is moved` };
+    if (status.out) return { problem: `${path} has uncommitted changes: nothing starts until they are committed or put away` };
+    const removed = git(checkout, "worktree", "remove", path);
+    if (removed.status !== 0) return { problem: `can't remove the earlier worktree ${path}: ${removed.err}` };
+  }
+  // A branch checked out in the checkout (an earlier run at 1) can't have a worktree: the checkout leaves it.
+  if (git(checkout, "branch", "--show-current").out === item.branch) {
+    const inCheckout = running.find((task) => task.attempts.at(-1).checkout === undefined);
+    if (inCheckout) return { problem: `${item.branch} is checked out in ${checkout}, where ${inCheckout.id} runs: it waits for its end` };
+    if (git(checkout, "status", "--porcelain").out) return { problem: `${item.branch} is checked out in ${checkout} with uncommitted changes: nothing starts until they are committed or put away` };
+    const detached = git(checkout, "switch", "-q", "--detach");
+    if (detached.status !== 0) return { problem: `can't detach ${checkout} from ${item.branch}: ${detached.err}` };
+  }
+  mkdirSync(paths.worktrees, { recursive: true });
+  const exists = (ref) => git(checkout, "rev-parse", "-q", "--verify", ref).status === 0;
+  const branch = item.branch;
+  const args = exists(`refs/heads/${branch}`) ? [path, branch] : exists(`refs/remotes/origin/${branch}`) ? ["--track", "-b", branch, path, `origin/${branch}`] : ["--no-track", "-b", branch, path, "origin/main"];
+  const added = git(checkout, "worktree", "add", "-q", ...args);
+  return added.status === 0 ? { checkout: path } : { problem: `can't make a worktree for ${branch}: ${added.err}` };
+};
+
+/** DIR-R3: one headless session for the item, detached, its output in the sessions folder. */
+const startSession = (paths, project, item, tasks, settings, running = []) => {
+  // S6: above one task at once, each in its own worktree; at one, in the checkout as before.
+  const place = settings.maxConcurrentTasks > 1 ? prepareWorktree(paths, item, running) : { problem: switchBranch(paths.checkout, item.branch), inCheckout: true };
+  if (place.problem) {
+    console.log(`${item.id}: ${place.problem}`);
+    return;
+  }
+  const checkout = place.inCheckout ? paths.checkout : place.checkout;
+  const main = mergeMain(checkout, item.branch);
+  if (main.problem) {
+    console.log(`${item.id}: ${main.problem}`);
+    return;
+  }
+  if (main.merged) console.log(`${item.id}: main merged into ${item.branch}`);
+  if (main.conflict) console.log(`${item.id}: main conflicts with ${item.branch} (${listed(main.conflict)}): the session merges it`);
+  const now = new Date();
+  const session = `${stamp(now)}-${process.pid}-${item.id}.jsonl`;
+  mkdirSync(paths.sessions, { recursive: true });
+  mkdirSync(paths.tasks, { recursive: true });
+  const outcomePath = join(paths.tasks, `${item.id}.outcome.json`);
+  if (existsSync(outcomePath)) renameSync(outcomePath, `${outcomePath}.${stamp(now)}`);
+  const output = openSync(join(paths.sessions, session), "a");
+  const child = spawn("claude", ["-p", prompt(project, item, tasks[item.id], outcomePath, main.conflict), "--output-format", "stream-json", "--verbose", ...claudeFlags(settings, "task")], {
+    cwd: checkout,
+    detached: true,
+    stdio: ["ignore", output, output],
+    env: { ...process.env, DIRECTOR_TASK: item.id, DIRECTOR_BRANCH: item.branch, DIRECTOR_OUTCOME: outcomePath },
+  });
+  closeSync(output);
+  // A session that can't start (no claude on the PATH) records no attempt: nothing ran, nothing counts.
+  child.on("error", (error) => console.error(`${item.id}: the session failed: ${error.message}`));
+  if (child.pid === undefined) {
+    console.log(`${item.id}: claude could not be started: no attempt recorded`);
+    return;
+  }
+  // S2a runs by hand: a long-lived loop leaves each ended session a zombie until it exits (reaped by S2b's service).
+  child.unref();
+  const task = startAttempt(tasks[item.id], item, { now, session, pid: child.pid, identity: identityOf(child.pid), checkout: place.inCheckout ? undefined : checkout });
+  writeTask(paths.tasks, task);
+  commitFolder(paths.folder, `director: start ${item.id} (attempt ${task.attempts.length})`);
+  console.log(`${item.id}: started attempt ${task.attempts.length} on ${item.branch}${place.inCheckout ? "" : ` in ${checkout}`} (session ${session})`);
+};
+
+// ---- DIR-S4: filling the roadmap ----
+// DIR-D19: the fill session works on copies (goals.md, roadmap.md, suggestions.md) in a folder of its own, outside
+// the director's folder; the loop merges back only what passes the check. The user's files are never touched by it,
+// and the fill's state (fill/ in the director's folder) is outside its working folder.
+
+const readFill = (fillFolder) => {
+  const text = readIfPresent(join(fillFolder, "state.json"));
+  return text === undefined ? undefined : JSON.parse(text);
+};
+const writeFill = (fillFolder, state) => {
+  mkdirSync(fillFolder, { recursive: true });
+  writeFileSync(join(fillFolder, "state.json"), `${JSON.stringify(state, null, 2)}\n`);
+};
+const hashOf = (path) => createHash("sha256").update(readIfPresent(path) ?? "").digest("hex");
+const fillHashes = (folder) => ({ goals: hashOf(join(folder, "goals.md")), settings: hashOf(join(folder, "settings.json")), roadmap: hashOf(join(folder, "roadmap.md")) });
+const FILL_FILES = ["goals.md", "roadmap.md", "suggestions.md"];
+
+/** DIR-R9: how many of the mailbox's branches (as last fetched) wait for review, or null when git can't say. */
+const unreviewedCount = (checkout) => {
+  const listed = git(checkout, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/");
+  const merged = git(checkout, "for-each-ref", "--format=%(refname)", "--merged", "refs/remotes/origin/main", "refs/remotes/origin/");
+  if (listed.status !== 0 || merged.status !== 0 || git(checkout, "rev-parse", "--verify", "-q", "refs/remotes/origin/main").status !== 0) return null;
+  const names = (out) => out.split("\n").filter((ref) => ref.startsWith("refs/remotes/origin/") && ref !== "refs/remotes/origin/HEAD").map((ref) => ref.slice("refs/remotes/origin/".length));
+  return countUnreviewed(names(listed.out), new Set(names(merged.out)));
+};
+
+const fillPrompt = (project, outcomePath) =>
+  [
+    `You are the director of ${project}, filling its roadmap, unattended. This folder holds copies of the director's files: goals.md (the user's goals, long-term goals and rules), roadmap.md (the items so far, all done or blocked) and suggestions.md. The project's checkout is ~/${project}: read it, never change it.`,
+    "Append to the end of roadmap.md only items that serve a goal or a long-term goal stated in goals.md: one line `- <id>: <title>` each, followed by the line `  - goal: <the goal it serves, as goals.md says it>`, and if needed `  - after: <ids>`. An id is lowercase letters, digits and dashes, at most 63 characters, and new: never one already in roadmap.md, even a removed item's. One item is one reviewable slice of work. Never change, reorder or remove the items already there.",
+    "Add every other idea (useful, but serving no stated goal) at the end of suggestions.md, one line each: it is for the user's next review, never coded before the user accepts it. Change nothing already there.",
+    "Work only in this folder; run no git command; never push.",
+    `Before you end, write ${outcomePath} as JSON: {"outcome": "filled", "summary": "<the items added>"} when you added items, or {"outcome": "nothing", "summary": "<why nothing serves the goals>"}.`,
+  ].join("\n\n");
+
+/** DIR-R5, DIR-R9, DIR-D19: the roadmap done: a fill started (on the gate's go), or why not. */
+const fillStep = (paths, project, dryRun, settings) => {
+  const hashes = fillHashes(paths.folder);
+  const unreviewed = unreviewedCount(paths.checkout);
+  if (unreviewed === null) {
+    console.log("the roadmap is done; the mailbox's branches can't be counted (no origin/main fetched?): no new item until they can");
+    return "idle";
+  }
+  const decision = fillDecision({ keepGoing: settings.keepGoing, unreviewed, limit: settings.unreviewedLimit, lastFill: readFill(paths.fill), hashes, tasks: readTasks(paths.tasks) });
+  if (decision.kind === "off") {
+    console.log("the roadmap is done: nothing more starts until items are added (keepGoing is off)");
+    return "idle";
+  }
+  if (decision.kind === "limit") {
+    const one = decision.unreviewed === 1;
+    console.log(`the roadmap is done; ${decision.unreviewed} branch${one ? "" : "es"} wait${one ? "s" : ""} for review (limit ${decision.limit}): no new item until some are reviewed`);
+    return "idle";
+  }
+  if (decision.kind === "unchanged") {
+    console.log("the roadmap is done; the last fill gave nothing usable: none until goals.md, settings.json or roadmap.md change");
+    return "idle";
+  }
+  const gate = askGate(project, dryRun);
+  if (!gate.go) {
+    console.log(`the roadmap's fill waits for the quota gate: ${gate.report}`);
+    return "idle";
+  }
+  if (dryRun) {
+    console.log(`(dry run) would start a session filling the roadmap, on copies in ${paths.fillWork}`);
+    return "idle";
+  }
+  const now = new Date();
+  const session = `${stamp(now)}-${process.pid}-fill.jsonl`;
+  mkdirSync(paths.sessions, { recursive: true });
+  // The copies: the session's working folder, and the start kept where it doesn't work.
+  rmSync(paths.fillWork, { recursive: true, force: true });
+  mkdirSync(paths.fillWork, { recursive: true });
+  mkdirSync(join(paths.fill, "start"), { recursive: true });
+  for (const name of FILL_FILES) {
+    const text = readIfPresent(join(paths.folder, name)) ?? "";
+    writeFileSync(join(paths.fillWork, name), text);
+    writeFileSync(join(paths.fill, "start", name), text);
+  }
+  const outcomePath = join(paths.fillWork, "outcome.json");
+  const output = openSync(join(paths.sessions, session), "a");
+  const child = spawn("claude", ["-p", fillPrompt(project, outcomePath), "--output-format", "stream-json", "--verbose", ...claudeFlags(settings, "director")], {
+    cwd: paths.fillWork,
+    detached: true,
+    stdio: ["ignore", output, output],
+    // No repository above the copies: a git command there finds none.
+    env: { ...process.env, DIRECTOR_FILL: "1", DIRECTOR_OUTCOME: outcomePath, GIT_CEILING_DIRECTORIES: dirname(paths.fillWork) },
+  });
+  closeSync(output);
+  child.on("error", (error) => console.error(`the fill session failed: ${error.message}`));
+  if (child.pid === undefined) {
+    console.log("claude could not be started: no fill");
+    return "idle";
+  }
+  child.unref();
+  writeFill(paths.fill, { running: true, startedAt: now.toISOString(), session, pid: child.pid, ...identityOf(child.pid), hashes });
+  console.log(`filling the roadmap on copies in ${paths.fillWork} (session ${session})`);
+  return "running";
+};
+
+const readOutcome = (path) => {
+  try {
+    const outcome = JSON.parse(readIfPresent(path) ?? "null");
+    return ["filled", "nothing"].includes(outcome?.outcome) ? outcome : null;
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * DIR-D19: a running fill settled: still running (said), or ended (its session gone, past taskHours, or a stop): its
+ * copies merged back (lib/fill.mjs mergeFill) and committed, even with nothing changed. Returns the fill's state,
+ * with `endedNow` when it ended in this step.
+ */
+const settleFill = (paths, settings, { stopRequested, dryRun }) => {
+  const state = readFill(paths.fill);
+  if (!state?.running) return state;
+  const alive = sessionAlive(state);
+  const late = Date.now() - new Date(state.startedAt).getTime() > settings.taskHours * HOUR_MS;
+  if (alive && !late && !stopRequested) {
+    console.log(`the roadmap's fill is running (since ${state.startedAt})`);
+    return state;
+  }
+  if (dryRun) {
+    console.log("(dry run) would end the roadmap's fill and merge its copies back");
+    return state;
+  }
+  if (alive) interrupt(state);
+  const outcome = readOutcome(join(paths.fillWork, "outcome.json"));
+  const read = (folder) => ({ roadmap: readIfPresent(join(folder, "roadmap.md")) ?? "", suggestions: readIfPresent(join(folder, "suggestions.md")) ?? "" });
+  const merged = mergeFill({
+    start: read(join(paths.fill, "start")),
+    live: read(paths.folder),
+    work: read(paths.fillWork),
+    knownIds: Object.keys(readTasks(paths.tasks)),
+    cut: alive || quotaRefused(join(paths.sessions, state.session)),
+    answered: outcome !== null,
+  });
+  if (merged.roadmap !== undefined) writeFileSync(join(paths.folder, "roadmap.md"), merged.roadmap);
+  if (merged.suggestions !== undefined) writeFileSync(join(paths.folder, "suggestions.md"), merged.suggestions);
+  for (const note of merged.notes) console.log(`the fill: ${note}`);
+  const message = {
+    filled: () => `director: roadmap filled: ${merged.added.join(", ")}`,
+    nothing: () => "director: roadmap fill added nothing",
+    refused: () => `director: roadmap fill refused: ${merged.reason}`.slice(0, 200),
+    failed: () => "director: roadmap fill failed: it gave no answer",
+    stopped: () => `director: roadmap fill stopped${merged.reason ? `: ${merged.reason}` : ""}`.slice(0, 200),
+    "set-aside": () => `director: roadmap fill set aside: ${merged.reason}`.slice(0, 200),
+  }[merged.outcome]();
+  commitFolder(paths.folder, message, ["roadmap.md", "suggestions.md"].filter((path) => existsSync(join(paths.folder, path))), { always: true });
+  if (outcome?.summary) console.log(`the fill says: ${String(outcome.summary).slice(0, 300)}`);
+  const dirty = git(paths.checkout, "status", "--porcelain");
+  if (dirty.status === 0 && dirty.out.trim()) console.log(`the fill left changes in the checkout ${paths.checkout}: a task in the checkout can't start until they are dealt with`);
+  // The hashes after the merge: a fill that held waits for a change made after it.
+  const ended = { running: false, startedAt: state.startedAt, endedAt: new Date().toISOString(), session: state.session, outcome: merged.outcome, ...(merged.reason ? { reason: merged.reason } : {}), added: merged.added, hashes: fillHashes(paths.folder) };
+  writeFill(paths.fill, ended);
+  console.log(message);
+  return { ...ended, endedNow: true };
+};
+
+/**
+ * One step of the loop: { state ("stopped" when a stop request was answered), settings (the ones it used) }.
+ * DIR-S2b: in the long-lived loop (not `once`), a settings.json or roadmap.md the user got wrong is said and starts
+ * nothing, but never ends the loop: the running attempt is still settled (with the last good settings) and a stop
+ * request still answered. By hand (`once`), it stops the loop with its line, as before.
+ */
+const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
+  const outside = outsideChanges(paths.folder);
+  if (outside.length && !dryRun) commitFolder(paths.folder, `outside: ${outside.join(", ")} changed`, outside);
+  if (outside.length && dryRun) console.log(`(dry run) would commit what changed from outside: ${outside.join(", ")}`);
+  const parsedSettings = parseSettings(readIfPresent(join(paths.folder, "settings.json")));
+  if (!parsedSettings.ok && once) throw new UsageError(`settings.json: ${parsedSettings.error}`);
+  const roadmap = parseRoadmap(readIfPresent(join(paths.folder, "roadmap.md")) ?? "");
+  if (!roadmap.ok && once) throw new UsageError(`roadmap.md: ${roadmap.error}`);
+  if (!parsedSettings.ok) console.error(`settings.json: ${parsedSettings.error}: nothing starts until it is fixed`);
+  if (!roadmap.ok) console.error(`roadmap.md: ${roadmap.error}: nothing starts until it is fixed`);
+  const settings = parsedSettings.ok ? parsedSettings.settings : lastSettings;
+  const stopRequested = existsSync(join(paths.folder, ".nbs-stop-requested"));
+  const tasks = readTasks(paths.tasks);
+  // S6 (review): on a stop, every running session gets its SIGINT at once; each is then settled in turn.
+  const signalled = new Set();
+  if (stopRequested && settings && !dryRun) {
+    for (const task of Object.values(tasks).filter((task) => task.state === "running")) {
+      const attempt = task.attempts.at(-1);
+      if (sessionAlive(attempt)) {
+        signalled.add(task.id);
+        try {
+          process.kill(-attempt.pid, "SIGINT");
+        } catch {}
+      }
+    }
+  }
+  // Without settings ever read (wrong from the start), the running attempt waits for them; a stop is still answered.
+  const settled = settings
+    ? Object.values(tasks)
+        .filter((task) => task.state === "running")
+        .map((task) => settleRunning(paths, task, settings, { now: new Date(), stopRequested, dryRun, signalled }))
+    : [];
+  const fill = settings ? settleFill(paths, settings, { stopRequested, dryRun }) : readFill(paths.fill);
+  if (stopRequested) {
+    if (dryRun) {
+      console.log("(dry run) a stop is requested: would answer wrapped-up and exit");
+      return { state: "stopped", settings };
+    }
+    commitFolder(paths.folder, "director: stopped on request");
+    writeFileSync(join(paths.folder, ".nbs-wrapped-up"), `${new Date().toISOString()}\n`);
+    console.log("a stop was requested: wrapped up");
+    return { state: "stopped", settings };
+  }
+  // A step that ends an attempt (or a fill) starts nothing: the next step does. A running fill holds the roadmap.
+  const running = settled.filter((task) => task.state === "running" && !task.wouldEnd);
+  if (settled.length > running.length || fill?.running || fill?.endedNow) return { state: "running", settings };
+  if (!parsedSettings.ok || !roadmap.ok) return { state: running.length ? "running" : "idle", settings };
+  // DIR-R6: one more task while fewer than the maximum run.
+  if (running.length >= settings.maxConcurrentTasks) return { state: "running", settings };
+  const started = nextStep(paths, project, dryRun, roadmap, tasks, settings, running);
+  return { state: running.length ? "running" : started, settings };
+};
+
+/** The rest of a step: the next item started, if the roadmap, the quota gate and the checkout allow it. */
+const nextStep = (paths, project, dryRun, roadmap, tasks, settings, running = []) => {
+  // DIR-R6: the areas of the running tasks, from their items as the roadmap says now (an item gone: everything).
+  const busy = running.map((task) => roadmap.items.find((item) => item.id === task.id)?.areas ?? []);
+  const next = nextItem(roadmap.items, readTasks(paths.tasks), mergedTasks(paths.checkout, tasks, dryRun), busy);
+  if (next.kind === "stop") {
+    console.log(`stop item next${next.reason ? `: ${next.reason}` : ""}: nothing starts until it is removed from the roadmap`);
+    return "idle";
+  }
+  if (next.kind === "none") {
+    // A fill only with nothing running (S6: a running task whose item left the roadmap isn't in roadmapDone's view).
+    if (running.length > 0 || !roadmapDone(roadmap.items, readTasks(paths.tasks))) {
+      console.log(next.why);
+      return "idle";
+    }
+    return fillStep(paths, project, dryRun, settings);
+  }
+  const gate = askGate(project, dryRun);
+  if (!gate.go) {
+    console.log(`${next.item.id} waits for the quota gate: ${gate.report}`);
+    return "idle";
+  }
+  if (dryRun) {
+    console.log(`(dry run) would start ${next.item.id} on ${next.item.branch}`);
+    return "idle";
+  }
+  startSession(paths, project, next.item, readTasks(paths.tasks), settings, running);
+  return "running";
+};
+
+/**
+ * One loop per director's folder: .nbs-loop.lock holds the running loop's pid and identity (never committed). A lock
+ * whose process is gone (or a later one with its pid) is stale and taken over.
+ */
+const takeLock = (path) => {
+  const mine = JSON.stringify({ pid: process.pid, ...identityOf(process.pid) });
+  try {
+    writeFileSync(path, mine, { flag: "wx" });
+  } catch (error) {
+    if (error.code !== "EEXIST") throw error;
+    let holder;
+    try {
+      holder = JSON.parse(readFileSync(path, "utf8"));
+    } catch {
+      holder = {};
+    }
+    if (Number.isInteger(holder.pid) && processAlive(holder)) throw new UsageError(`another director-loop runs for this project (pid ${holder.pid}, ${path})`);
+    writeFileSync(path, mine);
+  }
+  // Two loops taking over at once: the last writer holds it; each checks a moment later (DIR-S2b).
+  sleep(200);
+  let now;
+  try {
+    now = readFileSync(path, "utf8");
+  } catch {
+    now = "";
+  }
+  if (now !== mine) throw new UsageError(`another director-loop took the lock for this project first (${path})`);
+  process.on("exit", () => {
+    try {
+      if (readFileSync(path, "utf8") === mine) rmSync(path);
+    } catch {}
+  });
+};
+
+const main = async (args) => {
+  const { dryRun, once, project: named } = parseArguments(args);
+  const home = homedir();
+  const project = chooseProject(named, home);
+  const folder = join(home, "director", project);
+  if (!existsSync(folder)) throw new UsageError(`no director's folder: ${folder}`);
+  const paths = {
+    folder,
+    tasks: join(folder, "tasks"),
+    fill: join(folder, "fill"),
+    worktrees: join(home, `${project}-tasks`),
+    fillWork: join(home, ".cache", "nbs-director", project, "fill-work"),
+    checkout: join(home, project),
+    sessions: join(home, ".agent-workflow", "logs", project, "director", "sessions"),
+  };
+  if (!dryRun) takeLock(join(folder, ".nbs-loop.lock"));
+  // DIR-S2b: the long-lived loop's own record, next to its sessions (pulled with them; appended, never rewritten).
+  if (!dryRun && !once) logTo(join(dirname(paths.sessions), "loop.log"));
+  let lastSettings;
+  for (;;) {
+    const { state, settings } = step(paths, project, dryRun, { once, lastSettings });
+    lastSettings = settings ?? lastSettings;
+    if (once || state === "stopped") return 0;
+    await pause(join(folder, ".nbs-stop-requested"));
+  }
+};
+
+/** DIR-S2b: every line the loop says is also appended, timed, to its log file. */
+const logTo = (path) => {
+  mkdirSync(dirname(path), { recursive: true });
+  for (const name of ["log", "error"]) {
+    const say = console[name];
+    console[name] = (...args) => {
+      say(...args);
+      appendFileSync(path, `${new Date().toISOString()} ${format(...args)}\n`);
+    };
+  }
+};
+
+/**
+ * DIR-S2b: the pause between steps, in the event loop so Node reaps ended sessions (no zombie); it ends at once on a
+ * stop request (checked each second).
+ */
+const pause = async (request) => {
+  for (let waited = 0; waited < STEP_PAUSE_MS && !existsSync(request); waited += 1000) await new Promise((resolve) => setTimeout(resolve, 1000));
+};
+
+main(process.argv.slice(2)).then(
+  (code) => {
+    process.exitCode = code;
+  },
+  (error) => {
+    console.error(`director-loop: ${error.message}`);
+    process.exitCode = 2;
+  },
+);

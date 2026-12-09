@@ -1,0 +1,617 @@
+#!/usr/bin/env node
+// nbs: the user's commands (spec docs/specs/CMD-user-commands.md, ADR-0011). Each command runs the scripts of ops/
+// in order, as they are, printing each one; the steps that need root go through sudo. Safe to run again: the scripts
+// skip what is done, so a run after a stop goes on from there.
+//
+// Usage: node ops/nbs.mjs <command> [--host <name>] [--dry-run]   (node ops/nbs.mjs --help)
+import { spawnSync } from "node:child_process";
+import { closeSync, constants, existsSync, lstatSync, openSync, readSync, writeSync } from "node:fs";
+import { hostname } from "node:os";
+import { fileURLToPath } from "node:url";
+import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
+import { FACTORY, NODE_BIN, oldLayoutNote, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
+import { lockPool } from "./lib/image-pool.mjs";
+import { planProjectRemove, recheckResult, runRemoveActions } from "./lib/project-remove-plan.mjs";
+import { applyRemoveAction, observeRemove } from "./lib/project-remove.mjs";
+import { hasMainRef } from "./lib/add-project-plan.mjs";
+import { USAGE, baseImageDecision, declaredProject, mainDecision, factorySteps, parseCommandLine, projectFor, projectSteps, rootRefusal } from "./lib/nbs-plan.mjs";
+import { runSteps } from "./lib/nbs-run.mjs";
+import { formatCommand, shellLine, stepInvocation } from "./lib/nbs-steps.mjs";
+import { observeBaseImage, observeDomain, observeHost, probeVm, runInVm, shutDownVm, startVm, vmAccess, waitForSsh } from "./lib/nbs-vm.mjs";
+import {
+  parseNotPushed,
+  parseServiceStopped,
+  parseWrappedUp,
+  planDirectorCancelVm,
+  planDirectorHost,
+  planDirectorStartVm,
+  planDirectorStopAtVm,
+  planDirectorStopVm,
+  planStartHost,
+  planStartVm,
+  planStopHost,
+  planStopVm,
+  shutdownTimeoutStop,
+  stopOutputShown,
+  wrapUpReport,
+} from "./lib/nbs-vm-plan.mjs";
+import { describeAction, formatPlan } from "./lib/plan.mjs";
+import { applyPlan, readAccounts, readPlainFile } from "./lib/host.mjs";
+import { WRAPPERS } from "./lib/bundle-wrappers.mjs";
+import { runPr } from "./lib/pr-io.mjs";
+import { printable } from "./lib/pr-plan.mjs";
+import { runBatch } from "./lib/pr-batch-io.mjs";
+import { prepareMeeting, prepareMeetings, pushMeeting } from "./lib/meeting-io.mjs";
+import { meetingProjects } from "./lib/meeting-plan.mjs";
+import { approved, terminalRefusal } from "./lib/pr-batch-plan.mjs";
+import { listBranches } from "./lib/pr-merged-io.mjs";
+import { runSync } from "./lib/pr-sync-io.mjs";
+import { takeWords } from "./lib/pr-sync-plan.mjs";
+import { vmName } from "./lib/vm-content.mjs";
+import { serveUi } from "./lib/ui-server.mjs";
+
+const repoDir = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
+const say = (line) => console.log(line);
+
+// CMD-R3: the factory's Node once install-host has put it in place, read when each step is prepared.
+const factoryNode = () => (existsSync(NODE_BIN) ? NODE_BIN : null);
+
+// CMD-R7, CMD-R10: nbs start. The host's side is planned first; the VM's side once it answers over SSH.
+const START_FAILURE_HINT = "Nothing is undone. Fix the cause and run nbs start again: what is done is skipped.";
+
+const showVmOutput = ({ stdout, stderr }) => {
+  for (const text of [stdout, stderr]) if (text.trim()) say(text.trimEnd().replace(/^/gm, "    "));
+};
+
+// Runs a VM action's script, shows its output, and throws `what` on failure.
+const runVmScript = (access, action, what) => {
+  const result = runInVm(access, action.script);
+  showVmOutput(result);
+  if (!result.ok) throw new Error(`${what} in ${action.name}: ${result.error}`);
+  return undefined;
+};
+
+// CMD-R7: waits until the VM answers over SSH; `state.access` is how to reach it from then on.
+const connectVm = async (config, project, state, action) => {
+  const access = await waitForSsh(config, project, action.timeoutMinutes);
+  if (access.error) throw new Error(access.error);
+  state.access = access;
+  return undefined;
+};
+
+// CMD-R7, CMD-R11: the director started in its tmux session (VM-D8).
+const startDirector = (access, action) => runVmScript(access, action, "the director did not start");
+
+// Applies one action of nbs start (CMD-R7). `state.access` is how to reach the VM, set once it answers.
+const applyStartAction = (config, project, state) => async (action) => {
+  switch (action.type) {
+    case "startVm":
+      return startVm(action.name);
+    case "waitForSsh":
+      return connectVm(config, project, state, action);
+    case "updateMain": {
+      const result = runInVm(state.access, action.script);
+      showVmOutput(result);
+      // CMD-D12: a main that can't be fast-forwarded leaves the director on the main it has; the start goes on.
+      if (!result.ok) say(`  ! main was not updated in ${action.name}: ${result.error}; the director starts on the main it has`);
+      return undefined;
+    }
+    case "startDirector":
+      return startDirector(state.access, action);
+    default:
+      throw new Error(`unknown action type: ${action.type}`);
+  }
+};
+
+// CMD-R12, CMD-R14: the director's clean stop, for nbs stop and nbs director stop. SSH waits for the wrap-up, the
+// Ctrl-C ladder and 3 minutes more (the login shell, a busy VM). The script's own last line says how it went. Ctrl-C
+// here ends the script in the VM too (its heartbeat fails): Claude is left running, the request removed.
+const STOP_SSH_MARGIN_SECONDS = 180;
+const stopDirector = (access, action) => {
+  const result = runInVm(access, action.script, (action.wrapUpMinutes * 60 + action.exitSeconds + STOP_SSH_MARGIN_SECONDS) * 1000);
+  showVmOutput({ stdout: stopOutputShown(result.stdout), stderr: result.stderr });
+  if (!result.ok) throw new Error(`the director could not be stopped in ${action.name}: ${result.error}`);
+  say(`  ${wrapUpReport(action.name, parseWrappedUp(result.stdout), { service: Boolean(action.service) })}`);
+  // CMD-R15: the service's end is checked in the VM, never assumed.
+  if (action.service && parseServiceStopped(result.stdout) !== true) say(`  ! the director's service in ${action.name} may still run, or start at the next boot: check it with ssh ${action.name} systemctl --user status ${action.unit}`);
+  return undefined;
+};
+
+// CMD-R15: a service stopped but still enabled, disabled; a failure is said (the next stop tries again).
+const disableDirector = (access, action) => {
+  const result = runInVm(access, action.script);
+  showVmOutput(result);
+  say(result.ok ? `  the director's service in ${action.name} is disabled` : `  ! the director's service in ${action.name} could not be disabled (${result.error}): it may start at the next boot`);
+  return undefined;
+};
+
+// CMD-R8, CMD-R10: nbs stop. Each step needs the one before: the director stops before its branches are read and
+// pushed, and the VM shuts down only after its work and logs were brought back, or the user was told what wasn't.
+const STOP_FAILURE_HINT = "Fix the cause and run nbs stop again: what is done is skipped.";
+
+// CMD-F32: what nbs stop could not bring back to the host, for the closing lines.
+const leftBehind = (state, name, project) => [
+  ...(state.notPushed.length ? [`not pushed to the host (they stay in ${name}): ${state.notPushed.join(", ")}`] : []),
+  ...(state.logsIncomplete ? [`logs not fully copied (${state.logsIncomplete}): they stay on ${name}'s disk; run ops/pull-vm-logs.mjs ${project} after the next start`] : []),
+];
+const listLines = (lines) => lines.map((line) => `  - ${line}`).join("\n");
+
+// Applies one action of nbs stop (CMD-R8). `state` carries the VM's access and what could not be brought back.
+const applyStopAction = (config, project, state, host) => async (action) => {
+  switch (action.type) {
+    case "waitForSsh":
+      return connectVm(config, project, state, action);
+    case "stopDirector":
+      return stopDirector(state.access, action);
+    case "disableDirector":
+      return disableDirector(state.access, action);
+    case "cancelScheduledStop": {
+      // CMD-R14: a transient timer goes with the shutdown anyway, so a failure here is said, never a stop.
+      const result = runInVm(state.access, action.script);
+      showVmOutput(result);
+      if (!result.ok) say(`  ! the scheduled stop in ${action.name} could not be cancelled (${result.error}); the shutdown removes it`);
+      return undefined;
+    }
+    case "pushBranches": {
+      // CMD-D6, CMD-F32: a branch that can't be pushed is collected and named at the end; the stop goes on.
+      const result = runInVm(state.access, action.script);
+      showVmOutput(result);
+      const notPushed = result.ok ? parseNotPushed(result.stdout) : null;
+      state.notPushed.push(...(notPushed ?? action.branches));
+      return undefined;
+    }
+    case "pullLogs": {
+      // CMD-F33: the logs stay on the VM's disk, so a partial or failed copy is reported and the shutdown goes on.
+      const invocation = stepInvocation({ step: "pull-vm-logs", args: [action.project] }, { repoDir, userNode: process.execPath, factoryNode: null, host, dryRun: false });
+      say(formatCommand(invocation));
+      const result = spawnSync(invocation.command, invocation.args, { stdio: "inherit" });
+      if (result.status !== 0) state.logsIncomplete = `pull-vm-logs ended with ${result.status ?? result.signal ?? result.error?.message}`;
+      return undefined;
+    }
+    case "shutdownVm": {
+      const left = leftBehind(state, action.name, project.name);
+      if (!(await shutDownVm(action.name, action.timeoutMinutes))) {
+        const stop = shutdownTimeoutStop(action.name, action.timeoutMinutes, !left.length);
+        throw new Error(left.length ? `${stop}\nNot brought back:\n${listLines(left)}` : stop);
+      }
+      return undefined;
+    }
+    default:
+      throw new Error(`unknown action type: ${action.type}`);
+  }
+};
+
+// The VM's side of nbs stop: a director still running is stopped first, then the VM is read again, so the branches
+// pushed are those it left (CMD-F34).
+const stopInVm = async (project, state, apply) => {
+  const name = vmName(project.name);
+  const probe = probeVm(state.access, project.name);
+  if (!probe.ok) return failVm(`cannot read ${name}'s state over SSH: ${probe.error}`, STOP_FAILURE_HINT);
+  const firstPlan = planStopVm(project, probe.value);
+  // CMD-R14, CMD-D19: a scheduled stop is cancelled before the director's clean stop, never alongside it.
+  const director = firstPlan.actions.filter((action) => ["cancelScheduledStop", "stopDirector"].includes(action.type));
+  if (director.length) {
+    say("");
+    if (!(await applyPlan(director, apply, STOP_FAILURE_HINT))) return 1;
+  }
+  const after = director.length ? probeVm(state.access, project.name) : probe;
+  if (!after.ok) return failVm(`cannot read ${name}'s state over SSH: ${after.error}`, STOP_FAILURE_HINT);
+  const plan = planStopVm(project, { ...after.value, director: false, stopAt: "", stopRunning: false });
+  say(`\n${formatPlan(`In ${name}:`, plan)}\n`);
+  if (!(await applyPlan(plan.actions, apply, STOP_FAILURE_HINT))) return 1;
+  const left = leftBehind(state, name, project.name);
+  if (!left.length) {
+    say("\nDone.");
+    return 0;
+  }
+  say(`\nDone, but:\n${listLines(left)}`);
+  return 1;
+};
+
+const stopWork = async (config, project, { dryRun, hostName, host }) => {
+  const name = vmName(project.name);
+  const hostPlan = planStopHost({ project, ...observeDomain(name) });
+  say(formatPlan(`nbs stop ${project.name}: host ${hostName}${dryRun ? " (dry run: nothing is changed)" : ""}`, hostPlan));
+  if (hostPlan.stops.length) return 1;
+  if (!hostPlan.actions.length) return 0;
+  const state = { access: null, notPushed: [], logsIncomplete: null };
+  const apply = applyStopAction(config, project, state, host);
+  if (!dryRun) {
+    say("");
+    if (!(await applyPlan(hostPlan.actions, apply, STOP_FAILURE_HINT))) return 1;
+    return stopInVm(project, state, apply);
+  }
+  state.access = vmAccess(config, project);
+  if (state.access.error) return failVm(`cannot reach ${name}: ${state.access.error}`, STOP_FAILURE_HINT);
+  const probe = probeVm(state.access, project.name);
+  if (!probe.ok) return failVm(`cannot read ${name}'s state over SSH: ${probe.error}`, STOP_FAILURE_HINT);
+  say(`\n${formatPlan(`In ${name}:`, planStopVm(project, probe.value))}`);
+  if (probe.value.director) say("\nThe branches pushed are read again once the director has stopped.");
+  return 0;
+};
+
+// CMD-R11, CMD-R12: nbs director start|stop, in a running VM. The host's side first, then the VM's from its probe.
+const DIRECTOR_FAILURE_HINT = "Fix the cause and run the command again.";
+
+const applyDirectorAction = (config, project, state) => async (action) => {
+  switch (action.type) {
+    case "waitForSsh":
+      return connectVm(config, project, state, action);
+    case "startDirector":
+      return startDirector(state.access, action);
+    case "stopDirector":
+      return stopDirector(state.access, action);
+    case "disableDirector":
+      return disableDirector(state.access, action);
+    case "scheduleStop":
+      return runVmScript(state.access, action, "the stop could not be scheduled");
+    case "cancelScheduledStop":
+      return runVmScript(state.access, action, "the scheduled stop could not be cancelled");
+    default:
+      throw new Error(`unknown action type: ${action.type}`);
+  }
+};
+
+// CMD-R13: what nbs director does in the VM: start, stop now, schedule the stop (--at) or cancel it (--cancel).
+const DIRECTOR_VM_PLANS = {
+  start: (project, vm) => planDirectorStartVm(project, vm),
+  stop: (project, vm) => planDirectorStopVm(project, vm),
+  schedule: (project, vm, stopAt) => planDirectorStopAtVm(project, vm, stopAt),
+  cancel: (project, vm) => planDirectorCancelVm(project, vm),
+};
+const directorKind = ({ action, stopAt, cancel }) => {
+  if (stopAt) return "schedule";
+  if (cancel) return "cancel";
+  return action;
+};
+const DIRECTOR_OPTIONS = { start: "", stop: "", schedule: " --at '%s'", cancel: " --cancel" };
+
+const directorWork = async (config, project, { action, stopAt, cancel, dryRun, hostName }) => {
+  const name = vmName(project.name);
+  const kind = directorKind({ action, stopAt, cancel });
+  const hostPlan = planDirectorHost({ project, ...observeDomain(name) }, kind);
+  const what = DIRECTOR_OPTIONS[kind].replace("%s", stopAt);
+  say(formatPlan(`nbs director ${action} ${project.name}${what}: host ${hostName}${dryRun ? " (dry run: nothing is changed)" : ""}`, hostPlan));
+  if (hostPlan.stops.length) return 1;
+  if (!hostPlan.actions.length) return 0;
+  const state = { access: null };
+  const apply = applyDirectorAction(config, project, state);
+  if (dryRun) {
+    state.access = vmAccess(config, project);
+    if (state.access.error) return failVm(`cannot reach ${name}: ${state.access.error}`, DIRECTOR_FAILURE_HINT);
+  } else {
+    say("");
+    if (!(await applyPlan(hostPlan.actions, apply, DIRECTOR_FAILURE_HINT))) return 1;
+  }
+  const probe = probeVm(state.access, project.name);
+  if (!probe.ok) return failVm(`cannot read ${name}'s state over SSH: ${probe.error}`, DIRECTOR_FAILURE_HINT);
+  const vmPlan = DIRECTOR_VM_PLANS[kind](project, probe.value, stopAt);
+  say(`\n${formatPlan(`In ${name}:`, vmPlan)}`);
+  if (vmPlan.stops.length) return 1;
+  if (dryRun || !vmPlan.actions.length) return 0;
+  say("");
+  if (!(await applyPlan(vmPlan.actions, apply, DIRECTOR_FAILURE_HINT))) return 1;
+  say("\nDone.");
+  return 0;
+};
+
+const failVm = (message, hint) => {
+  console.error(`\n${message}\n${hint}`);
+  return 1;
+};
+
+const startWork = async (config, project, { dryRun, hostName }) => {
+  const name = vmName(project.name);
+  const hostFacts = observeHost(project);
+  const hostPlan = planStartHost(hostFacts);
+  say(formatPlan(`nbs start ${project.name}: host ${hostName}${dryRun ? " (dry run: nothing is changed)" : ""}`, hostPlan));
+  if (hostPlan.stops.length) return 1;
+  const state = { access: null };
+  if (dryRun) {
+    if (hostFacts.domainState !== "running") {
+      say(`\n${name} is not running: what happens inside it (main, the director) is planned once it answers.`);
+      return 0;
+    }
+    state.access = vmAccess(config, project);
+    if (state.access.error) return failVm(`cannot reach ${name}: ${state.access.error}`, START_FAILURE_HINT);
+  } else {
+    say("");
+    if (!(await applyPlan(hostPlan.actions, applyStartAction(config, project, state), START_FAILURE_HINT))) return 1;
+  }
+  const probe = probeVm(state.access, project.name);
+  if (!probe.ok) return failVm(`cannot read ${name}'s state over SSH: ${probe.error}`, START_FAILURE_HINT);
+  const vmPlan = planStartVm(project, probe.value);
+  say(`\n${formatPlan(`In ${name}:`, vmPlan)}`);
+  if (vmPlan.stops.length) return 1;
+  if (dryRun) return 0;
+  say("");
+  if (!(await applyPlan(vmPlan.actions, applyStartAction(config, project, state), START_FAILURE_HINT))) return 1;
+  say("\nDone.");
+  return 0;
+};
+
+const main = async () => {
+  const commandLine = parseCommandLine(process.argv.slice(2));
+  if (!commandLine.ok || commandLine.help) {
+    if (commandLine.ok) console.log(USAGE);
+    else console.error(`${commandLine.error}\n${USAGE}`);
+    return commandLine.ok ? 0 : 2;
+  }
+  const refusal = rootRefusal(process.getuid());
+  if (refusal) {
+    console.error(refusal);
+    return 2;
+  }
+  const hostName = hostNameFrom(commandLine.host, hostname());
+  const loaded = loadConfig(`${repoDir}/config/`, hostName);
+  if (!loaded.ok) {
+    console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
+    return 1;
+  }
+  const { dryRun, host } = commandLine;
+  if (commandLine.command === "ui") {
+    // WS-R9: a host that hasn't moved to the workspaces is told once.
+    const note = oldLayoutNote(loaded.config);
+    if (note) console.error(`Note: ${note}`);
+    return serveUi(loaded.config, { port: commandLine.port, say, complain: (line) => console.error(line) });
+  }
+  if (commandLine.command === "pr") {
+    const found = declaredProject(loaded.config, commandLine.target);
+    if (!found.ok) {
+      console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
+      return 1;
+    }
+    return commandLine.sync ? syncWork(loaded.config, found.project.name, dryRun) : prWork(loaded.config, found.project.name, commandLine.branches, dryRun);
+  }
+  // PRM-D19: the timer's run, every declared project.
+  if (commandLine.command === "meeting" && commandLine.onlyNew && !commandLine.target) return meetingNewWork(loaded.config, dryRun);
+  if (commandLine.command === "meeting") {
+    const found = declaredProject(loaded.config, commandLine.target);
+    if (!found.ok) {
+      console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
+      return 1;
+    }
+    return meetingWork(loaded.config, found.project.name, commandLine.action, dryRun, commandLine.onlyNew);
+  }
+  if (["start", "stop", "director"].includes(commandLine.command)) {
+    const found = declaredProject(loaded.config, commandLine.target);
+    if (!found.ok) {
+      console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
+      return 1;
+    }
+    const work = { start: startWork, stop: stopWork, director: directorWork }[commandLine.command];
+    return work(loaded.config, found.project, { action: commandLine.action, stopAt: commandLine.stopAt, cancel: commandLine.cancel, dryRun, hostName, host });
+  }
+  // PRN-R11: a declared project only (CMD-R6's address form would plan a new one).
+  if (commandLine.command === "project" && commandLine.action === "remove") {
+    const found = declaredProject(loaded.config, commandLine.target);
+    if (!found.ok) {
+      console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
+      return 1;
+    }
+    return removeWork(loaded.config, found.project.name, { dryRun, hostName, host });
+  }
+  // Each step is prepared when its turn comes: install-host may just have installed libvirt and the factory's Node.
+  const prepare = (step) => () => {
+    const invocation = stepInvocation(step, { repoDir, userNode: process.execPath, factoryNode: factoryNode(), host, dryRun });
+    // PRM-D18: no VM before main is in the mailbox (it comes in through nbs pr --sync only).
+    if (step.step === "create-vm") {
+      const workspaces = usesWorkspaces(loaded.config);
+      const decision = mainDecision(step.args[0], { workspaces, hasMain: observeMain(workspacePaths(loaded.config, step.args[0]).mailbox), dryRun });
+      if (!decision.run) return { name: invocation.name, stop: decision.stop };
+    }
+    if (step.step !== "build-base-image") return invocation;
+    const pool = observeBaseImage(loaded.config.libvirtPool);
+    const decision = baseImageDecision(pool.noBaseImage, dryRun, pool.error);
+    return decision.run ? invocation : { name: invocation.name, ...(decision.skip ? { skip: decision.skip } : { stop: decision.stop }) };
+  };
+  // CMD-R6: a project command first finds its project; an undeclared one stops before any step, with the JSON to add.
+  const found = commandLine.command === "project" ? projectFor(loaded.config, commandLine.target) : null;
+  if (found && !found.ok) {
+    console.error(`Cannot continue: ${found.stop}${found.snippet ? `\n\n${found.snippet}` : ""}`);
+    return 1;
+  }
+  const steps = found ? projectSteps(found.project) : factorySteps();
+  say(`nbs ${commandLine.command} ${commandLine.action}${found ? ` ${found.project.name}` : ""}: host ${hostName}`);
+  const rerun = shellLine(["node", "ops/nbs.mjs", ...process.argv.slice(2)]);
+  const result = await runSteps(steps.map(prepare), { dryRun, say, rerun });
+  return result.ok ? 0 : 1;
+};
+
+/**
+ * PRM-D18: whether the factory's repo has main, read as the user (group factory) from its files, never by running git
+ * there (ADR-0015): true, false, or null when it can't be read.
+ */
+const observeMain = (repo) => {
+  let folder, loose;
+  try {
+    folder = lstatSync(repo, { throwIfNoEntry: false });
+    if (!folder?.isDirectory()) return false; // missing, or not a folder: no main (PRM-S6 review)
+    loose = lstatSync(`${repo}/refs/heads/main`, { throwIfNoEntry: false });
+  } catch (error) {
+    return error.code === "ENOTDIR" ? false : null;
+  }
+  if (loose) return loose.isFile();
+  // A FIFO or a link planted there is never waited on or followed; a huge file can't be read (null: stop).
+  const packed = readPlainFile(`${repo}/packed-refs`, 16 * 1024 * 1024);
+  return packed === undefined ? null : hasMainRef(false, packed);
+};
+
+// PRM-R1: nbs pr, with ADR-0015's wrapper run through sudo (it asks your password) and factory's uid from passwd.
+/** ADR-0015: factory's branches.bundle, through the wrapper (sudo asks your password). */
+const bundleAsFactory = (project) => () => {
+  const wrapper = Object.keys(WRAPPERS).find((path) => path.endsWith("/nbs-bundle-branches"));
+  const words = ["sudo", "-u", FACTORY, wrapper, project];
+  say(`+ ${shellLine(words)}`);
+  return asFactory(words);
+};
+
+/** PRN-D17 (B2): the VM's logs and director files to the archive; a failure stops nbs project remove. */
+const pullLogsFor = (project, host) => {
+  const invocation = stepInvocation({ step: "pull-vm-logs", args: [project] }, { repoDir, userNode: process.execPath, factoryNode: null, host, dryRun: false });
+  say(formatCommand(invocation));
+  const result = spawnSync(invocation.command, invocation.args, { stdio: "inherit" });
+  return result.status === 0 ? { ok: true } : { ok: false, error: `pull-vm-logs ended with ${result.status ?? result.signal ?? result.error?.message}: nothing is removed until the logs are copied` };
+};
+
+// PRN-R11, PRN-D17: nbs project remove: the check (the VM over SSH, the mailbox through factory's bundle), the plan, and
+// a real run under the pool's lock that stops at the first failure, the check made again right before the destroy.
+const removeWork = (config, project, { dryRun, hostName, host }) => {
+  say(`nbs project remove ${project}: host ${hostName}${dryRun ? " (dry run: the VM and its files are kept; factory's bundle and your staging repo are refreshed to make the check)" : ""}`);
+  const factoryUid = usesWorkspaces(config) ? readAccounts().uid(FACTORY) : null;
+  if (factoryUid === undefined) {
+    console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
+    return 1;
+  }
+  const lock = dryRun || !usesWorkspaces(config) ? { ok: true } : lockPool(config.libvirtPool, "nbs project remove");
+  if (!lock.ok) {
+    console.error(`Cannot continue: ${lock.message}`);
+    return 1;
+  }
+  const options = { bundle: bundleAsFactory(project), factoryUid };
+  const observe = () => ({ ...observeRemove(config, project, options), hostFile: `config/hosts/${hostName}.json` });
+  const plan = planProjectRemove(project, observe());
+  console.log(formatPlan(`nbs project remove ${project}${dryRun ? " (dry run)" : ""}`, plan));
+  if (plan.stops.length) return 1;
+  if (dryRun) return 0;
+  const apply = (action) => {
+    say(`- ${describeAction(action)}`);
+    if (action.type === "pullLogs") return pullLogsFor(action.project, host);
+    if (action.type === "recheckRemove") return recheckResult(project, observe());
+    return applyRemoveAction(action);
+  };
+  const result = runRemoveActions(plan.actions, apply);
+  if (!result.ok) {
+    // Review m4: a destroy that timed out may still have happened.
+    const touched = result.done.includes("destroyDomain");
+    const after = touched
+      ? `\nDone before the failure: ${result.done.join(", ")}; the VM is stopped, so a new run would refuse: finish by hand what the plan above lists after it`
+      : result.done.includes("recheckRemove")
+        ? `\nThe VM may have been stopped all the same: check virsh --connect qemu:///system domstate ${vmName(project)}; nothing else was removed.`
+        : "\nNothing was removed.";
+    console.error(`Cannot continue: ${result.error}${after}`);
+    return 1;
+  }
+  say(`${vmName(project)} removed; its mailbox and archive are kept.`);
+  return 0;
+};
+
+// PRM-R6, R7: the meeting by hand; its reports under the user's ~/.local/state/nbs/meetings (PRM-Q5).
+const meetingReportsDir = () => `${process.env.HOME}/.local/state/nbs/meetings`;
+const meetingNow = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
+
+const meetingWork = (config, project, action, dryRun, onlyNew = false) => {
+  const reportsDir = meetingReportsDir();
+  const now = meetingNow();
+  say(`nbs meeting ${action} ${project}${onlyNew ? " --new" : ""}${dryRun ? " (dry run: nothing is changed)" : ""}`);
+  if (action === "prepare") {
+    const result = prepareMeeting(config, project, { dryRun, now, reportsDir, say, onlyNew });
+    if (!result.ok) console.error(`Cannot continue: ${result.error}`);
+    return result.ok ? 0 : 1;
+  }
+  const factoryUid = readAccounts().uid(FACTORY);
+  if (factoryUid === undefined && !dryRun) {
+    console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
+    return 1;
+  }
+  const result = pushMeeting(config, project, { dryRun, bundle: bundleAsFactory(project), factoryUid, gh: "gh", now, reportsDir, say });
+  if (!result.ok) console.error(`Cannot continue: ${result.error}${result.report ? ` (report: ${result.report})` : ""}`);
+  return result.ok ? 0 : 1;
+};
+
+// PRM-D19: nbs meeting prepare --new, the timer's run: each declared project in turn, one failing never stopping the
+// others; the exit code says whether any failed.
+const meetingNewWork = (config, dryRun) => {
+  const reportsDir = meetingReportsDir();
+  const now = meetingNow();
+  say(`nbs meeting prepare --new${dryRun ? " (dry run: nothing is changed)" : ""}`);
+  const run = prepareMeetings(config, meetingProjects(config, undefined), { dryRun, now, reportsDir, say, complain: (line) => console.error(line) });
+  return run.ok ? 0 : 1;
+};
+
+/**
+ * PRM-D15: the batch shown and the one question asked on the terminal itself (/dev/tty: never a pipe, never a script);
+ * only "yes" or "y" approves. No terminal: not approved.
+ */
+const discardTypedAhead = () => {
+  let queued;
+  try {
+    queued = openSync("/dev/tty", constants.O_RDONLY | constants.O_NONBLOCK);
+    const buffer = Buffer.alloc(4096);
+    for (let i = 0; i < 256 && readSync(queued, buffer, 0, buffer.length, null) > 0; i += 1);
+  } catch {
+    // EAGAIN: nothing typed ahead.
+  } finally {
+    if (queued !== undefined) closeSync(queued);
+  }
+};
+
+const askOnTerminal = (lines) => {
+  let tty;
+  try {
+    tty = openSync("/dev/tty", "r+");
+  } catch {
+    console.error(terminalRefusal(false));
+    return false;
+  }
+  try {
+    // Review: what was typed before the list is shown never answers it.
+    discardTypedAhead();
+    writeSync(tty, `${lines.join("\n")} `);
+    const buffer = Buffer.alloc(256);
+    let answer = "";
+    while (!/[\r\n]/.test(answer) && answer.length < 1024) {
+      const read = readSync(tty, buffer, 0, buffer.length, null);
+      if (read === 0) break;
+      answer += buffer.toString("utf8", 0, read);
+    }
+    return approved(answer.split(/[\r\n]/)[0]);
+  } catch {
+    console.error(terminalRefusal(false));
+    return false;
+  } finally {
+    closeSync(tty);
+  }
+};
+
+const prWork = (config, project, branches, dryRun) => {
+  const bundle = bundleAsFactory(project);
+  const factoryUid = readAccounts().uid(FACTORY);
+  if (factoryUid === undefined && !dryRun) {
+    console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
+    return 1;
+  }
+  say(`nbs pr ${project} ${branches.join(" ")}${dryRun ? " (dry run: nothing is changed)" : ""}`);
+  const result = runBatch(config, project, branches, { dryRun, bundle, factoryUid, gh: "gh", confirm: askOnTerminal, say });
+  if (!result.ok) console.error(`Cannot continue: ${result.error}`);
+  return result.ok ? 0 : 1;
+};
+
+// A root-owned wrapper run as factory through sudo (its password prompt on the terminal), its output shown printable.
+const asFactory = (words) => {
+  // No stdin for the wrapper: sudo asks the password on the terminal itself; nothing run as factory reads the terminal.
+  const result = spawnSync(words[0], words.slice(1), { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
+  for (const line of `${result.stdout ?? ""}${result.stderr ?? ""}`.split("\n").filter(Boolean)) say(printable(line));
+  return result.status === 0 ? { ok: true } : { ok: false, error: result.error ? result.error.message : `${words[3]} exited with ${result.status}` };
+};
+
+// PRM-R3: nbs pr --sync, with ADR-0015's take-main wrapper.
+const syncWork = (config, project, dryRun) => {
+  const factoryGid = readAccounts().gid(FACTORY);
+  if (factoryGid === undefined && !dryRun) {
+    console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
+    return 1;
+  }
+  say(`nbs pr ${project} --sync${dryRun ? " (dry run: nothing is changed)" : ""}`);
+  const result = runSync(config, project, { dryRun, take: () => asFactory(takeWords(project)), factoryGid, say });
+  if (!result.ok) {
+    console.error(`Cannot continue: ${result.error}`);
+    return 1;
+  }
+  // PRM-R3, PRM-D14: main is in; the branches merged or deleted on GitHub, listed (its steps only, in a dry run).
+  const listed = listBranches(config, project, { dryRun, bundle: bundleAsFactory(project), factoryUid: readAccounts().uid(FACTORY), gh: "gh", say });
+  if (!listed.ok) console.error(`main is in, but the branches can't be listed: ${listed.error}`);
+  return listed.ok ? 0 : 1;
+};
+
+process.exitCode = await main();
