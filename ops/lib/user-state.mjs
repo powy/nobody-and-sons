@@ -11,7 +11,8 @@ export const userStateRefusal = (config) => {
   let stat;
   try {
     stat = lstatSync(folder);
-  } catch {
+  } catch (error) {
+    if (error.code !== "ENOENT") return `${folder} can't be read: ${error.message}`;
     return `${folder} is missing: run install-host first (it makes the factory root's folders, LAY-R4)`;
   }
   return stat.isDirectory() && !stat.isSymbolicLink() ? null : `${folder} is not a folder (or is a link): fix it, then run install-host`;

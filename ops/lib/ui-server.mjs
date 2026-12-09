@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { quietly, readPlainFile } from "./host.mjs";
 import { factoryPaths, NODE_BIN, userStatePaths, workspacePaths } from "./layout.mjs";
+import { userStateRefusal } from "./user-state.mjs";
 import { observeBaseImage, observeDomain } from "./nbs-vm.mjs";
 import { parseMemAvailableKiB } from "./nbs-vm-plan.mjs";
 import {
@@ -33,7 +34,6 @@ import {
   runPageChunk,
   runPageEnd,
   runPageStart,
-  
   uiAction,
 } from "./ui-actions.mjs";
 import {
@@ -305,6 +305,9 @@ const pageWriter = (response) => {
 const run = async (server, action, response) => {
   const started = new Date();
   const startedText = started.toISOString().replace(/\.\d+Z$/, "Z");
+  // LAY-R6, LAY-R4: the run file goes in the instance folder's state/, which install-host makes, never this server.
+  const stateRefusal = userStateRefusal(server.config);
+  if (stateRefusal) return send(response, 409, refusalPage(409, stateRefusal));
   mkdirSync(server.runs, { recursive: true, mode: 0o700 });
   const claim = claimMarker(server, action, startedText);
   if (!claim.ok) {
