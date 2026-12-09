@@ -46,6 +46,19 @@ export const hostPaths = (root) => {
   ];
 };
 
+/** paths.root's own folders, named exactly (never a text prefix: a root may be /var/lib, above factory's home). */
+const rootFolders = (root) => [root, archiveRoot(root), factoryPaths({ root }).index];
+
+/** WS-R5: with workspaces.root, the factory's state folder and its index instead of paths.root's folders. */
+const statePaths = (config) => {
+  const { state, index } = factoryPaths(config);
+  return [state, index].map((path) => ({ path, kind: "dir", owner: FACTORY, group: FACTORY, mode: 0o750 }));
+};
+
+/** What install-host manages for this config: hostPaths, or (WS-R5) its first entries and the state folder. */
+export const managedPaths = (config) =>
+  usesWorkspaces(config) ? [...hostPaths(config.root).filter((desired) => !rootFolders(config.root).includes(desired.path)), ...statePaths(config)] : hostPaths(config.root);
+
 /** Desired state of the folder of the factory's Node releases (ADR-0004): created before the download. */
 export const NODE_BASE_DESIRED = { path: NODE_BASE, kind: "dir", owner: "root", group: "root", mode: 0o755 };
 
@@ -153,9 +166,9 @@ export const planInstallHost = (config, facts) => {
     planNode(config, facts),
     planAccount(facts, gitShell),
     planShells(facts, gitShell),
-    planRootFolder(config.root, facts),
+    ...(usesWorkspaces(config) ? [] : [planRootFolder(config.root, facts)]),
     planAuthorizedKeys(facts),
-    ...hostPaths(config.root).map((desired) => planPath(desired, facts.paths[desired.path] ?? { exists: false })),
+    ...managedPaths(config).map((desired) => planPath(desired, facts.paths[desired.path] ?? { exists: false })),
     planGateCommands(facts),
     planSshServer({ ...facts.ssh, debianFamily: isDebianFamily(facts.osRelease) }),
     planUserGroup(facts),
