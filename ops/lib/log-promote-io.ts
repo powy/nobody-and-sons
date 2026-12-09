@@ -7,7 +7,7 @@ import { addCounts, emptyCounts, needsPrefixCheck, promotionOf, stagingOrder } f
 import type { Counts, Entry } from "./log-promote.ts";
 import { incomingPaths } from "./layout.mjs";
 import { releaseLock, takeLock } from "./pool-lock.mjs";
-import { printable } from "./vm-content.mjs";
+import { printableLine } from "./vm-content.mjs";
 
 /** LOGS-R8: the destination's lock, never waited for: taken, held by a live run, or stuck (a `.break` left). */
 export type LockResult = { ok: true } | { ok: false; holder: { pid: number | string; what: string; started: string } } | { ok: false; stuck: string };
@@ -26,15 +26,18 @@ const makeFolders = (path: string): void => {
   makeFolders(dirname(path));
   mkdirSync(path, { mode: FOLDER_MODE });
   chmodSync(path, FOLDER_MODE);
+  flushFolder(dirname(path));
 };
 
 /** LOGS-R4: the pass's staging folder `<dest>/incoming/<stamp>`, created exclusively (one that exists is an error). */
 export const makeStagingFolder = (dest: string, stamp: string): string => {
   const { incoming } = incomingPaths(dest);
   makeFolders(incoming);
+  if (observe(incoming).kind !== "dir") throw new Error(`${incoming} is not a folder (a link or a file?): remove it by hand`);
   const path = join(incoming, stamp);
   mkdirSync(path, { mode: FOLDER_MODE });
   chmodSync(path, FOLDER_MODE);
+  flushFolder(incoming);
   return path;
 };
 
@@ -53,7 +56,8 @@ const observe = (path: string): Entry => {
 
 /** Opens a regular file without following a link (LOGS-R7); anything else is an error. */
 const openFile = (path: string, flags: number = constants.O_RDONLY): number => {
-  const fd = openSync(path, flags | constants.O_NOFOLLOW);
+  // O_NONBLOCK: a FIFO in its place never blocks the pass (regular files ignore it).
+  const fd = openSync(path, flags | constants.O_NOFOLLOW | constants.O_NONBLOCK);
   if (!fstatSync(fd).isFile()) {
     closeSync(fd);
     throw new Error(`${path} is not a regular file`);
@@ -138,18 +142,31 @@ const removeEmptyUpTo = (folder: string, stop: string): void => {
   removeEmptyUpTo(dirname(folder), stop);
 };
 
+/** Where the reasons go (LOGS-R5: an entry left staged is named with why; recovery says what it did). One line each. */
+export type Say = (line: string) => void;
+
 const one = (key: "new" | "identical", count = 1): Counts => ({ ...emptyCounts(), [key]: count });
-const left = (label: string): Counts => ({ ...emptyCounts(), leftStaged: [printable(label)] });
+const reasonOf = (error: unknown): string => {
+  const { code, message } = error as NodeJS.ErrnoException;
+  return code ?? (error instanceof Error ? `${error.name}: ${message}` : String(error));
+};
+/** An entry left staged (or set aside), named printably on one line (LOGS-R7, VM-D16), its reason said. */
+const leftWith = (say: Say, label: string, reason: string): Counts => {
+  const name = printableLine(label);
+  say(printableLine(`left staged: ${name}: ${reason}`));
+  return { ...emptyCounts(), leftStaged: [name] };
+};
 
-// The names the destination keeps for itself at its top: a staged entry never takes them.
-const RESERVED = ["incoming", "incoming.lock", "history"];
+// The names the destination keeps for itself at its top (its staging folders, lock and its `.break` and temporary
+// files, history): a staged entry never takes one.
+const isReserved = (name: string): boolean => name.startsWith("incoming") || name.startsWith("history");
 
-type Walk = { dest: string; history: string; replaced: string; root: string; label: string };
+type Walk = { dest: string; history: string; replaced: string; root: string; label: string; say: Say };
 
 /** LOGS-D5: the archive copy set aside, the longer staged copy in its place, checked, then the set-aside copy removed. */
 const grow = (walk: Walk, relative: string, archive: string, staged: string, archiveSize: number, stagedSize: number): Counts => {
   const setAside = join(walk.replaced, relative);
-  if (observe(setAside).kind !== "absent") return left(`${walk.label}/${relative}`);
+  if (observe(setAside).kind !== "absent") return leftWith(walk.say, `${walk.label}/${relative}`, "a copy set aside earlier is still there (named below or in an earlier pass)");
   makeFolders(dirname(setAside));
   flushFile(staged);
   moveFile(archive, setAside);
@@ -162,18 +179,23 @@ const grow = (walk: Walk, relative: string, archive: string, staged: string, arc
   if (!startsWith(archive, setAside, archiveSize)) {
     moveFile(archive, staged);
     moveFile(setAside, archive);
-    return left(`${walk.label}/${relative}`);
+    return leftWith(walk.say, `${walk.label}/${relative}`, "the file moved in doesn't start with the archive's bytes: both put back");
   }
-  unlinkSync(setAside);
-  flushFolder(dirname(setAside));
-  removeEmptyUpTo(dirname(setAside), dirname(walk.replaced));
+  // The bytes are in the archive: the grow counts, whatever the clean-up below does (recovery finishes it).
+  try {
+    unlinkSync(setAside);
+    flushFolder(dirname(setAside));
+    removeEmptyUpTo(dirname(setAside), dirname(walk.replaced));
+  } catch (error) {
+    walk.say(printableLine(`set-aside copy of ${walk.label}/${relative} not removed yet: ${reasonOf(error)}`));
+  }
   return { ...emptyCounts(), grown: 1, grownBytes: stagedSize - archiveSize };
 };
 
 /** LOGS-R2: the archive's entry to the pass's history folder, then the staged one in its place (a folder walked). */
 const rewrite = (walk: Walk, relative: string, archive: string, staged: string, archiveEntry: Entry, stagedEntry: Entry): Counts => {
   const target = join(walk.history, relative);
-  if (observe(target).kind !== "absent") return left(`${walk.label}/${relative}`);
+  if (observe(target).kind !== "absent") return leftWith(walk.say, `${walk.label}/${relative}`, "its history path is taken in this pass");
   if (stagedEntry.kind === "file") flushFile(staged);
   makeFolders(dirname(target));
   if (archiveEntry.kind === "file") moveFile(archive, target);
@@ -191,15 +213,16 @@ const rewrite = (walk: Walk, relative: string, archive: string, staged: string, 
 const promoteEntry = (walk: Walk, relative: string): Counts => {
   const label = `${walk.label}/${relative}`;
   try {
-    if (!relative.includes("/") && RESERVED.includes(relative)) return left(label);
+    if (!relative.includes("/") && isReserved(relative)) return leftWith(walk.say, label, "a name the destination keeps for itself");
     const archive = join(walk.dest, relative);
     const staged = join(walk.root, relative);
     const archiveEntry = observe(archive);
     const stagedEntry = observe(staged);
+    if (stagedEntry.kind === "file" && sharesInode(staged, archive)) return leftWith(walk.say, label, "a staged file with other names (hard links)");
     const matches = needsPrefixCheck(archiveEntry, stagedEntry) && archiveEntry.kind === "file" ? startsWith(staged, archive, archiveEntry.size) : null;
     switch (promotionOf(archiveEntry, stagedEntry, matches)) {
       case "refuse":
-        return left(label);
+        return leftWith(walk.say, label, "not a regular file or a folder on one side (a link, a device?)");
       case "new":
         flushFile(staged);
         moveFile(staged, archive);
@@ -212,16 +235,31 @@ const promoteEntry = (walk: Walk, relative: string): Counts => {
         unlinkSync(staged);
         return one("identical");
       case "grown":
-        return archiveEntry.kind === "file" && stagedEntry.kind === "file" ? grow(walk, relative, archive, staged, archiveEntry.size, stagedEntry.size) : left(label);
+        return archiveEntry.kind === "file" && stagedEntry.kind === "file" ? grow(walk, relative, archive, staged, archiveEntry.size, stagedEntry.size) : leftWith(walk.say, label, "unexpected");
       case "rewritten":
         return rewrite(walk, relative, archive, staged, archiveEntry, stagedEntry);
       case "descend":
         makeFolders(archive);
         return promoteFolder(walk, relative);
     }
+  } catch (error) {
+    // LOGS-R5: whatever failed, the staged entry stays for a later pass, named with the reason.
+    return leftWith(walk.say, label, reasonOf(error));
+  }
+};
+
+/**
+ * M3 (review): a staged file must have one name, or share its inode with the archive's name only (a move that a stop
+ * cut between its link and its unlink): anything else could write the archive through another name.
+ */
+const sharesInode = (staged: string, archive: string): boolean => {
+  const stat = lstatSync(staged);
+  if (stat.nlink === 1) return false;
+  try {
+    const other = lstatSync(archive);
+    return !(stat.nlink === 2 && other.ino === stat.ino && other.dev === stat.dev);
   } catch {
-    // LOGS-R5: whatever failed, the staged entry stays for a later pass, named.
-    return left(label);
+    return true;
   }
 };
 
@@ -240,7 +278,7 @@ const promoteFolder = (walk: Walk, relative: string): Counts => {
  * LOGS-D5, R6: the copies an interrupted replacement left set aside. Put back where their place is empty; removed where
  * the archive file there starts with their bytes; otherwise kept and named (raw-log bytes the archive may not hold).
  */
-const recoverFolder = (dest: string, replaced: string, relative: string): Counts => {
+const recoverFolder = (dest: string, replaced: string, relative: string, say: Say): Counts => {
   const folder = relative ? join(replaced, relative) : replaced;
   const counts = readdirSync(folder)
     .sort()
@@ -250,23 +288,25 @@ const recoverFolder = (dest: string, replaced: string, relative: string): Counts
       try {
         const setAside = join(replaced, inner);
         const entry = observe(setAside);
-        if (entry.kind === "dir") return recoverFolder(dest, replaced, inner);
-        if (entry.kind !== "file") return left(label);
+        if (entry.kind === "dir") return recoverFolder(dest, replaced, inner, say);
+        if (entry.kind !== "file") return leftWith(say, label, "not a regular file");
         const archive = join(dest, inner);
         const archiveEntry = observe(archive);
         if (archiveEntry.kind === "absent") {
           makeFolders(dirname(archive));
           moveFile(setAside, archive);
+          say(printableLine(`recovered: ${label} put back in its empty place`));
           return emptyCounts();
         }
         if (archiveEntry.kind === "file" && archiveEntry.size >= entry.size && startsWith(archive, setAside, entry.size)) {
           unlinkSync(setAside);
           flushFolder(folder);
+          say(printableLine(`recovered: ${label} removed, the archive file starts with its bytes`));
           return emptyCounts();
         }
-        return left(label);
-      } catch {
-        return left(label);
+        return leftWith(say, label, "the archive file there doesn't start with its bytes: kept");
+      } catch (error) {
+        return leftWith(say, label, reasonOf(error));
       }
     })
     .reduce(addCounts, emptyCounts());
@@ -282,11 +322,27 @@ const recoverFolder = (dest: string, replaced: string, relative: string): Counts
  * after; nothing staged or set aside is removed before that. A set-aside copy is never renamed over (a kept one blocks
  * the next replacement of the same path: both stay, named).
  */
-export const promoteAll = (dest: string, historyDir: string): Counts => {
+export const promoteAll = (dest: string, historyDir: string, say: Say = () => {}): Counts => {
   const { incoming, replaced } = incomingPaths(dest);
-  if (observe(incoming).kind !== "dir") return emptyCounts();
-  const recovered = observe(replaced).kind === "dir" ? recoverFolder(dest, replaced, "") : emptyCounts();
+  const incomingEntry = observe(incoming);
+  if (incomingEntry.kind === "absent") return emptyCounts();
+  if (incomingEntry.kind !== "dir") return leftWith(say, "incoming", "not a folder (a link or a file?): nothing promoted");
+  // Each top folder on its own: one that fails is named, the others still promoted (review).
+  const guarded = (label: string, run: () => Counts): Counts => {
+    try {
+      return run();
+    } catch (error) {
+      return leftWith(say, label, reasonOf(error));
+    }
+  };
+  const replacedEntry = observe(replaced);
+  const recovered =
+    replacedEntry.kind === "dir" ? guarded(".replaced", () => recoverFolder(dest, replaced, "", say)) : replacedEntry.kind === "absent" ? emptyCounts() : leftWith(say, ".replaced", "not a folder");
   return stagingOrder(readdirSync(incoming))
-    .map((stamp) => promoteFolder({ dest, history: historyDir, replaced, root: join(incoming, stamp), label: stamp }, ""))
+    .map((stamp) =>
+      observe(join(incoming, stamp)).kind === "dir"
+        ? guarded(stamp, () => promoteFolder({ dest, history: historyDir, replaced, root: join(incoming, stamp), label: stamp, say }, ""))
+        : leftWith(say, stamp, "a stamp's name that is not a folder"),
+    )
     .reduce(addCounts, recovered);
 };

@@ -295,3 +295,50 @@ test("LOGS-R8: a destination's lock: a second taker is told who holds it, never 
   assert.deepEqual(takeIncomingLock(dest, "hourly pass", T2), { ok: true });
   releaseIncomingLock(dest);
 });
+
+test("LOGS-R7, VM-D16 (review): a name with a newline or a tab stays on one line, in the counts and in what is said", () => {
+  const { dest, history } = destination("newline-name");
+  mkdirSync(join(incomingPaths(dest).incoming, "20261209T1400Z", "claude"), { recursive: true });
+  assert.equal(spawnSync("mkfifo", [staged(dest, "20261209T1400Z", "claude/a\nfake journal line: promoted\tok")]).status, 0);
+  const said: string[] = [];
+  const counts = promoteAll(dest, history, (line) => said.push(line));
+  assert.deepEqual(counts.leftStaged, ["20261209T1400Z/claude/a?fake journal line: promoted?ok"]);
+  assert.equal(said.length, 1);
+  assert.doesNotMatch(said[0], /[\n\t]/);
+});
+
+test("LOGS-R5 (review): an entry left staged is said with its reason; one stamp that is not a folder doesn't stop the others", () => {
+  const { dest, history } = destination("reasons");
+  put(join(dest, "director/progress.md"), "old");
+  put(join(history, "director/progress.md"), "taken");
+  put(staged(dest, "20261209T1400Z", "director/progress.md"), "new!");
+  put(join(incomingPaths(dest).incoming, "20261209T0800Z"), "a file where a staging folder would be");
+  put(staged(dest, "20261209T1500Z", "claude/s.jsonl"), "s");
+  const said: string[] = [];
+  const counts = promoteAll(dest, history, (line) => said.push(line));
+  assert.deepEqual([...counts.leftStaged].sort(), ["20261209T0800Z", "20261209T1400Z/director/progress.md"]);
+  assert.equal(read(join(dest, "claude/s.jsonl")), "s", "the later stamp still promoted");
+  assert.ok(said.some((line) => /director\/progress\.md: .*history path is taken/.test(line)), said.join("\n"));
+  assert.ok(said.some((line) => /20261209T0800Z: .*not a folder/.test(line)), said.join("\n"));
+});
+
+test("LOGS-R8 (review): the lock held by another process: this one is told who holds it, never waits", () => {
+  const { dest } = destination("lock-two-processes");
+  const module = new URL("./log-promote-io.ts", import.meta.url).href;
+  const lockedChild = spawnSync(
+    process.execPath,
+    [
+      "--input-type=module",
+      "-e",
+      `import { spawn } from "node:child_process";
+       import { takeIncomingLock } from ${JSON.stringify(module)};
+       const child = spawn(process.execPath, ["--input-type=module", "-e", ${JSON.stringify(`import { takeIncomingLock } from ${JSON.stringify(module)}; takeIncomingLock(${JSON.stringify(dest)}, "holder", new Date()); console.log("held"); setTimeout(() => {}, 5000);`)}], { stdio: ["ignore", "pipe", "inherit"] });
+       child.stdout.once("data", () => { const started = Date.now(); const r = takeIncomingLock(${JSON.stringify(dest)}, "second", new Date()); console.log(JSON.stringify({ ok: r.ok, what: r.holder?.what, ms: Date.now() - started })); child.kill(); });`,
+    ],
+    { encoding: "utf8", timeout: 20000 },
+  );
+  const result = JSON.parse(lockedChild.stdout.trim().split("\n").pop() ?? "{}");
+  assert.equal(result.ok, false, lockedChild.stdout + lockedChild.stderr);
+  assert.equal(result.what, "holder");
+  assert.ok(result.ms < 1000, "never waits");
+});
