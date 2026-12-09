@@ -140,15 +140,22 @@ export const planMoveProject = (config, project, facts) => {
   if (early.length) return { ...emptyPlan(), stops: early };
   const record = parseRecord(facts.record);
   const paths = workspacePaths(config, project);
+  // LAY-R4: projects/ is install-host's, which runs after the moves: missing, it is made here as install-host makes it
+  // (the root's owner's, 755), and the chain is checked as if it were.
+  const { projects } = splitFolders(config.root);
+  const rootOwner = facts.paths[config.root];
+  const makeProjects = !facts.paths[projects]?.exists && !facts.paths[projects]?.unreadable && rootOwner?.exists;
+  const projectsFolder = { path: projects, kind: "dir", owner: rootOwner?.owner, group: rootOwner?.group, mode: 0o755 };
+  const trusted = makeProjects ? { ...facts, paths: { ...facts.paths, [projects]: { exists: true, ...projectsFolder } } } : facts;
   const stops = [
     ...recordStops(record, facts.from, movedFromRecord(config)),
     ...vmStops(project, facts.vmState),
     ...(facts.hourlyActive === true ? ["the hourly pass is running: wait for it to end (systemctl status nbs-hourly.service), then run again"] : []),
     ...(facts.hourlyActive === null ? ["the hourly pass's state can't be read (systemctl show nbs-hourly.service): check it, then run again"] : []),
-    ...trustStops(config, paths, facts),
+    ...trustStops(config, paths, trusted),
   ];
   if (stops.length) return { ...emptyPlan(), stops };
-  const workspace = planWorkspace(config, paths, facts);
+  const workspace = combinePlans(makeProjects ? planPath(projectsFolder, { exists: false }) : emptyPlan(), planWorkspace(config, paths, facts));
   if (workspace.stops.length) return workspace;
   const exchange = planExchange(config, paths, facts);
   if (exchange.stops.length) return exchange;

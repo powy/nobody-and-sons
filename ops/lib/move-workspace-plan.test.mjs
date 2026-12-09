@@ -297,3 +297,16 @@ test("LAY-D9: a record without moved names this --from with no move recorded: a 
   assert.deepEqual(fresh.stops, []);
   assert.equal(moveActions(fresh).length, 2);
 });
+
+// Test-host run of LAY-S5a: on a new root that install-host hasn't touched yet (it runs after the moves), projects/ is
+// missing: the move makes it as install-host would (the root's owner's, 755), before the workspace, instead of stopping.
+test("LAY-R4, R8: projects/ missing (install-host comes after the moves), the move makes it first, the root's owner's, 755; the chain is still checked", () => {
+  const { "/home/me/work/projects": _gone, ...paths } = facts().paths;
+  const plan = planMoveProject(config, "shop", { ...facts(), paths });
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual([plan.actions[0].type, plan.actions[0].path, plan.actions[0].owner, plan.actions[0].group, plan.actions[0].mode], ["createDir", "/home/me/work/projects", "me", "me", 0o755]);
+  assert.equal(plan.actions[1].path, ws);
+  const writable = planMoveProject(config, "shop", { ...facts(), paths: { ...paths, "/home/me/work": dir("me", "me", 0o777) } });
+  assert.match(writable.stops.join("\n"), /\/home\/me\/work is writable by others/);
+  assert.deepEqual(writable.actions, []);
+});
