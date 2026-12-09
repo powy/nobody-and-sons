@@ -143,6 +143,13 @@ Every host script was read.
   - **Before `sshd.service` restarts:** `ssh-keygen -A` makes missing host keys, `sshd -t` checks, and `sshd -T` must show the bridge's `listenaddress` and `allowusers factory` (an `sshd_config` without `Include` of `sshd_config.d` would start sshd with the distribution's defaults).
   - **Left for later:** an `ssh.socket` host already set up that later gains a wildcard sharing drop-in without `ReusePort` (a later change of the factory's files would restart the socket into the clash); host keys made by `ssh-keygen -A` where `sshd-keygen.target` is missing aren't relabelled; a half-applied run (files written, restart failed) reads as converged on the next one (the same gap as on Ubuntu); `systemctl enable` makes an sshd started by hand permanent (the plan line says so).
   ADR: none.
+- LNX-D14 (by: agent, LNX-S6, to confirm): **factory's `.ssh` gets `ssh_home_t` only where SELinux enforces, and is checked through the folder and `authorized_keys`.**
+  - **When:** SELinux enforcing, and the folder or `authorized_keys` (when it exists) isn't `ssh_home_t`: a local rule `semanage fcontext -a -t ssh_home_t '/var/lib/factory/\.ssh(/.*)?'`, then `restorecon -R`, after `managedPaths` made the folder. Checking the file too catches a `chcon` without `-R`.
+  - **Permissive or disabled: no label** (LNX-R6 as written). Switching to enforcing later needs `install-host` again: the runbook says so. Alternative: label whenever SELinux is enabled (harmless), left for the user.
+  - **Missing `semanage`:** `dnf` installs `policycoreutils-python-utils` with the other packages; `rpm-ostree` adds it to the same `rpm-ostree install` line as the missing commands (one reboot, LNX-D2); other managers stop with the package's name. An unreadable mode stops.
+  - **The Fedora test's push** comes from a network namespace whose veth is a port of libvirt's bridge (LNX-R7), into a bare repo made at the forced command's path (a push needs no `add-project`, which needs GitHub). It waits for the new port to forward first: libvirt's bridge runs STP, and the first run's push failed with "No route to host" while the port was still learning.
+  - **Left for later:** a rule already present with another type for the same path is replaced (`-m`); a broader local rule over `/var/lib/factory` stays, the more specific one wins for `.ssh`.
+  ADR: none.
 - LNX-D5 (by: agent, to confirm): LNX-S1 and LNX-S2 build from `main`: they read facts and add a test file. The slices that change install-host's actions build on the top of the WS stack (`feat/ws-migrate-run`), or from `main` once it is merged. ADR: none.
 
 ## Rejected alternatives
@@ -158,7 +165,7 @@ Every host script was read.
 | LNX-S4 | The firewall fail-closed with either daemon layout | LNX-R3 | Usable alone: `libvirtd` hosts unchanged | the unit required by `virtqemud` and `virtnetworkd` | done (`feat/firewall-daemons`) |
 | LNX-S4b | libvirt's network, filter and units on Fedora, and `create-vm`'s other commands (LNX-D8, LNX-D9) | LNX-R2, LNX-R3 | Usable alone: Debian hosts already have them | `install-host` brings the network and the filter; the Fedora test no longer sets them up | done (`feat/fedora-libvirt-setup`) |
 | LNX-S5 | The SSH server: an SSH server in use left alone on every family, and `sshd.service` hosts | LNX-R4, R5 | Usable alone: a host with `10-nbs.conf` is unchanged | `sshd -T`'s values, the unit's drop-in, a connection on the bridge address; `install-host`'s real run on Fedora, its `dnf` install included (LNX-D7) | done (`feat/ssh-server-any-host`) |
-| LNX-S6 | SELinux labels for `factory`'s `.ssh`; the runbook | LNX-R6, R8 | Usable alone: no change where SELinux isn't enforcing | the labels, key login as `factory`, and the push through the gate from the namespace | todo (LNX-D5) |
+| LNX-S6 | SELinux labels for `factory`'s `.ssh`; the runbook | LNX-R6, R8 | Usable alone: no change where SELinux isn't enforcing | the labels, key login as `factory`, and the push through the gate from the namespace | done (`feat/selinux-runbook`) |
 
 ## Slicing rationale
 - The facts come first: they are read-only, and each later slice acts on one of them.

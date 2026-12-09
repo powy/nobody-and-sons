@@ -18,6 +18,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LIBVIRT_URI, domainAddress, downloadVerified } from "./libvirt.mjs";
 import { poolFolder } from "./libvirt-pool-plan.mjs";
+import { vmPaths } from "./create-vm-plan.mjs";
 import { FEDORA_IMAGE, FEDORA_POOL, fedoraSeed, runRefusals, staleFedoraImages } from "./fedora-test.mjs";
 import { requireTestHost } from "./testhost-guard.mjs";
 
@@ -395,3 +396,73 @@ step("LNX-R5, LNX-D7 on Fedora: install-host's real run sets sshd.service up for
   const shadow = inVm("sudo getent shadow factory").stdout.split(":")[1] ?? "";
   assert.match(shadow, /^[!*]/, "factory's password is locked");
 }, { timeout: 75 * MINUTE });
+
+// LNX-R6 on Fedora (SELinux enforcing): install-host labelled factory's .ssh ssh_home_t with a rule that survives a
+// relabel. Then a real push through the gate, as a VM makes it: from a network namespace plugged into libvirt's bridge
+// by a veth pair (DEV-D11, LNX-R7), so it comes in through the bridge and the nbs_vm rules, with a push key
+// authorized by authorize-vm, into a bare repo made at the forced command's path (a push needs no add-project). The
+// namespace is removed after the step, failed or not; the repo and the key go with the VM, thrown away after the run.
+const PUSH_NS = "nbs-vm-push";
+step("LNX-R6 on Fedora: factory's .ssh labelled ssh_home_t; a VM's push through the gate works while enforcing", () => {
+  assert.equal(inVm("getenforce").stdout.trim(), "Enforcing");
+  assert.match(inVm("sudo ls -Zd /var/lib/factory/.ssh").stdout, /:ssh_home_t:/);
+  assert.match(inVm("sudo semanage fcontext -l -C").stdout, /^\/var\/lib\/factory\/\\\.ssh\(\/\.\*\)\?\s.*:ssh_home_t:/m, "a local rule, kept across a relabel");
+  const relabel = inVm("sudo restorecon -Rnv /var/lib/factory/.ssh");
+  assertRan(relabel, "restorecon -Rnv");
+  assert.equal(relabel.stdout.trim(), "", "a relabel changes nothing");
+  // A VM's push key where create-vm saves it, then authorize-vm.
+  const pushKey = vmPaths(poolFolder("default"), "sample").pushKey;
+  assertRan(
+    inVm(`rm -rf ~/vm-push ~/vm-push.pub ~/push-src && ssh-keygen -q -t ed25519 -N '' -C nbs-test-push -f ~/vm-push && sudo mkdir -p "${dirname(pushKey)}" && sudo cp ~/vm-push.pub "${pushKey}"`),
+    "a VM's push key where create-vm saves it",
+  );
+  assertRan(inVm("sudo ./node nbs/ops/authorize-vm.mjs sample --host nbs-nobody-and-sons"), "authorize-vm");
+  assert.match(inVm("sudo ls -Z /var/lib/factory/.ssh/authorized_keys").stdout, /:ssh_home_t:/, "authorize-vm's rewritten file keeps the label");
+  // The bare repo at the path the forced command allows (the gate's own rule: a target ending in .git, or <root>/sample.git).
+  const keyBody = inVm("cat ~/vm-push.pub").stdout.trim().split(" ")[1];
+  const line = inVm("sudo cat /var/lib/factory/.ssh/authorized_keys").stdout.split("\n").find((candidate) => candidate.includes(keyBody)) ?? "";
+  const target = /command="git-gate sample (\S+)"/.exec(line)?.[1];
+  assert.ok(target, `no forced command for the key:\n${line}`);
+  const repo = target.endsWith(".git") ? target : `${target}/sample.git`;
+  assertRan(inVm(`sudo install -d -o factory -g factory -m 750 "${dirname(repo)}" && sudo -u factory git init -q --bare --initial-branch=main "${repo}"`), "the bare repo, as factory");
+  // The VM stand-in: a namespace whose veth peer is a port of libvirt's bridge, with an address of the VMs' network.
+  const xml = inVm("sudo virsh --connect qemu:///system net-dumpxml default").stdout;
+  const bridgeName = /<bridge name='([^']+)'/.exec(xml)?.[1];
+  const bridge = /<ip address='([\d.]+)' netmask='255\.255\.255\.0'/.exec(xml)?.[1];
+  assert.ok(bridgeName && bridge, `libvirt's network, a /24 expected:\n${xml}`);
+  const standIn = bridge.replace(/\.\d+$/, ".250");
+  const removeNamespace = () => inVm(`sudo ip netns delete ${PUSH_NS} 2>/dev/null; sudo ip link delete ${PUSH_NS}0 2>/dev/null; true`);
+  removeNamespace();
+  try {
+    assertRan(
+      inVm(
+        [
+          `sudo ip netns add ${PUSH_NS}`,
+          `sudo ip link add ${PUSH_NS}0 type veth peer name eth0 netns ${PUSH_NS}`,
+          `sudo ip link set ${PUSH_NS}0 master ${bridgeName} up`,
+          `sudo ip netns exec ${PUSH_NS} ip addr add ${standIn}/24 dev eth0`,
+          `sudo ip netns exec ${PUSH_NS} ip link set eth0 up`,
+          `sudo ip netns exec ${PUSH_NS} ip link set lo up`,
+        ].join(" && "),
+      ),
+      "the VM stand-in on the bridge",
+    );
+    // libvirt's bridge runs STP: a new port listens and learns for a few seconds before it forwards (ARP unanswered
+    // until then reads as "No route to host"). Wait for it, then for sshd to answer from the namespace.
+    const ready = inVm(
+      `for i in $(seq 1 30); do sudo bridge link show dev ${PUSH_NS}0 | grep -q 'state forwarding' && sudo ip netns exec ${PUSH_NS} timeout 3 bash -c '</dev/tcp/${bridge}/22' && exit 0; sleep 1; done; sudo bridge link show dev ${PUSH_NS}0; sudo ip netns exec ${PUSH_NS} ip neigh; sudo nft list ruleset | grep -n 'reject\\|drop' | head -40; exit 1`,
+    );
+    assertRan(ready, "the stand-in reaches sshd on the bridge");
+    assertRan(
+      inVm("git init -q ~/push-src && cd ~/push-src && GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.invalid GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.invalid git commit -q --allow-empty -m 'LNX-S6 push'"),
+      "a commit to push",
+    );
+    const ssh = `ssh -F /dev/null -i /home/${USER}/vm-push -o IdentitiesOnly=yes -o IdentityAgent=none -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeout=20`;
+    const push = inVm(`sudo ip netns exec ${PUSH_NS} runuser -u ${USER} -- env GIT_SSH_COMMAND='${ssh}' git -C /home/${USER}/push-src push factory@${bridge}:${repo} HEAD:refs/heads/feat/lnx-s6-check`);
+    assertRan(push, "the push through the gate, from the bridge");
+    const pushed = inVm(`sudo -u factory git --git-dir "${repo}" rev-parse refs/heads/feat/lnx-s6-check`).stdout.trim();
+    assert.equal(pushed, inVm("git -C ~/push-src rev-parse HEAD").stdout.trim(), "the commit is in factory's repo");
+  } finally {
+    removeNamespace();
+  }
+}, { timeout: 15 * MINUTE });
