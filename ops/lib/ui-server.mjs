@@ -10,8 +10,7 @@ import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
 import { quietly, readPlainFile } from "./host.mjs";
-import { factoryPaths, NODE_BIN, workspacePaths } from "./layout.mjs";
-import { stateFolder } from "./prune-plan.mjs";
+import { factoryPaths, NODE_BIN, userStatePaths, workspacePaths } from "./layout.mjs";
 import { observeBaseImage, observeDomain } from "./nbs-vm.mjs";
 import { parseMemAvailableKiB } from "./nbs-vm-plan.mjs";
 import {
@@ -34,7 +33,7 @@ import {
   runPageChunk,
   runPageEnd,
   runPageStart,
-  runsDir,
+  
   uiAction,
 } from "./ui-actions.mjs";
 import {
@@ -198,7 +197,7 @@ const readFacts = (config) => {
     })),
     // PRN-R9: the hourly service's disks record (in its index: the user is in group factory) and prune's last report.
     disks: readRecord(join(factoryPaths(config).index, "disks.json"), parseDisksRecord),
-    lastPrune: readRecord(join(stateFolder(process.env, homedir()), "nbs", "prune", "last.json"), parseLastPrune),
+    lastPrune: readRecord(join(userStatePaths(config, process.env, homedir()).prune, "last.json"), parseLastPrune),
     now: new Date(),
   };
 };
@@ -434,7 +433,8 @@ export const serveUi = (config, { port, say, complain, nbsScript = NBS, pruneScr
       complain,
       secret: randomBytes(24).toString("base64url"),
       formToken: randomBytes(24).toString("base64url"),
-      runs: runs ?? runsDir(process.env, homedir()),
+      // LAY-R6: the run files in the user's state folder (the instance folder's state/ with the split layout).
+      runs: runs ?? userStatePaths(config, process.env, homedir()).uiRuns,
       nbsScript,
       pruneScript,
       bootId: readBootId(),
