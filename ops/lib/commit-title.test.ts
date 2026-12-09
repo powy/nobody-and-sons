@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { titleProblem, titleProblems } from "./commit-title.mjs";
+import { titleProblem, titleProblems } from "./commit-title.ts";
+
+// A refusal's reason, or "" when the title passes (then the match fails, as it should).
+const problemOf = (title: string): string => titleProblem(title) ?? "";
 
 test("a Conventional title with or without scope is accepted", () => {
   assert.equal(titleProblem("fix(hooks): refuse a deletion pushed with a zero new id"), null);
@@ -13,15 +16,15 @@ test("git's own revert title is accepted", () => {
 });
 
 test("a title without a type, or with an unknown type, is refused", () => {
-  assert.match(titleProblem("add the gate"), /must read/);
-  assert.match(titleProblem("feature(ops): add the gate"), /must read/);
-  assert.match(titleProblem("fix(hooks):no space"), /must read/);
+  assert.match(problemOf("add the gate"), /must read/);
+  assert.match(problemOf("feature(ops): add the gate"), /must read/);
+  assert.match(problemOf("fix(hooks):no space"), /must read/);
 });
 
 test("an empty subject is refused, whatever its case or final dot", () => {
-  assert.match(titleProblem("fix: WIP"), /says nothing/);
-  assert.match(titleProblem("test(ops): fix tests."), /says nothing/);
-  assert.match(titleProblem("chore: address review"), /says nothing/);
+  assert.match(problemOf("fix: WIP"), /says nothing/);
+  assert.match(problemOf("test(ops): fix tests."), /says nothing/);
+  assert.match(problemOf("chore: address review"), /says nothing/);
 });
 
 test("titleProblems names each failing commit by its short sha", () => {
