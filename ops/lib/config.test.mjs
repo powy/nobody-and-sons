@@ -16,7 +16,7 @@ const defaults = {
   chezmoi: { version: "2.74.2", sha256: { amd64: "e".repeat(64) } },
   libvirt: { pool: "default" },
   vm: { vcpus: 4, memoryGiB: 4, diskGiB: 40 },
-  prune: { baseImages: { keepNewest: 1, buildFreeGiB: 14 } },
+  prune: { baseImages: { keepNewest: 1, buildFreeGiB: 14 }, uiRuns: { keepNewest: 200, keepDays: 30 } },
   projects: {},
 };
 const parse = (host, overrides = {}) => parseConfig({ defaults, host, hostName: "box", files, ...overrides });
@@ -43,7 +43,7 @@ test("HOST-R2: an empty host file keeps every default", () => {
       dotfilesSource: null,
       libvirtPool: "default",
       vm: { vcpus: 4, memoryGiB: 4, diskGiB: 40 },
-      prune: { baseImages: { keepNewest: 1, buildFreeGiB: 14 } },
+      prune: { baseImages: { keepNewest: 1, buildFreeGiB: 14 }, uiRuns: { keepNewest: 200, keepDays: 30 } },
       projects: [],
     },
   });
@@ -203,7 +203,8 @@ test("VM-R2: VM sizes are whole numbers in range, with known keys only", () => {
 });
 
 test("PRN-R1: the keep rules and limits are one config section, overridden key by key", () => {
-  assert.deepEqual(parse({ prune: { baseImages: { keepNewest: 3 } } }).config.prune, { baseImages: { keepNewest: 3, buildFreeGiB: 14 } });
+  assert.deepEqual(parse({ prune: { baseImages: { keepNewest: 3 } } }).config.prune, { baseImages: { keepNewest: 3, buildFreeGiB: 14 }, uiRuns: { keepNewest: 200, keepDays: 30 } });
+  assert.deepEqual(parse({ prune: { uiRuns: { keepDays: 7 } } }).config.prune.uiRuns, { keepNewest: 200, keepDays: 7 }, "PRN-R1, S2: the run logs' rule");
 });
 
 test("PRN-R1: a keep count below 1, a limit that is not a whole number, or an unknown prune key is refused", () => {
@@ -213,7 +214,51 @@ test("PRN-R1: a keep count below 1, a limit that is not a whole number, or an un
   assert.deepEqual(parse({ prune: { everything: true } }).errors.map((error) => error.key), ["prune.everything"]);
 });
 
-test("PRN-R1: the shipped defaults keep one image beyond those in use and ask 14 GiB for a build", () => {
+test("PRN-R1, S2: the run logs' keep count and age are whole numbers from 1; unknown keys refused", () => {
+  assert.deepEqual(parse({ prune: { uiRuns: { keepNewest: 0 } } }).errors.map((error) => error.key), ["prune.uiRuns.keepNewest"]);
+  assert.deepEqual(parse({ prune: { uiRuns: { keepDays: 1.5 } } }).errors.map((error) => error.key), ["prune.uiRuns.keepDays"]);
+  assert.deepEqual(parse({ prune: { uiRuns: { keepWeeks: 1 } } }).errors.map((error) => error.key), ["prune.uiRuns.keepWeeks"]);
+});
+
+test("PRN-R1: the shipped defaults keep one image beyond those in use and ask 14 GiB for a build; run logs: 200 newest or 30 days (PRN-Q3)", () => {
   const shipped = JSON.parse(readFileSync(new URL("../../config/defaults.json", import.meta.url), "utf8"));
-  assert.deepEqual(shipped.prune, { baseImages: { keepNewest: 1, buildFreeGiB: 14 } });
+  assert.deepEqual(shipped.prune, { baseImages: { keepNewest: 1, buildFreeGiB: 14 }, uiRuns: { keepNewest: 200, keepDays: 30 } });
+});
+
+test("WS-R1: workspaces.root is optional; unset, the parsed config has no workspacesRoot (today's layout, WS-R9)", () => {
+  assert.equal("workspacesRoot" in parse({}).config, false);
+  assert.equal(parse({ workspaces: { root: "/home/me/work" } }).config.workspacesRoot, "/home/me/work");
+});
+
+test("WS-R1: workspaces.root is checked like paths.root (absolute, plain segments, two levels at least)", () => {
+  for (const root of ["/srv", "relative/path", "/home/me/../etc", "/home/me/a b", "/home/me/", 42]) {
+    const result = parse({ workspaces: { root } });
+    assert.equal(result.ok, false, String(root));
+    assert.deepEqual(result.errors.map((error) => error.key), ["workspaces.root"], String(root));
+  }
+  assert.deepEqual(parse({ workspaces: { other: 1 } }).errors.map((error) => error.key), ["workspaces.other"]);
+});
+
+test("WS-R1: workspaces.root in the defaults is refused (each host moves on its own)", () => {
+  const result = parse({}, { defaults: { ...defaults, workspaces: { root: "/home/me/work" } } });
+  assert.deepEqual(result.errors.map((error) => [error.file, error.key]), [[files.defaults, "workspaces.root"]]);
+});
+
+test("WS-R1, WS-R7: a workspaces.root with a folder name starting with a dot is refused (the gate refuses such a mailbox)", () => {
+  const result = parse({ workspaces: { root: "/home/me/.nbs" } });
+  assert.deepEqual(result.errors.map((error) => error.key), ["workspaces.root"]);
+  assert.match(result.errors[0].reason, /dot/);
+  assert.deepEqual(parse({ workspaces: { root: "/home/.me/work" } }).errors.map((error) => error.key), ["workspaces.root"]);
+});
+
+test("WS-D13 (by: user, 2026-12-08): with workspaces.root, the pool is the instance's, nbs, unless the host file names one", () => {
+  assert.equal(parse({ workspaces: { root: "/home/me/work" } }).config.libvirtPool, "nbs");
+  assert.equal(parse({ workspaces: { root: "/home/me/work" }, libvirt: { pool: "scald" } }).config.libvirtPool, "scald");
+  assert.equal(parse({ workspaces: { root: "/home/me/work" }, libvirt: { pool: "default" } }).config.libvirtPool, "default", "a host naming the defaults' pool keeps it");
+  assert.equal(parse({}).config.libvirtPool, "default", "without the setting, as before (the defaults' pool)");
+});
+
+test("WS-D13 (review): libvirt.pool must be a name (a string): null or a number is refused, never read as the default", () => {
+  assert.deepEqual(parse({ workspaces: { root: "/home/me/work" }, libvirt: { pool: null } }).errors.map((error) => error.key), ["libvirt.pool"]);
+  assert.deepEqual(parse({ libvirt: { pool: 0 } }).errors.map((error) => error.key), ["libvirt.pool"]);
 });

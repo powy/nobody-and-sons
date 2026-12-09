@@ -1,9 +1,9 @@
 // What a project VM receives at first boot (VM-R3): its cloud-init seed. Pure text generation;
 // ops/create-vm.mjs writes the files.
-import { AGENT } from "./layout.mjs";
+import { AGENT, vmName } from "./layout.mjs";
 
-/** Name of the libvirt domain (and the hostname) of a project's VM. */
-export const vmName = (project) => `nbs-${project}`;
+/** Name of the libvirt domain (and the hostname) of a project's VM (built in layout.mjs, WS-R2). */
+export { vmName };
 
 /** The VM's push key, generated inside the VM (VM-D1); only its public half leaves it. */
 export const PUSH_KEY = `/home/${AGENT}/.ssh/nbs_push`;

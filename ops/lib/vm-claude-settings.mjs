@@ -100,16 +100,20 @@ export const withTrustedFolders = (state, folders) => ({
 export const trustsFolders = (state, folders) => folders.every((folder) => state?.projects?.[folder]?.hasTrustDialogAccepted === true);
 
 /**
- * VM-R15: what the check prints: `yes` every folder trusted, `no`, `error` (the file can't be read, isn't a JSON
- * object whose `projects` and folder entries are objects, or isn't a plain file: a link is never written through).
+ * VM-R15: what the check prints: `yes` every folder trusted, `no`, or the kind of fault that keeps the file from
+ * being used (never rewritten: the user fixes it by hand): `error-link` not a plain file (a link is never written
+ * through), `error-read` can't be read, `error-json` not a JSON object, `error-projects` its `projects` isn't an
+ * object, `error-entry` a folder's entry under `projects` isn't an object. Fixed words: the VM's output stays short.
  */
-export const TRUST_ANSWERS = ["yes", "no", "error"];
+export const TRUST_FAULTS = ["link", "read", "json", "projects", "entry"];
+export const TRUST_ANSWERS = ["yes", "no", ...TRUST_FAULTS.map((fault) => `error-${fault}`)];
 
 const shellQuote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
 
 // The file's identity, to see whether a running Claude rewrote it meanwhile ("" when missing).
-// readState: a JSON object, or null when missing; anything else throws (and the check answers error).
+// readState: a JSON object, or null when missing; anything else throws, with the kind of fault (TRUST_FAULTS).
 const READ_STATE = `const fs = require("fs");
+const fault = (kind, text) => Object.assign(new Error(text), { kind });
 const isObject = (value) => Boolean(value) && typeof value === "object" && !Array.isArray(value);
 const identity = (path) => {
   try {
@@ -124,18 +128,23 @@ const [path, ...folders] = process.argv.slice(2);
 const readState = () => {
   let text;
   try {
-    if (!fs.lstatSync(path).isFile()) throw new Error(path + " is not a plain file (a link?): never written through");
+    if (!fs.lstatSync(path).isFile()) throw fault("link", path + " is not a plain file (a link?): never written through");
     text = fs.readFileSync(path, "utf8");
   } catch (error) {
     if (error.code === "ENOENT") return null;
-    throw error;
+    throw error.kind ? error : fault("read", path + ": " + error.message);
   }
-  const state = JSON.parse(text);
-  if (!isObject(state)) throw new Error(path + " is not a JSON object");
+  let state;
+  try {
+    state = JSON.parse(text);
+  } catch (error) {
+    throw fault("json", path + " is not JSON: " + error.message);
+  }
+  if (!isObject(state)) throw fault("json", path + " is not a JSON object");
   // Anything but objects where the folders' entries go would be mangled by a rewrite: fixed by hand instead.
-  if (state.projects != null && !isObject(state.projects)) throw new Error(path + ": projects is not an object");
+  if (state.projects != null && !isObject(state.projects)) throw fault("projects", path + ": projects is not an object");
   const odd = folders.find((folder) => state.projects?.[folder] != null && !isObject(state.projects[folder]));
-  if (odd) throw new Error(path + ": the entry of " + odd + " is not an object");
+  if (odd) throw fault("entry", path + ": the entry of " + odd + " is not an object");
   return state;
 };
 const trustsFolders = ${trustsFolders.toString()};
@@ -145,8 +154,8 @@ const TRUST_CHECK_SOURCE = `${READ_STATE}let answer;
 try {
   const state = readState();
   answer = state && trustsFolders(state, folders) ? "yes" : "no";
-} catch {
-  answer = "error";
+} catch (error) {
+  answer = "error-" + (error.kind ?? "read");
 }
 console.log(answer);
 `;
@@ -190,3 +199,40 @@ export const trustCheckCommand = (file, folders) => nodeWithArgs(TRUST_CHECK_SOU
 
 /** VM-R15: the shell command that marks every folder trusted in `file` (run as the agent). */
 export const trustFoldersCommand = (file, folders) => nodeWithArgs(TRUST_WRITE_SOURCE, [file, ...folders]);
+
+// IMG-R19: the image's build runs these inside its single-quoted `bash -c '…'`, where a shell-quoted argument would
+// end the quote: the home is passed bare, so only a plain absolute path is accepted.
+const plainHome = (home) => {
+  if (!/^\/[A-Za-z0-9._/-]+$/.test(home)) throw new Error(`the agent's home must be a plain absolute path: ${home}`);
+  return `${home}/.claude.json ${home}`;
+};
+
+/** IMG-R19: the build's command that trusts the agent's whole home in its ~/.claude.json (only that key added). */
+export const trustHomeCommand = (home) => nodeFromStdin(TRUST_WRITE_SOURCE, plainHome(home));
+
+/** IMG-R19: the build's check that the agent's home is trusted (TRUST_ANSWERS). It only reads. */
+export const trustHomeCheckCommand = (home) => nodeFromStdin(TRUST_CHECK_SOURCE, plainHome(home));
+
+/** IMG-R7, IMG-R19: the keys by which Claude Code tells one installation from another (`claude install` writes them). */
+export const IDENTITY_KEYS = ["userID", "machineID"];
+
+/** IMG-R7: the state without Claude Code's identity, the rest as it was. */
+export const withoutIdentity = (state) => Object.fromEntries(Object.entries(state).filter(([key]) => !IDENTITY_KEYS.includes(key)));
+
+// Rewritten (a temporary file renamed, 600) only when an identity key is there; never through a link.
+const STRIP_IDENTITY_SOURCE = `${READ_STATE}const IDENTITY_KEYS = ${JSON.stringify(IDENTITY_KEYS)};
+const withoutIdentity = ${withoutIdentity.toString()};
+const state = readState();
+if (state && IDENTITY_KEYS.some((key) => key in state)) {
+  const temporary = path + ".nbs-tmp";
+  fs.rmSync(temporary, { force: true });
+  const fd = fs.openSync(temporary, "wx", 0o600);
+  fs.writeSync(fd, JSON.stringify(withoutIdentity(state), null, 2) + "\\n");
+  fs.fsyncSync(fd);
+  fs.closeSync(fd);
+  fs.renameSync(temporary, path);
+}
+`;
+
+/** IMG-R7: the build's command that removes Claude Code's identity from the agent's ~/.claude.json (as agent). */
+export const stripIdentityCommand = (home) => nodeFromStdin(STRIP_IDENTITY_SOURCE, plainHome(home));
