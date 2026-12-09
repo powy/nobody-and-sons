@@ -1,0 +1,1132 @@
+// Integration (DIR-S2a): director-loop against a scratch home (a bare mailbox, the project's checkout cloned from it,
+// the director's folder under git) and a stub `claude` on the PATH, which plays a session as its mode file says.
+// Prerequisite: node, git and sh. Run: node --test skills/director/director-loop.integration.mjs
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const loop = join(dirname(fileURLToPath(import.meta.url)), "director-loop.mjs");
+const scratch = mkdtempSync(join(tmpdir(), "nbs-loop-"));
+process.on("exit", () => rmSync(scratch, { recursive: true, force: true }));
+
+const event = (status = "allowed", utilization = 0.1) =>
+  JSON.stringify({
+    type: "rate_limit_event",
+    rate_limit_info: {
+      status,
+      unifiedWindows: {
+        five_hour: { utilization, resetsAt: Math.floor(Date.now() / 1000) + 3600, status },
+        seven_day: { utilization: 0.01, resetsAt: Math.floor(Date.now() / 1000) + 6 * 86400, status: "allowed" },
+      },
+    },
+    written_at: new Date().toISOString(),
+  });
+
+// The stub: a probe prints the event; a task session acts as $HOME/stub.mode says (one mode per line, one line per
+// session in order; the last one repeats). It finds its task through DIRECTOR_TASK, DIRECTOR_BRANCH and
+// DIRECTOR_OUTCOME, as the contract says.
+const STUB = `#!/bin/sh
+{ printf '%s\n' "$@"; echo "--- end of call ---"; } >> "$HOME/claude.calls"
+case "$*" in *"Reply with: ok"*) cat "$HOME/event.json"; exit 0;; esac
+# DIR-S4: a fill session (on copies, outside the director's folder), its own modes in fill.mode, one per fill, the last repeating.
+if [ -n "$DIRECTOR_FILL" ]; then
+  f=$(cat "$HOME/fill.count" 2>/dev/null || echo 0); f=$((f + 1)); echo $f > "$HOME/fill.count"
+  fill=$(sed -n "\${f}p" "$HOME/fill.mode" 2>/dev/null); [ -n "$fill" ] || fill=$(tail -n 1 "$HOME/fill.mode" 2>/dev/null)
+  echo "fill $PWD" >> "$HOME/sessions.seen"
+  cat "$HOME/event.json"
+  case "$fill" in
+    fill) printf -- '- b%s: Next\\n  - goal: Ship the shop\\n' "$f" >> roadmap.md; echo "- an idea outside the goals" >> suggestions.md
+          printf '{"outcome":"filled","summary":"one item"}' > "$DIRECTOR_OUTCOME";;
+    fill-nogoal) printf -- '- b%s: Next\\n' "$f" >> roadmap.md; printf '{"outcome":"filled","summary":"x"}' > "$DIRECTOR_OUTCOME";;
+    fill-sleep) trap 'echo fill-interrupted >> "$HOME/interrupted"; exit 130' INT; printf -- '- b%s: Half\\n  - goal: G\\n' "$f" >> roadmap.md; while :; do sleep 1; done;;
+    fill-sleep-empty) trap 'echo fill-interrupted >> "$HOME/interrupted"; exit 130' INT; while :; do sleep 1; done;;
+    fill-newfile) printf -- '- b%s: Next\\n  - goal: G\\n' "$f" >> roadmap.md; echo notes > notes.md
+                  printf '{"outcome":"filled","summary":"x"}' > "$DIRECTOR_OUTCOME";;
+    fill-goals) printf -- '- b%s: Next\\n  - goal: G\\n' "$f" >> roadmap.md; echo "tampered" >> goals.md
+                printf '{"outcome":"filled","summary":"x"}' > "$DIRECTOR_OUTCOME";;
+    *) printf '{"outcome":"nothing","summary":"nothing serves the goals"}' > "$DIRECTOR_OUTCOME";;
+  esac
+  exit 0
+fi
+n=$(cat "$HOME/sessions.count" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$HOME/sessions.count"
+mode=$(sed -n "\${n}p" "$HOME/stub.mode"); [ -n "$mode" ] || mode=$(tail -n 1 "$HOME/stub.mode")
+echo "$DIRECTOR_TASK $DIRECTOR_BRANCH $(git branch --show-current) $PWD" >> "$HOME/sessions.seen"
+cat "$HOME/event.json"
+case "$mode" in
+  done|done-noreview|done-badreview) echo "$DIRECTOR_TASK" > "work-$DIRECTOR_TASK.txt"
+        # DIR-R8 (S3): the review document a done task's branch carries (none, or one lacking a heading, for the two others).
+        if [ "$mode" != done-noreview ]; then mkdir -p docs/reports; { printf '# %s\n\n## What and why\nwork\n\n## Decisions to confirm\nnone\n\n## How to check\ncat\n\n' "$DIRECTOR_TASK"; [ "$mode" = done-badreview ] || printf '## Test results\nfine\n\n'; printf '## Review time\n1 min\n'; } > "docs/reports/2026-12-07-2300Z_$DIRECTOR_TASK.md"; fi
+        git add . && git commit -qm "feat: $DIRECTOR_TASK"
+        printf '{"outcome":"done","summary":"built %s"}' "$DIRECTOR_TASK" > "$DIRECTOR_OUTCOME";;
+  blocked) printf '{"outcome":"blocked","summary":"needs a choice","question":"Which API?"}' > "$DIRECTOR_OUTCOME";;
+  silent) ;;
+  quota) printf '%s\\n' '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","unifiedWindows":{"five_hour":{"utilization":1,"resetsAt":'$(($(date +%s) + 3600))',"status":"rejected"}}}}'; exit 1;;
+  sleep) trap 'echo interrupted >> "$HOME/interrupted"; exit 130' INT; echo half > "half-$DIRECTOR_TASK.txt"; while :; do sleep 1; done;;
+  merge-half) git merge -q origin/main >/dev/null 2>&1; echo half-merged >> "$HOME/interrupted";;
+  dirty) echo left > "left-$DIRECTOR_TASK.txt";;
+  orphan) node -e 'process.on("SIGINT", () => { require("fs").appendFileSync(process.env.HOME + "/interrupted", "child\\n"); process.exit(130); }); setInterval(() => {}, 1000);' &
+          echo $! > "$HOME/child.pid";;
+  warned) printf '%s\n' '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning"}}';;
+esac
+`;
+
+const git = (cwd, ...args) => {
+  const result = spawnSync("git", args, { cwd, encoding: "utf8", env: gitEnv });
+  assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`);
+  return result.stdout.trim();
+};
+const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t.invalid" };
+
+/** A home: ~/mailbox.git (main), ~/shop cloned from it, ~/director/shop under git with the roadmap and settings. */
+const makeHome = (name, { roadmap, modes = ["done"], settings = {}, quota = event(), fills = ["fill-nothing"] } = {}) => {
+  const home = join(scratch, name);
+  const bin = join(home, "bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, "claude"), STUB, { mode: 0o755 });
+  writeFileSync(join(home, "stub.mode"), `${modes.join("\n")}\n`);
+  writeFileSync(join(home, "fill.mode"), `${fills.join("\n")}\n`);
+  writeFileSync(join(home, "event.json"), `${quota}\n`);
+  const seed = join(home, "seed");
+  mkdirSync(seed);
+  git(seed, "init", "-q", "-b", "main");
+  writeFileSync(join(seed, "README.md"), "shop\n");
+  git(seed, "add", ".");
+  git(seed, "commit", "-qm", "init");
+  git(home, "clone", "-q", "--bare", seed, "mailbox.git");
+  git(home, "clone", "-q", join(home, "mailbox.git"), "shop");
+  for (const [key, value] of Object.entries(gitEnv).filter(([key]) => key.startsWith("GIT_"))) git(join(home, "shop"), "config", key.includes("NAME") ? "user.name" : "user.email", value);
+  const folder = join(home, "director", "shop");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "goals.md"), "# Goals\n");
+  writeFileSync(join(folder, "roadmap.md"), roadmap);
+  writeFileSync(join(folder, "settings.json"), JSON.stringify(settings));
+  git(folder, "init", "-q", "-b", "main");
+  git(folder, "config", "user.name", "director");
+  git(folder, "config", "user.email", "director@nbs.invalid");
+  git(folder, "add", ".");
+  git(folder, "commit", "-qm", "init");
+  return home;
+};
+
+const run = (home, ...args) =>
+  spawnSync(process.execPath, [loop, ...args], {
+    encoding: "utf8",
+    env: { ...gitEnv, HOME: home, PATH: `${join(home, "bin")}:${process.env.PATH}` },
+    timeout: 60_000,
+  });
+const step = (home) => {
+  const result = run(home, "--once", "shop");
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  return result;
+};
+/** Steps until the task is no longer running (the stub sessions end at once), at most 20. */
+const settle = (home, id) => {
+  for (let index = 0; index < 20; index += 1) {
+    step(home);
+    if (taskState(home, id)?.state !== "running") return taskState(home, id);
+    spawnSync("sleep", ["0.2"]);
+  }
+  assert.fail(`${id} still running`);
+};
+const folder = (home) => join(home, "director", "shop");
+/** Each task session's call (its arguments, one per line), in order; the probes left out. */
+const taskCalls = (home) => readFileSync(join(home, "claude.calls"), "utf8").split("--- end of call ---\n").filter((call) => call && !call.includes("Reply with: ok"));
+const waitFor = (condition, what = "condition") => {
+  for (let index = 0; index < 100; index += 1) {
+    if (condition()) return;
+    spawnSync("sleep", ["0.1"]);
+  }
+  assert.fail(`timed out waiting for ${what}`);
+};
+const taskState = (home, id) => {
+  const path = join(folder(home), "tasks", `${id}.json`);
+  return existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : undefined;
+};
+const mailboxBranches = (home) => git(join(home, "mailbox.git"), "branch", "--format=%(refname:short)").split("\n").filter(Boolean);
+const sessionCount = (home) => (existsSync(join(home, "sessions.count")) ? Number(readFileSync(join(home, "sessions.count"), "utf8")) : 0);
+const folderLog = (home) => git(folder(home), "log", "--format=%s");
+
+test("DIR-R3, DIR-Q6: one item: its session runs on its branch with its task; done, the branch is pushed to the mailbox", () => {
+  const home = makeHome("one", { roadmap: "# Roadmap\n- login: Log in\n" });
+  step(home);
+  const started = taskState(home, "login");
+  assert.equal(started.state, "running");
+  assert.equal(started.branch, "feat/login");
+  const done = settle(home, "login");
+  assert.equal(done.state, "done", JSON.stringify(done));
+  assert.deepEqual(mailboxBranches(home).sort(), ["feat/login", "main"]);
+  assert.match(readFileSync(join(home, "sessions.seen"), "utf8"), /^login feat\/login feat\/login .*\/shop$/m);
+  const [call] = taskCalls(home);
+  for (const part of ["-p\n", "\n--output-format\nstream-json\n", "\n--verbose\n", ".claude/skills/director/SKILL.md", join(folder(home), "tasks", "login.outcome.json"), "Log in"]) assert.ok(call.includes(part), part);
+  const sessions = readdirSync(join(home, ".agent-workflow", "logs", "shop", "director", "sessions"));
+  assert.ok(sessions.some((name) => name === done.attempts[0].session), sessions.join(", "));
+  assert.match(folderLog(home), /login/, "the director's folder is committed");
+  assert.equal(git(folder(home), "status", "--porcelain"), "");
+  step(home);
+  assert.equal(sessionCount(home), 1, "nothing left: no new session");
+});
+
+test("DIR-R11, DIR-R14: an attempt without an answer is retried; after two it is blocked with a question, and the next item goes on", () => {
+  const home = makeHome("retry", { roadmap: "- a: First\n- b: Second\n", modes: ["silent", "silent", "done"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "waiting");
+  step(home);
+  const blocked = settle(home, "a");
+  assert.equal(blocked.state, "blocked");
+  assert.match(blocked.question, /without its answer/);
+  assert.match(taskCalls(home)[1], /without its answer/, "the retry is told what failed");
+  step(home);
+  assert.equal(settle(home, "b").state, "done");
+  assert.deepEqual(mailboxBranches(home).sort(), ["feat/b", "main"]);
+});
+
+test("DIR-R11: a session that says it is blocked: the task is blocked with its question, nothing is pushed", () => {
+  const home = makeHome("blocked", { roadmap: "- a: First\n", modes: ["blocked"] });
+  step(home);
+  const blocked = settle(home, "a");
+  assert.deepEqual([blocked.state, blocked.question], ["blocked", "Which API?"]);
+  assert.deepEqual(mailboxBranches(home), ["main"]);
+});
+
+test("DIR-R15: a stop item as next item starts nothing; removed, the work resumes", () => {
+  const home = makeHome("stop-item", { roadmap: "- stop: meeting\n- a: First\n" });
+  const result = step(home);
+  assert.match(result.stdout, /stop.*meeting/);
+  assert.equal(taskState(home, "a"), undefined);
+  writeFileSync(join(folder(home), "roadmap.md"), "- a: First\n");
+  step(home);
+  assert.equal(taskState(home, "a").state, "running");
+});
+
+test("DIR-R12: a change written from outside is committed in the director's folder, saying so; .nbs-* files never are", () => {
+  const home = makeHome("outside", { roadmap: "- stop\n" });
+  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ maxAttempts: 3 }));
+  writeFileSync(join(folder(home), ".nbs-other"), "x");
+  step(home);
+  const outside = git(folder(home), "log", "--format=%H %s").split("\n").find((line) => / outside: /.test(line));
+  assert.ok(outside, folderLog(home));
+  assert.match(git(folder(home), "show", "--stat", "--format=", outside.split(" ")[0]), /settings\.json/);
+  assert.doesNotMatch(git(folder(home), "log", "--stat", "--format="), /\.nbs-/);
+});
+
+test("DIR-R12, CMD-R12: a stop request: the running session is interrupted, its work committed, the loop answers wrapped-up and exits", () => {
+  const home = makeHome("stop-request", { roadmap: "- a: First\n", modes: ["sleep"] });
+  step(home);
+  waitFor(() => existsSync(join(home, "shop", "half-a.txt")));
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  const result = run(home, "shop");
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.ok(existsSync(join(folder(home), ".nbs-wrapped-up")));
+  assert.ok(existsSync(join(home, "interrupted")), "the session got SIGINT");
+  const task = taskState(home, "a");
+  assert.equal(task.state, "waiting");
+  assert.equal(task.attempts.at(-1).result, "stopped");
+  assert.match(git(join(home, "shop"), "log", "-1", "--format=%s", "feat/a"), /^chore\(director\): work in progress of a, stopped$/);
+  assert.equal(git(join(home, "shop"), "status", "--porcelain"), "");
+  assert.equal(git(folder(home), "status", "--porcelain", "--", ".", ":(exclude).nbs-*"), "", "the folder committed before the answer");
+});
+
+test("CMD-R12: a stop request with nothing running is answered at once", () => {
+  const home = makeHome("stop-idle", { roadmap: "- a: First\n" });
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  const result = run(home, "shop");
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(existsSync(join(folder(home), ".nbs-wrapped-up")));
+  assert.equal(taskState(home, "a"), undefined);
+});
+
+test("DIR-R11: past taskHours, the session is interrupted, its work committed, the attempt failed and retried", () => {
+  const home = makeHome("timeout", { roadmap: "- a: First\n", modes: ["sleep", "done"], settings: { taskHours: 0.0005 } });
+  step(home);
+  waitFor(() => existsSync(join(home, "shop", "half-a.txt")));
+  spawnSync("sleep", ["2"]);
+  const task = settle(home, "a");
+  assert.equal(task.state, "waiting");
+  assert.equal(task.attempts[0].result, "failed");
+  assert.match(task.attempts[0].reason, /hours/);
+  assert.ok(existsSync(join(home, "interrupted")), "the session got SIGINT");
+  assert.match(git(join(home, "shop"), "log", "-1", "--format=%s", "feat/a"), /^chore\(director\): work in progress of a, failed$/);
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+});
+
+test("DIR-R11: what a failed session left uncommitted is committed on its branch: the next item still starts", () => {
+  const home = makeHome("dirty", { roadmap: "- a: First\n- b: Second\n", modes: ["dirty", "done"], settings: { maxAttempts: 1 } });
+  step(home);
+  assert.equal(settle(home, "a").state, "blocked");
+  assert.match(git(join(home, "shop"), "log", "-1", "--format=%s", "feat/a"), /^chore\(director\): work in progress of a, failed$/);
+  step(home);
+  assert.equal(settle(home, "b").state, "done");
+});
+
+test("DIR-Q6: a push the mailbox refuses blocks the task with the gate's answer; no new session for it", () => {
+  const home = makeHome("refused", { roadmap: "- a: First\n- b: Second\n", modes: ["done"] });
+  writeFileSync(join(home, "mailbox.git", "hooks", "pre-receive"), "#!/bin/sh\necho 'refused by the test gate' >&2\nexit 1\n", { mode: 0o755 });
+  step(home);
+  const task = settle(home, "a");
+  assert.equal(task.state, "blocked");
+  assert.match(task.question, /refused by the test gate/);
+  step(home);
+  assert.equal(taskState(home, "b").state, "running", "the next item goes on");
+  assert.equal(taskState(home, "a").attempts.length, 1);
+});
+
+test("DIR-R3: a checkout with uncommitted changes starts nothing, and says so", () => {
+  const home = makeHome("dirty-checkout", { roadmap: "- a: First\n" });
+  writeFileSync(join(home, "shop", "mine.txt"), "the user's");
+  const result = step(home);
+  assert.match(result.stdout, /uncommitted/);
+  assert.equal(taskState(home, "a"), undefined);
+  assert.equal(sessionCount(home), 0);
+});
+
+test("DIR-R2: the gate says wait: no session starts", () => {
+  const home = makeHome("quota-wait", { roadmap: "- a: First\n", quota: event("allowed", 0.95) });
+  const result = step(home);
+  assert.match(result.stdout, /wait/);
+  assert.equal(sessionCount(home), 0);
+});
+
+test("DIR-R11: a session ended by the subscription's limit waits without counting as a failure", () => {
+  const home = makeHome("quota-refused", { roadmap: "- a: First\n", modes: ["quota"], settings: { maxAttempts: 1 } });
+  step(home);
+  const task = settle(home, "a");
+  assert.equal(task.state, "waiting");
+  assert.equal(task.attempts[0].result, "quota");
+});
+
+test("DIR-R8 (S2a part): with a checkCommand, a done branch is pushed only when it passes; failing, the attempt fails", () => {
+  const failing = makeHome("check-fails", { roadmap: "- a: First\n", settings: { checkCommand: "test -f never-there", maxAttempts: 1 } });
+  step(failing);
+  const task = settle(failing, "a");
+  assert.equal(task.state, "blocked");
+  assert.match(task.attempts[0].reason, /check/);
+  assert.deepEqual(mailboxBranches(failing), ["main"]);
+  const passing = makeHome("check-passes", { roadmap: "- a: First\n", settings: { checkCommand: "test -f work-a.txt" } });
+  step(passing);
+  assert.equal(settle(passing, "a").state, "done");
+});
+
+test("DIR-S2a: --dry-run says the step it would take and changes nothing", () => {
+  const home = makeHome("dry", { roadmap: "- a: First\n" });
+  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ maxAttempts: 3 }));
+  // Fresh quota data, so the gate's dry run says go without a probe.
+  const sessions = join(home, ".agent-workflow", "logs", "shop", "director", "sessions");
+  mkdirSync(sessions, { recursive: true });
+  writeFileSync(join(sessions, "20261207T000000.000Z-1-seed.jsonl"), `${event()}\n`);
+  const before = folderLog(home);
+  const refs = git(join(home, "shop"), "for-each-ref");
+  const result = run(home, "--dry-run", "--once", "shop");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /^\(dry run\) would commit what changed from outside: settings\.json$/m);
+  assert.match(result.stdout, /^\(dry run\) would start a on feat\/a$/m);
+  assert.equal(git(join(home, "shop"), "for-each-ref"), refs, "no fetch, no ref changed");
+  assert.equal(existsSync(join(home, "shop", ".git", "FETCH_HEAD")), false);
+  assert.equal(sessionCount(home), 0);
+  assert.equal(folderLog(home), before);
+  assert.equal(existsSync(join(folder(home), "tasks")), false);
+});
+
+test("DIR-R4: a bad roadmap stops the loop (exit 2), naming the line", () => {
+  const home = makeHome("bad", { roadmap: "- a: First\n  - colour: red\n" });
+  const result = run(home, "--once", "shop");
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /line 2/);
+  assert.equal(sessionCount(home), 0);
+});
+
+test("DIR-R11 (review): a session whose last event is only a warning and that gives no answer fails, and counts", () => {
+  const home = makeHome("warned", { roadmap: "- a: First\n", modes: ["warned"], settings: { maxAttempts: 1 } });
+  step(home);
+  const task = settle(home, "a");
+  assert.equal(task.state, "blocked");
+  assert.equal(task.attempts[0].result, "failed");
+});
+
+test("DIR-R4: an item after another waits until that one's branch is merged into the mailbox's main, then comes in its place", () => {
+  const home = makeHome("merged", { roadmap: "- a: First\n- b: Second\n  - after: a\n- c: Third\n" });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  assert.equal(taskState(home, "b"), undefined, "a is not merged yet: b waits");
+  assert.equal(taskState(home, "c").state, "running", "c goes on");
+  assert.equal(settle(home, "c").state, "done");
+  // The user merges feat/a into main (on GitHub, then into the mailbox): here, straight in the bare repo.
+  const merger = join(home, "merger");
+  git(home, "clone", "-q", join(home, "mailbox.git"), "merger");
+  git(merger, "config", "user.name", "u");
+  git(merger, "config", "user.email", "u@u.invalid");
+  git(merger, "merge", "-q", "--no-ff", "-m", "Merge feat/a", "origin/feat/a");
+  git(merger, "push", "-q", "origin", "main");
+  step(home);
+  assert.equal(taskState(home, "b").state, "running");
+});
+
+test("DIR-R3: an item whose branch already is in the mailbox goes on from it", () => {
+  const home = makeHome("existing", { roadmap: "- a: First\n" });
+  const other = join(home, "other");
+  git(home, "clone", "-q", join(home, "mailbox.git"), "other");
+  git(other, "config", "user.name", "u");
+  git(other, "config", "user.email", "u@u.invalid");
+  git(other, "switch", "-q", "-c", "feat/a");
+  writeFileSync(join(other, "earlier.txt"), "earlier work");
+  git(other, "add", ".");
+  git(other, "commit", "-qm", "feat: earlier work");
+  git(other, "push", "-q", "origin", "feat/a");
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  const log = git(join(home, "mailbox.git"), "log", "--format=%s", "feat/a");
+  assert.match(log, /feat: a/);
+  assert.match(log, /feat: earlier work/);
+});
+
+test("DIR-S2a (review): one loop per project: a live loop's lock refuses a second one; a stale lock is taken over", () => {
+  const home = makeHome("lock", { roadmap: "- stop\n" });
+  const lock = join(folder(home), ".nbs-loop.lock");
+  const stat = readFileSync(`/proc/${process.pid}/stat`, "utf8");
+  const startTicks = stat.slice(stat.lastIndexOf(")") + 2).trim().split(/\s+/)[19];
+  const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+  writeFileSync(lock, JSON.stringify({ pid: process.pid, startTicks, bootId }));
+  const refused = run(home, "--once", "shop");
+  assert.equal(refused.status, 2);
+  assert.match(refused.stderr, /another director-loop/);
+  writeFileSync(lock, JSON.stringify({ pid: process.pid, startTicks: "1", bootId }));
+  const taken = run(home, "--once", "shop");
+  assert.equal(taken.status, 0, taken.stderr);
+  assert.equal(existsSync(lock), false, "released at exit");
+});
+
+// DIR-S2b: the loop as its service runs it (no --once), from S2a's review. The orphan test assumes ended processes
+// whose parent is gone are reaped (by PID 1 or a subreaper), as in the VM and the nbs dev VM.
+const startLoop = (home) => {
+  const child = spawn(process.execPath, [loop, "shop"], { env: { ...gitEnv, HOME: home, PATH: `${join(home, "bin")}:${process.env.PATH}` }, stdio: ["ignore", "pipe", "pipe"] });
+  const output = { stdout: "", stderr: "" };
+  child.stdout.on("data", (chunk) => (output.stdout += chunk));
+  child.stderr.on("data", (chunk) => (output.stderr += chunk));
+  const exit = new Promise((resolve) => child.on("exit", (code) => resolve(code)));
+  return { child, output, exit };
+};
+const within = (promise, ms, what) => Promise.race([promise, new Promise((_, reject) => setTimeout(() => reject(new Error(`timed out: ${what}`)), ms))]);
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** The zombies whose parent is pid. */
+const zombiesOf = (pid) =>
+  readdirSync("/proc")
+    .filter((name) => /^\d+$/.test(name))
+    .map((name) => {
+      try {
+        const text = readFileSync(`/proc/${name}/stat`, "utf8");
+        const fields = text.slice(text.lastIndexOf(")") + 2).split(" ");
+        return { pid: Number(name), state: fields[0], ppid: Number(fields[1]) };
+      } catch {
+        return null;
+      }
+    })
+    .filter((process) => process?.ppid === pid && process.state === "Z");
+
+test("DIR-S2b: in its loop, an ended session is reaped during the pause, and a stop request ends the pause at once", async () => {
+  const home = makeHome("reap", { roadmap: "- a: First\n" });
+  const { child, output, exit } = startLoop(home);
+  try {
+    await within((async () => { while (!existsSync(join(folder(home), "tasks", "a.outcome.json"))) await delay(100); })(), 20_000, "a's answer");
+    await delay(1500);
+    assert.deepEqual(zombiesOf(child.pid), [], "no zombie left by the ended session");
+    writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+    const code = await within(exit, 15_000, "the loop's answer to the stop");
+    assert.equal(code, 0, output.stderr);
+    assert.ok(existsSync(join(folder(home), ".nbs-wrapped-up")));
+    assert.equal(taskState(home, "a").state, "done", "the session's answer judged at the stop");
+  } finally {
+    child.kill("SIGKILL");
+  }
+});
+
+test("DIR-S2b: a session whose leader exited while its group lives on is still running; a stop interrupts its group", () => {
+  const home = makeHome("orphan", { roadmap: "- a: First\n", modes: ["orphan"] });
+  step(home);
+  waitFor(() => existsSync(join(home, "child.pid")), "the session's child");
+  const leader = taskState(home, "a").attempts[0].pid;
+  waitFor(() => {
+    try {
+      return readFileSync(`/proc/${leader}/stat`, "utf8").includes(") Z ");
+    } catch {
+      return true;
+    }
+  }, "the session's leader to end");
+  step(home);
+  assert.equal(taskState(home, "a").state, "running", "its group still runs");
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  const result = run(home, "shop");
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.match(readFileSync(join(home, "interrupted"), "utf8"), /child/);
+  assert.equal(taskState(home, "a").attempts.at(-1).result, "stopped");
+  const childPid = Number(readFileSync(join(home, "child.pid"), "utf8"));
+  const childLive = () => {
+    try {
+      return !readFileSync(`/proc/${childPid}/stat`, "utf8").includes(") Z ");
+    } catch {
+      return false;
+    }
+  };
+  assert.equal(childLive(), false, "the child ended");
+});
+
+test("DIR-S2b: two loops taking over a stale lock at once: exactly one goes on", async () => {
+  const home = makeHome("race", { roadmap: "" });
+  const gone = spawnSync("true").pid;
+  const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+  writeFileSync(join(folder(home), ".nbs-loop.lock"), JSON.stringify({ pid: gone, startTicks: "1", bootId }));
+  const loops = [startLoop(home), startLoop(home)];
+  try {
+    await delay(3000);
+    const ended = loops.filter((one) => one.child.exitCode !== null);
+    assert.equal(ended.length, 1, loops.map((one) => one.output.stderr).join("\n"));
+    assert.equal(ended[0].child.exitCode, 2);
+    assert.match(ended[0].output.stderr, /another director-loop/);
+    writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+    const survivor = loops.find((one) => one.child.exitCode === null);
+    assert.equal(await within(survivor.exit, 15_000, "the survivor's answer to the stop"), 0);
+  } finally {
+    for (const one of loops) one.child.kill("SIGKILL");
+  }
+});
+
+test("DIR-S2b (review): in its loop, a roadmap typo while a session runs: said, logged, the session untouched, a stop still answered", async () => {
+  const home = makeHome("typo", { roadmap: "- a: First\n", modes: ["sleep"] });
+  const { child, output, exit } = startLoop(home);
+  try {
+    await within((async () => { while (!existsSync(join(home, "shop", "half-a.txt"))) await delay(100); })(), 20_000, "a's session");
+    writeFileSync(join(folder(home), "roadmap.md"), "- Not An Id: First\n");
+    // The typo is read at the next step: the stop request ends the pause, so ask for one after the typo is in.
+    await delay(500);
+    writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+    const code = await within(exit, 120_000, "the loop's answer to the stop");
+    assert.equal(code, 0, output.stderr);
+    assert.ok(existsSync(join(folder(home), ".nbs-wrapped-up")), "the stop answered despite the typo");
+    assert.equal(taskState(home, "a").attempts.at(-1).result, "stopped", "the session was stopped by the stop request, not by a crash");
+    const log = readFileSync(join(home, ".agent-workflow", "logs", "shop", "director", "loop.log"), "utf8");
+    assert.match(log, /started attempt 1/);
+    assert.match(log, /a stop was requested: wrapped up/);
+    assert.match(log, /roadmap\.md: line 1: .*nothing starts until it is fixed/);
+  } finally {
+    child.kill("SIGKILL");
+  }
+});
+
+test("DIR-S2b (review): in its loop, a settings typo starts nothing and doesn't end the loop", async () => {
+  const home = makeHome("settings-typo", { roadmap: "- a: First\n" });
+  writeFileSync(join(folder(home), "settings.json"), "{ not json");
+  const { child, output, exit } = startLoop(home);
+  try {
+    await delay(2000);
+    assert.equal(child.exitCode, null, output.stderr);
+    assert.match(output.stderr, /settings\.json: .*nothing starts until it is fixed/);
+    assert.equal(taskState(home, "a"), undefined);
+    writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+    assert.equal(await within(exit, 15_000, "the answer"), 0);
+  } finally {
+    child.kill("SIGKILL");
+  }
+});
+
+// DIR-S3: the review document and the task's rules.
+test("DIR-R8: a done task whose branch has no review document fails, and nothing is pushed", () => {
+  const home = makeHome("no-review", { roadmap: "- a: First\n", modes: ["done-noreview"], settings: { maxAttempts: 1 } });
+  step(home);
+  const task = settle(home, "a");
+  assert.equal(task.state, "blocked");
+  assert.equal(task.attempts[0].result, "failed");
+  assert.match(task.attempts[0].reason, /^no review document: /);
+  assert.ok(!mailboxBranches(home).includes("feat/a"), "not pushed");
+});
+
+test("DIR-R8: a review document missing a heading fails the attempt, naming it; the check command doesn't run", () => {
+  const home = makeHome("bad-review", { roadmap: "- a: First\n", modes: ["done-badreview"], settings: { maxAttempts: 1, checkCommand: "touch \"$HOME/checked\"" } });
+  step(home);
+  const task = settle(home, "a");
+  assert.match(task.attempts[0].reason, /no review document: .*Test results/);
+  assert.equal(existsSync(join(home, "checked")), false);
+  assert.ok(!mailboxBranches(home).includes("feat/a"));
+});
+
+test("DIR-R8: with its review document, a done task is pushed with it", () => {
+  const home = makeHome("review", { roadmap: "- a: First\n" });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  assert.match(git(join(home, "mailbox.git"), "show", "feat/a:docs/reports/2026-12-07-2300Z_a.md"), /## Review time/);
+});
+
+test("DIR-R7: the prompt names the task's rules first, then the director's", () => {
+  const home = makeHome("rules", { roadmap: "- a: First\n" });
+  step(home);
+  const call = taskCalls(home)[0];
+  const task = call.indexOf(".claude/skills/director/TASK.md");
+  assert.ok(task >= 0, call);
+  assert.ok(task < call.indexOf(".claude/skills/director/SKILL.md"));
+});
+
+test("DIR-R8: a report already on main doesn't count: the branch must add its own", () => {
+  const home = makeHome("old-review", { roadmap: "- a: First\n", modes: ["done-noreview"], settings: { maxAttempts: 1 } });
+  const other = join(home, "other");
+  git(home, "clone", "-q", join(home, "mailbox.git"), "other");
+  git(other, "config", "user.name", "u");
+  git(other, "config", "user.email", "u@u.invalid");
+  mkdirSync(join(other, "docs", "reports"), { recursive: true });
+  writeFileSync(join(other, "docs", "reports", "2026-12-01-0000Z_a.md"), "# Old\n\n## What and why\nx\n\n## Decisions to confirm\nnone\n\n## How to check\nx\n\n## Test results\nx\n\n## Review time\n1 min\n");
+  git(other, "add", ".");
+  git(other, "commit", "-qm", "docs: an older report");
+  git(other, "push", "-q", "origin", "main");
+  step(home);
+  const task = settle(home, "a");
+  assert.equal(task.state, "blocked");
+  assert.match(task.attempts[0].reason, /^no review document: /);
+  assert.ok(!mailboxBranches(home).includes("feat/a"));
+});
+
+test("DIR-R8: a document missing a heading fails the attempt; the retry that writes it whole is done and pushed", () => {
+  const home = makeHome("retry-review", { roadmap: "- a: First\n", modes: ["done-badreview", "done"] });
+  step(home);
+  const task = settle(home, "a");
+  assert.equal(task.state, "waiting");
+  assert.match(task.attempts[0].reason, /no review document: .*Test results/);
+  const done = settle(home, "a");
+  assert.equal(done.state, "done");
+  assert.equal(done.attempts.length, 2);
+  assert.ok(mailboxBranches(home).includes("feat/a"));
+});
+
+// DIR-S4: filling the roadmap.
+const fillWork = (home) => join(home, ".cache", "nbs-director", "shop", "fill-work");
+const fillCount = (home) => (existsSync(join(home, "fill.count")) ? Number(readFileSync(join(home, "fill.count"), "utf8")) : 0);
+const fillCalls = (home) => readFileSync(join(home, "claude.calls"), "utf8").split("--- end of call ---\n").filter((call) => call.includes("roadmap.md") && call.includes("goal"));
+/** Steps until no fill runs any more (the stub ends at once), at most 20. */
+const settleFill = (home) => {
+  for (let index = 0; index < 20; index += 1) {
+    step(home);
+    const state = existsSync(join(folder(home), "fill", "state.json")) ? JSON.parse(readFileSync(join(folder(home), "fill", "state.json"), "utf8")) : undefined;
+    if (state?.running !== true) return state;
+    spawnSync("sleep", ["0.2"]);
+  }
+  assert.fail("the fill still runs");
+};
+
+test("DIR-R5: keepGoing off: with the roadmap done, it says so and starts no fill", () => {
+  const home = makeHome("fill-off", { roadmap: "- a: First\n" });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  const result = step(home);
+  assert.match(result.stdout, /the roadmap is done/);
+  assert.equal(fillCount(home), 0);
+});
+
+test("DIR-R5, DIR-D19: keepGoing on: a fill session appends an item naming its goal, committed; the next step starts it", () => {
+  const home = makeHome("fill-on", { roadmap: "- a: First\n", settings: { keepGoing: true }, fills: ["fill"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  settleFill(home);
+  assert.equal(fillCount(home), 1);
+  assert.match(readFileSync(join(home, "sessions.seen"), "utf8"), new RegExp(`fill ${fillWork(home)}`), "on copies, outside the director's folder");
+  const call = fillCalls(home)[0];
+  for (const part of ["-p\n", "\n--output-format\nstream-json\n", "goals.md", "suggestions.md", "goal:"]) assert.ok(call.includes(part), part);
+  assert.match(folderLog(home), /^director: roadmap filled: b1$/m);
+  assert.match(readFileSync(join(folder(home), "roadmap.md"), "utf8"), /- b1: Next\n {2}- goal: Ship the shop/);
+  assert.equal(git(folder(home), "status", "--porcelain", "--", ".", ":(exclude).nbs-*", ":(exclude)tasks", ":(exclude)status.json", ":(exclude)fill"), "", "roadmap and suggestions committed");
+  assert.doesNotMatch(git(folder(home), "log", "--stat", "--format="), /fill\/state\.json|fill\/outcome\.json/, "fill/ never committed");
+  step(home);
+  assert.equal(taskState(home, "b1").state, "running");
+});
+
+test("DIR-D19: a fill adding an item without a goal is refused: the roadmap unchanged, the reason said", () => {
+  const home = makeHome("fill-nogoal", { roadmap: "- a: First\n", settings: { keepGoing: true }, fills: ["fill-nogoal", "fill-nothing"] });
+  step(home);
+  settle(home, "a");
+  const state = settleFill(home);
+  assert.equal(readFileSync(join(folder(home), "roadmap.md"), "utf8"), "- a: First\n");
+  assert.equal(state.outcome, "refused");
+  assert.match(state.reason, /b1.*goal/);
+  assert.ok(readdirSync(join(home, ".agent-workflow", "logs", "shop", "director", "sessions")).some((name) => name.endsWith("-fill.jsonl")), "its output kept with the sessions");
+  assert.doesNotMatch(folderLog(home), /roadmap filled: b1/);
+});
+
+test("DIR-D19: the fill's change to its copy of goals.md never reaches the folder; its items are taken", () => {
+  const home = makeHome("fill-goals", { roadmap: "- a: First\n", settings: { keepGoing: true }, fills: ["fill-goals"] });
+  step(home);
+  settle(home, "a");
+  settleFill(home);
+  assert.equal(readFileSync(join(folder(home), "goals.md"), "utf8"), "# Goals\n", "goals.md is the user's");
+  assert.match(folderLog(home), /^director: roadmap filled: b1$/m);
+});
+
+test("DIR-R9: at the unreviewed limit, no fill: it says how many branches wait", () => {
+  const home = makeHome("fill-limit", { roadmap: "- a: First\n", settings: { keepGoing: true, unreviewedLimit: 1 }, fills: ["fill"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  const result = step(home);
+  assert.match(result.stdout, /1 branch(es)? wait(s)? for review \(limit 1\)/);
+  assert.equal(fillCount(home), 0);
+});
+
+test("DIR-D19: a fill that added nothing isn't run again until goals.md changes", () => {
+  const home = makeHome("fill-nothing", { roadmap: "- a: First\n", settings: { keepGoing: true }, fills: ["fill-nothing"] });
+  step(home);
+  settle(home, "a");
+  settleFill(home);
+  assert.equal(fillCount(home), 1);
+  assert.match(folderLog(home), /^director: roadmap fill added nothing$/m);
+  step(home);
+  step(home);
+  assert.equal(fillCount(home), 1, "not again");
+  writeFileSync(join(folder(home), "goals.md"), "# Goals\n- a new goal\n");
+  settleFill(home);
+  assert.equal(fillCount(home), 2);
+});
+
+test("DIR-D19: a fill waits for the quota gate like a task", () => {
+  const home = makeHome("fill-quota", { roadmap: "", settings: { keepGoing: true }, fills: ["fill"], quota: event("allowed", 0.95) });
+  const result = step(home);
+  assert.match(result.stdout, /fill.*waits for the quota gate|waits for the quota gate.*fill/);
+  assert.equal(fillCount(home), 0);
+});
+
+test("DIR-R9, DIR-D7: unreviewed branches never stop the roadmap: past the limit, its items still run and are pushed", () => {
+  const home = makeHome("past-limit", { roadmap: "- a: First\n- b: Second\n", settings: { keepGoing: true, unreviewedLimit: 0 } });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  assert.equal(settle(home, "b").state, "done");
+  assert.ok(mailboxBranches(home).includes("feat/a") && mailboxBranches(home).includes("feat/b"));
+});
+
+test("DIR-D19: a stop request during a fill: the session interrupted, its result checked, the stop answered", () => {
+  const home = makeHome("fill-stop", { roadmap: "", settings: { keepGoing: true }, fills: ["fill-sleep"] });
+  step(home);
+  waitFor(() => existsSync(join(fillWork(home), "roadmap.md")) && readFileSync(join(fillWork(home), "roadmap.md"), "utf8").includes("b1"), "the fill's half item");
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  const result = run(home, "shop");
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.match(readFileSync(join(home, "interrupted"), "utf8"), /fill-interrupted/);
+  const state = JSON.parse(readFileSync(join(folder(home), "fill", "state.json"), "utf8"));
+  assert.equal(state.running, false);
+  assert.ok(existsSync(join(folder(home), ".nbs-wrapped-up")));
+  assert.match(folderLog(home), /^director: roadmap filled: b1$/m, "its result checked (a valid item, kept)");
+});
+
+test("DIR-D19: a fill past taskHours is ended and settled", () => {
+  const home = makeHome("fill-late", { roadmap: "", settings: { keepGoing: true, taskHours: 0.0005 }, fills: ["fill-sleep"] });
+  step(home);
+  waitFor(() => existsSync(join(fillWork(home), "roadmap.md")) && readFileSync(join(fillWork(home), "roadmap.md"), "utf8").includes("b1"), "the fill's half item");
+  spawnSync("sleep", ["2"]);
+  step(home);
+  const state = JSON.parse(readFileSync(join(folder(home), "fill", "state.json"), "utf8"));
+  assert.equal(state.running, false);
+  assert.match(readFileSync(join(home, "interrupted"), "utf8"), /fill-interrupted/);
+});
+
+test("DIR-D19: a file the fill adds stays in its copies, never in the director's folder", () => {
+  const home = makeHome("fill-newfile", { roadmap: "", settings: { keepGoing: true }, fills: ["fill-newfile"] });
+  step(home);
+  settleFill(home);
+  assert.ok(existsSync(join(fillWork(home), "notes.md")));
+  assert.equal(existsSync(join(folder(home), "notes.md")), false);
+  assert.match(folderLog(home), /^director: roadmap filled: b1$/m);
+});
+
+test("DIR-D19: the user's edits to goals.md and roadmap.md during a fill are kept and committed as theirs; the fill set aside", () => {
+  const home = makeHome("fill-user", { roadmap: "", settings: { keepGoing: true }, fills: ["fill-sleep"] });
+  step(home);
+  waitFor(() => existsSync(join(fillWork(home), "roadmap.md")) && readFileSync(join(fillWork(home), "roadmap.md"), "utf8").includes("b1"), "the fill's half item");
+  writeFileSync(join(folder(home), "goals.md"), "# Goals\n- the user's new goal\n");
+  writeFileSync(join(folder(home), "roadmap.md"), "- u: The user's own\n");
+  step(home);
+  assert.match(folderLog(home), /^outside: .*goals\.md/m, "committed as the user's while the fill runs");
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  const result = run(home, "shop");
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.equal(readFileSync(join(folder(home), "goals.md"), "utf8"), "# Goals\n- the user's new goal\n");
+  assert.equal(readFileSync(join(folder(home), "roadmap.md"), "utf8"), "- u: The user's own\n");
+  assert.doesNotMatch(folderLog(home), /roadmap filled/);
+});
+
+test("DIR-D19: a fill cut short by a stop holds nothing: the next run fills again", () => {
+  const home = makeHome("fill-cut", { roadmap: "", settings: { keepGoing: true }, fills: ["fill-sleep-empty", "fill"] });
+  step(home);
+  waitFor(() => fillCount(home) === 1, "the first fill");
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  assert.equal(run(home, "shop").status, 0);
+  assert.equal(JSON.parse(readFileSync(join(folder(home), "fill", "state.json"), "utf8")).outcome, "stopped");
+  rmSync(join(folder(home), ".nbs-stop-requested"), { force: true });
+  rmSync(join(folder(home), ".nbs-wrapped-up"), { force: true });
+  settleFill(home);
+  assert.equal(fillCount(home), 2);
+  assert.match(folderLog(home), /^director: roadmap filled: b2$/m);
+});
+
+test("DIR-R9: with no origin/main to count from, no fill: it says so", () => {
+  const home = makeHome("fill-nomain", { roadmap: "", settings: { keepGoing: true }, fills: ["fill"] });
+  git(join(home, "shop"), "remote", "set-url", "origin", join(home, "no-such-mailbox.git"));
+  git(join(home, "shop"), "update-ref", "-d", "refs/remotes/origin/main");
+  const result = step(home);
+  assert.match(result.stdout, /can't be counted/);
+  assert.equal(fillCount(home), 0);
+});
+
+test("DIR-R15, DIR-D19: a stop item next, keepGoing on: no fill", () => {
+  const home = makeHome("fill-stopitem", { roadmap: "- a: First\n- stop\n", settings: { keepGoing: true }, fills: ["fill"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  const result = step(home);
+  assert.match(result.stdout, /stop item next/);
+  assert.equal(fillCount(home), 0);
+});
+
+// DIR-S5: main follows (DIR-R10, DIR-D20).
+/** A clone of the mailbox in home/<name>, to play the user (or an earlier session) pushing to it. */
+const otherClone = (home, name) => {
+  const other = join(home, name);
+  git(home, "clone", "-q", join(home, "mailbox.git"), name);
+  git(other, "config", "user.name", "u");
+  git(other, "config", "user.email", "u@u.invalid");
+  return other;
+};
+const commitFile = (repo, file, text, message) => {
+  writeFileSync(join(repo, file), text);
+  git(repo, "add", ".");
+  git(repo, "commit", "-qm", message);
+};
+const shop = (home) => join(home, "shop");
+const calls = (home) => readFileSync(join(home, "claude.calls"), "utf8").split("--- end of call ---\n").filter((call) => call.includes("-p\n") && !call.includes("Reply with: ok"));
+
+test("DIR-R10: a branch already in the mailbox, main moved on since: main merged in at start, a merge commit, the branch's work kept", () => {
+  const home = makeHome("main-follows", { roadmap: "- a: First\n", modes: ["sleep"] });
+  const other = otherClone(home, "other");
+  git(other, "switch", "-q", "-c", "feat/a");
+  commitFile(other, "earlier.txt", "earlier work", "feat: earlier work");
+  git(other, "push", "-q", "origin", "feat/a");
+  const earlier = git(other, "rev-parse", "HEAD");
+  git(other, "switch", "-q", "main");
+  commitFile(other, "news.txt", "main moved", "feat: main moved on");
+  git(other, "push", "-q", "origin", "main");
+  const result = step(home);
+  assert.match(result.stdout, /a: main merged into feat\/a/);
+  assert.equal(git(shop(home), "branch", "--show-current"), "feat/a");
+  assert.equal(git(shop(home), "log", "-1", "--format=%s"), "Merge branch 'main' into feat/a");
+  assert.equal(git(shop(home), "log", "-1", "--format=%P").split(" ").length, 2, "a merge commit");
+  git(shop(home), "merge-base", "--is-ancestor", earlier, "HEAD"); // the branch's work kept as it was (git asserts status 0)
+  assert.ok(existsSync(join(shop(home), "news.txt")) && existsSync(join(shop(home), "earlier.txt")));
+  assert.equal(taskState(home, "a").state, "running");
+  assert.doesNotMatch(calls(home).at(-1), /conflicts/, "no conflict, nothing said of one");
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  run(home, "shop");
+});
+
+test("DIR-R10: a branch in the mailbox with no work of its own, main moved on: a fast-forward, said", () => {
+  const home = makeHome("main-ff", { roadmap: "- a: First\n", modes: ["sleep"] });
+  const other = otherClone(home, "other");
+  git(other, "push", "-q", "origin", "main:feat/a");
+  commitFile(other, "news.txt", "main moved", "feat: main moved on");
+  git(other, "push", "-q", "origin", "main");
+  const result = step(home);
+  assert.match(result.stdout, /a: main merged into feat\/a/);
+  assert.equal(git(shop(home), "rev-parse", "HEAD"), git(shop(home), "rev-parse", "origin/main"), "a fast-forward: no merge commit");
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  run(home, "shop");
+});
+
+test("DIR-R10: a retried task gets main as it is at its new attempt", () => {
+  // Attempt 1 leaves work uncommitted: the loop commits it on the branch (DIR-R11); attempt 2 must keep it.
+  const home = makeHome("main-retry", { roadmap: "- a: First\n", modes: ["dirty", "done"] });
+  step(home);
+  settle(home, "a");
+  const wip = git(shop(home), "rev-parse", "feat/a");
+  const other = otherClone(home, "other");
+  commitFile(other, "news.txt", "main moved", "feat: main moved on");
+  git(other, "push", "-q", "origin", "main");
+  assert.equal(settle(home, "a").state, "done");
+  const mailbox = join(home, "mailbox.git");
+  const files = git(mailbox, "ls-tree", "--name-only", "feat/a").split("\n");
+  assert.ok(files.includes("news.txt") && files.includes("left-a.txt"), files.join(", "));
+  git(mailbox, "merge-base", "--is-ancestor", wip, "feat/a"); // the earlier attempt's work kept (git asserts status 0)
+  assert.match(git(mailbox, "log", "--format=%s", "feat/a"), /^Merge branch 'main' into feat\/a$/m);
+});
+
+test("DIR-R10: a new branch starts from the mailbox's main: nothing to merge, nothing said", () => {
+  const home = makeHome("main-new", { roadmap: "- a: First\n", modes: ["sleep"] });
+  const result = step(home);
+  assert.doesNotMatch(result.stdout, /main merged/);
+  assert.equal(git(shop(home), "rev-parse", "HEAD"), git(shop(home), "rev-parse", "origin/main"));
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  run(home, "shop");
+});
+
+test("DIR-D20: main conflicting with the branch: the merge aborted, the session starts on its branch as it was, told to merge main first", () => {
+  const home = makeHome("main-conflict", { roadmap: "- a: First\n", modes: ["sleep"] });
+  const other = otherClone(home, "other");
+  git(other, "switch", "-q", "-c", "feat/a");
+  commitFile(other, "README.md", "the branch's readme\n", "feat: branch readme");
+  git(other, "push", "-q", "origin", "feat/a");
+  const tip = git(other, "rev-parse", "HEAD");
+  git(other, "switch", "-q", "main");
+  commitFile(other, "README.md", "main's readme\n", "docs: main readme");
+  git(other, "push", "-q", "origin", "main");
+  const result = step(home);
+  assert.match(result.stdout, /a: main conflicts with feat\/a/);
+  assert.equal(git(shop(home), "rev-parse", "HEAD"), tip, "the branch as it was");
+  assert.equal(git(shop(home), "status", "--porcelain", "--untracked-files=no"), "", "no merge left half done");
+  assert.equal(existsSync(join(shop(home), ".git", "MERGE_HEAD")), false);
+  assert.equal(taskState(home, "a").state, "running");
+  const call = calls(home).at(-1);
+  assert.match(call, /conflicts/);
+  assert.match(call, /merge origin\/main/);
+  assert.match(call, /never a rebase/);
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  run(home, "shop");
+});
+
+test("DIR-R10: a merge failing for another reason: said, the merge aborted, the task not started", () => {
+  const home = makeHome("main-fail", { roadmap: "- a: First\n", modes: ["sleep"] });
+  const other = otherClone(home, "other");
+  git(other, "switch", "-q", "-c", "feat/a");
+  commitFile(other, "earlier.txt", "earlier work", "feat: earlier work");
+  git(other, "push", "-q", "origin", "feat/a");
+  const earlier = git(other, "rev-parse", "HEAD");
+  git(other, "switch", "-q", "main");
+  commitFile(other, "news.txt", "main moved", "feat: main moved on");
+  git(other, "push", "-q", "origin", "main");
+  // No identity for the merge commit, and none guessed: git refuses to commit it.
+  git(shop(home), "config", "--unset", "user.name");
+  git(shop(home), "config", "--unset", "user.email");
+  git(shop(home), "config", "user.useConfigOnly", "true");
+  const bare = Object.fromEntries(Object.entries(gitEnv).filter(([key]) => !/^(GIT_AUTHOR|GIT_COMMITTER|GIT_CONFIG|XDG_CONFIG_HOME$|EMAIL$)/.test(key)));
+  const result = spawnSync(process.execPath, [loop, "--once", "shop"], { encoding: "utf8", timeout: 60_000, env: { ...bare, HOME: home, PATH: `${join(home, "bin")}:${process.env.PATH}`, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+  assert.match(result.stdout, /a: can't merge main into feat\/a/);
+  assert.equal(taskState(home, "a"), undefined, "not started");
+  assert.equal(sessionCount(home), 0);
+  assert.equal(git(shop(home), "rev-parse", "feat/a"), earlier, "the branch as it was");
+  assert.equal(git(shop(home), "status", "--porcelain"), "", "nothing left half merged");
+});
+
+test("DIR-S5 (review): a session leaving main's merge with conflicts unresolved: aborted, never committed; the retry is told again", () => {
+  const home = makeHome("main-half", { roadmap: "- a: First\n", modes: ["merge-half", "sleep"] });
+  const other = otherClone(home, "other");
+  git(other, "switch", "-q", "-c", "feat/a");
+  commitFile(other, "README.md", "the branch's readme\n", "feat: branch readme");
+  git(other, "push", "-q", "origin", "feat/a");
+  const tip = git(other, "rev-parse", "HEAD");
+  git(other, "switch", "-q", "main");
+  commitFile(other, "README.md", "main's readme\n", "docs: main readme");
+  git(other, "push", "-q", "origin", "main");
+  step(home);
+  waitFor(() => existsSync(join(home, "interrupted")), "the half merge");
+  // Steps until the attempt is settled (the stub may still be exiting), keeping what they said.
+  let said = "";
+  for (let index = 0; index < 20 && taskState(home, "a").state === "running"; index += 1) {
+    said += step(home).stdout;
+    if (taskState(home, "a").state === "running") spawnSync("sleep", ["0.2"]);
+  }
+  assert.match(said, /a: its session left a merge with unresolved conflicts: aborted/);
+  assert.doesNotMatch(git(shop(home), "log", "--format=%s", "feat/a"), /work in progress/, "nothing committed");
+  assert.doesNotMatch(readFileSync(join(shop(home), "README.md"), "utf8"), /<<<<<<<|>>>>>>>/);
+  step(home);
+  assert.equal(git(shop(home), "rev-parse", "feat/a"), tip);
+  assert.match(calls(home).at(-1), /conflicts/, "the retry is told of the conflict again");
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  run(home, "shop");
+});
+
+// DIR-S6: concurrent tasks (DIR-R6, DIR-D21).
+const worktree = (home, id) => join(home, "shop-tasks", id);
+const seen = (home) => (existsSync(join(home, "sessions.seen")) ? readFileSync(join(home, "sessions.seen"), "utf8").split("\n").filter(Boolean) : []);
+/** Waits until the sleeping stub sessions of these ids have written their half files (their trap is set). */
+const waitHalf = (home, ids, place = (id) => worktree(home, id)) => {
+  waitFor(() => ids.every((id) => existsSync(join(place(id), `half-${id}.txt`))), `the sessions of ${ids.join(", ")}`);
+  waitFor(() => seen(home).length >= ids.length, "their lines in sessions.seen");
+};
+const stopAll = (home) => {
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  const result = run(home, "shop");
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  return result;
+};
+
+test("DIR-R6: two items with apart areas run at once, each in its own worktree on its branch", () => {
+  const home = makeHome("conc-two", { roadmap: "- a: First\n  - areas: src/a\n- b: Second\n  - areas: src/b\n", modes: ["sleep"], settings: { maxConcurrentTasks: 2 } });
+  step(home);
+  step(home);
+  waitHalf(home, ["a", "b"]);
+  assert.equal(taskState(home, "a").state, "running");
+  assert.equal(taskState(home, "b").state, "running");
+  assert.deepEqual(seen(home), [`a feat/a feat/a ${worktree(home, "a")}`, `b feat/b feat/b ${worktree(home, "b")}`]);
+  assert.equal(taskState(home, "a").attempts[0].checkout, worktree(home, "a"));
+  assert.equal(git(shop(home), "branch", "--show-current"), "main", "the checkout is left alone");
+  stopAll(home);
+  assert.equal(taskState(home, "a").state, "waiting");
+  assert.equal(taskState(home, "b").state, "waiting");
+  for (const id of ["a", "b"]) {
+    assert.match(git(shop(home), "log", "-1", "--format=%s", `feat/${id}`), new RegExp(`^chore\\(director\\): work in progress of ${id}, stopped$`), "leftovers committed in its worktree");
+    assert.equal(existsSync(worktree(home, id)), false, "a clean worktree removed once its attempt ended");
+  }
+});
+
+test("DIR-R6: the maximum holds: a third item waits while two run", () => {
+  const home = makeHome("conc-max", { roadmap: "- a: A\n  - areas: a\n- b: B\n  - areas: b\n- c: C\n  - areas: c\n", modes: ["sleep"], settings: { maxConcurrentTasks: 2 } });
+  step(home);
+  step(home);
+  step(home);
+  waitHalf(home, ["a", "b"]);
+  assert.equal(taskState(home, "c"), undefined);
+  assert.equal(sessionCount(home), 2);
+  stopAll(home);
+});
+
+test("DIR-R6: an item overlapping a running one waits; a later one apart starts in its place", () => {
+  const home = makeHome("conc-overlap", { roadmap: "- a: A\n  - areas: src\n- b: B\n  - areas: src/api\n- c: C\n  - areas: docs\n", modes: ["sleep"], settings: { maxConcurrentTasks: 3 } });
+  step(home);
+  step(home);
+  const result = step(home);
+  assert.equal(taskState(home, "b"), undefined, "b overlaps a");
+  assert.equal(taskState(home, "c").state, "running");
+  assert.match(result.stdout, /1 waiting for a running task's areas/);
+  waitHalf(home, ["a", "c"]);
+  stopAll(home);
+});
+
+test("DIR-D21: an item without areas runs alone", () => {
+  const home = makeHome("conc-noareas", { roadmap: "- a: A\n- b: B\n  - areas: docs\n", modes: ["sleep"], settings: { maxConcurrentTasks: 2 } });
+  step(home);
+  step(home);
+  assert.equal(taskState(home, "a").state, "running");
+  assert.equal(taskState(home, "b"), undefined);
+  waitHalf(home, ["a"]);
+  stopAll(home);
+});
+
+test("DIR-R6: concurrent tasks done: each checked, pushed from its worktree, the worktree removed", () => {
+  const home = makeHome("conc-done", { roadmap: "- a: A\n  - areas: a\n- b: B\n  - areas: b\n", modes: ["done"], settings: { maxConcurrentTasks: 2, checkCommand: 'echo "$PWD $(git branch --show-current)" >> "$HOME/checked"' } });
+  step(home);
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  assert.equal(settle(home, "b").state, "done");
+  assert.deepEqual(mailboxBranches(home).sort(), ["feat/a", "feat/b", "main"]);
+  assert.equal(existsSync(worktree(home, "a")) || existsSync(worktree(home, "b")), false);
+  assert.match(git(join(home, "mailbox.git"), "log", "-1", "--format=%s", "feat/b"), /^feat: b$/);
+  const checked = readFileSync(join(home, "checked"), "utf8").split("\n").filter(Boolean).sort();
+  assert.deepEqual(checked, [`${worktree(home, "a")} feat/a`, `${worktree(home, "b")} feat/b`], "each check in its worktree, on its branch");
+});
+
+test("DIR-D21: the branch checked out in the checkout (an earlier run at 1): a clean checkout detached, the worktree made", () => {
+  const home = makeHome("conc-checkedout", { roadmap: "- a: A\n  - areas: a\n", modes: ["silent", "sleep"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "waiting");
+  assert.equal(git(shop(home), "branch", "--show-current"), "feat/a");
+  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ maxConcurrentTasks: 2 }));
+  step(home);
+  waitFor(() => existsSync(join(worktree(home, "a"), "half-a.txt")) && seen(home).length === 2, "the second session");
+  assert.equal(taskState(home, "a").state, "running");
+  assert.equal(seen(home).at(-1), `a feat/a feat/a ${worktree(home, "a")}`);
+  assert.equal(git(shop(home), "branch", "--show-current"), "", "detached");
+  stopAll(home);
+});
+
+test("DIR-D21: a dirty worktree left from an earlier attempt: said, the task doesn't start", () => {
+  const home = makeHome("conc-dirty", { roadmap: "- a: A\n  - areas: a\n", modes: ["sleep"], settings: { maxConcurrentTasks: 2 } });
+  git(shop(home), "worktree", "add", "-q", "-b", "feat/a", worktree(home, "a"), "origin/main");
+  writeFileSync(join(worktree(home, "a"), "stray.txt"), "left by hand");
+  const result = step(home);
+  assert.match(result.stdout, /a: .*shop-tasks\/a.*(uncommitted|dirty)/);
+  assert.equal(taskState(home, "a"), undefined);
+  assert.ok(existsSync(join(worktree(home, "a"), "stray.txt")), "nothing lost");
+});
+
+test("DIR-R6: with the maximum at 1 (the default), a task still runs in the checkout and nothing starts beside it", () => {
+  const home = makeHome("conc-one", { roadmap: "- a: A\n  - areas: a\n- b: B\n  - areas: b\n", modes: ["sleep"] });
+  step(home);
+  step(home);
+  waitHalf(home, ["a"], () => shop(home));
+  assert.equal(taskState(home, "b"), undefined);
+  assert.equal(seen(home)[0], `a feat/a feat/a ${shop(home)}`);
+  assert.equal("checkout" in taskState(home, "a").attempts[0], false);
+  stopAll(home);
+});
+
+test("DIR-R6, DIR-R2: the quota gate is asked before each start, also beside a running task", () => {
+  const home = makeHome("conc-gate", { roadmap: "- a: A\n  - areas: a\n- b: B\n  - areas: b\n", modes: ["sleep"], settings: { maxConcurrentTasks: 2 } });
+  step(home);
+  waitHalf(home, ["a"]);
+  // The quota rises while a runs: its session says so, where the gate reads it (the newest session files).
+  const sessions = join(home, ".agent-workflow", "logs", "shop", "director", "sessions");
+  const running = readdirSync(sessions).filter((name) => name.endsWith("-a.jsonl")).sort().at(-1);
+  appendFileSync(join(sessions, running), `${event("allowed", 0.95)}\n`);
+  const result = step(home);
+  assert.match(result.stdout, /b waits for the quota gate/);
+  assert.equal(taskState(home, "b"), undefined);
+  assert.equal(sessionCount(home), 1);
+  stopAll(home);
+});
+
+test("DIR-R5, DIR-R6: no fill beside a running task, even with keepGoing and room for more", () => {
+  const home = makeHome("conc-fill", { roadmap: "- a: A\n", modes: ["sleep"], settings: { maxConcurrentTasks: 2, keepGoing: true }, fills: ["fill"] });
+  step(home);
+  waitHalf(home, ["a"]);
+  const result = step(home);
+  step(home);
+  assert.match(result.stdout, /nothing left: .*1 running/);
+  assert.equal(fillCount(home), 0);
+  assert.ok(!seen(home).some((line) => line.startsWith("fill ")));
+  stopAll(home);
+});
+
+test("DIR-D21: the branch checked out in a dirty checkout: said, the task doesn't start, nothing touched", () => {
+  const home = makeHome("conc-dirtycheckout", { roadmap: "- a: A\n  - areas: a\n", modes: ["silent", "sleep"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "waiting");
+  writeFileSync(join(shop(home), "mine.txt"), "the user's");
+  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ maxConcurrentTasks: 2 }));
+  const result = step(home);
+  assert.match(result.stdout, /a: feat\/a is checked out in .*uncommitted/);
+  assert.equal(taskState(home, "a").state, "waiting");
+  assert.equal(git(shop(home), "branch", "--show-current"), "feat/a");
+  assert.ok(existsSync(join(shop(home), "mine.txt")));
+});
+
+// DIR-S6 review round 1.
+test("DIR-S6 (review): no fill beside a running task whose item left the roadmap", () => {
+  const home = makeHome("conc-fillgone", { roadmap: "- a: A\n  - areas: a\n", modes: ["sleep"], settings: { maxConcurrentTasks: 2, keepGoing: true }, fills: ["fill"] });
+  step(home);
+  waitHalf(home, ["a"]);
+  writeFileSync(join(folder(home), "roadmap.md"), "- b: B\n  - areas: b\n");
+  writeFileSync(join(folder(home), "tasks", "b.json"), JSON.stringify({ id: "b", branch: "feat/b", state: "done", attempts: [] }));
+  step(home);
+  step(home);
+  assert.equal(fillCount(home), 0);
+  stopAll(home);
+});
+
+test("DIR-S6 (review): a worktree removed by hand while its attempt runs: the attempt fails, the loop goes on", () => {
+  const home = makeHome("conc-gone", { roadmap: "- a: A\n  - areas: a\n", modes: ["done-noreview", "sleep"], settings: { maxConcurrentTasks: 2 } });
+  step(home);
+  waitFor(() => existsSync(join(home, "sessions.seen")), "the session");
+  waitFor(() => existsSync(join(folder(home), "tasks", "a.outcome.json")), "its answer");
+  rmSync(worktree(home, "a"), { recursive: true, force: true });
+  const result = step(home);
+  assert.equal(result.status, 0);
+  assert.equal(taskState(home, "a").attempts[0].result, "failed");
+  assert.match(taskState(home, "a").attempts[0].reason, /worktree .* is gone/);
+});
+
+test("DIR-S6 (review): the checkout is never detached under a task running in it", () => {
+  const home = makeHome("conc-nodetach", { roadmap: "- a: A\n  - areas: a\n- b: B\n  - areas: b\n  - branch: feat/a\n", modes: ["sleep"] });
+  step(home);
+  waitHalf(home, ["a"], () => shop(home));
+  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ maxConcurrentTasks: 2 }));
+  // The session's half file is in the checkout: committed by hand, as a session would between its steps.
+  git(shop(home), "add", ".");
+  git(shop(home), "commit", "-qm", "wip");
+  const result = step(home);
+  assert.match(result.stdout, /b: feat\/a is checked out in .*where a runs/);
+  assert.equal(git(shop(home), "branch", "--show-current"), "feat/a", "not detached");
+  assert.equal(taskState(home, "b"), undefined);
+  stopAll(home);
+});

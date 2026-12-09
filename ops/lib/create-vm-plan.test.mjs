@@ -236,3 +236,24 @@ test("VM-R13: whether a domain's XML has the filter on an interface", () => {
   assert.equal(parseDomainFilter(xml("<filterref filter='clean-traffic'><parameter name='CTRL_IP_LEARNING' value='dhcp'/></filterref>"), "192.168.122.1"), false);
   assert.equal(parseDomainFilter(xml("<filterref filter='clean-traffic'><parameter name='CTRL_IP_LEARNING' value='dhcp'/><parameter name='DHCPSERVER' value='192.168.122.9'/></filterref>"), "192.168.122.1"), false);
 });
+
+// ---- WS-D13 (by: user, 2026-12-08): with workspaces.root set, the VM's files go to the instance pool, as today ----
+const moved = { ...config, root: "/srv/nbs", workspacesRoot: "/home/me/work" };
+
+test("WS-D13: with the setting, create-vm only uses the pool: no folder or pool made, the VM's files in the pool's folder", () => {
+  const plan = planCreateVm(moved, facts, stamp);
+  const today = planCreateVm(config, facts, stamp);
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(plan.actions.map((action) => action.type), today.actions.map((action) => action.type));
+  assert.equal(plan.actions.some((action) => ["createVmFolder", "definePool", "startPool", "autostartPool"].includes(action.type)), false);
+  assert.ok(plan.actions.some((action) => action.type === "createOverlay" && action.path === "/vm/nbs-shop.qcow2"));
+  // Facts only the per-project code read change nothing any more.
+  const stale = { ...facts, workspace: { exists: true, kind: "dir", mode: 0o750 }, selinux: { enforcing: true, labelled: false }, leftovers: ["/x/nbs-shop.seed"], vmPool: { error: "x" } };
+  assert.deepEqual(planCreateVm(moved, stale, stamp), planCreateVm(config, stale, stamp));
+});
+
+test("WS-D13: with the setting, a missing or unusable pool stops create-vm as without (the instance's setup makes it)", () => {
+  const plan = planCreateVm(moved, { ...facts, pool: { path: null, error: "not found" } }, stamp);
+  assert.deepEqual(plan.actions, []);
+  assert.deepEqual(plan.stops, planCreateVm(config, { ...facts, pool: { path: null, error: "not found" } }, stamp).stops);
+});

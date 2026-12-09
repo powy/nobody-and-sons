@@ -1,9 +1,7 @@
 // Pure core of prune's base-images target (ops/prune.mjs) and of build-base-image's free-space check (IMG-R16, R17).
 import { BASE_IMAGE } from "./create-vm-plan.mjs";
+import { baseImageName, BUILD_FILE } from "./layout.mjs";
 import { emptyPlan, gib } from "./plan.mjs";
-
-/** Every file a build leaves in the pool is named nbs-base-<stamp>.<something> (IMG-R4, buildPaths). */
-const BUILD_FILE = /^nbs-base-(\d{8}T\d{4}Z)\..+$/;
 
 const stampOfFile = (name) => name.match(BUILD_FILE)?.[1] ?? null;
 const sum = (entries) => entries.reduce((total, entry) => total + entry.bytes, 0);
@@ -54,7 +52,7 @@ export const planPrune = (facts, { keepNewest } = { keepNewest: 1 }) => {
     return { type: "removeImageFiles", stamp, paths: files.map((entry) => `${facts.poolPath}/${entry.name}`).sort(), bytes: sum(files) };
   });
   const freedBytes = sum(removals);
-  const keptNotes = [...keptSet].sort().map((stamp) => `kept nbs-base-${stamp}.qcow2: ${[...new Set(kept.filter((entry) => entry.stamp === stamp).map((entry) => entry.reason))].join("; ")}`);
+  const keptNotes = [...keptSet].sort().map((stamp) => `kept ${baseImageName(stamp)}.qcow2: ${[...new Set(kept.filter((entry) => entry.stamp === stamp).map((entry) => entry.reason))].join("; ")}`);
   return {
     ...emptyPlan(),
     actions: removals.length ? [...removals, { type: "refreshPool", pool: facts.pool }] : [],

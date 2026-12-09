@@ -60,9 +60,10 @@ export const initDirectorRepoScript = (project, folder = directorFolder(project)
   const steps = [
     `rm -rf ${NEW_GIT}`,
     `${git} init -q`,
-    // Never committed: the temporary git folder and a cut-off goals.md write's temporary file (VM-R12).
+    // Never committed: the temporary git folder, a cut-off goals.md write's temporary file (VM-R12), and nbs's own
+    // files of the clean stop (CMD-R12).
     `mkdir -p ${NEW_GIT}/info`,
-    `printf '%s\\n' '/${NEW_GIT}' '/.goals.*' >> ${NEW_GIT}/info/exclude`,
+    `printf '%s\\n' '/${NEW_GIT}' '/.goals.*' '/.nbs-*' >> ${NEW_GIT}/info/exclude`,
     `${git} config user.name 'director (nbs-${project})'`,
     `${git} config user.email 'director@nbs-${project}.invalid'`,
     // The director commits at every loop: the dotfiles' global settings must not sign (no key here), nor run
