@@ -51,10 +51,14 @@ export const stagingUpdates = (bundleRefs, stagingRefs) => {
 };
 
 /** PRM-R2: gh pr create, its body read from stdin. */
-export const ghCreateWords = (branch, title) => ["gh", "pr", "create", "--base", "main", "--head", branch, "--title", title, "--body-file", "-"];
+export const ghCreateWords = (branch, title, base = "main") => ["gh", "pr", "create", "--base", base, "--head", branch, "--title", title, "--body-file", "-"];
 
 /** The push of the branch to GitHub: fast-forward only, never forced. */
-export const pushWords = (branch) => ["git", "push", "origin", `refs/heads/${branch}:refs/heads/${branch}`];
+export const pushWords = (branch, commit) => {
+  // Review: an empty source would make the refspec a delete (":refs/heads/<b>"): only a full id or the branch itself.
+  if (commit !== undefined && !isOid(commit)) throw new Error(`not a commit id: ${JSON.stringify(commit)}`);
+  return ["git", "push", "origin", `${commit ?? `refs/heads/${branch}`}:refs/heads/${branch}`];
+};
 
 /** PRM-R9: what nbs pr runs, in order, as lines to read (the dry run). */
 export const prDryRunLines = (config, project, branch) => {
@@ -79,12 +83,13 @@ export const prDryRunLines = (config, project, branch) => {
 
 // Control characters but newline and tab, C1 included: what a terminal would act on.
 // Review of PRM-S3: bidi and zero-width characters too (they reorder or hide what the terminal shows).
-const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2066-\u2069]/g;
+const CONTROL = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u00ad\u061c\u180e\u200b-\u200f\u2028-\u202e\u2060-\u2064\u2066-\u2069\ufeff\u{e0000}-\u{e007f}]/gu;
 
 /** Review: text from the mailbox (subjects, git's messages) made safe to print: each control character as \xNN. */
 export const printable = (text) =>
   String(text).replace(CONTROL, (character) => {
-    const code = character.charCodeAt(0);
+    const code = character.codePointAt(0);
+    if (code > 0xffff) return `\\u{${code.toString(16)}}`;
     return code > 0xff ? `\\u${code.toString(16).padStart(4, "0")}` : `\\x${code.toString(16).padStart(2, "0")}`;
   });
 

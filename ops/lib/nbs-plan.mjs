@@ -13,7 +13,7 @@ export const USAGE = [
   "  director start|stop <project>            start the director in the running VM, or stop it cleanly (asked to wrap up first)",
   "  director stop <project> --at <time>      schedule that clean stop in the VM (a systemd calendar time); --cancel removes it",
   "  ui [--port <n>]                          the interface on http://127.8.7.38:<n> (default 8738): every project's state",
-  "  pr <project> <branch>                    a branch of the mailbox to GitHub, then its PR (needs workspaces.root)",
+  "  pr <project> <branch>...                 branches of the mailbox to GitHub, then their PRs, after one approval (needs workspaces.root)",
   "  pr <project> --sync                      GitHub's main into the checkout, then into the mailbox (after a merge)",
   "",
   "Each command runs the scripts in ops/ in order, printing each one; run it again after fixing a stop.",
@@ -32,7 +32,7 @@ const COMMANDS = {
   // UI-R1: the interface; it changes nothing by itself (its actions have their own dry run, UI-Q6).
   ui: { port: true, noDryRun: true },
   // PRM-R1: a branch of the mailbox to GitHub, then its PR.
-  pr: { target: "a project name", branch: "a branch (<type>/<slug>)", sync: true },
+  pr: { target: "a project name", branch: "a branch (<type>/<slug>)", branches: true, sync: true },
 };
 
 // UI-R1: the port of nbs ui, the default when absent; undefined when not a port number.
@@ -69,7 +69,9 @@ export const parseCommandLine = (args) => {
   const [target, ...afterTarget] = spec.target ? rest : [undefined, ...rest];
   const syncing = Boolean(values.sync);
   if (syncing && !spec.sync) return { ok: false, error: `--sync is only for nbs pr` };
-  const [branch, ...extra] = spec.branch && !syncing ? afterTarget : [undefined, ...afterTarget];
+  // PRM-D15: nbs pr takes one branch or a batch of them.
+  const [branch, ...afterBranch] = spec.branch && !syncing ? afterTarget : [undefined, ...afterTarget];
+  const extra = spec.branches && !syncing ? [] : afterBranch;
   const named = [command, action].filter(Boolean).join(" ");
   if (spec.target && !target) return { ok: false, error: `nbs ${named} expects ${spec.target}` };
   if (syncing && extra.length) return { ok: false, error: `nbs pr <project> --sync takes no branch (--sync brings main in)` };
@@ -92,6 +94,7 @@ export const parseCommandLine = (args) => {
     ...(action ? { action } : {}),
     ...(target ? { target } : {}),
     ...(branch ? { branch } : {}),
+    ...(spec.branches && branch ? { branches: [branch, ...afterBranch] } : {}),
     ...(spec.sync ? { sync: syncing } : {}),
     ...(port ? { port } : {}),
     host: values.host,
