@@ -151,7 +151,7 @@ test("LAY-R8, LAY-Q6, LAY-S5b: stops before any step: the key naming another poo
   const cases = [
     [{ ...config, libvirtPool: "tank" }, quietPool, /the host file names the pool tank \(libvirt\.pool\), not --from-pool scald: check --from-pool/],
     [keyGone, { ...quiet, fromPool: "nbs" }, /--from-pool nbs is the instance pool itself/],
-    [config, { ...quiet, fromPool: "../x" }, /--from-pool \.\.\/x: a pool name is letters, digits and dashes/],
+    [config, { ...quiet, fromPool: "../x" }, /--from-pool \.\.\/x: not a pool name/],
     [keyGone, { ...quietPool, poolLock: { what: "prune", pid: 4242, started: "2026-12-08T08:00:00Z" } }, /pool scald is locked by prune \(pid 4242/],
     [keyGone, { ...quietPool, poolLock: "unknown" }, /pool scald's lock can't be read/],
     // Review of the LAY-S5b tests, B1: a running VM's stop gives a command that works in each state.

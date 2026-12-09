@@ -260,13 +260,14 @@ test("Review of LAY-S5b, R-S4: the drop step, as you, lists the old pool through
   mkdirSync(hosts, { recursive: true });
   const path = join(hosts, "box.json");
   writeFileSync(path, `{\n  "layout": "split",\n  "libvirt": {\n    "pool": "scald"\n  }\n}\n`);
-  chmodSync(old, 0o711);
+  // 311: the owner (this test's user) can pass through but not list it, as a 711 folder of root's is to you.
+  chmodSync(old, 0o311);
   try {
     const before = planDropPoolKey(config, observeDropPoolKey(config, "scald", path, { virsh })) as Plan;
     assert.match(before.stops.join("\n"), /the VM files haven't all moved \(.*nbs-shop\.qcow2/);
     chmodSync(old, 0o755);
     await apply(planVmFilesMove(config, observeVmFilesMove(config, "scald", { virsh, accounts: AS_ROOT })) as Plan, virsh);
-    chmodSync(old, 0o711);
+    chmodSync(old, 0o311);
     const afterMove = planDropPoolKey(config, observeDropPoolKey(config, "scald", path, { virsh })) as Plan;
     assert.deepEqual(afterMove.stops, []);
     assert.equal(afterMove.actions.length, 1);
@@ -280,9 +281,10 @@ test("Review of LAY-S5b, R-S4: the drop step, as you, lists the old pool through
 
 test("Review of LAY-S5b (C): a dry run as you that can't read the old pool's folder: a stop that says so, never a crash", { skip: (!qemuImg && "qemu-img is not installed") || (!asUser && "as root, a folder's mode doesn't keep you out") }, async () => {
   const { old, config } = oldPool("dry-unreadable");
+  const { virsh } = libvirt(old);
   chmodSync(old, 0o311);
   try {
-    const result = await moveVmFiles(config, "scald", { virsh: libvirt(old).virsh, dryRun: true, now: new Date(), accounts: AS_ROOT });
+    const result = await moveVmFiles(config, "scald", { virsh, dryRun: true, now: new Date(), accounts: AS_ROOT });
     assert.equal(result.ok, false);
     assert.match(result.plan?.stops.join("\n") ?? "", /can't be read as you .*run it through sudo/);
   } finally {
