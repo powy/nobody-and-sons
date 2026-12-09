@@ -156,3 +156,74 @@ test("LAY-R2 (ADR-0014): with layout split, the factory's own state is in exchan
     toReview: "/srv/nobody-and-sons/exchange/state/index/to-review.md",
   });
 });
+
+// LAY-R6, slice LAY-S4: the user's run logs and state, in nbs-instance/state/ with the split layout; where they were without.
+const runLogsConfig = { root: "/srv/nbs", libvirtPool: "scald" };
+const runLogsSplit = { root: "/home/me/work", libvirtPool: "nbs", layout: "split" };
+
+test("LAY-R6: with layout split, the user's run logs and state are in nbs-instance/state/, outside data/", () => {
+  for (const env of [{}, { XDG_STATE_HOME: "/x/state" }, { XDG_STATE_HOME: "rel" }]) {
+    const paths = layout.userStatePaths(runLogsSplit, env, "/home/me");
+    assert.deepEqual(paths, {
+      state: "/home/me/work/nbs-instance/state",
+      uiRuns: "/home/me/work/nbs-instance/state/ui-runs",
+      provisionLogs: "/home/me/work/nbs-instance/state/provision-vm",
+      prune: "/home/me/work/nbs-instance/state/prune",
+      meetings: "/home/me/work/nbs-instance/state/meetings",
+    });
+    for (const path of Object.values(paths)) {
+      assert.ok(path.startsWith(`${instanceFolder(runLogsSplit)}/state`), path);
+      assert.ok(!path.startsWith(`${instanceFolder(runLogsSplit)}/data`), `${path}: never in data/, a Git repo`);
+    }
+  }
+});
+
+test("LAY-R6: without layout split, each stays where it was (each its own rule, as before)", () => {
+  assert.deepEqual(layout.userStatePaths(runLogsConfig, {}, "/home/me"), {
+    state: "/home/me/.local/state/nbs",
+    uiRuns: "/home/me/.local/state/nbs/ui-runs",
+    provisionLogs: "/home/me/.local/state/nbs/provision-vm",
+    prune: "/home/me/.local/state/nbs/prune",
+    meetings: "/home/me/.local/state/nbs/meetings",
+  });
+  const xdg = layout.userStatePaths(runLogsConfig, { XDG_STATE_HOME: "/x/state" }, "/home/me");
+  assert.equal(xdg.uiRuns, "/x/state/nbs/ui-runs");
+  assert.equal(xdg.provisionLogs, "/x/state/nbs/provision-vm");
+  assert.equal(xdg.prune, "/x/state/nbs/prune");
+  // The meeting reports never read XDG_STATE_HOME (PRM-Q5, as built): unchanged.
+  assert.equal(xdg.meetings, "/home/me/.local/state/nbs/meetings");
+  // provision-vm took a relative XDG_STATE_HOME as is; the others ignore it (as built).
+  const relative = layout.userStatePaths(runLogsConfig, { XDG_STATE_HOME: "rel" }, "/home/me");
+  assert.equal(relative.provisionLogs, "rel/nbs/provision-vm");
+  assert.equal(relative.uiRuns, "/home/me/.local/state/nbs/ui-runs");
+  assert.equal(relative.prune, "/home/me/.local/state/nbs/prune");
+});
+
+test("LAY-R6: every writer and reader of the user's run logs takes its folder from userStatePaths, never builds it", () => {
+  const ops = fileURLToPath(new URL("..", import.meta.url));
+  // Each file, the keys it uses.
+  const users = { "nbs.mjs": ["meetings"], "provision-vm.mjs": ["provisionLogs"], "prune.mjs": ["uiRuns", "prune"], "lib/ui-server.mjs": ["uiRuns", "prune"] };
+  for (const [name, keys] of Object.entries(users)) {
+    const source = readFileSync(join(ops, name), "utf8");
+    assert.match(source, /userStatePaths\(/, `${name} asks userStatePaths`);
+    // Review of LAY-S4: the key read off userStatePaths(...) itself (its arguments may call homedir()), not any .prune.
+    for (const key of keys) assert.match(source, new RegExp(`userStatePaths\\((?:[^()]|\\([^()]*\\))*\\)\\.${key}\\b`), `${name} uses userStatePaths(...).${key}`);
+    assert.doesNotMatch(source, /\.local\/state|"\.local", "state"|XDG_STATE_HOME|\brunsDir\(|\bstateFolder\(/, `${name} builds no state path itself`);
+    if (keys.includes("prune")) assert.doesNotMatch(source, /"nbs", "prune"|\bwriteReport\(/, `${name}: the prune folder from userStatePaths, written by writeReportIn`);
+  }
+});
+
+test("LAY-R6, LAY-R4 (review of LAY-S4): each writer of the user's state asks userStateRefusal before it writes; provision-vm after its dry run", () => {
+  const ops = fileURLToPath(new URL("..", import.meta.url));
+  const source = (name) => readFileSync(join(ops, name), "utf8");
+  // provision-vm: a real run needs libvirt and a VM to get that far, so its order is read from the source.
+  const provision = source("provision-vm.mjs");
+  const dryReturn = provision.indexOf("if (commandLine.dryRun) return 0;");
+  const asked = provision.indexOf("userStateRefusal(loaded.config)");
+  const written = provision.indexOf("mkdirSync(dirname(logFile)");
+  assert.ok(dryReturn > 0 && asked > dryReturn && written > asked, "provision-vm: dry run, then the refusal, then the log");
+  // nbs ui: the run file's folder is made only once the refusal is asked.
+  const ui = source("lib/ui-server.mjs");
+  const run = ui.slice(ui.indexOf("const run = async"));
+  assert.ok(run.indexOf("userStateRefusal(server.config)") > 0 && run.indexOf("userStateRefusal(server.config)") < run.indexOf("mkdirSync(server.runs"), "nbs ui: refused before its run file");
+});
