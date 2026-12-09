@@ -22,7 +22,16 @@ const ACTIONS = {
   "project-update": { words: ["project", "update"], target: "project", real: "terminal" },
   "factory-update": { words: ["factory", "update"], target: "none", real: "terminal" },
   "project-init": { words: ["project", "init"], target: "address", real: "terminal" },
+  // PRN-R9: prune is its own script (ops/prune.mjs, its CLI the contract): no nbs subcommand; no root step.
+  // replans: its real run works out its plan again, under the pool's lock (PRN-R3): the dry run is not a promise.
+  prune: { words: [], target: "none", real: "page", script: "prune", replans: true },
 };
+
+// What a run is called on the page and in its file: the script's command, then its words.
+const labelWords = (script, command) => (script === "nbs" ? ["nbs", ...command] : [script, ...command]);
+
+/** UI-R7, PRN-D15: what a real run is called: on its button, its page and its file. */
+export const realLabel = (action) => labelWords(action.script ?? "nbs", action.command).join(" ");
 
 /** UI-R7: how long a real run stays available after its dry run. */
 export const REAL_TOKEN_MINUTES = 10;
@@ -59,12 +68,14 @@ export const uiAction = (request, context) => {
   const resolved = resolveTarget(spec.target, request.target, context.projects);
   if (resolved.error) return { ok: false, error: resolved.error };
   const command = [...spec.words, ...resolved.words];
+  const script = spec.script ?? "nbs";
   return {
     ok: true,
     action: request.action,
+    script,
     command,
     args: [...command, "--dry-run", "--host", context.hostName],
-    label: ["nbs", ...command, "--dry-run"].join(" "),
+    label: [...labelWords(script, command), "--dry-run"].join(" "),
     fileTarget: resolved.fileTarget,
     projectName: resolved.projectName,
     hostName: context.hostName,
@@ -79,7 +90,9 @@ export const uiAction = (request, context) => {
  */
 export const realOffer = (action, result) => {
   if (!action.dryRun || result.status !== 0) return { kind: "none" };
-  return { kind: ACTIONS[action.action].real === "page" ? "real" : "terminal" };
+  const spec = ACTIONS[action.action];
+  if (spec.real !== "page") return { kind: "terminal" };
+  return spec.replans ? { kind: "real", replans: true } : { kind: "real" };
 };
 
 /**
@@ -107,7 +120,7 @@ export const redeemRealToken = (pending, token, { now, hostName }) => {
   return {
     ok: true,
     pending: rest,
-    action: { ...action, args: [...action.command, "--host", hostName], label: ["nbs", ...action.command].join(" "), dryRun: false },
+    action: { ...action, args: [...action.command, "--host", hostName], label: realLabel(action), dryRun: false },
   };
 };
 
@@ -153,7 +166,9 @@ export const runPageStart = ({ label }) => `${pageHead(`nbs: ${label}`)}<p><a hr
 const offerHtml = (offer) => {
   if (offer.kind === "real") {
     return [
-      `<p>The plan above is what a real run does now. Real run, available ${REAL_TOKEN_MINUTES} minutes, once:</p>`,
+      offer.replans
+        ? `<p>A real run works out its plan again under the pool's lock, by the same keep rules: it may differ from the plan above if a build or another prune ran since. Real run, available ${REAL_TOKEN_MINUTES} minutes, once:</p>`
+        : `<p>The plan above is what a real run does now. Real run, available ${REAL_TOKEN_MINUTES} minutes, once:</p>`,
       '<form method="post" action="/run">',
       `<input type="hidden" name="token" value="${escapeHtml(offer.formToken)}">`,
       `<input type="hidden" name="real" value="${escapeHtml(offer.realToken)}">`,
@@ -182,15 +197,16 @@ export const runOutcome = ({ status, signal, timedOut, error }) => {
 /**
  * UI-R5: the end of the run page: how the run ended, what the page or the file missed, and the way back.
  * @param {{status: number|null, signal?: string|null, timedOut?: boolean, error?: string, fileError?: string, pageSkipped?: boolean}} result
+ * @param {string} script the command that ran: nbs, or prune (PRN-D15)
  */
-export const runPageEnd = (result, offer = { kind: "none" }) => {
+export const runPageEnd = (result, offer = { kind: "none" }, script = "nbs") => {
   const notes = [
     ...(result.pageSkipped ? ["Part of the output was not shown here (the browser was reading slowly): the run file has all of it."] : []),
     ...(result.fileError ? [`The output was not kept in a run file: ${result.fileError}.`] : []),
   ];
   return [
     "</pre>",
-    `<p><strong>nbs ${escapeHtml(runOutcome(result))}.</strong> ${result.status === 0 ? "" : "Read the reason above. "}<a href="/">Back to the projects</a></p>`,
+    `<p><strong>${escapeHtml(script)} ${escapeHtml(runOutcome(result))}.</strong> ${result.status === 0 ? "" : "Read the reason above. "}<a href="/">Back to the projects</a></p>`,
     ...notes.map((note) => `<p class="problem">${escapeHtml(note)}</p>`),
     ...offerHtml(offer),
     "</body></html>",

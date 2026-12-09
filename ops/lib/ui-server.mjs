@@ -3,13 +3,15 @@
 // never as root; listens on its own loopback address only (UI-R1, UI-D7).
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createWriteStream, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir } from "node:os";
 import { finished } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
-import { quietly } from "./host.mjs";
-import { NODE_BIN, workspacePaths } from "./layout.mjs";
+import { join } from "node:path";
+import { quietly, readPlainFile } from "./host.mjs";
+import { factoryPaths, NODE_BIN, workspacePaths } from "./layout.mjs";
+import { stateFolder } from "./prune-plan.mjs";
 import { observeBaseImage, observeDomain } from "./nbs-vm.mjs";
 import { parseMemAvailableKiB } from "./nbs-vm-plan.mjs";
 import {
@@ -19,6 +21,7 @@ import {
   admitRun,
   checkPost,
   issueRealToken,
+  realLabel,
   realOffer,
   RUNNING_MARKER,
   runningFromMarker,
@@ -42,6 +45,8 @@ import {
   hostAllowed,
   parseBareBranches,
   refusalPage,
+  parseDisksRecord,
+  parseLastPrune,
   renderHome,
   requestPath,
   securityHeaderLines,
@@ -58,6 +63,19 @@ const readBareBranches = (bareRepo) => {
 };
 
 const NBS = fileURLToPath(new URL("../nbs.mjs", import.meta.url));
+const PRUNE = fileURLToPath(new URL("../prune.mjs", import.meta.url));
+
+/** PRN-R9: the records the home page reads are small; anything larger is not one of them. */
+const RECORD_MAX = 1024 * 1024;
+
+// PRN-R9: a record: null when there is none yet, else its parsed content or why it can't be read.
+const readRecord = (path, parse) => {
+  const text = readPlainFile(path, RECORD_MAX);
+  // Only a missing file is "not yet": a link, a FIFO or a folder in its place is a problem to see (S6 review).
+  if (text === null) return quietly(() => lstatSync(path), null) === null ? null : { error: `${path} is not a regular file` };
+  if (text === undefined) return { error: `${path} can't be read (access, or over 1 MiB)` };
+  return parse(text);
+};
 const REPO_DIR = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/, "");
 
 // UI-D10: this boot's identity, and a process's start time (field 22 of /proc/<pid>/stat, after the command name,
@@ -152,8 +170,7 @@ const offerFor = (server, action, result) => {
   if (offer.kind === "real") {
     const issued = issueRealToken(server.pending, action, { now: Date.now(), token: randomBytes(24).toString("base64url") });
     server.pending = issued.pending;
-    const label = ["nbs", ...action.command].join(" ");
-    return { kind: "real", label, realToken: issued.token, formToken: server.formToken };
+    return { ...offer, label: realLabel(action), realToken: issued.token, formToken: server.formToken };
   }
   if (offer.kind === "terminal") {
     const where = { repoDir: REPO_DIR, userNode: process.execPath, factoryNode: existsSync(NODE_BIN) ? NODE_BIN : null, hostName: server.config.hostName };
@@ -179,6 +196,10 @@ const readFacts = (config) => {
       ...observeDomain(vmName(project.name)),
       ...readBareBranches(workspacePaths(config, project.name).mailbox),
     })),
+    // PRN-R9: the hourly service's disks record (in its index: the user is in group factory) and prune's last report.
+    disks: readRecord(join(factoryPaths(config).index, "disks.json"), parseDisksRecord),
+    lastPrune: readRecord(join(stateFolder(process.env, homedir()), "nbs", "prune", "last.json"), parseLastPrune),
+    now: new Date(),
   };
 };
 
@@ -304,7 +325,7 @@ const run = async (server, action, response) => {
     // The command starts (and its marker is written, UI-D10) before the page's headers go out; its output comes later.
     const ended = runChild({
       command: process.execPath,
-      args: [server.nbsScript, ...action.args],
+      args: [action.script === "prune" ? server.pruneScript : server.nbsScript, ...action.args],
       timeoutMs: RUN_TIMEOUT_MINUTES * 60 * 1000,
       onStart: (stop, pgid) => {
         server.running.stop = stop;
@@ -319,14 +340,14 @@ const run = async (server, action, response) => {
     response.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "text/html; charset=utf-8" });
     page.write(runPageStart(action));
     const result = await ended;
-    file.end(`\nnbs ${runOutcome(result)}.\n`);
+    file.end(`\n${action.script ?? "nbs"} ${runOutcome(result)}.\n`);
     // The file is complete before the page says the run ended.
     await finished(file).catch(() => {});
     // UI-F19: the end goes out whatever the browser's pace: it is small, and holds the exit status.
     const offer = offerFor(server, action, result);
     // Nothing runs any more once the page says so.
     releaseRun(server);
-    if (!response.destroyed) response.end(runPageEnd({ ...result, ...(fileError ? { fileError } : {}), pageSkipped: page.skipped() }, offer));
+    if (!response.destroyed) response.end(runPageEnd({ ...result, ...(fileError ? { fileError } : {}), pageSkipped: page.skipped() }, offer, action.script ?? "nbs"));
   } finally {
     releaseRun(server);
     server.afterRun?.();
@@ -404,7 +425,7 @@ const answerClientError = (error, socket) => {
  *   handleSignals?: boolean, onReady?: (server: import("node:http").Server) => void}} options the last four for tests:
  *   another script in place of ops/nbs.mjs, another runs folder, no signal handlers, the server once listening
  */
-export const serveUi = (config, { port, say, complain, nbsScript = NBS, runs, handleSignals = true, onReady }) =>
+export const serveUi = (config, { port, say, complain, nbsScript = NBS, pruneScript = PRUNE, runs, handleSignals = true, onReady }) =>
   new Promise((resolve) => {
     // UI-R6, UI-R9, UI-R10: the server's state: its secrets, the folder of its run files, the command running.
     const state = {
@@ -415,6 +436,7 @@ export const serveUi = (config, { port, say, complain, nbsScript = NBS, runs, ha
       formToken: randomBytes(24).toString("base64url"),
       runs: runs ?? runsDir(process.env, homedir()),
       nbsScript,
+      pruneScript,
       bootId: readBootId(),
       running: null,
       afterRun: null,

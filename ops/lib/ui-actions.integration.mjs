@@ -1,7 +1,8 @@
 // Integration test of nbs ui's actions (spec docs/specs/UI-review-interface.md, UI-S2, UI-S3): starts the real server as a
 // child process on a free port of its loopback address, with its run files in a scratch folder (XDG_STATE_HOME).
-// Prerequisite: node on the PATH. Reads config/hosts/nbs-nobody-and-sons.json (read only); the only command run is
-// `nbs start sample --dry-run`, which changes nothing (libvirt unreachable or no VM: it stops with the reason, so
+// Prerequisite: node on the PATH. Reads config/hosts/nbs-nobody-and-sons.json (read only); the commands run are
+// `prune --dry-run` (PRN-R9: reads libvirt and the pool, writes its report in the scratch state folder) and
+// `nbs start sample --dry-run`, which change nothing (libvirt unreachable or no VM: it stops with the reason, so
 // it doesn't end with exit 0, and no real run is offered: the tests rely on that). On a machine that has an nbs-sample
 // VM (a test host leaves one, shut off), the dry run succeeds: the test that needs it to fail skips, saying so. The path dry run → form →
 // real run is not exercised here (no VM); see the slice's report.
@@ -280,4 +281,18 @@ test("UI-D10: a command left running by a killed server blocks new runs (409) un
   const accepted = await post();
   assert.equal(accepted.status, 200);
   assert.equal(existsSync(join(state, "nbs", "ui-runs", "running.json")), false);
+});
+
+test("PRN-R9: prune's dry run from the page runs ops/prune.mjs, keeps its run file, and the home page then shows it as the last prune", { timeout: 120000 }, async () => {
+  const { port, cookie, token } = await login();
+  const page = await call(port, { method: "POST", path: "/run", cookie, body: `action=prune&token=${token}`, headers: { origin: `http://${ADDRESS}:${port}`, "sec-fetch-site": "same-origin" } });
+  assert.equal(page.status, 200);
+  assert.match(page.body, /prune --dry-run/);
+  assert.match(page.body, /exit(ed with)? \d/);
+  assert.ok(runsKept().some((name) => name.includes("_prune_dry-run")), runsKept().join(", "));
+  // prune's own report, in the same state folder (PRN-R7), read back by the page (PRN-R9).
+  assert.ok(existsSync(join(state, "nbs", "prune", "last.json")), page.body.slice(-2000));
+  const after = await call(port, { cookie });
+  assert.match(after.body, /<h2>Disks<\/h2>/);
+  assert.match(after.body, /Last prune: [^<]*dry run/);
 });
