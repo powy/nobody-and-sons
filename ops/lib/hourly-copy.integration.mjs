@@ -343,23 +343,22 @@ test("HRLY-R7: after the copy, the VM's usage report is written whole as usage.j
   }
 });
 
-test("WS-R5, WS-S3b: with the setting, the copy lands in the workspace's development-logs, and paths.root is never touched", async () => {
-  const workspaces = join(scratch, "home", "work");
-  execFileSync("git", ["init", "--quiet", "--bare", join(workspaces, "shop-ws", "development-buffer.git")]);
+test("WS-R5, LAY-R2: with the split layout, the copy lands in exchange/<project>/logs, never in the old layout's archive", async () => {
+  const splitRoot = join(scratch, "home", "work");
+  execFileSync("git", ["init", "--quiet", "--bare", join(splitRoot, "exchange", "shop", "mailbox.git")]);
   const state = join(scratch, "factory-state");
   mkdirSync(join(state, "index"), { recursive: true });
   const factory = { state, hourlyLock: join(state, "hourly.lock"), index: join(state, "index"), toReview: join(state, "index", "to-review.md") };
-  const noRoot = join(scratch, "no-root");
-  const moved = { ...config, root: noRoot, workspacesRoot: workspaces, libvirtPool: "nbs", projects: [{ name: "shop" }] };
+  const moved = { ...config, root: splitRoot, layout: "split", libvirtPool: "nbs", projects: [{ name: "shop" }] };
   // An earlier test removed progress.md from the VM: a director file of this test.
   write(join(vmHome, "director/shop/workspaces.md"), "in the workspace\n");
   lines.length = 0;
   const status = await runPass(moved, { dryRun: false, say, keysDir, factory, now: new Date("2026-12-06T05:00:00Z") });
   assert.equal(status, 0, lines.join("\n"));
-  const logs = join(workspaces, "shop-ws", "development-logs");
+  const logs = join(splitRoot, "exchange", "shop", "logs");
   // The VM file as the earlier tests left it.
   assert.match(readFileSync(join(logs, "vm-logs/agent-workflow/shop/2026-12-06_main.md"), "utf8"), /^first line\n/);
   assert.equal(readFileSync(join(logs, "state/workspaces.md"), "utf8"), "in the workspace\n");
-  assert.equal(existsSync(noRoot), false, "nothing under paths.root");
+  assert.deepEqual(readdirSync(splitRoot), ["exchange"], "nothing in the old layout's places (archive/, index/)");
   assert.ok(existsSync(factory.toReview));
 });

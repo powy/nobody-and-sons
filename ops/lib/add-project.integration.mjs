@@ -65,7 +65,7 @@ test("HOST-R8: git init --shared=0640 gives the mode add-project expects (2750)"
 });
 
 test("WS-S2b: git init --bare in an empty folder root made (the workspace's mailbox) keeps 2750", () => {
-  const made = join(scratch, "shop-ws", "development-buffer.git");
+  const made = join(scratch, "exchange", "shop", "mailbox.git");
   mkdirSync(made, { recursive: true, mode: 0o2750 });
   execFileSync("chmod", ["2750", made]);
   execFileSync("git", ["init", "--quiet", "--bare", "--shared=0640", "--initial-branch=main", made], { env });

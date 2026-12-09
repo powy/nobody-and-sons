@@ -766,9 +766,10 @@ test("AGC-R8: whenever the kit step runs, a note says Codex skips its hooks unti
   assert.doesNotMatch(planProvisionVm(config, facts).notes.join("\n"), /Codex in nbs-shop/);
 });
 
-// ---- WS-R7, WS-R10, WS-S3a: with workspaces.root, the VM's origin is its mailbox ----
-const moved = { ...config, workspacesRoot: "/home/me/work" };
-const newUrl = "nbs-host:/home/me/work/shop-ws/development-buffer.git";
+// ---- WS-R7, WS-R10, WS-S3a: with layout split, the VM's origin is its mailbox ----
+// LAY-S1: the old layout under the same root (LAY-S5 adds --from).
+const moved = { ...config, layout: "split" };
+const newUrl = "nbs-host:/srv/nbs/exchange/shop/mailbox.git";
 
 test("WS-R7, WS-S3a: with the setting, the clone comes from the mailbox", () => {
   const plan = planProvisionVm(moved, facts);
@@ -809,7 +810,7 @@ test("WS-R10, WS-S3a: the origin's change is described in the printed plan with 
   const plan = planProvisionVm(moved, { ...facts, probe: { ...freshVm, repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "ssh-ed25519 AAAAC3NzaHostKey", kit: true } });
   const text = describeAction(plan.actions.find((action) => action.type === "setOrigin"));
   assert.match(text, /nbs-host:\/srv\/nbs\/shop\.git/);
-  assert.match(text, /development-buffer\.git/);
+  assert.match(text, /exchange\/shop\/mailbox\.git/);
 });
 
 test("WS-D13: with the setting, the VM's known_hosts is in the instance pool: the pool's error stops provision-vm, as without", () => {

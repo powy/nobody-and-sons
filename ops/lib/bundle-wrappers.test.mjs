@@ -6,16 +6,16 @@ import { describeAction } from "./plan.mjs";
 import { BUNDLE_SUDOERS, WRAPPERS, parseWrapperArgs, planBundleWrappers, sudoersContent, sudoersMainNotes, wrapperContent } from "./bundle-wrappers.mjs";
 
 // PRM-S0, ADR-0015: the host side of the bundles: the paths, the two root-owned wrappers, their sudoers rule, the drops.
-const config = { hostName: "box", root: "/srv/nbs", workspacesRoot: "/home/me/work", libvirtPool: "scald", projects: [{ name: "shop" }, { name: "blog" }] };
-const oldLayout = { ...config, workspacesRoot: undefined };
+const config = { hostName: "box", root: "/home/me/work", layout: "split", libvirtPool: "scald", projects: [{ name: "shop" }, { name: "blog" }] };
+const oldLayout = { ...config, layout: undefined };
 
 test("ADR-0015: the workspace names the two drop folders, their bundles and the staging repo; the old layout has none", () => {
   const paths = workspacePaths(config, "shop");
-  assert.equal(paths.userDrop, "/home/me/work/shop-ws/drop");
-  assert.equal(paths.mainBundle, "/home/me/work/shop-ws/drop/main.bundle");
-  assert.equal(paths.factoryDrop, "/home/me/work/shop-ws/development-buffer-drop");
-  assert.equal(paths.branchesBundle, "/home/me/work/shop-ws/development-buffer-drop/branches.bundle");
-  assert.equal(paths.staging, "/home/me/work/shop-ws/staging.git");
+  assert.equal(paths.userDrop, "/home/me/work/exchange/shop/to-vm");
+  assert.equal(paths.mainBundle, "/home/me/work/exchange/shop/to-vm/main.bundle");
+  assert.equal(paths.factoryDrop, "/home/me/work/exchange/shop/from-vm");
+  assert.equal(paths.branchesBundle, "/home/me/work/exchange/shop/from-vm/branches.bundle");
+  assert.equal(paths.staging, "/home/me/work/projects/shop-ws/staging.git");
   const old = workspacePaths(oldLayout, "shop");
   for (const key of ["userDrop", "mainBundle", "factoryDrop", "branchesBundle", "staging"]) assert.equal(old[key], undefined, key);
 });
