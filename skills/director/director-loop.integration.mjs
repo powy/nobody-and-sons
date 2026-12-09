@@ -585,6 +585,31 @@ test("REV-R2, REV-R3: a pushed task leaves its review document in reviews/<id>.m
   assert.ok(!folderLog(home).split("\n").some((line) => line.startsWith("outside:")), folderLog(home));
 });
 
+test("REV-R2 (review): records that can't be written never undo the push: the task is done, the error kept in its state, the loop goes on", () => {
+  const home = makeHome("review-copy-blocked", { roadmap: "- a: First\n- b: Second\n" });
+  // A file where the reviews folder goes.
+  writeFileSync(join(folder(home), "reviews"), "not a folder\n");
+  step(home);
+  const task = settle(home, "a");
+  assert.equal(task.state, "done");
+  assert.equal(task.tip, git(join(home, "mailbox.git"), "rev-parse", "feat/a"));
+  assert.match(task.recordError, /not written/);
+  step(home);
+  assert.ok(["running", "done"].includes(taskState(home, "b").state), "the next item goes on");
+});
+
+test("DIR-R12, REV-R2: files under reviews/ and checks/ are the loop's own: never committed as changes from outside; no temporary file is ever committed", () => {
+  const home = makeHome("review-own", { roadmap: "- stop: hold\n" });
+  mkdirSync(join(folder(home), "checks", "feat"), { recursive: true });
+  mkdirSync(join(folder(home), "reviews"), { recursive: true });
+  writeFileSync(join(folder(home), "checks", "feat", "x.json"), "{}\n");
+  writeFileSync(join(folder(home), "reviews", "x.md"), "x\n");
+  writeFileSync(join(folder(home), ".nbs-write-1.tmp"), "left by a crash\n");
+  step(home);
+  assert.ok(!folderLog(home).split("\n").some((line) => line.startsWith("outside:")), folderLog(home));
+  assert.equal(git(folder(home), "ls-files", ".nbs-write-1.tmp"), "");
+});
+
 test("REV-R3: with no check command, the record says kind none", () => {
   const home = makeHome("review-copy-none", { roadmap: "- a: First\n" });
   step(home);
