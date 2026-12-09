@@ -267,6 +267,9 @@ step("WS-R10, WS-D5: provision-vm sets the VM's origin to the mailbox (shown in 
   await waitFor(`${vm} address`, () => domainAddress(vm) !== null, 5);
   testVm = { address: domainAddress(vm), knownHosts: vmPaths(pool, project.name).knownHosts };
   await waitFor(`${vm} SSH`, () => inTestVm("true").status === 0, 5);
+  // The test VM outlives a run: a run before this one may have moved its origin already. Its clone starts on the old
+  // root's URL, as on a host still in the old layout (test-host run of the LAY-S5a review).
+  assertRan(inTestVm(`git -C ~/${project.name} remote set-url origin ${cloneUrl(old.root, project.name)}`), "the VM's origin on the old root");
   const result = fromCheckout("provision-vm", project.name);
   assertRan(result, "provision-vm");
   // The plan describes the step (describeAction), naming both URLs; the log shows the command itself.
