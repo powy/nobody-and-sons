@@ -155,3 +155,58 @@ test("LAY-R2 (ADR-0014): with layout split, the factory's own state is in exchan
     toReview: "/srv/nobody-and-sons/exchange/state/index/to-review.md",
   });
 });
+
+// LAY-R6, slice LAY-S4: the user's run logs and state, in nbs-instance/state/ with the split layout; where they were without.
+const runLogsConfig = { root: "/srv/nbs", libvirtPool: "scald" };
+const runLogsSplit = { root: "/home/me/work", libvirtPool: "nbs", layout: "split" };
+
+test("LAY-R6: with layout split, the user's run logs and state are in nbs-instance/state/, outside data/", () => {
+  for (const env of [{}, { XDG_STATE_HOME: "/x/state" }, { XDG_STATE_HOME: "rel" }]) {
+    const paths = layout.userStatePaths(runLogsSplit, env, "/home/me");
+    assert.deepEqual(paths, {
+      state: "/home/me/work/nbs-instance/state",
+      uiRuns: "/home/me/work/nbs-instance/state/ui-runs",
+      provisionLogs: "/home/me/work/nbs-instance/state/provision-vm",
+      prune: "/home/me/work/nbs-instance/state/prune",
+      meetings: "/home/me/work/nbs-instance/state/meetings",
+    });
+    for (const path of Object.values(paths)) {
+      assert.ok(path.startsWith(`${instanceFolder(runLogsSplit)}/state`), path);
+      assert.ok(!path.startsWith(`${instanceFolder(runLogsSplit)}/data`), `${path}: never in data/, a Git repo`);
+    }
+  }
+});
+
+test("LAY-R6: without layout split, each stays where it was (each its own rule, as before)", () => {
+  assert.deepEqual(layout.userStatePaths(runLogsConfig, {}, "/home/me"), {
+    state: "/home/me/.local/state/nbs",
+    uiRuns: "/home/me/.local/state/nbs/ui-runs",
+    provisionLogs: "/home/me/.local/state/nbs/provision-vm",
+    prune: "/home/me/.local/state/nbs/prune",
+    meetings: "/home/me/.local/state/nbs/meetings",
+  });
+  const xdg = layout.userStatePaths(runLogsConfig, { XDG_STATE_HOME: "/x/state" }, "/home/me");
+  assert.equal(xdg.uiRuns, "/x/state/nbs/ui-runs");
+  assert.equal(xdg.provisionLogs, "/x/state/nbs/provision-vm");
+  assert.equal(xdg.prune, "/x/state/nbs/prune");
+  // The meeting reports never read XDG_STATE_HOME (PRM-Q5, as built): unchanged.
+  assert.equal(xdg.meetings, "/home/me/.local/state/nbs/meetings");
+  // provision-vm took a relative XDG_STATE_HOME as is; the others ignore it (as built).
+  const relative = layout.userStatePaths(runLogsConfig, { XDG_STATE_HOME: "rel" }, "/home/me");
+  assert.equal(relative.provisionLogs, "rel/nbs/provision-vm");
+  assert.equal(relative.uiRuns, "/home/me/.local/state/nbs/ui-runs");
+  assert.equal(relative.prune, "/home/me/.local/state/nbs/prune");
+});
+
+test("LAY-R6: every writer and reader of the user's run logs takes its folder from userStatePaths, never builds it", () => {
+  const ops = fileURLToPath(new URL("..", import.meta.url));
+  // Each file, the keys it uses.
+  const users = { "nbs.mjs": ["meetings"], "provision-vm.mjs": ["provisionLogs"], "prune.mjs": ["uiRuns", "prune"], "lib/ui-server.mjs": ["uiRuns", "prune"] };
+  for (const [name, keys] of Object.entries(users)) {
+    const source = readFileSync(join(ops, name), "utf8");
+    assert.match(source, /userStatePaths\(/, `${name} asks userStatePaths`);
+    for (const key of keys) assert.match(source, new RegExp(`\\.${key}\\b`), `${name} uses .${key}`);
+    assert.doesNotMatch(source, /\.local\/state|"\.local", "state"|XDG_STATE_HOME|\brunsDir\(|\bstateFolder\(/, `${name} builds no state path itself`);
+    if (keys.includes("prune")) assert.doesNotMatch(source, /"nbs", "prune"|\bwriteReport\(/, `${name}: the prune folder from userStatePaths, written by writeReportIn`);
+  }
+});
