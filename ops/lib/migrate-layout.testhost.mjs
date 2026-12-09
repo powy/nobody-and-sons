@@ -1,13 +1,16 @@
-// Test-host run of the workspaces migration (spec docs/specs/WS-workspaces.md, WS-R11, WS-S5e, WS-D15): the host copy,
-// built in the old layout by host-copy.testhost.mjs, is moved by migrate-workspaces as a user would run it, from a
-// scratch checkout whose host file sets workspaces.root. The workspaces root is a tmpfs mount, another filesystem than
-// paths.root, so every move is a real copy, its checks and its rename, the old copy left. Steps: the old layout with a
-// pushed branch and the archive's files recorded; a dry run (nothing changed); an interrupted copy (a leftover
-// .nbs-new: stopped before any move, then resumed); the migration (the same branches and files, root's hooks, the old
-// copies left and named); a second run (nothing left to move); then the test VM, provisioned again, pushes through the
-// gate to the new mailbox, and an hourly pass copies its logs into development-logs/ and lists the branch.
-// LAY-S1 (ADR-0023): workspaces.root is gone; the split layout has one root, so the move from another root waits for
-// LAY-S5 (migrate-layout --from <old root>), which rewrites this file. Until then its steps are skipped, even when asked.
+// Test-host run of the move to the split layout (spec docs/specs/LAY-layout.md, LAY-R8, LAY-R9, LAY-S5a; WS-R11's
+// steps): the host copy, built in the old layout by host-copy.testhost.mjs, is moved by migrate-layout --from <old root>
+// as a user would run it, from a scratch checkout whose host file sets layout: "split", the new root a tmpfs mount
+// (another filesystem than the old root, so every move is a real copy, its checks and its rename, the old copy left)
+// and keeps its pool (the VM files' move into vms/ is LAY-S5b). Steps: the old layout with a pushed branch, the
+// archive's files and the user's run logs recorded; a dry run (nothing changed); an interrupted copy (a leftover
+// .nbs-new: stopped before any move, then resumed); the move (the same branches and files in exchange/<project>/, root's
+// hooks, the old copies left and named, the run logs in nbs-instance/state/, the old root recorded); a second run
+// (nothing left to move); then the test VM, provisioned again, pushes through the gate to the new mailbox, and an hourly
+// pass copies its logs into exchange/<project>/logs/ and lists the branch.
+// migrate-layout runs with a scratch HOME (its user steps read the user's state from there: the meetings always sit
+// under ~/.local/state/nbs), never this VM's own state, which is checked unchanged; provision-vm keeps the real HOME
+// (its ~/.ssh).
 // CHANGES THE SYSTEM: refuses to run without /etc/nbs/test-host, so never on the real host (DEV-R6).
 // It leaves the host copy migrated (the scratch checkout is removed; the tmpfs stays mounted until the next run or a
 // reboot): host-copy.testhost.mjs, run again, keeps the old bare repo and archive (left by the copy) and rewrites the
@@ -17,7 +20,7 @@
 // data is a few MiB), because the hourly pass needs 5 GiB free on the logs' filesystem before it copies.
 // Never beside host-copy.testhost.mjs (node --test runs files in parallel): host-copy skips its steps while this
 // file's variable is set, and this file skips its steps unless it is set:
-//   NBS_TEST_MIGRATION=1 node --test ops/lib/migrate-workspaces.testhost.mjs
+//   NBS_TEST_MIGRATION=1 node --test ops/lib/migrate-layout.testhost.mjs
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -28,7 +31,7 @@ import { fileURLToPath } from "node:url";
 import { parsePoolPath } from "./base-image-plan.mjs";
 import { loadConfig } from "./config.mjs";
 import { vmPaths } from "./create-vm-plan.mjs";
-import { AUTHORIZED_KEYS, FACTORY, factoryPaths, projectPaths, workspacePaths } from "./layout.mjs";
+import { AUTHORIZED_KEYS, FACTORY, factoryPaths, movedFromRecord, projectPaths, splitFolders, userStatePaths, workspacePaths } from "./layout.mjs";
 import { LIBVIRT_URI, domainAddress } from "./libvirt.mjs";
 import { cloneUrl, originUrl } from "./provision-vm-plan.mjs";
 import { vmName, vmSshOptions } from "./vm-content.mjs";
@@ -36,11 +39,10 @@ import { requireTestHost } from "./testhost-guard.mjs";
 
 requireTestHost();
 const ASKED = process.env.NBS_TEST_MIGRATION === "1";
-const MIGRATION_FROM_ANOTHER_ROOT = false;
 
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
 const HOST_NAME = "nbs-nobody-and-sons";
-const WORKSPACES_ROOT = "/var/lib/nbs-ws-test";
+const NEW_ROOT = "/var/lib/nbs-split-test";
 const HOURLY_UNIT = "/etc/systemd/system/nbs-hourly.service";
 
 const sudo = (args, { cwd = "/" } = {}) => spawnSync("sudo", ["-n", ...args], { cwd, encoding: "utf8" });
@@ -58,7 +60,6 @@ let failedStep = null;
 const step = (name, body) =>
   test(name, async (t) => {
     if (!ASKED) return t.skip("asked by name only: NBS_TEST_MIGRATION=1 (never beside host-copy.testhost.mjs)");
-    if (!MIGRATION_FROM_ANOTHER_ROOT) return t.skip("LAY-S5: the move from another root to the split layout (--from) is not built yet");
     if (failedStep) return t.skip(`an earlier step failed: ${failedStep}`);
     try {
       await body(t);
@@ -74,13 +75,23 @@ const old = loaded.config;
 const project = old.projects[0];
 const vm = vmName(project.name);
 const before = projectPaths(old.root, project.name);
-const migrated = { ...old, root: WORKSPACES_ROOT, layout: "split" };
+const migrated = { ...old, root: NEW_ROOT, layout: "split" };
 const moved = workspacePaths(migrated, project.name);
+const newState = userStatePaths(migrated, {}, "/nowhere"); // under the new root with the split layout: no home in it
 
 let checkout;
-// migrate-workspaces and provision-vm as the user runs them, from the scratch checkout (its host file has the setting).
+let scratchHome;
+// migrate-layout and provision-vm as the user runs them, from the scratch checkout (its host file has the setting).
 const fromCheckout = (name, ...args) =>
   spawnSync(process.execPath, [`ops/${name}.mjs`, ...args], { cwd: checkout, encoding: "utf8", env: OWN_KEYS_ONLY, maxBuffer: 64 * 1024 * 1024, timeout: 30 * 60 * 1000 });
+// Review of the LAY-S5a tests, B1: migrate-layout with a scratch HOME, no XDG_STATE_HOME: the user's state is the scratch one.
+const { XDG_STATE_HOME: _ownState, ...NO_XDG } = OWN_KEYS_ONLY;
+const migrateLayout = (...args) =>
+  spawnSync(process.execPath, ["ops/migrate-layout.mjs", "--from", old.root, ...args], { cwd: checkout, encoding: "utf8", env: { ...NO_XDG, HOME: scratchHome }, maxBuffer: 64 * 1024 * 1024, timeout: 30 * 60 * 1000 });
+// This VM's own state, which the run must leave as it was.
+const OWN_STATE = join(homedir(), ".local", "state", "nbs");
+const ownState = () => spawnSync("find", [OWN_STATE, "-printf", "%P %y %s %T@\\n"], { encoding: "utf8" }).stdout.split("\n").sort().join("\n");
+let ownStateBefore;
 
 const waitFor = async (what, check, minutes) => {
   const deadline = Date.now() + minutes * 60 * 1000;
@@ -98,7 +109,7 @@ const quietHourly = async () => {
 };
 const migrate = async (...args) => {
   await quietHourly();
-  return fromCheckout("migrate-workspaces", ...args);
+  return migrateLayout(...args);
 };
 
 const domainState = () => virsh("domstate", vm).stdout.trim();
@@ -115,8 +126,8 @@ const inTestVm = (command) =>
 const branches = (gitDir) => asFactory("git", `--git-dir=${gitDir}`, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads/").stdout;
 // A folder's size is the filesystem's own bookkeeping (it differs on a tmpfs): sizes are for files only, as the
 // migration's own check (treeDifferences).
-const files = (folder) =>
-  [...asFactory("find", folder, "-mindepth", "1", "-printf", "%P %y %m %u\\n").stdout.split("\n"), ...asFactory("find", folder, "-type", "f", "-printf", "%P size %s\\n").stdout.split("\n")].filter(Boolean).sort();
+const files = (folder, as = asFactory) =>
+  [...as("find", folder, "-mindepth", "1", "-printf", "%P %y %m %u\\n").stdout.split("\n"), ...as("find", folder, "-type", "f", "-printf", "%P size %s\\n").stdout.split("\n")].filter(Boolean).sort();
 
 // What a dry run or a stopped run must leave as it was.
 const snapshot = () => ({
@@ -127,7 +138,9 @@ const snapshot = () => ({
   timer: systemctl("is-enabled", "nbs-hourly.timer"),
   mailbox: exists(moved.mailbox),
   logs: exists(moved.logs),
+  runLogs: exists(newState.uiRuns),
 });
+const asUser = (...args) => spawnSync(args[0], args.slice(1), { encoding: "utf8" });
 
 const BEFORE_BRANCH = "test/gate-ws-before";
 let recorded;
@@ -137,9 +150,10 @@ after(async () => {
   await shutDownVm();
   sudo(["systemctl", "start", "nbs-hourly.timer"]);
   if (checkout) rmSync(checkout, { recursive: true, force: true });
+  if (scratchHome) rmSync(scratchHome, { recursive: true, force: true });
 });
 
-step("WS-R11: the host copy in the old layout, with a pushed branch and the archive's files recorded; an empty tmpfs as the workspaces root; a scratch checkout with the setting", async () => {
+step("LAY-R9: the host copy in the old layout, with a pushed branch, the archive's files and the user's run logs recorded; an empty tmpfs as the new root; a scratch checkout with the setting", async () => {
   assert.equal(hostname(), HOST_NAME, `this VM is ${hostname()}, not ${HOST_NAME}`);
   assert.ok(exists(before.bareRepo) && exists(before.archive), `no old layout at ${old.root}: run host-copy.testhost.mjs first`);
   assert.equal(virsh("dominfo", vm).status, 0, `no test VM ${vm}: run host-copy.testhost.mjs first`);
@@ -153,43 +167,56 @@ step("WS-R11: the host copy in the old layout, with a pushed branch and the arch
   assert.ok(recorded.files.length > 1, "the old archive is empty");
   // Another filesystem than paths.root: a tmpfs, the user's, 755 (an earlier run's is emptied: test data only).
   const { uid, gid } = userInfo();
-  if (sudo(["mountpoint", "-q", WORKSPACES_ROOT]).status === 0) assertRan(sudo(["umount", WORKSPACES_ROOT]), "unmount the earlier run's tmpfs");
-  assertRan(sudo(["rm", "-rf", WORKSPACES_ROOT]), "remove the earlier run's workspaces root");
-  assertRan(sudo(["mkdir", "-m", "755", WORKSPACES_ROOT]), "make the mount point");
-  assertRan(sudo(["mount", "-t", "tmpfs", "-o", `size=8g,mode=755,uid=${uid},gid=${gid}`, "nbs-ws-test", WORKSPACES_ROOT]), "mount the tmpfs");
-  assert.notEqual(spawnSync("stat", ["-c", "%d", WORKSPACES_ROOT], { encoding: "utf8" }).stdout, sudo(["stat", "-c", "%d", old.root]).stdout, "the same filesystem");
+  if (sudo(["mountpoint", "-q", NEW_ROOT]).status === 0) assertRan(sudo(["umount", NEW_ROOT]), "unmount the earlier run's tmpfs");
+  assertRan(sudo(["rm", "-rf", NEW_ROOT]), "remove the earlier run's workspaces root");
+  assertRan(sudo(["mkdir", "-m", "755", NEW_ROOT]), "make the mount point");
+  assertRan(sudo(["mount", "-t", "tmpfs", "-o", `size=8g,mode=755,uid=${uid},gid=${gid}`, "nbs-ws-test", NEW_ROOT]), "mount the tmpfs");
+  assert.notEqual(spawnSync("stat", ["-c", "%d", NEW_ROOT], { encoding: "utf8" }).stdout, sudo(["stat", "-c", "%d", old.root]).stdout, "the same filesystem");
+  // The user's run logs and meetings in the old place, the scratch HOME's ~/.local/state/nbs/ (LAY-R6).
+  ownStateBefore = ownState();
+  scratchHome = mkdtempSync(join(tmpdir(), "nbs-migrate-home-"));
+  const oldState = join(scratchHome, ".local", "state", "nbs");
+  mkdirSync(join(oldState, "ui-runs"), { recursive: true });
+  mkdirSync(join(oldState, "meetings"), { recursive: true });
+  writeFileSync(join(oldState, "ui-runs", "2026-12-08T080000Z-up.log"), "a run log\n");
+  writeFileSync(join(oldState, "meetings", "2026-12-08_0800.md"), "a meeting\n");
+  recorded.runLogs = files(join(oldState, "ui-runs"), asUser);
+  recorded.meetings = files(join(oldState, "meetings"), asUser);
   checkout = mkdtempSync(join(tmpdir(), "nbs-migrate-"));
   cpSync(REPO, checkout, { recursive: true, filter: (source) => !source.split("/").includes(".git") });
   const hostFile = join(checkout, "config", "hosts", `${HOST_NAME}.json`);
-  writeFileSync(hostFile, `${JSON.stringify({ ...JSON.parse(readFileSync(hostFile, "utf8")), layout: "split", paths: { root: WORKSPACES_ROOT } }, null, 2)}\n`);
+  writeFileSync(hostFile, `${JSON.stringify({ ...JSON.parse(readFileSync(hostFile, "utf8")), layout: "split", paths: { root: NEW_ROOT } }, null, 2)}\n`);
 });
 
-step("WS-R10: a dry run changes nothing and shows every step", async () => {
+step("LAY-R8: a dry run changes nothing and shows every step", async () => {
   await quietHourly(); // stops the timer: is-enabled, which the snapshot reads, stays as it was
   const was = snapshot();
-  const result = fromCheckout("migrate-workspaces", "--dry-run");
-  assert.match(result.stdout, /migrate-workspaces: host nbs-nobody-and-sons \(dry run/, result.stdout);
-  for (const name of ["move-workspace", "install-host", "rewrite-gate-keys"]) assert.match(result.stdout, new RegExp(`ops/${name}\\.mjs`), `${name}\n${result.stdout}`);
+  const result = migrateLayout("--dry-run");
+  assert.match(result.stdout, /migrate-layout: host nbs-nobody-and-sons \(dry run/, result.stdout);
+  for (const name of ["move-workspace", "install-host", "rewrite-gate-keys", "move-user-state"]) assert.match(result.stdout, new RegExp(`ops/${name}\\.mjs`), `${name}\n${result.stdout}`);
   assert.deepEqual(snapshot(), was);
 });
 
 step("WS-R10: a leftover .nbs-new (an interrupted copy) stops the run before any move, saying what to remove; the timer is held, and said so", async () => {
-  mkdirSync(join(moved.workspace, "development-logs.nbs-new"), { recursive: true });
+  // exchange/ and exchange/<project>/ as install-host and the move make them (factory's, 2750), a leftover copy in it.
+  assertRan(sudo(["install", "-d", "-o", FACTORY, "-g", FACTORY, "-m", "2750", splitFolders(NEW_ROOT).exchange]), "exchange/");
+  assertRan(sudo(["install", "-d", "-o", FACTORY, "-g", FACTORY, "-m", "2750", moved.exchange]), "exchange/<project>/");
+  assertRan(asFactory("mkdir", "-m", "2750", `${moved.mailbox}.nbs-new`), "a leftover mailbox.git.nbs-new");
   const was = snapshot();
   const result = await migrate();
   assert.notEqual(result.status, 0, result.stdout);
-  assert.match(result.stdout, /development-logs\.nbs-new is left from an interrupted copy: remove it/, result.stdout);
+  assert.match(result.stdout, /mailbox\.git\.nbs-new is left from an interrupted copy: remove it/, result.stdout);
   assert.match(result.stdout, /hourly timer is still held \(disabled\)/, result.stdout);
   assert.deepEqual({ ...snapshot(), timer: was.timer }, was, "something moved");
   assert.equal(systemctl("is-enabled", "nbs-hourly.timer"), "disabled");
-  rmSync(join(moved.workspace, "development-logs.nbs-new"), { recursive: true });
+  assertRan(asFactory("rmdir", `${moved.mailbox}.nbs-new`), "remove the leftover");
 });
 
-step("WS-R10: the migration copies the mailbox and the archive across filesystems, intact, root's hooks kept, the old copies left and named; the forced command rewritten; the timer enabled again", async () => {
+step("LAY-R8: the move copies the mailbox and the archive into exchange/<project>/ across filesystems, intact, root's hooks kept, the old copies left and named; the forced command rewritten; the run logs moved; the old root recorded; the timer enabled again", async () => {
   const result = await migrate();
-  assertRan(result, "migrate-workspaces");
+  assertRan(result, "migrate-layout");
   assert.equal(branches(moved.mailbox), recorded.branches, "the mailbox's branches");
-  assert.deepEqual(files(moved.logs), recorded.files, "development-logs/ against the old archive");
+  assert.deepEqual(files(moved.logs), recorded.files, "exchange/<project>/logs/ against the old archive");
   assertRan(asFactory("git", `--git-dir=${moved.mailbox}`, "fsck", "--no-dangling", "--no-progress"), "git fsck of the mailbox");
   assert.equal(sudo(["stat", "-c", "%U", join(moved.mailbox, "hooks"), join(moved.mailbox, "hooks", "pre-receive")]).stdout, "root\nroot\n", "hooks/ and pre-receive still root's");
   // Raw logs are never deleted by a script: the old copies stay, named in the plan.
@@ -200,14 +227,26 @@ step("WS-R10: the migration copies the mailbox and the archive across filesystem
   assert.doesNotMatch(keys, new RegExp(`command="git-gate ${project.name} ${old.root}"`), "an old-root line is left");
   assert.equal(systemctl("is-enabled", "nbs-hourly.timer"), "enabled");
   assert.match(result.stdout, new RegExp(`node ops/provision-vm\\.mjs ${project.name} before its director resumes`), result.stdout);
+  // LAY-R6, R8: the user's run logs in nbs-instance/state/, the old root recorded there for prune (LAY-D8).
+  assert.deepEqual(files(newState.uiRuns, asUser), recorded.runLogs, "nbs-instance/state/ui-runs/ against the old run logs");
+  assert.deepEqual(files(newState.meetings, asUser), recorded.meetings, "nbs-instance/state/meetings/ against the old meetings");
+  // LAY-R2, R8 (review m6): the drops add-project makes, made by the move.
+  assert.equal(sudo(["stat", "-c", "%U:%G %a", moved.factoryDrop, moved.userDrop]).stdout, `${FACTORY}:${FACTORY} 2750\n${userInfo().username}:${FACTORY} 2750\n`);
+  assert.equal(ownState(), ownStateBefore, "this VM's own ~/.local/state/nbs unchanged");
+  // LAY-D8, D9: the record names the old root and every finished move's target.
+  const record = JSON.parse(readFileSync(movedFromRecord(migrated), "utf8"));
+  assert.equal(record.from, old.root);
+  for (const target of [moved.mailbox, moved.logs, newState.uiRuns, newState.meetings]) assert.ok(record.moved.includes(target), `${target} recorded as moved`);
 });
 
 step("WS-R10: a second run moves nothing and rewrites no key (the targets match their left-behind sources)", async () => {
   const was = snapshot();
   const result = await migrate();
-  assertRan(result, "second migrate-workspaces");
-  // Each project's check and move, then rewrite-gate-keys: nothing to do in any of them.
-  assert.equal(result.stdout.match(/^Nothing to do\.$/gm)?.length, 2 * migrated.projects.length + 1, result.stdout);
+  assertRan(result, "second migrate-layout");
+  // The checks (move-user-state's, each project's), the record, move-user-state, each project's move and its record,
+  // rewrite-gate-keys: nothing to do in any of them.
+  assert.equal(result.stdout.match(/^Nothing to do\.$/gm)?.length, 3 * migrated.projects.length + 4, result.stdout);
+  assert.equal(ownState(), ownStateBefore, "this VM's own ~/.local/state/nbs unchanged");
   assert.deepEqual(snapshot(), was);
 });
 
@@ -236,7 +275,7 @@ step("WS-R7: from the test VM, a branch goes through the gate into the new mailb
   assert.equal(pushed.stdout.trim(), inTestVm(`git -C ~/${project.name} rev-parse HEAD`).stdout.trim());
 });
 
-step("WS-R5, WS-R11: an hourly pass copies the test VM's logs into development-logs/ and lists the branch in the factory's state", async (t) => {
+step("LAY-R5, R9: an hourly pass copies the test VM's logs into exchange/<project>/logs/ and lists the branch in the factory's state", async (t) => {
   // The branches this file made, once the queue is checked (the gate refuses deletions: factory removes them).
   t.after(() => {
     for (const ref of [branch, BEFORE_BRANCH]) asFactory("git", `--git-dir=${moved.mailbox}`, "update-ref", "-d", `refs/heads/${ref}`);
@@ -246,7 +285,7 @@ step("WS-R5, WS-R11: an hourly pass copies the test VM's logs into development-l
   await quietHourly();
   assertRan(sudo(["systemctl", "start", "nbs-hourly.service"]), "start nbs-hourly.service");
   assert.equal(systemctl("show", "nbs-hourly.service", "--property=Result", "--value"), "success", systemctl("status", "nbs-hourly.service"));
-  assertRan(asFactory("test", "-f", join(moved.logs, "vm-logs", "agent-workflow", "ws-test", marker)), "the log copied into development-logs/");
+  assertRan(asFactory("test", "-f", join(moved.logs, "vm-logs", "agent-workflow", "ws-test", marker)), "the log copied into exchange/<project>/logs/");
   const queue = asFactory("cat", factoryPaths(migrated).toReview);
   assertRan(queue, "to-review.md in the factory's state");
   assert.ok(queue.stdout.split("\n").some((line) => line.startsWith(`| ${branch} |`)), queue.stdout);

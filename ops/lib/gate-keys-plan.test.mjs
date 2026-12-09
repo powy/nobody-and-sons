@@ -5,13 +5,14 @@ import { authorizedKeyLine } from "./vm-access-plan.mjs";
 import { planRewriteGateKeys } from "./gate-keys-plan.mjs";
 
 // WS-R7, WS-S5b: the migration's rewrite of the forced commands, from the old root to each project's mailbox.
-const config = { hostName: "box", root: "/srv/nbs", layout: "split", libvirtPool: "scald", projects: [{ name: "shop" }, { name: "blog" }] };
+// LAY-R8 (LAY-S5a): the old root is --from's; config.root is the new one.
+const config = { hostName: "box", root: "/srv/nobody-and-sons", layout: "split", libvirtPool: "scald", projects: [{ name: "shop" }, { name: "blog" }] };
 const shopKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIShop nbs-shop";
 const blogKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBlog nbs-blog";
 const mailbox = (project) => workspacePaths(config, project).mailbox;
 const old = (project, key) => authorizedKeyLine(project, "/srv/nbs", key);
 const moved = (project, key) => authorizedKeyLine(project, mailbox(project), key);
-const facts = (text) => ({ authorizedKeys: text, sshDir: { exists: true, kind: "dir" } });
+const facts = (text) => ({ from: "/srv/nbs", authorizedKeys: text, sshDir: { exists: true, kind: "dir" } });
 
 test("WS-R7: each declared project's exact old line gets its mailbox's path, same key; the file is written whole, factory's, 600", () => {
   const text = `# keep this comment\n${old("shop", shopKey)}\n${old("blog", blogKey)}\n`;
@@ -44,10 +45,10 @@ test("WS-R7: any other line naming a declared project stops the run, nothing wri
 });
 
 test("WS-R7: without the setting, a missing or unreadable file, or a .ssh that is not a folder: stops", () => {
-  assert.match(planRewriteGateKeys({ ...config, layout: undefined }, facts("")).stops.join("\n"), /layout is not split in the host file: the move to it comes with LAY-S5/);
+  assert.match(planRewriteGateKeys({ ...config, layout: undefined }, facts("")).stops.join("\n"), /layout is not split in the host file: set layout: "split" there, then run migrate-layout --from <old root>/);
   assert.match(planRewriteGateKeys(config, facts(null)).stops.join("\n"), /authorized_keys is missing: run install-host first/);
   assert.match(planRewriteGateKeys(config, facts(undefined)).stops.join("\n"), /can't be read without root: run with sudo/);
-  assert.match(planRewriteGateKeys(config, { authorizedKeys: "", sshDir: { exists: true, kind: "symlink" } }).stops.join("\n"), /\.ssh is not a folder \(symlink\): check it by hand/);
+  assert.match(planRewriteGateKeys(config, { ...facts(""), sshDir: { exists: true, kind: "symlink" } }).stops.join("\n"), /\.ssh is not a folder \(symlink\): check it by hand/);
 });
 
 test("WS-R7 (review): a commented-out line naming a project is kept as it is, as authorize-vm ignores it", () => {
@@ -59,4 +60,15 @@ test("WS-R7 (review): a commented-out line naming a project is kept as it is, as
 
 test("WS-R7 (review): a file longer than read (factory reads it, with a limit) stops: never written back cut short", () => {
   assert.match(planRewriteGateKeys(config, { ...facts("x"), keysTooLong: true }).stops.join("\n"), /authorized_keys is longer than \d+ bytes: check it by hand/);
+});
+
+test("LAY-R8 (LAY-S5a): the old lines are those naming --from's root; without --from, or one overlapping the new root, nothing is planned", () => {
+  for (const [from, reason] of [[undefined, /--from <old root> is needed/], ["/srv/nobody-and-sons", /overlaps the new root/], ["srv/nbs", /an absolute path/]]) {
+    const plan = planRewriteGateKeys(config, { ...facts(`${old("shop", shopKey)}\n`), from });
+    assert.match(plan.stops.join("\n"), reason, String(from));
+    assert.deepEqual(plan.actions, [], String(from));
+  }
+  // A line naming another root than --from's is not authorize-vm's old line: it stops, never rewritten.
+  const elsewhere = planRewriteGateKeys(config, { ...facts(`${old("shop", shopKey)}\n`), from: "/srv/other" });
+  assert.match(elsewhere.stops.join("\n"), /a line for shop that is not the one authorize-vm wrote/);
 });

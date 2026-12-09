@@ -6,12 +6,23 @@ import { planMoveProject, projectMoves, treeDifferences } from "./move-workspace
 // WS-R10, WS-S5a: one project's mailbox and archive moved from the old layout into its workspace.
 const config = { hostName: "box", root: "/home/me/work", layout: "split", libvirtPool: "nbs", projects: [{ name: "shop" }] };
 const ws = "/home/me/work/projects/shop-ws";
-// LAY-R2: the mailbox and the logs go to exchange/<project>/; the old layout is under the same root (LAY-S1; LAY-S5 adds --from).
+// LAY-R2, R8: the mailbox and the logs go to exchange/<project>/ from the old root given by --from (LAY-S5a).
 const ex = "/home/me/work/exchange/shop";
 const dir = (owner, group, mode) => ({ exists: true, kind: "dir", owner, group, mode });
 
+// LAY-R3, R8: the target walked from the new root; the source from the old root (factory's folders on the way), or from
+// the new root for a copy's final rename (review of the LAY-S5a tests, m4).
+const walked = { walkFrom: "/home/me/work" };
+const fromOld = { ...walked, sourceWalkFrom: "/srv/nbs" };
+const fromNew = { ...walked, sourceWalkFrom: "/home/me/work" };
+// LAY-D8, D9: the record names the old root and each finished move's target, written by the user's migrate-layout.
+const recorded = (from, moved = []) => `${JSON.stringify({ from, moved })}\n`;
+
 /** A host in the old layout, the user's workspaces root ready, nothing moved yet; both moves on one filesystem. */
 const facts = (moves = {}) => ({
+  // LAY-R8: the old root, given by --from; the move's record (LAY-D8), its text: none yet.
+  from: "/srv/nbs",
+  record: null,
   passwd: [{ name: "me", uid: 1000, gid: 1000, home: "/home/me", shell: "/bin/bash" }],
   instanceRecord: null,
   vmState: "shut off",
@@ -24,6 +35,9 @@ const facts = (moves = {}) => ({
     // LAY-R4: made by install-host (LAY-S2).
     "/home/me/work/projects": dir("me", "me", 0o755),
     "/home/me/work/nbs-instance": dir("me", "me", 0o755),
+    // LAY-R3: factory's exchange/ and exchange/shop/, there already (a second project, or an earlier run).
+    "/home/me/work/exchange": dir("factory", "factory", 0o2750),
+    [ex]: dir("factory", "factory", 0o2750),
   },
   moves: {
     mailbox: { source: { exists: true, kind: "dir", dev: 1, bytes: 1000 }, target: { exists: false }, targetDev: 1, targetFree: 10 ** 9, leftover: false, matches: null, ...moves.mailbox },
@@ -34,9 +48,9 @@ const facts = (moves = {}) => ({
 const moveActions = (plan) => plan.actions.filter((action) => ["renamePath", "copyTree", "checkCopy"].includes(action.type));
 
 test("WS-R10: the two moves of a project: the bare repo to its mailbox, the archive to exchange/<project>/logs/", () => {
-  assert.deepEqual(projectMoves(config, "shop"), [
-    { what: "mailbox", from: "/home/me/work/shop.git", to: `${ex}/mailbox.git`, git: true },
-    { what: "logs", from: "/home/me/work/archive/shop", to: `${ex}/logs`, git: false },
+  assert.deepEqual(projectMoves(config, "shop", "/srv/nbs"), [
+    { what: "mailbox", from: "/srv/nbs/shop.git", to: `${ex}/mailbox.git`, git: true },
+    { what: "logs", from: "/srv/nbs/archive/shop", to: `${ex}/logs`, git: false },
   ]);
 });
 
@@ -48,19 +62,19 @@ test("WS-R10: on one filesystem each move is a rename, after the workspace and w
     ["createDir", `${ws}/worktrees`, "me", 0o755],
   ]);
   assert.deepEqual(moveActions(plan), [
-    { type: "renamePath", from: "/home/me/work/shop.git", to: `${ex}/mailbox.git` },
-    { type: "renamePath", from: "/home/me/work/archive/shop", to: `${ex}/logs` },
+    { type: "renamePath", from: "/srv/nbs/shop.git", to: `${ex}/mailbox.git`, ...fromOld },
+    { type: "renamePath", from: "/srv/nbs/archive/shop", to: `${ex}/logs`, ...fromOld },
   ]);
 });
 
 test("WS-R10: across filesystems: a copy into <target>.nbs-new, its check, then the rename; the old copy is left and named", () => {
   const plan = planMoveProject(config, "shop", facts({ mailbox: { targetDev: 2 } }));
   assert.deepEqual(moveActions(plan).slice(0, 3), [
-    { type: "copyTree", from: "/home/me/work/shop.git", to: `${ex}/mailbox.git.nbs-new` },
-    { type: "checkCopy", from: "/home/me/work/shop.git", to: `${ex}/mailbox.git.nbs-new`, git: true },
-    { type: "renamePath", from: `${ex}/mailbox.git.nbs-new`, to: `${ex}/mailbox.git` },
+    { type: "copyTree", from: "/srv/nbs/shop.git", to: `${ex}/mailbox.git.nbs-new`, ...fromOld },
+    { type: "checkCopy", from: "/srv/nbs/shop.git", to: `${ex}/mailbox.git.nbs-new`, git: true, ...fromOld },
+    { type: "renamePath", from: `${ex}/mailbox.git.nbs-new`, to: `${ex}/mailbox.git`, ...fromNew },
   ]);
-  assert.match(plan.notes.join("\n"), /\/home\/me\/work\/shop\.git is left .*remove it yourself/);
+  assert.match(plan.notes.join("\n"), /\/srv\/nbs\/shop\.git is left .*remove it yourself/);
 });
 
 test("WS-R10: idempotent: moved (source gone, target there) plans no move; a project without an old copy is a note", () => {
@@ -68,7 +82,7 @@ test("WS-R10: idempotent: moved (source gone, target there) plans no move; a pro
   assert.deepEqual(moved.stops, []);
   assert.deepEqual(moveActions(moved), []);
   const none = planMoveProject(config, "shop", facts({ logs: { source: { exists: false } } }));
-  assert.match(none.notes.join("\n"), /\/home\/me\/work\/archive\/shop doesn't exist: nothing to move/);
+  assert.match(none.notes.join("\n"), /\/srv\/nbs\/archive\/shop doesn't exist: nothing to move/);
 });
 
 test("WS-R10: resumable: a leftover .nbs-new stops with what to remove; a target matching the left-behind source counts as done", () => {
@@ -78,13 +92,13 @@ test("WS-R10: resumable: a leftover .nbs-new stops with what to remove; a target
   const done = planMoveProject(config, "shop", facts({ mailbox: { target: { exists: true, kind: "dir" }, matches: true, targetDev: 2 } }));
   assert.deepEqual(done.stops, []);
   assert.deepEqual(moveActions(done).filter((action) => action.to?.startsWith(`${ex}/mailbox.git`)), []);
-  assert.match(done.notes.join("\n"), /mailbox\.git already matches \/home\/me\/work\/shop\.git/);
+  assert.match(done.notes.join("\n"), /mailbox\.git already matches \/srv\/nbs\/shop\.git/);
 });
 
 test("WS-R10: stops before any change: a target with other content, a source that is a link, a running VM, the hourly pass running, no setting", () => {
   const cases = [
     [facts({ logs: { target: { exists: true, kind: "dir" }, matches: false } }), /logs exists with other content/],
-    [facts({ mailbox: { source: { exists: true, kind: "symlink", dev: 1 } } }), /\/home\/me\/work\/shop\.git is not a folder/],
+    [facts({ mailbox: { source: { exists: true, kind: "symlink", dev: 1 } } }), /\/srv\/nbs\/shop\.git is not a folder/],
     [{ ...facts(), vmState: "running" }, /VM nbs-shop is running: shut it down/],
     [{ ...facts(), vmState: "paused" }, /VM nbs-shop is paused/],
     [{ ...facts(), hourlyActive: true }, /hourly pass is running/],
@@ -94,7 +108,7 @@ test("WS-R10: stops before any change: a target with other content, a source tha
     assert.match(plan.stops.join("\n"), reason);
     assert.deepEqual(plan.actions, []);
   }
-  assert.match(planMoveProject({ ...config, layout: undefined }, "shop", facts()).stops.join("\n"), /layout is not split in the host file: the move to it comes with LAY-S5/);
+  assert.match(planMoveProject({ ...config, layout: undefined }, "shop", facts()).stops.join("\n"), /layout is not split in the host file: set layout: "split" there, then run migrate-layout --from <old root>/);
 });
 
 test("WS-R6: the workspace's chain is checked before root acts in it", () => {
@@ -157,7 +171,118 @@ test("WS-R10 (review): the VM's state must be known and shut off; the hourly pas
 
 test("WS-R10 (review): a source or target that can't be read without root, or a match that can't be checked, stops: run with sudo", () => {
   const unread = planMoveProject(config, "shop", facts({ logs: { source: { unreadable: true } } }));
-  assert.match(unread.stops.join("\n"), /\/home\/me\/work\/archive\/shop cannot be checked without root: run with sudo/);
+  assert.match(unread.stops.join("\n"), /\/srv\/nbs\/archive\/shop cannot be checked without root: run with sudo/);
   const unchecked = planMoveProject(config, "shop", facts({ mailbox: { target: { exists: true, kind: "dir" }, matches: "unknown" } }));
-  assert.match(unchecked.stops.join("\n"), /mailbox\.git can't be compared with \/home\/me\/work\/shop\.git without root: run with sudo/);
+  assert.match(unchecked.stops.join("\n"), /mailbox\.git can't be compared with \/srv\/nbs\/shop\.git without root: run with sudo/);
+});
+
+// LAY-S5a: the old root comes from --from; under the split layout, config.root is the new root.
+test("LAY-R8: without --from, or with an old root that is not a plain absolute path or overlaps the new root, nothing is planned", () => {
+  const cases = [
+    [undefined, /--from <old root> is needed/],
+    ["srv/nbs", /--from srv\/nbs: an absolute path/],
+    ["/", /--from \/: an absolute path/],
+    ["/srv/../srv/nbs", /--from \/srv\/\.\.\/srv\/nbs: an absolute path/],
+    ["/home/me/work", /--from \/home\/me\/work overlaps the new root \/home\/me\/work/],
+    ["/home/me/work/old", /--from \/home\/me\/work\/old overlaps the new root/],
+    ["/home/me", /--from \/home\/me overlaps the new root/],
+  ];
+  for (const [from, reason] of cases) {
+    const plan = planMoveProject(config, "shop", { ...facts(), from });
+    assert.match(plan.stops.join("\n"), reason, String(from));
+    assert.deepEqual(plan.actions, [], String(from));
+  }
+  // A sibling whose name starts with the root's is apart.
+  assert.deepEqual(planMoveProject(config, "shop", { ...facts(), from: "/home/me/work-old" }).stops, []);
+});
+
+test("LAY-R3, R8: exchange/ missing, the move makes it as install-host would (root, the user's root its parent: factory's, 2750), then exchange/shop/ by factory, before any move", () => {
+  const { [ex]: _gone, "/home/me/work/exchange": _also, ...paths } = facts().paths;
+  const plan = planMoveProject(config, "shop", { ...facts(), paths });
+  assert.deepEqual(plan.stops, []);
+  const made = plan.actions.filter((action) => ["/home/me/work/exchange", ex].includes(action.path));
+  assert.deepEqual(made.map((action) => [action.type, action.path, action.owner, action.group, action.mode]), [
+    ["createDir", "/home/me/work/exchange", "factory", "factory", 0o2750],
+    ["makeDirAsFactory", ex, undefined, undefined, 0o2750],
+  ]);
+  const firstMove = plan.actions.findIndex((action) => action.type === "renamePath");
+  assert.ok(plan.actions.indexOf(made.at(-1)) < firstMove, "the folders before the moves");
+  // exchange/ there, exchange/shop/ missing: only factory's mkdir.
+  const { [ex]: _only, ...withExchange } = facts().paths;
+  const second = planMoveProject(config, "shop", { ...facts(), paths: withExchange });
+  assert.deepEqual(second.actions.filter((action) => ["/home/me/work/exchange", ex].includes(action.path)).map((action) => action.type), ["makeDirAsFactory"]);
+});
+
+test("LAY-R3, R8: an exchange/ or exchange/shop/ that is a link, not factory's or writable by others stops before any change (never taken over)", () => {
+  const cases = [
+    ["/home/me/work/exchange", { exists: true, kind: "symlink" }, /exchange is a link/],
+    ["/home/me/work/exchange", dir("me", "me", 0o2750), /exchange belongs to me, not to factory/],
+    ["/home/me/work/exchange", dir("factory", "factory", 0o2777), /exchange is writable by others/],
+    [ex, { exists: true, kind: "symlink" }, /exchange\/shop is a link/],
+    [ex, dir("factory", "me", 0o2750), /exchange\/shop has group me, not factory/],
+    [ex, { exists: true, kind: "file", owner: "factory", group: "factory", mode: 0o640 }, /exchange\/shop is not a folder/],
+  ];
+  for (const [path, observed, reason] of cases) {
+    const plan = planMoveProject(config, "shop", { ...facts(), paths: { ...facts().paths, [path]: observed } });
+    assert.match(plan.stops.join("\n"), reason, path);
+    assert.deepEqual(plan.actions, [], path);
+  }
+});
+
+test("LAY-R3, R8: every step below factory's exchange/shop/ walks there from the new root, and every source from its root (the old root's folders are factory's too): no link followed on the way", () => {
+  for (const extra of [{}, { mailbox: { targetDev: 2 }, logs: { targetDev: 2 } }]) {
+    const plan = planMoveProject(config, "shop", facts(extra));
+    const below = plan.actions.filter((action) => (action.to ?? action.path)?.startsWith(`${ex}/`));
+    assert.ok(below.length >= 2);
+    for (const action of below) assert.equal(action.walkFrom, "/home/me/work", `${action.type} ${action.to ?? action.path}`);
+    for (const action of moveActions(plan)) assert.equal(action.sourceWalkFrom, action.from.startsWith("/srv/nbs/") ? "/srv/nbs" : "/home/me/work", `${action.type} ${action.from}`);
+    assert.equal(plan.actions.find((action) => action.path === ws)?.walkFrom, undefined, "the user's workspace: no walk");
+  }
+});
+
+// LAY-D9 (the director's decision, by: agent): a later run (a resume, LAY-S5b's) never needs a raw log or a left copy
+// deleted to go on; "already moved" only for a target the record lists as moved (a finished step), never guessed.
+test("LAY-D9: a target the record lists as moved from this --from, its old copy left, is already moved (a note, no action), whatever changed in the target since", () => {
+  const changed = { target: { exists: true, kind: "dir" }, matches: false, targetDev: 2 };
+  const plan = planMoveProject(config, "shop", { ...facts({ mailbox: changed, logs: changed }), record: recorded("/srv/nbs", [`${ex}/mailbox.git`, `${ex}/logs`]) });
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(moveActions(plan), []);
+  assert.match(plan.notes.join("\n"), /mailbox\.git: already moved: the old copy left at \/srv\/nbs\/shop\.git/);
+  assert.match(plan.notes.join("\n"), /logs: already moved: the old copy left at \/srv\/nbs\/archive\/shop/);
+});
+
+test("LAY-D9: a target with other content that the record doesn't list as moved stops, saying what to do (a writer's files, e.g. the hourly pass's logs/ after an interruption: move them aside)", () => {
+  const changed = { target: { exists: true, kind: "dir" }, matches: false };
+  for (const record of [recorded("/srv/nbs"), recorded("/srv/nbs", [`${ex}/mailbox.git`])]) {
+    const plan = planMoveProject(config, "shop", { ...facts({ logs: changed }), record });
+    assert.match(plan.stops.join("\n"), /\/home\/me\/work\/exchange\/shop\/logs exists with other content and is not recorded as moved: move its files aside \(not \/srv\/nbs\/archive\/shop: the raw logs\), then run again/, record);
+    assert.deepEqual(plan.actions, [], record);
+  }
+});
+
+test("LAY-D9: a record naming another old root stops; no record keeps the stop on a target with other content; an unreadable record stops", () => {
+  const changed = { target: { exists: true, kind: "dir" }, matches: false };
+  const cases = [
+    [recorded("/srv/other", [`${ex}/mailbox.git`]), /moved-from\.json records a move from \/srv\/other, not \/srv\/nbs/],
+    [null, /mailbox\.git exists with other content/],
+    ["not json", /moved-from\.json can't be read/],
+    [JSON.stringify({ from: "/srv/nbs", moved: "x" }), /moved-from\.json can't be read/],
+  ];
+  for (const [record, reason] of cases) {
+    const plan = planMoveProject(config, "shop", { ...facts({ mailbox: changed }), record });
+    assert.match(plan.stops.join("\n"), reason, String(record));
+    assert.deepEqual(plan.actions, [], String(record));
+  }
+  // Another record with nothing moved yet stops too: one host moves from one old root.
+  assert.match(planMoveProject(config, "shop", { ...facts(), record: recorded("/srv/other") }).stops.join("\n"), /records a move from \/srv\/other/);
+});
+
+// Review of the LAY-S5a tests, m6: after the move a project has what add-project makes, the drops included.
+test("LAY-R2, R8: the move makes exchange/shop/'s drops as add-project does: from-vm/ by factory (its own process: no walk), to-vm/ by root (the user's, group factory, 2750), walked", () => {
+  const plan = planMoveProject(config, "shop", facts());
+  const drop = (path) => plan.actions.find((action) => action.path === path);
+  assert.deepEqual(drop(`${ex}/from-vm`), { type: "makeDirAsFactory", path: `${ex}/from-vm`, mode: 0o2750 });
+  assert.deepEqual([drop(`${ex}/to-vm`)?.type, drop(`${ex}/to-vm`)?.owner, drop(`${ex}/to-vm`)?.group, drop(`${ex}/to-vm`)?.mode, drop(`${ex}/to-vm`)?.walkFrom], ["createDir", "me", "factory", 0o2750, "/home/me/work"]);
+  const there = { ...facts().paths, [`${ex}/from-vm`]: dir("factory", "factory", 0o2750), [`${ex}/to-vm`]: dir("me", "factory", 0o2750) };
+  assert.equal(planMoveProject(config, "shop", { ...facts(), paths: there }).actions.some((action) => action.path?.endsWith("-vm")), false, "made already: nothing");
 });

@@ -3,10 +3,11 @@
 // layout gone, LAY-D3).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { baseImageFiles, BASE_IMAGE_FILE, BUILD_FILE, checkoutPath, factoryPaths, instanceFolder, instancePoolFolder, isBaseImageFile, oldLayoutNote, splitNotBuilt, SPLIT_ROOT_DEFAULT, usesWorkspaces, vmFiles, workspacePaths } from "./layout.mjs";
+import { baseImageFiles, BASE_IMAGE_FILE, BUILD_FILE, checkoutPath, factoryPaths, instanceFolder, instancePoolFolder, isBaseImageFile, movedFromRecord, oldLayoutNote, splitNotBuilt, SPLIT_ROOT_DEFAULT, usesWorkspaces, vmFiles, workspacePaths } from "./layout.mjs";
 import * as layout from "./layout.mjs";
 
 const config = { root: "/srv/nbs", libvirtPool: "nbs" };
@@ -113,20 +114,29 @@ test("LAY-R1: the split layout's default root", () => {
   assert.equal(SPLIT_ROOT_DEFAULT, "/srv/nobody-and-sons");
 });
 
-test("LAY-R7 (LAY-S2): with layout split, install-host and add-project act (LAY-S2 built); the WS migration's scripts still stop until LAY-S5", () => {
+test("LAY-R7 (LAY-S5a): with layout split, every script acts: no slice is left waiting, the move's pieces included", () => {
   const split = { root: "/home/me/work", libvirtPool: "nbs", layout: "split" };
-  for (const script of ["install-host", "add-project"]) assert.equal(splitNotBuilt(split, script), null, script);
-  for (const script of ["migrate-workspaces", "move-workspace", "rewrite-gate-keys"]) assert.match(splitNotBuilt(split, script), /LAY-S5/, script);
-  for (const script of ["install-host", "add-project", "migrate-workspaces", "move-workspace", "rewrite-gate-keys"]) assert.equal(splitNotBuilt(config, script), null, `${script}: the old layout, as before`);
-  assert.equal(splitNotBuilt(split, "hourly"), null);
-  assert.match(splitNotBuilt(split, "move-workspace"), /remove layout/, "says how to go back");
+  for (const script of ["install-host", "add-project", "migrate-layout", "move-workspace", "rewrite-gate-keys", "hourly"]) {
+    assert.equal(splitNotBuilt(split, script), null, script);
+    assert.equal(splitNotBuilt(config, script), null, `${script}: the old layout, as before`);
+  }
 });
 
-test("LAY-R7 (re-review of LAY-S1): each script that waits for a later slice asks splitNotBuilt before acting", () => {
-  for (const script of ["migrate-workspaces", "move-workspace", "rewrite-gate-keys"]) {
-    const source = readFileSync(fileURLToPath(new URL(`../${script}.mjs`, import.meta.url)), "utf8");
-    assert.ok(source.includes(`splitNotBuilt(loaded.config, "${script}")`), script);
+test("LAY-R8 (LAY-S5a, LAY-D6): the move is ops/migrate-layout.mjs; WS's migrate-workspaces.mjs is gone, and no piece of the move still waits on splitNotBuilt", () => {
+  const ops = (name) => fileURLToPath(new URL(`../${name}`, import.meta.url));
+  assert.ok(existsSync(ops("migrate-layout.mjs")), "ops/migrate-layout.mjs");
+  assert.equal(existsSync(ops("migrate-workspaces.mjs")), false, "ops/migrate-workspaces.mjs");
+  for (const script of ["migrate-layout", "move-workspace", "rewrite-gate-keys"]) assert.equal(readFileSync(ops(`${script}.mjs`), "utf8").includes("splitNotBuilt("), false, script);
+});
+
+test("LAY-R8 (LAY-S5a): each piece of the move takes the old root on its command line (--help names it; the ops/ scripts' flags are a contract)", () => {
+  for (const script of ["migrate-layout", "move-workspace", "rewrite-gate-keys", "move-user-state"]) {
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL(`../${script}.mjs`, import.meta.url)), "--help"], { encoding: "utf8", timeout: 30000 });
+    assert.equal(result.status, 0, `${script}: ${result.stderr}`);
+    assert.match(`${result.stdout}${result.stderr}`, new RegExp(`Usage: node ops/${script}\\.mjs .*--from <old root>`), script);
   }
+  const help = spawnSync(process.execPath, [fileURLToPath(new URL("../move-user-state.mjs", import.meta.url)), "--help"], { encoding: "utf8", timeout: 30000 });
+  assert.match(`${help.stdout}${help.stderr}`, /--record-only/, "move-user-state: the record alone, migrate-layout's first step");
 });
 
 test("LAY-R7: the layout in use, and the one note while the host has not moved", () => {
@@ -226,4 +236,9 @@ test("LAY-R6, LAY-R4 (review of LAY-S4): each writer of the user's state asks us
   const ui = source("lib/ui-server.mjs");
   const run = ui.slice(ui.indexOf("const run = async"));
   assert.ok(run.indexOf("userStateRefusal(server.config)") > 0 && run.indexOf("userStateRefusal(server.config)") < run.indexOf("mkdirSync(server.runs"), "nbs ui: refused before its run file");
+});
+
+test("LAY-R8 (LAY-S5a, LAY-D8): the move records the old root in nbs-instance/state/moved-from.json; none in the old layout", () => {
+  assert.equal(movedFromRecord({ root: "/home/me/work", layout: "split" }), "/home/me/work/nbs-instance/state/moved-from.json");
+  assert.equal(movedFromRecord({ root: "/srv/nbs" }), null);
 });

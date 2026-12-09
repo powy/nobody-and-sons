@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { TARGETS, composePrune, forbiddenFolders, needsPoolLock, parsePruneArgs, pruneReport, refusedReport, stateFolder } from "./prune-plan.mjs";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
+import { TARGETS, composePrune, forbiddenFolders, needsPoolLock, oldRootGuard, parsePruneArgs, pruneReport, refusedReport, stateFolder } from "./prune-plan.mjs";
 
 const GiB = 2 ** 30;
 const removal = (stamp, bytes, dir = "/vm") => ({ type: "removeImageFiles", stamp, paths: [`${dir}/nbs-base-${stamp}.json`, `${dir}/nbs-base-${stamp}.qcow2`], bytes });
@@ -198,4 +200,25 @@ test("WS-S4: with the setting, prune never removes in the state folder, any proj
     assert.ok(forbidden.includes(path), path);
   const images = "/home/me/work/vms";
   assert.equal(forbidden.some((folder) => images === folder || images.startsWith(`${folder}/`)), false, "the pool prune works on is never under a forbidden folder");
+});
+
+test("LAY-R8 (LAY-S5a, LAY-D8): after the move, prune never removes in the old root (the raw logs' left copies), read from the move's record", () => {
+  const moved = { root: "/home/me/work", layout: "split", projects: [{ name: "shop" }] };
+  assert.ok(forbiddenFolders(moved, "/home/me", "/srv/nbs").includes("/srv/nbs"));
+  assert.equal(forbiddenFolders(moved, "/home/me", null).includes("/srv/nbs"), false, "no record, no old root");
+  assert.deepEqual(forbiddenFolders({ root: "/srv/nbs" }, "/home/me", null), ["/srv/nbs", "/home/me/.agent-workflow"], "the old layout, as before");
+});
+
+test("LAY-D8 (review of the LAY-S5a tests, m1): a record that exists but can't be read stops prune before any target (never fails open)", () => {
+  assert.deepEqual(oldRootGuard(null), { ok: true, from: null }, "no record: no move yet");
+  assert.deepEqual(oldRootGuard(`${JSON.stringify({ from: "/srv/nbs" })}\n`), { ok: true, from: "/srv/nbs" });
+  for (const text of ["", "nope", "{}", JSON.stringify({ from: "relative" })]) {
+    const guard = oldRootGuard(text);
+    assert.equal(guard.ok, false, text);
+    assert.match(guard.reason, /moved-from\.json can't be read.*fix it or remove it/, text);
+  }
+  // ops/prune.mjs refuses on it and passes the old root on (a script without a seam: its source is checked).
+  const source = readFileSync(fileURLToPath(new URL("../prune.mjs", import.meta.url)), "utf8");
+  assert.match(source, /oldRootGuard\(/);
+  assert.match(source, /forbiddenFolders\(config, homedir\(\), guard\.from\)/);
 });
