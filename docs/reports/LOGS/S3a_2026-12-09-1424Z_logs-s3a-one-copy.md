@@ -1,7 +1,7 @@
 # feat(logs): retire pull-vm-logs; nbs stop and nbs project remove start the hourly pass
 
 - **Task ID:** 2026-12-09-1424Z_logs-s3a-one-copy
-- **Spec / slice:** docs/specs/LOGS-logs.md, first half of LOGS-S3 (LOGS-D6)
+- **Spec / slice:** docs/specs/LOGS-log-retrieval.md, first half of LOGS-S3 (LOGS-D6)
 - **Ticket:** none
 - **PR:** to open · base: main
 - **Feature flag:** none
