@@ -344,11 +344,25 @@ const installPackages = ({ manager = "apt-get", packages }) => {
   return run("apt-get", ["install", "-y", ...packages], { env: { DEBIAN_FRONTEND: "noninteractive" } });
 };
 
+// LNX-S4b: a network already active is fine (started meanwhile by its daemon's autostart). virsh runs in the C locale,
+// so its message can be read; any other failure is shown.
+const startNetwork = (name) => {
+  const result = spawnSync("virsh", ["--connect", LIBVIRT_URI, "net-start", name], { cwd: "/", encoding: "utf8", env: { PATH: SECURE_PATH, LANG: "C.UTF-8" }, stdio: ["ignore", "pipe", "pipe"], timeout: 120 * 1000 });
+  if (result.status === 0 || /already active/i.test(result.stderr ?? "")) return undefined;
+  throw new Error(`virsh net-start ${name} failed: ${(result.stderr || result.error?.message || "no answer").trim()}`);
+};
+
 /** Applies one plan action. */
 export const applyAction = async (action) => {
   switch (action.type) {
     case "installPackages":
       return installPackages(action);
+    case "enableUnits":
+      return run("systemctl", ["enable", "--now", ...action.units]);
+    case "tryRestartUnits":
+      return run("systemctl", ["try-restart", ...action.units]);
+    case "startNetwork":
+      return startNetwork(action.name);
     case "installNode":
       return installNode(action);
     case "pointLink":

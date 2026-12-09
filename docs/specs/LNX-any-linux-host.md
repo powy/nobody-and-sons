@@ -126,6 +126,12 @@ Every host script was read.
   - **Rules that fail to load** can't be repaired by `vm-firewall` alone on a host with the separate daemons (it reads the network through `virtqemud`, which then can't start), nor on a libvirtd host (VM-D10): the runbook (S6) says to put the file back by hand (or fix it), then start libvirt. Unlikely: `vm-firewall` writes the rules only after `nft --check` accepts them.
   - LNX-D9's "libvirt's units read rather than its binaries" is about `install-host`'s check of the daemon; the firewall's own reading is LNX-D6, bound in S4.
   ADR: none.
+- LNX-D11 (by: agent, from the S4b risk review, to confirm):
+  - **virsh is read in the C locale** (its English messages are parsed), with a one-minute limit; a failed read is "unknown", never "inactive".
+  - **A network or filter removed by hand** while its config package is installed stops `install-host` with the fix (`virsh net-define …`, or `dnf reinstall …`), never a reinstall that changes nothing. **A masked socket** stops too.
+  - **Debian hosts** don't read these facts at all (dnf only).
+  - **Left for later:** an inactive network is started but its autostart isn't turned back on (`net-autostart`); Debian's `ebtables` package name (the legacy one; whether Debian's `iptables` provides `ebtables` is to check on a Debian host); `nbs factory init` reaching `vm-firewall` while `install-host` still asks for another run (CMD).
+  ADR: none.
 - LNX-D5 (by: agent, to confirm): LNX-S1 and LNX-S2 build from `main`: they read facts and add a test file. The slices that change install-host's actions build on the top of the WS stack (`feat/ws-migrate-run`), or from `main` once it is merged. ADR: none.
 
 ## Rejected alternatives
@@ -139,7 +145,7 @@ Every host script was read.
 | LNX-S2 | The Fedora test environment; its first check: the facts on Fedora | LNX-R7 (first part) | Usable alone: an opt-in test file | the facts | done (`test/fedora-host`) |
 | LNX-S3 | Packages: the commands completed, `dnf` with Fedora's names, `rpm-ostree` stops with its line | LNX-R2 | Usable alone: Debian hosts get only the added commands | `install-host`'s packages through `dnf` | done (`feat/host-packages`) |
 | LNX-S4 | The firewall fail-closed with either daemon layout | LNX-R3 | Usable alone: `libvirtd` hosts unchanged | the unit required by `virtqemud` and `virtnetworkd` | done (`feat/firewall-daemons`) |
-| LNX-S4b | libvirt's network, filter and units on Fedora, and `create-vm`'s other commands (LNX-D8, LNX-D9) | LNX-R2, LNX-R3 | Usable alone: Debian hosts already have them | `install-host` brings the network and the filter; the Fedora test no longer sets them up | todo |
+| LNX-S4b | libvirt's network, filter and units on Fedora, and `create-vm`'s other commands (LNX-D8, LNX-D9) | LNX-R2, LNX-R3 | Usable alone: Debian hosts already have them | `install-host` brings the network and the filter; the Fedora test no longer sets them up | done (`feat/fedora-libvirt-setup`) |
 | LNX-S5 | The SSH server: an SSH server in use left alone on every family, and `sshd.service` hosts | LNX-R4, R5 | Usable alone: a host with `10-nbs.conf` is unchanged | `sshd -T`'s values, the unit's drop-in, a connection on the bridge address; `install-host`'s real run on Fedora, its `dnf` install included (LNX-D7) | todo (LNX-D5) |
 | LNX-S6 | SELinux labels for `factory`'s `.ssh`; the runbook | LNX-R6, R8 | Usable alone: no change where SELinux isn't enforcing | the labels, key login as `factory`, and the push through the gate from the namespace | todo (LNX-D5) |
 
