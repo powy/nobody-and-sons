@@ -1,10 +1,32 @@
 // Pure core of ops/vm-firewall.mjs (VM-R5, VM-D10): from the observed host, the plan that installs,
 // refreshes or removes the VM firewall. The shell observes (as root), checks the rules with `nft -c`
 // and applies.
-import { RULES_PATH, TABLES, UNIT_NAME, UNIT_PATH, firewallRules, firewallUnit } from "./firewall-content.mjs";
+import { RULES_PATH, TABLES, UNIT_NAME, UNIT_PATH, firewallDaemons, firewallRules, firewallUnit } from "./firewall-content.mjs";
 import { emptyPlan } from "./plan.mjs";
 
 export const REQUIRED_TOOLS = ["nft", "systemctl", "virsh"];
+
+const LIBVIRTD_UNITS = ["libvirtd.service", "libvirtd.socket"];
+const SEPARATE_UNITS = ["virtqemud.service", "virtqemud.socket"];
+
+/**
+ * LNX-R3, LNX-D6, LNX-D10: libvirt's layout from its units alone, never its binaries. Enablement decides, so a daemon
+ * that exits when idle can't change it between runs; both layouts enabled is "both" (each can start VMs at boot). A
+ * unit only active counts when none is enabled. null when no unit is enabled or active.
+ * @param {(name: string) => {enabled: boolean, active: boolean}} unit
+ * @returns {"libvirtd"|"separate"|"both"|null}
+ */
+export const firewallLayout = (unit) => {
+  const any = (names, state) => names.some((name) => unit(name)[state]);
+  const libvirtd = any(LIBVIRTD_UNITS, "enabled");
+  const separate = any(SEPARATE_UNITS, "enabled");
+  if (libvirtd && separate) return "both";
+  if (separate) return "separate";
+  if (libvirtd) return "libvirtd";
+  if (any(SEPARATE_UNITS, "active")) return "separate";
+  if (any(LIBVIRTD_UNITS, "active")) return "libvirtd";
+  return null;
+};
 
 /**
  * The plan (pure). Install: write the rules file and the unit when missing or different, check the rules,
@@ -14,7 +36,8 @@ export const REQUIRED_TOOLS = ["nft", "systemctl", "virsh"];
  * @param {object} facts isRoot, commands ({name: path|null}), network ({bridge, hostAddress} or {error}),
  *   rulesFile and unitFile ({exists, content}), unitEnabled, tablesLoaded (names of the factory's tables
  *   present in the ruleset), remove (boolean), publicAddress (the network's public IPv4 address, or null when
- *   it couldn't be found: VM-D11)
+ *   it couldn't be found: VM-D11), libvirt (firewallLayout: "libvirtd", "separate", "both", null when no unit
+ *   is enabled or active; absent: libvirtd, as before LNX-R3)
  * @returns {{stops: string[], actions: object[], notes: string[]}}
  */
 export const planVmFirewall = (facts) => {
@@ -23,6 +46,8 @@ export const planVmFirewall = (facts) => {
     ...(facts.isRoot ? [] : ["the firewall is the host's: run it with sudo, --dry-run too (it reads root-only files)"]),
     ...(missingTools.length ? [`missing tools: ${missingTools.join(", ")} (Debian: nftables, systemd, libvirt-clients)`] : []),
     ...(facts.remove || !facts.network.error ? [] : [`libvirt network default: ${facts.network.error} (virsh net-info default)`]),
+    // LNX-R3: no daemon to require the unit, so it couldn't fail closed.
+    ...(facts.remove || facts.libvirt !== null || missingTools.length ? [] : ["no libvirt daemon is enabled or active (libvirt isn't installed, or isn't set up): set it up, then run again"]),
   ];
   if (stops.length) return { ...emptyPlan(), stops };
   if (facts.remove && !facts.unitFile.exists && !facts.unitEnabled && facts.tablesLoaded.length === 0) {
@@ -39,7 +64,7 @@ export const planVmFirewall = (facts) => {
     };
   }
   const rules = firewallRules({ ...facts.network, publicAddress: facts.publicAddress ?? null });
-  const unit = firewallUnit();
+  const unit = firewallUnit(firewallDaemons(facts.libvirt ?? "libvirtd"));
   const rulesChanged = facts.rulesFile.content !== rules;
   const unitChanged = facts.unitFile.content !== unit;
   const allLoaded = TABLES.every(({ family, name }) => facts.tablesLoaded.includes(`${family} ${name}`));
@@ -48,7 +73,7 @@ export const planVmFirewall = (facts) => {
     actions: [
       ...(rulesChanged ? [{ type: "writeFile", path: RULES_PATH, content: rules, mode: 0o600 }, { type: "checkRules", path: RULES_PATH }] : []),
       ...(unitChanged ? [{ type: "writeFile", path: UNIT_PATH, content: unit, mode: 0o644 }, { type: "daemonReload" }] : []),
-      // A changed unit is enabled again: systemd creates its [Install] links (RequiredBy=libvirtd) only on enable.
+      // A changed unit is enabled again: systemd creates its [Install] links (RequiredBy) only on enable.
       ...(facts.unitEnabled && !unitChanged ? [] : [{ type: "enableUnit", unit: UNIT_NAME }]),
       ...(rulesChanged || unitChanged || !allLoaded ? [{ type: "restartUnit", unit: UNIT_NAME }] : []),
     ],

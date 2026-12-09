@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { NODE_BASE_DESIRED, hostPaths, nodeReleasePaths, planInstallHost, requiredCommands } from "./install-host-plan.mjs";
+import { NODE_BASE_DESIRED, hostPaths, managedPaths, nodeReleasePaths, packageFor, planInstallHost, requiredCommands } from "./install-host-plan.mjs";
 import { SSH_SOCKET_DROPIN, gateCommandFiles, sshdConfig } from "./vm-access-plan.mjs";
+import { describeAction } from "./plan.mjs";
 
 const GATE_SOURCE = "#!/usr/bin/env node\n// gate\n";
 const rootDir = { exists: true, kind: "dir", owner: "root", group: "root", mode: 0o755 };
@@ -35,6 +36,8 @@ const installed = () => ({
   groups: [{ name: "factory", gid: 998, members: ["alice"] }],
   shells: ["/bin/sh", "/usr/bin/git-shell"],
   invokingUser: "alice",
+  // PRN-R12: linger already on for alice (install-host enabled it).
+  linger: true,
   paths: {
     ...Object.fromEntries([NODE_BASE_DESIRED, ...hostPaths(config.root)].map((desired) => [desired.path, observedAsDesired(desired)])),
     [release.bin]: { exists: true, kind: "file" },
@@ -246,4 +249,276 @@ test("HOST-R14: virsh without libvirt's daemon yet: the daemon's package is inst
   assert.deepEqual(plan.stops, []);
   assert.ok(types(plan).includes("installPackages"));
   assert.match(plan.notes.join("\n"), /libvirt pool scald.*run install-host again/);
+});
+
+test("WS-D13, WS-S4: with workspaces.root and no pool yet, install-host makes the instance's pool nbs in its images/ (root:libvirt 2775)", () => {
+  const moved = { ...config, libvirtPool: "nbs", workspacesRoot: "/home/me/work" };
+  const missing = { ...installed().libvirtPool, pool: { exists: false }, folder: { exists: false }, instance: { exists: true }, chain: trustedChain(), instanceRecord: null };
+  const plan = planInstallHost(moved, { ...installed(), libvirtPool: missing });
+  assert.deepEqual(plan.stops, []);
+  const images = "/home/me/work/nobody-and-sons-instance/images";
+  assert.deepEqual(plan.actions.filter((action) => action.path === images || /Pool$/.test(action.type)), [
+    { type: "createDir", path: images, kind: "dir", owner: "root", group: "libvirt", mode: 0o2775 },
+    { type: "definePool", name: "nbs", target: images },
+    { type: "startPool", name: "nbs" },
+    { type: "autostartPool", name: "nbs" },
+  ]);
+  assert.doesNotMatch(plan.notes.join("\n"), /not built yet/);
+  assert.deepEqual(planInstallHost({ ...moved, libvirtPool: "scald" }, installed()).actions.filter((action) => /Pool$/.test(action.type)), [], "an existing pool the host names is kept as before");
+  assert.ok(types(planInstallHost({ ...config, libvirtPool: "nbs" }, { ...installed(), libvirtPool: missing })).includes("definePool"), "without the setting, as before");
+});
+
+test("WS-R5, WS-S3b: with the setting, install-host makes the factory's state folder (factory, 750) and its index, never paths.root, archive/ or index/", () => {
+  const moved = { ...config, workspacesRoot: "/home/me/work" };
+  const plan = planInstallHost(moved, fresh());
+  const made = plan.actions.filter((action) => action.type === "createDir").map((action) => [action.path, action.owner, action.group, action.mode]);
+  assert.deepEqual(made.filter(([path]) => path.startsWith("/var/lib/factory/state")), [
+    ["/var/lib/factory/state", "factory", "factory", 0o750],
+    ["/var/lib/factory/state/index", "factory", "factory", 0o750],
+  ]);
+  assert.equal(plan.actions.some((action) => typeof action.path === "string" && action.path.startsWith(config.root)), false);
+  // Facts that make today's paths.root check stop (its parent missing): with the setting, nothing stops.
+  const noRoot = { ...fresh(), paths: {} };
+  assert.ok(planInstallHost(config, noRoot).stops.some((stop) => stop.includes("paths.root")), "without the setting it stops");
+  assert.equal(planInstallHost(moved, noRoot).stops.some((stop) => stop.includes("paths.root")), false, "paths.root is not checked with the setting");
+  assert.deepEqual(planInstallHost(config, fresh()).actions.filter((action) => action.path?.startsWith?.("/var/lib/factory/state")), [], "without the setting, as before");
+});
+
+test("WS-R5, WS-S3b: with the setting, a second run finds the state folders and plans nothing for them", () => {
+  const moved = { ...config, workspacesRoot: "/home/me/work" };
+  const state = { exists: true, kind: "dir", owner: "factory", group: "factory", mode: 0o750 };
+  const facts = installed();
+  const paths = { ...facts.paths, "/var/lib/factory/state": state, "/var/lib/factory/state/index": state };
+  for (const path of Object.keys(paths)) if (path.startsWith(config.root)) delete paths[path];
+  const plan = planInstallHost(moved, { ...facts, paths });
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(plan.actions.filter((action) => action.type === "createDir" || action.type === "fixOwnerMode"), []);
+});
+
+test("WS-R5, WS-S3b review: a paths.root that is a prefix of the factory's home (as text) never drops the home from install-host's list", () => {
+  for (const root of ["/var/lib", "/var/lib/fac"]) {
+    const paths = managedPaths({ ...config, root, workspacesRoot: "/home/me/work" }).map((desired) => desired.path);
+    for (const kept of ["/var/lib/factory", "/var/lib/factory/.ssh", "/var/lib/factory/.ssh/authorized_keys"]) assert.ok(paths.includes(kept), `${root}: ${kept}`);
+  }
+});
+
+const movedPool = { ...config, libvirtPool: "nbs", workspacesRoot: "/home/me/work" };
+const instanceImages = "/home/me/work/nobody-and-sons-instance/images";
+const dirOf = (owner, group, mode) => ({ exists: true, kind: "dir", owner, group, mode });
+/** WS-R6: the chain above images/ as a well-kept host has it (the user's folders, others may pass). */
+const trustedChain = () => ({
+  "/": dirOf("root", "root", 0o755),
+  "/home": dirOf("root", "root", 0o755),
+  "/home/me": dirOf("me", "me", 0o751),
+  "/home/me/work": dirOf("me", "me", 0o755),
+  "/home/me/work/nobody-and-sons-instance": dirOf("me", "me", 0o755),
+});
+const poolFacts = (extra) => ({ ...installed(), libvirtPool: { ...installed().libvirtPool, pool: { exists: false }, folder: { exists: false }, instance: { exists: true }, chain: trustedChain(), instanceRecord: null, ...extra } });
+
+test("WS-R4, WS-S4: a missing instance folder (the user's, never made by install-host) leaves the pool for the next run, with a note", () => {
+  const plan = planInstallHost(movedPool, poolFacts({ instance: { exists: false } }));
+  assert.deepEqual(plan.stops, []);
+  assert.equal(plan.actions.some((action) => /Pool$/.test(action.type) || action.path === instanceImages), false);
+  assert.match(plan.notes.join("\n"), /\/home\/me\/work\/nobody-and-sons-instance.*\(yours, 755\).*install-host again/);
+});
+
+test("WS-R4, WS-S4: an existing pool nbs in images/ plans nothing and no note; one elsewhere is kept and named against images/", () => {
+  const there = { exists: true, state: "running", persistent: true, autostart: true, target: instanceImages };
+  const folder = { exists: true, isDir: true, isSymlink: false, owner: "root", group: "libvirt", mode: 0o2775 };
+  const kept = planInstallHost(movedPool, poolFacts({ pool: there, folder }));
+  assert.equal(kept.actions.some((action) => /Pool$/.test(action.type) || action.path === instanceImages), false);
+  assert.doesNotMatch(kept.notes.join("\n"), /already exists at/);
+  const elsewhere = planInstallHost(movedPool, poolFacts({ pool: { ...there, target: "/data/pools/nbs" } }));
+  assert.match(elsewhere.notes.join("\n"), /libvirt pool nbs already exists at \/data\/pools\/nbs, not \/home\/me\/work\/nobody-and-sons-instance\/images/);
+});
+
+test("WS-R8, WS-S4: on SELinux enforcing, images/ is labelled for VM disks (semanage then restorecon) before the pool is defined; labelled or not enforcing, nothing", () => {
+  const enforcing = (label) => ({ selinux: { enforcing: true, label }, semanage: true });
+  const fresh4 = planInstallHost(movedPool, poolFacts(enforcing(null)));
+  assert.deepEqual(fresh4.stops, []);
+  assert.deepEqual(fresh4.actions.filter((action) => action.path === instanceImages || /Pool$/.test(action.type)).map((action) => action.type), ["createDir", "labelFolder", "definePool", "startPool", "autostartPool"]);
+  assert.deepEqual(fresh4.actions.find((action) => action.type === "labelFolder"), { type: "labelFolder", path: instanceImages, seType: "virt_image_t" });
+  const there = { exists: true, state: "running", persistent: true, autostart: true, target: instanceImages };
+  const folder = { exists: true, isDir: true, isSymlink: false, owner: "root", group: "libvirt", mode: 0o2775 };
+  assert.deepEqual(planInstallHost(movedPool, poolFacts({ pool: there, folder, ...enforcing("unconfined_u:object_r:user_home_t:s0") })).actions.filter((action) => action.type === "labelFolder").length, 1, "an existing pool's folder unlabelled is labelled");
+  assert.equal(types(planInstallHost(movedPool, poolFacts({ pool: there, folder, ...enforcing("system_u:object_r:virt_image_t:s0") }))).includes("labelFolder"), false);
+  assert.equal(types(planInstallHost(movedPool, poolFacts({ selinux: { enforcing: false } }))).includes("labelFolder"), false);
+  assert.equal(types(planInstallHost(movedPool, poolFacts({}))).includes("labelFolder"), false, "no SELinux facts: no SELinux");
+});
+
+test("WS-R8, WS-S4: SELinux enforcing without semanage, or its mode unreadable, stops before any pool action, saying what to do", () => {
+  const noTool = planInstallHost(movedPool, poolFacts({ selinux: { enforcing: true, label: null }, semanage: false }));
+  assert.match(noTool.stops.join("\n"), /semanage.*policycoreutils-python-utils/);
+  const unread = planInstallHost(movedPool, poolFacts({ selinux: { error: "EACCES" }, semanage: true }));
+  assert.match(unread.stops.join("\n"), /SELinux.*can't be read.*EACCES/);
+});
+
+test("WS-S4: the plan says what labelling does, with the commands", () => {
+  assert.equal(
+    describeAction({ type: "labelFolder", path: instanceImages, seType: "virt_image_t" }),
+    `label ${instanceImages} for VM disks (SELinux): semanage fcontext -a -t virt_image_t '${instanceImages}(/.*)?'; restorecon -R ${instanceImages}`,
+  );
+});
+
+test("WS-R6, WS-S4: before acting as root in the instance folder, its chain is checked: a link, factory's folder, one others can write or can't pass, or another instance record stops before any change", () => {
+  const actsOnImages = (plan) => plan.actions.some((action) => action.path === instanceImages || /Pool$/.test(action.type) || action.type === "labelFolder");
+  const inst = "/home/me/work/nobody-and-sons-instance";
+  const cases = [
+    [{ ...trustedChain(), [inst]: { exists: true, kind: "symlink", owner: "me", group: "me", mode: 0o777 } }, /nobody-and-sons-instance is a link/],
+    [{ ...trustedChain(), [inst]: dirOf("factory", "factory", 0o755) }, /nobody-and-sons-instance is owned by factory/],
+    [{ ...trustedChain(), "/home/me/work": dirOf("me", "me", 0o777) }, /\/home\/me\/work is writable by others/],
+    [{ ...trustedChain(), "/home/me": dirOf("me", "me", 0o750) }, /\/home\/me does not let others pass/],
+  ];
+  for (const [chain, reason] of cases) {
+    const plan = planInstallHost(movedPool, poolFacts({ chain }));
+    assert.match(plan.stops.join("\n"), reason);
+    assert.equal(actsOnImages(plan), false);
+  }
+  const other = planInstallHost(movedPool, poolFacts({ instanceRecord: JSON.stringify({ path: "/elsewhere/data" }) }));
+  assert.match(other.stops.join("\n"), /instance\.json names the instance checkout \/elsewhere\/data/);
+  assert.match(planInstallHost(movedPool, poolFacts({ chain: { ...trustedChain(), [`${inst}/images`]: { exists: true, kind: "symlink", owner: "me", group: "me", mode: 0o777 } } })).stops.join("\n"), /images is a link/, "images/ itself, if there, as well");
+});
+
+test("WS-R4, WS-S4: with the setting, a pool the host names that doesn't exist is never defined (nothing is made for a named pool): a note says to define it", () => {
+  const named = { ...movedPool, libvirtPool: "scald" };
+  const plan = planInstallHost(named, poolFacts({}));
+  assert.deepEqual(plan.stops, []);
+  assert.equal(plan.actions.some((action) => /Pool$/.test(action.type) || action.type === "createDir" && /scald/.test(action.path)), false);
+  assert.match(plan.notes.join("\n"), /libvirt pool scald.*host file.*doesn't exist.*define it/);
+});
+
+test("WS-R8, WS-S4: a pool found elsewhere than images/ is never labelled, even with SELinux enforcing", () => {
+  const there = { exists: true, state: "running", persistent: true, autostart: true, target: "/data/pools/nbs" };
+  const plan = planInstallHost(movedPool, poolFacts({ pool: there, selinux: { enforcing: true, label: null }, semanage: true }));
+  assert.equal(types(plan).includes("labelFolder"), false);
+});
+
+test("WS-R6, WS-S4 (arbiter): labelling an existing pool's images/ is a root action too: an untrusted chain stops it", () => {
+  const there = { exists: true, state: "running", persistent: true, autostart: true, target: instanceImages };
+  const folder = { exists: true, isDir: true, isSymlink: false, owner: "root", group: "libvirt", mode: 0o2775 };
+  const plan = planInstallHost(movedPool, poolFacts({ pool: there, folder, selinux: { enforcing: true, label: null }, semanage: true, chain: { ...trustedChain(), "/home/me/work": dirOf("me", "me", 0o777) } }));
+  assert.match(plan.stops.join("\n"), /\/home\/me\/work is writable by others/);
+  assert.equal(types(plan).includes("labelFolder"), false);
+});
+
+test("WS-S4 (review): the file-context rule escapes the path's regex characters (a dot in the workspaces root)", () => {
+  const dotted = "/home/me/my.work/nobody-and-sons-instance/images";
+  assert.equal(
+    describeAction({ type: "labelFolder", path: dotted, seType: "virt_image_t" }),
+    `label ${dotted} for VM disks (SELinux): semanage fcontext -a -t virt_image_t '/home/me/my\\.work/nobody-and-sons-instance/images(/.*)?'; restorecon -R ${dotted}`,
+  );
+});
+
+test("WS-S4 (review): a pool nbs defined on images/ whose folder is gone stops, saying what to do; nothing is labelled", () => {
+  const there = { exists: true, state: "running", persistent: true, autostart: true, target: instanceImages };
+  const plan = planInstallHost(movedPool, poolFacts({ pool: there, folder: { exists: false }, selinux: { enforcing: true, label: null }, semanage: true }));
+  assert.match(plan.stops.join("\n"), /libvirt pool nbs.*\/home\/me\/work\/nobody-and-sons-instance\/images.*missing/);
+  assert.equal(types(plan).includes("labelFolder"), false);
+});
+
+test("WS-S4 (review): a pool nbs found elsewhere skips the instance folder's checks: nothing is done there, nothing stops", () => {
+  const there = { exists: true, state: "running", persistent: true, autostart: true, target: "/data/pools/nbs" };
+  const plan = planInstallHost(movedPool, poolFacts({ pool: there, chain: { ...trustedChain(), "/home/me": dirOf("me", "me", 0o750) } }));
+  assert.deepEqual(plan.stops, []);
+});
+
+test("PRM-S6, ADR-0015: install-host makes no token folder: factory holds no GitHub credential", () => {
+  assert.equal(hostPaths("/srv/nbs").some((desired) => desired.path.startsWith("/etc/nbs/tokens")), false);
+});
+
+test("PRN-R12: install-host enables linger for the user who ran it through sudo, once, so the prune timer runs while logged out", () => {
+  const plan = planInstallHost(config, { ...installed(), linger: false });
+  assert.deepEqual(plan.actions, [{ type: "enableLinger", user: "alice" }]);
+  assert.match(describeAction(plan.actions[0]), /loginctl enable-linger alice/);
+  assert.deepEqual(planInstallHost(config, installed()).actions, [], "on already: nothing");
+  assert.equal(planInstallHost(config, { ...installed(), invokingUser: null, linger: null }).actions.some((action) => action.type === "enableLinger"), false, "no user to enable it for");
+  assert.equal(planInstallHost(config, { ...installed(), invokingUser: "root", linger: false }).actions.some((action) => action.type === "enableLinger"), false, "never for root");
+  // No logind (no loginctl): linger can't be checked: said, never an action that would fail the run.
+  const unknown = planInstallHost(config, { ...installed(), linger: null });
+  assert.equal(unknown.actions.some((action) => action.type === "enableLinger"), false);
+  assert.match(unknown.notes.join("\n"), /linger.*can't be checked/s);
+});
+
+test("PRN-R12 (S7 review): linger comes last in install-host's plan, and only for a plain user name", () => {
+  const fresh = planInstallHost(config, { ...installed(), linger: false, groups: [] });
+  assert.equal(fresh.actions.at(-1).type, "enableLinger");
+  const odd = planInstallHost(config, { ...installed(), invokingUser: "--host=x", linger: false });
+  // A name that walks out of logind's folder makes its linger file "exist": the name is checked first.
+  assert.match(planInstallHost(config, { ...installed(), invokingUser: "../../../etc", linger: true }).notes.join("\n"), /not a plain user name/);
+  assert.equal(odd.actions.some((action) => action.type === "enableLinger"), false);
+  assert.match(odd.notes.join("\n"), /not a plain user name/);
+});
+
+// LNX-R2 (docs/specs/LNX-any-linux-host.md): packages on any Linux host.
+const packageActions = (plan) => plan.actions.filter((action) => action.type === "installPackages");
+
+test("LNX-R2: the required commands include virt-install and xorriso (Debian: virtinst, xorriso)", () => {
+  const byCommand = Object.fromEntries(requiredCommands("x64").map((item) => [item.command, item.package]));
+  assert.equal(byCommand["virt-install"], "virtinst");
+  assert.equal(byCommand.xorriso, "xorriso");
+});
+
+test("LNX-R2: libvirt's daemon is libvirtd or virtqemud: either one is enough, neither is installed (Debian: libvirt-daemon-system)", () => {
+  const withVirtqemud = planInstallHost(config, { ...installed(), commands: { ...allCommands, libvirtd: null, virtqemud: "/usr/sbin/virtqemud" } });
+  assert.deepEqual(packageActions(withVirtqemud), []);
+  assert.deepEqual(withVirtqemud.stops, []);
+  const neither = planInstallHost(config, { ...installed(), commands: { ...allCommands, libvirtd: null, virtqemud: null }, packageManager: "apt-get" });
+  assert.deepEqual(packageActions(neither).map((action) => action.packages), [["libvirt-daemon-system"]]);
+  const withLibvirtd = planInstallHost(config, { ...installed(), commands: { ...allCommands, libvirtd: "/usr/sbin/libvirtd", virtqemud: null } });
+  assert.deepEqual(packageActions(withLibvirtd), [], "Ubuntu: libvirtd alone is enough");
+  assert.deepEqual(withLibvirtd.stops, []);
+  const neitherOnFedora = planInstallHost(config, { ...installed(), osRelease: { id: "fedora", idLike: [] }, packageManager: "dnf", commands: { ...allCommands, libvirtd: null, virtqemud: null } });
+  assert.deepEqual(packageActions(neitherOnFedora).map((action) => action.packages), [["libvirt-daemon-kvm"]]);
+});
+
+test("LNX-R2: one table gives every required command a Fedora package, on both architectures", () => {
+  for (const arch of ["x64", "arm64"]) {
+    for (const { command } of requiredCommands(arch)) assert.match(packageFor(command, "fedora") ?? "", /^[a-z0-9][a-z0-9+._-]*$/, `${arch} ${command}`);
+  }
+  assert.equal(packageFor("git-shell", "fedora"), "git-core");
+  assert.equal(packageFor("virsh", "fedora"), "libvirt-client");
+  assert.equal(packageFor("useradd", "fedora"), "shadow-utils");
+  assert.equal(packageFor("qemu-system-x86_64", "fedora"), "qemu-system-x86-core");
+  assert.equal(packageFor("virsh", "debian"), "libvirt-clients", "the Debian name stays requiredCommands' own");
+});
+
+test("LNX-R2: with dnf, the missing commands' packages are installed under Fedora's names, each once", () => {
+  const fedora = { ...installed(), osRelease: { id: "fedora", idLike: [] }, packageManager: "dnf", commands: { ...allCommands, git: null, "git-shell": null, virsh: null, "virt-install": null } };
+  const plan = planInstallHost(config, fedora);
+  assert.deepEqual(packageActions(plan), [{ type: "installPackages", manager: "dnf", packages: ["git-core", "libvirt-client", "virt-install"] }]);
+  assert.doesNotMatch(plan.stops.join("\n"), /missing commands/);
+  assert.equal(describeAction(packageActions(plan)[0]), "install with dnf: git-core libvirt-client virt-install");
+});
+
+test("LNX-R2: with apt-get, the action says so; its description is unchanged", () => {
+  const plan = planInstallHost(config, { ...installed(), packageManager: "apt-get", commands: { ...allCommands, xorriso: null } });
+  assert.deepEqual(packageActions(plan), [{ type: "installPackages", manager: "apt-get", packages: ["xorriso"] }]);
+  assert.equal(describeAction(packageActions(plan)[0]), "install with apt-get (after apt-get update): xorriso");
+});
+
+test("LNX-R2: an action without a manager (vm-access-plan's openssh-server) keeps apt-get's description", () => {
+  assert.equal(describeAction({ type: "installPackages", packages: ["openssh-server"] }), "install with apt-get (after apt-get update): openssh-server");
+});
+
+test("LNX-R2: with rpm-ostree nothing is installed: the plan stops with the exact line, and says a reboot follows", () => {
+  const atomic = { ...installed(), osRelease: { id: "bazzite", idLike: ["fedora"] }, packageManager: "rpm-ostree", commands: { ...allCommands, git: null, "git-shell": null, xorriso: null } };
+  const plan = planInstallHost(config, atomic);
+  assert.deepEqual(packageActions(plan), []);
+  assert.deepEqual(plan.stops, [
+    "missing commands: git, git-shell, xorriso. This system is image-based (rpm-ostree): install them with `sudo rpm-ostree install git-core xorriso`, reboot, then run install-host again",
+  ]);
+});
+
+test("LNX-R2: with no known package manager, the stop names the commands, as before", () => {
+  const plan = planInstallHost(config, { ...installed(), osRelease: { id: "arch", idLike: [] }, packageManager: null, commands: { ...allCommands, xorriso: null } });
+  assert.deepEqual(packageActions(plan), []);
+  assert.match(plan.stops[0], /^missing commands: xorriso\. Install them \(Debian names: xorriso\) and run again$/);
+});
+
+// Added after the review (new tests; the approved ones are unchanged).
+test("LNX-S3 review: a RHEL-like host with dnf gets no Fedora names: the plan stops with the commands", () => {
+  const rocky = { ...installed(), osRelease: { id: "rocky", idLike: ["rhel", "centos", "fedora"] }, packageManager: "dnf", commands: { ...allCommands, xorriso: null } };
+  const plan = planInstallHost(config, rocky);
+  assert.deepEqual(packageActions(plan), []);
+  assert.match(plan.stops[0], /^missing commands: xorriso\. Install them/);
 });

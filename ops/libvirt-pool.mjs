@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { applyPlan, isRoot, readAccounts } from "./lib/host.mjs";
 import { observeLibvirtPool } from "./lib/libvirt-pool-io.mjs";
-import { parsePoolArgs, planLibvirtPool } from "./lib/libvirt-pool-plan.mjs";
+import { parsePoolArgs, planLibvirtPool, poolScriptRefusal } from "./lib/libvirt-pool-plan.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 
 const USAGE = "Usage: sudo node ops/libvirt-pool.mjs [--host <name>] [--pool <name>] [--dry-run]";
@@ -24,6 +24,11 @@ const main = async () => {
   const loaded = loadConfig(fileURLToPath(new URL("../config/", import.meta.url)), hostName);
   if (!loaded.ok) {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
+    return 1;
+  }
+  const refusal = poolScriptRefusal(loaded.config);
+  if (refusal) {
+    console.error(`libvirt-pool: ${refusal}`);
     return 1;
   }
   const name = commandLine.pool ?? loaded.config.libvirtPool;
