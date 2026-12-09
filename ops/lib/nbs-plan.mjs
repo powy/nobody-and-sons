@@ -15,6 +15,8 @@ export const USAGE = [
   "  ui [--port <n>]                          the interface on http://127.8.7.38:<n> (default 8738): every project's state",
   "  pr <project> <branch>...                 branches of the mailbox to GitHub, then their PRs, after one approval (needs workspaces.root)",
   "  pr <project> --sync                      GitHub's main into the checkout, then into the mailbox (after a merge)",
+  "  meeting prepare <project>                the meeting report, from the last hourly copy (pushes nothing)",
+  "  meeting push <project>                   the backup push and draft PRs on the backup repo for ready branches",
   "",
   "Each command runs the scripts in ops/ in order, printing each one; run it again after fixing a stop.",
   "Steps that need root run through sudo. --dry-run runs every step's own --dry-run, as you, and changes nothing.",
@@ -32,6 +34,8 @@ const COMMANDS = {
   // UI-R1: the interface; it changes nothing by itself (its actions have their own dry run, UI-Q6).
   ui: { port: true, noDryRun: true },
   // PRM-R1: a branch of the mailbox to GitHub, then its PR.
+  // PRM-R6: the meeting, by hand: prepare (the report) and push (the user's pushes to the backup repo).
+  meeting: { actions: ["prepare", "push"], target: "a project name" },
   pr: { target: "a project name", branch: "a branch (<type>/<slug>)", branches: true, sync: true },
 };
 
