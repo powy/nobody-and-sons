@@ -217,7 +217,7 @@ step("LNX-R7: the Fedora VM has /dev/kvm (install-host needs it)", () => {
   assert.equal(kvm.status, 0, "no /dev/kvm in the Fedora VM: nested virtualization is off in the dev VM (kvm_intel or kvm_amd nested=1, and --cpu host-passthrough)");
 });
 
-// The test's own Node, not the factory's tarball, until a real install-host run brings that one (LNX-S3).
+// The test's own Node, not the factory's tarball, until a real install-host run brings that one (LNX-S5).
 step("LNX-R7, DEV-D6: the checkout goes in as a git bundle of HEAD, with this test's Node", () => {
   const bundle = join(scratch, "checkout.bundle");
   execFileSync("git", ["bundle", "create", "--quiet", bundle, "HEAD"], { cwd: REPO, timeout: 5 * MINUTE });
@@ -231,3 +231,37 @@ step("LNX-R1 on Fedora: install-host shows the Fedora host's facts; its SSH serv
   assert.doesNotMatch(`${run.stdout}${run.stderr}`, /^\s+at /m, `install-host crashed:\n${run.stdout}\n${run.stderr}`);
   assert.match(run.stdout, /^This host: fedora family, packages with dnf, libvirt not installed, SSH by sshd\.service, SELinux enforcing$/m, `${run.stdout}\n${run.stderr}`);
 });
+
+// LNX-R2 on Fedora: the plan's dnf line, installed as install-host installs it, leaves no command missing. The real run
+// (applyAction's dnf branch included) waits for LNX-S5 (the SSH server): until then the plan stops on Fedora, so the
+// line is applied here.
+const dryRun = () => {
+  const run = inVm("sudo ./node nbs/ops/install-host.mjs --host nbs-nobody-and-sons --dry-run");
+  assert.doesNotMatch(`${run.stdout}${run.stderr}`, /^\s+at /m, `install-host crashed:\n${run.stdout}\n${run.stderr}`);
+  assert.match(run.stdout, /^This host: fedora family, packages with dnf, /m, `${run.stdout}\n${run.stderr}`);
+  return run;
+};
+
+step("LNX-R2 on Fedora: every Fedora name of the table is a package dnf knows (both architectures)", () => {
+  const list = inVm(
+    `./node --input-type=module -e 'const m = await import("./nbs/ops/lib/install-host-plan.mjs"); console.log([...new Set(["x64", "arm64"].flatMap((arch) => m.requiredCommands(arch).map((item) => m.packageFor(item.command, "fedora"))))].join(" "))'`,
+  );
+  assertRan(list, "the table's Fedora names");
+  const names = list.stdout.trim().split(" ");
+  assert.ok(names.length >= 10, list.stdout);
+  for (const name of names) {
+    const found = inVm(`dnf repoquery --quiet --available ${name}`, { timeout: 5 * MINUTE });
+    assert.ok(found.status === 0 && found.stdout.trim() !== "", `dnf doesn't know ${name}\n${found.stdout}\n${found.stderr}`);
+  }
+}, { timeout: 30 * MINUTE });
+step("LNX-R2 on Fedora: install-host plans the missing packages with dnf, under names dnf knows; once installed, none is missing", () => {
+  const before = dryRun();
+  const line = /^\s+\d+\. install with dnf: (.+)$/m.exec(before.stdout);
+  assert.ok(line, `no dnf line in the plan:\n${before.stdout}\n${before.stderr}`);
+  assert.doesNotMatch(before.stdout, /missing commands/);
+  const packages = line[1].split(" ");
+  assert.ok(packages.includes("virt-install") && packages.includes("xorriso"), line[1]);
+  assertRan(inVm(`sudo dnf install -y ${packages.join(" ")}`, { timeout: 20 * MINUTE }), "dnf install");
+  const after = dryRun();
+  assert.doesNotMatch(after.stdout, /install with dnf|missing commands/, `${after.stdout}\n${after.stderr}`);
+}, { timeout: 30 * MINUTE });

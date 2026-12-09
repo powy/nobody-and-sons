@@ -19,12 +19,12 @@ import { applyPlan, findCommand, isRoot, observeLink, observePath, readAccounts,
 import { BUNDLE_SUDOERS, WRAPPERS, planBundleWrappers } from "./lib/bundle-wrappers.mjs";
 import { readInstanceRecord } from "./lib/instance-record-io.mjs";
 import { parentsOf } from "./lib/workspace-check.mjs";
-import { engineDigest, engineFolder, isEngineFile } from "./lib/engine.mjs";
+import { ENGINE_ROOT_FILES, engineDigest, engineFolder, isEngineFile } from "./lib/engine.mjs";
 import { hostProfile, hostProfileLine } from "./lib/host-facts.mjs";
 import { excludeAddress, vmNetwork } from "./lib/hourly-copy.mjs";
 import { HOURLY_SERVICE_PATH, HOURLY_TIMER, HOURLY_TIMER_PATH, planHourlyService } from "./lib/hourly-units.mjs";
 import { observeLibvirtPool } from "./lib/libvirt-pool-io.mjs";
-import { NODE_BASE_DESIRED, managedPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
+import { LIBVIRT_DAEMONS, NODE_BASE_DESIRED, managedPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
 import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK, WRAPPERS_DIR, instanceFolder, instancePoolFolder, usesWorkspaces } from "./lib/layout.mjs";
 import { LIBVIRT_URI, tool } from "./lib/libvirt.mjs";
 import { combinePlans, emptyPlan, formatPlan } from "./lib/plan.mjs";
@@ -149,7 +149,7 @@ const observeHost = (config, accounts, network) => {
     arch: process.arch,
     kvm: existsSync("/dev/kvm"),
     osRelease: parseOsRelease(readFileText("/etc/os-release") ?? ""),
-    commands: Object.fromEntries(requiredCommands(process.arch).map(({ command }) => [command, findCommand(command)])),
+    commands: Object.fromEntries([...requiredCommands(process.arch).map(({ command }) => command), ...LIBVIRT_DAEMONS].map((command) => [command, findCommand(command)])),
     passwd: accounts.passwd,
     groups: accounts.groups,
     shells: parseShells(readFileText("/etc/shells") ?? ""),
@@ -170,7 +170,8 @@ const REPO_DIR = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, ""
 const ENGINE_SOURCES = ["ops", "config"];
 
 // HRLY-D4: the checkout's engine files, regular files only: links are never followed nor copied. A top folder
-// that isn't one (notFolders) or a link under it (notRegular) stops the plan, so nothing is silently left out.
+// that isn't one (notFolders), a link under it or in a root file's place (notRegular), or a missing root file (missing)
+// stops the plan, so nothing is silently left out.
 const observeEngineSources = () => {
   const walk = (dir) =>
     readdirSync(dir).flatMap((name) => {
@@ -180,13 +181,18 @@ const observeEngineSources = () => {
       return [{ path: relative(REPO_DIR, path), regular: stat.isFile() }];
     });
   const notFolders = ENGINE_SOURCES.filter((name) => !lstatSync(join(REPO_DIR, name), { throwIfNoEntry: false })?.isDirectory());
-  if (notFolders.length) return { files: [], notFolders, notRegular: [] };
-  const entries = ENGINE_SOURCES.flatMap((name) => walk(join(REPO_DIR, name)));
+  if (notFolders.length) return { files: [], notFolders, notRegular: [], missing: [] };
+  // TS-D9: the root files beside the folders (package.json), when present: a link there is refused like one below.
+  const rootStats = ENGINE_ROOT_FILES.map((name) => ({ name, stat: lstatSync(join(REPO_DIR, name), { throwIfNoEntry: false }) }));
+  const rootFiles = rootStats.flatMap(({ name, stat }) => (stat ? [{ path: name, regular: stat.isFile() }] : []));
+  const missing = rootStats.filter(({ stat }) => !stat).map(({ name }) => name);
+  const entries = [...ENGINE_SOURCES.flatMap((name) => walk(join(REPO_DIR, name))), ...rootFiles];
   const paths = entries.filter((entry) => entry.regular && isEngineFile(entry.path)).map((entry) => entry.path);
   return {
     files: paths.map((path) => ({ path, content: readFileSync(join(REPO_DIR, path), "utf8") })),
     notFolders: [],
     notRegular: entries.filter((entry) => !entry.regular).map((entry) => entry.path),
+    missing,
   };
 };
 
@@ -267,13 +273,16 @@ const main = async () => {
   const accounts = readAccounts();
   // libvirt's network default, read once: the VM's SSH server and the hourly service's sandbox agree on it.
   const network = readDefaultNetwork();
-  const observed = { ...observeHost(loaded.config, accounts, network), libvirtPool: { ...observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun, ...instancePool(loaded.config) }), ...instanceTrust(loaded.config, accounts) } };
+  const host = observeHost(loaded.config, accounts, network);
+  // LNX-R1, LNX-R2: the host's profile, shown under the header; its package manager decides how packages come.
+  const profile = observeProfile(host.osRelease);
+  const observed = { ...host, packageManager: profile.packageManager, libvirtPool: { ...observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun, ...instancePool(loaded.config) }), ...instanceTrust(loaded.config, accounts) } };
   // HRLY-R8: each project's log key once factory exists; HRLY-R5: the hourly service after everything it needs.
   const plan = combinePlans(planInstallHost(loaded.config, observed), planLogKeys(loaded.config, accounts), planHourlyService(loaded.config, REPO_DIR, observeHourly(network)),
     // PRM-S0: after the engine the wrappers run.
     planBundleWrappers(loaded.config, observeBundles(loaded.config, accounts)),
   );
-  console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}\n${hostProfileLine(observeProfile(observed.osRelease))}`, plan));
+  console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}\n${hostProfileLine(profile)}`, plan));
   if (plan.stops.length) return 1;
   if (commandLine.dryRun || !plan.actions.length) return 0;
   if (!isRoot()) {

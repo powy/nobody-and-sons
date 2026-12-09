@@ -33,7 +33,7 @@ Checking the types needs the TypeScript compiler, an npm package.
   - **The entry scripts keep their `.mjs` names.** These are `ops/*.mjs`, and those names are contracts: systemd units, sudoers wrappers, the docs, the user's commands. They import the converted library.
   - **The gate and the hook stay one standalone `.mjs` file each.** These are `ops/gate/git-gate.mjs` and `ops/hooks/pre-receive.mjs`. The hook is installed without an extension, and Node strips types only from a `.ts` file.
   - **`kit/` stays JavaScript.** It is a payload, installed into other tools and dotfiles.
-- **A CI job `typecheck`** (`npm ci`, then `npx tsc`) is a merge protection, next to `unit-tests`.
+- **A CI job `typecheck`** (`npm ci --ignore-scripts`, then `npm run typecheck`: the local `tsc`, never `npx tsc`, which without the install would fetch an unrelated package; TS-D11) is a merge protection, next to `unit-tests`.
   - `tsc` allows a `.ts` file to import a file that stays `.mjs`, without checking that file (`allowJs`, no `checkJs`).
   - Every CI job that runs the repo's code uses the pinned Node.
 

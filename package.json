@@ -1,0 +1,13 @@
+{
+  "name": "nobody-and-sons",
+  "private": true,
+  "type": "module",
+  "description": "Dev-only tooling: the TypeScript typecheck (docs/specs/TS-typescript.md, ADR-0018). Nothing here runs on a host.",
+  "scripts": {
+    "typecheck": "tsc"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "typescript": "6.0.3"
+  }
+}

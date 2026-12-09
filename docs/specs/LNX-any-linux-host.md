@@ -109,6 +109,13 @@ Every host script was read.
   ADR: none.
 - LNX-D4 (by: agent, to confirm, LNX-Q3): an SSH server in use stops the plan on every family, with sharing set up on purpose recognised. It changes VM-D17's behaviour on a host without `10-nbs.conf`. ADR: none.
 - LNX-D6 (by: agent, from the S1 review): libvirt's layout, when no unit is enabled or active and both binaries are installed, is a guess (`separate`); LNX-S4 (the firewall) reads the units, never this fallback. ADR: none.
+- LNX-D7 (by: agent, from the S3 gate): S3's Fedora check applies `install-host`'s own `dnf` line and checks every Fedora name of the table with `dnf repoquery`; the real `install-host` run on Fedora, `applyAction`'s `dnf` branch included, is part of S5's check (until S5 the plan stops at the SSH server on Fedora). ADR: none.
+- LNX-D8 (by: agent, from the S3 review, to confirm): left to later slices, recorded so they aren't lost.
+  - **S4:** on Fedora, `libvirt-daemon-kvm` brings neither the `default` network nor the `clean-traffic` filter (Debian's `libvirt-daemon-system` pulls both). They are checked as facts (the network and the filter exist), not through a command, so a host that has the daemon without them is caught too; dnf installs units without starting them, so the daemons' sockets may need enabling. A daemon binary found doesn't prove the system units and the `libvirt` group exist: S4 reads the units.
+  - **S4:** `create-vm` also needs `ebtables`, `iptables` and the ssh client tools, which `install-host` doesn't check yet.
+  - **S6 (runbook):** apt-get installs Recommends (`virtinst` may bring desktop packages on a headless host).
+  - **In S3 itself:** a RHEL-like host's `dnf` (ID_LIKE with rhel) gets no Fedora names: the plan stops with the commands. An ostree-booted system never gets `dnf`. Any package manager other than `apt-get` and `dnf` is refused when applying.
+  ADR: none.
 - LNX-D5 (by: agent, to confirm): LNX-S1 and LNX-S2 build from `main`: they read facts and add a test file. The slices that change install-host's actions build on the top of the WS stack (`feat/ws-migrate-run`), or from `main` once it is merged. ADR: none.
 
 ## Rejected alternatives
@@ -120,9 +127,9 @@ Every host script was read.
 |---|---|---|---|---|---|
 | LNX-S1 | The host's facts read and shown in `install-host`'s plan | LNX-R1 | Usable alone: it only reads and reports | none yet | done (`feat/host-facts`) |
 | LNX-S2 | The Fedora test environment; its first check: the facts on Fedora | LNX-R7 (first part) | Usable alone: an opt-in test file | the facts | done (`test/fedora-host`) |
-| LNX-S3 | Packages: the commands completed, `dnf` with Fedora's names, `rpm-ostree` stops with its line | LNX-R2 | Usable alone: Debian hosts get only the added commands | `install-host`'s packages through `dnf` | todo (LNX-D5) |
+| LNX-S3 | Packages: the commands completed, `dnf` with Fedora's names, `rpm-ostree` stops with its line | LNX-R2 | Usable alone: Debian hosts get only the added commands | `install-host`'s packages through `dnf` | done (`feat/host-packages`) |
 | LNX-S4 | The firewall fail-closed with either daemon layout | LNX-R3 | Usable alone: `libvirtd` hosts unchanged | the unit required by `virtqemud` and `virtnetworkd` | todo (LNX-D5) |
-| LNX-S5 | The SSH server: an SSH server in use left alone on every family, and `sshd.service` hosts | LNX-R4, R5 | Usable alone: a host with `10-nbs.conf` is unchanged | `sshd -T`'s values, the unit's drop-in, a connection on the bridge address | todo (LNX-D5) |
+| LNX-S5 | The SSH server: an SSH server in use left alone on every family, and `sshd.service` hosts | LNX-R4, R5 | Usable alone: a host with `10-nbs.conf` is unchanged | `sshd -T`'s values, the unit's drop-in, a connection on the bridge address; `install-host`'s real run on Fedora, its `dnf` install included (LNX-D7) | todo (LNX-D5) |
 | LNX-S6 | SELinux labels for `factory`'s `.ssh`; the runbook | LNX-R6, R8 | Usable alone: no change where SELinux isn't enforcing | the labels, key login as `factory`, and the push through the gate from the namespace | todo (LNX-D5) |
 
 ## Slicing rationale

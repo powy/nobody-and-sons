@@ -107,3 +107,8 @@ test("LNX-R1: the profile and its one line for the plan", () => {
     "This host: other family, no known package manager, libvirt not installed, no SSH server, SELinux disabled",
   );
 });
+
+// Added after the S3 review (new tests; the approved ones are unchanged).
+test("LNX-S3 review: an ostree-booted system without the rpm-ostree command has no known manager, never dnf", () => {
+  assert.equal(packageManager({ ostreeBooted: true, commands: { dnf: "/usr/bin/dnf" } }), null);
+});
