@@ -62,6 +62,7 @@ Ordered by cost of being wrong. "default" = taken by the director run, reversibl
 - PRN-D8 (by: user, 2026-12-08, PRN-Q2): a daily systemd user timer runs `prune`, installed by `nbs factory init|update`, with `loginctl enable-linger` done once there (sudo asked once) (PRN-R12). Why: the recommended option; no reason given; proposed, to confirm: the hourly service keeps its rights (HRLY-D10). ADR: none.
 - PRN-D9 (by: user, 2026-12-08, provisional: to review again): PRN-R3's takeover of a stale pool lock, as built in PRN-S1 (stale when its process no longer runs as recorded, replaced under a second short lock `.break`), is accepted provisionally, to be reviewed again. ADR: none.
 - PRN-D10 (by: agent, 2026-12-08, from PRN-Q1's answer, to confirm): `nbs project remove` keeps the project's mailbox and archive. Why: the user's answer names the VM and its disk only; raw logs are never deleted (AGENTS.md), and the mailbox is what the check relies on. Alternative: remove the mailbox too, after the same check. ADR: none.
+- PRN-D13 (by: agent, 2026-12-08, from S3's test gate, to confirm): a removed VM's age is its newest file's last change (mtime), in whole days rounded down ("today" under a day); its files are those named `nbs-<name>.{qcow2,seed,seed.iso,push.pub,known_hosts}`, whatever `<name>` (a project named `build-x` is a project: only `nbs-base-*` are a build's files). Why: the newest change says when the VM was last used; the names are layout's `vmFiles`. Known limit: a project named `base-…` has VM files the base images' names cover (`nbs-base-…`), so once removed it is never reported. Open for PRN-S8 (from S3's review): `nbs project remove` checks the VM's checkout (PRN-R11), so it can't act on a VM whose domain is already gone; until then the report says to delete such files by hand once sure no work is left. ADR: none.
 
 ## Rejected alternatives
 - The hourly service deletes (group `libvirt` or `ReadWritePaths` on the pool): widens a hardened service's rights; HRLY already rejected group `libvirt`.
@@ -75,7 +76,7 @@ Feature flag: none (nothing runs on a schedule until PRN-S7's timer; each slice 
 |---|---|---|---|---|---|---|
 | PRN-S1 | `prune` with the `base-images` target, the `prune` config section, the pool lock (build, prune, create-vm) | PRN-R1 (base images), R2, R3, R7 (base images), R10 | Usable alone: a command; the build reads its limit from config | #46 | [S1](../reports/PRN/S1_2026-12-07-0056Z_prune-tool-base-images.md) | merged; reviewed (3 rounds); test-host rerun pending |
 | PRN-S2 | The interface's run logs as a target | PRN-R1 (uiRuns), R5, R7 | Usable alone | #85 | none | reviewed (1 round, no blocking finding) |
-| PRN-S3 | Removed VMs reported | PRN-R1 (removedVms), R6, R7 | Usable alone: reports only | | | todo |
+| PRN-S3 | Removed VMs reported | PRN-R1 (removedVms), R6, R7 | Usable alone: reports only | | | done (`feat/prune-removed-vms`) |
 | PRN-S4 | The host copy's chain prunes before each run | PRN-R4 | Test code only | | | todo |
 | PRN-S5 | The hourly service records disk use | PRN-R8 | Read-only, within HRLY's hardening | | | todo |
 | PRN-S6 | The interface shows disk use and the last prune, and runs `prune` | PRN-R9 | Usable alone | | | todo |

@@ -48,9 +48,10 @@ const KNOWN_KEYS = {
   dotfiles: ["source"],
   libvirt: ["pool"],
   vm: VM_SIZE_KEYS,
-  prune: ["baseImages", "uiRuns"],
+  prune: ["baseImages", "uiRuns", "removedVms"],
   "prune.baseImages": ["keepNewest", "buildFreeGiB"],
   "prune.uiRuns": ["keepNewest", "keepDays"],
+  "prune.removedVms": ["mode"],
 };
 
 const isPlainObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -130,6 +131,13 @@ const checkPrune = (merged) =>
             .filter(([key, [low, high]]) => !Number.isInteger(prune[part][key]) || prune[part][key] < low || prune[part][key] > high)
             .map(([key, [low, high]]) => ({ key: `prune.${part}.${key}`, reason: `must be a whole number from ${low} to ${high}` }))
         : [{ key: `prune.${part}`, reason: "must be an object (see config/README.md)" }],
+    ).concat(
+      // PRN-R1, PRN-Q1: prune never deletes a VM disk: report is the only mode.
+      !isPlainObject(prune.removedVms)
+        ? [{ key: "prune.removedVms", reason: "must be an object (see config/README.md)" }]
+        : prune.removedVms.mode === "report"
+          ? []
+          : [{ key: "prune.removedVms.mode", reason: 'must be "report": prune never deletes a VM disk (PRN-R11: nbs project remove does)' }],
     ),
   );
 
@@ -250,6 +258,7 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
       prune: {
         baseImages: { keepNewest: merged.prune.baseImages.keepNewest, buildFreeGiB: merged.prune.baseImages.buildFreeGiB },
         uiRuns: { keepNewest: merged.prune.uiRuns.keepNewest, keepDays: merged.prune.uiRuns.keepDays },
+        removedVms: { mode: merged.prune.removedVms.mode },
       },
       projects: Object.entries(merged.projects ?? {}).map(toProject(merged.vm)),
     },
