@@ -91,20 +91,38 @@ export const firewallRules = ({ bridge, hostAddress, publicAddress = null }) => 
   ].join("\n");
 };
 
+const SEPARATE_DAEMONS = ["virtqemud.service", "virtnetworkd.service"];
+
+/**
+ * LNX-R3: the daemons that can start a VM or its network, per libvirt layout (firewallLayout): libvirtd, the separate
+ * daemons' QEMU driver (the VMs, autostarted ones included) and network driver (the bridge), or all three when both
+ * layouts are enabled (each can start VMs at boot).
+ * @param {"libvirtd"|"separate"|"both"} layout
+ */
+export const firewallDaemons = (layout) =>
+  layout === "separate" ? SEPARATE_DAEMONS : layout === "both" ? ["libvirtd.service", ...SEPARATE_DAEMONS] : ["libvirtd.service"];
+
+/** LNX-R3: true when systemctl's RequiredBy value (space-separated units) names every daemon. */
+export const requiredByAll = (requiredByText, daemons) => {
+  const units = requiredByText.split(/\s+/).filter(Boolean);
+  return daemons.every((daemon) => units.includes(daemon));
+};
+
 /**
  * The systemd unit: a oneshot that loads RULES_PATH before the network and libvirt come up, required by
- * libvirtd (no VM ever runs unfiltered: no rules, no libvirt), reloaded in one transaction,
+ * libvirt's daemons (no VM ever runs unfiltered: no rules, no libvirt), reloaded in one transaction,
  * and deleting the factory's tables when stopped.
+ * @param {string[]} daemons the units that require it (firewallDaemons), libvirtd's by default
  * @returns {string}
  */
-export const firewallUnit = () =>
+export const firewallUnit = (daemons = ["libvirtd.service"]) =>
   [
     "# Written by nobody-and-sons ops/vm-firewall.mjs (VM-D10): change the script, not this file.",
     "[Unit]",
     "Description=nobody-and-sons: firewall for the project VMs",
     "DefaultDependencies=no",
     "Wants=network-pre.target",
-    "Before=network-pre.target libvirtd.service",
+    `Before=network-pre.target ${daemons.join(" ")}`,
     "After=nftables.service",
     "Conflicts=shutdown.target",
     "Before=shutdown.target",
@@ -120,6 +138,6 @@ export const firewallUnit = () =>
     "[Install]",
     "WantedBy=multi-user.target",
     // Fail closed (VM-D10): libvirt doesn't start, so no VM starts, when the rules can't be loaded.
-    "RequiredBy=libvirtd.service",
+    `RequiredBy=${daemons.join(" ")}`,
     "",
   ].join("\n");
