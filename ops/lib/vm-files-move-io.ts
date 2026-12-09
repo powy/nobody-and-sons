@@ -2,7 +2,7 @@
 // planVmFilesMove and planDropPoolKey need, and their actions. libvirt is reached through one function (virsh), so the
 // tests give a stub; qemu-img is run for real.
 import { execFileSync, spawnSync } from "node:child_process";
-import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fchmodSync, fstatSync, fsyncSync, lstatSync, statSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { parsePoolPath } from "./base-image-plan.mjs";
@@ -10,7 +10,7 @@ import { applyAction, observePath, readAccounts, SECURE_PATH, walkTo } from "./h
 import { INSTANCE_POOL, LIBVIRT_URI, vmName } from "./layout.mjs";
 import { lockHolder, POOL_LOCK, releasePoolLock, takePoolLock } from "./pool-lock.mjs";
 import { bootId, startTimeOf } from "./proc.mjs";
-import { domainUsesFolder, fromPoolStops, parseVolList, planVmFilesMove, vmFilesToMove, vmsFolder } from "./vm-files-move.ts";
+import { domainUsesFolder, fromPoolStops, parseRestoreconDryRun, parseVolList, sourceFilesOf, planVmFilesMove, vmFilesToMove, vmsFolder } from "./vm-files-move.ts";
 
 type Config = { hostName?: string; root: string; layout?: string; libvirtPool: string; projects: Array<{ name: string }> };
 type Action = Record<string, unknown>;
@@ -118,20 +118,46 @@ const lockIn = (folder: string) => {
   return lockHolder(text, { bootId: bootId(), startTimeOf });
 };
 
-/** SELinux: whether it enforces, vms/'s type, and the entries of vms/ with another type (review of LAY-S5b, R-S1). */
-const selinuxOf = (vms: string, entries: string[]) => {
+/**
+ * SELinux: whether it enforces, vms/'s type, and what restorecon -R -n -v vms/ would relabel (re-review of LAY-S5b,
+ * S1: libvirt's own customizable types never count). vms/ checked through its walk first, as labelTree does.
+ */
+const selinuxOf = (vms: string, walkFrom: string) => {
   let enforcing = false;
   try {
     enforcing = readFileSync("/sys/fs/selinux/enforce", "utf8").trim() === "1";
   } catch {
     enforcing = false;
   }
-  if (!enforcing) return { enforcing, vmsType: null, mislabelled: [] };
-  const typeOf = (line: string) => line.trim().split(":")[2] ?? null;
-  const label = spawnSync("stat", ["-c", "%C", "--", vms, ...entries.map((name) => join(vms, name))], { encoding: "utf8", env: ENV });
-  const lines = label.status === 0 ? label.stdout.split("\n").filter(Boolean) : [];
-  const types = lines.length === entries.length + 1 ? lines.map(typeOf) : [null, ...entries.map(() => null)];
-  return { enforcing, vmsType: types[0], mislabelled: entries.filter((_, index) => types[index + 1] !== IMAGE_LABEL) };
+  if (!enforcing) return { enforcing, vmsType: null, relabel: [] };
+  let folder = false;
+  try {
+    const walked = walkTo(walkFrom, vms);
+    try {
+      folder = kindOf(walked.path).kind === "dir";
+    } finally {
+      closeSync(walked.descriptor);
+    }
+  } catch {
+    folder = false;
+  }
+  if (!folder) return { enforcing, vmsType: null, relabel: [] };
+  const label = spawnSync("stat", ["-c", "%C", "--", vms], { encoding: "utf8", env: ENV });
+  const vmsType = label.status === 0 ? (label.stdout.trim().split(":")[2] ?? null) : null;
+  const dryRun = spawnSync("restorecon", ["-R", "-n", "-v", vms], { encoding: "utf8", env: ENV });
+  // restorecon's dry run failing: a relabel planned, whose real run says why.
+  const relabel = dryRun.status === 0 ? parseRestoreconDryRun(dryRun.stdout) : [`(restorecon -n failed: ${(dryRun.stderr || dryRun.error?.message || "").trim()})`];
+  return { enforcing, vmsType, relabel };
+};
+
+/** A file's device and inode, following links (re-review of LAY-S5b, M2); null when it can't be stat'ed. */
+const idOf = (path: string, follow: boolean): string | null => {
+  try {
+    const stat = follow ? statSync(path) : lstatSync(path);
+    return `${stat.dev}:${stat.ino}`;
+  } catch {
+    return null;
+  }
 };
 
 /** libvirt's list of a pool's volumes (as of its last refresh): {names}, {inactive}, or {error}. */
@@ -216,7 +242,17 @@ export const observeVmFilesMove = (config: Config, fromPool: string, { virsh = s
     vms: vmsFacts,
     rootDev: kindOf(config.root).dev,
     nbsPool,
-    selinux: selinuxOf(vms, vmsKind.kind === "dir" ? newEntries : []),
+    selinux: selinuxOf(vms, config.root),
+    // M2: the entries' identities (never following a link), and each domain's <source file=> stat'ed (read-only).
+    entryIds: Object.fromEntries([
+      ...(oldWalk ? oldEntries.map((name) => [name, idOf(`${oldWalk.path}/${name}`, false)]) : []),
+      ...newEntries.map((name) => [name, idOf(join(vms, name), false)]),
+    ].filter(([, id]) => id !== null)),
+    sourceIds: Object.fromEntries(
+      Object.entries(domains).flatMap(([name, domain]) =>
+        typeof (domain as { xml?: unknown }).xml === "string" ? [[name, sourceFilesOf((domain as { xml: string }).xml).flatMap((path) => { const id = idOf(path, true); return id === null ? [] : [{ path, id }]; })]] : [],
+      ),
+    ),
     oldVolumes: volumesOf(virsh, fromPool, old),
     oldEntries,
     newEntries,
@@ -468,7 +504,8 @@ const clearStaleTemporaries = (path: string) => {
     if (!name.startsWith(prefix) || !name.endsWith(".tmp")) continue;
     const digits = name.slice(prefix.length, -".tmp".length);
     if (!/^\d+$/.test(digits) || Number(digits) === process.pid) continue;
-    if (alive(Number(digits))) throw new Error(`${join(dirname(path), name)}: another run (pid ${digits}) is writing ${path}: wait for it to end, then run again`);
+    // Re-review of LAY-S5b, M3: a live pid may be another run, or a reused one: the file is named either way.
+    if (alive(Number(digits))) throw new Error(`${join(dirname(path), name)} belongs to pid ${digits}, which is running (another run writing ${path}, or its pid reused): wait for it to end; if no run is writing the host file, remove it by hand, then run again`);
     rmSync(join(dirname(path), name), { force: true });
   }
 };

@@ -3,8 +3,8 @@
 // by: user, LAY-D12 by: agent, the director) (pure).
 // LAY-D11: a rename only (LAY-Q6 puts the root on the pool's disk): another filesystem stops, never a copy.
 // LAY-D14: what moves, by name: the base images' files and each declared project's VM files; nothing else of the pool.
-// LAY-D15: SELinux: vms/ relabelled when its rule is in place (vms/ labelled) and the run changes something or finds an
-// entry of vms/ with another type; a vms/ made now is install-host's to label.
+// LAY-D15: SELinux: vms/ relabelled when its rule is in place (vms/ labelled) and the run changes something or
+// restorecon's dry run would change a label in vms/; a vms/ made now is install-host's to label.
 // LAY-D16 (by: agent, the director): the root may be inside the old pool's folder (LAY-Q6 puts it on the pool's disk):
 // a path under vms/ is never the old folder's; the old folder inside vms/ stops.
 import { basename, dirname, join } from "node:path";
@@ -84,7 +84,9 @@ const PATH_CHAR = /[A-Za-z0-9._/-]/;
 /** Where an unquoted path ends (a kernel's text, a qemu:arg's -drive file=…,if=…). */
 const PATH_END = /['"<>\s,;]/;
 
-type Found = { start: number; end: number; path: string; sourceFile: boolean };
+type Found = { start: number; end: number; path: string; sourceFile: boolean; odd: boolean };
+/** A path's segments after a folder hold a ., .. or empty one (walkTo refuses the same): it may name anything. */
+const oddBelow = (path: string, folder: string) => path.slice(folder.length + 1).split("/").some((part) => part === "" || part === "." || part === "..");
 
 /**
  * Every path of the old folder a definition names, in order, however it is written (as is, or XML-escaped), and
@@ -98,14 +100,16 @@ const scanDomainXml = (xml: string, from: string, to: string): Found[] => {
     let at = xml.indexOf(prefix);
     while (at !== -1) {
       const before = xml[at - 1] ?? "";
-      const underVms = xml.startsWith(`${to}/`, at) || xml.startsWith(`${xmlEscape(to)}/`, at);
-      if (!underVms && !PATH_CHAR.test(before)) {
+      if (!PATH_CHAR.test(before)) {
         const quoted = before === "'" || before === '"';
         let end = at + prefix.length;
         while (end < xml.length && (quoted ? xml[end] !== before : !PATH_END.test(xml[end]))) end += 1;
         const path = `${from}/${xml.slice(at + prefix.length, end)}`;
+        // Re-review of LAY-S5b, M1: under vms/ only as walkTo reads it (no ., .. or empty segment); else it stops.
+        const odd = oddBelow(path, from);
+        const underVms = path.startsWith(`${to}/`) && !odd;
         const sourceFile = spelling === from && quoted && /<source\b[^>]*\bfile=$/.test(xml.slice(Math.max(0, xml.lastIndexOf("<", at)), at - 1));
-        found.push({ start: at, end, path, sourceFile });
+        if (!underVms) found.push({ start: at, end, path, sourceFile, odd });
       }
       at = xml.indexOf(prefix, at + 1);
     }
@@ -123,7 +127,8 @@ const volumesOf = (xml: string, pool: string): string[] =>
 
 const relocate = (xml: string, from: string, to: string, names: Set<string>, pool: string) => {
   const nameOf = (path: string) => path.slice(from.length + 1);
-  const found = scanDomainXml(xml, from, to);
+  const all = scanDomainXml(xml, from, to);
+  const found = all.filter((item) => !item.odd);
   const moving = found.filter((item) => item.sourceFile && names.has(nameOf(item.path)));
   const others = found.filter((item) => !moving.includes(item));
   const volumes = volumesOf(xml, pool);
@@ -135,6 +140,7 @@ const relocate = (xml: string, from: string, to: string, names: Set<string>, poo
     foreign: [...others.map((item) => item.path), ...(volumes.length ? [`a volume of the pool ${pool}`] : [])],
     unrewritable: others.filter((item) => names.has(nameOf(item.path))).map((item) => item.path),
     movingVolumes: volumes.filter((volume) => names.has(volume)),
+    odd: all.filter((item) => item.odd).map((item) => item.path),
     changed: moving.length > 0,
     moved: moving.map((item) => item.path),
     files: moving.map((item) => `${to}/${nameOf(item.path)}`),
@@ -153,6 +159,24 @@ export const relocateDomainXml = (xml: string, from: string, to: string, names: 
 
 /** LAY-D12, LAY-D16: whether a definition still names the old folder (a path under vms/ never counts). */
 export const domainUsesFolder = (xml: string, old: string, vms: string): boolean => scanDomainXml(xml, old, vms).length > 0;
+
+/**
+ * Re-review of LAY-S5b, S1: the paths restorecon -n -v would relabel ("Would relabel <path> from … to …", or
+ * "Relabeled …" in older versions). libvirt's own types (virt_content_t, svirt_image_t) are customizable: restorecon
+ * never lists them, so a moved file libvirt has labelled doesn't make every rerun relabel.
+ */
+export const parseRestoreconDryRun = (text: string): string[] =>
+  text.split("\n").flatMap((line) => {
+    const match = /^(?:Would relabel|Relabeled) (.+?) from \S+ to \S+\s*$/.exec(line.trim());
+    return match ? [match[1]] : [];
+  });
+
+/** Every <source file=> value of a definition, unescaped (re-review of LAY-S5b, M2). */
+export const sourceFilesOf = (xml: string): string[] =>
+  [...xml.matchAll(/<source\b[^>]*>/g)].flatMap(([tag]) => {
+    const file = /\bfile=(['"])(.*?)\1/.exec(tag)?.[2];
+    return file === undefined ? [] : [file.replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&apos;/g, "'").replace(/&quot;/g, '"').replace(/&amp;/g, "&")];
+  });
 
 /** virsh vol-list's table: each volume's name, read against its path (a name may hold spaces). */
 export const parseVolList = (text: string, folder: string): string[] => {
@@ -175,7 +199,11 @@ type Facts = {
   vms: { kind: string; owner?: string; group?: string; mode?: number; dev?: number };
   rootDev?: number;
   nbsPool?: { defined: boolean; folder?: string | null; error?: string };
-  selinux?: { enforcing: boolean; vmsType: string | null; mislabelled?: string[] };
+  // relabel: the paths restorecon -R -n -v vms/ would change (re-review of LAY-S5b, S1).
+  selinux?: { enforcing: boolean; vmsType: string | null; relabel?: string[] };
+  // M2: each entry's device and inode ("dev:ino"), each domain's <source file=> stat'ed (a missing file left out).
+  entryIds?: Record<string, string>;
+  sourceIds?: Record<string, Array<{ path: string; id: string }>>;
   oldVolumes?: { names: string[] } | { inactive: true } | { error: string };
   oldEntries: string[];
   newEntries: string[];
@@ -270,6 +298,17 @@ export const planVmFilesMove = (configIn: object, observed: Record<string, unkno
       continue;
     }
     const result = relocate(domain.xml, old, vms, ours, pool);
+    // Re-review of LAY-S5b, M1: a path of the old folder (or of vms/ inside it) with a ., .. or empty segment.
+    for (const path of result.odd) stops.push(`domain ${name} names ${path}, a path with a ., .. or empty segment: change its definition by hand, then run again`);
+    // Re-review of LAY-S5b, M2: a <source file=> that is a moving file (same device and inode) under another path.
+    const ownPath = (path: string, entry: string) => path === `${old}/${entry}` || path === `${vms}/${entry}`;
+    for (const { path, id } of facts.sourceIds?.[name] ?? []) {
+      const entry = [...ours].find((candidate) => facts.entryIds?.[candidate] === id);
+      if (entry !== undefined && !ownPath(path, entry)) {
+        const where = facts.oldEntries.includes(entry) ? old : vms;
+        stops.push(`domain ${name} names ${path}, the same file as ${where}/${entry}, which moves: change its definition by hand, then run again`);
+      }
+    }
     if (!declared.has(name)) {
       const uses = [...result.moved, ...result.unrewritable];
       if (uses.length) stops.push(`domain ${name} uses ${uses.join(", ")}, which ${uses.length === 1 ? "moves" : "move"}: it isn't a declared project's VM; change it by hand, then run again`);
@@ -306,7 +345,7 @@ export const planVmFilesMove = (configIn: object, observed: Record<string, unkno
   const volumes = facts.oldVolumes && "names" in facts.oldVolumes ? facts.oldVolumes.names : null;
   const refresh = volumes && (moves.length || volumes.some((name) => ours.has(name) && !facts.oldEntries.includes(name))) ? [{ type: "refreshPool", pool }] : [];
   const changes = [...moves, ...rebases, ...defines, ...refresh];
-  const label = enforcing && labelled && (changes.length || (facts.selinux?.mislabelled ?? []).length) ? [{ type: "labelTree", path: vms, walkFrom: config.root }] : [];
+  const label = enforcing && labelled && (changes.length || (facts.selinux?.relabel ?? []).length) ? [{ type: "labelTree", path: vms, walkFrom: config.root }] : [];
   if (enforcing && !labelled) notes.push(`install-host labels ${vms} (SELinux): migrate-layout runs it after this step`);
   // The pool's lock is the factory's; the root's own folder (LAY-D16) is never the user's to remove.
   const holdsVms = (name: string) => `${old}/${name}` === vms || vms.startsWith(`${old}/${name}/`);
