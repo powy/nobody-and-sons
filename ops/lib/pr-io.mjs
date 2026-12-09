@@ -10,7 +10,10 @@ import { branchRefusal, bundleRefsRefusal, isProjectRemote, fitBody, ghCreateWor
 import { shellLine } from "./nbs-steps.mjs";
 
 // The user's environment, without what would point git elsewhere (GIT_DIR, GIT_CONFIG_*…); SSH and askpass kept.
-const userEnv = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_") || /^GIT_(SSH|SSH_COMMAND|ASKPASS)$/.test(key)));
+// The user's environment, without what would point git elsewhere or weaken it (GIT_DIR, GIT_CONFIG_*, GIT_SSL_NO_VERIFY…);
+// SSH, askpass and a corporate CA kept.
+export const userEnv = () =>
+  Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_") || /^GIT_(SSH|SSH_COMMAND|SSH_VARIANT|ASKPASS|SSL_CAINFO|SSL_CAPATH)$/.test(key)));
 
 const run = (command, args, { cwd = "/", input, stdin, env = {} } = {}) =>
   spawnSync(command, args, { cwd, encoding: "utf8", env: { ...userEnv(), ...env }, input, stdio: [stdin ?? (input === undefined ? "ignore" : "pipe"), "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
