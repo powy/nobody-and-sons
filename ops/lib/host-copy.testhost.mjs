@@ -10,7 +10,7 @@
 // time. The first run builds the copy's base image (11 min in the dev VM; build-base-image stops a build after 45 min);
 // later runs reuse it while its sources are unchanged (DEV-Q7, DEV-D12). Each run recreates the test VM.
 // Nothing here reaches GitHub.
-// Run in the dev VM, from the checkout: node --test "ops/**/*.testhost.mjs"
+// Run in the dev VM, from the checkout: node --test --test-concurrency=1 "ops/**/*.testhost.mjs"
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
@@ -138,6 +138,12 @@ step("DEV-R7: agent's SSH drop-ins are in place before anything restarts sshd (D
 step("DEV-R7: install-host sets up the copy, and a second run plans nothing", () => {
   assertRan(script("install-host"), "install-host");
   assertNothingToDo("install-host");
+});
+
+step("LNX-R1: install-host shows this Ubuntu host's profile; its SSH server is not \"in use\" (10-nbs.conf, and DEV-R4's sharing drop-in)", () => {
+  const result = script("install-host", "--dry-run");
+  assertRan(result, "install-host --dry-run");
+  assert.match(result.stdout, /^This host: debian family, packages with apt-get, libvirt as libvirtd, SSH by ssh\.socket, SELinux disabled$/m, result.stdout);
 });
 
 step("HRLY-R8: install-host made the test project's log key in factory's home, 700/600, its public half published", () => {
