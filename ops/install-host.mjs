@@ -26,7 +26,7 @@ import { excludeAddress, vmNetwork } from "./lib/hourly-copy.mjs";
 import { HOURLY_SERVICE_PATH, HOURLY_TIMER, HOURLY_TIMER_PATH, planHourlyService } from "./lib/hourly-units.mjs";
 import { observeLibvirtPool } from "./lib/libvirt-pool-io.mjs";
 import { LIBVIRT_DAEMONS, LIBVIRT_SOCKETS, NODE_BASE_DESIRED, networkLookupState, managedPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
-import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK, WRAPPERS_DIR, instancePoolFolder, usesWorkspaces } from "./lib/layout.mjs";
+import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK, WRAPPERS_DIR, instancePoolFolder, usesWorkspaces, splitNotBuilt } from "./lib/layout.mjs";
 import { LIBVIRT_URI, tool, toolEnvironment } from "./lib/libvirt.mjs";
 import { combinePlans, emptyPlan, formatPlan } from "./lib/plan.mjs";
 import { observeVmLogKey } from "./lib/vm-log-key.mjs";
@@ -308,6 +308,12 @@ const main = async () => {
   const loaded = loadConfig(fileURLToPath(new URL("../config/", import.meta.url)), hostName);
   if (!loaded.ok) {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
+    return 1;
+  }
+  // LAY-R7: with the split layout, only once its slice is built (review of LAY-S1).
+  const notBuilt = splitNotBuilt(loaded.config, "install-host");
+  if (notBuilt) {
+    console.error(notBuilt);
     return 1;
   }
   const accounts = readAccounts();

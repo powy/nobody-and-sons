@@ -2,7 +2,7 @@
 // parsed once into checked values. Keys are documented in config/README.md.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { INSTANCE_POOL, ROOT_EXAMPLE, SPLIT_ROOT_DEFAULT } from "./layout.mjs";
+import { FACTORY_HOME, INSTANCE_POOL, ROOT_EXAMPLE, SPLIT_ROOT_DEFAULT } from "./layout.mjs";
 
 const HOST_NAME = /^[a-z0-9][a-z0-9-]*$/;
 /** A project's name, and the rule as told to the user (also used by nbs, CMD-R6); also what keeps a project's paths
@@ -72,7 +72,7 @@ export const mergeConfig = (base, override) =>
 export const hostNameFrom = (hostOption, machineHostname) => (hostOption ?? machineHostname).toLowerCase();
 
 // LAY-D3 (ADR-0023): the WS target layout is gone; a file still naming it is told what replaces it.
-const WORKSPACES_REMOVED = `removed (LAY-D3, ADR-0023): delete it; set layout: "split" (paths.root is then the one root, default ${SPLIT_ROOT_DEFAULT})`;
+const WORKSPACES_REMOVED = `removed (LAY-D3, ADR-0023): delete it; the host stays on the old layout until the move (LAY-S5) brings it to layout: "split" (paths.root its one root, default ${SPLIT_ROOT_DEFAULT})`;
 
 const valueAt = (object, keyPath) => keyPath.split(".").reduce((value, key) => (isPlainObject(value) ? value[key] : undefined), object);
 
@@ -100,11 +100,23 @@ const checkLayout = (layout) => (layout === undefined || layout === "split" ? []
 
 // LAY-R1: with the split layout, the root holds the mailboxes: WS-R7's rule, no folder name starting with a dot (the
 // gate allows only a mailbox of plain folder names).
+// LAY-R3 (review of LAY-S1): never factory's home, under it or above it: factory would own a parent of the user's folders.
 const checkSplitRoot = (root) => {
   const errors = checkRoot(root, "paths.root", SPLIT_ROOT_DEFAULT);
-  if (!errors.length && root.split("/").some((segment) => segment.startsWith("."))) return [{ key: "paths.root", reason: "no folder name may start with a dot (the gate refuses such a mailbox path)" }];
-  return errors;
+  if (errors.length) return errors;
+  if (root.split("/").some((segment) => segment.startsWith("."))) return [{ key: "paths.root", reason: "no folder name may start with a dot (the gate refuses such a mailbox path)" }];
+  const within = (inner, outer) => inner === outer || inner.startsWith(`${outer}/`);
+  if (within(root, FACTORY_HOME) || within(FACTORY_HOME, root)) return [{ key: "paths.root", reason: `must not be factory's home (${FACTORY_HOME}), under it or above it` }];
+  return [];
 };
+
+// LAY-D4: with the split layout, a project named state would share exchange/state/ with the factory's state, and one
+// named worktrees would have its checkout at its workspace's worktrees/.
+const SPLIT_RESERVED_NAMES = ["state", "worktrees"];
+const checkSplitProjectNames = (projects) =>
+  Object.keys(isPlainObject(projects) ? projects : {})
+    .filter((name) => SPLIT_RESERVED_NAMES.includes(name))
+    .map((name) => ({ key: `projects.${name}`, reason: `a reserved name with the split layout (${SPLIT_RESERVED_NAMES.join(", ")}): its folders would clash with the factory's` }));
 
 // A map platform → SHA-256, limited to the given platforms.
 const checkChecksums = (key, sums, platforms) =>
@@ -248,7 +260,8 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
   const merged = mergeConfig(defaults, host);
   // LAY-R1: with the split layout, the root's default is its own; a root the host file sets wins.
   const split = merged.layout === "split" && defaults.layout === undefined;
-  const root = split ? (valueAt(host, "paths.root") ?? SPLIT_ROOT_DEFAULT) : valueAt(merged, "paths.root");
+  // A paths.root set to anything but a path is checked (and refused), never replaced by the default.
+  const root = split ? (host.paths === undefined || (isPlainObject(host.paths) && host.paths.root === undefined) ? SPLIT_ROOT_DEFAULT : valueAt(host, "paths.root")) : valueAt(merged, "paths.root");
   const errors = [
     ...(HOST_NAME.test(hostName) ? [] : [{ file: files.host, key: "(host name)", reason: "lowercase letters, digits and dashes" }]),
     ...unknownKeys(merged),
@@ -258,6 +271,7 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
     ...checkImageInputs(merged),
     ...checkPrune(merged),
     ...checkProjects(merged.projects ?? {}),
+    ...(split ? checkSplitProjectNames(merged.projects) : []),
   ].map((error) => ({ file: error.file ?? fileOf(error.key), ...error }));
   if (errors.length) return { ok: false, errors };
   return {

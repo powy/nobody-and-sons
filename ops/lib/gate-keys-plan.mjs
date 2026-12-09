@@ -41,7 +41,7 @@ const rewriteLine = (config, raw) => {
  *   keysTooLong: the file is longer than KEYS_READ_MAX_BYTES
  */
 export const planRewriteGateKeys = (config, facts) => {
-  if (!usesWorkspaces(config)) return { ...emptyPlan(), stops: ["layout is not split in the host file: set it first (LAY-R7), then run again"] };
+  if (!usesWorkspaces(config)) return { ...emptyPlan(), stops: ["layout is not split in the host file: the move to it comes with LAY-S5 (migrate-layout), not built yet; nothing to do on the old layout"] };
   const early = [
     ...(facts.sshDir?.exists && facts.sshDir.kind !== "dir" ? [`${parentOf(AUTHORIZED_KEYS)} is not a folder (${facts.sshDir.kind}): check it by hand`] : []),
     // Root writes the file's content back: only into a plain file, never through a link factory put there.
