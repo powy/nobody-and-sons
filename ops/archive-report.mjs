@@ -4,7 +4,7 @@
 // inform LOGS-Q2. Runs as you (group factory reads the archive).
 //
 // Usage: node ops/archive-report.mjs <project> [--host <name>] [--dest <folder>]
-// The archive is <root>/archive/<project> from the host's config (--host, default this machine's name). --dest
+// The archive is the project's logs folder, as layout.mjs names it from the host's config (--host, default this machine's name). --dest
 // replaces it with any folder of the same layout (a pull-vm-logs copy): the config is then not read, and --host unused.
 // "Redundant" is a byte prefix of the copy's nearest later history copy at least as long, or of the current copy: at
 // most two comparisons per copy, so a file rewritten on every pass costs linear time. A copy that is a prefix of a
@@ -18,7 +18,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { copyPath, formatReport, isStamp, prefixChecks, printableLine, reportArchive, splitArchivePath } from "./lib/archive-report.mjs";
 import { PROJECT_NAME, formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
-import { projectPaths } from "./lib/layout.mjs";
+import { workspacePaths } from "./lib/layout.mjs";
 import { pullSources } from "./lib/pull-logs-plan.mjs";
 
 const USAGE = "Usage: node ops/archive-report.mjs <project> [--host <name>] [--dest <folder>]";
@@ -173,7 +173,8 @@ const findArchive = (commandLine) => {
   if (!loaded.config.projects.some(({ name }) => name === commandLine.project)) {
     return { exit: EXIT.missingProject, message: `unknown project ${commandLine.project}: not declared in the host file of ${hostName}` };
   }
-  return { archive: projectPaths(loaded.config.root, commandLine.project).archive };
+  // WS-R2: the project's logs folder as the layout names it, workspace or old layout.
+  return { archive: workspacePaths(loaded.config, commandLine.project).logs };
 };
 
 // The folder given or configured may be a link (the user's choice); nothing inside it is followed.
