@@ -1,54 +1,55 @@
 # Where the factory puts its files
 
-This page lists every folder and file the factory creates or uses, on the host and in a project VM, with who writes it, who reads it and why it sits there. It is a reference for deciding where the factory's own state goes (WS-Q3, proposed [ADR-0014](adr/0014-factory-state-folder.md)). Every path is built in `ops/lib/layout.mjs` (WS-R2) unless a row says otherwise; each row cites the code (`file:line`, under `ops/` unless written otherwise).
+This page lists every folder and file the factory creates or uses, on the host and in a project VM, with who writes it, who reads it and why it sits there. Every path is built in `ops/lib/layout.mjs` (WS-R2) unless a row says otherwise; rows cite the code (`file:line` or the function's name, under `ops/` unless written otherwise).
 
-Two layouts exist. **Today's** puts the mailboxes, the archive and the review index under `paths.root` (default `/srv/nbs`, `config/defaults.json`) and every image and VM disk in one libvirt pool (`libvirt.pool`, default `default`). The **WS layout** ([ADR-0010](adr/0010-per-project-workspaces.md), [WS spec](specs/WS-workspaces.md)) is switched on per host by `workspaces.root` and is being built (WS-S1 to S3a done). A user decision of 2026-12-08, not yet in the spec, changes it: **no libvirt pool per project**. By default one pool for the instance, in the instance folder, holds the base images and every VM's disk, seed and keys; it is created at instance setup, named `nbs` by default, and `libvirt.pool` can name an existing pool instead. The WS tables below follow that decision; rows it changes are marked **[12-08]**.
+Two layouts exist while hosts move ([ADR-0023](adr/0023-one-root-split-by-owner.md), [LAY spec](specs/LAY-layout.md)):
+- **The split layout** (`layout: "split"` in the host file, LAY-Q1): one factory root, `paths.root` (default `/srv/nobody-and-sons`), split by owner into `projects/`, `nbs-instance/`, `exchange/` and `vms/`. Sections 1 to 3.
+- **The old layout** (no `layout` key): the mailboxes, the archive and the review index under `paths.root` (default `/srv/nbs`), images and VM files in the pool `libvirt.pool`, the user's run logs in `~/.local/state/nbs`. Section 10. A host moves once, with `ops/migrate-layout.mjs` ([runbook](runbooks/move-layout.md)); the old layout is removed after the user's host has moved (LAY-S7).
 
-Status marks: *(spec only)* = named in a spec or ADR, no code yet; *(not built yet)* = a slice is planned; *(proposed)* = an ADR not accepted.
+The places Linux imposes (sections 4 to 7) and the VM side (section 9) are the same in both.
 
-## 1. Host: the workspaces root (WS layout)
+## 1. Host: the factory root (split layout)
 
-`<root>` = `workspaces.root`; `<ws>` = `<root>/<project>-ws`.
-
-| Path | Owner:group mode | Written by | Read by | Holds | Created by | Why here | Ref |
-|---|---|---|---|---|---|---|---|
-| `<root>/` | user, others may pass (o+x) | user | everyone passing through | every workspace and the instance folder | the user, by hand | one root per host (ADR-0010); checked before any root step (WS-R6) | layout.mjs:83, lib/add-project-plan.mjs:152-157 |
-| `<ws>/` | user:user 755 (owner of `<root>`) | user | user; `factory` and qemu pass through | one project's everything | add-project | one place per project (ADR-0010) | layout.mjs:91, lib/add-project-plan.mjs:161 |
-| `<ws>/worktrees/` | user:user 755 | user | user | the user's local worktrees | add-project | next to the checkout, never inside | layout.mjs:95 |
-| `<ws>/<project>/` | user | user (`git clone`) | user | the user's checkout | the user; never the factory | WS non-goal | *(spec only)* WS "Non-goals" |
-| `<ws>/development-buffer.git/` | factory:factory 2750; `hooks/` root:root 755; `hooks/pre-receive` root 755 | `factory` (VM pushes through the gate) | user (group `factory`), hourly pass, UI | the mailbox: the agents' branches | add-project (root makes the empty folder, `factory` runs `git init`) | `factory` owns it inside the user's workspace; the hook stays root's (HOST-R9) | layout.mjs:96, lib/add-project-plan.mjs:50-58, 78-85 |
-| `<ws>/development-logs/` (`vm-logs/agent-workflow/`, `vm-logs/claude/`, `state/`, `history/<stamp>/` (rewritten files only, LOGS), `incoming/<stamp>/`, `incoming/.partial/` and `incoming.lock` (the pass's staging folder, rsync's temporary files and the lock)) | factory:factory 750 | hourly pass | user (group `factory`) | the project's raw logs and director state, copied from the VM | add-project (`.`, `state/`); the copy makes the rest | logs stay with the project (ADR-0010) | layout.mjs:92-98, layout.mjs:133-149 (`incoming/`), lib/log-serve.mjs:30-33, lib/pull-logs-plan.mjs:46 (`history/`) |
-| `<ws>/<project>-vm-development/` **[12-08]** | user 755 | create-vm | libvirt (qemu) | the VM's disk, seed, keys; pool `nbs-vm-<project>` | create-vm (WS-S2c, built) | was: the disk follows its project | layout.mjs:99-100, lib/create-vm-plan.mjs:176-199. **Dropped by the 12-08 decision**: the VM's files go to the instance pool (section 3) |
-| `<ws>/drop/` | user, readable by group `factory` | user (`main.bundle`) | `factory` | `main` going into the mailbox | — | one writer per folder (ADR-0015) | *(proposed, not built yet: PRM-S0)* |
-| `development-buffer-drop/` (in the workspace) | `factory`, readable by group `factory` | `factory` (`branches.bundle`) | user | branches going to the user | — | same | *(proposed, not built yet: PRM-S0)* |
-| staging bare repo | user | user | user | branches taken from the bundle | — | the user never runs git in the mailbox | *(proposed, path not named yet: ADR-0015)* |
-
-## 2. Host: the instance folder (WS layout)
-
-`<inst>` = `<root>/nobody-and-sons-instance` (`instanceFolder`, layout.mjs:111).
+`<root>` = `paths.root`; `<ws>` = `<root>/projects/<project>-ws`; `<ex>` = `<root>/exchange/<project>`.
 
 | Path | Owner:group mode | Written by | Read by | Holds | Created by | Why here | Ref |
 |---|---|---|---|---|---|---|---|
-| `<inst>/` | user 755; nothing in or above it owned or writable by `factory` | user | root, user | the running factory | the user (INST) | running apart from developing (ADR-0010); INST-R5 | layout.mjs:111, lib/workspace-check.mjs |
-| `<inst>/sources/` | user | user (`main` only) | root (runs the engine) | the engine checkout the host runs | — | a branch under review never runs as root | *(spec only: WS non-goal, INST-D5)* |
-| `<inst>/data/` | user | user | root (config), user | instance repo: `config/hosts/<host>.json`, later `archive/`, `index/` | — | settings versioned, `factory` has no access (ADR-0006) | *(not built yet: INST-S1)*; today the host file is read from the engine checkout, lib/config.mjs:253 |
-| `<inst>/images/` → the instance pool **[12-08]** | user (WS-R4); pool folder mode to settle | build-base-image, create-vm, prune (as the user, group `libvirt`) | libvirt (qemu) | base images and, **[12-08]**, every VM's disk, seed and keys (file names in section 3) | instance setup **[12-08]** (WS-S4 planned a `create`d pool `nbs-base-images`) | one shared image (ADR-0010); one pool to manage **[12-08]** | *(not built yet: WS-S4)*; folder name inside `<inst>` not settled |
+| `<root>/` | user 755 | user | everyone passing through | the four folders below | the user, by hand (install-host stops with the `mkdir` and `chown` to run) | one root per host, on the disk the user chooses (ADR-0023, LAY-R1) | `splitFolders`, lib/install-host-plan.mjs |
+| `projects/` | user 755 | user | user | one workspace per project | install-host | the user's code, apart from `factory`'s files (LAY-R3) | `splitFolders` |
+| `<ws>/` | user 755 | user | user | `<project>/` (the user's checkout), `worktrees/`, later `staging.git` (PRM) | add-project | one place per project (ADR-0010) | `workspacePaths`, lib/add-project-plan.mjs |
+| `<ws>/<project>/` | user | user (`git clone`; once, `migrate-layout --checkout`) | user, `nbs pr`, the meeting job | the user's checkout | the user; the factory never clones it | the factory never edits the user's code (LAY non-goal) | `checkoutPath` |
+| `<ws>/worktrees/` | user 755 | user | user | the user's local worktrees | add-project | next to the checkout, never inside | `workspacePaths` |
+| `nbs-instance/` | user 755; nothing in or above it owned or writable by `factory` | user | root, user | the running factory: `sources/`, `data/` (INST, not built yet), `state/` | install-host | running apart from developing (ADR-0010); INST-R5 | `instanceFolder` |
+| `nbs-instance/state/` (`ui-runs/`, `provision-vm/`, `prune/last.json`, `meetings/<project>/`, `moved-from.json`) | user 700, files 600 | `nbs ui`, provision-vm, prune, the meeting job; `migrate-layout` (the record of the move) | user, prune | the user's run logs and state (LAY-R6); the old root and each finished move (LAY-D8, D9) | the first writer, as the user; a missing `nbs-instance/` is refused ("run install-host first") | outside `data/` (a Git repo) | `userStatePaths`, `movedFromRecord`, lib/user-state.mjs |
+| `exchange/` | factory:factory 2750 | `factory` | user (group `factory`), hourly pass | everything passing between the VMs and the user | install-host | the hourly service may write here and nowhere else (LAY-R5) | `splitFolders`, lib/hourly-units.mjs (`ReadWritePaths`) |
+| `exchange/state/` (`hourly.lock`, `index/to-review.md`) | factory:factory 2750 | hourly pass | user, UI, `nbs` | the factory's own state | install-host | belongs to no project; away from `factory`'s `authorized_keys` (ADR-0014's reason) | `factoryPaths` |
+| `<ex>/` | factory:factory 2750 | `factory` | user (group `factory`) | one project's exchange | add-project (`factory` makes it) | LAY-Q2 | `workspacePaths` |
+| `<ex>/mailbox.git/` | factory:factory; `hooks/` root:root 755, `hooks/pre-receive` root 755 | `factory` (VM pushes through the gate) | user (group `factory`), hourly pass, UI | the agents' branches | add-project | the hook stays root's (HOST-R9) | `workspacePaths`, lib/add-project-plan.mjs |
+| `<ex>/logs/` (`vm-logs/agent-workflow/`, `vm-logs/claude/`, `state/`, `history/<stamp>/`, `incoming/`, `incoming.lock`) | factory:factory | hourly pass | user (group `factory`) | the project's raw logs and director state, copied from the VM | add-project (`.`, `state/`); the copy makes the rest | logs stay with the project; raw logs are never deleted | `workspacePaths`, `incomingPaths` |
+| `<ex>/from-vm/` | factory:factory 2750 | `factory` (`branches.bundle`) | user | branches going to the user | add-project, the move | one writer per drop (ADR-0015) | `workspacePaths` (`factoryDrop`) |
+| `<ex>/to-vm/` | user:factory 2750 | user (`main.bundle`) | `factory` | `main` going into the mailbox | add-project, the move (root, through a walk that never follows a link) | LAY-Q3 | `workspacePaths` (`userDrop`) |
+| `vms/` | root:libvirt 2775; SELinux `virt_image_t` where enforcing | build-base-image, create-vm, prune (as the user, group `libvirt`); the move (root) | libvirt (qemu) | the pool `nbs`: base images and every VM's files (section 3) | install-host (defines the pool `nbs` there when the host file names no pool) | one pool for the instance (WS-D13); under the one root (LAY-Q6) | `instancePoolFolder` |
+| `.nbs-move/`, `.nbs-move.lock` | root 700 (710 group `factory` while `factory` checks a staged mailbox) | `migrate-layout`'s `move-workspace` | root | a copy across filesystems, staged and checked before its rename; one move at a time | the move, only across filesystems | `factory` can't plant links where root writes (LAY-D10) | lib/move-workspace-plan.mjs |
+
+## 2. Host: what the move leaves behind
+
+`ops/migrate-layout.mjs` never deletes. After a move across filesystems, the old copies stay where they were and are named in its output: `<old root>/<project>.git`, `<old root>/archive/<project>/` (raw logs), `~/.local/state/nbs/…`, the old checkouts. After the VM files' move, the old pool stays defined with whatever isn't the factory's. `nbs-instance/state/moved-from.json` records the old root: prune refuses to touch it (LAY-D8), and a later run counts the recorded moves as done (LAY-D9). The host file's old copy is kept as `config/hosts/<host>.json.before-lay-s5b` (leave it out of the commit). The [runbook](runbooks/move-layout.md) says when each can go.
 
 ## 3. Host: the libvirt pool
 
-Today: the pool `libvirt.pool` (`default` in the defaults, `scald` on this host). When install-host or `ops/libvirt-pool.mjs` defines a missing pool, its folder is `/var/lib/libvirt/images/nbs-<pool>`, root:libvirt 2775 (HOST-D8, lib/libvirt-pool-plan.mjs:8-13); an existing pool keeps its own folder. WS spec: pools `nbs-base-images` and `nbs-vm-<project>`; **[12-08]**: one pool, `nbs` by default. The files are the same in every case; only their folder changes.
+Split layout: the pool `nbs` in `<root>/vms/`, or the pool `libvirt.pool` names (WS-D13: an existing pool, nothing made). Old layout: the pool `libvirt.pool` (`default` in the defaults); when install-host or `ops/libvirt-pool.mjs` defines a missing pool, its folder is `/var/lib/libvirt/images/nbs-<pool>`, root:libvirt 2775 (HOST-D8, lib/libvirt-pool-plan.mjs). The files are the same in every case; only their folder changes.
 
 | File in the pool folder | Mode | Written by | Read by | Holds | Ref |
 |---|---|---|---|---|---|
-| `ubuntu-<rel>-server-cloudimg-<arch>-<build>.img` (`.part` while downloading) | 644 | build-base-image | build-base-image | the upstream image, never modified (IMG-R3) | layout.mjs:48, lib/libvirt.mjs:99-110 |
-| `nbs-base-<stamp>.qcow2`, `nbs-base-<stamp>.json` | 444 | build-base-image | create-vm, prune | a published base image and its manifest (IMG-R4) | layout.mjs:155-160, lib/libvirt.mjs:211 |
-| `nbs-base-<stamp>.build.qcow2`, `.seed/`, `.seed.iso`, `.console.log`, `.status.raw` | 644 | build-base-image | build-base-image | one build's working files (the console log stays after a failure) | layout.mjs:161-165, lib/libvirt.mjs:134-167 |
-| `nbs-<project>.qcow2` | libvirt's | create-vm (overlay on a base image) | libvirt | the VM's disk | layout.mjs:132 |
-| `nbs-<project>.seed/`, `nbs-<project>.seed.iso` | 644 | create-vm | libvirt (first boot) | cloud-init seed | layout.mjs:133-134, lib/libvirt.mjs:134-136 |
-| `nbs-<project>.push.pub`, `nbs-<project>.known_hosts` | 644 | create-vm (read from the VM) | authorize-vm, vm-log-key, provision-vm, the user's `~/.ssh/config` | the VM's push key; its pinned host key | layout.mjs:135-136, lib/libvirt.mjs:294-299 |
-| `nbs-pool.lock` (`.break` while taking over a stale one) | — | build-base-image, create-vm, prune | the same | builds, prunes and VM creations exclude each other (PRN-R3) | lib/pool-lock.mjs:9, 58 |
+| `ubuntu-<rel>-server-cloudimg-<arch>-<build>.img` (`.part` while downloading) | 644 | build-base-image | build-base-image | the upstream image, never modified (IMG-R3); not moved by `migrate-layout` (LAY-D14) | layout.mjs, lib/libvirt.mjs |
+| `nbs-base-<stamp>.qcow2`, `nbs-base-<stamp>.json` | 444 | build-base-image | create-vm, prune | a published base image and its manifest (IMG-R4) | `baseImageFiles` |
+| `nbs-base-<stamp>.build.qcow2`, `.seed/`, `.seed.iso`, `.console.log`, `.status.raw` | 644 | build-base-image | build-base-image | one build's working files (the console log stays after a failure) | layout.mjs, lib/libvirt.mjs |
+| `nbs-<project>.qcow2` | libvirt's | create-vm (overlay on a base image) | libvirt | the VM's disk | `vmFiles` |
+| `nbs-<project>.seed/`, `nbs-<project>.seed.iso` | 644 | create-vm | libvirt (first boot) | cloud-init seed | `vmFiles` |
+| `nbs-<project>.push.pub`, `nbs-<project>.known_hosts` | 644 | create-vm (read from the VM) | authorize-vm, vm-log-key, provision-vm, `nbs`, the user's `~/.ssh/config` | the VM's push key; its pinned host key | `vmFiles` |
+| `nbs-pool.lock` (`.break` while taking over a stale one) | — | build-base-image, create-vm, prune, the VM files' move | the same | builds, prunes, VM creations and the move exclude each other (PRN-R3) | lib/pool-lock.mjs |
 
-libvirt also keeps objects of its own, defined through `virsh` but stored by libvirt: the domains `nbs-<project>` and `nbs-build-<stamp>` (layout.mjs:125, 141), the pools, the network `default`, and the standard filter `clean-traffic` (lib/create-vm-plan.mjs:40).
+libvirt also keeps objects of its own, defined through `virsh` but stored by libvirt: the domains `nbs-<project>` and `nbs-build-<stamp>`, the pools, the network `default`, and the standard filter `clean-traffic` (lib/create-vm-plan.mjs).
 
 ## 4. Host: `/var/lib/factory` (the `factory` account's home)
 
@@ -58,7 +59,6 @@ libvirt also keeps objects of its own, defined through `virsh` but stored by lib
 | `.ssh/`, `.ssh/authorized_keys` | factory:factory 700 / 600 | authorize-vm (as root, appends) | sshd | one line per VM: `restrict,command="git-gate <project> <mailbox>"` | install-host | sshd reads keys from the home | layout.mjs:8, lib/install-host-plan.mjs:39-40, lib/vm-access-plan.mjs:133 |
 | `git-shell-commands/` (`git-gate`, `no-interactive-login`) | root:root 755, files 755 | install-host (from `ops/gate/git-gate.mjs`, shebang to the factory's Node) | git-shell | the gate | install-host | git-shell looks only there | lib/vm-access-plan.mjs:14-31 |
 | `vm-keys/`, `vm-keys/<project>/` (`id_ed25519` 600, `.pub` 644, `.next`/`.next.pub` during rotation, `known_hosts` 644) | factory:factory 700 | vm-log-key (every change as `factory`) | hourly pass | `factory`'s key to copy one VM's logs; the VM's host key | install-host, vm-log-key | never in the pool, the root folder or `~/.ssh` (HRLY-R8) | layout.mjs:66, lib/vm-log-key-plan.mjs:12-23, 77 |
-| `state/` (`hourly.lock`, `index/to-review.md`) | factory:factory 750 | hourly pass | user (group `factory`), UI, `nbs` | the factory's own state | install-host (WS layout) | see section 10 | *(proposed: ADR-0014, WS-R5; not built yet: WS-S3b)* |
 
 ## 5. Host: `/etc/nbs` (root-owned settings and public data)
 
@@ -84,7 +84,7 @@ Not on the host today: `/usr/local` (nothing written), a host sudoers rule. The 
 
 | Path | Mode | Written by | Holds | Why here | Ref |
 |---|---|---|---|---|---|
-| `/etc/systemd/system/nbs-hourly.service`, `nbs-hourly.timer` | root 644 | install-host | the hourly pass as `factory`, sandboxed (`ReadWritePaths=<paths.root>`) | systemd's place for local units | lib/hourly-units.mjs:7-8, 54, lib/plan.mjs:51 |
+| `/etc/systemd/system/nbs-hourly.service`, `nbs-hourly.timer` | root 644 | install-host | the hourly pass as `factory`, sandboxed (`ReadWritePaths=`: `<root>/exchange` in the split layout, `<paths.root>` in the old) | systemd's place for local units | lib/hourly-units.mjs:7-8, 54, lib/plan.mjs:51 |
 | `/etc/systemd/system/nbs-vm-firewall.service` | root 644 | vm-firewall | loads `/etc/nbs/vm-firewall.nft` at boot | same | lib/firewall-content.mjs:8-9 |
 | `/etc/ssh/sshd_config.d/10-nbs.conf`, `/etc/systemd/system/ssh.socket.d/10-nbs.conf` | root 644 | install-host | sshd only on libvirt's bridge, only `factory` | sshd and systemd read only there | lib/vm-access-plan.mjs:58-61, 114-116 |
 | `/etc/shells` (one line), `/etc/passwd`, `/etc/group` | system | install-host | `git-shell` as a valid shell; account `factory`; the user in group `factory` | system databases | lib/install-host-plan.mjs:85-97, 133 |
@@ -94,14 +94,12 @@ Not on the host today: `/usr/local` (nothing written), a host sudoers rule. The 
 
 | Path | Mode | Written by | Read by | Holds | Ref |
 |---|---|---|---|---|---|
-| the engine checkout (`config/hosts/<host>.json`) | user | user | every script, install-host (copies the engine) | the host file until INST-S1 | lib/config.mjs:253 |
+| the engine checkout (`config/hosts/<host>.json`) | user | user; once, `migrate-layout` (removes `libvirt.pool`, LAY-D12) | every script, install-host (copies the engine) | the host file until INST-S1 | lib/config.mjs |
 | `~/.ssh/id_ed25519.pub` | user | user | create-vm, provision-vm | the key put on `agent` in the VM | create-vm.mjs:24 |
 | `~/.ssh/config` | user | the user (entry printed, never written) | ssh | `Host nbs-<project>`, `UserKnownHostsFile` = the pool's `.known_hosts` | lib/vm-content.mjs:103-105 |
 | `~/.local/share/chezmoi` (or `dotfiles.source`) | user | user | build-base-image (`git archive HEAD`) | the dotfiles put in the image | build-base-image.mjs:126 |
-| `$XDG_STATE_HOME/nbs/ui-runs/` (default `~/.local/state`), `running.json` | 700, files 600 | `nbs ui` | `nbs ui`, prune | the interface's run logs (UI-R10) | lib/ui-actions.mjs:211-213, 248, lib/ui-server.mjs:288-297 |
-| `…/nbs/provision-vm/<project>-<stamp>.log` | 700 / 600 | provision-vm | user | each real run's plan and output | lib/provision-vm-plan.mjs:322, provision-vm.mjs:214-217 |
-| `…/nbs/prune/last.json` | 700 / 600 | prune | user | the last prune report (PRN-R7) | lib/prune-state.mjs:5-12 |
-| `…/nbs/meetings/<project>/` | — | meeting job | user | meeting reports (PRM-R7) | *(spec only: PRM-Q5)* |
+| old layout only: `$XDG_STATE_HOME/nbs/` (default `~/.local/state/nbs`): `ui-runs/`, `provision-vm/`, `prune/last.json`, `meetings/` | 700, files 600 | `nbs ui`, provision-vm, prune, the meeting job | user | the user's run logs; in the split layout they are in `nbs-instance/state/` (section 1) | `userStatePaths` |
+| the user's checkouts, before the move | user | user | user | anywhere the user chose; `migrate-layout --checkout <project>=<path>` moves each into `<ws>/<project>/` once | lib/checkout-move.ts |
 | `~/.agent-workflow/`, `~/.config/` | — | not written by `ops/` | — | `prune` refuses to touch `~/.agent-workflow` | lib/prune-plan.mjs:77 |
 
 ## 9. In a project VM
@@ -139,44 +137,25 @@ System files, root-owned, mostly from the base image:
 | `~/.local/share/nbs/` (`ccusage/`, `project-kit/`, `dotfiles-apply.log`, `mise-tools.txt`, `env-guard-unattended.txt`, `director-stop-<project>.sh`) | build, provision-vm, `nbs` | log-serve (`usage`), user | factory files that are `agent`'s | lib/base-image-content.mjs:158-216, lib/provision-vm-plan.mjs:27, lib/nbs-vm-plan.mjs:524-527, lib/log-serve.mjs:20 |
 | `~/.cache/nbs-director/<project>/fill-work/` | director loop | fill session | work copies | skills/director/director-loop.mjs:711 |
 
-## 10. Today vs WS layout
+## 10. The old layout, and where each thing goes
 
-| Today | WS layout (spec) | WS layout with **[12-08]** |
-|---|---|---|
-| `<paths.root>/<project>.git` | `<ws>/development-buffer.git` | same |
-| `<paths.root>/archive/<project>/` | `<ws>/development-logs/` | same |
-| `<paths.root>/hourly.lock`, `<paths.root>/index/to-review.md` | `/var/lib/factory/state/…` *(proposed, ADR-0014)* | same |
-| pool `libvirt.pool`: base images | `<inst>/images/`, pool `nbs-base-images` | instance pool `nbs` in `<inst>`, or `libvirt.pool` |
-| pool `libvirt.pool`: VM disk, seed, push key, known_hosts | `<ws>/<project>-vm-development/`, pool `nbs-vm-<project>` | the same instance pool |
-| forced command `git-gate <project> <paths.root>` | `git-gate <project> <mailbox>` (WS-R7) | same |
-| host file in the engine checkout | `<inst>/data/config/hosts/` (INST) | same |
-| `libvirt.pool`, `paths.root` removed at WS-S6 (WS-R9) | — | `libvirt.pool` stays, as the override |
-| unchanged: `/var/lib/factory/{.ssh,git-shell-commands,vm-keys}`, `/etc/nbs/*`, `/opt/nbs/*`, units, `~/.local/state/nbs/`, the VM side | | |
+| Old layout | Split layout |
+|---|---|
+| `<paths.root>/<project>.git` | `<root>/exchange/<project>/mailbox.git` |
+| `<paths.root>/archive/<project>/` | `<root>/exchange/<project>/logs/` |
+| `<paths.root>/hourly.lock`, `<paths.root>/index/to-review.md` | `<root>/exchange/state/hourly.lock`, `…/index/to-review.md` |
+| the pool `libvirt.pool`: base images, VM disks, seeds, push keys, known_hosts | the pool `nbs` in `<root>/vms/` (`libvirt.pool` removed from the host file by the move) |
+| the user's checkouts, anywhere | `<root>/projects/<project>-ws/<project>/` |
+| `~/.local/state/nbs/` (`ui-runs/`, `provision-vm/`, `prune/`, `meetings/`) | `<root>/nbs-instance/state/` |
+| forced command `git-gate <project> <paths.root>` | `git-gate <project> <mailbox>` (WS-R7) |
+| hourly unit `ReadWritePaths=<paths.root>` | `ReadWritePaths=<root>/exchange` |
+| unchanged: `/var/lib/factory/{.ssh,git-shell-commands,vm-keys}`, `/etc/nbs/*`, `/opt/nbs/*`, the other units, the VM side | |
 
 ## 11. Why so many places
 
-- **Linux conventions (FHS).** Settings root reads go to `/etc` (`/etc/nbs`), a system account's state to `/var/lib` (`factory`'s home), root-installed software to `/opt` (`/opt/nbs`). A user's own logs go to `$XDG_STATE_HOME` (`~/.local/state/nbs`, UI-R10).
+- **Linux conventions (FHS).** Settings root reads go to `/etc` (`/etc/nbs`), a system account's state to `/var/lib` (`factory`'s home), root-installed software to `/opt` (`/opt/nbs`). The user's own run logs went to `$XDG_STATE_HOME` (UI-R10); the split layout puts them under the one root, in `nbs-instance/state/` (LAY-R6), so everything the user meets sits in one tree.
 - **Fixed locations of other programs.** systemd reads units only from `/etc/systemd/{system,user}`; sshd only from `/etc/ssh/sshd_config.d`; sshd finds keys in the account's `~/.ssh`; git-shell finds commands only in `~/git-shell-commands`; logind's linger in `/var/lib/systemd/linger`; Claude Code's managed settings in `/etc/claude-code`; libvirt keeps its own definitions and labels its images folder for SELinux (HOST-D8, ADR-0013).
-- **The `factory` boundary.** `factory` is the account closest to the VMs. It must never write a file root reads (INST-R5), the user's folders or the instance folder (WS-R6). So root's files (`/etc/nbs`, `/opt/nbs`, the hooks, the gate) and `factory`'s files sit in different places, and `factory`'s public data is published in `/etc/nbs/vm-keys` for the user (HRLY-D5). The other way, no process of the user or root runs git in `factory`'s mailbox, so refs cross only as bundles in drop folders (ADR-0015, proposed).
-- **The hourly sandbox.** It may write only listed folders, never `authorized_keys`, so the state cannot sit at the top of `factory`'s home (ADR-0014).
-- **Per project vs per host.** ADR-0010 groups a project's files in its workspace; the gate, keys, Node, engine and units are per host.
+- **The `factory` boundary.** `factory` is the account closest to the VMs. It must never write a file root reads (INST-R5), the user's folders or the instance folder (WS-R6). So root's files (`/etc/nbs`, `/opt/nbs`, the hooks, the gate) and `factory`'s files sit in different places, and `factory`'s public data is published in `/etc/nbs/vm-keys` for the user (HRLY-D5). The other way, no process of the user or root runs git in `factory`'s mailbox, so refs cross only as bundles in the drop folders `from-vm/` and `to-vm/` (ADR-0015).
+- **The hourly sandbox.** It may write only listed folders, never `authorized_keys`, so its state sits in `exchange/state/`, never at the top of `factory`'s home (ADR-0014's reason).
+- **Per owner, under one root.** ADR-0023 splits the root by owner: the user's code (`projects/`), the running factory (`nbs-instance/`), what `factory` writes (`exchange/`), libvirt's images (`vms/`). A project's files are in its workspace and its exchange folder; the gate, keys, Node, engine and units are per host.
 - **The VM side.** The image puts root-owned factory files where the VM's programs read them (`/etc`, `/usr/local`, `/opt/nbs`) and `agent`'s files in its home; the director skill is root-owned inside `agent`'s home so `agent` can't change it.
-
-## 12. What could be grouped
-
-| Option | What moves | Constraint it must respect |
-|---|---|---|
-| All of `factory`'s own state under `/var/lib/factory` | `state/` (lock, index) next to `vm-keys/` | the hourly sandbox lists `state/` only, never the home or `.ssh/` (ADR-0014) |
-| All root-owned host settings under `/etc/nbs` | already: `instance.json`, `vm-keys/`, `vm-firewall.nft`; `tokens/` goes with ADR-0015 | units, sshd drop-ins and `/etc/shells` must stay where systemd and sshd read them |
-| All root-installed programs under `/opt/nbs` | already: Node, engine; ADR-0015's wrappers could join | the gate must stay in `git-shell-commands`, the hook in each mailbox |
-| One libvirt pool **[12-08]** | base images and VM files in one pool in `<inst>` | qemu must reach the folder (o+x); SELinux label (WS-R8); `factory` never writes `<inst>` (INST-R5); a project's disk no longer sits in its workspace (ADR-0010 changes) |
-| The user's state in the instance folder | `~/.local/state/nbs/*`, meeting reports | `<inst>/data/` is a git repo (only readable files go there, INST-R6); raw run logs are not meant for Git (ADR-0010) |
-
-**The factory's state folder (WS-Q3), not decided.** The lock and the review index belong to no project; `factory` writes them and the user reads them.
-
-| Choice | For | Against |
-|---|---|---|
-| `/var/lib/factory/state/` (proposed ADR-0014, provisional WS-D2) | `factory` owns it; outside the workspaces and the instance; the sandbox lists it alone | one more folder in `factory`'s home |
-| The top of `/var/lib/factory/` | simplest | the sandbox would reach `authorized_keys` |
-| A `factory`-owned folder under the workspaces root (e.g. `<root>/nobody-and-sons-state/`) | next to everything else | the root is the user's (WS-R6); `factory`'s files spread over two trees |
-| Inside the instance folder | with the running factory | refused by INST-R5 |
