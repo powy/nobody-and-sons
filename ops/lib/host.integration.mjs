@@ -213,3 +213,48 @@ test("LAY-R3 (review of LAY-S2): an action with walkFrom never follows a link be
   await assert.rejects(applyAction({ type: "createDir", ...mine(join(scratch, "walk-root2", "x"), "dir", 0o755), walkFrom: base }), /not under/);
   assert.equal(existsSync(join(scratch, "walk-root2", "x")), false);
 });
+
+test("LAY-R3 (review of LAY-S3): walkFrom with an action run by another process (written as factory) is a plan error, never applied", async () => {
+  const base = join(scratch, "walk-child");
+  mkdirSync(join(base, "x"), { recursive: true });
+  for (const type of ["createFile", "replaceFile"]) {
+    await assert.rejects(applyAction({ type, path: join(base, "x", "f"), kind: "file", owner: "factory", group: "factory", mode: 0o640, content: "x", walkFrom: base }), /walkFrom/, type);
+  }
+  assert.equal(existsSync(join(base, "x", "f")), false);
+});
+
+test("LAY-R3 (review of LAY-S3): a walk refuses empty, . and .. segments", async () => {
+  const base = join(scratch, "walk-segments");
+  mkdirSync(join(base, "a"), { recursive: true });
+  for (const path of [`${base}/a/../b`, `${base}//b`, `${base}/./b`, `${base}/a/`]) {
+    await assert.rejects(applyAction({ type: "createDir", ...mine(path, "dir", 0o755), walkFrom: base }), /segment/, path);
+  }
+  assert.equal(existsSync(join(base, "b")), false);
+});
+
+test("LAY-R3 (review of LAY-S3): a walk's errors name the action's real path and say why; walkFrom itself a link or missing is refused", async () => {
+  const real = join(scratch, "walk-real");
+  mkdirSync(join(real, "a"), { recursive: true });
+  const linked = join(scratch, "walk-linked");
+  symlinkSync(real, linked);
+  const target = join(linked, "a", "to-vm");
+  await assert.rejects(applyAction({ type: "createDir", ...mine(target, "dir", 0o755), walkFrom: linked }), (error) => error.message.includes(target) && /a link or not a folder/.test(error.message));
+  assert.equal(existsSync(join(real, "a", "to-vm")), false);
+  const missing = join(scratch, "walk-missing");
+  await assert.rejects(applyAction({ type: "createDir", ...mine(join(missing, "a", "x"), "dir", 0o755), walkFrom: missing }), (error) => error.message.includes(join(missing, "a", "x")) && /missing/.test(error.message));
+  // An error of the action itself, through the walk, names the real path too (never /proc/self/fd/…).
+  mkdirSync(join(real, "a", "taken"));
+  await assert.rejects(applyAction({ type: "createDir", ...mine(join(real, "a", "taken"), "dir", 0o755), walkFrom: real }), (error) => error.message.includes(join(real, "a", "taken")) && !error.message.includes("/proc/self/fd"));
+});
+
+test("LAY-R3 (review of LAY-S3): createFile never writes through a link planted at its name, walked or not", async () => {
+  const base = join(scratch, "walk-planted");
+  mkdirSync(join(base, "hooks"), { recursive: true });
+  const victim = join(scratch, "walk-victim");
+  writeFileSync(victim, "theirs\n", { mode: 0o600 });
+  symlinkSync(victim, join(base, "hooks", "pre-receive"));
+  await assert.rejects(applyAction({ type: "createFile", ...mine(join(base, "hooks", "pre-receive"), "file", 0o755, { content: "ours\n" }), walkFrom: base }));
+  await assert.rejects(applyAction({ type: "createFile", ...mine(join(base, "hooks", "pre-receive"), "file", 0o755, { content: "ours\n" }) }));
+  assert.equal(readFileSync(victim, "utf8"), "theirs\n");
+  assert.equal(statSync(victim).mode & 0o777, 0o600);
+});
