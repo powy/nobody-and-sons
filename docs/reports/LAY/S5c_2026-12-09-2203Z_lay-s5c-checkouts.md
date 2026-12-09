@@ -34,7 +34,11 @@ The integration tests pin that last behaviour: the old checkout's links byte-ide
 
 ## Verification
 - **The gate:** two rounds of the arbiter. Round 1 (3 blocking, all in the cross-filesystem case): the nested worktree and the old copy never asserted (B1, which led to the experiment); resuming without relying on the copy still matching (B2); the copy's check covering what git doesn't track (B3). Round 2: approved, with one minor folded in as a new unit case (a nested worktree done only when both links name the target).
-- **Checks:** typecheck clean; unit 1384 pass, 0 fail; `checkout-move.integration.ts` 6 of 6 (same filesystem, its resume, across filesystems on `/dev/shm`, its resume, the check rejecting a copy missing an untracked file, the stops for a worktree it would break). The full integration suite: 593 pass, 1 skipped, 1 fail: `hourly-copy.integration.mjs`'s HRLY-D9 (S3-B2) test, which this branch doesn't touch, passes alone; it measures free space while the copy runs, so the other files writing in parallel are the likely cause. The migration test-host file: to run, with the director's approval.
+- **Checks:**
+  - typecheck clean; unit 1384 pass, 0 fail;
+  - `checkout-move.integration.ts` alone: 6 of 6 (same filesystem, its resume, across filesystems on `/dev/shm`, its resume, the check rejecting a copy missing an untracked file, the stops for a worktree it would break);
+  - the full integration suite: 593 pass, 1 skipped, 1 fail: `hourly-copy.integration.mjs`'s HRLY-D9 (S3-B2) test, which fails only in the full parallel run (it measures free space while the copy runs, and the other files write at the same time). It did the same on LAY-S5a: a known flaky test, not this branch. Run alone, the file passes: 16 of 16;
+  - the migration test-host file (`NBS_TEST_MIGRATION=1`, alone, after `prune --only base-images`: nothing to remove; no sudo): 8 pass, 0 fail. It exercises `migrationSteps` without `--checkout` (the checkouts' steps are added only when named).
 
 ## Open points
 - **For the docs branch:** LAY-D17 to D20 into the spec; `--checkout` in the runbook and `config/README.md` (LAY-S6).
