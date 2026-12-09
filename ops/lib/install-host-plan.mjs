@@ -6,26 +6,41 @@ import { planLibvirtPool } from "./libvirt-pool-plan.mjs";
 import { planGateCommands, planSshServer } from "./vm-access-plan.mjs";
 import { checkInstanceRecord, checkTraversable, checkTrustedFolder } from "./workspace-check.mjs";
 
-const QEMU_BY_ARCH = {
-  x64: { command: "qemu-system-x86_64", package: "qemu-system-x86" },
-  arm64: { command: "qemu-system-aarch64", package: "qemu-system-arm" },
+const QEMU_BY_ARCH = { x64: "qemu-system-x86_64", arm64: "qemu-system-aarch64" };
+
+/**
+ * LNX-R2: the one table of the packages that provide each required command, per family (HOST-R3). "libvirtd" stands
+ * for libvirt's daemon: libvirtd or, with the separate daemons, virtqemud (LIBVIRT_DAEMONS).
+ */
+const PACKAGES = {
+  git: { debian: "git", fedora: "git-core" },
+  "git-shell": { debian: "git", fedora: "git-core" },
+  rsync: { debian: "rsync", fedora: "rsync" },
+  virsh: { debian: "libvirt-clients", fedora: "libvirt-client" },
+  libvirtd: { debian: "libvirt-daemon-system", fedora: "libvirt-daemon-kvm" },
+  "qemu-system-x86_64": { debian: "qemu-system-x86", fedora: "qemu-system-x86-core" },
+  "qemu-system-aarch64": { debian: "qemu-system-arm", fedora: "qemu-system-aarch64-core" },
+  "qemu-img": { debian: "qemu-utils", fedora: "qemu-img" },
+  tar: { debian: "tar", fedora: "tar" },
+  xz: { debian: "xz-utils", fedora: "xz" },
+  runuser: { debian: "util-linux", fedora: "util-linux" },
+  useradd: { debian: "passwd", fedora: "shadow-utils" },
+  usermod: { debian: "passwd", fedora: "shadow-utils" },
+  "virt-install": { debian: "virtinst", fedora: "virt-install" },
+  xorriso: { debian: "xorriso", fedora: "xorriso" },
 };
 
-/** Commands the factory needs on the host, with the Debian package that provides each (HOST-R3). */
-export const requiredCommands = (arch) => [
-  { command: "git", package: "git" },
-  { command: "git-shell", package: "git" },
-  { command: "rsync", package: "rsync" },
-  { command: "virsh", package: "libvirt-clients" },
-  { command: "libvirtd", package: "libvirt-daemon-system" },
-  ...(QEMU_BY_ARCH[arch] ? [QEMU_BY_ARCH[arch]] : []),
-  { command: "qemu-img", package: "qemu-utils" },
-  { command: "tar", package: "tar" },
-  { command: "xz", package: "xz-utils" },
-  { command: "runuser", package: "util-linux" },
-  { command: "useradd", package: "passwd" },
-  { command: "usermod", package: "passwd" },
-];
+/** LNX-R2: the package that provides a required command in a family ("debian" or "fedora"), or null. */
+export const packageFor = (command, family) => PACKAGES[command]?.[family] ?? null;
+
+/** LNX-R2: libvirt's daemon, either layout: any one of these is enough. */
+export const LIBVIRT_DAEMONS = ["libvirtd", "virtqemud"];
+
+/** Commands the factory needs on the host, with the Debian package that provides each (HOST-R3, LNX-R2). */
+export const requiredCommands = (arch) =>
+  ["git", "git-shell", "rsync", "virsh", "libvirtd", ...(QEMU_BY_ARCH[arch] ? [QEMU_BY_ARCH[arch]] : []), "qemu-img", "tar", "xz", "runuser", "useradd", "usermod", "virt-install", "xorriso"].map(
+    (command) => ({ command, package: packageFor(command, "debian") }),
+  );
 
 const isDebianFamily = ({ id, idLike }) => id === "debian" || idLike.includes("debian");
 
@@ -68,15 +83,33 @@ export const nodeReleasePaths = (config, arch) => {
   return { folder, dir: `${NODE_BASE}/${folder}`, bin: `${NODE_BASE}/${folder}/bin/node` };
 };
 
+const found = (commands, command) => (command === "libvirtd" ? LIBVIRT_DAEMONS.some((daemon) => commands[daemon]) : Boolean(commands[command]));
+
+// LNX-R2: the package manager install-host observed (host-facts' packageManager); absent (older callers): apt-get on
+// the Debian family, as before.
+// The Fedora names are Fedora's own: a RHEL-like host (Rocky, Alma: ID_LIKE with rhel) lacks some of them
+// (qemu-system-x86-core), so its dnf counts as no known manager and the plan stops with the commands.
+const isRhelLike = ({ id, idLike }) => ["rhel", "centos", "rocky", "almalinux"].includes(id) || idLike.includes("rhel");
+const managerOf = (facts) => {
+  if (facts.packageManager === undefined) return isDebianFamily(facts.osRelease) ? "apt-get" : null;
+  return facts.packageManager === "dnf" && isRhelLike(facts.osRelease) ? null : facts.packageManager;
+};
+
+const FAMILY_OF_MANAGER = { "apt-get": "debian", dnf: "fedora", "rpm-ostree": "fedora" };
+
 const planPrerequisites = (facts) => {
-  const missing = requiredCommands(facts.arch).filter(({ command }) => !facts.commands[command]);
+  const missing = requiredCommands(facts.arch).filter(({ command }) => !found(facts.commands, command));
   if (!missing.length) return emptyPlan();
-  const packages = [...new Set(missing.map((item) => item.package))];
-  if (isDebianFamily(facts.osRelease)) return { ...emptyPlan(), actions: [{ type: "installPackages", packages }] };
-  return {
-    ...emptyPlan(),
-    stops: [`missing commands: ${missing.map((item) => item.command).join(", ")}. Install them (Debian names: ${packages.join(" ")}) and run again`],
-  };
+  const manager = managerOf(facts);
+  const family = FAMILY_OF_MANAGER[manager];
+  const packages = [...new Set(missing.map((item) => (family ? packageFor(item.command, family) : item.package)))];
+  const commands = missing.map((item) => item.command).join(", ");
+  if (manager === "apt-get" || manager === "dnf") return { ...emptyPlan(), actions: [{ type: "installPackages", manager, packages }] };
+  // LNX-D2: an image-based system is never layered nor rebooted by the factory: the user does it.
+  if (manager === "rpm-ostree") {
+    return { ...emptyPlan(), stops: [`missing commands: ${commands}. This system is image-based (rpm-ostree): install them with \`sudo rpm-ostree install ${packages.join(" ")}\`, reboot, then run install-host again`] };
+  }
+  return { ...emptyPlan(), stops: [`missing commands: ${commands}. Install them (Debian names: ${packages.join(" ")}) and run again`] };
 };
 
 const planNode = (config, facts) => {

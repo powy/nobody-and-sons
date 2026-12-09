@@ -17,7 +17,7 @@ import { ALLOWED_STATUSES, lastRateLimitStatus } from "./lib/quota.mjs";
 import { parseRoadmap } from "./lib/roadmap.mjs";
 import { countUnreviewed, fillDecision, mergeFill, roadmapDone } from "./lib/fill.mjs";
 import { reviewDocumentOf, reviewDocumentProblems } from "./lib/review.mjs";
-import { parseSettings } from "./lib/settings.mjs";
+import { claudeFlags, parseSettings } from "./lib/settings.mjs";
 import { checkFailure, endAttempt, judgeAttempt, nextItem, startAttempt } from "./lib/tasks.mjs";
 
 const USAGE = "usage: director-loop [--dry-run] [--once] [project]";
@@ -393,7 +393,7 @@ const startSession = (paths, project, item, tasks, settings, running = []) => {
   const outcomePath = join(paths.tasks, `${item.id}.outcome.json`);
   if (existsSync(outcomePath)) renameSync(outcomePath, `${outcomePath}.${stamp(now)}`);
   const output = openSync(join(paths.sessions, session), "a");
-  const child = spawn("claude", ["-p", prompt(project, item, tasks[item.id], outcomePath, main.conflict), "--output-format", "stream-json", "--verbose"], {
+  const child = spawn("claude", ["-p", prompt(project, item, tasks[item.id], outcomePath, main.conflict), "--output-format", "stream-json", "--verbose", ...claudeFlags(settings, "task")], {
     cwd: checkout,
     detached: true,
     stdio: ["ignore", output, output],
@@ -494,7 +494,7 @@ const fillStep = (paths, project, dryRun, settings) => {
   }
   const outcomePath = join(paths.fillWork, "outcome.json");
   const output = openSync(join(paths.sessions, session), "a");
-  const child = spawn("claude", ["-p", fillPrompt(project, outcomePath), "--output-format", "stream-json", "--verbose"], {
+  const child = spawn("claude", ["-p", fillPrompt(project, outcomePath), "--output-format", "stream-json", "--verbose", ...claudeFlags(settings, "director")], {
     cwd: paths.fillWork,
     detached: true,
     stdio: ["ignore", output, output],

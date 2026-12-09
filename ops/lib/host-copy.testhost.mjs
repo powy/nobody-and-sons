@@ -633,6 +633,33 @@ step("HRLY-R1, HRLY-R4, HRLY-R5, HRLY-R6, HRLY-R7: an hourly pass as factory, by
   removeGateBranches();
 });
 
+// TS-R5: an entry script that imports a converted module loads it before running anything: its usage error (exit 2,
+// nothing else on stderr) proves the import worked, and that Node gave no warning about the module type.
+const USAGE_ONLY = "usage: node ops/check-commit-titles.mjs <base> <head>\n";
+
+step("TS-R5: from a clone with no node_modules, the factory's Node runs an entry script importing a converted module, with no warning", () => {
+  const clone = join(mkdtempSync("/tmp/nbs-ts-clone-"), "repo");
+  try {
+    assertRan(spawnSync("git", ["clone", "-q", "--no-local", REPO, clone], { encoding: "utf8" }), "clone the checkout");
+    assert.equal(existsSync(join(clone, "node_modules")), false);
+    assert.ok(existsSync(join(clone, "ops/lib/commit-title.ts")) && !existsSync(join(clone, "ops/lib/commit-title.mjs")), "the converted module");
+    const run = spawnSync(NODE_BIN, [join(clone, "ops", "check-commit-titles.mjs")], { encoding: "utf8", cwd: clone });
+    assert.equal(run.status, 2, run.stderr);
+    assert.equal(run.stderr, USAGE_ONLY);
+  } finally {
+    rmSync(dirname(clone), { recursive: true, force: true });
+  }
+});
+
+step("TS-R5, TS-R6, TS-D9: the engine copy carries package.json and the converted module, never its test; as factory, it loads with no warning", () => {
+  const engine = realpathSync(ENGINE_LINK);
+  for (const path of ["package.json", "ops/lib/commit-title.ts"]) assert.equal(asFactory("test", "-r", join(engine, path)).status, 0, path);
+  assert.notEqual(asFactory("test", "-e", join(engine, "ops/lib/commit-title.test.ts")).status, 0, "a test in the engine");
+  const run = asFactory(NODE_BIN, join(engine, "ops", "check-commit-titles.mjs"));
+  assert.equal(run.status, 2, run.stderr);
+  assert.equal(run.stderr, USAGE_ONLY);
+});
+
 const checkHourlyPassesAndEngine = (t) => {
   // A pass the timer started just before is let finish (at most a minute: the copy's queue is small).
   for (let waited = 0; systemctl("is-active", "nbs-hourly.service") === "activating"; waited += 1) {
