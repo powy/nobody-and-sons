@@ -77,6 +77,8 @@ const newRoot = (base: string): { config: { hostName: string; root: string; layo
   const root = join(base, "new");
   mkdirSync(join(root, "projects"), { recursive: true });
   mkdirSync(join(root, "nbs-instance", "state"), { recursive: true });
+  // As migrate-layout leaves it: its "record the old root" step runs before move-checkouts.
+  writeFileSync(join(root, "nbs-instance", "state", "moved-from.json"), `${JSON.stringify({ from: "/srv/nbs", moved: [] })}\n`);
   return { config: { hostName: "box", root, layout: "split", projects: [{ name: "shop" }] }, target: join(root, "projects", "shop-ws", "shop") };
 };
 
