@@ -128,14 +128,16 @@ const vmStops = (project, state) => {
   return [`VM ${vmName(project)} is ${state}: shut it down (nbs stop ${project}), then run again`];
 };
 
-/** LAY-D10: root's staging folder: made (root's, 700) when missing; a link, not a folder, another's or open to others stops. */
+/** LAY-D10: root's staging folder: made (root's, group factory, 710) when missing; a link, not a folder, another's, or another group or mode stops. */
 const planStaging = (path, observed) => {
-  if (!observed?.exists && !observed?.unreadable) return planPath({ path, kind: "dir", owner: "root", group: "root", mode: 0o700 }, { exists: false });
+  // Test-host run of the LAY-S5a review: factory runs git fsck on the staged mailbox, so it must go through the folder
+  // (group factory, 710): it reaches a copy by name, never lists the folder, never adds or removes an entry in it.
+  if (!observed?.exists && !observed?.unreadable) return planPath({ path, kind: "dir", owner: "root", group: FACTORY, mode: 0o710 }, { exists: false });
   if (observed.unreadable) return { ...emptyPlan(), stops: [`${path} cannot be checked without root: run with sudo`] };
   if (observed.kind === "symlink") return { ...emptyPlan(), stops: [`${path} is a link (never followed): remove it by hand (sudo rm ${path}), then run again`] };
   if (observed.kind !== "dir") return { ...emptyPlan(), stops: [`${path} is not a folder: remove it by hand, then run again`] };
   if (observed.owner !== "root") return { ...emptyPlan(), stops: [`${path} belongs to ${observed.owner}, not to root: the copies are staged in root's own folder; remove it by hand, then run again`] };
-  if (observed.mode & 0o077) return { ...emptyPlan(), stops: [`${path} is writable by others than root (or readable): fix it by hand (sudo chmod 700 ${path}), then run again`] };
+  if (observed.group !== FACTORY || (observed.mode & 0o7777) !== 0o710) return { ...emptyPlan(), stops: [`${path} must be root's, group factory, 710 (factory checks the staged mailbox with git fsck): fix it by hand (sudo chown root:factory ${path} && sudo chmod 710 ${path}), then run again`] };
   return emptyPlan();
 };
 
