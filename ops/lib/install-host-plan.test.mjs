@@ -719,6 +719,8 @@ const splitFacts = (base = fresh()) => ({
   ...base,
   invokingUser: "me",
   passwd: [...base.passwd, { name: "me", uid: 1000, gid: 1000, home: "/home/me", shell: "/bin/bash" }],
+  // PRN-R12's group as install-host left it, for this user.
+  groups: base.groups.map((group) => (group.name === "factory" ? { ...group, members: [...group.members, "me"] } : group)),
   paths: {
     ...base.paths,
     "/": dirOf("root", "root", 0o755),
