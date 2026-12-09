@@ -128,16 +128,19 @@ const vmStops = (project, state) => {
   return [`VM ${vmName(project)} is ${state}: shut it down (nbs stop ${project}), then run again`];
 };
 
-/** LAY-D10: root's staging folder: made (root's, group factory, 710) when missing; a link, not a folder, another's, or another group or mode stops. */
+/**
+ * LAY-D10 (refined): root's staging folder: made (root's, 700) when missing; root's 700, or group factory 710 (a run's
+ * own state after a copy), accepted; a link, not a folder, another's, or another group or mode stops.
+ */
 const planStaging = (path, observed) => {
-  // Test-host run of the LAY-S5a review: factory runs git fsck on the staged mailbox, so it must go through the folder
-  // (group factory, 710): it reaches a copy by name, never lists the folder, never adds or removes an entry in it.
-  if (!observed?.exists && !observed?.unreadable) return planPath({ path, kind: "dir", owner: "root", group: FACTORY, mode: 0o710 }, { exists: false });
+  if (!observed?.exists && !observed?.unreadable) return planPath({ path, kind: "dir", owner: "root", group: "root", mode: 0o700 }, { exists: false });
   if (observed.unreadable) return { ...emptyPlan(), stops: [`${path} cannot be checked without root: run with sudo`] };
   if (observed.kind === "symlink") return { ...emptyPlan(), stops: [`${path} is a link (never followed): remove it by hand (sudo rm ${path}), then run again`] };
   if (observed.kind !== "dir") return { ...emptyPlan(), stops: [`${path} is not a folder: remove it by hand, then run again`] };
   if (observed.owner !== "root") return { ...emptyPlan(), stops: [`${path} belongs to ${observed.owner}, not to root: the copies are staged in root's own folder; remove it by hand, then run again`] };
-  if (observed.group !== FACTORY || (observed.mode & 0o7777) !== 0o710) return { ...emptyPlan(), stops: [`${path} must be root's, group factory, 710 (factory checks the staged mailbox with git fsck): fix it by hand (sudo chown root:factory ${path} && sudo chmod 710 ${path}), then run again`] };
+  const mode = observed.mode & 0o7777;
+  const ours = (observed.group === "root" && mode === 0o700) || (observed.group === FACTORY && mode === 0o710);
+  if (!ours) return { ...emptyPlan(), stops: [`${path} must be root's, 700 (or group factory, 710): fix it by hand (sudo chown root:root ${path} && sudo chmod 700 ${path}), then run again`] };
   return emptyPlan();
 };
 
@@ -152,6 +155,22 @@ const planExchange = (config, paths, facts) => {
   return combinePlans(
     planPath({ path: exchange, kind: "dir", owner: FACTORY, group: FACTORY, mode: 0o2750 }, facts.paths[exchange]?.exists ? facts.paths[exchange] : { exists: false }),
     planFactoryDir(paths.exchange, facts.paths[paths.exchange] ?? { exists: false }, 0o2750),
+  );
+};
+
+/**
+ * LAY-D10 (refined, review of LAY-S5a): factory runs git fsck on the staged mailbox, so it must go through the staging
+ * folder, but never while root's cp -a writes there (the subfolders already given to factory would be factory's to
+ * change mid-copy): each staged copy runs with the folder closed (root's, 700); only once cp has exited is it opened
+ * (group factory, 710: factory reaches a copy by name, never lists the folder or changes its entries), through the walk
+ * from the root, for the check; then the rename. Once root has finished writing, factory touching its own data is no
+ * new risk.
+ */
+const gateStaging = (config, actions) => {
+  const folder = stagingFolder(config);
+  const gate = (group, mode, from) => ({ type: "fixOwnerMode", path: folder, kind: "dir", owner: "root", group, mode, from, walkFrom: config.root });
+  return actions.flatMap((action) =>
+    action.type === "copyTree" && action.to.startsWith(`${folder}/`) ? [gate("root", 0o700, "closed for the copy"), action, gate(FACTORY, 0o710, "opened for the check, the copy done")] : [action],
   );
 };
 
@@ -194,13 +213,13 @@ export const planMoveProject = (config, project, facts) => {
   const recorded = record && record !== "unreadable" ? record.moved : [];
   const moves = planMoves(config, project, facts.moves, facts.from, recorded);
   if (moves.stops.length) return moves;
-  // LAY-D10: root's staging folder, when a copy is planned: root's own, 700, never another's or a link.
+  // LAY-D10: root's staging folder, when a copy is planned: root's own (700, or 710 group factory), never another's or a link.
   const copying = moves.actions.some((action) => action.type === "copyTree");
   const staging = copying ? planStaging(stagingFolder(config), facts.paths[stagingFolder(config)]) : emptyPlan();
   if (staging.stops.length) return staging;
   const drops = planDrops(config, paths, { owner: facts.paths[config.root], paths: facts.paths });
   const plan = combinePlans(workspace, exchange, drops);
-  return combinePlans({ ...plan, actions: plan.actions.map((action) => walkedBelow(action, paths.exchange, config.root)) }, staging, moves);
+  return combinePlans({ ...plan, actions: plan.actions.map((action) => walkedBelow(action, paths.exchange, config.root)) }, staging, { ...moves, actions: gateStaging(config, moves.actions) });
 };
 
 /**
