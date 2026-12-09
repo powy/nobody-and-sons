@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { engineDigest, engineFolder } from "./engine.mjs";
-import { HOURLY_SERVICE_PATH, HOURLY_TIMER_PATH, hourlyServiceUnit, hourlyTimerUnit, planHourlyService } from "./hourly-units.mjs";
+import { HOURLY_SERVICE_PATH, HOURLY_TIMER_PATH, hourlyNowCommands, hourlyServiceUnit, hourlyTimerUnit, planHourlyService } from "./hourly-units.mjs";
 import { ENGINE_LINK } from "./layout.mjs";
 
 const config = { hostName: "box", root: "/srv/x" };
@@ -175,4 +175,12 @@ test("WS-R5 (S3b review): with the setting, the workspaces root is an empty read
     assert.ok(tmpfs < unit.findIndex((line) => line.startsWith("BindPaths=")), "before the bound folders");
   }
   assert.doesNotMatch(hourlyServiceUnit({ hostName: "box", root: "/srv/x" }, "192.168.122.0/24"), /TemporaryFileSystem=/, "without the setting, as before");
+});
+
+test("LOGS-D6: a copy on demand starts the hourly service; while a pass runs, a second one after it (the running one may have copied the project before now)", () => {
+  const start = ["sudo", "systemctl", "start", "nbs-hourly.service"];
+  for (const state of ["inactive", "failed", "active", "unknown"]) assert.deepEqual(hourlyNowCommands(state), [start], state);
+  assert.deepEqual(hourlyNowCommands("activating"), [start, start]);
+  assert.deepEqual(hourlyNowCommands(""), [start, start], "systemctl gave no answer: a pass may be running");
+  assert.deepEqual(hourlyNowCommands("activating\n"), [start, start], "systemctl's output, its newline kept");
 });
