@@ -272,6 +272,10 @@ test("DIR-Q6: a push the mailbox refuses blocks the task with the gate's answer;
   const task = settle(home, "a");
   assert.equal(task.state, "blocked");
   assert.match(task.question, /refused by the test gate/);
+  // REV-R2, R3: nothing pushed, so nothing for the host to read as pushed.
+  assert.equal(existsSync(join(folder(home), "reviews")), false);
+  assert.equal(existsSync(join(folder(home), "checks")), false);
+  assert.equal(task.tip, undefined);
   step(home);
   assert.equal(taskState(home, "b").state, "running", "the next item goes on");
   assert.equal(taskState(home, "a").attempts.length, 1);
@@ -559,6 +563,45 @@ test("DIR-R8: with its review document, a done task is pushed with it", () => {
   step(home);
   assert.equal(settle(home, "a").state, "done");
   assert.match(git(join(home, "mailbox.git"), "show", "feat/a:docs/reports/2026-12-07-2300Z_a.md"), /## Review time/);
+});
+
+test("REV-R2, REV-R3: a pushed task leaves its review document in reviews/<id>.md, its tip and base in its state, and a checks record for that tip", () => {
+  const home = makeHome("review-copy", { roadmap: "- a: First\n", settings: { checkCommand: "test -f work-a.txt" } });
+  step(home);
+  const task = settle(home, "a");
+  assert.equal(task.state, "done");
+  const mailbox = join(home, "mailbox.git");
+  const tip = git(mailbox, "rev-parse", "feat/a");
+  assert.equal(readFileSync(join(folder(home), "reviews", "a.md"), "utf8").trim(), git(mailbox, "show", "feat/a:docs/reports/2026-12-07-2300Z_a.md"));
+  assert.equal(task.tip, tip);
+  assert.equal(task.base, "main");
+  const record = JSON.parse(readFileSync(join(folder(home), "checks", "feat", "a.json"), "utf8"));
+  assert.equal(record.sha, tip);
+  assert.equal(record.result, "pass");
+  assert.equal(record.kind, "test -f work-a.txt");
+  assert.match(record.log, /\.check\.log$/);
+  // The loop's own files: committed with the task's end, never taken for a change from outside (DIR-R12).
+  assert.equal(git(folder(home), "status", "--porcelain"), "");
+  assert.ok(!folderLog(home).split("\n").some((line) => line.startsWith("outside:")), folderLog(home));
+});
+
+test("REV-R3: with no check command, the record says kind none", () => {
+  const home = makeHome("review-copy-none", { roadmap: "- a: First\n" });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  const record = JSON.parse(readFileSync(join(folder(home), "checks", "feat", "a.json"), "utf8"));
+  assert.equal(record.kind, "none");
+  assert.equal(record.sha, git(join(home, "mailbox.git"), "rev-parse", "feat/a"));
+});
+
+test("REV-R2, REV-R3: a task whose check fails pushes nothing and leaves no review copy, no record, no tip", () => {
+  const home = makeHome("review-copy-fails", { roadmap: "- a: First\n", settings: { checkCommand: "test -f never-there", maxAttempts: 1 } });
+  step(home);
+  const task = settle(home, "a");
+  assert.equal(task.state, "blocked");
+  assert.equal(existsSync(join(folder(home), "reviews")), false);
+  assert.equal(existsSync(join(folder(home), "checks")), false);
+  assert.equal(task.tip, undefined);
 });
 
 test("DIR-R7: the prompt names the task's rules first, then the director's", () => {
