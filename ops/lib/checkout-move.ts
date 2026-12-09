@@ -25,6 +25,7 @@ type ConfigPath = { key: string; value: string; file?: string };
 type CheckoutFacts = Record<string, unknown> & {
   source?: Observed;
   target?: Observed;
+  projectsFolder?: Observed;
   workspace?: Observed;
   worktreesFolder?: Observed;
   worktrees?: Worktree[];
@@ -130,7 +131,10 @@ const worktreeStops = (project: string, worktree: Worktree): string[] => {
 const planOne = (config: Config, project: string, old: string, facts: CheckoutFacts, recorded: string[]): Plan & { done: string | null } => {
   const target = checkoutPath(config, project) as string;
   const ws = workspacePaths(config, project) as { workspace: string; worktrees: string };
-  const folders = [userFolder(ws.workspace, facts.workspace), userFolder(ws.worktrees, facts.worktreesFolder)];
+  // Found by LAY-S6: on a new root install-host hasn't touched yet, projects/ is missing (move-checkouts runs before
+  // move-workspace, which makes it too): made as install-host makes it (the user's, 755). Unobserved: nothing planned.
+  const projects = facts.projectsFolder === undefined ? empty() : userFolder(splitFolders(config.root).projects, facts.projectsFolder);
+  const folders = [projects, userFolder(ws.workspace, facts.workspace), userFolder(ws.worktrees, facts.worktreesFolder)];
   const source = facts.source ?? { exists: false };
   const targetFacts = facts.target ?? { exists: false };
   const early = [...folders.flatMap((plan) => plan.stops)];

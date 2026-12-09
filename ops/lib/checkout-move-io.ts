@@ -5,7 +5,7 @@ import { accessSync, chmodSync, constants, existsSync, lstatSync, readdirSync, r
 import { basename, dirname, join } from "node:path";
 import { checkoutOfLink, configPathsUnder, worktreeOfRecord } from "./checkout-move.ts";
 import type { Worktree } from "./checkout-move.ts";
-import { checkoutPath, movedFromRecord, workspacePaths } from "./layout.mjs";
+import { checkoutPath, movedFromRecord, splitFolders, workspacePaths } from "./layout.mjs";
 import { readRecordText } from "./moved-record-io.ts";
 import { applyMoveAction, observeMove } from "./move-workspace-io.mjs";
 import { applyUserStateAction } from "./user-state-move-io.ts";
@@ -142,6 +142,7 @@ const observeCheckout = (config: Config, project: string, old: string) => {
   return {
     ...move,
     source,
+    projectsFolder: observeFolder(splitFolders(config.root).projects),
     workspace: observeFolder(ws.workspace),
     worktreesFolder: observeFolder(ws.worktrees),
     worktrees: holder ? observeWorktrees(holder, old, target) : [],
