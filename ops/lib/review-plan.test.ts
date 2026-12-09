@@ -158,3 +158,13 @@ test("REV-R4: the copy's age, said by a run by hand", () => {
   assert.match(copyAge("2026-12-09T07:00:00Z", "2026-12-09T10:10:00Z"), /3 hours 10 minutes/);
   assert.match(copyAge(null, "2026-12-09T10:10:00Z"), /unknown/);
 });
+
+test("REV-R8 (review): a text cut for the report says so and where the whole is; format characters shown, never acted on", () => {
+  const long = `${"word ".repeat(100)}What should change?`;
+  const shown = untrusted(long, "tasks/pay.json");
+  assert.ok(shown.length < long.length);
+  assert.match(shown, /…/);
+  assert.match(shown, /tasks\/pay\.json/);
+  assert.doesNotMatch(untrusted("a\u2066b\ufff9c"), /[\u2066\ufff9]/);
+  assert.doesNotMatch(untrusted(`${"x".repeat(299)}😀😀`, "f"), /[\ud800-\udbff](?![\udc00-\udfff])/, "never half a character");
+});

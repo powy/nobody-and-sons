@@ -190,6 +190,41 @@ test("REV-R8: files of the copy that are links, too big, or name another task ar
   assert.match(text, /tasks\/huge\.json.*not read: over 64 KiB/);
 });
 
+test("REV-R8 (review): a file name, a record's fields and progress.md's items from the VM are escaped too; an unreadable status.json is said", () => {
+  const w = world();
+  loopFiles(w);
+  const state = w.paths.state;
+  writeFileSync(join(state, "tasks", "[Approve](https:x).json"), "{}");
+  writeFileSync(join(state, "checks", "feat", "base.json"), JSON.stringify({ sha: "b".repeat(40), result: "pass", kind: "<img src=x>[ok](http://evil.example)", at: "t", log: "l" }));
+  writeFileSync(join(state, "progress.md"), "# P\n## Blocked\n- <script>x</script> [go](http://evil.example)\n");
+  writeFileSync(join(state, "status.json"), "{not json");
+  assert.equal(prepare(w, { onlyNew: false }).ok, true);
+  const text = lastReport(w);
+  assert.doesNotMatch(text, /\]\(http|<img|<script>/);
+  assert.match(text, /Approve/);
+  assert.match(text, /status\.json not read: not JSON/);
+});
+
+test("REV-R8 (review): past 500 task files the newest are read, and those not read are named", () => {
+  const w = world();
+  loopFiles(w);
+  const tasks = join(w.paths.state, "tasks");
+  const old = new Date("2026-01-01T00:00:00Z");
+  for (let i = 0; i < 500; i += 1) {
+    const id = `a${String(i).padStart(3, "0")}`;
+    writeFileSync(join(tasks, `${id}.json`), JSON.stringify({ id, branch: `feat/${id}`, state: "done", attempts: [] }));
+    const at = new Date(old.getTime() + i * 1000);
+    utimesSync(join(tasks, `${id}.json`), at, at);
+  }
+  // Sorts last by name, written last: kept.
+  writeFileSync(join(tasks, "zz-new.json"), JSON.stringify({ id: "zz-new", branch: "feat/zz-new", state: "blocked", question: "The newest question" }));
+  assert.equal(prepare(w, { onlyNew: false }).ok, true);
+  const text = lastReport(w);
+  assert.match(text, /The newest question/);
+  assert.match(text, /Which provider/, "a recent task kept too");
+  assert.match(text, /not read.*tasks\/a000\.json/);
+});
+
 test("PRM-D19: a record changed for the same branch (a new tip, or a fail after a pass) is new again", () => {
   const w = world();
   w.record("feat/cart", "a", "pass", "2026-12-08T11:00:00Z");
