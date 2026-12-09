@@ -335,7 +335,7 @@ export const reachChecks = (config, facts) => {
     ...(missingTools.length ? [`missing tools: ${missingTools.join(", ")} (Debian: rsync, openssh-client, libvirt-clients)`] : []),
     ...(project && !facts.domainRunning ? [`${name} is not running (virsh start ${name})`] : []),
     ...(project && facts.domainRunning && !facts.address ? [`${name} has no IPv4 address yet (virsh domifaddr ${name} --source lease)`] : []),
-    ...(facts.poolError && !usesWorkspaces(config) ? [`libvirt pool ${config.libvirtPool}: ${facts.poolError} (is your user in group libvirt?)`] : []),
+    ...(facts.poolError ? [`libvirt pool ${config.libvirtPool}: ${facts.poolError} (is your user in group libvirt?)`] : []),
     ...(project && !facts.poolError && /\s/.test(facts.knownHostsFile ?? "") ? [`${facts.knownHostsFile}: a path with spaces can't be passed to rsync's ssh`] : []),
     ...(project && !facts.poolError && !facts.knownHostsExists ? [`no recorded host key for ${name} at ${facts.knownHostsFile}: it is written by create-vm`] : []),
     ...(facts.userKeyUsable === false ? ["your SSH key can't be used without a terminal: load it with ssh-add (VM-D5)"] : []),

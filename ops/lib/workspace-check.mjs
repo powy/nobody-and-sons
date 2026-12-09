@@ -34,13 +34,13 @@ export const checkTrustedFolder = (path, observed) =>
 const OTHERS_PASS = 0o001;
 
 /**
- * WS-R3, R6: factory reaches its mailbox and logs, and libvirt its disks, only by passing through the folders above
+ * WS-R3, R6: factory reaches its mailbox and logs only by passing through the folders above
  * them: every existing folder of the chain must let others pass (o+x).
  */
 export const checkTraversable = (path, observed) =>
   parentsOf(path)
     .filter((folder) => observed[folder]?.exists && observed[folder].kind === "dir" && !(observed[folder].mode & OTHERS_PASS))
-    .map((folder) => `${folder} does not let others pass (factory and libvirt go through it): chmod o+x ${folder}`);
+    .map((folder) => `${folder} does not let others pass (factory goes through it to the mailbox and the logs): chmod o+x ${folder}`);
 
 /**
  * WS-R6: the instance record (INST-R3), when present, must name the instance folder's data/ checkout.

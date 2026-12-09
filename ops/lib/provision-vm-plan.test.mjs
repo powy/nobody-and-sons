@@ -687,6 +687,6 @@ test("WS-R10, WS-S3a: the origin's change is described in the printed plan with 
   assert.match(text, /development-buffer\.git/);
 });
 
-test("WS-R3, WS-S3a: with the setting, the images' pool is not read: its error doesn't stop provision-vm", () => {
-  assert.deepEqual(planProvisionVm(moved, { ...facts, poolError: "not found or not readable" }).stops, []);
+test("WS-D13: with the setting, the VM's known_hosts is in the instance pool: the pool's error stops provision-vm, as without", () => {
+  assert.ok(planProvisionVm(moved, { ...facts, poolError: "not found or not readable" }).stops.some((stop) => stop.includes("not found or not readable")));
 });
