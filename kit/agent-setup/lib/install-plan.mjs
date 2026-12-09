@@ -222,6 +222,22 @@ export const vmClaudeSettings = (settings) => {
   return { ...rest, permissions: kept };
 };
 
+/** AGC-D11: where a factory VM's Node is (the base image's /opt/nbs/node, a stable link to its version's folder). */
+export const FACTORY_NODE = "/opt/nbs/node/bin/node";
+
+/**
+ * AGC-D11: the hooks with each `node "…"` command run by nodePath instead, the rest unchanged (Claude Code's settings
+ * and Codex's hooks.json share the shape). In a VM the PATH's node can be a project's own (mise's shims come first):
+ * too old for the kit, env-guard would crash, and a crashed hook lets the command through.
+ */
+export const withHookNode = (config, nodePath) => {
+  if (!nodePath.startsWith("/") || /["$`\\]/.test(nodePath)) throw new Error(`not a plain absolute Node path for the hooks: ${nodePath}`);
+  const hook = (entry) => (typeof entry.command === "string" && entry.command.startsWith('node "') ? { ...entry, command: `"${nodePath}" ${entry.command.slice("node ".length)}` } : entry);
+  const group = (entry) => (Array.isArray(entry.hooks) ? { ...entry, hooks: entry.hooks.map(hook) } : entry);
+  const hooks = Object.fromEntries(Object.entries(config.hooks ?? {}).map(([event, groups]) => [event, groups.map(group)]));
+  return config.hooks === undefined ? config : { ...config, hooks };
+};
+
 // AGC-D9: what Codex itself writes into its config.toml: a trusted project's table, and its model choice (/model).
 const CODEX_OWN_KEYS = ["model", "model_reasoning_effort"];
 const CODEX_OWN_TABLE = /^\[projects\.("[^"]*"|'[^']*')\]$/;
