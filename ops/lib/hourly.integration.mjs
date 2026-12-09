@@ -5,7 +5,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runPass } from "./hourly-pass.mjs";
@@ -106,4 +106,50 @@ test("HRLY-R2: a stale lock (its process gone) is replaced, and the pass runs", 
   await runPass(config, { dryRun: false, say, now: new Date() });
   assert.equal(existsSync(join(config.root, "index", "to-review.md")), true);
   assert.equal(existsSync(join(config.root, "hourly.lock")), false);
+});
+
+test("WS-R5, WS-S3b: with the setting, a pass reads the workspace's mailbox and writes the queue in the state folder", async () => {
+  const workspaces = join(scratch, "home", "work");
+  execFileSync("mkdir", ["-p", join(workspaces, "shop-ws")]);
+  execFileSync("cp", ["-a", join(config.root, "shop.git"), join(workspaces, "shop-ws", "development-buffer.git")]);
+  const state = join(scratch, "state");
+  execFileSync("mkdir", ["-p", join(state, "index")]);
+  // A branch only the workspace's mailbox has, and no paths.root at all: nothing may come from, or go to, the old layout.
+  execFileSync("git", ["--git-dir", join(workspaces, "shop-ws", "development-buffer.git"), "update-ref", "refs/heads/feat/only-in-workspace", "refs/heads/feat/new"]);
+  const noRoot = join(scratch, "no-root");
+  const moved = { ...config, root: noRoot, workspacesRoot: workspaces, projects: [{ name: "shop" }] };
+  const factory = { state, hourlyLock: join(state, "hourly.lock"), index: join(state, "index"), toReview: join(state, "index", "to-review.md") };
+  lines.length = 0;
+  await runPass(moved, { dryRun: false, say, now: new Date("2026-12-03T10:00:00Z"), factory });
+  const queue = readFileSync(factory.toReview, "utf8");
+  assert.match(queue, /feat\/only-in-workspace/);
+  assert.equal(existsSync(factory.hourlyLock), false, "the lock is released");
+  assert.equal(existsSync(noRoot), false, "nothing written under paths.root");
+  // A live lock at the state folder's place: the pass stops there, with 0.
+  const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+  const stat = readFileSync(`/proc/${process.pid}/stat`, "utf8");
+  const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+  writeFileSync(factory.hourlyLock, JSON.stringify({ bootId, pid: process.pid, start, started: "2026-12-03T10:59:00Z" }));
+  lines.length = 0;
+  assert.equal(await runPass(moved, { dryRun: false, say, now: new Date("2026-12-03T11:00:00Z"), factory }), 0);
+  assert.match(lines.join("\n"), /another pass is running/);
+  rmSync(factory.hourlyLock);
+});
+
+test("WS-R5 (review): with the setting, a project whose development-logs is a link is skipped before anything is written through it", async () => {
+  const workspaces = join(scratch, "home", "linked");
+  const ws = join(workspaces, "shop-ws");
+  execFileSync("mkdir", ["-p", ws]);
+  execFileSync("cp", ["-a", join(config.root, "shop.git"), join(ws, "development-buffer.git")]);
+  const state = join(scratch, "state-linked");
+  execFileSync("mkdir", ["-p", join(state, "index")]);
+  symlinkSync(state, join(ws, "development-logs"));
+  const moved = { ...config, root: join(scratch, "no-root-linked"), workspacesRoot: workspaces, projects: [{ name: "shop" }] };
+  const factory = { state, hourlyLock: join(state, "hourly.lock"), index: join(state, "index"), toReview: join(state, "index", "to-review.md") };
+  lines.length = 0;
+  const status = await runPass(moved, { dryRun: false, say, now: new Date("2026-12-03T12:00:00Z"), factory });
+  assert.equal(status, 1);
+  assert.match(lines.join("\n"), /shop skipped: .*development-logs is a link/);
+  assert.doesNotMatch(readFileSync(factory.toReview, "utf8"), /feat\/new/, "the refused project's mailbox is not read either");
+  assert.deepEqual(readdirSync(state).sort(), ["index"], "nothing copied through the link");
 });

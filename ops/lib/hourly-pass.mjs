@@ -1,13 +1,13 @@
 // One hourly pass (spec docs/specs/HRLY-hourly-service.md, HRLY-S1, HRLY-S3): the I/O around the pure parts. Run by
 // ops/hourly.mjs as factory; the integration tests run it on a scratch root.
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
+import { existsSync, linkSync, lstatSync, statSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { LEFTOVER_GIT_FILES } from "./copy-filters.mjs";
 import { parseDomainAddress } from "./create-vm-plan.mjs";
 import { MAX_USAGE_BYTES, parseUsage, planVmCopy } from "./hourly-copy.mjs";
-import { lockHolder } from "./hourly-plan.mjs";
-import { factoryPaths, projectPaths, VM_KEYS_DIR } from "./layout.mjs";
+import { lockHolder, unsafeWorkspaceFolders } from "./hourly-plan.mjs";
+import { FACTORY_HOME, factoryPaths, usesWorkspaces, VM_KEYS_DIR, workspacePaths } from "./layout.mjs";
 import { LIBVIRT_URI } from "./libvirt.mjs";
 import { LOG_MODULES } from "./log-serve.mjs";
 import { runStamp } from "./plan.mjs";
@@ -63,8 +63,8 @@ const readBranch = (git, name) => {
 };
 
 /** HRLY-D1, HRLY-R3: a mailbox's branches; null branches and the reason when the mailbox can't be read. */
-const readMailbox = (root, project, deadline) => {
-  const gitDir = projectPaths(root, project.name).bareRepo;
+const readMailbox = (config, project, deadline) => {
+  const gitDir = workspacePaths(config, project.name).mailbox;
   const git = (...args) => {
     const options = typeof args.at(-1) === "object" ? args.pop() : {};
     try {
@@ -216,8 +216,8 @@ const freeInodes = (root, archive, minFreeInodes) => nearestInodeFloor([inodesOf
 const KILL_AFTER_MS = 10 * 1000;
 
 /** HRLY-R6: what planVmCopy needs about one project, read from libvirt, factory's key folder and the archive. */
-const observeCopy = ({ root, project, keysDir, stamp, minFreeInodes }) => {
-  const { archive, state } = projectPaths(root, project);
+const observeCopy = ({ root, config, project, keysDir, stamp, minFreeInodes }) => {
+  const { logs: archive, state } = workspacePaths(config, project);
   const keys = { key: join(keysDir, project, "id_ed25519"), knownHostsFile: join(keysDir, project, "known_hosts") };
   const domain = observeDomain(vmName(project));
   return {
@@ -353,9 +353,9 @@ const recordUsage = async ({ archive, keys, address, deadline, usageTimeoutMs })
 };
 
 /** HRLY-R6: copies one project's VM; null when done (or nothing to do), else why not (every module is tried). */
-const copyProject = async ({ root, project, keysDir, stamp, dryRun, say, deadline, minFreeBytes, minFreeInodes, checkMs, usageTimeoutMs }) => {
+const copyProject = async ({ root, config, project, keysDir, stamp, dryRun, say, deadline, minFreeBytes, minFreeInodes, checkMs, usageTimeoutMs }) => {
   if (Date.now() >= deadline) return "not copied: the pass's time is up";
-  const observed = observeCopy({ root, project, keysDir, stamp, minFreeInodes });
+  const observed = observeCopy({ root, config, project, keysDir, stamp, minFreeInodes });
   const plan = planVmCopy({ project, stamp, minFreeBytes, minFreeInodes, ...observed });
   if (plan.note) say(`hourly: ${plan.note}`);
   if (plan.error) return plan.error;
@@ -413,6 +413,9 @@ const copyProject = async ({ root, project, keysDir, stamp, dryRun, say, deadlin
   return null;
 };
 
+/** HRLY-D9: the folder whose filesystem holds the mailboxes: paths.root, or (WS-R3) the project's mailbox. */
+const spaceRoot = (config, project) => (usesWorkspaces(config) ? workspacePaths(config, project).mailbox : config.root);
+
 /**
  * HRLY-R6: every project's copy, each within its share of the time left, starting with a different project each hour
  * (a slow VM never keeps the same others waiting). The projects not copied, with why.
@@ -426,13 +429,55 @@ const copyAll = async ({ config, keysDir, stamp, dryRun, say, now, deadline, min
     const share = Math.max(60 * 1000, Math.floor((deadline - Date.now()) / (order.length - index)));
     // Anything unexpected is this project's error: the others are still copied (HRLY-D9).
     try {
-      const error = await copyProject({ root: config.root, project: name, keysDir, stamp, dryRun, say, deadline: Math.min(deadline, Date.now() + share), minFreeBytes, minFreeInodes, checkMs, usageTimeoutMs });
+      const error = await copyProject({ root: spaceRoot(config, name), config, project: name, keysDir, stamp, dryRun, say, deadline: Math.min(deadline, Date.now() + share), minFreeBytes, minFreeInodes, checkMs, usageTimeoutMs });
       if (error !== null) notCopied.push({ name, error });
     } catch (error) {
       notCopied.push({ name, error: firstLine(error) });
     }
   }
   return notCopied.sort((a, b) => a.name.localeCompare(b.name));
+};
+
+/** A folder as the safety check needs it (WS-R5): never follows a link. */
+const observeFolder = (path) => {
+  try {
+    const stat = lstatSync(path);
+    return { path, exists: true, link: stat.isSymbolicLink(), dir: stat.isDirectory(), uid: stat.uid, dev: stat.dev, ino: stat.ino };
+  } catch (error) {
+    if (error.code === "ENOENT") return { path, exists: false };
+    throw error;
+  }
+};
+
+/** A protected folder's identity, or none when it is missing (a scratch host). */
+const identity = (name) => {
+  try {
+    const stat = statSync(name);
+    return [{ name, dev: stat.dev, ino: stat.ino }];
+  } catch {
+    return [];
+  }
+};
+
+/**
+ * WS-R5 (S3b review): the projects whose workspace folders can't be trusted, each with its reason; none without the
+ * setting. Inside the unit's sandbox this sees what systemd bound in.
+ */
+const refusedProjects = (config, { factory, keysDir }) => {
+  if (!usesWorkspaces(config)) return new Map();
+  const guards = [FACTORY_HOME, `${FACTORY_HOME}/.ssh`, factory.state, keysDir].filter(Boolean).flatMap(identity);
+  const folders = config.projects.map(({ name }) => {
+    const { logs, mailbox } = workspacePaths(config, name);
+    return { name, logs: observeFolder(logs), mailbox: observeFolder(mailbox) };
+  });
+  const othersOf = (name) =>
+    folders.filter((other) => other.name !== name).flatMap((other) => [other.logs, other.mailbox].filter((folder) => folder.exists).map((folder) => ({ name: `${other.name}'s ${folder.path.split("/").at(-1)}`, dev: folder.dev, ino: folder.ino })));
+  const refused = new Map();
+  for (const folder of folders) {
+    const reason = unsafeWorkspaceFolders(folder, { uid: process.getuid(), guards, others: othersOf(folder.name) });
+    if (reason !== null) refused.set(folder.name, reason);
+  }
+  return refused;
 };
 
 /**
@@ -443,8 +488,8 @@ const copyAll = async ({ config, keysDir, stamp, dryRun, say, now, deadline, min
  *   keysDir: factory's log keys; minFreeBytes, minFreeInodes, freeCheckMs: the free-space and inode floors and how often
  *   they are read (tests only)
  */
-export const runPass = async (config, { dryRun, say, now, keysDir = VM_KEYS_DIR, minFreeBytes = MIN_FREE_BYTES, minFreeInodes, freeCheckMs = FREE_CHECK_MS, usageTimeoutMs = USAGE_TIMEOUT_MS }) => {
-  const lockPath = factoryPaths(config).hourlyLock;
+export const runPass = async (config, { dryRun, say, now, factory = factoryPaths(config), keysDir = VM_KEYS_DIR, minFreeBytes = MIN_FREE_BYTES, minFreeInodes, freeCheckMs = FREE_CHECK_MS, usageTimeoutMs = USAGE_TIMEOUT_MS }) => {
+  const lockPath = factory.hourlyLock;
   const lock = dryRun ? { ok: true } : takeLock(lockPath, now);
   if (!lock.ok) {
     say(`hourly: another pass is running (pid ${lock.holder.pid}, since ${lock.holder.started}): nothing to do.`);
@@ -453,16 +498,18 @@ export const runPass = async (config, { dryRun, say, now, keysDir = VM_KEYS_DIR,
   try {
     const start = Date.now();
     const deadline = start + PASS_TIME_LIMIT_MS;
-    const projects = config.projects.map((project) => readMailbox(config.root, project, deadline));
+    const refused = refusedProjects(config, { factory, keysDir });
+    const trusted = { ...config, projects: config.projects.filter((project) => !refused.has(project.name)) };
+    const projects = [...trusted.projects.map((project) => readMailbox(config, project, deadline)), ...[...refused].map(([name, error]) => ({ name, branches: null, error }))];
     for (const project of projects.filter((each) => each.branches === null)) say(`hourly: ${project.name} skipped: ${project.error}`);
     for (const project of projects.filter((each) => each.notRead)) say(`hourly: ${project.name}: ${project.notRead} branches not read (limit or time)`);
     const queue = reviewQueue(projects, now);
-    const target = factoryPaths(config).toReview;
+    const target = factory.toReview;
     // The queue's text is already printable (markdownCell): safe for a terminal.
     if (dryRun) say(`hourly (dry run): would write ${target}:\n\n${queue}`);
     else writeWhole(target, queue);
     const stamp = runStamp(now);
-    const notCopied = await copyAll({ config, keysDir, stamp, dryRun, say, now, deadline: start + COPY_TIME_LIMIT_MS, minFreeBytes, minFreeInodes, checkMs: freeCheckMs, usageTimeoutMs });
+    const notCopied = await copyAll({ config: trusted, keysDir, stamp, dryRun, say, now, deadline: start + COPY_TIME_LIMIT_MS, minFreeBytes, minFreeInodes, checkMs: freeCheckMs, usageTimeoutMs });
     for (const { name, error } of notCopied) say(`hourly: ${name} not copied: ${error}`);
     return projects.some((project) => project.branches === null) || notCopied.length ? 1 : 0;
   } finally {
