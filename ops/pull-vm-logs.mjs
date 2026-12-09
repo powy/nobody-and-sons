@@ -14,8 +14,9 @@ import { parsePoolPath } from "./lib/base-image-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { vmPaths } from "./lib/create-vm-plan.mjs";
 import { applyPlan, findCommand, quietly } from "./lib/host.mjs";
+import { oldLayoutNote } from "./lib/layout.mjs";
 import { LIBVIRT_URI, domainAddress, tool, userKeyUsable, virsh } from "./lib/libvirt.mjs";
-import { REQUIRED_TOOLS, defaultDest, historyDir, planPullLogs, pullSources, runStamp } from "./lib/pull-logs-plan.mjs";
+import { REQUIRED_TOOLS, archiveOf, historyDir, planPullLogs, pullSources, runStamp } from "./lib/pull-logs-plan.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { vmName } from "./lib/vm-content.mjs";
 
@@ -78,7 +79,7 @@ const observe = (config, commandLine, stamp) => {
   const commands = Object.fromEntries(REQUIRED_TOOLS.map((tool) => [tool, findCommand(tool)]));
   const poolPath = quietly(() => parsePoolPath(virsh("pool-dumpxml", config.libvirtPool)), null);
   const knownHostsFile = poolPath ? vmPaths(poolPath, commandLine.project).knownHosts : null;
-  const destPath = commandLine.dest ?? defaultDest(config.root, commandLine.project);
+  const destPath = commandLine.dest ?? archiveOf(config, commandLine.project);
   const domainRunning = quietly(() => tool("virsh", ["--connect", LIBVIRT_URI, "domstate", name], { quiet: true }).trim() === "running", false);
   return {
     projectName: commandLine.project,
@@ -131,6 +132,9 @@ const main = async () => {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
     return 1;
   }
+  // WS-R9: a host that hasn't moved to the workspaces is told once.
+  const note = oldLayoutNote(loaded.config);
+  if (note) console.error(`Note: ${note}`);
   const stamp = runStamp(new Date());
   const plan = planPullLogs(loaded.config, observe(loaded.config, commandLine, stamp), stamp);
   console.log(formatPlan(`pull-vm-logs ${commandLine.project}: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is copied, the VM is not contacted)" : ""}`, plan));

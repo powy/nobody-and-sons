@@ -1,7 +1,7 @@
 // Pure core of ops/pull-vm-logs.mjs (VM-R10): from the config, the observed host and a UTC stamp,
 // the plan that copies a project VM's logs and director files into the host archive. The VM is never
 // changed, and nothing in the archive is deleted or overwritten (VM-D9).
-import { projectPaths } from "./layout.mjs";
+import { projectPaths, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { copiedGitConfigNote, receiverFilterArgs } from "./copy-filters.mjs";
 import { emptyPlan, runStamp } from "./plan.mjs";
 import { vmName, vmSshOptions } from "./vm-content.mjs";
@@ -136,7 +136,7 @@ export const planPullLogs = (config, facts, stamp) => {
     ],
     notes: [
       `copies only: nothing is deleted, on the VM or in ${facts.dest.path}; the previous copy of a file changed on the VM moves to ${historyDir(facts.dest.path, stamp)}/`,
-      ...(facts.dest.explicit ? [] : [`archive folder: ${facts.dest.path} (from the config root)`]),
+      ...(facts.dest.explicit ? [] : [`archive folder: ${facts.dest.path} (${usesWorkspaces(config) ? "the project's workspace" : "from the config root"})`]),
       ...(facts.gitConfigCopied ? [copiedGitConfigNote(`${facts.dest.path}/state/.git/config`)] : []),
     ],
   };
@@ -144,3 +144,6 @@ export const planPullLogs = (config, facts, stamp) => {
 
 /** Default archive folder of a project (design.md, "Archive and backup"). */
 export const defaultDest = (root, project) => projectPaths(root, project).archive;
+
+/** WS-R3: a project's archive folder, its workspace's logs folder with workspaces.root, as before without. */
+export const archiveOf = (config, project) => workspacePaths(config, project).logs;
