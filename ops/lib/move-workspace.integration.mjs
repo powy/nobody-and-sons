@@ -55,6 +55,8 @@ const rootsOf = (base, crossFs = false) => {
   const root = crossFs ? mkdtempSync(join(shm, "new-")) : join(base, "new");
   const work = join(root, "exchange", "shop");
   mkdirSync(work, { recursive: true });
+  // LAY-D10 (review of LAY-S5a): root's staging folder (here the user's: the test runs as them), as move-workspace makes it.
+  mkdirSync(join(root, ".nbs-move"), { mode: 0o700 });
   oldHost(old);
   return { old, root, work };
 };
@@ -82,7 +84,7 @@ test("WS-R10: on one filesystem the mailbox and the archive are renamed into the
   assert.deepEqual(again.stops, []);
 });
 
-test("WS-R10: across filesystems each folder is copied into .nbs-new, checked, renamed; the old copies stay; a second run counts them done", { skip: !shmUsable && "no tmpfs at /dev/shm" }, async () => {
+test("WS-R10, LAY-D10: across filesystems each folder is copied into the staging folder, checked, renamed into exchange/; the old copies stay; a second run counts them done", { skip: !shmUsable && "no tmpfs at /dev/shm" }, async () => {
   const { old, root, work } = rootsOf(join(scratch, "cross"), true);
   const config = configOf(root);
   const plan = await run(config, old);
@@ -97,24 +99,24 @@ test("WS-R10: across filesystems each folder is copied into .nbs-new, checked, r
   assert.equal(existsSync(join(old, "shop.git")), true, "the old copy is left for the user");
   assert.equal(readFileSync(join(old, "archive", "shop", "vm-logs", "2026-12-08_main.md"), "utf8"), "a raw log line\n", "raw logs are never deleted");
   assert.match(plan.notes.join("\n"), new RegExp(`${join(old, "archive", "shop")} is left`));
-  assert.equal(existsSync(`${mailbox}.nbs-new`), false);
+  assert.deepEqual(readdirSync(join(root, ".nbs-move")), [], "nothing left staged");
   const again = await run(config, old);
   assert.deepEqual(again.actions, []);
   assert.match(again.notes.join("\n"), /already matches/);
 });
 
-test("WS-R10: a copy that differs from its source fails its check: nothing is renamed, the .nbs-new stays and the next run stops on it", { skip: !shmUsable && "no tmpfs at /dev/shm" }, async () => {
+test("WS-R10, LAY-D10: a copy that differs from its source fails its check: nothing is renamed, the staged copy stays and the next run stops on it", { skip: !shmUsable && "no tmpfs at /dev/shm" }, async () => {
   const { old, root, work } = rootsOf(join(scratch, "bad"), true);
   const config = configOf(root);
   const plan = planMoves(config, "shop", observe(config, old), old);
-  const logs = plan.actions.filter((action) => action.to.endsWith("/logs") || action.to.includes("/logs.nbs-new"));
+  const logs = plan.actions.filter((action) => action.to.endsWith("/logs") || action.to.endsWith("/.nbs-move/shop-logs"));
   await applyMoveAction(logs[0], { fsck });
   // The source changes after the copy (a write the check must catch).
   appendFileSync(join(old, "archive", "shop", "vm-logs", "2026-12-08_main.md"), "late line\n");
   await assert.rejects(applyMoveAction(logs[1], { fsck }), /vm-logs\/2026-12-08_main\.md: size/);
   assert.equal(existsSync(join(work, "logs")), false);
   const next = planMoves(config, "shop", observe(config, old), old);
-  assert.match(next.stops.join("\n"), /logs\.nbs-new is left from an interrupted copy/);
+  assert.match(next.stops.join("\n"), /\.nbs-move\/shop-logs is left from an interrupted copy/);
 });
 
 test("WS-R10: a target already there with other content stops before any change", async () => {
@@ -194,4 +196,17 @@ test("LAY-R3, R8 (review of the LAY-S5a tests, m4): the sources walk from --from
   assert.equal(readFileSync(join(elsewhere, "shop", "not-factory-s"), "utf8"), "x\n");
   assert.equal(existsSync(join(work, "logs")), false);
   assert.equal(existsSync(join(work, "logs.nbs-new")), false);
+});
+
+test("LAY-D10 (review of LAY-S5a): a copy writes nothing in exchange/shop/ before its final rename, and refuses a target that already exists (never merged into)", { skip: !shmUsable && "no tmpfs at /dev/shm" }, async () => {
+  const { old, root, work } = rootsOf(join(scratch, "staged"), true);
+  const config = configOf(root);
+  const plan = planMoves(config, "shop", observe(config, old), old);
+  const [copy, check] = plan.actions;
+  assert.deepEqual([copy.type, check.type], ["copyTree", "checkCopy"]);
+  await applyMoveAction(copy, { fsck });
+  await applyMoveAction(check, { fsck });
+  assert.deepEqual(readdirSync(work), [], "nothing in exchange/shop/ before the rename");
+  // A copy into a target there already (made by someone else since the plan) is refused, whatever it holds.
+  await assert.rejects(applyMoveAction(copy, { fsck }), /exists already|appeared since the plan/);
 });

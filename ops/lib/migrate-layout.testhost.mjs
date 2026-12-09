@@ -4,7 +4,7 @@
 // (another filesystem than the old root, so every move is a real copy, its checks and its rename, the old copy left)
 // and keeps its pool (the VM files' move into vms/ is LAY-S5b). Steps: the old layout with a pushed branch, the
 // archive's files and the user's run logs recorded; a dry run (nothing changed); an interrupted copy (a leftover
-// .nbs-new: stopped before any move, then resumed); the move (the same branches and files in exchange/<project>/, root's
+// staged copy in .nbs-move/: stopped before any move, then resumed); the move (the same branches and files in exchange/<project>/, root's
 // hooks, the old copies left and named, the run logs in nbs-instance/state/, the old root recorded); a second run
 // (nothing left to move); then the test VM, provisioned again, pushes through the gate to the new mailbox, and an hourly
 // pass copies its logs into exchange/<project>/logs/ and lists the branch.
@@ -197,24 +197,28 @@ step("LAY-R8: a dry run changes nothing and shows every step", async () => {
   await quietHourly(); // stops the timer: is-enabled, which the snapshot reads, stays as it was
   const was = snapshot();
   const result = migrateLayout("--dry-run");
+  // Review of LAY-S5a (S1): the first dry run goes through.
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   assert.match(result.stdout, /migrate-layout: host nbs-nobody-and-sons \(dry run/, result.stdout);
   for (const name of ["move-workspace", "install-host", "rewrite-gate-keys", "move-user-state"]) assert.match(result.stdout, new RegExp(`ops/${name}\\.mjs`), `${name}\n${result.stdout}`);
   assert.deepEqual(snapshot(), was);
 });
 
-step("WS-R10: a leftover .nbs-new (an interrupted copy) stops the run before any move, saying what to remove; the timer is held, and said so", async () => {
+step("WS-R10, LAY-D10: a leftover staged copy (an interrupted copy) stops the run before any move, saying what to remove; the timer is held, and said so", async () => {
   // exchange/ and exchange/<project>/ as install-host and the move make them (factory's, 2750), a leftover copy in it.
   assertRan(sudo(["install", "-d", "-o", FACTORY, "-g", FACTORY, "-m", "2750", splitFolders(NEW_ROOT).exchange]), "exchange/");
   assertRan(sudo(["install", "-d", "-o", FACTORY, "-g", FACTORY, "-m", "2750", moved.exchange]), "exchange/<project>/");
-  assertRan(asFactory("mkdir", "-m", "2750", `${moved.mailbox}.nbs-new`), "a leftover mailbox.git.nbs-new");
+  // LAY-D10 (review of LAY-S5a): a copy is staged in root's <root>/.nbs-move/ (700).
+  const leftover = join(NEW_ROOT, ".nbs-move", `${project.name}-mailbox`);
+  assertRan(sudo(["install", "-d", "-o", "root", "-g", "root", "-m", "700", join(NEW_ROOT, ".nbs-move"), leftover]), "a leftover staged copy");
   const was = snapshot();
   const result = await migrate();
   assert.notEqual(result.status, 0, result.stdout);
-  assert.match(result.stdout, /mailbox\.git\.nbs-new is left from an interrupted copy: remove it/, result.stdout);
+  assert.match(result.stdout, new RegExp(`${leftover.replaceAll(".", "\\.")} is left from an interrupted copy: remove it \\(sudo rm -rf`), result.stdout);
   assert.match(result.stdout, /hourly timer is still held \(disabled\)/, result.stdout);
   assert.deepEqual({ ...snapshot(), timer: was.timer }, was, "something moved");
   assert.equal(systemctl("is-enabled", "nbs-hourly.timer"), "disabled");
-  assertRan(asFactory("rmdir", `${moved.mailbox}.nbs-new`), "remove the leftover");
+  assertRan(sudo(["rmdir", leftover]), "remove the leftover");
 });
 
 step("LAY-R8: the move copies the mailbox and the archive into exchange/<project>/ across filesystems, intact, root's hooks kept, the old copies left and named; the forced command rewritten; the run logs moved; the old root recorded; the timer enabled again", async () => {

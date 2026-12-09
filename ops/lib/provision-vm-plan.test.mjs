@@ -835,5 +835,13 @@ test("LAY-R8, WS-D5: the origin exception follows the move's record: the old roo
 
 test("LAY-R8: provision-vm passes the record's old root to its plan (a script: its source is checked)", () => {
   const source = readFileSync(fileURLToPath(new URL("../provision-vm.mjs", import.meta.url)), "utf8");
-  assert.match(source, /movedFrom: parseMovedFrom\(readRecordText\(movedFromRecord\(/);
+  assert.match(source, /movedFrom: movedFromFact\(readRecordText\(movedFromRecord\(/);
+});
+
+// Review of LAY-S5a, m3: an unreadable record is named, not taken as no record in silence.
+test("LAY-R8 (review m3): with the move's record unreadable, the origin's stop names it", () => {
+  const split = { ...config, root: "/srv/nobody-and-sons", layout: "split" };
+  const probe = { ...freshVm, repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "ssh-ed25519 AAAAC3NzaHostKey", kit: true };
+  const plan = planProvisionVm(split, { ...facts, movedFrom: "unreadable", probe });
+  assert.match(plan.stops.join("\n"), /already exists in nbs-shop with origin nbs-host:\/srv\/nbs\/shop\.git.*the move's record moved-from\.json can't be read/);
 });

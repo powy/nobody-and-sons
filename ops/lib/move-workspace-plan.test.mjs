@@ -1,4 +1,6 @@
 import { test } from "node:test";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import assert from "node:assert/strict";
 import { describeAction } from "./plan.mjs";
 import { planMoveProject, projectMoves, treeDifferences } from "./move-workspace-plan.mjs";
@@ -17,6 +19,11 @@ const fromOld = { ...walked, sourceWalkFrom: "/srv/nbs" };
 const fromNew = { ...walked, sourceWalkFrom: "/home/me/work" };
 // LAY-D8, D9: the record names the old root and each finished move's target, written by the user's migrate-layout.
 const recorded = (from, moved = []) => `${JSON.stringify({ from, moved })}\n`;
+
+// LAY-D10 (review of LAY-S5a): a copy is made in root's staging folder <root>/.nbs-move/, on exchange/'s filesystem
+// unless a case says otherwise.
+const staging = "/home/me/work/.nbs-move";
+const sameStaging = (move) => ({ stagingDev: move.targetDev, ...move });
 
 /** A host in the old layout, the user's workspaces root ready, nothing moved yet; both moves on one filesystem. */
 const facts = (moves = {}) => ({
@@ -40,8 +47,8 @@ const facts = (moves = {}) => ({
     [ex]: dir("factory", "factory", 0o2750),
   },
   moves: {
-    mailbox: { source: { exists: true, kind: "dir", dev: 1, bytes: 1000 }, target: { exists: false }, targetDev: 1, targetFree: 10 ** 9, leftover: false, matches: null, ...moves.mailbox },
-    logs: { source: { exists: true, kind: "dir", dev: 1, bytes: 1000 }, target: { exists: false }, targetDev: 1, targetFree: 10 ** 9, leftover: false, matches: null, ...moves.logs },
+    mailbox: sameStaging({ source: { exists: true, kind: "dir", dev: 1, bytes: 1000 }, target: { exists: false }, targetDev: 1, targetFree: 10 ** 9, leftover: false, matches: null, ...moves.mailbox }),
+    logs: sameStaging({ source: { exists: true, kind: "dir", dev: 1, bytes: 1000 }, target: { exists: false }, targetDev: 1, targetFree: 10 ** 9, leftover: false, matches: null, ...moves.logs }),
   },
 });
 
@@ -67,12 +74,12 @@ test("WS-R10: on one filesystem each move is a rename, after the workspace and w
   ]);
 });
 
-test("WS-R10: across filesystems: a copy into <target>.nbs-new, its check, then the rename; the old copy is left and named", () => {
+test("WS-R10, LAY-D10: across filesystems: a copy into root's staging folder (never in factory's exchange/), its check, then the rename into exchange/; the old copy is left and named", () => {
   const plan = planMoveProject(config, "shop", facts({ mailbox: { targetDev: 2 } }));
   assert.deepEqual(moveActions(plan).slice(0, 3), [
-    { type: "copyTree", from: "/srv/nbs/shop.git", to: `${ex}/mailbox.git.nbs-new`, ...fromOld },
-    { type: "checkCopy", from: "/srv/nbs/shop.git", to: `${ex}/mailbox.git.nbs-new`, git: true, ...fromOld },
-    { type: "renamePath", from: `${ex}/mailbox.git.nbs-new`, to: `${ex}/mailbox.git`, ...fromNew },
+    { type: "copyTree", from: "/srv/nbs/shop.git", to: `${staging}/shop-mailbox`, sourceWalkFrom: "/srv/nbs" },
+    { type: "checkCopy", from: "/srv/nbs/shop.git", to: `${staging}/shop-mailbox`, git: true, sourceWalkFrom: "/srv/nbs" },
+    { type: "renamePath", from: `${staging}/shop-mailbox`, to: `${ex}/mailbox.git`, ...fromNew },
   ]);
   assert.match(plan.notes.join("\n"), /\/srv\/nbs\/shop\.git is left .*remove it yourself/);
 });
@@ -85,9 +92,9 @@ test("WS-R10: idempotent: moved (source gone, target there) plans no move; a pro
   assert.match(none.notes.join("\n"), /\/srv\/nbs\/archive\/shop doesn't exist: nothing to move/);
 });
 
-test("WS-R10: resumable: a leftover .nbs-new stops with what to remove; a target matching the left-behind source counts as done", () => {
+test("WS-R10, LAY-D10: resumable: a leftover staged copy stops with what to remove (root's: with sudo); a target matching the left-behind source counts as done", () => {
   const leftover = planMoveProject(config, "shop", facts({ mailbox: { leftover: true, targetDev: 2 } }));
-  assert.match(leftover.stops.join("\n"), /mailbox\.git\.nbs-new is left from an interrupted copy: remove it/);
+  assert.match(leftover.stops.join("\n"), /\/home\/me\/work\/\.nbs-move\/shop-mailbox is left from an interrupted copy: remove it \(sudo rm -rf \/home\/me\/work\/\.nbs-move\/shop-mailbox\)/);
   assert.deepEqual(leftover.actions, []);
   const done = planMoveProject(config, "shop", facts({ mailbox: { target: { exists: true, kind: "dir" }, matches: true, targetDev: 2 } }));
   assert.deepEqual(done.stops, []);
@@ -309,4 +316,56 @@ test("LAY-R4, R8: projects/ missing (install-host comes after the moves), the mo
   const writable = planMoveProject(config, "shop", { ...facts(), paths: { ...paths, "/home/me/work": dir("me", "me", 0o777) } });
   assert.match(writable.stops.join("\n"), /\/home\/me\/work is writable by others/);
   assert.deepEqual(writable.actions, []);
+});
+
+// ---- Review of LAY-S5a ----
+// R-B1, LAY-D10 (by: agent, the director): root never writes by name in factory's exchange/: a copy is made and checked
+// in <root>/.nbs-move/<project>-<what>, root's (700), on exchange/'s filesystem, then renamed in through the walk.
+test("LAY-D10: a copy across filesystems first makes root's staging folder .nbs-move/ (root's, 700) when missing, before the copy; a rename on one filesystem needs none", () => {
+  const plan = planMoveProject(config, "shop", facts({ mailbox: { targetDev: 2 } }));
+  const made = plan.actions.find((action) => action.path === staging);
+  assert.deepEqual([made?.type, made?.owner, made?.group, made?.mode], ["createDir", "root", "root", 0o700]);
+  assert.ok(plan.actions.indexOf(made) < plan.actions.findIndex((action) => action.type === "copyTree"));
+  assert.equal(planMoveProject(config, "shop", facts()).actions.some((action) => action.path === staging), false);
+  const there = planMoveProject(config, "shop", { ...facts({ mailbox: { targetDev: 2 } }), paths: { ...facts().paths, [staging]: dir("root", "root", 0o700) } });
+  assert.equal(there.actions.some((action) => action.path === staging), false, "there already: nothing");
+});
+
+test("LAY-D10: a staging folder that is a link, not a folder or not root's stops before any change; one on another filesystem than exchange/ stops", () => {
+  const cases = [
+    [{ exists: true, kind: "symlink" }, /\.nbs-move is a link/],
+    [{ exists: true, kind: "file", owner: "root", group: "root", mode: 0o600 }, /\.nbs-move is not a folder/],
+    [dir("factory", "factory", 0o700), /\.nbs-move belongs to factory, not to root/],
+    [dir("root", "factory", 0o770), /\.nbs-move is writable by others than root/],
+  ];
+  for (const [observed, reason] of cases) {
+    const plan = planMoveProject(config, "shop", { ...facts({ mailbox: { targetDev: 2 } }), paths: { ...facts().paths, [staging]: observed } });
+    assert.match(plan.stops.join("\n"), reason);
+    assert.deepEqual(plan.actions, []);
+  }
+  const apart = planMoveProject(config, "shop", facts({ mailbox: { targetDev: 2, stagingDev: 3 } }));
+  assert.match(apart.stops.join("\n"), /\/home\/me\/work\/\.nbs-move is on another filesystem than \/home\/me\/work\/exchange\/shop/);
+  assert.deepEqual(apart.actions, []);
+});
+
+// m2: who must act is said: exchange/ is factory's, so moving files aside there takes root.
+test("LAY-D9 (review m2): a target in exchange/ with other content says the files are moved aside as root", () => {
+  const plan = planMoveProject(config, "shop", facts({ logs: { target: { exists: true, kind: "dir" }, matches: false } }));
+  assert.match(plan.stops.join("\n"), /logs exists with other content and is not recorded as moved: .* then run again \(factory's folder: with sudo\)/);
+});
+
+// m6: an interrupted copy across filesystems, before its record: the target matches the left source: a note, no stop.
+test("LAY-D9 (review m6): a project's copy across filesystems interrupted before its record: the target matching its left source is a note, never copied again", () => {
+  const plan = planMoveProject(config, "shop", facts({ mailbox: { target: { exists: true, kind: "dir" }, matches: true, targetDev: 2 } }));
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(moveActions(plan).filter((action) => action.to === `${ex}/mailbox.git`), []);
+  assert.match(plan.notes.join("\n"), /mailbox\.git already matches \/srv\/nbs\/shop\.git/);
+});
+
+// risk-5: --from is checked before anything is observed as root.
+test("LAY-D7 (review risk-5): move-workspace checks --from before it observes anything (a script: its source is checked)", () => {
+  const source = readFileSync(fileURLToPath(new URL("../move-workspace.mjs", import.meta.url)), "utf8");
+  const checked = source.indexOf("fromStops(loaded.config, commandLine.from)");
+  assert.ok(checked > 0, "fromStops in main");
+  assert.ok(checked < source.indexOf("observe(loaded.config"), "before observe");
 });

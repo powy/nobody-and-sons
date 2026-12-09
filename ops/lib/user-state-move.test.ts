@@ -2,7 +2,7 @@
 // LAY-R6, LAY-R8, LAY-S5a), and of the old root's record (LAY-D8).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseMovedFrom, planRecordMoved, planUserStateMoves, recordMoved, userStateMoves } from "./user-state-move.ts";
+import { parseMovedFrom, planRecordMoved, planUserStateMoves, provenTargets, recordMoved, userStateMoves } from "./user-state-move.ts";
 
 const config = { hostName: "box", root: "/home/me/work", layout: "split", libvirtPool: "scald", projects: [{ name: "shop" }] };
 const state = "/home/me/work/nbs-instance/state";
@@ -199,4 +199,33 @@ test("LAY-D9: migrate-layout's record of a project's moves (move-user-state --re
     assert.match(stopped.stops.join("\n"), reason);
     assert.deepEqual(stopped.actions, []);
   }
+});
+
+// ---- Review of LAY-S5a ----
+// C-B1 (b): --record-moved records only a move proven done, never every target of the project.
+test("LAY-D9 (review C-B1): a project's targets are recorded only when proven moved: target there and source gone or matching; never a source that never existed or one that doesn't match", () => {
+  const mailbox = { what: "mailbox", from: "/srv/nbs/shop.git", to: "/x/exchange/shop/mailbox.git" };
+  const logs = { what: "logs", from: "/srv/nbs/archive/shop", to: "/x/exchange/shop/logs" };
+  const proven = (mailboxFacts: Facts, logsFacts: Facts) => provenTargets([mailbox, logs], { mailbox: mailboxFacts, logs: logsFacts });
+  const there = { exists: true, kind: "dir" };
+  assert.deepEqual(proven(move({ source: { exists: false }, target: there }), move({ target: there, matches: true })), [mailbox.to, logs.to], "renamed, and copied");
+  assert.deepEqual(proven(absent(), absent()), [], "no source, no target: nothing moved");
+  assert.deepEqual(proven(move({ target: there, matches: false }), move({ target: there, matches: "unknown" })), [], "a target that doesn't match, or can't be compared: not proven");
+  assert.deepEqual(proven(move(), absent()), [], "the source still there, no target: not moved");
+});
+
+// S3: the user's copies need their size plus 10 % free on the target's filesystem, counted together.
+test("LAY-R8 (review S3): the run logs' copies across filesystems need their size plus 10 % free, counted together: short, stops before any change", () => {
+  const each = { targetDev: 2, source: { exists: true, kind: "dir", dev: 1, bytes: 1000 }, targetFree: 1500 };
+  const short = planUserStateMoves(config, {}, "/home/me", facts({ uiRuns: move(each), meetings: move(each) }));
+  assert.match(short.stops.join("\n"), /1500 bytes free.*2200 needed/);
+  assert.deepEqual(short.actions, []);
+  assert.deepEqual(planUserStateMoves(config, {}, "/home/me", facts({ uiRuns: move({ ...each, targetFree: 1100 }) })).stops, []);
+});
+
+// m2: the user's own leftover is removed without sudo.
+test("LAY-R8 (review m2): a leftover copy of the user's own says to remove it without sudo", () => {
+  const plan = planUserStateMoves(config, {}, "/home/me", facts({ uiRuns: move({ leftover: true }) }));
+  assert.match(plan.stops.join("\n"), /ui-runs\.nbs-new is left from an interrupted copy: remove it \(rm -rf \/home\/me\/work\/nbs-instance\/state\/ui-runs\.nbs-new\)/);
+  assert.doesNotMatch(plan.stops.join("\n"), /sudo/);
 });

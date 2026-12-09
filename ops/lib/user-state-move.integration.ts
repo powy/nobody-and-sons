@@ -4,7 +4,7 @@
 // Run: node --test ops/lib/user-state-move.integration.ts
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { accessSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, constants, existsSync, readdirSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { movedFromRecord } from "./layout.mjs";
@@ -69,4 +69,21 @@ test("LAY-R8 (review of the LAY-S5a tests, m2): across filesystems a copy, its c
   assert.deepEqual(again.stops, []);
   assert.deepEqual(again.actions, []);
   assert.match(again.notes.join("\n"), /already (matches|moved)/);
+});
+
+// Review of LAY-S5a, m5: a write cut short leaves moved-from.json.nbs-write-<pid>.tmp: the next write removes such files
+// (that exact pattern, in that folder, nothing else).
+test("LAY-D8 (review m5): the record's next write removes a leftover moved-from.json.nbs-write-<pid>.tmp, and nothing else", async () => {
+  const folder = join(scratch, "leftover-tmp");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, "moved-from.json.nbs-write-4242.tmp"), "half");
+  writeFileSync(join(folder, "moved-from.json.nbs-write-x.tmp"), "not ours");
+  writeFileSync(join(folder, "other.nbs-write-4242.tmp"), "not ours");
+  await applyUserStateAction({ type: "writeUserFile", path: join(folder, "moved-from.json"), content: "{}\n" });
+  assert.deepEqual(readdirSync(folder).sort(), ["moved-from.json", "moved-from.json.nbs-write-x.tmp", "other.nbs-write-4242.tmp"]);
+});
+
+// Review of LAY-S5a, m1: on the old layout there is nothing to observe (no instance folder): no error.
+test("LAY-R8 (review m1): observeUserState on the old layout observes nothing and throws nothing", () => {
+  assert.doesNotThrow(() => observeUserState({ root: join(scratch, "old-layout") }, {}, join(scratch, "home-old"), "/srv/nbs"));
 });

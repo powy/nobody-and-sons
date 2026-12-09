@@ -8,7 +8,8 @@ import { migrationReport, migrationSteps, migrationStops } from "./migrate-plan.
 // files' move into vms/ is LAY-S5b).
 const config = { hostName: "box", root: "/srv/nobody-and-sons", layout: "split", libvirtPool: "scald", projects: [{ name: "shop" }, { name: "blog" }] };
 const context = { repoDir: "/home/me/nbs", userNode: "/usr/bin/node", factoryNode: "/opt/nbs/node/bin/node", host: "box", dryRun: false, timerActive: true, from: "/srv/nbs" };
-const quiet = { from: "/srv/nbs", uid: 1000, vmStates: { shop: "shut off", blog: null }, hourlyActive: false, poolLock: null };
+// Review of LAY-S5a (C-B1, S2): what --from holds (at least one declared project's old copy) and the move's record.
+const quiet = { from: "/srv/nbs", oldLayout: { folder: "dir", found: true }, record: null, uid: 1000, vmStates: { shop: "shut off", blog: null }, hourlyActive: false, poolLock: null };
 const node = "/opt/nbs/node/bin/node";
 const script = (name) => `/home/me/nbs/ops/${name}.mjs`;
 
@@ -44,7 +45,8 @@ test("WS-R10, LAY-R8, D9: the steps: the timer held, every move checked (dry run
 
 test("WS-R10: a dry run runs each script's own --dry-run as the user, leaves the timer alone, skips the checks (the moves' dry runs are them)", () => {
   const dry = migrationSteps(config, { ...context, dryRun: true });
-  assert.deepEqual(dry.filter((step) => step.skip).map((step) => step.name), ["hold the hourly timer", "check move-user-state", "check move-workspace", "check move-workspace"]);
+  // Review of LAY-S5a (S1): the record steps of the projects too: a dry run has no record to append to.
+  assert.deepEqual(dry.filter((step) => step.skip).map((step) => step.name), ["hold the hourly timer", "check move-user-state", "check move-workspace", "check move-workspace", "record the moves of shop", "record the moves of blog"]);
   assert.ok(dry.filter((step) => !step.skip).every((step) => step.command === "/usr/bin/node" && step.args.at(-1) === "--dry-run"));
   const dryStopped = migrationSteps(config, { ...context, dryRun: true, timerActive: false });
   assert.equal(dryStopped.some((step) => /timer/.test(step.name)), false, "a dry run with a stopped timer has no timer step");
@@ -91,4 +93,21 @@ test("WS-R10: after a failure, the timer: still held before install-host, maybe 
   assert.match(migrationReport(config, { ok: false, failed: "install-host", held: true, from: "/srv/nbs" }).join("\n"), /hourly timer may still be held: check systemctl is-enabled nbs-hourly\.timer.*sudo systemctl enable --now nbs-hourly\.timer/);
   for (const failed of ["rewrite-gate-keys"]) assert.doesNotMatch(migrationReport(config, { ok: false, failed, held: true, from: "/srv/nbs" }).join("\n"), /timer/, failed);
   assert.doesNotMatch(migrationReport(config, { ok: false, failed: "move-workspace", held: false, from: "/srv/nbs" }).join("\n"), /timer/);
+});
+
+// ---- Review of LAY-S5a ----
+// C-B1 (a): a mistyped --from never "succeeds": it must hold the old layout of a declared project, unless the record
+// names it (a resume after renames, the old copies gone). S2: the record is read before the timer is held.
+test("LAY-R8 (review C-B1, S2): stops before any step: --from missing, not a folder, unreadable, or holding no declared project's old copy (unless recorded); a record of another root or unreadable", () => {
+  const cases = [
+    [{ ...quiet, oldLayout: { folder: "missing", found: false } }, /--from \/srv\/nbs doesn't exist/],
+    [{ ...quiet, oldLayout: { folder: "other", found: false } }, /--from \/srv\/nbs is not a folder/],
+    [{ ...quiet, oldLayout: { folder: "unreadable", found: false } }, /--from \/srv\/nbs can't be read as you/],
+    [{ ...quiet, oldLayout: { folder: "dir", found: false } }, /--from \/srv\/nbs holds no old layout of a declared project \(\/srv\/nbs\/shop\.git, \/srv\/nbs\/archive\/shop, \/srv\/nbs\/blog\.git, \/srv\/nbs\/archive\/blog\)/],
+    [{ ...quiet, record: `${JSON.stringify({ from: "/srv/other", moved: [] })}\n` }, /records a move from \/srv\/other, not \/srv\/nbs/],
+    [{ ...quiet, record: "nope" }, /moved-from\.json can't be read/],
+  ];
+  for (const [facts, reason] of cases) assert.match(migrationStops(config, facts).join("\n"), reason);
+  // A resume: the old copies renamed away, the record names this --from.
+  assert.deepEqual(migrationStops(config, { ...quiet, oldLayout: { folder: "dir", found: false }, record: `${JSON.stringify({ from: "/srv/nbs", moved: [] })}\n` }), []);
 });
