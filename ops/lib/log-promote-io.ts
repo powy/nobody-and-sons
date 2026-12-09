@@ -162,7 +162,8 @@ const leftWith = (say: Say, label: string, reason: string): Counts => {
 const isReserved = (name: string): boolean => name.startsWith("incoming") || name.startsWith("history");
 
 // deadline: the time (ms) after which the walk stops and leaves the rest staged (review: a pass's share is bounded).
-type Walk = { dest: string; history: string; replaced: string; root: string; label: string; say: Say; deadline: number };
+// timeUp: shared by every folder of one run, so the time running out is said and counted once (review).
+type Walk = { dest: string; history: string; replaced: string; root: string; label: string; say: Say; deadline: number; timeUp: { said: boolean } };
 
 /** LOGS-D5: the archive copy set aside, the longer staged copy in its place, checked, then the set-aside copy removed. */
 const grow = (walk: Walk, relative: string, archive: string, staged: string, archiveSize: number, stagedSize: number): Counts => {
@@ -271,7 +272,10 @@ const promoteFolder = (walk: Walk, relative: string): Counts => {
   for (const name of readdirSync(folder).sort()) {
     // Past the pass's time: the rest of the folder stays staged, said once (the next pass promotes it first).
     if (Date.now() >= walk.deadline) {
-      counts = addCounts(counts, leftWith(walk.say, `${walk.label}/${relative || "."}`, "the pass's time is up: the rest of this folder stays staged for the next pass"));
+      if (!walk.timeUp.said) {
+        walk.timeUp.said = true;
+        counts = addCounts(counts, leftWith(walk.say, `${walk.label}/${relative || "."}`, "the pass's time is up: what is not promoted yet stays staged for the next pass"));
+      }
       break;
     }
     counts = addCounts(counts, promoteEntry(walk, relative ? `${relative}/${name}` : name));
@@ -349,10 +353,11 @@ export const promoteAll = (dest: string, historyDir: string, say: Say = () => {}
   const replacedEntry = observe(replaced);
   const recovered =
     replacedEntry.kind === "dir" ? guarded(".replaced", () => recoverFolder(dest, replaced, "", say)) : replacedEntry.kind === "absent" ? emptyCounts() : leftWith(say, ".replaced", "not a folder");
+  const timeUp = { said: false };
   return stagingOrder(readdirSync(incoming))
     .map((stamp) =>
       observe(join(incoming, stamp)).kind === "dir"
-        ? guarded(stamp, () => promoteFolder({ dest, history: historyDir, replaced, root: join(incoming, stamp), label: stamp, say, deadline }, ""))
+        ? guarded(stamp, () => promoteFolder({ dest, history: historyDir, replaced, root: join(incoming, stamp), label: stamp, say, deadline, timeUp }, ""))
         : leftWith(say, stamp, "a stamp's name that is not a folder"),
     )
     .reduce(addCounts, recovered);
@@ -360,7 +365,8 @@ export const promoteAll = (dest: string, historyDir: string, say: Say = () => {}
 
 /**
  * Review (risk S1): the earlier staging folders that still hold entries of `to`, newest first. A copy that can't be
- * promoted waits there; the next copy compares with it too, so it isn't staged again every pass.
+ * promoted waits there; the next copy compares with it too, so it isn't staged again every pass. Known limit: a file
+ * that keeps changing in the VM is staged again at each change while its cause lasts (the pass ends with 1 each time).
  */
 export const earlierStaged = (dest: string, stamp: string, to: string): string[] => {
   const { incoming } = incomingPaths(dest);
@@ -397,7 +403,7 @@ export const promoteStaged = (dest: string, historyDir: string, stamp: string, t
       if (kind === "absent") makeFolders(folder);
       else if (kind !== "dir") return leftWith(say, label, `the archive's ${to} is not a folder (a link?): nothing promoted`);
     }
-    const counts = promoteFolder({ dest, history: historyDir, replaced, root, label: stamp, say, deadline }, to);
+    const counts = promoteFolder({ dest, history: historyDir, replaced, root, label: stamp, say, deadline, timeUp: { said: false } }, to);
     removeEmptyUpTo(dirname(staged), root);
     return counts;
   } catch (error) {

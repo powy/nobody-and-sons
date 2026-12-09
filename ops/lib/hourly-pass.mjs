@@ -509,8 +509,9 @@ const stageAndPromote = async ({ archive, history, copies, project, stamp, now, 
       for (const folder of [staging, partialDir(archive)]) {
         try {
           rmdirSync(folder);
-        } catch {
-          // Not empty: kept.
+        } catch (error) {
+          // Not empty: kept. A receiver killed mid-file leaves its part in the partial folder: said, never promoted.
+          if (folder !== staging && error.code === "ENOTEMPTY") sayIn(`${folder} holds parts of files a stopped copy left: kept, never promoted`);
         }
       }
     }

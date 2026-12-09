@@ -72,10 +72,9 @@ export const copyArgs = ({ address, keys, module, dest, stamp }) => [
   "--chmod=D750,F640",
   `--max-size=${MAX_FILE_SIZE}`,
   `--compare-dest=${dest}/${module.to}/`,
-  // Review: a receiver killed mid-file leaves its temporary file here, outside every staging folder (never promoted);
-  // each file reaches the disk before its rename into staging.
+  // Review: a receiver killed mid-file leaves its temporary file here, outside every staging folder (never promoted).
+  // No --fsync: it needs rsync 3.2.4, and HRLY-D9 allows an older one with the security fixes backported.
   `--temp-dir=${partialDir(dest)}`,
-  "--fsync",
   "--timeout=120",
   // The whole file list first: a sender's late list entries can't steer where files land (CVE-2024-12087).
   "--no-inc-recursive",

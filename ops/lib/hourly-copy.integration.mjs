@@ -252,7 +252,7 @@ test("LOGS-R13 (review): a leftover's rewrite and the new copy's rewrite of the 
   assert.deepEqual(filesUnder(join(archive(), "incoming")).filter((path) => path.endsWith("twice.md")), []);
 });
 
-test("LOGS-R5 (review): a module stopped for space still promotes what it staged before the stop; no partial file reaches staging or the archive", async () => {
+test("LOGS-R5 (review): a module stopped for space still promotes what it staged before the stop; the stopped file's part reaches neither staging nor the archive", async () => {
   const { statfsSync } = await import("node:fs");
   const big = join(vmHome, ".agent-workflow/logs/shop/big.bin");
   write(join(vmHome, ".agent-workflow/logs/shop/a-before.md"), "before the big one\n");
@@ -265,8 +265,10 @@ test("LOGS-R5 (review): a module stopped for space still promotes what it staged
     assert.equal(status, 1);
     assert.match(lines.join("\n"), /agent-workflow-logs stopped/, lines.join("\n"));
     assert.equal(readFileSync(join(archive(), "vm-logs/agent-workflow/shop/a-before.md"), "utf8"), "before the big one\n");
-    const partial = [...filesUnder(join(archive(), "vm-logs")), ...filesUnder(join(archive(), "incoming")).filter((path) => !path.startsWith(".partial"))].filter((path) => /big\.bin/.test(path));
-    assert.deepEqual(partial, [], "no part of the stopped file in staging or the archive");
+    // The big file may have arrived whole before the watch stopped rsync (then promoted whole); a part of it never is.
+    const copies = [...filesUnder(join(archive(), "vm-logs")).map((path) => join(archive(), "vm-logs", path)), ...filesUnder(join(archive(), "incoming")).filter((path) => !path.startsWith(".partial")).map((path) => join(archive(), "incoming", path))].filter((path) => /big\.bin/.test(path));
+    const parts = copies.filter((path) => !path.endsWith("/big.bin") || lstatSync(path).size !== 150 * 1024 ** 2);
+    assert.deepEqual(parts, [], "no part of the stopped file in staging or the archive");
   } finally {
     rmSync(big);
   }

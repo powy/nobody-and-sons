@@ -406,3 +406,14 @@ test("LOGS-R5 (review): past the pass's time, the walk stops: what is left stays
   assert.deepEqual(filesUnder(join(incomingPaths(dest).incoming, "20261209T140000Z")), ["state/a.md", "state/b.md", "state/c.md"]);
   assert.equal(promoteAll(dest, history).new, 3, "a later run promotes them");
 });
+
+test("LOGS-R5 (review): time running out inside nested folders and several staging folders is said, and counted, once", () => {
+  const { dest, history } = destination("deadline-nested");
+  put(staged(dest, "20261209T140000Z", "state/a/deep/x.md"), "x");
+  put(staged(dest, "20261209T140000Z", "state/b.md"), "b");
+  put(staged(dest, "20261209T150000Z", "state/c.md"), "c");
+  const said: string[] = [];
+  const counts = promoteAll(dest, history, (line) => said.push(line), Date.now() - 1);
+  assert.equal(said.filter((line) => /time is up/.test(line)).length, 1, said.join("\n"));
+  assert.equal(counts.leftStaged.length, 1);
+});
