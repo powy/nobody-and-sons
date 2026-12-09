@@ -83,6 +83,8 @@ const unitState = (verb, unit) => {
 // What the VMs' SSH server has (VM-R6). The socket matters only once sshd is installed (VM-D17).
 const observeSsh = (accounts, network) => ({
   ...observeHostAddress(network),
+  // LNX-D15: a shared sshd allows factory from the VMs' subnet only.
+  vmSubnet: network.xml === null ? null : vmNetwork(network.xml),
   sshdInstalled: Boolean(findCommand("sshd")),
   socketEnabled: findCommand("sshd") ? unitState("is-enabled", "ssh.socket") === "enabled" : null,
   sshdConfigText: readFileText(SSHD_CONFIG_PATH),

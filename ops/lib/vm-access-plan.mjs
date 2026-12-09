@@ -86,17 +86,22 @@ export const sshdConfig = (hostAddress) =>
  * AuthenticationMethods, PasswordAuthentication, KbdInteractiveAuthentication and PermitRootLogin, and 10- is read
  * before the distribution's: in VM-R6's file they would apply to every user. factory needs none of them (no password,
  * git-shell, keys restricted to the gate), so the shared file holds only what adds up across files.
+ * LNX-D15: shared, sshd serves more than the bridge, so factory is allowed from the VMs' subnet only.
+ * @param {{onAll?: boolean, subnet: string}} options subnet: the VMs' subnet, e.g. 192.168.122.0/24
  */
-export const sharedSshdConfig = (hostAddress, { onAll = false } = {}) =>
+export const sharedSshdConfig = (hostAddress, { onAll = false, subnet }) =>
   [
     "# Nobody & Sons (docs/specs/LNX-any-linux-host.md, LNX-R4): sshd is shared on purpose; the factory adds its address and user.",
     "# The login settings stay the host's own (factory has no password, logs in to git-shell, with keys restricted to the gate).",
     // LNX-S5 Fedora run: the host's 0.0.0.0 already reaches the bridge; the bridge's own address beside it is bound
     // first and makes 0.0.0.0 fail (address in use), locking the host's users out.
     ...(onAll ? ["# The host's ListenAddress 0.0.0.0 reaches libvirt's bridge: no address of the factory's beside it."] : [`ListenAddress ${hostAddress}`]),
-    `AllowUsers ${FACTORY}`,
+    `AllowUsers ${sharedUser(subnet)}`,
     "",
   ].join("\n");
+
+/** LNX-D15: the AllowUsers value of a shared sshd: factory from the VMs' subnet only (sshd -T prints it as written). */
+const sharedUser = (subnet) => `${FACTORY}@${subnet}`;
 
 /**
  * LNX-S5 review: what `sshd -T` must show before sshd.service is enabled (the factory's file is read). Keywords in any
@@ -183,8 +188,8 @@ const inUseStops = (facts) => {
 // then sshd.service enabled and restarted; also when it is stopped or disabled.
 // The check first makes missing host keys (a Fedora sshd never started has none) and reads sshd -T: the factory's file
 // must be read (an sshd_config without Include of sshd_config.d would start sshd with the distribution's defaults).
-const applySshdService = (listenAddress) => [
-  { type: "checkSshdConfig", makeHostKeys: true, expect: { listenAddress, user: FACTORY } },
+const applySshdService = (listenAddress, user = FACTORY) => [
+  { type: "checkSshdConfig", makeHostKeys: true, expect: { listenAddress, user } },
   { type: "daemonReload" },
   { type: "restartService", unit: "sshd.service" },
 ];
@@ -196,6 +201,10 @@ const planKeptRootDir = (path, observed) => (keptRootDir(observed) ? emptyPlan()
 const planSshdService = (facts) => {
   if (facts.sshService === "sshd.socket") return { ...emptyPlan(), stops: ["sshd runs by sshd.socket here: the factory sets up sshd.service only (LNX-R5); set the VMs' SSH server up by hand"] };
   if (facts.serviceMasked) return { ...emptyPlan(), stops: ["sshd.service is masked: unmask it (sudo systemctl unmask sshd.service) or set the VMs' SSH server up by hand, then run again"] };
+  const shared = facts.sshShared === true;
+  // LNX-D15: shared, factory is allowed from the VMs' subnet only; without it nothing is written.
+  if (shared && !facts.vmSubnet)
+    return { ...emptyPlan(), stops: ["sshd is shared on purpose here, and the VMs' subnet can't be read from libvirt's network default (virsh net-dumpxml default: an IPv4 address with a prefix or netmask): factory would be allowed from every address sshd serves (LNX-D15); fix the network, then run again"] };
   const sshdPackage = facts.sshdInstalled
     ? emptyPlan()
     : facts.packageManager === "dnf"
@@ -203,13 +212,13 @@ const planSshdService = (facts) => {
       : { ...emptyPlan(), stops: ["sshd is missing: install openssh-server and run again (VM-R6)"] };
   const changes = combinePlans(
     ...SSHD_SERVICE_DIRS.map((path) => planKeptRootDir(path, facts.paths[path] ?? { exists: false })),
-    planRootTextFile(SSHD_CONFIG_PATH, facts.sshShared === true ? sharedSshdConfig(facts.hostAddress, { onAll: facts.sshSharedOnAll === true }) : sshdConfig(facts.hostAddress), facts.sshdConfigText),
+    planRootTextFile(SSHD_CONFIG_PATH, shared ? sharedSshdConfig(facts.hostAddress, { onAll: facts.sshSharedOnAll === true, subnet: facts.vmSubnet }) : sshdConfig(facts.hostAddress), facts.sshdConfigText),
     planRootTextFile(SSHD_SERVICE_DROPIN_PATH, SSHD_SERVICE_DROPIN, facts.serviceDropInText),
     sshdPackage,
   );
   if (changes.stops.length) return { ...emptyPlan(), stops: changes.stops };
   if (!changes.actions.length && facts.serviceRunning !== false) return changes;
-  return combinePlans(changes, { ...emptyPlan(), actions: applySshdService(facts.sshShared === true && facts.sshSharedOnAll === true ? "0.0.0.0" : facts.hostAddress) });
+  return combinePlans(changes, { ...emptyPlan(), actions: applySshdService(shared && facts.sshSharedOnAll === true ? "0.0.0.0" : facts.hostAddress, shared ? sharedUser(facts.vmSubnet) : FACTORY) });
 };
 
 export const planSshServer = (facts) => {
