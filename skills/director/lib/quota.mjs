@@ -25,6 +25,9 @@ const toWindow = (window, eventStatus) => ({
   status: typeof window.status === "string" ? window.status : eventStatus,
 });
 
+/** DIR-D22: a 5-hour window the event doesn't report: never a hold of its own (0 %, its reset at the event's time). */
+const unreportedFiveHour = (observedAt, eventStatus) => ({ usedPercent: 0, resetsAt: Math.floor(observedAt.getTime() / 1000), status: eventStatus, reported: false });
+
 /** A parsed event from one output line, or undefined (another type, a cut-off line, a window missing). */
 const parseEventLine = (line, fallbackTime) => {
   let parsed;
@@ -35,15 +38,27 @@ const parseEventLine = (line, fallbackTime) => {
   }
   const info = parsed?.type === "rate_limit_event" ? parsed.rate_limit_info : undefined;
   const windows = info?.unifiedWindows;
-  if (!isWindow(windows?.five_hour) || !isWindow(windows?.seven_day)) return undefined;
+  // DIR-D22: the weekly window is required; the 5-hour one may be absent (not reported, seen since 2026-12-08).
+  if (!isWindow(windows?.seven_day) || (windows.five_hour != null && !isWindow(windows.five_hour))) return undefined;
   const writtenAt = typeof parsed.written_at === "string" ? new Date(parsed.written_at) : undefined;
   const status = typeof info.status === "string" ? info.status : "unknown";
+  const observedAt = writtenAt && !Number.isNaN(writtenAt.getTime()) ? writtenAt : fallbackTime;
   return {
     status,
-    fiveHour: toWindow(windows.five_hour, status),
+    fiveHour: windows.five_hour == null ? unreportedFiveHour(observedAt, status) : toWindow(windows.five_hour, status),
     week: toWindow(windows.seven_day, status),
-    observedAt: writtenAt && !Number.isNaN(writtenAt.getTime()) ? writtenAt : fallbackTime,
+    observedAt,
   };
+};
+
+/** A rate_limit_event line whose overall status is not an allowed one. */
+const refusesUnread = (line) => {
+  try {
+    const parsed = JSON.parse(line);
+    return parsed?.type === "rate_limit_event" && !ALLOWED_STATUSES.has(parsed.rate_limit_info?.status);
+  } catch {
+    return false;
+  }
 };
 
 /**
@@ -55,6 +70,9 @@ export const lastRateLimitEvent = (text, fallbackTime) => {
   for (let index = lines.length - 1; index >= 0; index -= 1) {
     const found = parseEventLine(lines[index], fallbackTime);
     if (found) return found;
+    // DIR-D22 (review): an event refusing work whose windows can't be read ends the search: an older one would let
+    // work start against it. null: no data, and no older event either.
+    if (refusesUnread(lines[index])) return null;
   }
   return undefined;
 };
@@ -90,11 +108,22 @@ const at = (epochSeconds) => new Date(epochSeconds * 1000);
 
 /** DIR-R2: the subscription's own refusals: each refusing window until its reset; else the overall status. */
 const subscriptionHolds = (quota, nowSeconds) => {
-  const refusing = [quota.fiveHour, quota.week].filter((window) => !ALLOWED_STATUSES.has(window.status ?? "allowed") && window.resetsAt > nowSeconds);
+  // DIR-D22: an unreported window has no reset of its own: never a refusing window (the overall status covers it).
+  const refusing = [quota.fiveHour, quota.week].filter((window) => window.reported !== false && !ALLOWED_STATUSES.has(window.status ?? "allowed") && window.resetsAt > nowSeconds);
   if (refusing.length > 0) return refusing.map((window) => ({ limit: "subscription", status: window.status, freesAt: at(window.resetsAt) }));
-  return !ALLOWED_STATUSES.has(quota.status) && quota.fiveHour.resetsAt > nowSeconds
-    ? [{ limit: "subscription", status: quota.status, freesAt: at(quota.fiveHour.resetsAt) }]
-    : [];
+  // DIR-D22: with the 5-hour window not reported, an overall refusal lasts until the weekly reset.
+  const until = quota.fiveHour.reported === false ? quota.week.resetsAt : quota.fiveHour.resetsAt;
+  return !ALLOWED_STATUSES.has(quota.status) && until > nowSeconds ? [{ limit: "subscription", status: quota.status, freesAt: at(until) }] : [];
+};
+
+/**
+ * DIR-D22 (review): the week's use never goes down within one week: the highest earlier figure for the same reset
+ * counts (the reported one kept as `reportedPercent`). `earlier`: { usedPercent, resetsAt } seen before.
+ */
+export const withWeekFloor = (quota, earlier) => {
+  if (!quota) return quota;
+  const highest = Math.max(...earlier.filter((week) => week.resetsAt === quota.week.resetsAt && Number.isFinite(week.usedPercent)).map((week) => week.usedPercent));
+  return highest > quota.week.usedPercent ? { ...quota, week: { ...quota.week, usedPercent: highest, reportedPercent: quota.week.usedPercent } } : quota;
 };
 
 /**
