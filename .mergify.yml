@@ -4,8 +4,9 @@
 # Parallel checks: Mergify tests up to 5 queued PRs at once (its default max_parallel_checks),
 # each on a temporary draft PR
 # (branch mergify/merge-queue/*) holding main and the PRs ahead of it in the queue, then merges
-# the PR with one merge commit. The draft PRs use up PR numbers. The title checks skip them
-# (.github/workflows): Mergify gives them their own titles.
+# the PR with one merge commit. The draft PRs use up PR numbers. The title checks pass on them
+# without checking (.github/workflows): Mergify gives them their own titles, and a skipped check
+# does not meet `check-success` below.
 #
 # The checks are merge protections, not queue conditions: a PR enters the queue even when CI never
 # ran on its head (a stacked PR GitHub retargeted to main gets no CI event). Mergify never merges
