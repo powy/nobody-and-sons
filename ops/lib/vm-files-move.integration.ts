@@ -56,17 +56,32 @@ const xmlIn = (folder: string) => `<domain><name>nbs-shop</name><devices><disk t
 
 /**
  * libvirt, stubbed (review of the LAY-S5b tests, B4a): only the calls the move makes, with exactly these arguments;
- * any other throws. define changes what dumpxml gives next, as libvirt would.
+ * any other throws. define changes what dumpxml gives next, as libvirt would; the old pool's volumes are its folder as
+ * of its last refresh (review of LAY-S5b, R-S4); state.active false: the pool isn't started; state.defined false: the
+ * user ran virsh pool-undefine scald (C-S2).
  */
 const libvirt = (old: string, { nbsFolder = null as string | null } = {}) => {
   const defined: string[] = [];
+  const state = { active: true, defined: true };
   let xml = xmlIn(old);
-  const notFound = () => Object.assign(new Error("virsh failed"), { stderr: "error: failed to get pool 'nbs'\nerror: Storage pool not found: no storage pool with matching name 'nbs'\n" });
+  let volumes = readdirSync(old);
+  const notFound = (pool: string) => Object.assign(new Error("virsh failed"), { stderr: `error: failed to get pool '${pool}'\nerror: Storage pool not found: no storage pool with matching name '${pool}'\n` });
+  const inactive = () => Object.assign(new Error("virsh failed"), { stderr: "error: Requested operation is not valid: storage pool 'scald' is not active\n" });
   const virsh = (args: string[], input?: string) => {
     const call = args.join(" ");
+    if (call.endsWith(" scald") && !state.defined) throw notFound("scald");
     if (call === "pool-dumpxml scald") return `<pool type='dir'><name>scald</name><target><path>${old}</path></target></pool>\n`;
+    if (call === "vol-list scald") {
+      if (!state.active) throw inactive();
+      return ` Name                 Path\n------------------------------------------------\n${volumes.map((name) => ` ${name}   ${old}/${name}\n`).join("")}\n`;
+    }
+    if (call === "pool-refresh scald") {
+      if (!state.active) throw inactive();
+      volumes = readdirSync(old);
+      return "Pool scald refreshed\n";
+    }
     if (call === "pool-dumpxml nbs") {
-      if (nbsFolder === null) throw notFound();
+      if (nbsFolder === null) throw notFound("nbs");
       return `<pool type='dir'><name>nbs</name><target><path>${nbsFolder}</path></target></pool>\n`;
     }
     if (call === "list --all --name") return "nbs-shop\n\n";
@@ -81,7 +96,7 @@ const libvirt = (old: string, { nbsFolder = null as string | null } = {}) => {
     }
     throw new Error(`unexpected virsh ${call}`);
   };
-  return { virsh, defined };
+  return { virsh, defined, state };
 };
 
 // vms/ is root:libvirt 2775 on a host (made by move-vm-files or install-host); this test runs unprivileged, so the
@@ -190,7 +205,7 @@ test("LAY-R8, LAY-R3: a rename never replaces what appeared at the target since 
   assert.equal(existsSync(join(vms, "user-disk.img")), false);
   // Review of the LAY-S5b tests, m7: a link at the disk is refused before qemu-img, define or the label touch it.
   symlinkSync(elsewhere, join(vms, "nbs-link.qcow2"));
-  await assert.rejects(applyVmFilesAction({ type: "rebaseDisk", disk: join(vms, "nbs-link.qcow2"), backing: join(vms, base), format: "qcow2" }, { virsh }), /nbs-link\.qcow2 is a link or not a file: never followed/);
+  await assert.rejects(applyVmFilesAction({ type: "rebaseDisk", disk: join(vms, "nbs-link.qcow2"), backing: join(vms, base), format: "qcow2", walkFrom: root }, { virsh }), /nbs-link\.qcow2 is a link or not a file: never followed/);
   await assert.rejects(applyVmFilesAction({ type: "defineDomain", name: "nbs-shop", xml: "<domain/>\n", files: [join(vms, "nbs-link.qcow2")] }, { virsh }), /nbs-link\.qcow2 is a link or not a file: the definition isn't given to libvirt/);
   assert.equal(readFileSync(elsewhere, "utf8"), "secret\n");
   // vms/ swapped for a link: the walk from the root refuses the rename and the label.
@@ -220,6 +235,8 @@ test("LAY-Q6, LAY-D12: libvirt.pool removed from a scratch host file: written wh
   const path = join(hosts, "box.json");
   const before = `{\n  "layout": "split",\n  "libvirt": {\n    "pool": "scald"\n  }\n}\n`;
   writeFileSync(path, before, { mode: 0o640 });
+  // Review of LAY-S5b (C): a temporary file left by a writer that died: removed, never in the way.
+  writeFileSync(join(hosts, ".box.json.nbs-write-2147483646.tmp"), "half\n");
   const plan = planDropPoolKey(config, observeDropPoolKey(config, "scald", path, { virsh })) as Plan;
   assert.deepEqual(plan.stops, []);
   for (const action of plan.actions) await applyHostFileAction(action);
@@ -230,5 +247,63 @@ test("LAY-Q6, LAY-D12: libvirt.pool removed from a scratch host file: written wh
   const again = planDropPoolKey({ ...config, libvirtPool: "nbs" }, observeDropPoolKey({ ...config, libvirtPool: "nbs" }, "scald", path, { virsh })) as Plan;
   assert.deepEqual(again.stops, []);
   assert.deepEqual(again.actions, []);
+  void vms;
+});
+
+// ---- Review of LAY-S5b (correctness, risk) ----
+const asUser = process.getuid?.() !== 0;
+
+test("Review of LAY-S5b, R-S4: the drop step, as you, lists the old pool through libvirt (its folder may be root's, 711): before the move it stops, after the root step's refresh it plans the edit; a pool not started and a folder you can't read: a stop that says so", { skip: (!qemuImg && "qemu-img is not installed") || (!asUser && "as root, a folder's mode doesn't keep you out") }, async () => {
+  const { old, config } = oldPool("drop-as-user");
+  const { virsh, state } = libvirt(old);
+  const hosts = join(scratch, "drop-as-user", "config", "hosts");
+  mkdirSync(hosts, { recursive: true });
+  const path = join(hosts, "box.json");
+  writeFileSync(path, `{\n  "layout": "split",\n  "libvirt": {\n    "pool": "scald"\n  }\n}\n`);
+  chmodSync(old, 0o711);
+  try {
+    const before = planDropPoolKey(config, observeDropPoolKey(config, "scald", path, { virsh })) as Plan;
+    assert.match(before.stops.join("\n"), /the VM files haven't all moved \(.*nbs-shop\.qcow2/);
+    chmodSync(old, 0o755);
+    await apply(planVmFilesMove(config, observeVmFilesMove(config, "scald", { virsh, accounts: AS_ROOT })) as Plan, virsh);
+    chmodSync(old, 0o711);
+    const afterMove = planDropPoolKey(config, observeDropPoolKey(config, "scald", path, { virsh })) as Plan;
+    assert.deepEqual(afterMove.stops, []);
+    assert.equal(afterMove.actions.length, 1);
+    state.active = false;
+    const unread = planDropPoolKey(config, observeDropPoolKey(config, "scald", path, { virsh })) as Plan;
+    assert.match(unread.stops.join("\n"), /whether the VM files have all moved can't be read: the pool scald isn't active and its folder .* can't be read as you/);
+  } finally {
+    chmodSync(old, 0o755);
+  }
+});
+
+test("Review of LAY-S5b (C): a dry run as you that can't read the old pool's folder: a stop that says so, never a crash", { skip: (!qemuImg && "qemu-img is not installed") || (!asUser && "as root, a folder's mode doesn't keep you out") }, async () => {
+  const { old, config } = oldPool("dry-unreadable");
+  chmodSync(old, 0o311);
+  try {
+    const result = await moveVmFiles(config, "scald", { virsh: libvirt(old).virsh, dryRun: true, now: new Date(), accounts: AS_ROOT });
+    assert.equal(result.ok, false);
+    assert.match(result.plan?.stops.join("\n") ?? "", /can't be read as you .*run it through sudo/);
+  } finally {
+    chmodSync(old, 0o755);
+  }
+});
+
+test("Review of LAY-S5b, C-S2: once moved, the key dropped and the old pool undefined (as the report advises), the same command plans nothing", { skip: !qemuImg && "qemu-img is not installed" }, async () => {
+  const { old, vms, config } = oldPool("undefined");
+  const { virsh, state } = libvirt(old, { nbsFolder: join(scratch, "undefined", "new", "vms") });
+  const moved = await moveVmFiles(config, "scald", { virsh, dryRun: false, now: new Date(), accounts: AS_ROOT });
+  assert.equal(moved.ok, true, moved.error);
+  state.defined = false;
+  const keyGone = { ...config, libvirtPool: "nbs" };
+  const again = await moveVmFiles(keyGone, "scald", { virsh, dryRun: false, now: new Date(), accounts: AS_ROOT });
+  assert.equal(again.ok, true, again.error);
+  assert.deepEqual(again.plan?.actions, []);
+  assert.match(again.plan?.notes.join("\n") ?? "", /the pool scald is gone/);
+  const hosts = join(scratch, "undefined", "config", "hosts");
+  mkdirSync(hosts, { recursive: true });
+  writeFileSync(join(hosts, "box.json"), `{\n  "layout": "split",\n  "libvirt": {\n  }\n}\n`);
+  assert.deepEqual((planDropPoolKey(keyGone, observeDropPoolKey(keyGone, "scald", join(hosts, "box.json"), { virsh })) as Plan).actions, []);
   void vms;
 });

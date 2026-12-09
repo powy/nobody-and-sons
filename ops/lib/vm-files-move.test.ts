@@ -3,7 +3,7 @@
 // definition with its files' new paths, and libvirt.pool removed from the host file once every file has moved.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { dropPoolKey, planDropPoolKey, planVmFilesMove, relocateDomainXml, vmFilesToMove } from "./vm-files-move.ts";
+import { domainUsesFolder, dropPoolKey, parseVolList, planDropPoolKey, planVmFilesMove, relocateDomainXml, vmFilesToMove } from "./vm-files-move.ts";
 
 // LAY-Q6 (by: user): the move drops libvirt.pool from the host file. Until it has (LAY-D12, by: agent, the director:
 // the last step before install-host, once every file has moved), the host file still names the old pool.
@@ -73,15 +73,15 @@ test("LAY-R8, LAY-Q6, WS-S5c: the plan: vms/ made as install-host makes it (root
   const plan = planVmFilesMove(config, facts()) as Plan;
   assert.deepEqual(plan.stops, []);
   assert.deepEqual(kinds(plan), ["createDir", ...Array(7).fill("moveVmFile"), "rebaseDisk", "defineDomain"]);
-  assert.deepEqual(plan.actions[0], { type: "createDir", path: vms, kind: "dir", owner: "root", group: "libvirt", mode: 0o2775 });
+  assert.deepEqual(plan.actions[0], { type: "createDir", path: vms, kind: "dir", owner: "root", group: "libvirt", mode: 0o2775, walkFrom: config.root });
   assert.deepEqual(moved(plan), [...BASE_FILES, ...SHOP_FILES].sort().map((name) => [`${old}/${name}`, `${vms}/${name}`]));
   // LAY-R3: each rename's two sides walked, never following a link: the target from the new root, the source from /.
   assert.ok(plan.actions.filter((action) => action.type === "moveVmFile").every((action) => action.walkFrom === config.root && action.sourceWalkFrom === "/"));
-  assert.deepEqual(plan.actions.find((action) => action.type === "rebaseDisk"), { type: "rebaseDisk", disk: `${vms}/nbs-shop.qcow2`, backing: `${vms}/${base}`, format: "qcow2" });
+  assert.deepEqual(plan.actions.find((action) => action.type === "rebaseDisk"), { type: "rebaseDisk", disk: `${vms}/nbs-shop.qcow2`, backing: `${vms}/${base}`, format: "qcow2", walkFrom: config.root });
   // Review of the LAY-S5b tests, m7: the files the new definition names, checked (never a link) before libvirt gets it.
   assert.deepEqual(plan.actions.find((action) => action.type === "defineDomain"), { type: "defineDomain", name: "nbs-shop", xml: domainXml("nbs-shop", vms), files: [`${vms}/nbs-shop.qcow2`, `${vms}/nbs-shop.seed.iso`] });
   const notes = plan.notes.join("\n");
-  assert.match(notes, /the pool scald is left defined, its folder \/data\/scald with what isn't the factory's \(nbs-pool\.lock, ubuntu-24\.04-server-cloudimg-amd64-20261101\.img, user-disk\.qcow2\): remove them yourself once nothing uses them \(virsh pool-undefine scald\)/);
+  assert.match(notes, /the pool scald is left defined, its folder \/data\/scald with what isn't the factory's \(ubuntu-24\.04-server-cloudimg-amd64-20261101\.img, user-disk\.qcow2\): remove them yourself once nothing uses them \(virsh pool-undefine scald\)/);
   // Nothing is deleted: no action removes anything.
   assert.equal(plan.actions.some((action) => /remove|delete|undefine/i.test(String(action.type))), false);
   // The same plan once the host file no longer names the pool (a rerun after the key's removal): --from-pool names it.
@@ -107,7 +107,7 @@ test("LAY-R8: resumable: after the renames, only the rebase and the definition; 
   const rest = planVmFilesMove(config, half) as Plan;
   assert.deepEqual(rest.stops, []);
   assert.deepEqual(moved(rest), SHOP_FILES.slice().sort().map((name) => [`${old}/${name}`, `${vms}/${name}`]));
-  assert.deepEqual(rest.actions.find((action) => action.type === "rebaseDisk"), { type: "rebaseDisk", disk: `${vms}/nbs-shop.qcow2`, backing: `${vms}/${base}`, format: "qcow2" });
+  assert.deepEqual(rest.actions.find((action) => action.type === "rebaseDisk"), { type: "rebaseDisk", disk: `${vms}/nbs-shop.qcow2`, backing: `${vms}/${base}`, format: "qcow2", walkFrom: config.root });
   // m3: done, with SELinux enforcing and vms/ labelled: still nothing (a relabel only after renames of this run).
   assert.deepEqual((planVmFilesMove(config, { ...done, selinux: { enforcing: true, vmsType: "virt_image_t" } }) as Plan).actions, []);
 });
@@ -125,7 +125,7 @@ test("LAY-R8 (review of the LAY-S5b tests, m4): two VMs, one moved and defined a
   assert.deepEqual(plan.stops, []);
   assert.deepEqual(moved(plan), BLOG_FILES.slice(1).sort().map((name) => [`${old}/${name}`, `${vms}/${name}`]));
   assert.deepEqual(plan.actions.filter((action) => action.type !== "moveVmFile"), [
-    { type: "rebaseDisk", disk: `${vms}/nbs-blog.qcow2`, backing: `${vms}/${base}`, format: "qcow2" },
+    { type: "rebaseDisk", disk: `${vms}/nbs-blog.qcow2`, backing: `${vms}/${base}`, format: "qcow2", walkFrom: config.root },
     { type: "defineDomain", name: "nbs-blog", xml: domainXml("nbs-blog", vms), files: [`${vms}/nbs-blog.qcow2`, `${vms}/nbs-blog.seed.iso`] },
   ]);
 });
@@ -134,7 +134,7 @@ test("LAY-R8 (review of the LAY-S5b tests, m6): a relative backing path is read 
   const relative = facts({ disks: { [`${old}/nbs-shop.qcow2`]: { backing: base }, [`${old}/${base}`]: { backing: null }, [`${old}/user-disk.qcow2`]: { error: "Permission denied" } } });
   const plan = planVmFilesMove(config, relative) as Plan;
   assert.deepEqual(plan.stops, []);
-  assert.deepEqual(plan.actions.find((action) => action.type === "rebaseDisk"), { type: "rebaseDisk", disk: `${vms}/nbs-shop.qcow2`, backing: `${vms}/${base}`, format: "qcow2" });
+  assert.deepEqual(plan.actions.find((action) => action.type === "rebaseDisk"), { type: "rebaseDisk", disk: `${vms}/nbs-shop.qcow2`, backing: `${vms}/${base}`, format: "qcow2", walkFrom: config.root });
   assert.match(plan.notes.join("\n"), /\/data\/scald\/user-disk\.qcow2 can't be read \(Permission denied\): it stays; whether it uses a file that moves isn't known/);
 });
 
@@ -147,7 +147,7 @@ test("LAY-R8, WS-R10: stops before any change", () => {
     [keyGone, facts({ fromPool: undefined }), /--from-pool <pool> is needed: the pool your VMs are in \(the host file's libvirt\.pool before the move removed it\)/],
     [config, facts({ fromPool: undefined }), /--from-pool <pool> is needed/],
     [keyGone, facts({ fromPool: "nbs" }), /--from-pool nbs is the instance pool itself/],
-    [config, facts({ fromPool: "../x" }), /--from-pool \.\.\/x: a pool name is letters, digits and dashes/],
+    [config, facts({ fromPool: "../x" }), /--from-pool \.\.\/x: not a pool name \(letters, digits, _ \. -, as the host file's libvirt\.pool\)/],
     [config, facts({ oldPool: { missing: true } }), /the pool scald doesn't exist \(virsh pool-info scald\)/],
     [config, facts({ oldPool: { error: "access denied" } }), /the pool scald can't be read: access denied/],
     [config, facts({ oldFolder: { kind: "link" } }), /\/data\/scald \(the pool scald's folder\) is a link or not a folder: never followed/],
@@ -222,7 +222,6 @@ const HOST_FILE = "/home/me/nbs/config/hosts/box.json";
 const hostText = `{
   "layout": "split",
   "libvirt": {
-    "uri": "qemu:///system",
     "pool": "scald"
   },
   "projects": {
@@ -239,16 +238,19 @@ const withoutPool = (text: string) => {
 test("LAY-Q6, LAY-D12: the key removed as text: only its line (and the comma it leaves), every other byte kept", () => {
   const last = dropPoolKey(hostText, "scald");
   assert.deepEqual(JSON.parse(last.text), withoutPool(hostText));
-  assert.equal(last.text, hostText.replace(`"uri": "qemu:///system",\n    "pool": "scald"\n`, `"uri": "qemu:///system"\n`));
-  const first = `{\n  "libvirt": {\n    "pool": "scald",\n    "uri": "qemu:///system"\n  }\n}\n`;
-  assert.equal(dropPoolKey(first, "scald").text, `{\n  "libvirt": {\n    "uri": "qemu:///system"\n  }\n}\n`);
+  assert.equal(last.text, hostText.replace(`\n    "pool": "scald"\n`, "\n"));
+  // The edit is generic: a key beside it (none in a host file today) keeps its line, the comma fixed either way.
+  const lastOfTwo = `{\n  "libvirt": {\n    "other": "x",\n    "pool": "scald"\n  }\n}\n`;
+  assert.equal(dropPoolKey(lastOfTwo, "scald").text, `{\n  "libvirt": {\n    "other": "x"\n  }\n}\n`);
+  const first = `{\n  "libvirt": {\n    "pool": "scald",\n    "other": "x"\n  }\n}\n`;
+  assert.equal(dropPoolKey(first, "scald").text, `{\n  "libvirt": {\n    "other": "x"\n  }\n}\n`);
   const alone = `{\n  "libvirt": {\n    "pool": "scald"\n  },\n  "layout": "split"\n}\n`;
   assert.equal(dropPoolKey(alone, "scald").text, `{\n  "libvirt": {\n  },\n  "layout": "split"\n}\n`);
   assert.deepEqual(JSON.parse(dropPoolKey(alone, "scald").text), { libvirt: {}, layout: "split" });
   // Not the key itself: a "pool" elsewhere (another object) is never touched.
   const elsewhere = `{\n  "prune": { "pool": "scald" },\n  "libvirt": {\n    "pool": "scald"\n  }\n}\n`;
   assert.equal(dropPoolKey(elsewhere, "scald").text, `{\n  "prune": { "pool": "scald" },\n  "libvirt": {\n  }\n}\n`);
-  assert.deepEqual(dropPoolKey(`{\n  "libvirt": {\n    "uri": "x"\n  }\n}\n`, "scald"), { absent: true });
+  assert.deepEqual(dropPoolKey(`{\n  "libvirt": {\n  }\n}\n`, "scald"), { absent: true });
   assert.deepEqual(dropPoolKey(hostText.replace('"scald"', '"tank"'), "scald"), { other: "tank" });
   // A key the line edit can't isolate: edit it by hand.
   assert.match(dropPoolKey(`{ "libvirt": { "pool": "scald" } }\n`, "scald").error, /libvirt\.pool isn't on a line of its own: remove it by hand/);
@@ -287,4 +289,108 @@ test("LAY-D12: the host file's edit: only once every VM file has moved; the old 
     assert.match(result.stops.join("\n"), reason, String(reason));
     assert.deepEqual(result.actions, [], String(reason));
   }
+});
+
+// ---- Review of LAY-S5b (correctness, risk) ----
+const SHOP_DISKS = (folder: string) => ({ [`${folder}/nbs-shop.qcow2`]: { backing: `${folder}/${base}` }, [`${folder}/${base}`]: { backing: null } });
+/** Every file moved, rebased and defined: nothing left to do. */
+const doneFacts = (extra: Facts = {}): Facts =>
+  facts({ vms: VMS_DIR, oldEntries: NOT_OURS, newEntries: [...BASE_FILES, ...SHOP_FILES], disks: SHOP_DISKS(vms), domains: { "nbs-shop": domain("nbs-shop", vms) }, ...extra });
+
+test("LAY-D16 (review of LAY-S5b, C-B1): the root inside the old pool's folder: vms/ paths are never the old folder's; the root's own folder never named as the user's; the old folder inside vms/ stops", () => {
+  const outer = "/mnt/scald";
+  const inner = { ...config, root: "/mnt/scald/nobody-and-sons" };
+  const innerVms = "/mnt/scald/nobody-and-sons/vms";
+  const start = facts({ oldPool: { folder: outer }, oldEntries: [...BASE_FILES, ...SHOP_FILES, ...NOT_OURS, "nobody-and-sons"], disks: { ...SHOP_DISKS(outer), [`${outer}/user-disk.qcow2`]: { backing: null } }, domains: { "nbs-shop": domain("nbs-shop", outer) } });
+  const plan = planVmFilesMove(inner, start) as Plan;
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(moved(plan), [...BASE_FILES, ...SHOP_FILES].sort().map((name) => [`${outer}/${name}`, `${innerVms}/${name}`]));
+  assert.deepEqual(plan.actions.find((action) => action.type === "defineDomain"), { type: "defineDomain", name: "nbs-shop", xml: domainXml("nbs-shop", innerVms), files: [`${innerVms}/nbs-shop.qcow2`, `${innerVms}/nbs-shop.seed.iso`] });
+  assert.match(plan.notes.join("\n"), /its folder \/mnt\/scald with what isn't the factory's \(ubuntu-24\.04-server-cloudimg-amd64-20261101\.img, user-disk\.qcow2\)/);
+  assert.doesNotMatch(plan.notes.join("\n"), /nobody-and-sons\b[^/]/);
+  // After the move: the definition names /mnt/scald/nobody-and-sons/vms/…, under /mnt/scald/: not the old folder's.
+  const done = facts({ oldPool: { folder: outer }, vms: VMS_DIR, oldEntries: [...NOT_OURS, "nobody-and-sons"], newEntries: [...BASE_FILES, ...SHOP_FILES], disks: SHOP_DISKS(innerVms), domains: { "nbs-shop": domain("nbs-shop", innerVms) } });
+  const again = planVmFilesMove(inner, done) as Plan;
+  assert.deepEqual(again.stops, []);
+  assert.deepEqual(again.actions, []);
+  assert.deepEqual(relocateDomainXml(domainXml("nbs-shop", innerVms), outer, innerVms, new Set(["nbs-shop.qcow2", "nbs-shop.seed.iso"]), "scald"), { xml: domainXml("nbs-shop", innerVms), foreign: [], changed: false });
+  // The drop step's check reads the definitions the same way.
+  assert.equal(domainUsesFolder(domainXml("nbs-shop", innerVms), outer, innerVms), false);
+  assert.equal(domainUsesFolder(domainXml("nbs-shop", outer), outer, innerVms), true);
+  // The reverse: the old pool's folder inside vms/ (or vms/ itself) stops.
+  const insideVms = planVmFilesMove(config, facts({ oldPool: { folder: `${vms}/old` } })) as Plan;
+  assert.match(insideVms.stops.join("\n"), /the pool scald's folder \/srv\/nobody-and-sons\/vms\/old is inside \/srv\/nobody-and-sons\/vms/);
+  assert.deepEqual(insideVms.actions, []);
+});
+
+test("Review of LAY-S5b, C-B2: --from-pool takes every name the host file's libvirt.pool takes", () => {
+  const named = { ...config, libvirtPool: "my_pool.2" };
+  assert.deepEqual((planVmFilesMove(named, facts({ fromPool: "my_pool.2" })) as Plan).stops, []);
+  assert.match((planVmFilesMove(config, facts({ fromPool: "-x" })) as Plan).stops.join("\n"), /--from-pool -x: not a pool name/);
+});
+
+test("LAY-D15 (review of LAY-S5b, R-S1): vms/ relabelled whenever SELinux enforces, vms/ is labelled, and something is planned or an entry of vms/ has another type (a run stopped before its relabel)", () => {
+  const selinux = (mislabelled: string[]) => ({ selinux: { enforcing: true, vmsType: "virt_image_t", mislabelled } });
+  const label = { type: "labelTree", path: vms, walkFrom: config.root };
+  assert.deepEqual((planVmFilesMove(config, doneFacts(selinux(["nbs-shop.qcow2"]))) as Plan).actions, [label]);
+  assert.deepEqual((planVmFilesMove(config, doneFacts(selinux([]))) as Plan).actions, []);
+  // Resumed with only the definition left: relabelled too.
+  const defineLeft = doneFacts({ ...selinux([]), domains: { "nbs-shop": domain("nbs-shop", old) } });
+  assert.deepEqual(kinds(planVmFilesMove(config, defineLeft) as Plan), ["defineDomain", "labelTree"]);
+});
+
+test("WS-R10 (review of LAY-S5b, R-S3, C-S1): a declared VM's definition naming the old folder another way (XML-escaped, a qemu:arg, an alias) stops: once relocated it must name its disk in vms/, and every old-folder path in it is accounted for", () => {
+  const amp = "/data/a&b";
+  const escaped = facts({ oldPool: { folder: amp }, disks: SHOP_DISKS(amp), domains: { "nbs-shop": domain("nbs-shop", "/data/a&amp;b") } });
+  const escapedPlan = planVmFilesMove(config, escaped) as Plan;
+  assert.match(escapedPlan.stops.join("\n"), /domain nbs-shop doesn't name \/srv\/nobody-and-sons\/vms\/nbs-shop\.qcow2 once moved/);
+  assert.deepEqual(escapedPlan.actions, []);
+  const arg = facts({ domains: { "nbs-shop": domain("nbs-shop", old, `\n    <qemu:commandline><qemu:arg value='-drive file=${old}/nbs-shop.qcow2,if=none'/></qemu:commandline>`) } });
+  const argPlan = planVmFilesMove(config, arg) as Plan;
+  assert.match(argPlan.stops.join("\n"), /domain nbs-shop names \/data\/scald\/nbs-shop\.qcow2 where the move can't rewrite it \(not a <source file=>\): change its definition by hand, then run again/);
+  assert.deepEqual(argPlan.actions, []);
+  const alias = facts({ domains: { "nbs-shop": domain("nbs-shop", "/var/lib/libvirt/images/scald-link") } });
+  const aliasPlan = planVmFilesMove(config, alias) as Plan;
+  assert.match(aliasPlan.stops.join("\n"), /domain nbs-shop doesn't name \/srv\/nobody-and-sons\/vms\/nbs-shop\.qcow2 once moved/);
+  assert.deepEqual(aliasPlan.actions, []);
+  // A longer folder's name that ends with the old one's is another folder: never matched.
+  assert.deepEqual(relocateDomainXml(domainXml("user-vm", "/mnt/data/scald"), old, vms, new Set(["user-vm.qcow2"]), "scald").foreign, []);
+});
+
+test("Review of LAY-S5b, m3: another domain using a moving image as a volume of the old pool stops", () => {
+  const user = domain("user-vm", "/x", `\n    <disk type='volume' device='disk'><source pool='scald' volume='${base}'/></disk>`);
+  const plan = planVmFilesMove(config, facts({ domains: { "nbs-shop": domain("nbs-shop", old), "user-vm": user } })) as Plan;
+  assert.match(plan.stops.join("\n"), /domain user-vm uses the volume nbs-base-20261201T1000Z\.qcow2 of the pool scald, which moves: it isn't a declared project's VM/);
+  assert.deepEqual(plan.actions, []);
+});
+
+test("Review of LAY-S5b, R-S4: the old pool refreshed after the renames (the drop step lists its volumes as you, through libvirt); a stale list refreshed on a rerun; none when the pool isn't active", () => {
+  const listed = planVmFilesMove(config, facts({ oldVolumes: { names: [...BASE_FILES, ...SHOP_FILES, ...NOT_OURS] } })) as Plan;
+  assert.deepEqual(kinds(listed), ["createDir", ...Array(7).fill("moveVmFile"), "rebaseDisk", "defineDomain", "refreshPool"]);
+  assert.deepEqual(listed.actions.at(-1), { type: "refreshPool", pool: "scald" });
+  assert.deepEqual((planVmFilesMove(config, doneFacts({ oldVolumes: { names: [...SHOP_FILES, ...NOT_OURS] } })) as Plan).actions, [{ type: "refreshPool", pool: "scald" }]);
+  assert.deepEqual((planVmFilesMove(config, doneFacts({ oldVolumes: { names: NOT_OURS } })) as Plan).actions, []);
+  assert.equal((planVmFilesMove(config, facts({ oldVolumes: { inactive: true } })) as Plan).actions.some((action) => action.type === "refreshPool"), false);
+  // virsh vol-list's table: each name read against its path (a name may hold spaces).
+  const table = " Name                 Path\n------------------------------------------------\n nbs-shop.qcow2       /data/scald/nbs-shop.qcow2\n my disk.img          /data/scald/my disk.img\n\n";
+  assert.deepEqual(parseVolList(table, old), ["nbs-shop.qcow2", "my disk.img"]);
+});
+
+test("Review of LAY-S5b, C-S2: after the advised virsh pool-undefine, the same command plans nothing", () => {
+  const gone = { fromPool: "scald", oldPool: { missing: true } };
+  const plan = planVmFilesMove(keyGone, gone) as Plan;
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.notes.join("\n"), /the pool scald is gone \(undefined\): nothing of it left to move/);
+  // The key still names it: a missing pool is a wrong --from-pool.
+  assert.match((planVmFilesMove(config, gone) as Plan).stops.join("\n"), /the pool scald doesn't exist/);
+});
+
+test("Review of LAY-S5b (C): the drop step's dry run, before the files have moved (migrate-layout's dry run): no stop, a note", () => {
+  const plan = planDropPoolKey(config, dropFacts({ remaining: { files: [`${old}/nbs-shop.qcow2`], domains: ["nbs-shop"] } }), { dryRun: true }) as Plan;
+  assert.deepEqual(plan.stops, []);
+  assert.equal(plan.actions.length, 1);
+  assert.match(plan.notes.join("\n"), /dry run: \/data\/scald\/nbs-shop\.qcow2 and domain nbs-shop still use the pool scald: libvirt\.pool is removed once move-vm-files, the step before this one, has moved them/);
+  // A real run still stops.
+  assert.match((planDropPoolKey(config, dropFacts({ remaining: { files: [`${old}/nbs-shop.qcow2`], domains: [] } })) as Plan).stops.join("\n"), /haven't all moved/);
 });

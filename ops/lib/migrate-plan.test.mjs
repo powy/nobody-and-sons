@@ -168,7 +168,8 @@ test("LAY-R8, LAY-Q6, LAY-S5b, LAY-D12: the report: without --from-pool, how to 
   const named = migrationReport(config, { ok: true, failed: null, held: true, from: "/srv/nbs" }).join("\n");
   assert.match(named, /To move the VM files and base images into \/srv\/nobody-and-sons\/vms as well \(LAY-Q6\): run node ops\/migrate-layout\.mjs --from \/srv\/nbs --from-pool scald \(it removes libvirt\.pool from the host file once they have moved\)/);
   const report = migrationReport(config, { ok: true, failed: null, held: true, from: "/srv/nbs", fromPool: "scald" }).join("\n");
-  assert.match(report, /libvirt\.pool was removed from config\/hosts\/box\.json \(the old file kept as config\/hosts\/box\.json\.before-lay-s5b\): commit it in the factory's checkout/);
+  // Review of LAY-S5b, m5: the exact file to commit, and the backup left out of the commit.
+  assert.match(report, /libvirt\.pool was removed from config\/hosts\/box\.json: commit that file in the factory's checkout \(git add config\/hosts\/box\.json\); leave config\/hosts\/box\.json\.before-lay-s5b, the old file kept beside it, out of the commit/);
   assert.match(report, /The pool scald is left defined, with what in its folder isn't the factory's: remove it yourself once nothing uses it \(virsh pool-undefine scald\)/);
   assert.match(report, /node ops\/create-vm\.mjs shop.*rewrites ~\/\.ssh\/config\.d\/nbs-shop with the known_hosts file's new path/);
   assert.doesNotMatch(report, /To move the VM files/);
