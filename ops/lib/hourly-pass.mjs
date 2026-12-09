@@ -4,6 +4,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, linkSync, lstatSync, statSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { LEFTOVER_GIT_FILES } from "./copy-filters.mjs";
+import { diskFolders, disksRecord, fsUse, parsePoolInfo, poolInfoArgs } from "./disks-plan.mjs";
 import { parseDomainAddress } from "./create-vm-plan.mjs";
 import { MAX_USAGE_BYTES, parseUsage, planVmCopy } from "./hourly-copy.mjs";
 import { lockHolder, unsafeWorkspaceFolders } from "./hourly-plan.mjs";
@@ -142,6 +143,48 @@ const writeWhole = (path, text) => {
   }
 };
 
+/**
+ * PRN-R8: a folder's filesystem (statfs: it needs no read right on the folder), or why it can't be read; a folder
+ * already marked (a refused project) is left as it is.
+ */
+const folderUse = (folder) => {
+  if (folder.error !== undefined) return folder;
+  try {
+    return { ...folder, use: fsUse(statfsSync(folder.path)) };
+  } catch (error) {
+    return { ...folder, error: firstLine(error) };
+  }
+};
+
+/** PRN-R8: the pool's use, from libvirt read-only (its folder is hidden from the service, WS-R5), or why not. */
+const poolUse = (name, poolInfo) => {
+  try {
+    const use = parsePoolInfo(poolInfo(name));
+    return use ? { name, use } : { name, error: "libvirt gave no byte counts (pool inactive?): not recorded" };
+  } catch (error) {
+    return { name, error: firstLine(error) };
+  }
+};
+
+/**
+ * PRN-R8: the disks' use, written whole in the index as disks.json; a dry run says what it would write. It never changes
+ * the pass's status: what can't be read or written is said, and the record's age shows it (PRN-R9).
+ */
+const recordDisks = (config, { factory, dryRun, say, now, poolInfo, refused }) => {
+  const record = disksRecord({ at: now, folders: diskFolders(config, factory, refused).map(folderUse), pool: config.libvirtPool ? poolUse(config.libvirtPool, poolInfo) : null });
+  const target = join(factory.index, "disks.json");
+  const text = `${JSON.stringify(record, null, 2)}\n`;
+  if (dryRun) {
+    say(`hourly (dry run): would write ${target}:\n${printable(text)}`);
+    return;
+  }
+  try {
+    writeWhole(target, text);
+  } catch (error) {
+    say(`hourly: ${target} not written: ${firstLine(error)}`);
+  }
+};
+
 const VIRSH_TIMEOUT_MS = 30 * 1000;
 /** HRLY-R6: the copies end within the service's 15 minutes: none starts after this, measured from the pass's start. */
 export const COPY_TIME_LIMIT_MS = 13 * 60 * 1000;
@@ -157,6 +200,9 @@ const rsyncError = (result) =>
 
 const virsh = (...args) =>
   execFileSync("virsh", ["--readonly", "--connect", LIBVIRT_URI, ...args], { encoding: "utf8", timeout: VIRSH_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
+
+/** PRN-R8: libvirt's read-only answer about the pool, in bytes, timed like the pass's other virsh calls. */
+const readPoolInfo = (pool) => execFileSync("virsh", poolInfoArgs(LIBVIRT_URI, pool), { encoding: "utf8", timeout: VIRSH_TIMEOUT_MS, stdio: ["ignore", "pipe", "pipe"] });
 
 // HRLY-D9: running, off, no such domain (no VM yet), or why libvirt can't tell.
 const observeDomain = (name) => {
@@ -484,11 +530,11 @@ const refusedProjects = (config, { factory, keysDir }) => {
  * HRLY-R1–R4, HRLY-R6: one pass over every declared project: the review queue, then the copy from each running VM.
  * Resolves to the exit status: 0, or 1 when a project was skipped or not copied.
  * @param {{root: string, projects: Array<{name: string}>}} config
- * @param {{dryRun: boolean, say: (line: string) => void, now: Date, keysDir?: string, minFreeBytes?: number, minFreeInodes?: number, freeCheckMs?: number}} options
+ * @param {{dryRun: boolean, say: (line: string) => void, now: Date, keysDir?: string, minFreeBytes?: number, minFreeInodes?: number, freeCheckMs?: number, poolInfo?: (pool: string) => string}} options
  *   keysDir: factory's log keys; minFreeBytes, minFreeInodes, freeCheckMs: the free-space and inode floors and how often
- *   they are read (tests only)
+ *   they are read; poolInfo: libvirt's answer about the pool (tests only)
  */
-export const runPass = async (config, { dryRun, say, now, factory = factoryPaths(config), keysDir = VM_KEYS_DIR, minFreeBytes = MIN_FREE_BYTES, minFreeInodes, freeCheckMs = FREE_CHECK_MS, usageTimeoutMs = USAGE_TIMEOUT_MS }) => {
+export const runPass = async (config, { dryRun, say, now, factory = factoryPaths(config), keysDir = VM_KEYS_DIR, minFreeBytes = MIN_FREE_BYTES, minFreeInodes, freeCheckMs = FREE_CHECK_MS, usageTimeoutMs = USAGE_TIMEOUT_MS, poolInfo = readPoolInfo }) => {
   const lockPath = factory.hourlyLock;
   const lock = dryRun ? { ok: true } : takeLock(lockPath, now);
   if (!lock.ok) {
@@ -511,6 +557,8 @@ export const runPass = async (config, { dryRun, say, now, factory = factoryPaths
     const stamp = runStamp(now);
     const notCopied = await copyAll({ config: trusted, keysDir, stamp, dryRun, say, now, deadline: start + COPY_TIME_LIMIT_MS, minFreeBytes, minFreeInodes, checkMs: freeCheckMs, usageTimeoutMs });
     for (const { name, error } of notCopied) say(`hourly: ${name} not copied: ${error}`);
+    // After the copies: the record can never stop them (PRN-D14).
+    recordDisks(config, { factory, dryRun, say, now, poolInfo, refused: new Map([...refused].map(([name, error]) => [name, firstLine({ message: String(error) })])) });
     return projects.some((project) => project.branches === null) || notCopied.length ? 1 : 0;
   } finally {
     if (!dryRun) releaseLock(lockPath);

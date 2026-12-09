@@ -678,7 +678,8 @@ const checkHourlyPassesAndEngine = (t) => {
   assert.equal(sudo(["stat", "-c", "%U", engine]).stdout.trim(), "root");
   assert.equal(asFactory("test", "-r", join(engine, "ops", "hourly.mjs")).status, 0, "factory can't read the engine");
   for (const path of [engine, join(engine, "ops"), join(engine, "ops", "hourly.mjs"), OPT_BASE]) assert.notEqual(asFactory("test", "-w", path).status, 0, `factory can write ${path}`);
-  assertRan(asFactory("rm", "-f", join(config.root, "index", "to-review.md")), "clear the queue");
+  // PRN-R8: the by-hand pass wrote disks.json too: cleared, so the step after the service reads only what the service wrote.
+  assertRan(asFactory("rm", "-f", join(config.root, "index", "to-review.md"), join(config.root, "index", "disks.json")), "clear the queue and the disks record");
   // HRLY-R6: a log written in the test VM now can only reach the archive through the service's own copy.
   const marker = `hourly-test/copied-${Date.now()}.md`;
   assertRan(inTestVm(`mkdir -p ~/.agent-workflow/logs/hourly-test && echo copied > ~/.agent-workflow/logs/${marker}`), "a log in the test VM");
@@ -787,6 +788,16 @@ const blockedDrops = () => {
   assert.ok(packets !== undefined, `no counted drop of @blocked in the copy's forward chain:\n${chain.stdout}`);
   return Number(packets);
 };
+
+step("PRN-R8: the hourly service, in its sandbox, recorded the copy's disks: the root, the archive and the pool", () => {
+  const read = asFactory("cat", join(config.root, "index", "disks.json"));
+  assertRan(read, "read disks.json written by the service");
+  const disks = JSON.parse(read.stdout).disks;
+  for (const what of ["root", "archive", `pool ${config.libvirtPool}`]) {
+    const disk = disks.find((each) => each.what === what);
+    assert.ok(disk && disk.totalBytes > 0 && disk.freeBytes >= 0, `${what}: ${JSON.stringify(disk)}`);
+  }
+});
 
 step("DEV-R7, DEV-D11: from the test VM, the Internet and SSH to the bridge are reached; the host's other ports and the LAN are not", async () => {
   lanStarted = true;
