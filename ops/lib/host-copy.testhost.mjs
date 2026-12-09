@@ -861,6 +861,15 @@ step("DEV-R7, DEV-D11: from the test VM, the Internet and SSH to the bridge are 
   }
 });
 
+// PRM-S5: on the old layout nbs meeting can't run, so meeting-timer installs nothing and says why (PRM-D19).
+step("PRM-S5: meeting-timer on the old layout installs no timer and says why", () => {
+  const run = asUser("meeting-timer");
+  assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
+  assert.match(run.stdout, /workspaces\.root/);
+  const listed = spawnSync("systemctl", ["--user", "list-unit-files", "nbs-meeting.timer", "--no-legend"], { encoding: "utf8" });
+  assert.doesNotMatch(listed.stdout, /nbs-meeting\.timer/);
+});
+
 // PRN-R11, PRN-D17: the host copy uses the old layout (no workspaces.root), where the mailbox can't be read through
 // factory's bundle (ADR-0015): nbs project remove refuses there, before any SSH or sudo, and the VM stays as it is. The
 // mailbox check itself is covered by project-remove.integration.mjs; the real removal is run by hand (PRN-S8's report).
