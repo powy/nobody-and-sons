@@ -53,6 +53,10 @@ WS-S5 built the move's pieces (`move-workspace`, `rewrite-gate-keys`, `migrate-w
 - **Changed while building, after approval:** in `move-workspace-plan.test.mjs`, the test "every step below `exchange/shop/` walks…" contradicted the approved m6 test, which wants `from-vm/`'s `makeDirAsFactory` without a walk: since LAY-S3, an action run by another process can't carry `walkFrom`. The walk test now leaves aside the actions run as factory (`…AsFactory`).
 
 ## Findings
+- **The test-host run of the move found two gaps, each fixed with its own new test.**
+  - A new root that install-host hasn't touched yet has no `projects/`, and `move-workspace` stopped on the workspace's chain. Install-host runs after the moves, so the move now makes `projects/` as install-host would (the root's owner's, 755) and checks the chain as if it were there.
+  - `provision-vm`'s origin exception (WS-D5) matched only `paths.root`'s old URL, which under the split layout is the new root's. It now also takes the old root from the move's record, so the VM's origin moves to the mailbox.
+- **The test-host file's scratch checkout is now a git repo.** `provision-vm` sends `kit/agent-setup` with `git archive` (AGC-R8), which a plain copy can't do. The file had been skipped since LAY-S1, so it never met that change.
 - **`moved-record.ts` and the I/O modules are TypeScript, imported by `.mjs` modules.** The typecheck reads the `.mjs` modules' JSDoc types: `planTreeMove`'s options needed a JSDoc type, or `recorded` was inferred as `never[]`.
 - **The old messages "the move to it comes with LAY-S5 (migrate-layout), not built yet" are gone.** The pieces now say: set `layout: "split"`, then run `migrate-layout --from <old root>`. `SPLIT_LATER` is empty.
 
@@ -64,7 +68,10 @@ WS-S5 built the move's pieces (`move-workspace`, `rewrite-gate-keys`, `migrate-w
 
 ## Verification
 - **Fast checks:** typecheck clean; `node --check` on every changed script.
-- **Unit:** 1327 pass, 0 fail.
+- **Unit:** 1330 pass, 0 fail.
 - **Integration:** 572 pass, 0 fail, 1 skipped.
 - **Red check:** confirmed on the base in each round of the arbiter gate.
-- **Test host:** see the PR text. Output in the task's reports folder.
+- **Test host:**
+  - Full suite: 51 pass, 0 fail, 22 skipped by design, both before and after the two fixes.
+  - `migrate-layout.testhost.mjs`, asked by name: 8 of 8 pass on its fourth run. The first three stopped on the two gaps above and on the checkout.
+  - Output in the task's reports folder.
