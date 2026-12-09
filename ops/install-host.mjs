@@ -16,6 +16,7 @@ import { parseArgs } from "node:util";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { parseNetworkAddress } from "./lib/create-vm-plan.mjs";
 import { applyPlan, findCommand, isRoot, observeLink, observePath, readAccounts, readFileText } from "./lib/host.mjs";
+import { BUNDLE_SUDOERS, WRAPPERS, planBundleWrappers } from "./lib/bundle-wrappers.mjs";
 import { readInstanceRecord } from "./lib/instance-record-io.mjs";
 import { parentsOf } from "./lib/workspace-check.mjs";
 import { engineDigest, engineFolder, isEngineFile } from "./lib/engine.mjs";
@@ -24,7 +25,7 @@ import { excludeAddress, vmNetwork } from "./lib/hourly-copy.mjs";
 import { HOURLY_SERVICE_PATH, HOURLY_TIMER, HOURLY_TIMER_PATH, planHourlyService } from "./lib/hourly-units.mjs";
 import { observeLibvirtPool } from "./lib/libvirt-pool-io.mjs";
 import { NODE_BASE_DESIRED, managedPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
-import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK, instanceFolder, instancePoolFolder } from "./lib/layout.mjs";
+import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK, WRAPPERS_DIR, instanceFolder, instancePoolFolder, usesWorkspaces } from "./lib/layout.mjs";
 import { LIBVIRT_URI, tool } from "./lib/libvirt.mjs";
 import { combinePlans, emptyPlan, formatPlan } from "./lib/plan.mjs";
 import { observeVmLogKey } from "./lib/vm-log-key.mjs";
@@ -231,6 +232,23 @@ const instanceTrust = (config, accounts) => {
   return { chain, instance: { exists: chain[instanceFolder(config)]?.exists === true }, instanceRecord: readInstanceRecord(accounts) };
 };
 
+// A root file written whole: its text, owner and mode; null when missing; anything but a regular file is rewritten.
+const observeRootFile = (path, accounts) => {
+  const observed = observePath(path, accounts);
+  if (!observed.exists) return null;
+  return { text: observed.kind === "file" ? readFileText(path) : undefined, owner: observed.owner, group: observed.group, mode: observed.mode };
+};
+
+// PRM-S0: the bundle wrappers, their sudoers rule, and the user they are for (the workspaces root's owner, WS-D10).
+const observeBundles = (config, accounts) => ({
+  workspacesOwner: usesWorkspaces(config) ? (observePath(config.workspacesRoot, accounts).owner ?? null) : null,
+  binDir: observePath(WRAPPERS_DIR, accounts),
+  wrappers: Object.fromEntries(Object.keys(WRAPPERS).map((path) => [path, observeRootFile(path, accounts)])),
+  sudoers: observeRootFile(BUNDLE_SUDOERS, accounts),
+  sudoersMain: readFileText("/etc/sudoers"),
+  visudo: findCommand("visudo") !== null,
+});
+
 const main = async () => {
   const commandLine = parseCommandLine(process.argv.slice(2));
   if (!commandLine.ok || commandLine.help) {
@@ -248,7 +266,10 @@ const main = async () => {
   const network = readDefaultNetwork();
   const observed = { ...observeHost(loaded.config, accounts, network), libvirtPool: { ...observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun, ...instancePool(loaded.config) }), ...instanceTrust(loaded.config, accounts) } };
   // HRLY-R8: each project's log key once factory exists; HRLY-R5: the hourly service after everything it needs.
-  const plan = combinePlans(planInstallHost(loaded.config, observed), planLogKeys(loaded.config, accounts), planHourlyService(loaded.config, REPO_DIR, observeHourly(network)));
+  const plan = combinePlans(planInstallHost(loaded.config, observed), planLogKeys(loaded.config, accounts), planHourlyService(loaded.config, REPO_DIR, observeHourly(network)),
+    // PRM-S0: after the engine the wrappers run.
+    planBundleWrappers(loaded.config, observeBundles(loaded.config, accounts)),
+  );
   console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}\n${hostProfileLine(observeProfile(observed.osRelease))}`, plan));
   if (plan.stops.length) return 1;
   if (commandLine.dryRun || !plan.actions.length) return 0;

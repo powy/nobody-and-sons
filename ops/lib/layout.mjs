@@ -16,6 +16,8 @@ export const NODE_LINK = `${NODE_BASE}/node`;
 export const NODE_BIN = `${NODE_LINK}/bin/node`;
 /** The engine the hourly service runs (HRLY-D4): `engine-<digest>` folders, this link to the current one. */
 export const ENGINE_LINK = `${OPT_BASE}/engine`;
+/** The root-owned wrappers factory runs through sudo for the user (ADR-0015, PRM-D11). */
+export const WRAPPERS_DIR = `${OPT_BASE}/bin`;
 /** Where git-shell lands when apt installs Git, before it can be found on the PATH. */
 export const DEFAULT_GIT_SHELL = "/usr/bin/git-shell";
 
@@ -91,6 +93,9 @@ export const workspacePaths = (config, project) => {
   }
   const workspace = workspaceFolder(config.workspacesRoot, project);
   const logs = `${workspace}/development-logs`;
+  // ADR-0015, PRM-D11: one writer per drop: the user's (main.bundle, read by factory), factory's (branches.bundle).
+  const userDrop = `${workspace}/drop`;
+  const factoryDrop = `${workspace}/development-buffer-drop`;
   return {
     workspace,
     worktrees: `${workspace}/worktrees`,
@@ -98,6 +103,11 @@ export const workspacePaths = (config, project) => {
     logs,
     state: `${logs}/state`,
     vmPool: config.libvirtPool,
+    userDrop,
+    mainBundle: `${userDrop}/main.bundle`,
+    factoryDrop,
+    branchesBundle: `${factoryDrop}/branches.bundle`,
+    staging: `${workspace}/staging.git`,
   };
 };
 

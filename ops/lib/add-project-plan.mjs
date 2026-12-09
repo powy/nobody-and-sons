@@ -166,7 +166,20 @@ export const planWorkspace = (config, paths, facts) => {
 export const workspaceFolders = (config, projectName) => {
   if (!usesWorkspaces(config)) return [];
   const paths = workspacePaths(config, projectName);
-  return [...parentsOf(paths.workspace), ...parentsOf(instanceFolder(config)), paths.worktrees, paths.logs];
+  return [...parentsOf(paths.workspace), ...parentsOf(instanceFolder(config)), paths.worktrees, paths.logs, paths.userDrop, paths.factoryDrop];
+};
+
+/**
+ * ADR-0015, PRM-D11: the two drops, one writer each: factory's (factory, 750: branches.bundle) and the user's (the
+ * workspaces root's owner, group factory, 750: main.bundle, read by factory). Nothing in the old layout (pure).
+ * @param {{owner?: {owner: string}, paths: object}} facts owner: the workspaces root as observed
+ */
+export const planDrops = (config, paths, facts) => {
+  if (!usesWorkspaces(config) || !facts.owner?.owner) return emptyPlan();
+  return combinePlans(
+    planPath({ path: paths.factoryDrop, kind: "dir", owner: FACTORY, group: FACTORY, mode: 0o750 }, facts.paths[paths.factoryDrop] ?? { exists: false }),
+    planPath({ path: paths.userDrop, kind: "dir", owner: facts.owner.owner, group: FACTORY, mode: 0o2750 }, facts.paths[paths.userDrop] ?? { exists: false }),
+  );
 };
 
 // WS-R6: before any change as root, the workspace's chain and the instance folder's are checked.
@@ -204,6 +217,7 @@ export const planAddProject = (config, project, facts) => {
   if (workspace.stops.length) return workspace;
   return combinePlans(
     workspace,
+    planDrops(config, paths, { owner: facts.paths[config.workspacesRoot], paths: facts.paths }),
     planBareRepo(project, paths.mailbox, facts, true),
     planArchive({ archive: paths.logs, state: paths.state }, facts),
     planTokensAndFetch(project, config.root, paths.mailbox, facts),

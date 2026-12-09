@@ -221,8 +221,13 @@ test("WS-R3, WS-S2b: with the setting, a new project gets its workspace and work
     { type: "createDir", path: ws, kind: "dir", owner: "me", group: "me", mode: 0o755 },
     { type: "createDir", path: `${ws}/worktrees`, kind: "dir", owner: "me", group: "me", mode: 0o755 },
   ]);
+  // ADR-0015, PRM-S0: then the two drops, one writer each.
+  assert.deepEqual(plan.actions.slice(2, 4).map((action) => [action.path, action.owner, action.group, action.mode]), [
+    [`${ws}/development-buffer-drop`, "factory", "factory", 0o750],
+    [`${ws}/drop`, "me", "factory", 0o2750],
+  ]);
   // The workspace is the user's: root creates the mailbox's folder for factory, which then initialises it (WS-S2b review).
-  assert.deepEqual(plan.actions.slice(2, 4), [
+  assert.deepEqual(plan.actions.slice(4, 6), [
     { type: "createDir", path: mailbox, kind: "dir", owner: "factory", group: "factory", mode: 0o2750 },
     { type: "initBareRepo", path: mailbox, owner: "factory" },
   ]);
@@ -281,6 +286,8 @@ test("WS-R6, WS-S2b: a second run with the setting plans no action", () => {
       ...facts.paths,
       [ws]: dir("me", "me", 0o755),
       [`${ws}/worktrees`]: dir("me", "me", 0o755),
+      [`${ws}/development-buffer-drop`]: dir("factory", "factory", 0o750),
+      [`${ws}/drop`]: dir("me", "factory", 0o2750),
       [mailbox]: dir("factory", "factory", 0o2750),
       [`${mailbox}/config`]: { exists: true, kind: "file" },
       [`${mailbox}/hooks`]: dir("root", "root", 0o755),
