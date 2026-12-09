@@ -28,13 +28,14 @@ test("HRLY-D10: the VMs' network, from libvirt's default network (for the servic
   assert.equal(vmNetwork("<network><ip address='192.168.122.1' netmask='255.0.255.0'>"), null, "not a netmask");
 });
 
-test("HRLY-R6: one module's copy: factory's key alone, the daemon's module, into the archive; nothing deleted, links skipped", () => {
+test("HRLY-R6, LOGS-R4: one module's copy: factory's key alone, the daemon's module, into the pass's staging folder, the archive as its basis; nothing deleted, links skipped", () => {
   const module = LOG_MODULES("shop")[1];
   const args = copyArgs({ address: "192.168.122.50", keys, module, dest: archive, stamp });
-  assert.deepEqual(args.slice(-2), ["agent@192.168.122.50::claude-projects/", `${archive}/vm-logs/claude/`]);
+  assert.deepEqual(args.slice(-2), ["agent@192.168.122.50::claude-projects/", `${archive}/incoming/${stamp}/vm-logs/claude/`]);
   assert.equal(args[args.indexOf("--rsh") + 1], ["ssh", ...logKeySshArgs(keys)].join(" "));
-  for (const flag of ["--recursive", "--times", "--no-links", "--chmod=D750,F640", "--max-size=200M", "--backup", "--timeout=120", "--no-inc-recursive", "--info=skip1"]) assert.ok(args.includes(flag), flag);
-  assert.ok(args.includes(`--backup-dir=${archive}/history/${stamp}/vm-logs/claude`), "the previous copy of a changed file is kept, outside the trees the VM writes");
+  for (const flag of ["--recursive", "--times", "--no-links", "--chmod=D750,F640", "--max-size=200M", "--timeout=120", "--no-inc-recursive", "--info=skip1"]) assert.ok(args.includes(flag), flag);
+  assert.ok(args.includes(`--compare-dest=${archive}/vm-logs/claude/`), "unchanged files aren't staged again; a changed file's archive copy is the transfer's basis");
+  assert.ok(!args.some((arg) => /^--backup/.test(arg)), "LOGS-R4: no --backup: the promotion alone moves a rewritten copy to history");
   assert.ok(!args.some((arg) => /^--(delete|remove-source-files|inplace|append)/.test(arg)), "never deletes or rewrites in place");
   assert.ok(!args.some((arg) => /^--(copy-links|copy-unsafe-links|copy-dirlinks)$|^-[a-zA-Z]*L/.test(arg)), "never follows links");
 });

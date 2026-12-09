@@ -789,6 +789,54 @@ step("HRLY-R1, HRLY-R4, HRLY-R5, HRLY-R6, HRLY-R7: an hourly pass as factory, by
   removeGateBranches();
 });
 
+// LOGS-R1, R2, R4, R5, R10, R13: through the service, a log that grew is whole in the archive (nothing to history), a
+// log rewritten moves its old copy to the pass's history folder, and nothing stays staged.
+step("LOGS-R1, R2, R4, R5, R10, R13: through the hourly service, a grown log's archive file holds the whole and nothing goes to history, only a rewritten one's copy does, and incoming/ is left empty", (t) => {
+  assertRan(sudo(["systemctl", "stop", "nbs-hourly.timer"]), "stop the timer");
+  t.after(() => sudo(["systemctl", "start", "nbs-hourly.timer"]));
+  const name = `logs-s3-${Date.now()}.jsonl`;
+  const inVm = `~/.agent-workflow/logs/hourly-test/${name}`;
+  t.after(() => inTestVm(`rm -f ${inVm}`));
+  const archive = join(config.root, "archive", project.name);
+  const copy = join(archive, "vm-logs", "agent-workflow", "hourly-test", name);
+  const pass = () => {
+    spawnSync("sleep", ["1"]); // the pass's stamp is to the second
+    const since = new Date(Date.now() - 1000).toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC");
+    assertRan(sudo(["systemctl", "start", "nbs-hourly.service"]), "start nbs-hourly.service");
+    assert.equal(systemctl("show", "nbs-hourly.service", "--property=Result", "--value"), "success", systemctl("status", "nbs-hourly.service"));
+    return sudo(["journalctl", "-u", "nbs-hourly.service", "--since", since, "--no-pager", "-o", "cat"]).stdout;
+  };
+  const historyCopies = () => asFactory("find", join(archive, "history"), "-name", name).stdout.trim().split("\n").filter(Boolean);
+  const inode = () => asFactory("stat", "-c", "%i", copy).stdout.trim();
+  assertRan(inTestVm(`mkdir -p ~/.agent-workflow/logs/hourly-test && printf 'line 1\\n' > ${inVm}`), "a log in the test VM");
+  pass();
+  assert.equal(asFactory("cat", copy).stdout, "line 1\n");
+  // Grown: the archive file holds the new bytes after its own; nothing goes to history.
+  assertRan(inTestVm(`printf 'line 2\\n' >> ${inVm}`), "the log grows");
+  const grown = pass();
+  assert.equal(asFactory("cat", copy).stdout, "line 1\nline 2\n");
+  assert.deepEqual(historyCopies(), [], "a grown log never goes to history");
+  assert.match(grown, /vm-logs\/agent-workflow: \d+ new, [1-9]\d* grown \(\d+ bytes added\)/, grown);
+  // Rewritten: the old copy moves to the pass's history folder, the new one takes its place.
+  assertRan(inTestVm(`printf 'other\\n' > ${inVm}`), "the log is rewritten");
+  const rewritten = pass();
+  assert.equal(asFactory("cat", copy).stdout, "other\n");
+  const moved = historyCopies();
+  assert.equal(moved.length, 1, moved.join("\n"));
+  assert.ok(new RegExp(`/history/\\d{8}T\\d{6}Z/vm-logs/agent-workflow/hourly-test/`).test(moved[0]) && moved[0].endsWith(`/${name}`), moved[0]);
+  assert.equal(asFactory("cat", moved[0]).stdout, "line 1\nline 2\n");
+  assert.match(rewritten, /vm-logs\/agent-workflow: .*[1-9]\d* moved to history/, rewritten);
+  // Unchanged: nothing restaged, the archive file the same one.
+  const before = inode();
+  const unchanged = pass();
+  assert.equal(inode(), before, "an unchanged log is left as it is");
+  assert.match(unchanged, /vm-logs\/agent-workflow: 0 new, 0 grown \(0 bytes added\), 0 identical, 0 moved to history/, `LOGS-R4: nothing staged again\n${unchanged}`);
+  // LOGS-R5: every staging folder promoted and removed; the lock released.
+  const left = asFactory("find", join(archive, "incoming"), "-mindepth", "1", "-not", "-name", ".replaced");
+  assert.equal(left.stdout.trim(), "", `left in incoming/:\n${left.stdout}`);
+  assert.notEqual(asFactory("test", "-e", join(archive, "incoming.lock")).status, 0, "the lock is released");
+});
+
 // TS-R5: an entry script that imports a converted module loads it before running anything: its usage error (exit 2,
 // nothing else on stderr) proves the import worked, and that Node gave no warning about the module type.
 const USAGE_ONLY = "usage: node ops/check-commit-titles.mjs <base> <head>\n";

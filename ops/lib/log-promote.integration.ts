@@ -7,7 +7,7 @@ import { spawnSync } from "node:child_process";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { makeStagingFolder, promoteAll, releaseIncomingLock, takeIncomingLock } from "./log-promote-io.ts";
+import { makeStagingFolder, promoteAll, promoteStaged, releaseIncomingLock, takeIncomingLock } from "./log-promote-io.ts";
 import { incomingPaths } from "./layout.mjs";
 
 const scratch = mkdtempSync(join(tmpdir(), "nbs-log-promote-"));
@@ -341,4 +341,56 @@ test("LOGS-R8 (review): the lock held by another process: this one is told who h
   assert.equal(result.ok, false, lockedChild.stdout + lockedChild.stderr);
   assert.equal(result.what, "holder");
   assert.ok(result.ms < 1000, "never waits");
+});
+
+test("LOGS-R5: after a module's copy, only that module's staged entries are promoted; its emptied folders go, the stamp's folder and other stamps stay", () => {
+  const { dest, history } = destination("one-module");
+  put(staged(dest, "20261209T150000Z", "vm-logs/claude/p/s.jsonl"), "one\n", T1);
+  put(staged(dest, "20261209T150000Z", "state/progress.md"), "not yet");
+  put(staged(dest, "20261209T140000Z", "vm-logs/claude/old.jsonl"), "left by a pass");
+  const counts = promoteStaged(dest, history, "20261209T150000Z", "vm-logs/claude");
+  assert.equal(read(join(dest, "vm-logs/claude/p/s.jsonl")), "one\n");
+  assert.equal(counts.new, 1);
+  assert.deepEqual(counts.leftStaged, []);
+  const incoming = incomingPaths(dest).incoming;
+  assert.equal(existsSync(join(incoming, "20261209T150000Z", "vm-logs")), false, "the module's emptied folders are removed");
+  assert.equal(read(join(incoming, "20261209T150000Z", "state/progress.md")), "not yet", "another module's staged copy waits for its own promotion");
+  assert.equal(read(join(incoming, "20261209T140000Z", "vm-logs/claude/old.jsonl")), "left by a pass", "an earlier stamp is promoteAll's");
+  assert.equal(existsSync(join(dest, "vm-logs/claude/old.jsonl")), false);
+});
+
+test("LOGS-R4: the module's archive folder is made (750) when missing; nothing staged for the module counts nothing", () => {
+  const { dest, history } = destination("module-folder");
+  put(staged(dest, "20261209T150000Z", "vm-logs/agent-workflow/a.md"), "a");
+  const counts = promoteStaged(dest, history, "20261209T150000Z", "vm-logs/agent-workflow");
+  assert.equal(counts.new, 1);
+  assert.equal(statSync(join(dest, "vm-logs/agent-workflow")).mode & 0o777, 0o750);
+  assert.deepEqual(promoteStaged(dest, history, "20261209T150000Z", "state"), { new: 0, identical: 0, grown: 0, grownBytes: 0, rewritten: 0, rewrittenBytes: 0, leftStaged: [] });
+});
+
+test("LOGS-R7: a module's archive folder that is a link is never written through: its staged entries stay, named", () => {
+  const { dest, history } = destination("module-link");
+  const elsewhere = join(scratch, "elsewhere-module");
+  mkdirSync(elsewhere, { recursive: true });
+  mkdirSync(join(dest, "vm-logs"), { recursive: true });
+  symlinkSync(elsewhere, join(dest, "vm-logs/claude"));
+  put(staged(dest, "20261209T150000Z", "vm-logs/claude/s.jsonl"), "x");
+  const said: string[] = [];
+  const counts = promoteStaged(dest, history, "20261209T150000Z", "vm-logs/claude", (line) => said.push(line));
+  assert.equal(counts.new, 0);
+  assert.equal(counts.leftStaged.length, 1);
+  assert.deepEqual(readdirSync(elsewhere), [], "nothing written through the link");
+  assert.equal(read(staged(dest, "20261209T150000Z", "vm-logs/claude/s.jsonl")), "x");
+  assert.equal(said.length, 1);
+});
+
+test("LOGS-R7: a link one level up the module's archive folder (`<dest>/vm-logs`) is never written through either", () => {
+  const { dest, history } = destination("module-parent-link");
+  const elsewhere = join(scratch, "elsewhere-parent");
+  mkdirSync(join(elsewhere, "claude"), { recursive: true });
+  symlinkSync(elsewhere, join(dest, "vm-logs"));
+  put(staged(dest, "20261209T150000Z", "vm-logs/claude/s.jsonl"), "x");
+  const counts = promoteStaged(dest, history, "20261209T150000Z", "vm-logs/claude");
+  assert.equal(counts.leftStaged.length, 1);
+  assert.deepEqual(readdirSync(join(elsewhere, "claude")), [], "nothing written through the link");
 });
