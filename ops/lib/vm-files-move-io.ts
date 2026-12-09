@@ -2,7 +2,8 @@
 // planVmFilesMove and planDropPoolKey need, and their actions. libvirt is reached through one function (virsh), so the
 // tests give a stub; qemu-img is run for real.
 import { execFileSync, spawnSync } from "node:child_process";
-import { closeSync, constants, fchmodSync, lstatSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, constants, fchmodSync, lstatSync, mkdtempSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { parsePoolPath } from "./base-image-plan.mjs";
 import { applyAction, observePath, readAccounts, SECURE_PATH, walkTo } from "./host.mjs";
@@ -21,9 +22,27 @@ export type Virsh = (args: string[], input?: string) => string;
 const ENV = { PATH: SECURE_PATH, LANG: "C.UTF-8" };
 const TOOL_TIMEOUT_MS = 120_000;
 
-/** The real virsh, on the system connection. */
-export const systemVirsh: Virsh = (args, input) =>
-  execFileSync("virsh", ["--connect", LIBVIRT_URI, ...args], { encoding: "utf8", env: ENV, input, stdio: ["pipe", "pipe", "pipe"], timeout: TOOL_TIMEOUT_MS });
+/**
+ * The real virsh, on the system connection. Its input, when given, is a file of this process's own (in a fresh 0700
+ * folder) opened as its standard input: Node's pipes are sockets, which virsh can't open as /dev/stdin (ENXIO).
+ */
+export const systemVirsh: Virsh = (args, input) => {
+  const command = ["--connect", LIBVIRT_URI, ...args];
+  if (input === undefined) return execFileSync("virsh", command, { encoding: "utf8", env: ENV, stdio: ["ignore", "pipe", "pipe"], timeout: TOOL_TIMEOUT_MS });
+  const folder = mkdtempSync(join(tmpdir(), "nbs-virsh-"));
+  const path = join(folder, "input.xml");
+  try {
+    writeFileSync(path, input, { mode: 0o600, flag: "wx" });
+    const descriptor = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW);
+    try {
+      return execFileSync("virsh", command, { encoding: "utf8", env: ENV, stdio: [descriptor, "pipe", "pipe"], timeout: TOOL_TIMEOUT_MS });
+    } finally {
+      closeSync(descriptor);
+    }
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+};
 
 const errorText = (error: unknown) => String((error as { stderr?: unknown }).stderr ?? "").trim() || (error as Error).message;
 const firstLine = (error: unknown) => errorText(error).split("\n").filter(Boolean).at(-1) ?? "failed";
