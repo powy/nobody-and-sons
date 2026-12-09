@@ -156,14 +156,16 @@ test("CMD-R14, CMD-D19: nbs stop cancels a scheduled stop before the director's 
   assert.doesNotMatch(plan.notes.join("\n"), /--cancel/, "nbs stop cancels it itself");
 });
 
-test("CMD-D19: the new script is written before the old timer goes, the timer gets the login PATH, repeats are said", () => {
+test("CMD-D19: the new script is written before the old timer goes, the timer gets the login PATH, a repeating time is refused first", () => {
   const { script } = planDirectorStopAtVm(shop, vm({}), "10:00").actions[0];
   const position = (text) => script.indexOf(text);
   assert.ok(position("mv -fT") < position("systemctl stop"), "a failure leaves the old schedule standing");
   assert.ok(position("command -v tmux") < position("mkdir -p"), "no tmux: nothing changes");
   assert.match(script, /--setenv=PATH="\$PATH"/);
   assert.match(script, /--iterations=2/);
-  assert.match(script, /repeats: next also at/);
+  assert.ok(position("--iterations=2") < position("command -v tmux"), "a repeating time is found before anything else");
+  assert.ok(position("repeats") < position("mkdir -p"), "a repeating time changes nothing");
+  assert.doesNotMatch(script, /repeats: next also at/, "a repeating time is never scheduled");
   assert.match(script, /trap 'rm -f "\$t"' EXIT/);
 });
 
