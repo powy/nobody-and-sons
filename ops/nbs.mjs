@@ -9,7 +9,7 @@ import { existsSync } from "node:fs";
 import { hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
-import { NODE_BIN, oldLayoutNote } from "./lib/layout.mjs";
+import { FACTORY, NODE_BIN, oldLayoutNote } from "./lib/layout.mjs";
 import { USAGE, baseImageDecision, declaredProject, factorySteps, parseCommandLine, projectFor, projectSteps, rootRefusal } from "./lib/nbs-plan.mjs";
 import { runSteps } from "./lib/nbs-run.mjs";
 import { formatCommand, shellLine, stepInvocation } from "./lib/nbs-steps.mjs";
@@ -32,7 +32,10 @@ import {
   wrapUpReport,
 } from "./lib/nbs-vm-plan.mjs";
 import { formatPlan } from "./lib/plan.mjs";
-import { applyPlan } from "./lib/host.mjs";
+import { applyPlan, readAccounts } from "./lib/host.mjs";
+import { WRAPPERS } from "./lib/bundle-wrappers.mjs";
+import { runPr } from "./lib/pr-io.mjs";
+import { printable } from "./lib/pr-plan.mjs";
 import { vmName } from "./lib/vm-content.mjs";
 import { serveUi } from "./lib/ui-server.mjs";
 
@@ -341,6 +344,14 @@ const main = async () => {
     if (note) console.error(`Note: ${note}`);
     return serveUi(loaded.config, { port: commandLine.port, say, complain: (line) => console.error(line) });
   }
+  if (commandLine.command === "pr") {
+    const found = declaredProject(loaded.config, commandLine.target);
+    if (!found.ok) {
+      console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
+      return 1;
+    }
+    return prWork(loaded.config, found.project.name, commandLine.branch, dryRun);
+  }
   if (["start", "stop", "director"].includes(commandLine.command)) {
     const found = declaredProject(loaded.config, commandLine.target);
     if (!found.ok) {
@@ -368,6 +379,28 @@ const main = async () => {
   say(`nbs ${commandLine.command} ${commandLine.action}${found ? ` ${found.project.name}` : ""}: host ${hostName}`);
   const rerun = shellLine(["node", "ops/nbs.mjs", ...process.argv.slice(2)]);
   const result = await runSteps(steps.map(prepare), { dryRun, say, rerun });
+  return result.ok ? 0 : 1;
+};
+
+// PRM-R1: nbs pr, with ADR-0015's wrapper run through sudo (it asks your password) and factory's uid from passwd.
+const prWork = (config, project, branch, dryRun) => {
+  const wrapper = Object.keys(WRAPPERS).find((path) => path.endsWith("/nbs-bundle-branches"));
+  const bundle = () => {
+    const words = ["sudo", "-u", FACTORY, wrapper, project];
+    say(`+ ${shellLine(words)}`);
+    // sudo's password prompt goes to the terminal itself; the wrapper's output may repeat the mailbox's text: shown as printable.
+    const result = spawnSync(words[0], words.slice(1), { stdio: ["inherit", "pipe", "pipe"], encoding: "utf8" });
+    for (const line of `${result.stdout ?? ""}${result.stderr ?? ""}`.split("\n").filter(Boolean)) say(printable(line));
+    return result.status === 0 ? { ok: true } : { ok: false, error: result.error ? result.error.message : `${wrapper} exited with ${result.status}` };
+  };
+  const factoryUid = readAccounts().uid(FACTORY);
+  if (factoryUid === undefined && !dryRun) {
+    console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
+    return 1;
+  }
+  say(`nbs pr ${project} ${branch}${dryRun ? " (dry run: nothing is changed)" : ""}`);
+  const result = runPr(config, project, branch, { dryRun, bundle, factoryUid, gh: "gh", say });
+  if (!result.ok) console.error(`Cannot continue: ${result.error}`);
   return result.ok ? 0 : 1;
 };
 

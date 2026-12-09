@@ -16,6 +16,9 @@ export const NODE_LINK = `${NODE_BASE}/node`;
 export const NODE_BIN = `${NODE_LINK}/bin/node`;
 /** The engine the hourly service runs (HRLY-D4): `engine-<digest>` folders, this link to the current one. */
 export const ENGINE_LINK = `${OPT_BASE}/engine`;
+/** PRM-Q1, PRM-D12: the user's checkout of a project, in its workspace; null without the workspaces. */
+export const checkoutPath = (config, project) => (usesWorkspaces(config) ? `${workspacePaths(config, project).workspace}/${project}` : null);
+
 /** The root-owned wrappers factory runs through sudo for the user (ADR-0015, PRM-D11). */
 export const WRAPPERS_DIR = `${OPT_BASE}/bin`;
 /** Where git-shell lands when apt installs Git, before it can be found on the PATH. */
