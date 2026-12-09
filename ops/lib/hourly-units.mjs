@@ -97,7 +97,9 @@ const planEngine = (repoDir, engine) => {
   const notFolders = engine.notFolders.map((name) => `${repoDir}/${name} is not a folder (a link?): install-host copies only real files of the checkout (HRLY-D4)`);
   const notRegular = engine.notRegular.map((path) => `${repoDir}/${path} is not a regular file or folder (a link?): install-host copies only real files of the checkout (HRLY-D4); remove it or replace it with the file`);
   const notLink = engine.link.exists && !engine.link.isSymlink ? [`${ENGINE_LINK} exists and is not a symlink`] : [];
-  const stops = [...notFolders, ...notRegular, ...notLink];
+  // TS-D9: package.json's "type" makes Node load the engine's .ts modules as ES modules, without a warning.
+  const missing = (engine.missing ?? []).map((path) => `${repoDir}/${path} is missing: the engine copy needs it (TS-D9: its "type" for the .ts modules); restore it from git`);
+  const stops = [...notFolders, ...notRegular, ...missing, ...notLink];
   if (stops.length) return { ...emptyPlan(), stops };
   const digest = engineDigest(engine.files);
   const folder = engineFolder(digest);
@@ -114,9 +116,9 @@ const planEngine = (repoDir, engine) => {
  * @param {{hostName: string, root: string}} config
  * @param {string} repoDir the checkout install-host runs from
  * @param {{engine: {files: Array<{path: string, content: string}>, notFolders: string[], link: {exists: boolean,
- *   isSymlink?: boolean, target?: string}, folderExists: boolean, notRegular: string[]}, units: {service: string|null, timer: string|null},
+ *   isSymlink?: boolean, target?: string}, folderExists: boolean, notRegular: string[], missing?: string[]}, units: {service: string|null, timer: string|null},
  *   timer: {enabled: boolean, active: boolean}, vmNetwork: string|null}} facts vmNetwork: the VMs' subnet (HRLY-D10); files: the checkout's engine files; notFolders: `ops` or
- *   `config` when not a real folder; notRegular: entries under them that are neither file nor folder (links); link: /opt/nbs/engine as observed; folderExists: the folder of this digest
+ *   `config` when not a real folder; notRegular: entries under them, or root files (ENGINE_ROOT_FILES), that are neither file nor folder (links); missing: root files absent; link: /opt/nbs/engine as observed; folderExists: the folder of this digest
  */
 export const planHourlyService = (config, repoDir, facts) => {
   const units = combinePlans(planRootTextFile(HOURLY_SERVICE_PATH, hourlyServiceUnit(config, facts.vmNetwork), facts.units.service), planRootTextFile(HOURLY_TIMER_PATH, hourlyTimerUnit(), facts.units.timer));

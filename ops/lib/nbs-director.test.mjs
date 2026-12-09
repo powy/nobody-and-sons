@@ -148,3 +148,9 @@ test("CMD-R12 (review): the clean stop adds the .nbs-* exclude to an older direc
   assert.match(script, /! -L ~\/director\/shop\/\.git/, "never through a linked .git");
   assert.match(script.split("\n")[0], /^trap .*PIPE/);
 });
+
+test("AGC-R9: nbs start reads the director's flags before it makes the session (behaviour: nbs-director-service.integration.mjs)", () => {
+  const { script } = planStartVm(shop, vm({})).actions.find((action) => action.type === "startDirector");
+  const helper = script.indexOf("director-flags.mjs shop");
+  assert.ok(helper >= 0 && script.indexOf("tmux new-session") > helper, script);
+});
