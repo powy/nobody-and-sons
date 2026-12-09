@@ -36,6 +36,7 @@ import { applyPlan, readAccounts } from "./lib/host.mjs";
 import { WRAPPERS } from "./lib/bundle-wrappers.mjs";
 import { runPr } from "./lib/pr-io.mjs";
 import { printable } from "./lib/pr-plan.mjs";
+import { listBranches } from "./lib/pr-merged-io.mjs";
 import { runSync } from "./lib/pr-sync-io.mjs";
 import { takeWords } from "./lib/pr-sync-plan.mjs";
 import { vmName } from "./lib/vm-content.mjs";
@@ -385,13 +386,16 @@ const main = async () => {
 };
 
 // PRM-R1: nbs pr, with ADR-0015's wrapper run through sudo (it asks your password) and factory's uid from passwd.
-const prWork = (config, project, branch, dryRun) => {
+/** ADR-0015: factory's branches.bundle, through the wrapper (sudo asks your password). */
+const bundleAsFactory = (project) => () => {
   const wrapper = Object.keys(WRAPPERS).find((path) => path.endsWith("/nbs-bundle-branches"));
-  const bundle = () => {
-    const words = ["sudo", "-u", FACTORY, wrapper, project];
-    say(`+ ${shellLine(words)}`);
-    return asFactory(words);
-  };
+  const words = ["sudo", "-u", FACTORY, wrapper, project];
+  say(`+ ${shellLine(words)}`);
+  return asFactory(words);
+};
+
+const prWork = (config, project, branch, dryRun) => {
+  const bundle = bundleAsFactory(project);
   const factoryUid = readAccounts().uid(FACTORY);
   if (factoryUid === undefined && !dryRun) {
     console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
@@ -420,8 +424,14 @@ const syncWork = (config, project, dryRun) => {
   }
   say(`nbs pr ${project} --sync${dryRun ? " (dry run: nothing is changed)" : ""}`);
   const result = runSync(config, project, { dryRun, take: () => asFactory(takeWords(project)), factoryGid, say });
-  if (!result.ok) console.error(`Cannot continue: ${result.error}`);
-  return result.ok ? 0 : 1;
+  if (!result.ok) {
+    console.error(`Cannot continue: ${result.error}`);
+    return 1;
+  }
+  // PRM-R3, PRM-D14: main is in; the branches merged or deleted on GitHub, listed (its steps only, in a dry run).
+  const listed = listBranches(config, project, { dryRun, bundle: bundleAsFactory(project), factoryUid: readAccounts().uid(FACTORY), gh: "gh", say });
+  if (!listed.ok) console.error(`main is in, but the branches can't be listed: ${listed.error}`);
+  return listed.ok ? 0 : 1;
 };
 
 process.exitCode = await main();
