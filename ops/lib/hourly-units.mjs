@@ -44,7 +44,7 @@ export const hourlyNowFailure = (words, status, since) => {
 
 /**
  * HRLY-R5: the service, oneshot as factory, limited in time, sandboxed: only the factory's root folder writable (with the split layout,
- * WS-R5: the state folder and each project's logs and mailbox),
+ * LAY-R5: exchange/ alone; the old layout: the root),
  * nothing shared with the host (devices, IPC). HRLY-D10: its network reaches only the VMs' subnet (the copy) and local
  * sockets (libvirt's, for their state); with no VM network known, no network at all. A VM sends what the copy writes:
  * one file is capped by the kernel, memory and processes too, and new files are 640/750.
@@ -92,7 +92,8 @@ export const hourlyServiceUnit = (config, vmNetwork) =>
 
 /**
  * LAY-R5: what the pass may write. With the split layout: exchange/ and nothing else, the same unit whatever the
- * projects (one added later is seen at the next pass), bound into an empty /home (ProtectHome=tmpfs) and an empty
+ * projects (one added later needs no new unit: the pass copies it once `nbs factory update` has installed the engine
+ * with its config, HRLY-D4), bound into an empty /home (ProtectHome=tmpfs) and an empty
  * read-only root, so nothing else of a home, nor the user's own folders, is visible. Never
  * /var/lib/factory itself (authorized_keys). install-host makes exchange/ before the unit (LAY-S2): a missing one fails it.
  */
