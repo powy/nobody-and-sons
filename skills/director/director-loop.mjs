@@ -16,7 +16,8 @@ import { isSameProcess, parseProcStat, sessionRunning } from "./lib/process.mjs"
 import { ALLOWED_STATUSES, lastRateLimitStatus } from "./lib/quota.mjs";
 import { parseRoadmap } from "./lib/roadmap.mjs";
 import { countUnreviewed, fillDecision, mergeFill, roadmapDone } from "./lib/fill.mjs";
-import { reviewDocumentOf, reviewDocumentProblems } from "./lib/review.mjs";
+import { reviewCopyPath, reviewDocumentOf, reviewDocumentProblems } from "./lib/review.mjs";
+import { checksRecord, checksRecordPath, checksRecordText } from "./lib/checks-record.mjs";
 import { claudeFlags, parseSettings } from "./lib/settings.mjs";
 import { checkFailure, endAttempt, judgeAttempt, nextItem, startAttempt } from "./lib/tasks.mjs";
 
@@ -57,6 +58,35 @@ const reviewProblem = (checkout, task) => {
   if (shown.status !== 0) return `can't read ${path} (git): ${shown.err}`;
   const problems = reviewDocumentProblems(shown.out);
   return problems.length ? `no review document: ${path}: ${problems.join(", ")}` : null;
+};
+
+/** A file written whole: a temporary file renamed over it, so the hourly copy never takes half of it (PRM-D19). */
+const writeWhole = (path, data) => {
+  const temporary = `${path}.${process.pid}.tmp`;
+  writeFileSync(temporary, data);
+  renameSync(temporary, path);
+};
+
+/**
+ * REV-R2, R3: after a push, what the host reads in the director's folder: the branch's review document copied to
+ * reviews/<id>.md, and the checks record of the pushed tip. Returns the task's new fields (tip, base). The base is
+ * main: the loop doesn't stack (REV-S3).
+ */
+const recordPush = (paths, task, settings, checkout) => {
+  const tip = mustGit(checkout, "rev-parse", "HEAD").trim();
+  const added = mustGit(checkout, "diff", "--name-only", "--no-renames", "--diff-filter=A", "origin/main...HEAD", "--", "docs/reports/");
+  const document = reviewDocumentOf(added.split("\n").filter(Boolean), task.id);
+  const copy = join(paths.folder, reviewCopyPath(task.id));
+  mkdirSync(dirname(copy), { recursive: true });
+  // Its bytes as the branch holds them (git() trims what it reads).
+  const shown = spawnSync("git", ["show", `${tip}:${document}`], { cwd: checkout, env: GIT_ENV, timeout: FETCH_TIMEOUT_MS, maxBuffer: 16 * 1024 ** 2 });
+  if (shown.status !== 0) throw new Error(`git show ${tip}:${document} in ${checkout}: ${String(shown.stderr).trim()}`);
+  writeWhole(copy, shown.stdout);
+  const record = join(paths.folder, checksRecordPath(task.branch));
+  mkdirSync(dirname(record), { recursive: true });
+  const log = join(paths.sessions, `${task.attempts.at(-1).session}.check.log`);
+  writeWhole(record, checksRecordText(checksRecord({ sha: tip, checkCommand: settings.checkCommand, at: new Date(), log })));
+  return { tip, base: "main" };
 };
 
 /** The project named, or the only folder of ~/director (like director-gate). */
@@ -102,10 +132,10 @@ const commitFolder = (folder, message, paths = ["."], { always = false } = {}) =
   else if (always) mustGit(folder, "commit", "-q", "--allow-empty", "-m", message);
 };
 
-/** DIR-R12: the paths changed from outside: anything but the loop's own (tasks/, status.json) and nbs's files. */
+/** DIR-R12: the paths changed from outside: anything but the loop's own (tasks/, status.json, reviews/, checks/) and nbs's files. */
 const outsideChanges = (folder) => {
   if (git(folder, "rev-parse", "--git-dir").status !== 0) return [];
-  const listed = spawnSync("git", ["status", "--porcelain", "-z", "--untracked-files=all", "--", ".", NOT_NBS, NOT_FILL, ":(exclude)tasks", ":(exclude)status.json"], { cwd: folder, encoding: "utf8", env: GIT_ENV }).stdout ?? "";
+  const listed = spawnSync("git", ["status", "--porcelain", "-z", "--untracked-files=all", "--", ".", NOT_NBS, NOT_FILL, ":(exclude)tasks", ":(exclude)status.json", ":(exclude)reviews", ":(exclude)checks"], { cwd: folder, encoding: "utf8", env: GIT_ENV }).stdout ?? "";
   // -z: "XY path" entries ended by NUL; a rename adds its old path as the next entry (also changed from outside).
   return listed.split("\0").filter(Boolean).map((entry) => (/^[ MADRCU?!]{2} /.test(entry) ? entry.slice(3) : entry));
 };
@@ -230,7 +260,7 @@ const deliver = (paths, task, settings, judged, checkout = paths.checkout) => {
     if (failure !== null) return { result: "failed", reason: failure };
   }
   const push = git(checkout, "push", "-q", "origin", `${task.branch}:${task.branch}`);
-  if (push.status === 0) return judged;
+  if (push.status === 0) return { ...judged, pushed: recordPush(paths, task, settings, checkout) };
   const answer = push.err.split("\n").filter(Boolean).slice(-4).join(" ");
   // A refusal by the mailbox blocks at once (a new session wouldn't change it); a connection failure fails the
   // attempt, which is retried.
@@ -269,7 +299,7 @@ const settleRunning = (paths, task, settings, { now, stopRequested, dryRun, sign
     else removeWorktree(paths.checkout, attempt.checkout);
   }
   if (gone) git(paths.checkout, "worktree", "prune");
-  const ended = endAttempt(task, { now: new Date(), ...result }, settings.maxAttempts);
+  const ended = { ...endAttempt(task, { now: new Date(), ...result }, settings.maxAttempts), ...(result.pushed ?? {}) };
   writeTask(paths.tasks, ended);
   commitFolder(paths.folder, `director: ${task.id} ${result.result}${result.reason ? `: ${result.reason}` : ""}`.slice(0, 200));
   console.log(`${task.id}: attempt ${ended.attempts.length} ${result.result}${result.reason ? `: ${result.reason}` : ""}; task ${ended.state}`);
