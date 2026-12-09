@@ -4,7 +4,7 @@
 // Run: node --test "ops/**/*.integration.mjs"
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { workspacePaths } from "./layout.mjs";
@@ -74,6 +74,120 @@ test("REV-R3: a record as the director's loop writes it brings one report; with 
   assert.doesNotMatch(text, /feat\/unchecked.*claimed ready/);
   assert.match(text, /## Ready \(1\)/);
   assert.equal(prepare(w, { now: "2026-12-08T13:20:00Z" }).nothingNew, true, "one report, not one per run");
+});
+
+/** REV-S2: the loop director's files in the copy: tasks, review documents, suggestions, status. */
+const loopFiles = (w) => {
+  const state = w.paths.state;
+  for (const dir of ["tasks", "reviews"]) mkdirSync(join(state, dir), { recursive: true });
+  const task = (id, fields) => writeFileSync(join(state, "tasks", `${id}.json`), JSON.stringify({ id, branch: `feat/${id}`, attempts: [], ...fields }));
+  const pushed = (at) => [{ startedAt: "2026-12-08T08:00:00Z", endedAt: at, result: "done" }];
+  const review = (id, decisions, time) => writeFileSync(join(state, "reviews", `${id}.md`), `# ${id}\n## What and why\nx\n## Decisions to confirm\n${decisions}\n## How to check\nx\n## Test results\nx\n## Review time\n${time}\n`);
+  task("base", { state: "done", tip: "b".repeat(40), base: "main", attempts: pushed("2026-12-08T10:00:00Z") });
+  review("base", "- Sessions last 8 hours.\n- <b>bold</b> [see](http://evil.example) \u202e", "about 20 minutes");
+  task("stacked", { state: "done", tip: "c".repeat(40), base: "feat/base", attempts: pushed("2026-12-08T09:00:00Z") });
+  review("stacked", "none", "about 5 minutes");
+  task("older", { state: "done", tip: "d".repeat(40), base: "main", attempts: pushed("2026-12-08T07:00:00Z") });
+  review("older", "- never read", "x".repeat(70 * 1024));
+  task("pay", { state: "blocked", question: "Which provider? Recommended: the test one. <script>x</script>" });
+  w.record("feat/base", "b", "pass", "2026-12-08T10:00:00Z");
+  writeFileSync(join(state, "suggestions.md"), "- Dark mode\n- Cache the catalogue\n- [Try](http://evil.example) <u>this</u>\n");
+  writeFileSync(join(state, "status.json"), JSON.stringify({ state: "waiting-for-quota", gate: { go: false, holds: [{ limit: "week", usedPercent: 81, limitPercent: 80, freesAt: "2026-12-09T00:00:00Z" }] } }));
+  mkdirSync(w.paths.logs, { recursive: true });
+  writeFileSync(join(w.paths.logs, "usage.json"), "{}");
+  const copied = new Date("2026-12-08T11:50:00Z");
+  utimesSync(join(w.paths.logs, "usage.json"), copied, copied);
+};
+const lastReport = (w) => readFileSync(join(w.reportsDir, w.project, w.reports().sort().at(-1)), "utf8");
+
+test("REV-R4, R7, R8: by hand, the report lists the loop's pushed branches in review order and what waits for the user; the run says the copy's age", () => {
+  const w = world();
+  loopFiles(w);
+  const run = prepare(w, { onlyNew: false });
+  assert.equal(run.ok, true, run.error);
+  assert.match(run.said.join("\n"), /copy.*30 minutes/);
+  const text = lastReport(w);
+  const waiting = text.slice(text.indexOf("## Waiting for review (3)"));
+  assert.ok(text.includes("## Waiting for review (3)"), text);
+  const order = waiting.split("\n").slice(1, 4);
+  assert.match(order[0], /feat\/older/);
+  assert.match(order[1], /feat\/base: .*reviews\/base\.md.*about 20 minutes.*base main.*claimed ready/);
+  assert.match(order[2], /feat\/stacked: .*reviews\/stacked\.md.*about 5 minutes.*base feat\/base.*no checks record/);
+  // REV-R8: a document over 64 KiB is named, not read.
+  assert.match(order[0], /reviews\/older\.md.*not read: over 64 KiB/);
+  // REV-R8: hostile text in the files read (a decision, a question, a suggestion) shown harmless, still readable.
+  assert.doesNotMatch(text, /<b>|<script>|<u>|\]\(http|\u202e/);
+  assert.match(text, /feat\/base: .*bold.*evil\.example/);
+  assert.match(text, /Try.*evil\.example.*this/);
+  const settle = text.slice(text.indexOf("## To settle"));
+  assert.match(settle, /feat\/pay.*Which provider\?.*answer in roadmap\.md/);
+  assert.match(settle, /feat\/base.*Sessions last 8 hours.*answer in goals\.md/);
+  assert.match(settle, /Dark mode.*answer in roadmap\.md/);
+  assert.match(settle, /week.*81.*answer in settings\.json/);
+  assert.ok(settle.indexOf("Which provider") < settle.indexOf("Sessions last") && settle.indexOf("Sessions last") < settle.indexOf("Dark mode") && settle.indexOf("Dark mode") < settle.indexOf("week"));
+});
+
+test("REV-R7: a suggestion listed in an earlier report is not listed again; a new one is", () => {
+  const w = world();
+  loopFiles(w);
+  assert.equal(prepare(w, { onlyNew: false }).ok, true);
+  writeFileSync(join(w.paths.state, "suggestions.md"), "- Dark mode\n- Cache the catalogue\n- Sign in with a passkey\n");
+  assert.equal(prepare(w, { onlyNew: false, now: "2026-12-08T13:20:00Z" }).ok, true);
+  const settle = lastReport(w).slice(lastReport(w).indexOf("## To settle"));
+  assert.match(settle, /Sign in with a passkey/);
+  assert.doesNotMatch(settle, /Dark mode|Cache the catalogue/);
+  // PRM-D19 still holds with the suggestions remembered: the timer's run finds nothing new.
+  assert.equal(prepare(w, { now: "2026-12-08T14:20:00Z" }).nothingNew, true);
+  // A dry run remembers nothing.
+  const prepared = readFileSync(join(w.reportsDir, w.project, "prepared.json"), "utf8");
+  writeFileSync(join(w.paths.state, "suggestions.md"), "- Dark mode\n- Something else\n");
+  assert.equal(prepare(w, { onlyNew: false, dryRun: true }).ok, true);
+  assert.equal(readFileSync(join(w.reportsDir, w.project, "prepared.json"), "utf8"), prepared);
+});
+
+test("REV-R7, R8: past 20 entries the list is cut, the rest counted and the files named; a suggestion cut is listed by the next report", () => {
+  const w = world();
+  mkdirSync(w.paths.state, { recursive: true });
+  writeFileSync(join(w.paths.state, "suggestions.md"), Array.from({ length: 23 }, (_, i) => `- idea ${String(i).padStart(2, "0")}\n`).join(""));
+  assert.equal(prepare(w, { onlyNew: false }).ok, true);
+  const first = lastReport(w).slice(lastReport(w).indexOf("## To settle"));
+  assert.match(first, /idea 19/);
+  assert.doesNotMatch(first, /idea 20/);
+  assert.match(first, /\+3 more.*suggestions\.md/);
+  assert.equal(prepare(w, { onlyNew: false, now: "2026-12-08T13:20:00Z" }).ok, true);
+  const second = lastReport(w).slice(lastReport(w).indexOf("## To settle"));
+  assert.match(second, /## To settle \(3\)/);
+  assert.match(second, /idea 20/);
+  assert.match(second, /idea 22/);
+});
+
+test("REV-R8: files of the copy that are links, too big, or name another task are not read, and the report says so", () => {
+  const w = world();
+  loopFiles(w);
+  const state = w.paths.state;
+  const outside = join(scratch, `outside-${w.project}`);
+  mkdirSync(outside);
+  writeFileSync(join(outside, "secret.md"), "## Review time\nLEAKED review time\n## Decisions to confirm\n- LEAKED decision\n");
+  writeFileSync(join(outside, "task.json"), JSON.stringify({ id: "linked", branch: "feat/linked", state: "blocked", question: "LEAKED question" }));
+  writeFileSync(join(outside, "suggestions.md"), "- LEAKED suggestion\n");
+  rmSync(join(state, "reviews", "base.md"));
+  symlinkSync(join(outside, "secret.md"), join(state, "reviews", "base.md"));
+  symlinkSync(join(outside, "task.json"), join(state, "tasks", "linked.json"));
+  rmSync(join(state, "suggestions.md"));
+  symlinkSync(join(outside, "suggestions.md"), join(state, "suggestions.md"));
+  // A task file whose id is not its name: its review document is never looked for.
+  writeFileSync(join(state, "tasks", "renamed.json"), JSON.stringify({ id: "base", branch: "feat/renamed", state: "done", tip: "e".repeat(40), base: "main", attempts: [] }));
+  writeFileSync(join(state, "tasks", "huge.json"), JSON.stringify({ id: "huge", branch: "feat/huge", state: "blocked", question: "q".repeat(70 * 1024) }));
+  const run = prepare(w, { onlyNew: false });
+  assert.equal(run.ok, true, run.error);
+  const text = lastReport(w);
+  assert.doesNotMatch(text, /LEAKED/);
+  assert.match(text, /reviews\/base\.md.*not read: a link/);
+  assert.match(text, /tasks\/linked\.json.*not read: a link/);
+  assert.match(text, /suggestions\.md.*not read: a link/);
+  assert.match(text, /tasks\/renamed\.json.*not read/);
+  assert.doesNotMatch(text, /feat\/renamed/);
+  assert.match(text, /tasks\/huge\.json.*not read: over 64 KiB/);
 });
 
 test("PRM-D19: a record changed for the same branch (a new tip, or a fail after a pass) is new again", () => {
