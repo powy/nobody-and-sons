@@ -52,7 +52,7 @@ const facts = (moves = {}) => ({
   },
 });
 
-const moveActions = (plan) => plan.actions.filter((action) => ["renamePath", "copyTree", "checkCopy"].includes(action.type));
+const moveActions = (plan) => plan.actions.filter((action) => ["renamePath", "copyTree", "checkCopy", "fsckCopy"].includes(action.type));
 
 test("WS-R10: the two moves of a project: the bare repo to its mailbox, the archive to exchange/<project>/logs/", () => {
   assert.deepEqual(projectMoves(config, "shop", "/srv/nbs"), [
@@ -76,9 +76,11 @@ test("WS-R10: on one filesystem each move is a rename, after the workspace and w
 
 test("WS-R10, LAY-D10: across filesystems: a copy into root's staging folder (never in factory's exchange/), its check, then the rename into exchange/; the old copy is left and named", () => {
   const plan = planMoveProject(config, "shop", facts({ mailbox: { targetDev: 2 } }));
-  assert.deepEqual(moveActions(plan).slice(0, 3), [
+  // Re-review of LAY-S5a (1): root's check without git; factory's git fsck its own step after it.
+  assert.deepEqual(moveActions(plan).slice(0, 4), [
     { type: "copyTree", from: "/srv/nbs/shop.git", to: `${staging}/shop-mailbox`, sourceWalkFrom: "/srv/nbs" },
-    { type: "checkCopy", from: "/srv/nbs/shop.git", to: `${staging}/shop-mailbox`, git: true, sourceWalkFrom: "/srv/nbs" },
+    { type: "checkCopy", from: "/srv/nbs/shop.git", to: `${staging}/shop-mailbox`, git: false, sourceWalkFrom: "/srv/nbs" },
+    { type: "fsckCopy", path: `${staging}/shop-mailbox` },
     { type: "renamePath", from: `${staging}/shop-mailbox`, to: `${ex}/mailbox.git`, ...fromNew },
   ]);
   assert.match(plan.notes.join("\n"), /\/srv\/nbs\/shop\.git is left .*remove it yourself/);
