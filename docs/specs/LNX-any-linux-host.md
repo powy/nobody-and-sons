@@ -64,8 +64,9 @@ Every host script was read.
 - LNX-R7: **a Fedora test environment.** `ops/lib/fedora-host.testhost.mjs` runs only when asked by name. The variable `NBS_TEST_FEDORA=1` lets it run; without it, it skips. It runs alone: `node --test --test-concurrency=1 ops/lib/fedora-host.testhost.mjs`. The `/etc/nbs/test-host` guard applies.
   - **Before anything:**
     - it checks that no other nested VM runs;
-    - it checks for free space: `/` and the test pool's filesystem need 10 GB, plus 4 GB for the run;
-    - otherwise it stops.
+    - it checks for free space: `/` and the test pool's filesystem need 10 GiB, plus 4 GiB for the run;
+    - it checks for 2.5 GiB of memory available;
+    - otherwise it stops. A lock folder (holding its pid) keeps a second run from destroying the first's VM; a killed run's lock is taken over once its process is gone, and its leftovers are removed before disk and memory are measured.
   - **The VM:**
     - It is defined by test-only code, not `create-vm`, which is Ubuntu-only: a Fedora Cloud image, pinned with its checksum in the test file, in the test pool (`nbs-test`).
     - It has 2 GiB of memory and `--cpu host-passthrough`, with its own seed.
@@ -118,7 +119,7 @@ Every host script was read.
 | ID | What | Requirements | Safe on main | Fedora check | Status |
 |---|---|---|---|---|---|
 | LNX-S1 | The host's facts read and shown in `install-host`'s plan | LNX-R1 | Usable alone: it only reads and reports | none yet | done (`feat/host-facts`) |
-| LNX-S2 | The Fedora test environment; its first check: the facts on Fedora | LNX-R7 (first part) | Usable alone: an opt-in test file | the facts | todo |
+| LNX-S2 | The Fedora test environment; its first check: the facts on Fedora | LNX-R7 (first part) | Usable alone: an opt-in test file | the facts | done (`test/fedora-host`) |
 | LNX-S3 | Packages: the commands completed, `dnf` with Fedora's names, `rpm-ostree` stops with its line | LNX-R2 | Usable alone: Debian hosts get only the added commands | `install-host`'s packages through `dnf` | todo (LNX-D5) |
 | LNX-S4 | The firewall fail-closed with either daemon layout | LNX-R3 | Usable alone: `libvirtd` hosts unchanged | the unit required by `virtqemud` and `virtnetworkd` | todo (LNX-D5) |
 | LNX-S5 | The SSH server: an SSH server in use left alone on every family, and `sshd.service` hosts | LNX-R4, R5 | Usable alone: a host with `10-nbs.conf` is unchanged | `sshd -T`'s values, the unit's drop-in, a connection on the bridge address | todo (LNX-D5) |
