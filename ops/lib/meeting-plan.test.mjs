@@ -52,7 +52,7 @@ test("PRM-R7: the report: claimed ready, unverified; why others aren't; the push
   assert.match(text, /feat\/b.*failed/);
   assert.match(text, /feat\/c.*older tip/);
   assert.match(text, /feat\/e.*no checks record/);
-  assert.match(text, /nbs meeting push shop/);
+  assert.match(text, /nbs review push shop/);
   assert.match(text, /backup/);
   assert.match(text, /need a key/);
   assert.match(text, /copy.*10:05/);

@@ -155,7 +155,7 @@ test("PRM-R6, R7: prepare writes the report from the hourly copy and the staging
   assert.match(text, /feat\/cart.*claimed ready, unverified/);
   assert.match(text, /fix\/menu.*failed/);
   assert.match(text, /feat\/wip.*no checks record/);
-  assert.match(text, new RegExp(`nbs meeting push ${p.project}`));
+  assert.match(text, new RegExp(`nbs review push ${p.project}`));
   assert.match(text, /PRM-D99: a choice/);
   assert.match(text, /WS-S5c: a question/);
 });
