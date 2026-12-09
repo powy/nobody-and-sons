@@ -173,7 +173,7 @@ step("DEV-R7: agent's SSH still works after the host install (DEV-R4 drop-in, DE
 
 step("DEV-R7: add-project adds the test project, its bare repo seeded from this checkout without GitHub", () => {
   assertRan(script("add-project", project.name), "add-project");
-  // DEV-D6: the gate refuses main (pre-receive), so factory fetches it, as add-project does from GitHub.
+  // DEV-D6: the gate refuses main (pre-receive), so factory fetches it from a bundle, as nbs pr --sync's wrapper does.
   // In /tmp itself: factory must reach the bundle. Forced, so a rerun follows the checkout wherever it moved.
   scratch = mkdtempSync("/tmp/nbs-seed-");
   chmodSync(scratch, 0o755);

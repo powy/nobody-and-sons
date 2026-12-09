@@ -132,6 +132,23 @@ export const baseImageDecision = (noBaseImage, dryRun, poolError) => {
   return { run: false, stop: `the libvirt pool could not be read (${poolError ?? "unknown error"}), so it is unknown whether a base image exists, and none is built on a guess. Check that you are in group libvirt (log in again after install-host added you) and that the pool exists and is active (virsh pool-list --all)` };
 };
 
+/**
+ * PRM-D18: whether project init|update goes on to create-vm, from the mailbox's main as the user read it (pure):
+ * factory holds no GitHub credential (ADR-0015), so main comes in only through nbs pr <project> --sync; a VM would
+ * otherwise clone an empty repo. Never a guess: an unreadable mailbox stops a real run; a dry run goes on.
+ * @param {string} project
+ * @param {{workspaces: boolean, hasMain: boolean|null, dryRun: boolean}} facts hasMain null: the mailbox can't be read
+ * @returns {{run: true} | {run: false, stop: string}}
+ */
+export const mainDecision = (project, { workspaces, hasMain, dryRun }) => {
+  if (hasMain === true || dryRun) return { run: true };
+  if (hasMain === null)
+    return { run: false, stop: `the factory's repo of ${project} can't be read (or its packed-refs is over 16 MiB), so it is unknown whether main is in it: log in again if install-host has just added you to group factory, then run this again` };
+  if (!workspaces)
+    return { run: false, stop: `the factory's repo of ${project} has no main, and only nbs pr brings it in, which needs workspaces.root (ADR-0015): move this host to the workspaces first, then run this again` };
+  return { run: false, stop: `the mailbox of ${project} has no main yet (ADR-0015: it comes in through you): clone the project at its checkout if not done, run nbs pr ${project} --sync, then run this again` };
+};
+
 // CMD-R6: GitHub's names, as the config reads them. The repo part is lazy so that a trailing .git is left out.
 const OWNER = GITHUB_OWNER_PATTERN;
 const REPO = `${GITHUB_REPO_PATTERN}?`;
@@ -206,7 +223,8 @@ export const projectFor = (config, target) => {
 
 /**
  * CMD-R6: the steps of nbs project init and update, the same sequence (each script skips what is done).
- * The manual steps (token files, the Claude login) are printed by the scripts themselves.
+ * The manual steps (main through nbs pr --sync, the Claude login) are printed by the scripts themselves; create-vm
+ * waits for main in the mailbox (mainDecision).
  * @param {{name: string}} project
  */
 // HRLY-R10: vm-log-key after create-vm (it copies the VM's pinned host key), before provision-vm (which authorizes it).

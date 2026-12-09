@@ -419,3 +419,7 @@ test("WS-S4 (review): a pool nbs found elsewhere skips the instance folder's che
   const plan = planInstallHost(movedPool, poolFacts({ pool: there, chain: { ...trustedChain(), "/home/me": dirOf("me", "me", 0o750) } }));
   assert.deepEqual(plan.stops, []);
 });
+
+test("PRM-S6, ADR-0015: install-host makes no token folder: factory holds no GitHub credential", () => {
+  assert.equal(hostPaths("/srv/nbs").some((desired) => desired.path.startsWith("/etc/nbs/tokens")), false);
+});

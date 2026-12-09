@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Adds a project declared in config/hosts/<host>.json to this host (spec docs/specs/HOST-host-install.md, HOST-S3):
-// bare repo with its pre-receive hook and remotes, archive folders, then the manual steps left (tokens).
+// bare repo with its pre-receive hook (no remote, no token: ADR-0015), archive folders, then what is left to you
+// (main through nbs pr --sync, the old token folder).
 // Safe to run again: it plans only what is missing or wrong.
 //
 // Usage: node ops/add-project.mjs <project> [--host <name>] [--dry-run]
@@ -11,8 +12,8 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { findProject, hasMainRef, planAddProject, workspaceFolders } from "./lib/add-project-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
-import { applyPlan, isRoot, observePath, readAccounts, readFileText, run } from "./lib/host.mjs";
-import { factoryPaths, oldLayoutNote, projectPaths, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
+import { applyPlan, isRoot, observePath, readAccounts, readFileText, readPlainFile, run } from "./lib/host.mjs";
+import { TOKENS_DIR, factoryPaths, oldLayoutNote, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { parseGitConfigList } from "./lib/system-files.mjs";
 import { readInstanceRecord } from "./lib/instance-record-io.mjs";
@@ -44,10 +45,11 @@ const readGitConfig = (repo) => {
   return parseGitConfigList(run("git", ["config", "--file", `${repo}/config`, "--list"], { capture: true }));
 };
 
+const PACKED_REFS_MAX = 16 * 1024 * 1024;
+
 const observeProject = (config, projectName) => {
   const accounts = readAccounts();
-  const tokens = projectPaths(config.root, projectName);
-  const paths = { ...workspacePaths(config, projectName), projectToken: tokens.projectToken, backupToken: tokens.backupToken };
+  const paths = workspacePaths(config, projectName);
   const pathsToObserve = [
     ...new Set([
       config.root,
@@ -58,8 +60,7 @@ const observeProject = (config, projectName) => {
       `${paths.mailbox}/hooks/pre-receive`,
       paths.logs,
       paths.state,
-      paths.projectToken,
-      paths.backupToken,
+      TOKENS_DIR,
       ...workspaceFolders(config, projectName),
     ]),
   ];
@@ -70,7 +71,8 @@ const observeProject = (config, projectName) => {
     hookSource: readFileSync(new URL("./hooks/pre-receive.mjs", import.meta.url), "utf8"),
     hookContent: readFileText(`${paths.mailbox}/hooks/pre-receive`),
     gitConfig: observed[paths.mailbox].exists ? readGitConfig(paths.mailbox) : new Map(),
-    mainFetched: hasMainRef(observePath(`${paths.mailbox}/refs/heads/main`, accounts).exists === true, readFileText(`${paths.mailbox}/packed-refs`)),
+    // HOST-F4, PRM-S6 review: root follows no link factory could plant, and waits on no FIFO.
+    mainFetched: hasMainRef(observePath(`${paths.mailbox}/refs/heads/main`, accounts).kind === "file", readPlainFile(`${paths.mailbox}/packed-refs`, PACKED_REFS_MAX) ?? null),
     instanceRecord: usesWorkspaces(config) ? readInstanceRecord(accounts) : null,
   };
 };
