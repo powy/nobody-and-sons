@@ -121,6 +121,13 @@ test("LAY-R7 (review of LAY-S1): with layout split, the scripts whose split side
   assert.match(splitNotBuilt(split, "install-host"), /remove layout/, "says how to go back");
 });
 
+test("LAY-R7 (re-review of LAY-S1): each script that waits for a later slice asks splitNotBuilt before acting", () => {
+  for (const script of ["install-host", "add-project", "migrate-workspaces", "move-workspace", "rewrite-gate-keys"]) {
+    const source = readFileSync(fileURLToPath(new URL(`../${script}.mjs`, import.meta.url)), "utf8");
+    assert.ok(source.includes(`splitNotBuilt(loaded.config, "${script}")`), script);
+  }
+});
+
 test("LAY-R7: the layout in use, and the one note while the host has not moved", () => {
   assert.equal(usesWorkspaces(config), false);
   assert.equal(usesWorkspaces(moved), true);
