@@ -6,9 +6,10 @@
 // the forced commands; the hourly timer held until install-host starts it again. Safe to run again: each step plans
 // only what is left, and a move the record lists is done. With --from-pool, the VM files and base images move from that
 // pool into vms/, then libvirt.pool is removed from the host file (LAY-S5b, LAY-Q6, LAY-D12); without, they stay in the
-// pool the host file names.
+// pool the host file names. With --checkout <project>=<path> (repeated), your checkouts move into their
+// workspaces under projects/, their worktrees repaired (LAY-S5c, LAY-Q5, LAY-D17).
 //
-// Usage: node ops/migrate-layout.mjs --from <old root> [--from-pool <pool>] [--host <name>] [--dry-run]
+// Usage: node ops/migrate-layout.mjs --from <old root> [--checkout <project>=<path> …] [--from-pool <pool>] [--host <name>] [--dry-run]
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { hostname } from "node:os";
@@ -28,16 +29,16 @@ import { lockHolder, POOL_LOCK } from "./lib/pool-lock.mjs";
 import { bootId, startTimeOf } from "./lib/proc.mjs";
 import { vmName } from "./lib/vm-content.mjs";
 
-const USAGE = "Usage: node ops/migrate-layout.mjs --from <old root> [--from-pool <pool>] [--host <name>] [--dry-run]";
+const USAGE = "Usage: node ops/migrate-layout.mjs --from <old root> [--checkout <project>=<path> …] [--from-pool <pool>] [--host <name>] [--dry-run]";
 const repoDir = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 const ENV = { PATH: SECURE_PATH, LANG: "C.UTF-8" };
 
 const parseCommandLine = (args) => {
   try {
-    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { from: { type: "string" }, "from-pool": { type: "string" }, host: { type: "string" }, "dry-run": { type: "boolean" }, help: { type: "boolean", short: "h" } } });
+    const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { from: { type: "string" }, checkout: { type: "string", multiple: true }, "from-pool": { type: "string" }, host: { type: "string" }, "dry-run": { type: "boolean" }, help: { type: "boolean", short: "h" } } });
     if (values.help) return { ok: true, help: true };
     if (positionals.length) return { ok: false, error: "no positional argument expected" };
-    return { ok: true, from: values.from, fromPool: values["from-pool"], host: values.host, dryRun: Boolean(values["dry-run"]), help: false };
+    return { ok: true, from: values.from, checkouts: values.checkout ?? [], fromPool: values["from-pool"], host: values.host, dryRun: Boolean(values["dry-run"]), help: false };
   } catch (error) {
     return { ok: false, error: error.message };
   }
@@ -98,7 +99,7 @@ const main = async () => {
     return 1;
   }
   const { config } = loaded;
-  const facts = { from: commandLine.from, ...(commandLine.fromPool !== undefined ? { fromPool: commandLine.fromPool } : {}), oldLayout: observeOldLayout(config, commandLine.from), record: usesWorkspaces(config) ? readRecordText(movedFromRecord(config)) : null, uid: process.getuid(), vmStates: Object.fromEntries(config.projects.map((project) => [project.name, vmState(project.name)])), hourlyActive: hourlyActive(), poolLock: poolLock(commandLine.fromPool ?? config.libvirtPool) };
+  const facts = { from: commandLine.from, checkouts: commandLine.checkouts, ...(commandLine.fromPool !== undefined ? { fromPool: commandLine.fromPool } : {}), oldLayout: observeOldLayout(config, commandLine.from), record: usesWorkspaces(config) ? readRecordText(movedFromRecord(config)) : null, uid: process.getuid(), vmStates: Object.fromEntries(config.projects.map((project) => [project.name, vmState(project.name)])), hourlyActive: hourlyActive(), poolLock: poolLock(commandLine.fromPool ?? config.libvirtPool) };
   const stops = migrationStops(config, facts);
   console.log(`migrate-layout: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`);
   if (stops.length) {
@@ -106,7 +107,7 @@ const main = async () => {
     return 1;
   }
   const active = timerActive();
-  const steps = migrationSteps(config, { repoDir, userNode: process.execPath, factoryNode: existsSync(NODE_BIN) ? NODE_BIN : null, host: commandLine.host, dryRun: commandLine.dryRun, timerActive: active, from: commandLine.from, fromPool: commandLine.fromPool });
+  const steps = migrationSteps(config, { repoDir, userNode: process.execPath, factoryNode: existsSync(NODE_BIN) ? NODE_BIN : null, host: commandLine.host, dryRun: commandLine.dryRun, timerActive: active, from: commandLine.from, fromPool: commandLine.fromPool, checkouts: commandLine.checkouts });
   // A real run always disables the timer (WS-D14): until install-host has run, it is held.
   const held = !commandLine.dryRun;
   if (held) {
@@ -121,7 +122,7 @@ const main = async () => {
   const result = await runSteps(steps, { dryRun: commandLine.dryRun, say: (line) => console.log(line), rerun: shellLine(["node", "ops/migrate-layout.mjs", ...process.argv.slice(2)]) });
   if (!commandLine.dryRun) {
     console.log("");
-    for (const line of migrationReport(config, { ok: result.ok, failed: result.failed, held, from: commandLine.from, fromPool: commandLine.fromPool })) console.log(line);
+    for (const line of migrationReport(config, { ok: result.ok, failed: result.failed, held, from: commandLine.from, fromPool: commandLine.fromPool, checkouts: commandLine.checkouts })) console.log(line);
   }
   return result.ok ? 0 : 1;
 };
