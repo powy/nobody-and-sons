@@ -16,9 +16,10 @@ export const USAGE = [
   "  ui [--port <n>]                          the interface on http://127.8.7.38:<n> (default 8738): every project's state",
   "  pr <project> <branch>...                 branches of the mailbox to GitHub, then their PRs, after one approval (needs workspaces.root)",
   "  pr <project> --sync                      GitHub's main into the checkout, then into the mailbox (after a merge)",
-  "  meeting prepare <project>                the meeting report, from the last hourly copy (pushes nothing)",
-  "  meeting prepare [<project>] --new        the same, for every project (or one), only when a checks record arrived (the hourly timer's run)",
-  "  meeting push <project>                   the backup push and draft PRs on the backup repo for ready branches",
+  "  review prepare <project>                 the review report, from the last hourly copy (pushes nothing)",
+  "  review prepare [<project>] --new         the same, for every project (or one), only when a checks record arrived (the hourly timer's run)",
+  "  review push <project>                    the backup push and draft PRs on the backup repo for ready branches",
+  "  meeting ...                              the old name of review: still works, says so",
   "",
   "Each command runs the scripts in ops/ in order, printing each one; run it again after fixing a stop.",
   "Steps that need root run through sudo. --dry-run runs every step's own --dry-run, as you, and changes nothing.",
@@ -36,11 +37,20 @@ const COMMANDS = {
   // UI-R1: the interface; it changes nothing by itself (its actions have their own dry run, UI-Q6).
   ui: { port: true, noDryRun: true },
   // PRM-R1: a branch of the mailbox to GitHub, then its PR.
-  // PRM-R6: the meeting, by hand: prepare (the report) and push (the user's pushes to the backup repo).
+  // PRM-R6: the review, by hand: prepare (the report) and push (the user's pushes to the backup repo).
   // PRM-D19: --new, the timer's run: every project (or the one named), a report only when a checks record arrived.
-  meeting: { actions: ["prepare", "push"], target: "a project name", onlyNew: "prepare" },
+  // REV-S5: once nbs meeting (OLD_NAMES).
+  review: { actions: ["prepare", "push"], target: "a project name", onlyNew: "prepare" },
   pr: { target: "a project name", branch: "a branch (<type>/<slug>)", branches: true, sync: true },
 };
+
+// REV-S5: the old names that still work, each as the command it became. A host's installed meeting timer still runs
+// nbs meeting prepare --new; the old name says so in one line (oldNameNote) and runs the same.
+const OLD_NAMES = { meeting: "review" };
+
+/** REV-S5: the one line the old name prints before its run, or null for every other command line. */
+export const oldNameNote = (commandLine) =>
+  commandLine?.ok && commandLine.oldName ? `nbs ${commandLine.oldName} is now nbs ${commandLine.command}: it runs the same` : null;
 
 // UI-R1: the port of nbs ui, the default when absent; undefined when not a port number.
 const parsePort = (text) => {
@@ -67,8 +77,10 @@ export const parseCommandLine = (args) => {
   }
   const { values, positionals } = parsed;
   if (values.help) return { ok: true, help: true };
-  const [command, ...afterCommand] = positionals;
-  if (!command) return { ok: false, error: "a command is expected" };
+  const [typed, ...afterCommand] = positionals;
+  if (!typed) return { ok: false, error: "a command is expected" };
+  const oldName = Object.hasOwn(OLD_NAMES, typed) ? typed : undefined;
+  const command = oldName ? OLD_NAMES[typed] : typed;
   const spec = Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : null;
   if (!spec) return { ok: false, error: `unknown command: ${command}` };
   const [action, ...rest] = spec.actions ? afterCommand : [undefined, ...afterCommand];
@@ -81,7 +93,7 @@ export const parseCommandLine = (args) => {
   const extra = spec.branches && !syncing ? [] : afterBranch;
   const named = [command, action].filter(Boolean).join(" ");
   const onlyNew = Boolean(values.new);
-  if (onlyNew && (!spec.onlyNew || spec.onlyNew !== action)) return { ok: false, error: "--new is only for nbs meeting prepare" };
+  if (onlyNew && (!spec.onlyNew || spec.onlyNew !== action)) return { ok: false, error: "--new is only for nbs review prepare" };
   if (spec.target && !target && !onlyNew) return { ok: false, error: `nbs ${named} expects ${spec.target}` };
   if (syncing && extra.length) return { ok: false, error: `nbs pr <project> --sync takes no branch (--sync brings main in)` };
   if (spec.branch && !syncing && !branch) return { ok: false, error: `nbs ${named} expects ${spec.branch} after the project` };
@@ -100,6 +112,7 @@ export const parseCommandLine = (args) => {
     ok: true,
     help: false,
     command,
+    ...(oldName ? { oldName } : {}),
     ...(action ? { action } : {}),
     ...(target ? { target } : {}),
     ...(branch ? { branch } : {}),

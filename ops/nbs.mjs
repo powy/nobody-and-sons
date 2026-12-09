@@ -14,7 +14,7 @@ import { lockPool } from "./lib/image-pool.mjs";
 import { planProjectRemove, recheckResult, runRemoveActions } from "./lib/project-remove-plan.mjs";
 import { applyRemoveAction, observeRemove } from "./lib/project-remove.mjs";
 import { hasMainRef } from "./lib/add-project-plan.mjs";
-import { USAGE, baseImageDecision, declaredProject, mainDecision, factorySteps, parseCommandLine, projectFor, projectSteps, rootRefusal } from "./lib/nbs-plan.mjs";
+import { USAGE, baseImageDecision, declaredProject, mainDecision, factorySteps, oldNameNote, parseCommandLine, projectFor, projectSteps, rootRefusal } from "./lib/nbs-plan.mjs";
 import { runSteps } from "./lib/nbs-run.mjs";
 import { formatCommand, shellLine, stepInvocation } from "./lib/nbs-steps.mjs";
 import { observeBaseImage, observeDomain, observeHost, probeVm, runInVm, shutDownVm, startVm, vmAccess, waitForSsh } from "./lib/nbs-vm.mjs";
@@ -337,6 +337,9 @@ const main = async () => {
     else console.error(`${commandLine.error}\n${USAGE}`);
     return commandLine.ok ? 0 : 2;
   }
+  // REV-S5: the old name runs the same, after one line naming the new one.
+  const note = oldNameNote(commandLine);
+  if (note) console.error(note);
   const refusal = rootRefusal(process.getuid());
   if (refusal) {
     console.error(refusal);
@@ -364,8 +367,8 @@ const main = async () => {
     return commandLine.sync ? syncWork(loaded.config, found.project.name, dryRun) : prWork(loaded.config, found.project.name, commandLine.branches, dryRun);
   }
   // PRM-D19: the timer's run, every declared project.
-  if (commandLine.command === "meeting" && commandLine.onlyNew && !commandLine.target) return meetingNewWork(loaded.config, dryRun);
-  if (commandLine.command === "meeting") {
+  if (commandLine.command === "review" && commandLine.onlyNew && !commandLine.target) return meetingNewWork(loaded.config, dryRun);
+  if (commandLine.command === "review") {
     const found = declaredProject(loaded.config, commandLine.target);
     if (!found.ok) {
       console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
@@ -496,14 +499,14 @@ const removeWork = (config, project, { dryRun, hostName, host }) => {
   return 0;
 };
 
-// PRM-R6, R7: the meeting by hand; its reports under the user's ~/.local/state/nbs/meetings (PRM-Q5).
+// PRM-R6, R7: the review by hand (REV-S5: once nbs meeting); its reports under the user's ~/.local/state/nbs/meetings (PRM-Q5).
 const meetingReportsDir = () => `${process.env.HOME}/.local/state/nbs/meetings`;
 const meetingNow = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
 
 const meetingWork = (config, project, action, dryRun, onlyNew = false) => {
   const reportsDir = meetingReportsDir();
   const now = meetingNow();
-  say(`nbs meeting ${action} ${project}${onlyNew ? " --new" : ""}${dryRun ? " (dry run: nothing is changed)" : ""}`);
+  say(`nbs review ${action} ${project}${onlyNew ? " --new" : ""}${dryRun ? " (dry run: nothing is changed)" : ""}`);
   if (action === "prepare") {
     const result = prepareMeeting(config, project, { dryRun, now, reportsDir, say, onlyNew });
     if (!result.ok) console.error(`Cannot continue: ${result.error}`);
@@ -519,12 +522,12 @@ const meetingWork = (config, project, action, dryRun, onlyNew = false) => {
   return result.ok ? 0 : 1;
 };
 
-// PRM-D19: nbs meeting prepare --new, the timer's run: each declared project in turn, one failing never stopping the
+// PRM-D19: nbs review prepare --new, the timer's run: each declared project in turn, one failing never stopping the
 // others; the exit code says whether any failed.
 const meetingNewWork = (config, dryRun) => {
   const reportsDir = meetingReportsDir();
   const now = meetingNow();
-  say(`nbs meeting prepare --new${dryRun ? " (dry run: nothing is changed)" : ""}`);
+  say(`nbs review prepare --new${dryRun ? " (dry run: nothing is changed)" : ""}`);
   const run = prepareMeetings(config, meetingProjects(config, undefined), { dryRun, now, reportsDir, say, complain: (line) => console.error(line) });
   return run.ok ? 0 : 1;
 };
