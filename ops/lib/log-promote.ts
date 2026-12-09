@@ -41,8 +41,8 @@ export const promotionOf = (archive: Entry, staged: Entry, prefixMatches: boolea
 /** LOGS-R5: the staging folders of a destination's `incoming/`, oldest first; any other name is not a staging folder. */
 export const stagingOrder = (names: readonly string[]): string[] => names.filter((name) => STAMP.test(name)).sort();
 
-/** A pass's stamp (runStamp in plan.mjs): sorts as it reads, oldest first. */
-const STAMP = /^\d{8}T\d{4}Z$/;
+/** A pass's stamp, to the second (runStamp in plan.mjs): sorts as it reads, oldest first. */
+const STAMP = /^\d{8}T\d{6}Z$/;
 
 /** LOGS-R10's counts for one promotion run: files and bytes per outcome, and the entries left staged (printable). */
 export type Counts = {

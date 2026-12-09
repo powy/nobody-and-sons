@@ -21,7 +21,7 @@ let count = 0;
 const destination = (name: string) => {
   const dest = join(scratch, `${String(++count).padStart(2, "0")}-${name}`);
   mkdirSync(dest, { recursive: true });
-  const history = join(dest, "history", "20261209T1500Z");
+  const history = join(dest, "history", "20261209T150000Z");
   mkdirSync(history, { recursive: true });
   return { dest, history };
 };
@@ -45,19 +45,19 @@ const T2 = new Date("2026-12-09T11:00:00Z");
 
 test("LOGS-R1, R5: a new file moves in; the staging folder is removed once empty", () => {
   const { dest, history } = destination("new");
-  put(staged(dest, "20261209T1400Z", "claude/p/s.jsonl"), "one\n", T1);
+  put(staged(dest, "20261209T140000Z", "claude/p/s.jsonl"), "one\n", T1);
   const counts = promoteAll(dest, history);
   assert.equal(read(join(dest, "claude/p/s.jsonl")), "one\n");
   assert.equal(statSync(join(dest, "claude/p/s.jsonl")).mtime.getTime(), T1.getTime());
   assert.equal(counts.new, 1);
   assert.deepEqual(counts.leftStaged, []);
-  assert.equal(existsSync(join(incomingPaths(dest).incoming, "20261209T1400Z")), false, "the empty staging folder is removed");
+  assert.equal(existsSync(join(incomingPaths(dest).incoming, "20261209T140000Z")), false, "the empty staging folder is removed");
   assert.deepEqual(filesUnder(history), []);
 });
 
 test("LOGS-R4: a folder the promotion makes in the archive has mode 750", () => {
   const { dest, history } = destination("modes");
-  put(staged(dest, "20261209T1400Z", "claude/new-folder/s.jsonl"), "x");
+  put(staged(dest, "20261209T140000Z", "claude/new-folder/s.jsonl"), "x");
   promoteAll(dest, history);
   assert.equal(statSync(join(dest, "claude/new-folder")).mode & 0o777, 0o750);
 });
@@ -66,7 +66,7 @@ test("LOGS-R1: an identical file: the archive's bytes and inode unchanged, its t
   const { dest, history } = destination("identical");
   put(join(dest, "claude/s.jsonl"), "same bytes", T1);
   const inode = statSync(join(dest, "claude/s.jsonl")).ino;
-  put(staged(dest, "20261209T1400Z", "claude/s.jsonl"), "same bytes", T2);
+  put(staged(dest, "20261209T140000Z", "claude/s.jsonl"), "same bytes", T2);
   const counts = promoteAll(dest, history);
   const after = statSync(join(dest, "claude/s.jsonl"));
   assert.equal(read(join(dest, "claude/s.jsonl")), "same bytes");
@@ -80,7 +80,7 @@ test("LOGS-R1: an identical file: the archive's bytes and inode unchanged, its t
 test("LOGS-D5: a grown file: the staged copy takes the archive's place, holding its bytes first; nothing in history, nothing set aside left", () => {
   const { dest, history } = destination("grown");
   put(join(dest, "agent-workflow/sessions/t.jsonl"), "line 1\n", T1);
-  put(staged(dest, "20261209T1400Z", "agent-workflow/sessions/t.jsonl"), "line 1\nline 2\n", T2);
+  put(staged(dest, "20261209T140000Z", "agent-workflow/sessions/t.jsonl"), "line 1\nline 2\n", T2);
   const counts = promoteAll(dest, history);
   assert.equal(read(join(dest, "agent-workflow/sessions/t.jsonl")), "line 1\nline 2\n");
   assert.equal(statSync(join(dest, "agent-workflow/sessions/t.jsonl")).mtime.getTime(), T2.getTime());
@@ -95,9 +95,9 @@ test("LOGS-R2: a rewrite (shorter, same length with other bytes, longer with ano
   put(join(dest, "director/progress.md"), "long old text");
   put(join(dest, "director/roadmap.md"), "abcd");
   put(join(dest, "director/status.json"), "{}");
-  put(staged(dest, "20261209T1400Z", "director/progress.md"), "short");
-  put(staged(dest, "20261209T1400Z", "director/roadmap.md"), "abXd");
-  put(staged(dest, "20261209T1400Z", "director/status.json"), "[] and more");
+  put(staged(dest, "20261209T140000Z", "director/progress.md"), "short");
+  put(staged(dest, "20261209T140000Z", "director/roadmap.md"), "abXd");
+  put(staged(dest, "20261209T140000Z", "director/status.json"), "[] and more");
   const counts = promoteAll(dest, history);
   assert.equal(read(join(dest, "director/progress.md")), "short");
   assert.equal(read(join(history, "director/progress.md")), "long old text");
@@ -114,8 +114,8 @@ test("LOGS-R2: an entry that changed type: the old one goes to history, the new 
   const { dest, history } = destination("type-change");
   put(join(dest, "director/git/ORIG"), "a file");
   put(join(dest, "director/git/refs/heads/main"), "abc\n");
-  put(staged(dest, "20261209T1400Z", "director/git/ORIG/inside"), "now a folder");
-  put(staged(dest, "20261209T1400Z", "director/git/refs"), "now a file");
+  put(staged(dest, "20261209T140000Z", "director/git/ORIG/inside"), "now a folder");
+  put(staged(dest, "20261209T140000Z", "director/git/refs"), "now a file");
   promoteAll(dest, history);
   assert.equal(read(join(dest, "director/git/ORIG/inside")), "now a folder");
   assert.equal(read(join(history, "director/git/ORIG")), "a file");
@@ -126,8 +126,8 @@ test("LOGS-R2: an entry that changed type: the old one goes to history, the new 
 test("LOGS-R5, R6: staging folders left by earlier runs are promoted oldest first", () => {
   const { dest, history } = destination("order");
   put(join(dest, "claude/s.jsonl"), "a");
-  put(staged(dest, "20261209T0900Z", "claude/s.jsonl"), "ab");
-  put(staged(dest, "20261209T1400Z", "claude/s.jsonl"), "abcd");
+  put(staged(dest, "20261209T090000Z", "claude/s.jsonl"), "ab");
+  put(staged(dest, "20261209T140000Z", "claude/s.jsonl"), "abcd");
   const counts = promoteAll(dest, history);
   assert.equal(read(join(dest, "claude/s.jsonl")), "abcd");
   assert.equal(counts.grown, 2);
@@ -138,15 +138,15 @@ test("LOGS-R5, R6: staging folders left by earlier runs are promoted oldest firs
 test("LOGS-R13: a leftover's rewrite goes to the current pass's history folder; a second rewrite of the same file stays staged until a later pass", () => {
   const { dest, history } = destination("r13");
   put(join(dest, "director/progress.md"), "v1");
-  put(staged(dest, "20261209T0900Z", "director/progress.md"), "V2");
-  put(staged(dest, "20261209T1400Z", "director/progress.md"), "v3!");
+  put(staged(dest, "20261209T090000Z", "director/progress.md"), "V2");
+  put(staged(dest, "20261209T140000Z", "director/progress.md"), "v3!");
   const first = promoteAll(dest, history);
   assert.equal(read(join(history, "director/progress.md")), "v1", "in the current pass's folder, not the leftover's stamp");
-  assert.equal(existsSync(join(dest, "history", "20261209T0900Z")), false);
+  assert.equal(existsSync(join(dest, "history", "20261209T090000Z")), false);
   assert.equal(read(join(dest, "director/progress.md")), "V2");
-  assert.deepEqual(first.leftStaged, ["20261209T1400Z/director/progress.md"]);
-  assert.equal(read(staged(dest, "20261209T1400Z", "director/progress.md")), "v3!", "never removed unpromoted");
-  const nextHistory = join(dest, "history", "20261209T1600Z");
+  assert.deepEqual(first.leftStaged, ["20261209T140000Z/director/progress.md"]);
+  assert.equal(read(staged(dest, "20261209T140000Z", "director/progress.md")), "v3!", "never removed unpromoted");
+  const nextHistory = join(dest, "history", "20261209T160000Z");
   mkdirSync(nextHistory);
   const second = promoteAll(dest, nextHistory);
   assert.deepEqual(second.leftStaged, []);
@@ -157,27 +157,27 @@ test("LOGS-R13: a leftover's rewrite goes to the current pass's history folder; 
 test("LOGS-R5: an entry that can't be promoted (unreadable) stays staged and named; the rest is promoted; a later run promotes it once the cause is gone", () => {
   const { dest, history } = destination("unreadable");
   put(join(dest, "claude/a.jsonl"), "a");
-  put(staged(dest, "20261209T1400Z", "claude/a.jsonl"), "ab");
-  put(staged(dest, "20261209T1400Z", "claude/b.jsonl"), "b");
-  chmodSync(staged(dest, "20261209T1400Z", "claude/a.jsonl"), 0o000);
+  put(staged(dest, "20261209T140000Z", "claude/a.jsonl"), "ab");
+  put(staged(dest, "20261209T140000Z", "claude/b.jsonl"), "b");
+  chmodSync(staged(dest, "20261209T140000Z", "claude/a.jsonl"), 0o000);
   const counts = promoteAll(dest, history);
-  assert.deepEqual(counts.leftStaged, ["20261209T1400Z/claude/a.jsonl"]);
+  assert.deepEqual(counts.leftStaged, ["20261209T140000Z/claude/a.jsonl"]);
   assert.equal(read(join(dest, "claude/a.jsonl")), "a", "the archive copy unchanged");
   assert.equal(read(join(dest, "claude/b.jsonl")), "b");
-  chmodSync(staged(dest, "20261209T1400Z", "claude/a.jsonl"), 0o640);
+  chmodSync(staged(dest, "20261209T140000Z", "claude/a.jsonl"), 0o640);
   const later = promoteAll(dest, history);
   assert.deepEqual(later.leftStaged, []);
   assert.equal(read(join(dest, "claude/a.jsonl")), "ab");
-  assert.equal(existsSync(join(incomingPaths(dest).incoming, "20261209T1400Z")), false);
+  assert.equal(existsSync(join(incomingPaths(dest).incoming, "20261209T140000Z")), false);
 });
 
 test("LOGS-R5: a rewrite whose history path is taken stays staged, the archive copy untouched", () => {
   const { dest, history } = destination("history-taken");
   put(join(dest, "director/progress.md"), "old");
   put(join(history, "director/progress.md"), "already there");
-  put(staged(dest, "20261209T1400Z", "director/progress.md"), "new!");
+  put(staged(dest, "20261209T140000Z", "director/progress.md"), "new!");
   const counts = promoteAll(dest, history);
-  assert.deepEqual(counts.leftStaged, ["20261209T1400Z/director/progress.md"]);
+  assert.deepEqual(counts.leftStaged, ["20261209T140000Z/director/progress.md"]);
   assert.equal(read(join(dest, "director/progress.md")), "old");
   assert.equal(read(join(history, "director/progress.md")), "already there");
 });
@@ -186,11 +186,11 @@ test("LOGS-R7: a link and a FIFO planted in staging are never followed or moved 
   const { dest, history } = destination("hostile-staged");
   const outside = join(scratch, "outside-staged.txt");
   put(outside, "outside");
-  mkdirSync(join(incomingPaths(dest).incoming, "20261209T1400Z", "claude"), { recursive: true });
-  symlinkSync(outside, staged(dest, "20261209T1400Z", "claude/l\x1bnk"));
-  assert.equal(spawnSync("mkfifo", [staged(dest, "20261209T1400Z", "claude/fifo")]).status, 0);
+  mkdirSync(join(incomingPaths(dest).incoming, "20261209T140000Z", "claude"), { recursive: true });
+  symlinkSync(outside, staged(dest, "20261209T140000Z", "claude/l\x1bnk"));
+  assert.equal(spawnSync("mkfifo", [staged(dest, "20261209T140000Z", "claude/fifo")]).status, 0);
   const counts = promoteAll(dest, history);
-  assert.deepEqual([...counts.leftStaged].sort(), ["20261209T1400Z/claude/fifo", "20261209T1400Z/claude/l?nk"]);
+  assert.deepEqual([...counts.leftStaged].sort(), ["20261209T140000Z/claude/fifo", "20261209T140000Z/claude/l?nk"]);
   assert.equal(existsSync(join(dest, "claude", "l\x1bnk")), false);
   assert.equal(existsSync(join(dest, "claude", "fifo")), false);
   assert.equal(read(outside), "outside");
@@ -205,10 +205,10 @@ test("LOGS-R7: an archive file or folder that is a link is never written through
   mkdirSync(join(dest, "claude"), { recursive: true });
   symlinkSync(outsideFile, join(dest, "claude/s.jsonl"));
   symlinkSync(outsideDir, join(dest, "director"));
-  put(staged(dest, "20261209T1400Z", "claude/s.jsonl"), "keep and more");
-  put(staged(dest, "20261209T1400Z", "director/progress.md"), "x");
+  put(staged(dest, "20261209T140000Z", "claude/s.jsonl"), "keep and more");
+  put(staged(dest, "20261209T140000Z", "director/progress.md"), "x");
   const counts = promoteAll(dest, history);
-  assert.deepEqual([...counts.leftStaged].sort(), ["20261209T1400Z/claude/s.jsonl", "20261209T1400Z/director"]);
+  assert.deepEqual([...counts.leftStaged].sort(), ["20261209T140000Z/claude/s.jsonl", "20261209T140000Z/director"]);
   assert.equal(read(outsideFile), "keep");
   assert.deepEqual(readdirSync(outsideDir), []);
   assert.ok(lstatSync(join(dest, "claude/s.jsonl")).isSymbolicLink(), "the link itself left as it was");
@@ -217,7 +217,7 @@ test("LOGS-R7: an archive file or folder that is a link is never written through
 test("LOGS-D5, R6: a copy set aside by an interrupted replacement is put back when its place is empty, then the staged copy promoted", () => {
   const { dest, history } = destination("recover-restore");
   put(join(incomingPaths(dest).replaced, "claude/s.jsonl"), "abc", T1);
-  put(staged(dest, "20261209T1400Z", "claude/s.jsonl"), "abcdef", T2);
+  put(staged(dest, "20261209T140000Z", "claude/s.jsonl"), "abcdef", T2);
   const counts = promoteAll(dest, history);
   assert.equal(read(join(dest, "claude/s.jsonl")), "abcdef");
   assert.equal(counts.grown, 1);
@@ -243,18 +243,18 @@ test("LOGS-D5, R5: a kept set-aside copy is never overwritten: a later growth of
   const { dest, history } = destination("replaced-taken");
   put(join(dest, "claude/odd.jsonl"), "xyz123");
   put(join(incomingPaths(dest).replaced, "claude/odd.jsonl"), "abc");
-  put(staged(dest, "20261209T1400Z", "claude/odd.jsonl"), "xyz123456");
+  put(staged(dest, "20261209T140000Z", "claude/odd.jsonl"), "xyz123456");
   const counts = promoteAll(dest, history);
   assert.equal(read(join(incomingPaths(dest).replaced, "claude/odd.jsonl")), "abc");
   assert.equal(read(join(dest, "claude/odd.jsonl")), "xyz123");
-  assert.equal(read(staged(dest, "20261209T1400Z", "claude/odd.jsonl")), "xyz123456");
-  assert.deepEqual([...counts.leftStaged].sort(), [".replaced/claude/odd.jsonl", "20261209T1400Z/claude/odd.jsonl"]);
+  assert.equal(read(staged(dest, "20261209T140000Z", "claude/odd.jsonl")), "xyz123456");
+  assert.deepEqual([...counts.leftStaged].sort(), [".replaced/claude/odd.jsonl", "20261209T140000Z/claude/odd.jsonl"]);
 });
 
 test("LOGS-R6: a stop between the history move and the new copy's move: the staged copy moves in, history unchanged", () => {
   const { dest, history } = destination("stop-after-history");
   put(join(history, "director/progress.md"), "old");
-  put(staged(dest, "20261209T1400Z", "director/progress.md"), "new");
+  put(staged(dest, "20261209T140000Z", "director/progress.md"), "new");
   const counts = promoteAll(dest, history);
   assert.equal(read(join(dest, "director/progress.md")), "new");
   assert.equal(read(join(history, "director/progress.md")), "old");
@@ -276,10 +276,10 @@ test("LOGS-D5, R7: a set-aside copy whose place holds a link is kept and named, 
 
 test("LOGS-R4: the pass's staging folder is made exclusively", () => {
   const { dest } = destination("staging-folder");
-  const path = makeStagingFolder(dest, "20261209T1400Z");
-  assert.equal(path, join(incomingPaths(dest).incoming, "20261209T1400Z"));
+  const path = makeStagingFolder(dest, "20261209T140000Z");
+  assert.equal(path, join(incomingPaths(dest).incoming, "20261209T140000Z"));
   assert.ok(statSync(path).isDirectory());
-  assert.throws(() => makeStagingFolder(dest, "20261209T1400Z"), /EEXIST|exists/);
+  assert.throws(() => makeStagingFolder(dest, "20261209T140000Z"), /EEXIST|exists/);
 });
 
 test("LOGS-R8: a destination's lock: a second taker is told who holds it, never waits; released, it can be taken again; a stale lock is replaced", () => {
@@ -298,11 +298,11 @@ test("LOGS-R8: a destination's lock: a second taker is told who holds it, never 
 
 test("LOGS-R7, VM-D16 (review): a name with a newline or a tab stays on one line, in the counts and in what is said", () => {
   const { dest, history } = destination("newline-name");
-  mkdirSync(join(incomingPaths(dest).incoming, "20261209T1400Z", "claude"), { recursive: true });
-  assert.equal(spawnSync("mkfifo", [staged(dest, "20261209T1400Z", "claude/a\nfake journal line: promoted\tok")]).status, 0);
+  mkdirSync(join(incomingPaths(dest).incoming, "20261209T140000Z", "claude"), { recursive: true });
+  assert.equal(spawnSync("mkfifo", [staged(dest, "20261209T140000Z", "claude/a\nfake journal line: promoted\tok")]).status, 0);
   const said: string[] = [];
   const counts = promoteAll(dest, history, (line) => said.push(line));
-  assert.deepEqual(counts.leftStaged, ["20261209T1400Z/claude/a?fake journal line: promoted?ok"]);
+  assert.deepEqual(counts.leftStaged, ["20261209T140000Z/claude/a?fake journal line: promoted?ok"]);
   assert.equal(said.length, 1);
   assert.doesNotMatch(said[0], /[\n\t]/);
 });
@@ -311,15 +311,15 @@ test("LOGS-R5 (review): an entry left staged is said with its reason; one stamp 
   const { dest, history } = destination("reasons");
   put(join(dest, "director/progress.md"), "old");
   put(join(history, "director/progress.md"), "taken");
-  put(staged(dest, "20261209T1400Z", "director/progress.md"), "new!");
-  put(join(incomingPaths(dest).incoming, "20261209T0800Z"), "a file where a staging folder would be");
-  put(staged(dest, "20261209T1500Z", "claude/s.jsonl"), "s");
+  put(staged(dest, "20261209T140000Z", "director/progress.md"), "new!");
+  put(join(incomingPaths(dest).incoming, "20261209T080000Z"), "a file where a staging folder would be");
+  put(staged(dest, "20261209T150000Z", "claude/s.jsonl"), "s");
   const said: string[] = [];
   const counts = promoteAll(dest, history, (line) => said.push(line));
-  assert.deepEqual([...counts.leftStaged].sort(), ["20261209T0800Z", "20261209T1400Z/director/progress.md"]);
+  assert.deepEqual([...counts.leftStaged].sort(), ["20261209T080000Z", "20261209T140000Z/director/progress.md"]);
   assert.equal(read(join(dest, "claude/s.jsonl")), "s", "the later stamp still promoted");
   assert.ok(said.some((line) => /director\/progress\.md: .*history path is taken/.test(line)), said.join("\n"));
-  assert.ok(said.some((line) => /20261209T0800Z: .*not a folder/.test(line)), said.join("\n"));
+  assert.ok(said.some((line) => /20261209T080000Z: .*not a folder/.test(line)), said.join("\n"));
 });
 
 test("LOGS-R8 (review): the lock held by another process: this one is told who holds it, never waits", () => {
