@@ -83,6 +83,7 @@ Loop: a service relaunches the director headless every few minutes; each turn st
 - A project lives on one host. Configuration per host, in the instance repo ([ADR-0006](adr/0006-instance-repo.md)).
 - On reboot, systemd units restart on their own; VMs don't, the user starts the one they work on ([ADR-0009](adr/0009-vms-started-by-hand.md)). Once a VM is started, its director service restarts on its own.
 - Automatic security updates on the host and in the VMs; reboots when no feature is running; project package updates are tasks on their own branch, reviewed like features.
+- Every folder and file the factory uses, on the host and in a VM, with its owner and its reason: [layout.md](layout.md).
 
 ## Archive and backup
 
