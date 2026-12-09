@@ -7,7 +7,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { movedFromRecord } from "./layout.mjs";
@@ -180,7 +180,8 @@ test("LAY-R8, LAY-S5c (review B3): the copy's check rejects a copy missing what 
   await assert.rejects(applyCheckoutAction({ type: "checkCopy", from: checkout, to: copy, git: true }), /notes\.txt: missing in the copy/);
 });
 
-test("LAY-R8 (a worktree it would break), LAY-S5c: a missing worktree, or one whose .git file can't be rewritten, stops before any change", async () => {
+// Review of LAY-S5c (minor): root can write anything: the unwritable case is the user's only.
+test("LAY-R8 (a worktree it would break), LAY-S5c: a missing worktree, or one whose .git file can't be rewritten, stops before any change", { skip: process.getuid?.() === 0 && "as root, every file is writable" }, async () => {
   const base = join(scratch, "broken");
   const { checkout, beside } = checkoutWithWorktrees(base);
   const { config } = newRoot(base);
@@ -195,4 +196,54 @@ test("LAY-R8 (a worktree it would break), LAY-S5c: a missing worktree, or one wh
   assert.match(missing.stops.join("\n"), /of shop is missing: the move can't repair it/);
   assert.deepEqual(missing.actions, []);
   assert.equal(existsSync(checkout), true, "nothing moved");
+});
+
+test("LAY-R8, LAY-S5c (review of LAY-S5c, B1): a checkout given through a linked parent folder stops before any change, naming its real path (git records real paths)", async () => {
+  const base = join(scratch, "linked");
+  mkdirSync(join(base, "real"), { recursive: true });
+  checkoutWithWorktrees(join(base, "real"));
+  symlinkSync(join(base, "real"), join(base, "link"));
+  const { config } = newRoot(base);
+  const stopped = plan(config, join(base, "link", "src", "shop"));
+  assert.match(stopped.stops.join("\n"), new RegExp(`is reached through a link: give the real path: ${join(base, "real", "src", "shop")}`));
+  assert.deepEqual(stopped.actions, []);
+});
+
+test("LAY-R8, LAY-S5c (review of LAY-S5c, S1): git's own variables inherited from the caller (GIT_DIR, GIT_WORK_TREE, GIT_INDEX_FILE…, as in a git hook) never reach the move's git: the move is right, the other repository untouched", async () => {
+  const base = join(scratch, "env");
+  const { checkout, beside } = checkoutWithWorktrees(base);
+  const { config, target } = newRoot(base);
+  const other = join(base, "other");
+  mkdirSync(other);
+  git(other, "init", "-q", "-b", "main");
+  const otherConfig = readFileSync(join(other, ".git", "config"), "utf8");
+  const saved = { GIT_DIR: process.env.GIT_DIR, GIT_WORK_TREE: process.env.GIT_WORK_TREE, GIT_INDEX_FILE: process.env.GIT_INDEX_FILE, GIT_CONFIG_PARAMETERS: process.env.GIT_CONFIG_PARAMETERS };
+  Object.assign(process.env, { GIT_DIR: join(other, ".git"), GIT_WORK_TREE: other, GIT_INDEX_FILE: join(other, ".git", "index"), GIT_CONFIG_PARAMETERS: "'core.worktree=/nowhere'" });
+  try {
+    const first = plan(config, checkout);
+    assert.deepEqual(first.stops, []);
+    await apply(first.actions);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+  assertMoved(target, beside);
+  assert.equal(readFileSync(join(other, ".git", "config"), "utf8"), otherConfig);
+  assert.equal(existsSync(join(other, ".git", "worktrees")), false);
+});
+
+test("LAY-R8, LAY-S5c (review of LAY-S5c, S2): reading the worktrees' state never rewrites an index (git status without its optional lock): the old copy stays as it was", async () => {
+  const base = join(scratch, "locks");
+  const { checkout, inside } = checkoutWithWorktrees(base);
+  const { config } = newRoot(base);
+  // A tracked file's time changed, its content not: a plain git status refreshes the index and writes it.
+  const later = new Date(Date.now() + 60_000);
+  utimesSync(join(inside, "README.md"), later, later);
+  utimesSync(join(checkout, ".gitignore"), later, later);
+  const indexes = [join(checkout, ".git", "index"), join(checkout, ".git", "worktrees", "try", "index")];
+  const before = indexes.map((path) => readFileSync(path));
+  observeCheckouts(config, "/srv/nbs", { shop: checkout });
+  assert.deepEqual(indexes.map((path) => readFileSync(path)), before);
 });

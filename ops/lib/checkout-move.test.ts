@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkoutArgStops, parseCheckoutArgs, planCheckoutMoves } from "./checkout-move.ts";
+import { checkoutArgStops, checkoutOfLink, configPathsUnder, parseCheckoutArgs, planCheckoutMoves, worktreeOfRecord } from "./checkout-move.ts";
 
 // LAY-R8, LAY-Q5 (by: user), LAY-S5c: the user's checkouts into projects/<project>-ws/<project>/, then `git worktree
 // repair` so their worktrees still find them. Run as the user (the checkouts are the user's, never root's). The old
@@ -173,4 +173,67 @@ test("LAY-R8, LAY-S5c (arbiter, round 2): a nested worktree counts as relinked o
   // The .git file names the target, the record still the old place: relinked again.
   assert.deepEqual(types(recorded(nestedAt({ points: target, backlink: `${old}/.worktrees/try` }))), ["relinkWorktrees"]);
   assert.deepEqual(recorded(nestedAt({ points: target, backlink: `${target}/.worktrees/try` })).actions, [], "both name the target: done");
+});
+
+test("LAY-R8, LAY-S5c (review of LAY-S5c, B1): an old checkout reached through a link (git records real paths: a nested worktree would not be seen as nested) stops, naming the real path", () => {
+  const plan = planCheckoutMoves(config, facts(before({ source: { ...mainSource(), real: "/data/me/src/shop" }, worktrees: [outside, nested] })));
+  assert.match(plan.stops.join("\n"), /\/home\/me\/src\/shop is reached through a link: give the real path: \/data\/me\/src\/shop/);
+  assert.deepEqual(plan.actions, []);
+  assert.deepEqual(planCheckoutMoves(config, facts(before({ source: { ...mainSource(), real: old } }))).stops, [], "its own real path: no stop");
+});
+
+test("LAY-R8, LAY-S5c (review of LAY-S5c, B2): a worktree's links read as absolute or relative (git >= 2.48, worktree.useRelativePaths): the record resolved against its own folder, the .git file against the worktree's; an empty record is no path", () => {
+  const records = `${old}/.git/worktrees`;
+  assert.equal(worktreeOfRecord(`${records}/try`, `${old}/.worktrees/try/.git\n`), `${old}/.worktrees/try`);
+  assert.equal(worktreeOfRecord(`${records}/try`, "../../../.worktrees/try/.git\n"), `${old}/.worktrees/try`);
+  assert.equal(worktreeOfRecord(`${records}/fix-cart`, "../../../../worktrees/fix-cart/.git"), "/home/me/src/worktrees/fix-cart");
+  assert.equal(worktreeOfRecord(`${records}/try`, "\n"), null);
+  assert.equal(checkoutOfLink("/home/me/src/worktrees/fix-cart", "fix-cart", `gitdir: ${old}/.git/worktrees/fix-cart\n`), old);
+  assert.equal(checkoutOfLink("/home/me/src/worktrees/fix-cart", "fix-cart", "gitdir: ../../shop/.git/worktrees/fix-cart\n"), old);
+  assert.equal(checkoutOfLink(`${old}/.worktrees/try`, "try", "gitdir: ../../.git/worktrees/try"), old);
+  assert.equal(checkoutOfLink(`${old}/.worktrees/try`, "try", "gitdir: /elsewhere/.git/modules/try"), null, "not a worktree link of that id");
+  assert.equal(checkoutOfLink(`${old}/.worktrees/try`, "try", ""), null);
+});
+
+test("LAY-R8, LAY-S5c (review of LAY-S5c, minor): a worktree whose record (.git/worktrees/<id>/gitdir) is empty stops: git can't find it, the repair would leave it", () => {
+  const plan = planCheckoutMoves(config, facts(before({ worktrees: [outside, { id: "lost", path: null, emptyRecord: true, exists: false, writable: false, dirty: "unknown", points: null }] })));
+  assert.match(plan.stops.join("\n"), /worktree lost of shop: its record \.git\/worktrees\/lost\/gitdir is empty/);
+  assert.deepEqual(plan.actions, []);
+});
+
+test("LAY-R8, LAY-S5c (review of LAY-S5c, minor): a submodule's checkout, or one whose repository is kept elsewhere (--separate-git-dir), is named as such and stops", () => {
+  const stops = (git: string) => planCheckoutMoves(config, facts(before({ source: { ...mainSource(), git } }))).stops.join("\n");
+  assert.match(stops("submodule"), /\/home\/me\/src\/shop is a submodule's checkout/);
+  assert.match(stops("separate"), /\/home\/me\/src\/shop keeps its repository elsewhere \(--separate-git-dir\)/);
+});
+
+test("LAY-R8, LAY-S5c (review of LAY-S5c, S3): for the user's own move, a folder it can't read says to fix its owner or remove it, never to run with sudo; a copy across filesystems stops on entries not the user's (cp -a can't keep their owner), a rename doesn't", () => {
+  const unread = planCheckoutMoves(config, facts(before({ source: { unreadable: true } }))).stops.join("\n");
+  assert.match(unread, /\/home\/me\/src\/shop can't be read by you: fix its owner \(sudo chown -R .*\/home\/me\/src\/shop\) or remove it/);
+  assert.doesNotMatch(unread, /run with sudo/);
+  const foreign = { ...mainSource(2), foreign: `${old}/build/root-owned.log` };
+  const copy = planCheckoutMoves(config, facts(before({ source: foreign, stagingDev: 1 })));
+  assert.match(copy.stops.join("\n"), /\/home\/me\/src\/shop\/build\/root-owned\.log is not yours: a copy made by you can't keep its owner/);
+  assert.deepEqual(copy.actions, []);
+  const rename = planCheckoutMoves(config, facts(before({ source: { ...foreign, dev: 1 } })));
+  assert.deepEqual(rename.stops, [], "a rename keeps every owner");
+});
+
+test("LAY-R8, LAY-S5c (review of LAY-S5c, S4): two --checkout values that are the same folder, or one inside the other, stop", () => {
+  const stopped = (args: string[]) => checkoutArgStops(config, args).join("\n");
+  assert.match(stopped(["shop=/home/me/src/shop", "blog=/home/me/src/shop"]), /--checkout blog=\/home\/me\/src\/shop overlaps --checkout shop=\/home\/me\/src\/shop/);
+  assert.match(stopped(["shop=/home/me/src", "blog=/home/me/src/blog"]), /--checkout blog=\/home\/me\/src\/blog overlaps --checkout shop=\/home\/me\/src/);
+  assert.match(stopped(["blog=/home/me/src/blog", "shop=/home/me/src"]), /overlaps/);
+  assert.deepEqual(checkoutArgStops(config, ["shop=/home/me/src/shop", "blog=/home/me/src/shop-blog"]), [], "a shared prefix is not a folder inside another");
+});
+
+test("LAY-R8, LAY-S5c (review of LAY-S5c, minor): the config naming the old place: values under it, and keys naming it (includeIf.gitdir:<old>/), from .git/config and config.worktree", () => {
+  const listing = [`core.hookspath=${old}/tools/hooks`, "user.name=me", `includeif.gitdir:${old}/.path=/home/me/.gitconfig-work`, `core.sshcommand=ssh -i ${old}-key`].join("\n");
+  assert.deepEqual(configPathsUnder(listing, old, "config"), [
+    { key: "core.hookspath", value: `${old}/tools/hooks`, file: "config" },
+    { key: `includeif.gitdir:${old}/.path`, value: "/home/me/.gitconfig-work", file: "config" },
+  ]);
+  const plan = planCheckoutMoves(config, facts(before({ configPaths: [{ key: `includeif.gitdir:${old}/.path`, value: "/home/me/.gitconfig-work", file: "config" }, { key: "core.hookspath", value: `${old}/hooks`, file: "config.worktree" }] })));
+  assert.match(notes(plan), /includeif\.gitdir:\/home\/me\/src\/shop\/\.path names the old place in its key: rename it once moved/);
+  assert.match(notes(plan), /core\.hookspath names \/home\/me\/src\/shop\/hooks, under the old place: change it \(git config --worktree core\.hookspath …\)/);
 });
