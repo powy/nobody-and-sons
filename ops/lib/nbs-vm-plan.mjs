@@ -438,6 +438,14 @@ const pushBranchesScript = (project, branches) =>
  * @param {{name: string}} project
  * @param {{director: boolean, branches?: string[], unreadableBranches?: number, branch?: string, clean?: boolean, repo?: boolean}} vm
  */
+/** CMD-F32, LOGS-D6: what nbs stop could not bring back to the host, for its closing lines. */
+export const stopLeftBehind = (state, name) => [
+  ...(state.notPushed.length ? [`not pushed to the host (they stay in ${name}): ${state.notPushed.join(", ")}`] : []),
+  ...(state.logsIncomplete
+    ? [`logs not fully copied (${state.logsIncomplete}): they stay on ${name}'s disk; after the next start, the hourly pass copies them (or now: sudo systemctl start nbs-hourly.service)`]
+    : []),
+];
+
 export const planStopVm = (project, vm) => {
   const name = vmName(project.name);
   const { push, kept } = branchesToPush(vm.branches ?? []);

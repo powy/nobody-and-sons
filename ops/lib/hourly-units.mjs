@@ -10,6 +10,17 @@ export const HOURLY_TIMER = "nbs-hourly.timer";
 export const HOURLY_SERVICE = "nbs-hourly.service";
 
 /**
+ * LOGS-D6: a copy on demand (nbs stop, nbs project remove) is the hourly pass, started now and waited for (Type=oneshot).
+ * `activeState` is `systemctl is-active`'s answer: while a pass runs ("activating"), or when that is unknown (no
+ * answer), a start would only join it, and it may have copied the project before now: a second start follows.
+ */
+export const hourlyNowCommands = (activeState) => {
+  const start = ["sudo", "systemctl", "start", HOURLY_SERVICE];
+  const state = String(activeState).trim();
+  return state === "activating" || state === "" ? [start, start] : [start];
+};
+
+/**
  * HRLY-R5: the service, oneshot as factory, limited in time, sandboxed: only the factory's root folder writable (with workspaces.root,
  * WS-R5: the state folder and each project's logs and mailbox),
  * nothing shared with the host (devices, IPC). HRLY-D10: its network reaches only the VMs' subnet (the copy) and local

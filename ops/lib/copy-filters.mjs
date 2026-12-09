@@ -1,5 +1,5 @@
 // VM-Q8 (by: user, 2026-12-08): the receiving side's rsync rules of both copies of a VM's folders (the hourly copy,
-// HRLY-R6, and pull-vm-logs, VM-D9). A root in the VM can write any file there, and git run on the host's copy would
+// HRLY-R6, VM-D9). A root in the VM can write any file there, and git run on the host's copy would
 // obey a VM-written `.git/config` (core.pager, core.fsmonitor…) as the user. The host's rsync checks the sender's
 // list against these rules itself (never --trust-sender), so a hostile sender can't skip them.
 

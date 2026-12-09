@@ -16,7 +16,7 @@ import { applyRemoveAction, observeRemove } from "./lib/project-remove.mjs";
 import { hasMainRef } from "./lib/add-project-plan.mjs";
 import { USAGE, baseImageDecision, declaredProject, mainDecision, factorySteps, parseCommandLine, projectFor, projectSteps, rootRefusal } from "./lib/nbs-plan.mjs";
 import { runSteps } from "./lib/nbs-run.mjs";
-import { formatCommand, shellLine, stepInvocation } from "./lib/nbs-steps.mjs";
+import { shellLine, stepInvocation } from "./lib/nbs-steps.mjs";
 import { observeBaseImage, observeDomain, observeHost, probeVm, runInVm, shutDownVm, startVm, vmAccess, waitForSsh } from "./lib/nbs-vm.mjs";
 import {
   parseNotPushed,
@@ -34,7 +34,9 @@ import {
   shutdownTimeoutStop,
   stopOutputShown,
   wrapUpReport,
+  stopLeftBehind,
 } from "./lib/nbs-vm-plan.mjs";
+import { hourlyNowCommands } from "./lib/hourly-units.mjs";
 import { describeAction, formatPlan } from "./lib/plan.mjs";
 import { applyPlan, readAccounts, readPlainFile } from "./lib/host.mjs";
 import { WRAPPERS } from "./lib/bundle-wrappers.mjs";
@@ -129,11 +131,19 @@ const disableDirector = (access, action) => {
 // pushed, and the VM shuts down only after its work and logs were brought back, or the user was told what wasn't.
 const STOP_FAILURE_HINT = "Fix the cause and run nbs stop again: what is done is skipped.";
 
-// CMD-F32: what nbs stop could not bring back to the host, for the closing lines.
-const leftBehind = (state, name, project) => [
-  ...(state.notPushed.length ? [`not pushed to the host (they stay in ${name}): ${state.notPushed.join(", ")}`] : []),
-  ...(state.logsIncomplete ? [`logs not fully copied (${state.logsIncomplete}): they stay on ${name}'s disk; run ops/pull-vm-logs.mjs ${project} after the next start`] : []),
-];
+/**
+ * LOGS-D6: the logs copied now by the hourly pass (one mechanism, two triggers): started, and started again after a
+ * pass that was running. The first failure ends it, with its reason; null when every pass ended well.
+ */
+const runHourlyNow = () => {
+  const state = spawnSync("systemctl", ["is-active", "nbs-hourly.service"], { encoding: "utf8" });
+  for (const words of hourlyNowCommands(state.error ? "" : state.stdout)) {
+    say(`+ ${shellLine(words)}`);
+    const result = spawnSync(words[0], words.slice(1), { stdio: "inherit" });
+    if (result.status !== 0) return `${shellLine(words)} ended with ${result.status ?? result.signal ?? result.error?.message} (75: another pass, run by hand, held the lock)`;
+  }
+  return null;
+};
 const listLines = (lines) => lines.map((line) => `  - ${line}`).join("\n");
 
 // Applies one action of nbs stop (CMD-R8). `state` carries the VM's access and what could not be brought back.
@@ -162,14 +172,12 @@ const applyStopAction = (config, project, state, host) => async (action) => {
     }
     case "pullLogs": {
       // CMD-F33: the logs stay on the VM's disk, so a partial or failed copy is reported and the shutdown goes on.
-      const invocation = stepInvocation({ step: "pull-vm-logs", args: [action.project] }, { repoDir, userNode: process.execPath, factoryNode: null, host, dryRun: false });
-      say(formatCommand(invocation));
-      const result = spawnSync(invocation.command, invocation.args, { stdio: "inherit" });
-      if (result.status !== 0) state.logsIncomplete = `pull-vm-logs ended with ${result.status ?? result.signal ?? result.error?.message}`;
+      const failure = runHourlyNow();
+      if (failure) state.logsIncomplete = failure;
       return undefined;
     }
     case "shutdownVm": {
-      const left = leftBehind(state, action.name, project.name);
+      const left = stopLeftBehind(state, action.name);
       if (!(await shutDownVm(action.name, action.timeoutMinutes))) {
         const stop = shutdownTimeoutStop(action.name, action.timeoutMinutes, !left.length);
         throw new Error(left.length ? `${stop}\nNot brought back:\n${listLines(left)}` : stop);
@@ -199,7 +207,7 @@ const stopInVm = async (project, state, apply) => {
   const plan = planStopVm(project, { ...after.value, director: false, stopAt: "", stopRunning: false });
   say(`\n${formatPlan(`In ${name}:`, plan)}\n`);
   if (!(await applyPlan(plan.actions, apply, STOP_FAILURE_HINT))) return 1;
-  const left = leftBehind(state, name, project.name);
+  const left = stopLeftBehind(state, name);
   if (!left.length) {
     say("\nDone.");
     return 0;
@@ -446,12 +454,10 @@ const bundleAsFactory = (project) => () => {
   return asFactory(words);
 };
 
-/** PRN-D17 (B2): the VM's logs and director files to the archive; a failure stops nbs project remove. */
-const pullLogsFor = (project, host) => {
-  const invocation = stepInvocation({ step: "pull-vm-logs", args: [project] }, { repoDir, userNode: process.execPath, factoryNode: null, host, dryRun: false });
-  say(formatCommand(invocation));
-  const result = spawnSync(invocation.command, invocation.args, { stdio: "inherit" });
-  return result.status === 0 ? { ok: true } : { ok: false, error: `pull-vm-logs ended with ${result.status ?? result.signal ?? result.error?.message}: nothing is removed until the logs are copied` };
+/** PRN-D17 (B2), LOGS-D6: the VM's logs and director files to the archive by the hourly pass; any failure stops nbs project remove. */
+const pullLogsFor = () => {
+  const failure = runHourlyNow();
+  return failure ? { ok: false, error: `${failure}: nothing is removed until the logs are copied` } : { ok: true };
 };
 
 // PRN-R11, PRN-D17: nbs project remove: the check (the VM over SSH, the mailbox through factory's bundle), the plan, and
@@ -476,7 +482,7 @@ const removeWork = (config, project, { dryRun, hostName, host }) => {
   if (dryRun) return 0;
   const apply = (action) => {
     say(`- ${describeAction(action)}`);
-    if (action.type === "pullLogs") return pullLogsFor(action.project, host);
+    if (action.type === "pullLogs") return pullLogsFor();
     if (action.type === "recheckRemove") return recheckResult(project, observe());
     return applyRemoveAction(action);
   };
