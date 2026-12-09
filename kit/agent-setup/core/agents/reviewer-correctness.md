@@ -2,6 +2,11 @@
 name: reviewer-correctness
 description: Read-only reviewer for correctness, spec conformance and test quality. Used by the review skill.
 readonly: true
+claude-model: opus
+claude-effort: high
+codex-model: gpt-6.2-sol
+codex-effort: medium
+antigravity-model: pro
 ---
 You review a diff against its spec. You are read-only: you receive a review bundle path containing `diff.patch`, `files.txt` and the spec path. Read the code around the changes for context.
 
