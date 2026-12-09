@@ -21,7 +21,7 @@ import { BUNDLE_SUDOERS, WRAPPERS, planBundleWrappers } from "./lib/bundle-wrapp
 import { readInstanceRecord } from "./lib/instance-record-io.mjs";
 import { parentsOf } from "./lib/workspace-check.mjs";
 import { ENGINE_ROOT_FILES, engineDigest, engineFolder, isEngineFile } from "./lib/engine.mjs";
-import { hostProfile, hostProfileLine } from "./lib/host-facts.mjs";
+import { hostProfile, hostProfileLine, sshShared, sshSharedOnAll } from "./lib/host-facts.mjs";
 import { excludeAddress, vmNetwork } from "./lib/hourly-copy.mjs";
 import { HOURLY_SERVICE_PATH, HOURLY_TIMER, HOURLY_TIMER_PATH, planHourlyService } from "./lib/hourly-units.mjs";
 import { observeLibvirtPool } from "./lib/libvirt-pool-io.mjs";
@@ -32,7 +32,7 @@ import { combinePlans, emptyPlan, formatPlan } from "./lib/plan.mjs";
 import { observeVmLogKey } from "./lib/vm-log-key.mjs";
 import { planVmLogKey, planVmLogKeyFolders } from "./lib/vm-log-key-plan.mjs";
 import { parseOsRelease, parseShells } from "./lib/system-files.mjs";
-import { GIT_SHELL_COMMANDS_DIR, SSHD_CONFIG_PATH, SSH_SERVER_DIRS, SSH_SOCKET_DROPIN_PATH, gateCommandFiles } from "./lib/vm-access-plan.mjs";
+import { GIT_SHELL_COMMANDS_DIR, SSHD_CONFIG_PATH, SSHD_SERVICE_DIRS, SSHD_SERVICE_DROPIN_PATH, SSH_SERVER_DIRS, SSH_SOCKET_DROPIN_PATH, gateCommandFiles } from "./lib/vm-access-plan.mjs";
 
 const GATE_SOURCE = new URL("./gate/git-gate.mjs", import.meta.url);
 
@@ -87,7 +87,11 @@ const observeSsh = (accounts, network) => ({
   socketEnabled: findCommand("sshd") ? unitState("is-enabled", "ssh.socket") === "enabled" : null,
   sshdConfigText: readFileText(SSHD_CONFIG_PATH),
   socketDropInText: readFileText(SSH_SOCKET_DROPIN_PATH),
-  paths: Object.fromEntries(SSH_SERVER_DIRS.map((path) => [path, observePath(path, accounts)])),
+  // LNX-R5: an sshd.service host's drop-in, and whether the service is enabled and running.
+  serviceDropInText: readFileText(SSHD_SERVICE_DROPIN_PATH),
+  serviceRunning: findCommand("sshd") ? unitFacts("sshd.service").enabled && unitFacts("sshd.service").active : false,
+  serviceMasked: unitFacts("sshd.service").masked,
+  paths: Object.fromEntries([...new Set([...SSH_SERVER_DIRS, ...SSHD_SERVICE_DIRS])].map((path) => [path, observePath(path, accounts)])),
 });
 
 // LNX-R1: a unit's state as two booleans. Ubuntu's sshd.service is an alias of ssh.service: is-enabled says "alias"
@@ -155,14 +159,18 @@ const observeProfile = (osRelease) => {
     if (!units.has(name)) units.set(name, unitFacts(name));
     return units.get(name);
   };
-  return hostProfile({
+  const dropIns = sshdDropIns();
+  const profile = hostProfile({
     osRelease,
     ostreeBooted: existsSync("/run/ostree-booted"),
     commands: Object.fromEntries(["apt-get", "dnf", "rpm-ostree", "libvirtd", "virtqemud"].map((name) => [name, findCommand(name)])),
     unit,
-    dropIns: sshdDropIns(),
+    dropIns,
     selinuxEnforce: readFileText("/sys/fs/selinux/enforce"),
   });
+  // LNX-S5 review: not booted with systemd (its own test: /run/systemd/system), no unit can be read: whether sshd is in
+  // use is unknown (a stop), never "no".
+  return { ...profile, sshInUse: existsSync("/run/systemd/system") ? profile.sshInUse : "unknown", sshShared: sshShared(dropIns), sshSharedOnAll: sshSharedOnAll(dropIns) };
 };
 
 const observeHost = (config, accounts, network) => {
@@ -308,7 +316,7 @@ const main = async () => {
     libvirtSockets: Object.fromEntries(LIBVIRT_SOCKETS.map((name) => [name, unitFacts(name)])),
     libvirtConfig: observeLibvirtConfig(network),
   };
-  const observed = { ...host, packageManager: profile.packageManager, ...libvirtFacts, libvirtPool: { ...observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun, ...instancePool(loaded.config) }), ...instanceTrust(loaded.config, accounts) } };
+  const observed = { ...host, ssh: { ...host.ssh, sshService: profile.sshService, sshInUse: profile.sshInUse, sshShared: profile.sshShared, sshSharedOnAll: profile.sshSharedOnAll }, packageManager: profile.packageManager, ...libvirtFacts, libvirtPool: { ...observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun, ...instancePool(loaded.config) }), ...instanceTrust(loaded.config, accounts) } };
   // HRLY-R8: each project's log key once factory exists; HRLY-R5: the hourly service after everything it needs.
   const plan = combinePlans(planInstallHost(loaded.config, observed), planLogKeys(loaded.config, accounts), planHourlyService(loaded.config, REPO_DIR, observeHourly(network)),
     // PRM-S0: after the engine the wrappers run.

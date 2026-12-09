@@ -3,6 +3,8 @@ import assert from "node:assert/strict";
 import {
   GIT_SHELL_COMMANDS_DIR,
   SSHD_CONFIG_PATH,
+  SSHD_SERVICE_DROPIN,
+  SSHD_SERVICE_DROPIN_PATH,
   SSH_SOCKET_DROPIN,
   SSH_SOCKET_DROPIN_PATH,
   authorizedKeyLine,
@@ -195,4 +197,207 @@ test("WS-R7, WS-S3a: a mailbox path the gate would refuse (a folder starting wit
   const plan = planAuthorizeVm({ ...moved, workspacesRoot: "/home/me/.nbs" }, authorizeFacts);
   assert.deepEqual(plan.actions, []);
   assert.ok(plan.stops.some((stop) => stop.includes("/home/me/.nbs/shop-ws/development-buffer.git")));
+});
+
+// LNX-S5 (LNX-R4, LNX-R5, LNX-D3, LNX-D4): an SSH server in use is never taken over; sshd.service hosts.
+const ADDRESS = "192.168.122.1";
+const rootDirAt = { exists: true, kind: "dir", owner: "root", group: "root", mode: 0o755 };
+const fedoraSsh = (extra = {}) => ({
+  hostAddress: ADDRESS,
+  debianFamily: false,
+  packageManager: "dnf",
+  sshService: "sshd.service",
+  sshInUse: false,
+  sshdInstalled: true,
+  socketEnabled: false, // what observeSsh reads on Fedora: no ssh.socket there
+  serviceRunning: true,
+  sshdConfigText: null,
+  serviceDropInText: null,
+  socketDropInText: null,
+  paths: {},
+  ...extra,
+});
+const fedoraConfigured = () =>
+  fedoraSsh({ sshdConfigText: sshdConfig(ADDRESS), serviceDropInText: SSHD_SERVICE_DROPIN, paths: { "/etc/ssh/sshd_config.d": rootDirAt, "/etc/systemd/system/sshd.service.d": rootDirAt } });
+
+test("LNX-R4: an SSH server in use stops the plan on every family, before anything, and says how to share it on purpose", () => {
+  for (const facts of [
+    { hostAddress: ADDRESS, sshService: "ssh.socket", sshInUse: true, sshdInstalled: true, sshdConfigText: null, socketDropInText: null, paths: {} },
+    fedoraSsh({ sshInUse: true }),
+    fedoraSsh({ sshInUse: true, hostAddress: null }),
+  ]) {
+    const plan = planSshServer(facts);
+    assert.deepEqual(plan.actions, []);
+    const stops = plan.stops.join("\n");
+    assert.match(stops, new RegExp(`an SSH server is in use on this host \\(${facts.sshService}\\)`));
+    assert.match(stops, /won't take it over \(LNX-R4\)/);
+    assert.match(stops, /AllowUsers and ListenAddress/, "sharing on purpose, explained");
+    assert.match(stops, /would write \/etc\/ssh\/sshd_config\.d\/10-nbs\.conf \(ListenAddress on libvirt.s bridge, AllowUsers factory\) and restart sshd/, "what would change");
+  }
+});
+
+test("LNX-R4: when it can't be told whether the SSH server is in use, the plan stops and asks for a run as root", () => {
+  const plan = planSshServer(fedoraSsh({ sshInUse: "unknown" }));
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops.join("\n"), /can't tell whether the SSH server is in use.*run install-host as root/);
+});
+
+test("LNX-R4: a server not in use (the factory's own, or shared on purpose) or never observed is planned as before", () => {
+  assert.deepEqual(planSshServer(fedoraConfigured()), { stops: [], actions: [], notes: [] });
+  const debian = { hostAddress: ADDRESS, sshdInstalled: true, sshdConfigText: sshdConfig(ADDRESS), socketDropInText: SSH_SOCKET_DROPIN, paths: { "/etc/ssh/sshd_config.d": rootDirAt, "/etc/systemd/system/ssh.socket.d": rootDirAt } };
+  assert.deepEqual(planSshServer({ ...debian, sshService: "ssh.socket", sshInUse: false }), { stops: [], actions: [], notes: [] });
+});
+
+test("LNX-R5, LNX-D3: sshd.service's drop-in orders it after libvirt's network daemon and keeps restarting it", () => {
+  assert.equal(SSHD_SERVICE_DROPIN_PATH, "/etc/systemd/system/sshd.service.d/10-nbs.conf");
+  const sections = SSHD_SERVICE_DROPIN.split(/^(?=\[)/m).filter((part) => part.startsWith("["));
+  const unit = sections.find((part) => part.startsWith("[Unit]"));
+  const service = sections.find((part) => part.startsWith("[Service]"));
+  assert.match(unit, /^After=libvirtd\.service virtnetworkd\.service$/m);
+  assert.match(unit, /^StartLimitIntervalSec=0$/m);
+  assert.match(service, /^Restart=on-failure$/m);
+  assert.match(service, /^RestartSec=5$/m);
+});
+
+test("LNX-R5: an sshd.service host gets the factory's config and the service drop-in, checked, then sshd.service enabled and restarted", () => {
+  const plan = planSshServer(fedoraSsh());
+  assert.deepEqual(plan.stops, []);
+  const byPath = (path) => plan.actions.find((action) => action.path === path);
+  assert.ok(byPath("/etc/ssh/sshd_config.d"), "the sshd_config.d folder");
+  assert.ok(byPath("/etc/systemd/system/sshd.service.d"), "the drop-in's folder");
+  assert.equal(byPath(SSHD_CONFIG_PATH).content, sshdConfig(ADDRESS));
+  assert.equal(byPath(SSHD_SERVICE_DROPIN_PATH).content, SSHD_SERVICE_DROPIN);
+  assert.equal(byPath("/etc/systemd/system/ssh.socket.d"), undefined, "no socket drop-in where there is no socket");
+  assert.equal(byPath(SSH_SOCKET_DROPIN_PATH), undefined);
+  assert.deepEqual(types(plan).slice(-3), ["checkSshdConfig", "daemonReload", "restartService"]);
+  const restart = plan.actions.at(-1);
+  assert.deepEqual(restart, { type: "restartService", unit: "sshd.service" });
+  assert.equal(describeAction(restart), "apply the new SSH settings: systemctl enable sshd.service, then systemctl restart sshd.service");
+});
+
+test("LNX-R5: a configured sshd.service host plans nothing; stopped or disabled, it is enabled and restarted", () => {
+  assert.deepEqual(types(planSshServer({ ...fedoraConfigured(), serviceRunning: false })), ["checkSshdConfig", "daemonReload", "restartService"]);
+  assert.deepEqual(types(planSshServer({ ...fedoraConfigured(), serviceDropInText: "[Service]\nRestart=no\n" })), ["replaceFile", "checkSshdConfig", "daemonReload", "restartService"]);
+});
+
+test("LNX-R2, LNX-R5: with dnf, a missing openssh-server is installed after the config is written, before the check", () => {
+  const plan = planSshServer(fedoraSsh({ sshdInstalled: false, sshService: "none", serviceRunning: false }));
+  const install = plan.actions.findIndex((action) => action.type === "installPackages");
+  assert.deepEqual(plan.actions[install], { type: "installPackages", manager: "dnf", packages: ["openssh-server"] });
+  assert.ok(install > plan.actions.findIndex((action) => action.path === SSHD_CONFIG_PATH), "sshd never starts open");
+  assert.ok(install < types(plan).indexOf("checkSshdConfig"));
+  const other = planSshServer(fedoraSsh({ sshdInstalled: false, sshService: "none", packageManager: null }));
+  assert.match(other.stops.join("\n"), /openssh-server/);
+});
+
+test("LNX-R5: outside the Debian family, sshd started by sshd.socket stops the plan (set up by hand)", () => {
+  const plan = planSshServer(fedoraSsh({ sshService: "sshd.socket" }));
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops.join("\n"), /sshd\.socket.*set the VMs' SSH server up by hand/);
+});
+
+// Added after the risk review (new tests; the approved ones are unchanged).
+import { sharedSshdConfig, sshdReadsFactory } from "./vm-access-plan.mjs";
+
+const LOGIN_LINES = /^(AuthenticationMethods|PasswordAuthentication|KbdInteractiveAuthentication|PermitRootLogin)\b/m;
+
+test("LNX-S5 review: sshd.service shared on purpose gets only the factory's address and user; its login settings stay the host's", () => {
+  const plan = planSshServer(fedoraSsh({ sshShared: true }));
+  const file = plan.actions.find((action) => action.path === SSHD_CONFIG_PATH);
+  assert.equal(file.content, sharedSshdConfig(ADDRESS));
+  assert.match(file.content, new RegExp(`^ListenAddress ${ADDRESS.replaceAll(".", "\\.")}$`, "m"));
+  assert.match(file.content, /^AllowUsers factory$/m);
+  assert.doesNotMatch(file.content, LOGIN_LINES);
+  assert.match(sshdConfig(ADDRESS), LOGIN_LINES, "not shared: VM-R6's file, unchanged");
+  assert.equal(planSshServer(fedoraSsh()).actions.find((action) => action.path === SSHD_CONFIG_PATH).content, sshdConfig(ADDRESS));
+});
+
+test("LNX-S5 review: ssh.socket shared on purpose with no factory file yet stops; a host already set up is unchanged", () => {
+  const debian = { hostAddress: ADDRESS, sshService: "ssh.socket", sshInUse: false, sshShared: true, sshdInstalled: true, socketEnabled: true, sshdConfigText: null, socketDropInText: null, paths: {} };
+  const plan = planSshServer(debian);
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops.join("\n"), /shared on purpose.*ssh\.socket.*set the VMs' SSH server up by hand/);
+  const setUp = { ...debian, sshdConfigText: sshdConfig(ADDRESS), socketDropInText: SSH_SOCKET_DROPIN, paths: { "/etc/ssh/sshd_config.d": rootDirAt, "/etc/systemd/system/ssh.socket.d": rootDirAt } };
+  assert.deepEqual(planSshServer(setUp), { stops: [], actions: [], notes: [] });
+});
+
+test("LNX-S5 review: the in-use stop advises sharing only for sshd.service, with every account and 0.0.0.0", () => {
+  const service = planSshServer(fedoraSsh({ sshInUse: true })).stops.join("\n");
+  assert.match(service, /numbered below 10/);
+  assert.match(service, /every account that logs in today/);
+  assert.match(service, /ListenAddress 0\.0\.0\.0 \(it reaches libvirt's bridge too, also at boot/, "specific addresses lose the bridge at boot on sshd.service");
+  const socket = planSshServer(fedoraSsh({ sshInUse: true, sshService: "ssh.socket" })).stops.join("\n");
+  assert.match(socket, /isn't set up by install-host: set the VMs' SSH server up by hand/);
+  const sshdSocket = planSshServer(fedoraSsh({ sshInUse: true, sshService: "sshd.socket" })).stops.join("\n");
+  assert.doesNotMatch(sshdSocket, /numbered below 10/, "sshd.socket would stop again after sharing: never advised");
+});
+
+test("LNX-S5 review: a masked sshd.service stops with the fix", () => {
+  const plan = planSshServer(fedoraSsh({ serviceMasked: true, serviceRunning: false }));
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops.join("\n"), /sshd\.service is masked: unmask it/);
+});
+
+test("LNX-S5 review: on sshd.service the check makes missing host keys and needs sshd -T to read the factory's file", () => {
+  const check = planSshServer(fedoraSsh()).actions.find((action) => action.type === "checkSshdConfig");
+  assert.deepEqual(check, { type: "checkSshdConfig", makeHostKeys: true, expect: { listenAddress: ADDRESS, user: "factory" } });
+  assert.equal(
+    describeAction(check),
+    `make sshd's missing host keys (ssh-keygen -A), check the SSH server's whole config before applying it (sshd -t), and that sshd reads ListenAddress ${ADDRESS} and AllowUsers factory (sshd -T)`,
+  );
+  const reads = `port 22\nlistenaddress 10.0.0.5:22\nlistenaddress ${ADDRESS}:22\nallowusers nbstest\nallowusers factory\n`;
+  assert.deepEqual(sshdReadsFactory(reads, check.expect), []);
+  assert.deepEqual(sshdReadsFactory("port 22\nlistenaddress 10.0.0.5:22\n", check.expect), [`ListenAddress ${ADDRESS} on port 22 (the VMs push there)`, "AllowUsers factory"]);
+  assert.deepEqual(sshdReadsFactory("listenaddress 192.168.122.10:22\nallowusers factoryx\n", check.expect), [`ListenAddress ${ADDRESS} on port 22 (the VMs push there)`, "AllowUsers factory"]);
+});
+
+test("LNX-S5 review: sshd.service's retries slow down while the bridge isn't there", () => {
+  assert.match(SSHD_SERVICE_DROPIN, /^RestartSteps=\d+$/m);
+  assert.match(SSHD_SERVICE_DROPIN, /^RestartMaxDelaySec=5min$/m);
+});
+
+test("LNX-S5 Fedora run: sshd -T's keywords are read in any case (Fedora 45 prints them as written)", () => {
+  const fedora45 = `Port 22\nListenAddress ${ADDRESS}:22\nAllowUsers nbstest\nAllowUsers factory\nAuthenticationMethods any\n`;
+  assert.deepEqual(sshdReadsFactory(fedora45, { listenAddress: ADDRESS, user: "factory" }), []);
+  assert.deepEqual(sshdReadsFactory("Port 22\nAllowUsers nbstest\n", { listenAddress: ADDRESS, user: "factory" }), [`ListenAddress ${ADDRESS} on port 22 (the VMs push there)`, "AllowUsers factory"]);
+});
+
+test("LNX-S5 gate follow-up: sshd -T's keyword in any case, its value exactly (sshd's user names are case-sensitive)", () => {
+  const expect = { listenAddress: ADDRESS, user: "factory" };
+  assert.deepEqual(sshdReadsFactory(`ListenAddress ${ADDRESS}:22\nAllowUsers FACTORY\n`, expect), ["AllowUsers factory"]);
+  assert.deepEqual(sshdReadsFactory(`listenaddress ${ADDRESS}:22\nallowusers factory\n`, expect), []);
+  assert.deepEqual(sshdReadsFactory(`ListenAddress ${ADDRESS}0:22\nAllowUsers factory\n`, expect), [`ListenAddress ${ADDRESS} on port 22 (the VMs push there)`]);
+});
+
+test("LNX-S5 Fedora run: a stricter folder of the distribution (sshd_config.d at 700) is kept, never loosened", () => {
+  const strict = { exists: true, kind: "dir", owner: "root", group: "root", mode: 0o700 };
+  const plan = planSshServer({ ...fedoraConfigured(), paths: { "/etc/ssh/sshd_config.d": strict, "/etc/systemd/system/sshd.service.d": rootDirAt } });
+  assert.deepEqual(plan, { stops: [], actions: [], notes: [] });
+  const loose = planSshServer({ ...fedoraConfigured(), paths: { "/etc/ssh/sshd_config.d": { ...strict, mode: 0o777 }, "/etc/systemd/system/sshd.service.d": rootDirAt } });
+  assert.ok(loose.actions.some((action) => action.path === "/etc/ssh/sshd_config.d"), "writable by others: fixed");
+  const notRoot = planSshServer({ ...fedoraConfigured(), paths: { "/etc/ssh/sshd_config.d": { ...strict, owner: "nobody" }, "/etc/systemd/system/sshd.service.d": rootDirAt } });
+  assert.ok(notRoot.actions.some((action) => action.path === "/etc/ssh/sshd_config.d"), "not root's: fixed");
+});
+
+test("LNX-S5 Fedora run: sshd.service shared on 0.0.0.0 gets no address of the factory's (it would be bound first and lose 0.0.0.0)", () => {
+  const plan = planSshServer(fedoraSsh({ sshShared: true, sshSharedOnAll: true }));
+  const file = plan.actions.find((action) => action.path === SSHD_CONFIG_PATH);
+  assert.equal(file.content, sharedSshdConfig(ADDRESS, { onAll: true }));
+  assert.doesNotMatch(file.content, /^ListenAddress/m);
+  assert.match(file.content, /^AllowUsers factory$/m);
+  assert.deepEqual(plan.actions.find((action) => action.type === "checkSshdConfig").expect, { listenAddress: "0.0.0.0", user: "factory" });
+  const specific = planSshServer(fedoraSsh({ sshShared: true, sshSharedOnAll: false }));
+  assert.match(specific.actions.find((action) => action.path === SSHD_CONFIG_PATH).content, new RegExp(`^ListenAddress ${ADDRESS.replaceAll(".", "\\.")}$`, "m"));
+  assert.equal(specific.actions.find((action) => action.type === "checkSshdConfig").expect.listenAddress, ADDRESS);
+});
+
+test("LNX-S5 Fedora run: the check before sshd restarts refuses 0.0.0.0 beside another address on its port, and needs port 22", () => {
+  const onAll = { listenAddress: "0.0.0.0", user: "factory" };
+  assert.deepEqual(sshdReadsFactory("ListenAddress 0.0.0.0:22\nAllowUsers factory\n", onAll), []);
+  const clash = sshdReadsFactory(`ListenAddress 0.0.0.0:22\nListenAddress ${ADDRESS}:22\nAllowUsers factory\n`, onAll);
+  assert.equal(clash.length, 1);
+  assert.match(clash[0], new RegExp(`^ListenAddress ${ADDRESS.replaceAll(".", "\\.")}:22 beside 0\\.0\\.0\\.0 on the same port`));
+  assert.deepEqual(sshdReadsFactory("ListenAddress 0.0.0.0:2222\nAllowUsers factory\n", onAll), ["ListenAddress 0.0.0.0 on port 22 (the VMs push there)"]);
+  assert.deepEqual(sshdReadsFactory(`ListenAddress 0.0.0.0:2222\nListenAddress ${ADDRESS}:22\nAllowUsers factory\n`, { listenAddress: ADDRESS, user: "factory" }), [], "other ports don't clash");
+  assert.deepEqual(sshdReadsFactory(`ListenAddress ${ADDRESS}:2222\nAllowUsers factory\n`, { listenAddress: ADDRESS, user: "factory" }), [`ListenAddress ${ADDRESS} on port 22 (the VMs push there)`]);
 });

@@ -637,3 +637,14 @@ test("LNX-S4b Fedora run: a missing network is read from all of virsh's message,
   assert.equal(networkLookupState("error: failed to connect to the hypervisor\nerror: Failed to connect socket to '/var/run/libvirt/virtnetworkd-sock': No such file or directory"), "unknown");
   assert.equal(networkLookupState(undefined), "unknown");
 });
+
+// LNX-S5: install-host hands planSshServer the package manager, so a dnf host installs openssh-server.
+test("LNX-S5: on a dnf host, install-host plans openssh-server through dnf", () => {
+  const ssh = { hostAddress: "192.168.122.1", sshService: "none", sshInUse: false, sshdInstalled: false, serviceRunning: false, sshdConfigText: null, serviceDropInText: null, socketDropInText: null, paths: {} };
+  const plan = planInstallHost(config, fedoraHost({ ssh }));
+  assert.deepEqual(
+    plan.actions.filter((action) => action.type === "installPackages" && action.packages.includes("openssh-server")),
+    [{ type: "installPackages", manager: "dnf", packages: ["openssh-server"] }],
+  );
+  assert.ok(plan.actions.some((action) => action.type === "restartService"));
+});

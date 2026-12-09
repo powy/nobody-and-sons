@@ -155,7 +155,11 @@ export const describeAction = (action) => {
     case "restartUnit":
       return `load the rules now, in one transaction: systemctl reload-or-restart ${action.unit}`;
     case "checkSshdConfig":
-      return "check the SSH server's whole config before applying it: sshd -t";
+      return action.expect
+        ? `make sshd's missing host keys (ssh-keygen -A), check the SSH server's whole config before applying it (sshd -t), and that sshd reads ListenAddress ${action.expect.listenAddress} and AllowUsers ${action.expect.user} (sshd -T)`
+        : "check the SSH server's whole config before applying it: sshd -t";
+    case "restartService":
+      return `apply the new SSH settings: systemctl enable ${action.unit}, then systemctl restart ${action.unit}`;
     case "restartSocket":
       return `apply the new SSH settings: systemctl stop ${action.service} (a running sshd keeps its old ones), then systemctl restart ${action.unit}`;
     case "stopUnit":

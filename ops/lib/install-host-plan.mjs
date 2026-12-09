@@ -295,7 +295,7 @@ export const planInstallHost = (config, facts) => {
     planAuthorizedKeys(facts),
     ...managedPaths(config).map((desired) => planPath(desired, facts.paths[desired.path] ?? { exists: false })),
     planGateCommands(facts),
-    planSshServer({ ...facts.ssh, debianFamily: isDebianFamily(facts.osRelease) }),
+    planSshServer({ ...facts.ssh, debianFamily: isDebianFamily(facts.osRelease), packageManager: managerOf(facts) }),
     planUserGroup(facts),
     // HOST-R14: the config's libvirt pool, defined when missing. Its facts are read before anything is applied: on a
     // host without libvirt yet, the packages come in this run and the pool in the next.

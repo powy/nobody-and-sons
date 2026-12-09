@@ -7,6 +7,7 @@ import {
   appendFileSync,
   closeSync,
   constants,
+  existsSync,
   fchmodSync,
   chmodSync,
   fchownSync,
@@ -31,6 +32,7 @@ import { fcontextSpec } from "./plan.mjs";
 import { describeAction, octal } from "./plan.mjs";
 import { LOG_SERVE_CHECK_ANSWER } from "./log-serve.mjs";
 import { logKeySshArgs, publicKeyLine } from "./vm-log-key-plan.mjs";
+import { sshdReadsFactory } from "./vm-access-plan.mjs";
 import { printable } from "./vm-content.mjs";
 import { parseGroup, parsePasswd } from "./system-files.mjs";
 
@@ -430,9 +432,19 @@ export const applyAction = async (action) => {
     case "enableTimer":
       return run("systemctl", ["enable", "--now", action.unit]);
     // sshd -t needs its privilege separation folder, which ssh.service creates only at the first connection.
-    case "checkSshdConfig":
+    case "checkSshdConfig": {
       mkdirSync("/run/sshd", { recursive: true, mode: 0o755 });
-      return run("sshd", ["-t"]);
+      // Fedora's own way when it has one (sshd-keygen.target: keys labelled and grouped as sshd expects), else ssh-keygen -A.
+      if (action.makeHostKeys) existsSync("/usr/lib/systemd/system/sshd-keygen.target") ? run("systemctl", ["start", "sshd-keygen.target"]) : run("ssh-keygen", ["-A"]);
+      run("sshd", ["-t"]);
+      if (!action.expect) return undefined;
+      const missing = sshdReadsFactory(run("sshd", ["-T"], { capture: true, quiet: true }), action.expect);
+      if (missing.length) throw new Error(`sshd -T isn't safe to apply: ${missing.join("; ")}. Does sshd_config include sshd_config.d/*.conf, and does any other file set ListenAddress? Nothing was restarted`);
+      return undefined;
+    }
+    case "restartService":
+      run("systemctl", ["enable", action.unit]);
+      return run("systemctl", ["restart", action.unit]);
     case "restartSocket":
       run("systemctl", ["stop", action.service]);
       return run("systemctl", ["restart", action.unit]);
