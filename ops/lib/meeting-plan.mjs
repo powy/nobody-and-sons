@@ -1,6 +1,7 @@
 // The meeting (spec docs/specs/PRM-pr-and-meetings.md, PRM-S4: PRM-R5, R6, R7, PRM-D17): checks records read, the
 // branches' readiness, the director's open items, the report, the backup repo's URL. Pure.
 import { isOid, isProjectRemote, printable } from "./pr-plan.mjs";
+import { capped, untrusted } from "./review-plan.ts";
 
 export const RECORD_MAX = 64 * 1024;
 
@@ -36,8 +37,18 @@ export const parsePrepared = (text) => {
   }
 };
 
-/** PRM-D19: the list of keys covered, as written (sorted, once each). */
-export const preparedText = (keys) => `${JSON.stringify({ keys: [...new Set(keys)].sort() }, null, 2)}\n`;
+/** PRM-D19: the list of keys covered, as written (sorted, once each); REV-R7: with the suggestions already listed. */
+export const preparedText = (keys, suggestions = []) => `${JSON.stringify({ keys: [...new Set(keys)].sort(), suggestions: [...new Set(suggestions)].sort() }, null, 2)}\n`;
+
+/** REV-R7: the suggestions an earlier report listed, from the same file; null when it has none (or isn't readable). */
+export const parsePreparedSuggestions = (text) => {
+  try {
+    const value = JSON.parse(text);
+    return Array.isArray(value?.suggestions) && value.suggestions.every((line) => typeof line === "string") ? value.suggestions : null;
+  } catch {
+    return null;
+  }
+};
 
 export const parseChecksRecord = (text) => {
   if (text.length > RECORD_MAX) return { error: "record unreadable: too big" };
@@ -111,7 +122,13 @@ const quotaLine = (usage) => {
  * PRM-R7: the report of one run (prepare, or push with its outcomes): one screen per project. Every value from the VM
  * arrives as one line (oneLine): no line of the report is the VM's.
  */
-export const reportText = ({ project, now, copyAt, entries, progress, pushes = null, usage = null, notes = [], fresh = [] }) => {
+/** REV-R4: one branch waiting for review: its place, document, review time, base and checks. Its texts are the VM's. */
+const waitingLine = (entry, index) => {
+  const checks = entry.checks ? WHY[entry.checks.state](entry.checks) : WHY.noRecord();
+  return `- ${index + 1}. ${untrusted(entry.branch)}: review ${untrusted(entry.document)} (${entry.reviewTime === null ? "review time not given" : untrusted(entry.reviewTime)}); base ${untrusted(entry.base ?? "unknown")}; checks: ${checks}`;
+};
+
+export const reportText = ({ project, now, copyAt, entries, progress, pushes = null, usage = null, notes = [], fresh = [], waiting = [], settle = [] }) => {
   const ready = entries.filter((entry) => entry.state === "ready");
   const others = entries.filter((entry) => entry.state !== "ready");
   return [
@@ -126,6 +143,13 @@ export const reportText = ({ project, now, copyAt, entries, progress, pushes = n
     "",
     `## Not ready (${others.length})`,
     ...cut(others, (entry) => `- ${entry.name}: ${entry.pushed ?? WHY[entry.state](entry)}`),
+    "",
+    // REV-R4, R7: the loop director's branches, in the order to review them, and what waits for the user.
+    `## Waiting for review (${waiting.length})`,
+    ...capped(waiting.map((entry, index) => ({ entry, index })), ({ entry, index }) => waitingLine(entry, index), "tasks/ and reviews/ in the hourly copy"),
+    "",
+    `## To settle (${settle.length})`,
+    ...capped(settle, (entry) => `- ${entry.text} (answer in ${entry.answerIn})`, "tasks/, reviews/, suggestions.md and status.json in the hourly copy"),
     "",
     "## Pushes",
     ...(pushes ?? [

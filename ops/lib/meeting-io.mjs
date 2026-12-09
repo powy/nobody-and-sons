@@ -7,7 +7,8 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, open
 import { join } from "node:path";
 import { BRANCH_TYPES } from "../hooks/pre-receive.mjs";
 import { checkoutPath, usesWorkspaces, workspacePaths } from "./layout.mjs";
-import { backupUrlFor, keyBranch, newRecordKeys, oneLine, parseChecksRecord, parsePrepared, preparedText, progressItems, readiness, RECORD_MAX, recordKeys, reportText } from "./meeting-plan.mjs";
+import { backupUrlFor, keyBranch, newRecordKeys, oneLine, parseChecksRecord, parsePrepared, parsePreparedSuggestions, preparedText, progressItems, readiness, RECORD_MAX, recordKeys, reportText } from "./meeting-plan.mjs";
+import { copyAge, FILE_MAX, newSuggestions, parseTaskState, reviewFacts, reviewOrder, settleList, shownSuggestions, suggestionLines, waitingTasks } from "./review-plan.ts";
 import { branchTitle, checkoutGit, freshStaging, ghList, stagingGit, userRun } from "./pr-io.mjs";
 import { branchRefusal, fitBody, isOid, prBody, printable } from "./pr-plan.mjs";
 import { shellLine } from "./nbs-steps.mjs";
@@ -157,14 +158,94 @@ const saveReport = (reportsDir, project, now, text, suffix, say) => {
   }
 };
 
-const gather = (config, project, tips) => {
+/**
+ * REV-R8: one file of the copy, read: {text}, or {error} said in the report: a link (never followed), not a file, or
+ * over 64 KiB; null when it doesn't exist.
+ */
+const readCopyFile = (path) => {
+  const stat = lstatOrNull(path);
+  if (!stat) return null;
+  if (stat.isSymbolicLink()) return { error: "not read: a link" };
+  if (!stat.isFile()) return { error: "not read: not a file" };
+  const read = readPlain(path, FILE_MAX);
+  if (!read) return { error: "not read" };
+  return read.tooBig ? { error: "not read: over 64 KiB" } : { text: read.text };
+};
+
+/**
+ * REV-R2: the task state files of the copy (tasks/<id>.json, not the sessions' outcome files), at most RECORDS_MAX;
+ * one whose id isn't its file's name is not read (its review document is never looked for).
+ */
+const readTasks = (tasksDir) => {
+  const names = listOrEmpty(tasksDir).filter((name) => name.endsWith(".json") && !name.endsWith(".outcome.json"));
+  const notes = names.length > RECORDS_MAX ? [`more than ${RECORDS_MAX} task files: the rest not read`] : [];
+  const tasks = [];
+  for (const name of names.slice(0, RECORDS_MAX)) {
+    const read = readCopyFile(join(tasksDir, name));
+    const task = !read ? null : read.error ? { error: read.error } : parseTaskState(read.text);
+    const named = task && !task.error && `${task.id}.json` !== name ? { error: "not read: its id is not its file's name" } : task;
+    if (named?.error) notes.push(`tasks/${oneLine(name)} ${named.error.startsWith("not read") ? named.error : `not read: ${named.error}`}`);
+    else if (named) tasks.push(named);
+  }
+  return { tasks, notes };
+};
+
+/**
+ * REV-R4, R7: the done tasks' branches whose recorded tip is in the staging repo's main (an ancestor of it): merged.
+ * A tip it doesn't have, or no staging repo, or git failing: not known merged.
+ */
+const mergedBranches = (staging, tasks) => {
+  if (!existsSync(staging)) return new Set();
+  return new Set(
+    tasks
+      .filter((task) => task.state === "done" && isOid(task.tip))
+      .filter((task) => stagingGit(staging, ["merge-base", "--is-ancestor", task.tip, `${HEADS}main`]).status === 0)
+      .map((task) => task.branch),
+  );
+};
+
+/**
+ * REV-R4, R7: what the loop director's files say: its branches waiting for review in their order, each with its review
+ * document's facts; the list of what waits for the user; the suggestions it shows. listed: those an earlier report showed.
+ */
+const loopFacts = (paths, entries, listed) => {
+  const { tasks, notes } = readTasks(join(paths.state, "tasks"));
+  const waiting = reviewOrder(
+    waitingTasks(tasks, { merged: mergedBranches(paths.staging, tasks) }).map((task) => {
+      const document = `reviews/${task.id}.md`;
+      const read = readCopyFile(join(paths.state, document));
+      const facts = read?.text !== undefined ? reviewFacts(read.text) : { reviewTime: read ? read.error : "no review document in the copy", decisions: [] };
+      return { branch: task.branch, base: task.base, pushedAt: task.pushedAt, document, reviewTime: facts.reviewTime, decisions: facts.decisions, checks: entries.find((entry) => entry.name === task.branch) };
+    }),
+  );
+  const suggestionsRead = readCopyFile(join(paths.state, "suggestions.md"));
+  const statusRead = readCopyFile(join(paths.state, "status.json"));
+  let status = null;
+  try {
+    status = statusRead?.text ? JSON.parse(statusRead.text) : null;
+  } catch {
+    status = null;
+  }
+  const settle = settleList({
+    blocked: tasks.filter((task) => task.state === "blocked").map((task) => ({ branch: task.branch, question: task.question })),
+    decisions: waiting.flatMap((entry) => entry.decisions.map((decision) => ({ branch: entry.branch, decision }))),
+    suggestions: newSuggestions(suggestionLines(suggestionsRead?.text ?? ""), listed),
+    status,
+  });
+  const unread = [[suggestionsRead, "suggestions.md"], [statusRead, "status.json"]].filter(([read]) => read?.error).map(([read, name]) => `${name} ${read.error}`);
+  return { waiting, settle, shown: shownSuggestions(settle), loopNotes: [...notes, ...unread] };
+};
+
+const gather = (config, project, tips, listed = null) => {
   const paths = workspacePaths(config, project);
   const { records, notes } = readRecords(join(paths.state, "checks"));
   const progressRead = readPlain(join(paths.state, "progress.md"), PROGRESS_MAX);
   const progress = progressItems(progressRead?.text ?? "");
   // Review: an unread progress.md must not look like "nothing open".
   const progressNote = progressRead?.tooBig ? ["progress.md not read: over 1 MiB"] : [];
-  return { entries: readiness({ records, tips }), notes: [...progressNote, ...notes], progress, keys: recordKeys(records), ...copyFacts(paths.logs) };
+  const entries = readiness({ records, tips });
+  const { loopNotes, ...loop } = loopFacts(paths, entries, listed);
+  return { entries, notes: [...progressNote, ...notes, ...loopNotes], progress, keys: recordKeys(records), ...loop, ...copyFacts(paths.logs) };
 };
 
 /**
@@ -174,14 +255,18 @@ export const prepareMeeting = (config, project, { dryRun, now, reportsDir, say: 
   const say = (line) => sayRaw(printable(line));
   if (!usesWorkspaces(config)) return stop("nbs meeting needs workspaces.root (ADR-0015, PRM-D12)");
   const paths = workspacePaths(config, project);
-  const facts = gather(config, project, stagingTips(paths.staging));
   const preparedPath = join(reportsDir, project, PREPARED);
+  const preparedRead = readPlain(preparedPath, PREPARED_MAX)?.text ?? "";
+  const listed = parsePreparedSuggestions(preparedRead);
+  const facts = gather(config, project, stagingTips(paths.staging), listed);
   // PRM-D19: the timer's run (--new) acts only on a record no report covered; a list that can't be read covers nothing.
-  const fresh = newRecordKeys(facts.keys, parsePrepared(readPlain(preparedPath, PREPARED_MAX)?.text ?? ""));
+  const fresh = newRecordKeys(facts.keys, parsePrepared(preparedRead));
   if (onlyNew && fresh.length === 0) {
     say(`${project}: nothing new since the last report (no checks record arrived)`);
     return { ok: true, nothingNew: true };
   }
+  // REV-R4: a run by hand says how old the copy it reads is.
+  say(`${project}: hourly copy ${facts.copyAt ?? "time unknown"} (${copyAge(facts.copyAt, now)})`);
   // PRM-S5 review: what is new heads the report, never cut, so marking it covered never hides it.
   const freshBranches = new Set(fresh.map(keyBranch));
   const text = reportText({ project, now, ...facts, fresh: facts.entries.filter((entry) => freshBranches.has(entry.name)), pushes: null });
@@ -192,7 +277,8 @@ export const prepareMeeting = (config, project, { dryRun, now, reportsDir, say: 
   const saved = saveReport(reportsDir, project, now, text, "", say);
   if (saved.error) return stop(saved.error);
   // PRM-D19: written after the report, never before: a report that can't be written leaves its records new.
-  const marked = writePrepared(preparedPath, facts.keys);
+  // REV-R7: the suggestions this report listed are listed no more (those listed before stay so).
+  const marked = writePrepared(preparedPath, facts.keys, [...(listed ?? []), ...facts.shown]);
   if (marked) say(`the records this report covers can't be noted (${marked}): the next run of the timer writes another report`);
   return { ok: true, report: saved.report };
 };
@@ -217,11 +303,11 @@ export const prepareMeetings = (config, projects, { dryRun, now, reportsDir, say
 };
 
 /** PRM-D19: the keys covered, written whole (aside, then renamed); an error's message, or null. */
-const writePrepared = (path, keys) => {
+const writePrepared = (path, keys, suggestions) => {
   const temporary = `${path}.${process.pid}.tmp`;
   try {
     rmSync(temporary, { force: true });
-    writeFileSync(temporary, preparedText(keys), { flag: "wx", mode: 0o600 });
+    writeFileSync(temporary, preparedText(keys, suggestions), { flag: "wx", mode: 0o600 });
     renameSync(temporary, path);
     return null;
   } catch (error) {
@@ -305,7 +391,8 @@ export const pushMeeting = (config, project, { dryRun, bundle, factoryUid, gh, n
   } catch (error) {
     return stop(error.message);
   }
-  const facts = gather(config, project, stagingTips(paths.staging));
+  // REV-R7: the suggestions the last prepare listed aren't listed again here (and none are marked by a push).
+  const facts = gather(config, project, stagingTips(paths.staging), parsePreparedSuggestions(readPlain(join(reportsDir, project, PREPARED), PREPARED_MAX)?.text ?? ""));
   // The backup: every branch the mailbox holds (it holds no tags: the gate refuses them), as the bundle showed it; the
   // backup repo refuses rewrites.
   const pushWords = ["push", target.url, "refs/heads/*:refs/heads/*"];
@@ -322,7 +409,7 @@ export const pushMeeting = (config, project, { dryRun, bundle, factoryUid, gh, n
     if (backupFailed) return { ...entry, pushed: "verified ready; no draft PR: the backup push failed" };
     return { ...entry, pushed: draftFor(config, project, { entry, tip, gh, owner: declared.owner, backupRepo, say }) };
   });
-  const text = reportText({ project, now, copyAt: facts.copyAt, usage: facts.usage, entries, progress: facts.progress, pushes: lines, notes: facts.notes });
+  const text = reportText({ project, now, copyAt: facts.copyAt, usage: facts.usage, entries, progress: facts.progress, pushes: lines, notes: facts.notes, waiting: facts.waiting, settle: facts.settle });
   const saved = saveReport(reportsDir, project, now, text, "-push", say);
   if (backupFailed) return { ok: false, error: printable(saved.error ? `${backupFailed}; ${saved.error}` : backupFailed), report: saved.report };
   return saved.error ? stop(saved.error) : { ok: true, report: saved.report };
