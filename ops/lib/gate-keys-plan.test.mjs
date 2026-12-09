@@ -44,7 +44,7 @@ test("WS-R7: any other line naming a declared project stops the run, nothing wri
 });
 
 test("WS-R7: without the setting, a missing or unreadable file, or a .ssh that is not a folder: stops", () => {
-  assert.match(planRewriteGateKeys({ ...config, layout: undefined }, facts("")).stops.join("\n"), /layout is not split/);
+  assert.match(planRewriteGateKeys({ ...config, layout: undefined }, facts("")).stops.join("\n"), /layout is not split in the host file: the move to it comes with LAY-S5/);
   assert.match(planRewriteGateKeys(config, facts(null)).stops.join("\n"), /authorized_keys is missing: run install-host first/);
   assert.match(planRewriteGateKeys(config, facts(undefined)).stops.join("\n"), /can't be read without root: run with sudo/);
   assert.match(planRewriteGateKeys(config, { authorizedKeys: "", sshDir: { exists: true, kind: "symlink" } }).stops.join("\n"), /\.ssh is not a folder \(symlink\): check it by hand/);

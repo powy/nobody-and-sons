@@ -31,8 +31,8 @@ test("PRN-R8: the pool is asked read-only (factory isn't in group libvirt, HRLY)
 
 test("PRN-R8, WS-R5: a project the pass refused is recorded with its refusal, never read through", () => {
   const moved = { root: "/home/me/work", layout: "split", projects: [{ name: "shop" }, { name: "blog" }] };
-  const folders = diskFolders(moved, { state: "/s", index: "/s/index" }, new Map([["blog", "development-logs is a link"]]));
-  assert.deepEqual(folders[2], { what: "logs of blog", path: "/home/me/work/exchange/blog/logs", error: "not read: development-logs is a link" });
+  const folders = diskFolders(moved, { state: "/s", index: "/s/index" }, new Map([["blog", "logs is a link"]]));
+  assert.deepEqual(folders[2], { what: "logs of blog", path: "/home/me/work/exchange/blog/logs", error: "not read: logs is a link" });
   assert.equal(folders[1].error, undefined);
 });
 

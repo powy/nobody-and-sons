@@ -46,7 +46,7 @@ test("WS-R10: a dry run runs each script's own --dry-run as the user, leaves the
 test("WS-R10: stops before any step: no setting, run as root, the instance pool not yet holding the VMs, a VM not shut off or unknown, the hourly pass running or unknown, the pool's lock held or unread", () => {
   assert.deepEqual(migrationStops(config, quiet), []);
   const cases = [
-    [{ ...config, layout: undefined }, quiet, /layout is not split/],
+    [{ ...config, layout: undefined }, quiet, /layout is not split in the host file: the move to it comes with LAY-S5/],
     [config, { ...quiet, uid: 0 }, /migrate-workspaces runs as you, not as root/],
     [{ ...config, libvirtPool: "nbs" }, quiet, /VM files' move into the instance pool.*WS-S5c.*names its pool/],
     [config, { ...quiet, vmStates: { shop: "running", blog: null } }, /VM nbs-shop is running: shut it down \(nbs stop shop\)/],

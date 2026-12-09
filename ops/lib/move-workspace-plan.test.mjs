@@ -94,7 +94,7 @@ test("WS-R10: stops before any change: a target with other content, a source tha
     assert.match(plan.stops.join("\n"), reason);
     assert.deepEqual(plan.actions, []);
   }
-  assert.match(planMoveProject({ ...config, layout: undefined }, "shop", facts()).stops.join("\n"), /layout is not split in the host file/);
+  assert.match(planMoveProject({ ...config, layout: undefined }, "shop", facts()).stops.join("\n"), /layout is not split in the host file: the move to it comes with LAY-S5/);
 });
 
 test("WS-R6: the workspace's chain is checked before root acts in it", () => {

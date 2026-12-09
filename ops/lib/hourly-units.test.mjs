@@ -155,7 +155,7 @@ test("WS-R5, WS-S3b: with the setting, only the state folder and each project's 
     "ReadWritePaths=-/home/me/work/exchange/shop/logs -/home/me/work/exchange/shop/mailbox.git",
     "ReadWritePaths=-/home/me/work/exchange/blog/logs -/home/me/work/exchange/blog/mailbox.git",
   ]);
-  assert.ok(!writable.some((line) => /\/var\/lib\/factory( |$)|\/srv\/x/.test(line)), "never the factory's home (authorized_keys) nor paths.root");
+  assert.ok(!writable.some((line) => /\/var\/lib\/factory( |$)|=\/home\/me\/work$/.test(line)), "never the factory's home (authorized_keys) nor the root itself");
   // ProtectHome=yes would hide workspaces under /home: an empty /home (tmpfs) with only each project's two folders
   // bound in, so no other file of any home is visible.
   const unit = hourlyServiceUnit(moved, "192.168.122.0/24");

@@ -234,7 +234,6 @@ test("PRN-R1: the shipped defaults keep one image beyond those in use and ask 14
 
 test("LAY-R7, LAY-Q1: layout is optional; unset, the parsed config has no layout (the old layout); \"split\" is the one value", () => {
   assert.equal("layout" in parse({}).config, false);
-  assert.equal("workspacesRoot" in parse({}).config, false);
   assert.equal(parse({ layout: "split" }).config.layout, "split");
   for (const layout of ["workspaces", "", null, 1, "Split"]) assert.deepEqual(parse({ layout }).errors.map((error) => error.key), ["layout"], String(layout));
 });
@@ -252,6 +251,32 @@ test("LAY-R1: with layout split, the root is checked like paths.root, and no fol
     assert.deepEqual(result.errors.map((error) => error.key), ["paths.root"], root);
   }
   assert.match(parse({ layout: "split", paths: { root: "/home/me/.nbs" } }).errors[0].reason, /dot/);
+});
+
+test("LAY-R1 (review of LAY-S1): with layout split, a paths.root that is set but not a path is refused, never replaced by the default", () => {
+  for (const paths of [{ root: null }, { root: 1 }, "x", null]) {
+    const result = parse({ layout: "split", paths });
+    assert.equal(result.ok, false, JSON.stringify(paths));
+    assert.ok(result.errors.some((error) => /^paths/.test(error.key)), JSON.stringify(paths));
+  }
+});
+
+test("LAY-R3 (review of LAY-S1): with layout split, a root that is factory's home, under it or above it is refused (factory would own a parent of the user's folders)", () => {
+  for (const root of ["/var/lib", "/var/lib/factory", "/var/lib/factory/nbs"]) {
+    const result = parse({ layout: "split", paths: { root } });
+    assert.deepEqual(result.errors.map((error) => error.key), ["paths.root"], root);
+    assert.match(result.errors[0].reason, /factory's home/, root);
+  }
+  assert.equal(parse({ layout: "split", paths: { root: "/var/lib/factory-other" } }).ok, true, "a name that only starts like it");
+});
+
+test("LAY-D4: with layout split, a project named state or worktrees is refused (its folder would be the factory's state, or its checkout its worktrees/); the old layout keeps them", () => {
+  for (const name of ["state", "worktrees"]) {
+    const result = parse({ layout: "split", projects: { [name]: { github: "someone/app" } } });
+    assert.deepEqual(result.errors.map((error) => error.key), [`projects.${name}`], name);
+    assert.match(result.errors[0].reason, /split layout/, name);
+    assert.equal(parse({ projects: { [name]: { github: "someone/app" } } }).ok, true, `${name}: old layout`);
+  }
 });
 
 test("LAY-R7: layout in the defaults is refused (each host moves on its own)", () => {

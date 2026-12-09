@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { baseImageFiles, BASE_IMAGE_FILE, BUILD_FILE, checkoutPath, factoryPaths, instanceFolder, instancePoolFolder, isBaseImageFile, oldLayoutNote, SPLIT_ROOT_DEFAULT, usesWorkspaces, vmFiles, workspacePaths } from "./layout.mjs";
+import { baseImageFiles, BASE_IMAGE_FILE, BUILD_FILE, checkoutPath, factoryPaths, instanceFolder, instancePoolFolder, isBaseImageFile, oldLayoutNote, splitNotBuilt, SPLIT_ROOT_DEFAULT, usesWorkspaces, vmFiles, workspacePaths } from "./layout.mjs";
 import * as layout from "./layout.mjs";
 
 const config = { root: "/srv/nbs", libvirtPool: "nbs" };
@@ -110,6 +110,15 @@ test("LAY-R2: with layout split, the instance folder is nbs-instance/ and the in
 
 test("LAY-R1: the split layout's default root", () => {
   assert.equal(SPLIT_ROOT_DEFAULT, "/srv/nobody-and-sons");
+});
+
+test("LAY-R7 (review of LAY-S1): with layout split, the scripts whose split side comes later stop before acting: install-host and add-project until LAY-S2, the WS migration's until LAY-S5", () => {
+  const split = { root: "/home/me/work", libvirtPool: "nbs", layout: "split" };
+  for (const script of ["install-host", "add-project"]) assert.match(splitNotBuilt(split, script), /LAY-S2/, script);
+  for (const script of ["migrate-workspaces", "move-workspace", "rewrite-gate-keys"]) assert.match(splitNotBuilt(split, script), /LAY-S5/, script);
+  for (const script of ["install-host", "add-project", "migrate-workspaces", "move-workspace", "rewrite-gate-keys"]) assert.equal(splitNotBuilt(config, script), null, `${script}: the old layout, as before`);
+  assert.equal(splitNotBuilt(split, "hourly"), null);
+  assert.match(splitNotBuilt(split, "install-host"), /remove layout/, "says how to go back");
 });
 
 test("LAY-R7: the layout in use, and the one note while the host has not moved", () => {
