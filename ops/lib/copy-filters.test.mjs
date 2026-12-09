@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { receiverFilterArgs } from "./copy-filters.mjs";
 import { LOG_MODULES } from "./log-serve.mjs";
 import { copyArgs, planVmCopy } from "./hourly-copy.mjs";
-import { REQUIRED_TOOLS, planPullLogs, pullSources, rsyncArgs } from "./pull-logs-plan.mjs";
 
 const DIRECTOR_RULES = [
   "--filter=+ /.git/",
@@ -47,20 +46,9 @@ test("VM-Q8, HRLY-R6: the hourly copy filters each module, the director's as its
   }
 });
 
-test("VM-Q8, VM-D9: pull-vm-logs filters each source the same way", () => {
-  for (const source of pullSources("shop")) {
-    const args = rsyncArgs({ address: "192.168.122.50", knownHostsFile: "/k", source, dest: "/a", stamp: "20261207T190000Z" });
-    const expected = receiverFilterArgs({ directorRepo: source.to === "state" });
-    const at = args.indexOf(expected[0]);
-    assert.ok(at >= 0, source.to);
-    assert.deepEqual(args.slice(at, at + expected.length), expected, source.to);
-  }
-});
-
 test("VM-Q8: never --trust-sender: the receiver must check the sender's list against its rules", () => {
   const all = [
     ...LOG_MODULES("shop").flatMap((module) => copyArgs({ address: "192.168.122.50", keys, module, dest: "/a", stamp: "s" })),
-    ...pullSources("shop").flatMap((source) => rsyncArgs({ address: "192.168.122.50", knownHostsFile: "/k", source, dest: "/a", stamp: "s" })),
   ];
   assert.ok(!all.includes("--trust-sender"));
 });
@@ -85,25 +73,3 @@ test("VM-Q8: an archive holding a .git/config copied before the filters: the hou
   assert.equal(planVmCopy({ project: "shop", archive: "/a", stamp: "s", keys, facts: { ...hourlyFacts, gitConfigCopied: false } }).note, undefined);
 });
 
-test("VM-Q8: pull-vm-logs says the same of its folder", () => {
-  const config = { hostName: "box", root: "/srv/nbs", libvirtPool: "scald", projects: [{ name: "shop", owner: "me", repo: "shop" }] };
-  const facts = {
-    projectName: "shop",
-    commands: Object.fromEntries(REQUIRED_TOOLS.map((tool) => [tool, `/usr/bin/${tool}`])),
-    domainRunning: true,
-    address: "192.168.122.50",
-    knownHostsFile: "/vm/k",
-    knownHostsExists: true,
-    userKeyUsable: true,
-    dest: { path: "/srv/nbs/archive/shop", exists: true, writable: true, explicit: false },
-    existingDirs: [],
-    poolError: null,
-    freeBytes: 50 * 1024 ** 3,
-    historyPath: "/srv/nbs/archive/shop/history/s",
-    historyExists: false,
-    gitConfigCopied: true,
-  };
-  const plan = planPullLogs(config, facts, "s");
-  assert.deepEqual(plan.stops, []);
-  assert.ok(plan.notes.some((note) => /\/srv\/nbs\/archive\/shop\/state\/\.git\/config/.test(note) && /never run git/i.test(note)), plan.notes.join("\n"));
-});

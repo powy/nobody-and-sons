@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { planVmCopy } from "./hourly-copy.mjs";
 import { LOG_MODULES } from "./log-serve.mjs";
-import { inodeFloor, inodesStop, inodesTooFew, MIN_FREE_INODES, nearestInodeFloor, planPullLogs, REQUIRED_TOOLS } from "./pull-logs-plan.mjs";
+import { inodeFloor, inodesStop, inodesTooFew, MIN_FREE_INODES, nearestInodeFloor } from "./pull-logs-plan.mjs";
 
 test("HRLY-D9, VM-D9: the inode floor is a million free inodes, or 5 % of a smaller filesystem's", () => {
   assert.equal(MIN_FREE_INODES, 1_000_000);
@@ -54,27 +54,3 @@ test("HRLY-D9: unknown inodes, or none counted (btrfs), never stop the hourly co
   }
 });
 
-test("VM-D9: pull-vm-logs stops below the inode floor too", () => {
-  const config = { hostName: "box", root: "/srv/nbs", libvirtPool: "scald", projects: [{ name: "shop", owner: "me", repo: "shop" }] };
-  const facts = {
-    projectName: "shop",
-    commands: Object.fromEntries(REQUIRED_TOOLS.map((tool) => [tool, `/usr/bin/${tool}`])),
-    domainRunning: true,
-    address: "192.168.122.50",
-    knownHostsFile: "/vm/k",
-    knownHostsExists: true,
-    userKeyUsable: true,
-    dest: { path: archive, exists: true, writable: true, explicit: false },
-    existingDirs: [],
-    poolError: null,
-    freeBytes: 50 * 1024 ** 3,
-    freeInodes: { free: 10, total: 1_000_000 },
-    historyPath: `${archive}/history/s`,
-    historyExists: false,
-  };
-  for (const freeInodes of [null, { free: 0, total: 0 }]) {
-    assert.ok(!planPullLogs(config, { ...facts, freeInodes }, "s").stops.some((stop) => /inode/.test(stop)), JSON.stringify(freeInodes));
-  }
-  const plan = planPullLogs(config, facts, "s");
-  assert.ok(plan.stops.some((stop) => /10 inodes free for \/srv\/nbs\/archive\/shop: at least 50000 needed/.test(stop)), plan.stops.join("\n"));
-});

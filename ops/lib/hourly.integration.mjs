@@ -86,14 +86,14 @@ test("HRLY-R1: a dry run prints the queue and writes nothing", async () => {
   assert.match(lines.join("\n"), /## shop/);
 });
 
-test("HRLY-R2: a pass finding a live lock stops with 0, names it, and writes nothing", async () => {
+test("HRLY-R2: a pass finding a live lock stops with 75 (LOGS-D6: never read as a copy), names it, and writes nothing", async () => {
   const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
   const stat = readFileSync(`/proc/${process.pid}/stat`, "utf8");
   const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
   writeFileSync(join(config.root, "hourly.lock"), JSON.stringify({ bootId, pid: process.pid, start, started: "2026-12-04T14:00:00Z" }));
   lines.length = 0;
   const status = await runPass(config, { dryRun: false, say, now: new Date() });
-  assert.equal(status, 0);
+  assert.equal(status, 75);
   assert.match(lines.join("\n"), new RegExp(`${process.pid}`));
   assert.equal(existsSync(join(config.root, "index", "to-review.md")), false);
   // Not this pass's: left as it was.
@@ -125,13 +125,14 @@ test("WS-R5, WS-S3b: with the setting, a pass reads the workspace's mailbox and 
   assert.match(queue, /feat\/only-in-workspace/);
   assert.equal(existsSync(factory.hourlyLock), false, "the lock is released");
   assert.equal(existsSync(noRoot), false, "nothing written under paths.root");
-  // A live lock at the state folder's place: the pass stops there, with 0.
+  // A live lock at the state folder's place: the pass stops there, with 75 (LOGS-D6: a pass asked for on demand that
+  // copied nothing must not read as a copy).
   const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
   const stat = readFileSync(`/proc/${process.pid}/stat`, "utf8");
   const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
   writeFileSync(factory.hourlyLock, JSON.stringify({ bootId, pid: process.pid, start, started: "2026-12-03T10:59:00Z" }));
   lines.length = 0;
-  assert.equal(await runPass(moved, { dryRun: false, say, now: new Date("2026-12-03T11:00:00Z"), factory }), 0);
+  assert.equal(await runPass(moved, { dryRun: false, say, now: new Date("2026-12-03T11:00:00Z"), factory }), 75);
   assert.match(lines.join("\n"), /another pass is running/);
   rmSync(factory.hourlyLock);
 });

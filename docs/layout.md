@@ -17,7 +17,7 @@ Status marks: *(spec only)* = named in a spec or ADR, no code yet; *(not built y
 | `<ws>/worktrees/` | user:user 755 | user | user | the user's local worktrees | add-project | next to the checkout, never inside | layout.mjs:95 |
 | `<ws>/<project>/` | user | user (`git clone`) | user | the user's checkout | the user; never the factory | WS non-goal | *(spec only)* WS "Non-goals" |
 | `<ws>/development-buffer.git/` | factory:factory 2750; `hooks/` root:root 755; `hooks/pre-receive` root 755 | `factory` (VM pushes through the gate) | user (group `factory`), hourly pass, UI | the mailbox: the agents' branches | add-project (root makes the empty folder, `factory` runs `git init`) | `factory` owns it inside the user's workspace; the hook stays root's (HOST-R9) | layout.mjs:96, lib/add-project-plan.mjs:50-58, 78-85 |
-| `<ws>/development-logs/` (`vm-logs/agent-workflow/`, `vm-logs/claude/`, `state/`, `history/<stamp>/`) | factory:factory 750 | hourly pass, `pull-vm-logs` | user (group `factory`) | the project's raw logs and director state, copied from the VM | add-project (`.`, `state/`); the copy makes the rest | logs stay with the project (ADR-0010) | layout.mjs:92-98, lib/log-serve.mjs:30-33, lib/pull-logs-plan.mjs:51-60 |
+| `<ws>/development-logs/` (`vm-logs/agent-workflow/`, `vm-logs/claude/`, `state/`, `history/<stamp>/`) | factory:factory 750 | hourly pass | user (group `factory`) | the project's raw logs and director state, copied from the VM | add-project (`.`, `state/`); the copy makes the rest | logs stay with the project (ADR-0010) | layout.mjs:92-98, lib/log-serve.mjs:30-33, lib/pull-logs-plan.mjs:51-60 |
 | `<ws>/<project>-vm-development/` **[12-08]** | user 755 | create-vm | libvirt (qemu) | the VM's disk, seed, keys; pool `nbs-vm-<project>` | create-vm (WS-S2c, built) | was: the disk follows its project | layout.mjs:99-100, lib/create-vm-plan.mjs:176-199. **Dropped by the 12-08 decision**: the VM's files go to the instance pool (section 3) |
 | `<ws>/drop/` | user, readable by group `factory` | user (`main.bundle`) | `factory` | `main` going into the mailbox | — | one writer per folder (ADR-0015) | *(proposed, not built yet: PRM-S0)* |
 | `development-buffer-drop/` (in the workspace) | `factory`, readable by group `factory` | `factory` (`branches.bundle`) | user | branches going to the user | — | same | *(proposed, not built yet: PRM-S0)* |
@@ -95,7 +95,7 @@ Not on the host today: `/usr/local` (nothing written), a host sudoers rule. The 
 | Path | Mode | Written by | Read by | Holds | Ref |
 |---|---|---|---|---|---|
 | the engine checkout (`config/hosts/<host>.json`) | user | user | every script, install-host (copies the engine) | the host file until INST-S1 | lib/config.mjs:253 |
-| `~/.ssh/id_ed25519.pub` | user | user | create-vm, provision-vm, pull-vm-logs | the key put on `agent` in the VM | create-vm.mjs:24 |
+| `~/.ssh/id_ed25519.pub` | user | user | create-vm, provision-vm | the key put on `agent` in the VM | create-vm.mjs:24 |
 | `~/.ssh/config` | user | the user (entry printed, never written) | ssh | `Host nbs-<project>`, `UserKnownHostsFile` = the pool's `.known_hosts` | lib/vm-content.mjs:103-105 |
 | `~/.local/share/chezmoi` (or `dotfiles.source`) | user | user | build-base-image (`git archive HEAD`) | the dotfiles put in the image | build-base-image.mjs:126 |
 | `$XDG_STATE_HOME/nbs/ui-runs/` (default `~/.local/state`), `running.json` | 700, files 600 | `nbs ui` | `nbs ui`, prune | the interface's run logs (UI-R10) | lib/ui-actions.mjs:211-213, 248, lib/ui-server.mjs:288-297 |
