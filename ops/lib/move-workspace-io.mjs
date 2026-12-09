@@ -123,11 +123,15 @@ export const observeMove = ({ from, to, git }, { fsck, staging = `${to}${IN_PROG
     target: observed(target),
     targetDev: deviceOf(dirname(to)),
     targetFree: freeBytes(dirname(to)),
-    leftover: lstatOrNull(staging) !== null,
+    // Re-review of LAY-S5a (3): unseen (a dry run as the user, root's 700 folder) is not a leftover.
+    leftover: stagedState(lstatOrNull(staging)),
     stagingDev: deviceOf(dirname(staging)),
     matches: both ? passes(from, to, git, fsck) : null,
   };
 };
+
+/** A staged copy's state: true when there, false when not, "unreadable" when it can't be seen. */
+const stagedState = (stat) => (stat === UNREADABLE ? "unreadable" : stat !== null);
 
 /**
  * LAY-R3: an action's paths opened through their walks (no link followed from the root on the way), each as
@@ -202,6 +206,9 @@ export const applyMoveAction = async (action, { fsck = fsckAsFactory } = {}) => 
         if (action.git) fsck(action.to);
         return undefined;
       });
+    case "fsckCopy":
+      // Re-review of LAY-S5a (1): factory's own step, by the real path (another process), once root's check is done.
+      return fsck(action.path);
     default:
       return applyAction(action);
   }

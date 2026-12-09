@@ -20,9 +20,10 @@ import { readInstanceRecord } from "./lib/instance-record-io.mjs";
 import { domainState } from "./lib/libvirt.mjs";
 import { readRecordText } from "./lib/moved-record-io.ts";
 import { applyMoveAction, observeMoves } from "./lib/move-workspace-io.mjs";
-import { planMoveProject, stagingFolder } from "./lib/move-workspace-plan.mjs";
+import { planMoveProject, stagingFolder, stagingLock, stagingLockStops } from "./lib/move-workspace-plan.mjs";
 import { fromStops } from "./lib/moved-record.ts";
 import { emptyPlan, formatPlan } from "./lib/plan.mjs";
+import { releaseLock, takeLock } from "./lib/pool-lock.mjs";
 import { vmName } from "./lib/vm-content.mjs";
 
 const USAGE = "Usage: node ops/move-workspace.mjs <project> --from <old root> [--host <name>] [--dry-run]";
@@ -92,6 +93,23 @@ const main = async () => {
     console.log(formatPlan(`move-workspace ${commandLine.project}: host ${hostName}`, { ...emptyPlan(), stops: wrongFrom }));
     return 1;
   }
+  // Re-review of LAY-S5a (2): a real run holds root's lock from before it observes until it ends: two moves at once
+  // would share .nbs-move/. The pool lock's scheme (written whole, linked to its name, stale once its process is gone).
+  const locking = !commandLine.dryRun && isRoot();
+  if (locking) {
+    const lockPath = stagingLock(loaded.config);
+    let taken;
+    try {
+      taken = takeLock(stagingLock(loaded.config), `move-workspace ${found.project.name}`, new Date(), lockPath);
+    } catch (error) {
+      taken = { ok: false, error: error.message };
+    }
+    const lockStops = taken.error ? [`cannot take ${lockPath}: ${taken.error}`] : stagingLockStops(taken, lockPath);
+    if (lockStops.length) {
+      console.log(formatPlan(`move-workspace ${commandLine.project}: host ${hostName}`, { ...emptyPlan(), stops: lockStops }));
+      return 1;
+    }
+  }
   // A real run holds the hourly timer (no pass starts mid-move), then plans from what it sees with the timer held.
   const holdTimer = !commandLine.dryRun && isRoot() && timerActive();
   const release = () => {
@@ -127,6 +145,7 @@ const main = async () => {
     return (await applyPlan(plan.actions, (action) => applyMoveAction(action))) ? 0 : 1;
   } finally {
     release();
+    if (locking) releaseLock(stagingLock(loaded.config));
   }
 };
 

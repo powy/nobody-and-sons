@@ -47,7 +47,9 @@ export const planTreeMove = ({ from, to, git, keep }, facts, { recorded = [], wa
   const sudo = asRoot ? "sudo " : "";
   const sourced = (action, sourceRoot) => ({ ...action, ...(sourceRoot ? { sourceWalkFrom: sourceRoot } : {}) });
   const walked = (action, sourceRoot) => ({ ...sourced(action, sourceRoot), ...(walk.target ? { walkFrom: walk.target } : {}) });
-  if (facts.leftover) return { ...emptyPlan(), stops: [`${staging} is left from an interrupted copy: remove it (${sudo}rm -rf ${staging}), then run again`] };
+  // Re-review of LAY-S5a (3): a staged copy the user can't see is unknown, never a leftover (the real run is root's).
+  const unseen = facts.leftover === "unreadable" ? [`${staging} cannot be checked without root: the real run (sudo) stops if an interrupted copy is left there`] : [];
+  if (facts.leftover === true) return { ...emptyPlan(), stops: [`${staging} is left from an interrupted copy: remove it (${sudo}rm -rf ${staging}), then run again`] };
   const unread = [[from, facts.source], [to, facts.target]].filter(([, observed]) => observed.unreadable).map(([path]) => `${path} cannot be checked without root: run with sudo`);
   if (unread.length) return { ...emptyPlan(), stops: unread };
   if (!facts.source.exists) return facts.target.exists ? emptyPlan() : { ...emptyPlan(), notes: [`${from} doesn't exist: nothing to move`] };
@@ -73,7 +75,7 @@ export const planTreeMove = ({ from, to, git, keep }, facts, { recorded = [], wa
       sourced({ type: "checkCopy", from, to: staging, git }, walk.source),
       walked({ type: "renamePath", from: staging, to }, walk.target),
     ],
-    notes: [`${from} is left (another filesystem: copied, not moved): remove it yourself once you no longer need it`],
+    notes: [...unseen, `${from} is left (another filesystem: copied, not moved): remove it yourself once you no longer need it`],
   };
 };
 
@@ -102,6 +104,19 @@ export const copySpaceStops = (entries) => {
 
 /** LAY-D10: root's staging folder for the copies into exchange/: <root>/.nbs-move/. */
 export const stagingFolder = (config) => `${config.root}/.nbs-move`;
+
+/** LAY-D10 (re-review of LAY-S5a, 2): root's lock for a real move, beside its staging folder. */
+export const stagingLock = (config) => `${config.root}/.nbs-move.lock`;
+
+/**
+ * LAY-D10 (re-review 2): what a lock that wasn't taken (takeLock's result) stops with; nothing once taken.
+ * @param {{ok: boolean, holder?: {pid: any, what: string, started: string}, stuck?: string}} taken
+ */
+export const stagingLockStops = (taken, path) => {
+  if (taken.ok) return [];
+  if (taken.stuck) return [`${taken.stuck} was left by a run that died while replacing a stale lock: remove it once no move-workspace runs, then run again`];
+  return [`${path} is held by ${taken.holder?.what} (PID ${taken.holder?.pid}, since ${taken.holder?.started}): another move is running; wait for it to end, then run again`];
+};
 
 /** LAY-D10: one move's staged copy, <root>/.nbs-move/<project>-<what>. */
 export const stagingPath = (config, project, what) => `${stagingFolder(config)}/${project}-${what}`;
@@ -169,9 +184,14 @@ const planExchange = (config, paths, facts) => {
 const gateStaging = (config, actions) => {
   const folder = stagingFolder(config);
   const gate = (group, mode, from) => ({ type: "fixOwnerMode", path: folder, kind: "dir", owner: "root", group, mode, from, walkFrom: config.root });
-  return actions.flatMap((action) =>
-    action.type === "copyTree" && action.to.startsWith(`${folder}/`) ? [gate("root", 0o700, "closed for the copy"), action, gate(FACTORY, 0o710, "opened for the check, the copy done")] : [action],
-  );
+  // Re-review of LAY-S5a (1): root's own check walks the staged copy while the folder is still closed; it is opened only
+  // for factory's git fsck (the mailbox), then the rename.
+  const staged = (action) => action.to?.startsWith(`${folder}/`);
+  return actions.flatMap((action) => {
+    if (action.type === "copyTree" && staged(action)) return [gate("root", 0o700, "closed for the copy"), action];
+    if (action.type === "checkCopy" && staged(action) && action.git) return [{ ...action, git: false }, gate(FACTORY, 0o710, "opened for factory's git fsck, root's check done"), { type: "fsckCopy", path: action.to }];
+    return [action];
+  });
 };
 
 /**

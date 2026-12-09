@@ -103,6 +103,8 @@ export const describeAction = (action) => {
       return `copy ${action.from} into ${action.to}, keeping owners and modes (cp -a)`;
     case "checkCopy":
       return `check ${action.to} against ${action.from} (kinds, sizes, owners, modes${action.git ? "; git fsck as factory" : ""})`;
+    case "fsckCopy":
+      return `run git fsck on ${action.path} as factory (the staging folder opened to factory for it)`;
     case "makeUserDir":
       return `create folder ${action.path} (yours, ${action.mode.toString(8)})`;
     case "writeUserFile":
