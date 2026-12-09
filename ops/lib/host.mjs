@@ -354,8 +354,42 @@ const startNetwork = (name) => {
   throw new Error(`virsh net-start ${name} failed: ${(result.stderr || result.error?.message || "no answer").trim()}`);
 };
 
+/**
+ * LAY-R3 (review of LAY-S2): the folder an action's path is in, opened from walkFrom one folder at a time, never
+ * following a link (each through the descriptor of the one above: /proc/self/fd/<fd>/<name>, O_NOFOLLOW): a folder on
+ * the way that factory swapped for a link is refused. Returns the descriptor and the path to act on through it.
+ */
+const walkTo = (walkFrom, path) => {
+  if (!path.startsWith(`${walkFrom}/`)) throw new Error(`${path} is not under ${walkFrom}: refused (a plan error)`);
+  const parts = path.slice(walkFrom.length + 1).split("/");
+  const name = parts.pop();
+  const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+  let descriptor = openSync(walkFrom, flags);
+  try {
+    for (const part of parts) {
+      const next = openSync(`/proc/self/fd/${descriptor}/${part}`, flags);
+      closeSync(descriptor);
+      descriptor = next;
+    }
+  } catch (error) {
+    closeSync(descriptor);
+    throw new Error(`${path}: a folder on the way from ${walkFrom} is not a folder or is a link (never followed): ${error.code ?? error.message}`);
+  }
+  return { descriptor, path: `/proc/self/fd/${descriptor}/${name}` };
+};
+
+const WALKED = new Set(["createDir", "createFile", "replaceFile", "fixOwnerMode"]);
+
 /** Applies one plan action. */
 export const applyAction = async (action) => {
+  if (action.walkFrom !== undefined && WALKED.has(action.type)) {
+    const walked = walkTo(action.walkFrom, action.path);
+    try {
+      return await applyAction({ ...action, path: walked.path, walkFrom: undefined });
+    } finally {
+      closeSync(walked.descriptor);
+    }
+  }
   switch (action.type) {
     case "installPackages":
       return installPackages(action);

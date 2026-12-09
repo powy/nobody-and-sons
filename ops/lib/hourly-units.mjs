@@ -1,7 +1,7 @@
 // The hourly service as install-host installs it (spec docs/specs/HRLY-hourly-service.md, HRLY-R5, HRLY-D4): its
 // systemd units and the engine copy it runs. Pure.
 import { engineDigest, engineFolder } from "./engine.mjs";
-import { ENGINE_LINK, FACTORY, NODE_BIN, factoryPaths, usesWorkspaces, workspacePaths } from "./layout.mjs";
+import { ENGINE_LINK, FACTORY, NODE_BIN, splitFolders, usesWorkspaces } from "./layout.mjs";
 import { combinePlans, emptyPlan, planRootTextFile } from "./plan.mjs";
 
 export const HOURLY_SERVICE_PATH = "/etc/systemd/system/nbs-hourly.service";
@@ -91,23 +91,16 @@ export const hourlyServiceUnit = (config, vmNetwork) =>
   ].join("\n");
 
 /**
- * WS-R5: what the pass may write. With the split layout: the state folder, and each project's logs and mailbox, optional
- * (`-`: a missing workspace never fails the unit), bound into an empty /home (ProtectHome=tmpfs) so no other file of a
- * home is visible. Never /var/lib/factory itself (authorized_keys).
+ * LAY-R5: what the pass may write. With the split layout: exchange/ and nothing else, the same unit whatever the
+ * projects (one added later is seen at the next pass), bound into an empty /home (ProtectHome=tmpfs) and an empty
+ * read-only root, so nothing else of a home, nor the user's own folders, is visible. Never
+ * /var/lib/factory itself (authorized_keys). install-host makes exchange/ before the unit (LAY-S2): a missing one fails it.
  */
 const writablePaths = (config) => {
   if (!usesWorkspaces(config)) return [`ReadWritePaths=${config.root}`];
-  const projects = (config.projects ?? []).map((project) => workspacePaths(config, project.name)).map(({ logs, mailbox }) => `-${logs} -${mailbox}`);
-  // An empty read-only tmpfs over the factory root, in or outside /home: the folders above the bound ones are then
-  // systemd's, so none can be swapped for a link during the pass (S3b review).
-  // LAY-R2: the state folder is under the root too (exchange/state/), so it is bound like the projects' folders.
-  return [
-    `ReadWritePaths=${factoryPaths(config).state}`,
-    ...projects.map((paths) => `ReadWritePaths=${paths}`),
-    `TemporaryFileSystem=${config.root}:ro`,
-    `BindPaths=${factoryPaths(config).state}`,
-    ...projects.map((paths) => `BindPaths=${paths}`),
-  ];
+  const exchange = splitFolders(config.root).exchange;
+  // The folders above the bound one are then systemd's, so none can be swapped for a link during the pass (S3b review).
+  return [`ReadWritePaths=${exchange}`, `TemporaryFileSystem=${config.root}:ro`, `BindPaths=${exchange}`];
 };
 
 /** HRLY-R5: every hour; a pass missed while the host was off runs at the next boot. */

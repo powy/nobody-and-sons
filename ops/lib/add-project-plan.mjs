@@ -207,7 +207,7 @@ export const planAddProject = (config, project, facts) => {
   if (stops.length) return { ...emptyPlan(), stops };
   const workspace = planWorkspace(config, paths, facts);
   if (workspace.stops.length) return workspace;
-  return combinePlans(
+  const plan = combinePlans(
     workspace,
     // LAY-R2, R4: exchange/<project>/, factory's (2750, made by factory: review of LAY-S2); the drops and the mailbox in it.
     planFactoryDir(paths.exchange, facts.paths[paths.exchange] ?? { exists: false }, 0o2750),
@@ -218,4 +218,10 @@ export const planAddProject = (config, project, facts) => {
     ...[paths.logs, paths.state].map((path) => planFactoryDir(path, facts.paths[path] ?? { exists: false }, 0o2750)),
     { ...emptyPlan(), notes: credentialNotes(config, project, paths.mailbox, facts) },
   );
+  return { ...plan, actions: plan.actions.map((action) => walkedBelow(action, paths.exchange, config.root)) };
 };
+
+// LAY-R3 (review of LAY-S2): root's actions below factory's exchange/<project>/ (to-vm/, the hooks folder, the hook,
+// a mode fix of the mailbox) walk from the factory root, the user's and checked: factory could swap a folder on the way.
+const ROOT_PATH_ACTIONS = new Set(["createDir", "createFile", "replaceFile", "fixOwnerMode"]);
+const walkedBelow = (action, exchange, root) => (ROOT_PATH_ACTIONS.has(action.type) && action.path.startsWith(`${exchange}/`) ? { ...action, walkFrom: root } : action);

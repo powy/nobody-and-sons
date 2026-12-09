@@ -576,8 +576,8 @@ const refusedProjects = (config, { factory, keysDir }) => {
   if (!usesWorkspaces(config)) return new Map();
   const guards = [FACTORY_HOME, `${FACTORY_HOME}/.ssh`, factory.state, keysDir].filter(Boolean).flatMap(identity);
   const folders = config.projects.map(({ name }) => {
-    const { logs, mailbox } = workspacePaths(config, name);
-    return { name, logs: observeFolder(logs), mailbox: observeFolder(mailbox) };
+    const { exchange, logs, mailbox } = workspacePaths(config, name);
+    return { name, exchange: observeFolder(exchange), logs: observeFolder(logs), mailbox: observeFolder(mailbox) };
   });
   const othersOf = (name) =>
     folders.filter((other) => other.name !== name).flatMap((other) => [other.logs, other.mailbox].filter((folder) => folder.exists).map((folder) => ({ name: `${other.name}'s ${folder.path.split("/").at(-1)}`, dev: folder.dev, ino: folder.ino })));
