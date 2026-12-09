@@ -332,14 +332,14 @@ const startWork = async (config, project, { dryRun, hostName }) => {
 
 const main = async () => {
   const commandLine = parseCommandLine(process.argv.slice(2));
+  // REV-S5: the old name says the new one first, before its run or its refusal.
+  const note = oldNameNote(commandLine);
+  if (note) console.error(note);
   if (!commandLine.ok || commandLine.help) {
     if (commandLine.ok) console.log(USAGE);
     else console.error(`${commandLine.error}\n${USAGE}`);
     return commandLine.ok ? 0 : 2;
   }
-  // REV-S5: the old name runs the same, after one line naming the new one.
-  const note = oldNameNote(commandLine);
-  if (note) console.error(note);
   const refusal = rootRefusal(process.getuid());
   if (refusal) {
     console.error(refusal);

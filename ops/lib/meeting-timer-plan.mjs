@@ -13,7 +13,8 @@ const MEETING_SERVICE = `${UNIT}.service`;
 export const meetingTimerPaths = (env, home) => unitPaths(env, home, UNIT);
 
 /**
- * PRM-D7, PRM-D19: the units. The service runs the installed engine's nbs meeting prepare --new (a report only when a
+ * PRM-D7, PRM-D19: the units. The service runs the installed engine's nbs review prepare --new (REV-S5; the unit names keep
+ * "meeting") (a report only when a
  * checks record arrived; it never pushes, never uses sudo); the timer fires every hour at 20 past, after the factory's
  * hourly copy (OnCalendar=hourly, a pass of at most 15 minutes). A missed hour is not caught up: the next one reads the
  * same copy, newer.
@@ -25,7 +26,7 @@ export const meetingUnits = ({ hostName }) => ({
     "",
     "[Service]",
     "Type=oneshot",
-    `ExecStart=${NODE_BIN} ${ENGINE_LINK}/ops/nbs.mjs meeting prepare --new --host ${hostName}`,
+    `ExecStart=${NODE_BIN} ${ENGINE_LINK}/ops/nbs.mjs review prepare --new --host ${hostName}`,
     "Nice=10",
     "NoNewPrivileges=yes",
     // It reads files and writes a report: fifteen minutes is a hung read, not a slow one.
