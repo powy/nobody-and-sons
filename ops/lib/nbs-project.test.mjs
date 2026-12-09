@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { declaredProject, configSnippet, parseCommandLine, parseGithubAddress, projectFor, projectSteps } from "./nbs-plan.mjs";
+import { declaredProject, configSnippet, mainDecision, parseCommandLine, parseGithubAddress, projectFor, projectSteps } from "./nbs-plan.mjs";
 import { stepInvocation } from "./nbs-steps.mjs";
 
 const shop = { name: "shop", owner: "Someone", repo: "Shop-App", vm: {}, testHost: false };
@@ -110,4 +110,31 @@ test("CMD-R7, CMD-R6: a declared project is found by name; otherwise the stop li
   assert.equal(missing.ok, false);
   assert.match(missing.stop, /config\/hosts\/box\.json/);
   assert.match(missing.stop, /shop/);
+});
+
+test("PRM-S6: project init|update goes on to create-vm only once the mailbox has main", () => {
+  assert.deepEqual(mainDecision("shop", { workspaces: true, hasMain: true, dryRun: false }), { run: true });
+  assert.deepEqual(mainDecision("shop", { workspaces: false, hasMain: true, dryRun: false }), { run: true });
+});
+
+test("PRM-S6: no main in the mailbox stops before create-vm: clone the checkout, nbs pr <project> --sync, run again", () => {
+  const decision = mainDecision("shop", { workspaces: true, hasMain: false, dryRun: false });
+  assert.equal(decision.run, false);
+  assert.match(decision.stop, /nbs pr shop --sync/);
+  assert.match(decision.stop, /clone/);
+  assert.match(decision.stop, /again/);
+});
+
+test("PRM-S6: the old layout has no way to bring main in: the stop says to move to the workspaces first", () => {
+  const decision = mainDecision("shop", { workspaces: false, hasMain: false, dryRun: false });
+  assert.equal(decision.run, false);
+  assert.match(decision.stop, /workspaces\.root/);
+});
+
+test("PRM-S6: a mailbox the user can't read stops (never a guess); a dry run goes on", () => {
+  const unreadable = mainDecision("shop", { workspaces: true, hasMain: null, dryRun: false });
+  assert.equal(unreadable.run, false);
+  assert.match(unreadable.stop, /group factory|log in again/);
+  assert.deepEqual(mainDecision("shop", { workspaces: true, hasMain: null, dryRun: true }), { run: true });
+  assert.deepEqual(mainDecision("shop", { workspaces: true, hasMain: false, dryRun: true }), { run: true });
 });

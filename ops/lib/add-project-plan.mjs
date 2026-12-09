@@ -1,36 +1,24 @@
 // Pure core of ops/add-project.mjs: from the config and the observed state, the plan that adds one
-// project to this host (HOST-R7, R8, R10–R12). The shell (add-project.mjs) observes and applies.
+// project to this host (HOST-R7, R8, R11; ADR-0015, PRM-D18: no remote, no token). The shell observes and applies.
 import { hookFileContent } from "../hooks/hook-file.mjs";
-import { FACTORY, NODE_BIN, TOKENS_DIR, factoryPaths, instanceFolder, projectPaths, usesWorkspaces, workspacePaths } from "./layout.mjs";
+import { FACTORY, NODE_BIN, TOKENS_DIR, checkoutPath, factoryPaths, instanceFolder, projectPaths, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { combinePlans, emptyPlan, planPath } from "./plan.mjs";
 import { checkInstanceRecord, checkTraversable, checkTrustedFolder, parentsOf } from "./workspace-check.mjs";
 
-/** Push URL of `origin`: an unknown scheme, so any push to it fails before reaching GitHub (HOST-R10). */
-export const DISABLED_PUSH_URL = "nbs-push-disabled://origin-is-fetch-only";
-
-// HOST-D4: the remote's user name (`project` or `backup`) picks the token file. Both names are fixed
-// here, so the path built from them is safe. An unreadable token fails the helper instead of sending
-// an empty password.
-const credentialHelper = (tokensDir, project) =>
-  `!f() { test "$1" = get || exit 0; user=$(sed -n 's/^username=//p'); case "$user" in project|backup) token=$(cat ${tokensDir}/${project}-$user) || exit 1; printf 'password=%s\\n' "$token";; esac; }; f`;
-
 /**
- * Git settings of a project's bare repo, as `git config --list` prints them (lowercase names).
- * @param {{name: string, owner: string, repo: string}} project from the parsed config
- * @param {string} tokensDir where the token files are (TOKENS_DIR; a scratch folder in tests)
+ * Git settings of a project's bare repo, as `git config --list` prints them (lowercase names). No remote and no
+ * credential (ADR-0015): factory never reaches GitHub; main comes in through the user (nbs pr --sync).
+ * @param {{name: string, owner: string, repo: string}} _project from the parsed config (the settings are the same for all)
  * @returns {Array<[string, string]>}
  */
-export const desiredGitConfig = (project, tokensDir = TOKENS_DIR) => [
+export const desiredGitConfig = (_project) => [
   ["core.sharedrepository", "0640"],
   ["receive.denydeletes", "true"],
   ["receive.denynonfastforwards", "true"],
-  ["remote.origin.url", `https://project@github.com/${project.owner}/${project.repo}.git`],
-  ["remote.origin.pushurl", DISABLED_PUSH_URL],
-  // No leading +: if GitHub's main were ever rewritten, the fetch fails loudly instead of following it.
-  ["remote.origin.fetch", "refs/heads/main:refs/heads/main"],
-  ["remote.backup.url", `https://backup@github.com/${project.owner}/${project.name}-nbs-backup.git`],
-  ["credential.https://github.com.helper", credentialHelper(tokensDir, project.name)],
 ];
+
+/** PRM-D18: the keys an existing mailbox loses: every remote and credential key (ADR-0003's origin, backup, helper). */
+export const obsoleteGitKeys = (current) => [...current.keys()].filter((key) => /^(remote|credential)\./.test(key));
 
 /** True when the bare repo has a main branch, loose or packed. */
 export const hasMainRef = (looseMainExists, packedRefs) => looseMainExists || /^[0-9a-f]+ refs\/heads\/main$/m.test(packedRefs ?? "");
@@ -65,7 +53,8 @@ const planGitConfig = (repo, current, project) =>
       const values = current.get(key) ?? [];
       return !(values.length === 1 && values[0] === value);
     })
-    .map(([key, value]) => ({ type: "setGitConfig", repo, key, value }));
+    .map(([key, value]) => ({ type: "setGitConfig", repo, key, value }))
+    .concat(obsoleteGitKeys(current).map((key) => ({ type: "unsetGitConfig", repo, key })));
 
 // HOST-R6: the hook is the one file the scripts overwrite: it is managed code.
 const planHook = (hook, facts) => {
@@ -110,42 +99,21 @@ const planArchive = ({ archive, state }, facts) =>
     ...[archive, state].map((path) => planPath({ path, kind: "dir", owner: FACTORY, group: FACTORY, mode: 0o750 }, facts.paths[path] ?? { exists: false })),
   );
 
-// HOST-F8: a token file only counts once it is factory's, mode 600 (ADR-0003); the script never touches its content.
-const tokenState = (observed) => {
-  if (observed?.unreadable) return { usable: false, text: "unknown (check with sudo)" };
-  if (!observed?.exists) return { usable: false, text: "missing" };
-  if (observed.owner !== FACTORY || observed.mode !== 0o600) return { usable: false, text: `present but ${observed.owner}:${observed.group} ${observed.mode.toString(8)}, expected ${FACTORY}:${FACTORY} 600` };
-  return { usable: true, text: "present" };
-};
-
-const manualTokenSteps = (project, paths) => [
-  `Create the backup repo on GitHub, private and empty: ${project.owner}/${project.name}-nbs-backup`,
-  `Create two fine-grained tokens (GitHub → Settings → Developer settings → Fine-grained tokens), resource owner ${project.owner}:` +
-    ` one with access to ${project.owner}/${project.repo} only, permission Contents: Read-only;` +
-    ` one with access to ${project.owner}/${project.name}-nbs-backup only, permission Contents: Read and write`,
-  `Save each token alone in its file, owned by ${FACTORY}, mode 600 (paste, Enter, then Ctrl-D):` +
-    ` sudo install -o ${FACTORY} -g ${FACTORY} -m 600 /dev/null ${paths.projectToken} && sudo sh -c 'cat > ${paths.projectToken}';` +
-    ` same for ${paths.backupToken}`,
+/**
+ * PRM-D18: what the user does by hand now that factory holds no GitHub credential (ADR-0015): main through nbs pr
+ * --sync, the old token folder removed once revoked, a remote to the mailbox in their clone removed.
+ */
+const credentialNotes = (config, project, bareRepo, facts) => [
+  ...(facts.mainFetched
+    ? []
+    : usesWorkspaces(config)
+      ? [`main is not in the mailbox yet: it comes in through you (ADR-0015): clone ${project.owner}/${project.repo} at ${checkoutPath(config, project.name)}, then run nbs pr ${project.name} --sync`]
+      : [`main is not in ${bareRepo}, and only nbs pr brings it in, which needs workspaces.root: move this host to the workspaces first (ADR-0015)`]),
+  ...(facts.paths[TOKENS_DIR]?.exists || facts.paths[TOKENS_DIR]?.unreadable
+    ? [`${TOKENS_DIR} is no longer used (ADR-0015): revoke its tokens on GitHub first (Settings → Developer settings → Fine-grained tokens), then: sudo rm -r ${TOKENS_DIR}`]
+    : []),
+  `If your own clone has a remote to the factory's repo (named factory, from an earlier add-project), remove it: git remote remove factory; and remove its trust from your global config: git config --global --fixed-value --unset-all safe.directory ${bareRepo} (it exits 5 when the entry was never added: nothing to do) (ADR-0015: your git should never read the factory's repo; nbs pr brings the branches)`,
 ];
-
-const planTokensAndFetch = (project, root, bareRepo, facts) => {
-  const paths = projectPaths(root, project.name); // the token files: the same in both layouts
-  const projectToken = tokenState(facts.paths[paths.projectToken]);
-  const backupToken = tokenState(facts.paths[paths.backupToken]);
-  const status = `Tokens: ${paths.projectToken} ${projectToken.text}, ${paths.backupToken} ${backupToken.text}`;
-  const steps = projectToken.usable && backupToken.usable ? [] : manualTokenSteps(project, paths);
-  const fetch = projectToken.usable && !facts.mainFetched ? [{ type: "fetchMain", repo: bareRepo }] : [];
-  const fetchNote = projectToken.usable ? [] : ["main is fetched from GitHub once the project token is in place: run add-project again then"];
-  return { ...emptyPlan(), actions: fetch, notes: [status, ...steps, ...fetchNote] };
-};
-
-const clientNote = (project, bareRepo) => ({
-    ...emptyPlan(),
-    notes: [
-      `In your own clone of ${project.owner}/${project.repo}: git remote add factory ${bareRepo} (then git fetch factory to see the agents' branches).` +
-        ` If Git reports "dubious ownership", add git config --global --add safe.directory ${bareRepo} to your own setup`,
-    ],
-});
 
 // WS-R3, WS-D10: the workspace and worktrees/ are the user's, named by the workspaces' root they made.
 export const planWorkspace = (config, paths, facts) => {
@@ -208,7 +176,7 @@ export const planAddProject = (config, project, facts) => {
   if (!installed) return { ...emptyPlan(), stops: [`the factory is not installed on this host: run ops/install-host.mjs first`] };
   if (!usesWorkspaces(config)) {
     const paths = projectPaths(config.root, project.name);
-    return combinePlans(planBareRepo(project, paths.bareRepo, facts), planArchive(paths, facts), planTokensAndFetch(project, config.root, paths.bareRepo, facts), clientNote(project, paths.bareRepo));
+    return combinePlans(planBareRepo(project, paths.bareRepo, facts), planArchive(paths, facts), { ...emptyPlan(), notes: credentialNotes(config, project, paths.bareRepo, facts) });
   }
   const paths = workspacePaths(config, project.name);
   const stops = trustStops(config, paths, facts);
@@ -220,7 +188,6 @@ export const planAddProject = (config, project, facts) => {
     planDrops(config, paths, { owner: facts.paths[config.workspacesRoot], paths: facts.paths }),
     planBareRepo(project, paths.mailbox, facts, true),
     planArchive({ archive: paths.logs, state: paths.state }, facts),
-    planTokensAndFetch(project, config.root, paths.mailbox, facts),
-    clientNote(project, paths.mailbox),
+    { ...emptyPlan(), notes: credentialNotes(config, project, paths.mailbox, facts) },
   );
 };

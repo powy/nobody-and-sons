@@ -6,7 +6,7 @@ export const FACTORY = "factory";
 export const FACTORY_HOME = "/var/lib/factory";
 /** The VMs' keys, each restricted to the gate (HOST-D6, VM-R4). */
 export const AUTHORIZED_KEYS = `${FACTORY_HOME}/.ssh/authorized_keys`;
-/** GitHub tokens, one file per project and use (ADR-0003). */
+/** ADR-0003's GitHub tokens: no longer made or read (ADR-0015, PRM-S6); named only so add-project can say to remove it. */
 export const TOKENS_DIR = "/etc/nbs/tokens";
 /** Root's programs for the factory, readable by all, writable by root only. */
 export const OPT_BASE = "/opt/nbs";
@@ -38,8 +38,6 @@ export const projectPaths = (root, project) => ({
   bareRepo: `${root}/${project}.git`,
   archive: `${archiveRoot(root)}/${project}`,
   state: `${archiveRoot(root)}/${project}/state`,
-  projectToken: `${TOKENS_DIR}/${project}-project`,
-  backupToken: `${TOKENS_DIR}/${project}-backup`,
 });
 
 /** Ubuntu's name for this machine's architecture, or null when unsupported. */
