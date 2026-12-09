@@ -100,6 +100,16 @@ export const describeAction = (action) => {
       return `fix ${action.path}: ${action.from} → ${ownership(action)}`;
     case "addToGroup":
       return `add user ${action.user} to group ${action.group} (effective at their next login)`;
+    case "enableLinger":
+      return `let ${action.user}'s user timers run while logged out (PRN-R12): loginctl enable-linger ${action.user}`;
+    case "writeUserUnit":
+      return `write ${action.path} (yours, 644)`;
+    case "userDaemonReload":
+      return "make your systemd read the new units: systemctl --user daemon-reload";
+    case "enableUserTimer":
+      return `start ${action.unit} now and with your user manager: systemctl --user enable --now ${action.unit}`;
+    case "restartUserTimer":
+      return `restart ${action.unit} so its new schedule applies: systemctl --user restart ${action.unit}`;
     case "initBareRepo":
       return `create bare repo ${action.path} as ${action.owner} (group-readable)`;
     case "setGitConfig":

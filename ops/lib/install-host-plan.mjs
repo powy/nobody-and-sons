@@ -180,10 +180,26 @@ const planUserGroup = (facts) => {
 };
 
 /**
+ * PRN-R12, PRN-D16: linger for the user who runs install-host through sudo (never root), so their prune timer runs while
+ * they are logged out: the one root change it needs, made with the rest of install-host (sudo asked once).
+ */
+// PRN-S7 review: a user name as useradd makes them; anything else (an option, a path) is never passed on.
+const USER_NAME = /^[a-z_][a-z0-9_-]*\$?$/i;
+
+const planLinger = (facts) => {
+  const user = facts.invokingUser;
+  if (!user || user === "root") return emptyPlan();
+  if (!USER_NAME.test(user)) return { ...emptyPlan(), notes: [`SUDO_USER ${JSON.stringify(user)} is not a plain user name: linger not enabled`] };
+  if (facts.linger === true) return emptyPlan();
+  if (facts.linger !== false) return { ...emptyPlan(), notes: [`linger for ${user} can't be checked (no loginctl: no logind?): the prune timer then runs only while ${user} is logged in`] };
+  return { ...emptyPlan(), actions: [{ type: "enableLinger", user }] };
+};
+
+/**
  * The plan that prepares this machine (pure).
  * @param {{root: string, node: {version: string, sha256: object}}} config parsed config (ops/lib/config.mjs)
  * @param {object} facts observed by the shell: platform, arch, kvm, osRelease, commands (name → path|null),
- *   passwd, groups, shells, invokingUser, paths (path → observed), nodeLink ({exists, isSymlink, target}),
+ *   passwd, groups, shells, invokingUser, linger (invokingUser's: true, false, null when no user), paths (path → observed), nodeLink ({exists, isSymlink, target}),
  *   authorizedKeys (text; null when missing; undefined when unreadable), gateSource and gateCommands
  *   (planGateCommands), ssh (planSshServer)
  */
@@ -208,6 +224,8 @@ export const planInstallHost = (config, facts) => {
     // HOST-R14: the config's libvirt pool, defined when missing. Its facts are read before anything is applied: on a
     // host without libvirt yet, the packages come in this run and the pool in the next.
     planPoolStep(config, facts.libvirtPool),
+    // PRN-S7 review: last, being optional (its failure is a warning).
+    planLinger(facts),
   );
 };
 

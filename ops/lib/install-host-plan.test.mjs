@@ -36,6 +36,8 @@ const installed = () => ({
   groups: [{ name: "factory", gid: 998, members: ["alice"] }],
   shells: ["/bin/sh", "/usr/bin/git-shell"],
   invokingUser: "alice",
+  // PRN-R12: linger already on for alice (install-host enabled it).
+  linger: true,
   paths: {
     ...Object.fromEntries([NODE_BASE_DESIRED, ...hostPaths(config.root)].map((desired) => [desired.path, observedAsDesired(desired)])),
     [release.bin]: { exists: true, kind: "file" },
@@ -422,6 +424,29 @@ test("WS-S4 (review): a pool nbs found elsewhere skips the instance folder's che
 
 test("PRM-S6, ADR-0015: install-host makes no token folder: factory holds no GitHub credential", () => {
   assert.equal(hostPaths("/srv/nbs").some((desired) => desired.path.startsWith("/etc/nbs/tokens")), false);
+});
+
+test("PRN-R12: install-host enables linger for the user who ran it through sudo, once, so the prune timer runs while logged out", () => {
+  const plan = planInstallHost(config, { ...installed(), linger: false });
+  assert.deepEqual(plan.actions, [{ type: "enableLinger", user: "alice" }]);
+  assert.match(describeAction(plan.actions[0]), /loginctl enable-linger alice/);
+  assert.deepEqual(planInstallHost(config, installed()).actions, [], "on already: nothing");
+  assert.equal(planInstallHost(config, { ...installed(), invokingUser: null, linger: null }).actions.some((action) => action.type === "enableLinger"), false, "no user to enable it for");
+  assert.equal(planInstallHost(config, { ...installed(), invokingUser: "root", linger: false }).actions.some((action) => action.type === "enableLinger"), false, "never for root");
+  // No logind (no loginctl): linger can't be checked: said, never an action that would fail the run.
+  const unknown = planInstallHost(config, { ...installed(), linger: null });
+  assert.equal(unknown.actions.some((action) => action.type === "enableLinger"), false);
+  assert.match(unknown.notes.join("\n"), /linger.*can't be checked/s);
+});
+
+test("PRN-R12 (S7 review): linger comes last in install-host's plan, and only for a plain user name", () => {
+  const fresh = planInstallHost(config, { ...installed(), linger: false, groups: [] });
+  assert.equal(fresh.actions.at(-1).type, "enableLinger");
+  const odd = planInstallHost(config, { ...installed(), invokingUser: "--host=x", linger: false });
+  // A name that walks out of logind's folder makes its linger file "exist": the name is checked first.
+  assert.match(planInstallHost(config, { ...installed(), invokingUser: "../../../etc", linger: true }).notes.join("\n"), /not a plain user name/);
+  assert.equal(odd.actions.some((action) => action.type === "enableLinger"), false);
+  assert.match(odd.notes.join("\n"), /not a plain user name/);
 });
 
 // LNX-R2 (docs/specs/LNX-any-linux-host.md): packages on any Linux host.
