@@ -24,7 +24,7 @@ import { hostProfile, hostProfileLine } from "./lib/host-facts.mjs";
 import { excludeAddress, vmNetwork } from "./lib/hourly-copy.mjs";
 import { HOURLY_SERVICE_PATH, HOURLY_TIMER, HOURLY_TIMER_PATH, planHourlyService } from "./lib/hourly-units.mjs";
 import { observeLibvirtPool } from "./lib/libvirt-pool-io.mjs";
-import { NODE_BASE_DESIRED, managedPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
+import { LIBVIRT_DAEMONS, NODE_BASE_DESIRED, managedPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
 import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK, WRAPPERS_DIR, instanceFolder, instancePoolFolder, usesWorkspaces } from "./lib/layout.mjs";
 import { LIBVIRT_URI, tool } from "./lib/libvirt.mjs";
 import { combinePlans, emptyPlan, formatPlan } from "./lib/plan.mjs";
@@ -148,7 +148,7 @@ const observeHost = (config, accounts, network) => {
     arch: process.arch,
     kvm: existsSync("/dev/kvm"),
     osRelease: parseOsRelease(readFileText("/etc/os-release") ?? ""),
-    commands: Object.fromEntries(requiredCommands(process.arch).map(({ command }) => [command, findCommand(command)])),
+    commands: Object.fromEntries([...requiredCommands(process.arch).map(({ command }) => command), ...LIBVIRT_DAEMONS].map((command) => [command, findCommand(command)])),
     passwd: accounts.passwd,
     groups: accounts.groups,
     shells: parseShells(readFileText("/etc/shells") ?? ""),
@@ -270,13 +270,16 @@ const main = async () => {
   const accounts = readAccounts();
   // libvirt's network default, read once: the VM's SSH server and the hourly service's sandbox agree on it.
   const network = readDefaultNetwork();
-  const observed = { ...observeHost(loaded.config, accounts, network), libvirtPool: { ...observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun, ...instancePool(loaded.config) }), ...instanceTrust(loaded.config, accounts) } };
+  const host = observeHost(loaded.config, accounts, network);
+  // LNX-R1, LNX-R2: the host's profile, shown under the header; its package manager decides how packages come.
+  const profile = observeProfile(host.osRelease);
+  const observed = { ...host, packageManager: profile.packageManager, libvirtPool: { ...observeLibvirtPool(loaded.config.libvirtPool, accounts, { dryRun: commandLine.dryRun, ...instancePool(loaded.config) }), ...instanceTrust(loaded.config, accounts) } };
   // HRLY-R8: each project's log key once factory exists; HRLY-R5: the hourly service after everything it needs.
   const plan = combinePlans(planInstallHost(loaded.config, observed), planLogKeys(loaded.config, accounts), planHourlyService(loaded.config, REPO_DIR, observeHourly(network)),
     // PRM-S0: after the engine the wrappers run.
     planBundleWrappers(loaded.config, observeBundles(loaded.config, accounts)),
   );
-  console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}\n${hostProfileLine(observeProfile(observed.osRelease))}`, plan));
+  console.log(formatPlan(`install-host: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}\n${hostProfileLine(profile)}`, plan));
   if (plan.stops.length) return 1;
   if (commandLine.dryRun || !plan.actions.length) return 0;
   if (!isRoot()) {
