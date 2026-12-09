@@ -1,6 +1,6 @@
 // Pure core of ops/install-host.mjs: from the config and the observed state of the machine, the plan
 // that prepares it for the factory (HOST-R3 to R6, R13). The shell (install-host.mjs) observes and applies.
-import { AUTHORIZED_KEYS, DEFAULT_GIT_SHELL, FACTORY, FACTORY_HOME, NODE_BASE, NODE_LINK, TOKENS_DIR, archiveRoot, factoryPaths, nodePlatform, nodeReleaseFolder } from "./layout.mjs";
+import { AUTHORIZED_KEYS, DEFAULT_GIT_SHELL, FACTORY, FACTORY_HOME, NODE_BASE, NODE_LINK, TOKENS_DIR, archiveRoot, factoryPaths, instanceFolder, nodePlatform, nodeReleaseFolder, usesWorkspaces } from "./layout.mjs";
 import { combinePlans, emptyPlan, planPath } from "./plan.mjs";
 import { planLibvirtPool } from "./libvirt-pool-plan.mjs";
 import { planGateCommands, planSshServer } from "./vm-access-plan.mjs";
@@ -161,6 +161,13 @@ export const planInstallHost = (config, facts) => {
     planUserGroup(facts),
     // HOST-R14: the config's libvirt pool, defined when missing. Its facts are read before anything is applied: on a
     // host without libvirt yet, the packages come in this run and the pool in the next.
-    planLibvirtPool(config.libvirtPool, facts.libvirtPool),
+    planPoolStep(config, facts.libvirtPool),
   );
 };
+
+// WS-D13: with workspaces.root, a missing pool is the instance's, made in its images/ folder by the instance's setup
+// (WS-S4): never defined here in libvirt's own folder, where WS-S4 would then find it and keep it.
+const planPoolStep = (config, poolFacts) =>
+  usesWorkspaces(config) && poolFacts?.virsh && !poolFacts.pool?.error && poolFacts.pool?.exists === false
+    ? { ...emptyPlan(), notes: [`libvirt pool ${config.libvirtPool} doesn't exist: with workspaces.root it is the instance's pool, made in ${instanceFolder(config)}/images by the instance's setup (WS-S4, not built yet); create-vm stops until it exists`] }
+    : planLibvirtPool(config.libvirtPool, poolFacts);

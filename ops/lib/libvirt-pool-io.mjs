@@ -9,8 +9,7 @@ const lastLine = (error) => String(error.stderr || error.message).trim().split("
 
 const virsh = (...args) => tool("virsh", ["--connect", LIBVIRT_URI, ...args], { quiet: true });
 
-/** HOST-R14, WS-R8: a pool's state and folder, from virsh (exists: false on libvirt's not-found error). */
-export const observePool = (name) => {
+const observePool = (name) => {
   try {
     const info = parsePoolInfo(virsh("pool-info", name));
     try {

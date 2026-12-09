@@ -145,7 +145,7 @@ const authorizeChecks = (config, project, facts, pushKey) => [
   ...(project ? [] : [`unknown project ${facts.projectName}: declare it in the host file (projects.<name>.github)`]),
   // WS-R7: a mailbox is checked with the gate's own rule, so authorize-vm never writes a line the gate refuses.
   ...((usesWorkspaces(config) ? isPlainPath : (path) => SAFE_ROOT.test(path))(gateTarget(config, project?.name ?? facts.projectName)) ? [] : [`${usesWorkspaces(config) ? "the mailbox" : "paths.root"} ${gateTarget(config, project?.name ?? facts.projectName)} can't be written in a forced command (letters, digits, / . _ - only${usesWorkspaces(config) ? "; no folder name starting with a dot" : ""})`]),
-  ...(facts.poolError && !usesWorkspaces(config) ? [`libvirt pool ${config.libvirtPool}: ${facts.poolError} (is your user in group libvirt?)`] : []),
+  ...(facts.poolError ? [`libvirt pool ${config.libvirtPool}: ${facts.poolError} (is your user in group libvirt?)`] : []),
   ...(project && !facts.poolError && facts.pushKeyText === null ? [`no push key at ${facts.pushKeyFile}: it is saved by create-vm`] : []),
   ...(project && facts.pushKeyText === undefined ? [`${facts.pushKeyFile} can't be read by you: run with sudo`] : []),
   ...(project && typeof facts.pushKeyText === "string" && !pushKey ? [`${facts.pushKeyFile} is not one ed25519 public key: recreate it with create-vm`] : []),
