@@ -74,3 +74,14 @@ test("REV-S5: the report tells the user to run nbs review push", () => {
   assert.match(text, /run them: nbs review push shop/);
   assert.doesNotMatch(text, /nbs meeting/);
 });
+
+// Review of REV-S5: a refusal under the old name says the new name first too.
+test("REV-S5: a refusal under the old name still tells it is the old name; the note comes with it", () => {
+  const refused = parseCommandLine(["meeting", "shop"]);
+  assert.equal(refused.ok, false);
+  assert.equal(refused.oldName, "meeting");
+  assert.match(oldNameNote(refused), /nbs meeting is now nbs review/);
+  assert.equal(parseCommandLine(["review", "shop"]).oldName, undefined);
+  assert.equal(oldNameNote(parseCommandLine(["review", "shop"])), null);
+  assert.equal(oldNameNote(parseCommandLine(["bogus"])), null);
+});

@@ -155,3 +155,14 @@ test("REV-S5: nbs review prepare --new prints its heading as nbs review, and the
   assert.equal(old.stdout, now.stdout);
   assert.equal(old.status, now.status);
 });
+
+// Review of REV-S5: a command line refused under the old name prints the note first, then the error and the usage.
+test("REV-S5: nbs meeting with a wrong argument says the new name first, then refuses as nbs review does", () => {
+  const old = nbs("meeting", "shop");
+  const now = nbs("review", "shop");
+  assert.equal(old.status, 2);
+  assert.equal(old.status, now.status);
+  const [first, ...rest] = old.stderr.split("\n");
+  assert.match(first, /nbs meeting is now nbs review/);
+  assert.equal(rest.join("\n"), now.stderr);
+});
