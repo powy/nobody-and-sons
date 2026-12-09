@@ -147,7 +147,7 @@ export type Say = (line: string) => void;
 
 const one = (key: "new" | "identical", count = 1): Counts => ({ ...emptyCounts(), [key]: count });
 const reasonOf = (error: unknown): string => {
-  const { code, message } = error as NodeJS.ErrnoException;
+  const { code, message } = (error ?? {}) as NodeJS.ErrnoException;
   return code ?? (error instanceof Error ? `${error.name}: ${message}` : String(error));
 };
 /** An entry left staged (or set aside), named printably on one line (LOGS-R7, VM-D16), its reason said. */
@@ -270,7 +270,12 @@ const promoteFolder = (walk: Walk, relative: string): Counts => {
     .sort()
     .map((name) => promoteEntry(walk, relative ? `${relative}/${name}` : name))
     .reduce(addCounts, emptyCounts());
-  removeIfEmpty(folder);
+  // Its entries are promoted and counted: a folder that can't be removed is said, never undoes the counts (review).
+  try {
+    removeIfEmpty(folder);
+  } catch (error) {
+    walk.say(printableLine(`${walk.label}/${relative}: empty folder not removed: ${reasonOf(error)}`));
+  }
   return counts;
 };
 
