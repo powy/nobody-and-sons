@@ -17,9 +17,25 @@ LAY-S5a and S5b moved the factory's data, the run logs and the VM files. LAY-Q5 
   - The copy is `cp -a` into `<target>.nbs-new` (the user's own folder), checked (the whole tree: kinds, sizes, owners, modes; then `git fsck` as the user), then renamed into place. What git doesn't track (untracked and ignored files, stashes, hooks, local config) is part of the tree, so the check covers it.
   - Every move is recorded right after its rename, before the worktrees' links change: a resume never relies on the copy still matching the old one.
   - The old copy is left as it was. A note says commits made there won't be in the target, that its records still name the user's worktrees (no `git worktree` command there), and gives `rm -rf` for once the target is checked.
-- **The worktrees inside a checkout are relinked by the move, never by git's repair** (see the experiment below): the checkout's record of each (`.git/worktrees/<id>/gitdir`) is written first, then the worktree's own `.git` file; a nested worktree counts as done only when both name the target. The worktrees outside it are repaired by `git worktree repair <their paths>` from the new place; a note gives the `git worktree move` command to bring each into the workspace's `worktrees/`.
+- **The worktrees inside a checkout are relinked by the move, never by git's repair** (see the experiment below): the checkout's record of each (`.git/worktrees/<id>/gitdir`) is written first, then the worktree's own `.git` file; a nested worktree counts as done only when both name the target. The worktrees outside it are repaired by `git worktree repair` from the new place, with no arguments (review of LAY-S5c, S5: the case the experiment checked) and `-c worktree.useRelativePaths=false` (absolute links, as the relink writes; an unknown key before git 2.48); a note gives the `git worktree move` command to bring each into the workspace's `worktrees/`.
 - **The workspace folder and its `worktrees/`** are made as add-project makes them (the user's, 755, WS-Q7) when missing.
-- **A local config value naming a path under the old place** (`core.hooksPath`, `include.path`…) gets a note; it isn't rewritten.
+- **A local config value naming a path under the old place** (`core.hooksPath`, `include.path`…), or a key naming it (`includeIf.gitdir:<old>/`), in `.git/config` or `.git/config.worktree`, gets a note; it isn't rewritten.
+
+## After the correctness review (2 blocking, 5 should-fix, 5 minor)
+Each point checked on this VM's git (2.43.0) by a scratch experiment where it rests on git's behaviour:
+- **B1, a checkout reached through a link:** git records real paths (checked: a worktree added from a path through a linked parent records the real one), so a nested worktree wouldn't be seen as nested. The plan stops, naming the real path. Beyond the review, the target's real path is read as the target, so a root reached through a link still counts a repaired worktree as done.
+- **B2, relative links (git >= 2.48):** a worktree's record is resolved against its own folder, its `.git` file against the worktree; the repair writes absolute links. Checked: 2.43 accepts the unknown key.
+- **S1:** every git call drops the variables `git rev-parse --local-env-vars` lists (checked on 2.43), `GIT_CONFIG_PARAMETERS` and `GIT_CONFIG_KEY_n`/`VALUE_n`.
+- **S2:** `git status` runs with `--no-optional-locks` and `GIT_OPTIONAL_LOCKS=0`. Checked: a plain `status` after a tracked file's time changed rewrites the worktree's index; with the option it doesn't.
+- **S3:** for the user's own moves (the checkouts and the run logs), a folder the user can't read says to fix its owner (`sudo chown -R`) or remove it, never to run with sudo; a copy across filesystems stops on the first entry the user doesn't own, which `cp -a` as the user can't keep. A rename keeps every owner: no stop.
+- **S4:** `--checkout` values that are the same folder, or one inside another, stop.
+- **S5:** the repair runs with no arguments. Checked: after the nested relink in a copy, it fixed the worktree beside the checkout and left the old copy's records and nested `.git` as they were.
+- **Minors:**
+  - the relink replaces each link through a temporary file renamed over it, its mode kept; a worktree counts as writable only when both its folder and its `.git` file are (the relink renames, git's repair rewrites in place);
+  - an empty worktree record stops, when the move or a repair runs;
+  - a submodule's checkout and a `--separate-git-dir` checkout stop by name;
+  - the unwritable-`.git` integration case is skipped as root;
+  - **free space** is counted per script: the checkouts by `move-checkouts`, the projects' data by `move-workspace`, each against what is free when it runs. Known, LAY-S5a's decision; no change.
 
 ## The git experiment (round 1 of the gate, B1)
 On this VM's git 2.43.0: a checkout with a worktree inside it (`.worktrees/try`) and one beside it, copied with `cp -a`, then `git worktree repair` run from the copy.
@@ -38,6 +54,7 @@ The integration tests pin that last behaviour: the old checkout's links byte-ide
   - typecheck clean; unit 1384 pass, 0 fail;
   - `checkout-move.integration.ts` alone: 6 of 6 (same filesystem, its resume, across filesystems on `/dev/shm`, its resume, the check rejecting a copy missing an untracked file, the stops for a worktree it would break);
   - the full integration suite: 593 pass, 1 skipped, 1 fail: `hourly-copy.integration.mjs`'s HRLY-D9 (S3-B2) test, which fails only in the full parallel run (it measures free space while the copy runs, and the other files write at the same time). It did the same on LAY-S5a: a known flaky test, not this branch. Run alone, the file passes: 16 of 16;
+  - after the correctness review: typecheck clean; unit 1391 pass, 0 fail; `checkout-move.integration.ts` alone 9 of 9 (the review's B1, S1, S2 added); the full integration suite 597 pass, 0 fail, 1 skipped (HRLY-D9's flaky test passed this time). The migration test-host file is not run again: the review's fixes leave the step list as it was;
   - the migration test-host file (`NBS_TEST_MIGRATION=1`, alone, after `prune --only base-images`: nothing to remove; no sudo): 8 pass, 0 fail. It exercises `migrationSteps` without `--checkout` (the checkouts' steps are added only when named).
 
 ## Open points
