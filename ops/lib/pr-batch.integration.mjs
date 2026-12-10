@@ -29,7 +29,7 @@ const maybeRef = (gitDir, name) => {
 
 before(() => {
   scratch = mkdtempSync(join(tmpdir(), "nbs-batch-"));
-  config = { hostName: "box", root: join(scratch, "old"), workspacesRoot: join(scratch, "work"), libvirtPool: "scald", projects: Array.from({ length: 32 }, (_, i) => ({ name: `p${i}` })) };
+  config = { hostName: "box", root: join(scratch, "work"), layout: "split", libvirtPool: "scald", projects: Array.from({ length: 32 }, (_, i) => ({ name: `p${i}` })) };
 });
 after(() => rmSync(scratch, { recursive: true, force: true }));
 

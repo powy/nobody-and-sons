@@ -2,7 +2,8 @@
 // (pure). The VM's files go only once every branch of its checkout is in the mailbox and nothing else in it holds work;
 // any check not made refuses. The reads and actions (SSH, libvirt, the bundle, the files) are in
 // ops/lib/project-remove.mjs.
-import { vmFiles } from "./layout.mjs";
+import { basename, dirname } from "node:path";
+import { KEPT_SEED_FILE, vmFiles } from "./layout.mjs";
 import { branchesToPush } from "./nbs-vm-plan.mjs";
 import { MAX_FILE_SIZE, pullSources } from "./pull-logs-plan.mjs";
 import { shellQuote } from "./provision-vm-plan.mjs";
@@ -199,7 +200,9 @@ const unpulledStops = (unpulled) => {
 /** PRN-R11 (m4): only the VM's own five names in the pool are ever removed. */
 const fileStops = (project, pool, files) => {
   const own = new Set(pool ? Object.entries(vmFiles(pool, project)).filter(([key]) => key !== "name").map(([, path]) => path) : []);
-  const others = files.filter((file) => !own.has(file.path));
+  // VM-R17: and the seeds a re-seed kept aside, in the same pool.
+  const keptSeed = (path) => Boolean(pool) && dirname(path) === pool && KEPT_SEED_FILE.exec(basename(path))?.[1] === vmName(project);
+  const others = files.filter((file) => !own.has(file.path) && !keptSeed(file.path));
   return others.length ? [`these paths aren't the VM's own files in the pool, and are never removed: ${list(others.map((file) => file.path))}`] : [];
 };
 
@@ -213,7 +216,7 @@ const fileStops = (project, pool, files) => {
 export const planProjectRemove = (project, facts) => {
   const name = vmName(project);
   const refuse = (stops) => ({ ...emptyPlan(), stops });
-  if (!facts.workspaces) return refuse(["nbs project remove needs workspaces.root: the mailbox is read through factory's bundle, which lives in the workspaces (ADR-0015); on the old layout, remove the VM by hand"]);
+  if (!facts.workspaces) return refuse(["nbs project remove needs the split layout: the mailbox is read through factory's bundle, which lives in exchange/<project>/ (ADR-0015); on the old layout, remove the VM by hand"]);
   if (facts.domainError) return refuse([`libvirt can't tell the state of ${name} (${facts.domainError}): nothing is removed`]);
   if (facts.domainState === null)
     return refuse([`${name} has no VM (its domain is gone), so its checkout can't be checked (PRN-R11, PRN-D13): if you are sure no work is left in its files, delete them by hand: ${list(facts.files.map((file) => file.path)) || "none found"}`]);

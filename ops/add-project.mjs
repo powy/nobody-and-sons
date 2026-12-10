@@ -13,7 +13,7 @@ import { parseArgs } from "node:util";
 import { findProject, hasMainRef, planAddProject, workspaceFolders } from "./lib/add-project-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { applyPlan, isRoot, observePath, readAccounts, readFileText, readPlainFile, run } from "./lib/host.mjs";
-import { TOKENS_DIR, factoryPaths, oldLayoutNote, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
+import { TOKENS_DIR, factoryPaths, oldLayoutNote, usesWorkspaces, workspacePaths, splitNotBuilt } from "./lib/layout.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { parseGitConfigList } from "./lib/system-files.mjs";
 import { readInstanceRecord } from "./lib/instance-record-io.mjs";
@@ -87,6 +87,12 @@ const main = async () => {
   const loaded = loadConfig(fileURLToPath(new URL("../config/", import.meta.url)), hostName);
   if (!loaded.ok) {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
+    return 1;
+  }
+  // LAY-R7: with the split layout, only once its slice is built (review of LAY-S1).
+  const notBuilt = splitNotBuilt(loaded.config, "add-project");
+  if (notBuilt) {
+    console.error(notBuilt);
     return 1;
   }
   const note = oldLayoutNote(loaded.config);

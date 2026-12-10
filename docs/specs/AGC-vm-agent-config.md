@@ -169,7 +169,7 @@ Feature flag: none. Each slice is usable alone. The image and `provision-vm` cha
 ## Contracts
 - `kit/agent-setup/install.mjs`'s command line: `--vm` (AGC-S2). The `<tool>-effort` frontmatter lines (AGC-S1).
 - The image's manifest: `kit` (the tree's digest) replaces `dotfiles` (AGC-S3).
-- `config/defaults.json`: new keys `mise`, `codex`, `uv` (AGC-S3, AGC-Q9). `chezmoi.*` and `dotfilesSource` stay, unused (AGC-Q7).
+- `config/defaults.json`: new keys `mise`, `codex`, `uv` (AGC-S3, AGC-Q9). `chezmoi.*` and `dotfiles.source` removed (AGC-Q7); a host file that still carries one is refused, naming the key to delete (kept by the user, 2026-12-10).
 - The director's `settings.json`: new keys for the director's and the tasks' model and effort (AGC-S5; DIR-D9's unknown-key rule kept).
 
 ## Test plan

@@ -249,7 +249,9 @@ const removeTestVm = (paths) => {
     const drop = `const fs=require("fs");const f=process.argv[1];fs.writeFileSync(f,fs.readFileSync(f,"utf8").split("\\n").filter(l=>!l.includes(process.argv[2])).join("\\n"))`;
     if (existsSync(AUTHORIZED_KEYS) || sudo(["test", "-f", AUTHORIZED_KEYS]).status === 0) assertRan(sudo([process.execPath, "-e", drop, AUTHORIZED_KEYS, keyOf(paths.pushKey)]), "drop the old push key");
   }
-  assertRan(sudo(["rm", "-rf", paths.disk, paths.seedDir, paths.seedIso, paths.pushKey, paths.knownHosts]), "remove the old VM's files");
+  // VM-R17: the seeds a re-seed kept aside (.bak-<stamp>) go with it.
+  const keptSeeds = readdirSync(dirname(paths.seedDir)).filter((name) => name.startsWith(`${vm}.seed`) && name.includes(".bak-")).map((name) => join(dirname(paths.seedDir), name));
+  assertRan(sudo(["rm", "-rf", paths.disk, paths.seedDir, paths.seedIso, paths.pushKey, paths.knownHosts, ...keptSeeds]), "remove the old VM's files");
 };
 const shutDownTestVm = async () => {
   if (domainState() !== "running") return;
@@ -640,6 +642,11 @@ step("AGC-R8, AGC-D11: provision-vm brings the test VM to the kit: a hand change
   assert.notEqual(changed, before, "the hand change changed the file");
   const backups = () => inTestVm("ls ~/.claude").stdout.split("\n").filter((name) => name.startsWith("settings.json.bak-")).length;
   const backupsBefore = backups();
+  // VM-R16: the entry is rewritten on the --reseed path too; the earlier step left a hand-written block, taken out here.
+  writeFileSync(join(SCRATCH_SSH, "config"), "Include config.d/nbs-*\n");
+  // A wrong address in the entry, so the check below proves the --reseed run rewrote it.
+  const entryFile = join(SCRATCH_SSH, "config.d", vm);
+  writeFileSync(entryFile, readFileSync(entryFile, "utf8").replace(/^  HostName .*$/m, "  HostName 192.0.2.251"));
   assert.match(planned(), /agent kit/i);
   // While the director's session exists, provision-vm changes no agent file and names what would change.
   try {
@@ -761,6 +768,56 @@ step("HRLY-R1, HRLY-R4, HRLY-R5, HRLY-R6, HRLY-R7: an hourly pass as factory, by
   assertRan(restarted, "start the timer again");
   assert.equal(systemctl("is-active", "nbs-hourly.timer"), "active");
   removeGateBranches();
+});
+
+// LOGS-R1, R2, R4, R5, R10, R13: through the service, a log that grew is whole in the archive (nothing to history), a
+// log rewritten moves its old copy to the pass's history folder, and nothing stays staged.
+step("LOGS-R1, R2, R4, R5, R10, R13: through the hourly service, a grown log's archive file holds the whole and nothing goes to history, only a rewritten one's copy does, and incoming/ is left empty", (t) => {
+  assertRan(sudo(["systemctl", "stop", "nbs-hourly.timer"]), "stop the timer");
+  t.after(() => sudo(["systemctl", "start", "nbs-hourly.timer"]));
+  const name = `logs-s3-${Date.now()}.jsonl`;
+  const inVm = `~/.agent-workflow/logs/hourly-test/${name}`;
+  t.after(() => inTestVm(`rm -f ${inVm}`));
+  const archive = join(config.root, "archive", project.name);
+  const copy = join(archive, "vm-logs", "agent-workflow", "hourly-test", name);
+  const pass = () => {
+    spawnSync("sleep", ["1"]); // the pass's stamp is to the second
+    const since = new Date(Date.now() - 1000).toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC");
+    assertRan(sudo(["systemctl", "start", "nbs-hourly.service"]), "start nbs-hourly.service");
+    assert.equal(systemctl("show", "nbs-hourly.service", "--property=Result", "--value"), "success", systemctl("status", "nbs-hourly.service"));
+    return sudo(["journalctl", "-u", "nbs-hourly.service", "--since", since, "--no-pager", "-o", "cat"]).stdout;
+  };
+  const historyCopies = () => asFactory("find", join(archive, "history"), "-name", name).stdout.trim().split("\n").filter(Boolean);
+  const inode = () => asFactory("stat", "-c", "%i", copy).stdout.trim();
+  assertRan(inTestVm(`mkdir -p ~/.agent-workflow/logs/hourly-test && printf 'line 1\\n' > ${inVm}`), "a log in the test VM");
+  pass();
+  assert.equal(asFactory("cat", copy).stdout, "line 1\n");
+  // Grown: the archive file holds the new bytes after its own, appended in place (LOGS-D5); nothing goes to history.
+  const firstInode = inode();
+  assertRan(inTestVm(`printf 'line 2\\n' >> ${inVm}`), "the log grows");
+  const grown = pass();
+  assert.equal(asFactory("cat", copy).stdout, "line 1\nline 2\n");
+  assert.equal(inode(), firstInode, "LOGS-R3: the same file, appended to");
+  assert.deepEqual(historyCopies(), [], "a grown log never goes to history");
+  assert.match(grown, /vm-logs\/agent-workflow: \d+ new, [1-9]\d* grown \(\d+ bytes added\)/, grown);
+  // Rewritten: the old copy moves to the pass's history folder, the new one takes its place.
+  assertRan(inTestVm(`printf 'other\\n' > ${inVm}`), "the log is rewritten");
+  const rewritten = pass();
+  assert.equal(asFactory("cat", copy).stdout, "other\n");
+  const moved = historyCopies();
+  assert.equal(moved.length, 1, moved.join("\n"));
+  assert.ok(new RegExp(`/history/\\d{8}T\\d{6}Z/vm-logs/agent-workflow/hourly-test/`).test(moved[0]) && moved[0].endsWith(`/${name}`), moved[0]);
+  assert.equal(asFactory("cat", moved[0]).stdout, "line 1\nline 2\n");
+  assert.match(rewritten, /vm-logs\/agent-workflow: .*[1-9]\d* moved to history/, rewritten);
+  // Unchanged: nothing restaged, the archive file the same one.
+  const before = inode();
+  const unchanged = pass();
+  assert.equal(inode(), before, "an unchanged log is left as it is");
+  assert.match(unchanged, /vm-logs\/agent-workflow: 0 new, 0 grown \(0 bytes added\), 0 identical, 0 moved to history/, `LOGS-R4: nothing staged again\n${unchanged}`);
+  // LOGS-R5: every staging folder promoted and removed; the lock released.
+  const left = asFactory("find", join(archive, "incoming"), "-mindepth", "1");
+  assert.equal(left.stdout.trim(), "", `left in incoming/:\n${left.stdout}`);
+  assert.notEqual(asFactory("test", "-e", join(archive, "incoming.lock")).status, 0, "the lock is released");
 });
 
 // TS-R5: an entry script that imports a converted module loads it before running anything: its usage error (exit 2,
@@ -974,21 +1031,79 @@ step("DEV-R7, DEV-D11: from the test VM, the Internet and SSH to the bridge are 
 step("PRM-S5: meeting-timer on the old layout installs no timer and says why", () => {
   const run = asUser("meeting-timer");
   assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
-  assert.match(run.stdout, /workspaces\.root/);
+  assert.match(run.stdout, /needs the split layout/);
   const listed = spawnSync("systemctl", ["--user", "list-unit-files", "nbs-meeting.timer", "--no-legend"], { encoding: "utf8" });
   assert.doesNotMatch(listed.stdout, /nbs-meeting\.timer/);
 });
 
-// PRN-R11, PRN-D17: the host copy uses the old layout (no workspaces.root), where the mailbox can't be read through
+// PRN-R11, PRN-D17: the host copy uses the old layout (layout not split), where the mailbox can't be read through
 // factory's bundle (ADR-0015): nbs project remove refuses there, before any SSH or sudo, and the VM stays as it is. The
 // mailbox check itself is covered by project-remove.integration.mjs; the real removal is run by hand (PRN-S8's report).
 step("PRN-R11: nbs project remove refuses on the old layout (ADR-0015: no bundle to read the mailbox through), the VM untouched", () => {
   for (const args of [["--dry-run"], []]) {
     const refused = asUser("nbs", "project", "remove", project.name, ...args);
     assert.notEqual(refused.status, 0, refused.stdout);
-    assert.match(`${refused.stdout}${refused.stderr}`, /workspaces\.root/);
+    assert.match(`${refused.stdout}${refused.stderr}`, /needs the split layout/);
     assert.equal(domainState(), "running", "refused: the VM is untouched");
   }
+});
+
+// VM-S10 (VM-R17, VM-Q13: keep the host keys): a re-seed puts a new user key into the existing test VM. Last before
+// the shutdown: the copy's own test key is refused afterwards (the next run recreates the VM, DEV-D12). The new key is a
+// scratch key in a scratch HOME (create-vm reads ~/.ssh/id_ed25519 from HOME); the copy's test key is never changed.
+step("VM-R17: create-vm --reseed puts a new key into the shut-off test VM; host keys and push key unchanged; refused while it runs", async () => {
+  const paths = vmPaths(poolPath, project.name);
+  await shutDownTestVm();
+  assert.equal(domainState(), "shut off");
+  const scratchHome = mkdtempSync("/tmp/nbs-reseed-home-");
+  after(() => rmSync(scratchHome, { recursive: true, force: true }));
+  mkdirSync(join(scratchHome, ".ssh"), { mode: 0o700 });
+  const newKey = join(scratchHome, ".ssh", "id_ed25519");
+  assertRan(spawnSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-C", "nbs test-host copy (re-seed test key)", "-f", newKey], { encoding: "utf8" }), "ssh-keygen");
+  const withNewKey = { ...OWN_KEYS_ONLY, HOME: scratchHome };
+  const reseed = (...args) => spawnSync(process.execPath, ["ops/create-vm.mjs", project.name, "--reseed", ...args], { cwd: REPO, encoding: "utf8", env: withNewKey, maxBuffer: 64 * 1024 * 1024 });
+  const knownHostsBefore = readFileSync(paths.knownHosts, "utf8");
+  const pushKeyBefore = readFileSync(paths.pushKey, "utf8");
+  const seedBefore = readFileSync(paths.seedIso);
+  const backups = () => readdirSync(poolPath).filter((name) => name.startsWith(`${vm}.seed`) && name.includes(".bak-"));
+  const backupsBefore = backups();
+
+  // --dry-run: the plan, nothing changed.
+  const dry = reseed("--dry-run");
+  assertRan(dry, "create-vm --reseed --dry-run");
+  assert.match(dry.stdout, /dry run/);
+  assert.equal(domainState(), "shut off", "--dry-run started the VM");
+  assert.deepEqual(readFileSync(paths.seedIso), seedBefore, "--dry-run changed the seed");
+  assert.deepEqual(backups(), backupsBefore);
+
+  const done = reseed();
+  assertRan(done, "create-vm --reseed");
+  assert.equal(domainState(), "running", "the VM is left running (VM-D19)");
+  assert.equal(backups().length, backupsBefore.length + 2, "the old seed folder and ISO kept as .bak-<stamp>");
+  assert.notDeepEqual(readFileSync(paths.seedIso), seedBefore, "a new seed");
+  // VM-Q13: the host keys are kept: the recorded file is unchanged and still checks the VM (StrictHostKeyChecking=yes).
+  assert.equal(readFileSync(paths.knownHosts, "utf8"), knownHostsBefore, "the recorded host keys were rewritten");
+  assert.equal(readFileSync(paths.pushKey, "utf8"), pushKeyBefore, "the recorded push key changed");
+  const address = domainAddress(vm);
+  assert.match(readFileSync(join(SCRATCH_SSH, "config.d", vm), "utf8"), new RegExp(`^  HostName ${address.replaceAll(".", "\\.")}$`, "m"), "the SSH entry names the VM's address");
+  const asKey = (key, command) => spawnSync("ssh", [...vmSshOptions(paths.knownHosts), "-o", "IdentitiesOnly=yes", "-i", key, `agent@${address}`, command], { encoding: "utf8", env: OWN_KEYS_ONLY, timeout: 60 * 1000 });
+  const authorized = asKey(newKey, "cat ~/.ssh/authorized_keys");
+  assertRan(authorized, "log in with the new key");
+  assert.equal(authorized.stdout.trim(), readFileSync(`${newKey}.pub`, "utf8").trim(), "authorized_keys holds the new key alone");
+  const oldKey = asKey(USER_KEY, "true");
+  assert.notEqual(oldKey.status, 0, "the old key still logs in");
+  assert.match(oldKey.stderr, /Permission denied/, oldKey.stderr);
+  // VM-D6: the VM's push key is the one it made at creation.
+  assert.equal(asKey(newKey, "cat ~/.ssh/nbs_push.pub").stdout.trim(), pushKeyBefore.trim());
+
+  // A second --reseed is refused while the VM runs: nothing changes.
+  const seedReseeded = readFileSync(paths.seedIso);
+  const again = reseed();
+  assert.equal(again.status, 1, `${again.stdout}\n${again.stderr}`);
+  assert.match(again.stdout, new RegExp(`${vm} is running`));
+  assert.equal(backups().length, backupsBefore.length + 2);
+  assert.deepEqual(readFileSync(paths.seedIso), seedReseeded, "the refused run changed the seed");
+  assert.equal(readFileSync(paths.knownHosts, "utf8"), knownHostsBefore);
 });
 
 // After a failed step the test VM is left running, to look into; this step shuts it down, or the next run before a

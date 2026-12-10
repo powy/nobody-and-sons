@@ -2,7 +2,7 @@
 // Installs the hourly systemd user timer that runs the meeting job as you (spec docs/specs/PRM-pr-and-meetings.md,
 // PRM-R6, PRM-D7, PRM-D19): ~/.config/systemd/user/nbs-meeting.service and nbs-meeting.timer, at 20 past each hour
 // (after the hourly copy), running the installed engine's `nbs meeting prepare --new`: a report only when a checks
-// record arrived; never a push. Nothing on the old layout (nbs meeting needs workspaces.root). Idempotent. The last
+// record arrived; never a push. Nothing on the old layout (nbs meeting needs the split layout). Idempotent. The last
 // step of nbs factory init|update.
 // Usage: node ops/meeting-timer.mjs [--host <name>] [--dry-run]
 import { usesWorkspaces } from "./lib/layout.mjs";

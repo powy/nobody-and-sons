@@ -101,7 +101,7 @@ Ordered by cost of being wrong.
 
   Why: the user wants it to keep working unattended, and the brief and the director's state are not part of the project. ADR: none.
 
-- VM-D9 (by: agent, 2026-12-02, after review): `pull-vm-logs` copies only, from the host side ("raw logs are never deleted or rewritten"; "VMs never write to the archive"). The VM is treated as hostile. Free inodes count too: below a million, or 5 % of a smaller filesystem's, the copy doesn't start (HRLY-D9).
+- VM-D9 (by: agent, 2026-12-02, after review; **changed by LOGS**: `pull-vm-logs` is retired, LOGS-D6, and the hourly pass copies through staging and promotion, LOGS-S3; the rules below hold for that copy, except the second one: only a rewritten file's previous copy moves to `history/`, a file that grew replaces its copy once checked, LOGS-R1, R2, D5): `pull-vm-logs` copies only, from the host side ("raw logs are never deleted or rewritten"; "VMs never write to the archive"). The VM is treated as hostile. Free inodes count too: below a million, or 5 % of a smaller filesystem's, the copy doesn't start (HRLY-D9).
   - No `--delete`, on either side.
   - A file that changed on the VM is copied again. The archive's previous copy moves to `history/<UTC stamp to the second>/`, outside the trees the VM writes into, so the VM can't choose or forge backup names. A run stops if its history folder already exists.
   - Symbolic links are skipped, and files over 200 MB are skipped and named. `--no-inc-recursive` and `--timeout=120` are set.
@@ -152,6 +152,15 @@ Ordered by cost of being wrong.
 - VM-D19 (by: user, 2026-12-03): New VMs are created without autostart; the user starts the one they work on. Why: the host (about 11.7 GiB) can't hold all VMs at once, and one VM runs at a time while the factory is worked on (DEV-Q1). ADR: ADR-0009.
 - VM-D21 (by: user, 2026-12-08): VM-R13's known limit (2), a restart of the distribution's nftables service removing libvirt's filter rules, is accepted as a known limit; no check is added. Why: it takes a root action on the host, and the VM runs filtered again once libvirt or the VM restarts.
 - VM-D22 (by: agent, PR 0 of VM-S9/S10, to confirm; numbered VM-D20 on its branch before VM-D20 and D21 were taken on `main`): `create-vm` keeps its name and gains the SSH entry and `--reseed` rather than a new script. Why: the entry is the last step of making a VM usable, and the re-seed is `create-vm`'s seed step run again on an existing disk. ADR: none.
+- VM-D23 (by: agent, from VM-S10, to confirm): how `create-vm --reseed` keeps VM-Q13's answer (keep the host keys, user 2026-12-09) and proves the new key.
+  - **The new seed says `ssh_deletekeys: false`.** cloud-init then keeps the VM's host keys on the new instance (it only makes the types missing), so the recorded `<vm>.known_hosts` keeps checking the VM and is never rewritten: no new trust. A new VM's seed is unchanged.
+  - **More stops before any change:** no recorded host keys (nothing to check the VM against), no recorded push key (nothing to compare with), the domain doesn't read its seed from the pool's seed ISO (a new seed would never reach it), or a `.bak-<stamp>` of the seed already there.
+  - **The wait proves the new key:** it logs in with that key alone (`IdentitiesOnly`, `-i`), against the recorded host keys, until `authorized_keys` holds the new key alone: before the first-boot script has run, the old key could still log in and prove nothing. A host key that differs stops the wait at once.
+  - **The push key is compared, never rewritten:** the VM's `nbs_push.pub` must equal the recorded one, else the run fails at once, a missing one too (VM-D6: the first-boot script keeps it). It is the VM's own statement, not a proof: the check trusts nothing new, it only catches a VM that changed its key.
+  - **Each try of the wait is bounded** (60 s, never past the deadline), and every ssh to a VM says `UpdateHostKeys=no`, so the user's own SSH config can't add keys to a recorded file.
+  - **A failure says how to go back by where it happened:** before the start, rename the `.bak-<stamp>` seed back; after it, the VM keeps its new seed and going back is `--reseed` again with the old key. The kept seeds go with the VM (`nbs project remove`) and are listed among a removed VM's files by `prune` (PRN-R6).
+  - **What it leaves as create-vm does for an existing VM:** the SSH entry is rewritten (VM-R16, the lease may have changed), and a VM without the clean-traffic filter gets the same note on how to add it (VM-R13); the re-seed never edits the domain.
+  Why: VM-R17's steps with VM-Q13's answer, and a re-seed that can fail only before it changes anything or with a clear reason. Alternative: TOFU again with the old file kept as `.bak` (VM-D6 step 4), rejected by VM-Q13's answer. ADR: none.
 
 ## Rejected alternatives
 - A domain allowlist through a proxy on the host (VM-Q1): too restrictive for current use (ADR-0005).

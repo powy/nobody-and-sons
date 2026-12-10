@@ -26,7 +26,7 @@ import { excludeAddress, vmNetwork } from "./lib/hourly-copy.mjs";
 import { HOURLY_SERVICE_PATH, HOURLY_TIMER, HOURLY_TIMER_PATH, planHourlyService } from "./lib/hourly-units.mjs";
 import { observeLibvirtPool } from "./lib/libvirt-pool-io.mjs";
 import { LIBVIRT_DAEMONS, LIBVIRT_SOCKETS, NODE_BASE_DESIRED, networkLookupState, managedPaths, nodeReleasePaths, parentOf, planInstallHost, requiredCommands } from "./lib/install-host-plan.mjs";
-import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK, WRAPPERS_DIR, instanceFolder, instancePoolFolder, usesWorkspaces } from "./lib/layout.mjs";
+import { AUTHORIZED_KEYS, ENGINE_LINK, NODE_LINK, WRAPPERS_DIR, instancePoolFolder, usesWorkspaces, splitNotBuilt } from "./lib/layout.mjs";
 import { LIBVIRT_URI, tool, toolEnvironment } from "./lib/libvirt.mjs";
 import { combinePlans, emptyPlan, formatPlan } from "./lib/plan.mjs";
 import { observeVmLogKey } from "./lib/vm-log-key.mjs";
@@ -83,6 +83,8 @@ const unitState = (verb, unit) => {
 // What the VMs' SSH server has (VM-R6). The socket matters only once sshd is installed (VM-D17).
 const observeSsh = (accounts, network) => ({
   ...observeHostAddress(network),
+  // LNX-D15: a shared sshd allows factory from the VMs' subnet only.
+  vmSubnet: network.xml === null ? null : vmNetwork(network.xml),
   sshdInstalled: Boolean(findCommand("sshd")),
   socketEnabled: findCommand("sshd") ? unitState("is-enabled", "ssh.socket") === "enabled" : null,
   sshdConfigText: readFileText(SSHD_CONFIG_PATH),
@@ -183,7 +185,8 @@ const observeHost = (config, accounts, network) => {
   const invokingUser = isRoot() ? (process.env.SUDO_USER ?? null) : userInfo().username;
   const release = nodeReleasePaths(config, process.arch);
   const gateSource = readFileSync(GATE_SOURCE, "utf8");
-  const pathsToObserve = [NODE_BASE_DESIRED.path, parentOf(config.root), ...managedPaths(config).map((desired) => desired.path), release.bin];
+  // LAY-R3: with the split layout, the root's whole chain (WS-R6's checks).
+  const pathsToObserve = [NODE_BASE_DESIRED.path, parentOf(config.root), ...(usesWorkspaces(config) ? parentsOf(config.root) : []), ...managedPaths(config).map((desired) => desired.path), release.bin];
   return {
     platform: process.platform,
     arch: process.arch,
@@ -266,19 +269,19 @@ const planLogKeys = (config, accounts) => {
   return combinePlans(facts.length ? planVmLogKeyFolders(facts[0]) : emptyPlan(), ...perProject);
 };
 
-/** WS-S4: the instance's pool is observed at its images/ folder, with its parent and SELinux; any other as before. */
+/** WS-S4, LAY-R2: the instance's pool is observed at vms/, with its parent and SELinux; any other as before. */
 const instancePool = (config) => {
   const folder = instancePoolFolder(config);
   return folder === null ? {} : { folder, selinux: true };
 };
 
-/** WS-R6: the chain above the instance's images/ and the instance record, checked before root acts there. */
+/** WS-R6, LAY-R3: the chain above vms/ and the instance record, checked before root acts there. */
 const instanceTrust = (config, accounts) => {
   const folder = instancePoolFolder(config);
   if (folder === null) return {};
   const chain = Object.fromEntries(parentsOf(folder).map((path) => [path, observePath(path, accounts)]));
-  // The instance folder's existence is read from the chain, so the two facts can't disagree.
-  return { chain, instance: { exists: chain[instanceFolder(config)]?.exists === true }, instanceRecord: readInstanceRecord(accounts) };
+  // The root's existence (vms/' parent) is read from the chain, so the two facts can't disagree.
+  return { chain, instance: { exists: chain[config.root]?.exists === true }, instanceRecord: readInstanceRecord(accounts) };
 };
 
 // A root file written whole: its text, owner and mode; null when missing; anything but a regular file is rewritten.
@@ -288,9 +291,9 @@ const observeRootFile = (path, accounts) => {
   return { text: observed.kind === "file" ? readFileText(path) : undefined, owner: observed.owner, group: observed.group, mode: observed.mode };
 };
 
-// PRM-S0: the bundle wrappers, their sudoers rule, and the user they are for (the workspaces root's owner, WS-D10).
+// PRM-S0: the bundle wrappers, their sudoers rule, and the user they are for (the factory root's owner, WS-D10).
 const observeBundles = (config, accounts) => ({
-  workspacesOwner: usesWorkspaces(config) ? (observePath(config.workspacesRoot, accounts).owner ?? null) : null,
+  workspacesOwner: usesWorkspaces(config) ? (observePath(config.root, accounts).owner ?? null) : null,
   binDir: observePath(WRAPPERS_DIR, accounts),
   wrappers: Object.fromEntries(Object.keys(WRAPPERS).map((path) => [path, observeRootFile(path, accounts)])),
   sudoers: observeRootFile(BUNDLE_SUDOERS, accounts),
@@ -308,6 +311,12 @@ const main = async () => {
   const loaded = loadConfig(fileURLToPath(new URL("../config/", import.meta.url)), hostName);
   if (!loaded.ok) {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
+    return 1;
+  }
+  // LAY-R7: with the split layout, only once its slice is built (review of LAY-S1).
+  const notBuilt = splitNotBuilt(loaded.config, "install-host");
+  if (notBuilt) {
+    console.error(notBuilt);
     return 1;
   }
   const accounts = readAccounts();

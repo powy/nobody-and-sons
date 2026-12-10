@@ -6,6 +6,8 @@
 // .nbs-new: stopped before any move, then resumed); the migration (the same branches and files, root's hooks, the old
 // copies left and named); a second run (nothing left to move); then the test VM, provisioned again, pushes through the
 // gate to the new mailbox, and an hourly pass copies its logs into development-logs/ and lists the branch.
+// LAY-S1 (ADR-0023): workspaces.root is gone; the split layout has one root, so the move from another root waits for
+// LAY-S5 (migrate-layout --from <old root>), which rewrites this file. Until then its steps are skipped, even when asked.
 // CHANGES THE SYSTEM: refuses to run without /etc/nbs/test-host, so never on the real host (DEV-R6).
 // It leaves the host copy migrated (the scratch checkout is removed; the tmpfs stays mounted until the next run or a
 // reboot): host-copy.testhost.mjs, run again, keeps the old bare repo and archive (left by the copy) and rewrites the
@@ -34,6 +36,7 @@ import { requireTestHost } from "./testhost-guard.mjs";
 
 requireTestHost();
 const ASKED = process.env.NBS_TEST_MIGRATION === "1";
+const MIGRATION_FROM_ANOTHER_ROOT = false;
 
 const REPO = fileURLToPath(new URL("../../", import.meta.url));
 const HOST_NAME = "nbs-nobody-and-sons";
@@ -55,6 +58,7 @@ let failedStep = null;
 const step = (name, body) =>
   test(name, async (t) => {
     if (!ASKED) return t.skip("asked by name only: NBS_TEST_MIGRATION=1 (never beside host-copy.testhost.mjs)");
+    if (!MIGRATION_FROM_ANOTHER_ROOT) return t.skip("LAY-S5: the move from another root to the split layout (--from) is not built yet");
     if (failedStep) return t.skip(`an earlier step failed: ${failedStep}`);
     try {
       await body(t);
@@ -70,7 +74,7 @@ const old = loaded.config;
 const project = old.projects[0];
 const vm = vmName(project.name);
 const before = projectPaths(old.root, project.name);
-const migrated = { ...old, workspacesRoot: WORKSPACES_ROOT };
+const migrated = { ...old, root: WORKSPACES_ROOT, layout: "split" };
 const moved = workspacePaths(migrated, project.name);
 
 let checkout;
@@ -157,7 +161,7 @@ step("WS-R11: the host copy in the old layout, with a pushed branch and the arch
   checkout = mkdtempSync(join(tmpdir(), "nbs-migrate-"));
   cpSync(REPO, checkout, { recursive: true, filter: (source) => !source.split("/").includes(".git") });
   const hostFile = join(checkout, "config", "hosts", `${HOST_NAME}.json`);
-  writeFileSync(hostFile, `${JSON.stringify({ ...JSON.parse(readFileSync(hostFile, "utf8")), workspaces: { root: WORKSPACES_ROOT } }, null, 2)}\n`);
+  writeFileSync(hostFile, `${JSON.stringify({ ...JSON.parse(readFileSync(hostFile, "utf8")), layout: "split", paths: { root: WORKSPACES_ROOT } }, null, 2)}\n`);
 });
 
 step("WS-R10: a dry run changes nothing and shows every step", async () => {
