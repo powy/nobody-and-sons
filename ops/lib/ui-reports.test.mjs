@@ -69,6 +69,18 @@ test("PRV-R7: after a real run, the reports it wrote: prepare reports (not push 
     { project: "blog", name: "2026-12-11T100002Z.md" },
     { project: "shop", name: "2026-12-11T100001Z.md" },
   ]);
+  // Review of PRV-S3: a second's other reports (-2) are this run's, a push one never; mtime in whole seconds (some
+  // filesystems) still finds a report written in the second the run started.
+  const more = [
+    { project: "shop", name: "2026-12-11T100001Z-2.md", mtimeMs: since + 1500 },
+    { project: "shop", name: "2026-12-11T100001Z-push-2.md", mtimeMs: since + 1500 },
+    { project: "blog", name: "2026-12-11T100000Z.md", mtimeMs: since },
+  ];
+  assert.deepEqual(reportsSince(more, since + 600), [
+    { project: "blog", name: "2026-12-11T100000Z.md" },
+    { project: "shop", name: "2026-12-11T100001Z-2.md" },
+  ]);
+  assert.deepEqual(reportsSince([{ project: "shop", name: "2026-12-11T095959Z.md", mtimeMs: since - 1 }], since + 600), []);
   const html = reportLinksHtml([{ project: "shop", name: "2026-12-11T100001Z.md" }]);
   assert.match(html, /<a href="\/reports\/shop\/2026-12-11T100001Z\.md">shop: 2026-12-11T100001Z\.md<\/a>/);
   assert.equal(reportLinksHtml([]), "");

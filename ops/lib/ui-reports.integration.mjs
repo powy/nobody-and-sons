@@ -6,7 +6,7 @@
 // Run: node --test "ops/**/*.integration.mjs"
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,8 +38,10 @@ before(async () => {
       "}",
       'if (args[0] === "review" && args[1] === "prepare" && !args.includes("--dry-run")) {',
       '  const projects = args[2] && !args[2].startsWith("--") ? [args[2]] : ["shop", "blog"];',
-      `  for (const project of projects) { mkdirSync(${JSON.stringify(reports)} + "/" + project, { recursive: true }); writeFileSync(${JSON.stringify(reports)} + "/" + project + "/2026-12-11T100000Z.md", "# Meeting: " + project + "\\n<b>not html</b>\\n"); }`,
-      `  if (existsSync(${JSON.stringify(join(scratch, "fail"))})) { console.error("blog: cannot write"); process.exit(1); }`,
+      `  const failing = existsSync(${JSON.stringify(join(scratch, "fail"))});`,
+      `  for (const project of projects.filter((name) => !(failing && name === "blog"))) { mkdirSync(${JSON.stringify(reports)} + "/" + project, { recursive: true }); writeFileSync(${JSON.stringify(reports)} + "/" + project + "/2026-12-11T100000Z.md", "# Meeting: " + project + "\\n<b>not html</b>\\n"); }`,
+      '  if (failing) { console.error("blog: cannot write"); process.exit(1); }',
+      `  if (existsSync(${JSON.stringify(join(scratch, "killed"))})) process.kill(process.pid, "SIGTERM");`,
       "}",
       "",
     ].join("\n"),
@@ -159,7 +161,39 @@ test("PRV-R6, PRV-R7: a real run that failed for one project (exit 1) still link
   try {
     const page = await post({ real: realToken(dry) });
     assert.match(page.body, /<a href="\/reports\/shop\/2026-12-11T100000Z\.md">/);
+    assert.doesNotMatch(page.body, /href="\/reports\/blog\//, "only the report written");
   } finally {
     rmSync(join(scratch, "fail"), { force: true });
+  }
+});
+
+test("PRV-D7 (review of PRV-S3): a report older than the run gets no link; a run killed after writing its report still links it", { timeout: 15000 }, async () => {
+  rmSync(reports, { recursive: true, force: true });
+  mkdirSync(join(reports, "blog"), { recursive: true });
+  writeFileSync(join(reports, "blog", "2026-12-10T090000Z.md"), "# old\n");
+  utimesSync(join(reports, "blog", "2026-12-10T090000Z.md"), new Date("2026-12-10T09:00:00Z"), new Date("2026-12-10T09:00:00Z"));
+  const dry = await post({ action: "review-prepare", target: "shop" });
+  writeFileSync(join(scratch, "killed"), "");
+  try {
+    const page = await post({ real: realToken(dry) });
+    assert.match(page.body, /<a href="\/reports\/shop\/2026-12-11T100000Z\.md">/);
+    assert.doesNotMatch(page.body, /2026-12-10T090000Z/);
+  } finally {
+    rmSync(join(scratch, "killed"), { force: true });
+  }
+});
+
+test("PRV-R7 (review of PRV-S3): a report that exists but can't be read is said, never 'not found'", { timeout: 15000 }, async () => {
+  if (process.getuid?.() === 0) return; // root reads any file
+  mkdirSync(join(reports, "shop"), { recursive: true });
+  const path = join(reports, "shop", "2026-12-11T120000Z.md");
+  writeFileSync(path, "# locked\n");
+  chmodSync(path, 0o000);
+  try {
+    const answer = await call({ path: "/reports/shop/2026-12-11T120000Z.md" });
+    assert.equal(answer.status, 500);
+    assert.match(answer.body, /be read \(no permission/);
+  } finally {
+    chmodSync(path, 0o600);
   }
 });
