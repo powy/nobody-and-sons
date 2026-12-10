@@ -152,16 +152,6 @@ export const loginShell = (script) => `bash -lic ${shellQuote(script)}`;
 const hostKeyOf = (keyFileText) => keyFileText.trim().match(/^(ssh-ed25519 [A-Za-z0-9+/=]+)(\s|$)/)?.[1] ?? null;
 
 /**
- * The known_hosts line pinning the host's SSH key at its bridge address, or null when the key file isn't an ed25519 key.
- * @param {string} hostAddress
- * @param {string} keyFileText content of HOST_KEY_FILE
- */
-export const hostKnownHostsLine = (hostAddress, keyFileText) => {
-  const key = hostKeyOf(keyFileText);
-  return key ? `${hostAddress} ${key}` : null;
-};
-
-/**
  * The read-only script that reports the VM's state, one `key=value` line each (parseProbe).
  * `host=` is the key the VM holds for the host's address (empty when none), so the plan can compare it (VM-D12).
  * With `testHost`, `th-` lines report the test-host state (DEV-R4), read as root with `sudo -n` (passwordless in the

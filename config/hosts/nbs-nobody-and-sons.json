@@ -2,9 +2,6 @@
   "libvirt": {
     "pool": "default"
   },
-  "dotfiles": {
-    "source": "/home/agent/.local/share/nbs-test-host/dotfiles"
-  },
   "vm": {
     "vcpus": 2,
     "memoryGiB": 2,
