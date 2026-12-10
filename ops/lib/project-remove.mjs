@@ -1,9 +1,10 @@
 // PRN-R11, PRN-D17: nbs project remove, its reads and its actions (the plan is ops/lib/project-remove-plan.mjs). Runs as
 // the user: libvirt (group libvirt); the VM over SSH, read-only; the mailbox only through factory's branches.bundle,
 // read into the user's staging repo (ADR-0015: no git of the user's ever runs in the mailbox).
-import { lstatSync, rmSync } from "node:fs";
+import { lstatSync, readdirSync, rmSync } from "node:fs";
+import { join } from "node:path";
 import { parsePoolPath } from "./base-image-plan.mjs";
-import { usesWorkspaces, vmFiles, workspacePaths } from "./layout.mjs";
+import { KEPT_SEED_FILE, usesWorkspaces, vmFiles, workspacePaths } from "./layout.mjs";
 import { LIBVIRT_URI, tool } from "./libvirt.mjs";
 import { observeDomain, probeVm, runInVm, vmAccess } from "./nbs-vm.mjs";
 import { freshStaging, stagingGit } from "./pr-io.mjs";
@@ -53,10 +54,22 @@ const kindOf = (path) => {
   return stat.isFile() ? "file" : "other";
 };
 
-/** The VM's five files that exist in the pool; a link or anything else is listed as found but never as a file. */
+/**
+ * The VM's five files that exist in the pool, and the seeds a re-seed kept aside (VM-R17); a link or anything else is
+ * listed as found but never as a file.
+ */
 const poolFiles = (pool, project) => {
   const paths = vmFiles(pool, project);
-  return [paths.disk, paths.seedDir, paths.seedIso, paths.pushKey, paths.knownHosts]
+  // An unreadable folder lists none: a kept seed left behind is then listed by prune's removed VMs (PRN-R6).
+  const names = (() => {
+    try {
+      return readdirSync(pool);
+    } catch {
+      return [];
+    }
+  })();
+  const kept = names.filter((name) => KEPT_SEED_FILE.exec(name)?.[1] === paths.name).sort().map((name) => join(pool, name));
+  return [paths.disk, paths.seedDir, paths.seedIso, paths.pushKey, paths.knownHosts, ...kept]
     .map((path) => ({ path, kind: kindOf(path) }))
     .filter((file) => file.kind !== null)
     .map((file) => (file.kind === "other" ? { path: `${file.path} (not a plain file)`, kind: "other" } : file));

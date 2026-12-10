@@ -44,6 +44,7 @@ const LOOP_SCRIPTS = [
   "director-flags.mjs",
   "director-gate.mjs",
   "director-loop.mjs",
+  "lib/checks-record.mjs",
   "lib/fill.mjs",
   "lib/process.mjs",
   "lib/quota.mjs",
