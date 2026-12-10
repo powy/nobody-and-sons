@@ -5,9 +5,10 @@ import assert from "node:assert/strict";
 import { ENGINE_LINK, NODE_BIN } from "./layout.mjs";
 import { keyBranch, meetingProjects, newRecordKeys, parsePrepared, preparedText, recordKeys, reportText } from "./review-report-plan.mjs";
 import { migrationReport } from "./migrate-plan.mjs";
-import { MEETING_TIMER, meetingTimerPaths, meetingUnits, planMeetingTimer } from "./review-timer-plan.mjs";
+import { OLD_TIMER, oldTimerPaths, planReviewTimer, REVIEW_TIMER, reviewTimerPaths, reviewUnits } from "./review-timer-plan.mjs";
 import { parseCommandLine } from "./nbs-plan.mjs";
 import { STEPS, stepInvocation } from "./nbs-steps.mjs";
+import { reviewsRename } from "./user-state-move.ts";
 import { formatPlan } from "./plan.mjs";
 
 const SHA = (digit) => digit.repeat(40);
@@ -70,13 +71,13 @@ test("PRM-S5 review: what is new heads the report, all of it, while the lists be
   assert.equal(keyBranch(recordKeys(new Map([["feat/x", { error: "e r r" }]]))[0]), "feat/x");
 });
 
-test("PRM-S5 review: after a migration, the report says to run nbs factory update for the meeting job", () => {
+test("PRM-S5 review, PRV-R9: after a migration, the report says to run nbs factory update for the review job", () => {
   const config = { root: "/srv/nbs", projects: [] };
-  assert.match(migrationReport(config, { ok: true, failed: null, held: true }).join("\n"), /nbs factory update.*meeting job/);
+  assert.match(migrationReport(config, { ok: true, failed: null, held: true }).join("\n"), /nbs factory update.*review job/);
 });
 
 test("PRM-D7: the timer fires every hour at 20 past, after the hourly copy, and runs the installed engine's nbs meeting prepare --new", () => {
-  const units = meetingUnits({ hostName: "box" });
+  const units = reviewUnits({ hostName: "box" });
   assert.match(units.service, /^Type=oneshot$/m);
   const exec = `ExecStart=${NODE_BIN} ${ENGINE_LINK}/ops/nbs.mjs review prepare --new --host box`;
   assert.ok(units.service.split("\n").includes(exec), units.service);
@@ -84,50 +85,114 @@ test("PRM-D7: the timer fires every hour at 20 past, after the hourly copy, and 
   assert.match(units.service, /^NoNewPrivileges=yes$/m);
   assert.match(units.service, /^TimeoutStartSec=/m);
   assert.match(units.timer, /^OnCalendar=\*-\*-\* \*:20:00$/m);
-  assert.match(units.timer, /^Unit=nbs-meeting\.service$/m);
+  // PRV-S4 (REV-D7): the units are nbs-review.{service,timer}.
+  assert.match(units.timer, /^Unit=nbs-review\.service$/m);
   assert.match(units.timer, /^WantedBy=timers\.target$/m);
-  assert.equal(MEETING_TIMER, "nbs-meeting.timer");
-  assert.deepEqual(meetingTimerPaths({}, "/home/me"), { service: "/home/me/.config/systemd/user/nbs-meeting.service", timer: "/home/me/.config/systemd/user/nbs-meeting.timer" });
-  assert.deepEqual(meetingTimerPaths({ XDG_CONFIG_HOME: "/c" }, "/home/me").timer, "/c/systemd/user/nbs-meeting.timer");
+  assert.doesNotMatch(`${units.service}${units.timer}`, /meeting/i);
+  assert.equal(REVIEW_TIMER, "nbs-review.timer");
+  assert.deepEqual(reviewTimerPaths({}, "/home/me"), { service: "/home/me/.config/systemd/user/nbs-review.service", timer: "/home/me/.config/systemd/user/nbs-review.timer" });
+  assert.deepEqual(reviewTimerPaths({ XDG_CONFIG_HOME: "/c" }, "/home/me").timer, "/c/systemd/user/nbs-review.timer");
 });
 
-const want = { hostName: "box", paths: meetingTimerPaths({}, "/home/me"), dryRun: false, workspaces: true };
-const facts = { service: null, timer: null, enabled: false, active: false, linger: true, uid: 1000, engine: true };
+const state = "/home/me/work/nbs-instance/state";
+// PRV-D9: the step plans the same rename as move-user-state.
+const reports = reviewsRename({ root: "/home/me/work", layout: "split" }, {}, "/home/me");
+const want = { hostName: "box", paths: reviewTimerPaths({}, "/home/me"), oldPaths: oldTimerPaths({}, "/home/me"), reports, dryRun: false, workspaces: true };
+// PRV-S4: no old pair installed, no reports folder under its old name.
+const noOld = { service: false, timer: false, enabled: false, active: false };
+const noReports = { source: { exists: false }, target: { exists: false }, leftover: false };
+const facts = { service: null, timer: null, enabled: false, active: false, linger: true, uid: 1000, engine: true, old: noOld, reports: noReports };
 
 test("PRM-S5: a first run writes both units, reloads the manager and enables the timer; a second run plans nothing", () => {
-  const plan = planMeetingTimer(want, facts);
+  const plan = planReviewTimer(want, facts);
   assert.deepEqual(plan.stops, []);
   assert.deepEqual(plan.actions.map((action) => action.type), ["writeUserUnit", "writeUserUnit", "userDaemonReload", "enableUserTimer"]);
-  assert.equal(plan.actions[3].unit, MEETING_TIMER);
-  const units = meetingUnits(want);
-  assert.deepEqual(planMeetingTimer(want, { ...facts, service: units.service, timer: units.timer, enabled: true, active: true }).actions, []);
-  assert.match(formatPlan("meeting-timer", plan), /nbs-meeting\.timer/);
+  assert.equal(plan.actions[3].unit, REVIEW_TIMER);
+  const units = reviewUnits(want);
+  assert.deepEqual(planReviewTimer(want, { ...facts, service: units.service, timer: units.timer, enabled: true, active: true }).actions, []);
+  assert.match(formatPlan("review-timer", plan), /nbs-review\.timer/);
 });
 
 test("PRM-S5: refused as root, without the user manager, or when the installed engine lacks the job (a dry run only says so)", () => {
-  assert.match(planMeetingTimer(want, { ...facts, uid: 0 }).stops.join("\n"), /root/);
-  assert.match(planMeetingTimer(want, { ...facts, busError: "Failed to connect to bus" }).stops.join("\n"), /login session/);
-  assert.match(planMeetingTimer(want, { ...facts, unitFolderError: "quoted HOME" }).stops.join("\n"), /quoted HOME/);
-  assert.match(planMeetingTimer(want, { ...facts, engine: false }).stops.join("\n"), /nbs factory update/);
-  const dry = planMeetingTimer({ ...want, dryRun: true }, { ...facts, engine: false });
+  assert.match(planReviewTimer(want, { ...facts, uid: 0 }).stops.join("\n"), /root/);
+  assert.match(planReviewTimer(want, { ...facts, busError: "Failed to connect to bus" }).stops.join("\n"), /login session/);
+  assert.match(planReviewTimer(want, { ...facts, unitFolderError: "quoted HOME" }).stops.join("\n"), /quoted HOME/);
+  assert.match(planReviewTimer(want, { ...facts, engine: false }).stops.join("\n"), /nbs factory update/);
+  const dry = planReviewTimer({ ...want, dryRun: true }, { ...facts, engine: false });
   assert.deepEqual(dry.stops, []);
   assert.match(dry.notes.join("\n"), /engine/);
 });
 
-test("PRM-S5: on the old layout (layout not split) nbs meeting can't run: the timer isn't installed, and that is said", () => {
-  const plan = planMeetingTimer({ ...want, workspaces: false }, facts);
+test("PRM-S5: on the old layout (layout not split) nbs review can't run: the timer isn't installed, and that is said", () => {
+  const plan = planReviewTimer({ ...want, workspaces: false }, facts);
   assert.deepEqual([plan.stops, plan.actions], [[], []]);
   assert.match(plan.notes.join("\n"), /needs the split layout/);
 });
 
 test("PRM-S5: linger off or unknown is noted: the timer then runs only while the user is logged in", () => {
-  assert.match(planMeetingTimer(want, { ...facts, linger: false }).notes.join("\n"), /linger/);
-  assert.match(planMeetingTimer(want, { ...facts, linger: null }).notes.join("\n"), /linger/);
+  assert.match(planReviewTimer(want, { ...facts, linger: false }).notes.join("\n"), /linger/);
+  assert.match(planReviewTimer(want, { ...facts, linger: null }).notes.join("\n"), /linger/);
 });
 
-test("PRM-S5: meeting-timer is a user step (never through sudo) that takes the host, and has a dry run", () => {
-  assert.equal(STEPS["meeting-timer"].root, false);
+test("PRM-S5, PRV-R9: review-timer is a user step (never through sudo) that takes the host, and has a dry run; meeting-timer is gone", () => {
+  assert.equal(STEPS["review-timer"].root, false);
+  assert.equal(STEPS["meeting-timer"], undefined);
   const where = { repoDir: "/r", userNode: "/u/node", factoryNode: "/f/node", host: "box" };
-  assert.deepEqual(stepInvocation({ step: "meeting-timer" }, { ...where, dryRun: false }), { name: "meeting-timer", command: "/u/node", args: ["/r/ops/meeting-timer.mjs", "--host", "box"] });
-  assert.deepEqual(stepInvocation({ step: "meeting-timer" }, { ...where, dryRun: true }).args, ["/r/ops/meeting-timer.mjs", "--host", "box", "--dry-run"]);
+  assert.deepEqual(stepInvocation({ step: "review-timer" }, { ...where, dryRun: false }), { name: "review-timer", command: "/u/node", args: ["/r/ops/review-timer.mjs", "--host", "box"] });
+  assert.deepEqual(stepInvocation({ step: "review-timer" }, { ...where, dryRun: true }).args, ["/r/ops/review-timer.mjs", "--host", "box", "--dry-run"]);
 });
+
+// PRV-S4 (REV-D7, by: user, 2026-12-11): nbs factory update disables and removes the old nbs-meeting pair, and moves
+// <state>/meetings/ to <state>/reviews/ before the new timer can write there.
+
+test("PRV-R9: the old pair is nbs-meeting.{service,timer}, in the same folder", () => {
+  assert.equal(OLD_TIMER, "nbs-meeting.timer");
+  assert.deepEqual(oldTimerPaths({}, "/home/me"), { service: "/home/me/.config/systemd/user/nbs-meeting.service", timer: "/home/me/.config/systemd/user/nbs-meeting.timer" });
+});
+
+test("PRV-R9: an installed old pair is disabled (stopped), both files removed, before the new pair is written and enabled", () => {
+  const plan = planReviewTimer(want, { ...facts, old: { service: true, timer: true, enabled: true, active: true } });
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(plan.actions.map((action) => action.type), ["disableUserTimer", "removeUserUnit", "removeUserUnit", "writeUserUnit", "writeUserUnit", "userDaemonReload", "enableUserTimer"]);
+  assert.equal(plan.actions[0].unit, OLD_TIMER);
+  assert.deepEqual(plan.actions.slice(1, 3).map((action) => action.path).sort(), [want.oldPaths.service, want.oldPaths.timer].sort());
+  assert.equal(plan.actions.at(-1).unit, REVIEW_TIMER);
+});
+
+test("PRV-R9: old files left without the timer enabled are removed, and the manager reloaded even when the new pair is in place", () => {
+  const units = reviewUnits(want);
+  const plan = planReviewTimer(want, { ...facts, service: units.service, timer: units.timer, enabled: true, active: true, old: { service: true, timer: false, enabled: false, active: false } });
+  assert.deepEqual(plan.actions, [{ type: "removeUserUnit", path: want.oldPaths.service }, { type: "userDaemonReload" }]);
+});
+
+test("PRV-R9: the old pair is removed on the old layout too, where the new one is not installed", () => {
+  const plan = planReviewTimer({ ...want, workspaces: false, reports: null }, { ...facts, reports: null, old: { service: true, timer: true, enabled: true, active: false } });
+  assert.deepEqual(plan.actions.map((action) => action.type), ["disableUserTimer", "removeUserUnit", "removeUserUnit", "userDaemonReload"]);
+  assert.match(plan.notes.join("\n"), /needs the split layout/);
+});
+
+test("PRV-R9: <state>/meetings/ is renamed <state>/reviews/ after the old timer stops and before the new one is enabled", () => {
+  const plan = planReviewTimer(want, { ...facts, old: { service: true, timer: true, enabled: true, active: true }, reports: { source: { exists: true, kind: "dir", dev: 1 }, target: { exists: false }, targetDev: 1, leftover: false } });
+  assert.deepEqual(plan.stops, []);
+  const rename = plan.actions.findIndex((action) => action.type === "renamePath");
+  assert.deepEqual(plan.actions[rename], { type: "renamePath", from: `${state}/meetings`, to: `${state}/reviews` });
+  assert.ok(rename > plan.actions.findIndex((action) => action.type === "disableUserTimer"), "the old timer stopped first");
+  assert.ok(rename < plan.actions.findIndex((action) => action.type === "enableUserTimer"), "moved before the new timer can write");
+  // Nothing under the old name: nothing renamed, nothing said about it.
+  assert.equal(planReviewTimer(want, facts).actions.some((action) => action.type === "renamePath"), false);
+  assert.doesNotMatch(planReviewTimer(want, facts).notes.join("\n"), /meetings/);
+});
+
+test("PRV-R9: both folders there with other content: refused, nothing changed (the old timer kept), in a dry run too", () => {
+  const both = { source: { exists: true, kind: "dir", dev: 1 }, target: { exists: true, kind: "dir" }, targetDev: 1, leftover: false, matches: false };
+  const plan = planReviewTimer(want, { ...facts, old: { service: true, timer: true, enabled: true, active: true }, reports: both });
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops.join("\n"), /\/state\/reviews and \/home\/me\/work\/nbs-instance\/state\/meetings both exist/);
+  assert.match(planReviewTimer({ ...want, dryRun: true }, { ...facts, reports: both }).stops.join("\n"), /both exist/);
+});
+
+test("PRV-R9: on the old layout no reports folder is renamed (nbs review needs the split layout)", () => {
+  const plan = planReviewTimer({ ...want, workspaces: false, reports: null }, { ...facts, reports: null });
+  assert.deepEqual([plan.stops, plan.actions], [[], []]);
+});
+

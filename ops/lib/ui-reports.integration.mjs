@@ -22,7 +22,7 @@ let token;
 
 before(async () => {
   scratch = mkdtempSync(join(tmpdir(), "nbs-ui-reports-"));
-  reports = join(scratch, "meetings");
+  reports = join(scratch, "reviews");
   const stub = join(scratch, "nbs-stub.mjs");
   // A real review prepare writes one report per project it prepares, named as nbs names them.
   writeFileSync(
@@ -39,7 +39,7 @@ before(async () => {
       'if (args[0] === "review" && args[1] === "prepare" && !args.includes("--dry-run")) {',
       '  const projects = args[2] && !args[2].startsWith("--") ? [args[2]] : ["shop", "blog"];',
       `  const failing = existsSync(${JSON.stringify(join(scratch, "fail"))});`,
-      `  for (const project of projects.filter((name) => !(failing && name === "blog"))) { mkdirSync(${JSON.stringify(reports)} + "/" + project, { recursive: true }); writeFileSync(${JSON.stringify(reports)} + "/" + project + "/2026-12-11T100000Z.md", "# Meeting: " + project + "\\n<b>not html</b>\\n"); }`,
+      `  for (const project of projects.filter((name) => !(failing && name === "blog"))) { mkdirSync(${JSON.stringify(reports)} + "/" + project, { recursive: true }); writeFileSync(${JSON.stringify(reports)} + "/" + project + "/2026-12-11T100000Z.md", "# Review: " + project + "\\n<b>not html</b>\\n"); }`,
       '  if (failing) { console.error("blog: cannot write"); process.exit(1); }',
       `  if (existsSync(${JSON.stringify(join(scratch, "killed"))})) process.kill(process.pid, "SIGTERM");`,
       "}",
@@ -110,7 +110,7 @@ test("PRV-R7: prepare review for a project: its dry run, then its real run from 
   assert.equal(report.headers["cache-control"], "no-store");
   assert.equal(report.headers["x-frame-options"], "DENY");
   assert.match(report.headers["content-security-policy"], /default-src 'none'/);
-  assert.equal(report.body, "# Meeting: shop\n<b>not html</b>\n");
+  assert.equal(report.body, "# Review: shop\n<b>not html</b>\n");
 });
 
 test("PRV-R7: prepare review for every project links each report the run wrote", { timeout: 15000 }, async () => {
@@ -196,4 +196,13 @@ test("PRV-R7 (review of PRV-S3): a report that exists but can't be read is said,
   } finally {
     chmodSync(path, 0o600);
   }
+});
+
+// PRV-R9 (PRV-S4): a report written before the rename, headed "# Meeting:", is still served as is (one release).
+test("PRV-R9: a report headed # Meeting: (written before the rename) is served as is", { timeout: 15000 }, async () => {
+  mkdirSync(join(reports, "blog"), { recursive: true });
+  writeFileSync(join(reports, "blog", "2026-12-01T100000Z.md"), "# Meeting: blog, 2026-12-01T10:00:00Z\n");
+  const report = await call({ path: "/reports/blog/2026-12-01T100000Z.md" });
+  assert.equal(report.status, 200);
+  assert.equal(report.body, "# Meeting: blog, 2026-12-01T10:00:00Z\n");
 });

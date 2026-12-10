@@ -57,3 +57,11 @@ export const planMeetingTimer = (want, facts) =>
   want.workspaces
     ? planUserTimer({ step: "meeting-timer", engineFile: "ops/meeting-timer.mjs", timer: MEETING_TIMER, units: meetingUnits }, want, facts)
     : { ...emptyPlan(), notes: ["nbs meeting needs the split layout (ADR-0015, PRM-D12): the meeting timer is not installed on the old layout; run nbs factory update again after the move to the split layout (LAY-S5)"] };
+
+// PRV-S4 contract (stubs until built): the review timer's names and the old pair's.
+export const REVIEW_TIMER = MEETING_TIMER;
+export const reviewTimerPaths = meetingTimerPaths;
+export const reviewUnits = meetingUnits;
+export const planReviewTimer = planMeetingTimer;
+export const OLD_TIMER = MEETING_TIMER;
+export const oldTimerPaths = meetingTimerPaths;

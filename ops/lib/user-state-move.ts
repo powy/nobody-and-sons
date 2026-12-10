@@ -124,3 +124,9 @@ export const planRecordMoved = (config: Config, from: string | undefined, text: 
   const next = withMoved(record, targets);
   return next.moved.length === record.moved.length ? empty() : { ...empty(), actions: [writeRecord(recordPath, next, "the moves finished")] };
 };
+
+/** PRV-S4 contract (stub until built): the rename of <state>/meetings to <state>/reviews; null on the old layout. */
+export const reviewsRename = (_config: Config, _env: Env, _home: string): { what: string; from: string; to: string } | null => null;
+
+/** PRV-S4 contract (stub until built): the rename's plan. */
+export const planReviewsRename = (_move: { what: string; from: string; to: string }, _facts: MoveFacts): Plan => empty();
