@@ -26,7 +26,7 @@ const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=t", "-c", "u
 
 before(() => {
   scratch = mkdtempSync(join(tmpdir(), "nbs-remove-"));
-  config = { hostName: "box", root: join(scratch, "old"), workspacesRoot: join(scratch, "work"), libvirtPool: "scald", projects: [] };
+  config = { hostName: "box", root: join(scratch, "work"), layout: "split", libvirtPool: "scald", projects: [] };
 });
 after(() => rmSync(scratch, { recursive: true, force: true }));
 

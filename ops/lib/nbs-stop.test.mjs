@@ -1,7 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseCommandLine } from "./nbs-plan.mjs";
-import { branchesToPush, parseNotPushed, parseVmProbe, planStartVm, planStopHost, planStopVm, shutdownTimeoutStop, vmProbeScript } from "./nbs-vm-plan.mjs";
+import { describeAction } from "./plan.mjs";
+import { branchesToPush, parseNotPushed, parseVmProbe, planStartVm, planStopHost, planStopVm, shutdownTimeoutStop, stopLeftBehind, vmProbeScript } from "./nbs-vm-plan.mjs";
 
 const shop = { name: "shop", vm: { memoryGiB: 4 } };
 const vm = (fields) => ({ repo: true, goals: true, director: false, branch: "main", clean: true, branches: [], ...fields });
@@ -176,4 +177,19 @@ test("CMD-R8, VM-D16: a checked-out branch with an unusual name is read as none,
   assert.equal(parsed.value.branch, "");
   assert.doesNotMatch(JSON.stringify(planStartVm(shop, parsed.value)), /\$\(x\)/);
   assert.notDeepEqual(planStopVm(shop, parsed.value).actions, []);
+});
+
+test("LOGS-D6: nbs stop copies the logs by the hourly pass, started now, not by pull-vm-logs", () => {
+  const text = describeAction({ type: "pullLogs", name: "nbs-shop", project: "shop" });
+  assert.match(text, /sudo systemctl start nbs-hourly\.service/);
+  assert.doesNotMatch(text, /pull-vm-logs/);
+});
+
+test("CMD-F32, LOGS-D6: what nbs stop couldn't bring back is named; logs not copied point to the hourly pass, not pull-vm-logs", () => {
+  assert.deepEqual(stopLeftBehind({ notPushed: [], logsIncomplete: null }, "nbs-shop"), []);
+  const lines = stopLeftBehind({ notPushed: ["feat/a", "fix/b"], logsIncomplete: "the hourly pass ended with 1" }, "nbs-shop");
+  assert.equal(lines.length, 2);
+  assert.match(lines[0], /not pushed.*nbs-shop.*feat\/a, fix\/b/);
+  assert.match(lines[1], /logs not fully copied \(the hourly pass ended with 1\).*nbs-shop.*sudo systemctl start nbs-hourly\.service/);
+  assert.doesNotMatch(lines.join("\n"), /pull-vm-logs/);
 });

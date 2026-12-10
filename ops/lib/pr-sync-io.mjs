@@ -19,7 +19,7 @@ const sha = (cwd, args) => {
 
 /** The read-only checks, the same in a dry run: the workspaces, the checkout, its origin (the host file's repo). */
 const syncChecks = (config, project, checkout) => {
-  if (!usesWorkspaces(config)) return "nbs pr --sync needs workspaces.root: the bundles live in the workspaces (ADR-0015, PRM-D12)";
+  if (!usesWorkspaces(config)) return "nbs pr --sync needs the split layout: the bundles live in exchange/<project>/ (ADR-0015, PRM-D12)";
   if (!existsSync(`${checkout}/.git`)) return `no checkout at ${checkout}: clone the project there first`;
   const originUrl = git(checkout, ["remote", "get-url", "origin"]);
   if (originUrl.status !== 0) return `${checkout} has no remote origin (GitHub's repo)`;

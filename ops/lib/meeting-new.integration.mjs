@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { workspacePaths } from "./layout.mjs";
 import { prepareMeeting, prepareMeetings } from "./meeting-io.mjs";
+import { checksRecord, checksRecordPath, checksRecordText } from "../../skills/director/lib/checks-record.mjs";
 
 let scratch;
 let config;
@@ -17,7 +18,7 @@ const NOW = "2026-12-08T12:20:00Z";
 
 before(() => {
   scratch = mkdtempSync(join(tmpdir(), "nbs-meeting-new-"));
-  config = { hostName: "box", root: join(scratch, "old"), workspacesRoot: join(scratch, "work"), libvirtPool: "scald", projects: Array.from({ length: 8 }, (_, i) => ({ name: `m${i}` })) };
+  config = { hostName: "box", root: join(scratch, "work"), layout: "split", libvirtPool: "scald", projects: Array.from({ length: 8 }, (_, i) => ({ name: `m${i}` })) };
 });
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -57,6 +58,22 @@ test("PRM-R6, PRM-D19: a new record: one report; the next run, with the same rec
   const second = prepare(w, { now: "2026-12-08T13:20:00Z" });
   assert.equal(second.nothingNew, true);
   assert.equal(w.reports().length, 1);
+});
+
+test("REV-R3: a record as the director's loop writes it brings one report; with no check command it is \"no checks run\", never ready", () => {
+  const w = world();
+  const at = new Date("2026-12-08T11:00:00Z");
+  writeFileSync(join(w.paths.state, checksRecordPath("feat/checked")), checksRecordText(checksRecord({ sha: "c".repeat(40), checkCommand: "npm test", at, log: "/home/agent/x.check.log" })));
+  writeFileSync(join(w.paths.state, checksRecordPath("feat/unchecked")), checksRecordText(checksRecord({ sha: "d".repeat(40), checkCommand: null, at, log: "" })));
+  const run = prepare(w);
+  assert.equal(run.ok, true, run.error);
+  assert.equal(w.reports().length, 1);
+  const text = readFileSync(join(w.reportsDir, w.project, w.reports()[0]), "utf8");
+  assert.match(text, /feat\/checked.*claimed ready, unverified \(npm test passed/);
+  assert.match(text, /feat\/unchecked.*no checks run/);
+  assert.doesNotMatch(text, /feat\/unchecked.*claimed ready/);
+  assert.match(text, /## Ready \(1\)/);
+  assert.equal(prepare(w, { now: "2026-12-08T13:20:00Z" }).nothingNew, true, "one report, not one per run");
 });
 
 test("PRM-D19: a record changed for the same branch (a new tip, or a fail after a pass) is new again", () => {

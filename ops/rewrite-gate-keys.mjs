@@ -11,7 +11,7 @@ import { parseArgs } from "node:util";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { KEYS_READ_MAX_BYTES, planRewriteGateKeys } from "./lib/gate-keys-plan.mjs";
 import { applyPlan, isRoot, observePath, readAccounts, runAsFactory } from "./lib/host.mjs";
-import { AUTHORIZED_KEYS, FACTORY_HOME } from "./lib/layout.mjs";
+import { AUTHORIZED_KEYS, FACTORY_HOME, splitNotBuilt } from "./lib/layout.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 
 const USAGE = "Usage: node ops/rewrite-gate-keys.mjs [--host <name>] [--dry-run]";
@@ -51,6 +51,12 @@ const main = async () => {
   const loaded = loadConfig(fileURLToPath(new URL("../config/", import.meta.url)), hostName);
   if (!loaded.ok) {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
+    return 1;
+  }
+  // LAY-R7: with the split layout, only once its slice is built (review of LAY-S1).
+  const notBuilt = splitNotBuilt(loaded.config, "rewrite-gate-keys");
+  if (notBuilt) {
+    console.error(notBuilt);
     return 1;
   }
   const accounts = readAccounts();

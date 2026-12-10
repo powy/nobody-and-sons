@@ -30,7 +30,7 @@ export const poolInfoArgs = (uri, pool) => ["--readonly", "--connect", uri, "poo
 
 /**
  * PRN-R8: the folders whose filesystem is recorded, one entry each (as PRN-D12 does for prune). Today's layout: the
- * root and the archive. With workspaces.root, what the pass can see (WS-R5): the factory's state folder and each
+ * root and the archive. With the split layout, what the pass can see (WS-R5): the factory's state folder and each
  * project's logs (its archive); the pool's folder is hidden from the service, so the pool comes from libvirt. A project
  * the pass refused (WS-R5) carries its refusal: it is never read through.
  */

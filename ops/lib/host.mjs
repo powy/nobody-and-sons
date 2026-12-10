@@ -17,6 +17,7 @@ import {
   mkdtempSync,
   openSync,
   readFileSync,
+  readdirSync,
   readlinkSync,
   realpathSync,
   renameSync,
@@ -167,6 +168,38 @@ const setOwnerMode = ({ path, kind, owner, group, mode }) => {
   try {
     fchownSync(descriptor, accounts.uid(owner), accounts.gid(group));
     fchmodSync(descriptor, mode); // after chown, which clears setuid/setgid bits
+  } finally {
+    closeSync(descriptor);
+  }
+};
+
+/**
+ * Review of LAY-S3: a folder made, then opened without following a link and checked to be the one just made (this
+ * process's, empty), then owned and moded through that descriptor: never reopened by name, so the owner of the folder
+ * above can't swap it between the mkdir and the chown.
+ */
+const createDir = (action) => {
+  mkdirSync(action.path, { mode: 0o700 });
+  const accounts = readAccounts();
+  const descriptor = openSync(action.path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    const stat = fstatSync(descriptor);
+    if (stat.uid !== process.geteuid() || readdirSync(`/proc/self/fd/${descriptor}`).length > 0) throw new Error(`${action.path} was replaced right after it was made: refused (left as it is)`);
+    fchownSync(descriptor, accounts.uid(action.owner), accounts.gid(action.group));
+    fchmodSync(descriptor, action.mode); // after chown, which clears setuid/setgid bits
+  } finally {
+    closeSync(descriptor);
+  }
+};
+
+/** Review of LAY-S3: a new file created, written, owned and moded through one descriptor (never reopened by name). */
+const createFile = (action) => {
+  const accounts = readAccounts();
+  const descriptor = openSync(action.path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  try {
+    writeFileSync(descriptor, action.content);
+    fchownSync(descriptor, accounts.uid(action.owner), accounts.gid(action.group));
+    fchmodSync(descriptor, action.mode);
   } finally {
     closeSync(descriptor);
   }
@@ -354,8 +387,53 @@ const startNetwork = (name) => {
   throw new Error(`virsh net-start ${name} failed: ${(result.stderr || result.error?.message || "no answer").trim()}`);
 };
 
+/**
+ * LAY-R3 (review of LAY-S2): the folder an action's path is in, opened from walkFrom one folder at a time, never
+ * following a link (each through the descriptor of the one above: /proc/self/fd/<fd>/<name>, O_NOFOLLOW): a folder on
+ * the way that factory swapped for a link is refused. Returns the descriptor and the path to act on through it.
+ */
+const WHY_NOT = { ENOENT: "missing", ELOOP: "a link or not a folder", ENOTDIR: "a link or not a folder" };
+const why = (error) => WHY_NOT[error.code] ?? error.code ?? error.message;
+
+const walkTo = (walkFrom, path) => {
+  if (!path.startsWith(`${walkFrom}/`)) throw new Error(`${path} is not under ${walkFrom}: refused (a plan error)`);
+  const parts = path.slice(walkFrom.length + 1).split("/");
+  // Review of LAY-S3: only plain names, so the walk is exactly the folders the path names.
+  if (parts.some((part) => part === "" || part === "." || part === "..")) throw new Error(`${path}: an empty, . or .. segment below ${walkFrom}: refused (a plan error)`);
+  const name = parts.pop();
+  const flags = constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW;
+  let descriptor;
+  try {
+    descriptor = openSync(walkFrom, flags);
+    for (const part of parts) {
+      const next = openSync(`/proc/self/fd/${descriptor}/${part}`, flags);
+      closeSync(descriptor);
+      descriptor = next;
+    }
+  } catch (error) {
+    if (descriptor !== undefined) closeSync(descriptor);
+    throw new Error(`${path}: a folder from ${walkFrom} down to it is ${why(error)} (never followed)`);
+  }
+  return { descriptor, path: `/proc/self/fd/${descriptor}/${name}` };
+};
+
+const WALKED = new Set(["createDir", "createFile", "replaceFile", "fixOwnerMode"]);
+
 /** Applies one plan action. */
 export const applyAction = async (action) => {
+  if (action.walkFrom !== undefined && WALKED.has(action.type)) {
+    // Review of LAY-S3: a write as factory runs in another process, which can't use this process's descriptors.
+    if (action.owner === FACTORY && (action.type === "createFile" || action.type === "replaceFile")) throw new Error(`${action.path}: walkFrom with a file written as factory (another process): refused (a plan error)`);
+    const walked = walkTo(action.walkFrom, action.path);
+    try {
+      return await applyAction({ ...action, path: walked.path, walkFrom: undefined });
+    } catch (error) {
+      // The real path, never the descriptor's.
+      throw new Error(`${action.path}: ${String(error.message).split(walked.path).join(action.path)}`);
+    } finally {
+      closeSync(walked.descriptor);
+    }
+  }
   switch (action.type) {
     case "installPackages":
       return installPackages(action);
@@ -384,11 +462,9 @@ export const applyAction = async (action) => {
     case "autostartPool":
       return virshCommand("pool-autostart", action.name);
     case "createDir":
-      mkdirSync(action.path, { mode: action.mode });
-      return setOwnerMode(action);
+      return createDir(action);
     case "createFile":
-      writeFileSync(action.path, action.content, { flag: "wx", mode: action.mode });
-      return setOwnerMode(action);
+      return createFile(action);
     case "replaceFile":
       return replaceFile(action);
     case "installSudoers":
