@@ -1,7 +1,7 @@
 # TS: The code in TypeScript
 
 Scope: ts
-Status: draft (director run, 2026-12-08: written with the cautious default answers; TS-Q1 answered by the user the same day); TS-S1 done
+Status: draft (director run, 2026-12-08: written with the cautious default answers; TS-Q1 answered by the user the same day); TS-S1 done; TS-D12 done (TypeScript 7.0.2, #220)
 
 ## Goal
 The factory's library code (`ops/lib/`) is TypeScript, type-checked on every PR, while a host still runs a plain clone with `node` and nothing installed (ADR-0002 on the host, amended by proposed [ADR-0018](../adr/0018-typescript-dev-only-typecheck.md)). Asked by the user on 2026-12-08, "if possible": it is possible with Node 24's type stripping (checked on 24.23.0, see ADR-0018).
@@ -59,7 +59,7 @@ The factory's library code (`ops/lib/`) is TypeScript, type-checked on every PR,
 - TS-D10 (by: agent, from the spec gate, to confirm): no refusal of an older Node in the entry scripts; the minimum is in the install steps. Why: an ES module's static imports load before any of its code runs, so a check could only work if every entry script loaded its library with `await import()` after the check. That is a change to every entry script for one case: the first `install-host` on the user's own Node (the factory's Node is pinned and strips types). Alternative: that dynamic import, with a unit test forbidding static `.ts` imports in `ops/*.mjs`. ADR: ADR-0018.
 - TS-D11 (by: agent, from TS-S1's risk review): the typecheck runs as `npm run typecheck` (the script is `tsc`), never `npx tsc`, and CI installs with `npm ci --ignore-scripts`. Why: `npx tsc` without the install fetches and runs an unrelated registry package named `tsc`, for example in an agent's fresh worktree; `npm run` uses only the installed one and fails cleanly. No locked package has an install script; the flag guards a future bump. ADR: ADR-0018.
 
-- TS-D12 (by: user, 2026-12-09): TypeScript 7, not 6. TS-S1 pinned 6.0.3 because 7, the native rewrite released on 2026-12-08, ships as about twenty platform binary packages; the user wants the current major unless it is incompatible. A slice moves the pin to 7 (exact version, lockfile), checks that `npm run typecheck` gives the same result on the current code and that CI's `npm ci --ignore-scripts` still works with the binary packages, and stays on 6 only if one of those fails, saying why. Still dev-only (ADR-0018): nothing changes on a host. ADR: ADR-0018.
+- TS-D12 (by: user, 2026-12-09): TypeScript 7, not 6. TS-S1 pinned 6.0.3 because 7, the native rewrite released on 2026-12-08, ships as about twenty platform binary packages; the user wants the current major unless it is incompatible. A slice moves the pin to 7 (exact version, lockfile), checks that `npm run typecheck` gives the same result on the current code and that CI's `npm ci --ignore-scripts` still works with the binary packages, and stays on 6 only if one of those fails, saying why. Still dev-only (ADR-0018): nothing changes on a host. Done in #220: the pin is 7.0.2, the typecheck gives the same result, and `npm ci --ignore-scripts` installs a working `tsc` (7's native compiler comes as optional per-platform packages with no install script, pinned in the lockfile; [report](../reports/TS/2026-12-10-0035Z_ts-d12-typescript-7.md)). ADR: ADR-0018.
 
 ## Rejected alternatives
 - JSDoc and `checkJs`, with no conversion: rejected because the user asked for TypeScript (ADR-0018).
