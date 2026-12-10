@@ -1,6 +1,6 @@
 # ADR-0012: The number and times of the meetings are a setting
 
-- **Status:** accepted
+- **Status:** superseded by [ADR-0016](0016-continuous-review.md) (accepted by the user, 2026-12-09)
 - **Date:** 2026-12-04
 - **Related:** changes `design.md` ("Goal": twice a day; "Rhythm and quota": meetings at 9:00 and 19:00); ADR-0011 (the review interface, for visits between meetings)
 

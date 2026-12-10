@@ -11,9 +11,9 @@ export const DEFAULT_SETTINGS = Object.freeze({
   taskHours: 3,
   maxAttempts: 2,
   checkCommand: null,
-  // AGC-R9, AGC-Q5 (to confirm): each role's model and effort, passed to every claude the director starts.
+  // AGC-R9, AGC-Q5 (answered by the user, 2026-12-09): each role's model and effort, passed to every claude the director starts.
   directorModel: "opus",
-  directorEffort: "medium",
+  directorEffort: "high",
   taskModel: "sonnet",
   taskEffort: "medium",
 });
