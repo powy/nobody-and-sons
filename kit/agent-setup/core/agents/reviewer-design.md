@@ -3,7 +3,7 @@ name: reviewer-design
 description: Read-only reviewer for simplicity, readability and consistency with the codebase. Used by the review skill.
 readonly: true
 claude-model: sonnet
-claude-effort: medium
+claude-effort: high
 codex-model: gpt-6.2-sol
 codex-effort: low
 antigravity-model: flash
