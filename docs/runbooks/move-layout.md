@@ -111,7 +111,7 @@ Then, once for the host:
 ```
 node ops/nbs.mjs factory update                       # from your own login session: installs the meeting job (PRM-S5)
 ```
-- **Commit the host file** in the factory's checkout: `git add config/hosts/<host>.json` (the switch, the new root, `libvirt.pool` gone). Leave `config/hosts/<host>.json.before-lay-s5b` out of the commit.
+- **Keep the host file local:** `config/hosts/<host>.json` (the switch, the new root, `libvirt.pool` gone) stays uncommitted after the move, and so does `config/hosts/<host>.json.before-lay-s5b` (LAY-D12, decided on 2026-12-11). The move's report still says to commit the host file: that line is outdated.
 - **SELinux** (Fedora and other enforcing hosts): `vms/` must carry the image label, or qemu can't open the disks. `sudo restorecon -R -n -v <root>/vms` must list nothing (`restorecon` sets each file's label to the one the policy names for its path; `-n` only shows what it would change, `-v` lists it); if it lists files, run `sudo restorecon -R -v <root>/vms`. Not covered by the test host.
 - **After the first meeting:** its report is in `<root>/nbs-instance/state/meetings/<project>/`, and nothing new in `~/.local/state/nbs/meetings/`. Not covered by the test host.
 
@@ -126,7 +126,7 @@ Nothing is deleted by the move (raw logs are never deleted by a script). Remove 
 | your old checkouts (copied across filesystems) | after checking the moved one (`git status`, `git worktree list`); work made in the old copy isn't in the new one |
 | the old pool, still defined, with what isn't the factory's | when nothing else uses it: `virsh --connect qemu:///system pool-destroy <pool>`, then `virsh --connect qemu:///system pool-undefine <pool>`. libvirt forgets the pool (destroy stops it, undefine removes its definition); its folder and the files in it stay |
 | `<root>/.nbs-move/`, `<root>/.nbs-move.lock` (root's) | empty after a finished move; a staged copy left in it by an interrupted run is named by the next run's stop, with what to remove |
-| `config/hosts/<host>.json.before-lay-s5b` | once the committed host file works; never commit it |
+| `config/hosts/<host>.json.before-lay-s5b` | once the moved host file works; never commit it |
 | `nbs-instance/state/moved-from.json` | keep it: prune won't touch the old root while it names it, and a later run counts its moves as done |
 
 Removing the old root's copies: list first, then remove only what moved, each after checking its new copy. Raw logs are never deleted by an instruction that doesn't name what it deletes.

@@ -1,7 +1,7 @@
 # WS: Per-project workspaces in the scripts
 
 Scope: workspaces
-Status: draft (written unattended by the director, 2026-12-07; the defaults accepted by the user on 2026-12-08, WS-Q8 answered; WS-Q3 decided (no longer provisional); WS-D13 (one instance pool))
+Status: superseded by [LAY](LAY-layout.md) (its target layout replaced by ADR-0023's and removed in LAY-S1, LAY-D3; the code WS built is reused there). Before: draft (written unattended by the director, 2026-12-07; the defaults accepted by the user on 2026-12-08, WS-Q8 answered; WS-Q3 decided (no longer provisional); WS-D13 (one instance pool))
 
 ## Goal
 The scripts follow [ADR-0010](../adr/0010-per-project-workspaces.md): everything about one project sits in its workspace folder under one per-host root, the running factory has its own folder next to them, and an existing host moves to that layout in one reviewed run of a migration script.
