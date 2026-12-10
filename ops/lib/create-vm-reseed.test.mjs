@@ -2,9 +2,9 @@
 // user's current public key into an existing VM by re-seeding it, never by recreating it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { REQUIRED_TOOLS, RESEED_CHECK_COMMAND, domainReadsSeed, planReseed, reseedWaitOutcome } from "./create-vm-plan.mjs";
+import { REQUIRED_TOOLS, RESEED_CHECK_COMMAND, domainReadsSeed, planReseed, reseedFailureHint, reseedTryTimeoutMs, reseedWaitOutcome } from "./create-vm-plan.mjs";
 import { describeAction } from "./plan.mjs";
-import { vmUserData } from "./vm-content.mjs";
+import { VM_SSH_OPTIONS, vmUserData } from "./vm-content.mjs";
 
 const config = {
   hostName: "box",
@@ -147,4 +147,33 @@ test("VM-R17, VM-D23: the wait's outcomes: done with the new key alone; wait bef
 test("VM-D23: an address with no recorded host key (a new lease) ends the wait too, saying so", () => {
   const outcome = reseedWaitOutcome({ ok: false, stderr: "No ED25519 host key is known for 192.168.122.9 and you have requested strict checking.\r\nHost key verification failed." }, { userPublicKey: userKey, pushKey: "x" });
   assert.match(outcome.fail, /new lease/);
+});
+
+// Risk review of VM-S10.
+test("VM-R17 (review S1): a failure before the start says how to go back to the old seed; after it, that the VM keeps its new seed", () => {
+  const [keep, write, start, wait] = planReseed(config, facts, stamp).actions;
+  for (const action of [keep, write]) assert.match(reseedFailureHint(action), /rename.*\.bak-<stamp>.*back/s);
+  for (const action of [start, wait]) {
+    const hint = reseedFailureHint(action);
+    assert.match(hint, /keeps its new seed/);
+    assert.match(hint, /--reseed again/);
+    assert.doesNotMatch(hint, /rename/);
+  }
+});
+
+test("VM-R17 (review S2): each try of the wait's ssh is bounded: at most 60 s, never past the deadline, at least 5 s", () => {
+  assert.equal(reseedTryTimeoutMs(10 * 60 * 1000), 60 * 1000);
+  assert.equal(reseedTryTimeoutMs(20 * 1000), 20 * 1000);
+  assert.equal(reseedTryTimeoutMs(1000), 5000);
+  // A try that timed out is a wait, not a failure.
+  assert.ok("wait" in reseedWaitOutcome({ ok: false, stderr: "" }, { userPublicKey: userKey, pushKey: "x" }));
+});
+
+test("VM-D5 (review M3): no ssh to a VM lets the user's config add host keys to a recorded file", () => {
+  assert.ok(VM_SSH_OPTIONS.join(" ").includes("-o UpdateHostKeys=no"));
+});
+
+test("VM-D23 (review M5): a missing push key in the VM fails at once with the push key's message", () => {
+  assert.match(RESEED_CHECK_COMMAND, /cat \.ssh\/nbs_push\.pub 2>\/dev\/null \|\| true$/);
+  assert.match(reseedWaitOutcome({ ok: true, stdout: `${userKey}\n---\n` }, { userPublicKey: userKey, pushKey: "ssh-ed25519 AAAAPush x\n" }).fail, /push key/);
 });
