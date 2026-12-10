@@ -25,6 +25,10 @@ const ACTIONS = {
   // PRN-R9: prune is its own script (ops/prune.mjs, its CLI the contract): no nbs subcommand; no root step.
   // replans: its real run works out its plan again, under the pool's lock (PRN-R3): the dry run is not a promise.
   prune: { words: [], target: "none", real: "page", script: "prune", replans: true },
+  // PRV-R7: its one root step is sudo -n (LOGS-D6): it never prompts, and without a ticket the report comes from the
+  // last copy, said in its summary line (PRV-Q2). Its real run decides that again: the dry run is not a promise.
+  "review-prepare": { words: ["review", "prepare"], target: "project", real: "page", replans: "prepare" },
+  "review-prepare-all": { words: ["review", "prepare"], target: "none", real: "page", replans: "prepare" },
 };
 
 // What a run is called on the page and in its file: the script's command, then its words.
@@ -89,7 +93,7 @@ export const realOffer = (action, result) => {
   if (!action.dryRun || result.status !== 0) return { kind: "none" };
   const spec = ACTIONS[action.action];
   if (spec.real !== "page") return { kind: "terminal" };
-  return spec.replans ? { kind: "real", replans: true } : { kind: "real" };
+  return spec.replans ? { kind: "real", replans: spec.replans } : { kind: "real" };
 };
 
 /**
@@ -163,7 +167,9 @@ export const runPageStart = ({ label }) => `${pageHead(`nbs: ${label}`)}<p><a hr
 const offerHtml = (offer) => {
   if (offer.kind === "real") {
     return [
-      offer.replans
+      offer.replans === "prepare"
+        ? "<p>A real run starts the hourly pass again if it can (sudo -n, never a prompt): its copy, and so its report, may differ from this dry run. Real run, available " + REAL_TOKEN_MINUTES + " minutes, once:</p>"
+        : offer.replans
         ? `<p>A real run works out its plan again under the pool's lock, by the same keep rules: it may differ from the plan above if a build or another prune ran since. Real run, available ${REAL_TOKEN_MINUTES} minutes, once:</p>`
         : `<p>The plan above is what a real run does now. Real run, available ${REAL_TOKEN_MINUTES} minutes, once:</p>`,
       '<form method="post" action="/run">',
@@ -196,7 +202,7 @@ export const runOutcome = ({ status, signal, timedOut, error }) => {
  * @param {{status: number|null, signal?: string|null, timedOut?: boolean, error?: string, fileError?: string, pageSkipped?: boolean}} result
  * @param {string} script the command that ran: nbs, or prune (PRN-D15)
  */
-export const runPageEnd = (result, offer = { kind: "none" }, script = "nbs") => {
+export const runPageEnd = (result, offer = { kind: "none" }, script = "nbs", extraHtml = "") => {
   const notes = [
     ...(result.pageSkipped ? ["Part of the output was not shown here (the browser was reading slowly): the run file has all of it."] : []),
     ...(result.fileError ? [`The output was not kept in a run file: ${result.fileError}.`] : []),
@@ -206,6 +212,8 @@ export const runPageEnd = (result, offer = { kind: "none" }, script = "nbs") => 
     `<p><strong>${escapeHtml(script)} ${escapeHtml(runOutcome(result))}.</strong> ${result.status === 0 ? "" : "Read the reason above. "}<a href="/">Back to the projects</a></p>`,
     ...notes.map((note) => `<p class="problem">${escapeHtml(note)}</p>`),
     ...offerHtml(offer),
+    // PRV-R7: the links to the reports a real prepare wrote, already made safe (ui-reports.ts).
+    ...(extraHtml ? [extraHtml] : []),
     "</body></html>",
   ].join("\n");
 };

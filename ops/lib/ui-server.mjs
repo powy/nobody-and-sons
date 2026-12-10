@@ -51,6 +51,8 @@ import {
   securityHeaderLines,
 } from "./ui.mjs";
 import { vmName } from "./vm-content.mjs";
+import { reportLinksHtml, reportRequest, reportsSince } from "./ui-reports.ts";
+import { PREPARE_BUSY } from "./prepare-review.ts";
 
 // UI-R3: the branches in the project's bare repo, read as the user (group factory). The repo belongs to factory, so
 // git is told this one folder is trusted; nothing is written.
@@ -351,7 +353,10 @@ const run = async (server, action, response) => {
     const offer = offerFor(server, action, result);
     // Nothing runs any more once the page says so.
     releaseRun(server);
-    if (!response.destroyed) response.end(runPageEnd({ ...result, ...(fileError ? { fileError } : {}), pageSkipped: page.skipped() }, offer, action.script ?? "nbs"));
+    // PRV-R7: after a real review prepare, the reports it wrote, whatever its exit status (one project may fail alone).
+    // Exit 75: refused, another prepare runs (PRV-D6); what it writes meanwhile is not this run's.
+    const links = isRealPrepare(action) && result.status !== PREPARE_BUSY ? reportLinksHtml(reportsSince(reportEntries(server), started.getTime())) : "";
+    if (!response.destroyed) response.end(runPageEnd({ ...result, ...(fileError ? { fileError } : {}), pageSkipped: page.skipped() }, offer, action.script ?? "nbs", links));
   } finally {
     releaseRun(server);
     server.afterRun?.();
@@ -383,6 +388,31 @@ const runRequest = async (server, request, response) => {
   return run(server, action, response);
 };
 
+const isRealPrepare = (action) => !action.dryRun && (action.action === "review-prepare" || action.action === "review-prepare-all");
+
+// PRV-R7: the reports of the declared projects, with when each was last written; a folder that can't be read has none.
+const reportEntries = (server) =>
+  server.config.projects.flatMap(({ name: project }) => {
+    const dir = join(server.reports, project);
+    const names = quietly(() => readdirSync(dir)) ?? [];
+    return names.flatMap((name) => {
+      const stat = quietly(() => lstatSync(join(dir, name)));
+      return stat?.isFile() ? [{ project, name, mtimeMs: stat.mtimeMs }] : [];
+    });
+  });
+
+// PRV-R7: a report, as plain text (nothing in it runs in the page); only a declared project's report file, never a link.
+const REPORT_MAX_BYTES = 4 * 1024 * 1024;
+const showReport = (server, path, response) => {
+  const wanted = reportRequest(path, server.config.projects);
+  const text = wanted ? readPlainFile(join(server.reports, wanted.project, wanted.name), REPORT_MAX_BYTES) : null;
+  if (text === null) return send(response, 404, refusalPage(404));
+  // Review of PRV-S3: a report that exists but can't be read (permissions, over the limit) is said, never "not found".
+  if (text === undefined) return send(response, 500, refusalPage(500, `this report can't be read (no permission, or over ${REPORT_MAX_BYTES / 1024 / 1024} MiB)`));
+  response.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "text/plain; charset=utf-8" });
+  return response.end(text);
+};
+
 const showRun = (server, name, response) => {
   if (!RUN_FILE.test(name) || !existsSync(`${server.runs}/${name}`)) return send(response, 404, refusalPage(404));
   response.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "text/plain; charset=utf-8" });
@@ -398,6 +428,7 @@ const route = (server, request, response) => {
   const path = requestPath(request.url);
   if (path === null) return send(response, 400, refusalPage(400));
   if (path === "/run") return request.method === "POST" ? runRequest(server, request, response) : send(response, 405, refusalPage(405), { Allow: "POST" });
+  if (path.startsWith("/reports/")) return request.method === "GET" ? showReport(server, path.slice("/reports/".length), response) : send(response, 405, refusalPage(405), { Allow: "GET" });
   if (path.startsWith("/runs/")) return request.method === "GET" ? showRun(server, path.slice("/runs/".length), response) : send(response, 405, refusalPage(405), { Allow: "GET" });
   if (path !== "/") return send(response, 404, refusalPage(404));
   if (request.method !== "GET") return send(response, 405, refusalPage(405), { Allow: "GET" });
@@ -429,7 +460,7 @@ const answerClientError = (error, socket) => {
  *   handleSignals?: boolean, onReady?: (server: import("node:http").Server) => void}} options the last four for tests:
  *   another script in place of ops/nbs.mjs, another runs folder, no signal handlers, the server once listening
  */
-export const serveUi = (config, { port, say, complain, nbsScript = NBS, pruneScript = PRUNE, runs, handleSignals = true, onReady }) =>
+export const serveUi = (config, { port, say, complain, nbsScript = NBS, pruneScript = PRUNE, runs, reports, handleSignals = true, onReady }) =>
   new Promise((resolve) => {
     // UI-R6, UI-R9, UI-R10: the server's state: its secrets, the folder of its run files, the command running.
     const state = {
@@ -440,6 +471,8 @@ export const serveUi = (config, { port, say, complain, nbsScript = NBS, pruneScr
       formToken: randomBytes(24).toString("base64url"),
       // LAY-R6: the run files in the user's state folder (the instance folder's state/ with the split layout).
       runs: runs ?? userStatePaths(config, process.env, homedir()).uiRuns,
+      // PRV-R7: the review reports, where nbs review prepare writes them.
+      reports: reports ?? userStatePaths(config, process.env, homedir()).meetings,
       nbsScript,
       pruneScript,
       bootId: readBootId(),
