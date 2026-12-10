@@ -2,7 +2,7 @@
 // the plan that creates one project VM. The shell observes, applies, and talks to libvirt.
 import { BASE_IMAGE_FILE, vmFiles } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
-import { vmMetaData, vmUserData } from "./vm-content.mjs";
+import { sshWaitHint, vmMetaData, vmUserData } from "./vm-content.mjs";
 
 export const REQUIRED_TOOLS = ["virsh", "virt-install", "qemu-img", "xorriso", "ssh", "ssh-keyscan", "ssh-keygen", "ssh-add"];
 
@@ -114,7 +114,8 @@ const resizeNotes = (name, actual, wanted) => {
 /** Paths of one project VM, all in the pool's folder (layout.mjs's vmFiles, WS-R2). */
 export const vmPaths = vmFiles;
 
-const planChecks = (config, project, facts, imagePath) => {
+// What both a new VM and a re-seed need (VM-R1, VM-R17).
+const baseChecks = (config, project, facts) => {
   const missingTools = REQUIRED_TOOLS.filter((tool) => !facts.commands[tool]);
   const pool = facts.pool;
   return [
@@ -123,12 +124,16 @@ const planChecks = (config, project, facts, imagePath) => {
     ...(pool.error ? [`libvirt pool ${config.libvirtPool}: ${pool.error} (is your user in group libvirt?)`] : []),
     ...(!pool.error && !pool.active ? [`libvirt pool ${config.libvirtPool} is not active: virsh pool-start ${config.libvirtPool}`] : []),
     ...(!pool.error && !pool.writable ? [`${pool.path} is not writable by you`] : []),
-    ...(!pool.error && !imagePath ? [`no base image in ${pool.path}: run node ops/build-base-image.mjs first, or pass --image`] : []),
-    ...(facts.imageError ? [facts.imageError] : []),
     ...(facts.userPublicKey ? [] : [`no SSH public key of yours at ${facts.userPublicKeyPath}: create one with ssh-keygen -t ed25519`]),
     ...(facts.hostAddress ? [] : ["libvirt network default has no IPv4 address (virsh net-dumpxml default)"]),
   ];
 };
+
+const planChecks = (config, project, facts, imagePath) => [
+  ...baseChecks(config, project, facts),
+  ...(!facts.pool.error && !imagePath ? [`no base image in ${facts.pool.path}: run node ops/build-base-image.mjs first, or pass --image`] : []),
+  ...(facts.imageError ? [facts.imageError] : []),
+];
 
 // VM-R13: a VM is never created without its filter (checked only when one is about to be created: an existing VM
 // is left alone, VM-R1).
@@ -197,5 +202,100 @@ export const planCreateVm = (config, facts, stamp) => {
       { type: "waitForVm", name: paths.name, pushKeyFile: paths.pushKey, knownHostsFile: paths.knownHosts, timeoutMinutes: BOOT_TIMEOUT_MINUTES },
     ],
     notes: [`base image: ${imagePath}`],
+  };
+};
+
+/** VM-R17: whether a domain's XML (virsh dumpxml) reads a disk from the pool's seed ISO, so a new seed reaches it. */
+export const domainReadsSeed = (xml, iso) => {
+  const disks = xml.match(/<disk[\s>][\s\S]*?<\/disk>/g) ?? [];
+  const source = new RegExp(`<source\\s+file=["']${iso.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}["']`);
+  return disks.some((disk) => source.test(disk));
+};
+
+/** VM-R17, VM-D23: what the wait reads in the re-seeded VM: authorized_keys, a line ---, the push key's public half. */
+// A missing push key reads as empty, so the wait fails at once on it rather than waiting it out (review M5).
+export const RESEED_CHECK_COMMAND = "cat .ssh/authorized_keys; echo ---; cat .ssh/nbs_push.pub 2>/dev/null || true";
+
+/** VM-R17 (review S2): how long one try of the wait's ssh may take: at most 60 s, never past the deadline, at least 5 s. */
+export const reseedTryTimeoutMs = (msLeft) => Math.max(5000, Math.min(60 * 1000, msLeft));
+
+/**
+ * VM-R17 (review S1): what to do after a failed step. Before the start, the old seed can be renamed back; once the VM
+ * has started on the new seed, cloud-init has run it: going back is a re-seed with the old key (the host keys are kept).
+ */
+export const reseedFailureHint = (action) =>
+  ["keepOldSeed", "writeSeed"].includes(action.type)
+    ? "The VM hasn't started on a new seed. To go back: remove the new seed folder and ISO if they were made, then rename the .bak-<stamp> ones back. Or fix the cause and run --reseed again."
+    : "The VM keeps its new seed (cloud-init has read it or will at its next boot): going back means --reseed again with the old key, once the VM is shut off (its host keys are kept). Fix the cause, then run --reseed again.";
+
+const HOST_KEY_CHANGED = /REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed/;
+
+/**
+ * VM-R17, VM-D23: one try of the re-seed's wait (pure): {done} once the VM holds the new key alone; {wait: hint or null}
+ * while it isn't up or its first-boot script hasn't run; {fail: reason} at once for a host key other than the recorded
+ * one (they were kept, VM-Q13) or a push key other than the recorded one (VM-D6).
+ * @param {{ok: boolean, stdout?: string, stderr?: string}} result ssh running RESEED_CHECK_COMMAND
+ * @param {{userPublicKey: string, pushKey: string}} expected the new key; the recorded push key
+ */
+export const reseedWaitOutcome = ({ ok, stdout = "", stderr = "" }, { userPublicKey, pushKey }) => {
+  if (!ok) {
+    // The recorded keys name the VM's address at creation: a new lease is no key known for the address.
+    if (/host key is known for/.test(stderr)) return { fail: "no host key is recorded for the address it answers at (a new lease?): nothing is trusted anew (VM-Q13); compare virsh domifaddr with the recorded file" };
+    if (HOST_KEY_CHANGED.test(stderr)) return { fail: "its host key differs from the recorded one, which the re-seed keeps (VM-Q13): nothing is trusted anew; virsh console shows what answers there" };
+    return { wait: sshWaitHint(stderr) };
+  }
+  const [authorized = "", push = ""] = stdout.split(/^---$/m).map((part) => part.trim());
+  if (push !== pushKey.trim()) return { fail: "its push key differs from the one recorded at creation (VM-D6): look into the VM before authorizing anything" };
+  if (authorized !== userPublicKey.trim()) return { wait: "the first-boot script hasn't put your new key in alone yet" };
+  return { done: true };
+};
+
+/**
+ * VM-R17, VM-D6, VM-D23: the plan that re-seeds an existing, shut-off VM with the user's current key (pure): the old
+ * seed kept aside, a new one with a new instance ID that keeps the host keys (VM-Q13), the VM started, then a wait for
+ * the new key. Every stop comes before any change.
+ * @param {object} config parsed config
+ * @param {object} facts as planCreateVm's, plus domainState (virsh domstate), seedAttached, seedDirExists,
+ *   seedIsoExists, knownHostsExists, pushKeyExists, backupExists (a .bak-<stamp> of the seed is there)
+ * @param {string} stamp UTC stamp: the new instance ID and the kept seed's suffix
+ */
+export const planReseed = (config, facts, stamp) => {
+  const project = config.projects.find((candidate) => candidate.name === facts.projectName);
+  const common = baseChecks(config, project, facts);
+  const imageStop = facts.image ? ["--image is for a new VM: --reseed keeps the VM's disk, drop --image"] : [];
+  if (common.length || imageStop.length) return { ...emptyPlan(), stops: [...common, ...imageStop] };
+  const paths = vmPaths(facts.pool.path, project.name);
+  if (!facts.domainExists) return { ...emptyPlan(), stops: [`${paths.name} doesn't exist: create it with create-vm ${project.name}, without --reseed`] };
+  const stops = [
+    ...(facts.domainState === "shut off" ? [] : [`${paths.name} is ${facts.domainState}: --reseed changes only a shut-off VM. Stop it first: ${VIRSH} shutdown ${paths.name}`]),
+    ...(facts.knownHostsExists ? [] : [`no recorded host keys at ${paths.knownHosts}: the re-seed keeps the VM's host keys and trusts no new one (VM-Q13)`]),
+    ...(facts.pushKeyExists ? [] : [`no recorded push key at ${paths.pushKey}: nothing to check the VM's push key against (VM-D6)`]),
+    ...(facts.seedAttached ? [] : [`${paths.name} doesn't read its seed from ${paths.seedIso}: a new seed would never reach it (${VIRSH} dumpxml ${paths.name})`]),
+    ...(facts.backupExists ? [`a seed kept as .bak-${stamp} exists already: run again in a minute`] : []),
+    ...(facts.userKeyUsable === false ? [`your SSH key ${facts.userPublicKeyPath.replace(/\.pub$/, "")} can't be used without a terminal: load it with ssh-add (VM-D5)`] : []),
+  ];
+  if (stops.length) return { ...emptyPlan(), stops };
+  const moves = [
+    ...(facts.seedDirExists ? [{ from: paths.seedDir, to: `${paths.seedDir}.bak-${stamp}` }] : []),
+    ...(facts.seedIsoExists ? [{ from: paths.seedIso, to: `${paths.seedIso}.bak-${stamp}` }] : []),
+  ];
+  return {
+    ...emptyPlan(),
+    actions: [
+      { type: "keepOldSeed", moves },
+      {
+        type: "writeSeed",
+        dir: paths.seedDir,
+        iso: paths.seedIso,
+        userData: vmUserData({ project: project.name, userPublicKey: facts.userPublicKey, hostAddress: facts.hostAddress, keepHostKeys: true }),
+        metaData: vmMetaData(project.name, stamp),
+      },
+      { type: "startVm", name: paths.name },
+      { type: "waitForReseed", name: paths.name, knownHostsFile: paths.knownHosts, pushKeyFile: paths.pushKey, userKeyFile: facts.userPublicKeyPath.replace(/\.pub$/, ""), userPublicKey: facts.userPublicKey, timeoutMinutes: BOOT_TIMEOUT_MINUTES },
+    ],
+    notes: [
+      `${paths.name} is left running once re-seeded (VM-D19): stop it when done (${VIRSH} shutdown ${paths.name})`,
+      ...(facts.domainFiltered === false ? [filterNote(paths.name, facts.hostAddress)] : []),
+    ],
   };
 };
