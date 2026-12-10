@@ -158,7 +158,8 @@ const vmFilesReport = (config, { ok, failed, from, fromPool }) => {
     ...([MOVE_VMS, DROP_KEY, "install-host"].includes(failed) ? [`Keep the VMs stopped until install-host has run: run migrate-layout --from ${from} --from-pool ${fromPool} again`] : []),
     ...(ok
       ? [
-          `libvirt.pool was removed from ${hostFile}: commit that file in the factory's checkout (git add ${hostFile}); leave ${hostFile}.before-lay-s5b, the old file kept beside it, out of the commit`,
+          // LAY-D12 (the user, 2026-12-11): the host file stays local, its change not committed.
+          `libvirt.pool was removed from ${hostFile}, which stays a local file (not committed, LAY-D12); ${hostFile}.before-lay-s5b is the old file, kept beside it: remove it once the moved host file works`,
           `The pool ${fromPool} is left defined, with what in its folder isn't the factory's: once nothing uses it, virsh --connect qemu:///system pool-destroy ${fromPool}, then virsh --connect qemu:///system pool-undefine ${fromPool} (libvirt forgets the pool; its folder and the files in it stay)`,
           // Review of LAY-S6 (B1): create-vm never starts an existing domain; provision-vm needs the VM running; the director last.
           ...config.projects.map((project) => `Bring ${project.name}'s VM back, in this order: virsh --connect qemu:///system start ${vmName(project.name)} (the VM alone, not its director); node ops/create-vm.mjs ${project.name} (it rewrites ~/.ssh/config.d/nbs-${project.name} with the known_hosts file's new path); node ops/provision-vm.mjs ${project.name} (the VM's origin to its mailbox: until then it pushes to the old path, which the gate refuses); ssh nbs-${project.name} true (it answers); node ops/nbs.mjs start ${project.name} (its director, last)`),
