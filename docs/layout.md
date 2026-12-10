@@ -17,7 +17,7 @@ Status marks: *(spec only)* = named in a spec or ADR, no code yet; *(not built y
 | `<ws>/worktrees/` | user:user 755 | user | user | the user's local worktrees | add-project | next to the checkout, never inside | layout.mjs:95 |
 | `<ws>/<project>/` | user | user (`git clone`) | user | the user's checkout | the user; never the factory | WS non-goal | *(spec only)* WS "Non-goals" |
 | `<ws>/development-buffer.git/` | factory:factory 2750; `hooks/` root:root 755; `hooks/pre-receive` root 755 | `factory` (VM pushes through the gate) | user (group `factory`), hourly pass, UI | the mailbox: the agents' branches | add-project (root makes the empty folder, `factory` runs `git init`) | `factory` owns it inside the user's workspace; the hook stays root's (HOST-R9) | layout.mjs:96, lib/add-project-plan.mjs:50-58, 78-85 |
-| `<ws>/development-logs/` (`vm-logs/agent-workflow/`, `vm-logs/claude/`, `state/`, `history/<stamp>/`) | factory:factory 750 | hourly pass, `pull-vm-logs` | user (group `factory`) | the project's raw logs and director state, copied from the VM | add-project (`.`, `state/`); the copy makes the rest | logs stay with the project (ADR-0010) | layout.mjs:92-98, lib/log-serve.mjs:30-33, lib/pull-logs-plan.mjs:51-60 |
+| `<ws>/development-logs/` (`vm-logs/agent-workflow/`, `vm-logs/claude/`, `state/`, `history/<stamp>/`) | factory:factory 750 | hourly pass | user (group `factory`) | the project's raw logs and director state, copied from the VM | add-project (`.`, `state/`); the copy makes the rest | logs stay with the project (ADR-0010) | layout.mjs:92-98, lib/log-serve.mjs:30-33, lib/pull-logs-plan.mjs:51-60 |
 | `<ws>/<project>-vm-development/` **[12-08]** | user 755 | create-vm | libvirt (qemu) | the VM's disk, seed, keys; pool `nbs-vm-<project>` | create-vm (WS-S2c, built) | was: the disk follows its project | layout.mjs:99-100, lib/create-vm-plan.mjs:176-199. **Dropped by the 12-08 decision**: the VM's files go to the instance pool (section 3) |
 | `<ws>/drop/` | user, readable by group `factory` | user (`main.bundle`) | `factory` | `main` going into the mailbox | — | one writer per folder (ADR-0015) | *(proposed, not built yet: PRM-S0)* |
 | `development-buffer-drop/` (in the workspace) | `factory`, readable by group `factory` | `factory` (`branches.bundle`) | user | branches going to the user | — | same | *(proposed, not built yet: PRM-S0)* |
@@ -95,9 +95,8 @@ Not on the host today: `/usr/local` (nothing written), a host sudoers rule. The 
 | Path | Mode | Written by | Read by | Holds | Ref |
 |---|---|---|---|---|---|
 | the engine checkout (`config/hosts/<host>.json`) | user | user | every script, install-host (copies the engine) | the host file until INST-S1 | lib/config.mjs:253 |
-| `~/.ssh/id_ed25519.pub` | user | user | create-vm, provision-vm, pull-vm-logs | the key put on `agent` in the VM | create-vm.mjs:24 |
+| `~/.ssh/id_ed25519.pub` | user | user | create-vm, provision-vm | the key put on `agent` in the VM | create-vm.mjs:24 |
 | `~/.ssh/config` | user | the user (entry printed, never written) | ssh | `Host nbs-<project>`, `UserKnownHostsFile` = the pool's `.known_hosts` | lib/vm-content.mjs:103-105 |
-| `~/.local/share/chezmoi` (or `dotfiles.source`) | user | user | build-base-image (`git archive HEAD`) | the dotfiles put in the image | build-base-image.mjs:126 |
 | `$XDG_STATE_HOME/nbs/ui-runs/` (default `~/.local/state`), `running.json` | 700, files 600 | `nbs ui` | `nbs ui`, prune | the interface's run logs (UI-R10) | lib/ui-actions.mjs:211-213, 248, lib/ui-server.mjs:288-297 |
 | `…/nbs/provision-vm/<project>-<stamp>.log` | 700 / 600 | provision-vm | user | each real run's plan and output | lib/provision-vm-plan.mjs:322, provision-vm.mjs:214-217 |
 | `…/nbs/prune/last.json` | 700 / 600 | prune | user | the last prune report (PRN-R7) | lib/prune-state.mjs:5-12 |
@@ -111,7 +110,7 @@ System files, root-owned, mostly from the base image:
 | Path | Mode | Written by | Holds | Ref |
 |---|---|---|---|---|
 | `/opt/nbs/node-v…/`, `/opt/nbs/node`; `/etc/profile.d/nbs-node.sh` | root | build | the factory's Node, on every login's PATH | lib/base-image-content.mjs:146-152 |
-| `/usr/local/bin/chezmoi`, `/usr/local/bin/nbs-director` | 755 | build | dotfiles tool; the director launcher | lib/base-image-content.mjs:54, 167 |
+| `/usr/local/bin/nbs-director` | 755 | build | the director launcher | lib/base-image-content.mjs:54, 167 |
 | `/etc/systemd/user/nbs-director@.service` | 644 | build | the director's loop, a user unit of `agent` | lib/base-image-content.mjs:53, lib/nbs-vm-plan.mjs:20 |
 | `/var/lib/systemd/linger/agent` | — | build | `agent`'s units run without a login | lib/base-image-content.mjs:194-195 |
 | `/etc/sudoers.d/90-nbs-agent` | 440 | build | `agent` sudo without password (IMG-Q4) | lib/base-image-content.mjs:141-143 |
@@ -121,7 +120,7 @@ System files, root-owned, mostly from the base image:
 | `/usr/local/libexec/nbs/log-serve`, `log-serve.conf` | root 755 / 644 | provision-vm | the one command `factory`'s log key may run (HRLY-D7) | lib/log-serve.mjs:11-12, lib/provision-vm-plan.mjs:531 |
 | transient `nbs-director-stop-<project>.timer/.service` | — | `nbs director stop --at` (`systemd-run`) | a scheduled clean stop (CMD-R13) | lib/nbs-vm-plan.mjs:522, 575 |
 | test host only: `/etc/nbs/test-host`, `/etc/ssh/sshd_config.d/05-nbs-dev.conf`, `/etc/systemd/system/ssh.socket.d/05-nbs-dev.conf` | root 644 | provision-vm | DEV-R4 marker and SSH drop-ins | layout.mjs:60, lib/provision-vm-plan.mjs:62-68, 611-613 |
-| build VM only, removed before publishing: `/opt/nbs/build/` (`build.sh`, `dotfiles.tar.gz`), `/etc/systemd/system/nbs-build.service` | 700 / 644 / 600 | build-base-image (cloud-init) | the build | lib/base-image-content.mjs:17, 226, 264-272 |
+| build VM only, removed before publishing: `/opt/nbs/build/` (`build.sh`, `kit.tar.gz`), `/etc/systemd/system/nbs-build.service` | 700 / 644 / 600 | build-base-image (cloud-init) | the build | lib/base-image-content.mjs:17, 226, 264-272 |
 
 `/home/agent` (owned by `agent` unless said):
 
@@ -131,12 +130,12 @@ System files, root-owned, mostly from the base image:
 | `~/<project>-tasks/<id>/` | director loop | task sessions | worktrees for parallel tasks | skills/director/director-loop.mjs:710, 365 |
 | `~/director/<project>/` (`goals.md`, `progress.md`, `roadmap.md`, `settings.json`, `status.json`, `tasks/`, `fill/`, `.nbs-loop.lock`, `.nbs-stop-requested`; a git repo) | provision-vm (default `goals.md`, repo), director, user | director, hourly copy (→ `state/`) | the director's state | lib/director-goals.mjs:6-9, skills/director/director-loop.mjs:704-718, 431 |
 | `~/.agent-workflow/logs/<project>/` (`director/sessions/`, `director/loop.log`) | agents, director | hourly copy (→ `vm-logs/agent-workflow/`) | raw agent logs | skills/director/director-loop.mjs:713-716, lib/log-serve.mjs:31 |
-| `~/.agent-workflow/venv`, `~/.agent-workflow/bin/env-guard.mjs` | build (venv); dotfiles (env-guard) | agents | shared Python venv; env-guard | lib/base-image-content.mjs:207, lib/vm-claude-settings.mjs:69 |
+| `~/.agent-workflow/venv`, `~/.agent-workflow/bin/env-guard.mjs` | build (venv); the kit, `install.mjs --vm` (env-guard) | agents | shared Python venv; env-guard | lib/base-image-content.mjs:207, lib/vm-claude-settings.mjs:69 |
 | `~/.claude/skills/director/` (`SKILL.md`, `TASK.md`, `director-loop.mjs`, `director-gate.mjs`, `lib/*.mjs`) | build, **root-owned** files | director | the director skill and loop | lib/base-image-content.mjs:32-54 |
-| `~/.claude/projects/`, `~/.claude/settings.json`, `~/.claude.json` (600) | Claude Code; dotfiles; build and provision-vm adjust keys | hourly copy (`projects/` → `vm-logs/claude/`) | sessions; settings; folder trust | lib/log-serve.mjs:32, lib/provision-vm-plan.mjs:207, 407 |
+| `~/.claude/projects/`, `~/.claude/settings.json`, `~/.claude.json` (600) | Claude Code; the kit, `install.mjs --vm` (settings); build and provision-vm adjust keys | hourly copy (`projects/` → `vm-logs/claude/`) | sessions; settings; folder trust | lib/log-serve.mjs:32, lib/provision-vm-plan.mjs:207, 407 |
 | `~/.ssh/` (700): `authorized_keys`, `nbs_push`/`.pub`, `config`, `known_hosts` | first boot; provision-vm (log-key lines, host key) | sshd, ssh | the user's key and `factory`'s log keys (`from=…,restrict,command="log-serve …"`); push key; `Host nbs-host`; the host's key | lib/vm-content.mjs:9, 25-43, lib/log-serve.mjs:67-70, lib/provision-vm-plan.mjs:489, 519-523 |
-| `~/.local/bin/` (`claude`, `ccusage`), `~/.local/share/chezmoi/`, `~/.config/chezmoi/chezmoi.toml` | build | agents | tools, dotfiles source and answers | lib/base-image-content.mjs:155-175 |
-| `~/.local/share/nbs/` (`ccusage/`, `project-kit/`, `dotfiles-apply.log`, `mise-tools.txt`, `env-guard-unattended.txt`, `director-stop-<project>.sh`) | build, provision-vm, `nbs` | log-serve (`usage`), user | factory files that are `agent`'s | lib/base-image-content.mjs:158-216, lib/provision-vm-plan.mjs:27, lib/nbs-vm-plan.mjs:524-527, lib/log-serve.mjs:20 |
+| `~/.local/bin/` (`claude`, `ccusage`) | build | agents | tools | lib/base-image-content.mjs:155-175 |
+| `~/.local/share/nbs/` (`ccusage/`, `project-kit/`, `mise-tools.txt`, `env-guard-unattended.txt`, `director-stop-<project>.sh`) | build, provision-vm, `nbs` | log-serve (`usage`), user | factory files that are `agent`'s | lib/base-image-content.mjs:158-216, lib/provision-vm-plan.mjs:27, lib/nbs-vm-plan.mjs:524-527, lib/log-serve.mjs:20 |
 | `~/.cache/nbs-director/<project>/fill-work/` | director loop | fill session | work copies | skills/director/director-loop.mjs:711 |
 
 ## 10. Today vs WS layout

@@ -74,7 +74,7 @@ export const copyArgs = ({ address, keys, module, dest, stamp }) => [
   "--timeout=120",
   // The whole file list first: a sender's late list entries can't steer where files land (CVE-2024-12087).
   "--no-inc-recursive",
-  // Files skipped for their size are named (as pull-vm-logs does), nothing else.
+  // Files skipped for their size are named, nothing else.
   "--info=skip1",
   // VM-Q8: git's command-bearing files never reach the host.
   ...receiverFilterArgs({ directorRepo: module.to === "state" }),

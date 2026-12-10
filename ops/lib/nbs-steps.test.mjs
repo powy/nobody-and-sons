@@ -59,3 +59,8 @@ test("PRN-R12: prune-timer is a user step (never through sudo) that takes the ho
   assert.deepEqual(stepInvocation({ step: "prune-timer" }, { ...where, dryRun: false }), { name: "prune-timer", command: "/u/node", args: ["/r/ops/prune-timer.mjs", "--host", "box"] });
   assert.deepEqual(stepInvocation({ step: "prune-timer" }, { ...where, dryRun: true }).args, ["/r/ops/prune-timer.mjs", "--host", "box", "--dry-run"]);
 });
+
+test("LOGS-D6: pull-vm-logs is retired: no step, no script", () => {
+  assert.equal("pull-vm-logs" in STEPS, false);
+  assert.equal(existsSync(new URL("../pull-vm-logs.mjs", import.meta.url)), false);
+});

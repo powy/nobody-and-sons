@@ -10,6 +10,39 @@ export const HOURLY_TIMER = "nbs-hourly.timer";
 export const HOURLY_SERVICE = "nbs-hourly.service";
 
 /**
+ * LOGS-D6: a copy on demand (nbs stop, nbs project remove) is the hourly pass, started now and waited for (Type=oneshot).
+ * `activeState` is `systemctl is-active`'s answer: while a pass runs ("activating"), or when that is unknown (no
+ * answer), a start would only join it, and it may have copied the project before now: a second start follows.
+ */
+export const hourlyNowCommands = (activeState, { interactive = true } = {}) => {
+  // Without a terminal (a stop run by nbs ui), sudo must not wait for a password nobody can type (review S3).
+  const start = interactive ? ["sudo", "systemctl", "start", HOURLY_SERVICE] : ["sudo", "-n", "systemctl", "start", HOURLY_SERVICE];
+  const state = String(activeState).trim();
+  return state === "activating" || state === "" ? [start, start] : [start];
+};
+
+/**
+ * LOGS-D6 (review B1, M3): why the hourly pass can't copy this project now, or null. The service runs the installed
+ * engine with its own config: a project it doesn't declare would be skipped by a pass that still ends with 0. A timer
+ * held (a workspace migration half done) means the installed engine must not run.
+ * @param {{projects: string[] | null, timerState: string}} engine the installed config's projects (null: unreadable)
+ */
+export const hourlyNowRefusal = (project, { projects, timerState }) => {
+  if (projects === null) return `the installed engine's config can't be read: run nbs factory update, then again`;
+  if (!projects.includes(project)) return `${project} isn't declared in the installed engine's config, so the hourly pass would skip it: run nbs factory update, then again`;
+  if (String(timerState).trim() === "disabled") return `the hourly timer is held (${HOURLY_TIMER} disabled: a migration half done?): the installed engine must not run now`;
+  return null;
+};
+
+/** LOGS-D6 (review S1, S2): why an on-demand pass failed, from systemctl's status, and where its own lines are. */
+export const hourlyNowFailure = (words, status, since) => {
+  const command = words.join(" ");
+  if (status === 5) return `${command}: the hourly service isn't installed (run nbs factory update)`;
+  if (status === null) return `${command} didn't run`;
+  return `${command} ended with ${status}: the pass's lines say why (journalctl -u ${HOURLY_SERVICE} --since "${since}"; a project not copied, another pass run by hand holding the lock, or sudo refused)`;
+};
+
+/**
  * HRLY-R5: the service, oneshot as factory, limited in time, sandboxed: only the factory's root folder writable (with workspaces.root,
  * WS-R5: the state folder and each project's logs and mailbox),
  * nothing shared with the host (devices, IPC). HRLY-D10: its network reaches only the VMs' subnet (the copy) and local
