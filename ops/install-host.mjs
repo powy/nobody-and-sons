@@ -183,7 +183,8 @@ const observeHost = (config, accounts, network) => {
   const invokingUser = isRoot() ? (process.env.SUDO_USER ?? null) : userInfo().username;
   const release = nodeReleasePaths(config, process.arch);
   const gateSource = readFileSync(GATE_SOURCE, "utf8");
-  const pathsToObserve = [NODE_BASE_DESIRED.path, parentOf(config.root), ...managedPaths(config).map((desired) => desired.path), release.bin];
+  // LAY-R3: with the split layout, the root's whole chain (WS-R6's checks).
+  const pathsToObserve = [NODE_BASE_DESIRED.path, parentOf(config.root), ...(usesWorkspaces(config) ? parentsOf(config.root) : []), ...managedPaths(config).map((desired) => desired.path), release.bin];
   return {
     platform: process.platform,
     arch: process.arch,

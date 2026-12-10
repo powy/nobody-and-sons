@@ -156,6 +156,24 @@ test("WS-R5 (review), LAY-R2: with the split layout, a project whose logs folder
   assert.deepEqual(readdirSync(state).sort(), ["index"], "nothing copied through the link");
 });
 
+test("LAY-R5: with the split layout, a project whose exchange/<project>/ is a link is skipped before anything is read or written through it", async () => {
+  const splitRoot = join(scratch, "home", "swapped");
+  const elsewhere = join(scratch, "elsewhere-shop");
+  execFileSync("mkdir", ["-p", join(splitRoot, "exchange"), join(elsewhere, "logs")]);
+  execFileSync("cp", ["-a", join(config.root, "shop.git"), join(elsewhere, "mailbox.git")]);
+  symlinkSync(elsewhere, join(splitRoot, "exchange", "shop"));
+  const state = join(scratch, "state-swapped");
+  execFileSync("mkdir", ["-p", join(state, "index")]);
+  const moved = { ...config, root: splitRoot, layout: "split", projects: [{ name: "shop" }] };
+  const factory = { state, hourlyLock: join(state, "hourly.lock"), index: join(state, "index"), toReview: join(state, "index", "to-review.md") };
+  lines.length = 0;
+  assert.equal(await runPass(moved, { dryRun: false, say, now: new Date("2026-12-03T13:00:00Z"), factory }), 1);
+  assert.match(lines.join("\n"), /shop skipped: .*exchange\/shop is a link/);
+  assert.doesNotMatch(readFileSync(factory.toReview, "utf8"), /feat\/new/, "its mailbox not read through the link");
+  // The mailbox read above is the real check: with no VM running, the copy would write nothing anyway.
+  assert.deepEqual(readdirSync(join(elsewhere, "logs")), [], "nothing written through the link");
+});
+
 test("PRN-R8: a pass records the disks' use in index/disks.json, whole; the pool through libvirt read-only", async () => {
   const asked = [];
   const poolInfo = (pool) => {

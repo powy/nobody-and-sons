@@ -1,8 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { hookFileContent } from "../hooks/hook-file.mjs";
-import { desiredGitConfig, findProject, hasMainRef, obsoleteGitKeys, planAddProject } from "./add-project-plan.mjs";
+import { desiredGitConfig, findProject, hasMainRef, obsoleteGitKeys, planAddProject, workspaceFolders } from "./add-project-plan.mjs";
 import { describeAction } from "./plan.mjs";
+import { checkoutPath } from "./layout.mjs";
 
 const shop = { name: "shop", owner: "someone", repo: "shop-app" };
 const config = { hostName: "box", root: "/srv/nbs", node: {}, projects: [shop] };
@@ -248,23 +249,68 @@ test("WS-R3, WS-S2b: with the setting, a new project gets its workspace and work
     { type: "createDir", path: ws, kind: "dir", owner: "me", group: "me", mode: 0o755 },
     { type: "createDir", path: `${ws}/worktrees`, kind: "dir", owner: "me", group: "me", mode: 0o755 },
   ]);
-  // ADR-0015, PRM-S0: then the two drops, one writer each.
-  assert.deepEqual(plan.actions.slice(2, 4).map((action) => [action.path, action.owner, action.group, action.mode]), [
-    [`${ex}/from-vm`, "factory", "factory", 0o750],
-    [`${ex}/to-vm`, "me", "factory", 0o2750],
+  // LAY-R2, R4 (LAY-S2): exchange/<project>/ (factory, 2750), then the two drops in it, one writer each (ADR-0015).
+  // Review of LAY-S2: factory's folders made by factory; root makes only the user's to-vm/ there.
+  assert.deepEqual(plan.actions.slice(2, 5).map((action) => [action.type, action.path, action.owner, action.group, action.mode]), [
+    ["makeDirAsFactory", ex, undefined, undefined, 0o2750],
+    ["makeDirAsFactory", `${ex}/from-vm`, undefined, undefined, 0o2750],
+    ["createDir", `${ex}/to-vm`, "me", "factory", 0o2750],
   ]);
-  // The workspace is the user's: root creates the mailbox's folder for factory, which then initialises it (WS-S2b review).
-  assert.deepEqual(plan.actions.slice(4, 6), [
-    { type: "createDir", path: mailbox, kind: "dir", owner: "factory", group: "factory", mode: 0o2750 },
-    { type: "initBareRepo", path: mailbox, owner: "factory" },
-  ]);
+  // LAY-S2: exchange/<project>/ is factory's: factory initialises the mailbox there itself; root makes no folder in it.
+  assert.deepEqual(plan.actions[5], { type: "initBareRepo", path: mailbox, owner: "factory" });
+  assert.equal(plan.actions.some((action) => action.type === "createDir" && action.path === mailbox), false);
   assert.deepEqual(plan.actions.at(-3).path, `${mailbox}/hooks/pre-receive`);
   assert.deepEqual(plan.actions.slice(-2).map((action) => [action.type, action.path, action.owner, action.mode]), [
-    ["createDir", `${ex}/logs`, "factory", 0o750],
-    ["createDir", `${ex}/logs/state`, "factory", 0o750],
+    ["makeDirAsFactory", `${ex}/logs`, undefined, 0o2750],
+    ["makeDirAsFactory", `${ex}/logs/state`, undefined, 0o2750],
   ]);
+  // Arbiter 3: never the user's checkout.
+  const checkout = checkoutPath(moved, "shop");
+  assert.equal(plan.actions.some((action) => action.path === checkout || action.path?.startsWith?.(`${checkout}/`)), false);
   assert.equal(plan.actions.some((action) => /^\/srv\/nbs\/(shop|archive)/.test(action.path ?? action.repo)), false);
   assert.equal(plan.notes.some((note) => note.includes("git remote add factory")), false);
+});
+
+const ROOT_ACTIONS = ["createDir", "createFile", "replaceFile", "fixOwnerMode"];
+const rootBelow = (plan) => plan.actions.filter((action) => ROOT_ACTIONS.includes(action.type) && action.path.startsWith(`${ex}/`));
+
+test("LAY-R3 (review of LAY-S2): every root action below factory's exchange/<project>/ walks from the factory root, never following a link on the way (a new project)", () => {
+  const plan = planAddProject(moved, shop, freshMoved());
+  const below = rootBelow(plan);
+  assert.deepEqual(below.map((action) => action.path).sort(), [`${ex}/to-vm`, `${mailbox}/hooks`, `${mailbox}/hooks/pre-receive`].sort());
+  for (const action of below) assert.equal(action.walkFrom, "/home/me/work", action.path);
+  // Its own folders, the user's (projects/…), need no walk: their parents are the user's, checked (WS-R6).
+  assert.equal(plan.actions.find((action) => action.path === ws).walkFrom, undefined);
+  // The old layout: as before.
+  assert.equal(planAddProject(config, shop, fresh()).actions.some((action) => action.walkFrom !== undefined), false);
+});
+
+test("LAY-R3 (review of LAY-S2): an existing project whose hook, hooks folder, to-vm/ and mailbox need fixing: every root action below exchange/<project>/ walks from the factory root", () => {
+  const facts = freshMoved();
+  const plan = planAddProject(moved, shop, {
+    ...facts,
+    hookContent: "#!/old\n",
+    gitConfig: new Map(desiredGitConfig(shop).map(([key, value]) => [key, [value]])),
+    mainFetched: true,
+    paths: {
+      ...facts.paths,
+      [ws]: dir("me", "me", 0o755),
+      [`${ws}/worktrees`]: dir("me", "me", 0o755),
+      [ex]: dir("factory", "factory", 0o2750),
+      [`${ex}/from-vm`]: dir("factory", "factory", 0o2750),
+      [`${ex}/to-vm`]: dir("me", "factory", 0o750),
+      [mailbox]: dir("factory", "factory", 0o700),
+      [`${mailbox}/config`]: { exists: true, kind: "file" },
+      [`${mailbox}/hooks`]: dir("factory", "factory", 0o775),
+      [`${mailbox}/hooks/pre-receive`]: { exists: true, kind: "file", owner: "root", group: "root", mode: 0o755 },
+      [`${ex}/logs`]: dir("factory", "factory", 0o2750),
+      [`${ex}/logs/state`]: dir("factory", "factory", 0o2750),
+    },
+  });
+  const below = rootBelow(plan);
+  for (const path of [`${ex}/to-vm`, `${mailbox}/hooks`, `${mailbox}/hooks/pre-receive`]) assert.ok(below.some((action) => action.path === path), `${path} fixed by root`);
+  assert.ok(below.some((action) => action.type === "replaceFile"), "the hook replaced");
+  for (const action of below) assert.equal(action.walkFrom, "/home/me/work", `${action.type} ${action.path}`);
 });
 
 test("WS-R6, WS-S2b: an unsafe workspaces root, workspace or instance folder stops the script before any change, naming the folder", () => {
@@ -313,14 +359,15 @@ test("WS-R6, WS-S2b: a second run with the setting plans no action", () => {
       ...facts.paths,
       [ws]: dir("me", "me", 0o755),
       [`${ws}/worktrees`]: dir("me", "me", 0o755),
-      [`${ex}/from-vm`]: dir("factory", "factory", 0o750),
+      [ex]: dir("factory", "factory", 0o2750),
+      [`${ex}/from-vm`]: dir("factory", "factory", 0o2750),
       [`${ex}/to-vm`]: dir("me", "factory", 0o2750),
       [mailbox]: dir("factory", "factory", 0o2750),
       [`${mailbox}/config`]: { exists: true, kind: "file" },
       [`${mailbox}/hooks`]: dir("root", "root", 0o755),
       [`${mailbox}/hooks/pre-receive`]: { exists: true, kind: "file", owner: "root", group: "root", mode: 0o755 },
-      [`${ex}/logs`]: dir("factory", "factory", 0o750),
-      [`${ex}/logs/state`]: dir("factory", "factory", 0o750),
+      [`${ex}/logs`]: dir("factory", "factory", 0o2750),
+      [`${ex}/logs/state`]: dir("factory", "factory", 0o2750),
     },
   };
   const plan = planAddProject(moved, shop, done);
@@ -379,4 +426,43 @@ test("WS-D10, WS-S3b review: a state folder that can't be read without root is n
   const plan = planAddProject(moved, shop, { ...facts, paths: { ...facts.paths, "/home/me/work/exchange/state": { unreadable: true } } });
   assert.equal(plan.stops.some((stop) => stop.includes("not installed")), false);
   assert.ok(plan.stops.some((stop) => stop.includes("/home/me/work/exchange/state") && /sudo/.test(stop) && /log in again/.test(stop)), plan.stops.join("\n"));
+});
+
+test("LAY-R3, R4 (LAY-S2): exchange/ missing (install-host not run for the split layout), a link, or not factory's stops before any change, naming it", () => {
+  const exchange = "/home/me/work/exchange";
+  const cases = [
+    [exchange, undefined, /install-host/],
+    [exchange, { exists: true, kind: "symlink", owner: "factory", group: "factory", mode: 0o777 }, /link/],
+    [exchange, dir("me", "me", 0o755), /factory/],
+    [ex, { exists: true, kind: "symlink", owner: "factory", group: "factory", mode: 0o777 }, /link/],
+    [ex, dir("me", "me", 0o2750), /factory/],
+    [ex, { exists: true, kind: "file", owner: "factory", group: "factory", mode: 0o640 }, /not a folder|not a directory/],
+    // Arbiter 4, review R3: factory's but another group, or writable by others.
+    [exchange, dir("factory", "me", 0o2750), /group/],
+    [exchange, dir("factory", "factory", 0o777), /writable/],
+    [ex, dir("factory", "me", 0o2750), /group/],
+    [ex, dir("factory", "factory", 0o777), /writable/],
+  ];
+  for (const [path, observed, why] of cases) {
+    const facts = freshMoved();
+    const paths = { ...facts.paths };
+    if (observed === undefined) delete paths[path];
+    else paths[path] = observed;
+    const plan = planAddProject(moved, shop, { ...facts, paths });
+    assert.deepEqual(plan.actions, [], path);
+    const stop = plan.stops.find((line) => line.includes(path)) ?? "";
+    assert.match(stop, why, path);
+  }
+});
+
+test("LAY-R3 (LAY-S2): add-project observes exchange/ and exchange/<project>/ (so their checks see them)", () => {
+  const folders = workspaceFolders(moved, "shop");
+  assert.ok(folders.includes("/home/me/work/exchange"));
+  assert.ok(folders.includes(ex));
+});
+
+test("HOST-R8 (review of LAY-S2): a mailbox folder without a config says it may be an interrupted git init, to remove", () => {
+  const facts = freshMoved();
+  const plan = planAddProject(moved, shop, { ...facts, paths: { ...facts.paths, [mailbox]: dir("factory", "factory", 0o2750) } });
+  assert.match(plan.stops.join("\n"), /not a bare Git repo.*interrupted/);
 });
