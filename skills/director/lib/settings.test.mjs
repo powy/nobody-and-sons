@@ -17,6 +17,7 @@ test("DIR-R1: no settings file takes every default", () => {
     directorEffort: "high",
     taskModel: "sonnet",
     taskEffort: "medium",
+    slicesPerTurn: 4,
   });
 });
 
@@ -35,6 +36,7 @@ test("DIR-R1: a missing key takes its default; the keys given are kept", () => {
     directorEffort: "high",
     taskModel: "sonnet",
     taskEffort: "medium",
+    slicesPerTurn: 4,
   });
 });
 
@@ -117,4 +119,14 @@ test("AGC-R9: claudeFlags gives --model and --effort for a role, in that order",
   assert.deepEqual(claudeFlags(DEFAULT_SETTINGS, "director"), ["--model", "opus", "--effort", "high"]);
   assert.deepEqual(claudeFlags(DEFAULT_SETTINGS, "task"), ["--model", "sonnet", "--effort", "medium"]);
   assert.throws(() => claudeFlags(DEFAULT_SETTINGS, "reviewer"), /role/);
+});
+
+test("REV-R5: slicesPerTurn, a whole number from 1, default 4", () => {
+  assert.equal(parseSettings(undefined).settings.slicesPerTurn, 4);
+  assert.equal(parseSettings(JSON.stringify({ slicesPerTurn: 1 })).settings.slicesPerTurn, 1);
+  for (const bad of [0, -1, 2.5, "4", null]) {
+    const parsed = parseSettings(JSON.stringify({ slicesPerTurn: bad }));
+    assert.equal(parsed.ok, false, String(bad));
+    assert.match(parsed.error, /slicesPerTurn must be a whole number from 1/);
+  }
 });
