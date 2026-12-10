@@ -163,6 +163,7 @@ test("LOGS-R3 (gate): the archive file is opened for appending only: even a writ
   const archive = join(dest, "claude/s.jsonl");
   put(archive, "abc");
   put(staged(dest, "20261209T140000Z", "claude/s.jsonl"), "abcdefgh");
+  // Linux sends a positioned write on an O_APPEND descriptor to the end (POSIX leaves it open): the host is Linux.
   const atStart: AppendWrite = (fd, bytes, offset, length) => writeSync(fd, bytes, offset, length, 0);
   const counts = promoteAll(dest, history, () => {}, atStart);
   assert.equal(read(archive), "abcdefgh", "the first bytes unchanged, the new ones at the end");

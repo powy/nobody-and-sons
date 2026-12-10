@@ -87,15 +87,15 @@ const flushFolder = (path: string): void => {
 
 const CHUNK = 1024 * 1024;
 
-/** Whether the bytes of `a` and `b` from `from` to `to` are the same, both read through their own descriptors. */
+/** Whether the files at `fdA` and `fdB` hold the same bytes from `from` to `to`, each read through its own descriptor. */
 const sameBytes = (fdA: number, fdB: number, from: number, to: number): boolean => {
-  const a = Buffer.alloc(CHUNK);
-  const b = Buffer.alloc(CHUNK);
+  const bufferA = Buffer.alloc(CHUNK);
+  const bufferB = Buffer.alloc(CHUNK);
   for (let offset = from; offset < to; ) {
     const want = Math.min(CHUNK, to - offset);
-    const gotA = readSync(fdA, a, 0, want, offset);
-    const gotB = readSync(fdB, b, 0, want, offset);
-    if (gotA !== want || gotB !== want || !a.subarray(0, want).equals(b.subarray(0, want))) return false;
+    const gotA = readSync(fdA, bufferA, 0, want, offset);
+    const gotB = readSync(fdB, bufferB, 0, want, offset);
+    if (gotA !== want || gotB !== want || !bufferA.subarray(0, want).equals(bufferB.subarray(0, want))) return false;
     offset += want;
   }
   return true;
@@ -163,36 +163,42 @@ const appendBytes = (archiveFd: number, stagedFd: number, from: number, to: numb
     const want = Math.min(CHUNK, to - offset);
     const got = readSync(stagedFd, chunk, 0, want, offset);
     if (got !== want) throw new Error("the staged copy got shorter while it was read");
-    for (let written = 0; written < got; ) written += append(archiveFd, chunk, written, got - written);
+    for (let written = 0; written < got; ) {
+      const count = append(archiveFd, chunk, written, got - written);
+      // A write that wrote nothing (or claims more than asked) would loop or lie: the entry stays staged instead.
+      if (!(count > 0 && count <= got - written)) throw new Error(`a write reported ${count} bytes written`);
+      written += count;
+    }
     offset += want;
   }
 };
 
 /**
- * LOGS-R1, R3, D5: a grown file. Only the new bytes are written, at the end of the archive file opened for appending
- * without following a link; they are flushed, the file's time set to the staged copy's, then read back and compared
- * with the staged copy's bytes at the same offsets. Only then is the staged copy removed. The bytes already in the
+ * LOGS-R1, R3, D5: a grown file. The archive file is opened once, for appending only and without following a link; only
+ * the new bytes are written at its end, flushed, then read back through the same descriptor (the very file appended
+ * to) and compared with the staged copy's bytes at the same offsets, its length included. Only then is its time set to
+ * the staged copy's (rsync's quick check then sees it unchanged) and the staged copy removed. The bytes already in the
  * archive are never written. A failed write leaves a prefix (LOGS-R6: the next run completes it); a failed check leaves
- * the staged copy, and the next run sees the archive copy as no longer a prefix (LOGS-R2).
+ * the staged copy and the file's old time, and the next run sees the archive copy as no longer a prefix (LOGS-R2).
  */
 const grow = (walk: Walk, relative: string, archive: string, staged: string, archiveSize: number, stagedSize: number): Counts => {
-  const label = `${walk.label}/${relative}`;
-  const checked = withFile(staged, (stagedFd) => {
-    const time = fstatSync(stagedFd).mtime;
+  const checked = withFile(staged, (stagedFd) =>
     withFile(
       archive,
       (archiveFd) => {
-        // Checked under the lock before this call; a size that moved since means another writer: nothing written.
+        // Compared under the lock just before; a size that moved since means another writer: nothing written.
         if (fstatSync(archiveFd).size !== archiveSize) throw new Error("the archive file changed size since it was compared");
         appendBytes(archiveFd, stagedFd, archiveSize, stagedSize, walk.append);
         fsyncSync(archiveFd);
+        if (fstatSync(archiveFd).size !== stagedSize || !sameBytes(archiveFd, stagedFd, archiveSize, stagedSize)) return false;
+        const time = fstatSync(stagedFd).mtime;
         futimesSync(archiveFd, time, time);
+        return true;
       },
-      constants.O_WRONLY | constants.O_APPEND,
-    );
-    return withFile(archive, (readFd) => sameBytes(readFd, stagedFd, archiveSize, stagedSize));
-  });
-  if (!checked) return leftWith(walk.say, label, "the appended bytes don't read back as the staged copy's: left staged, the next pass sees a rewrite");
+      constants.O_RDWR | constants.O_APPEND,
+    ),
+  );
+  if (!checked) return leftWith(walk.say, `${walk.label}/${relative}`, "the appended bytes don't read back as the staged copy's: the next pass sees a rewrite");
   unlinkSync(staged);
   return { ...emptyCounts(), grown: 1, grownBytes: stagedSize - archiveSize };
 };
