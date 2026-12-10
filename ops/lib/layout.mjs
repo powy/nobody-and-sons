@@ -131,6 +131,17 @@ export const instanceFolder = (config) => (usesWorkspaces(config) ? `${config.wo
 /** The folder of every project's logs (the archive's root), created by install-host. */
 export const archiveRoot = (root) => `${root}/archive`;
 
+/**
+ * LOGS-R4, R8 (LOGS-Q3, Q4): in a log destination (a project's archive), the staging folders of the passes
+ * (`incoming/<stamp>/<to>/`), the destination's one lock, and where an archive copy waits while a grown copy replaces
+ * it (LOGS-D5): `incoming/.replaced/<to>/<path>`, never a stamp's name.
+ */
+export const incomingPaths = (dest) => ({
+  incoming: `${dest}/incoming`,
+  lock: `${dest}/incoming.lock`,
+  replaced: `${dest}/incoming/.replaced`,
+});
+
 /** WS-R5 (WS-Q3, ADR-0014): the factory's own state with workspaces.root, never /var/lib/factory itself. */
 export const FACTORY_STATE = `${FACTORY_HOME}/state`;
 

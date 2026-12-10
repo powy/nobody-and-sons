@@ -1,6 +1,6 @@
 # ADR-0010: Each project lives in its own workspace folder, next to the factory's
 
-- **Status:** accepted (2026-12-04; `development-logs` name to confirm, backup storage chosen with step 6)
+- **Status:** accepted (2026-12-04; `development-logs` name to confirm, backup storage chosen with step 6); its layout superseded by [ADR-0023](0023-one-root-split-by-owner.md) (2026-12-09)
 - **Date:** 2026-12-04
 - **Related:** changes `design.md` ("Archive and backup": one `/srv/nbs/` tree; "Host and VMs": one libvirt pool per host) and the config keys `paths.root` and `libvirt.pool`; ADR-0006 (archive in the instance repo), ADR-0007 (no unprompted Claude session on the host), ADR-0011 (the commands that create the workspaces)
 
