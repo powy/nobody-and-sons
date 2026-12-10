@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,7 +13,6 @@ const defaults = {
   baseImage: { ubuntuRelease: "24.04", ubuntuBuild: "20261017", sha256: { amd64: "c".repeat(64) } },
   claudeCode: { version: "2.1.330", sha256: { "linux-x64": "d".repeat(64) } },
   ccusage: { version: "20.1.2" },
-  chezmoi: { version: "2.74.2", sha256: { amd64: "e".repeat(64) } },
   mise: { version: "2026.12.5", sha256: { "linux-x64": "f".repeat(64) } },
   codex: { version: "0.174.0", sha256: { "linux-x64": "1".repeat(64) } },
   uv: { version: "0.13.13" },
@@ -42,8 +41,6 @@ test("HOST-R2: an empty host file keeps every default", () => {
       baseImage: { ubuntuRelease: "24.04", ubuntuBuild: "20261017", sha256: { amd64: "c".repeat(64) } },
       claudeCode: { version: "2.1.330", sha256: { "linux-x64": "d".repeat(64) } },
       ccusage: { version: "20.1.2" },
-      chezmoi: { version: "2.74.2", sha256: { amd64: "e".repeat(64) } },
-      dotfilesSource: null,
       mise: { version: "2026.12.5", sha256: { "linux-x64": "f".repeat(64) } },
       codex: { version: "0.174.0", sha256: { "linux-x64": "1".repeat(64) } },
       uv: { version: "0.13.13" },
@@ -167,14 +164,30 @@ test("IMG-R2: a missing section is reported", () => {
   assert.deepEqual(result.errors.map((error) => error.key), ["libvirt"]);
 });
 
-test("IMG-R10: chezmoi is pinned by version and checksum per Ubuntu architecture", () => {
-  const result = parse({ chezmoi: { version: "latest", sha256: { "linux-x64": "e".repeat(64) } } });
-  assert.deepEqual(result.errors.map((error) => error.key), ["chezmoi.version", "chezmoi.sha256.linux-x64"]);
+test("AGC-Q7: the removed chezmoi and dotfiles keys are refused, in a host file or the defaults, saying to delete them", () => {
+  const result = parse({ dotfiles: { source: "/home/me/dotfiles" }, chezmoi: { version: "2.74.2", sha256: { amd64: "e".repeat(64) } } });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.errors.map((error) => error.key).sort(), ["chezmoi", "dotfiles"]);
+  for (const error of result.errors) assert.match(error.reason, /removed.*AGC-Q7.*delete/i, error.key);
+  const inDefaults = parseConfig({ defaults: { ...defaults, chezmoi: { version: "2.74.2", sha256: {} } }, host: {}, hostName: "box", files });
+  assert.deepEqual(inDefaults.errors.map((error) => error.key), ["chezmoi"]);
 });
 
-test("IMG-R9: the dotfiles source is optional, and an absolute path when set", () => {
-  assert.equal(parse({ dotfiles: { source: "/home/me/dotfiles" } }).config.dotfilesSource, "/home/me/dotfiles");
-  assert.deepEqual(parse({ dotfiles: { source: "~/dotfiles" } }).errors.map((error) => error.key), ["dotfiles.source"]);
+test("AGC-Q7: the parsed config carries no chezmoi or dotfiles value", () => {
+  const { config } = parse({});
+  assert.equal("chezmoi" in config, false);
+  assert.equal("dotfilesSource" in config, false);
+});
+
+test("AGC-Q7: the repo's defaults and host files carry no removed key", () => {
+  const repo = fileURLToPath(new URL("../../", import.meta.url));
+  const read = (path) => JSON.parse(readFileSync(join(repo, path), "utf8"));
+  const hosts = readdirSync(join(repo, "config", "hosts")).filter((name) => name.endsWith(".json")).map((name) => `config/hosts/${name}`);
+  assert.ok(hosts.length > 0);
+  for (const path of ["config/defaults.json", ...hosts]) {
+    const keys = Object.keys(read(path));
+    assert.ok(!keys.includes("chezmoi") && !keys.includes("dotfiles"), path);
+  }
 });
 
 test("VM-R2: a project's VM sizes override the host defaults key by key", () => {
