@@ -538,8 +538,9 @@ export const runPass = async (config, { dryRun, say, now, factory = factoryPaths
   const lockPath = factory.hourlyLock;
   const lock = dryRun ? { ok: true } : takeLock(lockPath, now);
   if (!lock.ok) {
-    say(`hourly: another pass is running (pid ${lock.holder.pid}, since ${lock.holder.started}): nothing to do.`);
-    return 0;
+    // HRLY-R2, LOGS-D6: 75 (EX_TEMPFAIL), never 0: a pass asked for on demand that copied nothing must not read as a copy.
+    say(`hourly: another pass is running (pid ${lock.holder.pid}, since ${lock.holder.started}): nothing done, run again once it ends.`);
+    return 75;
   }
   try {
     const start = Date.now();

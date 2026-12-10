@@ -7,7 +7,7 @@
 /** SELinux's file-context rule for a folder and all below it: the path's regex characters escaped (WS-S4 review). */
 export const fcontextSpec = (path) => `${path.replace(/[.\\+*?^$()[\]{}|]/g, "\\$&")}(/.*)?`;
 
-/** UTC stamp to the second, naming one run's files (pull-vm-logs' history folder VM-D9, provision-vm's log). */
+/** UTC stamp to the second, naming one run's files (the hourly pass's history folder, provision-vm's log). */
 export const runStamp = (date) => date.toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
 
 /** An empty plan. */
@@ -237,7 +237,7 @@ export const describeAction = (action) => {
     case "pushBranches":
       return `push to the host's bare repo, from ${action.name}, one branch at a time, never forced: ${action.branches.join(", ")}`;
     case "pullLogs":
-      return `copy ${action.name}'s logs and director files to the host (ops/pull-vm-logs.mjs ${action.project})`;
+      return `copy ${action.name}'s logs and director files to the host: the hourly pass, now (sudo systemctl start nbs-hourly.service; twice if a pass is running), which copies every running VM and may take minutes`;
     case "shutdownVm":
       return `shut ${action.name} down (virsh shutdown) and wait until it is off (at most ${action.timeoutMinutes} min)`;
     case "startDirector":

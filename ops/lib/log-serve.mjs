@@ -24,7 +24,7 @@ export const DAEMON_COMMAND = "rsync --server --daemon .";
 
 /**
  * HRLY-R6, R9: the folders served, one read-only rsync module each, and where the copy puts them in the project's
- * archive (the same folders as pull-vm-logs, VM-D9).
+ * archive (pullSources, VM-D9).
  * @param {string} project
  */
 export const LOG_MODULES = (project) => [
