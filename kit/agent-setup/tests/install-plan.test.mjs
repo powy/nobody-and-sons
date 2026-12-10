@@ -49,7 +49,7 @@ test("AGC-R3: the four shipped agents declare the values of the spec", () => {
     "reviewer-correctness": { "claude-model": "opus", "claude-effort": "high", "codex-model": "gpt-6.2-sol", "codex-effort": "medium", "antigravity-model": "pro" },
     "reviewer-risk": { "claude-model": "opus", "claude-effort": "high", "codex-model": "gpt-6.2-sol", "codex-effort": "high", "antigravity-model": "pro" },
     arbiter: { "claude-model": "opus", "claude-effort": "high", "codex-model": "gpt-6.2-astra", "codex-effort": "low", "antigravity-model": "pro" },
-    "reviewer-design": { "claude-model": "sonnet", "claude-effort": "medium", "codex-model": "gpt-6.2-sol", "codex-effort": "low", "antigravity-model": "flash" },
+    "reviewer-design": { "claude-model": "sonnet", "claude-effort": "high", "codex-model": "gpt-6.2-sol", "codex-effort": "low", "antigravity-model": "flash" },
   };
   const folder = join(KIT, "core", "agents");
   const shipped = readdirSync(folder).filter((file) => file.endsWith(".md")).map((file) => parseAgent(readFileSync(join(folder, file), "utf8")));

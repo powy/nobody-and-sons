@@ -220,7 +220,7 @@ test("CMD-R15: nbs-director on a VM without the service starts the tmux director
   assert.equal(result.status, 0, result.stderr);
   const tmux = readFileSync(join(home, "tmux.calls"), "utf8");
   assert.match(tmux, /new-session -d -s director-shop/);
-  assert.match(tmux, /send-keys -t =director-shop: claude --model 'opus' --effort 'medium' '\/loop \/director' Enter/, "AGC-R9: the director's defaults");
+  assert.match(tmux, /send-keys -t =director-shop: claude --model 'opus' --effort 'high' '\/loop \/director' Enter/, "AGC-R9: the director's defaults");
 });
 
 test("CMD-R15 (review): the probe says the service is enabled", () => {
@@ -242,12 +242,12 @@ const argsOf = (home, line) => {
 
 test("AGC-R9: nbs-director types claude with the director's model and effort from settings.json, reaching claude as written", () => {
   const home = launcherHome("launcher-flags", false);
-  writeFileSync(join(home, "director", "shop", "settings.json"), JSON.stringify({ directorModel: "claude-opus-5-5[1m]", directorEffort: "high", taskModel: "haiku" }));
+  writeFileSync(join(home, "director", "shop", "settings.json"), JSON.stringify({ directorModel: "claude-opus-5-5[1m]", directorEffort: "low", taskModel: "haiku" }));
   // A file the unquoted pattern would match: the shell must not put it in the model's place.
   writeFileSync(join(home, "shop", "claude-opus-5-51"), "");
   const result = runLauncher(home, join(home, "no-such.service"));
   assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(argsOf(home, typedLine(home)), ["--model", "claude-opus-5-5[1m]", "--effort", "high", "/loop /director"]);
+  assert.deepEqual(argsOf(home, typedLine(home)), ["--model", "claude-opus-5-5[1m]", "--effort", "low", "/loop /director"]);
 });
 
 test("AGC-R9, DIR-D9: nbs-director with invalid settings stops with the reason: no session, no claude", () => {

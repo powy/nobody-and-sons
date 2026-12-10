@@ -14,13 +14,14 @@ import { fileURLToPath } from "node:url";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { applyPoolAction, lockPool, observePrune, observeRemovedVms } from "./lib/image-pool.mjs";
 import { describeAction, formatPlan } from "./lib/plan.mjs";
-import { TARGETS, composePrune, forbiddenFolders, isRemoval, needsPoolLock, parsePruneArgs, pruneReport, refusedReport, stateFolder } from "./lib/prune-plan.mjs";
+import { TARGETS, composePrune, forbiddenFolders, isRemoval, needsPoolLock, parsePruneArgs, pruneReport, refusedReport } from "./lib/prune-plan.mjs";
+import { userStatePaths } from "./lib/layout.mjs";
+import { userStateRefusal } from "./lib/user-state.mjs";
 import { planRunLogs } from "./lib/prune-runs-plan.mjs";
 import { applyRunLogsAction, observeRunLogs } from "./lib/run-logs.mjs";
-import { runsDir } from "./lib/ui-actions.mjs";
 import { planPrune } from "./lib/prune-images-plan.mjs";
 import { planRemovedVms } from "./lib/prune-removed-plan.mjs";
-import { writeReport } from "./lib/prune-state.mjs";
+import { writeReportIn } from "./lib/prune-state.mjs";
 import { parsePoolPath } from "./lib/base-image-plan.mjs";
 import { LIBVIRT_URI, tool } from "./lib/libvirt.mjs";
 
@@ -62,7 +63,7 @@ const baseImages = (config, forbiddenDirs) => {
 
 /** The ui-runs target: the interface's run logs, by prune.uiRuns (PRN-R5). */
 const uiRuns = (config, forbiddenDirs) => {
-  const folder = real(runsDir(process.env, homedir()));
+  const folder = real(userStatePaths(config, process.env, homedir()).uiRuns);
   try {
     const plan = planRunLogs(observeRunLogs(folder), config.prune.uiRuns, Date.now());
     return { target: "ui-runs", plan, allowedDirs: [folder], forbiddenDirs };
@@ -123,9 +124,12 @@ const applyTracked = async (actions) => {
 };
 
 /** Writes the run's report (PRN-R7); returns 1 when it can't, undefined otherwise. */
-const saveReport = (report) => {
+const saveReport = (config, report) => {
   try {
-    writeReport(stateFolder(process.env, homedir()), report);
+    // LAY-R6: the report in the user's state folder (the instance folder's state/ with the split layout).
+    const refusal = userStateRefusal(config);
+    if (refusal) throw new Error(refusal);
+    writeReportIn(userStatePaths(config, process.env, homedir()).prune, report);
     return undefined;
   } catch (error) {
     console.error(`cannot write the report: ${firstLine(error)}`);
@@ -156,7 +160,7 @@ const main = async () => {
   const lock = commandLine.dryRun || !needsPoolLock(commandLine.only) ? { ok: true } : lockPool(config.libvirtPool, "prune");
   if (!lock.ok) {
     console.error(lock.message);
-    return saveReport(refusedReport({ at: new Date(), dryRun: false, reason: lock.message })) ?? 1;
+    return saveReport(config, refusedReport({ at: new Date(), dryRun: false, reason: lock.message })) ?? 1;
   }
   const forbiddenDirs = forbiddenFolders(config, homedir()).map(real);
   const results = commandLine.only.map((target) => OBSERVERS[target](config, forbiddenDirs));
@@ -166,7 +170,7 @@ const main = async () => {
   // PRN-R7: each folder a target touched, once (removed-vms only observes the pool).
   const disks = [...new Set(results.flatMap((result) => [...result.allowedDirs, ...(result.observedDirs ?? [])]))].flatMap(diskUse);
   const report = pruneReport({ at: new Date(), dryRun: commandLine.dryRun, results, done, applyError, disks });
-  return saveReport(report) ?? (report.failed ? 1 : 0);
+  return saveReport(config, report) ?? (report.failed ? 1 : 0);
 };
 
 process.exitCode = await main();

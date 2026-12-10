@@ -64,7 +64,7 @@ export const vmBranchesScript = (project) =>
 const UNPULLED_BEGIN = "nbs-unpulled-begin";
 
 /**
- * PRN-D17: the read-only script listing what pull-vm-logs would leave in the VM (it copies plain files up to its size
+ * PRN-D17: the read-only script listing what the hourly copy would leave in the VM (it copies plain files up to its size
  * cap, VM-D9): files over the cap, links and special files, in each folder it copies. A find that fails ends the
  * script before the end marker.
  */
@@ -88,9 +88,9 @@ export const parseUnpulled = (text) => {
   const all = String(text).split("\n");
   const begin = all.lastIndexOf(UNPULLED_BEGIN);
   const lines = all.slice(begin + 1).filter((line) => line !== "");
-  if (begin < 0 || lines.at(-1) !== END) return { ok: false, error: "the list of files pull-vm-logs leaves was cut short: a read failed there" };
+  if (begin < 0 || lines.at(-1) !== END) return { ok: false, error: "the list of files the hourly copy leaves was cut short: a read failed there" };
   const paths = lines.slice(0, -1);
-  if (paths.some((path) => !PRINTABLE.test(path))) return { ok: false, error: "a file pull-vm-logs leaves has a name with unusual characters" };
+  if (paths.some((path) => !PRINTABLE.test(path))) return { ok: false, error: "a file the hourly copy leaves has a name with unusual characters" };
   return { ok: true, paths };
 };
 
@@ -188,11 +188,11 @@ const workStops = (project, vm, staging, checks) => {
   ];
 };
 
-/** PRN-D17 (review B3): what pull-vm-logs would leave in the VM goes with the disk: refused (raw logs are never deleted). */
+/** PRN-D17 (review B3): what the hourly copy would leave in the VM goes with the disk: refused (raw logs are never deleted). */
 const unpulledStops = (unpulled) => {
-  if (!unpulled.ok) return [`what pull-vm-logs would leave in the VM can't be listed (${unpulled.error}): nothing is removed on an unverified check`];
+  if (!unpulled.ok) return [`what the hourly copy would leave in the VM can't be listed (${unpulled.error}): nothing is removed on an unverified check`];
   return unpulled.paths.length
-    ? [`pull-vm-logs leaves these in the VM (over ${MAX_FILE_SIZE}, links or special files), so they would go with the disk: ${list(unpulled.paths)}: copy them out by hand, or delete them if they are not needed, then run again`]
+    ? [`the hourly copy leaves these in the VM (over ${MAX_FILE_SIZE}, links or special files), so they would go with the disk: ${list(unpulled.paths)}: copy them out by hand, or delete them if they are not needed, then run again`]
     : [];
 };
 
@@ -213,7 +213,7 @@ const fileStops = (project, pool, files) => {
 export const planProjectRemove = (project, facts) => {
   const name = vmName(project);
   const refuse = (stops) => ({ ...emptyPlan(), stops });
-  if (!facts.workspaces) return refuse(["nbs project remove needs workspaces.root: the mailbox is read through factory's bundle, which lives in the workspaces (ADR-0015); on the old layout, remove the VM by hand"]);
+  if (!facts.workspaces) return refuse(["nbs project remove needs the split layout: the mailbox is read through factory's bundle, which lives in exchange/<project>/ (ADR-0015); on the old layout, remove the VM by hand"]);
   if (facts.domainError) return refuse([`libvirt can't tell the state of ${name} (${facts.domainError}): nothing is removed`]);
   if (facts.domainState === null)
     return refuse([`${name} has no VM (its domain is gone), so its checkout can't be checked (PRN-R11, PRN-D13): if you are sure no work is left in its files, delete them by hand: ${list(facts.files.map((file) => file.path)) || "none found"}`]);

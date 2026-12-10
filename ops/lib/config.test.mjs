@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -13,7 +13,6 @@ const defaults = {
   baseImage: { ubuntuRelease: "24.04", ubuntuBuild: "20261017", sha256: { amd64: "c".repeat(64) } },
   claudeCode: { version: "2.1.330", sha256: { "linux-x64": "d".repeat(64) } },
   ccusage: { version: "20.1.2" },
-  chezmoi: { version: "2.74.2", sha256: { amd64: "e".repeat(64) } },
   mise: { version: "2026.12.5", sha256: { "linux-x64": "f".repeat(64) } },
   codex: { version: "0.174.0", sha256: { "linux-x64": "1".repeat(64) } },
   uv: { version: "0.13.13" },
@@ -42,8 +41,6 @@ test("HOST-R2: an empty host file keeps every default", () => {
       baseImage: { ubuntuRelease: "24.04", ubuntuBuild: "20261017", sha256: { amd64: "c".repeat(64) } },
       claudeCode: { version: "2.1.330", sha256: { "linux-x64": "d".repeat(64) } },
       ccusage: { version: "20.1.2" },
-      chezmoi: { version: "2.74.2", sha256: { amd64: "e".repeat(64) } },
-      dotfilesSource: null,
       mise: { version: "2026.12.5", sha256: { "linux-x64": "f".repeat(64) } },
       codex: { version: "0.174.0", sha256: { "linux-x64": "1".repeat(64) } },
       uv: { version: "0.13.13" },
@@ -167,14 +164,30 @@ test("IMG-R2: a missing section is reported", () => {
   assert.deepEqual(result.errors.map((error) => error.key), ["libvirt"]);
 });
 
-test("IMG-R10: chezmoi is pinned by version and checksum per Ubuntu architecture", () => {
-  const result = parse({ chezmoi: { version: "latest", sha256: { "linux-x64": "e".repeat(64) } } });
-  assert.deepEqual(result.errors.map((error) => error.key), ["chezmoi.version", "chezmoi.sha256.linux-x64"]);
+test("AGC-Q7: the removed chezmoi and dotfiles keys are refused, in a host file or the defaults, saying to delete them", () => {
+  const result = parse({ dotfiles: { source: "/home/me/dotfiles" }, chezmoi: { version: "2.74.2", sha256: { amd64: "e".repeat(64) } } });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.errors.map((error) => error.key).sort(), ["chezmoi", "dotfiles"]);
+  for (const error of result.errors) assert.match(error.reason, /removed.*AGC-Q7.*delete/i, error.key);
+  const inDefaults = parseConfig({ defaults: { ...defaults, chezmoi: { version: "2.74.2", sha256: {} } }, host: {}, hostName: "box", files });
+  assert.deepEqual(inDefaults.errors.map((error) => error.key), ["chezmoi"]);
 });
 
-test("IMG-R9: the dotfiles source is optional, and an absolute path when set", () => {
-  assert.equal(parse({ dotfiles: { source: "/home/me/dotfiles" } }).config.dotfilesSource, "/home/me/dotfiles");
-  assert.deepEqual(parse({ dotfiles: { source: "~/dotfiles" } }).errors.map((error) => error.key), ["dotfiles.source"]);
+test("AGC-Q7: the parsed config carries no chezmoi or dotfiles value", () => {
+  const { config } = parse({});
+  assert.equal("chezmoi" in config, false);
+  assert.equal("dotfilesSource" in config, false);
+});
+
+test("AGC-Q7: the repo's defaults and host files carry no removed key", () => {
+  const repo = fileURLToPath(new URL("../../", import.meta.url));
+  const read = (path) => JSON.parse(readFileSync(join(repo, path), "utf8"));
+  const hosts = readdirSync(join(repo, "config", "hosts")).filter((name) => name.endsWith(".json")).map((name) => `config/hosts/${name}`);
+  assert.ok(hosts.length > 0);
+  for (const path of ["config/defaults.json", ...hosts]) {
+    const keys = Object.keys(read(path));
+    assert.ok(!keys.includes("chezmoi") && !keys.includes("dotfiles"), path);
+  }
 });
 
 test("VM-R2: a project's VM sizes override the host defaults key by key", () => {
@@ -232,41 +245,75 @@ test("PRN-R1: the shipped defaults keep one image beyond those in use and ask 14
   assert.deepEqual(shipped.prune, { baseImages: { keepNewest: 1, buildFreeGiB: 14 }, uiRuns: { keepNewest: 200, keepDays: 30 }, removedVms: { mode: "report" } });
 });
 
-test("WS-R1: workspaces.root is optional; unset, the parsed config has no workspacesRoot (today's layout, WS-R9)", () => {
-  assert.equal("workspacesRoot" in parse({}).config, false);
-  assert.equal(parse({ workspaces: { root: "/home/me/work" } }).config.workspacesRoot, "/home/me/work");
+test("LAY-R7, LAY-Q1: layout is optional; unset, the parsed config has no layout (the old layout); \"split\" is the one value", () => {
+  assert.equal("layout" in parse({}).config, false);
+  assert.equal(parse({ layout: "split" }).config.layout, "split");
+  for (const layout of ["workspaces", "", null, 1, "Split"]) assert.deepEqual(parse({ layout }).errors.map((error) => error.key), ["layout"], String(layout));
 });
 
-test("WS-R1: workspaces.root is checked like paths.root (absolute, plain segments, two levels at least)", () => {
-  for (const root of ["/srv", "relative/path", "/home/me/../etc", "/home/me/a b", "/home/me/", 42]) {
-    const result = parse({ workspaces: { root } });
-    assert.equal(result.ok, false, String(root));
-    assert.deepEqual(result.errors.map((error) => error.key), ["workspaces.root"], String(root));
+test("LAY-R1: with layout split, paths.root defaults to /srv/nobody-and-sons; a host file's paths.root wins; the old layout keeps the defaults' root", () => {
+  assert.equal(parse({ layout: "split" }).config.root, "/srv/nobody-and-sons");
+  assert.equal(parse({ layout: "split", paths: { root: "/scald/nobody-and-sons" } }).config.root, "/scald/nobody-and-sons");
+  assert.equal(parse({}).config.root, defaults.paths.root, "a host relying on the default doesn't move by surprise");
+});
+
+test("LAY-R1: with layout split, the root is checked like paths.root, and no folder name may start with a dot (the gate refuses such a mailbox)", () => {
+  for (const root of ["/srv", "relative/path", "/home/me/../etc", "/home/me/a b", "/home/me/.nbs", "/home/.me/work"]) {
+    const result = parse({ layout: "split", paths: { root } });
+    assert.equal(result.ok, false, root);
+    assert.deepEqual(result.errors.map((error) => error.key), ["paths.root"], root);
   }
-  assert.deepEqual(parse({ workspaces: { other: 1 } }).errors.map((error) => error.key), ["workspaces.other"]);
+  assert.match(parse({ layout: "split", paths: { root: "/home/me/.nbs" } }).errors[0].reason, /dot/);
 });
 
-test("WS-R1: workspaces.root in the defaults is refused (each host moves on its own)", () => {
-  const result = parse({}, { defaults: { ...defaults, workspaces: { root: "/home/me/work" } } });
-  assert.deepEqual(result.errors.map((error) => [error.file, error.key]), [[files.defaults, "workspaces.root"]]);
+test("LAY-R1 (review of LAY-S1): with layout split, a paths.root that is set but not a path is refused, never replaced by the default", () => {
+  for (const paths of [{ root: null }, { root: 1 }, "x", null]) {
+    const result = parse({ layout: "split", paths });
+    assert.equal(result.ok, false, JSON.stringify(paths));
+    assert.ok(result.errors.some((error) => /^paths/.test(error.key)), JSON.stringify(paths));
+  }
 });
 
-test("WS-R1, WS-R7: a workspaces.root with a folder name starting with a dot is refused (the gate refuses such a mailbox)", () => {
-  const result = parse({ workspaces: { root: "/home/me/.nbs" } });
-  assert.deepEqual(result.errors.map((error) => error.key), ["workspaces.root"]);
-  assert.match(result.errors[0].reason, /dot/);
-  assert.deepEqual(parse({ workspaces: { root: "/home/.me/work" } }).errors.map((error) => error.key), ["workspaces.root"]);
+test("LAY-R3 (review of LAY-S1): with layout split, a root that is factory's home, under it or above it is refused (factory would own a parent of the user's folders)", () => {
+  for (const root of ["/var/lib", "/var/lib/factory", "/var/lib/factory/nbs"]) {
+    const result = parse({ layout: "split", paths: { root } });
+    assert.deepEqual(result.errors.map((error) => error.key), ["paths.root"], root);
+    assert.match(result.errors[0].reason, /factory's home/, root);
+  }
+  assert.equal(parse({ layout: "split", paths: { root: "/var/lib/factory-other" } }).ok, true, "a name that only starts like it");
 });
 
-test("WS-D13 (by: user, 2026-12-08): with workspaces.root, the pool is the instance's, nbs, unless the host file names one", () => {
-  assert.equal(parse({ workspaces: { root: "/home/me/work" } }).config.libvirtPool, "nbs");
-  assert.equal(parse({ workspaces: { root: "/home/me/work" }, libvirt: { pool: "scald" } }).config.libvirtPool, "scald");
-  assert.equal(parse({ workspaces: { root: "/home/me/work" }, libvirt: { pool: "default" } }).config.libvirtPool, "default", "a host naming the defaults' pool keeps it");
+test("LAY-D4: with layout split, a project named state or worktrees is refused (its folder would be the factory's state, or its checkout its worktrees/); the old layout keeps them", () => {
+  for (const name of ["state", "worktrees"]) {
+    const result = parse({ layout: "split", projects: { [name]: { github: "someone/app" } } });
+    assert.deepEqual(result.errors.map((error) => error.key), [`projects.${name}`], name);
+    assert.match(result.errors[0].reason, /split layout/, name);
+    assert.equal(parse({ projects: { [name]: { github: "someone/app" } } }).ok, true, `${name}: old layout`);
+  }
+});
+
+test("LAY-R7: layout in the defaults is refused (each host moves on its own)", () => {
+  const result = parse({}, { defaults: { ...defaults, layout: "split" } });
+  assert.deepEqual(result.errors.map((error) => [error.file, error.key]), [[files.defaults, "layout"]]);
+});
+
+test("LAY-R1, LAY-D3: workspaces.root is removed: a file still carrying it is refused, with what to use instead", () => {
+  for (const workspaces of [{ root: "/home/me/work" }, {}]) {
+    const result = parse({ workspaces });
+    assert.deepEqual(result.errors.map((error) => error.key), ["workspaces"]);
+    assert.match(result.errors[0].reason, /removed.*layout.*split/);
+  }
+});
+
+test("WS-D13 (by: user, 2026-12-08): with layout split, the pool is the instance's, nbs, unless the host file names one", () => {
+  assert.equal(parse({ layout: "split" }).config.libvirtPool, "nbs");
+  assert.equal(parse({ layout: "split", libvirt: { pool: "scald" } }).config.libvirtPool, "scald");
+  assert.equal(parse({ layout: "split", libvirt: { pool: "default" } }).config.libvirtPool, "default", "a host naming the defaults' pool keeps it");
   assert.equal(parse({}).config.libvirtPool, "default", "without the setting, as before (the defaults' pool)");
 });
 
 test("WS-D13 (review): libvirt.pool must be a name (a string): null or a number is refused, never read as the default", () => {
-  assert.deepEqual(parse({ workspaces: { root: "/home/me/work" }, libvirt: { pool: null } }).errors.map((error) => error.key), ["libvirt.pool"]);
+  assert.deepEqual(parse({ layout: "split", libvirt: { pool: null } }).errors.map((error) => error.key), ["libvirt.pool"]);
   assert.deepEqual(parse({ libvirt: { pool: 0 } }).errors.map((error) => error.key), ["libvirt.pool"]);
 });
 

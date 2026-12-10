@@ -1,4 +1,4 @@
-// Integration test of nbs ui with workspaces.root set (spec docs/specs/WS-workspaces.md, WS-S3c): the server runs in
+// Integration test of nbs ui with layout split (spec docs/specs/WS-workspaces.md, WS-S3c): the server runs in
 // this process with a scratch config whose project has its mailbox in its workspace; the home page must list that
 // mailbox's branches. Prerequisite: node and git on the PATH. Changes nothing outside the scratch folder; virsh reads
 // fail harmlessly.
@@ -37,15 +37,16 @@ before(async () => {
   execFileSync("git", ["init", "--quiet", "-b", "main", work]);
   execFileSync("git", ["-C", work, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "--quiet", "--allow-empty", "-m", "start"]);
   execFileSync("git", ["-C", work, "branch", "feat/only-in-workspace"]);
-  mkdirSync(join(scratch, "work", "shop-ws"), { recursive: true });
-  execFileSync("git", ["clone", "--quiet", "--bare", work, join(scratch, "work", "shop-ws", "development-buffer.git")]);
+  // LAY-R2: the mailbox in exchange/<project>/ under the split layout's root.
+  mkdirSync(join(scratch, "work", "exchange", "shop"), { recursive: true });
+  execFileSync("git", ["clone", "--quiet", "--bare", work, join(scratch, "work", "exchange", "shop", "mailbox.git")]);
   port = await new Promise((resolve) => {
     const probe = createServer().listen(0, ADDRESS, () => {
       const { port: free } = probe.address();
       probe.close(() => resolve(free));
     });
   });
-  const config = { hostName: "box", root: join(scratch, "no-root"), workspacesRoot: join(scratch, "work"), libvirtPool: "none", projects: [{ name: "shop", owner: "me", repo: "shop", vm: { memoryGiB: 1 } }] };
+  const config = { hostName: "box", root: join(scratch, "work"), layout: "split", libvirtPool: "none", projects: [{ name: "shop", owner: "me", repo: "shop", vm: { memoryGiB: 1 } }] };
   const lines = [];
   serveUi(config, { port, say: (line) => lines.push(line), complain: (line) => lines.push(line), runs: join(scratch, "runs"), handleSignals: false, onReady: (listening) => (server = listening) });
   const until = Date.now() + 10000;
