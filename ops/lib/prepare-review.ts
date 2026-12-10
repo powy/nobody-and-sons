@@ -44,3 +44,29 @@ export const summaryLine = ({ project, report, copyAt, now, counts, notRefreshed
 
 /** PRV-R6, PRV-Q5: 0 when every report was written, even from an old copy; 1 when one wasn't. */
 export const prepareExitCode = (results: Array<{ ok: boolean }>): number => (results.every((result) => result.ok) ? 0 : 1);
+
+// ---- PRV-S2: every project, one pass for all (PRV-R3); one prepare at a time (PRV-R5, PRV-D6) ----
+
+/** PRV-R5: a second prepare refused (as the hourly pass's exit for a live lock, LOGS-S3a). */
+export const PREPARE_BUSY = 75;
+/** PRV-D6: the lock's name in the reports' folder (<state>/meetings/). */
+export const PREPARE_LOCK = ".prepare.lock";
+
+/** PRV-R5, PRV-Q4: the running prepare named, with when it started. */
+export const preparingMessage = (holder: { what: string; pid: number | string; started: string }): string =>
+  `another review is being prepared (${holder.what}, PID ${holder.pid}, since ${holder.started}): run again when it is done`;
+
+export type CopyPlan = { start: boolean; why: Record<string, string | null> };
+
+/**
+ * PRV-R2, R3: one pass serves every project: started when at least one project would be refreshed by it; each project
+ * keeps its own reason not to be (--no-copy, the installed engine not declaring it, the timer held).
+ */
+export const copyPlan = (projects: string[], { noCopy, onlyNew, refusals }: { noCopy: boolean; onlyNew: boolean; refusals: Record<string, string | null> }): CopyPlan => {
+  const steps = projects.map((project) => [project, copyStep({ noCopy, onlyNew, refusal: refusals[project] ?? null })] as const);
+  return { start: steps.some(([, step]) => step.start), why: Object.fromEntries(steps.map(([project, step]) => [project, step.why])) };
+};
+
+/** PRV-R2: a pass that failed leaves every project it would have refreshed not refreshed, with its reason. */
+export const afterPass = (plan: CopyPlan, failure: string | null): Record<string, string | null> =>
+  plan.start && failure ? Object.fromEntries(Object.entries(plan.why).map(([project, why]) => [project, why ?? failure])) : plan.why;

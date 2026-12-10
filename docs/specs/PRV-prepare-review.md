@@ -62,6 +62,7 @@ This spec is a short one of its own rather than new lines in [REV](REV-continuou
 - PRV-D2 (by: agent, 2026-12-10): the work comes back through LOGS-D6's manual trigger, the hourly pass started on demand and waited for; never a copy of its own. Why: one mechanism, two triggers is the user's answer for the logs (LOGS-D6); the same engine, config, lock and rules. Alternative: `ops/hourly.mjs --project <p>` as `factory` through sudo, rejected by LOGS-S3a. ADR: none.
 - PRV-D3 (by: agent, 2026-12-10): no new command: on demand is `nbs review prepare` (REV-S5) with a copy first, `--no-copy` for today's behaviour. Why: the user already knows the command; one name per action. Alternative: `nbs review now`. ADR: none.
 - PRV-D4 (by: agent, 2026-12-10): the timer's `--new` run never starts the pass (it runs right after one, PRM-D7); only a run without `--new` does. Why: the timer fires 20 minutes past the hour, after the hourly pass; a second pass would copy nothing new. ADR: none.
+- PRV-D6 (by: agent, the director, 2026-12-10, PRV-S2; to confirm): the lock is `<state>/meetings/.prepare.lock` (the user's state folder, beside the reports), the pool's one-file lock scheme (`takeLock`: never waits, a dead run's lock replaced). Real runs take it, the timer's `--new` run included; a dry run doesn't, and is never refused: it writes nothing, so it can't make a half report, and says the real run would be refused (exit 75). Why: PRV-R5 guards the reports and `prepared.json`, which only a real run writes; the interface runs a dry run first (UI-S3) and must show why its real run would stop. Alternative: refuse the dry run too (exit 75). ADR: none.
 - PRV-D5 (by: agent, the director, 2026-12-10, PRV-S1; to confirm): PRV-Q3's "its age and why on the first line" is the project's summary line on the terminal (PRV-R6): `<project>: <report>; copy <age>, not refreshed (<why>); <n> ready, <n> not ready, <n> waiting for your answer`; the report file is unchanged. `--no-copy` is a reason like any other ("not refreshed (--no-copy)"), and wins over a refused start; `--no-copy` with `--new` is refused (PRV-D4: that run never copies). Why: the Non-goals keep the report's content as it is; one line holds the age and the reason together. Alternative: a first line in the report file itself ("Copy not refreshed: <why>"), one more line in `reportText`. ADR: none.
 
 ## Rejected alternatives
@@ -87,7 +88,7 @@ S1 is the whole on-demand path for one project, built on the two pieces already 
 ## Contracts
 
 - `nbs review prepare [<project>] [--no-copy] [--dry-run]` (S1, S2): new flag `--no-copy`; a project becomes optional without `--new` (S2); exit status 75 for a refused second run (S2).
-- The lock file of S2, in the user's state folder beside the reports (`<state>/meetings/.prepare.lock`, the path to confirm in the slice).
+- The lock file of S2, in the user's state folder beside the reports: `<state>/meetings/.prepare.lock` (PRV-D6).
 - Unchanged: the report's format and path (PRM-R7), `prepared.json` (PRM-D19), the units `nbs-meeting.{service,timer}`.
 
 ## Test plan

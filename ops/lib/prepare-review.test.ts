@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseCommandLine as parseTyped } from "./nbs-plan.mjs";
-import { copyStep, dryRunCopyLine, prepareExitCode, reportCounts, summaryLine } from "./prepare-review.ts";
+import { PREPARE_BUSY, afterPass, copyPlan, copyStep, dryRunCopyLine, prepareExitCode, preparingMessage, reportCounts, summaryLine } from "./prepare-review.ts";
 
 const NOW = "2026-12-11T10:00:00Z";
 // The parser is JSDoc-typed without its refusal or every flag: read as a plain record here.
@@ -64,4 +64,41 @@ test("PRV-R6, PRV-Q5: exit 0 when every report was written, even from an old cop
   const fromOldCopy = { ok: true, notRefreshed: "the timer is held" };
   assert.equal(prepareExitCode([fromOldCopy]), 0);
   assert.equal(prepareExitCode([{ ok: true }, { ok: false }]), 1);
+});
+
+// ---- PRV-S2: every project, one pass for all; one prepare at a time ----
+
+test("PRV-R3: nbs review prepare takes no project (every declared one), with --no-copy or --dry-run too; nbs review push still needs one", () => {
+  for (const rest of [[], ["--no-copy"], ["--dry-run"]]) {
+    const parsed = parseCommandLine(["review", "prepare", ...rest]);
+    assert.equal(parsed.ok, true, `${rest.join(" ")}: ${parsed.error}`);
+    assert.equal(parsed.target, undefined);
+    assert.equal(parsed.onlyNew, false);
+  }
+  assert.match(parseCommandLine(["review", "push"]).error, /nbs review push expects a project name/);
+});
+
+test("PRV-R2, R3: one pass for every project; a project the installed engine doesn't declare gets its own reason, the others are fresh", () => {
+  const notDeclared = "blog isn't declared in the installed engine's config, so the hourly pass would skip it: run nbs factory update, then again";
+  assert.deepEqual(copyPlan(["shop", "blog"], { noCopy: false, onlyNew: false, refusals: { shop: null, blog: notDeclared } }), { start: true, why: { shop: null, blog: notDeclared } });
+  // Every project refused (the timer held): no pass at all, each with its reason.
+  const held = "the hourly timer is held (nbs-hourly.timer disabled: a migration half done?): the installed engine must not run now";
+  assert.deepEqual(copyPlan(["shop", "blog"], { noCopy: false, onlyNew: false, refusals: { shop: held, blog: held } }), { start: false, why: { shop: held, blog: held } });
+  assert.deepEqual(copyPlan(["shop", "blog"], { noCopy: true, onlyNew: false, refusals: { shop: null, blog: null } }), { start: false, why: { shop: "--no-copy", blog: "--no-copy" } });
+  assert.deepEqual(copyPlan(["shop"], { noCopy: false, onlyNew: true, refusals: { shop: null } }), { start: false, why: { shop: null } });
+  assert.deepEqual(copyPlan([], { noCopy: false, onlyNew: false, refusals: {} }), { start: false, why: {} });
+});
+
+test("PRV-R2: a pass that fails leaves every project it would have refreshed not refreshed, with the pass's reason; a project refused before keeps its own", () => {
+  const plan = { start: true, why: { shop: null, blog: "blog isn't declared" } };
+  assert.deepEqual(afterPass(plan, "sudo -n systemctl start nbs-hourly.service ended with 1"), { shop: "sudo -n systemctl start nbs-hourly.service ended with 1", blog: "blog isn't declared" });
+  assert.deepEqual(afterPass(plan, null), { shop: null, blog: "blog isn't declared" });
+  // No pass started: the reasons stay as they were.
+  assert.deepEqual(afterPass({ start: false, why: { shop: "--no-copy" } }, null), { shop: "--no-copy" });
+});
+
+test("PRV-R5, PRV-Q4: a second prepare is refused at once, exit 75, naming the running one and when it started", () => {
+  assert.equal(PREPARE_BUSY, 75);
+  const message = preparingMessage({ pid: 4242, what: "nbs review prepare", started: "2026-12-11T09:58:00Z" });
+  assert.match(message, /another review is being prepared \(nbs review prepare, PID 4242, since 2026-12-11T09:58:00Z\): run again when it is done/);
 });

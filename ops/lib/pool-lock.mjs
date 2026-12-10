@@ -107,6 +107,9 @@ export const takeLock = (path, what, now, name = path) => {
   }
 };
 
+/** The live run holding the lock file at `path`, or null (none, or stale): a read, for a dry run (PRV-D6). */
+export const lockHeldBy = (path) => lockHolder(readIfThere(path), probe());
+
 /** Releases the lock if this process holds it. */
 export const releasePoolLock = (poolPath) => releaseLock(join(poolPath, POOL_LOCK));
 

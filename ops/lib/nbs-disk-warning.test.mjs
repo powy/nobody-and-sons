@@ -22,6 +22,9 @@ test("HRLY-D12 with REV-S5: nbs review prepare <project> warns, the timer's revi
   assert.equal(warns("review", "prepare", "shop", "--new"), true, "a project named: a hand run");
   assert.equal(warns("review", "prepare", "--new"), false, "the timer's run");
   assert.equal(warns("review", "push", "shop"), false);
+  // PRV-R3 (review of PRV-S2): every project, typed by hand, warns too.
+  assert.equal(warns("review", "prepare"), true);
+  assert.equal(warns("review", "prepare", "--no-copy", "--dry-run"), true);
 });
 
 test("HRLY-D12: the timer's run (prepare --new, no project) and every other command don't", () => {

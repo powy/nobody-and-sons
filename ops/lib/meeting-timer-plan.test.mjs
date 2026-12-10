@@ -21,7 +21,9 @@ test("PRM-R6, PRM-D19: nbs meeting prepare --new, for every project or one; --ne
   const one = parseCommandLine(["meeting", "prepare", "shop", "--new", "--dry-run"]);
   assert.deepEqual([one.target, one.onlyNew, one.dryRun], ["shop", true, true]);
   assert.equal(parseCommandLine(["meeting", "prepare", "shop"]).onlyNew, false);
-  assert.equal(parseCommandLine(["meeting", "prepare"]).ok, false, "without --new, a project is still required");
+  // PRV-R3 (PRV-S2): without --new, no project now means every declared project.
+  assert.equal(parseCommandLine(["meeting", "prepare"]).target, undefined);
+  assert.equal(parseCommandLine(["meeting", "prepare"]).onlyNew, false);
   assert.equal(parseCommandLine(["meeting", "push", "shop", "--new"]).ok, false);
   assert.equal(parseCommandLine(["start", "shop", "--new"]).ok, false);
 });
