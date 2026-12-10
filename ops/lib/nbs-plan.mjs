@@ -261,9 +261,9 @@ export const projectSteps = (project) => ["add-project", "create-vm", "authorize
 
 /**
  * HRLY-D12: whether a run prints the disk warnings: the runs the user starts by hand before work or a review
- * (`start <project>`, `review prepare <project>`, also typed as `meeting`, REV-S5); never the timer's
+ * (`start <project>`, `review prepare [<project>]`, also typed as `meeting`, REV-S5, PRV-R3); never the timer's
  * `prepare --new` with no project.
- * @param {{command: string, action?: string, target?: string}} commandLine a parsed command line (ok)
+ * @param {{command: string, action?: string, target?: string, onlyNew?: boolean}} commandLine a parsed command line (ok)
  */
-export const warnsAboutDisks = ({ command, action, target }) =>
-  command === "start" || (command === "review" && action === "prepare" && Boolean(target));
+export const warnsAboutDisks = ({ command, action, target, onlyNew }) =>
+  command === "start" || (command === "review" && action === "prepare" && (Boolean(target) || !onlyNew));

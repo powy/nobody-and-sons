@@ -140,11 +140,13 @@ const STOP_FAILURE_HINT = "Fix the cause and run nbs stop again: what is done is
  * LOGS-D6: the logs copied now by the hourly pass (one mechanism, two triggers): started, and started again after a
  * pass that was running. The first failure ends it, with its reason; null when every pass ended well.
  */
-const hourlyNowRefusalHere = (project, hostName) => {
+/** LOGS-D6: what the refusal reads: the installed engine's projects and the timer's state, read once per run. */
+const installedEngine = (hostName) => {
   const installed = loadConfig(`${ENGINE_LINK}/config/`, hostName);
   const timer = spawnSync("systemctl", ["is-enabled", HOURLY_TIMER], { encoding: "utf8" });
-  return hourlyNowRefusal(project, { projects: installed.ok ? installed.config.projects.map(({ name }) => name) : null, timerState: timer.stdout ?? "" });
+  return { projects: installed.ok ? installed.config.projects.map(({ name }) => name) : null, timerState: timer.stdout ?? "" };
 };
+const hourlyNowRefusalHere = (project, hostName) => hourlyNowRefusal(project, installedEngine(hostName));
 /** LOGS-D6: the pass started (again after one that was running) and waited for; the first failure's reason, or null. */
 const startHourlyNow = () => {
   const state = spawnSync("systemctl", ["is-active", HOURLY_SERVICE], { encoding: "utf8" });
@@ -393,7 +395,10 @@ const main = async () => {
     return commandLine.sync ? syncWork(loaded.config, found.project.name, dryRun) : prWork(loaded.config, found.project.name, commandLine.branches, dryRun);
   }
   // PRM-D19, PRV-R3: every declared project (the timer's --new run, or a prepare without a project).
-  if (commandLine.command === "review" && commandLine.action === "prepare" && !commandLine.target) return prepareAllWork(loaded.config, dryRun, { onlyNew: commandLine.onlyNew, noCopy: commandLine.noCopy, hostName });
+  if (commandLine.command === "review" && commandLine.action === "prepare" && !commandLine.target) {
+    warnIfAsked(loaded.config, commandLine);
+    return prepareAllWork(loaded.config, dryRun, { onlyNew: commandLine.onlyNew, noCopy: commandLine.noCopy, hostName });
+  }
   if (commandLine.command === "review") {
     const found = declaredProject(loaded.config, commandLine.target);
     if (!found.ok) {
@@ -542,13 +547,26 @@ const meetingNow = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
  */
 const withPrepareLock = (reportsDir, dryRun, work) => {
   const path = join(reportsDir, PREPARE_LOCK);
+  const firstLine = (error) => String(error.message).split("\n")[0];
   if (dryRun) {
-    const holder = lockHeldBy(path);
+    // Review of PRV-S2: a lock that can't be read is said, never a stack trace; the dry run goes on.
+    let holder = null;
+    try {
+      holder = lockHeldBy(path);
+    } catch (error) {
+      say(`the prepare lock ${path} can't be read (${firstLine(error)}): the real run would stop there`);
+    }
     if (holder) say(`${preparingMessage(holder)}: the real run would be refused (exit ${PREPARE_BUSY})`);
     return work();
   }
-  mkdirSync(reportsDir, { recursive: true, mode: 0o700 });
-  const taken = takeLock(path, "nbs review prepare", new Date());
+  let taken;
+  try {
+    mkdirSync(reportsDir, { recursive: true, mode: 0o700 });
+    taken = takeLock(path, "nbs review prepare", new Date());
+  } catch (error) {
+    console.error(`Cannot continue: the prepare lock ${path} can't be taken (${firstLine(error)})`);
+    return 1;
+  }
   if (!taken.ok) {
     console.error(`Cannot continue: ${taken.stuck ? `${taken.stuck} was left by a run that died while replacing a stale lock: remove it once no nbs review prepare runs, then run again` : preparingMessage(taken.holder)}`);
     return taken.stuck ? 1 : PREPARE_BUSY;
@@ -565,14 +583,19 @@ const withPrepareLock = (reportsDir, dryRun, work) => {
  * unless --no-copy or the timer's --new run (PRV-D4); a project the pass can't refresh, or a pass that failed: its
  * report from the last copy, said why (PRV-Q3). Each project in turn, one failing never stopping the others (PRM-D19).
  */
-const prepareWork = (config, projects, { dryRun, now, reportsDir, onlyNew, noCopy, hostName }) => {
+const prepareWork = (config, projects, { dryRun, now, reportsDir, onlyNew, noCopy, hostName, named }) => {
   // Review of PRV-S1: the report needs the split layout (PRM-D12); refused before the pass, so no password is asked for nothing.
   if (!usesWorkspaces(config)) {
     console.error("Cannot continue: nbs review prepare needs the split layout (ADR-0015, PRM-D12)");
     return 1;
   }
+  if (projects.length === 0) {
+    say("no project is declared in the host file: nothing to prepare");
+    return 0;
+  }
   return withPrepareLock(reportsDir, dryRun, () => {
-    const refusals = Object.fromEntries(projects.map((project) => [project, onlyNew || noCopy ? null : hourlyNowRefusalHere(project, hostName)]));
+    const engine = onlyNew || noCopy ? null : installedEngine(hostName);
+    const refusals = Object.fromEntries(projects.map((project) => [project, engine ? hourlyNowRefusal(project, engine) : null]));
     const plan = copyPlan(projects, { noCopy, onlyNew, refusals });
     const interactive = Boolean(process.stdin.isTTY);
     let why = plan.why;
@@ -591,9 +614,11 @@ const prepareWork = (config, projects, { dryRun, now, reportsDir, onlyNew, noCop
       try {
         result = prepareMeeting(config, project, { dryRun, now, reportsDir, say, onlyNew });
       } catch (error) {
-        result = { ok: false, error: error.message.split("\n")[0] };
+        // PRM-D19: a project that throws is one failure, its whole message on one line.
+        result = { ok: false, error: String(error.message).replace(/\s*\n\s*/g, " ") };
       }
-      if (!result.ok) console.error(projects.length > 1 ? `${project}: ${result.error}` : `Cannot continue: ${result.error}`);
+      // A project named on the command line stops the run; without one, each failure names its project (PRM-D19).
+      if (!result.ok) console.error(named ? `Cannot continue: ${result.error}` : `${project}: ${result.error}`);
       else if (result.report) say(summaryLine({ project, report: result.report, copyAt: result.copyAt ?? null, now, counts: result.counts, notRefreshed: onlyNew ? null : why[project] }));
       return result;
     });
@@ -606,7 +631,7 @@ const meetingWork = (config, project, action, dryRun, { onlyNew = false, noCopy 
   const reportsDir = meetingReportsDir(config);
   const now = meetingNow();
   say(`nbs review ${action} ${project}${onlyNew ? " --new" : ""}${noCopy ? " --no-copy" : ""}${dryRun ? " (dry run: nothing is changed)" : ""}`);
-  if (action === "prepare") return prepareWork(config, [project], { dryRun, now, reportsDir, onlyNew, noCopy, hostName });
+  if (action === "prepare") return prepareWork(config, [project], { dryRun, now, reportsDir, onlyNew, noCopy, hostName, named: true });
   const factoryUid = readAccounts().uid(FACTORY);
   if (factoryUid === undefined && !dryRun) {
     console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
@@ -622,7 +647,7 @@ const meetingWork = (config, project, action, dryRun, { onlyNew = false, noCopy 
 const prepareAllWork = (config, dryRun, { onlyNew = false, noCopy = false, hostName }) => {
   if (meetingStateRefusal(config, dryRun)) return 1;
   say(`nbs review prepare${onlyNew ? " --new" : ""}${noCopy ? " --no-copy" : ""}${dryRun ? " (dry run: nothing is changed)" : ""}`);
-  return prepareWork(config, meetingProjects(config, undefined), { dryRun, now: meetingNow(), reportsDir: meetingReportsDir(config), onlyNew, noCopy, hostName });
+  return prepareWork(config, meetingProjects(config, undefined), { dryRun, now: meetingNow(), reportsDir: meetingReportsDir(config), onlyNew, noCopy, hostName, named: false });
 };
 
 /**
