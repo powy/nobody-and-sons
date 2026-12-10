@@ -1,7 +1,7 @@
 // LOGS-S2: the file I/O of the promotion (spec docs/specs/LOGS-log-retrieval.md, LOGS-R1 to R8, R13, LOGS-D5): the
 // destination's lock, the pass's staging folder, and the walk that promotes staged entries into the destination. Not
 // called yet: LOGS-S3 switches the hourly pass to it. The decisions are log-promote.ts's.
-import { chmodSync, closeSync, constants, fstatSync, fsyncSync, futimesSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmdirSync, unlinkSync } from "node:fs";
+import { chmodSync, closeSync, constants, fstatSync, fsyncSync, futimesSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmdirSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { addCounts, emptyCounts, needsPrefixCheck, promotionOf, stagingOrder } from "./log-promote.ts";
 import type { Counts, Entry } from "./log-promote.ts";
@@ -141,6 +141,9 @@ const removeEmptyUpTo = (folder: string, stop: string): void => {
   }
   removeEmptyUpTo(dirname(folder), stop);
 };
+
+/** LOGS-D5: how appended bytes are written (`writeSync`'s shape); tests pass one that fails or writes other bytes. */
+export type AppendWrite = (fd: number, bytes: Buffer, offset: number, length: number) => number;
 
 /** Where the reasons go (LOGS-R5: an entry left staged is named with why; recovery says what it did). One line each. */
 export type Say = (line: string) => void;
@@ -327,7 +330,7 @@ const recoverFolder = (dest: string, replaced: string, relative: string, say: Sa
  * after; nothing staged or set aside is removed before that. A set-aside copy is never renamed over (a kept one blocks
  * the next replacement of the same path: both stay, named).
  */
-export const promoteAll = (dest: string, historyDir: string, say: Say = () => {}): Counts => {
+export const promoteAll = (dest: string, historyDir: string, say: Say = () => {}, append: AppendWrite = writeSync): Counts => {
   const { incoming, replaced } = incomingPaths(dest);
   const incomingEntry = observe(incoming);
   if (incomingEntry.kind === "absent") return emptyCounts();
