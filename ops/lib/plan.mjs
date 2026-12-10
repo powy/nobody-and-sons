@@ -4,6 +4,8 @@
 // - actions: what the shell applies, in order; each has a `type` and its parameters (see describeAction);
 // - notes: what the user should know or do by hand.
 
+import { FACTORY } from "./layout.mjs";
+
 /** SELinux's file-context rule for a folder and all below it: the path's regex characters escaped (WS-S4 review). */
 export const fcontextSpec = (path) => `${path.replace(/[.\\+*?^$()[\]{}|]/g, "\\$&")}(/.*)?`;
 
@@ -43,6 +45,18 @@ export const planPath = (desired, observed) => {
   const differs = observed.owner !== desired.owner || observed.group !== desired.group || observed.mode !== desired.mode;
   if (!differs) return emptyPlan();
   return { ...emptyPlan(), actions: [{ type: "fixOwnerMode", path: desired.path, kind: desired.kind, owner: desired.owner, group: desired.group, mode: desired.mode, from: ownership(observed) }] };
+};
+
+/**
+ * LAY-R3 (review of LAY-S2): a folder of factory's own tree, made and chmod-ed by factory (root never acts inside
+ * it): made when missing; not a folder (a link counts), or not factory:factory, it stops: never taken over.
+ */
+export const planFactoryDir = (path, observed, mode) => {
+  if (observed.unreadable) return { ...emptyPlan(), notes: [`${path}: cannot be checked without root`] };
+  if (!observed.exists) return { ...emptyPlan(), actions: [{ type: "makeDirAsFactory", path, mode }] };
+  if (observed.kind !== "dir") return { ...emptyPlan(), stops: [`${path} exists but is not a folder${observed.kind === "symlink" ? " (a link, never followed)" : ""}: fix it by hand`] };
+  if (observed.owner !== FACTORY || observed.group !== FACTORY) return { ...emptyPlan(), stops: [`${path} belongs to ${observed.owner}:${observed.group}, not ${FACTORY}:${FACTORY}: fix it by hand (never taken over)`] };
+  return observed.mode === mode ? emptyPlan() : { ...emptyPlan(), actions: [{ type: "chmodAsFactory", path, mode, from: observed.mode }] };
 };
 
 /**

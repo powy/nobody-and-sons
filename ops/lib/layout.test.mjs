@@ -85,6 +85,7 @@ test("LAY-R2: with layout split, a project's paths: its workspace under projects
   assert.deepEqual(workspacePaths(moved, "shop"), {
     workspace: "/srv/nobody-and-sons/projects/shop-ws",
     worktrees: "/srv/nobody-and-sons/projects/shop-ws/worktrees",
+    exchange: "/srv/nobody-and-sons/exchange/shop",
     mailbox: "/srv/nobody-and-sons/exchange/shop/mailbox.git",
     logs: "/srv/nobody-and-sons/exchange/shop/logs",
     state: "/srv/nobody-and-sons/exchange/shop/logs/state",
@@ -112,17 +113,17 @@ test("LAY-R1: the split layout's default root", () => {
   assert.equal(SPLIT_ROOT_DEFAULT, "/srv/nobody-and-sons");
 });
 
-test("LAY-R7 (review of LAY-S1): with layout split, the scripts whose split side comes later stop before acting: install-host and add-project until LAY-S2, the WS migration's until LAY-S5", () => {
+test("LAY-R7 (LAY-S2): with layout split, install-host and add-project act (LAY-S2 built); the WS migration's scripts still stop until LAY-S5", () => {
   const split = { root: "/home/me/work", libvirtPool: "nbs", layout: "split" };
-  for (const script of ["install-host", "add-project"]) assert.match(splitNotBuilt(split, script), /LAY-S2/, script);
+  for (const script of ["install-host", "add-project"]) assert.equal(splitNotBuilt(split, script), null, script);
   for (const script of ["migrate-workspaces", "move-workspace", "rewrite-gate-keys"]) assert.match(splitNotBuilt(split, script), /LAY-S5/, script);
   for (const script of ["install-host", "add-project", "migrate-workspaces", "move-workspace", "rewrite-gate-keys"]) assert.equal(splitNotBuilt(config, script), null, `${script}: the old layout, as before`);
   assert.equal(splitNotBuilt(split, "hourly"), null);
-  assert.match(splitNotBuilt(split, "install-host"), /remove layout/, "says how to go back");
+  assert.match(splitNotBuilt(split, "move-workspace"), /remove layout/, "says how to go back");
 });
 
 test("LAY-R7 (re-review of LAY-S1): each script that waits for a later slice asks splitNotBuilt before acting", () => {
-  for (const script of ["install-host", "add-project", "migrate-workspaces", "move-workspace", "rewrite-gate-keys"]) {
+  for (const script of ["migrate-workspaces", "move-workspace", "rewrite-gate-keys"]) {
     const source = readFileSync(fileURLToPath(new URL(`../${script}.mjs`, import.meta.url)), "utf8");
     assert.ok(source.includes(`splitNotBuilt(loaded.config, "${script}")`), script);
   }

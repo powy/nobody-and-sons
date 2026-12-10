@@ -108,15 +108,15 @@ test("ADR-0015: a wrapper's arguments: this host, then one declared project of t
   for (const [args, conf] of refused) assert.equal(parseWrapperArgs(args, conf).ok, false, JSON.stringify(args));
 });
 
-test("ADR-0015, PRM-S0: add-project makes the two drops: factory's (factory, 750) and the user's (the user's, group factory, 750)", () => {
+test("ADR-0015, PRM-S0: add-project makes the two drops: factory's (made by factory, 2750: review of LAY-S2) and the user's (the user's, group factory, 2750)", () => {
   const paths = workspacePaths(config, "shop");
   const facts = { owner: { owner: "me", group: "me" }, paths: {} };
   const plan = planDrops(config, paths, facts);
   assert.deepEqual(plan.actions, [
-    { type: "createDir", path: paths.factoryDrop, kind: "dir", owner: FACTORY, group: FACTORY, mode: 0o750 },
+    { type: "makeDirAsFactory", path: paths.factoryDrop, mode: 0o2750 },
     { type: "createDir", path: paths.userDrop, kind: "dir", owner: "me", group: FACTORY, mode: 0o2750 },
   ]);
-  const done = { owner: facts.owner, paths: { [paths.factoryDrop]: { exists: true, kind: "dir", owner: FACTORY, group: FACTORY, mode: 0o750 }, [paths.userDrop]: { exists: true, kind: "dir", owner: "me", group: FACTORY, mode: 0o2750 } } };
+  const done = { owner: facts.owner, paths: { [paths.factoryDrop]: { exists: true, kind: "dir", owner: FACTORY, group: FACTORY, mode: 0o2750 }, [paths.userDrop]: { exists: true, kind: "dir", owner: "me", group: FACTORY, mode: 0o2750 } } };
   assert.deepEqual(planDrops(config, paths, done).actions, []);
   assert.deepEqual(planDrops(oldLayout, workspacePaths(oldLayout, "shop"), facts), { stops: [], actions: [], notes: [] });
 });

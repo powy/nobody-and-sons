@@ -254,7 +254,7 @@ test("HOST-R14: virsh without libvirt's daemon yet: the daemon's package is inst
 test("WS-D13, WS-S4: with layout split and no pool yet, install-host makes the instance's pool nbs in its vms/ (root:libvirt 2775)", () => {
   const moved = { ...config, libvirtPool: "nbs", root: "/home/me/work", layout: "split" };
   const missing = { ...installed().libvirtPool, pool: { exists: false }, folder: { exists: false }, instance: { exists: true }, chain: trustedChain(), instanceRecord: null };
-  const plan = planInstallHost(moved, { ...installed(), libvirtPool: missing });
+  const plan = planInstallHost(moved, { ...splitFacts(installed()), libvirtPool: missing });
   assert.deepEqual(plan.stops, []);
   const images = "/home/me/work/vms";
   assert.deepEqual(plan.actions.filter((action) => action.path === images || /Pool$/.test(action.type)), [
@@ -268,13 +268,12 @@ test("WS-D13, WS-S4: with layout split and no pool yet, install-host makes the i
   assert.ok(types(planInstallHost({ ...config, libvirtPool: "nbs" }, { ...installed(), libvirtPool: missing })).includes("definePool"), "without the setting, as before");
 });
 
-test("WS-R5, LAY-R2: with layout split, install-host makes the factory's state folder in exchange/ (factory, 750) and its index, never the root itself nor the old layout's archive/ or index/", () => {
+test("WS-R5, LAY-R2: with layout split, install-host makes the factory's state folder in exchange/ and its index (as factory, 2750: review of LAY-S2), never the root itself nor the old layout's archive/ or index/", () => {
   const moved = { ...config, root: "/home/me/work", layout: "split" };
-  const plan = planInstallHost(moved, fresh());
-  const made = plan.actions.filter((action) => action.type === "createDir").map((action) => [action.path, action.owner, action.group, action.mode]);
-  assert.deepEqual(made.filter(([path]) => path.startsWith("/home/me/work/exchange/state")), [
-    ["/home/me/work/exchange/state", "factory", "factory", 0o750],
-    ["/home/me/work/exchange/state/index", "factory", "factory", 0o750],
+  const plan = planInstallHost(moved, splitFacts());
+  assert.deepEqual(plan.actions.filter((action) => action.path?.startsWith?.("/home/me/work/exchange/state")), [
+    { type: "makeDirAsFactory", path: "/home/me/work/exchange/state", mode: 0o2750 },
+    { type: "makeDirAsFactory", path: "/home/me/work/exchange/state/index", mode: 0o2750 },
   ]);
   const touched = plan.actions.map((action) => action.path).filter((path) => typeof path === "string");
   assert.equal(touched.includes("/home/me/work"), false, "never the root itself (the user's, LAY-R4)");
@@ -289,9 +288,11 @@ test("WS-R5, LAY-R2: with layout split, install-host makes the factory's state f
 
 test("WS-R5, WS-S3b: with the setting, a second run finds the state folders and plans nothing for them", () => {
   const moved = { ...config, root: "/home/me/work", layout: "split" };
-  const state = { exists: true, kind: "dir", owner: "factory", group: "factory", mode: 0o750 };
-  const facts = installed();
-  const paths = { ...facts.paths, "/home/me/work/exchange/state": state, "/home/me/work/exchange/state/index": state };
+  const state = { exists: true, kind: "dir", owner: "factory", group: "factory", mode: 0o2750 };
+  // LAY-S2: the root's own folders as install-host made them.
+  const facts = splitFacts(installed());
+  const made = { "/home/me/work/projects": dirOf("me", "me", 0o755), "/home/me/work/nbs-instance": dirOf("me", "me", 0o755), "/home/me/work/exchange": dirOf("factory", "factory", 0o2750) };
+  const paths = { ...facts.paths, ...made, "/home/me/work/exchange/state": state, "/home/me/work/exchange/state/index": state };
   for (const path of Object.keys(paths)) if (path.startsWith(config.root)) delete paths[path];
   const plan = planInstallHost(moved, { ...facts, paths });
   assert.deepEqual(plan.stops, []);
@@ -316,13 +317,13 @@ const trustedChain = () => ({
   "/home/me/work": dirOf("me", "me", 0o755),
   "/home/me/work/nbs-instance": dirOf("me", "me", 0o755),
 });
-const poolFacts = (extra) => ({ ...installed(), libvirtPool: { ...installed().libvirtPool, pool: { exists: false }, folder: { exists: false }, instance: { exists: true }, chain: trustedChain(), instanceRecord: null, ...extra } });
+const poolFacts = (extra) => ({ ...splitFacts(installed()), libvirtPool: { ...installed().libvirtPool, pool: { exists: false }, folder: { exists: false }, instance: { exists: true }, chain: trustedChain(), instanceRecord: null, ...extra } });
 
-test("WS-R4, LAY-R4: a missing factory root (the user's, never made by install-host) leaves the pool for the next run, with a note", () => {
-  const plan = planInstallHost(movedPool, poolFacts({ instance: { exists: false } }));
-  assert.deepEqual(plan.stops, []);
-  assert.equal(plan.actions.some((action) => /Pool$/.test(action.type) || action.path === instanceImages), false);
-  assert.match(plan.notes.join("\n"), /factory root \/home\/me\/work.*\(yours, 755\).*install-host again/);
+test("WS-R4, LAY-R4 (LAY-S2): a missing factory root (the user's, never made by install-host) stops, with the mkdir and chown to run", () => {
+  const facts = poolFacts({ instance: { exists: false } });
+  const { "/home/me/work": _, ...paths } = facts.paths;
+  const plan = planInstallHost(movedPool, { ...facts, paths });
+  assert.ok(plan.stops.some((stop) => stop.includes("/home/me/work") && /mkdir/.test(stop)));
 });
 
 test("WS-R4, WS-S4: an existing pool nbs in images/ plans nothing and no note; one elsewhere is kept and named against images/", () => {
@@ -707,4 +708,147 @@ test("LNX-S6 review: authorized_keys not ssh_home_t (a chcon without -R) is labe
 test("LNX-S6 review: on rpm-ostree, semanage's package joins the missing commands' line (one reboot)", () => {
   const plan = planInstallHost(config, fedoraHost({ packageManager: "rpm-ostree", commands: { ...allCommands, xorriso: null }, factorySsh: sshLabel({ semanage: false }) }));
   assert.match(plan.stops.join("\n"), /sudo rpm-ostree install xorriso policycoreutils-python-utils`/);
+});
+
+// ---- LAY-S2: install-host makes the split root's folders (LAY-R3, R4). ----
+const splitRoot = "/home/me/work";
+const split = { ...config, root: splitRoot, layout: "split" };
+/** A host where install-host runs from user me's sudo, the factory root made by me (its chain as a well-kept host has it). */
+const splitFacts = (base = fresh()) => ({
+  ...base,
+  invokingUser: "me",
+  passwd: [...base.passwd, { name: "me", uid: 1000, gid: 1000, home: "/home/me", shell: "/bin/bash" }],
+  // PRN-R12's group as install-host left it, for this user.
+  groups: base.groups.map((group) => (group.name === "factory" ? { ...group, members: [...group.members, "me"] } : group)),
+  paths: {
+    ...base.paths,
+    "/": dirOf("root", "root", 0o755),
+    "/home": dirOf("root", "root", 0o755),
+    "/home/me": dirOf("me", "me", 0o751),
+    [splitRoot]: dirOf("me", "me", 0o755),
+  },
+});
+const SPLIT_MADE = [
+  [`${splitRoot}/projects`, "me", "me", 0o755],
+  [`${splitRoot}/nbs-instance`, "me", "me", 0o755],
+  [`${splitRoot}/exchange`, "factory", "factory", 0o2750],
+  [`${splitRoot}/exchange/state`, "factory", "factory", 0o2750],
+  [`${splitRoot}/exchange/state/index`, "factory", "factory", 0o2750],
+];
+
+test("LAY-R2, R3, R4: with layout split, install-host makes projects/ and nbs-instance/ (the user's, 755), then exchange/ (factory, 2750) before its state/ and index/; never the root itself", () => {
+  const plan = planInstallHost(split, splitFacts());
+  assert.deepEqual(plan.stops, []);
+  // Root makes the three folders in the user's root; factory, its own state/ and index/ in exchange/ (review: root makes
+  // nothing below exchange/).
+  const made = plan.actions.filter((action) => ["createDir", "makeDirAsFactory"].includes(action.type) && action.path.startsWith(`${splitRoot}/`) && !action.path.startsWith(`${splitRoot}/vms`));
+  assert.deepEqual(made.map((action) => [action.type, action.path, action.owner, action.group, action.mode]), [
+    ["createDir", ...SPLIT_MADE[0]],
+    ["createDir", ...SPLIT_MADE[1]],
+    ["createDir", ...SPLIT_MADE[2]],
+    ["makeDirAsFactory", SPLIT_MADE[3][0], undefined, undefined, 0o2750],
+    ["makeDirAsFactory", SPLIT_MADE[4][0], undefined, undefined, 0o2750],
+  ]);
+  // Arbiter 5: the dry run's line names the owner and the mode.
+  const line = describeAction(plan.actions.find((action) => action.path === `${splitRoot}/projects`));
+  assert.match(line, /me/);
+  assert.match(line, /755/);
+  assert.equal(plan.actions.some((action) => action.path === splitRoot), false, "the root is the user's (LAY-R4)");
+  const exchangeAt = plan.actions.findIndex((action) => action.path === `${splitRoot}/exchange`);
+  const accountAt = plan.actions.findIndex((action) => action.type === "createAccount");
+  assert.ok(accountAt >= 0);
+  assert.ok(exchangeAt > accountAt, "exchange/ after the factory account exists");
+});
+
+test("LAY-R4: with layout split, a missing factory root stops install-host, with the mkdir and chown to run", () => {
+  const facts = splitFacts();
+  const { [splitRoot]: _, ...paths } = facts.paths;
+  const plan = planInstallHost(split, { ...facts, paths });
+  const stop = plan.stops.find((line) => line.includes(splitRoot)) ?? "";
+  assert.match(stop, /mkdir/);
+  assert.match(stop, /chown me/);
+});
+
+test("LAY-R3, R4: a factory root that isn't the invoking user's (root's, factory's, a link), or a run without a user behind sudo, stops before any change", () => {
+  const cases = [
+    [{ [splitRoot]: dirOf("root", "root", 0o755) }, {}, /belongs to/],
+    [{ [splitRoot]: dirOf("factory", "factory", 0o755) }, {}, /belongs to/],
+    [{ [splitRoot]: { exists: true, kind: "symlink", owner: "me", group: "me", mode: 0o777 } }, {}, /link/],
+    [{}, { invokingUser: null }, /your own account/],
+    // Review: sudo from root's own shell (SUDO_USER=root) is no user either.
+    [{}, { invokingUser: "root" }, /your own account/],
+    // Arbiter 1: the root itself writable by group factory or by others (WS-R6).
+    [{ [splitRoot]: dirOf("me", "factory", 0o775) }, {}, /WS-R6/],
+    [{ [splitRoot]: dirOf("me", "me", 0o757) }, {}, /WS-R6/],
+  ];
+  for (const [paths, extra, why] of cases) {
+    const facts = splitFacts();
+    const plan = planInstallHost(split, { ...facts, ...extra, paths: { ...facts.paths, ...paths } });
+    const stop = plan.stops.find((line) => line.includes(splitRoot)) ?? "";
+    assert.match(stop, why, JSON.stringify([paths, extra]));
+  }
+});
+
+test("LAY-R3 (WS-R6): an untrusted chain above the factory root, or a projects/, nbs-instance/ or exchange/ that can't be trusted, stops naming the folder", () => {
+  const cases = [
+    ["/home/me", dirOf("me", "factory", 0o770), /WS-R6/],
+    ["/home", dirOf("root", "root", 0o777), /WS-R6/],
+    [`${splitRoot}/projects`, dirOf("factory", "factory", 0o755), /WS-R6/],
+    [`${splitRoot}/nbs-instance`, { exists: true, kind: "symlink", owner: "me", group: "me", mode: 0o777 }, /link/],
+    [`${splitRoot}/exchange`, { exists: true, kind: "symlink", owner: "factory", group: "factory", mode: 0o777 }, /link/],
+    [`${splitRoot}/exchange`, dirOf("me", "me", 0o755), /belongs to/],
+    // Arbiter 2: projects/ and nbs-instance/ writable by group factory or by others stop (never fixed silently).
+    [`${splitRoot}/projects`, dirOf("me", "factory", 0o775), /WS-R6/],
+    [`${splitRoot}/nbs-instance`, dirOf("me", "me", 0o757), /WS-R6/],
+    // Review C2: owned by another account than the root's: a stop, never a chown.
+    [`${splitRoot}/projects`, dirOf("other", "other", 0o755), /belongs to/],
+    [`${splitRoot}/nbs-instance`, dirOf("other", "other", 0o755), /belongs to/],
+  ];
+  for (const [path, observed, why] of cases) {
+    const facts = splitFacts();
+    const plan = planInstallHost(split, { ...facts, paths: { ...facts.paths, [path]: observed } });
+    const stop = plan.stops.find((line) => line.includes(path)) ?? "";
+    assert.match(stop, why, path);
+  }
+});
+
+test("LAY-R3: factory must pass through the root to exchange/: a root others can't pass stops, with the chmod", () => {
+  const facts = splitFacts();
+  const plan = planInstallHost(split, { ...facts, paths: { ...facts.paths, [splitRoot]: dirOf("me", "me", 0o750) } });
+  assert.ok(plan.stops.some((line) => line.includes(splitRoot) && line.includes("chmod o+x")));
+});
+
+test("LAY-R4, HOST-R6: a second run with layout split plans nothing for the root's folders", () => {
+  const facts = splitFacts(installed());
+  const paths = { ...facts.paths, ...Object.fromEntries(SPLIT_MADE.map(([path, owner, group, mode]) => [path, dirOf(owner, group, mode)])) };
+  for (const path of Object.keys(paths)) if (path.startsWith(config.root)) delete paths[path];
+  const plan = planInstallHost(split, { ...facts, paths });
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(plan.actions, []);
+});
+
+test("LAY-R4 (review of LAY-S2): a missing factory root stops with nothing else planned in it and no pool note", () => {
+  const facts = poolFacts({ instance: { exists: false } });
+  const { [splitRoot]: _, ...paths } = facts.paths;
+  const plan = planInstallHost(movedPool, { ...facts, paths });
+  assert.equal(plan.actions.some((action) => typeof action.path === "string" && action.path.startsWith(splitRoot)), false);
+  assert.doesNotMatch(plan.notes.join("\n"), /install-host again/);
+  assert.doesNotMatch(plan.actions.map(describeAction).join("\n"), /null/);
+});
+
+test("LAY-R3 (arbiter 4): exchange/ factory's at another mode is set back to 2750 (root, in the user's root)", () => {
+  const facts = splitFacts();
+  const plan = planInstallHost(split, { ...facts, paths: { ...facts.paths, [`${splitRoot}/exchange`]: dirOf("factory", "factory", 0o777) } });
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(plan.actions.filter((action) => action.path === `${splitRoot}/exchange`).map((action) => [action.type, action.mode]), [["fixOwnerMode", 0o2750]]);
+});
+
+test("LAY-R3 (review of LAY-S2): exchange/state/ or its index not factory's stops; at another mode, factory sets it back", () => {
+  const state = `${splitRoot}/exchange/state`;
+  const base = splitFacts();
+  const withExchange = { ...base.paths, [`${splitRoot}/exchange`]: dirOf("factory", "factory", 0o2750) };
+  const foreign = planInstallHost(split, { ...base, paths: { ...withExchange, [state]: dirOf("me", "me", 0o755) } });
+  assert.ok(foreign.stops.some((line) => line.includes(state)));
+  const loose = planInstallHost(split, { ...base, paths: { ...withExchange, [state]: dirOf("factory", "factory", 0o777) } });
+  assert.deepEqual(loose.actions.filter((action) => action.path === state), [{ type: "chmodAsFactory", path: state, mode: 0o2750, from: 0o777 }]);
 });

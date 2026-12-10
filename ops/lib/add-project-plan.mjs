@@ -1,8 +1,8 @@
 // Pure core of ops/add-project.mjs: from the config and the observed state, the plan that adds one
 // project to this host (HOST-R7, R8, R11; ADR-0015, PRM-D18: no remote, no token). The shell observes and applies.
 import { hookFileContent } from "../hooks/hook-file.mjs";
-import { FACTORY, NODE_BIN, TOKENS_DIR, checkoutPath, factoryPaths, instanceFolder, projectPaths, usesWorkspaces, workspacePaths } from "./layout.mjs";
-import { combinePlans, emptyPlan, planPath } from "./plan.mjs";
+import { FACTORY, NODE_BIN, TOKENS_DIR, checkoutPath, factoryPaths, instanceFolder, projectPaths, splitFolders, usesWorkspaces, workspacePaths } from "./layout.mjs";
+import { combinePlans, emptyPlan, planFactoryDir, planPath } from "./plan.mjs";
 import { checkInstanceRecord, checkTraversable, checkTrustedFolder, parentsOf } from "./workspace-check.mjs";
 
 /**
@@ -64,11 +64,10 @@ const planHook = (hook, facts) => {
   return planPath(hook, facts.paths[hook.path] ?? { exists: false });
 };
 
-// WS-S2b: in a workspace (the user's), factory can't create the mailbox: root makes the empty folder first.
-const planNewBareRepo = (repo, hooks, hook, project, rootMakesFolder) => ({
+// The mailbox is made by factory (git init), in its own folder in both layouts.
+const planNewBareRepo = (repo, hooks, hook, project) => ({
   ...emptyPlan(),
   actions: [
-    ...(rootMakesFolder ? [{ type: "createDir", ...repoDesired(repo) }] : []),
     { type: "initBareRepo", path: repo, owner: FACTORY },
     ...planGitConfig(repo, new Map(), project),
     { type: "fixOwnerMode", path: hooks.path, kind: hooks.kind, owner: hooks.owner, group: hooks.group, mode: hooks.mode, from: `${FACTORY}:${FACTORY} (as created by git init)` },
@@ -76,13 +75,13 @@ const planNewBareRepo = (repo, hooks, hook, project, rootMakesFolder) => ({
   ],
 });
 
-const planBareRepo = (project, bareRepo, facts, rootMakesFolder = false) => {
+const planBareRepo = (project, bareRepo, facts) => {
   const hooks = hooksDesired(bareRepo);
   const hook = hookDesired(bareRepo, facts.hookSource);
   const observed = facts.paths[bareRepo] ?? { exists: false };
-  if (!observed.exists && !observed.unreadable) return planNewBareRepo(bareRepo, hooks, hook, project, rootMakesFolder);
+  if (!observed.exists && !observed.unreadable) return planNewBareRepo(bareRepo, hooks, hook, project);
   if (observed.unreadable) return { ...emptyPlan(), notes: [`${bareRepo}: cannot be checked without root`] };
-  if (observed.kind !== "dir" || !facts.paths[`${bareRepo}/config`]?.exists) return { ...emptyPlan(), stops: [`${bareRepo} exists but is not a bare Git repo${rootMakesFolder ? " (an empty folder left by an interrupted run: remove it, then run again)" : ""}`] };
+  if (observed.kind !== "dir" || !facts.paths[`${bareRepo}/config`]?.exists) return { ...emptyPlan(), stops: [`${bareRepo} exists but is not a bare Git repo (a folder left by an interrupted git init? remove it, then run again)`] };
   const gitConfig = facts.gitConfig
     ? { ...emptyPlan(), actions: planGitConfig(bareRepo, facts.gitConfig, project) }
     : { ...emptyPlan(), notes: [`${bareRepo}/config: cannot be checked without root`] };
@@ -134,7 +133,7 @@ export const planWorkspace = (config, paths, facts) => {
 export const workspaceFolders = (config, projectName) => {
   if (!usesWorkspaces(config)) return [];
   const paths = workspacePaths(config, projectName);
-  return [...parentsOf(paths.workspace), ...parentsOf(instanceFolder(config)), paths.worktrees, paths.logs, paths.userDrop, paths.factoryDrop];
+  return [...parentsOf(paths.workspace), ...parentsOf(instanceFolder(config)), splitFolders(config.root).exchange, paths.exchange, paths.worktrees, paths.logs, paths.userDrop, paths.factoryDrop];
 };
 
 /**
@@ -145,12 +144,36 @@ export const workspaceFolders = (config, projectName) => {
 export const planDrops = (config, paths, facts) => {
   if (!usesWorkspaces(config) || !facts.owner?.owner) return emptyPlan();
   return combinePlans(
-    planPath({ path: paths.factoryDrop, kind: "dir", owner: FACTORY, group: FACTORY, mode: 0o750 }, facts.paths[paths.factoryDrop] ?? { exists: false }),
+    // Review of LAY-S2: factory's drop, made by factory in its exchange/<project>/ (2750, its setgid); root makes only the user's.
+    planFactoryDir(paths.factoryDrop, facts.paths[paths.factoryDrop] ?? { exists: false }, 0o2750),
     planPath({ path: paths.userDrop, kind: "dir", owner: facts.owner.owner, group: FACTORY, mode: 0o2750 }, facts.paths[paths.userDrop] ?? { exists: false }),
   );
 };
 
-// WS-R6: before any change as root, the workspace's chain and the instance folder's are checked.
+/**
+ * LAY-R3, R4 (LAY-S2): exchange/ (made by install-host) and exchange/<project>/, when there: factory's folders, never
+ * a link; root acts in them only then.
+ */
+const factoryFolderStops = (path, observed, missing) => {
+  if (!observed?.exists && !observed?.unreadable) return missing === null ? [] : [missing];
+  if (observed.unreadable) return [`${path} cannot be checked (run with sudo)`];
+  if (observed.kind === "symlink") return [`${path} is a link (never followed): fix it by hand`];
+  if (observed.kind !== "dir") return [`${path} is not a folder: fix it by hand`];
+  if (observed.owner !== FACTORY) return [`${path} belongs to ${observed.owner}, not to ${FACTORY}: fix it by hand`];
+  // Review R3: only factory's group reads it, nobody else writes it.
+  if (observed.group !== FACTORY) return [`${path} has group ${observed.group}, not ${FACTORY}: fix it by hand`];
+  return observed.mode & 0o002 ? [`${path} is writable by others: fix it by hand (chmod 2750)`] : [];
+};
+
+const exchangeStops = (config, paths, facts) => {
+  const exchange = splitFolders(config.root).exchange;
+  return [
+    ...factoryFolderStops(exchange, facts.paths[exchange], `${exchange} doesn't exist: run install-host first (it makes the split layout's folders)`),
+    ...factoryFolderStops(paths.exchange, facts.paths[paths.exchange], null),
+  ];
+};
+
+// WS-R6: before any change as root, the workspace's chain and the instance folder's are checked (also move-workspace's).
 export const trustStops = (config, paths, facts) => [
   ...checkTrustedFolder(paths.workspace, facts.paths),
   ...checkTraversable(config.root, facts.paths), // the workspace itself is set to 755 below
@@ -179,15 +202,20 @@ export const planAddProject = (config, project, facts) => {
     return combinePlans(planBareRepo(project, paths.bareRepo, facts), planArchive(paths, facts), { ...emptyPlan(), notes: credentialNotes(config, project, paths.bareRepo, facts) });
   }
   const paths = workspacePaths(config, project.name);
-  const stops = trustStops(config, paths, facts);
+  // LAY-S2: add-project's own, exchange/ and exchange/<project>/ (move-workspace's turn comes with LAY-S5).
+  const stops = [...exchangeStops(config, paths, facts), ...trustStops(config, paths, facts)];
   if (stops.length) return { ...emptyPlan(), stops };
   const workspace = planWorkspace(config, paths, facts);
   if (workspace.stops.length) return workspace;
   return combinePlans(
     workspace,
+    // LAY-R2, R4: exchange/<project>/, factory's (2750, made by factory: review of LAY-S2); the drops and the mailbox in it.
+    planFactoryDir(paths.exchange, facts.paths[paths.exchange] ?? { exists: false }, 0o2750),
     planDrops(config, paths, { owner: facts.paths[config.root], paths: facts.paths }),
-    planBareRepo(project, paths.mailbox, facts, true),
-    planArchive({ archive: paths.logs, state: paths.state }, facts),
+    // LAY-S2: in factory's exchange/<project>/, factory makes the mailbox itself (git init): root makes no folder there.
+    planBareRepo(project, paths.mailbox, facts),
+    // Review of LAY-S2: the logs, factory's folders in its exchange/<project>/, made by factory.
+    ...[paths.logs, paths.state].map((path) => planFactoryDir(path, facts.paths[path] ?? { exists: false }, 0o2750)),
     { ...emptyPlan(), notes: credentialNotes(config, project, paths.mailbox, facts) },
   );
 };
