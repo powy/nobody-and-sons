@@ -32,6 +32,9 @@ One concept, one name, everywhere: in code, specs, tests, UI and conversations (
 | Pre-PR report | The report written for a finished slice, for the user's review (in the archive, not the repo) | `prePrReport` | "report" alone (the kit's report is committed in `docs/reports/`) |
 | Archive | Raw logs, pre-PR reports and director state pulled from the VMs into a private Git repo; raw logs are never deleted or rewritten | `archive` | "backup" |
 | Review queue | `index/to-review.md`: the finished slices waiting for the user, in order | `reviewQueue` | "backlog", "roadmap" |
+| Turn | The director's work on one roadmap item before the next item's turn: up to `slicesPerTurn` of its tasks, then the next item, looping back (REV-R5, ADR-0022) | `nextTurn`, `currentTurn` | "sprint", "round" |
+| Chain | A roadmap item with the items chained after it by `after` (a feature's slices, REV-D6); its head is its first item. "The tasks of one item" in REV-R5 | `chainsOf` | "epic" |
+| Stack, base | The unmerged branches of one chain, each made from the previous one; a branch's base is the branch it was made from (`main` when that one is merged). Each review document's `Stack:` line says its place (REV-D5) | `stack`, `base`, `stackLine` | "parent branch" |
 | Meeting | One of the two daily sessions where the user triages proposals, orders the roadmap and reviews slices (schedule: `docs/design.md`) | `meeting` | "standup", "review" alone |
 | Hourly service | The host's systemd service that pulls from the VMs and pushes backups (steps: `docs/design.md`) | `hourlyService` | "cron", "sync" alone |
 | Quota | The Claude usage limits (5-hour window and weekly) shared by every session on the account | `quota` | "budget", "credits" |

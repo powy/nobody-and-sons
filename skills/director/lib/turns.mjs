@@ -1,15 +1,17 @@
-// REV-S3: turns over the roadmap (spec docs/specs/REV-continuous-review.md, REV-R5, REV-R6, REV-D5, REV-D6). Pure: the
-// loop gives the roadmap, the task state files, the merged tasks and the specs waiting for approval.
+// REV-S3: turns over the roadmap (spec docs/specs/REV-continuous-review.md, REV-R5, REV-R6, REV-D5, REV-D9 to D11; the
+// user's answer REV-D6, recorded by docs/answers-2026-12-10: an item's tasks are one feature's slices, the items
+// chained after it by `after`). Pure: the loop gives the roadmap, the task state files, the merged tasks and the specs
+// waiting for approval. A chain is such an item with its slices; its head is the first of them.
 import { areasOverlap } from "./tasks.mjs";
 
 /**
- * REV-D6: an item's chain parent, the item it stacks on: the last of its `after` items in roadmap order (the others
+ * REV-D9: an item's chain parent, the item it stacks on: the last of its `after` items in roadmap order (the others
  * must be merged before it starts), or none.
  */
 const parentOf = (item, order) =>
   item.after.length === 0 ? undefined : [...item.after].sort((a, b) => order.get(a) - order.get(b)).at(-1);
 
-/** REV-D6: the roadmap's items grouped by chain (an item and those chained after it by `after`), in roadmap order. */
+/** REV-D6, D9: the roadmap's items grouped by chain (an item and those chained after it by `after`), in roadmap order. */
 export const chainsOf = (items) => {
   const work = items.filter((item) => !item.stop);
   const order = new Map(work.map((item, index) => [item.id, index]));
@@ -32,7 +34,7 @@ export const chainsOf = (items) => {
 const firstStart = (task) => task?.attempts?.[0]?.startedAt ?? "";
 
 /**
- * REV-R5: the current turn, from the task state files: the chain of the task first started last, and how many tasks
+ * REV-R5, REV-D10: the current turn, from the task state files: the chain of the task first started last, and how many tasks
  * of that chain were first started in a row (a retry is not a new task). None before any task.
  */
 const currentTurn = (chains, tasks) => {
@@ -44,6 +46,12 @@ const currentTurn = (chains, tasks) => {
   const chain = chainIndex.get(started.at(-1).id);
   const rest = started.findLastIndex((task) => chainIndex.get(task.id) !== chain);
   return { chain, count: started.length - 1 - rest };
+};
+
+/** REV-R5: the branch an item starts from: its chain parent's while that one is unmerged, else main. */
+const baseOf = (item, order, merged, items) => {
+  const parent = parentOf(item, order);
+  return parent !== undefined && !merged.has(parent) ? items.find((one) => one.id === parent).branch : "main";
 };
 
 /**
@@ -74,12 +82,14 @@ const blocker = (item, chain, { tasks, merged, specWaiting, busy, order }) => {
  */
 export const nextTurn = (items, tasks, merged, { slicesPerTurn, busy = [], specWaiting = new Set() }) => {
   const stopAt = items.findIndex((item) => item.stop);
-  const work = stopAt === -1 ? items : items.slice(0, stopAt);
+  const work = new Set((stopAt === -1 ? items : items.slice(0, stopAt)).map((item) => item.id));
   const order = new Map(items.filter((item) => !item.stop).map((item, index) => [item.id, index]));
-  const chains = chainsOf(items).map((chain) => chain.filter((item) => work.includes(item))).filter((chain) => chain.length > 0);
+  const chains = chainsOf(items);
+  // Only the items above a stop item can start (DIR-R15); a chain keeps its whole length for the stack line.
+  const open = chains.map((chain) => chain.filter((item) => work.has(item.id)));
   const context = { tasks, merged, specWaiting, busy, order };
   const skipped = { done: 0, blocked: 0, merge: 0, running: 0, areas: 0 };
-  const candidates = chains.map((chain) => {
+  const candidates = open.map((chain) => {
     for (const item of chain) {
       const why = blocker(item, chain, context);
       if (why === null) return item;
@@ -88,10 +98,11 @@ export const nextTurn = (items, tasks, merged, { slicesPerTurn, busy = [], specW
     return undefined;
   });
   const { chain: current, count } = currentTurn(chains, tasks);
-  const cyclic = chains.map((_, index) => (current + 1 + index) % chains.length).filter((index) => index !== current);
-  // A task already started in this turn (a retry) goes on: it is one of the turn's tasks, not a new one.
+  // REV-D10: a task already started in this turn (a retry) goes on: it is one of the turn's tasks, not a new one.
   const goesOn = current >= 0 && candidates[current] && (count < slicesPerTurn || firstStart(tasks[candidates[current].id]) !== "");
-  const choice = goesOn ? current : (cyclic.find((index) => candidates[index]) ?? (candidates[current] ? current : -1));
+  // The next chains in order after the current one, looping back, the current one last (past slicesPerTurn).
+  const rotation = chains.map((_, index) => (current + 1 + index) % chains.length);
+  const choice = goesOn ? current : (rotation.find((index) => candidates[index]) ?? -1);
   if (choice === -1) {
     if (stopAt !== -1) return { kind: "stop", reason: items[stopAt].reason };
     const running = skipped.running ? `, ${skipped.running} running` : "";
@@ -99,11 +110,9 @@ export const nextTurn = (items, tasks, merged, { slicesPerTurn, busy = [], specW
     return { kind: "none", why: `nothing left: ${skipped.done} done, ${skipped.blocked} blocked, ${skipped.merge} waiting for a merge${running}${areas}` };
   }
   const item = candidates[choice];
-  const chain = chainsOf(items).find((one) => one.some((member) => member.id === item.id));
-  const parent = parentOf(item, order);
-  const base = parent !== undefined && !merged.has(parent) ? items.find((one) => one.id === parent).branch : "main";
-  return { kind: "item", item, base, stack: { position: chain.indexOf(item) + 1, of: chain.length, head: chain[0].branch } };
+  const chain = chains[choice];
+  return { kind: "item", item, base: baseOf(item, order, merged, items), stack: { position: chain.indexOf(item) + 1, of: chain.length, head: chain[0].branch } };
 };
 
-/** REV-D5: the review document's line naming its branch's place in its stack and its base. */
+/** REV-D5, REV-D11: the review document's line naming its branch's place in its stack and its base. */
 export const stackLine = (stack, base) => `Stack: ${stack.position} of ${stack.of} on ${stack.head}, base ${base}`;

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { specStatus, specWaits } from "./stack.mjs";
+import { parseNameStatus, specStatus, specWaits } from "./stack.mjs";
 
 const onMain = (statuses) => (path) => statuses[path];
 
@@ -34,4 +34,13 @@ test("REV-R6: a spec's Status header, as docs/specs/_template.md writes it", () 
 test("REV-R6 (gate): a spec renamed into docs/specs/ counts as added; a spec the branch deletes doesn't make it wait", () => {
   assert.equal(specWaits([{ status: "R100", path: "docs/specs/PAY-payments.md" }], onMain({})), true);
   assert.equal(specWaits([{ status: "D", path: "docs/specs/OLD-old.md" }], onMain({ "docs/specs/OLD-old.md": "draft" })), false);
+});
+
+test("REV-R6 (review): git's name-status lines, a rename taking its new path", () => {
+  assert.deepEqual(parseNameStatus("A\tdocs/specs/PAY-payments.md\nR100\tdocs/old.md\tdocs/specs/X.md\nM\tdocs/specs/Y.md\n"), [
+    { status: "A", path: "docs/specs/PAY-payments.md" },
+    { status: "R100", path: "docs/specs/X.md" },
+    { status: "M", path: "docs/specs/Y.md" },
+  ]);
+  assert.deepEqual(parseNameStatus(""), []);
 });

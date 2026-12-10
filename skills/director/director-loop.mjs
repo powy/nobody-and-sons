@@ -16,12 +16,12 @@ import { isSameProcess, parseProcStat, sessionRunning } from "./lib/process.mjs"
 import { ALLOWED_STATUSES, lastRateLimitStatus } from "./lib/quota.mjs";
 import { parseRoadmap } from "./lib/roadmap.mjs";
 import { countUnreviewed, fillDecision, mergeFill, roadmapDone } from "./lib/fill.mjs";
-import { reviewCopyPath, reviewDocumentOf, reviewDocumentProblems } from "./lib/review.mjs";
+import { reviewCopyPath, reviewDocumentOf, reviewDocumentProblems, withStackLine } from "./lib/review.mjs";
 import { checksRecord, checksRecordPath, checksRecordText } from "./lib/checks-record.mjs";
 import { claudeFlags, parseSettings } from "./lib/settings.mjs";
 import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/tasks.mjs";
 import { nextTurn, stackLine } from "./lib/turns.mjs";
-import { specStatus, specWaits } from "./lib/stack.mjs";
+import { parseNameStatus, specStatus, specWaits } from "./lib/stack.mjs";
 
 const USAGE = "usage: director-loop [--dry-run] [--once] [project]";
 const GATE = join(dirname(fileURLToPath(import.meta.url)), "director-gate.mjs");
@@ -73,8 +73,8 @@ const writeWhole = (folder, path, data) => {
 
 /**
  * REV-R2, R3: after a push, what the host reads in the director's folder: the branch's review document copied to
- * reviews/<id>.md, and the checks record of the pushed tip. Returns the task's new fields: tip, base (the branch it
- * was started on, REV-S3; main for a task started before), and recordError when they couldn't be written. The push is done by then: a failure here
+ * reviews/<id>.md, and the checks record of the pushed tip. Returns the task's new fields: tip, base (the branch its
+ * attempt started on, REV-S3; main for a task started before), and recordError when they couldn't be written. The push is done by then: a failure here
  * never undoes it nor fails the task (review: a throw would restart the loop and run the check again, every minute).
  */
 const recordPush = (paths, task, settings, checkout, tip) => {
@@ -88,13 +88,6 @@ const recordPush = (paths, task, settings, checkout, tip) => {
   }
 };
 
-/** REV-D5: the document with the loop's stack line after its title (the first line), as a paragraph of its own. */
-const withStackLine = (bytes, line) => {
-  const text = bytes.toString("utf8");
-  const end = text.indexOf("\n");
-  return end === -1 ? `${text}\n\n${line}\n` : `${text.slice(0, end)}\n\n${line}\n${text.slice(end + 1)}`;
-};
-
 const writeRecords = (paths, task, settings, checkout, tip) => {
   const added = mustGit(checkout, "diff", "--name-only", "--no-renames", "--diff-filter=A", `origin/main...${tip}`, "--", "docs/reports/");
   const document = reviewDocumentOf(added.split("\n").filter(Boolean), task.id);
@@ -103,7 +96,7 @@ const writeRecords = (paths, task, settings, checkout, tip) => {
   // Its bytes as the branch holds them (git() trims what it reads).
   const shown = spawnSync("git", ["show", `${tip}:${document}`], { cwd: checkout, env: GIT_ENV, timeout: FETCH_TIMEOUT_MS, maxBuffer: 16 * 1024 ** 2 });
   if (shown.status !== 0) throw new Error(`git show ${tip}:${document} in ${checkout}: ${String(shown.stderr).trim()}`);
-  writeWhole(paths.folder, copy, task.stack ? withStackLine(shown.stdout, stackLine(task.stack, task.base ?? "main")) : shown.stdout);
+  writeWhole(paths.folder, copy, task.stack ? withStackLine(shown.stdout.toString("utf8"), stackLine(task.stack, task.base ?? "main")) : shown.stdout);
   const record = join(paths.folder, checksRecordPath(task.branch));
   mkdirSync(dirname(record), { recursive: true });
   const log = join(paths.sessions, `${task.attempts.at(-1).session}.check.log`);
@@ -229,13 +222,9 @@ const specsWaiting = (checkout, tasks, merged) =>
     Object.values(tasks)
       .filter((task) => task.state === "done" && !merged.has(task.id))
       .filter((task) => {
-        const changed = git(checkout, "diff", "--name-status", "-M", "origin/main...origin/" + task.branch, "--", "docs/specs/");
+        const changed = git(checkout, "diff", "--name-status", "-M", `origin/main...origin/${task.branch}`, "--", "docs/specs/");
         if (changed.status !== 0) return true;
-        const changes = changed.out
-          .split("\n")
-          .filter(Boolean)
-          .map((line) => line.split("\t"))
-          .map((fields) => ({ status: fields[0], path: fields.at(-1) }));
+        const changes = parseNameStatus(changed.out);
         const statusOnMain = (path) => {
           const shown = git(checkout, "show", `origin/main:${path}`);
           return shown.status === 0 ? specStatus(shown.out) : undefined;
@@ -366,7 +355,7 @@ const prompt = (project, item, task, outcomePath, conflict, place) =>
   [
     `You are a task session of the director of ${project}, working unattended. Follow ${TASK_RULES} (a task session's rules: they say which parts of the director's rules in ${SKILL} apply to you) and the project's AGENTS.md.`,
     `Your task, one roadmap item: ${item.id}: ${item.title}. Work on the branch ${item.branch} (already checked out); commit your work there.`,
-    place ? `Your branch's place in its stack (REV-D5): ${place}. Put this line in your review document, after its title; the copy the host reads gets it anyway.` : "",
+    place ? `Your branch's place in its stack (REV-D5): ${place}. Put this line in your review document, after its title (the copy the host reads gets the loop's own, in its place).` : "",
     conflict ? `The mailbox's main conflicts with ${item.branch} (${listed(conflict)}): before anything else, merge origin/main into it and resolve the conflicts in a merge commit, never a rebase.` : "",
     task?.attempts.length ? `Earlier attempts of this task: ${task.attempts.map((attempt, index) => `attempt ${index + 1}: ${attempt.result}${attempt.reason ? ` (${attempt.reason})` : ""}`).join("; ")}.` : "",
     `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what you did>"} when the task is done and its checks pass, or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question, with your recommended answer>"} when it needs the user.`,
@@ -398,7 +387,7 @@ const mergeMain = (checkout, branch) => {
 };
 
 /** DIR-R3, REV-R5: switches the checkout to the task's branch (new: from its base in the mailbox); null, or why it can't. */
-const switchBranch = (checkout, branch, base = "main") => {
+const switchBranch = (checkout, branch, base) => {
   // S6 (review): records of worktrees whose folder is gone would hold their branch.
   git(checkout, "worktree", "prune");
   if (git(checkout, "status", "--porcelain").out) return `uncommitted changes in ${checkout}: nothing starts until they are committed or put away`;
@@ -420,7 +409,7 @@ const removeWorktree = (checkout, worktree) => {
  * DIR-R6, DIR-D21: a worktree of the checkout for the item, on its branch (local, else the mailbox's, else new from
  * the mailbox's main): { checkout } or { problem }. A worktree left there is removed first, when clean.
  */
-const prepareWorktree = (paths, item, running = [], base = "main") => {
+const prepareWorktree = (paths, item, running, base) => {
   const checkout = paths.checkout;
   const path = join(paths.worktrees, item.id);
   const fetch = git(checkout, "fetch", "-q", "origin");
@@ -450,7 +439,7 @@ const prepareWorktree = (paths, item, running = [], base = "main") => {
 };
 
 /** DIR-R3: one headless session for the item, detached, its output in the sessions folder. */
-const startSession = (paths, project, item, tasks, settings, running = [], base = "main", stack = undefined) => {
+const startSession = (paths, project, item, tasks, settings, running, { base, stack }) => {
   // S6: above one task at once, each in its own worktree; at one, in the checkout as before. REV-R5: a new branch
   // starts from its base (the unmerged task it stacks on, else main).
   const place = settings.maxConcurrentTasks > 1 ? prepareWorktree(paths, item, running, base) : { problem: switchBranch(paths.checkout, item.branch, base), inCheckout: true };
@@ -488,9 +477,10 @@ const startSession = (paths, project, item, tasks, settings, running = [], base 
   }
   // S2a runs by hand: a long-lived loop leaves each ended session a zombie until it exits (reaped by S2b's service).
   child.unref();
-  // REV-R2, R5: the base and place it started on, kept for its push (a retry keeps its branch, so its first ones).
+  // REV-R2, R5, REV-D11: this attempt's base and place, kept for its push (a base merged since an earlier attempt is
+  // main now, as the prompt said).
   const started = startAttempt(tasks[item.id], item, { now, session, pid: child.pid, identity: identityOf(child.pid), checkout: place.inCheckout ? undefined : checkout });
-  const task = { ...started, base: tasks[item.id]?.base ?? base, stack };
+  const task = { ...started, base, stack };
   writeTask(paths.tasks, task);
   commitFolder(paths.folder, `director: start ${item.id} (attempt ${task.attempts.length})`);
   console.log(`${item.id}: started attempt ${task.attempts.length} on ${item.branch}${base === "main" ? "" : ` (stacked on ${base})`}${place.inCheckout ? "" : ` in ${checkout}`} (session ${session})`);
@@ -718,9 +708,9 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
 const nextStep = (paths, project, dryRun, roadmap, tasks, settings, running = []) => {
   // DIR-R6: the areas of the running tasks, from their items as the roadmap says now (an item gone: everything).
   const busy = running.map((task) => roadmap.items.find((item) => item.id === task.id)?.areas ?? []);
-  const current = readTasks(paths.tasks);
+  const taskStates = readTasks(paths.tasks);
   const merged = mergedTasks(paths.checkout, tasks, dryRun);
-  const next = nextTurn(roadmap.items, current, merged, { slicesPerTurn: settings.slicesPerTurn, busy, specWaiting: specsWaiting(paths.checkout, current, merged) });
+  const next = nextTurn(roadmap.items, taskStates, merged, { slicesPerTurn: settings.slicesPerTurn, busy, specWaiting: specsWaiting(paths.checkout, taskStates, merged) });
   if (next.kind === "stop") {
     console.log(`stop item next${next.reason ? `: ${next.reason}` : ""}: nothing starts until it is removed from the roadmap`);
     return "idle";
@@ -742,7 +732,7 @@ const nextStep = (paths, project, dryRun, roadmap, tasks, settings, running = []
     console.log(`(dry run) would start ${next.item.id} on ${next.item.branch}${next.base === "main" ? "" : ` stacked on ${next.base}`}`);
     return "idle";
   }
-  startSession(paths, project, next.item, readTasks(paths.tasks), settings, running, next.base, next.stack);
+  startSession(paths, project, next.item, taskStates, settings, running, next);
   return "running";
 };
 

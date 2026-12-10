@@ -46,3 +46,15 @@ export const reviewDocumentOf = (addedPaths, id) =>
 
 /** REV-R2: where a pushed branch's review document is copied in the director's folder, for the host to read. */
 export const reviewCopyPath = (id) => `reviews/${id}.md`;
+
+/**
+ * REV-D5, REV-D11: the document with the loop's stack line as its third line, a paragraph of its own after the title
+ * (the first line). A `Stack:` paragraph already there (the session's, maybe from an earlier attempt) is replaced, so
+ * the copy holds one line, the loop's.
+ */
+export const withStackLine = (text, line) => {
+  const end = text.indexOf("\n");
+  if (end === -1) return `${text}\n\n${line}\n`;
+  const rest = text.slice(end + 1).replace(/^\n?Stack: [^\n]*\n/, "");
+  return `${text.slice(0, end)}\n\n${line}\n${rest}`;
+};
