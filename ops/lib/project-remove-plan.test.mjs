@@ -258,3 +258,16 @@ test("PRN-R11: every action is described for the dry run", () => {
   assert.match(text, /virsh undefine nbs-shop/);
   assert.match(describeAction({ type: "removeVmFile", path: "/pool/nbs-shop.seed", recursive: true }), /folder/);
 });
+
+test("VM-R17 (review of VM-S10, M4): the seeds a re-seed kept (.bak-<stamp>) go with the VM; another .bak name refuses", () => {
+  const kept = [{ path: "/pool/nbs-shop.seed.bak-20261210T0100Z", kind: "dir" }, { path: "/pool/nbs-shop.seed.iso.bak-20261210T0100Z", kind: "file" }];
+  const removed = plan({ files: [...FILES, ...kept] });
+  assert.deepEqual(removed.stops, []);
+  const actions = removed.actions.filter((action) => action.type === "removeVmFile");
+  assert.deepEqual(actions.slice(-2), [
+    { type: "removeVmFile", path: "/pool/nbs-shop.seed.bak-20261210T0100Z", recursive: true },
+    { type: "removeVmFile", path: "/pool/nbs-shop.seed.iso.bak-20261210T0100Z", recursive: false },
+  ]);
+  assert.match(stopsOf({ files: [...FILES, { path: "/pool/nbs-shop.seed.bak-old", kind: "dir" }] }), /nbs-shop\.seed\.bak-old/);
+  assert.match(stopsOf({ files: [...FILES, { path: "/pool/nbs-shop2.seed.bak-20261210T0100Z", kind: "dir" }] }), /nbs-shop2/);
+});

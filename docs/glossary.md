@@ -20,21 +20,21 @@ One concept, one name, everywhere: in code, specs, tests, UI and conversations (
 | Token file | ADR-0003's GitHub tokens in `/etc/nbs/tokens/`: no longer used ([ADR-0015](adr/0015-factory-holds-no-github-credential.md), PRM-D18): revoke them on GitHub, then remove the folder. |
 | Factory's Node | The root-owned Node release in `/opt/nbs/node` that every factory script and hook runs on, [ADR-0004](adr/0004-factory-node-runtime.md) | `NODE_BIN` | "system Node", the user's Node (mise) |
 | Plan | What a host script computed from the config and the observed state: stops (reasons not to change anything), actions (applied in order), notes (for the user). `--dry-run` prints it | `plan` (`stops`, `actions`, `notes`) | "diff", "changes" |
-| Director | The agent that manages one project in its VM: roadmap, proposals, launches feature agents, meeting report. It never codes | `director` | "orchestrator", "manager", "scheduler" |
+| Director | The agent that manages one project in its VM: roadmap, proposals, launches feature agents, review report. It never codes | `director` | "orchestrator", "manager", "scheduler" |
 | Feature agent | The agent that builds one feature, slice by slice | `featureAgent` | "worker", "coder" |
 | Reviewer | A read-only agent that checks a slice from one angle (correctness, design, risk) | `reviewer` | |
 | Arbiter | The read-only agent that triages review findings and approves red tests | `arbiter` | "judge", "validator" (the validator is a separate, future role) |
 | Feature | A whole piece of functionality, described by a spec and a feature card, delivered in several slices | `feature` | "ticket" |
 | Task | One PR's worth of work without a spec (a standalone task, a package update); named by its task ID | `task` | "feature" (a feature has a spec and several slices) |
 | Feature card | The director's file for one feature (`features/<id>.md`), with its status | `featureCard` | "spec" (the spec is in the repo) |
-| Proposal card | A feature proposed by the director for a decision in a meeting | `proposalCard` | "feature card" (a proposal becomes one if accepted) |
+| Proposal card | A feature proposed by the director for a decision in a review | `proposalCard` | "feature card" (a proposal becomes one if accepted) |
 | Slice | One PR: its commits plus one merge commit on `main` | `slice` | "commit", "step" |
 | Pre-PR report | The report written for a finished slice, for the user's review (in the archive, not the repo) | `prePrReport` | "report" alone (the kit's report is committed in `docs/reports/`) |
 | Archive | Raw logs, pre-PR reports and director state pulled from the VMs into a private Git repo; raw logs are never deleted or rewritten | `archive` | "backup" |
 | Staging folder | One hourly pass's `incoming/<stamp>/` in a project's archive: where rsync writes before the pass decides what each file becomes in the archive (LOGS-R4) | `stagingDir` | "temp folder", "buffer" |
 | Promotion | Moving a staged entry into the archive: new, identical (only its time set), grown (replaces the archive copy once checked), or rewritten (the archive copy to `history/<stamp>/` first) (LOGS-R5) | `promoteAll`, `promoteStaged` | "sync", "merge" |
 | Review queue | `index/to-review.md`: the finished slices waiting for the user, in order | `reviewQueue` | "backlog", "roadmap" |
-| Meeting | One of the two daily sessions where the user triages proposals, orders the roadmap and reviews slices (schedule: `docs/design.md`) | `meeting` | "standup", "review" alone |
+| Review | A session the user starts whenever they choose, with no fixed time, to triage proposals, order the roadmap and review slices, from the report `nbs review prepare` writes (`docs/design.md`, ADR-0016). Code and files written before the rename keep the old word: `nbs meeting` (still accepted), `meeting-*.mjs`, `nbs-meeting.timer`, the `meetings/` folder | `review` | "meeting" (a fixed time that no longer exists), "standup" |
 | Hourly service | The host's systemd service that pulls from the VMs and pushes backups (steps: `docs/design.md`) | `hourlyService` | "cron", "sync" alone |
 | Quota | The Claude usage limits (5-hour window and weekly) shared by every session on the account | `quota` | "budget", "credits" |
 | Director's settings | The per-project limits of the director, `~/director/<project>/settings.json` in the VM (DIR-R1) | `settings` | "config" (the host's `config/` files) |

@@ -1,0 +1,106 @@
+# PRV: Prepare review on demand
+
+Scope: review
+Status: draft (waits for the user's approval; open questions PRV-Q1 to Q6 answered by default)
+
+## Goal
+
+The user prepares a review whenever they choose, with one command or one button: the factory brings every VM's finished work back to the host now, then writes the review report from that fresh copy. No fixed meeting, no waiting for the next hourly copy (user, 2026-12-09: "'Prepare review' runs on demand", REV-D4).
+
+This spec is a short one of its own rather than new lines in [REV](REV-continuous-review.md): the REV text that records the user's answers of 2026-12-09 (REV-D4, REV-R5's turns over the roadmap, ADR-0016 accepted, REV-S5) is on PR #192, not yet on `main`. Editing REV here would conflict with it (PRV-D1).
+
+## What already exists, and what this feature changes
+
+| Piece | Where | What it does already | What PRV changes |
+|---|---|---|---|
+| `nbs review prepare <project>` | `feat/review-command` (REV-S5), unmerged; `nbs meeting prepare` on `main` | Writes the report from the **last** hourly copy (PRM-R6, R7) and prints its age; `nbs review push` runs the pushes it prepared | Brings the work back first (PRV-R2), and without a project prepares every declared project (PRV-R3) |
+| The job after each hourly copy | `nbs review prepare --new` from the user timer `nbs-meeting.timer` (PRM-D7, D19) | Prepares a report when the copy brought a checks record not yet covered | Nothing (PRV-Q1: kept) |
+| The hourly pass on demand | `feat/logs-one-copy` (LOGS-S3a, LOGS-D6), unmerged | `nbs stop` and `nbs project remove` start `nbs-hourly.service` and wait for it: the same engine, config and lock as the timer; refused for a project the installed engine doesn't declare or while the timer is held; `sudo -n` without a terminal | Called by `nbs review prepare` too (PRV-R2, PRV-D2) |
+| The report | PRM-R7, REV-R4, R7 (REV-S2 on `feat/review-report`) | Ready branches, the review documents and their order, what waits for the user | Nothing in its content; PRV adds a summary on the terminal (PRV-R6) |
+| The interface | UI spec, UI-R4 | Buttons that run `nbs` commands, a dry run first (UI-S3), one run at a time (UI-R9) | A "prepare review" button (PRV-R7) |
+
+## Non-goals
+
+- The report's content (REV-R4, R7, PRM-R7) and the review documents (REV-R2, DIR-R8): unchanged.
+- Pushing anything: the pushes stay `nbs review push`, run by the user (PRM-D4, D8).
+- Verifying a branch's checks on the host: a branch stays "claimed ready, unverified" (PRM-R6); CI and the PR queue verify.
+- Stopping, pausing or slowing the director during a review (REV-R4, ADR-0016).
+- A notification when something is ready.
+
+## Requirements
+
+- PRV-R1: **One trigger, two places.** The user prepares a review with `nbs review prepare [<project>] [--no-copy] [--dry-run]` in a terminal, or with the "prepare review" button of the interface, which runs the same command (UI-D1). `nbs meeting prepare` keeps working as its old name (REV-S5).
+- PRV-R2: **The work comes back first.** Unless `--no-copy` is given, the command first starts the hourly pass on demand, through LOGS-D6's manual trigger (start `nbs-hourly.service` and wait for it), and prepares only after the pass has ended. The pass copies every declared project, so one start serves them all. When the start is refused (not declared in the installed engine, the timer held, no password without a terminal) or the pass fails, the command says so, then prepares from the last copy and prints that copy's age (PRV-Q3). It never runs a second copy mechanism (PRV-D2).
+- PRV-R3: **Every project, or the one named.** Without a project, the command prepares every project of the host's config, one report each (PRM-R7's file per project); with one, only that project, though the pass still copies all (PRV-R2).
+- PRV-R4: **It never acts on the work.** The command never pushes (to the backup repo, GitHub or the mailbox), never writes into a VM (PRM-R8), never stops or holds the director, and never changes the mailbox or the user's checkout beyond what `nbs review prepare` already does (PRM-D12's staging repo, read only). Its pushes are prepared for `nbs review push`, as today.
+- PRV-R5: **One prepare at a time.** A second `nbs review prepare` while one runs (by hand, the interface, or the timer's `--new`) is refused at once with the running one's start time; it never waits and never writes a half report (PRV-Q4). The hourly pass keeps its own lock (HRLY-R2; LOGS-S3a's exit 75 for a pass that met a live lock): a pass that met one is a refused start under PRV-R2.
+- PRV-R6: **What it prints.** For each project, one line: the report's path, the copy's age, and the counts of ready branches, branches not ready, and entries waiting for the user's answer (REV-R7); then, if the copy was not refreshed, why. Exit status: 0 when every report was written (even from an old copy), 1 when one wasn't; a refused second run exits 75 (PRV-Q5).
+- PRV-R7: **The interface button.** The home page offers "prepare review" for all projects, each project's line for that project. It follows the interface's rules for every command: a dry run first, then the real run (UI-S3), one run at a time (UI-R9), the run's output kept (UI's runs folder). After a real run, the page links the reports it wrote.
+- PRV-R8: **Dry run.** `--dry-run` says whether the pass would be started (and why not), and prints the plan of each project's report; it starts nothing and writes nothing (no report, no `prepared.json`).
+
+## Constraints
+
+- Node, built-in modules only; `--dry-run`; idempotent; functional style ([ADR-0002](../adr/0002-node-built-in-modules-only.md), `docs/conventions.md`).
+- The user's own account runs it; no new standing right (sudoers, polkit) without the user's decision (PRV-Q2).
+- The host never writes into a VM; logs and state are pulled (PRM-R8).
+- Text from the VM stays untrusted in the report and on the terminal (REV-R8).
+
+## Open questions
+
+| ID | Question | Default assumption | If wrong | Answer | Why |
+|---|---|---|---|---|---|
+| PRV-Q1 | Does the timer job after each hourly copy (`prepare --new`, PRM-D7, D19) stay, now that review is prepared on demand? | **Kept**: it only writes a report when a new checks record arrived, so a report is ready before the user asks; on demand adds a trigger, it replaces nothing | The user wanted on demand *instead of* the timer: one more report per finished task than wanted; removing it is one slice (`nbs factory update` removes the units) | | Removing a working job is the less reversible side; the cautious default keeps it |
+| PRV-Q2 | Starting the pass needs root (`systemctl start nbs-hourly.service`): from the interface, without a terminal, `sudo -n` fails unless sudo's ticket is fresh. Add a sudoers rule for that one start? | **No rule**: the terminal asks the password; the button prepares from the last copy and says why the copy wasn't refreshed (PRV-R2) | The button never refreshes the copy in practice | | A standing right over a root service is a contract and security choice (LOGS-S3a rejected it for the same reason) |
+| PRV-Q3 | When the copy can't be refreshed, prepare from the last copy, or stop? | **Prepare from the last copy and say its age and why** | The user reads a report they think is fresh: mitigated by the age and the reason on the first line | | A report with its age is more useful than none; nothing is pushed either way |
+| PRV-Q4 | A second prepare while one runs: refuse, or wait for it? | **Refuse at once**, with the running one's start time | The user runs it again by hand a minute later | | A wait from the interface would hold its one-run slot (UI-R9); never a half report |
+| PRV-Q5 | Exit status when the copy failed but every report was written from the old copy? | **0**, with the reason printed (PRV-R6) | A script reads 0 as "fresh" | | The reports were written; the timer's `--new` keeps its own status |
+| PRV-Q6 | Does "prepare review" with no project also cover a project whose VM is shut off? | **Yes**: its report comes from the last copy (the pass notes a VM not running, HRLY-D9) | One report per idle project the user doesn't need | | One command for the whole review; the report already says the copy's age |
+
+## Decisions
+
+- PRV-D1 (by: agent, 2026-12-10): a short spec of its own, referencing REV, rather than new lines in REV. Why: REV's text with the user's answers of 2026-12-09 is on PR #192, not on `main`; editing REV here conflicts with it. Alternative: fold PRV into REV after #192 merges (PRV-R1 to R8 become REV requirements). ADR: none.
+- PRV-D2 (by: agent, 2026-12-10): the work comes back through LOGS-D6's manual trigger, the hourly pass started on demand and waited for; never a copy of its own. Why: one mechanism, two triggers is the user's answer for the logs (LOGS-D6); the same engine, config, lock and rules. Alternative: `ops/hourly.mjs --project <p>` as `factory` through sudo, rejected by LOGS-S3a. ADR: none.
+- PRV-D3 (by: agent, 2026-12-10): no new command: on demand is `nbs review prepare` (REV-S5) with a copy first, `--no-copy` for today's behaviour. Why: the user already knows the command; one name per action. Alternative: `nbs review now`. ADR: none.
+- PRV-D4 (by: agent, 2026-12-10): the timer's `--new` run never starts the pass (it runs right after one, PRM-D7); only a run without `--new` does. Why: the timer fires 20 minutes past the hour, after the hourly pass; a second pass would copy nothing new. ADR: none.
+
+## Rejected alternatives
+
+- The interface's button calling the report's functions in-process: rejected by UI-D1 (one behaviour for terminal and page).
+- A prepare that pushes ready branches itself: rejected by PRM-D4 (no unattended push under the user's account) and PRM-D8.
+- A prepare that waits for the director to finish its current task: rejected by ADR-0016 and REV-R4 (the work never stops for review).
+
+## Slices
+
+Feature flag: none (each slice is a command option or a button that runs it).
+
+| Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
+|---|---|---|---|---|---|---|
+| PRV-S1 | `nbs review prepare <project>` starts the hourly pass first and waits for it, `--no-copy`, the fallback to the last copy, the summary line, the dry run | PRV-R1, R2, R4, R6, R8 | Usable alone; needs `feat/review-command` (REV-S5) and `feat/logs-one-copy` (LOGS-S3a) merged | | | waits for spec approval |
+| PRV-S2 | Without a project: every declared project, one pass for all; one prepare at a time (the lock, refused at once) | PRV-R3, R5 | Usable alone, after S1 | | | waits for spec approval |
+| PRV-S3 | The interface's "prepare review" button (home page and each project), dry run first, links to the reports | PRV-R7 | Usable alone, after S2 | | | waits for spec approval |
+
+### Slicing rationale
+
+S1 is the whole on-demand path for one project, built on the two pieces already written (REV-S5's command, LOGS-S3a's pass on demand), so it waits for their merge rather than stacking on two unmerged branches. S2 widens it to every project and adds the lock, the one new piece of state. S3 is the button, which only runs the command S2 made safe to run twice. If the user answers PRV-Q1 "remove the timer", a fourth slice removes `nbs-meeting.timer` through `nbs factory update`.
+
+## Contracts
+
+- `nbs review prepare [<project>] [--no-copy] [--dry-run]` (S1, S2): new flag `--no-copy`; a project becomes optional without `--new` (S2); exit status 75 for a refused second run (S2).
+- The lock file of S2, in the user's state folder beside the reports (`<state>/meetings/.prepare.lock`, the path to confirm in the slice).
+- Unchanged: the report's format and path (PRM-R7), `prepared.json` (PRM-D19), the units `nbs-meeting.{service,timer}`.
+
+## Test plan
+
+| Requirement | Level(s) | Tests |
+|---|---|---|
+| PRV-R1 | unit (parse: the flags, the old name) | |
+| PRV-R2 | unit (plan: pass started or not, each refusal and the fallback with its reason); integration (a stub `systemctl`/`sudo`: started and waited for, refused, failed) | |
+| PRV-R3 | unit (every declared project, one start) | |
+| PRV-R4 | unit (no push or VM write in the plan); integration (the mailbox and the staging repo unchanged) | |
+| PRV-R5 | integration (a second run refused at once, exit 75, no report written) | |
+| PRV-R6 | unit (summary text, exit status) | |
+| PRV-R7 | unit (the page's buttons); integration (the button runs the command, dry run first, against a stub `nbs`) | |
+| PRV-R8 | unit and integration (dry run starts nothing, writes nothing) | |
+| PRV-R2 on a host | test host (the pass started on demand on the test VM, then the report from that copy) | |
+
+## Closing
