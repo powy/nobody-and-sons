@@ -25,7 +25,6 @@ S2's promotion code is unused on `main`. S3a retired `pull-vm-logs`, so the hour
 
 ## Open points
 - A leftover staged copy older than the archive's newer copy is promoted as a rewrite. The newer copy then goes to history and comes back with the same pass's rsync (risk review, minor 5). No bytes are lost. To treat "an earlier staged copy that is a prefix of the archive copy" as already held needs a change to S2's decision.
-- S3's revert note in the spec's Slices row should name kept `.replaced/` copies (`incoming/` never empties while one is kept). Slices rows are edited by the run's docs branch, not here.
 - `docs/todo.md` (line 57) still describes the old history rule: for the docs branch.
 - After a power loss, a staged file not yet flushed can be empty or zeroed, with the VM's time, and get promoted. This was the same before S3. `--fsync`, once the host's minimum rsync is 3.2.4 (an install-host check), would close it.
 - A file that keeps changing in the VM while its staged copy can't be promoted is staged again at each change (known limit, in HRLY-D9's note). The pass ends with 1 each time.

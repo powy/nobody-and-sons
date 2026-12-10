@@ -785,10 +785,12 @@ step("LOGS-R1, R2, R4, R5, R10, R13: through the hourly service, a grown log's a
   assertRan(inTestVm(`mkdir -p ~/.agent-workflow/logs/hourly-test && printf 'line 1\\n' > ${inVm}`), "a log in the test VM");
   pass();
   assert.equal(asFactory("cat", copy).stdout, "line 1\n");
-  // Grown: the archive file holds the new bytes after its own; nothing goes to history.
+  // Grown: the archive file holds the new bytes after its own, appended in place (LOGS-D5); nothing goes to history.
+  const firstInode = inode();
   assertRan(inTestVm(`printf 'line 2\\n' >> ${inVm}`), "the log grows");
   const grown = pass();
   assert.equal(asFactory("cat", copy).stdout, "line 1\nline 2\n");
+  assert.equal(inode(), firstInode, "LOGS-R3: the same file, appended to");
   assert.deepEqual(historyCopies(), [], "a grown log never goes to history");
   assert.match(grown, /vm-logs\/agent-workflow: \d+ new, [1-9]\d* grown \(\d+ bytes added\)/, grown);
   // Rewritten: the old copy moves to the pass's history folder, the new one takes its place.
@@ -806,7 +808,7 @@ step("LOGS-R1, R2, R4, R5, R10, R13: through the hourly service, a grown log's a
   assert.equal(inode(), before, "an unchanged log is left as it is");
   assert.match(unchanged, /vm-logs\/agent-workflow: 0 new, 0 grown \(0 bytes added\), 0 identical, 0 moved to history/, `LOGS-R4: nothing staged again\n${unchanged}`);
   // LOGS-R5: every staging folder promoted and removed; the lock released.
-  const left = asFactory("find", join(archive, "incoming"), "-mindepth", "1", "-not", "-name", ".replaced");
+  const left = asFactory("find", join(archive, "incoming"), "-mindepth", "1");
   assert.equal(left.stdout.trim(), "", `left in incoming/:\n${left.stdout}`);
   assert.notEqual(asFactory("test", "-e", join(archive, "incoming.lock")).status, 0, "the lock is released");
 });
