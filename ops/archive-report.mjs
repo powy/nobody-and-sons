@@ -5,7 +5,7 @@
 //
 // Usage: node ops/archive-report.mjs <project> [--host <name>] [--dest <folder>]
 // The archive is the project's logs folder, as layout.mjs names it from the host's config (--host, default this machine's name). --dest
-// replaces it with any folder of the same layout (a pull-vm-logs copy): the config is then not read, and --host unused.
+// replaces it with any folder of the same layout (a copy of an archive): the config is then not read, and --host unused.
 // "Redundant" is a byte prefix of the copy's nearest later history copy at least as long, or of the current copy: at
 // most two comparisons per copy, so a file rewritten on every pass costs linear time. A copy that is a prefix of a
 // farther copy only is counted rewritten: the redundant number can only undercount.

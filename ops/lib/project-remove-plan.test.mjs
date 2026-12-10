@@ -183,8 +183,8 @@ test("PRN-R11 (m4): only the VM's own five names in the pool are removed; any ot
 
 test("PRN-D17 (B2): the run stops at the first failed action: a failed log copy never reaches the destroy", () => {
   const done = [];
-  const failing = runRemoveActions(plan({}).actions, (action) => (action.type === "pullLogs" ? { ok: false, error: "pull-vm-logs ended with 1" } : (done.push(action.type), { ok: true })));
-  assert.deepEqual(failing, { ok: false, error: "pull-vm-logs ended with 1", done: [] });
+  const failing = runRemoveActions(plan({}).actions, (action) => (action.type === "pullLogs" ? { ok: false, error: "sudo systemctl start nbs-hourly.service ended with 1" } : (done.push(action.type), { ok: true })));
+  assert.deepEqual(failing, { ok: false, error: "sudo systemctl start nbs-hourly.service ended with 1", done: [] });
   assert.deepEqual(done, []);
   const all = runRemoveActions(plan({}).actions, (action) => (done.push(action.type), { ok: true }));
   assert.equal(all.ok, true);
@@ -239,6 +239,9 @@ test("PRN-D17 (review B3): its answer is read; a cut one or an unusual name is a
 test("PRN-D17 (review B3): a file pull-vm-logs would leave refuses (raw logs are never deleted), as does a list not made", () => {
   assert.match(stopsOf({ unpulled: { ok: true, paths: [".claude/projects/x/big.jsonl"] } }), /big\.jsonl.*by hand/s);
   assert.match(stopsOf({ unpulled: { ok: false, error: "cut short" } }), /cut short/);
+  // LOGS-D6: the hourly copy leaves them, pull-vm-logs is gone.
+  assert.doesNotMatch(stopsOf({ unpulled: { ok: true, paths: [".claude/projects/x/big.jsonl"] } }), /pull-vm-logs/);
+  assert.doesNotMatch(stopsOf({ unpulled: { ok: false, error: "cut short" } }), /pull-vm-logs/);
   assert.deepEqual(plan({ unpulled: { ok: true, paths: [] } }).stops, []);
 });
 
@@ -248,7 +251,8 @@ test("PRN-D17 (review m2): a checkout with no branch has nothing shown safe: ref
 
 test("PRN-R11: every action is described for the dry run", () => {
   const text = formatPlan("nbs project remove shop", plan({}));
-  assert.match(text, /pull-vm-logs/);
+  assert.match(text, /sudo systemctl start nbs-hourly\.service/);
+  assert.doesNotMatch(text, /pull-vm-logs/);
   assert.match(text, /again/);
   assert.match(text, /virsh destroy nbs-shop/);
   assert.match(text, /virsh undefine nbs-shop/);

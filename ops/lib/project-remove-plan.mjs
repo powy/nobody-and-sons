@@ -64,7 +64,7 @@ export const vmBranchesScript = (project) =>
 const UNPULLED_BEGIN = "nbs-unpulled-begin";
 
 /**
- * PRN-D17: the read-only script listing what pull-vm-logs would leave in the VM (it copies plain files up to its size
+ * PRN-D17: the read-only script listing what the hourly copy would leave in the VM (it copies plain files up to its size
  * cap, VM-D9): files over the cap, links and special files, in each folder it copies. A find that fails ends the
  * script before the end marker.
  */
@@ -88,9 +88,9 @@ export const parseUnpulled = (text) => {
   const all = String(text).split("\n");
   const begin = all.lastIndexOf(UNPULLED_BEGIN);
   const lines = all.slice(begin + 1).filter((line) => line !== "");
-  if (begin < 0 || lines.at(-1) !== END) return { ok: false, error: "the list of files pull-vm-logs leaves was cut short: a read failed there" };
+  if (begin < 0 || lines.at(-1) !== END) return { ok: false, error: "the list of files the hourly copy leaves was cut short: a read failed there" };
   const paths = lines.slice(0, -1);
-  if (paths.some((path) => !PRINTABLE.test(path))) return { ok: false, error: "a file pull-vm-logs leaves has a name with unusual characters" };
+  if (paths.some((path) => !PRINTABLE.test(path))) return { ok: false, error: "a file the hourly copy leaves has a name with unusual characters" };
   return { ok: true, paths };
 };
 
@@ -188,11 +188,11 @@ const workStops = (project, vm, staging, checks) => {
   ];
 };
 
-/** PRN-D17 (review B3): what pull-vm-logs would leave in the VM goes with the disk: refused (raw logs are never deleted). */
+/** PRN-D17 (review B3): what the hourly copy would leave in the VM goes with the disk: refused (raw logs are never deleted). */
 const unpulledStops = (unpulled) => {
-  if (!unpulled.ok) return [`what pull-vm-logs would leave in the VM can't be listed (${unpulled.error}): nothing is removed on an unverified check`];
+  if (!unpulled.ok) return [`what the hourly copy would leave in the VM can't be listed (${unpulled.error}): nothing is removed on an unverified check`];
   return unpulled.paths.length
-    ? [`pull-vm-logs leaves these in the VM (over ${MAX_FILE_SIZE}, links or special files), so they would go with the disk: ${list(unpulled.paths)}: copy them out by hand, or delete them if they are not needed, then run again`]
+    ? [`the hourly copy leaves these in the VM (over ${MAX_FILE_SIZE}, links or special files), so they would go with the disk: ${list(unpulled.paths)}: copy them out by hand, or delete them if they are not needed, then run again`]
     : [];
 };
 

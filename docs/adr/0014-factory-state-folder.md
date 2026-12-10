@@ -1,6 +1,6 @@
 # ADR-0014: The factory's own state lives in /var/lib/factory/state/
 
-- **Status:** accepted (by the user, 2026-12-08: WS-Q3 decided, no longer provisional; the user may revisit it). Written unattended by the director, 2026-12-07.
+- **Status:** accepted (by the user, 2026-12-08: WS-Q3 decided, no longer provisional; the user may revisit it); its location superseded by [ADR-0023](0023-one-root-split-by-owner.md) (2026-12-09: the state moves into `exchange/state/`). Written unattended by the director, 2026-12-07.
 - **Date:** 2026-12-07
 - **Related:** spec WS (docs/specs/WS-workspaces.md, WS-R5, WS-D2), ADR-0010 (workspaces), ADR-0006 and INST-R5 (the instance folder), HRLY spec (the hourly service)
 

@@ -434,6 +434,17 @@ const pushBranchesScript = (project, branches) =>
   ].join("\n");
 
 /**
+ * CMD-F32, LOGS-D6: what nbs stop could not bring back to the host, for its closing lines. The VM is off by then, and a
+ * pass copies only a running VM: the copy waits for its next start.
+ */
+export const stopLeftBehind = (state, name) => [
+  ...(state.notPushed.length ? [`not pushed to the host (they stay in ${name}): ${state.notPushed.join(", ")}`] : []),
+  ...(state.logsIncomplete
+    ? [`logs not fully copied (${state.logsIncomplete}): they stay on ${name}'s disk; once it runs again (nbs start), the hourly pass copies them within the hour, or at once with: sudo systemctl start nbs-hourly.service`]
+    : []),
+];
+
+/**
  * CMD-R8, second half: the VM's side of nbs stop, from its probe (pure).
  * @param {{name: string}} project
  * @param {{director: boolean, branches?: string[], unreadableBranches?: number, branch?: string, clean?: boolean, repo?: boolean}} vm
