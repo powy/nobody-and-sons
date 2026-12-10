@@ -6,7 +6,7 @@ It moves:
 
 | From (old layout) | To (split layout, under `<root>`) | Step |
 |---|---|---|
-| `~/.local/state/nbs/` (`ui-runs/`, `provision-vm/`, `prune/`, `meetings/`) | `nbs-instance/state/` | `move-user-state` (you) |
+| `~/.local/state/nbs/` (`ui-runs/`, `provision-vm/`, `prune/`, `meetings/`) | `nbs-instance/state/` (`meetings/` becomes `reviews/`, PRV-R9) | `move-user-state` (you) |
 | each checkout you name with `--checkout <project>=<path>`, its worktrees repaired | `projects/<project>-ws/<project>/` | `move-checkouts` (you) |
 | `<old root>/<project>.git` | `exchange/<project>/mailbox.git` | `move-workspace` (root) |
 | `<old root>/archive/<project>/` | `exchange/<project>/logs/` | `move-workspace` (root) |
@@ -109,11 +109,11 @@ node ops/nbs.mjs start <project>                      # last: its director resum
 ```
 Then, once for the host:
 ```
-node ops/nbs.mjs factory update                       # from your own login session: installs the meeting job (PRM-S5)
+node ops/nbs.mjs factory update                       # from your own login session: installs the review job (PRM-S5, nbs-review.timer)
 ```
 - **Keep the host file local:** `config/hosts/<host>.json` (the switch, the new root, `libvirt.pool` gone) stays uncommitted after the move, and so does `config/hosts/<host>.json.before-lay-s5b` (LAY-D12, decided on 2026-12-11). The move's report still says to commit the host file: that line is outdated.
 - **SELinux** (Fedora and other enforcing hosts): `vms/` must carry the image label, or qemu can't open the disks. `sudo restorecon -R -n -v <root>/vms` must list nothing (`restorecon` sets each file's label to the one the policy names for its path; `-n` only shows what it would change, `-v` lists it); if it lists files, run `sudo restorecon -R -v <root>/vms`. Not covered by the test host.
-- **After the first meeting:** its report is in `<root>/nbs-instance/state/meetings/<project>/`, and nothing new in `~/.local/state/nbs/meetings/`. Not covered by the test host.
+- **After the first review report:** it is in `<root>/nbs-instance/state/reviews/<project>/`, and nothing new in `~/.local/state/nbs/meetings/`. Not covered by the test host.
 
 ## 8. What is left behind, and when to remove it
 Nothing is deleted by the move (raw logs are never deleted by a script). Remove each by hand, when its condition holds:
