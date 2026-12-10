@@ -176,12 +176,13 @@ test("LAY-R8, LAY-Q6, LAY-S5b: stops before any step: the key naming another poo
   for (const [conf, facts, reason] of cases) assert.match(migrationStops(conf, facts).join("\n"), reason);
 });
 
-test("LAY-R8, LAY-Q6, LAY-S5b, LAY-D12: the report: without --from-pool, how to move the VM files too; with it, the host file to commit and its old copy, the old pool left, each VM started by create-vm; stopped between the edit and install-host, the VMs kept stopped", () => {
+test("LAY-R8, LAY-Q6, LAY-S5b, LAY-D12: the report: without --from-pool, how to move the VM files too; with it, the host file kept local (not committed, LAY-D12) and its old copy, the old pool left, each VM started by create-vm; stopped between the edit and install-host, the VMs kept stopped", () => {
   const named = migrationReport(config, { ok: true, failed: null, held: true, from: "/srv/nbs" }).join("\n");
   assert.match(named, /To move the VM files and base images into \/srv\/nobody-and-sons\/vms as well \(LAY-Q6\): run node ops\/migrate-layout\.mjs --from \/srv\/nbs --from-pool scald \(it removes libvirt\.pool from the host file once they have moved\)/);
   const report = migrationReport(config, { ok: true, failed: null, held: true, from: "/srv/nbs", fromPool: "scald" }).join("\n");
-  // Review of LAY-S5b, m5: the exact file to commit, and the backup left out of the commit.
-  assert.match(report, /libvirt\.pool was removed from config\/hosts\/box\.json: commit that file in the factory's checkout \(git add config\/hosts\/box\.json\); leave config\/hosts\/box\.json\.before-lay-s5b, the old file kept beside it, out of the commit/);
+  // Review of LAY-S5b, m5: the exact file and its backup; LAY-D12 (the user, 2026-12-11): both stay local, not committed.
+  assert.match(report, /libvirt\.pool was removed from config\/hosts\/box\.json, which stays a local file \(not committed, LAY-D12\); config\/hosts\/box\.json\.before-lay-s5b is the old file, kept beside it: remove it once the moved host file works/);
+  assert.doesNotMatch(report, /git add|commit that file/);
   // Review of LAY-S6 (should-fix): the system connection named; destroy, then undefine; the folder kept.
   assert.match(report, /The pool scald is left defined, with what in its folder isn't the factory's: once nothing uses it, virsh --connect qemu:\/\/\/system pool-destroy scald, then virsh --connect qemu:\/\/\/system pool-undefine scald \(libvirt forgets the pool; its folder and the files in it stay\)/);
   // Review of LAY-S6 (B1): provision-vm needs the VM running, create-vm never starts an existing domain, nbs start
