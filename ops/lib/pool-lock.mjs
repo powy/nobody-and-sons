@@ -77,10 +77,15 @@ export const replaceStale = (path, temporary) => {
 };
 
 /** Takes the pool's lock for `what` (a script's name), or names the live run holding it. */
-export const takePoolLock = (poolPath, what, now) => {
-  const path = join(poolPath, POOL_LOCK);
+export const takePoolLock = (poolPath, what, now) => takeLock(join(poolPath, POOL_LOCK), what, now, "the pool's lock");
+
+/**
+ * Takes the lock file at `path` for `what`, or names the live run holding it: the pool's scheme for any lock that is
+ * one file (LOGS-R8: a log destination's `incoming.lock`). Never waits.
+ */
+export const takeLock = (path, what, now, name = path) => {
   const record = lockRecord({ bootId: bootId(), pid: process.pid, start: startTimeOf(process.pid), what, now });
-  if (!record.ok) throw new Error(`cannot take the pool's lock: ${record.error}`);
+  if (!record.ok) throw new Error(`cannot take ${name}: ${record.error}`);
   const temporary = `${path}.${process.pid}.tmp`;
   rmSync(temporary, { force: true }); // a leftover of a killed run that had this PID
   writeFileSync(temporary, record.text, { flag: "wx" });
@@ -103,8 +108,10 @@ export const takePoolLock = (poolPath, what, now) => {
 };
 
 /** Releases the lock if this process holds it. */
-export const releasePoolLock = (poolPath) => {
-  const path = join(poolPath, POOL_LOCK);
+export const releasePoolLock = (poolPath) => releaseLock(join(poolPath, POOL_LOCK));
+
+/** Releases the lock file at `path` if this process holds it. */
+export const releaseLock = (path) => {
   let lock;
   try {
     lock = JSON.parse(readFileSync(path, "utf8"));

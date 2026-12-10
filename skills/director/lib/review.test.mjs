@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { REVIEW_HEADINGS, reviewDocumentOf, reviewDocumentProblems } from "./review.mjs";
+import { REVIEW_HEADINGS, reviewCopyPath, reviewDocumentOf, reviewDocumentProblems } from "./review.mjs";
 
 const doc = (sections) => sections.map(([heading, text]) => `## ${heading}\n${text}\n`).join("\n");
 const full = doc([
@@ -47,4 +47,8 @@ test("DIR-R7, DIR-R8: the task's rules ask for the same five headings the loop c
   const rules = readFileSync(new URL("../TASK.md", import.meta.url), "utf8");
   for (const heading of REVIEW_HEADINGS) assert.ok(rules.includes(`## ${heading}`), heading);
   for (const word of ["DIRECTOR_OUTCOME", "arbiter", "blocked", "docs/reports/", "never push"]) assert.ok(rules.includes(word), word);
+});
+
+test("REV-R2: a pushed branch's review document is copied to reviews/<id>.md in the director's folder", () => {
+  assert.equal(reviewCopyPath("login"), "reviews/login.md");
 });

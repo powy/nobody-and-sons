@@ -28,7 +28,7 @@ const maybeRef = (gitDir, name) => {
 
 before(() => {
   scratch = mkdtempSync(join(tmpdir(), "nbs-pr-"));
-  config = { hostName: "box", root: join(scratch, "old"), workspacesRoot: join(scratch, "work"), libvirtPool: "scald", projects: Array.from({ length: 32 }, (_, i) => ({ name: `p${i}` })) };
+  config = { hostName: "box", root: join(scratch, "work"), layout: "split", libvirtPool: "scald", projects: Array.from({ length: 32 }, (_, i) => ({ name: `p${i}` })) };
 });
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -228,7 +228,7 @@ test("PRM-D12: no checkout, or no workspaces, stops before factory is asked for 
   const options = { ...p.options, bundle: () => ((asked += 1), { ok: true }) };
   rmSync(p.checkout, { recursive: true });
   assert.match(runPr(config, p.project, "feat/cart", options).error, /checkout/);
-  assert.match(runPr({ ...config, workspacesRoot: undefined }, p.project, "feat/cart", options).error, /workspaces/);
+  assert.match(runPr({ ...config, layout: undefined }, p.project, "feat/cart", options).error, /needs the split layout/);
   assert.equal(asked, 0);
 });
 

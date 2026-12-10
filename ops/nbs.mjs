@@ -6,17 +6,18 @@
 // Usage: node ops/nbs.mjs <command> [--host <name>] [--dry-run]   (node ops/nbs.mjs --help)
 import { spawnSync } from "node:child_process";
 import { closeSync, constants, existsSync, lstatSync, openSync, readSync, writeSync } from "node:fs";
-import { hostname } from "node:os";
+import { homedir, hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
-import { FACTORY, NODE_BIN, oldLayoutNote, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
+import { ENGINE_LINK, FACTORY, NODE_BIN, oldLayoutNote, userStatePaths, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
+import { userStateRefusal } from "./lib/user-state.mjs";
 import { lockPool } from "./lib/image-pool.mjs";
 import { planProjectRemove, recheckResult, runRemoveActions } from "./lib/project-remove-plan.mjs";
 import { applyRemoveAction, observeRemove } from "./lib/project-remove.mjs";
 import { hasMainRef } from "./lib/add-project-plan.mjs";
 import { USAGE, baseImageDecision, declaredProject, mainDecision, factorySteps, oldNameNote, parseCommandLine, projectFor, projectSteps, rootRefusal } from "./lib/nbs-plan.mjs";
 import { runSteps } from "./lib/nbs-run.mjs";
-import { formatCommand, shellLine, stepInvocation } from "./lib/nbs-steps.mjs";
+import { shellLine, stepInvocation } from "./lib/nbs-steps.mjs";
 import { observeBaseImage, observeDomain, observeHost, probeVm, runInVm, shutDownVm, startVm, vmAccess, waitForSsh } from "./lib/nbs-vm.mjs";
 import {
   parseNotPushed,
@@ -34,7 +35,9 @@ import {
   shutdownTimeoutStop,
   stopOutputShown,
   wrapUpReport,
+  stopLeftBehind,
 } from "./lib/nbs-vm-plan.mjs";
+import { HOURLY_SERVICE, HOURLY_TIMER, hourlyNowCommands, hourlyNowFailure, hourlyNowRefusal } from "./lib/hourly-units.mjs";
 import { describeAction, formatPlan } from "./lib/plan.mjs";
 import { applyPlan, readAccounts, readPlainFile } from "./lib/host.mjs";
 import { WRAPPERS } from "./lib/bundle-wrappers.mjs";
@@ -129,15 +132,28 @@ const disableDirector = (access, action) => {
 // pushed, and the VM shuts down only after its work and logs were brought back, or the user was told what wasn't.
 const STOP_FAILURE_HINT = "Fix the cause and run nbs stop again: what is done is skipped.";
 
-// CMD-F32: what nbs stop could not bring back to the host, for the closing lines.
-const leftBehind = (state, name, project) => [
-  ...(state.notPushed.length ? [`not pushed to the host (they stay in ${name}): ${state.notPushed.join(", ")}`] : []),
-  ...(state.logsIncomplete ? [`logs not fully copied (${state.logsIncomplete}): they stay on ${name}'s disk; run ops/pull-vm-logs.mjs ${project} after the next start`] : []),
-];
+/**
+ * LOGS-D6: the logs copied now by the hourly pass (one mechanism, two triggers): started, and started again after a
+ * pass that was running. The first failure ends it, with its reason; null when every pass ended well.
+ */
+const runHourlyNow = (project, hostName) => {
+  const installed = loadConfig(`${ENGINE_LINK}/config/`, hostName);
+  const timer = spawnSync("systemctl", ["is-enabled", HOURLY_TIMER], { encoding: "utf8" });
+  const refusal = hourlyNowRefusal(project, { projects: installed.ok ? installed.config.projects.map(({ name }) => name) : null, timerState: timer.stdout ?? "" });
+  if (refusal) return refusal;
+  const state = spawnSync("systemctl", ["is-active", HOURLY_SERVICE], { encoding: "utf8" });
+  const since = new Date().toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC");
+  for (const words of hourlyNowCommands(state.error ? "" : state.stdout, { interactive: Boolean(process.stdin.isTTY) })) {
+    say(`+ ${shellLine(words)}`);
+    const result = spawnSync(words[0], words.slice(1), { stdio: "inherit" });
+    if (result.status !== 0) return hourlyNowFailure(words, result.status, since);
+  }
+  return null;
+};
 const listLines = (lines) => lines.map((line) => `  - ${line}`).join("\n");
 
 // Applies one action of nbs stop (CMD-R8). `state` carries the VM's access and what could not be brought back.
-const applyStopAction = (config, project, state, host) => async (action) => {
+const applyStopAction = (config, project, state, hostName) => async (action) => {
   switch (action.type) {
     case "waitForSsh":
       return connectVm(config, project, state, action);
@@ -162,14 +178,12 @@ const applyStopAction = (config, project, state, host) => async (action) => {
     }
     case "pullLogs": {
       // CMD-F33: the logs stay on the VM's disk, so a partial or failed copy is reported and the shutdown goes on.
-      const invocation = stepInvocation({ step: "pull-vm-logs", args: [action.project] }, { repoDir, userNode: process.execPath, factoryNode: null, host, dryRun: false });
-      say(formatCommand(invocation));
-      const result = spawnSync(invocation.command, invocation.args, { stdio: "inherit" });
-      if (result.status !== 0) state.logsIncomplete = `pull-vm-logs ended with ${result.status ?? result.signal ?? result.error?.message}`;
+      const failure = runHourlyNow(project.name, hostName);
+      if (failure) state.logsIncomplete = failure;
       return undefined;
     }
     case "shutdownVm": {
-      const left = leftBehind(state, action.name, project.name);
+      const left = stopLeftBehind(state, action.name);
       if (!(await shutDownVm(action.name, action.timeoutMinutes))) {
         const stop = shutdownTimeoutStop(action.name, action.timeoutMinutes, !left.length);
         throw new Error(left.length ? `${stop}\nNot brought back:\n${listLines(left)}` : stop);
@@ -199,7 +213,7 @@ const stopInVm = async (project, state, apply) => {
   const plan = planStopVm(project, { ...after.value, director: false, stopAt: "", stopRunning: false });
   say(`\n${formatPlan(`In ${name}:`, plan)}\n`);
   if (!(await applyPlan(plan.actions, apply, STOP_FAILURE_HINT))) return 1;
-  const left = leftBehind(state, name, project.name);
+  const left = stopLeftBehind(state, name);
   if (!left.length) {
     say("\nDone.");
     return 0;
@@ -208,14 +222,14 @@ const stopInVm = async (project, state, apply) => {
   return 1;
 };
 
-const stopWork = async (config, project, { dryRun, hostName, host }) => {
+const stopWork = async (config, project, { dryRun, hostName }) => {
   const name = vmName(project.name);
   const hostPlan = planStopHost({ project, ...observeDomain(name) });
   say(formatPlan(`nbs stop ${project.name}: host ${hostName}${dryRun ? " (dry run: nothing is changed)" : ""}`, hostPlan));
   if (hostPlan.stops.length) return 1;
   if (!hostPlan.actions.length) return 0;
   const state = { access: null, notPushed: [], logsIncomplete: null };
-  const apply = applyStopAction(config, project, state, host);
+  const apply = applyStopAction(config, project, state, hostName);
   if (!dryRun) {
     say("");
     if (!(await applyPlan(hostPlan.actions, apply, STOP_FAILURE_HINT))) return 1;
@@ -392,7 +406,7 @@ const main = async () => {
       console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
       return 1;
     }
-    return removeWork(loaded.config, found.project.name, { dryRun, hostName, host });
+    return removeWork(loaded.config, found.project.name, { dryRun, hostName });
   }
   // Each step is prepared when its turn comes: install-host may just have installed libvirt and the factory's Node.
   const prepare = (step) => () => {
@@ -449,17 +463,15 @@ const bundleAsFactory = (project) => () => {
   return asFactory(words);
 };
 
-/** PRN-D17 (B2): the VM's logs and director files to the archive; a failure stops nbs project remove. */
-const pullLogsFor = (project, host) => {
-  const invocation = stepInvocation({ step: "pull-vm-logs", args: [project] }, { repoDir, userNode: process.execPath, factoryNode: null, host, dryRun: false });
-  say(formatCommand(invocation));
-  const result = spawnSync(invocation.command, invocation.args, { stdio: "inherit" });
-  return result.status === 0 ? { ok: true } : { ok: false, error: `pull-vm-logs ended with ${result.status ?? result.signal ?? result.error?.message}: nothing is removed until the logs are copied` };
+/** PRN-D17 (B2), LOGS-D6: the VM's logs and director files to the archive by the hourly pass; any failure stops nbs project remove. */
+const pullLogsFor = (project, hostName) => {
+  const failure = runHourlyNow(project, hostName);
+  return failure ? { ok: false, error: `${failure}: nothing is removed until the logs are copied` } : { ok: true };
 };
 
 // PRN-R11, PRN-D17: nbs project remove: the check (the VM over SSH, the mailbox through factory's bundle), the plan, and
 // a real run under the pool's lock that stops at the first failure, the check made again right before the destroy.
-const removeWork = (config, project, { dryRun, hostName, host }) => {
+const removeWork = (config, project, { dryRun, hostName }) => {
   say(`nbs project remove ${project}: host ${hostName}${dryRun ? " (dry run: the VM and its files are kept; factory's bundle and your staging repo are refreshed to make the check)" : ""}`);
   const factoryUid = usesWorkspaces(config) ? readAccounts().uid(FACTORY) : null;
   if (factoryUid === undefined) {
@@ -479,7 +491,7 @@ const removeWork = (config, project, { dryRun, hostName, host }) => {
   if (dryRun) return 0;
   const apply = (action) => {
     say(`- ${describeAction(action)}`);
-    if (action.type === "pullLogs") return pullLogsFor(action.project, host);
+    if (action.type === "pullLogs") return pullLogsFor(action.project, hostName);
     if (action.type === "recheckRemove") return recheckResult(project, observe());
     return applyRemoveAction(action);
   };
@@ -499,12 +511,20 @@ const removeWork = (config, project, { dryRun, hostName, host }) => {
   return 0;
 };
 
-// PRM-R6, R7: the review by hand (REV-S5: once nbs meeting); its reports under the user's ~/.local/state/nbs/meetings (PRM-Q5).
-const meetingReportsDir = () => `${process.env.HOME}/.local/state/nbs/meetings`;
+// PRM-R6, R7: the review by hand (REV-S5: once nbs meeting); its reports in the user's state folder (LAY-R6: the instance
+// folder's state/ with the split layout, else as before, PRM-Q5).
+const meetingReportsDir = (config) => userStatePaths(config, process.env, homedir()).meetings;
+// LAY-R6: a real run writes its report there; the instance folder is install-host's (LAY-R4), never made here.
+const meetingStateRefusal = (config, dryRun) => {
+  const refusal = dryRun ? null : userStateRefusal(config);
+  if (refusal) console.error(`Cannot continue: ${refusal}`);
+  return refusal;
+};
 const meetingNow = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
 
 const meetingWork = (config, project, action, dryRun, onlyNew = false) => {
-  const reportsDir = meetingReportsDir();
+  if (meetingStateRefusal(config, dryRun)) return 1;
+  const reportsDir = meetingReportsDir(config);
   const now = meetingNow();
   say(`nbs review ${action} ${project}${onlyNew ? " --new" : ""}${dryRun ? " (dry run: nothing is changed)" : ""}`);
   if (action === "prepare") {
@@ -525,7 +545,8 @@ const meetingWork = (config, project, action, dryRun, onlyNew = false) => {
 // PRM-D19: nbs review prepare --new, the timer's run: each declared project in turn, one failing never stopping the
 // others; the exit code says whether any failed.
 const meetingNewWork = (config, dryRun) => {
-  const reportsDir = meetingReportsDir();
+  if (meetingStateRefusal(config, dryRun)) return 1;
+  const reportsDir = meetingReportsDir(config);
   const now = meetingNow();
   say(`nbs review prepare --new${dryRun ? " (dry run: nothing is changed)" : ""}`);
   const run = prepareMeetings(config, meetingProjects(config, undefined), { dryRun, now, reportsDir, say, complain: (line) => console.error(line) });

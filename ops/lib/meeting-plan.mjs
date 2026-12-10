@@ -56,7 +56,8 @@ export const parseChecksRecord = (text) => {
 
 /**
  * PRM-R5, R7, PRM-D10: each branch's state: ready (a pass for the tip last seen, or a tip not seen: claimed,
- * unverified), failed, older (a pass for another tip), noRecord (a branch seen without a record), unreadable.
+ * unverified), failed, older (a pass for another tip), noRecord (a branch seen without a record), unreadable;
+ * REV-R3: noChecks (a pass with kind none: the project runs no checks, so nothing says it is ready).
  * @param {{records: Map<string, object>, tips: Map<string, string>}} facts records by branch ({error} when unreadable)
  */
 export const readiness = ({ records, tips }) => {
@@ -66,6 +67,7 @@ export const readiness = ({ records, tips }) => {
     if (!record) return { name, state: "noRecord" };
     if (record.error) return { name, state: "unreadable", why: record.error };
     if (record.result === "fail") return { name, state: "failed", record };
+    if (record.kind === "none") return { name, state: "noChecks", record };
     const tip = tips.get(name);
     return { name, state: tip && tip !== record.sha ? "older" : "ready", record };
   });
@@ -92,6 +94,7 @@ const WHY = {
   failed: (entry) => `failed (${entry.record.kind || "checks"} on ${short(entry.record.sha)}, log ${entry.record.log || "?"})`,
   older: (entry) => `record for an older tip: the tip doesn't match its record (${short(entry.record.sha)}): run the checks again`,
   noRecord: () => "no checks record",
+  noChecks: (entry) => `no checks run (the project sets no check command; pushed at ${short(entry.record.sha)}): not ready`,
   unreadable: (entry) => entry.why,
 };
 

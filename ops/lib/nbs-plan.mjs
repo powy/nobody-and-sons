@@ -8,13 +8,13 @@ export const USAGE = [
   "Usage: node ops/nbs.mjs <command> [--host <name>] [--dry-run]",
   "  factory init|update                      set up or update the factory on this machine (install-host, vm-firewall, base image)",
   "  project init|update <owner/repo|name>    set up or update a project (add-project, create-vm, authorize-vm, vm-log-key, provision-vm)",
-  "  project remove <project>                 delete the VM and its disk files, only once the mailbox holds every branch of it (needs workspaces.root)",
+  "  project remove <project>                 delete the VM and its disk files, only once the mailbox holds every branch of it (needs the split layout)",
   "  start <project>                          start the work: the VM (if memory allows), main updated, the director",
   "  stop <project>                           stop the work: the director (asked to wrap up first), its branches pushed to the host, logs pulled, VM shut down",
   "  director start|stop <project>            start the director in the running VM, or stop it cleanly (asked to wrap up first)",
   "  director stop <project> --at <time>      schedule that clean stop in the VM (a systemd calendar time); --cancel removes it",
   "  ui [--port <n>]                          the interface on http://127.8.7.38:<n> (default 8738): every project's state",
-  "  pr <project> <branch>...                 branches of the mailbox to GitHub, then their PRs, after one approval (needs workspaces.root)",
+  "  pr <project> <branch>...                 branches of the mailbox to GitHub, then their PRs, after one approval (needs the split layout)",
   "  pr <project> --sync                      GitHub's main into the checkout, then into the mailbox (after a merge)",
   "  review prepare <project>                 the review report, from the last hourly copy (pushes nothing)",
   "  review prepare [<project>] --new         the same, for every project (or one), only when a checks record arrived (the hourly timer's run)",
@@ -166,7 +166,7 @@ export const mainDecision = (project, { workspaces, hasMain, dryRun }) => {
   if (hasMain === null)
     return { run: false, stop: `the factory's repo of ${project} can't be read (or its packed-refs is over 16 MiB), so it is unknown whether main is in it: log in again if install-host has just added you to group factory, then run this again` };
   if (!workspaces)
-    return { run: false, stop: `the factory's repo of ${project} has no main, and only nbs pr brings it in, which needs workspaces.root (ADR-0015): move this host to the workspaces first, then run this again` };
+    return { run: false, stop: `the factory's repo of ${project} has no main, and only nbs pr brings it in, which needs the split layout (ADR-0015): move this host to the split layout first (LAY-S5), then run this again` };
   return { run: false, stop: `the mailbox of ${project} has no main yet (ADR-0015: it comes in through you): clone the project at its checkout if not done, run nbs pr ${project} --sync, then run this again` };
 };
 

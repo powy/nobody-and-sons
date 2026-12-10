@@ -5,7 +5,7 @@ import { parseCommandLine } from "./nbs-plan.mjs";
 import { PR_BODY_MAX, branchRefusal, bundleRefsRefusal, fitBody, ghCreateWords, isProjectRemote, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, stagingUpdates, titleRefusal } from "./pr-plan.mjs";
 
 // PRM-S1: nbs pr <project> <branch> (PRM-R1, R2, R9).
-const config = { hostName: "box", root: "/srv/nbs", workspacesRoot: "/home/me/work", libvirtPool: "scald", projects: [{ name: "shop" }] };
+const config = { hostName: "box", root: "/home/me/work", layout: "split", libvirtPool: "scald", projects: [{ name: "shop" }] };
 
 test("PRM-R1: nbs pr takes a project and a branch; both are required", () => {
   const parsed = parseCommandLine(["pr", "shop", "feat/cart", "--dry-run"]);
@@ -22,8 +22,8 @@ test("PRM-R1: nbs pr takes a project and a branch; both are required", () => {
 });
 
 test("PRM-Q1: with the workspaces, the user's checkout is <root>/<p>-ws/<p>; without them, none", () => {
-  assert.equal(checkoutPath(config, "shop"), "/home/me/work/shop-ws/shop");
-  assert.equal(checkoutPath({ ...config, workspacesRoot: undefined }, "shop"), null);
+  assert.equal(checkoutPath(config, "shop"), "/home/me/work/projects/shop-ws/shop");
+  assert.equal(checkoutPath({ ...config, layout: undefined }, "shop"), null);
 });
 
 test("PRM-R1: only a branch the gate accepts: <type>/<slug>", () => {
@@ -86,9 +86,9 @@ test("PRM-R9: the dry run lists every command, in order, changing nothing", () =
   const text = lines.join("\n");
   const order = [
     "sudo -u factory /opt/nbs/bin/nbs-bundle-branches shop",
-    "/home/me/work/shop-ws/development-buffer-drop/branches.bundle",
+    "/home/me/work/exchange/shop/from-vm/branches.bundle",
     "index-pack --stdin --strict",
-    "/home/me/work/shop-ws/staging.git",
+    "/home/me/work/projects/shop-ws/staging.git",
     "update-ref --stdin",
     "refs/heads/feat/cart --not refs/heads/main",
     "transfer.fsckObjects=true fetch",

@@ -21,7 +21,7 @@ const run = (name, settings, project = "shop") => {
 test("AGC-R9: no settings.json: the director's defaults, on one line", () => {
   const result = run("none");
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout, "--model 'opus' --effort 'medium'\n");
+  assert.equal(result.stdout, "--model 'opus' --effort 'high'\n");
 });
 
 test("AGC-R9: the director role's keys of settings.json; the task role's never", () => {

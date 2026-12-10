@@ -31,9 +31,6 @@ Unknown keys are refused, so a typo is never silently ignored.
 | `claudeCode.version` | `"x.y.z"` | pinned | Claude Code installed in the base image. |
 | `claudeCode.sha256` | object | per platform | SHA-256 of the `claude` binary by platform (`linux-x64`, `linux-arm64`), from `https://downloads.claude.ai/claude-code-releases/<version>/manifest.json`. |
 | `ccusage.version` | `"x.y.z"` | pinned | ccusage installed for the agent in the base image. |
-| `chezmoi.version` | `"x.y.z"` | pinned | Unused since AGC-S3: the image no longer applies dotfiles (AGC-R7). Kept until the user decides to remove it (AGC-Q7). |
-| `chezmoi.sha256` | object | per architecture | Unused since AGC-S3 (see `chezmoi.version`). |
-| `dotfiles.source` | absolute path | none | Unused since AGC-S3 (AGC-R7, AGC-Q7). Optional. |
 | `mise.version` | `"x.y.z"` | pinned | mise installed in the base image, root-owned in `/usr/local/bin` (AGC-R7). |
 | `mise.sha256` | object | per platform | SHA-256 of `mise-v<version>-<platform>.tar.gz` by platform (`linux-x64`, `linux-arm64`), as GitHub publishes it for the release asset (AGC-Q9). |
 | `codex.version` | `"x.y.z"` | pinned | Codex installed for the agent in `~/.local/bin` in the base image (release tag `rust-v<version>`, AGC-R7). |

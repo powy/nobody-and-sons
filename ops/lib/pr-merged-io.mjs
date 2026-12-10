@@ -64,7 +64,7 @@ const listingDryRunLines = (project) => [
  * branches.bundle), factoryUid, gh (the gh command), say (one line). Returns {ok, entries, error?}.
  */
 export const listBranches = (config, project, { dryRun, bundle, factoryUid, gh, say }) => {
-  if (!usesWorkspaces(config)) return stop("the listing needs workspaces.root: the bundles live in the workspaces (ADR-0015, PRM-D12)");
+  if (!usesWorkspaces(config)) return stop("the listing needs the split layout: the bundles live in exchange/<project>/ (ADR-0015, PRM-D12)");
   if (dryRun) {
     for (const line of listingDryRunLines(project)) say(line);
     return { ok: true, entries: [] };

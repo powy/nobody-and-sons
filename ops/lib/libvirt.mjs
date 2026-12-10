@@ -7,7 +7,7 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { join } from "node:path";
 import { SECURE_PATH } from "./host.mjs";
-import { filterXmlArgs, vmNetworkArg } from "./create-vm-plan.mjs";
+import { RESEED_CHECK_COMMAND, filterXmlArgs, reseedTryTimeoutMs, reseedWaitOutcome, vmNetworkArg } from "./create-vm-plan.mjs";
 import { gib } from "./plan.mjs";
 import { sshWaitHint, vmSshOptions } from "./vm-content.mjs";
 
@@ -337,6 +337,47 @@ export const userKeyUsable = (publicKeyPath, commands) => {
   return Boolean(fingerprint) && loaded.includes(fingerprint);
 };
 
+// VM-R17: the old seed is renamed aside (same folder), never deleted.
+const keepOldSeed = ({ moves }) => {
+  for (const { from, to } of moves) renameSync(from, to);
+};
+
+const startVm = ({ name }) => {
+  tool("virsh", ["--connect", LIBVIRT_URI, "start", name], { quiet: true });
+};
+
+// VM-R17, VM-D23: logs in with the new key alone, against the recorded host keys (never rewritten), until the VM holds
+// that key alone and its push key is the recorded one; a different host key or push key ends the wait at once.
+const waitForReseed = async ({ name, knownHostsFile, pushKeyFile, userKeyFile, userPublicKey, timeoutMinutes }) => {
+  const deadline = Date.now() + timeoutMinutes * 60 * 1000;
+  const pushKey = readFileSync(pushKeyFile, "utf8");
+  const shown = new Set();
+  for (;;) {
+    const address = domainAddress(name);
+    if (address) {
+      const result = (() => {
+        try {
+          return { ok: true, stdout: tool("ssh", [...vmSshOptions(knownHostsFile), "-o", "IdentitiesOnly=yes", "-i", userKeyFile, `agent@${address}`, RESEED_CHECK_COMMAND], { quiet: true, timeoutMs: reseedTryTimeoutMs(deadline - Date.now()) }) };
+        } catch (error) {
+          return { ok: false, stderr: String(error.stderr ?? error.message) };
+        }
+      })();
+      const outcome = reseedWaitOutcome(result, { userPublicKey, pushKey });
+      if (outcome.done) {
+        console.log(`  ${name} answers at ${address} with your new key`);
+        return;
+      }
+      if (outcome.fail) throw new Error(`${name} at ${address}: ${outcome.fail}`);
+      if (outcome.wait && !shown.has(outcome.wait)) {
+        shown.add(outcome.wait);
+        console.log(`  ${name} answers at ${address}: ${outcome.wait}; still waiting`);
+      }
+    }
+    if (Date.now() > deadline) throw new Error(`${name} did not answer with your new key within ${timeoutMinutes} min: virsh console ${name} shows its boot`);
+    await sleep(POLL_INTERVAL_MS);
+  }
+};
+
 /** Applies one action of the create-vm plan. */
 export const applyVmAction = async (action) => {
   switch (action.type) {
@@ -348,6 +389,12 @@ export const applyVmAction = async (action) => {
       return defineVm(action);
     case "waitForVm":
       return waitForVm(action);
+    case "keepOldSeed":
+      return keepOldSeed(action);
+    case "startVm":
+      return startVm(action);
+    case "waitForReseed":
+      return waitForReseed(action);
     default:
       throw new Error(`unknown action type: ${action.type}`);
   }
