@@ -37,15 +37,13 @@ const checkVmSizes = (prefix, sizes, required) =>
     : [{ key: prefix, reason: "must be an object (see config/README.md)" }];
 
 const KNOWN_KEYS = {
-  "": ["paths", "workspaces", "node", "projects", "baseImage", "claudeCode", "ccusage", "chezmoi", "dotfiles", "mise", "codex", "uv", "git", "libvirt", "vm", "prune"],
+  "": ["paths", "workspaces", "node", "projects", "baseImage", "claudeCode", "ccusage", "mise", "codex", "uv", "git", "libvirt", "vm", "prune"],
   paths: ["root"],
   workspaces: ["root"],
   node: ["version", "sha256"],
   baseImage: ["ubuntuRelease", "ubuntuBuild", "sha256"],
   claudeCode: ["version", "sha256"],
   ccusage: ["version"],
-  chezmoi: ["version", "sha256"],
-  dotfiles: ["source"],
   mise: ["version", "sha256"],
   codex: ["version", "sha256"],
   uv: ["version"],
@@ -72,6 +70,11 @@ export const mergeConfig = (base, override) =>
 /** The host name to use: `--host` when given, otherwise the machine's hostname in lowercase. */
 export const hostNameFrom = (hostOption, machineHostname) => (hostOption ?? machineHostname).toLowerCase();
 
+// AGC-Q7 (user, 2026-12-09): keys removed since the image stopped reading the dotfiles (AGC-S3); a file still
+// carrying one is refused with what to do, not a bare "unknown key".
+const REMOVED_KEYS = ["chezmoi", "dotfiles"];
+const REMOVED_REASON = "removed (AGC-Q7: the image no longer uses the dotfiles): delete this key";
+
 const valueAt = (object, keyPath) => keyPath.split(".").reduce((value, key) => (isPlainObject(value) ? value[key] : undefined), object);
 
 const unknownKeys = (merged) =>
@@ -80,7 +83,7 @@ const unknownKeys = (merged) =>
     if (!isPlainObject(section)) return [];
     return Object.keys(section)
       .filter((key) => !allowed.includes(key))
-      .map((key) => ({ key: prefix ? `${prefix}.${key}` : key, reason: "unknown key (see config/README.md)" }));
+      .map((key) => ({ key: prefix ? `${prefix}.${key}` : key, reason: !prefix && REMOVED_KEYS.includes(key) ? REMOVED_REASON : "unknown key (see config/README.md)" }));
   });
 
 /** True for an absolute path of plain segments: no spaces, no `.` or `..`, not `/` alone. */
@@ -160,14 +163,6 @@ const checkImageInputs = (merged) => [
     ...checkChecksums("claudeCode.sha256", claude.sha256, NODE_PLATFORMS),
   ]),
   ...checkSection(merged, "ccusage", (ccusage) => checkVersion("ccusage.version", ccusage.version, NODE_VERSION, "20.1.2")),
-  ...checkSection(merged, "chezmoi", (chezmoi) => [
-    ...checkVersion("chezmoi.version", chezmoi.version, NODE_VERSION, "2.74.2"),
-    ...checkChecksums("chezmoi.sha256", chezmoi.sha256, UBUNTU_ARCHES),
-  ]),
-  // IMG-R9: optional; unused since AGC-S3 (the image no longer reads the dotfiles), kept until AGC-Q7.
-  ...(merged.dotfiles === undefined
-    ? []
-    : checkSection(merged, "dotfiles", (dotfiles) => (isSafeAbsolutePath(dotfiles.source) ? [] : [{ key: "dotfiles.source", reason: "must be an absolute path (letters, digits, . _ -)" }]))),
   // AGC-R7, AGC-Q9: the agents' tools the image installs, pinned.
   ...checkSection(merged, "mise", (mise) => [...checkVersion("mise.version", mise.version, NODE_VERSION, "2026.12.5"), ...checkChecksums("mise.sha256", mise.sha256, NODE_PLATFORMS)]),
   ...checkSection(merged, "codex", (codex) => [...checkVersion("codex.version", codex.version, NODE_VERSION, "0.174.0"), ...checkChecksums("codex.sha256", codex.sha256, NODE_PLATFORMS)]),
@@ -268,8 +263,6 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
       baseImage: { ubuntuRelease: merged.baseImage.ubuntuRelease, ubuntuBuild: merged.baseImage.ubuntuBuild, sha256: merged.baseImage.sha256 },
       claudeCode: { version: merged.claudeCode.version, sha256: merged.claudeCode.sha256 },
       ccusage: { version: merged.ccusage.version },
-      chezmoi: { version: merged.chezmoi.version, sha256: merged.chezmoi.sha256 },
-      dotfilesSource: merged.dotfiles?.source ?? null,
       mise: { version: merged.mise.version, sha256: merged.mise.sha256 },
       codex: { version: merged.codex.version, sha256: merged.codex.sha256 },
       uv: { version: merged.uv.version },
