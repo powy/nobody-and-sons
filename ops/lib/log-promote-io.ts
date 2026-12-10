@@ -187,7 +187,11 @@ const grow = (walk: Walk, relative: string, archive: string, staged: string, arc
       archive,
       (archiveFd) => {
         // Compared under the lock just before; a size that moved since means another writer: nothing written.
-        if (fstatSync(archiveFd).size !== archiveSize) throw new Error("the archive file changed size since it was compared");
+        const before = fstatSync(archiveFd);
+        if (before.size !== archiveSize) throw new Error("the archive file changed size since it was compared");
+        // LOGS-R9 (review): an append changes every name of the file; another name (one left under history/ by a
+        // rewrite cut between its link and its unlink) must never change. Left staged until the user looks.
+        if (before.nlink !== 1) throw new Error("the archive file has other names (hard links; look under history/ for one): never appended to");
         appendBytes(archiveFd, stagedFd, archiveSize, stagedSize, walk.append);
         fsyncSync(archiveFd);
         if (fstatSync(archiveFd).size !== stagedSize || !sameBytes(archiveFd, stagedFd, archiveSize, stagedSize)) return false;
@@ -240,6 +244,9 @@ const promoteEntry = (walk: Walk, relative: string): Counts => {
         return one("new");
       case "identical":
         withFile(archive, (fd) => {
+          // Review: a run killed between an append's writes and its flush leaves an identical file whose bytes may be
+          // only in the page cache; flushed before the staged copy, their other copy, goes.
+          fsyncSync(fd);
           const time = lstatSync(staged).mtime;
           futimesSync(fd, time, time);
         });
