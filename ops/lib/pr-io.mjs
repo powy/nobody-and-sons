@@ -155,7 +155,7 @@ const mergedTitle = (config, project, branch, { gh, staging }) => {
 };
 
 const prRun = (config, project, branch, { dryRun, bundle, factoryUid, gh, base, say }) => {
-  if (!usesWorkspaces(config)) return stop("nbs pr needs workspaces.root: the bundles live in the workspaces (ADR-0015, PRM-D12)");
+  if (!usesWorkspaces(config)) return stop("nbs pr needs the split layout: the bundles live in exchange/<project>/ (ADR-0015, PRM-D12)");
   const refusal = branchRefusal(branch);
   if (refusal) return stop(refusal);
   const paths = workspacePaths(config, project);

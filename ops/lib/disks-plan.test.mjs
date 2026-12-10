@@ -30,9 +30,9 @@ test("PRN-R8: the pool is asked read-only (factory isn't in group libvirt, HRLY)
 });
 
 test("PRN-R8, WS-R5: a project the pass refused is recorded with its refusal, never read through", () => {
-  const moved = { root: "/srv/nbs", workspacesRoot: "/home/me/work", projects: [{ name: "shop" }, { name: "blog" }] };
-  const folders = diskFolders(moved, { state: "/s", index: "/s/index" }, new Map([["blog", "development-logs is a link"]]));
-  assert.deepEqual(folders[2], { what: "logs of blog", path: "/home/me/work/blog-ws/development-logs", error: "not read: development-logs is a link" });
+  const moved = { root: "/home/me/work", layout: "split", projects: [{ name: "shop" }, { name: "blog" }] };
+  const folders = diskFolders(moved, { state: "/s", index: "/s/index" }, new Map([["blog", "logs is a link"]]));
+  assert.deepEqual(folders[2], { what: "logs of blog", path: "/home/me/work/exchange/blog/logs", error: "not read: logs is a link" });
   assert.equal(folders[1].error, undefined);
 });
 
@@ -41,11 +41,11 @@ test("PRN-R8: the folders recorded: the old layout's root and archive; with work
     { what: "root", path: "/srv/nbs" },
     { what: "archive", path: "/srv/nbs/archive" },
   ]);
-  const moved = { root: "/srv/nbs", workspacesRoot: "/home/me/work", projects: [{ name: "shop" }, { name: "blog" }] };
-  assert.deepEqual(diskFolders(moved, { state: "/var/lib/factory/state", index: "/var/lib/factory/state/index" }), [
-    { what: "state", path: "/var/lib/factory/state" },
-    { what: "logs of shop", path: "/home/me/work/shop-ws/development-logs" },
-    { what: "logs of blog", path: "/home/me/work/blog-ws/development-logs" },
+  const moved = { root: "/home/me/work", layout: "split", projects: [{ name: "shop" }, { name: "blog" }] };
+  assert.deepEqual(diskFolders(moved, { state: "/home/me/work/exchange/state", index: "/home/me/work/exchange/state/index" }), [
+    { what: "state", path: "/home/me/work/exchange/state" },
+    { what: "logs of shop", path: "/home/me/work/exchange/shop/logs" },
+    { what: "logs of blog", path: "/home/me/work/exchange/blog/logs" },
   ]);
 });
 

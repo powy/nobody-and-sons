@@ -14,7 +14,7 @@ import { parsePoolPath } from "./lib/base-image-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { SECURE_PATH } from "./lib/host.mjs";
 import { HOURLY_SERVICE, HOURLY_TIMER } from "./lib/hourly-units.mjs";
-import { LIBVIRT_URI, NODE_BIN } from "./lib/layout.mjs";
+import { LIBVIRT_URI, NODE_BIN, splitNotBuilt } from "./lib/layout.mjs";
 import { domainState } from "./lib/libvirt.mjs";
 import { migrationReport, migrationSteps, migrationStops } from "./lib/migrate-plan.mjs";
 import { shellLine } from "./lib/nbs-steps.mjs";
@@ -76,6 +76,12 @@ const main = async () => {
   const loaded = loadConfig(`${repoDir}/config/`, hostName);
   if (!loaded.ok) {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
+    return 1;
+  }
+  // LAY-R7: with the split layout, only once its slice is built (review of LAY-S1).
+  const notBuilt = splitNotBuilt(loaded.config, "migrate-workspaces");
+  if (notBuilt) {
+    console.error(notBuilt);
     return 1;
   }
   const { config } = loaded;

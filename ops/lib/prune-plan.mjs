@@ -3,7 +3,7 @@
 import { isAbsolute, join, normalize } from "node:path";
 import { parseArgs } from "node:util";
 import { emptyPlan, gib } from "./plan.mjs";
-import { factoryPaths, instanceFolder, usesWorkspaces, workspacePaths } from "./layout.mjs";
+import { factoryPaths, instanceFolder, splitFolders, usesWorkspaces, workspacePaths } from "./layout.mjs";
 
 /** The targets prune knows, in the order it runs them (PRN-R2). */
 export const TARGETS = ["base-images", "ui-runs", "removed-vms"];
@@ -76,16 +76,20 @@ export const needsPoolLock = (only) => only.includes("base-images");
 
 /**
  * The folders prune never removes anything in (PRN-R10): the factory's root (its archive inside) and the personal logs;
- * with workspaces.root (WS-S4) also the factory's state, each project's workspace and the instance's sources/ and data/,
- * never the workspaces root nor the instance folder, which hold the instance's pool prune works on.
+ * with the split layout (LAY-R2, WS-S4), exchange/ (the state, the mailboxes, the logs), each project's workspace and
+ * the instance's sources/ and data/, never the factory root itself, which holds vms/, the instance's pool prune works on.
  */
-export const forbiddenFolders = (config, home) => [
-  config.root,
-  join(home, ".agent-workflow"),
-  ...(usesWorkspaces(config)
-    ? [factoryPaths(config).state, ...(config.projects ?? []).map(({ name }) => workspacePaths(config, name).workspace), `${instanceFolder(config)}/sources`, `${instanceFolder(config)}/data`]
-    : []),
-];
+export const forbiddenFolders = (config, home) =>
+  usesWorkspaces(config)
+    ? [
+        splitFolders(config.root).exchange,
+        factoryPaths(config).state,
+        join(home, ".agent-workflow"),
+        ...(config.projects ?? []).map(({ name }) => workspacePaths(config, name).workspace),
+        `${instanceFolder(config)}/sources`,
+        `${instanceFolder(config)}/data`,
+      ]
+    : [config.root, join(home, ".agent-workflow")];
 
 const removalsOf = (plan) => plan.actions.filter(isRemoval);
 const entry = ({ stamp, paths, bytes }) => (stamp === undefined ? { paths, bytes } : { stamp, paths, bytes });

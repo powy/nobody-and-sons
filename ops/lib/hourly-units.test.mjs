@@ -148,30 +148,32 @@ test("TS-D9: a missing root package.json stops the script: the engine's .ts modu
 });
 
 test("WS-R5, WS-S3b: with the setting, only the state folder and each project's logs and mailbox are writable, a missing one never failing the unit", () => {
-  const moved = { hostName: "box", root: "/srv/x", workspacesRoot: "/home/me/work", libvirtPool: "nbs", projects: [{ name: "shop" }, { name: "blog" }] };
+  const moved = { hostName: "box", root: "/home/me/work", layout: "split", libvirtPool: "nbs", projects: [{ name: "shop" }, { name: "blog" }] };
   const writable = hourlyServiceUnit(moved, "192.168.122.0/24").split("\n").filter((line) => line.startsWith("ReadWritePaths="));
   assert.deepEqual(writable, [
-    "ReadWritePaths=/var/lib/factory/state",
-    "ReadWritePaths=-/home/me/work/shop-ws/development-logs -/home/me/work/shop-ws/development-buffer.git",
-    "ReadWritePaths=-/home/me/work/blog-ws/development-logs -/home/me/work/blog-ws/development-buffer.git",
+    "ReadWritePaths=/home/me/work/exchange/state",
+    "ReadWritePaths=-/home/me/work/exchange/shop/logs -/home/me/work/exchange/shop/mailbox.git",
+    "ReadWritePaths=-/home/me/work/exchange/blog/logs -/home/me/work/exchange/blog/mailbox.git",
   ]);
-  assert.ok(!writable.some((line) => /\/var\/lib\/factory( |$)|\/srv\/x/.test(line)), "never the factory's home (authorized_keys) nor paths.root");
+  assert.ok(!writable.some((line) => /\/var\/lib\/factory( |$)|=\/home\/me\/work$/.test(line)), "never the factory's home (authorized_keys) nor the root itself");
   // ProtectHome=yes would hide workspaces under /home: an empty /home (tmpfs) with only each project's two folders
   // bound in, so no other file of any home is visible.
   const unit = hourlyServiceUnit(moved, "192.168.122.0/24");
   assert.match(unit, /^ProtectHome=tmpfs$/m);
   assert.deepEqual(unit.split("\n").filter((line) => line.startsWith("BindPaths=")), [
-    "BindPaths=-/home/me/work/shop-ws/development-logs -/home/me/work/shop-ws/development-buffer.git",
-    "BindPaths=-/home/me/work/blog-ws/development-logs -/home/me/work/blog-ws/development-buffer.git",
+    // LAY-R2: the state folder is under the root too.
+    "BindPaths=/home/me/work/exchange/state",
+    "BindPaths=-/home/me/work/exchange/shop/logs -/home/me/work/exchange/shop/mailbox.git",
+    "BindPaths=-/home/me/work/exchange/blog/logs -/home/me/work/exchange/blog/mailbox.git",
   ]);
   assert.match(hourlyServiceUnit(config, "192.168.122.0/24"), /^ProtectHome=yes$/m, "without the setting, as before");
 });
 
 test("WS-R5 (S3b review): with the setting, the workspaces root is an empty read-only tmpfs under the bound folders, in or outside /home", () => {
-  for (const workspacesRoot of ["/home/me/work", "/scald/work"]) {
-    const unit = hourlyServiceUnit({ hostName: "box", root: "/srv/x", workspacesRoot, libvirtPool: "nbs", projects: [{ name: "shop" }] }, "192.168.122.0/24").split("\n");
-    const tmpfs = unit.indexOf(`TemporaryFileSystem=${workspacesRoot}:ro`);
-    assert.ok(tmpfs > 0, workspacesRoot);
+  for (const root of ["/home/me/work", "/scald/work"]) {
+    const unit = hourlyServiceUnit({ hostName: "box", root, layout: "split", libvirtPool: "nbs", projects: [{ name: "shop" }] }, "192.168.122.0/24").split("\n");
+    const tmpfs = unit.indexOf(`TemporaryFileSystem=${root}:ro`);
+    assert.ok(tmpfs > 0, root);
     assert.ok(tmpfs < unit.findIndex((line) => line.startsWith("BindPaths=")), "before the bound folders");
   }
   assert.doesNotMatch(hourlyServiceUnit({ hostName: "box", root: "/srv/x" }, "192.168.122.0/24"), /TemporaryFileSystem=/, "without the setting, as before");
