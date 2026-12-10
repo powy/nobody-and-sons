@@ -143,3 +143,8 @@ test("VM-R17, VM-D23: the wait's outcomes: done with the new key alone; wait bef
   // VM-D6: the push key is the one recorded at creation.
   assert.match(reseedWaitOutcome(answer(userKey, "ssh-ed25519 AAAAOther x"), expected).fail, /push key/);
 });
+
+test("VM-D23: an address with no recorded host key (a new lease) ends the wait too, saying so", () => {
+  const outcome = reseedWaitOutcome({ ok: false, stderr: "No ED25519 host key is known for 192.168.122.9 and you have requested strict checking.\r\nHost key verification failed." }, { userPublicKey: userKey, pushKey: "x" });
+  assert.match(outcome.fail, /new lease/);
+});

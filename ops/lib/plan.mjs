@@ -175,6 +175,12 @@ export const describeAction = (action) => {
       return `copy from ${action.name}: rsync ${action.args.map((arg) => (/[\s"]/.test(arg) ? `"${arg}"` : arg)).join(" ")}`;
     case "defineVm":
       return `define VM ${action.name} (${action.vcpus} vCPU, ${action.memoryMiB} MiB, host CPU (${action.cpu}), interface filtered by ${action.filter} (address learned from DHCP), ${action.autostart ? "starts with the host" : "doesn't start with the host"}) on ${action.disk} with seed ${action.seedIso}, and boot it`;
+    case "keepOldSeed":
+      return `keep the old seed aside: ${action.moves.map(({ from, to }) => `${from} → ${to}`).join(", ")}`;
+    case "startVm":
+      return `start ${action.name} (it is left running)`;
+    case "waitForReseed":
+      return `wait until ${action.name} answers over SSH with your key ${action.userKeyFile} alone, and holds that key alone (at most ${action.timeoutMinutes} min); its host key checked against the one recorded in ${action.knownHostsFile} (kept, VM-Q13), its push key against ${action.pushKeyFile} (kept, VM-D6)`;
     case "waitForVm":
       return `wait until ${action.name} answers over SSH (at most ${action.timeoutMinutes} min), record its host key in ${action.knownHostsFile}, save its push key's public half to ${action.pushKeyFile}`;
     case "setOrigin":
