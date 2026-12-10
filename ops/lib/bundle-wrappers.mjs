@@ -91,7 +91,7 @@ export const planBundleWrappers = (config, facts) => {
     return combinePlans(folder, {
       ...emptyPlan(),
       actions: [...wrappers, ...removeRule(facts)],
-      notes: [`no sudoers rule for the bundle wrappers: ${config.workspacesRoot} must be owned by your own account (${user ?? "it can't be read"}), the one nbs pr runs as`],
+      notes: [`no sudoers rule for the bundle wrappers: ${config.root} must be owned by your own account (${user ?? "it can't be read"}), the one nbs pr runs as`],
     });
   }
   // The rule is root-only (440): without root its text is unknown, never a reason to rewrite it.
@@ -112,6 +112,6 @@ export const parseWrapperArgs = (args, config) => {
   if (host !== config.hostName) return { ok: false, error: `this wrapper was installed for host ${host}, not ${config.hostName}: run install-host again` };
   if (!PROJECT_NAME.test(project)) return { ok: false, error: `not a project name: ${JSON.stringify(project)}` };
   if (!config.projects.some((candidate) => candidate.name === project)) return { ok: false, error: `${project} is not declared in the host file` };
-  if (!usesWorkspaces(config)) return { ok: false, error: "workspaces.root is not set: the bundles live in the workspaces (ADR-0015)" };
+  if (!usesWorkspaces(config)) return { ok: false, error: "layout is not split: the bundles live in exchange/<project>/ (ADR-0015)" };
   return { ok: true, project };
 };

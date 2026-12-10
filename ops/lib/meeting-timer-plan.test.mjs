@@ -112,10 +112,10 @@ test("PRM-S5: refused as root, without the user manager, or when the installed e
   assert.match(dry.notes.join("\n"), /engine/);
 });
 
-test("PRM-S5: on the old layout (no workspaces.root) nbs meeting can't run: the timer isn't installed, and that is said", () => {
+test("PRM-S5: on the old layout (layout not split) nbs meeting can't run: the timer isn't installed, and that is said", () => {
   const plan = planMeetingTimer({ ...want, workspaces: false }, facts);
   assert.deepEqual([plan.stops, plan.actions], [[], []]);
-  assert.match(plan.notes.join("\n"), /workspaces\.root/);
+  assert.match(plan.notes.join("\n"), /needs the split layout/);
 });
 
 test("PRM-S5: linger off or unknown is noted: the timer then runs only while the user is logged in", () => {

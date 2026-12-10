@@ -1,11 +1,12 @@
-// Unit tests of the layout (spec docs/specs/WS-workspaces.md, WS-R2, slice WS-S1: every path from layout.mjs,
-// today's values, no change of behaviour).
+// Unit tests of the layout (spec docs/specs/WS-workspaces.md, WS-R2, slice WS-S1: every path from layout.mjs; spec
+// docs/specs/LAY-layout.md, LAY-R1, R2, R7, slice LAY-S1: the split layout's tree behind layout: "split", the WS target
+// layout gone, LAY-D3).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
-import { baseImageFiles, BASE_IMAGE_FILE, BUILD_FILE, factoryPaths, instanceFolder, isBaseImageFile, oldLayoutNote, usesWorkspaces, vmFiles, workspacePaths } from "./layout.mjs";
+import { baseImageFiles, BASE_IMAGE_FILE, BUILD_FILE, checkoutPath, factoryPaths, instanceFolder, instancePoolFolder, isBaseImageFile, oldLayoutNote, splitNotBuilt, SPLIT_ROOT_DEFAULT, usesWorkspaces, vmFiles, workspacePaths } from "./layout.mjs";
 import * as layout from "./layout.mjs";
 
 const config = { root: "/srv/nbs", libvirtPool: "nbs" };
@@ -66,7 +67,8 @@ test("WS-R2: no script builds a layout path by hand", () => {
     readdirSync(folder, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? files(join(folder, entry.name)) : entry.name.endsWith(".mjs") ? [join(folder, entry.name)] : []));
   const scanned = files(ops).filter((path) => !/\.(test|integration|testhost)\.mjs$/.test(path) && !path.endsWith("/lib/layout.mjs") && !relative(ops, path).startsWith("gate/"));
   assert.ok(scanned.length > 20, "the scripts were found");
-  const forbidden = ["development-buffer", "development-logs", "-vm-development", "-ws/", "nobody-and-sons-instance", "/archive/", "/srv/nbs", "nbs-base-", "}.git"];
+  // LAY-R2: the split layout's names too (LAY-S1), and the WS target's names, gone.
+  const forbidden = ["development-buffer", "development-logs", "-vm-development", "-ws/", "nobody-and-sons-instance", "/archive/", "/srv/nbs", "nbs-base-", "}.git", "/srv/nobody-and-sons", "nbs-instance", "/exchange/", "/projects/${", "mailbox.git", "/from-vm", "/to-vm"];
   const allowed = "https://project@github.com/${project.owner}/${project.repo}.git";
   const found = scanned.flatMap((path) =>
     readFileSync(path, "utf8")
@@ -76,34 +78,62 @@ test("WS-R2: no script builds a layout path by hand", () => {
   assert.deepEqual(found, []);
 });
 
-const moved = { root: "/srv/nbs", libvirtPool: "nbs", workspacesRoot: "/home/me/work" };
+// LAY-R1, R2 (ADR-0023): the split layout, behind the host file's layout: "split" (LAY-R7, LAY-Q1).
+const moved = { root: "/srv/nobody-and-sons", libvirtPool: "nbs", layout: "split" };
 
-test("WS-R3, WS-R8, WS-S2: with workspaces.root set, a project's paths are in its workspace", () => {
+test("LAY-R2: with layout split, a project's paths: its workspace under projects/, what passes to and from the VM under exchange/", () => {
   assert.deepEqual(workspacePaths(moved, "shop"), {
-    workspace: "/home/me/work/shop-ws",
-    worktrees: "/home/me/work/shop-ws/worktrees",
-    mailbox: "/home/me/work/shop-ws/development-buffer.git",
-    logs: "/home/me/work/shop-ws/development-logs",
-    state: "/home/me/work/shop-ws/development-logs/state",
+    workspace: "/srv/nobody-and-sons/projects/shop-ws",
+    worktrees: "/srv/nobody-and-sons/projects/shop-ws/worktrees",
+    exchange: "/srv/nobody-and-sons/exchange/shop",
+    mailbox: "/srv/nobody-and-sons/exchange/shop/mailbox.git",
+    logs: "/srv/nobody-and-sons/exchange/shop/logs",
+    state: "/srv/nobody-and-sons/exchange/shop/logs/state",
     vmPool: "nbs",
-    // ADR-0015, PRM-D11
-    userDrop: "/home/me/work/shop-ws/drop",
-    mainBundle: "/home/me/work/shop-ws/drop/main.bundle",
-    factoryDrop: "/home/me/work/shop-ws/development-buffer-drop",
-    branchesBundle: "/home/me/work/shop-ws/development-buffer-drop/branches.bundle",
-    staging: "/home/me/work/shop-ws/staging.git",
+    // ADR-0015, PRM-D11, LAY-Q2, Q3: the VM's drop and the user's, both in exchange/<project>/.
+    userDrop: "/srv/nobody-and-sons/exchange/shop/to-vm",
+    mainBundle: "/srv/nobody-and-sons/exchange/shop/to-vm/main.bundle",
+    factoryDrop: "/srv/nobody-and-sons/exchange/shop/from-vm",
+    branchesBundle: "/srv/nobody-and-sons/exchange/shop/from-vm/branches.bundle",
+    staging: "/srv/nobody-and-sons/projects/shop-ws/staging.git",
   });
+  assert.equal(checkoutPath(moved, "shop"), "/srv/nobody-and-sons/projects/shop-ws/shop");
+  assert.equal(checkoutPath(config, "shop"), null);
 });
 
-test("WS-R4, WS-R6, WS-S2: with workspaces.root set, the instance folder is named next to the workspaces", () => {
-  assert.equal(instanceFolder(moved), "/home/me/work/nobody-and-sons-instance");
+test("LAY-R2: with layout split, the instance folder is nbs-instance/ and the instance's pool is in vms/", () => {
+  assert.equal(instanceFolder(moved), "/srv/nobody-and-sons/nbs-instance");
   assert.equal(instanceFolder(config), null);
+  assert.equal(instancePoolFolder(moved), "/srv/nobody-and-sons/vms");
+  assert.equal(instancePoolFolder({ ...moved, libvirtPool: "scald" }), null, "a pool the host names is not the instance's");
+  assert.equal(instancePoolFolder(config), null);
 });
 
-test("WS-R9: the layout in use, and the one note while the host has not moved", () => {
+test("LAY-R1: the split layout's default root", () => {
+  assert.equal(SPLIT_ROOT_DEFAULT, "/srv/nobody-and-sons");
+});
+
+test("LAY-R7 (LAY-S2): with layout split, install-host and add-project act (LAY-S2 built); the WS migration's scripts still stop until LAY-S5", () => {
+  const split = { root: "/home/me/work", libvirtPool: "nbs", layout: "split" };
+  for (const script of ["install-host", "add-project"]) assert.equal(splitNotBuilt(split, script), null, script);
+  for (const script of ["migrate-workspaces", "move-workspace", "rewrite-gate-keys"]) assert.match(splitNotBuilt(split, script), /LAY-S5/, script);
+  for (const script of ["install-host", "add-project", "migrate-workspaces", "move-workspace", "rewrite-gate-keys"]) assert.equal(splitNotBuilt(config, script), null, `${script}: the old layout, as before`);
+  assert.equal(splitNotBuilt(split, "hourly"), null);
+  assert.match(splitNotBuilt(split, "move-workspace"), /remove layout/, "says how to go back");
+});
+
+test("LAY-R7 (re-review of LAY-S1): each script that waits for a later slice asks splitNotBuilt before acting", () => {
+  for (const script of ["migrate-workspaces", "move-workspace", "rewrite-gate-keys"]) {
+    const source = readFileSync(fileURLToPath(new URL(`../${script}.mjs`, import.meta.url)), "utf8");
+    assert.ok(source.includes(`splitNotBuilt(loaded.config, "${script}")`), script);
+  }
+});
+
+test("LAY-R7: the layout in use, and the one note while the host has not moved", () => {
   assert.equal(usesWorkspaces(config), false);
   assert.equal(usesWorkspaces(moved), true);
-  assert.match(oldLayoutNote(config), /workspaces\.root/);
+  assert.equal(usesWorkspaces({ ...config, workspacesRoot: "/home/me/work" }), false, "the WS target layout is gone (LAY-D3)");
+  assert.match(oldLayoutNote(config), /layout.*split/);
   assert.match(oldLayoutNote(config), /\/srv\/nbs/);
   assert.equal(oldLayoutNote(moved), null);
 });
@@ -117,12 +147,83 @@ test("WS-D13 (by: user, 2026-12-08): one pool for the instance: no VM folder or 
   assert.equal(factoryPaths(moved).imagesPool, workspacePaths(moved, "shop").vmPool, "the base images are in the same pool");
 });
 
-test("WS-R5, WS-S3b (WS-Q3 by: user, 2026-12-08): with the setting, the factory's own state is in /var/lib/factory/state", () => {
+test("LAY-R2 (ADR-0014): with layout split, the factory's own state is in exchange/state/", () => {
   assert.deepEqual(factoryPaths(moved), {
     imagesPool: "nbs",
-    state: "/var/lib/factory/state",
-    hourlyLock: "/var/lib/factory/state/hourly.lock",
-    index: "/var/lib/factory/state/index",
-    toReview: "/var/lib/factory/state/index/to-review.md",
+    state: "/srv/nobody-and-sons/exchange/state",
+    hourlyLock: "/srv/nobody-and-sons/exchange/state/hourly.lock",
+    index: "/srv/nobody-and-sons/exchange/state/index",
+    toReview: "/srv/nobody-and-sons/exchange/state/index/to-review.md",
   });
+});
+
+// LAY-R6, slice LAY-S4: the user's run logs and state, in nbs-instance/state/ with the split layout; where they were without.
+const runLogsConfig = { root: "/srv/nbs", libvirtPool: "scald" };
+const runLogsSplit = { root: "/home/me/work", libvirtPool: "nbs", layout: "split" };
+
+test("LAY-R6: with layout split, the user's run logs and state are in nbs-instance/state/, outside data/", () => {
+  for (const env of [{}, { XDG_STATE_HOME: "/x/state" }, { XDG_STATE_HOME: "rel" }]) {
+    const paths = layout.userStatePaths(runLogsSplit, env, "/home/me");
+    assert.deepEqual(paths, {
+      state: "/home/me/work/nbs-instance/state",
+      uiRuns: "/home/me/work/nbs-instance/state/ui-runs",
+      provisionLogs: "/home/me/work/nbs-instance/state/provision-vm",
+      prune: "/home/me/work/nbs-instance/state/prune",
+      meetings: "/home/me/work/nbs-instance/state/meetings",
+    });
+    for (const path of Object.values(paths)) {
+      assert.ok(path.startsWith(`${instanceFolder(runLogsSplit)}/state`), path);
+      assert.ok(!path.startsWith(`${instanceFolder(runLogsSplit)}/data`), `${path}: never in data/, a Git repo`);
+    }
+  }
+});
+
+test("LAY-R6: without layout split, each stays where it was (each its own rule, as before)", () => {
+  assert.deepEqual(layout.userStatePaths(runLogsConfig, {}, "/home/me"), {
+    state: "/home/me/.local/state/nbs",
+    uiRuns: "/home/me/.local/state/nbs/ui-runs",
+    provisionLogs: "/home/me/.local/state/nbs/provision-vm",
+    prune: "/home/me/.local/state/nbs/prune",
+    meetings: "/home/me/.local/state/nbs/meetings",
+  });
+  const xdg = layout.userStatePaths(runLogsConfig, { XDG_STATE_HOME: "/x/state" }, "/home/me");
+  assert.equal(xdg.uiRuns, "/x/state/nbs/ui-runs");
+  assert.equal(xdg.provisionLogs, "/x/state/nbs/provision-vm");
+  assert.equal(xdg.prune, "/x/state/nbs/prune");
+  // The meeting reports never read XDG_STATE_HOME (PRM-Q5, as built): unchanged.
+  assert.equal(xdg.meetings, "/home/me/.local/state/nbs/meetings");
+  // provision-vm took a relative XDG_STATE_HOME as is; the others ignore it (as built).
+  const relative = layout.userStatePaths(runLogsConfig, { XDG_STATE_HOME: "rel" }, "/home/me");
+  assert.equal(relative.provisionLogs, "rel/nbs/provision-vm");
+  assert.equal(relative.uiRuns, "/home/me/.local/state/nbs/ui-runs");
+  assert.equal(relative.prune, "/home/me/.local/state/nbs/prune");
+});
+
+test("LAY-R6: every writer and reader of the user's run logs takes its folder from userStatePaths, never builds it", () => {
+  const ops = fileURLToPath(new URL("..", import.meta.url));
+  // Each file, the keys it uses.
+  const users = { "nbs.mjs": ["meetings"], "provision-vm.mjs": ["provisionLogs"], "prune.mjs": ["uiRuns", "prune"], "lib/ui-server.mjs": ["uiRuns", "prune"] };
+  for (const [name, keys] of Object.entries(users)) {
+    const source = readFileSync(join(ops, name), "utf8");
+    assert.match(source, /userStatePaths\(/, `${name} asks userStatePaths`);
+    // Review of LAY-S4: the key read off userStatePaths(...) itself (its arguments may call homedir()), not any .prune.
+    for (const key of keys) assert.match(source, new RegExp(`userStatePaths\\((?:[^()]|\\([^()]*\\))*\\)\\.${key}\\b`), `${name} uses userStatePaths(...).${key}`);
+    assert.doesNotMatch(source, /\.local\/state|"\.local", "state"|XDG_STATE_HOME|\brunsDir\(|\bstateFolder\(/, `${name} builds no state path itself`);
+    if (keys.includes("prune")) assert.doesNotMatch(source, /"nbs", "prune"|\bwriteReport\(/, `${name}: the prune folder from userStatePaths, written by writeReportIn`);
+  }
+});
+
+test("LAY-R6, LAY-R4 (review of LAY-S4): each writer of the user's state asks userStateRefusal before it writes; provision-vm after its dry run", () => {
+  const ops = fileURLToPath(new URL("..", import.meta.url));
+  const source = (name) => readFileSync(join(ops, name), "utf8");
+  // provision-vm: a real run needs libvirt and a VM to get that far, so its order is read from the source.
+  const provision = source("provision-vm.mjs");
+  const dryReturn = provision.indexOf("if (commandLine.dryRun) return 0;");
+  const asked = provision.indexOf("userStateRefusal(loaded.config)");
+  const written = provision.indexOf("mkdirSync(dirname(logFile)");
+  assert.ok(dryReturn > 0 && asked > dryReturn && written > asked, "provision-vm: dry run, then the refusal, then the log");
+  // nbs ui: the run file's folder is made only once the refusal is asked.
+  const ui = source("lib/ui-server.mjs");
+  const run = ui.slice(ui.indexOf("const run = async"));
+  assert.ok(run.indexOf("userStateRefusal(server.config)") > 0 && run.indexOf("userStateRefusal(server.config)") < run.indexOf("mkdirSync(server.runs"), "nbs ui: refused before its run file");
 });

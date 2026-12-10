@@ -1,5 +1,7 @@
 # feat(logs): add the staging and promotion code of the log archive, not yet called
 
+> **Corrected (2026-12-10):** this slice built LOGS-D5 backwards (the set-aside scheme the decision rejects). [The fix](S2-fix_2026-12-10-0638Z_LOGS-S2_logs-append-in-place.md) appends in place with a read-back check; the sections below on `.replaced/` no longer hold.
+
 - **Task ID:** 2026-12-09-1333Z_LOGS-S2_logs-s2-staging-and-promotion
 - **Spec / slice:** [docs/specs/LOGS-log-retrieval.md](../../specs/LOGS-log-retrieval.md), slice LOGS-S2
 - **Ticket:** none

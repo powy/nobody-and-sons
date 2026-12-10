@@ -79,32 +79,55 @@ export const PUBLISHED_KEYS_DIR = "/etc/nbs/vm-keys";
 /** HOST-F3's example of a root folder, in messages. */
 export const ROOT_EXAMPLE = "/srv/nbs";
 
-/** WS-R9: the new layout is used once the host file sets workspaces.root; until then, today's. */
-export const usesWorkspaces = (config) => typeof config.workspacesRoot === "string";
+/** LAY-R1 (ADR-0023): the factory root's default with the split layout (nbs-root); the old layout keeps the defaults'. */
+export const SPLIT_ROOT_DEFAULT = "/srv/nobody-and-sons";
 
-/** WS-R9: what a script says once while the host has not moved to the workspaces. */
+/**
+ * LAY-R7, LAY-Q1: the split layout (ADR-0023) is used once the host file sets layout: "split"; until then, the old one.
+ * The name is WS's (LAY-S1: same functions, new values); the WS target layout (workspaces.root) is gone (LAY-D3).
+ */
+export const usesWorkspaces = (config) => config.layout === "split";
+
+/** LAY-R7: what a script says once while the host has not moved to the split layout. */
 export const oldLayoutNote = (config) =>
-  usesWorkspaces(config) ? null : `workspaces.root is not set: this host still uses the old layout under ${config.root} (the workspaces migration, WS-S5, moves it)`;
+  usesWorkspaces(config) ? null : `layout is not "split": this host still uses the old layout under ${config.root} (the move, LAY-S5, brings it to the split layout)`;
 
-/** WS-R3: a project's workspace folder, under the workspaces' root. */
-const workspaceFolder = (workspacesRoot, project) => `${workspacesRoot}/${project}-ws`;
+// LAY-R7 (review of LAY-S1): the scripts whose split side comes in a later slice: the WS migration's pieces read their
+// old root from paths.root, the new root with the split layout (LAY-S5, --from).
+const SPLIT_LATER = { "migrate-workspaces": "LAY-S5", "move-workspace": "LAY-S5", "rewrite-gate-keys": "LAY-S5" };
 
-/** A project's paths (WS-R3): with workspaces.root, its workspace; without, today's layout (WS-D8). The VM's files are
- * in the instance's pool in both (WS-D13). */
+/** LAY-R7: why a script must not act yet with the split layout (its slice not built), or null. */
+export const splitNotBuilt = (config, script) =>
+  usesWorkspaces(config) && SPLIT_LATER[script]
+    ? `${script} doesn't handle the split layout yet (${SPLIT_LATER[script]}): remove layout from the host file to keep the old layout until then`
+    : null;
+
+/** LAY-R2: the root's folders, by owner: the user's projects and instance, factory's exchange, the VMs' pool. */
+export const splitFolders = (root) => ({ projects: `${root}/projects`, instance: `${root}/nbs-instance`, exchange: `${root}/exchange`, vms: `${root}/vms` });
+
+/** LAY-R2: a project's workspace folder (the user's), under projects/. */
+const workspaceFolder = (root, project) => `${splitFolders(root).projects}/${project}-ws`;
+
+/** A project's paths: with the split layout (LAY-R2), its workspace under projects/ and what passes between the VM and
+ * the user under exchange/<project>/; without, the old layout (WS-D8). The VM's files are in the instance's pool in
+ * both (WS-D13). */
 export const workspacePaths = (config, project) => {
   if (!usesWorkspaces(config)) {
     const paths = projectPaths(config.root, project);
     return { mailbox: paths.bareRepo, logs: paths.archive, state: paths.state, vmPool: config.libvirtPool };
   }
-  const workspace = workspaceFolder(config.workspacesRoot, project);
-  const logs = `${workspace}/development-logs`;
-  // ADR-0015, PRM-D11: one writer per drop: the user's (main.bundle, read by factory), factory's (branches.bundle).
-  const userDrop = `${workspace}/drop`;
-  const factoryDrop = `${workspace}/development-buffer-drop`;
+  const workspace = workspaceFolder(config.root, project);
+  const exchange = `${splitFolders(config.root).exchange}/${project}`;
+  const logs = `${exchange}/logs`;
+  // ADR-0015, PRM-D11, LAY-Q2, Q3: one writer per drop: the user's (to-vm/: main.bundle, read by factory), factory's
+  // (from-vm/: branches.bundle).
+  const userDrop = `${exchange}/to-vm`;
+  const factoryDrop = `${exchange}/from-vm`;
   return {
     workspace,
     worktrees: `${workspace}/worktrees`,
-    mailbox: `${workspace}/development-buffer.git`,
+    exchange,
+    mailbox: `${exchange}/mailbox.git`,
     logs,
     state: `${logs}/state`,
     vmPool: config.libvirtPool,
@@ -122,35 +145,56 @@ export const INSTANCE_RECORD = "/etc/nbs/instance.json";
 /** WS-D13 (by: user, 2026-12-08): the instance's one pool (base images, every VM's files), unless the host names one. */
 export const INSTANCE_POOL = "nbs";
 
-/** WS-R4: the instance pool's folder, when this instance makes its pool (workspaces.root, the host naming none), else null. */
-export const instancePoolFolder = (config) => (usesWorkspaces(config) && config.libvirtPool === INSTANCE_POOL ? `${instanceFolder(config)}/images` : null);
+/** LAY-R2: the instance pool's folder, vms/, when this instance makes its pool (the split layout, the host naming none), else null. */
+export const instancePoolFolder = (config) => (usesWorkspaces(config) && config.libvirtPool === INSTANCE_POOL ? splitFolders(config.root).vms : null);
 
-/** WS-R4: the running factory's folder, next to the workspaces; null in today's layout. */
-export const instanceFolder = (config) => (usesWorkspaces(config) ? `${config.workspacesRoot}/nobody-and-sons-instance` : null);
+/** LAY-R2: the running factory's folder (INST: sources/, data/), nbs-instance/; null in the old layout. */
+export const instanceFolder = (config) => (usesWorkspaces(config) ? splitFolders(config.root).instance : null);
+
+/**
+ * LAY-R6: the user's run logs and state. With the split layout, in nbs-instance/state/ (outside data/, a Git repo),
+ * whatever XDG_STATE_HOME says. Without, each where it was, by its own rule as built (until LAY-S7): the interface's
+ * runs and prune's report under $XDG_STATE_HOME/nbs when it is absolute, else ~/.local/state/nbs (UI-R10, PRN-R7);
+ * provision-vm's logs under $XDG_STATE_HOME as given, else ~/.local/state; the meeting reports always under
+ * ~/.local/state/nbs (PRM-Q5).
+ */
+export const userStatePaths = (config, env, home) => {
+  if (usesWorkspaces(config)) {
+    const state = `${splitFolders(config.root).instance}/state`;
+    return { state, uiRuns: `${state}/ui-runs`, provisionLogs: `${state}/provision-vm`, prune: `${state}/prune`, meetings: `${state}/meetings` };
+  }
+  const homeState = `${home}/.local/state`;
+  const xdg = env.XDG_STATE_HOME;
+  const state = `${xdg?.startsWith("/") ? xdg : homeState}/nbs`;
+  return { state, uiRuns: `${state}/ui-runs`, provisionLogs: `${xdg || homeState}/nbs/provision-vm`, prune: `${state}/prune`, meetings: `${homeState}/nbs/meetings` };
+};
 
 /** The folder of every project's logs (the archive's root), created by install-host. */
 export const archiveRoot = (root) => `${root}/archive`;
 
 /**
  * LOGS-R4, R8 (LOGS-Q3, Q4): in a log destination (a project's archive), the staging folders of the passes
- * (`incoming/<stamp>/<to>/`), the destination's one lock, and where an archive copy waits while a grown copy replaces
- * it (LOGS-D5): `incoming/.replaced/<to>/<path>`, never a stamp's name.
+ * (`incoming/<stamp>/<to>/`) and the destination's one lock.
  */
 export const incomingPaths = (dest) => ({
   incoming: `${dest}/incoming`,
   lock: `${dest}/incoming.lock`,
-  replaced: `${dest}/incoming/.replaced`,
 });
 
-/** WS-R5 (WS-Q3, ADR-0014): the factory's own state with workspaces.root, never /var/lib/factory itself. */
-export const FACTORY_STATE = `${FACTORY_HOME}/state`;
+/** Review: rsync's temporary files during a copy, never a stamp's name (so never promoted). */
+export const partialDir = (dest) => `${incomingPaths(dest).incoming}/.partial`;
 
-/** The factory's own paths: the images' pool, the hourly pass's lock and the review queue (WS-R5: in the state folder). */
+/** LOGS-R4: one pass's staging folder, `<dest>/incoming/<stamp>` (the stamp to the second, runStamp). */
+export const stagingDir = (dest, stamp) => `${incomingPaths(dest).incoming}/${stamp}`;
+
+/** The factory's own paths: the images' pool, the hourly pass's lock and the review queue (LAY-R2, ADR-0014: with the
+ * split layout in exchange/state/, never factory's home). */
 export const factoryPaths = (config) => {
   if (!usesWorkspaces(config)) {
     return { imagesPool: config.libvirtPool, hourlyLock: `${config.root}/hourly.lock`, index: `${config.root}/index`, toReview: `${config.root}/index/to-review.md` };
   }
-  return { imagesPool: config.libvirtPool, state: FACTORY_STATE, hourlyLock: `${FACTORY_STATE}/hourly.lock`, index: `${FACTORY_STATE}/index`, toReview: `${FACTORY_STATE}/index/to-review.md` };
+  const state = `${splitFolders(config.root).exchange}/state`;
+  return { imagesPool: config.libvirtPool, state, hourlyLock: `${state}/hourly.lock`, index: `${state}/index`, toReview: `${state}/index/to-review.md` };
 };
 
 /** Name of the libvirt domain (and the hostname) of a project's VM. */

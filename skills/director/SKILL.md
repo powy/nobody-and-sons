@@ -78,4 +78,4 @@ Never push this repo, never add a remote, never rewrite its history. Read it in 
 nbs waits only for the time the message gives (15 min from the time written in `.nbs-stop-requested`, if only the file reached you), then stops you anyway: be quick, and if a step would take longer, cut it where it can resume and say so in `progress.md`.
 
 ## Interruptions
-The user may stop you at any time for a meeting. Answer their questions, then resume from "Start" when asked.
+The user reviews your branches whenever they choose, from the host, without stopping you. If they open a session with you, answer their questions, then resume from "Start" when asked.

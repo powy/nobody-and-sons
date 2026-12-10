@@ -1,7 +1,7 @@
 // Pure core of ops/install-host.mjs: from the config and the observed state of the machine, the plan
 // that prepares it for the factory (HOST-R3 to R6, R13). The shell (install-host.mjs) observes and applies.
-import { AUTHORIZED_KEYS, DEFAULT_GIT_SHELL, FACTORY, FACTORY_HOME, NODE_BASE, NODE_LINK, archiveRoot, factoryPaths, instanceFolder, instancePoolFolder, nodePlatform, nodeReleaseFolder, usesWorkspaces } from "./layout.mjs";
-import { combinePlans, emptyPlan, planPath } from "./plan.mjs";
+import { AUTHORIZED_KEYS, DEFAULT_GIT_SHELL, FACTORY, FACTORY_HOME, NODE_BASE, NODE_LINK, archiveRoot, factoryPaths, instancePoolFolder, nodePlatform, nodeReleaseFolder, splitFolders, usesWorkspaces } from "./layout.mjs";
+import { combinePlans, emptyPlan, planFactoryDir, planPath } from "./plan.mjs";
 import { planLibvirtPool } from "./libvirt-pool-plan.mjs";
 import { planGateCommands, planSshServer } from "./vm-access-plan.mjs";
 import { checkInstanceRecord, checkTraversable, checkTrustedFolder } from "./workspace-check.mjs";
@@ -71,15 +71,31 @@ export const hostPaths = (root) => {
 /** paths.root's own folders, named exactly (never a text prefix: a root may be /var/lib, above factory's home). */
 const rootFolders = (root) => [root, archiveRoot(root), factoryPaths({ root }).index];
 
-/** WS-R5: with workspaces.root, the factory's state folder and its index instead of paths.root's folders. */
+/**
+ * WS-R5: with the split layout, the factory's state folder and its index instead of paths.root's folders. Review of
+ * LAY-S2: made by factory in its exchange/ (2750, as exchange/'s setgid gives them), root acting nowhere below it.
+ */
 const statePaths = (config) => {
   const { state, index } = factoryPaths(config);
-  return [state, index].map((path) => ({ path, kind: "dir", owner: FACTORY, group: FACTORY, mode: 0o750 }));
+  return [state, index].map((path) => ({ path, kind: "dir", owner: FACTORY, group: FACTORY, mode: 0o2750, asFactory: true }));
 };
 
-/** What install-host manages for this config: hostPaths, or (WS-R5) its first entries and the state folder. */
-export const managedPaths = (config) =>
-  usesWorkspaces(config) ? [...hostPaths(config.root).filter((desired) => !rootFolders(config.root).includes(desired.path)), ...statePaths(config)] : hostPaths(config.root);
+/**
+ * LAY-R2, R4: with the split layout, the root's folders install-host makes, in order: the projects and instance folders (the
+ * root's owner's, 755), exchange/ (factory's, 2750), before exchange/state/. user: the root's owner and group as
+ * observed (null when only the paths are wanted).
+ */
+const splitPaths = (config, user) => {
+  const folders = splitFolders(config.root);
+  const users = (path) => ({ path, kind: "dir", owner: user?.owner ?? null, group: user?.group ?? null, mode: 0o755 });
+  return [users(folders.projects), users(folders.instance), { path: folders.exchange, kind: "dir", owner: FACTORY, group: FACTORY, mode: 0o2750 }];
+};
+
+/** What install-host manages for this config: hostPaths, or (WS-R5, LAY-R4) its first entries, the root's folders and the state folder. */
+export const managedPaths = (config, user = null) =>
+  usesWorkspaces(config)
+    ? [...hostPaths(config.root).filter((desired) => !rootFolders(config.root).includes(desired.path)), ...splitPaths(config, user), ...statePaths(config)]
+    : hostPaths(config.root);
 
 /** Desired state of the folder of the factory's Node releases (ADR-0004): created before the download. */
 export const NODE_BASE_DESIRED = { path: NODE_BASE, kind: "dir", owner: "root", group: "root", mode: 0o755 };
@@ -249,6 +265,49 @@ export const parentOf = (path) => path.slice(0, path.lastIndexOf("/")) || "/";
 
 // HOST-F3: the root folder is created by the script or already belongs to factory; an existing folder
 // owned by someone else (a typo such as /srv or /home) is never taken over.
+/**
+ * LAY-R3, R4: the split layout's root: made by the user who runs install-host through sudo (never by the script), a
+ * folder they own, its chain trusted (WS-R6), passable by factory on its way to exchange/; projects/ and
+ * the instance folder trusted when present, exchange/ factory's folder when present (never taken over).
+ */
+const planSplitRoot = (config, facts) => {
+  const root = config.root;
+  const user = facts.invokingUser;
+  const stop = (...stops) => ({ ...emptyPlan(), stops });
+  // Review: sudo from root's own shell (SUDO_USER=root) is no user either.
+  if (!user || user === "root") return stop(`the factory root ${root} is the user's who runs install-host: run it with sudo from your own account`);
+  const observed = facts.paths[root] ?? { exists: false };
+  if (observed.unreadable) return stop(`${root} cannot be checked (run with sudo)`);
+  if (!observed.exists) return stop(`the factory root ${root} doesn't exist: create it as yours (LAY-R4): sudo mkdir -p ${root} && sudo chown ${user}: ${root}, then run again`);
+  if (observed.kind === "symlink") return stop(`${root} is a link (never followed): make the factory root a folder of yours`);
+  if (observed.kind !== "dir") return stop(`${root} is not a folder: make the factory root a folder of yours`);
+  if (observed.owner !== user) return stop(`${root} belongs to ${observed.owner}, not to ${user} who runs install-host: sudo chown ${user}: ${root}, then run again`);
+  const folders = splitFolders(root);
+  const exchange = facts.paths[folders.exchange];
+  const exchangeStops = !exchange?.exists
+    ? []
+    : exchange.kind === "symlink"
+      ? [`${folders.exchange} is a link (never followed): remove it, then run again`]
+      : exchange.kind !== "dir"
+        ? [`${folders.exchange} is not a folder: remove it, then run again`]
+        : exchange.owner !== FACTORY
+          ? [`${folders.exchange} belongs to ${exchange.owner}, not to ${FACTORY}: the script never takes over a folder; fix it by hand`]
+          : [];
+  const stops = [
+    ...new Set([
+      ...checkTrustedFolder(root, facts.paths),
+      ...checkTraversable(root, facts.paths, "factory goes through it to exchange/"),
+      ...[folders.projects, folders.instance].flatMap((path) => (facts.paths[path]?.exists || facts.paths[path]?.unreadable ? checkTrustedFolder(path, facts.paths) : [])),
+      // Review C2: another account's projects or instance folder is never chowned: a stop.
+      ...[folders.projects, folders.instance]
+        .filter((path) => facts.paths[path]?.exists && facts.paths[path].kind === "dir" && facts.paths[path].owner !== user && facts.paths[path].owner !== FACTORY)
+        .map((path) => `${path} belongs to ${facts.paths[path].owner}, not to ${user} who owns ${root}: fix it by hand`),
+      ...exchangeStops,
+    ]),
+  ];
+  return stops.length ? stop(...stops) : emptyPlan();
+};
+
 const planRootFolder = (root, facts) => {
   const observed = facts.paths[root] ?? { exists: false };
   const parent = facts.paths[parentOf(root)] ?? { exists: false };
@@ -310,6 +369,7 @@ export const planInstallHost = (config, facts) => {
   if (!nodePlatform(facts.arch) || !QEMU_BY_ARCH[facts.arch]) return { ...emptyPlan(), stops: [`unsupported architecture: ${facts.arch} (x64 and arm64 are supported)`] };
   const kvm = facts.kvm ? emptyPlan() : { ...emptyPlan(), stops: ["/dev/kvm is missing: enable virtualization (VT-x/AMD-V) in the firmware"] };
   const gitShell = facts.commands["git-shell"] ?? DEFAULT_GIT_SHELL;
+  const rootPlan = usesWorkspaces(config) ? planSplitRoot(config, facts) : planRootFolder(config.root, facts);
   return combinePlans(
     kvm,
     planPrerequisites(facts),
@@ -318,9 +378,12 @@ export const planInstallHost = (config, facts) => {
     planNode(config, facts),
     planAccount(facts, gitShell),
     planShells(facts, gitShell),
-    ...(usesWorkspaces(config) ? [] : [planRootFolder(config.root, facts)]),
+    rootPlan,
     planAuthorizedKeys(facts),
-    ...managedPaths(config).map((desired) => planPath(desired, facts.paths[desired.path] ?? { exists: false })),
+    // Review of LAY-S2: a root that stops plans nothing inside it.
+    ...managedPaths(config, facts.paths[config.root])
+      .filter((desired) => !(rootPlan.stops.length && desired.path.startsWith(`${config.root}/`)))
+      .map((desired) => (desired.asFactory ? planFactoryDir(desired.path, facts.paths[desired.path] ?? { exists: false }, desired.mode) : planPath(desired, facts.paths[desired.path] ?? { exists: false }))),
     // LNX-R6: labelled once managedPaths has made factory's .ssh.
     planFactorySshLabel(facts),
     planGateCommands(facts),
@@ -347,9 +410,9 @@ const selinuxNeeds = (path, facts) => {
 };
 
 /**
- * WS-D13, WS-S4: with workspaces.root and no pool named by the host, the instance's pool, made in its images/ folder
- * (never in libvirt's own folder); its folder labelled on SELinux before the pool is defined. A missing instance
- * folder (the user's, named by INST, never made here) leaves it for the next run. Otherwise HOST-R14 as before.
+ * WS-D13, WS-S4: with the split layout, and no pool named by the host, the instance's pool, made in vms/
+ * (never in libvirt's own folder); its folder labelled on SELinux before the pool is defined. A missing root
+ * (the user's, never made here) stops the plan (planSplitRoot, LAY-R4). Otherwise HOST-R14 as before.
  */
 const planPoolStep = (config, poolFacts) => {
   const images = instancePoolFolder(config);
@@ -367,18 +430,18 @@ const planPoolStep = (config, poolFacts) => {
   if (poolFacts.pool?.exists && poolFacts.folder?.exists === false) {
     return { ...emptyPlan(), stops: [`libvirt pool ${config.libvirtPool} is defined on ${images}, which is missing: recreate the folder (root:libvirt 2775) or undefine the pool (virsh pool-undefine ${config.libvirtPool}), then run again`] };
   }
-  // WS-R6: root acts in the user's instance folder only once its chain can be trusted; qemu must pass through it.
+  // WS-R6, LAY-R3: root acts in the user's root (vms/ sits in it) only once its chain can be trusted; qemu must pass
+  // through it.
   const chain = poolFacts.chain ?? {};
   const trust = [
-    ...checkTrustedFolder(instanceFolder(config), chain),
+    ...checkTrustedFolder(config.root, chain),
     ...(chain[images]?.exists ? checkTrustedFolder(images, chain) : []),
     ...checkTraversable(images, chain, "qemu goes through it to the VMs' disks"),
     ...checkInstanceRecord(config, poolFacts.instanceRecord),
   ];
   if (trust.length) return { ...emptyPlan(), stops: trust };
-  if (missing && poolFacts.instance?.exists === false) {
-    return { ...emptyPlan(), notes: [`the instance folder ${instanceFolder(config)} doesn't exist: create it (yours, 755), then run install-host again to make the pool ${config.libvirtPool} in its images/`] };
-  }
+  // A missing root stops the plan already (planSplitRoot, LAY-R4): nothing to make here then.
+  if (poolFacts.instance?.exists === false) return emptyPlan();
   const plan = planLibvirtPool(config.libvirtPool, poolFacts, images);
   if (plan.stops.length) return plan;
   const selinux = selinuxNeeds(images, poolFacts);

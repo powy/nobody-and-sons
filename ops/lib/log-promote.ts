@@ -8,12 +8,9 @@ export type Entry = { kind: "absent" } | { kind: "file"; size: number } | { kind
  * What the promotion does with one staged entry:
  * - `new`: nothing in the archive: the staged entry moves in;
  * - `identical`: the same bytes: only the archive file's time is set (LOGS-R1);
- * - `grown`: the archive copy is a byte prefix of a longer staged copy: it is set aside, the staged copy takes its
- *   place, and the set-aside copy is removed once the new file is checked to hold its bytes (LOGS-D5). In order: the
- *   staged file flushed to disk (rsync doesn't), the archive copy renamed aside (only to a set-aside path that doesn't
- *   exist, checked under the lock: never renamed over), the staged file renamed into place, the archive folder flushed,
- *   the check, then the set-aside copy removed and its folder flushed. A power loss at any point leaves the bytes in
- *   the archive or set aside, never only in the page cache;
+ * - `grown`: the archive copy is a byte prefix of a longer staged copy: only the missing bytes are appended to the
+ *   archive file in place (LOGS-R1, R3), flushed, read back and compared with the staged copy's; the staged copy is
+ *   removed only then (LOGS-D5). The bytes already in the archive are never written;
  * - `rewritten`: any other change: the archive copy moves to the pass's history folder, the staged one takes its place
  *   (LOGS-R2);
  * - `descend`: a staged folder over a folder (or nothing): its entries are promoted one by one;
@@ -67,3 +64,7 @@ export const addCounts = (a: Counts, b: Counts): Counts => ({
   rewrittenBytes: a.rewrittenBytes + b.rewrittenBytes,
   leftStaged: [...a.leftStaged, ...b.leftStaged],
 });
+
+/** LOGS-R10: one module's counts as one journal line. */
+export const countsLine = (counts: Counts): string =>
+  `${counts.new} new, ${counts.grown} grown (${counts.grownBytes} bytes added), ${counts.identical} identical, ${counts.rewritten} moved to history (${counts.rewrittenBytes} bytes), ${counts.leftStaged.length} left staged`;

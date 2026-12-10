@@ -105,7 +105,7 @@ test("HOST-R14: the configured pool's name is checked too before anything", () =
   assert.match(planLibvirtPool("../etc", missing).stops.join("\n"), /pool name/);
 });
 
-test("WS-D13, WS-S4 (review): with workspaces.root the pool step alone refuses: the instance's pool is install-host's (images/, the chain checked)", () => {
-  assert.match(poolScriptRefusal({ root: "/srv/nbs", workspacesRoot: "/home/me/work", libvirtPool: "nbs" }), /workspaces\.root.*install-host/);
+test("WS-D13, WS-S4 (review): with layout split the pool step alone refuses: the instance's pool is install-host's (vms/, the chain checked)", () => {
+  assert.match(poolScriptRefusal({ root: "/home/me/work", layout: "split", libvirtPool: "nbs" }), /split layout.*install-host/);
   assert.equal(poolScriptRefusal({ root: "/srv/nbs", libvirtPool: "scald" }), null, "without the setting, as before");
 });

@@ -156,9 +156,9 @@ test("VM-R4, VM-R6: every action has a printed description", () => {
   for (const action of actions) assert.doesNotThrow(() => describeAction(action), action.type);
 });
 
-// ---- WS-R7, WS-S3a: with workspaces.root, the key's forced command names its mailbox ----
-const moved = { ...config, workspacesRoot: "/home/me/work" };
-const mailbox = "/home/me/work/shop-ws/development-buffer.git";
+// ---- WS-R7, WS-S3a: with layout split, the key's forced command names its mailbox ----
+const moved = { ...config, root: "/home/me/work", layout: "split" };
+const mailbox = "/home/me/work/exchange/shop/mailbox.git";
 
 test("WS-R7, WS-S3a: with the setting, the key line names the mailbox's exact path", () => {
   const plan = planAuthorizeVm(moved, authorizeFacts);
@@ -173,7 +173,7 @@ test("WS-R7, WS-S3a: an old-layout line for the project is never rewritten by au
 });
 
 test("WS-R7, WS-S3a: a mailbox path that can't be written in a forced command stops", () => {
-  const plan = planAuthorizeVm({ ...moved, workspacesRoot: "/home/me/my work" }, authorizeFacts);
+  const plan = planAuthorizeVm({ ...moved, root: "/home/me/my work" }, authorizeFacts);
   assert.deepEqual(plan.actions, []);
   assert.ok(plan.stops.some((stop) => stop.includes("forced command")));
 });
@@ -194,9 +194,9 @@ test("WS-D13: with the setting, the push key is in the instance pool: the pool's
 });
 
 test("WS-R7, WS-S3a: a mailbox path the gate would refuse (a folder starting with a dot) stops authorize-vm instead of locking the VM out", () => {
-  const plan = planAuthorizeVm({ ...moved, workspacesRoot: "/home/me/.nbs" }, authorizeFacts);
+  const plan = planAuthorizeVm({ ...moved, root: "/home/me/.nbs" }, authorizeFacts);
   assert.deepEqual(plan.actions, []);
-  assert.ok(plan.stops.some((stop) => stop.includes("/home/me/.nbs/shop-ws/development-buffer.git")));
+  assert.ok(plan.stops.some((stop) => stop.includes("/home/me/.nbs/exchange/shop/mailbox.git")));
 });
 
 // LNX-S5 (LNX-R4, LNX-R5, LNX-D3, LNX-D4): an SSH server in use is never taken over; sshd.service hosts.
