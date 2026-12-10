@@ -1,5 +1,5 @@
 // PRN-R12 (PRN-D8, PRN-D16): the daily systemd user timer that runs prune as the user: its units and the plan that
-// puts them in place (pure); the plan is shared by the meeting timer (PRM-S5, ops/lib/review-timer-plan.mjs). The
+// puts them in place (pure); the plan is shared by the review timer (PRM-S5, ops/lib/review-timer-plan.mjs). The
 // reads and systemctl --user are in ops/lib/user-timer-io.mjs.
 import { isAbsolute, join } from "node:path";
 import { ENGINE_LINK, NODE_BIN } from "./layout.mjs";
@@ -104,14 +104,25 @@ export const planPruneTimer = (want, facts) => {
 };
 
 /**
+ * PRN-R12, PRV-R9: what any change to the user's units needs: not root, the unit folder known, the user manager
+ * reachable. The stops, or none.
+ */
+export const userUnitStops = (step, facts) => {
+  if (facts.uid === 0) return [`${step} installs your own user timer: run it as you, not as root (CMD-R3)`];
+  if (facts.unitFolderError) return [facts.unitFolderError];
+  if (facts.busError) return [`systemctl --user can't reach your user manager (${facts.busError}): run this from your own login session (XDG_RUNTIME_DIR set), then again`];
+  return [];
+};
+
+/**
  * PRN-R12, PRM-S5: the plan of any of nbs's user timers (pure).
  * @param {{step: string, engineFile: string, timer: string, units: (want: object) => {service: string, timer: string}}} spec
+ * @param {object[]} [prior] PRV-R9: actions before the units are written (an old pair's retirement); a unit file they
+ *   remove makes the manager reload, once, with the writes
  */
-export const planUserTimer = (spec, want, facts) => {
-  if (facts.uid === 0) return { ...emptyPlan(), stops: [`${spec.step} installs your own user timer: run it as you, not as root (CMD-R3)`] };
-  if (facts.unitFolderError) return { ...emptyPlan(), stops: [facts.unitFolderError] };
-  if (facts.busError)
-    return { ...emptyPlan(), stops: [`systemctl --user can't reach your user manager (${facts.busError}): run this from your own login session (XDG_RUNTIME_DIR set), then again`] };
+export const planUserTimer = (spec, want, facts, prior = []) => {
+  const guards = userUnitStops(spec.step, facts);
+  if (guards.length) return { ...emptyPlan(), stops: guards };
   // PRN-D16: the timer runs the installed engine: missing (none yet, or older than this code), it would fail each time.
   const engineMissing = facts.engine ? null : `the installed engine has no ${spec.engineFile} (none yet, or older than this code)`;
   if (engineMissing && !want.dryRun) return { ...emptyPlan(), stops: [`${engineMissing}: run nbs factory update (install-host installs the engine), then again`] };
@@ -123,9 +134,10 @@ export const planUserTimer = (spec, want, facts) => {
   const timerChanged = facts.timer !== units.timer;
   const running = facts.enabled === true && facts.active === true;
   const start = running ? (timerChanged && facts.timer !== null ? [{ type: "restartUserTimer", unit: spec.timer }] : []) : [{ type: "enableUserTimer", unit: spec.timer }];
+  const reload = writes.length || prior.some((action) => action.type === "removeUserUnit");
   return {
     ...emptyPlan(),
-    actions: [...writes, ...(writes.length ? [{ type: "userDaemonReload" }] : []), ...start],
+    actions: [...prior, ...writes, ...(reload ? [{ type: "userDaemonReload" }] : []), ...start],
     notes: [...(engineMissing ? [`${engineMissing}: install-host, which runs first in nbs factory init|update, installs it`] : []), ...lingerNotes(facts.linger)],
   };
 };

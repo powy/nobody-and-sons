@@ -4,7 +4,7 @@
 // and systemctl --user are in ops/lib/user-timer-io.mjs.
 import { ENGINE_LINK, NODE_BIN } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
-import { planUserTimer, unitPaths } from "./prune-timer-plan.mjs";
+import { planUserTimer, unitPaths, userUnitStops } from "./prune-timer-plan.mjs";
 import { planReviewsRename } from "./user-state-move.ts";
 
 const UNIT = "nbs-review";
@@ -13,6 +13,7 @@ const REVIEW_SERVICE = `${UNIT}.service`;
 /** PRV-R9: the pair's name before PRV-S4, removed by nbs factory update. */
 const OLD_UNIT = "nbs-meeting";
 export const OLD_TIMER = `${OLD_UNIT}.timer`;
+export const OLD_SERVICE = `${OLD_UNIT}.service`;
 
 /** PRM-S5: where the review timer's units live (the user manager's folder, as the prune timer's). */
 export const reviewTimerPaths = (env, home) => unitPaths(env, home, UNIT);
@@ -54,48 +55,53 @@ export const reviewUnits = ({ hostName }) => ({
 });
 
 /**
- * PRV-R9: the old pair retired: its timer stopped and disabled when it runs, its files removed (on any layout: the
- * new pair is only for the split one).
- * @param {{service: boolean, timer: boolean, enabled: boolean|null, active: boolean|null}} old
+ * PRV-R9: the old pair retired: its timer stopped and disabled when it runs, a failed service's mark cleared (a run
+ * refused while the update ran, PRV-D9), its files removed (on any layout: the new pair is only for the split one).
+ * @param {{service: boolean, timer: boolean, enabled: boolean|null, active: boolean|null, serviceFailed?: boolean}} old
  */
 const retireOldPair = (old, paths) => [
   ...(old.enabled || old.active ? [{ type: "disableUserTimer", unit: OLD_TIMER }] : []),
+  ...(old.serviceFailed ? [{ type: "resetFailedUserUnit", unit: OLD_SERVICE }] : []),
   ...(old.service ? [{ type: "removeUserUnit", path: paths.service }] : []),
   ...(old.timer ? [{ type: "removeUserUnit", path: paths.timer }] : []),
 ];
 
 /**
+ * PRV-D9: what must end before <state>/meetings is renamed: the old service's run (a prepare of the old engine, which
+ * would make the folder again) and any prepare holding the folder's lock.
+ */
+const busyStops = (old, reports) => [
+  ...(old.serviceActive ? [`${OLD_SERVICE} is running (a prepare of the old engine, which writes into ${reports.from}): wait for it to end (systemctl --user status ${OLD_SERVICE}), then run again`] : []),
+  ...(reports.lockHolder ? [`a prepare is running (${reports.lockHolder}) and writes into ${reports.from}: wait for it to end, then run again`] : []),
+];
+
+/**
  * PRM-S5, PRV-R9: what puts the review timer in place (pure): the old pair stopped and removed, then the reports' folder
- * renamed (PRV-D9: before the new timer can write there), then the new pair written and enabled. Both folders there:
- * refused, nothing changed. On the old layout nbs review can't run (not the split layout): the new pair isn't
- * installed, and that is said.
+ * renamed (PRV-D9: before the new timer can write there), then the new pair written and enabled, one reload. Both
+ * folders there, or a prepare still running into the old one: refused, nothing changed. On the old layout nbs review
+ * can't run (not the split layout): the new pair isn't installed, and that is said.
  * @param {{hostName: string, paths: {service: string, timer: string}, oldPaths: {service: string, timer: string},
  *   reports: {what: string, from: string, to: string}|null, dryRun: boolean, workspaces: boolean}} want
- * @param {object} facts as planPruneTimer's; engine: the installed engine has ops/review-timer.mjs; old: the old pair;
- *   reports: the rename's facts (as move-user-state's), null on the old layout
+ * @param {object} facts as planPruneTimer's; engine: the installed engine has ops/review-timer.mjs; old: the old pair
+ *   (serviceActive, serviceFailed: its service); reports: the rename's facts (as move-user-state's) and lockHolder (a
+ *   live prepare's lock in the old folder, described), null on the old layout
  */
 export const planReviewTimer = (want, facts) => {
   const old = facts.old ?? { service: false, timer: false, enabled: false, active: false };
   const retire = retireOldPair(old, want.oldPaths);
-  const removed = retire.some((action) => action.type === "removeUserUnit");
   if (!want.workspaces) {
-    return {
-      ...emptyPlan(),
-      actions: [...retire, ...(removed ? [{ type: "userDaemonReload" }] : [])],
-      notes: ["nbs review needs the split layout (ADR-0015, PRM-D12): the review timer is not installed on the old layout; run nbs factory update again after the move to the split layout (LAY-S5)"],
-    };
+    const notes = ["nbs review needs the split layout (ADR-0015, PRM-D12): the review timer is not installed on the old layout; run nbs factory update again after the move to the split layout (LAY-S5)"];
+    const guards = retire.length ? userUnitStops("review-timer", facts) : [];
+    if (guards.length) return { ...emptyPlan(), stops: guards, notes };
+    const removed = retire.some((action) => action.type === "removeUserUnit");
+    return { ...emptyPlan(), actions: [...retire, ...(removed ? [{ type: "userDaemonReload" }] : [])], notes };
   }
   const rename = want.reports && facts.reports ? planReviewsRename(want.reports, facts.reports) : emptyPlan();
-  const timer = planUserTimer({ step: "review-timer", engineFile: "ops/review-timer.mjs", timer: REVIEW_TIMER, units: reviewUnits }, want, facts);
-  const stops = [...rename.stops, ...timer.stops];
+  const busy = rename.actions.length ? busyStops(old, { from: want.reports.from, lockHolder: facts.reports.lockHolder }) : [];
+  const timer = planUserTimer({ step: "review-timer", engineFile: "ops/review-timer.mjs", timer: REVIEW_TIMER, units: reviewUnits }, want, facts, [...retire, ...rename.actions]);
+  const stops = [...rename.stops, ...busy, ...timer.stops];
+  // Review of PRV-S4 (risk 5): an interface started before reads the old folder until restarted.
+  const renamed = rename.actions.length ? [`${want.reports.from} is renamed ${want.reports.to}: restart nbs ui if it is running (it reads the reports' folder when it starts)`] : [];
   if (stops.length) return { ...emptyPlan(), stops, notes: [...rename.notes, ...timer.notes] };
-  // One reload, after the writes (planUserTimer's) or for the removals alone.
-  const reloads = timer.actions.some((action) => action.type === "userDaemonReload");
-  const writes = timer.actions.filter((action) => action.type === "writeUserUnit");
-  const after = timer.actions.filter((action) => action.type !== "writeUserUnit" && action.type !== "userDaemonReload");
-  return {
-    ...emptyPlan(),
-    actions: [...retire, ...rename.actions, ...writes, ...(reloads || removed ? [{ type: "userDaemonReload" }] : []), ...after],
-    notes: [...rename.notes, ...timer.notes],
-  };
+  return { ...timer, notes: [...rename.notes, ...renamed, ...timer.notes] };
 };

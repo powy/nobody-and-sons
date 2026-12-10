@@ -45,8 +45,8 @@ const COMMANDS = {
   pr: { target: "a project name", branch: "a branch (<type>/<slug>)", branches: true, sync: true },
 };
 
-// REV-S5: the old names that still work, each as the command it became. A host's installed meeting timer still runs
-// nbs meeting prepare --new; the old name says so in one line (oldNameNote) and runs the same.
+// REV-S5: the old names that still work, each as the command it became, for one release (PRV-R9: the timer itself is
+// nbs-review since PRV-S4); the old name says so in one line (oldNameNote) and runs the same.
 const OLD_NAMES = { meeting: "review" };
 
 /** REV-S5: the one line the old name prints before its run, or null for every other command line. */

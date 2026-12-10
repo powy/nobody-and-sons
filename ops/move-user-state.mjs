@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Moves the user's run logs and state (the interface's runs, provision-vm's logs, prune's report, the meetings) from
+// Moves the user's run logs and state (the interface's runs, provision-vm's logs, prune's report, the review reports) from
 // where the old layout put them into the instance folder's state/, and keeps the move's record there (moved-from.json):
 // the old root (--from) and each finished move (spec docs/specs/LAY-layout.md, LAY-R6, LAY-R8, LAY-S5a, LAY-D8, D9). Run
 // as you, by migrate-layout: --record-only first (the record before any move), then the move, then --record-moved

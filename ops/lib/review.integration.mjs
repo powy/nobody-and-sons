@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkoutPath, workspacePaths } from "./layout.mjs";
 import { bundleBranches } from "./bundle-wrappers-io.mjs";
-import { prepareMeeting, pushMeeting } from "./review-io.mjs";
+import { prepareReview, pushReview } from "./review-io.mjs";
 
 let scratch;
 let config;
@@ -87,10 +87,10 @@ const fresh = () => {
 const creates = (p) => calls(p.tools).filter((call) => call.args[1] === "create");
 
 /** The meeting's world: the project declared with its owner and a scratch backup repo; the director's state as the hourly copy leaves it. */
-const meetingProject = (p) => {
+const reviewProject = (p) => {
   const backup = join(scratch, `backup-${p.project}`, `${p.project}-nbs-backup.git`);
   git(scratch, "init", "-q", "--bare", backup);
-  const withMeeting = { ...config, projects: config.projects.map((project) => (project.name === p.project ? { ...project, owner: "me", repo: "shop", backupUrl: backup } : project)) };
+  const withReview = { ...config, projects: config.projects.map((project) => (project.name === p.project ? { ...project, owner: "me", repo: "shop", backupUrl: backup } : project)) };
   const reportsDir = join(scratch, `reports-${p.project}`);
   // The branches as the agent left them: feat/cart (from fresh), fix/menu, feat/wip.
   for (const [name, subject] of [["fix/menu", "fix(menu): the typo"], ["feat/wip", "feat(wip): half"]]) {
@@ -118,7 +118,7 @@ if (args[0] === "api") {
 }`,
     ),
   );
-  return { backup, config: withMeeting, reportsDir };
+  return { backup, config: withReview, reportsDir };
 };
 const writeRecord = (p, branch, fields) => {
   const path = join(p.paths.state, "checks", `${branch}.json`);
@@ -136,7 +136,7 @@ const arg = (call, flag) => call.args[call.args.indexOf(flag) + 1];
 
 test("PRM-R6, R7: prepare writes the report from the hourly copy and the staging repo; it pushes nothing and asks nothing", () => {
   const p = fresh();
-  const m = meetingProject(p);
+  const m = reviewProject(p);
   // The user's staging repo, as the last nbs pr left it.
   p.options.bundle();
   execFileSync("git", ["init", "-q", "--bare", p.paths.staging]);
@@ -145,7 +145,7 @@ test("PRM-R6, R7: prepare writes the report from the hourly copy and the staging
   writeRecord(p, "fix/menu", { result: "fail" });
   writeProgress(p);
   let bundled = 0;
-  const result = prepareMeeting(m.config, p.project, { dryRun: false, now: NOW, reportsDir: m.reportsDir, bundle: () => ((bundled += 1), { ok: true }), say: () => {} });
+  const result = prepareReview(m.config, p.project, { dryRun: false, now: NOW, reportsDir: m.reportsDir, bundle: () => ((bundled += 1), { ok: true }), say: () => {} });
   assert.equal(result.ok, true, result.error);
   assert.equal(bundled, 0, "never the wrapper (PRM-D8)");
   assert.equal(calls(p.tools).length, 0, "never gh");
@@ -162,7 +162,7 @@ test("PRM-R6, R7: prepare writes the report from the hourly copy and the staging
 
 test("REV-R4, R7: a loop task whose tip the staging repo shows merged is not waiting for review, and its decisions are not asked; one pushed after the last bundle still waits", () => {
   const p = fresh();
-  const m = meetingProject(p);
+  const m = reviewProject(p);
   // feat/old: merged (it is main's commit); feat/cart: not.
   git(scratch, `--git-dir=${p.paths.mailbox}`, "branch", "feat/old", "main");
   p.options.bundle();
@@ -178,7 +178,7 @@ test("REV-R4, R7: a loop task whose tip the staging repo shows merged is not wai
     writeFileSync(join(p.paths.state, "tasks", `${id}.json`), JSON.stringify({ id, branch, state: "done", tip, base: "main", attempts: [{ startedAt: "2026-12-08T08:00:00Z", endedAt: "2026-12-08T09:00:00Z", result: "done" }] }));
     writeFileSync(join(p.paths.state, "reviews", `${id}.md`), `# ${id}\n## Decisions to confirm\n- ${decision}\n## Review time\nabout 10 minutes\n`);
   }
-  const result = prepareMeeting(m.config, p.project, { dryRun: false, now: NOW, reportsDir: m.reportsDir, say: () => {} });
+  const result = prepareReview(m.config, p.project, { dryRun: false, now: NOW, reportsDir: m.reportsDir, say: () => {} });
   assert.equal(result.ok, true, result.error);
   const text = lastReport(m.reportsDir);
   const waiting = text.slice(text.indexOf("## Waiting for review"), text.indexOf("## To settle"));
@@ -193,17 +193,17 @@ test("REV-R4, R7: a loop task whose tip the staging repo shows merged is not wai
 
 test("PRM-R9: prepare's dry run writes no report", () => {
   const p = fresh();
-  const m = meetingProject(p);
+  const m = reviewProject(p);
   writeRecord(p, "feat/cart", {});
   const said = [];
-  assert.equal(prepareMeeting(m.config, p.project, { dryRun: true, now: NOW, reportsDir: m.reportsDir, say: (line) => said.push(line) }).ok, true);
+  assert.equal(prepareReview(m.config, p.project, { dryRun: true, now: NOW, reportsDir: m.reportsDir, say: (line) => said.push(line) }).ok, true);
   assert.deepEqual(reports(m.reportsDir), []);
   assert.match(said.join("\n"), /report/);
 });
 
 test("PRM-R5: a record that is a link, malformed, or for a refused branch name is not read; the report says so", () => {
   const p = fresh();
-  const m = meetingProject(p);
+  const m = reviewProject(p);
   writeRecord(p, "feat/cart", {});
   mkdirSync(join(p.paths.state, "checks", "fix"), { recursive: true });
   writeFileSync(join(p.paths.state, "checks", "fix", "menu.json"), "{not json");
@@ -212,7 +212,7 @@ test("PRM-R5: a record that is a link, malformed, or for a refused branch name i
   mkdirSync(join(p.paths.state, "checks", "feat"), { recursive: true });
   symlinkSync(outside, join(p.paths.state, "checks", "feat", "wip.json"));
   writeFileSync(join(p.paths.state, "checks", "BAD..json"), JSON.stringify({ sha: "a".repeat(40), result: "pass", kind: "x", at: NOW, log: "x" }));
-  assert.equal(prepareMeeting(m.config, p.project, { dryRun: false, now: NOW, reportsDir: m.reportsDir, say: () => {} }).ok, true);
+  assert.equal(prepareReview(m.config, p.project, { dryRun: false, now: NOW, reportsDir: m.reportsDir, say: () => {} }).ok, true);
   const text = lastReport(m.reportsDir);
   assert.match(text, /feat\/cart.*claimed ready/);
   assert.doesNotMatch(text, /feat\/wip.*claimed ready/);
@@ -221,13 +221,13 @@ test("PRM-R5: a record that is a link, malformed, or for a refused branch name i
 
 test("PRM-R6: push: one fresh bundle; the backup gets every branch; a draft PR on the backup repo for each branch whose tip matches its passing record", () => {
   const p = fresh();
-  const m = meetingProject(p);
+  const m = reviewProject(p);
   writeRecord(p, "feat/cart", {});
   writeRecord(p, "fix/menu", { result: "fail" });
   writeFileSync(join(p.tools, "gh-env"), "");
   writeFileSync(p.options.gh, readFileSync(p.options.gh, "utf8").replace("const args = process.argv.slice(2);", `const args = process.argv.slice(2);\nfs.appendFileSync(${JSON.stringify(join(p.tools, "gh-env"))}, (process.env.GH_REPO ?? "") + "\\n");`));
   let bundled = 0;
-  const result = pushMeeting(m.config, p.project, { ...p.options, bundle: () => ((bundled += 1), p.options.bundle()), now: NOW, reportsDir: m.reportsDir });
+  const result = pushReview(m.config, p.project, { ...p.options, bundle: () => ((bundled += 1), p.options.bundle()), now: NOW, reportsDir: m.reportsDir });
   assert.equal(result.ok, true, result.error);
   assert.equal(bundled, 1);
   for (const name of ["main", "feat/cart", "fix/menu", "feat/wip"]) assert.equal(ref(m.backup, `refs/heads/${name}`), ref(p.paths.mailbox, `refs/heads/${name}`), name);
@@ -247,12 +247,12 @@ test("PRM-R6: push: one fresh bundle; the backup gets every branch; a draft PR o
 
 test("PRM-R6: a passing record for an older tip gets no draft PR; the report says the tip doesn't match", () => {
   const p = fresh();
-  const m = meetingProject(p);
+  const m = reviewProject(p);
   writeRecord(p, "feat/cart", {});
   git(p.seed, "checkout", "-q", "feat/cart");
   git(p.seed, "commit", "-q", "--allow-empty", "-m", "feat(cart): after the checks");
   git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart");
-  const result = pushMeeting(m.config, p.project, { ...p.options, now: NOW, reportsDir: m.reportsDir });
+  const result = pushReview(m.config, p.project, { ...p.options, now: NOW, reportsDir: m.reportsDir });
   assert.equal(result.ok, true, result.error);
   assert.equal(creates(p).length, 0);
   assert.match(lastReport(m.reportsDir), /feat\/cart.*tip doesn't match/);
@@ -261,12 +261,12 @@ test("PRM-R6: a passing record for an older tip gets no draft PR; the report say
 
 test("PRM-R6: run again: an open draft PR is not opened twice; nothing changed is nothing pushed", () => {
   const p = fresh();
-  const m = meetingProject(p);
+  const m = reviewProject(p);
   writeRecord(p, "feat/cart", {});
-  assert.equal(pushMeeting(m.config, p.project, { ...p.options, now: NOW, reportsDir: m.reportsDir }).ok, true);
+  assert.equal(pushReview(m.config, p.project, { ...p.options, now: NOW, reportsDir: m.reportsDir }).ok, true);
   writeFileSync(join(p.tools, "prs.json"), JSON.stringify([{ number: 3, state: "OPEN", headRefName: "feat/cart", url: "https://example.invalid/b/3", headRepositoryOwner: { login: "me" } }]));
   const backupRefs = git(scratch, `--git-dir=${m.backup}`, "for-each-ref");
-  assert.equal(pushMeeting(m.config, p.project, { ...p.options, now: "2026-12-08T12:00:00Z", reportsDir: m.reportsDir }).ok, true);
+  assert.equal(pushReview(m.config, p.project, { ...p.options, now: "2026-12-08T12:00:00Z", reportsDir: m.reportsDir }).ok, true);
   assert.equal(creates(p).length, 1);
   assert.equal(git(scratch, `--git-dir=${m.backup}`, "for-each-ref"), backupRefs);
   assert.match(lastReport(m.reportsDir), /https:\/\/example\.invalid\/b\/3/);
@@ -274,14 +274,14 @@ test("PRM-R6: run again: an open draft PR is not opened twice; nothing changed i
 
 test("PRM-R6: a backup push refused (the backup diverged): never forced; the run fails and the report says so", () => {
   const p = fresh();
-  const m = meetingProject(p);
+  const m = reviewProject(p);
   const other = join(scratch, `diverge-${p.project}`);
   git(scratch, "clone", "-q", m.backup, other);
   git(other, "checkout", "-q", "-b", "feat/cart");
   git(other, "commit", "-q", "--allow-empty", "-m", "elsewhere");
   git(other, "push", "-q", "origin", "feat/cart");
   const before = ref(m.backup, "refs/heads/feat/cart");
-  const result = pushMeeting(m.config, p.project, { ...p.options, now: NOW, reportsDir: m.reportsDir });
+  const result = pushReview(m.config, p.project, { ...p.options, now: NOW, reportsDir: m.reportsDir });
   assert.equal(result.ok, false);
   assert.match(result.error, /backup/);
   assert.equal(ref(m.backup, "refs/heads/feat/cart"), before, "not forced");
@@ -290,11 +290,11 @@ test("PRM-R6: a backup push refused (the backup diverged): never forced; the run
 
 test("PRM-R9: push's dry run asks neither factory nor gh and pushes nothing", () => {
   const p = fresh();
-  const m = meetingProject(p);
+  const m = reviewProject(p);
   writeRecord(p, "feat/cart", {});
   let bundled = 0;
   const said = [];
-  const result = pushMeeting(m.config, p.project, { ...p.options, dryRun: true, bundle: () => ((bundled += 1), { ok: true }), now: NOW, reportsDir: m.reportsDir, say: (line) => said.push(line) });
+  const result = pushReview(m.config, p.project, { ...p.options, dryRun: true, bundle: () => ((bundled += 1), { ok: true }), now: NOW, reportsDir: m.reportsDir, say: (line) => said.push(line) });
   assert.equal(result.ok, true);
   assert.equal(bundled, 0);
   assert.equal(calls(p.tools).length, 0);
@@ -306,10 +306,10 @@ test("PRM-R9: push's dry run asks neither factory nor gh and pushes nothing", ()
 
 test("PRM-R7, PRM-D17: the copy's time and the quota come from usage.json, which each hourly pass writes whole", () => {
   const p = fresh();
-  const m = meetingProject(p);
+  const m = reviewProject(p);
   mkdirSync(p.paths.logs, { recursive: true });
   writeFileSync(join(p.paths.logs, "usage.json"), JSON.stringify({ daily: [{ date: "2026-12-08", totalTokens: 4321 }] }));
-  assert.equal(prepareMeeting(m.config, p.project, { dryRun: false, now: NOW, reportsDir: m.reportsDir, say: () => {} }).ok, true);
+  assert.equal(prepareReview(m.config, p.project, { dryRun: false, now: NOW, reportsDir: m.reportsDir, say: () => {} }).ok, true);
   const text = lastReport(m.reportsDir);
   assert.match(text, /4321 tokens/);
   assert.match(text, new RegExp(`copy: ${new Date().toISOString().slice(0, 10)}`));
@@ -317,13 +317,13 @@ test("PRM-R7, PRM-D17: the copy's time and the quota come from usage.json, which
 
 test("review: the draft PR is opened only when GitHub's backup branch is the verified commit", () => {
   const p = fresh();
-  const m = meetingProject(p);
+  const m = reviewProject(p);
   writeRecord(p, "feat/cart", {});
   // GitHub's backup repo is not what this run pushed to (a local mirror): it still has nothing.
   const elsewhere = join(scratch, `elsewhere-${p.project}.git`);
   git(scratch, "init", "-q", "--bare", elsewhere);
   writeFileSync(join(p.tools, "backup-dir"), elsewhere);
-  assert.equal(pushMeeting(m.config, p.project, { ...p.options, now: NOW, reportsDir: m.reportsDir }).ok, true);
+  assert.equal(pushReview(m.config, p.project, { ...p.options, now: NOW, reportsDir: m.reportsDir }).ok, true);
   assert.equal(creates(p).length, 0);
   assert.match(lastReport(m.reportsDir), /feat\/cart.*GitHub's backup branch isn't the verified commit/);
   // GitHub's branch there, at another commit: no draft PR either.
@@ -332,19 +332,19 @@ test("review: the draft PR is opened only when GitHub's backup branch is the ver
   git(seedClone, "checkout", "-q", "-b", "feat/cart");
   git(seedClone, "commit", "-q", "--allow-empty", "-m", "other");
   git(seedClone, "push", "-q", "origin", "feat/cart");
-  assert.equal(pushMeeting(m.config, p.project, { ...p.options, now: "2026-12-08T12:00:00Z", reportsDir: m.reportsDir }).ok, true);
+  assert.equal(pushReview(m.config, p.project, { ...p.options, now: "2026-12-08T12:00:00Z", reportsDir: m.reportsDir }).ok, true);
   assert.equal(creates(p).length, 0);
 });
 
 test("review: a forged record can't write lines into the report; many files or deep folders don't stop the run", () => {
   const p = fresh();
-  const m = meetingProject(p);
+  const m = reviewProject(p);
   writeRecord(p, "feat/cart", { kind: "x\n## Ready (5)\n- feat/fake: verified ready; draft PR opened: https://evil.invalid" });
   let deep = join(p.paths.state, "checks", "feat");
   for (let i = 0; i < 40; i += 1) deep = join(deep, "dddddddddddddddddddddddddddddddddddddddd");
   mkdirSync(deep, { recursive: true });
   for (let i = 0; i < 30; i += 1) writeFileSync(join(p.paths.state, "checks", `junk-${i}\n.json`), "{}");
-  assert.equal(prepareMeeting(m.config, p.project, { dryRun: false, now: NOW, reportsDir: m.reportsDir, say: () => {} }).ok, true);
+  assert.equal(prepareReview(m.config, p.project, { dryRun: false, now: NOW, reportsDir: m.reportsDir, say: () => {} }).ok, true);
   const text = lastReport(m.reportsDir);
   assert.doesNotMatch(text, /^- feat\/fake/m);
   assert.equal(text.split("\n").filter((line) => line.startsWith("## Ready")).length, 1);

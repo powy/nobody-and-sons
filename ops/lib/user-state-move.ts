@@ -36,8 +36,8 @@ type Move = { what: string; from: string; to: string };
  */
 export const reviewsRename = (config: Config, env: Env, home: string): Move | null => {
   if (config.layout !== "split") return null;
-  const reviews = userStatePaths(config, env, home).reviews as string;
-  return { what: "reviewsRename", from: `${reviews.slice(0, reviews.lastIndexOf("/"))}/meetings`, to: reviews };
+  const paths = userStatePaths(config, env, home) as Record<string, string>;
+  return { what: "reviewsRename", from: paths.reviewsBeforeRename, to: paths.reviews };
 };
 
 /**
@@ -53,14 +53,53 @@ export const reviewsLegacyMove = (config: Config, env: Env, home: string): Move 
 
 /**
  * PRV-R9, PRV-D9: the rename's plan: <state>/meetings alone is renamed (LAY-R8's rename); nothing there, or renamed
- * before, nothing to do or say; both there, refused (the user decides what to keep: never merged by a script).
+ * before, nothing to do or say; both there, refused (the user decides what to keep: never merged by a script). Only
+ * ever a rename: <state>/meetings on another filesystem (a mount) is refused, never copied (a copy would leave it, and
+ * nbs review prepare refused while it is there). Unreadable, not a folder, a leftover copy: LAY-R8's stops.
  */
 export const planReviewsRename = (move: Move, facts: MoveFacts): Plan => {
-  const source = facts.source as Observed | undefined;
+  const source = facts.source as (Observed & { dev?: unknown }) | undefined;
   const target = facts.target as Observed | undefined;
+  const tree = () => planTreeMove({ ...move, git: false, keep: null }, facts, { recorded: [] }) as Plan;
   if (!source?.exists && !source?.unreadable) return empty();
+  if (source.unreadable || target?.unreadable || facts.leftover) return tree();
   if (target?.exists) return { ...empty(), stops: [`${move.to} and ${move.from} both exist: move the files of ${move.from} into ${move.to} by hand (or remove the one you no longer need), then run again`] };
-  return planTreeMove({ ...move, git: false, keep: null }, facts, { recorded: [] }) as Plan;
+  if (source.kind !== "dir") return tree();
+  if (source.dev !== facts.targetDev) return { ...empty(), stops: [`${move.from} is on another filesystem than ${move.to.slice(0, move.to.lastIndexOf("/"))} (a mount?): rename it to ${move.to} by hand (or unmount it), then run again`] };
+  return tree();
+};
+
+/** What planUserStateMoves does about the reports' folder under its old name (PRV-D9). */
+type LegacyReviews = { plan: Plan; skips: (move: Move) => boolean; recordedFor: (move: Move, moved: string[]) => string[]; finished: string[] };
+
+/**
+ * PRV-R9, PRV-D9: <state>/meetings (a split host before PRV-S4) is renamed to <state>/reviews only when it is the old
+ * folder's move: recorded under that name, the old folder gone, or matching it (LAY-D9: never guessed); the old folder
+ * is then not moved again, and a move not yet recorded is recorded under its new target. A move recorded under the old
+ * name counts for the new one. An unreadable old folder, or one with other content: stops.
+ */
+const planLegacyReviews = (rename: Move, legacy: Move, observed: (what: string) => MoveFacts, moved: string[]): LegacyReviews => {
+  const meetings = observed(rename.what).source as Observed | undefined;
+  const there = Boolean(meetings?.exists || meetings?.unreadable);
+  const recorded = moved.includes(legacy.to);
+  const old = observed(legacy.what);
+  const oldSource = old.source as Observed | undefined;
+  const stop = (text: string): Plan => ({ ...empty(), stops: [text] });
+  const plan: Plan = !there
+    ? empty()
+    : recorded || meetings?.unreadable || meetings?.kind !== "dir"
+      ? planReviewsRename(rename, observed(rename.what))
+      : oldSource?.unreadable
+        ? stop(`${legacy.from} can't be read by you: fix its owner (sudo chown -R "$(id -un)" ${legacy.from}) or remove it, then run again (it is compared with ${legacy.to} before the rename)`)
+        : moveDone(legacy, old, moved)
+          ? planReviewsRename(rename, observed(rename.what))
+          : stop(`${legacy.from} and ${legacy.to} both hold reports, and ${legacy.to} is not recorded as moved from it: merge them by hand into ${legacy.to} (or remove the one you no longer need), then run again`);
+  return {
+    plan,
+    skips: (move) => there && move.to === rename.to,
+    recordedFor: (move, list) => (move.to === rename.to && recorded ? [...list, rename.to] : list),
+    finished: there && !recorded && plan.actions.length ? [rename.to] : [],
+  };
 };
 
 /** LAY-R8 (review of LAY-S5a, m3): provision-vm's fact: the old root the record names, null without one, "unreadable". */
@@ -121,29 +160,15 @@ export const planUserStateMoves = (
   if (recordOnly) return { ...empty(), actions: [...made, ...(record === null ? [writeRecord(recordPath, current, "the old root, before any move")] : [])] };
   const moves = userStateMoves(config, env, home);
   const observed = (what: string): MoveFacts => facts.moves?.[what] ?? { source: { exists: false }, target: { exists: false } };
-  // PRV-R9, PRV-D9: <state>/meetings (a split host before PRV-S4) is renamed to <state>/reviews, and only when it is the
-  // old folder's move (recorded under that name, the old folder gone, or matching it: LAY-D9, never guessed); the old
-  // folder is then not moved again. A move recorded under the old name counts for the new one.
-  const rename = reviewsRename(config, env, home) as Move;
-  const legacy = reviewsLegacyMove(config, env, home) as Move;
-  const legacyThere = Boolean((observed(rename.what).source as Observed | undefined)?.exists);
-  const legacyRecorded = current.moved.includes(rename.from);
-  const legacyProven = legacyRecorded || moveDone(legacy, observed(legacy.what), current.moved);
-  const renamePlan: Plan = !legacyThere
-    ? empty()
-    : legacyProven
-      ? planReviewsRename(rename, observed(rename.what))
-      : { ...empty(), stops: [`${legacy.from} and ${legacy.to} both hold reports, and ${legacy.to} is not recorded as moved from it: merge them by hand into ${legacy.to} (or remove the one you no longer need), then run again`] };
-  const recordedFor = (move: { to: string }): string[] => (move.to === rename.to && legacyRecorded ? [...current.moved, rename.to] : current.moved);
-  const plans = moves.map((move) => (legacyThere && move.to === rename.to ? empty() : (planTreeMove({ ...move, git: false, keep: null }, observed(move.what), { recorded: recordedFor(move) }) as Plan)));
+  const legacy = planLegacyReviews(reviewsRename(config, env, home) as Move, reviewsLegacyMove(config, env, home) as Move, observed, current.moved);
+  const renamePlan = legacy.plan;
+  const plans = moves.map((move) => (legacy.skips(move) ? empty() : (planTreeMove({ ...move, git: false, keep: null }, observed(move.what), { recorded: legacy.recordedFor(move, current.moved) }) as Plan)));
   // Review of LAY-S5a (S3): the copies need their size plus 10 % free on the target's filesystem, counted together.
   const planStops = [...renamePlan.stops, ...plans.flatMap((plan) => plan.stops)];
   const moveStops = planStops.length ? planStops : copySpaceStops(moves.map((move, index) => ({ move, facts: observed(move.what), plan: plans[index] })));
-  if (moveStops.length) return { ...empty(), stops: moveStops, notes: plans.flatMap((plan) => plan.notes) };
+  if (moveStops.length) return { ...empty(), stops: moveStops, notes: [...renamePlan.notes, ...plans.flatMap((plan) => plan.notes)] };
   const moving = moves.filter((_, index) => plans[index].actions.length);
-  // PRV-D9: the old folder's move proven by <state>/meetings, not yet recorded: recorded under its new target.
-  const renamed = legacyThere && !legacyRecorded && renamePlan.actions.length ? [rename.to] : [];
-  const finished = [...moves.filter((move) => !(legacyThere && move.to === rename.to) && (moving.includes(move) || moveDone(move, observed(move.what), current.moved))).map((move) => move.to), ...renamed];
+  const finished = [...moves.filter((move) => !legacy.skips(move) && (moving.includes(move) || moveDone(move, observed(move.what), current.moved))).map((move) => move.to), ...legacy.finished];
   const next = withMoved(current, finished);
   const changed = record === null || next.moved.length !== current.moved.length;
   return {
@@ -176,4 +201,3 @@ export const planRecordMoved = (config: Config, from: string | undefined, text: 
   const next = withMoved(record, targets);
   return next.moved.length === record.moved.length ? empty() : { ...empty(), actions: [writeRecord(recordPath, next, "the moves finished")] };
 };
-

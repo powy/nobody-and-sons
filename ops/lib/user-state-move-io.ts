@@ -21,6 +21,9 @@ const observeFolder = (path: string): { exists: boolean; kind?: string } => {
   }
 };
 
+/** LAY-R8, PRV-D9: one of the user's moves observed as the user (no fsck: never Git repos). */
+export const observeUserMove = (move: { from: string; to: string }): Record<string, unknown> => observeMove({ ...move, git: false }, { fsck: null, owner: process.getuid?.() });
+
 /** LAY-R8: the facts planUserStateMoves needs, read as the user. */
 export const observeUserState = (config: Config, env: Env, home: string, from: string | undefined): Record<string, unknown> =>
   // Review of LAY-S5a (m1): nothing to observe on the old layout (no instance folder); the plan stops on it.
@@ -30,7 +33,11 @@ export const observeUserState = (config: Config, env: Env, home: string, from: s
   instance: observeFolder(instanceFolder(config) as string),
   state: observeFolder(userStatePaths(config, env, home).state as string),
   // PRV-D9: the reports' folder under its old name, and the old layout's folder against it.
-  moves: Object.fromEntries([...userStateMoves(config, env, home), reviewsRename(config, env, home), reviewsLegacyMove(config, env, home)].flatMap((move) => (move ? [[move.what, observeMove({ ...move, git: false }, { fsck: null, owner: process.getuid?.() })]] : []))),
+  moves: Object.fromEntries(
+    [...userStateMoves(config, env, home), reviewsRename(config, env, home), reviewsLegacyMove(config, env, home)]
+      .filter((move) => move !== null)
+      .map((move) => [move.what, observeUserMove(move)]),
+  ),
 });
 
 /** LAY-R8: applies one action of the plan, as the user. */

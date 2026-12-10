@@ -230,9 +230,9 @@ test("PRV-R3 (review of PRV-S2): without a project, a failure names its project 
 });
 
 test("PRV-R8 (review of PRV-S2): a dry run whose lock can't be read says so, never a stack trace", () => {
-  const meetings = join(scratch, "odd-root", "nbs-instance", "state", "reviews");
+  const notAFolder = join(scratch, "odd-root", "nbs-instance", "state", "reviews");
   mkdirSync(join(scratch, "odd-root", "nbs-instance", "state"), { recursive: true });
-  writeFileSync(meetings, "not a folder\n");
+  writeFileSync(notAFolder, "not a folder\n");
   const odd = { layout: "split", paths: { root: join(scratch, "odd-root") }, libvirt: { pool: "nbs-prepare-none" }, projects: { prvscratch: { github: "me/prvscratch" } } };
   writeFileSync(join(engine, "config", "hosts", "odd.json"), `${JSON.stringify(odd, null, 2)}\n`);
   const dry = nbsOn("odd", "review", "prepare", "--dry-run", "--no-copy");
@@ -267,6 +267,13 @@ test("PRV-R9: while <state>/meetings/ exists, nbs review prepare is refused befo
   const dry = nbsOn("legacy", "review", "prepare", "prvscratch", "--dry-run");
   assert.equal(dry.status, 0, dry.stdout + dry.stderr);
   assert.match(dry.stdout + dry.stderr, /meetings.*nbs factory update/);
+  // Review of PRV-S4 (design m8): said after the command's heading, which it is about.
+  const lines = dry.stdout.split("\n");
+  assert.ok(lines.findIndex((line) => line.startsWith("nbs review prepare prvscratch")) < lines.findIndex((line) => /real run would be refused/.test(line)), dry.stdout);
+  // nbs review push writes into the reports' folder too (its -push report): refused the same way.
+  const push = nbsOn("legacy", "review", "push", "prvscratch");
+  assert.equal(push.status, 1, push.stdout + push.stderr);
+  assert.match(push.stderr, /meetings.*nbs factory update/);
   assert.equal(existsSync(join(state, "reviews")), false);
   // The old name too (REV-S5's alias).
   assert.equal(nbsOn("legacy", "meeting", "prepare", "prvscratch", "--no-copy").status, 1);

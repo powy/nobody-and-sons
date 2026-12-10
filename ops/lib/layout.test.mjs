@@ -200,6 +200,8 @@ test("LAY-R6: with layout split, the user's run logs and state are in nbs-instan
       prune: "/home/me/work/nbs-instance/state/prune",
       // PRV-S4 (REV-D7): the review reports, <state>/reviews/.
       reviews: "/home/me/work/nbs-instance/state/reviews",
+      // PRV-D9 (review of PRV-S4): the folder's name before the rename, renamed once by review-timer or move-user-state.
+      reviewsBeforeRename: "/home/me/work/nbs-instance/state/meetings",
     });
     for (const path of Object.values(paths)) {
       assert.ok(path.startsWith(`${instanceFolder(runLogsSplit)}/state`), path);
@@ -221,7 +223,7 @@ test("LAY-R6: without layout split, each stays where it was (each its own rule, 
   assert.equal(xdg.uiRuns, "/x/state/nbs/ui-runs");
   assert.equal(xdg.provisionLogs, "/x/state/nbs/provision-vm");
   assert.equal(xdg.prune, "/x/state/nbs/prune");
-  // The meeting reports never read XDG_STATE_HOME (PRM-Q5, as built): unchanged.
+  // The review reports never read XDG_STATE_HOME on the old layout (PRM-Q5, as built): unchanged.
   assert.equal(xdg.reviews, "/home/me/.local/state/nbs/meetings");
   // provision-vm took a relative XDG_STATE_HOME as is; the others ignore it (as built).
   const relative = layout.userStatePaths(runLogsConfig, { XDG_STATE_HOME: "rel" }, "/home/me");

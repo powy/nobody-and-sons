@@ -1,9 +1,9 @@
-// PRM-S5 (PRM-R6, PRM-D6, D7, D19): the meeting job after each hourly copy: nbs meeting prepare --new, the records it
+// PRM-S5 (PRM-R6, PRM-D6, D7, D19), PRV-R9: the review job after each hourly copy: nbs review prepare --new, the records it
 // has already covered, and the user timer that runs it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ENGINE_LINK, NODE_BIN } from "./layout.mjs";
-import { keyBranch, meetingProjects, newRecordKeys, parsePrepared, preparedText, recordKeys, reportText } from "./review-report-plan.mjs";
+import { keyBranch, reviewProjects, newRecordKeys, parsePrepared, preparedText, recordKeys, reportText } from "./review-report-plan.mjs";
 import { migrationReport } from "./migrate-plan.mjs";
 import { OLD_TIMER, oldTimerPaths, planReviewTimer, REVIEW_TIMER, reviewTimerPaths, reviewUnits } from "./review-timer-plan.mjs";
 import { parseCommandLine } from "./nbs-plan.mjs";
@@ -13,7 +13,7 @@ import { formatPlan } from "./plan.mjs";
 
 const SHA = (digit) => digit.repeat(40);
 
-test("PRM-R6, PRM-D19: nbs meeting prepare --new, for every project or one; --new is for prepare only", () => {
+test("PRM-R6, PRM-D19: nbs review prepare --new (typed under its old name, nbs meeting), for every project or one; --new is for prepare only", () => {
   const all = parseCommandLine(["meeting", "prepare", "--new"]);
   assert.equal(all.ok, true, all.error);
   assert.equal(all.action, "prepare");
@@ -31,9 +31,9 @@ test("PRM-R6, PRM-D19: nbs meeting prepare --new, for every project or one; --ne
 
 test("PRM-D19: the projects a run covers: every declared one, or the one named; one no longer declared, none", () => {
   const config = { projects: [{ name: "shop" }, { name: "blog" }] };
-  assert.deepEqual(meetingProjects(config, undefined), ["shop", "blog"]);
-  assert.deepEqual(meetingProjects(config, "blog"), ["blog"]);
-  assert.deepEqual(meetingProjects(config, "gone"), []);
+  assert.deepEqual(reviewProjects(config, undefined), ["shop", "blog"]);
+  assert.deepEqual(reviewProjects(config, "blog"), ["blog"]);
+  assert.deepEqual(reviewProjects(config, "gone"), []);
 });
 
 test("PRM-D19: each record has a key: its branch and what it says; an unreadable one is keyed by its error", () => {
@@ -76,7 +76,7 @@ test("PRM-S5 review, PRV-R9: after a migration, the report says to run nbs facto
   assert.match(migrationReport(config, { ok: true, failed: null, held: true }).join("\n"), /nbs factory update.*review job/);
 });
 
-test("PRM-D7: the timer fires every hour at 20 past, after the hourly copy, and runs the installed engine's nbs meeting prepare --new", () => {
+test("PRM-D7: the timer fires every hour at 20 past, after the hourly copy, and runs the installed engine's nbs review prepare --new", () => {
   const units = reviewUnits({ hostName: "box" });
   assert.match(units.service, /^Type=oneshot$/m);
   const exec = `ExecStart=${NODE_BIN} ${ENGINE_LINK}/ops/nbs.mjs review prepare --new --host box`;
@@ -191,8 +191,42 @@ test("PRV-R9: both folders there with other content: refused, nothing changed (t
   assert.match(planReviewTimer({ ...want, dryRun: true }, { ...facts, reports: both }).stops.join("\n"), /both exist/);
 });
 
-test("PRV-R9: on the old layout no reports folder is renamed (nbs review needs the split layout)", () => {
-  const plan = planReviewTimer({ ...want, workspaces: false, reports: null }, { ...facts, reports: null });
-  assert.deepEqual([plan.stops, plan.actions], [[], []]);
+// Review of PRV-S4 (correctness 1, 3, 8; risk 1, 3, 4, 5).
+const pending = { source: { exists: true, kind: "dir", dev: 1 }, target: { exists: false }, targetDev: 1, leftover: false, lockHolder: null };
+const installedOld = { service: true, timer: true, enabled: true, active: true, serviceActive: false, serviceFailed: false };
+
+test("PRV-R9 (review): the rename waits for a prepare still writing into the old folder: the old service running, or a live lock", () => {
+  const running = planReviewTimer(want, { ...facts, old: { ...installedOld, serviceActive: true }, reports: pending });
+  assert.deepEqual(running.actions, []);
+  assert.match(running.stops.join("\n"), /nbs-meeting\.service is running.*wait for it to end/);
+  const locked = planReviewTimer(want, { ...facts, old: installedOld, reports: { ...pending, lockHolder: "another review is being prepared (nbs review prepare, PID 7, since t)" } });
+  assert.deepEqual(locked.actions, []);
+  assert.match(locked.stops.join("\n"), /a prepare is running \(another review is being prepared.*PID 7.*\).*wait for it to end/);
+  // Nothing to rename: a running old service is only stopped with its timer (nothing writes into a folder that isn't there).
+  assert.deepEqual(planReviewTimer(want, { ...facts, old: { ...installedOld, serviceActive: true } }).stops, []);
 });
 
+test("PRV-R9 (review): a failed old service's mark is cleared before its files go; a running interface is told to restart after the rename", () => {
+  const plan = planReviewTimer(want, { ...facts, old: { ...installedOld, serviceFailed: true }, reports: pending });
+  const types = plan.actions.map((action) => action.type);
+  assert.deepEqual(plan.actions[types.indexOf("resetFailedUserUnit")], { type: "resetFailedUserUnit", unit: "nbs-meeting.service" });
+  assert.ok(types.indexOf("resetFailedUserUnit") < types.indexOf("removeUserUnit"));
+  assert.match(plan.notes.join("\n"), /restart nbs ui if it is running/);
+  assert.equal(planReviewTimer(want, facts).actions.some((action) => action.type === "resetFailedUserUnit"), false);
+});
+
+test("PRV-R9 (review): a dry run with a rename pending lists it and stops on nothing", () => {
+  const plan = planReviewTimer({ ...want, dryRun: true }, { ...facts, old: installedOld, reports: pending });
+  assert.deepEqual(plan.stops, []);
+  assert.ok(plan.actions.some((action) => action.type === "renamePath"));
+});
+
+test("PRV-R9 (review): on the old layout the old pair is retired only as the new one would be installed: not as root, never without the user manager", () => {
+  const oldLayout = { ...want, workspaces: false, reports: null };
+  const unreachable = planReviewTimer(oldLayout, { ...facts, reports: null, busError: "Failed to connect to bus", old: { ...installedOld, enabled: null, active: null } });
+  assert.deepEqual(unreachable.actions, []);
+  assert.match(unreachable.stops.join("\n"), /login session/);
+  assert.match(planReviewTimer(oldLayout, { ...facts, reports: null, uid: 0, old: installedOld }).stops.join("\n"), /root/);
+  // No old pair: nothing to retire, nothing refused.
+  assert.deepEqual(planReviewTimer(oldLayout, { ...facts, reports: null, busError: "x" }).stops, []);
+});

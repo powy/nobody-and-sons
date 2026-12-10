@@ -1,4 +1,4 @@
-// The meeting by hand (spec docs/specs/PRM-pr-and-meetings.md, PRM-S4: PRM-R5, R6, R7, PRM-D17), run as the user.
+// The review by hand (spec docs/specs/PRM-pr-and-meetings.md, PRM-S4: PRM-R5, R6, R7, PRM-D17), run as the user.
 // prepare: the report, from the hourly copy and the staging repo; never the mailbox, the wrapper or gh; never a push.
 // push: one fresh bundle, the backup push from the staging repo, draft PRs on the backup repo for the branches whose
 // tip matches their passing record and whose branch on GitHub's backup is that commit; never the project repo, never
@@ -268,11 +268,11 @@ const withLoop = (paths, base, listed) => {
 };
 
 /**
- * PRM-R6, R7: nbs meeting prepare. Options: dryRun; now (UTC ISO); reportsDir; say (one line). Returns {ok, report?}.
+ * PRM-R6, R7: nbs review prepare. Options: dryRun; now (UTC ISO); reportsDir; say (one line). Returns {ok, report?}.
  */
-export const prepareMeeting = (config, project, { dryRun, now, reportsDir, say: sayRaw, onlyNew = false }) => {
+export const prepareReview = (config, project, { dryRun, now, reportsDir, say: sayRaw, onlyNew = false }) => {
   const say = (line) => sayRaw(printable(line));
-  if (!usesWorkspaces(config)) return stop("nbs meeting needs the split layout (ADR-0015, PRM-D12)");
+  if (!usesWorkspaces(config)) return stop("nbs review needs the split layout (ADR-0015, PRM-D12)");
   const paths = workspacePaths(config, project);
   const preparedPath = join(reportsDir, project, PREPARED);
   const preparedRead = readPlain(preparedPath, PREPARED_MAX)?.text ?? "";
@@ -305,15 +305,15 @@ export const prepareMeeting = (config, project, { dryRun, now, reportsDir, say: 
 };
 
 /**
- * PRM-D19: the timer's run, nbs meeting prepare --new over several projects: each in turn, one that fails (said)
+ * PRM-D19: the timer's run, nbs review prepare --new over several projects: each in turn, one that fails (said)
  * never stopping the others. Returns {ok, failed: [project…]}.
  */
-export const prepareMeetings = (config, projects, { dryRun, now, reportsDir, say, complain = say }) => {
+export const prepareReviews = (config, projects, { dryRun, now, reportsDir, say, complain = say }) => {
   const failed = projects.filter((project) => {
     // PRM-S5 review: a project that throws is one failure, never the end of the run.
     let result;
     try {
-      result = prepareMeeting(config, project, { dryRun, now, reportsDir, say, onlyNew: true });
+      result = prepareReview(config, project, { dryRun, now, reportsDir, say, onlyNew: true });
     } catch (error) {
       result = { ok: false, error: oneLine(error.message) };
     }
@@ -387,13 +387,13 @@ const draftFor = (config, project, { entry, tip, gh, owner, backupRepo, say }) =
 };
 
 /**
- * PRM-R6: nbs meeting push, run by the user. Options: dryRun; bundle(), factoryUid, gh as for nbs pr; now; reportsDir;
+ * PRM-R6: nbs review push, run by the user. Options: dryRun; bundle(), factoryUid, gh as for nbs pr; now; reportsDir;
  * say. Returns {ok, error?, report?}.
  */
-export const pushMeeting = (config, project, { dryRun, bundle, factoryUid, gh, now, reportsDir, say: sayRaw = () => {} }) => {
+export const pushReview = (config, project, { dryRun, bundle, factoryUid, gh, now, reportsDir, say: sayRaw = () => {} }) => {
   // Review: everything said may carry the VM's text (titles, names): shown safe.
   const say = (line) => sayRaw(printable(line));
-  if (!usesWorkspaces(config)) return stop("nbs meeting needs the split layout (ADR-0015, PRM-D12)");
+  if (!usesWorkspaces(config)) return stop("nbs review needs the split layout (ADR-0015, PRM-D12)");
   const paths = workspacePaths(config, project);
   if (!existsSync(`${checkoutPath(config, project)}/.git`)) return stop(`no checkout at ${checkoutPath(config, project)}: clone the project there first`);
   const declared = config.projects.find((candidate) => candidate.name === project) ?? { name: project };

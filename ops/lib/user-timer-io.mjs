@@ -40,12 +40,19 @@ const managerEnvironment = () => {
   return shown.status === 0 ? parseManagerEnvironment(shown.stdout) : process.env;
 };
 
+/** A unit's state as the manager says it: enabled, active, failed; null each when the manager can't be asked. */
+const unitState = (unit, unreachable) => ({
+  enabled: unreachable ? null : systemctlUser("is-enabled", unit).stdout.trim() === "enabled",
+  active: unreachable ? null : systemctlUser("is-active", unit).stdout.trim() === "active",
+  failed: unreachable ? null : systemctlUser("is-failed", unit).stdout.trim() === "failed",
+});
+
 const observe = (paths, timer, engineFile, unreachable, folderError) => ({
   ...(folderError ? { unitFolderError: folderError } : {}),
   service: readOrNull(paths.service),
   timer: readOrNull(paths.timer),
-  enabled: unreachable ? null : systemctlUser("is-enabled", timer).stdout.trim() === "enabled",
-  active: unreachable ? null : systemctlUser("is-active", timer).stdout.trim() === "active",
+  enabled: unitState(timer, unreachable).enabled,
+  active: unitState(timer, unreachable).active,
   linger: existsSync(`/var/lib/systemd/linger/${userInfo().username}`),
   uid: process.getuid(),
   engine: existsSync(`${ENGINE_LINK}/${engineFile}`),
@@ -80,6 +87,9 @@ const apply = async (action, applyMore) => {
       return ran(systemctlUser("restart", action.unit), `systemctl --user restart ${action.unit}`);
     case "disableUserTimer":
       return ran(systemctlUser("disable", "--now", action.unit), `systemctl --user disable --now ${action.unit}`);
+    case "resetFailedUserUnit":
+      // Only a mark in the manager's list: its result changes nothing.
+      return systemctlUser("reset-failed", action.unit);
     case "removeUserUnit":
       return rmSync(action.path, { force: true });
     default:
@@ -88,19 +98,26 @@ const apply = async (action, applyMore) => {
   }
 };
 
-/** PRV-R9: an old pair's facts: its files there, its timer enabled or running (null when the manager can't be asked). */
-const observeOld = (paths, timer, unreachable) => ({
-  service: existsSync(paths.service),
-  timer: existsSync(paths.timer),
-  enabled: unreachable ? null : systemctlUser("is-enabled", timer).stdout.trim() === "enabled",
-  active: unreachable ? null : systemctlUser("is-active", timer).stdout.trim() === "active",
-});
+/**
+ * PRV-R9: an old pair's facts: its files there, its timer enabled or running, its service running or failed (null when
+ * the manager can't be asked).
+ */
+const observeOld = ({ paths, timer, service }, unreachable) => {
+  const timerState = unitState(timer, unreachable);
+  const serviceState = unitState(service, unreachable);
+  return { service: existsSync(paths.service), timer: existsSync(paths.timer), enabled: timerState.enabled, active: timerState.active, serviceActive: serviceState.active, serviceFailed: serviceState.failed };
+};
 
 /**
- * A user timer's step, whole: its options, the host's config, the manager's environment, the plan shown, then applied.
+ * A user timer's step, whole: its options, the host's config, the manager's environment, the plan shown, then applied;
+ * an action that fails ends the step (exit 1), nothing after it done.
  * @param {{step: string, timer: string, engineFile: string, pathsOf: (env: object, home: string) => {service: string, timer: string},
- *   wantOf: (base: {hostName: string, paths: object, dryRun: boolean, config: object}) => object, plan: (want: object, facts: object) => object}} spec
- * @returns {number} the exit code
+ *   wantOf: (base: {hostName: string, paths: object, oldPaths: object|null, dryRun: boolean, config: object}) => object,
+ *   plan: (want: object, facts: object) => object,
+ *   oldTimer?: {timer: string, service: string, pathsOf: (env: object, home: string) => {service: string, timer: string}},
+ *   observeMore?: (want: object) => object, applyMore?: (action: object) => unknown}} spec oldTimer: a pair retired by
+ *   this step (PRV-R9), observed as facts.old; observeMore: more facts; applyMore: the actions not about units
+ * @returns {Promise<number>} the exit code
  */
 export const runUserTimerStep = async (spec) => {
   const usage = `Usage: node ops/${spec.step}.mjs [--host <name>] [--dry-run]`;
@@ -130,7 +147,7 @@ export const runUserTimerStep = async (spec) => {
   const want = spec.wantOf({ hostName, paths, oldPaths, dryRun, config: loaded.config });
   const facts = {
     ...observe(paths, spec.timer, spec.engineFile, unreachable, unreachable ? null : unitFolderError(env)),
-    ...(oldPaths ? { old: observeOld(oldPaths, spec.oldTimer.timer, unreachable) } : {}),
+    ...(oldPaths ? { old: observeOld({ paths: oldPaths, timer: spec.oldTimer.timer, service: spec.oldTimer.service }, unreachable) } : {}),
     ...(spec.observeMore ? spec.observeMore(want) : {}),
   };
   const plan = spec.plan(want, facts);
@@ -139,7 +156,13 @@ export const runUserTimerStep = async (spec) => {
   if (dryRun) return 0;
   for (const action of plan.actions) {
     console.log(`- ${describeAction(action)}`);
-    await apply(action, spec.applyMore);
+    try {
+      await apply(action, spec.applyMore);
+    } catch (error) {
+      // Review of PRV-S4: said as move-user-state says it, never a stack trace.
+      console.error(`  failed: ${error.message}\nNothing after this step was done; fix the cause, then run again.`);
+      return 1;
+    }
   }
   return 0;
 };

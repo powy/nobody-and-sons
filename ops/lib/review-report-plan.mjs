@@ -1,4 +1,4 @@
-// The meeting (spec docs/specs/PRM-pr-and-meetings.md, PRM-S4: PRM-R5, R6, R7, PRM-D17): checks records read, the
+// The review report (spec docs/specs/PRM-pr-and-meetings.md, PRM-S4: PRM-R5, R6, R7, PRM-D17): checks records read, the
 // branches' readiness, the director's open items, the report, the backup repo's URL. Pure.
 import { isOid, isProjectRemote, printable } from "./pr-plan.mjs";
 import { capped, untrusted } from "./review-plan.ts";
@@ -10,8 +10,8 @@ export const oneLine = (text) => printable(String(text)).replace(/[\r\n\t]/g, (c
 const SHOWN = 12;
 
 /** PRM-R5: a checks record from its text: {sha, result, kind, at, log}, or {error}. */
-/** PRM-D19: the projects a meeting run covers: the one named, or every declared one. */
-export const meetingProjects = (config, target) => config.projects.map((project) => project.name).filter((name) => !target || name === target);
+/** PRM-D19: the projects a review run covers: the one named, or every declared one. */
+export const reviewProjects = (config, target) => config.projects.map((project) => project.name).filter((name) => !target || name === target);
 
 /**
  * PRM-D19: each record's key: its branch and what it says (tip, result, time), or its error when unreadable, so a

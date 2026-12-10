@@ -161,7 +161,8 @@ export const instanceFolder = (config) => (usesWorkspaces(config) ? splitFolders
 export const userStatePaths = (config, env, home) => {
   if (usesWorkspaces(config)) {
     const state = `${splitFolders(config.root).instance}/state`;
-    return { state, uiRuns: `${state}/ui-runs`, provisionLogs: `${state}/provision-vm`, prune: `${state}/prune`, reviews: `${state}/reviews` };
+    // PRV-R9, PRV-D9: reviewsBeforeRename is the reports' folder before PRV-S4, renamed once to reviews/.
+    return { state, uiRuns: `${state}/ui-runs`, provisionLogs: `${state}/provision-vm`, prune: `${state}/prune`, reviews: `${state}/reviews`, reviewsBeforeRename: `${state}/meetings` };
   }
   const homeState = `${home}/.local/state`;
   const xdg = env.XDG_STATE_HOME;
