@@ -79,6 +79,8 @@ test("WS-R10: stops before any step: no setting, run as root, the instance pool 
 test("WS-R10, LAY-D9: the report: provision-vm for each VM before its director resumes, the old root and the left copies named and kept, a later run counting the recorded ones as moved (nothing to remove first)", () => {
   const report = migrationReport(config, { ok: true, failed: null, held: true, from: "/srv/nbs" }).join("\n");
   assert.match(report, /node ops\/provision-vm\.mjs shop.*before its director resumes/);
+  // Review of LAY-S6 (B1): provision-vm needs the VM running, without its director (nbs start would push to the old path).
+  assert.match(report, /virsh --connect qemu:\/\/\/system start nbs-shop.*then run node ops\/provision-vm\.mjs shop before its director resumes \(node ops\/nbs\.mjs start shop\)/);
   assert.match(report, /node ops\/provision-vm\.mjs blog/);
   assert.match(report, /\/srv\/nbs is left \(factory's\).*remove it yourself/);
   assert.doesNotMatch(report, /\/srv\/nobody-and-sons is left/, "the old root is --from's, not the new root");
@@ -88,10 +90,20 @@ test("WS-R10, LAY-D9: the report: provision-vm for each VM before its director r
 });
 
 test("WS-R10: after a failure, the timer: still held before install-host, maybe held at install-host, started after it", () => {
-  for (const failed of ["check move-user-state", "check move-workspace", "record the old root", "move-user-state", "move-workspace", "record the moves of shop"]) {
-    assert.match(migrationReport(config, { ok: false, failed, held: true, from: "/srv/nbs" }).join("\n"), /hourly timer is still held \(disabled\).*sudo systemctl enable --now nbs-hourly\.timer/, failed);
+  // Review of LAY-S6 (B3): giving the move up only while nothing has changed (the run stopped at its checks); from the
+  // record on, files may have moved: fix and run again.
+  for (const failed of ["check move-user-state", "check move-checkouts", "check move-workspace", "check move-vm-files"]) {
+    assert.match(migrationReport(config, { ok: false, failed, held: true, from: "/srv/nbs" }).join("\n"), /hourly timer is still held \(disabled\).*nothing has moved yet.*to give the migration up, sudo systemctl enable --now nbs-hourly\.timer/, failed);
   }
-  assert.match(migrationReport(config, { ok: false, failed: "install-host", held: true, from: "/srv/nbs" }).join("\n"), /hourly timer may still be held: check systemctl is-enabled nbs-hourly\.timer.*sudo systemctl enable --now nbs-hourly\.timer/);
+  for (const failed of ["record the old root", "move-user-state", "move-checkouts", "move-workspace", "record the moves of shop", "move-vm-files", DROP]) {
+    const report = migrationReport(config, { ok: false, failed, held: true, from: "/srv/nbs" }).join("\n");
+    assert.match(report, /hourly timer is still held \(disabled\).*files may have moved: fix what the step names and run the same command again/, failed);
+    assert.doesNotMatch(report, /give the migration up/, failed);
+  }
+  assert.match(migrationReport(config, { ok: false, failed: "hold the hourly timer", held: true, from: "/srv/nbs" }).join("\n"), /hourly timer may still be held: check systemctl is-enabled nbs-hourly\.timer.*to give the migration up, sudo systemctl enable --now nbs-hourly\.timer/);
+  const atInstall = migrationReport(config, { ok: false, failed: "install-host", held: true, from: "/srv/nbs" }).join("\n");
+  assert.match(atInstall, /hourly timer may still be held: check systemctl is-enabled nbs-hourly\.timer.*the next run's install-host enables it again/);
+  assert.doesNotMatch(atInstall, /give the migration up/);
   for (const failed of ["rewrite-gate-keys"]) assert.doesNotMatch(migrationReport(config, { ok: false, failed, held: true, from: "/srv/nbs" }).join("\n"), /timer/, failed);
   assert.doesNotMatch(migrationReport(config, { ok: false, failed: "move-workspace", held: false, from: "/srv/nbs" }).join("\n"), /timer/);
 });
@@ -170,8 +182,22 @@ test("LAY-R8, LAY-Q6, LAY-S5b, LAY-D12: the report: without --from-pool, how to 
   const report = migrationReport(config, { ok: true, failed: null, held: true, from: "/srv/nbs", fromPool: "scald" }).join("\n");
   // Review of LAY-S5b, m5: the exact file to commit, and the backup left out of the commit.
   assert.match(report, /libvirt\.pool was removed from config\/hosts\/box\.json: commit that file in the factory's checkout \(git add config\/hosts\/box\.json\); leave config\/hosts\/box\.json\.before-lay-s5b, the old file kept beside it, out of the commit/);
-  assert.match(report, /The pool scald is left defined, with what in its folder isn't the factory's: remove it yourself once nothing uses it \(virsh pool-undefine scald\)/);
-  assert.match(report, /node ops\/create-vm\.mjs shop.*rewrites ~\/\.ssh\/config\.d\/nbs-shop with the known_hosts file's new path/);
+  // Review of LAY-S6 (should-fix): the system connection named; destroy, then undefine; the folder kept.
+  assert.match(report, /The pool scald is left defined, with what in its folder isn't the factory's: once nothing uses it, virsh --connect qemu:\/\/\/system pool-destroy scald, then virsh --connect qemu:\/\/\/system pool-undefine scald \(libvirt forgets the pool; its folder and the files in it stay\)/);
+  // Review of LAY-S6 (B1): provision-vm needs the VM running, create-vm never starts an existing domain, nbs start
+  // starts the director too: the VM alone first, then create-vm, provision-vm, SSH, and the director last.
+  const order = [
+    "virsh --connect qemu:///system start nbs-shop",
+    "node ops/create-vm.mjs shop",
+    "node ops/provision-vm.mjs shop",
+    "ssh nbs-shop true",
+    "node ops/nbs.mjs start shop",
+  ];
+  const shopLine = report.split("\n").find((line) => line.includes("virsh --connect qemu:///system start nbs-shop")) ?? "";
+  const at = order.map((command) => shopLine.indexOf(command));
+  assert.ok(at.every((index, i) => index >= 0 && (i === 0 || index > at[i - 1])), shopLine);
+  assert.match(shopLine, /rewrites ~\/\.ssh\/config\.d\/nbs-shop with the known_hosts file's new path/);
+  assert.doesNotMatch(report, /Start shop's VM with node ops\/create-vm/);
   assert.doesNotMatch(report, /To move the VM files/);
   for (const failed of ["check move-vm-files", "move-vm-files", DROP]) {
     assert.match(migrationReport(config, { ok: false, failed, held: true, from: "/srv/nbs", fromPool: "scald" }).join("\n"), /hourly timer is still held \(disabled\)/, failed);

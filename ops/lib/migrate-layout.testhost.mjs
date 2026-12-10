@@ -8,6 +8,10 @@
 // hooks, the old copies left and named, the run logs in nbs-instance/state/, the old root recorded); a second run
 // (nothing left to move); then the test VM, provisioned again, pushes through the gate to the new mailbox, and an hourly
 // pass copies its logs into exchange/<project>/logs/ and lists the branch.
+// LAY-S6 adds: the user's checkout of the project, with a worktree beside it, moved by --checkout (LAY-S5c) and still
+// working; the user's tools writing into nbs-instance/state/ after the move (a provision-vm log, prune's report,
+// LAY-R6); a project declared after the move, seen by the installed engine once install-host (what nbs factory update
+// runs) has installed it, the hourly unit unchanged (LAY-R5).
 // migrate-layout runs with a scratch HOME (its user steps read the user's state from there: the meetings always sit
 // under ~/.local/state/nbs), never this VM's own state, which is checked unchanged; provision-vm keeps the real HOME
 // (its ~/.ssh).
@@ -24,14 +28,15 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname, tmpdir, userInfo } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parsePoolPath } from "./base-image-plan.mjs";
 import { loadConfig } from "./config.mjs";
 import { vmPaths } from "./create-vm-plan.mjs";
-import { AUTHORIZED_KEYS, FACTORY, factoryPaths, movedFromRecord, projectPaths, splitFolders, userStatePaths, workspacePaths } from "./layout.mjs";
+import { logKeyPaths } from "./vm-log-key-plan.mjs";
+import { AUTHORIZED_KEYS, ENGINE_LINK, FACTORY, checkoutPath, factoryPaths, movedFromRecord, projectPaths, splitFolders, userStatePaths, workspacePaths } from "./layout.mjs";
 import { LIBVIRT_URI, domainAddress } from "./libvirt.mjs";
 import { cloneUrl, originUrl } from "./provision-vm-plan.mjs";
 import { vmName, vmSshOptions } from "./vm-content.mjs";
@@ -81,13 +86,20 @@ const newState = userStatePaths(migrated, {}, "/nowhere"); // under the new root
 
 let checkout;
 let scratchHome;
+// LAY-S6 (S5c's m4): the user's own checkout of the project, in the scratch HOME, with a worktree beside it.
+let userCheckout;
+let userWorktree;
+const movedCheckout = checkoutPath(migrated, project.name);
+// The work tree's files (.git's own files change: the repair rewrites the worktrees' records, git status the index).
+const workFiles = (folder) => files(folder, asUser).filter((line) => !line.startsWith(".git"));
+const userGit = (cwd, ...args) => spawnSync("git", ["-c", "user.name=nbs-test", "-c", "user.email=test@nbs.invalid", ...args], { cwd, encoding: "utf8" });
 // migrate-layout and provision-vm as the user runs them, from the scratch checkout (its host file has the setting).
 const fromCheckout = (name, ...args) =>
   spawnSync(process.execPath, [`ops/${name}.mjs`, ...args], { cwd: checkout, encoding: "utf8", env: OWN_KEYS_ONLY, maxBuffer: 64 * 1024 * 1024, timeout: 30 * 60 * 1000 });
 // Review of the LAY-S5a tests, B1: migrate-layout with a scratch HOME, no XDG_STATE_HOME: the user's state is the scratch one.
 const { XDG_STATE_HOME: _ownState, ...NO_XDG } = OWN_KEYS_ONLY;
 const migrateLayout = (...args) =>
-  spawnSync(process.execPath, ["ops/migrate-layout.mjs", "--from", old.root, ...args], { cwd: checkout, encoding: "utf8", env: { ...NO_XDG, HOME: scratchHome }, maxBuffer: 64 * 1024 * 1024, timeout: 30 * 60 * 1000 });
+  spawnSync(process.execPath, ["ops/migrate-layout.mjs", "--from", old.root, "--checkout", `${project.name}=${userCheckout}`, ...args], { cwd: checkout, encoding: "utf8", env: { ...NO_XDG, HOME: scratchHome }, maxBuffer: 64 * 1024 * 1024, timeout: 30 * 60 * 1000 });
 // This VM's own state, which the run must leave as it was.
 const OWN_STATE = join(homedir(), ".local", "state", "nbs");
 const ownState = () => spawnSync("find", [OWN_STATE, "-printf", "%P %y %s %T@\\n"], { encoding: "utf8" }).stdout.split("\n").sort().join("\n");
@@ -139,6 +151,7 @@ const snapshot = () => ({
   mailbox: exists(moved.mailbox),
   logs: exists(moved.logs),
   runLogs: exists(newState.uiRuns),
+  checkout: existsSync(movedCheckout),
 });
 const asUser = (...args) => spawnSync(args[0], args.slice(1), { encoding: "utf8" });
 
@@ -182,6 +195,15 @@ step("LAY-R9: the host copy in the old layout, with a pushed branch, the archive
   writeFileSync(join(oldState, "meetings", "2026-12-08_0800.md"), "a meeting\n");
   recorded.runLogs = files(join(oldState, "ui-runs"), asUser);
   recorded.meetings = files(join(oldState, "meetings"), asUser);
+  // LAY-R8 (S5c): the user's checkout (another filesystem than the tmpfs: copied, checked, renamed), a worktree beside it,
+  // uncommitted work in both.
+  userCheckout = join(scratchHome, "src", project.name);
+  userWorktree = join(scratchHome, "src", `${project.name}-try`);
+  mkdirSync(userCheckout, { recursive: true });
+  for (const args of [["init", "--quiet", "-b", "main"], ["commit", "--quiet", "--allow-empty", "-m", "test: the user's checkout"], ["worktree", "add", "--quiet", "-b", "try", userWorktree]]) assertRan(userGit(userCheckout, ...args), `git ${args[0]} in the user's checkout`);
+  writeFileSync(join(userCheckout, "notes.txt"), "uncommitted in the checkout\n");
+  writeFileSync(join(userWorktree, "try.txt"), "uncommitted in the worktree\n");
+  recorded.checkout = workFiles(userCheckout);
   checkout = mkdtempSync(join(tmpdir(), "nbs-migrate-"));
   cpSync(REPO, checkout, { recursive: true, filter: (source) => !source.split("/").includes(".git") });
   const hostFile = join(checkout, "config", "hosts", `${HOST_NAME}.json`);
@@ -200,7 +222,7 @@ step("LAY-R8: a dry run changes nothing and shows every step", async () => {
   // Review of LAY-S5a (S1): the first dry run goes through.
   assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
   assert.match(result.stdout, /migrate-layout: host nbs-nobody-and-sons \(dry run/, result.stdout);
-  for (const name of ["move-workspace", "install-host", "rewrite-gate-keys", "move-user-state"]) assert.match(result.stdout, new RegExp(`ops/${name}\\.mjs`), `${name}\n${result.stdout}`);
+  for (const name of ["move-workspace", "install-host", "rewrite-gate-keys", "move-user-state", "move-checkouts"]) assert.match(result.stdout, new RegExp(`ops/${name}\\.mjs`), `${name}\n${result.stdout}`);
   assert.deepEqual(snapshot(), was);
 });
 
@@ -247,7 +269,15 @@ step("LAY-R8: the move copies the mailbox and the archive into exchange/<project
   // LAY-D8, D9: the record names the old root and every finished move's target.
   const record = JSON.parse(readFileSync(movedFromRecord(migrated), "utf8"));
   assert.equal(record.from, old.root);
-  for (const target of [moved.mailbox, moved.logs, newState.uiRuns, newState.meetings]) assert.ok(record.moved.includes(target), `${target} recorded as moved`);
+  for (const target of [moved.mailbox, moved.logs, newState.uiRuns, newState.meetings, movedCheckout]) assert.ok(record.moved.includes(target), `${target} recorded as moved`);
+  // LAY-R8 (S5c, m4): the checkout in projects/<project>-ws/, intact; the worktree beside it repaired to it and working;
+  // the old checkout left (another filesystem: copied).
+  assert.deepEqual(workFiles(movedCheckout), recorded.checkout, "the moved checkout's work tree against the old one");
+  assert.match(userGit(movedCheckout, "status", "--porcelain").stdout, /\?\? notes\.txt/);
+  assert.equal(readFileSync(join(userWorktree, ".git"), "utf8").trim(), `gitdir: ${movedCheckout}/.git/worktrees/${project.name}-try`);
+  assert.match(userGit(userWorktree, "status", "--porcelain").stdout, /\?\? try\.txt/);
+  assert.doesNotMatch(userGit(movedCheckout, "worktree", "list", "--porcelain").stdout, /prunable/);
+  assert.ok(existsSync(join(userCheckout, ".git")), "the old checkout was removed");
 });
 
 step("WS-R10: a second run moves nothing and rewrites no key (the targets match their left-behind sources)", async () => {
@@ -256,7 +286,8 @@ step("WS-R10: a second run moves nothing and rewrites no key (the targets match 
   assertRan(result, "second migrate-layout");
   // The checks (move-user-state's, each project's), the record, move-user-state, each project's move and its record,
   // rewrite-gate-keys: nothing to do in any of them.
-  assert.equal(result.stdout.match(/^Nothing to do\.$/gm)?.length, 3 * migrated.projects.length + 4, result.stdout);
+  // LAY-S6: move-checkouts' check and its move add two.
+  assert.equal(result.stdout.match(/^Nothing to do\.$/gm)?.length, 3 * migrated.projects.length + 6, result.stdout);
   assert.equal(ownState(), ownStateBefore, "this VM's own ~/.local/state/nbs unchanged");
   assert.deepEqual(snapshot(), was);
 });
@@ -270,8 +301,11 @@ step("WS-R10, WS-D5: provision-vm sets the VM's origin to the mailbox (shown in 
   // The test VM outlives a run: a run before this one may have moved its origin already. Its clone starts on the old
   // root's URL, as on a host still in the old layout (test-host run of the LAY-S5a review).
   assertRan(inTestVm(`git -C ~/${project.name} remote set-url origin ${cloneUrl(old.root, project.name)}`), "the VM's origin on the old root");
+  const logsBefore = existsSync(newState.provisionLogs) ? readdirSync(newState.provisionLogs) : [];
   const result = fromCheckout("provision-vm", project.name);
   assertRan(result, "provision-vm");
+  // LAY-R6 (S4): its log in nbs-instance/state/provision-vm/.
+  assert.ok(readdirSync(newState.provisionLogs).some((name) => name.startsWith(`${project.name}-`) && !logsBefore.includes(name)), `no new log in ${newState.provisionLogs}`);
   // The plan describes the step (describeAction), naming both URLs; the log shows the command itself.
   const described = `set /home/agent/${project.name}'s origin in ${vm} from ${cloneUrl(old.root, project.name)} to ${originUrl(migrated, project.name)}`;
   assert.ok(result.stdout.includes(described), `${described}\n${result.stdout}`);
@@ -303,4 +337,63 @@ step("LAY-R5, R9: an hourly pass copies the test VM's logs into exchange/<projec
   const queue = asFactory("cat", factoryPaths(migrated).toReview);
   assertRan(queue, "to-review.md in the factory's state");
   assert.ok(queue.stdout.split("\n").some((line) => line.startsWith(`| ${branch} |`)), queue.stdout);
+});
+
+step("LAY-R6: after the move, prune's report (written by every run, a dry run too: PRN-R7) lands in nbs-instance/state/prune/, never the old place", () => {
+  const report = join(newState.prune, "last.json");
+  rmSync(report, { force: true });
+  const result = spawnSync(process.execPath, ["ops/prune.mjs", "--dry-run", "--only", "ui-runs"], { cwd: checkout, encoding: "utf8", env: { ...NO_XDG, HOME: scratchHome } });
+  assertRan(result, "prune --dry-run");
+  assert.ok(existsSync(report), `no report at ${report}`);
+  assert.ok(!existsSync(join(scratchHome, ".local", "state", "nbs", "prune")), "a report in the old place");
+  assert.equal(ownState(), ownStateBefore, "this VM's own ~/.local/state/nbs unchanged");
+});
+
+step("LAY-R5: a project declared after the move needs no new hourly unit: install-host (what nbs factory update runs) installs the engine that declares it, add-project makes its folders, and the next pass lists its branch", async (t) => {
+  const hostFile = join(checkout, "config", "hosts", `${HOST_NAME}.json`);
+  const original = readFileSync(hostFile, "utf8");
+  const later = "later-sample";
+  const laterPaths = workspacePaths({ ...migrated, projects: [...migrated.projects, { name: later }] }, later);
+  const asRoot = (script, ...args) => sudo([process.execPath, `ops/${script}.mjs`, ...args], { cwd: checkout });
+  const installedProjects = () => Object.keys(JSON.parse(sudo(["cat", join(ENGINE_LINK, "config", "hosts", `${HOST_NAME}.json`)]).stdout).projects ?? {});
+  // Review of the LAY-S6 tests, G4: exactly what install-host and add-project made for it outside the tmpfs (its log
+  // key pair, as factory, and the published public halves), then the engine installed again without it.
+  t.after(() => {
+    const keys = logKeyPaths(later);
+    asFactory("rm", "-rf", keys.dir);
+    sudo(["rm", "-f", keys.published, keys.publishedNext]);
+    writeFileSync(hostFile, original);
+    assertRan(asRoot("install-host"), "install-host again, without the later project");
+  });
+  assert.ok(!installedProjects().includes(later), "already declared");
+  const unit = sudo(["sha256sum", HOURLY_UNIT]).stdout;
+  const config = JSON.parse(original);
+  writeFileSync(hostFile, `${JSON.stringify({ ...config, projects: { ...config.projects, [later]: { github: `nbs--placeholder/${later}` } } }, null, 2)}\n`);
+  assert.ok(!installedProjects().includes(later), "seen before the engine is installed again");
+  await quietHourly();
+  assertRan(asRoot("install-host"), "install-host with the later project");
+  assert.ok(installedProjects().includes(later), "the installed engine doesn't declare the later project");
+  assert.equal(sudo(["sha256sum", HOURLY_UNIT]).stdout, unit, "the hourly unit was rewritten");
+  // Review of the LAY-S6 tests, G3: its folders in exchange/, a branch in its mailbox (as a push leaves it), and a pass.
+  assertRan(asRoot("add-project", later), "add-project later-sample");
+  const git = (...args) => asFactory("git", "-c", "user.name=nbs-test", "-c", "user.email=test@nbs.invalid", `--git-dir=${laterPaths.mailbox}`, ...args);
+  const tree = spawnSync("sudo", ["-n", "-u", FACTORY, "-H", "git", `--git-dir=${laterPaths.mailbox}`, "mktree"], { input: "", encoding: "utf8" });
+  assertRan(tree, "an empty tree in the later mailbox");
+  const commit = git("commit-tree", tree.stdout.trim(), "-m", "test: a branch of the later project");
+  assertRan(commit, "a commit in the later mailbox");
+  const laterBranch = `test/later-${Date.now()}`;
+  assertRan(git("update-ref", `refs/heads/${laterBranch}`, commit.stdout.trim()), "a branch in the later mailbox");
+  const since = new Date(Date.now() - 1000).toISOString().replace("T", " ").slice(0, 19);
+  await quietHourly();
+  // The pass may end with 1 (the later project has no VM: its logs aren't copied): the queue and the journal tell.
+  // Review of the LAY-S6 tests, N2: the service did start (a new invocation), whatever the pass's result.
+  const invocation = () => systemctl("show", "-p", "InvocationID", "--value", "nbs-hourly.service");
+  const before = invocation();
+  sudo(["systemctl", "start", "nbs-hourly.service"]);
+  assert.notEqual(invocation(), before, "nbs-hourly.service didn't start");
+  const queue = asFactory("cat", factoryPaths(migrated).toReview);
+  assertRan(queue, "to-review.md in the factory's state");
+  assert.ok(queue.stdout.split("\n").some((line) => line.startsWith(`| ${laterBranch} |`)), queue.stdout);
+  const journal = sudo(["journalctl", "--utc", "-u", "nbs-hourly.service", "--since", `${since} UTC`, "--no-pager", "-o", "cat"]).stdout;
+  assert.doesNotMatch(journal, new RegExp(`${later} skipped`), journal);
 });
