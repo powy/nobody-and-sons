@@ -1,7 +1,7 @@
 // Pure core of ops/archive-report.mjs (spec docs/specs/LOGS-log-retrieval.md, LOGS-R11): from the files found in a
 // project's archive, which history copies are a byte prefix of a later copy of the same file, and the totals the
 // report prints. The shell walks the archive and compares bytes; this module plans the comparisons and counts.
-import { printable } from "./vm-content.mjs";
+import { printableLine } from "./vm-content.mjs";
 
 // Code-point order, whatever the locale.
 const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -24,8 +24,8 @@ const groupBy = (items, keyOf) => {
 /** A history folder's name: a UTC stamp to the second (runStamp); anything else in history/ is not counted. */
 export const isStamp = (name) => /^\d{8}T\d{6}Z$/.test(name);
 
-/** Text for one line of a terminal or log (VM-D16): printable, with newlines and tabs as "?" too. */
-export const printableLine = (text) => printable(String(text)).replace(/[\n\t]/g, "?");
+// VM-D16: one line of a terminal or log (in vm-content.mjs since LOGS-S2 uses it too).
+export { printableLine };
 
 /**
  * Splits a path relative to a history folder (`history/<stamp>/`) or to the archive into its module and the path
