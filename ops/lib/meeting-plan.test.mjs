@@ -28,6 +28,15 @@ test("PRM-R5, R7, PRM-D10: readiness: pass for the tip last seen is claimed read
   assert.deepEqual(by, { "feat/a": "ready", "feat/b": "failed", "feat/c": "older", "feat/d": "ready", "feat/e": "noRecord" });
 });
 
+test("REV-R3: a pass recorded with kind none (no check command) is \"no checks run\": never ready, said so in the report", () => {
+  const entries = readiness({ records: new Map([["feat/n", { sha: A, result: "pass", kind: "none", at: "", log: "" }]]), tips: new Map([["feat/n", A]]) });
+  assert.equal(entries[0].state, "noChecks");
+  const text = reportText({ project: "shop", now: "2026-12-08T11:00:00Z", copyAt: "2026-12-08T10:05:00Z", entries, progress: { blocked: [], toConfirm: [] }, usage: null });
+  assert.match(text, /## Ready \(0\)/);
+  assert.match(text, /feat\/n.*no checks run/);
+  assert.doesNotMatch(text, /feat\/n.*claimed ready/);
+});
+
 test("PRM-R7: the director's Blocked and To confirm items are taken from progress.md", () => {
   const text = "# Progress\n## Done\n- x\n## To confirm\n- choice one\n- choice two\n## Blocked\n- need a key\n## Other\n- y\n";
   assert.deepEqual(progressItems(text), { toConfirm: ["choice one", "choice two"], blocked: ["need a key"] });
