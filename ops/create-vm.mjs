@@ -11,7 +11,7 @@ import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { FILTER_TOOLS, REQUIRED_TOOLS, TRAFFIC_FILTER, classifyFilterLookup, domainReadsSeed, parseDomainFilter, parseDomainInfo, parseNetworkAddress, planCreateVm, planReseed, vmPaths } from "./lib/create-vm-plan.mjs";
+import { FILTER_TOOLS, REQUIRED_TOOLS, TRAFFIC_FILTER, classifyFilterLookup, domainReadsSeed, parseDomainFilter, parseDomainInfo, parseNetworkAddress, planCreateVm, planReseed, reseedFailureHint, vmPaths } from "./lib/create-vm-plan.mjs";
 import { parsePoolActive, parsePoolPath, stampOf } from "./lib/base-image-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { applyPlan, findCommand, quietly } from "./lib/host.mjs";
@@ -24,7 +24,6 @@ import { planSshEntry } from "./lib/ssh-entry-plan.mjs";
 import { applySshAction, observeSsh } from "./lib/ssh-entry.mjs";
 
 const USAGE = "Usage: node ops/create-vm.mjs <project> [--image <file>] [--reseed] [--host <name>] [--dry-run]";
-const RESEED_FAILURE_HINT = "The old seed is kept beside the new one as .bak-<stamp>: to go back, shut the VM down and rename them back. Fix the cause, then run --reseed again once the VM is shut off.";
 const FAILURE_HINT = "The VM may exist half-made: `virsh list --all` shows it. Fix the cause, then remove what was created by hand (virsh undefine, the disk) before running again.";
 const USER_KEY = join(homedir(), ".ssh", "id_ed25519.pub");
 // VM-R16: where your SSH entry goes. NBS_SSH_DIR is for tests only (the test host's chain must never write the dev
@@ -122,7 +121,7 @@ const reseedMain = async (config, commandLine, hostName) => {
     return 0;
   }
   console.log("");
-  if (!(await applyPlan(plan.actions, applyVmAction, RESEED_FAILURE_HINT))) return 1;
+  if (!(await applyPlan(plan.actions, applyVmAction, reseedFailureHint))) return 1;
   return sshEntryStep(commandLine.project, facts.pool.path, false) ? 0 : 1;
 };
 

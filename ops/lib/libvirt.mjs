@@ -7,7 +7,7 @@ import { Readable, Transform } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { join } from "node:path";
 import { SECURE_PATH } from "./host.mjs";
-import { RESEED_CHECK_COMMAND, filterXmlArgs, reseedWaitOutcome, vmNetworkArg } from "./create-vm-plan.mjs";
+import { RESEED_CHECK_COMMAND, filterXmlArgs, reseedTryTimeoutMs, reseedWaitOutcome, vmNetworkArg } from "./create-vm-plan.mjs";
 import { gib } from "./plan.mjs";
 import { sshWaitHint, vmSshOptions } from "./vm-content.mjs";
 
@@ -357,7 +357,7 @@ const waitForReseed = async ({ name, knownHostsFile, pushKeyFile, userKeyFile, u
     if (address) {
       const result = (() => {
         try {
-          return { ok: true, stdout: tool("ssh", [...vmSshOptions(knownHostsFile), "-o", "IdentitiesOnly=yes", "-i", userKeyFile, `agent@${address}`, RESEED_CHECK_COMMAND], { quiet: true }) };
+          return { ok: true, stdout: tool("ssh", [...vmSshOptions(knownHostsFile), "-o", "IdentitiesOnly=yes", "-i", userKeyFile, `agent@${address}`, RESEED_CHECK_COMMAND], { quiet: true, timeoutMs: reseedTryTimeoutMs(deadline - Date.now()) }) };
         } catch (error) {
           return { ok: false, stderr: String(error.stderr ?? error.message) };
         }

@@ -213,7 +213,20 @@ export const domainReadsSeed = (xml, iso) => {
 };
 
 /** VM-R17, VM-D23: what the wait reads in the re-seeded VM: authorized_keys, a line ---, the push key's public half. */
-export const RESEED_CHECK_COMMAND = "cat .ssh/authorized_keys; echo ---; cat .ssh/nbs_push.pub";
+// A missing push key reads as empty, so the wait fails at once on it rather than waiting it out (review M5).
+export const RESEED_CHECK_COMMAND = "cat .ssh/authorized_keys; echo ---; cat .ssh/nbs_push.pub 2>/dev/null || true";
+
+/** VM-R17 (review S2): how long one try of the wait's ssh may take: at most 60 s, never past the deadline, at least 5 s. */
+export const reseedTryTimeoutMs = (msLeft) => Math.max(5000, Math.min(60 * 1000, msLeft));
+
+/**
+ * VM-R17 (review S1): what to do after a failed step. Before the start, the old seed can be renamed back; once the VM
+ * has started on the new seed, cloud-init has run it: going back is a re-seed with the old key (the host keys are kept).
+ */
+export const reseedFailureHint = (action) =>
+  ["keepOldSeed", "writeSeed"].includes(action.type)
+    ? "The VM hasn't started on a new seed. To go back: remove the new seed folder and ISO if they were made, then rename the .bak-<stamp> ones back. Or fix the cause and run --reseed again."
+    : "The VM keeps its new seed (cloud-init has read it or will at its next boot): going back means --reseed again with the old key, once the VM is shut off (its host keys are kept). Fix the cause, then run --reseed again.";
 
 const HOST_KEY_CHANGED = /REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed/;
 

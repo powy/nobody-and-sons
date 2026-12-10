@@ -2,7 +2,8 @@
 // (pure). The VM's files go only once every branch of its checkout is in the mailbox and nothing else in it holds work;
 // any check not made refuses. The reads and actions (SSH, libvirt, the bundle, the files) are in
 // ops/lib/project-remove.mjs.
-import { vmFiles } from "./layout.mjs";
+import { basename, dirname } from "node:path";
+import { KEPT_SEED_FILE, vmFiles } from "./layout.mjs";
 import { branchesToPush } from "./nbs-vm-plan.mjs";
 import { MAX_FILE_SIZE, pullSources } from "./pull-logs-plan.mjs";
 import { shellQuote } from "./provision-vm-plan.mjs";
@@ -199,7 +200,9 @@ const unpulledStops = (unpulled) => {
 /** PRN-R11 (m4): only the VM's own five names in the pool are ever removed. */
 const fileStops = (project, pool, files) => {
   const own = new Set(pool ? Object.entries(vmFiles(pool, project)).filter(([key]) => key !== "name").map(([, path]) => path) : []);
-  const others = files.filter((file) => !own.has(file.path));
+  // VM-R17: and the seeds a re-seed kept aside, in the same pool.
+  const keptSeed = (path) => Boolean(pool) && dirname(path) === pool && KEPT_SEED_FILE.exec(basename(path))?.[1] === vmName(project);
+  const others = files.filter((file) => !own.has(file.path) && !keptSeed(file.path));
   return others.length ? [`these paths aren't the VM's own files in the pool, and are never removed: ${list(others.map((file) => file.path))}`] : [];
 };
 

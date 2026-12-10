@@ -76,6 +76,8 @@ export const VM_SSH_OPTIONS = [
   "-o", "ServerAliveInterval=15",
   "-o", "ServerAliveCountMax=4",
   "-o", "StrictHostKeyChecking=yes",
+  // Review of VM-S10 (M3): the user's ~/.ssh/config can't add keys to a recorded known_hosts file.
+  "-o", "UpdateHostKeys=no",
   "-o", "ForwardAgent=no",
   "-o", "ClearAllForwardings=yes",
 ];
