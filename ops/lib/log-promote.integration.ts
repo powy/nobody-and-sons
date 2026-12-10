@@ -4,10 +4,11 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { makeStagingFolder, promoteAll, releaseIncomingLock, takeIncomingLock } from "./log-promote-io.ts";
+import type { AppendWrite } from "./log-promote-io.ts";
 import { incomingPaths } from "./layout.mjs";
 
 const scratch = mkdtempSync(join(tmpdir(), "nbs-log-promote-"));
@@ -77,17 +78,132 @@ test("LOGS-R1: an identical file: the archive's bytes and inode unchanged, its t
   assert.deepEqual(filesUnder(history), []);
 });
 
-test("LOGS-D5: a grown file: the staged copy takes the archive's place, holding its bytes first; nothing in history, nothing set aside left", () => {
+test("LOGS-R1, R3, D5: a grown file is appended in place: same inode, first bytes unchanged, time set; nothing in history, nothing staged left", () => {
   const { dest, history } = destination("grown");
-  put(join(dest, "agent-workflow/sessions/t.jsonl"), "line 1\n", T1);
+  const archive = join(dest, "agent-workflow/sessions/t.jsonl");
+  put(archive, "line 1\n", T1);
+  const inode = statSync(archive).ino;
   put(staged(dest, "20261209T140000Z", "agent-workflow/sessions/t.jsonl"), "line 1\nline 2\n", T2);
   const counts = promoteAll(dest, history);
-  assert.equal(read(join(dest, "agent-workflow/sessions/t.jsonl")), "line 1\nline 2\n");
-  assert.equal(statSync(join(dest, "agent-workflow/sessions/t.jsonl")).mtime.getTime(), T2.getTime());
+  assert.equal(read(archive), "line 1\nline 2\n");
+  assert.equal(statSync(archive).ino, inode, "the same file, grown");
+  assert.equal(statSync(archive).mtime.getTime(), T2.getTime());
   assert.equal(counts.grown, 1);
   assert.equal(counts.grownBytes, 7);
+  assert.deepEqual(counts.leftStaged, []);
   assert.deepEqual(filesUnder(history), []);
-  assert.deepEqual(filesUnder(incomingPaths(dest).incoming), [], "no staged or set-aside copy left");
+  assert.deepEqual(filesUnder(incomingPaths(dest).incoming), [], "no staged copy left");
+  assert.deepEqual(readdirSync(incomingPaths(dest).incoming), [], "no set-aside folder either");
+});
+
+test("LOGS-R3, R9 (review): an archive file with other names (hard links) is never appended to: left staged, named, neither name changed", () => {
+  const { dest, history } = destination("grown-linked");
+  const archive = join(dest, "claude/s.jsonl");
+  put(archive, "line 1\n", T1);
+  // What a rewrite cut between its link and its unlink leaves: the archive file also named in history/.
+  const inHistory = join(history, "claude/s.jsonl");
+  mkdirSync(dirname(inHistory), { recursive: true });
+  linkSync(archive, inHistory);
+  put(staged(dest, "20261209T140000Z", "claude/s.jsonl"), "line 1\nline 2\n", T2);
+  const said: string[] = [];
+  const counts = promoteAll(dest, history, (line) => said.push(line));
+  assert.deepEqual(counts.leftStaged, ["20261209T140000Z/claude/s.jsonl"]);
+  assert.equal(counts.grown, 0);
+  assert.ok(said.some((line) => /claude\/s\.jsonl: .*(other names|hard link)/.test(line)), "named with its reason");
+  assert.equal(read(archive), "line 1\n");
+  assert.equal(read(inHistory), "line 1\n", "the history copy never rewritten");
+  assert.equal(statSync(archive).mtime.getTime(), T1.getTime(), "refused before any write or time change");
+  assert.equal(read(staged(dest, "20261209T140000Z", "claude/s.jsonl")), "line 1\nline 2\n", "the staged copy stays");
+});
+
+test("LOGS-R3: an append keeps the archive file's mode", () => {
+  const { dest, history } = destination("grown-mode");
+  const archive = join(dest, "claude/s.jsonl");
+  put(archive, "a");
+  chmodSync(archive, 0o640);
+  put(staged(dest, "20261209T140000Z", "claude/s.jsonl"), "ab");
+  promoteAll(dest, history);
+  assert.equal(statSync(archive).mode & 0o777, 0o640);
+});
+
+test("LOGS-R6: a partial append left by an interrupted run (the archive still a prefix) is completed by the next promotion", () => {
+  const { dest, history } = destination("partial-append");
+  const archive = join(dest, "claude/s.jsonl");
+  put(archive, "line 1\nli", T1);
+  put(staged(dest, "20261209T140000Z", "claude/s.jsonl"), "line 1\nline 2\n", T2);
+  const counts = promoteAll(dest, history);
+  assert.equal(read(archive), "line 1\nline 2\n");
+  assert.equal(counts.grown, 1);
+  assert.equal(counts.grownBytes, 5);
+  assert.deepEqual(filesUnder(history), []);
+});
+
+test("LOGS-D5: appended bytes that don't read back as the staged copy's: the staged copy stays, named; the next pass sees a non-prefix and moves the archive copy to history (LOGS-R2)", () => {
+  const { dest, history } = destination("check-fails");
+  const archive = join(dest, "claude/s.jsonl");
+  put(archive, "line 1\n", T1);
+  put(staged(dest, "20261209T140000Z", "claude/s.jsonl"), "line 1\nline 2\n", T2);
+  // A silent write error: the bytes written are not the bytes given.
+  const corrupt: AppendWrite = (fd, bytes, offset, length) => writeSync(fd, Buffer.alloc(length, 0x3f), 0, length);
+  const said: string[] = [];
+  const first = promoteAll(dest, history, (line) => said.push(line), corrupt);
+  assert.deepEqual(first.leftStaged, ["20261209T140000Z/claude/s.jsonl"]);
+  assert.equal(first.grown, 0, "not counted as promoted");
+  assert.equal(read(staged(dest, "20261209T140000Z", "claude/s.jsonl")), "line 1\nline 2\n", "the staged copy stays");
+  assert.equal(read(archive), "line 1\n???????");
+  assert.ok(said.some((line) => /claude\/s\.jsonl: .*(check|differ|read back)/.test(line)), "named with its reason");
+  const nextHistory = join(dest, "history", "20261209T160000Z");
+  mkdirSync(nextHistory);
+  const second = promoteAll(dest, nextHistory);
+  assert.deepEqual(second.leftStaged, []);
+  assert.equal(second.rewritten, 1);
+  assert.equal(read(archive), "line 1\nline 2\n");
+  assert.equal(read(join(nextHistory, "claude/s.jsonl")), "line 1\n???????", "the archive's bytes kept in history, never deleted");
+  assert.deepEqual(filesUnder(incomingPaths(dest).incoming), []);
+});
+
+test("LOGS-R3 (gate): short writes are completed: a write that takes one byte at a time still appends the whole", () => {
+  const { dest, history } = destination("short-writes");
+  const archive = join(dest, "claude/s.jsonl");
+  put(archive, "abc");
+  put(staged(dest, "20261209T140000Z", "claude/s.jsonl"), "abcdefgh");
+  const oneByte: AppendWrite = (fd, bytes, offset) => writeSync(fd, bytes, offset, 1);
+  const counts = promoteAll(dest, history, () => {}, oneByte);
+  assert.equal(read(archive), "abcdefgh");
+  assert.equal(counts.grown, 1);
+  assert.deepEqual(counts.leftStaged, []);
+});
+
+test("LOGS-R3 (gate): the archive file is opened for appending only: even a write aimed at its start lands at its end", () => {
+  const { dest, history } = destination("append-only");
+  const archive = join(dest, "claude/s.jsonl");
+  put(archive, "abc");
+  put(staged(dest, "20261209T140000Z", "claude/s.jsonl"), "abcdefgh");
+  // Linux sends a positioned write on an O_APPEND descriptor to the end (POSIX leaves it open): the host is Linux.
+  const atStart: AppendWrite = (fd, bytes, offset, length) => writeSync(fd, bytes, offset, length, 0);
+  const counts = promoteAll(dest, history, () => {}, atStart);
+  assert.equal(read(archive), "abcdefgh", "the first bytes unchanged, the new ones at the end");
+  assert.equal(counts.grown, 1);
+});
+
+test("LOGS-R5: an append that fails part-way (a write error) leaves the staged copy, named; the next run completes the file", () => {
+  const { dest, history } = destination("write-fails");
+  const archive = join(dest, "claude/s.jsonl");
+  put(archive, "abc", T1);
+  put(staged(dest, "20261209T140000Z", "claude/s.jsonl"), "abcdefgh", T2);
+  // Writes two bytes, then the disk is full.
+  const full: AppendWrite = (fd, bytes, offset) => {
+    writeSync(fd, bytes, offset, 2);
+    throw Object.assign(new Error("no space left on device"), { code: "ENOSPC" });
+  };
+  const first = promoteAll(dest, history, () => {}, full);
+  assert.deepEqual(first.leftStaged, ["20261209T140000Z/claude/s.jsonl"]);
+  assert.equal(read(archive), "abcde", "a partial append is still a prefix");
+  const second = promoteAll(dest, history);
+  assert.deepEqual(second.leftStaged, []);
+  assert.equal(read(archive), "abcdefgh");
+  assert.equal(statSync(archive).mtime.getTime(), T2.getTime());
+  assert.deepEqual(filesUnder(history), []);
 });
 
 test("LOGS-R2: a rewrite (shorter, same length with other bytes, longer with another start): the archive copy moves to the pass's history folder", () => {
@@ -132,7 +248,7 @@ test("LOGS-R5, R6: staging folders left by earlier runs are promoted oldest firs
   assert.equal(read(join(dest, "claude/s.jsonl")), "abcd");
   assert.equal(counts.grown, 2);
   assert.deepEqual(filesUnder(history), []);
-  assert.deepEqual(readdirSync(incomingPaths(dest).incoming).filter((name) => name !== ".replaced"), []);
+  assert.deepEqual(readdirSync(incomingPaths(dest).incoming), []);
 });
 
 test("LOGS-R13: a leftover's rewrite goes to the current pass's history folder; a second rewrite of the same file stays staged until a later pass", () => {
@@ -214,43 +330,6 @@ test("LOGS-R7: an archive file or folder that is a link is never written through
   assert.ok(lstatSync(join(dest, "claude/s.jsonl")).isSymbolicLink(), "the link itself left as it was");
 });
 
-test("LOGS-D5, R6: a copy set aside by an interrupted replacement is put back when its place is empty, then the staged copy promoted", () => {
-  const { dest, history } = destination("recover-restore");
-  put(join(incomingPaths(dest).replaced, "claude/s.jsonl"), "abc", T1);
-  put(staged(dest, "20261209T140000Z", "claude/s.jsonl"), "abcdef", T2);
-  const counts = promoteAll(dest, history);
-  assert.equal(read(join(dest, "claude/s.jsonl")), "abcdef");
-  assert.equal(counts.grown, 1);
-  assert.deepEqual(filesUnder(incomingPaths(dest).incoming), []);
-  assert.deepEqual(filesUnder(history), []);
-});
-
-test("LOGS-D5, R6: a set-aside copy whose bytes the archive file already starts with is removed; one it doesn't is kept and named", () => {
-  const { dest, history } = destination("recover-check");
-  put(join(dest, "claude/done.jsonl"), "abcdef");
-  put(join(incomingPaths(dest).replaced, "claude/done.jsonl"), "abc");
-  put(join(dest, "claude/odd.jsonl"), "xyz123");
-  put(join(incomingPaths(dest).replaced, "claude/odd.jsonl"), "abc");
-  const counts = promoteAll(dest, history);
-  assert.equal(read(join(dest, "claude/done.jsonl")), "abcdef");
-  assert.equal(existsSync(join(incomingPaths(dest).replaced, "claude/done.jsonl")), false);
-  assert.equal(read(join(incomingPaths(dest).replaced, "claude/odd.jsonl")), "abc", "raw-log bytes the archive doesn't hold: never removed");
-  assert.equal(read(join(dest, "claude/odd.jsonl")), "xyz123");
-  assert.deepEqual(counts.leftStaged, [".replaced/claude/odd.jsonl"]);
-});
-
-test("LOGS-D5, R5: a kept set-aside copy is never overwritten: a later growth of the same file stays staged, both named", () => {
-  const { dest, history } = destination("replaced-taken");
-  put(join(dest, "claude/odd.jsonl"), "xyz123");
-  put(join(incomingPaths(dest).replaced, "claude/odd.jsonl"), "abc");
-  put(staged(dest, "20261209T140000Z", "claude/odd.jsonl"), "xyz123456");
-  const counts = promoteAll(dest, history);
-  assert.equal(read(join(incomingPaths(dest).replaced, "claude/odd.jsonl")), "abc");
-  assert.equal(read(join(dest, "claude/odd.jsonl")), "xyz123");
-  assert.equal(read(staged(dest, "20261209T140000Z", "claude/odd.jsonl")), "xyz123456");
-  assert.deepEqual([...counts.leftStaged].sort(), [".replaced/claude/odd.jsonl", "20261209T140000Z/claude/odd.jsonl"]);
-});
-
 test("LOGS-R6: a stop between the history move and the new copy's move: the staged copy moves in, history unchanged", () => {
   const { dest, history } = destination("stop-after-history");
   put(join(history, "director/progress.md"), "old");
@@ -259,19 +338,6 @@ test("LOGS-R6: a stop between the history move and the new copy's move: the stag
   assert.equal(read(join(dest, "director/progress.md")), "new");
   assert.equal(read(join(history, "director/progress.md")), "old");
   assert.equal(counts.new, 1);
-});
-
-test("LOGS-D5, R7: a set-aside copy whose place holds a link is kept and named, never compared through the link", () => {
-  const { dest, history } = destination("recover-link");
-  const outside = join(scratch, "outside-recover.txt");
-  put(outside, "abcdef");
-  mkdirSync(join(dest, "claude"), { recursive: true });
-  symlinkSync(outside, join(dest, "claude/s.jsonl"));
-  put(join(incomingPaths(dest).replaced, "claude/s.jsonl"), "abc");
-  const counts = promoteAll(dest, history);
-  assert.equal(read(join(incomingPaths(dest).replaced, "claude/s.jsonl")), "abc");
-  assert.deepEqual(counts.leftStaged, [".replaced/claude/s.jsonl"]);
-  assert.equal(read(outside), "abcdef");
 });
 
 test("LOGS-R4: the pass's staging folder is made exclusively", () => {

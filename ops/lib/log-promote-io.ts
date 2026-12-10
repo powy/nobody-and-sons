@@ -1,7 +1,7 @@
 // LOGS-S2: the file I/O of the promotion (spec docs/specs/LOGS-log-retrieval.md, LOGS-R1 to R8, R13, LOGS-D5): the
 // destination's lock, the pass's staging folder, and the walk that promotes staged entries into the destination. Not
 // called yet: LOGS-S3 switches the hourly pass to it. The decisions are log-promote.ts's.
-import { chmodSync, closeSync, constants, fstatSync, fsyncSync, futimesSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmdirSync, unlinkSync } from "node:fs";
+import { chmodSync, closeSync, constants, fstatSync, fsyncSync, futimesSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmdirSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { addCounts, emptyCounts, needsPrefixCheck, promotionOf, stagingOrder } from "./log-promote.ts";
 import type { Counts, Entry } from "./log-promote.ts";
@@ -87,26 +87,27 @@ const flushFolder = (path: string): void => {
 
 const CHUNK = 1024 * 1024;
 
+/** Whether the files at `fdA` and `fdB` hold the same bytes from `from` to `to`, each read through its own descriptor. */
+const sameBytes = (fdA: number, fdB: number, from: number, to: number): boolean => {
+  const bufferA = Buffer.alloc(CHUNK);
+  const bufferB = Buffer.alloc(CHUNK);
+  for (let offset = from; offset < to; ) {
+    const want = Math.min(CHUNK, to - offset);
+    const gotA = readSync(fdA, bufferA, 0, want, offset);
+    const gotB = readSync(fdB, bufferB, 0, want, offset);
+    if (gotA !== want || gotB !== want || !bufferA.subarray(0, want).equals(bufferB.subarray(0, want))) return false;
+    offset += want;
+  }
+  return true;
+};
+
 /** LOGS-D2: whether the file at `longer` starts with the `length` bytes of the file at `shorter`, both read unfollowed. */
 const startsWith = (longer: string, shorter: string, length: number): boolean =>
-  withFile(longer, (longFd) =>
-    withFile(shorter, (shortFd) => {
-      const a = Buffer.alloc(CHUNK);
-      const b = Buffer.alloc(CHUNK);
-      for (let offset = 0; offset < length; ) {
-        const want = Math.min(CHUNK, length - offset);
-        const gotA = readSync(longFd, a, 0, want, offset);
-        const gotB = readSync(shortFd, b, 0, want, offset);
-        if (gotA !== want || gotB !== want || !a.subarray(0, want).equals(b.subarray(0, want))) return false;
-        offset += want;
-      }
-      return true;
-    }),
-  );
+  withFile(longer, (longFd) => withFile(shorter, (shortFd) => sameBytes(longFd, shortFd, 0, length)));
 
 /**
- * Moves a file without ever replacing what is at `to` (LOGS-D5: a hard link fails on an existing name, where a rename
- * would replace it): linked at `to`, the folder flushed, then the old name removed. Both names are on one filesystem.
+ * Moves a file without ever replacing what is at `to` (a hard link fails on an existing name, where a rename would
+ * replace it): linked at `to`, the folder flushed, then the old name removed. Both names are on one filesystem.
  */
 const moveFile = (from: string, to: string): void => {
   linkSync(from, to);
@@ -131,18 +132,10 @@ const removeIfEmpty = (path: string): void => {
   }
 };
 
-/** Removes `folder` and the folders above it while empty, never `stop` itself or above. */
-const removeEmptyUpTo = (folder: string, stop: string): void => {
-  if (folder === stop || !folder.startsWith(`${stop}/`)) return;
-  try {
-    rmdirSync(folder);
-  } catch {
-    return;
-  }
-  removeEmptyUpTo(dirname(folder), stop);
-};
+/** LOGS-D5: how appended bytes are written (`writeSync`'s shape); tests pass one that fails or writes other bytes. */
+export type AppendWrite = (fd: number, bytes: Buffer, offset: number, length: number) => number;
 
-/** Where the reasons go (LOGS-R5: an entry left staged is named with why; recovery says what it did). One line each. */
+/** Where the reasons go (LOGS-R5: an entry left staged is named with why). One line each. */
 export type Say = (line: string) => void;
 
 const one = (key: "new" | "identical", count = 1): Counts => ({ ...emptyCounts(), [key]: count });
@@ -150,7 +143,7 @@ const reasonOf = (error: unknown): string => {
   const { code, message } = (error ?? {}) as NodeJS.ErrnoException;
   return code ?? (error instanceof Error ? `${error.name}: ${message}` : String(error));
 };
-/** An entry left staged (or set aside), named printably on one line (LOGS-R7, VM-D16), its reason said. */
+/** An entry left staged, named printably on one line (LOGS-R7, VM-D16), its reason said. */
 const leftWith = (say: Say, label: string, reason: string): Counts => {
   const name = printableLine(label);
   say(printableLine(`left staged: ${name}: ${reason}`));
@@ -161,34 +154,56 @@ const leftWith = (say: Say, label: string, reason: string): Counts => {
 // files, history): a staged entry never takes one.
 const isReserved = (name: string): boolean => name.startsWith("incoming") || name.startsWith("history");
 
-type Walk = { dest: string; history: string; replaced: string; root: string; label: string; say: Say };
+type Walk = { dest: string; history: string; root: string; label: string; say: Say; append: AppendWrite };
 
-/** LOGS-D5: the archive copy set aside, the longer staged copy in its place, checked, then the set-aside copy removed. */
+/** Writes the staged file's bytes from `from` to `to` at the end of the archive file (`O_APPEND`), chunk by chunk. */
+const appendBytes = (archiveFd: number, stagedFd: number, from: number, to: number, append: AppendWrite): void => {
+  const chunk = Buffer.alloc(CHUNK);
+  for (let offset = from; offset < to; ) {
+    const want = Math.min(CHUNK, to - offset);
+    const got = readSync(stagedFd, chunk, 0, want, offset);
+    if (got !== want) throw new Error("the staged copy got shorter while it was read");
+    for (let written = 0; written < got; ) {
+      const count = append(archiveFd, chunk, written, got - written);
+      // A write that wrote nothing (or claims more than asked) would loop or lie: the entry stays staged instead.
+      if (!(count > 0 && count <= got - written)) throw new Error(`a write reported ${count} bytes written`);
+      written += count;
+    }
+    offset += want;
+  }
+};
+
+/**
+ * LOGS-R1, R3, D5: a grown file. The archive file is opened once, for appending only and without following a link; only
+ * the new bytes are written at its end, flushed, then read back through the same descriptor (the very file appended
+ * to) and compared with the staged copy's bytes at the same offsets, its length included. Only then is its time set to
+ * the staged copy's (rsync's quick check then sees it unchanged) and the staged copy removed. The bytes already in the
+ * archive are never written. A failed write leaves a prefix (LOGS-R6: the next run completes it); a failed check leaves
+ * the staged copy and the file's old time, and the next run sees the archive copy as no longer a prefix (LOGS-R2).
+ */
 const grow = (walk: Walk, relative: string, archive: string, staged: string, archiveSize: number, stagedSize: number): Counts => {
-  const setAside = join(walk.replaced, relative);
-  if (observe(setAside).kind !== "absent") return leftWith(walk.say, `${walk.label}/${relative}`, "a copy set aside earlier is still there (named below or in an earlier pass)");
-  makeFolders(dirname(setAside));
-  flushFile(staged);
-  moveFile(archive, setAside);
-  try {
-    moveFile(staged, archive);
-  } catch (error) {
-    moveFile(setAside, archive);
-    throw error;
-  }
-  if (!startsWith(archive, setAside, archiveSize)) {
-    moveFile(archive, staged);
-    moveFile(setAside, archive);
-    return leftWith(walk.say, `${walk.label}/${relative}`, "the file moved in doesn't start with the archive's bytes: both put back");
-  }
-  // The bytes are in the archive: the grow counts, whatever the clean-up below does (recovery finishes it).
-  try {
-    unlinkSync(setAside);
-    flushFolder(dirname(setAside));
-    removeEmptyUpTo(dirname(setAside), dirname(walk.replaced));
-  } catch (error) {
-    walk.say(printableLine(`set-aside copy of ${walk.label}/${relative} not removed yet: ${reasonOf(error)}`));
-  }
+  const checked = withFile(staged, (stagedFd) =>
+    withFile(
+      archive,
+      (archiveFd) => {
+        // Compared under the lock just before; a size that moved since means another writer: nothing written.
+        const before = fstatSync(archiveFd);
+        if (before.size !== archiveSize) throw new Error("the archive file changed size since it was compared");
+        // LOGS-R9 (review): an append changes every name of the file; another name (one left under history/ by a
+        // rewrite cut between its link and its unlink) must never change. Left staged until the user looks.
+        if (before.nlink !== 1) throw new Error("the archive file has other names (hard links; look under history/ for one): never appended to");
+        appendBytes(archiveFd, stagedFd, archiveSize, stagedSize, walk.append);
+        fsyncSync(archiveFd);
+        if (fstatSync(archiveFd).size !== stagedSize || !sameBytes(archiveFd, stagedFd, archiveSize, stagedSize)) return false;
+        const time = fstatSync(stagedFd).mtime;
+        futimesSync(archiveFd, time, time);
+        return true;
+      },
+      constants.O_RDWR | constants.O_APPEND,
+    ),
+  );
+  if (!checked) return leftWith(walk.say, `${walk.label}/${relative}`, "the appended bytes don't read back as the staged copy's: the next pass sees a rewrite");
+  unlinkSync(staged);
   return { ...emptyCounts(), grown: 1, grownBytes: stagedSize - archiveSize };
 };
 
@@ -229,6 +244,9 @@ const promoteEntry = (walk: Walk, relative: string): Counts => {
         return one("new");
       case "identical":
         withFile(archive, (fd) => {
+          // Review: a run killed between an append's writes and its flush leaves an identical file whose bytes may be
+          // only in the page cache; flushed before the staged copy, their other copy, goes.
+          fsyncSync(fd);
           const time = lstatSync(staged).mtime;
           futimesSync(fd, time, time);
         });
@@ -280,55 +298,14 @@ const promoteFolder = (walk: Walk, relative: string): Counts => {
 };
 
 /**
- * LOGS-D5, R6: the copies an interrupted replacement left set aside. Put back where their place is empty; removed where
- * the archive file there starts with their bytes; otherwise kept and named (raw-log bytes the archive may not hold).
+ * LOGS-R5, R6, R13: under the lock, promotes into `dest` every staging folder that earlier interrupted runs left and the
+ * current one, oldest first, every move to history going to `historyDir` (the current pass's, made by the caller). A
+ * staging folder is removed once empty; anything that can't be promoted stays, named in the counts. Durability (LOGS-R6,
+ * D5): a file is flushed to disk before it is linked into the archive, and the archive folder after; appended bytes are
+ * flushed and read back before the staged copy goes. `append` writes appended bytes (`writeSync`; tests replace it).
  */
-const recoverFolder = (dest: string, replaced: string, relative: string, say: Say): Counts => {
-  const folder = relative ? join(replaced, relative) : replaced;
-  const counts = readdirSync(folder)
-    .sort()
-    .map((name): Counts => {
-      const inner = relative ? `${relative}/${name}` : name;
-      const label = `.replaced/${inner}`;
-      try {
-        const setAside = join(replaced, inner);
-        const entry = observe(setAside);
-        if (entry.kind === "dir") return recoverFolder(dest, replaced, inner, say);
-        if (entry.kind !== "file") return leftWith(say, label, "not a regular file");
-        const archive = join(dest, inner);
-        const archiveEntry = observe(archive);
-        if (archiveEntry.kind === "absent") {
-          makeFolders(dirname(archive));
-          moveFile(setAside, archive);
-          say(printableLine(`recovered: ${label} put back in its empty place`));
-          return emptyCounts();
-        }
-        if (archiveEntry.kind === "file" && archiveEntry.size >= entry.size && startsWith(archive, setAside, entry.size)) {
-          unlinkSync(setAside);
-          flushFolder(folder);
-          say(printableLine(`recovered: ${label} removed, the archive file starts with its bytes`));
-          return emptyCounts();
-        }
-        return leftWith(say, label, "the archive file there doesn't start with its bytes: kept");
-      } catch (error) {
-        return leftWith(say, label, reasonOf(error));
-      }
-    })
-    .reduce(addCounts, emptyCounts());
-  removeIfEmpty(folder);
-  return counts;
-};
-
-/**
- * LOGS-R5, R6, R13: under the lock, promotes into `dest` what earlier interrupted runs left (LOGS-D5's set-aside copies,
- * then every staging folder, oldest first), every move to history going to `historyDir` (the current pass's, made by
- * the caller). A staging folder is removed once empty; anything that can't be promoted stays, named in the counts.
- * Durability (LOGS-R6, D5): a file is flushed to disk before it is renamed into the archive, and the archive folder
- * after; nothing staged or set aside is removed before that. A set-aside copy is never renamed over (a kept one blocks
- * the next replacement of the same path: both stay, named).
- */
-export const promoteAll = (dest: string, historyDir: string, say: Say = () => {}): Counts => {
-  const { incoming, replaced } = incomingPaths(dest);
+export const promoteAll = (dest: string, historyDir: string, say: Say = () => {}, append: AppendWrite = writeSync): Counts => {
+  const { incoming } = incomingPaths(dest);
   const incomingEntry = observe(incoming);
   if (incomingEntry.kind === "absent") return emptyCounts();
   if (incomingEntry.kind !== "dir") return leftWith(say, "incoming", "not a folder (a link or a file?): nothing promoted");
@@ -340,14 +317,11 @@ export const promoteAll = (dest: string, historyDir: string, say: Say = () => {}
       return leftWith(say, label, reasonOf(error));
     }
   };
-  const replacedEntry = observe(replaced);
-  const recovered =
-    replacedEntry.kind === "dir" ? guarded(".replaced", () => recoverFolder(dest, replaced, "", say)) : replacedEntry.kind === "absent" ? emptyCounts() : leftWith(say, ".replaced", "not a folder");
   return stagingOrder(readdirSync(incoming))
     .map((stamp) =>
       observe(join(incoming, stamp)).kind === "dir"
-        ? guarded(stamp, () => promoteFolder({ dest, history: historyDir, replaced, root: join(incoming, stamp), label: stamp, say }, ""))
+        ? guarded(stamp, () => promoteFolder({ dest, history: historyDir, root: join(incoming, stamp), label: stamp, say, append }, ""))
         : leftWith(say, stamp, "a stamp's name that is not a folder"),
     )
-    .reduce(addCounts, recovered);
+    .reduce(addCounts, emptyCounts());
 };
