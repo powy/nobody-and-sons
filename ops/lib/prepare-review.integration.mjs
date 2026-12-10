@@ -14,6 +14,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { releaseLock, takeLock } from "./pool-lock.mjs";
 
 const OPS = fileURLToPath(new URL("..", import.meta.url));
 const GIT = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim() || "/usr/bin/git";
@@ -124,4 +125,79 @@ test("PRV-R2 (review of PRV-S1): on the old layout, the prepare is refused befor
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stderr, /split layout/);
   assert.doesNotMatch(recorded(), /^(sudo|systemctl) /m);
+});
+
+// ---- PRV-S2: every project, one pass for all; one prepare at a time (PRV-R3, R5) ----
+
+const twoRoot = () => join(scratch, "two-root");
+const twoReports = (project) => {
+  const folder = join(twoRoot(), "nbs-instance", "state", "meetings", project);
+  return existsSync(folder) ? readdirSync(folder).filter((name) => name.endsWith(".md")) : [];
+};
+const prepareLock = () => join(twoRoot(), "nbs-instance", "state", "meetings", ".prepare.lock");
+// The two-project host, made by each test that needs it (each runs alone too).
+const twoHost = () => {
+  mkdirSync(join(twoRoot(), "nbs-instance", "state", "meetings"), { recursive: true });
+  const two = { layout: "split", paths: { root: twoRoot() }, libvirt: { pool: "nbs-prepare-none" }, projects: { prvscratch: { github: "me/prvscratch" }, prvother: { github: "me/prvother" } } };
+  writeFileSync(join(engine, "config", "hosts", "two.json"), `${JSON.stringify(two, null, 2)}\n`);
+};
+const STARTED = new Date("2026-12-11T09:58:00Z");
+
+test("PRV-R3, PRV-Q6: nbs review prepare without a project prepares every declared project, one summary line each, after one check of the pass", () => {
+  twoHost();
+  fresh();
+  const before = { prvscratch: twoReports("prvscratch").length, prvother: twoReports("prvother").length };
+  const result = nbsOn("two", "review", "prepare");
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  for (const project of ["prvscratch", "prvother"]) {
+    assert.equal(twoReports(project).length, before[project] + 1, project);
+    assert.match(result.stdout, new RegExp(`^${project}: .*\\.md; copy age unknown, not refreshed \\(.+\\); `, "m"));
+  }
+  assert.doesNotMatch(recorded(), /\bstart\b/);
+  assert.equal(existsSync(prepareLock()), false, "the lock released");
+});
+
+test("PRV-R5, PRV-Q4: while a prepare runs, another one is refused at once with exit 75 (by hand, one project, and the timer's --new), writing nothing; the dry run isn't refused", () => {
+  twoHost();
+  const taken = takeLock(prepareLock(), "nbs review prepare", STARTED);
+  assert.equal(taken.ok, true, JSON.stringify(taken));
+  try {
+    for (const args of [["review", "prepare"], ["review", "prepare", "prvscratch"], ["review", "prepare", "--new"]]) {
+      fresh();
+      const before = [twoReports("prvscratch").length, twoReports("prvother").length];
+      const result = nbsOn("two", ...args);
+      assert.equal(result.status, 75, `${args.join(" ")}\n${result.stdout}${result.stderr}`);
+      assert.ok(result.stderr.includes(`another review is being prepared (nbs review prepare, PID ${process.pid}, since ${STARTED.toISOString()}): run again when it is done`), result.stderr);
+      assert.deepEqual([twoReports("prvscratch").length, twoReports("prvother").length], before, "no report written");
+      assert.doesNotMatch(recorded(), /^(sudo|systemctl) /m, "nothing asked of sudo or systemctl");
+    }
+    // PRV-R8: the dry run writes nothing, so it isn't refused; it says the real run would be.
+    const dry = nbsOn("two", "review", "prepare", "--dry-run");
+    assert.equal(dry.status, 0, dry.stdout + dry.stderr);
+    assert.match(dry.stdout, /another review is being prepared .*: the real run would be refused \(exit 75\)/);
+  } finally {
+    releaseLock(prepareLock());
+  }
+  assert.equal(nbsOn("two", "review", "prepare", "prvscratch", "--no-copy").status, 0, "free again once released");
+});
+
+test("PRV-R5: the lock is released after a run that fails (exit 1), and a stale lock (its run gone) refuses nothing", () => {
+  twoHost();
+  // A plain file where prvother's report folder goes (as root too, unlike a mode): its report fails, the run ends with 1.
+  const blocked = join(twoRoot(), "nbs-instance", "state", "meetings", "prvother");
+  rmSync(blocked, { recursive: true, force: true });
+  writeFileSync(blocked, "not a folder\n");
+  try {
+    const failed = nbsOn("two", "review", "prepare", "--no-copy");
+    assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+  } finally {
+    rmSync(blocked, { force: true });
+  }
+  assert.equal(existsSync(prepareLock()), false, "the lock released after a failed run");
+  // A lock taken by a process that is gone: stale, replaced.
+  const gone = spawnSync(process.execPath, ["--input-type=module", "-e", `import { takeLock } from ${JSON.stringify(join(OPS, "lib", "pool-lock.mjs"))}; const r = takeLock(${JSON.stringify(prepareLock())}, "nbs review prepare", new Date()); if (!r.ok) process.exit(3);`], { encoding: "utf8" });
+  assert.equal(gone.status, 0, gone.stderr);
+  assert.equal(existsSync(prepareLock()), true, "the dead run's lock left behind");
+  const after = nbsOn("two", "review", "prepare", "prvscratch", "--no-copy");
+  assert.equal(after.status, 0, after.stdout + after.stderr);
 });
