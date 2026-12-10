@@ -36,9 +36,6 @@ export const realLabel = (action) => labelWords(action.script ?? "nbs", action.c
 /** UI-R7: how long a real run stays available after its dry run. */
 export const REAL_TOKEN_MINUTES = 10;
 
-/** The page's form fields for each action, in the order shown. */
-export const ACTION_NAMES = Object.keys(ACTIONS);
-
 // projectName: the project the steps act on (UI-R8): declared, or for an address the declared one with that repo, else
 // the repo's name (CMD-R6).
 const resolveTarget = (kind, target, projects) => {
