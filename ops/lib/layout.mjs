@@ -151,6 +151,24 @@ export const instancePoolFolder = (config) => (usesWorkspaces(config) && config.
 /** LAY-R2: the running factory's folder (INST: sources/, data/), nbs-instance/; null in the old layout. */
 export const instanceFolder = (config) => (usesWorkspaces(config) ? splitFolders(config.root).instance : null);
 
+/**
+ * LAY-R6: the user's run logs and state. With the split layout, in nbs-instance/state/ (outside data/, a Git repo),
+ * whatever XDG_STATE_HOME says. Without, each where it was, by its own rule as built (until LAY-S7): the interface's
+ * runs and prune's report under $XDG_STATE_HOME/nbs when it is absolute, else ~/.local/state/nbs (UI-R10, PRN-R7);
+ * provision-vm's logs under $XDG_STATE_HOME as given, else ~/.local/state; the meeting reports always under
+ * ~/.local/state/nbs (PRM-Q5).
+ */
+export const userStatePaths = (config, env, home) => {
+  if (usesWorkspaces(config)) {
+    const state = `${splitFolders(config.root).instance}/state`;
+    return { state, uiRuns: `${state}/ui-runs`, provisionLogs: `${state}/provision-vm`, prune: `${state}/prune`, meetings: `${state}/meetings` };
+  }
+  const homeState = `${home}/.local/state`;
+  const xdg = env.XDG_STATE_HOME;
+  const state = `${xdg?.startsWith("/") ? xdg : homeState}/nbs`;
+  return { state, uiRuns: `${state}/ui-runs`, provisionLogs: `${xdg || homeState}/nbs/provision-vm`, prune: `${state}/prune`, meetings: `${homeState}/nbs/meetings` };
+};
+
 /** The folder of every project's logs (the archive's root), created by install-host. */
 export const archiveRoot = (root) => `${root}/archive`;
 

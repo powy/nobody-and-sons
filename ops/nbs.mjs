@@ -6,10 +6,11 @@
 // Usage: node ops/nbs.mjs <command> [--host <name>] [--dry-run]   (node ops/nbs.mjs --help)
 import { spawnSync } from "node:child_process";
 import { closeSync, constants, existsSync, lstatSync, openSync, readSync, writeSync } from "node:fs";
-import { hostname } from "node:os";
+import { homedir, hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
-import { ENGINE_LINK, FACTORY, NODE_BIN, oldLayoutNote, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
+import { ENGINE_LINK, FACTORY, NODE_BIN, oldLayoutNote, userStatePaths, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
+import { userStateRefusal } from "./lib/user-state.mjs";
 import { lockPool } from "./lib/image-pool.mjs";
 import { planProjectRemove, recheckResult, runRemoveActions } from "./lib/project-remove-plan.mjs";
 import { applyRemoveAction, observeRemove } from "./lib/project-remove.mjs";
@@ -507,12 +508,20 @@ const removeWork = (config, project, { dryRun, hostName }) => {
   return 0;
 };
 
-// PRM-R6, R7: the meeting by hand; its reports under the user's ~/.local/state/nbs/meetings (PRM-Q5).
-const meetingReportsDir = () => `${process.env.HOME}/.local/state/nbs/meetings`;
+// PRM-R6, R7: the meeting by hand; its reports in the user's state folder (LAY-R6: the instance folder's state/ with the split
+// layout, else as before, PRM-Q5).
+const meetingReportsDir = (config) => userStatePaths(config, process.env, homedir()).meetings;
+// LAY-R6: a real run writes its report there; the instance folder is install-host's (LAY-R4), never made here.
+const meetingStateRefusal = (config, dryRun) => {
+  const refusal = dryRun ? null : userStateRefusal(config);
+  if (refusal) console.error(`Cannot continue: ${refusal}`);
+  return refusal;
+};
 const meetingNow = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
 
 const meetingWork = (config, project, action, dryRun, onlyNew = false) => {
-  const reportsDir = meetingReportsDir();
+  if (meetingStateRefusal(config, dryRun)) return 1;
+  const reportsDir = meetingReportsDir(config);
   const now = meetingNow();
   say(`nbs meeting ${action} ${project}${onlyNew ? " --new" : ""}${dryRun ? " (dry run: nothing is changed)" : ""}`);
   if (action === "prepare") {
@@ -533,7 +542,8 @@ const meetingWork = (config, project, action, dryRun, onlyNew = false) => {
 // PRM-D19: nbs meeting prepare --new, the timer's run: each declared project in turn, one failing never stopping the
 // others; the exit code says whether any failed.
 const meetingNewWork = (config, dryRun) => {
-  const reportsDir = meetingReportsDir();
+  if (meetingStateRefusal(config, dryRun)) return 1;
+  const reportsDir = meetingReportsDir(config);
   const now = meetingNow();
   say(`nbs meeting prepare --new${dryRun ? " (dry run: nothing is changed)" : ""}`);
   const run = prepareMeetings(config, meetingProjects(config, undefined), { dryRun, now, reportsDir, say, complain: (line) => console.error(line) });
