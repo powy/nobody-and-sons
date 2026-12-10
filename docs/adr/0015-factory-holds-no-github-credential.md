@@ -1,8 +1,8 @@
 # ADR-0015: `factory` holds no GitHub credential; the user's own account brings `main` in and pushes the backup
 
-- **Status:** proposed (the principle decided by the user on 2026-12-07; the mechanism below written unattended by the director and chosen by the user on 2026-12-08, as recommended; no unattended push, user, 2026-12-08: [PRM](../specs/PRM-pr-and-meetings.md) PRM-D4, D9)
+- **Status:** accepted (user, 2026-12-09; the principle decided by the user on 2026-12-07; the mechanism below written unattended by the director and chosen by the user on 2026-12-08, as recommended; no unattended push, user, 2026-12-08: [PRM](../specs/PRM-pr-and-meetings.md) PRM-D4, D9)
 - **Date:** 2026-12-07
-- **Related:** supersedes [ADR-0003](0003-factory-reads-the-project-repo.md) once accepted; `docs/design.md` ("Git flow and security"); goal 4 of the director's goals (`nbs pr` and the meeting job); specs HOST (HOST-D4), HRLY (the backup push), CMD (`nbs project init`)
+- **Related:** supersedes [ADR-0003](0003-factory-reads-the-project-repo.md); `docs/design.md` ("Git flow and security"); goal 4 of the director's goals (`nbs pr` and the meeting job); specs HOST (HOST-D4), HRLY (the backup push), CMD (`nbs project init`)
 
 ## Context
 ADR-0003 gave `factory`, the account the VMs log in as, two GitHub tokens per project: one to fetch `main` from the private project repo, one to push the backup repo. It accepted a trade-off: the invariant "VMs never hold a GitHub credential" then rests on `git-shell`, the per-key forced commands and Git. The user has decided (2026-12-07) that `factory` holds no GitHub credential at all.

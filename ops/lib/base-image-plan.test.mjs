@@ -222,10 +222,9 @@ test("AGC-R7: a kit tree git can't read stops the script", () => {
   assert.match(planBaseImage(config, { ...facts, kit: { error: "not a tree" } }, stamp).stops[0], /cannot read kit\/agent-setup .*not a tree/);
 });
 
-test("AGC-R7: a missing mise or Codex checksum for this platform stops the script; chezmoi's is no longer needed", () => {
+test("AGC-R7: a missing mise or Codex checksum for this platform stops the script", () => {
   assert.match(planBaseImage({ ...config, mise: { ...config.mise, sha256: {} } }, facts, stamp).stops[0], /mise\.sha256 has no checksum for linux-x64/);
   assert.match(planBaseImage({ ...config, codex: { ...config.codex, sha256: {} } }, facts, stamp).stops[0], /codex\.sha256 has no checksum for linux-x64/);
-  assert.deepEqual(planBaseImage({ ...config, chezmoi: { version: "2.74.2", sha256: {} } }, facts, stamp).stops, []);
 });
 
 test("AGC-D10, IMG-Q9: the config's git identity goes into the image and its manifest", () => {

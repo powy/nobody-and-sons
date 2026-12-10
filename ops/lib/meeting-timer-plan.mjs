@@ -47,7 +47,7 @@ export const meetingUnits = ({ hostName }) => ({
 });
 
 /**
- * PRM-S5: what puts the meeting timer in place (pure). On the old layout nbs meeting can't run (no workspaces.root):
+ * PRM-S5: what puts the meeting timer in place (pure). On the old layout nbs meeting can't run (not the split layout):
  * nothing is installed, and that is said.
  * @param {{hostName: string, paths: {service: string, timer: string}, dryRun: boolean, workspaces: boolean}} want
  * @param {object} facts as planPruneTimer's; engine: the installed engine has ops/meeting-timer.mjs
@@ -55,4 +55,4 @@ export const meetingUnits = ({ hostName }) => ({
 export const planMeetingTimer = (want, facts) =>
   want.workspaces
     ? planUserTimer({ step: "meeting-timer", engineFile: "ops/meeting-timer.mjs", timer: MEETING_TIMER, units: meetingUnits }, want, facts)
-    : { ...emptyPlan(), notes: ["nbs meeting needs workspaces.root (ADR-0015, PRM-D12): the meeting timer is not installed on the old layout; run nbs factory update again after the workspaces migration"] };
+    : { ...emptyPlan(), notes: ["nbs meeting needs the split layout (ADR-0015, PRM-D12): the meeting timer is not installed on the old layout; run nbs factory update again after the move to the split layout (LAY-S5)"] };

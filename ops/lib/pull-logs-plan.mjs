@@ -1,14 +1,9 @@
-// Pure core of ops/pull-vm-logs.mjs (VM-R10): from the config, the observed host and a UTC stamp,
-// the plan that copies a project VM's logs and director files into the host archive. The VM is never
-// changed, and nothing in the archive is deleted or overwritten (VM-D9).
-import { projectPaths, usesWorkspaces, workspacePaths } from "./layout.mjs";
-import { copiedGitConfigNote, receiverFilterArgs } from "./copy-filters.mjs";
-import { emptyPlan, runStamp } from "./plan.mjs";
-import { vmName, vmSshOptions } from "./vm-content.mjs";
+// The rules of a VM's log copy (VM-D9, HRLY-D9) that the hourly pass and its checks share: what is copied and where it
+// goes in the archive, the size cap, the free-space and inode floors, the history folder. Since LOGS-D6 the hourly pass
+// is the only copy (ops/pull-vm-logs.mjs is retired); the file keeps its name.
+import { runStamp } from "./plan.mjs";
 
 export { runStamp };
-
-export const REQUIRED_TOOLS = ["virsh", "rsync", "ssh", "ssh-keygen", "ssh-add"];
 
 /** A file larger than this is skipped (a VM must not be able to fill the host's disk with one file). */
 export const MAX_FILE_SIZE = "200M";
@@ -59,91 +54,3 @@ export const pullSources = (project) => [
   { from: ".claude/projects/", to: "vm-logs/claude" },
   { from: `director/${project}/`, to: "state" },
 ];
-
-/**
- * The rsync command for one source (VM-D9). Copies only: no --delete. A file that changed on the VM is copied
- * again; the archive's previous copy moves to this run's history folder, whose names the VM can't choose.
- * Symbolic links are skipped; files over the size cap are skipped and named.
- * @param {{address: string, knownHostsFile: string, source: {from: string, to: string}, dest: string, stamp: string}} inputs
- */
-export const rsyncArgs = ({ address, knownHostsFile, source, dest, stamp }) => [
-  "--recursive",
-  "--times",
-  "--no-links",
-  "--chmod=D750,F640",
-  `--max-size=${MAX_FILE_SIZE}`,
-  "--backup",
-  `--backup-dir=${historyDir(dest, stamp)}/${source.to}`,
-  "--no-inc-recursive",
-  "--timeout=120",
-  "--ignore-missing-args",
-  "--itemize-changes",
-  "--info=skip1",
-  // VM-Q8: git's command-bearing files never reach the host.
-  ...receiverFilterArgs({ directorRepo: source.to === "state" }),
-  "--rsh",
-  ["ssh", ...vmSshOptions(knownHostsFile)].join(" "),
-  `agent@${address}:${source.from}`,
-  `${dest}/${source.to}/`,
-];
-
-const planChecks = (config, project, facts) => {
-  const missingTools = REQUIRED_TOOLS.filter((tool) => !facts.commands[tool]);
-  const name = vmName(facts.projectName);
-  return [
-    ...(project ? [] : [`unknown project ${facts.projectName}: declare it in the host file (projects.<name>.github)`]),
-    ...(missingTools.length ? [`missing tools: ${missingTools.join(", ")} (Debian: rsync, openssh-client, libvirt-clients)`] : []),
-    ...(project && !facts.domainRunning ? [`${name} is not running (virsh start ${name}): nothing to copy from`] : []),
-    ...(project && facts.domainRunning && !facts.address ? [`${name} has no IPv4 address yet (virsh domifaddr ${name} --source lease)`] : []),
-    ...(facts.poolError ? [`libvirt pool ${config.libvirtPool}: ${facts.poolError} (is your user in group libvirt?)`] : []),
-    ...(project && !facts.poolError && /\s/.test(facts.knownHostsFile) ? [`${facts.knownHostsFile}: a path with spaces can't be passed to rsync's ssh`] : []),
-    ...(project && !facts.poolError && !facts.knownHostsExists ? [`no recorded host key for ${name} at ${facts.knownHostsFile}: it is written by create-vm`] : []),
-    ...(facts.userKeyUsable === false ? ["your SSH key can't be used without a terminal: load it with ssh-add (VM-D5)"] : []),
-    // The default folder comes from add-project; a folder given with --dest is created when missing.
-    ...(facts.dest.exists || facts.dest.explicit ? [] : [`${facts.dest.path} does not exist: run install-host and add-project first, or give another folder with --dest`]),
-    ...(facts.dest.exists && !facts.dest.writable ? [`${facts.dest.path} is not writable by you`] : []),
-    ...(facts.freeBytes !== null && facts.freeBytes < MIN_FREE_BYTES ? [`only ${Math.floor(facts.freeBytes / 1024 ** 2)} MiB free for ${facts.dest.path}: at least ${MIN_FREE_BYTES / 1024 ** 3} GiB needed`] : []),
-    ...(inodesTooFew(facts.freeInodes) ? [inodesStop(facts.freeInodes, facts.dest.path)] : []),
-    ...(facts.historyExists ? [`${facts.historyPath} already exists: wait a second and run again`] : []),
-  ];
-};
-
-/**
- * The plan that copies one project VM's logs and director files into the archive (pure).
- * @param {object} config parsed config (ops/lib/config.mjs)
- * @param {object} facts projectName, commands, domainRunning, address, knownHostsFile, knownHostsExists,
- *   poolError (null when the libvirt pool was read), userKeyUsable (false, true or null when it can't be told),
- *   dest ({path, exists, writable, explicit}), freeBytes (in dest's filesystem, or null), freeInodes ({free, total}
- *   there, or null), existingDirs (the dest sub-folders that already exist), historyPath and historyExists (this
- *   run's history folder), gitConfigCopied (a state/.git/config already in dest, VM-Q8)
- * @param {string} stamp UTC stamp to the second (runStamp)
- */
-export const planPullLogs = (config, facts, stamp) => {
-  const project = config.projects.find((candidate) => candidate.name === facts.projectName);
-  const stops = planChecks(config, project, facts);
-  if (stops.length) return { ...emptyPlan(), stops };
-  const sources = pullSources(project.name);
-  const missingDirs = sources.map((source) => `${facts.dest.path}/${source.to}`).filter((dir) => !facts.existingDirs.includes(dir));
-  return {
-    ...emptyPlan(),
-    actions: [
-      ...missingDirs.map((path) => ({ type: "makeDir", path })),
-      ...sources.map((source) => ({
-        type: "pullFromVm",
-        name: vmName(project.name),
-        args: rsyncArgs({ address: facts.address, knownHostsFile: facts.knownHostsFile, source, dest: facts.dest.path, stamp }),
-      })),
-    ],
-    notes: [
-      `copies only: nothing is deleted, on the VM or in ${facts.dest.path}; the previous copy of a file changed on the VM moves to ${historyDir(facts.dest.path, stamp)}/`,
-      ...(facts.dest.explicit ? [] : [`archive folder: ${facts.dest.path} (${usesWorkspaces(config) ? "the project's workspace" : "from the config root"})`]),
-      ...(facts.gitConfigCopied ? [copiedGitConfigNote(`${facts.dest.path}/state/.git/config`)] : []),
-    ],
-  };
-};
-
-/** Default archive folder of a project (design.md, "Archive and backup"). */
-export const defaultDest = (root, project) => projectPaths(root, project).archive;
-
-/** WS-R3: a project's archive folder, its workspace's logs folder with workspaces.root, as before without. */
-export const archiveOf = (config, project) => workspacePaths(config, project).logs;

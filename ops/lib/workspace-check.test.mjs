@@ -10,7 +10,7 @@ const clean = () => ({
   "/home/me": dir("me", "me", 0o750),
   "/home/me/work": dir("me", "me", 0o755),
 });
-const moved = { root: "/srv/nbs", libvirtPool: "nbs", workspacesRoot: "/home/me/work" };
+const moved = { root: "/home/me/work", libvirtPool: "nbs", layout: "split" };
 
 test("WS-R6: a folder's chain is the folder and every parent, from /", () => {
   assert.deepEqual(parentsOf("/home/me/work/shop-ws"), ["/", "/home", "/home/me", "/home/me/work", "/home/me/work/shop-ws"]);
@@ -45,13 +45,13 @@ test("WS-R6: a missing parent stops (the workspaces' root is created by the user
   assert.match(checkTrustedFolder("/home/me/work/shop-ws", noRoot)[0], /\/home\/me\/work.*does not exist/);
 });
 
-test("WS-R6: /etc/nbs/instance.json naming another checkout than <root>/nobody-and-sons-instance/data stops, naming both", () => {
+test("WS-R6, LAY-R2: /etc/nbs/instance.json naming another checkout than <root>/nbs-instance/data stops, naming both", () => {
   assert.deepEqual(checkInstanceRecord(moved, null), []);
-  assert.deepEqual(checkInstanceRecord(moved, JSON.stringify({ path: "/home/me/work/nobody-and-sons-instance/data" })), []);
+  assert.deepEqual(checkInstanceRecord(moved, JSON.stringify({ path: "/home/me/work/nbs-instance/data" })), []);
   const stops = checkInstanceRecord(moved, JSON.stringify({ path: "/srv/instance" }));
   assert.equal(stops.length, 1);
   assert.match(stops[0], /\/srv\/instance/);
-  assert.match(stops[0], /\/home\/me\/work\/nobody-and-sons-instance\/data/);
+  assert.match(stops[0], /\/home\/me\/work\/nbs-instance\/data/);
   assert.match(checkInstanceRecord(moved, "not json")[0], /instance\.json/);
 });
 

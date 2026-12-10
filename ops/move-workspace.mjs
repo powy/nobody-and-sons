@@ -12,6 +12,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { findProject, workspaceFolders } from "./lib/add-project-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
+import { splitNotBuilt } from "./lib/layout.mjs";
 import { applyPlan, isRoot, observePath, readAccounts, run, SECURE_PATH } from "./lib/host.mjs";
 import { HOURLY_SERVICE, HOURLY_TIMER } from "./lib/hourly-units.mjs";
 import { readInstanceRecord } from "./lib/instance-record-io.mjs";
@@ -72,6 +73,12 @@ const main = async () => {
   const loaded = loadConfig(fileURLToPath(new URL("../config/", import.meta.url)), hostName);
   if (!loaded.ok) {
     console.error(`Configuration error:\n${formatConfigErrors(loaded.errors)}`);
+    return 1;
+  }
+  // LAY-R7: with the split layout, only once its slice is built (review of LAY-S1).
+  const notBuilt = splitNotBuilt(loaded.config, "move-workspace");
+  if (notBuilt) {
+    console.error(notBuilt);
     return 1;
   }
   const found = findProject(loaded.config, commandLine.project);

@@ -17,7 +17,7 @@ sudo "$(command -v node)" ops/install-host.mjs --dry-run
 ## Fedora (`dnf`)
 1. Run the dry run, then the real run. It installs the missing packages under Fedora's names, in one `dnf install`.
 2. **libvirt** runs as separate daemons there (`virtqemud`, `virtnetworkd`…). The first run enables their sockets; libvirt's `default` network and `clean-traffic` filter are read on the next run, which installs their config packages, restarts the daemons that read them and starts the network (LNX-S4b). Run `install-host` a second time, as it says.
-3. **SSH:** `install-host` sets `sshd.service` up for the VMs (LNX-R5): the factory's `/etc/ssh/sshd_config.d/10-nbs.conf`, and a drop-in that starts `sshd` after libvirt's network and keeps retrying (every 5 s, slowing to every 5 minutes) until the bridge exists. Before `sshd` restarts, `sshd -t` checks the config and `sshd -T` must show the factory's address on port 22 and `AllowUsers factory`.
+3. **SSH:** `install-host` sets `sshd.service` up for the VMs (LNX-R5): the factory's `/etc/ssh/sshd_config.d/10-nbs.conf`, and a drop-in that starts `sshd` after libvirt's network and keeps retrying (every 5 s, slowing to every 5 minutes) until the bridge exists. Before `sshd` restarts, `sshd -t` checks the config and `sshd -T` must show the factory's address on port 22 and `AllowUsers factory` (on a shared sshd, `factory@<the VMs' subnet>`, LNX-D15).
 4. **SELinux** (enforcing by default; a permissive or disabled host gets no label, so after `setenforce 1` or switching `/etc/selinux/config` to enforcing, run `install-host` again): `install-host` labels `factory`'s `.ssh` `ssh_home_t` with a local rule (`semanage fcontext`, then `restorecon`), and installs `policycoreutils-python-utils` (for `semanage`) if missing (LNX-R6). Check it: `sudo ls -Zd /var/lib/factory/.ssh` shows `ssh_home_t`; `sudo semanage fcontext -l -C` lists the rule.
 
 ## Bazzite and other image-based Fedora (`rpm-ostree`)
@@ -37,7 +37,7 @@ sudo "$(command -v node)" ops/install-host.mjs --dry-run
 
 ## An SSH server already in use (every family)
 If you reach the host by SSH, `install-host` stops instead of taking that server over (LNX-R4). It says what it would write. Choose one:
-- **Share it on purpose** (`sshd.service` only, e.g. Fedora), only if your sshd listens on every address today (no `ListenAddress` set anywhere): it then serves SSH on every interface, `factory` included (its keys run only the gate). Add a drop-in numbered below 10, for example `/etc/ssh/sshd_config.d/05-me.conf`:
+- **Share it on purpose** (`sshd.service` only, e.g. Fedora), only if your sshd listens on every address today (no `ListenAddress` set anywhere): it then serves SSH on every interface; the factory's file allows `factory` from the VMs' subnet only (`AllowUsers factory@192.168.122.0/24` with libvirt's default network, LNX-D15; its keys run only the gate). Add a drop-in numbered below 10, for example `/etc/ssh/sshd_config.d/05-me.conf`:
   ```
   AllowUsers you another-account   # every account that logs in today
   ListenAddress 0.0.0.0            # reaches libvirt's bridge too, also at boot

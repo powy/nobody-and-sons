@@ -2,13 +2,16 @@
 // Creates the VM of one project from the newest base image (spec docs/specs/VM-project-vm.md, VM-R1–R3), then writes
 // your SSH entry for it (VM-R16). Runs as you, through libvirt (group libvirt): no sudo. Never recreates an existing VM.
 //
-// Usage: node ops/create-vm.mjs <project> [--image <file>] [--host <name>] [--dry-run]
+// With --reseed, puts your current public key into the existing, shut-off VM by re-seeding it (VM-R17), keeping its
+// host keys (VM-Q13) and its push key, never recreating it.
+//
+// Usage: node ops/create-vm.mjs <project> [--image <file>] [--reseed] [--host <name>] [--dry-run]
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
-import { FILTER_TOOLS, REQUIRED_TOOLS, TRAFFIC_FILTER, classifyFilterLookup, parseDomainFilter, parseDomainInfo, parseNetworkAddress, planCreateVm, vmPaths } from "./lib/create-vm-plan.mjs";
+import { FILTER_TOOLS, REQUIRED_TOOLS, TRAFFIC_FILTER, classifyFilterLookup, domainReadsSeed, parseDomainFilter, parseDomainInfo, parseNetworkAddress, planCreateVm, planReseed, reseedFailureHint, vmPaths } from "./lib/create-vm-plan.mjs";
 import { parsePoolActive, parsePoolPath, stampOf } from "./lib/base-image-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { applyPlan, findCommand, quietly } from "./lib/host.mjs";
@@ -20,7 +23,7 @@ import { runStamp } from "./lib/plan.mjs";
 import { planSshEntry } from "./lib/ssh-entry-plan.mjs";
 import { applySshAction, observeSsh } from "./lib/ssh-entry.mjs";
 
-const USAGE = "Usage: node ops/create-vm.mjs <project> [--image <file>] [--host <name>] [--dry-run]";
+const USAGE = "Usage: node ops/create-vm.mjs <project> [--image <file>] [--reseed] [--host <name>] [--dry-run]";
 const FAILURE_HINT = "The VM may exist half-made: `virsh list --all` shows it. Fix the cause, then remove what was created by hand (virsh undefine, the disk) before running again.";
 const USER_KEY = join(homedir(), ".ssh", "id_ed25519.pub");
 // VM-R16: where your SSH entry goes. NBS_SSH_DIR is for tests only (the test host's chain must never write the dev
@@ -34,10 +37,10 @@ const parseCommandLine = (args) => {
     const { values, positionals } = parseArgs({
       args,
       allowPositionals: true,
-      options: { image: { type: "string" }, host: { type: "string" }, "dry-run": { type: "boolean" }, help: { type: "boolean", short: "h" } },
+      options: { image: { type: "string" }, reseed: { type: "boolean" }, host: { type: "string" }, "dry-run": { type: "boolean" }, help: { type: "boolean", short: "h" } },
     });
     if (!values.help && positionals.length !== 1) return { ok: false, error: "one project name expected" };
-    return { ok: true, project: positionals[0], image: values.image ? resolve(values.image) : null, host: values.host, dryRun: Boolean(values["dry-run"]), help: Boolean(values.help) };
+    return { ok: true, project: positionals[0], image: values.image ? resolve(values.image) : null, reseed: Boolean(values.reseed), host: values.host, dryRun: Boolean(values["dry-run"]), help: Boolean(values.help) };
   } catch (error) {
     return { ok: false, error: error.message };
   }
@@ -89,6 +92,37 @@ const observe = (config, commandLine) => {
     trafficFilter: observeTrafficFilter(),
     domainFiltered: dominfo === null ? null : quietly(() => parseDomainFilter(virsh("dumpxml", vmName(commandLine.project)), hostAddress), null),
   };
+};
+
+// VM-R17: what a re-seed needs besides create-vm's facts: the VM's state, its seed and the files recorded at creation.
+const observeReseed = (facts, stamp) => {
+  const paths = facts.pool.path ? vmPaths(facts.pool.path, facts.projectName) : null;
+  if (!paths || !facts.domainExists) return facts;
+  return {
+    ...facts,
+    domainState: quietly(() => virsh("domstate", paths.name).trim(), "in an unknown state (virsh domstate can't be read)"),
+    seedAttached: quietly(() => domainReadsSeed(virsh("dumpxml", paths.name), paths.seedIso), false),
+    seedDirExists: existsSync(paths.seedDir),
+    seedIsoExists: existsSync(paths.seedIso),
+    knownHostsExists: existsSync(paths.knownHosts),
+    pushKeyExists: existsSync(paths.pushKey),
+    backupExists: existsSync(`${paths.seedDir}.bak-${stamp}`) || existsSync(`${paths.seedIso}.bak-${stamp}`),
+  };
+};
+
+const reseedMain = async (config, commandLine, hostName) => {
+  const stamp = stampOf(new Date());
+  const facts = observeReseed(observe(config, commandLine), stamp);
+  const plan = planReseed(config, facts, stamp);
+  console.log(formatPlan(`create-vm ${commandLine.project} --reseed: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
+  if (plan.stops.length) return 1;
+  if (commandLine.dryRun) {
+    console.log(`\nSSH entry: rewritten in ${join(SSH_DIR, "config.d", vmName(commandLine.project))} once the VM runs again (its address is known only then).`);
+    return 0;
+  }
+  console.log("");
+  if (!(await applyPlan(plan.actions, applyVmAction, reseedFailureHint))) return 1;
+  return sshEntryStep(commandLine.project, facts.pool.path, false) ? 0 : 1;
 };
 
 // The VM's address from libvirt's DHCP lease, or null (shut off, or no lease yet).
@@ -145,6 +179,7 @@ const main = async () => {
     console.error(lock.message);
     return 1;
   }
+  if (commandLine.reseed) return reseedMain(loaded.config, commandLine, hostName);
   const facts = observe(loaded.config, commandLine);
   const plan = planCreateVm(loaded.config, facts, stampOf(new Date()));
   console.log(formatPlan(`create-vm ${commandLine.project}: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
