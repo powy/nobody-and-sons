@@ -15,7 +15,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { homedir, hostname, userInfo } from "node:os";
 import { dirname, join } from "node:path";
@@ -1104,6 +1104,15 @@ step("VM-R17: create-vm --reseed puts a new key into the shut-off test VM; host 
   assert.equal(backups().length, backupsBefore.length + 2);
   assert.deepEqual(readFileSync(paths.seedIso), seedReseeded, "the refused run changed the seed");
   assert.equal(readFileSync(paths.knownHosts, "utf8"), knownHostsBefore);
+
+  // The VM left as found (test-host run of run 7: the migration file, run after this one, logs in with the copy's own
+  // key and never recreates the VM): re-seeded back with the copy's own key, and the seeds this step kept removed.
+  await shutDownTestVm();
+  const back = spawnSync(process.execPath, ["ops/create-vm.mjs", project.name, "--reseed"], { cwd: REPO, encoding: "utf8", env: OWN_KEYS_ONLY, maxBuffer: 64 * 1024 * 1024 });
+  assertRan(back, "create-vm --reseed with the copy's own key");
+  assertRan(asKey(USER_KEY, "true"), "the copy's own key logs in again");
+  for (const name of backups().filter((kept) => !backupsBefore.includes(kept))) assertRan(sudo(["rm", "-rf", "--one-file-system", "--", join(poolPath, name)]), `remove ${name}`);
+  assert.deepEqual(backups(), backupsBefore, "the seeds this step kept are gone");
 });
 
 // After a failed step the test VM is left running, to look into; this step shuts it down, or the next run before a
