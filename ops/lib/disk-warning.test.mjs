@@ -81,3 +81,19 @@ test("HRLY-D12: nbs prints each warning on its own line through the given output
   warnAboutDisks({}, { read: () => record([entry("root", 50, 100)]), now: NOW, complain: (line) => quiet.push(line) });
   assert.deepEqual(quiet, []);
 });
+
+test("HRLY-D12 (review): a read that throws is a warning line, never a rejection", () => {
+  const lines = [];
+  const read = () => {
+    throw new Error("EACCES: permission denied");
+  };
+  assert.doesNotThrow(() => warnAboutDisks({}, { read, now: NOW, complain: (line) => lines.push(line) }));
+  assert.equal(lines.length, 1);
+  assert.match(lines[0], /^Warning: disk use can't be read: EACCES: permission denied/);
+});
+
+test("HRLY-D12 (review): the free figure is rounded down, like the share: 9.96 GiB is never shown as 10.0", () => {
+  const [line] = diskWarnings(record([{ what: "root", path: "/srv/nbs", totalBytes: 1000 * GIB, usedBytes: 990 * GIB, freeBytes: Math.round(9.96 * GIB) }]), NOW);
+  assert.match(line, /9\.9 GiB free/);
+  assert.doesNotMatch(line, /10\.0 GiB free/);
+});
