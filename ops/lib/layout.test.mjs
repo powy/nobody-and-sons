@@ -139,6 +139,17 @@ test("LAY-R8 (LAY-S5a): each piece of the move takes the old root on its command
   assert.match(`${help.stdout}${help.stderr}`, /--record-only/, "move-user-state: the record alone, migrate-layout's first step");
 });
 
+test("LAY-R8, LAY-Q6 (LAY-S5b): the VM files' move takes the old pool on its command line (--help names it): move-vm-files, and migrate-layout passing it on", () => {
+  for (const script of ["move-vm-files", "migrate-layout"]) {
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL(`../${script}.mjs`, import.meta.url)), "--help"], { encoding: "utf8", timeout: 30000 });
+    assert.equal(result.status, 0, `${script}: ${result.stderr}`);
+    assert.match(`${result.stdout}${result.stderr}`, new RegExp(`Usage: node ops/${script}\\.mjs .*--from-pool <pool>`), script);
+  }
+  // LAY-D12: the key's removal, migrate-layout's own step as the user.
+  const help = spawnSync(process.execPath, [fileURLToPath(new URL("../move-vm-files.mjs", import.meta.url)), "--help"], { encoding: "utf8", timeout: 30000 });
+  assert.match(`${help.stdout}${help.stderr}`, /--drop-pool-key/);
+});
+
 test("LAY-R7: the layout in use, and the one note while the host has not moved", () => {
   assert.equal(usesWorkspaces(config), false);
   assert.equal(usesWorkspaces(moved), true);

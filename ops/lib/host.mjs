@@ -396,8 +396,10 @@ const WHY_NOT = { ENOENT: "missing", ELOOP: "a link or not a folder", ENOTDIR: "
 const why = (error) => WHY_NOT[error.code] ?? error.code ?? error.message;
 
 export const walkTo = (walkFrom, path) => {
-  if (!path.startsWith(`${walkFrom}/`)) throw new Error(`${path} is not under ${walkFrom}: refused (a plan error)`);
-  const parts = path.slice(walkFrom.length + 1).split("/");
+  // LAY-S5b: a walk may start at / (the old pool's folder is anywhere): its prefix is then "/" alone.
+  const prefix = walkFrom === "/" ? "/" : `${walkFrom}/`;
+  if (!path.startsWith(prefix)) throw new Error(`${path} is not under ${walkFrom}: refused (a plan error)`);
+  const parts = path.slice(prefix.length).split("/");
   // Review of LAY-S3: only plain names, so the walk is exactly the folders the path names.
   if (parts.some((part) => part === "" || part === "." || part === "..")) throw new Error(`${path}: an empty, . or .. segment below ${walkFrom}: refused (a plan error)`);
   const name = parts.pop();
