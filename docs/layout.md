@@ -33,7 +33,7 @@ The places Linux imposes (sections 4 to 7) and the VM side (section 9) are the s
 
 ## 2. Host: what the move leaves behind
 
-`ops/migrate-layout.mjs` never deletes. After a move across filesystems, the old copies stay where they were and are named in its output: `<old root>/<project>.git`, `<old root>/archive/<project>/` (raw logs), `~/.local/state/nbs/…`, the old checkouts. After the VM files' move, the old pool stays defined with whatever isn't the factory's. `nbs-instance/state/moved-from.json` records the old root: prune refuses to touch it (LAY-D8), and a later run counts the recorded moves as done (LAY-D9). The host file's old copy is kept as `config/hosts/<host>.json.before-lay-s5b` (leave it out of the commit). The [runbook](runbooks/move-layout.md) says when each can go.
+`ops/migrate-layout.mjs` never deletes. After a move across filesystems, the old copies stay where they were and are named in its output: `<old root>/<project>.git`, `<old root>/archive/<project>/` (raw logs), `~/.local/state/nbs/…`, the old checkouts. After the VM files' move, the old pool stays defined with whatever isn't the factory's. `nbs-instance/state/moved-from.json` records the old root: prune refuses to touch it (LAY-D8), and a later run counts the recorded moves as done (LAY-D9). The host file's old copy is kept as `config/hosts/<host>.json.before-lay-s5b`; both stay local files, not committed (LAY-D12). The [runbook](runbooks/move-layout.md) says when each can go.
 
 ## 3. Host: the libvirt pool
 
