@@ -83,14 +83,10 @@ test("LOGS-R1, R3, D5: a grown file is appended in place: same inode, first byte
   const archive = join(dest, "agent-workflow/sessions/t.jsonl");
   put(archive, "line 1\n", T1);
   const inode = statSync(archive).ino;
-  // A second name on the archive file sees the growth: the file itself was appended to, not replaced.
-  const otherName = join(scratch, `${count}-other-name`);
-  linkSync(archive, otherName);
   put(staged(dest, "20261209T140000Z", "agent-workflow/sessions/t.jsonl"), "line 1\nline 2\n", T2);
   const counts = promoteAll(dest, history);
   assert.equal(read(archive), "line 1\nline 2\n");
   assert.equal(statSync(archive).ino, inode, "the same file, grown");
-  assert.equal(read(otherName), "line 1\nline 2\n");
   assert.equal(statSync(archive).mtime.getTime(), T2.getTime());
   assert.equal(counts.grown, 1);
   assert.equal(counts.grownBytes, 7);
@@ -98,6 +94,26 @@ test("LOGS-R1, R3, D5: a grown file is appended in place: same inode, first byte
   assert.deepEqual(filesUnder(history), []);
   assert.deepEqual(filesUnder(incomingPaths(dest).incoming), [], "no staged copy left");
   assert.deepEqual(readdirSync(incomingPaths(dest).incoming), [], "no set-aside folder either");
+});
+
+test("LOGS-R3, R9 (review): an archive file with other names (hard links) is never appended to: left staged, named, neither name changed", () => {
+  const { dest, history } = destination("grown-linked");
+  const archive = join(dest, "claude/s.jsonl");
+  put(archive, "line 1\n", T1);
+  // What a rewrite cut between its link and its unlink leaves: the archive file also named in history/.
+  const inHistory = join(history, "claude/s.jsonl");
+  mkdirSync(dirname(inHistory), { recursive: true });
+  linkSync(archive, inHistory);
+  put(staged(dest, "20261209T140000Z", "claude/s.jsonl"), "line 1\nline 2\n", T2);
+  const said: string[] = [];
+  const counts = promoteAll(dest, history, (line) => said.push(line));
+  assert.deepEqual(counts.leftStaged, ["20261209T140000Z/claude/s.jsonl"]);
+  assert.equal(counts.grown, 0);
+  assert.ok(said.some((line) => /claude\/s\.jsonl: .*(other names|hard link)/.test(line)), "named with its reason");
+  assert.equal(read(archive), "line 1\n");
+  assert.equal(read(inHistory), "line 1\n", "the history copy never rewritten");
+  assert.equal(statSync(archive).mtime.getTime(), T1.getTime(), "refused before any write or time change");
+  assert.equal(read(staged(dest, "20261209T140000Z", "claude/s.jsonl")), "line 1\nline 2\n", "the staged copy stays");
 });
 
 test("LOGS-R3: an append keeps the archive file's mode", () => {
