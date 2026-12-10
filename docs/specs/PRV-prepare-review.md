@@ -1,7 +1,7 @@
 # PRV: Prepare review on demand
 
 Scope: review
-Status: draft (waits for the user's approval; open questions PRV-Q1 to Q6 answered by default)
+Status: approved (2026-12-11: every default taken by the user, PRV-Q1 to Q6)
 
 ## Goal
 
@@ -13,9 +13,9 @@ This spec is a short one of its own rather than new lines in [REV](REV-continuou
 
 | Piece | Where | What it does already | What PRV changes |
 |---|---|---|---|
-| `nbs review prepare <project>` | `feat/review-command` (REV-S5), unmerged; `nbs meeting prepare` on `main` | Writes the report from the **last** hourly copy (PRM-R6, R7) and prints its age; `nbs review push` runs the pushes it prepared | Brings the work back first (PRV-R2), and without a project prepares every declared project (PRV-R3) |
+| `nbs review prepare <project>` | REV-S5, merged (#215) | Writes the report from the **last** hourly copy (PRM-R6, R7) and prints its age; `nbs review push` runs the pushes it prepared | Brings the work back first (PRV-R2), and without a project prepares every declared project (PRV-R3) |
 | The job after each hourly copy | `nbs review prepare --new` from the user timer `nbs-meeting.timer` (PRM-D7, D19) | Prepares a report when the copy brought a checks record not yet covered | Nothing (PRV-Q1: kept) |
-| The hourly pass on demand | `feat/logs-one-copy` (LOGS-S3a, LOGS-D6), unmerged | `nbs stop` and `nbs project remove` start `nbs-hourly.service` and wait for it: the same engine, config and lock as the timer; refused for a project the installed engine doesn't declare or while the timer is held; `sudo -n` without a terminal | Called by `nbs review prepare` too (PRV-R2, PRV-D2) |
+| The hourly pass on demand | LOGS-S3a (LOGS-D6), merged (#200) | `nbs stop` and `nbs project remove` start `nbs-hourly.service` and wait for it: the same engine, config and lock as the timer; refused for a project the installed engine doesn't declare or while the timer is held; `sudo -n` without a terminal | Called by `nbs review prepare` too (PRV-R2, PRV-D2) |
 | The report | PRM-R7, REV-R4, R7 (REV-S2 on `feat/review-report`) | Ready branches, the review documents and their order, what waits for the user | Nothing in its content; PRV adds a summary on the terminal (PRV-R6) |
 | The interface | UI spec, UI-R4 | Buttons that run `nbs` commands, a dry run first (UI-S3), one run at a time (UI-R9) | A "prepare review" button (PRV-R7) |
 
@@ -49,12 +49,12 @@ This spec is a short one of its own rather than new lines in [REV](REV-continuou
 
 | ID | Question | Default assumption | If wrong | Answer | Why |
 |---|---|---|---|---|---|
-| PRV-Q1 | Does the timer job after each hourly copy (`prepare --new`, PRM-D7, D19) stay, now that review is prepared on demand? | **Kept**: it only writes a report when a new checks record arrived, so a report is ready before the user asks; on demand adds a trigger, it replaces nothing | The user wanted on demand *instead of* the timer: one more report per finished task than wanted; removing it is one slice (`nbs factory update` removes the units) | | Removing a working job is the less reversible side; the cautious default keeps it |
-| PRV-Q2 | Starting the pass needs root (`systemctl start nbs-hourly.service`): from the interface, without a terminal, `sudo -n` fails unless sudo's ticket is fresh. Add a sudoers rule for that one start? | **No rule**: the terminal asks the password; the button prepares from the last copy and says why the copy wasn't refreshed (PRV-R2) | The button never refreshes the copy in practice | | A standing right over a root service is a contract and security choice (LOGS-S3a rejected it for the same reason) |
-| PRV-Q3 | When the copy can't be refreshed, prepare from the last copy, or stop? | **Prepare from the last copy and say its age and why** | The user reads a report they think is fresh: mitigated by the age and the reason on the first line | | A report with its age is more useful than none; nothing is pushed either way |
-| PRV-Q4 | A second prepare while one runs: refuse, or wait for it? | **Refuse at once**, with the running one's start time | The user runs it again by hand a minute later | | A wait from the interface would hold its one-run slot (UI-R9); never a half report |
-| PRV-Q5 | Exit status when the copy failed but every report was written from the old copy? | **0**, with the reason printed (PRV-R6) | A script reads 0 as "fresh" | | The reports were written; the timer's `--new` keeps its own status |
-| PRV-Q6 | Does "prepare review" with no project also cover a project whose VM is shut off? | **Yes**: its report comes from the last copy (the pass notes a VM not running, HRLY-D9) | One report per idle project the user doesn't need | | One command for the whole review; the report already says the copy's age |
+| PRV-Q1 | Does the timer job after each hourly copy (`prepare --new`, PRM-D7, D19) stay, now that review is prepared on demand? | **Kept**: it only writes a report when a new checks record arrived, so a report is ready before the user asks; on demand adds a trigger, it replaces nothing | The user wanted on demand *instead of* the timer: one more report per finished task than wanted; removing it is one slice (`nbs factory update` removes the units) | **Kept** (by: user, 2026-12-11): the timer job stays | Removing a working job is the less reversible side; the cautious default keeps it (default taken by the user) |
+| PRV-Q2 | Starting the pass needs root (`systemctl start nbs-hourly.service`): from the interface, without a terminal, `sudo -n` fails unless sudo's ticket is fresh. Add a sudoers rule for that one start? | **No rule**: the terminal asks the password; the button prepares from the last copy and says why the copy wasn't refreshed (PRV-R2) | The button never refreshes the copy in practice | **No rule** (by: user, 2026-12-11), also for the interface's stop: without a fresh sudo ticket it reports the logs not copied | A standing right over a root service is a contract and security choice (LOGS-S3a rejected it for the same reason) (default taken by the user) |
+| PRV-Q3 | When the copy can't be refreshed, prepare from the last copy, or stop? | **Prepare from the last copy and say its age and why** | The user reads a report they think is fresh: mitigated by the age and the reason on the first line | **Prepare from the last copy** (by: user, 2026-12-11), its age and why on the first line | A report with its age is more useful than none; nothing is pushed either way (default taken by the user) |
+| PRV-Q4 | A second prepare while one runs: refuse, or wait for it? | **Refuse at once**, with the running one's start time | The user runs it again by hand a minute later | **Refuse at once** (by: user, 2026-12-11), with the running one's start | A wait from the interface would hold its one-run slot (UI-R9); never a half report (default taken by the user) |
+| PRV-Q5 | Exit status when the copy failed but every report was written from the old copy? | **0**, with the reason printed (PRV-R6) | A script reads 0 as "fresh" | **0** (by: user, 2026-12-11), with the reason printed | The reports were written; the timer's `--new` keeps its own status (default taken by the user) |
+| PRV-Q6 | Does "prepare review" with no project also cover a project whose VM is shut off? | **Yes**: its report comes from the last copy (the pass notes a VM not running, HRLY-D9) | One report per idle project the user doesn't need | **Yes** (by: user, 2026-12-11): a project whose VM is off is included | One command for the whole review; the report already says the copy's age (default taken by the user) |
 
 ## Decisions
 
@@ -75,9 +75,9 @@ Feature flag: none (each slice is a command option or a button that runs it).
 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| PRV-S1 | `nbs review prepare <project>` starts the hourly pass first and waits for it, `--no-copy`, the fallback to the last copy, the summary line, the dry run | PRV-R1, R2, R4, R6, R8 | Usable alone; needs `feat/review-command` (REV-S5) and `feat/logs-one-copy` (LOGS-S3a) merged | | | waits for spec approval |
-| PRV-S2 | Without a project: every declared project, one pass for all; one prepare at a time (the lock, refused at once) | PRV-R3, R5 | Usable alone, after S1 | | | waits for spec approval |
-| PRV-S3 | The interface's "prepare review" button (home page and each project), dry run first, links to the reports | PRV-R7 | Usable alone, after S2 | | | waits for spec approval |
+| PRV-S1 | `nbs review prepare <project>` starts the hourly pass first and waits for it, `--no-copy`, the fallback to the last copy, the summary line, the dry run | PRV-R1, R2, R4, R6, R8 | Usable alone; builds on REV-S5 (#215) and LOGS-S3a (#200), both merged | | | todo |
+| PRV-S2 | Without a project: every declared project, one pass for all; one prepare at a time (the lock, refused at once) | PRV-R3, R5 | Usable alone, after S1 | | | todo |
+| PRV-S3 | The interface's "prepare review" button (home page and each project), dry run first, links to the reports | PRV-R7 | Usable alone, after S2 | | | todo |
 
 ### Slicing rationale
 
