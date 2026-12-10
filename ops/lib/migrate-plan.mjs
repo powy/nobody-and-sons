@@ -2,11 +2,12 @@
 // stops checked as the user before any step, the steps (each root one through sudo, printed first, as nbs runs them:
 // CMD-D2), the report.
 import { HOURLY_TIMER } from "./hourly-units.mjs";
-import { INSTANCE_POOL, movedFromRecord, usesWorkspaces } from "./layout.mjs";
+import { checkoutPath, INSTANCE_POOL, movedFromRecord, usesWorkspaces } from "./layout.mjs";
 import { NOT_SPLIT, projectMoves } from "./move-workspace-plan.mjs";
 import { fromStops, parseRecord, recordStops } from "./moved-record.ts";
 import { stepInvocation } from "./nbs-steps.mjs";
 import { fromPoolStops, poolLockStops, runningVmStops, vmsFolder } from "./vm-files-move.ts";
+import { checkoutArgStops } from "./checkout-move.ts";
 
 
 /** The old copies --from must hold one of: each declared project's bare repo and archive. */
@@ -36,6 +37,9 @@ export const migrationStops = (config, facts) => {
   if (facts.uid === 0) return ["migrate-layout runs as you, not as root: run it without sudo (it runs the steps that need root through sudo itself)"];
   const wrongFrom = fromStops(config, facts.from);
   if (wrongFrom.length) return wrongFrom;
+  // LAY-S5c, LAY-D17: each --checkout <project>=<path> names a declared project's old checkout.
+  const wrongCheckouts = checkoutArgStops(config, facts.checkouts ?? []);
+  if (wrongCheckouts.length) return wrongCheckouts;
   // Review of LAY-S5a (S2): the record read before the timer is held: another root's, or unreadable, stops here.
   const record = parseRecord(facts.record);
   const recorded = recordStops(record, facts.from, movedFromRecord(config));
@@ -60,6 +64,7 @@ export const migrationStops = (config, facts) => {
 const HOLD = "hold the hourly timer";
 const CHECK = "check move-workspace";
 const CHECK_STATE = "check move-user-state";
+const CHECK_CHECKOUTS = "check move-checkouts";
 const RECORD = "record the old root";
 const recordMovesOf = (project) => `record the moves of ${project}`;
 const CHECK_VMS = "check move-vm-files";
@@ -77,9 +82,11 @@ const DROP_KEY = "drop libvirt.pool from the host file";
  * @param {object} config parsed config
  * @param {{repoDir, userNode, factoryNode, host, dryRun, timerActive: boolean, from: string}} context
  */
-export const migrationSteps = (config, { timerActive, from, fromPool, ...context }) => {
+export const migrationSteps = (config, { timerActive, from, fromPool, checkouts = [], ...context }) => {
   const step = (name, args = []) => stepInvocation({ step: name, args }, context);
   const fromArgs = ["--from", from];
+  // LAY-S5c, LAY-D17, D18: the checkouts named with --checkout, moved as the user.
+  const checkoutArgs = [...fromArgs, ...checkouts.flatMap((checkout) => ["--checkout", checkout])];
   const named = (name, invocation) => ({ ...invocation, name });
   // A dry run: the moves' own dry runs are the checks.
   const check = (name, invocation) => {
@@ -92,11 +99,14 @@ export const migrationSteps = (config, { timerActive, from, fromPool, ...context
     // A real run always holds (a disabled timer is unchanged); a dry run shows the hold only for a running timer.
     ...(timerActive || !context.dryRun ? [hold] : []),
     check(CHECK_STATE, () => step("move-user-state", fromArgs)),
+    ...(checkouts.length ? [check(CHECK_CHECKOUTS, () => step("move-checkouts", checkoutArgs))] : []),
     ...config.projects.map((project) => check(CHECK, () => step("move-workspace", [project.name, ...fromArgs]))),
     // LAY-S5b: the VM files' move checked with the others, before any change.
     ...(fromPool ? [check(CHECK_VMS, () => step("move-vm-files", ["--from-pool", fromPool]))] : []),
     named(RECORD, step("move-user-state", [...fromArgs, "--record-only"])),
     step("move-user-state", fromArgs),
+    // LAY-S5c: right after the run logs, before the projects' data (the checkouts are the user's: quick, and theirs).
+    ...(checkouts.length ? [step("move-checkouts", checkoutArgs)] : []),
     // Review of LAY-S5a (S1): a dry run has no record to append to: the records are skipped, as the checks are.
     ...config.projects.flatMap((project) => [
       step("move-workspace", [project.name, ...fromArgs]),
@@ -112,7 +122,7 @@ export const migrationSteps = (config, { timerActive, from, fromPool, ...context
 
 // The steps before install-host: a failure there leaves the timer held; at install-host, maybe (it starts it at its
 // end), and at the hold itself (disable --now may have done half its work).
-const beforeInstall = (failed) => [CHECK, CHECK_STATE, RECORD, "move-user-state", "move-workspace", CHECK_VMS, MOVE_VMS, DROP_KEY].includes(failed) || failed?.startsWith("record the moves of ");
+const beforeInstall = (failed) => [CHECK, CHECK_STATE, CHECK_CHECKOUTS, "move-checkouts", RECORD, "move-user-state", "move-workspace", CHECK_VMS, MOVE_VMS, DROP_KEY].includes(failed) || failed?.startsWith("record the moves of ");
 
 /**
  * WS-R10, LAY-D9: what the user must still do, after the steps' own output (pure).
@@ -120,7 +130,7 @@ const beforeInstall = (failed) => [CHECK, CHECK_STATE, RECORD, "move-user-state"
  *   that failed; held: the run held the timer, or found it disabled (an earlier run's hold); from: the old root;
  *   fromPool: the pool the VM files moved from (LAY-S5b)
  */
-export const migrationReport = (config, { ok, failed, held, from, fromPool }) => [
+export const migrationReport = (config, { ok, failed, held, from, fromPool, checkouts = [] }) => [
   ...(!ok && held && beforeInstall(failed) ? [`The hourly timer is still held (disabled): the next run's install-host enables it again; to give the migration up, sudo systemctl enable --now ${HOURLY_TIMER}`] : []),
   ...(!ok && held && [HOLD, "install-host"].includes(failed) ? [`The hourly timer may still be held: check systemctl is-enabled ${HOURLY_TIMER} (the next run's install-host enables it again; to give the migration up, sudo systemctl enable --now ${HOURLY_TIMER})`] : []),
   ...config.projects.map((project) => `Run node ops/provision-vm.mjs ${project.name} before its director resumes: until then the VM pushes to the old path, which the gate refuses`),
@@ -129,6 +139,8 @@ export const migrationReport = (config, { ok, failed, held, from, fromPool }) =>
   // PRM-S5 review: the meeting job isn't installed on the old layout (the approved WS-R10 test keeps "timer" out of a success).
   ...(ok ? ["Then run nbs factory update from your own login session: it installs the hourly meeting job (PRM-S5), which the old layout had none of"] : []),
   ...vmFilesReport(config, { ok, failed, from, fromPool }),
+  // LAY-Q5 (by: user), LAY-S5c: the checkouts move only when named.
+  ...(ok && !checkouts.length ? [`Your checkouts weren't moved (LAY-Q5): run node ops/migrate-layout.mjs --from ${from} --checkout <project>=<path> for each, or clone them into ${checkoutPath(config, "<project>")}`] : []),
 ];
 
 /** LAY-S5b, LAY-Q6, D12: the VM files' part of the report. */

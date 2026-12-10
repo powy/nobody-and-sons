@@ -184,3 +184,38 @@ test("LAY-R8, LAY-Q6, LAY-S5b, LAY-D12: the report: without --from-pool, how to 
     }
   }
 });
+
+// LAY-R8, LAY-Q5 (by: user), LAY-S5c: the user's checkouts, named with --checkout <project>=<path> (the old layout
+// doesn't know where they are), moved as the user right after the run logs, before the projects' data.
+const withCheckouts = { ...context, checkouts: ["shop=/home/me/src/shop"] };
+test("LAY-R8, LAY-S5c: with --checkout, the checkouts' move checked with the others before any change, then run as the user right after the run logs; a dry run skips the check", () => {
+  const steps = migrationSteps(config, withCheckouts).map((step) => [step.name, step.command, ...step.args]);
+  const names = steps.map(([name]) => name);
+  assert.deepEqual(steps.find(([name]) => name === "check move-checkouts"), ["check move-checkouts", "/usr/bin/node", script("move-checkouts"), "--from", "/srv/nbs", "--checkout", "shop=/home/me/src/shop", "--host", "box", "--dry-run"]);
+  assert.deepEqual(steps.find(([name]) => name === "move-checkouts"), ["move-checkouts", "/usr/bin/node", script("move-checkouts"), "--from", "/srv/nbs", "--checkout", "shop=/home/me/src/shop", "--host", "box"]);
+  assert.equal(names.indexOf("check move-checkouts"), names.indexOf("check move-user-state") + 1);
+  assert.ok(names.indexOf("check move-checkouts") < names.indexOf("record the old root"), "checked before any change");
+  assert.equal(names.indexOf("move-checkouts"), names.indexOf("move-user-state") + 1, "right after the run logs, before the projects' data");
+  assert.deepEqual(STEPS["move-checkouts"], { script: "move-checkouts.mjs", root: false, takesHost: true });
+  // Without --checkout: S5a's and S5b's steps as they were.
+  assert.equal(migrationSteps(config, context).some((step) => /checkouts/.test(step.name)), false);
+  const dry = migrationSteps(config, { ...withCheckouts, dryRun: true });
+  assert.equal(dry.find((step) => step.name === "check move-checkouts").skip !== undefined, true);
+  assert.deepEqual(dry.find((step) => step.name === "move-checkouts"), { name: "move-checkouts", command: "/usr/bin/node", args: [script("move-checkouts"), "--from", "/srv/nbs", "--checkout", "shop=/home/me/src/shop", "--host", "box", "--dry-run"] });
+});
+
+test("LAY-R8, LAY-S5c: stops before any step: a --checkout not <project>=<path>, of no declared project, or not a plain absolute path", () => {
+  assert.deepEqual(migrationStops(config, { ...quiet, checkouts: ["shop=/home/me/src/shop"] }), []);
+  assert.match(migrationStops(config, { ...quiet, checkouts: ["cart=/home/me/cart"] }).join("\n"), /cart is not a project of this host/);
+  assert.match(migrationStops(config, { ...quiet, checkouts: ["shop=src/shop"] }).join("\n"), /plain absolute path/);
+});
+
+test("LAY-R8, LAY-S5c: the report: without --checkout, how to move the checkouts too; a failure at the checkouts' move leaves the timer held", () => {
+  const without = migrationReport(config, { ok: true, failed: null, held: true, from: "/srv/nbs" }).join("\n");
+  assert.match(without, /Your checkouts weren't moved \(LAY-Q5\): run node ops\/migrate-layout\.mjs --from \/srv\/nbs --checkout <project>=<path> for each, or clone them into \/srv\/nobody-and-sons\/projects\/<project>-ws\/<project>/);
+  const moved = migrationReport(config, { ok: true, failed: null, held: true, from: "/srv/nbs", checkouts: ["shop=/home/me/src/shop"] }).join("\n");
+  assert.doesNotMatch(moved, /Your checkouts weren't moved/);
+  for (const failed of ["check move-checkouts", "move-checkouts"]) {
+    assert.match(migrationReport(config, { ok: false, failed, held: true, from: "/srv/nbs", checkouts: ["shop=/home/me/src/shop"] }).join("\n"), /hourly timer is still held \(disabled\)/, failed);
+  }
+});

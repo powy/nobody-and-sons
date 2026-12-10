@@ -150,6 +150,14 @@ test("LAY-R8, LAY-Q6 (LAY-S5b): the VM files' move takes the old pool on its com
   assert.match(`${help.stdout}${help.stderr}`, /--drop-pool-key/);
 });
 
+test("LAY-R8, LAY-Q5 (LAY-S5c): the checkouts' move takes the old root and each checkout on its command line (--help names them): move-checkouts, and migrate-layout passing them on", () => {
+  for (const script of ["move-checkouts", "migrate-layout"]) {
+    const result = spawnSync(process.execPath, [fileURLToPath(new URL(`../${script}.mjs`, import.meta.url)), "--help"], { encoding: "utf8", timeout: 30000 });
+    assert.equal(result.status, 0, `${script}: ${result.stderr}`);
+    assert.match(`${result.stdout}${result.stderr}`, new RegExp(`Usage: node ops/${script}\\.mjs .*--from <old root>.*--checkout <project>=<path>`), script);
+  }
+});
+
 test("LAY-R7: the layout in use, and the one note while the host has not moved", () => {
   assert.equal(usesWorkspaces(config), false);
   assert.equal(usesWorkspaces(moved), true);

@@ -29,7 +29,7 @@ export const observeUserState = (config: Config, env: Env, home: string, from: s
   record: readRecordText(movedFromRecord(config)),
   instance: observeFolder(instanceFolder(config) as string),
   state: observeFolder(userStatePaths(config, env, home).state as string),
-  moves: Object.fromEntries(userStateMoves(config, env, home).map((move) => [move.what, observeMove({ ...move, git: false }, { fsck: null })])),
+  moves: Object.fromEntries(userStateMoves(config, env, home).map((move) => [move.what, observeMove({ ...move, git: false }, { fsck: null, owner: process.getuid?.() })])),
 });
 
 /** LAY-R8: applies one action of the plan, as the user. */

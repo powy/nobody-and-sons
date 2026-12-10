@@ -102,9 +102,13 @@ export const describeAction = (action) => {
     case "copyTree":
       return `copy ${action.from} into ${action.to}, keeping owners and modes (cp -a)`;
     case "checkCopy":
-      return `check ${action.to} against ${action.from} (kinds, sizes, owners, modes${action.git ? "; git fsck as factory" : ""})`;
+      return `check ${action.to} against ${action.from} (kinds, sizes, owners, modes${action.git ? `; git fsck as ${action.fsckAs ?? "factory"}` : ""})`;
     case "fsckCopy":
       return `run git fsck on ${action.path} as factory (the staging folder opened to factory for it)`;
+    case "relinkWorktrees":
+      return `point ${action.worktrees.map((worktree) => worktree.path).join(", ")} and ${action.checkout}'s records of ${action.worktrees.length > 1 ? "them" : "it"} at each other (worktrees inside the moved checkout; git worktree repair, run from a copy, would rewrite the old copy's)`;
+    case "repairWorktrees":
+      return `git worktree repair in ${action.checkout}: the worktrees it records${action.paths.length ? ` (${action.paths.join(", ")})` : ""} find it at its new place`;
     case "makeUserDir":
       return `create folder ${action.path} (yours, ${action.mode.toString(8)})`;
     case "writeUserFile":
