@@ -48,10 +48,14 @@ const currentTurn = (chains, tasks) => {
   return { chain, count: started.length - 1 - rest };
 };
 
-/** REV-R5: the branch an item starts from: its chain parent's while that one is unmerged, else main. */
-const baseOf = (item, order, merged, items) => {
+/**
+ * REV-R5: the branch an item starts from: its chain parent's while that one is unmerged, else main. The parent task's
+ * own branch, the one it pushed (review: the roadmap's may have been renamed since), else the roadmap's.
+ */
+const baseOf = (item, order, merged, items, tasks) => {
   const parent = parentOf(item, order);
-  return parent !== undefined && !merged.has(parent) ? items.find((one) => one.id === parent).branch : "main";
+  if (parent === undefined || merged.has(parent)) return "main";
+  return tasks[parent]?.branch ?? items.find((one) => one.id === parent).branch;
 };
 
 /**
@@ -111,7 +115,7 @@ export const nextTurn = (items, tasks, merged, { slicesPerTurn, busy = [], specW
   }
   const item = candidates[choice];
   const chain = chains[choice];
-  return { kind: "item", item, base: baseOf(item, order, merged, items), stack: { position: chain.indexOf(item) + 1, of: chain.length, head: chain[0].branch } };
+  return { kind: "item", item, base: baseOf(item, order, merged, items, tasks), stack: { position: chain.indexOf(item) + 1, of: chain.length, head: chain[0].branch } };
 };
 
 /** REV-D5, REV-D11: the review document's line naming its branch's place in its stack and its base. */

@@ -142,3 +142,22 @@ test("REV-D5 (gate): the place in the stack counts the item's merged tasks too: 
   assert.deepEqual(result.stack, { position: 2, of: 3, head: "feat/x1" });
   assert.equal(result.base, "main");
 });
+
+test("REV-R5 (review): a chained item never starts while the task it stacks on waits for a retry", () => {
+  const items = [item("a"), item("b", { after: ["a"] }), item("c")];
+  const tasks = tasksOf(task("a", "waiting", 1), task("c", "done", 2));
+  assert.equal(picked(turn(items, tasks, new Set(), { slicesPerTurn: 1 })), "a");
+});
+
+test("REV-R5 (review): the base is the branch the parent task pushed, even if the roadmap renamed it since", () => {
+  const items = [item("a", { branch: "feat/a-renamed" }), item("b", { after: ["a"] })];
+  assert.equal(turn(items, tasksOf(task("a", "done", 1))).base, "feat/a");
+});
+
+test("REV-D11 (review): in a chain that branches, the place is the roadmap's order within the item; the base names the real parent", () => {
+  const items = [item("x1"), item("x2a", { after: ["x1"] }), item("x2b", { after: ["x1"] })];
+  const result = turn(items, tasksOf(task("x1", "done", 1), task("x2a", "blocked", 2)));
+  assert.equal(picked(result), "x2b");
+  assert.deepEqual(result.stack, { position: 3, of: 3, head: "feat/x1" });
+  assert.equal(result.base, "feat/x1");
+});
