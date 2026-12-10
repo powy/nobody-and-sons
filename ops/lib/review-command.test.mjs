@@ -30,7 +30,8 @@ test("REV-S5: nbs review takes every subcommand and flag nbs meeting took", () =
 });
 
 test("REV-S5: nbs review refuses what nbs meeting refused, naming nbs review", () => {
-  for (const rest of [["shop"], ["push"], ["prepare"], ["push", "shop", "--new"], ["bogus", "shop"]]) {
+  // PRV-R3 (PRV-S2): "prepare" alone is every project now, no longer refused.
+  for (const rest of [["shop"], ["push"], ["push", "shop", "--new"], ["bogus", "shop"]]) {
     assert.equal(parseCommandLine(["review", ...rest]).ok, false, rest.join(" "));
     assert.equal(parseCommandLine(["meeting", ...rest]).ok, false, rest.join(" "));
   }
@@ -38,7 +39,8 @@ test("REV-S5: nbs review refuses what nbs meeting refused, naming nbs review", (
   assert.match(parseCommandLine(["review", "shop"]).error, /nbs review expects prepare or push/);
   assert.doesNotMatch(parseCommandLine(["meeting", "push", "shop", "--new"]).error, /nbs meeting/);
   assert.match(parseCommandLine(["meeting", "shop"]).error, /nbs review expects/);
-  assert.match(parseCommandLine(["meeting", "prepare"]).error, /nbs review prepare expects/);
+  // PRV-R3 (PRV-S2): a project is optional for prepare now; push still needs one, under either name.
+  assert.match(parseCommandLine(["meeting", "push"]).error, /nbs review push expects/);
 });
 
 test("REV-S5: nbs meeting still works, as nbs review, marked as the old name", () => {
@@ -62,7 +64,7 @@ test("REV-S5: the old name gets one line saying the new one; the new name none",
 });
 
 test("REV-S5: the usage names nbs review, and nbs meeting only as its old name", () => {
-  assert.match(USAGE, /^ {2}review prepare <project> /m);
+  assert.match(USAGE, /^ {2}review prepare \[<project>\] \[--no-copy\] /m);
   assert.match(USAGE, /^ {2}review prepare \[<project>\] --new /m);
   assert.match(USAGE, /^ {2}review push <project> /m);
   assert.doesNotMatch(USAGE, /^ {2}meeting (prepare|push)/m);

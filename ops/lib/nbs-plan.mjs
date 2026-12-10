@@ -16,7 +16,7 @@ export const USAGE = [
   "  ui [--port <n>]                          the interface on http://127.8.7.38:<n> (default 8738): every project's state",
   "  pr <project> <branch>...                 branches of the mailbox to GitHub, then their PRs, after one approval (needs the split layout)",
   "  pr <project> --sync                      GitHub's main into the checkout, then into the mailbox (after a merge)",
-  "  review prepare <project> [--no-copy]     the review report: the work brought back first (the hourly pass), then the report (pushes nothing)",
+  "  review prepare [<project>] [--no-copy]   the review report of every project (or one): the work brought back first (the hourly pass), then the report (pushes nothing)",
   "  review prepare [<project>] --new         the same, for every project (or one), only when a checks record arrived (the hourly timer's run)",
   "  review push <project>                    the backup push and draft PRs on the backup repo for ready branches",
   "  meeting ...                              the old name of review: still works, says so",
@@ -40,8 +40,8 @@ const COMMANDS = {
   // PRM-R6: the review, by hand: prepare (the report) and push (the user's pushes to the backup repo).
   // PRM-D19: --new, the timer's run: every project (or the one named), a report only when a checks record arrived.
   // REV-S5: once nbs meeting (OLD_NAMES).
-  // PRV-R2: --no-copy, a prepare without the hourly pass first.
-  review: { actions: ["prepare", "push"], target: "a project name", onlyNew: "prepare", noCopy: "prepare" },
+  // PRV-R2: --no-copy, a prepare without the hourly pass first. PRV-R3: no project, every declared one.
+  review: { actions: ["prepare", "push"], target: "a project name", onlyNew: "prepare", noCopy: "prepare", anyTarget: "prepare" },
   pr: { target: "a project name", branch: "a branch (<type>/<slug>)", branches: true, sync: true },
 };
 
@@ -101,7 +101,9 @@ export const parseCommandLine = (args) => {
   if (noCopy && (!spec.noCopy || spec.noCopy !== action)) return refuse("--no-copy is only for nbs review prepare");
   // PRV-D4: the timer's run never starts the pass.
   if (noCopy && onlyNew) return refuse("--no-copy goes without --new: the --new run never refreshes the copy");
-  if (spec.target && !target && !onlyNew) return refuse(`nbs ${named} expects ${spec.target}`);
+  // A command without anyTarget has it undefined, like its action: both checks are needed.
+  const anyTarget = Boolean(spec.anyTarget) && spec.anyTarget === action;
+  if (spec.target && !target && !onlyNew && !anyTarget) return refuse(`nbs ${named} expects ${spec.target}`);
   if (syncing && extra.length) return refuse(`nbs pr <project> --sync takes no branch (--sync brings main in)`);
   if (spec.branch && !syncing && !branch) return refuse(`nbs ${named} expects ${spec.branch} after the project`);
   if (extra.length) return refuse(`unexpected argument: ${extra[0]}`);

@@ -5,7 +5,9 @@
 //
 // Usage: node ops/nbs.mjs <command> [--host <name>] [--dry-run]   (node ops/nbs.mjs --help)
 import { spawnSync } from "node:child_process";
-import { closeSync, constants, existsSync, lstatSync, openSync, readSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readSync, writeSync } from "node:fs";
+import { join } from "node:path";
+import { lockHeldBy, releaseLock, takeLock } from "./lib/pool-lock.mjs";
 import { homedir, hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
@@ -44,8 +46,8 @@ import { WRAPPERS } from "./lib/bundle-wrappers.mjs";
 import { runPr } from "./lib/pr-io.mjs";
 import { printable } from "./lib/pr-plan.mjs";
 import { runBatch } from "./lib/pr-batch-io.mjs";
-import { prepareMeeting, prepareMeetings, pushMeeting } from "./lib/meeting-io.mjs";
-import { copyStep, dryRunCopyLine, prepareExitCode, summaryLine } from "./lib/prepare-review.ts";
+import { prepareMeeting, pushMeeting } from "./lib/meeting-io.mjs";
+import { PREPARE_BUSY, PREPARE_LOCK, afterPass, copyPlan, dryRunCopyLine, prepareExitCode, preparingMessage, summaryLine } from "./lib/prepare-review.ts";
 import { meetingProjects } from "./lib/meeting-plan.mjs";
 import { approved, terminalRefusal } from "./lib/pr-batch-plan.mjs";
 import { listBranches } from "./lib/pr-merged-io.mjs";
@@ -390,8 +392,8 @@ const main = async () => {
     }
     return commandLine.sync ? syncWork(loaded.config, found.project.name, dryRun) : prWork(loaded.config, found.project.name, commandLine.branches, dryRun);
   }
-  // PRM-D19: the timer's run, every declared project.
-  if (commandLine.command === "review" && commandLine.onlyNew && !commandLine.target) return meetingNewWork(loaded.config, dryRun);
+  // PRM-D19, PRV-R3: every declared project (the timer's --new run, or a prepare without a project).
+  if (commandLine.command === "review" && commandLine.action === "prepare" && !commandLine.target) return prepareAllWork(loaded.config, dryRun, { onlyNew: commandLine.onlyNew, noCopy: commandLine.noCopy, hostName });
   if (commandLine.command === "review") {
     const found = declaredProject(loaded.config, commandLine.target);
     if (!found.ok) {
@@ -535,26 +537,68 @@ const meetingStateRefusal = (config, dryRun) => {
 const meetingNow = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
 
 /**
- * PRV-R2, R6, R8 (PRV-S1): the work brought back first by the hourly pass (LOGS-D6's trigger), unless --no-copy or the
- * timer's --new run (PRV-D4); a start refused or a pass failed: the report from the last copy, said why (PRV-Q3).
+ * PRV-R5, PRV-D6: one prepare at a time: a real run takes the lock beside the reports, or is refused at once (exit 75);
+ * a dry run writes nothing, so it is never refused, and says the real run would be.
  */
-const prepareWork = (config, project, { dryRun, now, reportsDir, onlyNew, noCopy, hostName }) => {
+const withPrepareLock = (reportsDir, dryRun, work) => {
+  const path = join(reportsDir, PREPARE_LOCK);
+  if (dryRun) {
+    const holder = lockHeldBy(path);
+    if (holder) say(`${preparingMessage(holder)}: the real run would be refused (exit ${PREPARE_BUSY})`);
+    return work();
+  }
+  mkdirSync(reportsDir, { recursive: true, mode: 0o700 });
+  const taken = takeLock(path, "nbs review prepare", new Date());
+  if (!taken.ok) {
+    console.error(`Cannot continue: ${taken.stuck ? `${taken.stuck} was left by a run that died while replacing a stale lock: remove it once no nbs review prepare runs, then run again` : preparingMessage(taken.holder)}`);
+    return taken.stuck ? 1 : PREPARE_BUSY;
+  }
+  try {
+    return work();
+  } finally {
+    releaseLock(path);
+  }
+};
+
+/**
+ * PRV-R2, R3, R6, R8 (PRV-S1, S2): the work brought back first by one hourly pass for every project (LOGS-D6's trigger),
+ * unless --no-copy or the timer's --new run (PRV-D4); a project the pass can't refresh, or a pass that failed: its
+ * report from the last copy, said why (PRV-Q3). Each project in turn, one failing never stopping the others (PRM-D19).
+ */
+const prepareWork = (config, projects, { dryRun, now, reportsDir, onlyNew, noCopy, hostName }) => {
   // Review of PRV-S1: the report needs the split layout (PRM-D12); refused before the pass, so no password is asked for nothing.
   if (!usesWorkspaces(config)) {
     console.error("Cannot continue: nbs review prepare needs the split layout (ADR-0015, PRM-D12)");
     return 1;
   }
-  const step = copyStep({ noCopy, onlyNew, refusal: onlyNew || noCopy ? null : hourlyNowRefusalHere(project, hostName) });
-  let notRefreshed = step.why;
-  if (dryRun) {
-    const line = dryRunCopyLine(step, { interactive: Boolean(process.stdin.isTTY) });
-    if (line) say(line);
-  } else if (step.start) notRefreshed = startHourlyNow();
-  if (notRefreshed && !dryRun) say(`the copy was not refreshed (${notRefreshed}): the report comes from the last copy`);
-  const result = prepareMeeting(config, project, { dryRun, now, reportsDir, say, onlyNew });
-  if (!result.ok) console.error(`Cannot continue: ${result.error}`);
-  else if (result.report) say(summaryLine({ project, report: result.report, copyAt: result.copyAt ?? null, now, counts: result.counts, notRefreshed: onlyNew ? null : notRefreshed }));
-  return prepareExitCode([result]);
+  return withPrepareLock(reportsDir, dryRun, () => {
+    const refusals = Object.fromEntries(projects.map((project) => [project, onlyNew || noCopy ? null : hourlyNowRefusalHere(project, hostName)]));
+    const plan = copyPlan(projects, { noCopy, onlyNew, refusals });
+    const interactive = Boolean(process.stdin.isTTY);
+    let why = plan.why;
+    if (dryRun) {
+      if (plan.start) say(dryRunCopyLine({ start: true, why: null }, { interactive }));
+      for (const project of projects) {
+        const line = dryRunCopyLine({ start: false, why: plan.why[project] }, { interactive });
+        if (line) say(`${project}: ${line}`);
+      }
+    } else {
+      why = afterPass(plan, plan.start ? startHourlyNow() : null);
+      for (const project of projects) if (why[project]) say(`${project}: the copy was not refreshed (${why[project]}): the report comes from the last copy`);
+    }
+    const results = projects.map((project) => {
+      let result;
+      try {
+        result = prepareMeeting(config, project, { dryRun, now, reportsDir, say, onlyNew });
+      } catch (error) {
+        result = { ok: false, error: error.message.split("\n")[0] };
+      }
+      if (!result.ok) console.error(projects.length > 1 ? `${project}: ${result.error}` : `Cannot continue: ${result.error}`);
+      else if (result.report) say(summaryLine({ project, report: result.report, copyAt: result.copyAt ?? null, now, counts: result.counts, notRefreshed: onlyNew ? null : why[project] }));
+      return result;
+    });
+    return prepareExitCode(results);
+  });
 };
 
 const meetingWork = (config, project, action, dryRun, { onlyNew = false, noCopy = false, hostName } = {}) => {
@@ -562,7 +606,7 @@ const meetingWork = (config, project, action, dryRun, { onlyNew = false, noCopy 
   const reportsDir = meetingReportsDir(config);
   const now = meetingNow();
   say(`nbs review ${action} ${project}${onlyNew ? " --new" : ""}${noCopy ? " --no-copy" : ""}${dryRun ? " (dry run: nothing is changed)" : ""}`);
-  if (action === "prepare") return prepareWork(config, project, { dryRun, now, reportsDir, onlyNew, noCopy, hostName });
+  if (action === "prepare") return prepareWork(config, [project], { dryRun, now, reportsDir, onlyNew, noCopy, hostName });
   const factoryUid = readAccounts().uid(FACTORY);
   if (factoryUid === undefined && !dryRun) {
     console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
@@ -573,15 +617,12 @@ const meetingWork = (config, project, action, dryRun, { onlyNew = false, noCopy 
   return result.ok ? 0 : 1;
 };
 
-// PRM-D19: nbs review prepare --new, the timer's run: each declared project in turn, one failing never stopping the
-// others; the exit code says whether any failed.
-const meetingNewWork = (config, dryRun) => {
+// PRV-R3 (PRV-S2): nbs review prepare without a project, every declared one; PRM-D19: the timer's --new run the same way
+// (it starts no pass, PRV-D4, and takes the lock, PRV-R5). The exit code says whether any report failed.
+const prepareAllWork = (config, dryRun, { onlyNew = false, noCopy = false, hostName }) => {
   if (meetingStateRefusal(config, dryRun)) return 1;
-  const reportsDir = meetingReportsDir(config);
-  const now = meetingNow();
-  say(`nbs review prepare --new${dryRun ? " (dry run: nothing is changed)" : ""}`);
-  const run = prepareMeetings(config, meetingProjects(config, undefined), { dryRun, now, reportsDir, say, complain: (line) => console.error(line) });
-  return run.ok ? 0 : 1;
+  say(`nbs review prepare${onlyNew ? " --new" : ""}${noCopy ? " --no-copy" : ""}${dryRun ? " (dry run: nothing is changed)" : ""}`);
+  return prepareWork(config, meetingProjects(config, undefined), { dryRun, now: meetingNow(), reportsDir: meetingReportsDir(config), onlyNew, noCopy, hostName });
 };
 
 /**
