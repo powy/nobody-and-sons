@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { parseConfig } from "./config.mjs";
 import { parseCommandLine } from "./nbs-plan.mjs";
-import { backupUrlFor, parseChecksRecord, progressItems, readiness, reportText } from "./meeting-plan.mjs";
+import { backupUrlFor, parseChecksRecord, progressItems, readiness, reportText } from "./review-report-plan.mjs";
 
 // PRM-S4: checks records (PRM-R5), nbs meeting prepare and push (PRM-R6), the report (PRM-R7); PRM-D17.
 const A = "a".repeat(40);

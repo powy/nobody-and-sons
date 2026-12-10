@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { workspacePaths } from "./layout.mjs";
-import { prepareMeeting, prepareMeetings } from "./meeting-io.mjs";
+import { prepareMeeting, prepareMeetings } from "./review-io.mjs";
 import { checksRecord, checksRecordPath, checksRecordText } from "../../skills/director/lib/checks-record.mjs";
 
 let scratch;

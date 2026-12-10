@@ -1,6 +1,6 @@
 // PRN-R12, PRM-S5: the reads and actions of nbs's user timers (the prune timer, the meeting timer): systemctl --user,
 // the user manager's environment and unit folder, the unit files written whole. The plans are pure
-// (ops/lib/prune-timer-plan.mjs, ops/lib/meeting-timer-plan.mjs); each step's script is a few lines on top of this.
+// (ops/lib/prune-timer-plan.mjs, ops/lib/review-timer-plan.mjs); each step's script is a few lines on top of this.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";

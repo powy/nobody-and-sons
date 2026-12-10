@@ -6,7 +6,7 @@
 // step of nbs factory init|update.
 // Usage: node ops/meeting-timer.mjs [--host <name>] [--dry-run]
 import { usesWorkspaces } from "./lib/layout.mjs";
-import { MEETING_TIMER, meetingTimerPaths, planMeetingTimer } from "./lib/meeting-timer-plan.mjs";
+import { MEETING_TIMER, meetingTimerPaths, planMeetingTimer } from "./lib/review-timer-plan.mjs";
 import { runUserTimerStep } from "./lib/user-timer-io.mjs";
 
 process.exitCode = runUserTimerStep({

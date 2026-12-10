@@ -1,5 +1,5 @@
 // PRN-R12 (PRN-D8, PRN-D16): the daily systemd user timer that runs prune as the user: its units and the plan that
-// puts them in place (pure); the plan is shared by the meeting timer (PRM-S5, ops/lib/meeting-timer-plan.mjs). The
+// puts them in place (pure); the plan is shared by the meeting timer (PRM-S5, ops/lib/review-timer-plan.mjs). The
 // reads and systemctl --user are in ops/lib/user-timer-io.mjs.
 import { isAbsolute, join } from "node:path";
 import { ENGINE_LINK, NODE_BIN } from "./layout.mjs";

@@ -136,7 +136,7 @@ test("REV-S5: nbs meeting runs as nbs review, after one line naming the new comm
   assert.doesNotMatch(now.stderr, /nbs meeting/);
 });
 
-// REV-S5 (gate): the heading each run prints names nbs review, by either name (stdout only: meeting-io's own
+// REV-S5 (gate): the heading each run prints names nbs review, by either name (stdout only: review-io's own
 // "nbs meeting needs workspaces.root" on stderr is left for after REV-S2). `sample` is the host copy's project.
 test("REV-S5: nbs review prepare <project> prints its heading as nbs review, and the old name prints the same", () => {
   const now = nbs("review", "prepare", "sample", "--dry-run");

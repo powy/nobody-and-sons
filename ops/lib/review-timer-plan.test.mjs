@@ -3,9 +3,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { ENGINE_LINK, NODE_BIN } from "./layout.mjs";
-import { keyBranch, meetingProjects, newRecordKeys, parsePrepared, preparedText, recordKeys, reportText } from "./meeting-plan.mjs";
+import { keyBranch, meetingProjects, newRecordKeys, parsePrepared, preparedText, recordKeys, reportText } from "./review-report-plan.mjs";
 import { migrationReport } from "./migrate-plan.mjs";
-import { MEETING_TIMER, meetingTimerPaths, meetingUnits, planMeetingTimer } from "./meeting-timer-plan.mjs";
+import { MEETING_TIMER, meetingTimerPaths, meetingUnits, planMeetingTimer } from "./review-timer-plan.mjs";
 import { parseCommandLine } from "./nbs-plan.mjs";
 import { STEPS, stepInvocation } from "./nbs-steps.mjs";
 import { formatPlan } from "./plan.mjs";

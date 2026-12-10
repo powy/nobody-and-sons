@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { USAGE, oldNameNote, parseCommandLine } from "./nbs-plan.mjs";
-import { reportText } from "./meeting-plan.mjs";
+import { reportText } from "./review-report-plan.mjs";
 
 const CASES = [
   ["prepare", "shop"],

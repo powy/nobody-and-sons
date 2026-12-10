@@ -1,9 +1,9 @@
 // Unit tests of the checks record the loop writes at each push (spec docs/specs/REV-continuous-review.md, REV-R3;
-// format: PRM-R5, read on the host by ops/lib/meeting-plan.mjs).
+// format: PRM-R5, read on the host by ops/lib/review-report-plan.mjs).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { checksRecord, checksRecordPath, checksRecordText } from "./checks-record.mjs";
-import { parseChecksRecord } from "../../../ops/lib/meeting-plan.mjs";
+import { parseChecksRecord } from "../../../ops/lib/review-report-plan.mjs";
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
 const AT = new Date("2026-12-09T15:00:00Z");

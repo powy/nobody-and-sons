@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkoutPath, workspacePaths } from "./layout.mjs";
 import { bundleBranches } from "./bundle-wrappers-io.mjs";
-import { prepareMeeting, pushMeeting } from "./meeting-io.mjs";
+import { prepareMeeting, pushMeeting } from "./review-io.mjs";
 
 let scratch;
 let config;
