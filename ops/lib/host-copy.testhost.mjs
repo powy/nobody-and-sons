@@ -15,10 +15,10 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { homedir, hostname, userInfo } from "node:os";
-import { dirname, join, resolve, sep } from "node:path";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadConfig } from "./config.mjs";
 import { TABLES } from "./firewall-content.mjs";
@@ -212,7 +212,6 @@ step("DEV-R7: agent's SSH still works with the VM firewall loaded", async () => 
 const POOL_DIR = "/var/lib/nbs-test-pool";
 const USER_KEY = join(homedir(), ".ssh", "id_ed25519");
 const PUSH_KEY = join(homedir(), ".ssh", "nbs_push.pub");
-const CHEZMOI_DIR = join(homedir(), ".local", "share", "chezmoi");
 const vm = vmName(project.name);
 let poolPath;
 let testVm;
@@ -316,31 +315,6 @@ step("HOST-R14: libvirt-pool defines, starts and autostarts a missing pool in it
   } finally {
     removeTestPool();
   }
-});
-
-step("DEV-D9: the copy's dotfiles source is a git repo holding the dev VM's chezmoi files, committed", (t) => {
-  // Unused since AGC-S3: the image no longer reads the dotfiles (AGC-R7); the step stays until AGC-Q7 removes the key,
-  // and a dev VM made from an AGC-S3 image has no chezmoi folder to copy.
-  if (!existsSync(CHEZMOI_DIR)) return t.skip("no chezmoi folder in this VM: unused since AGC-S3");
-  assert.ok(config.dotfilesSource, "the copy's host file names no dotfiles.source");
-  const source = resolve(config.dotfilesSource);
-  // Its content is replaced below: never anywhere but the copy's own folder, links resolved.
-  const own = join(homedir(), ".local", "share", "nbs-test-host");
-  assert.ok(source.startsWith(own + sep), `${source} is not the copy's dotfiles folder`);
-  mkdirSync(source, { recursive: true });
-  const real = realpathSync(source);
-  assert.ok(real.startsWith(realpathSync(own) + sep), `${source} leads to ${real}, outside the copy's folder`);
-  assert.ok(real !== realpathSync(CHEZMOI_DIR) && !real.startsWith(realpathSync(CHEZMOI_DIR) + sep), `${source} is the chezmoi folder`);
-  const inSource = (...args) => spawnSync("git", args, { cwd: source, encoding: "utf8" });
-  if (!existsSync(join(source, ".git"))) assertRan(inSource("init", "--quiet"), "git init");
-  // The chezmoi folder's files as they are: added, never the folder itself changed.
-  for (const name of readdirSync(source)) if (name !== ".git") rmSync(join(source, name), { recursive: true, force: true });
-  for (const name of readdirSync(CHEZMOI_DIR)) if (name !== ".git") cpSync(join(CHEZMOI_DIR, name), join(source, name), { recursive: true });
-  assertRan(inSource("add", "--all"), "git add");
-  if (inSource("status", "--porcelain").stdout.trim()) {
-    assertRan(inSource("-c", "user.name=nbs test host", "-c", "user.email=test-host@nbs.invalid", "commit", "--quiet", "-m", "dotfiles of the nbs dev VM"), "git commit");
-  }
-  assert.equal(inSource("status", "--porcelain").stdout.trim(), "");
 });
 
 // DEV-Q7: what goes into a base image; an image built from a commit where these were the same is reused.
@@ -789,6 +763,56 @@ step("HRLY-R1, HRLY-R4, HRLY-R5, HRLY-R6, HRLY-R7: an hourly pass as factory, by
   removeGateBranches();
 });
 
+// LOGS-R1, R2, R4, R5, R10, R13: through the service, a log that grew is whole in the archive (nothing to history), a
+// log rewritten moves its old copy to the pass's history folder, and nothing stays staged.
+step("LOGS-R1, R2, R4, R5, R10, R13: through the hourly service, a grown log's archive file holds the whole and nothing goes to history, only a rewritten one's copy does, and incoming/ is left empty", (t) => {
+  assertRan(sudo(["systemctl", "stop", "nbs-hourly.timer"]), "stop the timer");
+  t.after(() => sudo(["systemctl", "start", "nbs-hourly.timer"]));
+  const name = `logs-s3-${Date.now()}.jsonl`;
+  const inVm = `~/.agent-workflow/logs/hourly-test/${name}`;
+  t.after(() => inTestVm(`rm -f ${inVm}`));
+  const archive = join(config.root, "archive", project.name);
+  const copy = join(archive, "vm-logs", "agent-workflow", "hourly-test", name);
+  const pass = () => {
+    spawnSync("sleep", ["1"]); // the pass's stamp is to the second
+    const since = new Date(Date.now() - 1000).toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC");
+    assertRan(sudo(["systemctl", "start", "nbs-hourly.service"]), "start nbs-hourly.service");
+    assert.equal(systemctl("show", "nbs-hourly.service", "--property=Result", "--value"), "success", systemctl("status", "nbs-hourly.service"));
+    return sudo(["journalctl", "-u", "nbs-hourly.service", "--since", since, "--no-pager", "-o", "cat"]).stdout;
+  };
+  const historyCopies = () => asFactory("find", join(archive, "history"), "-name", name).stdout.trim().split("\n").filter(Boolean);
+  const inode = () => asFactory("stat", "-c", "%i", copy).stdout.trim();
+  assertRan(inTestVm(`mkdir -p ~/.agent-workflow/logs/hourly-test && printf 'line 1\\n' > ${inVm}`), "a log in the test VM");
+  pass();
+  assert.equal(asFactory("cat", copy).stdout, "line 1\n");
+  // Grown: the archive file holds the new bytes after its own, appended in place (LOGS-D5); nothing goes to history.
+  const firstInode = inode();
+  assertRan(inTestVm(`printf 'line 2\\n' >> ${inVm}`), "the log grows");
+  const grown = pass();
+  assert.equal(asFactory("cat", copy).stdout, "line 1\nline 2\n");
+  assert.equal(inode(), firstInode, "LOGS-R3: the same file, appended to");
+  assert.deepEqual(historyCopies(), [], "a grown log never goes to history");
+  assert.match(grown, /vm-logs\/agent-workflow: \d+ new, [1-9]\d* grown \(\d+ bytes added\)/, grown);
+  // Rewritten: the old copy moves to the pass's history folder, the new one takes its place.
+  assertRan(inTestVm(`printf 'other\\n' > ${inVm}`), "the log is rewritten");
+  const rewritten = pass();
+  assert.equal(asFactory("cat", copy).stdout, "other\n");
+  const moved = historyCopies();
+  assert.equal(moved.length, 1, moved.join("\n"));
+  assert.ok(new RegExp(`/history/\\d{8}T\\d{6}Z/vm-logs/agent-workflow/hourly-test/`).test(moved[0]) && moved[0].endsWith(`/${name}`), moved[0]);
+  assert.equal(asFactory("cat", moved[0]).stdout, "line 1\nline 2\n");
+  assert.match(rewritten, /vm-logs\/agent-workflow: .*[1-9]\d* moved to history/, rewritten);
+  // Unchanged: nothing restaged, the archive file the same one.
+  const before = inode();
+  const unchanged = pass();
+  assert.equal(inode(), before, "an unchanged log is left as it is");
+  assert.match(unchanged, /vm-logs\/agent-workflow: 0 new, 0 grown \(0 bytes added\), 0 identical, 0 moved to history/, `LOGS-R4: nothing staged again\n${unchanged}`);
+  // LOGS-R5: every staging folder promoted and removed; the lock released.
+  const left = asFactory("find", join(archive, "incoming"), "-mindepth", "1");
+  assert.equal(left.stdout.trim(), "", `left in incoming/:\n${left.stdout}`);
+  assert.notEqual(asFactory("test", "-e", join(archive, "incoming.lock")).status, 0, "the lock is released");
+});
+
 // TS-R5: an entry script that imports a converted module loads it before running anything: its usage error (exit 2,
 // nothing else on stderr) proves the import worked, and that Node gave no warning about the module type.
 const USAGE_ONLY = "usage: node ops/check-commit-titles.mjs <base> <head>\n";
@@ -1000,19 +1024,19 @@ step("DEV-R7, DEV-D11: from the test VM, the Internet and SSH to the bridge are 
 step("PRM-S5: meeting-timer on the old layout installs no timer and says why", () => {
   const run = asUser("meeting-timer");
   assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
-  assert.match(run.stdout, /workspaces\.root/);
+  assert.match(run.stdout, /needs the split layout/);
   const listed = spawnSync("systemctl", ["--user", "list-unit-files", "nbs-meeting.timer", "--no-legend"], { encoding: "utf8" });
   assert.doesNotMatch(listed.stdout, /nbs-meeting\.timer/);
 });
 
-// PRN-R11, PRN-D17: the host copy uses the old layout (no workspaces.root), where the mailbox can't be read through
+// PRN-R11, PRN-D17: the host copy uses the old layout (layout not split), where the mailbox can't be read through
 // factory's bundle (ADR-0015): nbs project remove refuses there, before any SSH or sudo, and the VM stays as it is. The
 // mailbox check itself is covered by project-remove.integration.mjs; the real removal is run by hand (PRN-S8's report).
 step("PRN-R11: nbs project remove refuses on the old layout (ADR-0015: no bundle to read the mailbox through), the VM untouched", () => {
   for (const args of [["--dry-run"], []]) {
     const refused = asUser("nbs", "project", "remove", project.name, ...args);
     assert.notEqual(refused.status, 0, refused.stdout);
-    assert.match(`${refused.stdout}${refused.stderr}`, /workspaces\.root/);
+    assert.match(`${refused.stdout}${refused.stderr}`, /needs the split layout/);
     assert.equal(domainState(), "running", "refused: the VM is untouched");
   }
 });

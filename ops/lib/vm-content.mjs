@@ -86,6 +86,9 @@ export const VM_SSH_OPTIONS = [
  */
 export const printable = (text) => text.replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, "?");
 
+/** Text for one line of a terminal or log (VM-D16): printable, with newlines and tabs as "?" too. */
+export const printableLine = (text) => printable(String(text)).replace(/[\n\t]/g, "?");
+
 /** VM_SSH_OPTIONS with the VM's recorded host key: the options of every ssh to a VM, without the command name. */
 export const vmSshOptions = (knownHostsFile) => [...VM_SSH_OPTIONS, "-o", `UserKnownHostsFile=${knownHostsFile}`];
 

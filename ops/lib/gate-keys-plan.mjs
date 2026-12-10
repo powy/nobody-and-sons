@@ -35,13 +35,13 @@ const rewriteLine = (config, raw) => {
 
 /**
  * WS-R7: the rewrite of factory's authorized_keys, written whole and renamed into place (pure).
- * @param {object} config parsed config (with workspaces.root)
+ * @param {object} config parsed config (with the split layout)
  * @param {{authorizedKeys: string|null|undefined, sshDir: object}} facts authorizedKeys null when missing,
  *   undefined when it can't be read (without root); sshDir, keysFile: observePath of factory's .ssh and authorized_keys;
  *   keysTooLong: the file is longer than KEYS_READ_MAX_BYTES
  */
 export const planRewriteGateKeys = (config, facts) => {
-  if (!usesWorkspaces(config)) return { ...emptyPlan(), stops: ["workspaces.root is not set in the host file: set it first (WS-R9), then run again"] };
+  if (!usesWorkspaces(config)) return { ...emptyPlan(), stops: ["layout is not split in the host file: the move to it comes with LAY-S5 (migrate-layout), not built yet; nothing to do on the old layout"] };
   const early = [
     ...(facts.sshDir?.exists && facts.sshDir.kind !== "dir" ? [`${parentOf(AUTHORIZED_KEYS)} is not a folder (${facts.sshDir.kind}): check it by hand`] : []),
     // Root writes the file's content back: only into a plain file, never through a link factory put there.

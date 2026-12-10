@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { engineDigest, engineFolder } from "./engine.mjs";
-import { HOURLY_SERVICE_PATH, HOURLY_TIMER_PATH, hourlyServiceUnit, hourlyTimerUnit, planHourlyService } from "./hourly-units.mjs";
+import { HOURLY_SERVICE_PATH, HOURLY_TIMER_PATH, hourlyNowCommands, hourlyNowFailure, hourlyNowRefusal, hourlyServiceUnit, hourlyTimerUnit, planHourlyService } from "./hourly-units.mjs";
 import { ENGINE_LINK } from "./layout.mjs";
 
 const config = { hostName: "box", root: "/srv/x" };
@@ -147,32 +147,59 @@ test("TS-D9: a missing root package.json stops the script: the engine's .ts modu
   assert.match(plan.stops.join("\n"), /\/r\/package\.json is missing/);
 });
 
-test("WS-R5, WS-S3b: with the setting, only the state folder and each project's logs and mailbox are writable, a missing one never failing the unit", () => {
-  const moved = { hostName: "box", root: "/srv/x", workspacesRoot: "/home/me/work", libvirtPool: "nbs", projects: [{ name: "shop" }, { name: "blog" }] };
-  const writable = hourlyServiceUnit(moved, "192.168.122.0/24").split("\n").filter((line) => line.startsWith("ReadWritePaths="));
-  assert.deepEqual(writable, [
-    "ReadWritePaths=/var/lib/factory/state",
-    "ReadWritePaths=-/home/me/work/shop-ws/development-logs -/home/me/work/shop-ws/development-buffer.git",
-    "ReadWritePaths=-/home/me/work/blog-ws/development-logs -/home/me/work/blog-ws/development-buffer.git",
-  ]);
-  assert.ok(!writable.some((line) => /\/var\/lib\/factory( |$)|\/srv\/x/.test(line)), "never the factory's home (authorized_keys) nor paths.root");
-  // ProtectHome=yes would hide workspaces under /home: an empty /home (tmpfs) with only each project's two folders
-  // bound in, so no other file of any home is visible.
+test("LAY-R5: with the split layout, the one writable folder is exchange/, never the root, factory's home or a project's own line", () => {
+  const moved = { hostName: "box", root: "/home/me/work", layout: "split", libvirtPool: "nbs", projects: [{ name: "shop" }, { name: "blog" }] };
   const unit = hourlyServiceUnit(moved, "192.168.122.0/24");
+  assert.deepEqual(unit.split("\n").filter((line) => line.startsWith("ReadWritePaths=")), ["ReadWritePaths=/home/me/work/exchange"]);
+  // ProtectHome=yes would hide a root under /home: an empty /home (tmpfs), the root an empty read-only tmpfs, only
+  // exchange/ bound in: nothing else of any home, nor the user's projects/ and nbs-instance/, is visible.
   assert.match(unit, /^ProtectHome=tmpfs$/m);
-  assert.deepEqual(unit.split("\n").filter((line) => line.startsWith("BindPaths=")), [
-    "BindPaths=-/home/me/work/shop-ws/development-logs -/home/me/work/shop-ws/development-buffer.git",
-    "BindPaths=-/home/me/work/blog-ws/development-logs -/home/me/work/blog-ws/development-buffer.git",
-  ]);
+  assert.deepEqual(unit.split("\n").filter((line) => line.startsWith("BindPaths=")), ["BindPaths=/home/me/work/exchange"]);
+  assert.ok(!/\/var\/lib\/factory|projects|nbs-instance|shop|blog/.test(unit.split("\n").filter((line) => /^(ReadWritePaths|BindPaths)=/.test(line)).join("\n")));
   assert.match(hourlyServiceUnit(config, "192.168.122.0/24"), /^ProtectHome=yes$/m, "without the setting, as before");
 });
 
-test("WS-R5 (S3b review): with the setting, the workspaces root is an empty read-only tmpfs under the bound folders, in or outside /home", () => {
-  for (const workspacesRoot of ["/home/me/work", "/scald/work"]) {
-    const unit = hourlyServiceUnit({ hostName: "box", root: "/srv/x", workspacesRoot, libvirtPool: "nbs", projects: [{ name: "shop" }] }, "192.168.122.0/24").split("\n");
-    const tmpfs = unit.indexOf(`TemporaryFileSystem=${workspacesRoot}:ro`);
-    assert.ok(tmpfs > 0, workspacesRoot);
-    assert.ok(tmpfs < unit.findIndex((line) => line.startsWith("BindPaths=")), "before the bound folders");
+test("LAY-R5: a project added after install-host needs no new unit: the unit is the same whatever the projects", () => {
+  const moved = { hostName: "box", root: "/srv/nobody-and-sons", layout: "split", libvirtPool: "nbs" };
+  assert.equal(hourlyServiceUnit({ ...moved, projects: [{ name: "shop" }] }, "192.168.122.0/24"), hourlyServiceUnit({ ...moved, projects: [{ name: "shop" }, { name: "blog" }] }, "192.168.122.0/24"));
+  assert.equal(hourlyServiceUnit({ ...moved, projects: [] }, null), hourlyServiceUnit({ ...moved, projects: [{ name: "shop" }] }, null));
+});
+
+test("WS-R5 (S3b review), LAY-R5: with the split layout, the root is an empty read-only tmpfs under the bound exchange/, in or outside /home", () => {
+  for (const root of ["/home/me/work", "/scald/work"]) {
+    const unit = hourlyServiceUnit({ hostName: "box", root, layout: "split", libvirtPool: "nbs", projects: [{ name: "shop" }] }, "192.168.122.0/24").split("\n");
+    const tmpfs = unit.indexOf(`TemporaryFileSystem=${root}:ro`);
+    assert.ok(tmpfs > 0, root);
+    assert.ok(tmpfs < unit.indexOf(`BindPaths=${root}/exchange`), "before the bound folder");
   }
   assert.doesNotMatch(hourlyServiceUnit({ hostName: "box", root: "/srv/x" }, "192.168.122.0/24"), /TemporaryFileSystem=/, "without the setting, as before");
+});
+
+test("LOGS-D6: a copy on demand starts the hourly service; while a pass runs, a second one after it (the running one may have copied the project before now)", () => {
+  const start = ["sudo", "systemctl", "start", "nbs-hourly.service"];
+  for (const state of ["inactive", "failed", "active", "unknown"]) assert.deepEqual(hourlyNowCommands(state), [start], state);
+  assert.deepEqual(hourlyNowCommands("activating"), [start, start]);
+  assert.deepEqual(hourlyNowCommands(""), [start, start], "systemctl gave no answer: a pass may be running");
+  assert.deepEqual(hourlyNowCommands("activating\n"), [start, start], "systemctl's output, its newline kept");
+});
+
+test("LOGS-D6 (review S3): without a terminal, sudo never waits for a password", () => {
+  assert.deepEqual(hourlyNowCommands("inactive", { interactive: false }), [["sudo", "-n", "systemctl", "start", "nbs-hourly.service"]]);
+  assert.equal(hourlyNowCommands("activating", { interactive: false }).length, 2);
+});
+
+test("LOGS-D6 (review B1, M3): the pass isn't started for a project the installed engine doesn't declare, nor with the timer held", () => {
+  assert.equal(hourlyNowRefusal("shop", { projects: ["shop"], timerState: "enabled\n" }), null);
+  assert.match(hourlyNowRefusal("shop", { projects: ["blog"], timerState: "enabled" }), /shop isn't declared.*nbs factory update/);
+  assert.match(hourlyNowRefusal("shop", { projects: null, timerState: "enabled" }), /can't be read.*nbs factory update/);
+  assert.match(hourlyNowRefusal("shop", { projects: ["shop"], timerState: "disabled\n" }), /timer is held/);
+});
+
+test("LOGS-D6 (review S1, S2): an on-demand pass's failure names the cause, or where the pass's lines are", () => {
+  const words = ["sudo", "systemctl", "start", "nbs-hourly.service"];
+  assert.match(hourlyNowFailure(words, 5, "2026-12-09 14:00:00 UTC"), /isn't installed.*nbs factory update/);
+  const other = hourlyNowFailure(words, 1, "2026-12-09 14:00:00 UTC");
+  assert.match(other, /ended with 1/);
+  assert.match(other, /journalctl -u nbs-hourly\.service --since "2026-12-09 14:00:00 UTC"/);
+  assert.match(hourlyNowFailure(words, null, "x"), /didn't run/);
 });

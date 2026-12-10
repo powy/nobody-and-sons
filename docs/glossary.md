@@ -31,6 +31,8 @@ One concept, one name, everywhere: in code, specs, tests, UI and conversations (
 | Slice | One PR: its commits plus one merge commit on `main` | `slice` | "commit", "step" |
 | Pre-PR report | The report written for a finished slice, for the user's review (in the archive, not the repo) | `prePrReport` | "report" alone (the kit's report is committed in `docs/reports/`) |
 | Archive | Raw logs, pre-PR reports and director state pulled from the VMs into a private Git repo; raw logs are never deleted or rewritten | `archive` | "backup" |
+| Staging folder | One hourly pass's `incoming/<stamp>/` in a project's archive: where rsync writes before the pass decides what each file becomes in the archive (LOGS-R4) | `stagingDir` | "temp folder", "buffer" |
+| Promotion | Moving a staged entry into the archive: new, identical (only its time set), grown (replaces the archive copy once checked), or rewritten (the archive copy to `history/<stamp>/` first) (LOGS-R5) | `promoteAll`, `promoteStaged` | "sync", "merge" |
 | Review queue | `index/to-review.md`: the finished slices waiting for the user, in order | `reviewQueue` | "backlog", "roadmap" |
 | Review | A session the user starts whenever they choose, with no fixed time, to triage proposals, order the roadmap and review slices, from the report `nbs review prepare` writes (`docs/design.md`, ADR-0016). Code and files written before the rename keep the old word: `nbs meeting` (still accepted), `meeting-*.mjs`, `nbs-meeting.timer`, the `meetings/` folder | `review` | "meeting" (a fixed time that no longer exists), "standup" |
 | Hourly service | The host's systemd service that pulls from the VMs and pushes backups (steps: `docs/design.md`) | `hourlyService` | "cron", "sync" alone |

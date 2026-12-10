@@ -242,7 +242,7 @@ const ED25519_KEY = /^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( [A-Za-z0-9@._:-]+)?$/;
 // The root folder is written into the forced command: no quote, no space.
 const SAFE_ROOT = /^\/[A-Za-z0-9/._-]+$/;
 
-/** WS-R7: what the forced command names: the mailbox's exact path with workspaces.root, the factory's root otherwise. */
+/** WS-R7: what the forced command names: the mailbox's exact path with the split layout, the factory's root otherwise. */
 export const gateTarget = (config, project) => (usesWorkspaces(config) ? workspacePaths(config, project).mailbox : config.root);
 
 /** HOST-D6, VM-R4: a VM's key line, restricted to the gate for its project (root: the mailbox's path, WS-R7). */
