@@ -21,10 +21,13 @@ export const reportRequest = (path: string, projects: ReadonlyArray<{ name: stri
   return { project, name };
 };
 
-/** PRV-R7: the prepare reports (not push ones) written since a run started, by project then name. */
+/**
+ * PRV-R7, PRV-D7: the prepare reports (not push ones) written since a run started, by project then name. From the
+ * start of its second: a filesystem keeping whole seconds would otherwise lose a report of a quick run.
+ */
 export const reportsSince = (entries: ReadonlyArray<ReportEntry>, sinceMs: number): ReportRef[] =>
   entries
-    .filter(({ name, mtimeMs }) => mtimeMs >= sinceMs && REPORT_NAME.test(name) && !PUSH_REPORT.test(name))
+    .filter(({ name, mtimeMs }) => mtimeMs >= Math.floor(sinceMs / 1000) * 1000 && REPORT_NAME.test(name) && !PUSH_REPORT.test(name))
     .map(({ project, name }) => ({ project, name }))
     .sort((a, b) => a.project.localeCompare(b.project) || a.name.localeCompare(b.name));
 

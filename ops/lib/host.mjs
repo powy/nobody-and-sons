@@ -75,9 +75,10 @@ export const readPlainFile = (path, max) => {
     const stat = fstatSync(descriptor);
     if (!stat.isFile()) return null;
     if (stat.size > max) return undefined;
-    const buffer = Buffer.alloc(max + 1);
+    // Sized from the file (a file that grows past max while read is still caught): no max-sized buffer per read.
+    const buffer = Buffer.alloc(Math.min(stat.size, max) + 1);
     let length = 0;
-    for (let read = 1; read > 0 && length <= max; length += read) read = readSync(descriptor, buffer, length, max + 1 - length, null);
+    for (let read = 1; read > 0 && length < buffer.length; length += read) read = readSync(descriptor, buffer, length, buffer.length - length, null);
     return length > max ? undefined : buffer.toString("utf8", 0, length);
   } catch (error) {
     if (["ENOENT", "ENOTDIR", "ELOOP"].includes(error.code)) return null;

@@ -202,7 +202,7 @@ export const runOutcome = ({ status, signal, timedOut, error }) => {
  * @param {{status: number|null, signal?: string|null, timedOut?: boolean, error?: string, fileError?: string, pageSkipped?: boolean}} result
  * @param {string} script the command that ran: nbs, or prune (PRN-D15)
  */
-export const runPageEnd = (result, offer = { kind: "none" }, script = "nbs") => {
+export const runPageEnd = (result, offer = { kind: "none" }, script = "nbs", extraHtml = "") => {
   const notes = [
     ...(result.pageSkipped ? ["Part of the output was not shown here (the browser was reading slowly): the run file has all of it."] : []),
     ...(result.fileError ? [`The output was not kept in a run file: ${result.fileError}.`] : []),
@@ -212,6 +212,8 @@ export const runPageEnd = (result, offer = { kind: "none" }, script = "nbs") => 
     `<p><strong>${escapeHtml(script)} ${escapeHtml(runOutcome(result))}.</strong> ${result.status === 0 ? "" : "Read the reason above. "}<a href="/">Back to the projects</a></p>`,
     ...notes.map((note) => `<p class="problem">${escapeHtml(note)}</p>`),
     ...offerHtml(offer),
+    // PRV-R7: the links to the reports a real prepare wrote, already made safe (ui-reports.ts).
+    ...(extraHtml ? [extraHtml] : []),
     "</body></html>",
   ].join("\n");
 };

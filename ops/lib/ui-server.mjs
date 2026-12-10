@@ -356,7 +356,7 @@ const run = async (server, action, response) => {
     // PRV-R7: after a real review prepare, the reports it wrote, whatever its exit status (one project may fail alone).
     // Exit 75: refused, another prepare runs (PRV-D6); what it writes meanwhile is not this run's.
     const links = isRealPrepare(action) && result.status !== PREPARE_BUSY ? reportLinksHtml(reportsSince(reportEntries(server), started.getTime())) : "";
-    if (!response.destroyed) response.end(runPageEnd({ ...result, ...(fileError ? { fileError } : {}), pageSkipped: page.skipped() }, offer, action.script ?? "nbs").replace("</body></html>", `${links}</body></html>`));
+    if (!response.destroyed) response.end(runPageEnd({ ...result, ...(fileError ? { fileError } : {}), pageSkipped: page.skipped() }, offer, action.script ?? "nbs", links));
   } finally {
     releaseRun(server);
     server.afterRun?.();
@@ -406,7 +406,9 @@ const REPORT_MAX_BYTES = 4 * 1024 * 1024;
 const showReport = (server, path, response) => {
   const wanted = reportRequest(path, server.config.projects);
   const text = wanted ? readPlainFile(join(server.reports, wanted.project, wanted.name), REPORT_MAX_BYTES) : null;
-  if (typeof text !== "string") return send(response, 404, refusalPage(404));
+  if (text === null) return send(response, 404, refusalPage(404));
+  // Review of PRV-S3: a report that exists but can't be read (permissions, over the limit) is said, never "not found".
+  if (text === undefined) return send(response, 500, refusalPage(500, `this report can't be read (no permission, or over ${REPORT_MAX_BYTES / 1024 / 1024} MiB)`));
   response.writeHead(200, { ...SECURITY_HEADERS, "Content-Type": "text/plain; charset=utf-8" });
   return response.end(text);
 };
