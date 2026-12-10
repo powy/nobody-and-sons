@@ -87,28 +87,33 @@ Loop: a service relaunches the director headless every few minutes; each turn st
 
 ## Archive and backup
 
-One workspace per project, next to the running factory ([ADR-0010](adr/0010-per-project-workspaces.md)):
+One factory root per host, split by owner ([ADR-0023](adr/0023-one-root-split-by-owner.md), [LAY](specs/LAY-layout.md); it replaces ADR-0010's target layout, keeping its workspaces):
 
 ```
-<parent>/                                  per host (an SSD, ext4 or XFS)
-  nobody-and-sons-instance/                the factory running on this machine (the user's)
+<root>/                                    paths.root, the user's, per host (an SSD, ext4 or XFS)
+  projects/                                the user's
+    <project>-ws/                          one workspace per project (nobody-and-sons-ws/ for the factory itself)
+      <project>/                           the user's checkout
+      worktrees/                           local work by the user or an agent the user runs
+  nbs-instance/                            the factory running on this machine (the user's)
     sources/                               the engine as root runs it: main only
     data/                                  private instance repo: host settings, archive of readable files
-    images/                                the instance's libvirt pool (nbs): base images and every VM's disk, seed and keys
-  nobody-and-sons-ws/                      developing the factory: a workspace like the others
-  <project>-ws/                            the user's
-    <project>/                             the user's checkout
-    worktrees/                             local work by the user or an agent the user runs
-    development-buffer.git/                the mailbox: bare repo the VMs push to (factory; no remotes)
-    development-logs/                      pulled from the VM (factory): pre-PR reports, director state, raw logs
+    state/                                 the user's run logs: ui-runs/, provision-vm/, prune/, meetings/
+  exchange/                                factory's: everything passing between the VMs and the user
+    state/                                 hourly.lock, index/to-review.md
+    <project>/
+      mailbox.git/                         the bare repo the VMs push to (no remotes)
+      logs/                                pulled from the VM: pre-PR reports, director state, raw logs
+      from-vm/, to-vm/                     the bundles' drops (factory's, the user's)
+  vms/                                     the libvirt pool nbs: base images and every VM's disk, seed and keys
 ```
 
-- The factory's own state (the hourly lock, `index/to-review.md`) lives in `/var/lib/factory/state/` (`factory`, 750; the user reads it through group `factory`), outside every workspace and never the top of `factory`'s home ([ADR-0014](adr/0014-factory-state-folder.md)). One libvirt pool for the instance, `nbs` by default, or a pool the host names (WS-D13).
+- `factory` writes only in `exchange/` (the hourly service may write nothing else); root's files and the user's stay out of its reach (INST-R5). A pool the host file names replaces `vms/` (WS-D13). A host on the old layout (`/srv/nbs`) moves once with `ops/migrate-layout.mjs` ([runbook](runbooks/move-layout.md)).
 - What gets merged lives in Git (code, specs, ADRs, kit reports when they add something). The pre-PR report and raw logs live in the archive.
 - Hourly service on the host (`factory` account): rsync from the VMs without deletion, ccusage, index. Lock file; an unreachable VM is skipped. The backup push `--all --tags` to `<project>-nbs-backup` (never `--mirror`) runs with `nbs review push` (formerly `nbs meeting push`, which still works), under the user's account, from a bundle of the mailbox that `factory` writes on demand ([ADR-0015](adr/0015-factory-holds-no-github-credential.md), proposed).
 - The installation's own data lives in one private **instance repo** (`data/`, `nobody-and-sons-data` on GitHub), written only by the user ([ADR-0006](adr/0006-instance-repo.md)): the host settings and the readable archive (director state, reports, `to-review.md`). A job running as the user copies them in and pushes; `factory` has no access to it.
 - How a log reaches the archive ([LOGS](specs/LOGS-log-retrieval.md), [ADR-0020](adr/0020-append-only-log-archive.md)): the hourly pass is the only copy, started by its timer or on demand (`nbs stop`, `nbs project remove`). rsync writes into a staging folder of the pass (`incoming/<stamp>/`, the archive's copy as its basis, so an unchanged file isn't sent again), then the pass promotes each staged file under the archive's lock (`incoming.lock`): a new file moves in; a file that only grew replaces the archive's copy once checked to start with all its bytes (LOGS-D5); only a rewritten file (shorter, other bytes, another type) moves its archive copy to `history/<stamp>/`. So `history/` holds rewrites only, no longer a copy of every file that grew; what it held before stays as it is. A file that can't be promoted stays staged, named, until a later pass.
-- Raw logs go to an encrypted file backup toward online storage, mirroring the workspaces, never into Git; storage chosen with step 6 (ADR-0010). Backups exclude the VM disks; the base image stays shared.
+- Raw logs go to an encrypted file backup toward online storage, mirroring the factory root, never into Git; storage chosen with step 6 (ADR-0010). Backups leave out `vms/` (the VM disks and the shared base images) and a move's leftovers (the old root, `.nbs-move/`).
 - Deferred: long-term backup.
 
 ## How the user runs the factory (proposed, [ADR-0011](adr/0011-user-commands-and-review-interface.md))

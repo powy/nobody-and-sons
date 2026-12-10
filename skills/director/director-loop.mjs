@@ -16,10 +16,12 @@ import { isSameProcess, parseProcStat, sessionRunning } from "./lib/process.mjs"
 import { ALLOWED_STATUSES, lastRateLimitStatus } from "./lib/quota.mjs";
 import { parseRoadmap } from "./lib/roadmap.mjs";
 import { countUnreviewed, fillDecision, mergeFill, roadmapDone } from "./lib/fill.mjs";
-import { reviewCopyPath, reviewDocumentOf, reviewDocumentProblems } from "./lib/review.mjs";
+import { reviewCopyPath, reviewDocumentOf, reviewDocumentProblems, withStackLine } from "./lib/review.mjs";
 import { checksRecord, checksRecordPath, checksRecordText } from "./lib/checks-record.mjs";
 import { claudeFlags, parseSettings } from "./lib/settings.mjs";
-import { checkFailure, endAttempt, judgeAttempt, nextItem, startAttempt } from "./lib/tasks.mjs";
+import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/tasks.mjs";
+import { nextTurn, stackLine } from "./lib/turns.mjs";
+import { parseNameStatus, specStatus, specWaits } from "./lib/stack.mjs";
 
 const USAGE = "usage: director-loop [--dry-run] [--once] [project]";
 const GATE = join(dirname(fileURLToPath(import.meta.url)), "director-gate.mjs");
@@ -71,18 +73,18 @@ const writeWhole = (folder, path, data) => {
 
 /**
  * REV-R2, R3: after a push, what the host reads in the director's folder: the branch's review document copied to
- * reviews/<id>.md, and the checks record of the pushed tip. Returns the task's new fields: tip, base (main: the loop
- * doesn't stack, REV-S3), and recordError when they couldn't be written. The push is done by then: a failure here
+ * reviews/<id>.md, and the checks record of the pushed tip. Returns the task's new fields: tip, base (the branch its
+ * attempt started on, REV-S3; main for a task started before), and recordError when they couldn't be written. The push is done by then: a failure here
  * never undoes it nor fails the task (review: a throw would restart the loop and run the check again, every minute).
  */
 const recordPush = (paths, task, settings, checkout, tip) => {
   try {
     writeRecords(paths, task, settings, checkout, tip);
-    return { tip, base: "main", recordError: undefined };
+    return { tip, base: task.base ?? "main", recordError: undefined };
   } catch (error) {
     const recordError = `the review copy or the checks record not written: ${String(error.message ?? error).split("\n")[0]}`;
     console.log(`${task.id}: pushed, but ${recordError}: the host won't prepare its review until a later push writes them`);
-    return { tip, base: "main", recordError };
+    return { tip, base: task.base ?? "main", recordError };
   }
 };
 
@@ -94,7 +96,7 @@ const writeRecords = (paths, task, settings, checkout, tip) => {
   // Its bytes as the branch holds them (git() trims what it reads).
   const shown = spawnSync("git", ["show", `${tip}:${document}`], { cwd: checkout, env: GIT_ENV, timeout: FETCH_TIMEOUT_MS, maxBuffer: 16 * 1024 ** 2 });
   if (shown.status !== 0) throw new Error(`git show ${tip}:${document} in ${checkout}: ${String(shown.stderr).trim()}`);
-  writeWhole(paths.folder, copy, shown.stdout);
+  writeWhole(paths.folder, copy, task.stack ? withStackLine(shown.stdout.toString("utf8"), stackLine(task.stack, task.base ?? "main")) : shown.stdout);
   const record = join(paths.folder, checksRecordPath(task.branch));
   mkdirSync(dirname(record), { recursive: true });
   const log = join(paths.sessions, `${task.attempts.at(-1).session}.check.log`);
@@ -210,6 +212,27 @@ const mergedTasks = (checkout, tasks, dryRun) => {
       .map((task) => task.id),
   );
 };
+
+/**
+ * REV-R6: the done, unmerged tasks whose branch is a spec waiting for approval (it adds a spec, or changes one at draft
+ * on the mailbox's main): never a base. A branch git can't read counts as waiting (the cautious side).
+ */
+const specsWaiting = (checkout, tasks, merged) =>
+  new Set(
+    Object.values(tasks)
+      .filter((task) => task.state === "done" && !merged.has(task.id))
+      .filter((task) => {
+        const changed = git(checkout, "diff", "--name-status", "-M", `origin/main...origin/${task.branch}`, "--", "docs/specs/");
+        if (changed.status !== 0) return true;
+        const changes = parseNameStatus(changed.out);
+        const statusOnMain = (path) => {
+          const shown = git(checkout, "show", `origin/main:${path}`);
+          return shown.status === 0 ? specStatus(shown.out) : undefined;
+        };
+        return specWaits(changes, statusOnMain);
+      })
+      .map((task) => task.id),
+  );
 
 /**
  * DIR-R11, CMD-R12: SIGINT to the session's process group, SIGTERM after the grace time, SIGKILL 10 s later. Only the
@@ -328,10 +351,11 @@ const askGate = (project, dryRun) => {
   return { go: gate.status === 0, report };
 };
 
-const prompt = (project, item, task, outcomePath, conflict) =>
+const prompt = (project, item, task, outcomePath, conflict, place) =>
   [
     `You are a task session of the director of ${project}, working unattended. Follow ${TASK_RULES} (a task session's rules: they say which parts of the director's rules in ${SKILL} apply to you) and the project's AGENTS.md.`,
     `Your task, one roadmap item: ${item.id}: ${item.title}. Work on the branch ${item.branch} (already checked out); commit your work there.`,
+    place ? `Your branch's place in its stack (REV-D5): ${place}. Put this line in your review document, after its title (the copy the host reads gets the loop's own, in its place).` : "",
     conflict ? `The mailbox's main conflicts with ${item.branch} (${listed(conflict)}): before anything else, merge origin/main into it and resolve the conflicts in a merge commit, never a rebase.` : "",
     task?.attempts.length ? `Earlier attempts of this task: ${task.attempts.map((attempt, index) => `attempt ${index + 1}: ${attempt.result}${attempt.reason ? ` (${attempt.reason})` : ""}`).join("; ")}.` : "",
     `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what you did>"} when the task is done and its checks pass, or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question, with your recommended answer>"} when it needs the user.`,
@@ -362,15 +386,15 @@ const mergeMain = (checkout, branch) => {
   return { problem: `can't merge main into ${branch}: ${why}` };
 };
 
-/** DIR-R3: switches the checkout to the task's branch (new: from the mailbox's main); null, or why it can't. */
-const switchBranch = (checkout, branch) => {
+/** DIR-R3, REV-R5: switches the checkout to the task's branch (new: from its base in the mailbox); null, or why it can't. */
+const switchBranch = (checkout, branch, base) => {
   // S6 (review): records of worktrees whose folder is gone would hold their branch.
   git(checkout, "worktree", "prune");
   if (git(checkout, "status", "--porcelain").out) return `uncommitted changes in ${checkout}: nothing starts until they are committed or put away`;
   const fetch = git(checkout, "fetch", "-q", "origin");
   if (fetch.status !== 0) return `can't fetch the mailbox: ${fetch.err || "timed out"}`;
   const exists = (ref) => git(checkout, "rev-parse", "-q", "--verify", ref).status === 0;
-  const args = exists(`refs/heads/${branch}`) ? [branch] : exists(`refs/remotes/origin/${branch}`) ? ["-c", branch, "--track", `origin/${branch}`] : ["-c", branch, "--no-track", "origin/main"];
+  const args = exists(`refs/heads/${branch}`) ? [branch] : exists(`refs/remotes/origin/${branch}`) ? ["-c", branch, "--track", `origin/${branch}`] : ["-c", branch, "--no-track", `origin/${base}`];
   const result = git(checkout, "switch", "-q", ...args);
   return result.status === 0 ? null : `can't switch to ${branch}: ${result.err}`;
 };
@@ -385,7 +409,7 @@ const removeWorktree = (checkout, worktree) => {
  * DIR-R6, DIR-D21: a worktree of the checkout for the item, on its branch (local, else the mailbox's, else new from
  * the mailbox's main): { checkout } or { problem }. A worktree left there is removed first, when clean.
  */
-const prepareWorktree = (paths, item, running = []) => {
+const prepareWorktree = (paths, item, running, base) => {
   const checkout = paths.checkout;
   const path = join(paths.worktrees, item.id);
   const fetch = git(checkout, "fetch", "-q", "origin");
@@ -409,15 +433,16 @@ const prepareWorktree = (paths, item, running = []) => {
   mkdirSync(paths.worktrees, { recursive: true });
   const exists = (ref) => git(checkout, "rev-parse", "-q", "--verify", ref).status === 0;
   const branch = item.branch;
-  const args = exists(`refs/heads/${branch}`) ? [path, branch] : exists(`refs/remotes/origin/${branch}`) ? ["--track", "-b", branch, path, `origin/${branch}`] : ["--no-track", "-b", branch, path, "origin/main"];
+  const args = exists(`refs/heads/${branch}`) ? [path, branch] : exists(`refs/remotes/origin/${branch}`) ? ["--track", "-b", branch, path, `origin/${branch}`] : ["--no-track", "-b", branch, path, `origin/${base}`];
   const added = git(checkout, "worktree", "add", "-q", ...args);
   return added.status === 0 ? { checkout: path } : { problem: `can't make a worktree for ${branch}: ${added.err}` };
 };
 
 /** DIR-R3: one headless session for the item, detached, its output in the sessions folder. */
-const startSession = (paths, project, item, tasks, settings, running = []) => {
-  // S6: above one task at once, each in its own worktree; at one, in the checkout as before.
-  const place = settings.maxConcurrentTasks > 1 ? prepareWorktree(paths, item, running) : { problem: switchBranch(paths.checkout, item.branch), inCheckout: true };
+const startSession = (paths, project, item, tasks, settings, running, { base, stack }) => {
+  // S6: above one task at once, each in its own worktree; at one, in the checkout as before. REV-R5: a new branch
+  // starts from its base (the unmerged task it stacks on, else main).
+  const place = settings.maxConcurrentTasks > 1 ? prepareWorktree(paths, item, running, base) : { problem: switchBranch(paths.checkout, item.branch, base), inCheckout: true };
   if (place.problem) {
     console.log(`${item.id}: ${place.problem}`);
     return;
@@ -437,7 +462,7 @@ const startSession = (paths, project, item, tasks, settings, running = []) => {
   const outcomePath = join(paths.tasks, `${item.id}.outcome.json`);
   if (existsSync(outcomePath)) renameSync(outcomePath, `${outcomePath}.${stamp(now)}`);
   const output = openSync(join(paths.sessions, session), "a");
-  const child = spawn("claude", ["-p", prompt(project, item, tasks[item.id], outcomePath, main.conflict), "--output-format", "stream-json", "--verbose", ...claudeFlags(settings, "task")], {
+  const child = spawn("claude", ["-p", prompt(project, item, tasks[item.id], outcomePath, main.conflict, stack ? stackLine(stack, base) : undefined), "--output-format", "stream-json", "--verbose", ...claudeFlags(settings, "task")], {
     cwd: checkout,
     detached: true,
     stdio: ["ignore", output, output],
@@ -452,10 +477,13 @@ const startSession = (paths, project, item, tasks, settings, running = []) => {
   }
   // S2a runs by hand: a long-lived loop leaves each ended session a zombie until it exits (reaped by S2b's service).
   child.unref();
-  const task = startAttempt(tasks[item.id], item, { now, session, pid: child.pid, identity: identityOf(child.pid), checkout: place.inCheckout ? undefined : checkout });
+  // REV-R2, R5, REV-D11: this attempt's base and place, kept for its push (a base merged since an earlier attempt is
+  // main now, as the prompt said).
+  const started = startAttempt(tasks[item.id], item, { now, session, pid: child.pid, identity: identityOf(child.pid), checkout: place.inCheckout ? undefined : checkout });
+  const task = { ...started, base, stack };
   writeTask(paths.tasks, task);
   commitFolder(paths.folder, `director: start ${item.id} (attempt ${task.attempts.length})`);
-  console.log(`${item.id}: started attempt ${task.attempts.length} on ${item.branch}${place.inCheckout ? "" : ` in ${checkout}`} (session ${session})`);
+  console.log(`${item.id}: started attempt ${task.attempts.length} on ${item.branch}${base === "main" ? "" : ` (stacked on ${base})`}${place.inCheckout ? "" : ` in ${checkout}`} (session ${session})`);
 };
 
 // ---- DIR-S4: filling the roadmap ----
@@ -680,7 +708,9 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
 const nextStep = (paths, project, dryRun, roadmap, tasks, settings, running = []) => {
   // DIR-R6: the areas of the running tasks, from their items as the roadmap says now (an item gone: everything).
   const busy = running.map((task) => roadmap.items.find((item) => item.id === task.id)?.areas ?? []);
-  const next = nextItem(roadmap.items, readTasks(paths.tasks), mergedTasks(paths.checkout, tasks, dryRun), busy);
+  const taskStates = readTasks(paths.tasks);
+  const merged = mergedTasks(paths.checkout, tasks, dryRun);
+  const next = nextTurn(roadmap.items, taskStates, merged, { slicesPerTurn: settings.slicesPerTurn, busy, specWaiting: specsWaiting(paths.checkout, taskStates, merged) });
   if (next.kind === "stop") {
     console.log(`stop item next${next.reason ? `: ${next.reason}` : ""}: nothing starts until it is removed from the roadmap`);
     return "idle";
@@ -699,10 +729,10 @@ const nextStep = (paths, project, dryRun, roadmap, tasks, settings, running = []
     return "idle";
   }
   if (dryRun) {
-    console.log(`(dry run) would start ${next.item.id} on ${next.item.branch}`);
+    console.log(`(dry run) would start ${next.item.id} on ${next.item.branch}${next.base === "main" ? "" : ` stacked on ${next.base}`}`);
     return "idle";
   }
-  startSession(paths, project, next.item, readTasks(paths.tasks), settings, running);
+  startSession(paths, project, next.item, taskStates, settings, running, next);
   return "running";
 };
 

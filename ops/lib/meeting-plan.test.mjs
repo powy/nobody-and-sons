@@ -37,6 +37,41 @@ test("REV-R3: a pass recorded with kind none (no check command) is \"no checks r
   assert.doesNotMatch(text, /feat\/n.*claimed ready/);
 });
 
+test("REV-R4, R7: the report lists the branches waiting for review in their order, each with its document, review time, base and checks; then what waits for the user", () => {
+  const base = { project: "shop", now: "2026-12-09T11:00:00Z", copyAt: "2026-12-09T10:05:00Z", entries: [], progress: { blocked: [], toConfirm: [] }, usage: null };
+  const text = reportText({
+    ...base,
+    waiting: [
+      { branch: "feat/b", document: "reviews/b.md", reviewTime: "about 20 minutes", base: "main", checks: { name: "feat/b", state: "ready", record: { sha: A, kind: "npm test", at: "2026-12-09T09:00:00Z" } } },
+      { branch: "feat/c", document: "reviews/c.md", reviewTime: null, base: "feat/b", checks: { name: "feat/c", state: "noChecks", record: { sha: A, kind: "none" } } },
+    ],
+    settle: [
+      { kind: "blocked", text: "feat/pay: Which provider?", answerIn: "roadmap.md" },
+      { kind: "suggestion", text: "Dark mode", answerIn: "roadmap.md" },
+    ],
+  });
+  const waiting = text.indexOf("## Waiting for review (2)");
+  assert.ok(waiting >= 0, text);
+  const lines = text.slice(waiting).split("\n");
+  assert.match(lines[1], /^- 1\. feat\/b: .*reviews\/b\.md.*about 20 minutes.*base main.*claimed ready/);
+  assert.match(lines[2], /^- 2\. feat\/c: .*reviews\/c\.md.*review time not given.*base feat\/b.*no checks run/);
+  assert.match(text, /## To settle \(2\)\n- feat\/pay: Which provider\? \(answer in roadmap\.md\)\n- Dark mode \(answer in roadmap\.md\)/);
+  const many = reportText({ ...base, waiting: Array.from({ length: 25 }, (_, i) => ({ branch: `feat/x${i}`, document: `reviews/x${i}.md`, reviewTime: null, base: "main", checks: undefined })), settle: [] });
+  assert.match(many, /## Waiting for review \(25\)/);
+  assert.match(many, /\+5 more/);
+  assert.match(many, /feat\/x0: .*no checks record/);
+  assert.match(many, /## To settle \(0\)/);
+  const settle = reportText({ ...base, waiting: [], settle: Array.from({ length: 25 }, (_, i) => ({ kind: "suggestion", text: `idea ${i}`, answerIn: "roadmap.md" })) });
+  assert.match(settle, /## To settle \(25\)/);
+  assert.match(settle, /idea 19/);
+  assert.doesNotMatch(settle, /idea 20/);
+  assert.match(settle, /\+5 more.*suggestions\.md/);
+  // REV-R8: the VM's text in the waiting list made harmless.
+  const hostile = reportText({ ...base, waiting: [{ branch: "feat/<i>x</i>", document: "reviews/x.md", reviewTime: "[click](http://evil.example)\n<img src=x>", base: "main", checks: undefined }], settle: [] });
+  assert.doesNotMatch(hostile, /<i>|<img|\]\(http/);
+  assert.match(hostile, /evil\.example/);
+});
+
 test("PRM-R7: the director's Blocked and To confirm items are taken from progress.md", () => {
   const text = "# Progress\n## Done\n- x\n## To confirm\n- choice one\n- choice two\n## Blocked\n- need a key\n## Other\n- y\n";
   assert.deepEqual(progressItems(text), { toConfirm: ["choice one", "choice two"], blocked: ["need a key"] });
@@ -61,7 +96,7 @@ test("PRM-R7: the report: claimed ready, unverified; why others aren't; the push
   assert.match(text, /feat\/b.*failed/);
   assert.match(text, /feat\/c.*older tip/);
   assert.match(text, /feat\/e.*no checks record/);
-  assert.match(text, /nbs meeting push shop/);
+  assert.match(text, /nbs review push shop/);
   assert.match(text, /backup/);
   assert.match(text, /need a key/);
   assert.match(text, /copy.*10:05/);

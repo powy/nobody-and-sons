@@ -123,3 +123,46 @@ test("CMD-R6: an undeclared GitHub address stops before any step, printing the J
   assert.match(output, /"github":\s*"nbs--placeholder\/brand-new"/);
   assert.doesNotMatch(output, /^\+ /m);
 });
+
+// REV-S5: nbs meeting is now nbs review; the old name runs the same, after one line saying so (on stderr, first).
+test("REV-S5: nbs meeting runs as nbs review, after one line naming the new command", () => {
+  const old = nbs("meeting", "prepare", "no-such-project", "--dry-run");
+  const now = nbs("review", "prepare", "no-such-project", "--dry-run");
+  assert.equal(old.status, now.status);
+  assert.equal(old.stdout, now.stdout);
+  const [first, ...rest] = old.stderr.split("\n");
+  assert.match(first, /nbs meeting is now nbs review/);
+  assert.equal(rest.join("\n"), now.stderr);
+  assert.doesNotMatch(now.stderr, /nbs meeting/);
+});
+
+// REV-S5 (gate): the heading each run prints names nbs review, by either name (stdout only: meeting-io's own
+// "nbs meeting needs workspaces.root" on stderr is left for after REV-S2). `sample` is the host copy's project.
+test("REV-S5: nbs review prepare <project> prints its heading as nbs review, and the old name prints the same", () => {
+  const now = nbs("review", "prepare", "sample", "--dry-run");
+  const old = nbs("meeting", "prepare", "sample", "--dry-run");
+  assert.match(now.stdout, /^nbs review prepare sample/m);
+  assert.doesNotMatch(now.stdout, /nbs meeting/);
+  assert.equal(old.stdout, now.stdout);
+  assert.equal(old.status, now.status);
+});
+
+test("REV-S5: nbs review prepare --new prints its heading as nbs review, and the old name prints the same", () => {
+  const now = nbs("review", "prepare", "--new", "--dry-run");
+  const old = nbs("meeting", "prepare", "--new", "--dry-run");
+  assert.match(now.stdout, /^nbs review prepare --new/m);
+  assert.doesNotMatch(now.stdout, /nbs meeting/);
+  assert.equal(old.stdout, now.stdout);
+  assert.equal(old.status, now.status);
+});
+
+// Review of REV-S5: a command line refused under the old name prints the note first, then the error and the usage.
+test("REV-S5: nbs meeting with a wrong argument says the new name first, then refuses as nbs review does", () => {
+  const old = nbs("meeting", "shop");
+  const now = nbs("review", "shop");
+  assert.equal(old.status, 2);
+  assert.equal(old.status, now.status);
+  const [first, ...rest] = old.stderr.split("\n");
+  assert.match(first, /nbs meeting is now nbs review/);
+  assert.equal(rest.join("\n"), now.stderr);
+});

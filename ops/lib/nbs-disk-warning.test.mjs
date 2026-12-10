@@ -17,6 +17,13 @@ test("HRLY-D12: nbs start <project> and nbs meeting prepare <project>, by hand, 
   assert.equal(warns("meeting", "prepare", "shop", "--new"), true, "a project named: a hand run");
 });
 
+test("HRLY-D12 with REV-S5: nbs review prepare <project> warns, the timer's review prepare --new doesn't", () => {
+  assert.equal(warns("review", "prepare", "shop"), true);
+  assert.equal(warns("review", "prepare", "shop", "--new"), true, "a project named: a hand run");
+  assert.equal(warns("review", "prepare", "--new"), false, "the timer's run");
+  assert.equal(warns("review", "push", "shop"), false);
+});
+
 test("HRLY-D12: the timer's run (prepare --new, no project) and every other command don't", () => {
   assert.equal(warns("meeting", "prepare", "--new"), false, "the timer's run");
   assert.equal(warns("meeting", "prepare", "--new", "--dry-run"), false);

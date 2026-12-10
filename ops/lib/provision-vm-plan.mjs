@@ -539,10 +539,15 @@ const planCheckout = (config, project, facts) => {
   const dir = vmRepoDir(project.name);
   const url = originUrl(config, project.name);
   const problem = (text) => ({ problem: text, actions: [], notes: [] });
-  // WS-R10, WS-D5: the one origin changed: exactly this project's old-layout URL, once the host has moved.
-  const movedOrigin = usesWorkspaces(config) && probe.repo && probe.origin === cloneUrl(config.root, project.name);
+  // WS-R10, WS-D5: the one origin changed: exactly this project's old-layout URL, once the host has moved; LAY-R8: the
+  // old root is the move's record's (facts.movedFrom), or paths.root's for a host moved under one root.
+  // Review of LAY-S5a (m3): facts.movedFrom is "unreadable" when the record can't be read: named in the stop.
+  const recordedRoot = facts.movedFrom && facts.movedFrom !== "unreadable" ? facts.movedFrom : null;
+  const oldRoots = [config.root, ...(recordedRoot ? [recordedRoot] : [])];
+  const movedOrigin = usesWorkspaces(config) && probe.repo && oldRoots.some((root) => probe.origin === cloneUrl(root, project.name));
   if (probe.repo && probe.origin !== url && !movedOrigin) {
-    return problem(`${dir} already exists in ${name} with origin ${probe.origin || "(none)"}, not ${url}: move it away by hand (it may hold work)`);
+    const unreadable = facts.movedFrom === "unreadable" ? "; the move's record moved-from.json can't be read (it names the old root whose origin is set to the mailbox): fix it, then run again" : "";
+    return problem(`${dir} already exists in ${name} with origin ${probe.origin || "(none)"}, not ${url}: move it away by hand (it may hold work)${unreadable}`);
   }
   const needClone = !probe.repo;
   const hostKey = facts.hostKey ? hostKeyOf(facts.hostKey) : null;

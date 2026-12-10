@@ -16,9 +16,10 @@ export const USAGE = [
   "  ui [--port <n>]                          the interface on http://127.8.7.38:<n> (default 8738): every project's state",
   "  pr <project> <branch>...                 branches of the mailbox to GitHub, then their PRs, after one approval (needs the split layout)",
   "  pr <project> --sync                      GitHub's main into the checkout, then into the mailbox (after a merge)",
-  "  meeting prepare <project>                the meeting report, from the last hourly copy (pushes nothing)",
-  "  meeting prepare [<project>] --new        the same, for every project (or one), only when a checks record arrived (the hourly timer's run)",
-  "  meeting push <project>                   the backup push and draft PRs on the backup repo for ready branches",
+  "  review prepare <project>                 the review report, from the last hourly copy (pushes nothing)",
+  "  review prepare [<project>] --new         the same, for every project (or one), only when a checks record arrived (the hourly timer's run)",
+  "  review push <project>                    the backup push and draft PRs on the backup repo for ready branches",
+  "  meeting ...                              the old name of review: still works, says so",
   "",
   "Each command runs the scripts in ops/ in order, printing each one; run it again after fixing a stop.",
   "Steps that need root run through sudo. --dry-run runs every step's own --dry-run, as you, and changes nothing.",
@@ -36,11 +37,20 @@ const COMMANDS = {
   // UI-R1: the interface; it changes nothing by itself (its actions have their own dry run, UI-Q6).
   ui: { port: true, noDryRun: true },
   // PRM-R1: a branch of the mailbox to GitHub, then its PR.
-  // PRM-R6: the meeting, by hand: prepare (the report) and push (the user's pushes to the backup repo).
+  // PRM-R6: the review, by hand: prepare (the report) and push (the user's pushes to the backup repo).
   // PRM-D19: --new, the timer's run: every project (or the one named), a report only when a checks record arrived.
-  meeting: { actions: ["prepare", "push"], target: "a project name", onlyNew: "prepare" },
+  // REV-S5: once nbs meeting (OLD_NAMES).
+  review: { actions: ["prepare", "push"], target: "a project name", onlyNew: "prepare" },
   pr: { target: "a project name", branch: "a branch (<type>/<slug>)", branches: true, sync: true },
 };
+
+// REV-S5: the old names that still work, each as the command it became. A host's installed meeting timer still runs
+// nbs meeting prepare --new; the old name says so in one line (oldNameNote) and runs the same.
+const OLD_NAMES = { meeting: "review" };
+
+/** REV-S5: the one line the old name prints before its run, or null for every other command line. */
+export const oldNameNote = (commandLine) =>
+  commandLine?.oldName ? `nbs ${commandLine.oldName} is now nbs ${OLD_NAMES[commandLine.oldName]}: it runs the same` : null;
 
 // UI-R1: the port of nbs ui, the default when absent; undefined when not a port number.
 const parsePort = (text) => {
@@ -67,39 +77,44 @@ export const parseCommandLine = (args) => {
   }
   const { values, positionals } = parsed;
   if (values.help) return { ok: true, help: true };
-  const [command, ...afterCommand] = positionals;
-  if (!command) return { ok: false, error: "a command is expected" };
+  const [typed, ...afterCommand] = positionals;
+  if (!typed) return { ok: false, error: "a command is expected" };
+  const oldName = Object.hasOwn(OLD_NAMES, typed) ? typed : undefined;
+  const command = oldName ? OLD_NAMES[typed] : typed;
+  // REV-S5 review: a refusal under the old name keeps it, so the note comes first there too.
+  const refuse = (error) => (oldName ? { ok: false, error, oldName } : { ok: false, error });
   const spec = Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : null;
-  if (!spec) return { ok: false, error: `unknown command: ${command}` };
+  if (!spec) return refuse(`unknown command: ${command}`);
   const [action, ...rest] = spec.actions ? afterCommand : [undefined, ...afterCommand];
-  if (spec.actions && !spec.actions.includes(action)) return { ok: false, error: `nbs ${command} expects ${spec.actions.join(" or ")}` };
+  if (spec.actions && !spec.actions.includes(action)) return refuse(`nbs ${command} expects ${spec.actions.join(" or ")}`);
   const [target, ...afterTarget] = spec.target ? rest : [undefined, ...rest];
   const syncing = Boolean(values.sync);
-  if (syncing && !spec.sync) return { ok: false, error: `--sync is only for nbs pr` };
+  if (syncing && !spec.sync) return refuse(`--sync is only for nbs pr`);
   // PRM-D15: nbs pr takes one branch or a batch of them.
   const [branch, ...afterBranch] = spec.branch && !syncing ? afterTarget : [undefined, ...afterTarget];
   const extra = spec.branches && !syncing ? [] : afterBranch;
   const named = [command, action].filter(Boolean).join(" ");
   const onlyNew = Boolean(values.new);
-  if (onlyNew && (!spec.onlyNew || spec.onlyNew !== action)) return { ok: false, error: "--new is only for nbs meeting prepare" };
-  if (spec.target && !target && !onlyNew) return { ok: false, error: `nbs ${named} expects ${spec.target}` };
-  if (syncing && extra.length) return { ok: false, error: `nbs pr <project> --sync takes no branch (--sync brings main in)` };
-  if (spec.branch && !syncing && !branch) return { ok: false, error: `nbs ${named} expects ${spec.branch} after the project` };
-  if (extra.length) return { ok: false, error: `unexpected argument: ${extra[0]}` };
-  if (values.port !== undefined && !spec.port) return { ok: false, error: `nbs ${named} has no --port` };
-  if (values["dry-run"] && spec.noDryRun) return { ok: false, error: `nbs ${named} has no --dry-run: it changes nothing by itself` };
+  if (onlyNew && (!spec.onlyNew || spec.onlyNew !== action)) return refuse("--new is only for nbs review prepare");
+  if (spec.target && !target && !onlyNew) return refuse(`nbs ${named} expects ${spec.target}`);
+  if (syncing && extra.length) return refuse(`nbs pr <project> --sync takes no branch (--sync brings main in)`);
+  if (spec.branch && !syncing && !branch) return refuse(`nbs ${named} expects ${spec.branch} after the project`);
+  if (extra.length) return refuse(`unexpected argument: ${extra[0]}`);
+  if (values.port !== undefined && !spec.port) return refuse(`nbs ${named} has no --port`);
+  if (values["dry-run"] && spec.noDryRun) return refuse(`nbs ${named} has no --dry-run: it changes nothing by itself`);
   // CMD-R13: --at and --cancel, only for nbs director stop, never both; the time checked here first, then in the VM.
   const scheduling = values.at !== undefined || values.cancel;
   // A command without a schedule has spec.schedule undefined, like its action: both checks are needed.
-  if (scheduling && (!spec.schedule || spec.schedule !== action)) return { ok: false, error: `--at and --cancel are only for nbs director stop` };
-  if (values.at !== undefined && values.cancel) return { ok: false, error: "--at and --cancel can't go together" };
-  if (values.at !== undefined && !STOP_TIME.test(values.at)) return { ok: false, error: `--at expects a systemd calendar time (starting with a letter, a digit or *, then letters, digits, spaces and : - * , . / ~ + only, at most 64): ${JSON.stringify(values.at)}` };
+  if (scheduling && (!spec.schedule || spec.schedule !== action)) return refuse(`--at and --cancel are only for nbs director stop`);
+  if (values.at !== undefined && values.cancel) return refuse("--at and --cancel can't go together");
+  if (values.at !== undefined && !STOP_TIME.test(values.at)) return refuse(`--at expects a systemd calendar time (starting with a letter, a digit or *, then letters, digits, spaces and : - * , . / ~ + only, at most 64): ${JSON.stringify(values.at)}`);
   const port = spec.port ? parsePort(values.port) : null;
-  if (port === undefined) return { ok: false, error: "--port expects a number from 1 to 65535" };
+  if (port === undefined) return refuse("--port expects a number from 1 to 65535");
   return {
     ok: true,
     help: false,
     command,
+    ...(oldName ? { oldName } : {}),
     ...(action ? { action } : {}),
     ...(target ? { target } : {}),
     ...(branch ? { branch } : {}),
@@ -238,8 +253,9 @@ export const projectSteps = (project) => ["add-project", "create-vm", "authorize
 
 /**
  * HRLY-D12: whether a run prints the disk warnings: the runs the user starts by hand before work or a review
- * (`start <project>`, `meeting prepare <project>`); never the timer's `meeting prepare --new` with no project.
+ * (`start <project>`, `review prepare <project>`, also typed as `meeting`, REV-S5); never the timer's
+ * `prepare --new` with no project.
  * @param {{command: string, action?: string, target?: string}} commandLine a parsed command line (ok)
  */
 export const warnsAboutDisks = ({ command, action, target }) =>
-  command === "start" || (command === "meeting" && action === "prepare" && Boolean(target));
+  command === "start" || (command === "review" && action === "prepare" && Boolean(target));

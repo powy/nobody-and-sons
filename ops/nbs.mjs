@@ -15,7 +15,7 @@ import { lockPool } from "./lib/image-pool.mjs";
 import { planProjectRemove, recheckResult, runRemoveActions } from "./lib/project-remove-plan.mjs";
 import { applyRemoveAction, observeRemove } from "./lib/project-remove.mjs";
 import { hasMainRef } from "./lib/add-project-plan.mjs";
-import { USAGE, baseImageDecision, declaredProject, mainDecision, factorySteps, parseCommandLine, projectFor, projectSteps, rootRefusal, warnsAboutDisks } from "./lib/nbs-plan.mjs";
+import { USAGE, baseImageDecision, declaredProject, mainDecision, factorySteps, oldNameNote, parseCommandLine, projectFor, projectSteps, rootRefusal, warnsAboutDisks } from "./lib/nbs-plan.mjs";
 import { runSteps } from "./lib/nbs-run.mjs";
 import { shellLine, stepInvocation } from "./lib/nbs-steps.mjs";
 import { observeBaseImage, observeDomain, observeHost, probeVm, runInVm, shutDownVm, startVm, vmAccess, waitForSsh } from "./lib/nbs-vm.mjs";
@@ -352,6 +352,9 @@ const startWork = async (config, project, { dryRun, hostName }) => {
 
 const main = async () => {
   const commandLine = parseCommandLine(process.argv.slice(2));
+  // REV-S5: the old name says the new one first, before its run or its refusal.
+  const note = oldNameNote(commandLine);
+  if (note) console.error(note);
   if (!commandLine.ok || commandLine.help) {
     if (commandLine.ok) console.log(USAGE);
     else console.error(`${commandLine.error}\n${USAGE}`);
@@ -384,8 +387,8 @@ const main = async () => {
     return commandLine.sync ? syncWork(loaded.config, found.project.name, dryRun) : prWork(loaded.config, found.project.name, commandLine.branches, dryRun);
   }
   // PRM-D19: the timer's run, every declared project.
-  if (commandLine.command === "meeting" && commandLine.onlyNew && !commandLine.target) return meetingNewWork(loaded.config, dryRun);
-  if (commandLine.command === "meeting") {
+  if (commandLine.command === "review" && commandLine.onlyNew && !commandLine.target) return meetingNewWork(loaded.config, dryRun);
+  if (commandLine.command === "review") {
     const found = declaredProject(loaded.config, commandLine.target);
     if (!found.ok) {
       console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
@@ -516,8 +519,8 @@ const removeWork = (config, project, { dryRun, hostName }) => {
   return 0;
 };
 
-// PRM-R6, R7: the meeting by hand; its reports in the user's state folder (LAY-R6: the instance folder's state/ with the split
-// layout, else as before, PRM-Q5).
+// PRM-R6, R7: the review by hand (REV-S5: once nbs meeting); its reports in the user's state folder (LAY-R6: the instance
+// folder's state/ with the split layout, else as before, PRM-Q5).
 const meetingReportsDir = (config) => userStatePaths(config, process.env, homedir()).meetings;
 // LAY-R6: a real run writes its report there; the instance folder is install-host's (LAY-R4), never made here.
 const meetingStateRefusal = (config, dryRun) => {
@@ -531,7 +534,7 @@ const meetingWork = (config, project, action, dryRun, onlyNew = false) => {
   if (meetingStateRefusal(config, dryRun)) return 1;
   const reportsDir = meetingReportsDir(config);
   const now = meetingNow();
-  say(`nbs meeting ${action} ${project}${onlyNew ? " --new" : ""}${dryRun ? " (dry run: nothing is changed)" : ""}`);
+  say(`nbs review ${action} ${project}${onlyNew ? " --new" : ""}${dryRun ? " (dry run: nothing is changed)" : ""}`);
   if (action === "prepare") {
     const result = prepareMeeting(config, project, { dryRun, now, reportsDir, say, onlyNew });
     if (!result.ok) console.error(`Cannot continue: ${result.error}`);
@@ -547,13 +550,13 @@ const meetingWork = (config, project, action, dryRun, onlyNew = false) => {
   return result.ok ? 0 : 1;
 };
 
-// PRM-D19: nbs meeting prepare --new, the timer's run: each declared project in turn, one failing never stopping the
+// PRM-D19: nbs review prepare --new, the timer's run: each declared project in turn, one failing never stopping the
 // others; the exit code says whether any failed.
 const meetingNewWork = (config, dryRun) => {
   if (meetingStateRefusal(config, dryRun)) return 1;
   const reportsDir = meetingReportsDir(config);
   const now = meetingNow();
-  say(`nbs meeting prepare --new${dryRun ? " (dry run: nothing is changed)" : ""}`);
+  say(`nbs review prepare --new${dryRun ? " (dry run: nothing is changed)" : ""}`);
   const run = prepareMeetings(config, meetingProjects(config, undefined), { dryRun, now, reportsDir, say, complain: (line) => console.error(line) });
   return run.ok ? 0 : 1;
 };

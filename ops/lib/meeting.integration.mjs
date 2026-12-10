@@ -155,9 +155,40 @@ test("PRM-R6, R7: prepare writes the report from the hourly copy and the staging
   assert.match(text, /feat\/cart.*claimed ready, unverified/);
   assert.match(text, /fix\/menu.*failed/);
   assert.match(text, /feat\/wip.*no checks record/);
-  assert.match(text, new RegExp(`nbs meeting push ${p.project}`));
+  assert.match(text, new RegExp(`nbs review push ${p.project}`));
   assert.match(text, /PRM-D99: a choice/);
   assert.match(text, /WS-S5c: a question/);
+});
+
+test("REV-R4, R7: a loop task whose tip the staging repo shows merged is not waiting for review, and its decisions are not asked; one pushed after the last bundle still waits", () => {
+  const p = fresh();
+  const m = meetingProject(p);
+  // feat/old: merged (it is main's commit); feat/cart: not.
+  git(scratch, `--git-dir=${p.paths.mailbox}`, "branch", "feat/old", "main");
+  p.options.bundle();
+  execFileSync("git", ["init", "-q", "--bare", p.paths.staging]);
+  git(scratch, `--git-dir=${p.paths.staging}`, "fetch", "-q", p.paths.mailbox, "+refs/heads/*:refs/heads/*");
+  // feat/late: pushed by the loop after the last bundle: the staging repo has never seen it.
+  git(p.seed, "checkout", "-q", "-B", "feat/late", "main");
+  git(p.seed, "commit", "-q", "--allow-empty", "-m", "feat(late): after the bundle");
+  git(p.seed, "push", "-q", p.paths.mailbox, "feat/late");
+  for (const dir of ["tasks", "reviews"]) mkdirSync(join(p.paths.state, dir), { recursive: true });
+  for (const [id, branch, decision] of [["old", "feat/old", "OLD decision"], ["cart", "feat/cart", "CART decision"], ["late", "feat/late", "LATE decision"]]) {
+    const tip = ref(p.paths.mailbox, `refs/heads/${branch}`);
+    writeFileSync(join(p.paths.state, "tasks", `${id}.json`), JSON.stringify({ id, branch, state: "done", tip, base: "main", attempts: [{ startedAt: "2026-12-08T08:00:00Z", endedAt: "2026-12-08T09:00:00Z", result: "done" }] }));
+    writeFileSync(join(p.paths.state, "reviews", `${id}.md`), `# ${id}\n## Decisions to confirm\n- ${decision}\n## Review time\nabout 10 minutes\n`);
+  }
+  const result = prepareMeeting(m.config, p.project, { dryRun: false, now: NOW, reportsDir: m.reportsDir, say: () => {} });
+  assert.equal(result.ok, true, result.error);
+  const text = lastReport(m.reportsDir);
+  const waiting = text.slice(text.indexOf("## Waiting for review"), text.indexOf("## To settle"));
+  assert.match(waiting, /## Waiting for review \(2\)/);
+  assert.match(waiting, /feat\/cart/);
+  assert.match(waiting, /feat\/late/);
+  assert.doesNotMatch(waiting, /feat\/old/);
+  assert.match(text, /CART decision/);
+  assert.match(text, /LATE decision/);
+  assert.doesNotMatch(text, /OLD decision/);
 });
 
 test("PRM-R9: prepare's dry run writes no report", () => {
