@@ -1,7 +1,7 @@
 # LNX: The factory on any Linux host
 
 Scope: host
-Status: draft (director run, 2026-12-08: written with the cautious default answers; spec gate: arbiter, 3 rounds)
+Status: draft (director run, 2026-12-08: written with the cautious default answers; spec gate: arbiter, 3 rounds); LNX-D15 merged (#218), its stop confirmed by the user (2026-12-10)
 
 ## Goal
 The host scripts run on any Linux distribution with KVM and libvirt, as [ADR-0013](../adr/0013-any-linux-host.md) decided (accepted 2026-12-04). They check what the system offers instead of assuming Ubuntu, and stop with a clear message when something they need is missing. They are tested on Ubuntu 24.04 (today's test host) and on Fedora, the base of the next host (Bazzite). The VMs stay Ubuntu Server LTS on every host.
@@ -152,7 +152,7 @@ Every host script was read.
   ADR: none.
 - LNX-D15 (by: user, 2026-12-09, answering LNX-D13's open point): **on a shared sshd, `factory` is allowed from the VMs' subnet only.** Why: a shared sshd serves every address of the host, and VM-R6's server is "for the VMs only": keys restricted to the gate and a locked password are not reason enough to accept factory's logins from the LAN or the internet.
   - The shared `10-nbs.conf` says `AllowUsers factory@<subnet>`, the subnet read from libvirt's network `default` (the same reading as HRLY-D10's, `vmNetwork`); the check before `sshd.service` restarts (LNX-D13) needs `sshd -T` to show that value exactly (OpenSSH prints it as written). A host shared before gets the new line, the check and a restart on the next `install-host` run.
-  - **Shared, with the subnet unreadable, the plan stops** (by: agent, cautious, to confirm): writing `AllowUsers factory` would allow every address again. Alternative: fall back to the bare line with a note.
+  - **Shared, with the subnet unreadable, the plan stops** (by: agent, cautious; confirmed by the user, 2026-12-10): writing `AllowUsers factory` would allow every address again. Alternative: fall back to the bare line with a note.
   - **Not shared, unchanged** (VM-R6's `AllowUsers factory`): sshd listens on the bridge only there. Alternative, left for later: the subnet in both files, one line of code, but a change of every Ubuntu host already set up (a rewrite and a socket restart).
   - **Left for later** (from the risk review):
     - The user's own drop-in, read first, can undo the restriction: an `AllowUsers` pattern there that matches factory from anywhere (`*`, `f*`, `factory`) still lets it in, and the check still passes (it looks for the factory's value, not for the absence of a wider one). The runbook asks for the named accounts that log in today.
