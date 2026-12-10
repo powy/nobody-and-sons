@@ -69,11 +69,10 @@ test("LOGS-R10: counts add up, the inputs untouched", () => {
   assert.deepEqual(a.leftStaged, ["claude/a"]);
 });
 
-test("LOGS-R4, R8, D5: the destination's staging folder, lock and set-aside folder", () => {
+test("LOGS-R4, R8, D5: the destination's staging folder and lock; no set-aside folder (LOGS-D5 appends in place)", () => {
   assert.deepEqual(incomingPaths("/srv/nbs/archive/shop"), {
     incoming: "/srv/nbs/archive/shop/incoming",
     lock: "/srv/nbs/archive/shop/incoming.lock",
-    replaced: "/srv/nbs/archive/shop/incoming/.replaced",
   });
 });
 

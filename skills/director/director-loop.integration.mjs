@@ -634,7 +634,7 @@ test("DIR-R5, DIR-D19: keepGoing on: a fill session appends an item naming its g
   const call = fillCalls(home)[0];
   for (const part of ["-p\n", "\n--output-format\nstream-json\n", "goals.md", "suggestions.md", "goal:"]) assert.ok(call.includes(part), part);
   // AGC-R9: the roadmap fill is a director session.
-  assert.ok(call.includes("\n--model\nopus\n--effort\nmedium\n"), call);
+  assert.ok(call.includes("\n--model\nopus\n--effort\nhigh\n"), call);
   assert.match(folderLog(home), /^director: roadmap filled: b1$/m);
   assert.match(readFileSync(join(folder(home), "roadmap.md"), "utf8"), /- b1: Next\n {2}- goal: Ship the shop/);
   assert.equal(git(folder(home), "status", "--porcelain", "--", ".", ":(exclude).nbs-*", ":(exclude)tasks", ":(exclude)status.json", ":(exclude)fill"), "", "roadmap and suggestions committed");
@@ -1136,10 +1136,10 @@ test("DIR-S6 (review): the checkout is never detached under a task running in it
 });
 
 test("AGC-R9: the models and efforts of settings.json reach the task and fill sessions", () => {
-  const home = makeHome("roles", { roadmap: "- a: First\n", settings: { keepGoing: true, taskModel: "fable", taskEffort: "low", directorModel: "claude-opus-5-5", directorEffort: "high" }, fills: ["fill"] });
+  const home = makeHome("roles", { roadmap: "- a: First\n", settings: { keepGoing: true, taskModel: "fable", taskEffort: "low", directorModel: "claude-opus-5-5", directorEffort: "max" }, fills: ["fill"] });
   step(home);
   assert.equal(settle(home, "a").state, "done");
   settleFill(home);
   assert.ok(taskCalls(home).find((call) => call.includes("First")).includes("\n--model\nfable\n--effort\nlow\n"));
-  assert.ok(fillCalls(home)[0].includes("\n--model\nclaude-opus-5-5\n--effort\nhigh\n"));
+  assert.ok(fillCalls(home)[0].includes("\n--model\nclaude-opus-5-5\n--effort\nmax\n"));
 });
