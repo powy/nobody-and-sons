@@ -242,7 +242,7 @@ const prunePart = (last, now) => {
  */
 export const renderHome = (facts) => {
   const actions = (name) =>
-    [["start", "start"], ["stop", "stop"], ["project-update", "project update"]].map(([action, label]) => actionForm(facts.formToken, action, label, name)).join(" ");
+    [["start", "start"], ["stop", "stop"], ["project-update", "project update"], ["review-prepare", "prepare review"]].map(([action, label]) => actionForm(facts.formToken, action, label, name)).join(" ");
   const memory = facts.memAvailableKiB === null ? problem("unknown (/proc/meminfo cannot be read)") : `${gib(facts.memAvailableKiB)} available`;
   const rows = facts.projects.map(
     (project) =>
@@ -259,6 +259,8 @@ export const renderHome = (facts) => {
       `<p>Factory: ${baseImageLine(facts.factory)}. Host memory: ${memory}. ${actionForm(facts.formToken, "factory-update", "factory update")}</p>`,
       "<h2>Projects</h2>",
       projects,
+      // PRV-R7: one report per project, after one hourly pass.
+      facts.projects.length ? `<p>${actionForm(facts.formToken, "review-prepare-all", "prepare review of every project")}</p>` : "",
       `<p>New project: ${initForm(facts.formToken)}</p>`,
       "<p>Read when this page was loaded. Reload to read again. Each button shows the command's dry run: nothing is changed.</p>",
       "<h2>Disks</h2>",
