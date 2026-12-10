@@ -15,7 +15,7 @@ import { lockPool } from "./lib/image-pool.mjs";
 import { planProjectRemove, recheckResult, runRemoveActions } from "./lib/project-remove-plan.mjs";
 import { applyRemoveAction, observeRemove } from "./lib/project-remove.mjs";
 import { hasMainRef } from "./lib/add-project-plan.mjs";
-import { USAGE, baseImageDecision, declaredProject, mainDecision, factorySteps, oldNameNote, parseCommandLine, projectFor, projectSteps, rootRefusal } from "./lib/nbs-plan.mjs";
+import { USAGE, baseImageDecision, declaredProject, mainDecision, factorySteps, oldNameNote, parseCommandLine, projectFor, projectSteps, rootRefusal, warnsAboutDisks } from "./lib/nbs-plan.mjs";
 import { runSteps } from "./lib/nbs-run.mjs";
 import { shellLine, stepInvocation } from "./lib/nbs-steps.mjs";
 import { observeBaseImage, observeDomain, observeHost, probeVm, runInVm, shutDownVm, startVm, vmAccess, waitForSsh } from "./lib/nbs-vm.mjs";
@@ -51,7 +51,8 @@ import { listBranches } from "./lib/pr-merged-io.mjs";
 import { runSync } from "./lib/pr-sync-io.mjs";
 import { takeWords } from "./lib/pr-sync-plan.mjs";
 import { vmName } from "./lib/vm-content.mjs";
-import { serveUi } from "./lib/ui-server.mjs";
+import { readDisksRecord, serveUi } from "./lib/ui-server.mjs";
+import { warnAboutDisks } from "./lib/disk-warning.mjs";
 
 const repoDir = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 const say = (line) => console.log(line);
@@ -314,6 +315,11 @@ const failVm = (message, hint) => {
   return 1;
 };
 
+// HRLY-D12: the disk warnings, on stderr, before the plan of a run started by hand on a declared project; never an exit status.
+const warnIfAsked = (config, commandLine) => {
+  if (warnsAboutDisks(commandLine)) warnAboutDisks(config, { read: readDisksRecord, now: new Date(), complain: (line) => console.error(line) });
+};
+
 const startWork = async (config, project, { dryRun, hostName }) => {
   const name = vmName(project.name);
   const hostFacts = observeHost(project);
@@ -388,6 +394,7 @@ const main = async () => {
       console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
       return 1;
     }
+    warnIfAsked(loaded.config, commandLine);
     return meetingWork(loaded.config, found.project.name, commandLine.action, dryRun, commandLine.onlyNew);
   }
   if (["start", "stop", "director"].includes(commandLine.command)) {
@@ -396,6 +403,7 @@ const main = async () => {
       console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
       return 1;
     }
+    warnIfAsked(loaded.config, commandLine);
     const work = { start: startWork, stop: stopWork, director: directorWork }[commandLine.command];
     return work(loaded.config, found.project, { action: commandLine.action, stopAt: commandLine.stopAt, cancel: commandLine.cancel, dryRun, hostName, host });
   }

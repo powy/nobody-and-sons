@@ -75,6 +75,8 @@ const readRecord = (path, parse) => {
   if (text === undefined) return { error: `${path} can't be read (access, or over 1 MiB)` };
   return parse(text);
 };
+/** PRN-R9, HRLY-D12: the hourly service's disks record (in its index: the user is in group factory), null if none yet. */
+export const readDisksRecord = (config) => readRecord(join(factoryPaths(config).index, "disks.json"), parseDisksRecord);
 const REPO_DIR = fileURLToPath(new URL("../..", import.meta.url)).replace(/\/$/, "");
 
 // UI-D10: this boot's identity, and a process's start time (field 22 of /proc/<pid>/stat, after the command name,
@@ -196,7 +198,7 @@ const readFacts = (config) => {
       ...readBareBranches(workspacePaths(config, project.name).mailbox),
     })),
     // PRN-R9: the hourly service's disks record (in its index: the user is in group factory) and prune's last report.
-    disks: readRecord(join(factoryPaths(config).index, "disks.json"), parseDisksRecord),
+    disks: readDisksRecord(config),
     lastPrune: readRecord(join(userStatePaths(config, process.env, homedir()).prune, "last.json"), parseLastPrune),
     now: new Date(),
   };
