@@ -62,6 +62,7 @@ This spec is a short one of its own rather than new lines in [REV](REV-continuou
 - PRV-D2 (by: agent, 2026-12-10): the work comes back through LOGS-D6's manual trigger, the hourly pass started on demand and waited for; never a copy of its own. Why: one mechanism, two triggers is the user's answer for the logs (LOGS-D6); the same engine, config, lock and rules. Alternative: `ops/hourly.mjs --project <p>` as `factory` through sudo, rejected by LOGS-S3a. ADR: none.
 - PRV-D3 (by: agent, 2026-12-10): no new command: on demand is `nbs review prepare` (REV-S5) with a copy first, `--no-copy` for today's behaviour. Why: the user already knows the command; one name per action. Alternative: `nbs review now`. ADR: none.
 - PRV-D4 (by: agent, 2026-12-10): the timer's `--new` run never starts the pass (it runs right after one, PRM-D7); only a run without `--new` does. Why: the timer fires 20 minutes past the hour, after the hourly pass; a second pass would copy nothing new. ADR: none.
+- PRV-D5 (by: agent, the director, 2026-12-10, PRV-S1; to confirm): PRV-Q3's "its age and why on the first line" is the project's summary line on the terminal (PRV-R6): `<project>: <report>; copy <age>, not refreshed (<why>); <n> ready, <n> not ready, <n> waiting for your answer`; the report file is unchanged. `--no-copy` is a reason like any other ("not refreshed (--no-copy)"), and wins over a refused start; `--no-copy` with `--new` is refused (PRV-D4: that run never copies). Why: the Non-goals keep the report's content as it is; one line holds the age and the reason together. Alternative: a first line in the report file itself ("Copy not refreshed: <why>"), one more line in `reportText`. ADR: none.
 
 ## Rejected alternatives
 
@@ -94,7 +95,7 @@ S1 is the whole on-demand path for one project, built on the two pieces already 
 | Requirement | Level(s) | Tests |
 |---|---|---|
 | PRV-R1 | unit (parse: the flags, the old name) | |
-| PRV-R2 | unit (plan: pass started or not, each refusal and the fallback with its reason); integration (a stub `systemctl`/`sudo`: started and waited for, refused, failed) | |
+| PRV-R2 | unit (plan: pass started or not, each refusal and the fallback with its reason); integration (stub `systemctl`/`sudo`: a refused start, `--no-copy`; the installed engine's path is fixed, so "started and waited for" and "failed" are the test host's row) | |
 | PRV-R3 | unit (every declared project, one start) | |
 | PRV-R4 | unit (no push or VM write in the plan); integration (the mailbox and the staging repo unchanged) | |
 | PRV-R5 | integration (a second run refused at once, exit 75, no report written) | |
