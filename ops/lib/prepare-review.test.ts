@@ -2,10 +2,12 @@
 // started first, what is said when the copy isn't refreshed, and the summary line. Pure.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseCommandLine } from "./nbs-plan.mjs";
+import { parseCommandLine as parseTyped } from "./nbs-plan.mjs";
 import { copyStep, dryRunCopyLine, prepareExitCode, reportCounts, summaryLine } from "./prepare-review.ts";
 
 const NOW = "2026-12-11T10:00:00Z";
+// The parser is JSDoc-typed without its refusal or every flag: read as a plain record here.
+const parseCommandLine = (args: string[]) => parseTyped(args) as Record<string, any>;
 
 test("PRV-R1: nbs review prepare <project> takes --no-copy (also under the old name nbs meeting); nbs review push and the timer's --new don't", () => {
   const parsed = parseCommandLine(["review", "prepare", "shop", "--no-copy", "--dry-run"]);
@@ -31,8 +33,8 @@ test("PRV-R2, PRV-D2, PRV-D4: the hourly pass is started first, unless --no-copy
 });
 
 test("PRV-R8: the dry run says whether the pass would be started (the command the real run would run, sudo -n without a terminal), and why not", () => {
-  assert.match(dryRunCopyLine({ start: true, why: null }, { interactive: true }), /would start the hourly pass and wait for it \(sudo systemctl start nbs-hourly\.service\)/);
-  assert.match(dryRunCopyLine({ start: true, why: null }, { interactive: false }), /\(sudo -n systemctl start nbs-hourly\.service\)/);
+  assert.match(dryRunCopyLine({ start: true, why: null }, { interactive: true }) ?? "", /would start the hourly pass and wait for it \(sudo systemctl start nbs-hourly\.service\)/);
+  assert.match(dryRunCopyLine({ start: true, why: null }, { interactive: false }) ?? "", /\(sudo -n systemctl start nbs-hourly\.service\)/);
   const not = dryRunCopyLine({ start: false, why: "--no-copy" }, { interactive: true });
   assert.match(not ?? "", /would not start the hourly pass \(--no-copy\)/);
   assert.match(not ?? "", /last copy/);
@@ -59,6 +61,7 @@ test("PRV-R6: the counts: ready branches, the others, and what waits for the use
 });
 
 test("PRV-R6, PRV-Q5: exit 0 when every report was written, even from an old copy; 1 when one wasn't", () => {
-  assert.equal(prepareExitCode([{ ok: true, notRefreshed: "the timer is held" }]), 0);
+  const fromOldCopy = { ok: true, notRefreshed: "the timer is held" };
+  assert.equal(prepareExitCode([fromOldCopy]), 0);
   assert.equal(prepareExitCode([{ ok: true }, { ok: false }]), 1);
 });

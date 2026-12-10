@@ -16,7 +16,7 @@ export const USAGE = [
   "  ui [--port <n>]                          the interface on http://127.8.7.38:<n> (default 8738): every project's state",
   "  pr <project> <branch>...                 branches of the mailbox to GitHub, then their PRs, after one approval (needs the split layout)",
   "  pr <project> --sync                      GitHub's main into the checkout, then into the mailbox (after a merge)",
-  "  review prepare <project>                 the review report, from the last hourly copy (pushes nothing)",
+  "  review prepare <project> [--no-copy]     the review report: the work brought back first (the hourly pass), then the report (pushes nothing)",
   "  review prepare [<project>] --new         the same, for every project (or one), only when a checks record arrived (the hourly timer's run)",
   "  review push <project>                    the backup push and draft PRs on the backup repo for ready branches",
   "  meeting ...                              the old name of review: still works, says so",
@@ -40,7 +40,8 @@ const COMMANDS = {
   // PRM-R6: the review, by hand: prepare (the report) and push (the user's pushes to the backup repo).
   // PRM-D19: --new, the timer's run: every project (or the one named), a report only when a checks record arrived.
   // REV-S5: once nbs meeting (OLD_NAMES).
-  review: { actions: ["prepare", "push"], target: "a project name", onlyNew: "prepare" },
+  // PRV-R2: --no-copy, a prepare without the hourly pass first.
+  review: { actions: ["prepare", "push"], target: "a project name", onlyNew: "prepare", noCopy: "prepare" },
   pr: { target: "a project name", branch: "a branch (<type>/<slug>)", branches: true, sync: true },
 };
 
@@ -71,7 +72,7 @@ const STOP_TIME = /^[A-Za-z0-9*][A-Za-z0-9 :*,.\/~+-]{0,63}$/;
 export const parseCommandLine = (args) => {
   let parsed;
   try {
-    parsed = parseArgs({ args, allowPositionals: true, options: { host: { type: "string" }, "dry-run": { type: "boolean" }, port: { type: "string" }, at: { type: "string" }, cancel: { type: "boolean" }, sync: { type: "boolean" }, new: { type: "boolean" }, help: { type: "boolean", short: "h" } } });
+    parsed = parseArgs({ args, allowPositionals: true, options: { host: { type: "string" }, "dry-run": { type: "boolean" }, port: { type: "string" }, at: { type: "string" }, cancel: { type: "boolean" }, sync: { type: "boolean" }, new: { type: "boolean" }, "no-copy": { type: "boolean" }, help: { type: "boolean", short: "h" } } });
   } catch (error) {
     return { ok: false, error: error.message };
   }
@@ -96,6 +97,10 @@ export const parseCommandLine = (args) => {
   const named = [command, action].filter(Boolean).join(" ");
   const onlyNew = Boolean(values.new);
   if (onlyNew && (!spec.onlyNew || spec.onlyNew !== action)) return refuse("--new is only for nbs review prepare");
+  const noCopy = Boolean(values["no-copy"]);
+  if (noCopy && (!spec.noCopy || spec.noCopy !== action)) return refuse("--no-copy is only for nbs review prepare");
+  // PRV-D4: the timer's run never starts the pass.
+  if (noCopy && onlyNew) return refuse("--no-copy goes without --new: the --new run never refreshes the copy");
   if (spec.target && !target && !onlyNew) return refuse(`nbs ${named} expects ${spec.target}`);
   if (syncing && extra.length) return refuse(`nbs pr <project> --sync takes no branch (--sync brings main in)`);
   if (spec.branch && !syncing && !branch) return refuse(`nbs ${named} expects ${spec.branch} after the project`);
@@ -121,6 +126,7 @@ export const parseCommandLine = (args) => {
     ...(spec.branches && branch ? { branches: [branch, ...afterBranch] } : {}),
     ...(spec.sync ? { sync: syncing } : {}),
     ...(spec.onlyNew ? { onlyNew } : {}),
+    ...(spec.noCopy ? { noCopy } : {}),
     ...(port ? { port } : {}),
     host: values.host,
     dryRun: Boolean(values["dry-run"]),

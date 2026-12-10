@@ -45,6 +45,7 @@ import { runPr } from "./lib/pr-io.mjs";
 import { printable } from "./lib/pr-plan.mjs";
 import { runBatch } from "./lib/pr-batch-io.mjs";
 import { prepareMeeting, prepareMeetings, pushMeeting } from "./lib/meeting-io.mjs";
+import { copyStep, dryRunCopyLine, prepareExitCode, summaryLine } from "./lib/prepare-review.ts";
 import { meetingProjects } from "./lib/meeting-plan.mjs";
 import { approved, terminalRefusal } from "./lib/pr-batch-plan.mjs";
 import { listBranches } from "./lib/pr-merged-io.mjs";
@@ -137,11 +138,13 @@ const STOP_FAILURE_HINT = "Fix the cause and run nbs stop again: what is done is
  * LOGS-D6: the logs copied now by the hourly pass (one mechanism, two triggers): started, and started again after a
  * pass that was running. The first failure ends it, with its reason; null when every pass ended well.
  */
-const runHourlyNow = (project, hostName) => {
+const hourlyNowRefusalHere = (project, hostName) => {
   const installed = loadConfig(`${ENGINE_LINK}/config/`, hostName);
   const timer = spawnSync("systemctl", ["is-enabled", HOURLY_TIMER], { encoding: "utf8" });
-  const refusal = hourlyNowRefusal(project, { projects: installed.ok ? installed.config.projects.map(({ name }) => name) : null, timerState: timer.stdout ?? "" });
-  if (refusal) return refusal;
+  return hourlyNowRefusal(project, { projects: installed.ok ? installed.config.projects.map(({ name }) => name) : null, timerState: timer.stdout ?? "" });
+};
+/** LOGS-D6: the pass started (again after one that was running) and waited for; the first failure's reason, or null. */
+const startHourlyNow = () => {
   const state = spawnSync("systemctl", ["is-active", HOURLY_SERVICE], { encoding: "utf8" });
   const since = new Date().toISOString().replace("T", " ").replace(/\.\d+Z$/, " UTC");
   for (const words of hourlyNowCommands(state.error ? "" : state.stdout, { interactive: Boolean(process.stdin.isTTY) })) {
@@ -151,6 +154,7 @@ const runHourlyNow = (project, hostName) => {
   }
   return null;
 };
+const runHourlyNow = (project, hostName) => hourlyNowRefusalHere(project, hostName) ?? startHourlyNow();
 const listLines = (lines) => lines.map((line) => `  - ${line}`).join("\n");
 
 // Applies one action of nbs stop (CMD-R8). `state` carries the VM's access and what could not be brought back.
@@ -395,7 +399,7 @@ const main = async () => {
       return 1;
     }
     warnIfAsked(loaded.config, commandLine);
-    return meetingWork(loaded.config, found.project.name, commandLine.action, dryRun, commandLine.onlyNew);
+    return meetingWork(loaded.config, found.project.name, commandLine.action, dryRun, { onlyNew: commandLine.onlyNew, noCopy: commandLine.noCopy, hostName });
   }
   if (["start", "stop", "director"].includes(commandLine.command)) {
     const found = declaredProject(loaded.config, commandLine.target);
@@ -530,16 +534,30 @@ const meetingStateRefusal = (config, dryRun) => {
 };
 const meetingNow = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
 
-const meetingWork = (config, project, action, dryRun, onlyNew = false) => {
+/**
+ * PRV-R2, R6, R8 (PRV-S1): the work brought back first by the hourly pass (LOGS-D6's trigger), unless --no-copy or the
+ * timer's --new run (PRV-D4); a start refused or a pass failed: the report from the last copy, said why (PRV-Q3).
+ */
+const prepareWork = (config, project, { dryRun, now, reportsDir, onlyNew, noCopy, hostName }) => {
+  const step = copyStep({ noCopy, onlyNew, refusal: onlyNew || noCopy ? null : hourlyNowRefusalHere(project, hostName) });
+  let notRefreshed = step.why;
+  if (dryRun) {
+    const line = dryRunCopyLine(step, { interactive: Boolean(process.stdin.isTTY) });
+    if (line) say(line);
+  } else if (step.start) notRefreshed = startHourlyNow();
+  if (notRefreshed && !dryRun) say(`the copy was not refreshed (${notRefreshed}): the report comes from the last copy`);
+  const result = prepareMeeting(config, project, { dryRun, now, reportsDir, say, onlyNew });
+  if (!result.ok) console.error(`Cannot continue: ${result.error}`);
+  else if (result.report) say(summaryLine({ project, report: result.report, copyAt: result.copyAt ?? null, now, counts: result.counts, notRefreshed: onlyNew ? null : notRefreshed }));
+  return prepareExitCode([result]);
+};
+
+const meetingWork = (config, project, action, dryRun, { onlyNew = false, noCopy = false, hostName } = {}) => {
   if (meetingStateRefusal(config, dryRun)) return 1;
   const reportsDir = meetingReportsDir(config);
   const now = meetingNow();
-  say(`nbs review ${action} ${project}${onlyNew ? " --new" : ""}${dryRun ? " (dry run: nothing is changed)" : ""}`);
-  if (action === "prepare") {
-    const result = prepareMeeting(config, project, { dryRun, now, reportsDir, say, onlyNew });
-    if (!result.ok) console.error(`Cannot continue: ${result.error}`);
-    return result.ok ? 0 : 1;
-  }
+  say(`nbs review ${action} ${project}${onlyNew ? " --new" : ""}${noCopy ? " --no-copy" : ""}${dryRun ? " (dry run: nothing is changed)" : ""}`);
+  if (action === "prepare") return prepareWork(config, project, { dryRun, now, reportsDir, onlyNew, noCopy, hostName });
   const factoryUid = readAccounts().uid(FACTORY);
   if (factoryUid === undefined && !dryRun) {
     console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
