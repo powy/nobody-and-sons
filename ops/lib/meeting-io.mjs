@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { BRANCH_TYPES } from "../hooks/pre-receive.mjs";
 import { checkoutPath, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { backupUrlFor, keyBranch, newRecordKeys, oneLine, parseChecksRecord, parsePrepared, parsePreparedSuggestions, preparedText, progressItems, readiness, RECORD_MAX, recordKeys, reportText } from "./meeting-plan.mjs";
+import { reportCounts } from "./prepare-review.ts";
 import { copyAge, FILE_MAX, newSuggestions, parseTaskState, reviewFacts, reviewOrder, settleList, shownSuggestions, suggestionLines, waitingTasks } from "./review-plan.ts";
 import { branchTitle, checkoutGit, freshStaging, ghList, stagingGit, userRun } from "./pr-io.mjs";
 import { branchRefusal, fitBody, isOid, prBody, printable } from "./pr-plan.mjs";
@@ -299,7 +300,8 @@ export const prepareMeeting = (config, project, { dryRun, now, reportsDir, say: 
   // REV-R7: the suggestions this report listed are listed no more (those listed before stay so).
   const marked = writePrepared(preparedPath, facts.keys, [...facts.stillListed, ...facts.shown]);
   if (marked) say(`the records this report covers can't be noted (${marked}): the next run of the timer writes another report`);
-  return { ok: true, report: saved.report };
+  // PRV-R6: what the summary line says of this report.
+  return { ok: true, report: saved.report, copyAt: facts.copyAt ?? null, counts: reportCounts(facts.entries, facts.settle) };
 };
 
 /**

@@ -339,6 +339,35 @@ step("LAY-R5, R9: an hourly pass copies the test VM's logs into exchange/<projec
   assert.ok(queue.stdout.split("\n").some((line) => line.startsWith(`| ${branch} |`)), queue.stdout);
 });
 
+// PRV-S1 (PRV-R2, R6, PRV-Q3, Q5; review of PRV-S1): nbs review prepare <project> on the moved host, as the user without
+// a terminal (sudo -n, passwordless in the dev VM): the hourly pass started and waited for, then the report from its
+// copy; then with a sudo that refuses systemctl (a PATH stub, everything else passed to the real sudo), the report from
+// the last copy, the reason on its summary line, exit 0.
+step("PRV-R2, R6: nbs review prepare starts the hourly pass and waits for it, then reports from that copy; a pass that can't start: the last copy, said why, exit 0", async (t) => {
+  const prepare = (env) => spawnSync(process.execPath, ["ops/nbs.mjs", "review", "prepare", project.name], { cwd: checkout, encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"], timeout: 30 * 60 * 1000 });
+  const summaryOf = (result) => result.stdout.split("\n").find((line) => line.startsWith(`${project.name}: `) && line.includes(".md;")) ?? "";
+  await quietHourly();
+  const invocation = () => systemctl("show", "-p", "InvocationID", "--value", "nbs-hourly.service");
+  const before = invocation();
+  const started = prepare({ ...NO_XDG, HOME: scratchHome });
+  assert.equal(started.status, 0, `${started.stdout}\n${started.stderr}`);
+  assert.notEqual(invocation(), before, "nbs-hourly.service didn't start");
+  assert.match(started.stdout, /sudo -n systemctl start nbs-hourly\.service/);
+  const fresh = summaryOf(started);
+  assert.match(fresh, /; copy \d+ minutes old; \d+ ready, \d+ not ready, \d+ waiting for your answer$/, started.stdout);
+  assert.doesNotMatch(fresh, /not refreshed/);
+  // A sudo that refuses systemctl: the pass fails to start; the report still comes, from the last copy.
+  const stubs = mkdtempSync(join(tmpdir(), "nbs-prv-sudo-"));
+  t.after(() => rmSync(stubs, { recursive: true, force: true }));
+  const realSudo = spawnSync("sh", ["-c", "command -v sudo"], { encoding: "utf8" }).stdout.trim();
+  writeFileSync(join(stubs, "sudo"), `#!/bin/sh\ncase " $* " in *" systemctl "*) echo "sudo: refused by the test" >&2; exit 1 ;; esac\nexec ${realSudo} "$@"\n`, { mode: 0o755 });
+  const after = invocation();
+  const refused = prepare({ ...NO_XDG, HOME: scratchHome, PATH: `${stubs}:${process.env.PATH}` });
+  assert.equal(refused.status, 0, `PRV-Q5: the report written from the last copy\n${refused.stdout}\n${refused.stderr}`);
+  assert.equal(invocation(), after, "no pass started");
+  assert.match(summaryOf(refused), /; copy \d+ minutes old, not refreshed \(sudo -n systemctl start nbs-hourly\.service ended with 1: .*\); /, refused.stdout);
+});
+
 step("LAY-R6: after the move, prune's report (written by every run, a dry run too: PRN-R7) lands in nbs-instance/state/prune/, never the old place", () => {
   const report = join(newState.prune, "last.json");
   rmSync(report, { force: true });
