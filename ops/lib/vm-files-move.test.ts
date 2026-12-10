@@ -69,6 +69,20 @@ test("LAY-R8, WS-R10: what moves: the base images' files and each declared proje
   // An undeclared project's VM files (nbs-old) are not this config's: they stay; so do the upstream image and the pool's lock.
 });
 
+test("VM-R17 (#208's follow-up): the seeds a re-seed kept aside (.bak-<stamp>) move with their VM's files; another project's, or another .bak name, stay", () => {
+  const kept = ["nbs-shop.seed.bak-20261210T0100Z", "nbs-shop.seed.iso.bak-20261210T0100Z"];
+  const others = ["nbs-old.seed.bak-20261210T0100Z", "nbs-shop.qcow2.bak-20261210T0100Z", "nbs-shop.seed.bak-old"];
+  assert.deepEqual(vmFilesToMove(config, [...SHOP_FILES, ...kept, ...others]).sort(), [...SHOP_FILES, ...kept].sort());
+  const plan = planVmFilesMove(config, facts({ oldEntries: [...BASE_FILES, ...SHOP_FILES, ...kept, ...others, ...NOT_OURS] })) as Plan;
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(moved(plan), [...BASE_FILES, ...SHOP_FILES, ...kept].sort().map((name) => [`${old}/${name}`, `${vms}/${name}`]));
+  // What stays is listed for the user, as any file that isn't the factory's.
+  for (const name of others) assert.ok(plan.notes.some((note) => note.includes(name)), name);
+  // On both sides, as any file that moves: the user keeps the right one.
+  const both = planVmFilesMove(config, facts({ oldEntries: [...BASE_FILES, ...SHOP_FILES, kept[0]], newEntries: [kept[0]] })) as Plan;
+  assert.ok(both.stops.some((stop) => /both .*nbs-shop\.seed\.bak-20261210T0100Z/.test(stop)), both.stops.join("\n"));
+});
+
 test("LAY-R8, LAY-Q6, WS-S5c: the plan: vms/ made as install-host makes it (root:libvirt 2775), each file renamed into it, each VM disk's backing path rewritten (qemu-img rebase -u, metadata only), each VM's definition pointed at its files' new paths; the old pool and what isn't the factory's left", () => {
   const plan = planVmFilesMove(config, facts()) as Plan;
   assert.deepEqual(plan.stops, []);
