@@ -188,8 +188,12 @@ test("PRV-R5: the lock is released after a run that fails (exit 1), and a stale 
   rmSync(blocked, { recursive: true, force: true });
   writeFileSync(blocked, "not a folder\n");
   try {
+    const reportsBefore = twoReports("prvscratch").length;
     const failed = nbsOn("two", "review", "prepare", "--no-copy");
     assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+    // PRM-D19, review of PRV-S2: one project failing never stops the others; its message names it.
+    assert.equal(twoReports("prvscratch").length, reportsBefore + 1, "prvscratch's report written all the same");
+    assert.match(failed.stderr, /^prvother: /m);
   } finally {
     rmSync(blocked, { force: true });
   }
@@ -200,4 +204,43 @@ test("PRV-R5: the lock is released after a run that fails (exit 1), and a stale 
   assert.equal(existsSync(prepareLock()), true, "the dead run's lock left behind");
   const after = nbsOn("two", "review", "prepare", "prvscratch", "--no-copy");
   assert.equal(after.status, 0, after.stdout + after.stderr);
+});
+
+test("PRV-R3 (review of PRV-S2): without a project, a failure names its project even when only one is declared; with none declared, it says so", () => {
+  const blocked = join(root, "nbs-instance", "state", "meetings", "prvscratch");
+  rmSync(blocked, { recursive: true, force: true });
+  mkdirSync(join(root, "nbs-instance", "state", "meetings"), { recursive: true });
+  writeFileSync(blocked, "not a folder\n");
+  try {
+    const failed = nbs("review", "prepare", "--no-copy");
+    assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+    assert.match(failed.stderr, /^prvscratch: /m);
+    const named = nbs("review", "prepare", "prvscratch", "--no-copy");
+    assert.equal(named.status, 1, named.stdout + named.stderr);
+    assert.match(named.stderr, /^Cannot continue: /m);
+  } finally {
+    rmSync(blocked, { force: true });
+  }
+  mkdirSync(join(scratch, "none-root", "nbs-instance"), { recursive: true });
+  const none = { layout: "split", paths: { root: join(scratch, "none-root") }, libvirt: { pool: "nbs-prepare-none" }, projects: {} };
+  writeFileSync(join(engine, "config", "hosts", "none.json"), `${JSON.stringify(none, null, 2)}\n`);
+  const empty = nbsOn("none", "review", "prepare", "--no-copy");
+  assert.equal(empty.status, 0, empty.stdout + empty.stderr);
+  assert.match(empty.stdout, /no project is declared/);
+});
+
+test("PRV-R8 (review of PRV-S2): a dry run whose lock can't be read says so, never a stack trace", () => {
+  const meetings = join(scratch, "odd-root", "nbs-instance", "state", "meetings");
+  mkdirSync(join(scratch, "odd-root", "nbs-instance", "state"), { recursive: true });
+  writeFileSync(meetings, "not a folder\n");
+  const odd = { layout: "split", paths: { root: join(scratch, "odd-root") }, libvirt: { pool: "nbs-prepare-none" }, projects: { prvscratch: { github: "me/prvscratch" } } };
+  writeFileSync(join(engine, "config", "hosts", "odd.json"), `${JSON.stringify(odd, null, 2)}\n`);
+  const dry = nbsOn("odd", "review", "prepare", "--dry-run", "--no-copy");
+  assert.doesNotMatch(dry.stderr, /^\s+at /m, dry.stderr);
+  assert.match(dry.stdout + dry.stderr, /the prepare lock .* can't be read/);
+  // The real run: refused with the reason, never a stack trace.
+  const real = nbsOn("odd", "review", "prepare", "--no-copy");
+  assert.equal(real.status, 1, real.stdout + real.stderr);
+  assert.doesNotMatch(real.stderr, /^\s+at /m, real.stderr);
+  assert.match(real.stderr, /^Cannot continue: .*meetings/m);
 });
