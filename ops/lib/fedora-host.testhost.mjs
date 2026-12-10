@@ -21,6 +21,7 @@ import { poolFolder } from "./libvirt-pool-plan.mjs";
 import { vmPaths } from "./create-vm-plan.mjs";
 import { FEDORA_IMAGE, FEDORA_POOL, fedoraSeed, runRefusals, staleFedoraImages } from "./fedora-test.mjs";
 import { requireTestHost } from "./testhost-guard.mjs";
+import { vmNetwork } from "./hourly-copy.mjs";
 
 requireTestHost();
 
@@ -378,7 +379,11 @@ step("LNX-R5, LNX-D7 on Fedora: install-host's real run sets sshd.service up for
   // Shared on 0.0.0.0 (the seed's drop-in), sshd listens there, which reaches the bridge; never the bridge alone.
   assert.match(settings.stdout, /^listenaddress 0\.0\.0\.0:22$/im, settings.stdout);
   assert.doesNotMatch(settings.stdout, new RegExp(`^listenaddress ${bridge.replaceAll(".", "\\.")}:22$`, "mi"), "the bridge's address beside 0.0.0.0 locks the host's users out");
-  assert.match(settings.stdout, /^allowusers factory$/im, settings.stdout);
+  // LNX-D15: shared, factory is allowed from the VMs' subnet only (the push below comes from it).
+  const subnet = vmNetwork(xml);
+  assert.ok(subnet, xml);
+  assert.match(settings.stdout, new RegExp(`^allowusers factory@${subnet.replaceAll(".", "\\.")}$`, "im"), settings.stdout);
+  assert.doesNotMatch(settings.stdout, /^allowusers factory$/im, "factory from every address sshd serves");
   assert.deepEqual(loginSettings(), loginBefore, "the host's login settings, unchanged by the factory (shared on purpose)");
   assertRan(inVm("sudo test -f /etc/ssh/sshd_config.d/10-nbs.conf && ! sudo grep -Eiq '^(PasswordAuthentication|KbdInteractiveAuthentication|PermitRootLogin|AuthenticationMethods)' /etc/ssh/sshd_config.d/10-nbs.conf"), "no login settings in the factory's shared file");
   const unit = inVm("systemctl show sshd.service -p After -p Restart -p RestartUSec -p StartLimitIntervalUSec").stdout;
