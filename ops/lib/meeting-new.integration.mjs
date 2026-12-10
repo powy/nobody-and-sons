@@ -18,7 +18,7 @@ const NOW = "2026-12-08T12:20:00Z";
 
 before(() => {
   scratch = mkdtempSync(join(tmpdir(), "nbs-meeting-new-"));
-  config = { hostName: "box", root: join(scratch, "old"), workspacesRoot: join(scratch, "work"), libvirtPool: "scald", projects: Array.from({ length: 8 }, (_, i) => ({ name: `m${i}` })) };
+  config = { hostName: "box", root: join(scratch, "work"), layout: "split", libvirtPool: "scald", projects: Array.from({ length: 8 }, (_, i) => ({ name: `m${i}` })) };
 });
 after(() => rmSync(scratch, { recursive: true, force: true }));
 

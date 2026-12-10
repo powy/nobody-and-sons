@@ -46,7 +46,19 @@ const oldHost = (root) => {
   rmSync(seed, { recursive: true, force: true });
 };
 
-const configOf = (root, workspacesRoot) => ({ hostName: "box", root, workspacesRoot, libvirtPool: "nbs", projects: [{ name: "shop" }] });
+// LAY-S1: the old layout and the split one under the same root (LAY-S5 adds --from <old root>).
+const configOf = (root) => ({ hostName: "box", root, layout: "split", libvirtPool: "nbs", projects: [{ name: "shop" }] });
+/** The root's exchange/shop/, made ahead; across filesystems exchange/ is a link to a tmpfs folder. */
+const exchangeOf = (root, crossFs = false) => {
+  mkdirSync(root, { recursive: true });
+  if (crossFs) {
+    const away = mkdtempSync(join(shm, "exchange-"));
+    symlinkSync(away, join(root, "exchange"));
+  }
+  const exchange = join(root, "exchange", "shop");
+  mkdirSync(exchange, { recursive: true });
+  return exchange;
+};
 const branches = (gitDir) => execFileSync("git", ["--git-dir", gitDir, "for-each-ref", "--format=%(refname)", "refs/heads/"], { encoding: "utf8" });
 const fsck = (gitDir) => execFileSync("git", ["--git-dir", gitDir, "fsck", "--no-progress"], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 const run = async (config) => {
@@ -58,15 +70,14 @@ const run = async (config) => {
 
 test("WS-R10: on one filesystem the mailbox and the archive are renamed into the workspace; a second run moves nothing", async () => {
   const root = join(scratch, "same", "srv");
-  const work = join(scratch, "same", "work");
-  mkdirSync(join(work, "shop-ws"), { recursive: true });
+  const work = exchangeOf(root);
   oldHost(root);
-  const config = configOf(root, work);
+  const config = configOf(root);
   const plan = await run(config);
   assert.deepEqual(plan.stops, []);
   assert.deepEqual(plan.actions.map((action) => action.type), ["renamePath", "renamePath"]);
-  assert.match(branches(join(work, "shop-ws", "development-buffer.git")), /refs\/heads\/feat\/pushed/);
-  assert.equal(readFileSync(join(work, "shop-ws", "development-logs", "vm-logs", "2026-12-08_main.md"), "utf8"), "a raw log line\n");
+  assert.match(branches(join(work, "mailbox.git")), /refs\/heads\/feat\/pushed/);
+  assert.equal(readFileSync(join(work, "logs", "vm-logs", "2026-12-08_main.md"), "utf8"), "a raw log line\n");
   assert.equal(existsSync(join(root, "shop.git")), false);
   const again = await run(config);
   assert.deepEqual(again.actions, []);
@@ -74,18 +85,17 @@ test("WS-R10: on one filesystem the mailbox and the archive are renamed into the
 });
 
 test("WS-R10: across filesystems each folder is copied into .nbs-new, checked, renamed; the old copies stay; a second run counts them done", { skip: !shmUsable && "no tmpfs at /dev/shm" }, async () => {
-  const root = join(shm, "srv");
-  const work = join(scratch, "cross", "work");
-  mkdirSync(join(work, "shop-ws"), { recursive: true });
+  const root = join(scratch, "cross", "srv");
+  const work = exchangeOf(root, true);
   oldHost(root);
-  const config = configOf(root, work);
+  const config = configOf(root);
   const plan = await run(config);
   assert.deepEqual(plan.stops, []);
   assert.deepEqual(plan.actions.map((action) => action.type), ["copyTree", "checkCopy", "renamePath", "copyTree", "checkCopy", "renamePath"]);
-  const mailbox = join(work, "shop-ws", "development-buffer.git");
+  const mailbox = join(work, "mailbox.git");
   assert.match(branches(mailbox), /refs\/heads\/feat\/pushed/);
   fsck(mailbox);
-  const log = join(work, "shop-ws", "development-logs", "vm-logs", "2026-12-08_main.md");
+  const log = join(work, "logs", "vm-logs", "2026-12-08_main.md");
   assert.equal(readFileSync(log, "utf8"), "a raw log line\n");
   assert.equal(statSync(log).mode & 0o777, 0o640, "modes kept");
   assert.equal(existsSync(join(root, "shop.git")), true, "the old copy is left for the user");
@@ -98,44 +108,42 @@ test("WS-R10: across filesystems each folder is copied into .nbs-new, checked, r
 });
 
 test("WS-R10: a copy that differs from its source fails its check: nothing is renamed, the .nbs-new stays and the next run stops on it", { skip: !shmUsable && "no tmpfs at /dev/shm" }, async () => {
-  const root = join(shm, "srv-bad");
-  const work = join(scratch, "bad", "work");
-  mkdirSync(join(work, "shop-ws"), { recursive: true });
+  const root = join(scratch, "bad", "srv");
+  const work = exchangeOf(root, true);
   oldHost(root);
-  const config = configOf(root, work);
+  const config = configOf(root);
   const plan = planMoves(config, "shop", observeMoves(config, "shop", { fsck }));
-  const logs = plan.actions.filter((action) => action.to.includes("development-logs"));
+  const logs = plan.actions.filter((action) => action.to.endsWith("/logs") || action.to.includes("/logs.nbs-new"));
   await applyMoveAction(logs[0], { fsck });
   // The source changes after the copy (a write the check must catch).
   appendFileSync(join(root, "archive", "shop", "vm-logs", "2026-12-08_main.md"), "late line\n");
   await assert.rejects(applyMoveAction(logs[1], { fsck }), /vm-logs\/2026-12-08_main\.md: size/);
-  assert.equal(existsSync(join(work, "shop-ws", "development-logs")), false);
+  assert.equal(existsSync(join(work, "logs")), false);
   const next = planMoves(config, "shop", observeMoves(config, "shop", { fsck }));
-  assert.match(next.stops.join("\n"), /development-logs\.nbs-new is left from an interrupted copy/);
+  assert.match(next.stops.join("\n"), /logs\.nbs-new is left from an interrupted copy/);
 });
 
 test("WS-R10: a target already there with other content stops before any change", async () => {
   const root = join(scratch, "other", "srv");
-  const work = join(scratch, "other", "work");
-  mkdirSync(join(work, "shop-ws", "development-logs"), { recursive: true });
-  writeFileSync(join(work, "shop-ws", "development-logs", "not-from-the-archive"), "x\n");
+  const work = exchangeOf(root);
+  mkdirSync(join(work, "logs"), { recursive: true });
+  writeFileSync(join(work, "logs", "not-from-the-archive"), "x\n");
   oldHost(root);
-  const plan = planMoves(configOf(root, work), "shop", observeMoves(configOf(root, work), "shop", { fsck }));
-  assert.match(plan.stops.join("\n"), /development-logs exists with other content/);
+  const plan = planMoves(configOf(root), "shop", observeMoves(configOf(root), "shop", { fsck }));
+  assert.match(plan.stops.join("\n"), /logs exists with other content/);
 });
 
 test("WS-R10 (arbiter): a target that passes the tree check but fails git fsck is not 'already matching'", { skip: !shmUsable && "no tmpfs at /dev/shm" }, async () => {
-  const root = join(shm, "srv-fsck");
-  const work = join(scratch, "fsck", "work");
-  mkdirSync(join(work, "shop-ws"), { recursive: true });
+  const root = join(scratch, "fsck", "srv");
+  const work = exchangeOf(root, true);
   oldHost(root);
-  const config = configOf(root, work);
+  const config = configOf(root);
   await run(config);
   const failing = () => {
     throw new Error("fsck: broken object");
   };
   const next = planMoves(config, "shop", observeMoves(config, "shop", { fsck: failing }));
-  assert.match(next.stops.join("\n"), /development-buffer\.git exists with other content/);
+  assert.match(next.stops.join("\n"), /mailbox\.git exists with other content/);
 });
 
 test("WS-R10 (review): at apply time a source swapped for a link is refused, by the rename and by the copy's check", async () => {

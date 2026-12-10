@@ -28,7 +28,7 @@ const clean = () => ({
   ],
   pool: "/pool",
   files: FILES,
-  mailbox: "/home/me/work/shop-ws/development-buffer.git",
+  mailbox: "/home/me/work/exchange/shop/mailbox.git",
   hostFile: "config/hosts/box.json",
 });
 const plan = (facts) => planProjectRemove("shop", { ...clean(), ...facts });
@@ -91,7 +91,7 @@ test("PRN-R11: all checks pass: logs pulled, the VM read again, then the domain 
     { type: "removeVmFile", path: "/pool/nbs-shop.known_hosts", recursive: false },
   ]);
   const notes = result.notes.join("\n");
-  assert.match(notes, /kept.*development-buffer\.git.*archive/s, "PRN-D10");
+  assert.match(notes, /kept.*mailbox\.git.*archive/s, "PRN-D10");
   assert.match(notes, /authorized_keys.*shop/s, "the gate's line for this VM, to remove by hand");
   assert.match(notes, /config\/hosts\/box\.json/, "the project's entry, to remove by hand");
   assert.match(notes, /checked: 2 branches/);
@@ -138,8 +138,8 @@ test("PRN-R11 (B5, ADR-0015): the mailbox is read only through factory's bundle 
   }
 });
 
-test("PRN-R11 (B5): the old layout has no bundle to read the mailbox through (ADR-0015): refused, naming workspaces.root", () => {
-  assert.match(stopsOf({ workspaces: false }), /workspaces\.root/);
+test("PRN-R11 (B5): the old layout has no bundle to read the mailbox through (ADR-0015): refused, naming the split layout", () => {
+  assert.match(stopsOf({ workspaces: false }), /needs the split layout/);
 });
 
 test("PRN-R11, PRN-D13: a VM whose domain is already gone can't be checked: refused, its files named for removal by hand", () => {
@@ -183,8 +183,8 @@ test("PRN-R11 (m4): only the VM's own five names in the pool are removed; any ot
 
 test("PRN-D17 (B2): the run stops at the first failed action: a failed log copy never reaches the destroy", () => {
   const done = [];
-  const failing = runRemoveActions(plan({}).actions, (action) => (action.type === "pullLogs" ? { ok: false, error: "pull-vm-logs ended with 1" } : (done.push(action.type), { ok: true })));
-  assert.deepEqual(failing, { ok: false, error: "pull-vm-logs ended with 1", done: [] });
+  const failing = runRemoveActions(plan({}).actions, (action) => (action.type === "pullLogs" ? { ok: false, error: "sudo systemctl start nbs-hourly.service ended with 1" } : (done.push(action.type), { ok: true })));
+  assert.deepEqual(failing, { ok: false, error: "sudo systemctl start nbs-hourly.service ended with 1", done: [] });
   assert.deepEqual(done, []);
   const all = runRemoveActions(plan({}).actions, (action) => (done.push(action.type), { ok: true }));
   assert.equal(all.ok, true);
@@ -239,6 +239,9 @@ test("PRN-D17 (review B3): its answer is read; a cut one or an unusual name is a
 test("PRN-D17 (review B3): a file pull-vm-logs would leave refuses (raw logs are never deleted), as does a list not made", () => {
   assert.match(stopsOf({ unpulled: { ok: true, paths: [".claude/projects/x/big.jsonl"] } }), /big\.jsonl.*by hand/s);
   assert.match(stopsOf({ unpulled: { ok: false, error: "cut short" } }), /cut short/);
+  // LOGS-D6: the hourly copy leaves them, pull-vm-logs is gone.
+  assert.doesNotMatch(stopsOf({ unpulled: { ok: true, paths: [".claude/projects/x/big.jsonl"] } }), /pull-vm-logs/);
+  assert.doesNotMatch(stopsOf({ unpulled: { ok: false, error: "cut short" } }), /pull-vm-logs/);
   assert.deepEqual(plan({ unpulled: { ok: true, paths: [] } }).stops, []);
 });
 
@@ -248,9 +251,23 @@ test("PRN-D17 (review m2): a checkout with no branch has nothing shown safe: ref
 
 test("PRN-R11: every action is described for the dry run", () => {
   const text = formatPlan("nbs project remove shop", plan({}));
-  assert.match(text, /pull-vm-logs/);
+  assert.match(text, /sudo systemctl start nbs-hourly\.service/);
+  assert.doesNotMatch(text, /pull-vm-logs/);
   assert.match(text, /again/);
   assert.match(text, /virsh destroy nbs-shop/);
   assert.match(text, /virsh undefine nbs-shop/);
   assert.match(describeAction({ type: "removeVmFile", path: "/pool/nbs-shop.seed", recursive: true }), /folder/);
+});
+
+test("VM-R17 (review of VM-S10, M4): the seeds a re-seed kept (.bak-<stamp>) go with the VM; another .bak name refuses", () => {
+  const kept = [{ path: "/pool/nbs-shop.seed.bak-20261210T0100Z", kind: "dir" }, { path: "/pool/nbs-shop.seed.iso.bak-20261210T0100Z", kind: "file" }];
+  const removed = plan({ files: [...FILES, ...kept] });
+  assert.deepEqual(removed.stops, []);
+  const actions = removed.actions.filter((action) => action.type === "removeVmFile");
+  assert.deepEqual(actions.slice(-2), [
+    { type: "removeVmFile", path: "/pool/nbs-shop.seed.bak-20261210T0100Z", recursive: true },
+    { type: "removeVmFile", path: "/pool/nbs-shop.seed.iso.bak-20261210T0100Z", recursive: false },
+  ]);
+  assert.match(stopsOf({ files: [...FILES, { path: "/pool/nbs-shop.seed.bak-old", kind: "dir" }] }), /nbs-shop\.seed\.bak-old/);
+  assert.match(stopsOf({ files: [...FILES, { path: "/pool/nbs-shop2.seed.bak-20261210T0100Z", kind: "dir" }] }), /nbs-shop2/);
 });

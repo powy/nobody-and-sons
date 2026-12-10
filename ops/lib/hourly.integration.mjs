@@ -86,14 +86,14 @@ test("HRLY-R1: a dry run prints the queue and writes nothing", async () => {
   assert.match(lines.join("\n"), /## shop/);
 });
 
-test("HRLY-R2: a pass finding a live lock stops with 0, names it, and writes nothing", async () => {
+test("HRLY-R2: a pass finding a live lock stops with 75 (LOGS-D6: never read as a copy), names it, and writes nothing", async () => {
   const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
   const stat = readFileSync(`/proc/${process.pid}/stat`, "utf8");
   const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
   writeFileSync(join(config.root, "hourly.lock"), JSON.stringify({ bootId, pid: process.pid, start, started: "2026-12-04T14:00:00Z" }));
   lines.length = 0;
   const status = await runPass(config, { dryRun: false, say, now: new Date() });
-  assert.equal(status, 0);
+  assert.equal(status, 75);
   assert.match(lines.join("\n"), new RegExp(`${process.pid}`));
   assert.equal(existsSync(join(config.root, "index", "to-review.md")), false);
   // Not this pass's: left as it was.
@@ -109,49 +109,69 @@ test("HRLY-R2: a stale lock (its process gone) is replaced, and the pass runs", 
 });
 
 test("WS-R5, WS-S3b: with the setting, a pass reads the workspace's mailbox and writes the queue in the state folder", async () => {
-  const workspaces = join(scratch, "home", "work");
-  execFileSync("mkdir", ["-p", join(workspaces, "shop-ws")]);
-  execFileSync("cp", ["-a", join(config.root, "shop.git"), join(workspaces, "shop-ws", "development-buffer.git")]);
+  // LAY-R2: the split layout's root, the mailbox in exchange/shop/, the state in exchange/state/.
+  const splitRoot = join(scratch, "home", "work");
+  const exchange = join(splitRoot, "exchange", "shop");
+  execFileSync("mkdir", ["-p", exchange]);
+  execFileSync("cp", ["-a", join(config.root, "shop.git"), join(exchange, "mailbox.git")]);
   const state = join(scratch, "state");
   execFileSync("mkdir", ["-p", join(state, "index")]);
-  // A branch only the workspace's mailbox has, and no paths.root at all: nothing may come from, or go to, the old layout.
-  execFileSync("git", ["--git-dir", join(workspaces, "shop-ws", "development-buffer.git"), "update-ref", "refs/heads/feat/only-in-workspace", "refs/heads/feat/new"]);
-  const noRoot = join(scratch, "no-root");
-  const moved = { ...config, root: noRoot, workspacesRoot: workspaces, projects: [{ name: "shop" }] };
+  // A branch only the new mailbox has: nothing may come from, or go to, the old layout's places under the root.
+  execFileSync("git", ["--git-dir", join(exchange, "mailbox.git"), "update-ref", "refs/heads/feat/only-in-workspace", "refs/heads/feat/new"]);
+  const moved = { ...config, root: splitRoot, layout: "split", projects: [{ name: "shop" }] };
   const factory = { state, hourlyLock: join(state, "hourly.lock"), index: join(state, "index"), toReview: join(state, "index", "to-review.md") };
   lines.length = 0;
   await runPass(moved, { dryRun: false, say, now: new Date("2026-12-03T10:00:00Z"), factory });
   const queue = readFileSync(factory.toReview, "utf8");
   assert.match(queue, /feat\/only-in-workspace/);
   assert.equal(existsSync(factory.hourlyLock), false, "the lock is released");
-  assert.equal(existsSync(noRoot), false, "nothing written under paths.root");
-  // A live lock at the state folder's place: the pass stops there, with 0.
+  assert.deepEqual(readdirSync(splitRoot), ["exchange"], "nothing written in the old layout's places");
+  // A live lock at the state folder's place: the pass stops there, with 75 (LOGS-D6: a pass asked for on demand that
+  // copied nothing must not read as a copy).
   const bootId = readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
   const stat = readFileSync(`/proc/${process.pid}/stat`, "utf8");
   const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
   writeFileSync(factory.hourlyLock, JSON.stringify({ bootId, pid: process.pid, start, started: "2026-12-03T10:59:00Z" }));
   lines.length = 0;
-  assert.equal(await runPass(moved, { dryRun: false, say, now: new Date("2026-12-03T11:00:00Z"), factory }), 0);
+  assert.equal(await runPass(moved, { dryRun: false, say, now: new Date("2026-12-03T11:00:00Z"), factory }), 75);
   assert.match(lines.join("\n"), /another pass is running/);
   rmSync(factory.hourlyLock);
 });
 
-test("WS-R5 (review): with the setting, a project whose development-logs is a link is skipped before anything is written through it", async () => {
-  const workspaces = join(scratch, "home", "linked");
-  const ws = join(workspaces, "shop-ws");
-  execFileSync("mkdir", ["-p", ws]);
-  execFileSync("cp", ["-a", join(config.root, "shop.git"), join(ws, "development-buffer.git")]);
+test("WS-R5 (review), LAY-R2: with the split layout, a project whose logs folder is a link is skipped before anything is written through it", async () => {
+  const splitRoot = join(scratch, "home", "linked");
+  const exchange = join(splitRoot, "exchange", "shop");
+  execFileSync("mkdir", ["-p", exchange]);
+  execFileSync("cp", ["-a", join(config.root, "shop.git"), join(exchange, "mailbox.git")]);
   const state = join(scratch, "state-linked");
   execFileSync("mkdir", ["-p", join(state, "index")]);
-  symlinkSync(state, join(ws, "development-logs"));
-  const moved = { ...config, root: join(scratch, "no-root-linked"), workspacesRoot: workspaces, projects: [{ name: "shop" }] };
+  symlinkSync(state, join(exchange, "logs"));
+  const moved = { ...config, root: splitRoot, layout: "split", projects: [{ name: "shop" }] };
   const factory = { state, hourlyLock: join(state, "hourly.lock"), index: join(state, "index"), toReview: join(state, "index", "to-review.md") };
   lines.length = 0;
   const status = await runPass(moved, { dryRun: false, say, now: new Date("2026-12-03T12:00:00Z"), factory });
   assert.equal(status, 1);
-  assert.match(lines.join("\n"), /shop skipped: .*development-logs is a link/);
+  assert.match(lines.join("\n"), /shop skipped: .*logs is a link/);
   assert.doesNotMatch(readFileSync(factory.toReview, "utf8"), /feat\/new/, "the refused project's mailbox is not read either");
   assert.deepEqual(readdirSync(state).sort(), ["index"], "nothing copied through the link");
+});
+
+test("LAY-R5: with the split layout, a project whose exchange/<project>/ is a link is skipped before anything is read or written through it", async () => {
+  const splitRoot = join(scratch, "home", "swapped");
+  const elsewhere = join(scratch, "elsewhere-shop");
+  execFileSync("mkdir", ["-p", join(splitRoot, "exchange"), join(elsewhere, "logs")]);
+  execFileSync("cp", ["-a", join(config.root, "shop.git"), join(elsewhere, "mailbox.git")]);
+  symlinkSync(elsewhere, join(splitRoot, "exchange", "shop"));
+  const state = join(scratch, "state-swapped");
+  execFileSync("mkdir", ["-p", join(state, "index")]);
+  const moved = { ...config, root: splitRoot, layout: "split", projects: [{ name: "shop" }] };
+  const factory = { state, hourlyLock: join(state, "hourly.lock"), index: join(state, "index"), toReview: join(state, "index", "to-review.md") };
+  lines.length = 0;
+  assert.equal(await runPass(moved, { dryRun: false, say, now: new Date("2026-12-03T13:00:00Z"), factory }), 1);
+  assert.match(lines.join("\n"), /shop skipped: .*exchange\/shop is a link/);
+  assert.doesNotMatch(readFileSync(factory.toReview, "utf8"), /feat\/new/, "its mailbox not read through the link");
+  // The mailbox read above is the real check: with no VM running, the copy would write nothing anyway.
+  assert.deepEqual(readdirSync(join(elsewhere, "logs")), [], "nothing written through the link");
 });
 
 test("PRN-R8: a pass records the disks' use in index/disks.json, whole; the pool through libvirt read-only", async () => {
@@ -213,20 +233,19 @@ test("PRN-R8: disks.json that can't be written is said; the pass ends as it woul
 });
 
 test("PRN-R8, WS-R5: with workspaces, disks.json is in the state folder's index: the state folder, each trusted project's logs; a refused or missing project is an error, never read through", async () => {
-  const workspaces = join(scratch, "home", "disks");
-  const shop = join(workspaces, "shop-ws");
-  execFileSync("mkdir", ["-p", join(shop, "development-logs"), join(workspaces, "linked-ws")]);
-  execFileSync("cp", ["-a", join(config.root, "shop.git"), join(shop, "development-buffer.git")]);
+  const splitRoot = join(scratch, "home", "disks");
+  const shop = join(splitRoot, "exchange", "shop");
+  execFileSync("mkdir", ["-p", join(shop, "logs"), join(splitRoot, "exchange", "linked")]);
+  execFileSync("cp", ["-a", join(config.root, "shop.git"), join(shop, "mailbox.git")]);
   const elsewhere = join(scratch, "elsewhere");
   execFileSync("mkdir", ["-p", elsewhere]);
-  symlinkSync(elsewhere, join(workspaces, "linked-ws", "development-logs"));
+  symlinkSync(elsewhere, join(splitRoot, "exchange", "linked", "logs"));
   const state = join(scratch, "state-disks");
   execFileSync("mkdir", ["-p", join(state, "index")]);
-  const noRoot = join(scratch, "no-root-disks");
-  const moved = { ...config, root: noRoot, workspacesRoot: workspaces, libvirtPool: "nbs", projects: [{ name: "shop" }, { name: "linked" }, { name: "missing" }] };
+  const moved = { ...config, root: splitRoot, layout: "split", libvirtPool: "nbs", projects: [{ name: "shop" }, { name: "linked" }, { name: "missing" }] };
   const factory = { state, hourlyLock: join(state, "hourly.lock"), index: join(state, "index"), toReview: join(state, "index", "to-review.md") };
   await runPass(moved, { dryRun: false, say, now: new Date("2026-12-08T12:00:00Z"), factory, poolInfo: goodPool });
-  assert.equal(existsSync(noRoot), false, "nothing written under paths.root");
+  assert.deepEqual(readdirSync(splitRoot), ["exchange"], "nothing written in the old layout's places");
   const disks = JSON.parse(readFileSync(join(state, "index", "disks.json"), "utf8")).disks;
   const named = (what) => disks.find((disk) => disk.what === what);
   assert.equal(named("state").path, state);

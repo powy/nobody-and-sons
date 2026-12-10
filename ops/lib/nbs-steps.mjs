@@ -16,7 +16,6 @@ export const STEPS = {
   "authorize-vm": { script: "authorize-vm.mjs", root: true, takesHost: true },
   "vm-log-key": { script: "vm-log-key.mjs", root: true, takesHost: true },
   "provision-vm": { script: "provision-vm.mjs", root: false, takesHost: true },
-  "pull-vm-logs": { script: "pull-vm-logs.mjs", root: false, takesHost: true },
   "move-workspace": { script: "move-workspace.mjs", root: true, takesHost: true },
   "rewrite-gate-keys": { script: "rewrite-gate-keys.mjs", root: true, takesHost: true },
   // PRN-R12: the daily prune timer, a user unit (linger is install-host's).
