@@ -1,6 +1,8 @@
-// PRN-R12, PRM-S5: the reads and actions of nbs's user timers (the prune timer, the meeting timer): systemctl --user,
+// PRN-R12, PRM-S5: the reads and actions of nbs's user timers (the prune timer, the review timer): systemctl --user,
 // the user manager's environment and unit folder, the unit files written whole. The plans are pure
 // (ops/lib/prune-timer-plan.mjs, ops/lib/review-timer-plan.mjs); each step's script is a few lines on top of this.
+// PRV-R9: a step may also retire an old pair (spec.oldTimer) and observe more (spec.observeMore); actions other than
+// the units' go to spec.applyMore.
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, hostname, userInfo } from "node:os";
@@ -66,7 +68,7 @@ const ran = (result, what) => {
   if (result.error || result.status !== 0) throw new Error(`${what} failed: ${result.error?.message ?? result.stderr.trim()}`);
 };
 
-const apply = (action) => {
+const apply = async (action, applyMore) => {
   switch (action.type) {
     case "writeUserUnit":
       return writeWhole(action.path, action.content);
@@ -76,10 +78,23 @@ const apply = (action) => {
       return ran(systemctlUser("enable", "--now", action.unit), `systemctl --user enable --now ${action.unit}`);
     case "restartUserTimer":
       return ran(systemctlUser("restart", action.unit), `systemctl --user restart ${action.unit}`);
+    case "disableUserTimer":
+      return ran(systemctlUser("disable", "--now", action.unit), `systemctl --user disable --now ${action.unit}`);
+    case "removeUserUnit":
+      return rmSync(action.path, { force: true });
     default:
+      if (applyMore) return applyMore(action);
       throw new Error(`unknown action type: ${action.type}`);
   }
 };
+
+/** PRV-R9: an old pair's facts: its files there, its timer enabled or running (null when the manager can't be asked). */
+const observeOld = (paths, timer, unreachable) => ({
+  service: existsSync(paths.service),
+  timer: existsSync(paths.timer),
+  enabled: unreachable ? null : systemctlUser("is-enabled", timer).stdout.trim() === "enabled",
+  active: unreachable ? null : systemctlUser("is-active", timer).stdout.trim() === "active",
+});
 
 /**
  * A user timer's step, whole: its options, the host's config, the manager's environment, the plan shown, then applied.
@@ -87,7 +102,7 @@ const apply = (action) => {
  *   wantOf: (base: {hostName: string, paths: object, dryRun: boolean, config: object}) => object, plan: (want: object, facts: object) => object}} spec
  * @returns {number} the exit code
  */
-export const runUserTimerStep = (spec) => {
+export const runUserTimerStep = async (spec) => {
   const usage = `Usage: node ops/${spec.step}.mjs [--host <name>] [--dry-run]`;
   let values;
   try {
@@ -109,15 +124,22 @@ export const runUserTimerStep = (spec) => {
   const dryRun = Boolean(values["dry-run"]);
   const unreachable = busError();
   const env = unreachable ? process.env : managerEnvironment();
-  const paths = spec.pathsOf(env, env.HOME && isAbsolute(env.HOME) ? env.HOME : homedir());
-  const want = spec.wantOf({ hostName, paths, dryRun, config: loaded.config });
-  const plan = spec.plan(want, observe(paths, spec.timer, spec.engineFile, unreachable, unreachable ? null : unitFolderError(env)));
+  const home = env.HOME && isAbsolute(env.HOME) ? env.HOME : homedir();
+  const paths = spec.pathsOf(env, home);
+  const oldPaths = spec.oldTimer ? spec.oldTimer.pathsOf(env, home) : null;
+  const want = spec.wantOf({ hostName, paths, oldPaths, dryRun, config: loaded.config });
+  const facts = {
+    ...observe(paths, spec.timer, spec.engineFile, unreachable, unreachable ? null : unitFolderError(env)),
+    ...(oldPaths ? { old: observeOld(oldPaths, spec.oldTimer.timer, unreachable) } : {}),
+    ...(spec.observeMore ? spec.observeMore(want) : {}),
+  };
+  const plan = spec.plan(want, facts);
   console.log(formatPlan(`${spec.step}: host ${hostName}${dryRun ? " (dry run: nothing is changed)" : ""}`, plan));
   if (plan.stops.length) return 1;
   if (dryRun) return 0;
   for (const action of plan.actions) {
     console.log(`- ${describeAction(action)}`);
-    apply(action);
+    await apply(action, spec.applyMore);
   }
   return 0;
 };

@@ -5,7 +5,7 @@ import { basename, dirname, join } from "node:path";
 import { instanceFolder, movedFromRecord, userStatePaths } from "./layout.mjs";
 import { readRecordText } from "./moved-record-io.ts";
 import { applyMoveAction, observeMove } from "./move-workspace-io.mjs";
-import { userStateMoves } from "./user-state-move.ts";
+import { reviewsLegacyMove, reviewsRename, userStateMoves } from "./user-state-move.ts";
 
 type Config = { root: string; layout?: string };
 type Env = Record<string, string | undefined>;
@@ -29,7 +29,8 @@ export const observeUserState = (config: Config, env: Env, home: string, from: s
   record: readRecordText(movedFromRecord(config)),
   instance: observeFolder(instanceFolder(config) as string),
   state: observeFolder(userStatePaths(config, env, home).state as string),
-  moves: Object.fromEntries(userStateMoves(config, env, home).map((move) => [move.what, observeMove({ ...move, git: false }, { fsck: null, owner: process.getuid?.() })])),
+  // PRV-D9: the reports' folder under its old name, and the old layout's folder against it.
+  moves: Object.fromEntries([...userStateMoves(config, env, home), reviewsRename(config, env, home), reviewsLegacyMove(config, env, home)].flatMap((move) => (move ? [[move.what, observeMove({ ...move, git: false }, { fsck: null, owner: process.getuid?.() })]] : []))),
 });
 
 /** LAY-R8: applies one action of the plan, as the user. */

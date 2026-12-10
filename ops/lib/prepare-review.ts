@@ -49,7 +49,7 @@ export const prepareExitCode = (results: Array<{ ok: boolean }>): number => (res
 
 /** PRV-R5: a second prepare refused (as the hourly pass's exit for a live lock, LOGS-S3a). */
 export const PREPARE_BUSY = 75;
-/** PRV-D6: the lock's name in the reports' folder (<state>/meetings/). */
+/** PRV-D6: the lock's name in the reports' folder (<state>/reviews/, PRV-R9). */
 export const PREPARE_LOCK = ".prepare.lock";
 
 /** PRV-R5, PRV-Q4: the running prepare named, with when it started. */

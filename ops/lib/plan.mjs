@@ -151,6 +151,10 @@ export const describeAction = (action) => {
       return `start ${action.unit} now and with your user manager: systemctl --user enable --now ${action.unit}`;
     case "restartUserTimer":
       return `restart ${action.unit} so its new schedule applies: systemctl --user restart ${action.unit}`;
+    case "disableUserTimer":
+      return `stop ${action.unit} and keep it from starting again (PRV-R9: replaced): systemctl --user disable --now ${action.unit}`;
+    case "removeUserUnit":
+      return `remove ${action.path} (PRV-R9: the old name's unit)`;
     case "initBareRepo":
       return `create bare repo ${action.path} as ${action.owner} (group-readable)`;
     case "setGitConfig":

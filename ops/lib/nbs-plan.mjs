@@ -144,7 +144,7 @@ export const rootRefusal = (uid) =>
  * CMD-R5, CMD-D3, PRN-R12: the steps of nbs factory init and update, the same sequence, ending with the prune timer. build-base-image is decided just before
  * it runs (baseImageDecision), once the steps before it have installed libvirt.
  */
-export const factorySteps = () => [{ step: "install-host" }, { step: "vm-firewall" }, { step: "build-base-image" }, { step: "prune-timer" }, { step: "meeting-timer" }];
+export const factorySteps = () => [{ step: "install-host" }, { step: "vm-firewall" }, { step: "build-base-image" }, { step: "prune-timer" }, { step: "review-timer" }];
 
 /**
  * CMD-R5: whether build-base-image runs, from the pool as observed just before it (pure). It always builds a new image,

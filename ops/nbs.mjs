@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { ENGINE_LINK, FACTORY, NODE_BIN, oldLayoutNote, userStatePaths, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
 import { userStateRefusal } from "./lib/user-state.mjs";
+import { reviewsRename } from "./lib/user-state-move.ts";
 import { lockPool } from "./lib/image-pool.mjs";
 import { planProjectRemove, recheckResult, runRemoveActions } from "./lib/project-remove-plan.mjs";
 import { applyRemoveAction, observeRemove } from "./lib/project-remove.mjs";
@@ -531,10 +532,21 @@ const removeWork = (config, project, { dryRun, hostName }) => {
 };
 
 // PRM-R6, R7: the review by hand (REV-S5: once nbs meeting); its reports in the user's state folder (LAY-R6: the instance
-// folder's state/ with the split layout, else as before, PRM-Q5).
-const meetingReportsDir = (config) => userStatePaths(config, process.env, homedir()).meetings;
+// folder's state/ with the split layout, else as before, PRM-Q5; reviews/ since PRV-S4, PRV-R9).
+const meetingReportsDir = (config) => userStatePaths(config, process.env, homedir()).reviews;
 // LAY-R6: a real run writes its report there; the instance folder is install-host's (LAY-R4), never made here.
 const meetingStateRefusal = (config, dryRun) => {
+  // PRV-D9: the reports still under their old name: a run now would make reviews/ beside them, and their rename (nbs
+  // factory update's review-timer step) would be refused for good. A dry run writes nothing: it says so and goes on.
+  const legacy = reviewsRename(config, process.env, homedir());
+  if (legacy && existsSync(legacy.from)) {
+    const why = `${legacy.from} holds the review reports under their old name: run nbs factory update (its review-timer step renames it ${legacy.to}), then again`;
+    if (dryRun) say(`${why}: the real run would be refused`);
+    else {
+      console.error(`Cannot continue: ${why}`);
+      return why;
+    }
+  }
   const refusal = dryRun ? null : userStateRefusal(config);
   if (refusal) console.error(`Cannot continue: ${refusal}`);
   return refusal;

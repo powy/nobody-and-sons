@@ -133,7 +133,7 @@ export const reportText = ({ project, now, copyAt, entries, progress, pushes = n
   const ready = entries.filter((entry) => entry.state === "ready");
   const others = entries.filter((entry) => entry.state !== "ready");
   return [
-    `# Meeting: ${project}, ${now}`,
+    `# Review: ${project}, ${now}`,
     "",
     `Hourly copy: ${copyAt ?? "copy time unknown"}; ${quotaLine(usage)}.`,
     "",
