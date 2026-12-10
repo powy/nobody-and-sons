@@ -301,6 +301,11 @@ const failVm = (message, hint) => {
   return 1;
 };
 
+// HRLY-D12: the disk warnings, on stderr, before the plan of a run started by hand on a declared project; never an exit status.
+const warnIfAsked = (config, commandLine) => {
+  if (warnsAboutDisks(commandLine)) warnAboutDisks(config, { read: readDisksRecord, now: new Date(), complain: (line) => console.error(line) });
+};
+
 const startWork = async (config, project, { dryRun, hostName }) => {
   const name = vmName(project.name);
   const hostFacts = observeHost(project);
@@ -350,8 +355,6 @@ const main = async () => {
     return 1;
   }
   const { dryRun, host } = commandLine;
-  // HRLY-D12: the disk warnings, on stderr, before the plan of a run started by hand; never an exit status.
-  if (warnsAboutDisks(commandLine)) warnAboutDisks(loaded.config, { read: readDisksRecord, now: new Date(), complain: (line) => console.error(line) });
   if (commandLine.command === "ui") {
     // WS-R9: a host that hasn't moved to the workspaces is told once.
     const note = oldLayoutNote(loaded.config);
@@ -374,6 +377,7 @@ const main = async () => {
       console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
       return 1;
     }
+    warnIfAsked(loaded.config, commandLine);
     return meetingWork(loaded.config, found.project.name, commandLine.action, dryRun, commandLine.onlyNew);
   }
   if (["start", "stop", "director"].includes(commandLine.command)) {
@@ -382,6 +386,7 @@ const main = async () => {
       console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
       return 1;
     }
+    warnIfAsked(loaded.config, commandLine);
     const work = { start: startWork, stop: stopWork, director: directorWork }[commandLine.command];
     return work(loaded.config, found.project, { action: commandLine.action, stopAt: commandLine.stopAt, cancel: commandLine.cancel, dryRun, hostName, host });
   }

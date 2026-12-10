@@ -1,5 +1,5 @@
 // HRLY-D12: the visible disk-space warning, from the hourly service's disks record (PRN-R8): pure functions, shared by
-// the interface's home page and the nbs runs started by hand. The record is read elsewhere (ui-server's readRecord).
+// the interface's home page and the nbs runs started by hand. The record is read elsewhere (ui-server's readDisksRecord).
 
 const BYTES_IN_GIB = 2 ** 30;
 export const HOUR_MS = 60 * 60 * 1000;
@@ -13,6 +13,8 @@ const LOW_FREE_BYTES = 10 * BYTES_IN_GIB;
 const LOW_FREE_SHARE = 0.1;
 
 export const gibOfBytes = (bytes) => `${(bytes / BYTES_IN_GIB).toFixed(1)} GiB`;
+/** HRLY-D12 (review): a free figure in a warning is rounded down, like its share: 9.96 GiB is never shown as 10.0. */
+const gibDown = (bytes) => `${(Math.floor((bytes / BYTES_IN_GIB) * 10) / 10).toFixed(1)} GiB`;
 
 export const ago = (at, now) => {
   const hours = Math.floor((now.getTime() - Date.parse(at)) / HOUR_MS);
@@ -31,7 +33,7 @@ const entryWarning = (disk) => {
   if (disk.error !== undefined) return `${name}: its use can't be read: ${disk.error}`;
   if (!isLow(disk)) return null;
   const share = disk.totalBytes > 0 ? `, ${Math.floor((disk.freeBytes / disk.totalBytes) * 100)} %` : "";
-  return `low disk space: ${name} has ${gibOfBytes(disk.freeBytes)} free of ${gibOfBytes(disk.totalBytes)}${share}; the hourly copy stops below 5 GiB: see what prune can free (nbs ui, or node ops/prune.mjs --dry-run)`;
+  return `low disk space: ${name} has ${gibDown(disk.freeBytes)} free of ${gibOfBytes(disk.totalBytes)}${share}; the hourly copy stops below 5 GiB: see what prune can free (nbs ui, or node ops/prune.mjs --dry-run)`;
 };
 
 const ageWarning = (at, now) => {
@@ -55,6 +57,15 @@ export const diskWarnings = (record, now) => {
   return [ageWarning(record.at, now), ...record.disks.map(entryWarning)].filter(Boolean);
 };
 
+// HRLY-D12 (review): a read that throws is said like an unreadable record, never a failed command.
+const readSafely = (read, config) => {
+  try {
+    return read(config);
+  } catch (error) {
+    return { error: error instanceof Error ? error.message : String(error) };
+  }
+};
+
 /**
  * HRLY-D12: prints the warnings of the record `read` gives, one line each; returns nothing, so a warning never
  * changes a command's exit status.
@@ -62,5 +73,5 @@ export const diskWarnings = (record, now) => {
  * @param {{read: (config: object) => object|null, now: Date, complain: (line: string) => void}} io
  */
 export const warnAboutDisks = (config, { read, now, complain }) => {
-  for (const warning of diskWarnings(read(config), now)) complain(`Warning: ${warning}`);
+  for (const warning of diskWarnings(readSafely(read, config), now)) complain(`Warning: ${warning}`);
 };
