@@ -1,7 +1,7 @@
 // The hourly service as install-host installs it (spec docs/specs/HRLY-hourly-service.md, HRLY-R5, HRLY-D4): its
 // systemd units and the engine copy it runs. Pure.
 import { engineDigest, engineFolder } from "./engine.mjs";
-import { ENGINE_LINK, FACTORY, NODE_BIN, factoryPaths, usesWorkspaces, workspacePaths } from "./layout.mjs";
+import { ENGINE_LINK, FACTORY, NODE_BIN, splitFolders, usesWorkspaces } from "./layout.mjs";
 import { combinePlans, emptyPlan, planRootTextFile } from "./plan.mjs";
 
 export const HOURLY_SERVICE_PATH = "/etc/systemd/system/nbs-hourly.service";
@@ -43,8 +43,8 @@ export const hourlyNowFailure = (words, status, since) => {
 };
 
 /**
- * HRLY-R5: the service, oneshot as factory, limited in time, sandboxed: only the factory's root folder writable (with workspaces.root,
- * WS-R5: the state folder and each project's logs and mailbox),
+ * HRLY-R5: the service, oneshot as factory, limited in time, sandboxed: only the factory's root folder writable (with the split layout,
+ * LAY-R5: exchange/ alone; the old layout: the root),
  * nothing shared with the host (devices, IPC). HRLY-D10: its network reaches only the VMs' subnet (the copy) and local
  * sockets (libvirt's, for their state); with no VM network known, no network at all. A VM sends what the copy writes:
  * one file is capped by the kernel, memory and processes too, and new files are 640/750.
@@ -91,21 +91,17 @@ export const hourlyServiceUnit = (config, vmNetwork) =>
   ].join("\n");
 
 /**
- * WS-R5: what the pass may write. With workspaces.root: the state folder, and each project's logs and mailbox, optional
- * (`-`: a missing workspace never fails the unit), bound into an empty /home (ProtectHome=tmpfs) so no other file of a
- * home is visible. Never /var/lib/factory itself (authorized_keys).
+ * LAY-R5: what the pass may write. With the split layout: exchange/ and nothing else, the same unit whatever the
+ * projects (one added later needs no new unit: the pass copies it once `nbs factory update` has installed the engine
+ * with its config, HRLY-D4), bound into an empty /home (ProtectHome=tmpfs) and an empty
+ * read-only root, so nothing else of a home, nor the user's own folders, is visible. Never
+ * /var/lib/factory itself (authorized_keys). install-host makes exchange/ before the unit (LAY-S2): a missing one fails it.
  */
 const writablePaths = (config) => {
   if (!usesWorkspaces(config)) return [`ReadWritePaths=${config.root}`];
-  const projects = (config.projects ?? []).map((project) => workspacePaths(config, project.name)).map(({ logs, mailbox }) => `-${logs} -${mailbox}`);
-  // An empty read-only tmpfs over the workspaces root, in or outside /home: the folders above the bound ones are then
-  // systemd's, so none can be swapped for a link during the pass (S3b review).
-  return [
-    `ReadWritePaths=${factoryPaths(config).state}`,
-    ...projects.map((paths) => `ReadWritePaths=${paths}`),
-    `TemporaryFileSystem=${config.workspacesRoot}:ro`,
-    ...projects.map((paths) => `BindPaths=${paths}`),
-  ];
+  const exchange = splitFolders(config.root).exchange;
+  // The folders above the bound one are then systemd's, so none can be swapped for a link during the pass (S3b review).
+  return [`ReadWritePaths=${exchange}`, `TemporaryFileSystem=${config.root}:ro`, `BindPaths=${exchange}`];
 };
 
 /** HRLY-R5: every hour; a pass missed while the host was off runs at the next boot. */

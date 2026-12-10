@@ -213,7 +213,7 @@ const fileStops = (project, pool, files) => {
 export const planProjectRemove = (project, facts) => {
   const name = vmName(project);
   const refuse = (stops) => ({ ...emptyPlan(), stops });
-  if (!facts.workspaces) return refuse(["nbs project remove needs workspaces.root: the mailbox is read through factory's bundle, which lives in the workspaces (ADR-0015); on the old layout, remove the VM by hand"]);
+  if (!facts.workspaces) return refuse(["nbs project remove needs the split layout: the mailbox is read through factory's bundle, which lives in exchange/<project>/ (ADR-0015); on the old layout, remove the VM by hand"]);
   if (facts.domainError) return refuse([`libvirt can't tell the state of ${name} (${facts.domainError}): nothing is removed`]);
   if (facts.domainState === null)
     return refuse([`${name} has no VM (its domain is gone), so its checkout can't be checked (PRN-R11, PRN-D13): if you are sure no work is left in its files, delete them by hand: ${list(facts.files.map((file) => file.path)) || "none found"}`]);

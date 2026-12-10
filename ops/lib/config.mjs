@@ -2,7 +2,7 @@
 // parsed once into checked values. Keys are documented in config/README.md.
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { INSTANCE_POOL, ROOT_EXAMPLE } from "./layout.mjs";
+import { FACTORY_HOME, INSTANCE_POOL, ROOT_EXAMPLE, SPLIT_ROOT_DEFAULT } from "./layout.mjs";
 
 const HOST_NAME = /^[a-z0-9][a-z0-9-]*$/;
 /** A project's name, and the rule as told to the user (also used by nbs, CMD-R6); also what keeps a project's paths
@@ -37,9 +37,8 @@ const checkVmSizes = (prefix, sizes, required) =>
     : [{ key: prefix, reason: "must be an object (see config/README.md)" }];
 
 const KNOWN_KEYS = {
-  "": ["paths", "workspaces", "node", "projects", "baseImage", "claudeCode", "ccusage", "mise", "codex", "uv", "git", "libvirt", "vm", "prune"],
+  "": ["paths", "layout", "node", "projects", "baseImage", "claudeCode", "ccusage", "mise", "codex", "uv", "git", "libvirt", "vm", "prune"],
   paths: ["root"],
-  workspaces: ["root"],
   node: ["version", "sha256"],
   baseImage: ["ubuntuRelease", "ubuntuBuild", "sha256"],
   claudeCode: ["version", "sha256"],
@@ -70,10 +69,12 @@ export const mergeConfig = (base, override) =>
 /** The host name to use: `--host` when given, otherwise the machine's hostname in lowercase. */
 export const hostNameFrom = (hostOption, machineHostname) => (hostOption ?? machineHostname).toLowerCase();
 
-// AGC-Q7 (user, 2026-12-09): keys removed since the image stopped reading the dotfiles (AGC-S3); a file still
-// carrying one is refused with what to do, not a bare "unknown key".
-const REMOVED_KEYS = ["chezmoi", "dotfiles"];
-const REMOVED_REASON = "removed (AGC-Q7: the image no longer uses the dotfiles): delete this key";
+// Removed top-level keys: a file still carrying one is refused with what to do, not a bare "unknown key".
+// AGC-Q7 (user, 2026-12-09): the image stopped reading the dotfiles (AGC-S3).
+// LAY-D3 (ADR-0023): the WS target layout is gone; a file still naming it is told what replaces it.
+const DOTFILES_REMOVED = "removed (AGC-Q7: the image no longer uses the dotfiles): delete this key";
+const WORKSPACES_REMOVED = `removed (LAY-D3, ADR-0023): delete it; the host stays on the old layout until the move (LAY-S5) brings it to layout: "split" (paths.root its one root, default ${SPLIT_ROOT_DEFAULT})`;
+const REMOVED_KEYS = { chezmoi: DOTFILES_REMOVED, dotfiles: DOTFILES_REMOVED, workspaces: WORKSPACES_REMOVED };
 
 const valueAt = (object, keyPath) => keyPath.split(".").reduce((value, key) => (isPlainObject(value) ? value[key] : undefined), object);
 
@@ -83,7 +84,7 @@ const unknownKeys = (merged) =>
     if (!isPlainObject(section)) return [];
     return Object.keys(section)
       .filter((key) => !allowed.includes(key))
-      .map((key) => ({ key: prefix ? `${prefix}.${key}` : key, reason: !prefix && REMOVED_KEYS.includes(key) ? REMOVED_REASON : "unknown key (see config/README.md)" }));
+      .map((key) => ({ key: prefix ? `${prefix}.${key}` : key, reason: (!prefix && Object.hasOwn(REMOVED_KEYS, key) && REMOVED_KEYS[key]) || "unknown key (see config/README.md)" }));
   });
 
 /** True for an absolute path of plain segments: no spaces, no `.` or `..`, not `/` alone. */
@@ -96,16 +97,28 @@ const checkRoot = (root, key = "paths.root", example = ROOT_EXAMPLE) =>
     ? []
     : [{ key, reason: `must be an absolute path at least two levels deep, like ${example} (letters, digits, . _ -)` }];
 
-// WS-R1: optional, in the host file only (in the defaults it would move every host at once); when set, checked
-// like paths.root (HOST-F3).
-const checkWorkspacesRoot = (workspaces) => {
-  if (workspaces === undefined || (isPlainObject(workspaces) && workspaces.root === undefined)) return [];
-  if (!isPlainObject(workspaces)) return [{ key: "workspaces", reason: "must be an object (see config/README.md)" }];
-  const errors = checkRoot(workspaces.root, "workspaces.root", "/home/<you>/work");
-  // WS-R7: the gate allows only a mailbox of plain folder names, none starting with a dot.
-  if (!errors.length && workspaces.root.split("/").some((segment) => segment.startsWith("."))) return [{ key: "workspaces.root", reason: "no folder name may start with a dot (the gate refuses such a mailbox path)" }];
-  return errors;
+// LAY-R7, LAY-Q1: optional, in the host file only (in the defaults it would move every host at once); "split" only.
+const checkLayout = (layout) => (layout === undefined || layout === "split" ? [] : [{ key: "layout", reason: 'must be "split" (or absent: the old layout)' }]);
+
+// LAY-R1: with the split layout, the root holds the mailboxes: WS-R7's rule, no folder name starting with a dot (the
+// gate allows only a mailbox of plain folder names).
+// LAY-R3 (review of LAY-S1): never factory's home, under it or above it: factory would own a parent of the user's folders.
+const checkSplitRoot = (root) => {
+  const errors = checkRoot(root, "paths.root", SPLIT_ROOT_DEFAULT);
+  if (errors.length) return errors;
+  if (root.split("/").some((segment) => segment.startsWith("."))) return [{ key: "paths.root", reason: "no folder name may start with a dot (the gate refuses such a mailbox path)" }];
+  const within = (inner, outer) => inner === outer || inner.startsWith(`${outer}/`);
+  if (within(root, FACTORY_HOME) || within(FACTORY_HOME, root)) return [{ key: "paths.root", reason: `must not be factory's home (${FACTORY_HOME}), under it or above it` }];
+  return [];
 };
+
+// LAY-D4: with the split layout, a project named state would share exchange/state/ with the factory's state, and one
+// named worktrees would have its checkout at its workspace's worktrees/.
+const SPLIT_RESERVED_NAMES = ["state", "worktrees"];
+const checkSplitProjectNames = (projects) =>
+  Object.keys(isPlainObject(projects) ? projects : {})
+    .filter((name) => SPLIT_RESERVED_NAMES.includes(name))
+    .map((name) => ({ key: `projects.${name}`, reason: `a reserved name with the split layout (${SPLIT_RESERVED_NAMES.join(", ")}): its folders would clash with the factory's` }));
 
 // A map platform → SHA-256, limited to the given platforms.
 const checkChecksums = (key, sums, platforms) =>
@@ -239,26 +252,29 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
   ];
   if (notObjects.length) return { ok: false, errors: notObjects };
   const merged = mergeConfig(defaults, host);
+  // LAY-R1: with the split layout, the root's default is its own; a root the host file sets wins.
+  const split = merged.layout === "split" && defaults.layout === undefined;
+  // A paths.root set to anything but a path is checked (and refused), never replaced by the default.
+  const root = split ? (host.paths === undefined || (isPlainObject(host.paths) && host.paths.root === undefined) ? SPLIT_ROOT_DEFAULT : valueAt(host, "paths.root")) : valueAt(merged, "paths.root");
   const errors = [
     ...(HOST_NAME.test(hostName) ? [] : [{ file: files.host, key: "(host name)", reason: "lowercase letters, digits and dashes" }]),
     ...unknownKeys(merged),
-    ...checkRoot(valueAt(merged, "paths.root")),
-    ...(valueAt(defaults, "workspaces.root") === undefined
-      ? checkWorkspacesRoot(merged.workspaces)
-      : [{ file: files.defaults, key: "workspaces.root", reason: "set it in the host file only (each host moves on its own)" }]),
+    ...(split ? checkSplitRoot(root) : checkRoot(root)),
+    ...(defaults.layout === undefined ? checkLayout(merged.layout) : [{ file: files.defaults, key: "layout", reason: "set it in the host file only (each host moves on its own)" }]),
     ...checkNode(merged),
     ...checkImageInputs(merged),
     ...checkPrune(merged),
     ...checkProjects(merged.projects ?? {}),
+    ...(split ? checkSplitProjectNames(merged.projects) : []),
   ].map((error) => ({ file: error.file ?? fileOf(error.key), ...error }));
   if (errors.length) return { ok: false, errors };
   return {
     ok: true,
     config: {
       hostName,
-      root: merged.paths.root,
-      // WS-R1, R9: only when set, so today's layout parses as before.
-      ...(merged.workspaces?.root === undefined ? {} : { workspacesRoot: merged.workspaces.root }),
+      root,
+      // LAY-R7: only when set, so the old layout parses as before.
+      ...(split ? { layout: "split" } : {}),
       node: { version: merged.node.version, sha256: merged.node.sha256 },
       baseImage: { ubuntuRelease: merged.baseImage.ubuntuRelease, ubuntuBuild: merged.baseImage.ubuntuBuild, sha256: merged.baseImage.sha256 },
       claudeCode: { version: merged.claudeCode.version, sha256: merged.claudeCode.sha256 },
@@ -267,8 +283,8 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
       codex: { version: merged.codex.version, sha256: merged.codex.sha256 },
       uv: { version: merged.uv.version },
       gitIdentity: merged.git ? { name: merged.git.name, email: merged.git.email } : null,
-      // WS-D13: with workspaces.root, the instance's pool unless the host file names one; without, as before.
-      libvirtPool: merged.workspaces?.root === undefined ? merged.libvirt.pool : (host.libvirt?.pool ?? INSTANCE_POOL),
+      // WS-D13: with the split layout, the instance's pool unless the host file names one; without, as before.
+      libvirtPool: split ? (host.libvirt?.pool ?? INSTANCE_POOL) : merged.libvirt.pool,
       vm: merged.vm,
       prune: {
         baseImages: { keepNewest: merged.prune.baseImages.keepNewest, buildFreeGiB: merged.prune.baseImages.buildFreeGiB },

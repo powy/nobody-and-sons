@@ -28,7 +28,7 @@ const clean = () => ({
   ],
   pool: "/pool",
   files: FILES,
-  mailbox: "/home/me/work/shop-ws/development-buffer.git",
+  mailbox: "/home/me/work/exchange/shop/mailbox.git",
   hostFile: "config/hosts/box.json",
 });
 const plan = (facts) => planProjectRemove("shop", { ...clean(), ...facts });
@@ -91,7 +91,7 @@ test("PRN-R11: all checks pass: logs pulled, the VM read again, then the domain 
     { type: "removeVmFile", path: "/pool/nbs-shop.known_hosts", recursive: false },
   ]);
   const notes = result.notes.join("\n");
-  assert.match(notes, /kept.*development-buffer\.git.*archive/s, "PRN-D10");
+  assert.match(notes, /kept.*mailbox\.git.*archive/s, "PRN-D10");
   assert.match(notes, /authorized_keys.*shop/s, "the gate's line for this VM, to remove by hand");
   assert.match(notes, /config\/hosts\/box\.json/, "the project's entry, to remove by hand");
   assert.match(notes, /checked: 2 branches/);
@@ -138,8 +138,8 @@ test("PRN-R11 (B5, ADR-0015): the mailbox is read only through factory's bundle 
   }
 });
 
-test("PRN-R11 (B5): the old layout has no bundle to read the mailbox through (ADR-0015): refused, naming workspaces.root", () => {
-  assert.match(stopsOf({ workspaces: false }), /workspaces\.root/);
+test("PRN-R11 (B5): the old layout has no bundle to read the mailbox through (ADR-0015): refused, naming the split layout", () => {
+  assert.match(stopsOf({ workspaces: false }), /needs the split layout/);
 });
 
 test("PRN-R11, PRN-D13: a VM whose domain is already gone can't be checked: refused, its files named for removal by hand", () => {

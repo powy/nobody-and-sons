@@ -22,7 +22,7 @@ const refs = (gitDir) => git(scratch, `--git-dir=${gitDir}`, "for-each-ref", "--
 before(() => {
   scratch = mkdtempSync(join(tmpdir(), "nbs-bundles-"));
   const names = Array.from({ length: 20 }, (_, index) => ({ name: `p${index}` }));
-  config = { hostName: "box", root: join(scratch, "old"), workspacesRoot: join(scratch, "work"), libvirtPool: "scald", projects: [...names, { name: "empty" }] };
+  config = { hostName: "box", root: join(scratch, "work"), layout: "split", libvirtPool: "scald", projects: [...names, { name: "empty" }] };
 });
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -135,7 +135,7 @@ test("ADR-0015: factory's drop missing or swapped for a link: nothing is written
   takeMain(config, p.project);
   const branches = bundleBranches(config, p.project);
   assert.equal(branches.ok, false);
-  assert.match(branches.error, /development-buffer-drop/);
+  assert.match(branches.error, /from-vm/);
   assert.deepEqual(readdirSync(elsewhere), []);
   rmSync(p.paths.factoryDrop);
   assert.equal(bundleBranches(config, p.project).ok, false);

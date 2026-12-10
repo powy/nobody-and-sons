@@ -50,6 +50,17 @@ export const lockHolder = (text, { bootId, startTimeOf }) => {
 export const unsafeWorkspaceFolders = (folders, { uid, guards, others }) => {
   const named = (folder) => folder.path.split("/").at(-1);
   const sameAs = (folder, list) => list.find((guard) => guard.dev === folder.dev && guard.ino === folder.ino);
+  // LAY-R5: with the split layout, exchange/<project>/ itself first (systemd binds all of exchange/): a link there
+  // would take the pass elsewhere. Named with its parent (exchange/shop); checked against the protected folders.
+  const project = folders.exchange;
+  if (project?.exists) {
+    const name = project.path.split("/").slice(-2).join("/");
+    if (project.link) return `${name} is a link`;
+    if (!project.dir) return `${name} is not a folder`;
+    if (project.uid !== uid) return `${name} is not owned by the account running the pass`;
+    const same = sameAs(project, guards);
+    if (same) return `${name} is ${same.name}`;
+  }
   const seen = [];
   for (const folder of [folders.logs, folders.mailbox]) {
     if (!folder.exists) continue;

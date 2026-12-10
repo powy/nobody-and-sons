@@ -1,7 +1,7 @@
 // Unit tests of the promotion's decisions (spec docs/specs/LOGS-log-retrieval.md, LOGS-S2).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addCounts, emptyCounts, needsPrefixCheck, promotionOf, stagingOrder } from "./log-promote.ts";
+import { addCounts, countsLine, emptyCounts, needsPrefixCheck, promotionOf, stagingOrder } from "./log-promote.ts";
 import type { Entry } from "./log-promote.ts";
 import { incomingPaths } from "./layout.mjs";
 import { runStamp } from "./plan.mjs";
@@ -69,10 +69,15 @@ test("LOGS-R10: counts add up, the inputs untouched", () => {
   assert.deepEqual(a.leftStaged, ["claude/a"]);
 });
 
-test("LOGS-R4, R8, D5: the destination's staging folder, lock and set-aside folder", () => {
+test("LOGS-R4, R8, D5: the destination's staging folder and lock; no set-aside folder (LOGS-D5 appends in place)", () => {
   assert.deepEqual(incomingPaths("/srv/nbs/archive/shop"), {
     incoming: "/srv/nbs/archive/shop/incoming",
     lock: "/srv/nbs/archive/shop/incoming.lock",
-    replaced: "/srv/nbs/archive/shop/incoming/.replaced",
   });
+});
+
+test("LOGS-R10: one module's counts as one journal line: files and bytes per outcome, and how many were left staged", () => {
+  assert.equal(countsLine(emptyCounts()), "0 new, 0 grown (0 bytes added), 0 identical, 0 moved to history (0 bytes), 0 left staged");
+  const counts = { new: 2, identical: 5, grown: 1, grownBytes: 340, rewritten: 1, rewrittenBytes: 12, leftStaged: ["a", "b"] };
+  assert.equal(countsLine(counts), "2 new, 1 grown (340 bytes added), 5 identical, 1 moved to history (12 bytes), 2 left staged");
 });

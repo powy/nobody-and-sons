@@ -5,6 +5,7 @@ import { LOG_MODULES } from "./log-serve.mjs";
 import { copiedGitConfigNote, receiverFilterArgs } from "./copy-filters.mjs";
 import { historyDir, inodesStop, inodesTooFew, MAX_FILE_SIZE, MIN_FREE_BYTES } from "./pull-logs-plan.mjs";
 import { logKeySshArgs } from "./vm-log-key-plan.mjs";
+import { partialDir, stagingDir } from "./layout.mjs";
 import { vmName } from "./vm-content.mjs";
 
 const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
@@ -59,8 +60,9 @@ export const excludeAddress = (cidr, address) => {
 };
 
 /**
- * HRLY-R6, HRLY-D9: one module's rsync, as factory, with its key alone: never deletes, links skipped, the archive's
- * previous copy of a changed file moved to this pass's history folder.
+ * HRLY-R6, LOGS-R4: one module's rsync, as factory, with its key alone, into the pass's staging folder: never deletes,
+ * links skipped, the archive's copy as the basis (an unchanged file isn't staged). No --backup: the promotion alone
+ * decides what goes to history (LOGS-R2).
  * @param {{address: string, keys: {key: string, knownHostsFile: string}, module: {module: string, to: string}, dest: string, stamp: string}} inputs
  */
 export const copyArgs = ({ address, keys, module, dest, stamp }) => [
@@ -69,8 +71,10 @@ export const copyArgs = ({ address, keys, module, dest, stamp }) => [
   "--no-links",
   "--chmod=D750,F640",
   `--max-size=${MAX_FILE_SIZE}`,
-  "--backup",
-  `--backup-dir=${historyDir(dest, stamp)}/${module.to}`,
+  `--compare-dest=${dest}/${module.to}/`,
+  // Review: a receiver killed mid-file leaves its temporary file here, outside every staging folder (never promoted).
+  // No --fsync: it needs rsync 3.2.4, and HRLY-D9 allows an older one with the security fixes backported.
+  `--temp-dir=${partialDir(dest)}`,
   "--timeout=120",
   // The whole file list first: a sender's late list entries can't steer where files land (CVE-2024-12087).
   "--no-inc-recursive",
@@ -81,7 +85,7 @@ export const copyArgs = ({ address, keys, module, dest, stamp }) => [
   "--rsh",
   ["ssh", ...logKeySshArgs(keys)].join(" "),
   `agent@${address}::${module.module}/`,
-  `${dest}/${module.to}/`,
+  `${stagingDir(dest, stamp)}/${module.to}/`,
 ];
 
 /** HRLY-D11: the largest usage report kept (a VM's answer: bounded before it is parsed). */
@@ -140,4 +144,18 @@ export const planVmCopy = ({ project, archive, stamp, keys, facts, minFreeBytes 
     dirs: modules.map(({ to }) => `${archive}/${to}`).filter((dir) => !facts.existingDirs.includes(dir)),
     ...(facts.gitConfigCopied ? { note: `${project}: ${copiedGitConfigNote(`${archive}/state/.git/config`)}` } : {}),
   };
+};
+
+/** rsync's limit on --compare-dest folders, the archive's own included. */
+const MAX_BASES = 20;
+
+/**
+ * Review (risk S1): the copy's args with the earlier staging folders still holding entries of the module added as
+ * further bases, after the archive's own (rsync stops at the first exact match): a copy waiting there is never staged
+ * again. `earlier` is the stamps' folders, newest first.
+ */
+export const withEarlierBases = (args, dest, to, earlier) => {
+  const at = args.findIndex((arg) => arg.startsWith("--compare-dest="));
+  const bases = earlier.slice(0, MAX_BASES - 1).map((stamp) => `--compare-dest=${stagingDir(dest, stamp)}/${to}/`);
+  return at < 0 ? args : [...args.slice(0, at + 1), ...bases, ...args.slice(at + 1)];
 };
