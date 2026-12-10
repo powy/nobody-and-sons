@@ -28,6 +28,8 @@ const PROJECT = `vmft${tag}`;
 const DOMAIN = `nbs-${PROJECT}`;
 const HOST = `vmfiles-test-${tag}`;
 const BASE = "nbs-base-20261201T1000Z.qcow2";
+// VM-R17 (#208's follow-up): the seed folder and ISO a re-seed kept aside move with the VM.
+const KEPT = [`${DOMAIN}.seed.bak-20261210T0100Z`, `${DOMAIN}.seed.iso.bak-20261210T0100Z`];
 
 const scratch = mkdtempSync(join(tmpdir(), "nbs-vm-files-testhost-"));
 const old = join(scratch, "old");
@@ -87,6 +89,9 @@ step("setup: a throwaway pool with a base image and a VM disk backed by it, a do
   execFileSync("qemu-img", ["create", "-q", "-f", "qcow2", "-b", join(old, BASE), "-F", "qcow2", join(old, `${DOMAIN}.qcow2`)]);
   writeFileSync(join(old, `${DOMAIN}.seed.iso`), "not an ISO: never booted\n");
   writeFileSync(join(old, "not-ours.img"), "stays\n");
+  mkdirSync(join(old, KEPT[0]));
+  writeFileSync(join(old, KEPT[0], "user-data"), "kept seed\n");
+  writeFileSync(join(old, KEPT[1]), "kept seed ISO\n");
   assertRan(virsh("pool-define-as", POOL, "dir", "--target", old), "pool-define-as");
   assertRan(virsh("pool-start", POOL), "pool-start");
   const xml = join(scratch, "domain.xml");
@@ -104,11 +109,12 @@ step("LAY-R8: a dry run plans the move and changes nothing", () => {
   const dry = asUser("--dry-run");
   assertRan(dry, "move-vm-files --dry-run");
   assert.match(dry.stdout, new RegExp(`${DOMAIN}\\.qcow2`));
+  for (const name of KEPT) assert.ok(dry.stdout.includes(name), `the dry run shows ${name} moving`);
   assert.equal(existsSync(join(old, `${DOMAIN}.qcow2`)), true);
   assert.equal(existsSync(vms), false);
 });
 
-step("LAY-R8, WS-S5c: the move: the files in vms/ (root:libvirt 2775), the disk backed by the base image's new path, the definition pointing there, the old pool still defined with what isn't the factory's", () => {
+step("LAY-R8, WS-S5c, VM-R17: the move: the files in vms/ (root:libvirt 2775) with the seeds a re-seed kept, the disk backed by the base image's new path, the definition pointing there, the old pool still defined with what isn't the factory's", () => {
   assertRan(moveVmFiles(), "move-vm-files");
   assert.equal(execFileSync("stat", ["-c", "%U:%G %a", vms], { encoding: "utf8" }).trim(), "root:libvirt 2775");
   assert.equal(backingOf(join(vms, `${DOMAIN}.qcow2`)), join(vms, BASE));
@@ -118,6 +124,9 @@ step("LAY-R8, WS-S5c: the move: the files in vms/ (root:libvirt 2775), the disk 
   assert.doesNotMatch(xml, new RegExp(`${old}/`));
   assert.equal(virsh("pool-info", POOL).status, 0, "the old pool is left defined");
   assert.equal(readFileSync(join(old, "not-ours.img"), "utf8"), "stays\n");
+  for (const name of KEPT) assert.equal(existsSync(join(old, name)), false, `${name} left in the old pool`);
+  assert.equal(sudo("cat", join(vms, KEPT[0], "user-data")).stdout, "kept seed\n");
+  assert.equal(sudo("cat", join(vms, KEPT[1])).stdout, "kept seed ISO\n");
   assert.equal(virsh("domstate", DOMAIN).stdout.trim(), "shut off", "not started yet");
 });
 

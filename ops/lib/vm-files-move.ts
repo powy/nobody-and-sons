@@ -2,13 +2,14 @@
 // LAY-Q6, LAY-S5b; from WS-R10, WS-S5c), and libvirt.pool dropped from the host file once every file has moved (LAY-Q6
 // by: user, LAY-D12 by: agent, the director) (pure).
 // LAY-D11: a rename only (LAY-Q6 puts the root on the pool's disk): another filesystem stops, never a copy.
-// LAY-D14: what moves, by name: the base images' files and each declared project's VM files; nothing else of the pool.
+// LAY-D14: what moves, by name: the base images' files and each declared project's VM files (with the seeds a re-seed
+// kept aside, VM-R17); nothing else of the pool.
 // LAY-D15: SELinux: vms/ relabelled when its rule is in place (vms/ labelled) and the run changes something or
 // restorecon's dry run would change a label in vms/; a vms/ made now is install-host's to label.
 // LAY-D16 (by: agent, the director): the root may be inside the old pool's folder (LAY-Q6 puts it on the pool's disk):
 // a path under vms/ is never the old folder's; the old folder inside vms/ stops.
 import { basename, dirname, join } from "node:path";
-import { INSTANCE_POOL, isBaseImageFile, splitFolders, usesWorkspaces, vmFiles, vmName } from "./layout.mjs";
+import { INSTANCE_POOL, KEPT_SEED_FILE, isBaseImageFile, splitFolders, usesWorkspaces, vmFiles, vmName } from "./layout.mjs";
 import { LIBVIRT_NAME } from "./config.mjs";
 import { NOT_SPLIT } from "./move-workspace-plan.mjs";
 import { POOL_LOCK } from "./pool-lock.mjs";
@@ -34,10 +35,15 @@ export const vmsFolder = (config: { root: string }): string => splitFolders(conf
 /** The host file's path in the checkout, as the user knows it. */
 const hostFileName = (config: Config) => `config/hosts/${config.hostName}.json`;
 
-/** LAY-D14: the names of the pool's entries that move: the base images' files, each declared project's VM files. */
+/**
+ * LAY-D14: the names of the pool's entries that move: the base images' files, each declared project's VM files, and
+ * the seeds a re-seed of that VM kept aside (VM-R17, .bak-<stamp>: they go with the VM, as project-remove takes them).
+ */
 export const vmFilesToMove = (config: Config, names: string[]): string[] => {
   const ours = new Set(config.projects.flatMap((project) => Object.entries(vmFiles("", project.name)).filter(([key]) => key !== "name").map(([, path]) => basename(path))));
-  return names.filter((name) => ours.has(name) || (isBaseImageFile(name) && !isBuildOverlay(name)));
+  const declared = new Set(config.projects.map((project) => vmName(project.name)));
+  const keptSeed = (name: string) => declared.has(KEPT_SEED_FILE.exec(name)?.[1] ?? "");
+  return names.filter((name) => ours.has(name) || keptSeed(name) || (isBaseImageFile(name) && !isBuildOverlay(name)));
 };
 
 /**
