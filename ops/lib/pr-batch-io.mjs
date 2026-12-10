@@ -16,7 +16,7 @@ const stop = (error) => ({ ok: false, error: printable(error) });
  */
 export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid, gh, confirm, say: sayRaw }) => {
   const say = (line) => sayRaw(printable(line));
-  if (!usesWorkspaces(config)) return stop("nbs pr needs workspaces.root: the bundles live in the workspaces (ADR-0015, PRM-D12)");
+  if (!usesWorkspaces(config)) return stop("nbs pr needs the split layout: the bundles live in exchange/<project>/ (ADR-0015, PRM-D12)");
   const names = [...new Set(branches)];
   for (const name of names) {
     const refusal = branchRefusal(name);

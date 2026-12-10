@@ -104,3 +104,12 @@ test("PRN-R7: the report keeps the removed VMs as kept, plans nothing, and fails
   assert.match(failed.targets["removed-vms"].notPruned.join("\n"), /cannot list libvirt's VMs/);
   assert.equal(failed.failed, true);
 });
+
+test("VM-R17 (review of VM-S10, M4): a removed VM's seeds kept by a re-seed (.bak-<stamp>) are listed with its files", () => {
+  const kept = [file("nbs-old.seed.bak-20261210T0100Z", 4096, 20), file("nbs-old.seed.iso.bak-20261210T0100Z", 1024, 20), file("nbs-old.seed.bak-x", 1, 20)];
+  const plan = planRemovedVms(facts({ entries: [...facts().entries, ...kept] }), { projects: ["shop"], now });
+  const files = plan.removed[0].files;
+  assert.ok(files.includes(`${pool}/nbs-old.seed.bak-20261210T0100Z`), files.join("\n"));
+  assert.ok(files.includes(`${pool}/nbs-old.seed.iso.bak-20261210T0100Z`), files.join("\n"));
+  assert.ok(!files.includes(`${pool}/nbs-old.seed.bak-x`), "a name that isn't a re-seed's");
+});

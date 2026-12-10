@@ -104,8 +104,8 @@ const planExistingPool = (name, pool, path) => {
 };
 
 /**
- * WS-D13 (S4 review): with workspaces.root the pool is the instance's, made by install-host in images/ after checking
+ * WS-D13 (S4 review): with the split layout, the pool is the instance's, made by install-host in vms/ after checking
  * the instance folder; run alone this step would put it in libvirt's folder. The refusal, or null.
  */
 export const poolScriptRefusal = (config) =>
-  usesWorkspaces(config) ? "with workspaces.root the pool is the instance's: run sudo node ops/install-host.mjs, which makes it in the instance folder's images/ (a pool the host names is never made)" : null;
+  usesWorkspaces(config) ? "with the split layout, the pool is the instance's: run sudo node ops/install-host.mjs, which makes it in vms/ (a pool the host names is never made)" : null;

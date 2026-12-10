@@ -27,13 +27,6 @@
   "ccusage": {
     "version": "20.1.2"
   },
-  "chezmoi": {
-    "version": "2.74.2",
-    "sha256": {
-      "amd64": "5f2024119a1860f18f2243b892dd43a79f0fefe2ebef9786ee143f4d5fd69ccb",
-      "arm64": "bb1521dd02aff3967d61937213110e79ddd6e181e0856cf51e80dba01fda245f"
-    }
-  },
   "mise": {
     "version": "2026.12.5",
     "sha256": {

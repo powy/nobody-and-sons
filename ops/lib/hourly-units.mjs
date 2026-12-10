@@ -1,7 +1,7 @@
 // The hourly service as install-host installs it (spec docs/specs/HRLY-hourly-service.md, HRLY-R5, HRLY-D4): its
 // systemd units and the engine copy it runs. Pure.
 import { engineDigest, engineFolder } from "./engine.mjs";
-import { ENGINE_LINK, FACTORY, NODE_BIN, factoryPaths, usesWorkspaces, workspacePaths } from "./layout.mjs";
+import { ENGINE_LINK, FACTORY, NODE_BIN, splitFolders, usesWorkspaces } from "./layout.mjs";
 import { combinePlans, emptyPlan, planRootTextFile } from "./plan.mjs";
 
 export const HOURLY_SERVICE_PATH = "/etc/systemd/system/nbs-hourly.service";
@@ -10,8 +10,41 @@ export const HOURLY_TIMER = "nbs-hourly.timer";
 export const HOURLY_SERVICE = "nbs-hourly.service";
 
 /**
- * HRLY-R5: the service, oneshot as factory, limited in time, sandboxed: only the factory's root folder writable (with workspaces.root,
- * WS-R5: the state folder and each project's logs and mailbox),
+ * LOGS-D6: a copy on demand (nbs stop, nbs project remove) is the hourly pass, started now and waited for (Type=oneshot).
+ * `activeState` is `systemctl is-active`'s answer: while a pass runs ("activating"), or when that is unknown (no
+ * answer), a start would only join it, and it may have copied the project before now: a second start follows.
+ */
+export const hourlyNowCommands = (activeState, { interactive = true } = {}) => {
+  // Without a terminal (a stop run by nbs ui), sudo must not wait for a password nobody can type (review S3).
+  const start = interactive ? ["sudo", "systemctl", "start", HOURLY_SERVICE] : ["sudo", "-n", "systemctl", "start", HOURLY_SERVICE];
+  const state = String(activeState).trim();
+  return state === "activating" || state === "" ? [start, start] : [start];
+};
+
+/**
+ * LOGS-D6 (review B1, M3): why the hourly pass can't copy this project now, or null. The service runs the installed
+ * engine with its own config: a project it doesn't declare would be skipped by a pass that still ends with 0. A timer
+ * held (a workspace migration half done) means the installed engine must not run.
+ * @param {{projects: string[] | null, timerState: string}} engine the installed config's projects (null: unreadable)
+ */
+export const hourlyNowRefusal = (project, { projects, timerState }) => {
+  if (projects === null) return `the installed engine's config can't be read: run nbs factory update, then again`;
+  if (!projects.includes(project)) return `${project} isn't declared in the installed engine's config, so the hourly pass would skip it: run nbs factory update, then again`;
+  if (String(timerState).trim() === "disabled") return `the hourly timer is held (${HOURLY_TIMER} disabled: a migration half done?): the installed engine must not run now`;
+  return null;
+};
+
+/** LOGS-D6 (review S1, S2): why an on-demand pass failed, from systemctl's status, and where its own lines are. */
+export const hourlyNowFailure = (words, status, since) => {
+  const command = words.join(" ");
+  if (status === 5) return `${command}: the hourly service isn't installed (run nbs factory update)`;
+  if (status === null) return `${command} didn't run`;
+  return `${command} ended with ${status}: the pass's lines say why (journalctl -u ${HOURLY_SERVICE} --since "${since}"; a project not copied, another pass run by hand holding the lock, or sudo refused)`;
+};
+
+/**
+ * HRLY-R5: the service, oneshot as factory, limited in time, sandboxed: only the factory's root folder writable (with the split layout,
+ * LAY-R5: exchange/ alone; the old layout: the root),
  * nothing shared with the host (devices, IPC). HRLY-D10: its network reaches only the VMs' subnet (the copy) and local
  * sockets (libvirt's, for their state); with no VM network known, no network at all. A VM sends what the copy writes:
  * one file is capped by the kernel, memory and processes too, and new files are 640/750.
@@ -58,21 +91,17 @@ export const hourlyServiceUnit = (config, vmNetwork) =>
   ].join("\n");
 
 /**
- * WS-R5: what the pass may write. With workspaces.root: the state folder, and each project's logs and mailbox, optional
- * (`-`: a missing workspace never fails the unit), bound into an empty /home (ProtectHome=tmpfs) so no other file of a
- * home is visible. Never /var/lib/factory itself (authorized_keys).
+ * LAY-R5: what the pass may write. With the split layout: exchange/ and nothing else, the same unit whatever the
+ * projects (one added later needs no new unit: the pass copies it once `nbs factory update` has installed the engine
+ * with its config, HRLY-D4), bound into an empty /home (ProtectHome=tmpfs) and an empty
+ * read-only root, so nothing else of a home, nor the user's own folders, is visible. Never
+ * /var/lib/factory itself (authorized_keys). install-host makes exchange/ before the unit (LAY-S2): a missing one fails it.
  */
 const writablePaths = (config) => {
   if (!usesWorkspaces(config)) return [`ReadWritePaths=${config.root}`];
-  const projects = (config.projects ?? []).map((project) => workspacePaths(config, project.name)).map(({ logs, mailbox }) => `-${logs} -${mailbox}`);
-  // An empty read-only tmpfs over the workspaces root, in or outside /home: the folders above the bound ones are then
-  // systemd's, so none can be swapped for a link during the pass (S3b review).
-  return [
-    `ReadWritePaths=${factoryPaths(config).state}`,
-    ...projects.map((paths) => `ReadWritePaths=${paths}`),
-    `TemporaryFileSystem=${config.workspacesRoot}:ro`,
-    ...projects.map((paths) => `BindPaths=${paths}`),
-  ];
+  const exchange = splitFolders(config.root).exchange;
+  // The folders above the bound one are then systemd's, so none can be swapped for a link during the pass (S3b review).
+  return [`ReadWritePaths=${exchange}`, `TemporaryFileSystem=${config.root}:ro`, `BindPaths=${exchange}`];
 };
 
 /** HRLY-R5: every hour; a pass missed while the host was off runs at the next boot. */

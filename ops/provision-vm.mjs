@@ -17,7 +17,8 @@ import { parseArgs } from "node:util";
 import { parsePoolPath } from "./lib/base-image-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { parseNetworkAddress, vmPaths } from "./lib/create-vm-plan.mjs";
-import { oldLayoutNote } from "./lib/layout.mjs";
+import { oldLayoutNote, userStatePaths } from "./lib/layout.mjs";
+import { userStateRefusal } from "./lib/user-state.mjs";
 import { applyPlan, findCommand, quietly } from "./lib/host.mjs";
 import { LIBVIRT_URI, domainAddress, tool, toolStreamed, userKeyUsable, virsh } from "./lib/libvirt.mjs";
 import { describeAction, formatPlan, runStamp } from "./lib/plan.mjs";
@@ -34,7 +35,6 @@ import {
   parseProbe,
   planProvisionVm,
   probeScript,
-  provisionLogPath,
   reachChecks,
 } from "./lib/provision-vm-plan.mjs";
 import { printable, vmName, vmSshOptions } from "./lib/vm-content.mjs";
@@ -225,8 +225,13 @@ const main = async () => {
   if (plan.stops.length) return 1;
   if (commandLine.dryRun) return 0;
 
-  const stateHome = process.env.XDG_STATE_HOME || join(homedir(), ".local", "state");
-  const logFile = provisionLogPath(stateHome, commandLine.project, runStamp(new Date()));
+  // LAY-R6: the log in the user's state folder (the instance folder's state/ with the split layout).
+  const refusal = userStateRefusal(loaded.config);
+  if (refusal) {
+    console.error(`Cannot continue: ${refusal}`);
+    return 1;
+  }
+  const logFile = join(userStatePaths(loaded.config, process.env, homedir()).provisionLogs, `${commandLine.project}-${runStamp(new Date())}.log`);
   mkdirSync(dirname(logFile), { recursive: true, mode: 0o700 });
   appendFileSync(logFile, `${text}\n`, { mode: 0o600 });
   console.log(`\nLog: ${logFile}\n`);
