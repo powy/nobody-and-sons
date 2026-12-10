@@ -76,7 +76,7 @@ test("PRM-S5 review: after a migration, the report says to run nbs factory updat
 test("PRM-D7: the timer fires every hour at 20 past, after the hourly copy, and runs the installed engine's nbs meeting prepare --new", () => {
   const units = meetingUnits({ hostName: "box" });
   assert.match(units.service, /^Type=oneshot$/m);
-  const exec = `ExecStart=${NODE_BIN} ${ENGINE_LINK}/ops/nbs.mjs meeting prepare --new --host box`;
+  const exec = `ExecStart=${NODE_BIN} ${ENGINE_LINK}/ops/nbs.mjs review prepare --new --host box`;
   assert.ok(units.service.split("\n").includes(exec), units.service);
   assert.doesNotMatch(units.service, /--dry-run|nbs-hourly|sudo|^Environment=/m, "a real run that never starts the copy, never sudo (PRM-D7)");
   assert.match(units.service, /^NoNewPrivileges=yes$/m);

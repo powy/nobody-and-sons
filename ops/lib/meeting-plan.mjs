@@ -155,7 +155,7 @@ export const reportText = ({ project, now, copyAt, entries, progress, pushes = n
     "## Pushes",
     ...(pushes ?? [
       `- prepared: the backup (every branch, never forced) and a draft PR on ${project}-nbs-backup for each ready branch whose tip still matches its record`,
-      `- run them: nbs meeting push ${project}`,
+      `- run them: nbs review push ${project}`,
     ]),
     "- branches merged on GitHub: run nbs pr <project> --sync (it lists them)".replace("<project>", project),
     "",
