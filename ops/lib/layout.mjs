@@ -213,6 +213,9 @@ export const vmFiles = (folder, project) => {
   };
 };
 
+/** VM-R17: a seed folder or ISO a re-seed kept aside: the VM's name in group 1. */
+export const KEPT_SEED_FILE = /^(nbs-[a-z][a-z0-9-]*)\.seed(?:\.iso)?\.bak-\d{8}T\d{4}Z$/;
+
 /** The build VM's domain name, from its stamp (IMG-R18). */
 export const buildVmName = (stamp) => `nbs-build-${stamp}`;
 /** A build VM's domain name: its stamp in group 1. */

@@ -565,7 +565,7 @@ export const applyPlan = async (actions, apply = applyAction, failureHint = RERU
     try {
       await apply(action);
     } catch (error) {
-      console.error(`\nFailed: ${error.message}\n${failureHint}`);
+      console.error(`\nFailed: ${error.message}\n${typeof failureHint === "function" ? failureHint(action) : failureHint}`);
       return false;
     }
   }

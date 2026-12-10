@@ -45,14 +45,16 @@ chmod 600 "$home/.ssh/config"
 
 /**
  * The cloud-init user-data of a project VM: no new user, no password; it writes and runs the first-boot script.
- * @param {{project: string, userPublicKey: string, hostAddress: string}} inputs
+ * keepHostKeys (a re-seed, VM-R17, VM-Q13): cloud-init keeps the VM's SSH host keys on the new instance, so the
+ * recorded ones keep checking it; a new VM gets cloud-init's default (new host keys).
+ * @param {{project: string, userPublicKey: string, hostAddress: string, keepHostKeys?: boolean}} inputs
  */
 export const vmUserData = (inputs) => `#cloud-config
 # Project VM ${vmName(inputs.project)} (docs/specs/VM-project-vm.md). Holds no private key, token or password.
 users: []
 ssh_pwauth: false
 disable_root: true
-write_files:
+${inputs.keepHostKeys ? "ssh_deletekeys: false\n" : ""}write_files:
   - path: /var/lib/nbs/first-boot.sh
     permissions: "0700"
     encoding: b64
@@ -74,6 +76,8 @@ export const VM_SSH_OPTIONS = [
   "-o", "ServerAliveInterval=15",
   "-o", "ServerAliveCountMax=4",
   "-o", "StrictHostKeyChecking=yes",
+  // Review of VM-S10 (M3): the user's ~/.ssh/config can't add keys to a recorded known_hosts file.
+  "-o", "UpdateHostKeys=no",
   "-o", "ForwardAgent=no",
   "-o", "ClearAllForwardings=yes",
 ];
