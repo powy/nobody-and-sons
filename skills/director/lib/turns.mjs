@@ -1,20 +1,109 @@
-// REV-S3: turns over the roadmap (spec docs/specs/REV-continuous-review.md, REV-R5, REV-D5, REV-D6). Pure.
+// REV-S3: turns over the roadmap (spec docs/specs/REV-continuous-review.md, REV-R5, REV-R6, REV-D5, REV-D6). Pure: the
+// loop gives the roadmap, the task state files, the merged tasks and the specs waiting for approval.
+import { areasOverlap } from "./tasks.mjs";
+
+/**
+ * REV-D6: an item's chain parent, the item it stacks on: the last of its `after` items in roadmap order (the others
+ * must be merged before it starts), or none.
+ */
+const parentOf = (item, order) =>
+  item.after.length === 0 ? undefined : [...item.after].sort((a, b) => order.get(a) - order.get(b)).at(-1);
 
 /** REV-D6: the roadmap's items grouped by chain (an item and those chained after it by `after`), in roadmap order. */
-export const chainsOf = (_items) => {
-  throw new Error("not built yet");
+export const chainsOf = (items) => {
+  const work = items.filter((item) => !item.stop);
+  const order = new Map(work.map((item, index) => [item.id, index]));
+  const byId = new Map(work.map((item) => [item.id, item]));
+  const headOf = (item, seen = new Set()) => {
+    const parent = parentOf(item, order);
+    // A cycle of `after` (roadmap.mjs refuses only an item waiting for itself): the item heads its own chain.
+    if (parent === undefined || seen.has(item.id) || !byId.has(parent)) return item.id;
+    return headOf(byId.get(parent), new Set([...seen, item.id]));
+  };
+  const chains = new Map();
+  for (const item of work) {
+    const head = headOf(item);
+    chains.set(head, [...(chains.get(head) ?? []), item]);
+  }
+  return [...chains.values()];
+};
+
+/** When a task was first started (its first attempt): the order of the turns. */
+const firstStart = (task) => task?.attempts?.[0]?.startedAt ?? "";
+
+/**
+ * REV-R5: the current turn, from the task state files: the chain of the task first started last, and how many tasks
+ * of that chain were first started in a row (a retry is not a new task). None before any task.
+ */
+const currentTurn = (chains, tasks) => {
+  const chainIndex = new Map(chains.flatMap((chain, index) => chain.map((item) => [item.id, index])));
+  const started = Object.values(tasks)
+    .filter((task) => chainIndex.has(task.id) && firstStart(task))
+    .sort((a, b) => firstStart(a).localeCompare(firstStart(b)));
+  if (started.length === 0) return { chain: -1, count: 0 };
+  const chain = chainIndex.get(started.at(-1).id);
+  const rest = started.findLastIndex((task) => chainIndex.get(task.id) !== chain);
+  return { chain, count: started.length - 1 - rest };
+};
+
+/**
+ * Why an item can't start now (a key of the counts), or null when it can. Its base: its parent's branch while the
+ * parent is unmerged, else main.
+ */
+const blocker = (item, chain, { tasks, merged, specWaiting, busy, order }) => {
+  const state = tasks[item.id]?.state;
+  if (state === "done") return "done";
+  if (state === "blocked") return "blocked";
+  if (state === "running") return "running";
+  const parent = parentOf(item, order);
+  if (item.after.some((id) => id !== parent && !merged.has(id))) return "merge";
+  if (parent !== undefined && !merged.has(parent)) {
+    // REV-R5: stacked only on a done task of its own chain; REV-R6: never on a spec waiting for approval.
+    if (!chain.some((one) => one.id === parent) || tasks[parent]?.state !== "done" || specWaiting.has(parent)) return "merge";
+  }
+  // One task of a chain at a time: the next stacks on the running one's branch.
+  if (chain.some((one) => tasks[one.id]?.state === "running")) return "running";
+  if (busy.some((areas) => areasOverlap(item.areas, areas))) return "areas";
+  return null;
 };
 
 /**
  * REV-R5: the next task: { kind: "item", item, base, stack: { position, of, head } }, { kind: "stop", reason }, or
- * { kind: "none", why }. Options: slicesPerTurn, busy (the running tasks' areas), specWaiting (ids of done tasks
- * whose branch is a spec waiting for approval, REV-R6).
+ * { kind: "none", why }. Options: slicesPerTurn, busy (the running tasks' areas, DIR-R6), specWaiting (ids of done
+ * tasks whose branch is a spec waiting for approval, REV-R6). Only the items above the first stop item count (DIR-R15).
  */
-export const nextTurn = (_items, _tasks, _merged, _options) => {
-  throw new Error("not built yet");
+export const nextTurn = (items, tasks, merged, { slicesPerTurn, busy = [], specWaiting = new Set() }) => {
+  const stopAt = items.findIndex((item) => item.stop);
+  const work = stopAt === -1 ? items : items.slice(0, stopAt);
+  const order = new Map(items.filter((item) => !item.stop).map((item, index) => [item.id, index]));
+  const chains = chainsOf(items).map((chain) => chain.filter((item) => work.includes(item))).filter((chain) => chain.length > 0);
+  const context = { tasks, merged, specWaiting, busy, order };
+  const skipped = { done: 0, blocked: 0, merge: 0, running: 0, areas: 0 };
+  const candidates = chains.map((chain) => {
+    for (const item of chain) {
+      const why = blocker(item, chain, context);
+      if (why === null) return item;
+      skipped[why] += 1;
+    }
+    return undefined;
+  });
+  const { chain: current, count } = currentTurn(chains, tasks);
+  const cyclic = chains.map((_, index) => (current + 1 + index) % chains.length).filter((index) => index !== current);
+  // A task already started in this turn (a retry) goes on: it is one of the turn's tasks, not a new one.
+  const goesOn = current >= 0 && candidates[current] && (count < slicesPerTurn || firstStart(tasks[candidates[current].id]) !== "");
+  const choice = goesOn ? current : (cyclic.find((index) => candidates[index]) ?? (candidates[current] ? current : -1));
+  if (choice === -1) {
+    if (stopAt !== -1) return { kind: "stop", reason: items[stopAt].reason };
+    const running = skipped.running ? `, ${skipped.running} running` : "";
+    const areas = skipped.areas ? `, ${skipped.areas} waiting for a running task's areas` : "";
+    return { kind: "none", why: `nothing left: ${skipped.done} done, ${skipped.blocked} blocked, ${skipped.merge} waiting for a merge${running}${areas}` };
+  }
+  const item = candidates[choice];
+  const chain = chainsOf(items).find((one) => one.some((member) => member.id === item.id));
+  const parent = parentOf(item, order);
+  const base = parent !== undefined && !merged.has(parent) ? items.find((one) => one.id === parent).branch : "main";
+  return { kind: "item", item, base, stack: { position: chain.indexOf(item) + 1, of: chain.length, head: chain[0].branch } };
 };
 
 /** REV-D5: the review document's line naming its branch's place in its stack and its base. */
-export const stackLine = (_stack, _base) => {
-  throw new Error("not built yet");
-};
+export const stackLine = (stack, base) => `Stack: ${stack.position} of ${stack.of} on ${stack.head}, base ${base}`;

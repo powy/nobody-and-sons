@@ -1,5 +1,6 @@
-// The director's tasks (spec docs/specs/DIR-director.md, DIR-R4, R11, R14, R15; contract "Task state files"): which
-// roadmap item comes next, and the life of a task's attempts. Pure: the loop reads and writes the files.
+// The director's tasks (spec docs/specs/DIR-director.md, DIR-R6, R11; contract "Task state files"): the life of a
+// task's attempts, and the areas rule. Which item comes next is turns.mjs's (REV-S3). Pure: the loop reads and writes
+// the files.
 
 /** An area as compared: no leading ./, no trailing /; "" or "." is the whole project. */
 const normalArea = (area) => area.trim().replace(/^(\.\/)+/, "").replace(/\/+$/, "");
@@ -10,27 +11,6 @@ export const areasOverlap = (a, b) =>
   a.length === 0 ||
   b.length === 0 ||
   a.some((x) => b.some((y) => inside(normalArea(x), normalArea(y)) || inside(normalArea(y), normalArea(x))));
-
-/**
- * DIR-R4, R6, R14, R15: the next item: { kind: "item", item }, { kind: "stop", reason }, or { kind: "none", why }.
- * `busy` (S6): the areas of each running task; an item overlapping one of them waits, a running item is skipped.
- */
-export const nextItem = (items, tasks, merged, busy = []) => {
-  const skipped = { done: 0, blocked: 0, merge: 0, running: 0, areas: 0 };
-  for (const item of items) {
-    if (item.stop) return { kind: "stop", reason: item.reason };
-    const state = tasks[item.id]?.state;
-    if (state === "done") skipped.done += 1;
-    else if (state === "blocked") skipped.blocked += 1;
-    else if (state === "running") skipped.running += 1;
-    else if (!item.after.every((id) => merged.has(id))) skipped.merge += 1;
-    else if (busy.some((areas) => areasOverlap(item.areas, areas))) skipped.areas += 1;
-    else return { kind: "item", item };
-  }
-  const running = skipped.running ? `, ${skipped.running} running` : "";
-  const areas = skipped.areas ? `, ${skipped.areas} waiting for a running task's areas` : "";
-  return { kind: "none", why: `nothing left: ${skipped.done} done, ${skipped.blocked} blocked, ${skipped.merge} waiting for a merge${running}${areas}` };
-};
 
 /** DIR-R11: a new attempt of the item's task (a new task when there is none), running. */
 // The roadmap's branch wins: a branch changed while the task waited is the one the session, the check and the push
