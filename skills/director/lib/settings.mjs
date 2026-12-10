@@ -16,6 +16,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   directorEffort: "high",
   taskModel: "sonnet",
   taskEffort: "medium",
+  // REV-R5 (REV-D8): the tasks of one item a turn takes before the next item's turn.
+  slicesPerTurn: 4,
 });
 
 const isPlainObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -46,6 +48,7 @@ const TOP_KEYS = {
   directorEffort: EFFORT,
   taskModel: MODEL,
   taskEffort: EFFORT,
+  slicesPerTurn: { check: isWholeFrom(1), expected: "a whole number from 1" },
 };
 
 const ROLES = { director: ["directorModel", "directorEffort"], task: ["taskModel", "taskEffort"] };

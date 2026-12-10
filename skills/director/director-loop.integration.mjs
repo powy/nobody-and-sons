@@ -62,6 +62,10 @@ case "$mode" in
         if [ "$mode" != done-noreview ]; then mkdir -p docs/reports; { printf '# %s\n\n## What and why\nwork\n\n## Decisions to confirm\nnone\n\n## How to check\ncat\n\n' "$DIRECTOR_TASK"; [ "$mode" = done-badreview ] || printf '## Test results\nfine\n\n'; printf '## Review time\n1 min\n'; } > "docs/reports/2026-12-07-2300Z_$DIRECTOR_TASK.md"; fi
         git add . && git commit -qm "feat: $DIRECTOR_TASK"
         printf '{"outcome":"done","summary":"built %s"}' "$DIRECTOR_TASK" > "$DIRECTOR_OUTCOME";;
+  done-spec) mkdir -p docs/specs docs/reports; printf '# PAY: Payments\n\nStatus: draft\n' > docs/specs/PAY-payments.md
+        { printf '# %s\n\n## What and why\nspec\n\n## Decisions to confirm\nnone\n\n## How to check\nread\n\n## Test results\nnone\n\n## Review time\n5 min\n' "$DIRECTOR_TASK"; } > "docs/reports/2026-12-07-2300Z_$DIRECTOR_TASK.md"
+        git add . && git commit -qm "docs: $DIRECTOR_TASK"
+        printf '{"outcome":"done","summary":"spec %s"}' "$DIRECTOR_TASK" > "$DIRECTOR_OUTCOME";;
   blocked) printf '{"outcome":"blocked","summary":"needs a choice","question":"Which API?"}' > "$DIRECTOR_OUTCOME";;
   silent) ;;
   quota) printf '%s\\n' '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","unifiedWindows":{"five_hour":{"utilization":1,"resetsAt":'$(($(date +%s) + 3600))',"status":"rejected"}}}}'; exit 1;;
@@ -353,23 +357,71 @@ test("DIR-R11 (review): a session whose last event is only a warning and that gi
   assert.equal(task.attempts[0].result, "failed");
 });
 
-test("DIR-R4: an item after another waits until that one's branch is merged into the mailbox's main, then comes in its place", () => {
-  const home = makeHome("merged", { roadmap: "- a: First\n- b: Second\n  - after: a\n- c: Third\n" });
+/** The user merges a branch into the mailbox's main (on GitHub, then into the mailbox): here, straight in the bare repo. */
+const mergeInMailbox = (home, branch) => {
+  const merger = join(home, `merger-${branch.replace("/", "-")}`);
+  git(home, "clone", "-q", join(home, "mailbox.git"), merger);
+  git(merger, "config", "user.name", "u");
+  git(merger, "config", "user.email", "u@u.invalid");
+  git(merger, "merge", "-q", "--no-ff", "-m", `Merge ${branch}`, `origin/${branch}`);
+  git(merger, "push", "-q", "origin", "main");
+};
+
+test("REV-R5: an item chained after another stacks on its unmerged branch: it starts from its base's tip, its base and stack line recorded", () => {
+  const home = makeHome("stacked", { roadmap: "- a: First\n- b: Second\n  - after: a\n- c: Third\n" });
   step(home);
   assert.equal(settle(home, "a").state, "done");
   step(home);
-  assert.equal(taskState(home, "b"), undefined, "a is not merged yet: b waits");
-  assert.equal(taskState(home, "c").state, "running", "c goes on");
-  assert.equal(settle(home, "c").state, "done");
-  // The user merges feat/a into main (on GitHub, then into the mailbox): here, straight in the bare repo.
-  const merger = join(home, "merger");
-  git(home, "clone", "-q", join(home, "mailbox.git"), "merger");
-  git(merger, "config", "user.name", "u");
-  git(merger, "config", "user.email", "u@u.invalid");
-  git(merger, "merge", "-q", "--no-ff", "-m", "Merge feat/a", "origin/feat/a");
-  git(merger, "push", "-q", "origin", "main");
+  const started = taskState(home, "b");
+  assert.equal(started?.state, "running", "a is not merged: b stacks on it within a's turn");
+  assert.equal(started.base, "feat/a");
+  const b = settle(home, "b");
+  assert.equal(b.state, "done");
+  assert.equal(b.base, "feat/a");
+  const mailbox = join(home, "mailbox.git");
+  assert.equal(spawnSync("git", ["merge-base", "--is-ancestor", "feat/a", "feat/b"], { cwd: mailbox }).status, 0, "feat/b starts from feat/a's tip");
+  assert.match(readFileSync(join(folder(home), "reviews", "b.md"), "utf8"), /^Stack: 2 of 2 on feat\/a, base feat\/a$/m);
+  assert.match(readFileSync(join(folder(home), "reviews", "a.md"), "utf8"), /^Stack: 1 of 2 on feat\/a, base main$/m);
+  assert.match(taskCalls(home)[1], /Stack: 2 of 2 on feat\/a, base feat\/a/, "the session is told its place, for its review document");
+});
+
+test("REV-R5: the next item starts after slicesPerTurn tasks; looping back, the item's next task stacks on its unmerged one", () => {
+  const home = makeHome("turns", { roadmap: "- x1: One\n- x2: Two\n  - after: x1\n- y: Other\n", settings: { slicesPerTurn: 1 } });
+  step(home);
+  assert.equal(settle(home, "x1").state, "done");
+  step(home);
+  assert.equal(taskState(home, "x2"), undefined, "x's turn is over after one task");
+  assert.equal(taskState(home, "y").state, "running");
+  assert.equal(settle(home, "y").state, "done");
+  step(home);
+  assert.equal(taskState(home, "x2").state, "running");
+  assert.equal(taskState(home, "x2").base, "feat/x1");
+});
+
+test("REV-R5: a chained item whose base is merged starts from main", () => {
+  const home = makeHome("stacked-merged", { roadmap: "- a: First\n- b: Second\n  - after: a\n", settings: { slicesPerTurn: 1 } });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  mergeInMailbox(home, "feat/a");
   step(home);
   assert.equal(taskState(home, "b").state, "running");
+  assert.equal(taskState(home, "b").base, "main");
+});
+
+test("REV-R6: slices wait for their spec's merge while another item runs; merged, they start from main", () => {
+  const home = makeHome("spec-waits", { roadmap: "- pay: Payments spec\n  - branch: docs/pay-spec\n- pay-s1: First slice\n  - after: pay\n- y: Other\n", modes: ["done-spec", "done"] });
+  step(home);
+  assert.equal(settle(home, "pay").state, "done");
+  step(home);
+  assert.equal(taskState(home, "pay-s1"), undefined, "a spec waiting for approval is never a base");
+  assert.equal(taskState(home, "y").state, "running", "the other item goes on");
+  assert.equal(settle(home, "y").state, "done");
+  step(home);
+  assert.equal(taskState(home, "pay-s1"), undefined, "still waiting");
+  mergeInMailbox(home, "docs/pay-spec");
+  step(home);
+  assert.equal(taskState(home, "pay-s1").state, "running");
+  assert.equal(taskState(home, "pay-s1").base, "main");
 });
 
 test("DIR-R3: an item whose branch already is in the mailbox goes on from it", () => {
@@ -572,7 +624,10 @@ test("REV-R2, REV-R3: a pushed task leaves its review document in reviews/<id>.m
   assert.equal(task.state, "done");
   const mailbox = join(home, "mailbox.git");
   const tip = git(mailbox, "rev-parse", "feat/a");
-  assert.equal(readFileSync(join(folder(home), "reviews", "a.md"), "utf8").trim(), git(mailbox, "show", "feat/a:docs/reports/2026-12-07-2300Z_a.md"));
+  // REV-D5 (S3): the copy is the branch's document with the loop's stack line after its title (line 3, its own paragraph).
+  const copy = readFileSync(join(folder(home), "reviews", "a.md"), "utf8").trim().split("\n");
+  assert.equal(copy[2], "Stack: 1 of 1 on feat/a, base main");
+  assert.equal([...copy.slice(0, 2), ...copy.slice(4)].join("\n"), git(mailbox, "show", "feat/a:docs/reports/2026-12-07-2300Z_a.md"));
   assert.equal(task.tip, tip);
   assert.equal(task.base, "main");
   const record = JSON.parse(readFileSync(join(folder(home), "checks", "feat", "a.json"), "utf8"));

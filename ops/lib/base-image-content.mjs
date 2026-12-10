@@ -51,8 +51,10 @@ const LOOP_SCRIPTS = [
   "lib/roadmap.mjs",
   "lib/review.mjs",
   "lib/settings.mjs",
+  "lib/stack.mjs",
   "lib/status.mjs",
   "lib/tasks.mjs",
+  "lib/turns.mjs",
 ];
 export const VM_LAYER = [
   { source: "skills/director/SKILL.md", target: `${SKILL_FOLDER}/SKILL.md`, mode: "644" },

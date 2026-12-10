@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { REVIEW_HEADINGS, reviewCopyPath, reviewDocumentOf, reviewDocumentProblems } from "./review.mjs";
+import { REVIEW_HEADINGS, reviewCopyPath, reviewDocumentOf, reviewDocumentProblems, withStackLine } from "./review.mjs";
 
 const doc = (sections) => sections.map(([heading, text]) => `## ${heading}\n${text}\n`).join("\n");
 const full = doc([
@@ -51,4 +51,12 @@ test("DIR-R7, DIR-R8: the task's rules ask for the same five headings the loop c
 
 test("REV-R2: a pushed branch's review document is copied to reviews/<id>.md in the director's folder", () => {
   assert.equal(reviewCopyPath("login"), "reviews/login.md");
+});
+
+test("REV-D5, REV-D11 (review): the stack line is the copy's third line, its own paragraph; one already there is replaced, never doubled", () => {
+  const line = "Stack: 2 of 3 on feat/x1, base main";
+  assert.equal(withStackLine("# x2\n\n## What and why\nwork\n", line), `# x2\n\n${line}\n\n## What and why\nwork\n`);
+  assert.equal(withStackLine("# x2\n\nStack: 2 of 3 on feat/x1, base feat/x1\n\n## What and why\nwork\n", line), `# x2\n\n${line}\n\n## What and why\nwork\n`);
+  assert.equal(withStackLine("# x2", line), `# x2\n\n${line}\n`);
+  assert.equal(withStackLine("# x2\n", line), `# x2\n\n${line}\n`);
 });
