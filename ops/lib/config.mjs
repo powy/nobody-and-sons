@@ -21,7 +21,8 @@ const SAFE_ABSOLUTE_PATH = /^(\/[A-Za-z0-9._-]+)+$/;
 const UBUNTU_ARCHES = ["amd64", "arm64"];
 const UBUNTU_RELEASE = /^\d{2}\.\d{2}$/;
 const UBUNTU_BUILD = /^\d{8}(\.\d+)?$/;
-const LIBVIRT_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
+/** A libvirt pool's name as the host file's libvirt.pool takes it (move-vm-files' --from-pool too). */
+export const LIBVIRT_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 
 // VM-R2: sizes of a project VM, host defaults in `vm`, per project in `projects.<name>.vm`.
 const VM_SIZE_KEYS = ["vcpus", "memoryGiB", "diskGiB"];

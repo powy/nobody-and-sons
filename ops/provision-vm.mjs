@@ -17,7 +17,9 @@ import { parseArgs } from "node:util";
 import { parsePoolPath } from "./lib/base-image-plan.mjs";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { parseNetworkAddress, vmPaths } from "./lib/create-vm-plan.mjs";
-import { oldLayoutNote, userStatePaths } from "./lib/layout.mjs";
+import { movedFromRecord, oldLayoutNote, userStatePaths } from "./lib/layout.mjs";
+import { readRecordText } from "./lib/moved-record-io.ts";
+import { movedFromFact } from "./lib/user-state-move.ts";
 import { userStateRefusal } from "./lib/user-state.mjs";
 import { applyPlan, findCommand, quietly } from "./lib/host.mjs";
 import { LIBVIRT_URI, domainAddress, tool, toolStreamed, userKeyUsable, virsh } from "./lib/libvirt.mjs";
@@ -217,7 +219,8 @@ const main = async () => {
   }
   const note = oldLayoutNote(loaded.config);
   if (note) console.error(`Note: ${note}`);
-  const facts = observe(loaded.config, commandLine);
+  // LAY-R8, D8: the old root of the move, for the origin exception (WS-D5).
+  const facts = { ...observe(loaded.config, commandLine), movedFrom: movedFromFact(readRecordText(movedFromRecord(loaded.config))) };
   const plan = planProvisionVm(loaded.config, facts);
   const dryRunNote = commandLine.dryRun ? ` (dry run: nothing is changed${facts.probe ? "; the VM's state was only read" : ""})` : "";
   const text = formatPlan(`provision-vm ${commandLine.project}: host ${hostName}${dryRunNote}`, plan);

@@ -17,7 +17,14 @@ export const STEPS = {
   "vm-log-key": { script: "vm-log-key.mjs", root: true, takesHost: true },
   "provision-vm": { script: "provision-vm.mjs", root: false, takesHost: true },
   "move-workspace": { script: "move-workspace.mjs", root: true, takesHost: true },
+  // LAY-S5b: the VM files into vms/ (root); the same script drops libvirt.pool from the host file as the user (LAY-D12).
+  "move-vm-files": { script: "move-vm-files.mjs", root: true, takesHost: true },
+  "drop-pool-key": { script: "move-vm-files.mjs", root: false, takesHost: true },
   "rewrite-gate-keys": { script: "rewrite-gate-keys.mjs", root: true, takesHost: true },
+  // LAY-R8: the user's run logs and the move's record, as the user.
+  "move-user-state": { script: "move-user-state.mjs", root: false, takesHost: true },
+  // LAY-S5c, LAY-D18: the user's checkouts, as the user.
+  "move-checkouts": { script: "move-checkouts.mjs", root: false, takesHost: true },
   // PRN-R12: the daily prune timer, a user unit (linger is install-host's).
   "prune-timer": { script: "prune-timer.mjs", root: false, takesHost: true },
   // PRM-S5: the hourly meeting job's user timer.

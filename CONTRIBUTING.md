@@ -11,14 +11,14 @@ fix/pre-receive-deletion
 Branches are short-lived and start from `main`.
 
 ### Where checkouts live
-On the host, the factory's checkouts share one workspace folder instead of sitting side by side with other projects:
+On a host with the split layout ([ADR-0023](docs/adr/0023-one-root-split-by-owner.md)), this repo is a project like the others, in its workspace under the factory root:
 ```
-nobody-and-sons/
-  factory/              this repo, main checkout
-  instance/             the instance repo (nbs-instance)
+<root>/projects/nobody-and-sons-ws/
+  nobody-and-sons/      this repo, main checkout
   worktrees/<name>/     one git worktree per branch worked on in parallel; <name> = the branch without its type (fix/x → x)
+<root>/nbs-instance/    the running factory (sources/, data/: the instance repo), not a place to develop
 ```
-Add a worktree from `factory/`: `git worktree add ../worktrees/<name> <branch>`. Never put one inside the repo: `node --test` and searches would see every copy.
+Add a worktree from the checkout: `git worktree add ../worktrees/<name> <branch>`. Never put one inside the repo: `node --test` and searches would see every copy. A checkout kept elsewhere before the move goes there once with `ops/migrate-layout.mjs --checkout nobody-and-sons=<path>` ([runbook](docs/runbooks/move-layout.md)).
 
 ## Commits
 Every commit of a branch stays in `main`'s history ([ADR-0017](docs/adr/0017-merge-commits.md)): a commit message is a permanent engineering record, not a draft.

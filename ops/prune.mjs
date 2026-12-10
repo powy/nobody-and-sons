@@ -14,8 +14,9 @@ import { fileURLToPath } from "node:url";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { applyPoolAction, lockPool, observePrune, observeRemovedVms } from "./lib/image-pool.mjs";
 import { describeAction, formatPlan } from "./lib/plan.mjs";
-import { TARGETS, composePrune, forbiddenFolders, isRemoval, needsPoolLock, parsePruneArgs, pruneReport, refusedReport } from "./lib/prune-plan.mjs";
-import { userStatePaths } from "./lib/layout.mjs";
+import { TARGETS, composePrune, forbiddenFolders, isRemoval, needsPoolLock, oldRootGuard, parsePruneArgs, pruneReport, refusedReport } from "./lib/prune-plan.mjs";
+import { movedFromRecord, userStatePaths } from "./lib/layout.mjs";
+import { readRecordText } from "./lib/moved-record-io.ts";
 import { userStateRefusal } from "./lib/user-state.mjs";
 import { planRunLogs } from "./lib/prune-runs-plan.mjs";
 import { applyRunLogsAction, observeRunLogs } from "./lib/run-logs.mjs";
@@ -156,13 +157,19 @@ const main = async () => {
     return 1;
   }
   const config = loaded.config;
+  // LAY-D8: the old root of the move, never pruned in; a record that can't be read stops here.
+  const guard = oldRootGuard(readRecordText(movedFromRecord(config)));
+  if (!guard.ok) {
+    console.error(guard.reason);
+    return saveReport(config, refusedReport({ at: new Date(), dryRun: commandLine.dryRun, reason: guard.reason })) ?? 1;
+  }
   // PRN-R3, PRN-D4: observed under the lock, so the plan can't go stale before it is applied.
   const lock = commandLine.dryRun || !needsPoolLock(commandLine.only) ? { ok: true } : lockPool(config.libvirtPool, "prune");
   if (!lock.ok) {
     console.error(lock.message);
     return saveReport(config, refusedReport({ at: new Date(), dryRun: false, reason: lock.message })) ?? 1;
   }
-  const forbiddenDirs = forbiddenFolders(config, homedir()).map(real);
+  const forbiddenDirs = forbiddenFolders(config, homedir(), guard.from).map(real);
   const results = commandLine.only.map((target) => OBSERVERS[target](config, forbiddenDirs));
   const plan = composePrune(results);
   console.log(formatPlan(`prune: host ${hostName}${commandLine.dryRun ? " (dry run: nothing is changed)" : ""}`, plan));

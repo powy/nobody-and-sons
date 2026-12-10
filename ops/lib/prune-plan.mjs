@@ -4,6 +4,7 @@ import { isAbsolute, join, normalize } from "node:path";
 import { parseArgs } from "node:util";
 import { emptyPlan, gib } from "./plan.mjs";
 import { factoryPaths, instanceFolder, splitFolders, usesWorkspaces, workspacePaths } from "./layout.mjs";
+import { parseRecord } from "./moved-record.ts";
 
 /** The targets prune knows, in the order it runs them (PRN-R2). */
 export const TARGETS = ["base-images", "ui-runs", "removed-vms"];
@@ -77,11 +78,14 @@ export const needsPoolLock = (only) => only.includes("base-images");
 /**
  * The folders prune never removes anything in (PRN-R10): the factory's root (its archive inside) and the personal logs;
  * with the split layout (LAY-R2, WS-S4), exchange/ (the state, the mailboxes, the logs), each project's workspace and
- * the instance's sources/ and data/, never the factory root itself, which holds vms/, the instance's pool prune works on.
+ * the instance's sources/ and data/, never the factory root itself, which holds vms/, the instance's pool prune works on;
+ * after the move (LAY-R8, D8), the old root, which holds the raw logs' left copies.
+ * @param {string|null} [movedFrom] the old root the move's record names (oldRootGuard), null without a record
  */
-export const forbiddenFolders = (config, home) =>
+export const forbiddenFolders = (config, home, movedFrom = null) =>
   usesWorkspaces(config)
     ? [
+        ...(movedFrom ? [movedFrom] : []),
         splitFolders(config.root).exchange,
         factoryPaths(config).state,
         join(home, ".agent-workflow"),
@@ -90,6 +94,19 @@ export const forbiddenFolders = (config, home) =>
         `${instanceFolder(config)}/data`,
       ]
     : [config.root, join(home, ".agent-workflow")];
+
+/**
+ * LAY-D8 (review of the LAY-S5a tests, m1): the old root from the move's record text: none without a record; a record
+ * that exists but can't be read stops prune before any target (never fails open). A record without `moved` is one.
+ * @param {string|null} text
+ * @returns {{ok: true, from: string|null} | {ok: false, reason: string}}
+ */
+export const oldRootGuard = (text) => {
+  const record = parseRecord(text);
+  if (record === null) return { ok: true, from: null };
+  if (record === "unreadable") return { ok: false, reason: "the move's record moved-from.json can't be read (not {\"from\": <old root>, \"moved\": [...]}): fix it or remove it, then run prune again" };
+  return { ok: true, from: record.from };
+};
 
 const removalsOf = (plan) => plan.actions.filter(isRemoval);
 const entry = ({ stamp, paths, bytes }) => (stamp === undefined ? { paths, bytes } : { stamp, paths, bytes });
