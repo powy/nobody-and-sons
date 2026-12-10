@@ -395,7 +395,7 @@ const startNetwork = (name) => {
 const WHY_NOT = { ENOENT: "missing", ELOOP: "a link or not a folder", ENOTDIR: "a link or not a folder" };
 const why = (error) => WHY_NOT[error.code] ?? error.code ?? error.message;
 
-const walkTo = (walkFrom, path) => {
+export const walkTo = (walkFrom, path) => {
   if (!path.startsWith(`${walkFrom}/`)) throw new Error(`${path} is not under ${walkFrom}: refused (a plan error)`);
   const parts = path.slice(walkFrom.length + 1).split("/");
   // Review of LAY-S3: only plain names, so the walk is exactly the folders the path names.

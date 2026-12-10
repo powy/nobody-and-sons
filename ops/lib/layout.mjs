@@ -92,9 +92,9 @@ export const usesWorkspaces = (config) => config.layout === "split";
 export const oldLayoutNote = (config) =>
   usesWorkspaces(config) ? null : `layout is not "split": this host still uses the old layout under ${config.root} (the move, LAY-S5, brings it to the split layout)`;
 
-// LAY-R7 (review of LAY-S1): the scripts whose split side comes in a later slice: the WS migration's pieces read their
-// old root from paths.root, the new root with the split layout (LAY-S5, --from).
-const SPLIT_LATER = { "migrate-workspaces": "LAY-S5", "move-workspace": "LAY-S5", "rewrite-gate-keys": "LAY-S5" };
+// LAY-R7 (review of LAY-S1): the scripts whose split side comes in a later slice; none since LAY-S5a (the move's
+// pieces take the old root from --from).
+const SPLIT_LATER = {};
 
 /** LAY-R7: why a script must not act yet with the split layout (its slice not built), or null. */
 export const splitNotBuilt = (config, script) =>
@@ -168,6 +168,12 @@ export const userStatePaths = (config, env, home) => {
   const state = `${xdg?.startsWith("/") ? xdg : homeState}/nbs`;
   return { state, uiRuns: `${state}/ui-runs`, provisionLogs: `${xdg || homeState}/nbs/provision-vm`, prune: `${state}/prune`, meetings: `${homeState}/nbs/meetings` };
 };
+
+/**
+ * LAY-R8, D8, D9: the move's record, written by the user's migrate-layout: the old root and each finished move's
+ * target; null in the old layout.
+ */
+export const movedFromRecord = (config) => (usesWorkspaces(config) ? `${splitFolders(config.root).instance}/state/moved-from.json` : null);
 
 /** The folder of every project's logs (the archive's root), created by install-host. */
 export const archiveRoot = (root) => `${root}/archive`;

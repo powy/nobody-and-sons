@@ -154,7 +154,7 @@ export const planDrops = (config, paths, facts) => {
  * LAY-R3, R4 (LAY-S2): exchange/ (made by install-host) and exchange/<project>/, when there: factory's folders, never
  * a link; root acts in them only then.
  */
-const factoryFolderStops = (path, observed, missing) => {
+export const factoryFolderStops = (path, observed, missing) => {
   if (!observed?.exists && !observed?.unreadable) return missing === null ? [] : [missing];
   if (observed.unreadable) return [`${path} cannot be checked (run with sudo)`];
   if (observed.kind === "symlink") return [`${path} is a link (never followed): fix it by hand`];
@@ -224,4 +224,4 @@ export const planAddProject = (config, project, facts) => {
 // LAY-R3 (review of LAY-S2): root's actions below factory's exchange/<project>/ (to-vm/, the hooks folder, the hook,
 // a mode fix of the mailbox) walk from the factory root, the user's and checked: factory could swap a folder on the way.
 const ROOT_PATH_ACTIONS = new Set(["createDir", "createFile", "replaceFile", "fixOwnerMode"]);
-const walkedBelow = (action, exchange, root) => (ROOT_PATH_ACTIONS.has(action.type) && action.path.startsWith(`${exchange}/`) ? { ...action, walkFrom: root } : action);
+export const walkedBelow = (action, exchange, root) => (ROOT_PATH_ACTIONS.has(action.type) && action.path.startsWith(`${exchange}/`) ? { ...action, walkFrom: root } : action);
