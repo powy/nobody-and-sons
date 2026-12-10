@@ -90,7 +90,7 @@ const vmStops = (project, state) => {
  *   or "unknown"), hourlyActive (true, false, or null when unread), moves ({mailbox, logs}: each move's facts)
  */
 export const planMoveProject = (config, project, facts) => {
-  if (!usesWorkspaces(config)) return { ...emptyPlan(), stops: ["workspaces.root is not set in the host file: set it first (WS-R9), then run again"] };
+  if (!usesWorkspaces(config)) return { ...emptyPlan(), stops: ["layout is not split in the host file: the move to it comes with LAY-S5 (migrate-layout), not built yet; nothing to do on the old layout"] };
   const paths = workspacePaths(config, project);
   const stops = [
     ...vmStops(project, facts.vmState),

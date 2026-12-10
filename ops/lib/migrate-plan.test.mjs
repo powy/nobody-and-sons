@@ -5,7 +5,7 @@ import { migrationReport, migrationSteps, migrationStops } from "./migrate-plan.
 
 // WS-R10, WS-S5b: migrate-workspaces, run as the user: its stops, its steps (root ones through sudo), its report.
 // The host names its pool (the VM files' move to the instance pool is WS-S5c).
-const config = { hostName: "box", root: "/srv/nbs", workspacesRoot: "/home/me/work", libvirtPool: "scald", projects: [{ name: "shop" }, { name: "blog" }] };
+const config = { hostName: "box", root: "/srv/nbs", layout: "split", libvirtPool: "scald", projects: [{ name: "shop" }, { name: "blog" }] };
 const context = { repoDir: "/home/me/nbs", userNode: "/usr/bin/node", factoryNode: "/opt/nbs/node/bin/node", host: "box", dryRun: false, timerActive: true };
 const quiet = { uid: 1000, vmStates: { shop: "shut off", blog: null }, hourlyActive: false, poolLock: null };
 const node = "/opt/nbs/node/bin/node";
@@ -46,7 +46,7 @@ test("WS-R10: a dry run runs each script's own --dry-run as the user, leaves the
 test("WS-R10: stops before any step: no setting, run as root, the instance pool not yet holding the VMs, a VM not shut off or unknown, the hourly pass running or unknown, the pool's lock held or unread", () => {
   assert.deepEqual(migrationStops(config, quiet), []);
   const cases = [
-    [{ ...config, workspacesRoot: undefined }, quiet, /workspaces\.root is not set/],
+    [{ ...config, layout: undefined }, quiet, /layout is not split in the host file: the move to it comes with LAY-S5/],
     [config, { ...quiet, uid: 0 }, /migrate-workspaces runs as you, not as root/],
     [{ ...config, libvirtPool: "nbs" }, quiet, /VM files' move into the instance pool.*WS-S5c.*names its pool/],
     [config, { ...quiet, vmStates: { shop: "running", blog: null } }, /VM nbs-shop is running: shut it down \(nbs stop shop\)/],

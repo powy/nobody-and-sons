@@ -172,7 +172,7 @@ const gather = (config, project, tips) => {
  */
 export const prepareMeeting = (config, project, { dryRun, now, reportsDir, say: sayRaw, onlyNew = false }) => {
   const say = (line) => sayRaw(printable(line));
-  if (!usesWorkspaces(config)) return stop("nbs meeting needs workspaces.root (ADR-0015, PRM-D12)");
+  if (!usesWorkspaces(config)) return stop("nbs meeting needs the split layout (ADR-0015, PRM-D12)");
   const paths = workspacePaths(config, project);
   const facts = gather(config, project, stagingTips(paths.staging));
   const preparedPath = join(reportsDir, project, PREPARED);
@@ -286,7 +286,7 @@ const draftFor = (config, project, { entry, tip, gh, owner, backupRepo, say }) =
 export const pushMeeting = (config, project, { dryRun, bundle, factoryUid, gh, now, reportsDir, say: sayRaw = () => {} }) => {
   // Review: everything said may carry the VM's text (titles, names): shown safe.
   const say = (line) => sayRaw(printable(line));
-  if (!usesWorkspaces(config)) return stop("nbs meeting needs workspaces.root (ADR-0015, PRM-D12)");
+  if (!usesWorkspaces(config)) return stop("nbs meeting needs the split layout (ADR-0015, PRM-D12)");
   const paths = workspacePaths(config, project);
   if (!existsSync(`${checkoutPath(config, project)}/.git`)) return stop(`no checkout at ${checkoutPath(config, project)}: clone the project there first`);
   const declared = config.projects.find((candidate) => candidate.name === project) ?? { name: project };

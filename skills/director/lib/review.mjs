@@ -43,3 +43,6 @@ export const reviewDocumentOf = (addedPaths, id) =>
     .filter((path) => path.startsWith("docs/reports/") && path.endsWith(`_${id}.md`))
     .sort()
     .at(-1) ?? null;
+
+/** REV-R2: where a pushed branch's review document is copied in the director's folder, for the host to read. */
+export const reviewCopyPath = (id) => `reviews/${id}.md`;

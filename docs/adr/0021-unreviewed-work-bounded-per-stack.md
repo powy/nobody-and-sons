@@ -1,6 +1,6 @@
 # ADR-0021: The gap with `main` is bounded per stack, not by a meeting
 
-- **Status:** proposed
+- **Status:** superseded by [ADR-0022](0022-turns-over-the-roadmap.md) (never accepted: the user turned down a limit in hours, 2026-12-09, REV-Q8)
 - **Date:** 2026-12-08
 - **Related:** spec [REV](../specs/REV-continuous-review.md) (REV-R5, REV-R6, REV-Q8); completes [ADR-0016](0016-continuous-review.md) (proposed); DIR-R4, DIR-R9, DIR-D7
 

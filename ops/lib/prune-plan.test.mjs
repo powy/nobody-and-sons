@@ -192,10 +192,10 @@ test("PRN-R7, S2: the report lists the run logs planned and removed, without a s
 });
 
 test("WS-S4: with the setting, prune never removes in the state folder, any project's workspace, nor the instance's sources/ and data/; the instance's pool stays prunable", () => {
-  const moved = { root: "/srv/nbs", workspacesRoot: "/home/me/work", projects: [{ name: "shop" }, { name: "blog" }] };
+  const moved = { root: "/home/me/work", layout: "split", projects: [{ name: "shop" }, { name: "blog" }] };
   const forbidden = forbiddenFolders(moved, "/home/me");
-  for (const path of ["/var/lib/factory/state", "/home/me/work/shop-ws", "/home/me/work/blog-ws", "/home/me/work/nobody-and-sons-instance/sources", "/home/me/work/nobody-and-sons-instance/data", "/home/me/.agent-workflow"])
+  for (const path of ["/home/me/work/exchange/state", "/home/me/work/projects/shop-ws", "/home/me/work/projects/blog-ws", "/home/me/work/nbs-instance/sources", "/home/me/work/nbs-instance/data", "/home/me/.agent-workflow"])
     assert.ok(forbidden.includes(path), path);
-  const images = "/home/me/work/nobody-and-sons-instance/images";
+  const images = "/home/me/work/vms";
   assert.equal(forbidden.some((folder) => images === folder || images.startsWith(`${folder}/`)), false, "the pool prune works on is never under a forbidden folder");
 });

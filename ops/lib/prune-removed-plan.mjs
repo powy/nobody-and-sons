@@ -7,7 +7,8 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 /** A project VM's file in the pool (layout's vmFiles): the VM's name in group 1. PRN-D13: whatever the name, only
  * the base images' files (isBaseImageFile) are a build's (a project may be named build-x). */
-const VM_FILE = /^(nbs-[a-z][a-z0-9-]*)\.(qcow2|seed|seed\.iso|push\.pub|known_hosts)$/;
+// VM-R17: with the seeds a re-seed kept aside (.bak-<stamp>).
+const VM_FILE = /^(nbs-[a-z][a-z0-9-]*)\.(qcow2|seed|seed\.iso|push\.pub|known_hosts|seed(?:\.iso)?\.bak-\d{8}T\d{4}Z)$/;
 
 const vmOf = (name) => (isBaseImageFile(name) ? null : (name.match(VM_FILE)?.[1] ?? null));
 
