@@ -271,6 +271,48 @@ test("WS-R3, WS-S2b: with the setting, a new project gets its workspace and work
   assert.equal(plan.notes.some((note) => note.includes("git remote add factory")), false);
 });
 
+const ROOT_ACTIONS = ["createDir", "createFile", "replaceFile", "fixOwnerMode"];
+const rootBelow = (plan) => plan.actions.filter((action) => ROOT_ACTIONS.includes(action.type) && action.path.startsWith(`${ex}/`));
+
+test("LAY-R3 (review of LAY-S2): every root action below factory's exchange/<project>/ walks from the factory root, never following a link on the way (a new project)", () => {
+  const plan = planAddProject(moved, shop, freshMoved());
+  const below = rootBelow(plan);
+  assert.deepEqual(below.map((action) => action.path).sort(), [`${ex}/to-vm`, `${mailbox}/hooks`, `${mailbox}/hooks/pre-receive`].sort());
+  for (const action of below) assert.equal(action.walkFrom, "/home/me/work", action.path);
+  // Its own folders, the user's (projects/…), need no walk: their parents are the user's, checked (WS-R6).
+  assert.equal(plan.actions.find((action) => action.path === ws).walkFrom, undefined);
+  // The old layout: as before.
+  assert.equal(planAddProject(config, shop, fresh()).actions.some((action) => action.walkFrom !== undefined), false);
+});
+
+test("LAY-R3 (review of LAY-S2): an existing project whose hook, hooks folder, to-vm/ and mailbox need fixing: every root action below exchange/<project>/ walks from the factory root", () => {
+  const facts = freshMoved();
+  const plan = planAddProject(moved, shop, {
+    ...facts,
+    hookContent: "#!/old\n",
+    gitConfig: new Map(desiredGitConfig(shop).map(([key, value]) => [key, [value]])),
+    mainFetched: true,
+    paths: {
+      ...facts.paths,
+      [ws]: dir("me", "me", 0o755),
+      [`${ws}/worktrees`]: dir("me", "me", 0o755),
+      [ex]: dir("factory", "factory", 0o2750),
+      [`${ex}/from-vm`]: dir("factory", "factory", 0o2750),
+      [`${ex}/to-vm`]: dir("me", "factory", 0o750),
+      [mailbox]: dir("factory", "factory", 0o700),
+      [`${mailbox}/config`]: { exists: true, kind: "file" },
+      [`${mailbox}/hooks`]: dir("factory", "factory", 0o775),
+      [`${mailbox}/hooks/pre-receive`]: { exists: true, kind: "file", owner: "root", group: "root", mode: 0o755 },
+      [`${ex}/logs`]: dir("factory", "factory", 0o2750),
+      [`${ex}/logs/state`]: dir("factory", "factory", 0o2750),
+    },
+  });
+  const below = rootBelow(plan);
+  for (const path of [`${ex}/to-vm`, `${mailbox}/hooks`, `${mailbox}/hooks/pre-receive`]) assert.ok(below.some((action) => action.path === path), `${path} fixed by root`);
+  assert.ok(below.some((action) => action.type === "replaceFile"), "the hook replaced");
+  for (const action of below) assert.equal(action.walkFrom, "/home/me/work", `${action.type} ${action.path}`);
+});
+
 test("WS-R6, WS-S2b: an unsafe workspaces root, workspace or instance folder stops the script before any change, naming the folder", () => {
   const cases = [
     ["/home/me/work", dir("factory", "factory", 0o755), "/home/me/work"],
