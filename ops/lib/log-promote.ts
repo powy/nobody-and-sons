@@ -64,3 +64,7 @@ export const addCounts = (a: Counts, b: Counts): Counts => ({
   rewrittenBytes: a.rewrittenBytes + b.rewrittenBytes,
   leftStaged: [...a.leftStaged, ...b.leftStaged],
 });
+
+/** LOGS-R10: one module's counts as one journal line. */
+export const countsLine = (counts: Counts): string =>
+  `${counts.new} new, ${counts.grown} grown (${counts.grownBytes} bytes added), ${counts.identical} identical, ${counts.rewritten} moved to history (${counts.rewrittenBytes} bytes), ${counts.leftStaged.length} left staged`;

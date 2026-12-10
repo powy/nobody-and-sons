@@ -6,10 +6,11 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runPass } from "./hourly-pass.mjs";
+import { releaseIncomingLock, takeIncomingLock } from "./log-promote-io.ts";
 import { logServeConfig, logServeScript } from "./log-serve.mjs";
 
 let scratch;
@@ -107,14 +108,27 @@ test("HRLY-R6: a pass copies the three folders of a running VM into its archive;
   assert.ok(existsSync(join(config.root, "index", "to-review.md")), "the queue is still written");
 });
 
-test("HRLY-R6: raw logs are never deleted or rewritten: a file changed in the VM is copied again, its previous copy kept; one deleted there stays", async () => {
+// LOGS-S3 changed this approved test (LOGS-R1, D5): a grown file no longer leaves its previous copy in history.
+test("HRLY-R6, LOGS-R1, R2, R4, R10: raw logs are never deleted or rewritten: a file grown in the VM grows in the archive, nothing to history; one rewritten there moves its copy to history; one deleted there stays", async () => {
   write(join(vmHome, ".agent-workflow/logs/shop/2026-12-06_main.md"), "first line\nsecond line\n");
+  write(join(vmHome, ".claude/projects/-home-agent-shop/session.jsonl"), "[]\n");
+  // Same length: a time of its own, so rsync's quick check (size and whole seconds) never takes it for unchanged.
+  utimesSync(join(vmHome, ".claude/projects/-home-agent-shop/session.jsonl"), new Date("2026-12-06T02:00:00Z"), new Date("2026-12-06T02:00:00Z"));
   rmSync(join(vmHome, "director/shop/progress.md"));
+  lines.length = 0;
   await pass({ now: new Date("2026-12-06T02:00:00Z") });
   assert.equal(readFileSync(join(archive(), "vm-logs/agent-workflow/shop/2026-12-06_main.md"), "utf8"), "first line\nsecond line\n");
-  assert.equal(readFileSync(join(archive(), "history/20261206T020000Z/vm-logs/agent-workflow/shop/2026-12-06_main.md"), "utf8"), "first line\n");
+  assert.equal(existsSync(join(archive(), "history/20261206T020000Z/vm-logs/agent-workflow")), false, "a grown file never goes to history");
+  assert.equal(readFileSync(join(archive(), "vm-logs/claude/-home-agent-shop/session.jsonl"), "utf8"), "[]\n");
+  assert.equal(readFileSync(join(archive(), "history/20261206T020000Z/vm-logs/claude/-home-agent-shop/session.jsonl"), "utf8"), "{}\n", "a rewritten file's copy is kept");
   assert.equal(readFileSync(join(archive(), "state/progress.md"), "utf8"), "progress\n");
   assert.ok(existsSync(join(vmHome, ".agent-workflow/logs/shop/2026-12-06_main.md")), "nothing deleted in the VM");
+  const said = lines.join("\n");
+  assert.match(said, /shop: vm-logs\/agent-workflow: 0 new, 1 grown \(12 bytes added\), 0 identical, 0 moved to history \(0 bytes\), 0 left staged/, said);
+  assert.match(said, /shop: vm-logs\/claude: 0 new, 0 grown \(0 bytes added\), 0 identical, 1 moved to history \(3 bytes\), 0 left staged/, said);
+  assert.match(said, /shop: state: 0 new, 0 grown \(0 bytes added\), 0 identical, 0 moved to history \(0 bytes\), 0 left staged/, "LOGS-R4: an unchanged file isn't staged again");
+  assert.deepEqual(filesUnder(join(archive(), "incoming")), [], "nothing left staged");
+  assert.equal(existsSync(join(archive(), "incoming.lock")), false, "the lock is released");
 });
 
 test("HRLY-D9: a module that fails (a file the VM made unreadable) never stops the others; the pass ends with 1", async () => {
@@ -136,6 +150,128 @@ test("HRLY-D9: a module that fails (a file the VM made unreadable) never stops t
 test("HRLY-D9: a history folder with nothing in it is not kept", async () => {
   await pass({ now: new Date("2026-12-06T04:00:00Z") });
   assert.equal(existsSync(join(archive(), "history/20261206T040000Z")), false);
+});
+
+test("LOGS-R5, R13: what an earlier pass left staged is promoted before the copy, a rewrite in it going to this pass's history folder", async () => {
+  write(join(archive(), "state/notes.md"), "old notes\n");
+  write(join(archive(), "incoming/20261206T040500Z/state/notes.md"), "new notes\n");
+  write(join(archive(), "incoming/20261206T040500Z/state/left-behind.md"), "staged by a pass that stopped\n");
+  lines.length = 0;
+  await pass({ now: new Date("2026-12-06T04:10:00Z") });
+  assert.equal(readFileSync(join(archive(), "state/left-behind.md"), "utf8"), "staged by a pass that stopped\n");
+  assert.equal(readFileSync(join(archive(), "state/notes.md"), "utf8"), "new notes\n");
+  assert.equal(readFileSync(join(archive(), "history/20261206T041000Z/state/notes.md"), "utf8"), "old notes\n", "the current pass's history folder, never the staging folder's stamp");
+  assert.equal(existsSync(join(archive(), "incoming/20261206T040500Z")), false);
+  assert.match(lines.join("\n"), /shop: earlier staging folders: 1 new, 0 grown \(0 bytes added\), 0 identical, 1 moved to history \(10 bytes\), 0 left staged/, lines.join("\n"));
+});
+
+test("LOGS-R5: an entry that can't be promoted stays staged and the project counts as not copied; the copy still runs and is promoted", async (t) => {
+  const stamp = join(archive(), "incoming/20261206T041500Z");
+  const fifo = join(stamp, "state/a-fifo");
+  mkdirSync(join(fifo, ".."), { recursive: true });
+  execFileSync("mkfifo", [fifo]);
+  t.after(() => rmSync(stamp, { recursive: true, force: true }));
+  write(join(vmHome, "director/shop/copied-anyway.md"), "yes\n");
+  lines.length = 0;
+  const status = await pass({ now: new Date("2026-12-06T04:20:00Z") });
+  assert.equal(readFileSync(join(archive(), "state/copied-anyway.md"), "utf8"), "yes\n");
+  assert.ok(lstatSync(fifo).isFIFO(), "the entry stays staged");
+  assert.match(lines.join("\n"), /shop not copied: .*left staged/, lines.join("\n"));
+  assert.equal(status, 1);
+});
+
+test("LOGS-R8, R13: an archive whose lock a live run holds: the project isn't copied, nothing staged, the pass's history folder not kept; the pass ends with 1", async (t) => {
+  assert.equal(takeIncomingLock(archive(), "another run", new Date()).ok, true);
+  t.after(() => releaseIncomingLock(archive()));
+  write(join(vmHome, ".agent-workflow/logs/shop/2026-12-06_main.md"), "first line\nsecond line\nthird\n");
+  lines.length = 0;
+  const status = await pass({ now: new Date("2026-12-06T04:30:00Z") });
+  assert.equal(status, 1);
+  assert.match(lines.join("\n"), /shop not copied: .*incoming\.lock is held/, lines.join("\n"));
+  assert.equal(readFileSync(join(archive(), "vm-logs/agent-workflow/shop/2026-12-06_main.md"), "utf8"), "first line\nsecond line\n");
+  assert.equal(existsSync(join(archive(), "incoming/20261206T043000Z")), false, "nothing staged");
+  assert.equal(existsSync(join(archive(), "history/20261206T043000Z")), false, "the pass's empty history folder is not kept");
+  assert.ok(existsSync(join(archive(), "incoming.lock")), "another run's lock is never removed");
+});
+
+/** Every file under history/, with its bytes: what LOGS-R9 says never changes. */
+const historyFiles = () => {
+  const history = join(archive(), "history");
+  return Object.fromEntries(filesUnder(history).filter((path) => lstatSync(join(history, path)).isFile()).map((path) => [path, readFileSync(join(history, path), "utf8")]));
+};
+
+test("LOGS-R4, R9 (review): a file only touched in the VM is staged once and its time set (identical), then not staged again; history's files never change", async () => {
+  const before = historyFiles();
+  const same = join(vmHome, "director/shop/same.md");
+  write(same, "same bytes\n");
+  await pass({ now: new Date("2026-12-06T04:40:00Z") });
+  utimesSync(same, new Date("2026-12-06T04:41:00Z"), new Date("2026-12-06T04:41:00Z"));
+  lines.length = 0;
+  await pass({ now: new Date("2026-12-06T04:42:00Z") });
+  assert.match(lines.join("\n"), /shop: state: 0 new, 0 grown \(0 bytes added\), 1 identical, 0 moved to history/, lines.join("\n"));
+  assert.equal(lstatSync(join(archive(), "state/same.md")).mtime.toISOString(), "2026-12-06T04:41:00.000Z");
+  lines.length = 0;
+  await pass({ now: new Date("2026-12-06T04:43:00Z") });
+  assert.match(lines.join("\n"), /shop: state: 0 new, 0 grown \(0 bytes added\), 0 identical, 0 moved to history/, lines.join("\n"));
+  const after = historyFiles();
+  for (const [path, bytes] of Object.entries(before)) assert.equal(after[path], bytes, `history/${path} changed`);
+});
+
+test("LOGS-R5 (review, risk S1): a copy that can't be promoted waits staged and is not staged again by the next passes; promoted once the cause is gone", async () => {
+  const blocked = join(archive(), "state/blocked");
+  mkdirSync(blocked, { recursive: true });
+  chmodSync(blocked, 0o550);
+  write(join(vmHome, "director/shop/blocked/note.md"), "waits\n");
+  try {
+    lines.length = 0;
+    assert.equal(await pass({ now: new Date("2026-12-06T04:44:00Z") }), 1);
+    assert.match(lines.join("\n"), /shop not copied: .*left staged/, lines.join("\n"));
+    await pass({ now: new Date("2026-12-06T04:45:00Z") });
+    const copies = filesUnder(join(archive(), "incoming")).filter((path) => path.endsWith("note.md"));
+    assert.deepEqual(copies, ["20261206T044400Z/state/blocked/note.md"], "one staged copy, never a new one each pass");
+  } finally {
+    chmodSync(blocked, 0o750);
+  }
+  await pass({ now: new Date("2026-12-06T04:46:00Z") });
+  assert.equal(readFileSync(join(blocked, "note.md"), "utf8"), "waits\n");
+  assert.deepEqual(filesUnder(join(archive(), "incoming")).filter((path) => path.endsWith("note.md")), []);
+});
+
+test("LOGS-R13 (review): a leftover's rewrite and the new copy's rewrite of the same file: the second waits staged (exit 1), the next pass promotes it", async () => {
+  write(join(archive(), "state/twice.md"), "archived\n");
+  write(join(archive(), "incoming/20261206T044700Z/state/twice.md"), "leftover version\n");
+  write(join(vmHome, "director/shop/twice.md"), "vm version\n");
+  lines.length = 0;
+  assert.equal(await pass({ now: new Date("2026-12-06T04:48:00Z") }), 1);
+  assert.equal(readFileSync(join(archive(), "state/twice.md"), "utf8"), "leftover version\n");
+  assert.equal(readFileSync(join(archive(), "history/20261206T044800Z/state/twice.md"), "utf8"), "archived\n");
+  assert.equal(readFileSync(join(archive(), "incoming/20261206T044800Z/state/twice.md"), "utf8"), "vm version\n", "the second rewrite waits");
+  await pass({ now: new Date("2026-12-06T04:49:00Z") });
+  assert.equal(readFileSync(join(archive(), "state/twice.md"), "utf8"), "vm version\n");
+  assert.equal(readFileSync(join(archive(), "history/20261206T044900Z/state/twice.md"), "utf8"), "leftover version\n");
+  assert.deepEqual(filesUnder(join(archive(), "incoming")).filter((path) => path.endsWith("twice.md")), []);
+});
+
+test("LOGS-R5 (review): a module stopped for space still promotes what it staged before the stop; the stopped file's part reaches neither staging nor the archive", async () => {
+  const { statfsSync } = await import("node:fs");
+  const big = join(vmHome, ".agent-workflow/logs/shop/big.bin");
+  write(join(vmHome, ".agent-workflow/logs/shop/a-before.md"), "before the big one\n");
+  write(big, Buffer.alloc(150 * 1024 ** 2));
+  const stats = statfsSync(config.root);
+  lines.length = 0;
+  try {
+    // 100 MB of margin: the small file arrives first even while other writers share the disk; the 150 MB one crosses it.
+    const status = await pass({ now: new Date("2026-12-06T04:50:00Z"), minFreeBytes: stats.bavail * stats.bsize - 100 * 1024 ** 2, freeCheckMs: 20 });
+    assert.equal(status, 1);
+    assert.match(lines.join("\n"), /agent-workflow-logs stopped/, lines.join("\n"));
+    assert.equal(readFileSync(join(archive(), "vm-logs/agent-workflow/shop/a-before.md"), "utf8"), "before the big one\n");
+    // The big file may have arrived whole before the watch stopped rsync (then promoted whole); a part of it never is.
+    const copies = [...filesUnder(join(archive(), "vm-logs")).map((path) => join(archive(), "vm-logs", path)), ...filesUnder(join(archive(), "incoming")).filter((path) => !path.startsWith(".partial")).map((path) => join(archive(), "incoming", path))].filter((path) => /big\.bin/.test(path));
+    const parts = copies.filter((path) => !path.endsWith("/big.bin") || lstatSync(path).size !== 150 * 1024 ** 2);
+    assert.deepEqual(parts, [], "no part of the stopped file in staging or the archive");
+  } finally {
+    rmSync(big);
+  }
 });
 
 test("HRLY-D9 (S3-B2): a copy that eats the free space is stopped while it runs; the modules after it wait for the next pass", async () => {

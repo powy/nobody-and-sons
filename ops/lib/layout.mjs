@@ -140,6 +140,12 @@ export const incomingPaths = (dest) => ({
   lock: `${dest}/incoming.lock`,
 });
 
+/** Review: rsync's temporary files during a copy, never a stamp's name (so never promoted). */
+export const partialDir = (dest) => `${incomingPaths(dest).incoming}/.partial`;
+
+/** LOGS-R4: one pass's staging folder, `<dest>/incoming/<stamp>` (the stamp to the second, runStamp). */
+export const stagingDir = (dest, stamp) => `${incomingPaths(dest).incoming}/${stamp}`;
+
 /** WS-R5 (WS-Q3, ADR-0014): the factory's own state with workspaces.root, never /var/lib/factory itself. */
 export const FACTORY_STATE = `${FACTORY_HOME}/state`;
 

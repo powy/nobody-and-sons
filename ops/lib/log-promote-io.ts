@@ -1,11 +1,11 @@
-// LOGS-S2: the file I/O of the promotion (spec docs/specs/LOGS-log-retrieval.md, LOGS-R1 to R8, R13, LOGS-D5): the
-// destination's lock, the pass's staging folder, and the walk that promotes staged entries into the destination. Not
-// called yet: LOGS-S3 switches the hourly pass to it. The decisions are log-promote.ts's.
+// LOGS-S2, S3: the file I/O of the promotion (spec docs/specs/LOGS-log-retrieval.md, LOGS-R1 to R8, R13, LOGS-D5): the
+// destination's lock, the pass's staging folder, and the walk that promotes staged entries into the destination. The
+// hourly pass calls it (ops/lib/hourly-pass.mjs). The decisions are log-promote.ts's.
 import { chmodSync, closeSync, constants, fstatSync, fsyncSync, futimesSync, linkSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmdirSync, unlinkSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { addCounts, emptyCounts, needsPrefixCheck, promotionOf, stagingOrder } from "./log-promote.ts";
 import type { Counts, Entry } from "./log-promote.ts";
-import { incomingPaths } from "./layout.mjs";
+import { incomingPaths, stagingDir } from "./layout.mjs";
 import { releaseLock, takeLock } from "./pool-lock.mjs";
 import { printableLine } from "./vm-content.mjs";
 
@@ -34,7 +34,7 @@ export const makeStagingFolder = (dest: string, stamp: string): string => {
   const { incoming } = incomingPaths(dest);
   makeFolders(incoming);
   if (observe(incoming).kind !== "dir") throw new Error(`${incoming} is not a folder (a link or a file?): remove it by hand`);
-  const path = join(incoming, stamp);
+  const path = stagingDir(dest, stamp);
   mkdirSync(path, { mode: FOLDER_MODE });
   chmodSync(path, FOLDER_MODE);
   flushFolder(incoming);
@@ -132,6 +132,17 @@ const removeIfEmpty = (path: string): void => {
   }
 };
 
+/** Removes `folder` and the folders above it while empty, never `stop` itself or above. */
+const removeEmptyUpTo = (folder: string, stop: string): void => {
+  if (folder === stop || !folder.startsWith(`${stop}/`)) return;
+  try {
+    rmdirSync(folder);
+  } catch {
+    return;
+  }
+  removeEmptyUpTo(dirname(folder), stop);
+};
+
 /** LOGS-D5: how appended bytes are written (`writeSync`'s shape); tests pass one that fails or writes other bytes. */
 export type AppendWrite = (fd: number, bytes: Buffer, offset: number, length: number) => number;
 
@@ -154,7 +165,10 @@ const leftWith = (say: Say, label: string, reason: string): Counts => {
 // files, history): a staged entry never takes one.
 const isReserved = (name: string): boolean => name.startsWith("incoming") || name.startsWith("history");
 
-type Walk = { dest: string; history: string; root: string; label: string; say: Say; append: AppendWrite };
+// deadline: the time (ms) after which the walk stops and leaves the rest staged (review: a pass's share is bounded).
+// timeUp: shared by every folder of one run, so the time running out is said and counted once (review).
+// append: how appended bytes are written (LOGS-D5; tests replace it).
+type Walk = { dest: string; history: string; root: string; label: string; say: Say; deadline: number; timeUp: { said: boolean }; append: AppendWrite };
 
 /** Writes the staged file's bytes from `from` to `to` at the end of the archive file (`O_APPEND`), chunk by chunk. */
 const appendBytes = (archiveFd: number, stagedFd: number, from: number, to: number, append: AppendWrite): void => {
@@ -284,10 +298,18 @@ const sharesInode = (staged: string, archive: string): boolean => {
 /** The entries of a staged folder, one by one; the folder removed if it ends empty. */
 const promoteFolder = (walk: Walk, relative: string): Counts => {
   const folder = relative ? join(walk.root, relative) : walk.root;
-  const counts = readdirSync(folder)
-    .sort()
-    .map((name) => promoteEntry(walk, relative ? `${relative}/${name}` : name))
-    .reduce(addCounts, emptyCounts());
+  let counts = emptyCounts();
+  for (const name of readdirSync(folder).sort()) {
+    // Past the pass's time: the rest of the folder stays staged, said once (the next pass promotes it first).
+    if (Date.now() >= walk.deadline) {
+      if (!walk.timeUp.said) {
+        walk.timeUp.said = true;
+        counts = addCounts(counts, leftWith(walk.say, `${walk.label}/${relative || "."}`, "the pass's time is up: what is not promoted yet stays staged for the next pass"));
+      }
+      break;
+    }
+    counts = addCounts(counts, promoteEntry(walk, relative ? `${relative}/${name}` : name));
+  }
   // Its entries are promoted and counted: a folder that can't be removed is said, never undoes the counts (review).
   try {
     removeIfEmpty(folder);
@@ -304,7 +326,7 @@ const promoteFolder = (walk: Walk, relative: string): Counts => {
  * D5): a file is flushed to disk before it is linked into the archive, and the archive folder after; appended bytes are
  * flushed and read back before the staged copy goes. `append` writes appended bytes (`writeSync`; tests replace it).
  */
-export const promoteAll = (dest: string, historyDir: string, say: Say = () => {}, append: AppendWrite = writeSync): Counts => {
+export const promoteAll = (dest: string, historyDir: string, say: Say = () => {}, deadline = Infinity, append: AppendWrite = writeSync): Counts => {
   const { incoming } = incomingPaths(dest);
   const incomingEntry = observe(incoming);
   if (incomingEntry.kind === "absent") return emptyCounts();
@@ -317,11 +339,59 @@ export const promoteAll = (dest: string, historyDir: string, say: Say = () => {}
       return leftWith(say, label, reasonOf(error));
     }
   };
+  const timeUp = { said: false };
   return stagingOrder(readdirSync(incoming))
     .map((stamp) =>
       observe(join(incoming, stamp)).kind === "dir"
-        ? guarded(stamp, () => promoteFolder({ dest, history: historyDir, root: join(incoming, stamp), label: stamp, say, append }, ""))
+        ? guarded(stamp, () => promoteFolder({ dest, history: historyDir, root: join(incoming, stamp), label: stamp, say, deadline, timeUp, append }, ""))
         : leftWith(say, stamp, "a stamp's name that is not a folder"),
     )
     .reduce(addCounts, emptyCounts());
+};
+
+/**
+ * Review (risk S1): the earlier staging folders that still hold entries of `to`, newest first. A copy that can't be
+ * promoted waits there; the next copy compares with it too, so it isn't staged again every pass. Known limit: a file
+ * that keeps changing in the VM is staged again at each change while its cause lasts (the pass ends with 1 each time).
+ */
+export const earlierStaged = (dest: string, stamp: string, to: string): string[] => {
+  const { incoming } = incomingPaths(dest);
+  if (observe(incoming).kind !== "dir") return [];
+  return stagingOrder(readdirSync(incoming))
+    .filter((name) => name !== stamp && observe(join(incoming, name, to)).kind === "dir")
+    .reverse();
+};
+
+/** The folders of `to` under `dest`, outermost first: `a/b` gives `<dest>/a`, `<dest>/a/b`. */
+const foldersOf = (dest: string, to: string): string[] =>
+  to
+    .split("/")
+    .filter(Boolean)
+    .map((_, at, parts) => join(dest, ...parts.slice(0, at + 1)));
+
+/**
+ * LOGS-R5: after one module's copy, its staged entries (`incoming/<stamp>/<to>`) promoted into `<dest>/<to>`, every
+ * move to history going to `historyDir`; the folders it empties removed up to the stamp's own folder (the caller's to
+ * remove at the end of the pass). Earlier stamps are promoteAll's. LOGS-R7: each folder of `<to>` in the destination
+ * is a real folder, made 750 when missing; one that isn't (a link?) leaves the module staged, said.
+ */
+export const promoteStaged = (dest: string, historyDir: string, stamp: string, to: string, say: Say = () => {}, deadline = Infinity, append: AppendWrite = writeSync): Counts => {
+  const root = stagingDir(dest, stamp);
+  const staged = join(root, to);
+  const label = `${stamp}/${to}`;
+  try {
+    const entry = observe(staged);
+    if (entry.kind === "absent") return emptyCounts();
+    if (entry.kind !== "dir") return leftWith(say, label, "not a folder");
+    for (const folder of foldersOf(dest, to)) {
+      const kind = observe(folder).kind;
+      if (kind === "absent") makeFolders(folder);
+      else if (kind !== "dir") return leftWith(say, label, `the archive's ${to} is not a folder (a link?): nothing promoted`);
+    }
+    const counts = promoteFolder({ dest, history: historyDir, root, label: stamp, say, deadline, timeUp: { said: false }, append }, to);
+    removeEmptyUpTo(dirname(staged), root);
+    return counts;
+  } catch (error) {
+    return leftWith(say, label, reasonOf(error));
+  }
 };
