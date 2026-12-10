@@ -539,6 +539,11 @@ const meetingNow = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
  * timer's --new run (PRV-D4); a start refused or a pass failed: the report from the last copy, said why (PRV-Q3).
  */
 const prepareWork = (config, project, { dryRun, now, reportsDir, onlyNew, noCopy, hostName }) => {
+  // Review of PRV-S1: the report needs the split layout (PRM-D12); refused before the pass, so no password is asked for nothing.
+  if (!usesWorkspaces(config)) {
+    console.error("Cannot continue: nbs review prepare needs the split layout (ADR-0015, PRM-D12)");
+    return 1;
+  }
   const step = copyStep({ noCopy, onlyNew, refusal: onlyNew || noCopy ? null : hourlyNowRefusalHere(project, hostName) });
   let notRefreshed = step.why;
   if (dryRun) {
