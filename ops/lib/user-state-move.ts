@@ -85,15 +85,15 @@ const planLegacyReviews = (rename: Move, legacy: Move, observed: (what: string) 
   const old = observed(legacy.what);
   const oldSource = old.source as Observed | undefined;
   const stop = (text: string): Plan => ({ ...empty(), stops: [text] });
-  const plan: Plan = !there
-    ? empty()
-    : recorded || meetings?.unreadable || meetings?.kind !== "dir"
-      ? planReviewsRename(rename, observed(rename.what))
-      : oldSource?.unreadable
-        ? stop(`${legacy.from} can't be read by you: fix its owner (sudo chown -R "$(id -un)" ${legacy.from}) or remove it, then run again (it is compared with ${legacy.to} before the rename)`)
-        : moveDone(legacy, old, moved)
-          ? planReviewsRename(rename, observed(rename.what))
-          : stop(`${legacy.from} and ${legacy.to} both hold reports, and ${legacy.to} is not recorded as moved from it: merge them by hand into ${legacy.to} (or remove the one you no longer need), then run again`);
+  const decide = (): Plan => {
+    if (!there) return empty();
+    // Recorded, or a folder the rename itself refuses (unreadable, not a folder): the rename's own plan says it.
+    if (recorded || meetings?.unreadable || meetings?.kind !== "dir") return planReviewsRename(rename, observed(rename.what));
+    if (oldSource?.unreadable) return stop(`${legacy.from} can't be read by you: fix its owner (sudo chown -R "$(id -un)" ${legacy.from}) or remove it, then run again (it is compared with ${legacy.to} before the rename)`);
+    if (moveDone(legacy, old, moved)) return planReviewsRename(rename, observed(rename.what));
+    return stop(`${legacy.from} and ${legacy.to} both hold reports, and ${legacy.to} is not recorded as moved from it: merge them by hand into ${legacy.to} (or remove the one you no longer need), then run again`);
+  };
+  const plan = decide();
   return {
     plan,
     skips: (move) => there && move.to === rename.to,
@@ -161,12 +161,11 @@ export const planUserStateMoves = (
   const moves = userStateMoves(config, env, home);
   const observed = (what: string): MoveFacts => facts.moves?.[what] ?? { source: { exists: false }, target: { exists: false } };
   const legacy = planLegacyReviews(reviewsRename(config, env, home) as Move, reviewsLegacyMove(config, env, home) as Move, observed, current.moved);
-  const renamePlan = legacy.plan;
   const plans = moves.map((move) => (legacy.skips(move) ? empty() : (planTreeMove({ ...move, git: false, keep: null }, observed(move.what), { recorded: legacy.recordedFor(move, current.moved) }) as Plan)));
   // Review of LAY-S5a (S3): the copies need their size plus 10 % free on the target's filesystem, counted together.
-  const planStops = [...renamePlan.stops, ...plans.flatMap((plan) => plan.stops)];
+  const planStops = [...legacy.plan.stops, ...plans.flatMap((plan) => plan.stops)];
   const moveStops = planStops.length ? planStops : copySpaceStops(moves.map((move, index) => ({ move, facts: observed(move.what), plan: plans[index] })));
-  if (moveStops.length) return { ...empty(), stops: moveStops, notes: [...renamePlan.notes, ...plans.flatMap((plan) => plan.notes)] };
+  if (moveStops.length) return { ...empty(), stops: moveStops, notes: [...legacy.plan.notes, ...plans.flatMap((plan) => plan.notes)] };
   const moving = moves.filter((_, index) => plans[index].actions.length);
   const finished = [...moves.filter((move) => !legacy.skips(move) && (moving.includes(move) || moveDone(move, observed(move.what), current.moved))).map((move) => move.to), ...legacy.finished];
   const next = withMoved(current, finished);
@@ -175,12 +174,12 @@ export const planUserStateMoves = (
     stops: [],
     actions: [
       ...made,
-      ...(record === null && (moving.length || renamePlan.actions.length) ? [writeRecord(recordPath, current, "the old root, before any move")] : []),
-      ...renamePlan.actions,
+      ...(record === null && (moving.length || legacy.plan.actions.length) ? [writeRecord(recordPath, current, "the old root, before any move")] : []),
+      ...legacy.plan.actions,
       ...plans.flatMap((plan) => plan.actions),
       ...(changed ? [writeRecord(recordPath, next, "the moves finished")] : []),
     ],
-    notes: [...renamePlan.notes, ...plans.flatMap((plan) => plan.notes)],
+    notes: [...legacy.plan.notes, ...plans.flatMap((plan) => plan.notes)],
   };
 };
 

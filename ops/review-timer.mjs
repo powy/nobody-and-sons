@@ -17,14 +17,13 @@ import { applyUserStateAction, observeUserMove } from "./lib/user-state-move-io.
 import { reviewsRename } from "./lib/user-state-move.ts";
 import { runUserTimerStep } from "./lib/user-timer-io.mjs";
 
-/** PRV-D9: a live prepare's lock in the old folder, described; an unreadable one is said (and stops, as held). */
-const lockHolderIn = (folder) => {
-  const path = join(folder, PREPARE_LOCK);
+/** PRV-D9: the old folder's prepare lock: {holder} described when a live run holds it, {unreadable} with why, or null. */
+const lockIn = (folder) => {
   try {
-    const holder = lockHeldBy(path);
-    return holder ? preparingMessage(holder) : null;
+    const holder = lockHeldBy(join(folder, PREPARE_LOCK));
+    return holder ? { holder: preparingMessage(holder) } : null;
   } catch (error) {
-    return `its lock ${path} can't be read (${String(error.message).split("\n")[0]})`;
+    return { unreadable: String(error.message).split("\n")[0] };
   }
 };
 
@@ -37,7 +36,7 @@ process.exitCode = await runUserTimerStep({
   // PRV-D9: the reports' folder under its old name, renamed as move-user-state renames it (the state folder's paths
   // don't depend on HOME with the split layout; null on the old layout).
   wantOf: ({ hostName, paths, oldPaths, dryRun, config }) => ({ hostName, paths, oldPaths, dryRun, workspaces: usesWorkspaces(config), reports: reviewsRename(config, process.env, homedir()) }),
-  observeMore: (want) => ({ reports: want.reports ? { ...observeUserMove(want.reports), lockHolder: lockHolderIn(want.reports.from) } : null }),
+  observeMore: (want) => ({ reports: want.reports ? { ...observeUserMove(want.reports), lock: lockIn(want.reports.from) } : null }),
   applyMore: applyUserStateAction,
   plan: planReviewTimer,
 });

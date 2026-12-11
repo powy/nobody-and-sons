@@ -57,7 +57,7 @@ export const PREPARE_LOCK = ".prepare.lock";
  * make reviews/ beside them, and their rename (nbs factory update's review-timer step) would be refused for good. The
  * reason, or null when there is nothing under the old name; a dry run says it and goes on (it writes nothing).
  */
-export const oldReportsFolder = (rename: { from: string; to: string } | null, there: boolean): string | null =>
+export const oldReportsRefusal = (rename: { from: string; to: string } | null, there: boolean): string | null =>
   rename && there ? `${rename.from} holds the review reports under their old name: run nbs factory update (its review-timer step renames it ${rename.to}), then again` : null;
 
 /** PRV-R5, PRV-Q4: the running prepare named, with when it started. */

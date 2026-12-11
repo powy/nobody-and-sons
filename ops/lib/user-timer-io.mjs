@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./config.mjs";
 import { ENGINE_LINK } from "./layout.mjs";
 import { describeAction, formatPlan } from "./plan.mjs";
-import { parseManagerEnvironment, unitFolderError } from "./prune-timer-plan.mjs";
+import { isRunning, parseManagerEnvironment, unitFolderError } from "./prune-timer-plan.mjs";
 
 const SYSTEMCTL_TIMEOUT_MS = 30_000;
 
@@ -40,19 +40,17 @@ const managerEnvironment = () => {
   return shown.status === 0 ? parseManagerEnvironment(shown.stdout) : process.env;
 };
 
-/** A unit's state as the manager says it: enabled, active, failed; null each when the manager can't be asked. */
-const unitState = (unit, unreachable) => ({
-  enabled: unreachable ? null : systemctlUser("is-enabled", unit).stdout.trim() === "enabled",
-  active: unreachable ? null : systemctlUser("is-active", unit).stdout.trim() === "active",
-  failed: unreachable ? null : systemctlUser("is-failed", unit).stdout.trim() === "failed",
+/** A timer's state as the manager says it: enabled, active; null each when the manager can't be asked. */
+const timerState = (timer, unreachable) => ({
+  enabled: unreachable ? null : systemctlUser("is-enabled", timer).stdout.trim() === "enabled",
+  active: unreachable ? null : systemctlUser("is-active", timer).stdout.trim() === "active",
 });
 
 const observe = (paths, timer, engineFile, unreachable, folderError) => ({
   ...(folderError ? { unitFolderError: folderError } : {}),
   service: readOrNull(paths.service),
   timer: readOrNull(paths.timer),
-  enabled: unitState(timer, unreachable).enabled,
-  active: unitState(timer, unreachable).active,
+  ...timerState(timer, unreachable),
   linger: existsSync(`/var/lib/systemd/linger/${userInfo().username}`),
   uid: process.getuid(),
   engine: existsSync(`${ENGINE_LINK}/${engineFile}`),
@@ -102,11 +100,13 @@ const apply = async (action, applyMore) => {
  * PRV-R9: an old pair's facts: its files there, its timer enabled or running, its service running or failed (null when
  * the manager can't be asked).
  */
-const observeOld = ({ paths, timer, service }, unreachable) => {
-  const timerState = unitState(timer, unreachable);
-  const serviceState = unitState(service, unreachable);
-  return { service: existsSync(paths.service), timer: existsSync(paths.timer), enabled: timerState.enabled, active: timerState.active, serviceActive: serviceState.active, serviceFailed: serviceState.failed };
-};
+const observeOld = ({ paths, timer, service }, unreachable) => ({
+  service: existsSync(paths.service),
+  timer: existsSync(paths.timer),
+  ...timerState(timer, unreachable),
+  // Review of PRV-S4: a oneshot service runs as "activating" (isRunning).
+  serviceActive: unreachable ? null : isRunning(systemctlUser("is-active", service).stdout),
+});
 
 /**
  * A user timer's step, whole: its options, the host's config, the manager's environment, the plan shown, then applied;

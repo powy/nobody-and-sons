@@ -86,7 +86,7 @@ const fresh = () => {
 
 const creates = (p) => calls(p.tools).filter((call) => call.args[1] === "create");
 
-/** The meeting's world: the project declared with its owner and a scratch backup repo; the director's state as the hourly copy leaves it. */
+/** The review's world: the project declared with its owner and a scratch backup repo; the director's state as the hourly copy leaves it. */
 const reviewProject = (p) => {
   const backup = join(scratch, `backup-${p.project}`, `${p.project}-nbs-backup.git`);
   git(scratch, "init", "-q", "--bare", backup);

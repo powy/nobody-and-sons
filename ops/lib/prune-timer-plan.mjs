@@ -104,6 +104,12 @@ export const planPruneTimer = (want, facts) => {
 };
 
 /**
+ * PRV-R9 (review of PRV-S4): whether a unit runs, from `systemctl is-active`'s word: a oneshot service runs as
+ * "activating", never "active"; stopping and reloading are running too.
+ */
+export const isRunning = (word) => ["active", "activating", "deactivating", "reloading", "refreshing"].includes(String(word).trim());
+
+/**
  * PRN-R12, PRV-R9: what any change to the user's units needs: not root, the unit folder known, the user manager
  * reachable. The stops, or none.
  */

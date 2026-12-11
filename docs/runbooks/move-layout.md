@@ -18,7 +18,7 @@ The factory's own state (the hourly lock, `index/to-review.md`) is not copied: i
 Run every command below from your checkout of this repo, as yourself. `migrate-layout` refuses to run as root: each step that needs root runs through `sudo` with the factory's Node (`/opt/nbs/node/bin/node`), and the command is printed before it runs.
 
 ## 0. Pick the moment
-- A time with no meeting, while the VMs can stay off. On one filesystem every move is a rename (instant); across filesystems the mailboxes, archives, run logs and checkouts are copied at disk speed and checked first. The VM files move only by rename: `vms/` must be on the same filesystem as the old pool's folder (LAY-D11).
+- A time when you aren't reviewing, while the VMs can stay off. On one filesystem every move is a rename (instant); across filesystems the mailboxes, archives, run logs and checkouts are copied at disk speed and checked first. The VM files move only by rename: `vms/` must be on the same filesystem as the old pool's folder (LAY-D11).
 - Every VM shut off, no hourly pass running, the pool's lock free (no `build-base-image` or `prune` running): `migrate-layout` checks each and stops before any change.
 - Your checkouts need no commit or stash first: uncommitted files move with them. A worktree whose record git can't follow (missing, or its `.git` file not writable by you) stops the move before any change, named, with what to run.
 
@@ -120,7 +120,7 @@ Nothing is deleted by the move (raw logs are never deleted by a script). Remove 
 
 | Left | When to remove it |
 |---|---|
-| `<old root>/<project>.git` and `<old root>/archive/<project>/` of each moved project (factory's) | after a meeting has read the moved logs and a backup of `exchange/` has run, one project at a time (see below) |
+| `<old root>/<project>.git` and `<old root>/archive/<project>/` of each moved project (factory's) | after a review has read the moved logs and a backup of `exchange/` has run, one project at a time (see below) |
 | anything else in `<old root>/` (a project no longer declared, files of your own) | nothing moved it: it stays until you decide what to do with it |
 | `~/.local/state/nbs/` (copied across filesystems) | once `nbs-instance/state/` holds the runs you want |
 | your old checkouts (copied across filesystems) | after checking the moved one (`git status`, `git worktree list`); work made in the old copy isn't in the new one |

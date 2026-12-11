@@ -269,7 +269,9 @@ test("PRV-R9: while <state>/meetings/ exists, nbs review prepare is refused befo
   assert.match(dry.stdout + dry.stderr, /meetings.*nbs factory update/);
   // Review of PRV-S4 (design m8): said after the command's heading, which it is about.
   const lines = dry.stdout.split("\n");
-  assert.ok(lines.findIndex((line) => line.startsWith("nbs review prepare prvscratch")) < lines.findIndex((line) => /real run would be refused/.test(line)), dry.stdout);
+  const heading = lines.findIndex((line) => line.startsWith("nbs review prepare prvscratch"));
+  const refusedLine = lines.findIndex((line) => /real run would be refused/.test(line));
+  assert.ok(heading >= 0 && refusedLine > heading, dry.stdout);
   // nbs review push writes into the reports' folder too (its -push report): refused the same way.
   const push = nbsOn("legacy", "review", "push", "prvscratch");
   assert.equal(push.status, 1, push.stdout + push.stderr);

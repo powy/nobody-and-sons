@@ -8,6 +8,7 @@ import { migrationReport } from "./migrate-plan.mjs";
 import { OLD_TIMER, oldTimerPaths, planReviewTimer, REVIEW_TIMER, reviewTimerPaths, reviewUnits } from "./review-timer-plan.mjs";
 import { parseCommandLine } from "./nbs-plan.mjs";
 import { STEPS, stepInvocation } from "./nbs-steps.mjs";
+import { isRunning } from "./prune-timer-plan.mjs";
 import { reviewsRename } from "./user-state-move.ts";
 import { formatPlan } from "./plan.mjs";
 
@@ -153,21 +154,22 @@ test("PRV-R9: the old pair is nbs-meeting.{service,timer}, in the same folder", 
 test("PRV-R9: an installed old pair is disabled (stopped), both files removed, before the new pair is written and enabled", () => {
   const plan = planReviewTimer(want, { ...facts, old: { service: true, timer: true, enabled: true, active: true } });
   assert.deepEqual(plan.stops, []);
-  assert.deepEqual(plan.actions.map((action) => action.type), ["disableUserTimer", "removeUserUnit", "removeUserUnit", "writeUserUnit", "writeUserUnit", "userDaemonReload", "enableUserTimer"]);
+  // Review of PRV-S4 (risk 2): the failed mark cleared too, before the files go.
+  assert.deepEqual(plan.actions.map((action) => action.type), ["disableUserTimer", "resetFailedUserUnit", "removeUserUnit", "removeUserUnit", "writeUserUnit", "writeUserUnit", "userDaemonReload", "enableUserTimer"]);
   assert.equal(plan.actions[0].unit, OLD_TIMER);
-  assert.deepEqual(plan.actions.slice(1, 3).map((action) => action.path).sort(), [want.oldPaths.service, want.oldPaths.timer].sort());
+  assert.deepEqual(plan.actions.slice(2, 4).map((action) => action.path).sort(), [want.oldPaths.service, want.oldPaths.timer].sort());
   assert.equal(plan.actions.at(-1).unit, REVIEW_TIMER);
 });
 
 test("PRV-R9: old files left without the timer enabled are removed, and the manager reloaded even when the new pair is in place", () => {
   const units = reviewUnits(want);
   const plan = planReviewTimer(want, { ...facts, service: units.service, timer: units.timer, enabled: true, active: true, old: { service: true, timer: false, enabled: false, active: false } });
-  assert.deepEqual(plan.actions, [{ type: "removeUserUnit", path: want.oldPaths.service }, { type: "userDaemonReload" }]);
+  assert.deepEqual(plan.actions, [{ type: "resetFailedUserUnit", unit: "nbs-meeting.service" }, { type: "removeUserUnit", path: want.oldPaths.service }, { type: "userDaemonReload" }]);
 });
 
 test("PRV-R9: the old pair is removed on the old layout too, where the new one is not installed", () => {
   const plan = planReviewTimer({ ...want, workspaces: false, reports: null }, { ...facts, reports: null, old: { service: true, timer: true, enabled: true, active: false } });
-  assert.deepEqual(plan.actions.map((action) => action.type), ["disableUserTimer", "removeUserUnit", "removeUserUnit", "userDaemonReload"]);
+  assert.deepEqual(plan.actions.map((action) => action.type), ["disableUserTimer", "resetFailedUserUnit", "removeUserUnit", "removeUserUnit", "userDaemonReload"]);
   assert.match(plan.notes.join("\n"), /needs the split layout/);
 });
 
@@ -199,15 +201,19 @@ test("PRV-R9 (review): the rename waits for a prepare still writing into the old
   const running = planReviewTimer(want, { ...facts, old: { ...installedOld, serviceActive: true }, reports: pending });
   assert.deepEqual(running.actions, []);
   assert.match(running.stops.join("\n"), /nbs-meeting\.service is running.*wait for it to end/);
-  const locked = planReviewTimer(want, { ...facts, old: installedOld, reports: { ...pending, lockHolder: "another review is being prepared (nbs review prepare, PID 7, since t)" } });
+  const locked = planReviewTimer(want, { ...facts, old: installedOld, reports: { ...pending, lock: { holder: "another review is being prepared (nbs review prepare, PID 7, since t): run again when it is done" } } });
   assert.deepEqual(locked.actions, []);
-  assert.match(locked.stops.join("\n"), /a prepare is running \(another review is being prepared.*PID 7.*\).*wait for it to end/);
+  assert.match(locked.stops.join("\n"), /another review is being prepared.*PID 7.*run again when it is done; it writes into .*\/state\/meetings/);
+  const unreadable = planReviewTimer(want, { ...facts, old: installedOld, reports: { ...pending, lock: { unreadable: "EACCES" } } });
+  assert.deepEqual(unreadable.actions, []);
+  assert.match(unreadable.stops.join("\n"), /the prepare lock in .*\/state\/meetings can't be read \(EACCES\): check it/);
+  assert.doesNotMatch(unreadable.stops.join("\n"), /a prepare is running/);
   // Nothing to rename: a running old service is only stopped with its timer (nothing writes into a folder that isn't there).
   assert.deepEqual(planReviewTimer(want, { ...facts, old: { ...installedOld, serviceActive: true } }).stops, []);
 });
 
-test("PRV-R9 (review): a failed old service's mark is cleared before its files go; a running interface is told to restart after the rename", () => {
-  const plan = planReviewTimer(want, { ...facts, old: { ...installedOld, serviceFailed: true }, reports: pending });
+test("PRV-R9 (review): the old service's failed mark is cleared whenever the pair is retired, before its files go; a running interface is told to restart after the rename", () => {
+  const plan = planReviewTimer(want, { ...facts, old: installedOld, reports: pending });
   const types = plan.actions.map((action) => action.type);
   assert.deepEqual(plan.actions[types.indexOf("resetFailedUserUnit")], { type: "resetFailedUserUnit", unit: "nbs-meeting.service" });
   assert.ok(types.indexOf("resetFailedUserUnit") < types.indexOf("removeUserUnit"));
@@ -229,4 +235,9 @@ test("PRV-R9 (review): on the old layout the old pair is retired only as the new
   assert.match(planReviewTimer(oldLayout, { ...facts, reports: null, uid: 0, old: installedOld }).stops.join("\n"), /root/);
   // No old pair: nothing to retire, nothing refused.
   assert.deepEqual(planReviewTimer(oldLayout, { ...facts, reports: null, busError: "x" }).stops, []);
+});
+
+test("PRV-R9 (review, risk round 2): a oneshot service runs as \"activating\": every running word counts, the stopped ones don't", () => {
+  for (const word of ["active", "activating\n", "deactivating", "reloading", "refreshing"]) assert.equal(isRunning(word), true, word);
+  for (const word of ["inactive", "failed", "unknown", "", "maintenance"]) assert.equal(isRunning(word), false, word);
 });

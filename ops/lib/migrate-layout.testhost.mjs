@@ -445,12 +445,14 @@ step("PRV-R9: review-timer removes the old nbs-meeting pair and renames <state>/
   const aside = `${newState.reviews}.before-prv-s4`;
   t.after(() => {
     for (const timer of [REVIEW_TIMER, OLD_TIMER]) userctl("disable", "--now", timer);
+    userctl("stop", "nbs-meeting.service");
+    userctl("reset-failed", "nbs-meeting.service");
     for (const path of [...Object.values(newUnits), ...Object.values(oldUnits)]) rmSync(path, { force: true });
     userctl("daemon-reload");
   });
   // The old pair, as nbs factory update installed it before PRV-S4 (a harmless service), enabled.
   mkdirSync(join(oldUnits.timer, ".."), { recursive: true });
-  writeFileSync(oldUnits.service, "[Unit]\nDescription=old meeting job (test)\n\n[Service]\nType=oneshot\nExecStart=/bin/true\n");
+  writeFileSync(oldUnits.service, "[Unit]\nDescription=old meeting job (test)\n\n[Service]\nType=oneshot\nExecStart=/bin/sleep 300\n");
   writeFileSync(oldUnits.timer, "[Unit]\nDescription=old meeting timer (test)\n\n[Timer]\nOnCalendar=*-*-* *:20:00\nUnit=nbs-meeting.service\n\n[Install]\nWantedBy=timers.target\n");
   assertRan(userctl("daemon-reload"), "daemon-reload");
   assertRan(userctl("enable", "--now", OLD_TIMER), "enable the old timer");
@@ -467,6 +469,13 @@ step("PRV-R9: review-timer removes the old nbs-meeting pair and renames <state>/
   rmSync(aside, { recursive: true, force: true });
   assertRan(spawnSync("mv", [newState.reviews, aside]), "move reviews/ aside");
   t.after(() => rmSync(aside, { recursive: true, force: true }));
+  // Review of PRV-S4: the old job still running (a oneshot runs as "activating"): refused, nothing changed; then stopped.
+  assertRan(userctl("start", "--no-block", "nbs-meeting.service"), "start the old service");
+  const busy = fromCheckout("review-timer", "--host", HOST_NAME);
+  assert.equal(busy.status, 1, `${busy.stdout}\n${busy.stderr}`);
+  assert.match(busy.stdout, /nbs-meeting\.service is running/);
+  assert.ok(existsSync(legacy) && !existsSync(newState.reviews), "nothing renamed while the old job runs");
+  assertRan(userctl("stop", "nbs-meeting.service"), "stop the old service");
   assertRan(fromCheckout("review-timer", "--host", HOST_NAME), "review-timer");
   assert.ok(!existsSync(oldUnits.service) && !existsSync(oldUnits.timer), "the old unit files removed");
   assert.doesNotMatch(userctl("list-unit-files", OLD_TIMER, "--no-legend").stdout, /nbs-meeting\.timer/);

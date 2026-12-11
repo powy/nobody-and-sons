@@ -48,7 +48,7 @@ import { runPr } from "./lib/pr-io.mjs";
 import { printable } from "./lib/pr-plan.mjs";
 import { runBatch } from "./lib/pr-batch-io.mjs";
 import { prepareReview, pushReview } from "./lib/review-io.mjs";
-import { PREPARE_BUSY, PREPARE_LOCK, afterPass, oldReportsFolder, copyPlan, dryRunCopyLine, prepareExitCode, preparingMessage, summaryLine } from "./lib/prepare-review.ts";
+import { PREPARE_BUSY, PREPARE_LOCK, afterPass, oldReportsRefusal, copyPlan, dryRunCopyLine, prepareExitCode, preparingMessage, summaryLine } from "./lib/prepare-review.ts";
 import { reviewProjects } from "./lib/review-report-plan.mjs";
 import { approved, terminalRefusal } from "./lib/pr-batch-plan.mjs";
 import { listBranches } from "./lib/pr-merged-io.mjs";
@@ -535,19 +535,19 @@ const removeWork = (config, project, { dryRun, hostName }) => {
 // folder's state/ with the split layout, else as before, PRM-Q5; reviews/ since PRV-S4, PRV-R9).
 const reviewReportsDir = (config) => userStatePaths(config, process.env, homedir()).reviews;
 // PRV-D9: the review reports still under their old name, or null.
-const oldReports = (config) => {
+const oldReportsReason = (config) => {
   const rename = reviewsRename(config, process.env, homedir());
-  return oldReportsFolder(rename, Boolean(rename && existsSync(rename.from)));
+  return oldReportsRefusal(rename, Boolean(rename && existsSync(rename.from)));
 };
 // LAY-R6: a real run writes its report there; the instance folder is install-host's (LAY-R4), never made here.
 // PRV-D9: nor beside the reports' old folder. A dry run is never refused: it says why after its heading (oldReportsLine).
 const reviewStateRefusal = (config, dryRun) => {
-  const refusal = dryRun ? null : (oldReports(config) ?? userStateRefusal(config));
+  const refusal = dryRun ? null : (oldReportsReason(config) ?? userStateRefusal(config));
   if (refusal) console.error(`Cannot continue: ${refusal}`);
   return refusal;
 };
 const oldReportsLine = (config, dryRun) => {
-  const why = dryRun ? oldReports(config) : null;
+  const why = dryRun ? oldReportsReason(config) : null;
   if (why) say(`${why}: the real run would be refused`);
 };
 const reviewNow = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");

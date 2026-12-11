@@ -1,4 +1,4 @@
-// Integration test of the meeting job after each hourly copy (PRM-S5: PRM-R6, PRM-D19), on a scratch workspace: the
+// Integration test of the review job after each hourly copy (PRM-S5: PRM-R6, PRM-D19), on a scratch workspace: the
 // director's state as the hourly copy leaves it (checks records), the user's reports folder. Prerequisites: none beyond
 // Node. Changes nothing outside the scratch folder.
 // Run: node --test "ops/**/*.integration.mjs"

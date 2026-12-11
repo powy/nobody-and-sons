@@ -55,16 +55,21 @@ export const reviewUnits = ({ hostName }) => ({
 });
 
 /**
- * PRV-R9: the old pair retired: its timer stopped and disabled when it runs, a failed service's mark cleared (a run
- * refused while the update ran, PRV-D9), its files removed (on any layout: the new pair is only for the split one).
- * @param {{service: boolean, timer: boolean, enabled: boolean|null, active: boolean|null, serviceFailed?: boolean}} old
+ * PRV-R9: the old pair retired: its timer stopped and disabled when it runs, its files removed (on any layout: the new
+ * pair is only for the split one), and its service's failed mark cleared whenever anything is retired (a run refused
+ * while the update ran fails it, even after the step looked: review of PRV-S4; clearing a mark that isn't there does
+ * nothing).
+ * @param {{service: boolean, timer: boolean, enabled: boolean|null, active: boolean|null}} old
  */
-const retireOldPair = (old, paths) => [
-  ...(old.enabled || old.active ? [{ type: "disableUserTimer", unit: OLD_TIMER }] : []),
-  ...(old.serviceFailed ? [{ type: "resetFailedUserUnit", unit: OLD_SERVICE }] : []),
-  ...(old.service ? [{ type: "removeUserUnit", path: paths.service }] : []),
-  ...(old.timer ? [{ type: "removeUserUnit", path: paths.timer }] : []),
-];
+const retireOldPair = (old, paths) => {
+  const disable = old.enabled || old.active ? [{ type: "disableUserTimer", unit: OLD_TIMER }] : [];
+  const removals = [
+    ...(old.service ? [{ type: "removeUserUnit", path: paths.service }] : []),
+    ...(old.timer ? [{ type: "removeUserUnit", path: paths.timer }] : []),
+  ];
+  if (!disable.length && !removals.length) return [];
+  return [...disable, { type: "resetFailedUserUnit", unit: OLD_SERVICE }, ...removals];
+};
 
 /**
  * PRV-D9: what must end before <state>/meetings is renamed: the old service's run (a prepare of the old engine, which
@@ -72,7 +77,8 @@ const retireOldPair = (old, paths) => [
  */
 const busyStops = (old, reports) => [
   ...(old.serviceActive ? [`${OLD_SERVICE} is running (a prepare of the old engine, which writes into ${reports.from}): wait for it to end (systemctl --user status ${OLD_SERVICE}), then run again`] : []),
-  ...(reports.lockHolder ? [`a prepare is running (${reports.lockHolder}) and writes into ${reports.from}: wait for it to end, then run again`] : []),
+  ...(reports.lock?.holder ? [`${reports.lock.holder}; it writes into ${reports.from}`] : []),
+  ...(reports.lock?.unreadable ? [`the prepare lock in ${reports.from} can't be read (${reports.lock.unreadable}): check it (a prepare may be running), then run again`] : []),
 ];
 
 /**
@@ -83,8 +89,8 @@ const busyStops = (old, reports) => [
  * @param {{hostName: string, paths: {service: string, timer: string}, oldPaths: {service: string, timer: string},
  *   reports: {what: string, from: string, to: string}|null, dryRun: boolean, workspaces: boolean}} want
  * @param {object} facts as planPruneTimer's; engine: the installed engine has ops/review-timer.mjs; old: the old pair
- *   (serviceActive, serviceFailed: its service); reports: the rename's facts (as move-user-state's) and lockHolder (a
- *   live prepare's lock in the old folder, described), null on the old layout
+ *   (serviceActive: its service running); reports: the rename's facts (as move-user-state's) and lock (the old
+ *   folder's prepare lock: {holder} described when live, {unreadable} with why, or null), null on the old layout
  */
 export const planReviewTimer = (want, facts) => {
   const old = facts.old ?? { service: false, timer: false, enabled: false, active: false };
@@ -97,7 +103,7 @@ export const planReviewTimer = (want, facts) => {
     return { ...emptyPlan(), actions: [...retire, ...(removed ? [{ type: "userDaemonReload" }] : [])], notes };
   }
   const rename = want.reports && facts.reports ? planReviewsRename(want.reports, facts.reports) : emptyPlan();
-  const busy = rename.actions.length ? busyStops(old, { from: want.reports.from, lockHolder: facts.reports.lockHolder }) : [];
+  const busy = rename.actions.length ? busyStops(old, { from: want.reports.from, lock: facts.reports.lock }) : [];
   const timer = planUserTimer({ step: "review-timer", engineFile: "ops/review-timer.mjs", timer: REVIEW_TIMER, units: reviewUnits }, want, facts, [...retire, ...rename.actions]);
   const stops = [...rename.stops, ...busy, ...timer.stops];
   // Review of PRV-S4 (risk 5): an interface started before reads the old folder until restarted.
