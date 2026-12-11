@@ -57,7 +57,7 @@ libvirt also keeps objects of its own, defined through `virsh` but stored by lib
 |---|---|---|---|---|---|---|---|
 | `/var/lib/factory/` | factory:factory 750 | — | sshd, git-shell | `factory`'s home | install-host | FHS: a system account's state | layout.mjs:6, lib/install-host-plan.mjs:38 |
 | `.ssh/`, `.ssh/authorized_keys` | factory:factory 700 / 600 | authorize-vm (as root, appends) | sshd | one line per VM: `restrict,command="git-gate <project> <mailbox>"` | install-host | sshd reads keys from the home | layout.mjs:8, lib/install-host-plan.mjs:39-40, lib/vm-access-plan.ts:291 |
-| `git-shell-commands/` (`git-gate`, `no-interactive-login`) | root:root 755, files 755 | install-host (from `ops/gate/git-gate.mjs`, shebang to the factory's Node) | git-shell | the gate | install-host | git-shell looks only there | lib/vm-access-plan.ts:54-31 |
+| `git-shell-commands/` (`git-gate`, `no-interactive-login`) | root:root 755, files 755 | install-host (from `ops/gate/git-gate.mjs`, shebang to the factory's Node) | git-shell | the gate | install-host | git-shell looks only there | lib/vm-access-plan.ts:54-69 |
 | `vm-keys/`, `vm-keys/<project>/` (`id_ed25519` 600, `.pub` 644, `.next`/`.next.pub` during rotation, `known_hosts` 644) | factory:factory 700 | vm-log-key (every change as `factory`) | hourly pass | `factory`'s key to copy one VM's logs; the VM's host key | install-host, vm-log-key | never in the pool, the root folder or `~/.ssh` (HRLY-R8) | layout.mjs:66, lib/vm-log-key-plan.mjs:12-23, 77 |
 
 ## 5. Host: `/etc/nbs` (root-owned settings and public data)
@@ -86,7 +86,7 @@ Not on the host today: `/usr/local` (nothing written), a host sudoers rule. The 
 |---|---|---|---|---|---|
 | `/etc/systemd/system/nbs-hourly.service`, `nbs-hourly.timer` | root 644 | install-host | the hourly pass as `factory`, sandboxed (`ReadWritePaths=`: `<root>/exchange` in the split layout, `<paths.root>` in the old) | systemd's place for local units | lib/hourly-units.mjs:7-8, 54, lib/plan.mjs:51 |
 | `/etc/systemd/system/nbs-vm-firewall.service` | root 644 | vm-firewall | loads `/etc/nbs/vm-firewall.nft` at boot | same | lib/firewall-content.mjs:8-9 |
-| `/etc/ssh/sshd_config.d/10-nbs.conf`, `/etc/systemd/system/ssh.socket.d/10-nbs.conf` | root 644 | install-host | sshd only on libvirt's bridge, only `factory` | sshd and systemd read only there | lib/vm-access-plan.ts:94-61, 114-116 |
+| `/etc/ssh/sshd_config.d/10-nbs.conf`, `/etc/systemd/system/ssh.socket.d/10-nbs.conf` | root 644 | install-host | sshd only on libvirt's bridge, only `factory` | sshd and systemd read only there | lib/vm-access-plan.ts:94-97, 164-167 |
 | `/etc/shells` (one line), `/etc/passwd`, `/etc/group` | system | install-host | `git-shell` as a valid shell; account `factory`; the user in group `factory` | system databases | lib/install-host-plan.mjs:85-97, 133 |
 | user timers for `prune` and the meeting job; linger for the user | user | `nbs factory init\|update` | scheduled prune (PRN-R12), meeting job (PRM-D7) | systemd user units | *(spec only: PRN-S7, PRM-S5; file location not stated)* |
 
