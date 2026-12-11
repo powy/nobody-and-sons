@@ -8,11 +8,12 @@ description: Sets up a repository for the user's workflow — finds the check an
 ## 0. Project kit
 If the repo lacks `CONTRIBUTING.md`, `docs/conventions.md` or the templates, offer to install the project kit first: `node <kit folder>/install.mjs <repo>` (ask me where the kit is if you don't know). It never overwrites existing files.
 
-## 0b. Squash commit message
-The PR title and description must become the squash commit on main. Check, report what's missing, and don't change settings yourself:
-- **GitHub:** `gh api repos/<owner>/<repo>` (asks me first): `allow_squash_merge` is true, `squash_merge_commit_title` is `PR_TITLE` and `squash_merge_commit_message` is `PR_BODY` (the "Pull request title and description" setting).
-- **Mergify,** if `.mergify.yml` exists: its `commit_message_format` uses `title: pr-title` and `body: pr-body`.
+## 0b. Merge commits
+PRs are merged with a merge commit whose title and body are the PR title and description (workflow-rules, "Merge commits"), unless the project's `CONTRIBUTING.md` says otherwise. Check, report what's missing, and don't change settings yourself:
+- **GitHub:** `gh api repos/<owner>/<repo>` (asks me first): `allow_merge_commit` true, `allow_squash_merge` and `allow_rebase_merge` false, `merge_commit_title` `PR_TITLE` and `merge_commit_message` `PR_BODY` (the "Pull request title and description" setting).
+- **Mergify,** if `.mergify.yml` exists: its queue rules use `merge_method: merge`.
 - **PR title check:** a CI workflow validates PR titles against Conventional Commits (the project kit's `.github/workflows/pr-title.yml`, or an equivalent).
+- **CONTRIBUTING.md** still describing squash merges or throwaway branch commits: report it.
 
 ## 1. Detect, don't ask first
 Read what the repo already says:
