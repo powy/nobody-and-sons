@@ -14,8 +14,8 @@ const observed = (overrides = {}) => ({
   entry: { kind: "missing" },
   ...overrides,
 });
-const plan = (facts, entryText = ENTRY) => planSshEntry({ project: "shop", entryText, observed: facts, stamp: STAMP });
-const types = (result) => result.actions.map((action) => action.type);
+const plan = (facts: ReturnType<typeof observed>, entryText: string | null = ENTRY) => planSshEntry({ project: "shop", entryText, observed: facts, stamp: STAMP });
+const types = (result: ReturnType<typeof plan>) => result.actions.map((action) => action.type);
 
 test("VM-R16: the entry's file and the include line", () => {
   assert.equal(entryFileName("shop"), "nbs-shop");
