@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseBackingStores, parseDomainDisks, planPrune } from "./prune-images-plan.mjs";
+import { parseBackingStores, parseDomainDisks, planPrune } from "./prune-images-plan.ts";
 
 const GiB = 2 ** 30;
 const pool = "/vm";

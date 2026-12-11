@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { planRunLogs, runInProgress } from "./prune-runs-plan.mjs";
+import { planRunLogs, runInProgress } from "./prune-runs-plan.ts";
 
 const DIR = "/home/me/.local/state/nbs/ui-runs";
 const NOW = Date.parse("2026-12-07T12:00:00Z");

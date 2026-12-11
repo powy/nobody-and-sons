@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { planRemovedVms } from "./prune-removed-plan.mjs";
-import { composePrune, pruneReport } from "./prune-plan.mjs";
+import { planRemovedVms } from "./prune-removed-plan.ts";
+import { composePrune, pruneReport } from "./prune-plan.ts";
 
 const GiB = 2 ** 30;
 const DAY = 24 * 60 * 60 * 1000;

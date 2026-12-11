@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { TARGETS, composePrune, forbiddenFolders, needsPoolLock, oldRootGuard, parsePruneArgs, pruneReport, refusedReport, stateFolder } from "./prune-plan.mjs";
+import { TARGETS, composePrune, forbiddenFolders, needsPoolLock, oldRootGuard, parsePruneArgs, pruneReport, refusedReport, stateFolder } from "./prune-plan.ts";
 
 const GiB = 2 ** 30;
 const removal = (stamp, bytes, dir = "/vm") => ({ type: "removeImageFiles", stamp, paths: [`${dir}/nbs-base-${stamp}.json`, `${dir}/nbs-base-${stamp}.qcow2`], bytes });
