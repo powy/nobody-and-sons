@@ -5,7 +5,7 @@ import { escapeHtml } from "./ui.mjs";
 export type ReportRef = { project: string; name: string };
 export type ReportEntry = ReportRef & { mtimeMs: number };
 
-// PRM-R7: a report's name, as nbs writes it: <UTC stamp>[-push][-N].md (meeting-io's writeReport).
+// PRM-R7: a report's name, as nbs writes it: <UTC stamp>[-push][-N].md (review-io's writeReport).
 const REPORT_NAME = /^\d{4}-\d\d-\d\dT\d{6}Z(-push)?(-\d+)?\.md$/;
 const PUSH_REPORT = /-push(-\d+)?\.md$/;
 

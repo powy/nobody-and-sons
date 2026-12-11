@@ -41,6 +41,7 @@ import { LIBVIRT_URI, domainAddress } from "./libvirt.mjs";
 import { cloneUrl, originUrl } from "./provision-vm-plan.mjs";
 import { vmName, vmSshOptions } from "./vm-content.mjs";
 import { requireTestHost } from "./testhost-guard.mjs";
+import { OLD_TIMER, oldTimerPaths, REVIEW_TIMER, reviewTimerPaths } from "./review-timer-plan.mjs";
 
 requireTestHost();
 const ASKED = process.env.NBS_TEST_MIGRATION === "1";
@@ -262,14 +263,15 @@ step("LAY-R8: the move copies the mailbox and the archive into exchange/<project
   assert.match(result.stdout, new RegExp(`node ops/provision-vm\\.mjs ${project.name} before its director resumes`), result.stdout);
   // LAY-R6, R8: the user's run logs in nbs-instance/state/, the old root recorded there for prune (LAY-D8).
   assert.deepEqual(files(newState.uiRuns, asUser), recorded.runLogs, "nbs-instance/state/ui-runs/ against the old run logs");
-  assert.deepEqual(files(newState.meetings, asUser), recorded.meetings, "nbs-instance/state/meetings/ against the old meetings");
+  // PRV-S4 (REV-D7): the old meetings land in nbs-instance/state/reviews/.
+  assert.deepEqual(files(newState.reviews, asUser), recorded.meetings, "nbs-instance/state/reviews/ against the old meetings");
   // LAY-R2, R8 (review m6): the drops add-project makes, made by the move.
   assert.equal(sudo(["stat", "-c", "%U:%G %a", moved.factoryDrop, moved.userDrop]).stdout, `${FACTORY}:${FACTORY} 2750\n${userInfo().username}:${FACTORY} 2750\n`);
   assert.equal(ownState(), ownStateBefore, "this VM's own ~/.local/state/nbs unchanged");
   // LAY-D8, D9: the record names the old root and every finished move's target.
   const record = JSON.parse(readFileSync(movedFromRecord(migrated), "utf8"));
   assert.equal(record.from, old.root);
-  for (const target of [moved.mailbox, moved.logs, newState.uiRuns, newState.meetings, movedCheckout]) assert.ok(record.moved.includes(target), `${target} recorded as moved`);
+  for (const target of [moved.mailbox, moved.logs, newState.uiRuns, newState.reviews, movedCheckout]) assert.ok(record.moved.includes(target), `${target} recorded as moved`);
   // LAY-R8 (S5c, m4): the checkout in projects/<project>-ws/, intact; the worktree beside it repaired to it and working;
   // the old checkout left (another filesystem: copied).
   assert.deepEqual(workFiles(movedCheckout), recorded.checkout, "the moved checkout's work tree against the old one");
@@ -356,6 +358,10 @@ step("PRV-R2, R6: nbs review prepare starts the hourly pass and waits for it, th
   const fresh = summaryOf(started);
   assert.match(fresh, /; copy \d+ minutes old; \d+ ready, \d+ not ready, \d+ waiting for your answer$/, started.stdout);
   assert.doesNotMatch(fresh, /not refreshed/);
+  // PRV-S4 (REV-D7): the report in nbs-instance/state/reviews/<project>/, headed "# Review:".
+  const report = fresh.slice(`${project.name}: `.length).split(";")[0];
+  assert.ok(report.startsWith(`${newState.reviews}/${project.name}/`), fresh);
+  assert.match(readFileSync(report, "utf8"), /^# Review: /);
   // A sudo that refuses systemctl: the pass fails to start; the report still comes, from the last copy.
   const stubs = mkdtempSync(join(tmpdir(), "nbs-prv-sudo-"));
   t.after(() => rmSync(stubs, { recursive: true, force: true }));
@@ -425,4 +431,64 @@ step("LAY-R5: a project declared after the move needs no new hourly unit: instal
   assert.ok(queue.stdout.split("\n").some((line) => line.startsWith(`| ${laterBranch} |`)), queue.stdout);
   const journal = sudo(["journalctl", "--utc", "-u", "nbs-hourly.service", "--since", `${since} UTC`, "--no-pager", "-o", "cat"]).stdout;
   assert.doesNotMatch(journal, new RegExp(`${later} skipped`), journal);
+});
+
+// PRV-S4 (REV-D7, by: user, 2026-12-11): on a host already on the split layout, nbs factory update's review-timer step
+// disables and removes the old nbs-meeting pair and renames <state>/meetings/ to <state>/reviews/ before enabling
+// nbs-review.timer; both folders there: refused, nothing changed. This VM's user manager runs the units (as
+// host-copy's prune-timer step); the new pair is removed afterwards, the old one too if a failure left it.
+step("PRV-R9: review-timer removes the old nbs-meeting pair and renames <state>/meetings/ to <state>/reviews/ (refused while both exist), then enables nbs-review.timer", (t) => {
+  const userctl = (...args) => spawnSync("systemctl", ["--user", ...args], { encoding: "utf8", env: OWN_KEYS_ONLY });
+  const oldUnits = oldTimerPaths(process.env, homedir());
+  const newUnits = reviewTimerPaths(process.env, homedir());
+  const legacy = join(newState.state, "meetings");
+  const aside = `${newState.reviews}.before-prv-s4`;
+  t.after(() => {
+    for (const timer of [REVIEW_TIMER, OLD_TIMER]) userctl("disable", "--now", timer);
+    userctl("stop", "nbs-meeting.service");
+    userctl("reset-failed", "nbs-meeting.service");
+    for (const path of [...Object.values(newUnits), ...Object.values(oldUnits)]) rmSync(path, { force: true });
+    userctl("daemon-reload");
+  });
+  // The old pair, as nbs factory update installed it before PRV-S4 (a harmless service), enabled.
+  mkdirSync(join(oldUnits.timer, ".."), { recursive: true });
+  writeFileSync(oldUnits.service, "[Unit]\nDescription=old meeting job (test)\n\n[Service]\nType=oneshot\nExecStart=/bin/sleep 300\n");
+  writeFileSync(oldUnits.timer, "[Unit]\nDescription=old meeting timer (test)\n\n[Timer]\nOnCalendar=*-*-* *:20:00\nUnit=nbs-meeting.service\n\n[Install]\nWantedBy=timers.target\n");
+  assertRan(userctl("daemon-reload"), "daemon-reload");
+  assertRan(userctl("enable", "--now", OLD_TIMER), "enable the old timer");
+  // The reports under the old name, beside the reviews/ the earlier prepare step wrote: refused, nothing changed.
+  mkdirSync(join(legacy, project.name), { recursive: true });
+  writeFileSync(join(legacy, project.name, "2026-12-08T080000Z.md"), "# Meeting: an old report\n");
+  assert.ok(existsSync(newState.reviews), "the prepare step wrote reviews/");
+  const refused = fromCheckout("review-timer", "--host", HOST_NAME);
+  assert.equal(refused.status, 1, `${refused.stdout}\n${refused.stderr}`);
+  assert.match(refused.stdout, /reviews and .*\/meetings both exist/);
+  assert.equal(userctl("is-enabled", OLD_TIMER).stdout.trim(), "enabled", "the old timer kept");
+  assert.ok(existsSync(join(legacy, project.name, "2026-12-08T080000Z.md")), "the old reports kept");
+  // reviews/ moved aside by hand, as the refusal says: the real run.
+  rmSync(aside, { recursive: true, force: true });
+  assertRan(spawnSync("mv", [newState.reviews, aside]), "move reviews/ aside");
+  t.after(() => rmSync(aside, { recursive: true, force: true }));
+  // Review of PRV-S4: the old job still running (a oneshot runs as "activating"): refused, nothing changed; then stopped.
+  assertRan(userctl("start", "--no-block", "nbs-meeting.service"), "start the old service");
+  // The start is only queued by --no-block: wait until the manager says it runs (review of PRV-S4, round 3).
+  const deadline = Date.now() + 10_000;
+  while (userctl("is-active", "nbs-meeting.service").stdout.trim() !== "activating" && Date.now() < deadline) spawnSync("sleep", ["0.2"]);
+  assert.equal(userctl("is-active", "nbs-meeting.service").stdout.trim(), "activating", "the old job runs");
+  const busy = fromCheckout("review-timer", "--host", HOST_NAME);
+  assert.equal(busy.status, 1, `${busy.stdout}\n${busy.stderr}`);
+  assert.match(busy.stdout, /nbs-meeting\.service is running/);
+  assert.ok(existsSync(legacy) && !existsSync(newState.reviews), "nothing renamed while the old job runs");
+  assertRan(userctl("stop", "nbs-meeting.service"), "stop the old service");
+  assertRan(fromCheckout("review-timer", "--host", HOST_NAME), "review-timer");
+  assert.ok(!existsSync(oldUnits.service) && !existsSync(oldUnits.timer), "the old unit files removed");
+  assert.doesNotMatch(userctl("list-unit-files", OLD_TIMER, "--no-legend").stdout, /nbs-meeting\.timer/);
+  assert.equal(userctl("is-enabled", REVIEW_TIMER).stdout.trim(), "enabled");
+  assert.equal(userctl("is-active", REVIEW_TIMER).stdout.trim(), "active");
+  assert.ok(!existsSync(legacy), "<state>/meetings/ renamed");
+  assert.equal(readFileSync(join(newState.reviews, project.name, "2026-12-08T080000Z.md"), "utf8"), "# Meeting: an old report\n");
+  // A second run plans nothing.
+  const again = fromCheckout("review-timer", "--host", HOST_NAME, "--dry-run");
+  assertRan(again, "review-timer --dry-run");
+  assert.match(again.stdout, /^Nothing to do\.$/m, again.stdout);
 });

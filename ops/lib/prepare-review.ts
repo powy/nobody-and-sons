@@ -49,8 +49,16 @@ export const prepareExitCode = (results: Array<{ ok: boolean }>): number => (res
 
 /** PRV-R5: a second prepare refused (as the hourly pass's exit for a live lock, LOGS-S3a). */
 export const PREPARE_BUSY = 75;
-/** PRV-D6: the lock's name in the reports' folder (<state>/meetings/). */
+/** PRV-D6: the lock's name in the reports' folder (<state>/reviews/, PRV-R9). */
 export const PREPARE_LOCK = ".prepare.lock";
+
+/**
+ * PRV-D9: the review reports still under their old name (<state>/meetings, there): a real run (prepare or push) would
+ * make reviews/ beside them, and their rename (nbs factory update's review-timer step) would be refused for good. The
+ * reason, or null when there is nothing under the old name; a dry run says it and goes on (it writes nothing).
+ */
+export const oldReportsRefusal = (rename: { from: string; to: string } | null, there: boolean): string | null =>
+  rename && there ? `${rename.from} holds the review reports under their old name: run nbs factory update (its review-timer step renames it ${rename.to}), then again` : null;
 
 /** PRV-R5, PRV-Q4: the running prepare named, with when it started. */
 export const preparingMessage = (holder: { what: string; pid: number | string; started: string }): string =>

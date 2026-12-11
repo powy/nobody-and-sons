@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { parseConfig } from "./config.mjs";
 import { parseCommandLine } from "./nbs-plan.mjs";
-import { backupUrlFor, parseChecksRecord, progressItems, readiness, reportText } from "./meeting-plan.mjs";
+import { backupUrlFor, parseChecksRecord, progressItems, readiness, reportText } from "./review-report-plan.mjs";
 
 // PRM-S4: checks records (PRM-R5), nbs meeting prepare and push (PRM-R6), the report (PRM-R7); PRM-D17.
 const A = "a".repeat(40);
@@ -171,4 +171,11 @@ test("review: what an agent writes reaches the report as one line each: no forge
   });
   assert.equal(text.split("\n").filter((line) => line.startsWith("## Ready")).length, 1);
   assert.doesNotMatch(text, /^- feat\/fake/m);
+});
+
+// PRV-S4 (REV-D7, by: user, 2026-12-11): the report's heading says Review, never Meeting.
+test("PRV-R9: the report's first line is # Review: <project>, <time>", () => {
+  const text = reportText({ project: "shop", now: "2026-12-08T11:00:00Z", copyAt: null, entries: [], progress: { blocked: [], toConfirm: [] } });
+  assert.equal(text.split("\n")[0], "# Review: shop, 2026-12-08T11:00:00Z");
+  assert.doesNotMatch(text, /Meeting/);
 });

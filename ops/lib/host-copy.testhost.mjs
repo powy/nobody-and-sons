@@ -1027,13 +1027,13 @@ step("DEV-R7, DEV-D11: from the test VM, the Internet and SSH to the bridge are 
   }
 });
 
-// PRM-S5: on the old layout nbs meeting can't run, so meeting-timer installs nothing and says why (PRM-D19).
-step("PRM-S5: meeting-timer on the old layout installs no timer and says why", () => {
-  const run = asUser("meeting-timer");
+// PRM-S5, PRV-S4: on the old layout nbs review can't run, so review-timer installs nothing and says why (PRM-D19).
+step("PRM-S5, PRV-R9: review-timer on the old layout installs no timer and says why", () => {
+  const run = asUser("review-timer");
   assert.equal(run.status, 0, `${run.stdout}\n${run.stderr}`);
   assert.match(run.stdout, /needs the split layout/);
-  const listed = spawnSync("systemctl", ["--user", "list-unit-files", "nbs-meeting.timer", "--no-legend"], { encoding: "utf8" });
-  assert.doesNotMatch(listed.stdout, /nbs-meeting\.timer/);
+  const listed = spawnSync("systemctl", ["--user", "list-unit-files", "nbs-review.timer", "--no-legend"], { encoding: "utf8" });
+  assert.doesNotMatch(listed.stdout, /nbs-review\.timer/);
 });
 
 // PRN-R11, PRN-D17: the host copy uses the old layout (layout not split), where the mailbox can't be read through

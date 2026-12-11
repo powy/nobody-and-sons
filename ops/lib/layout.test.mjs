@@ -198,7 +198,10 @@ test("LAY-R6: with layout split, the user's run logs and state are in nbs-instan
       uiRuns: "/home/me/work/nbs-instance/state/ui-runs",
       provisionLogs: "/home/me/work/nbs-instance/state/provision-vm",
       prune: "/home/me/work/nbs-instance/state/prune",
-      meetings: "/home/me/work/nbs-instance/state/meetings",
+      // PRV-S4 (REV-D7): the review reports, <state>/reviews/.
+      reviews: "/home/me/work/nbs-instance/state/reviews",
+      // PRV-D9 (review of PRV-S4): the folder's name before the rename, renamed once by review-timer or move-user-state.
+      reviewsBeforeRename: "/home/me/work/nbs-instance/state/meetings",
     });
     for (const path of Object.values(paths)) {
       assert.ok(path.startsWith(`${instanceFolder(runLogsSplit)}/state`), path);
@@ -213,14 +216,15 @@ test("LAY-R6: without layout split, each stays where it was (each its own rule, 
     uiRuns: "/home/me/.local/state/nbs/ui-runs",
     provisionLogs: "/home/me/.local/state/nbs/provision-vm",
     prune: "/home/me/.local/state/nbs/prune",
-    meetings: "/home/me/.local/state/nbs/meetings",
+    // PRV-S4: the key renamed; where the old layout put them, unchanged.
+    reviews: "/home/me/.local/state/nbs/meetings",
   });
   const xdg = layout.userStatePaths(runLogsConfig, { XDG_STATE_HOME: "/x/state" }, "/home/me");
   assert.equal(xdg.uiRuns, "/x/state/nbs/ui-runs");
   assert.equal(xdg.provisionLogs, "/x/state/nbs/provision-vm");
   assert.equal(xdg.prune, "/x/state/nbs/prune");
-  // The meeting reports never read XDG_STATE_HOME (PRM-Q5, as built): unchanged.
-  assert.equal(xdg.meetings, "/home/me/.local/state/nbs/meetings");
+  // The review reports never read XDG_STATE_HOME on the old layout (PRM-Q5, as built): unchanged.
+  assert.equal(xdg.reviews, "/home/me/.local/state/nbs/meetings");
   // provision-vm took a relative XDG_STATE_HOME as is; the others ignore it (as built).
   const relative = layout.userStatePaths(runLogsConfig, { XDG_STATE_HOME: "rel" }, "/home/me");
   assert.equal(relative.provisionLogs, "rel/nbs/provision-vm");
@@ -231,7 +235,7 @@ test("LAY-R6: without layout split, each stays where it was (each its own rule, 
 test("LAY-R6: every writer and reader of the user's run logs takes its folder from userStatePaths, never builds it", () => {
   const ops = fileURLToPath(new URL("..", import.meta.url));
   // Each file, the keys it uses.
-  const users = { "nbs.mjs": ["meetings"], "provision-vm.mjs": ["provisionLogs"], "prune.mjs": ["uiRuns", "prune"], "lib/ui-server.mjs": ["uiRuns", "prune", "meetings"] };
+  const users = { "nbs.mjs": ["reviews"], "provision-vm.mjs": ["provisionLogs"], "prune.mjs": ["uiRuns", "prune"], "lib/ui-server.mjs": ["uiRuns", "prune", "reviews"] };
   for (const [name, keys] of Object.entries(users)) {
     const source = readFileSync(join(ops, name), "utf8");
     assert.match(source, /userStatePaths\(/, `${name} asks userStatePaths`);
