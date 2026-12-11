@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { applyPoolAction, backingOfPoolDisks, claimingStamp, observePoolFolder, ownsStamp, poolEntries, removeBuildFiles } from "./image-pool.mjs";
 import { applyImageAction } from "./libvirt.mjs";
-import { planPrune } from "./prune-images-plan.mjs";
+import { planPrune } from "./prune-images-plan.ts";
 
 let scratch;
 const qcow2 = (path, backing, cwd) => execFileSync("qemu-img", ["create", "-q", "-f", "qcow2", ...(backing ? ["-F", "qcow2", "-b", backing] : []), path, "1G"], { cwd });

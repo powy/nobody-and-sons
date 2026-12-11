@@ -8,7 +8,7 @@ import { dirname } from "node:path";
 import { parseArgs } from "node:util";
 import { parseNetworkAddress } from "./lib/create-vm-plan.mjs";
 import { RULES_PATH, UNIT_NAME, UNIT_PATH, firewallDaemons, requiredByAll } from "./lib/firewall-content.mjs";
-import { REQUIRED_TOOLS, firewallLayout, planVmFirewall } from "./lib/firewall-plan.mjs";
+import { REQUIRED_TOOLS, firewallLayout, planVmFirewall } from "./lib/firewall-plan.ts";
 import { applyPlan, findCommand, isRoot, readFileText, run } from "./lib/host.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 

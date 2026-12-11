@@ -7,7 +7,7 @@
 import { PRUNE_TIMER, planPruneTimer, stateHomeOf, userUnitPaths } from "./lib/prune-timer-plan.mjs";
 import { runUserTimerStep } from "./lib/user-timer-io.mjs";
 
-process.exitCode = runUserTimerStep({
+process.exitCode = await runUserTimerStep({
   step: "prune-timer",
   timer: PRUNE_TIMER,
   engineFile: "ops/prune.mjs",

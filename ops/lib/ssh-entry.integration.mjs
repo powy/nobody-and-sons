@@ -7,7 +7,7 @@ import { chmodSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, re
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { applySshAction, observeSsh } from "./ssh-entry.mjs";
-import { planSshEntry } from "./ssh-entry-plan.mjs";
+import { planSshEntry } from "./ssh-entry-plan.ts";
 
 const ENTRY = "Host nbs-shop\n  HostName 192.0.2.10\n  User agent\n  UserKnownHostsFile /pool/nbs-shop.known_hosts\n  ForwardAgent no\n";
 

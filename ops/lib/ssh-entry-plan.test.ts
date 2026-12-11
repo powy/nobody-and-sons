@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { formatPlan } from "./plan.mjs";
-import { ENTRY_INCLUDE, entryFileName, hasOwnBlock, includeState, planSshEntry } from "./ssh-entry-plan.mjs";
+import { ENTRY_INCLUDE, entryFileName, hasOwnBlock, includeState, planSshEntry } from "./ssh-entry-plan.ts";
 
 const ENTRY = "Host nbs-shop\n  HostName 192.0.2.10\n  User agent\n  UserKnownHostsFile /pool/nbs-shop.known_hosts\n  ForwardAgent no\n";
 const STAMP = "20261208T2300Z";
@@ -14,8 +14,8 @@ const observed = (overrides = {}) => ({
   entry: { kind: "missing" },
   ...overrides,
 });
-const plan = (facts, entryText = ENTRY) => planSshEntry({ project: "shop", entryText, observed: facts, stamp: STAMP });
-const types = (result) => result.actions.map((action) => action.type);
+const plan = (facts: ReturnType<typeof observed>, entryText: string | null = ENTRY) => planSshEntry({ project: "shop", entryText, observed: facts, stamp: STAMP });
+const types = (result: ReturnType<typeof plan>) => result.actions.map((action) => action.type);
 
 test("VM-R16: the entry's file and the include line", () => {
   assert.equal(entryFileName("shop"), "nbs-shop");

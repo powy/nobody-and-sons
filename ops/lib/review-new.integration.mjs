@@ -1,4 +1,4 @@
-// Integration test of the meeting job after each hourly copy (PRM-S5: PRM-R6, PRM-D19), on a scratch workspace: the
+// Integration test of the review job after each hourly copy (PRM-S5: PRM-R6, PRM-D19), on a scratch workspace: the
 // director's state as the hourly copy leaves it (checks records), the user's reports folder. Prerequisites: none beyond
 // Node. Changes nothing outside the scratch folder.
 // Run: node --test "ops/**/*.integration.mjs"
@@ -8,7 +8,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { workspacePaths } from "./layout.mjs";
-import { prepareMeeting, prepareMeetings } from "./meeting-io.mjs";
+import { prepareReview, prepareReviews } from "./review-io.mjs";
 import { checksRecord, checksRecordPath, checksRecordText } from "../../skills/director/lib/checks-record.mjs";
 
 let scratch;
@@ -34,7 +34,7 @@ const world = () => {
 };
 const prepare = (w, options = {}) => {
   const said = [];
-  const result = prepareMeeting(config, w.project, { dryRun: false, now: NOW, reportsDir: w.reportsDir, say: (line) => said.push(line), onlyNew: true, ...options });
+  const result = prepareReview(config, w.project, { dryRun: false, now: NOW, reportsDir: w.reportsDir, say: (line) => said.push(line), onlyNew: true, ...options });
   return { ...result, said };
 };
 
@@ -287,7 +287,7 @@ test("PRM-D19: several projects: one that fails never stops the others, and the 
   mkdirSync(reportsDir);
   writeFileSync(join(reportsDir, broken.project), "a file where the project's reports folder should be");
   const said = [];
-  const run = prepareMeetings(config, [broken.project, fine.project], { dryRun: false, now: NOW, reportsDir, say: (line) => said.push(line) });
+  const run = prepareReviews(config, [broken.project, fine.project], { dryRun: false, now: NOW, reportsDir, say: (line) => said.push(line) });
   assert.equal(run.ok, false);
   assert.deepEqual(run.failed, [broken.project]);
   assert.equal(readdirSync(join(reportsDir, fine.project)).filter((name) => name.endsWith(".md")).length, 1, "the other project's report written");
@@ -324,7 +324,7 @@ test("PRM-S5 review: a folder where prepared.json's temporary file goes: said, a
   const reportsDir = join(scratch, `shared-${count++}`);
   mkdirSync(join(reportsDir, first.project, `prepared.json.${process.pid}.tmp`), { recursive: true });
   const said = [];
-  const run = prepareMeetings(config, [first.project, second.project], { dryRun: false, now: NOW, reportsDir, say: (line) => said.push(line) });
+  const run = prepareReviews(config, [first.project, second.project], { dryRun: false, now: NOW, reportsDir, say: (line) => said.push(line) });
   assert.equal(run.ok, true);
   assert.match(said.join("\n"), /can't be noted/);
   assert.equal(readdirSync(join(reportsDir, second.project)).filter((name) => name.endsWith(".md")).length, 1);

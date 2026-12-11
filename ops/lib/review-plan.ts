@@ -3,7 +3,7 @@
 // waits for the user. Pure. Everything here comes from the VM: untrusted (REV-R8).
 import { isOid, printable } from "./pr-plan.mjs";
 
-// As meeting-plan's oneLine (not imported: meeting-plan imports this module).
+// As review-report-plan's oneLine (not imported: review-report-plan imports this module).
 const oneLine = (source: string): string => printable(source).replace(/[\r\n\t]/g, (character: string) => JSON.stringify(character).slice(1, -1));
 
 /** REV-R8: entries shown per list; the rest are counted. */

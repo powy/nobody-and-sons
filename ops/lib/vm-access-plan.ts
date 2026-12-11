@@ -7,6 +7,50 @@ import { hookFileContent } from "../hooks/hook-file.mjs";
 import { AUTHORIZED_KEYS, FACTORY, FACTORY_HOME, NODE_BIN, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { combinePlans, emptyPlan, planPath, planRootTextFile } from "./plan.mjs";
 
+type Action = Record<string, unknown>;
+type Plan = { stops: string[]; actions: Action[]; notes: string[] };
+/**
+ * A path as observed (planPath's shape), with a file's content (null or undefined unread). An unreadable path comes as
+ * {unreadable: true} without exists, which planPath reads first; exists stays required here as planPath's own type
+ * (plan.mjs) says, until plan.mjs is converted.
+ */
+type Observed = { exists: boolean; unreadable?: boolean; kind?: string; owner?: string; group?: string; mode?: number; content?: string | null };
+type Desired = { path: string; kind: "dir" | "file"; owner: string; group: string; mode: number; content?: string };
+type Config = { root: string; layout?: string; libvirtPool?: string; projects: Array<{ name: string }> };
+/**
+ * The host's SSH facts. hostAddress is null until libvirt's network exists (hostAddressError: why it couldn't be
+ * read); paths: each folder of the files, as observed; the texts: null when missing, undefined when unreadable.
+ */
+type SshFacts = {
+  hostAddress: string | null;
+  hostAddressError?: string | null;
+  debianFamily?: boolean;
+  packageManager?: string | null;
+  sshdInstalled: boolean;
+  socketEnabled?: boolean | null;
+  sshService?: string;
+  sshInUse?: boolean | "unknown";
+  sshShared?: boolean;
+  sshSharedOnAll?: boolean;
+  vmSubnet?: string | null;
+  serviceMasked?: boolean;
+  serviceRunning?: boolean;
+  sshdConfigText: string | null | undefined;
+  socketDropInText?: string | null;
+  serviceDropInText?: string | null;
+  paths: Record<string, Observed | undefined>;
+};
+/** authorizedKeys is null when missing, undefined when it can't be read (without root). */
+type AuthorizeFacts = {
+  projectName: string;
+  poolError: string | null;
+  pushKeyText: string | null | undefined;
+  pushKeyFile: string | null;
+  authorizedKeys: string | null | undefined;
+  gateInstalled: boolean;
+  sshDir?: { exists?: boolean; kind?: string; unreadable?: boolean };
+};
+
 /**
  * VM-Q7: the only commands git-shell may run for factory. Root-owned, so factory can't add one; git-shell
  * runs `no-interactive-login` for a login without a command, and `git-gate` for the forced command of every key.
@@ -14,7 +58,7 @@ import { combinePlans, emptyPlan, planPath, planRootTextFile } from "./plan.mjs"
 export const GIT_SHELL_COMMANDS_DIR = `${FACTORY_HOME}/git-shell-commands`;
 const GATE_NAME = "git-gate";
 const NO_LOGIN_NAME = "no-interactive-login";
-const GATE_DIR_DESIRED = { path: GIT_SHELL_COMMANDS_DIR, kind: "dir", owner: "root", group: "root", mode: 0o755 };
+const GATE_DIR_DESIRED: Desired = { path: GIT_SHELL_COMMANDS_DIR, kind: "dir", owner: "root", group: "root", mode: 0o755 };
 
 const NO_LOGIN_SCRIPT = `#!/bin/sh
 # Nobody & Sons (VM-Q7): run by git-shell when someone logs in as ${FACTORY} without a command.
@@ -22,28 +66,24 @@ printf '%s\\n' '${FACTORY}: interactive login is not allowed; this account only 
 exit 128
 `;
 
-/**
- * The files of git-shell-commands, in creation order.
- * @param {string} gateSource content of ops/gate/git-gate.mjs
- */
-export const gateCommandFiles = (gateSource) => {
-  const file = (name, content) => ({ name, path: `${GIT_SHELL_COMMANDS_DIR}/${name}`, kind: "file", owner: "root", group: "root", mode: 0o755, content });
+/** The files of git-shell-commands, in creation order, from the content of ops/gate/git-gate.mjs. */
+export const gateCommandFiles = (gateSource: string) => {
+  const file = (name: string, content: string) => ({ name, path: `${GIT_SHELL_COMMANDS_DIR}/${name}`, kind: "file" as const, owner: "root", group: "root", mode: 0o755, content });
   return [file(GATE_NAME, hookFileContent(gateSource, NODE_BIN)), file(NO_LOGIN_NAME, NO_LOGIN_SCRIPT)];
 };
 
 // A managed file (HOST-R6): created when missing, put back to the current version when changed; a folder or
 // link in its place stops the script (planPath).
-const planManagedFile = (desired, observed = { exists: false }) => {
+const planManagedFile = (desired: Desired, observed: Observed = { exists: false }): Plan => {
   if (observed.exists && observed.kind === "file" && observed.content !== desired.content) return { ...emptyPlan(), actions: [{ type: "replaceFile", ...desired }] };
   return planPath(desired, observed);
 };
 
 /**
- * Plans factory's git-shell-commands: exactly the gate and no-interactive-login (VM-Q7).
- * @param {{gateSource: string, gateCommands: {dir: object, names: string[], files: object}}} facts the folder as
- *   observed (planPath's shape), the names it holds, and each file's {exists, content, owner, group, mode}
+ * Plans factory's git-shell-commands: exactly the gate and no-interactive-login (VM-Q7). gateCommands: the folder as
+ * observed (planPath's shape), the names it holds, and each file's {exists, content, owner, group, mode}.
  */
-export const planGateCommands = ({ gateSource, gateCommands }) => {
+export const planGateCommands = ({ gateSource, gateCommands }: { gateSource: string; gateCommands: { dir: Observed; names: string[]; files: Record<string, Observed | undefined> } }): Plan => {
   const dir = planPath(GATE_DIR_DESIRED, gateCommands.dir);
   if (gateCommands.dir.unreadable || dir.stops.length) return dir;
   const files = gateCommandFiles(gateSource);
@@ -66,10 +106,9 @@ export const SSHD_SERVICE_DIRS = ["/etc/ssh/sshd_config.d", "/etc/systemd/system
 /**
  * VM-R6, VM-Q2: the host's sshd exists for the VMs only. On Ubuntu, ssh.socket listens in sshd's place and
  * systemd's generator turns ListenAddress into the socket's address. The file is named 10- so it is read
- * before the distribution's (sshd keeps the first value it reads).
- * @param {string} hostAddress the host's address on libvirt's bridge
+ * before the distribution's (sshd keeps the first value it reads). hostAddress: the host's address on libvirt's bridge.
  */
-export const sshdConfig = (hostAddress) =>
+export const sshdConfig = (hostAddress: string) =>
   [
     "# Nobody & Sons (docs/specs/VM-project-vm.md, VM-R6): the host's SSH server is only for the VMs' git push and fetch.",
     `ListenAddress ${hostAddress}`,
@@ -86,10 +125,10 @@ export const sshdConfig = (hostAddress) =>
  * AuthenticationMethods, PasswordAuthentication, KbdInteractiveAuthentication and PermitRootLogin, and 10- is read
  * before the distribution's: in VM-R6's file they would apply to every user. factory needs none of them (no password,
  * git-shell, keys restricted to the gate), so the shared file holds only what adds up across files.
- * LNX-D15: shared, sshd serves more than the bridge, so factory is allowed from the VMs' subnet only.
- * @param {{onAll?: boolean, subnet: string}} options subnet: the VMs' subnet, e.g. 192.168.122.0/24
+ * LNX-D15: shared, sshd serves more than the bridge, so factory is allowed from the VMs' subnet only (subnet: the VMs'
+ * subnet, e.g. 192.168.122.0/24).
  */
-export const sharedSshdConfig = (hostAddress, { onAll = false, subnet }) =>
+export const sharedSshdConfig = (hostAddress: string, { onAll = false, subnet }: { onAll?: boolean; subnet: string }) =>
   [
     "# Nobody & Sons (docs/specs/LNX-any-linux-host.md, LNX-R4): sshd is shared on purpose; the factory adds its address and user.",
     "# The login settings stay the host's own (factory has no password, logs in to git-shell, with keys restricted to the gate).",
@@ -101,16 +140,16 @@ export const sharedSshdConfig = (hostAddress, { onAll = false, subnet }) =>
   ].join("\n");
 
 /** LNX-D15: the AllowUsers value of a shared sshd: factory from the VMs' subnet only (sshd -T prints it as written). */
-const sharedUser = (subnet) => `${FACTORY}@${subnet}`;
+const sharedUser = (subnet: string) => `${FACTORY}@${subnet}`;
 
 /**
  * LNX-S5 review: what `sshd -T` must show before sshd.service is enabled (the factory's file is read). Keywords in any
  * case: older OpenSSH prints them lowercase, Fedora 45's as written (`ListenAddress`, `AllowUsers`). Values compare
  * exactly: sshd matches user names case-sensitively.
  */
-export const sshdReadsFactory = (text, { listenAddress, user }) => {
+export const sshdReadsFactory = (text: string, { listenAddress, user }: { listenAddress: string; user: string }) => {
   const settings = text.split("\n").map((line) => line.trim().split(/\s+/));
-  const values = (keyword) => settings.filter(([name, value, ...rest]) => name?.toLowerCase() === keyword && value !== undefined && rest.length === 0).map(([, value]) => value);
+  const values = (keyword: string) => settings.filter(([name, value, ...rest]) => name?.toLowerCase() === keyword && value !== undefined && rest.length === 0).map(([, value]) => value);
   const listens = values("listenaddress");
   // LNX-S5 Fedora run: sshd binds an IPv4 address beside 0.0.0.0 on the same port first, and 0.0.0.0 then fails
   // (address in use): every user off that address is locked out. Refused wherever the two lines come from.
@@ -148,10 +187,10 @@ RestartSteps=10
 RestartMaxDelaySec=5min
 `;
 
-const ROOT_DIR = (path) => ({ path, kind: "dir", owner: "root", group: "root", mode: 0o755 });
+const ROOT_DIR = (path: string): Desired => ({ path, kind: "dir", owner: "root", group: "root", mode: 0o755 });
 
 
-const planSshPackage = (facts) => {
+const planSshPackage = (facts: SshFacts): Plan => {
   if (facts.sshdInstalled && facts.socketEnabled === false) return { ...emptyPlan(), stops: ["ssh.socket is disabled (sshd runs as ssh.service alone): the factory expects Ubuntu's socket activation (VM-D17); set the VMs' SSH server up by hand"] };
   if (facts.sshdInstalled) return emptyPlan();
   if (facts.debianFamily === false) return { ...emptyPlan(), stops: ["sshd is missing: install openssh-server and run again (VM-R6)"] };
@@ -162,15 +201,8 @@ const planSshPackage = (facts) => {
 // stops before the socket restarts, and the next connection starts sshd with the new ones.
 const APPLY_SSH = [{ type: "checkSshdConfig" }, { type: "daemonReload" }, { type: "restartSocket", unit: "ssh.socket", service: "ssh.service" }];
 
-/**
- * Plans the host's SSH server for the VMs (VM-R6). Its config is written before openssh-server is installed,
- * so sshd never starts open to the network.
- * @param {{hostAddress: string|null, hostAddressError?: string, debianFamily?: boolean, sshdInstalled: boolean,
- *   sshdConfigText: string|null, socketDropInText: string|null, paths: object}} facts hostAddress is null until
- *   libvirt's network exists (hostAddressError: why it couldn't be read)
- */
 // LNX-R4, LNX-D4: an SSH server in use (not the factory's, not shared on purpose) is never taken over.
-const inUseStops = (facts) => {
+const inUseStops = (facts: SshFacts): string[] => {
   const change = `the factory would write ${SSHD_CONFIG_PATH} (ListenAddress on libvirt's bridge, AllowUsers ${FACTORY}, or ${FACTORY}@<the VMs' subnet> when shared) and restart sshd`;
   if (facts.sshInUse === true && facts.sshService === "sshd.service")
     return [
@@ -188,17 +220,21 @@ const inUseStops = (facts) => {
 // then sshd.service enabled and restarted; also when it is stopped or disabled.
 // The check first makes missing host keys (a Fedora sshd never started has none) and reads sshd -T: the factory's file
 // must be read (an sshd_config without Include of sshd_config.d would start sshd with the distribution's defaults).
-const applySshdService = (listenAddress, user = FACTORY) => [
+const applySshdService = (listenAddress: string, user: string = FACTORY) => [
   { type: "checkSshdConfig", makeHostKeys: true, expect: { listenAddress, user } },
   { type: "daemonReload" },
   { type: "restartService", unit: "sshd.service" },
 ];
 // LNX-S5 Fedora run: a folder the distribution keeps stricter (Fedora's sshd_config.d is 700) is never loosened:
 // root's, and writable by nobody else, it is kept as it is.
-const keptRootDir = (observed) => observed.exists && observed.kind === "dir" && observed.owner === "root" && (observed.mode & 0o022) === 0;
-const planKeptRootDir = (path, observed) => (keptRootDir(observed) ? emptyPlan() : planPath(ROOT_DIR(path), observed));
+// An existing folder is observed with its mode.
+const keptRootDir = (observed: Observed) => observed.exists && observed.kind === "dir" && observed.owner === "root" && ((observed.mode as number) & 0o022) === 0;
+const planKeptRootDir = (path: string, observed: Observed): Plan => (keptRootDir(observed) ? emptyPlan() : planPath(ROOT_DIR(path), observed));
 
-const planSshdService = (facts) => {
+const planSshdService = (facts: SshFacts): Plan => {
+  // Called by planSshServer once the host's address is known; shared, the subnet is checked below first (LNX-D15).
+  const hostAddress = facts.hostAddress as string;
+  const subnet = facts.vmSubnet as string;
   if (facts.sshService === "sshd.socket") return { ...emptyPlan(), stops: ["sshd runs by sshd.socket here: the factory sets up sshd.service only (LNX-R5); set the VMs' SSH server up by hand"] };
   if (facts.serviceMasked) return { ...emptyPlan(), stops: ["sshd.service is masked: unmask it (sudo systemctl unmask sshd.service) or set the VMs' SSH server up by hand, then run again"] };
   const shared = facts.sshShared === true;
@@ -212,16 +248,20 @@ const planSshdService = (facts) => {
       : { ...emptyPlan(), stops: ["sshd is missing: install openssh-server and run again (VM-R6)"] };
   const changes = combinePlans(
     ...SSHD_SERVICE_DIRS.map((path) => planKeptRootDir(path, facts.paths[path] ?? { exists: false })),
-    planRootTextFile(SSHD_CONFIG_PATH, shared ? sharedSshdConfig(facts.hostAddress, { onAll: facts.sshSharedOnAll === true, subnet: facts.vmSubnet }) : sshdConfig(facts.hostAddress), facts.sshdConfigText),
+    planRootTextFile(SSHD_CONFIG_PATH, shared ? sharedSshdConfig(hostAddress, { onAll: facts.sshSharedOnAll === true, subnet }) : sshdConfig(hostAddress), facts.sshdConfigText),
     planRootTextFile(SSHD_SERVICE_DROPIN_PATH, SSHD_SERVICE_DROPIN, facts.serviceDropInText),
     sshdPackage,
   );
   if (changes.stops.length) return { ...emptyPlan(), stops: changes.stops };
   if (!changes.actions.length && facts.serviceRunning !== false) return changes;
-  return combinePlans(changes, { ...emptyPlan(), actions: applySshdService(shared && facts.sshSharedOnAll === true ? "0.0.0.0" : facts.hostAddress, shared ? sharedUser(facts.vmSubnet) : FACTORY) });
+  return combinePlans(changes, { ...emptyPlan(), actions: applySshdService(shared && facts.sshSharedOnAll === true ? "0.0.0.0" : hostAddress, shared ? sharedUser(subnet) : FACTORY) });
 };
 
-export const planSshServer = (facts) => {
+/**
+ * Plans the host's SSH server for the VMs (VM-R6). Its config is written before openssh-server is installed,
+ * so sshd never starts open to the network.
+ */
+export const planSshServer = (facts: SshFacts): Plan => {
   const stops = inUseStops(facts);
   if (stops.length) return { ...emptyPlan(), stops };
   if (!facts.hostAddress) {
@@ -252,24 +292,24 @@ const ED25519_KEY = /^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( [A-Za-z0-9@._:-]+)?$/;
 const SAFE_ROOT = /^\/[A-Za-z0-9/._-]+$/;
 
 /** WS-R7: what the forced command names: the mailbox's exact path with the split layout, the factory's root otherwise. */
-export const gateTarget = (config, project) => (usesWorkspaces(config) ? workspacePaths(config, project).mailbox : config.root);
+export const gateTarget = (config: Config, project: string): string => (usesWorkspaces(config) ? workspacePaths(config, project).mailbox : config.root);
 
 /** HOST-D6, VM-R4: a VM's key line, restricted to the gate for its project (root: the mailbox's path, WS-R7). */
-export const authorizedKeyLine = (project, root, publicKey) => `restrict,command="${GATE_NAME} ${project} ${root}" ${publicKey}`;
+export const authorizedKeyLine = (project: string, root: string, publicKey: string) => `restrict,command="${GATE_NAME} ${project} ${root}" ${publicKey}`;
 
-const parentOf = (path) => path.slice(0, path.lastIndexOf("/"));
+const parentOf = (path: string) => path.slice(0, path.lastIndexOf("/"));
 
-const keyBody = (line) => line.match(/(ssh-[a-z0-9-]+ [A-Za-z0-9+/]+={0,2})/)?.[1] ?? null;
+const keyBody = (line: string) => line.match(/(ssh-[a-z0-9-]+ [A-Za-z0-9+/]+={0,2})/)?.[1] ?? null;
 
-const parsePushKey = (text) => {
+const parsePushKey = (text: string | null | undefined) => {
   const lines = (text ?? "").split("\n").map((line) => line.trim()).filter(Boolean);
   return lines.length === 1 && ED25519_KEY.test(lines[0]) ? lines[0] : null;
 };
 
-const authorizeChecks = (config, project, facts, pushKey) => [
+const authorizeChecks = (config: Config, project: { name: string } | undefined, facts: AuthorizeFacts, pushKey: string | null) => [
   ...(project ? [] : [`unknown project ${facts.projectName}: declare it in the host file (projects.<name>.github)`]),
   // WS-R7: a mailbox is checked with the gate's own rule, so authorize-vm never writes a line the gate refuses.
-  ...((usesWorkspaces(config) ? isPlainPath : (path) => SAFE_ROOT.test(path))(gateTarget(config, project?.name ?? facts.projectName)) ? [] : [`${usesWorkspaces(config) ? "the mailbox" : "paths.root"} ${gateTarget(config, project?.name ?? facts.projectName)} can't be written in a forced command (letters, digits, / . _ - only${usesWorkspaces(config) ? "; no folder name starting with a dot" : ""})`]),
+  ...((usesWorkspaces(config) ? isPlainPath : (path: string) => SAFE_ROOT.test(path))(gateTarget(config, project?.name ?? facts.projectName)) ? [] : [`${usesWorkspaces(config) ? "the mailbox" : "paths.root"} ${gateTarget(config, project?.name ?? facts.projectName)} can't be written in a forced command (letters, digits, / . _ - only${usesWorkspaces(config) ? "; no folder name starting with a dot" : ""})`]),
   ...(facts.poolError ? [`libvirt pool ${config.libvirtPool}: ${facts.poolError} (is your user in group libvirt?)`] : []),
   ...(project && !facts.poolError && facts.pushKeyText === null ? [`no push key at ${facts.pushKeyFile}: it is saved by create-vm`] : []),
   ...(project && facts.pushKeyText === undefined ? [`${facts.pushKeyFile} can't be read by you: run with sudo`] : []),
@@ -280,27 +320,24 @@ const authorizeChecks = (config, project, facts, pushKey) => [
   ...(facts.authorizedKeys === null ? [`${AUTHORIZED_KEYS} is missing: run install-host first`] : []),
 ];
 
-/**
- * The plan that lets one project's VM push to and fetch from its bare repo (VM-R4, pure).
- * @param {{root: string, libvirtPool: string, projects: object[]}} config parsed config (ops/lib/config.mjs)
- * @param {{projectName: string, poolError: string|null, pushKeyText: string|null, pushKeyFile: string,
- *   authorizedKeys: string|null|undefined, gateInstalled: boolean}} facts authorizedKeys is null when missing,
- *   undefined when it can't be read (without root)
- */
-export const planAuthorizeVm = (config, facts) => {
+/** The plan that lets one project's VM push to and fetch from its bare repo (VM-R4, pure); config: the parsed config. */
+export const planAuthorizeVm = (config: Config, facts: AuthorizeFacts): Plan => {
   const project = config.projects.find((candidate) => candidate.name === facts.projectName);
   const pushKey = parsePushKey(facts.pushKeyText);
   const stops = authorizeChecks(config, project, facts, pushKey);
   if (stops.length) return { ...emptyPlan(), stops };
-  const line = authorizedKeyLine(project.name, gateTarget(config, project.name), pushKey);
+  // The checks above stop without the project, its key or authorized_keys (null).
+  const projectName = project!.name;
+  const key = pushKey!;
+  const line = authorizedKeyLine(projectName, gateTarget(config, projectName), key);
   const append = { type: "appendLine", path: AUTHORIZED_KEYS, line };
   if (facts.authorizedKeys === undefined || facts.sshDir?.unreadable) {
     return { ...emptyPlan(), actions: [append], notes: [`${parentOf(AUTHORIZED_KEYS)} can't be checked without root: run with sudo to see whether the key is already there`] };
   }
-  const lines = facts.authorizedKeys.split("\n").map((entry) => entry.trim()).filter((entry) => entry && !entry.startsWith("#"));
+  const lines = facts.authorizedKeys!.split("\n").map((entry) => entry.trim()).filter((entry) => entry && !entry.startsWith("#"));
   if (lines.includes(line)) return emptyPlan();
-  if (lines.some((entry) => keyBody(entry) === keyBody(pushKey))) return { ...emptyPlan(), stops: [`this key is already in ${AUTHORIZED_KEYS} with another restriction: fix that line by hand`] };
-  const ownCommand = `command="${GATE_NAME} ${project.name} `;
-  if (lines.some((entry) => entry.includes(ownCommand))) return { ...emptyPlan(), stops: [`${AUTHORIZED_KEYS} has another key for ${project.name} (an earlier VM?): remove its line by hand, then run again`] };
+  if (lines.some((entry) => keyBody(entry) === keyBody(key))) return { ...emptyPlan(), stops: [`this key is already in ${AUTHORIZED_KEYS} with another restriction: fix that line by hand`] };
+  const ownCommand = `command="${GATE_NAME} ${projectName} `;
+  if (lines.some((entry) => entry.includes(ownCommand))) return { ...emptyPlan(), stops: [`${AUTHORIZED_KEYS} has another key for ${projectName} (an earlier VM?): remove its line by hand, then run again`] };
   return { ...emptyPlan(), actions: [append] };
 };

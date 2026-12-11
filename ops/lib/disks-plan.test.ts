@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { disksRecord, diskFolders, fsUse, parsePoolInfo, poolInfoArgs } from "./disks-plan.mjs";
+import { disksRecord, diskFolders, fsUse, parsePoolInfo, poolInfoArgs } from "./disks-plan.ts";
 
 const POOL_INFO = `Name:           default
 UUID:           f4f8c21f-9c64-4732-8703-8fb8239f2f87

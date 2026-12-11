@@ -6,7 +6,7 @@ import { AUTHORIZED_KEYS, FACTORY, usesWorkspaces } from "./layout.mjs";
 import { NOT_SPLIT } from "./move-workspace-plan.mjs";
 import { fromStops } from "./moved-record.ts";
 import { emptyPlan } from "./plan.mjs";
-import { authorizedKeyLine, gateTarget } from "./vm-access-plan.mjs";
+import { authorizedKeyLine, gateTarget } from "./vm-access-plan.ts";
 
 // The key part of a line authorize-vm wrote: one ed25519 public key with at most one comment word (as VM-R4 checks).
 const ED25519_KEY = /^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( [A-Za-z0-9@._:-]+)?$/;

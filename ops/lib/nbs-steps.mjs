@@ -27,8 +27,8 @@ export const STEPS = {
   "move-checkouts": { script: "move-checkouts.mjs", root: false, takesHost: true },
   // PRN-R12: the daily prune timer, a user unit (linger is install-host's).
   "prune-timer": { script: "prune-timer.mjs", root: false, takesHost: true },
-  // PRM-S5: the hourly meeting job's user timer.
-  "meeting-timer": { script: "meeting-timer.mjs", root: false, takesHost: true },
+  // PRM-S5, PRV-R9: the hourly review job's user timer (was meeting-timer).
+  "review-timer": { script: "review-timer.mjs", root: false, takesHost: true },
 };
 
 /**

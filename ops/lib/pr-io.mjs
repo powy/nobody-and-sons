@@ -220,7 +220,7 @@ export const branchTitle = (config, project, branch, { base = "main", gh, commit
   return { title, content };
 };
 
-/** A command run as the user, with the user's filtered environment (the meeting's gh calls). */
+/** A command run as the user, with the user's filtered environment (the review's gh calls). */
 export const userRun = (command, args, options) => run(command, args, options);
 
 /** A git command in the user's checkout, with the user's filtered environment (review of the batch). */

@@ -155,18 +155,19 @@ export const instanceFolder = (config) => (usesWorkspaces(config) ? splitFolders
  * LAY-R6: the user's run logs and state. With the split layout, in nbs-instance/state/ (outside data/, a Git repo),
  * whatever XDG_STATE_HOME says. Without, each where it was, by its own rule as built (until LAY-S7): the interface's
  * runs and prune's report under $XDG_STATE_HOME/nbs when it is absolute, else ~/.local/state/nbs (UI-R10, PRN-R7);
- * provision-vm's logs under $XDG_STATE_HOME as given, else ~/.local/state; the meeting reports always under
- * ~/.local/state/nbs (PRM-Q5).
+ * provision-vm's logs under $XDG_STATE_HOME as given, else ~/.local/state; the review reports always under
+ * ~/.local/state/nbs/meetings (PRM-Q5). The review reports are reviews/ in the split layout (PRV-R9).
  */
 export const userStatePaths = (config, env, home) => {
   if (usesWorkspaces(config)) {
     const state = `${splitFolders(config.root).instance}/state`;
-    return { state, uiRuns: `${state}/ui-runs`, provisionLogs: `${state}/provision-vm`, prune: `${state}/prune`, meetings: `${state}/meetings` };
+    // PRV-R9, PRV-D9: reviewsBeforeRename is the reports' folder before PRV-S4, renamed once to reviews/.
+    return { state, uiRuns: `${state}/ui-runs`, provisionLogs: `${state}/provision-vm`, prune: `${state}/prune`, reviews: `${state}/reviews`, reviewsBeforeRename: `${state}/meetings` };
   }
   const homeState = `${home}/.local/state`;
   const xdg = env.XDG_STATE_HOME;
   const state = `${xdg?.startsWith("/") ? xdg : homeState}/nbs`;
-  return { state, uiRuns: `${state}/ui-runs`, provisionLogs: `${xdg || homeState}/nbs/provision-vm`, prune: `${state}/prune`, meetings: `${homeState}/nbs/meetings` };
+  return { state, uiRuns: `${state}/ui-runs`, provisionLogs: `${xdg || homeState}/nbs/provision-vm`, prune: `${state}/prune`, reviews: `${homeState}/nbs/meetings` };
 };
 
 /**

@@ -63,7 +63,7 @@ const nbsOn = (host, ...args) =>
   });
 const nbs = (...args) => nbsOn("scratch", ...args);
 const reports = () => {
-  const folder = join(root, "nbs-instance", "state", "meetings", "prvscratch");
+  const folder = join(root, "nbs-instance", "state", "reviews", "prvscratch");
   return existsSync(folder) ? readdirSync(folder).filter((name) => name.endsWith(".md")) : [];
 };
 const recorded = () => (existsSync(calls) ? readFileSync(calls, "utf8") : "");
@@ -131,13 +131,13 @@ test("PRV-R2 (review of PRV-S1): on the old layout, the prepare is refused befor
 
 const twoRoot = () => join(scratch, "two-root");
 const twoReports = (project) => {
-  const folder = join(twoRoot(), "nbs-instance", "state", "meetings", project);
+  const folder = join(twoRoot(), "nbs-instance", "state", "reviews", project);
   return existsSync(folder) ? readdirSync(folder).filter((name) => name.endsWith(".md")) : [];
 };
-const prepareLock = () => join(twoRoot(), "nbs-instance", "state", "meetings", ".prepare.lock");
+const prepareLock = () => join(twoRoot(), "nbs-instance", "state", "reviews", ".prepare.lock");
 // The two-project host, made by each test that needs it (each runs alone too).
 const twoHost = () => {
-  mkdirSync(join(twoRoot(), "nbs-instance", "state", "meetings"), { recursive: true });
+  mkdirSync(join(twoRoot(), "nbs-instance", "state", "reviews"), { recursive: true });
   const two = { layout: "split", paths: { root: twoRoot() }, libvirt: { pool: "nbs-prepare-none" }, projects: { prvscratch: { github: "me/prvscratch" }, prvother: { github: "me/prvother" } } };
   writeFileSync(join(engine, "config", "hosts", "two.json"), `${JSON.stringify(two, null, 2)}\n`);
 };
@@ -184,7 +184,7 @@ test("PRV-R5, PRV-Q4: while a prepare runs, another one is refused at once with 
 test("PRV-R5: the lock is released after a run that fails (exit 1), and a stale lock (its run gone) refuses nothing", () => {
   twoHost();
   // A plain file where prvother's report folder goes (as root too, unlike a mode): its report fails, the run ends with 1.
-  const blocked = join(twoRoot(), "nbs-instance", "state", "meetings", "prvother");
+  const blocked = join(twoRoot(), "nbs-instance", "state", "reviews", "prvother");
   rmSync(blocked, { recursive: true, force: true });
   writeFileSync(blocked, "not a folder\n");
   try {
@@ -207,9 +207,9 @@ test("PRV-R5: the lock is released after a run that fails (exit 1), and a stale 
 });
 
 test("PRV-R3 (review of PRV-S2): without a project, a failure names its project even when only one is declared; with none declared, it says so", () => {
-  const blocked = join(root, "nbs-instance", "state", "meetings", "prvscratch");
+  const blocked = join(root, "nbs-instance", "state", "reviews", "prvscratch");
   rmSync(blocked, { recursive: true, force: true });
-  mkdirSync(join(root, "nbs-instance", "state", "meetings"), { recursive: true });
+  mkdirSync(join(root, "nbs-instance", "state", "reviews"), { recursive: true });
   writeFileSync(blocked, "not a folder\n");
   try {
     const failed = nbs("review", "prepare", "--no-copy");
@@ -230,9 +230,9 @@ test("PRV-R3 (review of PRV-S2): without a project, a failure names its project 
 });
 
 test("PRV-R8 (review of PRV-S2): a dry run whose lock can't be read says so, never a stack trace", () => {
-  const meetings = join(scratch, "odd-root", "nbs-instance", "state", "meetings");
+  const notAFolder = join(scratch, "odd-root", "nbs-instance", "state", "reviews");
   mkdirSync(join(scratch, "odd-root", "nbs-instance", "state"), { recursive: true });
-  writeFileSync(meetings, "not a folder\n");
+  writeFileSync(notAFolder, "not a folder\n");
   const odd = { layout: "split", paths: { root: join(scratch, "odd-root") }, libvirt: { pool: "nbs-prepare-none" }, projects: { prvscratch: { github: "me/prvscratch" } } };
   writeFileSync(join(engine, "config", "hosts", "odd.json"), `${JSON.stringify(odd, null, 2)}\n`);
   const dry = nbsOn("odd", "review", "prepare", "--dry-run", "--no-copy");
@@ -242,5 +242,41 @@ test("PRV-R8 (review of PRV-S2): a dry run whose lock can't be read says so, nev
   const real = nbsOn("odd", "review", "prepare", "--no-copy");
   assert.equal(real.status, 1, real.stdout + real.stderr);
   assert.doesNotMatch(real.stderr, /^\s+at /m, real.stderr);
-  assert.match(real.stderr, /^Cannot continue: .*meetings/m);
+  assert.match(real.stderr, /^Cannot continue: .*reviews/m);
+});
+
+// PRV-R9, PRV-D9 (PRV-S4): while <state>/meetings/ is there (nbs factory update not run since PRV-S4), a prepare would
+// make <state>/reviews/ beside it and the rename would be refused for good: refused before writing anything, every
+// form of it (a project, every project, the timer's --new), the dry run saying the real run would be.
+test("PRV-R9: while <state>/meetings/ exists, nbs review prepare is refused before writing anything, saying to run nbs factory update", () => {
+  const legacyRoot = join(scratch, "legacy-root");
+  const state = join(legacyRoot, "nbs-instance", "state");
+  mkdirSync(join(state, "meetings", "prvscratch"), { recursive: true });
+  writeFileSync(join(state, "meetings", "prvscratch", "2026-12-08T080000Z.md"), "# Meeting: prvscratch\n");
+  const legacy = { layout: "split", paths: { root: legacyRoot }, libvirt: { pool: "nbs-prepare-none" }, projects: { prvscratch: { github: "me/prvscratch" } } };
+  writeFileSync(join(engine, "config", "hosts", "legacy.json"), `${JSON.stringify(legacy, null, 2)}\n`);
+  for (const args of [["prvscratch", "--no-copy"], ["--no-copy"], ["--new"], ["prvscratch"]]) {
+    fresh();
+    const refused = nbsOn("legacy", "review", "prepare", ...args);
+    assert.equal(refused.status, 1, `${args.join(" ")}\n${refused.stdout}${refused.stderr}`);
+    assert.match(refused.stdout + refused.stderr, /meetings.*nbs factory update/, args.join(" "));
+    assert.equal(existsSync(join(state, "reviews")), false, `${args.join(" ")}: reviews/ made`);
+    assert.doesNotMatch(recorded(), /systemctl/, `${args.join(" ")}: no pass started`);
+  }
+  // PRV-D6's rule for a dry run: never refused itself (exit 0), it says the real run would be.
+  const dry = nbsOn("legacy", "review", "prepare", "prvscratch", "--dry-run");
+  assert.equal(dry.status, 0, dry.stdout + dry.stderr);
+  assert.match(dry.stdout + dry.stderr, /meetings.*nbs factory update/);
+  // Review of PRV-S4 (design m8): said after the command's heading, which it is about.
+  const lines = dry.stdout.split("\n");
+  const heading = lines.findIndex((line) => line.startsWith("nbs review prepare prvscratch"));
+  const refusedLine = lines.findIndex((line) => /real run would be refused/.test(line));
+  assert.ok(heading >= 0 && refusedLine > heading, dry.stdout);
+  // nbs review push writes into the reports' folder too (its -push report): refused the same way.
+  const push = nbsOn("legacy", "review", "push", "prvscratch");
+  assert.equal(push.status, 1, push.stdout + push.stderr);
+  assert.match(push.stderr, /meetings.*nbs factory update/);
+  assert.equal(existsSync(join(state, "reviews")), false);
+  // The old name too (REV-S5's alias).
+  assert.equal(nbsOn("legacy", "meeting", "prepare", "prvscratch", "--no-copy").status, 1);
 });

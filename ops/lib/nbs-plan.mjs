@@ -45,8 +45,8 @@ const COMMANDS = {
   pr: { target: "a project name", branch: "a branch (<type>/<slug>)", branches: true, sync: true },
 };
 
-// REV-S5: the old names that still work, each as the command it became. A host's installed meeting timer still runs
-// nbs meeting prepare --new; the old name says so in one line (oldNameNote) and runs the same.
+// REV-S5: the old names that still work, each as the command it became, for one release (PRV-R9: the timer itself is
+// nbs-review since PRV-S4); the old name says so in one line (oldNameNote) and runs the same.
 const OLD_NAMES = { meeting: "review" };
 
 /** REV-S5: the one line the old name prints before its run, or null for every other command line. */
@@ -144,7 +144,7 @@ export const rootRefusal = (uid) =>
  * CMD-R5, CMD-D3, PRN-R12: the steps of nbs factory init and update, the same sequence, ending with the prune timer. build-base-image is decided just before
  * it runs (baseImageDecision), once the steps before it have installed libvirt.
  */
-export const factorySteps = () => [{ step: "install-host" }, { step: "vm-firewall" }, { step: "build-base-image" }, { step: "prune-timer" }, { step: "meeting-timer" }];
+export const factorySteps = () => [{ step: "install-host" }, { step: "vm-firewall" }, { step: "build-base-image" }, { step: "prune-timer" }, { step: "review-timer" }];
 
 /**
  * CMD-R5: whether build-base-image runs, from the pool as observed just before it (pure). It always builds a new image,

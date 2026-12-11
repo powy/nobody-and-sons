@@ -4,7 +4,7 @@ import { execFileSync, spawn } from "node:child_process";
 import { existsSync, linkSync, lstatSync, statSync, mkdirSync, readFileSync, renameSync, rmdirSync, rmSync, statfsSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { LEFTOVER_GIT_FILES } from "./copy-filters.mjs";
-import { diskFolders, disksRecord, fsUse, parsePoolInfo, poolInfoArgs } from "./disks-plan.mjs";
+import { diskFolders, disksRecord, fsUse, parsePoolInfo, poolInfoArgs } from "./disks-plan.ts";
 import { parseDomainAddress } from "./create-vm-plan.mjs";
 import { MAX_USAGE_BYTES, parseUsage, planVmCopy, withEarlierBases } from "./hourly-copy.mjs";
 import { lockHolder, unsafeWorkspaceFolders } from "./hourly-plan.mjs";

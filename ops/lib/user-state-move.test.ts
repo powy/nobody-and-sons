@@ -2,7 +2,7 @@
 // LAY-R6, LAY-R8, LAY-S5a), and of the old root's record (LAY-D8).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseMovedFrom, planRecordMoved, planUserStateMoves, provenTargets, recordMoved, userStateMoves } from "./user-state-move.ts";
+import { parseMovedFrom, planRecordMoved, planReviewsRename, planUserStateMoves, provenTargets, recordMoved, reviewsRename, userStateMoves } from "./user-state-move.ts";
 
 const config = { hostName: "box", root: "/home/me/work", layout: "split", libvirtPool: "scald", projects: [{ name: "shop" }] };
 const state = "/home/me/work/nbs-instance/state";
@@ -20,7 +20,7 @@ const facts = (moves: Record<string, Facts> = {}, extra: Facts = {}) => ({
   record: null,
   instance: { exists: true, kind: "dir" },
   state: { exists: true, kind: "dir" },
-  moves: { uiRuns: move(), provisionLogs: absent(), prune: absent(), meetings: absent(), ...moves },
+  moves: { uiRuns: move(), provisionLogs: absent(), prune: absent(), reviews: absent(), reviewsRename: absent(), reviewsLegacy: absent(), ...moves },
   ...extra,
 });
 const moves = (plan: { actions: Array<Record<string, unknown>> }) => plan.actions.filter((action) => ["renamePath", "copyTree", "checkCopy"].includes(action.type as string));
@@ -31,12 +31,13 @@ test("LAY-R6, R8: the user's four state folders, from where the old layout put t
     { what: "uiRuns", from: `${old}/ui-runs`, to: `${state}/ui-runs` },
     { what: "provisionLogs", from: `${old}/provision-vm`, to: `${state}/provision-vm` },
     { what: "prune", from: `${old}/prune`, to: `${state}/prune` },
-    { what: "meetings", from: `${old}/meetings`, to: `${state}/meetings` },
+    // PRV-S4 (REV-D7): the review reports go to <state>/reviews/.
+    { what: "reviews", from: `${old}/meetings`, to: `${state}/reviews` },
   ]);
   // An absolute XDG_STATE_HOME held the interface's runs, prune's report and provision-vm's logs; the meetings stayed in ~/.local/state.
   assert.deepEqual(
     userStateMoves(config, { XDG_STATE_HOME: "/x/state" }, "/home/me").map(({ what, from }) => [what, from]),
-    [["uiRuns", "/x/state/nbs/ui-runs"], ["provisionLogs", "/x/state/nbs/provision-vm"], ["prune", "/x/state/nbs/prune"], ["meetings", `${old}/meetings`]],
+    [["uiRuns", "/x/state/nbs/ui-runs"], ["provisionLogs", "/x/state/nbs/provision-vm"], ["prune", "/x/state/nbs/prune"], ["reviews", `${old}/meetings`]],
   );
 });
 
@@ -137,8 +138,8 @@ test("LAY-D9: a target the record lists as moved from this --from, changed since
 
 test("LAY-D9: a target with other content not listed as moved (a writer made it during the move) stops, saying what to do; nothing is called a left copy", () => {
   for (const text of [null, recorded("/srv/nbs"), recorded("/srv/nbs", [`${state}/prune`])]) {
-    const plan = planUserStateMoves(config, {}, "/home/me", facts({ meetings: move({ target: { exists: true, kind: "dir" }, matches: false }) }, { record: text }));
-    assert.match(plan.stops.join("\n"), /meetings exists with other content and is not recorded as moved: move its files aside \(not \/home\/me\/\.local\/state\/nbs\/meetings\), then run again/, String(text));
+    const plan = planUserStateMoves(config, {}, "/home/me", facts({ reviews: move({ target: { exists: true, kind: "dir" }, matches: false }) }, { record: text }));
+    assert.match(plan.stops.join("\n"), /reviews exists with other content and is not recorded as moved: move its files aside \(not \/home\/me\/\.local\/state\/nbs\/meetings\), then run again/, String(text));
     assert.deepEqual(plan.actions, [], String(text));
     assert.doesNotMatch(plan.notes.join("\n"), /already moved/, String(text));
   }
@@ -217,7 +218,7 @@ test("LAY-D9 (review C-B1): a project's targets are recorded only when proven mo
 // S3: the user's copies need their size plus 10 % free on the target's filesystem, counted together.
 test("LAY-R8 (review S3): the run logs' copies across filesystems need their size plus 10 % free, counted together: short, stops before any change", () => {
   const each = { targetDev: 2, source: { exists: true, kind: "dir", dev: 1, bytes: 1000 }, targetFree: 1500 };
-  const short = planUserStateMoves(config, {}, "/home/me", facts({ uiRuns: move(each), meetings: move(each) }));
+  const short = planUserStateMoves(config, {}, "/home/me", facts({ uiRuns: move(each), reviews: move(each) }));
   assert.match(short.stops.join("\n"), /1500 bytes free.*2200 needed/);
   assert.deepEqual(short.actions, []);
   assert.deepEqual(planUserStateMoves(config, {}, "/home/me", facts({ uiRuns: move({ ...each, targetFree: 1100 }) })).stops, []);
@@ -228,4 +229,108 @@ test("LAY-R8 (review m2): a leftover copy of the user's own says to remove it wi
   const plan = planUserStateMoves(config, {}, "/home/me", facts({ uiRuns: move({ leftover: true }) }));
   assert.match(plan.stops.join("\n"), /ui-runs\.nbs-new is left from an interrupted copy: remove it \(rm -rf \/home\/me\/work\/nbs-instance\/state\/ui-runs\.nbs-new\)/);
   assert.doesNotMatch(plan.stops.join("\n"), /sudo/);
+});
+
+// PRV-R9, PRV-D9 (PRV-S4): a host already on the split layout has its reports in <state>/meetings/: renamed once to
+// <state>/reviews/, refused when both exist. move-user-state renames it only when the old layout's folder was moved
+// there (recorded, gone, or matching it: the reviewsLegacy facts, the old folder against <state>/meetings); otherwise
+// it stops naming both (LAY-D9: never guessed).
+const legacy = `${state}/meetings`;
+const reviews = `${state}/reviews`;
+const there = { exists: true, kind: "dir" };
+
+test("PRV-R9: the rename of the reports folder: <state>/meetings to <state>/reviews; none on the old layout", () => {
+  assert.deepEqual(reviewsRename(config, {}, "/home/me"), { what: "reviewsRename", from: legacy, to: reviews });
+  assert.equal(reviewsRename({ ...config, layout: undefined }, {}, "/home/me"), null);
+});
+
+test("PRV-R9: <state>/meetings alone is renamed; nothing there, nothing to do or say; both there, refused naming both", () => {
+  const rename = reviewsRename(config, {}, "/home/me")!;
+  assert.deepEqual(planReviewsRename(rename, move()).actions, [{ type: "renamePath", from: legacy, to: reviews }]);
+  const nothing = planReviewsRename(rename, absent());
+  assert.deepEqual([nothing.stops, nothing.actions, nothing.notes], [[], [], []]);
+  const done = planReviewsRename(rename, move({ source: { exists: false }, target: there }));
+  assert.deepEqual([done.stops, done.actions, done.notes], [[], [], []], "renamed before: nothing to say");
+  for (const matches of [false, true, null]) {
+    const both = planReviewsRename(rename, move({ target: there, matches }));
+    assert.deepEqual(both.actions, [], String(matches));
+    assert.match(both.stops.join("\n"), /\/state\/reviews and \/home\/me\/work\/nbs-instance\/state\/meetings both exist/, String(matches));
+  }
+});
+
+test("PRV-R9: move-user-state renames <state>/meetings recorded as the old folder's move, and moves the old folder no more; the record unchanged", () => {
+  const plan = planUserStateMoves(config, {}, "/home/me", facts({ uiRuns: absent(), reviewsRename: move(), reviews: move(), reviewsLegacy: move({ target: there, matches: false }) }, { record: recorded("/srv/nbs", [legacy]) }));
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(moves(plan), [{ type: "renamePath", from: legacy, to: reviews }]);
+  assert.deepEqual(recordWrites(plan), [], "the record keeps what was moved from the old root");
+});
+
+test("PRV-R9: not recorded, <state>/meetings is renamed when the old folder is gone or matches it (a move not yet recorded)", () => {
+  for (const [label, old] of [["gone", move({ source: { exists: false }, target: there })], ["matching", move({ target: there, matches: true })]] as const) {
+    const plan = planUserStateMoves(config, {}, "/home/me", facts({ uiRuns: absent(), reviewsRename: move(), reviews: label === "gone" ? absent() : move(), reviewsLegacy: old }, { record: recorded("/srv/nbs") }));
+    assert.deepEqual(plan.stops, [], label);
+    assert.deepEqual(moves(plan), [{ type: "renamePath", from: legacy, to: reviews }], label);
+    // The old folder's move is proven: recorded, under its new name, last (LAY-D9), so a rerun never stops on reviews/.
+    const writes = recordWrites(plan);
+    assert.equal(plan.actions.indexOf(writes.at(-1)!), plan.actions.length - 1, label);
+    assert.deepEqual(JSON.parse(writes.at(-1)!.content as string), { from: "/srv/nbs", moved: [reviews] }, label);
+  }
+});
+
+test("PRV-R9: the rerun after that rename: reviews/ changed since (a new report), the old copy left: already moved, nothing done", () => {
+  const plan = planUserStateMoves(config, {}, "/home/me", facts({ uiRuns: absent(), reviewsRename: absent(), reviews: move({ target: there, matches: false }), reviewsLegacy: absent() }, { record: recorded("/srv/nbs", [reviews]) }));
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.notes.join("\n"), /reviews: already moved: the old copy left at \/home\/me\/\.local\/state\/nbs\/meetings/);
+});
+
+test("PRV-R9 (LAY-D9): not recorded, the old folder still there with other content (or not comparable): stops naming both, nothing done", () => {
+  for (const record of [null, recorded("/srv/nbs"), recorded("/srv/nbs", [`${state}/prune`])]) {
+    for (const matches of [false, "unknown"]) {
+      const plan = planUserStateMoves(config, {}, "/home/me", facts({ uiRuns: absent(), reviewsRename: move(), reviews: move(), reviewsLegacy: move({ target: there, matches }) }, { record }));
+      assert.deepEqual(plan.actions, [], `${record} ${matches}`);
+      assert.match(plan.stops.join("\n"), /\/home\/me\/\.local\/state\/nbs\/meetings.*\/home\/me\/work\/nbs-instance\/state\/meetings|\/home\/me\/work\/nbs-instance\/state\/meetings.*\/home\/me\/\.local\/state\/nbs\/meetings/, `${record} ${matches}`);
+    }
+  }
+});
+
+test("PRV-R9: a move recorded under the old name counts for reviews/: the old copy left beside a renamed folder is not moved again, nor refused", () => {
+  const plan = planUserStateMoves(config, {}, "/home/me", facts({ uiRuns: absent(), reviews: move({ target: there, matches: false }) }, { record: recorded("/srv/nbs", [legacy]) }));
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.notes.join("\n"), /reviews: already moved: the old copy left at \/home\/me\/\.local\/state\/nbs\/meetings/);
+});
+
+// Review of PRV-S4 (correctness 5, 6, 8; risk 2).
+test("PRV-R9 (review): through move-user-state, <state>/meetings proven and <state>/reviews there: refused naming both, nothing done", () => {
+  const plan = planUserStateMoves(config, {}, "/home/me", facts({ uiRuns: absent(), reviewsRename: move({ target: there, matches: false }), reviewsLegacy: move({ source: { exists: false }, target: there }) }, { record: recorded("/srv/nbs") }));
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops.join("\n"), /\/state\/reviews and .*\/state\/meetings both exist/);
+});
+
+test("PRV-R9 (review): no record yet, <state>/meetings proven: the record first, then the rename, then reviews/ recorded", () => {
+  const plan = planUserStateMoves(config, {}, "/home/me", facts({ uiRuns: absent(), reviewsRename: move(), reviewsLegacy: move({ source: { exists: false }, target: there }) }));
+  assert.deepEqual(plan.stops, []);
+  const types = plan.actions.map((action) => (action.path === record ? "record" : action.type));
+  assert.deepEqual(types, ["record", "renamePath", "record"]);
+  assert.deepEqual(JSON.parse(recordWrites(plan).at(-1)!.content as string), { from: "/srv/nbs", moved: [reviews] });
+});
+
+test("PRV-R9 (review): an unreadable old folder is never taken as gone: stops, saying to fix its owner", () => {
+  const plan = planUserStateMoves(config, {}, "/home/me", facts({ uiRuns: absent(), reviewsRename: move(), reviewsLegacy: move({ source: { unreadable: true }, target: there }) }, { record: recorded("/srv/nbs") }));
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops.join("\n"), /\/home\/me\/\.local\/state\/nbs\/meetings can't be read by you: fix its owner/);
+});
+
+test("PRV-R9 (review): <state>/meetings not a folder: said so, never 'both hold reports'", () => {
+  const plan = planUserStateMoves(config, {}, "/home/me", facts({ uiRuns: absent(), reviewsRename: move({ source: { exists: true, kind: "symlink", dev: 1 } }), reviewsLegacy: absent() }, { record: recorded("/srv/nbs") }));
+  assert.match(plan.stops.join("\n"), /meetings is not a folder/);
+  assert.doesNotMatch(plan.stops.join("\n"), /both hold reports/);
+});
+
+test("PRV-R9 (review): <state>/meetings on another filesystem (a mount) is refused, never copied", () => {
+  const rename = reviewsRename(config, {}, "/home/me")!;
+  const plan = planReviewsRename(rename, move({ targetDev: 2 }));
+  assert.deepEqual(plan.actions, []);
+  assert.match(plan.stops.join("\n"), /meetings is on another filesystem than .*\/state \(a mount\?\): rename it to .*\/state\/reviews by hand/);
 });

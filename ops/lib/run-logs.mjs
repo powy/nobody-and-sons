@@ -1,7 +1,7 @@
 // I/O of prune's ui-runs target (PRN-R5): reads the interface's run logs' folder and its marker, removes run logs.
 import { lstatSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { runInProgress } from "./prune-runs-plan.mjs";
+import { runInProgress } from "./prune-runs-plan.ts";
 import { RUNNING_MARKER } from "./ui-actions.mjs";
 import { bootId, startTimeOf } from "./proc.mjs";
 

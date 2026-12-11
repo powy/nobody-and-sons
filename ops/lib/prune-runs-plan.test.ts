@@ -1,13 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { planRunLogs, runInProgress } from "./prune-runs-plan.mjs";
+import { planRunLogs, runInProgress } from "./prune-runs-plan.ts";
 
 const DIR = "/home/me/.local/state/nbs/ui-runs";
 const NOW = Date.parse("2026-12-07T12:00:00Z");
 const DAY = 24 * 3600 * 1000;
 // A run file's name, from its start (UI-R10, runFileName): date with dashes, action, target, dry or real.
-const run = (iso, kind = "dry-run") => `${iso.replaceAll(":", "-").replace(".", "-")}_create-vm_sample_${kind}.log`;
-const file = (name, bytes = 1000) => ({ name, bytes });
+const run = (iso: string, kind = "dry-run") => `${iso.replaceAll(":", "-").replace(".", "-")}_create-vm_sample_${kind}.log`;
+const file = (name: string, bytes = 1000) => ({ name, bytes });
 const rules = { keepNewest: 2, keepDays: 30 };
 
 const OLD1 = run("2026-09-01T10:00:00.000Z");
@@ -64,14 +64,14 @@ test("PRN-R5: when the folder or the marker can't be read, nothing is pruned on 
 });
 
 test("PRN-R5: the run in progress, from the interface's marker (UI-D10): a live one, none, a stale one, or one that can't be read", () => {
-  const marker = (fields) => JSON.stringify({ bootId: "b", holder: { pid: 50, start: "500" }, pgid: null, pgidStart: null, label: "create-vm sample", started: "2026-12-07T11:00:00Z", ...fields });
-  const probe = { bootId: "b", startTimeOf: (pid) => (pid === 50 ? "500" : null), now: NOW, markerPath: `${DIR}/running.json` };
+  const marker = (fields: Record<string, unknown>) => JSON.stringify({ bootId: "b", holder: { pid: 50, start: "500" }, pgid: null, pgidStart: null, label: "create-vm sample", started: "2026-12-07T11:00:00Z", ...fields });
+  const probe = { bootId: "b", startTimeOf: (pid: number) => (pid === 50 ? "500" : null), now: NOW, markerPath: `${DIR}/running.json` };
   assert.deepEqual(runInProgress(marker({}), probe), { started: "2026-12-07T11:00:00Z" });
   assert.equal(runInProgress(null, probe), null, "no marker: nothing runs");
   assert.equal(runInProgress(marker({ bootId: "other" }), probe), null, "a marker from another boot is stale");
   assert.deepEqual(runInProgress("{half", probe), { error: "running.json is not valid JSON" });
   assert.deepEqual(runInProgress(marker({}), { ...probe, bootId: "unknown" }), { error: "cannot read /proc to tell whether running.json is live" }, "review: without /proc, a marker can't be judged");
   assert.equal(runInProgress(null, { ...probe, bootId: "unknown" }), null, "no marker: nothing to judge");
-  const leftBehind = { ...probe, startTimeOf: (pid) => (pid === 60 ? "600" : null) };
+  const leftBehind = { ...probe, startTimeOf: (pid: number) => (pid === 60 ? "600" : null) };
   assert.deepEqual(runInProgress(marker({ pgid: 60, pgidStart: "600" }), leftBehind), { started: "2026-12-07T11:00:00Z" }, "a command its killed server left behind still runs: its plain start");
 });

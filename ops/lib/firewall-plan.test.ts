@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BLOCKED_RANGES, RULES_PATH, TABLES, UNIT_NAME, UNIT_PATH, firewallDaemons, firewallRules, firewallUnit, requiredByAll } from "./firewall-content.mjs";
-import { REQUIRED_TOOLS, firewallLayout, planVmFirewall } from "./firewall-plan.mjs";
+import { REQUIRED_TOOLS, firewallLayout, planVmFirewall } from "./firewall-plan.ts";
 
 const network = { bridge: "virbr0", hostAddress: "192.168.122.1" };
 const rules = () => firewallRules(network);
@@ -17,7 +17,7 @@ const hasNft = () => {
     return false;
   }
 };
-const chain = (text, name) => text.match(new RegExp(`chain ${name} \\{([\\s\\S]*?)\\n\\s*\\}`))?.[1] ?? "";
+const chain = (text: string, name: string) => text.match(new RegExp(`chain ${name} \\{([\\s\\S]*?)\\n\\s*\\}`))?.[1] ?? "";
 
 test("VM-R5: the file replaces only the factory's tables, so loading it twice is safe", () => {
   const text = rules();
@@ -64,7 +64,7 @@ test("VM-R5: nft itself parses the generated rules (syntax check, no root needed
     try {
       execFileSync("nft", ["--check", "--file", join(dir, "rules.nft")], { stdio: ["ignore", "pipe", "pipe"] });
     } catch (error) {
-      const stderr = String(error.stderr);
+      const stderr = String((error as { stderr: unknown }).stderr);
       assert.match(stderr, /cache initialization failed: Operation not permitted/, stderr);
       assert.doesNotMatch(stderr, /syntax error|\.nft:\d+/, stderr);
     }
@@ -95,7 +95,7 @@ const installed = () => ({
   remove: false,
 });
 const fresh = () => ({ ...installed(), rulesFile: { exists: false, content: null }, unitFile: { exists: false, content: null }, unitEnabled: false, tablesLoaded: [] });
-const types = (plan) => plan.actions.map((action) => action.type);
+const types = (plan: { actions: Array<Record<string, unknown>> }) => plan.actions.map((action) => action.type);
 
 test("VM-R5: a fresh host gets the rules, a check, the unit, and the rules loaded", () => {
   const plan = planVmFirewall(fresh());
@@ -201,7 +201,7 @@ test("LNX-R3: enabled means required by every daemon of the layout (systemctl sh
 });
 
 test("LNX-R3, LNX-D6: the layout comes from libvirt's units alone: binaries installed but no unit in use give none", () => {
-  const states = (enabled) => (name) => ({ enabled: enabled.includes(name), active: false });
+  const states = (enabled: string[]) => (name: string) => ({ enabled: enabled.includes(name), active: false });
   assert.equal(firewallLayout(states([])), null);
   assert.equal(firewallLayout(states(["libvirtd.service"])), "libvirtd");
   assert.equal(firewallLayout(states(["virtqemud.socket"])), "separate");
@@ -216,14 +216,14 @@ test("LNX-R3: --remove works on a host without libvirt: no stop, the unit stoppe
 
 // Added after the review (new tests; the approved ones are unchanged).
 test("LNX-S4 review: both layouts enabled: the unit is required by libvirtd and the separate daemons", () => {
-  const states = (enabled, active = []) => (name) => ({ enabled: enabled.includes(name), active: active.includes(name) });
+  const states = (enabled: string[], active: string[] = []) => (name: string) => ({ enabled: enabled.includes(name), active: active.includes(name) });
   assert.equal(firewallLayout(states(["libvirtd.service", "virtqemud.socket"])), "both");
   assert.deepEqual(firewallDaemons("both"), ["libvirtd.service", "virtqemud.service", "virtnetworkd.service"]);
   assert.match(firewallUnit(firewallDaemons("both")), /^RequiredBy=libvirtd\.service virtqemud\.service virtnetworkd\.service$/m);
 });
 
 test("LNX-S4 review: enablement decides: a daemon only active (started on demand) can't change the layout", () => {
-  const states = (enabled, active = []) => (name) => ({ enabled: enabled.includes(name), active: active.includes(name) });
+  const states = (enabled: string[], active: string[] = []) => (name: string) => ({ enabled: enabled.includes(name), active: active.includes(name) });
   assert.equal(firewallLayout(states(["libvirtd.service"], ["virtqemud.service"])), "libvirtd");
   assert.equal(firewallLayout(states(["virtqemud.socket"], ["libvirtd.service"])), "separate");
   assert.equal(firewallLayout(states([], ["libvirtd.service"])), "libvirtd");
