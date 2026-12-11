@@ -108,6 +108,12 @@ test("ADR-0015: a wrapper's arguments: this host, then one declared project of t
   for (const [args, conf] of refused) assert.equal(parseWrapperArgs(args, conf).ok, false, JSON.stringify(args));
 });
 
+test("HRLY-D4: a wrapper's undeclared project names the installed engine's host file and nbs factory update", () => {
+  const { error } = parseWrapperArgs(["box", "nope"], config);
+  assert.match(error, /nope is not declared in the installed engine's host file \(\/opt\/nbs\/engine\/config\/hosts\/box\.json\)/);
+  assert.match(error, /nbs factory update/);
+});
+
 test("ADR-0015, PRM-S0: add-project makes the two drops: factory's (made by factory, 2750: review of LAY-S2) and the user's (the user's, group factory, 2750)", () => {
   const paths = workspacePaths(config, "shop");
   const facts = { owner: { owner: "me", group: "me" }, paths: {} };

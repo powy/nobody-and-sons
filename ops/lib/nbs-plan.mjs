@@ -257,7 +257,11 @@ export const projectFor = (config, target) => {
  * @param {{name: string}} project
  */
 // HRLY-R10: vm-log-key after create-vm (it copies the VM's pinned host key), before provision-vm (which authorizes it).
-export const projectSteps = (project) => ["add-project", "create-vm", "authorize-vm", "vm-log-key", "provision-vm"].map((step) => ({ step, args: [project.name] }));
+// HRLY-D4: install-host first, so the installed engine copy (what factory and the wrappers read) has the host file just edited.
+export const projectSteps = (project) => [
+  { step: "install-host", args: [] },
+  ...["add-project", "create-vm", "authorize-vm", "vm-log-key", "provision-vm"].map((step) => ({ step, args: [project.name] })),
+];
 
 /**
  * HRLY-D12: whether a run prints the disk warnings: the runs the user starts by hand before work or a review

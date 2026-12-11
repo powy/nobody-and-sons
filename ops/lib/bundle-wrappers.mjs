@@ -111,7 +111,7 @@ export const parseWrapperArgs = (args, config) => {
   const [host, project] = args;
   if (host !== config.hostName) return { ok: false, error: `this wrapper was installed for host ${host}, not ${config.hostName}: run install-host again` };
   if (!PROJECT_NAME.test(project)) return { ok: false, error: `not a project name: ${JSON.stringify(project)}` };
-  if (!config.projects.some((candidate) => candidate.name === project)) return { ok: false, error: `${project} is not declared in the host file` };
+  if (!config.projects.some((candidate) => candidate.name === project)) return { ok: false, error: `${project} is not declared in the installed engine's host file (${ENGINE_LINK}/config/hosts/${config.hostName}.json): run nbs factory update` };
   if (!usesWorkspaces(config)) return { ok: false, error: "layout is not split: the bundles live in exchange/<project>/ (ADR-0015)" };
   return { ok: true, project };
 };
