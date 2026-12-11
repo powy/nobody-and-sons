@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { describeAction } from "./plan.mjs";
-import { parsePoolArgs, parsePoolInfo, planLibvirtPool, poolFolder, poolInfoError, poolScriptRefusal } from "./libvirt-pool-plan.mjs";
+import { parsePoolArgs, parsePoolInfo, planLibvirtPool, poolFolder, poolInfoError, poolScriptRefusal } from "./libvirt-pool-plan.ts";
 
 const missing = { virsh: true, libvirtGroup: true, pool: { exists: false }, folder: { exists: false } };
 const types = (plan) => plan.actions.map((action) => action.type);

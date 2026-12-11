@@ -13,7 +13,7 @@ import {
   planGateCommands,
   planSshServer,
   sshdConfig,
-} from "./vm-access-plan.mjs";
+} from "./vm-access-plan.ts";
 import { describeAction } from "./plan.mjs";
 
 const GATE_SOURCE = "#!/usr/bin/env node\n// gate\nconsole.log('gate');\n";
@@ -299,7 +299,7 @@ test("LNX-R5: outside the Debian family, sshd started by sshd.socket stops the p
 });
 
 // Added after the risk review (new tests; the approved ones are unchanged, except two shared-file tests' AllowUsers line for LNX-D15).
-import { sharedSshdConfig, sshdReadsFactory } from "./vm-access-plan.mjs";
+import { sharedSshdConfig, sshdReadsFactory } from "./vm-access-plan.ts";
 
 const LOGIN_LINES = /^(AuthenticationMethods|PasswordAuthentication|KbdInteractiveAuthentication|PermitRootLogin)\b/m;
 

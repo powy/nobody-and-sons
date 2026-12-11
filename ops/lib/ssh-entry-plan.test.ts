@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { formatPlan } from "./plan.mjs";
-import { ENTRY_INCLUDE, entryFileName, hasOwnBlock, includeState, planSshEntry } from "./ssh-entry-plan.mjs";
+import { ENTRY_INCLUDE, entryFileName, hasOwnBlock, includeState, planSshEntry } from "./ssh-entry-plan.ts";
 
 const ENTRY = "Host nbs-shop\n  HostName 192.0.2.10\n  User agent\n  UserKnownHostsFile /pool/nbs-shop.known_hosts\n  ForwardAgent no\n";
 const STAMP = "20261208T2300Z";

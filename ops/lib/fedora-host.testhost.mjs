@@ -17,7 +17,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { LIBVIRT_URI, domainAddress, downloadVerified } from "./libvirt.mjs";
-import { poolFolder } from "./libvirt-pool-plan.mjs";
+import { poolFolder } from "./libvirt-pool-plan.ts";
 import { vmPaths } from "./create-vm-plan.mjs";
 import { FEDORA_IMAGE, FEDORA_POOL, fedoraSeed, runRefusals, staleFedoraImages } from "./fedora-test.mjs";
 import { requireTestHost } from "./testhost-guard.mjs";

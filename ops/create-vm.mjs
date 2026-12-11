@@ -20,7 +20,7 @@ import { lockPool } from "./lib/image-pool.mjs";
 import { formatPlan } from "./lib/plan.mjs";
 import { userSshEntry, vmName } from "./lib/vm-content.mjs";
 import { runStamp } from "./lib/plan.mjs";
-import { planSshEntry } from "./lib/ssh-entry-plan.mjs";
+import { planSshEntry } from "./lib/ssh-entry-plan.ts";
 import { applySshAction, observeSsh } from "./lib/ssh-entry.mjs";
 
 const USAGE = "Usage: node ops/create-vm.mjs <project> [--image <file>] [--reseed] [--host <name>] [--dry-run]";

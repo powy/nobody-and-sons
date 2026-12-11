@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { AUTHORIZED_KEYS, workspacePaths } from "./layout.mjs";
-import { authorizedKeyLine } from "./vm-access-plan.mjs";
+import { authorizedKeyLine } from "./vm-access-plan.ts";
 import { planRewriteGateKeys } from "./gate-keys-plan.mjs";
 
 // WS-R7, WS-S5b: the migration's rewrite of the forced commands, from the old root to each project's mailbox.

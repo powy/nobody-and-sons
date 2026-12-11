@@ -15,7 +15,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { TRAFFIC_FILTER, classifyFilterLookup, parseNetworkAddress } from "./lib/create-vm-plan.mjs";
-import { firewallLayout } from "./lib/firewall-plan.mjs";
+import { firewallLayout } from "./lib/firewall-plan.ts";
 import { applyPlan, findCommand, isRoot, observeLink, observePath, readAccounts, readFileText } from "./lib/host.mjs";
 import { BUNDLE_SUDOERS, WRAPPERS, planBundleWrappers } from "./lib/bundle-wrappers.mjs";
 import { readInstanceRecord } from "./lib/instance-record-io.mjs";
@@ -32,7 +32,7 @@ import { combinePlans, emptyPlan, formatPlan } from "./lib/plan.mjs";
 import { observeVmLogKey } from "./lib/vm-log-key.mjs";
 import { planVmLogKey, planVmLogKeyFolders } from "./lib/vm-log-key-plan.mjs";
 import { parseOsRelease, parseShells } from "./lib/system-files.mjs";
-import { GIT_SHELL_COMMANDS_DIR, SSHD_CONFIG_PATH, SSHD_SERVICE_DIRS, SSHD_SERVICE_DROPIN_PATH, SSH_SERVER_DIRS, SSH_SOCKET_DROPIN_PATH, gateCommandFiles } from "./lib/vm-access-plan.mjs";
+import { GIT_SHELL_COMMANDS_DIR, SSHD_CONFIG_PATH, SSHD_SERVICE_DIRS, SSHD_SERVICE_DROPIN_PATH, SSH_SERVER_DIRS, SSH_SOCKET_DROPIN_PATH, gateCommandFiles } from "./lib/vm-access-plan.ts";
 
 const GATE_SOURCE = new URL("./gate/git-gate.mjs", import.meta.url);
 

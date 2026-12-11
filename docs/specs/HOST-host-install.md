@@ -91,6 +91,6 @@ The hook comes first: it is the security rule, has no dependency, and is fully t
 | HOST-R2, R7 | unit (config parsing: valid, missing key, bad name, unknown project) | |
 | HOST-R3 | unit (prerequisite plan for Debian family and others) | |
 | HOST-R4, R5, R8, R10–R12 | unit (plan); real run on the host with `--dry-run` first, approved by the user | |
-| HOST-R14 | unit (plan, pool-info, flags); test host (a throwaway pool defined, started, autostarted, writable by the user, second run plans nothing, removed) | `ops/lib/libvirt-pool-plan.test.mjs`, `ops/lib/host-copy.testhost.mjs` |
+| HOST-R14 | unit (plan, pool-info, flags); test host (a throwaway pool defined, started, autostarted, writable by the user, second run plans nothing, removed) | `ops/lib/libvirt-pool-plan.test.ts`, `ops/lib/host-copy.testhost.mjs` |
 
 ## Closing

@@ -5,7 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BLOCKED_RANGES, RULES_PATH, TABLES, UNIT_NAME, UNIT_PATH, firewallDaemons, firewallRules, firewallUnit, requiredByAll } from "./firewall-content.mjs";
-import { REQUIRED_TOOLS, firewallLayout, planVmFirewall } from "./firewall-plan.mjs";
+import { REQUIRED_TOOLS, firewallLayout, planVmFirewall } from "./firewall-plan.ts";
 
 const network = { bridge: "virbr0", hostAddress: "192.168.122.1" };
 const rules = () => firewallRules(network);

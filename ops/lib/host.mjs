@@ -33,7 +33,7 @@ import { fcontextSpec } from "./plan.mjs";
 import { describeAction, octal } from "./plan.mjs";
 import { LOG_SERVE_CHECK_ANSWER } from "./log-serve.mjs";
 import { logKeySshArgs, publicKeyLine } from "./vm-log-key-plan.mjs";
-import { sshdReadsFactory } from "./vm-access-plan.mjs";
+import { sshdReadsFactory } from "./vm-access-plan.ts";
 import { printable } from "./vm-content.mjs";
 import { parseGroup, parsePasswd } from "./system-files.mjs";
 

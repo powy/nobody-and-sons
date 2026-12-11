@@ -1,6 +1,6 @@
 // The host's facts (LNX-R1, docs/specs/LNX-any-linux-host.md): what kind of Linux host this is, read and shown in
 // install-host's plan before anything acts on it (LNX-D1). Pure: install-host.mjs observes, these decide.
-import { SSHD_CONFIG_PATH } from "./vm-access-plan.mjs";
+import { SSHD_CONFIG_PATH } from "./vm-access-plan.ts";
 
 /** LNX-R1: the family, from /etc/os-release's ID and ID_LIKE (parseOsRelease): debian, fedora, or other. */
 export const distributionFamily = ({ id, idLike }) => {

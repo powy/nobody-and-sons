@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { applyPlan, isRoot, readAccounts } from "./lib/host.mjs";
 import { observeLibvirtPool } from "./lib/libvirt-pool-io.mjs";
-import { parsePoolArgs, planLibvirtPool, poolScriptRefusal } from "./lib/libvirt-pool-plan.mjs";
+import { parsePoolArgs, planLibvirtPool, poolScriptRefusal } from "./lib/libvirt-pool-plan.ts";
 import { formatPlan } from "./lib/plan.mjs";
 
 const USAGE = "Usage: sudo node ops/libvirt-pool.mjs [--host <name>] [--pool <name>] [--dry-run]";

@@ -188,11 +188,11 @@ The gate is the security boundary and testable alone (like HOST-S1). VM creation
 ## Test plan
 | Requirement | Level(s) | Tests |
 |---|---|---|
-| VM-R4 | unit (gate rules), integration (gate with `git-shell` in a scratch folder) | `ops/gate/git-gate.test.mjs`, `ops/lib/vm-access-plan.test.mjs` |
-| VM-R6, VM-Q7 | unit (plans); first real run of `install-host` by the user, `--dry-run` first | `ops/lib/vm-access-plan.test.mjs`, `ops/lib/install-host-plan.test.mjs` |
+| VM-R4 | unit (gate rules), integration (gate with `git-shell` in a scratch folder) | `ops/gate/git-gate.test.mjs`, `ops/lib/vm-access-plan.test.ts` |
+| VM-R6, VM-Q7 | unit (plans); first real run of `install-host` by the user, `--dry-run` first | `ops/lib/vm-access-plan.test.ts`, `ops/lib/install-host-plan.test.mjs` |
 | VM-R1–R3 | unit (plan, seed content); first real VM by the user | |
 | VM-R5, R6 | throwaway VM: allowed and refused destinations | |
-| VM-R16 | unit (the plan from an observed `~/.ssh`: no config; no include; include present on line 1, lower but before the first `Host`, in `Include=` form; include only inside a block; same entry; changed address; hand-written block, `Host=` form, and `Host *` not counted; a link in place of the config, the folder or the entry; a shut-off VM; a second run plans nothing); integration (a scratch HOME: the file written whole, its mode kept, the backup 600) | `ops/lib/ssh-entry-plan.test.mjs`, `ops/lib/ssh-entry.integration.mjs`, `ops/lib/host-copy.testhost.mjs` (VM-R16 step) |
+| VM-R16 | unit (the plan from an observed `~/.ssh`: no config; no include; include present on line 1, lower but before the first `Host`, in `Include=` form; include only inside a block; same entry; changed address; hand-written block, `Host=` form, and `Host *` not counted; a link in place of the config, the folder or the entry; a shut-off VM; a second run plans nothing); integration (a scratch HOME: the file written whole, its mode kept, the backup 600) | `ops/lib/ssh-entry-plan.test.ts`, `ops/lib/ssh-entry.integration.mjs`, `ops/lib/host-copy.testhost.mjs` (VM-R16 step) |
 | VM-R17 | unit (the plan: a missing VM, each state other than shut off, `--image` with it, a bad or unusable key: all stop before any change; the steps in order; `--dry-run`); test host (re-seed the test VM, log in with the new key, the push key unchanged, the host keys as VM-Q13 decides) | `ops/lib/create-vm-reseed.test.mjs`, `ops/lib/host-copy.testhost.mjs` (the VM-R17 step) |
 
 ## Closing
