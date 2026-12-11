@@ -25,7 +25,7 @@ export const runInProgress = (text: string | null, probe: Probe): Running => {
   if (text === null) return null;
   // Without /proc, a live marker would look stale: the run it names would lose its protection (as the pool lock refuses).
   if (!probe.bootId || probe.bootId === "unknown") return { error: "cannot read /proc to tell whether running.json is live" };
-  let marker;
+  let marker: { started: string };
   try {
     marker = JSON.parse(text);
   } catch {

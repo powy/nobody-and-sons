@@ -2,7 +2,7 @@
 import { BASE_IMAGE } from "./create-vm-plan.mjs";
 import { baseImageName, BUILD_FILE } from "./layout.mjs";
 import { emptyPlan, gib } from "./plan.mjs";
-import type { Action, TargetPlan } from "./prune-plan.ts";
+import type { Removal, TargetPlan } from "./prune-plan.ts";
 
 type ImagesFacts = {
   pool: string;
@@ -14,7 +14,7 @@ type ImagesFacts = {
   domainsError?: string;
 };
 type Kept = { stamp: string | null; reason: string };
-type ImageRemoval = Action & { type: "removeImageFiles"; stamp: string; paths: string[]; bytes: number };
+type ImageRemoval = Removal & { type: "removeImageFiles"; stamp: string };
 
 const stampOfFile = (name: string): string | null => name.match(BUILD_FILE)?.[1] ?? null;
 const sum = (entries: Array<{ bytes: number }>) => entries.reduce((total, entry) => total + entry.bytes, 0);
@@ -56,12 +56,14 @@ export const planPrune = (facts: ImagesFacts, { keepNewest }: { keepNewest: numb
   const kept = keptStamps(facts, newest);
   const keptSet = new Set(kept.map(({ stamp }) => stamp));
   const candidates = facts.entries.filter((entry) => stampOfFile(entry.name) !== null && !keptSet.has(stampOfFile(entry.name)));
+  // Never null here (the candidates have a stamp): the filter is for the type.
   const stamps = [...new Set(candidates.map((entry) => stampOfFile(entry.name)))].filter((stamp) => stamp !== null).sort();
   const removals = stamps.map((stamp): ImageRemoval => {
     const files = candidates.filter((entry) => stampOfFile(entry.name) === stamp);
     return { type: "removeImageFiles", stamp, paths: files.map((entry) => `${facts.poolPath}/${entry.name}`).sort(), bytes: sum(files) };
   });
   const freedBytes = sum(removals);
+  // Never null either (newest images, used backing files and builds all have a stamp): for the type.
   const keptNotes = [...keptSet].filter((stamp) => stamp !== null).sort().map((stamp) => `kept ${baseImageName(stamp)}.qcow2: ${[...new Set(kept.filter((entry) => entry.stamp === stamp).map((entry) => entry.reason))].join("; ")}`);
   return {
     ...emptyPlan(),

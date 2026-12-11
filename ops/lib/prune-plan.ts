@@ -13,7 +13,7 @@ export type Action = { type: string; [key: string]: unknown };
 export type Removal = Action & { type: "removeImageFiles" | "removeRunLogs"; paths: string[]; bytes: number; stamp?: string };
 /** A target's plan: what it removes, and about how much it frees. */
 export type TargetPlan = { stops: string[]; actions: Action[]; notes: string[]; freedBytes: number };
-type Result = { target: string; plan: TargetPlan; allowedDirs: string[]; forbiddenDirs: string[] };
+type Result = { target: string; plan: TargetPlan; allowedDirs: string[]; forbiddenDirs: string[]; observedDirs?: string[] };
 type Disk = { path: string; totalBytes: number; usedBytes: number; freeBytes: number };
 type Entry = { stamp?: string; paths: string[]; bytes: number };
 type TargetReport = { planned: Entry[]; removed: Entry[]; kept: string[]; plannedBytes: number; freedBytes: number; notPruned: string[] };
