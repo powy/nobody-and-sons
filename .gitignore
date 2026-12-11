@@ -6,5 +6,10 @@ secrets/
 *.key
 *.pem
 
+# Host files are each machine's own settings (INST-R1, LAY-D12): never committed. The one tracked file is the dev
+# VM's test fixture (DEV-R5), not a real machine.
+config/hosts/*
+!config/hosts/nbs-nobody-and-sons.json
+
 # The dev-only TypeScript tooling (ADR-0018): installed by npm ci, never committed
 node_modules/

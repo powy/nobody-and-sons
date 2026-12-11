@@ -3,7 +3,7 @@
 JSON files read by the scripts in `ops/` ([ADR-0002](../docs/adr/0002-node-built-in-modules-only.md)). JSON has no comments: every key is explained here. No secret ever goes in these files.
 
 - `defaults.json`: values for every host.
-- `hosts/<host>.json`: one file per machine, merged over the defaults key by key. `<host>` is the machine's hostname in lowercase, or the `--host` option of the scripts. A missing host file stops the scripts: create it (even as `{}`) to declare a machine.
+- `hosts/<host>.json`: one file per machine, merged over the defaults key by key. `<host>` is the machine's hostname in lowercase, or the `--host` option of the scripts. A missing host file stops the scripts: create it (even as `{}`) to declare a machine. Host files are local: git ignores them, and none is committed (INST-R1, LAY-D12).
 
 Unknown keys are refused, so a typo is never silently ignored. `workspaces.root` is gone (LAY-D3): a host file still naming it is refused with what to do.
 
