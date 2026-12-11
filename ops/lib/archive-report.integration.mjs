@@ -129,8 +129,8 @@ test("LOGS-R11: a missing project: no such archive folder (exit 3), or a project
   assert.match(missing.stderr, /ghost/);
   const notAFolder = report("shop", "--dest", join(archive, "state", "progress.md"));
   assert.equal(notAFolder.status, 3);
-  // xtortank's host file declares no project.
-  const undeclared = report("no-such-project", "--host", "xtortank");
+  // The test fixture's host file declares only its placeholder project.
+  const undeclared = report("no-such-project", "--host", "nbs-nobody-and-sons");
   assert.equal(undeclared.status, 3);
   assert.match(undeclared.stderr, /no-such-project/);
   assert.equal(missing.stdout + notAFolder.stdout + undeclared.stdout, "", "no report printed");

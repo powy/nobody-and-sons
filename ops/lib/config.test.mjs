@@ -135,7 +135,7 @@ test("HOST-R2: a missing host file or invalid JSON names the file", () => {
 
 test("HOST-R2: the repo's own config files parse", () => {
   const read = (path) => JSON.parse(readFileSync(new URL(`../../config/${path}`, import.meta.url), "utf8"));
-  const result = parseConfig({ defaults: read("defaults.json"), host: read("hosts/xtortank.json"), hostName: "xtortank", files });
+  const result = parseConfig({ defaults: read("defaults.json"), host: read("hosts/nbs-nobody-and-sons.json"), hostName: "nbs-nobody-and-sons", files });
   assert.equal(result.ok, true, JSON.stringify(result.errors));
   assert.equal(result.config.root, "/srv/nbs");
 });
