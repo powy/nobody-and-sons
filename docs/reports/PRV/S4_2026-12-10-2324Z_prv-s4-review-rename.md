@@ -18,11 +18,11 @@ REV-D7's names, decided by the user on 2026-12-11 (PRV-D8). The hard part is an 
 ## Findings
 - A `Type=oneshot` service without `RemainAfterExit` reports `activating` while it runs, never `active` (checked on the dev VM with a transient unit). A check of "is the old job running" must count `activating`: `isRunning` in `prune-timer-plan.mjs`. The first version compared with `active` and could never see the old job (review round 2).
 - An engine from before PRV-S2 takes no prepare lock, so the running service is the only sign of an old prepare writing into `<state>/meetings/` during an update.
-- One integration run had a single unnamed failure that didn't recur in the next run (possibly flaky); the runs after it were clean.
+- In the full integration run, `hourly-copy.integration.mjs`'s HRLY-D9 (S3-B2) test failed in the last full run (its copy finished before the free-space watch stopped it; an earlier full run had one failure of an unrecorded name, its rerun none); alone it passed three times out of three. This branch doesn't touch that file or the code it tests: a timing-dependent test, to fix apart.
 
 ## Open points
 - `nbs meeting` stays as REV-S5's alias for one release; its removal, and the end of the `# Meeting:` tolerance, are for a later slice.
 - If the old job is still running when nothing needs renaming, the step lets it end; if it then fails, its failed mark stays listed (the plan says how to clear it).
 
 ## Verification
-Unit, typecheck, integration and the test-host files `host-copy` and `migrate-layout` (`NBS_TEST_MIGRATION=1`) on the final commit, raw outputs in the personal archive. Review: 3 rounds; 3 blocking findings accepted and fixed (a path built outside `layout.mjs`, stale docs, the oneshot state), the minors applied.
+On the final code: unit 1516/0, typecheck clean, integration 639/1 (the HRLY-D9 test above; 16/0 three times alone), test host `host-copy` 40/0 and `migrate-layout` (`NBS_TEST_MIGRATION=1`) 12/0; raw outputs in the personal archive. Review: 3 rounds; 3 blocking findings accepted and fixed (a path built outside `layout.mjs`, stale docs, the oneshot state), the minors applied.
