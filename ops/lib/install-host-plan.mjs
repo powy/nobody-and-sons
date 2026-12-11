@@ -2,8 +2,8 @@
 // that prepares it for the factory (HOST-R3 to R6, R13). The shell (install-host.mjs) observes and applies.
 import { AUTHORIZED_KEYS, DEFAULT_GIT_SHELL, FACTORY, FACTORY_HOME, NODE_BASE, NODE_LINK, archiveRoot, factoryPaths, instancePoolFolder, nodePlatform, nodeReleaseFolder, splitFolders, usesWorkspaces } from "./layout.mjs";
 import { combinePlans, emptyPlan, planFactoryDir, planPath } from "./plan.mjs";
-import { planLibvirtPool } from "./libvirt-pool-plan.mjs";
-import { planGateCommands, planSshServer } from "./vm-access-plan.mjs";
+import { planLibvirtPool } from "./libvirt-pool-plan.ts";
+import { planGateCommands, planSshServer } from "./vm-access-plan.ts";
 import { checkInstanceRecord, checkTraversable, checkTrustedFolder } from "./workspace-check.mjs";
 
 const QEMU_BY_ARCH = { x64: "qemu-system-x86_64", arm64: "qemu-system-aarch64" };

@@ -1,9 +1,9 @@
-// create-vm's SSH entry for the user (VM-R16): what is in ~/.ssh, and the actions of ssh-entry-plan.mjs applied.
+// create-vm's SSH entry for the user (VM-R16): what is in ~/.ssh, and the actions of ssh-entry-plan.ts applied.
 // Files are written whole (a temporary file, flushed, renamed) and never through a link: the plan stops on links,
 // and each write here checks again just before it.
 import { closeSync, copyFileSync, constants, fsyncSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, unlinkSync, writeSync, chmodSync } from "node:fs";
 import { join } from "node:path";
-import { entryFileName } from "./ssh-entry-plan.mjs";
+import { entryFileName } from "./ssh-entry-plan.ts";
 
 const kindOf = (stat) => (stat === undefined ? "missing" : stat.isSymbolicLink() ? "link" : stat.isFile() ? "file" : stat.isDirectory() ? "dir" : "other");
 const statOf = (path) => lstatSync(path, { throwIfNoEntry: false });

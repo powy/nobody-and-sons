@@ -1,11 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { describeAction } from "./plan.mjs";
-import { parsePoolArgs, parsePoolInfo, planLibvirtPool, poolFolder, poolInfoError, poolScriptRefusal } from "./libvirt-pool-plan.mjs";
+import { parsePoolArgs, parsePoolInfo, planLibvirtPool, poolFolder, poolInfoError, poolScriptRefusal } from "./libvirt-pool-plan.ts";
 
 const missing = { virsh: true, libvirtGroup: true, pool: { exists: false }, folder: { exists: false } };
-const types = (plan) => plan.actions.map((action) => action.type);
-const pool = (fields) => ({ exists: true, state: "running", persistent: true, autostart: true, target: "/var/lib/libvirt/images/nbs-scald", ...fields });
+const types = (plan: { actions: Array<Record<string, unknown>> }) => plan.actions.map((action) => action.type);
+const pool = (fields: Record<string, unknown>) => ({ exists: true, state: "running", persistent: true, autostart: true, target: "/var/lib/libvirt/images/nbs-scald", ...fields });
 
 test("HOST-R14: a missing pool gets its own folder in libvirt's images folder, writable by group libvirt", () => {
   assert.equal(poolFolder("scald"), "/var/lib/libvirt/images/nbs-scald");
@@ -97,7 +97,7 @@ test("HOST-R14: every action is described with the virsh command it runs", () =>
 test("HOST-R14: ops/libvirt-pool.mjs takes --host, --pool and --dry-run; a pool name is letters, digits, dashes", () => {
   assert.deepEqual(parsePoolArgs(["--dry-run", "--pool", "ws-shop"]), { ok: true, host: undefined, pool: "ws-shop", dryRun: true, help: false });
   assert.deepEqual(parsePoolArgs(["--host", "box"]), { ok: true, host: "box", pool: undefined, dryRun: false, help: false });
-  assert.equal(parsePoolArgs(["--help"]).help, true);
+  assert.equal((parsePoolArgs(["--help"]) as { help: boolean }).help, true);
   for (const bad of [["--pool", "../x"], ["--pool", "a b"], ["--pool", "-x"], ["extra"], ["--force"]]) assert.equal(parsePoolArgs(bad).ok, false, bad.join(" "));
 });
 
@@ -106,6 +106,6 @@ test("HOST-R14: the configured pool's name is checked too before anything", () =
 });
 
 test("WS-D13, WS-S4 (review): with layout split the pool step alone refuses: the instance's pool is install-host's (vms/, the chain checked)", () => {
-  assert.match(poolScriptRefusal({ root: "/home/me/work", layout: "split", libvirtPool: "nbs" }), /split layout.*install-host/);
+  assert.match(poolScriptRefusal({ root: "/home/me/work", layout: "split", libvirtPool: "nbs" }) as string, /split layout.*install-host/);
   assert.equal(poolScriptRefusal({ root: "/srv/nbs", libvirtPool: "scald" }), null, "without the setting, as before");
 });

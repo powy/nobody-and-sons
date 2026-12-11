@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { findCommand, isRoot, observePath } from "./host.mjs";
 import { LIBVIRT_URI, tool } from "./libvirt.mjs";
-import { parsePoolInfo, poolFolder, poolInfoError } from "./libvirt-pool-plan.mjs";
+import { parsePoolInfo, poolFolder, poolInfoError } from "./libvirt-pool-plan.ts";
 
 const lastLine = (error) => String(error.stderr || error.message).trim().split("\n").filter(Boolean).at(-1)?.slice(0, 300) ?? "virsh failed";
 

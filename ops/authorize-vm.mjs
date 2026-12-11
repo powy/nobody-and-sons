@@ -16,7 +16,7 @@ import { applyPlan, isRoot, observePath, readAccounts, readFileText } from "./li
 import { AUTHORIZED_KEYS, FACTORY_HOME, oldLayoutNote } from "./lib/layout.mjs";
 import { virsh } from "./lib/libvirt.mjs";
 import { formatPlan } from "./lib/plan.mjs";
-import { GIT_SHELL_COMMANDS_DIR, planAuthorizeVm } from "./lib/vm-access-plan.mjs";
+import { GIT_SHELL_COMMANDS_DIR, planAuthorizeVm } from "./lib/vm-access-plan.ts";
 
 const USAGE = "Usage: node ops/authorize-vm.mjs <project> [--host <name>] [--dry-run]";
 
