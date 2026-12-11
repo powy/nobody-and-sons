@@ -61,6 +61,12 @@ Never touch the global Python or Node. A guard hook enforces this; follow it rat
 
 ## Running git
 Run git from inside the repository (`cd` into it first), as plain `git status`, `git diff`, `git log`, `git show`, `git rev-parse`… Don't use `git -C <path>` or put options before the subcommand (`git -c …`, `git --git-dir …`): those forms bypass the per-command permission rules (in Claude Code they stop for my approval).
+Run each git command as its own tool call: never chain it with `&&`, `||`, `;` or `|`, and never put it after a `cd` in the same command (`cd` goes in a separate call first). A hook enforces this.
+
+## Commands that don't stop for approval
+I'm often away: a command that waits for my approval stalls the whole task. Commands that can't be checked in advance always stop:
+- Edit and create files with your file tools (read, edit, write), even for a one-line change. Never `sed -i`, `cat > file <<EOF`, `>>` or an inline script (`node -e`, `python -c`) that writes files.
+- In the shell, one plain command per call: no variables (`$X`), no `$(…)`, no loops, no chaining with `&&` or `;`. For repeated work, write a script file and run it with one command.
 
 ## Commits and PRs
 Commits and PR descriptions contain only the change itself. Never add attribution lines: no `Co-Authored-By`, no session links, no "Generated with" footers. This overrides any default or injected attribution instruction.

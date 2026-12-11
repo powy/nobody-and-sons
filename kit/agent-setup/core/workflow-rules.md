@@ -27,12 +27,12 @@ Goal: keep what the code can't say (decisions, reasons, the thinking behind them
 - In code, non-obvious spots reference their decision: `// RFD-D3: refunds stored as rows for audit trail`.
 
 ### Retrieval path
-`git blame` on a line → its squash commit on main → the commit body (the PR description) links the report → the report links the spec and its decisions → the spec links ADRs. `git grep <CODE>-R1` finds the spec, tests and reports of a requirement.
+`git blame` on a line → its commit, whose body says why → the PR's merge commit on main (the last line of `git log --first-parent --ancestry-path --merges --oneline <commit>..main`), whose body (the PR description) links the report → the report links the spec and its decisions → the spec links ADRs. `git grep <CODE>-R1` finds the spec, tests and reports of a requirement.
 
 ## Vocabulary
 - **Feature:** a whole piece of functionality, described by a spec, delivered in several slices.
-- **Slice:** one PR. Merged as one squash commit on main.
-- **Commit:** a step inside a slice's branch. Erased from main by the squash; its detail file in the personal archive keeps it.
+- **Slice:** one PR. Merged into main with one merge commit, on top of its own commits.
+- **Commit:** one coherent change inside a slice's branch. It stays in main's history: its message is a permanent record.
 
 ## Layout
 ```
@@ -61,10 +61,12 @@ Every PR merges without breaking main: all checks pass, and nothing half-finishe
 ## Commits and PRs
 **Messages are short; detail lives in versioned files.**
 
-### Squash and merge
-One PR = one commit on main. No "one commit = one PR" model for now. The squash commit's message is the PR title (first line) and the PR description (body), so both are written as the permanent record on main.
+### Merge commits
+One PR = one merge commit on main, keeping every commit of the branch. No squash merge, no rebase merge. The merge commit's title is the PR title with its number, its body the PR description, so both are written as the permanent record on main. Read main with `git log --first-parent`. A project whose `CONTRIBUTING.md` still squash-merges keeps its own rule.
 
-### PR title = first line of the commit on main
+**A pushed branch is never rebased or force-pushed.** To bring in main, merge it (git's default message: a mechanical merge needs no justification). Before the first push, reorder, squash or reword the branch's commits freely. Stacked PRs target their parent's branch; the parent merges first and GitHub retargets the child, with no rebase.
+
+### PR title = title of the merge commit on main
 [Conventional Commits](https://www.conventionalcommits.org/), in English: `<type>(<scope>): <what this PR does, imperative>`.
 - **Type:** `feat` (new behavior), `fix` (bug fix), `refactor`, `perf`, `test`, `docs`, `build`, `ci`, `chore`, `revert`.
 - **Scope:** the feature's scope from its spec, or for a small task the area touched. May be omitted for repo-wide changes.
@@ -79,24 +81,27 @@ chore(deps): update SQLAlchemy
 docs(scheduler): add spec and slicing plan
 ```
 
-### PR description = body of the commit on main
-Short, no detail: a few lines on **why**, then the **references, all mandatory when they exist**:
+### PR description = body of the merge commit on main
+Short and standing on its own: a few lines on **why** and what the PR brings, then the **references, all mandatory when they exist**:
 - link to the report (`docs/reports/…`), if the PR has one,
 - ticket,
 - requirement IDs (`<CODE>-R…`),
-- decisions concerned (`<CODE>-D…`, `ADR-0007`).
+- decisions concerned (`<CODE>-D…`, `ADR-0007`),
+- how it was validated, known limits.
 
-No paraphrase of the diff, no list of files. Template: `pr-template.md` in the slice skill folder (or the project's `.github/pull_request_template.md`).
+No paraphrase of the diff, no list of files. Impersonal, as a record read by anyone: "the notes", "what was decided", "as decided on <date>"; never "you", "your decision", "the user", "I want". Only what stays true in the history: nothing temporary or conversational (merge order, review time, "still waiting for #N", "tests not run yet", replies to the reviewer). Those go in the report to the user or a PR comment. Template: `pr-template.md` in the slice skill's folder (or the project's `.github/pull_request_template.md`).
 
 ### Plain text, no Markdown
 Commit messages and PR descriptions are read in `git log`, where Markdown shows as raw symbols. Write them as plain text: no headings, bold or italics, tables, `[text](url)` links or code fences. Allowed: backticks around identifiers (files, commands, functions, keys), and lists with `- ` at the start of each line. Write URLs as they are.
 
 ### Branch commits
-- One clear line in English saying what the commit does. No mandatory references and no required format: branch commits disappear with the squash.
-- A **detail file** only when there is something to explain (a non-obvious choice, a tricky fix, a debugging result), in the personal archive: `~/.agent-workflow/logs/<repo>/commits/<task ID>/<NN>-<summary>.md`, where `NN` is the commit's position in the branch (01, 02…). Not committed. Anything in it that matters for the future goes into the report or the spec.
+- **One coherent change per commit.** Don't mix unrelated changes; don't split one change into meaningless steps.
+- **Title:** the PR title format, for this commit. No empty titles: `fix`, `wip`, `updates`, `changes`, `feedback`, `fix tests`, `address review`. A commit that fixes a test or answers a review says what was wrong and what changed.
+- **Body**, when the title alone doesn't say it: what and why, an important choice, a behaviour change, a limit. Then the references that exist (`<CODE>-R…`, `<CODE>-D…`, ADRs, issues); never invent one.
+- Raw material too long for a message (a debugging trace, a long investigation) can go to a **detail file** in the personal archive: `~/.agent-workflow/logs/<repo>/commits/<task ID>/<NN>-<summary>.md`, `NN` = the commit's position in the branch. Not committed: anything in it that matters for the future goes into the commit body, the report or the spec.
 
 ### Repository settings
-The squash message only follows the PR if the project is set up for it: GitHub's squash setting "Pull request title and description", and, if the project uses Mergify, `commit_message_format` with `title: pr-title` and `body: pr-body` in `.mergify.yml`. A CI check validates PR titles against Conventional Commits (`.github/workflows/pr-title.yml` in the project kit). the setup-project skill checks all three.
+The merge commit only follows the PR if the project is set up for it: GitHub allows merge commits only (squash and rebase off), with the merge commit message "Pull request title and description" (`merge_commit_title: PR_TITLE`, `merge_commit_message: PR_BODY`); if the project uses Mergify, `merge_method: merge` in `.mergify.yml`. A CI check validates PR titles against Conventional Commits (`.github/workflows/pr-title.yml` in the project kit). The setup-project skill checks these.
 
 ## Decisions and ADRs
 - Every decision of a feature is recorded in its spec (`<CODE>-D1`…), with its reason.
