@@ -76,6 +76,7 @@ test("UI-R8: the terminal lines: first the one nbs line that runs every step in 
   const lines = terminalLines(dry({ action: "project-update", target: "shop" }), { ...where, hostName: "box" });
   assert.equal(lines.nbsLine, "node /r/ops/nbs.mjs project update shop --host box");
   assert.deepEqual(lines.sudoLines, [
+    "sudo /opt/nbs/node/bin/node /r/ops/install-host.mjs --host box",
     "sudo /opt/nbs/node/bin/node /r/ops/add-project.mjs shop --host box",
     "sudo /opt/nbs/node/bin/node /r/ops/authorize-vm.mjs shop --host box",
     "sudo /opt/nbs/node/bin/node /r/ops/vm-log-key.mjs shop --host box",
@@ -91,7 +92,7 @@ test("UI-R8: factory update's root steps, the firewall without --host as the scr
 test("UI-R8: project init names the declared project matching the address; before install-host, sudo uses your node", () => {
   const lines = terminalLines(dry({ action: "project-init", target: "https://github.com/me/shop-site.git" }), { ...where, factoryNode: null, hostName: "box" });
   assert.equal(lines.nbsLine, "node /r/ops/nbs.mjs project init me/shop-site --host box");
-  assert.equal(lines.sudoLines[0], "sudo /usr/bin/node /r/ops/add-project.mjs shop --host box");
+  assert.equal(lines.sudoLines[1], "sudo /usr/bin/node /r/ops/add-project.mjs shop --host box");
 });
 
 test("UI-R7: the end of a dry run offering a real run has one POST form with both tokens, and says what it will run", () => {
@@ -186,5 +187,5 @@ test("UI-R7: a real run admitted ends every other offer: the plans they showed m
 
 test("UI-R8: project init finds the declared project the way nbs does, whatever the address's case", () => {
   const lines = terminalLines(dry({ action: "project-init", target: "Me/Shop-Site" }), { ...where, hostName: "box" });
-  assert.equal(lines.sudoLines[0], "sudo /opt/nbs/node/bin/node /r/ops/add-project.mjs shop --host box");
+  assert.equal(lines.sudoLines[1], "sudo /opt/nbs/node/bin/node /r/ops/add-project.mjs shop --host box");
 });

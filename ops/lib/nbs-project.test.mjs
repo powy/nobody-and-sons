@@ -77,11 +77,12 @@ test("CMD-R6: the snippet is valid JSON with the project under projects", () => 
   assert.deepEqual(JSON.parse(configSnippet("blog", { owner: "other", repo: "blog" })), { projects: { blog: { github: "other/blog" } } });
 });
 
-test("CMD-R6, HRLY-R10: project init and update run add-project, create-vm, authorize-vm, vm-log-key, provision-vm with the project's name", () => {
+test("CMD-R6, HRLY-R10, HRLY-D4: project init and update run install-host, then add-project, create-vm, authorize-vm, vm-log-key, provision-vm with the project's name", () => {
   for (const action of ["init", "update"]) {
     const steps = projectSteps(shop, action);
-    assert.deepEqual(steps.map((step) => step.step), ["add-project", "create-vm", "authorize-vm", "vm-log-key", "provision-vm"]);
-    assert.ok(steps.every((step) => step.args.length === 1 && step.args[0] === "shop"));
+    assert.deepEqual(steps.map((step) => step.step), ["install-host", "add-project", "create-vm", "authorize-vm", "vm-log-key", "provision-vm"]);
+    assert.deepEqual(steps[0].args, []);
+    assert.ok(steps.slice(1).every((step) => step.args.length === 1 && step.args[0] === "shop"));
   }
 });
 
@@ -89,6 +90,7 @@ test("CMD-R6, CMD-R3, HRLY-R10: add-project, authorize-vm and vm-log-key run thr
   const context = { repoDir: "/r", userNode: "node", factoryNode: null, host: "box", dryRun: false };
   const lines = projectSteps(shop, "init").map((step) => stepInvocation(step, context)).map(({ command, args }) => [command, ...args].join(" "));
   assert.deepEqual(lines, [
+    "sudo node /r/ops/install-host.mjs --host box",
     "sudo node /r/ops/add-project.mjs shop --host box",
     "node /r/ops/create-vm.mjs shop --host box",
     "sudo node /r/ops/authorize-vm.mjs shop --host box",
