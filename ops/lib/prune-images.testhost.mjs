@@ -12,7 +12,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parsePoolPath } from "./base-image-plan.mjs";
 import { applyPoolAction, observePrune } from "./image-pool.mjs";
-import { planPrune } from "./prune-images-plan.mjs";
+import { planPrune } from "./prune-images-plan.ts";
 import { POOL_LOCK } from "./pool-lock.mjs";
 import { requireTestHost } from "./testhost-guard.mjs";
 

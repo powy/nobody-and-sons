@@ -1,18 +1,23 @@
 // PRN-R8: what the hourly pass records of the factory's disks: pure functions (the reads are in hourly-pass.mjs).
 import { archiveRoot, usesWorkspaces, workspacePaths } from "./layout.mjs";
 
+type Config = { root: string; layout?: string; projects?: Array<{ name: string }> };
+type Use = { totalBytes: number; usedBytes: number; freeBytes: number };
+type Folder = { what: string; path: string; error?: string };
+type Measured<T> = T & ({ use: Use; error?: undefined } | { error: string; use?: undefined });
+
 const BYTES = /^\s*(Capacity|Allocation|Available):\s+(\d+)\s*$/;
 
 /**
  * PRN-R8: the pool's filesystem from `virsh -r pool-info --bytes`: total, used and free bytes; null when a count is
  * missing or not a plain number of bytes (an inactive pool, units): never a guess.
  */
-export const parsePoolInfo = (text) => {
-  const counts = Object.fromEntries(
+export const parsePoolInfo = (text: unknown): Use | null => {
+  const counts: Record<string, number> = Object.fromEntries(
     String(text)
       .split("\n")
       .map((line) => line.match(BYTES))
-      .filter(Boolean)
+      .filter((match) => match !== null)
       .map(([, key, value]) => [key, Number(value)]),
   );
   if (![counts.Capacity, counts.Allocation, counts.Available].every(Number.isSafeInteger)) return null;
@@ -23,10 +28,10 @@ export const parsePoolInfo = (text) => {
  * PRN-D14: a filesystem's use from statfs: free is what a writer other than root gets (bavail), used is what is taken
  * (blocks - bfree), as libvirt counts a directory pool.
  */
-export const fsUse = ({ blocks, bfree, bavail, bsize }) => ({ totalBytes: blocks * bsize, usedBytes: (blocks - bfree) * bsize, freeBytes: bavail * bsize });
+export const fsUse = ({ blocks, bfree, bavail, bsize }: { blocks: number; bfree: number; bavail: number; bsize: number }): Use => ({ totalBytes: blocks * bsize, usedBytes: (blocks - bfree) * bsize, freeBytes: bavail * bsize });
 
 /** PRN-R8: virsh's arguments for the pool's use: read-only (factory isn't in group libvirt, HRLY), in bytes. */
-export const poolInfoArgs = (uri, pool) => ["--readonly", "--connect", uri, "pool-info", "--bytes", pool];
+export const poolInfoArgs = (uri: string, pool: string) => ["--readonly", "--connect", uri, "pool-info", "--bytes", pool];
 
 /**
  * PRN-R8: the folders whose filesystem is recorded, one entry each (as PRN-D12 does for prune). Today's layout: the
@@ -34,28 +39,29 @@ export const poolInfoArgs = (uri, pool) => ["--readonly", "--connect", uri, "poo
  * project's logs (its archive); the pool's folder is hidden from the service, so the pool comes from libvirt. A project
  * the pass refused (WS-R5) carries its refusal: it is never read through.
  */
-export const diskFolders = (config, factory, refused = new Map()) => {
+export const diskFolders = (config: Config, factory: { state?: string; [key: string]: unknown }, refused: Map<string, string> = new Map()): Folder[] => {
   if (!usesWorkspaces(config)) {
     return [
       { what: "root", path: config.root },
       { what: "archive", path: archiveRoot(config.root) },
     ];
   }
-  return [{ what: "state", path: factory.state }, ...(config.projects ?? []).map((project) => logsFolder(config, project.name, refused.get(project.name)))];
+  // The split layout's factory paths have a state folder (layout.mjs factoryPaths).
+  return [{ what: "state", path: factory.state as string }, ...(config.projects ?? []).map((project) => logsFolder(config, project.name, refused.get(project.name)))];
 };
 
-const logsFolder = (config, name, refusal) => {
+const logsFolder = (config: Config, name: string, refusal: string | undefined): Folder => {
   const folder = { what: `logs of ${name}`, path: workspacePaths(config, name).logs };
   return refusal === undefined ? folder : { ...folder, error: `not read: ${refusal}` };
 };
 
-const useOrError = (entry) => (entry.error === undefined ? entry.use : { error: entry.error });
+const useOrError = (entry: Measured<object>) => (entry.error === undefined ? entry.use : { error: entry.error });
 
 /**
  * PRN-R8: the record written as disks.json: when, then each folder's use (or why it can't be read), then the pool's
  * (none when no pool is named).
  */
-export const disksRecord = ({ at, folders, pool }) => ({
+export const disksRecord = ({ at, folders, pool }: { at: Date; folders: Measured<Folder>[]; pool?: Measured<{ name: string }> | null }) => ({
   at: at.toISOString(),
   disks: [
     ...folders.map((folder) => ({ what: folder.what, path: folder.path, ...useOrError(folder) })),

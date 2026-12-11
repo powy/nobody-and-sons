@@ -99,7 +99,7 @@ Not on the host today: `/usr/local` (nothing written), a host sudoers rule. The 
 | `~/.ssh/config.d/nbs-<project>`; one line `Include config.d/nbs-*` at the top of `~/.ssh/config` | user | create-vm (the entry file whole; of `~/.ssh/config`, that line only) | ssh | `Host nbs-<project>`, `UserKnownHostsFile` = the pool's `.known_hosts` (rewritten by create-vm after the VM files' move) | lib/ssh-entry-plan.mjs (VM-R16) |
 | old layout only: `$XDG_STATE_HOME/nbs/` (default `~/.local/state/nbs`): `ui-runs/`, `provision-vm/`, `prune/last.json`, `meetings/` | 700, files 600 | `nbs ui`, provision-vm, prune, the review job | user | the user's run logs; in the split layout they are in `nbs-instance/state/` (section 1) | `userStatePaths` |
 | the user's checkouts, before the move | user | user | user | anywhere the user chose; `migrate-layout --checkout <project>=<path>` moves each into `<ws>/<project>/` once | lib/checkout-move.ts |
-| `~/.agent-workflow/`, `~/.config/` | — | not written by `ops/` | — | `prune` refuses to touch `~/.agent-workflow` | lib/prune-plan.mjs:77 |
+| `~/.agent-workflow/`, `~/.config/` | — | not written by `ops/` | — | `prune` refuses to touch `~/.agent-workflow` | lib/prune-plan.ts:98 |
 
 ## 9. In a project VM
 

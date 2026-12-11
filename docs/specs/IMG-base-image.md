@@ -109,6 +109,6 @@ What goes into the image is pure text generation and fully testable without a VM
 | IMG-R2 | unit (config parsing) | |
 | IMG-R6–R8 | unit (generated user-data and script contain each step, no credential) | |
 | IMG-R1, R3–R5 | unit (plan from a given state); first real build by the user, `--dry-run` first | |
-| IMG-R16–R18 | unit (plans from given pools); integration (scratch pool with real qcow2 chains, cleanup, a signal); test host (a build in the copy, the prune with a real VM) | `prune-images-plan.test.mjs`, `base-image-plan.test.mjs`, `image-pool.integration.mjs` |
+| IMG-R16–R18 | unit (plans from given pools); integration (scratch pool with real qcow2 chains, cleanup, a signal); test host (a build in the copy, the prune with a real VM) | `prune-images-plan.test.ts`, `base-image-plan.test.mjs`, `image-pool.integration.mjs` |
 
 ## Closing
