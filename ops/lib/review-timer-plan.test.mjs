@@ -194,8 +194,8 @@ test("PRV-R9: both folders there with other content: refused, nothing changed (t
 });
 
 // Review of PRV-S4 (correctness 1, 3, 8; risk 1, 3, 4, 5).
-const pending = { source: { exists: true, kind: "dir", dev: 1 }, target: { exists: false }, targetDev: 1, leftover: false, lockHolder: null };
-const installedOld = { service: true, timer: true, enabled: true, active: true, serviceActive: false, serviceFailed: false };
+const pending = { source: { exists: true, kind: "dir", dev: 1 }, target: { exists: false }, targetDev: 1, leftover: false, lock: null };
+const installedOld = { service: true, timer: true, enabled: true, active: true, serviceActive: false };
 
 test("PRV-R9 (review): the rename waits for a prepare still writing into the old folder: the old service running, or a live lock", () => {
   const running = planReviewTimer(want, { ...facts, old: { ...installedOld, serviceActive: true }, reports: pending });
@@ -240,4 +240,11 @@ test("PRV-R9 (review): on the old layout the old pair is retired only as the new
 test("PRV-R9 (review, risk round 2): a oneshot service runs as \"activating\": every running word counts, the stopped ones don't", () => {
   for (const word of ["active", "activating\n", "deactivating", "reloading", "refreshing"]) assert.equal(isRunning(word), true, word);
   for (const word of ["inactive", "failed", "unknown", "", "maintenance"]) assert.equal(isRunning(word), false, word);
+});
+
+test("PRV-R9 (review, round 3): the old job left running (nothing to rename) is said, with how to clear its mark if it fails", () => {
+  const plan = planReviewTimer(want, { ...facts, old: { ...installedOld, serviceActive: true } });
+  assert.deepEqual(plan.stops, []);
+  assert.match(plan.notes.join("\n"), /nbs-meeting\.service is still running.*systemctl --user reset-failed nbs-meeting\.service/);
+  assert.doesNotMatch(planReviewTimer(want, { ...facts, old: installedOld }).notes.join("\n"), /still running/);
 });

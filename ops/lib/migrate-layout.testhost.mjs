@@ -471,6 +471,10 @@ step("PRV-R9: review-timer removes the old nbs-meeting pair and renames <state>/
   t.after(() => rmSync(aside, { recursive: true, force: true }));
   // Review of PRV-S4: the old job still running (a oneshot runs as "activating"): refused, nothing changed; then stopped.
   assertRan(userctl("start", "--no-block", "nbs-meeting.service"), "start the old service");
+  // The start is only queued by --no-block: wait until the manager says it runs (review of PRV-S4, round 3).
+  const deadline = Date.now() + 10_000;
+  while (userctl("is-active", "nbs-meeting.service").stdout.trim() !== "activating" && Date.now() < deadline) spawnSync("sleep", ["0.2"]);
+  assert.equal(userctl("is-active", "nbs-meeting.service").stdout.trim(), "activating", "the old job runs");
   const busy = fromCheckout("review-timer", "--host", HOST_NAME);
   assert.equal(busy.status, 1, `${busy.stdout}\n${busy.stderr}`);
   assert.match(busy.stdout, /nbs-meeting\.service is running/);

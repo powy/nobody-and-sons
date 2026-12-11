@@ -97,7 +97,7 @@ const apply = async (action, applyMore) => {
 };
 
 /**
- * PRV-R9: an old pair's facts: its files there, its timer enabled or running, its service running or failed (null when
+ * PRV-R9: an old pair's facts: its files there, its timer enabled or running, its service running (null when
  * the manager can't be asked).
  */
 const observeOld = ({ paths, timer, service }, unreachable) => ({

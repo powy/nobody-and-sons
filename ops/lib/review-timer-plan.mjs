@@ -108,6 +108,8 @@ export const planReviewTimer = (want, facts) => {
   const stops = [...rename.stops, ...busy, ...timer.stops];
   // Review of PRV-S4 (risk 5): an interface started before reads the old folder until restarted.
   const renamed = rename.actions.length ? [`${want.reports.from} is renamed ${want.reports.to}: restart nbs ui if it is running (it reads the reports' folder when it starts)`] : [];
+  // Review of PRV-S4 (risk, round 3): nothing to rename, the old job left to end; if it fails, its mark stays listed.
+  const stillRunning = old.serviceActive && retire.length ? [`${OLD_SERVICE} is still running and ends on its own; if systemctl --user --failed lists it afterwards: systemctl --user reset-failed ${OLD_SERVICE}`] : [];
   if (stops.length) return { ...emptyPlan(), stops, notes: [...rename.notes, ...timer.notes] };
-  return { ...timer, notes: [...rename.notes, ...renamed, ...timer.notes] };
+  return { ...timer, notes: [...rename.notes, ...renamed, ...stillRunning, ...timer.notes] };
 };
