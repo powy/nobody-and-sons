@@ -2,19 +2,32 @@
 import { BASE_IMAGE } from "./create-vm-plan.mjs";
 import { baseImageName, BUILD_FILE } from "./layout.mjs";
 import { emptyPlan, gib } from "./plan.mjs";
+import type { Action, TargetPlan } from "./prune-plan.ts";
 
-const stampOfFile = (name) => name.match(BUILD_FILE)?.[1] ?? null;
-const sum = (entries) => entries.reduce((total, entry) => total + entry.bytes, 0);
+type ImagesFacts = {
+  pool: string;
+  poolPath: string;
+  entries: Array<{ name: string; bytes: number }>;
+  backing: Array<{ image: string; by: string }>;
+  runningBuilds: string[];
+  unreadable: Array<{ disk: string; error: string }>;
+  domainsError?: string;
+};
+type Kept = { stamp: string | null; reason: string };
+type ImageRemoval = Action & { type: "removeImageFiles"; stamp: string; paths: string[]; bytes: number };
+
+const stampOfFile = (name: string): string | null => name.match(BUILD_FILE)?.[1] ?? null;
+const sum = (entries: Array<{ bytes: number }>) => entries.reduce((total, entry) => total + entry.bytes, 0);
 
 /** Published images (a .qcow2 with its .json), newest first. */
-const publishedNewestFirst = (names) => {
+const publishedNewestFirst = (names: string[]) => {
   const all = new Set(names);
   return names.filter((name) => BASE_IMAGE.test(name) && all.has(name.replace(/\.qcow2$/, ".json"))).sort().reverse();
 };
 
 /** Why each stamp stays: among the newest, used by a disk, or a build in progress. PRN-D5: the N newest by age, whatever
  * their use; images in use are kept on top. */
-const keptStamps = (facts, newest) => {
+const keptStamps = (facts: ImagesFacts, newest: string[]): Kept[] => {
   const prefix = `${facts.poolPath}/`;
   const used = facts.backing
     .filter(({ image }) => image.startsWith(prefix) && !image.slice(prefix.length).includes("/"))
@@ -29,11 +42,8 @@ const keptStamps = (facts, newest) => {
 
 /**
  * The plan that prunes the base images of one pool by the keep rule (IMG-R17).
- * @param {{pool: string, poolPath: string, entries: {name: string, bytes: number}[], backing: {image: string, by: string}[],
- *   runningBuilds: string[], unreadable: {disk: string, error: string}[], domainsError?: string}} facts
- * @returns plan with freedBytes
  */
-export const planPrune = (facts, { keepNewest } = { keepNewest: 1 }) => {
+export const planPrune = (facts: ImagesFacts, { keepNewest }: { keepNewest: number } = { keepNewest: 1 }): TargetPlan => {
   if (facts.domainsError)
     return { ...emptyPlan(), stops: [`cannot list libvirt's VMs (${facts.domainsError}): nothing is pruned on a guess`], freedBytes: 0 };
   if (facts.unreadable.length)
@@ -46,13 +56,13 @@ export const planPrune = (facts, { keepNewest } = { keepNewest: 1 }) => {
   const kept = keptStamps(facts, newest);
   const keptSet = new Set(kept.map(({ stamp }) => stamp));
   const candidates = facts.entries.filter((entry) => stampOfFile(entry.name) !== null && !keptSet.has(stampOfFile(entry.name)));
-  const stamps = [...new Set(candidates.map((entry) => stampOfFile(entry.name)))].sort();
-  const removals = stamps.map((stamp) => {
+  const stamps = [...new Set(candidates.map((entry) => stampOfFile(entry.name)))].filter((stamp) => stamp !== null).sort();
+  const removals = stamps.map((stamp): ImageRemoval => {
     const files = candidates.filter((entry) => stampOfFile(entry.name) === stamp);
     return { type: "removeImageFiles", stamp, paths: files.map((entry) => `${facts.poolPath}/${entry.name}`).sort(), bytes: sum(files) };
   });
   const freedBytes = sum(removals);
-  const keptNotes = [...keptSet].sort().map((stamp) => `kept ${baseImageName(stamp)}.qcow2: ${[...new Set(kept.filter((entry) => entry.stamp === stamp).map((entry) => entry.reason))].join("; ")}`);
+  const keptNotes = [...keptSet].filter((stamp) => stamp !== null).sort().map((stamp) => `kept ${baseImageName(stamp)}.qcow2: ${[...new Set(kept.filter((entry) => entry.stamp === stamp).map((entry) => entry.reason))].join("; ")}`);
   return {
     ...emptyPlan(),
     actions: removals.length ? [...removals, { type: "refreshPool", pool: facts.pool }] : [],
@@ -68,7 +78,7 @@ const NOT_DISKS = new Set(["cdrom", "floppy"]);
  * (block, volume, network), named so the prune stops rather than guess (IMG-R17). Cdroms are left out: a seed ISO has
  * no backing file.
  */
-export const parseDomainDisks = (text) => {
+export const parseDomainDisks = (text: string) => {
   const rows = text
     .split("\n")
     .slice(2) // header and its rule
@@ -79,4 +89,4 @@ export const parseDomainDisks = (text) => {
 };
 
 /** Backing files of a running domain, from its live XML (`virsh dumpxml`): libvirt records the chain it opened. */
-export const parseBackingStores = (xml) => [...xml.matchAll(/<backingStore\b[^>]*>\s*<format[^>]*\/>\s*<source file='([^']+)'/g)].map((match) => match[1]);
+export const parseBackingStores = (xml: string) => [...xml.matchAll(/<backingStore\b[^>]*>\s*<format[^>]*\/>\s*<source file='([^']+)'/g)].map((match) => match[1]);
