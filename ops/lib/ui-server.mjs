@@ -472,7 +472,7 @@ export const serveUi = (config, { port, say, complain, nbsScript = NBS, pruneScr
       // LAY-R6: the run files in the user's state folder (the instance folder's state/ with the split layout).
       runs: runs ?? userStatePaths(config, process.env, homedir()).uiRuns,
       // PRV-R7: the review reports, where nbs review prepare writes them.
-      reports: reports ?? userStatePaths(config, process.env, homedir()).meetings,
+      reports: reports ?? userStatePaths(config, process.env, homedir()).reviews,
       nbsScript,
       pruneScript,
       bootId: readBootId(),

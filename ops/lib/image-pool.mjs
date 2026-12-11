@@ -9,8 +9,8 @@ import { BUILD_VM_NAME, isBaseImageFile } from "./layout.mjs";
 import { parsePoolPath } from "./base-image-plan.mjs";
 import { LIBVIRT_URI } from "./libvirt.mjs";
 import { heldMessage, releasePoolLock, stuckMessage, takePoolLock } from "./pool-lock.mjs";
-import { parseBackingStores, parseDomainDisks } from "./prune-images-plan.mjs";
-import { isVmFileName } from "./prune-removed-plan.mjs";
+import { parseBackingStores, parseDomainDisks } from "./prune-images-plan.ts";
+import { isVmFileName } from "./prune-removed-plan.ts";
 
 const BUILD_DOMAIN = BUILD_VM_NAME;
 

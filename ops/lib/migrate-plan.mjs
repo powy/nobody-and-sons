@@ -142,8 +142,8 @@ export const migrationReport = (config, { ok, failed, held, from, fromPool, chec
   ...(fromPool && ok ? [] : config.projects.map((project) => `Start ${project.name}'s VM without its director (virsh --connect qemu:///system start ${vmName(project.name)}), then run node ops/provision-vm.mjs ${project.name} before its director resumes (node ops/nbs.mjs start ${project.name}): until then the VM pushes to the old path, which the gate refuses`)),
   `${from} is left (factory's), with any copy made across filesystems: remove it yourself once you no longer need it (raw logs are never deleted by a script)`,
   `The copies left behind are kept: a later run counts those recorded as moved in ${movedFromRecord(config)} as done; nothing has to be removed for it`,
-  // PRM-S5 review: the meeting job isn't installed on the old layout (the approved WS-R10 test keeps "timer" out of a success).
-  ...(ok ? ["Then run nbs factory update from your own login session: it installs the hourly meeting job (PRM-S5), which the old layout had none of"] : []),
+  // PRM-S5 review: the review job isn't installed on the old layout (the approved WS-R10 test keeps "timer" out of a success).
+  ...(ok ? ["Then run nbs factory update from your own login session: it installs the hourly review job (PRM-S5, PRV-R9), which the old layout had none of"] : []),
   ...vmFilesReport(config, { ok, failed, from, fromPool }),
   // LAY-Q5 (by: user), LAY-S5c: the checkouts move only when named.
   ...(ok && !checkouts.length ? [`Your checkouts weren't moved (LAY-Q5): run node ops/migrate-layout.mjs --from ${from} --checkout <project>=<path> for each, or clone them into ${checkoutPath(config, "<project>")}`] : []),

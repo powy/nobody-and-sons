@@ -17,10 +17,10 @@ The places Linux imposes (sections 4 to 7) and the VM side (section 9) are the s
 | `<root>/` | user 755 | user | everyone passing through | the four folders below | the user, by hand (install-host stops with the `mkdir` and `chown` to run) | one root per host, on the disk the user chooses (ADR-0023, LAY-R1) | `splitFolders`, lib/install-host-plan.mjs |
 | `projects/` | user 755 | user | user | one workspace per project | install-host; on a new root, the move's `move-checkouts` or `move-workspace`, whichever runs first (before install-host) | the user's code, apart from `factory`'s files (LAY-R3) | `splitFolders` |
 | `<ws>/` | user 755 | user | user | `<project>/` (the user's checkout), `worktrees/`, later `staging.git` (PRM) | add-project | one place per project (ADR-0010) | `workspacePaths`, lib/add-project-plan.mjs |
-| `<ws>/<project>/` | user | user (`git clone`; once, `migrate-layout --checkout`) | user, `nbs pr`, the meeting job | the user's checkout | the user; the factory never clones it | the factory never edits the user's code (LAY non-goal) | `checkoutPath` |
+| `<ws>/<project>/` | user | user (`git clone`; once, `migrate-layout --checkout`) | user, `nbs pr`, the review job | the user's checkout | the user; the factory never clones it | the factory never edits the user's code (LAY non-goal) | `checkoutPath` |
 | `<ws>/worktrees/` | user 755 | user | user | the user's local worktrees | add-project | next to the checkout, never inside | `workspacePaths` |
 | `nbs-instance/` | user 755; nothing in or above it owned or writable by `factory` | user | root, user | the running factory: `sources/`, `data/` (INST, not built yet), `state/` | install-host; on a new root, the move's "record the old root" step first | running apart from developing (ADR-0010); INST-R5 | `instanceFolder` |
-| `nbs-instance/state/` (`ui-runs/`, `provision-vm/`, `prune/last.json`, `meetings/<project>/`, `moved-from.json`) | user 700, files 600 | `nbs ui`, provision-vm, prune, the meeting job; `migrate-layout` (the record of the move) | user, prune | the user's run logs and state (LAY-R6); the old root and each finished move (LAY-D8, D9) | the first writer, as the user; a missing `nbs-instance/` is refused ("run install-host first") | outside `data/` (a Git repo) | `userStatePaths`, `movedFromRecord`, lib/user-state.mjs |
+| `nbs-instance/state/` (`ui-runs/`, `provision-vm/`, `prune/last.json`, `reviews/<project>/`, `moved-from.json`) | user 700, files 600 | `nbs ui`, provision-vm, prune, the review job; `migrate-layout` (the record of the move) | user, prune | the user's run logs and state (LAY-R6); the old root and each finished move (LAY-D8, D9) | the first writer, as the user; a missing `nbs-instance/` is refused ("run install-host first") | outside `data/` (a Git repo) | `userStatePaths`, `movedFromRecord`, lib/user-state.mjs |
 | `exchange/` | factory:factory 2750 | `factory` | user (group `factory`), hourly pass | everything passing between the VMs and the user | install-host | the hourly service may write here and nowhere else (LAY-R5) | `splitFolders`, lib/hourly-units.mjs (`ReadWritePaths`) |
 | `exchange/state/` (`hourly.lock`, `index/to-review.md`) | factory:factory 2750 | hourly pass | user, UI, `nbs` | the factory's own state | install-host | belongs to no project; away from `factory`'s `authorized_keys` (ADR-0014's reason) | `factoryPaths` |
 | `<ex>/` | factory:factory 2750 | `factory` | user (group `factory`) | one project's exchange | add-project (`factory` makes it) | LAY-Q2 | `workspacePaths` |
@@ -88,7 +88,7 @@ Not on the host today: `/usr/local` (nothing written), a host sudoers rule. The 
 | `/etc/systemd/system/nbs-vm-firewall.service` | root 644 | vm-firewall | loads `/etc/nbs/vm-firewall.nft` at boot | same | lib/firewall-content.mjs:8-9 |
 | `/etc/ssh/sshd_config.d/10-nbs.conf`, `/etc/systemd/system/ssh.socket.d/10-nbs.conf` | root 644 | install-host | sshd only on libvirt's bridge, only `factory` | sshd and systemd read only there | lib/vm-access-plan.ts:94-97, 164-167 |
 | `/etc/shells` (one line), `/etc/passwd`, `/etc/group` | system | install-host | `git-shell` as a valid shell; account `factory`; the user in group `factory` | system databases | lib/install-host-plan.mjs:85-97, 133 |
-| user timers for `prune` and the meeting job; linger for the user | user | `nbs factory init\|update` | scheduled prune (PRN-R12), meeting job (PRM-D7) | systemd user units | *(spec only: PRN-S7, PRM-S5; file location not stated)* |
+| user timers for `prune` and the review job (`nbs-prune`, `nbs-review`); linger for the user | user | `nbs factory init\|update` | scheduled prune (PRN-R12), review job (PRM-D7, PRV-R9) | systemd user units | *(spec only: PRN-S7, PRM-S5; file location not stated)* |
 
 ## 8. Host: the user's own folders
 
@@ -97,9 +97,9 @@ Not on the host today: `/usr/local` (nothing written), a host sudoers rule. The 
 | the engine checkout (`config/hosts/<host>.json`) | user | user; once, `migrate-layout` (removes `libvirt.pool`, LAY-D12) | every script, install-host (copies the engine) | the host file until INST-S1 | lib/config.mjs |
 | `~/.ssh/id_ed25519.pub` | user | user | create-vm, provision-vm | the key put on `agent` in the VM | create-vm.mjs:24 |
 | `~/.ssh/config.d/nbs-<project>`; one line `Include config.d/nbs-*` at the top of `~/.ssh/config` | user | create-vm (the entry file whole; of `~/.ssh/config`, that line only) | ssh | `Host nbs-<project>`, `UserKnownHostsFile` = the pool's `.known_hosts` (rewritten by create-vm after the VM files' move) | lib/ssh-entry-plan.ts (VM-R16) |
-| old layout only: `$XDG_STATE_HOME/nbs/` (default `~/.local/state/nbs`): `ui-runs/`, `provision-vm/`, `prune/last.json`, `meetings/` | 700, files 600 | `nbs ui`, provision-vm, prune, the meeting job | user | the user's run logs; in the split layout they are in `nbs-instance/state/` (section 1) | `userStatePaths` |
+| old layout only: `$XDG_STATE_HOME/nbs/` (default `~/.local/state/nbs`): `ui-runs/`, `provision-vm/`, `prune/last.json`, `meetings/` | 700, files 600 | `nbs ui`, provision-vm, prune, the review job | user | the user's run logs; in the split layout they are in `nbs-instance/state/` (section 1) | `userStatePaths` |
 | the user's checkouts, before the move | user | user | user | anywhere the user chose; `migrate-layout --checkout <project>=<path>` moves each into `<ws>/<project>/` once | lib/checkout-move.ts |
-| `~/.agent-workflow/`, `~/.config/` | — | not written by `ops/` | — | `prune` refuses to touch `~/.agent-workflow` | lib/prune-plan.mjs:77 |
+| `~/.agent-workflow/`, `~/.config/` | — | not written by `ops/` | — | `prune` refuses to touch `~/.agent-workflow` | lib/prune-plan.ts:98 |
 
 ## 9. In a project VM
 
@@ -145,7 +145,7 @@ System files, root-owned, mostly from the base image:
 | `<paths.root>/hourly.lock`, `<paths.root>/index/to-review.md` | `<root>/exchange/state/hourly.lock`, `…/index/to-review.md` |
 | the pool `libvirt.pool`: base images, VM disks, seeds, push keys, known_hosts | the pool `nbs` in `<root>/vms/` (`libvirt.pool` removed from the host file by the move) |
 | the user's checkouts, anywhere | `<root>/projects/<project>-ws/<project>/` |
-| `~/.local/state/nbs/` (`ui-runs/`, `provision-vm/`, `prune/`, `meetings/`) | `<root>/nbs-instance/state/` |
+| `~/.local/state/nbs/` (`ui-runs/`, `provision-vm/`, `prune/`, `meetings/`) | `<root>/nbs-instance/state/` (`meetings/` becomes `reviews/`, PRV-R9) |
 | forced command `git-gate <project> <paths.root>` | `git-gate <project> <mailbox>` (WS-R7) |
 | hourly unit `ReadWritePaths=<paths.root>` | `ReadWritePaths=<root>/exchange` |
 | unchanged: `/var/lib/factory/{.ssh,git-shell-commands,vm-keys}`, `/etc/nbs/*`, `/opt/nbs/*`, the other units, the VM side | |

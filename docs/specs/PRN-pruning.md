@@ -107,7 +107,7 @@ Bases: S1 on `feat/prune-base-images` (IMG-S6); S2 and S6 need the interface (`f
 | PRN-R4 | test host (the chain) | |
 | PRN-R5 | unit; integration (scratch state folder with a running marker) | |
 | PRN-R7, R8 | unit (report content); integration (written whole) | |
-| PRN-R8 | unit (folders, statfs, pool arguments, record); integration (written whole, failures, workspaces); test host (the service's pass, in its sandbox, records the copy's disks) | `ops/lib/disks-plan.test.mjs`, `ops/lib/hourly.integration.mjs`, `ops/lib/host-copy.testhost.mjs` |
+| PRN-R8 | unit (folders, statfs, pool arguments, record); integration (written whole, failures, workspaces); test host (the service's pass, in its sandbox, records the copy's disks) | `ops/lib/disks-plan.test.ts`, `ops/lib/hourly.integration.mjs`, `ops/lib/host-copy.testhost.mjs` |
 | PRN-R9 | unit (page content from given files); integration (prune's dry run from the page) | `ops/lib/ui-disks.test.mjs`, `ops/lib/ui-actions.integration.mjs` |
 | PRN-R11 | unit (plan and refusals from observed facts, the run stopping at the first failure); integration (the VM script run in bash on a scratch home; the mailbox check through the bundle and staging); test host (the old layout's refusal, PRN-D17) | `ops/lib/project-remove-plan.test.mjs`, `ops/lib/project-remove.integration.mjs`, `ops/lib/host-copy.testhost.mjs` |
 | PRN-R12 | unit (units and plan); test host (timer active, linger set once) | `ops/lib/prune-timer-plan.test.mjs`, `ops/lib/install-host-plan.test.mjs`, `ops/lib/nbs-plan.test.mjs`, `ops/lib/nbs-steps.test.mjs`, `ops/lib/host-copy.testhost.mjs` |

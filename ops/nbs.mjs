@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { ENGINE_LINK, FACTORY, NODE_BIN, oldLayoutNote, userStatePaths, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
 import { userStateRefusal } from "./lib/user-state.mjs";
+import { reviewsRename } from "./lib/user-state-move.ts";
 import { lockPool } from "./lib/image-pool.mjs";
 import { planProjectRemove, recheckResult, runRemoveActions } from "./lib/project-remove-plan.mjs";
 import { applyRemoveAction, observeRemove } from "./lib/project-remove.mjs";
@@ -46,9 +47,9 @@ import { WRAPPERS } from "./lib/bundle-wrappers.mjs";
 import { runPr } from "./lib/pr-io.mjs";
 import { printable } from "./lib/pr-plan.mjs";
 import { runBatch } from "./lib/pr-batch-io.mjs";
-import { prepareMeeting, pushMeeting } from "./lib/meeting-io.mjs";
-import { PREPARE_BUSY, PREPARE_LOCK, afterPass, copyPlan, dryRunCopyLine, prepareExitCode, preparingMessage, summaryLine } from "./lib/prepare-review.ts";
-import { meetingProjects } from "./lib/meeting-plan.mjs";
+import { prepareReview, pushReview } from "./lib/review-io.mjs";
+import { PREPARE_BUSY, PREPARE_LOCK, afterPass, oldReportsRefusal, copyPlan, dryRunCopyLine, prepareExitCode, preparingMessage, summaryLine } from "./lib/prepare-review.ts";
+import { reviewProjects } from "./lib/review-report-plan.mjs";
 import { approved, terminalRefusal } from "./lib/pr-batch-plan.mjs";
 import { listBranches } from "./lib/pr-merged-io.mjs";
 import { runSync } from "./lib/pr-sync-io.mjs";
@@ -406,7 +407,7 @@ const main = async () => {
       return 1;
     }
     warnIfAsked(loaded.config, commandLine);
-    return meetingWork(loaded.config, found.project.name, commandLine.action, dryRun, { onlyNew: commandLine.onlyNew, noCopy: commandLine.noCopy, hostName });
+    return reviewWork(loaded.config, found.project.name, commandLine.action, dryRun, { onlyNew: commandLine.onlyNew, noCopy: commandLine.noCopy, hostName });
   }
   if (["start", "stop", "director"].includes(commandLine.command)) {
     const found = declaredProject(loaded.config, commandLine.target);
@@ -531,15 +532,25 @@ const removeWork = (config, project, { dryRun, hostName }) => {
 };
 
 // PRM-R6, R7: the review by hand (REV-S5: once nbs meeting); its reports in the user's state folder (LAY-R6: the instance
-// folder's state/ with the split layout, else as before, PRM-Q5).
-const meetingReportsDir = (config) => userStatePaths(config, process.env, homedir()).meetings;
+// folder's state/ with the split layout, else as before, PRM-Q5; reviews/ since PRV-S4, PRV-R9).
+const reviewReportsDir = (config) => userStatePaths(config, process.env, homedir()).reviews;
+// PRV-D9: the review reports still under their old name, or null.
+const oldReportsReason = (config) => {
+  const rename = reviewsRename(config, process.env, homedir());
+  return oldReportsRefusal(rename, Boolean(rename && existsSync(rename.from)));
+};
 // LAY-R6: a real run writes its report there; the instance folder is install-host's (LAY-R4), never made here.
-const meetingStateRefusal = (config, dryRun) => {
-  const refusal = dryRun ? null : userStateRefusal(config);
+// PRV-D9: nor beside the reports' old folder. A dry run is never refused: it says why after its heading (oldReportsLine).
+const reviewStateRefusal = (config, dryRun) => {
+  const refusal = dryRun ? null : (oldReportsReason(config) ?? userStateRefusal(config));
   if (refusal) console.error(`Cannot continue: ${refusal}`);
   return refusal;
 };
-const meetingNow = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
+const oldReportsLine = (config, dryRun) => {
+  const why = dryRun ? oldReportsReason(config) : null;
+  if (why) say(`${why}: the real run would be refused`);
+};
+const reviewNow = () => new Date().toISOString().replace(/\.\d+Z$/, "Z");
 
 /**
  * PRV-R5, PRV-D6: one prepare at a time: a real run takes the lock beside the reports, or is refused at once (exit 75);
@@ -612,7 +623,7 @@ const prepareWork = (config, projects, { dryRun, now, reportsDir, onlyNew, noCop
     const results = projects.map((project) => {
       let result;
       try {
-        result = prepareMeeting(config, project, { dryRun, now, reportsDir, say, onlyNew });
+        result = prepareReview(config, project, { dryRun, now, reportsDir, say, onlyNew });
       } catch (error) {
         // PRM-D19: a project that throws is one failure, its whole message on one line.
         result = { ok: false, error: String(error.message).replace(/\s*\n\s*/g, " ") };
@@ -626,18 +637,19 @@ const prepareWork = (config, projects, { dryRun, now, reportsDir, onlyNew, noCop
   });
 };
 
-const meetingWork = (config, project, action, dryRun, { onlyNew = false, noCopy = false, hostName } = {}) => {
-  if (meetingStateRefusal(config, dryRun)) return 1;
-  const reportsDir = meetingReportsDir(config);
-  const now = meetingNow();
+const reviewWork = (config, project, action, dryRun, { onlyNew = false, noCopy = false, hostName } = {}) => {
+  if (reviewStateRefusal(config, dryRun)) return 1;
+  const reportsDir = reviewReportsDir(config);
+  const now = reviewNow();
   say(`nbs review ${action} ${project}${onlyNew ? " --new" : ""}${noCopy ? " --no-copy" : ""}${dryRun ? " (dry run: nothing is changed)" : ""}`);
+  oldReportsLine(config, dryRun);
   if (action === "prepare") return prepareWork(config, [project], { dryRun, now, reportsDir, onlyNew, noCopy, hostName, named: true });
   const factoryUid = readAccounts().uid(FACTORY);
   if (factoryUid === undefined && !dryRun) {
     console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
     return 1;
   }
-  const result = pushMeeting(config, project, { dryRun, bundle: bundleAsFactory(project), factoryUid, gh: "gh", now, reportsDir, say });
+  const result = pushReview(config, project, { dryRun, bundle: bundleAsFactory(project), factoryUid, gh: "gh", now, reportsDir, say });
   if (!result.ok) console.error(`Cannot continue: ${result.error}${result.report ? ` (report: ${result.report})` : ""}`);
   return result.ok ? 0 : 1;
 };
@@ -645,9 +657,10 @@ const meetingWork = (config, project, action, dryRun, { onlyNew = false, noCopy 
 // PRV-R3 (PRV-S2): nbs review prepare without a project, every declared one; PRM-D19: the timer's --new run the same way
 // (it starts no pass, PRV-D4, and takes the lock, PRV-R5). The exit code says whether any report failed.
 const prepareAllWork = (config, dryRun, { onlyNew = false, noCopy = false, hostName }) => {
-  if (meetingStateRefusal(config, dryRun)) return 1;
+  if (reviewStateRefusal(config, dryRun)) return 1;
   say(`nbs review prepare${onlyNew ? " --new" : ""}${noCopy ? " --no-copy" : ""}${dryRun ? " (dry run: nothing is changed)" : ""}`);
-  return prepareWork(config, meetingProjects(config, undefined), { dryRun, now: meetingNow(), reportsDir: meetingReportsDir(config), onlyNew, noCopy, hostName, named: false });
+  oldReportsLine(config, dryRun);
+  return prepareWork(config, reviewProjects(config, undefined), { dryRun, now: reviewNow(), reportsDir: reviewReportsDir(config), onlyNew, noCopy, hostName, named: false });
 };
 
 /**

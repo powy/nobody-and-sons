@@ -3,7 +3,7 @@
 import { STATUS_DISK_SERIAL, SUCCESS_MARKER, buildMetaData, buildUserData, guestBuildScript } from "./base-image-content.mjs";
 import { baseImageFiles, baseImageName, buildVmName, nodePlatform, ubuntuArch, ubuntuImageFile, ubuntuImageUrl } from "./layout.mjs";
 import { emptyPlan, gib } from "./plan.mjs";
-import { planPrune } from "./prune-images-plan.mjs";
+import { planPrune } from "./prune-images-plan.ts";
 
 export const REQUIRED_TOOLS = ["virsh", "virt-install", "qemu-img", "xorriso"];
 
