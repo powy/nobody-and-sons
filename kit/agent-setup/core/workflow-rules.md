@@ -88,6 +88,9 @@ Short, no detail: a few lines on **why**, then the **references, all mandatory w
 
 No paraphrase of the diff, no list of files. Template: `pr-template.md` in the slice skill folder (or the project's `.github/pull_request_template.md`).
 
+### Plain text, no Markdown
+Commit messages and PR descriptions are read in `git log`, where Markdown shows as raw symbols. Write them as plain text: no headings, bold or italics, tables, `[text](url)` links or code fences. Allowed: backticks around identifiers (files, commands, functions, keys), and lists with `- ` at the start of each line. Write URLs as they are.
+
 ### Branch commits
 - One clear line in English saying what the commit does. No mandatory references and no required format: branch commits disappear with the squash.
 - A **detail file** only when there is something to explain (a non-obvious choice, a tricky fix, a debugging result), in the personal archive: `~/.agent-workflow/logs/<repo>/commits/<task ID>/<NN>-<summary>.md`, where `NN` is the commit's position in the branch (01, 02…). Not committed. Anything in it that matters for the future goes into the report or the spec.

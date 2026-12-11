@@ -1,6 +1,6 @@
 # ADR-0002: Factory scripts use Node built-in modules only; configuration is JSON
 
-- **Status:** accepted; the location of the host file (`config/hosts/<host>.json`) is superseded by [ADR-0006](0006-instance-repo.md); amended by [ADR-0018](0018-typescript-dev-only-typecheck.md) (TypeScript as a dev-only typecheck, proposed)
+- **Status:** accepted; the location of the host file (`config/hosts/<host>.json`) is superseded by [ADR-0006](0006-instance-repo.md); amended by [ADR-0018](0018-typescript-dev-only-typecheck.md) (TypeScript as a dev-only typecheck, proposed) and by [ADR-0024](0024-interface-may-use-npm-packages.md) (npm packages for the review interface, proposed)
 - **Date:** 2026-12-01
 - **Related:** ADR-0001, `docs/design.md` ("This repo")
 

@@ -25,7 +25,7 @@ Every commit of a branch stays in `main`'s history ([ADR-0017](docs/adr/0017-mer
 
 - **One coherent change per commit.** Don't mix unrelated changes; don't split one change into meaningless steps.
 - **Title:** the same format as PR titles (below): `<type>(<scope>): <what this commit does, imperative>`; `style` is also accepted for a commit. Aim for 72 characters at most. The format is checked by CI.
-- **Body**, after a blank line, when the title alone doesn't say it: what changed and why; an important implementation choice; a behaviour change or side effect; a limitation or follow-up. Wrap at 72 characters.
+- **Body**, after a blank line, when the title alone doesn't say it: what changed and why; an important implementation choice; a behaviour change or side effect; a limitation or follow-up. Wrap at 72 characters. Plain text, no Markdown (see "Plain text, no Markdown" below).
 - **References**, when they exist: requirement and decision IDs (`DIR-R2`, `DIR-D3`), ADRs and docs by their repository path, issues by number. Never invent one.
 - **No empty titles:** `fix`, `wip`, `updates`, `changes`, `feedback`, `fix tests`, `address review` are refused. A commit that fixes a test or answers a review says what was wrong and what changed.
 
@@ -58,6 +58,9 @@ docs(adr): record the config format
 
 ### Description
 It becomes the body of the merge commit, so it must stand on its own: a few lines on **why** and what the PR brings, important decisions and behaviour changes, then the references that exist (ticket, requirement IDs, decisions, ADRs, report), the PR it depends on, how it was validated, known limits. No paraphrase of the diff, no list of files, no agent logs or chat. Write it impersonally, as a record read by anyone: "the notes", "what was decided", "as decided on <date>"; never "you", "your decision", "the user" or "I want". Only what stays true in the history: nothing temporary or conversational (merge order, review time, "still waiting for #N", "tests not run yet", replies to the reviewer). Those go in the review notes or a PR comment. Use the template (`.github/pull_request_template.md`): replace every `<…>` and delete the lines that don't apply.
+
+### Plain text, no Markdown
+Commit messages and PR descriptions end up in `git log`, where Markdown shows as raw symbols. Write both as plain text: no headings, bold or italics, tables, `[text](url)` links or code fences. Allowed: backticks around identifiers (files, commands, functions, keys), and lists with `- ` at the start of each line. Write URLs as they are.
 
 ### Stacked PRs
 A PR built on another targets that PR's branch. Merge the parent first: GitHub retargets the child to `main` when the parent's branch is deleted, and the child then shows only its own commits. No rebase is needed.
