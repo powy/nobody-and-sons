@@ -37,7 +37,7 @@ The places Linux imposes (sections 4 to 7) and the VM side (section 9) are the s
 
 ## 3. Host: the libvirt pool
 
-Split layout: the pool `nbs` in `<root>/vms/`, or the pool `libvirt.pool` names (WS-D13: an existing pool, nothing made). Old layout: the pool `libvirt.pool` (`default` in the defaults); when install-host or `ops/libvirt-pool.mjs` defines a missing pool, its folder is `/var/lib/libvirt/images/nbs-<pool>`, root:libvirt 2775 (HOST-D8, lib/libvirt-pool-plan.mjs). The files are the same in every case; only their folder changes.
+Split layout: the pool `nbs` in `<root>/vms/`, or the pool `libvirt.pool` names (WS-D13: an existing pool, nothing made). Old layout: the pool `libvirt.pool` (`default` in the defaults); when install-host or `ops/libvirt-pool.mjs` defines a missing pool, its folder is `/var/lib/libvirt/images/nbs-<pool>`, root:libvirt 2775 (HOST-D8, lib/libvirt-pool-plan.ts). The files are the same in every case; only their folder changes.
 
 | File in the pool folder | Mode | Written by | Read by | Holds | Ref |
 |---|---|---|---|---|---|
@@ -68,7 +68,7 @@ libvirt also keeps objects of its own, defined through `virsh` but stored by lib
 | `instance.json` | root 644 | install-host `--instance` | add-project (WS checks) | `{"path": …}` of the instance checkout | install-host | root-owned, so `factory` can't redirect it (INST-Q1) | layout.mjs:105, lib/workspace-check.mjs:51-61; *writing it: not built yet (INST-R4)* |
 | `tokens/` (`<project>-project`, `<project>-backup`) | root:factory 750; files factory 600 | the user, by hand (`sudo install`) | add-project (fetch of `main`) | GitHub tokens (ADR-0003) | install-host | readable by `factory` only | layout.mjs:10, 36-37, lib/add-project-plan.mjs:121-128. *To be removed by ADR-0015 (proposed)* |
 | `vm-keys/<project>.pub`, `<project>.next.pub` | root:root 755 / 644 | vm-log-key | provision-vm (as the user) | public halves of the log keys | install-host, vm-log-key | the user can't read `factory`'s home (HRLY-D5) | layout.mjs:68, lib/vm-log-key-plan.mjs:21-22, 58-59 |
-| `vm-firewall.nft` | root 600 | vm-firewall | `nft -f` (the unit) | the VMs' firewall rules (tables `inet nbs_vm`, `bridge nbs_vm`) | vm-firewall | root only | lib/firewall-content.mjs:5, 12-15, lib/firewall-plan.ts:57 |
+| `vm-firewall.nft` | root 600 | vm-firewall | `nft -f` (the unit) | the VMs' firewall rules (tables `inet nbs_vm`, `bridge nbs_vm`) | vm-firewall | root only | lib/firewall-content.mjs:5, 12-15, lib/firewall-plan.ts:90 |
 
 ## 6. Host: installed programs (`/opt/nbs`)
 
@@ -96,7 +96,7 @@ Not on the host today: `/usr/local` (nothing written), a host sudoers rule. The 
 |---|---|---|---|---|---|
 | the engine checkout (`config/hosts/<host>.json`) | user | user; once, `migrate-layout` (removes `libvirt.pool`, LAY-D12) | every script, install-host (copies the engine) | the host file until INST-S1 | lib/config.mjs |
 | `~/.ssh/id_ed25519.pub` | user | user | create-vm, provision-vm | the key put on `agent` in the VM | create-vm.mjs:24 |
-| `~/.ssh/config.d/nbs-<project>`; one line `Include config.d/nbs-*` at the top of `~/.ssh/config` | user | create-vm (the entry file whole; of `~/.ssh/config`, that line only) | ssh | `Host nbs-<project>`, `UserKnownHostsFile` = the pool's `.known_hosts` (rewritten by create-vm after the VM files' move) | lib/ssh-entry-plan.mjs (VM-R16) |
+| `~/.ssh/config.d/nbs-<project>`; one line `Include config.d/nbs-*` at the top of `~/.ssh/config` | user | create-vm (the entry file whole; of `~/.ssh/config`, that line only) | ssh | `Host nbs-<project>`, `UserKnownHostsFile` = the pool's `.known_hosts` (rewritten by create-vm after the VM files' move) | lib/ssh-entry-plan.ts (VM-R16) |
 | old layout only: `$XDG_STATE_HOME/nbs/` (default `~/.local/state/nbs`): `ui-runs/`, `provision-vm/`, `prune/last.json`, `meetings/` | 700, files 600 | `nbs ui`, provision-vm, prune, the meeting job | user | the user's run logs; in the split layout they are in `nbs-instance/state/` (section 1) | `userStatePaths` |
 | the user's checkouts, before the move | user | user | user | anywhere the user chose; `migrate-layout --checkout <project>=<path>` moves each into `<ws>/<project>/` once | lib/checkout-move.ts |
 | `~/.agent-workflow/`, `~/.config/` | — | not written by `ops/` | — | `prune` refuses to touch `~/.agent-workflow` | lib/prune-plan.mjs:77 |

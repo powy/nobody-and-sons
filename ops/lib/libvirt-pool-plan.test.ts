@@ -1,11 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { describeAction } from "./plan.mjs";
-import type { Plan } from "./libvirt-pool-plan.ts";
 import { parsePoolArgs, parsePoolInfo, planLibvirtPool, poolFolder, poolInfoError, poolScriptRefusal } from "./libvirt-pool-plan.ts";
 
 const missing = { virsh: true, libvirtGroup: true, pool: { exists: false }, folder: { exists: false } };
-const types = (plan: Plan) => plan.actions.map((action) => action.type);
+const types = (plan: { actions: Array<Record<string, unknown>> }) => plan.actions.map((action) => action.type);
 const pool = (fields: Record<string, unknown>) => ({ exists: true, state: "running", persistent: true, autostart: true, target: "/var/lib/libvirt/images/nbs-scald", ...fields });
 
 test("HOST-R14: a missing pool gets its own folder in libvirt's images folder, writable by group libvirt", () => {

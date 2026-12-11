@@ -2,12 +2,12 @@
 // from what was observed in the user's ~/.ssh. One file per VM in ~/.ssh/config.d/, pulled in by one Include line
 // at the top of ~/.ssh/config. The factory owns the entry files whole; of the user's own file it adds that line only.
 
-type Seen = { kind: string; text?: string; mode?: number; backedUp?: boolean };
+type Observed = { kind: string; text?: string; mode?: number; backedUp?: boolean };
 /**
  * entryText: null when the VM has no address (shut off, no lease); kinds: missing, file, dir, link, other, hardlinked,
  * unreadable, not-utf8; backedUp: a config.bak-* holds the same bytes.
  */
-type EntryInputs = { project: string; entryText: string | null; stamp: string; observed: { error?: string; sshDir: Seen; config: Seen; configDir: Seen; entry: Seen } };
+type EntryInputs = { project: string; entryText: string | null; stamp: string; observed: { error?: string; sshDir: Observed; config: Observed; configDir: Observed; entry: Observed } };
 type EntryAction = { type: string; description: string; [key: string]: unknown };
 
 /** The line ~/.ssh/config needs, before any Host or Match block (VM-Q9: only the factory's files, never another tool's). */
@@ -84,6 +84,7 @@ export const planSshEntry = ({ project, entryText, stamp, observed }: EntryInput
   const notes: string[] = [];
   const actions: EntryAction[] = [];
   if (configDir.kind === "missing") actions.push({ type: "sshMakeDir", name: "config.d", mode: 0o700, description: "create ~/.ssh/config.d (700)" });
+  // A folder is observed with its mode.
   else if (((configDir.mode as number) & 0o077) !== 0) notes.push(`~/.ssh/config.d is ${(configDir.mode as number).toString(8)}: left as it is (your folder); 700 is usual.`);
   if (entry.kind !== "file" || entry.text !== entryText)
     actions.push({ type: "sshWriteEntry", name: host, temporary: `.${host}.tmp`, text: entryText, description: `${entry.kind === "file" ? "rewrite" : "write"} ~/.ssh/config.d/${host} (600): Host ${host}` });

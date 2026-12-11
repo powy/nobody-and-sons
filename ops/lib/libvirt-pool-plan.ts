@@ -6,9 +6,9 @@ import { usesWorkspaces } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
 
 type Action = Record<string, unknown>;
-export type Plan = { stops: string[]; actions: Action[]; notes: string[] };
+type Plan = { stops: string[]; actions: Action[]; notes: string[] };
 type PoolArgs = { ok: true; host: string | undefined; pool: string | undefined; dryRun: boolean; help: boolean } | { ok: false; error: string };
-/** A pool as observed: {exists: false}, its state when it exists, or {error}. */
+/** A pool as observed: {exists: false}, its state when it exists (targetError: its folder unread), or {error}. */
 type Pool = { exists?: boolean; state?: string | null; persistent?: boolean; autostart?: boolean; target?: string | null; targetError?: string; error?: string };
 /** The pool's folder as observed, or {error}. */
 type Folder = { exists?: boolean; isDir?: boolean; isSymlink?: boolean; owner?: string; group?: string; mode?: number; error?: string };
@@ -64,11 +64,11 @@ const folderStops = (path: string, folder: Folder): string[] => {
   if (!folder.exists) return [];
   if (folder.isSymlink || !folder.isDir) return [`${path} exists and is not a folder (a link?): remove it, or define the pool by hand`];
   if (folder.owner !== FOLDER.owner || folder.group !== FOLDER.group || folder.mode !== FOLDER.mode)
-    return [`${path} exists as ${folder.owner}:${folder.group} ${octal(folder.mode as number)}, not ${FOLDER.owner}:${FOLDER.group} ${octal(FOLDER.mode)}: fix it or remove it, then run again`];
+    return [`${path} exists as ${folder.owner}:${folder.group} ${octal(folder.mode as number /* an existing folder is observed with its mode */)}, not ${FOLDER.owner}:${FOLDER.group} ${octal(FOLDER.mode)}: fix it or remove it, then run again`];
   return [];
 };
 
-/** HOST-R14: the plan for one pool (an existing pool's targetError: its folder unread). */
+/** HOST-R14: the plan for one pool. */
 export const planLibvirtPool = (name: string, facts: PoolFacts, path = poolFolder(name)): Plan => {
   if (!POOL_NAME.test(name)) return { ...emptyPlan(), stops: [`libvirt pool name ${JSON.stringify(name)}: a pool name is letters, digits and dashes`] };
   if (!facts.virsh) return { ...emptyPlan(), notes: [`libvirt pool ${name}: libvirt is not installed yet: run install-host again once it is, to define the pool`] };
@@ -77,7 +77,8 @@ export const planLibvirtPool = (name: string, facts: PoolFacts, path = poolFolde
     return facts.root === false && facts.dryRun ? { ...emptyPlan(), notes: [`${why} (run with sudo to see it)`] } : { ...emptyPlan(), stops: [why] };
   }
   // virsh there: the pool was observed (null only without libvirt).
-  if (facts.pool!.exists) return planExistingPool(name, facts.pool!, path);
+  const pool = facts.pool!;
+  if (pool.exists) return planExistingPool(name, pool, path);
   if (!facts.libvirtGroup) return { ...emptyPlan(), stops: [`group libvirt doesn't exist: is libvirt installed? (the pool's folder is root:libvirt ${octal(FOLDER.mode)}, HOST-D8)`] };
   const stops = folderStops(path, facts.folder);
   if (stops.length) return { ...emptyPlan(), stops };
@@ -95,7 +96,7 @@ export const planLibvirtPool = (name: string, facts: PoolFacts, path = poolFolde
 // HOST-R14: an existing pool is never redefined: started, set to start at boot; one in another state, or transient,
 // stops (pool-start or pool-autostart would fail on every run); one at another folder is named (HOST-D8).
 const planExistingPool = (name: string, pool: Pool, path: string): Plan => {
-  if (!["running", "inactive"].includes(pool.state as string)) return { ...emptyPlan(), stops: [`libvirt pool ${name} is ${pool.state ?? "in an unknown state"}: see \`virsh pool-info ${name}\`, then run again`] };
+  if (!["running", "inactive"].includes(pool.state ?? "")) return { ...emptyPlan(), stops: [`libvirt pool ${name} is ${pool.state ?? "in an unknown state"}: see \`virsh pool-info ${name}\`, then run again`] };
   if (!pool.persistent) return { ...emptyPlan(), stops: [`libvirt pool ${name} is transient (gone at the next restart): define it persistently by hand, or remove it so this step defines it`] };
   const elsewhere = pool.targetError
     ? [`libvirt pool ${name}: its folder can't be read (${pool.targetError}): check \`virsh pool-dumpxml ${name}\`; you must be able to write there`]

@@ -9,21 +9,25 @@ import { combinePlans, emptyPlan, planPath, planRootTextFile } from "./plan.mjs"
 
 type Action = Record<string, unknown>;
 type Plan = { stops: string[]; actions: Action[]; notes: string[] };
-/** A path as observed (planPath's shape), with a file's content. */
-type Observed = { exists: boolean; unreadable?: boolean; kind?: string; owner?: string; group?: string; mode?: number; content?: string };
+/**
+ * A path as observed (planPath's shape), with a file's content (null or undefined unread). An unreadable path comes as
+ * {unreadable: true} without exists, which planPath reads first; exists stays required here as planPath's own type
+ * (plan.mjs) says, until plan.mjs is converted.
+ */
+type Observed = { exists: boolean; unreadable?: boolean; kind?: string; owner?: string; group?: string; mode?: number; content?: string | null };
 type Desired = { path: string; kind: "dir" | "file"; owner: string; group: string; mode: number; content?: string };
 type Config = { root: string; layout?: string; libvirtPool?: string; projects: Array<{ name: string }> };
 /**
  * The host's SSH facts. hostAddress is null until libvirt's network exists (hostAddressError: why it couldn't be
- * read); paths: each folder of the files, as observed; the texts: null when missing.
+ * read); paths: each folder of the files, as observed; the texts: null when missing, undefined when unreadable.
  */
 type SshFacts = {
   hostAddress: string | null;
-  hostAddressError?: string;
+  hostAddressError?: string | null;
   debianFamily?: boolean;
-  packageManager?: string;
+  packageManager?: string | null;
   sshdInstalled: boolean;
-  socketEnabled?: boolean;
+  socketEnabled?: boolean | null;
   sshService?: string;
   sshInUse?: boolean | "unknown";
   sshShared?: boolean;
@@ -31,7 +35,7 @@ type SshFacts = {
   vmSubnet?: string | null;
   serviceMasked?: boolean;
   serviceRunning?: boolean;
-  sshdConfigText: string | null;
+  sshdConfigText: string | null | undefined;
   socketDropInText?: string | null;
   serviceDropInText?: string | null;
   paths: Record<string, Observed | undefined>;
@@ -41,7 +45,7 @@ type AuthorizeFacts = {
   projectName: string;
   poolError: string | null;
   pushKeyText: string | null | undefined;
-  pushKeyFile: string;
+  pushKeyFile: string | null;
   authorizedKeys: string | null | undefined;
   gateInstalled: boolean;
   sshDir?: { exists?: boolean; kind?: string; unreadable?: boolean };
@@ -223,11 +227,14 @@ const applySshdService = (listenAddress: string, user: string = FACTORY) => [
 ];
 // LNX-S5 Fedora run: a folder the distribution keeps stricter (Fedora's sshd_config.d is 700) is never loosened:
 // root's, and writable by nobody else, it is kept as it is.
+// An existing folder is observed with its mode.
 const keptRootDir = (observed: Observed) => observed.exists && observed.kind === "dir" && observed.owner === "root" && ((observed.mode as number) & 0o022) === 0;
 const planKeptRootDir = (path: string, observed: Observed): Plan => (keptRootDir(observed) ? emptyPlan() : planPath(ROOT_DIR(path), observed));
 
-// Called by planSshServer once the host's address is known; shared, the subnet is checked first (LNX-D15).
 const planSshdService = (facts: SshFacts): Plan => {
+  // Called by planSshServer once the host's address is known; shared, the subnet is checked below first (LNX-D15).
+  const hostAddress = facts.hostAddress as string;
+  const subnet = facts.vmSubnet as string;
   if (facts.sshService === "sshd.socket") return { ...emptyPlan(), stops: ["sshd runs by sshd.socket here: the factory sets up sshd.service only (LNX-R5); set the VMs' SSH server up by hand"] };
   if (facts.serviceMasked) return { ...emptyPlan(), stops: ["sshd.service is masked: unmask it (sudo systemctl unmask sshd.service) or set the VMs' SSH server up by hand, then run again"] };
   const shared = facts.sshShared === true;
@@ -241,13 +248,13 @@ const planSshdService = (facts: SshFacts): Plan => {
       : { ...emptyPlan(), stops: ["sshd is missing: install openssh-server and run again (VM-R6)"] };
   const changes = combinePlans(
     ...SSHD_SERVICE_DIRS.map((path) => planKeptRootDir(path, facts.paths[path] ?? { exists: false })),
-    planRootTextFile(SSHD_CONFIG_PATH, shared ? sharedSshdConfig(facts.hostAddress as string, { onAll: facts.sshSharedOnAll === true, subnet: facts.vmSubnet as string }) : sshdConfig(facts.hostAddress as string), facts.sshdConfigText),
+    planRootTextFile(SSHD_CONFIG_PATH, shared ? sharedSshdConfig(hostAddress, { onAll: facts.sshSharedOnAll === true, subnet }) : sshdConfig(hostAddress), facts.sshdConfigText),
     planRootTextFile(SSHD_SERVICE_DROPIN_PATH, SSHD_SERVICE_DROPIN, facts.serviceDropInText),
     sshdPackage,
   );
   if (changes.stops.length) return { ...emptyPlan(), stops: changes.stops };
   if (!changes.actions.length && facts.serviceRunning !== false) return changes;
-  return combinePlans(changes, { ...emptyPlan(), actions: applySshdService(shared && facts.sshSharedOnAll === true ? "0.0.0.0" : (facts.hostAddress as string), shared ? sharedUser(facts.vmSubnet as string) : FACTORY) });
+  return combinePlans(changes, { ...emptyPlan(), actions: applySshdService(shared && facts.sshSharedOnAll === true ? "0.0.0.0" : hostAddress, shared ? sharedUser(subnet) : FACTORY) });
 };
 
 /**
@@ -320,15 +327,17 @@ export const planAuthorizeVm = (config: Config, facts: AuthorizeFacts): Plan => 
   const stops = authorizeChecks(config, project, facts, pushKey);
   if (stops.length) return { ...emptyPlan(), stops };
   // The checks above stop without the project, its key or authorized_keys (null).
-  const line = authorizedKeyLine(project!.name, gateTarget(config, project!.name), pushKey!);
+  const projectName = project!.name;
+  const key = pushKey!;
+  const line = authorizedKeyLine(projectName, gateTarget(config, projectName), key);
   const append = { type: "appendLine", path: AUTHORIZED_KEYS, line };
   if (facts.authorizedKeys === undefined || facts.sshDir?.unreadable) {
     return { ...emptyPlan(), actions: [append], notes: [`${parentOf(AUTHORIZED_KEYS)} can't be checked without root: run with sudo to see whether the key is already there`] };
   }
   const lines = facts.authorizedKeys!.split("\n").map((entry) => entry.trim()).filter((entry) => entry && !entry.startsWith("#"));
   if (lines.includes(line)) return emptyPlan();
-  if (lines.some((entry) => keyBody(entry) === keyBody(pushKey!))) return { ...emptyPlan(), stops: [`this key is already in ${AUTHORIZED_KEYS} with another restriction: fix that line by hand`] };
-  const ownCommand = `command="${GATE_NAME} ${project!.name} `;
-  if (lines.some((entry) => entry.includes(ownCommand))) return { ...emptyPlan(), stops: [`${AUTHORIZED_KEYS} has another key for ${project!.name} (an earlier VM?): remove its line by hand, then run again`] };
+  if (lines.some((entry) => keyBody(entry) === keyBody(key))) return { ...emptyPlan(), stops: [`this key is already in ${AUTHORIZED_KEYS} with another restriction: fix that line by hand`] };
+  const ownCommand = `command="${GATE_NAME} ${projectName} `;
+  if (lines.some((entry) => entry.includes(ownCommand))) return { ...emptyPlan(), stops: [`${AUTHORIZED_KEYS} has another key for ${projectName} (an earlier VM?): remove its line by hand, then run again`] };
   return { ...emptyPlan(), actions: [append] };
 };
