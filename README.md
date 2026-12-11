@@ -41,7 +41,7 @@ Run from this checkout, on the host (`alias nbs="node <checkout>/ops/nbs.mjs"`).
 | `nbs director start\|stop <project>` | Starts or cleanly stops the director alone; `stop --at <time>` schedules it |
 | `nbs ui` | A local web page with every project's state |
 
-The scripts behind them are in [ops/](ops/); each has its own `--dry-run`. Building the base image by hand: [docs/runbooks/base-image.md](docs/runbooks/base-image.md).
+The scripts behind them are in [ops/](ops/); each has its own `--dry-run`. Installing on a new machine: [docs/runbooks/install-factory.md](docs/runbooks/install-factory.md). Building the base image by hand: [docs/runbooks/base-image.md](docs/runbooks/base-image.md).
 
 ## Repository
 
