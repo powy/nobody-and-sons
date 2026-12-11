@@ -6,8 +6,8 @@ import { composePrune, pruneReport } from "./prune-plan.ts";
 const GiB = 2 ** 30;
 const DAY = 24 * 60 * 60 * 1000;
 const now = new Date("2026-12-08T12:00:00Z");
-const at = (daysAgo) => now.getTime() - daysAgo * DAY;
-const file = (name, bytes, daysAgo = 10) => ({ name, bytes, mtimeMs: at(daysAgo) });
+const at = (daysAgo: number) => now.getTime() - daysAgo * DAY;
+const file = (name: string, bytes: number, daysAgo = 10) => ({ name, bytes, mtimeMs: at(daysAgo) });
 const pool = "/var/lib/libvirt/images";
 
 /** A pool with the live project shop's VM, an old project's VM files, a base image and a build's leftovers. */

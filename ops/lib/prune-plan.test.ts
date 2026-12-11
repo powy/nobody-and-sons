@@ -2,21 +2,22 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
+import type { Action, TargetPlan } from "./prune-plan.ts";
 import { TARGETS, composePrune, forbiddenFolders, needsPoolLock, oldRootGuard, parsePruneArgs, pruneReport, refusedReport, stateFolder } from "./prune-plan.ts";
 
 const GiB = 2 ** 30;
-const removal = (stamp, bytes, dir = "/vm") => ({ type: "removeImageFiles", stamp, paths: [`${dir}/nbs-base-${stamp}.json`, `${dir}/nbs-base-${stamp}.qcow2`], bytes });
-const imagesPlan = (actions, notes = []) => ({ stops: [], actions: actions.length ? [...actions, { type: "refreshPool", pool: "default" }] : [], notes, freedBytes: actions.reduce((sum, action) => sum + action.bytes, 0) });
-const result = (plan, extra = {}) => ({ target: "base-images", plan, allowedDirs: ["/vm"], forbiddenDirs: ["/srv/nbs", "/home/me/.agent-workflow"], ...extra });
+const removal = (stamp: string, bytes: number, dir = "/vm") => ({ type: "removeImageFiles", stamp, paths: [`${dir}/nbs-base-${stamp}.json`, `${dir}/nbs-base-${stamp}.qcow2`], bytes });
+const imagesPlan = (actions: Array<Action & { bytes: number }>, notes: string[] = []): TargetPlan => ({ stops: [], actions: actions.length ? [...actions, { type: "refreshPool", pool: "default" }] : [], notes, freedBytes: actions.reduce((sum, action) => sum + action.bytes, 0) });
+const result = (plan: TargetPlan, extra = {}) => ({ target: "base-images", plan, allowedDirs: ["/vm"], forbiddenDirs: ["/srv/nbs", "/home/me/.agent-workflow"], ...extra });
 
 test("PRN-R2: the command line: --dry-run, --host, and --only with the known targets", () => {
   assert.deepEqual(TARGETS, ["base-images", "ui-runs", "removed-vms"]);
   assert.deepEqual(parsePruneArgs(["--dry-run"]), { ok: true, host: undefined, dryRun: true, only: ["base-images", "ui-runs", "removed-vms"], help: false });
-  assert.deepEqual(parsePruneArgs(["--only", "ui-runs"]).only, ["ui-runs"]);
+  assert.deepEqual((parsePruneArgs(["--only", "ui-runs"]) as { only: string[] }).only, ["ui-runs"]);
   assert.deepEqual(parsePruneArgs(["--host", "box", "--only", "base-images"]), { ok: true, host: "box", dryRun: false, only: ["base-images"], help: false });
   const unknown = parsePruneArgs(["--only", "everything"]);
   assert.equal(unknown.ok, false);
-  assert.match(unknown.error, /unknown target everything: base-images, ui-runs, removed-vms/);
+  assert.match((unknown as { error: string }).error, /unknown target everything: base-images, ui-runs, removed-vms/);
   assert.equal(parsePruneArgs(["--force"]).ok, false);
 });
 
@@ -36,7 +37,7 @@ test("PRN-R2: a target that cannot be read safely is not pruned, says why, and f
   assert.deepEqual(plan.stops, [], "one target's problem never stops the others");
   assert.deepEqual(plan.failed, ["base-images"]);
   assert.match(plan.notes.join("\n"), /base-images: not pruned: cannot read the backing file of \/vm\/nbs-shop\.qcow2/);
-  assert.equal(plan.actions[0].paths[0], "/other/nbs-base-20261204T1346Z.json");
+  assert.equal((plan.actions[0].paths as string[])[0], "/other/nbs-base-20261204T1346Z.json");
 });
 
 test("PRN-R10: a removal outside the target's own folder is refused, whatever produced it", () => {
@@ -165,7 +166,7 @@ test("PRN-R3, S2: a real run takes the pool's lock only when it prunes base imag
 });
 
 const RUNS = "/home/me/.local/state/nbs/ui-runs";
-const runLogs = (paths, bytes = 2048) => ({
+const runLogs = (paths: string[], bytes = 2048) => ({
   target: "ui-runs",
   plan: { stops: [], actions: [{ type: "removeRunLogs", dir: RUNS, paths, bytes }], notes: ["kept 3 run logs: the 200 newest or younger than 30 days", "pruning frees about 2.0 KiB"], freedBytes: bytes },
   allowedDirs: [RUNS],
@@ -215,7 +216,7 @@ test("LAY-D8 (review of the LAY-S5a tests, m1): a record that exists but can't b
   for (const text of ["", "nope", "{}", JSON.stringify({ from: "relative" })]) {
     const guard = oldRootGuard(text);
     assert.equal(guard.ok, false, text);
-    assert.match(guard.reason, /moved-from\.json can't be read.*fix it or remove it/, text);
+    assert.match((guard as { reason: string }).reason, /moved-from\.json can't be read.*fix it or remove it/, text);
   }
   // ops/prune.mjs refuses on it and passes the old root on (a script without a seam: its source is checked).
   const source = readFileSync(fileURLToPath(new URL("../prune.mjs", import.meta.url)), "utf8");

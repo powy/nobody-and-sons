@@ -1,12 +1,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseBackingStores, parseDomainDisks, planPrune } from "./prune-images-plan.ts";
+import type { TargetPlan } from "./prune-plan.ts";
 
 const GiB = 2 ** 30;
 const pool = "/vm";
 
 // One published build (image, manifest, console log, seed), a failed build's leftovers, and files that are not images.
-const build = (stamp, gib) => [
+const build = (stamp: string, gib: number) => [
   { name: `nbs-base-${stamp}.qcow2`, bytes: gib * GiB },
   { name: `nbs-base-${stamp}.json`, bytes: 1000 },
   { name: `nbs-base-${stamp}.console.log`, bytes: 2000 },
@@ -27,8 +28,8 @@ const entries = [
   { name: "ubuntu-24.04-server-cloudimg-amd64-20261017.img", bytes: 0.6 * GiB },
 ];
 const facts = { pool: "default", poolPath: pool, entries, backing: [], runningBuilds: [], unreadable: [] };
-const removed = (plan) => plan.actions.filter((action) => action.type === "removeImageFiles").flatMap((action) => action.paths);
-const removedStamps = (plan) => plan.actions.filter((action) => action.type === "removeImageFiles").map((action) => action.stamp);
+const removed = (plan: TargetPlan) => plan.actions.filter((action) => action.type === "removeImageFiles").flatMap((action) => action.paths as string[]);
+const removedStamps = (plan: TargetPlan) => plan.actions.filter((action) => action.type === "removeImageFiles").map((action) => action.stamp);
 
 test("IMG-R17: only the newest published image stays when no VM disk uses another", () => {
   const plan = planPrune(facts);
