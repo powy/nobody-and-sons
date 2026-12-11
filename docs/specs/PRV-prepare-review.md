@@ -1,7 +1,7 @@
 # PRV: Prepare review on demand
 
 Scope: review
-Status: approved (2026-12-11: every default taken by the user, PRV-Q1 to Q6)
+Status: slices in progress (approved 2026-12-11: every default taken by the user, PRV-Q1 to Q6; S1 to S4 merged)
 
 ## Goal
 
@@ -81,10 +81,10 @@ Feature flag: none (each slice is a command option or a button that runs it).
 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| PRV-S1 | `nbs review prepare <project>` starts the hourly pass first and waits for it, `--no-copy`, the fallback to the last copy, the summary line, the dry run | PRV-R1, R2, R4, R6, R8 | Usable alone; builds on REV-S5 (#215) and LOGS-S3a (#200), both merged | | | todo |
-| PRV-S2 | Without a project: every declared project, one pass for all; one prepare at a time (the lock, refused at once) | PRV-R3, R5 | Usable alone, after S1 | | | todo |
-| PRV-S3 | The interface's "prepare review" button (home page and each project), dry run first, links to the reports | PRV-R7 | Usable alone, after S2 | | | todo |
-| PRV-S4 | The "meeting" names become "review": units, state folder (moved once), heading, modules (REV-D7, PRV-D8) | PRV-R9 | Usable alone; `nbs factory update` moves an installed host | | [S4](../reports/PRV/S4_2026-12-10-2324Z_prv-s4-review-rename.md) | todo |
+| PRV-S1 | `nbs review prepare <project>` starts the hourly pass first and waits for it, `--no-copy`, the fallback to the last copy, the summary line, the dry run | PRV-R1, R2, R4, R6, R8 | Usable alone; builds on REV-S5 (#215) and LOGS-S3a (#200), both merged | #226 | none | merged |
+| PRV-S2 | Without a project: every declared project, one pass for all; one prepare at a time (the lock, refused at once) | PRV-R3, R5 | Usable alone, after S1 | #227 | none | merged |
+| PRV-S3 | The interface's "prepare review" button (home page and each project), dry run first, links to the reports | PRV-R7 | Usable alone, after S2 | #228 | none | merged |
+| PRV-S4 | The "meeting" names become "review": units, state folder (moved once), heading, modules (REV-D7, PRV-D8) | PRV-R9 | Usable alone; `nbs factory update` moves an installed host | #229 | [S4](../reports/PRV/S4_2026-12-10-2324Z_prv-s4-review-rename.md) | merged |
 
 ### Slicing rationale
 
