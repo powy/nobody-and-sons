@@ -49,7 +49,7 @@ Use the feature, slice and review skills as they are written; only the answers a
      What the branch changes and why, in a few lines; the item, the spec and its requirement IDs.
 
      ## Decisions made during the work
-     Each decision: what, why, the alternatives, where it was recorded (spec decision, ADR, agent-log). Every choice you took alone is its own top-level `- To confirm: <the decision, on one line>` bullet (not numbered, not nested, the details on the line), so the user's review lists it.
+     Each decision: what, why, the alternatives, where it was recorded (spec decision, ADR, agent-log). Every choice you took alone is its own top-level `- To confirm: <the decision>` bullet (not nested under another; its details may go on indented lines under it), so the user's review lists it.
 
      ## How to check
      The commands or steps that show it works, from a fresh checkout of the branch.

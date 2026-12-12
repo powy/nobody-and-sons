@@ -31,6 +31,8 @@ test("REV-R2, R4: a task state file read: id, branch, state, question, the pushe
   // DIR-D23: the review time the session's answer gave, recorded by the loop.
   assert.equal((parseTaskState(JSON.stringify({ id: "c", branch: "feat/c", state: "done", reviewTime: "about 20 minutes" })) as TaskState).reviewTime, "about 20 minutes");
   assert.equal((parseTaskState(JSON.stringify({ id: "c", branch: "feat/c", state: "done", reviewTime: 7 })) as TaskState).reviewTime, null);
+  // DIR-D23 (review): one line, as the loop keeps it, even from a state file written by hand.
+  assert.equal((parseTaskState(JSON.stringify({ id: "c", branch: "feat/c", state: "done", reviewTime: "5 min\nmore" })) as TaskState).reviewTime, "5 min");
   assert.match(parseTaskState("{").error ?? "", /not JSON/);
   assert.match(parseTaskState("[]").error ?? "", /not an object/);
   assert.match(parseTaskState(JSON.stringify({ id: "x", branch: "feat/x", state: "done", tip: "nope" })).error ?? "", /tip/);
@@ -39,7 +41,7 @@ test("REV-R2, R4: a task state file read: id, branch, state, question, the pushe
 });
 
 test("REV-R4, R7: waiting for review: done tasks with a pushed tip, less those known merged (their tip in the staging repo's main); a branch the staging repo hasn't seen still waits", () => {
-  const task = (id: string, state = "done", tip: string | null = A) => ({ id, branch: `feat/${id}`, state, question: "", tip, base: "main", pushedAt: "t" });
+  const task = (id: string, state = "done", tip: string | null = A) => ({ id, branch: `feat/${id}`, state, question: "", tip, base: "main", pushedAt: "t", reviewTime: null });
   const tasks = [task("open"), task("merged"), task("unseen"), task("running", "running"), task("blocked", "blocked", null), task("untipped", "done", null)];
   assert.deepEqual(
     waitingTasks(tasks, { merged: new Set(["feat/merged"]) }).map((entry) => entry.id),
@@ -96,7 +98,8 @@ test("REV-R7, DIR-D23: in a kit report, the decisions to confirm are the items o
   ].join("\n");
   assert.deepEqual(reviewFacts(text), {
     reviewTime: null,
-    decisions: ["sessions last 8 hours (spec LOGIN-D2). Alternative: 24 hours.", "the form posts to /api/login.", "no rate limit yet."],
+    // From the review (DIR-D23): an item's indented lines are joined to it.
+    decisions: ["sessions last 8 hours (spec LOGIN-D2). Alternative: 24 hours. more about it", "the form posts to /api/login.", "no rate limit yet."],
   });
   assert.deepEqual(reviewFacts("## Decisions made during the work\nnone\n"), { reviewTime: null, decisions: [] });
   assert.deepEqual(reviewFacts("## Decisions made during the work\n- Kept the spec's names.\n"), { reviewTime: null, decisions: [] });
@@ -104,6 +107,32 @@ test("REV-R7, DIR-D23: in a kit report, the decisions to confirm are the items o
 
 test("REV-R7, DIR-D23 (review): the bold may close before the colon: **To confirm**: is marked too", () => {
   assert.deepEqual(reviewFacts("## Decisions made during the work\n- **To confirm**: kept 8 hours.\n- To confirmed: not a marker.\n").decisions, ["kept 8 hours."]);
+});
+
+test("REV-R7, DIR-D23 (review): a numbered To confirm item counts, its indented lines join it, an empty one is no decision", () => {
+  const source = [
+    "## Decisions made during the work",
+    "1. To confirm: sessions last 8 hours.",
+    "   Alternative: 24 hours, rejected.",
+    "2) **To confirm:** the form posts to /api/login.",
+    "- To confirm:",
+    "- To confirm: kept the names",
+    "  of the spec.",
+    "- Not marked.",
+    "  - To confirm: nested, part of the item above.",
+    "",
+  ].join("\n");
+  assert.deepEqual(reviewFacts(source).decisions, [
+    "sessions last 8 hours. Alternative: 24 hours, rejected.",
+    "the form posts to /api/login.",
+    "kept the names of the spec.",
+  ]);
+});
+
+test("REV-R8 (review): a heading line of 60 000 spaces is read at once (no regex backtracking)", () => {
+  const started = performance.now();
+  reviewFacts(`## a${" ".repeat(60_000)}x\n## Review time\n5 min\n`);
+  assert.ok(performance.now() - started < 200, "reading took too long");
 });
 
 test("REV-R4, REV-R7: an old-form document (before DIR-D23) still gives its Review time and Decisions to confirm, beside a kit one's", () => {

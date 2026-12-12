@@ -29,7 +29,7 @@ export const untrusted = (value: unknown, where = ""): string => {
   return cut ? `${shown} …${where ? ` (cut: the whole in ${where})` : " (cut)"}` : shown;
 };
 
-export type TaskState = { id: string; branch: string; state: string; question: string; tip: string | null; base: string | null; pushedAt: string | null; reviewTime?: string | null };
+export type TaskState = { id: string; branch: string; state: string; question: string; tip: string | null; base: string | null; pushedAt: string | null; reviewTime: string | null };
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
 const TASK_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -58,23 +58,33 @@ export const parseTaskState = (source: string): (TaskState & { error?: undefined
     tip: typeof fields.tip === "string" ? fields.tip : null,
     base: text(fields.base) || null,
     pushedAt: last && typeof last === "object" && text(last.endedAt) ? text(last.endedAt) : null,
-    // DIR-D23: the review time the session gave with its done answer.
-    reviewTime: text(fields.reviewTime).trim() || null,
+    // DIR-D23: the review time the session gave with its done answer; its first line, as the loop keeps it.
+    reviewTime: text(fields.reviewTime).trim().split(/\r?\n/)[0].trim() || null,
   };
 };
 
-// A level-2 heading (as the loop's check reads it, skills/director/lib/review.mjs).
-const HEADING = /^##[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*\r?$/;
+/**
+ * A level-2 heading's text, as the loop's check reads it (skills/director/lib/review.mjs); null for any other line.
+ * REV-R8 (review): read without a backtracking regex, so a long line from the VM can't stall the host.
+ */
+const headingOf = (line: string): string | null => {
+  if (!/^##[ \t]/.test(line)) return null;
+  const text = line.slice(3).trim();
+  let end = text.length;
+  while (end > 0 && text[end - 1] === "#") end -= 1;
+  const closed = end < text.length && end > 0 && /[ \t]/.test(text[end - 1]) ? text.slice(0, end).trim() : text;
+  return closed === "" ? null : closed;
+};
 
 /** The lines under each level-2 heading, by heading; a later section of the same heading is ignored. */
 const sections = (source: string): Map<string, string[]> => {
   const found = new Map<string, string[]>();
   let current: string[] | null = null;
   for (const line of source.split("\n")) {
-    const heading = line.match(HEADING);
-    if (heading) {
-      current = found.has(heading[1]) ? null : [];
-      if (current) found.set(heading[1], current);
+    const heading = headingOf(line);
+    if (heading !== null) {
+      current = found.has(heading) ? null : [];
+      if (current) found.set(heading, current);
     } else if (/^#{1,2} /.test(line)) {
       current = null;
     } else if (current) {
@@ -98,13 +108,31 @@ const oldDecisions = (found: Map<string, string[]>): string[] => {
   return (items.length ? items : lines.map((line) => line.trim())).filter((line) => !isNone(line));
 };
 
-/** DIR-D23: a kit report's decisions to confirm: the items of "Decisions made during the work" marked To confirm. */
+// DIR-D23 (review): a top-level item of a list, bulleted or numbered (`1.`, `1)`).
+const TOP_ITEM = /^(?:[-*]|\d{1,9}[.)])[ \t]+/;
+
+/** A section's top-level items, each with its indented lines joined to it; a blank or unindented line ends an item. */
+const itemsOf = (lines: string[]): string[] =>
+  lines
+    .reduce<{ items: string[]; open: boolean }>(
+      ({ items, open }, line) => {
+        if (TOP_ITEM.test(line)) return { items: [...items, line.replace(TOP_ITEM, "").trim()], open: true };
+        if (open && /^[ \t]+\S/.test(line)) return { items: [...items.slice(0, -1), `${items.at(-1)} ${line.trim()}`], open };
+        return { items, open: false };
+      },
+      { items: [], open: false },
+    )
+    .items;
+
+/**
+ * DIR-D23: a kit report's decisions to confirm: the top-level items of "Decisions made during the work" marked To
+ * confirm, with their continuation lines; one with nothing after its marker is none.
+ */
 const kitDecisions = (found: Map<string, string[]>): string[] =>
-  (found.get("Decisions made during the work") ?? [])
-    .filter((line) => ITEM.test(line))
-    .map((line) => line.replace(ITEM, "").trim())
+  itemsOf(found.get("Decisions made during the work") ?? [])
     .filter((item) => TO_CONFIRM.test(item))
-    .map((item) => item.replace(TO_CONFIRM, "").trim());
+    .map((item) => item.replace(TO_CONFIRM, "").trim())
+    .filter(Boolean);
 
 /**
  * REV-R4, R7: a review document's decisions to confirm, a kit report's (DIR-D23) and an old-form one's; and an

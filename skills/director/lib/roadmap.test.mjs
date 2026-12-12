@@ -57,6 +57,11 @@ test("DIR-R4: a typo stops the loop and names the line, never reorders the work"
   refused(`- ${"x".repeat(64)}: Too long\n`, /line 1.*id/);
 });
 
+test("DIR-R4, DIR-D23: an id is a kit report's summary: single dashes between letters and digits, none at the ends", () => {
+  for (const id of ["a--b", "fix-", "-a"]) refused(`- ${id}: First\n`, new RegExp(`line 1.*not an id: ${id}`));
+  assert.deepEqual(ok(`- a-b: First\n- s2: Second\n- ${"x".repeat(63)}: Long\n`).map((item) => item.id.length), [3, 2, 63]);
+});
+
 test("DIR-R4: an item may wait for one further down (the order is the user's), never for itself", () => {
   assert.deepEqual(ok("- a: First\n  - after: b\n- b: Second\n")[0].after, ["b"]);
   refused("- a: First\n  - after: a\n", /line 2.*itself/);

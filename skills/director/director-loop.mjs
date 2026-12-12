@@ -16,7 +16,7 @@ import { isSameProcess, parseProcStat, sessionRunning } from "./lib/process.mjs"
 import { ALLOWED_STATUSES, lastRateLimitStatus } from "./lib/quota.mjs";
 import { parseRoadmap } from "./lib/roadmap.mjs";
 import { countUnreviewed, fillDecision, mergeFill, roadmapDone } from "./lib/fill.mjs";
-import { reportableId, reviewCopyPath, reviewDocumentOf, reviewDocumentProblems, withStackLine } from "./lib/review.mjs";
+import { reviewCopyPath, reviewDocumentOf, reviewDocumentProblems, withStackLine } from "./lib/review.mjs";
 import { checksRecord, checksRecordPath, checksRecordText } from "./lib/checks-record.mjs";
 import { claudeFlags, parseSettings } from "./lib/settings.mjs";
 import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/tasks.mjs";
@@ -55,7 +55,6 @@ const reviewProblem = (checkout, task) => {
   // A git failure is said as such (not as a missing document), so the retry isn't sent to write one.
   if (added.status !== 0) return `can't list what ${task.branch} adds (git): ${added.err}`;
   const path = reviewDocumentOf(added.out.split("\n").filter(Boolean), task.id);
-  if (path === null && !reportableId(task.id)) return `no review document can be named for ${task.id}: a report's task ID needs lowercase letters and digits with single dashes between them; rename the roadmap item`;
   if (path === null) return `no review document: ${task.branch} adds no docs/reports/<YYYY-MM-DD-HHMMZ>_none_${task.id}.md (or <CODE>/S<n>_<that>.md)`;
   const shown = git(checkout, "show", `HEAD:${path}`);
   if (shown.status !== 0) return `can't read ${path} (git): ${shown.err}`;

@@ -30,17 +30,28 @@ export const reportTaskId = (path) => {
   return realMoment(...moment.map(Number)) ? taskId : null;
 };
 
-// A level-2 heading, its optional closing #s and spaces around its text allowed.
-const HEADING = /^##[ \t]+(.+?)(?:[ \t]+#+)?[ \t]*\r?$/;
+/**
+ * A level-2 heading's text, its optional closing #s and spaces around it allowed; null for any other line. Read without
+ * a backtracking regex: a document is the session's, and a long line must not stall the loop (review).
+ */
+const headingOf = (line) => {
+  if (!/^##[ \t]/.test(line)) return null;
+  const text = line.slice(3).trim();
+  let end = text.length;
+  while (end > 0 && text[end - 1] === "#") end -= 1;
+  // Closing #s count only after a space (`## C#` keeps its #); a heading of #s alone is its text.
+  const closed = end < text.length && end > 0 && /[ \t]/.test(text[end - 1]) ? text.slice(0, end).trim() : text;
+  return closed === "" ? null : closed;
+};
 
 /** The text under each level-2 heading of a Markdown document, by heading. Later sections of the same heading are ignored. */
 const sections = (text) => {
   const found = new Map();
   let current = null;
   for (const line of text.split("\n")) {
-    const heading = line.match(HEADING);
-    if (heading) {
-      current = found.has(heading[1]) ? null : heading[1];
+    const heading = headingOf(line);
+    if (heading !== null) {
+      current = found.has(heading) ? null : heading;
       if (current !== null) found.set(current, "");
     } else if (/^#{1,2} /.test(line)) {
       current = null;
@@ -67,10 +78,6 @@ const headerProblems = (text, path) => {
   const wrongId = taskId !== null && fileTaskId !== null && taskId !== fileTaskId ? [`Task ID: ${taskId}, not the file's ${fileTaskId}`] : [];
   return [...title, ...missing, ...wrongId];
 };
-
-/** DIR-D23: whether a roadmap id can be a kit task ID's summary (the roadmap's own rule is looser: `a--b`, `fix-`). */
-export const reportableId = (id) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id);
-
 /**
  * DIR-R8, DIR-D23: what the document at `path` lacks, one line each: its title, a header line, its Task ID, then per
  * section `missing: <section>` or `empty: <section>`; [] when complete.

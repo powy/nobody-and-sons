@@ -7,7 +7,6 @@ import {
   OPTIONAL_SECTIONS,
   REPORT_HEADER_FIELDS,
   REVIEW_SECTIONS,
-  reportableId,
   reportTaskId,
   reviewCopyPath,
   reviewDocumentOf,
@@ -35,9 +34,10 @@ test("DIR-R8, DIR-D23: the kit's header fields and the required sections, in the
   assert.deepEqual(OPTIONAL_SECTIONS, ["What was tried", "Findings", "Open points"]);
 });
 
-test("DIR-D23 (review): a roadmap id the kit's summary rule refuses can name no report", () => {
-  for (const id of ["login", "a-b", "s2", "a1-b2-c3"]) assert.equal(reportableId(id), true, id);
-  for (const id of ["a--b", "fix-", "-a", "Login"]) assert.equal(reportableId(id), false, id);
+test("DIR-R8 (review): a heading line of 60 000 spaces is read at once (no regex backtracking)", () => {
+  const started = performance.now();
+  reviewDocumentProblems(`## a${" ".repeat(60_000)}x\n`, PATH);
+  assert.ok(performance.now() - started < 200, "reading took too long");
 });
 
 test("DIR-D23: a report's task ID is read from its kit path: <task ID>.md, or <CODE>/S<n>_<task ID>.md", () => {
@@ -124,8 +124,8 @@ test("REV-R2: a pushed branch's review document is copied to reviews/<id>.md in 
 
 test("REV-D5, REV-D11 (review): the stack line is the copy's third line, its own paragraph; one already there is replaced, never doubled", () => {
   const line = "Stack: 2 of 3 on feat/x1, base main";
-  assert.equal(withStackLine("# x2\n\n## What and why\nwork\n", line), `# x2\n\n${line}\n\n## What and why\nwork\n`);
-  assert.equal(withStackLine("# x2\n\nStack: 2 of 3 on feat/x1, base feat/x1\n\n## What and why\nwork\n", line), `# x2\n\n${line}\n\n## What and why\nwork\n`);
+  assert.equal(withStackLine("# x2\n\n## Context\nwork\n", line), `# x2\n\n${line}\n\n## Context\nwork\n`);
+  assert.equal(withStackLine("# x2\n\nStack: 2 of 3 on feat/x1, base feat/x1\n\n## Context\nwork\n", line), `# x2\n\n${line}\n\n## Context\nwork\n`);
   assert.equal(withStackLine("# x2", line), `# x2\n\n${line}\n`);
   assert.equal(withStackLine("# x2\n", line), `# x2\n\n${line}\n`);
 });

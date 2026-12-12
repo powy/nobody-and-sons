@@ -222,11 +222,22 @@ const loopFacts = (paths, entries, listed) => {
     waitingTasks(tasks, { merged: mergedBranches(paths.staging, tasks) }).map((task) => {
       const document = `reviews/${task.id}.md`;
       const read = readCopyFile(join(paths.state, document));
-      const facts = read?.text !== undefined ? reviewFacts(read.text) : { reviewTime: read ? read.error : "no review document in the copy", decisions: [] };
-      // DIR-D23: the review time of the session's answer, kept in the task's state; an old-form document's otherwise. A
-      // copy that can't be read says so in its place, as before.
-      const reviewTime = read?.text === undefined ? facts.reviewTime : (task.reviewTime ?? facts.reviewTime);
-      return { branch: task.branch, base: task.base, pushedAt: task.pushedAt, document, reviewTime, decisions: facts.decisions, checks: entries.find((entry) => entry.name === task.branch) };
+      const facts = read?.text !== undefined ? reviewFacts(read.text) : { reviewTime: null, decisions: [] };
+      const documentProblem = read?.text !== undefined ? null : read ? read.error : "no review document in the copy";
+      // DIR-D23: the review time of the session's answer, kept in the task's state, even when the document can't be
+      // read; an old-form document's otherwise. A cut one names the file that holds it whole (REV-R8).
+      const fromState = task.reviewTime !== null;
+      return {
+        branch: task.branch,
+        base: task.base,
+        pushedAt: task.pushedAt,
+        document,
+        documentProblem,
+        reviewTime: fromState ? task.reviewTime : facts.reviewTime,
+        reviewTimeWhere: fromState ? `tasks/${task.id}.json` : document,
+        decisions: facts.decisions,
+        checks: entries.find((entry) => entry.name === task.branch),
+      };
     }),
   );
   const suggestionsRead = readCopyFile(join(paths.state, "suggestions.md"));
