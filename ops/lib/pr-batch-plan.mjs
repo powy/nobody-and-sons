@@ -42,12 +42,23 @@ export const batchOrder = (branches) => {
  * those already in main; the question last (the only line ending with "?").
  * @param {Array<{name: string, base?: string, title?: string, nothing?: boolean}>} entries in order
  */
+// PRM-D20: the description shown under each branch's title, cut so the list stays one screen.
+const DESCRIPTION_LINES = 12;
+
+/** PRM-D20: a description as approval lines: indented, its first 12 lines, the rest counted; none without one. */
+const descriptionLines = (body) => {
+  if (typeof body !== "string" || body.trim() === "") return [];
+  const lines = body.replace(/\n+$/, "").split("\n");
+  const rest = lines.length - DESCRIPTION_LINES;
+  return [...lines.slice(0, DESCRIPTION_LINES).map((line) => `     ${line}`), ...(rest > 0 ? [`     … ${rest} more line${rest === 1 ? "" : "s"}`] : [])];
+};
+
 export const approvalLines = (project, entries) => {
   const sending = entries.filter((entry) => !entry.nothing);
   const count = `${sending.length} branch${sending.length === 1 ? "" : "es"}`;
   return [
     `nbs pr ${project}: to GitHub, in this order (each pushed, then its PR opened against its base, or its open PR updated):`,
-    ...sending.map((entry, index) => `  ${index + 1}. ${entry.name} → ${entry.base}: ${entry.title}${entry.openPr ? ` (PR #${entry.openPr} open: its new commits added)` : ""}`),
+    ...sending.flatMap((entry, index) => [`  ${index + 1}. ${entry.name} → ${entry.base}: ${entry.title}${entry.openPr ? ` (PR #${entry.openPr} open: its new commits added)` : ""}`, ...descriptionLines(entry.body)]),
     ...entries.filter((entry) => entry.nothing).map((entry) => `  ${entry.name}: already in main, nothing to send`),
     `Push these ${count} to GitHub and open their PRs, yes or no?`,
   ];

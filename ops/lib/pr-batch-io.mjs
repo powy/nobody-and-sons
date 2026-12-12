@@ -5,7 +5,7 @@ import { existsSync } from "node:fs";
 import { checkoutPath, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { approvalLines, batchOrder } from "./pr-batch-plan.mjs";
 import { branchTitle, checkoutGit, freshStaging, ghList, sendBranch, stagingGit } from "./pr-io.mjs";
-import { branchRefusal, isOid, prDryRunLines, printable } from "./pr-plan.mjs";
+import { branchRefusal, isOid, prBody, prDryRunLines, printable } from "./pr-plan.mjs";
 
 const HEADS = "refs/heads/";
 const stop = (error) => ({ ok: false, error: printable(error) });
@@ -23,7 +23,7 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
     if (refusal) return stop(refusal);
   }
   if (dryRun) {
-    for (const name of names) for (const line of prDryRunLines(config, project, name)) say(line);
+    for (const name of names) for (const line of prDryRunLines(config, project, name, { base: null })) say(line);
     say(`one approval asked for the whole batch (${names.join(", ")}), after its list, before any push (PRM-D15)`);
     return { ok: true };
   }
@@ -90,7 +90,8 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
     if (openPr?.baseRefName && openPr.baseRefName !== base) {
       return stop(`${name}'s open PR #${openPr.number} goes against ${openPr.baseRefName}, not ${base}: change its base on GitHub (or send them apart), then run again (nothing was pushed)`);
     }
-    entries.push({ name, base, title: titled.title, content: titled.content, commit, ...(openPr ? { openPr: openPr.number } : {}) });
+    // PRM-D20: the description shown is the one sent.
+    entries.push({ name, base, title: titled.title, content: titled.content, body: prBody(titled.content), commit, ...(openPr ? { openPr: openPr.number } : {}) });
   }
   const nothing = names.filter((name) => !open.includes(name)).map((name) => ({ name, nothing: true }));
   if (!entries.length) {
