@@ -67,7 +67,7 @@ Each `core/agents/<name>.md` declares its model and effort per tool, then re-ins
 ## In a factory VM: `--vm`
 The factory installs the kit in its project VMs with `--vm` (Claude Code and Codex only). Differences from a personal install:
 - the shared `AGENTS.md` is the unattended version: its "When to stop" and "Commits and PRs" sections are replaced by `core/vm/unattended.md` (never wait for the user, park instead, the arbiter approves tests, never push);
-- the tool's settings files belong to the kit and are replaced (the old one kept as `.bak`): Claude Code's `settings.json` without the ask list, the read restriction or plugins (hooks, allow and deny rules and the model kept); Codex's `config.toml` (its interactive defaults: Codex isn't run unattended) and `hooks.json`.
+- the tool's settings files belong to the kit and are replaced (the old one kept as `.bak`): Claude Code's `settings.json` without the ask list, the read restriction, the deny rules or plugins (hooks, allow rules and the model kept: a VM holds test keys only, so its agent reads a project's `.env`; in a factory VM the managed settings also make Claude Code ignore every user and project permission rule, AGC-D12); Codex's `config.toml` (its interactive defaults: Codex isn't run unattended) and `hooks.json`.
 
 Never use `--vm` on your own machine: it replaces your settings.
 
