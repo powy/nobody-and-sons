@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { FILE_MAX, LIST_MAX, capped, copyAge, newSuggestions, parseTaskState, reviewFacts, reviewOrder, settleList, suggestionLines, untrusted, waitingTasks } from "./review-plan.ts";
+import type { TaskState } from "./review-plan.ts";
 
 const A = "a".repeat(40);
 
@@ -28,8 +29,8 @@ test("REV-R2, R4: a task state file read: id, branch, state, question, the pushe
     reviewTime: null,
   });
   // DIR-D23: the review time the session's answer gave, recorded by the loop.
-  assert.equal(parseTaskState(JSON.stringify({ id: "c", branch: "feat/c", state: "done", reviewTime: "about 20 minutes" })).reviewTime, "about 20 minutes");
-  assert.equal(parseTaskState(JSON.stringify({ id: "c", branch: "feat/c", state: "done", reviewTime: 7 })).reviewTime, null);
+  assert.equal((parseTaskState(JSON.stringify({ id: "c", branch: "feat/c", state: "done", reviewTime: "about 20 minutes" })) as TaskState).reviewTime, "about 20 minutes");
+  assert.equal((parseTaskState(JSON.stringify({ id: "c", branch: "feat/c", state: "done", reviewTime: 7 })) as TaskState).reviewTime, null);
   assert.match(parseTaskState("{").error ?? "", /not JSON/);
   assert.match(parseTaskState("[]").error ?? "", /not an object/);
   assert.match(parseTaskState(JSON.stringify({ id: "x", branch: "feat/x", state: "done", tip: "nope" })).error ?? "", /tip/);

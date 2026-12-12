@@ -19,6 +19,7 @@ What this PR covers, in two or three lines, and anything about the starting situ
 
 ## Decisions made during the work
 For each: what was decided, why, the alternatives, and where it was promoted (spec `RFD-D7`, `ADR-0008`).
+A decision taken alone, which waits for the reviewer's agreement, is an item starting with `To confirm:`.
 
 ## What was tried
 Approaches that were abandoned, and why. This is what saves the next person from trying them again.
@@ -28,6 +29,9 @@ What debugging or implementation revealed: surprising behavior, hidden constrain
 
 ## Open points
 Follow-ups, known limitations, risks, flag cleanup to do.
+
+## How to check
+The commands or steps that show it works, from a fresh checkout of the branch.
 
 ## Verification
 One or two lines: checks run and result, review outcome worth noting.

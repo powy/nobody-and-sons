@@ -29,7 +29,7 @@ export const untrusted = (value: unknown, where = ""): string => {
   return cut ? `${shown} …${where ? ` (cut: the whole in ${where})` : " (cut)"}` : shown;
 };
 
-export type TaskState = { id: string; branch: string; state: string; question: string; tip: string | null; base: string | null; pushedAt: string | null };
+export type TaskState = { id: string; branch: string; state: string; question: string; tip: string | null; base: string | null; pushedAt: string | null; reviewTime?: string | null };
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
 const TASK_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -58,6 +58,8 @@ export const parseTaskState = (source: string): (TaskState & { error?: undefined
     tip: typeof fields.tip === "string" ? fields.tip : null,
     base: text(fields.base) || null,
     pushedAt: last && typeof last === "object" && text(last.endedAt) ? text(last.endedAt) : null,
+    // DIR-D23: the review time the session gave with its done answer.
+    reviewTime: text(fields.reviewTime).trim() || null,
   };
 };
 
@@ -84,17 +86,33 @@ const sections = (source: string): Map<string, string[]> => {
 
 const isNone = (line: string): boolean => /^none\.?$/i.test(line.trim());
 
+const ITEM = /^[-*][ \t]+/;
+// DIR-D23: a decision the session took alone, in a kit report: an item starting with "To confirm:", bold or not.
+const TO_CONFIRM = /^(?:\*\*)?to confirm:(?:\*\*)?[ \t]*/i;
+
+/** An old-form document's (before DIR-D23) "Decisions to confirm": its items, or its lines when it has none. */
+const oldDecisions = (found: Map<string, string[]>): string[] => {
+  const lines = (found.get("Decisions to confirm") ?? []).filter((line) => line.trim() !== "");
+  const items = lines.filter((line) => ITEM.test(line)).map((line) => line.replace(ITEM, "").trim());
+  return (items.length ? items : lines.map((line) => line.trim())).filter((line) => !isNone(line));
+};
+
+/** DIR-D23: a kit report's decisions to confirm: the items of "Decisions made during the work" marked To confirm. */
+const kitDecisions = (found: Map<string, string[]>): string[] =>
+  (found.get("Decisions made during the work") ?? [])
+    .filter((line) => ITEM.test(line))
+    .map((line) => line.replace(ITEM, "").trim())
+    .filter((item) => TO_CONFIRM.test(item))
+    .map((item) => item.replace(TO_CONFIRM, "").trim());
+
 /**
- * REV-R4, R7: a review document's Review time (its first line of text) and its decisions to confirm: the section's
- * items (top-level `- ` or `* ` lines), or its lines of text when it has no items; none when it says "none".
+ * REV-R4, R7: a review document's decisions to confirm, a kit report's (DIR-D23) and an old-form one's; and an
+ * old-form document's Review time (its first line of text), null otherwise: a kit report's is in the task's state.
  */
 export const reviewFacts = (source: string): { reviewTime: string | null; decisions: string[] } => {
   const found = sections(source);
   const reviewTime = (found.get("Review time") ?? []).map((line) => line.trim()).find(Boolean) ?? null;
-  const lines = (found.get("Decisions to confirm") ?? []).filter((line) => line.trim() !== "");
-  const items = lines.filter((line) => /^[-*][ \t]+/.test(line)).map((line) => line.replace(/^[-*][ \t]+/, "").trim());
-  const decisions = (items.length ? items : lines.map((line) => line.trim())).filter((line) => !isNone(line));
-  return { reviewTime, decisions };
+  return { reviewTime, decisions: [...oldDecisions(found), ...kitDecisions(found)] };
 };
 
 /**

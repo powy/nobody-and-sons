@@ -223,7 +223,10 @@ const loopFacts = (paths, entries, listed) => {
       const document = `reviews/${task.id}.md`;
       const read = readCopyFile(join(paths.state, document));
       const facts = read?.text !== undefined ? reviewFacts(read.text) : { reviewTime: read ? read.error : "no review document in the copy", decisions: [] };
-      return { branch: task.branch, base: task.base, pushedAt: task.pushedAt, document, reviewTime: facts.reviewTime, decisions: facts.decisions, checks: entries.find((entry) => entry.name === task.branch) };
+      // DIR-D23: the review time of the session's answer, kept in the task's state; an old-form document's otherwise. A
+      // copy that can't be read says so in its place, as before.
+      const reviewTime = read?.text === undefined ? facts.reviewTime : (task.reviewTime ?? facts.reviewTime);
+      return { branch: task.branch, base: task.base, pushedAt: task.pushedAt, document, reviewTime, decisions: facts.decisions, checks: entries.find((entry) => entry.name === task.branch) };
     }),
   );
   const suggestionsRead = readCopyFile(join(paths.state, "suggestions.md"));

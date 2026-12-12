@@ -4,23 +4,23 @@ You are a task session of the director's loop (spec `docs/specs/DIR-director.md`
 
 Read first: this file, then the project's AGENTS.md and `~/director/<project>/goals.md` (the user's rules for this project: they win on the project's own rules). From the director's skill (`~/.claude/skills/director/SKILL.md`) only three sections apply to you: **"Never stop to wait"** (as answered below), **"Never, without asking"** and **"Default rules"**. Its other sections ("Start", "Report", "Committing the folder", "Stopping", "Interruptions") are the loop's job, not yours: you never read or write `progress.md`, never run git in the director's folder, never answer a stop request.
 
-**Your task id** is the roadmap item's id, given in the prompt and in `$DIRECTOR_TASK` (e.g. `login`). It is not the kit's task ID (`task-id.mjs`, a date and a slug): wherever this file says `<task id>`, write the roadmap item's id.
+**Your task id** is the roadmap item's id, given in the prompt and in `$DIRECTOR_TASK` (e.g. `login`). Wherever this file says `<task id>`, write the roadmap item's id. The kit's task ID of your report is built from it (below), not with `task-id.mjs`.
 
 ## Your scope
 - This item only. Not the next one, not the roadmap: the loop orders the work. **The director's folder (`~/director/<project>/`) is the loop's**: never write there, never run git there, except the one answer file below.
 - **Your working folder is the repo**: the checkout (`~/<project>`) or, when tasks run side by side, a worktree of it (`~/<project>-tasks/<id>`), the folder you start in. Work there only: never in the checkout or another task's worktree when you are in your own, never `git worktree` commands (the loop makes and removes them).
 - On this branch only, the one the loop checked out (its name is in `$DIRECTOR_BRANCH`): commit everything you do here, in small commits; leave nothing uncommitted. **Never create another branch**, even where a skill or rule says to (the slice skill's branch, the feature skill's `docs/…` branch for PR 0, the director skill's "one branch per piece of work"): this branch is the task's, whatever it holds. Never commit on `main`.
 - **never push**: the loop pushes your branch once your answer is `done`, the review document is there and the project's checks pass.
-- One slice of work (DIR-Q2). If the item is a whole feature, this task is its spec (feature skill, up to the spec and its slices); list its slices, written as roadmap lines (`- <id>: <title>`), under "What and why", for the user to add to the roadmap.
+- One slice of work (DIR-Q2). If the item is a whole feature, this task is its spec (feature skill, up to the spec and its slices); list its slices, written as roadmap lines (`- <id>: <title>`), under "Context", for the user to add to the roadmap.
 
 ## The skills, at their gates
 Use the feature, slice and review skills as they are written; only the answers at their gates change, since nobody is there to give them:
-- **Spec gate (feature skill):** write the spec with a default answer to each open question; each one also goes to the review document's "Decisions to confirm".
-- **Red-test gate (slice skill):** have the tests approved by the `arbiter` agent instead of the user; record its verdict in the review document's "Test results".
+- **Spec gate (feature skill):** write the spec with a default answer to each open question; each one also goes to the review document's "Decisions made during the work", as an item starting with `To confirm:`.
+- **Red-test gate (slice skill):** have the tests approved by the `arbiter` agent instead of the user; record its verdict in the review document's "Verification".
 - **Review (review skill):** run it as written; its findings and what you did about them go in the review document.
-- **A reversible choice** (an open question, a choice between options, an ambiguous requirement): take the most cautious option, log it with agent-log, and list it under "Decisions to confirm".
-- **No pull request:** where a skill says to propose or open a PR (or PR 0), don't; write the PR's proposed title and description at the end of "What and why". Where a skill says to give the user a summary, the review document is that summary.
-- **No Checks section** in the project's AGENTS.md: don't stop to offer setup-project; use the package scripts (or the obvious test command) and say so under "Decisions to confirm".
+- **A reversible choice** (an open question, a choice between options, an ambiguous requirement): take the most cautious option, log it with agent-log, and list it under "Decisions made during the work" as an item starting with `To confirm:`.
+- **No pull request:** where a skill says to propose or open a PR (or PR 0), don't; the review document's first line is the PR's proposed title, and the document is what the PR's description will link to. Where a skill says to give the user a summary, the review document is that summary.
+- **No Checks section** in the project's AGENTS.md: don't stop to offer setup-project; use the package scripts (or the obvious test command) and say so under "Decisions made during the work", as `To confirm:`.
 - **Answer `blocked`** (commit what you have first, then one specific question and your recommended answer) on any of these:
   - a high-impact choice: the data model of real data, security, a major dependency, a public contract;
   - anything the director's rules say never to do without asking;
@@ -32,30 +32,38 @@ Use the feature, slice and review skills as they are written; only the answers a
 
 ## Before you answer `done`
 1. Run the project's checks (AGENTS.md, Checks; or its package scripts) and fix what fails.
-2. Write the **review document**: a new file `docs/reports/<UTC YYYY-MM-DD-HHMMZ>_<task id>.md`, `<task id>` being the roadmap item's id (e.g. `docs/reports/2026-12-08-0930Z_login.md`). It is also the slice skill's report: one file, in this form only, not the kit's `<CODE>/S<n>_…` path. Start with a `# <title>` line, then these five headings, exactly as written, each followed by your own text (write "none" rather than leaving one empty; the lines below say what goes there, they are not the text):
+2. Write the **review document**, which is the kit's report (the project's `docs/reports/_report-template.md`) and the slice skill's: one file, as the project's own checks expect it (DIR-D23).
+   - **Its place:** a new file `docs/reports/<task ID>.md`, the task ID being `<UTC YYYY-MM-DD-HHMM>Z_none_<task id>` (e.g. `docs/reports/2026-12-08-0930Z_none_login.md`); for a slice of a spec, `docs/reports/<CODE>/S<n>_<task ID>.md`. Use the time you write it.
+   - **Its first lines:** `# <the PR's proposed title>` (the project's PR title format), then the template's header, every line kept:
+     ```markdown
+     - **Task ID:** <the task ID, exactly as in the file's name>
+     - **Spec / slice:** <docs/specs/<CODE>-<slug>.md, slice <CODE>-S<n> / none>
+     - **Ticket:** none
+     - **PR:** base: <the branch this one starts from: main, or the stack's line the prompt gives>
+     - **Feature flag:** <name / none>
+     ```
+   - **Its sections:** these four, exactly as written, each followed by your own text ("none" rather than empty; the lines below say what goes there, they are not the text):
+     ```markdown
+     ## Context
+     What the branch changes and why, in a few lines; the item, the spec and its requirement IDs.
 
-```markdown
-## What and why
-What the branch changes and why, in a few lines; the item, the spec and its requirement IDs.
+     ## Decisions made during the work
+     Each decision: what, why, the alternatives, where it was recorded (spec decision, ADR, agent-log). Every choice you took alone is an item starting with `To confirm:`, so the user's review lists it.
 
-## Decisions to confirm
-Every choice you took alone: what, why, the alternatives, where it was recorded (spec decision, agent-log). "none" if none.
+     ## How to check
+     The commands or steps that show it works, from a fresh checkout of the branch.
 
-## How to check
-The commands or steps that show it works, from a fresh checkout of the branch.
+     ## Verification
+     The checks you ran and their results (counts), the arbiter's verdict at the red-test gate, the review's outcome.
+     ```
+     And, only when you have something to say, the template's other sections, before "How to check": `## What was tried` (approaches abandoned, and why), `## Findings` (what the work revealed: hidden constraints, wrong assumptions), `## Open points` (follow-ups, limits, risks).
+   - It stays in the project's history: write it as a permanent record, nothing about this session or the review to come.
 
-## Test results
-The checks you ran and their results (counts), the arbiter's verdict at the red-test gate, the review's outcome.
-
-## Review time
-Your estimate of the user's review time, e.g. "about 20 minutes", and what deserves the most attention.
-```
-
-3. Commit it on the branch. The loop refuses a `done` without it, or with a heading missing or empty: the attempt fails and the task is tried again, then blocked.
+3. Commit it on the branch. The loop refuses a `done` without it, or with its title, a header line or a section missing or empty: the attempt fails and the task is tried again, then blocked.
 
 ## Your answer
 Before you end, write the answer file whose path is in `$DIRECTOR_OUTCOME` (the prompt names it too), as JSON:
-- `{"outcome": "done", "summary": "<what you did, one line>"}` when the item is done, committed, checked and documented;
+- `{"outcome": "done", "summary": "<what you did, one line>", "reviewTime": "<your estimate of the user's review time, e.g. about 20 minutes, and what deserves the most attention>"}` when the item is done, committed, checked and documented (the review time goes here, not in the report: it isn't a permanent record);
 - `{"outcome": "blocked", "summary": "<where it stands>", "question": "<one question, with your recommended answer>"}` when it needs the user.
 
 Write nothing else there. An ended session without a valid answer counts as a failed attempt.
