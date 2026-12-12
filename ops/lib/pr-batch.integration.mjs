@@ -218,6 +218,18 @@ test("PRM-R9: the batch's dry run says each branch's steps and the single questi
   assert.match(text, /one approval/);
 });
 
+test("PRM-D15, PRM-D20: the approval shows each branch's description; the dry run doesn't claim main as every base", () => {
+  const p = fresh();
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  const user = answering(false);
+  runBatch(config, p.project, ["feat/menu", "feat/cart"], { ...p.options, confirm: user.confirm });
+  assert.match(user.asked[0].join("\n"), /2\. feat\/menu → feat\/cart: feat\(menu\): the menu\n {5}- feat\(menu\): the menu/);
+  const said = [];
+  runBatch(config, p.project, ["feat/menu", "feat/cart"], { ...p.options, dryRun: true, confirm: user.confirm, say: (line) => said.push(line) });
+  assert.doesNotMatch(said.join("\n"), /gh pr create --base main/);
+  assert.match(said.join("\n"), /--base <main, or the branch of the batch it is built on>/);
+});
+
 test("PRM-D16: the checkout's own branch diverged from the mailbox's: the batch stops before the question", () => {
   const p = fresh();
   addBranch(p, "fix/menu", "main", ["fix(menu): the typo"]);

@@ -43,6 +43,19 @@ test("PRM-D15: the approval shows every branch, numbered in order, with its titl
   assert.equal(lines.filter((line) => line.endsWith("?")).length, 1);
 });
 
+test("PRM-D15, PRM-D20: the approval shows each branch's description under its title: its first 12 lines, the rest counted", () => {
+  const long = Array.from({ length: 15 }, (_, i) => `line ${i + 1}`).join("\n");
+  const lines = approvalLines("shop", [
+    { name: "feat/a", base: "main", title: "feat(a): the a", body: "Adds a.\n\nReport: docs/reports/2026-12-12-1015Z_none_a.md\n" },
+    { name: "feat/b", base: "feat/a", title: "feat(b): the b", body: `${long}\n` },
+  ]);
+  const text = lines.join("\n");
+  assert.match(text, /1\. feat\/a → main: feat\(a\): the a\n {5}Adds a\.\n {5}\n {5}Report: docs\/reports\/2026-12-12-1015Z_none_a\.md\n/);
+  assert.match(text, / {5}line 12\n {5}… 3 more lines\n/);
+  assert.doesNotMatch(text, /line 13/);
+  assert.equal(lines.filter((line) => line.endsWith("?")).length, 1);
+});
+
 test("PRM-D16: two branches at the same tip, or one built on two unrelated branches of the batch: stopped, both named", () => {
   const same = batchOrder([{ name: "feat/a", ancestors: ["feat/b"] }, { name: "feat/b", ancestors: ["feat/a"] }]);
   assert.match(same.error, /feat\/a.*feat\/b|feat\/b.*feat\/a/);

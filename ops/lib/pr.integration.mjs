@@ -215,6 +215,57 @@ test("PRM-R2: the branch's one added report is the PR's body", () => {
   assert.equal(creates(p)[0].stdin, "# The cart\n\nWhy it is built so.\n");
 });
 
+/** PRM-S7: the branch adds a kit report (the director's review document, DIR-D23) titled `title`. */
+const withKitReport = (p, title) => {
+  mkdirSync(join(p.seed, "docs", "reports"), { recursive: true });
+  const report = [
+    `# ${title}`,
+    "",
+    "- **Task ID:** 2026-12-12-1015Z_none_cart",
+    "- **Spec / slice:** none",
+    "- **Ticket:** none",
+    "- **PR:** none yet · base: main",
+    "- **Feature flag:** none",
+    "",
+    "## Context",
+    "The cart, kept per session.",
+    "",
+    "## Decisions made during the work",
+    "none",
+    "",
+    "## How to check",
+    "npm test",
+    "",
+    "## Verification",
+    "All green.",
+    "",
+  ].join("\n");
+  writeFileSync(join(p.seed, "docs", "reports", "2026-12-12-1015Z_none_cart.md"), report);
+  git(p.seed, "add", ".");
+  git(p.seed, "commit", "-q", "-m", "docs(cart): the review document");
+  git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart");
+};
+
+test("PRM-R2, PRM-D20: a branch's kit report gives its PR's title and description", () => {
+  const p = fresh();
+  withKitReport(p, "feat(cart): add the cart kept per session");
+  const result = runPr(config, p.project, "feat/cart", p.options);
+  assert.equal(result.ok, true, result.error);
+  const [create] = creates(p);
+  assert.equal(create.args[create.args.indexOf("--title") + 1], "feat(cart): add the cart kept per session");
+  assert.equal(create.stdin, "The cart, kept per session.\n\nReport: docs/reports/2026-12-12-1015Z_none_cart.md\n");
+});
+
+test("PRM-R2, PRM-D20: a kit report whose title hasn't the branch's type stops before GitHub, naming the report", () => {
+  const p = fresh();
+  withKitReport(p, "docs(cart): the cart");
+  const result = runPr(config, p.project, "feat/cart", p.options);
+  assert.equal(result.ok, false);
+  assert.match(result.error, /2026-12-12-1015Z_none_cart\.md/);
+  assert.match(result.error, /feat\(<scope>\)/);
+  nothingReachedGitHub(p, "feat/cart");
+});
+
 test("PRM-R1: a branch the mailbox doesn't have, or a name the gate refuses, stops; nothing pushed", () => {
   const p = fresh();
   assert.match(runPr(config, p.project, "feat/none", p.options).error, /feat\/none/);

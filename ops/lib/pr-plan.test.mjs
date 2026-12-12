@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { checkoutPath } from "./layout.mjs";
 import { parseCommandLine } from "./nbs-plan.mjs";
 import { PR_BODY_MAX, branchRefusal, bundleRefsRefusal, fitBody, ghCreateWords, isProjectRemote, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, stagingUpdates, titleRefusal } from "./pr-plan.mjs";
+import { reportTitle } from "./pr-plan.mjs";
 
 // PRM-S1: nbs pr <project> <branch> (PRM-R1, R2, R9).
 const config = { hostName: "box", root: "/home/me/work", layout: "split", libvirtPool: "scald", projects: [{ name: "shop" }] };
@@ -156,6 +157,83 @@ test("review of the batch: printable shows the other invisible characters; a pus
   assert.equal(printable("a­b﻿c⁠d\u{e0041}e"), "a\\xadb\\ufeffc\\u2060d\\u{e0041}e");
   assert.deepEqual(pushWords("feat/x", "a".repeat(40)), ["git", "push", "origin", `${"a".repeat(40)}:refs/heads/feat/x`]);
   assert.deepEqual(pushWords("feat/x"), ["git", "push", "origin", "refs/heads/feat/x:refs/heads/feat/x"]);
+});
+
+// PRM-S7, PRM-D20: the PR's title and description from the branch's kit report (DIR-D23's review document).
+const KIT = "docs/reports/2026-12-12-1015Z_none_cart.md";
+const kitReport = (fields = {}) =>
+  [
+    "",
+    `# ${fields.title ?? "feat(cart): add the cart"}`,
+    "",
+    "- **Task ID:** 2026-12-12-1015Z_none_cart",
+    `- **Spec / slice:** ${fields.spec ?? "docs/specs/CART-cart.md, slice CART-S1"}`,
+    `- **Ticket:** ${fields.ticket ?? "none"}`,
+    "- **PR:** none yet · base: main",
+    "- **Feature flag:** none",
+    "",
+    "## Context",
+    "",
+    ...(fields.context ?? ["Adds the cart: items kept per session.", "The totals come later."]),
+    "",
+    "## Decisions made during the work",
+    "- To confirm: kept 8 hours.",
+    "",
+    "## How to check",
+    "npm test",
+    "",
+    "## Verification",
+    "All green.",
+    "",
+  ].join("\n");
+
+test("PRM-R2, PRM-D20: a kit report's # line is the PR's title; a branch without one keeps the commit rule (null)", () => {
+  assert.deepEqual(reportTitle("feat/cart", [{ path: KIT, text: kitReport() }]), { title: "feat(cart): add the cart" });
+  assert.deepEqual(reportTitle("feat/cart", [{ path: "docs/reports/CART/S1_2026-12-12-1015Z_none_cart.md", text: kitReport() }]), { title: "feat(cart): add the cart" });
+  assert.deepEqual(reportTitle("feat/cart", [{ path: KIT, text: kitReport({ title: "feat!: drop the old cart" }) }]), { title: "feat!: drop the old cart" });
+  // Not a kit report's place or name: R2 as before.
+  assert.equal(reportTitle("feat/cart", []), null);
+  assert.equal(reportTitle("feat/cart", [{ path: "docs/reports/cart.md", text: kitReport() }]), null);
+  assert.equal(reportTitle("feat/cart", [{ path: "docs/reports/2026-12-12-1015Z_cart.md", text: kitReport() }]), null);
+  assert.equal(reportTitle("feat/cart", [{ path: "docs/reports/2026-13-12-1015Z_none_cart.md", text: kitReport() }]), null);
+});
+
+test("PRM-D20: with several kit reports, the newest task ID's counts", () => {
+  const older = { path: "docs/reports/2026-12-11-0900Z_none_cart.md", text: kitReport({ title: "feat(cart): the older" }) };
+  const newer = { path: "docs/reports/CART/S1_2026-12-12-1015Z_none_cart.md", text: kitReport() };
+  assert.deepEqual(reportTitle("feat/cart", [newer, older]), { title: "feat(cart): add the cart" });
+  assert.deepEqual(reportTitle("feat/cart", [older, newer]), { title: "feat(cart): add the cart" });
+  assert.match(prBody({ reports: [older, newer], commits: [] }), /^Report: docs\/reports\/CART\/S1_2026-12-12-1015Z_none_cart\.md$/m);
+});
+
+test("PRM-R2, PRM-D20: a kit report's title without the branch's type, or no title, stops, naming the report", () => {
+  const wrongType = reportTitle("fix/cart", [{ path: KIT, text: kitReport() }]);
+  assert.match(wrongType.error, /fix\(<scope>\)/);
+  assert.match(wrongType.error, /2026-12-12-1015Z_none_cart\.md/);
+  assert.match(reportTitle("feat/cart", [{ path: KIT, text: kitReport({ title: "add the cart" }) }]).error, /feat\(<scope>\)/);
+  assert.match(reportTitle("feat/cart", [{ path: KIT, text: "no title line\n## Context\nx\n" }]).error, /# <PR title>/);
+});
+
+test("PRM-R2, PRM-D20: a kit report's PR description: its Context as written, then Report, Spec and Ticket lines", () => {
+  const commits = [{ subject: "feat(cart): add" }];
+  assert.equal(
+    prBody({ reports: [{ path: KIT, text: kitReport() }], commits }),
+    "Adds the cart: items kept per session.\nThe totals come later.\n\nReport: docs/reports/2026-12-12-1015Z_none_cart.md\nSpec: docs/specs/CART-cart.md, slice CART-S1\n",
+  );
+  // A ticket is named; a "none" spec is left out.
+  assert.equal(prBody({ reports: [{ path: KIT, text: kitReport({ spec: "none", ticket: "#12" }) }], commits }), "Adds the cart: items kept per session.\nThe totals come later.\n\nReport: docs/reports/2026-12-12-1015Z_none_cart.md\nTicket: #12\n");
+  // No Context text: the references alone.
+  assert.equal(prBody({ reports: [{ path: KIT, text: kitReport({ context: [] }) }], commits }), "Report: docs/reports/2026-12-12-1015Z_none_cart.md\nSpec: docs/specs/CART-cart.md, slice CART-S1\n");
+  // A kit report beside another report: the kit report's text, not the commit list.
+  assert.match(prBody({ reports: [{ path: "docs/reports/notes.md", text: "# Notes\n" }, { path: KIT, text: kitReport() }], commits }), /^Adds the cart/);
+});
+
+test("PRM-R9, PRM-D20: the dry run says each branch's base: the one given, or, in a batch, what decides it", () => {
+  const ghLine = (lines) => lines.find((line) => line.includes("gh pr create"));
+  assert.match(ghLine(prDryRunLines(config, "shop", "feat/cart")), /--base main --head feat\/cart/);
+  assert.match(ghLine(prDryRunLines(config, "shop", "feat/cart", { base: "feat/base" })), /--base feat\/base --head feat\/cart/);
+  assert.match(ghLine(prDryRunLines(config, "shop", "feat/cart", { base: null })), /--base <main, or the branch of the batch it is built on> --head feat\/cart/);
+  assert.match(prDryRunLines(config, "shop", "feat/cart").join("\n"), /kit report/);
 });
 
 test("review of the batch: a push never becomes a delete: an empty or odd source is refused", () => {
