@@ -68,9 +68,11 @@ export const VM_LAYER = [
 
 /**
  * The VM's own Claude Code layer (IMG-R12, IMG-R15), root-owned, above the agent's user settings: no permission
- * prompts, and unattended: env-guard answers "deny" instead of "ask".
+ * prompts, and unattended: env-guard answers "deny" instead of "ask". AGC-D12: no permission rule but these (none):
+ * the allow, ask and deny rules of the user's and the project's settings are ignored, so a project kit's deny list
+ * (.env, secrets/) doesn't apply in a VM; hooks are another key and still run (env-guard).
  */
-export const MANAGED_SETTINGS = `${JSON.stringify({ permissions: { defaultMode: "bypassPermissions" }, env: { AGENT_WORKFLOW_UNATTENDED: "1" } }, null, 2)}\n`;
+export const MANAGED_SETTINGS = `${JSON.stringify({ permissions: { defaultMode: "bypassPermissions" }, allowManagedPermissionRulesOnly: true, env: { AGENT_WORKFLOW_UNATTENDED: "1" } }, null, 2)}\n`;
 
 /** apt-get's options in a VM: never wait on another apt run's lock, never stop on a config-file question. */
 export const APT_OPTIONS = "-o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold";

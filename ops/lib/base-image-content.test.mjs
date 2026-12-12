@@ -86,8 +86,8 @@ test("IMG-Q4: the agent gets sudo without a password, checked by visudo", () => 
   assert.match(script, /^visudo -cf \/etc\/sudoers\.d\/90-nbs-agent$/m);
 });
 
-test("IMG-R12, IMG-R15: the VM's managed settings run Claude Code without permission prompts, unattended", () => {
-  assert.deepEqual(JSON.parse(MANAGED_SETTINGS), { permissions: { defaultMode: "bypassPermissions" }, env: { AGENT_WORKFLOW_UNATTENDED: "1" } });
+test("IMG-R12, IMG-R15, AGC-D12: the VM's managed settings run Claude Code without permission prompts, unattended, with no permission rule but theirs", () => {
+  assert.deepEqual(JSON.parse(MANAGED_SETTINGS), { permissions: { defaultMode: "bypassPermissions" }, allowManagedPermissionRulesOnly: true, env: { AGENT_WORKFLOW_UNATTENDED: "1" } });
   assert.ok(script.includes(`printf '%s' '${MANAGED_SETTINGS.trim()}' > /etc/claude-code/managed-settings.json`));
 });
 

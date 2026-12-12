@@ -4,7 +4,9 @@ Things to keep in mind about `~/.claude/settings.json` that the file itself can'
 
 ## 1. `.env` deny rules only cover the Read tool
 
-`Read(./.env)` stops Claude from opening the file with its Read tool. It does not stop `cat .env`, `type .env` or a script reading it through Bash or PowerShell.
+`Read(./.env)` stops Claude from opening the file with its Read tool, and from commands Claude Code can read through, such as `cat .env` or `head .env`. It does not stop a command that reads files without naming them (`grep -r … .`) or a script that opens the file itself (Python, Node).
+
+**Not in a factory VM:** a VM holds test keys only and its agent works free, so its settings have no deny rules, and its managed settings make Claude Code ignore a project's own (`allowManagedPermissionRulesOnly`, AGC-D12).
 
 **If it matters on a project:** use Claude Code's sandboxing (OS-level filesystem restrictions), or a PreToolUse hook that blocks shell commands mentioning `.env` or `secrets/`. Better still, keep real secrets out of the working copy (secret manager, environment injected at runtime).
 

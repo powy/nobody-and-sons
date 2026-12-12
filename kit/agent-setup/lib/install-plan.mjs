@@ -214,11 +214,13 @@ export const vmInstructions = (agents, unattended) => {
 
 /**
  * AGC-R6: Claude Code's settings for an unattended VM: the kit's, without the ask list (nobody answers, IMG-R13), the
- * read restriction (IMG-R15) and plugins. Hooks (env-guard, session-log), allow and deny rules and the model are kept.
+ * read restriction (IMG-R15), the deny rules (AGC-D12: a VM holds test keys only, its agent reads a project's .env) and
+ * plugins. Hooks (env-guard, session-log), allow rules and the model are kept; in a factory VM the allow rules decide
+ * nothing (its managed settings take permission rules from themselves only, AGC-D12).
  */
 export const vmClaudeSettings = (settings) => {
   const { blockReadsOutsideWorkingDirectories: _top, enabledPlugins: _plugins, permissions = {}, ...rest } = settings;
-  const { ask: _ask, blockReadsOutsideWorkingDirectories: _inner, ...kept } = permissions;
+  const { ask: _ask, deny: _deny, blockReadsOutsideWorkingDirectories: _inner, ...kept } = permissions;
   return { ...rest, permissions: kept };
 };
 
