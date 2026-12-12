@@ -72,6 +72,14 @@ test("REV-R4, R7: the report lists the branches waiting for review in their orde
   assert.match(hostile, /evil\.example/);
 });
 
+test("REV-R4, DIR-D23 (review): a document that can't be read is said beside the review time the task's state holds; a cut review time names its file", () => {
+  const base = { project: "shop", now: "2026-12-09T11:00:00Z", copyAt: "2026-12-09T10:05:00Z", entries: [], progress: { blocked: [], toConfirm: [] }, usage: null, settle: [] };
+  const unread = reportText({ ...base, waiting: [{ branch: "feat/b", document: "reviews/b.md", documentProblem: "not read: too big", reviewTime: "about 20 minutes", base: "main", checks: undefined }] });
+  assert.match(unread, /feat\/b: review reviews\/b\.md \(not read: too big\) \(about 20 minutes\)/);
+  const long = reportText({ ...base, waiting: [{ branch: "feat/b", document: "reviews/b.md", reviewTime: "x".repeat(400), reviewTimeWhere: "tasks/b.json", base: "main", checks: undefined }] });
+  assert.match(long, /\(cut: the whole in tasks\/b\.json\)/);
+});
+
 test("PRM-R7: the director's Blocked and To confirm items are taken from progress.md", () => {
   const text = "# Progress\n## Done\n- x\n## To confirm\n- choice one\n- choice two\n## Blocked\n- need a key\n## Other\n- y\n";
   assert.deepEqual(progressItems(text), { toConfirm: ["choice one", "choice two"], blocked: ["need a key"] });

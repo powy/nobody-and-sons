@@ -5,7 +5,10 @@
 const ITEM = /^- (.*)$/;
 const OPTION = /^ {2}- ([a-z]+): (.*)$/;
 const ITEM_HEAD = /^([^:\s]+)(?::\s*(.*))?$/;
-const ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
+// DIR-D23: an id is also the summary of its kit report's task ID, so it follows the kit's rule: lowercase letters and
+// digits, single dashes between them, at most 63 characters (checked apart: no lookahead in the pattern).
+const ID = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const ID_MAX = 63;
 // The types the mailbox's gate accepts (ops/hooks/pre-receive.mjs, BRANCH_TYPES): copied, since this runs in the VM.
 const BRANCH_TYPES = ["feat", "fix", "refactor", "perf", "test", "docs", "build", "ci", "chore", "revert"];
 const BRANCH = new RegExp(`^(${BRANCH_TYPES.join("|")})/[a-z0-9][a-z0-9.-]*$`);
@@ -23,7 +26,7 @@ const readLine = (line) => {
   const head = item[1].trim().match(ITEM_HEAD);
   if (head?.[1] === "stop") return { stop: true, reason: (head[2] ?? "").trim() };
   if (!head || head[2] === undefined || head[2].trim() === "") return { error: "an item is `- <id>: <title>`" };
-  if (!ID.test(head[1])) return { error: `not an id: ${head[1]} (lowercase letters, digits and dashes, at most 63)` };
+  if (head[1].length > ID_MAX || !ID.test(head[1])) return { error: `not an id: ${head[1]} (lowercase letters and digits, single dashes between them, at most ${ID_MAX})` };
   return { item: { id: head[1], title: head[2].trim(), branch: `feat/${head[1]}`, after: [], areas: [] } };
 };
 
