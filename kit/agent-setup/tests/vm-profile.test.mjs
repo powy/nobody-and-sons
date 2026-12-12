@@ -56,7 +56,7 @@ test("AGC-R6: the shipped VM instructions are unattended: never wait for the use
   assert.equal(section(vm, "Running git"), section(read("core", "AGENTS.md"), "Running git"), "other sections unchanged");
 });
 
-test("AGC-R6: Claude Code's VM settings drop ask, the read restriction and plugins, and keep hooks, deny, allow and model", () => {
+test("AGC-R6: Claude Code's VM settings drop ask, the read restriction, the deny rules and plugins, and keep hooks, allow and model", () => {
   const kit = JSON.parse(read("adapters", "claude", "settings.json"));
   const original = structuredClone(kit);
   const vm = vmClaudeSettings(kit);
@@ -65,14 +65,15 @@ test("AGC-R6: Claude Code's VM settings drop ask, the read restriction and plugi
   assert.equal(vm.enabledPlugins, undefined);
   assert.doesNotMatch(JSON.stringify(vm), /blockReadsOutsideWorkingDirectories/);
   assert.deepEqual(vm.hooks, kit.hooks);
-  assert.deepEqual(vm.permissions.deny, kit.permissions.deny);
+  assert.ok(kit.permissions.deny.includes("Read(./.env)"), "the kit's own settings still deny .env");
+  assert.equal(vm.permissions.deny, undefined, "a VM holds test secrets only: its agent reads .env and secrets/ freely");
   assert.deepEqual(vm.permissions.allow, kit.permissions.allow);
   assert.equal(vm.model, kit.model);
 });
 
 test("AGC-R6: the read restriction is dropped wherever it sits (top level or under permissions)", () => {
   const vm = vmClaudeSettings({ blockReadsOutsideWorkingDirectories: true, permissions: { blockReadsOutsideWorkingDirectories: true, ask: ["Bash(x)"], deny: ["Read(.env)"] } });
-  assert.deepEqual(vm, { permissions: { deny: ["Read(.env)"] } });
+  assert.deepEqual(vm, { permissions: {} });
 });
 
 // --- Review round 1 (risk and correctness) ---
