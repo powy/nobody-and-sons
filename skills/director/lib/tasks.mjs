@@ -26,7 +26,16 @@ export const startAttempt = (task, item, { now, session, pid, identity = {}, che
 
 const HOUR_MS = 3_600_000;
 
-/** The session's answer, judged: { result, reason, question? }, a failure saying what was wrong. */
+// DIR-D23: one line, as the contract says; bounded so the task's state stays under what the host reads (REV-R8).
+const REVIEW_TIME_MAX = 300;
+
+/** DIR-D23: a done answer's review time, its first line trimmed and cut; none when it isn't text, never a failure. */
+const reviewTimeOf = (answer) => {
+  const value = typeof answer.reviewTime === "string" ? answer.reviewTime.trim().split(/\r?\n/)[0].trim().slice(0, REVIEW_TIME_MAX) : "";
+  return value ? { reviewTime: value } : {};
+};
+
+/** The session's answer, judged: { result, reason, question?, reviewTime? }, a failure saying what was wrong. */
 const readAnswer = (text) => {
   if (text === undefined) return { result: "failed", reason: "the session ended without its answer (tasks/<id>.outcome.json)" };
   let answer;
@@ -36,7 +45,7 @@ const readAnswer = (text) => {
     return { result: "failed", reason: "the session's answer is not JSON" };
   }
   const summary = typeof answer?.summary === "string" ? answer.summary : "";
-  if (answer?.outcome === "done") return { result: "done", reason: summary };
+  if (answer?.outcome === "done") return { result: "done", reason: summary, ...reviewTimeOf(answer) };
   if (answer?.outcome === "blocked") {
     return typeof answer.question === "string" && answer.question.trim()
       ? { result: "blocked", reason: summary, question: answer.question }
@@ -65,10 +74,14 @@ export const judgeAttempt = ({ task, now, alive, taskHours, quotaRefused, stopRe
 const FAILED = "failed";
 
 /** DIR-R11: the task once its running attempt ended; failed attempts beyond maxAttempts block it with a question. */
-export const endAttempt = (task, { now, result, reason, question }, maxAttempts) => {
+// DIR-D23: a done task keeps its answer's review time, for the host's review report; an earlier one never stays.
+export const endAttempt = (task, { now, result, reason, question, reviewTime }, maxAttempts) => {
   const attempts = [...task.attempts.slice(0, -1), { ...task.attempts.at(-1), endedAt: now.toISOString(), result, reason }];
   const failures = attempts.filter((attempt) => attempt.result === FAILED);
-  if (result === "done") return { ...task, attempts, state: "done" };
+  if (result === "done") {
+    const { reviewTime: _earlier, ...rest } = task;
+    return { ...rest, attempts, state: "done", ...(reviewTime ? { reviewTime } : {}) };
+  }
   if (result === "blocked") return { ...task, attempts, state: "blocked", question };
   if (result === FAILED && failures.length >= maxAttempts) {
     const what = failures.map((attempt, index) => `attempt ${index + 1}: ${attempt.reason}`).join("; ");

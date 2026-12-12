@@ -58,14 +58,19 @@ echo "$DIRECTOR_TASK $DIRECTOR_BRANCH $(git branch --show-current) $PWD" >> "$HO
 cat "$HOME/event.json"
 case "$mode" in
   done|done-noreview|done-badreview) echo "$DIRECTOR_TASK" > "work-$DIRECTOR_TASK.txt"
-        # DIR-R8 (S3): the review document a done task's branch carries (none, or one lacking a heading, for the two others).
-        if [ "$mode" != done-noreview ]; then mkdir -p docs/reports; { printf '# %s\n\n## What and why\nwork\n\n## Decisions to confirm\nnone\n\n## How to check\ncat\n\n' "$DIRECTOR_TASK"; [ "$mode" = done-badreview ] || printf '## Test results\nfine\n\n'; printf '## Review time\n1 min\n'; } > "docs/reports/2026-12-07-2300Z_$DIRECTOR_TASK.md"; fi
+        # DIR-R8, DIR-D23: the review document a done task's branch carries, the kit's report (none, or one lacking a
+        # section, for the two others).
+        if [ "$mode" != done-noreview ]; then mkdir -p docs/reports; { printf '# feat: %s\n\n- **Task ID:** 2026-12-07-2300Z_none_%s\n- **Spec / slice:** none\n- **Ticket:** none\n- **PR:** base: main\n- **Feature flag:** none\n\n## Context\nwork\n\n## Decisions made during the work\nnone\n\n## How to check\ncat\n\n' "$DIRECTOR_TASK" "$DIRECTOR_TASK"; [ "$mode" = done-badreview ] || printf '## Verification\nfine\n'; } > "docs/reports/2026-12-07-2300Z_none_$DIRECTOR_TASK.md"; fi
+        git add . && git commit -qm "feat: $DIRECTOR_TASK"
+        printf '{"outcome":"done","summary":"built %s","reviewTime":"1 min"}' "$DIRECTOR_TASK" > "$DIRECTOR_OUTCOME";;
+  done-spec) mkdir -p docs/specs docs/reports; printf '# PAY: Payments\n\nStatus: draft\n' > docs/specs/PAY-payments.md
+        { printf '# docs: %s\n\n- **Task ID:** 2026-12-07-2300Z_none_%s\n- **Spec / slice:** docs/specs/PAY-payments.md\n- **Ticket:** none\n- **PR:** base: main\n- **Feature flag:** none\n\n## Context\nspec\n\n## Decisions made during the work\nnone\n\n## How to check\nread\n\n## Verification\nnone\n' "$DIRECTOR_TASK" "$DIRECTOR_TASK"; } > "docs/reports/2026-12-07-2300Z_none_$DIRECTOR_TASK.md"
+        git add . && git commit -qm "docs: $DIRECTOR_TASK"
+        printf '{"outcome":"done","summary":"spec %s","reviewTime":"5 min"}' "$DIRECTOR_TASK" > "$DIRECTOR_OUTCOME";;
+  done-oldform) mkdir -p docs/reports
+        printf '# %s\n\n## What and why\nx\n\n## Decisions to confirm\nnone\n\n## How to check\nx\n\n## Test results\nx\n\n## Review time\n1 min\n' "$DIRECTOR_TASK" > "docs/reports/2026-12-07-2300Z_$DIRECTOR_TASK.md"
         git add . && git commit -qm "feat: $DIRECTOR_TASK"
         printf '{"outcome":"done","summary":"built %s"}' "$DIRECTOR_TASK" > "$DIRECTOR_OUTCOME";;
-  done-spec) mkdir -p docs/specs docs/reports; printf '# PAY: Payments\n\nStatus: draft\n' > docs/specs/PAY-payments.md
-        { printf '# %s\n\n## What and why\nspec\n\n## Decisions to confirm\nnone\n\n## How to check\nread\n\n## Test results\nnone\n\n## Review time\n5 min\n' "$DIRECTOR_TASK"; } > "docs/reports/2026-12-07-2300Z_$DIRECTOR_TASK.md"
-        git add . && git commit -qm "docs: $DIRECTOR_TASK"
-        printf '{"outcome":"done","summary":"spec %s"}' "$DIRECTOR_TASK" > "$DIRECTOR_OUTCOME";;
   blocked) printf '{"outcome":"blocked","summary":"needs a choice","question":"Which API?"}' > "$DIRECTOR_OUTCOME";;
   silent) ;;
   quota) printf '%s\\n' '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","unifiedWindows":{"five_hour":{"utilization":1,"resetsAt":'$(($(date +%s) + 3600))',"status":"rejected"}}}}'; exit 1;;
@@ -605,7 +610,7 @@ test("DIR-R8: a review document missing a heading fails the attempt, naming it; 
   const home = makeHome("bad-review", { roadmap: "- a: First\n", modes: ["done-badreview"], settings: { maxAttempts: 1, checkCommand: "touch \"$HOME/checked\"" } });
   step(home);
   const task = settle(home, "a");
-  assert.match(task.attempts[0].reason, /no review document: .*Test results/);
+  assert.match(task.attempts[0].reason, /no review document: .*missing: Verification/);
   assert.equal(existsSync(join(home, "checked")), false);
   assert.ok(!mailboxBranches(home).includes("feat/a"));
 });
@@ -614,7 +619,15 @@ test("DIR-R8: with its review document, a done task is pushed with it", () => {
   const home = makeHome("review", { roadmap: "- a: First\n" });
   step(home);
   assert.equal(settle(home, "a").state, "done");
-  assert.match(git(join(home, "mailbox.git"), "show", "feat/a:docs/reports/2026-12-07-2300Z_a.md"), /## Review time/);
+  assert.match(git(join(home, "mailbox.git"), "show", "feat/a:docs/reports/2026-12-07-2300Z_none_a.md"), /## Verification/);
+});
+
+test("DIR-R8, DIR-D23: a report in the old form (no ticket part, the five old headings) is no review document", () => {
+  const home = makeHome("old-form", { roadmap: "- a: First\n", modes: ["done-oldform"], settings: { maxAttempts: 1 } });
+  step(home);
+  const task = settle(home, "a");
+  assert.equal(task.state, "blocked");
+  assert.match(task.attempts[0].reason, /^no review document: feat\/a adds no docs\/reports\/<YYYY-MM-DD-HHMMZ>_none_a\.md/);
 });
 
 test("REV-R2, REV-R3: a pushed task leaves its review document in reviews/<id>.md, its tip and base in its state, and a checks record for that tip", () => {
@@ -627,8 +640,10 @@ test("REV-R2, REV-R3: a pushed task leaves its review document in reviews/<id>.m
   // REV-D5 (S3): the copy is the branch's document with the loop's stack line after its title (line 3, its own paragraph).
   const copy = readFileSync(join(folder(home), "reviews", "a.md"), "utf8").trim().split("\n");
   assert.equal(copy[2], "Stack: 1 of 1 on feat/a, base main");
-  assert.equal([...copy.slice(0, 2), ...copy.slice(4)].join("\n"), git(mailbox, "show", "feat/a:docs/reports/2026-12-07-2300Z_a.md"));
+  assert.equal([...copy.slice(0, 2), ...copy.slice(4)].join("\n"), git(mailbox, "show", "feat/a:docs/reports/2026-12-07-2300Z_none_a.md"));
   assert.equal(task.tip, tip);
+  // DIR-D23: the review time comes from the session's answer, recorded in the task's state for the host.
+  assert.equal(task.reviewTime, "1 min");
   assert.equal(task.base, "main");
   const record = JSON.parse(readFileSync(join(folder(home), "checks", "feat", "a.json"), "utf8"));
   assert.equal(record.sha, tip);
@@ -700,7 +715,10 @@ test("DIR-R8: a report already on main doesn't count: the branch must add its ow
   git(other, "config", "user.name", "u");
   git(other, "config", "user.email", "u@u.invalid");
   mkdirSync(join(other, "docs", "reports"), { recursive: true });
-  writeFileSync(join(other, "docs", "reports", "2026-12-01-0000Z_a.md"), "# Old\n\n## What and why\nx\n\n## Decisions to confirm\nnone\n\n## How to check\nx\n\n## Test results\nx\n\n## Review time\n1 min\n");
+  writeFileSync(
+    join(other, "docs", "reports", "2026-12-01-0000Z_none_a.md"),
+    "# Old\n\n- **Task ID:** 2026-12-01-0000Z_none_a\n- **Spec / slice:** none\n- **Ticket:** none\n- **PR:** base: main\n- **Feature flag:** none\n\n## Context\nx\n\n## Decisions made during the work\nnone\n\n## How to check\nx\n\n## Verification\nx\n",
+  );
   git(other, "add", ".");
   git(other, "commit", "-qm", "docs: an older report");
   git(other, "push", "-q", "origin", "main");
@@ -716,7 +734,7 @@ test("DIR-R8: a document missing a heading fails the attempt; the retry that wri
   step(home);
   const task = settle(home, "a");
   assert.equal(task.state, "waiting");
-  assert.match(task.attempts[0].reason, /no review document: .*Test results/);
+  assert.match(task.attempts[0].reason, /no review document: .*missing: Verification/);
   const done = settle(home, "a");
   assert.equal(done.state, "done");
   assert.equal(done.attempts.length, 2);

@@ -126,7 +126,10 @@ const quotaLine = (usage) => {
 /** REV-R4: one branch waiting for review: its place, document, review time, base and checks. Its texts are the VM's. */
 const waitingLine = (entry, index) => {
   const checks = entry.checks ? WHY[entry.checks.state](entry.checks) : WHY.noRecord();
-  return `- ${index + 1}. ${untrusted(entry.branch)}: review ${untrusted(entry.document)} (${entry.reviewTime === null ? "review time not given" : untrusted(entry.reviewTime)}); base ${untrusted(entry.base ?? "unknown")}; checks: ${checks}`;
+  // DIR-D23 (review): a document that can't be read is said beside the review time, which the task's state may hold.
+  const problem = entry.documentProblem ? ` (${untrusted(entry.documentProblem)})` : "";
+  const time = entry.reviewTime === null ? "review time not given" : untrusted(entry.reviewTime, entry.reviewTimeWhere ?? entry.document);
+  return `- ${index + 1}. ${untrusted(entry.branch)}: review ${untrusted(entry.document)}${problem} (${time}); base ${untrusted(entry.base ?? "unknown")}; checks: ${checks}`;
 };
 
 export const reportText = ({ project, now, copyAt, entries, progress, pushes = null, usage = null, notes = [], fresh = [], waiting = [], settle = [] }) => {
