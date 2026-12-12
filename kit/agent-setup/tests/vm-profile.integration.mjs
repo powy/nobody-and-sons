@@ -55,6 +55,17 @@ test("AGC-R6: with --vm, an existing settings.json is replaced by the VM setting
   assert.equal(existsSync(join(home, ".claude", "settings.agent-workflow-suggested.json")), false);
 });
 
+test("AGC-R6, AGC-D12: with --vm, the installed settings have no deny rules; without --vm, the suggested ones keep the kit's", () => {
+  const vmHome = freshHome("claude-vm-deny");
+  ran(install(vmHome, "--tool", "claude", "--vm"));
+  const vm = JSON.parse(readFileSync(join(vmHome, ".claude", "settings.json"), "utf8"));
+  assert.equal(vm.permissions.deny, undefined);
+  const userHome = freshHome("claude-user-deny");
+  ran(install(userHome, "--tool", "claude"));
+  const user = JSON.parse(readFileSync(join(userHome, ".claude", "settings.json"), "utf8"));
+  assert.deepEqual(user.permissions.deny, ["Read(./.env)", "Read(./.env.*)", "Read(./secrets/**)"]);
+});
+
 test("AGC-R6: with --vm, the shared instructions (read through CLAUDE.md) are the unattended ones; the director's folder stays", () => {
   const home = freshHome("instructions-vm");
   mkdirSync(join(home, ".claude", "skills", "director"), { recursive: true });
