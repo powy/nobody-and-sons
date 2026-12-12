@@ -37,28 +37,32 @@ export const batchOrder = (branches) => {
   return { order };
 };
 
-/**
- * PRM-D15: the lines shown before the one question: every branch to send, numbered in order, with its base and title;
- * those already in main; the question last (the only line ending with "?").
- * @param {Array<{name: string, base?: string, title?: string, nothing?: boolean}>} entries in order
- */
-// PRM-D20: the description shown under each branch's title, cut so the list stays one screen.
+// PRM-D20: the description shown under each branch's title, cut so the list stays one screen: 12 lines, each at most
+// 200 characters (review: one long line of the VM's must not fill the terminal).
 const DESCRIPTION_LINES = 12;
+const DESCRIPTION_WIDTH = 200;
 
-/** PRM-D20: a description as approval lines: indented, its first 12 lines, the rest counted; none without one. */
+/** PRM-D20: a description as approval lines: indented, its first 12 lines, each cut, the rest counted; none without one. */
 const descriptionLines = (body) => {
   if (typeof body !== "string" || body.trim() === "") return [];
   const lines = body.replace(/\n+$/, "").split("\n");
   const rest = lines.length - DESCRIPTION_LINES;
-  return [...lines.slice(0, DESCRIPTION_LINES).map((line) => `     ${line}`), ...(rest > 0 ? [`     … ${rest} more line${rest === 1 ? "" : "s"}`] : [])];
+  const shown = lines.slice(0, DESCRIPTION_LINES).map((line) => `     ${line.length > DESCRIPTION_WIDTH ? `${line.slice(0, DESCRIPTION_WIDTH)}…` : line}`);
+  return [...shown, ...(rest > 0 ? [`     … ${rest} more line${rest === 1 ? "" : "s"}`] : [])];
 };
 
+/**
+ * PRM-D15, PRM-D20: the lines shown before the one question: every branch to send, numbered in order, with its base
+ * and title, and under it the description its new PR gets (none for a PR already open: nothing new is sent to it);
+ * those already in main; the question last (the only line ending with "?").
+ * @param {Array<{name: string, base?: string, title?: string, nothing?: boolean, openPr?: number, body?: string}>} entries in order
+ */
 export const approvalLines = (project, entries) => {
   const sending = entries.filter((entry) => !entry.nothing);
   const count = `${sending.length} branch${sending.length === 1 ? "" : "es"}`;
   return [
     `nbs pr ${project}: to GitHub, in this order (each pushed, then its PR opened against its base, or its open PR updated):`,
-    ...sending.flatMap((entry, index) => [`  ${index + 1}. ${entry.name} → ${entry.base}: ${entry.title}${entry.openPr ? ` (PR #${entry.openPr} open: its new commits added)` : ""}`, ...descriptionLines(entry.body)]),
+    ...sending.flatMap((entry, index) => [`  ${index + 1}. ${entry.name} → ${entry.base}: ${entry.title}${entry.openPr ? ` (PR #${entry.openPr} open: its new commits added)` : ""}`, ...(entry.openPr ? [] : descriptionLines(entry.body))]),
     ...entries.filter((entry) => entry.nothing).map((entry) => `  ${entry.name}: already in main, nothing to send`),
     `Push these ${count} to GitHub and open their PRs, yes or no?`,
   ];

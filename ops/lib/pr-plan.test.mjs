@@ -2,8 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { checkoutPath } from "./layout.mjs";
 import { parseCommandLine } from "./nbs-plan.mjs";
-import { PR_BODY_MAX, branchRefusal, bundleRefsRefusal, fitBody, ghCreateWords, isProjectRemote, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, stagingUpdates, titleRefusal } from "./pr-plan.mjs";
-import { reportTitle } from "./pr-plan.mjs";
+import { PR_BODY_MAX, branchRefusal, bundleRefsRefusal, fitBody, ghCreateWords, isProjectRemote, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, reportTitle, stagingUpdates, titleRefusal } from "./pr-plan.mjs";
 
 // PRM-S1: nbs pr <project> <branch> (PRM-R1, R2, R9).
 const config = { hostName: "box", root: "/home/me/work", layout: "split", libvirtPool: "scald", projects: [{ name: "shop" }] };
@@ -226,6 +225,23 @@ test("PRM-R2, PRM-D20: a kit report's PR description: its Context as written, th
   assert.equal(prBody({ reports: [{ path: KIT, text: kitReport({ context: [] }) }], commits }), "Report: docs/reports/2026-12-12-1015Z_none_cart.md\nSpec: docs/specs/CART-cart.md, slice CART-S1\n");
   // A kit report beside another report: the kit report's text, not the commit list.
   assert.match(prBody({ reports: [{ path: "docs/reports/notes.md", text: "# Notes\n" }, { path: KIT, text: kitReport() }], commits }), /^Adds the cart/);
+});
+
+test("PRM-D20 (review): the Context heading as the director's check reads it; header values only from the header; a none with a remark is none", () => {
+  const description = (text) => prBody({ reports: [{ path: KIT, text }], commits: [] });
+  // `## Context ##` and a tab after ## are the loop's headings too; the next such heading ends the section.
+  const closed = kitReport().replace("## Context", "## Context ##").replace("## Decisions made during the work", "##\tDecisions made during the work");
+  assert.match(description(closed), /^Adds the cart: items kept per session\.\nThe totals come later\.\n\nReport: /);
+  // A header line missing, or `none yet`: left out; a look-alike line inside a section is not the header.
+  const noSpec = kitReport({ ticket: "none (no ticket)" }).replace(/^- \*\*Spec \/ slice:\*\*.*\n/m, "");
+  const lookAlike = noSpec.replace("The totals come later.", "The totals come later.\n- **Spec / slice:** docs/specs/FAKE-fake.md");
+  assert.equal(description(lookAlike), "Adds the cart: items kept per session.\nThe totals come later.\n- **Spec / slice:** docs/specs/FAKE-fake.md\n\nReport: docs/reports/2026-12-12-1015Z_none_cart.md\n");
+});
+
+test("PRM-D20 (review): a wrong kit-report title quoted in the error is cut, so one line can't fill the terminal", () => {
+  const long = reportTitle("feat/cart", [{ path: KIT, text: kitReport({ title: `docs(cart): ${"x".repeat(500)}` }) }]);
+  assert.ok(long.error.length < 400, long.error.length);
+  assert.match(long.error, /x…"/);
 });
 
 test("PRM-R9, PRM-D20: the dry run says each branch's base: the one given, or, in a batch, what decides it", () => {

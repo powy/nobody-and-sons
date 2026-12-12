@@ -230,6 +230,22 @@ test("PRM-D15, PRM-D20: the approval shows each branch's description; the dry ru
   assert.match(said.join("\n"), /--base <main, or the branch of the batch it is built on>/);
 });
 
+test("PRM-D20 (review): one branch's dry run says main; a kit report's description is shown before the approval", () => {
+  const p = fresh();
+  const said = [];
+  runBatch(config, p.project, ["feat/cart"], { ...p.options, dryRun: true, confirm: answering(false).confirm, say: (line) => said.push(line) });
+  assert.match(said.join("\n"), /gh pr create --base main --head feat\/cart/);
+  mkdirSync(join(p.seed, "docs", "reports"), { recursive: true });
+  const report = "# feat(cart): add the cart kept per session\n\n- **Task ID:** 2026-12-12-1015Z_none_cart\n- **Spec / slice:** none\n- **Ticket:** none\n- **PR:** none yet · base: main\n- **Feature flag:** none\n\n## Context\nThe cart, kept per session.\n\n## Decisions made during the work\nnone\n\n## How to check\nnpm test\n\n## Verification\nAll green.\n";
+  writeFileSync(join(p.seed, "docs", "reports", "2026-12-12-1015Z_none_cart.md"), report);
+  git(p.seed, "add", ".");
+  git(p.seed, "commit", "-q", "-m", "docs(cart): the review document");
+  git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart");
+  const user = answering(false);
+  runBatch(config, p.project, ["feat/cart"], { ...p.options, confirm: user.confirm });
+  assert.match(user.asked[0].join("\n"), /1\. feat\/cart → main: feat\(cart\): add the cart kept per session\n {5}The cart, kept per session\.\n {5}\n {5}Report: docs\/reports\/2026-12-12-1015Z_none_cart\.md/);
+});
+
 test("PRM-D16: the checkout's own branch diverged from the mailbox's: the batch stops before the question", () => {
   const p = fresh();
   addBranch(p, "fix/menu", "main", ["fix(menu): the typo"]);

@@ -12,6 +12,9 @@ const BRANCH = new RegExp(`^(${BRANCH_TYPES.join("|")})/[a-z0-9][a-z0-9.-]*$`);
 export const branchRefusal = (branch) =>
   BRANCH.test(branch) && !branch.includes("..") ? null : `not a branch the gate accepts: ${JSON.stringify(branch)} (<type>/<slug>, type: ${BRANCH_TYPES.join(", ")})`;
 
+/** The title form PRM-R2 asks of a branch's type: <type>(<scope>)!: … */
+const titleForm = (branch) => new RegExp(`^${branch.split("/")[0]}(\\([^()\\s]+\\))?!?: \\S`);
+
 /**
  * PRM-R2: the subject of the branch's first commit (oldest first) of the form <type>(<scope>)!: … with the branch's
  * type; null when none.
@@ -50,12 +53,26 @@ const kitReportOf = (reports) =>
 
 const linesOf = (text) => text.split("\n").map((line) => line.replace(/\r$/, ""));
 
-/** The title form PRM-R2 asks of a branch's type: <type>(<scope>)!: … */
-const titleForm = (branch) => new RegExp(`^${branch.split("/")[0]}(\\([^()\\s]+\\))?!?: \\S`);
+/**
+ * A level-2 heading's text, as the director's check reads it (skills/director/lib/review.mjs `headingOf`, copied:
+ * skills/ and ops/ don't share code): a space or tab after `##`, closing #s allowed; null for any other line. Read
+ * without a backtracking regex (the report is the VM's).
+ */
+const headingOf = (line) => {
+  if (!/^##[ \t]/.test(line)) return null;
+  const text = line.slice(3).trim();
+  let end = text.length;
+  while (end > 0 && text[end - 1] === "#") end -= 1;
+  const closed = end < text.length && end > 0 && /[ \t]/.test(text[end - 1]) ? text.slice(0, end).trim() : text;
+  return closed === "" ? null : closed;
+};
+
+/** Review: text of the VM's quoted in an error, cut so one line can't fill the terminal. */
+const quoted = (text) => (text.length > 80 ? `${text.slice(0, 80)}…` : text);
 
 /**
- * PRM-R2, PRM-D20: the PR's title from the branch's kit report: {title}; {error} when its first line isn't `# ` or its
- * title hasn't the branch's type; null when the branch adds no kit report (R2's commit rule applies).
+ * PRM-R2, PRM-D20: the PR's title from the branch's kit report: {title}; {error} when its first line isn't `# `
+ * or its title hasn't the branch's type; null when the branch adds no kit report (R2's commit rule applies).
  */
 export const reportTitle = (branch, reports) => {
   const report = kitReportOf(reports);
@@ -64,28 +81,37 @@ export const reportTitle = (branch, reports) => {
   if (!first.startsWith("# ")) return { error: `${report.path} has no '# <PR title>' first line (PRM-D20): nothing was pushed; fix the report in the VM` };
   const title = first.slice(2).trim();
   if (!titleForm(branch).test(title)) {
-    return { error: `${report.path}'s title "${title}" is not "${branch.split("/")[0]}(<scope>): …", the branch's type (PRM-R2, PRM-D20): nothing was pushed; fix the report in the VM` };
+    return { error: `${report.path}'s title "${quoted(title)}" is not "${branch.split("/")[0]}(<scope>): …", the branch's type (PRM-R2, PRM-D20): nothing was pushed; fix the report in the VM` };
   }
   return { title };
 };
 
-/** PRM-D20: a kit report's description: its Context as written, then its Report, Spec and Ticket lines. */
+/** A header value left out of the description: empty, or `none` (with a remark or not: `none yet`). */
+const isNone = (value) => value === "" || /^none\b/i.test(value);
+
+/**
+ * PRM-D20: a kit report's description: its Context as written (the director's heading rule), then its Report, Spec and
+ * Ticket lines, the values read only from the header (before the first section).
+ */
 const kitDescription = (report) => {
   const lines = linesOf(report.text);
-  const start = lines.findIndex((line) => line.startsWith("## ") && line.slice(3).trim() === "Context");
+  const firstSection = lines.findIndex((line) => headingOf(line) !== null);
+  const header = firstSection === -1 ? lines : lines.slice(0, firstSection);
+  const valueOf = (field) => {
+    const marker = `- **${field}:**`;
+    const value = header.find((line) => line.startsWith(marker))?.slice(marker.length).trim() ?? "";
+    return isNone(value) ? null : value;
+  };
+  const start = lines.findIndex((line) => headingOf(line) === "Context");
   const after = start === -1 ? [] : lines.slice(start + 1);
-  const end = after.findIndex((line) => /^#{1,2} /.test(line));
+  const end = after.findIndex((line) => headingOf(line) !== null || /^#{1,2} /.test(line));
   const context = end === -1 ? after : after.slice(0, end);
   const first = context.findIndex((line) => line.trim() !== "");
   const last = context.findLastIndex((line) => line.trim() !== "");
-  const text = first === -1 ? [] : context.slice(first, last + 1);
-  const header = (field) => {
-    const marker = `- **${field}:**`;
-    const value = lines.find((line) => line.startsWith(marker))?.slice(marker.length).trim() ?? "";
-    return value === "" || /^none\.?$/i.test(value) ? null : value;
-  };
-  const references = [`Report: ${report.path}`, ...[["Spec", header("Spec / slice")], ["Ticket", header("Ticket")]].filter(([, value]) => value !== null).map(([name, value]) => `${name}: ${value}`)];
-  return [...(text.length ? [...text, ""] : []), ...references].map((line) => `${line}\n`).join("");
+  const text = first === -1 ? [] : [...context.slice(first, last + 1), ""];
+  const spec = valueOf("Spec / slice");
+  const ticket = valueOf("Ticket");
+  return [...text, `Report: ${report.path}`, ...(spec ? [`Spec: ${spec}`] : []), ...(ticket ? [`Ticket: ${ticket}`] : [])].map((line) => `${line}\n`).join("");
 };
 
 /**
@@ -130,15 +156,18 @@ export const pushWords = (branch, commit) => {
   return ["git", "push", "origin", `${commit ?? `refs/heads/${branch}`}:refs/heads/${branch}`];
 };
 
-/** PRM-R9: what nbs pr runs, in order, as lines to read (the dry run). */
+/**
+ * PRM-R9, PRM-D20: what nbs pr runs, in order, as lines to read (the dry run). base: the PR's base (default main), or
+ * null for a branch of a batch, whose base only the bundle tells (PRM-D16), which a dry run never asks for: the line
+ * then says what decides it, not a guess.
+ */
 export const prDryRunLines = (config, project, branch, { base = "main" } = {}) => {
   const paths = workspacePaths(config, project);
   const checkout = checkoutPath(config, project);
   const bundleWrapper = Object.keys(WRAPPERS).find((path) => path.endsWith("/nbs-bundle-branches"));
-  // PRM-D20: in a batch the base comes from the bundle (PRM-D16), which a dry run never asks for: said, not guessed.
-  const words = ghCreateWords(branch, "<title>", base ?? "main");
-  const at = words.indexOf("--base");
-  const create = base === null ? `${shellLine(words.slice(0, at + 1))} <main, or the branch of the batch it is built on> ${shellLine(words.slice(at + 2))}` : shellLine(words);
+  const create = base === null
+    ? `${shellLine(["gh", "pr", "create", "--base"])} <main, or the branch of the batch it is built on> ${shellLine(["--head", branch, "--title", "<title>", "--body-file", "-"])}`
+    : shellLine(ghCreateWords(branch, "<title>", base));
   return [
     shellLine(["sudo", "-u", FACTORY, bundleWrapper, project]),
     `read ${paths.branchesBundle} (a regular file of ${FACTORY}'s, never through a link)`,

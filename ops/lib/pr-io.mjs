@@ -210,7 +210,8 @@ export const branchTitle = (config, project, branch, { base = "main", gh, commit
   if (continued?.error) return { error: continued.error };
   const title = fromReport?.title ?? fromCommits ?? continued;
   const badTitle = title && titleRefusal(title);
-  if (badTitle) return { error: `${branch}: ${badTitle}: nothing was pushed; fix the commit's subject in the VM` };
+  // Review: the message names what to fix: the report's # line, or the commit's subject.
+  if (badTitle) return { error: `${branch}: ${badTitle}: nothing was pushed; ${fromReport ? "fix the # line of the branch's kit report (docs/reports/) in the VM" : "fix the commit's subject in the VM"}` };
   if (!title) {
     return {
       error: [
