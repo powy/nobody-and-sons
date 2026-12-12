@@ -358,7 +358,7 @@ const prompt = (project, item, task, outcomePath, conflict, place) =>
     place ? `Your branch's place in its stack (REV-D5): ${place}. In your review document's \`- **PR:**\` header line, write it in place of \`base: main\` (DIR-D23).` : "",
     conflict ? `The mailbox's main conflicts with ${item.branch} (${listed(conflict)}): before anything else, merge origin/main into it and resolve the conflicts in a merge commit, never a rebase.` : "",
     task?.attempts.length ? `Earlier attempts of this task: ${task.attempts.map((attempt, index) => `attempt ${index + 1}: ${attempt.result}${attempt.reason ? ` (${attempt.reason})` : ""}`).join("; ")}.` : "",
-    `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what you did>", "reviewTime": "<your estimate of the review time, and what deserves the most attention>"} when the task is done and its checks pass, or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question, with your recommended answer>"} when it needs the user.`,
+    `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what you did>"} when the task is done and its checks pass (optionally with "reviewTime": "<your estimate of the review time, and what deserves the most attention>"), or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question, with your recommended answer>"} when it needs the user.`,
   ]
     .filter(Boolean)
     .join("\n\n");

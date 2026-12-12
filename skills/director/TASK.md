@@ -64,7 +64,7 @@ Use the feature, slice and review skills as they are written; only the answers a
 
 ## Your answer
 Before you end, write the answer file whose path is in `$DIRECTOR_OUTCOME` (the prompt names it too), as JSON:
-- `{"outcome": "done", "summary": "<what you did, one line>", "reviewTime": "<your estimate of the user's review time, e.g. about 20 minutes, and what deserves the most attention>"}` when the item is done, committed, checked and documented (the review time goes here, not in the report: it isn't a permanent record);
+- `{"outcome": "done", "summary": "<what you did, one line>"}` when the item is done, committed, checked and documented. Optionally add `"reviewTime": "<your estimate of the user's review time, e.g. about 20 minutes, and what deserves the most attention>"`: a help for the user's review, never required; it goes here, not in the report, since it isn't a permanent record;
 - `{"outcome": "blocked", "summary": "<where it stands>", "question": "<one question, with your recommended answer>"}` when it needs the user.
 
 Write nothing else there. An ended session without a valid answer counts as a failed attempt.
