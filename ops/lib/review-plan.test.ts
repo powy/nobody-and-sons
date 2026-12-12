@@ -16,7 +16,7 @@ test("REV-R2, R4: a task state file read: id, branch, state, question, the pushe
       { startedAt: "2026-12-09T09:10:00Z", endedAt: "2026-12-09T10:00:00Z", result: "done" },
     ],
   });
-  assert.deepEqual(parseTaskState(text), { id: "login", branch: "feat/login", state: "done", question: "", tip: A, base: "main", pushedAt: "2026-12-09T10:00:00Z" });
+  assert.deepEqual(parseTaskState(text), { id: "login", branch: "feat/login", state: "done", question: "", tip: A, base: "main", pushedAt: "2026-12-09T10:00:00Z", reviewTime: null });
   assert.deepEqual(parseTaskState(JSON.stringify({ id: "b", branch: "feat/b", state: "blocked", question: "Which key?", attempts: [] })), {
     id: "b",
     branch: "feat/b",
@@ -25,7 +25,11 @@ test("REV-R2, R4: a task state file read: id, branch, state, question, the pushe
     tip: null,
     base: null,
     pushedAt: null,
+    reviewTime: null,
   });
+  // DIR-D23: the review time the session's answer gave, recorded by the loop.
+  assert.equal(parseTaskState(JSON.stringify({ id: "c", branch: "feat/c", state: "done", reviewTime: "about 20 minutes" })).reviewTime, "about 20 minutes");
+  assert.equal(parseTaskState(JSON.stringify({ id: "c", branch: "feat/c", state: "done", reviewTime: 7 })).reviewTime, null);
   assert.match(parseTaskState("{").error ?? "", /not JSON/);
   assert.match(parseTaskState("[]").error ?? "", /not an object/);
   assert.match(parseTaskState(JSON.stringify({ id: "x", branch: "feat/x", state: "done", tip: "nope" })).error ?? "", /tip/);
@@ -70,6 +74,38 @@ test("REV-R4, R7: a review document read: its Review time line and its decisions
   });
   assert.deepEqual(reviewFacts("## Decisions to confirm\nnone\n## Review time\nabout 5 minutes\n"), { reviewTime: "about 5 minutes", decisions: [] });
   assert.deepEqual(reviewFacts("## Decisions to confirm\nNone.\n"), { reviewTime: null, decisions: [] });
+});
+
+test("REV-R7, DIR-D23: in a kit report, the decisions to confirm are the items of 'Decisions made during the work' marked To confirm", () => {
+  const text = [
+    "# feat(auth): add the login page",
+    "",
+    "- **Task ID:** 2026-12-12-1015Z_none_login",
+    "",
+    "## Context",
+    "Adds the login page.",
+    "## Decisions made during the work",
+    "- To confirm: sessions last 8 hours (spec LOGIN-D2). Alternative: 24 hours.",
+    "  more about it",
+    "- Passwords hashed with scrypt, as the spec says.",
+    "- **To confirm:** the form posts to /api/login.",
+    "* to confirm: no rate limit yet.",
+    "## How to check",
+    "npm test",
+  ].join("\n");
+  assert.deepEqual(reviewFacts(text), {
+    reviewTime: null,
+    decisions: ["sessions last 8 hours (spec LOGIN-D2). Alternative: 24 hours.", "the form posts to /api/login.", "no rate limit yet."],
+  });
+  assert.deepEqual(reviewFacts("## Decisions made during the work\nnone\n"), { reviewTime: null, decisions: [] });
+  assert.deepEqual(reviewFacts("## Decisions made during the work\n- Kept the spec's names.\n"), { reviewTime: null, decisions: [] });
+});
+
+test("REV-R4, REV-R7: an old-form document (before DIR-D23) still gives its Review time and Decisions to confirm, beside a kit one's", () => {
+  assert.deepEqual(reviewFacts("## Decisions to confirm\n- A.\n## Decisions made during the work\n- To confirm: B.\n## Review time\n5 min\n"), {
+    reviewTime: "5 min",
+    decisions: ["A.", "B."],
+  });
 });
 
 test("REV-R4: the review order: a base before the branches stacked on it, then the oldest push first", () => {
