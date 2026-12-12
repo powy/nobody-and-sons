@@ -102,6 +102,10 @@ test("REV-R7, DIR-D23: in a kit report, the decisions to confirm are the items o
   assert.deepEqual(reviewFacts("## Decisions made during the work\n- Kept the spec's names.\n"), { reviewTime: null, decisions: [] });
 });
 
+test("REV-R7, DIR-D23 (review): the bold may close before the colon: **To confirm**: is marked too", () => {
+  assert.deepEqual(reviewFacts("## Decisions made during the work\n- **To confirm**: kept 8 hours.\n- To confirmed: not a marker.\n").decisions, ["kept 8 hours."]);
+});
+
 test("REV-R4, REV-R7: an old-form document (before DIR-D23) still gives its Review time and Decisions to confirm, beside a kit one's", () => {
   assert.deepEqual(reviewFacts("## Decisions to confirm\n- A.\n## Decisions made during the work\n- To confirm: B.\n## Review time\n5 min\n"), {
     reviewTime: "5 min",

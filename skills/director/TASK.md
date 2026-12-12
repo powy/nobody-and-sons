@@ -19,7 +19,7 @@ Use the feature, slice and review skills as they are written; only the answers a
 - **Red-test gate (slice skill):** have the tests approved by the `arbiter` agent instead of the user; record its verdict in the review document's "Verification".
 - **Review (review skill):** run it as written; its findings and what you did about them go in the review document.
 - **A reversible choice** (an open question, a choice between options, an ambiguous requirement): take the most cautious option, log it with agent-log, and list it under "Decisions made during the work" as an item starting with `To confirm:`.
-- **No pull request:** where a skill says to propose or open a PR (or PR 0), don't; the review document's first line is the PR's proposed title, and the document is what the PR's description will link to. Where a skill says to give the user a summary, the review document is that summary.
+- **No pull request:** where a skill says to propose or open a PR (or PR 0), don't; the review document's first line is the PR's proposed title, and `nbs pr` takes the document as the PR's description. Where a skill says to give the user a summary, the review document is that summary.
 - **No Checks section** in the project's AGENTS.md: don't stop to offer setup-project; use the package scripts (or the obvious test command) and say so under "Decisions made during the work", as `To confirm:`.
 - **Answer `blocked`** (commit what you have first, then one specific question and your recommended answer) on any of these:
   - a high-impact choice: the data model of real data, security, a major dependency, a public contract;
@@ -37,18 +37,19 @@ Use the feature, slice and review skills as they are written; only the answers a
    - **Its first lines:** `# <the PR's proposed title>` (the project's PR title format), then the template's header, every line kept:
      ```markdown
      - **Task ID:** <the task ID, exactly as in the file's name>
-     - **Spec / slice:** <docs/specs/<CODE>-<slug>.md, slice <CODE>-S<n> / none>
+     - **Spec / slice:** docs/specs/PAY-payments.md, slice PAY-S2
      - **Ticket:** none
-     - **PR:** base: <the branch this one starts from: main, or the stack's line the prompt gives>
-     - **Feature flag:** <name / none>
+     - **PR:** none yet · base: main
+     - **Feature flag:** none
      ```
+     These are examples: name your spec and slice (or write `none`), and your flag if there is one. When the prompt gives your branch's place in its stack, replace `base: main` with that line as given.
    - **Its sections:** these four, exactly as written, each followed by your own text ("none" rather than empty; the lines below say what goes there, they are not the text):
      ```markdown
      ## Context
      What the branch changes and why, in a few lines; the item, the spec and its requirement IDs.
 
      ## Decisions made during the work
-     Each decision: what, why, the alternatives, where it was recorded (spec decision, ADR, agent-log). Every choice you took alone is an item starting with `To confirm:`, so the user's review lists it.
+     Each decision: what, why, the alternatives, where it was recorded (spec decision, ADR, agent-log). Every choice you took alone is its own top-level `- To confirm: <the decision, on one line>` bullet (not numbered, not nested, the details on the line), so the user's review lists it.
 
      ## How to check
      The commands or steps that show it works, from a fresh checkout of the branch.
@@ -57,7 +58,7 @@ Use the feature, slice and review skills as they are written; only the answers a
      The checks you ran and their results (counts), the arbiter's verdict at the red-test gate, the review's outcome.
      ```
      And, only when you have something to say, the template's other sections, before "How to check": `## What was tried` (approaches abandoned, and why), `## Findings` (what the work revealed: hidden constraints, wrong assumptions), `## Open points` (follow-ups, limits, risks).
-   - It stays in the project's history: write it as a permanent record, nothing about this session or the review to come.
+   - It stays in the project's history: write it as a permanent record, nothing about this session; the `To confirm:` bullets are its only mention of the review to come.
 
 3. Commit it on the branch. The loop refuses a `done` without it, or with its title, a header line or a section missing or empty: the attempt fails and the task is tried again, then blocked.
 

@@ -87,8 +87,9 @@ const sections = (source: string): Map<string, string[]> => {
 const isNone = (line: string): boolean => /^none\.?$/i.test(line.trim());
 
 const ITEM = /^[-*][ \t]+/;
-// DIR-D23: a decision the session took alone, in a kit report: an item starting with "To confirm:", bold or not.
-const TO_CONFIRM = /^(?:\*\*)?to confirm:(?:\*\*)?[ \t]*/i;
+// DIR-D23: a decision the session took alone, in a kit report: an item starting with "To confirm:", bold or not (the
+// colon inside the bold or after it).
+const TO_CONFIRM = /^(?:\*\*)?to confirm(?::\*\*|\*\*:|:)[ \t]*/i;
 
 /** An old-form document's (before DIR-D23) "Decisions to confirm": its items, or its lines when it has none. */
 const oldDecisions = (found: Map<string, string[]>): string[] => {

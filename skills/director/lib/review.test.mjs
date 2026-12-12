@@ -7,6 +7,7 @@ import {
   OPTIONAL_SECTIONS,
   REPORT_HEADER_FIELDS,
   REVIEW_SECTIONS,
+  reportableId,
   reportTaskId,
   reviewCopyPath,
   reviewDocumentOf,
@@ -32,6 +33,11 @@ test("DIR-R8, DIR-D23: the kit's header fields and the required sections, in the
   assert.deepEqual(REPORT_HEADER_FIELDS, ["Task ID", "Spec / slice", "Ticket", "PR", "Feature flag"]);
   assert.deepEqual(REVIEW_SECTIONS, ["Context", "Decisions made during the work", "How to check", "Verification"]);
   assert.deepEqual(OPTIONAL_SECTIONS, ["What was tried", "Findings", "Open points"]);
+});
+
+test("DIR-D23 (review): a roadmap id the kit's summary rule refuses can name no report", () => {
+  for (const id of ["login", "a-b", "s2", "a1-b2-c3"]) assert.equal(reportableId(id), true, id);
+  for (const id of ["a--b", "fix-", "-a", "Login"]) assert.equal(reportableId(id), false, id);
 });
 
 test("DIR-D23: a report's task ID is read from its kit path: <task ID>.md, or <CODE>/S<n>_<task ID>.md", () => {

@@ -16,7 +16,7 @@ import { isSameProcess, parseProcStat, sessionRunning } from "./lib/process.mjs"
 import { ALLOWED_STATUSES, lastRateLimitStatus } from "./lib/quota.mjs";
 import { parseRoadmap } from "./lib/roadmap.mjs";
 import { countUnreviewed, fillDecision, mergeFill, roadmapDone } from "./lib/fill.mjs";
-import { reviewCopyPath, reviewDocumentOf, reviewDocumentProblems, withStackLine } from "./lib/review.mjs";
+import { reportableId, reviewCopyPath, reviewDocumentOf, reviewDocumentProblems, withStackLine } from "./lib/review.mjs";
 import { checksRecord, checksRecordPath, checksRecordText } from "./lib/checks-record.mjs";
 import { claudeFlags, parseSettings } from "./lib/settings.mjs";
 import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/tasks.mjs";
@@ -55,6 +55,7 @@ const reviewProblem = (checkout, task) => {
   // A git failure is said as such (not as a missing document), so the retry isn't sent to write one.
   if (added.status !== 0) return `can't list what ${task.branch} adds (git): ${added.err}`;
   const path = reviewDocumentOf(added.out.split("\n").filter(Boolean), task.id);
+  if (path === null && !reportableId(task.id)) return `no review document can be named for ${task.id}: a report's task ID needs lowercase letters and digits with single dashes between them; rename the roadmap item`;
   if (path === null) return `no review document: ${task.branch} adds no docs/reports/<YYYY-MM-DD-HHMMZ>_none_${task.id}.md (or <CODE>/S<n>_<that>.md)`;
   const shown = git(checkout, "show", `HEAD:${path}`);
   if (shown.status !== 0) return `can't read ${path} (git): ${shown.err}`;
@@ -355,7 +356,7 @@ const prompt = (project, item, task, outcomePath, conflict, place) =>
   [
     `You are a task session of the director of ${project}, working unattended. Follow ${TASK_RULES} (a task session's rules: they say which parts of the director's rules in ${SKILL} apply to you) and the project's AGENTS.md.`,
     `Your task, one roadmap item: ${item.id}: ${item.title}. Work on the branch ${item.branch} (already checked out); commit your work there.`,
-    place ? `Your branch's place in its stack (REV-D5): ${place}. Put it in your review document's \`- **PR:**\` header line, after its base (DIR-D23; the copy the host reads gets the loop's own line after its title).` : "",
+    place ? `Your branch's place in its stack (REV-D5): ${place}. In your review document's \`- **PR:**\` header line, write it in place of \`base: main\` (DIR-D23).` : "",
     conflict ? `The mailbox's main conflicts with ${item.branch} (${listed(conflict)}): before anything else, merge origin/main into it and resolve the conflicts in a merge commit, never a rebase.` : "",
     task?.attempts.length ? `Earlier attempts of this task: ${task.attempts.map((attempt, index) => `attempt ${index + 1}: ${attempt.result}${attempt.reason ? ` (${attempt.reason})` : ""}`).join("; ")}.` : "",
     `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what you did>", "reviewTime": "<your estimate of the review time, and what deserves the most attention>"} when the task is done and its checks pass, or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question, with your recommended answer>"} when it needs the user.`,

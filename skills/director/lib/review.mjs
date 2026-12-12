@@ -56,15 +56,20 @@ const headerProblems = (text, path) => {
   const lines = text.split("\n").map((line) => line.replace(/\r$/, ""));
   const first = lines.find((line) => line.trim() !== "") ?? "";
   const title = first.startsWith("# ") ? [] : ["no title: the first line must be '# <PR title>'"];
-  const fields = REPORT_HEADER_FIELDS.flatMap((field) => {
+  const valueOf = (field) => {
     const marker = `- **${field}:**`;
-    const values = lines.filter((line) => line.startsWith(marker)).map((line) => line.slice(marker.length).trim());
-    if (values.length === 0) return [`no header line: ${marker}`];
-    const fileTaskId = reportTaskId(path);
-    return field === "Task ID" && fileTaskId !== null && values[0] !== fileTaskId ? [`Task ID: ${values[0]}, not the file's ${fileTaskId}`] : [];
-  });
-  return [...title, ...fields];
+    const line = lines.find((candidate) => candidate.startsWith(marker));
+    return line === undefined ? null : line.slice(marker.length).trim();
+  };
+  const missing = REPORT_HEADER_FIELDS.filter((field) => valueOf(field) === null).map((field) => `no header line: - **${field}:**`);
+  const taskId = valueOf("Task ID");
+  const fileTaskId = reportTaskId(path);
+  const wrongId = taskId !== null && fileTaskId !== null && taskId !== fileTaskId ? [`Task ID: ${taskId}, not the file's ${fileTaskId}`] : [];
+  return [...title, ...missing, ...wrongId];
 };
+
+/** DIR-D23: whether a roadmap id can be a kit task ID's summary (the roadmap's own rule is looser: `a--b`, `fix-`). */
+export const reportableId = (id) => /^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(id);
 
 /**
  * DIR-R8, DIR-D23: what the document at `path` lacks, one line each: its title, a header line, its Task ID, then per

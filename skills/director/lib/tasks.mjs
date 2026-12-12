@@ -26,9 +26,12 @@ export const startAttempt = (task, item, { now, session, pid, identity = {}, che
 
 const HOUR_MS = 3_600_000;
 
-/** DIR-D23: a done answer's review time, trimmed; none when it isn't text, never a failure. */
+// DIR-D23: one line, as the contract says; bounded so the task's state stays under what the host reads (REV-R8).
+const REVIEW_TIME_MAX = 300;
+
+/** DIR-D23: a done answer's review time, its first line trimmed and cut; none when it isn't text, never a failure. */
 const reviewTimeOf = (answer) => {
-  const value = typeof answer.reviewTime === "string" ? answer.reviewTime.trim() : "";
+  const value = typeof answer.reviewTime === "string" ? answer.reviewTime.trim().split(/\r?\n/)[0].trim().slice(0, REVIEW_TIME_MAX) : "";
   return value ? { reviewTime: value } : {};
 };
 

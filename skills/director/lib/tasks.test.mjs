@@ -51,6 +51,12 @@ test("DIR-R8, DIR-D23: a done answer may give the review time, kept trimmed; one
   assert.deepEqual(judge({ outcomeText: JSON.stringify({ outcome: "blocked", summary: "s", question: "Which API?", reviewTime: "5 min" }) }), { result: "blocked", reason: "s", question: "Which API?" });
 });
 
+test("DIR-D23 (review): the review time kept is one line, cut at 300 characters", () => {
+  const kept = (reviewTime) => judge({ outcomeText: JSON.stringify({ outcome: "done", summary: "built", reviewTime }) }).reviewTime;
+  assert.equal(kept("about 20 minutes\nthe totals most\n"), "about 20 minutes");
+  assert.equal(kept("x".repeat(5000)).length, 300);
+});
+
 test("DIR-R8, DIR-D23: a done task keeps its answer's review time for the host's review report; a done without one has none", () => {
   const end = (fields) => endAttempt(running, { now: at("2026-12-07T11:00:00Z"), ...fields }, 2);
   assert.equal(end({ result: "done", reason: "built", reviewTime: "about 20 minutes" }).reviewTime, "about 20 minutes");
