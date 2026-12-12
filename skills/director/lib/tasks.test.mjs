@@ -39,6 +39,32 @@ test("DIR-R11: the session's answer decides: done, blocked with its question; no
   assert.equal(judge({}).result, "failed");
 });
 
+test("DIR-R8, DIR-D23: a done answer may give the review time, kept trimmed; one that isn't text is left out, never a failure", () => {
+  assert.deepEqual(judge({ outcomeText: JSON.stringify({ outcome: "done", summary: "built", reviewTime: " about 20 minutes; the session code most " }) }), {
+    result: "done",
+    reason: "built",
+    reviewTime: "about 20 minutes; the session code most",
+  });
+  assert.deepEqual(judge({ outcomeText: JSON.stringify({ outcome: "done", summary: "built", reviewTime: "  " }) }), { result: "done", reason: "built" });
+  assert.deepEqual(judge({ outcomeText: JSON.stringify({ outcome: "done", summary: "built", reviewTime: 20 }) }), { result: "done", reason: "built" });
+  // Only a done answer carries it.
+  assert.deepEqual(judge({ outcomeText: JSON.stringify({ outcome: "blocked", summary: "s", question: "Which API?", reviewTime: "5 min" }) }), { result: "blocked", reason: "s", question: "Which API?" });
+});
+
+test("DIR-D23 (review): the review time kept is one line, cut at 300 characters", () => {
+  const kept = (reviewTime) => judge({ outcomeText: JSON.stringify({ outcome: "done", summary: "built", reviewTime }) }).reviewTime;
+  assert.equal(kept("about 20 minutes\nthe totals most\n"), "about 20 minutes");
+  assert.equal(kept("x".repeat(5000)).length, 300);
+});
+
+test("DIR-R8, DIR-D23: a done task keeps its answer's review time for the host's review report; a done without one has none", () => {
+  const end = (fields) => endAttempt(running, { now: at("2026-12-07T11:00:00Z"), ...fields }, 2);
+  assert.equal(end({ result: "done", reason: "built", reviewTime: "about 20 minutes" }).reviewTime, "about 20 minutes");
+  assert.equal(Object.hasOwn(end({ result: "done", reason: "built" }), "reviewTime"), false);
+  const redone = endAttempt({ ...running, reviewTime: "old" }, { now: at("2026-12-07T11:00:00Z"), result: "done", reason: "built" }, 2);
+  assert.equal(Object.hasOwn(redone, "reviewTime"), false, "an earlier attempt's review time never stays");
+});
+
 test("DIR-R11: a session ended by the subscription's limit, or stopped on request, doesn't count as a failure", () => {
   assert.equal(judge({ quotaRefused: true }).result, "quota");
   assert.equal(judge({ quotaRefused: true, outcomeText: JSON.stringify({ outcome: "done", summary: "built" }) }).result, "done", "a valid answer wins");

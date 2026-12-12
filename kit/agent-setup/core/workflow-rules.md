@@ -5,7 +5,7 @@ Shared by the feature and slice skills. Read this file when either skill starts.
 This file is my **method**. The project's **standard** (its `CONTRIBUTING.md`: branches, PR titles and descriptions, document formats) applies to everyone and takes precedence over this file where they differ. Same for templates: use `docs/specs/_template.md`, `docs/reports/_report-template.md`, `docs/adr/_template.md` and `.github/pull_request_template.md` when they exist, and the copies in the skill folders otherwise.
 
 ## Identifiers
-- Generate every task ID with `node "$HOME/.agent-workflow/bin/task-id.mjs" "<short summary>" [ticket]` → `2026-11-02-0442Z_RFD-12_full-refund` (UTC date-time, ticket, slug).
+- Generate every task ID with `node "$HOME/.agent-workflow/bin/task-id.mjs" "<short summary>" [ticket]` → `2026-11-02-0442Z_12_full-refund`, or `2026-11-02-0442Z_none_fix-rounding` without a ticket (UTC date-time, ticket number or `none`, slug).
 - **Tickets:** optional. If I give a ticket number or GitHub issue, include it in the ID and reference it in the PR description and the report.
 - The task ID names the **report** (if any) and the task's **personal archive folder**. It appears neither in the branch name nor in the PR title.
 - **Branch:** `<type>/<ticket>-<slug>`, or `<type>/<slug>` without ticket, generated with `node "$HOME/.agent-workflow/bin/task-id.mjs" --branch <type> "<short summary>" [ticket]` → `feat/12-full-refund`, `fix/session-expiry`. Types are the Conventional Commits types below.

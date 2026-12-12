@@ -56,7 +56,7 @@ Personal working notes (decision logs, session transcripts, commit notes, review
 Format rules:
 - **Spec IDs:** a spec code of 2–5 uppercase letters (`RFD`); requirements `RFD-R1`, decisions `RFD-D1`, questions `RFD-Q1`, slices `RFD-S1`. Never renumber or reuse an ID. Tests covering a requirement start with its ID: `it("RFD-R1: rejects over-refund")`.
 - **ADRs:** numbered in order; if two branches take the same number, the second to merge renumbers. An accepted ADR is never rewritten: a change of mind is a new ADR that supersedes it.
-- **Report IDs:** UTC date-time + ticket + short summary, e.g. `2026-11-02-0442Z_12_full-refund`, so reports sort chronologically.
+- **Report IDs:** UTC date-time + ticket number (or `none`) + short summary, e.g. `2026-11-02-0442Z_12_full-refund` or `2026-11-02-0442Z_none_fix-rounding`, so reports sort chronologically.
 - **One home per piece of information:** a report doesn't restate the spec, it links to it.
 
 ## Finding the why later
