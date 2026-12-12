@@ -19,7 +19,7 @@ Use the feature, slice and review skills as they are written; only the answers a
 - **Red-test gate (slice skill):** have the tests approved by the `arbiter` agent instead of the user; record its verdict in the review document's "Verification".
 - **Review (review skill):** run it as written; its findings and what you did about them go in the review document.
 - **A reversible choice** (an open question, a choice between options, an ambiguous requirement): take the most cautious option, log it with agent-log, and list it under "Decisions made during the work" as an item starting with `To confirm:`.
-- **No pull request:** where a skill says to propose or open a PR (or PR 0), don't; the review document's first line is the PR's proposed title, and `nbs pr` takes the document as the PR's description. Where a skill says to give the user a summary, the review document is that summary.
+- **No pull request:** where a skill says to propose or open a PR (or PR 0), don't; `nbs pr` builds the PR from the review document: its first line is the PR's title, its Context section the PR's description (followed by the document's path). Where a skill says to give the user a summary, the review document is that summary.
 - **No Checks section** in the project's AGENTS.md: don't stop to offer setup-project; use the package scripts (or the obvious test command) and say so under "Decisions made during the work", as `To confirm:`.
 - **Answer `blocked`** (commit what you have first, then one specific question and your recommended answer) on any of these:
   - a high-impact choice: the data model of real data, security, a major dependency, a public contract;
@@ -46,7 +46,7 @@ Use the feature, slice and review skills as they are written; only the answers a
    - **Its sections:** these four, exactly as written, each followed by your own text ("none" rather than empty; the lines below say what goes there, they are not the text):
      ```markdown
      ## Context
-     What the branch changes and why, in a few lines; the item, the spec and its requirement IDs.
+     What the branch changes and why, in a few lines; the item, the spec and its requirement IDs. It becomes the PR's description, then the merge commit's body on main: plain sentences, no headings or tables, nothing temporary.
 
      ## Decisions made during the work
      Each decision: what, why, the alternatives, where it was recorded (spec decision, ADR, agent-log). Every choice you took alone is its own top-level `- To confirm: <the decision>` bullet (not nested under another; its details may go on indented lines under it), so the user's review lists it.

@@ -6,7 +6,7 @@ import { spawnSync } from "node:child_process";
 import { closeSync, constants, existsSync, fstatSync, openSync } from "node:fs";
 import { checkoutPath, FACTORY, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { readBundleHeader } from "./bundle-wrappers-io.mjs";
-import { branchRefusal, bundleRefsRefusal, isOid, isProjectRemote, fitBody, ghCreateWords, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, stagingUpdates, titleRefusal } from "./pr-plan.mjs";
+import { branchRefusal, bundleRefsRefusal, isOid, isProjectRemote, fitBody, ghCreateWords, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, reportTitle, stagingUpdates, titleRefusal } from "./pr-plan.mjs";
 import { continuedTitle } from "./pr-merged-plan.mjs";
 import { shellLine } from "./nbs-steps.mjs";
 
@@ -161,7 +161,7 @@ const prRun = (config, project, branch, { dryRun, bundle, factoryUid, gh, base, 
   const paths = workspacePaths(config, project);
   const checkout = checkoutPath(config, project);
   if (dryRun) {
-    for (const line of prDryRunLines(config, project, branch)) say(line);
+    for (const line of prDryRunLines(config, project, branch, { base })) say(line);
     return { ok: true };
   }
   if (!existsSync(`${checkout}/.git`)) return stop(`no checkout at ${checkout}: clone the project there first`);
@@ -202,11 +202,16 @@ export const branchTitle = (config, project, branch, { base = "main", gh, commit
   } catch (error) {
     return { error: error.message };
   }
-  const continued = prTitle(branch, content.commits) ? null : mergedTitle(config, project, branch, { gh, staging: paths.staging });
+  // PRM-D20: the branch's kit report names the PR first; a wrong one stops, never falls back to a commit's subject.
+  const fromReport = reportTitle(branch, content.reports);
+  if (fromReport?.error) return { error: `${branch}: ${fromReport.error}` };
+  const fromCommits = fromReport ? null : prTitle(branch, content.commits);
+  const continued = fromReport || fromCommits ? null : mergedTitle(config, project, branch, { gh, staging: paths.staging });
   if (continued?.error) return { error: continued.error };
-  const title = prTitle(branch, content.commits) ?? continued;
+  const title = fromReport?.title ?? fromCommits ?? continued;
   const badTitle = title && titleRefusal(title);
-  if (badTitle) return { error: `${branch}: ${badTitle}: nothing was pushed; fix the commit's subject in the VM` };
+  // Review: the message names what to fix: the report's # line, or the commit's subject.
+  if (badTitle) return { error: `${branch}: ${badTitle}: nothing was pushed; ${fromReport ? "fix the # line of the branch's kit report (docs/reports/) in the VM" : "fix the commit's subject in the VM"}` };
   if (!title) {
     return {
       error: [
