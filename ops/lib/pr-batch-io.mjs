@@ -54,8 +54,17 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
   }
   const missing = names.find((name) => !refs.has(`${HEADS}${name}`));
   if (missing) return stop(`the mailbox has no branch ${missing}: nothing was pushed`);
-  // PRM-D16: the checkout's own branch of that name must lead to the mailbox's (only a fast-forward is taken).
-  for (const name of names) {
+  const ancestor = (a, b) => stagingGit(paths.staging, ["merge-base", "--is-ancestor", a, b]).status === 0;
+  // Review: ancestry read once per branch with for-each-ref (--merged: its ancestors; --contains: its descendants).
+  const branchSet = (args) => new Set(stagingGit(paths.staging, ["for-each-ref", "--format=%(refname)", ...args, HEADS]).stdout.split("\n").filter((ref) => ref.startsWith(HEADS)).map((ref) => ref.slice(HEADS.length)));
+  const hasMain = refs.has(`${HEADS}main`);
+  const merged = hasMain ? branchSet(["--merged", `${HEADS}main`]) : new Set();
+  // The mailbox's branches not yet in main: what a branch of the batch can be built on.
+  const open = [...refs.keys()].filter((ref) => ref.startsWith(HEADS) && ref !== `${HEADS}main`).map((ref) => ref.slice(HEADS.length)).filter((name) => !merged.has(name));
+  const toSend = names.filter((name) => open.includes(name));
+  // PRM-D16: the checkout's own branch of that name must lead to the mailbox's (only a fast-forward is taken). Only
+  // for a branch to send: one already in main is never taken into the checkout, whatever the checkout's copy holds.
+  for (const name of toSend) {
     const local = checkoutGit(config, project, ["rev-parse", "--verify", "--quiet", `${HEADS}${name}`]);
     if (local.status !== 0) continue;
     const sha = local.stdout.trim();
@@ -69,14 +78,6 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
       return stop(`${checkout}'s ${name} has diverged from the mailbox's (only a fast-forward is taken): nothing was pushed`);
     }
   }
-  const ancestor = (a, b) => stagingGit(paths.staging, ["merge-base", "--is-ancestor", a, b]).status === 0;
-  // Review: ancestry read once per branch with for-each-ref (--merged: its ancestors; --contains: its descendants).
-  const branchSet = (args) => new Set(stagingGit(paths.staging, ["for-each-ref", "--format=%(refname)", ...args, HEADS]).stdout.split("\n").filter((ref) => ref.startsWith(HEADS)).map((ref) => ref.slice(HEADS.length)));
-  const hasMain = refs.has(`${HEADS}main`);
-  const merged = hasMain ? branchSet(["--merged", `${HEADS}main`]) : new Set();
-  // The mailbox's branches not yet in main: what a branch of the batch can be built on.
-  const open = [...refs.keys()].filter((ref) => ref.startsWith(HEADS) && ref !== `${HEADS}main`).map((ref) => ref.slice(HEADS.length)).filter((name) => !merged.has(name));
-  const toSend = names.filter((name) => open.includes(name));
   const below = new Map(toSend.map((name) => [name, branchSet(["--merged", `${HEADS}${name}`])]));
   const above = new Map(toSend.map((name) => [name, branchSet(["--contains", `${HEADS}${name}`])]));
   const builtOn = (name) => open.filter((other) => other !== name && below.get(name).has(other));
