@@ -12,9 +12,10 @@ const stop = (error) => ({ ok: false, error: printable(error) });
 
 /**
  * PRM-D15, D16: a batch of branches, approved once. Options: dryRun; bundle(), factoryUid, gh as for runPr;
- * confirm(lines) shows the lines and returns the user's answer (true: approved); say (one line). Returns {ok, error?}.
+ * confirm(lines) shows the lines and returns the user's answer (true: approved); say (one line); sync({dryRun}) runs
+ * PRM-R3's sync ({ok, error}; PRM-D21: first in every run, its own dry run in a dry run). Returns {ok, error?}.
  */
-export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid, gh, confirm, say: sayRaw }) => {
+export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid, gh, confirm, sync, say: sayRaw }) => {
   const say = (line) => sayRaw(printable(line));
   if (!usesWorkspaces(config)) return stop("nbs pr needs the split layout: the bundles live in exchange/<project>/ (ADR-0015, PRM-D12)");
   const names = [...new Set(branches)];
@@ -23,6 +24,9 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
     if (refusal) return stop(refusal);
   }
   if (dryRun) {
+    // PRM-D21: the sync's steps first, as in a real run.
+    const planned = sync ? sync({ dryRun: true }) : { ok: true };
+    if (!planned.ok) return stop(planned.error);
     // PRM-D20: one branch alone goes against main (PRM-D16 stops one built on a branch left out); in a batch, only the
     // bundle tells.
     for (const name of names) for (const line of prDryRunLines(config, project, name, { base: names.length === 1 ? "main" : null })) say(line);
@@ -33,6 +37,9 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
   const checkout = checkoutPath(config, project);
   // Review: no checkout, no question (and no sudo).
   if (!existsSync(`${checkout}/.git`)) return stop(`no checkout at ${checkout}: clone the project there first`);
+  // PRM-D21: GitHub's main into the mailbox first: a branch merged since is in main when the bases are computed.
+  const synced = sync ? sync({ dryRun: false }) : { ok: true };
+  if (!synced.ok) return stop(`${synced.error} (nothing was pushed)`);
   let refs;
   try {
     refs = freshStaging(paths, { bundle, factoryUid });
@@ -51,6 +58,11 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
     const sha = local.stdout.trim();
     const known = stagingGit(paths.staging, ["cat-file", "-e", `${sha}^{commit}`]).status === 0;
     if (!known || stagingGit(paths.staging, ["merge-base", "--is-ancestor", sha, `${HEADS}${name}`]).status !== 0) {
+      // PRM-D21: only ahead (the mailbox's tip in the checkout's branch): commits made on the host, not a divergence.
+      const tip = refs.get(`${HEADS}${name}`);
+      if (isOid(tip) && checkoutGit(config, project, ["merge-base", "--is-ancestor", tip, sha]).status === 0) {
+        return stop(`${checkout}'s ${name} is ahead of the mailbox's (commits made on the host, which the mailbox lacks): leave ${name} out of the batch (a branch built on it goes against its open PR): nothing was pushed`);
+      }
       return stop(`${checkout}'s ${name} has diverged from the mailbox's (only a fast-forward is taken): nothing was pushed`);
     }
   }
@@ -72,11 +84,28 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
       if (below.get(name).has(other) || above.get(name).has(other)) continue;
       const base = stagingGit(paths.staging, ["merge-base", `${HEADS}${name}`, `${HEADS}${other}`]).stdout.trim();
       if (base && !(hasMain && ancestor(base, `${HEADS}main`))) {
-        return stop(`${name} shares commits with ${other} that aren't in main, without being built on its tip (built on an older ${other}?): merge ${other} into ${name} in the VM, then run again; if ${other} is merged on GitHub already, run nbs pr <project> --sync first (nothing was pushed)`);
+        return stop(`${name} shares commits with ${other} that aren't in main, without being built on its tip (built on an older ${other}?): merge ${other} into ${name} in the VM, then run again (nothing was pushed)`);
       }
     }
   }
-  const planned = batchOrder(toSend.map((name) => ({ name, ancestors: builtOn(name).filter((other) => toSend.includes(other)), outside: builtOn(name).filter((other) => !toSend.includes(other)) })));
+  // PRM-D21: a branch left out of the batch that one of the batch is built on is a base when its PR is open (never
+  // sent again); with commits its PR lacks, they would show in the new PR: stopped.
+  const sentBases = new Map();
+  for (const other of [...new Set(toSend.flatMap(builtOn))].filter((name) => !toSend.includes(name))) {
+    const listed = ghList(config, project, gh, ["--head", other, "--state", "open", "--json", "number,url,baseRefName,headRefOid,headRepositoryOwner"]);
+    if (listed.error) return stop(listed.error);
+    const pr = listed.prs[0];
+    if (!pr) continue;
+    const prHead = pr.headRefOid;
+    const behind = isOid(prHead) && prHead !== refs.get(`${HEADS}${other}`) && stagingGit(paths.staging, ["cat-file", "-e", `${prHead}^{commit}`]).status === 0 && ancestor(prHead, `${HEADS}${other}`);
+    if (behind) return stop(`${other} has commits its open PR #${pr.number} lacks: add ${other} to the batch (they go to its PR first), then run again (nothing was pushed)`);
+    sentBases.set(other, { number: pr.number, below: branchSet(["--merged", `${HEADS}${other}`]) });
+  }
+  const listedIn = (name) => toSend.includes(name) || sentBases.has(name);
+  const planned = batchOrder([
+    ...toSend.map((name) => ({ name, ancestors: builtOn(name).filter(listedIn), outside: builtOn(name).filter((other) => !listedIn(other)) })),
+    ...[...sentBases].map(([name, { below: under }]) => ({ name, sent: true, ancestors: open.filter((other) => other !== name && listedIn(other) && under.has(other)) })),
+  ]);
   if (planned.error) return stop(`${planned.error} (nothing was pushed)`);
   const entries = [];
   for (const { name, base } of planned.order) {
@@ -93,7 +122,7 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
       return stop(`${name}'s open PR #${openPr.number} goes against ${openPr.baseRefName}, not ${base}: change its base on GitHub (or send them apart), then run again (nothing was pushed)`);
     }
     // PRM-D20: the description shown is the one sent.
-    entries.push({ name, base, title: titled.title, content: titled.content, body: fitBody(prBody(titled.content)), commit, ...(openPr ? { openPr: openPr.number } : {}) });
+    entries.push({ name, base, ...(sentBases.has(base) ? { basePr: sentBases.get(base).number } : {}), title: titled.title, content: titled.content, body: fitBody(prBody(titled.content)), commit, ...(openPr ? { openPr: openPr.number } : {}) });
   }
   const nothing = names.filter((name) => !open.includes(name)).map((name) => ({ name, nothing: true }));
   if (!entries.length) {

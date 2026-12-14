@@ -716,7 +716,10 @@ const prWork = (config, project, branches, dryRun) => {
     return 1;
   }
   say(`nbs pr ${project} ${branches.join(" ")}${dryRun ? " (dry run: nothing is changed)" : ""}`);
-  const result = runBatch(config, project, branches, { dryRun, bundle, factoryUid, gh: "gh", confirm: askOnTerminal, say });
+  // PRM-D21: every run syncs GitHub's main into the mailbox first (PRM-R3's sync, without its listing).
+  const factoryGid = readAccounts().gid(FACTORY);
+  const sync = (options) => runSync(config, project, { dryRun: options.dryRun, take: () => asFactory(takeWords(project)), factoryGid, say });
+  const result = runBatch(config, project, branches, { dryRun, bundle, factoryUid, gh: "gh", confirm: askOnTerminal, sync, say });
   if (!result.ok) console.error(`Cannot continue: ${result.error}`);
   return result.ok ? 0 : 1;
 };
