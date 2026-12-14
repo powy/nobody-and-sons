@@ -710,13 +710,17 @@ const askOnTerminal = (lines) => {
 
 const prWork = (config, project, branches, dryRun) => {
   const bundle = bundleAsFactory(project);
-  const factoryUid = readAccounts().uid(FACTORY);
-  if (factoryUid === undefined && !dryRun) {
+  const accounts = readAccounts();
+  const factoryUid = accounts.uid(FACTORY);
+  const factoryGid = accounts.gid(FACTORY);
+  if ((factoryUid === undefined || factoryGid === undefined) && !dryRun) {
     console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
     return 1;
   }
   say(`nbs pr ${project} ${branches.join(" ")}${dryRun ? " (dry run: nothing is changed)" : ""}`);
-  const result = runBatch(config, project, branches, { dryRun, bundle, factoryUid, gh: "gh", confirm: askOnTerminal, say });
+  // PRM-D21: every run syncs GitHub's main into the mailbox first (PRM-R3's sync, without its listing).
+  const sync = (options) => syncMain(config, project, options.dryRun, factoryGid);
+  const result = runBatch(config, project, branches, { dryRun, bundle, factoryUid, gh: "gh", confirm: askOnTerminal, sync, say });
   if (!result.ok) console.error(`Cannot continue: ${result.error}`);
   return result.ok ? 0 : 1;
 };
@@ -729,7 +733,10 @@ const asFactory = (words) => {
   return result.status === 0 ? { ok: true } : { ok: false, error: result.error ? result.error.message : `${words[3]} exited with ${result.status}` };
 };
 
-// PRM-R3: nbs pr --sync, with ADR-0015's take-main wrapper.
+// PRM-R3: GitHub's main into the mailbox, with ADR-0015's take-main wrapper (nbs pr --sync, and every nbs pr: PRM-D21).
+const syncMain = (config, project, dryRun, factoryGid) => runSync(config, project, { dryRun, take: () => asFactory(takeWords(project)), factoryGid, say });
+
+// PRM-R3: nbs pr --sync.
 const syncWork = (config, project, dryRun) => {
   const factoryGid = readAccounts().gid(FACTORY);
   if (factoryGid === undefined && !dryRun) {
@@ -737,7 +744,7 @@ const syncWork = (config, project, dryRun) => {
     return 1;
   }
   say(`nbs pr ${project} --sync${dryRun ? " (dry run: nothing is changed)" : ""}`);
-  const result = runSync(config, project, { dryRun, take: () => asFactory(takeWords(project)), factoryGid, say });
+  const result = syncMain(config, project, dryRun, factoryGid);
   if (!result.ok) {
     console.error(`Cannot continue: ${result.error}`);
     return 1;
