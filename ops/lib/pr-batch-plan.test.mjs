@@ -29,6 +29,33 @@ test("PRM-D16: a branch built on a mailbox branch outside the batch stops it, na
   assert.match(result.error, /feat\/b is built on feat\/a.*add feat\/a/);
 });
 
+// PRM-D21 (by: user, 2026-12-14): a branch left out of the batch whose PR is open is a base, never sent again.
+test("PRM-D21: a branch built on one left out with an open PR goes against it; that one is not in the order", () => {
+  const branches = [
+    { name: "feat/c", ancestors: ["feat/a", "feat/b"] },
+    { name: "feat/a", ancestors: [], sent: true },
+    { name: "feat/b", ancestors: ["feat/a"] },
+  ];
+  assert.deepEqual(batchOrder(branches), {
+    order: [
+      { name: "feat/b", base: "feat/a" },
+      { name: "feat/c", base: "feat/b" },
+    ],
+  });
+});
+
+test("PRM-D21: the left-out refusal says the branch has no open PR, and no longer sends to --sync (every run syncs)", () => {
+  const result = batchOrder([{ name: "feat/b", ancestors: [], outside: ["feat/a"] }]);
+  assert.match(result.error, /feat\/a.*no open PR.*add feat\/a/);
+  assert.doesNotMatch(result.error, /--sync/);
+});
+
+test("PRM-D21: the approval names the open PR of a base left out of the batch", () => {
+  const lines = approvalLines("shop", [{ name: "feat/b", base: "feat/a", basePr: 5, title: "feat(b): the b" }]);
+  assert.match(lines.join("\n"), /1\. feat\/b → feat\/a \(PR #5 open\): feat\(b\): the b/);
+  assert.match(lines.at(-1), /1 branch /);
+});
+
 test("PRM-D15: the approval shows every branch, numbered in order, with its title and base, and asks once", () => {
   const lines = approvalLines("shop", [
     { name: "feat/a", base: "main", title: "feat(a): the a" },

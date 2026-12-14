@@ -10,8 +10,9 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkoutPath, workspacePaths } from "./layout.mjs";
-import { bundleBranches } from "./bundle-wrappers-io.mjs";
+import { bundleBranches, takeMain } from "./bundle-wrappers-io.mjs";
 import { runBatch } from "./pr-batch-io.mjs";
+import { runSync } from "./pr-sync-io.mjs";
 
 let scratch;
 let config;
@@ -387,5 +388,133 @@ test("review: no checkout: stopped before factory or the user is asked", () => {
   const result = runBatch(config, p.project, ["feat/cart"], { ...p.options, bundle: () => ((bundled += 1), { ok: true }), confirm: user.confirm });
   assert.match(result.error, /no checkout/);
   assert.equal(bundled, 0);
+  assert.equal(user.asked.length, 0);
+});
+
+// PRM-D21 (by: user, 2026-12-14): every run syncs GitHub's main first; a branch built on one left out of the batch
+// goes against it when it has an open PR; a checkout's branch only ahead of the mailbox's is said so.
+
+/** The open PR of a branch already sent, as gh lists it. */
+const openPr = (p, number, branch, headRefOid) => writeFileSync(join(p.tools, "prs.json"), JSON.stringify([{ number, state: "OPEN", headRefName: branch, baseRefName: "main", headRefOid, url: `https://example.invalid/pr/${number}` }]));
+
+test("PRM-D21: every real run starts with the sync, before the bundle is asked; a failed sync stops before the question", () => {
+  const p = fresh();
+  const events = [];
+  const bundle = () => (events.push("bundle"), p.options.bundle());
+  const sync = (options) => (events.push(["sync", options]), { ok: true });
+  const result = runBatch(config, p.project, ["feat/cart"], { ...p.options, bundle, sync, confirm: answering(true).confirm });
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual(events, [["sync", { dryRun: false }], "bundle"]);
+  const q = fresh();
+  let bundled = 0;
+  const user = answering(true);
+  const failed = runBatch(config, q.project, ["feat/cart"], { ...q.options, bundle: () => ((bundled += 1), q.options.bundle()), sync: () => ({ ok: false, error: "GitHub's main can't be fetched: offline" }), confirm: user.confirm });
+  assert.equal(failed.ok, false);
+  assert.match(failed.error, /GitHub's main can't be fetched: offline.*nothing was pushed/);
+  assert.equal(bundled, 0);
+  assert.equal(user.asked.length, 0);
+  assert.equal(creates(q).length, 0);
+});
+
+test("PRM-D21, PRM-R9: the dry run asks the sync for its own dry run, and nothing of factory", () => {
+  const p = fresh();
+  const synced = [];
+  let bundled = 0;
+  const result = runBatch(config, p.project, ["feat/cart"], { ...p.options, dryRun: true, bundle: () => ((bundled += 1), { ok: true }), sync: (options) => (synced.push(options), { ok: true }), confirm: answering(true).confirm });
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual(synced, [{ dryRun: true }]);
+  assert.equal(bundled, 0);
+});
+
+test("PRM-D21: a base merged on GitHub since: the run's own sync brings main in, the branch built on it goes against main", () => {
+  const p = fresh();
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  assert.equal(runBatch(config, p.project, ["feat/cart"], { ...p.options, confirm: answering(true).confirm }).ok, true);
+  // GitHub merges feat/cart's PR with a merge commit; nobody runs nbs pr --sync.
+  const other = join(scratch, `other-${p.project}`);
+  git(scratch, "clone", "-q", p.origin, other);
+  git(other, "merge", "-q", "--no-ff", "-m", "feat(cart): add the cart (#1)", "origin/feat/cart");
+  git(other, "push", "-q", "origin", "main");
+  const sync = ({ dryRun }) => runSync(config, p.project, { dryRun, take: () => takeMain(config, p.project), say: () => {} });
+  const user = answering(true);
+  const result = runBatch(config, p.project, ["feat/menu"], { ...p.options, sync, confirm: user.confirm });
+  assert.equal(result.ok, true, result.error);
+  assert.match(user.asked[0].join("\n"), /1\. feat\/menu → main: feat\(menu\): the menu/);
+  const made = creates(p).at(-1);
+  assert.deepEqual([arg(made, "--head"), arg(made, "--base")], ["feat/menu", "main"]);
+  assert.equal(made.stdin, "- feat(menu): the menu\n");
+});
+
+test("PRM-D21: a branch built on one left out of the batch whose PR is open goes against it, with only its own commits", () => {
+  const p = fresh();
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  assert.equal(runBatch(config, p.project, ["feat/cart"], { ...p.options, confirm: answering(true).confirm }).ok, true);
+  openPr(p, 5, "feat/cart", ref(p.paths.mailbox, "refs/heads/feat/cart"));
+  const user = answering(true);
+  const result = runBatch(config, p.project, ["feat/menu"], { ...p.options, confirm: user.confirm });
+  assert.equal(result.ok, true, result.error);
+  const shown = user.asked[0].join("\n");
+  assert.match(shown, /1\. feat\/menu → feat\/cart \(PR #5 open\): feat\(menu\): the menu/);
+  assert.doesNotMatch(shown, /\d\. feat\/cart →/, "the base is not sent again");
+  assert.match(shown, /Push these 1 branch /);
+  const made = creates(p);
+  assert.equal(made.length, 2);
+  assert.deepEqual([arg(made[1], "--head"), arg(made[1], "--base")], ["feat/menu", "feat/cart"]);
+  assert.equal(made[1].stdin, "- feat(menu): the menu\n");
+  assert.equal(ref(p.origin, "refs/heads/feat/menu"), ref(p.paths.mailbox, "refs/heads/feat/menu"));
+});
+
+test("PRM-D21: a stack on two branches left out, both with an open PR: the nearest is the base", () => {
+  const p = fresh();
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  addBranch(p, "feat/order", "feat/menu", ["feat(order): the order"]);
+  assert.equal(runBatch(config, p.project, ["feat/cart", "feat/menu"], { ...p.options, confirm: answering(true).confirm }).ok, true);
+  writeFileSync(
+    join(p.tools, "prs.json"),
+    JSON.stringify([
+      { number: 5, state: "OPEN", headRefName: "feat/cart", baseRefName: "main", headRefOid: ref(p.paths.mailbox, "refs/heads/feat/cart") },
+      { number: 6, state: "OPEN", headRefName: "feat/menu", baseRefName: "feat/cart", headRefOid: ref(p.paths.mailbox, "refs/heads/feat/menu") },
+    ]),
+  );
+  const result = runBatch(config, p.project, ["feat/order"], { ...p.options, confirm: answering(true).confirm });
+  assert.equal(result.ok, true, result.error);
+  const made = creates(p).at(-1);
+  assert.deepEqual([arg(made, "--head"), arg(made, "--base")], ["feat/order", "feat/menu"]);
+});
+
+test("PRM-D21: GitHub's copy of the base holds a commit the mailbox lacks (made on the host): still the base", () => {
+  const p = fresh();
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  assert.equal(runBatch(config, p.project, ["feat/cart"], { ...p.options, confirm: answering(true).confirm }).ok, true);
+  openPr(p, 5, "feat/cart", "1".repeat(40));
+  const result = runBatch(config, p.project, ["feat/menu"], { ...p.options, confirm: answering(true).confirm });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(arg(creates(p).at(-1), "--base"), "feat/cart");
+});
+
+test("PRM-D21: the left-out base has commits its open PR lacks: stopped before the question, saying to add it to the batch", () => {
+  const p = fresh();
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  // The PR's head is the commit before the mailbox's tip: the tip was never sent.
+  openPr(p, 5, "feat/cart", ref(p.paths.mailbox, "refs/heads/feat/cart~1"));
+  const user = answering(true);
+  const result = runBatch(config, p.project, ["feat/menu"], { ...p.options, confirm: user.confirm });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /feat\/cart has commits its open PR #5 lacks: add feat\/cart to the batch.*nothing was pushed/);
+  assert.equal(user.asked.length, 0);
+  assert.equal(creates(p).length, 0);
+});
+
+test("PRM-D21: the checkout's branch only ahead of the mailbox's (a commit made on the host) is said so, not called diverged", () => {
+  const p = fresh();
+  assert.equal(runBatch(config, p.project, ["feat/cart"], { ...p.options, confirm: answering(true).confirm }).ok, true);
+  git(p.checkout, "checkout", "-q", "feat/cart");
+  git(p.checkout, "commit", "-q", "--allow-empty", "-m", "ci: made on the host");
+  git(p.checkout, "checkout", "-q", "main");
+  const user = answering(true);
+  const result = runBatch(config, p.project, ["feat/cart"], { ...p.options, confirm: user.confirm });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /feat\/cart is ahead of the mailbox's.*leave feat\/cart out of the batch.*nothing was pushed/);
+  assert.doesNotMatch(result.error, /diverged/);
   assert.equal(user.asked.length, 0);
 });
