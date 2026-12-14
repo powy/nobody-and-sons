@@ -30,7 +30,7 @@ const maybeRef = (gitDir, name) => {
 
 before(() => {
   scratch = mkdtempSync(join(tmpdir(), "nbs-batch-"));
-  config = { hostName: "box", root: join(scratch, "work"), layout: "split", libvirtPool: "scald", projects: Array.from({ length: 32 }, (_, i) => ({ name: `p${i}` })) };
+  config = { hostName: "box", root: join(scratch, "work"), layout: "split", libvirtPool: "scald", projects: Array.from({ length: 48 }, (_, i) => ({ name: `p${i}` })) };
 });
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -82,7 +82,8 @@ const fresh = () => {
   git(seed, "commit", "-q", "--allow-empty", "-m", "wip");
   git(seed, "commit", "-q", "--allow-empty", "-m", "feat(cart): add the cart");
   git(seed, "push", "-q", paths.mailbox, "feat/cart");
-  const options = { dryRun: false, bundle: () => bundleBranches(config, project), factoryUid: process.getuid(), gh: ghStub(tools), say: () => {} };
+  // PRM-D21: the sync is required; stood in for by one that changes nothing (its own tests: pr-sync.integration.mjs).
+  const options = { dryRun: false, bundle: () => bundleBranches(config, project), factoryUid: process.getuid(), gh: ghStub(tools), sync: () => ({ ok: true }), say: () => {} };
   return { project, paths, checkout, origin, seed, tools, options };
 };
 
@@ -503,6 +504,62 @@ test("PRM-D21: the left-out base has commits its open PR lacks: stopped before t
   assert.match(result.error, /feat\/cart has commits its open PR #5 lacks: add feat\/cart to the batch.*nothing was pushed/);
   assert.equal(user.asked.length, 0);
   assert.equal(creates(p).length, 0);
+});
+
+test("PRM-D21 (review): no run without the sync; a dry run stops when the sync's own dry run refuses, its steps said first", () => {
+  const p = fresh();
+  const user = answering(true);
+  const without = runBatch(config, p.project, ["feat/cart"], { ...p.options, sync: undefined, confirm: user.confirm });
+  assert.equal(without.ok, false);
+  assert.match(without.error, /sync/);
+  assert.equal(user.asked.length, 0);
+  const refused = runBatch(config, p.project, ["feat/cart"], { ...p.options, dryRun: true, sync: () => ({ ok: false, error: "no checkout" }), confirm: user.confirm });
+  assert.equal(refused.ok, false);
+  assert.match(refused.error, /no checkout/);
+  const said = [];
+  const say = (line) => said.push(line);
+  runBatch(config, p.project, ["feat/cart"], { ...p.options, dryRun: true, sync: () => (say("the sync's steps"), { ok: true }), confirm: user.confirm, say });
+  assert.equal(said[0], "the sync's steps");
+  assert.ok(said.length > 1);
+});
+
+test("PRM-D21 (review): two left out, one without an open PR: stopped, naming that one; a PR without a head commit stops", () => {
+  const p = fresh();
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  addBranch(p, "feat/order", "feat/menu", ["feat(order): the order"]);
+  openPr(p, 5, "feat/cart", ref(p.paths.mailbox, "refs/heads/feat/cart"));
+  const user = answering(true);
+  const result = runBatch(config, p.project, ["feat/order"], { ...p.options, confirm: user.confirm });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /feat\/order is built on feat\/menu, not in the batch and with no open PR on GitHub: add feat\/menu/);
+  assert.equal(user.asked.length, 0);
+  openPr(p, 5, "feat/cart", undefined);
+  const headless = runBatch(config, p.project, ["feat/menu"], { ...p.options, confirm: user.confirm });
+  assert.equal(headless.ok, false);
+  assert.match(headless.error, /no head commit for feat\/cart's open PR #5.*nothing was pushed/);
+  assert.equal(user.asked.length, 0);
+  assert.equal(creates(p).length, 0);
+});
+
+test("PRM-D21 (review): GitHub's base and the mailbox's each hold commits the other lacks (the checkout has both): stopped", () => {
+  const p = fresh();
+  assert.equal(runBatch(config, p.project, ["feat/cart"], { ...p.options, confirm: answering(true).confirm }).ok, true);
+  // A commit made on the host, on the sent tip; the VM then adds its own to the mailbox's branch, and builds on it.
+  git(p.checkout, "checkout", "-q", "feat/cart");
+  git(p.checkout, "commit", "-q", "--allow-empty", "-m", "ci: made on the host");
+  const hostTip = git(p.checkout, "rev-parse", "HEAD");
+  git(p.checkout, "checkout", "-q", "main");
+  git(p.seed, "checkout", "-q", "feat/cart");
+  git(p.seed, "commit", "-q", "--allow-empty", "-m", "fix(cart): later, in the VM");
+  git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart");
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  git(p.checkout, "fetch", "-q", p.paths.mailbox, "feat/cart");
+  openPr(p, 5, "feat/cart", hostTip);
+  const user = answering(true);
+  const result = runBatch(config, p.project, ["feat/menu"], { ...p.options, confirm: user.confirm });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /feat\/cart's open PR #5 and the mailbox's feat\/cart each hold commits the other lacks.*nothing was pushed/);
+  assert.equal(user.asked.length, 0);
 });
 
 test("PRM-D21: the checkout's branch only ahead of the mailbox's (a commit made on the host) is said so, not called diverged", () => {

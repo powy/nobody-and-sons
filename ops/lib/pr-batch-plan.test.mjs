@@ -50,6 +50,21 @@ test("PRM-D21: the left-out refusal says the branch has no open PR, and no longe
   assert.doesNotMatch(result.error, /--sync/);
 });
 
+test("PRM-D21 (review): a branch at the same commit as a sent base has nothing to send, and is told so", () => {
+  const result = batchOrder([{ name: "feat/b", ancestors: ["feat/a"] }, { name: "feat/a", ancestors: ["feat/b"], sent: true }]);
+  assert.match(result.error, /feat\/b has no commit of its own over feat\/a.*leave feat\/b out/);
+  assert.doesNotMatch(result.error, /send one of them/);
+});
+
+test("PRM-D21 (review): a branch of the batch between two bases: main, then the sent base, then the branch on it", () => {
+  const branches = [
+    { name: "feat/c", ancestors: ["feat/a", "feat/b"] },
+    { name: "feat/b", ancestors: ["feat/a"], sent: true },
+    { name: "feat/a", ancestors: [] },
+  ];
+  assert.deepEqual(batchOrder(branches), { order: [{ name: "feat/a", base: "main" }, { name: "feat/c", base: "feat/b" }] });
+});
+
 test("PRM-D21: the approval names the open PR of a base left out of the batch", () => {
   const lines = approvalLines("shop", [{ name: "feat/b", base: "feat/a", basePr: 5, title: "feat(b): the b" }]);
   assert.match(lines.join("\n"), /1\. feat\/b → feat\/a \(PR #5 open\): feat\(b\): the b/);

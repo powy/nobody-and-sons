@@ -17,6 +17,8 @@ const stop = (error) => ({ ok: false, error: printable(error) });
  */
 export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid, gh, confirm, sync, say: sayRaw }) => {
   const say = (line) => sayRaw(printable(line));
+  // PRM-D21: no run without the sync: a caller that forgets it would compute bases on an old main.
+  if (typeof sync !== "function") return stop("nbs pr can't run without its sync of main (PRM-D21): nothing was pushed");
   if (!usesWorkspaces(config)) return stop("nbs pr needs the split layout: the bundles live in exchange/<project>/ (ADR-0015, PRM-D12)");
   const names = [...new Set(branches)];
   for (const name of names) {
@@ -25,10 +27,10 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
   }
   if (dryRun) {
     // PRM-D21: the sync's steps first, as in a real run.
-    const planned = sync ? sync({ dryRun: true }) : { ok: true };
+    const planned = sync({ dryRun: true });
     if (!planned.ok) return stop(planned.error);
-    // PRM-D20: one branch alone goes against main (PRM-D16 stops one built on a branch left out); in a batch, only the
-    // bundle tells.
+    // PRM-D20: one branch alone is said to go against main (PRM-D21's limit: built on a branch left out whose PR is
+    // open, it goes against that one); in a batch, only the bundle tells.
     for (const name of names) for (const line of prDryRunLines(config, project, name, { base: names.length === 1 ? "main" : null })) say(line);
     say(`one approval asked for the whole batch (${names.join(", ")}), after its list, before any push (PRM-D15)`);
     return { ok: true };
@@ -37,8 +39,12 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
   const checkout = checkoutPath(config, project);
   // Review: no checkout, no question (and no sudo).
   if (!existsSync(`${checkout}/.git`)) return stop(`no checkout at ${checkout}: clone the project there first`);
+  // Review: a branch checked out stops before the sync (no fetch, no sudo for a batch that can't go).
+  const head = checkoutGit(config, project, ["symbolic-ref", "--quiet", "HEAD"]).stdout.trim();
+  const checkedOut = names.find((name) => head === `${HEADS}${name}`);
+  if (checkedOut) return stop(`${checkedOut} is checked out in ${checkout}: switch to another branch, then run again (nothing was pushed)`);
   // PRM-D21: GitHub's main into the mailbox first: a branch merged since is in main when the bases are computed.
-  const synced = sync ? sync({ dryRun: false }) : { ok: true };
+  const synced = sync({ dryRun: false });
   if (!synced.ok) return stop(`${synced.error} (nothing was pushed)`);
   let refs;
   try {
@@ -48,9 +54,6 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
   }
   const missing = names.find((name) => !refs.has(`${HEADS}${name}`));
   if (missing) return stop(`the mailbox has no branch ${missing}: nothing was pushed`);
-  const head = checkoutGit(config, project, ["symbolic-ref", "--quiet", "HEAD"]).stdout.trim();
-  const checkedOut = names.find((name) => head === `${HEADS}${name}`);
-  if (checkedOut) return stop(`${checkedOut} is checked out in ${checkout}: switch to another branch, then run again (nothing was pushed)`);
   // PRM-D16: the checkout's own branch of that name must lead to the mailbox's (only a fast-forward is taken).
   for (const name of names) {
     const local = checkoutGit(config, project, ["rev-parse", "--verify", "--quiet", `${HEADS}${name}`]);
@@ -91,20 +94,35 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
   // PRM-D21: a branch left out of the batch that one of the batch is built on is a base when its PR is open (never
   // sent again); with commits its PR lacks, they would show in the new PR: stopped.
   const sentBases = new Map();
+  // The repo that holds a PR's head: the staging repo, else the checkout (a commit made on the host); null: neither.
+  const holderOf = (oid) => [(args) => stagingGit(paths.staging, args), (args) => checkoutGit(config, project, args)].find((git) => git(["cat-file", "-e", `${oid}^{commit}`]).status === 0) ?? null;
   for (const other of [...new Set(toSend.flatMap(builtOn))].filter((name) => !toSend.includes(name))) {
-    const listed = ghList(config, project, gh, ["--head", other, "--state", "open", "--json", "number,url,baseRefName,headRefOid,headRepositoryOwner"]);
+    const listed = ghList(config, project, gh, ["--head", other, "--state", "open", "--json", "number,headRefName,headRefOid,headRepositoryOwner"]);
     if (listed.error) return stop(listed.error);
-    const pr = listed.prs[0];
-    if (!pr) continue;
+    const pr = listed.prs.find((candidate) => !candidate.headRefName || candidate.headRefName === other);
+    // Review: the first one without a PR stops the run: no further gh call for a batch that can't go.
+    if (!pr) {
+      const name = toSend.find((candidate) => builtOn(candidate).includes(other));
+      return stop(`${name} is built on ${other}, not in the batch and with no open PR on GitHub: add ${other} to it (its PR goes first), then run again (nothing was pushed)`);
+    }
     const prHead = pr.headRefOid;
-    const behind = isOid(prHead) && prHead !== refs.get(`${HEADS}${other}`) && stagingGit(paths.staging, ["cat-file", "-e", `${prHead}^{commit}`]).status === 0 && ancestor(prHead, `${HEADS}${other}`);
-    if (behind) return stop(`${other} has commits its open PR #${pr.number} lacks: add ${other} to the batch (they go to its PR first), then run again (nothing was pushed)`);
-    sentBases.set(other, { number: pr.number, below: branchSet(["--merged", `${HEADS}${other}`]) });
+    const tip = refs.get(`${HEADS}${other}`);
+    if (!isOid(prHead)) return stop(`gh gave no head commit for ${other}'s open PR #${pr.number}: nothing was pushed`);
+    // Review: GitHub's copy must hold the mailbox's tip; a head neither repo holds can't be compared (PRM-D21's limit).
+    const git = prHead === tip ? null : holderOf(prHead);
+    if (git && git(["merge-base", "--is-ancestor", prHead, tip]).status === 0) {
+      return stop(`${other} has commits its open PR #${pr.number} lacks: add ${other} to the batch (they go to its PR first), then run again (nothing was pushed)`);
+    }
+    if (git && git(["cat-file", "-e", `${tip}^{commit}`]).status === 0 && git(["merge-base", "--is-ancestor", tip, prHead]).status !== 0) {
+      return stop(`${other}'s open PR #${pr.number} and the mailbox's ${other} each hold commits the other lacks: merge PR #${pr.number} on GitHub first, then run again (nothing was pushed)`);
+    }
+    sentBases.set(other, pr.number);
   }
   const listedIn = (name) => toSend.includes(name) || sentBases.has(name);
+  const belowSent = new Map([...sentBases.keys()].map((name) => [name, branchSet(["--merged", `${HEADS}${name}`])]));
   const planned = batchOrder([
-    ...toSend.map((name) => ({ name, ancestors: builtOn(name).filter(listedIn), outside: builtOn(name).filter((other) => !listedIn(other)) })),
-    ...[...sentBases].map(([name, { below: under }]) => ({ name, sent: true, ancestors: open.filter((other) => other !== name && listedIn(other) && under.has(other)) })),
+    ...toSend.map((name) => ({ name, ancestors: builtOn(name).filter(listedIn) })),
+    ...[...belowSent].map(([name, under]) => ({ name, sent: true, ancestors: open.filter((other) => other !== name && listedIn(other) && under.has(other)) })),
   ]);
   if (planned.error) return stop(`${planned.error} (nothing was pushed)`);
   const entries = [];
@@ -122,7 +140,7 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
       return stop(`${name}'s open PR #${openPr.number} goes against ${openPr.baseRefName}, not ${base}: change its base on GitHub (or send them apart), then run again (nothing was pushed)`);
     }
     // PRM-D20: the description shown is the one sent.
-    entries.push({ name, base, ...(sentBases.has(base) ? { basePr: sentBases.get(base).number } : {}), title: titled.title, content: titled.content, body: fitBody(prBody(titled.content)), commit, ...(openPr ? { openPr: openPr.number } : {}) });
+    entries.push({ name, base, ...(sentBases.has(base) ? { basePr: sentBases.get(base) } : {}), title: titled.title, content: titled.content, body: fitBody(prBody(titled.content)), commit, ...(openPr ? { openPr: openPr.number } : {}) });
   }
   const nothing = names.filter((name) => !open.includes(name)).map((name) => ({ name, nothing: true }));
   if (!entries.length) {

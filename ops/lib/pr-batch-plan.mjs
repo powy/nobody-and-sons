@@ -7,10 +7,10 @@
  * branch is given as sent (PRM-D21: its PR is open): it is then a base like the batch's, and never in the order.
  * @param {Array<{name: string, ancestors: string[], outside?: string[], sent?: boolean}>} branches ancestors: the
  *   branches of the list its tip strictly descends from (none of them in main); outside: such branches of the mailbox
- *   not in the list; sent: left out of the batch, its PR open
+ *   not in the list (given for the batch's own branches only); sent: left out of the batch, its PR open
  */
 export const batchOrder = (branches) => {
-  const leftOut = branches.find((branch) => !branch.sent && branch.outside?.length);
+  const leftOut = branches.find((branch) => branch.outside?.length);
   if (leftOut) {
     const names = leftOut.outside.join(", ");
     return { error: `${leftOut.name} is built on ${names}, not in the batch and with no open PR on GitHub: add ${names} to it (its PR goes first), then run again` };
@@ -18,6 +18,11 @@ export const batchOrder = (branches) => {
   const same = branches.find((branch) => branch.ancestors.some((name) => branches.find((other) => other.name === name)?.ancestors.includes(branch.name)));
   if (same) {
     const other = same.ancestors.find((name) => branches.find((candidate) => candidate.name === name)?.ancestors.includes(same.name));
+    // PRM-D21: one of the two is a base already sent: the other has nothing of its own to send.
+    const pair = [same, branches.find((branch) => branch.name === other)];
+    const base = pair.find((branch) => branch.sent);
+    const own = pair.find((branch) => !branch.sent);
+    if (base && own) return { error: `${own.name} has no commit of its own over ${base.name}, whose PR is open: nothing to send; leave ${own.name} out` };
     return { error: `${same.name} and ${other} are at the same commit: send one of them` };
   }
   const byName = new Map(branches.map((branch) => [branch.name, branch]));
@@ -34,9 +39,9 @@ export const batchOrder = (branches) => {
   while (placed.size < branches.length) {
     const next = branches.find((branch) => !placed.has(branch.name) && branch.ancestors.every((name) => placed.has(name)));
     placed.add(next.name);
-    order.push(next);
+    if (!next.sent) order.push({ name: next.name, base: baseOf(next) });
   }
-  return { order: order.filter((branch) => !branch.sent).map((branch) => ({ name: branch.name, base: baseOf(branch) })) };
+  return { order };
 };
 
 // PRM-D20: the description shown under each branch's title, cut so the list stays one screen: 12 lines, each at most
