@@ -446,6 +446,30 @@ test("PRM-D21: a base merged on GitHub since: the run's own sync brings main in,
   assert.equal(made.stdin, "- feat(menu): the menu\n");
 });
 
+test("PRM-D21: a branch merged on GitHub with a commit made on the host, named in the batch again: nothing to send, the rest goes", () => {
+  const p = fresh();
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  assert.equal(runBatch(config, p.project, ["feat/cart"], { ...p.options, confirm: answering(true).confirm }).ok, true);
+  // A commit made on the host on the sent branch, pushed to its PR, then the PR merged with a merge commit.
+  git(p.checkout, "checkout", "-q", "feat/cart");
+  git(p.checkout, "commit", "-q", "--allow-empty", "-m", "ci: made on the host");
+  git(p.checkout, "push", "-q", "origin", "feat/cart");
+  git(p.checkout, "checkout", "-q", "main");
+  const other = join(scratch, `other-${p.project}`);
+  git(scratch, "clone", "-q", p.origin, other);
+  git(other, "merge", "-q", "--no-ff", "-m", "feat(cart): add the cart (#1)", "origin/feat/cart");
+  git(other, "push", "-q", "origin", "main");
+  const sync = ({ dryRun }) => runSync(config, p.project, { dryRun, take: () => takeMain(config, p.project), say: () => {} });
+  const user = answering(true);
+  const result = runBatch(config, p.project, ["feat/cart", "feat/menu"], { ...p.options, sync, confirm: user.confirm });
+  assert.equal(result.ok, true, result.error);
+  const shown = user.asked[0].join("\n");
+  assert.match(shown, /1\. feat\/menu → main: feat\(menu\): the menu/);
+  assert.match(shown, /feat\/cart: already in main, nothing to send/);
+  const made = creates(p).at(-1);
+  assert.deepEqual([arg(made, "--head"), arg(made, "--base")], ["feat/menu", "main"]);
+});
+
 test("PRM-D21: a branch built on one left out of the batch whose PR is open goes against it, with only its own commits", () => {
   const p = fresh();
   addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
