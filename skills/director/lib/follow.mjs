@@ -38,20 +38,24 @@ export const followOrder = (tasks, merged) => {
 
 /**
  * FLW-R4, R6: "current" when the base's tip is in the branch; "held" when this same pair (the branch's tip, the base's
- * tip) was already found unable to follow; else "refresh".
+ * tip) was already found unable to follow; else "refresh". `branchTip`: the branch's tip as the mailbox has it (the
+ * one a refresh tries), the task's recorded tip by default.
  */
-export const followDecision = ({ task, contained, baseTip }) => {
+export const followDecision = ({ task, contained, baseTip, branchTip = task.tip }) => {
   if (contained) return "current";
   const mark = task.notFollowing;
-  return mark && mark.tip === task.tip && mark.baseTip === baseTip ? "held" : "refresh";
+  return mark && mark.tip === branchTip && mark.baseTip === baseTip ? "held" : "refresh";
 };
 
-/** FLW-R6: the task marked as not following its base: why, the pair tried, one question. Still done, its tip kept. */
-export const notFollowing = (task, { base, reason, baseTip, now }) => ({
+/**
+ * FLW-R6: the task marked as not following its base: why, the pair tried (`tip`: the branch's tip tried, the task's
+ * recorded tip by default), one question. Still done, its recorded tip kept.
+ */
+export const notFollowing = (task, { base, reason, baseTip, now, tip = task.tip }) => ({
   ...task,
   notFollowing: {
     base,
-    tip: task.tip,
+    tip,
     baseTip,
     reason,
     question: `${task.branch} can't follow ${base}: ${reason}. Should it be merged by hand, or its base changed?`,
