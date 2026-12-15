@@ -37,6 +37,8 @@ const makeHome = (name, { probe = eventLine(0.1, 0.2), probeExit = 0, withSessio
   writeFileSync(join(bin, "claude"), `#!/bin/sh\necho "$@" >> "$HOME/claude.calls"\ncat "$HOME/probe.out"\nexit ${probeExit}\n`, { mode: 0o755 });
   return home;
 };
+// The gate's arithmetic is checked with fixed weekly limits, whatever the defaults become (DIR-D2 changed them on 2026-12-16).
+const pinWeekLimits = (home) => writeFileSync(join(home, "director", "shop", "settings.json"), JSON.stringify({ quota: { weekPercent: 80, weeklyPacePercentPerDay: 18 } }));
 const sessions = (home) => join(home, ".agent-workflow", "logs", "shop", "director", "sessions");
 const run = (home, args = []) =>
   spawnSync(process.execPath, [gate, ...args], { encoding: "utf8", env: { PATH: `${join(home, "bin")}:/usr/bin:/bin`, HOME: home } });
@@ -44,6 +46,7 @@ const calls = (home) => (existsSync(join(home, "claude.calls")) ? readFileSync(j
 
 test("DIR-R2: a fresh event under every limit: go (exit 0), no probe, the status file written", () => {
   const home = makeHome("fresh");
+  pinWeekLimits(home);
   writeFileSync(join(sessions(home), "task-1.jsonl"), `${eventLine(0.3, 0.4)}\n`);
   const result = run(home);
   assert.equal(result.status, 0, result.stderr);
@@ -186,6 +189,7 @@ const weekOnlyLine = (seven, { writtenAt = new Date(), weekReset = nowSeconds() 
 
 test("DIR-D22 (review): a week-only event lower than an earlier session's figure for the same week: the earlier figure counts", () => {
   const home = makeHome("week-floor");
+  pinWeekLimits(home);
   const weekReset = nowSeconds() + 86400;
   const old = join(sessions(home), "task-1.jsonl");
   writeFileSync(old, `${eventLine(0.1, 0.85, { weekReset, writtenAt: new Date(Date.now() - 600_000) })}\n`);
