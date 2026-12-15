@@ -3,7 +3,49 @@
 import { FACTORY, WRAPPERS_DIR } from "./layout.mjs";
 import { shellLine } from "./nbs-steps.mjs";
 
-const short = (sha) => sha.slice(0, 12);
+export const short = (sha) => sha.slice(0, 12);
+
+/** A commit object's text (git cat-file commit) as its header lines and its message; null when it has no blank line. */
+const parseCommit = (raw) => {
+  const end = raw.indexOf("\n\n");
+  if (end === -1) return null;
+  return { headers: raw.slice(0, end).split("\n"), message: raw.slice(end + 2) };
+};
+
+/** An author or committer header's value without its date: "Name <email>". */
+export const identityOf = (value) => value.replace(/ [0-9]+ [+-][0-9]{4}$/, "");
+
+const header = (line) => {
+  const space = line.indexOf(" ");
+  return { key: line.slice(0, space), value: line.slice(space + 1) };
+};
+
+/**
+ * FLW-D16 (by: user): why an added commit isn't in the director's exact form, or null when it is: its headers exactly
+ * tree, parent, parent, author, committer (no signature, no encoding, nothing continued); its message exactly
+ * "Merge branch '<base>' into <branch>" and one newline, the base one of `bases`; its author and committer `identity`
+ * (the committer of the branch's tip on GitHub, which the user sent), dates aside. No text the VM chose reaches GitHub.
+ */
+export const directorForm = ({ sha, raw, branch, bases, identity }) => {
+  const commit = parseCommit(raw);
+  if (commit === null) return `${short(sha)} can't be read as a commit`;
+  const lines = commit.headers.map(header);
+  if (lines.map((line) => line.key).join(" ") !== "tree parent parent author committer") return `${short(sha)} has headers other than the director's merges have`;
+  const base = commit.message.match(/^Merge branch '([^'\n]+)' into ([^\n]+)\n$/);
+  if (!base || base[2] !== branch || !bases.has(base[1])) return `${short(sha)}'s message isn't the director's "Merge branch '<base>' into ${branch}"`;
+  const people = lines.filter((line) => line.key === "author" || line.key === "committer").map((line) => identityOf(line.value));
+  if (people.some((person) => person !== identity)) return `${short(sha)} is not by ${identity}, who made the commit sent to GitHub`;
+  return null;
+};
+
+/**
+ * FLW-R14 (by: user): the held branches to say now, those whose tip wasn't held before (`previous`: branch → tip held
+ * at the last run), and what to remember: each held branch's tip.
+ */
+export const newlyHeld = (previous, held) => ({
+  say: held.filter(({ branch, tip }) => previous[branch] !== tip),
+  remember: Object.fromEntries(held.map(({ branch, tip }) => [branch, tip])),
+});
 
 /**
  * FLW-R14: the branches on GitHub and in the mailbox at different commits, main and merged branches left out (a
@@ -41,7 +83,7 @@ export const followLines = (project, { pushed, held }, { verbose }) => [
 export const followDryRunLines = (project) => [
   `then the branches on GitHub follow their mailbox tip, for the director's merges only (FLW-R14):`,
   `+ ${shellLine(["git", "ls-remote", "origin", "refs/heads/*"])} (nothing more when every branch is in main)`,
-  `+ ${shellLine(["sudo", "-n", "-u", FACTORY,`${WRAPPERS_DIR}/nbs-bundle-branches`, project])} (a fresh branches.bundle into the staging repo)`,
+  `+ ${shellLine(["sudo", "-n", "-u", FACTORY, `${WRAPPERS_DIR}/nbs-bundle-branches`, project])} (a fresh branches.bundle into the staging repo)`,
   "each branch whose mailbox tip moved: every added commit must be a two-parent merge equal to git merge-tree --write-tree of its parents",
   `+ ${shellLine(["git", "push", "<origin>", "<tip>:refs/heads/<branch>"])} (from the staging repo, a fast-forward)`,
 ];

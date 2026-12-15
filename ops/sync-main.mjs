@@ -32,6 +32,14 @@ const asFactoryUnattended = (words) => {
   const said = printable(`${result.stdout ?? ""}${result.stderr ?? ""}`.trim().split("\n").slice(-2).join(" / "));
   return { ok: false, error: result.error ? result.error.message : said || `${words.at(-2)} exited with ${result.status}` };
 };
+/** FLW-R14 (review): one project's unexpected error is its failure, said; the other projects go on. */
+const followSafely = (config, project, options) => {
+  try {
+    return followOpenPrs(config, project, options);
+  } catch (error) {
+    return { ok: false, error: printable(String(error.message ?? error).split("\n")[0]) };
+  }
+};
 const takeAsFactory = (project) => asFactoryUnattended(takeWords(project, { unattended: true }));
 // FLW-S7: factory's branches.bundle, for the open PRs to follow (ADR-0025: no password).
 const BUNDLE_WRAPPER = Object.keys(WRAPPERS).find((path) => path.endsWith("/nbs-bundle-branches"));
@@ -83,7 +91,7 @@ const main = () => {
   // (one that failed, or found nbs pr running, waits for the next run). Each push is said, in a real run too.
   const followed = results
     .filter((result) => result.ok && !result.busy)
-    .map(({ project }) => ({ project, ...followOpenPrs(config, project, { dryRun, bundle: bundleAsFactory(project), factoryUid, say: (line) => console.log(line), unattended: true }) }));
+    .map(({ project }) => ({ project, ...followSafely(config, project, { dryRun, bundle: bundleAsFactory(project), factoryUid, say: (line) => console.log(line), unattended: true }) }));
   for (const failure of followed.filter((result) => !result.ok)) console.error(`${failure.project}: open PRs not followed: ${failure.error}`);
   return followed.some((result) => !result.ok) ? 1 : syncReport(counted).exitCode;
 };
