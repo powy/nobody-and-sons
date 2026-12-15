@@ -8,6 +8,8 @@ import { shellQuote } from "./provision-vm-plan.mjs";
 export const WRAPPERS = {
   [`${WRAPPERS_DIR}/nbs-take-main`]: "factory-take-main.mjs",
   [`${WRAPPERS_DIR}/nbs-bundle-branches`]: "factory-bundle-branches.mjs",
+  // FLW-R15: the mailbox's merged branches deleted (FLW-D17).
+  [`${WRAPPERS_DIR}/nbs-retire-merged`]: "factory-retire-merged.mjs",
 };
 
 /** The sudoers rule's file (read by sudo in name order; 60: after the distribution's). */
@@ -37,12 +39,13 @@ export const wrapperContent = (path, hostName) => {
 };
 
 /**
- * The sudoers rule: the user runs the two wrappers as factory, without a password (FLW-R2, ADR-0025: a timer brings
- * main in unattended); nothing else. The wrappers' own checks are the only limit on their arguments.
+ * The sudoers rule: the user runs the wrappers as factory, without a password (FLW-R2, ADR-0025: a timer brings main
+ * in unattended; FLW-R15: it retires merged branches); nothing else. The wrappers' own checks are the only limit on
+ * their arguments.
  */
 export const sudoersContent = (user) =>
   [
-    "# nbs (ADR-0015, ADR-0025): the user runs the bundle wrappers as factory, no password asked. Managed by install-host.",
+    "# nbs (ADR-0015, ADR-0025, FLW-R15): the user runs the mailbox wrappers as factory, no password asked. Managed by install-host.",
     `${user} ALL=(${FACTORY}) NOPASSWD: ${Object.keys(WRAPPERS).join(", ")}`,
     "",
   ].join("\n");

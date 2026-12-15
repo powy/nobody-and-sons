@@ -15,7 +15,7 @@ const MAILBOX_FD = 3;
  * git in the mailbox opened by openMailbox: given as /proc/self/fd/3 (the folder opened and checked, never its name
  * again), with stdin and stdout as asked.
  */
-const mailboxGit = (mailbox) => (args, stdin = "ignore", stdout = "pipe") =>
+export const mailboxGit = (mailbox) => (args, stdin = "ignore", stdout = "pipe") =>
   spawnSync("git", ["-c", "core.hooksPath=/dev/null", `--git-dir=/proc/self/fd/${MAILBOX_FD}`, ...args], {
     cwd: "/",
     encoding: "utf8",
@@ -28,7 +28,7 @@ const mailboxGit = (mailbox) => (args, stdin = "ignore", stdout = "pipe") =>
  * The mailbox, opened without following a link and refused unless it is this account's (factory's): the workspace
  * around it is the user's, who could rename it and put a repo of their own in its place.
  */
-const openMailbox = (path) => {
+export const openMailbox = (path) => {
   let descriptor;
   try {
     descriptor = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
@@ -44,9 +44,9 @@ const openMailbox = (path) => {
   return descriptor;
 };
 
-const failed = (result) => (result.error ? result.error.message : String(result.stderr || result.stdout || "").trim().split("\n").slice(-3).join(" / "));
+export const failed = (result) => (result.error ? result.error.message : String(result.stderr || result.stdout || "").trim().split("\n").slice(-3).join(" / "));
 
-const withDescriptor = (open, use) => {
+export const withDescriptor = (open, use) => {
   const descriptor = open();
   try {
     return use(descriptor);

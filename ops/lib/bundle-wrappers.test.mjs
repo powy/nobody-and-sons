@@ -21,7 +21,7 @@ test("ADR-0015: the workspace names the two drop folders, their bundles and the 
 });
 
 test("ADR-0015: each wrapper takes exactly one argument, the project, and runs the engine's script with the host's name, from /, in an empty environment", () => {
-  assert.deepEqual(Object.keys(WRAPPERS), ["/opt/nbs/bin/nbs-take-main", "/opt/nbs/bin/nbs-bundle-branches"]);
+  assert.deepEqual(Object.keys(WRAPPERS), ["/opt/nbs/bin/nbs-take-main", "/opt/nbs/bin/nbs-bundle-branches", "/opt/nbs/bin/nbs-retire-merged"]);
   const text = wrapperContent("/opt/nbs/bin/nbs-take-main", "box");
   assert.match(text, /^#!\/bin\/sh\n/);
   assert.match(text, /\[ "\$#" -eq 1 \] \|\| /);
@@ -58,11 +58,12 @@ test("PRM-S0: install-host makes /opt/nbs/bin, the wrappers (root, 755) and the 
       { type: "createDir", path: "/opt/nbs/bin", owner: "root", group: "root", mode: 0o755 },
       { type: "createFile", path: "/opt/nbs/bin/nbs-take-main", owner: "root", group: "root", mode: 0o755 },
       { type: "createFile", path: "/opt/nbs/bin/nbs-bundle-branches", owner: "root", group: "root", mode: 0o755 },
+      { type: "createFile", path: "/opt/nbs/bin/nbs-retire-merged", owner: "root", group: "root", mode: 0o755 },
       { type: "installSudoers", path: BUNDLE_SUDOERS, owner: "root", group: "root", mode: 0o440 },
     ],
   );
-  assert.equal(plan.actions[3].content, sudoersContent("me"));
-  assert.match(describeAction(plan.actions[3]), /checked by visudo -c/);
+  assert.equal(plan.actions[4].content, sudoersContent("me"));
+  assert.match(describeAction(plan.actions[4]), /checked by visudo -c/);
   assert.deepEqual(planBundleWrappers(config, installed()), { stops: [], actions: [], notes: [] });
 });
 

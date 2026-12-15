@@ -6,7 +6,8 @@
 // minutes (ops/sync-main-timer.mjs); its log is the journal: journalctl --user -u nbs-sync-main.
 // Then (FLW-R14, FLW-S7) each project's branches on GitHub (their open PRs) follow their mailbox tip when it adds only
 // the director's merges: factory's branches bundle (sudo -n, the other wrapper), a check on content, a push from the
-// staging repo. A project that fails is said and fails the run; the others go on.
+// staging repo. Last (FLW-R15, FLW-S8) the mailbox's merged branches are retired by factory's third wrapper,
+// nbs-retire-merged. A project that fails is said and fails the run; the others go on.
 // Usage: node ops/sync-main.mjs [--host <name>] [--dry-run]
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -19,6 +20,7 @@ import { FACTORY, checkoutPath } from "./lib/layout.mjs";
 import { printable } from "./lib/pr-plan.mjs";
 import { WRAPPERS } from "./lib/bundle-wrappers.mjs";
 import { followOpenPrs } from "./lib/pr-follow-io.mjs";
+import { retireDryRunLines, retireWords, retiredLines } from "./lib/retire-plan.mjs";
 import { runSync } from "./lib/pr-sync-io.mjs";
 import { takeWords } from "./lib/pr-sync-plan.mjs";
 import { syncReport, syncTargets } from "./lib/sync-main-plan.mjs";
@@ -44,6 +46,20 @@ const takeAsFactory = (project) => asFactoryUnattended(takeWords(project, { unat
 // FLW-S7: factory's branches.bundle, for the open PRs to follow (ADR-0025: no password).
 const BUNDLE_WRAPPER = Object.keys(WRAPPERS).find((path) => path.endsWith("/nbs-bundle-branches"));
 const bundleAsFactory = (project) => () => asFactoryUnattended(["sudo", "-n", "-u", FACTORY, BUNDLE_WRAPPER, project]);
+
+/** FLW-R15: factory's nbs-retire-merged for one project, its retired branches said; the dry run says the step. */
+const retire = (project, dryRun) => {
+  if (dryRun) {
+    for (const line of retireDryRunLines(project)) console.log(line);
+    return { ok: true };
+  }
+  const words = retireWords(project);
+  const result = spawnSync(words[0], words.slice(1), { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
+  for (const line of retiredLines(project, result.stdout ?? "")) console.log(line);
+  if (result.status === 0) return { ok: true };
+  const said = printable(String(result.stderr ?? "").trim().split("\n").slice(-2).join(" / "));
+  return { ok: false, error: result.error ? result.error.message : said || `nbs-retire-merged exited with ${result.status}` };
+};
 
 const main = () => {
   let values;
@@ -93,7 +109,11 @@ const main = () => {
     .filter((result) => result.ok && !result.busy)
     .map(({ project }) => ({ project, ...followSafely(config, project, { dryRun, bundle: bundleAsFactory(project), factoryUid, say: (line) => console.log(line), unattended: true }) }));
   for (const failure of followed.filter((result) => !result.ok)) console.error(`${failure.project}: open PRs not followed: ${failure.error}`);
-  return followed.some((result) => !result.ok) ? 1 : syncReport(counted).exitCode;
+  // FLW-R15: then the mailbox's merged branches are retired, by factory's wrapper, for the same projects.
+  const retiredResults = followed.map(({ project }) => ({ project, ...retire(project, dryRun) }));
+  for (const failure of retiredResults.filter((result) => !result.ok)) console.error(`${failure.project}: merged branches not retired: ${failure.error}`);
+  const failedAfterSync = [...followed, ...retiredResults].some((result) => !result.ok);
+  return failedAfterSync ? 1 : syncReport(counted).exitCode;
 };
 
 process.exitCode = main();
