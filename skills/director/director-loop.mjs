@@ -22,7 +22,7 @@ import { claudeFlags, parseSettings } from "./lib/settings.mjs";
 import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/tasks.mjs";
 import { nextTurn, stackLine } from "./lib/turns.mjs";
 import { parseNameStatus, specStatus, specWaits } from "./lib/stack.mjs";
-import { followBase, followDecision, followed, followOrder, notFollowing } from "./lib/follow.mjs";
+import { followBase, followDecision, followed, followOrder, notFollowing, workTipOf } from "./lib/follow.mjs";
 
 const USAGE = "usage: director-loop [--dry-run] [--once] [project]";
 const GATE = join(dirname(fileURLToPath(import.meta.url)), "director-gate.mjs");
@@ -208,13 +208,17 @@ const quotaRefused = (sessionPath) => {
   return status !== undefined && !ALLOWED_STATUSES.has(status);
 };
 
-/** DIR-R4: the done tasks whose branch the mailbox's main contains (fetched first, unless `fetch` is false). */
+/**
+ * DIR-R4: the done tasks whose branch the mailbox's main contains (fetched first, unless `fetch` is false). FLW-S2: or
+ * the tip of its own work: a branch refreshed after it was sent, merged at that earlier tip, is merged too.
+ */
 const mergedTasks = (checkout, tasks, { fetch }) => {
   if (fetch) git(checkout, "fetch", "-q", "origin");
+  const inMain = (commit) => git(checkout, "merge-base", "--is-ancestor", commit, "origin/main").status === 0;
   return new Set(
     Object.values(tasks)
       .filter((task) => task.state === "done")
-      .filter((task) => git(checkout, "merge-base", "--is-ancestor", `origin/${task.branch}`, "origin/main").status === 0)
+      .filter((task) => inMain(`origin/${task.branch}`) || (workTipOf(task) !== undefined && inMain(workTipOf(task))))
       .map((task) => task.id),
   );
 };
@@ -309,7 +313,8 @@ const deliver = (paths, task, settings, judged, checkout = paths.checkout) => {
   const failure = runCheck(paths, task, settings, checkout);
   if (failure !== null) return { result: "failed", reason: failure };
   const push = git(checkout, "push", "-q", "origin", `${tip}:refs/heads/${task.branch}`);
-  if (push.status === 0) return { ...judged, pushed: recordPush(paths, task, settings, checkout, tip) };
+  // FLW-S2: the tip of its own work, kept through the refreshes, tells when it is merged.
+  if (push.status === 0) return { ...judged, pushed: { ...recordPush(paths, task, settings, checkout, tip), workTip: tip } };
   const answer = push.err.split("\n").filter(Boolean).slice(-4).join(" ");
   // A refusal by the mailbox blocks at once (a new session wouldn't change it); a connection failure fails the
   // attempt, which is retried.
@@ -646,7 +651,7 @@ const refreshDoneBranches = (paths, settings, plan, tips) => {
         // REV-R2, R3: the records of the new tip, the base main once the stack base is merged; written before
         // anything else can fail (review).
         const pushed = recordPush(paths, { ...task, base }, settings, checkout, result.tip);
-        writeTask(paths.tasks, followed({ ...task, ...pushed }, { tip: result.tip, now: new Date() }));
+        writeTask(paths.tasks, followed({ ...task, ...pushed, workTip: workTipOf(task) }, { tip: result.tip, now: new Date() }));
         console.log(`${task.id}: ${base} merged into ${task.branch}, checked and pushed`);
         moveLocalBranch(checkout, task.branch, result.tip);
       }
@@ -681,13 +686,16 @@ const hashOf = (path) => createHash("sha256").update(readIfPresent(path) ?? "").
 const fillHashes = (folder) => ({ goals: hashOf(join(folder, "goals.md")), settings: hashOf(join(folder, "settings.json")), roadmap: hashOf(join(folder, "roadmap.md")) });
 const FILL_FILES = ["goals.md", "roadmap.md", "suggestions.md"];
 
-/** DIR-R9: how many of the mailbox's branches (as last fetched) wait for review, or null when git can't say. */
-const unreviewedCount = (checkout) => {
+/**
+ * DIR-R9: how many of the mailbox's branches (as last fetched) wait for review, or null when git can't say.
+ * `alsoMerged`: branches known merged though main lacks their tip (FLW-S2: refreshed after their merge).
+ */
+const unreviewedCount = (checkout, alsoMerged = []) => {
   const listed = git(checkout, "for-each-ref", "--format=%(refname)", "refs/remotes/origin/");
   const merged = git(checkout, "for-each-ref", "--format=%(refname)", "--merged", "refs/remotes/origin/main", "refs/remotes/origin/");
   if (listed.status !== 0 || merged.status !== 0 || git(checkout, "rev-parse", "--verify", "-q", "refs/remotes/origin/main").status !== 0) return null;
   const names = (out) => out.split("\n").filter((ref) => ref.startsWith("refs/remotes/origin/") && ref !== "refs/remotes/origin/HEAD").map((ref) => ref.slice("refs/remotes/origin/".length));
-  return countUnreviewed(names(listed.out), new Set(names(merged.out)));
+  return countUnreviewed(names(listed.out), new Set([...names(merged.out), ...alsoMerged]));
 };
 
 const fillPrompt = (project, outcomePath) =>
@@ -702,12 +710,15 @@ const fillPrompt = (project, outcomePath) =>
 /** DIR-R5, DIR-R9, DIR-D19: the roadmap done: a fill started (on the gate's go), or why not. */
 const fillStep = (paths, project, dryRun, settings) => {
   const hashes = fillHashes(paths.folder);
-  const unreviewed = unreviewedCount(paths.checkout);
+  const tasks = readTasks(paths.tasks);
+  // FLW-S2: a branch merged at the tip of its work (refreshed since) is no longer waiting for review.
+  const mergedBranches = [...mergedTasks(paths.checkout, tasks, { fetch: false })].map((id) => tasks[id].branch);
+  const unreviewed = unreviewedCount(paths.checkout, mergedBranches);
   if (unreviewed === null) {
     console.log("the roadmap is done; the mailbox's branches can't be counted (no origin/main fetched?): no new item until they can");
     return "idle";
   }
-  const decision = fillDecision({ keepGoing: settings.keepGoing, unreviewed, limit: settings.unreviewedLimit, lastFill: readFill(paths.fill), hashes, tasks: readTasks(paths.tasks) });
+  const decision = fillDecision({ keepGoing: settings.keepGoing, unreviewed, limit: settings.unreviewedLimit, lastFill: readFill(paths.fill), hashes, tasks });
   if (decision.kind === "off") {
     console.log("the roadmap is done: nothing more starts until items are added (keepGoing is off)");
     return "idle";

@@ -1423,6 +1423,31 @@ test("FLW-R4: --dry-run says the refresh it would do and changes nothing", () =>
   assert.equal(git(folder(home), "rev-parse", "HEAD"), head);
 });
 
+test("FLW-S2 (review): a branch refreshed after it was sent and merged on GitHub at its earlier tip counts as merged: never refreshed again, what waits for it starts", () => {
+  const home = makeHome("follow-merged-early", { roadmap: "- pay: Payments spec\n  - branch: docs/pay-spec\n- pay-s1: First slice\n  - after: pay\n", modes: ["done-spec", "sleep"] });
+  step(home);
+  assert.equal(settle(home, "pay").state, "done");
+  const sent = mailboxTip(home, "docs/pay-spec");
+  assert.equal(taskState(home, "pay").workTip, sent, "the tip of its own work, recorded at its push");
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  const refreshed = mailboxTip(home, "docs/pay-spec");
+  assert.notEqual(refreshed, sent, "refreshed after it was sent");
+  assert.equal(taskState(home, "pay").workTip, sent, "a refresh keeps the work tip");
+  assert.equal(taskState(home, "pay-s1"), undefined, "the spec waits for its merge");
+  // The user merges the PR at the tip nbs pr sent, before the refresh.
+  const merger = otherClone(home, "merger");
+  git(merger, "pull", "-q", "--no-rebase", "origin", "main");
+  git(merger, "merge", "-q", "--no-ff", "-m", "Merge docs/pay-spec", sent);
+  git(merger, "push", "-q", "origin", "main");
+  step(home);
+  assert.equal(mailboxTip(home, "docs/pay-spec"), refreshed, "a merged branch is never refreshed again");
+  assert.equal(taskState(home, "pay-s1").state, "running", "what waits for its merge starts");
+  assert.equal(taskState(home, "pay-s1").base, "main");
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  run(home, "shop");
+});
+
 test("FLW-R3: a new attempt on a stacked branch merges its base's later commits", () => {
   const home = makeHome("follow-start", { roadmap: "- a: First\n- b: Second\n  - after: a\n", modes: ["done", "silent", "sleep"] });
   step(home);

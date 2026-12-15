@@ -63,6 +63,12 @@ export const notFollowing = (task, { base, reason, baseTip, now, tip = task.tip 
   },
 });
 
+/**
+ * FLW-S2 (review, by: user, 2026-12-15): the tip of the task's own work: the one recorded at its last push of work
+ * (a refresh never changes it), else its tip (a task pushed before S2). Once main has it, the task is merged.
+ */
+export const workTipOf = (task) => task.workTip ?? task.tip;
+
 /** FLW-R4: the task once its branch follows: its new tip, its mark gone. */
 export const followed = (task, { tip, now }) => {
   const { notFollowing: _earlier, ...rest } = task;

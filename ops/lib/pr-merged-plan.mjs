@@ -15,7 +15,10 @@ export const branchStatus = ({ name, tipInMain, onGitHub, prs, mergedHeadInMain,
   if (prs.some((pr) => pr.state === "OPEN")) return null;
   const merged = latest(prs, "MERGED");
   if (merged && tipInMain) return { kind: "merged", name, pr: merged.number };
-  if (merged && mergedHeadInMain) return { kind: "mergedWithWork", name, pr: merged.number, commits: commitsSince.filter((commit) => !commit.merge).map((commit) => commit.subject) };
+  const work = commitsSince.filter((commit) => !commit.merge).map((commit) => commit.subject);
+  // FLW-S2: only merges since (the director's refreshes after it was sent): nothing to send, merged.
+  if (merged && mergedHeadInMain && work.length === 0) return { kind: "merged", name, pr: merged.number };
+  if (merged && mergedHeadInMain) return { kind: "mergedWithWork", name, pr: merged.number, commits: work };
   const closed = latest(prs, "CLOSED");
   if (!merged && closed && !onGitHub) return { kind: "deletedUnmerged", name, pr: closed.number };
   return null;

@@ -18,6 +18,11 @@ test("PRM-R4: pushed to after its merge (the merged PR's head in main, its tip n
   assert.deepEqual(status, { kind: "mergedWithWork", name: "feat/cart", pr: 1, commits: ["test(cart): more"] });
 });
 
+test("FLW-S2: pushed to after its merge with only merges (the director's refreshes): merged, nothing to send", () => {
+  const status = branchStatus({ name: "feat/cart", tipInMain: false, onGitHub: true, prs: [pr({ state: "MERGED" })], mergedHeadInMain: true, commitsSince: [{ subject: "Merge branch 'main' into feat/cart", merge: true }] });
+  assert.deepEqual(status, { kind: "merged", name: "feat/cart", pr: 1 });
+});
+
 test("PRM-R4: a merged PR whose head isn't in main (squash, or not brought in yet): not called merged", () => {
   assert.equal(branchStatus({ name: "feat/sq", tipInMain: false, onGitHub: false, prs: [pr({ state: "MERGED" })], mergedHeadInMain: false, commitsSince: [{ subject: "x" }] }), null);
 });
