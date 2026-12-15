@@ -40,6 +40,32 @@ export const parsePrepared = (text) => {
 /** PRM-D19: the list of keys covered, as written (sorted, once each); REV-R7: with the suggestions already listed. */
 export const preparedText = (keys, suggestions = []) => `${JSON.stringify({ keys: [...new Set(keys)].sort(), suggestions: [...new Set(suggestions)].sort() }, null, 2)}\n`;
 
+const S5_NOT_BUILT = "FLW-S5: not built yet";
+
+/** FLW-R12, FLW-D20: each correction record's key, `<task> <file>`, of the tasks as parseTaskState gives them. */
+export const correctionKeys = (_tasks) => {
+  throw new Error(S5_NOT_BUILT);
+};
+
+/** FLW-D20: the corrections an earlier report listed, from prepared.json; null when it has none (or isn't readable). */
+export const parsePreparedCorrections = (_text) => {
+  throw new Error(S5_NOT_BUILT);
+};
+
+/**
+ * FLW-R12: the report's lines for the correction records no earlier report listed (`listed`: their keys, or null for
+ * none), oldest first: `- <task>: <file> <result>: <summary> (tip <sha12>)`, or `- <task> (merged): <file> runs on
+ * <new task>`.
+ */
+export const correctionLines = (_tasks, _listed) => {
+  throw new Error(S5_NOT_BUILT);
+};
+
+/** FLW-R6: the report's lines for the branches that can't follow their base: `- <task> (<branch>): can't follow <base>: <reason>; <question>`. */
+export const notFollowingLines = (_tasks) => {
+  throw new Error(S5_NOT_BUILT);
+};
+
 /** REV-R7: the suggestions an earlier report listed, from the same file; null when it has none (or isn't readable). */
 export const parsePreparedSuggestions = (text) => {
   try {
