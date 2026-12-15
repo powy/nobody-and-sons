@@ -40,9 +40,11 @@ const NOTHING = createHash("sha256").update("").digest("hex");
 const MANAGED = createHash("sha256").update(MANAGED_SETTINGS.trim()).digest("hex");
 // AGC-R8: the agent kit staged in the VM is the host's, and its dry run plans nothing.
 const AGENT_KIT = "a".repeat(64);
-const settingsRight = { claudeManaged: MANAGED, directorGoals: true, directorRepo: true, claudeTrust: "yes", agentKit: AGENT_KIT, agentKitPlan: "nothing", directorSession: false };
-const freshVm = { repo: false, origin: "", hostKey: "", miseConfig: false, miseMissing: false, kit: false, logServe: NOTHING, logKeys: NOTHING, ...settingsRight };
-const settingsLines = `claude-managed=${MANAGED}\ndirector-goals=yes\ndirector-repo=yes\nclaude-trust=yes\nagent-kit=${AGENT_KIT}\nagent-kit-plan=nothing\ndirector-session=no\n`;
+// VM-R18: the director's files installed in the VM are the factory's.
+const DIRECTOR_FILES = "d".repeat(64);
+const settingsRight = { claudeManaged: MANAGED, directorGoals: true, directorRepo: true, claudeTrust: "yes", agentKit: AGENT_KIT, agentKitPlan: "nothing", directorSession: false, directorFiles: DIRECTOR_FILES };
+const freshVm = { repo: false, origin: "", hostKey: "", miseConfig: false, miseMissing: false, logServe: NOTHING, logKeys: NOTHING, ...settingsRight };
+const settingsLines = `claude-managed=${MANAGED}\ndirector-goals=yes\ndirector-repo=yes\nclaude-trust=yes\nagent-kit=${AGENT_KIT}\nagent-kit-plan=nothing\ndirector-session=no\ndirector-files=${DIRECTOR_FILES}\n`;
 const facts = {
   projectName: "shop",
   commands: Object.fromEntries(REQUIRED_TOOLS.map((tool) => [tool, `/usr/bin/${tool}`])),
@@ -56,9 +58,11 @@ const facts = {
   hostKey: "ssh-ed25519 AAAAC3NzaHostKey root@box",
   probe: freshVm,
   probeError: null,
-  kitDir: "/factory/kit/project-kit",
   agentKitDir: "/factory/kit/agent-setup",
   agentKitHash: AGENT_KIT,
+  directorFilesDir: "/tmp/nbs-director-files-x",
+  directorFilesHash: DIRECTOR_FILES,
+  directorFilesCommit: "1234567890abcdef1234567890abcdef12345678",
   publishedLogKeys: [],
 };
 const types = (plan) => plan.actions.map((action) => action.type);
@@ -73,10 +77,10 @@ test("VM-R7: commands run in an interactive login shell, quoted for the remote s
   assert.equal(loginShell("cd ~/shop && mise install"), `bash -lic 'cd ~/shop && mise install'`);
 });
 
-test("VM-R7: a fresh VM gets the host's key, the clone, the kit, then the Claude check", () => {
+test("VM-R7, VM-R19: a fresh VM gets the host's key, the clone, then the Claude check (no project kit)", () => {
   const plan = planProvisionVm(config, facts);
   assert.deepEqual(plan.stops, []);
-  assert.deepEqual(types(plan), ["trustHost", "cloneRepo", "copyKit", "installKit", "checkClaude"]);
+  assert.deepEqual(types(plan), ["trustHost", "cloneRepo", "checkClaude"]);
   const clone = plan.actions.find((action) => action.type === "cloneRepo");
   assert.equal(clone.script, "git clone 'nbs-host:/srv/nbs/shop.git' '/home/agent/shop'");
 });
@@ -107,7 +111,6 @@ test("VM-R7, VM-D14: no runtimes step before the repo exists; the plan says to r
 test("VM-R7: each step done is skipped, so a run after a partial failure resumes", () => {
   const done = { ...freshVm, repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "", miseConfig: true, miseMissing: false, kit: true };
   assert.deepEqual(types(planProvisionVm(config, { ...facts, probe: done })), ["checkClaude"]);
-  assert.deepEqual(types(planProvisionVm(config, { ...facts, probe: { ...done, kit: false } })), ["copyKit", "installKit", "checkClaude"]);
 });
 
 test("VM-R7: an existing checkout with another origin is never touched", () => {
@@ -137,13 +140,6 @@ test("VM-R7: the clone needs the VM's push key authorized on the host (VM-R4): t
   assert.ok(planProvisionVm(config, facts).notes.some((note) => /authorize-vm/.test(note)));
 });
 
-test("VM-R7: the kit's files are left uncommitted, for a branch", () => {
-  const plan = planProvisionVm(config, facts);
-  const install = plan.actions.find((action) => action.type === "installKit");
-  assert.match(install.script, /install\.mjs '\/home\/agent\/shop'$/);
-  assert.ok(plan.notes.some((note) => /uncommitted/.test(note)));
-});
-
 test("VM-R9: Claude is proved to work with one tiny headless call", () => {
   const check = planProvisionVm(config, facts).actions.at(-1);
   assert.equal(check.type, "checkClaude");
@@ -165,7 +161,7 @@ test("VM-R7: the probe only reads, and its answer is parsed into facts", () => {
   assert.doesNotMatch(script, />>|[^2]>\s*[^/&]/, "no redirection except to /dev/null");
   assert.deepEqual(parseProbe(`repo=yes\norigin=nbs-host:/srv/nbs/shop.git\nhost=ssh-ed25519 AAAAC3NzaHostKey\nmise-config=yes\nmise-missing=yes\nkit=no\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines}`), {
     ok: true,
-    value: { repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "ssh-ed25519 AAAAC3NzaHostKey", miseConfig: true, miseMissing: true, kit: false, testHost: null, logServe: NOTHING, logKeys: NOTHING, ...settingsRight },
+    value: { repo: true, origin: "nbs-host:/srv/nbs/shop.git", hostKey: "ssh-ed25519 AAAAC3NzaHostKey", miseConfig: true, miseMissing: true, testHost: null, logServe: NOTHING, logKeys: NOTHING, ...settingsRight },
   });
   assert.equal(parseProbe("bash: no job control in this shell\nrepo=maybe\n").ok, false);
   assert.equal(parseProbe("").ok, false);
@@ -186,7 +182,7 @@ test("VM-D12: a VM holding another key for the host stops before the clone, and 
   assert.equal(other.actions.length, 0);
   assert.match(other.stops.join("\n"), /another key for the host 192\.168\.122\.1/);
   const same = planProvisionVm(config, { ...facts, probe: { ...freshVm, hostKey: "ssh-ed25519 AAAAC3NzaHostKey" } });
-  assert.deepEqual(types(same), ["cloneRepo", "copyKit", "installKit", "checkClaude"]);
+  assert.deepEqual(types(same), ["cloneRepo", "checkClaude"]);
 });
 
 test("VM-D16: text from the VM is printable only: no escape sequences reach the terminal or the log", () => {
