@@ -2,7 +2,7 @@
 // CMD-R10, CMD-R11, CMD-R12): from the VM's state, observed by ops/nbs.mjs, the plan that starts or stops the work.
 // A plan is {stops, actions, notes} (ops/lib/plan.mjs); the scripts that run in the VM are plain bash, run as agent.
 import { refusal } from "../hooks/pre-receive.mjs";
-import { directorFilesHashCommand } from "./director-files.mjs";
+import { HASH_VALUE, directorFilesHashCommand } from "./director-files.mjs";
 import { AGENT } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
 import { vmName } from "./vm-content.mjs";
@@ -20,10 +20,16 @@ export const directorUnit = (project) => `nbs-director@${project}.service`;
 /** CMD-R15: the image's template of the loop service; its presence tells a VM with the service. */
 export const UNIT_TEMPLATE = "/etc/systemd/user/nbs-director@.service";
 // CMD-R15: systemctl --user needs the user's runtime folder; a timer's run (CMD-R13) has none of its own.
-const USER_BUS = 'export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"';
+export const USER_BUS = 'export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"';
 // The states of a unit that is running (or starting, or ending).
 const UNIT_RUNNING_STATES = "active|activating|deactivating|reloading";
 const unitRunning = (project) => `case "$(systemctl --user show ${directorUnit(project)} -p ActiveState --value 2>/dev/null)" in ${UNIT_RUNNING_STATES}) true;; *) false;; esac`;
+/**
+ * AGC-R8, VM-R18, VM-D25: a shell condition, true while the director runs: its loop service (CMD-R15), or the tmux
+ * session of an older VM. Read-only. provision-vm checks it before it changes the agent kit or the director's files.
+ */
+export const directorRunning = (project) =>
+  `{ ${USER_BUS}; case "$(systemctl --user show ${directorUnit(project)} -p ActiveState --value 2>/dev/null)" in ${UNIT_RUNNING_STATES}) true;; *) tmux has-session -t "=${directorSession(project)}" 2>/dev/null;; esac; }`;
 
 /** CMD-R7: MemAvailable from /proc/meminfo, in KiB, or null. */
 export const parseMemAvailableKiB = (text) => {
@@ -124,7 +130,7 @@ export const parseVmProbe = (text) => {
   const stopAt = "stop-at" in fields ? { stopAt: STOP_AT_VALUE.test(fields["stop-at"]) ? fields["stop-at"] : "" } : {};
   const stopRunning = fields["stop-running"] === "yes" ? { stopRunning: true } : {};
   // CMD-R16: optional (an older probe's answer has none); a value that isn't a hash reads as none (VM-D16).
-  const directorFiles = /^[0-9a-f]{64}$/.test(fields["director-files"] ?? "") ? { directorFiles: fields["director-files"] } : {};
+  const directorFiles = HASH_VALUE.test(fields["director-files"] ?? "") ? { directorFiles: fields["director-files"] } : {};
   const {
     branches: _branchesLine,
     "stop-at": _stopAtLine,
@@ -183,12 +189,12 @@ export const planStartVm = (project, vm, host = {}) => {
   const dirtyNote = vm.branch === "main" && !vm.clean ? [`main is checked out with uncommitted changes in ${name}: it was fetched, not fast-forwarded`] : [];
   const join = joinNote(name, project, vm);
   const scheduled = scheduledNote(project, vm);
-  const files = directorFilesNote(name, project, vm, host);
-  if (vm.director) return { ...emptyPlan(), actions: [update], notes: [...dirtyNote, `the director is already running in ${name}`, join, ...scheduled, ...files] };
+  const filesNote = directorFilesNote(name, project, vm, host);
+  if (vm.director) return { ...emptyPlan(), actions: [update], notes: [...dirtyNote, `the director is already running in ${name}`, join, ...scheduled, ...filesNote] };
   if (!vm.goals) {
     return { ...emptyPlan(), stops: [`no goals for the director: write ~/director/${project.name}/goals.md in ${name}, then run again`] };
   }
-  return { ...emptyPlan(), actions: [update, startDirectorAction(project, vm)], notes: [...dirtyNote, join, ...scheduled, ...files] };
+  return { ...emptyPlan(), actions: [update, startDirectorAction(project, vm)], notes: [...dirtyNote, join, ...scheduled, ...filesNote] };
 };
 
 // VM-D8: the same session as nbs-director, typed into an interactive shell so the dotfiles put claude on the PATH.

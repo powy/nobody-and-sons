@@ -5,7 +5,8 @@
 import { createHash } from "node:crypto";
 import { dirname } from "node:path";
 import { APT_OPTIONS, VM_LAYER } from "./base-image-content.mjs";
-import { DIRECTOR_FILES_STAMP, directorFilesHashCommand } from "./director-files.mjs";
+import { DIRECTOR_FILES_STAMP, HASH_VALUE, directorFilesHashCommand } from "./director-files.mjs";
+import { USER_BUS, directorRunning, directorSession } from "./nbs-vm-plan.mjs";
 import { AGENT, NODE_BIN, TEST_HOST_MARKER, projectPaths, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
 import { HOST_ALIAS, vmName, vmSshOptions } from "./vm-content.mjs";
@@ -184,16 +185,6 @@ export const VM_AGENT_KIT_DIR = `${AGENT_HOME}/.local/share/nbs/agent-kit`;
 export const VM_DIRECTOR_FILES_DIR = `${AGENT_HOME}/.local/share/nbs/director-files`;
 /** AGC-D11: the factory's Node in a VM (the kit's FACTORY_NODE), never the PATH's: mise's shims come first there. */
 const VM_NODE = NODE_BIN;
-/** AGC-R8: the director's tmux session in the VM (skills/director/nbs-director), on the agent's own server. */
-const directorSession = (project) => `director-${project}`;
-/** systemctl --user reaches the agent's manager over SSH too (CMD-R15 does the same). */
-const USER_BUS = 'export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"';
-/**
- * AGC-R8, VM-R18: a shell condition, true while the director runs: its loop service (CMD-R15), or the tmux session of
- * an older VM. Read-only.
- */
-const directorRunning = (project) =>
-  `{ ${USER_BUS}; case "$(systemctl --user show nbs-director@${project}.service -p ActiveState --value 2>/dev/null)" in active|activating|deactivating|reloading) true;; *) tmux has-session -t "=${directorSession(project)}" 2>/dev/null;; esac; }`;
 const KIT_TOOLS = "for t in claude codex";
 const kitDryRun = `${VM_NODE} "$k/install.mjs" --tool "$t" --vm --dry-run`;
 
@@ -278,7 +269,6 @@ const PROBE_BOOLEANS = { repo: "repo", "mise-config": "miseConfig", "mise-missin
 const PROBE_HASHES = { "log-serve": "logServe", "log-keys": "logKeys", "claude-managed": "claudeManaged", "agent-kit": "agentKit", "director-files": "directorFiles" };
 /** AGC-R8: what the staged kit's dry runs say. */
 const AGENT_KIT_PLANS = ["nothing", "changes", "missing"];
-const HASH_VALUE = /^[0-9a-f]{64}$/;
 /** VM-D16: values read from the VM are printed later: printable ASCII only, and short. */
 const PRINTABLE_VALUE = /^[\x20-\x7e]{0,500}$/;
 
@@ -545,7 +535,7 @@ export const copyDirectorFilesArgs = copyAgentKitArgs;
 const planDirectorFiles = (facts) => {
   const { probe } = facts;
   const project = facts.projectName;
-  const dirty = facts.directorFilesDirty ? ["skills/director has uncommitted changes: VMs get its last commit only (VM-R18)"] : [];
+  const dirty = facts.directorFilesDirty ? ["skills/director has uncommitted changes (or git couldn't tell): VMs get its last commit only (VM-R18)"] : [];
   if (probe.directorFiles === facts.directorFilesHash) return { actions: [], notes: dirty };
   return {
     actions: [
@@ -563,16 +553,40 @@ const planDirectorFiles = (facts) => {
 
 const stampContent = (commit) => `# Written by nobody-and-sons ops/provision-vm.mjs (VM-R18): the factory commit whose director files are installed here.\ncommit=${commit}\n`;
 
+/** VM-R18: the temporary name each file is installed under before all are renamed into place. */
+const NEW_SUFFIX = ".nbs-new";
+/** VM-R18: the agent-owned folders above the director's root-owned ones (the image's: the agent adds its own skills). */
+const AGENT_FOLDERS = [...new Set(VM_LAYER.filter((file) => file.target.startsWith(`${AGENT_HOME}/`)).map((file) => dirname(file.target)))]
+  .sort((left, right) => left.length - right.length)
+  .slice(0, 1)
+  .map(dirname);
+/** VM-D26: the image's linger for agent (base-image-content.mjs), so its user units run with no login (DIR-D15). */
+const LINGER_FILE = `/var/lib/systemd/linger/${AGENT}`;
+
+const runningRefusal = (project, what) =>
+  `if ${directorRunning(project)}; then echo "the director runs in ${vmName(project)}: no director file changed; ${what}"; ${VM_LAYER.map((file) => `cmp -s "$d"/${file.source} ${file.target} || echo "  ${file.target}";`).join(" ")} ${removeNew()}; exit ${DIRECTOR_RUNNING_EXIT}; fi`;
+const removeNew = () => `sudo -n rm -f ${VM_LAYER.map((file) => `${file.target}${NEW_SUFFIX}`).join(" ")}`;
+
 /**
- * VM-R18: the install, as agent with sudo -n: refused while the director runs (the files that would change listed,
- * nothing changed, exit 3); each file installed whole by install(1), its folders made; the user manager told the
- * unit template may have changed; the commit recorded; then the files checked against the host's hash.
+ * VM-R18: the install, as agent with sudo -n:
+ * - refused while the director runs (the files that would change listed, nothing changed, exit 3);
+ * - VM-D26: the factory's Node required (the loop service's ExecStart), and agent made to linger as the image does,
+ *   so an older VM moving from the tmux director to the loop service keeps it running after SSH closes;
+ * - every file installed whole under a temporary name first, root-owned, then all renamed into place, so a failure
+ *   never leaves old and new files mixed; the director checked again just before the renames;
+ * - the user manager told the unit template may have changed; the commit recorded; the files checked against the
+ *   host's hash.
  */
 const installDirectorFilesScript = (project, commit, hash) =>
   [
     `d=${shellQuote(VM_DIRECTOR_FILES_DIR)}`,
-    `if ${directorRunning(project)}; then echo "the director runs in ${vmName(project)}: no director file changed; these would change:"; ${VM_LAYER.map((file) => `cmp -s "$d"/${file.source} ${file.target} || echo "  ${file.target}";`).join(" ")} exit ${DIRECTOR_RUNNING_EXIT}; fi`,
-    ...VM_LAYER.map((file) => `sudo -n install -D -m ${file.mode} -o root -g root "$d"/${file.source} ${file.target} || exit 1`),
+    runningRefusal(project, "these would change:"),
+    `[ -x ${VM_NODE} ] || { echo "no factory Node at ${VM_NODE} (AGC-D11): re-create this VM from a current base image"; exit 1; }`,
+    `mkdir -p ${AGENT_FOLDERS.join(" ")} || exit 1`,
+    ...VM_LAYER.map((file) => `sudo -n install -D -m ${file.mode} -o root -g root "$d"/${file.source} ${file.target}${NEW_SUFFIX} || { ${removeNew()}; exit 1; }`),
+    runningRefusal(project, "it started during the install; these would have changed:"),
+    ...VM_LAYER.map((file) => `sudo -n mv -f ${file.target}${NEW_SUFFIX} ${file.target} || exit 1`),
+    `sudo -n install -d -m 755 ${dirname(LINGER_FILE)} && sudo -n touch ${LINGER_FILE} || exit 1`,
     `${USER_BUS}; systemctl --user daemon-reload 2>/dev/null || echo "systemctl --user daemon-reload failed: the loop's unit is read again at the agent's next login"`,
     `sudo -n mkdir -p ${dirname(DIRECTOR_FILES_STAMP)} || exit 1`,
     writeRootFile(DIRECTOR_FILES_STAMP, stampContent(commit), "644"),

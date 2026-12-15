@@ -95,12 +95,13 @@ Then `node ops/nbs.mjs start <name>`, and follow the loop: `ssh nbs-<name> tail 
 ## Update a VM's director
 A change to `skills/director/` (its rules, the loop, its service) reaches a VM at its next `provision-vm` (VM-R18), never while the director runs. After the merge:
 ```
+git pull
 node ops/nbs.mjs factory update
 node ops/nbs.mjs director stop <name>
 node ops/provision-vm.mjs <name>
 node ops/nbs.mjs start <name>
 ```
-`nbs start` says when the VM's director files are not the factory's (CMD-R16). The commit installed is in `/etc/nbs/director-files` in the VM.
+`nbs start` says when the VM's director files are not the factory's (CMD-R16). The commit installed is in `/etc/nbs/director-files` in the VM. A VM made before the loop service (DIR-S2b) moves from the tmux director to the service at this `provision-vm`: it gets the unit and `agent` lingers, so the service outlives the SSH session (VM-D26).
 
 ## Reinstall in another root
 The engine moves neither a libvirt pool (HOST-D8) nor a split root to another one. With no VM to keep (xtortank, 2026-12-12, from `/scald/code` to `/scald/nobody-and-sons`):

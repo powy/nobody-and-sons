@@ -6,6 +6,9 @@ import { VM_LAYER } from "./base-image-content.mjs";
 /** VM-R18: where provision-vm records, in the VM, the factory commit whose director files it installed. */
 export const DIRECTOR_FILES_STAMP = "/etc/nbs/director-files";
 
+/** VM-R18, CMD-R16, VM-D16: the only form a hash read from a VM is taken in. */
+export const HASH_VALUE = /^[0-9a-f]{64}$/;
+
 const sha256 = (data) => createHash("sha256").update(data).digest("hex");
 
 /**

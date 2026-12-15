@@ -26,7 +26,8 @@ export const readDirectorFiles = (repoDir) => {
     files.push({ ...file, content: shown.stdout });
   }
   const status = git(["status", "--porcelain", "--", ...VM_LAYER.map((file) => file.source)], { encoding: "utf8" });
-  return { files, commit, dirty: status.status === 0 && status.stdout.trim() !== "", hash: directorFilesHash(files) };
+  // A status git can't give counts as changed (the cautious side: the note is said).
+  return { files, commit, dirty: status.status !== 0 || status.stdout.trim() !== "", hash: directorFilesHash(files) };
 };
 
 /**
