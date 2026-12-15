@@ -31,9 +31,10 @@ test("ADR-0015: each wrapper takes exactly one argument, the project, and runs t
   for (const bad of ["Box", "b'x", "", "-x"]) assert.throws(() => wrapperContent("/opt/nbs/bin/nbs-take-main", bad), /host/, bad);
 });
 
-test("ADR-0015: the sudoers file holds exactly one rule: the user runs the two wrappers as factory, with their password", () => {
+test("ADR-0015, FLW-R2, ADR-0025: the sudoers file holds exactly one rule: the user runs the two wrappers as factory, without a password", () => {
   const rules = sudoersContent("me").split("\n").filter((line) => line.trim() && !line.trimStart().startsWith("#"));
-  assert.deepEqual(rules, ["me ALL=(factory) /opt/nbs/bin/nbs-take-main, /opt/nbs/bin/nbs-bundle-branches"]);
+  assert.deepEqual(rules, ["me ALL=(factory) NOPASSWD: /opt/nbs/bin/nbs-take-main, /opt/nbs/bin/nbs-bundle-branches"]);
+  assert.doesNotMatch(sudoersContent("me"), /with their password/, "the comment says what the rule does");
   assert.doesNotMatch(sudoersContent("me"), /^\s*[#@]include/m, "#include is a directive for sudo, not a comment");
   assert.equal(BUNDLE_SUDOERS, "/etc/sudoers.d/60-nbs-bundles");
 });

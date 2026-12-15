@@ -36,10 +36,10 @@ test("CMD-R3: nbs refuses to run as root, and says why", () => {
   assert.match(rootRefusal(0), /sudo/);
 });
 
-test("CMD-R5, PRN-R12, PRM-S5, PRV-R9: factory init runs install-host, vm-firewall, build-base-image, prune-timer, then review-timer", () => {
+test("CMD-R5, PRN-R12, PRM-S5, PRV-R9, FLW-R1: factory init runs install-host, vm-firewall, build-base-image, prune-timer, review-timer, then sync-main-timer", () => {
   assert.deepEqual(
     factorySteps().map((step) => step.step),
-    ["install-host", "vm-firewall", "build-base-image", "prune-timer", "review-timer"],
+    ["install-host", "vm-firewall", "build-base-image", "prune-timer", "review-timer", "sync-main-timer"],
   );
 });
 
