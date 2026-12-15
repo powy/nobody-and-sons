@@ -733,8 +733,12 @@ const prWork = (config, project, branches, dryRun) => {
 const asFactory = (words) => {
   // No stdin for the wrapper: sudo asks the password on the terminal itself; nothing run as factory reads the terminal.
   const result = spawnSync(words[0], words.slice(1), { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
-  for (const line of `${result.stdout ?? ""}${result.stderr ?? ""}`.split("\n").filter(Boolean)) say(printable(line));
-  return result.status === 0 ? { ok: true } : { ok: false, error: result.error ? result.error.message : `${words[3]} exited with ${result.status}` };
+  const lines = `${result.stdout ?? ""}${result.stderr ?? ""}`.split("\n").filter(Boolean).map(printable);
+  for (const line of lines) say(line);
+  if (result.status === 0) return { ok: true };
+  // Review of FLW-S1: the wrapper's last words in the error, as runSync's retry reads them ("lacks").
+  const wrapper = words.find((word) => word.startsWith("/opt/"));
+  return { ok: false, error: result.error ? result.error.message : `${wrapper} exited with ${result.status}${lines.length ? `: ${lines.at(-1)}` : ""}` };
 };
 
 // PRM-R3: GitHub's main into the mailbox, with ADR-0015's take-main wrapper (nbs pr --sync, and every nbs pr: PRM-D21).

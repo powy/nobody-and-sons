@@ -77,9 +77,12 @@ export const sudoersMainNotes = (text) => {
   const active = text.split("\n").filter((line) => !/^\s*#(?!include)/.test(line));
   const includes = active.some((line) => /^\s*[#@]includedir\s+\/etc\/sudoers\.d\/?\s*$/.test(line));
   const otherPassword = active.some((line) => /^\s*Defaults\b/.test(line) && /(^|[\s,])(targetpw|runaspw)\b/.test(line));
+  const requireTty = active.some((line) => /^\s*Defaults\b/.test(line) && /(^|[\s,])requiretty\b/.test(line));
   return [
     ...(includes ? [] : [`/etc/sudoers does not read /etc/sudoers.d (no active includedir): ${BUNDLE_SUDOERS} will be ignored and nbs pr refused; add "@includedir /etc/sudoers.d" with visudo`]),
     ...(otherPassword ? ["/etc/sudoers asks for the target account's password (targetpw or runaspw): factory has none, so the bundle wrappers can't be run; remove that default with visudo"] : []),
+    // Review of FLW-S1: the timer runs sudo -n with no terminal (FLW-R1).
+    ...(requireTty ? ["/etc/sudoers requires a terminal (requiretty): the nbs-sync-main timer can't run the take-main wrapper; remove that default with visudo"] : []),
   ];
 };
 

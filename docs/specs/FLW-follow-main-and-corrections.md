@@ -109,6 +109,8 @@ S1 is the host's part and the precondition of everything: without it the VM neve
 | The run | `node ops/sync-main.mjs [--host <name>] [--dry-run]`: every declared project with a checkout; nothing done when the mailbox's `main` (read from its files) is GitHub's; `sudo -n` for the take, git with no terminal prompt and ssh in batch mode; one line per project that moved or failed; exit 1 when any failed |
 | User units | `~/.config/systemd/user/nbs-sync-main.{service,timer}`: oneshot, `OnCalendar=*:0/15`; installed by the `sync-main-timer` step, last of `nbs factory init` and `update`; not on the old layout |
 | Its log | `journalctl --user -u nbs-sync-main`; a failed run shows in `systemctl --user --failed` |
+| One sync at a time | `exchange/<project>/to-vm/sync.lock` (the user's drop, next to `main.bundle`) (the pool lock's form), taken by every sync of the project, the timer's and `nbs pr`'s; never waited on: the second says "another sync … is running" and changes nothing (the timer then counts the project as done) |
+| SSH | the user's `GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand` is kept; otherwise `ssh -o BatchMode=yes` |
 
 To be written as tables with each slice, not here: the correction file's name and form (S4), the task state's new fields (S2, S4), the settings `upkeepModel` and `upkeepEffort` (S3), `nbs correct`'s arguments (S5). Changed with them: DIR-R10 and DIR-R11 (a blocked task resumes), REV-D12 and REV-Q6, PRM-R8, PRM-D8.
 

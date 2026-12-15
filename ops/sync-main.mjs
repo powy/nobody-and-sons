@@ -57,16 +57,20 @@ const main = () => {
   }
   const checkouts = Object.fromEntries(config.projects.map((project) => [project.name, existsSync(`${checkoutPath(config, project.name)}/.git`)]));
   const targets = syncTargets(config, checkouts);
-  for (const note of targets.notes) console.log(note);
-  // The dry run shows each project's steps; a real run says only what changed or failed.
+  // The dry run shows the skipped projects and each project's steps; a real run says only what changed or failed
+  // (review of FLW-S1: no line every 15 minutes for a project not cloned yet).
+  if (dryRun) for (const note of targets.notes) console.log(note);
   const say = dryRun ? (line) => console.log(line) : () => {};
   const results = targets.projects.map((project) => ({
     project,
     ...runSync(config, project, { dryRun, take: () => takeAsFactory(project), factoryGid, say, unattended: true }),
   }));
-  const report = syncReport(results);
-  for (const line of report.lines) (report.exitCode ? console.error : console.log)(line);
-  return report.exitCode;
+  // A sync of yours (nbs pr) running for that project: it brings main in itself, so this is no failure.
+  for (const busy of results.filter((result) => result.busy)) console.log(`${busy.project}: skipped, ${busy.error}`);
+  const counted = results.map((result) => (result.busy ? { project: result.project, ok: true, moved: false } : result));
+  // Each line on its own stream: a failure is an error in the journal, a moved main is not.
+  for (const result of counted) for (const line of syncReport([result]).lines) (result.ok ? console.log : console.error)(line);
+  return syncReport(counted).exitCode;
 };
 
 process.exitCode = main();

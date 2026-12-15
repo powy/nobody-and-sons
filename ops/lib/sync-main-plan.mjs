@@ -1,40 +1,16 @@
 // FLW-S1 (FLW-R1, FLW-R2, FLW-D9): GitHub's main brought into every mailbox by a user timer, through PRM-R3's sync and
-// ADR-0025's password-free wrapper: the mailbox's main read from its files, the projects a run covers, the run's log,
-// and the timer's units and plan. Pure; the run is ops/sync-main.mjs, the timer's step ops/sync-main-timer.mjs.
+// ADR-0025's password-free wrapper: the projects a run covers, the run's log, and the timer's units and plan. Pure;
+// the run is ops/sync-main.mjs, the timer's step ops/sync-main-timer.mjs. The sync's own pieces (the mailbox's main,
+// git's unattended environment) are PRM-R3's, in ops/lib/pr-sync-plan.mjs.
 import { ENGINE_LINK, NODE_BIN, usesWorkspaces } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
 import { planUserTimer, unitPaths } from "./prune-timer-plan.mjs";
 
+export { mailboxMainSha, unattendedGitEnv } from "./pr-sync-plan.mjs";
+
 const UNIT = "nbs-sync-main";
 export const SYNC_MAIN_TIMER = `${UNIT}.timer`;
 const SYNC_MAIN_SERVICE = `${UNIT}.service`;
-const SHA = /^[0-9a-f]{40}$/;
-
-/**
- * FLW-R1: the mailbox's main from its files, as the user (group factory) reads them, never by running git there
- * (ADR-0015): the loose ref when there is one (newer than packed-refs), else packed-refs' exact line; null otherwise.
- * @param {string|null} loose refs/heads/main's text, or null when missing
- * @param {string|null} packed packed-refs' text, or null when missing
- */
-export const mailboxMainSha = (loose, packed) => {
-  if (loose !== null) {
-    const value = loose.trim();
-    return SHA.test(value) ? value : null;
-  }
-  const line = (packed ?? "").split("\n").find((entry) => entry.split(" ")[1] === "refs/heads/main");
-  const value = line?.split(" ")[0];
-  return value && SHA.test(value) ? value : null;
-};
-
-/**
- * FLW-R1: git's environment for a run nobody watches: no terminal prompt, and ssh in batch mode unless the user set
- * their own command (a key of theirs). A missing credential then fails at once, said in the log.
- */
-export const unattendedGitEnv = (env) => ({
-  ...env,
-  GIT_TERMINAL_PROMPT: "0",
-  ...(env.GIT_SSH_COMMAND ? {} : { GIT_SSH_COMMAND: "ssh -o BatchMode=yes" }),
-});
 
 /**
  * FLW-R1: the projects a run covers: every declared one with a checkout (main is fetched there); one without is said.

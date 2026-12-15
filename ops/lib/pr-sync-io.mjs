@@ -6,10 +6,10 @@ import { chmodSync, chownSync, existsSync, renameSync, rmSync } from "node:fs";
 import { checkoutPath, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { userEnv } from "./pr-io.mjs";
 import { isProjectRemote, printable } from "./pr-plan.mjs";
-import { MAIN_FETCH, mainBundleWords, remoteMainSha, syncDryRunLines, takeWords, trackingRefusal } from "./pr-sync-plan.mjs";
+import { MAIN_FETCH, SYNC_LOCK, mailboxMainSha, mainBundleWords, remoteMainSha, syncDryRunLines, takeWords, trackingRefusal, unattendedGitEnv } from "./pr-sync-plan.mjs";
 import { shellLine } from "./nbs-steps.mjs";
 import { readPlainFile } from "./host.mjs";
-import { mailboxMainSha, unattendedGitEnv } from "./sync-main-plan.mjs";
+import { releaseLock, takeLock } from "./pool-lock.mjs";
 
 // FLW-R1: a ref file is one line; packed-refs as the PRM-D18 check reads it.
 const REF_MAX = 1024;
@@ -95,8 +95,9 @@ const writeMainBundle = (paths, checkout, tracking, known, factoryGid) => {
 /**
  * PRM-R3: nbs pr --sync, and FLW-R1's timer. Options: dryRun; take() has factory take main.bundle ({ok, error});
  * factoryGid (the bundle's group, so factory can read it; none in tests run as one user); say (one line); unattended
- * (FLW-R1: git never prompts). Returns {ok, error?, moved, sha}: moved false when the mailbox already had GitHub's main
- * (nothing bundled, factory not asked).
+ * (FLW-R1: git never prompts). Returns {ok, error?, busy?, moved, sha}: moved false when the mailbox already had
+ * GitHub's main (nothing bundled, factory not asked); busy when another sync of the project holds its lock. take()'s
+ * error must carry the wrapper's own words: a "lacks" in it makes one full bundle and a second take.
  */
 export const runSync = (config, project, { dryRun, take, factoryGid, say, unattended = false }) => {
   const paths = workspacePaths(config, project);
@@ -104,10 +105,40 @@ export const runSync = (config, project, { dryRun, take, factoryGid, say, unatte
   const refusal = syncChecks(config, project, checkout);
   if (refusal) return stop(refusal);
   if (dryRun) {
-    for (const line of syncDryRunLines(config, project)) say(line);
+    for (const line of syncDryRunLines(config, project, { unattended })) say(line);
     return { ok: true };
   }
-  const remoteEnv = unattended ? unattendedGitEnv(userEnv()) : userEnv();
+  // FLW-R1 (review of FLW-S1): one sync of a project at a time, the timer's or nbs pr's: they share origin/main and
+  // main.bundle. Never waits: a run that finds it held says so and changes nothing.
+  const lockPath = `${paths.userDrop}/${SYNC_LOCK}`;
+  let lock;
+  try {
+    lock = takeLock(lockPath, `nbs sync of ${project}'s main`, new Date());
+  } catch (error) {
+    return stop(`the sync's lock ${lockPath} can't be taken: ${error.message}`);
+  }
+  if (!lock.ok) {
+    const why = lock.holder ? `${lock.holder.what}, pid ${lock.holder.pid}` : lock.stuck;
+    return { ...stop(`another sync of ${project} is running (${why}): nothing done; run again once it ends`), busy: true };
+  }
+  try {
+    return syncLocked(config, project, { paths, checkout, take, factoryGid, say, unattended });
+  } finally {
+    releaseLock(lockPath);
+  }
+};
+
+/** git's environment for the fetch and ls-remote: the user's; unattended, never prompting, their core.sshCommand kept. */
+const remoteEnvFor = (checkout, unattended) => {
+  if (!unattended) return userEnv();
+  const configured = git(checkout, ["config", "--get", "core.sshCommand"]);
+  const sshCommand = configured.status === 0 ? configured.stdout.trim() : "";
+  const env = userEnv();
+  return unattendedGitEnv(sshCommand && !env.GIT_SSH_COMMAND ? { ...env, GIT_SSH_COMMAND: sshCommand } : env);
+};
+
+const syncLocked = (config, project, { paths, checkout, take, factoryGid, say, unattended }) => {
+  const remoteEnv = remoteEnvFor(checkout, unattended);
   say(`+ ${shellLine(["git", ...MAIN_FETCH])}`);
   const fetched = git(checkout, ["-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true", ...MAIN_FETCH], remoteEnv);
   if (fetched.status !== 0) return stop(`GitHub's main can't be fetched: ${failed(fetched)}`);
@@ -124,14 +155,14 @@ export const runSync = (config, project, { dryRun, take, factoryGid, say, unatte
   const known = knownMailboxMain(paths, checkout, tracking);
   const written = writeMainBundle(paths, checkout, tracking, known, factoryGid);
   if (written) return stop(written);
-  say(`+ ${shellLine(takeWords(project))}`);
+  say(`+ ${shellLine(takeWords(project, { unattended }))}`);
   let taken = take();
   // Review: a mailbox that lacks the main the staging repo remembers (rebuilt since): one full bundle, then again.
   if (!taken.ok && known && /lacks/.test(taken.error)) {
     say("the mailbox lacks the main the staging repo remembers: writing the whole history once");
     const full = writeMainBundle(paths, checkout, tracking, null, factoryGid);
     if (full) return stop(full);
-    say(`+ ${shellLine(takeWords(project))}`);
+    say(`+ ${shellLine(takeWords(project, { unattended }))}`);
     taken = take();
   }
   if (!taken.ok) return stop(`factory's take of main: ${taken.error}`);
