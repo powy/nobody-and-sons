@@ -77,6 +77,8 @@ fi
 n=$(cat "$HOME/sessions.count" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$HOME/sessions.count"
 mode=$(sed -n "\${n}p" "$HOME/stub.mode"); [ -n "$mode" ] || mode=$(tail -n 1 "$HOME/stub.mode")
 echo "$DIRECTOR_TASK $DIRECTOR_BRANCH $(git branch --show-current) $PWD" >> "$HOME/sessions.seen"
+# FLW-S4: a correction's attempt gets its file's path.
+[ -z "$DIRECTOR_CORRECTION" ] || echo "$DIRECTOR_TASK $DIRECTOR_CORRECTION" >> "$HOME/corrections.seen"
 cat "$HOME/event.json"
 case "$mode" in
   done|done-noreview|done-badreview) echo "$DIRECTOR_TASK" > "work-$DIRECTOR_TASK.txt"
@@ -94,6 +96,8 @@ case "$mode" in
         git add . && git commit -qm "feat: $DIRECTOR_TASK"
         printf '{"outcome":"done","summary":"built %s"}' "$DIRECTOR_TASK" > "$DIRECTOR_OUTCOME";;
   blocked) printf '{"outcome":"blocked","summary":"needs a choice","question":"Which API?"}' > "$DIRECTOR_OUTCOME";;
+  correct) { echo "corrected:"; cat "$DIRECTOR_CORRECTION"; } >> "work-$DIRECTOR_TASK.txt"; git add . && git commit -qm "fix: $DIRECTOR_TASK as remarked"
+           printf '{"outcome":"done","summary":"corrected"}' > "$DIRECTOR_OUTCOME";;
   silent) ;;
   quota) printf '%s\\n' '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","unifiedWindows":{"five_hour":{"utilization":1,"resetsAt":'$(($(date +%s) + 3600))',"status":"rejected"}}}}'; exit 1;;
   sleep) trap 'echo interrupted >> "$HOME/interrupted"; exit 130' INT; echo half > "half-$DIRECTOR_TASK.txt"; while :; do sleep 1; done;;
@@ -1780,5 +1784,156 @@ test("FLW-R15: --dry-run says what it would retire and changes nothing", () => {
   assert.match(result.stdout, /\(dry run\) a: would retire feat\/a \(merged\)/);
   assert.equal(localBranch(home, "feat/a"), true);
   assert.equal(taskState(home, "a").merged, undefined);
+  assert.equal(git(folder(home), "rev-parse", "HEAD"), head);
+});
+
+// FLW-S4: corrections in the loop (FLW-R8, R9, R10, R12, FLW-D19, FLW-Q6).
+const REMARK = "Rename the button to Save, please.\n";
+/** A correction written as the user's command will: corrections/<stamp>-<id>.md, the remark as its text. */
+const writeCorrection = (home, stamp, id, text = REMARK) => {
+  mkdirSync(join(folder(home), "corrections"), { recursive: true });
+  const name = `${stamp}-${id}.md`;
+  writeFileSync(join(folder(home), "corrections", name), text);
+  return name;
+};
+const correctionsIn = (home, sub = "") => (existsSync(join(folder(home), "corrections", sub)) ? readdirSync(join(folder(home), "corrections", sub)).filter((name) => name.endsWith(".md")) : []);
+const correctionsSeen = (home) => (existsSync(join(home, "corrections.seen")) ? readFileSync(join(home, "corrections.seen"), "utf8").split("\n").filter(Boolean) : []);
+
+test("FLW-R8, R9, R12: a correction for a done task goes before the roadmap, as a new attempt on its branch; checked, pushed, recorded, its file moved to done", () => {
+  const home = makeHome("correct-done", { roadmap: "- a: First\n- b: Second\n", modes: ["done", "correct", "done"], settings: { checkCommand: RECORD_CHECK } });
+  step(home);
+  const before = settle(home, "a");
+  const file = writeCorrection(home, "20261215T100000Z", "a");
+  const started = step(home);
+  assert.match(started.stdout, /a: started attempt 2 on feat\/a .*correction 20261215T100000Z-a\.md/);
+  assert.equal(taskState(home, "b"), undefined, "the roadmap waits");
+  assert.equal(taskState(home, "a").attempts.at(-1).correction, file);
+  const call = taskCalls(home).at(-1);
+  assert.match(call, /CORRECTION\.md/);
+  assert.ok(call.includes(join(folder(home), "corrections", file)), "the remark's path");
+  assert.equal(call.includes("Rename the button"), false, "never its text");
+  assert.deepEqual(correctionsSeen(home), [`a ${join(folder(home), "corrections", file)}`]);
+  const ended = settle(home, "a");
+  assert.equal(ended.state, "done");
+  const tip = mailboxTip(home, "feat/a");
+  assert.notEqual(tip, before.tip);
+  assert.ok(isAncestor(home, before.tip, "feat/a"));
+  assert.equal(ended.tip, tip);
+  assert.equal(ended.workTip, tip);
+  assert.equal(checksRan(home).at(-1), tip, "checked as a task's");
+  assert.equal(ended.corrections.length, 1);
+  assert.deepEqual([ended.corrections[0].file, ended.corrections[0].receivedAt, ended.corrections[0].result, ended.corrections[0].summary, ended.corrections[0].tip], [file, "2026-12-15T10:00:00.000Z", "done", "corrected", tip]);
+  assert.ok(ended.corrections[0].startedAt && ended.corrections[0].endedAt);
+  assert.deepEqual(correctionsIn(home), []);
+  assert.deepEqual(correctionsIn(home, "done"), [file]);
+  assert.equal(git(folder(home), "status", "--porcelain"), "", "all of it committed");
+  step(home);
+  assert.equal(taskState(home, "b").state, "running", "then the roadmap goes on");
+});
+
+test("FLW-R8, Q2: a stop item holds the roadmap, not a correction", () => {
+  const home = makeHome("correct-stop", { roadmap: "- a: First\n- stop: wait for me\n- b: Second\n", modes: ["done", "correct"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  writeCorrection(home, "20261215T100000Z", "a");
+  assert.match(step(home).stdout, /a: started attempt 2 on feat\/a .*correction/);
+});
+
+test("FLW-R8: among one stack's corrections the lowest branch goes first, whatever their stamps", () => {
+  const home = makeHome("correct-stack", { roadmap: "- a: First\n- b: Second\n  - after: a\n", modes: ["done", "done", "correct"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  assert.equal(settle(home, "b").state, "done");
+  writeCorrection(home, "20261215T090000Z", "b");
+  writeCorrection(home, "20261215T100000Z", "a");
+  const result = step(home);
+  assert.match(result.stdout, /a: started attempt 2 on feat\/a .*correction 20261215T100000Z-a\.md/);
+  assert.equal(taskState(home, "b").state, "done");
+});
+
+test("FLW-R10: a blocked task resumes with a correction: the session gets its question and the answer's path, a fresh count", () => {
+  const home = makeHome("correct-blocked", { roadmap: "- a: First\n", modes: ["blocked", "done"], settings: { maxAttempts: 1 } });
+  step(home);
+  assert.equal(settle(home, "a").state, "blocked");
+  const file = writeCorrection(home, "20261215T100000Z", "a", "Use the REST one.\n");
+  step(home);
+  const call = taskCalls(home).at(-1);
+  assert.match(call, /Which API\?/);
+  assert.ok(call.includes(join(folder(home), "corrections", file)));
+  const ended = settle(home, "a");
+  assert.equal(ended.state, "done");
+  assert.equal(ended.corrections[0].result, "done");
+  assert.ok(mailboxBranches(home).includes("feat/a"));
+});
+
+test("FLW-R9: a failed correction attempt is tried again first, its failures counted apart; after maxAttempts the task is blocked and the correction ends so", () => {
+  const home = makeHome("correct-fails", { roadmap: "- a: First\n- b: Second\n", modes: ["done", "silent", "silent"], settings: { maxAttempts: 2 } });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  const file = writeCorrection(home, "20261215T100000Z", "a");
+  step(home);
+  assert.equal(settle(home, "a").state, "waiting");
+  assert.deepEqual(correctionsIn(home), [file], "still pending");
+  step(home);
+  assert.equal(taskState(home, "b"), undefined, "the correction is tried again before the roadmap");
+  const ended = settle(home, "a");
+  assert.equal(ended.state, "blocked");
+  assert.equal(ended.attempts.filter((attempt) => attempt.correction === file).length, 2);
+  assert.equal(ended.corrections[0].result, "blocked");
+  assert.deepEqual(correctionsIn(home, "done"), [file]);
+});
+
+test("FLW-D19: a file that isn't a correction, or names a task never started, is refused into corrections/refused/, said; the roadmap goes on", () => {
+  const home = makeHome("correct-refused", { roadmap: "- a: First\n" });
+  mkdirSync(join(folder(home), "corrections"), { recursive: true });
+  writeFileSync(join(folder(home), "corrections", "notes.md"), "x\n");
+  writeCorrection(home, "20261215T100000Z", "ghost");
+  const result = step(home);
+  assert.match(result.stdout, /correction notes\.md refused: /);
+  assert.match(result.stdout, /correction 20261215T100000Z-ghost\.md refused: .*ghost/);
+  assert.deepEqual(correctionsIn(home, "refused").sort(), ["20261215T100000Z-ghost.md", "notes.md"]);
+  assert.deepEqual(correctionsIn(home), []);
+  assert.equal(taskState(home, "a").state, "running", "the roadmap goes on in the same step");
+  assert.equal(git(folder(home), "status", "--porcelain"), "");
+});
+
+test("FLW-Q6: a correction of a merged task runs on a new task, fix/<id>-1 from main; pushed; the merged task names it", () => {
+  const home = makeHome("correct-merged", { roadmap: "- a: First\n", modes: ["done", "done"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  mergeInMailbox(home, "feat/a");
+  step(home);
+  assert.ok(taskState(home, "a").merged, "retired");
+  const file = writeCorrection(home, "20261215T100000Z", "a");
+  const started = step(home);
+  assert.match(started.stdout, /a-fix-1: started attempt 1 on fix\/a-1 .*correction 20261215T100000Z-a\.md/);
+  assert.match(taskCalls(home).at(-1), /merged/);
+  const ended = settle(home, "a-fix-1");
+  assert.equal(ended.state, "done");
+  assert.equal(ended.correctionOf, "a");
+  assert.equal(ended.branch, "fix/a-1");
+  assert.equal(ended.corrections[0].result, "done");
+  assert.ok(isAncestor(home, "main", "fix/a-1"), "from main");
+  assert.equal(taskState(home, "a").corrections[0].task, "a-fix-1");
+  assert.ok(taskState(home, "a").merged, "the merged task stays merged");
+  assert.deepEqual(correctionsIn(home, "done"), [file]);
+});
+
+test("FLW-S4: --dry-run says the correction it would start, and the refusals, and moves nothing", () => {
+  const home = makeHome("correct-dry", { roadmap: "- a: First\n- b: Second\n" });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  const file = writeCorrection(home, "20261215T100000Z", "a");
+  writeFileSync(join(folder(home), "corrections", "notes.md"), "x\n");
+  git(folder(home), "add", ".");
+  git(folder(home), "commit", "-qm", "outside");
+  const head = git(folder(home), "rev-parse", "HEAD");
+  const result = run(home, "--dry-run", "--once", "shop");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /\(dry run\) would refuse the correction notes\.md: /);
+  assert.match(result.stdout, /\(dry run\) would start the correction 20261215T100000Z-a\.md on feat\/a/);
+  assert.deepEqual(correctionsIn(home).sort(), [file, "notes.md"]);
+  assert.equal(taskState(home, "a").attempts.length, 1);
   assert.equal(git(folder(home), "rev-parse", "HEAD"), head);
 });
