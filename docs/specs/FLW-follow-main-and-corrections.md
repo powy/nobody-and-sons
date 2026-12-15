@@ -58,7 +58,7 @@ Ordered by the cost of a wrong default.
 | FLW-Q6 | May a correction target a task whose branch is already merged? | Yes: the work goes on in the same branch (PRM-R4), and `nbs pr` opens a new PR for it. | The user must add a roadmap item for every late remark. | | |
 | FLW-Q7 | How often does the host bring `main` in, and with which credential? | Every 10 minutes; the checkout's `origin` must be fetchable without a terminal (`gh`'s credential helper, or a key loaded in the session's agent). A run that can't fetch says so and changes nothing. | After a reboot with no key loaded, `main` stops following until the user notices; the review report should say when the last sync was. | | |
 | FLW-Q8 | A correction arrives while a task runs. | It waits for that session's end, then goes first. | A long task delays the correction by up to `taskHours`. | | |
-| FLW-Q9 | How do these changes reach a running VM? | Not by this spec. The director's files reach a VM only through its base image (IMG-R14); until provisioning delivers them, they are copied by hand as on 2026-12-12. | The feature is merged and no running VM has it. A small change to `provision-vm`, made first, would remove the hand copy. | | |
+| FLW-Q9 | How do these changes reach a running VM? | Not by this spec. The director's files reach a VM only through its base image (IMG-R14); until provisioning delivers them, they are copied by hand as on 2026-12-12. | The feature is merged and no running VM has it. A small change to `provision-vm`, made first, would remove the hand copy. | `provision-vm` brings the director's files, built first as a standalone task (VM-R18; user, 2026-12-15) | No hand copy: each slice reaches a VM with stop, provision, start. |
 
 ## Decisions
 
