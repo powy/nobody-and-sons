@@ -1,6 +1,9 @@
 // FLW-S2: done branches follow their base (spec docs/specs/FLW-follow-main-and-corrections.md, FLW-R3, R4, R6). Pure:
 // the loop runs git, the check command and the push.
 
+/** Paths for a line: the first 20, then how many more. */
+export const listed = (paths) => (paths.length > 20 ? `${paths.slice(0, 20).join(", ")} and ${paths.length - 20} more` : paths.join(", "));
+
 /** The task whose branch is the given one, if any. */
 const taskOfBranch = (tasks, branch) => Object.values(tasks).find((task) => task.branch === branch);
 

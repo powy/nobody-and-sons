@@ -1,14 +1,8 @@
 // FLW-S3: the upkeep session (spec docs/specs/FLW-follow-main-and-corrections.md, FLW-R5, R6, FLW-D18). A refresh
 // whose merge conflicts or whose check fails gets one session on the upkeep role's model, in the checkout, at the merge.
 // Pure: the loop runs git, the gate, claude, the check and the push.
-import { followed, notFollowing } from "./follow.mjs";
-import { readAnswer } from "./tasks.mjs";
-
-const HOUR_MS = 3_600_000;
-const UPKEEP_RULES = "~/.claude/skills/director/SKILL.md";
-
-/** Paths for a line: the first 20, then how many more. */
-const listed = (paths) => (paths.length > 20 ? `${paths.slice(0, 20).join(", ")} and ${paths.length - 20} more` : paths.join(", "));
+import { followed, listed, notFollowing } from "./follow.mjs";
+import { judgeSession } from "./tasks.mjs";
 
 /** What the refresh found, in words: the conflicting files, or the check's failure. */
 const failureText = (failure) => (failure.kind === "conflict" ? `merge conflict in ${listed(failure.files)}` : failure.reason);
@@ -18,6 +12,16 @@ const failureText = (failure) => (failure.kind === "conflict" ? `merge conflict 
  * baseTip, failure ({kind "conflict", files} or {kind "check", reason}), at}. It waits there for the quota gate.
  */
 export const upkeepDue = (task, { base, tip, baseTip, failure, now }) => ({ ...task, upkeep: { state: "due", base, tip, baseTip, failure, at: now.toISOString() } });
+
+/**
+ * FLW-R5, FLW-D18: the task whose upkeep session starts next, if any: the one due longest, unmerged, whose pair of
+ * tips is still the mailbox's (`tips`: branch → tip; `merged`: the merged tasks' ids).
+ */
+export const nextUpkeep = (tasks, tips, merged) =>
+  Object.values(tasks)
+    .filter((task) => task.state === "done" && task.upkeep?.state === "due" && !merged.has(task.id))
+    .filter((task) => tips.get(task.branch) === task.upkeep.tip && tips.get(task.upkeep.base) === task.upkeep.baseTip)
+    .sort((a, b) => a.upkeep.at.localeCompare(b.upkeep.at))[0];
 
 /**
  * FLW-R5: the task once its upkeep session started: `upkeep` state "running", with the session's log name, its pid and
@@ -32,14 +36,18 @@ export const upkeepStarted = (task, { now, session, pid, identity = {}, returnTo
  * FLW-R5: how the running upkeep session stands, as DIR-R11 judges an attempt: null while it lives within taskHours;
  * else {result: stopped | failed | quota | done | blocked, reason, question?}.
  */
-export const judgeUpkeep = ({ upkeep, now, alive, taskHours, quotaRefused, stopRequested, outcomeText }) => {
-  if (stopRequested && alive) return { result: "stopped", reason: "a stop was requested" };
-  if (alive && now - new Date(upkeep.startedAt) > taskHours * HOUR_MS) return { result: "failed", reason: `the session ran past ${taskHours} hours` };
-  if (alive) return null;
-  const { reviewTime: _unused, ...answer } = readAnswer(outcomeText);
-  if (quotaRefused && answer.result === "failed") return { result: "quota", reason: "the subscription's limit ended the session" };
+export const judgeUpkeep = ({ upkeep, ...rest }) => {
+  const judged = judgeSession({ ...rest, startedAt: upkeep.startedAt, answerFile: "tasks/<id>.upkeep.outcome.json" });
+  if (judged === null) return null;
+  const { reviewTime: _unused, ...answer } = judged;
   return answer;
 };
+
+/**
+ * FLW-R5: the upkeep session's answer's file name, in tasks/: a `*.outcome.json`, which the readers of the task files
+ * (the loop's, the host's review report) skip.
+ */
+export const upkeepAnswerName = (id) => `${id}.upkeep.outcome.json`;
 
 /**
  * FLW-R5: why what a session left in the checkout can't be pushed, or null: the merge still in progress, changes not
@@ -75,20 +83,21 @@ export const upkeepEnded = (task, { now, result, reason, question, pushed }) => 
   };
   const recorded = { ...rest, upkeeps: [...(task.upkeeps ?? []), record] };
   if (result === "done") return { ...followed(recorded, { tip: pushed, now }), workTip: pushed };
-  if (result === "stopped" || result === "quota") return recorded;
+  // "merged": the branch was merged while the session ran; nothing pushed, the next step retires it.
+  if (result === "stopped" || result === "quota" || result === "merged") return recorded;
   const marked = notFollowing(recorded, { base: upkeep.base, reason: `${failureText(upkeep.failure)}; the upkeep session: ${reason}`, baseTip: upkeep.baseTip, tip: upkeep.tip, now });
   return question ? { ...marked, notFollowing: { ...marked.notFollowing, question } } : marked;
 };
 
 /** FLW-R5: the upkeep session's prompt: what was merged, what failed, resolve that and nothing else, how to answer. */
-export const upkeepPrompt = ({ project, task, upkeep, outcomePath, checkCommand, checkLog }) => {
+export const upkeepPrompt = ({ project, task, upkeep, outcomePath, checkCommand, checkLog, rules }) => {
   const merged = `origin/${upkeep.base} (${upkeep.baseTip.slice(0, 12)}) was merged into ${task.branch} (${upkeep.tip.slice(0, 12)})`;
   const what =
     upkeep.failure.kind === "conflict"
       ? `${merged} and conflicts in ${listed(upkeep.failure.files)}. The merge is in progress, HEAD detached at the branch's tip: resolve the conflicts and conclude the merge commit (git commit --no-edit).`
       : `${merged} cleanly (the merge commit is HEAD, detached), then the check failed: ${upkeep.failure.reason}. Its output is in ${checkLog}. Make \`${checkCommand}\` pass again, in a commit on top of the merge.`;
   return [
-    `You are an upkeep session of the director of ${project}, working unattended: the branch ${task.branch} (task ${task.id}) is being brought up to ${upkeep.base}. Follow the project's AGENTS.md; the director's rules are in ${UPKEEP_RULES}.`,
+    `You are an upkeep session of the director of ${project}, working unattended: the branch ${task.branch} (task ${task.id}) is being brought up to ${upkeep.base}. Follow the project's AGENTS.md${rules ? `; the director's rules are in ${rules}` : ""}.`,
     what,
     "Resolve that and nothing else: no new feature, no refactoring, no change the merge doesn't need. Keep both sides' intent. A merge commit, never a rebase; don't switch branch, don't reset, don't push: the loop checks, pushes and records your result.",
     `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what you resolved and how>"} when the merge is concluded and committed, or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question for the user, with your recommended answer>"} when it needs the user's judgment (two designs that can't both stand, say).`,

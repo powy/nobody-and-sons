@@ -48,6 +48,9 @@ if [ -n "$DIRECTOR_UPKEEP" ]; then
           printf '{"outcome":"done","summary":"said done"}' > "$DIRECTOR_OUTCOME";;
     blocked) printf '{"outcome":"blocked","summary":"two designs","question":"Whose version of work-a.txt?"}' > "$DIRECTOR_OUTCOME";;
     sleep) trap 'echo upkeep-interrupted >> "$HOME/interrupted"; exit 130' INT; while :; do sleep 1; done;;
+    badjson) printf 'all done, I think' > "$DIRECTOR_OUTCOME";;
+    wait-resolve) while [ ! -f "$HOME/go" ]; do sleep 0.2; done; printf 'a\\nmain own\\n' > work-a.txt; git add -A; git commit -q --no-edit
+                  printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
   esac
   exit 0
 fi
@@ -1579,6 +1582,47 @@ test("FLW-R5: while an upkeep session runs no task starts; a stop interrupts it 
   assert.equal(a.upkeeps.at(-1).result, "stopped");
   assert.equal(git(shop(home), "status", "--porcelain"), "");
   assert.equal(existsSync(join(shop(home), ".git", "MERGE_HEAD")), false);
+});
+
+test("FLW-R5 (review): an answer that isn't JSON fails the session and marks the branch; it is set aside, the loop goes on", () => {
+  const home = makeHome("upkeep-badjson", { roadmap: "- a: First\n" });
+  writeFileSync(join(home, "upkeep.mode"), "badjson\n");
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  moveMain(home, "work-a.txt", "main's own\n");
+  step(home);
+  settleUpkeep(home, "a");
+  assert.match(taskState(home, "a").notFollowing.reason, /not JSON/);
+  const tasks = readdirSync(join(folder(home), "tasks"));
+  assert.equal(tasks.includes("a.upkeep.outcome.json"), false, "set aside once judged");
+  assert.ok(tasks.some((name) => name.startsWith("a.upkeep.outcome.json.")));
+  step(home);
+  step(home);
+});
+
+test("FLW-R5 (review): a branch merged while its upkeep session runs: nothing pushed, its work tip kept, the task retired", () => {
+  const home = makeHome("upkeep-merged", { roadmap: "- a: First\n" });
+  writeFileSync(join(home, "upkeep.mode"), "wait-resolve\n");
+  step(home);
+  const before = settle(home, "a");
+  moveMain(home, "work-a.txt", "main's own\n");
+  step(home);
+  waitFor(() => upkeepSeen(home).length === 1, "the upkeep session");
+  // Merged on GitHub at its earlier tip, conflict resolved there (main's side), brought to the mailbox.
+  const merger = otherClone(home, "merger-upkeep");
+  git(merger, "merge", "-q", "-s", "ours", "--no-ff", "-m", "Merge feat/a", "origin/feat/a");
+  git(merger, "push", "-q", "origin", "main");
+  writeFileSync(join(home, "go"), "");
+  const result = settleUpkeep(home, "a");
+  assert.match(result.stdout, /a: its upkeep session ended \(merged: its branch was merged meanwhile: nothing pushed\)/);
+  assert.equal(mailboxTip(home, "feat/a"), before.tip, "nothing pushed");
+  const a = taskState(home, "a");
+  assert.equal(a.workTip, before.tip);
+  assert.equal(a.notFollowing, undefined);
+  assert.equal(a.upkeeps.at(-1).result, "merged");
+  assert.equal(git(shop(home), "status", "--porcelain"), "");
+  step(home);
+  assert.ok(taskState(home, "a").merged, "retired at the next step");
 });
 
 test("FLW-R4: --dry-run says the refresh it would do and changes nothing", () => {

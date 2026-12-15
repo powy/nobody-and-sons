@@ -1,7 +1,8 @@
 // FLW-S3 (FLW-R5, R6, FLW-D18): the upkeep session's state in the task, its judgment, its result's check and its prompt.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { judgeUpkeep, resultProblem, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted } from "./upkeep.mjs";
+import { judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted } from "./upkeep.mjs";
+import { retired } from "./retire.mjs";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -105,4 +106,30 @@ test("FLW-R5: the prompt says what was merged, what failed, to resolve that alon
   }
   const check = upkeepPrompt({ project: "shop", task: done(), upkeep: running({ kind: "check", reason: "the check command failed (exit 1): npm test" }).upkeep, outcomePath: "/o.json", checkCommand: "npm test", checkLog: "/h/sessions/s1.jsonl.check.log" });
   for (const part of [/check command failed \(exit 1\): npm test/, /\/h\/sessions\/s1\.jsonl\.check\.log/, /npm test/, /nothing else/]) assert.match(check, part);
+});
+
+test("FLW-R5 (review): the next upkeep is the one due longest, unmerged, whose pair is still the mailbox's", () => {
+  const at = (task, time) => ({ ...task, upkeep: { ...task.upkeep, at: time } });
+  const a = at(due(), "2026-12-15T10:00:00.000Z");
+  const b = at({ ...due(), id: "b", branch: "feat/b" }, "2026-12-15T09:00:00.000Z");
+  const tips = new Map([["feat/a", A], ["feat/b", A], ["main", M]]);
+  assert.equal(nextUpkeep({ a, b }, tips, new Set()).id, "b", "due longest first");
+  assert.equal(nextUpkeep({ a, b }, tips, new Set(["b"])).id, "a", "a merged task's is skipped");
+  assert.equal(nextUpkeep({ a, b }, new Map([["feat/a", A], ["feat/b", B], ["main", M]]), new Set()).id, "a", "a pair the mailbox no longer has is skipped");
+  assert.equal(nextUpkeep({ a: running() }, tips, new Set()), undefined, "a running one isn't started again");
+  assert.equal(nextUpkeep({}, tips, new Set()), undefined);
+});
+
+test("FLW-R5 (review): an upkeep ended by a merge meanwhile leaves the branch unmarked, its tips as they were", () => {
+  const ended = upkeepEnded(running(), { now: T1, result: "merged", reason: "its branch was merged meanwhile: nothing pushed" });
+  assert.equal(ended.upkeep, undefined);
+  assert.equal(ended.notFollowing, undefined);
+  assert.deepEqual([ended.tip, ended.workTip], [A, A]);
+  assert.equal(ended.upkeeps[0].result, "merged");
+});
+
+test("FLW-R5 (review): the answer's file is an *.outcome.json, which the task readers skip; a retired task loses an upkeep left due", () => {
+  assert.equal(upkeepAnswerName("a"), "a.upkeep.outcome.json");
+  assert.equal(retired(due(), T1).upkeep, undefined);
+  assert.equal(retired(running(), T1).upkeep.state, "running", "a running one is settled first");
 });
