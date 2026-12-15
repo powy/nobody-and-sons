@@ -200,14 +200,16 @@ const readTasks = (tasksDir) => {
 
 /**
  * REV-R4, R7: the done tasks' branches whose recorded tip is in the staging repo's main (an ancestor of it): merged.
+ * FLW-S2: or the tip of their own work (a branch refreshed after it was sent, merged at that earlier tip).
  * A tip it doesn't have, or no staging repo, or git failing: not known merged.
  */
 const mergedBranches = (staging, tasks) => {
   if (!existsSync(staging)) return new Set();
+  const inMain = (commit) => isOid(commit) && stagingGit(staging, ["merge-base", "--is-ancestor", commit, `${HEADS}main`]).status === 0;
   return new Set(
     tasks
       .filter((task) => task.state === "done" && isOid(task.tip))
-      .filter((task) => stagingGit(staging, ["merge-base", "--is-ancestor", task.tip, `${HEADS}main`]).status === 0)
+      .filter((task) => inMain(task.tip) || inMain(task.workTip))
       .map((task) => task.branch),
   );
 };

@@ -33,6 +33,8 @@ Seen on snacky-scaffolding (2026-12-12 to 14): 15 stacked branches, none updated
 - FLW-R11: **A correction is propagated, in order.** After a correction is pushed, each done, unmerged branch built on the corrected one is brought up to it, bases first, by FLW-R4 and R5. Then, for each of them in the same order, an impact session (the upkeep role) reads the remark and the correction's diff and checks whether that branch needs the same change in its own work; it changes what does, and answers what it did (FLW-Q1).
 - FLW-R12: **Every correction leaves a record.** The correction's file moves to `corrections/done/` when it ends; the task's state file keeps, per correction: the file, when, the result, the summary, the tip pushed, and the branches it was propagated to with each one's result. The host's review report lists the corrections applied since the last report and the branches that don't follow (FLW-R6).
 - FLW-R13: **The host stays out of the code.** No step of this feature checks out, builds or tests a project branch on the host. The host writes one text file into the director's folder and brings `main` in; everything else happens in the VM and leaves through the mailbox's gate.
+- FLW-R14 (added 2026-12-15 by the user, from S2's review; S7): **Open PRs follow their branch, for refreshes only.** When a branch with an open PR moves in the mailbox and every commit since the PR's head is the director's merge of `main` or of a base already on GitHub (no content GitHub hasn't seen), the host's timer pushes it to the PR, a fast-forward. Anything else (new work, a correction) waits for `nbs pr`. Never a new PR.
+- FLW-R15 (added 2026-12-15 by the user, from S2's review; S7): **A merged branch is retired.** When the host sees a branch's PR merged, it tells the VM (a file in the director's folder, as FLW-R7's): the loop marks the task merged, stops following it, and removes its local branch and worktree; the host removes the mailbox's branch.
 
 ## Constraints
 
@@ -70,6 +72,8 @@ Ordered by the cost of a wrong default.
 - FLW-D9 (by: me, 2026-12-15): the timer is the simple way to bring `main` in, kept with an action to do it on demand; a hook that pushes an updated `main` as soon as it changes is planned later (`docs/todo.md`). Why: a timer is enough to start, a hook removes the wait. ADR: none
 - FLW-D10 (by: me, 2026-12-15): the requirements and the six slices are approved, with the defaults of FLW-Q3, Q4, Q6, Q7 and Q8; `provision-vm` delivering the director's files and no longer copying the project kit into the checkout is built first, as a standalone task (FLW-Q9). ADR: none
 - FLW-D11 (by: agent, 2026-12-15, from S1; tests approved by the user): the timer runs every 15 minutes a separate entry, `ops/sync-main.mjs`, over every project with a checkout, not `nbs pr --sync` (which also lists the merged branches and needs a project); the sync does nothing when the mailbox's `main`, read from its files, is GitHub's, for `nbs pr --sync` too; only the unattended run uses `sudo -n`, so `nbs pr` still works on a host whose rule is older than ADR-0025. Why: the same shape as the review and prune timers; a fetch every 15 minutes costs nothing and keeps the director at most 15 minutes behind. Alternative: hourly, or `nbs pr --sync` with no project. ADR: none
+- FLW-D12 (by: user, 2026-12-15, from S2's review, amends PRM-D5): a branch the director refreshed after `nbs pr` sent it can be merged on GitHub at its earlier tip; main then never has its tip. So each task records `workTip`, the tip of its last push carrying its own work (a refresh never changes it), and a done task counts as merged once its work tip (or its tip) is in `main`: in the loop (what waits for it starts, it is never refreshed again, it no longer counts as unreviewed) and in the host's review report. `nbs pr --sync`'s listing calls a merged branch whose commits since its merged head are all merges plainly merged (nothing to send). Known limit: a merge commit whose conflict resolution carries content (S3's upkeep) is not work by this test: S3 moves `workTip` when its session resolves one. Why: no new channel; the 15-minute sync of S1 is enough. Alternatives: compare content (`git merge-tree`, git 2.38 on every VM and the host, more work per branch); ignore merge commits alone (hides a conflict's resolution). ADR: none
+- FLW-D13 (by: user, 2026-12-15, from S2's review, narrows PRM-D4): open PRs are updated without a command, but only by refreshes (FLW-R14), and a merged PR retires its branch in the VM (FLW-R15); both in a new slice, S7, after S2. Why: the user wants open PRs to stay up to date without a command; a push to a PR runs its CI with the repo's secrets, so no content GitHub hasn't seen goes there unreviewed. Alternatives: every branch move pushed (agent code reaches CI unreviewed); none (PRs go stale until `nbs pr`). ADR: none
 - FLW-D5 (by: agent, to confirm): the refresh is the loop's own work with plain git; a model runs only on a conflict, a failing check, a correction or its impact check. Why: DIR-D1 (a script sequences, a model only where judgment is needed); the director is a script and each session starts fresh, so no context is carried. ADR: none
 - FLW-D6 (by: agent, to confirm): one file per remark in `corrections/`, for a done task and for a blocked one alike; the task's state says which it is. Why: one channel and one command for everything the user tells the director about a task; REV-D12's "the answer goes in `roadmap.md`" had no reader in the loop. ADR: none
 - FLW-D7 (by: agent, to confirm): PRM-R8 ("the host never writes into a VM") is narrowed to what DIR-R12 already does: the host writes the user's own text files into the director's folder, never code and never the checkout. ADR: none
@@ -88,16 +92,17 @@ Feature flag: none — each slice is usable alone, or changes nothing until its 
 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| FLW-S1 | The wrappers without a password; the timer that brings `main` into each mailbox | FLW-R1, R2 | usable alone | [#246](https://github.com/powy/nobody-and-sons/pull/246) | none | in review |
-| FLW-S2 | The base merged at a task's start; done branches refreshed between tasks when the merge is clean and the check passes; a branch that can't is marked and holds what is built on it | FLW-R3, R4, R6 | usable alone (no model) | | | todo |
+| FLW-S1 | The wrappers without a password; the timer that brings `main` into each mailbox | FLW-R1, R2 | usable alone | [#246](https://github.com/powy/nobody-and-sons/pull/246) | none | merged |
+| FLW-S2 | The base merged at a task's start; done branches refreshed between tasks when the merge is clean and the check passes; a branch that can't is marked and holds what is built on it | FLW-R3, R4, R6 | usable alone (no model) | [#247](https://github.com/powy/nobody-and-sons/pull/247) | [report](../reports/FLW/S2_2026-12-15-0826Z_done-branches-follow-main.md) | in review |
 | FLW-S3 | The upkeep session for a conflict or a failing check; its settings | FLW-R5 | usable alone | | | todo |
 | FLW-S4 | Corrections in the loop: the folder, the priority, the correction session and its rules, a blocked task resumed, the record; propagation by S2 and S3 | FLW-R8, R9, R10, R12 (VM side) | nothing happens without a file in `corrections/` | | | todo |
 | FLW-S5 | `nbs correct`; the review report lists corrections and branches that don't follow | FLW-R7, R12 (host side), R13 | usable alone | | | todo |
 | FLW-S6 | The impact session on each dependent branch after a correction | FLW-R11 | usable alone | | | todo |
+| FLW-S7 | Open PRs follow their branch, for refreshes only; a merged PR retires its branch in the VM and the mailbox (FLW-D13) | FLW-R14, R15 | usable alone; built next after S2 | | | todo |
 
 ### Slicing rationale
 
-S1 is the host's part and the precondition of everything: without it the VM never sees a new `main`. S2 is the simplest complete path in the VM, with no model and no new file format: it already removes the hand merge-downs whenever merges are clean. S3 adds the judgment S2 leaves marked. S4 builds corrections on that walk, usable by writing the file over SSH, so the loop's side is tested before the command exists; S5 adds the command and the report. S6 comes last because it depends on FLW-Q1 and only adds sessions to a path that already works.
+S1 is the host's part and the precondition of everything: without it the VM never sees a new `main`. S2 is the simplest complete path in the VM, with no model and no new file format: it already removes the hand merge-downs whenever merges are clean. S3 adds the judgment S2 leaves marked. S4 builds corrections on that walk, usable by writing the file over SSH, so the loop's side is tested before the command exists; S5 adds the command and the report. S6 comes last because it depends on FLW-Q1 and only adds sessions to a path that already works. S7 was added from S2's review (FLW-D13) and comes right after S2: S2's refreshes move sent branches ahead of their PRs, which S7 brings to GitHub.
 
 ## Contracts
 
@@ -112,7 +117,18 @@ S1 is the host's part and the precondition of everything: without it the VM neve
 | One sync at a time | `exchange/<project>/to-vm/sync.lock` (the user's drop, next to `main.bundle`) (the pool lock's form), taken by every sync of the project, the timer's and `nbs pr`'s; never waited on: the second says "another sync … is running" and changes nothing (the timer then counts the project as done) |
 | SSH | the user's `GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand` is kept; otherwise `ssh -o BatchMode=yes` |
 
-To be written as tables with each slice, not here: the correction file's name and form (S4), the task state's new fields (S2, S4), the settings `upkeepModel` and `upkeepEffort` (S3), `nbs correct`'s arguments (S5). Changed with them: DIR-R10 and DIR-R11 (a blocked task resumes), REV-D12 and REV-Q6, PRM-R8, PRM-D8.
+### Done branches follow (S2)
+
+| Item | Contract |
+|---|---|
+| A task's start (FLW-R3) | after the switch, `git merge --ff --no-edit -m "Merge branch '<base>' into <branch>" origin/<base>`, `<base>` the attempt's base (`main`, or the unmerged branch it stacks on); said `<id>: <base> merged into <branch>`; a conflict is aborted and the prompt says to merge `origin/<base>` first (DIR-D20 otherwise unchanged) |
+| When a refresh runs (FLW-R4, Q4) | in a step with no session running and no stop requested, before the next item is chosen; in the checkout, which is put back on the branch it was on, clean |
+| What it does | for each done, unmerged task in order (bases first, else by first start): the base its branch follows (its stack base while that task is unmerged and pushed, else `main`); when `origin/<base>` is not in `origin/<branch>`: merge it (the message above), the check command on the result (FLW-Q3), push, the records of REV-R2, R3 (the check's output appended to the last attempt's `.check.log`); said `<id>: <base> merged into <branch>, checked and pushed`; `--dry-run`: `(dry run) <id>: would merge <base> into <branch>` |
+| Merged (FLW-D12) | a done task is merged when the mailbox's `main` has its branch's tip, or its `workTip` (its `tip` when it has none); the host's review report reads both the same way in the staging repo; `nbs pr --sync` lists a merged branch with only merge commits since as merged |
+| Task state, new fields | `workTip` (FLW-D12): the tip of the last push of the task's own work (the loop's push of a done attempt), kept by refreshes; `followedAt` (ISO time of the last refresh pushed, or of a mark cleared); `notFollowing`: `{"base", "tip", "baseTip", "reason", "question", "at"}` while the branch can't follow (FLW-R6): the base, the branch's and the base's tips tried, why (the conflicting files, or the check's failure), one question; removed once the branch follows. `base` becomes `main` when the stack base was merged. The task stays `done`: its `tip` is the last one pushed |
+| A branch that can't follow | the merge aborted, the local branch reset to its tip, said `<id>: <branch> can't follow <base>: <reason>`; not tried again until the branch or the base moves; the branches built on it get nothing new from it |
+
+To be written as tables with each slice, not here: the correction file's name and form (S4), the task state's fields of S4, the settings `upkeepModel` and `upkeepEffort` (S3), `nbs correct`'s arguments (S5). Changed with them: DIR-R10 and DIR-R11 (a blocked task resumes), REV-D12 and REV-Q6, PRM-R8, PRM-D8.
 
 ## Test plan
 
@@ -131,5 +147,7 @@ To be written as tables with each slice, not here: the correction file's name an
 | FLW-R11 | integration | each dependent branch refreshed then read, in order |
 | FLW-R12 | unit, integration | the record in the task state; the report's lines |
 | FLW-R13 | review | no host step checks out or runs a project branch |
+| FLW-D12 | unit, integration | the work tip; a branch refreshed after it was sent and merged at its earlier tip: merged in the loop (not refreshed again, what waits for it starts), not waiting in the host's report, plainly merged in `nbs pr --sync`'s listing |
+| FLW-R14, R15 | to be planned with S7 | |
 
 ## Closing

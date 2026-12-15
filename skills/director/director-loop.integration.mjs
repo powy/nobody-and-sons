@@ -1284,3 +1284,205 @@ test("AGC-R9: the models and efforts of settings.json reach the task and fill se
   assert.ok(taskCalls(home).find((call) => call.includes("First")).includes("\n--model\nfable\n--effort\nlow\n"));
   assert.ok(fillCalls(home)[0].includes("\n--model\nclaude-opus-5-5\n--effort\nmax\n"));
 });
+
+// FLW-S2: done branches follow their base (FLW-R3, R4, R6).
+const mailboxTip = (home, branch) => git(join(home, "mailbox.git"), "rev-parse", branch);
+const isAncestor = (home, ancestor, branch) => spawnSync("git", ["merge-base", "--is-ancestor", ancestor, branch], { cwd: join(home, "mailbox.git") }).status === 0;
+const moveMain = (home, file, text) => {
+  const other = existsSync(join(home, "other")) ? join(home, "other") : otherClone(home, "other");
+  git(other, "switch", "-q", "main");
+  git(other, "pull", "-q", "--no-rebase", "origin", "main");
+  commitFile(other, file, text, `feat: main gets ${file}`);
+  git(other, "push", "-q", "origin", "main");
+};
+const checksRan = (home) => (existsSync(join(home, "checks.ran")) ? readFileSync(join(home, "checks.ran"), "utf8").split("\n").filter(Boolean) : []);
+const RECORD_CHECK = 'git rev-parse HEAD >> "$HOME/checks.ran"';
+
+test("FLW-R4: a done branch, main moved on: main merged in, checked, pushed with its records, no model; the checkout put back", () => {
+  const home = makeHome("follow-clean", { roadmap: "- a: First\n", settings: { checkCommand: RECORD_CHECK } });
+  step(home);
+  const before = settle(home, "a");
+  assert.equal(before.state, "done");
+  moveMain(home, "news.txt", "main moved\n");
+  const branchBefore = git(shop(home), "branch", "--show-current");
+  const result = step(home);
+  assert.match(result.stdout, /a: main merged into feat\/a, checked and pushed/);
+  const tip = mailboxTip(home, "feat/a");
+  assert.notEqual(tip, before.tip);
+  assert.ok(isAncestor(home, "main", "feat/a"), "main is in the branch");
+  assert.ok(isAncestor(home, before.tip, "feat/a"), "the branch's work kept");
+  assert.equal(git(join(home, "mailbox.git"), "log", "-1", "--format=%s", "feat/a"), "Merge branch 'main' into feat/a");
+  const task = taskState(home, "a");
+  assert.equal(task.state, "done");
+  assert.equal(task.tip, tip);
+  assert.equal(task.base, "main");
+  assert.ok(task.followedAt);
+  assert.equal(checksRan(home).at(-1), tip, "the check ran on the merged tip");
+  assert.equal(JSON.parse(readFileSync(join(folder(home), "checks", "feat", "a.json"), "utf8")).sha, tip);
+  assert.match(readFileSync(join(folder(home), "reviews", "a.md"), "utf8"), /^Stack: 1 of 1 on feat\/a, base main$/m);
+  assert.equal(git(shop(home), "branch", "--show-current"), branchBefore, "the checkout is back on its branch");
+  assert.equal(git(shop(home), "status", "--porcelain"), "");
+  assert.equal(git(folder(home), "status", "--porcelain"), "", "the new state committed");
+  assert.equal(sessionCount(home), 1, "no session for a clean refresh");
+  // Nothing moved since: nothing done.
+  const runs = checksRan(home).length;
+  step(home);
+  assert.equal(mailboxTip(home, "feat/a"), tip);
+  assert.equal(checksRan(home).length, runs, "no check for a branch already following");
+});
+
+test("FLW-R4: a stack follows bases first: the lower branch gets main, the upper one gets the lower one's new tip", () => {
+  const home = makeHome("follow-stack", { roadmap: "- a: First\n- b: Second\n  - after: a\n" });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  assert.equal(settle(home, "b").state, "done");
+  moveMain(home, "news.txt", "main moved\n");
+  const result = step(home);
+  assert.ok(isAncestor(home, "main", "feat/a"));
+  assert.ok(isAncestor(home, "feat/a", "feat/b"), "b has a's new tip");
+  assert.ok(isAncestor(home, "main", "feat/b"));
+  assert.match(result.stdout, /a: main merged into feat\/a[^]*b: feat\/a merged into feat\/b/, "bases first");
+  assert.equal(taskState(home, "b").base, "feat/a");
+  assert.equal(taskState(home, "b").tip, mailboxTip(home, "feat/b"));
+  assert.match(readFileSync(join(folder(home), "reviews", "b.md"), "utf8"), /^Stack: 2 of 2 on feat\/a, base feat\/a$/m);
+});
+
+test("FLW-R4: a branch whose base was merged follows main, its base recorded as main", () => {
+  const home = makeHome("follow-base-merged", { roadmap: "- a: First\n- b: Second\n  - after: a\n" });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  assert.equal(settle(home, "b").state, "done");
+  const aTip = mailboxTip(home, "feat/a");
+  mergeInMailbox(home, "feat/a");
+  step(home);
+  assert.equal(mailboxTip(home, "feat/a"), aTip, "a merged branch is left alone");
+  assert.ok(isAncestor(home, "main", "feat/b"));
+  assert.equal(taskState(home, "b").base, "main");
+  assert.match(readFileSync(join(folder(home), "reviews", "b.md"), "utf8"), /^Stack: 2 of 2 on feat\/a, base main$/m);
+});
+
+test("FLW-R6: a branch whose merge conflicts is marked with the reason and a question; the branch built on it waits, another goes on", () => {
+  const home = makeHome("follow-conflict", { roadmap: "- a: First\n- b: Second\n  - after: a\n- c: Third\n" });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  assert.equal(settle(home, "b").state, "done");
+  step(home);
+  assert.equal(settle(home, "c").state, "done");
+  const aTip = mailboxTip(home, "feat/a");
+  const bTip = mailboxTip(home, "feat/b");
+  moveMain(home, "work-a.txt", "main's own\n");
+  const result = step(home);
+  assert.match(result.stdout, /a: feat\/a can't follow main/);
+  assert.equal(mailboxTip(home, "feat/a"), aTip, "nothing pushed");
+  assert.equal(mailboxTip(home, "feat/b"), bTip, "the branch built on it isn't refreshed past it");
+  assert.ok(isAncestor(home, "main", "feat/c"), "an unrelated branch follows");
+  const a = taskState(home, "a");
+  assert.equal(a.state, "done");
+  assert.equal(a.tip, aTip);
+  assert.match(a.notFollowing.reason, /work-a\.txt/);
+  assert.match(a.notFollowing.question, /\?$/);
+  assert.equal(taskState(home, "b").notFollowing, undefined);
+  assert.equal(git(shop(home), "rev-parse", "feat/a"), aTip, "the local branch as it was");
+  assert.equal(git(shop(home), "status", "--porcelain"), "");
+  assert.equal(existsSync(join(shop(home), ".git", "MERGE_HEAD")), false);
+  assert.equal(sessionCount(home), 3, "no model in S2");
+  // Nothing new on either side: not tried again.
+  const at = a.notFollowing.at;
+  step(home);
+  assert.equal(taskState(home, "a").notFollowing.at, at);
+});
+
+test("FLW-R6: a refreshed branch whose check fails is marked, nothing pushed, the local branch put back", () => {
+  const home = makeHome("follow-check-fails", { roadmap: "- a: First\n", settings: { checkCommand: "test ! -f news.txt" } });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  const aTip = mailboxTip(home, "feat/a");
+  moveMain(home, "news.txt", "main moved\n");
+  const result = step(home);
+  assert.match(result.stdout, /a: feat\/a can't follow main/);
+  assert.equal(mailboxTip(home, "feat/a"), aTip);
+  assert.match(taskState(home, "a").notFollowing.reason, /check command failed/);
+  assert.equal(git(shop(home), "rev-parse", "feat/a"), aTip);
+  assert.equal(git(shop(home), "status", "--porcelain"), "");
+});
+
+test("FLW-R4: --dry-run says the refresh it would do and changes nothing", () => {
+  const home = makeHome("follow-dry", { roadmap: "- a: First\n" });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  const aTip = mailboxTip(home, "feat/a");
+  moveMain(home, "news.txt", "main moved\n");
+  const head = git(folder(home), "rev-parse", "HEAD");
+  const result = run(home, "--dry-run", "--once", "shop");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /\(dry run\) a: would merge main into feat\/a/);
+  assert.equal(mailboxTip(home, "feat/a"), aTip);
+  assert.equal(git(folder(home), "rev-parse", "HEAD"), head);
+});
+
+test("FLW-S2 (review): a branch refreshed after it was sent and merged on GitHub at its earlier tip counts as merged: never refreshed again, what waits for it starts", () => {
+  const home = makeHome("follow-merged-early", { roadmap: "- pay: Payments spec\n  - branch: docs/pay-spec\n- pay-s1: First slice\n  - after: pay\n", modes: ["done-spec", "sleep"] });
+  step(home);
+  assert.equal(settle(home, "pay").state, "done");
+  const sent = mailboxTip(home, "docs/pay-spec");
+  assert.equal(taskState(home, "pay").workTip, sent, "the tip of its own work, recorded at its push");
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  const refreshed = mailboxTip(home, "docs/pay-spec");
+  assert.notEqual(refreshed, sent, "refreshed after it was sent");
+  assert.equal(taskState(home, "pay").workTip, sent, "a refresh keeps the work tip");
+  assert.equal(taskState(home, "pay-s1"), undefined, "the spec waits for its merge");
+  // The user merges the PR at the tip nbs pr sent, before the refresh.
+  const merger = otherClone(home, "merger");
+  git(merger, "pull", "-q", "--no-rebase", "origin", "main");
+  git(merger, "merge", "-q", "--no-ff", "-m", "Merge docs/pay-spec", sent);
+  git(merger, "push", "-q", "origin", "main");
+  step(home);
+  assert.equal(mailboxTip(home, "docs/pay-spec"), refreshed, "a merged branch is never refreshed again");
+  assert.equal(taskState(home, "pay-s1").state, "running", "what waits for its merge starts");
+  assert.equal(taskState(home, "pay-s1").base, "main");
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  run(home, "shop");
+});
+
+test("FLW-D12: a branch merged at the tip of its work, refreshed since, no longer counts as unreviewed: the fill goes on", () => {
+  const home = makeHome("follow-merged-unreviewed", { roadmap: "- a: First\n", settings: { keepGoing: true, unreviewedLimit: 1 }, fills: ["fill-nothing"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  const sent = mailboxTip(home, "feat/a");
+  moveMain(home, "news.txt", "main moved\n");
+  const held = step(home);
+  assert.notEqual(mailboxTip(home, "feat/a"), sent, "refreshed");
+  assert.match(held.stdout, /1 branch waits for review \(limit 1\)/, "at the limit: no fill");
+  assert.equal(fillCount(home), 0);
+  const merger = otherClone(home, "merger");
+  git(merger, "pull", "-q", "--no-rebase", "origin", "main");
+  git(merger, "merge", "-q", "--no-ff", "-m", "Merge feat/a", sent);
+  git(merger, "push", "-q", "origin", "main");
+  step(home);
+  assert.equal(fillCount(home), 1, "merged: not unreviewed, the fill runs");
+});
+
+test("FLW-R3: a new attempt on a stacked branch merges its base's later commits", () => {
+  const home = makeHome("follow-start", { roadmap: "- a: First\n- b: Second\n  - after: a\n", modes: ["done", "silent", "sleep"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  assert.equal(settle(home, "b").state, "waiting", "b's first attempt failed");
+  // a gets a later commit in the mailbox (a correction, FLW-S4, plays it so).
+  const other = otherClone(home, "other");
+  git(other, "switch", "-q", "feat/a");
+  commitFile(other, "later-a.txt", "later\n", "fix: later on a");
+  git(other, "push", "-q", "origin", "feat/a");
+  const later = git(other, "rev-parse", "HEAD");
+  const result = step(home);
+  assert.equal(taskState(home, "b").state, "running");
+  assert.match(result.stdout, /b: feat\/a merged into feat\/b/);
+  assert.equal(git(shop(home), "branch", "--show-current"), "feat/b");
+  git(shop(home), "merge-base", "--is-ancestor", later, "HEAD"); // git asserts status 0
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  run(home, "shop");
+});

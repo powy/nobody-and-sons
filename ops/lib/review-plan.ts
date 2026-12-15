@@ -29,7 +29,8 @@ export const untrusted = (value: unknown, where = ""): string => {
   return cut ? `${shown} …${where ? ` (cut: the whole in ${where})` : " (cut)"}` : shown;
 };
 
-export type TaskState = { id: string; branch: string; state: string; question: string; tip: string | null; base: string | null; pushedAt: string | null; reviewTime: string | null };
+// workTip (FLW-S2): the tip of the task's own work, when the loop recorded one (a refresh moves `tip`, never it).
+export type TaskState = { id: string; branch: string; state: string; question: string; tip: string | null; base: string | null; pushedAt: string | null; reviewTime: string | null; workTip?: string };
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
 const TASK_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
@@ -60,6 +61,8 @@ export const parseTaskState = (source: string): (TaskState & { error?: undefined
     pushedAt: last && typeof last === "object" && text(last.endedAt) ? text(last.endedAt) : null,
     // DIR-D23: the review time the session gave with its done answer; its first line, as the loop keeps it.
     reviewTime: text(fields.reviewTime).trim().split(/\r?\n/)[0].trim() || null,
+    // FLW-S2: kept only as a full commit id; anything else is left out (the tip then stands for it).
+    ...(isOid(fields.workTip) ? { workTip: fields.workTip as string } : {}),
   };
 };
 

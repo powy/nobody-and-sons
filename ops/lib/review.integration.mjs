@@ -191,6 +191,25 @@ test("REV-R4, R7: a loop task whose tip the staging repo shows merged is not wai
   assert.doesNotMatch(text, /OLD decision/);
 });
 
+test("FLW-S2: a loop task refreshed after it was sent, merged at the tip of its work, is not waiting for review", () => {
+  const p = fresh();
+  const m = reviewProject(p);
+  p.options.bundle();
+  execFileSync("git", ["init", "-q", "--bare", p.paths.staging]);
+  git(scratch, `--git-dir=${p.paths.staging}`, "fetch", "-q", p.paths.mailbox, "+refs/heads/*:refs/heads/*");
+  for (const dir of ["tasks", "reviews"]) mkdirSync(join(p.paths.state, dir), { recursive: true });
+  // Its tip (the refresh) isn't in main; its work tip is (main's commit stands for the merged work).
+  const tip = ref(p.paths.mailbox, "refs/heads/feat/cart");
+  const workTip = ref(p.paths.mailbox, "refs/heads/main");
+  writeFileSync(join(p.paths.state, "tasks", "cart.json"), JSON.stringify({ id: "cart", branch: "feat/cart", state: "done", tip, workTip, base: "main", attempts: [{ startedAt: "2026-12-08T08:00:00Z", endedAt: "2026-12-08T09:00:00Z", result: "done" }] }));
+  writeFileSync(join(p.paths.state, "reviews", "cart.md"), "# cart\n## Decisions to confirm\n- CART decision\n");
+  const result = prepareReview(m.config, p.project, { dryRun: false, now: NOW, reportsDir: m.reportsDir, say: () => {} });
+  assert.equal(result.ok, true, result.error);
+  const text = lastReport(m.reportsDir);
+  assert.doesNotMatch(text.slice(text.indexOf("## Waiting for review"), text.indexOf("## To settle")), /feat\/cart/);
+  assert.doesNotMatch(text, /CART decision/);
+});
+
 test("REV-R4, REV-R7, DIR-D23: a kit report's To confirm items and the review time of the task's state reach the report", () => {
   const p = fresh();
   const m = reviewProject(p);
