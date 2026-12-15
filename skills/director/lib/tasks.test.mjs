@@ -159,6 +159,12 @@ test("FLW-R9: a correction's attempt names its file; failures are counted among 
   assert.match(twice.question, /2 attempts failed .*y.*z/);
 });
 
+test("FLW-R10 (from S4's review): a correction's attempt keeps the question it answers; none when there is none", () => {
+  const started = startAttempt(task("a", "blocked"), item("a"), { now: at("2026-12-08T02:00:00Z"), session: "c.jsonl", pid: 7, correction: "f.md", resumes: "Which API?" });
+  assert.equal(started.attempts.at(-1).resumes, "Which API?");
+  assert.equal("resumes" in startAttempt(task("a", "done"), item("a"), { now: at("2026-12-08T02:00:00Z"), session: "c.jsonl", pid: 7, correction: "f.md" }).attempts.at(-1), false);
+});
+
 test("FLW-R10: a blocked task's correction starts a fresh count: its earlier failures don't block it again", () => {
   const blocked = { ...task("a", "blocked", [{ startedAt: "t1", result: "failed", reason: "x" }, { startedAt: "t2", result: "failed", reason: "x" }]), question: "2 attempts failed. What should change?" };
   const resumed = startAttempt(blocked, item("a"), { now: at("2026-12-08T02:00:00Z"), session: "c.jsonl", pid: 7, correction: "20261208T015000Z-a.md" });

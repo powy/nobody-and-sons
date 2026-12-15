@@ -1261,6 +1261,7 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   // FLW-R8, R9 (review): while sessions run, a pending correction (or one running, its file still pending) holds every
   // new start: the running sessions end, then it goes first, its retries with it, never as a plain roadmap attempt.
   if (running.length > 0 && pendingCorrections(paths).length > 0) {
+    if (running.length >= settings.maxConcurrentTasks) return { state: "running", settings };
     console.log("a correction is pending: nothing else starts until the running sessions end");
     return { state: "running", settings };
   }

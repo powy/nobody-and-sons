@@ -1922,9 +1922,11 @@ test("FLW-Q6: a correction of a merged task runs on a new task, fix/<id>-1 from 
 });
 
 test("FLW-R8, R9 (from S4's review): with two tasks at once, a pending correction holds every new start while a session runs", () => {
-  const home = makeHome("correct-conc", { roadmap: "- a: A\n  - areas: a\n- b: B\n  - areas: b\n", modes: ["done", "sleep"], settings: { maxConcurrentTasks: 2 } });
+  const home = makeHome("correct-conc", { roadmap: "- a: A\n  - areas: a\n", modes: ["done", "sleep"], settings: { maxConcurrentTasks: 2 } });
   step(home);
   assert.equal(settle(home, "a").state, "done");
+  // b only now: it couldn't start beside a while a ran.
+  writeFileSync(join(folder(home), "roadmap.md"), "- a: A\n  - areas: a\n- b: B\n  - areas: b\n");
   writeCorrection(home, "20261215T100000Z", "a");
   assert.match(step(home).stdout, /a: started attempt 2 on feat\/a .*correction/);
   const held = step(home);
