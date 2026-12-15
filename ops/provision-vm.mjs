@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 // Checks out a project in its VM and gets it ready for its agents (spec docs/specs/VM-project-vm.md, VM-R7, VM-R9):
-// the clone from the project's bare repo, its runtimes (mise), the project kit, and proof that Claude works.
+// the clone from the project's bare repo, its runtimes (mise), the agent kit (AGC-R8), the director's files (VM-R18),
+// and proof that Claude works. The project kit is never copied into the checkout (VM-R19).
 // Runs as you, over SSH to agent@<vm>: no sudo on the host. Each step already done is skipped, so a run resumes after a failure.
 // With projects.<name>.testHost, it first makes the VM a test host (DEV-R4): packages, group libvirt, the inner
 // network, an SSH drop-in and the marker, as root in the VM with sudo -n (passwordless there, IMG-Q4).
@@ -11,6 +12,7 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { readAgentKitTree } from "./lib/agent-kit-tree.mjs";
+import { stageDirectorFiles } from "./lib/director-files-tree.mjs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -32,7 +34,7 @@ import {
   claudeNeedsLogin,
   DIRECTOR_RUNNING_EXIT,
   copyAgentKitArgs,
-  copyKitArgs,
+  copyDirectorFilesArgs,
   loginShell,
   parseProbe,
   planProvisionVm,
@@ -45,7 +47,7 @@ import { logKeyPaths } from "./lib/vm-log-key-plan.mjs";
 const USAGE = "Usage: node ops/provision-vm.mjs <project> [--host <name>] [--dry-run]";
 const FAILURE_HINT = "Nothing is undone. Fix the cause and run again: the steps already done are skipped.";
 const USER_KEY = join(homedir(), ".ssh", "id_ed25519.pub");
-const KIT_DIR = fileURLToPath(new URL("../kit/project-kit", import.meta.url));
+const REPO_DIR = fileURLToPath(new URL("..", import.meta.url));
 const parseCommandLine = (args) => {
   try {
     const { values, positionals } = parseArgs({
@@ -106,8 +108,8 @@ const observe = (config, commandLine) => {
     userKeyUsable: userKeyUsable(USER_KEY, commands),
     hostAddress: quietly(() => parseNetworkAddress(virsh("net-dumpxml", "default")), null),
     hostKey: quietly(() => readFileSync(HOST_KEY_FILE, "utf8"), null),
-    kitDir: KIT_DIR,
-    ...readAgentKitTree(fileURLToPath(new URL("..", import.meta.url))),
+    ...readAgentKitTree(REPO_DIR),
+    ...stageDirectorFiles(REPO_DIR),
     publishedLogKeys: publishedLogKeys(commandLine.project),
   };
   if (reachChecks(config, facts).length) return { ...facts, probe: null, probeError: null };
@@ -144,22 +146,24 @@ const checkClaude = async (action, logFile) => {
 
 const applyAction = async (action, logFile) => {
   switch (action.type) {
-    case "copyKit": {
-      const { status } = await streamed("rsync", copyKitArgs(action), action, logFile);
-      if (status !== 0) throw new Error(`rsync failed (exit ${status})`);
-      return "done";
-    }
     case "copyAgentKit": {
       const { status } = await streamed("rsync", copyAgentKitArgs(action), action, logFile);
       if (status !== 0) throw new Error(`rsync failed (exit ${status})`);
       return "done";
     }
-    case "bringAgentKit": {
+    case "copyDirectorFiles": {
+      const { status } = await streamed("rsync", copyDirectorFilesArgs(action), action, logFile);
+      if (status !== 0) throw new Error(`rsync failed (exit ${status})`);
+      return "done";
+    }
+    case "bringAgentKit":
+    case "installDirectorFiles": {
       const { status } = await inVm(action, logFile);
+      const what = action.type === "bringAgentKit" ? "no agent file changed (AGC-R8)" : "no director file changed (VM-R18)";
       if (status === DIRECTOR_RUNNING_EXIT) {
-        throw new Error(`the director runs in ${action.name} (tmux session ${action.session}): no agent file changed; what would change is listed above. End the session (in the VM: tmux kill-session -t ${action.session}), then run provision-vm again (AGC-R8)`);
+        throw new Error(`the director runs in ${action.name}: ${what}; what would change is listed above. Stop it (nbs director stop ${action.project}), then run provision-vm again`);
       }
-      if (status !== 0) throw new Error(`bringAgentKit failed in ${action.name} (exit ${status})`);
+      if (status !== 0) throw new Error(`${action.type} failed in ${action.name} (exit ${status})`);
       return "done";
     }
     case "checkClaude":
@@ -173,7 +177,6 @@ const applyAction = async (action, logFile) => {
     case "setOrigin":
     case "cloneRepo":
     case "installRuntimes":
-    case "installKit":
     case "installLogServe":
     case "authorizeLogKeys":
     case "writeManagedSettings":

@@ -78,7 +78,7 @@ Goal 5c of the director run (user, 2026-12-08 and 2026-12-09). It settles the `d
   - **What it checks:** the VM's actual files, never a stamp. It copies the kit tree into the VM and runs `install.mjs --vm --dry-run`.
     - If that plans nothing, nothing changes, even on a VM whose user copied their dotfiles by hand.
     - Otherwise it runs `install.mjs --vm`. A second run plans nothing.
-  - **A running director:** while the director's tmux session (`director-<project>`) exists, `provision-vm` changes no agent file. It stops with a message naming the files that would change.
+  - **A running director:** while the director's loop service (`nbs-director@<project>`) or the tmux session of an older VM (`director-<project>`) runs, `provision-vm` changes no agent file. It stops with a message naming the files that would change (the service since VM-D25, 2026-12-15).
   - **What changes on an existing VM:**
     - the agent files and settings are replaced, the old ones kept as `.bak-<stamp>`;
     - the tools and shell setup that the dotfiles installed stay, unused by the factory.

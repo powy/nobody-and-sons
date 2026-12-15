@@ -90,9 +90,18 @@ The director's folder is in the VM, `~/director/<name>/`, a git repository of it
 
 Then `node ops/nbs.mjs start <name>`, and follow the loop: `ssh nbs-<name> tail -f '~/.agent-workflow/logs/<name>/director/loop.log'`.
 
-**First start on a project that doesn't have the kit yet:** `provision-vm` adds the project kit's files to the VM's checkout and leaves them uncommitted (VM-D14), and the loop starts nothing on a checkout with uncommitted changes ("uncommitted changes in … nothing starts until they are committed or put away"). Met with picaron-website on xseviper (2026-12-12). Two ways out:
-- Adopt the kit in the project: a PR adding its files to `main`, merged, then `node ops/nbs.mjs pr <name> --sync` and start again. This changes the project's rules (its PR title check applies to every PR), so it is a choice to make for that project.
-- Meanwhile, keep the kit's files out of git in the VM only: list them in the checkout's `.git/info/exclude` (`git status --porcelain` in the VM shows which). The agents still read them; removing the lines undoes it.
+`provision-vm` never puts the project kit into the checkout (VM-R19): the agents' instructions are at the user level in the VM. A VM provisioned before 2026-12-15 may still hold the kit's files, uncommitted, in its checkout, and the loop starts nothing until they are dealt with ("uncommitted changes in … nothing starts"): delete them in the VM (`git status --porcelain` lists them as untracked), or adopt them in the project by its own PR.
+
+## Update a VM's director
+A change to `skills/director/` (its rules, the loop, its service) reaches a VM at its next `provision-vm` (VM-R18), never while the director runs. After the merge:
+```
+git pull
+node ops/nbs.mjs factory update
+node ops/nbs.mjs director stop <name>
+node ops/provision-vm.mjs <name>
+node ops/nbs.mjs start <name>
+```
+`nbs start` says when the VM's director files are not the factory's (CMD-R16). The commit installed is in `/etc/nbs/director-files` in the VM. A VM made before the loop service (DIR-S2b) moves from the tmux director to the service at this `provision-vm`: it gets the unit and `agent` lingers, so the service outlives the SSH session (VM-D26).
 
 ## Reinstall in another root
 The engine moves neither a libvirt pool (HOST-D8) nor a split root to another one. With no VM to keep (xtortank, 2026-12-12, from `/scald/code` to `/scald/nobody-and-sons`):
