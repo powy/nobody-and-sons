@@ -63,9 +63,11 @@ ssh-add ~/.ssh/id_ed25519
 node ops/nbs.mjs project init <name> --dry-run
 node ops/nbs.mjs project init <name>      # sudo; stops before create-vm: main isn't in the mailbox yet (ADR-0015)
 gh repo clone powy/<repo> <root>/projects/<name>-ws/<name>
-node ops/nbs.mjs pr <name> --sync         # sudo; brings main into the mailbox
+node ops/nbs.mjs pr <name> --sync         # brings main into the mailbox now (no password, ADR-0025)
 node ops/nbs.mjs project init <name>      # again: VM, keys, provisioning
 ```
+
+After that, the `nbs-sync-main` user timer (installed by `nbs factory init|update`) brings GitHub's `main` into every mailbox every 15 minutes (FLW-R1). Its log: `journalctl --user -u nbs-sync-main`; a failed run shows in `systemctl --user --failed`. An SSH remote needs a key the timer can use with nobody there (an agent's key isn't); an HTTPS remote with `gh`'s credential helper works as is.
 
 In the dry run, `authorize-vm` and `provision-vm` stop because the VM doesn't exist yet: expected.
 
