@@ -48,7 +48,6 @@ const LOOP_SCRIPTS = [
   "lib/corrections.mjs",
   "lib/fill.mjs",
   "lib/follow.mjs",
-  // FLW-S6: the impact sessions.
   "lib/impact.mjs",
   "lib/process.mjs",
   "lib/quota.mjs",

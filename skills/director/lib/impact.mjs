@@ -1,20 +1,14 @@
 // FLW-S6: the impact sessions (spec docs/specs/FLW-follow-main-and-corrections.md, FLW-R11, R12, FLW-D21). After a
 // correction is pushed, each done branch built on the corrected one is checked by a session on the upkeep role's model:
 // does its own work need the same change? Pure: the loop runs git, the gate, claude, the check and the push.
+import { taskOfBranch } from "./follow.mjs";
 import { judgeSession } from "./tasks.mjs";
 
-/** The task whose branch the given task is stacked on (its recorded base), if any. */
-const baseTaskOf = (tasks, task) => Object.values(tasks).find((other) => other.id !== task.id && other.branch === task.base);
-
 /** The tasks below the given one, nearest first, through each recorded base (a cycle stops the walk). */
-const basesOf = (tasks, task) => {
-  const below = [];
-  const seen = new Set([task.id]);
-  for (let base = baseTaskOf(tasks, task); base !== undefined && !seen.has(base.id); base = baseTaskOf(tasks, base)) {
-    below.push(base);
-    seen.add(base.id);
-  }
-  return below;
+const basesOf = (tasks, task, seen = new Set([task.id])) => {
+  const base = task.base ? taskOfBranch(tasks, task.base) : undefined;
+  if (base === undefined || seen.has(base.id)) return [];
+  return [base, ...basesOf(tasks, base, new Set([...seen, base.id]))];
 };
 
 const open = (task, merged) => task.state === "done" && !merged.has(task.id);
@@ -29,7 +23,8 @@ export const impactsDue = (tasks, { task: correctedId, file, from, to, now }, me
   const corrected = tasks[correctedId];
   if (corrected === undefined) return [];
   const entry = { task: correctedId, file, from, to };
-  // Built on it: the chain of bases reaches it through done, unmerged tasks only (one not done holds what is above).
+  // Built on it: the chain of bases reaches it through done, unmerged tasks only. One not done holds what is above; one
+  // merged moved what is above onto main, which never gets the correction's tip (review: FLW-S6's known limits).
   const builtOn = (task) => {
     for (const base of basesOf(tasks, task)) {
       if (base.id === correctedId) return true;
@@ -76,11 +71,15 @@ export const judgeImpact = ({ impact, ...rest }) => {
 /** FLW-R11: the impact session's answer's file name, in tasks/: an `*.outcome.json` (the task readers skip it). */
 export const impactAnswerName = (id) => `${id}.impact.outcome.json`;
 
-/** FLW-R11: why what the session left can't be pushed, or null: a merge in progress, changes not committed, the branch's tip lost. */
-export const impactProblem = ({ mergeInProgress, dirty, hasTip }) => {
+/**
+ * FLW-R11: why what the session left can't be pushed, or null: a merge in progress, changes not committed, the branch's
+ * tip lost, or (review) a merge among its commits: only commits on top are the branch's own work.
+ */
+export const impactProblem = ({ mergeInProgress, dirty, hasTip, hasMerges = false }) => {
   if (mergeInProgress) return "the session left a merge in progress";
   if (dirty) return "the session left changes not committed";
   if (!hasTip) return "the session's commit lacks the branch's tip: its own work";
+  if (hasMerges) return "the session's commits hold a merge: only commits on top of the branch are pushed";
   return null;
 };
 
