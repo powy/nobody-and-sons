@@ -2,7 +2,7 @@
 // the user or the host. Every key is optional and takes its default; a change applies from the next task.
 
 export const DEFAULT_SETTINGS = Object.freeze({
-  quota: Object.freeze({ fiveHourPercent: 80, weekPercent: 80, weeklyPacePercentPerDay: 18 }),
+  quota: Object.freeze({ fiveHourPercent: 80, weekPercent: 90, weeklyPacePercentPerDay: 14 }),
   maxConcurrentTasks: 1,
   keepGoing: false,
   unreviewedLimit: 20,
