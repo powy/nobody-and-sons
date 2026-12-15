@@ -3,7 +3,7 @@
 - **Task ID:** 2026-12-16-1400Z_correction-impact
 - **Spec / slice:** [FLW](../../specs/FLW-follow-main-and-corrections.md), slice FLW-S6
 - **Ticket:** none
-- **PR:** (to come) · base: `feat/nbs-correct` (FLW-S5, stacked)
+- **PR:** [#254](https://github.com/powy/nobody-and-sons/pull/254) · base: `main` (built on FLW-S5, merged meanwhile)
 - **Feature flag:** none
 
 ## Context
