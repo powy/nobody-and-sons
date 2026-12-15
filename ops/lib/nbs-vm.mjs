@@ -96,7 +96,8 @@ export const runInVm = (access, script, timeoutMs = VM_COMMAND_TIMEOUT_MS) => {
         : result.error
           ? result.error.message
           : lastLine(result.stderr) || `exit ${result.status}`;
-  return { ok: false, stdout, stderr, error: why };
+  // FLW-S5: the script's exit status (null when it didn't end by itself), for a script that gives one a meaning.
+  return { ok: false, stdout, stderr, error: why, status: result.status ?? null };
 };
 
 /** CMD-R10: the VM's state from one read-only SSH call. */
