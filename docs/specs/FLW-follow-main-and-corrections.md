@@ -69,6 +69,7 @@ Ordered by the cost of a wrong default.
 - FLW-D8 (by: me, 2026-12-15): no PR is opened automatically. A branch is "PR ready" in the mailbox: its review document carries the PR's title (its first line) and description (its Context), in the project's format (DIR-D23), and stays true after a refresh or a correction (FLW-R9). Why: the review will soon happen apart from GitHub; opening the PR stays the user's act. ADR: none
 - FLW-D9 (by: me, 2026-12-15): the timer is the simple way to bring `main` in, kept with an action to do it on demand; a hook that pushes an updated `main` as soon as it changes is planned later (`docs/todo.md`). Why: a timer is enough to start, a hook removes the wait. ADR: none
 - FLW-D10 (by: me, 2026-12-15): the requirements and the six slices are approved, with the defaults of FLW-Q3, Q4, Q6, Q7 and Q8; `provision-vm` delivering the director's files and no longer copying the project kit into the checkout is built first, as a standalone task (FLW-Q9). ADR: none
+- FLW-D11 (by: agent, 2026-12-15, from S1; tests approved by the user): the timer runs every 15 minutes a separate entry, `ops/sync-main.mjs`, over every project with a checkout, not `nbs pr --sync` (which also lists the merged branches and needs a project); the sync does nothing when the mailbox's `main`, read from its files, is GitHub's, for `nbs pr --sync` too; only the unattended run uses `sudo -n`, so `nbs pr` still works on a host whose rule is older than ADR-0025. Why: the same shape as the review and prune timers; a fetch every 15 minutes costs nothing and keeps the director at most 15 minutes behind. Alternative: hourly, or `nbs pr --sync` with no project. ADR: none
 - FLW-D5 (by: agent, to confirm): the refresh is the loop's own work with plain git; a model runs only on a conflict, a failing check, a correction or its impact check. Why: DIR-D1 (a script sequences, a model only where judgment is needed); the director is a script and each session starts fresh, so no context is carried. ADR: none
 - FLW-D6 (by: agent, to confirm): one file per remark in `corrections/`, for a done task and for a blocked one alike; the task's state says which it is. Why: one channel and one command for everything the user tells the director about a task; REV-D12's "the answer goes in `roadmap.md`" had no reader in the loop. ADR: none
 - FLW-D7 (by: agent, to confirm): PRM-R8 ("the host never writes into a VM") is narrowed to what DIR-R12 already does: the host writes the user's own text files into the director's folder, never code and never the checkout. ADR: none
@@ -87,7 +88,7 @@ Feature flag: none — each slice is usable alone, or changes nothing until its 
 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| FLW-S1 | The wrappers without a password; the timer that brings `main` into each mailbox | FLW-R1, R2 | usable alone | | | todo |
+| FLW-S1 | The wrappers without a password; the timer that brings `main` into each mailbox | FLW-R1, R2 | usable alone | [#246](https://github.com/powy/nobody-and-sons/pull/246) | none | in review |
 | FLW-S2 | The base merged at a task's start; done branches refreshed between tasks when the merge is clean and the check passes; a branch that can't is marked and holds what is built on it | FLW-R3, R4, R6 | usable alone (no model) | | | todo |
 | FLW-S3 | The upkeep session for a conflict or a failing check; its settings | FLW-R5 | usable alone | | | todo |
 | FLW-S4 | Corrections in the loop: the folder, the priority, the correction session and its rules, a blocked task resumed, the record; propagation by S2 and S3 | FLW-R8, R9, R10, R12 (VM side) | nothing happens without a file in `corrections/` | | | todo |
@@ -100,14 +101,25 @@ S1 is the host's part and the precondition of everything: without it the VM neve
 
 ## Contracts
 
-To be written as tables with each slice, not here: the correction file's name and form (S4), the task state's new fields (S2, S4), the settings `upkeepModel` and `upkeepEffort` (S3), the timer's unit and the sudoers rule's text (S1), `nbs correct`'s arguments (S5). Changed with them: DIR-R10 and DIR-R11 (a blocked task resumes), REV-D12 and REV-Q6, PRM-R8, PRM-D8.
+### The sync of `main` (S1)
+
+| Item | Contract |
+|---|---|
+| Sudoers rule | `/etc/sudoers.d/60-nbs-bundles`: `<user> ALL=(factory) NOPASSWD: /opt/nbs/bin/nbs-take-main, /opt/nbs/bin/nbs-bundle-branches` (ADR-0025) |
+| The run | `node ops/sync-main.mjs [--host <name>] [--dry-run]`: every declared project with a checkout; nothing done when the mailbox's `main` (read from its files) is GitHub's; `sudo -n` for the take, git with no terminal prompt and ssh in batch mode; one line per project that moved or failed; exit 1 when any failed |
+| User units | `~/.config/systemd/user/nbs-sync-main.{service,timer}`: oneshot, `OnCalendar=*:0/15`; installed by the `sync-main-timer` step, last of `nbs factory init` and `update`; not on the old layout |
+| Its log | `journalctl --user -u nbs-sync-main`; a failed run shows in `systemctl --user --failed` |
+| One sync at a time | `exchange/<project>/to-vm/sync.lock` (the user's drop, next to `main.bundle`) (the pool lock's form), taken by every sync of the project, the timer's and `nbs pr`'s; never waited on: the second says "another sync … is running" and changes nothing (the timer then counts the project as done) |
+| SSH | the user's `GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand` is kept; otherwise `ssh -o BatchMode=yes` |
+
+To be written as tables with each slice, not here: the correction file's name and form (S4), the task state's new fields (S2, S4), the settings `upkeepModel` and `upkeepEffort` (S3), `nbs correct`'s arguments (S5). Changed with them: DIR-R10 and DIR-R11 (a blocked task resumes), REV-D12 and REV-Q6, PRM-R8, PRM-D8.
 
 ## Test plan
 
 | Requirement | Level(s) | Tests |
 |---|---|---|
 | FLW-R1 | unit, integration | the sync's plan; nothing done when `main` hasn't moved; a failed fetch said, nothing changed (local bare repos for GitHub, a stub wrapper) |
-| FLW-R2 | unit, test host | the sudoers text; the wrappers run without a password in the dev VM |
+| FLW-R2 | unit (test host deferred: none covers the wrappers yet, and the test host runs the old layout) | the sudoers text, checked by `visudo -c` at install |
 | FLW-R3 | integration | a new attempt on a stacked branch merges its base's later commits |
 | FLW-R4 | unit, integration | the order (bases first); which branches need a refresh; merge, check, push and records against a stub check command |
 | FLW-R5 | integration | a conflict and a failing check each start one upkeep session (stub `claude`); the gate asked first |

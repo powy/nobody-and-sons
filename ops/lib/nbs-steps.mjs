@@ -29,6 +29,8 @@ export const STEPS = {
   "prune-timer": { script: "prune-timer.mjs", root: false, takesHost: true },
   // PRM-S5, PRV-R9: the hourly review job's user timer (was meeting-timer).
   "review-timer": { script: "review-timer.mjs", root: false, takesHost: true },
+  // FLW-R1: the user timer that brings GitHub's main into each mailbox.
+  "sync-main-timer": { script: "sync-main-timer.mjs", root: false, takesHost: true },
 };
 
 /**

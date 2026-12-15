@@ -477,8 +477,8 @@ const observeMain = (repo) => {
   return packed === undefined ? null : hasMainRef(false, packed);
 };
 
-// PRM-R1: nbs pr, with ADR-0015's wrapper run through sudo (it asks your password) and factory's uid from passwd.
-/** ADR-0015: factory's branches.bundle, through the wrapper (sudo asks your password). */
+// PRM-R1: nbs pr, with ADR-0015's wrapper run through sudo (no password since ADR-0025) and factory's uid from passwd.
+/** ADR-0015: factory's branches.bundle, through the wrapper (sudo asks your password only on a rule older than ADR-0025). */
 const bundleAsFactory = (project) => () => {
   const wrapper = Object.keys(WRAPPERS).find((path) => path.endsWith("/nbs-bundle-branches"));
   const words = ["sudo", "-u", FACTORY, wrapper, project];
@@ -728,12 +728,17 @@ const prWork = (config, project, branches, dryRun) => {
   return result.ok ? 0 : 1;
 };
 
-// A root-owned wrapper run as factory through sudo (its password prompt on the terminal), its output shown printable.
+// A root-owned wrapper run as factory through sudo (a password prompt on the terminal only with a rule older than
+// ADR-0025), its output shown printable.
 const asFactory = (words) => {
   // No stdin for the wrapper: sudo asks the password on the terminal itself; nothing run as factory reads the terminal.
   const result = spawnSync(words[0], words.slice(1), { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
-  for (const line of `${result.stdout ?? ""}${result.stderr ?? ""}`.split("\n").filter(Boolean)) say(printable(line));
-  return result.status === 0 ? { ok: true } : { ok: false, error: result.error ? result.error.message : `${words[3]} exited with ${result.status}` };
+  const lines = `${result.stdout ?? ""}${result.stderr ?? ""}`.split("\n").filter(Boolean).map(printable);
+  for (const line of lines) say(line);
+  if (result.status === 0) return { ok: true };
+  // Review of FLW-S1: the wrapper's last words in the error, as runSync's retry reads them ("lacks").
+  const wrapper = words.find((word) => word.startsWith("/opt/"));
+  return { ok: false, error: result.error ? result.error.message : `${wrapper} exited with ${result.status}${lines.length ? `: ${lines.at(-1)}` : ""}` };
 };
 
 // PRM-R3: GitHub's main into the mailbox, with ADR-0015's take-main wrapper (nbs pr --sync, and every nbs pr: PRM-D21).

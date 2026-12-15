@@ -36,11 +36,14 @@ export const wrapperContent = (path, hostName) => {
   ].join("\n");
 };
 
-/** The sudoers rule: the user runs the two wrappers as factory, their password asked; nothing else. */
+/**
+ * The sudoers rule: the user runs the two wrappers as factory, without a password (FLW-R2, ADR-0025: a timer brings
+ * main in unattended); nothing else. The wrappers' own checks are the only limit on their arguments.
+ */
 export const sudoersContent = (user) =>
   [
-    "# nbs (ADR-0015, PRM-S0): the user runs the bundle wrappers as factory, with their password. Managed by install-host.",
-    `${user} ALL=(${FACTORY}) ${Object.keys(WRAPPERS).join(", ")}`,
+    "# nbs (ADR-0015, ADR-0025): the user runs the bundle wrappers as factory, no password asked. Managed by install-host.",
+    `${user} ALL=(${FACTORY}) NOPASSWD: ${Object.keys(WRAPPERS).join(", ")}`,
     "",
   ].join("\n");
 
@@ -74,9 +77,12 @@ export const sudoersMainNotes = (text) => {
   const active = text.split("\n").filter((line) => !/^\s*#(?!include)/.test(line));
   const includes = active.some((line) => /^\s*[#@]includedir\s+\/etc\/sudoers\.d\/?\s*$/.test(line));
   const otherPassword = active.some((line) => /^\s*Defaults\b/.test(line) && /(^|[\s,])(targetpw|runaspw)\b/.test(line));
+  const requireTty = active.some((line) => /^\s*Defaults\b/.test(line) && /(^|[\s,])requiretty\b/.test(line));
   return [
     ...(includes ? [] : [`/etc/sudoers does not read /etc/sudoers.d (no active includedir): ${BUNDLE_SUDOERS} will be ignored and nbs pr refused; add "@includedir /etc/sudoers.d" with visudo`]),
     ...(otherPassword ? ["/etc/sudoers asks for the target account's password (targetpw or runaspw): factory has none, so the bundle wrappers can't be run; remove that default with visudo"] : []),
+    // Review of FLW-S1: the timer runs sudo -n with no terminal (FLW-R1).
+    ...(requireTty ? ["/etc/sudoers requires a terminal (requiretty): the nbs-sync-main timer can't run the take-main wrapper; remove that default with visudo"] : []),
   ];
 };
 
