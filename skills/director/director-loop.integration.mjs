@@ -1895,7 +1895,8 @@ test("FLW-D19: a file that isn't a correction, or names a task never started, is
   assert.deepEqual(correctionsIn(home, "refused").sort(), ["20261215T100000Z-ghost.md", "notes.md"]);
   assert.deepEqual(correctionsIn(home), []);
   assert.equal(taskState(home, "a").state, "running", "the roadmap goes on in the same step");
-  assert.equal(git(folder(home), "status", "--porcelain"), "");
+  // Only corrections/: the session started here may already have written its answer.
+  assert.equal(git(folder(home), "status", "--porcelain", "corrections"), "");
 });
 
 test("FLW-Q6: a correction of a merged task runs on a new task, fix/<id>-1 from main; pushed; the merged task names it", () => {
