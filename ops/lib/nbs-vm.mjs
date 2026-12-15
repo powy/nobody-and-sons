@@ -80,7 +80,7 @@ const ssh = (access, remoteCommand, timeoutMs) =>
 /**
  * Runs a bash script in the VM as agent, in a login shell (the dotfiles' PATH). Its output is captured, never
  * streamed raw (VM-D16).
- * @returns {{ok: true, stdout: string, stderr: string} | {ok: false, stdout: string, stderr: string, error: string}}
+ * @returns {{ok: true, stdout: string, stderr: string} | {ok: false, stdout: string, stderr: string, error: string, status: number | null}}
  *   stdout and stderr made printable
  */
 export const runInVm = (access, script, timeoutMs = VM_COMMAND_TIMEOUT_MS) => {

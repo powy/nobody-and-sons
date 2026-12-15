@@ -7,6 +7,7 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readSync, writeSync } from "node:fs";
 import { join } from "node:path";
+import { isatty } from "node:tty";
 import { lockHeldBy, releaseLock, takeLock } from "./lib/pool-lock.mjs";
 import { homedir, hostname } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -433,7 +434,8 @@ const main = async () => {
     return runCorrect(loaded.config, found.project, commandLine.taskId, commandLine.file, {
       dryRun,
       clock: () => new Date(),
-      stdinIsTerminal: Boolean(process.stdin.isTTY),
+      // Review FLW-F1: isatty, never process.stdin (that stream makes a pipe non-blocking: EAGAIN on a slow writer).
+      stdinIsTerminal: isatty(0),
       environment: process.env,
       say,
       complain: (line) => console.error(line),

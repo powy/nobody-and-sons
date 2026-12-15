@@ -14,19 +14,22 @@ const TASK_ID_MAX = 63;
 /** FLW-R7: a task id as the roadmap's: lowercase letters and digits, single dashes, at most 63. */
 export const isTaskId = (text) => typeof text === "string" && text.length <= TASK_ID_MAX && TASK_ID.test(text);
 
+const CORRECTION_NAME = /^[0-9]{8}T[0-9]{6}Z-[a-z0-9-]+\.md$/;
+
 /** FLW-D19: the correction's file name, from the host's clock: `<YYYYMMDDTHHMMSSZ>-<id>.md` (UTC). */
 export const correctionFileName = (now, id) => `${now.toISOString().slice(0, 19).replace(/[-:]/g, "")}Z-${id}.md`;
 
 /** FLW-R7: why the remark (a Buffer) can't be written: empty, too big, not UTF-8; null when it can. */
 export const correctionTextProblem = (bytes) => {
-  if (bytes.length > CORRECTION_MAX) return `the remark is ${bytes.length} bytes: at most 64 KiB (${CORRECTION_MAX} bytes)`;
+  // The remark is read up to one byte past the limit (correct-io's readCapped): its whole size isn't known.
+  if (bytes.length > CORRECTION_MAX) return `the remark is over 64 KiB (at most ${CORRECTION_MAX} bytes)`;
   let text;
   try {
     text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
   } catch {
     return "the remark is not UTF-8 text";
   }
-  return text.trim() === "" ? "the remark is empty: nothing written" : null;
+  return text.trim() === "" ? "the remark is empty" : null;
 };
 
 /** Exit statuses of the write script, besides 0 (written) and others (a failure, its stderr said). */
@@ -39,13 +42,19 @@ export const NAME_TAKEN = 4;
  * then prints the task's state file. `folder` (the director's folder) is for tests only.
  */
 export const writeCorrectionScript = (project, { id, name, bytes }, folder = directorFolder(project)) => {
-  // The id and the name are checked by the caller (isTaskId, correctionFileName): no quoting needed.
+  // Both go into the script unquoted: checked here too, whoever the caller.
+  if (!isTaskId(id) || !CORRECTION_NAME.test(name) || !name.endsWith(`Z-${id}.md`)) throw new Error(`not a task id or a correction's name: ${JSON.stringify(id)}, ${JSON.stringify(name)}`);
   const task = `${folder}/tasks/${id}.json`;
   const corrections = `${folder}/corrections`;
   const target = `${corrections}/${name}`;
   // `-e` follows a link, `-L` sees one whose target is gone: either way the name is taken.
   const taken = `{ [ -e ${target} ] || [ -L ${target} ]; }`;
   return [
+    // Run in the VM's login shell (bash -lic): whatever the dotfiles set (set -e, aliases, functions) is undone, as
+    // project-remove-plan's script does.
+    "set +e",
+    "unalias -a 2>/dev/null",
+    "unset -f cat ln mkdir mktemp printf base64 rm exit 2>/dev/null",
     `[ -f ${task} ] || exit ${NO_TASK}`,
     `umask 077`,
     `mkdir -p ${corrections} || exit 1`,
@@ -55,7 +64,8 @@ export const writeCorrectionScript = (project, { id, name, bytes }, folder = dir
     // ln never replaces a file: written whole under its name, or not at all (FLW-D19).
     `ln -T "$t" ${target}; s=$?; rm -f "$t"`,
     `if [ $s -ne 0 ]; then if ${taken}; then exit ${NAME_TAKEN}; fi; exit $s; fi`,
-    `cat ${task}`,
+    // Written: the read that follows never makes it a failure (its state is then unknown, said so).
+    `cat ${task} || true`,
   ].join("\n");
 };
 
@@ -90,7 +100,7 @@ export const correctionWritten = (name, id, taskText) => {
   const task = stateOf(taskText);
   if (task === null || typeof task.state !== "string") return `${written} (state unknown): the director reads it at its next step`;
   // FLW-R12, Q6: a merged task's correction runs on a new task, from main (skills/director/lib/corrections.mjs).
-  if (typeof task.merged === "string") return `${written}: ${id} is merged: the correction is new work on a new branch, from main, for a new pull request`;
+  if (typeof task.merged === "string") return `${written}: ${id} is merged: the correction is new work on a new branch`;
   const state = vmLine(task.state);
   if (task.state === "blocked" && typeof task.question === "string" && task.question.trim() !== "") return `${written} (${state}): it answers: ${vmLine(task.question)}`;
   return `${written} (${state}): the director runs it at its next step`;
