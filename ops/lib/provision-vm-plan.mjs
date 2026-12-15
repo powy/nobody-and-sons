@@ -1,9 +1,11 @@
 // Pure core of ops/provision-vm.mjs (VM-R7, VM-R9): from the config and the observed host and VM, the plan
-// that checks out the project in its VM, installs its runtimes and the project kit, and proves Claude works.
+// that checks out the project in its VM, installs its runtimes, brings the agent kit and the director's files, and
+// proves Claude works. The project kit is never copied into the checkout (VM-R19).
 // The shell reads the VM's state with one read-only SSH call (probeScript), then runs each action over SSH.
 import { createHash } from "node:crypto";
 import { dirname } from "node:path";
-import { APT_OPTIONS } from "./base-image-content.mjs";
+import { APT_OPTIONS, VM_LAYER } from "./base-image-content.mjs";
+import { DIRECTOR_FILES_STAMP, directorFilesHashCommand } from "./director-files.mjs";
 import { AGENT, NODE_BIN, TEST_HOST_MARKER, projectPaths, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
 import { HOST_ALIAS, vmName, vmSshOptions } from "./vm-content.mjs";
@@ -23,9 +25,6 @@ export const PROBE_TIMEOUT_MS = 60 * 1000;
 
 const AGENT_HOME = `/home/${AGENT}`;
 
-/** Where the project kit is copied in the VM before its installer runs (the base image creates ~/.local/share/nbs). */
-const VM_KIT_DIR = `${AGENT_HOME}/.local/share/nbs/project-kit`;
-
 /** Files that make mise install runtimes for a project. */
 const MISE_FILES = ["mise.toml", ".mise.toml", ".tool-versions", "mise/config.toml", ".mise/config.toml", ".config/mise.toml", ".config/mise/config.toml"];
 
@@ -35,10 +34,10 @@ const TIMEOUT_MINUTES = {
   setOrigin: 1,
   cloneRepo: 15,
   installRuntimes: 30,
-  copyKit: 5,
-  installKit: 5,
   copyAgentKit: 5,
   bringAgentKit: 5,
+  copyDirectorFiles: 5,
+  installDirectorFiles: 2,
   checkClaude: 3,
   testHostPackages: 30,
   testHostGroup: 1,
@@ -167,7 +166,6 @@ export const probeScript = ({ project, hostAddress, testHost = false }) =>
     `echo "host=$(ssh-keygen -F ${shellQuote(hostAddress)} -f "$HOME/.ssh/known_hosts" 2>/dev/null | awk '!/^#/ { print $2 " " $3; exit }')"`,
     `c=no; for f in ${MISE_FILES.join(" ")}; do [ -f "$r/$f" ] && c=yes; done; echo "mise-config=$c"`,
     `echo "mise-missing=$( (cd "$r" 2>/dev/null && out=$(mise ls --missing 2>/dev/null) && [ -z "$out" ]) && echo no || echo yes)"`,
-    `echo "kit=$(yn test -f "$r/AGENTS.md")"`,
     ...logCopyProbeLines(project),
     ...claudeSettingsProbeLines(project),
     // VM-R12: the director's goals.md, a link counted as there (never written through).
@@ -175,16 +173,27 @@ export const probeScript = ({ project, hostAddress, testHost = false }) =>
     // VM-R14: the director's folder is a git repo (made whole or not at all: a .git there is a complete one).
     `echo "director-repo=$(yn sh -c '[ -e "$HOME/director/${project}/.git" ] || [ -L "$HOME/director/${project}/.git" ]')"`,
     ...agentKitProbeLines(project),
+    // VM-R18: the director's files as installed (a hash of their content: a hand change counts too).
+    `echo "director-files=$(${directorFilesHashCommand()})"`,
     ...(testHost ? testHostProbeLines() : []),
   ].join("\n");
 
 /** AGC-R8: where provision-vm stages the factory's agent kit in a VM (the agent's own copy of kit/agent-setup). */
 export const VM_AGENT_KIT_DIR = `${AGENT_HOME}/.local/share/nbs/agent-kit`;
+/** VM-R18: where provision-vm stages the director's files in a VM, laid out as in the repo, before installing them. */
+export const VM_DIRECTOR_FILES_DIR = `${AGENT_HOME}/.local/share/nbs/director-files`;
 /** AGC-D11: the factory's Node in a VM (the kit's FACTORY_NODE), never the PATH's: mise's shims come first there. */
 const VM_NODE = NODE_BIN;
 /** AGC-R8: the director's tmux session in the VM (skills/director/nbs-director), on the agent's own server. */
 const directorSession = (project) => `director-${project}`;
-const hasDirectorSession = (project) => `tmux has-session -t "=${directorSession(project)}"`;
+/** systemctl --user reaches the agent's manager over SSH too (CMD-R15 does the same). */
+const USER_BUS = 'export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"';
+/**
+ * AGC-R8, VM-R18: a shell condition, true while the director runs: its loop service (CMD-R15), or the tmux session of
+ * an older VM. Read-only.
+ */
+const directorRunning = (project) =>
+  `{ ${USER_BUS}; case "$(systemctl --user show nbs-director@${project}.service -p ActiveState --value 2>/dev/null)" in active|activating|deactivating|reloading) true;; *) tmux has-session -t "=${directorSession(project)}" 2>/dev/null;; esac; }`;
 const KIT_TOOLS = "for t in claude codex";
 const kitDryRun = `${VM_NODE} "$k/install.mjs" --tool "$t" --vm --dry-run`;
 
@@ -196,7 +205,7 @@ const agentKitProbeLines = (project) => [
   `k=${shellQuote(VM_AGENT_KIT_DIR)}`,
   `echo "agent-kit=$( (cd "$k" 2>/dev/null && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum) | sha256sum | cut -d ' ' -f 1)"`,
   `if [ ! -d "$k" ]; then p=missing; else p=nothing; ${KIT_TOOLS}; do ${kitDryRun} 2>/dev/null | grep -x 'Nothing to do.' >/dev/null || p=changes; done; fi; echo "agent-kit-plan=$p"`,
-  `echo "director-session=$(yn ${hasDirectorSession(project)})"`,
+  `echo "director-session=$(if ${directorRunning(project)}; then echo yes; else echo no; fi)"`,
 ];
 
 /**
@@ -264,9 +273,9 @@ const testHostProbeLines = () => [
   `echo "th-marker=$(yn test -f ${TEST_HOST_MARKER})"`,
 ];
 
-const PROBE_BOOLEANS = { repo: "repo", "mise-config": "miseConfig", "mise-missing": "miseMissing", kit: "kit", "director-goals": "directorGoals", "director-repo": "directorRepo", "director-session": "directorSession" };
-/** HRLY-R9, VM-R11: hashes from the probe. */
-const PROBE_HASHES = { "log-serve": "logServe", "log-keys": "logKeys", "claude-managed": "claudeManaged", "agent-kit": "agentKit" };
+const PROBE_BOOLEANS = { repo: "repo", "mise-config": "miseConfig", "mise-missing": "miseMissing", "director-goals": "directorGoals", "director-repo": "directorRepo", "director-session": "directorSession" };
+/** HRLY-R9, VM-R11, AGC-R8, VM-R18: hashes from the probe. */
+const PROBE_HASHES = { "log-serve": "logServe", "log-keys": "logKeys", "claude-managed": "claudeManaged", "agent-kit": "agentKit", "director-files": "directorFiles" };
 /** AGC-R8: what the staged kit's dry runs say. */
 const AGENT_KIT_PLANS = ["nothing", "changes", "missing"];
 const HASH_VALUE = /^[0-9a-f]{64}$/;
@@ -311,7 +320,7 @@ const parseTestHost = (pairs) => {
  * The VM's state from the probe's output. Other lines (an interactive shell's warnings) are ignored.
  * `testHost` is the test-host state (DEV-R4), or null when the probe didn't ask for it.
  * @param {string} text
- * @returns {{ok: true, value: {repo: boolean, origin: string, hostKey: string, miseConfig: boolean, miseMissing: boolean, kit: boolean, logServe: string, logKeys: string,
+ * @returns {{ok: true, value: {repo: boolean, origin: string, hostKey: string, miseConfig: boolean, miseMissing: boolean, logServe: string, logKeys: string, directorFiles: string,
  *   testHost: {missingPackages: string[], libvirtGroup: boolean, innerNetwork: string, ownAddress: string, sshDropin: string, marker: boolean} | null}}
  *   | {ok: false, error: string}}
  */
@@ -387,18 +396,22 @@ const vmAction = (type, facts, fields) => ({
  * @param {object} config parsed config (ops/lib/config.mjs)
  * @param {object} facts projectName, commands, domainRunning, address, knownHostsFile, knownHostsExists, poolError,
  *   userKeyUsable, hostAddress, hostKey (HOST_KEY_FILE's text, or null), probe (parseProbe's value, or null),
- *   probeError (why the VM's state couldn't be read, already printable, or null), kitDir (the project kit's folder on the host),
+ *   probeError (why the VM's state couldn't be read, already printable, or null),
  *   publishedLogKeys (the texts of the log key's published halves, HRLY-D5: none, one, or two during a rotation),
  *   agentKitDir (the kit tree to copy: kit/agent-setup at HEAD, unpacked), agentKitHash (agentKitHash of it),
- *   agentKitDirty (the host's kit/agent-setup has uncommitted changes), agentKitError (why the tree couldn't be read, or null)
+ *   agentKitDirty (the host's kit/agent-setup has uncommitted changes), agentKitError (why the tree couldn't be read, or null),
+ *   directorFilesDir (the director's files at HEAD, staged as in the repo), directorFilesHash (directorFilesHash of them),
+ *   directorFilesCommit (that HEAD), directorFilesDirty (local changes to them), directorFilesError (why they couldn't be
+ *   read, or null)
  */
 export const planProvisionVm = (config, facts) => {
   const checks = reachChecks(config, facts);
   if (checks.length) return { ...emptyPlan(), stops: checks };
   const project = config.projects.find((candidate) => candidate.name === facts.projectName);
   const name = vmName(project.name);
-  // AGC-R8: the kit tree must be read before anything changes in the VM.
+  // AGC-R8, VM-R18: the kit tree and the director's files must be read before anything changes in the VM.
   if (facts.agentKitError) return { ...emptyPlan(), stops: [facts.agentKitError] };
+  if (facts.directorFilesError) return { ...emptyPlan(), stops: [facts.directorFilesError] };
   if (!facts.probe) return { ...emptyPlan(), stops: [`cannot read ${name}'s state over SSH: ${facts.probeError ?? "no answer"}`] };
 
   const testHost = project.testHost ? planTestHost(facts) : emptyPlan();
@@ -410,14 +423,25 @@ export const planProvisionVm = (config, facts) => {
   const repo = planDirectorRepo(facts);
   const checkout = planCheckout(config, project, facts);
   const agentKit = planAgentKit(facts);
+  const directorFiles = planDirectorFiles(facts);
   // On a test host, a checkout problem skips only the checkout steps (DEV-D3): the test-host steps don't depend on it,
   // and the checkout is left as it is, as VM-R7 requires. A plain VM stops, as before.
   const skipped = Boolean(checkout.problem) && project.testHost;
   if (checkout.problem && !skipped) return { ...emptyPlan(), stops: [checkout.problem] };
   return {
     ...emptyPlan(),
-    actions: [...testHost.actions, ...logCopy.actions, ...settings.actions, ...goals.actions, ...repo.actions, ...(skipped ? [] : checkout.actions), ...agentKit.actions, vmAction("checkClaude", facts, { script: `claude -p 'Reply with the single word OK.'` })],
-    notes: [...testHost.notes, ...logCopy.notes, ...settings.notes, ...goals.notes, ...repo.notes, ...(skipped ? [`checkout steps skipped: ${checkout.problem}`] : checkout.notes), ...agentKit.notes],
+    actions: [
+      ...testHost.actions,
+      ...logCopy.actions,
+      ...settings.actions,
+      ...goals.actions,
+      ...repo.actions,
+      ...(skipped ? [] : checkout.actions),
+      ...agentKit.actions,
+      ...directorFiles.actions,
+      vmAction("checkClaude", facts, { script: `claude -p 'Reply with the single word OK.'` }),
+    ],
+    notes: [...testHost.notes, ...logCopy.notes, ...settings.notes, ...goals.notes, ...repo.notes, ...(skipped ? [`checkout steps skipped: ${checkout.problem}`] : checkout.notes), ...agentKit.notes, ...directorFiles.notes],
   };
 };
 
@@ -474,17 +498,18 @@ const planAgentKit = (facts) => {
   const stale = probe.agentKit !== facts.agentKitHash || probe.agentKitPlan === "missing";
   const dirty = facts.agentKitDirty ? ["kit/agent-setup has uncommitted changes: VMs get its last commit only (AGC-R8)"] : [];
   if (!stale && probe.agentKitPlan === "nothing") return { actions: [], notes: dirty };
-  const name = vmName(facts.projectName);
-  const session = directorSession(facts.projectName);
+  const project = facts.projectName;
+  const name = vmName(project);
+  const session = directorSession(project);
   return {
     actions: [
       ...(stale ? [vmAction("copyAgentKit", facts, { from: facts.agentKitDir, to: VM_AGENT_KIT_DIR })] : []),
-      vmAction("bringAgentKit", facts, { dir: VM_AGENT_KIT_DIR, session, script: bringAgentKitScript(facts.projectName) }),
+      vmAction("bringAgentKit", facts, { project, dir: VM_AGENT_KIT_DIR, session, script: bringAgentKitScript(project) }),
     ],
     notes: [
       ...dirty,
       ...(probe.directorSession
-        ? [`the director runs (tmux session ${session} in ${name}): the agent kit step will list what would change and change no agent file; end the session (in the VM: tmux kill-session -t ${session}), then run provision-vm again (AGC-R8)`]
+        ? [`the director runs (service nbs-director@${project} or tmux session ${session} in ${name}): the agent kit step will list what would change and change no agent file; stop it (nbs director stop ${project}), then run provision-vm again (AGC-R8)`]
         : []),
       `Codex in ${name} skips its hooks (the command guard, the session log) until they are trusted: once the kit step has run, start codex there and trust them (AGC-Q8: Codex isn't run unattended)`,
     ],
@@ -498,7 +523,7 @@ const bringAgentKitScript = (project) =>
   [
     `[ -x ${VM_NODE} ] || { echo "no factory Node at ${VM_NODE} (AGC-D11): re-create this VM from a current base image"; exit 1; }`,
     `k=${shellQuote(VM_AGENT_KIT_DIR)}`,
-    `if ${hasDirectorSession(project)} 2>/dev/null; then echo "the director runs (tmux session ${directorSession(project)}): no agent file changed; it would change:"; ${KIT_TOOLS}; do ${kitDryRun}; done; exit ${DIRECTOR_RUNNING_EXIT}; fi`,
+    `if ${directorRunning(project)}; then echo "the director runs in ${vmName(project)}: no agent file changed; it would change:"; ${KIT_TOOLS}; do ${kitDryRun}; done; exit ${DIRECTOR_RUNNING_EXIT}; fi`,
     `${KIT_TOOLS}; do ${VM_NODE} "$k/install.mjs" --tool "$t" --vm || exit 1; done`,
     `${KIT_TOOLS}; do ${kitDryRun} | grep -qx 'Nothing to do.' || { echo "the kit still plans changes for $t"; exit 1; }; done`,
     // AGC-D11: the guard the hooks run, by the factory's Node, denies unattended (a crash would let commands through).
@@ -508,6 +533,51 @@ const bringAgentKitScript = (project) =>
 /** AGC-R8: rsync arguments that stage the host's agent kit in the VM, its parent folder made first. */
 // Never through a link: --delete would empty whatever it points to. --checksum: by content, as the probe's hash.
 export const copyAgentKitArgs = (action) => [`--rsync-path=mkdir -p ${dirname(action.to)} && test ! -L ${dirname(action.to)} && test ! -L ${action.to} && rsync`, "--checksum", ...copyKitArgs(action)];
+
+/** VM-R18: rsync arguments that stage the director's files in the VM: as the agent kit's (copyAgentKitArgs). */
+export const copyDirectorFilesArgs = copyAgentKitArgs;
+
+/**
+ * VM-R18: the director's files brought to the factory's (IMG-R14 installs them only at the image's build): copied to a
+ * staging folder, then installed at the image's paths, root-owned with the image's modes. Nothing while they are the
+ * factory's already (a second run plans nothing). The install step refuses while the director runs.
+ */
+const planDirectorFiles = (facts) => {
+  const { probe } = facts;
+  const project = facts.projectName;
+  const dirty = facts.directorFilesDirty ? ["skills/director has uncommitted changes: VMs get its last commit only (VM-R18)"] : [];
+  if (probe.directorFiles === facts.directorFilesHash) return { actions: [], notes: dirty };
+  return {
+    actions: [
+      vmAction("copyDirectorFiles", facts, { from: facts.directorFilesDir, to: VM_DIRECTOR_FILES_DIR }),
+      vmAction("installDirectorFiles", facts, { project, dir: VM_DIRECTOR_FILES_DIR, commit: facts.directorFilesCommit, script: installDirectorFilesScript(project, facts.directorFilesCommit, facts.directorFilesHash) }),
+    ],
+    notes: [
+      ...dirty,
+      ...(probe.directorSession
+        ? [`the director runs in ${vmName(project)}: the director files step will list what would change and change no director file; stop it (nbs director stop ${project}), then run provision-vm again (VM-R18)`]
+        : []),
+    ],
+  };
+};
+
+const stampContent = (commit) => `# Written by nobody-and-sons ops/provision-vm.mjs (VM-R18): the factory commit whose director files are installed here.\ncommit=${commit}\n`;
+
+/**
+ * VM-R18: the install, as agent with sudo -n: refused while the director runs (the files that would change listed,
+ * nothing changed, exit 3); each file installed whole by install(1), its folders made; the user manager told the
+ * unit template may have changed; the commit recorded; then the files checked against the host's hash.
+ */
+const installDirectorFilesScript = (project, commit, hash) =>
+  [
+    `d=${shellQuote(VM_DIRECTOR_FILES_DIR)}`,
+    `if ${directorRunning(project)}; then echo "the director runs in ${vmName(project)}: no director file changed; these would change:"; ${VM_LAYER.map((file) => `cmp -s "$d"/${file.source} ${file.target} || echo "  ${file.target}";`).join(" ")} exit ${DIRECTOR_RUNNING_EXIT}; fi`,
+    ...VM_LAYER.map((file) => `sudo -n install -D -m ${file.mode} -o root -g root "$d"/${file.source} ${file.target} || exit 1`),
+    `${USER_BUS}; systemctl --user daemon-reload 2>/dev/null || echo "systemctl --user daemon-reload failed: the loop's unit is read again at the agent's next login"`,
+    `sudo -n mkdir -p ${dirname(DIRECTOR_FILES_STAMP)} || exit 1`,
+    writeRootFile(DIRECTOR_FILES_STAMP, stampContent(commit), "644"),
+    `[ "$(${directorFilesHashCommand()})" = ${hash} ] || { echo "the director's files in the VM are not the factory's after the install" >&2; exit 1; }`,
+  ].join("\n");
 
 /** VM-R14: the director's folder made a git repo when it has none, as agent; the director commits it from then on. */
 const planDirectorRepo = (facts) => {
@@ -530,7 +600,8 @@ const writeManagedSettingsScript = (content) =>
   `t=$(mktemp) && printf %s ${Buffer.from(content).toString("base64")} | base64 -d > "$t" && sudo -n install -d -m 755 /etc/claude-code && sudo -n install -m 644 -o root -g root "$t" ${MANAGED_SETTINGS_PATH}; s=$?; rm -f "$t"; [ "$s" -eq 0 ] || exit 1`;
 
 /**
- * VM-R7: the steps that clone the project, install its runtimes and the kit, or the problem that prevents them.
+ * VM-R7: the steps that clone the project and install its runtimes, or the problem that prevents them. VM-R19: the
+ * project kit is never copied into the checkout.
  * @returns {{problem: string|null, actions: object[], notes: string[]}}
  */
 const planCheckout = (config, project, facts) => {
@@ -567,12 +638,6 @@ const planCheckout = (config, project, facts) => {
       : []),
     ...(needClone ? [vmAction("cloneRepo", facts, { url, dir, script: `git clone ${shellQuote(url)} ${quotedDir}` })] : []),
     ...(probe.repo && probe.miseConfig && probe.miseMissing ? [vmAction("installRuntimes", facts, { dir, script: `cd ${quotedDir} && mise trust && mise install` })] : []),
-    ...(probe.kit
-      ? []
-      : [
-          vmAction("copyKit", facts, { from: facts.kitDir, to: VM_KIT_DIR }),
-          vmAction("installKit", facts, { dir, script: `node ${VM_KIT_DIR}/install.mjs ${quotedDir}` }),
-        ]),
   ];
   return {
     problem: null,
@@ -584,7 +649,6 @@ const planCheckout = (config, project, facts) => {
             "mise: the project's runtimes can only be seen once it is cloned: run again after this run to install them (VM-D14)",
           ]
         : []),
-      ...(probe.kit ? [] : [`the project kit's files are added to ${dir} but left uncommitted: commit them on a branch (VM-D14)`]),
     ],
   };
 };
@@ -717,7 +781,7 @@ const planTestHost = (facts) => {
   };
 };
 
-/** rsync arguments that copy the project kit into the VM (the VM's copy is replaced, nothing on the host changes). */
+/** rsync arguments that copy a folder of the host into the VM (the VM's copy is replaced, nothing on the host changes). */
 export const copyKitArgs = ({ from, to, address, knownHostsFile }) => [
   "--recursive",
   "--times",

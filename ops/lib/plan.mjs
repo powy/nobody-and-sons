@@ -221,14 +221,14 @@ export const describeAction = (action) => {
       return `clone ${action.url} into ${action.dir} in ${action.name}`;
     case "installRuntimes":
       return `install the project's runtimes in ${action.name}: ${action.script}`;
-    case "copyKit":
-      return `copy the project kit ${action.from} to ${action.name}:${action.to}`;
-    case "installKit":
-      return `install the project kit into ${action.dir} in ${action.name} (never overwrites a file)`;
     case "copyAgentKit":
       return `copy the factory's agent kit ${action.from} to ${action.name}:${action.to}`;
     case "bringAgentKit":
-      return `bring ${action.name} to the agent kit in ${action.dir} (install.mjs --vm for Claude Code and Codex, old files kept as .bak-<stamp>), unless the director runs (tmux session ${action.session})`;
+      return `bring ${action.name} to the agent kit in ${action.dir} (install.mjs --vm for Claude Code and Codex, old files kept as .bak-<stamp>), unless the director runs (its service, or tmux session ${action.session})`;
+    case "copyDirectorFiles":
+      return `copy the factory's director files (skills/director at its last commit) ${action.from} to ${action.name}:${action.to}`;
+    case "installDirectorFiles":
+      return `install the director's files from ${action.dir} in ${action.name} at the image's paths, root-owned, and record commit ${action.commit}, unless the director runs`;
     case "testHostPackages":
       return `install in ${action.name}, as root with apt-get (after apt-get update): ${action.packages.join(" ")}`;
     case "testHostGroup":

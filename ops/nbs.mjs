@@ -56,6 +56,7 @@ import { runSync } from "./lib/pr-sync-io.mjs";
 import { takeWords } from "./lib/pr-sync-plan.mjs";
 import { vmName } from "./lib/vm-content.mjs";
 import { readDisksRecord, serveUi } from "./lib/ui-server.mjs";
+import { readDirectorFiles } from "./lib/director-files-tree.mjs";
 import { warnAboutDisks } from "./lib/disk-warning.mjs";
 
 const repoDir = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
@@ -349,7 +350,9 @@ const startWork = async (config, project, { dryRun, hostName }) => {
   }
   const probe = probeVm(state.access, project.name);
   if (!probe.ok) return failVm(`cannot read ${name}'s state over SSH: ${probe.error}`, START_FAILURE_HINT);
-  const vmPlan = planStartVm(project, probe.value);
+  // CMD-R16: the factory's director files, to say when the VM's differ (unreadable here: nothing said).
+  const factoryFiles = readDirectorFiles(repoDir);
+  const vmPlan = planStartVm(project, probe.value, factoryFiles.error ? {} : { directorFilesHash: factoryFiles.hash });
   say(`\n${formatPlan(`In ${name}:`, vmPlan)}`);
   if (vmPlan.stops.length) return 1;
   if (dryRun) return 0;

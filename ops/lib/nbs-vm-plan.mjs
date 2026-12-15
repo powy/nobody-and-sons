@@ -2,6 +2,7 @@
 // CMD-R10, CMD-R11, CMD-R12): from the VM's state, observed by ops/nbs.mjs, the plan that starts or stops the work.
 // A plan is {stops, actions, notes} (ops/lib/plan.mjs); the scripts that run in the VM are plain bash, run as agent.
 import { refusal } from "../hooks/pre-receive.mjs";
+import { directorFilesHashCommand } from "./director-files.mjs";
 import { AGENT } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
 import { vmName } from "./vm-content.mjs";
@@ -91,6 +92,8 @@ export const vmProbeScript = (project, { unitTemplate = UNIT_TEMPLATE } = {}) =>
     `echo "stop-at=$(u=${scheduledStopUnit(project)}.timer; [ "$(systemctl show $u -p ActiveState --value 2>/dev/null)" = active ] && systemctl show $u -p NextElapseUSecRealtime --value 2>/dev/null)"`,
     // CMD-D19: a scheduled stop under way (its timer then has no next time).
     `echo "stop-running=$(case "$(systemctl show ${scheduledStopUnit(project)}.service -p ActiveState --value 2>/dev/null)" in ${RUNNING_STATES}) echo yes;; *) echo no;; esac)"`,
+    // CMD-R16: the hash of the director's installed files, compared with the factory's (VM-R18).
+    `echo "director-files=$(${directorFilesHashCommand()})"`,
   ].join("\n");
 
 /**
@@ -120,7 +123,17 @@ export const parseVmProbe = (text) => {
   // CMD-R13: optional (an older VM's answer has none); a value that isn't plain reads as none (VM-D16).
   const stopAt = "stop-at" in fields ? { stopAt: STOP_AT_VALUE.test(fields["stop-at"]) ? fields["stop-at"] : "" } : {};
   const stopRunning = fields["stop-running"] === "yes" ? { stopRunning: true } : {};
-  const { branches: _branchesLine, "stop-at": _stopAtLine, "stop-running": _stopRunningLine, service: _serviceLine, enabled: _enabledLine, ...rest } = { ...fields, branch };
+  // CMD-R16: optional (an older probe's answer has none); a value that isn't a hash reads as none (VM-D16).
+  const directorFiles = /^[0-9a-f]{64}$/.test(fields["director-files"] ?? "") ? { directorFiles: fields["director-files"] } : {};
+  const {
+    branches: _branchesLine,
+    "stop-at": _stopAtLine,
+    "stop-running": _stopRunningLine,
+    service: _serviceLine,
+    enabled: _enabledLine,
+    "director-files": _directorFilesLine,
+    ...rest
+  } = { ...fields, branch };
   return {
     ok: true,
     value: {
@@ -129,6 +142,7 @@ export const parseVmProbe = (text) => {
       ...(listed ? { branches, unreadableBranches: listed.length - branches.length } : {}),
       ...stopAt,
       ...stopRunning,
+      ...directorFiles,
       // CMD-R15: only when yes, as stop-running (an older VM's answer has none: the tmux director).
       ...(fields.service === "yes" ? { service: true } : {}),
       // CMD-R15: the service enabled (it would start at the next boot), only when yes.
@@ -148,22 +162,33 @@ const updateMainScript = (project, { branch, clean }) => {
 };
 
 /**
+ * CMD-R16: a note when the VM's director files are not the factory's: never a stop, the director still starts with
+ * the files it has. Nothing when either hash is unknown (an older probe, a host that couldn't read its files).
+ */
+const directorFilesNote = (name, project, vm, host) =>
+  host.directorFilesHash && vm.directorFiles && vm.directorFiles !== host.directorFilesHash
+    ? [`the director's files in ${name} are not this factory's: bring them with node ops/provision-vm.mjs ${project.name} (with the director stopped: nbs director stop ${project.name}) (VM-R18)`]
+    : [];
+
+/**
  * CMD-R7, second half: the VM's side of nbs start, from its probe (pure).
  * @param {{name: string}} project
- * @param {{repo: boolean, goals: boolean, director: boolean, branch: string, clean: boolean}} vm
+ * @param {{repo: boolean, goals: boolean, director: boolean, branch: string, clean: boolean, directorFiles?: string}} vm
+ * @param {{directorFilesHash?: string}} [host] CMD-R16: the hash of the factory's director files, when it could be read
  */
-export const planStartVm = (project, vm) => {
+export const planStartVm = (project, vm, host = {}) => {
   const name = vmName(project.name);
   if (!vm.repo) return { ...emptyPlan(), stops: [`${name} has no checkout ~/${project.name}: run nbs project init first`] };
   const update = { type: "updateMain", name, script: updateMainScript(project.name, vm) };
   const dirtyNote = vm.branch === "main" && !vm.clean ? [`main is checked out with uncommitted changes in ${name}: it was fetched, not fast-forwarded`] : [];
   const join = joinNote(name, project, vm);
   const scheduled = scheduledNote(project, vm);
-  if (vm.director) return { ...emptyPlan(), actions: [update], notes: [...dirtyNote, `the director is already running in ${name}`, join, ...scheduled] };
+  const files = directorFilesNote(name, project, vm, host);
+  if (vm.director) return { ...emptyPlan(), actions: [update], notes: [...dirtyNote, `the director is already running in ${name}`, join, ...scheduled, ...files] };
   if (!vm.goals) {
     return { ...emptyPlan(), stops: [`no goals for the director: write ~/director/${project.name}/goals.md in ${name}, then run again`] };
   }
-  return { ...emptyPlan(), actions: [update, startDirectorAction(project, vm)], notes: [...dirtyNote, join, ...scheduled] };
+  return { ...emptyPlan(), actions: [update, startDirectorAction(project, vm)], notes: [...dirtyNote, join, ...scheduled, ...files] };
 };
 
 // VM-D8: the same session as nbs-director, typed into an interactive shell so the dotfiles put claude on the PATH.
