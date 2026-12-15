@@ -24,6 +24,7 @@ import { nextTurn, stackLine } from "./lib/turns.mjs";
 import { parseNameStatus, specStatus, specWaits } from "./lib/stack.mjs";
 import { followBase, followDecision, followed, followOrder, listed, notFollowing, workTipOf } from "./lib/follow.mjs";
 import { branchFate, isRetired, retired, worktreeFate } from "./lib/retire.mjs";
+import { correctionEnded, correctionMoved, correctionPrompt, nextCorrection, parseCorrectionName } from "./lib/corrections.mjs";
 import { judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted } from "./lib/upkeep.mjs";
 
 const USAGE = "usage: director-loop [--dry-run] [--once] [project]";
@@ -35,6 +36,8 @@ const HOUR_MS = 3_600_000;
 const SKILL = "~/.claude/skills/director/SKILL.md";
 // DIR-R7: the rules of a task session, read first (DIR-D17).
 const TASK_RULES = "~/.claude/skills/director/TASK.md";
+// FLW-R9: the rules of a correction session.
+const CORRECTION_RULES = "~/.claude/skills/director/CORRECTION.md";
 
 class UsageError extends Error {}
 
@@ -356,11 +359,101 @@ const settleRunning = (paths, task, settings, { now, stopRequested, dryRun, sign
     else removeWorktree(paths.checkout, attempt.checkout);
   }
   if (gone) git(paths.checkout, "worktree", "prune");
-  const ended = { ...endAttempt(task, { now: new Date(), ...result }, settings.maxAttempts), ...(result.pushed ?? {}) };
+  const attemptEnded = { ...endAttempt(task, { now: new Date(), ...result }, settings.maxAttempts), ...(result.pushed ?? {}) };
+  // FLW-R12: a correction ends with its attempt when the task is done or blocked; else it stays pending, tried again.
+  const ended = attempt.correction && ["done", "blocked"].includes(attemptEnded.state) ? endCorrection(paths, attemptEnded, attempt.correction, result) : attemptEnded;
   writeTask(paths.tasks, ended);
   commitFolder(paths.folder, `director: ${task.id} ${result.result}${result.reason ? `: ${result.reason}` : ""}`.slice(0, 200));
   console.log(`${task.id}: attempt ${ended.attempts.length} ${result.result}${result.reason ? `: ${result.reason}` : ""}; task ${ended.state}`);
   return ended;
+};
+
+// ---- FLW-S4: corrections ----
+
+const correctionsFolder = (paths) => join(paths.folder, "corrections");
+
+/** FLW-D19: the pending corrections' names: the files of corrections/ itself (done/ and refused/ are folders). */
+const pendingCorrections = (paths) => {
+  const folder = correctionsFolder(paths);
+  return existsSync(folder) ? readdirSync(folder, { withFileTypes: true }).filter((entry) => entry.isFile() && !entry.name.startsWith(".")).map((entry) => entry.name) : [];
+};
+
+/** The names already in corrections/<sub>/. */
+const correctionsIn = (paths, sub) => {
+  const folder = join(correctionsFolder(paths), sub);
+  return existsSync(folder) ? readdirSync(folder) : [];
+};
+
+/**
+ * FLW-R12, D19: a correction's file moved to corrections/<to>/ (done, refused). A name already there is never replaced:
+ * the newcomer gets a stamp after its name.
+ */
+const moveCorrection = (paths, file, to) => {
+  mkdirSync(join(correctionsFolder(paths), to), { recursive: true });
+  const target = join(correctionsFolder(paths), to, file);
+  renameSync(join(correctionsFolder(paths), file), existsSync(target) ? `${target}.${stamp(new Date())}` : target);
+};
+
+/** FLW-R12: the task with its ended correction recorded, the correction's file moved to done/. */
+const endCorrection = (paths, task, file, result) => {
+  const startedAt = task.attempts.find((attempt) => attempt.correction === file)?.startedAt;
+  // Only a parsed name was ever started.
+  const { receivedAt } = parseCorrectionName(file);
+  const recorded = correctionEnded(task, { file, receivedAt, startedAt, now: new Date(), result: task.state, summary: result.reason ?? "", tip: task.state === "done" ? task.tip : undefined });
+  if (existsSync(join(correctionsFolder(paths), file))) moveCorrection(paths, file, "done");
+  console.log(`${task.id}: the correction ${file} ended ${task.state}`);
+  return recorded;
+};
+
+/**
+ * FLW-R8, R9, R10, FLW-D19, FLW-Q6: with no session running, the pending corrections before anything else: refusals
+ * set aside, then the next one started (the quota gate's go first) as a new attempt of its task. "started", "held"
+ * (one pending that couldn't start: nothing else starts in this step), or null (none to run).
+ */
+const correctionStep = (paths, project, settings, dryRun, roadmap) => {
+  const pending = pendingCorrections(paths);
+  if (pending.length === 0) return null;
+  const tasks = readTasks(paths.tasks);
+  const merged = mergedTasks(paths.checkout, tasks, { fetch: !dryRun });
+  const ended = new Set(correctionsIn(paths, "done"));
+  // Refusals take no session: each one set aside (said, in a dry run), then the next looked at.
+  const next = (names) => {
+    const found = nextCorrection({ names, tasks, merged, items: roadmap.items, ended });
+    if (found === null || found.refuse === undefined) return found;
+    if (dryRun) console.log(`(dry run) would refuse the correction ${found.file}: ${found.refuse}`);
+    else {
+      moveCorrection(paths, found.file, "refused");
+      commitFolder(paths.folder, `director: correction ${found.file} refused: ${found.refuse}`.slice(0, 200), ["corrections"]);
+      console.log(`correction ${found.file} refused: ${found.refuse}`);
+    }
+    return next(names.filter((name) => name !== found.file));
+  };
+  const found = next(pending);
+  if (found === null) return null;
+  // FLW-Q6: a new task is made from the correction, never from a roadmap item; else the roadmap's branch wins (DIR-R11).
+  const task = found.newTask ? { id: found.newTask.id, branch: found.newTask.branch, correctionOf: found.newTask.correctionOf, attempts: [] } : tasks[found.task];
+  const item = { id: task.id, branch: found.newTask ? task.branch : (roadmap.items.find((each) => each.id === task.id)?.branch ?? task.branch) };
+  const gate = askGate(project, dryRun);
+  if (!gate.go) {
+    console.log(`correction ${found.file} waits for the quota gate: ${gate.report}`);
+    return "held";
+  }
+  if (dryRun) {
+    console.log(`(dry run) would start the correction ${found.file} on ${item.branch}`);
+    return "held";
+  }
+  // FLW-R3: the base it follows (its stack base while unmerged and pushed, else main); a new task starts from main.
+  const base = found.newTask ? found.newTask.base : followBase(task, tasks, merged);
+  const correction = { file: found.file, filePath: join(correctionsFolder(paths), found.file) };
+  const started = startSession(paths, project, item, { ...tasks, [task.id]: task }, settings, [], { base, stack: found.newTask ? undefined : task.stack, correction });
+  // FLW-R8: a correction that can't start holds the loop; said, so the user sees why nothing else moves.
+  if (!started) console.log(`correction ${found.file} can't start on ${item.branch}: the line above says why; nothing else starts until it can`);
+  if (started && found.newTask) {
+    const named = tasks[found.newTask.correctionOf];
+    writeTask(paths.tasks, correctionMoved(named, { file: found.file, receivedAt: parseCorrectionName(found.file).receivedAt, task: found.newTask.id }));
+    commitFolder(paths.folder, `director: ${named.id} is merged: its correction ${found.file} runs on ${found.newTask.id}`);
+  }
+  return started ? "started" : "held";
 };
 
 /** DIR-R2: the gate, as a script: { go, report }. Its errors are said, and wait. */
@@ -476,21 +569,25 @@ const spawnClaude = (paths, session, { prompt: text, flags, cwd, env, what }) =>
   return child.pid;
 };
 
-/** DIR-R3: one headless session for the item, detached, its output in the sessions folder. */
-const startSession =(paths, project, item, tasks, settings, running, { base, stack }) => {
+/**
+ * DIR-R3: one headless session for the item, detached, its output in the sessions folder: true when it started.
+ * FLW-R9: with `correction` ({ file, filePath }), the attempt runs that correction: its prompt and rules, its file named
+ * on the attempt and in DIRECTOR_CORRECTION (a new task, FLW-Q6, comes in `tasks` with its `correctionOf`).
+ */
+const startSession = (paths, project, item, tasks, settings, running, { base, stack, correction }) => {
   // S6: above one task at once, each in its own worktree; at one, in the checkout as before. REV-R5: a new branch
   // starts from its base (the unmerged task it stacks on, else main).
   const place = settings.maxConcurrentTasks > 1 ? prepareWorktree(paths, item, running, base) : { problem: switchBranch(paths.checkout, item.branch, base), inCheckout: true };
   if (place.problem) {
     console.log(`${item.id}: ${place.problem}`);
-    return;
+    return false;
   }
   const checkout = place.inCheckout ? paths.checkout : place.checkout;
   // FLW-R3: the base as it is now: its later commits (a correction, a refresh) reach the new attempt.
   const merge = mergeBase(checkout, item.branch, base);
   if (merge.problem) {
     console.log(`${item.id}: ${merge.problem}`);
-    return;
+    return false;
   }
   if (merge.merged) console.log(`${item.id}: ${base} merged into ${item.branch}`);
   if (merge.conflict) console.log(`${item.id}: ${base} conflicts with ${item.branch} (${listed(merge.conflict)}): the session merges it`);
@@ -500,25 +597,32 @@ const startSession =(paths, project, item, tasks, settings, running, { base, sta
   mkdirSync(paths.tasks, { recursive: true });
   const outcomePath = join(paths.tasks, `${item.id}.outcome.json`);
   if (existsSync(outcomePath)) renameSync(outcomePath, `${outcomePath}.${stamp(now)}`);
+  const placeLine = stack ? stackLine(stack, base) : undefined;
+  const known = tasks[item.id];
+  const text = correction
+    ? correctionPrompt({ project, task: known, branch: item.branch, file: correction.file, filePath: correction.filePath, outcomePath, rules: CORRECTION_RULES, place: placeLine, conflict })
+    : prompt(project, item, known, outcomePath, conflict, placeLine);
   const pid = spawnClaude(paths, session, {
-    prompt: prompt(project, item, tasks[item.id], outcomePath, conflict, stack ? stackLine(stack, base) : undefined),
+    prompt: text,
     flags: claudeFlags(settings, "task"),
     cwd: checkout,
-    env: { DIRECTOR_TASK: item.id, DIRECTOR_BRANCH: item.branch, DIRECTOR_OUTCOME: outcomePath },
+    env: { DIRECTOR_TASK: item.id, DIRECTOR_BRANCH: item.branch, DIRECTOR_OUTCOME: outcomePath, ...(correction ? { DIRECTOR_CORRECTION: correction.filePath } : {}) },
     what: `${item.id}: the session`,
   });
   // A session that can't start (no claude on the PATH) records no attempt: nothing ran, nothing counts.
   if (pid === undefined) {
     console.log(`${item.id}: claude could not be started: no attempt recorded`);
-    return;
+    return false;
   }
   // REV-R2, R5, REV-D11: this attempt's base and place, kept for its push (a base merged since an earlier attempt is
   // main now, as the prompt said).
-  const started = startAttempt(tasks[item.id], item, { now, session, pid, identity: identityOf(pid), checkout: place.inCheckout ? undefined : checkout });
+  const resumes = correction && known?.state === "blocked" ? known.question : undefined;
+  const started = startAttempt(known, item, { now, session, pid, identity: identityOf(pid), checkout: place.inCheckout ? undefined : checkout, correction: correction?.file, resumes });
   const task = { ...started, base, stack };
   writeTask(paths.tasks, task);
-  commitFolder(paths.folder, `director: start ${item.id} (attempt ${task.attempts.length})`);
-  console.log(`${item.id}: started attempt ${task.attempts.length} on ${item.branch}${base === "main" ? "" : ` (stacked on ${base})`}${place.inCheckout ? "" : ` in ${checkout}`} (session ${session})`);
+  commitFolder(paths.folder, `director: start ${item.id} (attempt ${task.attempts.length})${correction ? ` for the correction ${correction.file}` : ""}`);
+  console.log(`${item.id}: started attempt ${task.attempts.length} on ${item.branch}${base === "main" ? "" : ` (stacked on ${base})`}${place.inCheckout ? "" : ` in ${checkout}`}${correction ? ` for the correction ${correction.file}` : ""} (session ${session})`);
+  return true;
 };
 
 // ---- FLW-S2: done branches follow their base ----
@@ -1147,6 +1251,20 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   // A step that ends an attempt (or a fill) starts nothing: the next step does. A running fill holds the roadmap.
   const running = settled.filter((task) => task.state === "running" && !task.wouldEnd);
   if (settled.length > running.length || fill?.running || fill?.endedNow || upkeeps.length) return { state: "running", settings };
+  // FLW-R8: with no session running, a pending correction goes before the refreshes, the roadmap and the fill; a stop
+  // item doesn't hold it (the roadmap may even be unreadable: its items only name a correction's task).
+  if (parsedSettings.ok && running.length === 0) {
+    const correction = correctionStep(paths, project, settings, dryRun, roadmap.ok ? roadmap : { items: [] });
+    if (correction === "started") return { state: "running", settings };
+    if (correction === "held") return { state: "idle", settings };
+  }
+  // FLW-R8, R9 (review): while sessions run, a pending correction (or one running, its file still pending) holds every
+  // new start: the running sessions end, then it goes first, its retries with it, never as a plain roadmap attempt.
+  if (running.length > 0 && pendingCorrections(paths).length > 0) {
+    if (running.length >= settings.maxConcurrentTasks) return { state: "running", settings };
+    console.log("a correction is pending: nothing else starts until the running sessions end");
+    return { state: "running", settings };
+  }
   // FLW-R4: between tasks, before the next item is chosen (it may stack on a branch refreshed here).
   const fetched = settings && running.length === 0 ? followStep(paths, settings, dryRun, project) : false;
   // FLW-R5: an upkeep session started here holds the rest of the step.

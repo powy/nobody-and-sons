@@ -145,3 +145,31 @@ test("DIR-S6: an attempt records the worktree it runs in, when it has one", () =
   assert.equal("checkout" in inCheckout.attempts[0], false);
 });
 
+test("FLW-R9: a correction's attempt names its file; failures are counted among that correction's attempts only", () => {
+  const failed = (extra = {}) => ({ startedAt: "2026-12-08T01:00:00.000Z", result: "failed", reason: "x", ...extra });
+  const done = task("a", "done", [failed(), { startedAt: "2026-12-08T01:30:00.000Z", result: "done" }]);
+  const started = startAttempt(done, item("a"), { now: at("2026-12-08T02:00:00Z"), session: "c1.jsonl", pid: 7, correction: "20261208T015000Z-a.md" });
+  assert.equal(started.attempts.at(-1).correction, "20261208T015000Z-a.md");
+  assert.equal("correction" in startAttempt(undefined, item("a"), { now: at("2026-12-08T02:00:00Z"), session: "s.jsonl", pid: 7 }).attempts[0], false);
+  const once = endAttempt(started, { now: at("2026-12-08T02:30:00Z"), result: "failed", reason: "y" }, 2);
+  assert.equal(once.state, "waiting", "the task's earlier failure doesn't count against the correction");
+  const again = startAttempt(once, item("a"), { now: at("2026-12-08T03:00:00Z"), session: "c2.jsonl", pid: 8, correction: "20261208T015000Z-a.md" });
+  const twice = endAttempt(again, { now: at("2026-12-08T03:30:00Z"), result: "failed", reason: "z" }, 2);
+  assert.equal(twice.state, "blocked");
+  assert.match(twice.question, /2 attempts failed .*y.*z/);
+});
+
+test("FLW-R10 (from S4's review): a correction's attempt keeps the question it answers; none when there is none", () => {
+  const started = startAttempt(task("a", "blocked"), item("a"), { now: at("2026-12-08T02:00:00Z"), session: "c.jsonl", pid: 7, correction: "f.md", resumes: "Which API?" });
+  assert.equal(started.attempts.at(-1).resumes, "Which API?");
+  assert.equal("resumes" in startAttempt(task("a", "done"), item("a"), { now: at("2026-12-08T02:00:00Z"), session: "c.jsonl", pid: 7, correction: "f.md" }).attempts.at(-1), false);
+});
+
+test("FLW-R10: a blocked task's correction starts a fresh count: its earlier failures don't block it again", () => {
+  const blocked = { ...task("a", "blocked", [{ startedAt: "t1", result: "failed", reason: "x" }, { startedAt: "t2", result: "failed", reason: "x" }]), question: "2 attempts failed. What should change?" };
+  const resumed = startAttempt(blocked, item("a"), { now: at("2026-12-08T02:00:00Z"), session: "c.jsonl", pid: 7, correction: "20261208T015000Z-a.md" });
+  assert.equal(resumed.state, "running");
+  assert.equal(endAttempt(resumed, { now: at("2026-12-08T02:30:00Z"), result: "failed", reason: "y" }, 2).state, "waiting");
+  assert.equal(endAttempt(resumed, { now: at("2026-12-08T02:30:00Z"), result: "done", reason: "answered" }, 2).state, "done");
+});
+

@@ -16,12 +16,14 @@ export const areasOverlap = (a, b) =>
 // The roadmap's branch wins: a branch changed while the task waited is the one the session, the check and the push
 // use. `identity`: what tells the session's process from a later one with its pid (startTicks, bootId).
 // `checkout` (S6): the worktree the attempt runs in, when it isn't the checkout.
-export const startAttempt = (task, item, { now, session, pid, identity = {}, checkout }) => ({
+// `correction` (FLW-R9): the correction file this attempt runs; `resumes` (FLW-R10): the question of the blocked task it
+// answers, kept for the correction's retries.
+export const startAttempt = (task, item, { now, session, pid, identity = {}, checkout, correction, resumes }) => ({
   ...task,
   id: item.id,
   branch: item.branch,
   state: "running",
-  attempts: [...(task?.attempts ?? []), { startedAt: now.toISOString(), session, pid, ...identity, ...(checkout ? { checkout } : {}) }],
+  attempts: [...(task?.attempts ?? []), { startedAt: now.toISOString(), session, pid, ...identity, ...(checkout ? { checkout } : {}), ...(correction ? { correction } : {}), ...(resumes ? { resumes } : {}) }],
 });
 
 const HOUR_MS = 3_600_000;
@@ -85,7 +87,8 @@ const FAILED = "failed";
 // DIR-D23: a done task keeps its answer's review time, for the host's review report; an earlier one never stays.
 export const endAttempt = (task, { now, result, reason, question, reviewTime }, maxAttempts) => {
   const attempts = [...task.attempts.slice(0, -1), { ...task.attempts.at(-1), endedAt: now.toISOString(), result, reason }];
-  const failures = attempts.filter((attempt) => attempt.result === FAILED);
+  // FLW-R9, R10: a correction's failures are counted apart from the task's earlier ones (a fresh count).
+  const failures = attempts.filter((attempt) => attempt.result === FAILED && attempt.correction === attempts.at(-1).correction);
   if (result === "done") {
     const { reviewTime: _earlier, ...rest } = task;
     return { ...rest, attempts, state: "done", ...(reviewTime ? { reviewTime } : {}) };
