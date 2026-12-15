@@ -57,17 +57,17 @@ test("VM-D26: the factory's Node is required before any file is installed (the l
   assert.match(script.slice(node, firstInstall), /re-create this VM/);
 });
 
-test("VM-D26: agent is made to linger as the image does, once the files are in place, so the loop survives the end of SSH", () => {
+test("VM-D26: agent is made to linger as the image does, before any file, so the loop survives the end of SSH even after a failed run", () => {
   const linger = script.indexOf("sudo -n touch /var/lib/systemd/linger/agent");
-  assert.ok(linger > script.lastIndexOf(`sudo -n mv -f ${unitTemplate}.nbs-new ${unitTemplate}`), "after the unit template is in place");
+  assert.ok(linger > script.indexOf("[ -x /opt/nbs/node/bin/node ]"), "after the Node check");
+  assert.ok(linger < firstInstall && linger < script.indexOf(`${unitTemplate}.nbs-new ${unitTemplate}`), "before the unit template is in place");
   assert.ok(script.includes("sudo -n install -d -m 755 /var/lib/systemd/linger"));
-  assert.ok(linger < script.indexOf("systemctl --user daemon-reload"));
 });
 
 test("VM-R18: every file is installed under a temporary name first, then all are renamed; a failed install removes them", () => {
   for (const file of VM_LAYER) {
     assert.ok(script.includes(`"$d"/${file.source} ${file.target}.nbs-new || { sudo -n rm -f `), file.target);
-    assert.ok(script.includes(`sudo -n mv -f ${file.target}.nbs-new ${file.target} || exit 1`), file.target);
+    assert.ok(script.includes(`sudo -n mv -f ${file.target}.nbs-new ${file.target} || { sudo -n rm -f `), file.target);
   }
   assert.ok(script.lastIndexOf("sudo -n install -D") < firstRename, "every install before the first rename");
 });
@@ -76,7 +76,7 @@ test("VM-R18: the director is checked again after the installs, just before the 
   const line = script.split("\n").find((candidate) => candidate.includes("it started during the install"));
   const second = script.indexOf(line);
   assert.ok(second > script.lastIndexOf("sudo -n install -D") && second < firstRename);
-  assert.match(line, /^if \{ .*systemctl --user show nbs-director@shop\.service/);
+  assert.match(line, /^if \{ .*systemctl --user show nbs-director@shop\.service.*\|\| tmux has-session -t "=director-shop"/);
   assert.match(line, /sudo -n rm -f .*\.nbs-new/, "nothing left behind");
   assert.match(line, /exit 3; fi$/);
 });

@@ -29,7 +29,7 @@ const unitRunning = (project) => `case "$(systemctl --user show ${directorUnit(p
  * session of an older VM. Read-only. provision-vm checks it before it changes the agent kit or the director's files.
  */
 export const directorRunning = (project) =>
-  `{ ${USER_BUS}; case "$(systemctl --user show ${directorUnit(project)} -p ActiveState --value 2>/dev/null)" in ${UNIT_RUNNING_STATES}) true;; *) tmux has-session -t "=${directorSession(project)}" 2>/dev/null;; esac; }`;
+  `{ ${USER_BUS}; ${unitRunning(project)} || tmux has-session -t "=${directorSession(project)}" 2>/dev/null; }`;
 
 /** CMD-R7: MemAvailable from /proc/meminfo, in KiB, or null. */
 export const parseMemAvailableKiB = (text) => {

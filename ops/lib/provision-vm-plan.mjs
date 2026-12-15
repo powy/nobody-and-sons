@@ -555,11 +555,8 @@ const stampContent = (commit) => `# Written by nobody-and-sons ops/provision-vm.
 
 /** VM-R18: the temporary name each file is installed under before all are renamed into place. */
 const NEW_SUFFIX = ".nbs-new";
-/** VM-R18: the agent-owned folders above the director's root-owned ones (the image's: the agent adds its own skills). */
-const AGENT_FOLDERS = [...new Set(VM_LAYER.filter((file) => file.target.startsWith(`${AGENT_HOME}/`)).map((file) => dirname(file.target)))]
-  .sort((left, right) => left.length - right.length)
-  .slice(0, 1)
-  .map(dirname);
+/** VM-R18: the agent-owned folder above the director's root-owned skill folder (the image's: the agent adds its own skills). */
+const AGENT_SKILLS_FOLDER = dirname(dirname(VM_LAYER.find((file) => file.source === "skills/director/SKILL.md").target));
 /** VM-D26: the image's linger for agent (base-image-content.mjs), so its user units run with no login (DIR-D15). */
 const LINGER_FILE = `/var/lib/systemd/linger/${AGENT}`;
 
@@ -571,9 +568,9 @@ const removeNew = () => `sudo -n rm -f ${VM_LAYER.map((file) => `${file.target}$
  * VM-R18: the install, as agent with sudo -n:
  * - refused while the director runs (the files that would change listed, nothing changed, exit 3);
  * - VM-D26: the factory's Node required (the loop service's ExecStart), and agent made to linger as the image does,
- *   so an older VM moving from the tmux director to the loop service keeps it running after SSH closes;
- * - every file installed whole under a temporary name first, root-owned, then all renamed into place, so a failure
- *   never leaves old and new files mixed; the director checked again just before the renames;
+ *   first, so an older VM moving from the tmux director to the loop service keeps it running after SSH closes;
+ * - every file installed whole under a temporary name first, root-owned, then all renamed into place, so a failed
+ *   install never leaves old and new files mixed; the director checked again just before the renames;
  * - the user manager told the unit template may have changed; the commit recorded; the files checked against the
  *   host's hash.
  */
@@ -582,11 +579,12 @@ const installDirectorFilesScript = (project, commit, hash) =>
     `d=${shellQuote(VM_DIRECTOR_FILES_DIR)}`,
     runningRefusal(project, "these would change:"),
     `[ -x ${VM_NODE} ] || { echo "no factory Node at ${VM_NODE} (AGC-D11): re-create this VM from a current base image"; exit 1; }`,
-    `mkdir -p ${AGENT_FOLDERS.join(" ")} || exit 1`,
+    // VM-D26: before any file, so a later failure never leaves the unit without linger (a rerun would see no change).
+    `sudo -n install -d -m 755 ${dirname(LINGER_FILE)} && sudo -n touch ${LINGER_FILE} || exit 1`,
+    `mkdir -p ${AGENT_SKILLS_FOLDER} || exit 1`,
     ...VM_LAYER.map((file) => `sudo -n install -D -m ${file.mode} -o root -g root "$d"/${file.source} ${file.target}${NEW_SUFFIX} || { ${removeNew()}; exit 1; }`),
     runningRefusal(project, "it started during the install; these would have changed:"),
-    ...VM_LAYER.map((file) => `sudo -n mv -f ${file.target}${NEW_SUFFIX} ${file.target} || exit 1`),
-    `sudo -n install -d -m 755 ${dirname(LINGER_FILE)} && sudo -n touch ${LINGER_FILE} || exit 1`,
+    ...VM_LAYER.map((file) => `sudo -n mv -f ${file.target}${NEW_SUFFIX} ${file.target} || { ${removeNew()}; exit 1; }`),
     `${USER_BUS}; systemctl --user daemon-reload 2>/dev/null || echo "systemctl --user daemon-reload failed: the loop's unit is read again at the agent's next login"`,
     `sudo -n mkdir -p ${dirname(DIRECTOR_FILES_STAMP)} || exit 1`,
     writeRootFile(DIRECTOR_FILES_STAMP, stampContent(commit), "644"),
