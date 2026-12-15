@@ -4,7 +4,9 @@
 // bundled, then taken by factory through ADR-0015's wrapper with sudo -n (ADR-0025: no password; asked, it fails).
 // Nothing is done for a project whose mailbox already has GitHub's main. Run by the nbs-sync-main user timer every 15
 // minutes (ops/sync-main-timer.mjs); its log is the journal: journalctl --user -u nbs-sync-main.
-// A project that fails is said and fails the run; the others go on.
+// Then (FLW-R14, FLW-S7) each project's branches on GitHub (their open PRs) follow their mailbox tip when it adds only
+// the director's merges: factory's branches bundle (sudo -n, the other wrapper), a check on content, a push from the
+// staging repo. A project that fails is said and fails the run; the others go on.
 // Usage: node ops/sync-main.mjs [--host <name>] [--dry-run]
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -15,20 +17,25 @@ import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { readAccounts } from "./lib/host.mjs";
 import { FACTORY, checkoutPath } from "./lib/layout.mjs";
 import { printable } from "./lib/pr-plan.mjs";
+import { WRAPPERS } from "./lib/bundle-wrappers.mjs";
+import { followOpenPrs } from "./lib/pr-follow-io.mjs";
 import { runSync } from "./lib/pr-sync-io.mjs";
 import { takeWords } from "./lib/pr-sync-plan.mjs";
 import { syncReport, syncTargets } from "./lib/sync-main-plan.mjs";
 
 const USAGE = "Usage: node ops/sync-main.mjs [--host <name>] [--dry-run]";
 
-/** The take as factory, sudo -n (no terminal to ask on): {ok} or {ok: false, error} with the wrapper's own words. */
-const takeAsFactory = (project) => {
-  const words = takeWords(project, { unattended: true });
+/** A wrapper as factory, sudo -n (no terminal to ask on): {ok} or {ok: false, error} with the wrapper's own words. */
+const asFactoryUnattended = (words) => {
   const result = spawnSync(words[0], words.slice(1), { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
   if (result.status === 0) return { ok: true };
   const said = printable(`${result.stdout ?? ""}${result.stderr ?? ""}`.trim().split("\n").slice(-2).join(" / "));
   return { ok: false, error: result.error ? result.error.message : said || `${words.at(-2)} exited with ${result.status}` };
 };
+const takeAsFactory = (project) => asFactoryUnattended(takeWords(project, { unattended: true }));
+// FLW-S7: factory's branches.bundle, for the open PRs to follow (ADR-0025: no password).
+const BUNDLE_WRAPPER = Object.keys(WRAPPERS).find((path) => path.endsWith("/nbs-bundle-branches"));
+const bundleAsFactory = (project) => () => asFactoryUnattended(["sudo", "-n", "-u", FACTORY, BUNDLE_WRAPPER, project]);
 
 const main = () => {
   let values;
@@ -50,7 +57,9 @@ const main = () => {
   }
   const { config } = loaded;
   const dryRun = Boolean(values["dry-run"]);
-  const factoryGid = readAccounts().gid(FACTORY);
+  const accounts = readAccounts();
+  const factoryGid = accounts.gid(FACTORY);
+  const factoryUid = accounts.uid(FACTORY);
   if (factoryGid === undefined && !dryRun) {
     console.error(`no ${FACTORY} account on this host: run nbs factory init first`);
     return 1;
@@ -70,7 +79,13 @@ const main = () => {
   const counted = results.map((result) => (result.busy ? { project: result.project, ok: true, moved: false } : result));
   // Each line on its own stream: a failure is an error in the journal, a moved main is not.
   for (const result of counted) for (const line of syncReport([result]).lines) (result.ok ? console.log : console.error)(line);
-  return syncReport(counted).exitCode;
+  // FLW-R14: then the branches on GitHub follow the director's refreshes, for each project whose sync went through
+  // (one that failed, or found nbs pr running, waits for the next run). Each push is said, in a real run too.
+  const followed = results
+    .filter((result) => result.ok && !result.busy)
+    .map(({ project }) => ({ project, ...followOpenPrs(config, project, { dryRun, bundle: bundleAsFactory(project), factoryUid, say: (line) => console.log(line), unattended: true }) }));
+  for (const failure of followed.filter((result) => !result.ok)) console.error(`${failure.project}: open PRs not followed: ${failure.error}`);
+  return followed.some((result) => !result.ok) ? 1 : syncReport(counted).exitCode;
 };
 
 process.exitCode = main();
