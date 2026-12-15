@@ -1,15 +1,17 @@
-// The host side of ADR-0015's bundles (spec docs/specs/PRM-pr-and-meetings.md, PRM-S0, PRM-D11): the two root-owned
-// wrappers the user runs as factory through sudo, their sudoers rule, and their arguments. Pure.
+// The host side of ADR-0015's bundles (spec docs/specs/PRM-pr-and-meetings.md, PRM-S0, PRM-D11): the root-owned
+// wrappers the user runs as factory through sudo (the two bundle wrappers; FLW-R15's retire), their sudoers rule, and
+// their arguments. Pure.
 import { ENGINE_LINK, FACTORY, FACTORY_HOME, NODE_BIN, WRAPPERS_DIR, usesWorkspaces } from "./layout.mjs";
 import { combinePlans, emptyPlan, ownership, planPath } from "./plan.mjs";
 import { shellQuote } from "./provision-vm-plan.mjs";
+import { RETIRE_WRAPPER } from "./retire-plan.mjs";
 
 /** Each wrapper's path and the engine script it runs. */
 export const WRAPPERS = {
   [`${WRAPPERS_DIR}/nbs-take-main`]: "factory-take-main.mjs",
   [`${WRAPPERS_DIR}/nbs-bundle-branches`]: "factory-bundle-branches.mjs",
   // FLW-R15: the mailbox's merged branches deleted (FLW-D17).
-  [`${WRAPPERS_DIR}/nbs-retire-merged`]: "factory-retire-merged.mjs",
+  [RETIRE_WRAPPER]: "factory-retire-merged.mjs",
 };
 
 /** The sudoers rule's file (read by sudo in name order; 60: after the distribution's). */

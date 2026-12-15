@@ -2,7 +2,7 @@
 
 - **Status:** proposed
 - **Date:** 2026-12-15
-- **Related:** amends [ADR-0015](0015-factory-holds-no-github-credential.md) (its sudoers rule only) and PRM-D8; spec [FLW](../specs/FLW-follow-main-and-corrections.md), FLW-D4, FLW-R1, FLW-R2; `docs/todo.md`, "No sudo password for every pull" (2026-12-14)
+- **Related:** amends [ADR-0015](0015-factory-holds-no-github-credential.md) (its sudoers rule only) and PRM-D8; spec [FLW](../specs/FLW-follow-main-and-corrections.md), FLW-D4, FLW-R1, FLW-R2, and (amendment of FLW-S8) FLW-D14, FLW-D17, FLW-R15; `docs/todo.md`, "No sudo password for every pull" (2026-12-14)
 
 ## Context
 ADR-0015 moves refs between the user and `factory` only as bundles, through two root-owned wrappers the user runs as `factory` with sudo: `nbs-take-main` (the mailbox's `main` fast-forwarded to GitHub's, from the user's `main.bundle`) and `nbs-bundle-branches` (the mailbox's branches written as a bundle the user reads). Its rule asks the user's password, and PRM-D8 kept every unattended job off the wrappers for that reason.
@@ -27,3 +27,13 @@ A user job on a timer may now call `nbs-take-main` (FLW-R1). `factory` still hol
 - Any process running as the user can call the two wrappers. It gains nothing over the user's own credentials; a wrong `main.bundle` is refused unless it fast-forwards the mailbox's `main` with checked objects.
 - The wrappers' own checks are now the only limit on their callers: a change to them is a security change and is reviewed as one.
 - PRM-D8's reason for keeping the review job off the wrappers falls; whether that job uses them is decided there, not here.
+
+## Amendment: a third wrapper, `nbs-retire-merged` (FLW-S8, 2026-12-15)
+The rule names a third wrapper, `nbs-retire-merged`, with the same `NOPASSWD:` and the same guards (root-owned, one argument checked, from `/`, an empty environment, the mailbox opened as `factory`'s own, git with no config but the mailbox's and no hook). The user's `nbs-sync-main` timer runs it after each sync (FLW-R15, FLW-D17, decided by the user).
+
+Unlike the two others, it gives a process running as the user something it can't do otherwise: deleting refs in a mailbox, which the `pre-receive` hook refuses to every push. Its limits are what make that acceptable:
+- only branches, never `main`; nothing on GitHub;
+- only a branch whose tip is in the mailbox's `main`, or whose commits beyond `main` (at most 200) are all two-parent merges whose tree is `git merge-tree`'s clean merge of their parents (FLW-D15's check): nothing deleted holds content `main` lacks, so no work is lost;
+- a compare-and-swap on the tip it judged (`git update-ref -d <ref> <tip>`): a branch pushed meanwhile stays.
+
+A caller can make it delete only what it would have deleted at its next run anyway. Its check is the one part of a wrapper whose change now loses data: it is reviewed as a security change, as above.

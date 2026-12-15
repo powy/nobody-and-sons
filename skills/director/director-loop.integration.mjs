@@ -1524,6 +1524,35 @@ test("FLW-R15: a merged task whose local branch holds commits nowhere else keeps
   assert.ok(taskState(home, "a").merged, "retired all the same: never refreshed again");
 });
 
+test("FLW-R15 (review): a merged task's left worktree whose HEAD left the branch with a commit of its own is kept, said", () => {
+  const home = makeHome("retire-worktree-kept", { roadmap: "- a: First\n" });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  mergeInMailbox(home, "feat/a");
+  // A worktree left by an attempt whose session left the branch: detached, one commit only it has.
+  git(shop(home), "worktree", "add", "-q", "--detach", worktree(home, "a"), "feat/a");
+  commitFile(worktree(home, "a"), "stray.txt", "only in this worktree\n", "feat: stray");
+  const stray = git(worktree(home, "a"), "rev-parse", "HEAD");
+  const result = step(home);
+  assert.match(result.stdout, /a: the worktree .* is kept: its HEAD left the branch/);
+  assert.equal(existsSync(worktree(home, "a")), true);
+  assert.equal(git(worktree(home, "a"), "rev-parse", "HEAD"), stray, "its commit is still there");
+  assert.ok(taskState(home, "a").merged);
+});
+
+test("FLW-R15 (review): a merged task's clean worktree on its branch is removed with the branch", () => {
+  const home = makeHome("retire-worktree-removed", { roadmap: "- a: First\n" });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  mergeInMailbox(home, "feat/a");
+  if (git(shop(home), "branch", "--show-current") === "feat/a") git(shop(home), "switch", "-q", "--detach");
+  git(shop(home), "worktree", "add", "-q", worktree(home, "a"), "feat/a");
+  const result = step(home);
+  assert.match(result.stdout, /a: merged; feat\/a retired/);
+  assert.equal(existsSync(worktree(home, "a")), false);
+  assert.equal(localBranch(home, "feat/a"), false);
+});
+
 test("FLW-R15: --dry-run says what it would retire and changes nothing", () => {
   const home = makeHome("retire-dry", { roadmap: "- a: First\n" });
   step(home);

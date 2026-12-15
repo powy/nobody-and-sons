@@ -7,6 +7,14 @@ export const retired = (task, now) => ({ ...task, merged: now.toISOString() });
 export const isRetired = (task) => typeof task.merged === "string";
 
 /**
+ * FLW-R15 (review): a retired task's left worktree may go only when nothing lives in it alone: it is on the task's
+ * branch (whose own fate is decided after), or its HEAD is in main or in the task's last push. A worktree whose
+ * session left the branch may hold commits no branch has (as settleRunning keeps it). `git worktree remove` then
+ * refuses one with changes. { remove: true } or { keep: reason }.
+ */
+export const worktreeFate = ({ onBranch, headSafe }) => (onBranch || headSafe ? { remove: true } : { keep: "its HEAD left the branch: commits may be there" });
+
+/**
  * The local branch's fate: { action: "delete" | "detach-delete" | "none" } or { keep: reason }. `safe`: its tip is in
  * main or in the task's last push, so nothing on it is lost.
  */

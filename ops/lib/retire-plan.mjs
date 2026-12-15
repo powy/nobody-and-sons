@@ -2,10 +2,8 @@
 // FLW-D17). Pure.
 import { FACTORY, WRAPPERS_DIR } from "./layout.mjs";
 import { shellLine } from "./nbs-steps.mjs";
-import { refreshOnly } from "./pr-follow-plan.mjs";
-
-/** The most commits beyond main judged per branch (as FLW-S7: each costs a few git runs). */
-export const RETIRE_MAX_ADDED = 200;
+import { MAX_JUDGED, refreshOnly } from "./pr-follow-plan.mjs";
+/** The wrapper's path: the key of WRAPPERS (bundle-wrappers.mjs) that the sudo rule lists. */
 export const RETIRE_WRAPPER = `${WRAPPERS_DIR}/nbs-retire-merged`;
 
 /**
@@ -14,7 +12,7 @@ export const RETIRE_WRAPPER = `${WRAPPERS_DIR}/nbs-retire-merged`;
  */
 export const retireVerdict = ({ inMain, count, commits }) => {
   if (inMain) return null;
-  if (count > RETIRE_MAX_ADDED) return `it has ${count} commits beyond main, more than the ${RETIRE_MAX_ADDED} judged`;
+  if (count > MAX_JUDGED) return `it has ${count} commits beyond main, more than the ${MAX_JUDGED} judged`;
   return refreshOnly(commits);
 };
 

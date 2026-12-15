@@ -3,8 +3,9 @@
 // opened as factory's own, git with no config but the mailbox's and no hook).
 import { workspacePaths } from "./layout.mjs";
 import { failed, mailboxGit, openMailbox, withDescriptor } from "./bundle-wrappers-io.mjs";
-import { short } from "./pr-follow-plan.mjs";
-import { RETIRE_MAX_ADDED, retireVerdict } from "./retire-plan.mjs";
+import { judgedCommit } from "./merge-check-io.mjs";
+import { MAX_JUDGED } from "./pr-follow-plan.mjs";
+import { retireVerdict } from "./retire-plan.mjs";
 
 const HEADS = "refs/heads/";
 
@@ -32,44 +33,46 @@ const retireIn = (git) => {
     .filter(({ branch }) => branch !== "main");
   const retired = [];
   const kept = [];
+  const failures = [];
   for (const { branch, tip } of branches) {
-    const reason = keepReason(git, tip, mainTip);
-    if (reason !== null) {
-      kept.push({ branch, reason });
+    const verdict = keepReason(git, tip, mainTip);
+    if (verdict !== null) {
+      kept.push({ branch, reason: verdict.reason });
+      if (verdict.failure) failures.push(`${branch}: ${verdict.reason}`);
       continue;
     }
-    // Compare-and-swap: a branch pushed since it was read is kept.
+    // Compare-and-swap: a branch pushed since it was read is kept, as a judgment (the next run sees it again).
     const deleted = git(["update-ref", "-m", "nbs retire-merged (FLW-R15)", "-d", `${HEADS}${branch}`, tip]);
     if (deleted.status === 0) retired.push({ branch, tip });
     else kept.push({ branch, reason: `it moved while it was judged: ${failed(deleted)}` });
   }
+  // Review: the mailbox git can't read is a failure, said and failing the run; a commit a VM made that git can't
+  // merge again only keeps its branch (as FLW-S7 holds it).
+  if (failures.length) return { ok: false, error: `the mailbox can't be read for ${failures.join("; ")}`, retired, kept };
   return { ok: true, retired, kept };
 };
 
-/** FLW-D17: null when the branch may go; else why it stays. Its commits beyond main judged one at a time. */
+/**
+ * FLW-D17: null when the branch may go; else { reason } it stays, `failure` when git couldn't read the mailbox. Its
+ * commits beyond main judged by FLW-D15's check.
+ */
 const keepReason = (git, tip, mainTip) => {
+  const kept = (reason) => (reason === null ? null : { reason });
+  const failure = (reason) => ({ reason, failure: true });
   const ancestor = git(["merge-base", "--is-ancestor", tip, mainTip]);
-  if (ancestor.status === 0) return retireVerdict({ inMain: true, count: 0, commits: [] });
-  if (ancestor.status !== 1) return `it can't be compared with main: ${failed(ancestor)}`;
-  const added = git(["rev-list", "--parents", tip, "--not", mainTip]);
-  if (added.status !== 0) return `its commits can't be read: ${failed(added)}`;
+  if (ancestor.status === 0) return kept(retireVerdict({ inMain: true, count: 0, commits: [] }));
+  if (ancestor.status !== 1) return failure(`it can't be compared with main: ${failed(ancestor)}`);
+  // Review: the cheap answer first. A branch with work of its own (most unmerged ones) is kept without a merge-tree.
+  const work = git(["rev-list", "--parents", "--max-count=1", "--no-merges", tip, "--not", mainTip]);
+  if (work.status !== 0) return failure(`its commits can't be read: ${failed(work)}`);
+  const [workSha, ...workParents] = work.stdout.trim().split(" ");
+  if (workSha) return kept(retireVerdict({ inMain: false, count: 1, commits: [{ sha: workSha, parents: workParents }] }));
+  const added = git(["rev-list", "--parents", `--max-count=${MAX_JUDGED + 1}`, tip, "--not", mainTip]);
+  if (added.status !== 0) return failure(`its commits can't be read: ${failed(added)}`);
   const lines = added.stdout.split("\n").filter(Boolean);
-  if (lines.length > RETIRE_MAX_ADDED) return retireVerdict({ inMain: false, count: lines.length, commits: [] });
-  for (const [sha, ...parents] of lines.map((line) => line.split(" "))) {
-    const commit = judged(git, sha, parents);
-    if (commit.error) return commit.error;
-    const reason = retireVerdict({ inMain: false, count: 1, commits: [commit] });
-    if (reason !== null) return reason;
-  }
-  return null;
-};
-
-/** One commit as FLW-D15 judges it: its tree and the clean merge of its two parents (null on a conflict). */
-const judged = (git, sha, parents) => {
-  if (parents.length !== 2) return { sha, parents };
-  const tree = git(["rev-parse", "--verify", `${sha}^{tree}`]);
-  if (tree.status !== 0) return { error: `${short(sha)} can't be read: ${failed(tree)}` };
-  const merged = git(["-c", "merge.renames=true", "-c", "merge.directoryRenames=conflict", "merge-tree", "--write-tree", "--no-messages", ...parents]);
-  if (merged.status !== 0 && merged.status !== 1) return { error: `${short(sha)} can't be merged again: ${failed(merged)}` };
-  return { sha, parents, tree: tree.stdout.trim(), mergedTree: merged.status === 0 ? merged.stdout.split("\n")[0].trim() : null };
+  // Past the cap nothing is judged (each merge costs a merge-tree); a commit git can't merge again holds the branch.
+  const judged = lines.length > MAX_JUDGED ? [] : lines.map((line) => line.split(" ")).map(([sha, ...parents]) => judgedCommit(git, sha, parents));
+  const unmergeable = judged.find((entry) => entry.error !== undefined);
+  if (unmergeable) return { reason: unmergeable.error };
+  return kept(retireVerdict({ inMain: false, count: lines.length, commits: judged.map((entry) => entry.commit) }));
 };

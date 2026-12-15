@@ -7,7 +7,8 @@ import { spawnSync } from "node:child_process";
 import { checkoutPath, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { freshStaging, stagingGit, userEnv } from "./pr-io.mjs";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
-import { directorForm, followCandidates, followDryRunLines, followLines, identityOf, newlyHeld, refreshOnly, short } from "./pr-follow-plan.mjs";
+import { MAX_JUDGED, directorForm, followCandidates, followDryRunLines, followLines, identityOf, newlyHeld, refreshOnly, short } from "./pr-follow-plan.mjs";
+import { judgedCommit } from "./merge-check-io.mjs";
 import { isOid, isProjectRemote, printable } from "./pr-plan.mjs";
 import { remoteEnvFor } from "./pr-sync-io.mjs";
 import { SYNC_LOCK, mailboxBranchSha } from "./pr-sync-plan.mjs";
@@ -21,8 +22,7 @@ const stop = (error) => ({ ok: false, error: printable(error), pushed: [], held:
 // A ref file is one line; packed-refs as pr-sync-io reads it.
 const REF_MAX = 1024;
 const PACKED_REFS_MAX = 16 * 1024 * 1024;
-const MAX_ADDED = 200;
-const PLAIN_NAME =/^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 
 /**
  * FLW-R14 (review): a mailbox branch's commit read from its files as the user (group factory), only to know whether
@@ -200,7 +200,7 @@ const judgeBranch = (staging, { branch, tip, onGitHub, has, bases, known }) => {
   if (added.status !== 0) return { reason: `its commits can't be read: ${failedWords(added)}` };
   const lines = added.stdout.split("\n").filter(Boolean);
   // Review: each commit costs a few git runs under the sync's lock; a refresh adds a handful.
-  if (lines.length > MAX_ADDED) return { reason: `it adds ${lines.length} commits, more than the ${MAX_ADDED} the timer judges` };
+  if (lines.length > MAX_JUDGED) return { reason: `it adds ${lines.length} commits, more than the ${MAX_JUDGED} the timer judges` };
   for (const [sha, ...parents] of lines.map((line) => line.split(" "))) {
     const reason = commitProblem(staging, { sha, parents, branch, bases, identity });
     if (reason !== null) return { reason };
@@ -213,26 +213,14 @@ const judgeBranch = (staging, { branch, tip, onGitHub, has, bases, known }) => {
  * useful to read: a resolved conflict, a change of its own), then its form (FLW-D16).
  */
 const commitProblem = (staging, { sha, parents, branch, bases, identity }) => {
-  if (parents.length !== 2) return refreshOnly([{ sha, parents }]);
-  const tree = stagingGit(staging, ["rev-parse", "--verify", `${sha}^{tree}`]);
-  if (tree.status !== 0) return `${short(sha)} can't be read: ${failedWords(tree)}`;
-  const merged = mergedTreeOf(staging, parents);
-  if (merged.error) return `${short(sha)} can't be merged again (${merged.error})`;
-  const content = refreshOnly([{ sha, parents, tree: tree.stdout.trim(), mergedTree: merged.tree }]);
+  const judged = judgedCommit(checkingGit(staging), sha, parents);
+  if (judged.error !== undefined) return judged.error;
+  const content = refreshOnly([judged.commit]);
   if (content !== null) return content;
   const raw = stagingGit(staging, ["cat-file", "commit", sha]);
   if (raw.status !== 0) return `${short(sha)} can't be read: ${failedWords(raw)}`;
   return directorForm({ sha, raw: raw.stdout, branch, bases, identity });
 };
 
-/**
- * FLW-D15: git merge-tree's tree for a two-parent merge: { tree } when clean, { tree: null } on a conflict, { error }
- * otherwise (unrelated histories, an unreadable object). The user's and the system's git config are left out, so
- * nothing of the host's (merge drivers, rename settings) changes the result (review).
- */
-const mergedTreeOf = (staging, parents) => {
-  const merged = stagingGit(staging, ["-c", "merge.renames=true", "-c", "merge.directoryRenames=conflict", "merge-tree", "--write-tree", "--no-messages", ...parents], { env: { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });
-  if (merged.status === 0) return { tree: merged.stdout.split("\n")[0].trim() };
-  if (merged.status === 1) return { tree: null };
-  return { error: failedWords(merged) };
-};
+/** FLW-D15 (review): git in the staging repo without the user's or the system's config, for the content check. */
+const checkingGit = (staging) => (args) => stagingGit(staging, args, { env: { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" } });

@@ -5,6 +5,9 @@ import { shellLine } from "./nbs-steps.mjs";
 
 export const short = (sha) => sha.slice(0, 12);
 
+/** FLW-D15: the most commits beyond what is known judged per branch (each costs a few git runs): S7 and S8 alike. */
+export const MAX_JUDGED = 200;
+
 /** A commit object's text (git cat-file commit) as its header lines and its message; null when it has no blank line. */
 const parseCommit = (raw) => {
   const end = raw.indexOf("\n\n");

@@ -44,8 +44,10 @@ export const openMailbox = (path) => {
   return descriptor;
 };
 
+/** A git run's failure in words: its spawn error, or the last three lines of what it printed. */
 export const failed = (result) => (result.error ? result.error.message : String(result.stderr || result.stdout || "").trim().split("\n").slice(-3).join(" / "));
 
+/** `use` run with the descriptor `open` gives, which is always closed after. */
 export const withDescriptor = (open, use) => {
   const descriptor = open();
   try {

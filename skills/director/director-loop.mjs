@@ -23,7 +23,7 @@ import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/task
 import { nextTurn, stackLine } from "./lib/turns.mjs";
 import { parseNameStatus, specStatus, specWaits } from "./lib/stack.mjs";
 import { followBase, followDecision, followed, followOrder, notFollowing, workTipOf } from "./lib/follow.mjs";
-import { branchFate, isRetired, retired } from "./lib/retire.mjs";
+import { branchFate, isRetired, retired, worktreeFate } from "./lib/retire.mjs";
 
 const USAGE = "usage: director-loop [--dry-run] [--once] [project]";
 const GATE = join(dirname(fileURLToPath(import.meta.url)), "director-gate.mjs");
@@ -512,7 +512,8 @@ const startSession = (paths, project, item, tasks, settings, running, { base, st
 
 /**
  * FLW-R4: the mailbox's branches and their tips. Fetched first; a dry run reads them with ls-remote (no fetch, nothing
- * changed), a tip it doesn't hold then counting as not contained.
+ * changed), a tip it doesn't hold then counting as not contained. The one exception: dryRunMain (FLW-R15) fetches
+ * main's objects, no ref moved, to see a merge since the last fetch.
  */
 const mailboxTips = (checkout, dryRun) => {
   if (dryRun) {
@@ -602,7 +603,8 @@ const dryRunMain = (checkout, tips) => {
   const tip = tips.get("main");
   if (tip === undefined) return "origin/main";
   if (git(checkout, "cat-file", "-e", `${tip}^{commit}`).status === 0) return tip;
-  const fetched = git(checkout, "fetch", "-q", "--no-write-fetch-head", "--refmap=", "origin", "refs/heads/main");
+  // No ref, no FETCH_HEAD, no maintenance (gc --auto would repack): objects only (review).
+  const fetched = git(checkout, "fetch", "-q", "--no-write-fetch-head", "--no-auto-maintenance", "--refmap=", "origin", "refs/heads/main");
   return fetched.status === 0 && git(checkout, "cat-file", "-e", `${tip}^{commit}`).status === 0 ? tip : "origin/main";
 };
 
@@ -612,15 +614,24 @@ const dryRunMain = (checkout, tips) => {
  * marked merged. The mailbox is never touched from the VM.
  */
 const retireMergedTasks = (paths, tasks) => {
-  const checkout = paths.checkout;
   if (tasks.length === 0) return;
+  const checkout = paths.checkout;
+  // Records of worktrees whose folder is gone would hold their branch (as startWorktree does).
+  git(checkout, "worktree", "prune");
+  // Nothing on it is lost: the commit is in main or in the task's last push.
+  const isSafe = (task, commit) => contains(checkout, commit, "origin/main") || (Boolean(task.tip) && contains(checkout, commit, task.tip));
   for (const task of tasks) {
     const worktree = join(paths.worktrees, task.id);
-    if (existsSync(worktree)) removeWorktree(checkout, worktree);
-    git(checkout, "worktree", "prune");
+    if (existsSync(worktree)) {
+      const head = git(worktree, "rev-parse", "HEAD");
+      const onBranch = git(worktree, "branch", "--show-current").out === task.branch;
+      const fate = worktreeFate({ onBranch, headSafe: head.status === 0 && isSafe(task, head.out) });
+      if (fate.remove) removeWorktree(checkout, worktree);
+      else console.log(`${task.id}: the worktree ${worktree} is kept: ${fate.keep}`);
+    }
     const local = git(checkout, "rev-parse", "-q", "--verify", `refs/heads/${task.branch}`);
     const localTip = local.status === 0 ? local.out : null;
-    const safe = localTip !== null && (contains(checkout, localTip, "origin/main") || (Boolean(task.tip) && contains(checkout, localTip, task.tip)));
+    const safe = localTip !== null && isSafe(task, localTip);
     const fate = branchFate({
       localTip,
       safe,
@@ -650,7 +661,10 @@ const deleteBranch = (checkout, branch, action) => {
     if (detached.status !== 0) return `the checkout can't leave it: ${detached.err}`;
   }
   const deleted = git(checkout, "branch", "-q", "-D", branch);
-  return deleted.status === 0 ? null : `it can't be deleted: ${deleted.err}`;
+  if (deleted.status === 0) return null;
+  // Kept: the checkout goes back on it, as it was.
+  if (action === "detach-delete") git(checkout, "switch", "-q", branch);
+  return `it can't be deleted: ${deleted.err}`;
 };
 
 /**
