@@ -7,7 +7,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, open
 import { join } from "node:path";
 import { BRANCH_TYPES } from "../hooks/pre-receive.mjs";
 import { checkoutPath, usesWorkspaces, workspacePaths } from "./layout.mjs";
-import { backupUrlFor, keyBranch, newRecordKeys, oneLine, parseChecksRecord, parsePrepared, parsePreparedSuggestions, preparedText, progressItems, readiness, RECORD_MAX, recordKeys, reportText } from "./review-report-plan.mjs";
+import { backupUrlFor, correctionKeys, correctionLines, keyBranch, newRecordKeys, notFollowingLines, oneLine, parseChecksRecord, parsePrepared, parsePreparedCorrections, parsePreparedSuggestions, preparedText, progressItems, readiness, RECORD_MAX, recordKeys, reportText } from "./review-report-plan.mjs";
 import { reportCounts } from "./prepare-review.ts";
 import { copyAge, FILE_MAX, newSuggestions, parseTaskState, reviewFacts, reviewOrder, settleList, shownSuggestions, suggestionLines, waitingTasks } from "./review-plan.ts";
 import { branchTitle, checkoutGit, freshStaging, ghList, stagingGit, userRun } from "./pr-io.mjs";
@@ -217,8 +217,10 @@ const mergedBranches = (staging, tasks) => {
 /**
  * REV-R4, R7: what the loop director's files say: its branches waiting for review in their order, each with its review
  * document's facts; the list of what waits for the user; the suggestions it shows. listed: those an earlier report showed.
+ * FLW-R12, R6: the corrections no earlier report listed (listedCorrections: their keys), and the branches that can't
+ * follow their base.
  */
-const loopFacts = (paths, entries, listed) => {
+const loopFacts = (paths, entries, listed, listedCorrections) => {
   const { tasks, notes } = readTasks(join(paths.state, "tasks"));
   const waiting = reviewOrder(
     waitingTasks(tasks, { merged: mergedBranches(paths.staging, tasks) }).map((task) => {
@@ -261,12 +263,23 @@ const loopFacts = (paths, entries, listed) => {
   const unread = [[suggestionsRead, "suggestions.md"], [statusRead, "status.json"]].filter(([read]) => read?.error).map(([read, name]) => `${name} ${read.error}`);
   // Review: the memory keeps only the suggestions still in the file (it never grows past what the file holds).
   const current = new Set(suggestionLines(suggestionsRead?.text ?? ""));
-  return { waiting, settle, shown: shownSuggestions(settle), stillListed: (listed ?? []).filter((line) => current.has(line)), loopNotes: [...notes, ...unread, ...statusNotes] };
+  return {
+    waiting,
+    settle,
+    shown: shownSuggestions(settle),
+    stillListed: (listed ?? []).filter((line) => current.has(line)),
+    // FLW-D20: every correction is listed once; the keys kept are those listed before and those listed now (a task
+    // file not read this time never brings its corrections back).
+    corrections: correctionLines(tasks, listedCorrections),
+    correctionsListed: [...(listedCorrections ?? []), ...correctionKeys(tasks)],
+    notFollowing: notFollowingLines(tasks),
+    loopNotes: [...notes, ...unread, ...statusNotes],
+  };
 };
 
 // Review: loop false leaves out the loop director's files (and their git checks), for a timer run that may stop at
 // "nothing new"; withLoop adds them.
-const gather = (config, project, tips, listed = null, { loop = true } = {}) => {
+const gather = (config, project, tips, listed = null, { loop = true, listedCorrections = null } = {}) => {
   const paths = workspacePaths(config, project);
   const { records, notes } = readRecords(join(paths.state, "checks"));
   const progressRead = readPlain(join(paths.state, "progress.md"), PROGRESS_MAX);
@@ -275,11 +288,11 @@ const gather = (config, project, tips, listed = null, { loop = true } = {}) => {
   const progressNote = progressRead?.tooBig ? ["progress.md not read: over 1 MiB"] : [];
   const entries = readiness({ records, tips });
   const base = { entries, notes: [...progressNote, ...notes], progress, keys: recordKeys(records), ...copyFacts(paths.logs) };
-  return loop ? withLoop(paths, base, listed) : base;
+  return loop ? withLoop(paths, base, listed, listedCorrections) : base;
 };
 
-const withLoop = (paths, base, listed) => {
-  const { loopNotes, ...facts } = loopFacts(paths, base.entries, listed);
+const withLoop = (paths, base, listed, listedCorrections = null) => {
+  const { loopNotes, ...facts } = loopFacts(paths, base.entries, listed, listedCorrections);
   return { ...base, notes: [...base.notes, ...loopNotes], ...facts };
 };
 
@@ -300,7 +313,7 @@ export const prepareReview = (config, project, { dryRun, now, reportsDir, say: s
     say(`${project}: nothing new since the last report (no checks record arrived)`);
     return { ok: true, nothingNew: true };
   }
-  const facts = withLoop(paths, recordFacts, listed);
+  const facts = withLoop(paths, recordFacts, listed, parsePreparedCorrections(preparedRead));
   // REV-R4: a run by hand says how old the copy it reads is.
   say(`${project}: hourly copy ${facts.copyAt ?? "time unknown"} (${copyAge(facts.copyAt, now)})`);
   // PRM-S5 review: what is new heads the report, never cut, so marking it covered never hides it.
@@ -314,7 +327,8 @@ export const prepareReview = (config, project, { dryRun, now, reportsDir, say: s
   if (saved.error) return stop(saved.error);
   // PRM-D19: written after the report, never before: a report that can't be written leaves its records new.
   // REV-R7: the suggestions this report listed are listed no more (those listed before stay so).
-  const marked = writePrepared(preparedPath, facts.keys, [...facts.stillListed, ...facts.shown]);
+  // FLW-D20: the corrections this report listed, likewise.
+  const marked = writePrepared(preparedPath, facts.keys, [...facts.stillListed, ...facts.shown], facts.correctionsListed);
   if (marked) say(`the records this report covers can't be noted (${marked}): the next run of the timer writes another report`);
   // PRV-R6: what the summary line says of this report.
   return { ok: true, report: saved.report, copyAt: facts.copyAt ?? null, counts: reportCounts(facts.entries, facts.settle) };
@@ -340,11 +354,11 @@ export const prepareReviews = (config, projects, { dryRun, now, reportsDir, say,
 };
 
 /** PRM-D19: the keys covered, written whole (aside, then renamed); an error's message, or null. */
-const writePrepared = (path, keys, suggestions) => {
+const writePrepared = (path, keys, suggestions, corrections = []) => {
   const temporary = `${path}.${process.pid}.tmp`;
   try {
     rmSync(temporary, { force: true });
-    writeFileSync(temporary, preparedText(keys, suggestions), { flag: "wx", mode: 0o600 });
+    writeFileSync(temporary, preparedText(keys, suggestions, corrections), { flag: "wx", mode: 0o600 });
     renameSync(temporary, path);
     return null;
   } catch (error) {

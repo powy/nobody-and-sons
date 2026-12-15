@@ -145,6 +145,30 @@ test("REV-R7: a suggestion listed in an earlier report is not listed again; a ne
   assert.equal(readFileSync(join(w.reportsDir, w.project, "prepared.json"), "utf8"), prepared);
 });
 
+test("FLW-R12, R6, D20: a correction ended is listed by one report only; a branch that can't follow is listed at each one", () => {
+  const w = world();
+  loopFiles(w);
+  const tasks = join(w.paths.state, "tasks");
+  const correction = { file: "20261208T110000Z-base.md", receivedAt: "2026-12-08T11:00:00Z", startedAt: "2026-12-08T11:01:00Z", endedAt: "2026-12-08T11:20:00Z", result: "done", summary: "renamed the button", tip: "e".repeat(40) };
+  const running = { file: "20261208T113000Z-base.md", receivedAt: "2026-12-08T11:30:00Z", startedAt: "2026-12-08T11:31:00Z" };
+  writeFileSync(join(tasks, "base.json"), JSON.stringify({ id: "base", branch: "feat/base", state: "done", tip: "b".repeat(40), base: "main", attempts: [], corrections: [correction, running] }));
+  writeFileSync(join(tasks, "stacked.json"), JSON.stringify({ id: "stacked", branch: "feat/stacked", state: "done", tip: "c".repeat(40), base: "feat/base", attempts: [], notFollowing: { base: "feat/base", reason: "conflict in app.txt", question: "Keep the new label?" } }));
+  assert.equal(prepare(w, { onlyNew: false }).ok, true);
+  const first = lastReport(w);
+  assert.match(first, /## Corrections since the last report \(1\)\n- base: 20261208T110000Z-base\.md done: renamed the button \(tip eeeeeeeeeeee\)\n/);
+  assert.doesNotMatch(first, /20261208T113000Z/, "a correction still running waits for its result");
+  assert.match(first, /## Not following their base \(1\)\n- stacked \(feat\/stacked\): can't follow feat\/base: conflict in app\.txt; Keep the new label\?/);
+  assert.deepEqual(JSON.parse(readFileSync(join(w.reportsDir, w.project, "prepared.json"), "utf8")).corrections, ["base 20261208T110000Z-base.md"]);
+  // Once ended, the second one is listed, alone; the branch that can't follow is said again.
+  writeFileSync(join(tasks, "base.json"), JSON.stringify({ id: "base", branch: "feat/base", state: "done", tip: "b".repeat(40), base: "main", attempts: [], corrections: [correction, { ...running, endedAt: "2026-12-08T12:00:00Z", result: "blocked", summary: "which label?" }] }));
+  assert.equal(prepare(w, { onlyNew: false, now: "2026-12-08T13:20:00Z" }).ok, true);
+  const second = lastReport(w);
+  assert.match(second, /## Corrections since the last report \(1\)\n- base: 20261208T113000Z-base\.md blocked: which label\?\n/);
+  assert.match(second, /## Not following their base \(1\)/);
+  assert.equal(prepare(w, { onlyNew: false, now: "2026-12-08T14:20:00Z" }).ok, true);
+  assert.doesNotMatch(lastReport(w), /Corrections since/);
+});
+
 test("REV-R7, R8: past 20 entries the list is cut, the rest counted and the files named; a suggestion cut is listed by the next report", () => {
   const w = world();
   mkdirSync(w.paths.state, { recursive: true });
