@@ -24,6 +24,7 @@ import { nextTurn, stackLine } from "./lib/turns.mjs";
 import { parseNameStatus, specStatus, specWaits } from "./lib/stack.mjs";
 import { followBase, followDecision, followed, followOrder, notFollowing, workTipOf } from "./lib/follow.mjs";
 import { branchFate, isRetired, retired, worktreeFate } from "./lib/retire.mjs";
+import { judgeUpkeep, resultProblem, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted } from "./lib/upkeep.mjs";
 
 const USAGE = "usage: director-loop [--dry-run] [--once] [project]";
 const GATE = join(dirname(fileURLToPath(import.meta.url)), "director-gate.mjs");
@@ -553,11 +554,12 @@ const refreshBranch = (paths, task, settings, base, baseTip) => {
   const detached = git(checkout, "switch", "-q", "--detach", `origin/${task.branch}`);
   if (detached.status !== 0) return { reason: `can't check out its tip: ${detached.err}` };
   const merge = mergeBase(checkout, task.branch, base, baseTip);
-  if (merge.conflict) return { reason: `merge conflict in ${listed(merge.conflict)}` };
+  // FLW-R5: a conflict or a failing check needs judgment: an upkeep session.
+  if (merge.conflict) return { upkeep: { kind: "conflict", files: merge.conflict } };
   if (merge.problem) return { reason: merge.problem };
   // FLW-Q3: the check on every refreshed branch.
   const failure = runCheck(paths, task, settings, checkout);
-  if (failure !== null) return { reason: failure };
+  if (failure !== null) return { upkeep: { kind: "check", reason: failure } };
   const tip = mustGit(checkout, "rev-parse", "HEAD");
   const push = git(checkout, "push", "-q", "origin", `${tip}:refs/heads/${task.branch}`);
   if (push.status !== 0) return { reason: `the push to the mailbox failed: ${push.err.split("\n").filter(Boolean).slice(-2).join(" ") || `exit ${push.status}`}` };
@@ -569,7 +571,7 @@ const refreshBranch = (paths, task, settings, base, baseTip) => {
  * checkout, put back on what it had after. A clean merge with a passing check uses no model; a branch that can't
  * follow is marked (FLW-R6) and its dependents get nothing new from it.
  */
-const followStep = (paths, settings, dryRun) => {
+const followStep = (paths, settings, dryRun, project) => {
   const checkout = paths.checkout;
   const tasks = readTasks(paths.tasks);
   if (!Object.values(tasks).some((task) => task.state === "done")) return false;
@@ -595,7 +597,144 @@ const followStep = (paths, settings, dryRun) => {
   // FLW-R15: before the refreshes, which put the checkout back on the branch it had.
   retireMergedTasks(paths, toRetire);
   refreshDoneBranches(paths, settings, plan, tips);
+  // FLW-R5, FLW-D18: after the other refreshes, one upkeep session, the gate's go first.
+  if (!existsSync(join(paths.folder, ".nbs-stop-requested"))) startDueUpkeep(paths, project, settings, tips, merged);
   return true;
+};
+
+// ---- FLW-S3: the upkeep session ----
+
+const UPKEEP_ANSWER = (paths, id) => join(paths.tasks, `${id}.upkeep.json`);
+const mergeInProgress = (checkout) => git(checkout, "rev-parse", "-q", "--verify", "MERGE_HEAD").status === 0;
+
+/** FLW-R5: the checkout put back on what it had before the upkeep (its branch, or its commit), the merge undone. */
+const putBack = (checkout, returnTo) => {
+  if (mergeInProgress(checkout)) git(checkout, "merge", "--abort");
+  git(checkout, "reset", "-q", "--hard");
+  const back = returnTo.branch ? git(checkout, "switch", "-q", returnTo.branch) : git(checkout, "switch", "-q", "--detach", returnTo.sha);
+  if (back.status !== 0) console.log(`the checkout couldn't go back to ${returnTo.branch || returnTo.sha}: ${back.err}`);
+};
+
+/**
+ * FLW-R5, FLW-D18: the first upkeep due whose pair of tips is still the mailbox's, started in the checkout at the
+ * merge (a conflict left in progress, or the merge committed for a failing check), once the quota gate allows it.
+ */
+const startDueUpkeep = (paths, project, settings, tips, merged) => {
+  const tasks = Object.values(readTasks(paths.tasks));
+  const task = tasks
+    .filter((each) => each.state === "done" && each.upkeep?.state === "due" && !merged.has(each.id))
+    .filter((each) => tips.get(each.branch) === each.upkeep.tip && tips.get(each.upkeep.base) === each.upkeep.baseTip)
+    .sort((a, b) => a.upkeep.at.localeCompare(b.upkeep.at))[0];
+  if (task === undefined) return;
+  const checkout = paths.checkout;
+  const { base, tip, baseTip, failure } = task.upkeep;
+  if (git(checkout, "status", "--porcelain").out) {
+    console.log(`${task.id}: its upkeep session waits: uncommitted changes in ${checkout}`);
+    return;
+  }
+  const gate = askGate(project, false);
+  if (!gate.go) {
+    console.log(`${task.id}: its upkeep session waits for the quota gate: ${gate.report}`);
+    return;
+  }
+  const returnTo = { branch: git(checkout, "branch", "--show-current").out, sha: git(checkout, "rev-parse", "HEAD").out };
+  const detached = git(checkout, "switch", "-q", "--detach", tip);
+  const merge = detached.status === 0 ? git(checkout, "merge", "-q", "--ff", "--no-edit", "-m", `Merge branch '${base}' into ${task.branch}`, baseTip) : detached;
+  // The same pair merges the same way: anything else (the checkout refusing, say) marks the branch, said.
+  const expected = failure.kind === "conflict" ? merge.status !== 0 && mergeInProgress(checkout) : merge.status === 0;
+  if (!expected) {
+    const why = (merge.err || merge.out || `exit ${merge.status}`).trim().split("\n").at(-1);
+    putBack(checkout, returnTo);
+    const { upkeep: _due, ...rest } = task;
+    writeTask(paths.tasks, notFollowing(rest, { base, reason: `its merge couldn't be made again: ${why}`, baseTip, tip, now: new Date() }));
+    commitFolder(paths.folder, `director: ${task.id} upkeep failed: its merge couldn't be made again`);
+    console.log(`${task.id}: ${task.branch} can't follow ${base}: its merge couldn't be made again: ${why}`);
+    return;
+  }
+  const now = new Date();
+  const session = `${stamp(now)}-${process.pid}-${task.id}-upkeep.jsonl`;
+  mkdirSync(paths.sessions, { recursive: true });
+  const outcomePath = UPKEEP_ANSWER(paths, task.id);
+  if (existsSync(outcomePath)) renameSync(outcomePath, `${outcomePath}.${stamp(now)}`);
+  const checkLog = join(paths.sessions, `${task.attempts.at(-1).session}.check.log`);
+  const text = upkeepPrompt({ project, task, upkeep: task.upkeep, outcomePath, checkCommand: settings.checkCommand, checkLog });
+  const output = openSync(join(paths.sessions, session), "a");
+  const child = spawn("claude", ["-p", text, "--output-format", "stream-json", "--verbose", ...claudeFlags(settings, "upkeep")], {
+    cwd: checkout,
+    detached: true,
+    stdio: ["ignore", output, output],
+    env: { ...process.env, DIRECTOR_UPKEEP: task.id, DIRECTOR_BRANCH: task.branch, DIRECTOR_OUTCOME: outcomePath },
+  });
+  closeSync(output);
+  child.on("error", (error) => console.error(`${task.id}: the upkeep session failed: ${error.message}`));
+  if (child.pid === undefined) {
+    putBack(checkout, returnTo);
+    console.log(`${task.id}: claude could not be started: its upkeep waits`);
+    return;
+  }
+  child.unref();
+  writeTask(paths.tasks, upkeepStarted(task, { now, session, pid: child.pid, identity: identityOf(child.pid), returnTo }));
+  commitFolder(paths.folder, `director: ${task.id} upkeep session started`);
+  console.log(
+    failure.kind === "conflict"
+      ? `${task.id}: ${base} conflicts with ${task.branch} (${listed(failure.files)}): an upkeep session resolves it (session ${session})`
+      : `${task.id}: ${task.branch} fails its check with ${base} merged in (${failure.reason}): an upkeep session fixes it (session ${session})`,
+  );
+};
+
+/**
+ * FLW-R5: what the session left, pushed: a finished merge holding both tips, checked (FLW-Q3). { tip } pushed, or
+ * { problem } why not.
+ */
+const deliverUpkeep = (paths, task, settings) => {
+  const checkout = paths.checkout;
+  const { tip, baseTip } = task.upkeep;
+  const dirty = git(checkout, "status", "--porcelain").out !== "";
+  const problem = resultProblem({ mergeInProgress: mergeInProgress(checkout), dirty, hasTip: contains(checkout, tip, "HEAD"), hasBaseTip: contains(checkout, baseTip, "HEAD") });
+  if (problem !== null) return { problem };
+  // REV-R3: the commit checked is the one pushed.
+  const head = mustGit(checkout, "rev-parse", "HEAD");
+  const failure = runCheck(paths, task, settings, checkout);
+  if (failure !== null) return { problem: `after the session, ${failure}` };
+  const push = git(checkout, "push", "-q", "origin", `${head}:refs/heads/${task.branch}`);
+  if (push.status !== 0) return { problem: `the push to the mailbox failed: ${push.err.split("\n").filter(Boolean).slice(-2).join(" ") || `exit ${push.status}`}` };
+  return { tip: head };
+};
+
+/**
+ * FLW-R5, R6: the running upkeep session settled: "running" while it runs (said), else "ended": its result pushed, or
+ * the branch marked, or (a stop, the quota) left as it was; the checkout put back in every case.
+ */
+const settleUpkeep = (paths, settings, task, { stopRequested, dryRun }) => {
+  const upkeep = task.upkeep;
+  const alive = sessionAlive(upkeep);
+  const judged = judgeUpkeep({ upkeep, now: new Date(), alive, taskHours: settings.taskHours, quotaRefused: quotaRefused(join(paths.sessions, upkeep.session)), stopRequested, outcomeText: readIfPresent(UPKEEP_ANSWER(paths, task.id)) });
+  if (judged === null) {
+    console.log(`${task.id}: its upkeep session is running (since ${upkeep.startedAt})`);
+    return "running";
+  }
+  if (dryRun) {
+    console.log(`(dry run) ${task.id}: would end its upkeep session as ${judged.result}: ${judged.reason}`);
+    return "running";
+  }
+  if (alive) interrupt(upkeep);
+  const checkout = paths.checkout;
+  const delivered = judged.result === "done" ? deliverUpkeep(paths, task, settings) : {};
+  const result = delivered.problem ? { result: "failed", reason: delivered.problem } : judged;
+  // REV-R2, R3: the records of the new tip, written before anything else can fail.
+  const records = delivered.tip ? recordPush(paths, { ...task, base: upkeep.base }, settings, checkout, delivered.tip) : {};
+  if (mergeInProgress(checkout)) git(checkout, "merge", "--abort");
+  git(checkout, "reset", "-q", "--hard");
+  // Moved while the checkout is detached, so a checkout that was on the branch goes back to its new tip.
+  if (delivered.tip) moveLocalBranch(checkout, task.branch, delivered.tip);
+  putBack(checkout, upkeep.returnTo);
+  const ended = upkeepEnded({ ...task, ...records, base: upkeep.base }, { now: new Date(), result: result.result, reason: result.reason, question: result.question, pushed: delivered.tip });
+  writeTask(paths.tasks, ended);
+  commitFolder(paths.folder, `director: ${task.id} upkeep ${result.result}${result.reason ? `: ${result.reason}` : ""}`.slice(0, 200));
+  if (delivered.tip) console.log(`${task.id}: the upkeep session resolved it: ${upkeep.base} merged into ${task.branch}, checked and pushed`);
+  else if (ended.notFollowing) console.log(`${task.id}: ${task.branch} can't follow ${upkeep.base}: ${ended.notFollowing.reason}`);
+  else console.log(`${task.id}: its upkeep session ended (${result.result}: ${result.reason}): tried again later`);
+  return "ended";
 };
 
 /** FLW-R15: the mailbox's main for a dry run: its objects fetched (no ref moved), else the last fetch's. */
@@ -724,9 +863,14 @@ const refreshDoneBranches = (paths, settings, plan, tips) => {
         break;
       }
       const result = refreshBranch(paths, task, settings, base, baseTip);
-      if (result.reason !== undefined) {
+      if (result.upkeep !== undefined || result.reason !== undefined) {
         if (git(checkout, "rev-parse", "-q", "--verify", "MERGE_HEAD").status === 0) git(checkout, "merge", "--abort");
         git(checkout, "reset", "-q", "--hard");
+      }
+      if (result.upkeep !== undefined) {
+        // FLW-R5: started after the other refreshes (startDueUpkeep), once the gate allows it.
+        writeTask(paths.tasks, upkeepDue(task, { base, tip: branchTip, baseTip, failure: result.upkeep, now: new Date() }));
+      } else if (result.reason !== undefined) {
         writeTask(paths.tasks, notFollowing(task, { base, reason: result.reason, baseTip, tip: branchTip, now: new Date() }));
         console.log(`${task.id}: ${task.branch} can't follow ${base}: ${result.reason}`);
       } else {
@@ -956,6 +1100,8 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
         .map((task) => settleRunning(paths, task, settings, { now: new Date(), stopRequested, dryRun, signalled }))
     : [];
   const fill = settings ? settleFill(paths, settings, { stopRequested, dryRun }) : readFill(paths.fill);
+  // FLW-R5, FLW-D18: a running upkeep session holds the loop, like a fill; a stop interrupts it.
+  const upkeeps = settings ? Object.values(tasks).filter((task) => task.upkeep?.state === "running").map((task) => settleUpkeep(paths, settings, task, { stopRequested, dryRun })) : [];
   if (stopRequested) {
     if (dryRun) {
       console.log("(dry run) a stop is requested: would answer wrapped-up and exit");
@@ -968,9 +1114,11 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   }
   // A step that ends an attempt (or a fill) starts nothing: the next step does. A running fill holds the roadmap.
   const running = settled.filter((task) => task.state === "running" && !task.wouldEnd);
-  if (settled.length > running.length || fill?.running || fill?.endedNow) return { state: "running", settings };
+  if (settled.length > running.length || fill?.running || fill?.endedNow || upkeeps.length) return { state: "running", settings };
   // FLW-R4: between tasks, before the next item is chosen (it may stack on a branch refreshed here).
-  const fetched = settings && running.length === 0 ? followStep(paths, settings, dryRun) : false;
+  const fetched = settings && running.length === 0 ? followStep(paths, settings, dryRun, project) : false;
+  // FLW-R5: an upkeep session started here holds the rest of the step.
+  if (Object.values(readTasks(paths.tasks)).some((task) => task.upkeep?.state === "running")) return { state: "running", settings };
   if (!parsedSettings.ok || !roadmap.ok) return { state: running.length ? "running" : "idle", settings };
   // DIR-R6: one more task while fewer than the maximum run.
   if (running.length >= settings.maxConcurrentTasks) return { state: "running", settings };
