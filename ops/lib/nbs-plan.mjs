@@ -2,6 +2,7 @@
 // the command line, and the steps each command composes.
 import { parseArgs } from "node:util";
 import { GITHUB_OWNER_PATTERN, GITHUB_REPO_PATTERN, PROJECT_NAME, PROJECT_NAME_RULE } from "./config.mjs";
+import { isTaskId } from "./correct-plan.mjs";
 import { DEFAULT_UI_PORT } from "./ui.mjs";
 
 export const USAGE = [
@@ -16,6 +17,7 @@ export const USAGE = [
   "  ui [--port <n>]                          the interface on http://127.8.7.38:<n> (default 8738): every project's state",
   "  pr <project> <branch>...                 branches of the mailbox to GitHub, then their PRs, after one approval; main synced first (needs the split layout)",
   "  pr <project> --sync                      GitHub's main into the checkout, then into the mailbox, and the merged branches listed",
+  "  correct <project> <task id> [--file <path>]  a review remark, or a blocked task's answer, for the director (the text from --file, standard input, or $VISUAL/$EDITOR)",
   "  review prepare [<project>] [--no-copy]   the review report of every project (or one): the work brought back first (the hourly pass), then the report (pushes nothing)",
   "  review prepare [<project>] --new         the same, for every project (or one), only when a checks record arrived (the hourly timer's run)",
   "  review push <project>                    the backup push and draft PRs on the backup repo for ready branches",
@@ -43,6 +45,8 @@ const COMMANDS = {
   // PRV-R2: --no-copy, a prepare without the hourly pass first. PRV-R3: no project, every declared one.
   review: { actions: ["prepare", "push"], target: "a project name", onlyNew: "prepare", noCopy: "prepare", anyTarget: "prepare" },
   pr: { target: "a project name", branch: "a branch (<type>/<slug>)", branches: true, sync: true },
+  // FLW-R7: a remark (or a blocked task's answer) into the director's corrections/ folder.
+  correct: { target: "a project name", taskId: "a task id", file: true },
 };
 
 // REV-S5: the old names that still work, each as the command it became, for one release (PRV-R9: the timer itself is
@@ -72,9 +76,11 @@ const STOP_TIME = /^[A-Za-z0-9*][A-Za-z0-9 :*,.\/~+-]{0,63}$/;
 export const parseCommandLine = (args) => {
   let parsed;
   try {
-    parsed = parseArgs({ args, allowPositionals: true, options: { host: { type: "string" }, "dry-run": { type: "boolean" }, port: { type: "string" }, at: { type: "string" }, cancel: { type: "boolean" }, sync: { type: "boolean" }, new: { type: "boolean" }, "no-copy": { type: "boolean" }, help: { type: "boolean", short: "h" } } });
+    parsed = parseArgs({ args, allowPositionals: true, options: { host: { type: "string" }, "dry-run": { type: "boolean" }, port: { type: "string" }, at: { type: "string" }, cancel: { type: "boolean" }, sync: { type: "boolean" }, new: { type: "boolean" }, file: { type: "string" }, "no-copy": { type: "boolean" }, help: { type: "boolean", short: "h" } } });
   } catch (error) {
-    return { ok: false, error: error.message };
+    // FLW-R7: `nbs correct shop -a` reads -a as an option: say what a task id is too.
+    const taskIdHint = args[0] === "correct" && error.code === "ERR_PARSE_ARGS_UNKNOWN_OPTION" ? " (a task id never starts with a dash)" : "";
+    return { ok: false, error: `${error.message}${taskIdHint}` };
   }
   const { values, positionals } = parsed;
   if (values.help) return { ok: true, help: true };
@@ -93,8 +99,11 @@ export const parseCommandLine = (args) => {
   if (syncing && !spec.sync) return refuse(`--sync is only for nbs pr`);
   // PRM-D15: nbs pr takes one branch or a batch of them.
   const [branch, ...afterBranch] = spec.branch && !syncing ? afterTarget : [undefined, ...afterTarget];
-  const extra = spec.branches && !syncing ? [] : afterBranch;
+  // FLW-R7: nbs correct's task id, after the project.
+  const [taskId, ...afterTaskId] = spec.taskId ? afterBranch : [undefined, ...afterBranch];
+  const extra = spec.branches && !syncing ? [] : afterTaskId;
   const named = [command, action].filter(Boolean).join(" ");
+  if (values.file !== undefined && !spec.file) return refuse("--file is only for nbs correct");
   const onlyNew = Boolean(values.new);
   if (onlyNew && (!spec.onlyNew || spec.onlyNew !== action)) return refuse("--new is only for nbs review prepare");
   const noCopy = Boolean(values["no-copy"]);
@@ -106,6 +115,8 @@ export const parseCommandLine = (args) => {
   if (spec.target && !target && !onlyNew && !anyTarget) return refuse(`nbs ${named} expects ${spec.target}`);
   if (syncing && extra.length) return refuse(`nbs pr <project> --sync takes no branch (--sync brings main in)`);
   if (spec.branch && !syncing && !branch) return refuse(`nbs ${named} expects ${spec.branch} after the project`);
+  if (spec.taskId && !taskId) return refuse(`nbs ${named} expects ${spec.taskId} after the project`);
+  if (spec.taskId && !isTaskId(taskId)) return refuse(`not a task id (lowercase letters and digits, single dashes, at most 63): ${JSON.stringify(taskId)}`);
   if (extra.length) return refuse(`unexpected argument: ${extra[0]}`);
   if (values.port !== undefined && !spec.port) return refuse(`nbs ${named} has no --port`);
   if (values["dry-run"] && spec.noDryRun) return refuse(`nbs ${named} has no --dry-run: it changes nothing by itself`);
@@ -127,6 +138,7 @@ export const parseCommandLine = (args) => {
     ...(branch ? { branch } : {}),
     ...(spec.branches && branch ? { branches: [branch, ...afterBranch] } : {}),
     ...(spec.sync ? { sync: syncing } : {}),
+    ...(spec.taskId ? { taskId, file: values.file ?? null } : {}),
     ...(spec.onlyNew ? { onlyNew } : {}),
     ...(spec.noCopy ? { noCopy } : {}),
     ...(port ? { port } : {}),
