@@ -37,19 +37,57 @@ export const parsePrepared = (text) => {
   }
 };
 
-/** PRM-D19: the list of keys covered, as written (sorted, once each); REV-R7: with the suggestions already listed. */
-export const preparedText = (keys, suggestions = []) => `${JSON.stringify({ keys: [...new Set(keys)].sort(), suggestions: [...new Set(suggestions)].sort() }, null, 2)}\n`;
+const once = (list) => [...new Set(list)].sort();
 
-const S5_NOT_BUILT = "FLW-S5: not built yet";
+/**
+ * PRM-D19: the list of keys covered, as written (sorted, once each); REV-R7: with the suggestions already listed;
+ * FLW-D20: with the corrections already listed, only when there are some (the file is otherwise as before).
+ */
+export const preparedText = (keys, suggestions = [], corrections = []) =>
+  `${JSON.stringify({ keys: once(keys), suggestions: once(suggestions), ...(corrections.length ? { corrections: once(corrections) } : {}) }, null, 2)}\n`;
+
+// FLW-R12: a record the report shows: ended (it has a result), or sent to a merged task's new task.
+const reported = (record) => typeof record.result === "string" || typeof record.task === "string";
+
+// Every record shown, with its task, oldest first (the file's name starts with its stamp, FLW-D19).
+const reportedRecords = (tasks) =>
+  tasks
+    .flatMap((task) => (task.corrections ?? []).filter(reported).map((record) => ({ task, record, key: `${task.id} ${record.file}` })))
+    .sort((a, b) => (a.record.file < b.record.file ? -1 : a.record.file > b.record.file ? 1 : a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 
 /** FLW-R12, FLW-D20: each correction record's key, `<task> <file>`, of the tasks as parseTaskState gives them. */
-export const correctionKeys = (_tasks) => {
-  throw new Error(S5_NOT_BUILT);
-};
+export const correctionKeys = (tasks) => reportedRecords(tasks).map(({ key }) => key);
 
 /** FLW-D20: the corrections an earlier report listed, from prepared.json; null when it has none (or isn't readable). */
-export const parsePreparedCorrections = (_text) => {
-  throw new Error(S5_NOT_BUILT);
+export const parsePreparedCorrections = (text) => {
+  try {
+    const value = JSON.parse(text);
+    return Array.isArray(value?.corrections) && value.corrections.every((key) => typeof key === "string") ? value.corrections : null;
+  } catch {
+    return null;
+  }
+};
+
+const VM_TEXT_MAX = 300;
+
+/**
+ * FLW-R12, R6: a session's text (a summary, a reason, a question) as one line of the report: each of its lines made
+ * harmless (untrusted), joined by a plain `\n`, so a line break reads as one (untrusted alone shows it `\\n`; a
+ * backslash before a letter does nothing in Markdown). Cut at VM_TEXT_MAX characters, the cut said.
+ */
+const vmText = (text) => {
+  const characters = [...String(text)];
+  const kept = characters.slice(0, VM_TEXT_MAX).join("");
+  const shown = kept.split(/\r\n|\r|\n/).map((line) => untrusted(line)).join("\\n");
+  return characters.length > VM_TEXT_MAX ? `${shown} … (cut)` : shown;
+};
+
+const correctionLine = ({ task, record }) => {
+  // The id is a roadmap id (parseTaskState); every other text is the VM's.
+  if (typeof record.task === "string") return `- ${task.id} (merged): ${untrusted(record.file)} runs on ${untrusted(record.task)}`;
+  const summary = typeof record.summary === "string" && record.summary.trim() !== "" ? `: ${vmText(record.summary)}` : "";
+  const tip = isOid(record.tip) ? ` (tip ${short(record.tip)})` : "";
+  return `- ${task.id}: ${untrusted(record.file)} ${untrusted(record.result)}${summary}${tip}`;
 };
 
 /**
@@ -57,14 +95,22 @@ export const parsePreparedCorrections = (_text) => {
  * none), oldest first: `- <task>: <file> <result>: <summary> (tip <sha12>)`, or `- <task> (merged): <file> runs on
  * <new task>`.
  */
-export const correctionLines = (_tasks, _listed) => {
-  throw new Error(S5_NOT_BUILT);
+export const correctionLines = (tasks, listed) => {
+  const seen = new Set(listed ?? []);
+  return reportedRecords(tasks)
+    .filter(({ key }) => !seen.has(key))
+    .map(correctionLine);
 };
 
 /** FLW-R6: the report's lines for the branches that can't follow their base: `- <task> (<branch>): can't follow <base>: <reason>; <question>`. */
-export const notFollowingLines = (_tasks) => {
-  throw new Error(S5_NOT_BUILT);
-};
+export const notFollowingLines = (tasks) =>
+  tasks
+    .filter((task) => task.notFollowing)
+    .map(({ id, branch, notFollowing: { base, reason, question } }) => {
+      const why = reason ? `: ${vmText(reason)}` : "";
+      const asked = question ? `; ${vmText(question)}` : "";
+      return `- ${id} (${untrusted(branch)}): can't follow ${untrusted(base ?? "its base")}${why}${asked}`;
+    });
 
 /** REV-R7: the suggestions an earlier report listed, from the same file; null when it has none (or isn't readable). */
 export const parsePreparedSuggestions = (text) => {
@@ -158,7 +204,7 @@ const waitingLine = (entry, index) => {
   return `- ${index + 1}. ${untrusted(entry.branch)}: review ${untrusted(entry.document)}${problem} (${time}); base ${untrusted(entry.base ?? "unknown")}; checks: ${checks}`;
 };
 
-export const reportText = ({ project, now, copyAt, entries, progress, pushes = null, usage = null, notes = [], fresh = [], waiting = [], settle = [] }) => {
+export const reportText = ({ project, now, copyAt, entries, progress, pushes = null, usage = null, notes = [], fresh = [], waiting = [], settle = [], corrections = [], notFollowing = [] }) => {
   const ready = entries.filter((entry) => entry.state === "ready");
   const others = entries.filter((entry) => entry.state !== "ready");
   return [
@@ -181,6 +227,10 @@ export const reportText = ({ project, now, copyAt, entries, progress, pushes = n
     `## To settle (${settle.length})`,
     ...capped(settle, (entry) => `- ${entry.text} (answer in ${entry.answerIn})`, "tasks/, reviews/, suggestions.md and status.json in the hourly copy"),
     "",
+    // FLW-R12, D20: every correction no report listed, all of them (they are listed once); FLW-R6: the branches that
+    // can't follow their base, at every report until they do. Lines made by correctionLines and notFollowingLines.
+    ...(corrections.length ? [`## Corrections since the last report (${corrections.length})`, ...corrections, ""] : []),
+    ...(notFollowing.length ? [`## Not following their base (${notFollowing.length})`, ...capped(notFollowing, (line) => line, "tasks/ in the hourly copy"), ""] : []),
     "## Pushes",
     ...(pushes ?? [
       `- prepared: the backup (every branch, never forced) and a draft PR on ${project}-nbs-backup for each ready branch whose tip still matches its record`,
