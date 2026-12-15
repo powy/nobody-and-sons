@@ -1,8 +1,23 @@
 // FLW-S6: the impact sessions (spec docs/specs/FLW-follow-main-and-corrections.md, FLW-R11, R12, FLW-D21). After a
 // correction is pushed, each done branch built on the corrected one is checked by a session on the upkeep role's model:
 // does its own work need the same change? Pure: the loop runs git, the gate, claude, the check and the push.
+import { judgeSession } from "./tasks.mjs";
 
-const NOT_BUILT = "FLW-S6: not built yet";
+/** The task whose branch the given task is stacked on (its recorded base), if any. */
+const baseTaskOf = (tasks, task) => Object.values(tasks).find((other) => other.id !== task.id && other.branch === task.base);
+
+/** The tasks below the given one, nearest first, through each recorded base (a cycle stops the walk). */
+const basesOf = (tasks, task) => {
+  const below = [];
+  const seen = new Set([task.id]);
+  for (let base = baseTaskOf(tasks, task); base !== undefined && !seen.has(base.id); base = baseTaskOf(tasks, base)) {
+    below.push(base);
+    seen.add(base.id);
+  }
+  return below;
+};
+
+const open = (task, merged) => task.state === "done" && !merged.has(task.id);
 
 /**
  * FLW-R11, FLW-D21: the tasks that get an impact once a correction of `corrected` ended done with `to` pushed (`from`:
@@ -10,54 +25,112 @@ const NOT_BUILT = "FLW-S6: not built yet";
  * `impact` {state "due", corrections: [{task, file, from, to}], at}; an impact already due gets the entry added.
  * Returns the tasks changed (none when nothing is built on it).
  */
-export const impactsDue = (_tasks, _correction, _merged) => {
-  throw new Error(NOT_BUILT);
+export const impactsDue = (tasks, { task: correctedId, file, from, to, now }, merged) => {
+  const corrected = tasks[correctedId];
+  if (corrected === undefined) return [];
+  const entry = { task: correctedId, file, from, to };
+  // Built on it: the chain of bases reaches it through done, unmerged tasks only (one not done holds what is above).
+  const builtOn = (task) => {
+    for (const base of basesOf(tasks, task)) {
+      if (base.id === correctedId) return true;
+      if (!open(base, merged)) return false;
+    }
+    return false;
+  };
+  return Object.values(tasks)
+    .filter((task) => task.id !== correctedId && open(task, merged) && builtOn(task))
+    .map((task) =>
+      task.impact?.state === "due"
+        ? { ...task, impact: { ...task.impact, corrections: [...task.impact.corrections, entry] } }
+        : { ...task, impact: { state: "due", corrections: [entry], at: now.toISOString() } },
+    );
 };
+
+/** A base whose own impact or upkeep must come first: an impact due or running, or an upkeep due. */
+const holdsAbove = (task, merged) => !merged.has(task.id) && (task.impact !== undefined || task.upkeep?.state === "due");
 
 /**
  * FLW-R11, FLW-D21: the task whose impact session starts next, if any: in `order` (followOrder: bases first), the first
  * with an impact due, unmerged, for which `ready(task)` (its mailbox tip holds its base's and each entry's `to`), and
  * whose bases have no impact due or running and no upkeep due.
  */
-export const nextImpact = (_tasks, { order: _order, merged: _merged, ready: _ready }) => {
-  throw new Error(NOT_BUILT);
-};
+export const nextImpact = (tasks, { order, merged, ready }) =>
+  order
+    .map((id) => tasks[id])
+    .find((task) => task !== undefined && open(task, merged) && task.impact?.state === "due" && !basesOf(tasks, task).some((base) => holdsAbove(base, merged)) && ready(task));
 
 /** FLW-R11: the task once its impact session started: `impact` running, as an upkeep's (session, pid, identity, startedAt, returnTo). */
-export const impactStarted = (_task, { now: _now, session: _session, pid: _pid, identity: _identity = {}, returnTo: _returnTo }) => {
-  throw new Error(NOT_BUILT);
-};
+export const impactStarted = (task, { now, session, pid, identity = {}, returnTo }) => ({
+  ...task,
+  impact: { ...task.impact, state: "running", session, pid, startTicks: identity.startTicks, bootId: identity.bootId, startedAt: now.toISOString(), returnTo },
+});
 
 /** FLW-R11: how the running impact session stands, as DIR-R11 judges an attempt: null while it lives; else {result, reason, question?}. */
-export const judgeImpact = (_state) => {
-  throw new Error(NOT_BUILT);
+export const judgeImpact = ({ impact, ...rest }) => {
+  const judged = judgeSession({ ...rest, startedAt: impact.startedAt, answerFile: "tasks/<id>.impact.outcome.json" });
+  if (judged === null) return null;
+  const { reviewTime: _unused, ...answer } = judged;
+  return answer;
 };
 
 /** FLW-R11: the impact session's answer's file name, in tasks/: an `*.outcome.json` (the task readers skip it). */
-export const impactAnswerName = (_id) => {
-  throw new Error(NOT_BUILT);
-};
+export const impactAnswerName = (id) => `${id}.impact.outcome.json`;
 
 /** FLW-R11: why what the session left can't be pushed, or null: a merge in progress, changes not committed, the branch's tip lost. */
-export const impactProblem = (_facts) => {
-  throw new Error(NOT_BUILT);
+export const impactProblem = ({ mergeInProgress, dirty, hasTip }) => {
+  if (mergeInProgress) return "the session left a merge in progress";
+  if (dirty) return "the session left changes not committed";
+  if (!hasTip) return "the session's commit lacks the branch's tip: its own work";
+  return null;
 };
+
+/** The impact as it was due: the session's fields gone. */
+const asDue = ({ state: _state, session: _session, pid: _pid, startTicks: _ticks, bootId: _boot, startedAt: _started, returnTo: _return, ...due }) => ({ ...due, state: "due" });
 
 /**
  * FLW-R11, R12: the task once its impact session ended with `result` (changed, unchanged, blocked, failed, merged):
  * `impact` gone, the session added to `impacts`; changed: `tip` and `workTip` the pushed one. stopped and quota leave
  * it due (the session's fields gone).
  */
-export const impactEnded = (_task, { now: _now, result: _result, summary: _summary, question: _question, pushed: _pushed }) => {
-  throw new Error(NOT_BUILT);
+export const impactEnded = (task, { now, result, summary, question, pushed }) => {
+  const { impact, ...rest } = task;
+  if (result === "stopped" || result === "quota") return { ...rest, impact: asDue(impact) };
+  const record = {
+    corrections: impact.corrections,
+    session: impact.session,
+    startedAt: impact.startedAt,
+    endedAt: now.toISOString(),
+    result,
+    summary,
+    ...(question ? { question } : {}),
+    ...(pushed ? { pushed } : {}),
+  };
+  const recorded = { ...rest, impacts: [...(task.impacts ?? []), record] };
+  // FLW-D12: the impact's change is the task's own work: its work tip moves with it.
+  return pushed ? { ...recorded, tip: pushed, workTip: pushed } : recorded;
 };
 
 /** FLW-R12: the corrected task with the impact's result added to its record of `file`: `propagated` gets {task, result, summary, question?, tip?}. */
-export const propagationRecorded = (_corrected, { file: _file, task: _task, result: _result, summary: _summary, question: _question, tip: _tip }) => {
-  throw new Error(NOT_BUILT);
+export const propagationRecorded = (corrected, { file, task, result, summary, question, tip }) => {
+  const records = corrected.corrections ?? [];
+  // The last record of that file: the one the correction ended with.
+  const index = records.map((record) => record.file).lastIndexOf(file);
+  if (index === -1) return corrected;
+  const entry = { task, result, summary, ...(question ? { question } : {}), ...(tip ? { tip } : {}) };
+  const updated = { ...records[index], propagated: [...(records[index].propagated ?? []), entry] };
+  return { ...corrected, corrections: records.map((record, at) => (at === index ? updated : record)) };
 };
 
 /** FLW-R11: the impact session's prompt: per correction, its remark's path and its diff's command; check this branch for the same change, only that; how to answer. */
-export const impactPrompt = (_input) => {
-  throw new Error(NOT_BUILT);
+export const impactPrompt = ({ project, task, impact, outcomePath, checkCommand, correctionsFolder, rules }) => {
+  const each = impact.corrections.map(
+    (entry) => `- task ${entry.task}: the remark is in ${correctionsFolder}/done/${entry.file}; the change it made: git diff ${entry.from} ${entry.to}`,
+  );
+  return [
+    `You are an impact session of the director of ${project}, working unattended: the branch ${task.branch} (task ${task.id}) is built on a branch the user corrected. Follow the project's AGENTS.md${rules ? `; the director's rules are in ${rules}` : ""}.`,
+    `The corrections, already merged into ${task.branch} (HEAD, detached at its tip):\n${each.join("\n")}`,
+    `Read each remark and its change, then check whether ${task.branch}'s own work needs the same change: the same mistake repeated, a name or a behaviour the remark changed and this branch's work also uses. Make that change and nothing else, in commits on top; none when nothing here needs it. Run \`${checkCommand ?? "the project's checks"}\` before you end.`,
+    "Never a rebase; don't switch branch, don't reset, don't push: the loop checks, pushes and records your result.",
+    `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what you changed, or why nothing here needed it>"}, or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question for the user, with your recommended answer>"} when it needs the user's judgment.`,
+  ].join("\n\n");
 };
