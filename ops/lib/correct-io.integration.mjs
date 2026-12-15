@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -76,9 +76,9 @@ test("FLW-R7: a --file that can't be read says why", () => {
   assert.equal(existsSync(join(scratch, "nowhere.md")), false);
 });
 
-test("FLW-D19 (review): dotfiles that set -e and define ln or cat change nothing: a name taken is still said, no dot file left", () => {
+test("FLW-D19 (review): dotfiles that set -e or noclobber and define ln, cat or umask change nothing: a name taken is still said, no dot file left", () => {
   const home = mkdtempSync(join(scratch, "home-"));
-  writeFileSync(join(home, ".bash_profile"), "set -e\nln() { echo hijacked; return 0; }\ncat() { echo hijacked; }\nalias mkdir='echo hijacked'\n");
+  writeFileSync(join(home, ".bash_profile"), "set -e\nset -o noclobber\numask() { echo hijacked; }\nln() { echo hijacked; return 0; }\ncat() { echo hijacked; }\nalias mkdir='echo hijacked'\n");
   const folder = join(home, "director", "shop");
   const bash = (script) => spawnSync("bash", ["-lic", script], { encoding: "utf8", env: { PATH: "/usr/bin:/bin", HOME: home } });
   const mkdirs = spawnSync("mkdir", ["-p", join(folder, "tasks")]);
@@ -89,6 +89,7 @@ test("FLW-D19 (review): dotfiles that set -e and define ln or cat change nothing
   assert.equal(first.status, 0, first.stderr);
   assert.match(first.stdout, /\{"id":"login"\}/);
   assert.doesNotMatch(first.stdout, /hijacked/);
+  assert.equal(statSync(join(folder, "corrections", "20261215T100203Z-login.md")).mode & 0o777, 0o600, "umask 077 kept");
   assert.equal(write().status, NAME_TAKEN);
   assert.deepEqual(readdirSync(join(folder, "corrections")), ["20261215T100203Z-login.md"]);
 });

@@ -103,13 +103,14 @@ const unlisted = (tasks, listed) => {
 export const correctionLines = (tasks, listed) => unlisted(tasks, listed).map(correctionLine);
 
 /**
- * FLW-D20, review FLW-F2: the keys prepared.json keeps: those listed before whose record is still read, and those this
- * report shows (the first LIST_MAX of its section, as capped cuts it): one cut off is listed by the next report. Bounded
- * by what the task files hold, never growing past it.
+ * FLW-D20, review FLW-F2: the keys prepared.json keeps: those listed before whose record is still there (or whose task
+ * file wasn't read this time: its corrections are never listed twice), and those this report shows (the first LIST_MAX
+ * of its section, as capped cuts it): one cut off is listed by the next report. Bounded by what the task files hold.
  */
 export const listedCorrectionKeys = (tasks, listed) => {
   const current = new Set(correctionKeys(tasks));
-  const kept = (listed ?? []).filter((key) => current.has(key));
+  const read = new Set(tasks.map((task) => task.id));
+  const kept = (listed ?? []).filter((key) => current.has(key) || !read.has(key.split(" ")[0]));
   const shown = unlisted(tasks, listed).slice(0, LIST_MAX).map(({ key }) => key);
   return [...kept, ...shown];
 };

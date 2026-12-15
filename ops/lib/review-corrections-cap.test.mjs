@@ -21,9 +21,9 @@ test("FLW-F2: a report shows LIST_MAX corrections, the rest counted; only those 
   assert.equal(listedCorrectionKeys(tasks, kept).length, LIST_MAX + 3);
 });
 
-test("FLW-F2: keys whose record is gone are dropped; a record not ended is never remembered", () => {
+test("FLW-F2: keys whose record is gone from a task read are dropped; a task file not read keeps its keys; a record not ended is never remembered", () => {
   const tasks = [task([...records(2), { file: "20261215T120000Z-a.md", startedAt: "x" }])];
-  assert.deepEqual(listedCorrectionKeys(tasks, ["a 20261215T100000Z-a.md", "z gone.md"]), ["a 20261215T100000Z-a.md", "a 20261215T100001Z-a.md"]);
+  assert.deepEqual(listedCorrectionKeys(tasks, ["a 20261215T100000Z-a.md", "a 20261215T090000Z-a.md", "z 20261215T100000Z-z.md"]), ["a 20261215T100000Z-a.md", "z 20261215T100000Z-z.md", "a 20261215T100001Z-a.md"]);
 });
 
 test("review: a record's new task is kept only when it is a roadmap id", () => {

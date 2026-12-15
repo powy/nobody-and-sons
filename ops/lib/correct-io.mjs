@@ -39,13 +39,22 @@ const readPath = (path) => {
  */
 const readFromEditor = (environment) => {
   const editor = environment.VISUAL || environment.EDITOR || "vi";
-  const folder = mkdtempSync(join(tmpdir(), "nbs-correct-"));
+  let folder;
+  try {
+    folder = mkdtempSync(join(tmpdir(), "nbs-correct-"));
+  } catch (error) {
+    return { error: `no temporary file for the editor: ${error.message}` };
+  }
   const file = join(folder, "remark.md");
   const failed = (error) => {
     rmSync(folder, { recursive: true, force: true });
     return { error };
   };
-  writeFileSync(file, "", { mode: 0o600 });
+  try {
+    writeFileSync(file, "", { mode: 0o600 });
+  } catch (error) {
+    return failed(`no temporary file for the editor: ${error.message}`);
+  }
   const run = spawnSync("sh", ["-c", `${editor} "$1"`, "sh", file], { stdio: "inherit" });
   if (run.error) return failed(`the editor (${editor}) could not run: ${run.error.message}`);
   if (run.status !== 0) return failed(`the editor (${editor}) exited with a failure (${run.status ?? run.signal})`);
@@ -102,17 +111,20 @@ export const runCorrect = (config, project, taskId, file, { dryRun, clock, stdin
   if (access.error) return refuse(`cannot reach ${name}: ${access.error}`);
   const read = readRemark(file, { stdinIsTerminal, environment });
   const problem = read.error ?? correctionTextProblem(read.bytes);
-  // An editor's temporary folder: removed once written, or when what it holds can't be written anyway.
+  // An editor's temporary folder: removed once written, or when it holds nothing worth keeping (empty).
   const dropTyped = () => read.file && rmSync(join(read.file, ".."), { recursive: true, force: true });
-  if (problem) {
-    dropTyped();
-    return refuse(problem);
-  }
-  // A failure after the remark was typed: the text kept, and where (review FLW-F, the editor's text never lost).
+  // A failure after the remark was typed: the text kept, and where (review FLW-F12, the editor's text never lost).
   const fail = (why) => {
-    complain(`nbs correct: ${why}${read.file ? `; your text is kept in ${read.file} (run again with --file ${read.file})` : ""}`);
+    complain(`nbs correct: ${why}${read.file ? `; your text is kept in ${read.file} (fix it and run again with --file ${read.file})` : ""}`);
     return 1;
   };
+  if (problem) {
+    if (!read.file || read.bytes.toString("utf8").trim() === "") {
+      dropTyped();
+      return refuse(problem);
+    }
+    return fail(`${problem}: nothing written`);
+  }
   // The name from the time the remark is ready (an editor may have been open for long).
   const written = correctionFileName(clock(), taskId);
   const result = runInVm(access, writeCorrectionScript(project.name, { id: taskId, name: written, bytes: read.bytes }));

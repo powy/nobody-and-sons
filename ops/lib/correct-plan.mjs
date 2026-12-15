@@ -52,9 +52,10 @@ export const writeCorrectionScript = (project, { id, name, bytes }, folder = dir
   return [
     // Run in the VM's login shell (bash -lic): whatever the dotfiles set (set -e, aliases, functions) is undone, as
     // project-remove-plan's script does.
-    "set +e",
+    // +C: a dotfile's noclobber would refuse the write into the temporary file mktemp made.
+    "set +e +C",
     "unalias -a 2>/dev/null",
-    "unset -f cat ln mkdir mktemp printf base64 rm exit 2>/dev/null",
+    "unset -f cat ln mkdir mktemp printf base64 rm exit umask true test [ 2>/dev/null",
     `[ -f ${task} ] || exit ${NO_TASK}`,
     `umask 077`,
     `mkdir -p ${corrections} || exit 1`,
