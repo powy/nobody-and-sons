@@ -1,21 +1,66 @@
 // FLW-S2: done branches follow their base (spec docs/specs/FLW-follow-main-and-corrections.md, FLW-R3, R4, R6). Pure:
 // the loop runs git, the check command and the push.
 
-const notYet = () => {
-  throw new Error("FLW-S2: not implemented yet");
+/** The task whose branch is the given one, if any. */
+const taskOfBranch = (tasks, branch) => Object.values(tasks).find((task) => task.branch === branch);
+
+/**
+ * FLW-R3, R4: the branch a task follows: the branch it is stacked on (its recorded base) while that branch's task is
+ * unmerged and was pushed (so the mailbox has it), else "main".
+ */
+export const followBase = (task, tasks, merged) => {
+  if (!task.base || task.base === "main") return "main";
+  const base = taskOfBranch(tasks, task.base);
+  return base === undefined || merged.has(base.id) || !base.tip ? "main" : task.base;
 };
 
-/** FLW-R3, R4: the branch a task follows: its base's while that task is unmerged and pushed, else "main". */
-export const followBase = (task, tasks, merged) => notYet(task, tasks, merged);
+/** When a task was first started: the order between unrelated branches. */
+const firstStart = (task) => task.attempts?.[0]?.startedAt ?? "";
 
-/** FLW-R4: the ids of the done, unmerged tasks, bases before the branches built on them, else by first start. */
-export const followOrder = (tasks, merged) => notYet(tasks, merged);
+/**
+ * FLW-R4: the ids of the done, unmerged tasks, each after the task whose branch it is stacked on (bases first), else in
+ * the order they were first started.
+ */
+export const followOrder = (tasks, merged) => {
+  const open = Object.values(tasks)
+    .filter((task) => task.state === "done" && !merged.has(task.id))
+    .sort((a, b) => firstStart(a).localeCompare(firstStart(b)));
+  const parentOf = (task) => open.find((other) => other.id !== task.id && other.branch === task.base);
+  // Each task's chain of bases, lowest first; a task already placed (or a cycle) stops the walk.
+  const chainOf = (task, seen) => {
+    if (seen.has(task.id)) return [];
+    const parent = parentOf(task);
+    const below = parent ? chainOf(parent, new Set([...seen, task.id])) : [];
+    return [...below, task.id];
+  };
+  return open.reduce((order, task) => [...order, ...chainOf(task, new Set(order)).filter((id) => !order.includes(id))], []);
+};
 
-/** FLW-R4, R6: "current" (the base's tip is in the branch), "refresh", or "held" (that same pair already failed). */
-export const followDecision = ({ task, contained, baseTip }) => notYet(task, contained, baseTip);
+/**
+ * FLW-R4, R6: "current" when the base's tip is in the branch; "held" when this same pair (the branch's tip, the base's
+ * tip) was already found unable to follow; else "refresh".
+ */
+export const followDecision = ({ task, contained, baseTip }) => {
+  if (contained) return "current";
+  const mark = task.notFollowing;
+  return mark && mark.tip === task.tip && mark.baseTip === baseTip ? "held" : "refresh";
+};
 
-/** FLW-R6: the task marked as not following its base: reason, the pair tried, one question. */
-export const notFollowing = (task, { base, reason, baseTip, now }) => notYet(task, base, reason, baseTip, now);
+/** FLW-R6: the task marked as not following its base: why, the pair tried, one question. Still done, its tip kept. */
+export const notFollowing = (task, { base, reason, baseTip, now }) => ({
+  ...task,
+  notFollowing: {
+    base,
+    tip: task.tip,
+    baseTip,
+    reason,
+    question: `${task.branch} can't follow ${base}: ${reason}. Should it be merged by hand, or its base changed?`,
+    at: now.toISOString(),
+  },
+});
 
 /** FLW-R4: the task once its branch follows: its new tip, its mark gone. */
-export const followed = (task, { tip, now }) => notYet(task, tip, now);
+export const followed = (task, { tip, now }) => {
+  const { notFollowing: _earlier, ...rest } = task;
+  return { ...rest, tip, followedAt: now.toISOString() };
+};

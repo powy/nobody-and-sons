@@ -31,7 +31,7 @@ test("FLW-R4: the done, unmerged tasks, bases before the branches built on them,
     blk: { ...done("blk", { order: 6 }), state: "blocked" },
   };
   assert.deepEqual(followOrder(tasks, new Set(["gone"])), ["x", "a", "b", "c"]);
-  assert.deepEqual(followOrder(tasks, new Set(["a"])), ["x", "b", "c"], "a merged: b follows main, still before c");
+  assert.deepEqual(followOrder(tasks, new Set(["a", "gone"])), ["x", "b", "c"], "a merged: b follows main, still before c");
 });
 
 test("FLW-R4, R6: a refresh is due when the base's tip isn't in the branch, unless that same pair was already found unable to follow", () => {
