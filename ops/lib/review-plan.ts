@@ -66,10 +66,23 @@ const NOT_FOLLOWING_FIELDS = ["base", "reason", "question"] as const;
 const correctionsOf = (value: unknown): { corrections?: CorrectionRecord[] } => {
   const records = (Array.isArray(value) ? value : [])
     .filter((record): record is Record<string, unknown> => isObject(record) && typeof record.file === "string")
-    .map((record) => stringFields(record, CORRECTION_FIELDS) as Omit<CorrectionRecord, "propagated">)
-    // Review: `task` says the record ran on a merged task's new task (a "(merged)" line): a roadmap id only.
-    .map(({ task, ...record }) => (task !== undefined && TASK_ID.test(task) ? { ...record, task } : record));
+    .map((raw) => {
+      const { task, ...record } = stringFields(raw, CORRECTION_FIELDS) as Omit<CorrectionRecord, "propagated">;
+      // Review: `task` says the record ran on a merged task's new task (a "(merged)" line): a roadmap id only.
+      return { ...record, ...(task !== undefined && TASK_ID.test(task) ? { task } : {}), ...propagatedOf(raw.propagated) };
+    });
   return records.length > 0 ? { corrections: records } : {};
+};
+
+const PROPAGATION_FIELDS = ["task", "result", "summary", "question", "tip"] as const;
+
+/** FLW-R12 (S6): the branches a correction was propagated to: entries naming a roadmap id, text fields only; none: left out. */
+const propagatedOf = (value: unknown): { propagated?: Propagation[] } => {
+  const entries = (Array.isArray(value) ? value : [])
+    .filter(isObject)
+    .map((entry) => stringFields(entry, PROPAGATION_FIELDS))
+    .filter((entry): entry is Propagation => typeof entry.task === "string" && TASK_ID.test(entry.task));
+  return entries.length > 0 ? { propagated: entries } : {};
 };
 
 /** FLW-R6: the mark of a branch that can't follow its base, when it is one. */

@@ -49,10 +49,16 @@ export const preparedText = (keys, suggestions = [], corrections = []) =>
 // FLW-R12: a record the report shows: ended (it has a result), or sent to a merged task's new task.
 const reported = (record) => typeof record.result === "string" || typeof record.task === "string";
 
-// Every record shown, with its task, oldest first (the file's name starts with its stamp, FLW-D19).
+// Every record shown, with its task, oldest first (the file's name starts with its stamp, FLW-D19); FLW-R12 (S6): each
+// branch it was propagated to right after it, keyed `<task> <file> <propagated task>`.
 const reportedRecords = (tasks) =>
   tasks
-    .flatMap((task) => (task.corrections ?? []).filter(reported).map((record) => ({ task, record, key: `${task.id} ${record.file}` })))
+    .flatMap((task) =>
+      (task.corrections ?? []).flatMap((record) => [
+        ...(reported(record) ? [{ task, record, key: `${task.id} ${record.file}` }] : []),
+        ...(record.propagated ?? []).map((propagation) => ({ task, record, propagation, key: `${task.id} ${record.file} ${propagation.task}` })),
+      ]),
+    )
     .sort((a, b) => (a.record.file < b.record.file ? -1 : a.record.file > b.record.file ? 1 : a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
 
 /** FLW-R12, FLW-D20: each correction record's key, `<task> <file>`, of the tasks as parseTaskState gives them. */
@@ -82,7 +88,15 @@ const vmText = (text) => {
   return characters.length > VM_TEXT_MAX ? `${shown} … (cut)` : shown;
 };
 
-const correctionLine = ({ task, record }) => {
+// FLW-R12 (S6): `- <propagated task>: impact of <task>'s <file>: <result>: <summary>` with ` (tip <sha12>)` or `; <question>`.
+const propagationLine = ({ task, record, propagation: { task: on, result, summary, question, tip } }) => {
+  const said = typeof summary === "string" && summary.trim() !== "" ? `: ${vmText(summary)}` : "";
+  const end = isOid(tip) ? ` (tip ${short(tip)})` : question ? `; ${vmText(question)}` : "";
+  return `- ${on}: impact of ${task.id}'s ${untrusted(record.file)}: ${untrusted(result ?? "ended")}${said}${end}`;
+};
+
+const correctionLine = ({ task, record, propagation }) => {
+  if (propagation) return propagationLine({ task, record, propagation });
   // The id is a roadmap id (parseTaskState); every other text is the VM's.
   if (typeof record.task === "string") return `- ${task.id} (merged): ${untrusted(record.file)} runs on ${untrusted(record.task)}`;
   const summary = typeof record.summary === "string" && record.summary.trim() !== "" ? `: ${vmText(record.summary)}` : "";
