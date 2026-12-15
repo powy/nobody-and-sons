@@ -112,7 +112,17 @@ S1 is the host's part and the precondition of everything: without it the VM neve
 | One sync at a time | `exchange/<project>/to-vm/sync.lock` (the user's drop, next to `main.bundle`) (the pool lock's form), taken by every sync of the project, the timer's and `nbs pr`'s; never waited on: the second says "another sync … is running" and changes nothing (the timer then counts the project as done) |
 | SSH | the user's `GIT_SSH_COMMAND`, `GIT_SSH` or `core.sshCommand` is kept; otherwise `ssh -o BatchMode=yes` |
 
-To be written as tables with each slice, not here: the correction file's name and form (S4), the task state's new fields (S2, S4), the settings `upkeepModel` and `upkeepEffort` (S3), `nbs correct`'s arguments (S5). Changed with them: DIR-R10 and DIR-R11 (a blocked task resumes), REV-D12 and REV-Q6, PRM-R8, PRM-D8.
+### Done branches follow (S2)
+
+| Item | Contract |
+|---|---|
+| A task's start (FLW-R3) | after the switch, `git merge --ff --no-edit -m "Merge branch '<base>' into <branch>" origin/<base>`, `<base>` the attempt's base (`main`, or the unmerged branch it stacks on); said `<id>: <base> merged into <branch>`; a conflict is aborted and the prompt says to merge `origin/<base>` first (DIR-D20 otherwise unchanged) |
+| When a refresh runs (FLW-R4, Q4) | in a step with no session running and no stop requested, before the next item is chosen; in the checkout, which is put back on the branch it was on, clean |
+| What it does | for each done, unmerged task in order (bases first, else by first start): the base its branch follows (its stack base while that task is unmerged and pushed, else `main`); when `origin/<base>` is not in `origin/<branch>`: merge it (the message above), the check command on the result (FLW-Q3), push, the records of REV-R2, R3 (the check's output appended to the last attempt's `.check.log`); said `<id>: <base> merged into <branch>, checked and pushed`; `--dry-run`: `(dry run) <id>: would merge <base> into <branch>` |
+| Task state, new fields | `followedAt` (ISO time of the last refresh pushed, or of a mark cleared); `notFollowing`: `{"base", "tip", "baseTip", "reason", "question", "at"}` while the branch can't follow (FLW-R6): the base, the branch's and the base's tips tried, why (the conflicting files, or the check's failure), one question; removed once the branch follows. `base` becomes `main` when the stack base was merged. The task stays `done`: its `tip` is the last one pushed |
+| A branch that can't follow | the merge aborted, the local branch reset to its tip, said `<id>: <branch> can't follow <base>: <reason>`; not tried again until the branch or the base moves; the branches built on it get nothing new from it |
+
+To be written as tables with each slice, not here: the correction file's name and form (S4), the task state's fields of S4, the settings `upkeepModel` and `upkeepEffort` (S3), `nbs correct`'s arguments (S5). Changed with them: DIR-R10 and DIR-R11 (a blocked task resumes), REV-D12 and REV-Q6, PRM-R8, PRM-D8.
 
 ## Test plan
 
