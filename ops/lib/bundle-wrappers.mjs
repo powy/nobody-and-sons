@@ -36,11 +36,14 @@ export const wrapperContent = (path, hostName) => {
   ].join("\n");
 };
 
-/** The sudoers rule: the user runs the two wrappers as factory, their password asked; nothing else. */
+/**
+ * The sudoers rule: the user runs the two wrappers as factory, without a password (FLW-R2, ADR-0025: a timer brings
+ * main in unattended); nothing else. The wrappers' own checks are the only limit on their arguments.
+ */
 export const sudoersContent = (user) =>
   [
-    "# nbs (ADR-0015, PRM-S0): the user runs the bundle wrappers as factory, with their password. Managed by install-host.",
-    `${user} ALL=(${FACTORY}) ${Object.keys(WRAPPERS).join(", ")}`,
+    "# nbs (ADR-0015, ADR-0025): the user runs the bundle wrappers as factory, no password asked. Managed by install-host.",
+    `${user} ALL=(${FACTORY}) NOPASSWD: ${Object.keys(WRAPPERS).join(", ")}`,
     "",
   ].join("\n");
 

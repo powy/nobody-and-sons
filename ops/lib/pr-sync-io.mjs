@@ -8,8 +8,21 @@ import { userEnv } from "./pr-io.mjs";
 import { isProjectRemote, printable } from "./pr-plan.mjs";
 import { MAIN_FETCH, mainBundleWords, remoteMainSha, syncDryRunLines, takeWords, trackingRefusal } from "./pr-sync-plan.mjs";
 import { shellLine } from "./nbs-steps.mjs";
+import { readPlainFile } from "./host.mjs";
+import { mailboxMainSha, unattendedGitEnv } from "./sync-main-plan.mjs";
 
-const git = (cwd, args) => spawnSync("git", args, { cwd, encoding: "utf8", env: userEnv(), stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024 });
+// FLW-R1: a ref file is one line; packed-refs as the PRM-D18 check reads it.
+const REF_MAX = 1024;
+const PACKED_REFS_MAX = 16 * 1024 * 1024;
+
+/** FLW-R1: the mailbox's main, read from its files as the user (group factory); null when missing or unreadable. */
+const mailboxMain = (paths) => {
+  const loose = readPlainFile(`${paths.mailbox}/refs/heads/main`, REF_MAX);
+  const packed = loose === null ? readPlainFile(`${paths.mailbox}/packed-refs`, PACKED_REFS_MAX) : null;
+  return loose === undefined || packed === undefined ? null : mailboxMainSha(loose, packed);
+};
+
+const git = (cwd, args, env = userEnv()) => spawnSync("git", args, { cwd, encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024 });
 const failed = (result) => (result.error ? result.error.message : String(result.stderr || result.stdout || "").trim().split("\n").slice(-3).join(" / "));
 const stop = (error) => ({ ok: false, error: printable(error) });
 const sha = (cwd, args) => {
@@ -80,10 +93,12 @@ const writeMainBundle = (paths, checkout, tracking, known, factoryGid) => {
 };
 
 /**
- * PRM-R3: nbs pr --sync. Options: dryRun; take() has factory take main.bundle ({ok, error}); factoryGid (the bundle's
- * group, so factory can read it; none in tests run as one user); say (one line). Returns {ok, error?}.
+ * PRM-R3: nbs pr --sync, and FLW-R1's timer. Options: dryRun; take() has factory take main.bundle ({ok, error});
+ * factoryGid (the bundle's group, so factory can read it; none in tests run as one user); say (one line); unattended
+ * (FLW-R1: git never prompts). Returns {ok, error?, moved, sha}: moved false when the mailbox already had GitHub's main
+ * (nothing bundled, factory not asked).
  */
-export const runSync = (config, project, { dryRun, take, factoryGid, say }) => {
+export const runSync = (config, project, { dryRun, take, factoryGid, say, unattended = false }) => {
   const paths = workspacePaths(config, project);
   const checkout = checkoutPath(config, project);
   const refusal = syncChecks(config, project, checkout);
@@ -92,14 +107,20 @@ export const runSync = (config, project, { dryRun, take, factoryGid, say }) => {
     for (const line of syncDryRunLines(config, project)) say(line);
     return { ok: true };
   }
+  const remoteEnv = unattended ? unattendedGitEnv(userEnv()) : userEnv();
   say(`+ ${shellLine(["git", ...MAIN_FETCH])}`);
-  const fetched = git(checkout, ["-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true", ...MAIN_FETCH]);
+  const fetched = git(checkout, ["-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true", ...MAIN_FETCH], remoteEnv);
   if (fetched.status !== 0) return stop(`GitHub's main can't be fetched: ${failed(fetched)}`);
   const tracking = sha(checkout, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"]);
-  const remote = git(checkout, ["ls-remote", "origin", "refs/heads/main"]);
+  const remote = git(checkout, ["ls-remote", "origin", "refs/heads/main"], remoteEnv);
   if (remote.status !== 0) return stop(`git ls-remote origin failed: ${failed(remote)}`);
   const mismatch = trackingRefusal(tracking, remoteMainSha(remote.stdout));
   if (mismatch) return stop(mismatch);
+  // FLW-R1: main hasn't moved: nothing to bundle, factory not asked.
+  if (mailboxMain(paths) === tracking) {
+    say(`the mailbox's main is already GitHub's main, ${tracking}`);
+    return { ok: true, moved: false, sha: tracking };
+  }
   const known = knownMailboxMain(paths, checkout, tracking);
   const written = writeMainBundle(paths, checkout, tracking, known, factoryGid);
   if (written) return stop(written);
@@ -115,5 +136,5 @@ export const runSync = (config, project, { dryRun, take, factoryGid, say }) => {
   }
   if (!taken.ok) return stop(`factory's take of main: ${taken.error}`);
   say(`the mailbox's main is now GitHub's main, ${tracking}`);
-  return { ok: true };
+  return { ok: true, moved: true, sha: tracking };
 };
