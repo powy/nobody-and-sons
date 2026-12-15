@@ -32,6 +32,22 @@ const event = (status = "allowed", utilization = 0.1) =>
 const STUB = `#!/bin/sh
 { printf '%s\n' "$@"; echo "--- end of call ---"; } >> "$HOME/claude.calls"
 case "$*" in *"Reply with: ok"*) cat "$HOME/event.json"; exit 0;; esac
+# FLW-S6: an impact session (in the checkout, at the branch's tip), its own modes in impact.mode, one per session, the
+# last repeating; none: it answers that nothing needs changing.
+if [ -n "$DIRECTOR_IMPACT" ]; then
+  i=$(cat "$HOME/impact.count" 2>/dev/null || echo 0); i=$((i + 1)); echo $i > "$HOME/impact.count"
+  im=$(sed -n "\${i}p" "$HOME/impact.mode" 2>/dev/null); [ -n "$im" ] || im=$(tail -n 1 "$HOME/impact.mode" 2>/dev/null)
+  echo "impact $DIRECTOR_IMPACT $DIRECTOR_BRANCH $(git rev-parse HEAD) $PWD" >> "$HOME/impacts.seen"
+  cat "$HOME/event.json"
+  case "$im" in
+    change) echo "same change" > "impact-$DIRECTOR_IMPACT.txt"; git add -A; git commit -qm "fix: $DIRECTOR_IMPACT as the correction below"
+            printf '{"outcome":"done","summary":"renamed here too"}' > "$DIRECTOR_OUTCOME";;
+    blocked) printf '{"outcome":"blocked","summary":"two ways","question":"Rename it here too?"}' > "$DIRECTOR_OUTCOME";;
+    sleep) trap 'echo impact-interrupted >> "$HOME/interrupted"; exit 130' INT; while :; do sleep 1; done;;
+    *) printf '{"outcome":"done","summary":"nothing here needs it"}' > "$DIRECTOR_OUTCOME";;
+  esac
+  exit 0
+fi
 # FLW-S3: an upkeep session (in the checkout, at a refresh's merge), its own modes in upkeep.mode, one per session, the
 # last repeating; none: it ends without an answer.
 if [ -n "$DIRECTOR_UPKEEP" ]; then
@@ -1950,5 +1966,140 @@ test("FLW-S4: --dry-run says the correction it would start, and the refusals, an
   assert.match(result.stdout, /\(dry run\) would start the correction 20261215T100000Z-a\.md on feat\/a/);
   assert.deepEqual(correctionsIn(home).sort(), [file, "notes.md"]);
   assert.equal(taskState(home, "a").attempts.length, 1);
+  assert.equal(git(folder(home), "rev-parse", "HEAD"), head);
+});
+
+// ---- FLW-S6: the impact sessions ----
+
+const impactSeen = (home) => (existsSync(join(home, "impacts.seen")) ? readFileSync(join(home, "impacts.seen"), "utf8").split("\n").filter(Boolean) : []);
+const impactCalls = (home) => readFileSync(join(home, "claude.calls"), "utf8").split("--- end of call ---\n").filter((call) => call.includes("impact session"));
+/** Steps until the task's impact session has ended (the stub's end at once), at most 20; the last step's result. */
+const settleImpact = (home, id) => {
+  for (let index = 0; index < 20; index += 1) {
+    spawnSync("sleep", ["0.2"]);
+    const result = step(home);
+    if (taskState(home, id).impact?.state !== "running") return result;
+  }
+  assert.fail(`${id}'s impact session still running`);
+};
+/**
+ * A stack a ← b ← c, all done, then a correction of a ended done and pushed; returns the home, the file and a's tips
+ * before and after. The impacts are due on b and c; nothing has started them yet.
+ */
+const correctedStack = (name, { impactModes = ["unchanged"], settings = {} } = {}) => {
+  const home = makeHome(name, { roadmap: "- a: First\n- b: Second\n  - after: a\n- c: Third\n  - after: b\n", modes: ["done", "done", "done", "correct"], settings: { checkCommand: RECORD_CHECK, upkeepModel: "haiku", upkeepEffort: "low", ...settings } });
+  writeFileSync(join(home, "impact.mode"), `${impactModes.join("\n")}\n`);
+  for (const id of ["a", "b", "c"]) {
+    step(home);
+    assert.equal(settle(home, id).state, "done");
+  }
+  const from = taskState(home, "a").tip;
+  const file = writeCorrection(home, "20261216T090000Z", "a");
+  step(home);
+  const a = settle(home, "a");
+  assert.equal(a.corrections[0].result, "done");
+  return { home, file, from, to: a.tip };
+};
+
+test("FLW-R11: after a correction, each branch above is refreshed, then read by an impact session, bases first, on the upkeep model; the results recorded on the correction", () => {
+  const { home, file, from, to } = correctedStack("impact-order");
+  for (const id of ["b", "c"]) assert.deepEqual(taskState(home, id).impact.corrections, [{ task: "a", file, from, to }], id);
+  const first = step(home);
+  assert.match(first.stdout, /b: an impact session checks feat\/b against the correction 20261216T090000Z-a\.md/);
+  assert.ok(isAncestor(home, to, "feat/b") && isAncestor(home, "feat/b", "feat/c"), "refreshed first, both");
+  assert.equal(impactSeen(home)[0], `impact b feat/b ${mailboxTip(home, "feat/b")} ${shop(home)}`, "in the checkout, at the branch's tip");
+  const call = impactCalls(home)[0];
+  assert.ok(call.includes("\n--model\nhaiku\n--effort\nlow\n"), "the upkeep role");
+  assert.ok(call.includes(join(folder(home), "corrections", "done", file)), "the remark's path");
+  assert.equal(call.includes("Rename the button"), false, "never its text");
+  assert.ok(call.includes(`git diff ${from} ${to}`));
+  assert.equal(taskState(home, "c").impact.state, "due", "c waits for b's");
+  settleImpact(home, "b");
+  const b = taskState(home, "b");
+  assert.equal(b.impact, undefined);
+  assert.deepEqual([b.impacts.at(-1).result, b.impacts.at(-1).summary], ["unchanged", "nothing here needs it"]);
+  step(home);
+  assert.equal(impactSeen(home)[1].split(" ")[1], "c", "then c's");
+  settleImpact(home, "c");
+  const propagated = taskState(home, "a").corrections[0].propagated;
+  assert.deepEqual(propagated.map((entry) => [entry.task, entry.result]), [["b", "unchanged"], ["c", "unchanged"]]);
+  assert.equal(git(shop(home), "status", "--porcelain"), "");
+  assert.equal(git(folder(home), "status", "--porcelain"), "", "all of it committed");
+});
+
+test("FLW-R11: an impact session that changes its branch: checked, pushed, its tip and work tip; the branch above follows it before its own turn", () => {
+  const { home } = correctedStack("impact-change", { impactModes: ["change", "unchanged"] });
+  step(home);
+  const result = settleImpact(home, "b");
+  assert.match(result.stdout, /b: the impact session changed feat\/b: checked and pushed/);
+  const b = taskState(home, "b");
+  const tip = mailboxTip(home, "feat/b");
+  assert.deepEqual([b.tip, b.workTip, b.impacts.at(-1).result, b.impacts.at(-1).pushed], [tip, tip, "changed", tip]);
+  assert.equal(checksRan(home).at(-1), tip, "checked before its push");
+  assert.ok(git(shop(home), "show", `${tip}:impact-b.txt`));
+  step(home);
+  const seen = impactSeen(home)[1].split(" ");
+  assert.equal(seen[1], "c");
+  assert.ok(isAncestor(home, tip, seen[3]), "c refreshed onto b's change before its impact session");
+  settleImpact(home, "c");
+  assert.deepEqual(taskState(home, "a").corrections[0].propagated.map((entry) => [entry.task, entry.result, entry.tip]), [["b", "changed", tip], ["c", "unchanged", undefined]]);
+});
+
+test("FLW-R11, FLW-D21: an impact session that asks: nothing pushed, its question recorded; the branch not marked, the one above still gets its turn", () => {
+  const { home } = correctedStack("impact-blocked", { impactModes: ["blocked", "unchanged"] });
+  step(home);
+  settleImpact(home, "b");
+  const b = taskState(home, "b");
+  assert.deepEqual([b.impacts.at(-1).result, b.impacts.at(-1).question], ["blocked", "Rename it here too?"]);
+  assert.equal(b.notFollowing, undefined);
+  assert.equal(mailboxTip(home, "feat/b"), b.tip, "nothing pushed");
+  step(home);
+  settleImpact(home, "c");
+  assert.deepEqual(taskState(home, "a").corrections[0].propagated.map((entry) => [entry.task, entry.result, entry.question]), [["b", "blocked", "Rename it here too?"], ["c", "unchanged", undefined]]);
+});
+
+test("FLW-R11: the quota gate is asked before an impact session: closed, it stays due, said; open, it starts", () => {
+  const { home } = correctedStack("impact-gate");
+  const sessions = join(home, ".agent-workflow", "logs", "shop", "director", "sessions");
+  const last = readdirSync(sessions).filter((name) => name.endsWith(".jsonl")).sort().at(-1);
+  appendFileSync(join(sessions, last), `${event("allowed", 0.95)}\n`);
+  const closed = step(home);
+  assert.match(closed.stdout, /b: its impact session waits for the quota gate/);
+  assert.equal(impactSeen(home).length, 0);
+  assert.equal(taskState(home, "b").impact.state, "due");
+  appendFileSync(join(sessions, last), `${event()}\n`);
+  step(home);
+  assert.equal(impactSeen(home).length, 1);
+});
+
+test("FLW-R11: while an impact session runs no task starts; a stop interrupts it and leaves it due", () => {
+  const { home } = correctedStack("impact-holds", { impactModes: ["sleep"] });
+  writeFileSync(join(folder(home), "roadmap.md"), "- a: First\n- b: Second\n  - after: a\n- c: Third\n  - after: b\n- d: Fourth\n");
+  step(home);
+  waitFor(() => impactSeen(home).length === 1, "the impact session");
+  const held = step(home);
+  assert.match(held.stdout, /b: its impact session is running/);
+  assert.equal(taskState(home, "d"), undefined, "no task starts beside it");
+  stopAll(home);
+  assert.match(readFileSync(join(home, "interrupted"), "utf8"), /impact-interrupted/);
+  const b = taskState(home, "b");
+  assert.equal(b.impact.state, "due", "tried again later");
+  assert.equal(git(shop(home), "status", "--porcelain"), "");
+});
+
+test("FLW-R11: --dry-run says the impact session it would start, and starts nothing", () => {
+  const { home } = correctedStack("impact-dry");
+  // The refreshes first, for real, with the gate closed, so the dry run finds b ready and its impact still due.
+  const sessions = join(home, ".agent-workflow", "logs", "shop", "director", "sessions");
+  const last = readdirSync(sessions).filter((name) => name.endsWith(".jsonl")).sort().at(-1);
+  appendFileSync(join(sessions, last), `${event("allowed", 0.95)}\n`);
+  assert.match(step(home).stdout, /b: its impact session waits for the quota gate/);
+  appendFileSync(join(sessions, last), `${event()}\n`);
+  const head = git(folder(home), "rev-parse", "HEAD");
+  const result = run(home, "--dry-run", "--once", "shop");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /\(dry run\) b: would start an impact session for 20261216T090000Z-a\.md/);
+  assert.equal(impactSeen(home).length, 0);
+  assert.equal(taskState(home, "b").impact.state, "due");
   assert.equal(git(folder(home), "rev-parse", "HEAD"), head);
 });
