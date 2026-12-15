@@ -70,8 +70,10 @@ const keepReason = (git, tip, mainTip) => {
   const added = git(["rev-list", "--parents", `--max-count=${MAX_JUDGED + 1}`, tip, "--not", mainTip]);
   if (added.status !== 0) return failure(`its commits can't be read: ${failed(added)}`);
   const lines = added.stdout.split("\n").filter(Boolean);
-  // Past the cap nothing is judged (each merge costs a merge-tree); a commit git can't merge again holds the branch.
-  const judged = lines.length > MAX_JUDGED ? [] : lines.map((line) => line.split(" ")).map(([sha, ...parents]) => judgedCommit(git, sha, parents));
+  // Past the cap nothing is judged (each merge costs a merge-tree): the listing stops there, so no count is said.
+  if (lines.length > MAX_JUDGED) return { reason: `more than ${MAX_JUDGED} commits beyond main, more than are judged` };
+  // A commit git can't merge again (a VM's crafted one, say) only keeps its branch: never a failure every run.
+  const judged = lines.map((line) => line.split(" ")).map(([sha, ...parents]) => judgedCommit(git, sha, parents));
   const unmergeable = judged.find((entry) => entry.error !== undefined);
   if (unmergeable) return { reason: unmergeable.error };
   return kept(retireVerdict({ inMain: false, count: lines.length, commits: judged.map((entry) => entry.commit) }));

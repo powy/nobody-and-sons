@@ -60,7 +60,10 @@ export const followCandidates = ({ github, mailbox, merged }) =>
     .filter((branch) => mailbox.has(branch) && mailbox.get(branch) !== github.get(branch))
     .sort();
 
-/** Why one added commit isn't a refresh, or null when it is: a two-parent merge, clean, adding nothing of its own. */
+/**
+ * Why one added commit isn't a refresh, or null when it is: a two-parent merge, clean, adding nothing of its own.
+ * Security (ADR-0025's amendment): it also decides what factory's nbs-retire-merged deletes (FLW-S8).
+ */
 const notRefresh = ({ sha, parents, tree, mergedTree }) => {
   if (parents.length < 2) return `${short(sha)} is not a merge: new work`;
   if (parents.length > 2) return `${short(sha)} merges ${parents.length} parents`;

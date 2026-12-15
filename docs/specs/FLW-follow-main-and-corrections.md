@@ -103,7 +103,7 @@ Feature flag: none — each slice is usable alone, or changes nothing until its 
 | FLW-S5 | `nbs correct`; the review report lists corrections and branches that don't follow | FLW-R7, R12 (host side), R13 | usable alone | | | todo |
 | FLW-S6 | The impact session on each dependent branch after a correction | FLW-R11 | usable alone | | | todo |
 | FLW-S7 | Open PRs follow their branch, for refreshes only (FLW-D13) | FLW-R14 | usable alone; built next after S2 | [#248](https://github.com/powy/nobody-and-sons/pull/248) | [report](../reports/FLW/S7_2026-12-15-0909Z_open-prs-follow-refreshes.md) | merged |
-| FLW-S8 | A merged branch retired: in the VM by the loop itself, in the mailbox by the host through a new wrapper (FLW-D14) | FLW-R15 | usable alone | | | todo |
+| FLW-S8 | A merged branch retired: in the VM by the loop itself, in the mailbox by the host through a new wrapper (FLW-D14) | FLW-R15 | usable alone (`install-host` again for the wrapper) | (this PR) | [report](../reports/FLW/S8_2026-12-15-1100Z_retire-merged-branches.md) | in review |
 
 ### Slicing rationale
 
@@ -155,7 +155,7 @@ S1 is the host's part and the precondition of everything: without it the VM neve
 | Which mailbox branches | every `refs/heads/*` but `main` whose tip is an ancestor of the mailbox's `main`, or whose commits beyond it (`git rev-list --parents <tip> --not refs/heads/main`, at most 200) are all two-parent merges whose tree is `git merge-tree`'s clean merge of their parents (FLW-D15's content check; FLW-D17) |
 | How | `git update-ref -d refs/heads/<branch> <tip>`: a branch pushed meanwhile is kept. Branches on GitHub are never touched |
 | When | in each `nbs-sync-main` run, after the open PRs follow, for each project whose sync went through |
-| What it says | the wrapper prints one line per branch retired, `retired <branch> <sha12>`; the timer says `<project>: <branch> retired from the mailbox (merged, <sha12>)`. A failure is an error line and fails the run |
+| What it says | the wrapper prints one line per branch retired, `retired <branch> <sha12>`; the timer says `<project>: <branch> retired from the mailbox (merged, <sha12>)`. A failure (git can't read the mailbox) is an error line and fails the run; a branch kept, a crafted commit git can't merge again included, is not said. Until `install-host` has installed the wrapper, each run says `<project>: merged branches not retired: … (run install-host again)` and goes on |
 | Dry run | `node ops/sync-main.mjs --dry-run` lists the step; the VM's `--dry-run` says what it would retire and moves no ref nor file: to see a merge made since the last fetch, it fetches the mailbox's `main` as objects only (`git fetch --refmap= --no-write-fetch-head --no-auto-maintenance`), the one fetch a dry run makes |
 
 To be written as tables with each slice, not here: the correction file's name and form (S4), the task state's fields of S4, the settings `upkeepModel` and `upkeepEffort` (S3), `nbs correct`'s arguments (S5). Changed with them: DIR-R10 and DIR-R11 (a blocked task resumes), REV-D12 and REV-Q6, PRM-R8, PRM-D8.

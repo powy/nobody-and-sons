@@ -36,4 +36,4 @@ Unlike the two others, it gives a process running as the user something it can't
 - only a branch whose tip is in the mailbox's `main`, or whose commits beyond `main` (at most 200) are all two-parent merges whose tree is `git merge-tree`'s clean merge of their parents (FLW-D15's check): nothing deleted holds content `main` lacks, so no work is lost;
 - a compare-and-swap on the tip it judged (`git update-ref -d <ref> <tip>`): a branch pushed meanwhile stays.
 
-A caller can make it delete only what it would have deleted at its next run anyway. Its check is the one part of a wrapper whose change now loses data: it is reviewed as a security change, as above.
+A caller can make it delete only what it would have deleted at its next run anyway. Its check is the one part of a wrapper whose change now loses data: it is reviewed as a security change, as above. That check is shared with FLW-S7's push to GitHub: `judgedCommit` in `ops/lib/merge-check-io.mjs` and `refreshOnly` in `ops/lib/pr-follow-plan.mjs`, with `keepReason` in `ops/lib/retire-io.mjs`; a change to any of them changes what this wrapper deletes.
