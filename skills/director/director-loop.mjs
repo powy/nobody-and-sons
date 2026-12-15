@@ -533,7 +533,11 @@ const moveLocalBranch = (checkout, branch, tip) => {
   const local = git(checkout, "rev-parse", "-q", "--verify", `refs/heads/${branch}`);
   if (local.status !== 0 || local.out === tip) return;
   const checkedOut = git(checkout, "worktree", "list", "--porcelain").out.split("\n").includes(`branch refs/heads/${branch}`);
-  const why = checkedOut ? "checked out in a worktree" : !contains(checkout, local.out, tip) ? "commits the mailbox hasn't" : git(checkout, "update-ref", `refs/heads/${branch}`, tip, local.out).err || null;
+  const moved = () => {
+    const update = git(checkout, "update-ref", `refs/heads/${branch}`, tip, local.out);
+    return update.status === 0 ? null : update.err || `update-ref exit ${update.status}`;
+  };
+  const why = checkedOut ? "checked out in a worktree" : !contains(checkout, local.out, tip) ? "commits the mailbox hasn't" : moved();
   if (why !== null) console.log(`${branch}: the local branch is left at ${local.out.slice(0, 12)} (${why})`);
 };
 
@@ -573,6 +577,7 @@ const followStep = (paths, settings, dryRun) => {
   }
   // Fetched by mailboxTips (a dry run reads the last fetch, as nextStep does).
   const merged = mergedTasks(checkout, tasks, { fetch: false });
+  // Read once: each refresh writes only its own task, and a base's new tip comes from `tips` (updated at its push).
   const plan = followOrder(tasks, merged).map((id) => ({ task: tasks[id], base: followBase(tasks[id], tasks, merged) }));
   if (dryRun) {
     for (const { task, base } of plan) {

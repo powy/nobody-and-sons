@@ -1448,6 +1448,24 @@ test("FLW-S2 (review): a branch refreshed after it was sent and merged on GitHub
   run(home, "shop");
 });
 
+test("FLW-D12: a branch merged at the tip of its work, refreshed since, no longer counts as unreviewed: the fill goes on", () => {
+  const home = makeHome("follow-merged-unreviewed", { roadmap: "- a: First\n", settings: { keepGoing: true, unreviewedLimit: 1 }, fills: ["fill-nothing"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  const sent = mailboxTip(home, "feat/a");
+  moveMain(home, "news.txt", "main moved\n");
+  const held = step(home);
+  assert.notEqual(mailboxTip(home, "feat/a"), sent, "refreshed");
+  assert.match(held.stdout, /1 branch waits for review \(limit 1\)/, "at the limit: no fill");
+  assert.equal(fillCount(home), 0);
+  const merger = otherClone(home, "merger");
+  git(merger, "pull", "-q", "--no-rebase", "origin", "main");
+  git(merger, "merge", "-q", "--no-ff", "-m", "Merge feat/a", sent);
+  git(merger, "push", "-q", "origin", "main");
+  step(home);
+  assert.equal(fillCount(home), 1, "merged: not unreviewed, the fill runs");
+});
+
 test("FLW-R3: a new attempt on a stacked branch merges its base's later commits", () => {
   const home = makeHome("follow-start", { roadmap: "- a: First\n- b: Second\n  - after: a\n", modes: ["done", "silent", "sleep"] });
   step(home);
