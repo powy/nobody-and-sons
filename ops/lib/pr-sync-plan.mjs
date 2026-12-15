@@ -50,12 +50,15 @@ const SHA = /^[0-9a-f]{40}$/;
  * @param {string|null} loose refs/heads/main's text, or null when missing
  * @param {string|null} packed packed-refs' text, or null when missing
  */
-export const mailboxMainSha = (loose, packed) => {
+export const mailboxMainSha = (loose, packed) => mailboxBranchSha("main", loose, packed);
+
+/** FLW-R14 (review): a mailbox branch's commit from its loose ref file, else from packed-refs; null when neither has it. */
+export const mailboxBranchSha = (branch, loose, packed) => {
   if (loose !== null) {
     const value = loose.trim();
     return SHA.test(value) ? value : null;
   }
-  const line = (packed ?? "").split("\n").find((entry) => entry.split(" ")[1] === "refs/heads/main");
+  const line = (packed ?? "").split("\n").find((entry) => entry.split(" ")[1] === `refs/heads/${branch}`);
   const value = line?.split(" ")[0];
   return value && SHA.test(value) ? value : null;
 };

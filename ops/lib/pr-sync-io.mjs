@@ -128,8 +128,11 @@ export const runSync = (config, project, { dryRun, take, factoryGid, say, unatte
   }
 };
 
-/** git's environment for the fetch and ls-remote: the user's; unattended, never prompting, their core.sshCommand kept. */
-const remoteEnvFor = (checkout, unattended) => {
+/**
+ * git's environment for the fetch, ls-remote and (FLW-S7) push: the user's; unattended, never prompting, their
+ * core.sshCommand kept.
+ */
+export const remoteEnvFor = (checkout, unattended) => {
   if (!unattended) return userEnv();
   const configured = git(checkout, ["config", "--get", "core.sshCommand"]);
   const sshCommand = configured.status === 0 ? configured.stdout.trim() : "";

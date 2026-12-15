@@ -79,8 +79,8 @@ export const freshStaging = (paths, { bundle, factoryUid }) => {
   }
 };
 
-/** A git command in the staging repo, hooks off (PRM-S3 reads its ancestry facts there). */
-export const stagingGit = (staging, args) => inStaging(staging, args);
+/** A git command in the staging repo, hooks off (PRM-S3 reads its ancestry facts there; FLW-S7 pushes from it, `env`). */
+export const stagingGit = (staging, args, options) => inStaging(staging, args, options);
 
 /** The project's own PRs from gh pr list (PRM-R10): GH_REPO from the host file; null and an error when gh fails. */
 export const ghList = (config, project, gh, args, { repo } = {}) => {
