@@ -23,6 +23,7 @@ import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/task
 import { nextTurn, stackLine } from "./lib/turns.mjs";
 import { parseNameStatus, specStatus, specWaits } from "./lib/stack.mjs";
 import { followBase, followDecision, followed, followOrder, notFollowing, workTipOf } from "./lib/follow.mjs";
+import { branchFate, isRetired, retired } from "./lib/retire.mjs";
 
 const USAGE = "usage: director-loop [--dry-run] [--once] [project]";
 const GATE = join(dirname(fileURLToPath(import.meta.url)), "director-gate.mjs");
@@ -212,13 +213,14 @@ const quotaRefused = (sessionPath) => {
  * DIR-R4: the done tasks whose branch the mailbox's main contains (fetched first, unless `fetch` is false). FLW-S2: or
  * the tip of its own work: a branch refreshed after it was sent, merged at that earlier tip, is merged too.
  */
-const mergedTasks = (checkout, tasks, { fetch }) => {
+const mergedTasks = (checkout, tasks, { fetch, main = "origin/main" }) => {
   if (fetch) git(checkout, "fetch", "-q", "origin");
-  const inMain = (commit) => git(checkout, "merge-base", "--is-ancestor", commit, "origin/main").status === 0;
+  const inMain = (commit) => git(checkout, "merge-base", "--is-ancestor", commit, main).status === 0;
   return new Set(
     Object.values(tasks)
       .filter((task) => task.state === "done")
-      .filter((task) => inMain(`origin/${task.branch}`) || (workTipOf(task) !== undefined && inMain(workTipOf(task))))
+      // FLW-R15: a retired task is merged for good: no git check.
+      .filter((task) => isRetired(task) || inMain(`origin/${task.branch}`) || (workTipOf(task) !== undefined && inMain(workTipOf(task))))
       .map((task) => task.id),
   );
 };
@@ -575,18 +577,80 @@ const followStep = (paths, settings, dryRun) => {
     console.log("done branches not refreshed: can't read the mailbox");
     return false;
   }
-  // Fetched by mailboxTips (a dry run reads the last fetch, as nextStep does).
-  const merged = mergedTasks(checkout, tasks, { fetch: false });
+  // Fetched by mailboxTips. FLW-R15: a dry run fetches the mailbox's main as objects only (no ref moves) to see a merge
+  // since the last fetch; when that fails, it reads the last fetch, as nextStep does.
+  const main = dryRun ? dryRunMain(checkout, tips) : "origin/main";
+  const merged = mergedTasks(checkout, tasks, { fetch: false, main });
   // Read once: each refresh writes only its own task, and a base's new tip comes from `tips` (updated at its push).
   const plan = followOrder(tasks, merged).map((id) => ({ task: tasks[id], base: followBase(tasks[id], tasks, merged) }));
+  const toRetire = [...merged].map((id) => tasks[id]).filter((task) => !isRetired(task));
   if (dryRun) {
+    for (const task of toRetire) console.log(`(dry run) ${task.id}: would retire ${task.branch} (merged)`);
     for (const { task, base } of plan) {
       if (followDue(checkout, tips, task, base).decision === "refresh") console.log(`(dry run) ${task.id}: would merge ${base} into ${task.branch}`);
     }
     return false;
   }
+  // FLW-R15: before the refreshes, which put the checkout back on the branch it had.
+  retireMergedTasks(paths, toRetire);
   refreshDoneBranches(paths, settings, plan, tips);
   return true;
+};
+
+/** FLW-R15: the mailbox's main for a dry run: its objects fetched (no ref moved), else the last fetch's. */
+const dryRunMain = (checkout, tips) => {
+  const tip = tips.get("main");
+  if (tip === undefined) return "origin/main";
+  if (git(checkout, "cat-file", "-e", `${tip}^{commit}`).status === 0) return tip;
+  const fetched = git(checkout, "fetch", "-q", "--no-write-fetch-head", "--refmap=", "origin", "refs/heads/main");
+  return fetched.status === 0 && git(checkout, "cat-file", "-e", `${tip}^{commit}`).status === 0 ? tip : "origin/main";
+};
+
+/**
+ * FLW-R15, FLW-D17: each merged task retired once: its left worktree removed when clean, its local branch deleted when
+ * nothing on it would be lost (the checkout leaving it first when on it and clean), else kept and said; its file
+ * marked merged. The mailbox is never touched from the VM.
+ */
+const retireMergedTasks = (paths, tasks) => {
+  const checkout = paths.checkout;
+  if (tasks.length === 0) return;
+  for (const task of tasks) {
+    const worktree = join(paths.worktrees, task.id);
+    if (existsSync(worktree)) removeWorktree(checkout, worktree);
+    git(checkout, "worktree", "prune");
+    const local = git(checkout, "rev-parse", "-q", "--verify", `refs/heads/${task.branch}`);
+    const localTip = local.status === 0 ? local.out : null;
+    const safe = localTip !== null && (contains(checkout, localTip, "origin/main") || (Boolean(task.tip) && contains(checkout, localTip, task.tip)));
+    const fate = branchFate({
+      localTip,
+      safe,
+      checkedOutIn: checkedOutElsewhere(checkout, task.branch),
+      checkoutOnIt: git(checkout, "branch", "--show-current").out === task.branch,
+      checkoutClean: git(checkout, "status", "--porcelain").out === "",
+    });
+    const outcome = fate.keep !== undefined ? fate.keep : deleteBranch(checkout, task.branch, fate.action);
+    writeTask(paths.tasks, retired(task, new Date()));
+    console.log(outcome === null ? `${task.id}: merged; ${task.branch} retired` : `${task.id}: ${task.branch} kept: ${outcome}`);
+  }
+  commitFolder(paths.folder, `director: merged branches retired: ${tasks.map((task) => task.id).join(", ")}`.slice(0, 200));
+};
+
+/** The worktree, other than the checkout, that has the branch checked out; null when none. */
+const checkedOutElsewhere = (checkout, branch) => {
+  const entries = git(checkout, "worktree", "list", "--porcelain").out.split("\n\n");
+  const entry = entries.slice(1).find((block) => block.split("\n").includes(`branch refs/heads/${branch}`));
+  return entry === undefined ? null : entry.split("\n")[0].replace(/^worktree /, "");
+};
+
+/** The branch deleted (its work is safe: checked by the caller); null, or why it couldn't be. */
+const deleteBranch = (checkout, branch, action) => {
+  if (action === "none") return null;
+  if (action === "detach-delete") {
+    const detached = git(checkout, "switch", "-q", "--detach");
+    if (detached.status !== 0) return `the checkout can't leave it: ${detached.err}`;
+  }
+  const deleted = git(checkout, "branch", "-q", "-D", branch);
+  return deleted.status === 0 ? null : `it can't be deleted: ${deleted.err}`;
 };
 
 /**
