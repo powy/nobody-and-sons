@@ -96,12 +96,12 @@ Feature flag: none — each slice is usable alone, or changes nothing until its 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
 | FLW-S1 | The wrappers without a password; the timer that brings `main` into each mailbox | FLW-R1, R2 | usable alone | [#246](https://github.com/powy/nobody-and-sons/pull/246) | none | merged |
-| FLW-S2 | The base merged at a task's start; done branches refreshed between tasks when the merge is clean and the check passes; a branch that can't is marked and holds what is built on it | FLW-R3, R4, R6 | usable alone (no model) | [#247](https://github.com/powy/nobody-and-sons/pull/247) | [report](../reports/FLW/S2_2026-12-15-0826Z_done-branches-follow-main.md) | in review |
+| FLW-S2 | The base merged at a task's start; done branches refreshed between tasks when the merge is clean and the check passes; a branch that can't is marked and holds what is built on it | FLW-R3, R4, R6 | usable alone (no model) | [#247](https://github.com/powy/nobody-and-sons/pull/247) | [report](../reports/FLW/S2_2026-12-15-0826Z_done-branches-follow-main.md) | merged |
 | FLW-S3 | The upkeep session for a conflict or a failing check; its settings | FLW-R5 | usable alone | | | todo |
 | FLW-S4 | Corrections in the loop: the folder, the priority, the correction session and its rules, a blocked task resumed, the record; propagation by S2 and S3 | FLW-R8, R9, R10, R12 (VM side) | nothing happens without a file in `corrections/` | | | todo |
 | FLW-S5 | `nbs correct`; the review report lists corrections and branches that don't follow | FLW-R7, R12 (host side), R13 | usable alone | | | todo |
 | FLW-S6 | The impact session on each dependent branch after a correction | FLW-R11 | usable alone | | | todo |
-| FLW-S7 | Open PRs follow their branch, for refreshes only (FLW-D13) | FLW-R14 | usable alone; built next after S2 | | | todo |
+| FLW-S7 | Open PRs follow their branch, for refreshes only (FLW-D13) | FLW-R14 | usable alone; built next after S2 | (this PR) | [report](../reports/FLW/S7_2026-12-15-0909Z_open-prs-follow-refreshes.md) | in review |
 | FLW-S8 | A merged branch retired: in the VM by the loop itself, in the mailbox by the host through a new wrapper (FLW-D14) | FLW-R15 | usable alone | | | todo |
 
 ### Slicing rationale
