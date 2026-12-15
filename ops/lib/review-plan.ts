@@ -64,7 +64,9 @@ const NOT_FOLLOWING_FIELDS = ["base", "reason", "question"] as const;
 const correctionsOf = (value: unknown): { corrections?: CorrectionRecord[] } => {
   const records = (Array.isArray(value) ? value : [])
     .filter((record): record is Record<string, unknown> => isObject(record) && typeof record.file === "string")
-    .map((record) => stringFields(record, CORRECTION_FIELDS) as CorrectionRecord);
+    .map((record) => stringFields(record, CORRECTION_FIELDS) as CorrectionRecord)
+    // Review: `task` says the record ran on a merged task's new task (a "(merged)" line): a roadmap id only.
+    .map(({ task, ...record }) => (task !== undefined && TASK_ID.test(task) ? { ...record, task } : record));
   return records.length > 0 ? { corrections: records } : {};
 };
 

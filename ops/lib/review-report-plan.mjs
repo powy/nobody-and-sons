@@ -1,7 +1,7 @@
 // The review report (spec docs/specs/PRM-pr-and-meetings.md, PRM-S4: PRM-R5, R6, R7, PRM-D17): checks records read, the
 // branches' readiness, the director's open items, the report, the backup repo's URL. Pure.
 import { isOid, isProjectRemote, printable } from "./pr-plan.mjs";
-import { capped, untrusted } from "./review-plan.ts";
+import { capped, LIST_MAX, untrusted } from "./review-plan.ts";
 
 export const RECORD_MAX = 64 * 1024;
 
@@ -95,11 +95,23 @@ const correctionLine = ({ task, record }) => {
  * none), oldest first: `- <task>: <file> <result>: <summary> (tip <sha12>)`, or `- <task> (merged): <file> runs on
  * <new task>`.
  */
-export const correctionLines = (tasks, listed) => {
+const unlisted = (tasks, listed) => {
   const seen = new Set(listed ?? []);
-  return reportedRecords(tasks)
-    .filter(({ key }) => !seen.has(key))
-    .map(correctionLine);
+  return reportedRecords(tasks).filter(({ key }) => !seen.has(key));
+};
+
+export const correctionLines = (tasks, listed) => unlisted(tasks, listed).map(correctionLine);
+
+/**
+ * FLW-D20, review FLW-F2: the keys prepared.json keeps: those listed before whose record is still read, and those this
+ * report shows (the first LIST_MAX of its section, as capped cuts it): one cut off is listed by the next report. Bounded
+ * by what the task files hold, never growing past it.
+ */
+export const listedCorrectionKeys = (tasks, listed) => {
+  const current = new Set(correctionKeys(tasks));
+  const kept = (listed ?? []).filter((key) => current.has(key));
+  const shown = unlisted(tasks, listed).slice(0, LIST_MAX).map(({ key }) => key);
+  return [...kept, ...shown];
 };
 
 /** FLW-R6: the report's lines for the branches that can't follow their base: `- <task> (<branch>): can't follow <base>: <reason>; <question>`. */
@@ -227,9 +239,10 @@ export const reportText = ({ project, now, copyAt, entries, progress, pushes = n
     `## To settle (${settle.length})`,
     ...capped(settle, (entry) => `- ${entry.text} (answer in ${entry.answerIn})`, "tasks/, reviews/, suggestions.md and status.json in the hourly copy"),
     "",
-    // FLW-R12, D20: every correction no report listed, all of them (they are listed once); FLW-R6: the branches that
-    // can't follow their base, at every report until they do. Lines made by correctionLines and notFollowingLines.
-    ...(corrections.length ? [`## Corrections since the last report (${corrections.length})`, ...corrections, ""] : []),
+    // FLW-R12, D20: the corrections no report listed, cut as the other lists (those cut off: the next report, as
+    // listedCorrectionKeys remembers only those shown); FLW-R6: the branches that can't follow their base, at every
+    // report until they do. Lines made by correctionLines and notFollowingLines.
+    ...(corrections.length ? [`## Corrections since the last report (${corrections.length})`, ...capped(corrections, (line) => line, "the next report"), ""] : []),
     ...(notFollowing.length ? [`## Not following their base (${notFollowing.length})`, ...capped(notFollowing, (line) => line, "tasks/ in the hourly copy"), ""] : []),
     "## Pushes",
     ...(pushes ?? [

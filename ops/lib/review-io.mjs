@@ -7,7 +7,7 @@ import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, open
 import { join } from "node:path";
 import { BRANCH_TYPES } from "../hooks/pre-receive.mjs";
 import { checkoutPath, usesWorkspaces, workspacePaths } from "./layout.mjs";
-import { backupUrlFor, correctionKeys, correctionLines, keyBranch, newRecordKeys, notFollowingLines, oneLine, parseChecksRecord, parsePrepared, parsePreparedCorrections, parsePreparedSuggestions, preparedText, progressItems, readiness, RECORD_MAX, recordKeys, reportText } from "./review-report-plan.mjs";
+import { backupUrlFor, correctionLines, keyBranch, listedCorrectionKeys, newRecordKeys, notFollowingLines, oneLine, parseChecksRecord, parsePrepared, parsePreparedCorrections, parsePreparedSuggestions, preparedText, progressItems, readiness, RECORD_MAX, recordKeys, reportText } from "./review-report-plan.mjs";
 import { reportCounts } from "./prepare-review.ts";
 import { copyAge, FILE_MAX, newSuggestions, parseTaskState, reviewFacts, reviewOrder, settleList, shownSuggestions, suggestionLines, waitingTasks } from "./review-plan.ts";
 import { branchTitle, checkoutGit, freshStaging, ghList, stagingGit, userRun } from "./pr-io.mjs";
@@ -268,10 +268,9 @@ const loopFacts = (paths, entries, listed, listedCorrections) => {
     settle,
     shown: shownSuggestions(settle),
     stillListed: (listed ?? []).filter((line) => current.has(line)),
-    // FLW-D20: every correction is listed once; the keys kept are those listed before and those listed now (a task
-    // file not read this time never brings its corrections back).
+    // FLW-D20: every correction is listed once (review FLW-F2: the keys kept never grow past what the task files hold).
     corrections: correctionLines(tasks, listedCorrections),
-    correctionsListed: [...(listedCorrections ?? []), ...correctionKeys(tasks)],
+    correctionsListed: listedCorrectionKeys(tasks, listedCorrections),
     notFollowing: notFollowingLines(tasks),
     loopNotes: [...notes, ...unread, ...statusNotes],
   };
@@ -279,7 +278,7 @@ const loopFacts = (paths, entries, listed, listedCorrections) => {
 
 // Review: loop false leaves out the loop director's files (and their git checks), for a timer run that may stop at
 // "nothing new"; withLoop adds them.
-const gather = (config, project, tips, listed = null, { loop = true, listedCorrections = null } = {}) => {
+const gather = (config, project, tips, listed = null, { loop = true } = {}) => {
   const paths = workspacePaths(config, project);
   const { records, notes } = readRecords(join(paths.state, "checks"));
   const progressRead = readPlain(join(paths.state, "progress.md"), PROGRESS_MAX);
@@ -288,10 +287,10 @@ const gather = (config, project, tips, listed = null, { loop = true, listedCorre
   const progressNote = progressRead?.tooBig ? ["progress.md not read: over 1 MiB"] : [];
   const entries = readiness({ records, tips });
   const base = { entries, notes: [...progressNote, ...notes], progress, keys: recordKeys(records), ...copyFacts(paths.logs) };
-  return loop ? withLoop(paths, base, listed, listedCorrections) : base;
+  return loop ? withLoop(paths, base, listed) : base;
 };
 
-const withLoop = (paths, base, listed, listedCorrections = null) => {
+const withLoop = (paths, base, listed, listedCorrections) => {
   const { loopNotes, ...facts } = loopFacts(paths, base.entries, listed, listedCorrections);
   return { ...base, notes: [...base.notes, ...loopNotes], ...facts };
 };
