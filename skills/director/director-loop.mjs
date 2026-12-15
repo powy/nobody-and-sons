@@ -22,6 +22,7 @@ import { claudeFlags, parseSettings } from "./lib/settings.mjs";
 import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/tasks.mjs";
 import { nextTurn, stackLine } from "./lib/turns.mjs";
 import { parseNameStatus, specStatus, specWaits } from "./lib/stack.mjs";
+import { followBase, followDecision, followed, followOrder, notFollowing } from "./lib/follow.mjs";
 
 const USAGE = "usage: director-loop [--dry-run] [--once] [project]";
 const GATE = join(dirname(fileURLToPath(import.meta.url)), "director-gate.mjs");
@@ -356,34 +357,35 @@ const prompt = (project, item, task, outcomePath, conflict, place) =>
     `You are a task session of the director of ${project}, working unattended. Follow ${TASK_RULES} (a task session's rules: they say which parts of the director's rules in ${SKILL} apply to you) and the project's AGENTS.md.`,
     `Your task, one roadmap item: ${item.id}: ${item.title}. Work on the branch ${item.branch} (already checked out); commit your work there.`,
     place ? `Your branch's place in its stack (REV-D5): ${place}. In your review document's \`- **PR:**\` header line, write it in place of \`base: main\` (DIR-D23).` : "",
-    conflict ? `The mailbox's main conflicts with ${item.branch} (${listed(conflict)}): before anything else, merge origin/main into it and resolve the conflicts in a merge commit, never a rebase.` : "",
+    conflict ? `The mailbox's ${conflict.base} conflicts with ${item.branch} (${listed(conflict.files)}): before anything else, merge origin/${conflict.base} into it and resolve the conflicts in a merge commit, never a rebase.` : "",
     task?.attempts.length ? `Earlier attempts of this task: ${task.attempts.map((attempt, index) => `attempt ${index + 1}: ${attempt.result}${attempt.reason ? ` (${attempt.reason})` : ""}`).join("; ")}.` : "",
     `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what you did>"} when the task is done and its checks pass (optionally with "reviewTime": "<your estimate of the review time, and what deserves the most attention>"), or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question, with your recommended answer>"} when it needs the user.`,
   ]
     .filter(Boolean)
     .join("\n\n");
 
-/**
- * DIR-R10, DIR-D20: main merged into the task's branch (checked out, clean): { merged } (it changed the branch),
- * { conflict } (aborted: the branch as it was; the session merges), or { problem } (aborted: the task doesn't start).
- */
 /** Paths for a line: the first 20, then how many more. */
 const listed = (paths) => (paths.length > 20 ? `${paths.slice(0, 20).join(", ")} and ${paths.length - 20} more` : paths.join(", "));
 
-const mergeMain = (checkout, branch) => {
+/**
+ * DIR-R10, FLW-R3, DIR-D20: the base (main, or the unmerged branch the task stacks on) merged into what the checkout
+ * has (the task's branch, or FLW-R4's detached tip; clean): { merged } (it changed it), { conflict } (aborted: as it
+ * was), or { problem } (aborted). `commit`: what to merge, the mailbox's base by default.
+ */
+const mergeBase = (checkout, branch, base, commit = `origin/${base}`) => {
   const before = git(checkout, "rev-parse", "HEAD").out;
   // --ff: a fast-forward when possible, whatever merge.ff the checkout's config says.
-  const merge = git(checkout, "merge", "-q", "--ff", "--no-edit", "-m", `Merge branch 'main' into ${branch}`, "origin/main");
+  const merge = git(checkout, "merge", "-q", "--ff", "--no-edit", "-m", `Merge branch '${base}' into ${branch}`, commit);
   if (merge.status === 0) return { merged: git(checkout, "rev-parse", "HEAD").out !== before };
   const conflicted = git(checkout, "diff", "--name-only", "--diff-filter=U").out;
   // A merge left in progress is aborted; one refused before it began (nothing to abort) leaves the branch as it was.
   if (git(checkout, "rev-parse", "-q", "--verify", "MERGE_HEAD").status === 0) git(checkout, "merge", "--abort");
   if (git(checkout, "rev-parse", "HEAD").out !== before) git(checkout, "reset", "-q", "--hard", before);
   const clean = git(checkout, "rev-parse", "-q", "--verify", "MERGE_HEAD").status !== 0 && git(checkout, "status", "--porcelain").out === "" && git(checkout, "rev-parse", "HEAD").out === before;
-  if (!clean) return { problem: `can't merge main into ${branch}, and the checkout couldn't be put back as it was: see ${checkout}` };
+  if (!clean) return { problem: `can't merge ${base} into ${branch}, and the checkout couldn't be put back as it was: see ${checkout}` };
   if (conflicted) return { conflict: conflicted.split("\n") };
   const why = merge.status === null ? "timed out" : (merge.err || merge.out).trim().split("\n").at(-1);
-  return { problem: `can't merge main into ${branch}: ${why}` };
+  return { problem: `can't merge ${base} into ${branch}: ${why}` };
 };
 
 /** DIR-R3, REV-R5: switches the checkout to the task's branch (new: from its base in the mailbox); null, or why it can't. */
@@ -448,13 +450,15 @@ const startSession = (paths, project, item, tasks, settings, running, { base, st
     return;
   }
   const checkout = place.inCheckout ? paths.checkout : place.checkout;
-  const main = mergeMain(checkout, item.branch);
-  if (main.problem) {
-    console.log(`${item.id}: ${main.problem}`);
+  // FLW-R3: the base as it is now: its later commits (a correction, a refresh) reach the new attempt.
+  const merge = mergeBase(checkout, item.branch, base);
+  if (merge.problem) {
+    console.log(`${item.id}: ${merge.problem}`);
     return;
   }
-  if (main.merged) console.log(`${item.id}: main merged into ${item.branch}`);
-  if (main.conflict) console.log(`${item.id}: main conflicts with ${item.branch} (${listed(main.conflict)}): the session merges it`);
+  if (merge.merged) console.log(`${item.id}: ${base} merged into ${item.branch}`);
+  if (merge.conflict) console.log(`${item.id}: ${base} conflicts with ${item.branch} (${listed(merge.conflict)}): the session merges it`);
+  const conflict = merge.conflict ? { base, files: merge.conflict } : undefined;
   const now = new Date();
   const session = `${stamp(now)}-${process.pid}-${item.id}.jsonl`;
   mkdirSync(paths.sessions, { recursive: true });
@@ -462,7 +466,7 @@ const startSession = (paths, project, item, tasks, settings, running, { base, st
   const outcomePath = join(paths.tasks, `${item.id}.outcome.json`);
   if (existsSync(outcomePath)) renameSync(outcomePath, `${outcomePath}.${stamp(now)}`);
   const output = openSync(join(paths.sessions, session), "a");
-  const child = spawn("claude", ["-p", prompt(project, item, tasks[item.id], outcomePath, main.conflict, stack ? stackLine(stack, base) : undefined), "--output-format", "stream-json", "--verbose", ...claudeFlags(settings, "task")], {
+  const child = spawn("claude", ["-p", prompt(project, item, tasks[item.id], outcomePath, conflict, stack ? stackLine(stack, base) : undefined), "--output-format", "stream-json", "--verbose", ...claudeFlags(settings, "task")], {
     cwd: checkout,
     detached: true,
     stdio: ["ignore", output, output],
@@ -484,6 +488,135 @@ const startSession = (paths, project, item, tasks, settings, running, { base, st
   writeTask(paths.tasks, task);
   commitFolder(paths.folder, `director: start ${item.id} (attempt ${task.attempts.length})`);
   console.log(`${item.id}: started attempt ${task.attempts.length} on ${item.branch}${base === "main" ? "" : ` (stacked on ${base})`}${place.inCheckout ? "" : ` in ${checkout}`} (session ${session})`);
+};
+
+// ---- FLW-S2: done branches follow their base ----
+
+/**
+ * FLW-R4: the mailbox's branches and their tips. Fetched first; a dry run reads them with ls-remote (no fetch, nothing
+ * changed), a tip it doesn't hold then counting as not contained.
+ */
+const mailboxTips = (checkout, dryRun) => {
+  if (dryRun) {
+    const listed = git(checkout, "ls-remote", "--heads", "origin");
+    if (listed.status !== 0) return null;
+    return new Map(listed.out.split("\n").filter(Boolean).map((line) => line.split("\t")).map(([sha, ref]) => [ref.replace(/^refs\/heads\//, ""), sha]));
+  }
+  if (git(checkout, "fetch", "-q", "origin").status !== 0) return null;
+  const refs = git(checkout, "for-each-ref", "--format=%(refname:lstrip=3) %(objectname)", "refs/remotes/origin/");
+  return new Map(refs.out.split("\n").filter(Boolean).map((line) => line.split(" ")).filter(([name]) => name !== "HEAD"));
+};
+
+const contains = (checkout, ancestor, tip) => git(checkout, "merge-base", "--is-ancestor", ancestor, tip).status === 0;
+
+/** The local branch moved to the new tip when it was at (or behind) it and isn't checked out anywhere: else left. */
+const moveLocalBranch = (checkout, branch, tip) => {
+  const local = git(checkout, "rev-parse", "-q", "--verify", `refs/heads/${branch}`);
+  if (local.status !== 0 || local.out === tip) return;
+  const checkedOut = git(checkout, "worktree", "list", "--porcelain").out.split("\n").includes(`branch refs/heads/${branch}`);
+  if (checkedOut || !contains(checkout, local.out, tip)) {
+    console.log(`${branch}: the local branch is left at ${local.out.slice(0, 12)} (${checkedOut ? "checked out in a worktree" : "commits the mailbox hasn't"})`);
+    return;
+  }
+  mustGit(checkout, "update-ref", `refs/heads/${branch}`, tip, local.out);
+};
+
+/**
+ * FLW-R4: one branch refreshed in the checkout, on a detached HEAD at its mailbox tip (the local branch untouched
+ * until the push): the base merged in, the check, the push. { tip } pushed, or { reason } it can't follow.
+ */
+const refreshBranch = (paths, task, settings, base, baseTip) => {
+  const checkout = paths.checkout;
+  const detached = git(checkout, "switch", "-q", "--detach", `origin/${task.branch}`);
+  if (detached.status !== 0) return { reason: `can't check out its tip: ${detached.err}` };
+  const merge = mergeBase(checkout, task.branch, base, baseTip);
+  if (merge.conflict) return { reason: `merge conflict in ${listed(merge.conflict)}` };
+  if (merge.problem) return { reason: merge.problem };
+  if (settings.checkCommand !== null) {
+    // FLW-Q3: the check on every refreshed branch; its output next to the task's last session's check (a raw log).
+    const log = openSync(join(paths.sessions, `${task.attempts.at(-1).session}.check.log`), "a");
+    const check = spawnSync("sh", ["-c", settings.checkCommand], { cwd: checkout, stdio: ["ignore", log, log], timeout: settings.taskHours * HOUR_MS });
+    closeSync(log);
+    const failure = checkFailure(check, settings.checkCommand);
+    if (failure !== null) return { reason: failure };
+  }
+  const tip = mustGit(checkout, "rev-parse", "HEAD");
+  const push = git(checkout, "push", "-q", "origin", `${tip}:refs/heads/${task.branch}`);
+  if (push.status !== 0) return { reason: `the push to the mailbox failed: ${push.err.split("\n").filter(Boolean).slice(-2).join(" ") || `exit ${push.status}`}` };
+  return { tip };
+};
+
+/**
+ * FLW-R4, R6, FLW-Q4: with no session running, every done, unmerged branch brought up to its base, bases first, in the
+ * checkout, put back on what it had after. A clean merge with a passing check uses no model; a branch that can't
+ * follow is marked (FLW-R6) and its dependents get nothing new from it.
+ */
+const followStep = (paths, settings, dryRun) => {
+  const checkout = paths.checkout;
+  const tasks = readTasks(paths.tasks);
+  if (!Object.values(tasks).some((task) => task.state === "done")) return;
+  const tips = mailboxTips(checkout, dryRun);
+  if (tips === null) {
+    console.log("done branches not refreshed: can't read the mailbox");
+    return;
+  }
+  const merged = mergedTasks(checkout, tasks, true);
+  const order = followOrder(tasks, merged);
+  const due = (task, base) => {
+    const branchTip = tips.get(task.branch);
+    const baseTip = tips.get(base);
+    if (branchTip === undefined || baseTip === undefined) return { decision: "current" };
+    return { decision: followDecision({ task, contained: contains(checkout, baseTip, branchTip), baseTip }), baseTip };
+  };
+  if (dryRun) {
+    for (const id of order) {
+      const base = followBase(tasks[id], tasks, merged);
+      if (due(tasks[id], base).decision === "refresh") console.log(`(dry run) ${id}: would merge ${base} into ${tasks[id].branch}`);
+    }
+    return;
+  }
+  const head = git(checkout, "branch", "--show-current").out || git(checkout, "rev-parse", "HEAD").out;
+  const changed = [];
+  try {
+    for (const id of order) {
+      // Read again: a base refreshed just before has its new tip.
+      const current = readTasks(paths.tasks);
+      const task = current[id];
+      const base = followBase(task, current, merged);
+      const { decision, baseTip } = due(task, base);
+      if (decision === "held") continue;
+      if (decision === "current") {
+        if (task.notFollowing) {
+          writeTask(paths.tasks, followed(task, { tip: task.tip, now: new Date() }));
+          changed.push(id);
+        }
+        continue;
+      }
+      if (git(checkout, "status", "--porcelain").out) {
+        console.log(`done branches not refreshed: uncommitted changes in ${checkout}`);
+        break;
+      }
+      const result = refreshBranch(paths, task, settings, base, baseTip);
+      if (result.reason !== undefined) {
+        if (git(checkout, "rev-parse", "-q", "--verify", "MERGE_HEAD").status === 0) git(checkout, "merge", "--abort");
+        git(checkout, "reset", "-q", "--hard");
+        writeTask(paths.tasks, notFollowing(task, { base, reason: result.reason, baseTip, now: new Date() }));
+        console.log(`${id}: ${task.branch} can't follow ${base}: ${result.reason}`);
+      } else {
+        tips.set(task.branch, result.tip);
+        moveLocalBranch(checkout, task.branch, result.tip);
+        // REV-R2, R3: the records of the new tip; the base main once the stack base is merged.
+        const pushed = recordPush(paths, { ...task, base }, settings, checkout, result.tip);
+        writeTask(paths.tasks, followed({ ...task, ...pushed }, { tip: result.tip, now: new Date() }));
+        console.log(`${id}: ${base} merged into ${task.branch}, checked and pushed`);
+      }
+      changed.push(id);
+    }
+  } finally {
+    const back = git(checkout, "switch", "-q", ...(/^[0-9a-f]{40,64}$/.test(head) ? ["--detach", head] : [head]));
+    if (back.status !== 0) console.log(`the checkout couldn't go back to ${head}: ${back.err}`);
+  }
+  if (changed.length) commitFolder(paths.folder, `director: done branches follow their base: ${changed.join(", ")}`.slice(0, 200));
 };
 
 // ---- DIR-S4: filling the roadmap ----
@@ -697,6 +830,8 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   // A step that ends an attempt (or a fill) starts nothing: the next step does. A running fill holds the roadmap.
   const running = settled.filter((task) => task.state === "running" && !task.wouldEnd);
   if (settled.length > running.length || fill?.running || fill?.endedNow) return { state: "running", settings };
+  // FLW-R4: between tasks, before the next item is chosen (it may stack on a branch refreshed here).
+  if (settings && running.length === 0) followStep(paths, settings, dryRun);
   if (!parsedSettings.ok || !roadmap.ok) return { state: running.length ? "running" : "idle", settings };
   // DIR-R6: one more task while fewer than the maximum run.
   if (running.length >= settings.maxConcurrentTasks) return { state: "running", settings };
