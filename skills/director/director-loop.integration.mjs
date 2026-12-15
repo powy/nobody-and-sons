@@ -32,6 +32,25 @@ const event = (status = "allowed", utilization = 0.1) =>
 const STUB = `#!/bin/sh
 { printf '%s\n' "$@"; echo "--- end of call ---"; } >> "$HOME/claude.calls"
 case "$*" in *"Reply with: ok"*) cat "$HOME/event.json"; exit 0;; esac
+# FLW-S3: an upkeep session (in the checkout, at a refresh's merge), its own modes in upkeep.mode, one per session, the
+# last repeating; none: it ends without an answer.
+if [ -n "$DIRECTOR_UPKEEP" ]; then
+  u=$(cat "$HOME/upkeep.count" 2>/dev/null || echo 0); u=$((u + 1)); echo $u > "$HOME/upkeep.count"
+  up=$(sed -n "\${u}p" "$HOME/upkeep.mode" 2>/dev/null); [ -n "$up" ] || up=$(tail -n 1 "$HOME/upkeep.mode" 2>/dev/null)
+  echo "upkeep $DIRECTOR_UPKEEP $DIRECTOR_BRANCH $(git rev-parse HEAD) $(git rev-parse -q --verify MERGE_HEAD >/dev/null && echo merging || echo merged) $PWD" >> "$HOME/upkeeps.seen"
+  cat "$HOME/event.json"
+  case "$up" in
+    resolve) printf 'a\\nmain own\\n' > work-a.txt; git add -A; git commit -q --no-edit
+             printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
+    fix-check) git rm -q news.txt; git commit -qm "fix: the check passes again"
+               printf '{"outcome":"done","summary":"fixed"}' > "$DIRECTOR_OUTCOME";;
+    open) printf 'a\\nmain own\\n' > work-a.txt; git add -A
+          printf '{"outcome":"done","summary":"said done"}' > "$DIRECTOR_OUTCOME";;
+    blocked) printf '{"outcome":"blocked","summary":"two designs","question":"Whose version of work-a.txt?"}' > "$DIRECTOR_OUTCOME";;
+    sleep) trap 'echo upkeep-interrupted >> "$HOME/interrupted"; exit 130' INT; while :; do sleep 1; done;;
+  esac
+  exit 0
+fi
 # DIR-S4: a fill session (on copies, outside the director's folder), its own modes in fill.mode, one per fill, the last repeating.
 if [ -n "$DIRECTOR_FILL" ]; then
   f=$(cat "$HOME/fill.count" 2>/dev/null || echo 0); f=$((f + 1)); echo $f > "$HOME/fill.count"
@@ -1297,6 +1316,17 @@ const moveMain = (home, file, text) => {
 };
 const checksRan = (home) => (existsSync(join(home, "checks.ran")) ? readFileSync(join(home, "checks.ran"), "utf8").split("\n").filter(Boolean) : []);
 const RECORD_CHECK = 'git rev-parse HEAD >> "$HOME/checks.ran"';
+// FLW-S3: the upkeep sessions seen by the stub (one line each), their calls, and the steps until one ends.
+const upkeepSeen = (home) => (existsSync(join(home, "upkeeps.seen")) ? readFileSync(join(home, "upkeeps.seen"), "utf8").split("\n").filter(Boolean) : []);
+const upkeepCalls = (home) => readFileSync(join(home, "claude.calls"), "utf8").split("--- end of call ---\n").filter((call) => call.includes("upkeep session"));
+const settleUpkeep = (home, id) => {
+  for (let index = 0; index < 20; index += 1) {
+    spawnSync("sleep", ["0.2"]);
+    const result = step(home);
+    if (taskState(home, id).upkeep?.state !== "running") return result;
+  }
+  assert.fail(`${id}'s upkeep session still running`);
+};
 
 test("FLW-R4: a done branch, main moved on: main merged in, checked, pushed with its records, no model; the checkout put back", () => {
   const home = makeHome("follow-clean", { roadmap: "- a: First\n", settings: { checkCommand: RECORD_CHECK } });
@@ -1374,7 +1404,9 @@ test("FLW-R6: a branch whose merge conflicts is marked with the reason and a que
   const aTip = mailboxTip(home, "feat/a");
   const bTip = mailboxTip(home, "feat/b");
   moveMain(home, "work-a.txt", "main's own\n");
-  const result = step(home);
+  // FLW-S3: an upkeep session first; this one ends without an answer (the stub's default).
+  step(home);
+  const result = settleUpkeep(home, "a");
   assert.match(result.stdout, /a: feat\/a can't follow main/);
   assert.equal(mailboxTip(home, "feat/a"), aTip, "nothing pushed");
   assert.equal(mailboxTip(home, "feat/b"), bTip, "the branch built on it isn't refreshed past it");
@@ -1401,12 +1433,149 @@ test("FLW-R6: a refreshed branch whose check fails is marked, nothing pushed, th
   assert.equal(settle(home, "a").state, "done");
   const aTip = mailboxTip(home, "feat/a");
   moveMain(home, "news.txt", "main moved\n");
-  const result = step(home);
+  // FLW-S3: an upkeep session first; this one ends without an answer (the stub's default).
+  step(home);
+  const result = settleUpkeep(home, "a");
   assert.match(result.stdout, /a: feat\/a can't follow main/);
   assert.equal(mailboxTip(home, "feat/a"), aTip);
   assert.match(taskState(home, "a").notFollowing.reason, /check command failed/);
   assert.equal(git(shop(home), "rev-parse", "feat/a"), aTip);
   assert.equal(git(shop(home), "status", "--porcelain"), "");
+});
+
+test("FLW-R5: a conflicting refresh gets one upkeep session on the upkeep model, in the checkout at the merge; its resolution checked, pushed, the branch's work tip; the checkout put back", () => {
+  const home = makeHome("upkeep-conflict", { roadmap: "- a: First\n", settings: { checkCommand: RECORD_CHECK, upkeepModel: "haiku", upkeepEffort: "low" } });
+  writeFileSync(join(home, "upkeep.mode"), "resolve\n");
+  step(home);
+  const before = settle(home, "a");
+  moveMain(home, "work-a.txt", "main's own\n");
+  const branchBefore = git(shop(home), "branch", "--show-current");
+  const started = step(home);
+  assert.match(started.stdout, /a: main conflicts with feat\/a \(work-a\.txt\): an upkeep session resolves it/);
+  assert.equal(taskState(home, "a").upkeep.state, "running");
+  const call = upkeepCalls(home)[0];
+  assert.ok(call.includes("\n--model\nhaiku\n--effort\nlow\n"), "the upkeep role's model and effort");
+  assert.match(call, /work-a\.txt/);
+  const result = settleUpkeep(home, "a");
+  assert.match(result.stdout, /a: the upkeep session resolved it: main merged into feat\/a, checked and pushed/);
+  const seen = upkeepSeen(home);
+  assert.equal(seen.length, 1, "one session");
+  assert.equal(seen[0], `upkeep a feat/a ${before.tip} merging ${shop(home)}`, "at the branch's tip, the merge in progress, in the checkout");
+  const tip = mailboxTip(home, "feat/a");
+  assert.ok(isAncestor(home, "main", "feat/a"));
+  assert.ok(isAncestor(home, before.tip, "feat/a"), "the branch's work kept");
+  const task = taskState(home, "a");
+  assert.deepEqual([task.state, task.tip, task.workTip], ["done", tip, tip], "the resolution is work (FLW-D12)");
+  assert.equal(task.upkeep, undefined);
+  assert.equal(task.notFollowing, undefined);
+  assert.equal(task.upkeeps.at(-1).result, "done");
+  assert.equal(checksRan(home).at(-1), tip, "the check ran on what was pushed");
+  assert.equal(git(shop(home), "rev-parse", "feat/a"), tip, "the local branch moved");
+  assert.equal(git(shop(home), "branch", "--show-current"), branchBefore, "the checkout put back");
+  assert.equal(git(shop(home), "status", "--porcelain"), "");
+  assert.equal(git(folder(home), "status", "--porcelain"), "", "the new state committed");
+  assert.equal(sessionCount(home), 1, "no task session for it");
+});
+
+test("FLW-R5: a refresh whose check fails gets one upkeep session told the failure; its fix checked and pushed", () => {
+  const home = makeHome("upkeep-check", { roadmap: "- a: First\n", settings: { checkCommand: "test ! -f news.txt" } });
+  writeFileSync(join(home, "upkeep.mode"), "fix-check\n");
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  moveMain(home, "news.txt", "main moved\n");
+  const started = step(home);
+  assert.match(started.stdout, /a: feat\/a fails its check with main merged in .*: an upkeep session fixes it/);
+  assert.match(upkeepCalls(home)[0], /check command failed \(exit 1\): test ! -f news\.txt/);
+  assert.match(upkeepSeen(home)[0], / merged /, "the merge committed, the failure left to fix");
+  const result = settleUpkeep(home, "a");
+  assert.match(result.stdout, /a: the upkeep session resolved it: main merged into feat\/a, checked and pushed/);
+  assert.ok(isAncestor(home, "main", "feat/a"));
+  assert.notEqual(spawnSync("git", ["cat-file", "-e", "feat/a:news.txt"], { cwd: join(home, "mailbox.git") }).status, 0, "the session's fix pushed");
+  assert.equal(taskState(home, "a").notFollowing, undefined);
+});
+
+test("FLW-R5: the quota gate is asked before an upkeep session: closed, none starts and the branch isn't marked, said; open, it starts", () => {
+  const home = makeHome("upkeep-gate", { roadmap: "- a: First\n" });
+  writeFileSync(join(home, "upkeep.mode"), "resolve\n");
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  moveMain(home, "work-a.txt", "main's own\n");
+  writeFileSync(join(home, "event.json"), `${event("allowed", 0.95)}\n`);
+  const closed = step(home);
+  assert.match(closed.stdout, /a: its upkeep session waits for the quota gate/);
+  assert.equal(upkeepSeen(home).length, 0);
+  const waiting = taskState(home, "a");
+  assert.equal(waiting.upkeep.state, "due");
+  assert.equal(waiting.notFollowing, undefined);
+  assert.equal(git(shop(home), "status", "--porcelain"), "");
+  assert.equal(existsSync(join(shop(home), ".git", "MERGE_HEAD")), false);
+  writeFileSync(join(home, "event.json"), `${event()}\n`);
+  step(home);
+  settleUpkeep(home, "a");
+  assert.equal(upkeepSeen(home).length, 1);
+  assert.ok(isAncestor(home, "main", "feat/a"));
+});
+
+test("FLW-R6: an upkeep session that answers blocked marks the branch with its question; nothing pushed; not tried again for the same pair", () => {
+  const home = makeHome("upkeep-blocked", { roadmap: "- a: First\n" });
+  writeFileSync(join(home, "upkeep.mode"), "blocked\n");
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  const aTip = mailboxTip(home, "feat/a");
+  moveMain(home, "work-a.txt", "main's own\n");
+  step(home);
+  const result = settleUpkeep(home, "a");
+  assert.match(result.stdout, /a: feat\/a can't follow main: .*work-a\.txt/);
+  const a = taskState(home, "a");
+  assert.equal(a.notFollowing.question, "Whose version of work-a.txt?");
+  assert.equal(a.tip, aTip);
+  assert.equal(a.upkeeps.at(-1).result, "blocked");
+  assert.equal(mailboxTip(home, "feat/a"), aTip, "nothing pushed");
+  assert.equal(git(shop(home), "status", "--porcelain"), "");
+  assert.equal(existsSync(join(shop(home), ".git", "MERGE_HEAD")), false);
+  step(home);
+  step(home);
+  assert.equal(upkeepSeen(home).length, 1, "one session for this pair");
+});
+
+test("FLW-R5: a session that says done with the merge left open is not pushed: the branch marked, the checkout clean and put back", () => {
+  const home = makeHome("upkeep-open", { roadmap: "- a: First\n" });
+  writeFileSync(join(home, "upkeep.mode"), "open\n");
+  step(home);
+  const before = settle(home, "a");
+  moveMain(home, "work-a.txt", "main's own\n");
+  const branchBefore = git(shop(home), "branch", "--show-current");
+  step(home);
+  settleUpkeep(home, "a");
+  const a = taskState(home, "a");
+  assert.match(a.notFollowing.reason, /merge .*in progress|not concluded/);
+  assert.equal(mailboxTip(home, "feat/a"), before.tip);
+  assert.equal(git(shop(home), "rev-parse", "feat/a"), before.tip, "the local branch as it was");
+  assert.equal(git(shop(home), "branch", "--show-current"), branchBefore);
+  assert.equal(git(shop(home), "status", "--porcelain"), "");
+  assert.equal(existsSync(join(shop(home), ".git", "MERGE_HEAD")), false);
+});
+
+test("FLW-R5: while an upkeep session runs no task starts; a stop interrupts it and leaves the branch unmarked", () => {
+  const home = makeHome("upkeep-holds", { roadmap: "- a: First\n" });
+  writeFileSync(join(home, "upkeep.mode"), "sleep\n");
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  moveMain(home, "work-a.txt", "main's own\n");
+  step(home);
+  waitFor(() => upkeepSeen(home).length === 1, "the upkeep session");
+  writeFileSync(join(folder(home), "roadmap.md"), "- a: First\n- b: Second\n");
+  const held = step(home);
+  assert.match(held.stdout, /a: its upkeep session is running/);
+  assert.equal(taskState(home, "b"), undefined, "no task starts beside it");
+  stopAll(home);
+  assert.match(readFileSync(join(home, "interrupted"), "utf8"), /upkeep-interrupted/);
+  const a = taskState(home, "a");
+  assert.equal(a.upkeep, undefined);
+  assert.equal(a.notFollowing, undefined, "a stop says nothing about the branch");
+  assert.equal(a.upkeeps.at(-1).result, "stopped");
+  assert.equal(git(shop(home), "status", "--porcelain"), "");
+  assert.equal(existsSync(join(shop(home), ".git", "MERGE_HEAD")), false);
 });
 
 test("FLW-R4: --dry-run says the refresh it would do and changes nothing", () => {

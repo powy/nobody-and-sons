@@ -17,6 +17,8 @@ test("DIR-R1: no settings file takes every default", () => {
     directorEffort: "high",
     taskModel: "sonnet",
     taskEffort: "medium",
+    upkeepModel: "sonnet",
+    upkeepEffort: "medium",
     slicesPerTurn: 4,
   });
 });
@@ -36,6 +38,8 @@ test("DIR-R1: a missing key takes its default; the keys given are kept", () => {
     directorEffort: "high",
     taskModel: "sonnet",
     taskEffort: "medium",
+    upkeepModel: "sonnet",
+    upkeepEffort: "medium",
     slicesPerTurn: 4,
   });
 });
@@ -119,6 +123,17 @@ test("AGC-R9: claudeFlags gives --model and --effort for a role, in that order",
   assert.deepEqual(claudeFlags(DEFAULT_SETTINGS, "director"), ["--model", "opus", "--effort", "high"]);
   assert.deepEqual(claudeFlags(DEFAULT_SETTINGS, "task"), ["--model", "sonnet", "--effort", "medium"]);
   assert.throws(() => claudeFlags(DEFAULT_SETTINGS, "reviewer"), /role/);
+});
+
+test("FLW-R5, FLW-Q5: the upkeep role's model and effort, sonnet and medium by default, checked as the others", () => {
+  assert.deepEqual(claudeFlags(DEFAULT_SETTINGS, "upkeep"), ["--model", "sonnet", "--effort", "medium"]);
+  const { settings } = parseSettings(JSON.stringify({ upkeepModel: "haiku", upkeepEffort: "low" }));
+  assert.deepEqual(claudeFlags(settings, "upkeep"), ["--model", "haiku", "--effort", "low"]);
+  for (const [key, value] of [["upkeepModel", "-p"], ["upkeepModel", ""], ["upkeepEffort", "Low"]]) {
+    const result = parseSettings(JSON.stringify({ [key]: value }));
+    assert.equal(result.ok, false, `${key}: ${value}`);
+    assert.match(result.error, new RegExp(key));
+  }
 });
 
 test("REV-R5: slicesPerTurn, a whole number from 1, default 4", () => {

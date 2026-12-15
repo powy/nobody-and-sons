@@ -45,6 +45,17 @@ test("FLW-R4, R6: a refresh is due when the base's tip isn't in the branch, unle
   assert.equal(followDecision({ task: marked, contained: true, baseTip: M }), "current");
 });
 
+test("FLW-R5: a branch whose upkeep is due or running for this pair is held: no second merge, no second session", () => {
+  const upkeep = { base: "main", tip: A, baseTip: M, failure: { kind: "conflict", files: ["x"] }, at: "2026-12-15T10:00:00.000Z" };
+  for (const state of ["due", "running"]) {
+    const task = done("a", { upkeep: { ...upkeep, state } });
+    assert.equal(followDecision({ task, contained: false, baseTip: M }), "held", state);
+    assert.equal(followDecision({ task, contained: false, baseTip: B }), "refresh", `${state}: the base moved`);
+  }
+  const followedNow = followed(done("a", { upkeep: { ...upkeep, state: "due" } }), { tip: B, now: new Date() });
+  assert.equal(followedNow.upkeep, undefined, "a branch that follows has no upkeep left due");
+});
+
 test("FLW-R6: a branch that can't follow is marked with the reason, the pair tried, and one question; its tip unchanged", () => {
   const marked = notFollowing(done("a"), { base: "main", reason: "merge conflict in README.md", baseTip: M, now: new Date("2026-12-15T10:00:00Z") });
   assert.equal(marked.state, "done", "still done: the review can still take its last pushed tip");
