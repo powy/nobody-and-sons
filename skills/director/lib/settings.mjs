@@ -16,6 +16,10 @@ export const DEFAULT_SETTINGS = Object.freeze({
   directorEffort: "high",
   taskModel: "sonnet",
   taskEffort: "medium",
+  // FLW-R5, FLW-Q5 (answered by the user, 2026-12-15): the upkeep sessions' model and effort (a refresh's conflict or
+  // failing check).
+  upkeepModel: "sonnet",
+  upkeepEffort: "medium",
   // REV-R5 (REV-D8): the tasks of one item a turn takes before the next item's turn.
   slicesPerTurn: 4,
 });
@@ -48,14 +52,19 @@ const TOP_KEYS = {
   directorEffort: EFFORT,
   taskModel: MODEL,
   taskEffort: EFFORT,
+  upkeepModel: MODEL,
+  upkeepEffort: EFFORT,
   slicesPerTurn: { check: isWholeFrom(1), expected: "a whole number from 1" },
 };
 
-const ROLES = { director: ["directorModel", "directorEffort"], task: ["taskModel", "taskEffort"] };
+const ROLES = { director: ["directorModel", "directorEffort"], task: ["taskModel", "taskEffort"], upkeep: ["upkeepModel", "upkeepEffort"] };
 
-/** AGC-R9: the claude flags of a role (director: the director's own sessions; task: the implementers'). */
+/**
+ * AGC-R9: the claude flags of a role (director: the director's own sessions; task: the implementers'; upkeep, FLW-R5:
+ * a refresh's conflict or failing check).
+ */
 export const claudeFlags = (settings, role) => {
-  if (!Object.hasOwn(ROLES, role)) throw new Error(`unknown role: ${role} (director or task)`);
+  if (!Object.hasOwn(ROLES, role)) throw new Error(`unknown role: ${role} (director, task or upkeep)`);
   const [model, effort] = ROLES[role];
   return ["--model", settings[model], "--effort", settings[effort]];
 };

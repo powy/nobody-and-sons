@@ -1,6 +1,9 @@
 // FLW-S2: done branches follow their base (spec docs/specs/FLW-follow-main-and-corrections.md, FLW-R3, R4, R6). Pure:
 // the loop runs git, the check command and the push.
 
+/** Paths for a line: the first 20, then how many more. */
+export const listed = (paths) => (paths.length > 20 ? `${paths.slice(0, 20).join(", ")} and ${paths.length - 20} more` : paths.join(", "));
+
 /** The task whose branch is the given one, if any. */
 const taskOfBranch = (tasks, branch) => Object.values(tasks).find((task) => task.branch === branch);
 
@@ -43,8 +46,9 @@ export const followOrder = (tasks, merged) => {
  */
 export const followDecision = ({ task, contained, baseTip, branchTip = task.tip }) => {
   if (contained) return "current";
-  const mark = task.notFollowing;
-  return mark && mark.tip === branchTip && mark.baseTip === baseTip ? "held" : "refresh";
+  // FLW-R5: an upkeep due or running for this pair holds it too.
+  const samePair = (mark) => mark !== undefined && mark.tip === branchTip && mark.baseTip === baseTip;
+  return samePair(task.notFollowing) || samePair(task.upkeep) ? "held" : "refresh";
 };
 
 /**
@@ -69,8 +73,8 @@ export const notFollowing = (task, { base, reason, baseTip, now, tip = task.tip 
  */
 export const workTipOf = (task) => task.workTip ?? task.tip;
 
-/** FLW-R4: the task once its branch follows: its new tip, its mark gone. */
+/** FLW-R4: the task once its branch follows: its new tip, its mark gone, and any upkeep left due (FLW-R5). */
 export const followed = (task, { tip, now }) => {
-  const { notFollowing: _earlier, ...rest } = task;
+  const { notFollowing: _earlier, upkeep: _due, ...rest } = task;
   return { ...rest, tip, followedAt: now.toISOString() };
 };

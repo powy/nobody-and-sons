@@ -1,7 +1,10 @@
 // FLW-S8: a merged task retired in the VM (spec docs/specs/FLW-follow-main-and-corrections.md, FLW-R15, FLW-D17). Pure.
 
-/** FLW-D17: the task with the time it was retired; its state stays done. */
-export const retired = (task, now) => ({ ...task, merged: now.toISOString() });
+/** FLW-D17: the task with the time it was retired; its state stays done. An upkeep left due goes (FLW-R5). */
+export const retired = (task, now) => {
+  const { upkeep, ...rest } = task;
+  return { ...(upkeep?.state === "running" ? task : rest), merged: now.toISOString() };
+};
 
 /** A task retired already: merged, never looked at again. */
 export const isRetired = (task) => typeof task.merged === "string";

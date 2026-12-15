@@ -35,9 +35,12 @@ const reviewTimeOf = (answer) => {
   return value ? { reviewTime: value } : {};
 };
 
-/** The session's answer, judged: { result, reason, question?, reviewTime? }, a failure saying what was wrong. */
-const readAnswer = (text) => {
-  if (text === undefined) return { result: "failed", reason: "the session ended without its answer (tasks/<id>.outcome.json)" };
+/**
+ * The session's answer, judged: { result, reason, question?, reviewTime? }, a failure saying what was wrong. `file`:
+ * where the answer was due, as the failure names it.
+ */
+const readAnswer = (text, file) => {
+  if (text === undefined) return { result: "failed", reason: `the session ended without its answer (${file})` };
   let answer;
   try {
     answer = JSON.parse(text);
@@ -59,13 +62,18 @@ const readAnswer = (text) => {
  * (a stop request), failed (past the time limit, or no good answer), quota (ended by the subscription's limit), done
  * or blocked (its answer).
  */
-export const judgeAttempt = ({ task, now, alive, taskHours, quotaRefused, stopRequested, outcomeText }) => {
+export const judgeAttempt = ({ task, ...rest }) => judgeSession({ ...rest, startedAt: task.attempts.at(-1).startedAt, answerFile: "tasks/<id>.outcome.json" });
+
+/**
+ * DIR-R11, FLW-R5: how a running session stands (a task's attempt, an upkeep session): null while it lives within
+ * taskHours of `startedAt`; else stopped, failed, quota, done or blocked, as judgeAttempt says.
+ */
+export const judgeSession = ({ startedAt, answerFile, now, alive, taskHours, quotaRefused, stopRequested, outcomeText }) => {
   // A stop interrupts a live session; one that already ended is judged by its answer.
   if (stopRequested && alive) return { result: "stopped", reason: "a stop was requested" };
-  const started = new Date(task.attempts.at(-1).startedAt);
-  if (alive && now - started > taskHours * HOUR_MS) return { result: "failed", reason: `the session ran past ${taskHours} hours` };
+  if (alive && now - new Date(startedAt) > taskHours * HOUR_MS) return { result: "failed", reason: `the session ran past ${taskHours} hours` };
   if (alive) return null;
-  const answer = readAnswer(outcomeText);
+  const answer = readAnswer(outcomeText, answerFile);
   // A valid answer wins over a quota refusal: the work is done or the question asked.
   if (quotaRefused && answer.result === "failed") return { result: "quota", reason: "the subscription's limit ended the session" };
   return answer;

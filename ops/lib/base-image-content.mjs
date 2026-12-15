@@ -56,6 +56,7 @@ const LOOP_SCRIPTS = [
   "lib/stack.mjs",
   "lib/status.mjs",
   "lib/tasks.mjs",
+  "lib/upkeep.mjs",
   "lib/turns.mjs",
 ];
 export const VM_LAYER = [
