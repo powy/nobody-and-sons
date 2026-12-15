@@ -29,10 +29,49 @@ export const untrusted = (value: unknown, where = ""): string => {
   return cut ? `${shown} …${where ? ` (cut: the whole in ${where})` : " (cut)"}` : shown;
 };
 
+// FLW-S5: a correction's record (skills/director/lib/corrections.mjs) and the mark of a branch that can't follow its
+// base (skills/director/lib/follow.mjs), their text fields only.
+export type CorrectionRecord = { file: string; task?: string; receivedAt?: string; startedAt?: string; endedAt?: string; result?: string; summary?: string; tip?: string };
+export type NotFollowing = { base?: string; reason?: string; question?: string };
+
 // workTip (FLW-S2): the tip of the task's own work, when the loop recorded one (a refresh moves `tip`, never it).
-export type TaskState = { id: string; branch: string; state: string; question: string; tip: string | null; base: string | null; pushedAt: string | null; reviewTime: string | null; workTip?: string };
+export type TaskState = {
+  id: string;
+  branch: string;
+  state: string;
+  question: string;
+  tip: string | null;
+  base: string | null;
+  pushedAt: string | null;
+  reviewTime: string | null;
+  workTip?: string;
+  corrections?: CorrectionRecord[];
+  notFollowing?: NotFollowing;
+};
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
+
+const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
+
+/** The named fields of an object from the VM that are strings; the rest left out. */
+const stringFields = (value: Record<string, unknown>, names: readonly string[]): Record<string, string> =>
+  Object.fromEntries(names.filter((name) => typeof value[name] === "string").map((name) => [name, value[name] as string]));
+
+const CORRECTION_FIELDS = ["file", "task", "receivedAt", "startedAt", "endedAt", "result", "summary", "tip"] as const;
+const NOT_FOLLOWING_FIELDS = ["base", "reason", "question"] as const;
+
+/** FLW-R12: the correction records with a file name; none: left out. */
+const correctionsOf = (value: unknown): { corrections?: CorrectionRecord[] } => {
+  const records = (Array.isArray(value) ? value : [])
+    .filter((record): record is Record<string, unknown> => isObject(record) && typeof record.file === "string")
+    .map((record) => stringFields(record, CORRECTION_FIELDS) as CorrectionRecord)
+    // Review: `task` says the record ran on a merged task's new task (a "(merged)" line): a roadmap id only.
+    .map(({ task, ...record }) => (task !== undefined && TASK_ID.test(task) ? { ...record, task } : record));
+  return records.length > 0 ? { corrections: records } : {};
+};
+
+/** FLW-R6: the mark of a branch that can't follow its base, when it is one. */
+const notFollowingOf = (value: unknown): { notFollowing?: NotFollowing } => (isObject(value) ? { notFollowing: stringFields(value, NOT_FOLLOWING_FIELDS) } : {});
 const TASK_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 /** REV-R2, R4: a task state file (DIR-R11, with S1's tip and base) read; {error} when it isn't one. */
@@ -63,6 +102,8 @@ export const parseTaskState = (source: string): (TaskState & { error?: undefined
     reviewTime: text(fields.reviewTime).trim().split(/\r?\n/)[0].trim() || null,
     // FLW-S2: kept only as a full commit id; anything else is left out (the tip then stands for it).
     ...(isOid(fields.workTip) ? { workTip: fields.workTip as string } : {}),
+    ...correctionsOf(fields.corrections),
+    ...notFollowingOf(fields.notFollowing),
   };
 };
 
