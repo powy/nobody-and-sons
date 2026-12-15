@@ -5,6 +5,9 @@ import { shellLine } from "./nbs-steps.mjs";
 
 export const short = (sha) => sha.slice(0, 12);
 
+/** FLW-D15: the most commits beyond what is known judged per branch (each costs a few git runs): S7 and S8 alike. */
+export const MAX_JUDGED = 200;
+
 /** A commit object's text (git cat-file commit) as its header lines and its message; null when it has no blank line. */
 const parseCommit = (raw) => {
   const end = raw.indexOf("\n\n");
@@ -57,7 +60,10 @@ export const followCandidates = ({ github, mailbox, merged }) =>
     .filter((branch) => mailbox.has(branch) && mailbox.get(branch) !== github.get(branch))
     .sort();
 
-/** Why one added commit isn't a refresh, or null when it is: a two-parent merge, clean, adding nothing of its own. */
+/**
+ * Why one added commit isn't a refresh, or null when it is: a two-parent merge, clean, adding nothing of its own.
+ * Security (ADR-0025's amendment): it also decides what factory's nbs-retire-merged deletes (FLW-S8).
+ */
 const notRefresh = ({ sha, parents, tree, mergedTree }) => {
   if (parents.length < 2) return `${short(sha)} is not a merge: new work`;
   if (parents.length > 2) return `${short(sha)} merges ${parents.length} parents`;

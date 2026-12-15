@@ -21,19 +21,20 @@ test("ADR-0015: the workspace names the two drop folders, their bundles and the 
 });
 
 test("ADR-0015: each wrapper takes exactly one argument, the project, and runs the engine's script with the host's name, from /, in an empty environment", () => {
-  assert.deepEqual(Object.keys(WRAPPERS), ["/opt/nbs/bin/nbs-take-main", "/opt/nbs/bin/nbs-bundle-branches"]);
+  assert.deepEqual(Object.keys(WRAPPERS), ["/opt/nbs/bin/nbs-take-main", "/opt/nbs/bin/nbs-bundle-branches", "/opt/nbs/bin/nbs-retire-merged"]);
   const text = wrapperContent("/opt/nbs/bin/nbs-take-main", "box");
   assert.match(text, /^#!\/bin\/sh\n/);
   assert.match(text, /\[ "\$#" -eq 1 \] \|\| /);
   assert.match(text, /\ncd \/ \|\| exit 1\n/);
   assert.match(text, /\nexec \/usr\/bin\/env -i PATH=\/usr\/bin:\/bin HOME=\/var\/lib\/factory \/opt\/nbs\/node\/bin\/node \/opt\/nbs\/engine\/ops\/factory-take-main\.mjs 'box' "\$1"\n$/);
   assert.match(wrapperContent("/opt/nbs/bin/nbs-bundle-branches", "box"), /ops\/factory-bundle-branches\.mjs 'box' "\$1"\n$/);
+  assert.match(wrapperContent("/opt/nbs/bin/nbs-retire-merged", "box"), /ops\/factory-retire-merged\.mjs 'box' "\$1"\n$/);
   for (const bad of ["Box", "b'x", "", "-x"]) assert.throws(() => wrapperContent("/opt/nbs/bin/nbs-take-main", bad), /host/, bad);
 });
 
-test("ADR-0015, FLW-R2, ADR-0025: the sudoers file holds exactly one rule: the user runs the two wrappers as factory, without a password", () => {
+test("ADR-0015, FLW-R2, ADR-0025, FLW-R15: the sudoers file holds exactly one rule: the user runs the three wrappers as factory, without a password", () => {
   const rules = sudoersContent("me").split("\n").filter((line) => line.trim() && !line.trimStart().startsWith("#"));
-  assert.deepEqual(rules, ["me ALL=(factory) NOPASSWD: /opt/nbs/bin/nbs-take-main, /opt/nbs/bin/nbs-bundle-branches"]);
+  assert.deepEqual(rules, ["me ALL=(factory) NOPASSWD: /opt/nbs/bin/nbs-take-main, /opt/nbs/bin/nbs-bundle-branches, /opt/nbs/bin/nbs-retire-merged"]);
   assert.doesNotMatch(sudoersContent("me"), /with their password/, "the comment says what the rule does");
   assert.doesNotMatch(sudoersContent("me"), /^\s*[#@]include/m, "#include is a directive for sudo, not a comment");
   assert.equal(BUNDLE_SUDOERS, "/etc/sudoers.d/60-nbs-bundles");
@@ -57,11 +58,12 @@ test("PRM-S0: install-host makes /opt/nbs/bin, the wrappers (root, 755) and the 
       { type: "createDir", path: "/opt/nbs/bin", owner: "root", group: "root", mode: 0o755 },
       { type: "createFile", path: "/opt/nbs/bin/nbs-take-main", owner: "root", group: "root", mode: 0o755 },
       { type: "createFile", path: "/opt/nbs/bin/nbs-bundle-branches", owner: "root", group: "root", mode: 0o755 },
+      { type: "createFile", path: "/opt/nbs/bin/nbs-retire-merged", owner: "root", group: "root", mode: 0o755 },
       { type: "installSudoers", path: BUNDLE_SUDOERS, owner: "root", group: "root", mode: 0o440 },
     ],
   );
-  assert.equal(plan.actions[3].content, sudoersContent("me"));
-  assert.match(describeAction(plan.actions[3]), /checked by visudo -c/);
+  assert.equal(plan.actions[4].content, sudoersContent("me"));
+  assert.match(describeAction(plan.actions[4]), /checked by visudo -c/);
   assert.deepEqual(planBundleWrappers(config, installed()), { stops: [], actions: [], notes: [] });
 });
 
