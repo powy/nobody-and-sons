@@ -1500,7 +1500,10 @@ test("FLW-R5: the quota gate is asked before an upkeep session: closed, none sta
   step(home);
   assert.equal(settle(home, "a").state, "done");
   moveMain(home, "work-a.txt", "main's own\n");
-  writeFileSync(join(home, "event.json"), `${event("allowed", 0.95)}\n`);
+  // The gate reads the newest session log (a probe only without fresh data): the quota rises there.
+  const sessions = join(home, ".agent-workflow", "logs", "shop", "director", "sessions");
+  const last = readdirSync(sessions).filter((name) => name.endsWith(".jsonl")).sort().at(-1);
+  appendFileSync(join(sessions, last), `${event("allowed", 0.95)}\n`);
   const closed = step(home);
   assert.match(closed.stdout, /a: its upkeep session waits for the quota gate/);
   assert.equal(upkeepSeen(home).length, 0);
@@ -1509,7 +1512,7 @@ test("FLW-R5: the quota gate is asked before an upkeep session: closed, none sta
   assert.equal(waiting.notFollowing, undefined);
   assert.equal(git(shop(home), "status", "--porcelain"), "");
   assert.equal(existsSync(join(shop(home), ".git", "MERGE_HEAD")), false);
-  writeFileSync(join(home, "event.json"), `${event()}\n`);
+  appendFileSync(join(sessions, last), `${event()}\n`);
   step(home);
   settleUpkeep(home, "a");
   assert.equal(upkeepSeen(home).length, 1);
