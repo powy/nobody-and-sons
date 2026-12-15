@@ -21,18 +21,21 @@ const stop = (error) => ({ ok: false, error: printable(error), pushed: [], held:
 // A ref file is one line; packed-refs as pr-sync-io reads it.
 const REF_MAX = 1024;
 const PACKED_REFS_MAX = 16 * 1024 * 1024;
-const PLAIN_NAME = /^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
+const MAX_ADDED = 200;
+const PLAIN_NAME =/^[A-Za-z0-9][A-Za-z0-9._/-]*$/;
 
 /**
  * FLW-R14 (review): a mailbox branch's commit read from its files as the user (group factory), only to know whether
  * a bundle is needed: null when the mailbox hasn't the branch, undefined when it can't tell (a name it won't put in a
  * path, a file it can't read). The commits themselves are read only from the staging repo.
  */
-const mailboxTip = (paths, branch, packed) => {
+const mailboxTip = (paths, branch) => {
   if (!PLAIN_NAME.test(branch) || branch.split("/").some((part) => part === "" || part === "." || part === "..")) return undefined;
+  // The loose file first, then packed-refs, the order git reads them in (a pack-refs between the two stays seen).
   const loose = readPlainFile(`${paths.mailbox}/refs/heads/${branch}`, REF_MAX);
   if (loose === undefined) return undefined;
-  if (loose === null && packed === undefined) return undefined;
+  const packed = loose === null ? readPlainFile(`${paths.mailbox}/packed-refs`, PACKED_REFS_MAX) : null;
+  if (packed === undefined) return undefined;
   return mailboxBranchSha(branch, loose, packed);
 };
 
@@ -52,9 +55,9 @@ const writeHeld = (paths, remember) => {
   renameSync(`${file}.tmp`, file);
 };
 
-/** GitHub's branches (git ls-remote origin 'refs/heads/*'), name → commit, or an error. */
-const gitHubBranches = (checkout, env) => {
-  const listed = spawnSync("git", ["ls-remote", "origin", `${HEADS}*`], { cwd: checkout, encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"] });
+/** GitHub's branches (git ls-remote <url> 'refs/heads/*', from the checkout), name → commit, or an error. */
+const gitHubBranches = (checkout, url, env) => {
+  const listed = spawnSync("git", ["ls-remote", url, `${HEADS}*`], { cwd: checkout, encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"] });
   if (listed.status !== 0) return { error: `git ls-remote origin failed: ${failedWords(listed)}` };
   const entries = listed.stdout
     .split("\n")
@@ -113,20 +116,23 @@ export const followOpenPrs = (config, project, { dryRun, bundle, factoryUid, say
 
 const followLocked = (config, project, { paths, checkout, bundle, factoryUid, unattended }) => {
   const env = remoteEnvFor(checkout, unattended);
-  const listed = gitHubBranches(checkout, env);
+  // Review: GitHub's branches are read from the URL pushed to, the one checked, never another repo's.
+  const origin = originUrl(config, project, checkout);
+  if (origin.error) return stop(origin.error);
+  const listed = gitHubBranches(checkout, origin.url, env);
   if (listed.error) return stop(listed.error);
   const staging = paths.staging;
   const has = (sha) => stagingGit(staging, ["cat-file", "-e", `${sha}^{commit}`]).status === 0;
-  const inMain = (sha) => has(sha) && stagingGit(staging, ["merge-base", "--is-ancestor", sha, `${HEADS}main`]).status === 0;
-  // With every branch on GitHub in main as the last bundle showed it (or none but main), nothing to follow: no bundle.
+  // Merged: in GitHub's main when the staging repo has it (it may have no bundle this run), else in the staging repo's.
+  const gitHubMain = listed.branches.get("main");
+  const mainRef = gitHubMain !== undefined && has(gitHubMain) ? gitHubMain : `${HEADS}main`;
+  const inMain = (sha) => has(sha) && stagingGit(staging, ["merge-base", "--is-ancestor", sha, mainRef]).status === 0;
+  // With every branch on GitHub in main (or none but main), nothing to follow: no bundle.
   const others = [...listed.branches].filter(([name]) => name !== "main");
   if (others.every(([, sha]) => inMain(sha))) return { ok: true, pushed: [], held: [] };
-  const origin = originUrl(config, project, checkout);
-  if (origin.error) return stop(origin.error);
   // Review: no bundle when the staging repo already has every mailbox tip of a branch on GitHub (a held branch, judged
   // before, costs factory nothing every 15 minutes); a tip it hasn't, or one that can't be read, asks for one.
-  const packed = readPlainFile(`${paths.mailbox}/packed-refs`, PACKED_REFS_MAX);
-  const fromFiles = others.map(([name]) => [name, mailboxTip(paths, name, packed)]);
+  const fromFiles = others.map(([name]) => [name, mailboxTip(paths, name)]);
   let mailbox;
   if (fromFiles.every(([, tip]) => tip === null || (tip !== undefined && has(tip)))) {
     mailbox = new Map(fromFiles.filter(([, tip]) => tip !== null));
@@ -192,7 +198,10 @@ const judgeBranch = (staging, { branch, tip, onGitHub, has, bases, known }) => {
   const identity = identityOf(committer.slice("committer ".length));
   const added = stagingGit(staging, ["rev-list", "--parents", tip, "--not", ...new Set(known.values())]);
   if (added.status !== 0) return { reason: `its commits can't be read: ${failedWords(added)}` };
-  for (const [sha, ...parents] of added.stdout.split("\n").filter(Boolean).map((line) => line.split(" "))) {
+  const lines = added.stdout.split("\n").filter(Boolean);
+  // Review: each commit costs a few git runs under the sync's lock; a refresh adds a handful.
+  if (lines.length > MAX_ADDED) return { reason: `it adds ${lines.length} commits, more than the ${MAX_ADDED} the timer judges` };
+  for (const [sha, ...parents] of lines.map((line) => line.split(" "))) {
     const reason = commitProblem(staging, { sha, parents, branch, bases, identity });
     if (reason !== null) return { reason };
   }

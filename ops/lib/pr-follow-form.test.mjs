@@ -30,6 +30,7 @@ test("FLW-D16: other headers or another identity are held", () => {
   assert.match(form(commit({ headers: [base[0], base[1], base[3], base[4]] })), /headers/);
   assert.match(form(commit({ headers: [...base.slice(0, 3), `author you <you@example.invalid> 1 +0000`, base[4]] })), /is not by director/);
   assert.match(form("no blank line"), /can't be read/);
+  assert.match(form(commit({ headers: [...base.slice(0, 4), "committerX"] })), /headers/);
 });
 
 test("FLW-D16: an identity is the header's name and email, its date aside", () => {

@@ -17,7 +17,7 @@ export const identityOf = (value) => value.replace(/ [0-9]+ [+-][0-9]{4}$/, "");
 
 const header = (line) => {
   const space = line.indexOf(" ");
-  return { key: line.slice(0, space), value: line.slice(space + 1) };
+  return space <= 0 ? { key: "", value: line } : { key: line.slice(0, space), value: line.slice(space + 1) };
 };
 
 /**
@@ -82,7 +82,7 @@ export const followLines = (project, { pushed, held }, { verbose }) => [
 /** FLW-R14: the dry run's steps. */
 export const followDryRunLines = (project) => [
   `then the branches on GitHub follow their mailbox tip, for the director's merges only (FLW-R14):`,
-  `+ ${shellLine(["git", "ls-remote", "origin", "refs/heads/*"])} (nothing more when every branch is in main)`,
+  `+ ${shellLine(["git", "ls-remote", "origin", "refs/heads/*"])} (origin's push URL, checked as the project's repo; nothing more when every branch is in main)`,
   `+ ${shellLine(["sudo", "-n", "-u", FACTORY, `${WRAPPERS_DIR}/nbs-bundle-branches`, project])} (a fresh branches.bundle into the staging repo)`,
   "each branch whose mailbox tip moved: every added commit must be a two-parent merge equal to git merge-tree --write-tree of its parents",
   `+ ${shellLine(["git", "push", "<origin>", "<tip>:refs/heads/<branch>"])} (from the staging repo, a fast-forward)`,
