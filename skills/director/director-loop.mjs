@@ -25,6 +25,7 @@ import { parseNameStatus, specStatus, specWaits } from "./lib/stack.mjs";
 import { followBase, followDecision, followed, followOrder, listed, notFollowing, workTipOf } from "./lib/follow.mjs";
 import { branchFate, isRetired, retired, worktreeFate } from "./lib/retire.mjs";
 import { correctionEnded, correctionMoved, correctionPrompt, nextCorrection, parseCorrectionName } from "./lib/corrections.mjs";
+import { impactAnswerName, impactEnded, impactProblem, impactPrompt, impactStarted, impactsDue, judgeImpact, nextImpact, propagationRecorded } from "./lib/impact.mjs";
 import { judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted } from "./lib/upkeep.mjs";
 
 const USAGE = "usage: director-loop [--dry-run] [--once] [project]";
@@ -361,8 +362,11 @@ const settleRunning = (paths, task, settings, { now, stopRequested, dryRun, sign
   if (gone) git(paths.checkout, "worktree", "prune");
   const attemptEnded = { ...endAttempt(task, { now: new Date(), ...result }, settings.maxAttempts), ...(result.pushed ?? {}) };
   // FLW-R12: a correction ends with its attempt when the task is done or blocked; else it stays pending, tried again.
-  const ended = attempt.correction && ["done", "blocked"].includes(attemptEnded.state) ? endCorrection(paths, attemptEnded, attempt.correction, result) : attemptEnded;
+  const correctionEnds = attempt.correction && ["done", "blocked"].includes(attemptEnded.state);
+  const ended = correctionEnds ? endCorrection(paths, attemptEnded, attempt.correction, result) : attemptEnded;
   writeTask(paths.tasks, ended);
+  // FLW-R11: `task.tip`, the tip before the attempt, is where the correction's diff starts.
+  if (correctionEnds) makeImpactsDue(paths, ended, attempt.correction, task.tip);
   commitFolder(paths.folder, `director: ${task.id} ${result.result}${result.reason ? `: ${result.reason}` : ""}`.slice(0, 200));
   console.log(`${task.id}: attempt ${ended.attempts.length} ${result.result}${result.reason ? `: ${result.reason}` : ""}; task ${ended.state}`);
   return ended;
@@ -403,6 +407,18 @@ const endCorrection = (paths, task, file, result) => {
   if (existsSync(join(correctionsFolder(paths), file))) moveCorrection(paths, file, "done");
   console.log(`${task.id}: the correction ${file} ended ${task.state}`);
   return recorded;
+};
+
+/**
+ * FLW-R11: a correction of `task` (as written) ended done with a new tip (`from`: its tip before) makes an impact due on
+ * each done branch built on it; written here, committed with the task's end.
+ */
+const makeImpactsDue = (paths, task, file, from) => {
+  if (task.state !== "done" || from === undefined || task.tip === undefined || task.tip === from) return;
+  const tasks = readTasks(paths.tasks);
+  const due = impactsDue(tasks, { task: task.id, file, from, to: task.tip, now: new Date() }, mergedTasks(paths.checkout, tasks, { fetch: false }));
+  for (const each of due) writeTask(paths.tasks, each);
+  if (due.length) console.log(`${task.id}: an impact session will check ${listed(due.map((each) => each.branch))} against it`);
 };
 
 /**
@@ -715,14 +731,174 @@ const followStep = (paths, settings, dryRun, project) => {
     for (const { task, base } of plan) {
       if (followDue(checkout, tips, task, base).decision === "refresh") console.log(`(dry run) ${task.id}: would merge ${base} into ${task.branch}`);
     }
+    // An upkeep due goes first (startDueUpkeep), as in a real step.
+    const impact = nextUpkeep(tasks, tips, merged) === undefined && nextImpact(tasks, { order: followOrder(tasks, merged), merged, ready: impactReady(checkout, tasks, tips, merged) });
+    if (impact) console.log(`(dry run) ${impact.id}: would start an impact session for ${impactFiles(impact)}`);
     return false;
   }
   // FLW-R15: before the refreshes, which put the checkout back on the branch it had.
   retireMergedTasks(paths, toRetire);
   refreshDoneBranches(paths, settings, plan, tips);
-  // FLW-R5, FLW-D18: after the other refreshes, one upkeep session, the gate's go first.
-  if (!existsSync(join(paths.folder, ".nbs-stop-requested"))) startDueUpkeep(paths, project, settings, tips, merged);
+  // FLW-R5, FLW-D18: after the other refreshes, one upkeep session, the gate's go first; FLW-R11, FLW-D21: else one
+  // impact session.
+  if (!existsSync(join(paths.folder, ".nbs-stop-requested"))) {
+    startDueUpkeep(paths, project, settings, tips, merged);
+    const afterUpkeep = readTasks(paths.tasks);
+    if (!Object.values(afterUpkeep).some((task) => task.upkeep?.state === "running")) startDueImpact(paths, project, settings, afterUpkeep, tips, merged);
+  }
   return true;
+};
+
+// ---- FLW-S6: the impact sessions ----
+
+const impactAnswerPath = (paths, id) => join(paths.tasks, impactAnswerName(id));
+const impactFiles = (task) => listed(task.impact.corrections.map((entry) => entry.file));
+
+/**
+ * FLW-R11, FLW-D21: whether a task's impact can start: its mailbox tip holds its base's (it follows it) and each
+ * correction's new tip (the correction reached it).
+ */
+const impactReady = (checkout, tasks, tips, merged) => (task) => {
+  const branchTip = tips.get(task.branch);
+  const baseTip = tips.get(followBase(task, tasks, merged));
+  if (branchTip === undefined || baseTip === undefined) return false;
+  return [baseTip, ...task.impact.corrections.map((entry) => entry.to)].every((tip) => contains(checkout, tip, branchTip));
+};
+
+/** FLW-R11: the next impact due and ready, started in the checkout at its branch's tip, once the quota gate allows it. */
+const startDueImpact = (paths, project, settings, tasks, tips, merged) => {
+  const checkout = paths.checkout;
+  const task = nextImpact(tasks, { order: followOrder(tasks, merged), merged, ready: impactReady(checkout, tasks, tips, merged) });
+  if (task === undefined) return;
+  if (git(checkout, "status", "--porcelain").out) {
+    console.log(`${task.id}: its impact session waits: uncommitted changes in ${checkout}`);
+    return;
+  }
+  const gate = askGate(project, false);
+  if (!gate.go) {
+    console.log(`${task.id}: its impact session waits for the quota gate: ${gate.report}`);
+    return;
+  }
+  // Review: the session's result is judged against the task's recorded tip (deliverImpact): it starts there, and only
+  // when the mailbox has the same.
+  if (tips.get(task.branch) !== task.tip) {
+    console.log(`${task.id}: its impact session waits: the mailbox's ${task.branch} isn't its recorded tip`);
+    return;
+  }
+  const returnTo = checkoutPlace(checkout);
+  const detached = git(checkout, "switch", "-q", "--detach", task.tip);
+  if (detached.status !== 0) {
+    console.log(`${task.id}: its impact session waits: can't check out its tip: ${detached.err}`);
+    return;
+  }
+  const now = new Date();
+  const session = `${stamp(now)}-${process.pid}-${task.id}-impact.jsonl`;
+  const outcomePath = impactAnswerPath(paths, task.id);
+  if (existsSync(outcomePath)) renameSync(outcomePath, `${outcomePath}.${stamp(now)}`);
+  // Recorded as running before the spawn, as an upkeep (a loop that dies in between never starts a second one).
+  writeTask(paths.tasks, impactStarted(task, { now, session, returnTo }));
+  const pid = spawnClaude(paths, session, {
+    prompt: impactPrompt({ project, task, impact: task.impact, outcomePath, checkCommand: settings.checkCommand, correctionsFolder: correctionsFolder(paths), rules: SKILL }),
+    flags: claudeFlags(settings, "upkeep"),
+    cwd: checkout,
+    env: { DIRECTOR_IMPACT: task.id, DIRECTOR_BRANCH: task.branch, DIRECTOR_OUTCOME: outcomePath },
+    what: `${task.id}: the impact session`,
+  });
+  if (pid === undefined) {
+    putBack(checkout, returnTo);
+    writeTask(paths.tasks, task);
+    console.log(`${task.id}: claude could not be started: its impact session waits`);
+    return;
+  }
+  writeTask(paths.tasks, impactStarted(task, { now, session, pid, identity: identityOf(pid), returnTo }));
+  commitFolder(paths.folder, `director: ${task.id} impact session started`);
+  console.log(`${task.id}: an impact session checks ${task.branch} against the correction ${impactFiles(task)} (session ${session})`);
+};
+
+/** FLW-R11: what the session left: { tip } pushed after the check, {} when it changed nothing, or { problem }. */
+const deliverImpact = (paths, task, settings) => {
+  const checkout = paths.checkout;
+  const dirty = git(checkout, "status", "--porcelain").out !== "";
+  const hasTip = contains(checkout, task.tip, "HEAD");
+  const hasMerges = hasTip && git(checkout, "rev-list", "--merges", "-n", "1", `${task.tip}..HEAD`).out !== "";
+  const problem = impactProblem({ mergeInProgress: mergeInProgress(checkout), dirty, hasTip, hasMerges });
+  if (problem !== null) return { problem };
+  const head = mustGit(checkout, "rev-parse", "HEAD");
+  if (head === task.tip) return {};
+  // REV-R3: the commit checked is the one pushed.
+  const failure = runCheck(paths, task, settings, checkout);
+  if (failure !== null) return { problem: `after the session, ${failure}` };
+  const refused = pushTip(checkout, head, task.branch);
+  return refused === null ? { tip: head } : { problem: refused };
+};
+
+const SESSION_TEXT_MAX = 300;
+/** A session's text cut at SESSION_TEXT_MAX characters, the cut said; undefined stays undefined. */
+const cutText = (text) => {
+  if (text === undefined) return undefined;
+  const characters = [...String(text)];
+  return characters.length > SESSION_TEXT_MAX ? `${characters.slice(0, SESSION_TEXT_MAX).join("")} … (cut)` : String(text);
+};
+
+/** The impact's result as recorded (FLW-R11): an answer done is changed or unchanged. */
+const impactResult = (judged, merged, delivered) => {
+  if (merged) return { result: "merged", reason: "its branch was merged meanwhile: nothing pushed" };
+  if (delivered.problem) return { result: "failed", reason: delivered.problem };
+  if (judged.result === "done") return { result: delivered.tip ? "changed" : "unchanged", reason: judged.reason };
+  return judged;
+};
+
+/**
+ * FLW-R11, R12: the running impact session settled, at each step while one runs (the step holds after it): still
+ * running (said), or ended: what it changed checked and pushed, its result recorded on the task and on each
+ * correction it read; a stop or the quota leave it due. The answer set aside and the checkout put back in every case.
+ */
+const settleImpact = (paths, settings, task, { stopRequested, dryRun }) => {
+  const impact = task.impact;
+  const alive = sessionAlive(impact);
+  const answerPath = impactAnswerPath(paths, task.id);
+  // Review: no pid, the loop ended between the record and the spawn: no session ran, so it is due again (as a stop),
+  // never a failure (not retried, FLW-D21).
+  const judged =
+    impact.pid === undefined
+      ? { result: "stopped", reason: "the loop ended before its session started" }
+      : judgeImpact({ impact, now: new Date(), alive, taskHours: settings.taskHours, quotaRefused: quotaRefused(join(paths.sessions, impact.session)), stopRequested, outcomeText: readIfPresent(answerPath) });
+  if (judged === null) {
+    console.log(`${task.id}: its impact session is running (since ${impact.startedAt})`);
+    return;
+  }
+  if (dryRun) {
+    console.log(`(dry run) ${task.id}: would end its impact session as ${judged.result}: ${judged.reason}`);
+    return;
+  }
+  if (alive) interrupt(impact);
+  const now = new Date();
+  const checkout = paths.checkout;
+  const merged = judged.result === "done" && mergedMeanwhile(checkout, task);
+  const delivered = judged.result === "done" && !merged ? deliverImpact(paths, task, settings) : {};
+  // Review: the session's texts cut before they are kept twice (the task, the corrected task's record): a task file
+  // over the host's limit leaves the review report.
+  const { reason, question, ...judgedRest } = impactResult(judged, merged, delivered);
+  const result = { ...judgedRest, reason: cutText(reason), question: cutText(question) };
+  const pushed = delivered.tip ? recordPush(paths, task, settings, checkout, delivered.tip) : {};
+  if (delivered.tip) moveLocalBranch(checkout, task.branch, delivered.tip);
+  putBack(checkout, impact.returnTo);
+  const ended = impactEnded({ ...task, ...pushed }, { now, result: result.result, summary: result.reason ?? "", question: result.question, pushed: delivered.tip });
+  writeTask(paths.tasks, ended);
+  // FLW-R12: each correction it read gets the propagation, once the session counted (not a stop, not the quota).
+  if (ended.impact === undefined) {
+    const tasks = readTasks(paths.tasks);
+    const recorded = impact.corrections.reduce((byId, entry) => {
+      const corrected = byId[entry.task] ?? tasks[entry.task];
+      if (corrected === undefined) return byId;
+      return { ...byId, [entry.task]: propagationRecorded(corrected, { file: entry.file, task: task.id, result: result.result, summary: result.reason ?? "", question: result.question, tip: delivered.tip }) };
+    }, {});
+    for (const corrected of Object.values(recorded)) writeTask(paths.tasks, corrected);
+  }
+  if (existsSync(answerPath)) renameSync(answerPath, `${answerPath}.${stamp(now)}`);
+  commitFolder(paths.folder, `director: ${task.id} impact ${result.result}${result.reason ? `: ${result.reason}` : ""}`.slice(0, 200));
+  if (delivered.tip) console.log(`${task.id}: the impact session changed ${task.branch}: checked and pushed`);
+  else console.log(`${task.id}: its impact session ended (${result.result}: ${result.reason})${ended.impact ? ": tried again later" : ""}`);
 };
 
 // ---- FLW-S3: the upkeep session ----
@@ -1238,6 +1414,9 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   // FLW-R5, FLW-D18: a running upkeep session holds the loop, like a fill; a stop interrupts it.
   const upkeeps = settings ? Object.values(tasks).filter((task) => task.upkeep?.state === "running") : [];
   for (const task of upkeeps) settleUpkeep(paths, settings, task, { stopRequested, dryRun });
+  // FLW-R11: a running impact session too.
+  const impacts = settings ? Object.values(tasks).filter((task) => task.impact?.state === "running") : [];
+  for (const task of impacts) settleImpact(paths, settings, task, { stopRequested, dryRun });
   if (stopRequested) {
     if (dryRun) {
       console.log("(dry run) a stop is requested: would answer wrapped-up and exit");
@@ -1250,7 +1429,7 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   }
   // A step that ends an attempt (or a fill) starts nothing: the next step does. A running fill holds the roadmap.
   const running = settled.filter((task) => task.state === "running" && !task.wouldEnd);
-  if (settled.length > running.length || fill?.running || fill?.endedNow || upkeeps.length) return { state: "running", settings };
+  if (settled.length > running.length || fill?.running || fill?.endedNow || upkeeps.length || impacts.length) return { state: "running", settings };
   // FLW-R8: with no session running, a pending correction goes before the refreshes, the roadmap and the fill; a stop
   // item doesn't hold it (the roadmap may even be unreadable: its items only name a correction's task).
   if (parsedSettings.ok && running.length === 0) {
@@ -1267,8 +1446,8 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   }
   // FLW-R4: between tasks, before the next item is chosen (it may stack on a branch refreshed here).
   const fetched = settings && running.length === 0 ? followStep(paths, settings, dryRun, project) : false;
-  // FLW-R5: an upkeep session started here holds the rest of the step.
-  if (Object.values(readTasks(paths.tasks)).some((task) => task.upkeep?.state === "running")) return { state: "running", settings };
+  // FLW-R5, R11: an upkeep or impact session started here holds the rest of the step.
+  if (Object.values(readTasks(paths.tasks)).some((task) => task.upkeep?.state === "running" || task.impact?.state === "running")) return { state: "running", settings };
   if (!parsedSettings.ok || !roadmap.ok) return { state: running.length ? "running" : "idle", settings };
   // DIR-R6: one more task while fewer than the maximum run.
   if (running.length >= settings.maxConcurrentTasks) return { state: "running", settings };

@@ -5,7 +5,7 @@
 export const listed = (paths) => (paths.length > 20 ? `${paths.slice(0, 20).join(", ")} and ${paths.length - 20} more` : paths.join(", "));
 
 /** The task whose branch is the given one, if any. */
-const taskOfBranch = (tasks, branch) => Object.values(tasks).find((task) => task.branch === branch);
+export const taskOfBranch = (tasks, branch) => Object.values(tasks).find((task) => task.branch === branch);
 
 /**
  * FLW-R3, R4: the branch a task follows: the branch it is stacked on (its recorded base) while that branch's task is
