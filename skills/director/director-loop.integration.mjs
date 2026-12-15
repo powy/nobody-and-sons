@@ -1486,3 +1486,54 @@ test("FLW-R3: a new attempt on a stacked branch merges its base's later commits"
   writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
   run(home, "shop");
 });
+
+// FLW-S8: a merged task retired in the VM (FLW-R15, FLW-D17).
+const localBranch = (home, branch) => spawnSync("git", ["rev-parse", "--verify", "--quiet", `refs/heads/${branch}`], { cwd: shop(home) }).status === 0;
+
+test("FLW-R15: a merged task is retired: marked merged (state done), its local branch deleted, said once; the mailbox untouched", () => {
+  const home = makeHome("retire-merged", { roadmap: "- a: First\n" });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  const tip = mailboxTip(home, "feat/a");
+  mergeInMailbox(home, "feat/a");
+  const result = step(home);
+  assert.match(result.stdout, /a: merged; feat\/a retired/);
+  const task = taskState(home, "a");
+  assert.equal(task.state, "done");
+  assert.match(task.merged, /^\d{4}-\d{2}-\d{2}T/);
+  assert.equal(localBranch(home, "feat/a"), false, "the local branch is gone");
+  assert.equal(mailboxTip(home, "feat/a"), tip, "the VM never deletes in the mailbox");
+  assert.equal(git(shop(home), "status", "--porcelain"), "");
+  assert.equal(git(folder(home), "status", "--porcelain"), "", "the new state committed");
+  const again = step(home);
+  assert.doesNotMatch(again.stdout, /retired/, "said once");
+  assert.equal(taskState(home, "a").merged, task.merged);
+});
+
+test("FLW-R15: a merged task whose local branch holds commits nowhere else keeps the branch, said; the task is still retired", () => {
+  const home = makeHome("retire-keep", { roadmap: "- a: First\n" });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  mergeInMailbox(home, "feat/a");
+  git(shop(home), "switch", "-q", "feat/a");
+  commitFile(shop(home), "local.txt", "only here\n", "feat: local only");
+  const local = git(shop(home), "rev-parse", "HEAD");
+  const result = step(home);
+  assert.match(result.stdout, /a: feat\/a kept: commits neither main nor its last push has/);
+  assert.equal(git(shop(home), "rev-parse", "refs/heads/feat/a"), local);
+  assert.ok(taskState(home, "a").merged, "retired all the same: never refreshed again");
+});
+
+test("FLW-R15: --dry-run says what it would retire and changes nothing", () => {
+  const home = makeHome("retire-dry", { roadmap: "- a: First\n" });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  mergeInMailbox(home, "feat/a");
+  const head = git(folder(home), "rev-parse", "HEAD");
+  const result = run(home, "--dry-run", "--once", "shop");
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /\(dry run\) a: would retire feat\/a \(merged\)/);
+  assert.equal(localBranch(home, "feat/a"), true);
+  assert.equal(taskState(home, "a").merged, undefined);
+  assert.equal(git(folder(home), "rev-parse", "HEAD"), head);
+});

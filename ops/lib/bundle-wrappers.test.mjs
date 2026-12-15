@@ -28,12 +28,13 @@ test("ADR-0015: each wrapper takes exactly one argument, the project, and runs t
   assert.match(text, /\ncd \/ \|\| exit 1\n/);
   assert.match(text, /\nexec \/usr\/bin\/env -i PATH=\/usr\/bin:\/bin HOME=\/var\/lib\/factory \/opt\/nbs\/node\/bin\/node \/opt\/nbs\/engine\/ops\/factory-take-main\.mjs 'box' "\$1"\n$/);
   assert.match(wrapperContent("/opt/nbs/bin/nbs-bundle-branches", "box"), /ops\/factory-bundle-branches\.mjs 'box' "\$1"\n$/);
+  assert.match(wrapperContent("/opt/nbs/bin/nbs-retire-merged", "box"), /ops\/factory-retire-merged\.mjs 'box' "\$1"\n$/);
   for (const bad of ["Box", "b'x", "", "-x"]) assert.throws(() => wrapperContent("/opt/nbs/bin/nbs-take-main", bad), /host/, bad);
 });
 
-test("ADR-0015, FLW-R2, ADR-0025: the sudoers file holds exactly one rule: the user runs the two wrappers as factory, without a password", () => {
+test("ADR-0015, FLW-R2, ADR-0025, FLW-R15: the sudoers file holds exactly one rule: the user runs the three wrappers as factory, without a password", () => {
   const rules = sudoersContent("me").split("\n").filter((line) => line.trim() && !line.trimStart().startsWith("#"));
-  assert.deepEqual(rules, ["me ALL=(factory) NOPASSWD: /opt/nbs/bin/nbs-take-main, /opt/nbs/bin/nbs-bundle-branches"]);
+  assert.deepEqual(rules, ["me ALL=(factory) NOPASSWD: /opt/nbs/bin/nbs-take-main, /opt/nbs/bin/nbs-bundle-branches, /opt/nbs/bin/nbs-retire-merged"]);
   assert.doesNotMatch(sudoersContent("me"), /with their password/, "the comment says what the rule does");
   assert.doesNotMatch(sudoersContent("me"), /^\s*[#@]include/m, "#include is a directive for sudo, not a comment");
   assert.equal(BUNDLE_SUDOERS, "/etc/sudoers.d/60-nbs-bundles");
