@@ -384,17 +384,17 @@ const prompt = (project, item, task, outcomePath, conflict, place) =>
     .join("\n\n");
 
 /**
- * DIR-R10, FLW-R3, DIR-D20: the base (main, or the unmerged branch the task stacks on) merged into what the checkout
- * has (the task's branch, or FLW-R4's detached tip; clean): { merged } (it changed it), { conflict } (aborted: as it
- * was), or { problem } (aborted). `commit`: what to merge, the mailbox's base by default.
- */
-/**
  * The base merged into what the checkout has, git's result as it is (a conflict left in progress). FLW-D16: the host
  * pushes to GitHub only merges with this exact message. --ff: a fast-forward when possible, whatever merge.ff says.
  */
 const mergeCommit = (checkout, branch, base, commit) => git(checkout, "merge", "-q", "--ff", "--no-edit", "-m", `Merge branch '${base}' into ${branch}`, commit);
 
-const mergeBase = (checkout, branch, base, commit = `origin/${base}`) => {
+/**
+ * DIR-R10, FLW-R3, DIR-D20: the base (main, or the unmerged branch the task stacks on) merged into what the checkout
+ * has (the task's branch, or FLW-R4's detached tip; clean): { merged } (it changed it), { conflict } (aborted: as it
+ * was), or { problem } (aborted). `commit`: what to merge, the mailbox's base by default.
+ */
+const mergeBase =(checkout, branch, base, commit = `origin/${base}`) => {
   const before = git(checkout, "rev-parse", "HEAD").out;
   const merge = mergeCommit(checkout, branch, base, commit);
   if (merge.status === 0) return { merged: git(checkout, "rev-parse", "HEAD").out !== before };
@@ -461,7 +461,6 @@ const prepareWorktree = (paths, item, running, base) => {
   return added.status === 0 ? { checkout: path } : { problem: `can't make a worktree for ${branch}: ${added.err}` };
 };
 
-/** DIR-R3: one headless session for the item, detached, its output in the sessions folder. */
 /**
  * A headless claude session started detached in its own process group, its output appended to its log in sessions/:
  * its pid, or undefined when it couldn't start (said on standard error as `<what> failed: …`).
@@ -477,7 +476,8 @@ const spawnClaude = (paths, session, { prompt: text, flags, cwd, env, what }) =>
   return child.pid;
 };
 
-const startSession = (paths, project, item, tasks, settings, running, { base, stack }) => {
+/** DIR-R3: one headless session for the item, detached, its output in the sessions folder. */
+const startSession =(paths, project, item, tasks, settings, running, { base, stack }) => {
   // S6: above one task at once, each in its own worktree; at one, in the checkout as before. REV-R5: a new branch
   // starts from its base (the unmerged task it stacks on, else main).
   const place = settings.maxConcurrentTasks > 1 ? prepareWorktree(paths, item, running, base) : { problem: switchBranch(paths.checkout, item.branch, base), inCheckout: true };
@@ -497,7 +497,6 @@ const startSession = (paths, project, item, tasks, settings, running, { base, st
   const conflict = merge.conflict ? { base, files: merge.conflict } : undefined;
   const now = new Date();
   const session = `${stamp(now)}-${process.pid}-${item.id}.jsonl`;
-  mkdirSync(paths.sessions, { recursive: true });
   mkdirSync(paths.tasks, { recursive: true });
   const outcomePath = join(paths.tasks, `${item.id}.outcome.json`);
   if (existsSync(outcomePath)) renameSync(outcomePath, `${outcomePath}.${stamp(now)}`);
@@ -513,10 +512,9 @@ const startSession = (paths, project, item, tasks, settings, running, { base, st
     console.log(`${item.id}: claude could not be started: no attempt recorded`);
     return;
   }
-  const child = { pid };
   // REV-R2, R5, REV-D11: this attempt's base and place, kept for its push (a base merged since an earlier attempt is
   // main now, as the prompt said).
-  const started = startAttempt(tasks[item.id], item, { now, session, pid: child.pid, identity: identityOf(child.pid), checkout: place.inCheckout ? undefined : checkout });
+  const started = startAttempt(tasks[item.id], item, { now, session, pid, identity: identityOf(pid), checkout: place.inCheckout ? undefined : checkout });
   const task = { ...started, base, stack };
   writeTask(paths.tasks, task);
   commitFolder(paths.folder, `director: start ${item.id} (attempt ${task.attempts.length})`);
@@ -750,8 +748,6 @@ const settleUpkeep = (paths, settings, task, { stopRequested, dryRun }) => {
   }
   if (alive) interrupt(upkeep);
   const now = new Date();
-  // Judged: the answer kept beside, never read again.
-  if (existsSync(answerPath)) renameSync(answerPath, `${answerPath}.${stamp(now)}`);
   const checkout = paths.checkout;
   const merged = judged.result === "done" && mergedMeanwhile(checkout, task);
   const delivered = judged.result === "done" && !merged ? deliverUpkeep(paths, task, settings) : {};
@@ -764,6 +760,9 @@ const settleUpkeep = (paths, settings, task, { stopRequested, dryRun }) => {
   putBack(checkout, upkeep.returnTo);
   const ended = upkeepEnded({ ...task, ...pushed }, { now, result: result.result, reason: result.reason, question: result.question, pushed: delivered.tip });
   writeTask(paths.tasks, ended);
+  // Judged and recorded: the answer kept beside, never read again (one left by a crash before is set aside at the
+  // next start).
+  if (existsSync(answerPath)) renameSync(answerPath, `${answerPath}.${stamp(now)}`);
   commitFolder(paths.folder, `director: ${task.id} upkeep ${result.result}${result.reason ? `: ${result.reason}` : ""}`.slice(0, 200));
   if (delivered.tip) console.log(`${task.id}: the upkeep session resolved it: ${upkeep.base} merged into ${task.branch}, checked and pushed`);
   else if (ended.notFollowing) console.log(`${task.id}: ${task.branch} can't follow ${upkeep.base}: ${ended.notFollowing.reason}`);
@@ -1028,8 +1027,7 @@ const fillStep = (paths, project, dryRun, settings) => {
     console.log("claude could not be started: no fill");
     return "idle";
   }
-  const child = { pid };
-  writeFill(paths.fill, { running: true, startedAt: now.toISOString(), session, pid: child.pid, ...identityOf(child.pid), hashes });
+  writeFill(paths.fill, { running: true, startedAt: now.toISOString(), session, pid, ...identityOf(pid), hashes });
   console.log(`filling the roadmap on copies in ${paths.fillWork} (session ${session})`);
   return "running";
 };
