@@ -5,7 +5,7 @@ You are a correction session of the director's loop (spec `docs/specs/FLW-follow
 Everything `~/.claude/skills/director/TASK.md` says holds for you (read it first: your scope, the branch, never push, the skills at their gates, when to answer `blocked`, the review document, the answer's form), with these differences:
 
 ## The remark
-- **It is in a file**, whose path is in the prompt and in `$DIRECTOR_CORRECTION`. Read it whole. It is the user's: it wins over the task's earlier decisions, the roadmap item and the review document. **Never write in the director's folder**: the file stays as it is; the loop moves it when you end.
+- **It is in a file**, whose path is in the prompt and in `$DIRECTOR_CORRECTION`. Read it whole. It is the user's: it wins over the task's earlier decisions, the roadmap item and the review document. **Never write in the director's folder**, except your answer (below): the remark's file stays as it is; the loop moves it when you end.
 - **Do what it asks and nothing more.** No new feature, no refactoring it doesn't ask for, no "while I'm here". If it asks for something the branch already does, change nothing and say so in your answer.
 - **A question in it** (the user asking why, or what you recommend) is answered in the review document (below) and in your answer's summary; change the code only where the remark asks for a change.
 - **When the task was blocked**, the prompt gives the question it asked: the remark is the user's answer. Go on with the task from there, as TASK.md says, up to `done`.

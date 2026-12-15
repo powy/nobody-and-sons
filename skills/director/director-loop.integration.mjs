@@ -1921,6 +1921,18 @@ test("FLW-Q6: a correction of a merged task runs on a new task, fix/<id>-1 from 
   assert.deepEqual(correctionsIn(home, "done"), [file]);
 });
 
+test("FLW-R8, R9 (from S4's review): with two tasks at once, a pending correction holds every new start while a session runs", () => {
+  const home = makeHome("correct-conc", { roadmap: "- a: A\n  - areas: a\n- b: B\n  - areas: b\n", modes: ["done", "sleep"], settings: { maxConcurrentTasks: 2 } });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  writeCorrection(home, "20261215T100000Z", "a");
+  assert.match(step(home).stdout, /a: started attempt 2 on feat\/a .*correction/);
+  const held = step(home);
+  assert.match(held.stdout, /a correction is pending: nothing else starts/);
+  assert.equal(taskState(home, "b"), undefined, "b waits for the correction");
+  stopAll(home);
+});
+
 test("FLW-S4: --dry-run says the correction it would start, and the refusals, and moves nothing", () => {
   const home = makeHome("correct-dry", { roadmap: "- a: First\n- b: Second\n" });
   step(home);

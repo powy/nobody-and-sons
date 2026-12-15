@@ -80,3 +80,29 @@ test("FLW-R9, R10: the prompt gives the rules, the remark's path not its text, t
   assert.match(conflict, /merge origin\/main.*x\.txt|x\.txt[^]*merge origin\/main/);
   assert.match(correctionPrompt({ ...base, place: "Stack: 2 of 2 on feat/z, base feat/z" }), /Stack: 2 of 2/);
 });
+
+// From S4's review.
+test("FLW-R10 (review): a blocked task's question reaches the correction's retries, kept on its first attempt; an old question of a task no longer blocked never does", () => {
+  const base = { project: "shop", file: "f.md", filePath: "/c/f.md", outcomePath: "/t/a.outcome.json", rules: "CORRECTION.md" };
+  const retried = task("a", { state: "waiting", question: "Which API?", attempts: [{ startedAt: "t", correction: "f.md", resumes: "Which API?", result: "failed", reason: "x" }] });
+  assert.match(correctionPrompt({ ...base, task: retried }), /Which API\?/);
+  assert.doesNotMatch(correctionPrompt({ ...base, task: task("a", { question: "Old one?" }) }), /Old one\?/);
+});
+
+test("FLW-Q6 (review): a new task's id and branch are never a roadmap item's or another task's; a loop stopped before the merged task's record finds the new task by its attempts", () => {
+  const merged = { a: task("a", { merged: "2026-12-15T09:00:00.000Z" }) };
+  const items = [{ id: "a-fix-1", branch: "feat/a-fix-1" }, { id: "z", branch: "fix/a-2" }];
+  assert.equal(nextCorrection({ names: ["20261215T100000Z-a.md"], tasks: merged, merged: new Set(["a"]), items }).newTask.id, "a-fix-3");
+  const orphan = { ...merged, "a-fix-1": task("a-fix-1", { state: "waiting", correctionOf: "a", attempts: [{ startedAt: "t", correction: "20261215T100000Z-a.md", result: "failed" }] }) };
+  assert.deepEqual(nextCorrection({ names: ["20261215T100000Z-a.md"], tasks: orphan, merged: new Set(["a"]) }), { file: "20261215T100000Z-a.md", task: "a-fix-1" });
+});
+
+test("FLW-D19 (review): a name already in done/ is refused, never run twice", () => {
+  assert.match(nextCorrection({ names: ["20261215T100000Z-a.md"], tasks: { a: task("a") }, merged: new Set(), ended: new Set(["20261215T100000Z-a.md"]) }).refuse, /already ended/);
+});
+
+test("FLW-R9 (review): the prompt names the branch checked out (the roadmap's), not the stored one", () => {
+  const prompt = correctionPrompt({ project: "shop", task: task("a"), branch: "feat/a-renamed", file: "f.md", filePath: "/c/f.md", outcomePath: "/t/o.json", rules: "CORRECTION.md" });
+  assert.match(prompt, /feat\/a-renamed/);
+  assert.doesNotMatch(prompt, /feat\/a\b(?!-)/);
+});
