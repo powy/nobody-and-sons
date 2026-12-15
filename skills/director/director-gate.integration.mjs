@@ -207,6 +207,7 @@ test("DIR-D22 (review): a week-only event lower than an earlier session's figure
 
 test("DIR-D22 (review): the last status file's figure for the same week is a floor too, once the earlier sessions are out of reach", () => {
   const home = makeHome("week-floor-status");
+  pinWeekLimits(home);
   const weekReset = nowSeconds() + 86400;
   writeFileSync(
     join(home, "director", "shop", "status.json"),
@@ -220,6 +221,7 @@ test("DIR-D22 (review): the last status file's figure for the same week is a flo
 
 test("DIR-D22 (review): the weekly floor survives a step without data, in the status file's weekFloor", () => {
   const home = makeHome("week-floor-kept", { probe: "" });
+  pinWeekLimits(home);
   const weekReset = nowSeconds() + 86400;
   const statusPath = join(home, "director", "shop", "status.json");
   writeFileSync(statusPath, JSON.stringify({ quota: { observedAt: new Date().toISOString(), week: { usedPercent: 90, resetsAt: new Date(weekReset * 1000).toISOString() } } }));

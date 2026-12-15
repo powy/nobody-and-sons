@@ -63,7 +63,7 @@ Each project VM works through its roadmap unattended, one task at a time by defa
 | DIR-Q5 | How does a task declare its code area, for DIR-R6? | A line per roadmap item listing the folders it touches; overlap = a common folder prefix. Unused while the maximum is 1. | Concurrent tasks conflict on merge. | | |
 | DIR-Q6 | Who pushes a finished branch to the mailbox? | The loop script, after the task's checks pass (the skill no longer says "never push"). | Branches reach the host only at `nbs stop`, so review is not continuous. | | |
 | DIR-Q7 | The loop service: systemd in the VM, or the tmux session of today? | A systemd service of the VM, run as `agent`; `nbs director start|stop` (CMD-S5) drive it. | `nbs director` and its clean stop are reworked. | | |
-| DIR-Q8 | Weekly pace counted hour by hour, or in daily steps? | Hour by hour (18 % × hours since the reset / 24). | Tasks start a little earlier or later in the day than expected. | | |
+| DIR-Q8 | Weekly pace counted hour by hour, or in daily steps? | Hour by hour (the daily pace × hours since the reset / 24). | Tasks start a little earlier or later in the day than expected. | | |
 
 ## Decisions
 
