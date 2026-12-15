@@ -35,8 +35,11 @@ const reviewTimeOf = (answer) => {
   return value ? { reviewTime: value } : {};
 };
 
-/** The session's answer, judged: { result, reason, question?, reviewTime? }, a failure saying what was wrong. */
-const readAnswer = (text) => {
+/**
+ * The session's answer, judged: { result, reason, question?, reviewTime? }, a failure saying what was wrong. Also an
+ * upkeep session's (FLW-R5, lib/upkeep.mjs).
+ */
+export const readAnswer = (text) => {
   if (text === undefined) return { result: "failed", reason: "the session ended without its answer (tasks/<id>.outcome.json)" };
   let answer;
   try {
