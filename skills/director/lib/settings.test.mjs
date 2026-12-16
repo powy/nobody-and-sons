@@ -6,7 +6,7 @@ import { claudeFlags } from "./settings.mjs";
 test("DIR-R1: no settings file takes every default", () => {
   assert.deepEqual(parseSettings(undefined), { ok: true, settings: DEFAULT_SETTINGS });
   assert.deepEqual(DEFAULT_SETTINGS, {
-    quota: { fiveHourPercent: 80, weekPercent: 80, weeklyPacePercentPerDay: 18 },
+    quota: { fiveHourPercent: 80, weekPercent: 90, weeklyPacePercentPerDay: 14 },
     maxConcurrentTasks: 1,
     keepGoing: false,
     unreviewedLimit: 20,
@@ -27,7 +27,7 @@ test("DIR-R1: a missing key takes its default; the keys given are kept", () => {
   const parsed = parseSettings(JSON.stringify({ quota: { fiveHourPercent: 50 }, keepGoing: true }));
   assert.equal(parsed.ok, true);
   assert.deepEqual(parsed.settings, {
-    quota: { fiveHourPercent: 50, weekPercent: 80, weeklyPacePercentPerDay: 18 },
+    quota: { fiveHourPercent: 50, weekPercent: 90, weeklyPacePercentPerDay: 14 },
     maxConcurrentTasks: 1,
     keepGoing: true,
     unreviewedLimit: 20,

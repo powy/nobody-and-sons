@@ -129,7 +129,7 @@ One factory root per host, split by owner ([ADR-0023](adr/0023-one-root-split-by
 - No fixed meeting time ([ADR-0016](adr/0016-continuous-review.md), proposed; it replaces ADR-0012's meeting times): a review report is prepared after each hourly copy that brings a finished task, and by hand with `nbs review prepare`; the user reviews whenever they choose, and the work never stops for it. Without an answer, work goes on and only low-impact decisions apply by default.
 - Review report: decisions needed, then slices to review with their estimated time, then information (progress, blockers, consumption per task, quota).
 - One quota shared by chat, interactive Claude Code and headless (a split announced for June 2026 was suspended; to watch). Max plan for now.
-- Rules enforced by the loop script, thresholds in configuration: no new feature under 30 % of weekly quota left; pause all agents at 90 % of the 5-hour window. The script follows the limits actually reported (Max or Ultra).
+- Rules enforced by the loop script, thresholds in configuration: the director's quota settings, per project (DIR-R1, DIR-D2: by default no new session at 80 % of the 5-hour window, at 90 % of the week, or ahead of a weekly pace of 14 % a day). The script follows the limits actually reported (Max or Ultra).
 - Consumption: raw Claude Code logs archived, ccusage per task, quota state in the review report.
 
 ## This repo
