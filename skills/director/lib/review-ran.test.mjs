@@ -5,11 +5,25 @@ import { REQUIRED_AGENTS, launchedAgents, missingAgents, reviewMissingVerdict } 
 const line = (value) => JSON.stringify(value);
 const call = (id, type, extra = {}) => line({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id, name: "Agent", input: { subagent_type: type } }] }, ...extra });
 const result = (id, isError) => line({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, is_error: isError }] } });
+// The shapes of a real log: the acknowledgement of an agent started in the background, and its completion later.
+const ack = (id) => line({ type: "user", message: { content: [{ type: "tool_result", tool_use_id: id, content: [{ type: "text", text: "Async agent launched successfully. agentId: x" }] }] }, tool_use_result: { isAsync: true, status: "async_launched" } });
+const done = (id, status = "completed") => line({ type: "system", subtype: "task_notification", tool_use_id: id, status, summary: "report" });
 const log = (...lines) => lines.join("\n");
 
 test("the agents launched and answered are found", () => {
   const text = log(call("1", "arbiter"), result("1"), call("2", "reviewer-design"), result("2", false));
   assert.deepEqual([...launchedAgents(text)].sort(), ["arbiter", "reviewer-design"]);
+});
+
+test("a background agent counts once its notification says completed, not on its acknowledgement", () => {
+  assert.deepEqual([...launchedAgents(log(call("1", "arbiter"), ack("1")))], []);
+  assert.deepEqual([...launchedAgents(log(call("1", "arbiter"), ack("1"), done("1", "failed")))], []);
+  assert.deepEqual([...launchedAgents(log(call("1", "arbiter"), ack("1"), done("1")))], ["arbiter"]);
+});
+
+test("a call of another tool never counts, whatever its input", () => {
+  const bash = line({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id: "5", name: "Bash", input: { subagent_type: "arbiter" } }] } });
+  assert.deepEqual([...launchedAgents(log(bash, result("5")))], []);
 });
 
 test("a launch refused (error result) or never answered counts for nothing", () => {
@@ -35,8 +49,8 @@ test("missingAgents lists the required ones not launched, in order", () => {
 });
 
 test("the verdict is null when nothing is missing, else a failed attempt naming what to run", () => {
-  assert.equal(reviewMissingVerdict([]), null);
-  const verdict = reviewMissingVerdict(["arbiter", "reviewer-design"]);
+  assert.equal(reviewMissingVerdict(log(call("1", "arbiter"), result("1"), call("2", "reviewer-correctness"), result("2"), call("3", "reviewer-design"), result("3"))), null);
+  const verdict = reviewMissingVerdict(log(call("1", "arbiter"), result("1")));
   assert.equal(verdict.result, "failed");
-  assert.match(verdict.reason, /no run of the arbiter, reviewer-design agents/);
+  assert.match(verdict.reason, /no run of the reviewer-correctness, reviewer-design agents/);
 });

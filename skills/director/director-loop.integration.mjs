@@ -101,7 +101,7 @@ cat "$HOME/event.json"
 for agent in arbiter reviewer-correctness reviewer-design; do
   [ "$mode" != done-noagents ] || break
   [ "$mode" != done-somemissing ] || [ "$agent" = arbiter ] || break
-  printf '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t-%s","name":"Agent","input":{"subagent_type":"%s"}}]}}\\n{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t-%s"}]}}\\n' "$agent" "$agent" "$agent"
+  printf '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t-%s","name":"Agent","input":{"subagent_type":"%s"}}]}}\\n{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t-%s","content":[{"type":"text","text":"Async agent launched successfully."}]}]},"tool_use_result":{"isAsync":true,"status":"async_launched"}}\\n{"type":"system","subtype":"task_notification","tool_use_id":"t-%s","status":"completed","summary":"report"}\\n' "$agent" "$agent" "$agent" "$agent"
 done
 case "$mode" in
   done|done-noagents|done-somemissing|done-noreview|done-badreview|done-readonly) echo "$DIRECTOR_TASK" > "work-$DIRECTOR_TASK.txt"

@@ -18,42 +18,49 @@ const parseLine = (line) => {
 
 const blocksOf = (event) => (Array.isArray(event?.message?.content) ? event.message.content : []);
 
+/** Whether a tool_result is the acknowledgement of an agent started in the background (its report comes later). */
+const asyncAck = (block, event) =>
+  event.tool_use_result?.isAsync === true || event.tool_use_result?.status === "async_launched" || JSON.stringify(block.content ?? "").includes("Async agent launched");
+
 /**
- * CHK-R9: the subagent types the session itself launched, from its log (JSON lines): each `Agent` call of the session's
- * own assistant turns (not a subagent's: `parent_tool_use_id` set) whose result did not come back as an error. Text that
- * only mentions an agent, or a tool call the log never closed with a result, counts for nothing.
+ * CHK-R9: the subagent types the session itself launched and that finished, from its log (JSON lines): each `Agent`
+ * call of the session's own assistant turns (not a subagent's: `parent_tool_use_id` set). A call answered at once (a
+ * result without error) counts; one started in the background counts only when the log holds its `task_notification`
+ * with status `completed` (the real agents all run so: the acknowledgement alone proves only the start). Text that only
+ * mentions an agent, an error, a call never answered, an agent not completed: nothing.
  */
 export const launchedAgents = (logText) => {
   const events = logText.split("\n").filter(Boolean).map(parseLine).filter(Boolean);
-  const failed = new Set();
-  const answered = new Set();
-  for (const event of events.filter((each) => each.type === "user")) {
-    for (const block of blocksOf(event)) {
-      if (block?.type !== "tool_result") continue;
-      answered.add(block.tool_use_id);
-      if (block.is_error === true) failed.add(block.tool_use_id);
+  const finished = new Set();
+  for (const event of events) {
+    if (event.type === "system" && event.subtype === "task_notification" && event.status === "completed") finished.add(event.tool_use_id);
+    if (event.type !== "user") continue;
+    for (const block of blocksOf(event).filter((each) => each?.type === "tool_result" && each.is_error !== true)) {
+      if (!asyncAck(block, event)) finished.add(block.tool_use_id);
     }
   }
   const launched = events
     .filter((each) => each.type === "assistant" && (each.parent_tool_use_id ?? null) === null)
     .flatMap(blocksOf)
-    .filter((block) => block?.type === "tool_use" && LAUNCHERS.has(block.name) && answered.has(block.id) && !failed.has(block.id))
+    .filter((block) => block?.type === "tool_use" && LAUNCHERS.has(block.name) && finished.has(block.id))
     .map((block) => block.input?.subagent_type)
     .filter((type) => typeof type === "string");
   return new Set(launched);
 };
 
 /** CHK-R9: the required agents the log shows no launch of, in the required order. */
-export const missingAgents = (logText, required = REQUIRED_AGENTS) => {
+export const missingAgents = (logText) => {
   const launched = launchedAgents(logText);
-  return required.filter((agent) => !launched.has(agent));
+  return REQUIRED_AGENTS.filter((agent) => !launched.has(agent));
 };
 
 /**
- * CHK-R9: the attempt's failure when agents are missing (null when none): the reason is what the retry's prompt
- * lists under the earlier attempts, so it says what to run.
+ * CHK-R9: the attempt's failure when the log lacks required agents (null when none): the reason is what the retry's
+ * prompt lists under the earlier attempts, so it names what is missing and what to run.
  */
-export const reviewMissingVerdict = (missing) =>
-  missing.length === 0
+export const reviewMissingVerdict = (logText) => {
+  const missing = missingAgents(logText);
+  return missing.length === 0
     ? null
-    : { result: "failed", reason: `the session's log shows no run of the ${missing.join(", ")} agent${missing.length > 1 ? "s" : ""}: run the arbiter on the tests and the review skill with its reviewer agents (reviewer-correctness, reviewer-design), then end` };
+    : { result: "failed", reason: `the session's log shows no run of the ${missing.join(", ")} agent${missing.length > 1 ? "s" : ""}: launch ${missing.length > 1 ? "them" : "it"} for real (the arbiter on the tests, the review skill's reviewers), then answer done` };
+};
