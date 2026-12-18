@@ -332,7 +332,7 @@ const blockOnCommitFailure = (paths, task, attempt, commitError) => {
   const where = attempt.checkout ?? paths.checkout;
   const reason = `the end-of-attempt commit failed: ${commitError}`;
   const blocked = endAttempt(task, { now: new Date(), result: "blocked", reason, question: `The loop could not commit what the session left in ${where} (${commitError}). The work is still there, uncommitted. What should change (free space, a hook, a lock) before the task is tried again?` }, 0);
-  tryWrite(`${task.id}: its task file`, () => writeTask(paths.tasks, blocked));
+  if (!tryWrite(`${task.id}: its task file`, () => writeTask(paths.tasks, blocked))) unsaved.set(task.id, blocked);
   console.log(`${task.id}: attempt ${blocked.attempts.length} blocked: ${reason}; the work stays in ${where}`);
   return blocked;
 };
@@ -413,6 +413,7 @@ const deliver = (paths, task, settings, judged, checkout = paths.checkout) => {
 // `signalled`: the tasks whose session got the stop's SIGINT this step: alive when the stop came, judged as such.
 // DSK-Q7: tasks whose ended state could not be written (a full disk): kept in memory, written again at the next step.
 // Without it the next step would read "running" from the file and judge, check and push the same attempt again.
+// Kept in this process only: a restart meets the attempt again (a second full check; the same push changes nothing).
 const unsaved = new Map();
 
 const settleRunning = (paths, task, settings, { now, stopRequested, dryRun, signalled = new Set() }) => {
@@ -505,7 +506,7 @@ const makeImpactsDue = (paths, task, file, from) => {
   if (task.state !== "done" || from === undefined || task.tip === undefined || task.tip === from) return;
   const tasks = readTasks(paths.tasks);
   const due = impactsDue(tasks, { task: task.id, file, from, to: task.tip, now: new Date() }, mergedTasks(paths.checkout, tasks, { fetch: false }));
-  for (const each of due) writeTask(paths.tasks, each);
+  for (const each of due) tryWrite(`${each.id}: its task file`, () => writeTask(paths.tasks, each));
   if (due.length) console.log(`${task.id}: an impact session will check ${listed(due.map((each) => each.branch))} against it`);
 };
 
@@ -1544,8 +1545,8 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
       console.log("(dry run) a stop is requested: would answer wrapped-up and exit");
       return { state: "stopped", settings };
     }
-    commitFolder(paths.folder, "director: stopped on request");
-    writeFileSync(join(paths.folder, ".nbs-wrapped-up"), `${new Date().toISOString()}\n`);
+    tryWrite("the director's folder commit", () => commitFolder(paths.folder, "director: stopped on request"));
+    tryWrite(".nbs-wrapped-up", () => writeFileSync(join(paths.folder, ".nbs-wrapped-up"), `${new Date().toISOString()}\n`));
     console.log("a stop was requested: wrapped up");
     return { state: "stopped", settings };
   }

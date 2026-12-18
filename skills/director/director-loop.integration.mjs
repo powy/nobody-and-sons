@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -341,6 +341,7 @@ test("DSK-Q7: a task file that can't be written at an attempt's end is said, not
   const tasks = join(folder(home), "tasks");
   try {
     step(home);
+    waitFor(() => (statSync(tasks).mode & 0o200) === 0, "the session's answer and its chmod");
     const second = run(home, "--once", "shop");
     assert.equal(second.status, 0, `${second.stdout}\n${second.stderr}`);
     assert.match(`${second.stdout}${second.stderr}`, /its task file could not be written/);
