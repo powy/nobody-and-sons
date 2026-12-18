@@ -105,6 +105,8 @@ for agent in arbiter reviewer-correctness reviewer-design; do
 done
 case "$mode" in
   done|done-noagents|done-somemissing|done-noreview|done-badreview|done-readonly) echo "$DIRECTOR_TASK" > "work-$DIRECTOR_TASK.txt"
+        # CHK-R4: a file the session leaves, ignored by git: only its own copy has it.
+        echo left > leftover.txt; echo leftover.txt >> "$(git rev-parse --git-path info/exclude)"
         # DIR-R8, DIR-D23: the review document a done task's branch carries, the kit's report (none, or one lacking a
         # section, for the two others).
         if [ "$mode" != done-noreview ]; then mkdir -p docs/reports; { printf '# feat: %s\n\n- **Task ID:** 2026-12-07-2300Z_none_%s\n- **Spec / slice:** none\n- **Ticket:** none\n- **PR:** base: main\n- **Feature flag:** none\n\n## Context\nwork\n\n## Decisions made during the work\nnone\n\n## How to check\ncat\n\n' "$DIRECTOR_TASK" "$DIRECTOR_TASK"; [ "$mode" = done-badreview ] || printf '## Verification\nfine\n'; } > "docs/reports/2026-12-07-2300Z_none_$DIRECTOR_TASK.md"; fi
@@ -1326,7 +1328,25 @@ test("DIR-R6: concurrent tasks done: each checked, pushed from its worktree, the
   assert.equal(existsSync(worktree(home, "a")) || existsSync(worktree(home, "b")), false);
   assert.match(git(join(home, "mailbox.git"), "log", "-1", "--format=%s", "feat/b"), /^feat: b$/);
   const checked = readFileSync(join(home, "checked"), "utf8").split("\n").filter(Boolean).sort();
-  assert.deepEqual(checked, [`${worktree(home, "a")} feat/a`, `${worktree(home, "b")} feat/b`], "each check in its worktree, on its branch");
+  assert.equal(checked.length, 2);
+  for (const line of checked) {
+    const [where, branch] = line.split(" ");
+    assert.notEqual(where, worktree(home, "a"));
+    assert.notEqual(where, worktree(home, "b"));
+    assert.equal(branch ?? "", "", "each check in a clean copy of the tip: detached, not on the session's branch");
+    assert.equal(existsSync(where), false, "the clean copy is removed");
+  }
+});
+
+test("CHK-R4: the full check runs in a clean copy of the tip: a file only the session's checkout has is absent, and the copy is removed, pass or fail", () => {
+  for (const [name, command, state] of [["copy-pass", 'test ! -e leftover.txt && test -f work-a.txt && pwd > "$HOME/copy-path"', "done"], ["copy-fail", 'pwd > "$HOME/copy-path"; test -e leftover.txt', "waiting"]]) {
+    const home = makeHome(name, { roadmap: "- a: First\n", settings: { fullCheckCommand: command, maxAttempts: 2 } });
+    step(home);
+    assert.equal(settle(home, "a").state, state, name);
+    const copy = readFileSync(join(home, "copy-path"), "utf8").trim();
+    assert.equal(existsSync(copy), false, "the copy is removed");
+    assert.doesNotMatch(git(shop(home), "worktree", "list"), /nbs-full-check/, "its record is pruned");
+  }
 });
 
 test("DIR-D21: the branch checked out in the checkout (an earlier run at 1): a clean checkout detached, the worktree made", () => {

@@ -7,8 +7,8 @@
 // settings, or an unexpected error. --dry-run says the step it would take and changes nothing.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { format, parseArgs } from "node:util";
@@ -355,16 +355,40 @@ const runCheck = (paths, task, settings, checkout) => {
  * its tail for the retry, or blocked on exit 75). Its output is appended to the session's check log; the tail read is
  * only what this run wrote.
  */
-const runFullCheck = (paths, task, settings, checkout) => {
+const runFullCheck = (paths, task, settings, checkout, tip) => {
   const command = settings.fullCheckCommand;
   if (command === null) return unsetVerdict();
-  const path = join(paths.sessions, `${task.attempts.at(-1).session}.check.log`);
-  const log = openSync(path, "a");
-  const from = fstatSync(log).size;
-  const result = spawnSync("sh", ["-c", command], { cwd: checkout, stdio: ["ignore", log, log], timeout: settings.taskHours * HOUR_MS });
-  closeSync(log);
-  if (result.status === 0) return null;
-  return fullCheckVerdict({ result, command, log: path, tail: logTail(readFrom(path, from)) });
+  // CHK-R4: the check runs in a fresh worktree of the tip, removed after, pass or fail.
+  const copy = cleanCopy(checkout, tip);
+  if (copy.problem) return { result: "failed", reason: `the clean copy of ${tip.slice(0, 12)} for the full check could not be made: ${copy.problem}` };
+  try {
+    const path = join(paths.sessions, `${task.attempts.at(-1).session}.check.log`);
+    const log = openSync(path, "a");
+    const from = fstatSync(log).size;
+    const result = spawnSync("sh", ["-c", command], { cwd: copy.path, stdio: ["ignore", log, log], timeout: settings.taskHours * HOUR_MS });
+    closeSync(log);
+    if (result.status === 0) return null;
+    return fullCheckVerdict({ result, command, log: path, tail: logTail(readFrom(path, from)) });
+  } finally {
+    dropCleanCopy(checkout, copy.path);
+  }
+};
+
+/** CHK-R4: a detached worktree of `tip`, in a new temporary folder: { path } or { problem }. */
+const cleanCopy = (checkout, tip) => {
+  const folder = mkdtempSync(join(tmpdir(), "nbs-full-check-"));
+  const path = join(folder, "tip");
+  const added = git(checkout, "worktree", "add", "-q", "--detach", path, tip);
+  if (added.status === 0) return { path };
+  rmSync(folder, { recursive: true, force: true });
+  return { problem: added.err };
+};
+
+/** CHK-R4: the clean copy removed, whatever the check left in it (ignored files, built output), and its record pruned. */
+const dropCleanCopy = (checkout, path) => {
+  git(checkout, "worktree", "remove", "--force", path);
+  rmSync(dirname(path), { recursive: true, force: true });
+  git(checkout, "worktree", "prune");
 };
 
 /** The end of a file from `from` (its last 64 KiB at most), as text; "" when it can't be read. */
@@ -399,7 +423,7 @@ const deliver = (paths, task, settings, judged, checkout = paths.checkout) => {
   // CHK-R9: the review ran, as the session's own log shows, before the check and the push.
   const unreviewed = reviewMissingVerdict(readIfPresent(join(paths.sessions, task.attempts.at(-1).session)) ?? "");
   if (unreviewed !== null) return unreviewed;
-  const failure = runFullCheck(paths, task, settings, checkout);
+  const failure = runFullCheck(paths, task, settings, checkout, tip);
   if (failure !== null) return failure;
   const push = git(checkout, "push", "-q", "origin", `${tip}:refs/heads/${task.branch}`);
   // FLW-S2: the tip of its own work, kept through the refreshes, tells when it is merged.
