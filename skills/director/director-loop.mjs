@@ -279,7 +279,11 @@ const interrupt = (attempt) => {
   if (!waitGone(5_000)) throw new Error(`the session's process group ${pgid} is still alive after SIGKILL: the attempt stays running`);
 };
 
-/** DIR-R11: what the session left uncommitted, committed on the task's branch, so the checkout is clean again. */
+/**
+ * DIR-R11: what the session left uncommitted, committed on the task's branch, so the checkout is clean again.
+ * DSK-R3: returns null when done, else the git error of the step that failed (a full disk, a lock): never a throw, so
+ * the loop keeps running; the work stays where it is, never reset or deleted.
+ */
 // DIR-S5 (review): a merge the session left with conflicts unresolved is aborted, never committed with its markers:
 // the next attempt meets the conflict again and is told of it. A merge it resolved is committed as the merge.
 const commitLeftovers = (checkout, task, result) => {
@@ -288,10 +292,35 @@ const commitLeftovers = (checkout, task, result) => {
     mustGit(checkout, "merge", "--abort");
     console.log(`${task.id}: its session left a merge with unresolved conflicts: aborted`);
   }
-  if (!git(checkout, "status", "--porcelain").out) return;
-  if (git(checkout, "branch", "--show-current").out !== task.branch) mustGit(checkout, "switch", "-q", task.branch);
-  mustGit(checkout, "add", "-A");
-  mustGit(checkout, "commit", "-q", "-m", `chore(director): work in progress of ${task.id}, ${result}`);
+  if (!git(checkout, "status", "--porcelain").out) return null;
+  // DSK-Q4: --no-verify, the director's rescue commit: a project's commit hooks don't refuse it (the checks run before the push).
+  const steps = [
+    ...(git(checkout, "branch", "--show-current").out !== task.branch ? [["switch", "-q", task.branch]] : []),
+    ["add", "-A"],
+    ["commit", "-q", "--no-verify", "-m", `chore(director): work in progress of ${task.id}, ${result}`],
+  ];
+  for (const step of steps) {
+    const run = git(checkout, ...step);
+    if (run.status !== 0) return `git ${step.slice(0, 1)} in ${checkout}: ${run.err.split("\n").filter(Boolean).slice(-3).join(" ") || `exit ${run.status}`}`;
+  }
+  return null;
+};
+
+/**
+ * DSK-R3, DSK-Q3: the end-of-attempt commit failed: the task is blocked, its question naming the git error; the work
+ * stays uncommitted in its checkout or worktree (kept, never removed), which holds the next start (uncommitted changes).
+ */
+const blockOnCommitFailure = (paths, task, attempt, commitError) => {
+  const where = attempt.checkout ?? paths.checkout;
+  const reason = `the end-of-attempt commit failed: ${commitError}`;
+  const blocked = endAttempt(task, { now: new Date(), result: "blocked", reason, question: `The loop could not commit what the session left in ${where} (${commitError}). The work is still there, uncommitted. What should change (free space, a hook, a lock) before the task is tried again?` }, 0);
+  try {
+    writeTask(paths.tasks, blocked);
+  } catch (error) {
+    console.log(`${task.id}: its task file could not be written: ${String(error.message ?? error).split("\n")[0]}`);
+  }
+  console.log(`${task.id}: attempt ${blocked.attempts.length} blocked: ${reason}; the work stays in ${where}`);
+  return blocked;
 };
 
 /**
@@ -353,7 +382,8 @@ const settleRunning = (paths, task, settings, { now, stopRequested, dryRun, sign
   const gone = attempt.checkout !== undefined && !existsSync(attempt.checkout);
   // A worktree whose HEAD left the task's branch may hold commits only its HEAD's history knows: it is kept.
   const offBranch = attempt.checkout !== undefined && !gone && git(checkout, "branch", "--show-current").out !== task.branch;
-  if (!gone) commitLeftovers(checkout, task, judged.result);
+  const commitError = gone ? null : commitLeftovers(checkout, task, judged.result);
+  if (commitError !== null) return blockOnCommitFailure(paths, task, attempt, commitError);
   const result = gone ? { result: "failed", reason: `its worktree ${attempt.checkout} is gone` } : judged.result === "done" ? deliver(paths, task, settings, judged, checkout) : judged;
   if (attempt.checkout && !gone) {
     if (offBranch) console.log(`the worktree ${attempt.checkout} is kept: its session left ${task.branch} (HEAD elsewhere), commits may be there`);

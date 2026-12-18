@@ -4,6 +4,10 @@
 # Follow it: journalctl --user -fu nbs-director@<project>. agent lingers, so it runs from boot without a login.
 [Unit]
 Description=nobody-and-sons: the director's loop of %i
+# DSK-R4, DSK-Q5: 5 starts in 1 hour (with RestartSec=60, about 5 minutes of crashing), then systemd gives up and the unit
+# shows as failed; nbs director start and nbs start clear it (systemctl --user reset-failed).
+StartLimitIntervalSec=3600
+StartLimitBurst=5
 
 [Service]
 Type=simple

@@ -196,6 +196,8 @@ test("DIR-S2b: the unit runs the loop with the image's Node, in the checkout, re
     "Environment=PATH=/opt/nbs/node/bin:%h/.local/bin:%h/.local/share/mise/shims:/usr/local/bin:/usr/bin:/bin",
     "Restart=on-failure",
     "RestartSec=60",
+    "StartLimitIntervalSec=3600", // DSK-R4, DSK-Q5
+    "StartLimitBurst=5",
     "TimeoutStopSec=60",
     "WantedBy=default.target",
   ]) assert.ok(lines.includes(line), `missing: ${line}`);
