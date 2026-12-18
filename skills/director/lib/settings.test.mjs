@@ -13,6 +13,7 @@ test("DIR-R1: no settings file takes every default", () => {
     taskHours: 3,
     maxAttempts: 2,
     checkCommand: null,
+    fullCheckCommand: null,
     directorModel: "opus",
     directorEffort: "high",
     taskModel: "sonnet",
@@ -34,6 +35,7 @@ test("DIR-R1: a missing key takes its default; the keys given are kept", () => {
     taskHours: 3,
     maxAttempts: 2,
     checkCommand: null,
+    fullCheckCommand: null,
     directorModel: "opus",
     directorEffort: "high",
     taskModel: "sonnet",
@@ -143,5 +145,16 @@ test("REV-R5: slicesPerTurn, a whole number from 1, default 4", () => {
     const parsed = parseSettings(JSON.stringify({ slicesPerTurn: bad }));
     assert.equal(parsed.ok, false, String(bad));
     assert.match(parsed.error, /slicesPerTurn must be a whole number from 1/);
+  }
+});
+
+test("CHK-R2: fullCheckCommand is a command or null; an empty or non-text value is refused", () => {
+  assert.equal(parseSettings(JSON.stringify({ fullCheckCommand: "npm run full" })).settings.fullCheckCommand, "npm run full");
+  assert.equal(parseSettings(JSON.stringify({ fullCheckCommand: "true" })).settings.fullCheckCommand, "true");
+  assert.equal(parseSettings(JSON.stringify({ fullCheckCommand: null })).settings.fullCheckCommand, null);
+  for (const bad of ["", "  ", 3, false, ["npm"]]) {
+    const parsed = parseSettings(JSON.stringify({ fullCheckCommand: bad }));
+    assert.equal(parsed.ok, false);
+    assert.match(parsed.error, /fullCheckCommand must be a shell command/);
   }
 });

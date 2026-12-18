@@ -107,7 +107,7 @@ node ops/nbs.mjs director stop <name>
 node ops/provision-vm.mjs <name>
 node ops/nbs.mjs start <name>
 ```
-`nbs start` says when the VM's director files are not the factory's (CMD-R16). The commit installed is in `/etc/nbs/director-files` in the VM. A VM made before the loop service (DIR-S2b) moves from the tmux director to the service at this `provision-vm`: it gets the unit and `agent` lingers, so the service outlives the SSH session (VM-D26).
+Before that `provision-vm`, set `fullCheckCommand` in the project's `~/director/<project>/settings.json` (CHK-R2): the shell command that runs the project's full checks, slow suites included. Until it is set, the director starts no task and says so (a `checks` hold in `status.json`, CHK-R3); `"true"` says the project has nothing to run. The command exits 0 when everything passes and 75 when the environment, not the code, failed (Docker unreachable, say): the task is then blocked with the log's tail. A project that kept its slow suites in `checkCommand` moves them to `fullCheckCommand`: `checkCommand` stays the light check of the refreshes. `nbs start` says when the VM's director files are not the factory's (CMD-R16). The commit installed is in `/etc/nbs/director-files` in the VM. A VM made before the loop service (DIR-S2b) moves from the tmux director to the service at this `provision-vm`: it gets the unit and `agent` lingers, so the service outlives the SSH session (VM-D26).
 
 ## Reinstall in another root
 The engine moves neither a libvirt pool (HOST-D8) nor a split root to another one. With no VM to keep (xtortank, 2026-12-12, from `/scald/code` to `/scald/nobody-and-sons`):

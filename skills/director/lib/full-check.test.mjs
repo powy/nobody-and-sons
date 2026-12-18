@@ -1,0 +1,66 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { checksHold, escapeControl, fullCheckAdvice, fullCheckVerdict, lastCheckText, logTail, unsetVerdict } from "./full-check.mjs";
+import { upkeepPrompt } from "./upkeep.mjs";
+import { impactPrompt } from "./impact.mjs";
+
+test("CHK-R3: an unset fullCheckCommand holds the gate; any command, \"true\" included, doesn't", () => {
+  assert.equal(checksHold({ fullCheckCommand: null }).limit, "checks");
+  assert.match(checksHold({ fullCheckCommand: null }).reason, /fullCheckCommand is not set/);
+  assert.equal(checksHold({ fullCheckCommand: "true" }), null);
+  assert.equal(checksHold({ fullCheckCommand: "npm run check:full" }), null);
+});
+
+test("CHK-R5: the tail keeps the last lines, bounded, with control characters escaped", () => {
+  const log = Array.from({ length: 100 }, (_, i) => `line ${i}`).join("\n");
+  assert.equal(logTail(log, { lines: 3 }), "line 97\nline 98\nline 99");
+  assert.equal(logTail("a".repeat(50), { chars: 10 }), "a".repeat(10));
+  assert.equal(escapeControl("red \u001b[31mtext\u0007\tok\n"), "red \\x1b[31mtext\\x07\tok\n");
+  assert.equal(logTail("x\r\ny\r\n"), "x\ny");
+});
+
+test("CHK-R1: a passing check has no verdict; a failure fails the attempt, keeping command, log and tail", () => {
+  const base = { command: "npm run full", log: "/s/a.check.log", tail: "boom" };
+  assert.equal(fullCheckVerdict({ ...base, result: { status: 0 } }), null);
+  const failed = fullCheckVerdict({ ...base, result: { status: 1 } });
+  assert.equal(failed.result, "failed");
+  assert.match(failed.reason, /full check failed \(exit 1\): npm run full/);
+  assert.deepEqual(failed.check, { command: "npm run full", log: "/s/a.check.log", tail: "boom" });
+  assert.match(fullCheckVerdict({ ...base, result: { status: null, signal: null, error: { code: "ETIMEDOUT" } } }).reason, /timed out/);
+  assert.match(fullCheckVerdict({ ...base, result: { status: null, signal: "SIGKILL" } }).reason, /killed, SIGKILL/);
+});
+
+test("CHK-R5: exit 75 blocks at once, the tail in the question", () => {
+  const verdict = fullCheckVerdict({ command: "npm run full", log: "/s/a.check.log", tail: "docker: cannot connect", result: { status: 75 } });
+  assert.equal(verdict.result, "blocked");
+  assert.match(verdict.question, /exited with 75/);
+  assert.match(verdict.question, /docker: cannot connect/);
+  assert.match(verdict.question, /\/s\/a\.check\.log/);
+});
+
+test("CHK-R3: a done task with no full command is blocked, never pushed", () => {
+  assert.equal(unsetVerdict().result, "blocked");
+  assert.match(unsetVerdict().question, /fullCheckCommand/);
+});
+
+test("CHK-R5: the retry's prompt names the failing command, the log and the tail of the last failed check", () => {
+  const task = { attempts: [{ check: { command: "old", log: "/l/1", tail: "older" } }, { result: "failed", check: { command: "npm run full", log: "/l/2", tail: "expected 1, got 2" } }] };
+  const text = lastCheckText(task);
+  assert.match(text, /`npm run full`/);
+  assert.match(text, /\/l\/2/);
+  assert.match(text, /expected 1, got 2/);
+  assert.doesNotMatch(text, /older/);
+  assert.equal(lastCheckText({ attempts: [{ result: "failed" }] }), "");
+  assert.equal(lastCheckText(undefined), "");
+});
+
+test("CHK-R8: the prompts name the full command, slow suites included", () => {
+  assert.match(fullCheckAdvice("npm run full"), /`npm run full`/);
+  assert.match(fullCheckAdvice("npm run full"), /slow suites/);
+  assert.equal(fullCheckAdvice(null), "");
+  const task = { id: "a", branch: "feat/a" };
+  const upkeep = { base: "main", baseTip: "a".repeat(40), tip: "b".repeat(40), failure: { kind: "conflict", files: ["x"] } };
+  assert.match(upkeepPrompt({ project: "p", task, upkeep, outcomePath: "/o", checkCommand: "c", fullCheckCommand: "npm run full" }), /`npm run full`/);
+  const impact = { corrections: [{ task: "t", file: "f", from: "1", to: "2" }] };
+  assert.match(impactPrompt({ project: "p", task, impact, outcomePath: "/o", checkCommand: "c", fullCheckCommand: "npm run full", correctionsFolder: "/c" }), /`npm run full`/);
+});

@@ -2,6 +2,7 @@
 // whose merge conflicts or whose check fails gets one session on the upkeep role's model, in the checkout, at the merge.
 // Pure: the loop runs git, the gate, claude, the check and the push.
 import { followed, listed, notFollowing } from "./follow.mjs";
+import { fullCheckAdvice } from "./full-check.mjs";
 import { judgeSession } from "./tasks.mjs";
 
 /** What the refresh found, in words: the conflicting files, or the check's failure. */
@@ -90,7 +91,7 @@ export const upkeepEnded = (task, { now, result, reason, question, pushed }) => 
 };
 
 /** FLW-R5: the upkeep session's prompt: what was merged, what failed, resolve that and nothing else, how to answer. */
-export const upkeepPrompt = ({ project, task, upkeep, outcomePath, checkCommand, checkLog, rules }) => {
+export const upkeepPrompt = ({ project, task, upkeep, outcomePath, checkCommand, fullCheckCommand = null, checkLog, rules }) => {
   const merged = `origin/${upkeep.base} (${upkeep.baseTip.slice(0, 12)}) was merged into ${task.branch} (${upkeep.tip.slice(0, 12)})`;
   const what =
     upkeep.failure.kind === "conflict"
@@ -100,6 +101,9 @@ export const upkeepPrompt = ({ project, task, upkeep, outcomePath, checkCommand,
     `You are an upkeep session of the director of ${project}, working unattended: the branch ${task.branch} (task ${task.id}) is being brought up to ${upkeep.base}. Follow the project's AGENTS.md${rules ? `; the director's rules are in ${rules}` : ""}.`,
     what,
     "Resolve that and nothing else: no new feature, no refactoring, no change the merge doesn't need. Keep both sides' intent. A merge commit, never a rebase; don't switch branch, don't reset, don't push: the loop checks, pushes and records your result.",
+    fullCheckAdvice(fullCheckCommand),
     `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what you resolved and how>"} when the merge is concluded and committed, or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question for the user, with your recommended answer>"} when it needs the user's judgment (two designs that can't both stand, say).`,
-  ].join("\n\n");
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 };
