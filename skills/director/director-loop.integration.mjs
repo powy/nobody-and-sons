@@ -155,7 +155,7 @@ const makeHome = (name, { roadmap, modes = ["done"], settings = {}, quota = even
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, "goals.md"), "# Goals\n");
   writeFileSync(join(folder, "roadmap.md"), roadmap);
-  writeFileSync(join(folder, "settings.json"), JSON.stringify(settings));
+  writeFileSync(join(folder, "settings.json"), JSON.stringify({ fullCheckCommand: "true", ...settings }));
   git(folder, "init", "-q", "-b", "main");
   git(folder, "config", "user.name", "director");
   git(folder, "config", "user.email", "director@nbs.invalid");
@@ -258,7 +258,7 @@ test("DIR-R15: a stop item as next item starts nothing; removed, the work resume
 
 test("DIR-R12: a change written from outside is committed in the director's folder, saying so; .nbs-* files never are", () => {
   const home = makeHome("outside", { roadmap: "- stop\n" });
-  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ maxAttempts: 3 }));
+  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ fullCheckCommand: "true", maxAttempts: 3 }));
   writeFileSync(join(folder(home), ".nbs-other"), "x");
   step(home);
   const outside = git(folder(home), "log", "--format=%H %s").split("\n").find((line) => / outside: /.test(line));
@@ -380,21 +380,67 @@ test("DIR-R11: a session ended by the subscription's limit waits without countin
   assert.equal(task.attempts[0].result, "quota");
 });
 
-test("DIR-R8 (S2a part): with a checkCommand, a done branch is pushed only when it passes; failing, the attempt fails", () => {
-  const failing = makeHome("check-fails", { roadmap: "- a: First\n", settings: { checkCommand: "test -f never-there", maxAttempts: 1 } });
+test("CHK-R1, R5: a done branch is pushed only when its full check passes; failing, the attempt fails and keeps the command, the log and the tail", () => {
+  const failing = makeHome("check-fails", { roadmap: "- a: First\n", settings: { fullCheckCommand: "echo 'suite: 1 failing'; test -f never-there", maxAttempts: 2 } });
   step(failing);
-  const task = settle(failing, "a");
-  assert.equal(task.state, "blocked");
-  assert.match(task.attempts[0].reason, /check/);
+  const first = settle(failing, "a");
+  assert.equal(first.state, "waiting", JSON.stringify(first));
+  assert.match(first.attempts[0].reason, /full check failed \(exit 1\)/);
+  assert.equal(first.attempts[0].check.command, "echo 'suite: 1 failing'; test -f never-there");
+  assert.match(first.attempts[0].check.tail, /suite: 1 failing/);
+  assert.match(readFileSync(first.attempts[0].check.log, "utf8"), /suite: 1 failing/);
   assert.deepEqual(mailboxBranches(failing), ["main"]);
-  const passing = makeHome("check-passes", { roadmap: "- a: First\n", settings: { checkCommand: "test -f work-a.txt" } });
+  // The retry's prompt carries the failure; the second failure blocks (maxAttempts 2).
+  const second = settle(failing, "a");
+  assert.equal(second.state, "blocked");
+  assert.match(taskCalls(failing).at(-1), /The last full check failed: .*never-there/);
+  assert.match(taskCalls(failing).at(-1), /suite: 1 failing/);
+  assert.match(taskCalls(failing)[0], /run the project's full checks, the slow suites included: `echo 'suite: 1 failing'/, "the first prompt names the command too");
+  assert.deepEqual(mailboxBranches(failing), ["main"]);
+  const passing = makeHome("check-passes", { roadmap: "- a: First\n", settings: { fullCheckCommand: "test -f work-a.txt" } });
   step(passing);
   assert.equal(settle(passing, "a").state, "done");
+  assert.deepEqual(mailboxBranches(passing).sort(), ["feat/a", "main"]);
+  // The checks record names the full command as its kind.
+  assert.equal(JSON.parse(readFileSync(join(folder(passing), "checks", "feat", "a.json"), "utf8")).kind, "test -f work-a.txt");
+});
+
+test("CHK-R1: checkCommand no longer gates a task's push: the light check isn't what decides", () => {
+  const home = makeHome("light-only", { roadmap: "- a: First\n", settings: { checkCommand: "test -f never-there", fullCheckCommand: "true" } });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+});
+
+test("CHK-R5: a full check exiting with 75 blocks the task at once, the tail in its question", () => {
+  const home = makeHome("check-env", { roadmap: "- a: First\n", settings: { fullCheckCommand: "echo 'docker unreachable'; exit 75", maxAttempts: 3 } });
+  step(home);
+  const task = settle(home, "a");
+  assert.equal(task.state, "blocked", JSON.stringify(task));
+  assert.equal(task.attempts.length, 1);
+  assert.match(task.question, /exited with 75/);
+  assert.match(task.question, /docker unreachable/);
+  assert.deepEqual(mailboxBranches(home), ["main"]);
+});
+
+test("CHK-R3: without fullCheckCommand nothing starts: a checks hold in the status file, said once; \"true\" starts it", () => {
+  const home = makeHome("check-unset", { roadmap: "- a: First\n" });
+  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ maxAttempts: 1 }));
+  const first = step(home);
+  assert.match(first.stdout, /nothing starts: fullCheckCommand is not set/);
+  assert.equal(taskState(home, "a"), undefined);
+  assert.equal(sessionCount(home), 0);
+  const status = JSON.parse(readFileSync(join(folder(home), "status.json"), "utf8"));
+  assert.equal(status.gate.go, false);
+  assert.equal(status.gate.holds[0].limit, "checks");
+  assert.equal(status.state, "waiting-for-checks");
+  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ fullCheckCommand: "true" }));
+  step(home);
+  assert.equal(taskState(home, "a").state, "running");
 });
 
 test("DIR-S2a: --dry-run says the step it would take and changes nothing", () => {
   const home = makeHome("dry", { roadmap: "- a: First\n" });
-  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ maxAttempts: 3 }));
+  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ fullCheckCommand: "true", maxAttempts: 3 }));
   // Fresh quota data, so the gate's dry run says go without a probe.
   const sessions = join(home, ".agent-workflow", "logs", "shop", "director", "sessions");
   mkdirSync(sessions, { recursive: true });
@@ -673,7 +719,7 @@ test("DIR-R8: a done task whose branch has no review document fails, and nothing
 });
 
 test("DIR-R8: a review document missing a heading fails the attempt, naming it; the check command doesn't run", () => {
-  const home = makeHome("bad-review", { roadmap: "- a: First\n", modes: ["done-badreview"], settings: { maxAttempts: 1, checkCommand: "touch \"$HOME/checked\"" } });
+  const home = makeHome("bad-review", { roadmap: "- a: First\n", modes: ["done-badreview"], settings: { maxAttempts: 1, fullCheckCommand: "touch \"$HOME/checked\"" } });
   step(home);
   const task = settle(home, "a");
   assert.match(task.attempts[0].reason, /no review document: .*missing: Verification/);
@@ -697,7 +743,7 @@ test("DIR-R8, DIR-D23: a report in the old form (no ticket part, the five old he
 });
 
 test("REV-R2, REV-R3: a pushed task leaves its review document in reviews/<id>.md, its tip and base in its state, and a checks record for that tip", () => {
-  const home = makeHome("review-copy", { roadmap: "- a: First\n", settings: { checkCommand: "test -f work-a.txt" } });
+  const home = makeHome("review-copy", { roadmap: "- a: First\n", settings: { fullCheckCommand: "test -f work-a.txt" } });
   step(home);
   const task = settle(home, "a");
   assert.equal(task.state, "done");
@@ -746,17 +792,17 @@ test("DIR-R12, REV-R2: files under reviews/ and checks/ are the loop's own: neve
   assert.equal(git(folder(home), "ls-files", ".nbs-write-1.tmp"), "");
 });
 
-test("REV-R3: with no check command, the record says kind none", () => {
+test("REV-R3, CHK-R3: a project with nothing to run says so (\"true\"): the record shows it as its kind", () => {
   const home = makeHome("review-copy-none", { roadmap: "- a: First\n" });
   step(home);
   assert.equal(settle(home, "a").state, "done");
   const record = JSON.parse(readFileSync(join(folder(home), "checks", "feat", "a.json"), "utf8"));
-  assert.equal(record.kind, "none");
+  assert.equal(record.kind, "true");
   assert.equal(record.sha, git(join(home, "mailbox.git"), "rev-parse", "feat/a"));
 });
 
 test("REV-R2, REV-R3: a task whose check fails pushes nothing and leaves no review copy, no record, no tip", () => {
-  const home = makeHome("review-copy-fails", { roadmap: "- a: First\n", settings: { checkCommand: "test -f never-there", maxAttempts: 1 } });
+  const home = makeHome("review-copy-fails", { roadmap: "- a: First\n", settings: { fullCheckCommand: "test -f never-there", maxAttempts: 1 } });
   step(home);
   const task = settle(home, "a");
   assert.equal(task.state, "blocked");
@@ -1215,7 +1261,7 @@ test("DIR-D21: an item without areas runs alone", () => {
 });
 
 test("DIR-R6: concurrent tasks done: each checked, pushed from its worktree, the worktree removed", () => {
-  const home = makeHome("conc-done", { roadmap: "- a: A\n  - areas: a\n- b: B\n  - areas: b\n", modes: ["done"], settings: { maxConcurrentTasks: 2, checkCommand: 'echo "$PWD $(git branch --show-current)" >> "$HOME/checked"' } });
+  const home = makeHome("conc-done", { roadmap: "- a: A\n  - areas: a\n- b: B\n  - areas: b\n", modes: ["done"], settings: { maxConcurrentTasks: 2, fullCheckCommand: 'echo "$PWD $(git branch --show-current)" >> "$HOME/checked"' } });
   step(home);
   step(home);
   assert.equal(settle(home, "a").state, "done");
@@ -1232,7 +1278,7 @@ test("DIR-D21: the branch checked out in the checkout (an earlier run at 1): a c
   step(home);
   assert.equal(settle(home, "a").state, "waiting");
   assert.equal(git(shop(home), "branch", "--show-current"), "feat/a");
-  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ maxConcurrentTasks: 2 }));
+  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ fullCheckCommand: "true", maxConcurrentTasks: 2 }));
   step(home);
   waitFor(() => existsSync(join(worktree(home, "a"), "half-a.txt")) && seen(home).length === 2, "the second session");
   assert.equal(taskState(home, "a").state, "running");
@@ -1294,7 +1340,7 @@ test("DIR-D21: the branch checked out in a dirty checkout: said, the task doesn'
   step(home);
   assert.equal(settle(home, "a").state, "waiting");
   writeFileSync(join(shop(home), "mine.txt"), "the user's");
-  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ maxConcurrentTasks: 2 }));
+  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ fullCheckCommand: "true", maxConcurrentTasks: 2 }));
   const result = step(home);
   assert.match(result.stdout, /a: feat\/a is checked out in .*uncommitted/);
   assert.equal(taskState(home, "a").state, "waiting");
@@ -1331,7 +1377,7 @@ test("DIR-S6 (review): the checkout is never detached under a task running in it
   const home = makeHome("conc-nodetach", { roadmap: "- a: A\n  - areas: a\n- b: B\n  - areas: b\n  - branch: feat/a\n", modes: ["sleep"] });
   step(home);
   waitHalf(home, ["a"], () => shop(home));
-  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ maxConcurrentTasks: 2 }));
+  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ fullCheckCommand: "true", maxConcurrentTasks: 2 }));
   // The session's half file is in the checkout: committed by hand, as a session would between its steps.
   git(shop(home), "add", ".");
   git(shop(home), "commit", "-qm", "wip");
@@ -1840,7 +1886,7 @@ const correctionsIn = (home, sub = "") => (existsSync(join(folder(home), "correc
 const correctionsSeen = (home) => (existsSync(join(home, "corrections.seen")) ? readFileSync(join(home, "corrections.seen"), "utf8").split("\n").filter(Boolean) : []);
 
 test("FLW-R8, R9, R12: a correction for a done task goes before the roadmap, as a new attempt on its branch; checked, pushed, recorded, its file moved to done", () => {
-  const home = makeHome("correct-done", { roadmap: "- a: First\n- b: Second\n", modes: ["done", "correct", "done"], settings: { checkCommand: RECORD_CHECK } });
+  const home = makeHome("correct-done", { roadmap: "- a: First\n- b: Second\n", modes: ["done", "correct", "done"], settings: { checkCommand: RECORD_CHECK, fullCheckCommand: RECORD_CHECK } });
   step(home);
   const before = settle(home, "a");
   const file = writeCorrection(home, "20261215T100000Z", "a");

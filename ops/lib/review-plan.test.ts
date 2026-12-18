@@ -238,3 +238,10 @@ test("REV-R8 (review): a text cut for the report says so and where the whole is;
   assert.doesNotMatch(untrusted("a\u2066b\ufff9c"), /[\u2066\ufff9]/);
   assert.doesNotMatch(untrusted(`${"x".repeat(299)}😀😀`, "f"), /[\ud800-\udbff](?![\udc00-\udfff])/, "never half a character");
 });
+
+test("CHK-R3: a checks hold in the status file is listed as the full checks holding the work, its answer in settings.json", () => {
+  const list = settleList({ blocked: [], decisions: [], suggestions: [], status: { state: "waiting-for-checks", gate: { go: false, holds: [{ limit: "checks", reason: "fullCheckCommand is not set in settings.json" }] } } });
+  assert.equal(list.length, 1);
+  assert.match(list[0].text, /full checks hold the work: fullCheckCommand is not set/);
+  assert.equal(list[0].answerIn, "settings.json");
+});

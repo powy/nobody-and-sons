@@ -41,3 +41,8 @@ test("AGC-R9: a project name that isn't plain is refused", () => {
   assert.notEqual(result.status, 0);
   assert.equal(result.stdout, "");
 });
+
+test("CHK-R3: without fullCheckCommand a start says so on stderr; with it, nothing", () => {
+  assert.match(run("unset", JSON.stringify({})).stderr, /fullCheckCommand is not set/);
+  assert.equal(run("set-full", JSON.stringify({ fullCheckCommand: "true" })).stderr, "");
+});

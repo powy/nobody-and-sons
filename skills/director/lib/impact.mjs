@@ -1,6 +1,7 @@
 // FLW-S6: the impact sessions (spec docs/specs/FLW-follow-main-and-corrections.md, FLW-R11, R12, FLW-D21). After a
 // correction is pushed, each done branch built on the corrected one is checked by a session on the upkeep role's model:
 // does its own work need the same change? Pure: the loop runs git, the gate, claude, the check and the push.
+import { fullCheckAdvice } from "./full-check.mjs";
 import { taskOfBranch } from "./follow.mjs";
 import { judgeSession } from "./tasks.mjs";
 
@@ -121,7 +122,7 @@ export const propagationRecorded = (corrected, { file, task, result, summary, qu
 };
 
 /** FLW-R11: the impact session's prompt: per correction, its remark's path and its diff's command; check this branch for the same change, only that; how to answer. */
-export const impactPrompt = ({ project, task, impact, outcomePath, checkCommand, correctionsFolder, rules }) => {
+export const impactPrompt = ({ project, task, impact, outcomePath, checkCommand, fullCheckCommand = null, correctionsFolder, rules }) => {
   const each = impact.corrections.map(
     (entry) => `- task ${entry.task}: the remark is in ${correctionsFolder}/done/${entry.file}; the change it made: git diff ${entry.from} ${entry.to}`,
   );
@@ -130,6 +131,9 @@ export const impactPrompt = ({ project, task, impact, outcomePath, checkCommand,
     `The corrections, already merged into ${task.branch} (HEAD, detached at its tip):\n${each.join("\n")}`,
     `Read each remark and its change, then check whether ${task.branch}'s own work needs the same change: the same mistake repeated, a name or a behaviour the remark changed and this branch's work also uses. Make that change and nothing else, in commits on top; none when nothing here needs it. Run \`${checkCommand ?? "the project's checks"}\` before you end.`,
     "Never a rebase; don't switch branch, don't reset, don't push: the loop checks, pushes and records your result.",
+    fullCheckAdvice(fullCheckCommand, { loopRuns: false }),
     `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what you changed, or why nothing here needed it>"}, or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question for the user, with your recommended answer>"} when it needs the user's judgment.`,
-  ].join("\n\n");
+  ]
+    .filter(Boolean)
+    .join("\n\n");
 };

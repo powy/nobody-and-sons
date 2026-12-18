@@ -258,6 +258,7 @@ export type SettleEntry = { kind: "blocked" | "decision" | "suggestion" | "limit
 const LIMIT_NAMES: Record<string, string> = { "five-hour": "5-hour window", week: "week", "weekly-pace": "weekly pace", subscription: "subscription", "no-data": "no quota data" };
 
 const holdText = (hold: Record<string, unknown>): string => {
+  if (hold.limit === "checks") return `the full checks hold the work: ${untrusted(hold.reason)}`;
   const name = LIMIT_NAMES[text(hold.limit)] ?? untrusted(hold.limit);
   const used = Number.isFinite(hold.usedPercent) ? ` ${hold.usedPercent} % used` : "";
   const limit = Number.isFinite(hold.limitPercent) ? `, limit ${hold.limitPercent} %` : "";

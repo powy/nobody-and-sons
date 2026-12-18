@@ -7,7 +7,7 @@
 // settings, or an unexpected error. --dry-run says the step it would take and changes nothing.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,6 +19,7 @@ import { countUnreviewed, fillDecision, mergeFill, roadmapDone } from "./lib/fil
 import { reviewCopyPath, reviewDocumentOf, reviewDocumentProblems, withStackLine } from "./lib/review.mjs";
 import { checksRecord, checksRecordPath, checksRecordText } from "./lib/checks-record.mjs";
 import { claudeFlags, parseSettings } from "./lib/settings.mjs";
+import { checksHold, fullCheckAdvice, fullCheckVerdict, lastCheckText, logTail, unsetVerdict } from "./lib/full-check.mjs";
 import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/tasks.mjs";
 import { nextTurn, stackLine } from "./lib/turns.mjs";
 import { parseNameStatus, specStatus, specWaits } from "./lib/stack.mjs";
@@ -84,9 +85,10 @@ const writeWhole = (folder, path, data) => {
  * attempt started on, REV-S3; main for a task started before), and recordError when they couldn't be written. The push is done by then: a failure here
  * never undoes it nor fails the task (review: a throw would restart the loop and run the check again, every minute).
  */
-const recordPush = (paths, task, settings, checkout, tip) => {
+// `command`: the check that passed on the tip (CHK-R1: the full one for a task's push), the light one by default.
+const recordPush = (paths, task, settings, checkout, tip, command = settings.checkCommand) => {
   try {
-    writeRecords(paths, task, settings, checkout, tip);
+    writeRecords(paths, task, command, checkout, tip);
     return { tip, base: task.base ?? "main", recordError: undefined };
   } catch (error) {
     const recordError = `the review copy or the checks record not written: ${String(error.message ?? error).split("\n")[0]}`;
@@ -95,12 +97,12 @@ const recordPush = (paths, task, settings, checkout, tip) => {
   }
 };
 
-const writeRecords = (paths, task, settings, checkout, tip) => {
+const writeRecords = (paths, task, command, checkout, tip) => {
   writeReviewCopy(paths, task, checkout, tip);
   const record = join(paths.folder, checksRecordPath(task.branch));
   mkdirSync(dirname(record), { recursive: true });
   const log = join(paths.sessions, `${task.attempts.at(-1).session}.check.log`);
-  writeWhole(paths.folder, record, checksRecordText(checksRecord({ sha: tip, checkCommand: settings.checkCommand, at: new Date(), log })));
+  writeWhole(paths.folder, record, checksRecordText(checksRecord({ sha: tip, checkCommand: command, at: new Date(), log })));
 };
 
 /** REV-R2, REV-D11: the branch's review document at `tip`, copied to reviews/<id>.md with its stack line. */
@@ -336,7 +338,42 @@ const runCheck = (paths, task, settings, checkout) => {
 };
 
 /**
- * DIR-R8 (S2a part), DIR-Q6: a done branch checked (checkCommand) and pushed: the result as it stands then. A failed
+ * CHK-R1, R5: the full check command on what the checkout has: null when it passes, else the attempt's end (failed with
+ * its tail for the retry, or blocked on exit 75). Its output is appended to the session's check log; the tail read is
+ * only what this run wrote.
+ */
+const runFullCheck = (paths, task, settings, checkout) => {
+  const command = settings.fullCheckCommand;
+  if (command === null) return unsetVerdict();
+  const path = join(paths.sessions, `${task.attempts.at(-1).session}.check.log`);
+  const log = openSync(path, "a");
+  const from = fstatSync(log).size;
+  const result = spawnSync("sh", ["-c", command], { cwd: checkout, stdio: ["ignore", log, log], timeout: settings.taskHours * HOUR_MS });
+  closeSync(log);
+  if (result.status === 0) return null;
+  return fullCheckVerdict({ result, command, log: path, tail: logTail(readFrom(path, from)) });
+};
+
+/** The end of a file from `from` (its last 64 KiB at most), as text; "" when it can't be read. */
+const readFrom = (path, from) => {
+  try {
+    const fd = openSync(path, "r");
+    try {
+      const size = fstatSync(fd).size;
+      const start = Math.max(from, size - 65_536);
+      const buffer = Buffer.alloc(size - start);
+      readSync(fd, buffer, 0, buffer.length, start);
+      return buffer.toString("utf8");
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    return "";
+  }
+};
+
+/**
+ * DIR-R8, CHK-R1: a done branch checked (fullCheckCommand) and pushed: the result as it stands then. A failed
  * check fails the attempt; a refused push blocks the task, the gate's answer in its question.
  */
 const deliver = (paths, task, settings, judged, checkout = paths.checkout) => {
@@ -346,11 +383,11 @@ const deliver = (paths, task, settings, judged, checkout = paths.checkout) => {
   const tip = mustGit(checkout, "rev-parse", `refs/heads/${task.branch}`);
   const review = reviewProblem(checkout, task);
   if (review !== null) return { result: "failed", reason: review };
-  const failure = runCheck(paths, task, settings, checkout);
-  if (failure !== null) return { result: "failed", reason: failure };
+  const failure = runFullCheck(paths, task, settings, checkout);
+  if (failure !== null) return failure;
   const push = git(checkout, "push", "-q", "origin", `${tip}:refs/heads/${task.branch}`);
   // FLW-S2: the tip of its own work, kept through the refreshes, tells when it is merged.
-  if (push.status === 0) return { ...judged, pushed: { ...recordPush(paths, task, settings, checkout, tip), workTip: tip } };
+  if (push.status === 0) return { ...judged, pushed: { ...recordPush(paths, task, settings, checkout, tip, settings.fullCheckCommand), workTip: tip } };
   const answer = push.err.split("\n").filter(Boolean).slice(-4).join(" ");
   // A refusal by the mailbox blocks at once (a new session wouldn't change it); a connection failure fails the
   // attempt, which is retried.
@@ -479,6 +516,7 @@ const correctionStep = (paths, project, settings, dryRun, roadmap) => {
   // FLW-Q6: a new task is made from the correction, never from a roadmap item; else the roadmap's branch wins (DIR-R11).
   const task = found.newTask ? { id: found.newTask.id, branch: found.newTask.branch, correctionOf: found.newTask.correctionOf, attempts: [] } : tasks[found.task];
   const item = { id: task.id, branch: found.newTask ? task.branch : (roadmap.items.find((each) => each.id === task.id)?.branch ?? task.branch) };
+  if (fullCheckHeld(paths, settings, dryRun)) return "held";
   const gate = askGate(project, dryRun);
   if (!gate.go) {
     console.log(`correction ${found.file} waits for the quota gate: ${gate.report}`);
@@ -502,6 +540,34 @@ const correctionStep = (paths, project, settings, dryRun, roadmap) => {
   return started ? "started" : "held";
 };
 
+// CHK-R3: said once per loop run (and again after the command was set and unset).
+let checksHoldSaid = false;
+
+/**
+ * CHK-R3, CHK-Q2: whether the gate holds for want of `fullCheckCommand`: nothing that delivers starts. The hold goes to
+ * the status file (gate.holds, as the quota's do, which the review reports list) and is said once in the log.
+ */
+const fullCheckHeld = (paths, settings, dryRun) => {
+  const hold = checksHold(settings);
+  if (hold === null) {
+    checksHoldSaid = false;
+    return false;
+  }
+  if (!checksHoldSaid) console.log(`nothing starts: ${hold.reason}`);
+  checksHoldSaid = true;
+  if (dryRun) return true;
+  const earlier = (() => {
+    try {
+      return JSON.parse(readIfPresent(join(paths.folder, "status.json")) ?? "{}");
+    } catch {
+      return {};
+    }
+  })();
+  const status = { ...earlier, updatedAt: new Date().toISOString(), state: "waiting-for-checks", gate: { go: false, holds: [hold] } };
+  writeWhole(paths.folder, join(paths.folder, "status.json"), `${JSON.stringify(status, null, 2)}\n`);
+  return true;
+};
+
 /** DIR-R2: the gate, as a script: { go, report }. Its errors are said, and wait. */
 const askGate = (project, dryRun) => {
   const gate = spawnSync(process.execPath, [GATE, ...(dryRun ? ["--dry-run"] : []), project], { encoding: "utf8" });
@@ -510,13 +576,15 @@ const askGate = (project, dryRun) => {
   return { go: gate.status === 0, report };
 };
 
-const prompt = (project, item, task, outcomePath, conflict, place) =>
+const prompt = (project, item, task, outcomePath, conflict, place, fullCheckCommand) =>
   [
     `You are a task session of the director of ${project}, working unattended. Follow ${TASK_RULES} (a task session's rules: they say which parts of the director's rules in ${SKILL} apply to you) and the project's AGENTS.md.`,
     `Your task, one roadmap item: ${item.id}: ${item.title}. Work on the branch ${item.branch} (already checked out); commit your work there.`,
     place ? `Your branch's place in its stack (REV-D5): ${place}. In your review document's \`- **PR:**\` header line, write it in place of \`base: main\` (DIR-D23).` : "",
     conflict ? `The mailbox's ${conflict.base} conflicts with ${item.branch} (${listed(conflict.files)}): before anything else, merge origin/${conflict.base} into it and resolve the conflicts in a merge commit, never a rebase.` : "",
     task?.attempts.length ? `Earlier attempts of this task: ${task.attempts.map((attempt, index) => `attempt ${index + 1}: ${attempt.result}${attempt.reason ? ` (${attempt.reason})` : ""}`).join("; ")}.` : "",
+    lastCheckText(task),
+    fullCheckAdvice(fullCheckCommand),
     `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what you did>"} when the task is done and its checks pass (optionally with "reviewTime": "<your estimate of the review time, and what deserves the most attention>"), or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question, with your recommended answer>"} when it needs the user.`,
   ]
     .filter(Boolean)
@@ -646,8 +714,8 @@ const startSession = (paths, project, item, tasks, settings, running, { base, st
   const placeLine = stack ? stackLine(stack, base) : undefined;
   const known = tasks[item.id];
   const text = correction
-    ? correctionPrompt({ project, task: known, branch: item.branch, file: correction.file, filePath: correction.filePath, outcomePath, rules: CORRECTION_RULES, place: placeLine, conflict })
-    : prompt(project, item, known, outcomePath, conflict, placeLine);
+    ? correctionPrompt({ project, task: known, branch: item.branch, file: correction.file, filePath: correction.filePath, outcomePath, rules: CORRECTION_RULES, place: placeLine, conflict, fullCheckCommand: settings.fullCheckCommand })
+    : prompt(project, item, known, outcomePath, conflict, placeLine, settings.fullCheckCommand);
   const pid = spawnClaude(paths, session, {
     prompt: text,
     flags: claudeFlags(settings, "task"),
@@ -828,7 +896,7 @@ const startDueImpact = (paths, project, settings, tasks, tips, merged) => {
   // Recorded as running before the spawn, as an upkeep (a loop that dies in between never starts a second one).
   writeTask(paths.tasks, impactStarted(task, { now, session, returnTo }));
   const pid = spawnClaude(paths, session, {
-    prompt: impactPrompt({ project, task, impact: task.impact, outcomePath, checkCommand: settings.checkCommand, correctionsFolder: correctionsFolder(paths), rules: SKILL }),
+    prompt: impactPrompt({ project, task, impact: task.impact, outcomePath, checkCommand: settings.checkCommand, fullCheckCommand: settings.fullCheckCommand, correctionsFolder: correctionsFolder(paths), rules: SKILL }),
     flags: claudeFlags(settings, "upkeep"),
     cwd: checkout,
     env: { DIRECTOR_IMPACT: task.id, DIRECTOR_BRANCH: task.branch, DIRECTOR_OUTCOME: outcomePath },
@@ -990,7 +1058,7 @@ const startDueUpkeep = (paths, project, settings, tips, merged) => {
   // session in the checkout; with no pid, it ends as failed at the next step.
   writeTask(paths.tasks, upkeepStarted(task, { now, session, returnTo }));
   const pid = spawnClaude(paths, session, {
-    prompt: upkeepPrompt({ project, task, upkeep: task.upkeep, outcomePath, checkCommand: settings.checkCommand, checkLog, rules: SKILL }),
+    prompt: upkeepPrompt({ project, task, upkeep: task.upkeep, outcomePath, checkCommand: settings.checkCommand, fullCheckCommand: settings.fullCheckCommand, checkLog, rules: SKILL }),
     flags: claudeFlags(settings, "upkeep"),
     cwd: checkout,
     env: { DIRECTOR_UPKEEP: task.id, DIRECTOR_BRANCH: task.branch, DIRECTOR_OUTCOME: outcomePath },
@@ -1507,6 +1575,7 @@ const nextStep = (paths, project, dryRun, roadmap, tasks, settings, running = []
     }
     return fillStep(paths, project, dryRun, settings);
   }
+  if (fullCheckHeld(paths, settings, dryRun)) return "idle";
   const gate = askGate(project, dryRun);
   if (!gate.go) {
     console.log(`${next.item.id} waits for the quota gate: ${gate.report}`);
