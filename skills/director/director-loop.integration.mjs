@@ -317,7 +317,8 @@ test("DIR-R11: what a failed session left uncommitted is committed on its branch
   assert.equal(settle(home, "b").state, "done");
 });
 
-test("DSK-R3, DSK-Q3: a failing end-of-attempt commit blocks the task, the loop keeps running, the work stays in place", () => {
+// chmod 000 stops `git add` only for a non-root user: as root (a VM through Docker) the test can't make it fail.
+test("DSK-R3, DSK-Q3: a failing end-of-attempt commit blocks the task, the loop keeps running, the work stays in place", { skip: process.getuid?.() === 0 && "root reads an unreadable file" }, () => {
   const home = makeHome("commit-fails", { roadmap: "- a: First\n- b: Second\n", modes: ["unreadable", "done"] });
   step(home);
   const task = settle(home, "a");
@@ -338,6 +339,17 @@ test("DSK-Q4: the work-in-progress commit skips a project's commit hooks", () =>
   step(home);
   assert.equal(settle(home, "a").state, "blocked");
   assert.match(git(join(home, "shop"), "log", "-1", "--format=%s", "feat/a"), /^chore\(director\): work in progress of a, failed$/);
+});
+
+test("DSK-Q4: the next attempt's prompt asks to fold the work-in-progress commit; the first attempt's says nothing of it", () => {
+  const home = makeHome("fold-wip", { roadmap: "- a: First\n", modes: ["dirty", "done"], settings: { maxAttempts: 2 } });
+  step(home);
+  assert.equal(settle(home, "a").state, "waiting");
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  const [first, second] = taskCalls(home);
+  assert.doesNotMatch(first, /work-in-progress/);
+  assert.match(second, /a work-in-progress commit.*work in progress of a, failed.*fold it into proper commits/s);
 });
 
 test("DIR-Q6: a push the mailbox refuses blocks the task with the gate's answer; no new session for it", () => {

@@ -20,6 +20,7 @@ import { reviewCopyPath, reviewDocumentOf, reviewDocumentProblems, withStackLine
 import { checksRecord, checksRecordPath, checksRecordText } from "./lib/checks-record.mjs";
 import { claudeFlags, parseSettings } from "./lib/settings.mjs";
 import { checksHold, fullCheckAdvice, fullCheckVerdict, lastCheckText, logTail, unsetVerdict } from "./lib/full-check.mjs";
+import { foldAdvice, wipCommits, wipSubject } from "./lib/work-in-progress.mjs";
 import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/tasks.mjs";
 import { nextTurn, stackLine } from "./lib/turns.mjs";
 import { parseNameStatus, specStatus, specWaits } from "./lib/stack.mjs";
@@ -299,11 +300,11 @@ const commitLeftovers = (checkout, task, result) => {
   const steps = [
     ...(git(checkout, "branch", "--show-current").out !== task.branch ? [["switch", "-q", task.branch]] : []),
     ["add", "-A"],
-    ["commit", "-q", "--no-verify", "-m", `chore(director): work in progress of ${task.id}, ${result}`],
+    ["commit", "-q", "--no-verify", "-m", wipSubject(task.id, result)],
   ];
-  for (const step of steps) {
-    const run = git(checkout, ...step);
-    if (run.status !== 0) return `git ${step.slice(0, 1)} in ${checkout}: ${run.err.split("\n").filter(Boolean).slice(-3).join(" ") || `exit ${run.status}`}`;
+  for (const gitArgs of steps) {
+    const run = git(checkout, ...gitArgs);
+    if (run.status !== 0) return `git ${gitArgs[0]} in ${checkout}: ${run.err.split("\n").filter(Boolean).slice(-3).join(" ") || `exit ${run.status}`}`;
   }
   return null;
 };
@@ -576,7 +577,7 @@ const askGate = (project, dryRun) => {
   return { go: gate.status === 0, report };
 };
 
-const prompt = (project, item, task, outcomePath, conflict, place, fullCheckCommand) =>
+const prompt = (project, item, task, outcomePath, conflict, place, fullCheckCommand, fold) =>
   [
     `You are a task session of the director of ${project}, working unattended. Follow ${TASK_RULES} (a task session's rules: they say which parts of the director's rules in ${SKILL} apply to you) and the project's AGENTS.md.`,
     `Your task, one roadmap item: ${item.id}: ${item.title}. Work on the branch ${item.branch} (already checked out); commit your work there.`,
@@ -585,6 +586,7 @@ const prompt = (project, item, task, outcomePath, conflict, place, fullCheckComm
     task?.attempts.length ? `Earlier attempts of this task: ${task.attempts.map((attempt, index) => `attempt ${index + 1}: ${attempt.result}${attempt.reason ? ` (${attempt.reason})` : ""}`).join("; ")}.` : "",
     lastCheckText(task),
     fullCheckAdvice(fullCheckCommand),
+    fold,
     `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what you did>"} when the task is done and its checks pass (optionally with "reviewTime": "<your estimate of the review time, and what deserves the most attention>"), or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question, with your recommended answer>"} when it needs the user.`,
   ]
     .filter(Boolean)
@@ -713,9 +715,11 @@ const startSession = (paths, project, item, tasks, settings, running, { base, st
   if (existsSync(outcomePath)) renameSync(outcomePath, `${outcomePath}.${stamp(now)}`);
   const placeLine = stack ? stackLine(stack, base) : undefined;
   const known = tasks[item.id];
+  // DSK-Q4: the rescue commits an earlier attempt left on the branch, for the session to fold into proper commits.
+  const fold = foldAdvice(wipCommits(git(checkout, "log", "--format=%s", `origin/${base}..HEAD`).out.split("\n").filter(Boolean), item.id));
   const text = correction
-    ? correctionPrompt({ project, task: known, branch: item.branch, file: correction.file, filePath: correction.filePath, outcomePath, rules: CORRECTION_RULES, place: placeLine, conflict, fullCheckCommand: settings.fullCheckCommand })
-    : prompt(project, item, known, outcomePath, conflict, placeLine, settings.fullCheckCommand);
+    ? correctionPrompt({ project, task: known, branch: item.branch, file: correction.file, filePath: correction.filePath, outcomePath, rules: CORRECTION_RULES, place: placeLine, conflict, fullCheckCommand: settings.fullCheckCommand, fold })
+    : prompt(project, item, known, outcomePath, conflict, placeLine, settings.fullCheckCommand, fold);
   const pid = spawnClaude(paths, session, {
     prompt: text,
     flags: claudeFlags(settings, "task"),
