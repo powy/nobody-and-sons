@@ -1,6 +1,7 @@
 // FLW-S4: corrections in the loop (spec docs/specs/FLW-follow-main-and-corrections.md, FLW-R8, R9, R10, R12, FLW-D19).
 // A correction is one file in ~/director/<project>/corrections/, run as a new attempt of its task. Pure: the loop
 // lists the folder, moves the files, runs the gate and the session.
+import { fullCheckAdvice, lastCheckText } from "./full-check.mjs";
 import { listed } from "./follow.mjs";
 import { isRetired } from "./retire.mjs";
 
@@ -117,7 +118,7 @@ export const correctionEnded = (task, { file, receivedAt, startedAt, now, result
  * task's branch and place, the question a blocked task asked, the merged task a new one corrects, the conflict to merge
  * first, how to answer.
  */
-export const correctionPrompt = ({ project, task, branch = task.branch, file, filePath, outcomePath, rules, place, conflict }) => {
+export const correctionPrompt = ({ project, task, branch = task.branch, file, filePath, outcomePath, rules, place, conflict, fullCheckCommand = null }) => {
   const ofThis = (task.attempts ?? []).filter((attempt) => attempt.correction === file);
   const earlier = ofThis.filter((attempt) => attempt.result);
   // FLW-R10 (review): the question a blocked task asked, kept on the correction's first attempt for its retries (a
@@ -133,6 +134,8 @@ export const correctionPrompt = ({ project, task, branch = task.branch, file, fi
     place ? `Your branch's place in its stack (REV-D5): ${place}. In your review document's \`- **PR:**\` header line, write it in place of \`base: main\` (DIR-D23).` : "",
     conflict ? `The mailbox's ${conflict.base} conflicts with ${branch} (${listed(conflict.files)}): before anything else, merge origin/${conflict.base} into it and resolve the conflicts in a merge commit, never a rebase.` : "",
     earlier.length ? `Earlier attempts of this correction: ${earlier.map((attempt, index) => `attempt ${index + 1}: ${attempt.result}${attempt.reason ? ` (${attempt.reason})` : ""}`).join("; ")}.` : "",
+    lastCheckText({ attempts: ofThis }),
+    fullCheckAdvice(fullCheckCommand),
     `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what changed, or why nothing had to>"} when the remark is done, committed and checked, or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question, with your recommended answer>"} when it needs the user.`,
   ]
     .filter(Boolean)

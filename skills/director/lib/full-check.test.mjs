@@ -17,6 +17,7 @@ test("CHK-R5: the tail keeps the last lines, bounded, with control characters es
   assert.equal(logTail("a".repeat(50), { chars: 10 }), "a".repeat(10));
   assert.equal(escapeControl("red \u001b[31mtext\u0007\tok\n"), "red \\x1b[31mtext\\x07\tok\n");
   assert.equal(logTail("x\r\ny\r\n"), "x\ny");
+  assert.ok(logTail("\u001b".repeat(2000), { chars: 100 }).length <= 100, "the limit counts the escaped text");
 });
 
 test("CHK-R1: a passing check has no verdict; a failure fails the attempt, keeping command, log and tail", () => {
@@ -50,6 +51,7 @@ test("CHK-R5: the retry's prompt names the failing command, the log and the tail
   assert.match(text, /\/l\/2/);
   assert.match(text, /expected 1, got 2/);
   assert.doesNotMatch(text, /older/);
+  assert.equal(lastCheckText({ attempts: [{ check: { command: "old", log: "/l/1", tail: "older" } }, { result: "failed" }] }), "", "an older failure is not the last one");
   assert.equal(lastCheckText({ attempts: [{ result: "failed" }] }), "");
   assert.equal(lastCheckText(undefined), "");
 });
@@ -58,6 +60,7 @@ test("CHK-R8: the prompts name the full command, slow suites included", () => {
   assert.match(fullCheckAdvice("npm run full"), /`npm run full`/);
   assert.match(fullCheckAdvice("npm run full"), /slow suites/);
   assert.equal(fullCheckAdvice(null), "");
+  assert.doesNotMatch(fullCheckAdvice("npm run full", { loopRuns: false }), /the loop runs/);
   const task = { id: "a", branch: "feat/a" };
   const upkeep = { base: "main", baseTip: "a".repeat(40), tip: "b".repeat(40), failure: { kind: "conflict", files: ["x"] } };
   assert.match(upkeepPrompt({ project: "p", task, upkeep, outcomePath: "/o", checkCommand: "c", fullCheckCommand: "npm run full" }), /`npm run full`/);

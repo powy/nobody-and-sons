@@ -179,6 +179,11 @@ test("CHK-R5: a failed attempt keeps its check (command, log, tail) for the retr
   const check = { command: "npm run full", log: "/l", tail: "boom" };
   const failed = endAttempt(running, { now: new Date("2026-12-07T11:00:00Z"), result: "failed", reason: "r", check }, 2);
   assert.deepEqual(failed.attempts[0].check, check);
+  const again = startAttempt(failed, { id: "a", branch: "feat/a" }, { now: new Date("2026-12-07T12:00:00Z"), session: "s2", pid: 2 });
+  const newer = { command: "npm run full", log: "/l2", tail: "again" };
+  const second = endAttempt(again, { now: new Date("2026-12-07T13:00:00Z"), result: "failed", reason: "r", check: newer }, 3);
+  assert.equal("check" in second.attempts[0], false, "only the latest failure keeps its tail");
+  assert.deepEqual(second.attempts[1].check, newer);
   const plain = endAttempt(running, { now: new Date("2026-12-07T11:00:00Z"), result: "failed", reason: "r" }, 2);
   assert.equal("check" in plain.attempts[0], false);
 });

@@ -395,6 +395,7 @@ test("CHK-R1, R5: a done branch is pushed only when its full check passes; faili
   assert.equal(second.state, "blocked");
   assert.match(taskCalls(failing).at(-1), /The last full check failed: .*never-there/);
   assert.match(taskCalls(failing).at(-1), /suite: 1 failing/);
+  assert.match(taskCalls(failing)[0], /run the project's full checks, the slow suites included: `echo 'suite: 1 failing'/, "the first prompt names the command too");
   assert.deepEqual(mailboxBranches(failing), ["main"]);
   const passing = makeHome("check-passes", { roadmap: "- a: First\n", settings: { fullCheckCommand: "test -f work-a.txt" } });
   step(passing);

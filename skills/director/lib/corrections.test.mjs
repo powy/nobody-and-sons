@@ -106,3 +106,11 @@ test("FLW-R9 (review): the prompt names the branch checked out (the roadmap's), 
   assert.match(prompt, /feat\/a-renamed/);
   assert.doesNotMatch(prompt, /feat\/a\b(?!-)/);
 });
+
+test("CHK-R5, R8: a correction's retry names the full command and the last failed check of this correction", () => {
+  const failed = { correction: "f.md", result: "failed", reason: "r", check: { command: "npm run full", log: "/l", tail: "expected 1, got 2" } };
+  const text = correctionPrompt({ project: "shop", task: task("a", { attempts: [failed] }), file: "f.md", filePath: "/c/f.md", outcomePath: "/t/o.json", rules: "CORRECTION.md", fullCheckCommand: "npm run full" });
+  assert.match(text, /The last full check failed: `npm run full`/);
+  assert.match(text, /expected 1, got 2/);
+  assert.match(text, /run the project's full checks/);
+});

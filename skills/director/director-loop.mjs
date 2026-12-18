@@ -714,7 +714,7 @@ const startSession = (paths, project, item, tasks, settings, running, { base, st
   const placeLine = stack ? stackLine(stack, base) : undefined;
   const known = tasks[item.id];
   const text = correction
-    ? correctionPrompt({ project, task: known, branch: item.branch, file: correction.file, filePath: correction.filePath, outcomePath, rules: CORRECTION_RULES, place: placeLine, conflict })
+    ? correctionPrompt({ project, task: known, branch: item.branch, file: correction.file, filePath: correction.filePath, outcomePath, rules: CORRECTION_RULES, place: placeLine, conflict, fullCheckCommand: settings.fullCheckCommand })
     : prompt(project, item, known, outcomePath, conflict, placeLine, settings.fullCheckCommand);
   const pid = spawnClaude(paths, session, {
     prompt: text,
