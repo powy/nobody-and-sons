@@ -22,6 +22,7 @@ A director session could end done without having run the arbiter on its tests or
 
 ## Verification
 - Unit tests of skills/director/lib: 206 passed before the change; review-ran: 8 passed. Loop integration: 123 passed. Typecheck clean.
+- Full check (`npm ci`, typecheck, `node --test`, commit titles): green, 1684 passed. The base image's list of the loop's scripts now includes `lib/review-ran.mjs`; without it the layer test failed.
 - Real logs: the gate finds the arbiter and the three reviewers in the earlier review session and only two reviewers in the CHK-S1 session.
 - Arbiter at the red-test gate: approved. Its gaps (a retry must be judged on its own session's log only, a missing log reads as all missing) are not pinned by a test; the first holds by reading `attempts.at(-1).session`.
 - Review: reviewer-correctness found the async-launch gap (fixed, with tests of the real shapes); reviewer-design's findings on the reason text, the unused parameter and the nested call were applied; the shared log-line parser and the stub's modes were left as they are. No test-host test applies.
