@@ -20,6 +20,7 @@ import { reviewCopyPath, reviewDocumentOf, reviewDocumentProblems, withStackLine
 import { checksRecord, checksRecordPath, checksRecordText } from "./lib/checks-record.mjs";
 import { claudeFlags, parseSettings } from "./lib/settings.mjs";
 import { checksHold, fullCheckAdvice, fullCheckVerdict, lastCheckText, logTail, unsetVerdict } from "./lib/full-check.mjs";
+import { foldAdvice, wipCommits, wipSubject } from "./lib/work-in-progress.mjs";
 import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/tasks.mjs";
 import { nextTurn, stackLine } from "./lib/turns.mjs";
 import { parseNameStatus, specStatus, specWaits } from "./lib/stack.mjs";
@@ -68,6 +69,20 @@ const reviewProblem = (checkout, task) => {
   if (shown.status !== 0) return `can't read ${path} (git): ${shown.err}`;
   const problems = reviewDocumentProblems(shown.out, path);
   return problems.length ? `no review document: ${path}: ${problems.join(", ")}` : null;
+};
+
+/**
+ * DSK-Q7: a write that may fail on a full disk: true when done, else the error is said (its first line) and false:
+ * never a throw, so the loop keeps running.
+ */
+const tryWrite = (what, write) => {
+  try {
+    write();
+    return true;
+  } catch (error) {
+    console.log(`${what} could not be written: ${String(error.message ?? error).split("\n")[0]}`);
+    return false;
+  }
 };
 
 /** A file written whole: a temporary file renamed over it, so the hourly copy never takes half of it (PRM-D19). */
@@ -291,7 +306,8 @@ const interrupt = (attempt) => {
 const commitLeftovers = (checkout, task, result) => {
   const merging = git(checkout, "rev-parse", "-q", "--verify", "MERGE_HEAD").status === 0;
   if (merging && git(checkout, "diff", "--name-only", "--diff-filter=U").out) {
-    mustGit(checkout, "merge", "--abort");
+    const aborted = git(checkout, "merge", "--abort");
+    if (aborted.status !== 0) return `git merge in ${checkout}: ${aborted.err.split("\n").filter(Boolean).slice(-3).join(" ") || `exit ${aborted.status}`}`;
     console.log(`${task.id}: its session left a merge with unresolved conflicts: aborted`);
   }
   if (!git(checkout, "status", "--porcelain").out) return null;
@@ -299,11 +315,11 @@ const commitLeftovers = (checkout, task, result) => {
   const steps = [
     ...(git(checkout, "branch", "--show-current").out !== task.branch ? [["switch", "-q", task.branch]] : []),
     ["add", "-A"],
-    ["commit", "-q", "--no-verify", "-m", `chore(director): work in progress of ${task.id}, ${result}`],
+    ["commit", "-q", "--no-verify", "-m", wipSubject(task.id, result)],
   ];
-  for (const step of steps) {
-    const run = git(checkout, ...step);
-    if (run.status !== 0) return `git ${step.slice(0, 1)} in ${checkout}: ${run.err.split("\n").filter(Boolean).slice(-3).join(" ") || `exit ${run.status}`}`;
+  for (const gitArgs of steps) {
+    const run = git(checkout, ...gitArgs);
+    if (run.status !== 0) return `git ${gitArgs[0]} in ${checkout}: ${run.err.split("\n").filter(Boolean).slice(-3).join(" ") || `exit ${run.status}`}`;
   }
   return null;
 };
@@ -316,11 +332,7 @@ const blockOnCommitFailure = (paths, task, attempt, commitError) => {
   const where = attempt.checkout ?? paths.checkout;
   const reason = `the end-of-attempt commit failed: ${commitError}`;
   const blocked = endAttempt(task, { now: new Date(), result: "blocked", reason, question: `The loop could not commit what the session left in ${where} (${commitError}). The work is still there, uncommitted. What should change (free space, a hook, a lock) before the task is tried again?` }, 0);
-  try {
-    writeTask(paths.tasks, blocked);
-  } catch (error) {
-    console.log(`${task.id}: its task file could not be written: ${String(error.message ?? error).split("\n")[0]}`);
-  }
+  if (!tryWrite(`${task.id}: its task file`, () => writeTask(paths.tasks, blocked))) unsaved.set(task.id, blocked);
   console.log(`${task.id}: attempt ${blocked.attempts.length} blocked: ${reason}; the work stays in ${where}`);
   return blocked;
 };
@@ -399,7 +411,17 @@ const deliver = (paths, task, settings, judged, checkout = paths.checkout) => {
 
 /** DIR-R11: ends the running attempt when it is over; returns the task as it now stands. */
 // `signalled`: the tasks whose session got the stop's SIGINT this step: alive when the stop came, judged as such.
+// DSK-Q7: tasks whose ended state could not be written (a full disk): kept in memory, written again at the next step.
+// Without it the next step would read "running" from the file and judge, check and push the same attempt again.
+// Kept in this process only: a restart meets the attempt again (a second full check; the same push changes nothing).
+const unsaved = new Map();
+
 const settleRunning = (paths, task, settings, { now, stopRequested, dryRun, signalled = new Set() }) => {
+  const kept = unsaved.get(task.id);
+  if (kept && !dryRun) {
+    if (tryWrite(`${task.id}: its task file`, () => writeTask(paths.tasks, kept))) unsaved.delete(task.id);
+    return kept;
+  }
   const attempt = task.attempts.at(-1);
   const sessionPath = join(paths.sessions, attempt.session);
   const outcomePath = join(paths.tasks, `${task.id}.outcome.json`);
@@ -431,10 +453,10 @@ const settleRunning = (paths, task, settings, { now, stopRequested, dryRun, sign
   // FLW-R12: a correction ends with its attempt when the task is done or blocked; else it stays pending, tried again.
   const correctionEnds = attempt.correction && ["done", "blocked"].includes(attemptEnded.state);
   const ended = correctionEnds ? endCorrection(paths, attemptEnded, attempt.correction, result) : attemptEnded;
-  writeTask(paths.tasks, ended);
+  if (!tryWrite(`${task.id}: its task file`, () => writeTask(paths.tasks, ended))) unsaved.set(task.id, ended);
   // FLW-R11: `task.tip`, the tip before the attempt, is where the correction's diff starts.
   if (correctionEnds) makeImpactsDue(paths, ended, attempt.correction, task.tip);
-  commitFolder(paths.folder, `director: ${task.id} ${result.result}${result.reason ? `: ${result.reason}` : ""}`.slice(0, 200));
+  tryWrite("the director's folder commit", () => commitFolder(paths.folder, `director: ${task.id} ${result.result}${result.reason ? `: ${result.reason}` : ""}`.slice(0, 200)));
   console.log(`${task.id}: attempt ${ended.attempts.length} ${result.result}${result.reason ? `: ${result.reason}` : ""}; task ${ended.state}`);
   return ended;
 };
@@ -484,7 +506,7 @@ const makeImpactsDue = (paths, task, file, from) => {
   if (task.state !== "done" || from === undefined || task.tip === undefined || task.tip === from) return;
   const tasks = readTasks(paths.tasks);
   const due = impactsDue(tasks, { task: task.id, file, from, to: task.tip, now: new Date() }, mergedTasks(paths.checkout, tasks, { fetch: false }));
-  for (const each of due) writeTask(paths.tasks, each);
+  for (const each of due) tryWrite(`${each.id}: its task file`, () => writeTask(paths.tasks, each));
   if (due.length) console.log(`${task.id}: an impact session will check ${listed(due.map((each) => each.branch))} against it`);
 };
 
@@ -564,7 +586,7 @@ const fullCheckHeld = (paths, settings, dryRun) => {
     }
   })();
   const status = { ...earlier, updatedAt: new Date().toISOString(), state: "waiting-for-checks", gate: { go: false, holds: [hold] } };
-  writeWhole(paths.folder, join(paths.folder, "status.json"), `${JSON.stringify(status, null, 2)}\n`);
+  tryWrite("status.json", () => writeWhole(paths.folder, join(paths.folder, "status.json"), `${JSON.stringify(status, null, 2)}\n`));
   return true;
 };
 
@@ -576,7 +598,7 @@ const askGate = (project, dryRun) => {
   return { go: gate.status === 0, report };
 };
 
-const prompt = (project, item, task, outcomePath, conflict, place, fullCheckCommand) =>
+const prompt = (project, item, task, outcomePath, conflict, place, fullCheckCommand, fold) =>
   [
     `You are a task session of the director of ${project}, working unattended. Follow ${TASK_RULES} (a task session's rules: they say which parts of the director's rules in ${SKILL} apply to you) and the project's AGENTS.md.`,
     `Your task, one roadmap item: ${item.id}: ${item.title}. Work on the branch ${item.branch} (already checked out); commit your work there.`,
@@ -585,6 +607,7 @@ const prompt = (project, item, task, outcomePath, conflict, place, fullCheckComm
     task?.attempts.length ? `Earlier attempts of this task: ${task.attempts.map((attempt, index) => `attempt ${index + 1}: ${attempt.result}${attempt.reason ? ` (${attempt.reason})` : ""}`).join("; ")}.` : "",
     lastCheckText(task),
     fullCheckAdvice(fullCheckCommand),
+    fold,
     `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what you did>"} when the task is done and its checks pass (optionally with "reviewTime": "<your estimate of the review time, and what deserves the most attention>"), or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question, with your recommended answer>"} when it needs the user.`,
   ]
     .filter(Boolean)
@@ -713,9 +736,11 @@ const startSession = (paths, project, item, tasks, settings, running, { base, st
   if (existsSync(outcomePath)) renameSync(outcomePath, `${outcomePath}.${stamp(now)}`);
   const placeLine = stack ? stackLine(stack, base) : undefined;
   const known = tasks[item.id];
+  // DSK-Q4: the rescue commits an earlier attempt left on the branch, for the session to fold into proper commits.
+  const fold = foldAdvice(wipCommits(git(checkout, "log", "--format=%s", `origin/${base}..HEAD`).out.split("\n").filter(Boolean), item.id));
   const text = correction
-    ? correctionPrompt({ project, task: known, branch: item.branch, file: correction.file, filePath: correction.filePath, outcomePath, rules: CORRECTION_RULES, place: placeLine, conflict, fullCheckCommand: settings.fullCheckCommand })
-    : prompt(project, item, known, outcomePath, conflict, placeLine, settings.fullCheckCommand);
+    ? correctionPrompt({ project, task: known, branch: item.branch, file: correction.file, filePath: correction.filePath, outcomePath, rules: CORRECTION_RULES, place: placeLine, conflict, fullCheckCommand: settings.fullCheckCommand, fold })
+    : prompt(project, item, known, outcomePath, conflict, placeLine, settings.fullCheckCommand, fold);
   const pid = spawnClaude(paths, session, {
     prompt: text,
     flags: claudeFlags(settings, "task"),
@@ -1520,8 +1545,8 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
       console.log("(dry run) a stop is requested: would answer wrapped-up and exit");
       return { state: "stopped", settings };
     }
-    commitFolder(paths.folder, "director: stopped on request");
-    writeFileSync(join(paths.folder, ".nbs-wrapped-up"), `${new Date().toISOString()}\n`);
+    tryWrite("the director's folder commit", () => commitFolder(paths.folder, "director: stopped on request"));
+    tryWrite(".nbs-wrapped-up", () => writeFileSync(join(paths.folder, ".nbs-wrapped-up"), `${new Date().toISOString()}\n`));
     console.log("a stop was requested: wrapped up");
     return { state: "stopped", settings };
   }
@@ -1658,7 +1683,12 @@ const logTo = (path) => {
     const say = console[name];
     console[name] = (...args) => {
       say(...args);
-      appendFileSync(path, `${new Date().toISOString()} ${format(...args)}\n`);
+      // DSK-Q7: a log line that can't be written (a full disk) is lost, never a crash.
+      try {
+        appendFileSync(path, `${new Date().toISOString()} ${format(...args)}\n`);
+      } catch {
+        // said on the console above
+      }
     };
   }
 };

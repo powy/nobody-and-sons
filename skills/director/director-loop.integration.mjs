@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -97,12 +97,14 @@ echo "$DIRECTOR_TASK $DIRECTOR_BRANCH $(git branch --show-current) $PWD" >> "$HO
 [ -z "$DIRECTOR_CORRECTION" ] || echo "$DIRECTOR_TASK $DIRECTOR_CORRECTION" >> "$HOME/corrections.seen"
 cat "$HOME/event.json"
 case "$mode" in
-  done|done-noreview|done-badreview) echo "$DIRECTOR_TASK" > "work-$DIRECTOR_TASK.txt"
+  done|done-noreview|done-badreview|done-readonly) echo "$DIRECTOR_TASK" > "work-$DIRECTOR_TASK.txt"
         # DIR-R8, DIR-D23: the review document a done task's branch carries, the kit's report (none, or one lacking a
         # section, for the two others).
         if [ "$mode" != done-noreview ]; then mkdir -p docs/reports; { printf '# feat: %s\n\n- **Task ID:** 2026-12-07-2300Z_none_%s\n- **Spec / slice:** none\n- **Ticket:** none\n- **PR:** base: main\n- **Feature flag:** none\n\n## Context\nwork\n\n## Decisions made during the work\nnone\n\n## How to check\ncat\n\n' "$DIRECTOR_TASK" "$DIRECTOR_TASK"; [ "$mode" = done-badreview ] || printf '## Verification\nfine\n'; } > "docs/reports/2026-12-07-2300Z_none_$DIRECTOR_TASK.md"; fi
         git add . && git commit -qm "feat: $DIRECTOR_TASK"
-        printf '{"outcome":"done","summary":"built %s","reviewTime":"1 min"}' "$DIRECTOR_TASK" > "$DIRECTOR_OUTCOME";;
+        printf '{"outcome":"done","summary":"built %s","reviewTime":"1 min"}' "$DIRECTOR_TASK" > "$DIRECTOR_OUTCOME"
+        # DSK-Q7: the tasks folder can't be written any more (a full disk, as far as the loop can tell).
+        [ "$mode" != done-readonly ] || chmod 555 "$(dirname "$DIRECTOR_OUTCOME")";;
   done-spec) mkdir -p docs/specs docs/reports; printf '# PAY: Payments\n\nStatus: draft\n' > docs/specs/PAY-payments.md
         { printf '# docs: %s\n\n- **Task ID:** 2026-12-07-2300Z_none_%s\n- **Spec / slice:** docs/specs/PAY-payments.md\n- **Ticket:** none\n- **PR:** base: main\n- **Feature flag:** none\n\n## Context\nspec\n\n## Decisions made during the work\nnone\n\n## How to check\nread\n\n## Verification\nnone\n' "$DIRECTOR_TASK" "$DIRECTOR_TASK"; } > "docs/reports/2026-12-07-2300Z_none_$DIRECTOR_TASK.md"
         git add . && git commit -qm "docs: $DIRECTOR_TASK"
@@ -317,7 +319,8 @@ test("DIR-R11: what a failed session left uncommitted is committed on its branch
   assert.equal(settle(home, "b").state, "done");
 });
 
-test("DSK-R3, DSK-Q3: a failing end-of-attempt commit blocks the task, the loop keeps running, the work stays in place", () => {
+// chmod 000 stops `git add` only for a non-root user: as root (a VM through Docker) the test can't make it fail.
+test("DSK-R3, DSK-Q3: a failing end-of-attempt commit blocks the task, the loop keeps running, the work stays in place", { skip: process.getuid?.() === 0 && "root reads an unreadable file" }, () => {
   const home = makeHome("commit-fails", { roadmap: "- a: First\n- b: Second\n", modes: ["unreadable", "done"] });
   step(home);
   const task = settle(home, "a");
@@ -332,12 +335,38 @@ test("DSK-R3, DSK-Q3: a failing end-of-attempt commit blocks the task, the loop 
   assert.equal(taskState(home, "b"), undefined, "nothing starts on top of uncommitted work");
 });
 
+// chmod 555 is no obstacle to root.
+test("DSK-Q7: a task file that can't be written at an attempt's end is said, not thrown: the loop keeps running", { skip: process.getuid?.() === 0 && "root writes anywhere" }, () => {
+  const home = makeHome("tasks-readonly", { roadmap: "- a: First\n", modes: ["done-readonly"] });
+  const tasks = join(folder(home), "tasks");
+  try {
+    step(home);
+    waitFor(() => (statSync(tasks).mode & 0o200) === 0, "the session's answer and its chmod");
+    const second = run(home, "--once", "shop");
+    assert.equal(second.status, 0, `${second.stdout}\n${second.stderr}`);
+    assert.match(`${second.stdout}${second.stderr}`, /its task file could not be written/);
+  } finally {
+    chmodSync(tasks, 0o755);
+  }
+});
+
 test("DSK-Q4: the work-in-progress commit skips a project's commit hooks", () => {
   const home = makeHome("hook-refuses", { roadmap: "- a: First\n", modes: ["dirty", "done"], settings: { maxAttempts: 1 } });
   writeFileSync(join(home, "shop", ".git", "hooks", "commit-msg"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   step(home);
   assert.equal(settle(home, "a").state, "blocked");
   assert.match(git(join(home, "shop"), "log", "-1", "--format=%s", "feat/a"), /^chore\(director\): work in progress of a, failed$/);
+});
+
+test("DSK-Q4: the next attempt's prompt asks to fold the work-in-progress commit; the first attempt's says nothing of it", () => {
+  const home = makeHome("fold-wip", { roadmap: "- a: First\n", modes: ["dirty", "done"], settings: { maxAttempts: 2 } });
+  step(home);
+  assert.equal(settle(home, "a").state, "waiting");
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  const [first, second] = taskCalls(home);
+  assert.doesNotMatch(first, /work-in-progress/);
+  assert.match(second, /a work-in-progress commit.*work in progress of a, failed.*fold it into proper commits/s);
 });
 
 test("DIR-Q6: a push the mailbox refuses blocks the task with the gate's answer; no new session for it", () => {

@@ -67,3 +67,9 @@ test("CHK-R8: the prompts name the full command, slow suites included", () => {
   const impact = { corrections: [{ task: "t", file: "f", from: "1", to: "2" }] };
   assert.match(impactPrompt({ project: "p", task, impact, outcomePath: "/o", checkCommand: "c", fullCheckCommand: "npm run full", correctionsFolder: "/c" }), /`npm run full`/);
 });
+
+test("CHK-R5 (review): a check that blocked the task is not offered to the next prompt as something to fix", () => {
+  const check = { command: "make check", log: "/tmp/x.log", tail: "no docker" };
+  assert.equal(lastCheckText({ attempts: [{ result: "blocked", check }] }), "");
+  assert.match(lastCheckText({ attempts: [{ result: "failed", check }] }), /The last full check failed/);
+});
