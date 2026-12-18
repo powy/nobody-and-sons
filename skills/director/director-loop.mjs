@@ -71,6 +71,20 @@ const reviewProblem = (checkout, task) => {
   return problems.length ? `no review document: ${path}: ${problems.join(", ")}` : null;
 };
 
+/**
+ * DSK-Q7: a write that may fail on a full disk: true when done, else the error is said (its first line) and false:
+ * never a throw, so the loop keeps running.
+ */
+const tryWrite = (what, write) => {
+  try {
+    write();
+    return true;
+  } catch (error) {
+    console.log(`${what} could not be written: ${String(error.message ?? error).split("\n")[0]}`);
+    return false;
+  }
+};
+
 /** A file written whole: a temporary file renamed over it, so the hourly copy never takes half of it (PRM-D19). */
 // Its temporary file is an .nbs- file at the folder's top: never committed, nor taken for a change from outside, if a
 // crash leaves it (review).
@@ -292,7 +306,8 @@ const interrupt = (attempt) => {
 const commitLeftovers = (checkout, task, result) => {
   const merging = git(checkout, "rev-parse", "-q", "--verify", "MERGE_HEAD").status === 0;
   if (merging && git(checkout, "diff", "--name-only", "--diff-filter=U").out) {
-    mustGit(checkout, "merge", "--abort");
+    const aborted = git(checkout, "merge", "--abort");
+    if (aborted.status !== 0) return `git merge in ${checkout}: ${aborted.err.split("\n").filter(Boolean).slice(-3).join(" ") || `exit ${aborted.status}`}`;
     console.log(`${task.id}: its session left a merge with unresolved conflicts: aborted`);
   }
   if (!git(checkout, "status", "--porcelain").out) return null;
@@ -317,11 +332,7 @@ const blockOnCommitFailure = (paths, task, attempt, commitError) => {
   const where = attempt.checkout ?? paths.checkout;
   const reason = `the end-of-attempt commit failed: ${commitError}`;
   const blocked = endAttempt(task, { now: new Date(), result: "blocked", reason, question: `The loop could not commit what the session left in ${where} (${commitError}). The work is still there, uncommitted. What should change (free space, a hook, a lock) before the task is tried again?` }, 0);
-  try {
-    writeTask(paths.tasks, blocked);
-  } catch (error) {
-    console.log(`${task.id}: its task file could not be written: ${String(error.message ?? error).split("\n")[0]}`);
-  }
+  tryWrite(`${task.id}: its task file`, () => writeTask(paths.tasks, blocked));
   console.log(`${task.id}: attempt ${blocked.attempts.length} blocked: ${reason}; the work stays in ${where}`);
   return blocked;
 };
@@ -400,7 +411,16 @@ const deliver = (paths, task, settings, judged, checkout = paths.checkout) => {
 
 /** DIR-R11: ends the running attempt when it is over; returns the task as it now stands. */
 // `signalled`: the tasks whose session got the stop's SIGINT this step: alive when the stop came, judged as such.
+// DSK-Q7: tasks whose ended state could not be written (a full disk): kept in memory, written again at the next step.
+// Without it the next step would read "running" from the file and judge, check and push the same attempt again.
+const unsaved = new Map();
+
 const settleRunning = (paths, task, settings, { now, stopRequested, dryRun, signalled = new Set() }) => {
+  const kept = unsaved.get(task.id);
+  if (kept && !dryRun) {
+    if (tryWrite(`${task.id}: its task file`, () => writeTask(paths.tasks, kept))) unsaved.delete(task.id);
+    return kept;
+  }
   const attempt = task.attempts.at(-1);
   const sessionPath = join(paths.sessions, attempt.session);
   const outcomePath = join(paths.tasks, `${task.id}.outcome.json`);
@@ -432,10 +452,10 @@ const settleRunning = (paths, task, settings, { now, stopRequested, dryRun, sign
   // FLW-R12: a correction ends with its attempt when the task is done or blocked; else it stays pending, tried again.
   const correctionEnds = attempt.correction && ["done", "blocked"].includes(attemptEnded.state);
   const ended = correctionEnds ? endCorrection(paths, attemptEnded, attempt.correction, result) : attemptEnded;
-  writeTask(paths.tasks, ended);
+  if (!tryWrite(`${task.id}: its task file`, () => writeTask(paths.tasks, ended))) unsaved.set(task.id, ended);
   // FLW-R11: `task.tip`, the tip before the attempt, is where the correction's diff starts.
   if (correctionEnds) makeImpactsDue(paths, ended, attempt.correction, task.tip);
-  commitFolder(paths.folder, `director: ${task.id} ${result.result}${result.reason ? `: ${result.reason}` : ""}`.slice(0, 200));
+  tryWrite("the director's folder commit", () => commitFolder(paths.folder, `director: ${task.id} ${result.result}${result.reason ? `: ${result.reason}` : ""}`.slice(0, 200)));
   console.log(`${task.id}: attempt ${ended.attempts.length} ${result.result}${result.reason ? `: ${result.reason}` : ""}; task ${ended.state}`);
   return ended;
 };
@@ -565,7 +585,7 @@ const fullCheckHeld = (paths, settings, dryRun) => {
     }
   })();
   const status = { ...earlier, updatedAt: new Date().toISOString(), state: "waiting-for-checks", gate: { go: false, holds: [hold] } };
-  writeWhole(paths.folder, join(paths.folder, "status.json"), `${JSON.stringify(status, null, 2)}\n`);
+  tryWrite("status.json", () => writeWhole(paths.folder, join(paths.folder, "status.json"), `${JSON.stringify(status, null, 2)}\n`));
   return true;
 };
 
@@ -1662,7 +1682,12 @@ const logTo = (path) => {
     const say = console[name];
     console[name] = (...args) => {
       say(...args);
-      appendFileSync(path, `${new Date().toISOString()} ${format(...args)}\n`);
+      // DSK-Q7: a log line that can't be written (a full disk) is lost, never a crash.
+      try {
+        appendFileSync(path, `${new Date().toISOString()} ${format(...args)}\n`);
+      } catch {
+        // said on the console above
+      }
     };
   }
 };
