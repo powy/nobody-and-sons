@@ -147,3 +147,23 @@ test("CMD-R15 (review): a service stopped but still enabled is disabled by nbs d
   assert.ok(!planStopVm(shop, probe({ service: "yes" })).actions.some((action) => action.type === "disableDirector"), "nothing to disable");
   assert.ok(!planStopVm(shop, probe({ service: "yes", enabled: "yes", director: "yes" })).actions.some((action) => action.type === "disableDirector"), "the clean stop disables it");
 });
+
+// DSK-R4 (spec docs/specs/DSK-vm-disk-safety.md): a unit that hit its restart limit is cleared, then started, and said.
+test("DSK-R4: nbs start and nbs director start clear a unit that hit its restart limit before enabling it", () => {
+  for (const plan of [planStartVm(shop, probe({ service: "yes" })), planDirectorStartVm(shop, probe({ service: "yes" }))]) {
+    const { script } = plan.actions.find((action) => action.type === "startDirector");
+    const reset = script.indexOf("systemctl --user reset-failed nbs-director@shop.service");
+    assert.ok(reset >= 0 && script.indexOf("systemctl --user enable --now nbs-director@shop.service") > reset, script);
+    assert.ok(script.indexOf("director-flags.mjs") < reset, "an invalid settings.json still stops before anything is started");
+  }
+});
+
+test("DSK-R4: the probe reports a failed unit and the start plans say so plainly", () => {
+  assert.match(vmProbeScript("shop"), /unit-failed=.*ActiveState --value.* = failed/s);
+  assert.equal(probe({ service: "yes", "unit-failed": "yes" }).unitFailed, true);
+  assert.equal(probe({ service: "yes", "unit-failed": "no" }).unitFailed, undefined);
+  for (const plan of [planStartVm(shop, probe({ service: "yes", "unit-failed": "yes" })), planDirectorStartVm(shop, probe({ service: "yes", "unit-failed": "yes" }))]) {
+    assert.ok(plan.notes.some((note) => /restart limit/.test(note)), plan.notes.join("\n"));
+  }
+  assert.ok(!planStartVm(shop, probe({ service: "yes" })).notes.some((note) => /restart limit/.test(note)));
+});

@@ -119,6 +119,7 @@ case "$mode" in
   sleep) trap 'echo interrupted >> "$HOME/interrupted"; exit 130' INT; echo half > "half-$DIRECTOR_TASK.txt"; while :; do sleep 1; done;;
   merge-half) git merge -q origin/main >/dev/null 2>&1; echo half-merged >> "$HOME/interrupted";;
   dirty) echo left > "left-$DIRECTOR_TASK.txt";;
+  unreadable) echo left > "left-$DIRECTOR_TASK.txt"; echo secret > "unreadable-$DIRECTOR_TASK.txt"; chmod 000 "unreadable-$DIRECTOR_TASK.txt";;
   orphan) node -e 'process.on("SIGINT", () => { require("fs").appendFileSync(process.env.HOME + "/interrupted", "child\\n"); process.exit(130); }); setInterval(() => {}, 1000);' &
           echo $! > "$HOME/child.pid";;
   warned) printf '%s\n' '{"type":"rate_limit_event","rate_limit_info":{"status":"allowed_warning"}}';;
@@ -314,6 +315,29 @@ test("DIR-R11: what a failed session left uncommitted is committed on its branch
   assert.match(git(join(home, "shop"), "log", "-1", "--format=%s", "feat/a"), /^chore\(director\): work in progress of a, failed$/);
   step(home);
   assert.equal(settle(home, "b").state, "done");
+});
+
+test("DSK-R3, DSK-Q3: a failing end-of-attempt commit blocks the task, the loop keeps running, the work stays in place", () => {
+  const home = makeHome("commit-fails", { roadmap: "- a: First\n- b: Second\n", modes: ["unreadable", "done"] });
+  step(home);
+  const task = settle(home, "a");
+  assert.equal(task.state, "blocked");
+  assert.match(task.question, /could not commit.*git add/s);
+  assert.ok(existsSync(join(home, "shop", "left-a.txt")), "the work is left in place");
+  assert.doesNotMatch(git(join(home, "shop"), "log", "--format=%s", "feat/a"), /work in progress/, "nothing committed");
+  // The loop didn't crash: the next step runs, and holds the next start while the checkout is dirty.
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  const next = run(home, "shop");
+  assert.equal(next.status, 0, `${next.stdout}\n${next.stderr}`);
+  assert.equal(taskState(home, "b"), undefined, "nothing starts on top of uncommitted work");
+});
+
+test("DSK-Q4: the work-in-progress commit skips a project's commit hooks", () => {
+  const home = makeHome("hook-refuses", { roadmap: "- a: First\n", modes: ["dirty", "done"], settings: { maxAttempts: 1 } });
+  writeFileSync(join(home, "shop", ".git", "hooks", "commit-msg"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  step(home);
+  assert.equal(settle(home, "a").state, "blocked");
+  assert.match(git(join(home, "shop"), "log", "-1", "--format=%s", "feat/a"), /^chore\(director\): work in progress of a, failed$/);
 });
 
 test("DIR-Q6: a push the mailbox refuses blocks the task with the gate's answer; no new session for it", () => {

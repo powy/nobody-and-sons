@@ -89,7 +89,7 @@ export const vmProbeScript = (project, { unitTemplate = UNIT_TEMPLATE } = {}) =>
     `echo "goals=$(yes_no test -f director/${project}/goals.md)"`,
     // CMD-R15: the loop service where the image has it (its template), the tmux session of older VMs otherwise.
     `echo "service=$(yes_no test -f ${unitTemplate})"`,
-    `if [ -f ${unitTemplate} ]; then ${USER_BUS}; echo "director=$(if ${unitRunning(project)}; then echo yes; else echo no; fi)"; echo "enabled=$(if [ \"$(systemctl --user is-enabled ${directorUnit(project)} 2>/dev/null)\" = enabled ]; then echo yes; else echo no; fi)"; else echo "director=$(yes_no tmux has-session -t =${directorSession(project)})"; fi`,
+    `if [ -f ${unitTemplate} ]; then ${USER_BUS}; echo "director=$(if ${unitRunning(project)}; then echo yes; else echo no; fi)"; echo "enabled=$(if [ \"$(systemctl --user is-enabled ${directorUnit(project)} 2>/dev/null)\" = enabled ]; then echo yes; else echo no; fi)"; echo "unit-failed=$(if [ \"$(systemctl --user show ${directorUnit(project)} -p ActiveState --value 2>/dev/null)\" = failed ]; then echo yes; else echo no; fi)"; else echo "director=$(yes_no tmux has-session -t =${directorSession(project)})"; fi`,
     `echo "branch=$(git -C ${project} symbolic-ref --short -q HEAD 2>/dev/null)"`,
     // CMD-F19: untracked files don't block a fast-forward (merge --ff-only refuses to overwrite one anyway).
     `echo "branches=$(git -C ${project} for-each-ref --format='%(refname)' refs/heads/ 2>/dev/null | tr '\\n' ' ')"`,
@@ -137,6 +137,7 @@ export const parseVmProbe = (text) => {
     "stop-running": _stopRunningLine,
     service: _serviceLine,
     enabled: _enabledLine,
+    "unit-failed": _unitFailedLine,
     "director-files": _directorFilesLine,
     ...rest
   } = { ...fields, branch };
@@ -153,6 +154,8 @@ export const parseVmProbe = (text) => {
       ...(fields.service === "yes" ? { service: true } : {}),
       // CMD-R15: the service enabled (it would start at the next boot), only when yes.
       ...(fields.service === "yes" && fields.enabled === "yes" ? { enabled: true } : {}),
+      // DSK-R4: the service gave up after repeated crashes (its restart limit), only when yes.
+      ...(fields.service === "yes" && fields["unit-failed"] === "yes" ? { unitFailed: true } : {}),
     },
   };
 };
@@ -194,7 +197,7 @@ export const planStartVm = (project, vm, host = {}) => {
   if (!vm.goals) {
     return { ...emptyPlan(), stops: [`no goals for the director: write ~/director/${project.name}/goals.md in ${name}, then run again`] };
   }
-  return { ...emptyPlan(), actions: [update, startDirectorAction(project, vm)], notes: [...dirtyNote, join, ...scheduled, ...filesNote] };
+  return { ...emptyPlan(), actions: [update, startDirectorAction(project, vm)], notes: [...dirtyNote, ...failedUnitNote(name, project, vm), join, ...scheduled, ...filesNote] };
 };
 
 // VM-D8: the same session as nbs-director, typed into an interactive shell so the dotfiles put claude on the PATH.
@@ -211,12 +214,13 @@ const directorFlagsScript = (project) =>
   `if [ -f ${DIRECTOR_FLAGS} ]; then f=$("\${NBS_NODE:-/opt/nbs/node/bin/node}" ${DIRECTOR_FLAGS} ${project}) || exit 1; else f=; echo "${OLDER_VM_NOTE}"; fi`;
 
 // CMD-R12: a stop request or answer left by a clean stop cut off midway would stop the new director at once: removed.
+// DSK-R4: reset-failed first: a unit that hit its restart limit refuses to start until cleared (no error when it didn't).
 // CMD-R15: with the loop service, its unit enabled (it runs until stopped, across reboots of the VM) and started.
 const startDirectorAction = (project, vm) => {
   const session = directorSession(project.name);
   const { request, answer } = stopFiles(project.name);
   if (vm.service) {
-    return { type: "startDirector", name: vmName(project.name), service: true, script: `rm -f ${request} ${answer} && ${directorSettingsCheck(project.name)} && ${USER_BUS} && systemctl --user enable --now ${directorUnit(project.name)}` };
+    return { type: "startDirector", name: vmName(project.name), service: true, script: `rm -f ${request} ${answer} && ${directorSettingsCheck(project.name)} && ${USER_BUS} && { systemctl --user reset-failed ${directorUnit(project.name)} 2>/dev/null || true; } && systemctl --user enable --now ${directorUnit(project.name)}` };
   }
   return {
     type: "startDirector",
@@ -449,6 +453,9 @@ const disableDirectorAction = (project) => ({
   unit: directorUnit(project.name),
   script: `${USER_BUS} && systemctl --user disable --now ${directorUnit(project.name)}`,
 });
+/** DSK-R4: a unit that gave up after repeated crashes is said plainly, at start and in the probe's facts. */
+const failedUnitNote = (name, project, vm) =>
+  vm.unitFailed ? [`the director's service in ${name} had stopped after repeated crashes (its restart limit): cleared and started again; see why: ssh ${name} journalctl --user -u ${directorUnit(project.name)} -n 50`] : [];
 const lingeringNote = (name) => `the director's service in ${name} isn't running but is still enabled (it would start at the next boot): it is disabled`;
 
 /** CMD-R12, CMD-R15: the clean stop the VM's director needs: the service's, or the tmux session's. */
@@ -546,7 +553,7 @@ export const planDirectorStartVm = (project, vm) => {
   if (vm.director) return { ...emptyPlan(), stops: [`the director is already running in ${name}: ${joinNote(name, project, vm)}`] };
   if (!vm.repo) return { ...emptyPlan(), stops: [`${name} has no checkout ~/${project.name}: run nbs project init first`] };
   if (!vm.goals) return { ...emptyPlan(), stops: [`no goals for the director: write ~/director/${project.name}/goals.md in ${name}, then run again`] };
-  return { ...emptyPlan(), actions: [startDirectorAction(project, vm)], notes: [joinNote(name, project, vm), ...scheduledNote(project, vm)] };
+  return { ...emptyPlan(), actions: [startDirectorAction(project, vm)], notes: [...failedUnitNote(name, project, vm), joinNote(name, project, vm), ...scheduledNote(project, vm)] };
 };
 
 /**
