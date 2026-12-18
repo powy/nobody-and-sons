@@ -16,6 +16,7 @@ This branch holds the review of everything slices DSK-S1 and CHK-S1 put over mai
 - To confirm: `fullCheckCommand: "true"` is still written as the checks record's kind `true`, so the host reads a project with no checks as ready (REV-R3 said `none` was not ready). CHK-R3 only says the kind shows the opt-out. Alternative: write `none`, or have the host treat `true` as `noChecks`; both change what the host reads, so they are left to the user.
 - To confirm: no warning at `nbs start` when `fullCheckCommand` is `"true"` while `checkCommand` is set (the push no longer runs `checkCommand`); the runbook says it.
 - To confirm: the fold advice is added to the task and correction prompts only (not upkeep, impact or the fill), since only those sessions work on a task's branch.
+- Correction (2026-12-18): the branch stands without the test-host test of the loop's service → accepted as recommended; the test is listed under Open points as still to run on a test host with no director unit, and was not run here nor was the installed unit touched.
 - To confirm: round 2 was the last re-review: round 3 was not run, since the last fixes only apply the same wrapper to three more writes, tested by the existing suite.
 
 ## Findings
@@ -24,7 +25,7 @@ This branch holds the review of everything slices DSK-S1 and CHK-S1 put over mai
 
 ## Open points
 - Left as they are (minor): `fullCheckHeld` builds the status file in the loop instead of `lib/status.mjs`; module-level flag `checksHoldSaid`; `runFullCheck` and `runCheck` share code that could be one function; `escapeControl` does not escape format characters (`\p{Cf}`) and can cut an escape at the tail's start; `unsetVerdict` could be a constant; `recordPush`'s default `command`; the failed-unit note says "repeated crashes" for any failed state; an exit-75 check is dropped from the next retry when an attempt ends `quota` or `stopped`.
-- The unit test of the loop's service in the test host (`ops/lib/nbs-director-service.testhost.mjs`) was not run: see Verification.
+- The test-host test of the loop's service (`ops/lib/nbs-director-service.testhost.mjs`) is still to run, on a test host with no director unit installed (it refuses where `/etc/systemd/user/nbs-director@.service` exists, as in the VM that develops the factory). The unit's lines are covered by the unit tests meanwhile.
 - The DSK-Q7 integration test runs `--once` steps, each a new process, so the in-memory guard itself is covered by reading, not by a test.
 
 ## How to check
