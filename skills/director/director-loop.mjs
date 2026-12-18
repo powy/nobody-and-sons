@@ -20,6 +20,7 @@ import { reviewCopyPath, reviewDocumentOf, reviewDocumentProblems, withStackLine
 import { checksRecord, checksRecordPath, checksRecordText } from "./lib/checks-record.mjs";
 import { claudeFlags, parseSettings } from "./lib/settings.mjs";
 import { checksHold, fullCheckAdvice, fullCheckVerdict, lastCheckText, logTail, unsetVerdict } from "./lib/full-check.mjs";
+import { missingAgents, reviewMissingVerdict } from "./lib/review-ran.mjs";
 import { foldAdvice, wipCommits, wipSubject } from "./lib/work-in-progress.mjs";
 import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/tasks.mjs";
 import { nextTurn, stackLine } from "./lib/turns.mjs";
@@ -395,6 +396,9 @@ const deliver = (paths, task, settings, judged, checkout = paths.checkout) => {
   const tip = mustGit(checkout, "rev-parse", `refs/heads/${task.branch}`);
   const review = reviewProblem(checkout, task);
   if (review !== null) return { result: "failed", reason: review };
+  // CHK-R9: the review ran, as the session's own log shows, before the check and the push.
+  const unreviewed = reviewMissingVerdict(missingAgents(readIfPresent(join(paths.sessions, task.attempts.at(-1).session)) ?? ""));
+  if (unreviewed !== null) return unreviewed;
   const failure = runFullCheck(paths, task, settings, checkout);
   if (failure !== null) return failure;
   const push = git(checkout, "push", "-q", "origin", `${tip}:refs/heads/${task.branch}`);

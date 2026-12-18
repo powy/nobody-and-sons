@@ -31,6 +31,8 @@ Use the feature, slice and review skills as they are written; only the answers a
   - the same failure surviving 2 attempts (the personal instructions' "When stuck": its report goes in the question, briefly).
 
 ## Before you answer `done`
+The loop reads your session's own log, not your words: it refuses a `done` whose log shows no launch of the `arbiter`, `reviewer-correctness` and `reviewer-design` agents (CHK-R9), and tells the retry which are missing. Run them for real, whatever the size of the change.
+
 1. Run the project's checks (AGENTS.md, Checks; or its package scripts) and fix what fails: all of them, the slow suites (integration, end-to-end) included, with the full check command your prompt names. The loop runs that same command on your branch before pushing it and a failure there fails the attempt, but you have the context to fix it now.
 2. Write the **review document**, which is the kit's report (the project's `docs/reports/_report-template.md`) and the slice skill's: one file, as the project's own checks expect it (DIR-D23).
    - **Its place:** a new file `docs/reports/<task ID>.md`, the task ID being `<UTC YYYY-MM-DD-HHMM>Z_none_<task id>` (e.g. `docs/reports/2026-12-08-0930Z_none_login.md`); for a slice of a spec, `docs/reports/<CODE>/S<n>_<task ID>.md`. Use the time you write it.

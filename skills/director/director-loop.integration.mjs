@@ -96,8 +96,15 @@ echo "$DIRECTOR_TASK $DIRECTOR_BRANCH $(git branch --show-current) $PWD" >> "$HO
 # FLW-S4: a correction's attempt gets its file's path.
 [ -z "$DIRECTOR_CORRECTION" ] || echo "$DIRECTOR_TASK $DIRECTOR_CORRECTION" >> "$HOME/corrections.seen"
 cat "$HOME/event.json"
+# CHK-R9: the session's log shows the arbiter and the reviewers launched (and answered), unless the mode is done-noagents
+# (none launched) or done-somemissing (the arbiter only).
+for agent in arbiter reviewer-correctness reviewer-design; do
+  [ "$mode" != done-noagents ] || break
+  [ "$mode" != done-somemissing ] || [ "$agent" = arbiter ] || break
+  printf '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t-%s","name":"Agent","input":{"subagent_type":"%s"}}]}}\\n{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t-%s"}]}}\\n' "$agent" "$agent" "$agent"
+done
 case "$mode" in
-  done|done-noreview|done-badreview|done-readonly) echo "$DIRECTOR_TASK" > "work-$DIRECTOR_TASK.txt"
+  done|done-noagents|done-somemissing|done-noreview|done-badreview|done-readonly) echo "$DIRECTOR_TASK" > "work-$DIRECTOR_TASK.txt"
         # DIR-R8, DIR-D23: the review document a done task's branch carries, the kit's report (none, or one lacking a
         # section, for the two others).
         if [ "$mode" != done-noreview ]; then mkdir -p docs/reports; { printf '# feat: %s\n\n- **Task ID:** 2026-12-07-2300Z_none_%s\n- **Spec / slice:** none\n- **Ticket:** none\n- **PR:** base: main\n- **Feature flag:** none\n\n## Context\nwork\n\n## Decisions made during the work\nnone\n\n## How to check\ncat\n\n' "$DIRECTOR_TASK" "$DIRECTOR_TASK"; [ "$mode" = done-badreview ] || printf '## Verification\nfine\n'; } > "docs/reports/2026-12-07-2300Z_none_$DIRECTOR_TASK.md"; fi
@@ -761,6 +768,26 @@ test("DIR-R8: with its review document, a done task is pushed with it", () => {
   step(home);
   assert.equal(settle(home, "a").state, "done");
   assert.match(git(join(home, "mailbox.git"), "show", "feat/a:docs/reports/2026-12-07-2300Z_none_a.md"), /## Verification/);
+});
+
+test("CHK-R9: a done session whose log shows no arbiter and no reviewer fails; nothing is pushed, the checks don't run, the retry is told", () => {
+  const home = makeHome("no-agents", { roadmap: "- a: First\n", modes: ["done-noagents", "done"], settings: { fullCheckCommand: "touch \"$HOME/checked\"" } });
+  step(home);
+  const task = settle(home, "a");
+  assert.equal(task.attempts[0].result, "failed");
+  assert.match(task.attempts[0].reason, /no run of the arbiter, reviewer-correctness, reviewer-design agents/);
+  assert.equal(existsSync(join(home, "checked")), false);
+  assert.ok(!mailboxBranches(home).includes("feat/a"));
+  const done = settle(home, "a");
+  assert.equal(done.state, "done");
+  assert.ok(calls(home).at(-1).includes("no run of the arbiter, reviewer-correctness, reviewer-design agents"), "the retry prompt says what is missing");
+  assert.ok(mailboxBranches(home).includes("feat/a"));
+});
+
+test("CHK-R9: only the agents missing are named", () => {
+  const home = makeHome("some-agents", { roadmap: "- a: First\n", modes: ["done-somemissing"], settings: { maxAttempts: 1 } });
+  step(home);
+  assert.match(settle(home, "a").attempts[0].reason, /no run of the reviewer-correctness, reviewer-design agents/);
 });
 
 test("DIR-R8, DIR-D23: a report in the old form (no ticket part, the five old headings) is no review document", () => {
