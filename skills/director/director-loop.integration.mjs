@@ -2283,13 +2283,18 @@ test("DSK-R1: with no task running, the start step prunes untagged images and th
 
 test("DSK-R1: with a task running, nothing is pruned", () => {
   const home = makeHome("dsk-busy", { roadmap: "- a: First\n- b: Second\n", modes: ["sleep"] });
-  step(home);
-  assert.equal(taskState(home, "a").state, "running");
-  const before = dockerCalls(home).length;
-  step(home);
-  assert.equal(dockerCalls(home).length, before);
-  assert.equal(taskState(home, "b"), undefined);
-  writeFileSync(join(folder(home), "stop-request"), "");
+  try {
+    step(home);
+    waitFor(() => existsSync(join(home, "shop", "half-a.txt")), "the session of a");
+    assert.equal(taskState(home, "a").state, "running");
+    const before = dockerCalls(home).length;
+    step(home);
+    assert.equal(dockerCalls(home).length, before);
+    assert.equal(taskState(home, "b"), undefined);
+  } finally {
+    // The stand-in session sleeps for ever: a stop request ends it (pass or fail), as the other tests with a running session do.
+    stopAll(home);
+  }
 });
 
 test("DSK-R1: a failing Docker is logged and the task still starts", () => {
