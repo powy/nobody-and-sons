@@ -53,6 +53,7 @@ const LOOP_SCRIPTS = [
   "lib/process.mjs",
   "lib/quota.mjs",
   "lib/retire.mjs",
+  "lib/review-ran.mjs",
   "lib/roadmap.mjs",
   "lib/review.mjs",
   "lib/settings.mjs",
