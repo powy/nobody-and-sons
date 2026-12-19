@@ -123,7 +123,7 @@ if (args[0] === "api") {
 const writeRecord = (p, branch, fields) => {
   const path = join(p.paths.state, "checks", `${branch}.json`);
   mkdirSync(join(path, ".."), { recursive: true });
-  writeFileSync(path, JSON.stringify({ sha: ref(p.paths.mailbox, `refs/heads/${branch}`), result: "pass", kind: "test-host", at: "2026-12-08T10:00:00Z", log: "/home/agent/t.log", ...fields }));
+  writeFileSync(path, JSON.stringify({ sha: ref(p.paths.mailbox, `refs/heads/${branch}`), result: "pass", kind: "test-host", level: "full", at: "2026-12-08T10:00:00Z", log: "/home/agent/t.log", ...fields }));
 };
 const writeProgress = (p) => {
   mkdirSync(p.paths.state, { recursive: true });
