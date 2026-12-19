@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildCacheFlag, cleanupCommands, cleanupDue, cleanupLine, diskHold, freeBytesOverride, DISK_FLOOR_BYTES } from "./disk.mjs";
+import { mkdtempSync, rmSync, statfsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { buildCacheFlag, cleanupCommands, cleanupDue, cleanupLine, diskHold, freeBytesOf, freeBytesOverride, plainCount, DISK_FLOOR_BYTES } from "./disk.mjs";
 
 const GIB = 2 ** 30;
 
@@ -46,4 +49,35 @@ test("DSK-R2: the test stand-in for free bytes counts only as a plain byte count
 
 test("DSK-R2: a place that couldn't be measured holds nothing", () => {
   assert.equal(diskHold([{ path: "/var/lib/docker" }]), null);
+});
+
+test("DSK-R2: the real measure: a folder that exists gives the system's free bytes, a missing one its nearest existing parent's", () => {
+  const folder = mkdtempSync(join(tmpdir(), "nbs-disk-"));
+  try {
+    const here = statfsSync(folder);
+    const expected = here.bavail * here.bsize;
+    const near = (bytes) => Math.abs(bytes - expected) < 64 * 2 ** 20;
+    assert.ok(expected > 0);
+    assert.ok(near(freeBytesOf(folder)), "an existing folder");
+    assert.ok(near(freeBytesOf(join(folder, "no", "such", "place"))), "a folder that doesn't exist: the walk reaches the folder");
+  } finally {
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test("DSK-R2: the walk goes up one parent at a time, and gives undefined when not even the root can be measured", () => {
+  const asked = [];
+  const refuse = (path) => {
+    asked.push(path);
+    if (path !== "/a") throw new Error("no such place");
+    return { bavail: 3, bsize: 1024 };
+  };
+  assert.equal(freeBytesOf("/a/b/c", refuse), 3072);
+  assert.deepEqual(asked, ["/a/b/c", "/a/b", "/a"]);
+  assert.equal(freeBytesOf("/x/y", () => { throw new Error("no"); }), undefined);
+});
+
+test("a stand-in count is only a plain number", () => {
+  assert.equal(plainCount("1000"), 1000);
+  for (const value of ["", "1e3", "-5", "12 ", "abc", undefined]) assert.equal(plainCount(value), undefined, String(value));
 });
