@@ -259,6 +259,7 @@ const LIMIT_NAMES: Record<string, string> = { "five-hour": "5-hour window", week
 
 const holdText = (hold: Record<string, unknown>): string => {
   if (hold.limit === "checks") return `the full checks hold the work: ${untrusted(hold.reason)}`;
+  if (hold.limit === "disk") return `low disk space holds the work: ${untrusted(hold.reason)}`;
   const name = LIMIT_NAMES[text(hold.limit)] ?? untrusted(hold.limit);
   const used = Number.isFinite(hold.usedPercent) ? ` ${hold.usedPercent} % used` : "";
   const limit = Number.isFinite(hold.limitPercent) ? `, limit ${hold.limitPercent} %` : "";
@@ -288,7 +289,7 @@ export const settleList = ({
     ...blocked.map((task): SettleEntry => ({ kind: "blocked", text: `${untrusted(task.branch)}: ${untrusted(task.question || "blocked, no question given", task.where)}`, answerIn: "roadmap.md" })),
     ...decisions.map((entry): SettleEntry => ({ kind: "decision", text: `${untrusted(entry.branch)}: ${untrusted(entry.decision, entry.where)}`, answerIn: "goals.md" })),
     ...suggestions.map((line): SettleEntry => ({ kind: "suggestion", text: untrusted(line, "suggestions.md"), answerIn: "roadmap.md", line })),
-    ...holds.map((hold): SettleEntry => ({ kind: "limit", text: holdText(hold), answerIn: "settings.json" })),
+    ...holds.map((hold): SettleEntry => ({ kind: "limit", text: holdText(hold), answerIn: hold.limit === "disk" ? "the VM: free its disk space (no setting lifts this hold)" : "settings.json" })),
   ];
 };
 

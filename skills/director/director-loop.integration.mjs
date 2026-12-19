@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -137,12 +137,25 @@ case "$mode" in
 esac
 `;
 
+// DSK-R1: a stub `docker` on the PATH of every home, so no test touches a real Docker: it logs its calls to
+// $HOME/docker.calls and fails when $HOME/docker.mode says "fail". Its builder help names the newer flag.
+const DOCKER_STUB = `#!/bin/sh
+echo "$*" >> "$HOME/docker.calls"
+case "$*" in "builder prune --help") echo "      --max-used-space bytes"; exit 0;; esac
+[ "$(cat "$HOME/docker.mode" 2>/dev/null)" = fail ] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+# A wedged Docker: ignores SIGTERM, and ends by itself after 40 s whatever happens.
+[ "$(cat "$HOME/docker.mode" 2>/dev/null)" = hang ] && { trap '' TERM; i=0; while [ $i -lt 40 ]; do sleep 1; i=$((i+1)); done; exit 0; }
+echo "Total reclaimed space: 1.5GB"
+`;
+
 const git = (cwd, ...args) => {
   const result = spawnSync("git", args, { cwd, encoding: "utf8", env: gitEnv });
   assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`);
   return result.stdout.trim();
 };
-const gitEnv = { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t.invalid" };
+// The director's own variables (DIRECTOR_TASK, DIRECTOR_CORRECTION, ...) are never passed on: a test gives the same result inside a director session.
+const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("DIRECTOR_")));
+const gitEnv = { ...cleanEnv, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t.invalid" };
 
 /** A home: ~/mailbox.git (main), ~/shop cloned from it, ~/director/shop under git with the roadmap and settings. */
 const makeHome = (name, { roadmap, modes = ["done"], settings = {}, quota = event(), fills = ["fill-nothing"] } = {}) => {
@@ -150,6 +163,7 @@ const makeHome = (name, { roadmap, modes = ["done"], settings = {}, quota = even
   const bin = join(home, "bin");
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "claude"), STUB, { mode: 0o755 });
+  writeFileSync(join(bin, "docker"), DOCKER_STUB, { mode: 0o755 });
   writeFileSync(join(home, "stub.mode"), `${modes.join("\n")}\n`);
   writeFileSync(join(home, "fill.mode"), `${fills.join("\n")}\n`);
   writeFileSync(join(home, "event.json"), `${quota}\n`);
@@ -178,7 +192,8 @@ const makeHome = (name, { roadmap, modes = ["done"], settings = {}, quota = even
 const run = (home, ...args) =>
   spawnSync(process.execPath, [loop, ...args], {
     encoding: "utf8",
-    env: { ...gitEnv, HOME: home, PATH: `${join(home, "bin")}:${process.env.PATH}`, ...(existsSync(join(home, "tmpdir")) ? { TMPDIR: join(home, "tmpdir") } : {}) },
+    // DIRECTOR_TEST_FREE_BYTES stands in for the disk (DSK-R2): plenty, unless the home has a free.bytes file.
+    env: { ...gitEnv, HOME: home, DIRECTOR_TEST_FREE_BYTES: existsSync(join(home, "free.bytes")) ? readFileSync(join(home, "free.bytes"), "utf8").trim() : String(100 * 2 ** 30), PATH: `${join(home, "bin")}:${process.env.PATH}`, ...(existsSync(join(home, "tmpdir")) ? { TMPDIR: join(home, "tmpdir") } : {}) },
     timeout: 60_000,
   });
 const step = (home) => {
@@ -615,8 +630,8 @@ test("DIR-S2a (review): one loop per project: a live loop's lock refuses a secon
 
 // DIR-S2b: the loop as its service runs it (no --once), from S2a's review. The orphan test assumes ended processes
 // whose parent is gone are reaped (by PID 1 or a subreaper), as in the VM and the nbs dev VM.
-const startLoop = (home) => {
-  const child = spawn(process.execPath, [loop, "shop"], { env: { ...gitEnv, HOME: home, PATH: `${join(home, "bin")}:${process.env.PATH}` }, stdio: ["ignore", "pipe", "pipe"] });
+const startLoop = (home, extraEnv = {}) => {
+  const child = spawn(process.execPath, [loop, "shop"], { env: { ...gitEnv, HOME: home, PATH: `${join(home, "bin")}:${process.env.PATH}`, DIRECTOR_TEST_FREE_BYTES: String(100 * 2 ** 30), ...extraEnv }, stdio: ["ignore", "pipe", "pipe"] });
   const output = { stdout: "", stderr: "" };
   child.stdout.on("data", (chunk) => (output.stdout += chunk));
   child.stderr.on("data", (chunk) => (output.stderr += chunk));
@@ -1215,7 +1230,7 @@ test("DIR-R10: a merge failing for another reason: said, the merge aborted, the 
   git(shop(home), "config", "--unset", "user.email");
   git(shop(home), "config", "user.useConfigOnly", "true");
   const bare = Object.fromEntries(Object.entries(gitEnv).filter(([key]) => !/^(GIT_AUTHOR|GIT_COMMITTER|GIT_CONFIG|XDG_CONFIG_HOME$|EMAIL$)/.test(key)));
-  const result = spawnSync(process.execPath, [loop, "--once", "shop"], { encoding: "utf8", timeout: 60_000, env: { ...bare, HOME: home, PATH: `${join(home, "bin")}:${process.env.PATH}`, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
+  const result = spawnSync(process.execPath, [loop, "--once", "shop"], { encoding: "utf8", timeout: 60_000, env: { ...bare, DIRECTOR_TEST_FREE_BYTES: String(100 * 2 ** 30), HOME: home, PATH: `${join(home, "bin")}:${process.env.PATH}`, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null" } });
   assert.match(result.stdout, /a: can't merge main into feat\/a/);
   assert.equal(taskState(home, "a"), undefined, "not started");
   assert.equal(sessionCount(home), 0);
@@ -2257,4 +2272,135 @@ test("FLW-R11: --dry-run says the impact session it would start, and starts noth
   assert.equal(impactSeen(home).length, 0);
   assert.equal(taskState(home, "b").impact.state, "due");
   assert.equal(git(folder(home), "rev-parse", "HEAD"), head);
+});
+
+const dockerCalls = (home) => (existsSync(join(home, "docker.calls")) ? readFileSync(join(home, "docker.calls"), "utf8").split("\n").filter((line) => line && !line.includes("--help")) : []);
+
+test("DSK-R1: with no task running, the start step prunes untagged images and the build cache, the freed bytes in the log", () => {
+  const home = makeHome("dsk-clean", { roadmap: "- a: First\n" });
+  const result = step(home);
+  assert.deepEqual(dockerCalls(home), ["image prune -f", "builder prune -f --max-used-space 5GB"]);
+  assert.match(result.stdout, /docker image prune: freed 1\.5GB/);
+  assert.match(result.stdout, /docker builder prune: freed 1\.5GB/);
+  assert.equal(taskState(home, "a").state, "running", "the task starts");
+});
+
+test("DSK-R1: with a task running, nothing is pruned, even when another may start; with a low disk the running task is untouched", () => {
+  const home = makeHome("dsk-busy", { roadmap: "- a: First\n  - areas: src/a\n- b: Second\n  - areas: src/b\n", modes: ["sleep"], settings: { maxConcurrentTasks: 2 } });
+  try {
+    step(home);
+    waitHalf(home, ["a"]);
+    assert.equal(taskState(home, "a").state, "running");
+    const before = dockerCalls(home);
+    assert.deepEqual(before, ["image prune -f", "builder prune -f --max-used-space 5GB"], "the cleanup ran once, before a started");
+    // A low disk, a running: the step holds b, prunes nothing, and leaves a alone.
+    writeFileSync(join(home, "free.bytes"), String(2 * 2 ** 30));
+    const held = step(home);
+    assert.match(held.stdout, /nothing starts: .*2\.0 GiB free/);
+    assert.deepEqual(dockerCalls(home), before, "no prune while a runs (low disk)");
+    assert.equal(taskState(home, "a").state, "running");
+    assert.equal(existsSync(join(worktree(home, "a"), "half-a.txt")), true, "a's worktree and session are untouched");
+    assert.equal(taskState(home, "b"), undefined);
+    // Room again, a still running, another task allowed: b starts, and still nothing is pruned.
+    rmSync(join(home, "free.bytes"));
+    step(home);
+    waitHalf(home, ["a", "b"]);
+    assert.equal(taskState(home, "b").state, "running", "a second task may start");
+    assert.deepEqual(dockerCalls(home), before, "no prune while a runs (another task starting)");
+  } finally {
+    // The stand-in sessions sleep for ever: a stop request ends them (pass or fail), as the other tests with a running session do.
+    stopAll(home);
+  }
+});
+
+test("DSK-R1: a failing Docker is logged and the task still starts", () => {
+  const home = makeHome("dsk-fail", { roadmap: "- a: First\n" });
+  writeFileSync(join(home, "docker.mode"), "fail\n");
+  const result = step(home);
+  assert.match(result.stdout, /docker image prune failed \(exit 1\): Cannot connect/);
+  assert.equal(taskState(home, "a").state, "running");
+});
+
+test("DSK-R1: no Docker at all is logged and the task still starts", () => {
+  const home = makeHome("dsk-nodocker", { roadmap: "- a: First\n" });
+  rmSync(join(home, "bin", "docker"));
+  // A PATH without any docker: links to every other tool of the system's bin folders.
+  const tools = join(home, "tools");
+  mkdirSync(tools);
+  for (const dir of ["/usr/bin", "/bin"]) for (const name of readdirSync(dir).filter((name) => !name.startsWith("docker") && !existsSync(join(tools, name)))) symlinkSync(join(dir, name), join(tools, name));
+  const result = spawnSync(process.execPath, [loop, "--once", "shop"], { encoding: "utf8", env: { ...gitEnv, HOME: home, PATH: `${join(home, "bin")}:${tools}:${dirname(process.execPath)}`, DIRECTOR_TEST_FREE_BYTES: String(100 * 2 ** 30) }, timeout: 60_000 });
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.match(result.stdout, /docker cleanup skipped/);
+  assert.equal(taskState(home, "a").state, "running");
+});
+
+test("DSK-R2: under the floor no task starts and the status file shows a disk hold without freesAt; above it the work resumes", () => {
+  const home = makeHome("dsk-hold", { roadmap: "- a: First\n" });
+  writeFileSync(join(home, "free.bytes"), String(2 * 2 ** 30));
+  const first = step(home);
+  assert.match(first.stdout, /nothing starts: .*2\.0 GiB free/);
+  assert.equal(taskState(home, "a"), undefined);
+  assert.equal(sessionCount(home), 0);
+  const status = JSON.parse(readFileSync(join(folder(home), "status.json"), "utf8"));
+  assert.equal(status.gate.go, false);
+  assert.equal(status.gate.holds[0].limit, "disk");
+  assert.equal(status.gate.holds[0].freeBytes, 2 * 2 ** 30);
+  assert.equal(status.gate.holds[0].floorBytes, 5 * 2 ** 30);
+  assert.equal("freesAt" in status.gate.holds[0], false);
+  rmSync(join(home, "free.bytes"));
+  step(home);
+  assert.equal(taskState(home, "a").state, "running");
+});
+
+test("DSK-R2: over several steps of one loop process, the hold is said once when it starts and once when it lifts", async () => {
+  const home = makeHome("dsk-once", { roadmap: "- a: First\n- b: Second\n- c: Third\n" });
+  const bytesFile = join(home, "free.now");
+  writeFileSync(bytesFile, String(2 * 2 ** 30));
+  const { child, output, exit } = startLoop(home, { DIRECTOR_TEST_FREE_BYTES_FILE: bytesFile, DIRECTOR_TEST_STEP_PAUSE_MS: "200" });
+  // Each step that reaches the gate runs the cleanup first (no task running), so its prune line counts the gate's calls.
+  const steps = () => (output.stdout.match(/docker image prune/g) ?? []).length;
+  const until = (condition, what) => {
+    const deadline = Date.now() + 30_000;
+    return (async () => { while (!condition()) { if (Date.now() > deadline) throw new Error(`timed out: ${what}`); await delay(100); } })();
+  };
+  let passed = false;
+  try {
+    await until(() => steps() >= 3, "three steps under the hold");
+    assert.equal(taskState(home, "a"), undefined, "nothing started");
+    assert.equal(output.stdout.match(/nothing starts:/g).length, 1, "said once over the steps");
+    assert.doesNotMatch(output.stdout, /hold is lifted/);
+    writeFileSync(bytesFile, String(100 * 2 ** 30));
+    await until(() => /hold is lifted/.test(output.stdout), "the lifting");
+    // The next tasks start one per step, each step through the gate again with no hold: more gate calls after the lift line.
+    const afterLift = () => (output.stdout.slice(output.stdout.indexOf("hold is lifted")).match(/docker image prune/g) ?? []).length;
+    await until(() => afterLift() >= 2, "two more steps through the gate");
+    assert.equal(output.stdout.match(/the disk hold is lifted/g).length, 1, "said once");
+    assert.equal(output.stdout.match(/nothing starts:/g).length, 1, "not said again");
+    assert.ok(taskState(home, "a"), "the work resumed");
+    passed = true;
+  } finally {
+    writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+    const code = await within(exit, 30_000, "the loop's end").catch(() => {
+      child.kill("SIGKILL");
+      return "killed";
+    });
+    if (passed) assert.equal(code, 0, output.stderr);
+  }
+});
+
+test("DSK-R1: a Docker that ignores SIGTERM is killed at the timeout, the cleanup stops there, and the task still starts", () => {
+  const home = makeHome("dsk-hang", { roadmap: "- a: First\n" });
+  writeFileSync(join(home, "docker.mode"), "hang\n");
+  const started = Date.now();
+  const result = spawnSync(process.execPath, [loop, "--once", "shop"], {
+    encoding: "utf8",
+    timeout: 60_000,
+    env: { ...gitEnv, HOME: home, PATH: `${join(home, "bin")}:${process.env.PATH}`, DIRECTOR_TEST_FREE_BYTES: String(100 * 2 ** 30), DIRECTOR_TEST_DOCKER_TIMEOUT_MS: "1500" },
+  });
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.ok(Date.now() - started < 30_000, "one timeout, not the stub's 40 s");
+  assert.match(result.stdout, /docker image prune failed: timed out/);
+  assert.deepEqual(dockerCalls(home), ["image prune -f"], "the build cache prune is not tried after the timeout");
+  assert.equal(taskState(home, "a").state, "running", "the task starts");
+  settle(home, "a");
 });

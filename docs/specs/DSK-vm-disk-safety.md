@@ -63,7 +63,7 @@ Feature flag: none
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
 | DSK-S1 | The loop survives a failing end-of-attempt commit; the unit's restart limit; `nbs` clears a failed unit | DSK-R3, R4 | usable alone | | docs/reports/DSK/S1_2026-12-18-1604Z_none_dsk-s1.md | in review |
-| DSK-S2 | Docker cleanup between tasks and the disk hold in the gate | DSK-R1, R2 | usable alone | | none | todo |
+| DSK-S2 | Docker cleanup between tasks and the disk hold in the gate | DSK-R1, R2 | usable alone | | docs/reports/DSK/S2_2026-12-19-0042Z_none_dsk-s2.md | in review |
 | DSK-S3 | Size limits in the base image | DSK-R5 | usable alone (new images only) | | none | todo |
 
 ### Slicing rationale
