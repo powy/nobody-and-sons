@@ -968,9 +968,12 @@ const readChecksRecord = (paths, branch) => {
  * copy) records nothing: it is said and tried again at the next step. Never throws.
  */
 const fullCheckOne = (paths, settings, tips, merged) => {
-  if (settings.fullCheckCommand === null) return;
+  if (settings.fullCheckCommand === null || existsSync(join(paths.folder, ".nbs-stop-requested"))) return;
   const checkout = paths.checkout;
-  if (git(checkout, "status", "--porcelain").out) return;
+  if (git(checkout, "status", "--porcelain").out) {
+    console.log(`the full checks wait: uncommitted changes in ${checkout}`);
+    return;
+  }
   const tasks = readTasks(paths.tasks);
   const order = followOrder(tasks, merged);
   const records = new Map(order.map((id) => [tasks[id].branch, readChecksRecord(paths, tasks[id].branch)]));
@@ -1063,6 +1066,8 @@ const startDueImpact = (paths, project, settings, tasks, tips, merged) => {
   const checkout = paths.checkout;
   const task = nextImpact(tasks, { order: followOrder(tasks, merged), merged, ready: impactReady(checkout, tasks, tips, merged) });
   if (task === undefined) return;
+  // CHK-R3, R7: as for an upkeep, its result needs the full command.
+  if (settings.fullCheckCommand === null) return;
   if (git(checkout, "status", "--porcelain").out) {
     console.log(`${task.id}: its impact session waits: uncommitted changes in ${checkout}`);
     return;
@@ -1216,6 +1221,8 @@ const putBack = (checkout, returnTo) => {
 const startDueUpkeep = (paths, project, settings, tips, merged) => {
   const task = nextUpkeep(readTasks(paths.tasks), tips, merged);
   if (task === undefined) return;
+  // CHK-R3, R7: its result needs the full command; without it the session would only spend quota.
+  if (settings.fullCheckCommand === null) return;
   const checkout = paths.checkout;
   const { base, tip, baseTip, failure } = task.upkeep;
   if (git(checkout, "status", "--porcelain").out) {
