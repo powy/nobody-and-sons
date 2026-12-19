@@ -259,6 +259,7 @@ const LIMIT_NAMES: Record<string, string> = { "five-hour": "5-hour window", week
 
 const holdText = (hold: Record<string, unknown>): string => {
   if (hold.limit === "checks") return `the full checks hold the work: ${untrusted(hold.reason)}`;
+  if (hold.limit === "disk") return `low disk space holds the work: ${untrusted(hold.reason)}`;
   const name = LIMIT_NAMES[text(hold.limit)] ?? untrusted(hold.limit);
   const used = Number.isFinite(hold.usedPercent) ? ` ${hold.usedPercent} % used` : "";
   const limit = Number.isFinite(hold.limitPercent) ? `, limit ${hold.limitPercent} %` : "";
