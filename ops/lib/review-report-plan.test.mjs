@@ -11,7 +11,7 @@ const B = "b".repeat(40);
 const record = (fields) => JSON.stringify({ sha: A, result: "pass", kind: "test-host", at: "2026-12-08T10:00:00Z", log: "/home/agent/x.log", ...fields });
 
 test("PRM-R5: a checks record is read only when well formed", () => {
-  assert.deepEqual(parseChecksRecord(record({})), { sha: A, result: "pass", kind: "test-host", at: "2026-12-08T10:00:00Z", log: "/home/agent/x.log" });
+  assert.deepEqual(parseChecksRecord(record({})), { sha: A, result: "pass", kind: "test-host", level: "light", at: "2026-12-08T10:00:00Z", log: "/home/agent/x.log" });
   assert.equal(parseChecksRecord(record({ result: "fail" })).result, "fail");
   for (const bad of ["not json", "[]", record({ sha: "abc" }), record({ result: "maybe" }), record({ sha: `-${"a".repeat(39)}` })]) {
     assert.ok(parseChecksRecord(bad).error, bad);
@@ -21,11 +21,22 @@ test("PRM-R5: a checks record is read only when well formed", () => {
 
 test("PRM-R5, R7, PRM-D10: readiness: pass for the tip last seen is claimed ready; fail, an older tip and no record say why", () => {
   const entries = readiness({
-    records: new Map([["feat/a", { sha: A, result: "pass" }], ["feat/b", { sha: A, result: "fail" }], ["feat/c", { sha: A, result: "pass" }], ["feat/d", { sha: A, result: "pass" }]]),
+    records: new Map([["feat/a", { sha: A, result: "pass", level: "full" }], ["feat/b", { sha: A, result: "fail", level: "full" }], ["feat/c", { sha: A, result: "pass", level: "full" }], ["feat/d", { sha: A, result: "pass", level: "full" }]]),
     tips: new Map([["feat/a", A], ["feat/b", A], ["feat/c", B], ["feat/e", B]]),
   });
   const by = Object.fromEntries(entries.map((entry) => [entry.name, entry.state]));
   assert.deepEqual(by, { "feat/a": "ready", "feat/b": "failed", "feat/c": "older", "feat/d": "ready", "feat/e": "noRecord" });
+});
+
+test("CHK-R6: a light pass for the tip (a refresh) is not ready, said so; a record without a level reads as light", () => {
+  const entries = readiness({
+    records: new Map([["feat/a", { sha: A, result: "pass", level: "light", kind: "npm run lint" }], ["feat/b", { sha: A, result: "pass" }], ["feat/c", { sha: A, result: "pass", level: "full" }]]),
+    tips: new Map([["feat/a", A], ["feat/b", A], ["feat/c", A]]),
+  });
+  assert.deepEqual(entries.map((entry) => [entry.name, entry.state]), [["feat/a", "light"], ["feat/b", "light"], ["feat/c", "ready"]]);
+  const text = reportText({ project: "shop", now: "2026-12-09T11:00:00Z", copyAt: "2026-12-09T10:05:00Z", usage: null, entries, progress: { blocked: [], toConfirm: [] }, pushes: [], notes: [], waiting: [], settle: [] });
+  assert.match(text, /## Ready \(1\)/);
+  assert.match(text, /feat\/a.*light check only.*not ready until the full check passes/);
 });
 
 test("REV-R3: a pass recorded with kind none (no check command) is \"no checks run\": never ready, said so in the report", () => {

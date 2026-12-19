@@ -72,8 +72,8 @@ export const lastCheckText = (task) => {
 };
 
 /** CHK-R8: what a prompt says about running the full checks first; the loop's own run of them is the verdict. */
-// `loopRuns`: the loop runs the same command on the result before its push (a task's, today; upkeep's and impact's with CHK-R7).
-export const fullCheckAdvice = (command, { loopRuns = true } = {}) =>
+// The loop runs the same command on the result before its push, for a task's (CHK-R1) and an upkeep's or impact's (CHK-R7).
+export const fullCheckAdvice = (command) =>
   command === null
     ? ""
-    : `Before you answer \`done\`, run the project's full checks, the slow suites included: \`${command}\`. Fix what fails with the context you have${loopRuns ? "; the loop runs the same command on your branch before pushing it, and a failure there fails the attempt." : "."}`;
+    : `Before you answer \`done\`, run the project's full checks, the slow suites included: \`${command}\`. Fix what fails with the context you have; the loop runs the same command on your branch before pushing it, and a failure there fails the attempt.`;

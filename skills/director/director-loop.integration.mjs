@@ -1571,6 +1571,60 @@ test("FLW-R4: a stack follows bases first: the lower branch gets main, the upper
   assert.match(readFileSync(join(folder(home), "reviews", "b.md"), "utf8"), /^Stack: 2 of 2 on feat\/a, base feat\/a$/m);
 });
 
+const FULL_RECORD = 'echo "full $(git rev-parse HEAD)" >> "$HOME/checks.ran"';
+const LIGHT_RECORD = 'echo "light $(git rev-parse HEAD)" >> "$HOME/checks.ran"';
+const checksRecordOf = (home, name) => JSON.parse(readFileSync(join(folder(home), "checks", "feat", `${name}.json`), "utf8"));
+
+test("CHK-R6, CHK-Q3: a clean refresh runs the light check and records a light pass; the full check follows, one branch per step in review order, and only then a branch is ready", () => {
+  const home = makeHome("full-after-refresh", { roadmap: "- a: First\n- b: Second\n  - after: a\n", settings: { checkCommand: LIGHT_RECORD, fullCheckCommand: FULL_RECORD } });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  assert.equal(settle(home, "b").state, "done");
+  assert.equal(checksRecordOf(home, "a").level, "full", "a task's push is checked with the full command");
+  moveMain(home, "news.txt", "main moved\n");
+  writeFileSync(join(home, "checks.ran"), "");
+  step(home);
+  const aTip = mailboxTip(home, "feat/a");
+  const bTip = mailboxTip(home, "feat/b");
+  // Both refreshed with the light check; one full check, a's (bases first).
+  assert.deepEqual(checksRan(home), [`light ${aTip}`, `light ${bTip}`, `full ${aTip}`]);
+  assert.deepEqual([checksRecordOf(home, "a").level, checksRecordOf(home, "a").sha], ["full", aTip]);
+  assert.deepEqual([checksRecordOf(home, "b").level, checksRecordOf(home, "b").sha], ["light", bTip], "b waits for its full check: not ready");
+  assert.equal(git(folder(home), "status", "--porcelain"), "", "the new state committed");
+  step(home);
+  assert.deepEqual(checksRan(home).slice(3), [`full ${bTip}`], "the next step checks the next branch");
+  assert.equal(checksRecordOf(home, "b").level, "full");
+  step(home);
+  assert.equal(checksRan(home).length, 4, "nothing left to check: nothing runs");
+  assert.equal(mailboxTip(home, "feat/b"), bTip, "a full check pushes nothing");
+});
+
+test("CHK-R6: a full check that fails on a refreshed tip is recorded as a fail for that tip, said, and not run again until the tip moves", () => {
+  const home = makeHome("full-after-refresh-fails", { roadmap: "- a: First\n", settings: { checkCommand: "true", fullCheckCommand: "test ! -f news.txt; code=$?; echo run >> \"$HOME/checks.ran\"; exit $code" } });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  moveMain(home, "news.txt", "main moved\n");
+  const result = step(home);
+  assert.match(result.stdout, /a: its full check failed: the full check failed \(exit 1\)/);
+  const record = checksRecordOf(home, "a");
+  assert.deepEqual([record.result, record.level, record.sha], ["fail", "full", mailboxTip(home, "feat/a")]);
+  step(home);
+  assert.equal(checksRan(home).length, 2, "the task's own push and this one: no third run for the same tip");
+});
+
+test("CHK-R6: an environment failure of the full check on a refreshed tip records nothing; it is said and tried again", () => {
+  const home = makeHome("full-after-refresh-env", { roadmap: "- a: First\n", settings: { checkCommand: "true", fullCheckCommand: "test ! -f news.txt || { echo run >> \"$HOME/checks.ran\"; exit 75; }" } });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  moveMain(home, "news.txt", "main moved\n");
+  const result = step(home);
+  assert.match(result.stdout, /a: its full check could not be judged, tried again later/);
+  assert.equal(checksRecordOf(home, "a").level, "light");
+  step(home);
+  assert.equal(checksRan(home).length, 2, "tried again at the next step");
+});
+
 test("FLW-R4: a branch whose base was merged follows main, its base recorded as main", () => {
   const home = makeHome("follow-base-merged", { roadmap: "- a: First\n- b: Second\n  - after: a\n" });
   step(home);
@@ -1637,7 +1691,7 @@ test("FLW-R6: a refreshed branch whose check fails is marked, nothing pushed, th
 });
 
 test("FLW-R5: a conflicting refresh gets one upkeep session on the upkeep model, in the checkout at the merge; its resolution checked, pushed, the branch's work tip; the checkout put back", () => {
-  const home = makeHome("upkeep-conflict", { roadmap: "- a: First\n", settings: { checkCommand: RECORD_CHECK, upkeepModel: "haiku", upkeepEffort: "low" } });
+  const home = makeHome("upkeep-conflict", { roadmap: "- a: First\n", settings: { checkCommand: RECORD_CHECK, fullCheckCommand: RECORD_CHECK, upkeepModel: "haiku", upkeepEffort: "low" } });
   writeFileSync(join(home, "upkeep.mode"), "resolve\n");
   step(home);
   const before = settle(home, "a");
@@ -1668,6 +1722,22 @@ test("FLW-R5: a conflicting refresh gets one upkeep session on the upkeep model,
   assert.equal(git(shop(home), "status", "--porcelain"), "");
   assert.equal(git(folder(home), "status", "--porcelain"), "", "the new state committed");
   assert.equal(sessionCount(home), 1, "no task session for it");
+});
+
+test("CHK-R7: an upkeep result is checked with the full command before its push: failing, nothing is pushed and the branch is marked", () => {
+  const home = makeHome("upkeep-full-fails", { roadmap: "- a: First\n", settings: { checkCommand: "true", fullCheckCommand: 'test ! -f "$HOME/block-full"' } });
+  writeFileSync(join(home, "upkeep.mode"), "resolve\n");
+  step(home);
+  const before = settle(home, "a");
+  writeFileSync(join(home, "block-full"), "");
+  moveMain(home, "work-a.txt", "main's own\n");
+  step(home);
+  assert.match(upkeepCalls(home)[0], /the loop runs the same command on your branch before pushing it/);
+  const result = settleUpkeep(home, "a");
+  assert.match(result.stdout, /a: feat\/a can't follow main: .*after the session, the full check failed \(exit 1\)/);
+  assert.equal(mailboxTip(home, "feat/a"), before.tip, "nothing pushed");
+  assert.equal(checksRecordOf(home, "a").level, "full", "the record is still the task's own");
+  assert.equal(checksRecordOf(home, "a").sha, before.tip);
 });
 
 test("FLW-R5: a refresh whose check fails gets one upkeep session told the failure; its fix checked and pushed", () => {
@@ -2198,14 +2268,15 @@ test("FLW-R11: after a correction, each branch above is refreshed, then read by 
 });
 
 test("FLW-R11: an impact session that changes its branch: checked, pushed, its tip and work tip; the branch above follows it before its own turn", () => {
-  const { home } = correctedStack("impact-change", { impactModes: ["change", "unchanged"] });
+  // CHK-R7: the impact's result is checked with the full command, which records here.
+  const { home } = correctedStack("impact-change", { impactModes: ["change", "unchanged"], settings: { fullCheckCommand: RECORD_CHECK } });
   step(home);
   const result = settleImpact(home, "b");
   assert.match(result.stdout, /b: the impact session changed feat\/b: checked and pushed/);
   const b = taskState(home, "b");
   const tip = mailboxTip(home, "feat/b");
   assert.deepEqual([b.tip, b.workTip, b.impacts.at(-1).result, b.impacts.at(-1).pushed], [tip, tip, "changed", tip]);
-  assert.equal(checksRan(home).at(-1), tip, "checked before its push");
+  assert.ok(checksRan(home).includes(tip), "checked before its push");
   assert.ok(git(shop(home), "show", `${tip}:impact-b.txt`));
   step(home);
   const seen = impactSeen(home)[1].split(" ");

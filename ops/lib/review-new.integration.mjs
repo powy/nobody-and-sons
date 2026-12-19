@@ -28,7 +28,7 @@ const world = () => {
   const paths = workspacePaths(config, project);
   mkdirSync(join(paths.state, "checks", "feat"), { recursive: true });
   const reportsDir = join(scratch, `reports-${project}`);
-  const record = (branch, sha, result, at) => writeFileSync(join(paths.state, "checks", `${branch}.json`), JSON.stringify({ sha: sha.repeat(40), result, kind: "checks", at, log: "logs/x" }));
+  const record = (branch, sha, result, at) => writeFileSync(join(paths.state, "checks", `${branch}.json`), JSON.stringify({ sha: sha.repeat(40), result, kind: "checks", level: "full", at, log: "logs/x" }));
   const reports = () => (existsSync(join(reportsDir, project)) ? readdirSync(join(reportsDir, project)).filter((name) => name.endsWith(".md")) : []);
   return { project, paths, reportsDir, record, reports };
 };
@@ -63,7 +63,7 @@ test("PRM-R6, PRM-D19: a new record: one report; the next run, with the same rec
 test("REV-R3: a record as the director's loop writes it brings one report; with no check command it is \"no checks run\", never ready", () => {
   const w = world();
   const at = new Date("2026-12-08T11:00:00Z");
-  writeFileSync(join(w.paths.state, checksRecordPath("feat/checked")), checksRecordText(checksRecord({ sha: "c".repeat(40), checkCommand: "npm test", at, log: "/home/agent/x.check.log" })));
+  writeFileSync(join(w.paths.state, checksRecordPath("feat/checked")), checksRecordText(checksRecord({ sha: "c".repeat(40), checkCommand: "npm test", at, log: "/home/agent/x.check.log", level: "full" })));
   writeFileSync(join(w.paths.state, checksRecordPath("feat/unchecked")), checksRecordText(checksRecord({ sha: "d".repeat(40), checkCommand: null, at, log: "" })));
   const run = prepare(w);
   assert.equal(run.ok, true, run.error);

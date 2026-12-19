@@ -60,12 +60,12 @@ test("CHK-R8: the prompts name the full command, slow suites included", () => {
   assert.match(fullCheckAdvice("npm run full"), /`npm run full`/);
   assert.match(fullCheckAdvice("npm run full"), /slow suites/);
   assert.equal(fullCheckAdvice(null), "");
-  assert.doesNotMatch(fullCheckAdvice("npm run full", { loopRuns: false }), /the loop runs/);
   const task = { id: "a", branch: "feat/a" };
   const upkeep = { base: "main", baseTip: "a".repeat(40), tip: "b".repeat(40), failure: { kind: "conflict", files: ["x"] } };
-  assert.match(upkeepPrompt({ project: "p", task, upkeep, outcomePath: "/o", checkCommand: "c", fullCheckCommand: "npm run full" }), /`npm run full`/);
+  // CHK-R7: the loop runs the full command on an upkeep's and an impact's result too, and the prompts say so.
+  assert.match(upkeepPrompt({ project: "p", task, upkeep, outcomePath: "/o", checkCommand: "c", fullCheckCommand: "npm run full" }), /`npm run full`.*the loop runs the same command/);
   const impact = { corrections: [{ task: "t", file: "f", from: "1", to: "2" }] };
-  assert.match(impactPrompt({ project: "p", task, impact, outcomePath: "/o", checkCommand: "c", fullCheckCommand: "npm run full", correctionsFolder: "/c" }), /`npm run full`/);
+  assert.match(impactPrompt({ project: "p", task, impact, outcomePath: "/o", checkCommand: "c", fullCheckCommand: "npm run full", correctionsFolder: "/c" }), /`npm run full`.*the loop runs the same command/);
 });
 
 test("CHK-R5 (review): a check that blocked the task is not offered to the next prompt as something to fix", () => {
