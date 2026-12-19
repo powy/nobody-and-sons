@@ -18,7 +18,7 @@ import { parseRoadmap } from "./lib/roadmap.mjs";
 import { countUnreviewed, fillDecision, mergeFill, roadmapDone } from "./lib/fill.mjs";
 import { reviewCopyPath, reviewDocumentOf, reviewDocumentProblems, withStackLine } from "./lib/review.mjs";
 import { checksRecord, checksRecordPath, checksRecordText } from "./lib/checks-record.mjs";
-import { buildCacheFlag, cleanupCommands, cleanupDue, cleanupLine, diskHold, DOCKER_TIMEOUT_MS } from "./lib/disk.mjs";
+import { buildCacheFlag, cleanupCommands, cleanupDue, cleanupLine, diskHold, DOCKER_TIMEOUT_MS, freeBytesOverride } from "./lib/disk.mjs";
 import { claudeFlags, parseSettings } from "./lib/settings.mjs";
 import { checksHold, fullCheckAdvice, fullCheckVerdict, lastCheckText, logTail, unsetVerdict } from "./lib/full-check.mjs";
 import { reviewMissingVerdict } from "./lib/review-ran.mjs";
@@ -639,7 +639,7 @@ const fullCheckHeld = (paths, settings, dryRun) => {
 
 /** docker with a timeout: { status, out, err, error }, never a throw. */
 const docker = (args) => {
-  const result = spawnSync("docker", args, { encoding: "utf8", timeout: DOCKER_TIMEOUT_MS });
+  const result = spawnSync("docker", args, { encoding: "utf8", timeout: DOCKER_TIMEOUT_MS, killSignal: "SIGKILL" });
   const error = result.error ? (result.error.code === "ETIMEDOUT" ? "timed out" : result.error.message) : undefined;
   return { status: result.status, out: (result.stdout ?? "").trim(), err: (result.stderr ?? "").trim(), error };
 };
@@ -659,7 +659,12 @@ const cleanDocker = (running, dryRun) => {
     console.log(`docker cleanup skipped: ${help.error}`);
     return;
   }
-  for (const args of cleanupCommands(buildCacheFlag(`${help.out}\n${help.err}`))) console.log(cleanupLine(args, docker(args)));
+  // A command that timed out or could not run means a wedged Docker: the next ones would wait as long, so the step stops there.
+  for (const args of cleanupCommands(buildCacheFlag(`${help.out}\n${help.err}`))) {
+    const result = docker(args);
+    console.log(cleanupLine(args, result));
+    if (result.error) break;
+  }
 };
 
 /**
@@ -667,7 +672,12 @@ const cleanDocker = (running, dryRun) => {
  * /var/lib/docker for the agent), or undefined. DIRECTOR_TEST_FREE_BYTES: a test's stand-in for the disk.
  */
 const freeBytesOf = (path) => {
-  if (process.env.DIRECTOR_TEST_FREE_BYTES !== undefined) return Number(process.env.DIRECTOR_TEST_FREE_BYTES);
+  const override = process.env.DIRECTOR_TEST_FREE_BYTES;
+  if (override !== undefined) {
+    const bytes = freeBytesOverride(override);
+    if (bytes !== undefined) return bytes;
+    console.log("DIRECTOR_TEST_FREE_BYTES ignored: not a byte count (the real disk is measured)");
+  }
   for (let place = path; ; place = dirname(place)) {
     try {
       const stat = statfsSync(place);

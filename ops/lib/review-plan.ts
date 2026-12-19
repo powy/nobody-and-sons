@@ -289,7 +289,7 @@ export const settleList = ({
     ...blocked.map((task): SettleEntry => ({ kind: "blocked", text: `${untrusted(task.branch)}: ${untrusted(task.question || "blocked, no question given", task.where)}`, answerIn: "roadmap.md" })),
     ...decisions.map((entry): SettleEntry => ({ kind: "decision", text: `${untrusted(entry.branch)}: ${untrusted(entry.decision, entry.where)}`, answerIn: "goals.md" })),
     ...suggestions.map((line): SettleEntry => ({ kind: "suggestion", text: untrusted(line, "suggestions.md"), answerIn: "roadmap.md", line })),
-    ...holds.map((hold): SettleEntry => ({ kind: "limit", text: holdText(hold), answerIn: "settings.json" })),
+    ...holds.map((hold): SettleEntry => ({ kind: "limit", text: holdText(hold), answerIn: hold.limit === "disk" ? "the VM: free its disk space (no setting lifts this hold)" : "settings.json" })),
   ];
 };
 

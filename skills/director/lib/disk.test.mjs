@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildCacheFlag, cleanupCommands, cleanupDue, cleanupLine, diskHold, DISK_FLOOR_BYTES } from "./disk.mjs";
+import { buildCacheFlag, cleanupCommands, cleanupDue, cleanupLine, diskHold, freeBytesOverride, DISK_FLOOR_BYTES } from "./disk.mjs";
 
 const GIB = 2 ** 30;
 
@@ -33,6 +33,15 @@ test("DSK-R2: a hold under the floor, none at or above it, the least free place 
   const hold = diskHold([{ path: "/home/agent", freeBytes: 6 * GIB }, { path: "/var/lib/docker", freeBytes: 2 * GIB }, { path: "/x", freeBytes: 3 * GIB }]);
   assert.deepEqual(hold, { limit: "disk", path: "/var/lib/docker", freeBytes: 2 * GIB, floorBytes: DISK_FLOOR_BYTES, reason: "/var/lib/docker has 2.0 GiB free, under the floor of 5.0 GiB" });
   assert.equal("freesAt" in hold, false);
+});
+
+test("DSK-R1: buildx's Total line gives the bytes freed", () => {
+  assert.equal(cleanupLine(["builder", "prune", "-f"], { status: 0, out: "ID  RECLAIMABLE\nTotal:\t1.5GB\n" }), "docker builder prune: freed 1.5GB");
+});
+
+test("DSK-R2: the test stand-in for free bytes counts only as a plain byte count", () => {
+  assert.equal(freeBytesOverride("2147483648"), 2147483648);
+  for (const wrong of ["", " ", "abc", "5GiB", "NaN", "-1", undefined]) assert.equal(freeBytesOverride(wrong), undefined);
 });
 
 test("DSK-R2: a place that couldn't be measured holds nothing", () => {
