@@ -277,7 +277,15 @@ test("DEV-R4: the user manager is restarted when it lacks the group, never while
   assert.match(script, /\[ "\$\(\{ if timeout 30 systemd-run [^]*\)" = yes \] \|\| \{[^}]*exit 1; \}/, "the service's answer decides the exit code, without the no-manager shortcut");
   assert.ok(script.includes(directorRunning("shop")), "the director's own running test");
   assert.doesNotThrow(() => describeAction(plan.actions[0]));
-  assert.match(probeScript({ project: "shop", hostAddress: "192.168.122.1", testHost: true }), /th-manager=.*systemd-run --user --pipe/);
+  const probe = probeScript({ project: "shop", hostAddress: "192.168.122.1", testHost: true });
+  assert.match(probe, /th-manager=.*systemd-run --user --pipe/);
+  assert.match(
+    probe,
+    /th-manager=\$\(\{ [^;]*; if ! systemctl --user is-active --quiet default\.target[^;]*; then echo yes; else if timeout 30 systemd-run --user --pipe --wait --quiet id -nG[^;]*grep -qx libvirt; then echo yes; else echo no; fi; fi; \}\)/,
+    "no manager running: nothing stale (yes); a running one: the answer of a service it starts",
+  );
+  assert.match(planProvisionVm(testHostConfig, testHostFacts(bareTestHost)).notes.join("\n"), /next login.*SSH sessions opened before/, "the SSH note while the group is added");
+  assert.doesNotMatch(planProvisionVm(testHostConfig, testHostFacts({ ...doneTestHost, managerGroup: false })).notes.join("\n"), /SSH sessions/, "no SSH note once the group is there");
   const noManager = planProvisionVm(testHostConfig, testHostFacts({ ...doneTestHost, libvirtGroup: false, managerGroup: true }));
   assert.deepEqual(types(noManager).slice(0, 2), ["testHostGroup", "testHostManager"], "group missing: the manager is restarted too, even if the probe found none");
   assert.doesNotMatch(planProvisionVm(testHostConfig, testHostFacts({ ...doneTestHost, managerGroup: false })).notes.join("\n"), /director runs/, "no note without a director");
