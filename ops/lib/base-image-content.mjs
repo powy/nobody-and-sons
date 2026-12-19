@@ -85,6 +85,21 @@ export const VM_LAYER = [
  */
 export const MANAGED_SETTINGS = `${JSON.stringify({ permissions: { defaultMode: "bypassPermissions" }, allowManagedPermissionRulesOnly: true, env: { AGENT_WORKFLOW_UNATTENDED: "1" } }, null, 2)}\n`;
 
+/**
+ * DSK-R5: size limits written into the image so no VM fills its disk with logs and caches. Docker (the Ubuntu
+ * `docker.io` package, 29.x): the json-file driver rotates each container's log (10m x 3), and BuildKit's cache
+ * garbage collection is capped at 5GB of used space (DSK-Q2: the same cap as the loop's `docker builder prune
+ * --max-used-space`, `skills/director/lib/disk.mjs`). Docker 28 and later read the older `defaultKeepStorage` as a
+ * reserved floor, not a cap, so the cap is `defaultMaxUsedSpace`. dockerd does not reject an unknown key inside
+ * `builder`, so the build can't count on a refusal to catch a wrong name.
+ */
+export const BUILD_CACHE_CAP = "5GB";
+export const DOCKER_DAEMON_JSON = `${JSON.stringify({ "log-driver": "json-file", "log-opts": { "max-size": "10m", "max-file": "3" }, builder: { gc: { enabled: true, defaultMaxUsedSpace: BUILD_CACHE_CAP } } }, null, 2)}\n`;
+/** DSK-R5: the journal stays under 500M. No raw log the host pulls lives only in the journal (they are files under ~/.agent-workflow/logs). */
+export const JOURNALD_CONF = "[Journal]\nSystemMaxUse=500M\n";
+/** DSK-R5: only the known caches age (2 days), run by systemd-tmpfiles-clean.timer; never all of /tmp, where agents keep worktrees. */
+export const TMPFILES_CONF = "# Known caches only (DSK-R5): never all of /tmp, agents keep worktrees there.\ne /tmp/pytest-of-* - - - 2d\ne /tmp/node-compile-cache - - - 2d\n";
+
 /** apt-get's options in a VM: never wait on another apt run's lock, never stop on a config-file question. */
 export const APT_OPTIONS = "-o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold";
 const APT = `apt-get ${APT_OPTIONS}`;
@@ -166,6 +181,22 @@ command -v 7z >/dev/null || ln -s /usr/bin/7zz /usr/local/bin/7z
 printf '%s\\n' 'APT::Periodic::Update-Package-Lists "1";' 'APT::Periodic::Unattended-Upgrade "1";' > /etc/apt/apt.conf.d/20auto-upgrades
 printf '%s\\n' 'Unattended-Upgrade::Automatic-Reboot "false";' > /etc/apt/apt.conf.d/52nbs-no-automatic-reboot
 systemctl enable docker
+# DSK-R5: size limits (Docker's logs and build cache, the journal, the known caches in /tmp). Docker restarts
+# to read its file; a bad top-level key stops it from starting (the reason goes in the failure line).
+install -d -m 755 /etc/docker /etc/systemd/journald.conf.d /etc/tmpfiles.d
+printf '%s' '${Buffer.from(DOCKER_DAEMON_JSON, "utf8").toString("base64")}' | base64 -d > /etc/docker/daemon.json
+printf '%s' '${Buffer.from(JOURNALD_CONF, "utf8").toString("base64")}' | base64 -d > /etc/systemd/journald.conf.d/nbs.conf
+printf '%s' '${Buffer.from(TMPFILES_CONF, "utf8").toString("base64")}' | base64 -d > /etc/tmpfiles.d/nbs.conf
+chmod 644 /etc/docker/daemon.json /etc/systemd/journald.conf.d/nbs.conf /etc/tmpfiles.d/nbs.conf
+systemctl restart docker || ${fail("docker does not start with /etc/docker/daemon.json: $(journalctl -u docker -n 5 --no-pager -o cat | tr '\\n' ' ')")}
+# What the daemon took, from a real container's settings (json-file is Docker's default, so docker info alone proves nothing).
+tar -cf - --files-from /dev/null | docker import - nbs-probe >/dev/null || ${fail("docker import of the probe image failed")}
+docker create --name nbs-probe nbs-probe /nbs-probe >/dev/null || ${fail("docker create of the probe container failed")}
+[ "$(docker inspect -f '{{.HostConfig.LogConfig.Type}} {{index .HostConfig.LogConfig.Config "max-size"}} {{index .HostConfig.LogConfig.Config "max-file"}}' nbs-probe)" = "json-file 10m 3" ] || ${fail("the Docker daemon did not take the log limits (json-file 10m 3)")}
+docker rm nbs-probe >/dev/null && docker rmi nbs-probe >/dev/null || ${fail("the probe container could not be removed")}
+jq -e --arg cap '${BUILD_CACHE_CAP}' '.builder.gc.enabled == true and .builder.gc.defaultMaxUsedSpace == $cap' /etc/docker/daemon.json >/dev/null || ${fail("daemon.json lacks the build cache cap")}
+# A real clean of this file's rules only (a parse error fails it); it runs before any download into /tmp.
+systemd-tmpfiles --clean /etc/tmpfiles.d/nbs.conf >/dev/null || ${fail("the tmpfiles.d file is refused")}
 
 # The agent's account: no password; sudo without a password (IMG-Q4): Docker already makes it root in its VM,
 # and agents install APT packages with sudo. The VM and the host firewall are the boundary.

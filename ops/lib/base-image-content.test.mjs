@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { AGENT_APT_TOOLS, AGENT_PROFILE, BUILD_UNIT, KIT_DIR, VM_LAYER, FAILURE_MARKER, MANAGED_SETTINGS, PACKAGES, SUCCESS_MARKER, buildMetaData, buildUserData, guestBuildScript } from "./base-image-content.mjs";
+import { DOCKER_DAEMON_JSON, JOURNALD_CONF, TMPFILES_CONF, AGENT_APT_TOOLS, AGENT_PROFILE, BUILD_UNIT, KIT_DIR, VM_LAYER, FAILURE_MARKER, MANAGED_SETTINGS, PACKAGES, SUCCESS_MARKER, buildMetaData, buildUserData, guestBuildScript } from "./base-image-content.mjs";
 
 const inputs = {
   arch: "x64",
@@ -385,4 +385,39 @@ test("AGC-D10, IMG-Q9: the agent's git identity is written as the agent and chec
   const check = agentLine('[ "$(runuser -u agent -- env HOME=/home/agent git config --global user.email)" = "ada@users.noreply.github.com" ]');
   assert.match(check, FAILS_BUILD);
   assert.ok(script.indexOf(check) > write && script.indexOf(check) < script.lastIndexOf(SUCCESS_MARKER));
+});
+
+test("DSK-R5: daemon.json rotates container logs (json-file, 10m x 3) and caps BuildKit's cache", () => {
+  const config = JSON.parse(DOCKER_DAEMON_JSON);
+  assert.equal(config["log-driver"], "json-file");
+  assert.deepEqual(config["log-opts"], { "max-size": "10m", "max-file": "3" });
+  assert.deepEqual(config.builder.gc, { enabled: true, defaultMaxUsedSpace: "5GB" });
+  assert.equal(config.builder.gc.defaultKeepStorage, undefined, "the old key is a floor on Docker 28+, not a cap");
+});
+
+test("DSK-R5: the journal is capped at 500M; tmpfiles ages the known caches by 2 days and never all of /tmp", () => {
+  assert.match(JOURNALD_CONF, /^\[Journal\]\nSystemMaxUse=500M\n$/);
+  const lines = TMPFILES_CONF.split("\n").filter((line) => line && !line.startsWith("#"));
+  assert.deepEqual(lines, ["e /tmp/pytest-of-* - - - 2d", "e /tmp/node-compile-cache - - - 2d"]);
+});
+
+test("DSK-R5: the build writes each file's content, restarts Docker, and checks what the daemon took, before the agent's account", () => {
+  const files = [["/etc/docker/daemon.json", DOCKER_DAEMON_JSON], ["/etc/systemd/journald.conf.d/nbs.conf", JOURNALD_CONF], ["/etc/tmpfiles.d/nbs.conf", TMPFILES_CONF]];
+  for (const [path, content] of files) assert.ok(script.includes(`printf '%s' '${Buffer.from(content, "utf8").toString("base64")}' | base64 -d > ${path}`), path);
+  const write = script.indexOf("> /etc/docker/daemon.json");
+  const restart = script.indexOf("systemctl restart docker");
+  const inspect = script.indexOf("docker inspect -f '{{.HostConfig.LogConfig.Type}}");
+  assert.ok(write < restart && restart < inspect && inspect < script.indexOf("useradd"));
+});
+
+test("DSK-R5: every check of the limits fails the build, and runs before the build's success marker", () => {
+  const lines = script.split("\n");
+  const checks = ["systemctl restart docker", "[ \"$(docker inspect -f '{{.HostConfig.LogConfig.Type}}", "jq -e --arg cap '5GB'", "systemd-tmpfiles --clean /etc/tmpfiles.d/nbs.conf"];
+  for (const check of checks) {
+    const line = lines.find((candidate) => candidate.startsWith(check));
+    assert.ok(line, check);
+    assert.match(line, FAILS_BUILD, check);
+    assert.ok(script.indexOf(line) < script.lastIndexOf(SUCCESS_MARKER), check);
+  }
+  assert.match(script, /"json-file 10m 3"/);
 });
