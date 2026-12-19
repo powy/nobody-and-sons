@@ -178,7 +178,7 @@ const makeHome = (name, { roadmap, modes = ["done"], settings = {}, quota = even
 const run = (home, ...args) =>
   spawnSync(process.execPath, [loop, ...args], {
     encoding: "utf8",
-    env: { ...gitEnv, HOME: home, PATH: `${join(home, "bin")}:${process.env.PATH}` },
+    env: { ...gitEnv, HOME: home, PATH: `${join(home, "bin")}:${process.env.PATH}`, ...(existsSync(join(home, "tmpdir")) ? { TMPDIR: join(home, "tmpdir") } : {}) },
     timeout: 60_000,
   });
 const step = (home) => {
@@ -1347,6 +1347,15 @@ test("CHK-R4: the full check runs in a clean copy of the tip: a file only the se
     assert.equal(existsSync(copy), false, "the copy is removed");
     assert.doesNotMatch(git(shop(home), "worktree", "list"), /nbs-full-check/, "its record is pruned");
   }
+});
+
+test("CHK-R4: a copy that can't be made (the temporary folder unusable) fails the attempt with the reason; the loop keeps running", () => {
+  const home = makeHome("copy-notmp", { roadmap: "- a: First\n", settings: { fullCheckCommand: "true", maxAttempts: 1 } });
+  writeFileSync(join(home, "tmpdir"), "a file, not a folder\n");
+  step(home);
+  const task = settle(home, "a");
+  assert.notEqual(task.state, "done");
+  assert.match(JSON.stringify(task), /clean copy .* could not be made/);
 });
 
 test("DIR-D21: the branch checked out in the checkout (an earlier run at 1): a clean checkout detached, the worktree made", () => {
