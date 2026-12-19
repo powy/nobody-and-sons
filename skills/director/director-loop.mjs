@@ -7,7 +7,7 @@
 // settings, or an unexpected error. --dry-run says the step it would take and changes nothing.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, fstatSync, statfsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,7 +18,7 @@ import { parseRoadmap } from "./lib/roadmap.mjs";
 import { countUnreviewed, fillDecision, mergeFill, roadmapDone } from "./lib/fill.mjs";
 import { reviewCopyPath, reviewDocumentOf, reviewDocumentProblems, withStackLine } from "./lib/review.mjs";
 import { checksRecord, checksRecordPath, checksRecordText } from "./lib/checks-record.mjs";
-import { buildCacheFlag, cleanupCommands, cleanupDue, cleanupLine, diskHold, DOCKER_TIMEOUT_MS, freeBytesOverride } from "./lib/disk.mjs";
+import { buildCacheFlag, cleanupCommands, cleanupDue, cleanupLine, diskHold, DOCKER_TIMEOUT_MS, freeBytesOf as freeBytesMeasured, freeBytesOverride, plainCount } from "./lib/disk.mjs";
 import { claudeFlags, parseSettings } from "./lib/settings.mjs";
 import { checksHold, fullCheckAdvice, fullCheckVerdict, lastCheckText, logTail, unsetVerdict } from "./lib/full-check.mjs";
 import { reviewMissingVerdict } from "./lib/review-ran.mjs";
@@ -34,7 +34,8 @@ import { judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, up
 
 const USAGE = "usage: director-loop [--dry-run] [--once] [project]";
 const GATE = join(dirname(fileURLToPath(import.meta.url)), "director-gate.mjs");
-const STEP_PAUSE_MS = 60_000;
+// DIRECTOR_TEST_STEP_PAUSE_MS: a test's shorter pause between steps (a plain number of milliseconds).
+const STEP_PAUSE_MS = plainCount(process.env.DIRECTOR_TEST_STEP_PAUSE_MS) ?? 60_000;
 const STOP_GRACE_MS = 60_000;
 const FETCH_TIMEOUT_MS = 120_000;
 const HOUR_MS = 3_600_000;
@@ -639,7 +640,7 @@ const fullCheckHeld = (paths, settings, dryRun) => {
 
 /** docker with a timeout: { status, out, err, error }, never a throw. */
 const docker = (args) => {
-  const result = spawnSync("docker", args, { encoding: "utf8", timeout: DOCKER_TIMEOUT_MS, killSignal: "SIGKILL" });
+  const result = spawnSync("docker", args, { encoding: "utf8", timeout: plainCount(process.env.DIRECTOR_TEST_DOCKER_TIMEOUT_MS) ?? DOCKER_TIMEOUT_MS, killSignal: "SIGKILL" });
   const error = result.error ? (result.error.code === "ETIMEDOUT" ? "timed out" : result.error.message) : undefined;
   return { status: result.status, out: (result.stdout ?? "").trim(), err: (result.stderr ?? "").trim(), error };
 };
@@ -672,20 +673,15 @@ const cleanDocker = (running, dryRun) => {
  * /var/lib/docker for the agent), or undefined. DIRECTOR_TEST_FREE_BYTES: a test's stand-in for the disk.
  */
 const freeBytesOf = (path) => {
-  const override = process.env.DIRECTOR_TEST_FREE_BYTES;
+  // DIRECTOR_TEST_FREE_BYTES_FILE: a file holding the stand-in, read at each measure, so a test changes it between steps.
+  const file = process.env.DIRECTOR_TEST_FREE_BYTES_FILE;
+  const override = file === undefined ? process.env.DIRECTOR_TEST_FREE_BYTES : readIfPresent(file)?.trim();
   if (override !== undefined) {
     const bytes = freeBytesOverride(override);
     if (bytes !== undefined) return bytes;
     console.log("DIRECTOR_TEST_FREE_BYTES ignored: not a byte count (the real disk is measured)");
   }
-  for (let place = path; ; place = dirname(place)) {
-    try {
-      const stat = statfsSync(place);
-      return stat.bavail * stat.bsize;
-    } catch {
-      if (dirname(place) === place) return undefined;
-    }
-  }
+  return freeBytesMeasured(path);
 };
 
 // DSK-R2: said once when it starts and once when it lifts.
