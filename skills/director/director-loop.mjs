@@ -104,7 +104,7 @@ const writeWhole = (folder, path, data) => {
  */
 // `level`: the check that passed on the tip (CHK-R6): "full" for a task's, an upkeep's or an impact's push (CHK-R1, R7),
 // "light" for a refresh's.
-const recordPush = (paths, task, settings, checkout, tip, level = "light") => {
+const recordPush = (paths, task, settings, checkout, tip, level) => {
   try {
     writeRecords(paths, task, level === "full" ? settings.fullCheckCommand : settings.checkCommand, level, checkout, tip);
     return { tip, base: task.base ?? "main", recordError: undefined };
@@ -944,7 +944,7 @@ const refreshBranch = (paths, task, settings, base, baseTip) => {
   // FLW-R5: a conflict or a failing check needs judgment: an upkeep session.
   if (merge.conflict) return { upkeep: { kind: "conflict", files: merge.conflict } };
   if (merge.problem) return { reason: merge.problem };
-  // FLW-Q3: the check on every refreshed branch.
+  // FLW-Q3, CHK-R6: the light check (checkCommand) on every refreshed branch; the full one follows (fullCheckOne).
   const failure = runCheck(paths, task, settings, checkout);
   if (failure !== null) return { upkeep: { kind: "check", reason: failure } };
   const tip = mustGit(checkout, "rev-parse", "HEAD");
@@ -978,7 +978,7 @@ const fullCheckOne = (paths, settings, tips, merged) => {
   if (id === undefined) return;
   const task = tasks[id];
   const tip = tips.get(task.branch);
-  console.log(`${task.id}: the full check of ${task.branch} at ${tip.slice(0, 12)} (a refresh left a light one)`);
+  console.log(`${task.id}: the full check of ${task.branch} at ${tip.slice(0, 12)} (none on record for this tip)`);
   const failure = runFullCheck(paths, task, settings, checkout, tip);
   // A code failure (the verdict keeps the check for a retry's prompt) is a verdict on the tip; the environment's
   // (exit 75), a clean copy that couldn't be made, an unset command are not.
@@ -1484,7 +1484,7 @@ const refreshDoneBranches = (paths, settings, plan, tips) => {
         tips.set(task.branch, result.tip);
         // REV-R2, R3: the records of the new tip, the base main once the stack base is merged; written before
         // anything else can fail (review).
-        const pushed = recordPush(paths, { ...task, base }, settings, checkout, result.tip);
+        const pushed = recordPush(paths, { ...task, base }, settings, checkout, result.tip, "light");
         writeTask(paths.tasks, followed({ ...task, ...pushed, workTip: workTipOf(task) }, { tip: result.tip, now: new Date() }));
         console.log(`${task.id}: ${base} merged into ${task.branch}, checked and pushed`);
         moveLocalBranch(checkout, task.branch, result.tip);

@@ -2264,7 +2264,8 @@ test("FLW-R11: after a correction, each branch above is refreshed, then read by 
 });
 
 test("FLW-R11: an impact session that changes its branch: checked, pushed, its tip and work tip; the branch above follows it before its own turn", () => {
-  const { home } = correctedStack("impact-change", { impactModes: ["change", "unchanged"] });
+  // CHK-R7: the impact's result is checked with the full command, which records here.
+  const { home } = correctedStack("impact-change", { impactModes: ["change", "unchanged"], settings: { fullCheckCommand: RECORD_CHECK } });
   step(home);
   const result = settleImpact(home, "b");
   assert.match(result.stdout, /b: the impact session changed feat\/b: checked and pushed/);

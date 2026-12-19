@@ -3,9 +3,6 @@
 // the hourly copy. The loop pushes only after its check passed, or with no check set: a pushed tip's record is a pass;
 // a full check of a pushed tip (CHK-R6) may also record a fail. Pure.
 
-/** CHK-R6: the levels a record names: the full check (readiness needs it) or the light one of a refresh. */
-export const LEVELS = ["full", "light"];
-
 /**
  * REV-R3: the record of a pushed tip: its check command as its kind (the command has no other name), or `none` when
  * the project sets none (the report then says no checks ran); the check's log, where it ran in the VM.
