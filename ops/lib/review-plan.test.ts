@@ -243,6 +243,7 @@ test("DSK-R2: a disk hold in the status file is listed as low disk space holding
   const list = settleList({ blocked: [], decisions: [], suggestions: [], status: { state: "waiting-for-disk", gate: { go: false, holds: [{ limit: "disk", freeBytes: 1, floorBytes: 5, reason: "/home/agent has 0.0 GiB free" }] } } });
   assert.equal(list.length, 1);
   assert.match(list[0].text, /low disk space holds the work: \/home\/agent has 0\.0 GiB free/);
+  assert.match(list[0].answerIn, /the VM/);
 });
 
 test("CHK-R3: a checks hold in the status file is listed as the full checks holding the work, its answer in settings.json", () => {

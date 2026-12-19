@@ -28,9 +28,12 @@ export const cleanupLine = (args, result) => {
   const name = `docker ${args.slice(0, 2).join(" ")}`;
   if (result.error) return `${name} failed: ${result.error}`;
   if (result.status !== 0) return `${name} failed (exit ${result.status}): ${String(result.err ?? "").trim().split("\n").at(-1) ?? ""}`;
-  const freed = /Total reclaimed space:\s*(.+)/i.exec(String(result.out ?? ""));
+  const freed = /Total(?: reclaimed space)?:\s*(.+)/i.exec(String(result.out ?? ""));
   return `${name}: ${freed ? `freed ${freed[1].trim()}` : "done"}`;
 };
+
+/** The test stand-in for the free bytes: a plain byte count, else undefined (ignored: never a NaN or a 0 by accident). */
+export const freeBytesOverride = (value) => (typeof value === "string" && /^\d+$/.test(value) ? Number(value) : undefined);
 
 const gib = (bytes) => `${(bytes / GIB).toFixed(1)} GiB`;
 
