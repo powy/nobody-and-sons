@@ -8,7 +8,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { format, parseArgs } from "node:util";
@@ -351,20 +351,59 @@ const runCheck = (paths, task, settings, checkout) => {
 };
 
 /**
- * CHK-R1, R5: the full check command on what the checkout has: null when it passes, else the attempt's end (failed with
- * its tail for the retry, or blocked on exit 75). Its output is appended to the session's check log; the tail read is
- * only what this run wrote.
+ * CHK-R1, R4, R5: the full check command in a clean copy of `tip`: null when it passes, else the attempt's end (failed
+ * with its tail for the retry, or blocked on exit 75). Its output is appended to the session's check log; the tail read
+ * is only what this run wrote. Never throws: a copy or a log that can't be made or written (disk full) fails the attempt.
  */
-const runFullCheck = (paths, task, settings, checkout) => {
+const runFullCheck = (paths, task, settings, checkout, tip) => {
   const command = settings.fullCheckCommand;
   if (command === null) return unsetVerdict();
-  const path = join(paths.sessions, `${task.attempts.at(-1).session}.check.log`);
-  const log = openSync(path, "a");
-  const from = fstatSync(log).size;
-  const result = spawnSync("sh", ["-c", command], { cwd: checkout, stdio: ["ignore", log, log], timeout: settings.taskHours * HOUR_MS });
-  closeSync(log);
-  if (result.status === 0) return null;
-  return fullCheckVerdict({ result, command, log: path, tail: logTail(readFrom(path, from)) });
+  // CHK-R4: the check runs in a fresh worktree of the tip, removed after, pass or fail.
+  const copy = cleanCopy(checkout, tip, task.id);
+  if (copy.problem !== undefined) return { result: "failed", reason: `the clean copy of ${tip.slice(0, 12)} for the full check could not be made: ${copy.problem}` };
+  try {
+    const path = join(paths.sessions, `${task.attempts.at(-1).session}.check.log`);
+    const log = openSync(path, "a");
+    const from = fstatSync(log).size;
+    const result = spawnSync("sh", ["-c", command], { cwd: copy.path, stdio: ["ignore", log, log], timeout: settings.taskHours * HOUR_MS });
+    closeSync(log);
+    if (result.status === 0) return null;
+    return fullCheckVerdict({ result, command, log: path, tail: logTail(readFrom(path, from)) });
+  } catch (error) {
+    return { result: "failed", reason: `the full check could not be run: ${error.message}` };
+  } finally {
+    dropCleanCopy(checkout, copy.path);
+  }
+};
+
+/**
+ * CHK-R4: a detached worktree of `tip`, in a folder named from the checkout and the task, so that one a killed loop left
+ * is found and removed by the next check of the task: { path } or { problem }. Never throws.
+ */
+const cleanCopy = (checkout, tip, taskId) => {
+  const folder = join(tmpdir(), `nbs-full-check-${createHash("sha256").update(checkout).digest("hex").slice(0, 8)}-${taskId}`);
+  try {
+    dropCleanCopy(checkout, join(folder, "tip"));
+    mkdirSync(folder, { recursive: true });
+    const path = join(folder, "tip");
+    const added = git(checkout, "worktree", "add", "-q", "--detach", path, tip);
+    if (added.status === 0) return { path };
+    dropCleanCopy(checkout, path);
+    return { problem: added.err || `git worktree add exited with ${added.status ?? "no status (a timeout or a signal)"}` };
+  } catch (error) {
+    return { problem: error.message };
+  }
+};
+
+/** CHK-R4: the clean copy removed, whatever the check left in it (ignored files, built output), and its record pruned. Never throws. */
+const dropCleanCopy = (checkout, path) => {
+  git(checkout, "worktree", "remove", "--force", path);
+  try {
+    rmSync(dirname(path), { recursive: true, force: true });
+  } catch (error) {
+    console.log(`the full check's copy ${dirname(path)} is kept: ${error.message}`);
+  }
+  git(checkout, "worktree", "prune");
 };
 
 /** The end of a file from `from` (its last 64 KiB at most), as text; "" when it can't be read. */
@@ -399,7 +438,7 @@ const deliver = (paths, task, settings, judged, checkout = paths.checkout) => {
   // CHK-R9: the review ran, as the session's own log shows, before the check and the push.
   const unreviewed = reviewMissingVerdict(readIfPresent(join(paths.sessions, task.attempts.at(-1).session)) ?? "");
   if (unreviewed !== null) return unreviewed;
-  const failure = runFullCheck(paths, task, settings, checkout);
+  const failure = runFullCheck(paths, task, settings, checkout, tip);
   if (failure !== null) return failure;
   const push = git(checkout, "push", "-q", "origin", `${tip}:refs/heads/${task.branch}`);
   // FLW-S2: the tip of its own work, kept through the refreshes, tells when it is merged.

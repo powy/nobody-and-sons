@@ -77,7 +77,7 @@ Feature flag: none
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
 | CHK-S1 | `fullCheckCommand`, run before the push, the gate's hold when unset, the failure's tail in the retry, the prompts | CHK-R1, R2, R3, R5, R8 | usable alone | branch `feat/full-check-before-push` | docs/reports/CHK/S1_2026-12-18-1633Z_none_chk-s1.md | in review |
-| CHK-S2 | The full check in a clean worktree of the tip | CHK-R4 | usable alone | | none | todo |
+| CHK-S2 | The full check in a clean worktree of the tip | CHK-R4 | usable alone | branch `feat/full-check-clean-copy` | docs/reports/CHK/S2_2026-12-18-2338Z_none_chk-s2.md | in review |
 | CHK-S4 | The review required before the push, judged from the session's log | CHK-R9 | usable alone | branch `feat/review-required-before-push` | docs/reports/2026-12-18-2315Z_none_review-required.md | in review |
 | CHK-S3 | Light check on refresh, full before ready (record's level, the host's readiness), upkeep and impact results fully checked | CHK-R6, R7 | usable alone | | none | todo |
 
