@@ -42,6 +42,7 @@ const TIMEOUT_MINUTES = {
   checkClaude: 3,
   testHostPackages: 30,
   testHostGroup: 1,
+  testHostManager: 3,
   testHostNetwork: 2,
   testHostSshd: 2,
   testHostMarker: 1,
@@ -255,6 +256,8 @@ const INNER_VIRSH = "sudo -n virsh --connect qemu:///system";
 const testHostProbeLines = () => [
   `m=; for p in ${TEST_HOST_PACKAGES.join(" ")}; do dpkg-query -W -f='\${Status}' "$p" 2>/dev/null | grep -q 'ok installed$' || m="$m $p"; done; echo "th-missing=\${m# }"`,
   `echo "th-group=$(yn sh -c 'id -nG ${AGENT} | tr " " "\\n" | grep -qx libvirt')"`,
+  // The groups of agent's systemd user manager, read from a service it runs (not from this login, which has its own).
+  `echo "th-manager=$(${managerSeesLibvirtCommand()})"`,
   `ni=$(${INNER_VIRSH} net-info default 2>/dev/null)`,
   `if printf '%s\\n' "$ni" | grep -q '^Active: *yes' && printf '%s\\n' "$ni" | grep -q '^Autostart: *yes'; then a=$(${INNER_VIRSH} net-dumpxml default 2>/dev/null | sed -n "s/.*<ip address='\\([0-9.]*\\)'.*/\\1/p" | head -n 1); else a=; fi; echo "th-net=$a"`,
   `d=$(ip -4 route show default 2>/dev/null | awk '{ for (i = 1; i < NF; i++) if ($i == "dev") { print $(i + 1); exit } }')`,
@@ -276,6 +279,7 @@ const PRINTABLE_VALUE = /^[\x20-\x7e]{0,500}$/;
 const TEST_HOST_VALUES = {
   "th-missing": (value) => value === "" || value.split(" ").every((name) => TEST_HOST_PACKAGES.includes(name)),
   "th-group": (value) => ["yes", "no"].includes(value),
+  "th-manager": (value) => ["yes", "no"].includes(value),
   "th-net": (value) => value === "" || ipv4Number(value) !== null,
   "th-own": (value) => value === "" || ipv4Network(value) !== null,
   "th-sshd": (value) => value === "none" || /^[0-9a-f]{64}$/.test(value),
@@ -298,6 +302,7 @@ const parseTestHost = (pairs) => {
     value: {
       missingPackages: pairs["th-missing"] ? pairs["th-missing"].split(" ") : [],
       libvirtGroup: pairs["th-group"] === "yes",
+      managerGroup: pairs["th-manager"] === "yes",
       innerNetwork: pairs["th-net"],
       ownAddress: pairs["th-own"],
       sshDropin: pairs["th-sshd"] === "none" ? "" : pairs["th-sshd"],
@@ -311,7 +316,7 @@ const parseTestHost = (pairs) => {
  * `testHost` is the test-host state (DEV-R4), or null when the probe didn't ask for it.
  * @param {string} text
  * @returns {{ok: true, value: {repo: boolean, origin: string, hostKey: string, miseConfig: boolean, miseMissing: boolean, logServe: string, logKeys: string, directorFiles: string,
- *   testHost: {missingPackages: string[], libvirtGroup: boolean, innerNetwork: string, ownAddress: string, sshDropin: string, marker: boolean} | null}}
+ *   testHost: {missingPackages: string[], libvirtGroup: boolean, managerGroup: boolean, innerNetwork: string, ownAddress: string, sshDropin: string, marker: boolean} | null}}
  *   | {ok: false, error: string}}
  */
 export const parseProbe = (text) => {
@@ -706,6 +711,33 @@ const planLogCopy = (facts) => {
   };
 };
 
+/**
+ * DEV-R4: a shell command that prints yes when agent's systemd user manager, as its services see it, has group libvirt
+ * (or when no manager runs: nothing stale). A transient service runs `id -nG`: a login's groups are its own, and an
+ * agent that lingers keeps the manager, and so every service, on the groups it started with.
+ */
+const managerSeesLibvirtCommand = () =>
+  `{ ${USER_BUS}; if ! systemctl --user is-active --quiet default.target 2>/dev/null; then echo yes; else ${serviceSeesLibvirt()}; fi; }`;
+/** The transient service's own groups, asked of the manager (an `if` body that prints yes or no). */
+const serviceSeesLibvirt = () =>
+  `if timeout 30 systemd-run --user --pipe --wait --quiet id -nG 2>/dev/null | tr " " "\\n" | grep -qx libvirt; then echo yes; else echo no; fi`;
+
+/**
+ * DEV-R4: agent's systemd user manager restarted, so its services have the groups agent has now. Refused (exit
+ * DIRECTOR_RUNNING_EXIT, nothing changed) while the director runs: the restart would end its loop. The result is
+ * read from a service again, not from the login.
+ */
+const restartManagerScript = (project) =>
+  [
+    `if ${directorRunning(project)}; then echo "the director runs in ${vmName(project)}: ${AGENT}'s user manager not restarted"; exit ${DIRECTOR_RUNNING_EXIT}; fi`,
+    `${USER_BUS}`,
+    `sudo -n systemctl restart user@$(id -u ${AGENT}).service || exit 1`,
+    `for i in $(seq 20); do systemctl --user is-active --quiet default.target 2>/dev/null && break; sleep 1; done`,
+    // Strict: a manager that didn't come back is a failure here, never "nothing stale".
+    `systemctl --user is-active --quiet default.target || { echo "${AGENT}'s user manager didn't come back after the restart"; exit 1; }`,
+    `[ "$({ ${serviceSeesLibvirt()}; })" = yes ] || { echo "${AGENT}'s services still lack group libvirt after the restart"; exit 1; }`,
+  ].join("\n");
+
 /** A script line that writes `content` to a root-owned file through a temporary file (nothing on the command line but its name). */
 const writeRootFile = (path, content, mode) =>
   `t=$(mktemp) && printf '%s' ${shellQuote(content)} > "$t" && sudo -n install -m ${mode} -o root -g root "$t" ${path}; s=$?; rm -f "$t"; [ "$s" -eq 0 ] || exit 1`;
@@ -785,11 +817,15 @@ const planTestHost = (facts) => {
     actions: [
       ...(missing.length ? [vmAction("testHostPackages", facts, { packages: missing, script: testHostPackagesScript(missing) })] : []),
       ...(state.libvirtGroup ? [] : [vmAction("testHostGroup", facts, { user: AGENT, group: "libvirt", script: `sudo -n usermod -aG libvirt ${AGENT}` })]),
+      ...(state.libvirtGroup && state.managerGroup ? [] : [vmAction("testHostManager", facts, { user: AGENT, group: "libvirt", project: facts.projectName, script: restartManagerScript(facts.projectName) })]),
       ...(state.innerNetwork === INNER_NETWORK.address ? [] : [vmAction("testHostNetwork", facts, { subnet: INNER_NETWORK.subnet, script: testHostNetworkScript() })]),
       ...(state.sshDropin === sha256(sshDropinContent()) ? [] : [vmAction("testHostSshd", facts, { path: SSH_DROPIN_FILE, socketPath: SSH_SOCKET_DROPIN_FILE, script: testHostSshdScript() })]),
       ...(state.marker ? [] : [vmAction("testHostMarker", facts, { path: TEST_HOST_MARKER, script: testHostMarkerScript() })]),
     ],
-    notes: state.libvirtGroup ? [] : [`${AGENT} is in group libvirt from its next login: SSH sessions opened before keep their old groups`],
+    notes: [
+      ...(state.libvirtGroup ? [] : [`${AGENT} is in group libvirt from its next login: SSH sessions opened before keep their old groups`]),
+      ...(state.libvirtGroup && state.managerGroup || !facts.probe.directorSession ? [] : [`the director runs in ${name}: ${AGENT}'s systemd user manager can't be restarted to give it group libvirt; stop it (nbs director stop ${facts.projectName}), then run provision-vm again (DEV-R4)`]),
+    ],
   };
 };
 

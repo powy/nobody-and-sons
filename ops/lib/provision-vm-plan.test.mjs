@@ -25,6 +25,7 @@ import {
   vmRepoDir,
 } from "./provision-vm-plan.mjs";
 import { SSH_SOCKET_DROPIN_FILE, sshSocketDropinContent } from "./provision-vm-plan.mjs";
+import { directorRunning } from "./nbs-vm-plan.mjs";
 import { describeAction } from "./plan.mjs";
 import { authorizedLinesHash } from "./provision-vm-plan.mjs";
 import { VM_AGENT_KIT_DIR, agentKitHash, copyAgentKitArgs } from "./provision-vm-plan.mjs";
@@ -202,10 +203,11 @@ test("VM-R7: a known_hosts path with spaces stops before the VM is contacted", (
 
 // DEV-R4: the test-host profile (projects.<name>.testHost).
 const testHostConfig = { ...config, projects: [{ name: "shop", owner: "me", repo: "shop", testHost: true }] };
-const bareTestHost = { missingPackages: [...TEST_HOST_PACKAGES], libvirtGroup: false, innerNetwork: "", ownAddress: "192.168.122.50/24", sshDropin: "", marker: false };
+const bareTestHost = { missingPackages: [...TEST_HOST_PACKAGES], libvirtGroup: false, managerGroup: false, innerNetwork: "", ownAddress: "192.168.122.50/24", sshDropin: "", marker: false };
 const doneTestHost = {
   missingPackages: [],
   libvirtGroup: true,
+  managerGroup: true,
   innerNetwork: INNER_NETWORK.address,
   ownAddress: "192.168.122.50/24",
   sshDropin: createHash("sha256").update(sshDropinContent()).digest("hex"),
@@ -213,23 +215,23 @@ const doneTestHost = {
 };
 const clonedVm = { ...freshVm, repo: true, origin: "nbs-host:/srv/nbs/shop.git", kit: true };
 const testHostFacts = (testHost, probe = clonedVm) => ({ ...facts, probe: { ...probe, testHost } });
-const TEST_HOST_STEPS = ["testHostPackages", "testHostGroup", "testHostNetwork", "testHostSshd", "testHostMarker"];
+const TEST_HOST_STEPS = ["testHostPackages", "testHostGroup", "testHostManager", "testHostNetwork", "testHostSshd", "testHostMarker"];
 
 test("DEV-R4: only a testHost VM's probe reads the test-host state", () => {
   const plain = probeScript({ project: "shop", hostAddress: "192.168.122.1", testHost: false });
   const testHost = probeScript({ project: "shop", hostAddress: "192.168.122.1", testHost: true });
   assert.doesNotMatch(plain, /th-/);
-  for (const key of ["th-missing", "th-group", "th-net", "th-own", "th-sshd", "th-marker"]) assert.match(testHost, new RegExp(`${key}=`), key);
+  for (const key of ["th-missing", "th-group", "th-manager", "th-net", "th-own", "th-sshd", "th-marker"]) assert.match(testHost, new RegExp(`${key}=`), key);
   assert.match(testHost, /sudo -n virsh/, "the probe only reads, as root without a password prompt");
   assert.match(testHost, /\/etc\/nbs\/test-host/);
 });
 
 test("DEV-R4: the probe's test-host answer is parsed and checked", () => {
   const base = `repo=yes\norigin=nbs-host:/srv/nbs/shop.git\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines}`;
-  const answer = `${base}th-missing=qemu-utils xorriso\nth-group=no\nth-net=\nth-own=192.168.122.50/24\nth-sshd=none\nth-marker=no\n`;
+  const answer = `${base}th-missing=qemu-utils xorriso\nth-group=no\nth-manager=no\nth-net=\nth-own=192.168.122.50/24\nth-sshd=none\nth-marker=no\n`;
   const parsed = parseProbe(answer);
   assert.ok(parsed.ok);
-  assert.deepEqual(parsed.value.testHost, { missingPackages: ["qemu-utils", "xorriso"], libvirtGroup: false, innerNetwork: "", ownAddress: "192.168.122.50/24", sshDropin: "", marker: false });
+  assert.deepEqual(parsed.value.testHost, { missingPackages: ["qemu-utils", "xorriso"], libvirtGroup: false, managerGroup: false, innerNetwork: "", ownAddress: "192.168.122.50/24", sshDropin: "", marker: false });
   assert.equal(parseProbe(base).value.testHost, null, "no th- lines: not a test host");
   assert.equal(parseProbe(answer.replace("qemu-utils xorriso", "evil;rm")).ok, false, "only the profile's own package names are accepted");
   assert.equal(parseProbe(answer.replace("th-own=192.168.122.50/24", "th-own=nope")).ok, false);
@@ -260,6 +262,28 @@ test("DEV-R4: agent joins group libvirt", () => {
   const group = planProvisionVm(testHostConfig, testHostFacts({ ...doneTestHost, libvirtGroup: false })).actions[0];
   assert.equal(group.type, "testHostGroup");
   assert.match(group.script, /sudo -n usermod -aG libvirt agent/);
+});
+
+test("DEV-R4: the user manager is restarted when it lacks the group, never while the director runs, and checked from a service", () => {
+  const plan = planProvisionVm(testHostConfig, testHostFacts({ ...doneTestHost, managerGroup: false }));
+  assert.deepEqual(types(plan), ["testHostManager", "checkClaude"]);
+  const script = plan.actions[0].script;
+  assert.match(script, /^if .*tmux has-session.*; then .*exit 3; fi$/m, "refused while the director runs");
+  assert.ok(script.indexOf("exit 3") < script.indexOf("systemctl restart user@"), "the refusal comes first");
+  assert.match(script, /sudo -n systemctl restart user@\$\(id -u agent\)\.service/);
+  assert.match(script, /systemd-run --user --pipe --wait .*id -nG/, "read from a service, not the login");
+  assert.ok(script.lastIndexOf("systemd-run") > script.indexOf("systemctl restart"), "checked after the restart");
+  assert.match(script, /is-active --quiet default\.target \|\| \{[^}]*exit 1; \}/, "a manager that didn't come back fails the step");
+  assert.match(script, /\[ "\$\(\{ if timeout 30 systemd-run [^]*\)" = yes \] \|\| \{[^}]*exit 1; \}/, "the service's answer decides the exit code, without the no-manager shortcut");
+  assert.ok(script.includes(directorRunning("shop")), "the director's own running test");
+  assert.doesNotThrow(() => describeAction(plan.actions[0]));
+  assert.match(probeScript({ project: "shop", hostAddress: "192.168.122.1", testHost: true }), /th-manager=.*systemd-run --user --pipe/);
+  const noManager = planProvisionVm(testHostConfig, testHostFacts({ ...doneTestHost, libvirtGroup: false, managerGroup: true }));
+  assert.deepEqual(types(noManager).slice(0, 2), ["testHostGroup", "testHostManager"], "group missing: the manager is restarted too, even if the probe found none");
+  assert.doesNotMatch(planProvisionVm(testHostConfig, testHostFacts({ ...doneTestHost, managerGroup: false })).notes.join("\n"), /director runs/, "no note without a director");
+  const joined = planProvisionVm(testHostConfig, testHostFacts({ ...bareTestHost }));
+  assert.ok(types(joined).indexOf("testHostManager") > types(joined).indexOf("testHostGroup"), "after the group is added");
+  assert.match(planProvisionVm(testHostConfig, testHostFacts({ ...doneTestHost, managerGroup: false }, { ...clonedVm, directorSession: true })).notes.join("\n"), /director runs.*user manager/);
 });
 
 test("DEV-R4, DEV-D2: the inner network keeps the name default, on a subnet that doesn't overlap the VM's own", () => {
@@ -363,7 +387,7 @@ test("DEV-R4: a held package counts as installed", () => {
 
 test("DEV-R4: a VM without an IPv4 default route stops with a clear reason", () => {
   const base = `repo=yes\norigin=nbs-host:/srv/nbs/shop.git\nhost=\nmise-config=no\nmise-missing=no\nkit=yes\nlog-serve=${NOTHING}\nlog-keys=${NOTHING}\n${settingsLines}`;
-  const parsed = parseProbe(`${base}th-missing=\nth-group=yes\nth-net=\nth-own=\nth-sshd=none\nth-marker=no\n`);
+  const parsed = parseProbe(`${base}th-missing=\nth-group=yes\nth-manager=yes\nth-net=\nth-own=\nth-sshd=none\nth-marker=no\n`);
   assert.ok(parsed.ok);
   const plan = planProvisionVm(testHostConfig, testHostFacts(parsed.value.testHost));
   assert.equal(plan.actions.length, 0);
