@@ -169,7 +169,7 @@ const applyAction = async (action, logFile) => {
     case "testHostManager": {
       const { status } = await inVm(action, logFile);
       if (status === DIRECTOR_RUNNING_EXIT) {
-        throw new Error(`the director runs in ${action.name}: its user manager was not restarted, so it lacks group ${action.group}; stop it (nbs director stop ${action.project}), then run provision-vm again`);
+        throw new Error(`the director runs or its unit is enabled in ${action.name}: its user manager was not restarted, so it lacks group ${action.group}; stop it (nbs director stop ${action.project}), then run provision-vm again`);
       }
       if (status !== 0) throw new Error(`testHostManager failed in ${action.name} (exit ${status})`);
       return "done";

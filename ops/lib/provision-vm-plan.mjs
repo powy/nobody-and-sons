@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { dirname } from "node:path";
 import { APT_OPTIONS, VM_LAYER } from "./base-image-content.mjs";
 import { DIRECTOR_FILES_STAMP, HASH_VALUE, directorFilesHashCommand } from "./director-files.mjs";
-import { USER_BUS, directorRunning, directorSession } from "./nbs-vm-plan.mjs";
+import { USER_BUS, directorRunning, directorSession, directorUnit } from "./nbs-vm-plan.mjs";
 import { AGENT, NODE_BIN, TEST_HOST_MARKER, projectPaths, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
 import { HOST_ALIAS, vmName, vmSshOptions } from "./vm-content.mjs";
@@ -42,7 +42,7 @@ const TIMEOUT_MINUTES = {
   checkClaude: 3,
   testHostPackages: 30,
   testHostGroup: 1,
-  testHostManager: 3,
+  testHostManager: 5,
   testHostNetwork: 2,
   testHostSshd: 2,
   testHostMarker: 1,
@@ -713,14 +713,15 @@ const planLogCopy = (facts) => {
 
 /**
  * DEV-R4: a shell command that prints yes when agent's systemd user manager, as its services see it, has group libvirt
- * (or when no manager runs: nothing stale). A transient service runs `id -nG`: a login's groups are its own, and an
+ * (or when no manager runs: nothing stale; a failed one counts as no, so the step runs and reports it). The probe starts a short transient service. A transient service runs `id -nG`: a login's groups are its own, and an
  * agent that lingers keeps the manager, and so every service, on the groups it started with.
  */
 const managerSeesLibvirtCommand = () =>
-  `{ ${USER_BUS}; if ! systemctl --user is-active --quiet default.target 2>/dev/null; then echo yes; else ${serviceSeesLibvirt()}; fi; }`;
+  `{ ${USER_BUS}; if systemctl is-failed --quiet user@$(id -u).service 2>/dev/null; then echo no; elif ! systemctl --user is-active --quiet default.target 2>/dev/null; then echo yes; else ${serviceSeesLibvirt(PROBE_SERVICE_SECONDS)}; fi; }`;
 /** The transient service's own groups, asked of the manager (an `if` body that prints yes or no). */
-const serviceSeesLibvirt = () =>
-  `if timeout 30 systemd-run --user --pipe --wait --quiet id -nG 2>/dev/null | tr " " "\\n" | grep -qx libvirt; then echo yes; else echo no; fi`;
+const PROBE_SERVICE_SECONDS = 10;
+const serviceSeesLibvirt = (seconds = 30) =>
+  `if timeout ${seconds} systemd-run --user --pipe --wait --quiet id -nG 2>/dev/null | tr " " "\\n" | grep -qx libvirt; then echo yes; else echo no; fi`;
 
 /**
  * DEV-R4: agent's systemd user manager restarted, so its services have the groups agent has now. Refused (exit
@@ -730,6 +731,8 @@ const serviceSeesLibvirt = () =>
 const restartManagerScript = (project) =>
   [
     `if ${directorRunning(project)}; then echo "the director runs in ${vmName(project)}: ${AGENT}'s user manager not restarted"; exit ${DIRECTOR_RUNNING_EXIT}; fi`,
+    // A restart starts every enabled user unit again (default.target): a director stopped by hand or failed but still enabled would start.
+    `${USER_BUS}; if [ "$(systemctl --user is-enabled ${directorUnit(project)} 2>/dev/null)" = enabled ]; then echo "the director's unit is enabled in ${vmName(project)}: the restart would start it; ${AGENT}'s user manager not restarted (nbs director stop ${project} disables it)"; exit ${DIRECTOR_RUNNING_EXIT}; fi`,
     `${USER_BUS}`,
     `sudo -n systemctl restart user@$(id -u ${AGENT}).service || exit 1`,
     `for i in $(seq 20); do systemctl --user is-active --quiet default.target 2>/dev/null && break; sleep 1; done`,
@@ -812,19 +815,20 @@ const planTestHost = (facts) => {
     return { ...emptyPlan(), stops: [`${name}'s own address ${state.ownAddress} overlaps the inner network ${INNER_NETWORK.subnet}: change the host's libvirt network, or INNER_NETWORK (DEV-R4)`] };
   }
   const missing = TEST_HOST_PACKAGES.filter((pkg) => state.missingPackages.includes(pkg));
+  const managerStale = !(state.libvirtGroup && state.managerGroup);
   return {
     ...emptyPlan(),
     actions: [
       ...(missing.length ? [vmAction("testHostPackages", facts, { packages: missing, script: testHostPackagesScript(missing) })] : []),
       ...(state.libvirtGroup ? [] : [vmAction("testHostGroup", facts, { user: AGENT, group: "libvirt", script: `sudo -n usermod -aG libvirt ${AGENT}` })]),
-      ...(state.libvirtGroup && state.managerGroup ? [] : [vmAction("testHostManager", facts, { user: AGENT, group: "libvirt", project: facts.projectName, script: restartManagerScript(facts.projectName) })]),
+      ...(!managerStale ? [] : [vmAction("testHostManager", facts, { user: AGENT, group: "libvirt", project: facts.projectName, script: restartManagerScript(facts.projectName) })]),
       ...(state.innerNetwork === INNER_NETWORK.address ? [] : [vmAction("testHostNetwork", facts, { subnet: INNER_NETWORK.subnet, script: testHostNetworkScript() })]),
       ...(state.sshDropin === sha256(sshDropinContent()) ? [] : [vmAction("testHostSshd", facts, { path: SSH_DROPIN_FILE, socketPath: SSH_SOCKET_DROPIN_FILE, script: testHostSshdScript() })]),
       ...(state.marker ? [] : [vmAction("testHostMarker", facts, { path: TEST_HOST_MARKER, script: testHostMarkerScript() })]),
     ],
     notes: [
       ...(state.libvirtGroup ? [] : [`${AGENT} is in group libvirt from its next login: SSH sessions opened before keep their old groups`]),
-      ...(state.libvirtGroup && state.managerGroup || !facts.probe.directorSession ? [] : [`the director runs in ${name}: ${AGENT}'s systemd user manager can't be restarted to give it group libvirt; stop it (nbs director stop ${facts.projectName}), then run provision-vm again (DEV-R4)`]),
+      ...(managerStale && facts.probe.directorSession ? [`the director runs in ${name}: ${AGENT}'s systemd user manager can't be restarted to give it group libvirt; stop it (nbs director stop ${facts.projectName}), then run provision-vm again (DEV-R4)`] : []),
     ],
   };
 };

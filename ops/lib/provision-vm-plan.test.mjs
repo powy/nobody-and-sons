@@ -276,13 +276,15 @@ test("DEV-R4: the user manager is restarted when it lacks the group, never while
   assert.match(script, /is-active --quiet default\.target \|\| \{[^}]*exit 1; \}/, "a manager that didn't come back fails the step");
   assert.match(script, /\[ "\$\(\{ if timeout 30 systemd-run [^]*\)" = yes \] \|\| \{[^}]*exit 1; \}/, "the service's answer decides the exit code, without the no-manager shortcut");
   assert.ok(script.includes(directorRunning("shop")), "the director's own running test");
+  assert.match(script, /systemctl --user is-enabled nbs-director@shop\.service[^\n]*= enabled \]; then [^\n]*exit 3; fi/, "refused too while the director's unit is enabled: the restart would start it");
+  assert.ok(script.indexOf("is-enabled") < script.indexOf("systemctl restart user@"), "the enabled check comes before the restart");
   assert.doesNotThrow(() => describeAction(plan.actions[0]));
   const probe = probeScript({ project: "shop", hostAddress: "192.168.122.1", testHost: true });
   assert.match(probe, /th-manager=.*systemd-run --user --pipe/);
   assert.match(
     probe,
-    /th-manager=\$\(\{ [^;]*; if ! systemctl --user is-active --quiet default\.target[^;]*; then echo yes; else if timeout 30 systemd-run --user --pipe --wait --quiet id -nG[^;]*grep -qx libvirt; then echo yes; else echo no; fi; fi; \}\)/,
-    "no manager running: nothing stale (yes); a running one: the answer of a service it starts",
+    /th-manager=\$\(\{ [^;]*; if systemctl is-failed --quiet user@\$\(id -u\)\.service[^;]*; then echo no; elif ! systemctl --user is-active --quiet default\.target[^;]*; then echo yes; else if timeout 10 systemd-run --user --pipe --wait --quiet id -nG[^;]*grep -qx libvirt; then echo yes; else echo no; fi; fi; \}\)/,
+    "a failed manager: no; none running: nothing stale (yes); a running one: the answer of a service it starts",
   );
   assert.match(planProvisionVm(testHostConfig, testHostFacts(bareTestHost)).notes.join("\n"), /next login.*SSH sessions opened before/, "the SSH note while the group is added");
   assert.doesNotMatch(planProvisionVm(testHostConfig, testHostFacts({ ...doneTestHost, managerGroup: false })).notes.join("\n"), /SSH sessions/, "no SSH note once the group is there");
