@@ -19,7 +19,7 @@ Let the agent in the nbs dev VM run the factory's scripts for real: a host copy 
 - DEV-R3: For an existing VM whose vCPUs or memory differ from the config, `create-vm` doesn't change it: it notes the difference and prints the `virsh` commands that apply it at the next boot (DEV-Q6).
 - DEV-R4: With `testHost`, `provision-vm` also:
   - installs the profile's packages in the VM (libvirt daemon, QEMU, `virt-install`, `qemu-utils`, `xorriso`, `nftables`, `openssh-server`);
-  - adds `agent` to group `libvirt`;
+  - adds `agent` to group `libvirt`, then restarts `agent`'s systemd user manager (it lingers, so it keeps the groups it started with) unless the director runs or its unit is enabled (a restart would start it; then the step stops before restarting, and a later run finishes it), and checks the result from a transient service, not from the login;
   - defines libvirt's `default` network inside the VM on a subnet that doesn't overlap the VM's own (`192.168.123.0/24`, or stops if that overlaps too), before starting it;
   - writes an SSH drop-in that keeps `agent`'s access on the VM's own interface (`AllowUsers agent`, and a `ListenAddress` that covers the VM's own interface whatever DHCP gives it), so a later `install-host` in the copy (VM-D17: `AllowUsers factory` on the bridge) never locks out the user, `provision-vm` or `pull-vm-logs`;
   - writes the marker `/etc/nbs/test-host`.

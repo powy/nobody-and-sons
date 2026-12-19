@@ -233,6 +233,8 @@ export const describeAction = (action) => {
       return `install in ${action.name}, as root with apt-get (after apt-get update): ${action.packages.join(" ")}`;
     case "testHostGroup":
       return `add ${action.user} to group ${action.group} in ${action.name}, so it can run virsh`;
+    case "testHostManager":
+      return `restart ${action.user}'s systemd user manager in ${action.name} so its services have group ${action.group}, unless the director runs; then check it from a service`;
     case "testHostNetwork":
       return `(re)define libvirt's network default in ${action.name} on ${action.subnet}, start it now and at every boot`;
     case "testHostSshd":
