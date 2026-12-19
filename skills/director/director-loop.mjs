@@ -7,7 +7,7 @@
 // settings, or an unexpected error. --dry-run says the step it would take and changes nothing.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fstatSync, statfsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -18,6 +18,7 @@ import { parseRoadmap } from "./lib/roadmap.mjs";
 import { countUnreviewed, fillDecision, mergeFill, roadmapDone } from "./lib/fill.mjs";
 import { reviewCopyPath, reviewDocumentOf, reviewDocumentProblems, withStackLine } from "./lib/review.mjs";
 import { checksRecord, checksRecordPath, checksRecordText } from "./lib/checks-record.mjs";
+import { buildCacheFlag, cleanupCommands, cleanupDue, cleanupLine, diskHold, DOCKER_TIMEOUT_MS } from "./lib/disk.mjs";
 import { claudeFlags, parseSettings } from "./lib/settings.mjs";
 import { checksHold, fullCheckAdvice, fullCheckVerdict, lastCheckText, logTail, unsetVerdict } from "./lib/full-check.mjs";
 import { reviewMissingVerdict } from "./lib/review-ran.mjs";
@@ -572,6 +573,7 @@ const correctionStep = (paths, project, settings, dryRun, roadmap) => {
     console.log(`correction ${found.file} waits for the quota gate: ${gate.report}`);
     return "held";
   }
+  if (diskHeld(paths, [], dryRun)) return "held";
   if (dryRun) {
     console.log(`(dry run) would start the correction ${found.file} on ${item.branch}`);
     return "held";
@@ -614,6 +616,80 @@ const fullCheckHeld = (paths, settings, dryRun) => {
     }
   })();
   const status = { ...earlier, updatedAt: new Date().toISOString(), state: "waiting-for-checks", gate: { go: false, holds: [hold] } };
+  tryWrite("status.json", () => writeWhole(paths.folder, join(paths.folder, "status.json"), `${JSON.stringify(status, null, 2)}\n`));
+  return true;
+};
+
+// ---- DSK-S2: Docker cleanup between tasks, the disk hold ----
+
+/** docker with a timeout: { status, out, err, error }, never a throw. */
+const docker = (args) => {
+  const result = spawnSync("docker", args, { encoding: "utf8", timeout: DOCKER_TIMEOUT_MS });
+  const error = result.error ? (result.error.code === "ETIMEDOUT" ? "timed out" : result.error.message) : undefined;
+  return { status: result.status, out: (result.stdout ?? "").trim(), err: (result.stderr ?? "").trim(), error };
+};
+
+/**
+ * DSK-R1: with no task running, the safe prunes (untagged images, the build cache above its cap), each result said in
+ * the log; a failure, or no Docker, never blocks the start (DSK-R2 decides). A dry run runs nothing.
+ */
+const cleanDocker = (running, dryRun) => {
+  if (!cleanupDue(running)) return;
+  if (dryRun) {
+    console.log("(dry run) would run: docker image prune -f, docker builder prune -f (a size cap)");
+    return;
+  }
+  const help = docker(["builder", "prune", "--help"]);
+  if (help.error) {
+    console.log(`docker cleanup skipped: ${help.error}`);
+    return;
+  }
+  for (const args of cleanupCommands(buildCacheFlag(`${help.out}\n${help.err}`))) console.log(cleanupLine(args, docker(args)));
+};
+
+/**
+ * Free bytes of the filesystem holding `path` (its nearest readable parent when the path itself can't be reached, as
+ * /var/lib/docker for the agent), or undefined. DIRECTOR_TEST_FREE_BYTES: a test's stand-in for the disk.
+ */
+const freeBytesOf = (path) => {
+  if (process.env.DIRECTOR_TEST_FREE_BYTES !== undefined) return Number(process.env.DIRECTOR_TEST_FREE_BYTES);
+  for (let place = path; ; place = dirname(place)) {
+    try {
+      const stat = statfsSync(place);
+      return stat.bavail * stat.bsize;
+    } catch {
+      if (dirname(place) === place) return undefined;
+    }
+  }
+};
+
+// DSK-R2: said once when it starts and once when it lifts.
+let diskHoldSaid = false;
+
+/**
+ * DSK-R2: whether the disk holds the next start (after DSK-R1's cleanup): the free space of the agent's home and of
+ * Docker's root under the floor. The hold goes to the status file (no freesAt) and is said once. A running task is
+ * never touched: this is asked only to start one.
+ */
+const diskHeld = (paths, running, dryRun) => {
+  cleanDocker(running, dryRun);
+  const hold = diskHold([homedir(), "/var/lib/docker"].map((path) => ({ path, freeBytes: freeBytesOf(path) })));
+  if (hold === null) {
+    if (diskHoldSaid) console.log("the disk hold is lifted: free space is above the floor");
+    diskHoldSaid = false;
+    return false;
+  }
+  if (!diskHoldSaid) console.log(`nothing starts: ${hold.reason}`);
+  diskHoldSaid = true;
+  if (dryRun) return true;
+  const earlier = (() => {
+    try {
+      return JSON.parse(readIfPresent(join(paths.folder, "status.json")) ?? "{}");
+    } catch {
+      return {};
+    }
+  })();
+  const status = { ...earlier, updatedAt: new Date().toISOString(), state: "waiting-for-disk", gate: { go: false, holds: [hold] } };
   tryWrite("status.json", () => writeWhole(paths.folder, join(paths.folder, "status.json"), `${JSON.stringify(status, null, 2)}\n`));
   return true;
 };
@@ -1634,6 +1710,7 @@ const nextStep = (paths, project, dryRun, roadmap, tasks, settings, running = []
     console.log(`${next.item.id} waits for the quota gate: ${gate.report}`);
     return "idle";
   }
+  if (diskHeld(paths, running, dryRun)) return "idle";
   if (dryRun) {
     console.log(`(dry run) would start ${next.item.id} on ${next.item.branch}${next.base === "main" ? "" : ` stacked on ${next.base}`}`);
     return "idle";
