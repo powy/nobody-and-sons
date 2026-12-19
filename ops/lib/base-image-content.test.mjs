@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { AGENT_APT_TOOLS, AGENT_PROFILE, BUILD_UNIT, KIT_DIR, VM_LAYER, FAILURE_MARKER, MANAGED_SETTINGS, PACKAGES, SUCCESS_MARKER, buildMetaData, buildUserData, guestBuildScript } from "./base-image-content.mjs";
+import { DOCKER_DAEMON_JSON, JOURNALD_CONF, TMPFILES_CONF, AGENT_APT_TOOLS, AGENT_PROFILE, BUILD_UNIT, KIT_DIR, VM_LAYER, FAILURE_MARKER, MANAGED_SETTINGS, PACKAGES, SUCCESS_MARKER, buildMetaData, buildUserData, guestBuildScript } from "./base-image-content.mjs";
 
 const inputs = {
   arch: "x64",
@@ -385,4 +385,27 @@ test("AGC-D10, IMG-Q9: the agent's git identity is written as the agent and chec
   const check = agentLine('[ "$(runuser -u agent -- env HOME=/home/agent git config --global user.email)" = "ada@users.noreply.github.com" ]');
   assert.match(check, FAILS_BUILD);
   assert.ok(script.indexOf(check) > write && script.indexOf(check) < script.lastIndexOf(SUCCESS_MARKER));
+});
+
+test("DSK-R5: daemon.json rotates container logs (json-file, 10m x 3) and caps BuildKit's cache", () => {
+  const config = JSON.parse(DOCKER_DAEMON_JSON);
+  assert.equal(config["log-driver"], "json-file");
+  assert.deepEqual(config["log-opts"], { "max-size": "10m", "max-file": "3" });
+  assert.deepEqual(config.builder.gc, { enabled: true, defaultKeepStorage: "5GB" });
+});
+
+test("DSK-R5: the journal is capped at 500M; tmpfiles ages the known caches by 2 days and never all of /tmp", () => {
+  assert.match(JOURNALD_CONF, /^\[Journal\]\nSystemMaxUse=500M\n$/);
+  const lines = TMPFILES_CONF.split("\n").filter((line) => line && !line.startsWith("#"));
+  assert.deepEqual(lines, ["e /tmp/pytest-of-* - - - 2d", "e /tmp/node-compile-cache - - - 2d"]);
+});
+
+test("DSK-R5: the build writes the three files, restarts Docker, and checks what the daemon took, before the agent's account", () => {
+  for (const path of ["/etc/docker/daemon.json", "/etc/systemd/journald.conf.d/nbs.conf", "/etc/tmpfiles.d/nbs.conf"]) assert.ok(script.includes(`> ${path}`), path);
+  const write = script.indexOf("> /etc/docker/daemon.json");
+  const restart = script.indexOf("systemctl restart docker");
+  const check = script.indexOf("docker info --format '{{.LoggingDriver}}'");
+  assert.ok(write < restart && restart < check && check < script.indexOf("useradd"));
+  assert.match(script, /systemd-tmpfiles --clean/);
+  assert.match(script, /daemon\.json lacks the log or build cache limits/);
 });

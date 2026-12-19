@@ -64,7 +64,7 @@ Feature flag: none
 |---|---|---|---|---|---|---|
 | DSK-S1 | The loop survives a failing end-of-attempt commit; the unit's restart limit; `nbs` clears a failed unit | DSK-R3, R4 | usable alone | | docs/reports/DSK/S1_2026-12-18-1604Z_none_dsk-s1.md | in review |
 | DSK-S2 | Docker cleanup between tasks and the disk hold in the gate | DSK-R1, R2 | usable alone | | docs/reports/DSK/S2_2026-12-19-0042Z_none_dsk-s2.md | in review |
-| DSK-S3 | Size limits in the base image | DSK-R5 | usable alone (new images only) | | none | todo |
+| DSK-S3 | Size limits in the base image | DSK-R5 | usable alone (new images only) | | docs/reports/DSK/S3_2026-12-19-0100Z_none_dsk-s3.md | in review |
 
 ### Slicing rationale
 S1 first: it ends the outage class seen (6 hours of crash loop) whatever fills the disk, and it is the smallest. S2 removes the cause and stops new work before the disk is full; it needs S1's no-crash path to be safe when a task overruns the margin. S3 is image content, independent, and lands with the next image (any new host builds new VMs from it). Each slice works on its own; none needs a flag.

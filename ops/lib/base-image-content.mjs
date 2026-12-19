@@ -85,6 +85,17 @@ export const VM_LAYER = [
  */
 export const MANAGED_SETTINGS = `${JSON.stringify({ permissions: { defaultMode: "bypassPermissions" }, allowManagedPermissionRulesOnly: true, env: { AGENT_WORKFLOW_UNATTENDED: "1" } }, null, 2)}\n`;
 
+/**
+ * DSK-R5: size limits written into the image so no VM fills its disk with logs and caches. Docker (the Ubuntu
+ * `docker.io` package, 29.x): the json-file driver rotates each container's log (10m x 3), and BuildKit's cache
+ * garbage collection keeps 5GB (DSK-Q2: the same cap as the loop's `docker builder prune`).
+ */
+export const DOCKER_DAEMON_JSON = `${JSON.stringify({ "log-driver": "json-file", "log-opts": { "max-size": "10m", "max-file": "3" }, builder: { gc: { enabled: true, defaultKeepStorage: "5GB" } } }, null, 2)}\n`;
+/** DSK-R5: the journal stays under 500M. No raw log the host pulls lives only in the journal (they are files under ~/.agent-workflow/logs). */
+export const JOURNALD_CONF = "[Journal]\nSystemMaxUse=500M\n";
+/** DSK-R5: only the known caches age (2 days), run by systemd-tmpfiles-clean.timer; never all of /tmp, where agents keep worktrees. */
+export const TMPFILES_CONF = "# Known caches only (DSK-R5): never all of /tmp, agents keep worktrees there.\ne /tmp/pytest-of-* - - - 2d\ne /tmp/node-compile-cache - - - 2d\n";
+
 /** apt-get's options in a VM: never wait on another apt run's lock, never stop on a config-file question. */
 export const APT_OPTIONS = "-o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold";
 const APT = `apt-get ${APT_OPTIONS}`;
@@ -166,6 +177,17 @@ command -v 7z >/dev/null || ln -s /usr/bin/7zz /usr/local/bin/7z
 printf '%s\\n' 'APT::Periodic::Update-Package-Lists "1";' 'APT::Periodic::Unattended-Upgrade "1";' > /etc/apt/apt.conf.d/20auto-upgrades
 printf '%s\\n' 'Unattended-Upgrade::Automatic-Reboot "false";' > /etc/apt/apt.conf.d/52nbs-no-automatic-reboot
 systemctl enable docker
+# DSK-R5: size limits (Docker's logs and build cache, the journal, the known caches in /tmp). Docker restarts
+# to read its file and the build checks the daemon took them: a bad key stops Docker from starting.
+install -d -m 755 /etc/docker /etc/systemd/journald.conf.d /etc/tmpfiles.d
+printf '%s' '${Buffer.from(DOCKER_DAEMON_JSON, "utf8").toString("base64")}' | base64 -d > /etc/docker/daemon.json
+printf '%s' '${Buffer.from(JOURNALD_CONF, "utf8").toString("base64")}' | base64 -d > /etc/systemd/journald.conf.d/nbs.conf
+printf '%s' '${Buffer.from(TMPFILES_CONF, "utf8").toString("base64")}' | base64 -d > /etc/tmpfiles.d/nbs.conf
+chmod 644 /etc/docker/daemon.json /etc/systemd/journald.conf.d/nbs.conf /etc/tmpfiles.d/nbs.conf
+systemctl restart docker
+[ "$(docker info --format '{{.LoggingDriver}}')" = json-file ] || ${fail("docker info does not show the json-file log driver")}
+jq -e '.["log-opts"]["max-size"] == "10m" and .["log-opts"]["max-file"] == "3" and .builder.gc.enabled == true' /etc/docker/daemon.json >/dev/null || ${fail("daemon.json lacks the log or build cache limits")}
+systemd-tmpfiles --clean --prefix=/tmp >/dev/null || ${fail("the tmpfiles.d file is refused")}
 
 # The agent's account: no password; sudo without a password (IMG-Q4): Docker already makes it root in its VM,
 # and agents install APT packages with sudo. The VM and the host firewall are the boundary.
