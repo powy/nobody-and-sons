@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -137,6 +137,15 @@ case "$mode" in
 esac
 `;
 
+// DSK-R1: a stub `docker` on the PATH of every home, so no test touches a real Docker: it logs its calls to
+// $HOME/docker.calls and fails when $HOME/docker.mode says "fail". Its builder help names the newer flag.
+const DOCKER_STUB = `#!/bin/sh
+echo "$*" >> "$HOME/docker.calls"
+case "$*" in "builder prune --help") echo "      --max-used-space bytes"; exit 0;; esac
+[ "$(cat "$HOME/docker.mode" 2>/dev/null)" = fail ] && { echo "Cannot connect to the Docker daemon" >&2; exit 1; }
+echo "Total reclaimed space: 1.5GB"
+`;
+
 const git = (cwd, ...args) => {
   const result = spawnSync("git", args, { cwd, encoding: "utf8", env: gitEnv });
   assert.equal(result.status, 0, `git ${args.join(" ")}: ${result.stderr}`);
@@ -150,6 +159,7 @@ const makeHome = (name, { roadmap, modes = ["done"], settings = {}, quota = even
   const bin = join(home, "bin");
   mkdirSync(bin, { recursive: true });
   writeFileSync(join(bin, "claude"), STUB, { mode: 0o755 });
+  writeFileSync(join(bin, "docker"), DOCKER_STUB, { mode: 0o755 });
   writeFileSync(join(home, "stub.mode"), `${modes.join("\n")}\n`);
   writeFileSync(join(home, "fill.mode"), `${fills.join("\n")}\n`);
   writeFileSync(join(home, "event.json"), `${quota}\n`);
@@ -178,7 +188,8 @@ const makeHome = (name, { roadmap, modes = ["done"], settings = {}, quota = even
 const run = (home, ...args) =>
   spawnSync(process.execPath, [loop, ...args], {
     encoding: "utf8",
-    env: { ...gitEnv, HOME: home, PATH: `${join(home, "bin")}:${process.env.PATH}`, ...(existsSync(join(home, "tmpdir")) ? { TMPDIR: join(home, "tmpdir") } : {}) },
+    // DIRECTOR_TEST_FREE_BYTES stands in for the disk (DSK-R2): plenty, unless the home has a free.bytes file.
+    env: { ...gitEnv, HOME: home, DIRECTOR_TEST_FREE_BYTES: existsSync(join(home, "free.bytes")) ? readFileSync(join(home, "free.bytes"), "utf8").trim() : String(100 * 2 ** 30), PATH: `${join(home, "bin")}:${process.env.PATH}`, ...(existsSync(join(home, "tmpdir")) ? { TMPDIR: join(home, "tmpdir") } : {}) },
     timeout: 60_000,
   });
 const step = (home) => {
@@ -2257,4 +2268,65 @@ test("FLW-R11: --dry-run says the impact session it would start, and starts noth
   assert.equal(impactSeen(home).length, 0);
   assert.equal(taskState(home, "b").impact.state, "due");
   assert.equal(git(folder(home), "rev-parse", "HEAD"), head);
+});
+
+const dockerCalls = (home) => (existsSync(join(home, "docker.calls")) ? readFileSync(join(home, "docker.calls"), "utf8").split("\n").filter((line) => line && !line.includes("--help")) : []);
+
+test("DSK-R1: with no task running, the start step prunes untagged images and the build cache, the freed bytes in the log", () => {
+  const home = makeHome("dsk-clean", { roadmap: "- a: First\n" });
+  const result = step(home);
+  assert.deepEqual(dockerCalls(home), ["image prune -f", "builder prune -f --max-used-space 5GB"]);
+  assert.match(result.stdout, /docker image prune: freed 1\.5GB/);
+  assert.match(result.stdout, /docker builder prune: freed 1\.5GB/);
+  assert.equal(taskState(home, "a").state, "running", "the task starts");
+});
+
+test("DSK-R1: with a task running, nothing is pruned", () => {
+  const home = makeHome("dsk-busy", { roadmap: "- a: First\n- b: Second\n", modes: ["sleep"] });
+  step(home);
+  assert.equal(taskState(home, "a").state, "running");
+  const before = dockerCalls(home).length;
+  step(home);
+  assert.equal(dockerCalls(home).length, before);
+  assert.equal(taskState(home, "b"), undefined);
+  writeFileSync(join(folder(home), "stop-request"), "");
+});
+
+test("DSK-R1: a failing Docker is logged and the task still starts", () => {
+  const home = makeHome("dsk-fail", { roadmap: "- a: First\n" });
+  writeFileSync(join(home, "docker.mode"), "fail\n");
+  const result = step(home);
+  assert.match(result.stdout, /docker image prune failed \(exit 1\): Cannot connect/);
+  assert.equal(taskState(home, "a").state, "running");
+});
+
+test("DSK-R1: no Docker at all is logged and the task still starts", () => {
+  const home = makeHome("dsk-nodocker", { roadmap: "- a: First\n" });
+  rmSync(join(home, "bin", "docker"));
+  // A PATH without any docker: links to every other tool of the system's bin folders.
+  const tools = join(home, "tools");
+  mkdirSync(tools);
+  for (const dir of ["/usr/bin", "/bin"]) for (const name of readdirSync(dir).filter((name) => !name.startsWith("docker") && !existsSync(join(tools, name)))) symlinkSync(join(dir, name), join(tools, name));
+  const result = spawnSync(process.execPath, [loop, "--once", "shop"], { encoding: "utf8", env: { ...gitEnv, HOME: home, PATH: `${join(home, "bin")}:${tools}:${dirname(process.execPath)}`, DIRECTOR_TEST_FREE_BYTES: String(100 * 2 ** 30) } });
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.match(result.stdout, /docker cleanup skipped/);
+  assert.equal(taskState(home, "a").state, "running");
+});
+
+test("DSK-R2: under the floor no task starts and the status file shows a disk hold without freesAt; above it the work resumes", () => {
+  const home = makeHome("dsk-hold", { roadmap: "- a: First\n" });
+  writeFileSync(join(home, "free.bytes"), String(2 * 2 ** 30));
+  const first = step(home);
+  assert.match(first.stdout, /nothing starts: .*2\.0 GiB free/);
+  assert.equal(taskState(home, "a"), undefined);
+  assert.equal(sessionCount(home), 0);
+  const status = JSON.parse(readFileSync(join(folder(home), "status.json"), "utf8"));
+  assert.equal(status.gate.go, false);
+  assert.equal(status.gate.holds[0].limit, "disk");
+  assert.equal(status.gate.holds[0].freeBytes, 2 * 2 ** 30);
+  assert.equal(status.gate.holds[0].floorBytes, 5 * 2 ** 30);
+  assert.equal("freesAt" in status.gate.holds[0], false);
+  rmSync(join(home, "free.bytes"));
+  step(home);
+  assert.equal(taskState(home, "a").state, "running");
 });
