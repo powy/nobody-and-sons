@@ -1,5 +1,8 @@
 // Disk safety of the loop (spec docs/specs/DSK-vm-disk-safety.md, DSK-R1, R2). Pure: the loop runs docker and statfs.
 
+import { statfsSync } from "node:fs";
+import { dirname } from "node:path";
+
 const GIB = 2 ** 30;
 /** DSK-Q1: below this much free space, no new task starts. */
 export const DISK_FLOOR_BYTES = 5 * GIB;
@@ -32,8 +35,26 @@ export const cleanupLine = (args, result) => {
   return `${name}: ${freed ? `freed ${freed[1].trim()}` : "done"}`;
 };
 
-/** The test stand-in for the free bytes: a plain byte count, else undefined (ignored: never a NaN or a 0 by accident). */
-export const freeBytesOverride = (value) => (typeof value === "string" && /^\d+$/.test(value) ? Number(value) : undefined);
+/** A test's stand-in value: a plain count, else undefined (ignored: never a NaN or a 0 by accident). */
+export const plainCount = (value) => (typeof value === "string" && /^\d+$/.test(value) ? Number(value) : undefined);
+/** The test stand-in for the free bytes. */
+export const freeBytesOverride = plainCount;
+
+/**
+ * DSK-R2: the free bytes of the filesystem holding `path`, measured at its nearest existing parent when the path itself
+ * can't be reached (as /var/lib/docker on a VM without Docker); undefined when no place up to the root can be measured.
+ * `statfs` is the system's, replaceable only to make a failure happen.
+ */
+export const freeBytesOf = (path, statfs = statfsSync) => {
+  for (let place = path; ; place = dirname(place)) {
+    try {
+      const stat = statfs(place);
+      return stat.bavail * stat.bsize;
+    } catch {
+      if (dirname(place) === place) return undefined;
+    }
+  }
+};
 
 const gib = (bytes) => `${(bytes / GIB).toFixed(1)} GiB`;
 
