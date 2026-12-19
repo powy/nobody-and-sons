@@ -46,6 +46,7 @@ const LOOP_SCRIPTS = [
   "director-loop.mjs",
   "lib/checks-record.mjs",
   "lib/corrections.mjs",
+  "lib/disk.mjs",
   "lib/fill.mjs",
   "lib/follow.mjs",
   "lib/full-check.mjs",
