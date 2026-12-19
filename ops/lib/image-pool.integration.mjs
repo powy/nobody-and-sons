@@ -198,17 +198,7 @@ test("IMG-R18 (review F3): the seed folder is the claim: only its EEXIST means a
   assert.equal(ownsStamp(undefined, dir), true);
 });
 
-// Only a reachable libvirt answers "domain not found"; without one, virsh fails to connect and that is rightly said.
-const libvirtReachable = () => {
-  try {
-    execFileSync("virsh", ["--connect", "qemu:///system", "list", "--name"], { stdio: "ignore", timeout: 10000 });
-    return true;
-  } catch {
-    return false;
-  }
-};
-
-test("IMG-R18 (review F1): a build VM that no longer exists is not an error: the files still go, quietly", { skip: !libvirtReachable() && "needs a reachable libvirt (qemu:///system)" }, async () => {
+test("IMG-R18 (review F1): a build VM that no longer exists is not an error: the files still go, quietly", async () => {
   const { code, overlay, stderr } = await runChild('throw new Error("boom");', null, { buildVm: "nbs-build-19700101T0000Z" });
   assert.notEqual(code, 0);
   assert.equal(existsSync(overlay), false);

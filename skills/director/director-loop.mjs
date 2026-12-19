@@ -7,7 +7,7 @@
 // settings, or an unexpected error. --dry-run says the step it would take and changes nothing.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, fstatSync, statfsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fstatSync, statfsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -352,16 +352,16 @@ const runCheck = (paths, task, settings, checkout) => {
 };
 
 /**
- * CHK-R1, R5: the full check command on what the checkout has: null when it passes, else the attempt's end (failed with
- * its tail for the retry, or blocked on exit 75). Its output is appended to the session's check log; the tail read is
- * only what this run wrote.
+ * CHK-R1, R4, R5: the full check command in a clean copy of `tip`: null when it passes, else the attempt's end (failed
+ * with its tail for the retry, or blocked on exit 75). Its output is appended to the session's check log; the tail read
+ * is only what this run wrote. Never throws: a copy or a log that can't be made or written (disk full) fails the attempt.
  */
 const runFullCheck = (paths, task, settings, checkout, tip) => {
   const command = settings.fullCheckCommand;
   if (command === null) return unsetVerdict();
   // CHK-R4: the check runs in a fresh worktree of the tip, removed after, pass or fail.
-  const copy = cleanCopy(checkout, tip);
-  if (copy.problem) return { result: "failed", reason: `the clean copy of ${tip.slice(0, 12)} for the full check could not be made: ${copy.problem}` };
+  const copy = cleanCopy(checkout, tip, task.id);
+  if (copy.problem !== undefined) return { result: "failed", reason: `the clean copy of ${tip.slice(0, 12)} for the full check could not be made: ${copy.problem}` };
   try {
     const path = join(paths.sessions, `${task.attempts.at(-1).session}.check.log`);
     const log = openSync(path, "a");
@@ -370,25 +370,40 @@ const runFullCheck = (paths, task, settings, checkout, tip) => {
     closeSync(log);
     if (result.status === 0) return null;
     return fullCheckVerdict({ result, command, log: path, tail: logTail(readFrom(path, from)) });
+  } catch (error) {
+    return { result: "failed", reason: `the full check could not be run: ${error.message}` };
   } finally {
     dropCleanCopy(checkout, copy.path);
   }
 };
 
-/** CHK-R4: a detached worktree of `tip`, in a new temporary folder: { path } or { problem }. */
-const cleanCopy = (checkout, tip) => {
-  const folder = mkdtempSync(join(tmpdir(), "nbs-full-check-"));
-  const path = join(folder, "tip");
-  const added = git(checkout, "worktree", "add", "-q", "--detach", path, tip);
-  if (added.status === 0) return { path };
-  rmSync(folder, { recursive: true, force: true });
-  return { problem: added.err };
+/**
+ * CHK-R4: a detached worktree of `tip`, in a folder named from the checkout and the task, so that one a killed loop left
+ * is found and removed by the next check of the task: { path } or { problem }. Never throws.
+ */
+const cleanCopy = (checkout, tip, taskId) => {
+  const folder = join(tmpdir(), `nbs-full-check-${createHash("sha256").update(checkout).digest("hex").slice(0, 8)}-${taskId}`);
+  try {
+    dropCleanCopy(checkout, join(folder, "tip"));
+    mkdirSync(folder, { recursive: true });
+    const path = join(folder, "tip");
+    const added = git(checkout, "worktree", "add", "-q", "--detach", path, tip);
+    if (added.status === 0) return { path };
+    dropCleanCopy(checkout, path);
+    return { problem: added.err || `git worktree add exited with ${added.status ?? "no status (a timeout or a signal)"}` };
+  } catch (error) {
+    return { problem: error.message };
+  }
 };
 
-/** CHK-R4: the clean copy removed, whatever the check left in it (ignored files, built output), and its record pruned. */
+/** CHK-R4: the clean copy removed, whatever the check left in it (ignored files, built output), and its record pruned. Never throws. */
 const dropCleanCopy = (checkout, path) => {
   git(checkout, "worktree", "remove", "--force", path);
-  rmSync(dirname(path), { recursive: true, force: true });
+  try {
+    rmSync(dirname(path), { recursive: true, force: true });
+  } catch (error) {
+    console.log(`the full check's copy ${dirname(path)} is kept: ${error.message}`);
+  }
   git(checkout, "worktree", "prune");
 };
 
