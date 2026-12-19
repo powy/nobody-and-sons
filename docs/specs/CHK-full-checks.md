@@ -79,7 +79,7 @@ Feature flag: none
 | CHK-S1 | `fullCheckCommand`, run before the push, the gate's hold when unset, the failure's tail in the retry, the prompts | CHK-R1, R2, R3, R5, R8 | usable alone | branch `feat/full-check-before-push` | docs/reports/CHK/S1_2026-12-18-1633Z_none_chk-s1.md | in review |
 | CHK-S2 | The full check in a clean worktree of the tip | CHK-R4 | usable alone | branch `feat/full-check-clean-copy` | docs/reports/CHK/S2_2026-12-18-2338Z_none_chk-s2.md | in review |
 | CHK-S4 | The review required before the push, judged from the session's log | CHK-R9 | usable alone | branch `feat/review-required-before-push` | docs/reports/2026-12-18-2315Z_none_review-required.md | in review |
-| CHK-S3 | Light check on refresh, full before ready (record's level, the host's readiness), upkeep and impact results fully checked | CHK-R6, R7 | usable alone | | none | todo |
+| CHK-S3 | Light check on refresh, full before ready (record's level, the host's readiness), upkeep and impact results fully checked | CHK-R6, R7 | usable alone | branch `feat/light-check-on-refresh` | docs/reports/CHK/S3_2026-12-19-0109Z_none_chk-s3.md | in review |
 
 ### Slicing rationale
 S1 is the gate itself: after it, nothing a task delivers leaves the VM without the full suite, which is the user's rule; its refreshes still run `checkCommand` as today, so main stays as safe as before for them. S2 hardens what S1 checks (the exact tip, no leftovers) and is independent of S3. S3 brings the cost back down on refreshes and extends the full check to model-made changes; it touches the host's reading of checks records (PRM-R5), so it is the one slice with a contract on both sides. A project keeping the slow suites in `checkCommand` until S3 stays correct, only slower.

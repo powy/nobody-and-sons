@@ -131,7 +131,7 @@ export const impactPrompt = ({ project, task, impact, outcomePath, checkCommand,
     `The corrections, already merged into ${task.branch} (HEAD, detached at its tip):\n${each.join("\n")}`,
     `Read each remark and its change, then check whether ${task.branch}'s own work needs the same change: the same mistake repeated, a name or a behaviour the remark changed and this branch's work also uses. Make that change and nothing else, in commits on top; none when nothing here needs it. Run \`${checkCommand ?? "the project's checks"}\` before you end.`,
     "Never a rebase; don't switch branch, don't reset, don't push: the loop checks, pushes and records your result.",
-    fullCheckAdvice(fullCheckCommand, { loopRuns: false }),
+    fullCheckAdvice(fullCheckCommand),
     `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what you changed, or why nothing here needed it>"}, or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question for the user, with your recommended answer>"} when it needs the user's judgment.`,
   ]
     .filter(Boolean)

@@ -101,7 +101,7 @@ export const upkeepPrompt = ({ project, task, upkeep, outcomePath, checkCommand,
     `You are an upkeep session of the director of ${project}, working unattended: the branch ${task.branch} (task ${task.id}) is being brought up to ${upkeep.base}. Follow the project's AGENTS.md${rules ? `; the director's rules are in ${rules}` : ""}.`,
     what,
     "Resolve that and nothing else: no new feature, no refactoring, no change the merge doesn't need. Keep both sides' intent. A merge commit, never a rebase; don't switch branch, don't reset, don't push: the loop checks, pushes and records your result.",
-    fullCheckAdvice(fullCheckCommand, { loopRuns: false }),
+    fullCheckAdvice(fullCheckCommand),
     `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what you resolved and how>"} when the merge is concluded and committed, or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question for the user, with your recommended answer>"} when it needs the user's judgment (two designs that can't both stand, say).`,
   ]
     .filter(Boolean)

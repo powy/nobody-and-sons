@@ -161,13 +161,15 @@ export const parseChecksRecord = (text) => {
   if (!isOid(value.sha)) return { error: "record unreadable: sha is not a full commit id" };
   if (value.result !== "pass" && value.result !== "fail") return { error: "record unreadable: result is not pass or fail" };
   const text64 = (field) => (typeof value[field] === "string" ? oneLine(value[field].slice(0, 200)) : "");
-  return { sha: value.sha, result: value.result, kind: text64("kind"), at: text64("at"), log: text64("log") };
+  // CHK-R6: a record without a level (written before it existed) is a light one.
+  return { sha: value.sha, result: value.result, kind: text64("kind"), level: value.level === "full" ? "full" : "light", at: text64("at"), log: text64("log") };
 };
 
 /**
  * PRM-R5, R7, PRM-D10: each branch's state: ready (a pass for the tip last seen, or a tip not seen: claimed,
  * unverified), failed, older (a pass for another tip), noRecord (a branch seen without a record), unreadable;
- * REV-R3: noChecks (a pass with kind none: the project runs no checks, so nothing says it is ready).
+ * REV-R3: noChecks (a pass with kind none: the project runs no checks, so nothing says it is ready);
+ * CHK-R6: light (a pass for the tip, but of the light check of a refresh: ready needs a full pass).
  * @param {{records: Map<string, object>, tips: Map<string, string>}} facts records by branch ({error} when unreadable)
  */
 export const readiness = ({ records, tips }) => {
@@ -179,7 +181,9 @@ export const readiness = ({ records, tips }) => {
     if (record.result === "fail") return { name, state: "failed", record };
     if (record.kind === "none") return { name, state: "noChecks", record };
     const tip = tips.get(name);
-    return { name, state: tip && tip !== record.sha ? "older" : "ready", record };
+    if (tip && tip !== record.sha) return { name, state: "older", record };
+    // CHK-R6: only a full pass for the tip makes a branch ready; a light pass (a refresh) waits for the loop's full check.
+    return { name, state: record.level === "full" ? "ready" : "light", record };
   });
 };
 
@@ -204,6 +208,7 @@ const WHY = {
   ready: (entry) => `claimed ready, unverified (${untrusted(entry.record.kind || "checks")} passed on ${short(entry.record.sha)}, ${untrusted(entry.record.at || "time unknown")})`,
   failed: (entry) => `failed (${untrusted(entry.record.kind || "checks")} on ${short(entry.record.sha)}, log ${untrusted(entry.record.log || "?")})`,
   older: (entry) => `record for an older tip: the tip doesn't match its record (${short(entry.record.sha)}): run the checks again`,
+  light: (entry) => `light check only (${untrusted(entry.record.kind || "checks")} passed on ${short(entry.record.sha)} after a refresh): not ready until the full check passes`,
   noRecord: () => "no checks record",
   noChecks: (entry) => `no checks run (the project sets no check command; pushed at ${short(entry.record.sha)}): not ready`,
   unreadable: (entry) => entry.why,

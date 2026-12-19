@@ -17,7 +17,7 @@ import { ALLOWED_STATUSES, lastRateLimitStatus } from "./lib/quota.mjs";
 import { parseRoadmap } from "./lib/roadmap.mjs";
 import { countUnreviewed, fillDecision, mergeFill, roadmapDone } from "./lib/fill.mjs";
 import { reviewCopyPath, reviewDocumentOf, reviewDocumentProblems, withStackLine } from "./lib/review.mjs";
-import { checksRecord, checksRecordPath, checksRecordText } from "./lib/checks-record.mjs";
+import { checksRecord, checksRecordPath, checksRecordText, nextFullCheck } from "./lib/checks-record.mjs";
 import { buildCacheFlag, cleanupCommands, cleanupDue, cleanupLine, diskHold, DOCKER_TIMEOUT_MS } from "./lib/disk.mjs";
 import { claudeFlags, parseSettings } from "./lib/settings.mjs";
 import { checksHold, fullCheckAdvice, fullCheckVerdict, lastCheckText, logTail, unsetVerdict } from "./lib/full-check.mjs";
@@ -102,10 +102,11 @@ const writeWhole = (folder, path, data) => {
  * attempt started on, REV-S3; main for a task started before), and recordError when they couldn't be written. The push is done by then: a failure here
  * never undoes it nor fails the task (review: a throw would restart the loop and run the check again, every minute).
  */
-// `command`: the check that passed on the tip (CHK-R1: the full one for a task's push), the light one by default.
-const recordPush = (paths, task, settings, checkout, tip, command = settings.checkCommand) => {
+// `level`: the check that passed on the tip (CHK-R6): "full" for a task's, an upkeep's or an impact's push (CHK-R1, R7),
+// "light" for a refresh's.
+const recordPush = (paths, task, settings, checkout, tip, level = "light") => {
   try {
-    writeRecords(paths, task, command, checkout, tip);
+    writeRecords(paths, task, level === "full" ? settings.fullCheckCommand : settings.checkCommand, level, checkout, tip);
     return { tip, base: task.base ?? "main", recordError: undefined };
   } catch (error) {
     const recordError = `the review copy or the checks record not written: ${String(error.message ?? error).split("\n")[0]}`;
@@ -114,12 +115,17 @@ const recordPush = (paths, task, settings, checkout, tip, command = settings.che
   }
 };
 
-const writeRecords = (paths, task, command, checkout, tip) => {
+const writeRecords = (paths, task, command, level, checkout, tip) => {
   writeReviewCopy(paths, task, checkout, tip);
+  writeChecksRecord(paths, task, { sha: tip, checkCommand: command, level });
+};
+
+/** PRM-R5, CHK-R6: the branch's checks record, written whole; `fields` are checksRecord's (sha, checkCommand, level, result). */
+const writeChecksRecord = (paths, task, fields) => {
   const record = join(paths.folder, checksRecordPath(task.branch));
   mkdirSync(dirname(record), { recursive: true });
   const log = join(paths.sessions, `${task.attempts.at(-1).session}.check.log`);
-  writeWhole(paths.folder, record, checksRecordText(checksRecord({ sha: tip, checkCommand: command, at: new Date(), log })));
+  writeWhole(paths.folder, record, checksRecordText(checksRecord({ ...fields, at: new Date(), log })));
 };
 
 /** REV-R2, REV-D11: the branch's review document at `tip`, copied to reviews/<id>.md with its stack line. */
@@ -443,7 +449,7 @@ const deliver = (paths, task, settings, judged, checkout = paths.checkout) => {
   if (failure !== null) return failure;
   const push = git(checkout, "push", "-q", "origin", `${tip}:refs/heads/${task.branch}`);
   // FLW-S2: the tip of its own work, kept through the refreshes, tells when it is merged.
-  if (push.status === 0) return { ...judged, pushed: { ...recordPush(paths, task, settings, checkout, tip, settings.fullCheckCommand), workTip: tip } };
+  if (push.status === 0) return { ...judged, pushed: { ...recordPush(paths, task, settings, checkout, tip, "full"), workTip: tip } };
   const answer = push.err.split("\n").filter(Boolean).slice(-4).join(" ");
   // A refusal by the mailbox blocks at once (a new session wouldn't change it); a connection failure fails the
   // attempt, which is retried.
@@ -946,6 +952,46 @@ const refreshBranch = (paths, task, settings, base, baseTip) => {
   return refused === null ? { tip } : { reason: refused };
 };
 
+/** The checks record of a branch as the director's folder holds it; undefined when missing or unreadable. */
+const readChecksRecord = (paths, branch) => {
+  try {
+    return JSON.parse(readIfPresent(join(paths.folder, checksRecordPath(branch))) ?? "null") ?? undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * CHK-R6, CHK-Q3: the full check of one done branch whose pushed tip has none (a refresh left a light one), in review
+ * order: run in a clean copy of the tip, its result recorded for that tip (a pass makes the branch ready; a fail says
+ * so and isn't run again until the tip moves). One per step; nothing is pushed. An environment problem (exit 75, no
+ * copy) records nothing: it is said and tried again at the next step. Never throws.
+ */
+const fullCheckOne = (paths, settings, tips, merged) => {
+  if (settings.fullCheckCommand === null) return;
+  const checkout = paths.checkout;
+  if (git(checkout, "status", "--porcelain").out) return;
+  const tasks = readTasks(paths.tasks);
+  const order = followOrder(tasks, merged);
+  const records = new Map(order.map((id) => [tasks[id].branch, readChecksRecord(paths, tasks[id].branch)]));
+  const id = nextFullCheck({ order, tasks, records, tips });
+  if (id === undefined) return;
+  const task = tasks[id];
+  const tip = tips.get(task.branch);
+  console.log(`${task.id}: the full check of ${task.branch} at ${tip.slice(0, 12)} (a refresh left a light one)`);
+  const failure = runFullCheck(paths, task, settings, checkout, tip);
+  // A code failure (the verdict keeps the check for a retry's prompt) is a verdict on the tip; the environment's
+  // (exit 75), a clean copy that couldn't be made, an unset command are not.
+  if (failure !== null && (failure.result !== "failed" || failure.check === undefined)) {
+    console.log(`${task.id}: its full check could not be judged, tried again later: ${failure.reason}`);
+    return;
+  }
+  const record = { sha: tip, checkCommand: settings.fullCheckCommand, level: "full", result: failure === null ? "pass" : "fail" };
+  if (!tryWrite(`${task.id}: its checks record`, () => writeChecksRecord(paths, task, record))) return;
+  commitFolder(paths.folder, `director: ${task.id} full check ${record.result} at ${tip.slice(0, 12)}`.slice(0, 200));
+  console.log(`${task.id}: its full check ${failure === null ? "passed: the branch is ready" : `failed: ${failure.reason}`}`);
+};
+
 /**
  * FLW-R4, R6, FLW-Q4: with no session running, every done, unmerged branch brought up to its base, bases first, in the
  * checkout, put back on what it had after. A clean merge with a passing check uses no model; a conflict or a failing
@@ -976,11 +1022,16 @@ const followStep = (paths, settings, dryRun, project) => {
     // An upkeep due goes first (startDueUpkeep), as in a real step.
     const impact = nextUpkeep(tasks, tips, merged) === undefined && nextImpact(tasks, { order: followOrder(tasks, merged), merged, ready: impactReady(checkout, tasks, tips, merged) });
     if (impact) console.log(`(dry run) ${impact.id}: would start an impact session for ${impactFiles(impact)}`);
+    const records = new Map(plan.map(({ task }) => [task.branch, readChecksRecord(paths, task.branch)]));
+    const full = settings.fullCheckCommand === null ? undefined : nextFullCheck({ order: plan.map(({ task }) => task.id), tasks, records, tips });
+    if (full !== undefined) console.log(`(dry run) ${full}: would run the full check of ${tasks[full].branch}`);
     return false;
   }
   // FLW-R15: before the refreshes, which put the checkout back on the branch it had.
   retireMergedTasks(paths, toRetire);
   refreshDoneBranches(paths, settings, plan, tips);
+  // CHK-R6: one branch's full check, when none has a full pass for its tip, before any task starts.
+  fullCheckOne(paths, settings, tips, merged);
   // FLW-R5, FLW-D18: after the other refreshes, one upkeep session, the gate's go first; FLW-R11, FLW-D21: else one
   // impact session.
   if (!existsSync(join(paths.folder, ".nbs-stop-requested"))) {
@@ -1067,9 +1118,9 @@ const deliverImpact = (paths, task, settings) => {
   if (problem !== null) return { problem };
   const head = mustGit(checkout, "rev-parse", "HEAD");
   if (head === task.tip) return {};
-  // REV-R3: the commit checked is the one pushed.
-  const failure = runCheck(paths, task, settings, checkout);
-  if (failure !== null) return { problem: `after the session, ${failure}` };
+  // REV-R3, CHK-R7: the commit checked, with the full command, is the one pushed.
+  const failure = runFullCheck(paths, task, settings, checkout, head);
+  if (failure !== null) return { problem: `after the session, ${failure.reason}` };
   const refused = pushTip(checkout, head, task.branch);
   return refused === null ? { tip: head } : { problem: refused };
 };
@@ -1122,7 +1173,7 @@ const settleImpact = (paths, settings, task, { stopRequested, dryRun }) => {
   // over the host's limit leaves the review report.
   const { reason, question, ...judgedRest } = impactResult(judged, merged, delivered);
   const result = { ...judgedRest, reason: cutText(reason), question: cutText(question) };
-  const pushed = delivered.tip ? recordPush(paths, task, settings, checkout, delivered.tip) : {};
+  const pushed = delivered.tip ? recordPush(paths, task, settings, checkout, delivered.tip, "full") : {};
   if (delivered.tip) moveLocalBranch(checkout, task.branch, delivered.tip);
   putBack(checkout, impact.returnTo);
   const ended = impactEnded({ ...task, ...pushed }, { now, result: result.result, summary: result.reason ?? "", question: result.question, pushed: delivered.tip });
@@ -1233,10 +1284,10 @@ const deliverUpkeep = (paths, task, settings) => {
   const dirty = git(checkout, "status", "--porcelain").out !== "";
   const problem = resultProblem({ mergeInProgress: mergeInProgress(checkout), dirty, hasTip: contains(checkout, tip, "HEAD"), hasBaseTip: contains(checkout, baseTip, "HEAD") });
   if (problem !== null) return { problem };
-  // REV-R3: the commit checked is the one pushed.
+  // REV-R3, CHK-R7: the commit checked, with the full command, is the one pushed.
   const head = mustGit(checkout, "rev-parse", "HEAD");
-  const failure = runCheck(paths, task, settings, checkout);
-  if (failure !== null) return { problem: `after the session, ${failure}` };
+  const failure = runFullCheck(paths, task, settings, checkout, head);
+  if (failure !== null) return { problem: `after the session, ${failure.reason}` };
   const refused = pushTip(checkout, head, task.branch);
   return refused === null ? { tip: head } : { problem: refused };
 };
@@ -1276,7 +1327,7 @@ const settleUpkeep = (paths, settings, task, { stopRequested, dryRun }) => {
   const result = merged ? { result: "merged", reason: "its branch was merged meanwhile: nothing pushed" } : delivered.problem ? { result: "failed", reason: delivered.problem } : judged;
   // REV-R2, R3: the records of the new tip, written before anything else can fail; the base main once the stack base
   // was merged.
-  const pushed = delivered.tip ? { ...recordPush(paths, { ...task, base: upkeep.base }, settings, checkout, delivered.tip), base: upkeep.base } : {};
+  const pushed = delivered.tip ? { ...recordPush(paths, { ...task, base: upkeep.base }, settings, checkout, delivered.tip, "full"), base: upkeep.base } : {};
   // Moved before the checkout goes back, so a checkout that was on the branch goes back to its new tip.
   if (delivered.tip) moveLocalBranch(checkout, task.branch, delivered.tip);
   putBack(checkout, upkeep.returnTo);
