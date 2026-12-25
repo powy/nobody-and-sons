@@ -372,6 +372,9 @@ step("PRV-R2, R6: nbs review prepare starts the hourly pass and waits for it, th
   assert.equal(refused.status, 0, `PRV-Q5: the report written from the last copy\n${refused.stdout}\n${refused.stderr}`);
   assert.equal(invocation(), after, "no pass started");
   assert.match(summaryOf(refused), /; copy \d+ minutes old, not refreshed \(sudo -n systemctl start nbs-hourly\.service ended with 1: .*\); /, refused.stdout);
+  // PRV-D5: the report's own first line says it too.
+  const stale = summaryOf(refused).slice(`${project.name}: `.length).split(";")[0];
+  assert.match(readFileSync(stale, "utf8"), /^Copy not refreshed: sudo -n systemctl start nbs-hourly\.service ended with 1: .*, \d+ minutes old\.\n\n# Review: /);
 });
 
 step("LAY-R6: after the move, prune's report (written by every run, a dry run too: PRN-R7) lands in nbs-instance/state/prune/, never the old place", () => {
