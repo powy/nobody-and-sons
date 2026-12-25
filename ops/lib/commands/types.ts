@@ -1,0 +1,61 @@
+// What each module of ops/lib/commands/ declares for one nbs command: its usage lines, the shape of its command line
+// (its spec), the options it owns, and its checks of a parsed command line. nbs-plan.mjs composes them.
+
+/** What a command line holds that a command may refuse. */
+export type CheckContext = {
+  command: string;
+  action: string | undefined;
+  /** the command and its action, as the refusals name them: "review push" */
+  named: string;
+  values: Record<string, string | boolean | undefined>;
+  target: string | undefined;
+  branch: string | undefined;
+  taskId: string | undefined;
+  /** the arguments left after the ones the command takes */
+  extra: string[];
+  syncing: boolean;
+};
+
+/** The words of a refusal, or null when the command line passes. */
+export type Check = (context: CheckContext) => string | null;
+
+/** What a command takes: its action words, its arguments, and the options only it knows. */
+export type CommandSpec = {
+  actions?: string[];
+  target?: string;
+  branch?: string;
+  taskId?: string;
+  branches?: boolean;
+  sync?: boolean;
+  file?: boolean;
+  port?: boolean;
+  noDryRun?: boolean;
+  schedule?: string;
+  onlyNew?: string;
+  noCopy?: string;
+  anyTarget?: string;
+};
+
+export type OptionDefinition = { type: "string" | "boolean"; short?: string };
+
+/**
+ * The stages of the checks, in the order they run; the order is the one of the refusals before the move.
+ * options: an option given to a command that is not its owner; arguments: what follows the project;
+ * afterArguments and last: the options that depend on the arguments being right.
+ */
+export type CommandChecks = {
+  options?: Check[];
+  arguments?: Check[];
+  afterArguments?: Check[];
+  last?: Check[];
+};
+
+export type CommandModule = {
+  name: string;
+  /** its lines of the usage text, in the order they are printed */
+  usage: string[];
+  spec: CommandSpec;
+  /** the options only this command owns, as util.parseArgs takes them */
+  options?: Record<string, OptionDefinition>;
+  checks?: CommandChecks;
+};
