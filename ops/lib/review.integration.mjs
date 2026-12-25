@@ -286,7 +286,7 @@ test("PRM-R6: push: one fresh bundle; the backup gets every branch; a draft PR o
   assert.deepEqual(api.map((call) => call.args[1]), [`repos/me/${p.project}-nbs-backup/git/ref/heads/feat/cart`]);
   assert.match(lastReport(m.reportsDir), /feat\/cart.*draft PR.*https:\/\/example\.invalid\/pr\/1/);
   assert.ok(reports(m.reportsDir).at(-1).endsWith("2026-12-08T110000Z-push.md"));
-  // HRLY-D12: no disks record on this host, which a prepare's report would say.
+  // HRLY-D12: a push adds no disk warning of its own (this host has no disks record, which would be one).
   assert.doesNotMatch(lastReport(m.reportsDir), /^Warning: /m);
 });
 

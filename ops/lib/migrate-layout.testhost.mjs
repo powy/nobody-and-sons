@@ -362,7 +362,8 @@ step("PRV-R2, R6: nbs review prepare starts the hourly pass and waits for it, th
   // PRV-S4 (REV-D7): the report in nbs-instance/state/reviews/<project>/, headed "# Review:".
   const report = reportPathOf(started);
   assert.ok(report.startsWith(`${newState.reviews}/${project.name}/`), fresh);
-  // HRLY-D12: the test host's own disks may be low: their warnings, if any, come before the heading.
+  // HRLY-D12: the test host's own disks may be low: their warnings, if any, come before the heading. One about the
+  // record itself ("disk use …": missing, unreadable, old) still fails, here and below: the pass has just written it.
   assert.match(readFileSync(report, "utf8"), /^(Warning: (?!disk use ).*\n\n)*# Review: /);
   // A sudo that refuses systemctl: the pass fails to start; the report still comes, from the last copy.
   const stubs = mkdtempSync(join(tmpdir(), "nbs-prv-sudo-"));
