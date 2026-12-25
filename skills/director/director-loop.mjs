@@ -22,7 +22,7 @@ import { buildCacheFlag, cleanupCommands, cleanupDue, cleanupLine, diskHold, DOC
 import { claudeFlags, parseSettings } from "./lib/settings.mjs";
 import { checksHold, fullCheckAdvice, fullCheckVerdict, lastCheckText, logTail, unsetVerdict } from "./lib/full-check.mjs";
 import { retryReviewText, reviewMissingVerdict } from "./lib/review-ran.mjs";
-import { foldAdvice, wipCommits, wipSubject } from "./lib/work-in-progress.mjs";
+import { foldAdvice, wipCommits, wipMessage } from "./lib/work-in-progress.mjs";
 import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/tasks.mjs";
 import { nextTurn, stackLine } from "./lib/turns.mjs";
 import { parseNameStatus, specStatus, specWaits } from "./lib/stack.mjs";
@@ -320,11 +320,12 @@ const commitLeftovers = (checkout, task, result) => {
     console.log(`${task.id}: its session left a merge with unresolved conflicts: aborted`);
   }
   if (!git(checkout, "status", "--porcelain").out) return null;
-  // DSK-Q4: --no-verify, the director's rescue commit: a project's commit hooks don't refuse it (the checks run before the push).
+  // DSK-Q4: --no-verify, the director's rescue commit: a project's pre-commit and commit-msg hooks don't refuse it (the checks run before the push).
+  // git still runs prepare-commit-msg: a refusal there is returned like any other error (DSK-R3).
   const steps = [
     ...(git(checkout, "branch", "--show-current").out !== task.branch ? [["switch", "-q", task.branch]] : []),
     ["add", "-A"],
-    ["commit", "-q", "--no-verify", "-m", wipSubject(task.id, result)],
+    ["commit", "-q", "--no-verify", "-m", wipMessage(task.id, result)],
   ];
   for (const gitArgs of steps) {
     const run = git(checkout, ...gitArgs);
