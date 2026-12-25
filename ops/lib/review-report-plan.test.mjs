@@ -217,3 +217,14 @@ test("PRV-D5: a refreshed copy leaves the report as it was, its heading first", 
   assert.equal(text.split("\n")[0], "# Review: shop, 2026-12-11T10:00:00Z");
   assert.doesNotMatch(text, /not refreshed/);
 });
+
+// HRLY-D12: the report is read later, without the lines the terminal printed.
+test("HRLY-D12: each disk warning opens the report on a line of its own, after the stale copy's; the rest is the report as it is", () => {
+  const facts = { project: "shop", now: "2026-12-11T10:00:00Z", copyAt: "2026-12-11T07:30:00Z", entries: [], progress: { blocked: [], toConfirm: [] } };
+  const plain = reportText(facts);
+  assert.equal(reportText({ ...facts, diskWarnings: ["low disk space: state", "low disk space: pool"] }), `Warning: low disk space: state\n\nWarning: low disk space: pool\n\n${plain}`);
+  assert.equal(reportText({ ...facts, notRefreshed: "--no-copy", diskWarnings: ["low disk space: state"] }), `Copy not refreshed: --no-copy, 2 hours 30 minutes old.\n\nWarning: low disk space: state\n\n${plain}`);
+  // A warning with a line break stays on its line.
+  assert.equal(reportText({ ...facts, diskWarnings: ["a\nb"] }), `Warning: a\\nb\n\n${plain}`);
+  assert.equal(reportText({ ...facts, diskWarnings: [] }), plain, "no warning, no change");
+});

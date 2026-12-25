@@ -14,7 +14,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { workspacePaths } from "./layout.mjs";
+import { factoryPaths, workspacePaths } from "./layout.mjs";
 import { releaseLock, takeLock } from "./pool-lock.mjs";
 
 const OPS = fileURLToPath(new URL("..", import.meta.url));
@@ -26,6 +26,16 @@ let root;
 let home;
 let bin;
 let calls;
+
+const GIB = 2 ** 30;
+const disk = (what, freeGiB) => ({ what, path: `/srv/${what}`, totalBytes: 1000 * GIB, usedBytes: (1000 - freeGiB) * GIB, freeBytes: freeGiB * GIB });
+// The hourly service's disks record (PRN-R8), just written: with none, every report opens with a warning (HRLY-D12).
+const recordDisks = (hostRoot, disks) => {
+  const { index } = factoryPaths({ layout: "split", root: hostRoot });
+  mkdirSync(join(hostRoot, "nbs-instance"), { recursive: true });
+  mkdirSync(index, { recursive: true });
+  writeFileSync(join(index, "disks.json"), JSON.stringify({ at: new Date().toISOString(), disks }));
+};
 
 before(() => {
   scratch = mkdtempSync(join(tmpdir(), "nbs-prepare-review-"));
@@ -42,7 +52,7 @@ before(() => {
   // A host still on the old layout (no "layout": "split"), its root elsewhere in the scratch.
   const old = { paths: { root: join(scratch, "old-root") }, libvirt: { pool: "nbs-prepare-none" }, projects: { prvscratch: { github: "me/prvscratch" } } };
   writeFileSync(join(engine, "config", "hosts", "oldlayout.json"), `${JSON.stringify(old, null, 2)}\n`);
-  mkdirSync(join(root, "nbs-instance"), { recursive: true });
+  recordDisks(root, [disk("state", 500)]);
   mkdirSync(home);
   mkdirSync(bin);
   // The stubs: each call recorded as one line; is-enabled says the timer runs, every other call succeeds; ssh fails.
@@ -84,10 +94,11 @@ test("PRV-R2, PRV-Q3, PRV-Q5: a start refused: the report written from the last 
   const result = nbs("review", "prepare", "prvscratch");
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.doesNotMatch(recorded(), /\bstart\b/, "no pass started");
-  // PRV-R4: never a push, never a VM reached; nothing made in the root beside the instance folder (no exchange/, no mailbox).
+  // PRV-R4: never a push, never a VM reached; nothing made in the root beside the instance folder and the disks record's (no project's exchange folder, no mailbox).
   assert.doesNotMatch(recorded(), /^git .*\bpush\b/m);
   assert.doesNotMatch(recorded(), /^ssh /m);
-  assert.deepEqual(readdirSync(root).sort(), ["nbs-instance"]);
+  assert.deepEqual(readdirSync(root).sort(), ["exchange", "nbs-instance"]);
+  assert.deepEqual(readdirSync(join(root, "exchange")), ["state"]);
   assert.equal(reports().length, 1);
   const summary = result.stdout.split("\n").find((line) => line.startsWith("prvscratch: ") && line.includes(".md"));
   assert.ok(summary, result.stdout);
@@ -114,6 +125,7 @@ const reportOf = (result, project) => {
 test("PRV-D5: the report written from a copy that was not refreshed says so on its first line, with the summary line's reason: --no-copy, and each project's own refusal", () => {
   const noCopy = nbs("review", "prepare", "prvscratch", "--no-copy");
   assert.equal(noCopy.status, 0, noCopy.stdout + noCopy.stderr);
+  assert.doesNotMatch(noCopy.stderr, /^Warning: /m, "the healthy disks record is the one read");
   assert.match(reportOf(noCopy, "prvscratch"), /^Copy not refreshed: --no-copy, age unknown\.\n\n# Review: prvscratch, /);
   twoHost();
   const refused = nbsOn("two", "review", "prepare");
@@ -125,18 +137,48 @@ test("PRV-D5: the report written from a copy that was not refreshed says so on i
   }
 });
 
+// A checks record no report covered: what makes the timer's run write one (PRM-D19).
+const newChecksRecord = (hostRoot) => {
+  const checks = join(workspacePaths({ layout: "split", root: hostRoot }, "prvscratch").state, "checks", "feat");
+  mkdirSync(checks, { recursive: true });
+  writeFileSync(join(checks, "cart.json"), JSON.stringify({ sha: "a".repeat(40), result: "pass", kind: "checks", level: "full", at: "2026-12-11T09:00:00Z", log: "x" }));
+};
+
 test("PRV-D4, PRV-D5: the timer's --new run, right after a pass, writes its report with no line about the copy", () => {
   const timerRoot = join(scratch, "timer-root");
   const timer = { layout: "split", paths: { root: timerRoot }, libvirt: { pool: "nbs-prepare-none" }, projects: { prvscratch: { github: "me/prvscratch" } } };
   writeFileSync(join(engine, "config", "hosts", "timer.json"), `${JSON.stringify(timer, null, 2)}\n`);
-  mkdirSync(join(timerRoot, "nbs-instance"), { recursive: true });
-  // A checks record no report covered: what makes the timer's run write one (PRM-D19).
-  const checks = join(workspacePaths({ layout: "split", root: timerRoot }, "prvscratch").state, "checks", "feat");
-  mkdirSync(checks, { recursive: true });
-  writeFileSync(join(checks, "cart.json"), JSON.stringify({ sha: "a".repeat(40), result: "pass", kind: "checks", level: "full", at: "2026-12-11T09:00:00Z", log: "x" }));
+  recordDisks(timerRoot, [disk("state", 500)]);
+  newChecksRecord(timerRoot);
   const result = nbsOn("timer", "review", "prepare", "--new");
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(reportOf(result, "prvscratch"), /^# Review: prvscratch, /);
+});
+
+test("HRLY-D12: each project's report opens with the disk warnings that concern it, after the line of a copy not refreshed; the exit status stays 0", () => {
+  twoHost();
+  recordDisks(twoRoot(), [disk("state", 4), disk("logs of prvscratch", 6), disk("logs of prvother", 500)]);
+  const result = nbsOn("two", "review", "prepare", "--no-copy");
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const opening = (project) => reportOf(result, project).split("# Review: ")[0].split("\n\n").filter(Boolean);
+  const [stale, state, logs, ...rest] = opening("prvscratch");
+  assert.equal(stale, "Copy not refreshed: --no-copy, age unknown.");
+  assert.match(state, /^Warning: low disk space: state \(\/srv\/state\) has 4\.0 GiB free .*$/);
+  assert.match(logs, /^Warning: low disk space: logs of prvscratch \(.*\) has 6\.0 GiB free .*$/);
+  assert.deepEqual(rest, []);
+  assert.deepEqual(opening("prvother"), [stale, state], "never another project's logs");
+});
+
+test("HRLY-D12: the timer's --new run prints no disk warning, and the report it writes has them", () => {
+  const lowRoot = join(scratch, "low-root");
+  const low = { layout: "split", paths: { root: lowRoot }, libvirt: { pool: "nbs-prepare-none" }, projects: { prvscratch: { github: "me/prvscratch" } } };
+  writeFileSync(join(engine, "config", "hosts", "low.json"), `${JSON.stringify(low, null, 2)}\n`);
+  recordDisks(lowRoot, [disk("state", 4)]);
+  newChecksRecord(lowRoot);
+  const result = nbsOn("low", "review", "prepare", "--new");
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.doesNotMatch(result.stdout + result.stderr, /low disk space/);
+  assert.match(reportOf(result, "prvscratch"), /^Warning: low disk space: state .*\n\n# Review: prvscratch, /);
 });
 
 test("PRV-D4: the timer's --new run never starts the pass and prints no summary of the copy", () => {
