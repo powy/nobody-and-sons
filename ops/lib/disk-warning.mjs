@@ -78,8 +78,9 @@ const readSafely = (read, config) => {
  */
 export const projectDiskWarnings = (config, project, { read, now }) => {
   const record = readSafely(read, config);
-  const own = record?.disks ? { ...record, disks: record.disks.filter((disk) => !isOtherProjectsLogs(disk.what, project)) } : record;
-  return diskWarnings(own, now);
+  if (!record?.disks) return diskWarnings(record, now);
+  const disks = record.disks.filter((disk) => !isOtherProjectsLogs(disk.what, project));
+  return diskWarnings({ ...record, disks }, now);
 };
 
 /**
