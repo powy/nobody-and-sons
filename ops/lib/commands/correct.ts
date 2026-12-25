@@ -5,7 +5,7 @@ import type { CommandModule } from "./types.ts";
 export const correct: CommandModule = {
   name: "correct",
   usage: ["  correct <project> <task id> [--file <path>]  a review remark, or a blocked task's answer, for the director (the text from --file, standard input, or $VISUAL/$EDITOR)"],
-  spec: { target: "a project name", taskId: "a task id", file: true },
+  spec: { target: "a project name", taskId: "a task id" },
   options: { file: { type: "string" } },
   checks: {
     options: [({ values, command }) => (values.file !== undefined && command !== "correct" ? "--file is only for nbs correct" : null)],

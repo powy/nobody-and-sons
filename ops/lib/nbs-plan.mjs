@@ -7,7 +7,7 @@ import { parsePort } from "./commands/ui.ts";
 
 export const USAGE = [
   "Usage: node ops/nbs.mjs <command> [--host <name>] [--dry-run]",
-  ...COMMAND_MODULES.flatMap((module) => module.usage),
+  ...COMMAND_MODULES.flatMap((commandModule) => commandModule.usage),
   "",
   "Each command runs the scripts in ops/ in order, printing each one; run it again after fixing a stop.",
   "Steps that need root run through sudo. --dry-run runs every step's own --dry-run, as you, and changes nothing.",
@@ -15,9 +15,9 @@ export const USAGE = [
 ].join("\n");
 
 // What each command takes, and the options only it owns: declared in its module (ops/lib/commands/).
-const COMMANDS = Object.fromEntries(COMMAND_MODULES.map((module) => [module.name, module.spec]));
-const OPTIONS = Object.assign({}, ...COMMAND_MODULES.map((module) => module.options));
-const checksOf = (stage) => COMMAND_MODULES.flatMap((module) => module.checks?.[stage] ?? []);
+const COMMANDS = Object.fromEntries(COMMAND_MODULES.map((commandModule) => [commandModule.name, commandModule.spec]));
+const OPTIONS = Object.assign({}, ...COMMAND_MODULES.map((commandModule) => commandModule.options));
+const checksOf = (stage) => COMMAND_MODULES.flatMap((commandModule) => commandModule.checks?.[stage] ?? []);
 // The first refusal of a stage's checks, or null.
 const firstRefusal = (stage, context) => checksOf(stage).reduce((refusal, check) => refusal ?? check(context), null);
 

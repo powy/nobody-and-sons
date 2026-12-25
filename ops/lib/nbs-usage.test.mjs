@@ -71,6 +71,23 @@ const REFUSALS = [
   [["start", "shop", "--new"], "--new is only for nbs review prepare"],
   [["start", "shop", "--no-copy"], "--no-copy is only for nbs review prepare"],
   [["review", "bogus"], "nbs review expects prepare or push"],
+  [["project"], "nbs project expects init or update or remove"],
+  [["director"], "nbs director expects start or stop"],
+  [["stop"], "nbs stop expects a project name"],
+  [["pr"], "nbs pr expects a project name"],
+  [["correct"], "nbs correct expects a project name"],
+  // A command line with two faults: the refusal that comes first.
+  [["start", "--sync"], "--sync is only for nbs pr"],
+  [["start", "shop", "--sync", "--file", "f"], "--sync is only for nbs pr"],
+  [["start", "shop", "--file", "f", "--new"], "--file is only for nbs correct"],
+  [["start", "shop", "--new", "--no-copy"], "--new is only for nbs review prepare"],
+  [["correct", "shop", "Bad_Id", "extra"], 'not a task id (lowercase letters and digits, single dashes, at most 63): "Bad_Id"'],
+  [["start", "a", "b", "--port", "1"], "unexpected argument: b"],
+  [["start", "a", "b", "--at", "x"], "unexpected argument: b"],
+  [["ui", "--dry-run", "--at", "x"], "nbs ui has no --dry-run: it changes nothing by itself"],
+  [["ui", "--port", "0", "--at", "x"], AT_ONLY],
+  [["director", "start", "shop", "--at", "bad;rm"], AT_ONLY],
+  [["director", "stop", "shop", "--at", "bad;rm", "--cancel"], "--at and --cancel can't go together"],
 ];
 
 test("CMD-R1: the usage text is the same, byte for byte", () => {

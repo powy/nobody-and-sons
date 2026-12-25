@@ -12,7 +12,7 @@ export const parsePort = (text: string | boolean | undefined): number | undefine
 export const ui: CommandModule = {
   name: "ui",
   usage: ["  ui [--port <n>]                          the interface on http://127.8.7.38:<n> (default 8738): every project's state"],
-  spec: { port: true, noDryRun: true },
+  spec: { port: true },
   options: { port: { type: "string" } },
   checks: {
     afterArguments: [

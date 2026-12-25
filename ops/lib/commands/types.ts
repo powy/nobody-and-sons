@@ -27,9 +27,7 @@ export type CommandSpec = {
   taskId?: string;
   branches?: boolean;
   sync?: boolean;
-  file?: boolean;
   port?: boolean;
-  noDryRun?: boolean;
   schedule?: string;
   onlyNew?: string;
   noCopy?: string;
@@ -39,7 +37,8 @@ export type CommandSpec = {
 export type OptionDefinition = { type: "string" | "boolean"; short?: string };
 
 /**
- * The stages of the checks, in the order they run; the order is the one of the refusals before the move.
+ * The stages of the checks, in the order they run; within a stage, in the order of COMMAND_MODULES. Every check runs
+ * for every command line, so each one tests `command` itself.
  * options: an option given to a command that is not its owner; arguments: what follows the project;
  * afterArguments and last: the options that depend on the arguments being right.
  */
