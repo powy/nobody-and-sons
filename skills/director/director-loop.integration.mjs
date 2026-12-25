@@ -157,6 +157,9 @@ const git = (cwd, ...args) => {
 const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("DIRECTOR_")));
 const gitEnv = { ...cleanEnv, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t.invalid" };
 
+/** The whole message of the commit that keeps what an attempt left, written out: a project's hooks and history see it. */
+const keptWork = (id, result) => `chore: keep the unfinished work of ${id}\n\nThe work as it stood when the session ended; the next attempt goes on from here.\nResult: ${result}`;
+
 /** A home: ~/mailbox.git (main), ~/shop cloned from it, ~/director/shop under git with the roadmap and settings. */
 const makeHome = (name, { roadmap, modes = ["done"], settings = {}, quota = event(), fills = ["fill-nothing"] } = {}) => {
   const home = join(scratch, name);
@@ -305,7 +308,7 @@ test("DIR-R12, CMD-R12: a stop request: the running session is interrupted, its 
   const task = taskState(home, "a");
   assert.equal(task.state, "waiting");
   assert.equal(task.attempts.at(-1).result, "stopped");
-  assert.match(git(join(home, "shop"), "log", "-1", "--format=%s", "feat/a"), /^chore\(director\): work in progress of a, stopped$/);
+  assert.equal(git(join(home, "shop"), "log", "-1", "--format=%B", "feat/a"), keptWork("a", "stopped"));
   assert.equal(git(join(home, "shop"), "status", "--porcelain"), "");
   assert.equal(git(folder(home), "status", "--porcelain", "--", ".", ":(exclude).nbs-*"), "", "the folder committed before the answer");
 });
@@ -329,7 +332,7 @@ test("DIR-R11: past taskHours, the session is interrupted, its work committed, t
   assert.equal(task.attempts[0].result, "failed");
   assert.match(task.attempts[0].reason, /hours/);
   assert.ok(existsSync(join(home, "interrupted")), "the session got SIGINT");
-  assert.match(git(join(home, "shop"), "log", "-1", "--format=%s", "feat/a"), /^chore\(director\): work in progress of a, failed$/);
+  assert.equal(git(join(home, "shop"), "log", "-1", "--format=%B", "feat/a"), keptWork("a", "failed"));
   step(home);
   assert.equal(settle(home, "a").state, "done");
 });
@@ -338,7 +341,7 @@ test("DIR-R11: what a failed session left uncommitted is committed on its branch
   const home = makeHome("dirty", { roadmap: "- a: First\n- b: Second\n", modes: ["dirty", "done"], settings: { maxAttempts: 1 } });
   step(home);
   assert.equal(settle(home, "a").state, "blocked");
-  assert.match(git(join(home, "shop"), "log", "-1", "--format=%s", "feat/a"), /^chore\(director\): work in progress of a, failed$/);
+  assert.equal(git(join(home, "shop"), "log", "-1", "--format=%B", "feat/a"), keptWork("a", "failed"));
   step(home);
   assert.equal(settle(home, "b").state, "done");
 });
@@ -351,7 +354,7 @@ test("DSK-R3, DSK-Q3: a failing end-of-attempt commit blocks the task, the loop 
   assert.equal(task.state, "blocked");
   assert.match(task.question, /could not commit.*git add/s);
   assert.ok(existsSync(join(home, "shop", "left-a.txt")), "the work is left in place");
-  assert.doesNotMatch(git(join(home, "shop"), "log", "--format=%s", "feat/a"), /work in progress/, "nothing committed");
+  assert.doesNotMatch(git(join(home, "shop"), "log", "--format=%s", "feat/a"), /unfinished work/, "nothing committed");
   // The loop didn't crash: the next step runs, and holds the next start while the checkout is dirty.
   writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
   const next = run(home, "shop");
@@ -379,7 +382,33 @@ test("DSK-Q4: the work-in-progress commit skips a project's commit hooks", () =>
   writeFileSync(join(home, "shop", ".git", "hooks", "commit-msg"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   step(home);
   assert.equal(settle(home, "a").state, "blocked");
-  assert.match(git(join(home, "shop"), "log", "-1", "--format=%s", "feat/a"), /^chore\(director\): work in progress of a, failed$/);
+  assert.equal(git(join(home, "shop"), "log", "-1", "--format=%B", "feat/a"), keptWork("a", "failed"));
+});
+
+// --no-verify skips commit-msg and pre-commit, not prepare-commit-msg: that is the hook that still sees this commit's message.
+const requireBody = (home) =>
+  writeFileSync(join(home, "shop", ".git", "hooks", "prepare-commit-msg"), "#!/bin/sh\nif ! sed 1,2d \"$1\" | grep -q '[^[:space:]]'; then echo 'the commit needs a body' >&2; exit 1; fi\n", { mode: 0o755 });
+
+test("DSK-R3: the work-in-progress commit passes a hook that requires a body", () => {
+  const home = makeHome("hook-body", { roadmap: "- a: First\n", modes: ["dirty", "done"], settings: { maxAttempts: 2 } });
+  requireBody(home);
+  const titleOnly = spawnSync("git", ["commit", "-q", "--no-verify", "--allow-empty", "-m", "chore: a title alone"], { cwd: shop(home), encoding: "utf8", env: gitEnv });
+  assert.notEqual(titleOnly.status, 0, "the hook does run, and refuses a title alone");
+  assert.match(titleOnly.stderr, /the commit needs a body/);
+  step(home);
+  assert.equal(settle(home, "a").state, "waiting", "the attempt failed, the commit didn't");
+  assert.equal(git(shop(home), "log", "-1", "--format=%B", "feat/a"), keptWork("a", "failed"));
+  assert.equal(git(shop(home), "status", "--porcelain"), "");
+});
+
+test("DSK-R3: a hook that still refuses the work-in-progress commit blocks the task with the hook's message", () => {
+  const home = makeHome("hook-still-refuses", { roadmap: "- a: First\n", modes: ["dirty"], settings: { maxAttempts: 2 } });
+  writeFileSync(join(home, "shop", ".git", "hooks", "prepare-commit-msg"), "#!/bin/sh\necho 'a ticket number is required' >&2\nexit 1\n", { mode: 0o755 });
+  step(home);
+  const task = settle(home, "a");
+  assert.equal(task.state, "blocked");
+  assert.match(task.question, /could not commit.*git commit.*a ticket number is required/s);
+  assert.notEqual(git(shop(home), "status", "--porcelain"), "", "the work stays in place");
 });
 
 test("DSK-Q4: the next attempt's prompt asks to fold the work-in-progress commit; the first attempt's says nothing of it", () => {
@@ -390,7 +419,7 @@ test("DSK-Q4: the next attempt's prompt asks to fold the work-in-progress commit
   assert.equal(settle(home, "a").state, "done");
   const [first, second] = taskCalls(home);
   assert.doesNotMatch(first, /work-in-progress/);
-  assert.match(second, /a work-in-progress commit.*work in progress of a, failed.*fold it into proper commits/s);
+  assert.match(second, /a work-in-progress commit.*chore: keep the unfinished work of a.*fold it into proper commits/s);
 });
 
 test("DIR-Q6: a push the mailbox refuses blocks the task with the gate's answer; no new session for it", () => {
@@ -1279,7 +1308,7 @@ test("DIR-S5 (review): a session leaving main's merge with conflicts unresolved:
     if (taskState(home, "a").state === "running") spawnSync("sleep", ["0.2"]);
   }
   assert.match(said, /a: its session left a merge with unresolved conflicts: aborted/);
-  assert.doesNotMatch(git(shop(home), "log", "--format=%s", "feat/a"), /work in progress/, "nothing committed");
+  assert.doesNotMatch(git(shop(home), "log", "--format=%s", "feat/a"), /unfinished work/, "nothing committed");
   assert.doesNotMatch(readFileSync(join(shop(home), "README.md"), "utf8"), /<<<<<<<|>>>>>>>/);
   step(home);
   assert.equal(git(shop(home), "rev-parse", "feat/a"), tip);
@@ -1317,7 +1346,7 @@ test("DIR-R6: two items with apart areas run at once, each in its own worktree o
   assert.equal(taskState(home, "a").state, "waiting");
   assert.equal(taskState(home, "b").state, "waiting");
   for (const id of ["a", "b"]) {
-    assert.match(git(shop(home), "log", "-1", "--format=%s", `feat/${id}`), new RegExp(`^chore\\(director\\): work in progress of ${id}, stopped$`), "leftovers committed in its worktree");
+    assert.equal(git(shop(home), "log", "-1", "--format=%B", `feat/${id}`), keptWork(id, "stopped"), "leftovers committed in its worktree");
     assert.equal(existsSync(worktree(home, id)), false, "a clean worktree removed once its attempt ended");
   }
 });
