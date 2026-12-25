@@ -329,7 +329,7 @@ const failVm = (message, hint) => {
 
 // HRLY-D12: the disk warnings, on stderr, before the plan of a run started by hand on a declared project; never an exit status.
 const warnIfAsked = (config, commandLine) => {
-  if (warnsAboutDisks(commandLine)) warnAboutDisks(config, { read: readDisksRecord, now: new Date(), complain: (line) => console.error(line) });
+  if (warnsAboutDisks(commandLine)) warnAboutDisks(config, { read: readDisksRecord, now: new Date(), complain });
 };
 
 const startWork = async (config, project, { dryRun, hostName }) => {
@@ -393,7 +393,7 @@ const main = async () => {
     // WS-R9: a host that hasn't moved to the workspaces is told once.
     const note = oldLayoutNote(loaded.config);
     if (note) console.error(`Note: ${note}`);
-    return serveUi(loaded.config, { port: commandLine.port, say, complain: (line) => console.error(line) });
+    return serveUi(loaded.config, { port: commandLine.port, say, complain });
   }
   if (commandLine.command === "pr") {
     const found = declaredProject(loaded.config, commandLine.target);

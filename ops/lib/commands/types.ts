@@ -1,5 +1,6 @@
 // What each module of ops/lib/commands/ declares for one nbs command: its usage lines, the shape of its command line
 // (its spec), the options it owns, and its checks of a parsed command line. nbs-plan.mjs composes them.
+// And the run a module may export, which nbs.mjs starts (command-run.ts).
 
 /** What a command line holds that a command may refuse. */
 export type CheckContext = {

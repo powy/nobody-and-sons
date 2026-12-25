@@ -21,6 +21,7 @@ The factory is infrastructure code: Node scripts, systemd units, git hooks, conf
 - A new `nbs` command goes in a module of its own, `ops/lib/commands/<name>.ts` (the name in lowercase letters and dashes):
   - it exports its declaration (`CommandModule`: usage lines, shape of the command line, options, checks) and is listed in `ops/lib/commands/index.ts`, whose order is the usage text's;
   - it exports `run` (`CommandRun`), which `ops/nbs.mjs` finds by the command's name (`ops/lib/command-run.ts`) and calls with one context; nothing is added to `nbs.mjs`. Example: `ops/lib/commands/correct.ts`;
+  - a new option's value, or a new kind of argument, reaches `run` only once `parseCommandLine` (`ops/lib/nbs-plan.mjs`) returns it;
   - `run` imports its I/O modules and `nbs-plan.mjs` inside its body: the pure `nbs-plan.mjs` loads every command module for its declaration, so an import at the top would bring I/O into it, or a cycle.
 
   The commands without a `run` are still started by `main` in `ops/nbs.mjs`.

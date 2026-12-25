@@ -1,4 +1,3 @@
-import { isatty } from "node:tty";
 import { isTaskId } from "../correct-plan.mjs";
 import type { CommandModule, CommandRun } from "./types.ts";
 
@@ -20,6 +19,7 @@ export const correct: CommandModule = {
 
 export const run: CommandRun = async ({ config, commandLine, say, complain, dryRun }) => {
   // Imported here, not at the top: see CommandRun.
+  const { isatty } = await import("node:tty");
   const { declaredProject } = await import("../nbs-plan.mjs");
   const { runCorrect } = await import("../correct-io.mjs");
   const found = declaredProject(config, commandLine.target);
