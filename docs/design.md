@@ -123,6 +123,7 @@ One factory root per host, split by owner ([ADR-0023](adr/0023-one-root-split-by
 - A local copy of each project's branches, reports and logs, kept up to date and read-only from the VM's side, so reviewing never needs the VM.
 - One review interface in the factory (technology to choose): every project's state, review of finished slices with their impacts and decisions ranked, creating the PR, the to-do list. Until it exists, the review report and `to-review.md` carry the same information.
 - PR queue: creating a PR merges the current `main` into the branch first, then merges it with a merge commit once CI passes ([ADR-0017](adr/0017-merge-commits.md)), one PR after the other, under the user's account.
+- The board: every unmerged branch with its stage and its next action; the user approves a send, a correction or a merge from the interface, each act that reaches GitHub from one prepared plan shown in full. The queue is the project's own; a project without one is merged directly, behind a warning ([ADR-0028](adr/0028-acts-approved-from-the-interface.md), proposed; spec [BRD](specs/BRD-board.md)).
 
 ## Rhythm and quota
 
