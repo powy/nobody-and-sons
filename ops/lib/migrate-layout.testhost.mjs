@@ -348,6 +348,7 @@ step("LAY-R5, R9: an hourly pass copies the test VM's logs into exchange/<projec
 step("PRV-R2, R6: nbs review prepare starts the hourly pass and waits for it, then reports from that copy; a pass that can't start: the last copy, said why, exit 0", async (t) => {
   const prepare = (env) => spawnSync(process.execPath, ["ops/nbs.mjs", "review", "prepare", project.name], { cwd: checkout, encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"], timeout: 30 * 60 * 1000 });
   const summaryOf = (result) => result.stdout.split("\n").find((line) => line.startsWith(`${project.name}: `) && line.includes(".md;")) ?? "";
+  const reportPathOf = (result) => summaryOf(result).slice(`${project.name}: `.length).split(";")[0];
   await quietHourly();
   const invocation = () => systemctl("show", "-p", "InvocationID", "--value", "nbs-hourly.service");
   const before = invocation();
@@ -359,7 +360,7 @@ step("PRV-R2, R6: nbs review prepare starts the hourly pass and waits for it, th
   assert.match(fresh, /; copy \d+ minutes old; \d+ ready, \d+ not ready, \d+ waiting for your answer$/, started.stdout);
   assert.doesNotMatch(fresh, /not refreshed/);
   // PRV-S4 (REV-D7): the report in nbs-instance/state/reviews/<project>/, headed "# Review:".
-  const report = fresh.slice(`${project.name}: `.length).split(";")[0];
+  const report = reportPathOf(started);
   assert.ok(report.startsWith(`${newState.reviews}/${project.name}/`), fresh);
   assert.match(readFileSync(report, "utf8"), /^# Review: /);
   // A sudo that refuses systemctl: the pass fails to start; the report still comes, from the last copy.
@@ -373,8 +374,7 @@ step("PRV-R2, R6: nbs review prepare starts the hourly pass and waits for it, th
   assert.equal(invocation(), after, "no pass started");
   assert.match(summaryOf(refused), /; copy \d+ minutes old, not refreshed \(sudo -n systemctl start nbs-hourly\.service ended with 1: .*\); /, refused.stdout);
   // PRV-D5: the report's own first line says it too.
-  const stale = summaryOf(refused).slice(`${project.name}: `.length).split(";")[0];
-  assert.match(readFileSync(stale, "utf8"), /^Copy not refreshed: sudo -n systemctl start nbs-hourly\.service ended with 1: .*, \d+ minutes old\.\n\n# Review: /);
+  assert.match(readFileSync(reportPathOf(refused), "utf8"), /^Copy not refreshed: sudo -n systemctl start nbs-hourly\.service ended with 1: .*, \d+ minutes old\.\n\n# Review: /);
 });
 
 step("LAY-R6: after the move, prune's report (written by every run, a dry run too: PRN-R7) lands in nbs-instance/state/prune/, never the old place", () => {
