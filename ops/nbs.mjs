@@ -643,16 +643,17 @@ const prepareWork = (config, projects, { dryRun, now, reportsDir, onlyNew, noCop
       for (const project of projects) if (why[project]) say(`${project}: the copy was not refreshed (${why[project]}): the report comes from the last copy`);
     }
     const results = projects.map((project) => {
+      const notRefreshed = why[project];
       let result;
       try {
-        result = prepareReview(config, project, { dryRun, now, reportsDir, say, onlyNew });
+        result = prepareReview(config, project, { dryRun, now, reportsDir, say, onlyNew, notRefreshed });
       } catch (error) {
         // PRM-D19: a project that throws is one failure, its whole message on one line.
         result = { ok: false, error: String(error.message).replace(/\s*\n\s*/g, " ") };
       }
       // A project named on the command line stops the run; without one, each failure names its project (PRM-D19).
       if (!result.ok) console.error(named ? `Cannot continue: ${result.error}` : `${project}: ${result.error}`);
-      else if (result.report) say(summaryLine({ project, report: result.report, copyAt: result.copyAt ?? null, now, counts: result.counts, notRefreshed: onlyNew ? null : why[project] }));
+      else if (result.report) say(summaryLine({ project, report: result.report, copyAt: result.copyAt ?? null, now, counts: result.counts, notRefreshed }));
       return result;
     });
     return prepareExitCode(results);

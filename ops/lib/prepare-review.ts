@@ -42,6 +42,10 @@ export const summaryLine = ({ project, report, copyAt, now, counts, notRefreshed
   return `${project}: ${report}; ${copy}; ${counts.ready} ready, ${counts.notReady} not ready, ${counts.toSettle} waiting for your answer`;
 };
 
+/** PRV-D5: the report file's first line when its copy wasn't refreshed (a report opened later says it may be stale); null when it was. */
+export const staleCopyLine = ({ copyAt, now, notRefreshed }: { copyAt: string | null; now: string; notRefreshed: string | null }): string | null =>
+  notRefreshed ? `Copy not refreshed: ${oneLine(notRefreshed)}, ${copyAge(copyAt, now)}.` : null;
+
 /** PRV-R6, PRV-Q5: 0 when every report was written, even from an old copy; 1 when one wasn't. */
 export const prepareExitCode = (results: Array<{ ok: boolean }>): number => (results.every((result) => result.ok) ? 0 : 1);
 
