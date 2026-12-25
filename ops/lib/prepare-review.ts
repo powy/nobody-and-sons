@@ -1,6 +1,6 @@
 // Prepare review on demand (spec docs/specs/PRV-prepare-review.md, PRV-S1): whether nbs review prepare starts the
-// hourly pass first (PRV-R2, PRV-D2, PRV-D4), what its dry run says (PRV-R8), and the summary line of each project with
-// its exit status (PRV-R6, PRV-Q3, PRV-Q5, PRV-D5). Pure.
+// hourly pass first (PRV-R2, PRV-D2, PRV-D4), what its dry run says (PRV-R8), the summary line of each project with its
+// exit status (PRV-R6, PRV-Q3, PRV-Q5, PRV-D5), and the report file's first line when its copy wasn't refreshed (PRV-D5). Pure.
 import { hourlyNowCommands } from "./hourly-units.mjs";
 import { copyAge } from "./review-plan.ts";
 
