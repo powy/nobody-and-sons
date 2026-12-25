@@ -20,6 +20,7 @@ import { planProjectRemove, recheckResult, runRemoveActions } from "./lib/projec
 import { applyRemoveAction, observeRemove } from "./lib/project-remove.mjs";
 import { hasMainRef } from "./lib/add-project-plan.mjs";
 import { USAGE, baseImageDecision, declaredProject, mainDecision, factorySteps, oldNameNote, parseCommandLine, projectFor, projectSteps, rootRefusal, warnsAboutDisks } from "./lib/nbs-plan.mjs";
+import { findCommandRun } from "./lib/command-run.ts";
 import { runSteps } from "./lib/nbs-run.mjs";
 import { shellLine, stepInvocation } from "./lib/nbs-steps.mjs";
 import { observeBaseImage, observeDomain, observeHost, probeVm, runInVm, shutDownVm, startVm, vmAccess, waitForSsh } from "./lib/nbs-vm.mjs";
@@ -63,6 +64,7 @@ import { warnAboutDisks } from "./lib/disk-warning.mjs";
 
 const repoDir = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 const say = (line) => console.log(line);
+const complain = (line) => console.error(line);
 
 // CMD-R3: the factory's Node once install-host has put it in place, read when each step is prepared.
 const factoryNode = () => (existsSync(NODE_BIN) ? NODE_BIN : null);
@@ -386,6 +388,9 @@ const main = async () => {
     return 1;
   }
   const { dryRun, host } = commandLine;
+  // A command whose module (ops/lib/commands/) exports its run; the others are started below.
+  const run = await findCommandRun(commandLine.command);
+  if (run) return run({ config: loaded.config, commandLine, say, complain, hostName, dryRun });
   if (commandLine.command === "ui") {
     // WS-R9: a host that hasn't moved to the workspaces is told once.
     const note = oldLayoutNote(loaded.config);
@@ -449,6 +454,11 @@ const main = async () => {
       return 1;
     }
     return removeWork(loaded.config, found.project.name, { dryRun, hostName });
+  }
+  // What is left runs steps, factory's for want of a project: never for a new command whose module forgot its run.
+  if (!["factory", "project"].includes(commandLine.command)) {
+    complain(`Cannot continue: nbs ${commandLine.command} has nothing to run: its module in ops/lib/commands/ exports no run`);
+    return 1;
   }
   // Each step is prepared when its turn comes: install-host may just have installed libvirt and the factory's Node.
   const prepare = (step) => () => {

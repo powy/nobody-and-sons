@@ -58,3 +58,24 @@ export type CommandModule = {
   options?: Record<string, OptionDefinition>;
   checks?: CommandChecks;
 };
+
+/** What a command's run receives from nbs.mjs, once the command line and the config are read. */
+export type CommandContext = {
+  /** the parsed config of the host; a command that reads more of it types what it reads */
+  config: { hostName: string; projects: Array<{ name: string }>; [key: string]: unknown };
+  /** the parsed command line, with the command's own fields as parseCommandLine names them */
+  commandLine: { command: string; action?: string; target?: string; [field: string]: unknown };
+  /** one line for the user, on standard output */
+  say: (line: string) => void;
+  /** one line for the user, on standard error */
+  complain: (line: string) => void;
+  hostName: string;
+  dryRun: boolean;
+};
+
+/**
+ * A module of ops/lib/commands/ that exports `run` of this type is started by nbs.mjs without a line there. It returns
+ * the exit status. The pure nbs-plan.mjs loads every module for its declaration, so a run imports its I/O (and
+ * nbs-plan.mjs itself, which would be a cycle) inside its body, never at the top of the module.
+ */
+export type CommandRun = (context: CommandContext) => number | Promise<number>;
