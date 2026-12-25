@@ -2,14 +2,14 @@
 
 - **Status:** proposed
 - **Date:** 2026-12-25
-- **Related:** [ADR-0011](0011-user-commands-and-review-interface.md) (settles its "later" for remote access), [ADR-0002](0002-node-built-in-modules-only.md) (built-in modules only), spec [UI](../specs/UI-review-interface.md) (UI-R2, R6, R11, R12, UI-D7), spec [RMT](../specs/RMT-remote-interface.md) (RMT-D1 to D6)
+- **Related:** [ADR-0011](0011-user-commands-and-review-interface.md) (settles its "later" for remote access), [ADR-0024](0024-interface-may-use-npm-packages.md) (proposed; packages in the interface: none is needed here), spec [UI](../specs/UI-review-interface.md) (UI-R2, R6, R11, R12, UI-D7), spec [RMT](../specs/RMT-remote-interface.md) (RMT-D1 to D6)
 
 ## Context
 The interface answers only a browser on the host: it listens on a loopback address of its own, checks the `Host` header, and asks for a launch secret printed in the terminal. The user wants to read the factory's state and act on it from a phone, away from the host.
 
 ADR-0011 set the frame in advance and left the rest open: "Later, from the laptop, phone or away from home, through Tailscale only and behind a login; never reachable from the VMs or the open Internet. Not settled". This record settles two things of that "later": how Tailscale reaches the interface, and what the login is. The rest of ADR-0011's "later" (the review tool, a framework, talking with the director) stays open.
 
-The forces: the interface's buttons start and stop VMs and are meant to send and merge work next, so a mistake in who may reach it is costly; the factory's scripts use no package, so no session or login library; one user, a few devices; nothing in a VM can join a tailnet, so the Tailscale part can't be tested in the factory's own tests.
+The forces: the interface's buttons start and stop VMs and are meant to send and merge work next, so a mistake in who may reach it is costly; the interface uses no package today, and a login library would be one more thing to trust on this path; one user, a few devices; nothing in a VM can join a tailnet, so the Tailscale part can't be tested in the factory's own tests.
 
 ## Decision
 Tailscale Serve brings HTTPS from the tailnet to the interface's loopback address. The interface keeps listening there and nowhere else; Funnel is refused by the command that sets Serve up.
@@ -30,6 +30,7 @@ The local address keeps its own rules, and no secret of one address is accepted 
 - The user can open the interface from their phone, and cut a device off from the host in one command.
 - Reaching the interface remotely depends on Tailscale: its daemon on the host, its service for certificates and names. The local address works without it.
 - The interface trusts Serve to set the identity header on what comes from the tailnet, and to remove one sent by a client. It can't tell Serve from another local process, which is why the device's cookie is always required.
+- Serve can't tell the interface from another local process either: whoever holds the port receives the phone's cookie. The port is kept held while the service is down (RMT-Q15).
 - Each tailnet is one site for a browser (`ts.net` is on the Public Suffix List): the cookie's `SameSite` doesn't separate the interface from the user's other machines, so the checks on a remote POST are exact and none is optional (RMT-D5).
 - The machine's tailnet name becomes public in certificate transparency logs once HTTPS is on (RMT-Q6).
 - One thing can't be tested by the factory: how Serve reaches the interface on a real host. It is a named check in the runbook, and the spec says what changes if it differs (RMT-Q1).
