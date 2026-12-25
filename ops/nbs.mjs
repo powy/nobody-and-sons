@@ -7,7 +7,6 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { isatty } from "node:tty";
 import { lockHeldBy, releaseLock, takeLock } from "./lib/pool-lock.mjs";
 import { homedir, hostname } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -50,7 +49,6 @@ import { runPr } from "./lib/pr-io.mjs";
 import { printable } from "./lib/pr-plan.mjs";
 import { runBatch } from "./lib/pr-batch-io.mjs";
 import { prepareReview, pushReview } from "./lib/review-io.mjs";
-import { runCorrect } from "./lib/correct-io.mjs";
 import { PREPARE_BUSY, PREPARE_LOCK, afterPass, oldReportsRefusal, copyPlan, dryRunCopyLine, prepareExitCode, preparingMessage, summaryLine } from "./lib/prepare-review.ts";
 import { reviewProjects } from "./lib/review-report-plan.mjs";
 import { approved, terminalRefusal } from "./lib/pr-batch-plan.mjs";
@@ -428,23 +426,6 @@ const main = async () => {
     warnIfAsked(loaded.config, commandLine);
     const work = { start: startWork, stop: stopWork, director: directorWork }[commandLine.command];
     return work(loaded.config, found.project, { action: commandLine.action, stopAt: commandLine.stopAt, cancel: commandLine.cancel, dryRun, hostName, host });
-  }
-  // FLW-R7: a remark (or a blocked task's answer) into the director's folder in the VM.
-  if (commandLine.command === "correct") {
-    const found = declaredProject(loaded.config, commandLine.target);
-    if (!found.ok) {
-      console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
-      return 1;
-    }
-    return runCorrect(loaded.config, found.project, commandLine.taskId, commandLine.file, {
-      dryRun,
-      clock: () => new Date(),
-      // Review FLW-F1: isatty, never process.stdin (that stream makes a pipe non-blocking: EAGAIN on a slow writer).
-      stdinIsTerminal: isatty(0),
-      environment: process.env,
-      say,
-      complain: (line) => console.error(line),
-    });
   }
   // PRN-R11: a declared project only (CMD-R6's address form would plan a new one).
   if (commandLine.command === "project" && commandLine.action === "remove") {

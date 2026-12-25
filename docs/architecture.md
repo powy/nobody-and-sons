@@ -18,6 +18,12 @@ The factory is infrastructure code: Node scripts, systemd units, git hooks, conf
 - Config and state files are parsed once at the script's entry into checked values (`docs/conventions.md` rule 1).
 - Secrets never live in the repo: scripts read them from paths outside it, given in `config/hosts/<host>.json`.
 - Every host path of the layout (workspaces, mailbox, logs, the instance folder and pool, the factory's state) is built in one module, `ops/lib/layout.mjs`, from the config; no other file builds one by hand. A unit test (`ops/lib/layout.test.mjs`) fails on the layout's names in any other script of `ops/` ([WS-R2](specs/WS-workspaces.md)); test files are not scanned. The gate (`ops/gate/`) is the one exception and is not scanned: installed as a single file, it receives its mailbox's path in its arguments, and still builds the old layout's path from an old-form argument until WS-S6.
+- A new `nbs` command goes in a module of its own, `ops/lib/commands/<name>.ts` (the name in lowercase letters and dashes):
+  - it exports its declaration (`CommandModule`: usage lines, shape of the command line, options, checks) and is listed in `ops/lib/commands/index.ts`, whose order is the usage text's;
+  - it exports `run` (`CommandRun`), which `ops/nbs.mjs` finds by the command's name (`ops/lib/command-run.ts`) and calls with one context; nothing is added to `nbs.mjs`. Example: `ops/lib/commands/correct.ts`;
+  - `run` imports its I/O modules and `nbs-plan.mjs` inside its body: the pure `nbs-plan.mjs` loads every command module for its declaration, so an import at the top would bring I/O into it, or a cycle.
+
+  The commands without a `run` are still started by `main` in `ops/nbs.mjs`.
 - `kit/` is copied as is by the factory. Nothing outside `kit/` imports from it; changes to it are product changes to the kit.
 
 ## TypeScript and JavaScript ([ADR-0018](adr/0018-typescript-dev-only-typecheck.md), `docs/specs/TS-typescript.md`)
