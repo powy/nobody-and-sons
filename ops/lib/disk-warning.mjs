@@ -1,5 +1,7 @@
 // HRLY-D12: the visible disk-space warning, from the hourly service's disks record (PRN-R8): pure functions, shared by
-// the interface's home page and the nbs runs started by hand. The record is read elsewhere (ui-server's readDisksRecord).
+// the interface's home page, the nbs runs started by hand and the review report. The record is read elsewhere
+// (ui-server's readDisksRecord).
+import { isOtherProjectsLogs } from "./disks-plan.ts";
 
 const BYTES_IN_GIB = 2 ** 30;
 export const HOUR_MS = 60 * 60 * 1000;
@@ -64,6 +66,20 @@ const readSafely = (read, config) => {
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
   }
+};
+
+/**
+ * HRLY-D12: the warnings a project's review report opens with: those of the record itself, of the disks every project
+ * shares and of its own logs, never of another project's logs.
+ * @param {object} config
+ * @param {string} project
+ * @param {{read: (config: object) => object|null, now: Date}} io
+ * @returns {string[]}
+ */
+export const projectDiskWarnings = (config, project, { read, now }) => {
+  const record = readSafely(read, config);
+  const own = record?.disks ? { ...record, disks: record.disks.filter((disk) => !isOtherProjectsLogs(disk.what, project)) } : record;
+  return diskWarnings(own, now);
 };
 
 /**

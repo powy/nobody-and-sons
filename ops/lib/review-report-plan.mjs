@@ -237,12 +237,14 @@ const waitingLine = (entry, index) => {
   return `- ${index + 1}. ${untrusted(entry.branch)}: review ${untrusted(entry.document)}${problem} (${time}); base ${untrusted(entry.base ?? "unknown")}; checks: ${checks}`;
 };
 
-export const reportText = ({ project, now, copyAt, entries, progress, pushes = null, usage = null, notes = [], fresh = [], waiting = [], settle = [], corrections = [], notFollowing = [], notRefreshed = null }) => {
+export const reportText = ({ project, now, copyAt, entries, progress, pushes = null, usage = null, notes = [], fresh = [], waiting = [], settle = [], corrections = [], notFollowing = [], notRefreshed = null, diskWarnings = [] }) => {
   const stale = staleCopyLine({ copyAt, now, notRefreshed });
   const ready = entries.filter((entry) => entry.state === "ready");
   const others = entries.filter((entry) => entry.state !== "ready");
   return [
     ...(stale ? [stale, ""] : []),
+    // HRLY-D12: in the terminal's words, before the heading: seen without scrolling.
+    ...diskWarnings.flatMap((warning) => [`Warning: ${oneLine(warning)}`, ""]),
     `# Review: ${project}, ${now}`,
     "",
     `Hourly copy: ${copyAt ?? "copy time unknown"}; ${quotaLine(usage)}.`,
