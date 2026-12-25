@@ -122,6 +122,7 @@ One factory root per host, split by owner ([ADR-0023](adr/0023-one-root-split-by
 - Commands: factory init/update on a machine; project init/update from a GitHub address; start the work on a project (memory check, VM start, files updated, director started); stop it (director stopped properly, latest work brought back, VM shut down).
 - A local copy of each project's branches, reports and logs, kept up to date and read-only from the VM's side, so reviewing never needs the VM.
 - One review interface in the factory (technology to choose): every project's state, review of finished slices with their impacts and decisions ranked, creating the PR, the to-do list. Until it exists, the review report and `to-review.md` carry the same information.
+- Notifications on the user's phone: what changed between two snapshots of the board, sent as messages encrypted on the host for one paired device, made of names only, never a report's or a question's text ([ADR-0029](adr/0029-events-leave-as-encrypted-push-messages.md), proposed; spec [NTF](specs/NTF-notifications.md)).
 - PR queue: creating a PR merges the current `main` into the branch first, then merges it with a merge commit once CI passes ([ADR-0017](adr/0017-merge-commits.md)), one PR after the other, under the user's account.
 
 ## Rhythm and quota
