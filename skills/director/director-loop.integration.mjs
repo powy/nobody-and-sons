@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -62,6 +62,12 @@ if [ -n "$DIRECTOR_UPKEEP" ]; then
   case "$up" in
     resolve) printf 'a\\nmain own\\n' > work-a.txt; git add -A; git commit -q --no-edit
              printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
+    markers) git add -A; git commit -q --no-edit; printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
+    litter) git merge --abort; git switch -q --detach origin/main~1; echo scratch > scratch.txt; echo mine > work-a.txt;;
+    nested) git init -q nested; echo x > nested/x; echo scratch > scratch.txt;;
+    submodule) git init -q sub; git -C sub -c user.name=t -c user.email=t@t.invalid commit -q --allow-empty -m sub;;
+    ours) git checkout -q --ours .; git add -A; git commit -q --no-edit; printf '{"outcome":"done","summary":"kept ours"}' > "$DIRECTOR_OUTCOME";;
+    bad) echo bad > work-a.txt; git add -A; git commit -q --no-edit; printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
     third) printf 'a\\nmain own\\n' > work-a.txt; git add -A; git commit -q --no-edit; git merge -q --no-edit origin/feat/other
            printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
     swapped) printf 'a\\nmain own\\n' > work-a.txt; git add -A
@@ -117,26 +123,36 @@ echo "$DIRECTOR_TASK $DIRECTOR_BRANCH $(git branch --show-current) $PWD" >> "$HO
 [ -z "$DIRECTOR_CORRECTION" ] || echo "$DIRECTOR_TASK $DIRECTOR_CORRECTION" >> "$HOME/corrections.seen"
 cat "$HOME/event.json"
 # CHK-R9: the session's log shows the reviewers, then the arbiter, launched (and answered), unless the mode is
-# done-noagents (none launched), done-somemissing (the arbiter only) or done-arbiterfirst (the arbiter before them only).
+# done-noagents (none launched), done-somemissing (the arbiter only), done-norisk or correct-norisk (no risk
+# reviewer, CUT-R4) or done-arbiterfirst (the arbiter before them only).
 case "$mode" in
   done-noagents) agents="";;
   done-somemissing) agents="arbiter";;
-  done-arbiterfirst) agents="arbiter reviewer-correctness reviewer-design";;
-  *) agents="reviewer-correctness reviewer-design arbiter";;
+  done-arbiterfirst) agents="arbiter reviewer-correctness reviewer-design reviewer-risk";;
+  done-norisk|correct-norisk) agents="reviewer-correctness reviewer-design arbiter";;
+  *) agents="reviewer-correctness reviewer-design reviewer-risk arbiter";;
 esac
 for agent in $agents; do
   printf '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t-%s","name":"Agent","input":{"subagent_type":"%s"}}]}}\\n{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t-%s","content":[{"type":"text","text":"Async agent launched successfully."}]}]},"tool_use_result":{"isAsync":true,"status":"async_launched"}}\\n{"type":"system","subtype":"task_notification","tool_use_id":"t-%s","status":"completed","summary":"report"}\\n' "$agent" "$agent" "$agent" "$agent"
 done
 # REV-R6: a slice that also updates its spec's Status header, as a feature's first slice does.
 [ "$mode" != done-slice ] || { sed -i 's/^Status: .*/Status: slices in progress/' docs/specs/PAY-payments.md; mode=done; }
+# CUT-R6: <mode>-general also calls the general review's command, answered with an error; done-notrun's review document
+# says that it was not run.
+case "$mode" in *-general) mode=\${mode%-general}
+  printf '%s\\n' '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t-general","name":"Bash","input":{"command":"bash ~/other-review.sh origin/main"}}]}}' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t-general","is_error":true,"content":"Exit code 127"}]}}';;
+esac
+notrun=""; [ "$mode" != done-notrun ] || { notrun=yes; mode=done; }
 case "$mode" in
-  done|done-noagents|done-somemissing|done-arbiterfirst|done-noreview|done-badreview|done-readonly) echo "$DIRECTOR_TASK" > "work-$DIRECTOR_TASK.txt"
+  done|done-noagents|done-somemissing|done-norisk|done-arbiterfirst|done-noreview|done-badreview|done-readonly) echo "$DIRECTOR_TASK" > "work-$DIRECTOR_TASK.txt"
         # CHK-R4: a file the session leaves, ignored by git: only its own copy has it.
         echo left > leftover.txt; echo leftover.txt >> "$(git rev-parse --git-path info/exclude)"
         # DIR-R8, DIR-D23: the review document a done task's branch carries, the kit's report (none, or one lacking a
         # section, for the two others).
-        if [ "$mode" != done-noreview ]; then mkdir -p docs/reports; { printf '# feat: %s\n\n- **Task ID:** 2026-12-07-2300Z_none_%s\n- **Spec / slice:** none\n- **Ticket:** none\n- **PR:** base: main\n- **Feature flag:** none\n\n## Context\nwork\n\n## Decisions made during the work\nnone\n\n## How to check\ncat\n\n' "$DIRECTOR_TASK" "$DIRECTOR_TASK"; [ "$mode" = done-badreview ] || printf '## Verification\nfine\n'; } > "docs/reports/2026-12-07-2300Z_none_$DIRECTOR_TASK.md"; fi
+        if [ "$mode" != done-noreview ]; then mkdir -p docs/reports; { printf '# feat: %s\n\n- **Task ID:** 2026-12-07-2300Z_none_%s\n- **Spec / slice:** none\n- **Ticket:** none\n- **PR:** base: main\n- **Feature flag:** none\n\n## Context\nwork\n\n## Decisions made during the work\nnone\n\n## How to check\ncat\n\n' "$DIRECTOR_TASK" "$DIRECTOR_TASK"; [ "$mode" = done-badreview ] || printf '## Verification\nfine\n'; [ -z "$notrun" ] || printf 'General review: not run (not signed in)\n'; } > "docs/reports/2026-12-07-2300Z_none_$DIRECTOR_TASK.md"; fi
         git add . && git commit -qm "feat: $DIRECTOR_TASK"
+        # CHK-D6: what the session runs on its final commit, when the test gives it.
+        [ ! -f "$HOME/final.sh" ] || sh "$HOME/final.sh"
         printf '{"outcome":"done","summary":"built %s","reviewTime":"1 min"}' "$DIRECTOR_TASK" > "$DIRECTOR_OUTCOME"
         # DSK-Q7: the tasks folder can't be written any more (a full disk, as far as the loop can tell).
         [ "$mode" != done-readonly ] || chmod 555 "$(dirname "$DIRECTOR_OUTCOME")";;
@@ -149,7 +165,7 @@ case "$mode" in
         git add . && git commit -qm "feat: $DIRECTOR_TASK"
         printf '{"outcome":"done","summary":"built %s"}' "$DIRECTOR_TASK" > "$DIRECTOR_OUTCOME";;
   blocked) printf '{"outcome":"blocked","summary":"needs a choice","question":"Which API?"}' > "$DIRECTOR_OUTCOME";;
-  correct) { echo "corrected:"; cat "$DIRECTOR_CORRECTION"; } >> "work-$DIRECTOR_TASK.txt"; git add . && git commit -qm "fix: $DIRECTOR_TASK as remarked"
+  correct|correct-norisk) { echo "corrected:"; cat "$DIRECTOR_CORRECTION"; } >> "work-$DIRECTOR_TASK.txt"; git add . && git commit -qm "fix: $DIRECTOR_TASK as remarked"
            printf '{"outcome":"done","summary":"corrected"}' > "$DIRECTOR_OUTCOME";;
   silent) ;;
   quota) printf '%s\\n' '{"type":"rate_limit_event","rate_limit_info":{"status":"rejected","unifiedWindows":{"five_hour":{"utilization":1,"resetsAt":'$(($(date +%s) + 3600))',"status":"rejected"}}}}'; exit 1;;
@@ -210,7 +226,8 @@ const makeHome = (name, { roadmap, modes = ["done"], settings = {}, quota = even
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, "goals.md"), "# Goals\n");
   writeFileSync(join(folder, "roadmap.md"), roadmap);
-  writeFileSync(join(folder, "settings.json"), JSON.stringify({ fullCheckCommand: "true", ...settings }));
+  // FLW-D25: no short upkeep session unless a test asks for it: the other tests are about the long one.
+  writeFileSync(join(folder, "settings.json"), JSON.stringify({ fullCheckCommand: "true", upkeepSmallFiles: 0, ...settings }));
   git(folder, "init", "-q", "-b", "main");
   git(folder, "config", "user.name", "director");
   git(folder, "config", "user.email", "director@nbs.invalid");
@@ -223,7 +240,8 @@ const run = (home, ...args) =>
   spawnSync(process.execPath, [loop, ...args], {
     encoding: "utf8",
     // DIRECTOR_TEST_FREE_BYTES stands in for the disk (DSK-R2): plenty, unless the home has a free.bytes file.
-    env: { ...gitEnv, HOME: home, DIRECTOR_TEST_FREE_BYTES: existsSync(join(home, "free.bytes")) ? readFileSync(join(home, "free.bytes"), "utf8").trim() : String(100 * 2 ** 30), PATH: `${join(home, "bin")}:${process.env.PATH}`, ...(existsSync(join(home, "tmpdir")) ? { TMPDIR: join(home, "tmpdir") } : {}) },
+    // DIRECTOR_TEST_MERGED_POLL_MS: how often a running full check looks for its branch's merge (CHK-D8).
+    env: { ...gitEnv, HOME: home, DIRECTOR_TEST_MERGED_POLL_MS: "300", DIRECTOR_TEST_FREE_BYTES: existsSync(join(home, "free.bytes")) ? readFileSync(join(home, "free.bytes"), "utf8").trim() : String(100 * 2 ** 30), PATH: `${join(home, "bin")}:${process.env.PATH}`, ...(existsSync(join(home, "tmpdir")) ? { TMPDIR: join(home, "tmpdir") } : {}) },
     timeout: 60_000,
   });
 const step = (home) => {
@@ -559,6 +577,7 @@ test("DIR-S2a: --dry-run says the step it would take and changes nothing", () =>
   const result = run(home, "--dry-run", "--once", "shop");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /^\(dry run\) would commit what changed from outside: settings\.json$/m);
+  assert.match(result.stdout, /^\(dry run\) would run: docker image prune -f, docker builder prune -f -a <size flag> 2GB$/m);
   assert.match(result.stdout, /^\(dry run\) would start a on feat\/a$/m);
   assert.equal(git(join(home, "shop"), "for-each-ref"), refs, "no fetch, no ref changed");
   assert.equal(existsSync(join(home, "shop", ".git", "FETCH_HEAD")), false);
@@ -645,6 +664,8 @@ test("REV-R6: slices wait for their spec's merge while another item runs; merged
   step(home);
   assert.equal(taskState(home, "pay-s1"), undefined, "still waiting");
   mergeInMailbox(home, "docs/pay-spec");
+  // CHK-D8: y, refreshed by this merge, is checked as the loop leaves it; then pay-s1 starts.
+  step(home);
   step(home);
   assert.equal(taskState(home, "pay-s1").state, "running");
   assert.equal(taskState(home, "pay-s1").base, "main");
@@ -684,6 +705,8 @@ test("REV-R6: a spec changed after its approval waits again, the status file say
   writeFileSync(join(other, PAY_SPEC), "# PAY: Payments\n\nStatus: draft (one more question)\n");
   git(other, "commit", "-qam", "docs: one more question");
   git(other, "push", "-q", "origin", "docs/pay-spec");
+  // CHK-D8: the new tip is checked as the loop leaves it; then y starts.
+  step(home);
   step(home);
   assert.equal(taskState(home, "pay-s1"), undefined, "approved at an older version: still waiting");
   assert.equal(taskState(home, "y")?.state, "running", "the other item goes on");
@@ -933,21 +956,21 @@ test("CHK-R9: a done session whose log shows no arbiter and no reviewer fails; n
   step(home);
   const task = settle(home, "a");
   assert.equal(task.attempts[0].result, "failed");
-  assert.match(task.attempts[0].reason, /no run of the arbiter, reviewer-correctness, reviewer-design agents/);
+  assert.match(task.attempts[0].reason, /no run of the arbiter, reviewer-correctness, reviewer-design, reviewer-risk agents/);
   assert.equal(existsSync(join(home, "checked")), false);
   assert.ok(!mailboxBranches(home).includes("feat/a"));
   const done = settle(home, "a");
   assert.equal(done.state, "done");
-  assert.ok(calls(home).at(-1).includes("no run of the arbiter, reviewer-correctness, reviewer-design agents"), "the retry prompt says what is missing");
+  assert.ok(calls(home).at(-1).includes("no run of the arbiter, reviewer-correctness, reviewer-design, reviewer-risk agents"), "the retry prompt says what is missing");
   const [first, retry] = taskCalls(home);
   assert.match(retry, /on the code as it ends/, "the retry is asked for the reviews again");
-  assert.match(retry, /The last attempt was refused.*arbiter, reviewer-correctness, reviewer-design/);
+  assert.match(retry, /The last attempt was refused.*arbiter, reviewer-correctness, reviewer-design, reviewer-risk/);
   assert.doesNotMatch(first, /on the code as it ends|The last attempt/);
   assert.ok(mailboxBranches(home).includes("feat/a"));
 });
 
 test("CHK-R9: a retry after any other failure is asked for the reviews again too; the first attempt's prompt is unchanged, to the byte", () => {
-  const home = makeHome("reviews-again", { roadmap: "- a: First\n", modes: ["silent", "done"] });
+  const home = makeHome("reviews-again", { roadmap: "- a: First\n", modes: ["silent", "done"], settings: { reuseFullCheck: false } });
   step(home);
   assert.equal(settle(home, "a").state, "waiting");
   assert.equal(settle(home, "a").state, "done");
@@ -967,7 +990,29 @@ test("CHK-R9: a retry after any other failure is asked for the reviews again too
 test("CHK-R9: only the agents missing are named", () => {
   const home = makeHome("some-agents", { roadmap: "- a: First\n", modes: ["done-somemissing"], settings: { maxAttempts: 1 } });
   step(home);
-  assert.match(settle(home, "a").attempts[0].reason, /no run of the reviewer-correctness, reviewer-design agents/);
+  assert.match(settle(home, "a").attempts[0].reason, /no run of the reviewer-correctness, reviewer-design, reviewer-risk agents/);
+});
+
+test("CUT-R4: a done session without the risk reviewer fails, a correction's too; nothing is pushed, the checks don't run, the retry is told", () => {
+  const home = makeHome("no-risk", { roadmap: "- a: First\n", modes: ["done-norisk", "done", "correct-norisk", "correct"], settings: { fullCheckCommand: RECORD_CHECK } });
+  step(home);
+  assert.match(settle(home, "a").attempts[0].reason, /no run of the reviewer-risk agent:/);
+  assert.deepEqual(checksRan(home), []);
+  assert.ok(!mailboxBranches(home).includes("feat/a"));
+  assert.equal(settle(home, "a").state, "done");
+  assert.match(taskCalls(home).at(-1), /The last attempt was refused for this: .*no run of the reviewer-risk agent\./);
+  const delivered = mailboxTip(home, "feat/a");
+  const checked = checksRan(home);
+  writeCorrection(home, "20261215T100000Z", "a");
+  step(home);
+  const refused = settle(home, "a").attempts.at(-1);
+  assert.equal(refused.result, "failed");
+  assert.match(refused.reason, /no run of the reviewer-risk agent:/);
+  assert.deepEqual(checksRan(home), checked);
+  assert.equal(mailboxTip(home, "feat/a"), delivered);
+  assert.equal(settle(home, "a").state, "done");
+  assert.match(taskCalls(home).at(-1), /The last attempt was refused for this: .*no run of the reviewer-risk agent\./);
+  assert.notEqual(mailboxTip(home, "feat/a"), delivered);
 });
 
 test("CHK-R9: a done session whose arbiter ran only before the reviewers fails; nothing is pushed, the checks don't run, the retry is told", () => {
@@ -1025,6 +1070,8 @@ test("REV-R2 (review): records that can't be written never undo the push: the ta
   assert.equal(task.state, "done");
   assert.equal(task.tip, git(join(home, "mailbox.git"), "rev-parse", "feat/a"));
   assert.match(task.recordError, /not written/);
+  // CHK-D8: a, without its record, is checked as the loop leaves it; then b starts.
+  step(home);
   step(home);
   assert.ok(["running", "done"].includes(taskState(home, "b").state), "the next item goes on");
 });
@@ -1540,6 +1587,67 @@ test("CHK-R4: the full check runs in a clean copy of the tip: a file only the se
   }
 });
 
+const helper = join(dirname(loop), "director-full-check.mjs");
+const COUNTED = 'echo run >> "$HOME/full-runs"';
+const fullRuns = (home) => readFileSync(join(home, "full-runs"), "utf8").split("\n").filter(Boolean).length;
+/** A home whose session ends by running the full check through the helper, then `after` (shell; $PASS: its record's path). */
+const reuseHome = (name, { after = "", settings = {} } = {}) => {
+  const home = makeHome(name, { roadmap: "- a: First\n", settings: { fullCheckCommand: COUNTED, ...settings } });
+  writeFileSync(join(home, "final.sh"), `"${process.execPath}" "${helper}"\nPASS="$HOME/director/shop/check-passes/$(git rev-parse HEAD).json"\n${after}\n`);
+  return home;
+};
+
+test("CHK-D6: a full check the session passed through the helper on the tip isn't run again: the log and the checks record say so", () => {
+  const home = reuseHome("reuse");
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  assert.equal(fullRuns(home), 1, "the session's run only");
+  assert.ok(taskCalls(home)[0].includes("`nbs-director full-check`"), "the task's prompt names the helper");
+  const tip = git(join(home, "mailbox.git"), "rev-parse", "feat/a");
+  const record = JSON.parse(readFileSync(join(folder(home), "checks", "feat", "a.json"), "utf8"));
+  assert.deepEqual([record.sha, record.result, record.level], [tip, "pass", "full"]);
+  const pass = JSON.parse(readFileSync(join(folder(home), "check-passes", `${tip}.json`), "utf8"));
+  assert.equal(record.note, `full check: reused the pass of ${pass.at}`);
+  assert.ok(readFileSync(record.log, "utf8").includes(record.note), "the check's log says it too");
+  // The passes are scratch: never in the folder's history, never a change from outside.
+  assert.equal(git(folder(home), "ls-files", "check-passes"), "");
+  assert.ok(!folderLog(home).split("\n").some((line) => line.startsWith("outside:")), folderLog(home));
+  // The next step finds the tip fully checked.
+  step(home);
+  assert.equal(fullRuns(home), 1);
+});
+
+test("CHK-D6: any other case runs the check: a commit after the pass, another command, an unreadable or old record, reuse turned off", () => {
+  const cases = [
+    ["reuse-moved", { after: "git commit -q --allow-empty -m 'docs: later'" }],
+    ["reuse-command", { after: `printf '%s' '${JSON.stringify({ fullCheckCommand: `${COUNTED}; true` })}' > "$HOME/director/shop/settings.json"` }],
+    ["reuse-unreadable", { after: 'echo "{ half" > "$PASS"' }],
+    ["reuse-old", { after: `sed -i 's/"at": "[^"]*"/"at": "2026-01-01T00:00:00.000Z"/' "$PASS"` }],
+    ["reuse-off", { settings: { reuseFullCheck: false } }],
+  ];
+  for (const [name, options] of cases) {
+    const home = reuseHome(name, options);
+    step(home);
+    assert.equal(settle(home, "a").state, "done", name);
+    assert.equal(fullRuns(home), 2, `${name}: the session's run, then the loop's`);
+    assert.equal(JSON.parse(readFileSync(join(folder(home), "checks", "feat", "a.json"), "utf8")).note, undefined, name);
+  }
+});
+
+test("CHK-D6: at a delivery, passes older than a day are removed; a recent one and any other file stay", () => {
+  const home = reuseHome("reuse-prune");
+  const passes = join(folder(home), "check-passes");
+  mkdirSync(passes);
+  const names = { old: `${"a".repeat(40)}.json`, recent: `${"b".repeat(40)}.json`, other: "notes.md" };
+  for (const name of Object.values(names)) writeFileSync(join(passes, name), "{}\n");
+  const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000);
+  for (const name of [names.old, names.other]) utimesSync(join(passes, name), twoDaysAgo, twoDaysAgo);
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  const left = readdirSync(passes);
+  assert.deepEqual([names.old, names.recent, names.other].map((name) => left.includes(name)), [false, true, true]);
+});
+
 test("CHK-R4: a copy that can't be made (the temporary folder unusable) fails the attempt with the reason; the loop keeps running", () => {
   const home = makeHome("copy-notmp", { roadmap: "- a: First\n", settings: { fullCheckCommand: "true", maxAttempts: 1 } });
   writeFileSync(join(home, "tmpdir"), "a file, not a folder\n");
@@ -1815,29 +1923,287 @@ const FULL_RECORD = 'echo "full $(git rev-parse HEAD)" >> "$HOME/checks.ran"';
 const LIGHT_RECORD = 'echo "light $(git rev-parse HEAD)" >> "$HOME/checks.ran"';
 const checksRecordOf = (home, name) => JSON.parse(readFileSync(join(folder(home), "checks", "feat", `${name}.json`), "utf8"));
 
-test("CHK-R6, CHK-Q3: a clean refresh runs the light check and records a light pass; the full check follows, one branch per step in review order, and only then a branch is ready", () => {
-  const home = makeHome("full-after-refresh", { roadmap: "- a: First\n- b: Second\n  - after: a\n", settings: { checkCommand: LIGHT_RECORD, fullCheckCommand: FULL_RECORD } });
-  step(home);
-  assert.equal(settle(home, "a").state, "done");
-  step(home);
-  assert.equal(settle(home, "b").state, "done");
+/** Each of these items done in turn, in their roadmap's order. */
+const buildAll = (home, ids) => {
+  for (const id of ids) {
+    step(home);
+    assert.equal(settle(home, id).state, "done", id);
+  }
+};
+/** A branch's checks record, for its tip in the mailbox: [level, result, note]. */
+const verdictOf = (home, name) => {
+  const { sha, level, result, note } = checksRecordOf(home, name);
+  assert.equal(sha, mailboxTip(home, `feat/${name}`), `${name}: its own tip`);
+  return [level, result, note];
+};
+const fullChecksRan = (home) => checksRan(home).filter((line) => line.startsWith("full "));
+const directorStatus = (home) => JSON.parse(readFileSync(join(folder(home), "status.json"), "utf8"));
+const STACK_OF_TWO = "- a: First\n- b: Second\n  - after: a\n";
+
+test("CHK-R6, CHK-D8: a refreshed stack gets the light check on each branch, then one full check, on its top: a pass for every branch at its own tip", () => {
+  const home = makeHome("full-after-refresh", { roadmap: STACK_OF_TWO, settings: { checkCommand: LIGHT_RECORD, fullCheckCommand: FULL_RECORD } });
+  buildAll(home, ["a", "b"]);
   assert.equal(checksRecordOf(home, "a").level, "full", "a task's push is checked with the full command");
   moveMain(home, "news.txt", "main moved\n");
   writeFileSync(join(home, "checks.ran"), "");
   step(home);
-  const aTip = mailboxTip(home, "feat/a");
-  const bTip = mailboxTip(home, "feat/b");
-  // Both refreshed with the light check; one full check, a's (bases first).
-  assert.deepEqual(checksRan(home), [`light ${aTip}`, `light ${bTip}`, `full ${aTip}`]);
-  assert.deepEqual([checksRecordOf(home, "a").level, checksRecordOf(home, "a").sha], ["full", aTip]);
-  assert.deepEqual([checksRecordOf(home, "b").level, checksRecordOf(home, "b").sha], ["light", bTip], "b waits for its full check: not ready");
+  const [aTip, bTip] = ["feat/a", "feat/b"].map((branch) => mailboxTip(home, branch));
+  assert.deepEqual(checksRan(home), [`light ${aTip}`, `light ${bTip}`, `full ${bTip}`]);
+  assert.deepEqual(verdictOf(home, "b"), ["full", "pass", undefined]);
+  assert.deepEqual(verdictOf(home, "a"), ["full", "pass", "full check: passed through feat/b"]);
+  assert.equal(checksRecordOf(home, "a").log, checksRecordOf(home, "b").log, "the log of the run that says so");
   assert.equal(git(folder(home), "status", "--porcelain"), "", "the new state committed");
   step(home);
-  assert.deepEqual(checksRan(home).slice(3), [`full ${bTip}`], "the next step checks the next branch");
-  assert.equal(checksRecordOf(home, "b").level, "full");
-  step(home);
-  assert.equal(checksRan(home).length, 4, "nothing left to check: nothing runs");
+  assert.equal(checksRan(home).length, 3, "nothing left to check: nothing runs");
   assert.equal(mailboxTip(home, "feat/b"), bTip, "a full check pushes nothing");
+});
+
+test("CHK-D8: a stack's top that fails is traced by halves, one run a step: a pass below the lowest failure, failures from it up, the one not run included, each at its own tip", () => {
+  const home = makeHome("stack-traced", {
+    roadmap: "- a: First\n- b: Second\n  - after: a\n- c: Third\n  - after: b\n- d: Fourth\n  - after: c\n- e: Fifth\n  - after: d\n",
+    // With main's news, the branches holding b's work fail.
+    settings: { checkCommand: "true", fullCheckCommand: `${FULL_RECORD}; ! { test -f news.txt && test -f work-b.txt; }`, fullCheckRuns: 1, slicesPerTurn: 9 },
+  });
+  buildAll(home, ["a", "b", "c", "d"]);
+  moveMain(home, "news.txt", "main moved\n");
+  writeFileSync(join(home, "checks.ran"), "");
+  step(home);
+  assert.deepEqual(fullChecksRan(home), [`full ${mailboxTip(home, "feat/d")}`], "the top alone in this step");
+  step(home);
+  const located = step(home);
+  assert.deepEqual(fullChecksRan(home), ["d", "b", "a"].map((name) => `full ${mailboxTip(home, `feat/${name}`)}`));
+  assert.match(located.stdout, /feat\/b is the lowest branch of its stack that fails the full check/);
+  assert.deepEqual(verdictOf(home, "a"), ["full", "pass", undefined]);
+  for (const name of ["b", "d"]) assert.deepEqual(verdictOf(home, name), ["full", "fail", undefined], name);
+  assert.deepEqual(verdictOf(home, "c"), ["full", "fail", "full check: not run: feat/b, below it, fails"]);
+  step(home);
+  assert.equal(fullChecksRan(home).length, 3, "located: nothing runs again");
+  assert.equal(taskState(home, "e"), undefined, "a branch that fails is no base for a new item");
+  assert.deepEqual(directorStatus(home).fullChecks.map(({ branch, check }) => [branch, check]), [["feat/b", "failed"], ["feat/c", "failed"], ["feat/d", "failed"]]);
+});
+
+test("CHK-D8: an item that can start goes before the check of another chain's stack; main moving again meanwhile, only the last tip is checked", () => {
+  const home = makeHome("stack-waits", { roadmap: "- a: First\n- y1: Other\n- y2: Next\n  - after: y1\n", settings: { checkCommand: LIGHT_RECORD, fullCheckCommand: FULL_RECORD } });
+  buildAll(home, ["a", "y1"]);
+  // main moves by y1's merge: a is refreshed, and y2 can start in the chain the loop is on.
+  mergeInMailbox(home, "feat/y1");
+  writeFileSync(join(home, "checks.ran"), "");
+  step(home);
+  assert.equal(taskState(home, "y2").state, "running");
+  const between = mailboxTip(home, "feat/a");
+  assert.deepEqual(checksRan(home), [`light ${between}`], "no full check before y2 starts");
+  assert.deepEqual(verdictOf(home, "a"), ["light", "pass", "full check: not run since the refresh"]);
+  assert.deepEqual(directorStatus(home).fullChecks, [{ branch: "feat/a", tip: between, check: "not run since the refresh" }], "said in the status, kept by the quota gate");
+  assert.equal(settle(home, "y2").state, "done");
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  step(home);
+  const last = mailboxTip(home, "feat/a");
+  assert.notEqual(last, between);
+  const ran = fullChecksRan(home);
+  assert.ok(ran.includes(`full ${last}`), "nothing can start: checked");
+  assert.ok(!ran.includes(`full ${between}`), "never the tip in between");
+  step(home);
+  assert.equal(directorStatus(home).fullChecks, undefined, "nothing left to say");
+});
+
+test("CHK-D8: leaving a chain, its stack is checked first; the item that waited for it then starts from the checked branch", () => {
+  const home = makeHome("stack-leaving", { roadmap: `${STACK_OF_TWO}- z: Other\n`, settings: { checkCommand: "true", fullCheckCommand: FULL_RECORD } });
+  buildAll(home, ["a"]);
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  const aTip = mailboxTip(home, "feat/a");
+  assert.equal(fullChecksRan(home).at(-1), `full ${aTip}`);
+  assert.deepEqual([taskState(home, "b"), taskState(home, "z")], [undefined, undefined], "the check takes the step");
+  step(home);
+  assert.equal(taskState(home, "b").state, "running");
+  assert.equal(git(shop(home), "merge-base", "feat/b", aTip), aTip);
+  settle(home, "b");
+});
+
+test("CHK-D8, REV-R5: a chain whose turn has come and that waits only for its check has it when another chain is left", () => {
+  const home = makeHome("stack-turn", { roadmap: "- w: First\n- x1: Second\n- x2: Third\n  - after: x1\n- y: Fourth\n", settings: { checkCommand: "true", fullCheckCommand: FULL_RECORD, slicesPerTurn: 1 } });
+  buildAll(home, ["w", "x1", "y"]);
+  // y was the last chain; one more item for its chain's turn to end on.
+  writeFileSync(join(folder(home), "roadmap.md"), "- w: First\n- x1: Second\n- x2: Third\n  - after: x1\n- y: Fourth\n- z: Fifth\n");
+  moveMain(home, "news.txt", "main moved\n");
+  writeFileSync(join(home, "checks.ran"), "");
+  step(home);
+  assert.deepEqual(fullChecksRan(home), [`full ${mailboxTip(home, "feat/y")}`], "the chain left; z, whose turn it is, waits for it");
+  step(home);
+  assert.equal(taskState(home, "z").state, "running", "x's turn comes after z's: not checked yet");
+  assert.equal(settle(home, "z").state, "done");
+  writeFileSync(join(folder(home), "roadmap.md"), "- w: First\n- w2: Apart\n- x1: Second\n- x2: Third\n  - after: x1\n- v: Last\n- y: Fourth\n- z: Fifth\n");
+  step(home);
+  assert.equal(taskState(home, "w2").state, "running");
+  assert.equal(settle(home, "w2").state, "done");
+  step(home);
+  assert.equal(fullChecksRan(home).at(-1), `full ${mailboxTip(home, "feat/x1")}`, "x's turn, before v, which could start");
+  assert.equal(taskState(home, "v"), undefined);
+  step(home);
+  assert.equal(taskState(home, "x2").state, "running");
+  settle(home, "x2");
+});
+
+test("CHK-D8: a check its environment stops (75) holds nothing but what stacks on the branch: another item starts", () => {
+  const home = makeHome("stack-env", { roadmap: `${STACK_OF_TWO}- z: Other\n`, settings: { checkCommand: "true", fullCheckCommand: "test ! -f news.txt || exit 75" } });
+  buildAll(home, ["a"]);
+  moveMain(home, "news.txt", "main moved\n");
+  const result = step(home);
+  assert.match(result.stdout, /a: its full check could not be judged, tried again later/);
+  assert.equal(taskState(home, "b"), undefined);
+  assert.equal(taskState(home, "z")?.state, "running");
+  settle(home, "z");
+});
+
+test("CHK-D8: while the quota holds the next item, the stacks are checked", () => {
+  const home = makeHome("stack-quota", { roadmap: "- a: First\n- y1: Other\n- y2: Next\n  - after: y1\n", settings: { checkCommand: "true", fullCheckCommand: FULL_RECORD } });
+  buildAll(home, ["a", "y1"]);
+  mergeInMailbox(home, "feat/y1");
+  const sessions = join(home, ".agent-workflow", "logs", "shop", "director", "sessions");
+  appendFileSync(join(sessions, readdirSync(sessions).filter((name) => name.endsWith("-y1.jsonl")).at(-1)), `${event("allowed", 0.95)}\n`);
+  const result = step(home);
+  assert.match(result.stdout, /y2 waits for the quota gate/);
+  assert.equal(fullChecksRan(home).at(-1), `full ${mailboxTip(home, "feat/a")}`);
+  assert.deepEqual(verdictOf(home, "a"), ["full", "pass", undefined]);
+});
+
+test("CHK-D8: a stack whose check its environment stops (75) at every step leaves the next stack checked, and the item waiting on it starts", () => {
+  const home = makeHome("stack-env-two", { roadmap: "- a: First\n- x1: Second\n- x2: Third\n  - after: x1\n", settings: { checkCommand: "true", fullCheckCommand: `${FULL_RECORD}; ! { test -f news.txt && test -f work-a.txt; } || exit 75` } });
+  buildAll(home, ["a", "x1"]);
+  moveMain(home, "news.txt", "main moved\n");
+  writeFileSync(join(home, "checks.ran"), "");
+  step(home);
+  assert.deepEqual(fullChecksRan(home), ["a", "x1"].map((name) => `full ${mailboxTip(home, `feat/${name}`)}`), "each once in the step");
+  assert.deepEqual(verdictOf(home, "x1"), ["full", "pass", undefined]);
+  step(home);
+  assert.equal(taskState(home, "x2")?.state, "running");
+  settle(home, "x2");
+});
+
+test("CHK-R3, CHK-D8: without a full check command, an item on a refreshed branch says the hold, not a check that can't run", () => {
+  const home = makeHome("stack-no-command", { roadmap: STACK_OF_TWO, settings: { checkCommand: "true" } });
+  buildAll(home, ["a"]);
+  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ checkCommand: "true" }));
+  moveMain(home, "news.txt", "main moved\n");
+  const result = step(home);
+  assert.match(result.stdout, /nothing starts: fullCheckCommand is not set/);
+  assert.equal(directorStatus(home).state, "waiting-for-checks");
+});
+
+test("CHK-D8: a check whose record can't be written holds no other item", () => {
+  const home = makeHome("stack-unrecorded", { roadmap: "- a: First\n- z: Other\n", settings: { fullCheckCommand: FULL_RECORD } });
+  // A file where the checks folder goes.
+  writeFileSync(join(folder(home), "checks"), "not a folder\n");
+  buildAll(home, ["a"]);
+  const result = step(home);
+  assert.match(result.stdout, /a: its checks record could not be written/);
+  assert.equal(taskState(home, "z")?.state, "running");
+  settle(home, "z");
+});
+
+test("CHK-D8: a dry run says the check of a stack's top, and runs none", () => {
+  const home = makeHome("stack-dry", { roadmap: STACK_OF_TWO, settings: { checkCommand: "true", fullCheckCommand: 'test ! -f news.txt || { echo run >> "$HOME/checks.ran"; exit 75; }' } });
+  buildAll(home, ["a", "b"]);
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  const ran = checksRan(home).length;
+  const result = run(home, "--dry-run", "--once", "shop");
+  assert.match(result.stdout, /\(dry run\) b: would run the full check of feat\/b/);
+  assert.equal(checksRan(home).length, ran);
+});
+
+/** Whether the process whose pid the check wrote in `file` has ended (a zombie has). */
+const hasEnded = (home, file) => {
+  const pid = readFileSync(join(home, file), "utf8").trim();
+  return !existsSync(`/proc/${pid}`) || /^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, "utf8"));
+};
+
+test("CHK-D8, FLW-R15: a branch merged while the ones before it are refreshed gets no check and no push; the full check waits for the last tips", () => {
+  const mergesZ = `case "$(git log -1 --format=%s)" in *"into feat/a") [ -f work-z.txt ] || git -C "$HOME/mailbox.git" update-ref refs/heads/main feat/z;; esac`;
+  const home = makeHome("merged-in-walk", { roadmap: "- a: First\n- z: Other\n", settings: { checkCommand: `${LIGHT_RECORD}; ${mergesZ}`, fullCheckCommand: FULL_RECORD } });
+  buildAll(home, ["a", "z"]);
+  const zTip = mailboxTip(home, "feat/z");
+  moveMain(home, "news.txt", "main moved\n");
+  writeFileSync(join(home, "checks.ran"), "");
+  const result = step(home);
+  const between = mailboxTip(home, "feat/a");
+  assert.deepEqual(checksRan(home), [`light ${between}`], "nothing on z, and no full check of a tip main has left behind");
+  assert.match(result.stdout, /z: feat\/z was merged meanwhile: not refreshed/);
+  assert.equal(mailboxTip(home, "feat/z"), zTip);
+  step(home);
+  assert.ok(taskState(home, "z").merged, "retired");
+  const last = mailboxTip(home, "feat/a");
+  assert.notEqual(last, between);
+  assert.deepEqual(checksRan(home).slice(1), [`light ${last}`, `full ${last}`]);
+});
+
+test("CHK-D8, FLW-R15: a full check running on a branch that gets merged is ended, with all it started; nothing is recorded and the branch is retired", () => {
+  const command = `[ -f news.txt ] || exit 0; echo run >> "$HOME/checks.ran"; sleep 50 & echo $! > "$HOME/sleeper.pid"; git -C "$HOME/mailbox.git" update-ref refs/heads/main feat/a; wait`;
+  const home = makeHome("merged-in-check", { roadmap: "- a: First\n", settings: { checkCommand: "true", fullCheckCommand: command } });
+  buildAll(home, ["a"]);
+  moveMain(home, "news.txt", "main moved\n");
+  const started = Date.now();
+  const result = step(home);
+  assert.ok(Date.now() - started < 30_000, "not the check's 50 s");
+  assert.match(result.stdout, /a: its full check is ended: feat\/a was merged meanwhile/);
+  assert.ok(hasEnded(home, "sleeper.pid"), "what the check started is ended too");
+  assert.equal(git(shop(home), "worktree", "list").split("\n").length, 1, "its copy removed");
+  assert.deepEqual(verdictOf(home, "a"), ["light", "pass", "full check: not run since the refresh"]);
+  step(home);
+  assert.ok(taskState(home, "a").merged, "retired");
+  assert.equal(checksRan(home).length, 1, "one run, never a second");
+});
+
+test("CHK-D8: a check that is ended has the time to clean up, though its shell dies at once", () => {
+  const cleansUp = `trap 'sleep 1; echo cleaned > "$HOME/cleaned"; exit 0' TERM; git -C "$HOME/mailbox.git" update-ref refs/heads/main feat/a; while :; do sleep 0.1; done`;
+  const home = makeHome("ended-cleanup", { roadmap: "- a: First\n", settings: { checkCommand: "true", fullCheckCommand: 'if [ -f news.txt ]; then sh "$HOME/runner.sh" && true; fi' } });
+  writeFileSync(join(home, "runner.sh"), cleansUp);
+  buildAll(home, ["a"]);
+  moveMain(home, "news.txt", "main moved\n");
+  assert.match(step(home).stdout, /its full check is ended/);
+  assert.equal(readFileSync(join(home, "cleaned"), "utf8"), "cleaned\n");
+});
+
+test("CHK-D8: a watcher that dies says nothing of the code: no verdict, what it ran is ended, tried again later", () => {
+  const command = `[ -f news.txt ] || exit 0; echo run >> "$HOME/checks.ran"; echo $$ > "$HOME/check.pid"; kill -KILL $PPID; sleep 50`;
+  const home = makeHome("watcher-dies", { roadmap: "- a: First\n", settings: { checkCommand: "true", fullCheckCommand: command } });
+  buildAll(home, ["a"]);
+  moveMain(home, "news.txt", "main moved\n");
+  const result = step(home);
+  assert.match(result.stdout, /a: its full check could not be judged, tried again later: .*SIGKILL/);
+  assert.equal(checksRan(home).length, 1, "no second run beside it");
+  waitFor(() => hasEnded(home, "check.pid"), "the check's end");
+  assert.equal(checksRecordOf(home, "a").level, "light");
+});
+
+test("CHK-D8: a check of a stack's top is ended when a branch below it is merged: what is left of the stack follows main, then is checked", () => {
+  const command = `${FULL_RECORD}; [ -f news.txt ] && [ ! -f "$HOME/merged" ] || exit 0; touch "$HOME/merged"; git -C "$HOME/mailbox.git" update-ref refs/heads/main feat/a; sleep 50`;
+  const home = makeHome("merged-below", { roadmap: STACK_OF_TWO, settings: { checkCommand: "true", fullCheckCommand: command } });
+  buildAll(home, ["a", "b"]);
+  moveMain(home, "news.txt", "main moved\n");
+  const result = step(home);
+  assert.match(result.stdout, /b: its full check is ended: feat\/a was merged meanwhile/);
+  assert.equal(checksRecordOf(home, "b").level, "light");
+  step(home);
+  assert.ok(taskState(home, "a").merged, "retired");
+  assert.equal(taskState(home, "b").base, "main");
+  assert.deepEqual(verdictOf(home, "b"), ["full", "pass", undefined]);
+});
+
+test("CHK-D8: a refreshed stack's full check past the time limit fails that tip, and nothing it started goes on", () => {
+  // 0.001 hour: 3.6 s.
+  const command = '[ -f news.txt ] || exit 0; echo run >> "$HOME/checks.ran"; sleep 50 & echo $! > "$HOME/sleeper.pid"; wait';
+  const home = makeHome("stack-timeout", { roadmap: "- a: First\n", settings: { checkCommand: "true", fullCheckCommand: "true" } });
+  buildAll(home, ["a"]);
+  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ checkCommand: "true", fullCheckCommand: command, taskHours: 0.001 }));
+  moveMain(home, "news.txt", "main moved\n");
+  const result = step(home);
+  assert.match(result.stdout, /a: its full check failed: the full check failed \(timed out\)/);
+  assert.ok(hasEnded(home, "sleeper.pid"));
+  assert.equal(git(shop(home), "worktree", "list").split("\n").length, 1, "its copy removed");
+  assert.deepEqual(verdictOf(home, "a").slice(0, 2), ["full", "fail"]);
+  assert.equal(checksRan(home).length, 1, "no second run past the time limit");
 });
 
 test("CHK-R6: a full check that fails on a refreshed tip is recorded as a fail for that tip, said, and not run again until the tip moves", () => {
@@ -1847,10 +2213,11 @@ test("CHK-R6: a full check that fails on a refreshed tip is recorded as a fail f
   moveMain(home, "news.txt", "main moved\n");
   const result = step(home);
   assert.match(result.stdout, /a: its full check failed: the full check failed \(exit 1\)/);
+  assert.equal(checksRan(home).length, 3, "both runs in the same step");
   const record = checksRecordOf(home, "a");
   assert.deepEqual([record.result, record.level, record.sha], ["fail", "full", mailboxTip(home, "feat/a")]);
   step(home);
-  assert.equal(checksRan(home).length, 2, "the task's own push and this one: no third run for the same tip");
+  assert.equal(checksRan(home).length, 3, "the task's own push, then this check and its second run (CHK-D7): nothing more for the same tip");
 });
 
 test("CHK-R6: an environment failure of the full check on a refreshed tip records nothing; it is said and tried again", () => {
@@ -1980,14 +2347,203 @@ test("CHK-R7: an upkeep result is checked with the full command before its push:
   assert.equal(checksRecordOf(home, "a").sha, before.tip);
 });
 
+/** FLW-D25: a done, main in conflict with it over one line, the default limits applied (undefined leaves the key out), and the step that starts its session. */
+const smallConflict = (name, modes, settings = {}) => {
+  const home = makeHome(name, { roadmap: "- a: First\n", settings: { checkCommand: LIGHT_RECORD, fullCheckCommand: FULL_RECORD, upkeepSmallFiles: undefined, ...settings } });
+  writeFileSync(join(home, "upkeep.mode"), `${modes.join("\n")}\n`);
+  step(home);
+  const before = settle(home, "a");
+  moveMain(home, "work-a.txt", "main's own\n");
+  writeFileSync(join(home, "checks.ran"), "");
+  return { home, before, started: step(home) };
+};
+
+test("FLW-D25, CHK-D9: a small conflict gets one short session, the conflict in its prompt; the loop runs the light check and pushes; the stack's check is the full one", () => {
+  const { home, before, started } = smallConflict("short-upkeep", ["resolve"], { upkeepModel: "haiku" });
+  assert.match(started.stdout, /a: main conflicts with feat\/a \(work-a\.txt\): a short upkeep session resolves it/);
+  const [call] = upkeepCalls(home);
+  assert.ok(call.includes("\n--model\nhaiku\n--effort\nlow\n"), "the upkeep role's model, at low effort");
+  for (const part of ["main's own", ">>>>>>>", "feat: a", "feat: main gets work-a.txt"]) assert.ok(call.includes(part), part);
+  assert.equal(call.includes("checks.ran"), false, "no check command in the prompt");
+  const running = taskState(home, "a").upkeep;
+  assert.deepEqual([running.state, running.kind, running.size, running.minutes], ["running", "short", { files: 1, lines: 2 }, 5]);
+  assert.deepEqual([directorStatus(home).upkeep.kind, directorStatus(home).upkeep.state], ["short", "running"]);
+  const result = settleUpkeep(home, "a");
+  assert.match(result.stdout, /a: the short upkeep session resolved it in \d+ s: main merged into feat\/a, checked and pushed/);
+  const tip = mailboxTip(home, "feat/a");
+  assert.equal(git(join(home, "mailbox.git"), "log", "-1", "--format=%P", "feat/a"), `${before.tip} ${mailboxTip(home, "main")}`);
+  assert.deepEqual(checksRan(home), [`light ${tip}`], "no full check for the session");
+  assert.deepEqual(verdictOf(home, "a"), ["light", "pass", "full check: not run since the refresh"]);
+  const task = taskState(home, "a");
+  assert.deepEqual([task.tip, task.workTip, task.upkeep, task.notFollowing], [tip, tip, undefined, undefined]);
+  assert.deepEqual([task.upkeeps.length, task.upkeeps[0].kind, task.upkeeps[0].result], [1, "short", "done"]);
+  const status = directorStatus(home).upkeep;
+  assert.deepEqual([status.task, status.kind, status.state, Number.isInteger(status.seconds)], ["a", "short", "done", true]);
+  assert.equal(git(folder(home), "status", "--porcelain"), "", "the new state committed");
+  step(home);
+  assert.deepEqual(checksRan(home), [`light ${tip}`, `full ${tip}`], "the stack's one check, after it");
+  assert.equal(verdictOf(home, "a")[0], "full");
+});
+
+test("FLW-D25: a short session that leaves markers, breaks the light check, returns another merge, changes a local branch, asks, or runs out of time falls back to one long session", () => {
+  for (const [mode, reason, settings] of [
+    ["markers", /conflict markers.*work-a\.txt/, {}],
+    ["bad", /check command failed/, { checkCommand: "! grep -q bad work-a.txt" }],
+    ["swapped", /isn't the one asked/, {}],
+    ["moves", /changed local branches/, {}],
+    ["blocked", /two designs/, {}],
+    ["sleep", /ran past 0\.01 minutes/, { upkeepSmallMinutes: 0.01 }],
+  ]) {
+    const { home, before } = smallConflict(`short-${mode}`, [mode, "resolve"], settings);
+    const ended = settleUpkeep(home, "a");
+    assert.match(ended.stdout, /a: the short upkeep session .*: a long one comes next/, mode);
+    const between = taskState(home, "a");
+    assert.deepEqual([between.upkeep.state, between.notFollowing, between.upkeeps[0].kind], ["due", undefined, "short"], mode);
+    assert.match(between.upkeeps[0].reason, reason);
+    assert.equal(mailboxTip(home, "feat/a"), before.tip, `${mode}: nothing pushed`);
+    assert.equal(git(shop(home), "status", "--porcelain"), "", mode);
+    assert.match(step(home).stdout, /: an upkeep session resolves it/, mode);
+    assert.deepEqual([taskState(home, "a").upkeep.kind, directorStatus(home).upkeep.kind], ["long", "long"], mode);
+    const longCall = upkeepCalls(home)[1];
+    assert.match(longCall, /run the project's full checks/, `${mode}: the usual prompt`);
+    assert.ok(longCall.includes("\n--effort\nmedium\n"), mode);
+    settleUpkeep(home, "a");
+    assert.deepEqual(taskState(home, "a").upkeeps.map(({ kind, result }) => [kind, result]), [["short", mode === "blocked" ? "blocked" : "failed"], ["long", "done"]], mode);
+    assert.ok(isAncestor(home, "main", "feat/a"), mode);
+    assert.equal(verdictOf(home, "a")[0], "full", `${mode}: the long session's result is checked in full`);
+  }
+});
+
+test("FLW-D25 (review): the files a failed short session left are kept at a ref, off the stash stack, said, and the long one starts", () => {
+  const { home } = smallConflict("short-litter", ["litter", "resolve"]);
+  assert.match(settleUpkeep(home, "a").stdout, /a: its short upkeep session left files in .*scratch\.txt.*: kept at refs\/nbs\/found-files\/.*-a-upkeep$/m);
+  const ref = git(shop(home), "for-each-ref", "--format=%(refname)", "refs/nbs/found-files/");
+  assert.equal(git(shop(home), "show", `${ref}^3:scratch.txt`), "scratch");
+  assert.equal(git(shop(home), "stash", "list"), "", "no later session can pop them");
+  assert.equal(git(shop(home), "branch", "--show-current"), "feat/a", "the checkout back on its branch");
+  step(home);
+  assert.equal(taskState(home, "a").upkeep.kind, "long");
+  settleUpkeep(home, "a");
+  assert.equal(taskState(home, "a").upkeeps.at(-1).result, "done");
+});
+
+test("FLW-D25 (review): a repository a short session made in the checkout, which a stash leaves there, is said to be removed by hand", () => {
+  const { home } = smallConflict("short-nested", ["nested"]);
+  assert.match(settleUpkeep(home, "a").stdout, /scratch\.txt.*: kept at refs\/nbs\/found-files\/\S+; still there, to remove by hand: .*nested/);
+});
+
+test("FLW-D25 (review): what a short session left that git can't stash never takes an older stash of the checkout", () => {
+  const home = makeHome("short-submodule", { roadmap: "- a: First\n", settings: { upkeepSmallFiles: undefined } });
+  writeFileSync(join(home, "upkeep.mode"), "submodule\n");
+  const other = otherClone(home, "other");
+  git(other, "update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},sub`);
+  git(other, "commit", "-qm", "feat: a submodule");
+  git(other, "push", "-q", "origin", "main");
+  step(home);
+  settle(home, "a");
+  writeFileSync(join(shop(home), "mine.txt"), "the user's");
+  git(shop(home), "stash", "push", "-q", "-u", "-m", "mine");
+  const stashes = git(shop(home), "stash", "list", "--format=%H %gs");
+  moveMain(home, "work-a.txt", "main's own\n");
+  assert.match(step(home).stdout, /a short upkeep session/);
+  assert.match(settleUpkeep(home, "a").stdout, /left files in [^:]*: still there, to remove by hand: .*sub/);
+  assert.equal(git(shop(home), "stash", "list", "--format=%H %gs"), stashes);
+  assert.equal(git(shop(home), "for-each-ref", "refs/nbs/found-files/"), "");
+});
+
+test("FLW-D25 (review): a file over 1 MiB with a ======= of its own, resolved, is pushed", () => {
+  const home = makeHome("short-large", { roadmap: "- a: First\n", settings: { upkeepSmallFiles: undefined } });
+  writeFileSync(join(home, "upkeep.mode"), "ours\n");
+  step(home);
+  settle(home, "a");
+  const large = (line) => `Title\n=======\n${line}\n${Array.from({ length: 100_000 }, (_, index) => `line ${index}`).join("\n")}\n`;
+  const other = otherClone(home, "other");
+  git(other, "switch", "-q", "feat/a");
+  commitFile(other, "large.md", large("ours"), "docs: a large file");
+  git(other, "push", "-q", "origin", "feat/a");
+  moveMain(home, "large.md", large("theirs"));
+  assert.match(step(home).stdout, /a short upkeep session/);
+  settleUpkeep(home, "a");
+  assert.deepEqual([taskState(home, "a").upkeeps[0].kind, taskState(home, "a").upkeeps[0].result], ["short", "done"]);
+  assert.ok(isAncestor(home, "main", "feat/a"));
+});
+
+test("FLW-D25: a long session that fails after the short one marks the branch: no third session for the pair", () => {
+  const { home } = smallConflict("short-then-marked", ["open"]);
+  settleUpkeep(home, "a");
+  step(home);
+  const result = settleUpkeep(home, "a");
+  assert.match(result.stdout, /a: feat\/a can't follow main/);
+  step(home);
+  assert.equal(upkeepSeen(home).length, 2);
+});
+
+test("FLW-D25: a conflict over a limit, or a file deleted on one side, gets the long session at once", () => {
+  const large = smallConflict("short-too-long", ["resolve"], { upkeepSmallLines: 1 });
+  const home = makeHome("short-deleted", { roadmap: "- a: First\n", settings: { upkeepSmallFiles: undefined } });
+  const other = otherClone(home, "other");
+  commitFile(other, "work-a.txt", "first\n", "feat: the file");
+  git(other, "push", "-q", "origin", "main");
+  step(home);
+  settle(home, "a");
+  git(other, "rm", "-q", "work-a.txt");
+  git(other, "commit", "-qm", "feat: the file goes");
+  git(other, "push", "-q", "origin", "main");
+  for (const { home: each, started } of [large, { home, started: step(home) }]) {
+    assert.match(started.stdout, /: an upkeep session resolves it/);
+    assert.equal(taskState(each, "a").upkeep.kind, "long");
+    settleUpkeep(each, "a");
+  }
+});
+
+test("FLW-D25 (review): markers left in a file whose name git quotes are found, and the prompt has its commits", () => {
+  const home = makeHome("short-accent", { roadmap: "- a: First\n", settings: { upkeepSmallFiles: undefined } });
+  writeFileSync(join(home, "upkeep.mode"), "markers\n");
+  step(home);
+  settle(home, "a");
+  const other = otherClone(home, "other");
+  git(other, "switch", "-q", "feat/a");
+  commitFile(other, "été.md", "ours\n", "docs: the branch's summer");
+  git(other, "push", "-q", "origin", "feat/a");
+  const tip = mailboxTip(home, "feat/a");
+  moveMain(home, "été.md", "theirs\n");
+  assert.match(step(home).stdout, /a short upkeep session/);
+  for (const title of ["docs: the branch's summer", "feat: main gets été.md"]) assert.ok(upkeepCalls(home)[0].includes(title), title);
+  settleUpkeep(home, "a");
+  assert.match(taskState(home, "a").upkeeps[0].reason, /conflict markers in "été\.md"/);
+  assert.equal(mailboxTip(home, "feat/a"), tip, "nothing pushed");
+});
+
+test("FLW-D25 (review): a file renamed on one side gets the long session at once, though git puts both versions under the new name", () => {
+  const home = makeHome("short-renamed", { roadmap: "- a: First\n", settings: { upkeepSmallFiles: undefined } });
+  const other = otherClone(home, "other");
+  const list = (line) => `one\ntwo\n${line}\nfour\nfive\nsix\nseven\n`;
+  commitFile(other, "list.txt", list("three"), "docs: a list");
+  git(other, "push", "-q", "origin", "main");
+  step(home);
+  settle(home, "a");
+  git(other, "fetch", "-q");
+  git(other, "switch", "-q", "feat/a");
+  commitFile(other, "list.txt", list("ours"), "docs: the branch's line");
+  git(other, "push", "-q", "origin", "feat/a");
+  git(other, "switch", "-q", "main");
+  git(other, "mv", "list.txt", "renamed.txt");
+  commitFile(other, "renamed.txt", list("theirs"), "docs: main's line, the list renamed");
+  git(other, "push", "-q", "origin", "main");
+  step(home);
+  assert.equal(taskState(home, "a").upkeep.kind, "long");
+  settleUpkeep(home, "a");
+});
+
 test("FLW-R5: a refresh whose check fails gets one upkeep session told the failure; its fix checked and pushed", () => {
-  const home = makeHome("upkeep-check", { roadmap: "- a: First\n", settings: { checkCommand: "test ! -f news.txt" } });
+  const home = makeHome("upkeep-check", { roadmap: "- a: First\n", settings: { checkCommand: "test ! -f news.txt", upkeepSmallFiles: undefined } });
   writeFileSync(join(home, "upkeep.mode"), "fix-check\n");
   step(home);
   assert.equal(settle(home, "a").state, "done");
   moveMain(home, "news.txt", "main moved\n");
   const started = step(home);
   assert.match(started.stdout, /a: feat\/a fails its check with main merged in .*: an upkeep session fixes it/);
+  assert.equal(taskState(home, "a").upkeep.kind, "long", "no conflict to measure");
   assert.match(upkeepCalls(home)[0], /check command failed \(exit 1\): test ! -f news\.txt/);
   assert.match(upkeepSeen(home)[0], / merged /, "the merge committed, the failure left to fix");
   const result = settleUpkeep(home, "a");
@@ -2348,6 +2904,8 @@ test("FLW-D12: a branch merged at the tip of its work, refreshed since, no longe
   assert.equal(settle(home, "a").state, "done");
   const sent = mailboxTip(home, "feat/a");
   moveMain(home, "news.txt", "main moved\n");
+  // CHK-D8: the refreshed branch is checked first, in a step of its own.
+  step(home);
   const held = step(home);
   assert.notEqual(mailboxTip(home, "feat/a"), sent, "refreshed");
   assert.match(held.stdout, /1 branch waits for review \(limit 1\)/, "at the limit: no fill");
@@ -2506,6 +3064,7 @@ test("FLW-R8, R9, R12: a correction for a done task goes before the roadmap, as 
   const call = taskCalls(home).at(-1);
   assert.match(call, /CORRECTION\.md/);
   assert.ok(call.includes(join(folder(home), "corrections", file)), "the remark's path");
+  assert.ok(call.includes("`nbs-director full-check`"), "CHK-D6: the helper is named to a correction too");
   assert.equal(call.includes("Rename the button"), false, "never its text");
   assert.deepEqual(correctionsSeen(home), [`a ${join(folder(home), "corrections", file)}`]);
   const ended = settle(home, "a");
@@ -2829,7 +3388,7 @@ const dockerCalls = (home) => (existsSync(join(home, "docker.calls")) ? readFile
 test("DSK-R1: with no task running, the start step prunes untagged images and the build cache, the freed bytes in the log", () => {
   const home = makeHome("dsk-clean", { roadmap: "- a: First\n" });
   const result = step(home);
-  assert.deepEqual(dockerCalls(home), ["image prune -f", "builder prune -f --max-used-space 5GB"]);
+  assert.deepEqual(dockerCalls(home), ["image prune -f", "builder prune -f -a --max-used-space 2GB"]);
   assert.match(result.stdout, /docker image prune: freed 1\.5GB/);
   assert.match(result.stdout, /docker builder prune: freed 1\.5GB/);
   assert.equal(taskState(home, "a").state, "running", "the task starts");
@@ -2842,7 +3401,7 @@ test("DSK-R1: with a task running, nothing is pruned, even when another may star
     waitHalf(home, ["a"]);
     assert.equal(taskState(home, "a").state, "running");
     const before = dockerCalls(home);
-    assert.deepEqual(before, ["image prune -f", "builder prune -f --max-used-space 5GB"], "the cleanup ran once, before a started");
+    assert.deepEqual(before, ["image prune -f", "builder prune -f -a --max-used-space 2GB"], "the cleanup ran once, before a started");
     // A low disk, a running: the step holds b, prunes nothing, and leaves a alone.
     writeFileSync(join(home, "free.bytes"), String(2 * 2 ** 30));
     const held = step(home);
@@ -2953,4 +3512,313 @@ test("DSK-R1: a Docker that ignores SIGTERM is killed at the timeout, the cleanu
   assert.deepEqual(dockerCalls(home), ["image prune -f"], "the build cache prune is not tried after the timeout");
   assert.equal(taskState(home, "a").state, "running", "the task starts");
   settle(home, "a");
+});
+
+// CHK-D7: a full check that passes at its second run. Each run counts itself, says its number and names its folder.
+const RUN = 'echo "$PWD" >> "$HOME/full-runs"; n=$(wc -l < "$HOME/full-runs"); echo "run number $n"';
+/** The full check failing at the runs of these numbers (exit 1, or `code`), passing at the others. */
+const failingAt = (numbers, code = 1) => `${RUN}; case $n in ${numbers.join("|")}) exit ${code};; esac`;
+const runFolders = (home) => readFileSync(join(home, "full-runs"), "utf8").split("\n").filter(Boolean);
+const reviewCopyOf = (home, name) => readFileSync(join(folder(home), "reviews", `${name}.md`), "utf8");
+const FLAKY = /passed at its second run: flaky/;
+const NOTE_LINE = /^.*passed at its second run: flaky.*$/m;
+
+test("CHK-D7: a full check that fails then passes delivers the branch in the same attempt, said flaky in the loop's log, the checks record and the review copy; both logs kept", () => {
+  const home = makeHome("flaky", { roadmap: "- a: First\n", settings: { fullCheckCommand: `${RUN}; [ -e leftover.txt ] && exit 0; touch leftover.txt; exit 1` } });
+  step(home);
+  let stdout = "";
+  for (let index = 0; index < 20 && taskState(home, "a").state === "running"; index += 1) {
+    spawnSync("sleep", ["0.2"]);
+    stdout += step(home).stdout;
+  }
+  const task = taskState(home, "a");
+  assert.equal(task.state, "done", JSON.stringify(task));
+  assert.equal(task.attempts.length, 1, "no attempt spent");
+  const folders = runFolders(home);
+  assert.equal(folders.length, 2);
+  assert.equal(folders[0], folders[1], "the same clean copy, with the ignored files the first run left in it");
+  assert.equal(existsSync(folders[0]), false, "removed after");
+  assert.match(stdout, FLAKY);
+  const record = checksRecordOf(home, "a");
+  assert.deepEqual([record.sha, record.result, record.level], [mailboxTip(home, "feat/a"), "pass", "full"]);
+  assert.match(record.note, FLAKY);
+  const firstLog = join(dirname(record.log), `${task.attempts[0].session}.check.log`);
+  assert.notEqual(record.log, firstLog);
+  assert.ok(record.note.includes(firstLog), record.note);
+  assert.deepEqual([firstLog, record.log].map((path) => readFileSync(path, "utf8").match(/run number \d+/g)), [["run number 1"], ["run number 2"]], "one log a run");
+  const copy = reviewCopyOf(home, "a").split("\n");
+  assert.deepEqual([copy[2], copy[3], copy[5]], ["Stack: 1 of 1 on feat/a, base main", "", ""]);
+  assert.match(copy[4], FLAKY);
+  assert.doesNotMatch(git(join(home, "mailbox.git"), "show", "feat/a:docs/reports/2026-12-07-2300Z_none_a.md"), FLAKY, "the branch's own document is untouched");
+  step(home);
+  assert.equal(fullRuns(home), 2, "the tip is fully checked: nothing runs again");
+});
+
+test("CHK-D7: a full check that passes at once runs once and is not said flaky", () => {
+  const home = makeHome("flaky-not", { roadmap: "- a: First\n", settings: { fullCheckCommand: RUN } });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  assert.equal(fullRuns(home), 1);
+  assert.equal(checksRecordOf(home, "a").note, undefined);
+  assert.doesNotMatch(reviewCopyOf(home, "a"), FLAKY);
+});
+
+test("CHK-D7: a second failure fails the attempt, both logs named to the retry; never a third run", () => {
+  const home = makeHome("flaky-fails", { roadmap: "- a: First\n", settings: { fullCheckCommand: failingAt([1, 2]), maxAttempts: 2 } });
+  step(home);
+  const task = settle(home, "a");
+  assert.equal(task.state, "waiting", JSON.stringify(task));
+  assert.equal(fullRuns(home), 2);
+  assert.deepEqual(mailboxBranches(home), ["main"]);
+  const { check, reason } = task.attempts[0];
+  assert.match(reason, /^the full check failed \(exit 1\)/);
+  assert.match(check.tail, /run number 2/);
+  assert.deepEqual([check.firstLog, check.log].map((path) => readFileSync(path, "utf8").match(/run number \d+/g)), [["run number 1"], ["run number 2"]]);
+  step(home);
+  for (const log of [check.firstLog, check.log]) assert.ok(taskCalls(home).at(-1).includes(log), log);
+});
+
+test("CHK-D7: no second run with fullCheckRuns 1, after an environment failure (75), or past the time limit", () => {
+  const cases = [
+    ["flaky-off", { fullCheckCommand: failingAt([1]), fullCheckRuns: 1 }, "waiting"],
+    ["flaky-env", { fullCheckCommand: failingAt([1], 75) }, "blocked"],
+    // 0.001 hour: 3.6 s.
+    ["flaky-timeout", { fullCheckCommand: `${RUN}; [ $n -gt 1 ] || exec sleep 20`, taskHours: 0.001 }, "waiting", /timed out/],
+  ];
+  for (const [name, settings, state, reason = /exit/] of cases) {
+    const home = makeHome(name, { roadmap: "- a: First\n", settings });
+    step(home);
+    const task = settle(home, "a");
+    assert.equal(task.state, state, `${name}: ${JSON.stringify(task)}`);
+    assert.equal(fullRuns(home), 1, name);
+    assert.match(task.attempts[0].reason, reason, name);
+    assert.equal(task.attempts[0].check.firstLog, undefined, name);
+    assert.deepEqual(mailboxBranches(home), ["main"], name);
+  }
+});
+
+for (const [what, command] of [
+  ["edited", 'grep -q fixed README.md && exit 0; echo fixed >> README.md; exit 1'],
+  ["added", '[ -e snapshot.txt ] && exit 0; echo new > snapshot.txt; exit 1'],
+  ["committed", '[ "$(git log -1 --format=%s)" = "fix: in the copy" ] && exit 0; git commit -q --allow-empty -m "fix: in the copy"; exit 1'],
+]) {
+  test(`CHK-D7, CHK-R4: a second run that would pass on what the first ${what} fails: it checks the tip too, nothing is pushed`, () => {
+    const home = makeHome(`flaky-${what}`, { roadmap: "- a: First\n", settings: { fullCheckCommand: `${RUN}; ${command}` } });
+    step(home);
+    const task = settle(home, "a");
+    assert.equal(task.state, "waiting", JSON.stringify(task));
+    assert.equal(fullRuns(home), 2);
+    assert.ok(task.attempts[0].check.firstLog);
+    assert.deepEqual(mailboxBranches(home), ["main"]);
+  });
+}
+
+test("CHK-D7: a copy that can't be put back at the tip gets no second run: the first failure stands, the reason said", () => {
+  const home = makeHome("flaky-no-restore", { roadmap: "- a: First\n", settings: { fullCheckCommand: `${RUN}; [ $n -gt 1 ] || { rm .git; exit 1; }`, maxAttempts: 1 } });
+  step(home);
+  let stdout = "";
+  for (let index = 0; index < 20 && taskState(home, "a").state === "running"; index += 1) {
+    spawnSync("sleep", ["0.2"]);
+    stdout += step(home).stdout;
+  }
+  const task = taskState(home, "a");
+  assert.equal(task.state, "blocked", JSON.stringify(task));
+  assert.equal(fullRuns(home), 1);
+  assert.match(task.attempts[0].reason, /^the full check failed \(exit 1\)/);
+  assert.equal(task.attempts[0].check.firstLog, undefined);
+  assert.match(stdout, /no second run: /);
+  assert.deepEqual(mailboxBranches(home), ["main"]);
+});
+
+test("CHK-D7: an environment failure (75) at the second run blocks the task, both logs in its question", () => {
+  const home = makeHome("flaky-then-env", { roadmap: "- a: First\n", settings: { fullCheckCommand: `${RUN}; [ $n = 1 ] && exit 1; exit 75` } });
+  step(home);
+  const task = settle(home, "a");
+  assert.equal(task.state, "blocked");
+  assert.equal(fullRuns(home), 2);
+  const { check } = task.attempts[0];
+  for (const log of [check.firstLog, check.log]) assert.ok(task.question.includes(log), task.question);
+});
+
+test("CHK-D7, CHK-R6: a refreshed tip's full check that passes at its second run: ready, said flaky in the record and the review copy", () => {
+  const home = makeHome("flaky-refreshed", { roadmap: "- a: First\n", settings: { checkCommand: "true", fullCheckCommand: failingAt([2]) } });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  assert.doesNotMatch(reviewCopyOf(home, "a"), FLAKY);
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  assert.equal(fullRuns(home), 3);
+  const record = checksRecordOf(home, "a");
+  assert.deepEqual([record.sha, record.result, record.level], [mailboxTip(home, "feat/a"), "pass", "full"]);
+  assert.match(record.note, FLAKY);
+  assert.match(reviewCopyOf(home, "a"), FLAKY);
+  assert.equal(git(folder(home), "status", "--porcelain"), "", "both committed");
+});
+
+test("CHK-D7, CHK-D8: a stack's top that passes at its second run: the branch below, covered by it, is said flaky too", () => {
+  const home = makeHome("flaky-through", { roadmap: "- a: First\n- b: Second\n  - after: a\n", settings: { checkCommand: "true", fullCheckCommand: failingAt([3]) } });
+  buildAll(home, ["a", "b"]);
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  assert.equal(fullRuns(home), 4);
+  assert.match(checksRecordOf(home, "a").note, /^full check: passed through feat\/b at its second run: flaky/);
+  assert.match(reviewCopyOf(home, "a"), /at its second run: flaky/);
+});
+
+test("CHK-D7, CHK-R6: a flaky branch refreshed to a tip that passes at once is no longer said flaky", () => {
+  const home = makeHome("flaky-then-clean", { roadmap: "- a: First\n", settings: { checkCommand: "true", fullCheckCommand: failingAt([1]) } });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  assert.match(reviewCopyOf(home, "a"), FLAKY);
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  assert.equal(fullRuns(home), 3);
+  const record = checksRecordOf(home, "a");
+  assert.deepEqual([record.sha, record.level, record.note], [mailboxTip(home, "feat/a"), "full", undefined]);
+  assert.doesNotMatch(reviewCopyOf(home, "a"), FLAKY);
+});
+
+test("CHK-D7, CHK-R6: a refreshed tip's full check that fails twice is a fail, its record naming both logs", () => {
+  const home = makeHome("flaky-refreshed-fails", { roadmap: "- a: First\n", settings: { checkCommand: "true", fullCheckCommand: failingAt([2, 3]) } });
+  step(home);
+  const { session } = settle(home, "a").attempts[0];
+  const firstLog = join(home, ".agent-workflow", "logs", "shop", "director", "sessions", `${session}.check.log`);
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  const record = checksRecordOf(home, "a");
+  assert.equal(record.result, "fail");
+  assert.doesNotMatch(record.note, FLAKY);
+  for (const log of [firstLog, record.log]) assert.ok(record.note.includes(log), record.note);
+  assert.notEqual(record.log, firstLog);
+  assert.match(readFileSync(record.log, "utf8"), /run number 3/);
+});
+
+test("CHK-D7, CHK-R7: an upkeep's result that passes at its second run is pushed, said flaky", () => {
+  const upkeep = makeHome("flaky-upkeep", { roadmap: "- a: First\n", settings: { checkCommand: "true", fullCheckCommand: failingAt([2]) } });
+  writeFileSync(join(upkeep, "upkeep.mode"), "resolve\n");
+  step(upkeep);
+  settle(upkeep, "a");
+  moveMain(upkeep, "work-a.txt", "main's own\n");
+  step(upkeep);
+  settleUpkeep(upkeep, "a");
+  assert.ok(isAncestor(upkeep, "main", "feat/a"), "pushed");
+  assert.match(checksRecordOf(upkeep, "a").note, FLAKY);
+  assert.match(reviewCopyOf(upkeep, "a"), FLAKY);
+});
+
+test("CHK-D7, CHK-R7: an impact's result that passes at its second run is pushed, said flaky", () => {
+  const { home } = correctedStack("flaky-impact", { impactModes: ["change", "unchanged"], settings: { fullCheckCommand: `case "$(git log -1 --format=%s)" in *"as the correction below"*) ${failingAt([1])};; esac` } });
+  step(home);
+  settleImpact(home, "b");
+  assert.equal(fullRuns(home), 2);
+  assert.equal(checksRecordOf(home, "b").sha, mailboxTip(home, "feat/b"));
+  assert.match(checksRecordOf(home, "b").note, FLAKY);
+  assert.match(reviewCopyOf(home, "b"), FLAKY);
+});
+
+test("CHK-D7, REV-D11: the review copy rewritten for a new base, its tip unmoved, still says its check was flaky", () => {
+  const home = makeHome("flaky-rebased", { roadmap: "- a: First\n- b: Second\n  - after: a\n", settings: { fullCheckCommand: failingAt([2]) } });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  assert.equal(settle(home, "b").state, "done");
+  const line = reviewCopyOf(home, "b").match(NOTE_LINE)?.[0];
+  assert.ok(line);
+  const tip = mailboxTip(home, "feat/b");
+  // main moved to a's tip itself: b already follows it, only its base changes.
+  git(join(home, "mailbox.git"), "update-ref", "refs/heads/main", mailboxTip(home, "feat/a"));
+  step(home);
+  assert.equal(mailboxTip(home, "feat/b"), tip);
+  assert.match(reviewCopyOf(home, "b"), /^Stack: 2 of 2 on feat\/a, base main$/m);
+  assert.equal(reviewCopyOf(home, "b").match(NOTE_LINE)?.[0], line);
+});
+
+// CUT-R6: the general review by another model, once a setting names its command.
+const GENERAL_REVIEW = { generalReviewCommand: "bash ~/other-review.sh" };
+const NOT_ATTEMPTED = "General review: not run (not attempted)";
+
+test("CUT-R6: without the setting, nothing about a general review is asked, judged or written", () => {
+  const home = makeHome("general-unset", { roadmap: "- a: First\n" });
+  step(home);
+  const task = settle(home, "a");
+  assert.equal(task.state, "done");
+  for (const text of [taskCalls(home)[0], JSON.stringify(task), reviewCopyOf(home, "a")]) assert.doesNotMatch(text, /general.?review/i);
+});
+
+test("CUT-R6: a session that ran the command, even answered with an error, or whose review document says why not, is delivered at once", () => {
+  for (const mode of ["done-general", "done-notrun"]) {
+    const home = makeHome(`general-${mode}`, { roadmap: "- a: First\n", modes: [mode], settings: GENERAL_REVIEW });
+    step(home);
+    const task = settle(home, "a");
+    assert.deepEqual([task.state, task.attempts.length], ["done", 1], JSON.stringify(task));
+    assert.ok(!reviewCopyOf(home, "a").includes(NOT_ATTEMPTED));
+  }
+});
+
+test("CUT-R6, CUT-Q13: with neither, refused once, the attempt not counted; then delivered, the review copy saying so, still after a refresh", () => {
+  const home = makeHome("general-missing", { roadmap: "- a: First\n", settings: { ...GENERAL_REVIEW, maxAttempts: 1, checkCommand: "true", fullCheckCommand: RECORD_CHECK } });
+  step(home);
+  const refused = settle(home, "a");
+  assert.deepEqual([refused.state, refused.attempts[0].result], ["waiting", "incomplete"], JSON.stringify(refused));
+  assert.deepEqual(checksRan(home), []);
+  assert.ok(!mailboxBranches(home).includes("feat/a"));
+  assert.equal(settle(home, "a").state, "done");
+  assert.match(taskCalls(home)[1], /attempt 1: incomplete \(.*run its command.*General review: not run \(<reason>\)/);
+  assert.match(reviewCopyOf(home, "a"), /^# feat: a\n\nStack: [^\n]*\n\nGeneral review: not run \(not attempted\)\n/);
+  const delivered = mailboxTip(home, "feat/a");
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  assert.notEqual(mailboxTip(home, "feat/a"), delivered, "refreshed");
+  assert.equal(reviewCopyOf(home, "a").split(NOT_ATTEMPTED).length, 2, "said once");
+});
+
+test("CUT-R6, CUT-Q13: a refusal for a missing agent or review document names the general review too, is a failed attempt, and is the one refusal", () => {
+  for (const [mode, refusal] of [["done-norisk", /no run of the reviewer-risk agent:.*general review/], ["done-noreview", /^no review document: .*general review/]]) {
+    const home = makeHome(`general-and-${mode}`, { roadmap: "- a: First\n", modes: [mode, "done"], settings: GENERAL_REVIEW });
+    step(home);
+    const [attempt] = settle(home, "a").attempts;
+    assert.equal(attempt.result, "failed");
+    assert.match(attempt.reason, refusal);
+    const task = settle(home, "a");
+    assert.deepEqual([task.state, task.attempts.length], ["done", 2], JSON.stringify(task));
+    assert.ok(reviewCopyOf(home, "a").includes(NOT_ATTEMPTED));
+  }
+});
+
+test("CUT-R6: a correction is judged as a task is: refused once on its own count, then delivered with a run, the copy's line gone", () => {
+  const home = makeHome("general-correction", { roadmap: "- a: First\n", modes: ["done", "done", "correct", "correct-general"], settings: { ...GENERAL_REVIEW, maxAttempts: 1 } });
+  step(home);
+  settle(home, "a");
+  settle(home, "a");
+  assert.ok(reviewCopyOf(home, "a").includes(NOT_ATTEMPTED));
+  writeCorrection(home, "20261215T100000Z", "a");
+  step(home);
+  assert.equal(settle(home, "a").attempts.at(-1).result, "incomplete");
+  const task = settle(home, "a");
+  assert.deepEqual([task.state, task.attempts.length], ["done", 4], JSON.stringify(task));
+  for (const call of taskCalls(home)) assert.ok(call.includes("`bash ~/other-review.sh origin/main`"), call);
+  assert.ok(!reviewCopyOf(home, "a").includes(NOT_ATTEMPTED));
+});
+
+test("CUT-R6, DIR-R1: a session is judged by the command its prompt gave: one set or changed while it ran refuses nothing", () => {
+  for (const [name, mode, settings] of [["set", "done", {}], ["changed", "done-general", GENERAL_REVIEW]]) {
+    const home = makeHome(`general-${name}-meanwhile`, { roadmap: "- a: First\n", modes: [mode], settings });
+    step(home);
+    writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ fullCheckCommand: "true", generalReviewCommand: "bash ~/new-review.sh" }));
+    const task = settle(home, "a");
+    assert.deepEqual([task.state, task.attempts.length], ["done", 1], JSON.stringify(task));
+    assert.ok(!reviewCopyOf(home, "a").includes(NOT_ATTEMPTED));
+  }
+});
+
+test("CUT-R6, CUT-D22: in a stack, the prompt gives the command with the branch's own base", () => {
+  const home = makeHome("general-stack", { roadmap: "- a: First\n- b: Second\n  - after: a\n", modes: ["done-general", "done-general", "correct-general"], settings: GENERAL_REVIEW });
+  buildAll(home, ["a", "b"]);
+  writeCorrection(home, "20261215T100000Z", "b");
+  step(home);
+  assert.equal(settle(home, "b").state, "done");
+  const [first, second, corrected] = taskCalls(home);
+  assert.ok(first.includes("`bash ~/other-review.sh origin/main`"));
+  assert.ok(second.includes("`bash ~/other-review.sh origin/feat/a`"));
+  assert.ok(corrected.includes("`bash ~/other-review.sh origin/feat/a`"), corrected);
 });

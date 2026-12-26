@@ -12,10 +12,10 @@ The kit gains `general-review.sh`, which asks Codex, once, for a review of the c
 Codex runs unattended there, which ADR-0019 and AGC-Q8 excluded. This is the one exception, read-only, with a decision record of its own. Asking Codex for a read-only sandbox turned out not to be enough: a command that a Codex rule allows, such as `npm install` with the kit's rules, still ran outside it. The script leaves Codex's rules and configuration out, which holds.
 
 ## Decisions made during the work
-- To confirm: the general review is an exception to "Codex isn't run unattended" (CUT-Q17, taken at its default; CUT-D27 and the new ADR).
+- To confirm: the general review is an exception to "Codex isn't run unattended" (CUT-Q17, taken at its default; CUT-D35 and the new ADR).
   Accepting it accepts that Codex can read the VM's Claude and Codex logins, as the ADR's "To watch" says. The alternative is a guard of ours for Codex first.
 - To confirm: the ADR's number. The file is `docs/adr/NNNN-general-review-runs-codex-unattended.md`, because 0030 is reserved for another decision and no other new number was allowed. Recommended: 0031, before the merge.
-  Places to change: the file's name, its title and its Status line; the links in `docs/design.md` and `config/README.md`; CUT-D27 in the spec; this report.
+  Places to change: the file's name, its title and its Status line; the links in `docs/design.md` and `config/README.md`; CUT-D35 in the spec; this report.
 - To confirm: a review counts only when at least one of Codex's commands ended well, read in its events (CUT-D28). The alternative is the trial's search for known sentences, which the code under review can contain.
 - To confirm: API keys of the environment (`OPENAI_API_KEY`, `CODEX_API_KEY`) are withheld from Codex, so the review stays on the plan the user signed in with (CUT-D28).
 - To confirm: two reasons beyond the spec's list, `the output file can't be written` and `no temporary file can be made`, since the script must end 0 there too.

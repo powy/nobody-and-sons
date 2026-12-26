@@ -2,7 +2,7 @@
 
 - **Status:** proposed (its number is the user's to give)
 - **Date:** 2026-12-26
-- **Related:** spec `docs/specs/CUT-cut-and-review-once.md` (CUT-R7, CUT-Q17, CUT-D27); makes one exception to [ADR-0019](0019-vm-agent-config-from-the-kit.md) and to AGC-Q8 (`docs/specs/AGC-vm-agent-config.md`)
+- **Related:** spec `docs/specs/CUT-cut-and-review-once.md` (CUT-R7, CUT-Q17, CUT-D35); makes one exception to [ADR-0019](0019-vm-agent-config-from-the-kit.md) and to AGC-Q8 (`docs/specs/AGC-vm-agent-config.md`)
 
 ## Context
 - ADR-0019 installs Codex in every VM with the kit's rules, "but not run unattended": no guard of ours watches it there. Its hooks (env-guard) are skipped until someone trusts them, and its configuration is the interactive one (`workspace-write`, `on-request`).

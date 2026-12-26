@@ -2,9 +2,9 @@
 // Judged from the session's own log (the stream-json file of sessions/), never from what the session says. Pure.
 
 const ARBITER = "arbiter";
-const REQUIRED_REVIEWERS = ["reviewer-correctness", "reviewer-design"];
+const REQUIRED_REVIEWERS = ["reviewer-correctness", "reviewer-design", "reviewer-risk"];
 
-/** CHK-R9: the agents a done session must have launched: the arbiter, and the review skill's two standing reviewers. */
+/** CHK-R9, CUT-R4: the agents a done session must have launched: the arbiter, and the review skill's three reviewers. */
 export const REQUIRED_AGENTS = [ARBITER, ...REQUIRED_REVIEWERS];
 
 /** The tools that launch a subagent (named `Agent` today, `Task` before). */
@@ -41,6 +41,24 @@ const endsOf = (events, launches) => {
   return ends;
 };
 
+const eventsOf = (logText) => logText.split("\n").filter(Boolean).map(parseLine).filter(Boolean);
+
+/**
+ * The tool calls of the session's own assistant turns (not a subagent's: `parent_tool_use_id` set), from the log's
+ * events, each with `start`, its position.
+ */
+const callsOf = (events) =>
+  events.flatMap((event, start) =>
+    event.type === "assistant" && (event.parent_tool_use_id ?? null) === null
+      ? blocksOf(event)
+          .filter((block) => block?.type === "tool_use")
+          .map((block) => ({ ...block, start }))
+      : [],
+  );
+
+/** The tool calls the session itself made, from its log (JSON lines): { name, input, … }, answered or not. */
+export const ownToolCalls = (logText) => callsOf(eventsOf(logText));
+
 /**
  * CHK-R9: the agents' runs the session itself started and that finished, from its log (JSON lines), as { agent, start,
  * end }: positions in the log, `start` its call's and `end` its end's. A run is started by an `Agent` call of the
@@ -52,14 +70,8 @@ const endsOf = (events, launches) => {
  * nothing.
  */
 const finishedRuns = (logText) => {
-  const events = logText.split("\n").filter(Boolean).map(parseLine).filter(Boolean);
-  const calls = events.flatMap((event, start) =>
-    event.type === "assistant" && (event.parent_tool_use_id ?? null) === null
-      ? blocksOf(event)
-          .filter((block) => block?.type === "tool_use")
-          .map((block) => ({ ...block, start }))
-      : [],
-  );
+  const events = eventsOf(logText);
+  const calls = callsOf(events);
   const launches = new Set(calls.filter((each) => LAUNCHERS.has(each.name)).map((each) => each.id));
   const resumed = new Map(events.filter((each) => each.type === "system" && each.subtype === "task_started").map((each) => [each.tool_use_id, each.subagent_type]));
   const agentOf = (call) => {
@@ -143,7 +155,7 @@ export const retryReviewText = (attempts) => {
   if (last === undefined) return "";
   const refused = refusedFor(last);
   return [
-    `Before you answer \`done\`, run the ${REQUIRED_REVIEWERS.join(" and ")} agents again, on the code as it ends, then the ${ARBITER} after the last of them has finished, on their findings, even when there are none, and even if an earlier attempt ran them or you change nothing: the loop judges only this attempt's own log, and refuses a \`done\` whose log lacks a finished run of any of them. An arbiter run before the reviewers' end, such as the one on the tests, doesn't count for the one after them.`,
+    `Before you answer \`done\`, run the ${REQUIRED_REVIEWERS.join(", ")} agents again, on the code as it ends, then the ${ARBITER} after the last of them has finished, on their findings, even when there are none, and even if an earlier attempt ran them or you change nothing: the loop judges only this attempt's own log, and refuses a \`done\` whose log lacks a finished run of any of them. An arbiter run before the reviewers' end, such as the one on the tests, doesn't count for the one after them.`,
     refused === null ? "" : `The last attempt was refused for this: ${refused}.`,
   ]
     .filter(Boolean)

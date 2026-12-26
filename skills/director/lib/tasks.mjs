@@ -17,16 +17,18 @@ export const areasOverlap = (a, b) =>
 // use. `identity`: what tells the session's process from a later one with its pid (startTicks, bootId).
 // `checkout` (S6): the worktree the attempt runs in, when it isn't the checkout.
 // `correction` (FLW-R9): the correction file this attempt runs; `resumes` (FLW-R10): the question of the blocked task it
-// answers, kept for the correction's retries.
-export const startAttempt = (task, item, { now, session, pid, identity = {}, checkout, correction, resumes }) => ({
+// answers, kept for the correction's retries. `generalReviewCommand` (CUT-R6): the one its prompt gave, by which it is
+// judged whatever the settings became (DIR-R1).
+export const startAttempt = (task, item, { now, session, pid, identity = {}, checkout, correction, resumes, generalReviewCommand }) => ({
   ...task,
   id: item.id,
   branch: item.branch,
   state: "running",
-  attempts: [...(task?.attempts ?? []), { startedAt: now.toISOString(), session, pid, ...identity, ...(checkout ? { checkout } : {}), ...(correction ? { correction } : {}), ...(resumes ? { resumes } : {}) }],
+  attempts: [...(task?.attempts ?? []), { startedAt: now.toISOString(), session, pid, ...identity, ...(checkout ? { checkout } : {}), ...(correction ? { correction } : {}), ...(resumes ? { resumes } : {}), ...(generalReviewCommand ? { generalReviewCommand } : {}) }],
 });
 
 const HOUR_MS = 3_600_000;
+const MINUTE_MS = 60_000;
 
 // DIR-D23: one line, as the contract says; bounded so the task's state stays under what the host reads (REV-R8).
 const REVIEW_TIME_MAX = 300;
@@ -68,12 +70,14 @@ export const judgeAttempt = ({ task, ...rest }) => judgeSession({ ...rest, start
 
 /**
  * DIR-R11, FLW-R5: how a running session stands (a task's attempt, an upkeep session): null while it lives within
- * taskHours of `startedAt`; else stopped, failed, quota, done or blocked, as judgeAttempt says.
+ * its time from `startedAt` (`minutes` when given, FLW-D25, else taskHours); else stopped, failed, quota, done or
+ * blocked, as judgeAttempt says.
  */
-export const judgeSession = ({ startedAt, answerFile, now, alive, taskHours, quotaRefused, stopRequested, outcomeText }) => {
+export const judgeSession = ({ startedAt, answerFile, now, alive, taskHours, minutes, quotaRefused, stopRequested, outcomeText }) => {
+  const limit = minutes === undefined ? { ms: taskHours * HOUR_MS, text: `${taskHours} hours` } : { ms: minutes * MINUTE_MS, text: `${minutes} minutes` };
   // A stop interrupts a live session; one that already ended is judged by its answer.
   if (stopRequested && alive) return { result: "stopped", reason: "a stop was requested" };
-  if (alive && now - new Date(startedAt) > taskHours * HOUR_MS) return { result: "failed", reason: `the session ran past ${taskHours} hours` };
+  if (alive && now - new Date(startedAt) > limit.ms) return { result: "failed", reason: `the session ran past ${limit.text}` };
   if (alive) return null;
   const answer = readAnswer(outcomeText, answerFile);
   // A valid answer wins over a quota refusal: the work is done or the question asked.
@@ -85,7 +89,7 @@ const FAILED = "failed";
 
 /** DIR-R11: the task once its running attempt ended; failed attempts beyond maxAttempts block it with a question. */
 // DIR-D23: a done task keeps its answer's review time, for the host's review report; an earlier one never stays.
-// CHK-R5: `check` ({ command, log, tail }) of a failed full check stays on the attempt, for the retry's prompt.
+// CHK-R5: `check` ({ command, log, tail }, and firstLog after a second run, CHK-D7) of a failed full check stays on the attempt, for the retry's prompt.
 export const endAttempt = (task, { now, result, reason, question, reviewTime, check }, maxAttempts) => {
   const attempts = [...task.attempts.slice(0, -1).map(({ check: _earlier, ...rest }) => rest), { ...task.attempts.at(-1), endedAt: now.toISOString(), result, reason, ...(check ? { check } : {}) }];
   // FLW-R9, R10: a correction's failures are counted apart from the task's earlier ones (a fresh count).

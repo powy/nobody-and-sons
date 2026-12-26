@@ -242,7 +242,7 @@ const targets = {
     ],
     owned: [[join(codexHome, "rules", "agent-workflow.rules"), adapter("codex", "agent-workflow.rules")]],
     // AGC-R6, AGC-Q8: in a VM, the kit's hooks and its interactive defaults, owned (Codex isn't run unattended,
-    // except by general-review.sh, which leaves this configuration out: CUT-D27).
+    // except by general-review.sh, which leaves this configuration out: CUT-D35).
     // config.toml is current when its top level has the kit's settings: what Codex adds (trusted projects) stays.
     vmOwned: () => [
       [join(codexHome, "hooks.json"), `${JSON.stringify(withHookNode(JSON.parse(adapter("codex", "hooks.json")), FACTORY_NODE), null, 2)}\n`],
