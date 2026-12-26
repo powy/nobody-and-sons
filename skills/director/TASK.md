@@ -7,7 +7,7 @@ Read first: this file, then the project's AGENTS.md and `~/director/<project>/go
 **Your task id** is the roadmap item's id, given in the prompt and in `$DIRECTOR_TASK` (e.g. `login`). Wherever this file says `<task id>`, write the roadmap item's id. The kit's task ID of your report is built from it (below), not with `task-id.mjs`.
 
 ## Your scope
-- This item only. Not the next one, not the roadmap: the loop orders the work. **The director's folder (`~/director/<project>/`) is the loop's**: never write there, never run git there, except the one answer file below.
+- This item only. Not the next one, not the roadmap: the loop orders the work. **The director's folder (`~/director/<project>/`) is the loop's**: never write there, never run git there, except the one answer file below. The passes in its `check-passes/` are written by the factory's helper alone ("Before you answer `done`"): never make, copy or change one.
 - **Your working folder is the repo**: the checkout (`~/<project>`) or, when tasks run side by side, a worktree of it (`~/<project>-tasks/<id>`, or `<id>.2`, `<id>.3`… beside one that was kept), the folder you start in. Work there only: never in the checkout or another task's worktree when you are in your own, never `git worktree` commands (the loop makes and removes them).
 - On this branch only, the one the loop checked out (its name is in `$DIRECTOR_BRANCH`): commit everything you do here, in small commits; leave nothing uncommitted. **Never create another branch**, even where a skill or rule says to (the slice skill's branch, the feature skill's `docs/…` branch for PR 0, the director skill's "one branch per piece of work"): this branch is the task's, whatever it holds. Never commit on `main`.
 - **never push**: the loop pushes your branch once your answer is `done`, the review document is there and the project's checks pass.
@@ -37,9 +37,7 @@ The loop reads your session's own log, not your words: it refuses a `done` whose
 - **On the tests**, at the red-test gate, before the code.
 - **On the review's findings**, launched once the last reviewer has finished, with everything they reported: minor findings too, and even when they found nothing. Ask it for a decision on every finding, each keeping its severity (accepting a minor one doesn't make it blocking), and, when there are none, whether the reviews cover the spec and the diff. The loop refuses a `done` without this run (`arbiter: not run on the review's findings`); the run on the tests doesn't count for it. If reviewers run again after a fix, run the arbiter again after them: the last reviewer's end is what counts.
 
-1. Run the project's checks (AGENTS.md, Checks; or its package scripts) and fix what fails: all of them, the slow suites (integration, end-to-end) included, with the full check command your prompt names. The loop runs that same command on your branch before pushing it and a failure there fails the attempt, but you have the context to fix it now.
-   - **Waiting for a long command** (this check, or any other): run it in the foreground, with your tool's time limit raised above what the command needs. If the limit can't go that high, use your tool's own background mode, which tells you when it ends, and raise its limit too. If you start it with `&`, use `wait <pid>` in the same shell call, under the same limit: another shell can't wait for it and returns at once. Never loop on `pgrep -f <name>` or `ps | grep <name>`: they find the waiting shell itself, whose command line holds the name, so the wait never ends.
-2. Write the **review document**, which is the kit's report (the project's `docs/reports/_report-template.md`) and the slice skill's: one file, as the project's own checks expect it (DIR-D23).
+1. Write the **review document**, which is the kit's report (the project's `docs/reports/_report-template.md`) and the slice skill's: one file, as the project's own checks expect it (DIR-D23).
    - **Its place:** a new file `docs/reports/<task ID>.md`, the task ID being `<UTC YYYY-MM-DD-HHMM>Z_none_<task id>` (e.g. `docs/reports/2026-12-08-0930Z_none_login.md`); for a slice of a spec, `docs/reports/<CODE>/S<n>_<task ID>.md`. Use the time you write it.
    - **Its first lines:** `# <the PR's proposed title>` (the project's PR title format), then the template's header, every line kept:
      ```markdown
@@ -62,12 +60,17 @@ The loop reads your session's own log, not your words: it refuses a `done` whose
      The commands or steps that show it works, from a fresh checkout of the branch.
 
      ## Verification
-     The checks you ran and their results (counts), the arbiter's verdict at the red-test gate, the review's outcome.
+     The checks you ran while working and their results (counts), the arbiter's verdict at the red-test gate, the review's outcome. The full check of step 3 comes after this text: say that it runs on the branch's last commit, never a result you haven't seen.
      ```
      And, only when you have something to say, the template's other sections, before "How to check": `## What was tried` (approaches abandoned, and why), `## Findings` (what the work revealed: hidden constraints, wrong assumptions), `## Open points` (follow-ups, limits, risks).
    - It stays in the project's history: write it as a permanent record, nothing about this session; the `To confirm:` bullets are its only mention of the review to come.
 
-3. Commit it on the branch. The loop refuses a `done` without it, or with its title, a header line or a section missing or empty: the attempt fails and the task is tried again, then blocked.
+2. Commit it on the branch. The loop refuses a `done` without it, or with its title, a header line or a section missing or empty: the attempt fails and the task is tried again, then blocked.
+
+3. Run the project's full check, `nbs-director full-check`, once, on your final commit: the document's. It runs the command your prompt names, the slow suites (integration, end-to-end) included, in a clean copy of that commit, and records its pass. The loop reuses that pass when your branch's tip is that very commit, and otherwise runs the same command itself before pushing; a failure there fails the attempt.
+   - **While you work,** run the fast checks and the tests of what you touch. Where the slice, check or review skill asks for the full suite after the review, this run is it: don't run it twice.
+   - **When it fails,** you have the context to fix it now: fix, commit, and run it again on the new final commit. A fix of the code is reviewed again as above. Any commit after a pass, even of a document, needs a new run.
+   - **Waiting for a long command** (this check, or any other): run it in the foreground, with your tool's time limit raised above what the command needs. If the limit can't go that high, use your tool's own background mode, which tells you when it ends, and raise its limit too. If you start it with `&`, use `wait <pid>` in the same shell call, under the same limit: another shell can't wait for it and returns at once. Never loop on `pgrep -f <name>` or `ps | grep <name>`: they find the waiting shell itself, whose command line holds the name, so the wait never ends.
 
 ## Your answer
 Before you end, write the answer file whose path is in `$DIRECTOR_OUTCOME` (the prompt names it too), as JSON:
