@@ -7,6 +7,7 @@ A meaning that ends with one of these codes comes from a spec still to be approv
 | Term | Meaning | Code name | Not to be confused with / don't use |
 |---|---|---|---|
 | Host | The physical machine that runs the VMs, the bare repos and the archive | `host` | "server", "machine" |
+| Factory | One installation of nbs: a host, its projects and its interface. A user may have several, one per distant computer; each page and each notification names its own (RMT) | `hostName`; the others: `ui.factories` | "instance" (the instance repo and folder), "site"; `factory` (the service account) |
 | VM | The virtual machine where one project's agents work, one VM per project | `vm` | "box", "sandbox", "container" (Docker containers run inside the VM) |
 | nbs dev VM | The VM of the factory's own repo, `nbs-nobody-and-sons` (ADR-0007, ADR-0008) | `vm` of project `nobody-and-sons` | "factory VM" (the factory runs on the host) |
 | Test-host profile | The extra capabilities of the nbs dev VM: nested libvirt and a host copy to run the factory's scripts against (ADR-0008) | `testHost` (`projects.<name>.testHost`) | "dev mode" |

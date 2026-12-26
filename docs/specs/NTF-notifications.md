@@ -76,6 +76,11 @@ A "Correction" is where the code at `main` 611ded8, the BRD or RMT spec, a stand
   - Correction, a changed key pair: a push service refuses a message signed by another key than the one the browser subscribed with, usually with 403 (RFC 8292), not 404 or 410, so NTF-D9's "every device turns notifications on again" would never be said. Each subscription keeps the public key it was made with. When that isn't the host's present key, nothing is sent and the settings page says to turn notifications on again.
   - Correction, between two tries: the store is read again before each, so a device unpaired or turned off meanwhile gets nothing more. The refresher never waits for a message: a slow push service must not hold the snapshots.
   - Correction, a restart during the tries: the message isn't tried again; its result is unknown (NTF-R7).
+- NTF-R9: Every message names its factory, so that a phone that several factories write to says which one speaks. NTF-R4's line becomes `<factory> · <project>: <what>`, and a text that starts with `nbs:` (an event of the host, a grouped message) starts with `<factory>:` instead. The name is the one its pages show, its host's name (RMT-R14). It counts in the 120 characters and is never cut, as the project isn't.
+  - Each factory writes by itself: a device turns notifications on in each one, with rules of its own there, and the limit of six messages an hour is each factory's. A tap opens the page of the factory that sent the message.
+  - The event's key and the events' log don't change: a log is one factory's.
+  - The ntfy topic: with `detail: "names"` the line names the factory too; with `"count"` the text stays `nbs: <n> things need you` (NTF-Q17).
+  - A payload the worker can't read still shows `nbs: something happened`.
 
 ## Constraints
 
@@ -114,11 +119,12 @@ Q1 to Q9 come from the first draft; Q10 to Q16 from checking it. The ones that w
 | NTF-Q14 | What does ntfy's `<n> things need you` count? | The events that message stands for: one, or more after grouping. | The lines of the home page's `Needs you` (BRD-R7), which leave out a stopped role or a full disk. | | |
 | NTF-Q15 | Does a tap on a notification open the page with the device's cookie, which is `SameSite=Strict`? | Yes: the worker opens an address of its own origin. To check on the phone with NTF-S3. | The tap lands on the bare 403: the worker opens a static page with one link instead. | | |
 | NTF-Q16 | Is the ntfy channel wanted now, with its address in the host file? | Yes, as drafted: built last (NTF-S4), switched off, the address in the host file, which git ignores but which is copied, readable by `factory`, with the installed engine. | NTF-S4 is left out; or the address goes in a file of mode 600 under `<state>/ui/`, and only `detail` stays in the host file. | | |
+| NTF-Q17 | Does the ntfy text with `detail: "count"` name the factory? | No: that text holds a number and no name (NTF-R6, NTF-D7), since the ntfy server reads it. Two factories can post to two topics. | The text becomes `<factory>: <n> things need you`: the server learns the host's name. | | |
 
 ## Decisions
 <!-- By: me (the human) or agent -->
 
-D1 to D10 come from the first draft (2026-12-24), D11 to D13 from checking it (2026-12-25). All are to be confirmed by the user, whose merge of this spec approves them.
+D1 to D10 come from the first draft (2026-12-24), D11 to D13 from checking it (2026-12-25). All are to be confirmed by the user, whose merge of this spec approves them. D14 and D15 come from the user's review of 2026-12-26.
 
 - NTF-D1 (by: agent): events are the differences between two successive snapshots, computed by a pure function; each has a kind and a key, and a key already logged is never sent again. Why: the snapshot is what the board shows, so a notification never says something the page contradicts; no second watcher of the VMs, the mailbox or GitHub; it is tested with two fixture documents. ADR: none
 - NTF-D2 (by: agent): Web Push, with VAPID (RFC 8292) and message encryption (RFC 8291), written with `node:crypto` only and tested against the RFC's published example. Why: it reaches an Android phone with the page closed, without an account, an app or a credential on the host; the two RFCs fit in a few hundred lines, and ADR-0002 rules a package out. ADR: [ADR-0029](../adr/0029-events-leave-as-encrypted-push-messages.md)
@@ -133,6 +139,8 @@ D1 to D10 come from the first draft (2026-12-24), D11 to D13 from checking it (2
 - NTF-D11 (by: agent): each place where the code, another spec, a standard or the draft itself contradicts a requirement is written beside it as a correction, and the requirement's own text stays. Why: the slices are cut from that text and name its ids; BRD and RMT do the same. ADR: none
 - NTF-D12 (by: agent): messages are sent with `node:https` and a `lookup` that checks, not with `fetch`. Why: the address checked must be the address used, and `fetch` can't promise it without a package. ADR: none
 - NTF-D13 (by: agent): the settings page has a script of its own, which ADR-0028 doesn't foresee. Why: a browser subscribes from a script only; every other page keeps ADR-0028's rule. ADR: ADR-0029
+- NTF-D14 (by: user, 2026-12-26): a notification names its factory. Why: the user may have several, one per distant computer (RMT-D14). ADR: none
+- NTF-D15 (by: agent, 2026-12-26; to confirm by the user): the name comes first in the line, also for a user with one factory. Why: one form to read and to test; the title of the message then says who speaks. ADR: none
 
 ## Rejected alternatives
 
@@ -159,6 +167,7 @@ Feature flag: none — each slice is inert until a device turns notifications on
 | NTF-S3 | A paired device turns notifications on from its settings page | NTF-R3, NTF-R4, NTF-R5 | usable alone: nothing is sent to a device that didn't ask | | none | todo |
 | NTF-S4 | An ntfy topic gets a count of what needs the user | NTF-R6 | usable alone: off without the `notify.ntfy` key; optional (NTF-Q16), nothing later needs it | | none | todo |
 | NTF-S5 | Review of the whole feature of the notifications, with the fixes it calls for | NTF-R1 to NTF-R8 | usable alone: fixes only | | none | todo |
+| NTF-S6 | A notification names the factory it comes from | NTF-R9 | usable alone, after S3 and RMT-S13: only the texts change | | none | todo |
 
 ### Slicing rationale
 
@@ -167,6 +176,8 @@ The order follows what can be judged alone. NTF-S1 gives events and their log wi
 A real subscription exists only once a page has made one with the host's public key. So in NTF-S2 `nbs ui push-test` is proven with a subscription made by the tests, and the first message to a phone, with NTF-Q8's check, comes with NTF-S3.
 
 NTF-S3 is the largest in parts. If it doesn't fit one pull request, it is cut in two: S3a, the page, the worker, the texts and the hourly limit, with the kinds on by default; S3b, the choice of kinds and the quiet hours.
+
+NTF-S6 was added by the user's review of 2026-12-26. It comes after the review of the whole, which doesn't cover it.
 
 Each slice stacks on the one before. All of them come after the board's refresher (BRD-R5) and its script (BRD-R19), and after the paired devices (RMT-R5, RMT-R6). NTF-S1 also needs the state copy's own date (BRD-S1), and reads the board's stages (BRD-S4), trains (BRD-S16) and hidden branches (BRD-S18), and the roles' status (ROL-S15): a kind whose facts aren't there yet gives nothing.
 
@@ -202,6 +213,7 @@ Each slice stacks on the one before. All of them come after the board's refreshe
 - Routes: `/events-log` (NTF-S1); `/settings` and `/sw.js` (NTF-S3). `/sw.js` is served from the root path, so its scope covers the interface's pages without a `Service-Worker-Allowed` header. It is one more entry of the static files' fixed list, by the same rule (RMT-Q12), but at a fixed address and never cached: a worker is updated by reading the same address again.
 - Command `nbs ui push-test <device>` (NTF-S2): one test message to a device's subscription; prints the answer's status. An unknown device, or one without a subscription, is a refusal that lists those that have one.
 - Host-file key `notify.ntfy`: `{url, detail}`, `detail` being `count` (default) or `names` (NTF-S4); documented in `config/README.md`, refused in `config/defaults.json`. As for `ui.remote`, the service reads it at its start. Key `prune.events.keepDays`, 90 by default (NTF-S1).
+- The factory's name in a message is the configuration's `hostName` (NTF-S6). The host-file key that names the other factories, `ui.factories` (RMT-S13), isn't read here: a factory writes for itself only.
 - The content security policy gains `worker-src 'self'` (NTF-S3).
 - Rules of other specs changed, each edited by the slice that changes it: PRN-R1, R2 and R10, the fields of BRD's snapshot and trains, and ROL-R21 on when the status is written, to settle before ROL-S15 is built (NTF-S1); RMT-R7 with its table of requests, RMT-R8 on what its capped file holds, RMT-R13's steps for a lost phone, and what RMT says the devices' store holds (NTF-S3).
 
@@ -217,6 +229,7 @@ Each slice stacks on the one before. All of them come after the board's refreshe
 | NTF-R6 | unit, integration | No key: no request at all; `count`: the whole request, headers included, holds a number and no name; `<n>` after grouping; an unknown `detail` refused; `names`: the event's line; an `http` address is a configuration error; the key refused in the defaults; a kind off by default isn't posted; the limit of an hour; a private address accepted, a redirect not followed; a failed post tried again; the time and size limits |
 | NTF-R7 | integration | An event and each of its outcomes are lines of the log; `/events-log` shows the last 200 with what was sent, across a change of month; the file is only ever appended to; the event's line is there before the request; a crash after `sending`, before any answer and between two tries: result unknown, nothing sent again, a group's events included; a crash before `sending`; an event held for one device and sent to another; a key of the last closed month gives nothing; the fifty-first event of an hour gives one message, and a failed check still rings; markup planted in a branch name is escaped; mode 600; a cut last line; the month's rename, never over an existing file; pruning removes a closed file past its time and never the open one |
 | NTF-R8 | unit, integration | 404 and 410 remove the subscription, and the device's pages say since when; a new one made before the old one's 410 stays; a 503, a 429 and no answer are retried three times at the growing waits (the clock injected), then recorded as failed and shown, on the settings page too; a device unpaired between two tries gets nothing more; a subscription made with another host key is not sent to, and its page says so; a push service that never answers doesn't delay a snapshot |
+| NTF-R9 | unit | The text of each kind, of the host's events and of each grouped message starts with the factory's name; the 120 characters hold with a long host name, a long project and a long branch, only the branch being cut; the ntfy text for `names` and for `count` |
 | On the user's phone | by hand, with NTF-S3 | A message arrives with the page closed and the screen locked; a push service accepts a token without a contact (NTF-Q8); a tap opens the branch's page (NTF-Q15); `Turn off` |
 
 ## Closing
