@@ -28,7 +28,7 @@ const entryProblem = ({ path, type, size }: SentEntry): string | null => {
   // Only the names of the folder itself have a type to respect; below them, a file or a folder.
   const wanted = SENT_NAMES[path];
   if (wanted === "folder" && type !== "folder") return `${path} is not a folder`;
-  if ((wanted === "file" || type !== "folder") && type !== "file") return `${path} is not a regular file`;
+  if (type === "other" || (wanted === "file" && type !== "file")) return `${path} is not a regular file`;
   return size > FILE_MAX ? `${path} is over 256 KiB` : null;
 };
 
@@ -111,7 +111,7 @@ export const sendScript = (project: string, payload: string, { stamp, dryRun }: 
     // Run in the VM's login shell: whatever the dotfiles set is undone, as nbs correct's script does.
     "set +e +u +f +C",
     "unalias -a 2>/dev/null",
-    "unset -f base64 cat cmp cp cut diff dirname exit find grep mapfile mkdir mktemp mv printf read rm sed sha256sum sort trap umask true test [ 2>/dev/null",
+    "unset -f base64 cat cd cmp cp diff dirname exit find grep mapfile mkdir mktemp mv printf read rm sed sha256sum sort trap umask true test [ 2>/dev/null",
     "IFS=$' \\t\\n'",
     `folder=${directorFolder(project)}`,
     // The input is read whole whatever comes: ssh would otherwise fail on the write, not with this script's status.
@@ -143,13 +143,23 @@ export const sendScript = (project: string, payload: string, { stamp, dryRun }: 
     `  sed 's/^/nbs-send problem /' "$scratch/said" "$scratch/problems"`,
     "  return 1",
     "}",
+    // Whether something there stops the path from being written: a folder of its name, or, among the folders it goes
+    // through, a file or a link (never written through: it may lead out of the director's folder).
+    "nbs_blocked() {",
+    '  [ -d "$folder/$1" ] && return 0',
+    "  local at=$folder rest=$1",
+    '  while [ "${rest#*/}" != "$rest" ]; do',
+    "    at=$at/${rest%%/*}; rest=${rest#*/}",
+    '    if [ -L "$at" ] || { [ -e "$at" ] && [ ! -d "$at" ]; }; then return 0; fi',
+    "  done",
+    "  return 1",
+    "}",
     `nbs_check || exit ${REFUSED}`,
     "changed=(); dropped=(); roadmap=no",
     `mapfile -d '' -t files < <(cd "$new" && find . -type f -printf '%P\\0' | sort -z)`,
     'for path in "${files[@]}"; do',
     '  if cmp -s "$folder/$path" "$new/$path"; then continue; fi',
-    '  parent=$(dirname "$folder/$path")',
-    `  if [ -d "$folder/$path" ] || { [ -e "$parent" ] && [ ! -d "$parent" ]; }; then nbs_say problem "$path: a file and a folder have the same name there"; exit ${IN_THE_WAY}; fi`,
+    `  if nbs_blocked "$path"; then nbs_say problem "$path: a link, or a file and a folder of the same name, is in the way there"; exit ${IN_THE_WAY}; fi`,
     '  changed+=("$path")',
     '  if [ "$path" = roadmap.md ]; then roadmap=yes; fi',
     "done",
@@ -195,7 +205,7 @@ export const sendReport = ({ ok, stdout, error, status }: SendResult, { vm, proj
   const reason = status === null || status === undefined ? undefined : nothingInstalled(vm, project)[status];
   if (reason !== undefined) return failure(reason, ["nothing installed"]);
   if (dryRun) return failure(`the dry run in ${vm} failed (${error ?? "its script didn't reach its end"})`, ["nothing changed"]);
-  if (status === REFUSED_LATE) return failure(`the check just before roadmap.md did not accept it any more, so roadmap.md was not installed`, [...done, ...kept]);
+  if (status === REFUSED_LATE) return failure(`the check just before roadmap.md did not accept it any more, so roadmap.md was not installed`, done.length > 0 ? [...done, ...kept] : ["nothing installed"]);
   // The connection may have dropped in the middle: only what was said is known.
   return failure(`the install in ${vm} failed (${error ?? "its script didn't reach its end"})`, [...(done.length > 0 ? done : ["no file is known to be installed"]), ...kept, "more may be there: run it again, a file already as sent is left as it is"]);
 };

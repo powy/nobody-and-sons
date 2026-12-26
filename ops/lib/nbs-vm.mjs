@@ -78,6 +78,15 @@ const ssh = (access, remoteCommand, timeoutMs, input) =>
     maxBuffer: VM_OUTPUT_MAX_BYTES,
   });
 
+/** Why a command in the VM failed, in one line, from spawnSync's result. */
+export const failureReason = ({ error, status, stderr }, timeoutMs) => {
+  if (error?.code === "ETIMEDOUT") return `no answer within ${Math.round(timeoutMs / 60000)} min`;
+  if (error?.code === "ENOBUFS") return `stopped: more than ${VM_OUTPUT_MAX_BYTES / 1024 ** 2} MiB of output`;
+  // EPIPE: ssh ended before it had read its whole input (no connection, say); its own words say why.
+  const endedFirst = error?.code === "EPIPE" && typeof status === "number";
+  return error && !endedFirst ? error.message : lastLine(stderr) || `exit ${status}`;
+};
+
 /**
  * Runs a bash script in the VM as agent, in a login shell (the dotfiles' PATH). Its output is captured, never
  * streamed raw (VM-D16).
@@ -93,16 +102,8 @@ export const runInVm = (access, script, { timeoutMs = VM_COMMAND_TIMEOUT_MS, inp
   const stdout = printable(result.stdout ?? "");
   const stderr = printable(result.stderr ?? "");
   if (result.status === 0) return { ok: true, stdout, stderr };
-  const why =
-    result.error?.code === "ETIMEDOUT"
-      ? `no answer within ${Math.round(timeoutMs / 60000)} min`
-      : result.error?.code === "ENOBUFS"
-        ? `stopped: more than ${VM_OUTPUT_MAX_BYTES / 1024 ** 2} MiB of output`
-        : result.error
-          ? result.error.message
-          : lastLine(result.stderr) || `exit ${result.status}`;
   // FLW-S5: the script's exit status (null when it didn't end by itself), for a script that gives one a meaning.
-  return { ok: false, stdout, stderr, error: why, status: result.status ?? null };
+  return { ok: false, stdout, stderr, error: failureReason(result, timeoutMs), status: result.status ?? null };
 };
 
 /** CMD-R10: the VM's state from one read-only SSH call. */

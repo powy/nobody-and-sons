@@ -188,7 +188,7 @@ test("CUT-R11: an old launcher installs nothing, whatever its exit, and what it 
 });
 
 test("CUT-R11: dotfiles that print, set -e or define commands change nothing; one that reads the input is caught", () => {
-  const p = fresh({ profile: "echo hello\nset -e\nset -o noclobber\ncp() { echo hijacked; }\nmv() { echo hijacked; }\nalias cat='echo hijacked'\n" });
+  const p = fresh({ profile: "echo hello\nset -e\nset -o noclobber\ncp() { echo hijacked; }\nmv() { echo hijacked; }\ncd() { builtin cd \"$@\" && ls; }\nalias cat='echo hijacked'\n" });
   assert.equal(p.run(), 0, p.complained.join("\n"));
   assert.equal(readFileSync(join(p.director, "roadmap.md"), "utf8"), SENT["roadmap.md"]);
   refusedUntouched(fresh({ profile: "read -r line\n" }), /did not arrive whole[\s\S]*nothing installed/);
@@ -254,6 +254,15 @@ test("CUT-R11: a VM that isn't running, no director's folder, a linked cuts/, or
   assert.equal(linked.run(), 1);
   assert.match(linked.complained.join("\n"), /cuts.*link/);
   assert.deepEqual(readdirSync(join(linked.home, "elsewhere")), []);
+});
+
+test("CUT-R11: a file, or a link, in the director's folder where a sent path needs a folder: refused, nothing installed nor written through the link", () => {
+  refusedUntouched(fresh({ sent: { "briefs/a/b/c.md": "x\n" }, live: { ...LIVE, "briefs/a": "a file\n" } }), /briefs\/a\/b\/c\.md.*in the way[\s\S]*nothing installed/);
+  const p = fresh({ sent: { "goals.md": "# Other\n", "briefs/sub/c.md": "x\n" } });
+  mkdirSync(join(p.home, "elsewhere"));
+  symlinkSync(join(p.home, "elsewhere"), join(p.director, "briefs", "sub"));
+  refusedUntouched(p, /briefs\/sub\/c\.md.*in the way[\s\S]*nothing installed/);
+  assert.deepEqual(readdirSync(join(p.home, "elsewhere")), []);
 });
 
 test("CUT-R11: a connection lost on the way never says that nothing was installed", () => {

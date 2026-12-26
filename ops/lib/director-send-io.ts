@@ -58,7 +58,7 @@ const readSent = (folder: string): Sent | { error: string } => {
     const files = read as SentFile[];
     const notText = files.map(sentTextProblem).find((found) => found !== null);
     if (notText) return refuse(notText);
-    return { folders: entries.filter(({ type }) => type === "folder").map(({ path }) => path), files, others: names.filter((name) => !Object.hasOwn(SENT_NAMES, name) && !name.startsWith(".")) };
+    return { folders: entries.filter(({ type }) => type === "folder").map(({ path }) => path), files, others: names.filter((name) => !Object.hasOwn(SENT_NAMES, name)) };
   } catch (error) {
     return refuse((error as Error).message);
   }
