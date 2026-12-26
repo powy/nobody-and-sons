@@ -10,10 +10,14 @@ Decided by the user in ADR-0011: V1 on the host only, bound to `localhost`; Node
 
 ## Non-goals
 - Reviewing a slice (impacts, ranked decisions), creating PRs, the PR queue, the to-do list, quota and usage (ADR-0011's later parts; the hourly service, `todo.md` step 6, produces the files they read).
-- Access from another machine (Tailscale, a login): later, its own spec. V1 refuses anything that isn't the local machine.
+- Access from another machine (Tailscale, a login): its own spec, [RMT](RMT-remote-interface.md) (draft). V1 refuses anything that isn't the local machine.
 - Talking with the director: a terminal session in the VM (ADR-0011).
 - A JavaScript front end: the pages work with plain HTML forms; a script may only improve them later.
 - Editing `config/hosts/<host>.json`: `nbs project init <address>` prints the snippet, the user adds it by hand (CMD-R6).
+- Lifted by the spec [BRD](BRD-board.md) (draft), for what the board does: reviewing a slice, by reading its report and its changes (BRD-R8, BRD-R9, BRD-R24); approving its code stays on GitHub.
+- Lifted by BRD: creating pull requests, from a prepared plan the user approves (BRD-R10).
+- Lifted by BRD: the queue, by asking the project's own for a merge, or merging directly behind a warning where there is none (BRD-R13 to BRD-R15).
+- Lifted by BRD: a script, one of the interface's own, without which every page still works (BRD-R19).
 
 ## Requirements
 - UI-R1: `nbs ui [--port <n>] [--host <name>]` starts the server in the foreground, as the user (it refuses root, CMD-R3), bound only to its own loopback address `127.8.7.38` (UI-D7); default port 8738. It prints the address to open, with its launch secret (UI-R11), and runs until Ctrl-C. A port already in use stops it with that reason.
