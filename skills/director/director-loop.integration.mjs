@@ -63,6 +63,7 @@ if [ -n "$DIRECTOR_UPKEEP" ]; then
     resolve) printf 'a\\nmain own\\n' > work-a.txt; git add -A; git commit -q --no-edit
              printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
     markers) git add -A; git commit -q --no-edit; printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
+    litter) echo scratch > scratch.txt;;
     bad) echo bad > work-a.txt; git add -A; git commit -q --no-edit; printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
     third) printf 'a\\nmain own\\n' > work-a.txt; git add -A; git commit -q --no-edit; git merge -q --no-edit origin/feat/other
            printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
@@ -2408,6 +2409,17 @@ test("FLW-D25: a short session that leaves markers, breaks the light check, retu
     assert.ok(isAncestor(home, "main", "feat/a"), mode);
     assert.equal(verdictOf(home, "a")[0], "full", `${mode}: the long session's result is checked in full`);
   }
+});
+
+test("FLW-D25 (review): the files a failed short session left are put in a stash, said, and the long one starts", () => {
+  const { home } = smallConflict("short-litter", ["litter", "resolve"]);
+  assert.match(settleUpkeep(home, "a").stdout, /a: its short upkeep session left files in .*scratch\.txt.*: put in its git stash/);
+  assert.equal(git(shop(home), "show", "stash@{0}^3:scratch.txt"), "scratch");
+  assert.match(git(shop(home), "stash", "list"), /left by the short upkeep session of a/);
+  step(home);
+  assert.equal(taskState(home, "a").upkeep.kind, "long");
+  settleUpkeep(home, "a");
+  assert.equal(taskState(home, "a").upkeeps.at(-1).result, "done");
 });
 
 test("FLW-D25: a long session that fails after the short one marks the branch: no third session for the pair", () => {

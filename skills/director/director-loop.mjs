@@ -1713,6 +1713,17 @@ const deliverUpkeep = (paths, task, settings, changed) => {
 const mergedMeanwhile = (checkout, task) => mergedNow(checkout, tipsOf(task));
 
 /**
+ * FLW-D25: the files a short session left untracked in the checkout (clean when it started) put in a git stash, said: they
+ * would hold the long one that comes next. Kept, never dropped: they may be the user's to see.
+ */
+const setLeftFilesAside = (checkout, id, session) => {
+  const left = git(checkout, "status", "--porcelain").out;
+  if (left === "") return;
+  const stashed = git(checkout, "stash", "push", "-q", "-u", "-m", `left by the short upkeep session of ${id} (${session})`);
+  console.log(`${id}: its short upkeep session left files in ${checkout} (${listed(left.split("\n"))}): ${stashed.status === 0 ? "put in its git stash" : `they couldn't be stashed: ${stashed.err}`}`);
+};
+
+/**
  * FLW-R5, R6: the running upkeep session settled, at each step while one runs (the step holds after it): still
  * running (said), or ended: its result pushed, the branch marked, or (a stop, the quota, a merge meanwhile) left
  * unmarked; its answer set aside and the checkout put back in every case.
@@ -1745,6 +1756,7 @@ const settleUpkeep = (paths, settings, task, { stopRequested, dryRun }) => {
   putBranchesBack(checkout, `${task.id}: its upkeep session`, upkeep, changed);
   putBack(checkout, upkeep.returnTo);
   const ended = upkeepEnded({ ...task, ...pushed }, { now, result: result.result, reason: result.reason, question: result.question, pushed: delivered.tip });
+  if (ended.upkeep) setLeftFilesAside(checkout, task.id, upkeep.session);
   writeTask(paths.tasks, ended);
   recordUpkeep(paths, ended);
   // Judged and recorded: the answer kept beside, never read again (one left by a crash before is set aside at the
