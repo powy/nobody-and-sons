@@ -14,11 +14,11 @@ import { fileURLToPath } from "node:url";
 import { format, parseArgs } from "node:util";
 import { CHECK_PASSES, checkPassPath, isCheckPassName, PASS_LIFETIME_MS, reusablePassTime, reuseNote } from "./lib/check-passes.mjs";
 import { cleanCopy, dropCleanCopy, restoreCopy } from "./lib/clean-copy.mjs";
-import { writeWhole } from "./lib/files.mjs";
+import { readTasks, writeWhole } from "./lib/files.mjs";
 import { takeLock } from "./lib/lock.mjs";
 import { bootId, groupAlive, identityOf, readStat } from "./lib/proc.mjs";
 import { git, GIT_ENV, GIT_TIMEOUT_MS } from "./lib/git.mjs";
-import { contains, mergedNow } from "./lib/merged.mjs";
+import { contains, mergedNow, mergedTasks } from "./lib/merged.mjs";
 import { sessionRunning } from "./lib/process.mjs";
 import { ALLOWED_STATUSES, lastRateLimitStatus } from "./lib/quota.mjs";
 import { parseRoadmap } from "./lib/roadmap.mjs";
@@ -193,16 +193,6 @@ const outsideChanges = (folder) => {
   return listed.split("\0").filter(Boolean).map((entry) => (/^[ MADRCU?!]{2} /.test(entry) ? entry.slice(3) : entry));
 };
 
-const readTasks = (tasksFolder) =>
-  existsSync(tasksFolder)
-    ? Object.fromEntries(
-        readdirSync(tasksFolder)
-          .filter((name) => name.endsWith(".json") && !name.endsWith(".outcome.json"))
-          .map((name) => JSON.parse(readFileSync(join(tasksFolder, name), "utf8")))
-          .map((task) => [task.id, task]),
-      )
-    : {};
-
 const writeTask = (tasksFolder, task) => {
   mkdirSync(tasksFolder, { recursive: true });
   const path = join(tasksFolder, `${task.id}.json`);
@@ -217,22 +207,6 @@ const sessionAlive = (attempt) => sessionRunning(attempt, { leader: readStat(att
 const quotaRefused = (sessionPath) => {
   const status = existsSync(sessionPath) ? lastRateLimitStatus(readFileSync(sessionPath, "utf8")) : undefined;
   return status !== undefined && !ALLOWED_STATUSES.has(status);
-};
-
-/**
- * DIR-R4: the done tasks whose branch the mailbox's main contains (fetched first, unless `fetch` is false). FLW-S2: or
- * the tip of its own work: a branch refreshed after it was sent, merged at that earlier tip, is merged too.
- */
-const mergedTasks = (checkout, tasks, { fetch, main = "origin/main" }) => {
-  if (fetch) git(checkout, "fetch", "-q", "origin");
-  const inMain = (commit) => git(checkout, "merge-base", "--is-ancestor", commit, main).status === 0;
-  return new Set(
-    Object.values(tasks)
-      .filter((task) => task.state === "done")
-      // FLW-R15: a retired task is merged for good: no git check.
-      .filter((task) => isRetired(task) || inMain(`origin/${task.branch}`) || (workTipOf(task) !== undefined && inMain(workTipOf(task))))
-      .map((task) => task.id),
-  );
 };
 
 // REV-R6: what was last said of approved-specs: said again only when it changes.
