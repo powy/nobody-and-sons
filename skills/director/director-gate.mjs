@@ -65,14 +65,17 @@ const recentEvents = (files) => files.slice(0, SESSIONS_READ).map((file) => last
 /** DIR-D10: the quota event of the newest session output that holds one, among the last few; null ends the search. */
 const latestQuota = (events) => events.find((quota) => quota !== undefined) ?? undefined;
 
-/** DIR-D22 (review): the weekly figures seen before: the recent sessions' and the last status file's. */
-const earlierWeeks = (events, statusText) => {
-  let previous;
+/** The last status file's content, or undefined (absent, or not JSON). */
+const parseStatus = (text) => {
   try {
-    previous = statusText === undefined ? undefined : JSON.parse(statusText);
+    return text === undefined ? undefined : JSON.parse(text);
   } catch {
-    previous = undefined;
+    return undefined;
   }
+};
+
+/** DIR-D22 (review): the weekly figures seen before: the recent sessions' and the last status file's. */
+const earlierWeeks = (events, previous) => {
   const fromStatus = [previous?.quota?.week, previous?.weekFloor]
     .filter((week) => week && typeof week.resetsAt === "string")
     .map((week) => ({ usedPercent: week.usedPercent, resetsAt: Date.parse(week.resetsAt) / 1000 }));
@@ -136,7 +139,8 @@ const main = (args) => {
   const files = sessionFiles(sessionsFolder);
   const events = recentEvents(files);
   const statusPath = join(folder, "status.json");
-  const earlier = earlierWeeks(events, readIfPresent(statusPath));
+  const previous = parseStatus(readIfPresent(statusPath));
+  const earlier = earlierWeeks(events, previous);
   let quota = withWeekFloor(latestQuota(events), earlier);
   let waitForProbe = isFresh(quota, new Date()) ? undefined : nextProbeAt(files, new Date());
   if (!isFresh(quota, new Date()) && !waitForProbe) {
@@ -151,7 +155,9 @@ const main = (args) => {
   const now = new Date();
   const decision = gateDecision(parsed.settings, quota, now, { nextProbeAt: waitForProbe });
   console.log(gateReport(decision, quota).trimEnd());
-  if (!dryRun) writeStatus(statusPath, { ...gateStatus(decision, quota, now), ...(weekFloor(quota, earlier) ? { weekFloor: weekFloor(quota, earlier) } : {}) });
+  const floor = weekFloor(quota, earlier);
+  // REV-R6: `specs` is the loop's, written before it asks the gate: kept.
+  if (!dryRun) writeStatus(statusPath, { ...gateStatus(decision, quota, now), ...(floor ? { weekFloor: floor } : {}), ...(previous?.specs ? { specs: previous.specs } : {}) });
   return decision.go ? 0 : 1;
 };
 
