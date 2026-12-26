@@ -248,3 +248,23 @@ test("PRV-R9 (review, round 3): the old job left running (nothing to rename) is 
   assert.match(plan.notes.join("\n"), /nbs-meeting\.service is still running.*systemctl --user reset-failed nbs-meeting\.service/);
   assert.doesNotMatch(planReviewTimer(want, { ...facts, old: installedOld }).notes.join("\n"), /still running/);
 });
+
+// PRV-D6 (confirmed on 2026-12-11): the timer's run refused while a prepare holds the lock is not a failure of the unit.
+
+test("PRV-D6: the review service accepts exit 75, a prepare refused because another one runs, and no other failure", () => {
+  const lines = reviewUnits({ hostName: "box" }).service.split("\n");
+  assert.deepEqual(lines.filter((line) => line.startsWith("SuccessExitStatus=")), ["SuccessExitStatus=75"]);
+  const inService = lines.slice(lines.indexOf("[Service]") + 1);
+  assert.ok(inService.includes("SuccessExitStatus=75"), "in [Service], where systemd reads it");
+});
+
+test("PRV-D6: nbs factory update rewrites a service installed without it, leaving the timer alone; a second run plans nothing", () => {
+  const units = reviewUnits(want);
+  const before = units.service.split("\n").filter((line) => !line.startsWith("SuccessExitStatus=")).join("\n");
+  const installed = { ...facts, service: before, timer: units.timer, enabled: true, active: true };
+  const plan = planReviewTimer(want, installed);
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(plan.actions, [{ type: "writeUserUnit", path: want.paths.service, content: units.service }, { type: "userDaemonReload" }]);
+  assert.match(formatPlan("review-timer", plan), /nbs-review\.service/);
+  assert.deepEqual(planReviewTimer(want, { ...installed, service: plan.actions[0].content }).actions, []);
+});
