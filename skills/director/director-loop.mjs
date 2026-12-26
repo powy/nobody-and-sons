@@ -791,23 +791,60 @@ const removeWorktree = (checkout, worktree) => {
   if (removed.status !== 0) console.log(`the worktree ${worktree} is kept: ${removed.err}`);
 };
 
+/** DIR-D21: a task's worktree: `<id>`, then `<id>.2`, `<id>.3`… beside the ones kept (no id holds a dot). */
+const worktreePath = (paths, id, number) => join(paths.worktrees, number === 1 ? id : `${id}.${number}`);
+
+/** The worktrees left to a task, any number missing in between. */
+const leftWorktrees = (paths, id) => {
+  if (!existsSync(paths.worktrees)) return [];
+  const isTaskWorktree = (name) => name === id || (name.startsWith(`${id}.`) && /^\d+$/.test(name.slice(id.length + 1)));
+  return readdirSync(paths.worktrees).filter(isTaskWorktree).map((name) => join(paths.worktrees, name));
+};
+
+/** A left worktree's fate (worktreeFate) with the commit it is at, "" when it has none. `isSafe`: the commit is held elsewhere. */
+const leftWorktreeFate = (worktree, branch, isSafe) => {
+  const head = git(worktree, "rev-parse", "-q", "--verify", "HEAD");
+  const onBranch = git(worktree, "branch", "--show-current").out === branch;
+  return { ...worktreeFate({ onBranch, headSafe: head.status === 0 && isSafe(head.out) }), commit: head.out };
+};
+
+/** A branch, local or the mailbox's as last fetched, holds the commit. */
+const onSomeBranch = (checkout, commit) => git(checkout, "for-each-ref", "--count=1", "--contains", commit, "refs/heads", "refs/remotes/origin").out !== "";
+
+/**
+ * DIR-D21, FLW-S8's rule: an earlier attempt's worktree removed when clean and nothing lives in it alone, kept and said
+ * with its commit when its HEAD is on no branch: null, or the problem that holds the task.
+ */
+const clearWorktree = (checkout, item, path) => {
+  const status = git(path, "status", "--porcelain");
+  if (status.status !== 0) return `${path} is in the way and isn't a worktree of ${checkout}: nothing starts until it is moved`;
+  if (status.out) return `${path} has uncommitted changes: nothing starts until they are committed or put away`;
+  const fate = leftWorktreeFate(path, item.branch, (commit) => onSomeBranch(checkout, commit));
+  if (fate.keep !== undefined) {
+    console.log(`${item.id}: the worktree ${path} is kept: ${fate.keep} (at ${fate.commit.slice(0, 12) || "no commit"})`);
+    return null;
+  }
+  const removed = git(checkout, "worktree", "remove", path);
+  return removed.status === 0 ? null : `can't remove the earlier worktree ${path}: ${removed.err}`;
+};
+
 /**
  * DIR-R6, DIR-D21: a worktree of the checkout for the item, on its branch (local, else the mailbox's, else new from
- * the mailbox's main): { checkout } or { problem }. A worktree left there is removed first, when clean.
+ * the mailbox's main): { checkout } or { problem }. The worktrees left by earlier attempts are cleared first; the new one
+ * takes the first free number.
  */
 const prepareWorktree = (paths, item, running, base) => {
   const checkout = paths.checkout;
-  const path = join(paths.worktrees, item.id);
   const fetch = git(checkout, "fetch", "-q", "origin");
   if (fetch.status !== 0) return { problem: `can't fetch the mailbox: ${fetch.err || "timed out"}` };
   git(checkout, "worktree", "prune");
-  if (existsSync(path)) {
-    const status = git(path, "status", "--porcelain");
-    if (status.status !== 0) return { problem: `${path} is in the way and isn't a worktree of ${checkout}: nothing starts until it is moved` };
-    if (status.out) return { problem: `${path} has uncommitted changes: nothing starts until they are committed or put away` };
-    const removed = git(checkout, "worktree", "remove", path);
-    if (removed.status !== 0) return { problem: `can't remove the earlier worktree ${path}: ${removed.err}` };
+  for (const left of leftWorktrees(paths, item.id)) {
+    const problem = clearWorktree(checkout, item, left);
+    if (problem !== null) return { problem };
   }
+  let number = 1;
+  while (existsSync(worktreePath(paths, item.id, number))) number += 1;
+  const path = worktreePath(paths, item.id, number);
   // A branch checked out in the checkout (an earlier run at 1) can't have a worktree: the checkout leaves it.
   if (git(checkout, "branch", "--show-current").out === item.branch) {
     const inCheckout = running.find((task) => task.attempts.at(-1).checkout === undefined);
@@ -1453,7 +1490,7 @@ const dryRunMain = (checkout, tips) => {
 };
 
 /**
- * FLW-R15, FLW-D17: each merged task retired once: its left worktree removed when clean, its local branch deleted when
+ * FLW-R15, FLW-D17: each merged task retired once: its left worktrees removed when clean, its local branch deleted when
  * nothing on it would be lost (the checkout leaving it first when on it and clean), else kept and said; its file
  * marked merged. The mailbox is never touched from the VM.
  */
@@ -1465,11 +1502,8 @@ const retireMergedTasks = (paths, tasks) => {
   // Nothing on it is lost: the commit is in main or in the task's last push.
   const isSafe = (task, commit) => contains(checkout, commit, "origin/main") || (Boolean(task.tip) && contains(checkout, commit, task.tip));
   for (const task of tasks) {
-    const worktree = join(paths.worktrees, task.id);
-    if (existsSync(worktree)) {
-      const head = git(worktree, "rev-parse", "HEAD");
-      const onBranch = git(worktree, "branch", "--show-current").out === task.branch;
-      const fate = worktreeFate({ onBranch, headSafe: head.status === 0 && isSafe(task, head.out) });
+    for (const worktree of leftWorktrees(paths, task.id)) {
+      const fate = leftWorktreeFate(worktree, task.branch, (commit) => isSafe(task, commit));
       if (fate.remove) removeWorktree(checkout, worktree);
       else console.log(`${task.id}: the worktree ${worktree} is kept: ${fate.keep}`);
     }

@@ -150,6 +150,7 @@ case "$mode" in
   sleep) trap 'echo interrupted >> "$HOME/interrupted"; exit 130' INT; echo half > "half-$DIRECTOR_TASK.txt"; while :; do sleep 1; done;;
   merge-half) git merge -q origin/main >/dev/null 2>&1; echo half-merged >> "$HOME/interrupted";;
   dirty) echo left > "left-$DIRECTOR_TASK.txt";;
+  leaves) git switch -q --detach; echo stray > "stray-$n.txt"; git add -A; git commit -qm "feat: stray $n";;
   unreadable) echo left > "left-$DIRECTOR_TASK.txt"; echo secret > "unreadable-$DIRECTOR_TASK.txt"; chmod 000 "unreadable-$DIRECTOR_TASK.txt";;
   orphan) node -e 'process.on("SIGINT", () => { require("fs").appendFileSync(process.env.HOME + "/interrupted", "child\\n"); process.exit(130); }); setInterval(() => {}, 1000);' &
           echo $! > "$HOME/child.pid";;
@@ -1468,6 +1469,70 @@ test("DIR-D21: a dirty worktree left from an earlier attempt: said, the task doe
   assert.ok(existsSync(join(worktree(home, "a"), "stray.txt")), "nothing lost");
 });
 
+test("DIR-D21: a worktree whose session left the branch with commits no branch has is kept, said with its commit; the next attempts start beside it", () => {
+  const home = makeHome("conc-stray", { roadmap: "- a: A\n  - areas: a\n", modes: ["leaves", "leaves", "sleep"], settings: { maxConcurrentTasks: 2, maxAttempts: 5 } });
+  const places = [worktree(home, "a"), worktree(home, "a.2"), worktree(home, "a.3")];
+  const headOf = (place) => git(place, "rev-parse", "HEAD");
+  const saysKept = (result, place) => result.stdout.split("\n").some((line) => line.startsWith("a: ") && line.includes(`${place} is kept`) && line.includes(headOf(place).slice(0, 12)));
+  step(home);
+  assert.equal(settle(home, "a").state, "waiting");
+  const first = headOf(places[0]);
+  const second = step(home);
+  assert.equal(headOf(places[0]), first, "its commit is still there");
+  assert.ok(saysKept(second, places[0]), second.stdout);
+  assert.equal(taskState(home, "a").attempts[1].checkout, places[1]);
+  assert.equal(settle(home, "a").state, "waiting");
+  const beside = headOf(places[1]);
+  const third = step(home);
+  assert.ok(saysKept(third, places[0]) && saysKept(third, places[1]), third.stdout);
+  waitHalf(home, ["a"], () => places[2]);
+  assert.equal(seen(home).at(-1), `a feat/a feat/a ${places[2]}`);
+  stopAll(home);
+  assert.deepEqual([headOf(places[0]), headOf(places[1])], [first, beside], "both commits are still there");
+  assert.equal(existsSync(places[2]), false, "the one on its branch is removed at its attempt's end, as before");
+});
+
+test("DIR-D21: a clean worktree left off the task's branch, its commit on another branch, is removed and its folder used again", () => {
+  for (const name of ["local", "mailbox"]) {
+    const home = makeHome(`conc-safe-${name}`, { roadmap: "- a: A\n  - areas: a\n", modes: ["sleep"], settings: { maxConcurrentTasks: 2 } });
+    git(shop(home), "worktree", "add", "-q", "--detach", worktree(home, "a"), "origin/main");
+    commitFile(worktree(home, "a"), "side.txt", "side\n", "feat: side");
+    commitFile(worktree(home, "a"), "later.txt", "later\n", "feat: later on side");
+    const side = git(worktree(home, "a"), "rev-parse", "HEAD");
+    if (name === "local") git(shop(home), "branch", "side", side);
+    else git(shop(home), "push", "-q", "origin", `${side}:refs/heads/side`);
+    // Behind the branch's tip: reachable from it, not at it.
+    git(worktree(home, "a"), "reset", "-q", "--hard", "HEAD~1");
+    const result = step(home);
+    assert.doesNotMatch(result.stdout, /is kept/, name);
+    assert.equal(taskState(home, "a").attempts[0].checkout, worktree(home, "a"), name);
+    waitHalf(home, ["a"]);
+    stopAll(home);
+  }
+});
+
+test("DIR-D21: a clean worktree left beside, on the task's branch, is removed: it would hold the branch", () => {
+  const home = makeHome("conc-beside", { roadmap: "- a: A\n  - areas: a\n", modes: ["sleep"], settings: { maxConcurrentTasks: 2 } });
+  // a.3, not a.2: the ones before it were put away by hand.
+  git(shop(home), "worktree", "add", "-q", "-b", "feat/a", worktree(home, "a.3"), "origin/main");
+  step(home);
+  assert.equal(taskState(home, "a")?.attempts[0].checkout, worktree(home, "a"));
+  waitHalf(home, ["a"]);
+  assert.equal(existsSync(worktree(home, "a.3")), false);
+  stopAll(home);
+});
+
+test("DIR-D21: a worktree off the branch with a commit of its own and uncommitted changes: said, the task doesn't start", () => {
+  const home = makeHome("conc-stray-dirty", { roadmap: "- a: A\n  - areas: a\n", modes: ["sleep"], settings: { maxConcurrentTasks: 2 } });
+  git(shop(home), "worktree", "add", "-q", "--detach", worktree(home, "a"), "origin/main");
+  commitFile(worktree(home, "a"), "stray.txt", "only in this worktree\n", "feat: stray");
+  writeFileSync(join(worktree(home, "a"), "open.txt"), "not committed");
+  const result = step(home);
+  assert.match(result.stdout, /a: .*shop-tasks\/a has uncommitted changes/);
+  assert.equal(taskState(home, "a"), undefined);
+  assert.ok(existsSync(join(worktree(home, "a"), "open.txt")), "nothing lost");
+});
+
 test("DIR-R6: with the maximum at 1 (the default), a task still runs in the checkout and nothing starts beside it", () => {
   const home = makeHome("conc-one", { roadmap: "- a: A\n  - areas: a\n- b: B\n  - areas: b\n", modes: ["sleep"] });
   step(home);
@@ -2276,6 +2341,27 @@ test("FLW-R15 (review): a merged task's clean worktree on its branch is removed 
   assert.match(result.stdout, /a: merged; feat\/a retired/);
   assert.equal(existsSync(worktree(home, "a")), false);
   assert.equal(localBranch(home, "feat/a"), false);
+});
+
+test("FLW-R15: a merged task's worktrees made beside a kept one follow the same rule", () => {
+  const home = makeHome("retire-worktree-beside", { roadmap: "- a: First\n" });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  mergeInMailbox(home, "feat/a");
+  if (git(shop(home), "branch", "--show-current") === "feat/a") git(shop(home), "switch", "-q", "--detach");
+  git(shop(home), "worktree", "add", "-q", "--detach", worktree(home, "a"), "feat/a");
+  commitFile(worktree(home, "a"), "stray.txt", "only in this worktree\n", "feat: stray");
+  git(shop(home), "worktree", "add", "-q", worktree(home, "a.2"), "feat/a");
+  git(shop(home), "worktree", "add", "-q", "--detach", worktree(home, "a.3"), "feat/a");
+  commitFile(worktree(home, "a.3"), "other-stray.txt", "only in this one\n", "feat: other stray");
+  const otherStray = git(worktree(home, "a.3"), "rev-parse", "HEAD");
+  const result = step(home);
+  assert.match(result.stdout, /a: the worktree .*shop-tasks\/a is kept: its HEAD left the branch/);
+  assert.match(result.stdout, /a: the worktree .*shop-tasks\/a\.3 is kept: its HEAD left the branch/);
+  assert.match(result.stdout, /a: merged; feat\/a retired/);
+  assert.equal(existsSync(worktree(home, "a")), true);
+  assert.equal(existsSync(worktree(home, "a.2")), false);
+  assert.equal(git(worktree(home, "a.3"), "rev-parse", "HEAD"), otherStray, "its commit is still there");
 });
 
 test("FLW-R15: --dry-run says what it would retire and changes nothing", () => {

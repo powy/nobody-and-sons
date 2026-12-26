@@ -10,10 +10,11 @@ export const retired = (task, now) => {
 export const isRetired = (task) => typeof task.merged === "string";
 
 /**
- * FLW-R15 (review): a retired task's left worktree may go only when nothing lives in it alone: it is on the task's
- * branch (whose own fate is decided after), or its HEAD is in main or in the task's last push. A worktree whose
- * session left the branch may hold commits no branch has (as settleRunning keeps it). `git worktree remove` then
- * refuses one with changes. { remove: true } or { keep: reason }.
+ * FLW-R15 (review), DIR-D21: a task's left worktree may go only when nothing lives in it alone: it is on the task's
+ * branch, or its HEAD is safe elsewhere. `headSafe` is the caller's check: in main or the task's last push when the task
+ * is retired (its branch's own fate is decided after), on any branch before a new attempt. A worktree whose session left
+ * the branch may hold commits no branch has (as settleRunning keeps it). `git worktree remove` then refuses one with
+ * changes. { remove: true } or { keep: reason }.
  */
 export const worktreeFate = ({ onBranch, headSafe }) => (onBranch || headSafe ? { remove: true } : { keep: "its HEAD left the branch: commits may be there" });
 
