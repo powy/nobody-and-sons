@@ -283,6 +283,14 @@ test("FLW-D15: a resolution whose second parent isn't in the base it names is he
   assertHeld(p, sent, /resolved a conflict, .*second parent isn't in GitHub's main/);
 });
 
+test("FLW-D15: a resolution against a branch it isn't built on is held, though GitHub has that branch", () => {
+  const p = fresh();
+  const sent = sentBranch(p, "feat/cart");
+  sentBranch(p, "feat/other");
+  record(p, "feat/cart", resolve(p, "feat/cart", { base: "feat/other" }));
+  assertHeld(p, sent, /resolved a conflict, .*feat\/other is neither main nor a branch it is built on/);
+});
+
 test("FLW-D15: a clean refresh on top of a resolution goes with it, when the record names the new tip", () => {
   const p = fresh();
   const { sent, tip } = resolved(p);
@@ -308,6 +316,7 @@ test("FLW-R14, D15: in a stack, the base's resolution goes first, then the branc
   record(p, "feat/c", cTip);
   const waiting = follow(p);
   assert.deepEqual(waiting.pushed, [], "nothing goes before the base's record");
+  assert.match(waiting.held.find((entry) => entry.branch === "feat/b").reason, /resolved a conflict in feat\/a: waits for feat\/a/);
   record(p, "feat/a", aTip);
   const result = follow(p);
   assert.equal(result.ok, true, result.error);
@@ -341,6 +350,27 @@ test("FLW-D24: the next review report lists each resolution sent, with its files
   assert.match(first, new RegExp(`## Resolutions sent since the last report \\(1\\)\\n- feat/cart ${tip.slice(0, 12)}, sent 20[^\\n]*: conflicts in README\\\\?\\.md\\n`));
   assert.doesNotMatch(prepare("2026-12-26T13:00:00Z"), /Resolutions sent/);
   assert.equal(readdirSync(join(reportsDir, p.project)).filter((name) => name.endsWith(".md")).length, 2);
+});
+
+test("FLW-D24: a list that can't be read is kept aside, said, and the new resolution is still listed; the report forgets nothing meanwhile", () => {
+  const p = fresh();
+  const { tip } = resolved(p);
+  record(p, "feat/cart", tip);
+  const file = join(p.paths.workspace, "resolutions-sent.json");
+  const reportsDir = join(scratch, `reports-${p.project}`);
+  mkdirSync(join(reportsDir, p.project), { recursive: true });
+  writeFileSync(join(reportsDir, p.project, "prepared.json"), JSON.stringify({ keys: [], suggestions: [], resolutions: ["feat/old cccc"] }));
+  writeFileSync(file, "not json");
+  const report = (now) => readFileSync(prepareReview(config, p.project, { dryRun: false, now, reportsDir, say: () => {} }).report, "utf8");
+  assert.match(report("2026-12-26T11:00:00Z"), /resolutions-sent\\?\.json can't be read/);
+  assert.deepEqual(JSON.parse(readFileSync(join(reportsDir, p.project, "prepared.json"), "utf8")).resolutions, ["feat/old cccc"]);
+  const result = follow(p);
+  assert.equal(onGitHub(p, "feat/cart"), tip);
+  assert.equal(result.ok, false);
+  assert.match(result.error, /resolutions-sent\.json couldn't be read: kept as/);
+  const aside = readdirSync(p.paths.workspace).find((name) => name.startsWith("resolutions-sent.json.unread-"));
+  assert.equal(readFileSync(join(p.paths.workspace, aside), "utf8"), "not json");
+  assert.match(report("2026-12-26T12:00:00Z"), /## Resolutions sent since the last report \(1\)/);
 });
 
 test("FLW-D24: a resolution sent that can't be noted fails the run, said; the branch is on GitHub all the same", () => {
