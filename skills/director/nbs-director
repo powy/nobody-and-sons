@@ -2,8 +2,15 @@
 # Start (or rejoin) the unattended director of a project in this VM, in tmux (VM-D8). In a VM whose image has the
 # director's loop service (DIR-S2b, CMD-R15), it starts nothing: it shows the service and how to follow it.
 # Usage: nbs-director [project]    (default: the only folder in ~/director)
+#        nbs-director full-check   (a session's full check, in the project's checkout or a worktree of it, CHK-D6)
 # Every command is printed before it runs. Bash, not Node: a tmux launcher that runs only inside the Linux VM.
 set -euo pipefail
+
+# CHK-D6: the project's full check in a clean copy of HEAD, its pass recorded for the loop. (Both paths: for tests only.)
+if [ "${1:-}" = full-check ]; then
+  shift
+  exec "${NBS_NODE:-/opt/nbs/node/bin/node}" "${NBS_DIRECTOR_FULL_CHECK:-$HOME/.claude/skills/director/director-full-check.mjs}" "$@"
+fi
 
 run() { printf '+ %s\n' "$*"; "$@"; }
 

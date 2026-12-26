@@ -1,0 +1,39 @@
+// The clean copy a full check runs in (spec docs/specs/CHK-full-checks.md, CHK-R4): I/O.
+import { createHash } from "node:crypto";
+import { mkdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { git } from "./git.mjs";
+
+/** The folder of a clean copy, one per checkout and name. */
+export const cleanCopyFolder = (checkout, name) => join(tmpdir(), `nbs-full-check-${createHash("sha256").update(checkout).digest("hex").slice(0, 8)}-${name}`);
+
+/**
+ * CHK-R4: a detached worktree of `tip`, in a folder named from the checkout and `name` (the task, or the session's own), so
+ * that one a killed run left is found and removed by the next check of that name: { path } or { problem }. Never throws.
+ */
+export const cleanCopy = (checkout, tip, name) => {
+  const folder = cleanCopyFolder(checkout, name);
+  try {
+    dropCleanCopy(checkout, join(folder, "tip"));
+    mkdirSync(folder, { recursive: true });
+    const path = join(folder, "tip");
+    const added = git(checkout, "worktree", "add", "-q", "--detach", path, tip);
+    if (added.status === 0) return { path };
+    dropCleanCopy(checkout, path);
+    return { problem: added.err || `git worktree add exited with ${added.status ?? "no status (a timeout or a signal)"}` };
+  } catch (error) {
+    return { problem: error.message };
+  }
+};
+
+/** CHK-R4: the clean copy removed, whatever the check left in it (ignored files, built output), and its record pruned. Never throws. */
+export const dropCleanCopy = (checkout, path) => {
+  git(checkout, "worktree", "remove", "--force", path);
+  try {
+    rmSync(dirname(path), { recursive: true, force: true });
+  } catch (error) {
+    console.log(`the full check's copy ${dirname(path)} is kept: ${error.message}`);
+  }
+  git(checkout, "worktree", "prune");
+};

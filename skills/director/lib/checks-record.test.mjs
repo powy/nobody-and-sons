@@ -63,3 +63,12 @@ test("PRM-R5: a branch's record is checks/<type>/<slug>.json in the director's f
   assert.equal(checksRecordPath("feat/login"), "checks/feat/login.json");
   assert.equal(checksRecordPath("fix/a.b-c"), "checks/fix/a.b-c.json");
 });
+
+test("CHK-D6: a record says a reused pass in its note, which the host's reader leaves out; without one, no field", () => {
+  const fields = { sha: SHA, checkCommand: "npm run all", at: AT, log: LOG, level: "full" };
+  const note = "full check: reused the pass of 2026-12-09T14:00:00.000Z";
+  const record = checksRecord({ ...fields, note });
+  assert.equal(record.note, note);
+  assert.deepEqual(parseChecksRecord(checksRecordText(record)), checksRecord(fields));
+  assert.equal(Object.hasOwn(checksRecord(fields), "note"), false);
+});
