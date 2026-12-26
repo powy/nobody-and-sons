@@ -202,6 +202,10 @@ test("LAY-R6: with layout split, the user's run logs and state are in nbs-instan
       reviews: "/home/me/work/nbs-instance/state/reviews",
       // PRV-D9 (review of PRV-S4): the folder's name before the rename, renamed once by review-timer or move-user-state.
       reviewsBeforeRename: "/home/me/work/nbs-instance/state/meetings",
+      // Named before their first writer: what nbs pr sent, the interface's own files, the board's.
+      sent: "/home/me/work/nbs-instance/state/pr",
+      ui: "/home/me/work/nbs-instance/state/ui",
+      board: "/home/me/work/nbs-instance/state/board",
     });
     for (const path of Object.values(paths)) {
       assert.ok(path.startsWith(`${instanceFolder(runLogsSplit)}/state`), path);
@@ -218,11 +222,16 @@ test("LAY-R6: without layout split, each stays where it was (each its own rule, 
     prune: "/home/me/.local/state/nbs/prune",
     // PRV-S4: the key renamed; where the old layout put them, unchanged.
     reviews: "/home/me/.local/state/nbs/meetings",
+    sent: "/home/me/.local/state/nbs/pr",
+    ui: "/home/me/.local/state/nbs/ui",
+    board: "/home/me/.local/state/nbs/board",
   });
   const xdg = layout.userStatePaths(runLogsConfig, { XDG_STATE_HOME: "/x/state" }, "/home/me");
   assert.equal(xdg.uiRuns, "/x/state/nbs/ui-runs");
   assert.equal(xdg.provisionLogs, "/x/state/nbs/provision-vm");
   assert.equal(xdg.prune, "/x/state/nbs/prune");
+  // The folders named since follow the state folder itself.
+  assert.deepEqual([xdg.sent, xdg.ui, xdg.board], ["/x/state/nbs/pr", "/x/state/nbs/ui", "/x/state/nbs/board"]);
   // The review reports never read XDG_STATE_HOME on the old layout (PRM-Q5, as built): unchanged.
   assert.equal(xdg.reviews, "/home/me/.local/state/nbs/meetings");
   // provision-vm took a relative XDG_STATE_HOME as is; the others ignore it (as built).
@@ -230,6 +239,7 @@ test("LAY-R6: without layout split, each stays where it was (each its own rule, 
   assert.equal(relative.provisionLogs, "rel/nbs/provision-vm");
   assert.equal(relative.uiRuns, "/home/me/.local/state/nbs/ui-runs");
   assert.equal(relative.prune, "/home/me/.local/state/nbs/prune");
+  assert.deepEqual([relative.sent, relative.ui, relative.board], ["/home/me/.local/state/nbs/pr", "/home/me/.local/state/nbs/ui", "/home/me/.local/state/nbs/board"]);
 });
 
 test("LAY-R6: every writer and reader of the user's run logs takes its folder from userStatePaths, never builds it", () => {
