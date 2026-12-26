@@ -2,12 +2,14 @@
 // Brings GitHub's main into every declared project's mailbox (spec docs/specs/FLW-follow-main-and-corrections.md,
 // FLW-R1), as you, by nbs pr --sync's path (PRM-R3): fetched into the checkout's origin/main, checked against GitHub,
 // bundled, then taken by factory through ADR-0015's wrapper with sudo -n (ADR-0025: no password; asked, it fails).
-// Nothing is done for a project whose mailbox already has GitHub's main. Run by the nbs-sync-main user timer every 15
-// minutes (ops/sync-main-timer.mjs); its log is the journal: journalctl --user -u nbs-sync-main.
-// Then (FLW-R14, FLW-S7) each project's branches on GitHub (their open PRs) follow their mailbox tip when it adds only
-// the director's merges: factory's branches bundle (sudo -n, the other wrapper), a check on content, a push from the
-// staging repo. Last (FLW-R15, FLW-S8) the mailbox's merged branches are retired by factory's third wrapper,
-// nbs-retire-merged. A project that fails is said and fails the run; the others go on.
+// GitHub's main is compared first: nothing is fetched when the mailbox and the checkout have it. A main that can't be
+// brought is said once per commit (FLW-D23), and the run still fails each time. Run by the nbs-sync-main user timer
+// every 15 minutes (ops/sync-main-timer.mjs); its log is the journal: journalctl --user -u nbs-sync-main.
+// Then (FLW-R14, FLW-S7), main brought or not, each project's branches on GitHub (their open PRs) follow their mailbox
+// tip when it adds only the director's merges: factory's branches bundle (sudo -n, the other wrapper), a check on
+// content, a push from the staging repo. Last (FLW-R15, FLW-S8), where main's sync went through, the mailbox's merged
+// branches are retired by factory's third wrapper, nbs-retire-merged. A project that fails is said and fails the run;
+// the others go on.
 // Usage: node ops/sync-main.mjs [--host <name>] [--dry-run]
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
@@ -19,11 +21,10 @@ import { readAccounts } from "./lib/host.mjs";
 import { FACTORY, checkoutPath } from "./lib/layout.mjs";
 import { printable } from "./lib/pr-plan.mjs";
 import { WRAPPERS } from "./lib/bundle-wrappers.mjs";
-import { followOpenPrs } from "./lib/pr-follow-io.mjs";
 import { RETIRE_WRAPPER, retireDryRunLines, retireWords, retiredLines } from "./lib/retire-plan.mjs";
-import { runSync } from "./lib/pr-sync-io.mjs";
 import { takeWords } from "./lib/pr-sync-plan.mjs";
-import { syncReport, syncTargets } from "./lib/sync-main-plan.mjs";
+import { syncTargets } from "./lib/sync-main-plan.mjs";
+import { syncProjects } from "./lib/sync-main-run.ts";
 
 const USAGE = "Usage: node ops/sync-main.mjs [--host <name>] [--dry-run]";
 
@@ -37,18 +38,10 @@ const asFactoryUnattended = (words) => {
   const said = printable(`${result.stdout ?? ""}${result.stderr ?? ""}`.trim().split("\n").slice(-2).join(" / "));
   return { ok: false, stdout: result.stdout ?? "", error: result.error ? result.error.message : said || `${words.at(-2)} exited with ${result.status}` };
 };
-/** FLW-R14 (review): one project's unexpected error is its failure, said; the other projects go on. */
-const followSafely = (config, project, options) => {
-  try {
-    return followOpenPrs(config, project, options);
-  } catch (error) {
-    return { ok: false, error: printable(String(error.message ?? error).split("\n")[0]) };
-  }
-};
 const takeAsFactory = (project) => asFactoryUnattended(takeWords(project, { unattended: true }));
 // FLW-S7: factory's branches.bundle, for the open PRs to follow (ADR-0025: no password).
 const BUNDLE_WRAPPER = Object.keys(WRAPPERS).find((path) => path.endsWith("/nbs-bundle-branches"));
-const bundleAsFactory = (project) => () => asFactoryUnattended(["sudo", "-n", "-u", FACTORY, BUNDLE_WRAPPER, project]);
+const bundleAsFactory = (project) => asFactoryUnattended(["sudo", "-n", "-u", FACTORY, BUNDLE_WRAPPER, project]);
 
 /** FLW-R15: factory's nbs-retire-merged for one project, its retired branches said; the dry run says the step. */
 const retire = (project, dryRun) => {
@@ -99,28 +92,16 @@ const main = () => {
   // The dry run shows the skipped projects and each project's steps; a real run says only what changed or failed
   // (review of FLW-S1: no line every 15 minutes for a project not cloned yet).
   if (dryRun) for (const note of targets.notes) console.log(note);
-  const say = dryRun ? (line) => console.log(line) : () => {};
-  const results = targets.projects.map((project) => ({
-    project,
-    ...runSync(config, project, { dryRun, take: () => takeAsFactory(project), factoryGid, say, unattended: true }),
-  }));
-  // A sync of yours (nbs pr) running for that project: it brings main in itself, so this is no failure.
-  for (const busy of results.filter((result) => result.busy)) console.log(`${busy.project}: skipped, ${busy.error}`);
-  const counted = results.map((result) => (result.busy ? { project: result.project, ok: true, moved: false } : result));
-  // Each line on its own stream: a failure is an error in the journal, a moved main is not.
-  for (const result of counted) for (const line of syncReport([result]).lines) (result.ok ? console.log : console.error)(line);
-  // FLW-R14: then the branches on GitHub follow the director's refreshes, for each project whose sync went through
-  // (one that failed, or found nbs pr running, waits for the next run). Each push is said, in a real run too.
-  const followed = results
-    .filter((result) => result.ok && !result.busy)
-    .map(({ project }) => ({ project, ...followSafely(config, project, { dryRun, bundle: bundleAsFactory(project), factoryUid, say: (line) => console.log(line), unattended: true }) }));
-  for (const failure of followed.filter((result) => !result.ok)) console.error(`${failure.project}: open PRs not followed: ${failure.error}`);
-  // FLW-R15: then the mailbox's merged branches are retired, by factory's wrapper, for the same projects; not while
-  // nbs pr holds the project's lock (one at a time, FLW-R1): the next run does it.
-  const retiredResults = followed.filter((result) => !result.busy).map(({ project }) => ({ project, ...retire(project, dryRun) }));
-  for (const failure of retiredResults.filter((result) => !result.ok)) console.error(`${failure.project}: merged branches not retired: ${failure.error}`);
-  const failedAfterSync = [...followed, ...retiredResults].some((result) => !result.ok);
-  return failedAfterSync ? 1 : syncReport(counted).exitCode;
+  return syncProjects(config, targets.projects, {
+    dryRun,
+    take: takeAsFactory,
+    bundle: bundleAsFactory,
+    retire: (project) => retire(project, dryRun),
+    factoryGid,
+    factoryUid,
+    say: (line) => console.log(line),
+    sayError: (line) => console.error(line),
+  });
 };
 
 process.exitCode = main();
