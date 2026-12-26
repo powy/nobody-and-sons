@@ -4,7 +4,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { VM_LAYER } from "../../ops/lib/base-image-content.mjs";
@@ -70,6 +70,14 @@ test("CUT-R11: only roadmap.md is needed; a folder without it, or that isn't the
   const file = run(makeHome("cuts-a-file", { "roadmap.md": "- a: A\n", cuts: "x\n" }), ["check", "sent"]);
   assert.equal(file.status, 1);
   assert.match(file.stderr, /^cuts\/: /);
+});
+
+test("CUT-R11: a link to nothing in cuts/ is a problem, not a file left out", () => {
+  const home = makeHome("dangling", CLEAN);
+  symlinkSync("gone.md", join(home, "sent", "cuts", "three.md"));
+  const result = run(home, ["check", "sent"]);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /^cuts\/three\.md: /);
 });
 
 test("CUT-R11: an argument it doesn't know, or an empty folder name, is refused: usage, exit 2", () => {

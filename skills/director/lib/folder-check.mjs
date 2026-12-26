@@ -48,7 +48,7 @@ export const checkFolder = ({ roadmap, settings, cuts }) => {
     ...(parsed.ok ? chainProblems(chains, order) : [`roadmap.md: ${parsed.error} (its chains and the sections of cuts/ are not checked)`]),
     ...(settings.error === undefined ? [] : [`settings.json: ${settings.error}`]),
     ...(parsedSettings.ok ? [] : parsedSettings.problems.map((problem) => `settings.json: ${problem}`)),
-    ...cuts.filter(({ error }) => error !== undefined).map(({ name, error }) => `${name}: ${error}`),
+    ...cuts.filter(({ text }) => text === undefined).map(({ name, error }) => `${name}: ${error ?? "a link to nothing"}`),
     ...(parsed.ok ? sectionProblems(cuts.filter(({ text }) => text !== undefined).flatMap(sectionsOf), order) : []),
   ];
   return {
