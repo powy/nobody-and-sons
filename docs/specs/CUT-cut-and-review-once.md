@@ -187,7 +187,7 @@ Feature flag: none — each slice is usable alone (see the table).
 | CUT-S2 | nbs director send installs a roadmap folder in the director's folder once the VM's check accepts it | CUT-R11 | usable alone, after S1 | | none | todo |
 | CUT-S3 | A task's prompt names its section of the cut | CUT-R1, CUT-R2 | usable alone: without `cuts/`, the prompt is unchanged | | none | todo |
 | CUT-S4 | The loop records each delivered branch's size against the aim | CUT-R3 | usable alone: a record, and one line asked above the aim | | none | todo |
-| CUT-S5 | The risk reviewer is required on every pull request | CUT-R4 | usable alone: TASK.md names the four agents (Constraints) | | none | todo |
+| CUT-S5 | The risk reviewer is required on every pull request | CUT-R4 | usable alone: TASK.md names the four agents (Constraints) | branch `feat/reviewer-risk-required` | [S5](../reports/CUT/S5_2026-12-26-1705Z_none_reviewer-risk-required.md) | in review |
 | CUT-S6 | A general review by another model can be set, without ever blocking | CUT-R6 | usable alone: nothing without the setting | | none | todo |
 | CUT-S7 | The kit's review skill runs once per pull request, on the final code | CUT-R5 | usable alone: the kit's texts | branch `feat/review-skill-once` | [S7](../reports/CUT/S7_2026-12-26-0343Z_none_review-skill-once.md) | in review |
 | CUT-S8 | The feature skill cuts an epic into pull requests with their expected commits | CUT-R10, CUT-R12 | usable alone: the kit's texts | | none | todo |
