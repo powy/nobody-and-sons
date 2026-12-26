@@ -186,7 +186,7 @@ Feature flag: none — each slice is usable alone (see the table).
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
 | CUT-S1 | nbs-director check lists every problem of a roadmap folder, read with the loop's own parser | CUT-R11 | usable alone: reads only | branch `feat/director-check-folder` | [S1](../reports/CUT/S1_2026-12-26-2154Z_none_director-check-folder.md) | in review |
-| CUT-S2 | nbs director send installs a roadmap folder in the director's folder once the VM's check accepts it | CUT-R11 | usable alone, after S1 | | none | todo |
+| CUT-S2 | nbs director send installs a roadmap folder in the director's folder once the VM's check accepts it | CUT-R11 | usable alone, after S1 | branch `feat/director-send` | [S2](../reports/CUT/S2_2026-12-26-2242Z_none_director-send.md) | in review |
 | CUT-S3 | A task's prompt names its section of the cut | CUT-R1, CUT-R2 | usable alone: without `cuts/`, the prompt is unchanged | | none | todo |
 | CUT-S4 | The loop records each delivered branch's size against the aim | CUT-R3 | usable alone: a record, and one line asked above the aim | | none | todo |
 | CUT-S5 | The risk reviewer is required on every pull request | CUT-R4 | usable alone: TASK.md names the four agents (Constraints) | branch `feat/reviewer-risk-required` | [S5](../reports/CUT/S5_2026-12-26-1705Z_none_reviewer-risk-required.md) | in review |
