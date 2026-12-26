@@ -1570,9 +1570,26 @@ const upkeepName = ({ kind }) => (kind === "short" ? "short upkeep" : "upkeep");
 const recordUpkeep = (paths, task) => writeStatus(paths, { ...readStatus(paths), upkeep: upkeepStatus(task) });
 
 /**
+ * FLW-D25: the session an upkeep gets, its merge made in the checkout: { record (its kind, size, minutes and paths, for
+ * upkeepStarted), role, prompt }: a short one for a small conflict, unless one failed on this pair already; else a long one.
+ */
+const chooseSession = (checkout, task, settings, { project, outcomePath, checkLog }) => {
+  const { upkeep } = task;
+  const { tip, baseTip, failure } = upkeep;
+  const { paths, conflict } = failure.kind === "conflict" ? conflictIn(checkout, [tip, baseTip]) : { paths: [], conflict: null };
+  const size = conflict?.size;
+  if (!isSmallConflict(conflict, settings) || wasShortTried(task)) {
+    const { checkCommand, fullCheckCommand } = settings;
+    return { record: { kind: "long", size }, role: "upkeep", prompt: upkeepPrompt({ project, task, upkeep, outcomePath, checkCommand, fullCheckCommand, checkLog, rules: SKILL }) };
+  }
+  const minutes = settings.upkeepSmallMinutes;
+  const titles = { branch: titlesOn(checkout, baseTip, tip, paths), base: titlesOn(checkout, tip, baseTip, paths) };
+  return { record: { kind: "short", size, minutes, paths }, role: "upkeepSmall", prompt: shortUpkeepPrompt({ project, task, upkeep, conflict, titles, minutes, outcomePath }) };
+};
+
+/**
  * FLW-R5, FLW-D18: the first upkeep due whose pair of tips is still the mailbox's, started in the checkout at the
  * merge (a conflict left in progress, or the merge committed for a failing check), once the quota gate allows it.
- * FLW-D25: a small conflict, measured there, gets a short session, unless one failed on this pair already.
  */
 const startDueUpkeep = (paths, project, settings, tips, merged) => {
   const task = nextUpkeep(readTasks(paths.tasks), tips, merged);
@@ -1613,19 +1630,14 @@ const startDueUpkeep = (paths, project, settings, tips, merged) => {
   const outcomePath = upkeepAnswerPath(paths, task.id);
   if (existsSync(outcomePath)) renameSync(outcomePath, `${outcomePath}.${stamp(now)}`);
   const checkLog = checkLogPath(paths, task);
-  const { paths: files, conflict } = failure.kind === "conflict" ? conflictIn(checkout, [tip, baseTip]) : { paths: [], conflict: null };
-  const isShort = isSmallConflict(conflict, settings) && !wasShortTried(task);
-  const minutes = settings.upkeepSmallMinutes;
-  const started = { now, session, returnTo, localBranches, kind: isShort ? "short" : "long", size: conflict?.size, ...(isShort ? { minutes, paths: files } : {}) };
+  const { record, role, prompt: text } = chooseSession(checkout, task, settings, { project, outcomePath, checkLog });
+  const started = { now, session, returnTo, localBranches, ...record };
   // Recorded as running before the spawn (review): a loop that dies in between finds it held, never starts a second
   // session in the checkout; with no pid, it ends as failed at the next step.
   writeTask(paths.tasks, upkeepStarted(task, started));
-  const titles = () => ({ branch: titlesOn(checkout, baseTip, tip, files), base: titlesOn(checkout, tip, baseTip, files) });
   const pid = spawnClaude(paths, session, {
-    prompt: isShort
-      ? shortUpkeepPrompt({ project, task, upkeep: task.upkeep, conflict, titles: titles(), minutes, outcomePath })
-      : upkeepPrompt({ project, task, upkeep: task.upkeep, outcomePath, checkCommand: settings.checkCommand, fullCheckCommand: settings.fullCheckCommand, checkLog, rules: SKILL }),
-    flags: claudeFlags(settings, isShort ? "upkeepSmall" : "upkeep"),
+    prompt: text,
+    flags: claudeFlags(settings, role),
     cwd: checkout,
     env: { DIRECTOR_UPKEEP: task.id, DIRECTOR_BRANCH: task.branch, DIRECTOR_OUTCOME: outcomePath },
     what: `${task.id}: the upkeep session`,
@@ -1642,7 +1654,7 @@ const startDueUpkeep = (paths, project, settings, tips, merged) => {
   commitFolder(paths.folder, `director: ${task.id} ${upkeepName(running.upkeep)} session started`);
   console.log(
     failure.kind === "conflict"
-      ? `${task.id}: ${base} conflicts with ${task.branch} (${listed(failure.files)}): ${isShort ? "a short" : "an"} upkeep session resolves it (session ${session})`
+      ? `${task.id}: ${base} conflicts with ${task.branch} (${listed(failure.files)}): ${record.kind === "short" ? "a short" : "an"} upkeep session resolves it (session ${session})`
       : `${task.id}: ${task.branch} fails its check with ${base} merged in (${failure.reason}): an upkeep session fixes it (session ${session})`,
   );
 };

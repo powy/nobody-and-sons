@@ -27,7 +27,7 @@ export const nextUpkeep = (tasks, tips, merged) =>
 // FLW-D25: how a short session ends for a long one to come next.
 const FALLS_BACK = new Set(["failed", "blocked"]);
 /** FLW-D25: a session's kind and its conflict's size; nothing for one started before they were recorded. */
-const kindOf = ({ kind, size }) => ({ ...(kind ? { kind } : {}), ...(size ? { size } : {}) });
+const kindAndSize = ({ kind, size }) => ({ ...(kind ? { kind } : {}), ...(size ? { size } : {}) });
 
 /**
  * FLW-R5: the task once its upkeep session started: `upkeep` state "running", with the session's log name, its pid and
@@ -37,7 +37,7 @@ const kindOf = ({ kind, size }) => ({ ...(kind ? { kind } : {}), ...(size ? { si
  */
 export const upkeepStarted = (task, { now, session, pid, identity = {}, returnTo, localBranches, kind, size, minutes, paths }) => ({
   ...task,
-  upkeep: { ...task.upkeep, state: "running", session, pid, startTicks: identity.startTicks, bootId: identity.bootId, startedAt: now.toISOString(), returnTo, ...(localBranches ? { localBranches } : {}), ...kindOf({ kind, size }), ...(minutes ? { minutes } : {}), ...(paths ? { paths } : {}) },
+  upkeep: { ...task.upkeep, state: "running", session, pid, startTicks: identity.startTicks, bootId: identity.bootId, startedAt: now.toISOString(), returnTo, ...(localBranches ? { localBranches } : {}), ...kindAndSize({ kind, size }), ...(minutes ? { minutes } : {}), ...(paths ? { paths } : {}) },
 });
 
 /** FLW-D25: whether a short session already failed, or asked, on the pair of tips the task's upkeep is due for: the next one is long. */
@@ -146,7 +146,7 @@ export const upkeepEnded = (task, { now, result, reason, question, pushed }) => 
     tip: upkeep.tip,
     baseTip: upkeep.baseTip,
     failure: upkeep.failure,
-    ...kindOf(upkeep),
+    ...kindAndSize(upkeep),
     session: upkeep.session,
     startedAt: upkeep.startedAt,
     endedAt: now.toISOString(),
@@ -158,7 +158,7 @@ export const upkeepEnded = (task, { now, result, reason, question, pushed }) => 
   if (result === "done") return { ...followed(recorded, { tip: pushed, now }), workTip: pushed };
   // "merged": the branch was merged while the session ran; nothing pushed, the next step retires it.
   if (result === "stopped" || result === "quota" || result === "merged") return recorded;
-  if (upkeep.kind === "short" && upkeep.pid !== undefined) return { ...recorded, upkeep: { state: "due", base: upkeep.base, tip: upkeep.tip, baseTip: upkeep.baseTip, failure: upkeep.failure, at: upkeep.at } };
+  if (upkeep.kind === "short" && upkeep.pid !== undefined) return upkeepDue(recorded, { ...upkeep, now: new Date(upkeep.at) });
   const marked = notFollowing(recorded, { base: upkeep.base, reason: `${failureText(upkeep.failure)}; the upkeep session: ${reason}`, baseTip: upkeep.baseTip, tip: upkeep.tip, now });
   return question ? { ...marked, notFollowing: { ...marked.notFollowing, question } } : marked;
 };

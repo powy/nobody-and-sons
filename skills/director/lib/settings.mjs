@@ -83,7 +83,8 @@ const TOP_KEYS = {
   slicesPerTurn: { check: isWholeFrom(1), expected: "a whole number from 1" },
 };
 
-const ROLES = { director: ["directorModel", "directorEffort"], task: ["taskModel", "taskEffort"], upkeep: ["upkeepModel", "upkeepEffort"], upkeepSmall: ["upkeepSmallModel", "upkeepSmallEffort"] };
+// Each role's model and effort, and the model it takes when its own is null.
+const ROLES = { director: ["directorModel", "directorEffort"], task: ["taskModel", "taskEffort"], upkeep: ["upkeepModel", "upkeepEffort"], upkeepSmall: ["upkeepSmallModel", "upkeepSmallEffort", "upkeepModel"] };
 
 /**
  * AGC-R9: the claude flags of a role (director: the director's own sessions; task: the implementers'; upkeep, FLW-R5:
@@ -91,8 +92,8 @@ const ROLES = { director: ["directorModel", "directorEffort"], task: ["taskModel
  */
 export const claudeFlags = (settings, role) => {
   if (!Object.hasOwn(ROLES, role)) throw new Error(`unknown role: ${role} (director, task, upkeep or upkeepSmall)`);
-  const [model, effort] = ROLES[role];
-  return ["--model", settings[model] ?? settings.upkeepModel, "--effort", settings[effort]];
+  const [model, effort, modelWhenNull] = ROLES[role];
+  return ["--model", settings[model] ?? settings[modelWhenNull], "--effort", settings[effort]];
 };
 
 /** Every problem of `given` against `keys` (named under `prefix`). DIR-D9: unknown keys too, own keys only. */
