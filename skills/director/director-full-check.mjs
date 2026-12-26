@@ -1,0 +1,97 @@
+// nbs-director full-check (spec docs/specs/CHK-full-checks.md, CHK-R4, CHK-D6): a session's full check, run as the loop runs
+// its own: the project's fullCheckCommand, in a clean copy of HEAD, from the checkout or a worktree of it. A pass is
+// recorded for that commit in the director's folder, where the loop reuses it at the delivery.
+// Exit: the command's own status (0 passed, 75 its environment failed); 1 when it was cut off, could not run, or left the
+// copy at another commit; 2 when nothing ran (usage, settings, no project).
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { homedir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { CHECK_PASSES, checkPassPath, checkPassText } from "./lib/check-passes.mjs";
+import { cleanCopy, dropCleanCopy } from "./lib/clean-copy.mjs";
+import { writeWhole } from "./lib/files.mjs";
+import { checksHold } from "./lib/full-check.mjs";
+import { git } from "./lib/git.mjs";
+import { parseSettings } from "./lib/settings.mjs";
+
+const USAGE = "usage: nbs-director full-check (no argument, in the project's checkout or a worktree of it)";
+const HOUR_MS = 3_600_000;
+// The copy's folder is the session's own, never the loop's for a task: no task id holds a dot.
+const COPY_NAME = "session.copy";
+
+/** Nothing was checked: the reason is said, exit 2. */
+class NothingRan extends Error {}
+
+const gitOrStop = (...args) => {
+  const result = git(process.cwd(), ...args);
+  if (result.status !== 0) throw new NothingRan(result.err || `git ${args[0]} failed`);
+  return result.out;
+};
+
+/** The director's folder of the project this checkout or worktree belongs to: ~/<project>/.git is their common folder. */
+const directorFolder = () => {
+  const project = basename(dirname(gitOrStop("rev-parse", "--path-format=absolute", "--git-common-dir")));
+  const folder = join(homedir(), "director", project);
+  if (!existsSync(folder)) throw new NothingRan(`no director's folder: ${folder}`);
+  return folder;
+};
+
+const readSettings = (folder) => {
+  const path = join(folder, "settings.json");
+  const parsed = parseSettings(existsSync(path) ? readFileSync(path, "utf8") : undefined);
+  if (!parsed.ok) throw new NothingRan(`${path}: ${parsed.error}`);
+  const hold = checksHold(parsed.settings);
+  if (hold) throw new NothingRan(hold.reason);
+  return parsed.settings;
+};
+
+/** The loop's own check has none of the session's DIRECTOR_* variables: neither has this one. */
+const checkEnvironment = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("DIRECTOR_")));
+
+/** The command run in a clean copy of the commit: { status, durationMs, moved }; `moved`: the copy left the commit meanwhile. */
+const runInCopy = (checkout, commit, { fullCheckCommand, taskHours }) => {
+  const copy = cleanCopy(checkout, commit, COPY_NAME);
+  if (copy.problem !== undefined) throw new Error(`the clean copy of ${commit.slice(0, 12)} could not be made: ${copy.problem}`);
+  try {
+    const startedAt = Date.now();
+    const result = spawnSync("sh", ["-c", fullCheckCommand], { cwd: copy.path, stdio: ["ignore", "inherit", "inherit"], env: checkEnvironment(), timeout: taskHours * HOUR_MS });
+    const cutOff = result.error?.message ?? result.signal;
+    if (cutOff) console.error(`the full check was cut off: ${cutOff}`);
+    // Another run in this checkout takes the copy's folder over: its files are then no proof for this commit.
+    return { status: result.status ?? 1, durationMs: Date.now() - startedAt, moved: git(copy.path, "rev-parse", "HEAD").out !== commit };
+  } finally {
+    dropCleanCopy(checkout, copy.path);
+  }
+};
+
+const main = (args) => {
+  if (args.length > 0) throw new NothingRan(USAGE);
+  const checkout = gitOrStop("rev-parse", "--show-toplevel");
+  const folder = directorFolder();
+  const settings = readSettings(folder);
+  const commit = gitOrStop("rev-parse", "--verify", "HEAD");
+  if (git(checkout, "status", "--porcelain").out) console.error("uncommitted changes here are not in what is checked: the last commit only");
+  const pass = join(folder, checkPassPath(commit));
+  // An earlier pass of this commit ends here: the last run is the one that counts.
+  rmSync(pass, { force: true });
+  const { status, durationMs, moved } = runInCopy(checkout, commit, settings);
+  if (status !== 0) {
+    console.error(`the full check failed (exit ${status}) at ${commit.slice(0, 12)}`);
+    return status;
+  }
+  if (moved) {
+    console.error(`the full check passed, but its copy is no longer at ${commit.slice(0, 12)}: not recorded`);
+    return 1;
+  }
+  mkdirSync(join(folder, CHECK_PASSES), { recursive: true });
+  writeWhole(folder, pass, checkPassText({ commit, command: settings.fullCheckCommand, at: new Date(), durationMs }));
+  console.log(`the full check passed at ${commit.slice(0, 12)}: recorded for the loop`);
+  return 0;
+};
+
+try {
+  process.exitCode = main(process.argv.slice(2));
+} catch (error) {
+  console.error(`nbs-director full-check: ${error.message}`);
+  process.exitCode = error instanceof NothingRan ? 2 : 1;
+}

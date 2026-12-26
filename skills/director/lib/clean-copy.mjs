@@ -6,11 +6,11 @@ import { dirname, join } from "node:path";
 import { git } from "./git.mjs";
 
 /**
- * CHK-R4: a detached worktree of `tip`, in a folder named from the checkout and the task, so that one a killed loop left
- * is found and removed by the next check of the task: { path } or { problem }. Never throws.
+ * CHK-R4: a detached worktree of `tip`, in a folder named from the checkout and `name` (the task, or the session's own), so
+ * that one a killed run left is found and removed by the next check of that name: { path } or { problem }. Never throws.
  */
-export const cleanCopy = (checkout, tip, taskId) => {
-  const folder = join(tmpdir(), `nbs-full-check-${createHash("sha256").update(checkout).digest("hex").slice(0, 8)}-${taskId}`);
+export const cleanCopy = (checkout, tip, name) => {
+  const folder = join(tmpdir(), `nbs-full-check-${createHash("sha256").update(checkout).digest("hex").slice(0, 8)}-${name}`);
   try {
     dropCleanCopy(checkout, join(folder, "tip"));
     mkdirSync(folder, { recursive: true });
