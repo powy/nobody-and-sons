@@ -5,7 +5,8 @@
   "vm": {
     "vcpus": 2,
     "memoryGiB": 2,
-    "diskGiB": 20
+    "diskGiB": 20,
+    "generalReview": true
   },
   "projects": {
     "sample": {

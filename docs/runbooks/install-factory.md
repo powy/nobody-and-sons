@@ -83,6 +83,42 @@ claude                                    # /login, approve in the browser, /exi
 node ops/provision-vm.mjs <name>          # ends with "Claude answers in nbs-<name>"
 ```
 
+### Optional: the general review by another model (CUT-R8)
+It runs Codex, signed in by hand once per VM, like Claude: no image holds a credential.
+
+1. In the host file (`config/hosts/<host>.json`), set `"vm": { "generalReview": true }`, then build an image: `node ops/build-base-image.mjs`. The build fails if Codex can't run a command in its sandbox. VMs created from that image have what the review needs.
+2. Sign Codex in, in each VM:
+   ```
+   ssh nbs-<name>
+   codex login --device-auth                 # open the address it gives, enter the code
+   codex login status
+   ```
+3. Check that it reads code, still in the VM: from the checkout, `codex exec --sandbox read-only "Run git log -1 --format=%H and give me its output only"` must answer the checkout's last commit.
+
+**A VM created from an older image** keeps working without it; `provision-vm` doesn't add it. Create the VM again from the new image, or add the three parts by hand, in the VM:
+```
+v=0.174.0                                    # codex.version of config/defaults.json; x86_64 below is aarch64 on arm64
+f=codex-code-mode-host-x86_64-unknown-linux-musl
+cd "$(mktemp -d)"
+curl -fLO https://github.com/openai/codex/releases/download/rust-v$v/$f.tar.gz
+sha256sum $f.tar.gz                          # must equal codex.helperSha256
+tar -xzf $f.tar.gz && install -m 755 $f ~/.local/bin/codex-code-mode-host   # the program Codex runs commands through
+sudo apt-get install -y bubblewrap           # makes the sandbox
+sudo tee /etc/apparmor.d/bwrap <<'EOF'       # lets bubblewrap alone create a user namespace, which Ubuntu refuses by default
+abi <abi/4.0>,
+include <tunables/global>
+profile bwrap /usr/bin/bwrap flags=(unconfined) {
+  userns,
+  include if exists <local/bwrap>
+}
+EOF
+sudo apparmor_parser -r /etc/apparmor.d/bwrap   # loads it now; the next boots load it by themselves
+```
+Then prove it from the host, without a sign-in, as the build does (no output and exit 0 when it works):
+```
+ssh nbs-<name> '/opt/nbs/node/bin/node --input-type=module - ~/.local/bin/codex' < ops/lib/codex-sandbox-proof.mjs
+```
+
 ## 3. Start
 The director's folder is in the VM, `~/director/<name>/`, a git repository of its own. Two files, both committed there (DIR-Q4):
 - `goals.md`: the goals, long-term goals and rules. The loop doesn't take work from it.

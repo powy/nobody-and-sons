@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 import { REQUIRED_TOOLS, buildFreeBytes, parsePoolActive, parsePoolPath, planBaseImage, stampOf } from "./lib/base-image-plan.mjs";
 import { VM_LAYER } from "./lib/base-image-content.mjs";
+import { SANDBOX_PROOF_SOURCE } from "./lib/general-review-image.ts";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
 import { SECURE_PATH, applyPlan, findCommand } from "./lib/host.mjs";
 import { baseImageName, buildVmName, ubuntuArch, ubuntuImageFile } from "./lib/layout.mjs";
@@ -77,15 +78,14 @@ const observeKit = (commit) => {
   }
 };
 
-// IMG-R14: the factory's VM files at the manifest's commit (like the kit: never local changes).
-const observeVmLayer = (commit) =>
-  VM_LAYER.map((file) => {
-    try {
-      return { ...file, base64: gitBytes(repoDir, "show", `${commit}:${file.source}`).toString("base64") };
-    } catch (error) {
-      return { source: file.source, error: firstErrorLine(error) };
-    }
-  });
+// IMG-R14: a file of the repo at the manifest's commit (like the kit: never local changes).
+const observeRepoFile = (commit) => (file) => {
+  try {
+    return { ...file, base64: gitBytes(repoDir, "show", `${commit}:${file.source}`).toString("base64") };
+  } catch (error) {
+    return { source: file.source, error: firstErrorLine(error) };
+  }
+};
 
 // IMG-R16: the keep rule's facts are read only when the pool is short of room.
 const observeSpace = (config, pool, poolPath) => {
@@ -126,7 +126,8 @@ const observe = (config, stamp) => {
     upstreamExists: upstream ? existsSync(upstream) : false,
     ...repo,
     ...(repo.repo.commit ? observeKit(repo.repo.commit) : { kit: { error: "no repo commit" } }),
-    vmLayer: repo.repo.commit ? observeVmLayer(repo.repo.commit) : [],
+    vmLayer: repo.repo.commit ? VM_LAYER.map(observeRepoFile(repo.repo.commit)) : [],
+    ...(config.generalReview && repo.repo.commit ? { generalReviewProof: observeRepoFile(repo.repo.commit)({ source: SANDBOX_PROOF_SOURCE }) } : {}),
   };
 };
 

@@ -60,6 +60,11 @@ export const codexAsset = (platform) => `codex-${{ "linux-x64": "x86_64", "linux
 /** Codex's release tarball for a platform, from GitHub (AGC-R7). */
 export const codexUrl = (version, platform) => `https://github.com/openai/codex/releases/download/rust-v${version}/${codexAsset(platform)}.tar.gz`;
 
+/** The file inside the release tarball of Codex's helper, the program it runs a model's commands through (CUT-R8). */
+export const codexHelperAsset = (platform) => codexAsset(platform).replace("codex-", "codex-code-mode-host-");
+/** The helper's release tarball, from the same release as Codex (CUT-R8). */
+export const codexHelperUrl = (version, platform) => codexUrl(version, platform).replace(codexAsset(platform), codexHelperAsset(platform));
+
 /** The account the agents run as inside every VM (IMG-Q4). */
 export const AGENT = "agent";
 

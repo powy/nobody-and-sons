@@ -27,6 +27,7 @@ const planChecks = (config, facts) => {
     ...(config.claudeCode.sha256[nodePlatform(facts.arch)] ? [] : [`config claudeCode.sha256 has no checksum for ${nodePlatform(facts.arch)}`]),
     ...(config.mise.sha256[nodePlatform(facts.arch)] ? [] : [`config mise.sha256 has no checksum for ${nodePlatform(facts.arch)}`]),
     ...(config.codex.sha256[nodePlatform(facts.arch)] ? [] : [`config codex.sha256 has no checksum for ${nodePlatform(facts.arch)}`]),
+    ...(config.generalReview && !config.codex.helperSha256?.[nodePlatform(facts.arch)] ? [`config codex.helperSha256 has no checksum for ${nodePlatform(facts.arch)} (vm.generalReview is on)`] : []),
   ];
   return [
     ...(missingTools.length ? [`missing tools: ${missingTools.join(", ")} (Debian: virtinst, qemu-utils, xorriso)`] : []),
@@ -36,6 +37,7 @@ const planChecks = (config, facts) => {
     ...checksums,
     ...(facts.repo.error ? [`cannot read the repo with git: ${facts.repo.error}`] : []),
     ...(facts.kit.error ? [`cannot read kit/agent-setup from the repo (AGC-R7): ${facts.kit.error}`] : []),
+    ...(facts.generalReviewProof?.error ? [`cannot read ${facts.generalReviewProof.source} from the repo (CUT-R8): ${facts.generalReviewProof.error}`] : []),
     ...(facts.vmLayer ?? []).filter((file) => file.error).map((file) => `cannot read ${file.source} from the repo (IMG-R14): ${file.error}`),
   ];
 };
@@ -77,7 +79,7 @@ export const imageManifest = (config, facts, stamp) => ({
   claudeCode: { version: config.claudeCode.version, sha256: config.claudeCode.sha256[nodePlatform(facts.arch)] },
   ccusage: { version: config.ccusage.version },
   mise: { version: config.mise.version, sha256: config.mise.sha256[nodePlatform(facts.arch)] },
-  codex: { version: config.codex.version, sha256: config.codex.sha256[nodePlatform(facts.arch)] },
+  codex: { version: config.codex.version, sha256: config.codex.sha256[nodePlatform(facts.arch)], ...(config.generalReview ? { helperSha256: config.codex.helperSha256[nodePlatform(facts.arch)] } : {}) },
   uv: { version: config.uv.version },
   // AGC-R7: what decides whether an image is still the kit's (the tree's digest, like a commit for one folder).
   kit: { tree: facts.kit.tree },
@@ -90,7 +92,8 @@ export const imageManifest = (config, facts, stamp) => ({
  * @param {object} config parsed config (ops/lib/config.mjs)
  * @param {object} facts platform, arch, commands (name → path|null), pool ({path, active, writable} or {error}),
  *   upstreamExists, repo ({commit, dirty}), kit ({tree, archiveBase64} or {error}: AGC-R7),
- *   vmLayer (VM_LAYER entries with base64 content, or {source, error}: IMG-R14)
+ *   vmLayer (VM_LAYER entries with base64 content, or {source, error}: IMG-R14), generalReviewProof (the same, for the
+ *   sandbox's proof; only with config.generalReview: CUT-R8)
  * @param {string} stamp from stampOf(now)
  */
 export const planBaseImage = (config, facts, stamp) => {
@@ -105,7 +108,7 @@ export const planBaseImage = (config, facts, stamp) => {
   const { ubuntuRelease, ubuntuBuild } = config.baseImage;
   const upstream = `${facts.pool.path}/${ubuntuImageFile(ubuntuRelease, ubuntuBuild, arch)}`;
   const paths = buildPaths(facts.pool.path, stamp);
-  const script = guestBuildScript({ arch: facts.arch, node: config.node, claudeCode: config.claudeCode, ccusage: config.ccusage, mise: config.mise, codex: config.codex, uv: config.uv, kitTree: facts.kit.tree, gitIdentity: gitIdentityOf(config), vmLayer: facts.vmLayer });
+  const script = guestBuildScript({ arch: facts.arch, node: config.node, claudeCode: config.claudeCode, ccusage: config.ccusage, mise: config.mise, codex: config.codex, uv: config.uv, kitTree: facts.kit.tree, gitIdentity: gitIdentityOf(config), vmLayer: facts.vmLayer, generalReview: config.generalReview ? { proofBase64: facts.generalReviewProof.base64 } : null });
   // IMG-R3: a file already in the pool is checked again before every build: anyone who can write there could have replaced it.
   const download = facts.upstreamExists
     ? [{ type: "verifyImage", sha256: config.baseImage.sha256[arch], path: upstream }]

@@ -114,6 +114,7 @@ System files, root-owned, mostly from the base image:
 | `/etc/sudoers.d/90-nbs-agent` | 440 | build | `agent` sudo without password (IMG-Q4) | lib/base-image-content.mjs:141-143 |
 | `/etc/apt/apt.conf.d/20auto-upgrades`, `52nbs-no-automatic-reboot` | — | build | security updates, no reboot | lib/base-image-content.mjs:133-134 |
 | `/etc/claude-code/managed-settings.json` | root 644 | build; provision-vm rewrites it | no permission prompts, unattended (IMG-R12) | lib/base-image-content.mjs:198-200, lib/provision-vm-plan.mjs:213, 458 |
+| only with `vm.generalReview`: `/etc/apparmor.d/bwrap` | 644 | build | lets bubblewrap create the user namespace of Codex's sandbox (CUT-R8) | lib/general-review-image.ts |
 | `/var/lib/nbs/first-boot.sh` | 700 | create-vm (cloud-init) | first boot: keys, `nbs-host` alias | lib/vm-content.mjs:56-61 |
 | `/usr/local/libexec/nbs/log-serve`, `log-serve.conf` | root 755 / 644 | provision-vm | the one command `factory`'s log key may run (HRLY-D7) | lib/log-serve.mjs:11-12, lib/provision-vm-plan.mjs:531 |
 | transient `nbs-director-stop-<project>.timer/.service` | — | `nbs director stop --at` (`systemd-run`) | a scheduled clean stop (CMD-R13) | lib/nbs-vm-plan.mjs:522, 575 |

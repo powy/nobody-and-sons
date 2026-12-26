@@ -2,6 +2,7 @@
 // and the cloud-init user-data that installs both. Pure text generation from the parsed config;
 // ops/build-base-image.mjs writes the files.
 import { GUARD_CHECK_COMMAND, stripIdentityCommand, trustHomeCheckCommand, trustHomeCommand } from "./vm-claude-settings.mjs";
+import { sandboxInstallLines, sandboxProofLines } from "./general-review-image.ts";
 import { AGENT, buildVmName, claudeCodeUrl, codexAsset, codexUrl, miseUrl, nodePlatform, nodeReleaseFolder, nodeReleaseUrl } from "./layout.mjs";
 
 /** Line the guest writes when the build succeeded (IMG-D1). */
@@ -121,17 +122,20 @@ const agentOwnedParents = (agentHome, target, rootFolders) => {
  * The bash script the build VM runs once as root (IMG-R6, R7), from nbs-build.service. It stops at the
  * first error; whatever happens, it reports on the status disk and the serial console, then powers off.
  * @param {{arch: string, node: {version, sha256}, claudeCode: {version, sha256}, ccusage: {version}, mise: {version, sha256},
- *   codex: {version, sha256}, uv: {version}, kitTree: string, gitIdentity: {name, email}, vmLayer?: Array<{target: string, mode: string, base64: string}>}} inputs
+ *   codex: {version, sha256, helperSha256?}, uv: {version}, kitTree: string, gitIdentity: {name, email}, vmLayer?: Array<{target: string, mode: string, base64: string}>,
+ *   generalReview?: {proofBase64: string} | null}} inputs
  *   kitTree: the kit tree's digest (AGC-R7); gitIdentity: the agents' commit identity (AGC-D10); vmLayer: VM_LAYER with
- *   each file's content (IMG-R14)
+ *   each file's content (IMG-R14); generalReview: the sandbox's proof when the host asks for the general review (CUT-R8),
+ *   which needs codex.helperSha256; without it the script says nothing of it
  */
-export const guestBuildScript = ({ arch, node, claudeCode, ccusage, mise, codex, uv, kitTree, gitIdentity, vmLayer = [] }) => {
+export const guestBuildScript = ({ arch, node, claudeCode, ccusage, mise, codex, uv, kitTree, gitIdentity, vmLayer = [], generalReview = null }) => {
   const platform = nodePlatform(arch);
   const nodeFolder = nodeReleaseFolder(node.version, platform);
   const agentHome = `/home/${AGENT}`;
   const agentEnv = `runuser -u ${AGENT} -- env HOME=${agentHome} PATH=/opt/nbs/node/bin:${agentHome}/.local/bin:/usr/local/bin:/usr/bin:/bin`;
   const asAgent = (command) => `${agentEnv} bash -euo pipefail -c '${command}'`;
   const fail = (what) => `{ report "${FAILURE_MARKER} ${what}"; exit 1; }`;
+  const writers = { apt: APT, agentEnv, asAgent, fail };
   const rootFolders = vmLayer.map((file) => parentOf(file.target)).filter((dir) => dir.startsWith(`${agentHome}/`));
   const layerWrites = vmLayer.flatMap((file) => [
     ...agentOwnedParents(agentHome, file.target, rootFolders).map((dir) => `install -d -o ${AGENT} -g ${AGENT} ${dir}`),
@@ -239,7 +243,7 @@ ${asAgent(`mise use --global uv@${uv.version} >> ~/.local/share/nbs/tools.log 2>
 
 # Codex (AGC-R7): the pinned release binary, checked, in the agent's own bin (never a global npm install).
 ${asAgent(`{ mkdir -p ~/.local/bin ~/.local/share/nbs; curl -fsSL --retry 3 -o ~/.local/share/nbs/codex.tar.gz ${codexUrl(codex.version, platform)}; echo "${codex.sha256[platform]}  $HOME/.local/share/nbs/codex.tar.gz" | sha256sum --check --strict; tar -xzf ~/.local/share/nbs/codex.tar.gz -C ~/.local/share/nbs; install -m 755 ~/.local/share/nbs/${codexAsset(platform)} ~/.local/bin/codex; rm -f ~/.local/share/nbs/codex.tar.gz ~/.local/share/nbs/${codexAsset(platform)}; ~/.local/bin/codex --version | grep -F ${codex.version}; } >> ~/.local/share/nbs/tools.log 2>&1`)}
-
+${generalReview ? sandboxInstallLines(codex, platform, writers) : ""}
 # The agents' tools on every login shell's PATH (AGC-R11).
 printf '%s' '${Buffer.from(AGENT_PROFILE, "utf8").toString("base64")}' | base64 -d > /etc/profile.d/nbs-agent.sh
 chmod 644 /etc/profile.d/nbs-agent.sh
@@ -284,7 +288,7 @@ ${asAgent(`claude --version | grep -F ${claudeCode.version}; codex --version; mi
 
 # The agent's docker finds buildx, so its builds use BuildKit (IMG-R13); its version goes in the proof line.
 buildx=$(${asAgent("docker buildx version")} | cut -d' ' -f2) && [ -n "$buildx" ] || ${fail("the agent's docker has no buildx (package docker-buildx)")}
-
+${generalReview ? sandboxProofLines(generalReview.proofBase64, writers) : ""}
 # The factory's Claude settings (IMG-R15): the managed file as written, no read restriction; env-guard's answer,
 # unattended, reported (IMG-D5: not a failure).
 cmp -s /etc/claude-code/managed-settings.json <(printf '%s' '${MANAGED_SETTINGS.trim()}')
@@ -315,7 +319,7 @@ rm -f /etc/ssh/ssh_host_*
 rm -rf /var/log/journal/*
 cloud-init clean --logs --machine-id
 
-report "${SUCCESS_MARKER} node=${node.version} claude-code=${claudeCode.version} ccusage=${ccusage.version} mise=${mise.version} codex=${codex.version} uv=${uv.version} kit=${kitTree} docker-buildx=$buildx env-guard-unattended=$(cat ${agentHome}/.local/share/nbs/env-guard-unattended.txt)
+report "${SUCCESS_MARKER} node=${node.version} claude-code=${claudeCode.version} ccusage=${ccusage.version} mise=${mise.version} codex=${codex.version} uv=${uv.version} kit=${kitTree} docker-buildx=$buildx${generalReview ? " bubblewrap=$(bwrap --version | cut -d' ' -f2)" : ""} env-guard-unattended=$(cat ${agentHome}/.local/share/nbs/env-guard-unattended.txt)
 $(cat ${agentHome}/.local/share/nbs/mise-tools.txt)"
 `;
 };
