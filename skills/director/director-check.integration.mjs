@@ -93,7 +93,7 @@ test("CUT-R11: roadmap.md, settings.json or cuts being a link to nothing is a pr
 
 test("CUT-R11: an argument it doesn't know, or an empty folder name, is refused: usage, exit 2", () => {
   const home = makeHome("usage", CLEAN);
-  for (const args of [["sent", "more"], ["--against", "shop"], ["sent", "more", "shop"],["sent", "--dry-run"], ["--dry-run"], [""]]) {
+  for (const args of [["sent", "more"], ["--against", "shop"], ["sent", "more", "shop"], ["sent", "--dry-run"], ["--dry-run"], [""]]) {
     const result = run(home, ["check", ...args]);
     assert.equal(result.status, 2, args.join(" "));
     assert.match(result.stderr, /usage: nbs-director check <folder>/);
@@ -197,8 +197,10 @@ test("CUT-D23: --against a project without a director's folder, a task file that
   assert.equal(unknown.status, 1);
   assert.match(unknown.stderr, /no director's folder.*nowhere/);
   for (const args of [["sent", "--against"], ["sent", "--against", ""], ["sent", "--against", "../shop"], ["sent", "--against", "shop", "more"]]) assert.equal(run(home, ["check", ...args]).status, 2, args.join(" "));
-  writeFileSync(join(home, "director", "shop", "tasks", "a.json"), "{");
-  const broken = against(home);
+  const other = makeProject("against-broken-task", { "roadmap.md": LIVE["roadmap.md"] }, LIVE);
+  writeFileSync(join(other, "director", "shop", "tasks", "a.json"), '{\n  "id": a,\n  "x": 1\n}\n');
+  const broken = against(other);
   assert.equal(broken.status, 1);
-  assert.match(broken.stderr, /^tasks\/: /m);
+  assert.equal(lines(broken.stderr).length, 1, broken.stderr);
+  assert.match(broken.stderr, /^tasks\/: /);
 });

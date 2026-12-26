@@ -8,7 +8,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { readTasks } from "./lib/files.mjs";
-import { checkFolder, compareRoadmaps } from "./lib/folder-check.mjs";
+import { checkFolder, compareRoadmaps, oneLine } from "./lib/folder-check.mjs";
 import { mergedTasks } from "./lib/merged.mjs";
 
 const USAGE = "usage: nbs-director check <folder> [--against <project>]";
@@ -76,9 +76,10 @@ const main = (args) => {
   const { problems, counts } = checkFolder(files);
   const compared = live === undefined ? { problems: [], removed: [] } : compareWithProject(files.roadmap, live, project);
   if (problems.length + compared.problems.length > 0) {
-    console.error([...problems, ...compared.problems].join("\n"));
+    console.error([...problems, ...compared.problems.map(oneLine)].join("\n"));
     return 1;
   }
+  // A contract: nbs director send installs only when it finds this line (SUCCESS_LINE, ops/lib/director-send-plan.ts).
   console.log(`roadmap folder checked: items ${counts.items}, chains ${counts.chains}, stop lines ${counts.stops}`);
   for (const { id, title, merged } of compared.removed) console.log(`removed from the roadmap${merged ? " (merged)" : ""}: ${id}: ${title}`);
   return 0;

@@ -1,7 +1,7 @@
 // The checks of a roadmap folder before it reaches a director (spec docs/specs/CUT-cut-and-review-once.md, CUT-R11): its
 // roadmap.md and settings.json read with the loop's own parsers, its chains as the loop builds them, and the sections of
 // its cuts/. Pure: director-check.mjs reads the files.
-import { parseRoadmap } from "./roadmap.mjs";
+import { OPTIONS, parseRoadmap } from "./roadmap.mjs";
 import { parseSettings } from "./settings.mjs";
 import { chainsOf, orderOf, parentOf } from "./turns.mjs";
 
@@ -19,6 +19,9 @@ const chainProblems = (chains, order) =>
       return [`roadmap.md: ${item.id} stacks on ${parent} (the last of its after items in the file), ${instead}`];
     }));
 
+/** A problem as one line: JSON's own message quotes the file, its line breaks included. */
+export const oneLine = (problem) => problem.replace(/\s*[\r\n]\s*/g, " ");
+
 const BYTE_ORDER_MARK = "\uFEFF";
 const MARK_PROBLEM = "starts with a byte order mark, which hides its first line: save it as UTF-8 without one";
 
@@ -33,7 +36,7 @@ const readRoadmap = ({ text, error }) => {
   return parseRoadmap(text);
 };
 
-const COMPARED = ["title", "branch", "goal", "after", "areas"];
+const COMPARED = ["title", ...OPTIONS];
 
 /** What differs between two parsed items. CUT-Q19: a merged id that left an `after`, or joined it, changes nothing. */
 const changedParts = (before, now, merged) => {
@@ -104,8 +107,7 @@ export const checkFolder = ({ roadmap, settings, cuts }) => {
     ...(parsed.ok ? sectionProblems(cuts.filter(({ text }) => text !== undefined).flatMap(sectionsOf), order) : []),
   ];
   return {
-    // One line each: JSON's own message quotes the file, its line breaks included.
-    problems: problems.map((problem) => problem.replace(/\s*[\r\n]\s*/g, " ")),
+    problems: problems.map(oneLine),
     counts: parsed.ok ? { items: work.length, chains: chains.length, stops: parsed.items.length - work.length } : null,
   };
 };

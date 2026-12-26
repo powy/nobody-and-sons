@@ -3,7 +3,8 @@
 # director's loop service (DIR-S2b, CMD-R15), it starts nothing: it shows the service and how to follow it.
 # Usage: nbs-director [project]    (default: the only folder in ~/director)
 #        nbs-director full-check   (a session's full check, in the project's checkout or a worktree of it, CHK-D6)
-#        nbs-director check <folder>   (every problem of a roadmap folder, changing nothing, CUT-R11)
+#        nbs-director check <folder> [--against <project>]   (every problem of a roadmap folder, changing nothing;
+#                                  --against: as it would be in the project's director's folder, CUT-R11, CUT-D23)
 # Every command is printed before it runs. Bash, not Node: a tmux launcher that runs only inside the Linux VM.
 set -euo pipefail
 
