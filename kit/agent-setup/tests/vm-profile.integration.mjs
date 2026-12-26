@@ -216,3 +216,10 @@ test("AGC-R8: a config.json of the user's own (dotfiles copied by hand) stays th
   writeFileSync(join(home, ".agent-workflow", "config.agent-workflow-suggested.json"), "{}\n");
   assert.doesNotMatch(install(home, "--tool", "claude", "--vm", "--dry-run").stdout, /^Nothing to do\.$/m);
 });
+
+test("CUT-R7: with --vm, the general review's script is installed beside the kit's other scripts", () => {
+  const home = freshHome("general-review-vm");
+  ran(install(home, "--tool", "claude", "--vm"));
+  const installed = join(home, ".agent-workflow", "bin", "general-review.sh");
+  assert.equal(readFileSync(installed, "utf8"), readFileSync(join(KIT, "core", "bin", "general-review.sh"), "utf8"));
+});

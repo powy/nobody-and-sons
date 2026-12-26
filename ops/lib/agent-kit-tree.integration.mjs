@@ -60,3 +60,9 @@ test("AGC-R8: no checkout (or no kit in it): an error the plan stops on, nothing
   assert.match(facts.agentKitError, /^kit\/agent-setup: git archive failed/);
   assert.equal(facts.agentKitDir, undefined);
 });
+
+test("CUT-R7: this repo's committed kit holds the general review's script, so provision-vm brings it to a VM", () => {
+  const facts = readAgentKitTree(join(import.meta.dirname, "..", ".."));
+  assert.equal(facts.agentKitError, null);
+  assert.ok(existsSync(join(facts.agentKitDir, "core", "bin", "general-review.sh")));
+});
