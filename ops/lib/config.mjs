@@ -40,7 +40,7 @@ const checkVmSizes = (prefix, sizes, required) =>
     : [{ key: prefix, reason: "must be an object (see config/README.md)" }];
 
 const KNOWN_KEYS = {
-  "": ["paths", "layout", "node", "projects", "baseImage", "claudeCode", "ccusage", "mise", "codex", "uv", "git", "libvirt", "vm", "prune"],
+  "": ["paths", "layout", "node", "projects", "baseImage", "claudeCode", "ccusage", "mise", "codex", "uv", "git", "libvirt", "vm", "prune", "follow"],
   paths: ["root"],
   node: ["version", "sha256"],
   baseImage: ["ubuntuRelease", "ubuntuBuild", "sha256"],
@@ -56,6 +56,7 @@ const KNOWN_KEYS = {
   "prune.baseImages": ["keepNewest", "buildFreeGiB"],
   "prune.uiRuns": ["keepNewest", "keepDays"],
   "prune.removedVms": ["mode"],
+  follow: ["sendResolutions"],
 };
 
 const isPlainObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -175,6 +176,13 @@ const checkVm = (vm) => {
   return [...checkVmSizes("vm", sizes, true), ...(typeof generalReview === "boolean" ? [] : [{ key: "vm.generalReview", reason: "must be true or false" }])];
 };
 
+/** The `follow` section with its default (FLW-D15): the timer sends the director's checked resolutions unless told not to. */
+const withFollowDefaults = ({ sendResolutions = true } = {}) => ({ sendResolutions });
+const checkFollow = (merged) =>
+  merged.follow === undefined
+    ? []
+    : checkSection(merged, "follow", (follow) => (typeof withFollowDefaults(follow).sendResolutions === "boolean" ? [] : [{ key: "follow.sendResolutions", reason: "must be true or false" }]));
+
 // IMG-R2: the pinned inputs of the base image.
 const checkImageInputs = (merged) => [
   ...checkSection(merged, "baseImage", (image) => [
@@ -275,6 +283,7 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
     ...checkNode(merged),
     ...checkImageInputs(merged),
     ...checkPrune(merged),
+    ...checkFollow(merged),
     ...checkProjects(merged.projects ?? {}),
     ...(split ? checkSplitProjectNames(merged.projects) : []),
   ].map((error) => ({ file: error.file ?? fileOf(error.key), ...error }));
@@ -304,6 +313,7 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
         uiRuns: { keepNewest: merged.prune.uiRuns.keepNewest, keepDays: merged.prune.uiRuns.keepDays },
         removedVms: { mode: merged.prune.removedVms.mode },
       },
+      follow: withFollowDefaults(merged.follow),
       projects: Object.entries(merged.projects ?? {}).map(toProject(sizes)),
     },
   };

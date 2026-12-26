@@ -70,5 +70,8 @@
       "mode": "report"
     }
   },
+  "follow": {
+    "sendResolutions": true
+  },
   "projects": {}
 }
