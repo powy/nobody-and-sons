@@ -52,23 +52,23 @@ export const parseApprovedSpecs = (text) => {
 const SLICE_COLUMNS = ["PR", "Report", "Status"];
 const cellsOf = (row) => row.split(/(?<!\\)\|/).map((cell) => cell.trim());
 
-/** A spec's lines without what each slice updates: the Status header, and the SLICE_COLUMNS of the Slices table. */
-const withoutSliceEdits = (text) => {
-  const lines = text.split("\n");
-  const statusAt = lines.findIndex((line) => line.startsWith("Status:"));
-  const tableAt = lines.findIndex((line) => line.startsWith("|") && cellsOf(line)[1] === "Slice");
-  const tableLength = tableAt === -1 ? 0 : lines.slice(tableAt).findIndex((line) => !line.startsWith("|"));
-  const tableEnd = tableLength === -1 ? lines.length : tableAt + tableLength;
-  const ignored = tableAt === -1 ? [] : cellsOf(lines[tableAt]).flatMap((cell, index) => (SLICE_COLUMNS.includes(cell) ? [index] : []));
-  return lines.map((line, index) => {
-    if (index === statusAt) return "Status:";
-    if (index <= tableAt || index >= tableEnd) return line;
-    return cellsOf(line).filter((_, cell) => !ignored.includes(cell)).join("|");
-  });
+/** A spec's lines, the rows of its Slices table without their SLICE_COLUMNS. */
+const withoutSliceColumns = (lines) => {
+  const header = lines.findIndex((line) => line.startsWith("|") && cellsOf(line)[1] === "Slice");
+  if (header === -1) return lines;
+  const columns = cellsOf(lines[header]);
+  const below = lines.slice(header + 1);
+  const end = below.findIndex((line) => !line.startsWith("|"));
+  const rows = end === -1 ? below : below.slice(0, end);
+  const kept = rows.map((row) => cellsOf(row).filter((_, index) => !SLICE_COLUMNS.includes(columns[index])).join("|"));
+  return [...lines.slice(0, header + 1), ...kept, ...below.slice(rows.length)];
 };
 
-/** REV-R6: whether a slice's version of a spec is the approved one, apart from what each slice updates in it. */
-export const sameSpecForASlice = (approved, slice) => withoutSliceEdits(approved).join("\n") === withoutSliceEdits(slice).join("\n");
+/** REV-D14: a spec's text without what each slice updates in it: the Status header and the SLICE_COLUMNS. */
+const withoutSliceEdits = (text) => withoutSliceColumns(text.replace(/^Status:.*$/m, "Status:").split("\n")).join("\n");
+
+/** REV-D14: whether a slice's version of a spec is the approved one, apart from what each slice updates in it. */
+export const sameSpecForASlice = (approved, slice) => withoutSliceEdits(approved) === withoutSliceEdits(slice);
 
 /** REV-R6: `git diff --name-status` output as { status, path }, a rename's path being its new one. */
 export const parseNameStatus = (text) =>
