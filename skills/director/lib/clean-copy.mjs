@@ -1,6 +1,6 @@
 // The clean copy a full check runs in (spec docs/specs/CHK-full-checks.md, CHK-R4): I/O.
 import { createHash } from "node:crypto";
-import { mkdirSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { git } from "./git.mjs";
@@ -25,6 +25,20 @@ export const cleanCopy = (checkout, tip, name) => {
   } catch (error) {
     return { problem: error.message };
   }
+};
+
+/**
+ * CHK-D7: the copy back at `tip` for a second run: its HEAD, its tracked files, and the untracked ones removed. Files git
+ * ignores (dependencies, built output) stay. Null when done, else why not. Never throws.
+ */
+export const restoreCopy = (path, tip) => {
+  // Without its .git, git would act on a repo above the copy, if there is one.
+  if (!existsSync(join(path, ".git"))) return "the copy is no longer a git worktree";
+  for (const args of [["checkout", "-q", "--force", "--detach", tip], ["clean", "-ffdq"]]) {
+    const run = git(path, ...args);
+    if (run.status !== 0) return `git ${args[0]}: ${run.err || `exited with ${run.status ?? "no status (a timeout or a signal)"}`}`;
+  }
+  return null;
 };
 
 /** CHK-R4: the clean copy removed, whatever the check left in it (ignored files, built output), and its record pruned. Never throws. */

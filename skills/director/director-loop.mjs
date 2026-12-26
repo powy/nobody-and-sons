@@ -13,7 +13,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { format, parseArgs } from "node:util";
 import { CHECK_PASSES, checkPassPath, isCheckPassName, PASS_LIFETIME_MS, reusablePassTime, reuseNote } from "./lib/check-passes.mjs";
-import { cleanCopy, dropCleanCopy } from "./lib/clean-copy.mjs";
+import { cleanCopy, dropCleanCopy, restoreCopy } from "./lib/clean-copy.mjs";
 import { writeWhole } from "./lib/files.mjs";
 import { takeLock } from "./lib/lock.mjs";
 import { bootId, identityOf, readStat } from "./lib/proc.mjs";
@@ -101,10 +101,10 @@ const tryWrite = (what, write) => {
  * never undoes it nor fails the task (review: a throw would restart the loop and run the check again, every minute).
  */
 // `level`: the check that passed on the tip (CHK-R6): "full" for a task's, an upkeep's or an impact's push (CHK-R1, R7),
-// "light" for a refresh's. `ran`: what else to record of the check, { note, log } (runFullCheck's, or a reused pass's note).
-const recordPush = (paths, task, settings, checkout, tip, level, ran) => {
+// "light" for a refresh's. `recordExtras`: what else to record of the check, { note, log } (runFullCheck's, or a reused pass's note).
+const recordPush = (paths, task, settings, checkout, tip, level, recordExtras) => {
   try {
-    writeRecords(paths, task, level === "full" ? settings.fullCheckCommand : settings.checkCommand, level, checkout, tip, ran);
+    writeRecords(paths, task, level === "full" ? settings.fullCheckCommand : settings.checkCommand, level, checkout, tip, recordExtras);
     return { tip, base: task.base ?? "main", recordError: undefined };
   } catch (error) {
     const recordError = `the review copy or the checks record not written: ${String(error.message ?? error).split("\n")[0]}`;
@@ -113,9 +113,9 @@ const recordPush = (paths, task, settings, checkout, tip, level, ran) => {
   }
 };
 
-const writeRecords = (paths, task, command, level, checkout, tip, ran) => {
-  writeReviewCopy(paths, task, checkout, tip, ran?.note);
-  writeChecksRecord(paths, task, { sha: tip, checkCommand: command, level, ...ran });
+const writeRecords = (paths, task, command, level, checkout, tip, recordExtras) => {
+  writeReviewCopy(paths, task, checkout, tip, recordExtras?.note);
+  writeChecksRecord(paths, task, { sha: tip, checkCommand: command, level, ...recordExtras });
 };
 
 /** CHK-D7: where a run of the task's checks is logged, next to its last session's log: a second run's has a file of its own. */
@@ -388,12 +388,13 @@ const runCheck = (paths, task, settings, checkout) => {
   return checkFailure(check, settings.checkCommand);
 };
 
+// The time limit rounded: Node refuses one that is not a whole number of milliseconds.
 /** One run of the full check in its copy, its output appended to `log`: spawnSync's result, and the tail of what this run wrote. */
 const runInCopy = ({ fullCheckCommand, taskHours }, copyPath, log) => {
   const output = openSync(log, "a");
   try {
     const from = fstatSync(output).size;
-    const result = spawnSync("sh", ["-c", fullCheckCommand], { cwd: copyPath, stdio: ["ignore", output, output], timeout: taskHours * HOUR_MS });
+    const result = spawnSync("sh", ["-c", fullCheckCommand], { cwd: copyPath, stdio: ["ignore", output, output], timeout: Math.round(taskHours * HOUR_MS) });
     return { result, log, tail: logTail(readFrom(log, from)) };
   } finally {
     closeSync(output);
@@ -401,9 +402,9 @@ const runInCopy = ({ fullCheckCommand, taskHours }, copyPath, log) => {
 };
 
 /**
- * CHK-R1, R4, R5: the full check command in a clean copy of `tip`: { failure, ran }. `failure`: null when it passes, else
+ * CHK-R1, R4, R5: the full check command in a clean copy of `tip`: { failure, recordExtras }. `failure`: null when it passes, else
  * the attempt's end (failed with its tail for the retry, or blocked on exit 75). CHK-D7: a failed run is followed by one
- * more in the same copy, never a third; `ran` ({ note, log }) then says so for the records. Never throws: a copy or a log
+ * more in the same copy, never a third; `recordExtras` ({ note, log }) then says so for the records. Never throws: a copy or a log
  * that can't be made or written (disk full) fails the attempt.
  */
 const runFullCheck = (paths, task, settings, checkout, tip) => {
@@ -416,12 +417,15 @@ const runFullCheck = (paths, task, settings, checkout, tip) => {
     const first = runInCopy(settings, copy.path, checkLogPath(paths, task));
     const firstFailure = fullCheckVerdict({ ...first, command });
     if (settings.fullCheckRuns === 1 || !runsAgain(first.result)) return { failure: firstFailure };
-    console.log(`${task.id}: ${firstFailure.reason}: run once more`);
+    // CHK-R4: what is pushed is the tip: a second run never passes on what the first changed.
+    const problem = restoreCopy(copy.path, tip);
+    console.log(`${task.id}: ${firstFailure.reason}: ${problem === null ? "run once more" : `no second run: ${problem}`}`);
+    if (problem !== null) return { failure: firstFailure };
     const second = runInCopy(settings, copy.path, checkLogPath(paths, task, 2));
     const failure = fullCheckVerdict({ ...second, command, firstLog: first.log });
-    const note = failure === null ? flakyNote(first.log) : failedTwiceNote(first.log);
+    const note = failure === null ? flakyNote(first.log) : failedTwiceNote(first.log, second.log);
     console.log(`${task.id}: ${note}`);
-    return { failure, ran: { note, log: second.log } };
+    return { failure, recordExtras: { note, log: second.log } };
   } catch (error) {
     return { failure: { result: "failed", reason: `the full check could not be run: ${error.message}` } };
   } finally {
@@ -498,11 +502,11 @@ const deliver = (paths, task, settings, judged, checkout = paths.checkout) => {
   if (unreviewed !== null) return unreviewed;
   dropOldPasses(paths);
   const reused = reusedPassNote(paths, task, settings, tip);
-  const { failure, ran } = reused === undefined ? runFullCheck(paths, task, settings, checkout, tip) : { failure: null, ran: { note: reused } };
+  const { failure, recordExtras } = reused === undefined ? runFullCheck(paths, task, settings, checkout, tip) : { failure: null, recordExtras: { note: reused } };
   if (failure !== null) return failure;
   const push = git(checkout, "push", "-q", "origin", `${tip}:refs/heads/${task.branch}`);
   // FLW-S2: the tip of its own work, kept through the refreshes, tells when it is merged.
-  if (push.status === 0) return { ...judged, pushed: { ...recordPush(paths, task, settings, checkout, tip, "full", ran), workTip: tip } };
+  if (push.status === 0) return { ...judged, pushed: { ...recordPush(paths, task, settings, checkout, tip, "full", recordExtras), workTip: tip } };
   const answer = push.err.split("\n").filter(Boolean).slice(-4).join(" ");
   // A refusal by the mailbox blocks at once (a new session wouldn't change it); a connection failure fails the
   // attempt, which is retried.
@@ -1080,17 +1084,18 @@ const fullCheckOne = (paths, settings, tips, merged) => {
   const task = tasks[id];
   const tip = tips.get(task.branch);
   console.log(`${task.id}: the full check of ${task.branch} at ${tip.slice(0, 12)} (none on record for this tip)`);
-  const { failure, ran } = runFullCheck(paths, task, settings, checkout, tip);
+  const { failure, recordExtras } = runFullCheck(paths, task, settings, checkout, tip);
   // A code failure (the verdict keeps the check for a retry's prompt) is a verdict on the tip; the environment's
   // (exit 75), a clean copy that couldn't be made, an unset command are not.
   if (failure !== null && (failure.result !== "failed" || failure.check === undefined)) {
     console.log(`${task.id}: its full check could not be judged, tried again later: ${failure.reason}`);
     return;
   }
-  const record = { sha: tip, checkCommand: settings.fullCheckCommand, level: "full", result: failure === null ? "pass" : "fail", ...ran };
+  const record = { sha: tip, checkCommand: settings.fullCheckCommand, level: "full", result: failure === null ? "pass" : "fail", ...recordExtras };
+  // CHK-D7: the refresh's push wrote the copy before this check ran. Before the record: once it is there, the check isn't
+  // run again, so a loop that dies in between would lose the line.
+  if (flakyLine(recordExtras?.note)) tryWrite(`${task.id}: its review copy`, () => writeReviewCopy(paths, task, checkout, tip, recordExtras.note));
   if (!tryWrite(`${task.id}: its checks record`, () => writeChecksRecord(paths, task, record))) return;
-  // CHK-D7: the refresh's push wrote the copy before this check ran.
-  if (flakyLine(ran?.note)) tryWrite(`${task.id}: its review copy`, () => writeReviewCopy(paths, task, checkout, tip, ran.note));
   commitFolder(paths.folder, `director: ${task.id} full check ${record.result} at ${tip.slice(0, 12)}`.slice(0, 200));
   console.log(`${task.id}: its full check ${failure === null ? "passed: the branch is ready" : `failed: ${failure.reason}`}`);
 };
@@ -1215,7 +1220,7 @@ const startDueImpact = (paths, project, settings, tasks, tips, merged) => {
 };
 
 /**
- * FLW-R11: what the session left: { tip, ran } pushed after the check, {} when it changed nothing, or { problem }.
+ * FLW-R11: what the session left: { tip, recordExtras } pushed after the check, {} when it changed nothing, or { problem }.
  * `changed`: the local branches it changed.
  */
 const deliverImpact = (paths, task, settings, changed) => {
@@ -1228,10 +1233,10 @@ const deliverImpact = (paths, task, settings, changed) => {
   const head = mustGit(checkout, "rev-parse", "HEAD");
   if (head === task.tip) return {};
   // REV-R3, CHK-R7: the commit checked, with the full command, is the one pushed.
-  const { failure, ran } = runFullCheck(paths, task, settings, checkout, head);
+  const { failure, recordExtras } = runFullCheck(paths, task, settings, checkout, head);
   if (failure !== null) return { problem: `after the session, ${failure.reason}` };
   const refused = pushTip(checkout, head, task.branch);
-  return refused === null ? { tip: head, ran } : { problem: refused };
+  return refused === null ? { tip: head, recordExtras } : { problem: refused };
 };
 
 const SESSION_TEXT_MAX = 300;
@@ -1283,7 +1288,7 @@ const settleImpact = (paths, settings, task, { stopRequested, dryRun }) => {
   // over the host's limit leaves the review report.
   const { reason, question, ...judgedRest } = impactResult(judged, merged, delivered);
   const result = { ...judgedRest, reason: cutText(reason), question: cutText(question) };
-  const pushed = delivered.tip ? recordPush(paths, task, settings, checkout, delivered.tip, "full", delivered.ran) : {};
+  const pushed = delivered.tip ? recordPush(paths, task, settings, checkout, delivered.tip, "full", delivered.recordExtras) : {};
   if (delivered.tip) moveLocalBranch(checkout, task.branch, delivered.tip);
   putBranchesBack(checkout, `${task.id}: its impact session`, impact, changed);
   putBack(checkout, impact.returnTo);
@@ -1476,10 +1481,10 @@ const deliverUpkeep = (paths, task, settings, changed) => {
   if (problem !== null) return { problem };
   // REV-R3, CHK-R7: the commit checked, with the full command, is the one pushed.
   const head = mustGit(checkout, "rev-parse", "HEAD");
-  const { failure, ran } = runFullCheck(paths, task, settings, checkout, head);
+  const { failure, recordExtras } = runFullCheck(paths, task, settings, checkout, head);
   if (failure !== null) return { problem: `after the session, ${failure.reason}` };
   const refused = pushTip(checkout, head, task.branch);
-  return refused === null ? { tip: head, ran } : { problem: refused };
+  return refused === null ? { tip: head, recordExtras } : { problem: refused };
 };
 
 /**
@@ -1518,7 +1523,7 @@ const settleUpkeep = (paths, settings, task, { stopRequested, dryRun }) => {
   const result = merged ? { result: "merged", reason: "its branch was merged meanwhile: nothing pushed" } : delivered.problem ? { result: "failed", reason: delivered.problem } : judged;
   // REV-R2, R3: the records of the new tip, written before anything else can fail; the base main once the stack base
   // was merged.
-  const pushed = delivered.tip ? { ...recordPush(paths, { ...task, base: upkeep.base }, settings, checkout, delivered.tip, "full", delivered.ran), base: upkeep.base } : {};
+  const pushed = delivered.tip ? { ...recordPush(paths, { ...task, base: upkeep.base }, settings, checkout, delivered.tip, "full", delivered.recordExtras), base: upkeep.base } : {};
   // Moved before the checkout goes back, so a checkout that was on the branch goes back to its new tip.
   if (delivered.tip) moveLocalBranch(checkout, task.branch, delivered.tip);
   putBranchesBack(checkout, `${task.id}: its upkeep session`, upkeep, changed);
