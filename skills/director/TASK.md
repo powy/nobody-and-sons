@@ -17,7 +17,7 @@ Read first: this file, then the project's AGENTS.md and `~/director/<project>/go
 Use the feature, slice and review skills as they are written; only the answers at their gates change, since nobody is there to give them:
 - **Spec gate (feature skill):** write the spec with a default answer to each open question; each one also goes to the review document's "Decisions made during the work", as an item starting with `To confirm:`.
 - **Red-test gate (slice skill):** have the tests approved by the `arbiter` agent instead of the user; record its verdict in the review document's "Verification".
-- **Review (review skill):** run it as written; its findings and what you did about them go in the review document.
+- **Review (review skill):** run it as written, except that the arbiter always gets the findings, blocking or not ("Before you answer `done`"); its findings and what you did about them go in the review document.
 - **A reversible choice** (an open question, a choice between options, an ambiguous requirement): take the most cautious option, log it with agent-log, and list it under "Decisions made during the work" as an item starting with `To confirm:`.
 - **No pull request:** where a skill says to propose or open a PR (or PR 0), don't; `nbs pr` builds the PR from the review document: its first line is the PR's title, its Context section the PR's description (followed by the document's path). Where a skill says to give the user a summary, the review document is that summary.
 - **No Checks section** in the project's AGENTS.md: don't stop to offer setup-project; use the package scripts (or the obvious test command) and say so under "Decisions made during the work", as `To confirm:`.
@@ -31,7 +31,10 @@ Use the feature, slice and review skills as they are written; only the answers a
   - the same failure surviving 2 attempts (the personal instructions' "When stuck": its report goes in the question, briefly).
 
 ## Before you answer `done`
-The loop reads your session's own log, not your words: it refuses a `done` whose log shows no launch of the `arbiter`, `reviewer-correctness` and `reviewer-design` agents (CHK-R9), and tells the retry which are missing. Run them for real, whatever the size of the change.
+The loop reads your session's own log, not your words: it refuses a `done` whose log shows no launch of the `arbiter`, `reviewer-correctness` and `reviewer-design` agents (CHK-R9), and tells the retry which are missing. Run them for real, whatever the size of the change. The arbiter runs twice:
+
+- **On the tests**, at the red-test gate, before the code.
+- **On the review's findings**, launched once the last reviewer has finished, with everything they reported: minor findings too, and even when they found nothing. Ask it for a decision on every finding, each keeping its severity (accepting a minor one doesn't make it blocking), and, when there are none, whether the reviews cover the spec and the diff. The loop refuses a `done` without this run (`arbiter: not run on the review's findings`); the run on the tests doesn't count for it. If reviewers run again after a fix, run the arbiter again after them: the last reviewer's end is what counts.
 
 1. Run the project's checks (AGENTS.md, Checks; or its package scripts) and fix what fails: all of them, the slow suites (integration, end-to-end) included, with the full check command your prompt names. The loop runs that same command on your branch before pushing it and a failure there fails the attempt, but you have the context to fix it now.
 2. Write the **review document**, which is the kit's report (the project's `docs/reports/_report-template.md`) and the slice skill's: one file, as the project's own checks expect it (DIR-D23).
