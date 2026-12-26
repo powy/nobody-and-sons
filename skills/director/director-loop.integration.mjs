@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -137,6 +137,8 @@ case "$mode" in
         # section, for the two others).
         if [ "$mode" != done-noreview ]; then mkdir -p docs/reports; { printf '# feat: %s\n\n- **Task ID:** 2026-12-07-2300Z_none_%s\n- **Spec / slice:** none\n- **Ticket:** none\n- **PR:** base: main\n- **Feature flag:** none\n\n## Context\nwork\n\n## Decisions made during the work\nnone\n\n## How to check\ncat\n\n' "$DIRECTOR_TASK" "$DIRECTOR_TASK"; [ "$mode" = done-badreview ] || printf '## Verification\nfine\n'; } > "docs/reports/2026-12-07-2300Z_none_$DIRECTOR_TASK.md"; fi
         git add . && git commit -qm "feat: $DIRECTOR_TASK"
+        # CHK-D6: what the session runs on its final commit, when the test gives it.
+        [ ! -f "$HOME/final.sh" ] || sh "$HOME/final.sh"
         printf '{"outcome":"done","summary":"built %s","reviewTime":"1 min"}' "$DIRECTOR_TASK" > "$DIRECTOR_OUTCOME"
         # DSK-Q7: the tasks folder can't be written any more (a full disk, as far as the loop can tell).
         [ "$mode" != done-readonly ] || chmod 555 "$(dirname "$DIRECTOR_OUTCOME")";;
@@ -947,7 +949,7 @@ test("CHK-R9: a done session whose log shows no arbiter and no reviewer fails; n
 });
 
 test("CHK-R9: a retry after any other failure is asked for the reviews again too; the first attempt's prompt is unchanged, to the byte", () => {
-  const home = makeHome("reviews-again", { roadmap: "- a: First\n", modes: ["silent", "done"] });
+  const home = makeHome("reviews-again", { roadmap: "- a: First\n", modes: ["silent", "done"], settings: { reuseFullCheck: false } });
   step(home);
   assert.equal(settle(home, "a").state, "waiting");
   assert.equal(settle(home, "a").state, "done");
@@ -1538,6 +1540,67 @@ test("CHK-R4: the full check runs in a clean copy of the tip: a file only the se
     assert.equal(existsSync(copy), false, "the copy is removed");
     assert.doesNotMatch(git(shop(home), "worktree", "list"), /nbs-full-check/, "its record is pruned");
   }
+});
+
+const helper = join(dirname(loop), "director-full-check.mjs");
+const COUNTED = 'echo run >> "$HOME/full-runs"';
+const fullRuns = (home) => readFileSync(join(home, "full-runs"), "utf8").split("\n").filter(Boolean).length;
+/** A home whose session ends by running the full check through the helper, then `after` (shell; $PASS: its record's path). */
+const reuseHome = (name, { after = "", settings = {} } = {}) => {
+  const home = makeHome(name, { roadmap: "- a: First\n", settings: { fullCheckCommand: COUNTED, ...settings } });
+  writeFileSync(join(home, "final.sh"), `"${process.execPath}" "${helper}"\nPASS="$HOME/director/shop/check-passes/$(git rev-parse HEAD).json"\n${after}\n`);
+  return home;
+};
+
+test("CHK-D6: a full check the session passed through the helper on the tip isn't run again: the log and the checks record say so", () => {
+  const home = reuseHome("reuse");
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  assert.equal(fullRuns(home), 1, "the session's run only");
+  assert.ok(taskCalls(home)[0].includes("`nbs-director full-check`"), "the task's prompt names the helper");
+  const tip = git(join(home, "mailbox.git"), "rev-parse", "feat/a");
+  const record = JSON.parse(readFileSync(join(folder(home), "checks", "feat", "a.json"), "utf8"));
+  assert.deepEqual([record.sha, record.result, record.level], [tip, "pass", "full"]);
+  const pass = JSON.parse(readFileSync(join(folder(home), "check-passes", `${tip}.json`), "utf8"));
+  assert.equal(record.note, `full check: reused the pass of ${pass.at}`);
+  assert.ok(readFileSync(record.log, "utf8").includes(record.note), "the check's log says it too");
+  // The passes are scratch: never in the folder's history, never a change from outside.
+  assert.equal(git(folder(home), "ls-files", "check-passes"), "");
+  assert.ok(!folderLog(home).split("\n").some((line) => line.startsWith("outside:")), folderLog(home));
+  // The next step finds the tip fully checked.
+  step(home);
+  assert.equal(fullRuns(home), 1);
+});
+
+test("CHK-D6: any other case runs the check: a commit after the pass, another command, an unreadable or old record, reuse turned off", () => {
+  const cases = [
+    ["reuse-moved", { after: "git commit -q --allow-empty -m 'docs: later'" }],
+    ["reuse-command", { after: `printf '%s' '${JSON.stringify({ fullCheckCommand: `${COUNTED}; true` })}' > "$HOME/director/shop/settings.json"` }],
+    ["reuse-unreadable", { after: 'echo "{ half" > "$PASS"' }],
+    ["reuse-old", { after: `sed -i 's/"at": "[^"]*"/"at": "2026-01-01T00:00:00.000Z"/' "$PASS"` }],
+    ["reuse-off", { settings: { reuseFullCheck: false } }],
+  ];
+  for (const [name, options] of cases) {
+    const home = reuseHome(name, options);
+    step(home);
+    assert.equal(settle(home, "a").state, "done", name);
+    assert.equal(fullRuns(home), 2, `${name}: the session's run, then the loop's`);
+    assert.equal(JSON.parse(readFileSync(join(folder(home), "checks", "feat", "a.json"), "utf8")).note, undefined, name);
+  }
+});
+
+test("CHK-D6: at a delivery, passes older than a day are removed; a recent one and any other file stay", () => {
+  const home = reuseHome("reuse-prune");
+  const passes = join(folder(home), "check-passes");
+  mkdirSync(passes);
+  const names = { old: `${"a".repeat(40)}.json`, recent: `${"b".repeat(40)}.json`, other: "notes.md" };
+  for (const name of Object.values(names)) writeFileSync(join(passes, name), "{}\n");
+  const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000);
+  for (const name of [names.old, names.other]) utimesSync(join(passes, name), twoDaysAgo, twoDaysAgo);
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  const left = readdirSync(passes);
+  assert.deepEqual([names.old, names.recent, names.other].map((name) => left.includes(name)), [false, true, true]);
 });
 
 test("CHK-R4: a copy that can't be made (the temporary folder unusable) fails the attempt with the reason; the loop keeps running", () => {
@@ -2506,6 +2569,7 @@ test("FLW-R8, R9, R12: a correction for a done task goes before the roadmap, as 
   const call = taskCalls(home).at(-1);
   assert.match(call, /CORRECTION\.md/);
   assert.ok(call.includes(join(folder(home), "corrections", file)), "the remark's path");
+  assert.ok(call.includes("`nbs-director full-check`"), "CHK-D6: the helper is named to a correction too");
   assert.equal(call.includes("Rename the button"), false, "never its text");
   assert.deepEqual(correctionsSeen(home), [`a ${join(folder(home), "corrections", file)}`]);
   const ended = settle(home, "a");

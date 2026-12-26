@@ -126,3 +126,9 @@ test("CHK-R9: a correction's retry is asked for the reviews again; its first att
   assert.match(retry, /on the code as it ends/);
   assert.match(retry, /The last attempt was refused.*arbiter/);
 });
+
+test("CHK-D6: a correction's prompt names the helper when the loop reuses passes", () => {
+  const promptOf = (reuseFullCheck) => correctionPrompt({ project: "shop", task: task("a"), file: "f.md", filePath: "/c/f.md", outcomePath: "/t/o.json", rules: "CORRECTION.md", fullCheckCommand: "npm run full", reuseFullCheck });
+  assert.match(promptOf(true), /`nbs-director full-check`/);
+  assert.doesNotMatch(promptOf(false), /nbs-director full-check/);
+});

@@ -73,3 +73,10 @@ test("CHK-R5 (review): a check that blocked the task is not offered to the next 
   assert.equal(lastCheckText({ attempts: [{ result: "blocked", check }] }), "");
   assert.match(lastCheckText({ attempts: [{ result: "failed", check }] }), /The last full check failed/);
 });
+
+test("CHK-D6: when the loop reuses passes, the advice names the helper, once, on the final commit; else it doesn't", () => {
+  const advice = fullCheckAdvice("npm run full", { reuse: true });
+  for (const word of ["`npm run full`", "`nbs-director full-check`", "final commit", "once"]) assert.ok(advice.includes(word), word);
+  assert.doesNotMatch(fullCheckAdvice("npm run full"), /nbs-director/);
+  assert.equal(fullCheckAdvice(null, { reuse: true }), "");
+});
