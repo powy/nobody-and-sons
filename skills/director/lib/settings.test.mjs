@@ -15,6 +15,7 @@ test("DIR-R1: no settings file takes every default", () => {
     checkCommand: null,
     fullCheckCommand: null,
     reuseFullCheck: true,
+    fullCheckRuns: 2,
     directorModel: "opus",
     directorEffort: "high",
     taskModel: "sonnet",
@@ -38,6 +39,7 @@ test("DIR-R1: a missing key takes its default; the keys given are kept", () => {
     checkCommand: null,
     fullCheckCommand: null,
     reuseFullCheck: true,
+    fullCheckRuns: 2,
     directorModel: "opus",
     directorEffort: "high",
     taskModel: "sonnet",
@@ -166,4 +168,13 @@ test("CHK-D6: reuseFullCheck is true or false; anything else is refused", () => 
   const parsed = parseSettings(JSON.stringify({ reuseFullCheck: "no" }));
   assert.equal(parsed.ok, false);
   assert.match(parsed.error, /reuseFullCheck must be true or false/);
+});
+
+test("CHK-D7: fullCheckRuns is 1 or 2; anything else is refused", () => {
+  for (const runs of [1, 2]) assert.equal(parseSettings(JSON.stringify({ fullCheckRuns: runs })).settings.fullCheckRuns, runs);
+  for (const bad of [0, 3, 1.5, "2", true, null]) {
+    const parsed = parseSettings(JSON.stringify({ fullCheckRuns: bad }));
+    assert.equal(parsed.ok, false, String(bad));
+    assert.match(parsed.error, /fullCheckRuns must be 1 or 2/);
+  }
 });

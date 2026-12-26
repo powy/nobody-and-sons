@@ -85,7 +85,7 @@ const FAILED = "failed";
 
 /** DIR-R11: the task once its running attempt ended; failed attempts beyond maxAttempts block it with a question. */
 // DIR-D23: a done task keeps its answer's review time, for the host's review report; an earlier one never stays.
-// CHK-R5: `check` ({ command, log, tail }) of a failed full check stays on the attempt, for the retry's prompt.
+// CHK-R5: `check` ({ command, log, tail }, and firstLog after a second run, CHK-D7) of a failed full check stays on the attempt, for the retry's prompt.
 export const endAttempt = (task, { now, result, reason, question, reviewTime, check }, maxAttempts) => {
   const attempts = [...task.attempts.slice(0, -1).map(({ check: _earlier, ...rest }) => rest), { ...task.attempts.at(-1), endedAt: now.toISOString(), result, reason, ...(check ? { check } : {}) }];
   // FLW-R9, R10: a correction's failures are counted apart from the task's earlier ones (a fresh count).
