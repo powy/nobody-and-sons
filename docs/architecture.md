@@ -32,6 +32,7 @@ The factory is infrastructure code: Node scripts, systemd units, git hooks, conf
 - **Stays `.mjs`:**
   - the entry scripts `ops/*.mjs`: their names are contracts (units, wrappers, docs, the user's commands);
   - the gate hook `ops/hooks/pre-receive.mjs` and the forced command `ops/gate/git-gate.mjs`: installed as standalone files, without the `.ts` extension Node needs to strip types;
+  - `ops/lib/codex-sandbox-proof.mjs`: never imported, piped to the Node of a VM (CUT-R8);
   - `kit/` (a payload run by other tools) and, for now, `skills/`.
 - A `.ts` module may import a `.mjs` one (`allowJs`, typed by inference, never checked).
 - The root `package.json` says `"type": "module"` for the `.ts` files; it travels with the engine copy to `/opt/nbs/` (TS-D9).

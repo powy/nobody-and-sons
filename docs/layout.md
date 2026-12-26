@@ -117,6 +117,7 @@ System files, root-owned, mostly from the base image:
 | `/etc/sudoers.d/90-nbs-agent` | 440 | build | `agent` sudo without password (IMG-Q4) | lib/base-image-content.mjs:141-143 |
 | `/etc/apt/apt.conf.d/20auto-upgrades`, `52nbs-no-automatic-reboot` | — | build | security updates, no reboot | lib/base-image-content.mjs:133-134 |
 | `/etc/claude-code/managed-settings.json` | root 644 | build; provision-vm rewrites it | no permission prompts, unattended (IMG-R12) | lib/base-image-content.mjs:198-200, lib/provision-vm-plan.mjs:213, 458 |
+| only with `vm.generalReview`: `/etc/apparmor.d/bwrap` | 644 | build | lets bubblewrap create the user namespace of Codex's sandbox (CUT-R8) | lib/general-review-image.ts |
 | `/var/lib/nbs/first-boot.sh` | 700 | create-vm (cloud-init) | first boot: keys, `nbs-host` alias | lib/vm-content.mjs:56-61 |
 | `/usr/local/libexec/nbs/log-serve`, `log-serve.conf` | root 755 / 644 | provision-vm | the one command `factory`'s log key may run (HRLY-D7) | lib/log-serve.mjs:11-12, lib/provision-vm-plan.mjs:531 |
 | transient `nbs-director-stop-<project>.timer/.service` | — | `nbs director stop --at` (`systemd-run`) | a scheduled clean stop (CMD-R13) | lib/nbs-vm-plan.mjs:522, 575 |
@@ -135,7 +136,7 @@ System files, root-owned, mostly from the base image:
 | `~/.claude/skills/director/` (`SKILL.md`, `TASK.md`, `director-loop.mjs`, `director-gate.mjs`, `lib/*.mjs`) | build, **root-owned** files | director | the director skill and loop | lib/base-image-content.mjs:32-54 |
 | `~/.claude/projects/`, `~/.claude/settings.json`, `~/.claude.json` (600) | Claude Code; the kit, `install.mjs --vm` (settings); build and provision-vm adjust keys | hourly copy (`projects/` → `vm-logs/claude/`) | sessions; settings; folder trust | lib/log-serve.mjs:32, lib/provision-vm-plan.mjs:207, 407 |
 | `~/.ssh/` (700): `authorized_keys`, `nbs_push`/`.pub`, `config`, `known_hosts` | first boot; provision-vm (log-key lines, host key) | sshd, ssh | the user's key and `factory`'s log keys (`from=…,restrict,command="log-serve …"`); push key; `Host nbs-host`; the host's key | lib/vm-content.mjs:9, 25-43, lib/log-serve.mjs:67-70, lib/provision-vm-plan.mjs:489, 519-523 |
-| `~/.local/bin/` (`claude`, `ccusage`) | build | agents | tools | lib/base-image-content.mjs:155-175 |
+| `~/.local/bin/` (`claude`, `ccusage`, `codex`; only with `vm.generalReview`: `codex-code-mode-host`) | build | agents | tools | lib/base-image-content.mjs:155-175 |
 | `~/.local/share/nbs/` (`ccusage/`, `project-kit/`, `mise-tools.txt`, `env-guard-unattended.txt`, `director-stop-<project>.sh`) | build, provision-vm, `nbs` | log-serve (`usage`), user | factory files that are `agent`'s | lib/base-image-content.mjs:158-216, lib/provision-vm-plan.mjs:27, lib/nbs-vm-plan.mjs:524-527, lib/log-serve.mjs:20 |
 | `~/.cache/nbs-director/<project>/fill-work/` | director loop | fill session | work copies | skills/director/director-loop.mjs:711 |
 

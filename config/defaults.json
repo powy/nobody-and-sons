@@ -39,6 +39,10 @@
     "sha256": {
       "linux-x64": "f724403204e9c42ce4d4f7d4a3de15b1d7aadb267cd0dd86e1f8d6e6da54aca1",
       "linux-arm64": "0e9d1672dababe7ff0acdb78126d44faefaba7481805e7f1adad6f96e371275f"
+    },
+    "helperSha256": {
+      "linux-x64": "9cdd310f36f72e7cab61856a9e21820512235bd41923eab1f86cf73623d11e74",
+      "linux-arm64": "3aa036ef5704bd69b6a879a2cd660269fb34419423773fbbe0fe491109b25198"
     }
   },
   "uv": {
@@ -50,7 +54,8 @@
   "vm": {
     "vcpus": 4,
     "memoryGiB": 4,
-    "diskGiB": 40
+    "diskGiB": 40,
+    "generalReview": false
   },
   "prune": {
     "baseImages": {

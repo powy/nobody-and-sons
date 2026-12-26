@@ -27,10 +27,12 @@ export const LIBVIRT_NAME = /^[A-Za-z0-9_][A-Za-z0-9_.-]*$/;
 // VM-R2: sizes of a project VM, host defaults in `vm`, per project in `projects.<name>.vm`.
 const VM_SIZE_KEYS = ["vcpus", "memoryGiB", "diskGiB"];
 const VM_SIZE_LIMITS = { vcpus: [1, 64], memoryGiB: [1, 512], diskGiB: [10, 4096] };
+// CUT-R8: beside the sizes in `vm`, never in a project's: one image serves every project of a host.
+const unknownSizeReason = (key) => (key === "generalReview" ? "set it in vm: one image serves every project of a host" : "unknown key (see config/README.md)");
 const checkVmSizes = (prefix, sizes, required) =>
   isPlainObject(sizes)
     ? [
-        ...Object.keys(sizes).filter((key) => !VM_SIZE_KEYS.includes(key)).map((key) => ({ key: `${prefix}.${key}`, reason: "unknown key (see config/README.md)" })),
+        ...Object.keys(sizes).filter((key) => !VM_SIZE_KEYS.includes(key)).map((key) => ({ key: `${prefix}.${key}`, reason: unknownSizeReason(key) })),
         ...VM_SIZE_KEYS.filter((key) => required || key in sizes)
           .filter((key) => !Number.isInteger(sizes[key]) || sizes[key] < VM_SIZE_LIMITS[key][0] || sizes[key] > VM_SIZE_LIMITS[key][1])
           .map((key) => ({ key: `${prefix}.${key}`, reason: `must be a whole number from ${VM_SIZE_LIMITS[key][0]} to ${VM_SIZE_LIMITS[key][1]}` })),
@@ -45,11 +47,11 @@ const KNOWN_KEYS = {
   claudeCode: ["version", "sha256"],
   ccusage: ["version"],
   mise: ["version", "sha256"],
-  codex: ["version", "sha256"],
+  codex: ["version", "sha256", "helperSha256"],
   uv: ["version"],
   git: ["name", "email"],
   libvirt: ["pool"],
-  vm: VM_SIZE_KEYS,
+  vm: [...VM_SIZE_KEYS, "generalReview"],
   prune: ["baseImages", "uiRuns", "removedVms"],
   "prune.baseImages": ["keepNewest", "buildFreeGiB"],
   "prune.uiRuns": ["keepNewest", "keepDays"],
@@ -165,6 +167,14 @@ const checkPrune = (merged) =>
     ),
   );
 
+/** The host's `vm` section in its two parts: the sizes, and whether the image holds the general review's needs (CUT-R8). */
+const splitVm = ({ generalReview = false, ...sizes }) => ({ generalReview, sizes });
+const checkVm = (vm) => {
+  if (!isPlainObject(vm)) return checkVmSizes("vm", vm, true);
+  const { generalReview, sizes } = splitVm(vm);
+  return [...checkVmSizes("vm", sizes, true), ...(typeof generalReview === "boolean" ? [] : [{ key: "vm.generalReview", reason: "must be true or false" }])];
+};
+
 // IMG-R2: the pinned inputs of the base image.
 const checkImageInputs = (merged) => [
   ...checkSection(merged, "baseImage", (image) => [
@@ -179,7 +189,7 @@ const checkImageInputs = (merged) => [
   ...checkSection(merged, "ccusage", (ccusage) => checkVersion("ccusage.version", ccusage.version, NODE_VERSION, "20.1.2")),
   // AGC-R7, AGC-Q9: the agents' tools the image installs, pinned.
   ...checkSection(merged, "mise", (mise) => [...checkVersion("mise.version", mise.version, NODE_VERSION, "2026.12.5"), ...checkChecksums("mise.sha256", mise.sha256, NODE_PLATFORMS)]),
-  ...checkSection(merged, "codex", (codex) => [...checkVersion("codex.version", codex.version, NODE_VERSION, "0.174.0"), ...checkChecksums("codex.sha256", codex.sha256, NODE_PLATFORMS)]),
+  ...checkSection(merged, "codex", (codex) => [...checkVersion("codex.version", codex.version, NODE_VERSION, "0.174.0"), ...checkChecksums("codex.sha256", codex.sha256, NODE_PLATFORMS), ...(codex.helperSha256 === undefined ? [] : checkChecksums("codex.helperSha256", codex.helperSha256, NODE_PLATFORMS))]),
   ...checkSection(merged, "uv", (uv) => checkVersion("uv.version", uv.version, NODE_VERSION, "0.13.13")),
   // AGC-D10: optional; without it the image commits as the factory's identity.
   ...(merged.git === undefined
@@ -188,7 +198,7 @@ const checkImageInputs = (merged) => [
         ...(GIT_NAME.test(String(git.name ?? "")) ? [] : [{ key: "git.name", reason: "must be a plain name (letters, spaces, . ' -), e.g. Ada Lovelace" }]),
         ...(GIT_EMAIL.test(String(git.email ?? "")) ? [] : [{ key: "git.email", reason: "must be an email, e.g. 1234+ada@users.noreply.github.com" }]),
       ])),
-  ...checkVmSizes("vm", merged.vm, true),
+  ...checkVm(merged.vm),
   ...checkSection(merged, "libvirt", (libvirt) =>
     typeof libvirt.pool === "string" ? checkVersion("libvirt.pool", libvirt.pool, LIBVIRT_NAME, "default") : [{ key: "libvirt.pool", reason: "must be a pool name, like default" }],
   ),
@@ -269,6 +279,7 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
     ...(split ? checkSplitProjectNames(merged.projects) : []),
   ].map((error) => ({ file: error.file ?? fileOf(error.key), ...error }));
   if (errors.length) return { ok: false, errors };
+  const { generalReview, sizes } = splitVm(merged.vm);
   return {
     ok: true,
     config: {
@@ -281,18 +292,19 @@ export const parseConfig = ({ defaults, host, hostName, files }) => {
       claudeCode: { version: merged.claudeCode.version, sha256: merged.claudeCode.sha256 },
       ccusage: { version: merged.ccusage.version },
       mise: { version: merged.mise.version, sha256: merged.mise.sha256 },
-      codex: { version: merged.codex.version, sha256: merged.codex.sha256 },
+      codex: { version: merged.codex.version, sha256: merged.codex.sha256, ...(merged.codex.helperSha256 ? { helperSha256: merged.codex.helperSha256 } : {}) },
       uv: { version: merged.uv.version },
       gitIdentity: merged.git ? { name: merged.git.name, email: merged.git.email } : null,
       // WS-D13: with the split layout, the instance's pool unless the host file names one; without, as before.
       libvirtPool: split ? (host.libvirt?.pool ?? INSTANCE_POOL) : merged.libvirt.pool,
-      vm: merged.vm,
+      vm: sizes,
+      generalReview,
       prune: {
         baseImages: { keepNewest: merged.prune.baseImages.keepNewest, buildFreeGiB: merged.prune.baseImages.buildFreeGiB },
         uiRuns: { keepNewest: merged.prune.uiRuns.keepNewest, keepDays: merged.prune.uiRuns.keepDays },
         removedVms: { mode: merged.prune.removedVms.mode },
       },
-      projects: Object.entries(merged.projects ?? {}).map(toProject(merged.vm)),
+      projects: Object.entries(merged.projects ?? {}).map(toProject(sizes)),
     },
   };
 };
