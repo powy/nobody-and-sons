@@ -188,7 +188,7 @@ Feature flag: none — each slice is usable alone (see the table).
 | CUT-S3 | A task's prompt names its section of the cut | CUT-R1, CUT-R2 | usable alone: without `cuts/`, the prompt is unchanged | | none | todo |
 | CUT-S4 | The loop records each delivered branch's size against the aim | CUT-R3 | usable alone: a record, and one line asked above the aim | | none | todo |
 | CUT-S5 | The risk reviewer is required on every pull request | CUT-R4 | usable alone: TASK.md names the four agents (Constraints) | branch `feat/reviewer-risk-required` | [S5](../reports/CUT/S5_2026-12-26-1705Z_none_reviewer-risk-required.md) | in review |
-| CUT-S6 | A general review by another model can be set, without ever blocking | CUT-R6 | usable alone: nothing without the setting | | none | todo |
+| CUT-S6 | A general review by another model can be set, without ever blocking | CUT-R6 | usable alone: nothing without the setting | branch `feat/general-review-setting` | [S6](../reports/CUT/S6_2026-12-26-2036Z_none_general-review-setting.md) | in review |
 | CUT-S7 | The kit's review skill runs once per pull request, on the final code | CUT-R5 | usable alone: the kit's texts | branch `feat/review-skill-once` | [S7](../reports/CUT/S7_2026-12-26-0343Z_none_review-skill-once.md) | in review |
 | CUT-S8 | The feature skill cuts an epic into pull requests with their expected commits | CUT-R10, CUT-R12 | usable alone: the kit's texts | | none | todo |
 | CUT-S9 | The kit says epic, pull request and commit | CUT-R9 | usable alone: words only | | none | todo |
@@ -238,7 +238,10 @@ The retry that reruns the reviews has no row: it was built before this spec (CUT
   - `sizeAim`: a whole number from 1, default 400 (CUT-S4);
   - `sizeExcludes`: a list of paths, default empty (CUT-S4);
   - `generalReviewCommand`: a command or null, default null (CUT-S6); the prompt gives it followed by the base (CUT-D22).
-- An attempt's `result` in the task file gains `incomplete`: not counted against `maxAttempts` (CUT-Q13; CUT-S6 or S4, the first built).
+- An attempt's `result` in the task file gains `incomplete`: not counted against `maxAttempts` (CUT-Q13; built by CUT-S6).
+- The task file gains `generalReview` (CUT-S6): `not attempted` when the branch was delivered with neither a run nor the line; absent otherwise. The review copy's line is made from it, after the `Stack:` line.
+- An attempt in the task file gains `generalReviewCommand` (CUT-S6): the command its prompt gave, by which it is judged, whatever the settings became since (DIR-R1); absent when it gave none, and nothing is judged.
+- What counts as a run of the general review (CUT-S6): a Bash call of the session's own that holds the setting's text where a command starts, a home folder written as `~`, `$HOME` or in full. So the prompt says to run it as written.
 - The size in the branch's record, and the review copy's line `Size: <n> changed lines, above the aim of <m>`; the report's line starting `Size:` (CUT-S4).
 - The required agents' names, `REQUIRED_AGENTS` of `skills/director/lib/review-ran.mjs` (three at `611ded8`): `arbiter`, `reviewer-correctness`, `reviewer-design`, `reviewer-risk` (CUT-S5).
 - The line `General review: not run (<reason>)` in a review document (CUT-S6, S11).

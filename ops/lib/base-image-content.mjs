@@ -57,6 +57,7 @@ const LOOP_SCRIPTS = [
   "lib/fill.mjs",
   "lib/follow.mjs",
   "lib/full-check.mjs",
+  "lib/general-review.mjs",
   "lib/git.mjs",
   "lib/impact.mjs",
   "lib/lock.mjs",

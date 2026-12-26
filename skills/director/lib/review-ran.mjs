@@ -41,6 +41,24 @@ const endsOf = (events, launches) => {
   return ends;
 };
 
+const eventsOf = (logText) => logText.split("\n").filter(Boolean).map(parseLine).filter(Boolean);
+
+/**
+ * The tool calls of the session's own assistant turns (not a subagent's: `parent_tool_use_id` set), from the log's
+ * events, each with `start`, its position.
+ */
+const callsOf = (events) =>
+  events.flatMap((event, start) =>
+    event.type === "assistant" && (event.parent_tool_use_id ?? null) === null
+      ? blocksOf(event)
+          .filter((block) => block?.type === "tool_use")
+          .map((block) => ({ ...block, start }))
+      : [],
+  );
+
+/** The tool calls the session itself made, from its log (JSON lines): { name, input, … }, answered or not. */
+export const ownToolCalls = (logText) => callsOf(eventsOf(logText));
+
 /**
  * CHK-R9: the agents' runs the session itself started and that finished, from its log (JSON lines), as { agent, start,
  * end }: positions in the log, `start` its call's and `end` its end's. A run is started by an `Agent` call of the
@@ -52,14 +70,8 @@ const endsOf = (events, launches) => {
  * nothing.
  */
 const finishedRuns = (logText) => {
-  const events = logText.split("\n").filter(Boolean).map(parseLine).filter(Boolean);
-  const calls = events.flatMap((event, start) =>
-    event.type === "assistant" && (event.parent_tool_use_id ?? null) === null
-      ? blocksOf(event)
-          .filter((block) => block?.type === "tool_use")
-          .map((block) => ({ ...block, start }))
-      : [],
-  );
+  const events = eventsOf(logText);
+  const calls = callsOf(events);
   const launches = new Set(calls.filter((each) => LAUNCHERS.has(each.name)).map((each) => each.id));
   const resumed = new Map(events.filter((each) => each.type === "system" && each.subtype === "task_started").map((each) => [each.tool_use_id, each.subagent_type]));
   const agentOf = (call) => {
