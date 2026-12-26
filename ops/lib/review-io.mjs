@@ -6,8 +6,9 @@
 import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { BRANCH_TYPES } from "../hooks/pre-receive.mjs";
+import { readChecksRecord } from "./checks-record-io.ts";
 import { checkoutPath, usesWorkspaces, workspacePaths } from "./layout.mjs";
-import { backupUrlFor, correctionLines, keyBranch, listedCorrectionKeys, newRecordKeys, notFollowingLines, oneLine, parseChecksRecord, parsePrepared, parsePreparedCorrections, parsePreparedSuggestions, preparedText, progressItems, readiness, RECORD_MAX, recordKeys, reportText } from "./review-report-plan.mjs";
+import { backupUrlFor, correctionLines, keyBranch, listedCorrectionKeys, newRecordKeys, notFollowingLines, oneLine, parsePrepared, parsePreparedCorrections, parsePreparedSuggestions, preparedText, progressItems, readiness, recordKeys, reportText } from "./review-report-plan.mjs";
 import { reportCounts } from "./prepare-review.ts";
 import { copyAge, FILE_MAX, newSuggestions, parseTaskState, reviewFacts, reviewOrder, settleList, shownSuggestions, suggestionLines, waitingTasks } from "./review-plan.ts";
 import { branchTitle, checkoutGit, freshStaging, ghList, stagingGit, userRun } from "./pr-io.mjs";
@@ -90,10 +91,8 @@ const readRecords = (checksDir) => {
         notes.push(`a record whose name isn't a branch was not read: ${JSON.stringify(`${type}/${name}`)}`);
         continue;
       }
-      const fileStat = lstatOrNull(join(typeDir, name));
-      if (!fileStat || !fileStat.isFile()) continue;
-      const read = readPlain(join(typeDir, name), RECORD_MAX);
-      records.set(branch, !read ? { error: "record unreadable" } : read.tooBig ? { error: "record unreadable: too big" } : parseChecksRecord(read.text));
+      const record = readChecksRecord(checksDir, branch);
+      if (record) records.set(branch, record);
     }
   }
   return { records, notes };
