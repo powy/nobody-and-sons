@@ -724,7 +724,7 @@ const docker = (args) => {
 const cleanDocker = (running, dryRun) => {
   if (!cleanupDue(running)) return;
   if (dryRun) {
-    console.log("(dry run) would run: docker image prune -f, docker builder prune -f (a size cap)");
+    console.log(`(dry run) would run: ${cleanupCommands("<size flag>").map((args) => `docker ${args.join(" ")}`).join(", ")}`);
     return;
   }
   const help = docker(["builder", "prune", "--help"]);
