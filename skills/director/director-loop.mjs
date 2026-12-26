@@ -15,8 +15,9 @@ import { format, parseArgs } from "node:util";
 import { CHECK_PASSES, checkPassPath, isCheckPassName, PASS_LIFETIME_MS, reusablePassTime, reuseNote } from "./lib/check-passes.mjs";
 import { cleanCopy, dropCleanCopy } from "./lib/clean-copy.mjs";
 import { writeWhole } from "./lib/files.mjs";
+import { bootId, identityOf, readStat, takeLock } from "./lib/lock.mjs";
 import { git, GIT_ENV, GIT_TIMEOUT_MS } from "./lib/git.mjs";
-import { isSameProcess, parseProcStat, sessionRunning } from "./lib/process.mjs";
+import { sessionRunning } from "./lib/process.mjs";
 import { ALLOWED_STATUSES, lastRateLimitStatus } from "./lib/quota.mjs";
 import { parseRoadmap } from "./lib/roadmap.mjs";
 import { countUnreviewed, fillDecision, mergeFill, roadmapDone } from "./lib/fill.mjs";
@@ -199,22 +200,8 @@ const writeTask = (tasksFolder, task) => {
   renameSync(`${path}.tmp`, path);
 };
 
-const readStat = (pid) => {
-  try {
-    return parseProcStat(readFileSync(`/proc/${pid}/stat`, "utf8"));
-  } catch {
-    return null;
-  }
-};
-const bootId = () => readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-/** What tells a process from a later one with its pid: its start time and this boot. */
-const identityOf = (pid) => ({ startTicks: readStat(pid)?.startTicks, bootId: bootId() });
-
 /** DIR-R11: whether the attempt's session still runs: the same process (boot, start time), never a reused pid. */
 const sessionAlive = (attempt) => sessionRunning(attempt, { leader: readStat(attempt.pid), groupAlive: groupAlive(attempt.pid), bootId: bootId() });
-/** Whether a process (the lock's holder) is the one recorded: same boot, same start, not a zombie. */
-const processAlive = (holder) => isSameProcess(holder, readStat(holder.pid), bootId());
-
 /** Whether any live process is still in the process group. */
 const groupAlive = (pgid) =>
   readdirSync("/proc")
@@ -1967,41 +1954,6 @@ const nextStep = (paths, project, dryRun, roadmap, tasks, settings, running = []
   return "running";
 };
 
-/**
- * One loop per director's folder: .nbs-loop.lock holds the running loop's pid and identity (never committed). A lock
- * whose process is gone (or a later one with its pid) is stale and taken over.
- */
-const takeLock = (path) => {
-  const mine = JSON.stringify({ pid: process.pid, ...identityOf(process.pid) });
-  try {
-    writeFileSync(path, mine, { flag: "wx" });
-  } catch (error) {
-    if (error.code !== "EEXIST") throw error;
-    let holder;
-    try {
-      holder = JSON.parse(readFileSync(path, "utf8"));
-    } catch {
-      holder = {};
-    }
-    if (Number.isInteger(holder.pid) && processAlive(holder)) throw new UsageError(`another director-loop runs for this project (pid ${holder.pid}, ${path})`);
-    writeFileSync(path, mine);
-  }
-  // Two loops taking over at once: the last writer holds it; each checks a moment later (DIR-S2b).
-  sleep(200);
-  let now;
-  try {
-    now = readFileSync(path, "utf8");
-  } catch {
-    now = "";
-  }
-  if (now !== mine) throw new UsageError(`another director-loop took the lock for this project first (${path})`);
-  process.on("exit", () => {
-    try {
-      if (readFileSync(path, "utf8") === mine) rmSync(path);
-    } catch {}
-  });
-};
-
 const main = async (args) => {
   const { dryRun, once, project: named } = parseArguments(args);
   const home = homedir();
@@ -2017,7 +1969,11 @@ const main = async (args) => {
     checkout: join(home, project),
     sessions: join(home, ".agent-workflow", "logs", project, "director", "sessions"),
   };
-  if (!dryRun) takeLock(join(folder, ".nbs-loop.lock"));
+  // One loop per director's folder; the lock is never committed.
+  const lock = join(folder, ".nbs-loop.lock");
+  const holder = dryRun ? null : takeLock(lock);
+  if (holder?.pid !== undefined) throw new UsageError(`another director-loop runs for this project (pid ${holder.pid}, ${lock})`);
+  if (holder !== null) throw new UsageError(`another director-loop took the lock for this project first (${lock})`);
   // DIR-S2b: the long-lived loop's own record, next to its sessions (pulled with them; appended, never rewritten).
   if (!dryRun && !once) logTo(join(dirname(paths.sessions), "loop.log"));
   let lastSettings;
