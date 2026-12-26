@@ -3,6 +3,7 @@
 # director's loop service (DIR-S2b, CMD-R15), it starts nothing: it shows the service and how to follow it.
 # Usage: nbs-director [project]    (default: the only folder in ~/director)
 #        nbs-director full-check   (a session's full check, in the project's checkout or a worktree of it, CHK-D6)
+#        nbs-director check <folder>   (every problem of a roadmap folder, changing nothing, CUT-R11)
 # Every command is printed before it runs. Bash, not Node: a tmux launcher that runs only inside the Linux VM.
 set -euo pipefail
 
@@ -10,6 +11,13 @@ set -euo pipefail
 if [ "${1:-}" = full-check ]; then
   shift
   exec "${NBS_NODE:-/opt/nbs/node/bin/node}" "${NBS_DIRECTOR_FULL_CHECK:-$HOME/.claude/skills/director/director-full-check.mjs}" "$@"
+fi
+
+# CUT-R11: `check` with a folder is the check of a roadmap folder; alone, it is the project of that name. (Both paths: for
+# tests only.)
+if [ "${1:-}" = check ] && [ $# -ge 2 ]; then
+  shift
+  exec "${NBS_NODE:-/opt/nbs/node/bin/node}" "${NBS_DIRECTOR_CHECK:-$HOME/.claude/skills/director/director-check.mjs}" "$@"
 fi
 
 run() { printf '+ %s\n' "$*"; "$@"; }

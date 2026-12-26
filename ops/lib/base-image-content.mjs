@@ -43,6 +43,7 @@ if command -v mise >/dev/null 2>&1; then eval "$(mise activate bash --shims)"; f
 const SKILL_FOLDER = `/home/${AGENT}/.claude/skills/director`;
 /** DIR-S2b: the director's loop and its gate, run by the loop service: next to the skill, as in this repo. */
 const LOOP_SCRIPTS = [
+  "director-check.mjs",
   "director-flags.mjs",
   "director-full-check.mjs",
   "director-gate.mjs",
@@ -55,6 +56,7 @@ const LOOP_SCRIPTS = [
   "lib/disk.mjs",
   "lib/files.mjs",
   "lib/fill.mjs",
+  "lib/folder-check.mjs",
   "lib/follow.mjs",
   "lib/full-check.mjs",
   "lib/general-review.mjs",

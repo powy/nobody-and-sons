@@ -4,17 +4,20 @@
 // waiting for approval. A chain is such an item with its slices; its head is the first of them.
 import { areasOverlap } from "./tasks.mjs";
 
+/** Each item's place in the roadmap, by its id; the stop items have none. */
+export const orderOf = (items) => new Map(items.filter((item) => !item.stop).map((item, index) => [item.id, index]));
+
 /**
  * REV-D9: an item's chain parent, the item it stacks on: the last of its `after` items in roadmap order (the others
  * must be merged before it starts), or none.
  */
-const parentOf = (item, order) =>
+export const parentOf = (item, order) =>
   item.after.length === 0 ? undefined : [...item.after].sort((a, b) => order.get(a) - order.get(b)).at(-1);
 
 /** REV-D6, D9: the roadmap's items grouped by chain (an item and those chained after it by `after`), in roadmap order. */
 export const chainsOf = (items) => {
   const work = items.filter((item) => !item.stop);
-  const order = new Map(work.map((item, index) => [item.id, index]));
+  const order = orderOf(items);
   const byId = new Map(work.map((item) => [item.id, item]));
   const headOf = (item, seen = new Set()) => {
     const parent = parentOf(item, order);
@@ -95,7 +98,7 @@ const blocker = (item, chain, { tasks, merged, specWaiting, unchecked, failing, 
 export const nextTurn = (items, tasks, merged, { slicesPerTurn, busy = [], specWaiting = new Set(), unchecked = new Set(), failing = new Set() }) => {
   const stopAt = items.findIndex((item) => item.stop);
   const work = new Set((stopAt === -1 ? items : items.slice(0, stopAt)).map((item) => item.id));
-  const order = new Map(items.filter((item) => !item.stop).map((item, index) => [item.id, index]));
+  const order = orderOf(items);
   const chains = chainsOf(items);
   // Only the items above a stop item can start (DIR-R15); a chain keeps its whole length for the stack line.
   const open = chains.map((chain) => chain.filter((item) => work.has(item.id)));
