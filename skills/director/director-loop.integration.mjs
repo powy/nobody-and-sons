@@ -561,6 +561,7 @@ test("DIR-S2a: --dry-run says the step it would take and changes nothing", () =>
   const result = run(home, "--dry-run", "--once", "shop");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /^\(dry run\) would commit what changed from outside: settings\.json$/m);
+  assert.match(result.stdout, /^\(dry run\) would run: docker image prune -f, docker builder prune -f -a <size flag> 2GB$/m);
   assert.match(result.stdout, /^\(dry run\) would start a on feat\/a$/m);
   assert.equal(git(join(home, "shop"), "for-each-ref"), refs, "no fetch, no ref changed");
   assert.equal(existsSync(join(home, "shop", ".git", "FETCH_HEAD")), false);
@@ -2894,7 +2895,7 @@ const dockerCalls = (home) => (existsSync(join(home, "docker.calls")) ? readFile
 test("DSK-R1: with no task running, the start step prunes untagged images and the build cache, the freed bytes in the log", () => {
   const home = makeHome("dsk-clean", { roadmap: "- a: First\n" });
   const result = step(home);
-  assert.deepEqual(dockerCalls(home), ["image prune -f", "builder prune -f --max-used-space 5GB"]);
+  assert.deepEqual(dockerCalls(home), ["image prune -f", "builder prune -f -a --max-used-space 2GB"]);
   assert.match(result.stdout, /docker image prune: freed 1\.5GB/);
   assert.match(result.stdout, /docker builder prune: freed 1\.5GB/);
   assert.equal(taskState(home, "a").state, "running", "the task starts");
@@ -2907,7 +2908,7 @@ test("DSK-R1: with a task running, nothing is pruned, even when another may star
     waitHalf(home, ["a"]);
     assert.equal(taskState(home, "a").state, "running");
     const before = dockerCalls(home);
-    assert.deepEqual(before, ["image prune -f", "builder prune -f --max-used-space 5GB"], "the cleanup ran once, before a started");
+    assert.deepEqual(before, ["image prune -f", "builder prune -f -a --max-used-space 2GB"], "the cleanup ran once, before a started");
     // A low disk, a running: the step holds b, prunes nothing, and leaves a alone.
     writeFileSync(join(home, "free.bytes"), String(2 * 2 ** 30));
     const held = step(home);
