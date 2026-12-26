@@ -53,7 +53,7 @@ export type TaskState = {
 
 const text = (value: unknown): string => (typeof value === "string" ? value : "");
 
-const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
+export const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 
 /** The named fields of an object from the VM that are strings; the rest left out. */
 const stringFields = (value: Record<string, unknown>, names: readonly string[]): Record<string, string> =>

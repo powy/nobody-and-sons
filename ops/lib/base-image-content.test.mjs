@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { DOCKER_DAEMON_JSON, JOURNALD_CONF, TMPFILES_CONF, AGENT_APT_TOOLS, AGENT_PROFILE, BUILD_UNIT, KIT_DIR, VM_LAYER, FAILURE_MARKER, MANAGED_SETTINGS, PACKAGES, SUCCESS_MARKER, buildMetaData, buildUserData, guestBuildScript } from "./base-image-content.mjs";
 
@@ -42,6 +42,11 @@ test("IMG-R6: packages, docker group, unattended upgrades without reboot", () =>
   assert.match(script, /passwd --lock agent/);
   assert.match(script, /Automatic-Reboot "false"/);
   assert.doesNotMatch(script, /^[^#]*\bsudo\b/m, "no command uses sudo");
+});
+
+test("IMG-R6: buildx is installed with Docker's other packages", () => {
+  const install = script.split("\n").find((line) => line.includes(" install -y ")).split(" ");
+  for (const name of ["docker.io", "docker-buildx", "docker-compose-v2"]) assert.ok(install.includes(name), name);
 });
 
 test("IMG-R6: Node, Claude Code are downloaded at the pinned version and checked", () => {
@@ -94,6 +99,32 @@ test("IMG-R12, IMG-R15, AGC-D12: the VM's managed settings run Claude Code witho
 test("IMG-R13: the build proves the tools work before reporting success", () => {
   for (const check of ["codex --version", 'test -z "$(mise ls --missing)"', 'node -e "process.exit(require(process.argv[1]).permissions?.ask?.length ? 1 : 0)" ~/.claude/settings.json']) assert.ok(script.includes(check), check);
   assert.ok(script.indexOf("mise ls --missing") < script.lastIndexOf(SUCCESS_MARKER));
+});
+
+// The build's own buildx lines, run by bash with `runuser` (the agent's docker) replaced by `agentDocker`.
+const runBuildxCheck = (agentDocker) => {
+  const check = script.split("\n").find((line) => line.startsWith("buildx=$("));
+  assert.ok(check, "the build reads buildx's version");
+  assert.ok(check.includes("docker buildx version"), "from the agent's docker, not from the package list");
+  const stubs = `set -euo pipefail\nreport() { echo "$*"; }\nrunuser() { ${agentDocker}; }\n`;
+  return spawnSync("bash", ["-c", `${stubs}${check}\necho "docker-buildx=$buildx"`], { encoding: "utf8" });
+};
+
+test("IMG-R13: the build's proof line names the version of buildx the agent's docker answers", () => {
+  const run = runBuildxCheck('echo "github.com/docker/buildx 0.30.1 0.30.1-0ubuntu1~24.04.1"');
+  assert.deepEqual([run.status, run.stdout], [0, "docker-buildx=0.30.1\n"]);
+  const proof = script.split("\n").find((line) => line.startsWith(`report "${SUCCESS_MARKER} `));
+  assert.match(proof, / docker-buildx=\$buildx /);
+  assert.ok(script.indexOf("\nbuildx=$(") > script.indexOf("useradd --create-home"), "read once the agent exists");
+  assert.ok(script.indexOf("\nbuildx=$(") < script.indexOf(proof), "read before it is reported");
+});
+
+test("IMG-R13: a docker without buildx, or one that names no version, fails the build with its reason", () => {
+  for (const agentDocker of ['echo "docker: unknown command: docker buildx" >&2; return 1', "true"]) {
+    const run = runBuildxCheck(agentDocker);
+    assert.equal(run.status, 1, agentDocker);
+    assert.match(run.stdout, new RegExp(`^${FAILURE_MARKER} .*buildx`), agentDocker);
+  }
 });
 
 const layerInputs = {

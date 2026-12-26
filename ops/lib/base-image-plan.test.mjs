@@ -238,3 +238,9 @@ test("AGC-D10: without a git identity in the config, agents commit as the factor
   assert.deepEqual(plan.actions.at(-1).manifest.git, { name: "nbs agent", email: "agent@nbs.invalid" });
   assert.match(plan.notes.join("\n"), /no git identity in the config \(git\.name, git\.email\): agents commit as nbs agent <agent@nbs\.invalid>/);
 });
+
+test("IMG-R6: the script the build VM receives installs docker-buildx", () => {
+  const seed = planBaseImage(config, facts, stamp).actions.find((action) => action.type === "writeSeed");
+  const [, encoded] = seed.userData.match(/path: \/opt\/nbs\/build\/build\.sh\n.*\n.*\n\s+content: (\S+)/);
+  assert.match(Buffer.from(encoded, "base64").toString("utf8"), /^apt-get .* install -y .*\bdocker-buildx\b/m);
+});
