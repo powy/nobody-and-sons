@@ -8,10 +8,13 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { format, parseArgs } from "node:util";
+import { cleanCopy, dropCleanCopy } from "./lib/clean-copy.mjs";
+import { writeWhole } from "./lib/files.mjs";
+import { git, GIT_ENV, GIT_TIMEOUT_MS } from "./lib/git.mjs";
 import { isSameProcess, parseProcStat, sessionRunning } from "./lib/process.mjs";
 import { ALLOWED_STATUSES, lastRateLimitStatus } from "./lib/quota.mjs";
 import { parseRoadmap } from "./lib/roadmap.mjs";
@@ -38,7 +41,6 @@ const GATE = join(dirname(fileURLToPath(import.meta.url)), "director-gate.mjs");
 // DIRECTOR_TEST_STEP_PAUSE_MS: a test's shorter pause between steps (a plain number of milliseconds).
 const STEP_PAUSE_MS = plainCount(process.env.DIRECTOR_TEST_STEP_PAUSE_MS) ?? 60_000;
 const STOP_GRACE_MS = 60_000;
-const FETCH_TIMEOUT_MS = 120_000;
 const HOUR_MS = 3_600_000;
 const SKILL = "~/.claude/skills/director/SKILL.md";
 // DIR-R7: the rules of a task session, read first (DIR-D17).
@@ -89,15 +91,6 @@ const tryWrite = (what, write) => {
   }
 };
 
-/** A file written whole: a temporary file renamed over it, so the hourly copy never takes half of it (PRM-D19). */
-// Its temporary file is an .nbs- file at the folder's top: never committed, nor taken for a change from outside, if a
-// crash leaves it (review).
-const writeWhole = (folder, path, data) => {
-  const temporary = join(folder, `.nbs-write-${process.pid}.tmp`);
-  writeFileSync(temporary, data);
-  renameSync(temporary, path);
-};
-
 /**
  * REV-R2, R3: after a push, what the host reads in the director's folder: the branch's review document copied to
  * reviews/<id>.md, and the checks record of the pushed tip. Returns the task's new fields: tip, base (the branch its
@@ -137,7 +130,7 @@ const writeReviewCopy = (paths, task, checkout, tip) => {
   const copy = join(paths.folder, reviewCopyPath(task.id));
   mkdirSync(dirname(copy), { recursive: true });
   // Its bytes as the branch holds them (git() trims what it reads).
-  const shown = spawnSync("git", ["show", `${tip}:${document}`], { cwd: checkout, env: GIT_ENV, timeout: FETCH_TIMEOUT_MS, maxBuffer: 16 * 1024 ** 2 });
+  const shown = spawnSync("git", ["show", `${tip}:${document}`], { cwd: checkout, env: GIT_ENV, timeout: GIT_TIMEOUT_MS, maxBuffer: 16 * 1024 ** 2 });
   if (shown.status !== 0) throw new Error(`git show ${tip}:${document} in ${checkout}: ${String(shown.stderr).trim()}`);
   writeWhole(paths.folder, copy, task.stack ? withStackLine(shown.stdout.toString("utf8"), stackLine(task.stack, task.base ?? "main")) : shown.stdout);
 };
@@ -158,13 +151,6 @@ const readIfPresent = (path) => (existsSync(path) ? readFileSync(path, "utf8") :
 const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const stamp = (date) => date.toISOString().replace(/[-:]/g, "").replace(/\.(\d+)Z$/, ".$1Z");
 
-/** git in a folder: { status, out, err }. */
-// GIT_OPTIONAL_LOCKS=0: a status never refreshes the index (the dry run changes nothing).
-const GIT_ENV = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
-const git = (cwd, ...args) => {
-  const result = spawnSync("git", args, { cwd, encoding: "utf8", env: GIT_ENV, timeout: FETCH_TIMEOUT_MS });
-  return { status: result.status, out: (result.stdout ?? "").trim(), err: (result.stderr ?? "").trim() };
-};
 const mustGit = (cwd, ...args) => {
   const result = git(cwd, ...args);
   if (result.status !== 0) throw new Error(`git ${args.join(" ")} in ${cwd}: ${result.err}`);
@@ -431,36 +417,6 @@ const runFullCheck = (paths, task, settings, checkout, tip) => {
   } finally {
     dropCleanCopy(checkout, copy.path);
   }
-};
-
-/**
- * CHK-R4: a detached worktree of `tip`, in a folder named from the checkout and the task, so that one a killed loop left
- * is found and removed by the next check of the task: { path } or { problem }. Never throws.
- */
-const cleanCopy = (checkout, tip, taskId) => {
-  const folder = join(tmpdir(), `nbs-full-check-${createHash("sha256").update(checkout).digest("hex").slice(0, 8)}-${taskId}`);
-  try {
-    dropCleanCopy(checkout, join(folder, "tip"));
-    mkdirSync(folder, { recursive: true });
-    const path = join(folder, "tip");
-    const added = git(checkout, "worktree", "add", "-q", "--detach", path, tip);
-    if (added.status === 0) return { path };
-    dropCleanCopy(checkout, path);
-    return { problem: added.err || `git worktree add exited with ${added.status ?? "no status (a timeout or a signal)"}` };
-  } catch (error) {
-    return { problem: error.message };
-  }
-};
-
-/** CHK-R4: the clean copy removed, whatever the check left in it (ignored files, built output), and its record pruned. Never throws. */
-const dropCleanCopy = (checkout, path) => {
-  git(checkout, "worktree", "remove", "--force", path);
-  try {
-    rmSync(dirname(path), { recursive: true, force: true });
-  } catch (error) {
-    console.log(`the full check's copy ${dirname(path)} is kept: ${error.message}`);
-  }
-  git(checkout, "worktree", "prune");
 };
 
 /** The end of a file from `from` (its last 64 KiB at most), as text; "" when it can't be read. */
