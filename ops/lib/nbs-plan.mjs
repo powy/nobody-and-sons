@@ -14,6 +14,7 @@ export const USAGE = [
   "  stop <project>                           stop the work: the director (asked to wrap up first), its branches pushed to the host, logs pulled, VM shut down",
   "  director start|stop <project>            start the director in the running VM, or stop it cleanly (asked to wrap up first)",
   "  director stop <project> --at <time>      schedule that clean stop in the VM (a systemd calendar time); --cancel removes it",
+  "  director approve-spec <project> <branch> approve the specs of a mailbox branch before its merge, at the version it holds now: the items stacked on it may start",
   "  ui [--port <n>]                          the interface on http://127.8.7.38:<n> (default 8738): every project's state",
   "  pr <project> <branch>...                 branches of the mailbox to GitHub, then their PRs, after one approval; main synced first (needs the split layout)",
   "  pr <project> --sync                      GitHub's main into the checkout, then into the mailbox, and the merged branches listed",
@@ -35,7 +36,8 @@ const COMMANDS = {
   start: { target: "a project name" },
   stop: { target: "a project name" },
   // CMD-R11, CMD-R12: the director alone, in a running VM.
-  director: { actions: ["start", "stop"], target: "a project name", schedule: "stop" },
+  // REV-R6: approve-spec, the one action that takes a branch.
+  director: { actions: ["start", "stop", "approve-spec"], target: "a project name", schedule: "stop", branch: "a branch (<type>/<slug>)", branchAction: "approve-spec" },
   // UI-R1: the interface; it changes nothing by itself (its actions have their own dry run, UI-Q6).
   ui: { port: true, noDryRun: true },
   // PRM-R1: a branch of the mailbox to GitHub, then its PR.
@@ -97,8 +99,9 @@ export const parseCommandLine = (args) => {
   const [target, ...afterTarget] = spec.target ? rest : [undefined, ...rest];
   const syncing = Boolean(values.sync);
   if (syncing && !spec.sync) return refuse(`--sync is only for nbs pr`);
-  // PRM-D15: nbs pr takes one branch or a batch of them.
-  const [branch, ...afterBranch] = spec.branch && !syncing ? afterTarget : [undefined, ...afterTarget];
+  // PRM-D15: nbs pr takes one branch or a batch of them; REV-R6: nbs director approve-spec takes one.
+  const takesBranch = Boolean(spec.branch) && !syncing && (!spec.branchAction || spec.branchAction === action);
+  const [branch, ...afterBranch] = takesBranch ? afterTarget : [undefined, ...afterTarget];
   // FLW-R7: nbs correct's task id, after the project.
   const [taskId, ...afterTaskId] = spec.taskId ? afterBranch : [undefined, ...afterBranch];
   const extra = spec.branches && !syncing ? [] : afterTaskId;
@@ -114,7 +117,7 @@ export const parseCommandLine = (args) => {
   const anyTarget = Boolean(spec.anyTarget) && spec.anyTarget === action;
   if (spec.target && !target && !onlyNew && !anyTarget) return refuse(`nbs ${named} expects ${spec.target}`);
   if (syncing && extra.length) return refuse(`nbs pr <project> --sync takes no branch (--sync brings main in)`);
-  if (spec.branch && !syncing && !branch) return refuse(`nbs ${named} expects ${spec.branch} after the project`);
+  if (takesBranch && !branch) return refuse(`nbs ${named} expects ${spec.branch} after the project`);
   if (spec.taskId && !taskId) return refuse(`nbs ${named} expects ${spec.taskId} after the project`);
   if (spec.taskId && !isTaskId(taskId)) return refuse(`not a task id (lowercase letters and digits, single dashes, at most 63): ${JSON.stringify(taskId)}`);
   if (extra.length) return refuse(`unexpected argument: ${extra[0]}`);
