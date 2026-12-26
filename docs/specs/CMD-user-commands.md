@@ -40,6 +40,7 @@ One entry point, `nbs`, for the few things the user does with the factory ([ADR-
 - CMD-R14 (goal 2c): `nbs stop <project>` stops the director with CMD-R12's clean stop instead of CMD-D5's Ctrl-C alone (CMD-D5 stays the fallback after the wait), and cancels a scheduled stop (CMD-R13) of the VM it shuts down.
 - CMD-R16 (user, 2026-12-15, with VM-R18): `nbs start <project>` notes when the director's files in the VM are not the factory's (the probe's `director-files=<hash>`, optional: an older answer, or a value that isn't a hash, reads as unknown), with the `provision-vm` command that brings them. A note only: the director still starts with the files it has (VM-D24). Nothing is said when either hash is unknown.
 - CMD-R17 (FLW-S5, 2026-12-16): `nbs correct <project> <task id> [--file <path>]` writes a review remark, or a blocked task's answer, into the director's `corrections/` folder in the running VM. Its contract is FLW-R7's table in `docs/specs/FLW-follow-main-and-corrections.md` ("`nbs correct` and the review report (S5)").
+- CMD-R19 (2026-12-26): `nbs director approve-spec <project> <branch>` records the user's approval of a spec before its merge, as lines of `approved-specs` in the director's folder in the running VM; the director itself is neither started nor stopped. Its rule is REV-R6, its contract in `docs/specs/REV-continuous-review.md`, "Contracts".
 
 ## Constraints
 - Node built-in modules only (ADR-0002), JSON config; pure core, imperative shell (`docs/architecture.md`).

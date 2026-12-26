@@ -50,6 +50,8 @@ import { printable } from "./lib/pr-plan.mjs";
 import { runBatch } from "./lib/pr-batch-io.mjs";
 import { prepareReview, pushReview } from "./lib/review-io.mjs";
 import { runCorrect } from "./lib/correct-io.mjs";
+import { runApproveSpec } from "./lib/approve-spec-io.ts";
+import { NO_TERMINAL } from "./lib/approve-spec-plan.ts";
 import { PREPARE_BUSY, PREPARE_LOCK, afterPass, oldReportsRefusal, copyPlan, dryRunCopyLine, prepareExitCode, preparingMessage, summaryLine } from "./lib/prepare-review.ts";
 import { reviewProjects } from "./lib/review-report-plan.mjs";
 import { approved, terminalRefusal } from "./lib/pr-batch-plan.mjs";
@@ -414,6 +416,15 @@ const main = async () => {
     warnIfAsked(loaded.config, commandLine);
     return reviewWork(loaded.config, found.project.name, commandLine.action, dryRun, { onlyNew: commandLine.onlyNew, noCopy: commandLine.noCopy, hostName });
   }
+  // REV-R6: the approval of a spec, a line in the director's folder; the director itself is neither started nor stopped.
+  if (commandLine.command === "director" && commandLine.action === "approve-spec") {
+    const found = declaredProject(loaded.config, commandLine.target);
+    if (!found.ok) {
+      console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
+      return 1;
+    }
+    return approveSpecWork(loaded.config, found.project, commandLine.branch, dryRun);
+  }
   if (["start", "stop", "director"].includes(commandLine.command)) {
     const found = declaredProject(loaded.config, commandLine.target);
     if (!found.ok) {
@@ -702,12 +713,13 @@ const discardTypedAhead = () => {
   }
 };
 
-const askOnTerminal = (lines) => {
+// noTerminal: what is said when there is no terminal to ask on.
+const askOnTerminal = (lines, noTerminal = terminalRefusal(false)) => {
   let tty;
   try {
     tty = openSync("/dev/tty", "r+");
   } catch {
-    console.error(terminalRefusal(false));
+    console.error(noTerminal);
     return false;
   }
   try {
@@ -723,11 +735,29 @@ const askOnTerminal = (lines) => {
     }
     return approved(answer.split(/[\r\n]/)[0]);
   } catch {
-    console.error(terminalRefusal(false));
+    console.error(noTerminal);
     return false;
   } finally {
     closeSync(tty);
   }
+};
+
+// REV-R6: nbs director approve-spec. Its dry run reads the branch too, so factory's bundle and the staging repo are refreshed.
+const approveSpecWork = (config, project, branch, dryRun) => {
+  const factoryUid = readAccounts().uid(FACTORY);
+  if (factoryUid === undefined) {
+    console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
+    return 1;
+  }
+  say(`nbs director approve-spec ${project.name} ${branch}${dryRun ? " (dry run: nothing is written in the VM; factory's bundle and your staging repo are refreshed to read the branch)" : ""}`);
+  return runApproveSpec(config, project, branch, {
+    dryRun,
+    bundle: bundleAsFactory(project.name),
+    factoryUid,
+    confirm: (lines) => askOnTerminal(lines, NO_TERMINAL),
+    say,
+    complain: (line) => console.error(line),
+  });
 };
 
 const prWork = (config, project, branches, dryRun) => {
