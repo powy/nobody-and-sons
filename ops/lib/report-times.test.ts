@@ -43,6 +43,12 @@ test("the checks' time is the sum of what the attempts record, and null when non
   assert.equal(checksOf([first, second, silent]), 13 * MINUTE);
   assert.equal(checksOf([silent]), null);
   for (const checkMs of [-1, "60000", null]) assert.equal(checksOf([{ ...silent, checkMs }]), null, String(checkMs));
+  // JSON.parse reads 1e999 as Infinity, and two 1e308 add up to it.
+  for (const checkMs of ["1e999", "1e308"]) {
+    const huge = parseTaskTimes(`{"id":"cart","state":"done","attempts":[{"startedAt":"2026-12-08T08:00:00Z","endedAt":"2026-12-08T08:30:00Z","checkMs":${checkMs}}]}`);
+    assert.ok(!("error" in huge));
+    assert.equal(report([huge]).items[0].checksMs, null, checkMs);
+  }
 });
 
 test("the count, the median, the mean and the count per UTC day are of the delivered items only", () => {
@@ -125,6 +131,13 @@ test("the text prints every value of the report", () => {
   assert.match(text, /Not delivered: 1 item/);
   assert.match(text, /2026-12-08: 3/);
   assert.match(text, /tasks\/x\.json not read: a link/);
+});
+
+test("the text shows the first 20 notes and counts the rest", () => {
+  const text = timesText(report([], null, Array.from({ length: 25 }, (_, index) => `note ${index + 1}.`))).join("\n");
+  assert.match(text, /note 20\./);
+  assert.doesNotMatch(text, /note 21\./);
+  assert.match(text, /\+5 more: see --json/);
 });
 
 test("the text says when there is nothing to time", () => {

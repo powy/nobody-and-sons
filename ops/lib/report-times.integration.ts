@@ -27,6 +27,7 @@ before(() => {
   writeFileSync(join(tasks, "cart.outcome.json"), '{"outcome":"done"}');
   writeFileSync(join(tasks, "torn.json"), '{"id":"torn",');
   writeFileSync(join(tasks, "bad\u001b[2J.json"), "{");
+  writeFileSync(join(tasks, "x\nDelivered: 99 items.json"), "{");
   writeFileSync(join(tasks, "renamed.json"), JSON.stringify({ id: "cart", branch: "feat/cart", state: "running", attempts: [] }));
   symlinkSync("/etc/hostname", join(tasks, "link.json"));
 });
@@ -51,6 +52,7 @@ test("nbs report times reads the task files of the state copy, and names those i
   assert.match(text, /tasks\/renamed\.json not read: its id is not its file's name/);
   assert.doesNotMatch(text, /outcome/);
   assert.doesNotMatch(text, /\u001b/);
+  assert.doesNotMatch(text, /^Delivered: 99/m);
 });
 
 test("nbs report times --json prints one JSON value, with --since applied", async () => {
@@ -59,7 +61,7 @@ test("nbs report times --json prints one JSON value, with --since applied", asyn
   const value = JSON.parse(text);
   assert.deepEqual(value.items.map((item: { id: string }) => item.id), ["pay"]);
   assert.deepEqual(value.delivered, { count: 1, medianMs: 1_800_000, meanMs: 1_800_000, perDay: [{ day: "2026-12-09", count: 1 }] });
-  assert.equal(value.notes.length, 4);
+  assert.equal(value.notes.length, 5);
 });
 
 test("nbs report times writes nothing", async () => {

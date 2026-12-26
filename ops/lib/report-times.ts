@@ -2,11 +2,12 @@
 // state files" of docs/specs/DIR-director.md). Pure. The files come from the VM: untrusted, so only an id, a known
 // state, times and numbers are kept of them.
 import { isTaskId } from "./correct-plan.mjs";
+import { capped, isObject } from "./review-plan.ts";
 
 const TASK_STATES = ["running", "waiting", "done", "blocked"] as const;
 type TaskState = (typeof TASK_STATES)[number];
 
-/** checkMs: how long the attempt's checks took; no record holds it yet, so it is read only when it is there. */
+/** checkMs: how long the attempt's checks took, in whole milliseconds; no record holds it yet, so it is read only when it is there. */
 type AttemptTimes = { startedAt: string; endedAt: string | null; checkMs: number | null };
 export type TaskTimes = { id: string; state: TaskState; attempts: AttemptTimes[] };
 
@@ -32,8 +33,6 @@ export type TimesReport = {
   notes: string[];
 };
 
-const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
-
 // UTC only, as the loop writes them: a time without a zone would be read as the host's local one.
 const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
 const isUtcTime = (value: unknown): value is string => typeof value === "string" && UTC_TIME.test(value) && Number.isFinite(Date.parse(value));
@@ -45,7 +44,7 @@ const parseAttempt = (value: unknown, isLast: boolean): AttemptTimes | null => {
   if (!isObject(value) || !isUtcTime(value.startedAt)) return null;
   // Only the last attempt can still run.
   if (value.endedAt === undefined ? !isLast : !isUtcTime(value.endedAt)) return null;
-  const checkMs = typeof value.checkMs === "number" && value.checkMs >= 0 ? value.checkMs : null;
+  const checkMs = typeof value.checkMs === "number" && Number.isSafeInteger(value.checkMs) && value.checkMs >= 0 ? value.checkMs : null;
   const attempt = { startedAt: value.startedAt, endedAt: isUtcTime(value.endedAt) ? value.endedAt : null, checkMs };
   return durationMs(attempt) < 0 ? null : attempt;
 };
@@ -116,7 +115,7 @@ const byStart = (left: ItemTimes, right: ItemTimes): number => {
 /**
  * The report's one value, printed as text (timesText) or as JSON. The count, median, mean and days are of the
  * delivered items: the time of one still in work isn't known yet.
- * since: a day (YYYY-MM-DD, UTC), or null for every item. notes: said as they are given, so already printable.
+ * since: a day (YYYY-MM-DD, UTC), or null for every item. notes: one line each, already safe to print; the text shows the first ones, the JSON all of them.
  */
 export const timesReport = ({ project, since, tasks, notes }: { project: string; since: string | null; tasks: TaskTimes[]; notes: string[] }): TimesReport => {
   const items = tasks
@@ -170,11 +169,11 @@ export const timesText = ({ project, since, items, delivered, notes }: TimesRepo
     `Times of ${project}'s items${since === null ? "" : ` since ${since}`}, from its last hourly copy (days and hours in UTC)`,
     ...(items.length === 0
       ? ["No item to time."]
-      : ["An item's time is the sum of its attempts; the waits between its attempts are not counted.", "", ...table([COLUMNS, ...items.map(row)])]),
+      : ["An item's time is the sum of its ended attempts: the one still running and the waits between its attempts are not counted.", "", ...table([COLUMNS, ...items.map(row)])]),
     "",
     `Delivered: ${itemCount(count)}${averages}`,
     ...delivered.perDay.map(({ day, count: dayCount }) => `  ${day}: ${dayCount}`),
     ...(undelivered > 0 ? [`Not delivered: ${itemCount(undelivered)}, left out of the median and the mean`] : []),
-    ...(notes.length > 0 ? ["", "Not in this report:", ...notes.map((note) => `  ${note}`)] : []),
+    ...(notes.length > 0 ? ["", "Not in this report:", ...capped(notes, (note) => `- ${note}`, "--json")] : []),
   ];
 };

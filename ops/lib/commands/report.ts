@@ -1,5 +1,10 @@
 // nbs report times: what the command line takes, and its run.
+import { readdirSync } from "node:fs";
+import { join } from "node:path";
+import { workspacePaths } from "../layout.mjs";
 import type { TaskTimes } from "../report-times.ts";
+import { parseTaskTimes, timesReport, timesText } from "../report-times.ts";
+import { oneLine } from "../review-report-plan.mjs";
 
 type OptionValues = Record<string, string | boolean | undefined>;
 type OptionContext = { values: OptionValues; command: string; action: string | undefined; named: string };
@@ -29,6 +34,7 @@ export const report = {
   },
 };
 
+/** What nbs.mjs gives this run. Wider than it reads (hostName, dryRun): the shape meant for every command module. */
 type RunContext = {
   config: { hostName: string; projects: { name: string }[]; [key: string]: unknown };
   commandLine: { target?: string; [field: string]: unknown };
@@ -40,13 +46,9 @@ type RunContext = {
 
 /** Prints the report, as text or as one JSON value; returns the exit status. Reads the state copy only. */
 export const run = async ({ config, commandLine, say, complain }: RunContext): Promise<number> => {
-  // Imported here, not at the top: nbs-plan.mjs, pure, loads this module for its command line (and would be a cycle).
-  const { readdirSync } = await import("node:fs");
-  const { join } = await import("node:path");
-  const { workspacePaths } = await import("../layout.mjs");
+  // Imported here, not at the top: nbs-plan.mjs loads this module (a cycle), and parsing a command line needs
+  // none of review-io.mjs's git and gh modules.
   const { declaredProject } = await import("../nbs-plan.mjs");
-  const { printable } = await import("../pr-plan.mjs");
-  const { parseTaskTimes, timesReport, timesText } = await import("../report-times.ts");
   const { readTasks } = await import("../review-io.mjs");
   const project = commandLine.target ?? "";
   const found = declaredProject(config, project);
@@ -60,12 +62,12 @@ export const run = async ({ config, commandLine, say, complain }: RunContext): P
     readdirSync(folder);
   } catch (error) {
     const missing = error instanceof Error && "code" in error && error.code === "ENOENT";
-    complain(`Cannot continue: no task files of ${project} read at ${folder}: ${missing ? "the hourly copy hasn't brought any yet" : printable(error)}`);
+    complain(`Cannot continue: no task files of ${project} read at ${folder}: ${missing ? "the hourly copy hasn't brought any yet" : oneLine(error)}`);
     return 1;
   }
   const { tasks, notes }: { tasks: TaskTimes[]; notes: string[] } = readTasks(folder, parseTaskTimes);
   const since = typeof commandLine.since === "string" ? commandLine.since : null;
-  const times = timesReport({ project, since, tasks, notes: notes.map(printable) });
+  const times = timesReport({ project, since, tasks, notes: notes.map((note) => oneLine(note)) });
   if (commandLine.json) say(JSON.stringify(times, null, 2));
   else timesText(times).forEach((line) => say(line));
   return 0;
