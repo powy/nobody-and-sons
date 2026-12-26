@@ -55,6 +55,13 @@ export const missingAgents = (logText) => {
 };
 
 /**
+ * How the reason of an attempt refused for a missing review starts. retryReviewText knows such an attempt by it, and
+ * takes the reason up to its first colon as what was missing: keep both when rewording. Read from the reason rather
+ * than kept as a field of the attempt: the task state file's format is a contract (DIR spec).
+ */
+const NO_RUN = "the session's log shows no run of the ";
+
+/**
  * CHK-R9: the attempt's failure when the log lacks required agents (null when none): the reason is what the retry's
  * prompt lists under the earlier attempts, so it names what is missing and what to run.
  */
@@ -62,5 +69,23 @@ export const reviewMissingVerdict = (logText) => {
   const missing = missingAgents(logText);
   return missing.length === 0
     ? null
-    : { result: "failed", reason: `the session's log shows no run of the ${missing.join(", ")} agent${missing.length > 1 ? "s" : ""}: launch ${missing.length > 1 ? "them" : "it"} for real (the arbiter on the tests, the review skill's reviewers), then answer done` };
+    : { result: "failed", reason: `${NO_RUN}${missing.join(", ")} agent${missing.length > 1 ? "s" : ""}: launch ${missing.length > 1 ? "them" : "it"} for real (the arbiter on the tests, the review skill's reviewers), then answer done` };
+};
+
+/**
+ * CHK-R9: what the prompt of an attempt after the first says about the review ("" with no earlier attempt): the
+ * required agents run again, since the loop reads only the new attempt's log. `attempts`: the earlier ones, ended. A
+ * last one refused for a missing review has the agents it lacked named.
+ */
+export const retryReviewText = (attempts) => {
+  const last = attempts.at(-1);
+  if (last === undefined) return "";
+  const refused = last.result === "failed" && last.reason?.startsWith(NO_RUN);
+  return [
+    `Before you answer \`done\`, run the ${REQUIRED_AGENTS.join(", ")} agents again, on the code as it ends, even if an earlier attempt ran them or you change nothing: the loop judges only this attempt's own log, and refuses a \`done\` whose log lacks a finished run of any of them.`,
+    // The reason up to its colon: what was missing; the rest is advice this text already gives.
+    refused ? `The last attempt was refused for this: ${last.reason.split(":")[0]}.` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
 };

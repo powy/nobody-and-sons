@@ -798,7 +798,29 @@ test("CHK-R9: a done session whose log shows no arbiter and no reviewer fails; n
   const done = settle(home, "a");
   assert.equal(done.state, "done");
   assert.ok(calls(home).at(-1).includes("no run of the arbiter, reviewer-correctness, reviewer-design agents"), "the retry prompt says what is missing");
+  const [first, retry] = taskCalls(home);
+  assert.match(retry, /on the code as it ends/, "the retry is asked for the reviews again");
+  assert.match(retry, /The last attempt was refused.*arbiter, reviewer-correctness, reviewer-design/);
+  assert.doesNotMatch(first, /on the code as it ends|The last attempt/);
   assert.ok(mailboxBranches(home).includes("feat/a"));
+});
+
+test("CHK-R9: a retry after any other failure is asked for the reviews again too; the first attempt's prompt is unchanged, to the byte", () => {
+  const home = makeHome("reviews-again", { roadmap: "- a: First\n", modes: ["silent", "done"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "waiting");
+  assert.equal(settle(home, "a").state, "done");
+  const [first, retry] = taskCalls(home);
+  const expected = [
+    "You are a task session of the director of shop, working unattended. Follow ~/.claude/skills/director/TASK.md (a task session's rules: they say which parts of the director's rules in ~/.claude/skills/director/SKILL.md apply to you) and the project's AGENTS.md.",
+    "Your task, one roadmap item: a: First. Work on the branch feat/a (already checked out); commit your work there.",
+    "Your branch's place in its stack (REV-D5): Stack: 1 of 1 on feat/a, base main. In your review document's `- **PR:**` header line, write it in place of `base: main` (DIR-D23).",
+    "Before you answer `done`, run the project's full checks, the slow suites included: `true`. Fix what fails with the context you have; the loop runs the same command on your branch before pushing it, and a failure there fails the attempt.",
+    `Before you end, write ${join(folder(home), "tasks", "a.outcome.json")} as JSON: {"outcome": "done", "summary": "<what you did>"} when the task is done and its checks pass (optionally with "reviewTime": "<your estimate of the review time, and what deserves the most attention>"), or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question, with your recommended answer>"} when it needs the user.`,
+  ].join("\n\n");
+  assert.ok(first.startsWith(`-p\n${expected}\n--output-format\n`), first);
+  assert.match(retry, /on the code as it ends/);
+  assert.doesNotMatch(retry, /The last attempt was refused/);
 });
 
 test("CHK-R9: only the agents missing are named", () => {
