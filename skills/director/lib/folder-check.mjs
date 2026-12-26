@@ -33,6 +33,38 @@ const readRoadmap = ({ text, error }) => {
   return parseRoadmap(text);
 };
 
+const COMPARED = ["title", "branch", "goal", "after", "areas"];
+
+/** What differs between two parsed items. CUT-Q19: a merged id that left an `after`, or joined it, changes nothing. */
+const changedParts = (before, now, merged) => {
+  const comparable = (item) => ({ ...item, after: item.after.filter((id) => !merged.has(id)) });
+  const [old, current] = [comparable(before), comparable(now)];
+  return COMPARED.filter((key) => JSON.stringify(old[key]) !== JSON.stringify(current[key]));
+};
+
+/**
+ * CUT-R11, CUT-D23: the sent roadmap beside the director's own (`live`), each { text } or { error }: a problem for each
+ * item of `live` that is `started` (a set of ids), not `merged` (another), and changed or gone; `removed`, the other
+ * items gone ({ id, title, merged }, CUT-Q10). A `live` that is absent holds no item; one that can't be read whole is a
+ * problem, since nothing can be compared; a `sent` one is checkFolder's to refuse.
+ */
+export const compareRoadmaps = ({ sent, live, started, merged }) => {
+  const before = live.text === undefined && live.error === undefined ? { ok: true, items: [] } : readRoadmap(live);
+  if (!before.ok) return { problems: [`the director's roadmap.md: ${before.error} (its started items can't be compared)`], removed: [] };
+  const now = readRoadmap(sent);
+  if (!now.ok) return { problems: [], removed: [] };
+  const sentItems = new Map(now.items.filter((item) => !item.stop).map((item) => [item.id, item]));
+  const work = before.items.filter((item) => !item.stop);
+  const isHeld = ({ id }) => started.has(id) && !merged.has(id);
+  const problems = work.filter(isHeld).flatMap((item) => {
+    if (!sentItems.has(item.id)) return [`roadmap.md: ${item.id} is already started and is not in the sent roadmap`];
+    const changed = changedParts(item, sentItems.get(item.id), merged);
+    return changed.length > 0 ? [`roadmap.md: ${item.id} is already started and differs from the director's roadmap (${changed.join(", ")})`] : [];
+  });
+  const removed = work.filter((item) => !sentItems.has(item.id) && !isHeld(item)).map(({ id, title }) => ({ id, title, merged: merged.has(id) }));
+  return { problems, removed };
+};
+
 /** Why a file of cuts/ can't be read whole, or undefined. */
 const cutProblem = ({ text, error }) => error ?? (text.startsWith(BYTE_ORDER_MARK) ? MARK_PROBLEM : undefined);
 
