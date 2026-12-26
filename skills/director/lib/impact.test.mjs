@@ -129,3 +129,26 @@ test("FLW-R11: the prompt names each remark's path (never its text) and its diff
   assert.ok(text.includes("/d/tasks/c.impact.outcome.json"));
   assert.match(text, /"outcome": "blocked"/);
 });
+
+test("FLW-R11: an impact result is refused when the session changed a local branch, or merged one in, with what was found", () => {
+  const fine = { mergeInProgress: false, dirty: false, hasTip: true };
+  const moved = impactProblem({ ...fine, changed: [{ branch: "feat/z", from: A0, to: A1 }] });
+  for (const part of ["feat/z", A0.slice(0, 12), A1.slice(0, 12)]) assert.ok(moved.includes(part), part);
+  const merged = impactProblem({ ...fine, hasMerges: true, merges: [{ sha: P, parents: [A0, N] }] });
+  for (const sha of [P, A0, N]) assert.ok(merged.includes(sha.slice(0, 12)), sha.slice(0, 12));
+});
+
+test("FLW-R11: a started impact records the local branches; due again or ended, they are gone", () => {
+  const [b] = impactsDue(stack(), correction, new Set());
+  const started = impactStarted(b, { now: T0, session: "s", pid: 42, returnTo: { branch: "", sha: N }, localBranches: { "feat/a": A1 } });
+  assert.deepEqual(started.impact.localBranches, { "feat/a": A1 });
+  assert.equal(impactEnded(started, { now: T1, result: "stopped", summary: "x" }).impact.localBranches, undefined);
+  assert.equal(impactEnded(started, { now: T1, result: "failed", summary: "x" }).impacts[0].localBranches, undefined);
+});
+
+test("FLW-R11: the prompt says what gets a result refused: a branch merged in, a local branch made, moved or deleted", () => {
+  const [c] = impactsDue(stack(), correction, new Set()).filter((each) => each.id === "c");
+  const text = impactPrompt({ project: "shop", task: c, impact: c.impact, outcomePath: "/o.json", checkCommand: "npm test", correctionsFolder: "/d/corrections" });
+  assert.match(text, /no .*merge/i);
+  assert.match(text, /local branch/);
+});

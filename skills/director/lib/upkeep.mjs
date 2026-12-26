@@ -26,11 +26,12 @@ export const nextUpkeep = (tasks, tips, merged) =>
 
 /**
  * FLW-R5: the task once its upkeep session started: `upkeep` state "running", with the session's log name, its pid and
- * identity (startTicks, bootId), when it started, and what the checkout had before (`returnTo`: {branch, sha}).
+ * identity (startTicks, bootId), when it started, what the checkout had before (`returnTo`: {branch, sha}) and where
+ * each local branch was (`localBranches`: branch → commit).
  */
-export const upkeepStarted = (task, { now, session, pid, identity = {}, returnTo }) => ({
+export const upkeepStarted = (task, { now, session, pid, identity = {}, returnTo, localBranches }) => ({
   ...task,
-  upkeep: { ...task.upkeep, state: "running", session, pid, startTicks: identity.startTicks, bootId: identity.bootId, startedAt: now.toISOString(), returnTo },
+  upkeep: { ...task.upkeep, state: "running", session, pid, startTicks: identity.startTicks, bootId: identity.bootId, startedAt: now.toISOString(), returnTo, ...(localBranches ? { localBranches } : {}) },
 });
 
 /**
@@ -50,17 +51,68 @@ export const judgeUpkeep = ({ upkeep, ...rest }) => {
  */
 export const upkeepAnswerName = (id) => `${id}.upkeep.outcome.json`;
 
+const short = (sha) => sha.slice(0, 12);
+
 /**
- * FLW-R5: why what a session left in the checkout can't be pushed, or null: the merge still in progress, changes not
- * committed, or a commit that lacks the branch's tip or the base's tip.
+ * FLW-R5, R11: the local branches a session changed: {branch, from, to} each, `from` null for one it made, `to` null
+ * for one it deleted. `before` undefined (a session started by a loop that didn't record them): none known.
  */
-export const resultProblem = ({ mergeInProgress, dirty, hasTip, hasBaseTip }) => {
+export const branchChanges = (before, after) => {
+  if (before === undefined) return [];
+  const movedOrDeleted = Object.entries(before)
+    .filter(([branch, from]) => after[branch] !== from)
+    .map(([branch, from]) => ({ branch, from, to: after[branch] ?? null }));
+  const made = Object.entries(after)
+    .filter(([branch]) => before[branch] === undefined)
+    .map(([branch, to]) => ({ branch, from: null, to }));
+  return [...movedOrDeleted, ...made];
+};
+
+/** One change of a local branch, in words. */
+export const branchChangeText = ({ branch, from, to }) => {
+  if (from === null) return `${branch} made at ${short(to)}`;
+  return to === null ? `${branch} deleted (was at ${short(from)})` : `${branch} moved from ${short(from)} to ${short(to)}`;
+};
+
+/** FLW-R5, R11: why a result is refused, in one line: its own problem (null: none) and the local branches the session changed; null for neither. */
+export const refusal = (problem, changed) => {
+  const branches = changed.length ? `the session changed local branches: ${listed(changed.map(branchChangeText))}` : null;
+  return [problem, branches].filter((reason) => reason !== null).join("; ") || null;
+};
+
+/** Merge commits ({sha, parents}) in words, each with its parents. */
+export const mergesText = (merges) => listed(merges.map(({ sha, parents }) => `${short(sha)} (parents ${parents.map(short).join(", ")})`));
+
+/**
+ * FLW-R5: why the commits a session's result adds to both tips (`commits`: {sha, parents} each, its merges at least)
+ * aren't the merge asked, or null. No merge among them is right too: a commit holding both tips without one means the
+ * base already held the branch's tip, and the merge asked was a fast-forward.
+ */
+const mergeProblem = ({ tip, baseTip, commits }) => {
+  const merges = commits.filter(({ parents }) => parents.length > 1);
+  const isAsked = ({ parents }) => parents.length === 2 && parents[0] === tip && parents[1] === baseTip;
+  const others = merges.filter((merge) => !isAsked(merge));
+  if (others.length === 0) return null;
+  return others.length === merges.length
+    ? `the session's merge isn't the one asked, of ${short(baseTip)} into ${short(tip)}: found ${mergesText(others)}`
+    : `the session also merged something else: ${mergesText(others)}`;
+};
+
+/** The problem of the commit an upkeep session left, or null. */
+const commitProblem = ({ mergeInProgress, dirty, hasTip, hasBaseTip, tip, baseTip, commits = [] }) => {
   if (mergeInProgress) return "the session left the merge in progress, not concluded";
   if (dirty) return "the session left changes not committed";
   if (!hasTip) return "the session's commit lacks the branch's tip: its own work";
   if (!hasBaseTip) return "the session's commit lacks the base's tip it was to merge";
-  return null;
+  return mergeProblem({ tip, baseTip, commits });
 };
+
+/**
+ * FLW-R5: why what a session left in the checkout can't be pushed, or null: the merge still in progress, changes not
+ * committed, a commit that lacks the branch's tip or the base's tip, another merge than the one asked, or local
+ * branches changed (`changed`: branchChanges').
+ */
+export const resultProblem = ({ changed = [], ...left }) => refusal(commitProblem(left), changed);
 
 /**
  * FLW-R5, R6, FLW-D18: the task once its upkeep session ended, `upkeep` gone and the session added to `upkeeps`:
@@ -92,7 +144,7 @@ export const upkeepEnded = (task, { now, result, reason, question, pushed }) => 
 
 /** FLW-R5: the upkeep session's prompt: what was merged, what failed, resolve that and nothing else, how to answer. */
 export const upkeepPrompt = ({ project, task, upkeep, outcomePath, checkCommand, fullCheckCommand = null, checkLog, rules }) => {
-  const merged = `origin/${upkeep.base} (${upkeep.baseTip.slice(0, 12)}) was merged into ${task.branch} (${upkeep.tip.slice(0, 12)})`;
+  const merged = `origin/${upkeep.base} (${short(upkeep.baseTip)}) was merged into ${task.branch} (${short(upkeep.tip)})`;
   const what =
     upkeep.failure.kind === "conflict"
       ? `${merged} and conflicts in ${listed(upkeep.failure.files)}. The merge is in progress, HEAD detached at the branch's tip: resolve the conflicts and conclude the merge commit (git commit --no-edit).`
@@ -100,7 +152,7 @@ export const upkeepPrompt = ({ project, task, upkeep, outcomePath, checkCommand,
   return [
     `You are an upkeep session of the director of ${project}, working unattended: the branch ${task.branch} (task ${task.id}) is being brought up to ${upkeep.base}. Follow the project's AGENTS.md${rules ? `; the director's rules are in ${rules}` : ""}.`,
     what,
-    "Resolve that and nothing else: no new feature, no refactoring, no change the merge doesn't need. Keep both sides' intent. A merge commit, never a rebase; don't switch branch, don't reset, don't push: the loop checks, pushes and records your result.",
+    "Resolve that and nothing else: no new feature, no refactoring, no change the merge doesn't need. Keep both sides' intent. A merge commit, never a rebase; don't switch branch, don't reset, don't push: the loop checks, pushes and records your result. It refuses a result with any other branch merged in, or when a local branch was made, moved or deleted: merge no other branch, and leave the local branches as they are.",
     fullCheckAdvice(fullCheckCommand),
     `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what you resolved and how>"} when the merge is concluded and committed, or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question for the user, with your recommended answer>"} when it needs the user's judgment (two designs that can't both stand, say).`,
   ]
