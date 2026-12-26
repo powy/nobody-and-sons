@@ -80,6 +80,17 @@ test("CUT-R11: a link to nothing in cuts/ is a problem, not a file left out", ()
   assert.match(result.stderr, /^cuts\/three\.md: /);
 });
 
+test("CUT-R11: roadmap.md, settings.json or cuts being a link to nothing is a problem, not an absent file", () => {
+  for (const name of ["roadmap.md", "settings.json", "cuts"]) {
+    const files = Object.fromEntries(Object.entries(CLEAN).filter(([path]) => !path.startsWith(name)));
+    const home = makeHome(`dangling-${name}`, files);
+    symlinkSync("gone", join(home, "sent", name));
+    const result = run(home, ["check", "sent"]);
+    assert.equal(result.status, 1, name);
+    assert.match(result.stderr, new RegExp(`^${name}/?: a link to nothing`));
+  }
+});
+
 test("CUT-R11: an argument it doesn't know, or an empty folder name, is refused: usage, exit 2", () => {
   const home = makeHome("usage", CLEAN);
   for (const args of [["sent", "more"], ["--against", "shop"], ["sent", "--dry-run"], ["--dry-run"], [""]]) {

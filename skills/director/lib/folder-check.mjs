@@ -19,7 +19,27 @@ const chainProblems = (chains, order) =>
       return [`roadmap.md: ${item.id} stacks on ${parent} (the last of its after items in the file), ${instead}`];
     }));
 
-/** CUT-Q5: the sections of a file of cuts/, its `## ` headings: { heading, place }. */
+const BYTE_ORDER_MARK = "\uFEFF";
+const MARK_PROBLEM = "starts with a byte order mark, which hides its first line: save it as UTF-8 without one";
+
+/**
+ * The roadmap as the loop's parser reads it, or { ok: false, error }. The parser takes for prose, silently, a line that
+ * ends in \r or follows a byte order mark: refused here, never corrected, since the loop would read the file as it is.
+ */
+const readRoadmap = ({ text, error }) => {
+  if (text === undefined) return { ok: false, error: error ?? "not in the folder" };
+  if (text.startsWith(BYTE_ORDER_MARK)) return { ok: false, error: MARK_PROBLEM };
+  if (text.includes("\r")) return { ok: false, error: "has Windows line endings, whose lines the loop does not read: save it with \\n alone" };
+  return parseRoadmap(text);
+};
+
+/** Why a file of cuts/ can't be read whole, or undefined. */
+const cutProblem = ({ text, error }) => error ?? (text.startsWith(BYTE_ORDER_MARK) ? MARK_PROBLEM : undefined);
+
+/**
+ * CUT-Q5: the sections of a file of cuts/, its headings: { heading, place }. The contract's form is `## <item id>`
+ * exactly, so the looser headings of a review document (headingOf, review.mjs) are not taken.
+ */
 const sectionsOf = ({ name, text }) =>
   text.split("\n").flatMap((line, index) => (line.startsWith("## ") ? [{ heading: line.slice(3).trim(), place: `${name} line ${index + 1}` }] : []));
 
@@ -39,7 +59,7 @@ const sectionProblems = (sections, ids) => {
  * need its items.
  */
 export const checkFolder = ({ roadmap, settings, cuts }) => {
-  const parsed = roadmap.text === undefined ? { ok: false, error: roadmap.error ?? "not in the folder" } : parseRoadmap(roadmap.text);
+  const parsed = readRoadmap(roadmap);
   const parsedSettings = parseSettings(settings.text);
   const work = parsed.ok ? parsed.items.filter((item) => !item.stop) : [];
   const order = orderOf(work);
@@ -48,7 +68,7 @@ export const checkFolder = ({ roadmap, settings, cuts }) => {
     ...(parsed.ok ? chainProblems(chains, order) : [`roadmap.md: ${parsed.error} (its chains and the sections of cuts/ are not checked)`]),
     ...(settings.error === undefined ? [] : [`settings.json: ${settings.error}`]),
     ...(parsedSettings.ok ? [] : parsedSettings.problems.map((problem) => `settings.json: ${problem}`)),
-    ...cuts.filter(({ text }) => text === undefined).map(({ name, error }) => `${name}: ${error ?? "a link to nothing"}`),
+    ...cuts.filter(cutProblem).map((file) => `${file.name}: ${cutProblem(file)}`),
     ...(parsed.ok ? sectionProblems(cuts.filter(({ text }) => text !== undefined).flatMap(sectionsOf), order) : []),
   ];
   return {

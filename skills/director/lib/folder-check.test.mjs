@@ -73,6 +73,23 @@ test("CUT-R11: a section naming no item is a problem: an id that only starts lik
   assert.deepEqual(problems({ cuts: [cut("## a  \r\n### z\n# z\n##z\n")] }), [], "spaces after the id; other levels are no section");
 });
 
+test("CUT-R11: Windows line endings or a byte order mark, which hide items from the loop, are the roadmap's one refusal", () => {
+  for (const roadmap of ["- a: A\r\n- b: B\r\n", "- a: A\r\n  - areas: x\r\n"]) {
+    const found = problems({ roadmap, cuts: [cut("## a\n")] });
+    assert.equal(found.length, 1, found.join("\n"));
+    assert.match(found[0], /^roadmap\.md: .*line endings/);
+  }
+  const found = problems({ roadmap: "\uFEFF- a: A\n- b: B\n", cuts: [cut("## a\n")] });
+  assert.equal(found.length, 1, found.join("\n"));
+  assert.match(found[0], /^roadmap\.md: .*byte order mark/);
+});
+
+test("CUT-R11: a byte order mark that hides a section on the first line of a file of cuts/ is a problem", () => {
+  const found = problems({ cuts: [cut("\uFEFF## a\n")] });
+  assert.equal(found.length, 1, found.join("\n"));
+  assert.match(found[0], /^cuts\/one\.md: .*byte order mark/);
+});
+
 test("CUT-R11: a file that could not be read, or no roadmap.md, is a problem beside the others", () => {
   const found = checkFolder({ roadmap: {}, settings: { error: "EACCES" }, cuts: [{ name: "cuts/old", error: "EISDIR" }] }).problems;
   assert.equal(found.length, 3, found.join("\n"));
