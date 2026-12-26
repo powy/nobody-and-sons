@@ -2,7 +2,7 @@
 // format: PRM-R5, read on the host by ops/lib/review-report-plan.mjs).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checksRecord, checksRecordPath, checksRecordText, nextFullCheck, recordLevel } from "./checks-record.mjs";
+import { checksRecord, checksRecordPath, checksRecordText, recordLevel } from "./checks-record.mjs";
 import { parseChecksRecord } from "../../../ops/lib/review-report-plan.mjs";
 
 const SHA = "0123456789abcdef0123456789abcdef01234567";
@@ -21,29 +21,6 @@ test("CHK-R6: a record names the level that passed; a full fail is recordable; a
   assert.equal(recordLevel(undefined), "light");
   assert.equal(recordLevel({ level: "full" }), "full");
   assert.equal(recordLevel({ level: "heavy" }), "light");
-});
-
-const A = "a".repeat(40);
-const B = "b".repeat(40);
-const done = (id, extra = {}) => [id, { id, branch: `feat/${id}`, state: "done", ...extra }];
-
-test("CHK-R6, CHK-Q3: the next full check is the first branch in order whose tip has no full record", () => {
-  const tasks = Object.fromEntries([done("a"), done("b"), done("c")]);
-  const tips = new Map([["feat/a", A], ["feat/b", A], ["feat/c", A]]);
-  const order = ["a", "b", "c"];
-  const pick = (records) => nextFullCheck({ order, tasks, records: new Map(Object.entries(records)), tips });
-  assert.equal(pick({}), "a", "no record: due");
-  assert.equal(pick({ "feat/a": { sha: A, level: "light" } }), "a", "a light pass isn't a full one");
-  assert.equal(pick({ "feat/a": { sha: B, level: "full" } }), "a", "a full pass for another tip");
-  assert.equal(pick({ "feat/a": { sha: A, level: "full" } }), "b", "one per step, in order");
-  assert.equal(pick({ "feat/a": { sha: A, level: "full" }, "feat/b": { sha: A, level: "full", result: "fail" } }), "c", "a full fail for the tip isn't run again");
-  assert.equal(pick({ "feat/a": { sha: A, level: "full" }, "feat/b": { sha: A, level: "full" }, "feat/c": { sha: A, level: "full" } }), undefined);
-});
-
-test("CHK-R6: a branch with an upkeep or impact due or running, or whose tip the mailbox doesn't show, waits", () => {
-  const tasks = Object.fromEntries([done("a", { upkeep: { state: "due" } }), done("b", { impact: { state: "running" } }), done("c"), done("d")]);
-  const tips = new Map([["feat/a", A], ["feat/b", A], ["feat/d", A]]);
-  assert.equal(nextFullCheck({ order: ["a", "b", "c", "d"], tasks, records: new Map(), tips }), "d");
 });
 
 test("REV-R3: no check command: kind none, no log (the report says no checks ran)", () => {

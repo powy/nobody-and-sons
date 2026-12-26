@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checksHold, escapeControl, flakyLine, flakyNote, fullCheckAdvice, fullCheckVerdict, lastCheckText, logTail, runsAgain, unsetVerdict } from "./full-check.mjs";
+import { checksHold, escapeControl, flakyLine, flakyNote, fullCheckAdvice, fullCheckVerdict, lastCheckText, logTail, runsAgain, unsetVerdict, throughNote } from "./full-check.mjs";
 import { upkeepPrompt } from "./upkeep.mjs";
 import { impactPrompt } from "./impact.mjs";
 
@@ -107,4 +107,13 @@ test("CHK-D7: the review copy's line is a flaky pass's note, never a reused pass
   assert.equal(flakyLine(note), note);
   assert.equal(flakyLine("full check: reused the pass of 2026-12-09T14:00:00.000Z"), undefined);
   assert.equal(flakyLine(undefined), undefined);
+});
+
+test("CHK-D8: a pass on a stack's top is said through it on the branches below, its flakiness with it", () => {
+  assert.equal(throughNote("feat/c", undefined), "full check: passed through feat/c");
+  assert.equal(throughNote("feat/c", "full check: reused the pass of 2026-12-26T10:00:00.000Z"), "full check: passed through feat/c");
+  const flaky = throughNote("feat/c", flakyNote("/logs/s1.check.log"));
+  assert.match(flaky, /^full check: passed through feat\/c at its second run: flaky .*\/logs\/s1\.check\.log/);
+  assert.equal(flakyLine(flaky), flaky, "the review copy says it");
+  assert.equal(flakyLine(throughNote("feat/c", undefined)), undefined);
 });

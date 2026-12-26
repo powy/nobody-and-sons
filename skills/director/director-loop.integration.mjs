@@ -650,6 +650,8 @@ test("REV-R6: slices wait for their spec's merge while another item runs; merged
   step(home);
   assert.equal(taskState(home, "pay-s1"), undefined, "still waiting");
   mergeInMailbox(home, "docs/pay-spec");
+  // CHK-D8: y, refreshed by this merge, is checked as the loop leaves it; then pay-s1 starts.
+  step(home);
   step(home);
   assert.equal(taskState(home, "pay-s1").state, "running");
   assert.equal(taskState(home, "pay-s1").base, "main");
@@ -689,6 +691,8 @@ test("REV-R6: a spec changed after its approval waits again, the status file say
   writeFileSync(join(other, PAY_SPEC), "# PAY: Payments\n\nStatus: draft (one more question)\n");
   git(other, "commit", "-qam", "docs: one more question");
   git(other, "push", "-q", "origin", "docs/pay-spec");
+  // CHK-D8: the new tip is checked as the loop leaves it; then y starts.
+  step(home);
   step(home);
   assert.equal(taskState(home, "pay-s1"), undefined, "approved at an older version: still waiting");
   assert.equal(taskState(home, "y")?.state, "running", "the other item goes on");
@@ -1052,6 +1056,8 @@ test("REV-R2 (review): records that can't be written never undo the push: the ta
   assert.equal(task.state, "done");
   assert.equal(task.tip, git(join(home, "mailbox.git"), "rev-parse", "feat/a"));
   assert.match(task.recordError, /not written/);
+  // CHK-D8: a, without its record, is checked as the loop leaves it; then b starts.
+  step(home);
   step(home);
   assert.ok(["running", "done"].includes(taskState(home, "b").state), "the next item goes on");
 });
@@ -1903,29 +1909,171 @@ const FULL_RECORD = 'echo "full $(git rev-parse HEAD)" >> "$HOME/checks.ran"';
 const LIGHT_RECORD = 'echo "light $(git rev-parse HEAD)" >> "$HOME/checks.ran"';
 const checksRecordOf = (home, name) => JSON.parse(readFileSync(join(folder(home), "checks", "feat", `${name}.json`), "utf8"));
 
-test("CHK-R6, CHK-Q3: a clean refresh runs the light check and records a light pass; the full check follows, one branch per step in review order, and only then a branch is ready", () => {
-  const home = makeHome("full-after-refresh", { roadmap: "- a: First\n- b: Second\n  - after: a\n", settings: { checkCommand: LIGHT_RECORD, fullCheckCommand: FULL_RECORD } });
-  step(home);
-  assert.equal(settle(home, "a").state, "done");
-  step(home);
-  assert.equal(settle(home, "b").state, "done");
+/** Each of these items done in turn, in their roadmap's order. */
+const buildAll = (home, ids) => {
+  for (const id of ids) {
+    step(home);
+    assert.equal(settle(home, id).state, "done", id);
+  }
+};
+/** A branch's checks record, for its tip in the mailbox: [level, result, note]. */
+const verdictOf = (home, name) => {
+  const { sha, level, result, note } = checksRecordOf(home, name);
+  assert.equal(sha, mailboxTip(home, `feat/${name}`), `${name}: its own tip`);
+  return [level, result, note];
+};
+const fullChecksRan = (home) => checksRan(home).filter((line) => line.startsWith("full "));
+const directorStatus = (home) => JSON.parse(readFileSync(join(folder(home), "status.json"), "utf8"));
+const STACK_OF_TWO = "- a: First\n- b: Second\n  - after: a\n";
+
+test("CHK-R6, CHK-D8: a refreshed stack gets the light check on each branch, then one full check, on its top: a pass for every branch at its own tip", () => {
+  const home = makeHome("full-after-refresh", { roadmap: STACK_OF_TWO, settings: { checkCommand: LIGHT_RECORD, fullCheckCommand: FULL_RECORD } });
+  buildAll(home, ["a", "b"]);
   assert.equal(checksRecordOf(home, "a").level, "full", "a task's push is checked with the full command");
   moveMain(home, "news.txt", "main moved\n");
   writeFileSync(join(home, "checks.ran"), "");
   step(home);
-  const aTip = mailboxTip(home, "feat/a");
-  const bTip = mailboxTip(home, "feat/b");
-  // Both refreshed with the light check; one full check, a's (bases first).
-  assert.deepEqual(checksRan(home), [`light ${aTip}`, `light ${bTip}`, `full ${aTip}`]);
-  assert.deepEqual([checksRecordOf(home, "a").level, checksRecordOf(home, "a").sha], ["full", aTip]);
-  assert.deepEqual([checksRecordOf(home, "b").level, checksRecordOf(home, "b").sha], ["light", bTip], "b waits for its full check: not ready");
+  const [aTip, bTip] = ["feat/a", "feat/b"].map((branch) => mailboxTip(home, branch));
+  assert.deepEqual(checksRan(home), [`light ${aTip}`, `light ${bTip}`, `full ${bTip}`]);
+  assert.deepEqual(verdictOf(home, "b"), ["full", "pass", undefined]);
+  assert.deepEqual(verdictOf(home, "a"), ["full", "pass", "full check: passed through feat/b"]);
+  assert.equal(checksRecordOf(home, "a").log, checksRecordOf(home, "b").log, "the log of the run that says so");
   assert.equal(git(folder(home), "status", "--porcelain"), "", "the new state committed");
   step(home);
-  assert.deepEqual(checksRan(home).slice(3), [`full ${bTip}`], "the next step checks the next branch");
-  assert.equal(checksRecordOf(home, "b").level, "full");
-  step(home);
-  assert.equal(checksRan(home).length, 4, "nothing left to check: nothing runs");
+  assert.equal(checksRan(home).length, 3, "nothing left to check: nothing runs");
   assert.equal(mailboxTip(home, "feat/b"), bTip, "a full check pushes nothing");
+});
+
+test("CHK-D8: a stack's top that fails is traced by halves, one run a step: a pass below the lowest failure, failures from it up, the one not run included, each at its own tip", () => {
+  const home = makeHome("stack-traced", {
+    roadmap: "- a: First\n- b: Second\n  - after: a\n- c: Third\n  - after: b\n- d: Fourth\n  - after: c\n- e: Fifth\n  - after: d\n",
+    // With main's news, the branches holding b's work fail.
+    settings: { checkCommand: "true", fullCheckCommand: `${FULL_RECORD}; ! { test -f news.txt && test -f work-b.txt; }`, fullCheckRuns: 1, slicesPerTurn: 9 },
+  });
+  buildAll(home, ["a", "b", "c", "d"]);
+  moveMain(home, "news.txt", "main moved\n");
+  writeFileSync(join(home, "checks.ran"), "");
+  step(home);
+  assert.deepEqual(fullChecksRan(home), [`full ${mailboxTip(home, "feat/d")}`], "the top alone in this step");
+  step(home);
+  const located = step(home);
+  assert.deepEqual(fullChecksRan(home), ["d", "b", "a"].map((name) => `full ${mailboxTip(home, `feat/${name}`)}`));
+  assert.match(located.stdout, /feat\/b is the lowest branch of its stack that fails the full check/);
+  assert.deepEqual(verdictOf(home, "a"), ["full", "pass", undefined]);
+  for (const name of ["b", "d"]) assert.deepEqual(verdictOf(home, name), ["full", "fail", undefined], name);
+  assert.deepEqual(verdictOf(home, "c"), ["full", "fail", "full check: not run: feat/b, below it, fails"]);
+  step(home);
+  assert.equal(fullChecksRan(home).length, 3, "located: nothing runs again");
+  assert.equal(taskState(home, "e"), undefined, "a branch that fails is no base for a new item");
+  assert.deepEqual(directorStatus(home).fullChecks.map(({ branch, check }) => [branch, check]), [["feat/b", "failed"], ["feat/c", "failed"], ["feat/d", "failed"]]);
+});
+
+test("CHK-D8: an item that can start goes before the check of another chain's stack; main moving again meanwhile, only the last tip is checked", () => {
+  const home = makeHome("stack-waits", { roadmap: "- a: First\n- y1: Other\n- y2: Next\n  - after: y1\n", settings: { checkCommand: LIGHT_RECORD, fullCheckCommand: FULL_RECORD } });
+  buildAll(home, ["a", "y1"]);
+  // main moves by y1's merge: a is refreshed, and y2 can start in the chain the loop is on.
+  mergeInMailbox(home, "feat/y1");
+  writeFileSync(join(home, "checks.ran"), "");
+  step(home);
+  assert.equal(taskState(home, "y2").state, "running");
+  const between = mailboxTip(home, "feat/a");
+  assert.deepEqual(checksRan(home), [`light ${between}`], "no full check before y2 starts");
+  assert.deepEqual(verdictOf(home, "a"), ["light", "pass", "full check: not run since the refresh"]);
+  assert.deepEqual(directorStatus(home).fullChecks, [{ branch: "feat/a", tip: between, check: "not run since the refresh" }], "said in the status, kept by the quota gate");
+  assert.equal(settle(home, "y2").state, "done");
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  step(home);
+  const last = mailboxTip(home, "feat/a");
+  assert.notEqual(last, between);
+  const ran = fullChecksRan(home);
+  assert.ok(ran.includes(`full ${last}`), "nothing can start: checked");
+  assert.ok(!ran.includes(`full ${between}`), "never the tip in between");
+  step(home);
+  assert.equal(directorStatus(home).fullChecks, undefined, "nothing left to say");
+});
+
+test("CHK-D8: leaving a chain, its stack is checked first; the item that waited for it then starts from the checked branch", () => {
+  const home = makeHome("stack-leaving", { roadmap: `${STACK_OF_TWO}- z: Other\n`, settings: { checkCommand: "true", fullCheckCommand: FULL_RECORD } });
+  buildAll(home, ["a"]);
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  const aTip = mailboxTip(home, "feat/a");
+  assert.equal(fullChecksRan(home).at(-1), `full ${aTip}`);
+  assert.deepEqual([taskState(home, "b"), taskState(home, "z")], [undefined, undefined], "the check takes the step");
+  step(home);
+  assert.equal(taskState(home, "b").state, "running");
+  assert.equal(git(shop(home), "merge-base", "feat/b", aTip), aTip);
+  settle(home, "b");
+});
+
+test("CHK-D8, REV-R5: a chain whose turn has come and that waits only for its check has it when another chain is left", () => {
+  const home = makeHome("stack-turn", { roadmap: "- w: First\n- x1: Second\n- x2: Third\n  - after: x1\n- y: Fourth\n", settings: { checkCommand: "true", fullCheckCommand: FULL_RECORD, slicesPerTurn: 1 } });
+  buildAll(home, ["w", "x1", "y"]);
+  // y was the last chain; one more item for its chain's turn to end on.
+  writeFileSync(join(folder(home), "roadmap.md"), "- w: First\n- x1: Second\n- x2: Third\n  - after: x1\n- y: Fourth\n- z: Fifth\n");
+  moveMain(home, "news.txt", "main moved\n");
+  writeFileSync(join(home, "checks.ran"), "");
+  step(home);
+  assert.deepEqual(fullChecksRan(home), [`full ${mailboxTip(home, "feat/y")}`], "the chain left; z, whose turn it is, waits for it");
+  step(home);
+  assert.equal(taskState(home, "z").state, "running", "x's turn comes after z's: not checked yet");
+  assert.equal(settle(home, "z").state, "done");
+  writeFileSync(join(folder(home), "roadmap.md"), "- w: First\n- w2: Apart\n- x1: Second\n- x2: Third\n  - after: x1\n- v: Last\n- y: Fourth\n- z: Fifth\n");
+  step(home);
+  assert.equal(taskState(home, "w2").state, "running");
+  assert.equal(settle(home, "w2").state, "done");
+  step(home);
+  assert.equal(fullChecksRan(home).at(-1), `full ${mailboxTip(home, "feat/x1")}`, "x's turn, before v, which could start");
+  assert.equal(taskState(home, "v"), undefined);
+  step(home);
+  assert.equal(taskState(home, "x2").state, "running");
+  settle(home, "x2");
+});
+
+test("CHK-D8: a check its environment stops (75) holds nothing but what stacks on the branch: another item starts", () => {
+  const home = makeHome("stack-env", { roadmap: `${STACK_OF_TWO}- z: Other\n`, settings: { checkCommand: "true", fullCheckCommand: "test ! -f news.txt || exit 75" } });
+  buildAll(home, ["a"]);
+  moveMain(home, "news.txt", "main moved\n");
+  const result = step(home);
+  assert.match(result.stdout, /a: its full check could not be judged, tried again later/);
+  assert.equal(taskState(home, "b"), undefined);
+  assert.equal(taskState(home, "z")?.state, "running");
+  settle(home, "z");
+});
+
+test("CHK-D8: while the quota holds the next item, the stacks are checked", () => {
+  const home = makeHome("stack-quota", { roadmap: "- a: First\n- y1: Other\n- y2: Next\n  - after: y1\n", settings: { checkCommand: "true", fullCheckCommand: FULL_RECORD } });
+  buildAll(home, ["a", "y1"]);
+  mergeInMailbox(home, "feat/y1");
+  const sessions = join(home, ".agent-workflow", "logs", "shop", "director", "sessions");
+  appendFileSync(join(sessions, readdirSync(sessions).filter((name) => name.endsWith("-y1.jsonl")).at(-1)), `${event("allowed", 0.95)}\n`);
+  const result = step(home);
+  assert.match(result.stdout, /y2 waits for the quota gate/);
+  assert.equal(fullChecksRan(home).at(-1), `full ${mailboxTip(home, "feat/a")}`);
+  assert.deepEqual(verdictOf(home, "a"), ["full", "pass", undefined]);
+});
+
+test("CHK-D8: a check whose record can't be written holds no other item", () => {
+  const home = makeHome("stack-unrecorded", { roadmap: "- a: First\n- z: Other\n", settings: { fullCheckCommand: FULL_RECORD } });
+  // A file where the checks folder goes.
+  writeFileSync(join(folder(home), "checks"), "not a folder\n");
+  buildAll(home, ["a"]);
+  const result = step(home);
+  assert.match(result.stdout, /a: its checks record could not be written/);
+  assert.equal(taskState(home, "z")?.state, "running");
+  settle(home, "z");
+});
+
+test("CHK-D8: a dry run says the check of a stack's top, and runs none", () => {
+  const home = makeHome("stack-dry", { roadmap: STACK_OF_TWO, settings: { checkCommand: "true", fullCheckCommand: 'test ! -f news.txt || { echo run >> "$HOME/checks.ran"; exit 75; }' } });
+  buildAll(home, ["a", "b"]);
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  const ran = checksRan(home).length;
+  const result = run(home, "--dry-run", "--once", "shop");
+  assert.match(result.stdout, /\(dry run\) b: would run the full check of feat\/b/);
+  assert.equal(checksRan(home).length, ran);
 });
 
 test("CHK-R6: a full check that fails on a refreshed tip is recorded as a fail for that tip, said, and not run again until the tip moves", () => {
@@ -2437,6 +2585,8 @@ test("FLW-D12: a branch merged at the tip of its work, refreshed since, no longe
   assert.equal(settle(home, "a").state, "done");
   const sent = mailboxTip(home, "feat/a");
   moveMain(home, "news.txt", "main moved\n");
+  // CHK-D8: the refreshed branch is checked first, in a step of its own.
+  step(home);
   const held = step(home);
   assert.notEqual(mailboxTip(home, "feat/a"), sent, "refreshed");
   assert.match(held.stdout, /1 branch waits for review \(limit 1\)/, "at the limit: no fill");
@@ -3184,6 +3334,16 @@ test("CHK-D7, CHK-R6: a refreshed tip's full check that passes at its second run
   assert.match(record.note, FLAKY);
   assert.match(reviewCopyOf(home, "a"), FLAKY);
   assert.equal(git(folder(home), "status", "--porcelain"), "", "both committed");
+});
+
+test("CHK-D7, CHK-D8: a stack's top that passes at its second run: the branch below, covered by it, is said flaky too", () => {
+  const home = makeHome("flaky-through", { roadmap: "- a: First\n- b: Second\n  - after: a\n", settings: { checkCommand: "true", fullCheckCommand: failingAt([3]) } });
+  buildAll(home, ["a", "b"]);
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  assert.equal(fullRuns(home), 4);
+  assert.match(checksRecordOf(home, "a").note, /^full check: passed through feat\/b at its second run: flaky/);
+  assert.match(reviewCopyOf(home, "a"), /at its second run: flaky/);
 });
 
 test("CHK-D7, CHK-R6: a flaky branch refreshed to a tip that passes at once is no longer said flaky", () => {
