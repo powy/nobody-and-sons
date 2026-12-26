@@ -2,6 +2,7 @@
 // the command line, and the steps each command composes.
 import { parseArgs } from "node:util";
 import { GITHUB_OWNER_PATTERN, GITHUB_REPO_PATTERN, PROJECT_NAME, PROJECT_NAME_RULE } from "./config.mjs";
+import { report } from "./commands/report.ts";
 import { isTaskId } from "./correct-plan.mjs";
 import { DEFAULT_UI_PORT } from "./ui.mjs";
 
@@ -22,6 +23,7 @@ export const USAGE = [
   "  review prepare [<project>] --new         the same, for every project (or one), only when a checks record arrived (the hourly timer's run)",
   "  review push <project>                    the backup push and draft PRs on the backup repo for ready branches",
   "  meeting ...                              the old name of review: still works, says so",
+  ...report.usage,
   "",
   "Each command runs the scripts in ops/ in order, printing each one; run it again after fixing a stop.",
   "Steps that need root run through sudo. --dry-run runs every step's own --dry-run, as you, and changes nothing.",
@@ -47,6 +49,8 @@ const COMMANDS = {
   pr: { target: "a project name", branch: "a branch (<type>/<slug>)", branches: true, sync: true },
   // FLW-R7: a remark (or a blocked task's answer) into the director's corrections/ folder.
   correct: { target: "a project name", taskId: "a task id", file: true },
+  // Declared in its own module, with its options and their checks.
+  report: report.spec,
 };
 
 // REV-S5: the old names that still work, each as the command it became, for one release (PRV-R9: the timer itself is
@@ -76,7 +80,7 @@ const STOP_TIME = /^[A-Za-z0-9*][A-Za-z0-9 :*,.\/~+-]{0,63}$/;
 export const parseCommandLine = (args) => {
   let parsed;
   try {
-    parsed = parseArgs({ args, allowPositionals: true, options: { host: { type: "string" }, "dry-run": { type: "boolean" }, port: { type: "string" }, at: { type: "string" }, cancel: { type: "boolean" }, sync: { type: "boolean" }, new: { type: "boolean" }, file: { type: "string" }, "no-copy": { type: "boolean" }, help: { type: "boolean", short: "h" } } });
+    parsed = parseArgs({ args, allowPositionals: true, options: { host: { type: "string" }, "dry-run": { type: "boolean" }, port: { type: "string" }, at: { type: "string" }, cancel: { type: "boolean" }, sync: { type: "boolean" }, new: { type: "boolean" }, file: { type: "string" }, "no-copy": { type: "boolean" }, ...report.options, help: { type: "boolean", short: "h" } } });
   } catch (error) {
     // FLW-R7: `nbs correct shop -a` reads -a as an option: say what a task id is too.
     const taskIdHint = args[0] === "correct" && error.code === "ERR_PARSE_ARGS_UNKNOWN_OPTION" ? " (a task id never starts with a dash)" : "";
@@ -104,6 +108,8 @@ export const parseCommandLine = (args) => {
   const extra = spec.branches && !syncing ? [] : afterTaskId;
   const named = [command, action].filter(Boolean).join(" ");
   if (values.file !== undefined && !spec.file) return refuse("--file is only for nbs correct");
+  const reportRefusal = report.checks.options.map((check) => check({ values, command, action, named })).find(Boolean);
+  if (reportRefusal) return refuse(reportRefusal);
   const onlyNew = Boolean(values.new);
   if (onlyNew && (!spec.onlyNew || spec.onlyNew !== action)) return refuse("--new is only for nbs review prepare");
   const noCopy = Boolean(values["no-copy"]);
@@ -142,6 +148,7 @@ export const parseCommandLine = (args) => {
     ...(spec.onlyNew ? { onlyNew } : {}),
     ...(spec.noCopy ? { noCopy } : {}),
     ...(port ? { port } : {}),
+    ...(command === report.name ? { since: values.since ?? null, json: Boolean(values.json) } : {}),
     host: values.host,
     dryRun: Boolean(values["dry-run"]),
     ...(spec.schedule ? { stopAt: values.at ?? null, cancel: Boolean(values.cancel) } : {}),

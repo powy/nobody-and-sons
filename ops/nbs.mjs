@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { isatty } from "node:tty";
+import { run as runReport } from "./lib/commands/report.ts";
 import { lockHeldBy, releaseLock, takeLock } from "./lib/pool-lock.mjs";
 import { homedir, hostname } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -386,6 +387,7 @@ const main = async () => {
     return 1;
   }
   const { dryRun, host } = commandLine;
+  if (commandLine.command === "report") return runReport({ config: loaded.config, commandLine, say, complain: (line) => console.error(line), hostName, dryRun });
   if (commandLine.command === "ui") {
     // WS-R9: a host that hasn't moved to the workspaces is told once.
     const note = oldLayoutNote(loaded.config);
