@@ -34,7 +34,7 @@ Unknown keys are refused, so a typo is never silently ignored. `workspaces.root`
 | `ccusage.version` | `"x.y.z"` | pinned | ccusage installed for the agent in the base image. |
 | `mise.version` | `"x.y.z"` | pinned | mise installed in the base image, root-owned in `/usr/local/bin` (AGC-R7). |
 | `mise.sha256` | object | per platform | SHA-256 of `mise-v<version>-<platform>.tar.gz` by platform (`linux-x64`, `linux-arm64`), as GitHub publishes it for the release asset (AGC-Q9). |
-| `codex.version` | `"x.y.z"` | pinned | Codex installed for the agent in `~/.local/bin` in the base image (release tag `rust-v<version>`, AGC-R7). |
+| `codex.version` | `"x.y.z"` | pinned | Codex installed for the agent in `~/.local/bin` in the base image (release tag `rust-v<version>`, AGC-R7). The general review counts on this version's sandbox options and events: a change calls for the check its decision record describes ([ADR](../docs/adr/NNNN-general-review-runs-codex-unattended.md), Consequences). |
 | `codex.sha256` | object | per platform | SHA-256 of `codex-<x86_64|aarch64>-unknown-linux-musl.tar.gz` by platform (`linux-x64`, `linux-arm64`), as GitHub publishes it (AGC-Q9). |
 | `codex.helperSha256` | object | per platform | SHA-256 of `codex-code-mode-host-<x86_64|aarch64>-unknown-linux-musl.tar.gz` by platform, from the same release as `codex.version`: change the three together. Asked only with `vm.generalReview` on (CUT-R8). |
 | `git.name`, `git.email` | strings | none | The agents' git identity in the base image (AGC-D10, IMG-Q9): your name and your noreply address, so agent commits carry your name. Optional: without it agents commit as `nbs agent <agent@nbs.invalid>`, and the build says so. |

@@ -506,7 +506,7 @@ const planAgentKit = (facts) => {
       ...(probe.directorSession
         ? [`the director runs (service nbs-director@${project} or tmux session ${session} in ${name}): the agent kit step will list what would change and change no agent file; stop it (nbs director stop ${project}), then run provision-vm again (AGC-R8)`]
         : []),
-      `Codex in ${name} skips its hooks (the command guard, the session log) until they are trusted: once the kit step has run, start codex there and trust them (AGC-Q8: Codex isn't run unattended)`,
+      `Codex in ${name} skips its hooks (the command guard, the session log) until they are trusted: once the kit step has run, start codex there and trust them (AGC-Q8: Codex isn't run unattended, except by the general review, read-only: CUT-D27)`,
     ],
   };
 };
