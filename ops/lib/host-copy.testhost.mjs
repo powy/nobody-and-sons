@@ -622,6 +622,25 @@ step("VM-R14: provision-vm made the director's folder a git repo, its first comm
   assert.equal(inTestVm(`stat -c '%U' ${folder}/.git`).stdout.trim(), "agent");
 });
 
+step("CUT-R11: nbs director send installs a roadmap folder in the test VM over SSH, a large one whole; its dry run changes nothing", () => {
+  const folder = `~/director/${project.name}`;
+  const plan = mkdtempSync("/tmp/nbs-plan-");
+  const brief = "a line of the brief\n".repeat(12_000);
+  try {
+    writeFileSync(join(plan, "roadmap.md"), "- first-item: The first item\n");
+    mkdirSync(join(plan, "briefs"));
+    for (const name of ["one.md", "two.md", "three.md"]) writeFileSync(join(plan, "briefs", name), brief);
+    assertRan(asUser("nbs", "director", "send", project.name, plan, "--dry-run"), "nbs director send --dry-run");
+    assert.notEqual(inTestVm(`ls ${folder}/roadmap.md`).status, 0, "the dry run installed nothing");
+    assertRan(asUser("nbs", "director", "send", project.name, plan), "nbs director send");
+    assert.equal(inTestVm(`cat ${folder}/roadmap.md`).stdout, "- first-item: The first item\n");
+    for (const name of ["one.md", "two.md", "three.md"]) assert.equal(inTestVm(`cat ${folder}/briefs/${name}`).stdout, brief, name);
+  } finally {
+    rmSync(plan, { recursive: true, force: true });
+    inTestVm(`rm -rf ${folder}/roadmap.md ${folder}/briefs`);
+  }
+});
+
 step("VM-R15: provision-vm trusted the checkout and the director's folder in the test VM's ~/.claude.json", () => {
   const read = inTestVm("cat ~/.claude.json");
   assertRan(read, "~/.claude.json in the test VM");

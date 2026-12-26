@@ -86,6 +86,7 @@ test("the commands nbs.mjs starts itself still reach their own refusal of an und
   assertUndeclared("start", "shop");
   assertUndeclared("stop", "shop");
   assertUndeclared("director", "start", "shop");
+  assertUndeclared("director", "send", "shop", "plan");
   assertUndeclared("pr", "shop", "feat/x");
   assertUndeclared("pr", "shop", "--sync");
   assertUndeclared("review", "push", "shop");
@@ -99,6 +100,12 @@ test("CMD-R5: nbs factory init still runs its steps", () => {
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, new RegExp(`^nbs factory init: host ${HOST}\n`));
   assert.match(result.stdout, /install-host\.mjs/);
+});
+
+test("CUT-R11: nbs director send refuses a folder that can't be sent before it looks at the VM", () => {
+  const result = nbsIn(repoDir, "director", "send", "sample", join(scratch, "nowhere"));
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /^nbs director send: .*nowhere.*: nothing sent\n$/);
 });
 
 test("FLW-R7: nbs correct's dry run with --file says what it would write", () => {

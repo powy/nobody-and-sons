@@ -93,7 +93,7 @@ test("CUT-R11: roadmap.md, settings.json or cuts being a link to nothing is a pr
 
 test("CUT-R11: an argument it doesn't know, or an empty folder name, is refused: usage, exit 2", () => {
   const home = makeHome("usage", CLEAN);
-  for (const args of [["sent", "more"], ["--against", "shop"], ["sent", "--dry-run"], ["--dry-run"], [""]]) {
+  for (const args of [["sent", "more"], ["--against", "shop"], ["sent", "more", "shop"],["sent", "--dry-run"], ["--dry-run"], [""]]) {
     const result = run(home, ["check", ...args]);
     assert.equal(result.status, 2, args.join(" "));
     assert.match(result.stderr, /usage: nbs-director check <folder>/);
@@ -116,4 +116,89 @@ test("CUT-R11: the files the image installs are enough, at the path the launcher
   }
   const result = run(home, ["check", "sent"], {});
   assert.equal(result.status, 0, result.stderr);
+});
+
+/** A home holding `sent/`, and the director's folder of the project shop with these files and tasks ({ id: fields }). */
+const makeProject = (name, sent, live, tasks = {}) => {
+  const home = makeHome(name, sent);
+  const director = join(home, "director", "shop");
+  mkdirSync(join(director, "tasks"), { recursive: true });
+  for (const [path, text] of Object.entries(live)) {
+    mkdirSync(dirname(join(director, path)), { recursive: true });
+    writeFileSync(join(director, path), text);
+  }
+  for (const [id, fields] of Object.entries(tasks)) writeFileSync(join(director, "tasks", `${id}.json`), JSON.stringify({ id, branch: `feat/${id}`, state: "done", attempts: [], ...fields }));
+  return home;
+};
+const against = (home) => run(home, ["check", "sent", "--against", "shop"]);
+const LIVE = { "roadmap.md": "- a: A\n- b: B\n  - after: a\n- c: C\n", "settings.json": '{"keepGoing": true}', "cuts/one.md": "## b\n" };
+
+test("CUT-D23: --against: a started item changed or vanished is a problem; the others that go are listed after the success line; nothing changes", () => {
+  const refused = makeProject("against-started", { "roadmap.md": "- a: Another\n- c: C\n", "cuts/one.md": "## a\n" }, LIVE, { a: {}, b: { state: "blocked" } });
+  const before = snapshot(refused);
+  const result = against(refused);
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /^roadmap\.md: a is already started.*\nroadmap\.md: b is already started/);
+  assert.deepEqual(snapshot(refused), before);
+  const accepted = against(makeProject("against-removed", { "roadmap.md": "- a: A\n- b: B\n  - after: a\n" }, LIVE, { a: {} }));
+  assert.equal(accepted.status, 0, accepted.stderr);
+  assert.equal(accepted.stdout, "roadmap folder checked: items 2, chains 1, stop lines 0\nremoved from the roadmap: c: C\n");
+});
+
+test("CUT-Q18: --against checks the folder as it would be: what the sent folder lacks is the project's, a sent cuts/ replaces the whole one", () => {
+  const wrongSettings = against(makeProject("against-settings", { "roadmap.md": LIVE["roadmap.md"] }, { ...LIVE, "settings.json": '{"nope": 1}' }));
+  assert.equal(wrongSettings.status, 1);
+  assert.match(wrongSettings.stderr, /^settings\.json: unknown key nope/);
+  const staleSection = against(makeProject("against-cuts", { "roadmap.md": "- a: A\n" }, LIVE));
+  assert.equal(staleSection.status, 1);
+  assert.match(staleSection.stderr, /^cuts\/one\.md line 1: "b" names no item/);
+  assert.equal(against(makeProject("against-new-cuts", { "roadmap.md": "- a: A\n", "cuts/two.md": "## a\n" }, LIVE)).status, 0);
+  assert.equal(against(makeProject("against-goals", { "goals.md": "# Goals\n" }, LIVE, { a: {} })).status, 0, "a folder without a roadmap keeps the project's");
+  assert.equal(against(makeProject("against-empty", { "goals.md": "# Goals\n" }, {})).status, 1, "no roadmap on either side");
+});
+
+test("CUT-Q19: --against knows a merged item by its task file, or by the mailbox's main as last fetched", () => {
+  const sent = { "roadmap.md": "- b: B\n- c: C\n", "cuts/one.md": "## b\n" };
+  const retired = against(makeProject("against-retired", sent, LIVE, { a: { merged: "2026-12-26T10:00:00.000Z" }, b: {} }));
+  assert.equal(retired.status, 0, retired.stderr);
+  assert.match(retired.stdout, /^removed from the roadmap \(merged\): a: A$/m);
+
+  const home = makeProject("against-in-main", sent, LIVE, { a: {} });
+  const git = (cwd, ...args) => {
+    const result = spawnSync("git", ["-c", "user.name=t", "-c", "user.email=t@t.invalid", ...args], { cwd, encoding: "utf8", env: { PATH: process.env.PATH, HOME: home } });
+    assert.equal(result.status, 0, result.stderr);
+  };
+  const origin = join(home, "origin");
+  mkdirSync(origin);
+  git(origin, "init", "-q", "-b", "main");
+  git(origin, "commit", "-q", "--allow-empty", "-m", "a's work");
+  git(origin, "branch", "feat/a");
+  git(origin, "checkout", "-q", "-b", "feat/b");
+  git(origin, "commit", "-q", "--allow-empty", "-m", "b's work, not in main");
+  git(origin, "checkout", "-q", "main");
+  git(home, "clone", "-q", "origin", "shop");
+  const inMain = against(home);
+  assert.equal(inMain.status, 0, inMain.stderr);
+  assert.match(inMain.stdout, /^removed from the roadmap \(merged\): a: A$/m);
+
+  writeFileSync(join(home, "director", "shop", "tasks", "b.json"), JSON.stringify({ id: "b", branch: "feat/b", state: "done", attempts: [] }));
+  writeFileSync(join(home, "sent", "roadmap.md"), "- c: C\n");
+  writeFileSync(join(home, "sent", "cuts", "one.md"), "## c\n");
+  const notInMain = against(home);
+  assert.equal(notInMain.status, 1);
+  assert.equal(lines(notInMain.stderr).length, 1, notInMain.stderr);
+  assert.match(notInMain.stderr, /^roadmap\.md: b is already started/);
+});
+
+test("CUT-D23: --against a project without a director's folder, a task file that can't be read, or a wrong argument, is refused", () => {
+  const home = makeProject("against-refused", { "roadmap.md": "- a: A\n" }, LIVE);
+  const unknown = run(home, ["check", "sent", "--against", "nowhere"]);
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.stderr, /no director's folder.*nowhere/);
+  for (const args of [["sent", "--against"], ["sent", "--against", ""], ["sent", "--against", "../shop"], ["sent", "--against", "shop", "more"]]) assert.equal(run(home, ["check", ...args]).status, 2, args.join(" "));
+  writeFileSync(join(home, "director", "shop", "tasks", "a.json"), "{");
+  const broken = against(home);
+  assert.equal(broken.status, 1);
+  assert.match(broken.stderr, /^tasks\/: /m);
 });
