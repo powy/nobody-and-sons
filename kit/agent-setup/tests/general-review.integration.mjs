@@ -16,7 +16,7 @@ after(() => rmSync(scratch, { recursive: true, force: true }));
 
 const FINDINGS = "One bug.\n\nReview comment:\n\n- [P1] The quota is read twice — app.js:1-1";
 const TOOL_TEXT = "tool-text-never-in-the-line";
-const FAILURE_TEXT = `${TOOL_TEXT}-of-the-failure`;
+const [LOGIN_TEXT, REVIEW_TEXT, COMMAND_TEXT, FAILURE_TEXT] = ["login", "review", "command", "failure"].map((source) => `${TOOL_TEXT}-of-the-${source}`);
 const ran = (exitCode, output = "") =>
   JSON.stringify({ type: "item.completed", item: { id: "item_0", type: "command_execution", command: "/bin/bash -lc 'git diff main'", aggregated_output: output, exit_code: exitCode, status: exitCode === 0 ? "completed" : "failed" } });
 const COMPLETED = JSON.stringify({ type: "turn.completed", usage: { input_tokens: 0 } });
@@ -34,7 +34,7 @@ const CASES = {
   "an empty answer": { events: [ran(0), COMPLETED], review: "", exit: 0 },
   "an answer without a command": { events: [COMPLETED], review: FINDINGS, exit: 0 },
   // No sandbox: every command fails, one of them quoting a success.
-  "an answer whose commands all failed": { events: [ran(101, '"exit_code":0,"status":"completed"}}'), COMPLETED], review: FINDINGS, exit: 0 },
+  "an answer whose commands all failed": { events: [ran(101, `${COMMAND_TEXT} "exit_code":0,"status":"completed"}}`), COMPLETED], review: FINDINGS, exit: 0 },
 };
 
 const git = (cwd, ...args) => {
@@ -48,7 +48,7 @@ const { appendFileSync, writeFileSync } = require("node:fs");
 const args = process.argv.slice(2);
 const keys = Object.keys(process.env).filter((name) => name.endsWith("_API_KEY"));
 appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ args, keys }) + "\\n");
-console.error(${JSON.stringify(TOOL_TEXT)});
+console.error(args[0] === "login" ? ${JSON.stringify(LOGIN_TEXT)} : ${JSON.stringify(REVIEW_TEXT)});
 if (args[0] === "login") process.exit(${signedIn ? 0 : 1});
 const { events, review, exit } = ${JSON.stringify(CASES[scenario])};
 const answer = () => {
@@ -112,22 +112,21 @@ test("CUT-R7: with Codex not signed in, it ends 0 with its line and asks for no 
   assert.deepEqual(reviews(), []);
 });
 
-for (const [scenario, reason] of [
-  ["out of credit", "no credit left"],
-  ["over its quota", "no credit left"],
-  ["a sign-in that expired", "Codex is not signed in"],
-  ["an error", "Codex ended with an error"],
-  ["an error after reading code about limits", "Codex ended with an error"],
-  ["an empty answer", "Codex ended with an error"],
-  ["an answer without a command", "Codex answered without having read the code"],
-  ["an answer whose commands all failed", "Codex answered without having read the code"],
+for (const [scenario, reason, message] of [
+  ["out of credit", "no credit left", FAILURE_TEXT],
+  ["over its quota", "no credit left", FAILURE_TEXT],
+  ["a sign-in that expired", "Codex is not signed in", FAILURE_TEXT],
+  ["an error", "Codex ended with an error", FAILURE_TEXT],
+  ["an error after reading code about limits", "Codex ended with an error", FAILURE_TEXT],
+  ["an empty answer", "Codex ended with an error", REVIEW_TEXT],
+  ["an answer without a command", "Codex answered without having read the code", REVIEW_TEXT],
+  ["an answer whose commands all failed", "Codex answered without having read the code", COMMAND_TEXT],
 ])
   test(`CUT-R7: ${scenario}: one try, then the line with a reason of the script's own, in place of an older run's findings`, () => {
     const { run, reviews, output } = setUp(scenario, { scenario });
     writeFileSync(output, "an older run's findings\n");
     const result = run(["main", output]);
     assertNotRun(result, reason, output);
-    const message = CASES[scenario].exit === 0 ? TOOL_TEXT : FAILURE_TEXT;
     assert.ok(result.stderr.includes(message), "the tool's message is in the session's output");
     assert.equal(reviews().length, 1);
   });
@@ -191,8 +190,9 @@ test("CUT-R7: without an output file, the findings go to a temporary file and th
 });
 
 test("CUT-R7: when it can't write its files, it still ends 0 with its line", () => {
-  const { run, reviews, repo } = setUp("unwritable");
+  const { run, reviews, repo, output } = setUp("unwritable");
   assertNotRun(run(["main", join(repo, "app.js", "review.md")]), "the output file can't be written");
-  assertNotRun(run(["main"], { TMPDIR: join(repo, "absent") }), "the output file can't be written");
+  assertNotRun(run(["main"], { TMPDIR: join(repo, "absent") }), "no temporary file can be made");
+  assertNotRun(run(["main", output], { TMPDIR: join(repo, "absent") }), "no temporary file can be made", output);
   assert.deepEqual(reviews(), []);
 });

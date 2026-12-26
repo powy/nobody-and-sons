@@ -29,6 +29,7 @@ not_run() {
 }
 
 unwritable="the output file can't be written"
+no_temporary="no temporary file can be made"
 if [ -n "$output" ]; then
   # Emptied first: an older run's findings are never taken for this one's.
   { mkdir -p "$(dirname "$output")" && : >"$output"; } || { output=""; not_run "$unwritable"; }
@@ -40,7 +41,7 @@ git rev-parse --verify --quiet --end-of-options "$base^{commit}" >/dev/null || n
 unset OPENAI_API_KEY CODEX_API_KEY
 "$codex" login status >&2 || not_run "Codex is not signed in"
 
-work="$(mktemp -d)" || not_run "$unwritable"
+work="$(mktemp -d)" || not_run "$no_temporary"
 events="$work/events.jsonl"
 
 # Read-only and never asking (CUT-Q17). The two settings aren't enough: Codex runs a command that its rules allow
@@ -68,9 +69,14 @@ esac
 [ -s "$work/review.md" ] || not_run "Codex ended with an error"
 # Codex answers even when none of its commands could run (no helper program, no bubblewrap): that review saw no code.
 # One event a line, and a quote inside a text is escaped there: a command's own output can't match.
-grep -q '^{"type":"item.completed".*"type":"command_execution".*"exit_code":0,"status":"completed"}}$' "$events" ||
+ran_well='"type":"command_execution".*"exit_code":0,"status":"completed"}}$'
+if ! grep -q "^{\"type\":\"item.completed\".*$ran_well" "$events"; then
+  # Why, for the session: the last errors and failed commands, then the answer, which is sometimes the only one to say it.
+  grep -E '^\{"type":"item.completed","item":\{"id":"[^"]*","type":"(error|command_execution)"' "$events" | tail -n 3 | cut -c1-1000 >&2
+  head -c 1000 "$work/review.md" >&2
   not_run "Codex answered without having read the code"
+fi
 
-if [ -z "$output" ]; then output="$(mktemp)" || not_run "$unwritable"; fi
+if [ -z "$output" ]; then output="$(mktemp)" || not_run "$no_temporary"; fi
 cp "$work/review.md" "$output" || not_run "$unwritable"
 printf 'General review: done, findings in %s\n' "$output"

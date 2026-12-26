@@ -23,5 +23,5 @@
 
 ## Consequences
 - **Easier:** a second model reads every change without being able to change anything, or to reach the network from its commands.
-- **Harder:** the options belong to a version of Codex. A change of `codex.version` calls for the same check again: a command that a rule allows must fail to write.
-- **To watch:** read-only isn't private. Codex can read what the agent can read in the VM, and what it reads goes to its vendor. A VM holds test keys only (AGENTS.md, Invariants), and that rule now protects this too.
+- **Harder:** the options belong to a version of Codex. A change of `codex.version` calls for the same check again: a command that a rule allows must fail to write, and a command that ends well must still show as the event the script looks for.
+- **To watch:** read-only isn't private. Codex can read what the agent can read in the VM, and what it reads goes to its vendor. A VM holds no production secret (AGENTS.md, Invariants), but it holds its Claude login and its Codex login: a text in the reviewed branch that steers Codex could make it read them. Accepting this decision accepts that risk, which the Claude sessions of the VM already carry, with the network besides.
