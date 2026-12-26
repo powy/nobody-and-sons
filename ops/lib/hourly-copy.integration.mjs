@@ -276,7 +276,8 @@ test("LOGS-R5 (review): a module stopped for space still promotes what it staged
 
 test("HRLY-D9 (S3-B2): a copy that eats the free space is stopped while it runs; the modules after it wait for the next pass", async () => {
   const { statfsSync } = await import("node:fs");
-  const big = join(vmHome, ".agent-workflow/logs/shop/big.bin");
+  // A name of its own: the test before may have archived its big.bin whole, and rsync skips a file of the same size and second.
+  const big = join(vmHome, ".agent-workflow/logs/shop/big-again.bin");
   write(big, Buffer.alloc(150 * 1024 ** 2));
   write(join(vmHome, "director/shop/after-the-stop.md"), "not this pass\n");
   const stats = statfsSync(config.root);
