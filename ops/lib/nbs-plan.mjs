@@ -2,54 +2,24 @@
 // the command line, and the steps each command composes.
 import { parseArgs } from "node:util";
 import { GITHUB_OWNER_PATTERN, GITHUB_REPO_PATTERN, PROJECT_NAME, PROJECT_NAME_RULE } from "./config.mjs";
-import { isTaskId } from "./correct-plan.mjs";
-import { DEFAULT_UI_PORT } from "./ui.mjs";
+import { COMMAND_MODULES } from "./commands/index.ts";
+import { parsePort } from "./commands/ui.ts";
 
 export const USAGE = [
   "Usage: node ops/nbs.mjs <command> [--host <name>] [--dry-run]",
-  "  factory init|update                      set up or update the factory on this machine (install-host, vm-firewall, base image)",
-  "  project init|update <owner/repo|name>    set up or update a project (add-project, create-vm, authorize-vm, vm-log-key, provision-vm)",
-  "  project remove <project>                 delete the VM and its disk files, only once the mailbox holds every branch of it (needs the split layout)",
-  "  start <project>                          start the work: the VM (if memory allows), main updated, the director",
-  "  stop <project>                           stop the work: the director (asked to wrap up first), its branches pushed to the host, logs pulled, VM shut down",
-  "  director start|stop <project>            start the director in the running VM, or stop it cleanly (asked to wrap up first)",
-  "  director stop <project> --at <time>      schedule that clean stop in the VM (a systemd calendar time); --cancel removes it",
-  "  director approve-spec <project> <branch> approve the specs of a mailbox branch before its merge, at the version it holds now: the items stacked on it may start",
-  "  ui [--port <n>]                          the interface on http://127.8.7.38:<n> (default 8738): every project's state",
-  "  pr <project> <branch>...                 branches of the mailbox to GitHub, then their PRs, after one approval; main synced first (needs the split layout)",
-  "  pr <project> --sync                      GitHub's main into the checkout, then into the mailbox, and the merged branches listed",
-  "  correct <project> <task id> [--file <path>]  a review remark, or a blocked task's answer, for the director (the text from --file, standard input, or $VISUAL/$EDITOR)",
-  "  review prepare [<project>] [--no-copy]   the review report of every project (or one): the work brought back first (the hourly pass), then the report (pushes nothing)",
-  "  review prepare [<project>] --new         the same, for every project (or one), only when a checks record arrived (the hourly timer's run)",
-  "  review push <project>                    the backup push and draft PRs on the backup repo for ready branches",
-  "  meeting ...                              the old name of review: still works, says so",
+  ...COMMAND_MODULES.flatMap((commandModule) => commandModule.usage),
   "",
   "Each command runs the scripts in ops/ in order, printing each one; run it again after fixing a stop.",
   "Steps that need root run through sudo. --dry-run runs every step's own --dry-run, as you, and changes nothing.",
   'To type nbs: alias nbs="node <this checkout>/ops/nbs.mjs" in your shell\'s rc file.',
 ].join("\n");
 
-// Each command: its action words (none for start), and what its one argument is (none for factory).
-const COMMANDS = {
-  factory: { actions: ["init", "update"] },
-  project: { actions: ["init", "update", "remove"], target: "a GitHub address (owner/repo) or a project name" },
-  start: { target: "a project name" },
-  stop: { target: "a project name" },
-  // CMD-R11, CMD-R12: the director alone, in a running VM.
-  // REV-R6: approve-spec, the one action that takes a branch.
-  director: { actions: ["start", "stop", "approve-spec"], target: "a project name", schedule: "stop", branch: "a branch (<type>/<slug>)", branchAction: "approve-spec" },
-  // UI-R1: the interface; it changes nothing by itself (its actions have their own dry run, UI-Q6).
-  ui: { port: true, noDryRun: true },
-  // PRM-R1: a branch of the mailbox to GitHub, then its PR.
-  // PRM-R6: the review, by hand: prepare (the report) and push (the user's pushes to the backup repo).
-  // PRM-D19: --new, the timer's run: every project (or the one named), a report only when a checks record arrived.
-  // REV-S5: once nbs meeting (OLD_NAMES).
-  // PRV-R2: --no-copy, a prepare without the hourly pass first. PRV-R3: no project, every declared one.
-  review: { actions: ["prepare", "push"], target: "a project name", onlyNew: "prepare", noCopy: "prepare", anyTarget: "prepare" },
-  pr: { target: "a project name", branch: "a branch (<type>/<slug>)", branches: true, sync: true },
-  // FLW-R7: a remark (or a blocked task's answer) into the director's corrections/ folder.
-  correct: { target: "a project name", taskId: "a task id", file: true },
-};
+// What each command takes, and the options only it owns: declared in its module (ops/lib/commands/).
+const COMMANDS = Object.fromEntries(COMMAND_MODULES.map((commandModule) => [commandModule.name, commandModule.spec]));
+const OPTIONS = Object.assign({}, ...COMMAND_MODULES.map((commandModule) => commandModule.options));
+const checksOf = (stage) => COMMAND_MODULES.flatMap((commandModule) => commandModule.checks?.[stage] ?? []);
+// The first refusal of a stage's checks, or null.
+const firstRefusal = (stage, context) => checksOf(stage).reduce((refusal, check) => refusal ?? check(context), null);
 
 // REV-S5: the old names that still work, each as the command it became, for one release (PRV-R9: the timer itself is
 // nbs-review since PRV-S4); the old name says so in one line (oldNameNote) and runs the same.
@@ -58,16 +28,6 @@ const OLD_NAMES = { meeting: "review" };
 /** REV-S5: the one line the old name prints before its run, or null for every other command line. */
 export const oldNameNote = (commandLine) =>
   commandLine?.oldName ? `nbs ${commandLine.oldName} is now nbs ${OLD_NAMES[commandLine.oldName]}: it runs the same` : null;
-
-// UI-R1: the port of nbs ui, the default when absent; undefined when not a port number.
-const parsePort = (text) => {
-  if (text === undefined) return DEFAULT_UI_PORT;
-  const port = /^[0-9]{1,5}$/.test(text) ? Number(text) : 0;
-  return port >= 1 && port <= 65535 ? port : undefined;
-};
-
-/** CMD-R13: what a scheduled stop's time may hold: systemd calendar syntax, nothing the shell reads. */
-const STOP_TIME = /^[A-Za-z0-9*][A-Za-z0-9 :*,.\/~+-]{0,63}$/;
 
 /**
  * CMD-R1: the command line, parsed (pure).
@@ -78,7 +38,7 @@ const STOP_TIME = /^[A-Za-z0-9*][A-Za-z0-9 :*,.\/~+-]{0,63}$/;
 export const parseCommandLine = (args) => {
   let parsed;
   try {
-    parsed = parseArgs({ args, allowPositionals: true, options: { host: { type: "string" }, "dry-run": { type: "boolean" }, port: { type: "string" }, at: { type: "string" }, cancel: { type: "boolean" }, sync: { type: "boolean" }, new: { type: "boolean" }, file: { type: "string" }, "no-copy": { type: "boolean" }, help: { type: "boolean", short: "h" } } });
+    parsed = parseArgs({ args, allowPositionals: true, options: { host: { type: "string" }, "dry-run": { type: "boolean" }, help: { type: "boolean", short: "h" }, ...OPTIONS } });
   } catch (error) {
     // FLW-R7: `nbs correct shop -a` reads -a as an option: say what a task id is too.
     const taskIdHint = args[0] === "correct" && error.code === "ERR_PARSE_ARGS_UNKNOWN_OPTION" ? " (a task id never starts with a dash)" : "";
@@ -98,7 +58,6 @@ export const parseCommandLine = (args) => {
   if (spec.actions && !spec.actions.includes(action)) return refuse(`nbs ${command} expects ${spec.actions.join(" or ")}`);
   const [target, ...afterTarget] = spec.target ? rest : [undefined, ...rest];
   const syncing = Boolean(values.sync);
-  if (syncing && !spec.sync) return refuse(`--sync is only for nbs pr`);
   // PRM-D15: nbs pr takes one branch or a batch of them; REV-R6: nbs director approve-spec takes one.
   const takesBranch = Boolean(spec.branch) && !syncing && (!spec.branchAction || spec.branchAction === action);
   const [branch, ...afterBranch] = takesBranch ? afterTarget : [undefined, ...afterTarget];
@@ -106,31 +65,20 @@ export const parseCommandLine = (args) => {
   const [taskId, ...afterTaskId] = spec.taskId ? afterBranch : [undefined, ...afterBranch];
   const extra = spec.branches && !syncing ? [] : afterTaskId;
   const named = [command, action].filter(Boolean).join(" ");
-  if (values.file !== undefined && !spec.file) return refuse("--file is only for nbs correct");
+  const context = { command, action, named, values, target, branch, taskId, extra, syncing };
   const onlyNew = Boolean(values.new);
-  if (onlyNew && (!spec.onlyNew || spec.onlyNew !== action)) return refuse("--new is only for nbs review prepare");
   const noCopy = Boolean(values["no-copy"]);
-  if (noCopy && (!spec.noCopy || spec.noCopy !== action)) return refuse("--no-copy is only for nbs review prepare");
-  // PRV-D4: the timer's run never starts the pass.
-  if (noCopy && onlyNew) return refuse("--no-copy goes without --new: the --new run never refreshes the copy");
+  const optionRefusal = firstRefusal("options", context);
+  if (optionRefusal) return refuse(optionRefusal);
   // A command without anyTarget has it undefined, like its action: both checks are needed.
   const anyTarget = Boolean(spec.anyTarget) && spec.anyTarget === action;
   if (spec.target && !target && !onlyNew && !anyTarget) return refuse(`nbs ${named} expects ${spec.target}`);
-  if (syncing && extra.length) return refuse(`nbs pr <project> --sync takes no branch (--sync brings main in)`);
-  if (takesBranch && !branch) return refuse(`nbs ${named} expects ${spec.branch} after the project`);
-  if (spec.taskId && !taskId) return refuse(`nbs ${named} expects ${spec.taskId} after the project`);
-  if (spec.taskId && !isTaskId(taskId)) return refuse(`not a task id (lowercase letters and digits, single dashes, at most 63): ${JSON.stringify(taskId)}`);
+  const argumentRefusal = firstRefusal("arguments", context);
+  if (argumentRefusal) return refuse(argumentRefusal);
   if (extra.length) return refuse(`unexpected argument: ${extra[0]}`);
-  if (values.port !== undefined && !spec.port) return refuse(`nbs ${named} has no --port`);
-  if (values["dry-run"] && spec.noDryRun) return refuse(`nbs ${named} has no --dry-run: it changes nothing by itself`);
-  // CMD-R13: --at and --cancel, only for nbs director stop, never both; the time checked here first, then in the VM.
-  const scheduling = values.at !== undefined || values.cancel;
-  // A command without a schedule has spec.schedule undefined, like its action: both checks are needed.
-  if (scheduling && (!spec.schedule || spec.schedule !== action)) return refuse(`--at and --cancel are only for nbs director stop`);
-  if (values.at !== undefined && values.cancel) return refuse("--at and --cancel can't go together");
-  if (values.at !== undefined && !STOP_TIME.test(values.at)) return refuse(`--at expects a systemd calendar time (starting with a letter, a digit or *, then letters, digits, spaces and : - * , . / ~ + only, at most 64): ${JSON.stringify(values.at)}`);
+  const laterRefusal = firstRefusal("afterArguments", context) ?? firstRefusal("last", context);
+  if (laterRefusal) return refuse(laterRefusal);
   const port = spec.port ? parsePort(values.port) : null;
-  if (port === undefined) return refuse("--port expects a number from 1 to 65535");
   return {
     ok: true,
     help: false,
