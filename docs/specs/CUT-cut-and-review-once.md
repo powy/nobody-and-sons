@@ -196,7 +196,7 @@ Feature flag: none — each slice is usable alone (see the table).
 | CUT-S8 | The feature skill cuts an epic into pull requests with their expected commits | CUT-R10, CUT-R12 | usable alone: the kit's texts | | none | todo |
 | CUT-S9 | The kit says epic, pull request and commit | CUT-R9 | usable alone: words only | | none | todo |
 | CUT-S10 | The factory's own documents say epic, pull request and commit | CUT-R9 | usable alone: documents only | | none | todo |
-| CUT-S11 | The kit holds the script of the general review | CUT-R7 | usable alone: nothing calls it without the setting | | none | todo |
+| CUT-S11 | The kit holds the script of the general review | CUT-R7 | usable alone: nothing calls it without the setting | branch `feat/general-review-script` | [S11](../reports/CUT/S11_2026-12-26-1743Z_none_general-review-script.md) | in review |
 | CUT-S12 | The base image holds what the general review needs when the host asks for it | CUT-R8 | usable alone: nothing without the key (CUT-Q2: yes) | | [report](../reports/CUT/S12_2026-12-26-0420Z_none_base-image-general-review.md) | done |
 | CUT-S14 | The kit's conventions say how business logic is kept apart from side effects | CUT-R13 | usable alone: the kit's texts; built only on CUT-Q12's yes | | none | todo |
 | CUT-S13 | Review of the whole epic of the cut and one review per pull request, with the fixes it calls for | CUT-R1 to CUT-R13 | usable alone: fixes only | | none | todo |
