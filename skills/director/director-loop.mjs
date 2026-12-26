@@ -16,23 +16,25 @@ import { CHECK_PASSES, checkPassPath, isCheckPassName, PASS_LIFETIME_MS, reusabl
 import { cleanCopy, dropCleanCopy, restoreCopy } from "./lib/clean-copy.mjs";
 import { writeWhole } from "./lib/files.mjs";
 import { takeLock } from "./lib/lock.mjs";
-import { bootId, identityOf, readStat } from "./lib/proc.mjs";
+import { bootId, groupAlive, identityOf, readStat } from "./lib/proc.mjs";
 import { git, GIT_ENV, GIT_TIMEOUT_MS } from "./lib/git.mjs";
+import { contains, mergedNow } from "./lib/merged.mjs";
 import { sessionRunning } from "./lib/process.mjs";
 import { ALLOWED_STATUSES, lastRateLimitStatus } from "./lib/quota.mjs";
 import { parseRoadmap } from "./lib/roadmap.mjs";
 import { countUnreviewed, fillDecision, mergeFill, roadmapDone } from "./lib/fill.mjs";
 import { reviewCopyPath, reviewDocumentOf, reviewDocumentProblems, withStackLine } from "./lib/review.mjs";
-import { checksRecord, checksRecordPath, checksRecordText, nextFullCheck } from "./lib/checks-record.mjs";
+import { checksRecord, checksRecordPath, checksRecordText } from "./lib/checks-record.mjs";
 import { buildCacheFlag, cleanupCommands, cleanupDue, cleanupLine, diskHold, DOCKER_TIMEOUT_MS, freeBytesOf as freeBytesMeasured, freeBytesOverride, plainCount } from "./lib/disk.mjs";
 import { claudeFlags, parseSettings } from "./lib/settings.mjs";
 import { parseStatus } from "./lib/status.mjs";
-import { checksHold, failedTwiceNote, flakyLine, flakyNote, fullCheckAdvice, fullCheckVerdict, lastCheckText, logTail, runsAgain, unsetVerdict } from "./lib/full-check.mjs";
+import { belowFailsNote, checksHold, failedTwiceNote, flakyLine, flakyNote, fullCheckAdvice, fullCheckVerdict, lastCheckText, logTail, runsAgain, throughNote, UNCHECKED, UNCHECKED_NOTE, unsetVerdict } from "./lib/full-check.mjs";
 import { retryReviewText, reviewMissingVerdict } from "./lib/review-ran.mjs";
 import { foldAdvice, wipCommits, wipMessage } from "./lib/work-in-progress.mjs";
 import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/tasks.mjs";
 import { nextTurn, stackLine } from "./lib/turns.mjs";
 import { olderApprovals, parseApprovedSpecs, parseNameStatus, sameSpecForASlice, specStatus, specWaits } from "./lib/stack.mjs";
+import { coveredBy, fullVerdict, stackPlan, stacksOf, stackToCheck, stackWaits } from "./lib/stack-check.mjs";
 import { followBase, followDecision, followed, followOrder, listed, notFollowing, workTipOf } from "./lib/follow.mjs";
 import { branchFate, isRetired, retired, worktreeFate } from "./lib/retire.mjs";
 import { correctionEnded, correctionMoved, correctionPrompt, nextCorrection, parseCorrectionName } from "./lib/corrections.mjs";
@@ -41,6 +43,7 @@ import { branchChanges, branchChangeText, judgeUpkeep, nextUpkeep, resultProblem
 
 const USAGE = "usage: director-loop [--dry-run] [--once] [project]";
 const GATE = join(dirname(fileURLToPath(import.meta.url)), "director-gate.mjs");
+const WATCHED_CHECK = join(dirname(fileURLToPath(import.meta.url)), "director-watched-check.mjs");
 // DIRECTOR_TEST_STEP_PAUSE_MS: a test's shorter pause between steps (a plain number of milliseconds).
 const STEP_PAUSE_MS = plainCount(process.env.DIRECTOR_TEST_STEP_PAUSE_MS) ?? 60_000;
 const STOP_GRACE_MS = 60_000;
@@ -206,15 +209,6 @@ const writeTask = (tasksFolder, task) => {
 
 /** DIR-R11: whether the attempt's session still runs: the same process (boot, start time), never a reused pid. */
 const sessionAlive = (attempt) => sessionRunning(attempt, { leader: readStat(attempt.pid), groupAlive: groupAlive(attempt.pid), bootId: bootId() });
-
-/** Whether any live process is still in the process group. */
-const groupAlive = (pgid) =>
-  readdirSync("/proc")
-    .filter((name) => /^\d+$/.test(name))
-    .some((pid) => {
-      const stat = readStat(pid);
-      return stat !== null && stat.pgrp === pgid && stat.state !== "Z";
-    });
 
 /** DIR-R11: the session's own quota event said the subscription refused it (a warning still allows). */
 const quotaRefused = (sessionPath) => {
@@ -389,12 +383,18 @@ const runCheck = (paths, task, settings, checkout) => {
 };
 
 // The time limit rounded: Node refuses one that is not a whole number of milliseconds.
-/** One run of the full check in its copy, its output appended to `log`: spawnSync's result, and the tail of what this run wrote. */
-const runInCopy = ({ fullCheckCommand, taskHours }, copyPath, log) => {
+/**
+ * One run of the full check in its copy, its output appended to `log`: spawnSync's result, and the tail of what this run
+ * wrote. `watch` ({ checkout, tips }, CHK-D8): the run is ended once main holds one of these tips, `merged` then said.
+ */
+const runInCopy = ({ fullCheckCommand, taskHours }, copyPath, log, watch) => {
   const output = openSync(log, "a");
   try {
     const from = fstatSync(output).size;
-    const result = spawnSync("sh", ["-c", fullCheckCommand], { cwd: copyPath, stdio: ["ignore", output, output], timeout: Math.round(taskHours * HOUR_MS) });
+    const timeout = Math.round(taskHours * HOUR_MS);
+    const result = watch
+      ? runWatched({ command: fullCheckCommand, timeoutMs: timeout, ...watch }, copyPath, output)
+      : spawnSync("sh", ["-c", fullCheckCommand], { cwd: copyPath, stdio: ["ignore", output, output], timeout });
     return { result, log, tail: logTail(readFrom(log, from)) };
   } finally {
     closeSync(output);
@@ -402,26 +402,53 @@ const runInCopy = ({ fullCheckCommand, taskHours }, copyPath, log) => {
 };
 
 /**
+ * CHK-D8: a command run through director-watched-check: spawnSync's result, with `merged` when its branch's merge ended
+ * it, or `unwatched` when the watcher itself died: that says nothing of the code, and what it had started is ended.
+ */
+const runWatched = (watched, cwd, output) => {
+  const watcher = spawnSync(process.execPath, [WATCHED_CHECK, JSON.stringify(watched)], { cwd, stdio: ["ignore", output, output, "pipe"], encoding: "utf8" });
+  const [started, ended] = (watcher.output?.[3] ?? "").split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  if (ended === undefined) {
+    if (started !== undefined && groupAlive(started.group)) process.kill(-started.group, "SIGKILL");
+    return { status: null, signal: watcher.signal, unwatched: watcher.error?.message ?? `its watcher ended without an answer (${watcher.signal ?? `exit ${watcher.status}`})` };
+  }
+  const { status, signal, timedOut, merged } = ended;
+  // As spawnSync says a time limit.
+  return { status: timedOut ? null : status, signal, merged, ...(timedOut ? { error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }) } : {}) };
+};
+
+/** CHK-D8: the end of a watched run that judged nothing: { merged } or, no verdict on the code, { failure }; null for any other. */
+const cutShort = ({ merged, unwatched }) => {
+  if (merged) return { merged };
+  return unwatched ? { failure: { result: "failed", reason: `the full check could not be run: ${unwatched}` } } : null;
+};
+
+/**
  * CHK-R1, R4, R5: the full check command in a clean copy of `tip`: { failure, recordExtras }. `failure`: null when it passes, else
  * the attempt's end (failed with its tail for the retry, or blocked on exit 75). CHK-D7: a failed run is followed by one
  * more in the same copy, never a third; `recordExtras` ({ note, log }) then says so for the records. Never throws: a copy or a log
- * that can't be made or written (disk full) fails the attempt.
+ * that can't be made or written (disk full) fails the attempt. `watch` (CHK-D8, runInCopy's): a check its branch's merge
+ * ended gives { merged: true } instead.
  */
-const runFullCheck = (paths, task, settings, checkout, tip) => {
+const runFullCheck = (paths, task, settings, checkout, tip, watch) => {
   const command = settings.fullCheckCommand;
   if (command === null) return { failure: unsetVerdict() };
   // CHK-R4: the check runs in a fresh worktree of the tip, removed after, pass or fail.
   const copy = cleanCopy(checkout, tip, task.id);
   if (copy.problem !== undefined) return { failure: { result: "failed", reason: `the clean copy of ${tip.slice(0, 12)} for the full check could not be made: ${copy.problem}` } };
   try {
-    const first = runInCopy(settings, copy.path, checkLogPath(paths, task));
+    const first = runInCopy(settings, copy.path, checkLogPath(paths, task), watch);
+    const cutFirst = cutShort(first.result);
+    if (cutFirst !== null) return cutFirst;
     const firstFailure = fullCheckVerdict({ ...first, command });
     if (settings.fullCheckRuns === 1 || !runsAgain(first.result)) return { failure: firstFailure };
     // CHK-R4: what is pushed is the tip: a second run never passes on what the first changed.
     const problem = restoreCopy(copy.path, tip);
     console.log(`${task.id}: ${firstFailure.reason}: ${problem === null ? "run once more" : `no second run: ${problem}`}`);
     if (problem !== null) return { failure: firstFailure };
-    const second = runInCopy(settings, copy.path, checkLogPath(paths, task, 2));
+    const second = runInCopy(settings, copy.path, checkLogPath(paths, task, 2), watch);
+    const cutSecond = cutShort(second.result);
+    if (cutSecond !== null) return cutSecond;
     const failure = fullCheckVerdict({ ...second, command, firstLog: first.log });
     const note = failure === null ? flakyNote(first.log) : failedTwiceNote(first.log, second.log);
     console.log(`${task.id}: ${note}`);
@@ -1004,12 +1031,14 @@ const mailboxTips = (checkout, dryRun) => {
     if (heads.status !== 0) return null;
     return new Map(heads.out.split("\n").filter(Boolean).map((line) => line.split("\t")).map(([sha, ref]) => [ref.replace(/^refs\/heads\//, ""), sha]));
   }
-  if (git(checkout, "fetch", "-q", "origin").status !== 0) return null;
+  return git(checkout, "fetch", "-q", "origin").status === 0 ? fetchedTips(checkout) : null;
+};
+
+/** The mailbox's branches and their tips, as last fetched. */
+const fetchedTips = (checkout) => {
   const refs = git(checkout, "for-each-ref", "--format=%(refname:lstrip=3) %(objectname)", "refs/remotes/origin/");
   return new Map(refs.out.split("\n").filter(Boolean).map((line) => line.split(" ")).filter(([name]) => name !== "HEAD"));
 };
-
-const contains = (checkout, ancestor, tip) => git(checkout, "merge-base", "--is-ancestor", ancestor, tip).status === 0;
 
 /**
  * The local branch moved to the new tip when it was at (or behind) it and isn't checked out anywhere: else left, said.
@@ -1046,7 +1075,7 @@ const refreshBranch = (paths, task, settings, base, baseTip) => {
   // FLW-R5: a conflict or a failing check needs judgment: an upkeep session.
   if (merge.conflict) return { upkeep: { kind: "conflict", files: merge.conflict } };
   if (merge.problem) return { reason: merge.problem };
-  // FLW-Q3, CHK-R6: the light check (checkCommand) on every refreshed branch; the full one follows (fullCheckOne).
+  // FLW-Q3, CHK-R6: the light check (checkCommand) on every refreshed branch; the full one comes once for its stack (checkNextStack).
   const failure = runCheck(paths, task, settings, checkout);
   if (failure !== null) return { upkeep: { kind: "check", reason: failure } };
   const tip = mustGit(checkout, "rev-parse", "HEAD");
@@ -1063,41 +1092,142 @@ const readChecksRecord = (paths, branch) => {
   }
 };
 
+// ---- CHK-D8: one full check per refreshed stack, on its top ----
+
 /**
- * CHK-R6, CHK-Q3: the full check of one done branch whose pushed tip has none (a refresh left a light one), in review
- * order: run in a clean copy of the tip, its result recorded for that tip (a pass makes the branch ready; a fail says
- * so and isn't run again until the tip moves). One per step; nothing is pushed. An environment problem (exit 75, no
- * copy) records nothing: it is said and tried again at the next step. Never throws.
+ * CHK-D8: the done, unmerged tasks as their stacks' checks need them: { tasks, tips, stacks (stacksOf's), recordOf(id),
+ * verdictOf(id) }, their records read now.
  */
-const fullCheckOne = (paths, settings, tips, merged) => {
-  if (settings.fullCheckCommand === null || existsSync(join(paths.folder, ".nbs-stop-requested"))) return;
-  const checkout = paths.checkout;
-  if (git(checkout, "status", "--porcelain").out) {
-    console.log(`the full checks wait: uncommitted changes in ${checkout}`);
-    return;
-  }
+const readStacks = (paths, tips, merged) => {
   const tasks = readTasks(paths.tasks);
   const order = followOrder(tasks, merged);
-  const records = new Map(order.map((id) => [tasks[id].branch, readChecksRecord(paths, tasks[id].branch)]));
-  const id = nextFullCheck({ order, tasks, records, tips });
-  if (id === undefined) return;
-  const task = tasks[id];
-  const tip = tips.get(task.branch);
-  console.log(`${task.id}: the full check of ${task.branch} at ${tip.slice(0, 12)} (none on record for this tip)`);
-  const { failure, recordExtras } = runFullCheck(paths, task, settings, checkout, tip);
-  // A code failure (the verdict keeps the check for a retry's prompt) is a verdict on the tip; the environment's
-  // (exit 75), a clean copy that couldn't be made, an unset command are not.
-  if (failure !== null && (failure.result !== "failed" || failure.check === undefined)) {
-    console.log(`${task.id}: its full check could not be judged, tried again later: ${failure.reason}`);
-    return;
-  }
-  const record = { sha: tip, checkCommand: settings.fullCheckCommand, level: "full", result: failure === null ? "pass" : "fail", ...recordExtras };
+  const records = new Map(order.map((id) => [id, readChecksRecord(paths, tasks[id].branch)]));
+  const bases = new Map(order.map((id) => [id, followBase(tasks[id], tasks, merged)]));
+  const recordOf = (id) => records.get(id);
+  return {
+    tasks,
+    tips,
+    stacks: stacksOf({ order, tasks, bases, tips, contains: (lower, upper) => contains(paths.checkout, lower, upper) }),
+    recordOf,
+    verdictOf: (id) => fullVerdict(recordOf(id), tips.get(tasks[id].branch)),
+  };
+};
+
+/** CHK-R6: a pushed tip's full check written on the branch: its review copy, then its record; whether it was. */
+const recordFullCheck = (paths, task, tip, fields) => {
   // CHK-D7: the refresh's push wrote the copy before this check ran. Before the record: once it is there, the check isn't
   // run again, so a loop that dies in between would lose the line. Whatever the result: one a lost run left goes.
-  tryWrite(`${task.id}: its review copy`, () => writeReviewCopy(paths, task, checkout, tip, recordExtras?.note));
-  if (!tryWrite(`${task.id}: its checks record`, () => writeChecksRecord(paths, task, record))) return;
-  commitFolder(paths.folder, `director: ${task.id} full check ${record.result} at ${tip.slice(0, 12)}`.slice(0, 200));
+  tryWrite(`${task.id}: its review copy`, () => writeReviewCopy(paths, task, paths.checkout, tip, fields.note));
+  return tryWrite(`${task.id}: its checks record`, () => writeChecksRecord(paths, task, { sha: tip, level: "full", ...fields }));
+};
+
+/**
+ * CHK-D8: what each stack's verdicts already say of its other branches (coveredBy), written on them, each at its own tip:
+ * the pass of a branch above, or a failure below. No check runs. Left to the caller to commit; whether anything was written.
+ */
+const recordCovered = (paths, settings, { tasks, tips, stacks, recordOf, verdictOf }) => {
+  const plans = stacks.filter((stack) => !stackWaits(stack, tasks)).map((stack) => stackPlan(stack, verdictOf));
+  let wrote = false;
+  for (const { id, by, result } of coveredBy(plans)) {
+    const { log, note: noteAbove } = recordOf(by);
+    const note = result === "pass" ? throughNote(tasks[by].branch, noteAbove) : belowFailsNote(tasks[by].branch);
+    if (!recordFullCheck(paths, tasks[id], tips.get(tasks[id].branch), { checkCommand: settings.fullCheckCommand, result, log, note })) continue;
+    console.log(`${id}: ${note}`);
+    wrote = true;
+  }
+  return wrote;
+};
+
+/** CHK-D8: the status file's `fullChecks`: the refreshed branches whose tip has no full check yet, or failed it; absent when there is none. */
+const recordFullChecks = (paths, { tasks, tips, stacks, verdictOf }) => {
+  const lacking = [...new Set(stacks.flat())]
+    .filter((id) => verdictOf(id) !== "pass")
+    .map((id) => ({ branch: tasks[id].branch, tip: tips.get(tasks[id].branch), check: verdictOf(id) === "fail" ? "failed" : UNCHECKED }));
+  const { fullChecks, ...status } = readStatus(paths);
+  if (JSON.stringify(fullChecks ?? []) === JSON.stringify(lacking)) return;
+  writeStatus(paths, lacking.length ? { ...status, fullChecks: lacking } : status);
+};
+
+/**
+ * CHK-D8: the done tasks whose branch is no base for a new item: `unchecked` (no full check of its tip yet), `failing` (it
+ * failed), on the mailbox as last fetched, as `merged` is. None without a full check command: its hold is what is said (CHK-R3).
+ */
+const fullChecksMissing = (paths, { fullCheckCommand }, merged) => {
+  if (fullCheckCommand === null) return {};
+  const { stacks, verdictOf } = readStacks(paths, fetchedTips(paths.checkout), merged);
+  const withVerdict = (verdict) => new Set(stacks.flat().filter((id) => verdictOf(id) === verdict));
+  return { unchecked: withVerdict(undefined), failing: withVerdict("fail") };
+};
+
+/** FLW-D12: the tips whose arrival in main says a task is merged: its work tip, its tip. */
+const tipsOf = (task) => [workTipOf(task), task.tip].filter((tip) => tip !== undefined);
+
+/** CHK-D8: whether the mailbox moved since the refreshes: a merged branch to retire, or a branch that no longer holds its base. */
+const refreshesDue = (checkout, { tasks, tips }, merged) =>
+  [...merged].some((id) => !isRetired(tasks[id])) || followOrder(tasks, merged).some((id) => followDue(checkout, tips, tasks[id], followBase(tasks[id], tasks, merged)).decision === "refresh");
+
+/** CHK-D8: a judged full check of `task` written, on its branch and on those of the stacks it covers; whether it was. */
+const recordStackCheck = (paths, settings, { task, stack, tips, merged }, { failure, recordExtras }) => {
+  const tip = tips.get(task.branch);
+  const result = failure === null ? "pass" : "fail";
+  if (!recordFullCheck(paths, task, tip, { checkCommand: settings.fullCheckCommand, result, ...recordExtras })) return false;
   console.log(`${task.id}: its full check ${failure === null ? "passed: the branch is ready" : `failed: ${failure.reason}`}`);
+  const judged = readStacks(paths, tips, merged);
+  recordCovered(paths, settings, judged);
+  recordFullChecks(paths, readStacks(paths, tips, merged));
+  commitFolder(paths.folder, `director: ${task.id} full check ${result} at ${tip.slice(0, 12)}`.slice(0, 200));
+  const { fault } = stackPlan(stack, judged.verdictOf);
+  if (fault !== undefined && stack.length > 1) console.log(`${fault}: ${judged.tasks[fault].branch} is the lowest branch of its stack that fails the full check`);
+  return true;
+};
+
+/**
+ * CHK-D8: one judged run of the full check, on the first stack that needs one (stackToCheck), in a clean copy of the
+ * branch's tip; ended if it, or a branch below it, is merged meanwhile (what is left of the stack then moves). The mailbox
+ * is read again first: only the last tips are checked. A run that can't be judged (exit 75, no copy, no record) is said,
+ * its task added to `unjudged` (the step's own set), and the next stack is tried. Nothing is pushed. Never throws.
+ * Returns whether the step was used: a run judged or ended, or the mailbox moved, so that the refreshes come first, or a
+ * correction waits after a run that wasn't judged.
+ */
+const checkNextStack = (paths, settings, { dryRun, ids, unjudged = new Set() }) => {
+  if (settings.fullCheckCommand === null || existsSync(join(paths.folder, ".nbs-stop-requested"))) return false;
+  const checkout = paths.checkout;
+  const tips = mailboxTips(checkout, dryRun);
+  if (tips === null) return false;
+  const merged = mergedTasks(checkout, readTasks(paths.tasks), { fetch: false });
+  const read = readStacks(paths, tips, merged);
+  const next = stackToCheck(read, ids, unjudged);
+  if (next === undefined) return false;
+  const { stack, task } = next;
+  if (dryRun) {
+    console.log(`(dry run) ${task.id}: would run the full check of ${task.branch}`);
+    return true;
+  }
+  if (git(checkout, "status", "--porcelain").out) {
+    console.log(`the full checks wait: uncommitted changes in ${checkout}`);
+    return false;
+  }
+  if (refreshesDue(checkout, read, merged)) {
+    console.log("the full checks wait: the mailbox moved: the done branches follow it first");
+    return true;
+  }
+  const tip = tips.get(task.branch);
+  console.log(`${task.id}: the full check of ${task.branch} at ${tip.slice(0, 12)}${stack.length === 1 ? "" : `, for its stack (${listed(stack.map((id) => read.tasks[id].branch))})`}`);
+  const checked = stack.slice(0, stack.indexOf(task.id) + 1).map((id) => read.tasks[id]);
+  const run = runFullCheck(paths, task, settings, checkout, tip, { checkout, tips: checked.flatMap(tipsOf) });
+  if (run.merged) {
+    const gone = checked.filter((one) => tipsOf(one).some((ownTip) => contains(checkout, ownTip, "origin/main")));
+    console.log(`${task.id}: its full check is ended: ${listed(gone.map((one) => one.branch))} was merged meanwhile`);
+    return true;
+  }
+  // A code failure (the verdict keeps the check for a retry's prompt) is a verdict on the tip; the environment's
+  // (exit 75), a clean copy that couldn't be made, a watcher that died are not.
+  const isJudged = run.failure === null || (run.failure.result === "failed" && run.failure.check !== undefined);
+  if (isJudged && recordStackCheck(paths, settings, { task, stack, tips, merged }, run)) return true;
+  if (!isJudged) console.log(`${task.id}: its full check could not be judged, tried again later: ${run.failure.reason}`);
+  unjudged.add(task.id);
+  // FLW-R8: a correction sent meanwhile goes first, at the next step.
+  return pendingCorrections(paths).length > 0 || checkNextStack(paths, settings, { dryRun, ids, unjudged });
 };
 
 /**
@@ -1130,16 +1260,16 @@ const followStep = (paths, settings, dryRun, project) => {
     // An upkeep due goes first (startDueUpkeep), as in a real step.
     const impact = nextUpkeep(tasks, tips, merged) === undefined && nextImpact(tasks, { order: followOrder(tasks, merged), merged, ready: impactReady(checkout, tasks, tips, merged) });
     if (impact) console.log(`(dry run) ${impact.id}: would start an impact session for ${impactFiles(impact)}`);
-    const records = new Map(plan.map(({ task }) => [task.branch, readChecksRecord(paths, task.branch)]));
-    const full = settings.fullCheckCommand === null ? undefined : nextFullCheck({ order: plan.map(({ task }) => task.id), tasks, records, tips });
-    if (full !== undefined) console.log(`(dry run) ${full}: would run the full check of ${tasks[full].branch}`);
     return false;
   }
   // FLW-R15: before the refreshes, which put the checkout back on the branch it had.
   retireMergedTasks(paths, toRetire);
   refreshDoneBranches(paths, settings, plan, tips);
-  // CHK-R6: one branch's full check, when none has a full pass for its tip, before any task starts.
-  fullCheckOne(paths, settings, tips, merged);
+  // CHK-D8: what the records already say of each stack, before an item is chosen (its base must be checked).
+  const refreshed = readStacks(paths, tips, merged);
+  const covered = recordCovered(paths, settings, refreshed);
+  recordFullChecks(paths, covered ? readStacks(paths, tips, merged) : refreshed);
+  if (covered) commitFolder(paths.folder, "director: full checks said on the stacks they cover");
   // FLW-R5, FLW-D18: after the other refreshes, one upkeep session, the gate's go first; FLW-R11, FLW-D21: else one
   // impact session.
   if (!existsSync(join(paths.folder, ".nbs-stop-requested"))) {
@@ -1491,10 +1621,7 @@ const deliverUpkeep = (paths, task, settings, changed) => {
  * FLW-R5 (review): whether the task's branch was merged while its session ran (FLW-D12: main has its work tip or its
  * tip), the mailbox fetched first: then nothing is pushed, and the next step retires it (FLW-R15).
  */
-const mergedMeanwhile = (checkout, task) => {
-  git(checkout, "fetch", "-q", "origin");
-  return [workTipOf(task), task.tip].some((tip) => tip !== undefined && contains(checkout, tip, "origin/main"));
-};
+const mergedMeanwhile = (checkout, task) => mergedNow(checkout, tipsOf(task));
 
 /**
  * FLW-R5, R6: the running upkeep session settled, at each step while one runs (the step holds after it): still
@@ -1664,6 +1791,11 @@ const refreshDoneBranches = (paths, settings, plan, tips) => {
         console.log(`done branches not refreshed: uncommitted changes in ${checkout}`);
         break;
       }
+      // CHK-D8: the walk's checks take minutes: a branch merged since it began is left to the next step, which retires it.
+      if (mergedMeanwhile(checkout, task)) {
+        console.log(`${task.id}: ${task.branch} was merged meanwhile: not refreshed`);
+        continue;
+      }
       const result = refreshBranch(paths, task, settings, base, baseTip);
       if (result.upkeep !== undefined || result.reason !== undefined) {
         if (mergeInProgress(checkout)) git(checkout, "merge", "--abort");
@@ -1680,7 +1812,7 @@ const refreshDoneBranches = (paths, settings, plan, tips) => {
         tips.set(task.branch, result.tip);
         // REV-R2, R3: the records of the new tip, the base main once the stack base is merged; written before
         // anything else can fail (review).
-        const pushed = recordPush(paths, { ...task, base }, settings, checkout, result.tip, "light");
+        const pushed = recordPush(paths, { ...task, base }, settings, checkout, result.tip, "light", { note: UNCHECKED_NOTE });
         writeTask(paths.tasks, followed({ ...task, ...pushed, workTip: workTipOf(task) }, { tip: result.tip, now: new Date() }));
         console.log(`${task.id}: ${base} merged into ${task.branch}, checked and pushed`);
         moveLocalBranch(checkout, task.branch, result.tip);
@@ -1937,7 +2069,11 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   const fetched = settings && running.length === 0 ? followStep(paths, settings, dryRun, project) : false;
   // FLW-R5, R11: an upkeep or impact session started here holds the rest of the step.
   if (Object.values(readTasks(paths.tasks)).some((task) => task.upkeep?.state === "running" || task.impact?.state === "running")) return { state: "running", settings };
-  if (!parsedSettings.ok || !roadmap.ok) return { state: running.length ? "running" : "idle", settings };
+  if (!parsedSettings.ok || !roadmap.ok) {
+    // CHK-D8: no item can start: the stacks' checks go on.
+    if (settings && running.length === 0) checkNextStack(paths, settings, { dryRun });
+    return { state: running.length ? "running" : "idle", settings };
+  }
   // DIR-R6: one more task while fewer than the maximum run.
   if (running.length >= settings.maxConcurrentTasks) return { state: "running", settings };
   const started = nextStep(paths, project, dryRun, roadmap, tasks, settings, running, fetched);
@@ -1955,12 +2091,20 @@ const nextStep = (paths, project, dryRun, roadmap, tasks, settings, running = []
   const merged = mergedTasks(paths.checkout, tasks, { fetch: !dryRun && !fetched });
   const { waiting: specWaiting, older } = specsWaiting(paths.checkout, taskStates, merged, readApprovals(paths));
   if (!dryRun) recordOlderSpecs(paths, older);
-  const next = nextTurn(roadmap.items, taskStates, merged, { slicesPerTurn: settings.slicesPerTurn, busy, specWaiting });
+  const { unchecked, failing } = fullChecksMissing(paths, settings, merged);
+  const next = nextTurn(roadmap.items, taskStates, merged, { slicesPerTurn: settings.slicesPerTurn, busy, specWaiting, unchecked, failing });
+  // CHK-D8: the stacks' full checks, one judged run a step, never beside a session: of the chain left before another one's item
+  // starts, of every stack when no item can start.
+  // Filled by checkNextStack: no branch runs twice in a step.
+  const unjudged = new Set();
+  const checksStack = (ids) => running.length === 0 && checkNextStack(paths, settings, { dryRun, ids, unjudged });
   if (next.kind === "stop") {
     console.log(`stop item next${next.reason ? `: ${next.reason}` : ""}: nothing starts until it is removed from the roadmap`);
+    checksStack();
     return "idle";
   }
   if (next.kind === "none") {
+    if (checksStack()) return "idle";
     // A fill only with nothing running (S6: a running task whose item left the roadmap isn't in roadmapDone's view).
     if (running.length > 0 || !roadmapDone(roadmap.items, readTasks(paths.tasks))) {
       console.log(next.why);
@@ -1969,9 +2113,12 @@ const nextStep = (paths, project, dryRun, roadmap, tasks, settings, running = []
     return fillStep(paths, project, dryRun, settings);
   }
   if (fullCheckHeld(paths, settings, dryRun)) return "idle";
+  if (next.checkFirst && checksStack(next.checkFirst)) return "idle";
   const gate = askGate(project, dryRun);
   if (!gate.go) {
     console.log(`${next.item.id} waits for the quota gate: ${gate.report}`);
+    // A check costs no quota.
+    checksStack();
     return "idle";
   }
   if (diskHeld(paths, running, dryRun)) return "idle";

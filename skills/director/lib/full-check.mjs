@@ -44,13 +44,22 @@ const whyFailed = (result, command) => {
 export const runsAgain = (result) => result.status !== 0 && result.status !== ENVIRONMENT_EXIT && result.error?.code !== "ETIMEDOUT";
 
 // Also how a record already written is known as flaky (flakyLine): reworded, its line leaves the review copy.
-const FLAKY = "full check: passed at its second run: flaky";
+const FLAKY_RUN = "at its second run: flaky";
+const FLAKY = `full check: passed ${FLAKY_RUN}`;
 /** CHK-D7: what the log, the checks record and the review copy say of a check that passed at its second run. */
 export const flakyNote = (firstLog) => `${FLAKY} (the first run's log: ${firstLog})`;
 /** CHK-D7: what the checks record says of a check that failed at both runs. */
 export const failedTwiceNote = (firstLog, log) => `full check: failed at both its runs (logs: ${firstLog}, then ${log})`;
 /** CHK-D7: the review copy's line from a checks record's note: a flaky pass's, else undefined (a reused pass's isn't said there). */
-export const flakyLine = (note) => (note?.startsWith(FLAKY) ? note : undefined);
+export const flakyLine = (note) => (note?.includes(FLAKY_RUN) ? note : undefined);
+/** CHK-D8: what the status file says of a refreshed branch until its stack's full check has run. */
+export const UNCHECKED = "not run since the refresh";
+/** CHK-D8: what its checks record says until then. */
+export const UNCHECKED_NOTE = `full check: ${UNCHECKED}`;
+/** CHK-D8: what the checks record says of a branch covered by the pass of `branch`, above it; `note`: that pass's own, whose flakiness it keeps. */
+export const throughNote = (branch, note) => `full check: passed through ${branch}${flakyLine(note) === undefined ? "" : ` ${note.slice(note.indexOf(FLAKY_RUN))}`}`;
+/** CHK-D8: what the checks record says of a branch not run itself, above the lowest one that fails. */
+export const belowFailsNote = (branch) => `full check: not run: ${branch}, below it, fails`;
 
 /**
  * CHK-R1, R5: the verdict on a finished full check: null when it passed, else the attempt's end: failed (retried, its
