@@ -127,6 +127,13 @@ test("CHK-D6: a second run in the same checkout is refused while one goes on, wh
   assert.deepEqual(readdirSync(join(home, "tmp")), []);
 });
 
+test("CHK-D6: a run that fails leaves no pass of its commit, one recorded meanwhile from another checkout included", () => {
+  const command = 'mkdir -p "$HOME/director/shop/check-passes"; echo "{}" > "$HOME/director/shop/check-passes/$(git rev-parse HEAD).json"; exit 1';
+  const { home, shop, passes } = makeHome("meanwhile", { fullCheckCommand: command });
+  assert.equal(run(home, shop).status, 1);
+  assert.deepEqual(readdirSync(passes), []);
+});
+
 test("CHK-D6: a check cut off by its time limit is no pass, even when the command then exits 0", () => {
   const { home, shop, passes } = makeHome("cut-off", { taskHours: 0.0003, fullCheckCommand: "trap 'exit 0' TERM; while :; do sleep 0.1; done" });
   const result = run(home, shop);
