@@ -2,21 +2,22 @@
 // its own: the project's fullCheckCommand, in a clean copy of HEAD, from the checkout or a worktree of it. A pass is
 // recorded for that commit in the director's folder, where the loop reuses it at the delivery.
 // Exit: the command's own status (0 passed, 75 its environment failed); 1 when it was cut off, could not run, or left the
-// copy at another commit; 2 when nothing ran (usage, settings, no project).
+// copy at another commit; 2 when nothing ran (usage, settings, no project, another run in this checkout).
 import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { CHECK_PASSES, checkPassPath, checkPassText } from "./lib/check-passes.mjs";
-import { cleanCopy, dropCleanCopy } from "./lib/clean-copy.mjs";
+import { cleanCopy, cleanCopyFolder, dropCleanCopy } from "./lib/clean-copy.mjs";
 import { writeWhole } from "./lib/files.mjs";
 import { checksHold } from "./lib/full-check.mjs";
 import { git } from "./lib/git.mjs";
+import { takeLock } from "./lib/lock.mjs";
 import { parseSettings } from "./lib/settings.mjs";
 
 const USAGE = "usage: nbs-director full-check (no argument, in the project's checkout or a worktree of it)";
 const HOUR_MS = 3_600_000;
-// The copy's folder is the session's own, never the loop's for a task: no task id holds a dot.
+// cleanCopy names its folder after this. The loop gives it a task id, which never holds a dot: the two never share one.
 const COPY_NAME = "session.copy";
 
 /** Nothing was checked: the reason is said, exit 2. */
@@ -48,6 +49,12 @@ const readSettings = (folder) => {
 /** The loop's own check has none of the session's DIRECTOR_* variables: neither has this one. */
 const checkEnvironment = () => Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("DIRECTOR_")));
 
+/** One run at a time in a checkout, until this process exits: a second one would replace the copy the first is checking. */
+const lockCheckout = (checkout) => {
+  const holder = takeLock(`${cleanCopyFolder(checkout, COPY_NAME)}.lock`);
+  if (holder !== null) throw new NothingRan(`a full check already runs here${holder.pid === undefined ? "" : ` (pid ${holder.pid})`}: wait for its end`);
+};
+
 /** The command run in a clean copy of the commit: { status, durationMs, moved }; `moved`: the copy left the commit meanwhile. */
 const runInCopy = (checkout, commit, { fullCheckCommand, taskHours }) => {
   const copy = cleanCopy(checkout, commit, COPY_NAME);
@@ -57,8 +64,8 @@ const runInCopy = (checkout, commit, { fullCheckCommand, taskHours }) => {
     const result = spawnSync("sh", ["-c", fullCheckCommand], { cwd: copy.path, stdio: ["ignore", "inherit", "inherit"], env: checkEnvironment(), timeout: taskHours * HOUR_MS });
     const cutOff = result.error?.message ?? result.signal;
     if (cutOff) console.error(`the full check was cut off: ${cutOff}`);
-    // Another run in this checkout takes the copy's folder over: its files are then no proof for this commit.
-    return { status: result.status ?? 1, durationMs: Date.now() - startedAt, moved: git(copy.path, "rev-parse", "HEAD").out !== commit };
+    // A command that ignores the time limit's signal may still exit 0; one that commits in its copy checked another commit.
+    return { status: cutOff ? 1 : result.status, durationMs: Date.now() - startedAt, moved: git(copy.path, "rev-parse", "HEAD").out !== commit };
   } finally {
     dropCleanCopy(checkout, copy.path);
   }
@@ -71,6 +78,7 @@ const main = (args) => {
   const settings = readSettings(folder);
   const commit = gitOrStop("rev-parse", "--verify", "HEAD");
   if (git(checkout, "status", "--porcelain").out) console.error("uncommitted changes here are not in what is checked: the last commit only");
+  lockCheckout(checkout);
   const pass = join(folder, checkPassPath(commit));
   // An earlier pass of this commit ends here: the last run is the one that counts.
   rmSync(pass, { force: true });

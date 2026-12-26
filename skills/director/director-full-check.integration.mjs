@@ -3,7 +3,8 @@
 // Prerequisite: node, git, bash and sh. Run: node --test skills/director/director-full-check.integration.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -36,13 +37,15 @@ const makeHome = (name, settings) => {
   writeFileSync(join(home, "director", "shop", "settings.json"), JSON.stringify(settings));
   return { home, shop, passes: join(home, "director", "shop", "check-passes") };
 };
-const run = (home, cwd, args = []) =>
-  spawnSync("bash", [launcher, "full-check", ...args], {
-    cwd,
-    encoding: "utf8",
-    env: { ...gitEnv, HOME: home, TMPDIR: join(home, "tmp"), NBS_NODE: process.execPath, NBS_DIRECTOR_FULL_CHECK: helper, DIRECTOR_TASK: "a" },
-    timeout: 60_000,
-  });
+const envOf = (home) => ({ ...gitEnv, HOME: home, TMPDIR: join(home, "tmp"), NBS_NODE: process.execPath, NBS_DIRECTOR_FULL_CHECK: helper, DIRECTOR_TASK: "a" });
+const run = (home, cwd, args = []) => spawnSync("bash", [launcher, "full-check", ...args], { cwd, encoding: "utf8", env: envOf(home), timeout: 60_000 });
+const waitFor = (condition, what) => {
+  for (let index = 0; index < 100; index += 1) {
+    if (condition()) return;
+    spawnSync("sleep", ["0.1"]);
+  }
+  assert.fail(`timed out waiting for ${what}`);
+};
 
 test("CHK-R4, CHK-D6: run in a worktree, the project's command runs in a clean copy of HEAD, and its pass is recorded for that commit", () => {
   const command = 'test ! -e leftover.txt && test -f work.txt && test -z "$DIRECTOR_TASK" && pwd > "$HOME/copy-path" && echo suite: 3 passing';
@@ -89,8 +92,47 @@ test("CHK-D6: a commit that passed, then fails, has no pass left", () => {
 });
 
 test("CHK-D6: without the test overrides, the launcher runs the image's Node and the installed helper", () => {
-  const text = readFileSync(launcher, "utf8");
-  assert.ok(text.includes("${NBS_DIRECTOR_FULL_CHECK:-$HOME/.claude/skills/director/director-full-check.mjs}"));
+  const line = readFileSync(launcher, "utf8").split("\n").find((each) => each.includes("NBS_DIRECTOR_FULL_CHECK")) ?? "";
+  for (const path of ["${NBS_NODE:-/opt/nbs/node/bin/node}", "${NBS_DIRECTOR_FULL_CHECK:-$HOME/.claude/skills/director/director-full-check.mjs}"]) assert.ok(line.includes(path), path);
+});
+
+test("CHK-D6: a second run in the same checkout is refused while one goes on, which keeps its copy and its pass; a dead run's lock is taken over", async () => {
+  const { home, shop, passes } = makeHome("overlap", { fullCheckCommand: 'touch "$HOME/started"; while [ ! -f "$HOME/go" ]; do sleep 0.1; done; test -f README.md' });
+  const first = spawn("bash", [launcher, "full-check"], { cwd: shop, env: envOf(home), stdio: "ignore" });
+  const ended = once(first, "exit");
+  try {
+    waitFor(() => existsSync(join(home, "started")), "the first run");
+    // Were it not refused, the second run would end at once too, once told to go: it gets a time limit instead.
+    const second = spawnSync("bash", [launcher, "full-check"], { cwd: shop, encoding: "utf8", env: envOf(home), timeout: 5_000 });
+    assert.equal(second.status, 2, second.stderr);
+    assert.match(second.stderr, /already runs here \(pid \d+\)/);
+    assert.equal(existsSync(passes), false);
+  } finally {
+    writeFileSync(join(home, "go"), "");
+  }
+  assert.deepEqual(await ended, [0, null]);
+  assert.equal(readdirSync(passes).length, 1);
+  assert.deepEqual(readdirSync(join(home, "tmp")), [], "neither the copy nor the lock is left");
+  // The lock of a run killed: its process is gone, or its pid is another's now.
+  rmSync(join(home, "go"));
+  rmSync(join(home, "started"));
+  const killed = spawn("bash", [launcher, "full-check"], { cwd: shop, env: envOf(home), stdio: "ignore", detached: true });
+  const gone = once(killed, "exit");
+  waitFor(() => existsSync(join(home, "started")), "the run to kill");
+  process.kill(-killed.pid, "SIGKILL");
+  await gone;
+  assert.notDeepEqual(readdirSync(join(home, "tmp")), [], "it left its lock and copy");
+  writeFileSync(join(home, "go"), "");
+  assert.equal(run(home, shop).status, 0);
+  assert.deepEqual(readdirSync(join(home, "tmp")), []);
+});
+
+test("CHK-D6: a check cut off by its time limit is no pass, even when the command then exits 0", () => {
+  const { home, shop, passes } = makeHome("cut-off", { taskHours: 0.0003, fullCheckCommand: "trap 'exit 0' TERM; while :; do sleep 0.1; done" });
+  const result = run(home, shop);
+  assert.equal(result.status, 1, result.stderr);
+  assert.match(result.stderr, /cut off/);
+  assert.equal(existsSync(passes), false);
 });
 
 test("CHK-D6: a copy no longer at the commit when the command ends records nothing", () => {

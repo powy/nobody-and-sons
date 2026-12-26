@@ -5,12 +5,15 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { git } from "./git.mjs";
 
+/** The folder of a clean copy, one per checkout and name. */
+export const cleanCopyFolder = (checkout, name) => join(tmpdir(), `nbs-full-check-${createHash("sha256").update(checkout).digest("hex").slice(0, 8)}-${name}`);
+
 /**
  * CHK-R4: a detached worktree of `tip`, in a folder named from the checkout and `name` (the task, or the session's own), so
  * that one a killed run left is found and removed by the next check of that name: { path } or { problem }. Never throws.
  */
 export const cleanCopy = (checkout, tip, name) => {
-  const folder = join(tmpdir(), `nbs-full-check-${createHash("sha256").update(checkout).digest("hex").slice(0, 8)}-${name}`);
+  const folder = cleanCopyFolder(checkout, name);
   try {
     dropCleanCopy(checkout, join(folder, "tip"));
     mkdirSync(folder, { recursive: true });
