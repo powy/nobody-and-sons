@@ -17,7 +17,8 @@ export const STATUS_DISK_SERIAL = "nbs-status";
  */
 export const AGENT_APT_TOOLS = ["git", "tmux", "ripgrep", "fd-find", "jq", "curl", "wget", "rsync", "zip", "unzip", "7zip", "tree", "shellcheck", "shfmt", "entr", "lsof", "dnsutils", "openssh-client"];
 
-const BASE_PACKAGES = ["git", "rsync", "curl", "ca-certificates", "jq", "zstd", "python3-venv", "docker.io", "docker-compose-v2", "unattended-upgrades"];
+// docker-buildx: without it `docker build` uses Docker's deprecated legacy builder, not BuildKit; docker.io doesn't pull it in.
+const BASE_PACKAGES = ["git", "rsync", "curl", "ca-certificates", "jq", "zstd", "python3-venv", "docker.io", "docker-buildx", "docker-compose-v2", "unattended-upgrades"];
 export const PACKAGES = [...BASE_PACKAGES, ...AGENT_APT_TOOLS.filter((name) => !BASE_PACKAGES.includes(name))];
 
 /** The kit tree's archive (git archive of kit/agent-setup at the manifest's commit), written by cloud-init (AGC-R7). */
@@ -281,6 +282,9 @@ ${asAgent("python3 -m venv ~/.agent-workflow/venv")}
 # Proof the tools work, not just exist (IMG-R13): versions, no missing mise tool, no ask list.
 ${asAgent(`claude --version | grep -F ${claudeCode.version}; codex --version; mise --version; mise ls --missing >/dev/null; test -z "$(mise ls --missing)"; node -e "process.exit(require(process.argv[1]).permissions?.ask?.length ? 1 : 0)" ~/.claude/settings.json; mise ls > ~/.local/share/nbs/mise-tools.txt; sha256sum "$(mise which uv)" >> ~/.local/share/nbs/mise-tools.txt`)}
 
+# The agent's docker finds buildx, so its builds use BuildKit (IMG-R13); its version goes in the proof line.
+buildx=$(${asAgent("docker buildx version")} | cut -d' ' -f2) && [ -n "$buildx" ] || ${fail("the agent's docker has no buildx (package docker-buildx)")}
+
 # The factory's Claude settings (IMG-R15): the managed file as written, no read restriction; env-guard's answer,
 # unattended, reported (IMG-D5: not a failure).
 cmp -s /etc/claude-code/managed-settings.json <(printf '%s' '${MANAGED_SETTINGS.trim()}')
@@ -311,7 +315,7 @@ rm -f /etc/ssh/ssh_host_*
 rm -rf /var/log/journal/*
 cloud-init clean --logs --machine-id
 
-report "${SUCCESS_MARKER} node=${node.version} claude-code=${claudeCode.version} ccusage=${ccusage.version} mise=${mise.version} codex=${codex.version} uv=${uv.version} kit=${kitTree} env-guard-unattended=$(cat ${agentHome}/.local/share/nbs/env-guard-unattended.txt)
+report "${SUCCESS_MARKER} node=${node.version} claude-code=${claudeCode.version} ccusage=${ccusage.version} mise=${mise.version} codex=${codex.version} uv=${uv.version} kit=${kitTree} docker-buildx=$buildx env-guard-unattended=$(cat ${agentHome}/.local/share/nbs/env-guard-unattended.txt)
 $(cat ${agentHome}/.local/share/nbs/mise-tools.txt)"
 `;
 };
