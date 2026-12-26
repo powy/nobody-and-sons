@@ -1,7 +1,7 @@
 # NTF: Notifications
 
 Scope: notify
-Status: draft
+Status: spec approved
 
 ## Goal
 
@@ -25,13 +25,13 @@ A second channel, an ntfy topic, is built switched off: its text passes in the c
 
 ## Requirements
 
-A "Correction" is where the code at `main` 611ded8, the BRD or RMT spec (both drafts), a standard, or another part of the first draft says otherwise than the requirement above it. The correction is what gets built.
+A "Correction" is where the code at `main` 611ded8, the BRD or RMT spec, a standard, or another part of the first draft says otherwise than the requirement above it. The correction is what gets built.
 
 - NTF-R1: Events are computed by a pure function from two successive snapshots of one project (BRD-R2 to BRD-R4). Each event has a kind, a key and one line of text. The kinds: `blocked` (a task blocked on a question), `ready` (a branch ready to send), `check-failed` (a check failed on a sent branch), `mergeable` (a pull request ready to merge), `merged` (a pull request merged), `train-stopped`, `not-following` (a branch no longer follows its base), `role-stopped` (a role of the director stopped or failed), `disk` (a disk warning), `silent` (a session that has written nothing for longer than the loop's limit, as the role's status says) and `nothing-left` (a builder with nothing to start: its roadmap done, or held by a stop line). The key names the project, the kind and what makes the occurrence unique (the branch with its tip, the question's time, the train, the role with the time it stopped); an event whose key is already in the log is not produced again, so each is sent once. The first snapshot after the service starts gives no event. A difference that comes from a source missing or stale in either snapshot gives no event: a branch absent because GitHub could not be read is not `merged`.
   - Correction, "stale in either snapshot": what happens during an outage would be lost for good, since the snapshot before the recovery is stale. So the comparison is made kind by kind. Each kind has its sources (the table "Kinds" under Contracts). While one of them is missing or stale, the kind gives nothing; once all are fresh again, the snapshot is compared with the last one in which they all were, which the refresher keeps in memory for each kind. A kind with no such snapshot since the service started is at its first one.
   - Correction, one rule with the board: the events follow the fields the page shows. The table "Kinds" says which. A hidden branch (BRD-R16) gives none, or it would ring for what the user put away. A branch the user holds has the next action `none` (BRD), so it gives neither `ready` nor `mergeable`, nor `check-failed` or `not-following`; its question still rings, read from the snapshot's `question`.
   - Correction, `disk`: a project's snapshot holds no disk of the host. Its disks are in the host's facts, `<state>/board/host.json` (`readFacts`, `ops/lib/ui-server.mjs`; `diskWarnings`, `ops/lib/disk-warning.mjs`), so two of these files are compared too. `diskWarnings` returns sentences whose figures change each hour: the comparison is on the entry, not on its text. For this kind, a record too old or unreadable is itself the warning, not a stale source. A VM's own full disk is in its director's status, as a hold (DSK-R2).
-  - Correction, the roles: today `status.json` says neither what runs nor why nothing does. The spec of the director's two roles (ROL, a draft on its own branch) adds that: ROL-R21, a status written at every step. `role-stopped` and `nothing-left` need it, and give nothing without it. A loop that stopped writes nothing more, so even ROL's status never says "stopped": "How a stopped role is told", under Contracts, says how the host knows.
+  - Correction, the roles: today `status.json` says neither what runs nor why nothing does. The spec of the director's two roles ([ROL](ROL-builder-and-corrector.md)) adds that: ROL-R21, a status written at every step. `role-stopped` and `nothing-left` need it, and give nothing without it. A loop that stopped writes nothing more, so even ROL's status never says "stopped": "How a stopped role is told", under Contracts, says how the host knows.
   - Correction, `silent`: no status says it, today or in ROL's text. It is a change of the loop, outside this spec; until it is made, this kind gives nothing.
   - Correction, `merged`: GitHub's thirty last merged come in the order of their last update (BRD's query), so a comment on an old pull request brings it back. Only one merged after the start of the last good read of GitHub, less ten minutes since two clocks are compared, is new; its key stops a second message.
   - Correction, the question's time: a task's file holds the question's text and no time of its own. The time is the end of the attempt that asked it (`endAttempt`, `skills/director/lib/tasks.mjs`).

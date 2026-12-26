@@ -1,7 +1,7 @@
 # SND: Sending without typing
 
 Scope: send
-Status: draft
+Status: spec approved
 
 ## Goal
 

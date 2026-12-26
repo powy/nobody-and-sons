@@ -1,7 +1,7 @@
 # BRD: The board, every branch's stage and the acts on it
 
 Scope: board
-Status: draft
+Status: spec approved
 
 ## Goal
 

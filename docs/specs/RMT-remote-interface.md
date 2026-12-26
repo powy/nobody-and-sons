@@ -1,7 +1,7 @@
 # RMT: The interface from the phone
 
 Scope: remote
-Status: draft
+Status: spec approved
 
 ## Goal
 The user reaches the interface (`nbs ui`, spec [UI](UI-review-interface.md)) from their own phone, anywhere, through their tailnet: the same pages as on the host, readable on a small screen, and the same actions for the devices allowed to act. The interface becomes a service that is always there instead of a command left running in a terminal.
