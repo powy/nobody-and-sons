@@ -1,0 +1,109 @@
+// Pins what the user reads from nbs: the usage text, byte for byte, and the words of each refusal of a command line.
+// A move of the commands' declarations (usage, options, checks) must leave all of it as it is.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { USAGE, parseCommandLine } from "./nbs-plan.mjs";
+
+const EXPECTED_USAGE = [
+  "Usage: node ops/nbs.mjs <command> [--host <name>] [--dry-run]",
+  "  factory init|update                      set up or update the factory on this machine (install-host, vm-firewall, base image)",
+  "  project init|update <owner/repo|name>    set up or update a project (add-project, create-vm, authorize-vm, vm-log-key, provision-vm)",
+  "  project remove <project>                 delete the VM and its disk files, only once the mailbox holds every branch of it (needs the split layout)",
+  "  start <project>                          start the work: the VM (if memory allows), main updated, the director",
+  "  stop <project>                           stop the work: the director (asked to wrap up first), its branches pushed to the host, logs pulled, VM shut down",
+  "  director start|stop <project>            start the director in the running VM, or stop it cleanly (asked to wrap up first)",
+  "  director stop <project> --at <time>      schedule that clean stop in the VM (a systemd calendar time); --cancel removes it",
+  "  ui [--port <n>]                          the interface on http://127.8.7.38:<n> (default 8738): every project's state",
+  "  pr <project> <branch>...                 branches of the mailbox to GitHub, then their PRs, after one approval; main synced first (needs the split layout)",
+  "  pr <project> --sync                      GitHub's main into the checkout, then into the mailbox, and the merged branches listed",
+  "  correct <project> <task id> [--file <path>]  a review remark, or a blocked task's answer, for the director (the text from --file, standard input, or $VISUAL/$EDITOR)",
+  "  review prepare [<project>] [--no-copy]   the review report of every project (or one): the work brought back first (the hourly pass), then the report (pushes nothing)",
+  "  review prepare [<project>] --new         the same, for every project (or one), only when a checks record arrived (the hourly timer's run)",
+  "  review push <project>                    the backup push and draft PRs on the backup repo for ready branches",
+  "  meeting ...                              the old name of review: still works, says so",
+  "  report times <project> [--since <date>] [--json]  the time each item took, its attempts summed, from the last hourly copy (reads only; --since: a day, YYYY-MM-DD, UTC)",
+  "",
+  "Each command runs the scripts in ops/ in order, printing each one; run it again after fixing a stop.",
+  "Steps that need root run through sudo. --dry-run runs every step's own --dry-run, as you, and changes nothing.",
+  'To type nbs: alias nbs="node <this checkout>/ops/nbs.mjs" in your shell\'s rc file.',
+].join("\n");
+
+const GETOPT = (name) => `Unknown option '${name}'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "${name}"`;
+const AT_ONLY = "--at and --cancel are only for nbs director stop";
+const PORT_RULE = "--port expects a number from 1 to 65535";
+
+const REFUSALS = [
+  [["bogus"], "unknown command: bogus"],
+  [[], "a command is expected"],
+  [["factory"], "nbs factory expects init or update"],
+  [["factory", "build"], "nbs factory expects init or update"],
+  [["factory", "init", "extra"], "unexpected argument: extra"],
+  [["factory", "init", "--force"], GETOPT("--force")],
+  [["project", "init"], "nbs project init expects a GitHub address (owner/repo) or a project name"],
+  [["project", "remove"], "nbs project remove expects a GitHub address (owner/repo) or a project name"],
+  [["start"], "nbs start expects a project name"],
+  [["stop", "a", "b"], "unexpected argument: b"],
+  [["director", "stop"], "nbs director stop expects a project name"],
+  [["director", "stop", "shop", "--at", "bad;rm"], '--at expects a systemd calendar time (starting with a letter, a digit or *, then letters, digits, spaces and : - * , . / ~ + only, at most 64): "bad;rm"'],
+  [["director", "stop", "shop", "--at", "Mon 10:00", "--cancel"], "--at and --cancel can't go together"],
+  [["director", "start", "shop", "--at", "10:00"], AT_ONLY],
+  [["director", "start", "shop", "--cancel"], AT_ONLY],
+  [["factory", "init", "--at", "x"], AT_ONLY],
+  [["ui", "--port", "0"], PORT_RULE],
+  [["ui", "--port", "x"], PORT_RULE],
+  [["ui", "extra"], "unexpected argument: extra"],
+  [["ui", "--dry-run"], "nbs ui has no --dry-run: it changes nothing by itself"],
+  [["ui", "--port", "99999", "--dry-run"], "nbs ui has no --dry-run: it changes nothing by itself"],
+  [["start", "shop", "--port", "80"], "nbs start has no --port"],
+  [["start", "shop", "--port", "1", "--at", "x"], "nbs start has no --port"],
+  [["pr", "shop"], "nbs pr expects a branch (<type>/<slug>) after the project"],
+  [["pr", "shop", "--port", "1"], "nbs pr expects a branch (<type>/<slug>) after the project"],
+  [["pr", "shop", "--sync", "feat/x"], "nbs pr <project> --sync takes no branch (--sync brings main in)"],
+  [["start", "shop", "--sync"], "--sync is only for nbs pr"],
+  [["correct", "shop"], "nbs correct expects a task id after the project"],
+  [["correct", "shop", "Bad_Id"], 'not a task id (lowercase letters and digits, single dashes, at most 63): "Bad_Id"'],
+  [["correct", "shop", "t1", "--file", "f", "extra"], "unexpected argument: extra"],
+  [["correct", "shop", "-a"], `${GETOPT("-a")} (a task id never starts with a dash)`],
+  [["start", "shop", "--file", "f"], "--file is only for nbs correct"],
+  [["review", "prepare", "--new", "--no-copy"], "--no-copy goes without --new: the --new run never refreshes the copy"],
+  [["review", "push", "--new"], "--new is only for nbs review prepare"],
+  [["review", "push"], "nbs review push expects a project name"],
+  [["review", "push", "shop", "--no-copy"], "--no-copy is only for nbs review prepare"],
+  [["start", "shop", "--new"], "--new is only for nbs review prepare"],
+  [["start", "shop", "--no-copy"], "--no-copy is only for nbs review prepare"],
+  [["review", "bogus"], "nbs review expects prepare or push"],
+  [["project"], "nbs project expects init or update or remove"],
+  [["director"], "nbs director expects start or stop"],
+  [["stop"], "nbs stop expects a project name"],
+  [["pr"], "nbs pr expects a project name"],
+  [["correct"], "nbs correct expects a project name"],
+  // A command line with two faults: the refusal that comes first.
+  [["start", "--sync"], "--sync is only for nbs pr"],
+  [["start", "shop", "--sync", "--file", "f"], "--sync is only for nbs pr"],
+  [["start", "shop", "--file", "f", "--new"], "--file is only for nbs correct"],
+  [["start", "shop", "--new", "--no-copy"], "--new is only for nbs review prepare"],
+  [["correct", "shop", "Bad_Id", "extra"], 'not a task id (lowercase letters and digits, single dashes, at most 63): "Bad_Id"'],
+  [["start", "a", "b", "--port", "1"], "unexpected argument: b"],
+  [["start", "a", "b", "--at", "x"], "unexpected argument: b"],
+  [["ui", "--dry-run", "--at", "x"], "nbs ui has no --dry-run: it changes nothing by itself"],
+  [["ui", "--port", "0", "--at", "x"], AT_ONLY],
+  [["director", "start", "shop", "--at", "bad;rm"], AT_ONLY],
+  [["director", "stop", "shop", "--at", "bad;rm", "--cancel"], "--at and --cancel can't go together"],
+];
+
+test("CMD-R1: the usage text is the same, byte for byte", () => {
+  assert.equal(USAGE, EXPECTED_USAGE);
+});
+
+test("CMD-R1: every refusal of a command line says the same words", () => {
+  for (const [args, error] of REFUSALS) assert.deepEqual(parseCommandLine(args), { ok: false, error }, JSON.stringify(args));
+});
+
+test("REV-S5: a refusal under the old name keeps it", () => {
+  for (const [args, error] of [
+    [["meeting", "push"], "nbs review push expects a project name"],
+    [["meeting", "bogus"], "nbs review expects prepare or push"],
+    [["meeting", "prepare", "--sync"], "--sync is only for nbs pr"],
+  ])
+    assert.deepEqual(parseCommandLine(args), { ok: false, error, oldName: "meeting" }, JSON.stringify(args));
+});

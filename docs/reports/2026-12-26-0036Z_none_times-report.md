@@ -18,7 +18,7 @@ References: CMD-R18, REV-R8, HRLY-D9.
 - To confirm: the checks' time is read from an optional `checkMs` (whole milliseconds) on an attempt. The name is a proposal: nothing writes it, and it is not in the "Task state files" contract of the DIR spec. Whatever comes to record a check's duration should use this name or change it here; otherwise the column keeps saying `not recorded` without any error. Recorded in the agent-log.
 - To confirm: requirement CMD-R18 is added to the commands' spec, because the flags of the `ops/` scripts are a contract.
 - To confirm: the approved free-space test of HRLY-D9 (`ops/lib/hourly-copy.integration.mjs`) is changed here, outside the subject: its `big.bin` becomes `big-again.bin`, with the same size, margin and assertions. It is the same change as commits 279653e of `fix/review-timer-busy-exit` and d50432f of `feat/review-report-stale-copy`. Alternative: wait for either to be merged. Recorded in the agent-log.
-- The command declares its usage, options, checks and run in `ops/lib/commands/report.ts`, in the shape that `refactor/nbs-command-dispatch` gives every command. That branch is not in `main`, so a few lines of `nbs-plan.mjs` and `nbs.mjs` wire the module by hand. For the same reason the module refuses `--dry-run` itself instead of using `noDryRun`, which that branch removes.
+- The command declares its usage, options, checks and run in `ops/lib/commands/report.ts`, in the shape `main` gives every command, and is listed in `ops/lib/commands/index.ts`; `nbs-plan.mjs` only gains the line that returns `since` and `json`. The usage text pinned by `ops/lib/nbs-usage.test.mjs` gains the command's line.
 - `readTasks` of the review report takes the parser as an argument instead of being copied, so both reports share its limits: no link followed, 64 KiB a file, 500 files.
 - A task file with a missing or wrong time is named under "Not in this report", never summed in part.
 
@@ -27,7 +27,6 @@ References: CMD-R18, REV-R8, HRLY-D9.
 - On a copy of this project's own task files, 18 delivered items gave a median of 0 h 28 and a mean of 0 h 30; three of them had needed two attempts.
 
 ## Open points
-- When `refactor/nbs-command-dispatch` and this branch are both in `main`, the module goes in the list of `ops/lib/commands/index.ts`, and the lines that wire it by hand in `nbs-plan.mjs` and `nbs.mjs` go, except the one that returns `since` and `json`.
 - "Delivered" is not in `docs/glossary.md`.
 - Upkeep and impact sessions are not attempts, so their time is not counted.
 - The HRLY-D9 test can still fail for causes seen in earlier reports, such as other files written to the disk during the run.
