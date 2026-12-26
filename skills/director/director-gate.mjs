@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { parseSettings } from "./lib/settings.mjs";
 import { gateDecision, isFresh, lastRateLimitEvent, withWeekFloor } from "./lib/quota.mjs";
-import { gateReport, gateStatus } from "./lib/status.mjs";
+import { gateReport, gateStatus, parseStatus } from "./lib/status.mjs";
 
 // DIR-D10: the smallest model, one turn: the quota is per account, the probe should cost as little as possible.
 const PROBE_ARGS = ["-p", "Reply with: ok", "--model", "haiku", "--max-turns", "1", "--output-format", "stream-json", "--verbose"];
@@ -65,18 +65,9 @@ const recentEvents = (files) => files.slice(0, SESSIONS_READ).map((file) => last
 /** DIR-D10: the quota event of the newest session output that holds one, among the last few; null ends the search. */
 const latestQuota = (events) => events.find((quota) => quota !== undefined) ?? undefined;
 
-/** The last status file's content, or undefined (absent, or not JSON). */
-const parseStatus = (text) => {
-  try {
-    return text === undefined ? undefined : JSON.parse(text);
-  } catch {
-    return undefined;
-  }
-};
-
 /** DIR-D22 (review): the weekly figures seen before: the recent sessions' and the last status file's. */
 const earlierWeeks = (events, previous) => {
-  const fromStatus = [previous?.quota?.week, previous?.weekFloor]
+  const fromStatus = [previous.quota?.week, previous.weekFloor]
     .filter((week) => week && typeof week.resetsAt === "string")
     .map((week) => ({ usedPercent: week.usedPercent, resetsAt: Date.parse(week.resetsAt) / 1000 }));
   return [...events.filter(Boolean).map((quota) => quota.week), ...fromStatus];
@@ -157,7 +148,7 @@ const main = (args) => {
   console.log(gateReport(decision, quota).trimEnd());
   const floor = weekFloor(quota, earlier);
   // REV-R6: `specs` is the loop's, written before it asks the gate: kept.
-  if (!dryRun) writeStatus(statusPath, { ...gateStatus(decision, quota, now), ...(floor ? { weekFloor: floor } : {}), ...(previous?.specs ? { specs: previous.specs } : {}) });
+  if (!dryRun) writeStatus(statusPath, { ...gateStatus(decision, quota, now), ...(floor ? { weekFloor: floor } : {}), ...(previous.specs ? { specs: previous.specs } : {}) });
   return decision.go ? 0 : 1;
 };
 

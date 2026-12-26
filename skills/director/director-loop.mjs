@@ -20,6 +20,7 @@ import { reviewCopyPath, reviewDocumentOf, reviewDocumentProblems, withStackLine
 import { checksRecord, checksRecordPath, checksRecordText, nextFullCheck } from "./lib/checks-record.mjs";
 import { buildCacheFlag, cleanupCommands, cleanupDue, cleanupLine, diskHold, DOCKER_TIMEOUT_MS, freeBytesOf as freeBytesMeasured, freeBytesOverride, plainCount } from "./lib/disk.mjs";
 import { claudeFlags, parseSettings } from "./lib/settings.mjs";
+import { parseStatus } from "./lib/status.mjs";
 import { checksHold, fullCheckAdvice, fullCheckVerdict, lastCheckText, logTail, unsetVerdict } from "./lib/full-check.mjs";
 import { retryReviewText, reviewMissingVerdict } from "./lib/review-ran.mjs";
 import { foldAdvice, wipCommits, wipMessage } from "./lib/work-in-progress.mjs";
@@ -662,10 +663,10 @@ const correctionStep = (paths, project, settings, dryRun, roadmap) => {
   return started ? "started" : "held";
 };
 
-/** DIR-R13: the status file as it is; empty when absent or not JSON. */
+/** DIR-R13: the status file as it is (parseStatus); empty too when it can't be read: the loop goes on. */
 const readStatus = (paths) => {
   try {
-    return JSON.parse(readIfPresent(join(paths.folder, "status.json")) ?? "{}");
+    return parseStatus(readIfPresent(join(paths.folder, "status.json")));
   } catch {
     return {};
   }
@@ -675,7 +676,7 @@ const writeStatus = (paths, status) =>
 
 /** REV-R6: the status file's `specs`, the specs approved at an older version: absent when there is none. */
 const recordOlderSpecs = (paths, older) => {
-  const { specs, ...status } = readStatus(paths) ?? {};
+  const { specs, ...status } = readStatus(paths);
   if (JSON.stringify(specs ?? []) === JSON.stringify(older)) return;
   writeStatus(paths, older.length ? { ...status, specs: older } : status);
 };
