@@ -41,7 +41,7 @@ import { branchFate, isRetired, retired, worktreeFate } from "./lib/retire.mjs";
 import { correctionEnded, correctionMoved, correctionPrompt, nextCorrection, parseCorrectionName } from "./lib/corrections.mjs";
 import { impactAnswerName, impactEnded, impactProblem, impactPrompt, impactStarted, impactsDue, judgeImpact, nextImpact, propagationRecorded } from "./lib/impact.mjs";
 import { branchChanges, branchChangeText, judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted, upkeepStatus, wasShortTried } from "./lib/upkeep.mjs";
-import { isSmallConflict, readConflict, shortUpkeepPrompt, unmergedFiles } from "./lib/small-conflict.mjs";
+import { isSmallConflict, leftMarkers, readConflict, shortUpkeepPrompt, unmergedFiles } from "./lib/small-conflict.mjs";
 
 const USAGE = "usage: director-loop [--dry-run] [--once] [project]";
 const GATE = join(dirname(fileURLToPath(import.meta.url)), "director-gate.mjs");
@@ -107,7 +107,7 @@ const tryWrite = (what, write) => {
  * never undoes it nor fails the task (review: a throw would restart the loop and run the check again, every minute).
  */
 // `level`: the check that passed on the tip (CHK-R6): "full" for a task's, an upkeep's or an impact's push (CHK-R1, R7),
-// "light" for a refresh's. `recordExtras`: what else to record of the check, { note, log } (runFullCheck's, or a reused pass's note).
+// "light" for a refresh's or a short upkeep's (CHK-D9). `recordExtras`: what else to record of the check, { note, log } (runFullCheck's, or a reused pass's note).
 const recordPush = (paths, task, settings, checkout, tip, level, recordExtras) => {
   try {
     writeRecords(paths, task, level === "full" ? settings.fullCheckCommand : settings.checkCommand, level, checkout, tip, recordExtras);
@@ -1639,9 +1639,34 @@ const startDueUpkeep = (paths, project, settings, tips, merged) => {
   );
 };
 
+/** FLW-D25: the files of the conflict in which a short session's commit, checked out and clean, still has markers that neither tip has. */
+const filesWithMarkers = (checkout, { tip, baseTip, failure }) => {
+  const textAt = (commit, file) => {
+    const shown = git(checkout, "show", `${commit}:${file}`);
+    return shown.status === 0 ? shown.out : "";
+  };
+  return failure.files.filter((file) => leftMarkers({ ours: textAt(tip, file), theirs: textAt(baseTip, file), result: readText(join(checkout, file)) ?? "" }).length > 0);
+};
+
+/**
+ * FLW-D25, CHK-D9: a short session's commit, checked as a refresh's: no marker left, then the light check. Its full check
+ * is its stack's (checkNextStack). { problem } (null: fine), the level that passed and what to record.
+ */
+const checkShortResult = (paths, task, settings, checkout) => {
+  const marked = filesWithMarkers(checkout, task.upkeep);
+  const problem = marked.length > 0 ? `the session left conflict markers in ${listed(marked)}` : runCheck(paths, task, settings, checkout);
+  return { problem, level: "light", recordExtras: { note: UNCHECKED_NOTE } };
+};
+
+/** CHK-R7: a long session's commit, checked with the full command, as checkShortResult says it. */
+const checkLongResult = (paths, task, settings, checkout, head) => {
+  const { failure, recordExtras } = runFullCheck(paths, task, settings, checkout, head);
+  return { problem: failure?.reason ?? null, level: "full", recordExtras };
+};
+
 /**
  * FLW-R5: what the session left, pushed: the merge that was asked, finished, checked (FLW-Q3), and no local branch
- * changed (`changed`). { tip } pushed, or { problem } why not.
+ * changed (`changed`). { tip, level, recordExtras } pushed, or { problem } why not.
  */
 const deliverUpkeep = (paths, task, settings, changed) => {
   const checkout = paths.checkout;
@@ -1660,12 +1685,13 @@ const deliverUpkeep = (paths, task, settings, changed) => {
     changed,
   });
   if (problem !== null) return { problem };
-  // REV-R3, CHK-R7: the commit checked, with the full command, is the one pushed.
+  // REV-R3: the commit checked is the one pushed.
   const head = mustGit(checkout, "rev-parse", "HEAD");
-  const { failure, recordExtras } = runFullCheck(paths, task, settings, checkout, head);
-  if (failure !== null) return { problem: `after the session, ${failure.reason}` };
+  const checkResult = task.upkeep.kind === "short" ? checkShortResult : checkLongResult;
+  const { problem: failed, level, recordExtras } = checkResult(paths, task, settings, checkout, head);
+  if (failed !== null) return { problem: `after the session, ${failed}` };
   const refused = pushTip(checkout, head, task.branch);
-  return refused === null ? { tip: head, recordExtras } : { problem: refused };
+  return refused === null ? { tip: head, level, recordExtras } : { problem: refused };
 };
 
 /**
@@ -1701,7 +1727,7 @@ const settleUpkeep = (paths, settings, task, { stopRequested, dryRun }) => {
   const result = merged ? { result: "merged", reason: "its branch was merged meanwhile: nothing pushed" } : delivered.problem ? { result: "failed", reason: delivered.problem } : judged;
   // REV-R2, R3: the records of the new tip, written before anything else can fail; the base main once the stack base
   // was merged.
-  const pushed = delivered.tip ? { ...recordPush(paths, { ...task, base: upkeep.base }, settings, checkout, delivered.tip, "full", delivered.recordExtras), base: upkeep.base } : {};
+  const pushed = delivered.tip ? { ...recordPush(paths, { ...task, base: upkeep.base }, settings, checkout, delivered.tip, delivered.level, delivered.recordExtras), base: upkeep.base } : {};
   // Moved before the checkout goes back, so a checkout that was on the branch goes back to its new tip.
   if (delivered.tip) moveLocalBranch(checkout, task.branch, delivered.tip);
   putBranchesBack(checkout, `${task.id}: its upkeep session`, upkeep, changed);
