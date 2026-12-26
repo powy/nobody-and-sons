@@ -486,6 +486,12 @@ test("CUT-R8: with the key, bubblewrap comes from apt, and its AppArmor profile 
   assert.match(reviewLine("apparmor_parser -r /etc/apparmor.d/bwrap"), FAILS_BUILD);
 });
 
+test("CUT-R8: the runbook's profile, for a VM made before the key, is the image's", async () => {
+  const { BWRAP_PROFILE } = await import("./general-review-image.ts");
+  const rules = BWRAP_PROFILE.split("\n").filter((line) => line && !line.startsWith("#")).join("\n");
+  assert.ok(readFileSync(new URL("../../docs/runbooks/install-factory.md", import.meta.url), "utf8").includes(rules));
+});
+
 test("CUT-R8: the sandbox's proof runs as the agent, once the sandbox is installed and before the cleaning; bubblewrap's version is in the success line", () => {
   const line = reviewLine("proof=$(");
   assert.ok(line.includes("'" + reviewInputs.generalReview.proofBase64 + "' | base64 -d | runuser -u agent -- env HOME=/home/agent "), line);

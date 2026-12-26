@@ -133,7 +133,7 @@ System files, root-owned, mostly from the base image:
 | `~/.claude/skills/director/` (`SKILL.md`, `TASK.md`, `director-loop.mjs`, `director-gate.mjs`, `lib/*.mjs`) | build, **root-owned** files | director | the director skill and loop | lib/base-image-content.mjs:32-54 |
 | `~/.claude/projects/`, `~/.claude/settings.json`, `~/.claude.json` (600) | Claude Code; the kit, `install.mjs --vm` (settings); build and provision-vm adjust keys | hourly copy (`projects/` → `vm-logs/claude/`) | sessions; settings; folder trust | lib/log-serve.mjs:32, lib/provision-vm-plan.mjs:207, 407 |
 | `~/.ssh/` (700): `authorized_keys`, `nbs_push`/`.pub`, `config`, `known_hosts` | first boot; provision-vm (log-key lines, host key) | sshd, ssh | the user's key and `factory`'s log keys (`from=…,restrict,command="log-serve …"`); push key; `Host nbs-host`; the host's key | lib/vm-content.mjs:9, 25-43, lib/log-serve.mjs:67-70, lib/provision-vm-plan.mjs:489, 519-523 |
-| `~/.local/bin/` (`claude`, `ccusage`) | build | agents | tools | lib/base-image-content.mjs:155-175 |
+| `~/.local/bin/` (`claude`, `ccusage`, `codex`; only with `vm.generalReview`: `codex-code-mode-host`) | build | agents | tools | lib/base-image-content.mjs:155-175 |
 | `~/.local/share/nbs/` (`ccusage/`, `project-kit/`, `mise-tools.txt`, `env-guard-unattended.txt`, `director-stop-<project>.sh`) | build, provision-vm, `nbs` | log-serve (`usage`), user | factory files that are `agent`'s | lib/base-image-content.mjs:158-216, lib/provision-vm-plan.mjs:27, lib/nbs-vm-plan.mjs:524-527, lib/log-serve.mjs:20 |
 | `~/.cache/nbs-director/<project>/fill-work/` | director loop | fill session | work copies | skills/director/director-loop.mjs:711 |
 

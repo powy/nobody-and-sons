@@ -37,7 +37,7 @@ const planChecks = (config, facts) => {
     ...checksums,
     ...(facts.repo.error ? [`cannot read the repo with git: ${facts.repo.error}`] : []),
     ...(facts.kit.error ? [`cannot read kit/agent-setup from the repo (AGC-R7): ${facts.kit.error}`] : []),
-    ...(facts.generalReviewProof?.error ? [`cannot read ${facts.generalReviewProof.source} from the repo (CUT-R8): ${facts.generalReviewProof.error}`] : []),
+    ...(facts.sandboxProof?.error ? [`cannot read ${facts.sandboxProof.source} from the repo (CUT-R8): ${facts.sandboxProof.error}`] : []),
     ...(facts.vmLayer ?? []).filter((file) => file.error).map((file) => `cannot read ${file.source} from the repo (IMG-R14): ${file.error}`),
   ];
 };
@@ -92,7 +92,7 @@ export const imageManifest = (config, facts, stamp) => ({
  * @param {object} config parsed config (ops/lib/config.mjs)
  * @param {object} facts platform, arch, commands (name → path|null), pool ({path, active, writable} or {error}),
  *   upstreamExists, repo ({commit, dirty}), kit ({tree, archiveBase64} or {error}: AGC-R7),
- *   vmLayer (VM_LAYER entries with base64 content, or {source, error}: IMG-R14), generalReviewProof (the same, for the
+ *   vmLayer (VM_LAYER entries with base64 content, or {source, error}: IMG-R14), sandboxProof (the same, for the
  *   sandbox's proof; only with config.generalReview: CUT-R8)
  * @param {string} stamp from stampOf(now)
  */
@@ -108,7 +108,7 @@ export const planBaseImage = (config, facts, stamp) => {
   const { ubuntuRelease, ubuntuBuild } = config.baseImage;
   const upstream = `${facts.pool.path}/${ubuntuImageFile(ubuntuRelease, ubuntuBuild, arch)}`;
   const paths = buildPaths(facts.pool.path, stamp);
-  const script = guestBuildScript({ arch: facts.arch, node: config.node, claudeCode: config.claudeCode, ccusage: config.ccusage, mise: config.mise, codex: config.codex, uv: config.uv, kitTree: facts.kit.tree, gitIdentity: gitIdentityOf(config), vmLayer: facts.vmLayer, generalReview: config.generalReview ? { proofBase64: facts.generalReviewProof.base64 } : null });
+  const script = guestBuildScript({ arch: facts.arch, node: config.node, claudeCode: config.claudeCode, ccusage: config.ccusage, mise: config.mise, codex: config.codex, uv: config.uv, kitTree: facts.kit.tree, gitIdentity: gitIdentityOf(config), vmLayer: facts.vmLayer, generalReview: config.generalReview ? { proofBase64: facts.sandboxProof.base64 } : null });
   // IMG-R3: a file already in the pool is checked again before every build: anyone who can write there could have replaced it.
   const download = facts.upstreamExists
     ? [{ type: "verifyImage", sha256: config.baseImage.sha256[arch], path: upstream }]

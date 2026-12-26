@@ -2,6 +2,7 @@
 // can run a command in its sandbox, through its helper program, without being signed in.
 // Codex runs a model's commands through the helper, and still ends well when it is missing (`codex sandbox` doesn't
 // use it at all). So this script plays the model, on the loopback: it asks for one command and reads what came back.
+// Plain JavaScript, never imported: it is piped to the image's Node, which strips no types there.
 //
 // Usage: node codex-sandbox-proof.mjs <codex> [<limit in seconds>]   exit 0: proved; 1: not, the reason on stderr
 import { spawn } from "node:child_process";
@@ -43,16 +44,33 @@ const serveModel = (onOutputs) =>
     server.listen(0, "127.0.0.1", () => resolve(server));
   });
 
+const killGroup = (leader) => {
+  try {
+    process.kill(-leader, "SIGKILL");
+  } catch (error) {
+    if (error.code !== "ESRCH") throw error; // ESRCH: codex and its group have already ended
+  }
+};
+
 /** Runs codex once against the model at `port`; resolves with what it printed, and why it didn't end if it didn't. */
 const runCodex = (port, codexHome) =>
   new Promise((resolve) => {
     const provider = `model_providers.proof={name="proof",base_url="http://127.0.0.1:${port}",wire_api="responses"}`;
     const args = ["exec", "--skip-git-repo-check", "--ephemeral", "--sandbox", "read-only", "--cd", codexHome, "--model", MODEL, "-c", 'approval_policy="never"', "-c", 'model_provider="proof"', "-c", provider, "prove the sandbox"];
-    const child = spawn(codex, args, { env: { ...process.env, CODEX_HOME: codexHome }, stdio: ["ignore", "pipe", "pipe"], timeout: Number(limitSeconds) * 1000, killSignal: "SIGKILL" });
+    const child = spawn(codex, args, { env: { ...process.env, CODEX_HOME: codexHome }, stdio: ["ignore", "pipe", "pipe"], detached: true });
     const printed = [];
+    const end = (reason) => {
+      clearTimeout(limit);
+      resolve(`${Buffer.concat(printed).toString("utf8")}${reason}`);
+    };
+    // Codex and what it started (its own group), without waiting for "close": a survivor may hold the streams open.
+    const limit = setTimeout(() => {
+      killGroup(child.pid);
+      end(`\nno answer after ${limitSeconds} s`);
+    }, Number(limitSeconds) * 1000);
     for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => printed.push(chunk));
-    child.on("error", (error) => resolve(error.message));
-    child.on("close", (_code, signal) => resolve(`${Buffer.concat(printed).toString("utf8")}${signal ? `\nno answer after ${limitSeconds} s` : ""}`));
+    child.on("error", (error) => end(error.message));
+    child.on("close", (_code, signal) => end(signal ? `\nended by ${signal}` : ""));
   });
 
 // A throwaway home: Codex writes an installation id in its own, which every VM made from the image would share (IMG-R7).
@@ -60,10 +78,8 @@ const codexHome = mkdtempSync(join(tmpdir(), "nbs-sandbox-proof-"));
 const answered = [];
 const server = await serveModel((outputs) => answered.push(...outputs));
 const printed = await runCodex(server.address().port, codexHome);
-server.closeAllConnections();
-server.close();
 rmSync(codexHome, { recursive: true, force: true });
-if (!answered.some((output) => output.includes(EXPECTED))) {
-  console.error(`${printed}\nthe command answered: ${answered.join(" ") || "nothing"}`);
-  process.exitCode = 1;
-}
+const proved = answered.some((output) => output.includes(EXPECTED));
+if (!proved) console.error(`${printed}\nthe command answered: ${answered.join(" ") || "nothing"}`);
+// Now, even if the server or a survivor's stream is still open.
+process.exit(proved ? 0 : 1);

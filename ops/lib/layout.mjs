@@ -55,15 +55,17 @@ export const claudeCodeUrl = (version, platform) => `https://downloads.claude.ai
 
 /** mise's release tarball for a Node-style platform (linux-x64, linux-arm64), from GitHub (AGC-R7). */
 export const miseUrl = (version, platform) => `https://github.com/jdx/mise/releases/download/v${version}/mise-v${version}-${platform}.tar.gz`;
+const codexTarget = (platform) => `${{ "linux-x64": "x86_64", "linux-arm64": "aarch64" }[platform]}-unknown-linux-musl`;
+const codexReleaseUrl = (version, asset) => `https://github.com/openai/codex/releases/download/rust-v${version}/${asset}.tar.gz`;
 /** The file inside Codex's release tarball for a platform (the static musl build, AGC-R7). */
-export const codexAsset = (platform) => `codex-${{ "linux-x64": "x86_64", "linux-arm64": "aarch64" }[platform]}-unknown-linux-musl`;
+export const codexAsset = (platform) => `codex-${codexTarget(platform)}`;
 /** Codex's release tarball for a platform, from GitHub (AGC-R7). */
-export const codexUrl = (version, platform) => `https://github.com/openai/codex/releases/download/rust-v${version}/${codexAsset(platform)}.tar.gz`;
+export const codexUrl = (version, platform) => codexReleaseUrl(version, codexAsset(platform));
 
 /** The file inside the release tarball of Codex's helper, the program it runs a model's commands through (CUT-R8). */
-export const codexHelperAsset = (platform) => codexAsset(platform).replace("codex-", "codex-code-mode-host-");
+export const codexHelperAsset = (platform) => `codex-code-mode-host-${codexTarget(platform)}`;
 /** The helper's release tarball, from the same release as Codex (CUT-R8). */
-export const codexHelperUrl = (version, platform) => codexUrl(version, platform).replace(codexAsset(platform), codexHelperAsset(platform));
+export const codexHelperUrl = (version, platform) => codexReleaseUrl(version, codexHelperAsset(platform));
 
 /** The account the agents run as inside every VM (IMG-Q4). */
 export const AGENT = "agent";

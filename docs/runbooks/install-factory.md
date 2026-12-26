@@ -95,16 +95,17 @@ It runs Codex, signed in by hand once per VM, like Claude: no image holds a cred
    ```
 3. Check that it reads code, still in the VM: from the checkout, `codex exec --sandbox read-only "Run git log -1 --format=%H and give me its output only"` must answer the checkout's last commit.
 
-**A VM created from an older image** keeps working without it; `provision-vm` doesn't add it. Create the VM again from the new image, or add the three parts by hand, in the VM:
+**A VM created from an older image** keeps working without it; `provision-vm` doesn't add it. Create the VM again from the new image. Or, only if `codex --version` there gives the `codex.version` of `config/defaults.json` (the helper must be of the same release), add the three parts by hand, in the VM:
 ```
-v=0.174.0                                    # codex.version of config/defaults.json; x86_64 below is aarch64 on arm64
-f=codex-code-mode-host-x86_64-unknown-linux-musl
+v=<codex.version>
+sum=<codex.helperSha256 of the platform>
+f=codex-code-mode-host-x86_64-unknown-linux-musl   # aarch64 on arm64
 cd "$(mktemp -d)"
 curl -fLO https://github.com/openai/codex/releases/download/rust-v$v/$f.tar.gz
-sha256sum $f.tar.gz                          # must equal codex.helperSha256
-tar -xzf $f.tar.gz && install -m 755 $f ~/.local/bin/codex-code-mode-host   # the program Codex runs commands through
+# The program Codex runs commands through, installed only if its checksum is right:
+echo "$sum  $f.tar.gz" | sha256sum --check --strict && tar -xzf $f.tar.gz && install -m 755 $f ~/.local/bin/codex-code-mode-host
 sudo apt-get install -y bubblewrap           # makes the sandbox
-sudo tee /etc/apparmor.d/bwrap <<'EOF'       # lets bubblewrap alone create a user namespace, which Ubuntu refuses by default
+sudo tee /etc/apparmor.d/bwrap <<'EOF'       # lets bubblewrap create a user namespace, which Ubuntu refuses by default
 abi <abi/4.0>,
 include <tunables/global>
 profile bwrap /usr/bin/bwrap flags=(unconfined) {

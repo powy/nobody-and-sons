@@ -127,7 +127,7 @@ const observe = (config, stamp) => {
     ...repo,
     ...(repo.repo.commit ? observeKit(repo.repo.commit) : { kit: { error: "no repo commit" } }),
     vmLayer: repo.repo.commit ? VM_LAYER.map(observeRepoFile(repo.repo.commit)) : [],
-    ...(config.generalReview && repo.repo.commit ? { generalReviewProof: observeRepoFile(repo.repo.commit)({ source: SANDBOX_PROOF_SOURCE }) } : {}),
+    ...(config.generalReview && repo.repo.commit ? { sandboxProof: observeRepoFile(repo.repo.commit)({ source: SANDBOX_PROOF_SOURCE }) } : {}),
   };
 };
 

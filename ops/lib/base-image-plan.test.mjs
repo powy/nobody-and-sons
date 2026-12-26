@@ -249,7 +249,7 @@ test("IMG-R6: the script the build VM receives installs docker-buildx", () => {
 
 const helperSha256 = { "linux-x64": "9".repeat(64) };
 const reviewConfig = { ...config, generalReview: true, codex: { ...config.codex, helperSha256 } };
-const reviewFacts = { ...facts, generalReviewProof: { source: "ops/lib/codex-sandbox-proof.mjs", base64: "cHJvb2Y=" } };
+const reviewFacts = { ...facts, sandboxProof: { source: "ops/lib/codex-sandbox-proof.mjs", base64: "cHJvb2Y=" } };
 
 test("CUT-R8: with the key, the helper's checksum is in the manifest and the proof in the guest script", () => {
   const plan = planBaseImage(reviewConfig, reviewFacts, stamp);
@@ -273,6 +273,6 @@ test("CUT-R8: with the key, a platform without the helper's checksum stops the p
 });
 
 test("CUT-R8: with the key, a proof that can't be read from the repo stops the plan", () => {
-  const unreadable = { ...facts, generalReviewProof: { source: "ops/lib/codex-sandbox-proof.mjs", error: "no such file" } };
+  const unreadable = { ...facts, sandboxProof: { source: "ops/lib/codex-sandbox-proof.mjs", error: "no such file" } };
   assert.match(planBaseImage(reviewConfig, unreadable, stamp).stops[0], /cannot read ops\/lib\/codex-sandbox-proof\.mjs from the repo \(CUT-R8\): no such file/);
 });

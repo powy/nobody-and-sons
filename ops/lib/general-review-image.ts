@@ -7,8 +7,9 @@ import { AGENT, codexHelperAsset, codexHelperUrl } from "./layout.mjs";
 export const SANDBOX_PROOF_SOURCE = "ops/lib/codex-sandbox-proof.mjs";
 
 // Ubuntu 24.04 refuses user namespaces to a program without an AppArmor profile that allows them, and bubblewrap
-// makes its sandbox with one. The profile allows that to /usr/bin/bwrap alone; the restriction stays for the rest.
-const BWRAP_PROFILE = `# Lets bubblewrap, and no other program, create the user namespace of Codex's sandbox (CUT-R8).
+// makes its sandbox with one. The profile allows it through /usr/bin/bwrap, so to any program started with bwrap: fine
+// here, the agent is already root in its VM (IMG-Q4). docs/runbooks/install-factory.md holds the same profile by hand.
+export const BWRAP_PROFILE = `# Lets bubblewrap create the user namespace of Codex's sandbox (CUT-R8).
 abi <abi/4.0>,
 include <tunables/global>
 

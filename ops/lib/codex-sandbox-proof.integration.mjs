@@ -66,4 +66,15 @@ test("CUT-R8: a codex that is missing, ends without running the command, or neve
   const stuck = prove(standIn("stuck", "() => new Promise((resolve) => setTimeout(resolve, 60000))"), "1");
   assert.equal(stuck.status, 1);
   assert.match(stuck.stderr, /no answer after 1 s/);
+  // A process that outlives codex, in a session of its own, and holds its streams: the limit still ends the proof.
+  // Codex still there at the limit, then codex already ended.
+  for (const [name, ending] of [["survivor", "wait"], ["orphan", "exit 0"]]) {
+    const codex = join(scratch, name);
+    writeFileSync(codex, `#!/bin/sh\nsetsid sleep 8 &\n${ending}\n`, { mode: 0o755 });
+    const started = Date.now();
+    const result = prove(codex, "1");
+    assert.equal(result.status, 1, name);
+    assert.match(result.stderr, /no answer after 1 s/, name);
+    assert.ok(Date.now() - started < 6000, `${name}: ended at the limit, not with the survivor`);
+  }
 });
