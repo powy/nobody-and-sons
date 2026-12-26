@@ -1,6 +1,7 @@
 // The review report (spec docs/specs/PRM-pr-and-meetings.md, PRM-S4: PRM-R5, R6, R7, PRM-D17): checks records read, the
 // branches' readiness, the director's open items, the report, the backup repo's URL. Pure.
 import { isOid, isProjectRemote, printable } from "./pr-plan.mjs";
+import { staleCopyLine } from "./prepare-review.ts";
 import { capped, LIST_MAX, untrusted } from "./review-plan.ts";
 
 export const RECORD_MAX = 64 * 1024;
@@ -236,10 +237,14 @@ const waitingLine = (entry, index) => {
   return `- ${index + 1}. ${untrusted(entry.branch)}: review ${untrusted(entry.document)}${problem} (${time}); base ${untrusted(entry.base ?? "unknown")}; checks: ${checks}`;
 };
 
-export const reportText = ({ project, now, copyAt, entries, progress, pushes = null, usage = null, notes = [], fresh = [], waiting = [], settle = [], corrections = [], notFollowing = [] }) => {
+export const reportText = ({ project, now, copyAt, entries, progress, pushes = null, usage = null, notes = [], fresh = [], waiting = [], settle = [], corrections = [], notFollowing = [], notRefreshed = null, diskWarnings = [] }) => {
+  const stale = staleCopyLine({ copyAt, now, notRefreshed });
   const ready = entries.filter((entry) => entry.state === "ready");
   const others = entries.filter((entry) => entry.state !== "ready");
   return [
+    ...(stale ? [stale, ""] : []),
+    // HRLY-D12: in the terminal's words, before the heading: seen without scrolling.
+    ...diskWarnings.flatMap((warning) => [`Warning: ${oneLine(warning)}`, ""]),
     `# Review: ${project}, ${now}`,
     "",
     `Hourly copy: ${copyAt ?? "copy time unknown"}; ${quotaLine(usage)}.`,
