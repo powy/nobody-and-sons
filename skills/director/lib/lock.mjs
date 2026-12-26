@@ -1,18 +1,7 @@
 // One process at a time, by a lock file naming its holder: the loop's (DIR-S2b) and the full check's helper's (CHK-D6). I/O.
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
-import { isSameProcess, parseProcStat } from "./process.mjs";
-
-/** What /proc says of a process now (parseProcStat); null when it is gone. */
-export const readStat = (pid) => {
-  try {
-    return parseProcStat(readFileSync(`/proc/${pid}/stat`, "utf8"));
-  } catch {
-    return null;
-  }
-};
-export const bootId = () => readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
-/** What tells a process from a later one with its pid: its start time and this boot. */
-export const identityOf = (pid) => ({ startTicks: readStat(pid)?.startTicks, bootId: bootId() });
+import { bootId, identityOf, readStat } from "./proc.mjs";
+import { isSameProcess } from "./process.mjs";
 
 /** Whether a process (the lock's holder) is the one recorded: same boot, same start, not a zombie. */
 const processAlive = (holder) => isSameProcess(holder, readStat(holder.pid), bootId());

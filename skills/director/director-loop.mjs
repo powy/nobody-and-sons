@@ -15,7 +15,8 @@ import { format, parseArgs } from "node:util";
 import { CHECK_PASSES, checkPassPath, isCheckPassName, PASS_LIFETIME_MS, reusablePassTime, reuseNote } from "./lib/check-passes.mjs";
 import { cleanCopy, dropCleanCopy } from "./lib/clean-copy.mjs";
 import { writeWhole } from "./lib/files.mjs";
-import { bootId, identityOf, readStat, takeLock } from "./lib/lock.mjs";
+import { takeLock } from "./lib/lock.mjs";
+import { bootId, identityOf, readStat } from "./lib/proc.mjs";
 import { git, GIT_ENV, GIT_TIMEOUT_MS } from "./lib/git.mjs";
 import { sessionRunning } from "./lib/process.mjs";
 import { ALLOWED_STATUSES, lastRateLimitStatus } from "./lib/quota.mjs";
@@ -202,6 +203,7 @@ const writeTask = (tasksFolder, task) => {
 
 /** DIR-R11: whether the attempt's session still runs: the same process (boot, start time), never a reused pid. */
 const sessionAlive = (attempt) => sessionRunning(attempt, { leader: readStat(attempt.pid), groupAlive: groupAlive(attempt.pid), bootId: bootId() });
+
 /** Whether any live process is still in the process group. */
 const groupAlive = (pgid) =>
   readdirSync("/proc")
