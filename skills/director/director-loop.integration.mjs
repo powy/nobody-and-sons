@@ -42,6 +42,10 @@ if [ -n "$DIRECTOR_IMPACT" ]; then
   case "$im" in
     change) echo "same change" > "impact-$DIRECTOR_IMPACT.txt"; git add -A; git commit -qm "fix: $DIRECTOR_IMPACT as the correction below"
             printf '{"outcome":"done","summary":"renamed here too"}' > "$DIRECTOR_OUTCOME";;
+    change-merges) git merge -q --no-edit origin/feat/other; printf '{"outcome":"done","summary":"merged it here"}' > "$DIRECTOR_OUTCOME";;
+    moves-sleep) git branch -f side HEAD; trap 'exit 130' INT; echo moved >> "$HOME/moved"; while :; do sleep 1; done;;
+    change-moves) echo "same change" > "impact-$DIRECTOR_IMPACT.txt"; git add -A; git commit -qm "fix: $DIRECTOR_IMPACT as the correction below"; git branch -f side HEAD
+                  printf '{"outcome":"done","summary":"renamed here too"}' > "$DIRECTOR_OUTCOME";;
     blocked) printf '{"outcome":"blocked","summary":"two ways","question":"Rename it here too?"}' > "$DIRECTOR_OUTCOME";;
     sleep) trap 'echo impact-interrupted >> "$HOME/interrupted"; exit 130' INT; while :; do sleep 1; done;;
     *) printf '{"outcome":"done","summary":"nothing here needs it"}' > "$DIRECTOR_OUTCOME";;
@@ -58,6 +62,22 @@ if [ -n "$DIRECTOR_UPKEEP" ]; then
   case "$up" in
     resolve) printf 'a\\nmain own\\n' > work-a.txt; git add -A; git commit -q --no-edit
              printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
+    third) printf 'a\\nmain own\\n' > work-a.txt; git add -A; git commit -q --no-edit; git merge -q --no-edit origin/feat/other
+           printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
+    swapped) printf 'a\\nmain own\\n' > work-a.txt; git add -A
+             git reset -q --hard "$(git commit-tree "$(git write-tree)" -p MERGE_HEAD -p HEAD -m "Merge the other way")"
+             printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
+    moves) printf 'a\\nmain own\\n' > work-a.txt; git add -A; git commit -q --no-edit
+           git branch -f side HEAD; git branch -q -D gone; git branch extra HEAD
+           printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
+    on-branch) git merge --abort; git switch -q "$DIRECTOR_BRANCH"; git merge -q origin/main >/dev/null 2>&1
+               printf 'a\\nmain own\\n' > work-a.txt; git add -A; git commit -q --no-edit
+               printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
+    deletes) printf 'a\\nmain own\\n' > work-a.txt; git add -A; git commit -q --no-edit; git branch -q -D "$DIRECTOR_BRANCH"
+             printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
+    orphan) git merge --abort; git switch -q --orphan lost
+            printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
+    moves-sleep) git branch -f side origin/main; trap 'exit 130' INT; echo moved >> "$HOME/moved"; while :; do sleep 1; done;;
     fix-check) git rm -q news.txt; git commit -qm "fix: the check passes again"
                printf '{"outcome":"done","summary":"fixed"}' > "$DIRECTOR_OUTCOME";;
     open) printf 'a\\nmain own\\n' > work-a.txt; git add -A
@@ -156,6 +176,9 @@ const git = (cwd, ...args) => {
 // The director's own variables (DIRECTOR_TASK, DIRECTOR_CORRECTION, ...) are never passed on: a test gives the same result inside a director session.
 const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("DIRECTOR_")));
 const gitEnv = { ...cleanEnv, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t.invalid" };
+
+/** The whole message of the commit that keeps what an attempt left, written out: a project's hooks and history see it. */
+const keptWork = (id, result) => `chore: keep the unfinished work of ${id}\n\nThe work as it stood when the session ended; the next attempt goes on from here.\nResult: ${result}`;
 
 /** A home: ~/mailbox.git (main), ~/shop cloned from it, ~/director/shop under git with the roadmap and settings. */
 const makeHome = (name, { roadmap, modes = ["done"], settings = {}, quota = event(), fills = ["fill-nothing"] } = {}) => {
@@ -305,7 +328,7 @@ test("DIR-R12, CMD-R12: a stop request: the running session is interrupted, its 
   const task = taskState(home, "a");
   assert.equal(task.state, "waiting");
   assert.equal(task.attempts.at(-1).result, "stopped");
-  assert.match(git(join(home, "shop"), "log", "-1", "--format=%s", "feat/a"), /^chore\(director\): work in progress of a, stopped$/);
+  assert.equal(git(join(home, "shop"), "log", "-1", "--format=%B", "feat/a"), keptWork("a", "stopped"));
   assert.equal(git(join(home, "shop"), "status", "--porcelain"), "");
   assert.equal(git(folder(home), "status", "--porcelain", "--", ".", ":(exclude).nbs-*"), "", "the folder committed before the answer");
 });
@@ -329,7 +352,7 @@ test("DIR-R11: past taskHours, the session is interrupted, its work committed, t
   assert.equal(task.attempts[0].result, "failed");
   assert.match(task.attempts[0].reason, /hours/);
   assert.ok(existsSync(join(home, "interrupted")), "the session got SIGINT");
-  assert.match(git(join(home, "shop"), "log", "-1", "--format=%s", "feat/a"), /^chore\(director\): work in progress of a, failed$/);
+  assert.equal(git(join(home, "shop"), "log", "-1", "--format=%B", "feat/a"), keptWork("a", "failed"));
   step(home);
   assert.equal(settle(home, "a").state, "done");
 });
@@ -338,7 +361,7 @@ test("DIR-R11: what a failed session left uncommitted is committed on its branch
   const home = makeHome("dirty", { roadmap: "- a: First\n- b: Second\n", modes: ["dirty", "done"], settings: { maxAttempts: 1 } });
   step(home);
   assert.equal(settle(home, "a").state, "blocked");
-  assert.match(git(join(home, "shop"), "log", "-1", "--format=%s", "feat/a"), /^chore\(director\): work in progress of a, failed$/);
+  assert.equal(git(join(home, "shop"), "log", "-1", "--format=%B", "feat/a"), keptWork("a", "failed"));
   step(home);
   assert.equal(settle(home, "b").state, "done");
 });
@@ -351,7 +374,7 @@ test("DSK-R3, DSK-Q3: a failing end-of-attempt commit blocks the task, the loop 
   assert.equal(task.state, "blocked");
   assert.match(task.question, /could not commit.*git add/s);
   assert.ok(existsSync(join(home, "shop", "left-a.txt")), "the work is left in place");
-  assert.doesNotMatch(git(join(home, "shop"), "log", "--format=%s", "feat/a"), /work in progress/, "nothing committed");
+  assert.doesNotMatch(git(join(home, "shop"), "log", "--format=%s", "feat/a"), /unfinished work/, "nothing committed");
   // The loop didn't crash: the next step runs, and holds the next start while the checkout is dirty.
   writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
   const next = run(home, "shop");
@@ -379,7 +402,33 @@ test("DSK-Q4: the work-in-progress commit skips a project's commit hooks", () =>
   writeFileSync(join(home, "shop", ".git", "hooks", "commit-msg"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   step(home);
   assert.equal(settle(home, "a").state, "blocked");
-  assert.match(git(join(home, "shop"), "log", "-1", "--format=%s", "feat/a"), /^chore\(director\): work in progress of a, failed$/);
+  assert.equal(git(join(home, "shop"), "log", "-1", "--format=%B", "feat/a"), keptWork("a", "failed"));
+});
+
+// --no-verify skips commit-msg and pre-commit, not prepare-commit-msg: that is the hook that still sees this commit's message.
+const requireBody = (home) =>
+  writeFileSync(join(home, "shop", ".git", "hooks", "prepare-commit-msg"), "#!/bin/sh\nif ! sed 1,2d \"$1\" | grep -q '[^[:space:]]'; then echo 'the commit needs a body' >&2; exit 1; fi\n", { mode: 0o755 });
+
+test("DSK-R3: the work-in-progress commit passes a hook that requires a body", () => {
+  const home = makeHome("hook-body", { roadmap: "- a: First\n", modes: ["dirty", "done"], settings: { maxAttempts: 2 } });
+  requireBody(home);
+  const titleOnly = spawnSync("git", ["commit", "-q", "--no-verify", "--allow-empty", "-m", "chore: a title alone"], { cwd: shop(home), encoding: "utf8", env: gitEnv });
+  assert.notEqual(titleOnly.status, 0, "the hook does run, and refuses a title alone");
+  assert.match(titleOnly.stderr, /the commit needs a body/);
+  step(home);
+  assert.equal(settle(home, "a").state, "waiting", "the attempt failed, the commit didn't");
+  assert.equal(git(shop(home), "log", "-1", "--format=%B", "feat/a"), keptWork("a", "failed"));
+  assert.equal(git(shop(home), "status", "--porcelain"), "");
+});
+
+test("DSK-R3: a hook that still refuses the work-in-progress commit blocks the task with the hook's message", () => {
+  const home = makeHome("hook-still-refuses", { roadmap: "- a: First\n", modes: ["dirty"], settings: { maxAttempts: 2 } });
+  writeFileSync(join(home, "shop", ".git", "hooks", "prepare-commit-msg"), "#!/bin/sh\necho 'a ticket number is required' >&2\nexit 1\n", { mode: 0o755 });
+  step(home);
+  const task = settle(home, "a");
+  assert.equal(task.state, "blocked");
+  assert.match(task.question, /could not commit.*git commit.*a ticket number is required/s);
+  assert.notEqual(git(shop(home), "status", "--porcelain"), "", "the work stays in place");
 });
 
 test("DSK-Q4: the next attempt's prompt asks to fold the work-in-progress commit; the first attempt's says nothing of it", () => {
@@ -390,7 +439,7 @@ test("DSK-Q4: the next attempt's prompt asks to fold the work-in-progress commit
   assert.equal(settle(home, "a").state, "done");
   const [first, second] = taskCalls(home);
   assert.doesNotMatch(first, /work-in-progress/);
-  assert.match(second, /a work-in-progress commit.*work in progress of a, failed.*fold it into proper commits/s);
+  assert.match(second, /a work-in-progress commit.*chore: keep the unfinished work of a.*fold it into proper commits/s);
 });
 
 test("DIR-Q6: a push the mailbox refuses blocks the task with the gate's answer; no new session for it", () => {
@@ -798,7 +847,29 @@ test("CHK-R9: a done session whose log shows no arbiter and no reviewer fails; n
   const done = settle(home, "a");
   assert.equal(done.state, "done");
   assert.ok(calls(home).at(-1).includes("no run of the arbiter, reviewer-correctness, reviewer-design agents"), "the retry prompt says what is missing");
+  const [first, retry] = taskCalls(home);
+  assert.match(retry, /on the code as it ends/, "the retry is asked for the reviews again");
+  assert.match(retry, /The last attempt was refused.*arbiter, reviewer-correctness, reviewer-design/);
+  assert.doesNotMatch(first, /on the code as it ends|The last attempt/);
   assert.ok(mailboxBranches(home).includes("feat/a"));
+});
+
+test("CHK-R9: a retry after any other failure is asked for the reviews again too; the first attempt's prompt is unchanged, to the byte", () => {
+  const home = makeHome("reviews-again", { roadmap: "- a: First\n", modes: ["silent", "done"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "waiting");
+  assert.equal(settle(home, "a").state, "done");
+  const [first, retry] = taskCalls(home);
+  const expected = [
+    "You are a task session of the director of shop, working unattended. Follow ~/.claude/skills/director/TASK.md (a task session's rules: they say which parts of the director's rules in ~/.claude/skills/director/SKILL.md apply to you) and the project's AGENTS.md.",
+    "Your task, one roadmap item: a: First. Work on the branch feat/a (already checked out); commit your work there.",
+    "Your branch's place in its stack (REV-D5): Stack: 1 of 1 on feat/a, base main. In your review document's `- **PR:**` header line, write it in place of `base: main` (DIR-D23).",
+    "Before you answer `done`, run the project's full checks, the slow suites included: `true`. Fix what fails with the context you have; the loop runs the same command on your branch before pushing it, and a failure there fails the attempt.",
+    `Before you end, write ${join(folder(home), "tasks", "a.outcome.json")} as JSON: {"outcome": "done", "summary": "<what you did>"} when the task is done and its checks pass (optionally with "reviewTime": "<your estimate of the review time, and what deserves the most attention>"), or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question, with your recommended answer>"} when it needs the user.`,
+  ].join("\n\n");
+  assert.ok(first.startsWith(`-p\n${expected}\n--output-format\n`), first);
+  assert.match(retry, /on the code as it ends/);
+  assert.doesNotMatch(retry, /The last attempt was refused/);
 });
 
 test("CHK-R9: only the agents missing are named", () => {
@@ -1257,7 +1328,7 @@ test("DIR-S5 (review): a session leaving main's merge with conflicts unresolved:
     if (taskState(home, "a").state === "running") spawnSync("sleep", ["0.2"]);
   }
   assert.match(said, /a: its session left a merge with unresolved conflicts: aborted/);
-  assert.doesNotMatch(git(shop(home), "log", "--format=%s", "feat/a"), /work in progress/, "nothing committed");
+  assert.doesNotMatch(git(shop(home), "log", "--format=%s", "feat/a"), /unfinished work/, "nothing committed");
   assert.doesNotMatch(readFileSync(join(shop(home), "README.md"), "utf8"), /<<<<<<<|>>>>>>>/);
   step(home);
   assert.equal(git(shop(home), "rev-parse", "feat/a"), tip);
@@ -1295,7 +1366,7 @@ test("DIR-R6: two items with apart areas run at once, each in its own worktree o
   assert.equal(taskState(home, "a").state, "waiting");
   assert.equal(taskState(home, "b").state, "waiting");
   for (const id of ["a", "b"]) {
-    assert.match(git(shop(home), "log", "-1", "--format=%s", `feat/${id}`), new RegExp(`^chore\\(director\\): work in progress of ${id}, stopped$`), "leftovers committed in its worktree");
+    assert.equal(git(shop(home), "log", "-1", "--format=%B", `feat/${id}`), keptWork(id, "stopped"), "leftovers committed in its worktree");
     assert.equal(existsSync(worktree(home, id)), false, "a clean worktree removed once its attempt ended");
   }
 });
@@ -1822,6 +1893,184 @@ test("FLW-R5: a session that says done with the merge left open is not pushed: t
   assert.equal(existsSync(join(shop(home), ".git", "MERGE_HEAD")), false);
 });
 
+/** A home whose task a is done, main then in conflict with it, and an upkeep session started in that mode. */
+const startedUpkeep = (name, mode, prepare = () => {}) => {
+  const home = makeHome(name, { roadmap: "- a: First\n" });
+  writeFileSync(join(home, "upkeep.mode"), `${mode}\n`);
+  step(home);
+  const before = settle(home, "a");
+  prepare(home);
+  moveMain(home, "work-a.txt", "main's own\n");
+  const place = [git(shop(home), "branch", "--show-current"), git(shop(home), "rev-parse", "HEAD")];
+  step(home);
+  assert.equal(taskState(home, "a").upkeep.state, "running");
+  return { home, before, place };
+};
+const localTip = (home, branch) => spawnSync("git", ["rev-parse", "-q", "--verify", `refs/heads/${branch}`], { cwd: shop(home), encoding: "utf8" }).stdout.trim();
+/** Nothing pushed, the branch marked, one record of a failed session, the checkout clean and back on what it had. */
+const assertRefused = (home, before, place, reason) => {
+  assert.equal(mailboxTip(home, "feat/a"), before.tip, "nothing pushed");
+  const a = taskState(home, "a");
+  assert.deepEqual([a.tip, a.upkeeps.length, a.upkeeps[0].result], [before.tip, 1, "failed"]);
+  assert.match(a.upkeeps[0].reason, reason);
+  assert.equal(a.upkeeps[0].reason.includes("\n"), false, "one line in the record");
+  assert.match(a.notFollowing.reason, reason);
+  assert.deepEqual([git(shop(home), "branch", "--show-current"), git(shop(home), "rev-parse", "HEAD")], place, "the checkout put back");
+  assert.equal(git(shop(home), "status", "--porcelain"), "");
+};
+
+/** A branch feat/other pushed to the mailbox, that no session is asked to merge. */
+const pushOther = (home) => {
+  const other = otherClone(home, "third-clone");
+  git(other, "switch", "-q", "-c", "feat/other");
+  commitFile(other, "other.txt", "not asked\n", "feat: another branch");
+  git(other, "push", "-q", "origin", "feat/other");
+};
+
+test("FLW-R5: the base's own merges aren't the session's: a right result on a main made of merge commits is pushed", () => {
+  const { home, before } = startedUpkeep("upkeep-base-merges", "resolve", (each) => {
+    const other = otherClone(each, "merger-clone");
+    git(other, "switch", "-q", "-c", "topic");
+    commitFile(other, "topic.txt", "topic\n", "feat: topic");
+    git(other, "switch", "-q", "main");
+    git(other, "merge", "-q", "--no-ff", "-m", "Merge topic", "topic");
+    git(other, "push", "-q", "origin", "main");
+  });
+  settleUpkeep(home, "a");
+  assert.equal(taskState(home, "a").upkeeps[0].result, "done");
+  assert.equal(git(join(home, "mailbox.git"), "log", "-1", "--format=%P", "feat/a"), `${before.tip} ${mailboxTip(home, "main")}`);
+});
+
+test("FLW-R5: a session that deleted the branch the checkout goes back to: refused, the branch put back first", () => {
+  const { home, before, place } = startedUpkeep("upkeep-deletes", "deletes");
+  assert.equal(place[0], "feat/a", "the checkout was on it");
+  settleUpkeep(home, "a");
+  assertRefused(home, before, place, /feat\/a/);
+});
+
+test("FLW-R5: a result with a third branch merged in is refused: nothing pushed, the merge found in the record", () => {
+  const { home, before, place } = startedUpkeep("upkeep-third", "third", pushOther);
+  settleUpkeep(home, "a");
+  assertRefused(home, before, place, new RegExp(mailboxTip(home, "feat/other").slice(0, 12)));
+});
+
+test("FLW-R5: a result whose merge has its parents the other way round is refused", () => {
+  const { home, before, place } = startedUpkeep("upkeep-swapped", "swapped");
+  settleUpkeep(home, "a");
+  assertRefused(home, before, place, new RegExp(`${mailboxTip(home, "main").slice(0, 12)}.*${before.tip.slice(0, 12)}`));
+});
+
+test("FLW-R5: a session that changed local branches: its result refused; the moved and the deleted put back, a new one left, each said", () => {
+  const { home, before, place } = startedUpkeep("upkeep-moves", "moves", (each) => {
+    git(shop(each), "branch", "side", "origin/main");
+    git(shop(each), "branch", "gone", "origin/main");
+  });
+  const at = taskState(home, "a").upkeep.localBranches;
+  assert.deepEqual([at.side, at.gone, at.extra], [localTip(home, "main"), localTip(home, "main"), undefined], "recorded before the session");
+  const result = settleUpkeep(home, "a");
+  for (const branch of [/side/, /gone/, /extra/]) assertRefused(home, before, place, branch);
+  assert.deepEqual([localTip(home, "side"), localTip(home, "gone")], [at.side, at.gone], "put back");
+  const made = localTip(home, "extra");
+  assert.ok(made, "a branch the session made is left: it may hold the only name of its commits");
+  assert.match(result.stdout, new RegExp(`side.*${made.slice(0, 12)}.*put back`), "said, with the commit found");
+  assert.match(result.stdout, /gone.*put back/);
+  const kept = /side.*kept at (refs\/nbs\/found\/\S+)/.exec(result.stdout)?.[1];
+  assert.equal(git(shop(home), "rev-parse", kept), made, "the commit found on it keeps a name");
+  assert.match(result.stdout, new RegExp(`extra.*${made.slice(0, 12)}.*left`));
+});
+
+test("FLW-R5: a session that resolved on the task's local branch, left checked out: refused, the branch and the checkout as they were", () => {
+  const { home, before, place } = startedUpkeep("upkeep-on-branch", "on-branch");
+  settleUpkeep(home, "a");
+  assertRefused(home, before, place, /feat\/a/);
+  assert.equal(localTip(home, "feat/a"), before.tip);
+});
+
+test("FLW-D22 (review): main brought up to the mailbox's while the session runs (nbs start) is no change: the result pushed, main left", () => {
+  const { home } = startedUpkeep("upkeep-main-updated", "wait-resolve");
+  waitFor(() => upkeepSeen(home).length === 1, "the upkeep session");
+  const old = localTip(home, "main");
+  git(shop(home), "fetch", "-q", "origin", "main:main");
+  assert.notEqual(localTip(home, "main"), old);
+  writeFileSync(join(home, "go"), "");
+  const result = settleUpkeep(home, "a");
+  assert.equal(taskState(home, "a").upkeeps[0].result, "done");
+  assert.equal(localTip(home, "main"), mailboxTip(home, "main"));
+  assert.equal(/local branch/.test(result.stdout), false);
+});
+
+test("FLW-D22 (review): main moved to a commit the mailbox doesn't have is a change: refused, main put back", () => {
+  const { home, before, place } = startedUpkeep("upkeep-main-moved", "wait-resolve");
+  waitFor(() => upkeepSeen(home).length === 1, "the upkeep session");
+  const old = localTip(home, "main");
+  git(shop(home), "branch", "-f", "main", "feat/a");
+  writeFileSync(join(home, "go"), "");
+  settleUpkeep(home, "a");
+  assertRefused(home, before, place, /main moved/);
+  assert.equal(localTip(home, "main"), old);
+});
+
+test("FLW-D22 (review): a branch that moved in another worktree meanwhile is left there, said; the result refused", () => {
+  const { home, before, place } = startedUpkeep("upkeep-worktree-moved", "wait-resolve", (each) => git(shop(each), "worktree", "add", "-q", "-b", "side", join(each, "by-hand"), "origin/main"));
+  waitFor(() => upkeepSeen(home).length === 1, "the upkeep session");
+  commitFile(join(home, "by-hand"), "mine.txt", "by hand\n", "feat: by hand");
+  const mine = localTip(home, "side");
+  writeFileSync(join(home, "go"), "");
+  const result = settleUpkeep(home, "a");
+  assertRefused(home, before, place, /side/);
+  assert.equal(localTip(home, "side"), mine, "never moved under the one who works there");
+  assert.equal(git(join(home, "by-hand"), "status", "--porcelain"), "");
+  assert.match(result.stdout, /side.*left there: checked out in .*by-hand/);
+});
+
+test("FLW-D22 (review): a loop that died after its push, before its record, finds its own move of the branch: done, the branch at the pushed tip", () => {
+  const { home } = startedUpkeep("upkeep-died-after-push", "wait-resolve");
+  waitFor(() => upkeepSeen(home).length === 1, "the upkeep session");
+  const file = join(folder(home), "tasks", "a.json");
+  const running = readFileSync(file, "utf8");
+  writeFileSync(join(home, "go"), "");
+  settleUpkeep(home, "a");
+  const pushed = mailboxTip(home, "feat/a");
+  assert.equal(localTip(home, "feat/a"), pushed);
+  // As the loop left it: the task still running, the answer not set aside.
+  writeFileSync(file, running);
+  writeFileSync(join(folder(home), "tasks", "a.upkeep.outcome.json"), '{"outcome":"done","summary":"kept both"}');
+  step(home);
+  const a = taskState(home, "a");
+  assert.deepEqual([a.upkeeps.at(-1).result, a.tip, a.notFollowing], ["done", pushed, undefined]);
+  assert.deepEqual([localTip(home, "feat/a"), mailboxTip(home, "feat/a")], [pushed, pushed]);
+});
+
+test("FLW-D22 (review): an upkeep whose session never started (no pid) moves no local branch", () => {
+  const { home } = startedUpkeep("upkeep-no-pid", "sleep", (each) => git(shop(each), "branch", "side", "origin/main"));
+  waitFor(() => upkeepSeen(home).length === 1, "the upkeep session");
+  const file = join(folder(home), "tasks", "a.json");
+  const { pid, ...neverStarted } = taskState(home, "a").upkeep;
+  process.kill(-pid, "SIGKILL");
+  writeFileSync(file, JSON.stringify({ ...taskState(home, "a"), upkeep: neverStarted }));
+  git(shop(home), "branch", "-f", "side", "feat/a");
+  const mine = localTip(home, "side");
+  step(home);
+  assert.equal(taskState(home, "a").upkeep, undefined);
+  assert.equal(localTip(home, "side"), mine);
+});
+
+test("FLW-R5 (review): a session that left the checkout on a branch with no commit is refused, the loop goes on", () => {
+  const { home, before, place } = startedUpkeep("upkeep-orphan", "orphan");
+  settleUpkeep(home, "a");
+  assertRefused(home, before, place, /lacks the branch's tip/);
+});
+
+test("FLW-R5: a stopped session that moved a local branch has it put back too, said; the branch unmarked", () => {
+  const { home } = startedUpkeep("upkeep-moves-stopped", "moves-sleep", (each) => git(shop(each), "branch", "side", "feat/a"));
+  const at = taskState(home, "a").upkeep.localBranches.side;
+  waitFor(() => existsSync(join(home, "moved")), "the session's move");
+  const stopped = stopAll(home);
+  assert.equal(localTip(home, "side"), at);
+  assert.match(stopped.stdout, /side.*put back/);
+  assert.equal(taskState(home, "a").notFollowing, undefined);
+});
+
 test("FLW-R5: while an upkeep session runs no task starts; a stop interrupts it and leaves the branch unmarked", () => {
   const home = makeHome("upkeep-holds", { roadmap: "- a: First\n" });
   writeFileSync(join(home, "upkeep.mode"), "sleep\n");
@@ -2284,6 +2533,46 @@ test("FLW-R11: an impact session that changes its branch: checked, pushed, its t
   assert.ok(isAncestor(home, tip, seen[3]), "c refreshed onto b's change before its impact session");
   settleImpact(home, "c");
   assert.deepEqual(taskState(home, "a").corrections[0].propagated.map((entry) => [entry.task, entry.result, entry.tip]), [["b", "changed", tip], ["c", "unchanged", undefined]]);
+});
+
+test("FLW-R11: an impact session that moved a local branch: its change not pushed, the branch put back, said and recorded", () => {
+  const { home } = correctedStack("impact-moves", { impactModes: ["change-moves", "unchanged"] });
+  git(shop(home), "branch", "side", "origin/main");
+  const at = localTip(home, "side");
+  step(home);
+  const before = mailboxTip(home, "feat/b");
+  const result = settleImpact(home, "b");
+  assert.equal(mailboxTip(home, "feat/b"), before, "nothing pushed");
+  const b = taskState(home, "b");
+  assert.equal(b.impacts.at(-1).result, "failed");
+  assert.match(b.impacts.at(-1).summary, new RegExp(`side.*${at.slice(0, 12)}`));
+  assert.equal(b.impacts.at(-1).summary.includes("\n"), false, "one line in the record");
+  assert.equal(localTip(home, "side"), at);
+  assert.match(result.stdout, /side.*put back/);
+});
+
+test("FLW-R11: an impact session that merged a branch in: nothing pushed, the merge found in the record", () => {
+  const { home } = correctedStack("impact-merges", { impactModes: ["change-merges", "unchanged"] });
+  pushOther(home);
+  step(home);
+  const before = mailboxTip(home, "feat/b");
+  settleImpact(home, "b");
+  assert.equal(mailboxTip(home, "feat/b"), before, "nothing pushed");
+  const last = taskState(home, "b").impacts.at(-1);
+  assert.equal(last.result, "failed");
+  assert.match(last.summary, new RegExp(mailboxTip(home, "feat/other").slice(0, 12)));
+});
+
+test("FLW-R11: a stopped impact session that moved a local branch has it put back, said; still due", () => {
+  const { home } = correctedStack("impact-moves-stopped", { impactModes: ["moves-sleep"] });
+  git(shop(home), "branch", "side", "origin/main");
+  const at = localTip(home, "side");
+  step(home);
+  waitFor(() => existsSync(join(home, "moved")), "the session's move");
+  const stopped = stopAll(home);
+  assert.equal(localTip(home, "side"), at);
+  assert.match(stopped.stdout, /side.*put back/);
+  assert.equal(taskState(home, "b").impact.state, "due");
 });
 
 test("FLW-R11, FLW-D21: an impact session that asks: nothing pushed, its question recorded; the branch not marked, the one above still gets its turn", () => {

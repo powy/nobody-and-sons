@@ -4,6 +4,7 @@
 import { fullCheckAdvice } from "./full-check.mjs";
 import { taskOfBranch } from "./follow.mjs";
 import { judgeSession } from "./tasks.mjs";
+import { mergesText, refusal } from "./upkeep.mjs";
 
 /** The tasks below the given one, nearest first, through each recorded base (a cycle stops the walk). */
 const basesOf = (tasks, task, seen = new Set([task.id])) => {
@@ -55,10 +56,10 @@ export const nextImpact = (tasks, { order, merged, ready }) =>
     .map((id) => tasks[id])
     .find((task) => task !== undefined && open(task, merged) && task.impact?.state === "due" && !basesOf(tasks, task).some((base) => holdsAbove(base, merged)) && ready(task));
 
-/** FLW-R11: the task once its impact session started: `impact` running, as an upkeep's (session, pid, identity, startedAt, returnTo). */
-export const impactStarted = (task, { now, session, pid, identity = {}, returnTo }) => ({
+/** FLW-R11: the task once its impact session started: `impact` running, as an upkeep's (session, pid, identity, startedAt, returnTo, localBranches). */
+export const impactStarted = (task, { now, session, pid, identity = {}, returnTo, localBranches }) => ({
   ...task,
-  impact: { ...task.impact, state: "running", session, pid, startTicks: identity.startTicks, bootId: identity.bootId, startedAt: now.toISOString(), returnTo },
+  impact: { ...task.impact, state: "running", session, pid, startTicks: identity.startTicks, bootId: identity.bootId, startedAt: now.toISOString(), returnTo, ...(localBranches ? { localBranches } : {}) },
 });
 
 /** FLW-R11: how the running impact session stands, as DIR-R11 judges an attempt: null while it lives; else {result, reason, question?}. */
@@ -72,20 +73,24 @@ export const judgeImpact = ({ impact, ...rest }) => {
 /** FLW-R11: the impact session's answer's file name, in tasks/: an `*.outcome.json` (the task readers skip it). */
 export const impactAnswerName = (id) => `${id}.impact.outcome.json`;
 
-/**
- * FLW-R11: why what the session left can't be pushed, or null: a merge in progress, changes not committed, the branch's
- * tip lost, or (review) a merge among its commits: only commits on top are the branch's own work.
- */
-export const impactProblem = ({ mergeInProgress, dirty, hasTip, hasMerges = false }) => {
+/** The problem of the commits an impact session left, or null. `hasMerges`: for a caller without the list of them. */
+const commitsProblem = ({ mergeInProgress, dirty, hasTip, merges = [], hasMerges = merges.length > 0 }) => {
   if (mergeInProgress) return "the session left a merge in progress";
   if (dirty) return "the session left changes not committed";
   if (!hasTip) return "the session's commit lacks the branch's tip: its own work";
-  if (hasMerges) return "the session's commits hold a merge: only commits on top of the branch are pushed";
+  if (hasMerges) return `the session's commits hold a merge: only commits on top of the branch are pushed${merges.length ? `: found ${mergesText(merges)}` : ""}`;
   return null;
 };
 
+/**
+ * FLW-R11: why what the session left can't be pushed, or null: a merge in progress, changes not committed, the branch's
+ * tip lost, (review) a merge among its commits (`merges`: the ones found): only commits on top are the branch's own
+ * work; or local branches changed (`changed`: branchChanges').
+ */
+export const impactProblem = ({ changed = [], ...left }) => refusal(commitsProblem(left), changed);
+
 /** The impact as it was due: the session's fields gone. */
-const asDue = ({ state: _state, session: _session, pid: _pid, startTicks: _ticks, bootId: _boot, startedAt: _started, returnTo: _return, ...due }) => ({ ...due, state: "due" });
+const asDue = ({ state: _state, session: _session, pid: _pid, startTicks: _ticks, bootId: _boot, startedAt: _started, returnTo: _return, localBranches: _branches, ...due }) => ({ ...due, state: "due" });
 
 /**
  * FLW-R11, R12: the task once its impact session ended with `result` (changed, unchanged, blocked, failed, merged):
@@ -130,7 +135,7 @@ export const impactPrompt = ({ project, task, impact, outcomePath, checkCommand,
     `You are an impact session of the director of ${project}, working unattended: the branch ${task.branch} (task ${task.id}) is built on a branch the user corrected. Follow the project's AGENTS.md${rules ? `; the director's rules are in ${rules}` : ""}.`,
     `The corrections, already merged into ${task.branch} (HEAD, detached at its tip):\n${each.join("\n")}`,
     `Read each remark and its change, then check whether ${task.branch}'s own work needs the same change: the same mistake repeated, a name or a behaviour the remark changed and this branch's work also uses. Make that change and nothing else, in commits on top; none when nothing here needs it. Run \`${checkCommand ?? "the project's checks"}\` before you end.`,
-    "Never a rebase; don't switch branch, don't reset, don't push: the loop checks, pushes and records your result.",
+    "Never a rebase; don't switch branch, don't reset, don't push: the loop checks, pushes and records your result. It refuses a result that holds a merge, or when a local branch was made, moved or deleted: make no merge, and leave the local branches as they are.",
     fullCheckAdvice(fullCheckCommand),
     `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what you changed, or why nothing here needed it>"}, or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question for the user, with your recommended answer>"} when it needs the user's judgment.`,
   ]

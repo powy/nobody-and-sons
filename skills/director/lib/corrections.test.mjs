@@ -114,3 +114,15 @@ test("CHK-R5, R8: a correction's retry names the full command and the last faile
   assert.match(text, /expected 1, got 2/);
   assert.match(text, /run the project's full checks/);
 });
+
+test("CHK-R9: a correction's retry is asked for the reviews again; its first attempt is not, whatever the task's own attempts", () => {
+  const refused = { result: "failed", reason: "the session's log shows no run of the arbiter agent: launch it for real" };
+  const promptOf = (attempts) => correctionPrompt({ project: "shop", task: task("a", { attempts }), file: "f.md", filePath: "/c/f.md", outcomePath: "/t/o.json", rules: "CORRECTION.md" });
+  assert.doesNotMatch(promptOf([refused]), /on the code as it ends|refused/);
+  assert.equal(promptOf([refused]), promptOf([]));
+  // The attempt that ran another correction is no attempt of this one either.
+  assert.doesNotMatch(promptOf([{ ...refused, correction: "other.md" }]), /on the code as it ends|refused/);
+  const retry = promptOf([refused, { correction: "f.md", ...refused }]);
+  assert.match(retry, /on the code as it ends/);
+  assert.match(retry, /The last attempt was refused.*arbiter/);
+});

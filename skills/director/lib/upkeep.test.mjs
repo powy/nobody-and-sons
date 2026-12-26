@@ -1,7 +1,7 @@
 // FLW-S3 (FLW-R5, R6, FLW-D18): the upkeep session's state in the task, its judgment, its result's check and its prompt.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted } from "./upkeep.mjs";
+import { branchChanges, judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted } from "./upkeep.mjs";
 import { retired } from "./retire.mjs";
 
 const A = "a".repeat(40);
@@ -132,4 +132,70 @@ test("FLW-R5 (review): the answer's file is an *.outcome.json, which the task re
   assert.equal(upkeepAnswerName("a"), "a.upkeep.outcome.json");
   assert.equal(retired(due(), T1).upkeep, undefined);
   assert.equal(retired(running(), T1).upkeep.state, "running", "a running one is settled first");
+});
+
+// upkeep-result-strict: the result is the merge that was asked, and the local branches are where they were.
+const T = "e".repeat(40);
+const X = "f".repeat(40);
+const judged = (commits, extra = {}) => resultProblem({ mergeInProgress: false, dirty: false, hasTip: true, hasBaseTip: true, tip: A, baseTip: M, commits, ...extra });
+
+test("FLW-R5: a result is the merge of the base's tip into the branch's tip, in that order, with only plain commits on top", () => {
+  assert.equal(judged([{ sha: B, parents: [A, M] }]), null);
+  assert.equal(judged([{ sha: N, parents: [B] }, { sha: B, parents: [A, M] }]), null, "a fix on top");
+  assert.equal(judged([{ sha: N, parents: [M] }]), null, "a base that already holds the branch's tip: nothing to merge, a fix on top");
+});
+
+test("FLW-R5: a result whose merge has other parents is refused, with the parents found and the ones asked", () => {
+  for (const [what, parents] of [["swapped", [M, A]], ["a commit before the merge", [X, M]], ["another base", [A, X]], ["three at once", [A, M, T]]]) {
+    const problem = judged([{ sha: B, parents }]);
+    assert.ok(problem, what);
+    for (const sha of [B, ...parents, A, M]) assert.ok(problem.includes(sha.slice(0, 12)), `${what}: names ${sha.slice(0, 12)}`);
+    assert.equal(problem.includes("\n"), false, "one line");
+  }
+});
+
+test("FLW-R5: a result with a third branch merged in is refused, before or after the merge asked, naming that merge", () => {
+  const after = judged([{ sha: N, parents: [B, T] }, { sha: T, parents: [X] }, { sha: B, parents: [A, M] }]);
+  assert.match(after, /another|other|also/);
+  assert.ok(after.includes(N.slice(0, 12)) && after.includes(T.slice(0, 12)));
+  const before = judged([{ sha: N, parents: [B, M] }, { sha: B, parents: [A, T] }, { sha: T, parents: [X] }]);
+  assert.ok(before.includes(B.slice(0, 12)) && before.includes(T.slice(0, 12)));
+});
+
+test("FLW-R5: the local branches a session changed: moved, deleted, made; none when the record is missing (a session started before it was kept)", () => {
+  const before = { "feat/a": A, "feat/b": B, "feat/c": M };
+  assert.deepEqual(branchChanges(before, before), []);
+  assert.deepEqual(branchChanges(before, { "feat/a": A, "feat/b": N, extra: T }), [
+    { branch: "feat/b", from: B, to: N },
+    { branch: "feat/c", from: M, to: null },
+    { branch: "extra", from: null, to: T },
+  ]);
+  assert.deepEqual(branchChanges(undefined, before), []);
+});
+
+test("FLW-R5: a result is refused when the session changed a local branch, each one named with where it was and what was found", () => {
+  const changed = [{ branch: "feat/b", from: B, to: N }, { branch: "feat/c", from: M, to: null }, { branch: "extra", from: null, to: T }];
+  const problem = judged([{ sha: B, parents: [A, M] }], { changed });
+  for (const part of ["feat/b", B.slice(0, 12), N.slice(0, 12), "feat/c", M.slice(0, 12), "extra", T.slice(0, 12)]) assert.ok(problem.includes(part), part);
+  assert.equal(problem.includes("\n"), false, "one line");
+});
+
+test("FLW-R5: a started upkeep records the local branches; its history doesn't keep them", () => {
+  const started = upkeepStarted(due(), { now: T0, session: "s.jsonl", pid: 42, returnTo: { branch: "feat/z", sha: N }, localBranches: { "feat/a": A } });
+  assert.deepEqual(started.upkeep.localBranches, { "feat/a": A });
+  assert.equal(upkeepEnded(started, { now: T1, result: "failed", reason: "x" }).upkeeps[0].localBranches, undefined);
+});
+
+test("FLW-R5: the prompt says what gets a result refused: another branch merged in, a local branch made, moved or deleted", () => {
+  const text = upkeepPrompt({ project: "shop", task: done(), upkeep: running().upkeep, outcomePath: "/o.json", checkCommand: "npm test", checkLog: "/c.log" });
+  assert.match(text, /no other branch/i);
+  assert.match(text, /local branch/);
+});
+
+test("FLW-R5 (review): a refusal names the local branches changed as well as the result's own problem, in one line", () => {
+  const changed = [{ branch: "feat/b", from: B, to: N }];
+  const problem = resultProblem({ mergeInProgress: false, dirty: true, hasTip: true, hasBaseTip: true, changed });
+  assert.match(problem, /not committed/);
+  assert.match(problem, /feat\/b/);
+  assert.equal(problem.includes("\n"), false);
 });
