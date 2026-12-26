@@ -136,7 +136,8 @@ export const resultProblem = ({ changed = [], ...left }) => refusal(commitProble
  * FLW-R5, R6, FLW-D18: the task once its upkeep session ended, `upkeep` gone and the session added to `upkeeps`:
  * done (`pushed`: the tip pushed): following, its tip and work tip the pushed one (FLW-D12); blocked or failed: marked
  * as not following that pair (FLW-R6), the session's question when it asked one; stopped or quota: unmarked, the pair
- * tried again later. FLW-D25: a short one that asked or failed leaves the upkeep due as it was, for a long one.
+ * tried again later. FLW-D25: a short one that asked or failed leaves the upkeep due as it was, for a long one;
+ * not one without a pid, which may still run, unrecorded: a second session would start beside it.
  */
 export const upkeepEnded = (task, { now, result, reason, question, pushed }) => {
   const { upkeep, ...rest } = task;
@@ -157,7 +158,7 @@ export const upkeepEnded = (task, { now, result, reason, question, pushed }) => 
   if (result === "done") return { ...followed(recorded, { tip: pushed, now }), workTip: pushed };
   // "merged": the branch was merged while the session ran; nothing pushed, the next step retires it.
   if (result === "stopped" || result === "quota" || result === "merged") return recorded;
-  if (upkeep.kind === "short") return { ...recorded, upkeep: { state: "due", base: upkeep.base, tip: upkeep.tip, baseTip: upkeep.baseTip, failure: upkeep.failure, at: upkeep.at } };
+  if (upkeep.kind === "short" && upkeep.pid !== undefined) return { ...recorded, upkeep: { state: "due", base: upkeep.base, tip: upkeep.tip, baseTip: upkeep.baseTip, failure: upkeep.failure, at: upkeep.at } };
   const marked = notFollowing(recorded, { base: upkeep.base, reason: `${failureText(upkeep.failure)}; the upkeep session: ${reason}`, baseTip: upkeep.baseTip, tip: upkeep.tip, now });
   return question ? { ...marked, notFollowing: { ...marked.notFollowing, question } } : marked;
 };

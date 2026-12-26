@@ -221,6 +221,13 @@ test("FLW-D25: a short session that fails or asks leaves the upkeep due for the 
   }
 });
 
+test("FLW-D25 (review): a short session recorded without a pid (the loop died as it started it) marks the branch: no second one beside it", () => {
+  const { pid: _none, ...upkeep } = short().upkeep;
+  const ended = upkeepEnded({ ...short(), upkeep }, { now: T1, result: "failed", reason: "x" });
+  assert.equal(ended.upkeep, undefined);
+  assert.match(ended.notFollowing.reason, /x/);
+});
+
 test("FLW-D25: once: after a short session that failed or asked on this pair, the next is a long one, whose failure marks the branch", () => {
   assert.equal(wasShortTried(due()), false);
   const again = upkeepEnded(short(), { now: T1, result: "failed", reason: "x" });
