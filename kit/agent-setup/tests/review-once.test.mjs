@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import { parseAgent } from "../lib/install-plan.mjs";
 
 const CORE = join(dirname(fileURLToPath(import.meta.url)), "..", "core");
-const read = (...parts) => readFileSync(join(CORE, ...parts), "utf8");
+const read = (...parts) => readFileSync(join(CORE, ...parts), "utf8").replace(/\r\n/g, "\n");
 const flat = (text) => text.replace(/\s+/g, " ");
 const section = (text, heading) => {
   const found = text.split(/^(?=## )/m).find((part) => part.startsWith(`## ${heading}\n`));
@@ -23,20 +23,21 @@ const risk = read("agents", "reviewer-risk.md");
 
 test("CUT-R5: the review runs once per pull request, on its final code, whatever the diff's size", () => {
   assert.match(section(skill, "Before reviewing"), /once per pull request, on its final code/i);
-  assert.match(skill.split("---")[1], /once per pull request/i, "the description says it too");
+  assert.match(parseAgent(skill).description, /once per pull request/i, "the description says it too");
   assert.doesNotMatch(skill, /if the diff is small/i);
 });
 
 test("CUT-R5: a retry, or a later correction, runs the reviews again on its final code", () => {
   const before = section(skill, "Before reviewing");
-  assert.match(before, /a retry of the work, or a correction the user asks for after the review, runs the reviews again on its final (code|commit)/i);
+  assert.match(before, /a retry of the work, or a correction the user asks for after the review, runs the reviews again on its final code/i);
+  assert.match(section(skill, "Review bundle"), /delete any `\.agent-review\/` left by an earlier run/i, "nothing of an earlier run is triaged");
 });
 
 test("CUT-R5: the three reviewers always run, in parallel, in fresh contexts, about the change only", () => {
   const reviewers = section(skill, "Parallel reviewers");
   assert.match(reviewers, /in parallel, each in a fresh context/i);
   assert.match(reviewers, /never the coder's reasoning/i);
-  assert.match(reviewers, /each given the spec and (the )?diff only/i);
+  assert.match(reviewers, /each given the spec and diff only/i);
   assert.match(reviewers, /\*\*reviewer-risk:\*\* always, about the change only/i);
   for (const name of ["reviewer-correctness", "reviewer-design", "reviewer-risk"])
     assert.match(reviewers, new RegExp(`\\*\\*${name}:\\*\\* always[.,]`), name);
@@ -64,6 +65,7 @@ test("CUT-R5: one round of corrections, a second only after a blocking fix in au
   const corrections = section(skill, "Corrections");
   assert.match(corrections, /one round of corrections/i);
   assert.match(corrections, /second round only after a blocking fix in authentication, permissions or the database/i);
+  assert.match(corrections.replace(/[`*]/g, ""), /give reviewer-risk, and any other reviewer that raised those findings/i);
   assert.match(corrections, /never a third/i);
   assert.match(corrections, /check skill in full mode once/i, "the full check after the last round stays");
   assert.doesNotMatch(skill, /3 rounds/i);
@@ -75,7 +77,7 @@ test("CUT-R5: the arbiter's own instructions triage every finding in one pass, a
   assert.match(text, /for each finding, blocking or minor/i);
   assert.match(text, /in one pass/i);
   assert.match(text, /\*\*reject\*\* it only with evidence/i);
-  assert.match(text, /neither changes nor reaches[^.]*out of scope/i, "a finding outside the change is out of scope");
+  assert.match(text, /neither touches nor affects[^.]*out of scope/i, "a finding outside the change is out of scope");
   assert.match(text, /table: ID, source, decision \(accept \/ downgrade \/ reject \/ verify\)/i);
   assert.doesNotMatch(text, /for each blocking finding/i);
 });
@@ -87,4 +89,5 @@ test("CUT-R5: the risk reviewer reads every pull request, and its change only", 
   const text = flat(body);
   assert.match(text, /what the diff adds or touches, and what reaches it/i);
   assert.match(text, /not an audit/i);
+  assert.match(text, /neither touches nor affects[^.]*not a finding/i);
 });
