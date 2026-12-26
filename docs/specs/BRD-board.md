@@ -14,7 +14,7 @@ Today the facts sit in six places: the mailbox's branches, the director's files 
 ## Non-goals
 
 - Reviewing code in the interface: the diff, the comments and the approval of a pull request stay on GitHub; the board links there.
-- Editing a file, a report or a roadmap from the interface.
+- Editing a file or a report from the interface. Adding, moving or rewriting a roadmap item from a page is a later spec of its own (the roadmap's `roadmap-edit-spec`); here a page only opens a wave and leaves an item out (BRD-R27).
 - Going round a project's queue: for a project that has one, the board never merges by itself. It never pushes to `main`, force-pushes or deletes a branch. Only a project with no queue is merged directly, behind its warning (BRD-R13).
 - Leaving GitHub: the board reads pull requests and checks from GitHub and merges there. What it reads without GitHub (the mailbox, the state copy, a branch's changes) is kept apart in the snapshot's sources, so that another forge could be read one day; none is built.
 - A chart package, a front-end framework, a build step, a single-page application.
@@ -128,6 +128,10 @@ A "Correction" is where the code at `main` 611ded8, or two parts of the first dr
   - The page needs the interface's script (BRD-R19). With scripts off, the section lists this factory's lines, then one link per other factory. The local address does the same, scripts or not: a device's cookie is never sent from there.
   - What can't be told apart: the bare 403 a device without a pairing gets (RMT-D12) can't be read from another factory's page, so it looks like a factory that is off. The line says both: `<name> doesn't answer: it is off, or this device isn't paired with it`.
   - How often: when the page opens, then every 2 minutes at most. A factory that didn't answer is asked again only when the page is reloaded, so an expired cookie never brings on the lock of RMT-R12.
+- BRD-R27: Where a stack is shown whole (BRD-R23), the roadmap's first stop line offers `Open this wave`, and an item not started offers `Leave out`, or `Take back` once it is left out. Each is one prepared plan approved with a tap (BRD-D5), as every act of the board, through `nbs director open-wave` and `nbs director skip`, or its opposite. The plan of opening a wave shows the stop line's text, the items above it that aren't merged yet, each with its pull request, and whether the factory installed on the host is behind `main`. Both warn, neither refuses. An item started, delivered or merged offers neither act.
+  - The plan of leaving an item out names the items chained after it: they wait until it is taken back, so nothing is built on work that wasn't done.
+  - A plan is refused at its approval when the roadmap in the VM is no longer the one it read.
+  - The reason of a `Leave out` is optional free text: from the page it goes on standard input, never on the command line (BRD-D13).
   - A factory on another tailnet is only a link: a browser takes each tailnet for a site of its own, and doesn't send the device's cookie from one to the other.
 
 ## Constraints
@@ -193,6 +197,8 @@ A "Correction" is where the code at `main` 611ded8, or two parts of the first dr
 - BRD-D17 (by: agent, 2026-12-25, to confirm): each place where the code, or the draft itself, contradicts a requirement is written beside it as a correction, and the requirement's own text stays. Why: the slices are cut from that text and name its ids. ADR: none
 - BRD-D18 (by: user, 2026-12-26): a board shows one factory, and one section brings together what needs the user in all of them. Why: switching between factories is the simple default (RMT-D14), and a section with the alerts of all is useful. ADR: none
 - BRD-D19 (by: agent, 2026-12-26; to confirm by the user): the page asks each factory, never the host, and a factory that is off reads the same as one the device isn't paired with. Why: RMT-D15; and a refusal that said more would help whoever probes (RMT-D12). ADR: none, until BRD-Q22 is answered: S28 then records the opening, which ADR-0028 doesn't foresee
+- BRD-D20 (by: user, 2026-12-26): changing the roadmap from the interface comes in two sizes. The small one comes with the board's acts: open a wave, leave an item out, take it back (BRD-R27). The full one is a spec of its own, later. Why: none given. ADR: none, until BRD-S31 adds these acts to ADR-0028's
+- BRD-D21 (by: agent, 2026-12-26; to confirm by the user): only the first stop line offers its wave, the page says which items wait for one left out, and the reason of a `Leave out` goes on standard input. Why: the waves are opened in order; an item held by another looks forgotten; BRD-D13. ADR: none
 
 ## Rejected alternatives
 
@@ -243,6 +249,9 @@ Feature flag: none
 | BRD-S23 | Review of the whole feature, with the fixes it calls for | BRD-R1 to BRD-R25 | Usable alone | | none | todo |
 | BRD-S24 | A card offers the corrector's controls: Update now, Urgent, Hold | BRD-R12, BRD-R17 | Usable alone, after ROL's `--update`, `--urgent` and `nbs hold` | | none | todo |
 | BRD-S28 | `Needs you` also lists what waits in the user's other factories | BRD-R26 | Usable alone, after S7, S21 and RMT-S13: nothing changes without `ui.factories`; waits for BRD-Q22 | | none | todo |
+| BRD-S29 | The director leaves out the roadmap items the user marked, and says so | BRD-R27 | Usable alone: roadmap item `roadmap-skipped-items`; nothing marked, nothing changes | | none | todo |
+| BRD-S30 | nbs director open-wave and skip change a running roadmap after one approval | BRD-R27 | Usable alone, after S29: roadmap item `roadmap-open-wave` | | none | todo |
+| BRD-S31 | A stack's page opens the next wave and leaves an item out, after a tap | BRD-R27 | Usable alone, after S25 and S30: roadmap item `board-roadmap-acts` | | none | todo |
 
 ### Slicing rationale
 
@@ -253,6 +262,8 @@ The second part adds one act per slice, each through a command that already exis
 Two slices were added later from the user's notes of 2026-12-25, and keep the numbers they got then: S25 (the stacks done and planned) closes the first part, after the page it adds to; S26 (a branch's changes, read before sending) is optional and closes the second. S27 (a failed check of the forge corrected by itself) was added from the user's message of the same day: optional, behind its key, after S26.
 
 S28 (what waits in the other factories) was added by the user's review of 2026-12-26. It comes after the review of the whole, which doesn't cover it.
+
+S29 to S31 (changing the roadmap) were added by the same review. The roadmap builds them after S27 and before the review of the whole (S23), which reads BRD-R27 too: the director's part first, then the commands, then the page.
 
 ## Stages and next actions
 
@@ -410,6 +421,7 @@ Corrections per branch 0.4
 - `nbs merge <project> <branch|#n> [--stack] [--prepare | --approve <digest>] [--dry-run]`, `nbs merge <project> --withdraw <branch|#n>`, `nbs merge <project> --advance`, `nbs merge <project> --stop <top branch>` (S14, S16).
 - Host-file keys: `projects.<name>.merge` = `"mergify"`, `"auto"` or `"direct"`, absent meaning `"direct"` where no queue is found (S14); `projects.<name>.autoFix`, a boolean, default false (S27); `hourly.stateEveryMinutes`, a whole number from 0, default 2 (S1). Both documented in `config/README.md`.
 - Host-file key read here and defined by RMT: `ui.factories` (RMT-S13). Route `/needs` (S28), remote name only: `{version: 1, factory, at, lines: [{kind, project, title, reason, path}]}`; the policy's `connect-src` on the home page gains the listed addresses (BRD-Q22).
+- Changing the roadmap (S29 to S31): the file that names the items left out, in the director's folder, belongs to DIR; `nbs director open-wave <project>`, `nbs director skip <project> <item id>` and its opposite, each with a prepared plan and its approval, belong to CMD. S29 and S30 write them there. Here: an item of the snapshot's roadmap gains the state `left out` (S31), and three entries of `ACTIONS`.
 - The mark of a pass, `<logs>/state-copy.json` beside the state copy (`factory`'s, readable by its group): `{version: 1, copiedAt, triedAt, result}`, `result` one of `copied`, `failed`, `vm-off`. `copiedAt` moves only with `copied`, and is the copy's age for every reader. Written whole then renamed by both kinds of pass (S1).
 - The hourly engine's flag `--state-only`, and the field `kind` (`hourly` or `state`) in its lock file (S1).
 - The system unit `nbs-state.timer` with its service, installed and removed by `install-host` beside the hourly pair, and held with it by a migration or a move (S1).
@@ -477,7 +489,8 @@ Corrections per branch 0.4
 | BRD-R24 | unit, integration | The changed files of a fixture branch with their counts; markup planted in a changed line; a binary file; a change over the limit; a file not among the listed ones answers 404 before any read. A user's configuration with an external diff is not used; a path that is also a pattern; the time and size limits. |
 | BRD-R25 | unit | Two snapshots with a check newly failed: one correction with the key, none without; the same head and check seen again writes nothing; a draft, a held branch, a correction already waiting; the third failure in a row writes nothing and marks the card. A write that failed is tried again. The fixed commit is not sent; nothing for a closed pull request, a head that isn't the mailbox's tip, or a correction running; the copied log is marked as quoted. |
 | BRD-R26 | unit, integration | Lines of two factories, each with its name and a link to its own address; one factory that doesn't answer within 5 seconds, one that answers 403, one that answers something else: said, and the others' lines still there; no key: the section as BRD-R7 makes it; scripts off and the local address: links only; `/needs` for a paired device, with `read` rights too, 403 without one; readable from a listed factory's page only, never from another machine of the tailnet; markup planted in a title and a path that leaves the factory's address; the policy's exact text with and without the key; no request leaves the host. |
-| Every act (BRD-R10 to R18, ADR-0028) | integration | One table over all of `ACTIONS` and `/correct`: a read-only device's POST is refused; the log line says who approved, how, and what. |
+| BRD-R27 | unit, integration | The first stop line offers its wave, a second one doesn't; the plan with two items unmerged above it and an install behind `main`: both shown, the approval still offered; a roadmap that moved since the plan: refused; `Leave out` on an item not started, `Take back` on one left out, neither on one started, delivered or merged; the items that wait for it named; a reason holding markup and shell characters goes on standard input and is shown as text. |
+| Every act (BRD-R10 to R18, R27, ADR-0028) | integration | One table over all of `ACTIONS` and `/correct`: a read-only device's POST is refused; the log line says who approved, how, and what. |
 
 ## Closing
 <!-- When the last slice is merged: date, flag removal status, lessons learned. -->
