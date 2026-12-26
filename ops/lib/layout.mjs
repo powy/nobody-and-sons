@@ -157,17 +157,38 @@ export const instanceFolder = (config) => (usesWorkspaces(config) ? splitFolders
  * runs and prune's report under $XDG_STATE_HOME/nbs when it is absolute, else ~/.local/state/nbs (UI-R10, PRN-R7);
  * provision-vm's logs under $XDG_STATE_HOME as given, else ~/.local/state; the review reports always under
  * ~/.local/state/nbs/meetings (PRM-Q5). The review reports are reviews/ in the split layout (PRV-R9).
+ * sent (what nbs pr prepared and sent), ui (the interface's own files) and board (where each project's branches stand)
+ * sit under the state folder itself in both layouts; named before their first writer, so nothing makes them yet.
  */
 export const userStatePaths = (config, env, home) => {
   if (usesWorkspaces(config)) {
     const state = `${splitFolders(config.root).instance}/state`;
     // PRV-R9, PRV-D9: reviewsBeforeRename is the reports' folder before PRV-S4, renamed once to reviews/.
-    return { state, uiRuns: `${state}/ui-runs`, provisionLogs: `${state}/provision-vm`, prune: `${state}/prune`, reviews: `${state}/reviews`, reviewsBeforeRename: `${state}/meetings` };
+    return {
+      state,
+      uiRuns: `${state}/ui-runs`,
+      provisionLogs: `${state}/provision-vm`,
+      prune: `${state}/prune`,
+      reviews: `${state}/reviews`,
+      reviewsBeforeRename: `${state}/meetings`,
+      sent: `${state}/pr`,
+      ui: `${state}/ui`,
+      board: `${state}/board`,
+    };
   }
   const homeState = `${home}/.local/state`;
   const xdg = env.XDG_STATE_HOME;
   const state = `${xdg?.startsWith("/") ? xdg : homeState}/nbs`;
-  return { state, uiRuns: `${state}/ui-runs`, provisionLogs: `${xdg || homeState}/nbs/provision-vm`, prune: `${state}/prune`, reviews: `${homeState}/nbs/meetings` };
+  return {
+    state,
+    uiRuns: `${state}/ui-runs`,
+    provisionLogs: `${xdg || homeState}/nbs/provision-vm`,
+    prune: `${state}/prune`,
+    reviews: `${homeState}/nbs/meetings`,
+    sent: `${state}/pr`,
+    ui: `${state}/ui`,
+    board: `${state}/board`,
+  };
 };
 
 /**
