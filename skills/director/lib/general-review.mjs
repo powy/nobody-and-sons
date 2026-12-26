@@ -20,10 +20,11 @@ export const generalReviewText = (command, base) =>
 // How a run is found: each shell text the session ran is read once, without its here-documents, for the places where a
 // command starts (commandStarts); at each, what may stand before a command is passed (PREFIX) until the setting's own
 // text is there (runsAt). So a command quoted in a message, a comment or a file is no run. Not a whole shell: a command
-// in `bash -c "…"`, in a here-document given to a shell, or after another in "$(a && b)" is missed. A miss never
-// blocks: it costs one refusal, not counted, and the prompt says to run the command as written.
+// in `bash -c "…"`, in a here-document given to a shell, after another in "$(a && b)", in backticks, or with quotes
+// the setting doesn't have is missed. A miss never blocks: it costs one refusal, not counted; missed again, the review
+// copy says `not attempted` though it ran. So the prompt says to run the command as written.
 
-/** A home folder as a command may write it:the setting's `~` is often written out by the session, or the reverse. */
+/** A home folder as a command may write it: the setting's `~` is often written out by the session, or the reverse. */
 const HOME = /(?:\$HOME|\$\{HOME\}|\/home\/[^/\s"']+|\/root)(?=\/)/g;
 /** A here-document: its operator, the rest of its first line, and its body, which is text and not commands. */
 const HEREDOC = /(?<!<)<<-?[ \t]*(["']?)(\w+)\1([^\n]*)\n(?:[\s\S]*?\n)?[ \t]*\2(?=\n|$)/g;
@@ -75,7 +76,7 @@ export const ranGeneralReview = (logText, command) => {
  * CUT-R6: whether a review document holds the line that says why the general review was not run, in backticks or bold
  * or not; its reason left to fill (`<reason>`) is none.
  */
-export const saysNotRun = (documentText) => /^[ \t]*(?:[-*][ \t]+)?[`*]*General review:\**[ \t]+not run \((?!<reason>\))[^\S\n]*[^)\s][^)\n]*\)/m.test(documentText);
+export const saysNotRun = (documentText) => /^[ \t]*(?:[-*][ \t]+)?[`*]*General review\**:\**[ \t]+not run \((?!<reason>\))[^\S\n]*[^)\s][^)\n]*\)/m.test(documentText);
 
 /**
  * CUT-R6: whether the general review is set, and a session neither ran it nor said why not. `documentText`: "" without

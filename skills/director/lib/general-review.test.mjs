@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { correctionPrompt } from "./corrections.mjs";
-import { generalReviewText, generalReviewVerdict,isGeneralReviewMissing, isRefusedForGeneralReview, NEITHER_RUN_NOR_SAID, ranGeneralReview, saysNotRun } from "./general-review.mjs";
+import { generalReviewText, generalReviewVerdict, isGeneralReviewMissing, isRefusedForGeneralReview, NEITHER_RUN_NOR_SAID, ranGeneralReview, saysNotRun } from "./general-review.mjs";
 import { endAttempt } from "./tasks.mjs";
 
 const COMMAND = "bash ~/bin/other-review.sh";
@@ -80,7 +80,7 @@ test("CUT-R6: the review document's line says that it was not run, with its reas
 });
 
 test("CUT-R6: the line counts in backticks or in bold, and not with its reason left to fill", () => {
-  for (const text of ["- `General review: not run (not signed in)`", "**General review: not run (not signed in)**", "* **General review:** not run (not signed in)"]) assert.equal(saysNotRun(text), true, text);
+  for (const text of ["- `General review: not run (not signed in)`", "**General review: not run (not signed in)**", "* **General review:** not run (not signed in)", "- **General review**: not run (not signed in)"]) assert.equal(saysNotRun(text), true, text);
   for (const text of ["General review: not run (<reason>)", "- `General review: not run (<reason>)`"]) assert.equal(saysNotRun(text), false, text);
 });
 

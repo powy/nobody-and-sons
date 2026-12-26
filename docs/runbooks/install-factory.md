@@ -94,7 +94,7 @@ It runs Codex, signed in by hand once per VM, like Claude: no image holds a cred
    codex login status
    ```
 3. Check that it reads code, still in the VM: from the checkout, `codex exec --sandbox read-only "Run git log -1 --format=%H and give me its output only"` must answer the checkout's last commit.
-4. Name the review's command in the project's `~/director/<project>/settings.json`, key `generalReviewCommand` (CUT-R6): the loop gives it to each session with `origin/<base>` after it. Set it only once `provision-vm` has installed a loop that knows the key: an older one refuses an unknown setting and starts nothing. It applies from the next session.
+4. Name the review's command in the VM, in `~/director/<project>/settings.json`, key `generalReviewCommand` (CUT-R6): the loop gives it to each session with `origin/<base>` after it, so it must take the base as its last argument. Set it only once `provision-vm` has installed a loop that knows the key: an older one refuses an unknown setting and starts nothing. It applies from the next session.
 
 **A VM created from an older image** keeps working without it; `provision-vm` doesn't add it. Create the VM again from the new image. Or, only if `codex --version` there gives the `codex.version` of `config/defaults.json` (the helper must be of the same release), add the three parts by hand, in the VM:
 ```
