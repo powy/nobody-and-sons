@@ -184,7 +184,7 @@ Feature flag: none — each slice is usable alone (see the table).
 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| CUT-S1 | nbs-director check lists every problem of a roadmap folder, read with the loop's own parser | CUT-R11 | usable alone: reads only | | none | todo |
+| CUT-S1 | nbs-director check lists every problem of a roadmap folder, read with the loop's own parser | CUT-R11 | usable alone: reads only | branch `feat/director-check-folder` | [S1](../reports/CUT/S1_2026-12-26-2154Z_none_director-check-folder.md) | in review |
 | CUT-S2 | nbs director send installs a roadmap folder in the director's folder once the VM's check accepts it | CUT-R11 | usable alone, after S1 | | none | todo |
 | CUT-S3 | A task's prompt names its section of the cut | CUT-R1, CUT-R2 | usable alone: without `cuts/`, the prompt is unchanged | | none | todo |
 | CUT-S4 | The loop records each delivered branch's size against the aim | CUT-R3 | usable alone: a record, and one line asked above the aim | | none | todo |
