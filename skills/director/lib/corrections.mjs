@@ -4,6 +4,7 @@
 import { fullCheckAdvice, lastCheckText } from "./full-check.mjs";
 import { listed } from "./follow.mjs";
 import { isRetired } from "./retire.mjs";
+import { retryReviewText } from "./review-ran.mjs";
 
 const NAME = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$/;
 // The roadmap's rule for an id (lib/roadmap.mjs).
@@ -136,6 +137,7 @@ export const correctionPrompt = ({ project, task, branch = task.branch, file, fi
     earlier.length ? `Earlier attempts of this correction: ${earlier.map((attempt, index) => `attempt ${index + 1}: ${attempt.result}${attempt.reason ? ` (${attempt.reason})` : ""}`).join("; ")}.` : "",
     lastCheckText({ attempts: ofThis }),
     fullCheckAdvice(fullCheckCommand),
+    retryReviewText(earlier),
     fold,
     `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what changed, or why nothing had to>"} when the remark is done, committed and checked, or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question, with your recommended answer>"} when it needs the user.`,
   ]

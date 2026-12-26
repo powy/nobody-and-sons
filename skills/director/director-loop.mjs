@@ -21,8 +21,8 @@ import { checksRecord, checksRecordPath, checksRecordText, nextFullCheck } from 
 import { buildCacheFlag, cleanupCommands, cleanupDue, cleanupLine, diskHold, DOCKER_TIMEOUT_MS, freeBytesOf as freeBytesMeasured, freeBytesOverride, plainCount } from "./lib/disk.mjs";
 import { claudeFlags, parseSettings } from "./lib/settings.mjs";
 import { checksHold, fullCheckAdvice, fullCheckVerdict, lastCheckText, logTail, unsetVerdict } from "./lib/full-check.mjs";
-import { reviewMissingVerdict } from "./lib/review-ran.mjs";
-import { foldAdvice, wipCommits, wipSubject } from "./lib/work-in-progress.mjs";
+import { retryReviewText, reviewMissingVerdict } from "./lib/review-ran.mjs";
+import { foldAdvice, wipCommits, wipMessage } from "./lib/work-in-progress.mjs";
 import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/tasks.mjs";
 import { nextTurn, stackLine } from "./lib/turns.mjs";
 import { parseNameStatus, specStatus, specWaits } from "./lib/stack.mjs";
@@ -30,7 +30,7 @@ import { followBase, followDecision, followed, followOrder, listed, notFollowing
 import { branchFate, isRetired, retired, worktreeFate } from "./lib/retire.mjs";
 import { correctionEnded, correctionMoved, correctionPrompt, nextCorrection, parseCorrectionName } from "./lib/corrections.mjs";
 import { impactAnswerName, impactEnded, impactProblem, impactPrompt, impactStarted, impactsDue, judgeImpact, nextImpact, propagationRecorded } from "./lib/impact.mjs";
-import { judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted } from "./lib/upkeep.mjs";
+import { branchChanges, branchChangeText, judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted } from "./lib/upkeep.mjs";
 
 const USAGE = "usage: director-loop [--dry-run] [--once] [project]";
 const GATE = join(dirname(fileURLToPath(import.meta.url)), "director-gate.mjs");
@@ -320,11 +320,12 @@ const commitLeftovers = (checkout, task, result) => {
     console.log(`${task.id}: its session left a merge with unresolved conflicts: aborted`);
   }
   if (!git(checkout, "status", "--porcelain").out) return null;
-  // DSK-Q4: --no-verify, the director's rescue commit: a project's commit hooks don't refuse it (the checks run before the push).
+  // DSK-Q4: --no-verify, the director's rescue commit: a project's pre-commit and commit-msg hooks don't refuse it (the checks run before the push).
+  // git still runs prepare-commit-msg: a refusal there is returned like any other error (DSK-R3).
   const steps = [
     ...(git(checkout, "branch", "--show-current").out !== task.branch ? [["switch", "-q", task.branch]] : []),
     ["add", "-A"],
-    ["commit", "-q", "--no-verify", "-m", wipSubject(task.id, result)],
+    ["commit", "-q", "--no-verify", "-m", wipMessage(task.id, result)],
   ];
   for (const gitArgs of steps) {
     const run = git(checkout, ...gitArgs);
@@ -738,6 +739,7 @@ const prompt = (project, item, task, outcomePath, conflict, place, fullCheckComm
     task?.attempts.length ? `Earlier attempts of this task: ${task.attempts.map((attempt, index) => `attempt ${index + 1}: ${attempt.result}${attempt.reason ? ` (${attempt.reason})` : ""}`).join("; ")}.` : "",
     lastCheckText(task),
     fullCheckAdvice(fullCheckCommand),
+    retryReviewText(task?.attempts ?? []),
     fold,
     `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what you did>"} when the task is done and its checks pass (optionally with "reviewTime": "<your estimate of the review time, and what deserves the most attention>"), or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question, with your recommended answer>"} when it needs the user.`,
   ]
@@ -1090,6 +1092,7 @@ const startDueImpact = (paths, project, settings, tasks, tips, merged) => {
     return;
   }
   const returnTo = checkoutPlace(checkout);
+  const localBranches = localBranchTips(checkout);
   const detached = git(checkout, "switch", "-q", "--detach", task.tip);
   if (detached.status !== 0) {
     console.log(`${task.id}: its impact session waits: can't check out its tip: ${detached.err}`);
@@ -1100,7 +1103,7 @@ const startDueImpact = (paths, project, settings, tasks, tips, merged) => {
   const outcomePath = impactAnswerPath(paths, task.id);
   if (existsSync(outcomePath)) renameSync(outcomePath, `${outcomePath}.${stamp(now)}`);
   // Recorded as running before the spawn, as an upkeep (a loop that dies in between never starts a second one).
-  writeTask(paths.tasks, impactStarted(task, { now, session, returnTo }));
+  writeTask(paths.tasks, impactStarted(task, { now, session, returnTo, localBranches }));
   const pid = spawnClaude(paths, session, {
     prompt: impactPrompt({ project, task, impact: task.impact, outcomePath, checkCommand: settings.checkCommand, fullCheckCommand: settings.fullCheckCommand, correctionsFolder: correctionsFolder(paths), rules: SKILL }),
     flags: claudeFlags(settings, "upkeep"),
@@ -1114,18 +1117,21 @@ const startDueImpact = (paths, project, settings, tasks, tips, merged) => {
     console.log(`${task.id}: claude could not be started: its impact session waits`);
     return;
   }
-  writeTask(paths.tasks, impactStarted(task, { now, session, pid, identity: identityOf(pid), returnTo }));
+  writeTask(paths.tasks, impactStarted(task, { now, session, pid, identity: identityOf(pid), returnTo, localBranches }));
   commitFolder(paths.folder, `director: ${task.id} impact session started`);
   console.log(`${task.id}: an impact session checks ${task.branch} against the correction ${impactFiles(task)} (session ${session})`);
 };
 
-/** FLW-R11: what the session left: { tip } pushed after the check, {} when it changed nothing, or { problem }. */
-const deliverImpact = (paths, task, settings) => {
+/**
+ * FLW-R11: what the session left: { tip } pushed after the check, {} when it changed nothing, or { problem }.
+ * `changed`: the local branches it changed.
+ */
+const deliverImpact = (paths, task, settings, changed) => {
   const checkout = paths.checkout;
   const dirty = git(checkout, "status", "--porcelain").out !== "";
   const hasTip = contains(checkout, task.tip, "HEAD");
-  const hasMerges = hasTip && git(checkout, "rev-list", "--merges", "-n", "1", `${task.tip}..HEAD`).out !== "";
-  const problem = impactProblem({ mergeInProgress: mergeInProgress(checkout), dirty, hasTip, hasMerges });
+  const merges = hasTip ? mergesSince(checkout, [task.tip]) : [];
+  const problem = impactProblem({ mergeInProgress: mergeInProgress(checkout), dirty, hasTip, merges, changed });
   if (problem !== null) return { problem };
   const head = mustGit(checkout, "rev-parse", "HEAD");
   if (head === task.tip) return {};
@@ -1178,14 +1184,16 @@ const settleImpact = (paths, settings, task, { stopRequested, dryRun }) => {
   if (alive) interrupt(impact);
   const now = new Date();
   const checkout = paths.checkout;
+  const changed = sessionBranchChanges(checkout, impact, existsSync(answerPath));
   const merged = judged.result === "done" && mergedMeanwhile(checkout, task);
-  const delivered = judged.result === "done" && !merged ? deliverImpact(paths, task, settings) : {};
+  const delivered = judged.result === "done" && !merged ? deliverImpact(paths, task, settings, changed) : {};
   // Review: the session's texts cut before they are kept twice (the task, the corrected task's record): a task file
   // over the host's limit leaves the review report.
   const { reason, question, ...judgedRest } = impactResult(judged, merged, delivered);
   const result = { ...judgedRest, reason: cutText(reason), question: cutText(question) };
   const pushed = delivered.tip ? recordPush(paths, task, settings, checkout, delivered.tip, "full") : {};
   if (delivered.tip) moveLocalBranch(checkout, task.branch, delivered.tip);
+  putBranchesBack(checkout, `${task.id}: its impact session`, impact, changed);
   putBack(checkout, impact.returnTo);
   const ended = impactEnded({ ...task, ...pushed }, { now, result: result.result, summary: result.reason ?? "", question: result.question, pushed: delivered.tip });
   writeTask(paths.tasks, ended);
@@ -1211,6 +1219,71 @@ const upkeepAnswerPath = (paths, id) => join(paths.tasks, upkeepAnswerName(id));
 const mergeInProgress = (checkout) => git(checkout, "rev-parse", "-q", "--verify", "MERGE_HEAD").status === 0;
 /** What the checkout has: its branch (empty when detached) and its commit. */
 const checkoutPlace = (checkout) => ({ branch: git(checkout, "branch", "--show-current").out, sha: git(checkout, "rev-parse", "HEAD").out });
+
+/** FLW-R5, R11: the checkout's local branches, branch → commit. */
+const localBranchTips = (checkout) =>
+  Object.fromEntries(
+    mustGit(checkout, "for-each-ref", "--format=%(objectname) %(refname:lstrip=2)", "refs/heads/")
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => line.split(" "))
+      .map(([sha, branch]) => [branch, sha]),
+  );
+
+/** FLW-R5, R11: the merges HEAD holds that none of these tips does, {sha, parents} each. HEAD must have a commit. */
+const mergesSince = (checkout, tips) =>
+  mustGit(checkout, "rev-list", "--merges", "--parents", "HEAD", ...tips.map((tip) => `^${tip}`))
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => line.split(" "))
+    .map(([sha, ...parents]) => ({ sha, parents }));
+
+/**
+ * FLW-D22: whether a branch only went forward to commits the mailbox's branch of the same name holds: `nbs start`
+ * updating main (CMD-R7), or the loop's own move after a push, when it died before recording it.
+ */
+const fromMailbox = (checkout, { branch, from, to }) => from !== null && to !== null && contains(checkout, from, to) && contains(checkout, to, `origin/${branch}`);
+
+/**
+ * FLW-R5, R11: the local branches changed since the session (`running`: the task's upkeep or impact) started; none for
+ * one that never did: no pid, and no answer (`answered`), which one started just before the loop died can leave.
+ */
+const sessionBranchChanges = (checkout, running, answered) =>
+  running.pid === undefined && !answered ? [] : branchChanges(running.localBranches, localBranchTips(checkout)).filter((change) => !fromMailbox(checkout, change));
+
+const NO_COMMIT = "0".repeat(40);
+
+/**
+ * FLW-D22: one changed branch put back where it was, the commit found on it kept at `foundRef` first: it may be a
+ * person's, made meanwhile. Left as it is when the session made it, or when another worktree has it checked out.
+ * Returns what was done, in words.
+ */
+const putBranchBack = (checkout, { branch, from, to }, foundRef) => {
+  if (from === null) return "left there";
+  const elsewhere = to === null ? null : checkedOutElsewhere(checkout, branch);
+  if (elsewhere !== null) return `left there: checked out in ${elsewhere}`;
+  const kept = to === null ? null : git(checkout, "update-ref", foundRef, to);
+  if (kept !== null && kept.status !== 0) return `left there: the commit found couldn't be kept: ${kept.err}`;
+  const back = git(checkout, "update-ref", `refs/heads/${branch}`, from, to ?? NO_COMMIT);
+  if (back.status !== 0) return `it couldn't be put back: ${back.err}`;
+  return kept === null ? "put back" : `put back, the commit found kept at ${foundRef}`;
+};
+
+/**
+ * FLW-R5, R11: the local branches a session (`who`; `running`: the task's upkeep or impact) changed put back, each said.
+ * Before putBack, which may switch to one of them.
+ */
+const putBranchesBack = (checkout, who, running, changed) => {
+  if (changed.length === 0) return;
+  // The reset ends a merge in progress, which the switch would refuse. Off the session's commit first: a loop that dies
+  // in here must not find a refused result at HEAD with its branches in order, and push it.
+  git(checkout, "reset", "-q", "--hard");
+  git(checkout, "switch", "-q", "--detach", running.returnTo.sha);
+  for (const change of changed) {
+    const foundRef = `refs/nbs/found/${running.session.replace(/\.jsonl$/, "")}/${change.branch}`;
+    console.log(`${who} changed a local branch: ${branchChangeText(change)}: ${putBranchBack(checkout, change, foundRef)}`);
+  }
+};
 
 /** FLW-R5: the checkout put back on what it had before the upkeep (its branch, or its commit), the merge undone. */
 const putBack = (checkout, returnTo) => {
@@ -1241,6 +1314,7 @@ const startDueUpkeep = (paths, project, settings, tips, merged) => {
     return;
   }
   const returnTo = checkoutPlace(checkout);
+  const localBranches = localBranchTips(checkout);
   const detached = git(checkout, "switch", "-q", "--detach", tip);
   const merge = detached.status === 0 ? mergeCommit(checkout, task.branch, base, baseTip) : detached;
   const conflicted = merge.status !== 0 && mergeInProgress(checkout);
@@ -1264,7 +1338,7 @@ const startDueUpkeep = (paths, project, settings, tips, merged) => {
   const checkLog = join(paths.sessions, `${task.attempts.at(-1).session}.check.log`);
   // Recorded as running before the spawn (review): a loop that dies in between finds it held, never starts a second
   // session in the checkout; with no pid, it ends as failed at the next step.
-  writeTask(paths.tasks, upkeepStarted(task, { now, session, returnTo }));
+  writeTask(paths.tasks, upkeepStarted(task, { now, session, returnTo, localBranches }));
   const pid = spawnClaude(paths, session, {
     prompt: upkeepPrompt({ project, task, upkeep: task.upkeep, outcomePath, checkCommand: settings.checkCommand, fullCheckCommand: settings.fullCheckCommand, checkLog, rules: SKILL }),
     flags: claudeFlags(settings, "upkeep"),
@@ -1278,7 +1352,7 @@ const startDueUpkeep = (paths, project, settings, tips, merged) => {
     console.log(`${task.id}: claude could not be started: its upkeep waits`);
     return;
   }
-  writeTask(paths.tasks, upkeepStarted(task, { now, session, pid, identity: identityOf(pid), returnTo }));
+  writeTask(paths.tasks, upkeepStarted(task, { now, session, pid, identity: identityOf(pid), returnTo, localBranches }));
   commitFolder(paths.folder, `director: ${task.id} upkeep session started`);
   console.log(
     failure.kind === "conflict"
@@ -1288,14 +1362,25 @@ const startDueUpkeep = (paths, project, settings, tips, merged) => {
 };
 
 /**
- * FLW-R5: what the session left, pushed: a finished merge holding both tips, checked (FLW-Q3). { tip } pushed, or
- * { problem } why not.
+ * FLW-R5: what the session left, pushed: the merge that was asked, finished, checked (FLW-Q3), and no local branch
+ * changed (`changed`). { tip } pushed, or { problem } why not.
  */
-const deliverUpkeep = (paths, task, settings) => {
+const deliverUpkeep = (paths, task, settings, changed) => {
   const checkout = paths.checkout;
   const { tip, baseTip } = task.upkeep;
   const dirty = git(checkout, "status", "--porcelain").out !== "";
-  const problem = resultProblem({ mergeInProgress: mergeInProgress(checkout), dirty, hasTip: contains(checkout, tip, "HEAD"), hasBaseTip: contains(checkout, baseTip, "HEAD") });
+  const hasTip = contains(checkout, tip, "HEAD");
+  const hasBaseTip = contains(checkout, baseTip, "HEAD");
+  const problem = resultProblem({
+    mergeInProgress: mergeInProgress(checkout),
+    dirty,
+    hasTip,
+    hasBaseTip,
+    tip,
+    baseTip,
+    commits: hasTip && hasBaseTip ? mergesSince(checkout, [tip, baseTip]) : [],
+    changed,
+  });
   if (problem !== null) return { problem };
   // REV-R3, CHK-R7: the commit checked, with the full command, is the one pushed.
   const head = mustGit(checkout, "rev-parse", "HEAD");
@@ -1335,14 +1420,16 @@ const settleUpkeep = (paths, settings, task, { stopRequested, dryRun }) => {
   if (alive) interrupt(upkeep);
   const now = new Date();
   const checkout = paths.checkout;
+  const changed = sessionBranchChanges(checkout, upkeep, existsSync(answerPath));
   const merged = judged.result === "done" && mergedMeanwhile(checkout, task);
-  const delivered = judged.result === "done" && !merged ? deliverUpkeep(paths, task, settings) : {};
+  const delivered = judged.result === "done" && !merged ? deliverUpkeep(paths, task, settings, changed) : {};
   const result = merged ? { result: "merged", reason: "its branch was merged meanwhile: nothing pushed" } : delivered.problem ? { result: "failed", reason: delivered.problem } : judged;
   // REV-R2, R3: the records of the new tip, written before anything else can fail; the base main once the stack base
   // was merged.
   const pushed = delivered.tip ? { ...recordPush(paths, { ...task, base: upkeep.base }, settings, checkout, delivered.tip, "full"), base: upkeep.base } : {};
   // Moved before the checkout goes back, so a checkout that was on the branch goes back to its new tip.
   if (delivered.tip) moveLocalBranch(checkout, task.branch, delivered.tip);
+  putBranchesBack(checkout, `${task.id}: its upkeep session`, upkeep, changed);
   putBack(checkout, upkeep.returnTo);
   const ended = upkeepEnded({ ...task, ...pushed }, { now, result: result.result, reason: result.reason, question: result.question, pushed: delivered.tip });
   writeTask(paths.tasks, ended);
