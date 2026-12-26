@@ -18,6 +18,7 @@ import { writeWhole } from "./lib/files.mjs";
 import { takeLock } from "./lib/lock.mjs";
 import { bootId, identityOf, readStat } from "./lib/proc.mjs";
 import { git, GIT_ENV, GIT_TIMEOUT_MS } from "./lib/git.mjs";
+import { contains, mergedNow } from "./lib/merged.mjs";
 import { sessionRunning } from "./lib/process.mjs";
 import { ALLOWED_STATUSES, lastRateLimitStatus } from "./lib/quota.mjs";
 import { parseRoadmap } from "./lib/roadmap.mjs";
@@ -42,6 +43,7 @@ import { branchChanges, branchChangeText, judgeUpkeep, nextUpkeep, resultProblem
 
 const USAGE = "usage: director-loop [--dry-run] [--once] [project]";
 const GATE = join(dirname(fileURLToPath(import.meta.url)), "director-gate.mjs");
+const WATCHED_CHECK = join(dirname(fileURLToPath(import.meta.url)), "director-watched-check.mjs");
 // DIRECTOR_TEST_STEP_PAUSE_MS: a test's shorter pause between steps (a plain number of milliseconds).
 const STEP_PAUSE_MS = plainCount(process.env.DIRECTOR_TEST_STEP_PAUSE_MS) ?? 60_000;
 const STOP_GRACE_MS = 60_000;
@@ -390,39 +392,58 @@ const runCheck = (paths, task, settings, checkout) => {
 };
 
 // The time limit rounded: Node refuses one that is not a whole number of milliseconds.
-/** One run of the full check in its copy, its output appended to `log`: spawnSync's result, and the tail of what this run wrote. */
-const runInCopy = ({ fullCheckCommand, taskHours }, copyPath, log) => {
+/**
+ * One run of the full check in its copy, its output appended to `log`: spawnSync's result, and the tail of what this run
+ * wrote. `watch` ({ checkout, tips }, CHK-D8): the run is ended once main holds one of these tips, `merged` then said.
+ */
+const runInCopy = ({ fullCheckCommand, taskHours }, copyPath, log, watch) => {
   const output = openSync(log, "a");
   try {
     const from = fstatSync(output).size;
-    const result = spawnSync("sh", ["-c", fullCheckCommand], { cwd: copyPath, stdio: ["ignore", output, output], timeout: Math.round(taskHours * HOUR_MS) });
+    const timeout = Math.round(taskHours * HOUR_MS);
+    const result = watch
+      ? runWatched({ command: fullCheckCommand, timeoutMs: timeout, ...watch }, copyPath, output)
+      : spawnSync("sh", ["-c", fullCheckCommand], { cwd: copyPath, stdio: ["ignore", output, output], timeout });
     return { result, log, tail: logTail(readFrom(log, from)) };
   } finally {
     closeSync(output);
   }
 };
 
+/** CHK-D8: a command run through director-watched-check: spawnSync's result, with `merged` when its branch's merge ended it. */
+const runWatched = (watched, cwd, output) => {
+  const watcher = spawnSync(process.execPath, [WATCHED_CHECK, JSON.stringify(watched)], { cwd, stdio: ["ignore", output, output, "pipe"], encoding: "utf8" });
+  const answer = watcher.output?.[3];
+  if (!answer) return { status: null, signal: watcher.signal, error: watcher.error ?? new Error("its watcher ended without an answer") };
+  const { status, signal, timedOut, merged } = JSON.parse(answer);
+  // As spawnSync says a time limit.
+  return { status: timedOut ? null : status, signal, merged, ...(timedOut ? { error: Object.assign(new Error("timed out"), { code: "ETIMEDOUT" }) } : {}) };
+};
+
 /**
  * CHK-R1, R4, R5: the full check command in a clean copy of `tip`: { failure, recordExtras }. `failure`: null when it passes, else
  * the attempt's end (failed with its tail for the retry, or blocked on exit 75). CHK-D7: a failed run is followed by one
  * more in the same copy, never a third; `recordExtras` ({ note, log }) then says so for the records. Never throws: a copy or a log
- * that can't be made or written (disk full) fails the attempt.
+ * that can't be made or written (disk full) fails the attempt. `watch` (CHK-D8, runInCopy's): a check its branch's merge
+ * ended gives { merged: true } instead.
  */
-const runFullCheck = (paths, task, settings, checkout, tip) => {
+const runFullCheck = (paths, task, settings, checkout, tip, watch) => {
   const command = settings.fullCheckCommand;
   if (command === null) return { failure: unsetVerdict() };
   // CHK-R4: the check runs in a fresh worktree of the tip, removed after, pass or fail.
   const copy = cleanCopy(checkout, tip, task.id);
   if (copy.problem !== undefined) return { failure: { result: "failed", reason: `the clean copy of ${tip.slice(0, 12)} for the full check could not be made: ${copy.problem}` } };
   try {
-    const first = runInCopy(settings, copy.path, checkLogPath(paths, task));
+    const first = runInCopy(settings, copy.path, checkLogPath(paths, task), watch);
+    if (first.result.merged) return { merged: true };
     const firstFailure = fullCheckVerdict({ ...first, command });
     if (settings.fullCheckRuns === 1 || !runsAgain(first.result)) return { failure: firstFailure };
     // CHK-R4: what is pushed is the tip: a second run never passes on what the first changed.
     const problem = restoreCopy(copy.path, tip);
     console.log(`${task.id}: ${firstFailure.reason}: ${problem === null ? "run once more" : `no second run: ${problem}`}`);
     if (problem !== null) return { failure: firstFailure };
-    const second = runInCopy(settings, copy.path, checkLogPath(paths, task, 2));
+    const second = runInCopy(settings, copy.path, checkLogPath(paths, task, 2), watch);
+    if (second.result.merged) return { merged: true };
     const failure = fullCheckVerdict({ ...second, command, firstLog: first.log });
     const note = failure === null ? flakyNote(first.log) : failedTwiceNote(first.log, second.log);
     console.log(`${task.id}: ${note}`);
@@ -1010,8 +1031,6 @@ const mailboxTips = (checkout, dryRun) => {
   return new Map(refs.out.split("\n").filter(Boolean).map((line) => line.split(" ")).filter(([name]) => name !== "HEAD"));
 };
 
-const contains = (checkout, ancestor, tip) => git(checkout, "merge-base", "--is-ancestor", ancestor, tip).status === 0;
-
 /**
  * The local branch moved to the new tip when it was at (or behind) it and isn't checked out anywhere: else left, said.
  * Never a throw: the push it follows is recorded already (review).
@@ -1130,10 +1149,19 @@ const fullChecksMissing = (paths, dryRun, merged) => {
   return { unchecked: withVerdict(undefined), failing: withVerdict("fail") };
 };
 
+/** FLW-D12: the tips whose arrival in main says a task is merged: its work tip, its tip. */
+const tipsOf = (task) => [workTipOf(task), task.tip].filter((tip) => tip !== undefined);
+
+/** CHK-D8: whether the mailbox moved since the refreshes: a merged branch to retire, or a branch that no longer holds its base. */
+const refreshesDue = (checkout, { tasks, tips }, merged) =>
+  [...merged].some((id) => !isRetired(tasks[id])) || followOrder(tasks, merged).some((id) => followDue(checkout, tips, tasks[id], followBase(tasks[id], tasks, merged)).decision === "refresh");
+
 /**
  * CHK-D8: one run of the full check, on the first stack that needs one (stackPlan), among those holding one of `ids` when
- * given: in a clean copy of the branch's tip, its result recorded for that tip, and on the stack's branches it covers. A failure isn't run again until the tip moves. Nothing is pushed. The mailbox is
- * read again first: only the last tips are checked. True when the step was used: a run judged; false when nothing ran or the environment kept it from being judged (exit 75,
+ * given: in a clean copy of the branch's tip, ended if it, or a branch below it, is merged meanwhile (what is left of the
+ * stack then moves); its result recorded for that tip, and on the stack's branches it covers. A failure isn't run again until the tip moves. Nothing is pushed. The mailbox is
+ * read again first: only the last tips are checked. True when the step was used: a run judged or ended, or the mailbox
+ * moved, so that the refreshes come first; false when nothing ran or the environment kept it from being judged (exit 75,
  * no copy: nothing recorded, tried again later). Never throws.
  */
 const checkNextStack = (paths, settings, { dryRun, ids }) => {
@@ -1157,9 +1185,19 @@ const checkNextStack = (paths, settings, { dryRun, ids }) => {
     console.log(`the full checks wait: uncommitted changes in ${checkout}`);
     return false;
   }
+  if (refreshesDue(checkout, read, merged)) {
+    console.log("the full checks wait: the mailbox moved: the done branches follow it first");
+    return true;
+  }
   const tip = tips.get(task.branch);
   console.log(`${task.id}: the full check of ${task.branch} at ${tip.slice(0, 12)}${stack.length === 1 ? "" : `, for its stack (${listed(stack.map((id) => read.tasks[id].branch))})`}`);
-  const { failure, recordExtras } = runFullCheck(paths, task, settings, checkout, tip);
+  const checked = stack.slice(0, stack.indexOf(task.id) + 1).map((id) => read.tasks[id]);
+  const { failure, recordExtras, merged: mergedDuring } = runFullCheck(paths, task, settings, checkout, tip, { checkout, tips: checked.flatMap(tipsOf) });
+  if (mergedDuring) {
+    const gone = checked.filter((one) => tipsOf(one).some((tipOfOne) => contains(checkout, tipOfOne, "origin/main")));
+    console.log(`${task.id}: its full check is ended: ${listed(gone.map((one) => one.branch))} was merged meanwhile`);
+    return true;
+  }
   // A code failure (the verdict keeps the check for a retry's prompt) is a verdict on the tip; the environment's
   // (exit 75), a clean copy that couldn't be made, an unset command are not.
   if (failure !== null && (failure.result !== "failed" || failure.check === undefined)) {
@@ -1569,10 +1607,7 @@ const deliverUpkeep = (paths, task, settings, changed) => {
  * FLW-R5 (review): whether the task's branch was merged while its session ran (FLW-D12: main has its work tip or its
  * tip), the mailbox fetched first: then nothing is pushed, and the next step retires it (FLW-R15).
  */
-const mergedMeanwhile = (checkout, task) => {
-  git(checkout, "fetch", "-q", "origin");
-  return [workTipOf(task), task.tip].some((tip) => tip !== undefined && contains(checkout, tip, "origin/main"));
-};
+const mergedMeanwhile = (checkout, task) => mergedNow(checkout, tipsOf(task));
 
 /**
  * FLW-R5, R6: the running upkeep session settled, at each step while one runs (the step holds after it): still
@@ -1741,6 +1776,11 @@ const refreshDoneBranches = (paths, settings, plan, tips) => {
       if (git(checkout, "status", "--porcelain").out) {
         console.log(`done branches not refreshed: uncommitted changes in ${checkout}`);
         break;
+      }
+      // CHK-D8: the walk's checks take minutes: a branch merged since it began is left to the next step, which retires it.
+      if (mergedMeanwhile(checkout, task)) {
+        console.log(`${task.id}: ${task.branch} was merged meanwhile: not refreshed`);
+        continue;
       }
       const result = refreshBranch(paths, task, settings, base, baseTip);
       if (result.upkeep !== undefined || result.reason !== undefined) {

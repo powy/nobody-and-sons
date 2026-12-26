@@ -227,7 +227,8 @@ const run = (home, ...args) =>
   spawnSync(process.execPath, [loop, ...args], {
     encoding: "utf8",
     // DIRECTOR_TEST_FREE_BYTES stands in for the disk (DSK-R2): plenty, unless the home has a free.bytes file.
-    env: { ...gitEnv, HOME: home, DIRECTOR_TEST_FREE_BYTES: existsSync(join(home, "free.bytes")) ? readFileSync(join(home, "free.bytes"), "utf8").trim() : String(100 * 2 ** 30), PATH: `${join(home, "bin")}:${process.env.PATH}`, ...(existsSync(join(home, "tmpdir")) ? { TMPDIR: join(home, "tmpdir") } : {}) },
+    // DIRECTOR_TEST_MERGED_POLL_MS: how often a running full check looks for its branch's merge (CHK-D8).
+    env: { ...gitEnv, HOME: home, DIRECTOR_TEST_MERGED_POLL_MS: "300", DIRECTOR_TEST_FREE_BYTES: existsSync(join(home, "free.bytes")) ? readFileSync(join(home, "free.bytes"), "utf8").trim() : String(100 * 2 ** 30), PATH: `${join(home, "bin")}:${process.env.PATH}`, ...(existsSync(join(home, "tmpdir")) ? { TMPDIR: join(home, "tmpdir") } : {}) },
     timeout: 60_000,
   });
 const step = (home) => {
@@ -2074,6 +2075,77 @@ test("CHK-D8: a dry run says the check of a stack's top, and runs none", () => {
   const result = run(home, "--dry-run", "--once", "shop");
   assert.match(result.stdout, /\(dry run\) b: would run the full check of feat\/b/);
   assert.equal(checksRan(home).length, ran);
+});
+
+/** Whether the process whose pid the check wrote in `file` has ended (a zombie has). */
+const hasEnded = (home, file) => {
+  const pid = readFileSync(join(home, file), "utf8").trim();
+  return !existsSync(`/proc/${pid}`) || /^State:\s+Z/m.test(readFileSync(`/proc/${pid}/status`, "utf8"));
+};
+
+test("CHK-D8, FLW-R15: a branch merged while the ones before it are refreshed gets no check and no push; the full check waits for the last tips", () => {
+  const mergesZ = `case "$(git log -1 --format=%s)" in *"into feat/a") [ -f work-z.txt ] || git -C "$HOME/mailbox.git" update-ref refs/heads/main feat/z;; esac`;
+  const home = makeHome("merged-in-walk", { roadmap: "- a: First\n- z: Other\n", settings: { checkCommand: `${LIGHT_RECORD}; ${mergesZ}`, fullCheckCommand: FULL_RECORD } });
+  buildAll(home, ["a", "z"]);
+  const zTip = mailboxTip(home, "feat/z");
+  moveMain(home, "news.txt", "main moved\n");
+  writeFileSync(join(home, "checks.ran"), "");
+  const result = step(home);
+  const between = mailboxTip(home, "feat/a");
+  assert.deepEqual(checksRan(home), [`light ${between}`], "nothing on z, and no full check of a tip main has left behind");
+  assert.match(result.stdout, /z: feat\/z was merged meanwhile: not refreshed/);
+  assert.equal(mailboxTip(home, "feat/z"), zTip);
+  step(home);
+  assert.ok(taskState(home, "z").merged, "retired");
+  const last = mailboxTip(home, "feat/a");
+  assert.notEqual(last, between);
+  assert.deepEqual(checksRan(home).slice(1), [`light ${last}`, `full ${last}`]);
+});
+
+test("CHK-D8, FLW-R15: a full check running on a branch that gets merged is ended, with all it started; nothing is recorded and the branch is retired", () => {
+  const command = `[ -f news.txt ] || exit 0; echo run >> "$HOME/checks.ran"; sleep 50 & echo $! > "$HOME/sleeper.pid"; git -C "$HOME/mailbox.git" update-ref refs/heads/main feat/a; wait`;
+  const home = makeHome("merged-in-check", { roadmap: "- a: First\n", settings: { checkCommand: "true", fullCheckCommand: command } });
+  buildAll(home, ["a"]);
+  moveMain(home, "news.txt", "main moved\n");
+  const started = Date.now();
+  const result = step(home);
+  assert.ok(Date.now() - started < 30_000, "not the check's 50 s");
+  assert.match(result.stdout, /a: its full check is ended: feat\/a was merged meanwhile/);
+  assert.ok(hasEnded(home, "sleeper.pid"), "what the check started is ended too");
+  assert.equal(git(shop(home), "worktree", "list").split("\n").length, 1, "its copy removed");
+  assert.deepEqual(verdictOf(home, "a"), ["light", "pass", "full check: not run since the refresh"]);
+  step(home);
+  assert.ok(taskState(home, "a").merged, "retired");
+  assert.equal(checksRan(home).length, 1, "one run, never a second");
+});
+
+test("CHK-D8: a check of a stack's top is ended when a branch below it is merged: what is left of the stack follows main, then is checked", () => {
+  const command = `${FULL_RECORD}; [ -f news.txt ] && [ ! -f "$HOME/merged" ] || exit 0; touch "$HOME/merged"; git -C "$HOME/mailbox.git" update-ref refs/heads/main feat/a; sleep 50`;
+  const home = makeHome("merged-below", { roadmap: STACK_OF_TWO, settings: { checkCommand: "true", fullCheckCommand: command } });
+  buildAll(home, ["a", "b"]);
+  moveMain(home, "news.txt", "main moved\n");
+  const result = step(home);
+  assert.match(result.stdout, /b: its full check is ended: feat\/a was merged meanwhile/);
+  assert.equal(checksRecordOf(home, "b").level, "light");
+  step(home);
+  assert.ok(taskState(home, "a").merged, "retired");
+  assert.equal(taskState(home, "b").base, "main");
+  assert.deepEqual(verdictOf(home, "b"), ["full", "pass", undefined]);
+});
+
+test("CHK-D8: a refreshed stack's full check past the time limit fails that tip, and nothing it started goes on", () => {
+  // 0.001 hour: 3.6 s.
+  const command = '[ -f news.txt ] || exit 0; echo run >> "$HOME/checks.ran"; sleep 50 & echo $! > "$HOME/sleeper.pid"; wait';
+  const home = makeHome("stack-timeout", { roadmap: "- a: First\n", settings: { checkCommand: "true", fullCheckCommand: "true" } });
+  buildAll(home, ["a"]);
+  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ checkCommand: "true", fullCheckCommand: command, taskHours: 0.001 }));
+  moveMain(home, "news.txt", "main moved\n");
+  const result = step(home);
+  assert.match(result.stdout, /a: its full check failed: the full check failed \(timed out\)/);
+  assert.ok(hasEnded(home, "sleeper.pid"));
+  assert.equal(git(shop(home), "worktree", "list").split("\n").length, 1, "its copy removed");
+  assert.deepEqual(verdictOf(home, "a").slice(0, 2), ["full", "fail"]);
+  assert.equal(checksRan(home).length, 1, "no second run past the time limit");
 });
 
 test("CHK-R6: a full check that fails on a refreshed tip is recorded as a fail for that tip, said, and not run again until the tip moves", () => {
