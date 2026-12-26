@@ -34,7 +34,7 @@ import { foldAdvice, wipCommits, wipMessage } from "./lib/work-in-progress.mjs";
 import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/tasks.mjs";
 import { nextTurn, stackLine } from "./lib/turns.mjs";
 import { olderApprovals, parseApprovedSpecs, parseNameStatus, sameSpecForASlice, specStatus, specWaits } from "./lib/stack.mjs";
-import { coveredBy, fullVerdict, stackPlan, stacksOf, stackWaits } from "./lib/stack-check.mjs";
+import { coveredBy, fullVerdict, stackPlan, stacksOf, stackToCheck, stackWaits } from "./lib/stack-check.mjs";
 import { followBase, followDecision, followed, followOrder, listed, notFollowing, workTipOf } from "./lib/follow.mjs";
 import { branchFate, isRetired, retired, worktreeFate } from "./lib/retire.mjs";
 import { correctionEnded, correctionMoved, correctionPrompt, nextCorrection, parseCorrectionName } from "./lib/corrections.mjs";
@@ -1166,19 +1166,6 @@ const tipsOf = (task) => [workTipOf(task), task.tip].filter((tip) => tip !== und
 const refreshesDue = (checkout, { tasks, tips }, merged) =>
   [...merged].some((id) => !isRetired(tasks[id])) || followOrder(tasks, merged).some((id) => followDue(checkout, tips, tasks[id], followBase(tasks[id], tasks, merged)).decision === "refresh");
 
-/**
- * CHK-D8: the first stack that needs a run (stackPlan) and the task to run it on, { stack, task }, or undefined: among the
- * stacks holding one of `ids`, in their order, when given; never one of `unjudged`.
- */
-const stackToCheck = ({ tasks, stacks, verdictOf }, ids, unjudged) => {
-  const rank = (stack) => ids.findIndex((id) => stack.includes(id));
-  const asked = ids === undefined ? stacks : stacks.filter((stack) => rank(stack) !== -1).sort((a, b) => rank(a) - rank(b));
-  return asked
-    .filter((stack) => !stackWaits(stack, tasks))
-    .map((stack) => ({ stack, task: tasks[stackPlan(stack, verdictOf).run] }))
-    .find(({ task }) => task !== undefined && !unjudged.has(task.id));
-};
-
 /** CHK-D8: a judged full check of `task` written, on its branch and on those of the stacks it covers; whether it was. */
 const recordStackCheck = (paths, settings, { task, stack, tips, merged }, { failure, recordExtras }) => {
   const tip = tips.get(task.branch);
@@ -1199,7 +1186,8 @@ const recordStackCheck = (paths, settings, { task, stack, tips, merged }, { fail
  * branch's tip; ended if it, or a branch below it, is merged meanwhile (what is left of the stack then moves). The mailbox
  * is read again first: only the last tips are checked. A run that can't be judged (exit 75, no copy, no record) is said,
  * its task added to `unjudged` (the step's own set), and the next stack is tried. Nothing is pushed. Never throws.
- * Returns whether the step was used: a run judged or ended, or the mailbox moved, so that the refreshes come first.
+ * Returns whether the step was used: a run judged or ended, or the mailbox moved, so that the refreshes come first, or a
+ * correction waits after a run that wasn't judged.
  */
 const checkNextStack = (paths, settings, { dryRun, ids, unjudged = new Set() }) => {
   if (settings.fullCheckCommand === null || existsSync(join(paths.folder, ".nbs-stop-requested"))) return false;
@@ -1237,7 +1225,9 @@ const checkNextStack = (paths, settings, { dryRun, ids, unjudged = new Set() }) 
   const isJudged = run.failure === null || (run.failure.result === "failed" && run.failure.check !== undefined);
   if (isJudged && recordStackCheck(paths, settings, { task, stack, tips, merged }, run)) return true;
   if (!isJudged) console.log(`${task.id}: its full check could not be judged, tried again later: ${run.failure.reason}`);
-  return checkNextStack(paths, settings, { dryRun, ids, unjudged: unjudged.add(task.id) });
+  unjudged.add(task.id);
+  // FLW-R8: a correction sent meanwhile goes first, at the next step.
+  return pendingCorrections(paths).length > 0 || checkNextStack(paths, settings, { dryRun, ids, unjudged });
 };
 
 /**
@@ -2103,8 +2093,9 @@ const nextStep = (paths, project, dryRun, roadmap, tasks, settings, running = []
   if (!dryRun) recordOlderSpecs(paths, older);
   const { unchecked, failing } = fullChecksMissing(paths, settings, merged);
   const next = nextTurn(roadmap.items, taskStates, merged, { slicesPerTurn: settings.slicesPerTurn, busy, specWaiting, unchecked, failing });
-  // CHK-D8: the stacks' full checks, one run a step, never beside a session: of the chain left before another one's item
+  // CHK-D8: the stacks' full checks, one judged run a step, never beside a session: of the chain left before another one's item
   // starts, of every stack when no item can start.
+  // Filled by checkNextStack: no branch runs twice in a step.
   const unjudged = new Set();
   const checksStack = (ids) => running.length === 0 && checkNextStack(paths, settings, { dryRun, ids, unjudged });
   if (next.kind === "stop") {

@@ -53,6 +53,19 @@ export const stackPlan = (stack, verdictOf) => {
 };
 
 /**
+ * CHK-D8: the first stack that needs a run (stackPlan) and the task to run it on, { stack, task }, or undefined: among the
+ * stacks holding one of `ids`, in their order, when given; never one of `unjudged`.
+ */
+export const stackToCheck = ({ tasks, stacks, verdictOf }, ids, unjudged) => {
+  const rank = (stack) => ids.findIndex((id) => stack.includes(id));
+  const asked = ids === undefined ? stacks : stacks.filter((stack) => rank(stack) !== -1).sort((a, b) => rank(a) - rank(b));
+  return asked
+    .filter((stack) => !stackWaits(stack, tasks))
+    .map((stack) => ({ stack, task: tasks[stackPlan(stack, verdictOf).run] }))
+    .find(({ task }) => task !== undefined && !unjudged.has(task.id));
+};
+
+/**
  * CHK-D8: what the stacks' plans say of branches that didn't run themselves, each once: { id, by, result }. A branch under
  * two tops may be in both plans: the pass of a run that held it counts before a failure that is only below it.
  */

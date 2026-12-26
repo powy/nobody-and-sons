@@ -1,7 +1,7 @@
 // Unit tests of the one full check of a refreshed stack (spec docs/specs/CHK-full-checks.md, CHK-R6, CHK-D8).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { coveredBy, fullVerdict, stackPlan, stacksOf, stackWaits } from "./stack-check.mjs";
+import { coveredBy, fullVerdict, stackPlan, stacksOf, stackToCheck, stackWaits } from "./stack-check.mjs";
 
 const done = (id, extra = {}) => ({ id, branch: `feat/${id}`, state: "done", ...extra });
 const tasksOf = (...tasks) => Object.fromEntries(tasks.map((task) => [task.id, task]));
@@ -92,4 +92,15 @@ test("CHK-D8: once the lowest failure is known, the branches above it that weren
 test("CHK-D8: a branch under two tops is said once: the pass that held it before the failure below it", () => {
   const plans = [{ failed: { by: "a", ids: ["b", "c"] }, fault: "a" }, { passed: { by: "d", ids: ["b"] } }, {}];
   assert.deepEqual(coveredBy(plans), [{ id: "b", by: "d", result: "pass" }, { id: "c", by: "a", result: "fail" }]);
+});
+
+test("CHK-D8: the stacks asked for are checked in the order given, the chain left first; one that waits, or couldn't be judged, is passed over", () => {
+  const tasks = tasksOf(done("x1"), done("w1"), done("u1", { upkeep: { state: "due" } }), done("v"));
+  const read = { tasks, stacks: [["x1"], ["w1"], ["u1"], ["v"]], verdictOf: () => undefined };
+  const picked = (ids, unjudged = []) => stackToCheck(read, ids, new Set(unjudged))?.task.id;
+  assert.equal(picked(["u1", "w1", "x1", "x2"]), "w1");
+  assert.equal(picked(["u1", "w1", "x1", "x2"], ["w1"]), "x1");
+  assert.equal(picked(["u1", "w1", "x1", "x2"], ["w1", "x1"]), undefined, "v wasn't asked for");
+  assert.equal(picked(undefined), "x1", "all of them, in review order");
+  assert.equal(stackToCheck({ ...read, verdictOf: () => "pass" }, undefined, new Set()), undefined);
 });
