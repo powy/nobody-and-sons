@@ -8,14 +8,16 @@
  * the project sets none (the report then says no checks ran); the check's log, where it ran in the VM.
  * CHK-R6: `level`, the check that ran ("light" by default, as a record without the field reads); `result`, "pass" by
  * default ("fail" only for a full check of a tip already pushed).
+ * CHK-D6: `note`, what else to know of the check (a pass reused); the field is there only when given.
  */
-export const checksRecord = ({ sha, checkCommand, at, log, level = "light", result = "pass" }) => ({
+export const checksRecord = ({ sha, checkCommand, at, log, level = "light", result = "pass", note }) => ({
   sha,
   result,
   kind: checkCommand === null ? "none" : checkCommand,
   level,
   at: at.toISOString(),
   log: checkCommand === null ? "" : log,
+  ...(note === undefined ? {} : { note }),
 });
 
 /** PRM-R5: the record as written: JSON, one file. */

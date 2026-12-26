@@ -7,11 +7,12 @@
 // settings, or an unexpected error. --dry-run says the step it would take and changes nothing.
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, fstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { format, parseArgs } from "node:util";
+import { CHECK_PASSES, checkPassPath, isCheckPassName, PASS_LIFETIME_MS, reusablePassTime, reuseNote } from "./lib/check-passes.mjs";
 import { cleanCopy, dropCleanCopy } from "./lib/clean-copy.mjs";
 import { writeWhole } from "./lib/files.mjs";
 import { git, GIT_ENV, GIT_TIMEOUT_MS } from "./lib/git.mjs";
@@ -98,10 +99,10 @@ const tryWrite = (what, write) => {
  * never undoes it nor fails the task (review: a throw would restart the loop and run the check again, every minute).
  */
 // `level`: the check that passed on the tip (CHK-R6): "full" for a task's, an upkeep's or an impact's push (CHK-R1, R7),
-// "light" for a refresh's.
-const recordPush = (paths, task, settings, checkout, tip, level) => {
+// "light" for a refresh's. `note`: a reused pass (CHK-D6).
+const recordPush = (paths, task, settings, checkout, tip, level, note) => {
   try {
-    writeRecords(paths, task, level === "full" ? settings.fullCheckCommand : settings.checkCommand, level, checkout, tip);
+    writeRecords(paths, task, level === "full" ? settings.fullCheckCommand : settings.checkCommand, level, checkout, tip, note);
     return { tip, base: task.base ?? "main", recordError: undefined };
   } catch (error) {
     const recordError = `the review copy or the checks record not written: ${String(error.message ?? error).split("\n")[0]}`;
@@ -110,12 +111,12 @@ const recordPush = (paths, task, settings, checkout, tip, level) => {
   }
 };
 
-const writeRecords = (paths, task, command, level, checkout, tip) => {
+const writeRecords = (paths, task, command, level, checkout, tip, note) => {
   writeReviewCopy(paths, task, checkout, tip);
-  writeChecksRecord(paths, task, { sha: tip, checkCommand: command, level });
+  writeChecksRecord(paths, task, { sha: tip, checkCommand: command, level, note });
 };
 
-/** PRM-R5, CHK-R6: the branch's checks record, written whole; `fields` are checksRecord's (sha, checkCommand, level, result). */
+/** PRM-R5, CHK-R6: the branch's checks record, written whole; `fields` are checksRecord's (sha, checkCommand, level, result, note). */
 const writeChecksRecord = (paths, task, fields) => {
   const record = join(paths.folder, checksRecordPath(task.branch));
   mkdirSync(dirname(record), { recursive: true });
@@ -161,12 +162,14 @@ const mustGit = (cwd, ...args) => {
 const NOT_NBS = ":(exclude).nbs-*";
 // DIR-S4: the fill's state and answer are the loop's scratch, never committed.
 const NOT_FILL = ":(exclude)fill";
+// CHK-D6: so are the full check's passes, which live a day.
+const NOT_PASSES = `:(exclude)${CHECK_PASSES}`;
 
 /** DIR-R12, VM-R14: commits the folder's changes with this message, when it is a git repo and anything changed. */
 // `always`: committed even with nothing staged (S4: a fill's end is recorded in the folder's history either way).
 const commitFolder = (folder, message, paths = ["."], { always = false } = {}) => {
   if (git(folder, "rev-parse", "--git-dir").status !== 0) return;
-  if (paths.length > 0) mustGit(folder, "add", "-A", "--", ...paths, NOT_NBS, NOT_FILL);
+  if (paths.length > 0) mustGit(folder, "add", "-A", "--", ...paths, NOT_NBS, NOT_FILL, NOT_PASSES);
   if (git(folder, "diff", "--cached", "--quiet").status !== 0) mustGit(folder, "commit", "-q", "-m", message);
   else if (always) mustGit(folder, "commit", "-q", "--allow-empty", "-m", message);
 };
@@ -174,7 +177,7 @@ const commitFolder = (folder, message, paths = ["."], { always = false } = {}) =
 /** DIR-R12: the paths changed from outside: anything but the loop's own (tasks/, status.json, reviews/, checks/) and nbs's files. */
 const outsideChanges = (folder) => {
   if (git(folder, "rev-parse", "--git-dir").status !== 0) return [];
-  const listed = spawnSync("git", ["status", "--porcelain", "-z", "--untracked-files=all", "--", ".", NOT_NBS, NOT_FILL, ":(exclude)tasks", ":(exclude)status.json", ":(exclude)reviews", ":(exclude)checks"], { cwd: folder, encoding: "utf8", env: GIT_ENV }).stdout ?? "";
+  const listed = spawnSync("git", ["status", "--porcelain", "-z", "--untracked-files=all", "--", ".", NOT_NBS, NOT_FILL, NOT_PASSES, ":(exclude)tasks", ":(exclude)status.json", ":(exclude)reviews", ":(exclude)checks"], { cwd: folder, encoding: "utf8", env: GIT_ENV }).stdout ?? "";
   // -z: "XY path" entries ended by NUL; a rename adds its old path as the next entry (also changed from outside).
   return listed.split("\0").filter(Boolean).map((entry) => (/^[ MADRCU?!]{2} /.test(entry) ? entry.slice(3) : entry));
 };
@@ -438,8 +441,44 @@ const readFrom = (path, from) => {
 };
 
 /**
- * DIR-R8, CHK-R1: a done branch checked (fullCheckCommand) and pushed: the result as it stands then. A failed
- * check fails the attempt; a refused push blocks the task, the gate's answer in its question.
+ * CHK-D6: when a session's helper recorded a pass of the full check for exactly this tip and this command, less than a
+ * day ago; null when there is none to reuse (a file that can't be read included), or the setting turns it off.
+ */
+const passTimeOf = (paths, { fullCheckCommand, reuseFullCheck }, tip) => {
+  if (!reuseFullCheck || fullCheckCommand === null) return null;
+  try {
+    return reusablePassTime(readIfPresent(join(paths.folder, checkPassPath(tip))), { commit: tip, command: fullCheckCommand, now: new Date() });
+  } catch {
+    return null;
+  }
+};
+
+/** CHK-D6: the passes too old to be reused removed, by their files' age (one may be unreadable). Never throws. */
+const dropOldPasses = (paths) => {
+  const passes = join(paths.folder, CHECK_PASSES);
+  try {
+    if (!existsSync(passes)) return;
+    const old = readdirSync(passes).filter(isCheckPassName).map((name) => join(passes, name)).filter((path) => Date.now() - statSync(path).mtimeMs >= PASS_LIFETIME_MS);
+    for (const path of old) rmSync(path, { force: true });
+  } catch (error) {
+    console.log(`old passes of the full check are kept in ${passes}: ${error.message}`);
+  }
+};
+
+/** CHK-D6: the note of the pass reused for the tip, said in the loop's log and the check's; undefined when the check must run. */
+const reusedPassNote = (paths, task, settings, tip) => {
+  dropOldPasses(paths);
+  const passTime = passTimeOf(paths, settings, tip);
+  if (passTime === null) return undefined;
+  const note = reuseNote(passTime);
+  console.log(`${task.id}: ${note} (${tip.slice(0, 12)})`);
+  tryWrite(`${task.id}: its check log`, () => appendFileSync(join(paths.sessions, `${task.attempts.at(-1).session}.check.log`), `${note}\n`));
+  return note;
+};
+
+/**
+ * DIR-R8, CHK-R1: a done branch checked (fullCheckCommand, or its pass reused, CHK-D6) and pushed: the result as it
+ * stands then. A failed check fails the attempt; a refused push blocks the task, the gate's answer in its question.
  */
 const deliver = (paths, task, settings, judged, checkout = paths.checkout) => {
   // The check and the push are of the task's branch, whatever the session left checked out.
@@ -451,11 +490,12 @@ const deliver = (paths, task, settings, judged, checkout = paths.checkout) => {
   // CHK-R9: the review ran, as the session's own log shows, before the check and the push.
   const unreviewed = reviewMissingVerdict(readIfPresent(join(paths.sessions, task.attempts.at(-1).session)) ?? "");
   if (unreviewed !== null) return unreviewed;
-  const failure = runFullCheck(paths, task, settings, checkout, tip);
+  const note = reusedPassNote(paths, task, settings, tip);
+  const failure = note === undefined ? runFullCheck(paths, task, settings, checkout, tip) : null;
   if (failure !== null) return failure;
   const push = git(checkout, "push", "-q", "origin", `${tip}:refs/heads/${task.branch}`);
   // FLW-S2: the tip of its own work, kept through the refreshes, tells when it is merged.
-  if (push.status === 0) return { ...judged, pushed: { ...recordPush(paths, task, settings, checkout, tip, "full"), workTip: tip } };
+  if (push.status === 0) return { ...judged, pushed: { ...recordPush(paths, task, settings, checkout, tip, "full", note), workTip: tip } };
   const answer = push.err.split("\n").filter(Boolean).slice(-4).join(" ");
   // A refusal by the mailbox blocks at once (a new session wouldn't change it); a connection failure fails the
   // attempt, which is retried.
@@ -736,7 +776,7 @@ const askGate = (project, dryRun) => {
   return { go: gate.status === 0, report };
 };
 
-const prompt = (project, item, task, outcomePath, conflict, place, fullCheckCommand, fold) =>
+const prompt = (project, item, task, outcomePath, conflict, place, { fullCheckCommand, reuseFullCheck }, fold) =>
   [
     `You are a task session of the director of ${project}, working unattended. Follow ${TASK_RULES} (a task session's rules: they say which parts of the director's rules in ${SKILL} apply to you) and the project's AGENTS.md.`,
     `Your task, one roadmap item: ${item.id}: ${item.title}. Work on the branch ${item.branch} (already checked out); commit your work there.`,
@@ -744,7 +784,7 @@ const prompt = (project, item, task, outcomePath, conflict, place, fullCheckComm
     conflict ? `The mailbox's ${conflict.base} conflicts with ${item.branch} (${listed(conflict.files)}): before anything else, merge origin/${conflict.base} into it and resolve the conflicts in a merge commit, never a rebase.` : "",
     task?.attempts.length ? `Earlier attempts of this task: ${task.attempts.map((attempt, index) => `attempt ${index + 1}: ${attempt.result}${attempt.reason ? ` (${attempt.reason})` : ""}`).join("; ")}.` : "",
     lastCheckText(task),
-    fullCheckAdvice(fullCheckCommand),
+    fullCheckAdvice(fullCheckCommand, { reuse: reuseFullCheck }),
     retryReviewText(task?.attempts ?? []),
     fold,
     `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what you did>"} when the task is done and its checks pass (optionally with "reviewTime": "<your estimate of the review time, and what deserves the most attention>"), or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question, with your recommended answer>"} when it needs the user.`,
@@ -915,8 +955,8 @@ const startSession = (paths, project, item, tasks, settings, running, { base, st
   // DSK-Q4: the rescue commits an earlier attempt left on the branch, for the session to fold into proper commits.
   const fold = foldAdvice(wipCommits(git(checkout, "log", "--format=%s", `origin/${base}..HEAD`).out.split("\n").filter(Boolean), item.id));
   const text = correction
-    ? correctionPrompt({ project, task: known, branch: item.branch, file: correction.file, filePath: correction.filePath, outcomePath, rules: CORRECTION_RULES, place: placeLine, conflict, fullCheckCommand: settings.fullCheckCommand, fold })
-    : prompt(project, item, known, outcomePath, conflict, placeLine, settings.fullCheckCommand, fold);
+    ? correctionPrompt({ project, task: known, branch: item.branch, file: correction.file, filePath: correction.filePath, outcomePath, rules: CORRECTION_RULES, place: placeLine, conflict, fullCheckCommand: settings.fullCheckCommand, reuseFullCheck: settings.reuseFullCheck, fold })
+    : prompt(project, item, known, outcomePath, conflict, placeLine, settings, fold);
   const pid = spawnClaude(paths, session, {
     prompt: text,
     flags: claudeFlags(settings, "task"),

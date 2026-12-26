@@ -119,7 +119,7 @@ export const correctionEnded = (task, { file, receivedAt, startedAt, now, result
  * task's branch and place, the question a blocked task asked, the merged task a new one corrects, the conflict to merge
  * first, how to answer.
  */
-export const correctionPrompt = ({ project, task, branch = task.branch, file, filePath, outcomePath, rules, place, conflict, fullCheckCommand = null, fold = "" }) => {
+export const correctionPrompt = ({ project, task, branch = task.branch, file, filePath, outcomePath, rules, place, conflict, fullCheckCommand = null, reuseFullCheck = false, fold = "" }) => {
   const ofThis = (task.attempts ?? []).filter((attempt) => attempt.correction === file);
   const earlier = ofThis.filter((attempt) => attempt.result);
   // FLW-R10 (review): the question a blocked task asked, kept on the correction's first attempt for its retries (a
@@ -136,7 +136,7 @@ export const correctionPrompt = ({ project, task, branch = task.branch, file, fi
     conflict ? `The mailbox's ${conflict.base} conflicts with ${branch} (${listed(conflict.files)}): before anything else, merge origin/${conflict.base} into it and resolve the conflicts in a merge commit, never a rebase.` : "",
     earlier.length ? `Earlier attempts of this correction: ${earlier.map((attempt, index) => `attempt ${index + 1}: ${attempt.result}${attempt.reason ? ` (${attempt.reason})` : ""}`).join("; ")}.` : "",
     lastCheckText({ attempts: ofThis }),
-    fullCheckAdvice(fullCheckCommand),
+    fullCheckAdvice(fullCheckCommand, { reuse: reuseFullCheck }),
     retryReviewText(earlier),
     fold,
     `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what changed, or why nothing had to>"} when the remark is done, committed and checked, or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question, with your recommended answer>"} when it needs the user.`,
