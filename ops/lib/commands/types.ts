@@ -25,6 +25,8 @@ export type CommandSpec = {
   actions?: string[];
   target?: string;
   branch?: string;
+  /** the only action that takes the branch; absent, every one does */
+  branchAction?: string;
   taskId?: string;
   branches?: boolean;
   sync?: boolean;

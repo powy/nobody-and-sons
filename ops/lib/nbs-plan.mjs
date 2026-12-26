@@ -58,8 +58,9 @@ export const parseCommandLine = (args) => {
   if (spec.actions && !spec.actions.includes(action)) return refuse(`nbs ${command} expects ${spec.actions.join(" or ")}`);
   const [target, ...afterTarget] = spec.target ? rest : [undefined, ...rest];
   const syncing = Boolean(values.sync);
-  // PRM-D15: nbs pr takes one branch or a batch of them.
-  const [branch, ...afterBranch] = spec.branch && !syncing ? afterTarget : [undefined, ...afterTarget];
+  // PRM-D15: nbs pr takes one branch or a batch of them; REV-R6: nbs director approve-spec takes one.
+  const takesBranch = Boolean(spec.branch) && !syncing && (!spec.branchAction || spec.branchAction === action);
+  const [branch, ...afterBranch] = takesBranch ? afterTarget : [undefined, ...afterTarget];
   // FLW-R7: nbs correct's task id, after the project.
   const [taskId, ...afterTaskId] = spec.taskId ? afterBranch : [undefined, ...afterBranch];
   const extra = spec.branches && !syncing ? [] : afterTaskId;

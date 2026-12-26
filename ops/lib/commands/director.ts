@@ -9,10 +9,16 @@ export const director: CommandModule = {
   usage: [
     "  director start|stop <project>            start the director in the running VM, or stop it cleanly (asked to wrap up first)",
     "  director stop <project> --at <time>      schedule that clean stop in the VM (a systemd calendar time); --cancel removes it",
+    "  director approve-spec <project> <branch> approve the specs of a mailbox branch before its merge, at the version it holds now: the items stacked on it may start",
   ],
-  spec: { actions: ["start", "stop"], target: "a project name", schedule: "stop" },
+  // REV-R6: approve-spec, the one action that takes a branch.
+  spec: { actions: ["start", "stop", "approve-spec"], target: "a project name", schedule: "stop", branch: "a branch (<type>/<slug>)", branchAction: "approve-spec" },
   options: { at: { type: "string" }, cancel: { type: "boolean" } },
   checks: {
+    arguments: [
+      ({ command, action, branch, named }) =>
+        command === "director" && action === "approve-spec" && !branch ? `nbs ${named} expects a branch (<type>/<slug>) after the project` : null,
+    ],
     // CMD-R13: --at and --cancel, only for nbs director stop, never both; the time checked here first, then in the VM.
     last: [
       ({ values, command, action }) =>
