@@ -3,7 +3,7 @@
 // its cuts/. Pure: director-check.mjs reads the files.
 import { parseRoadmap } from "./roadmap.mjs";
 import { parseSettings } from "./settings.mjs";
-import { chainsOf, parentOf } from "./turns.mjs";
+import { chainsOf, orderOf, parentOf } from "./turns.mjs";
 
 /**
  * The items that don't stack on the item before them in their chain: the loop would start them from another branch than
@@ -42,7 +42,7 @@ export const checkFolder = ({ roadmap, settings, cuts }) => {
   const parsed = roadmap.text === undefined ? { ok: false, error: roadmap.error ?? "not in the folder" } : parseRoadmap(roadmap.text);
   const parsedSettings = parseSettings(settings.text);
   const work = parsed.ok ? parsed.items.filter((item) => !item.stop) : [];
-  const order = new Map(work.map((item, index) => [item.id, index]));
+  const order = orderOf(work);
   const chains = chainsOf(work);
   const problems = [
     ...(parsed.ok ? chainProblems(chains, order) : [`roadmap.md: ${parsed.error} (its chains and the sections of cuts/ are not checked)`]),
