@@ -162,6 +162,7 @@ The first text of each requirement is the one the slices are cut from. A line "C
 - CUT-D23 (by: agent, 2026-12-25; to confirm by the user): the check takes `--against <project>`, built by CUT-S2, to compare a folder with a project's live roadmap and its tasks. Why: `send` must refuse on started items and name the removed ones, and only the VM has the parser. ADR: none
 - CUT-D24 (by: agent, from S7, 2026-12-26; to confirm by the user): the arbiter gives each finding its severity, so it can mark as blocking one its reviewer called minor. Why: it now gets the minor findings too, and settles the severity of a general review's. ADR: none
 - CUT-D25 (by: agent, from S7, 2026-12-26; to confirm by the user): a second round goes to `reviewer-risk` and to the reviewers that raised the findings. A new blocking finding of that round is fixed, and the report says no reviewer read the fix; a first-round finding still open stops the work. Why: CUT-D7 gives the round's condition only, and a finding raised by the general review alone would have had no reader. ADR: none
+- CUT-D26 (by: agent, from S12, 2026-12-26; to confirm by the user): the image's build proves the sandbox and the helper program together, without a sign-in: a script plays the model on the loopback, asks Codex for one command, and checks that it ran and that its write was refused. Why: `codex sandbox` works without the helper, `codex exec` ends well when it could run nothing, and the helper has no version to ask (seen with 0.174.0). ADR: none
 
 ## Rejected alternatives
 
@@ -193,7 +194,7 @@ Feature flag: none — each slice is usable alone (see the table).
 | CUT-S9 | The kit says epic, pull request and commit | CUT-R9 | usable alone: words only | | none | todo |
 | CUT-S10 | The factory's own documents say epic, pull request and commit | CUT-R9 | usable alone: documents only | | none | todo |
 | CUT-S11 | The kit holds the script of the general review | CUT-R7 | usable alone: nothing calls it without the setting | | none | todo |
-| CUT-S12 | The base image holds what the general review needs when the host asks for it | CUT-R8 | usable alone: nothing without the key (CUT-Q2: yes) | | none | todo |
+| CUT-S12 | The base image holds what the general review needs when the host asks for it | CUT-R8 | usable alone: nothing without the key (CUT-Q2: yes) | | [report](../reports/CUT/S12_2026-12-26-0420Z_none_base-image-general-review.md) | done |
 | CUT-S14 | The kit's conventions say how business logic is kept apart from side effects | CUT-R13 | usable alone: the kit's texts; built only on CUT-Q12's yes | | none | todo |
 | CUT-S13 | Review of the whole epic of the cut and one review per pull request, with the fixes it calls for | CUT-R1 to CUT-R13 | usable alone: fixes only | | none | todo |
 

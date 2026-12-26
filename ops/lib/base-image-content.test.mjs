@@ -452,3 +452,67 @@ test("DSK-R5: every check of the limits fails the build, and runs before the bui
   }
   assert.match(script, /"json-file 10m 3"/);
 });
+
+// --- CUT-R8: what the general review needs, when the host asks for it (docs/specs/CUT-cut-and-review-once.md) ---
+
+const reviewInputs = { ...inputs, codex: { ...inputs.codex, helperSha256: { "linux-x64": "9".repeat(64) } }, generalReview: { proofBase64: Buffer.from("// the proof\n").toString("base64") } };
+const reviewScript = guestBuildScript(reviewInputs);
+const reviewLine = (needle) => reviewScript.split("\n").find((line) => line.includes(needle) && !line.trimStart().startsWith("#")) ?? "";
+
+test("CUT-R8: without the key, the build script is the recorded one, to the byte", () => {
+  // Recorded before the key existed. A wanted change of every image changes this file too: write guestBuildScript(inputs) in it.
+  const recorded = readFileSync(new URL("./base-image-script.fixture.sh", import.meta.url), "utf8");
+  assert.equal(script, recorded);
+  assert.equal(guestBuildScript({ ...reviewInputs, generalReview: null }), recorded, "a pinned helper alone adds nothing");
+});
+
+test("CUT-R8: with the key, the script is valid bash and installs Codex's helper from Codex's own release, checked, next to codex, as the agent", () => {
+  execFileSync("bash", ["-n"], { input: reviewScript });
+  const line = reviewLine("codex-code-mode-host");
+  assert.match(line, /^runuser -u agent -- /);
+  assert.match(line, /openai\/codex\/releases\/download\/rust-v0\.174\.0\/codex-code-mode-host-x86_64-unknown-linux-musl\.tar\.gz/);
+  assert.ok(line.includes('"' + "9".repeat(64) + '  $HOME/.local/share/nbs/codex-helper.tar.gz" | sha256sum --check --strict'), line);
+  assert.ok(line.indexOf("sha256sum") < line.indexOf("tar -xzf"), "checked before it is unpacked");
+  assert.match(line, /install -m 755 [^;]*codex-code-mode-host-x86_64-unknown-linux-musl ~\/\.local\/bin\/codex-code-mode-host;/);
+  assert.match(line, /; rm -f [^;]*codex-helper\.tar\.gz [^;]*codex-code-mode-host-x86_64-unknown-linux-musl;/, "nothing of the download stays");
+});
+
+test("CUT-R8: with the key, bubblewrap comes from apt, and its AppArmor profile allows /usr/bin/bwrap alone a user namespace", () => {
+  assert.match(reviewScript, /^apt-get .* install -y bubblewrap$/m);
+  const write = reviewLine("> /etc/apparmor.d/bwrap");
+  const profile = Buffer.from(write.match(/printf '%s' '([^']+)'/)[1], "base64").toString("utf8");
+  assert.deepEqual(profile.match(/^profile .*$/gm), ["profile bwrap /usr/bin/bwrap flags=(unconfined) {"]);
+  assert.match(profile, /^\s+userns,$/m);
+  assert.match(reviewLine("apparmor_parser -r /etc/apparmor.d/bwrap"), FAILS_BUILD);
+});
+
+test("CUT-R8: the runbook's profile, for a VM made before the key, is the image's", async () => {
+  const { BWRAP_PROFILE } = await import("./general-review-image.ts");
+  const rules = BWRAP_PROFILE.split("\n").filter((line) => line && !line.startsWith("#")).join("\n");
+  assert.ok(readFileSync(new URL("../../docs/runbooks/install-factory.md", import.meta.url), "utf8").includes(rules));
+});
+
+test("CUT-R8: the sandbox's proof runs as the agent, once the sandbox is installed and before the cleaning; bubblewrap's version is in the success line", () => {
+  const line = reviewLine("proof=$(");
+  assert.ok(line.includes("'" + reviewInputs.generalReview.proofBase64 + "' | base64 -d | runuser -u agent -- env HOME=/home/agent "), line);
+  assert.ok(line.includes(" node --input-type=module - /home/agent/.local/bin/codex 2>&1)"), line);
+  const at = reviewScript.indexOf(line);
+  assert.ok(at > reviewScript.indexOf("apparmor_parser -r") && at > reviewScript.indexOf(reviewLine("codex-code-mode-host")), "after the install");
+  assert.ok(at < reviewScript.indexOf("# No credential, no cache"), "before the cleaning");
+  assert.match(reviewLine("report \"" + SUCCESS_MARKER + " "), / bubblewrap=\$\(bwrap --version/);
+});
+
+test("CUT-R8: a failed proof fails the build with the end of its output; a good one lets it go on", () => {
+  const run = (agent) => spawnSync("bash", ["-c", "set -euo pipefail\nreport() { echo \"$*\"; }\nrunuser() { cat >/dev/null; " + agent + "; }\n" + reviewLine("proof=$(") + "\necho went-on"], { encoding: "utf8" });
+  const failed = run('echo "host executable was not found" >&2; return 1');
+  assert.equal(failed.status, 1);
+  assert.match(failed.stdout, new RegExp("^" + FAILURE_MARKER + " .*sandbox.*host executable was not found"));
+  assert.deepEqual([run("true").status, run("true").stdout], [0, "went-on\n"]);
+});
+
+test("CUT-R8: on arm64, the helper is the arm64 build", () => {
+  const sums = (letter) => ({ "linux-arm64": letter.repeat(64) });
+  const arm = guestBuildScript({ ...reviewInputs, arch: "arm64", node: { ...inputs.node, sha256: sums("a") }, claudeCode: { ...inputs.claudeCode, sha256: sums("b") }, mise: { ...inputs.mise, sha256: sums("c") }, codex: { ...inputs.codex, sha256: sums("d"), helperSha256: sums("8") } });
+  assert.match(arm, /codex-code-mode-host-aarch64-unknown-linux-musl\.tar\.gz/);
+  assert.ok(arm.includes("8".repeat(64)));
+});

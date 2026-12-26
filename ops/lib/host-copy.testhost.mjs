@@ -30,6 +30,7 @@ import { LIBVIRT_URI, domainAddress } from "./libvirt.mjs";
 import { vmName, vmSshOptions } from "./vm-content.mjs";
 import { INNER_NETWORK, SSH_DROPIN_FILE, SSH_SOCKET_DROPIN_FILE, shellQuote, sshDropinContent, sshSocketDropinContent } from "./provision-vm-plan.mjs";
 import { MANAGED_SETTINGS } from "./base-image-content.mjs";
+import { SANDBOX_PROOF_SOURCE } from "./general-review-image.ts";
 import { GUARD_CHECK_COMMAND, GUARD_SAMPLE_COMMAND } from "./vm-claude-settings.mjs";
 import { defaultGoals } from "./director-goals.mjs";
 import { requireTestHost } from "./testhost-guard.mjs";
@@ -217,9 +218,10 @@ let poolPath;
 let testVm;
 
 // A command in the test VM as agent, over SSH with the copy's user key and the host key create-vm recorded.
-const inTestVm = (command) =>
+const inTestVm = (command, input) =>
   spawnSync("ssh", [...vmSshOptions(testVm.knownHosts), "-o", "IdentitiesOnly=yes", "-i", USER_KEY, `agent@${testVm.address}`, command], {
     encoding: "utf8",
+    input,
     env: OWN_KEYS_ONLY,
     timeout: 5 * 60 * 1000,
   });
@@ -324,6 +326,8 @@ const IMAGE_SOURCES = [
   "ops/build-base-image.mjs",
   "ops/lib/base-image-content.mjs",
   "ops/lib/base-image-plan.mjs",
+  "ops/lib/codex-sandbox-proof.mjs",
+  "ops/lib/general-review-image.ts",
   "ops/lib/layout.mjs",
   "ops/lib/libvirt.mjs",
   "ops/lib/vm-claude-settings.mjs",
@@ -460,6 +464,13 @@ step("AGC-R7, R11, R5, R13: the test VM has the factory's tools on its login PAT
   const commit = inTestVm("rm -rf /tmp/nbs-identity && git init -q /tmp/nbs-identity && cd /tmp/nbs-identity && git commit -q --allow-empty -m check && git log -1 --format=%ae && rm -rf /tmp/nbs-identity");
   assert.equal(commit.status, 0, commit.stderr);
   assert.equal(commit.stdout.trim(), config.gitIdentity?.email ?? "agent@nbs.invalid");
+});
+
+step("CUT-R8: the image is built with vm.generalReview: in the test VM, booted from it, Codex runs a command in its sandbox, not signed in", () => {
+  assert.equal(config.generalReview, true, "the host copy's file turns the key on");
+  const proof = readFileSync(join(REPO, SANDBOX_PROOF_SOURCE), "utf8");
+  assertRan(inTestVm("/opt/nbs/node/bin/node --input-type=module - ~/.local/bin/codex", proof), "the sandbox's proof");
+  assert.equal(inTestVm("test ! -e ~/.codex/auth.json").status, 0, "a Codex credential in the image");
 });
 
 step("VM-R13: the test VM's interface carries clean-traffic: its own address reaches the host, a forged one doesn't", () => {
