@@ -147,8 +147,8 @@ const main = (args) => {
   const decision = gateDecision(parsed.settings, quota, now, { nextProbeAt: waitForProbe });
   console.log(gateReport(decision, quota).trimEnd());
   const floor = weekFloor(quota, earlier);
-  // REV-R6: `specs` is the loop's, written before it asks the gate: kept.
-  if (!dryRun) writeStatus(statusPath, { ...gateStatus(decision, quota, now), ...(floor ? { weekFloor: floor } : {}), ...(previous.specs ? { specs: previous.specs } : {}) });
+  // REV-R6, CHK-D8: `specs` and `fullChecks` are the loop's, written before it asks the gate: kept.
+  if (!dryRun) writeStatus(statusPath, { ...gateStatus(decision, quota, now), ...(floor ? { weekFloor: floor } : {}), ...(previous.specs ? { specs: previous.specs } : {}), ...(previous.fullChecks ? { fullChecks: previous.fullChecks } : {}) });
   return decision.go ? 0 : 1;
 };
 

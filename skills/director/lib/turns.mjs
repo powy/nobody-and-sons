@@ -62,7 +62,7 @@ const baseOf = (item, order, merged, items, tasks) => {
  * Why an item can't start now (a key of the counts), or null when it can. Its base: its parent's branch while the
  * parent is unmerged, else main.
  */
-const blocker = (item, chain, { tasks, merged, specWaiting, busy, order }) => {
+const blocker = (item, chain, { tasks, merged, specWaiting, unchecked, failing, busy, order }) => {
   const state = tasks[item.id]?.state;
   if (state === "done") return "done";
   if (state === "blocked") return "blocked";
@@ -76,28 +76,38 @@ const blocker = (item, chain, { tasks, merged, specWaiting, busy, order }) => {
   // One task of a chain at a time: the next stacks on the running one's branch.
   if (chain.some((one) => tasks[one.id]?.state === "running")) return "running";
   if (busy.some((areas) => areasOverlap(item.areas, areas))) return "areas";
+  // CHK-D8: last, so that "check" says the check is all it waits for. A retry goes on: its branch holds its base already.
+  if (tasks[item.id] === undefined && parent !== undefined && !merged.has(parent)) {
+    if (failing.has(parent)) return "failing";
+    if (unchecked.has(parent)) return "check";
+  }
   return null;
 };
 
 /**
  * REV-R5: the next task: { kind: "item", item, base, stack: { position, of, head } }, { kind: "stop", reason }, or
  * { kind: "none", why }. Options: slicesPerTurn, busy (the running tasks' areas, DIR-R6), specWaiting (ids of done
- * tasks whose branch is a spec waiting for approval, REV-R6). Only the items above the first stop item count (DIR-R15).
+ * tasks whose branch is a spec waiting for approval, REV-R6), unchecked and failing (ids of done tasks whose refreshed
+ * branch has no full check yet, or failed it, CHK-D8). Only the items above the first stop item count (DIR-R15).
+ * CHK-D8: an item that leaves a chain comes with `checkFirst`, the ids of the items whose stacks are checked before it
+ * starts: the chain left, then the chains whose turn has come and that wait only for a check.
  */
-export const nextTurn = (items, tasks, merged, { slicesPerTurn, busy = [], specWaiting = new Set() }) => {
+export const nextTurn = (items, tasks, merged, { slicesPerTurn, busy = [], specWaiting = new Set(), unchecked = new Set(), failing = new Set() }) => {
   const stopAt = items.findIndex((item) => item.stop);
   const work = new Set((stopAt === -1 ? items : items.slice(0, stopAt)).map((item) => item.id));
   const order = new Map(items.filter((item) => !item.stop).map((item, index) => [item.id, index]));
   const chains = chainsOf(items);
   // Only the items above a stop item can start (DIR-R15); a chain keeps its whole length for the stack line.
   const open = chains.map((chain) => chain.filter((item) => work.has(item.id)));
-  const context = { tasks, merged, specWaiting, busy, order };
-  const skipped = { done: 0, blocked: 0, merge: 0, running: 0, areas: 0 };
-  const candidates = open.map((chain) => {
+  const context = { tasks, merged, specWaiting, unchecked, failing, busy, order };
+  const skipped = { done: 0, blocked: 0, merge: 0, running: 0, areas: 0, check: 0, failing: 0 };
+  const waitsForCheck = new Set();
+  const candidates = open.map((chain, index) => {
     for (const item of chain) {
       const why = blocker(item, chain, context);
       if (why === null) return item;
       skipped[why] += 1;
+      if (why === "check") waitsForCheck.add(index);
     }
     return undefined;
   });
@@ -111,11 +121,16 @@ export const nextTurn = (items, tasks, merged, { slicesPerTurn, busy = [], specW
     if (stopAt !== -1) return { kind: "stop", reason: items[stopAt].reason };
     const running = skipped.running ? `, ${skipped.running} running` : "";
     const areas = skipped.areas ? `, ${skipped.areas} waiting for a running task's areas` : "";
-    return { kind: "none", why: `nothing left: ${skipped.done} done, ${skipped.blocked} blocked, ${skipped.merge} waiting for a merge or a spec's approval${running}${areas}` };
+    const check = skipped.check ? `, ${skipped.check} waiting for a full check of the branch below` : "";
+    const failed = skipped.failing ? `, ${skipped.failing} on a branch that failed its full check` : "";
+    return { kind: "none", why: `nothing left: ${skipped.done} done, ${skipped.blocked} blocked, ${skipped.merge} waiting for a merge or a spec's approval${running}${areas}${check}${failed}` };
   }
   const item = candidates[choice];
   const chain = chains[choice];
-  return { kind: "item", item, base: baseOf(item, order, merged, items, tasks), stack: { position: chain.indexOf(item) + 1, of: chain.length, head: chain[0].branch } };
+  const left = goesOn || current === -1 || choice === current ? [] : [current];
+  const passedOver = goesOn ? [] : rotation.slice(0, rotation.indexOf(choice)).filter((index) => waitsForCheck.has(index) && !left.includes(index));
+  const checkFirst = [...left, ...passedOver].flatMap((index) => chains[index].map((one) => one.id));
+  return { kind: "item", item, base: baseOf(item, order, merged, items, tasks), stack: { position: chain.indexOf(item) + 1, of: chain.length, head: chain[0].branch }, ...(checkFirst.length > 0 ? { checkFirst } : {}) };
 };
 
 /** REV-D5, REV-D11: the review document's line naming its branch's place in its stack and its base. */
