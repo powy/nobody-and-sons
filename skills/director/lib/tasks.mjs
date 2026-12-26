@@ -28,6 +28,7 @@ export const startAttempt = (task, item, { now, session, pid, identity = {}, che
 });
 
 const HOUR_MS = 3_600_000;
+const MINUTE_MS = 60_000;
 
 // DIR-D23: one line, as the contract says; bounded so the task's state stays under what the host reads (REV-R8).
 const REVIEW_TIME_MAX = 300;
@@ -69,12 +70,14 @@ export const judgeAttempt = ({ task, ...rest }) => judgeSession({ ...rest, start
 
 /**
  * DIR-R11, FLW-R5: how a running session stands (a task's attempt, an upkeep session): null while it lives within
- * taskHours of `startedAt`; else stopped, failed, quota, done or blocked, as judgeAttempt says.
+ * its time from `startedAt` (`minutes` when given, FLW-D25, else taskHours); else stopped, failed, quota, done or
+ * blocked, as judgeAttempt says.
  */
-export const judgeSession = ({ startedAt, answerFile, now, alive, taskHours, quotaRefused, stopRequested, outcomeText }) => {
+export const judgeSession = ({ startedAt, answerFile, now, alive, taskHours, minutes, quotaRefused, stopRequested, outcomeText }) => {
+  const limit = minutes === undefined ? { ms: taskHours * HOUR_MS, text: `${taskHours} hours` } : { ms: minutes * MINUTE_MS, text: `${minutes} minutes` };
   // A stop interrupts a live session; one that already ended is judged by its answer.
   if (stopRequested && alive) return { result: "stopped", reason: "a stop was requested" };
-  if (alive && now - new Date(startedAt) > taskHours * HOUR_MS) return { result: "failed", reason: `the session ran past ${taskHours} hours` };
+  if (alive && now - new Date(startedAt) > limit.ms) return { result: "failed", reason: `the session ran past ${limit.text}` };
   if (alive) return null;
   const answer = readAnswer(outcomeText, answerFile);
   // A valid answer wins over a quota refusal: the work is done or the question asked.

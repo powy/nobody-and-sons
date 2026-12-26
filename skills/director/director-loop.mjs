@@ -40,7 +40,8 @@ import { followBase, followDecision, followed, followOrder, listed, notFollowing
 import { branchFate, isRetired, retired, worktreeFate } from "./lib/retire.mjs";
 import { correctionEnded, correctionMoved, correctionPrompt, nextCorrection, parseCorrectionName } from "./lib/corrections.mjs";
 import { impactAnswerName, impactEnded, impactProblem, impactPrompt, impactStarted, impactsDue, judgeImpact, nextImpact, propagationRecorded } from "./lib/impact.mjs";
-import { branchChanges, branchChangeText, judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted } from "./lib/upkeep.mjs";
+import { branchChanges, branchChangeText, judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted, upkeepStatus, wasShortTried } from "./lib/upkeep.mjs";
+import { isSmallConflict, readConflict, shortUpkeepPrompt, unmergedFiles } from "./lib/small-conflict.mjs";
 
 const USAGE = "usage: director-loop [--dry-run] [--once] [project]";
 const GATE = join(dirname(fileURLToPath(import.meta.url)), "director-gate.mjs");
@@ -1537,9 +1538,33 @@ const putBack = (checkout, returnTo) => {
   if (back.status !== 0) console.log(`the checkout couldn't go back to ${returnTo.branch || returnTo.sha}: ${back.err}`);
 };
 
+/** The text of a file, or null when it can't be read. */
+const readText = (path) => {
+  try {
+    return readFileSync(path, "utf8");
+  } catch {
+    return null;
+  }
+};
+
+/** FLW-D25: the conflict of the merge in progress in the checkout, as readConflict gives it (null: no size). */
+const conflictIn = (checkout) =>
+  readConflict(unmergedFiles(git(checkout, "ls-files", "-u", "-z").out).map(({ path, plain }) => ({ path, text: plain ? readText(join(checkout, path)) : null })));
+
+/** FLW-D25: the titles of the commits `to` has and `from` hasn't that touch these files, newest first. */
+const titlesOn = (checkout, from, to, files) =>
+  git(checkout, "log", "--no-merges", "--format=%s", `${from}..${to}`, "--", ...files.map((file) => `:(literal)${file}`)).out.split("\n").filter(Boolean);
+
+/** FLW-D25: an upkeep in words: a short one is said so. */
+const upkeepName = ({ kind }) => (kind === "short" ? "short upkeep" : "upkeep");
+
+/** FLW-D25: which kind of upkeep session runs, or ran last, in the status file. */
+const recordUpkeep = (paths, task) => writeStatus(paths, { ...readStatus(paths), upkeep: upkeepStatus(task) });
+
 /**
  * FLW-R5, FLW-D18: the first upkeep due whose pair of tips is still the mailbox's, started in the checkout at the
  * merge (a conflict left in progress, or the merge committed for a failing check), once the quota gate allows it.
+ * FLW-D25: a small conflict, measured there, gets a short session, unless one failed on this pair already.
  */
 const startDueUpkeep = (paths, project, settings, tips, merged) => {
   const task = nextUpkeep(readTasks(paths.tasks), tips, merged);
@@ -1580,12 +1605,19 @@ const startDueUpkeep = (paths, project, settings, tips, merged) => {
   const outcomePath = upkeepAnswerPath(paths, task.id);
   if (existsSync(outcomePath)) renameSync(outcomePath, `${outcomePath}.${stamp(now)}`);
   const checkLog = checkLogPath(paths, task);
+  const conflict = failure.kind === "conflict" ? conflictIn(checkout) : null;
+  const isShort = isSmallConflict(conflict, settings) && !wasShortTried(task);
+  const minutes = settings.upkeepSmallMinutes;
+  const started = { now, session, returnTo, localBranches, kind: isShort ? "short" : "long", size: conflict?.size, ...(isShort ? { minutes } : {}) };
   // Recorded as running before the spawn (review): a loop that dies in between finds it held, never starts a second
   // session in the checkout; with no pid, it ends as failed at the next step.
-  writeTask(paths.tasks, upkeepStarted(task, { now, session, returnTo, localBranches }));
+  writeTask(paths.tasks, upkeepStarted(task, started));
+  const titles = () => ({ branch: titlesOn(checkout, baseTip, tip, failure.files), base: titlesOn(checkout, tip, baseTip, failure.files) });
   const pid = spawnClaude(paths, session, {
-    prompt: upkeepPrompt({ project, task, upkeep: task.upkeep, outcomePath, checkCommand: settings.checkCommand, fullCheckCommand: settings.fullCheckCommand, checkLog, rules: SKILL }),
-    flags: claudeFlags(settings, "upkeep"),
+    prompt: isShort
+      ? shortUpkeepPrompt({ project, task, upkeep: task.upkeep, conflict, titles: titles(), minutes, outcomePath })
+      : upkeepPrompt({ project, task, upkeep: task.upkeep, outcomePath, checkCommand: settings.checkCommand, fullCheckCommand: settings.fullCheckCommand, checkLog, rules: SKILL }),
+    flags: claudeFlags(settings, isShort ? "upkeepSmall" : "upkeep"),
     cwd: checkout,
     env: { DIRECTOR_UPKEEP: task.id, DIRECTOR_BRANCH: task.branch, DIRECTOR_OUTCOME: outcomePath },
     what: `${task.id}: the upkeep session`,
@@ -1596,11 +1628,13 @@ const startDueUpkeep = (paths, project, settings, tips, merged) => {
     console.log(`${task.id}: claude could not be started: its upkeep waits`);
     return;
   }
-  writeTask(paths.tasks, upkeepStarted(task, { now, session, pid, identity: identityOf(pid), returnTo, localBranches }));
-  commitFolder(paths.folder, `director: ${task.id} upkeep session started`);
+  const running = upkeepStarted(task, { ...started, pid, identity: identityOf(pid) });
+  writeTask(paths.tasks, running);
+  recordUpkeep(paths, running);
+  commitFolder(paths.folder, `director: ${task.id} ${upkeepName(running.upkeep)} session started`);
   console.log(
     failure.kind === "conflict"
-      ? `${task.id}: ${base} conflicts with ${task.branch} (${listed(failure.files)}): an upkeep session resolves it (session ${session})`
+      ? `${task.id}: ${base} conflicts with ${task.branch} (${listed(failure.files)}): ${isShort ? "a short" : "an"} upkeep session resolves it (session ${session})`
       : `${task.id}: ${task.branch} fails its check with ${base} merged in (${failure.reason}): an upkeep session fixes it (session ${session})`,
   );
 };
@@ -1674,11 +1708,14 @@ const settleUpkeep = (paths, settings, task, { stopRequested, dryRun }) => {
   putBack(checkout, upkeep.returnTo);
   const ended = upkeepEnded({ ...task, ...pushed }, { now, result: result.result, reason: result.reason, question: result.question, pushed: delivered.tip });
   writeTask(paths.tasks, ended);
+  recordUpkeep(paths, ended);
   // Judged and recorded: the answer kept beside, never read again (one left by a crash before is set aside at the
   // next start).
   if (existsSync(answerPath)) renameSync(answerPath, `${answerPath}.${stamp(now)}`);
-  commitFolder(paths.folder, `director: ${task.id} upkeep ${result.result}${result.reason ? `: ${result.reason}` : ""}`.slice(0, 200));
-  if (delivered.tip) console.log(`${task.id}: the upkeep session resolved it: ${upkeep.base} merged into ${task.branch}, checked and pushed`);
+  commitFolder(paths.folder, `director: ${task.id} ${upkeepName(upkeep)} ${result.result}${result.reason ? `: ${result.reason}` : ""}`.slice(0, 200));
+  const isShort = upkeep.kind === "short";
+  if (delivered.tip) console.log(`${task.id}: the ${upkeepName(upkeep)} session resolved it${isShort ? ` in ${upkeepStatus(ended).seconds} s` : ""}: ${upkeep.base} merged into ${task.branch}, checked and pushed`);
+  else if (ended.upkeep) console.log(`${task.id}: the short upkeep session ended (${result.result}: ${result.reason}): a long one comes next`);
   else if (ended.notFollowing) console.log(`${task.id}: ${task.branch} can't follow ${upkeep.base}: ${ended.notFollowing.reason}`);
   else console.log(`${task.id}: its upkeep session ended (${result.result}: ${result.reason})${merged ? "" : ": tried again later"}`);
 };
