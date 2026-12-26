@@ -160,6 +160,8 @@ The first text of each requirement is the one the slices are cut from. A line "C
 - CUT-D21 (by: agent, session of 2026-12-26; to confirm by the user): the arbiter is asked for after the reviewers, and a session waits for the commands it started, as two fixes outside this spec (the roadmap's `arbiter-after-reviews` and `session-waits-for-its-command`). Why: seen in the trial: an arbiter launched before the reviewers had answered triaged nothing, and sessions ended while their own check still ran. ADR: none
 - CUT-D22 (by: agent, 2026-12-25; to confirm by the user): the loop gives the general review's command as the setting's text followed by the branch's base, `origin/<base>`. Why: the base differs in a stack, and a setting can't hold it. ADR: none
 - CUT-D23 (by: agent, 2026-12-25; to confirm by the user): the check takes `--against <project>`, built by CUT-S2, to compare a folder with a project's live roadmap and its tasks. Why: `send` must refuse on started items and name the removed ones, and only the VM has the parser. ADR: none
+- CUT-D24 (by: agent, from S7, 2026-12-26; to confirm by the user): the arbiter gives each finding its severity, so it can mark as blocking one its reviewer called minor. Why: it now gets the minor findings too, and settles the severity of a general review's. ADR: none
+- CUT-D25 (by: agent, from S7, 2026-12-26; to confirm by the user): a second round goes to `reviewer-risk` and to the reviewers that raised the findings. A new blocking finding of that round is fixed, and the report says no reviewer read the fix; a first-round finding still open stops the work. Why: CUT-D7 gives the round's condition only, and a finding raised by the general review alone would have had no reader. ADR: none
 - CUT-D26 (by: agent, from S12, 2026-12-26; to confirm by the user): the image's build proves the sandbox and the helper program together, without a sign-in: a script plays the model on the loopback, asks Codex for one command, and checks that it ran and that its write was refused. Why: `codex sandbox` works without the helper, `codex exec` ends well when it could run nothing, and the helper has no version to ask (seen with 0.174.0). ADR: none
 
 ## Rejected alternatives
@@ -187,7 +189,7 @@ Feature flag: none — each slice is usable alone (see the table).
 | CUT-S4 | The loop records each delivered branch's size against the aim | CUT-R3 | usable alone: a record, and one line asked above the aim | | none | todo |
 | CUT-S5 | The risk reviewer is required on every pull request | CUT-R4 | usable alone: TASK.md names the four agents (Constraints) | | none | todo |
 | CUT-S6 | A general review by another model can be set, without ever blocking | CUT-R6 | usable alone: nothing without the setting | | none | todo |
-| CUT-S7 | The kit's review skill runs once per pull request, on the final code | CUT-R5 | usable alone: the kit's texts | | none | todo |
+| CUT-S7 | The kit's review skill runs once per pull request, on the final code | CUT-R5 | usable alone: the kit's texts | branch `feat/review-skill-once` | [S7](../reports/CUT/S7_2026-12-26-0343Z_none_review-skill-once.md) | in review |
 | CUT-S8 | The feature skill cuts an epic into pull requests with their expected commits | CUT-R10, CUT-R12 | usable alone: the kit's texts | | none | todo |
 | CUT-S9 | The kit says epic, pull request and commit | CUT-R9 | usable alone: words only | | none | todo |
 | CUT-S10 | The factory's own documents say epic, pull request and commit | CUT-R9 | usable alone: documents only | | none | todo |
