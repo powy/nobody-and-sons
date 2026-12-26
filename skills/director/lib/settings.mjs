@@ -30,6 +30,13 @@ export const DEFAULT_SETTINGS = Object.freeze({
   // failing check).
   upkeepModel: "sonnet",
   upkeepEffort: "medium",
+  // FLW-D25: a conflict of at most this many files (0: never) and lines between the markers gets a short upkeep session,
+  // ended after this many minutes; its model (null: upkeepModel) and effort.
+  upkeepSmallFiles: 3,
+  upkeepSmallLines: 60,
+  upkeepSmallMinutes: 5,
+  upkeepSmallModel: null,
+  upkeepSmallEffort: "low",
   // REV-R5 (REV-D8): the tasks of one item a turn takes before the next item's turn.
   slicesPerTurn: 4,
 });
@@ -68,19 +75,24 @@ const TOP_KEYS = {
   taskEffort: EFFORT,
   upkeepModel: MODEL,
   upkeepEffort: EFFORT,
+  upkeepSmallFiles: { check: isWholeFrom(0), expected: "a whole number from 0 (0: no short session)" },
+  upkeepSmallLines: { check: isWholeFrom(0), expected: "a whole number from 0" },
+  upkeepSmallMinutes: { check: isPositive, expected: "a number above 0" },
+  upkeepSmallModel: { check: (value) => value === null || isModel(value), expected: `${MODEL.expected}, or null (upkeepModel)` },
+  upkeepSmallEffort: EFFORT,
   slicesPerTurn: { check: isWholeFrom(1), expected: "a whole number from 1" },
 };
 
-const ROLES = { director: ["directorModel", "directorEffort"], task: ["taskModel", "taskEffort"], upkeep: ["upkeepModel", "upkeepEffort"] };
+const ROLES = { director: ["directorModel", "directorEffort"], task: ["taskModel", "taskEffort"], upkeep: ["upkeepModel", "upkeepEffort"], upkeepSmall: ["upkeepSmallModel", "upkeepSmallEffort"] };
 
 /**
  * AGC-R9: the claude flags of a role (director: the director's own sessions; task: the implementers'; upkeep, FLW-R5:
- * a refresh's conflict or failing check).
+ * a refresh's conflict or failing check; upkeepSmall, FLW-D25: a small conflict, on the upkeep role's model unless it has its own).
  */
 export const claudeFlags = (settings, role) => {
-  if (!Object.hasOwn(ROLES, role)) throw new Error(`unknown role: ${role} (director, task or upkeep)`);
+  if (!Object.hasOwn(ROLES, role)) throw new Error(`unknown role: ${role} (director, task, upkeep or upkeepSmall)`);
   const [model, effort] = ROLES[role];
-  return ["--model", settings[model], "--effort", settings[effort]];
+  return ["--model", settings[model] ?? settings.upkeepModel, "--effort", settings[effort]];
 };
 
 /** Every problem of `given` against `keys` (named under `prefix`). DIR-D9: unknown keys too, own keys only. */
