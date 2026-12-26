@@ -176,8 +176,10 @@ const readCopyFile = (path) => {
 /**
  * REV-R2: the task state files of the copy (tasks/<id>.json, not the sessions' outcome files), at most RECORDS_MAX;
  * one whose id isn't its file's name is not read (its review document is never looked for).
+ * @param {string} tasksDir
+ * @param {(text: string) => any} [parse] a file's text to {id, ...} or {error} (nbs report times reads other fields)
  */
-const readTasks = (tasksDir) => {
+export const readTasks = (tasksDir, parse = parseTaskState) => {
   // Review: task files are never deleted, so past the cap the newest are read (by time changed, then name), and the
   // others named: a waiting branch or a question is never dropped for its name.
   const names = listOrEmpty(tasksDir)
@@ -190,7 +192,7 @@ const readTasks = (tasksDir) => {
   const tasks = [];
   for (const name of names.slice(0, RECORDS_MAX)) {
     const read = readCopyFile(join(tasksDir, name));
-    const task = !read ? null : read.error ? { error: read.error } : parseTaskState(read.text);
+    const task = !read ? null : read.error ? { error: read.error } : parse(read.text);
     const named = task && !task.error && `${task.id}.json` !== name ? { error: "not read: its id is not its file's name" } : task;
     if (named?.error) notes.push(`tasks/${name} ${named.error.startsWith("not read") ? named.error : `not read: ${named.error}`}`);
     else if (named) tasks.push(named);
