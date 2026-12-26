@@ -33,11 +33,12 @@ const kindAndSize = ({ kind, size }) => ({ ...(kind ? { kind } : {}), ...(size ?
  * FLW-R5: the task once its upkeep session started: `upkeep` state "running", with the session's log name, its pid and
  * identity (startTicks, bootId), when it started, what the checkout had before (`returnTo`: {branch, sha}) and where
  * each local branch was (`localBranches`: branch → commit). FLW-D25: its `kind`, "short" or "long", the conflict's `size`
- * ({files, lines}) when it has one, and for a short one the `minutes` it is given and the `paths` in conflict.
+ * ({files, lines}) when it has one, and for a short one the `minutes` it is given and the `conflictedFiles`
+ * by their raw names (those of `failure.files` are as git displays them).
  */
-export const upkeepStarted = (task, { now, session, pid, identity = {}, returnTo, localBranches, kind, size, minutes, paths }) => ({
+export const upkeepStarted = (task, { now, session, pid, identity = {}, returnTo, localBranches, kind, size, minutes, conflictedFiles }) => ({
   ...task,
-  upkeep: { ...task.upkeep, state: "running", session, pid, startTicks: identity.startTicks, bootId: identity.bootId, startedAt: now.toISOString(), returnTo, ...(localBranches ? { localBranches } : {}), ...kindAndSize({ kind, size }), ...(minutes ? { minutes } : {}), ...(paths ? { paths } : {}) },
+  upkeep: { ...task.upkeep, state: "running", session, pid, startTicks: identity.startTicks, bootId: identity.bootId, startedAt: now.toISOString(), returnTo, ...(localBranches ? { localBranches } : {}), ...kindAndSize({ kind, size }), ...(minutes ? { minutes } : {}), ...(conflictedFiles ? { conflictedFiles } : {}) },
 });
 
 /** FLW-D25: whether a short session already failed, or asked, on the pair of tips the task's upkeep is due for: the next one is long. */

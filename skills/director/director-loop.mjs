@@ -1548,7 +1548,7 @@ const textAt = (checkout, commit, path) => {
 };
 
 /**
- * FLW-D25: the conflict of the merge in progress in the checkout: { paths, conflict } (readConflict's, null: no size). The
+ * FLW-D25: the conflict of the merge in progress in the checkout: { conflictedFiles, conflict } (readConflict's, null: no size). The
  * paths come from ls-files -z, as they are: a list without -z quotes a name with an accent. A path that one of the tips
  * hasn't was renamed on a side: no size.
  */
@@ -1556,7 +1556,7 @@ const conflictIn = (checkout, tips) => {
   const files = unmergedFiles(git(checkout, "ls-files", "-u", "-z").out);
   const isInBoth = (path) => tips.every((commit) => git(checkout, "ls-tree", "-z", commit, path).out !== "");
   const read = files.map(({ path, plain }) => ({ path, text: plain && isInBoth(path) ? readIfPresent(join(checkout, path)) ?? null : null }));
-  return { paths: files.map(({ path }) => path), conflict: readConflict(read) };
+  return { conflictedFiles: files.map(({ path }) => path), conflict: readConflict(read) };
 };
 
 /** FLW-D25: the titles of the commits `to` has and `from` hasn't that touch these files, newest first. */
@@ -1570,21 +1570,21 @@ const upkeepName = ({ kind }) => (kind === "short" ? "short upkeep" : "upkeep");
 const recordUpkeep = (paths, task) => writeStatus(paths, { ...readStatus(paths), upkeep: upkeepStatus(task) });
 
 /**
- * FLW-D25: the session an upkeep gets, its merge made in the checkout: { record (its kind, size, minutes and paths, for
+ * FLW-D25: the session an upkeep gets, its merge made in the checkout: { record (its kind, size, minutes and conflictedFiles, for
  * upkeepStarted), role, prompt }: a short one for a small conflict, unless one failed on this pair already; else a long one.
  */
 const chooseSession = (checkout, task, settings, { project, outcomePath, checkLog }) => {
   const { upkeep } = task;
   const { tip, baseTip, failure } = upkeep;
-  const { paths, conflict } = failure.kind === "conflict" ? conflictIn(checkout, [tip, baseTip]) : { paths: [], conflict: null };
+  const { conflictedFiles, conflict } = failure.kind === "conflict" ? conflictIn(checkout, [tip, baseTip]) : { conflictedFiles: [], conflict: null };
   const size = conflict?.size;
   if (!isSmallConflict(conflict, settings) || wasShortTried(task)) {
     const { checkCommand, fullCheckCommand } = settings;
     return { record: { kind: "long", size }, role: "upkeep", prompt: upkeepPrompt({ project, task, upkeep, outcomePath, checkCommand, fullCheckCommand, checkLog, rules: SKILL }) };
   }
   const minutes = settings.upkeepSmallMinutes;
-  const titles = { branch: titlesOn(checkout, baseTip, tip, paths), base: titlesOn(checkout, tip, baseTip, paths) };
-  return { record: { kind: "short", size, minutes, paths }, role: "upkeepSmall", prompt: shortUpkeepPrompt({ project, task, upkeep, conflict, titles, minutes, outcomePath }) };
+  const titles = { branch: titlesOn(checkout, baseTip, tip, conflictedFiles), base: titlesOn(checkout, tip, baseTip, conflictedFiles) };
+  return { record: { kind: "short", size, minutes, conflictedFiles }, role: "upkeepSmall", prompt: shortUpkeepPrompt({ project, task, upkeep, conflict, titles, minutes, outcomePath }) };
 };
 
 /**
@@ -1660,13 +1660,13 @@ const startDueUpkeep = (paths, project, settings, tips, merged) => {
 };
 
 /** FLW-D25: why a short session's commit (HEAD) can't be a resolution, or null: a file of the conflict has markers that neither tip has, or can't be read. */
-const markerProblem = (checkout, { tip, baseTip, paths }) => {
+const markerProblem = (checkout, { tip, baseTip, conflictedFiles }) => {
   const isMarked = (path) => {
     const [ours, theirs, result] = [tip, baseTip, "HEAD"].map((commit) => textAt(checkout, commit, path) ?? "");
     return leftMarkers({ ours, theirs, result }).length > 0;
   };
   try {
-    const marked = paths.filter(isMarked).map((path) => JSON.stringify(path));
+    const marked = conflictedFiles.filter(isMarked).map((path) => JSON.stringify(path));
     return marked.length > 0 ? `the session left conflict markers in ${listed(marked)}` : null;
   } catch (error) {
     return `the files in conflict couldn't be read: ${String(error.message).split("\n")[0]}`;
