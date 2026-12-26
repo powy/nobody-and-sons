@@ -2,10 +2,12 @@
 // is small, the short upkeep session's prompt and the markers it may leave. Pure: the loop runs git and reads the files.
 import { escapeControl, indented } from "./full-check.mjs";
 
-const OPENING = /^<{7}(?: |\r?$)/;
-const CLOSING = /^>{7}(?: |\r?$)/;
-const SEPARATOR = /^(?:={7}|\|{7})(?: |\r?$)/;
-const MARKER = /^(?:<{7}|={7}|\|{7}|>{7})(?: |$)/;
+const OPENING = /^<{7}(?: |$)/;
+const CLOSING = /^>{7}(?: |$)/;
+const SEPARATOR = /^(?:={7}|\|{7})(?: |$)/;
+const MARKERS = [OPENING, CLOSING, SEPARATOR];
+/** A text's lines, without their ends. */
+const linesOf = (text) => text.split(/\r?\n/);
 const CONTEXT_LINES = 3;
 // What a prompt may quote: well under the 128 KiB Linux allows one argument, whatever the length of the lines.
 const QUOTED_MAX = 20_000;
@@ -14,7 +16,7 @@ const TITLE_CHARS = 200;
 
 /**
  * The files git left unmerged, from `git ls-files -u -z`: {path, plain} each. `plain`: both sides hold it as a regular
- * file, so git wrote their difference in it between markers; else a side deleted or renamed it, or it is a link or a submodule.
+ * file, so git wrote their difference in it between markers; else a side deleted it, or it is a link or a submodule. A rename may look plain: the loop looks for the path in both tips.
  */
 export const unmergedFiles = (output) => {
   const entries = output.split("\0").filter(Boolean).map((entry) => {
@@ -42,7 +44,7 @@ const hunksOf = (lines) => {
  */
 export const readConflict = (files) => {
   const read = files.map(({ path, text }) => {
-    const lines = text === null ? [] : text.split("\n");
+    const lines = text === null ? [] : linesOf(text);
     return { path, lines, hunks: hunksOf(lines) };
   });
   if (read.length === 0 || read.some(({ hunks }) => hunks === null)) return null;
@@ -57,9 +59,9 @@ export const readConflict = (files) => {
 export const isSmallConflict = (conflict, { upkeepSmallFiles, upkeepSmallLines }) =>
   conflict !== null && conflict.size.files <= upkeepSmallFiles && conflict.size.lines <= upkeepSmallLines && conflict.text.length <= QUOTED_MAX;
 
-/** The conflict markers of a resolved file that neither side's version had, without their line's end: a document may hold its own. */
+/** The conflict markers of a resolved file that neither side's version had: a document may hold its own. */
 export const leftMarkers = ({ ours, theirs, result }) => {
-  const markersOf = (text) => text.split(/\r?\n/).filter((line) => MARKER.test(line));
+  const markersOf = (text) => linesOf(text).filter((line) => MARKERS.some((marker) => marker.test(line)));
   const known = new Set([...markersOf(ours), ...markersOf(theirs)]);
   return markersOf(result).filter((line) => !known.has(line));
 };

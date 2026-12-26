@@ -1538,18 +1538,26 @@ const putBack = (checkout, returnTo) => {
   if (back.status !== 0) console.log(`the checkout couldn't go back to ${returnTo.branch || returnTo.sha}: ${back.err}`);
 };
 
-/** The text of a file, or null when it can't be read. */
-const readText = (path) => {
-  try {
-    return readFileSync(path, "utf8");
-  } catch {
-    return null;
-  }
+/** The text of a file at a commit, null when the commit hasn't it. Throws when git can't tell or can't read it. */
+const textAt = (checkout, commit, path) => {
+  // ls-tree, since a failing git show doesn't say whether the file is absent or git failed.
+  if (mustGit(checkout, "ls-tree", "-z", commit, path) === "") return null;
+  const shown = spawnSync("git", ["show", `${commit}:${path}`], { cwd: checkout, encoding: "utf8", env: GIT_ENV, timeout: GIT_TIMEOUT_MS, maxBuffer: 16 * 1024 ** 2 });
+  if (shown.status !== 0) throw new Error(`git show ${commit}:${path}: ${String(shown.stderr).trim() || shown.error?.message}`);
+  return shown.stdout;
 };
 
-/** FLW-D25: the conflict of the merge in progress in the checkout, as readConflict gives it (null: no size). */
-const conflictIn = (checkout) =>
-  readConflict(unmergedFiles(git(checkout, "ls-files", "-u", "-z").out).map(({ path, plain }) => ({ path, text: plain ? readText(join(checkout, path)) : null })));
+/**
+ * FLW-D25: the conflict of the merge in progress in the checkout: { paths, conflict } (readConflict's, null: no size). The
+ * paths come from ls-files -z, as they are: a list without -z quotes a name with an accent. A path that one of the tips
+ * hasn't was renamed on a side: no size.
+ */
+const conflictIn = (checkout, tips) => {
+  const files = unmergedFiles(git(checkout, "ls-files", "-u", "-z").out);
+  const isInBoth = (path) => tips.every((commit) => git(checkout, "ls-tree", "-z", commit, path).out !== "");
+  const read = files.map(({ path, plain }) => ({ path, text: plain && isInBoth(path) ? readIfPresent(join(checkout, path)) ?? null : null }));
+  return { paths: files.map(({ path }) => path), conflict: readConflict(read) };
+};
 
 /** FLW-D25: the titles of the commits `to` has and `from` hasn't that touch these files, newest first. */
 const titlesOn = (checkout, from, to, files) =>
@@ -1605,14 +1613,14 @@ const startDueUpkeep = (paths, project, settings, tips, merged) => {
   const outcomePath = upkeepAnswerPath(paths, task.id);
   if (existsSync(outcomePath)) renameSync(outcomePath, `${outcomePath}.${stamp(now)}`);
   const checkLog = checkLogPath(paths, task);
-  const conflict = failure.kind === "conflict" ? conflictIn(checkout) : null;
+  const { paths: files, conflict } = failure.kind === "conflict" ? conflictIn(checkout, [tip, baseTip]) : { paths: [], conflict: null };
   const isShort = isSmallConflict(conflict, settings) && !wasShortTried(task);
   const minutes = settings.upkeepSmallMinutes;
-  const started = { now, session, returnTo, localBranches, kind: isShort ? "short" : "long", size: conflict?.size, ...(isShort ? { minutes } : {}) };
+  const started = { now, session, returnTo, localBranches, kind: isShort ? "short" : "long", size: conflict?.size, ...(isShort ? { minutes, paths: files } : {}) };
   // Recorded as running before the spawn (review): a loop that dies in between finds it held, never starts a second
   // session in the checkout; with no pid, it ends as failed at the next step.
   writeTask(paths.tasks, upkeepStarted(task, started));
-  const titles = () => ({ branch: titlesOn(checkout, baseTip, tip, failure.files), base: titlesOn(checkout, tip, baseTip, failure.files) });
+  const titles = () => ({ branch: titlesOn(checkout, baseTip, tip, files), base: titlesOn(checkout, tip, baseTip, files) });
   const pid = spawnClaude(paths, session, {
     prompt: isShort
       ? shortUpkeepPrompt({ project, task, upkeep: task.upkeep, conflict, titles: titles(), minutes, outcomePath })
@@ -1639,13 +1647,18 @@ const startDueUpkeep = (paths, project, settings, tips, merged) => {
   );
 };
 
-/** FLW-D25: the files of the conflict in which a short session's commit, checked out and clean, still has markers that neither tip has. */
-const filesWithMarkers = (checkout, { tip, baseTip, failure }) => {
-  const textAt = (commit, file) => {
-    const shown = git(checkout, "show", `${commit}:${file}`);
-    return shown.status === 0 ? shown.out : "";
+/** FLW-D25: why a short session's commit (HEAD) can't be a resolution, or null: a file of the conflict has markers that neither tip has, or can't be read. */
+const markerProblem = (checkout, { tip, baseTip, paths }) => {
+  const isMarked = (path) => {
+    const [ours, theirs, result] = [tip, baseTip, "HEAD"].map((commit) => textAt(checkout, commit, path) ?? "");
+    return leftMarkers({ ours, theirs, result }).length > 0;
   };
-  return failure.files.filter((file) => leftMarkers({ ours: textAt(tip, file), theirs: textAt(baseTip, file), result: readText(join(checkout, file)) ?? "" }).length > 0);
+  try {
+    const marked = paths.filter(isMarked).map((path) => JSON.stringify(path));
+    return marked.length > 0 ? `the session left conflict markers in ${listed(marked)}` : null;
+  } catch (error) {
+    return `the files in conflict couldn't be read: ${String(error.message).split("\n")[0]}`;
+  }
 };
 
 /**
@@ -1653,8 +1666,7 @@ const filesWithMarkers = (checkout, { tip, baseTip, failure }) => {
  * is its stack's (checkNextStack). { problem } (null: fine), the level that passed and what to record.
  */
 const checkShortResult = (paths, task, settings, checkout) => {
-  const marked = filesWithMarkers(checkout, task.upkeep);
-  const problem = marked.length > 0 ? `the session left conflict markers in ${listed(marked)}` : runCheck(paths, task, settings, checkout);
+  const problem = markerProblem(checkout, task.upkeep) ?? runCheck(paths, task, settings, checkout);
   return { problem, level: "light", recordExtras: { note: UNCHECKED_NOTE } };
 };
 

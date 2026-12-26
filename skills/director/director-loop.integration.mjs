@@ -2438,6 +2438,45 @@ test("FLW-D25: a conflict over a limit, or a file deleted on one side, gets the 
   }
 });
 
+test("FLW-D25 (review): markers left in a file whose name git quotes are found, and the prompt has its commits", () => {
+  const home = makeHome("short-accent", { roadmap: "- a: First\n", settings: { upkeepSmallFiles: undefined } });
+  writeFileSync(join(home, "upkeep.mode"), "markers\n");
+  step(home);
+  settle(home, "a");
+  const other = otherClone(home, "other");
+  git(other, "switch", "-q", "feat/a");
+  commitFile(other, "été.md", "ours\n", "docs: the branch's summer");
+  git(other, "push", "-q", "origin", "feat/a");
+  const tip = mailboxTip(home, "feat/a");
+  moveMain(home, "été.md", "theirs\n");
+  assert.match(step(home).stdout, /a short upkeep session/);
+  for (const title of ["docs: the branch's summer", "feat: main gets été.md"]) assert.ok(upkeepCalls(home)[0].includes(title), title);
+  settleUpkeep(home, "a");
+  assert.match(taskState(home, "a").upkeeps[0].reason, /conflict markers in "été\.md"/);
+  assert.equal(mailboxTip(home, "feat/a"), tip, "nothing pushed");
+});
+
+test("FLW-D25 (review): a file renamed on one side gets the long session at once, though git puts both versions under the new name", () => {
+  const home = makeHome("short-renamed", { roadmap: "- a: First\n", settings: { upkeepSmallFiles: undefined } });
+  const other = otherClone(home, "other");
+  const list = (line) => `one\ntwo\n${line}\nfour\nfive\nsix\nseven\n`;
+  commitFile(other, "list.txt", list("three"), "docs: a list");
+  git(other, "push", "-q", "origin", "main");
+  step(home);
+  settle(home, "a");
+  git(other, "fetch", "-q");
+  git(other, "switch", "-q", "feat/a");
+  commitFile(other, "list.txt", list("ours"), "docs: the branch's line");
+  git(other, "push", "-q", "origin", "feat/a");
+  git(other, "switch", "-q", "main");
+  git(other, "mv", "list.txt", "renamed.txt");
+  commitFile(other, "renamed.txt", list("theirs"), "docs: main's line, the list renamed");
+  git(other, "push", "-q", "origin", "main");
+  step(home);
+  assert.equal(taskState(home, "a").upkeep.kind, "long");
+  settleUpkeep(home, "a");
+});
+
 test("FLW-R5: a refresh whose check fails gets one upkeep session told the failure; its fix checked and pushed", () => {
   const home = makeHome("upkeep-check", { roadmap: "- a: First\n", settings: { checkCommand: "test ! -f news.txt", upkeepSmallFiles: undefined } });
   writeFileSync(join(home, "upkeep.mode"), "fix-check\n");

@@ -33,11 +33,11 @@ const kindOf = ({ kind, size }) => ({ ...(kind ? { kind } : {}), ...(size ? { si
  * FLW-R5: the task once its upkeep session started: `upkeep` state "running", with the session's log name, its pid and
  * identity (startTicks, bootId), when it started, what the checkout had before (`returnTo`: {branch, sha}) and where
  * each local branch was (`localBranches`: branch → commit). FLW-D25: its `kind`, "short" or "long", the conflict's `size`
- * ({files, lines}) when it has one, and the `minutes` a short one is given.
+ * ({files, lines}) when it has one, and for a short one the `minutes` it is given and the `paths` in conflict.
  */
-export const upkeepStarted = (task, { now, session, pid, identity = {}, returnTo, localBranches, kind, size, minutes }) => ({
+export const upkeepStarted = (task, { now, session, pid, identity = {}, returnTo, localBranches, kind, size, minutes, paths }) => ({
   ...task,
-  upkeep: { ...task.upkeep, state: "running", session, pid, startTicks: identity.startTicks, bootId: identity.bootId, startedAt: now.toISOString(), returnTo, ...(localBranches ? { localBranches } : {}), ...kindOf({ kind, size }), ...(minutes ? { minutes } : {}) },
+  upkeep: { ...task.upkeep, state: "running", session, pid, startTicks: identity.startTicks, bootId: identity.bootId, startedAt: now.toISOString(), returnTo, ...(localBranches ? { localBranches } : {}), ...kindOf({ kind, size }), ...(minutes ? { minutes } : {}), ...(paths ? { paths } : {}) },
 });
 
 /** FLW-D25: whether a short session already failed, or asked, on the pair of tips the task's upkeep is due for: the next one is long. */
