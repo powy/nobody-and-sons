@@ -63,7 +63,9 @@ if [ -n "$DIRECTOR_UPKEEP" ]; then
     resolve) printf 'a\\nmain own\\n' > work-a.txt; git add -A; git commit -q --no-edit
              printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
     markers) git add -A; git commit -q --no-edit; printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
-    litter) echo scratch > scratch.txt;;
+    litter) git merge --abort; git switch -q --detach origin/main~1; echo scratch > scratch.txt; echo mine > work-a.txt;;
+    nested) git init -q nested; echo x > nested/x;;
+    ours) git checkout -q --ours .; git add -A; git commit -q --no-edit; printf '{"outcome":"done","summary":"kept ours"}' > "$DIRECTOR_OUTCOME";;
     bad) echo bad > work-a.txt; git add -A; git commit -q --no-edit; printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
     third) printf 'a\\nmain own\\n' > work-a.txt; git add -A; git commit -q --no-edit; git merge -q --no-edit origin/feat/other
            printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
@@ -2411,15 +2413,39 @@ test("FLW-D25: a short session that leaves markers, breaks the light check, retu
   }
 });
 
-test("FLW-D25 (review): the files a failed short session left are put in a stash, said, and the long one starts", () => {
+test("FLW-D25 (review): the files a failed short session left are kept at a ref, off the stash stack, said, and the long one starts", () => {
   const { home } = smallConflict("short-litter", ["litter", "resolve"]);
-  assert.match(settleUpkeep(home, "a").stdout, /a: its short upkeep session left files in .*scratch\.txt.*: put in its git stash/);
-  assert.equal(git(shop(home), "show", "stash@{0}^3:scratch.txt"), "scratch");
-  assert.match(git(shop(home), "stash", "list"), /left by the short upkeep session of a/);
+  assert.match(settleUpkeep(home, "a").stdout, /a: its short upkeep session left files in .*scratch\.txt.*: kept at refs\/nbs\/found\/.*-a-upkeep\/files/);
+  const ref = git(shop(home), "for-each-ref", "--format=%(refname)", "refs/nbs/found/");
+  assert.equal(git(shop(home), "show", `${ref}^3:scratch.txt`), "scratch");
+  assert.equal(git(shop(home), "stash", "list"), "", "no later session can pop them");
+  assert.equal(git(shop(home), "branch", "--show-current"), "feat/a", "the checkout back on its branch");
   step(home);
   assert.equal(taskState(home, "a").upkeep.kind, "long");
   settleUpkeep(home, "a");
   assert.equal(taskState(home, "a").upkeeps.at(-1).result, "done");
+});
+
+test("FLW-D25 (review): a repository a short session made in the checkout, which a stash leaves there, is said to be removed by hand", () => {
+  const { home } = smallConflict("short-nested", ["nested"]);
+  assert.match(settleUpkeep(home, "a").stdout, /still there, to remove by hand: .*nested/);
+});
+
+test("FLW-D25 (review): a file over 1 MiB with a ======= of its own, resolved, is pushed", () => {
+  const home = makeHome("short-large", { roadmap: "- a: First\n", settings: { upkeepSmallFiles: undefined } });
+  writeFileSync(join(home, "upkeep.mode"), "ours\n");
+  step(home);
+  settle(home, "a");
+  const large = (line) => `Title\n=======\n${line}\n${Array.from({ length: 100_000 }, (_, index) => `line ${index}`).join("\n")}\n`;
+  const other = otherClone(home, "other");
+  git(other, "switch", "-q", "feat/a");
+  commitFile(other, "large.md", large("ours"), "docs: a large file");
+  git(other, "push", "-q", "origin", "feat/a");
+  moveMain(home, "large.md", large("theirs"));
+  assert.match(step(home).stdout, /a short upkeep session/);
+  settleUpkeep(home, "a");
+  assert.deepEqual([taskState(home, "a").upkeeps[0].kind, taskState(home, "a").upkeeps[0].result], ["short", "done"]);
+  assert.ok(isAncestor(home, "main", "feat/a"));
 });
 
 test("FLW-D25: a long session that fails after the short one marks the branch: no third session for the pair", () => {

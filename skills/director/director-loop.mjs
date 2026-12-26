@@ -1725,14 +1725,23 @@ const deliverUpkeep = (paths, task, settings, changed) => {
 const mergedMeanwhile = (checkout, task) => mergedNow(checkout, tipsOf(task));
 
 /**
- * FLW-D25: the files a short session left untracked in the checkout (clean when it started) put in a git stash, said: they
- * would hold the long one that comes next. Kept, never dropped: they may be the user's to see.
+ * FLW-D25: the files a short session left untracked in the checkout (clean when it started) stashed at a ref of their own,
+ * said: they would hold the long one that comes next. Not on the stash stack, where a later session's `git stash pop`
+ * would take them. Then the checkout put back again: one of them may have kept it from its branch.
  */
-const setLeftFilesAside = (checkout, id, session) => {
-  const left = git(checkout, "status", "--porcelain").out;
+const setLeftFilesAside = (checkout, id, { session, returnTo }) => {
+  const filesLeft = () => git(checkout, "status", "--porcelain").out;
+  const left = filesLeft();
   if (left === "") return;
-  const stashed = git(checkout, "stash", "push", "-q", "-u", "-m", `left by the short upkeep session of ${id} (${session})`);
-  console.log(`${id}: its short upkeep session left files in ${checkout} (${listed(left.split("\n"))}): ${stashed.status === 0 ? "put in its git stash" : `they couldn't be stashed: ${stashed.err}`}`);
+  const ref = `refs/nbs/found/${session.replace(/\.jsonl$/, "")}/files`;
+  const stashed = git(checkout, "stash", "push", "-q", "-u", "-m", `left by the short upkeep session of ${id}`);
+  const isKept = stashed.status === 0 && git(checkout, "update-ref", ref, "refs/stash").status === 0;
+  if (isKept) git(checkout, "stash", "drop", "-q");
+  // git leaves a repository made in the checkout where it is, and says nothing.
+  const still = filesLeft();
+  const outcome = still === "" ? `kept at ${isKept ? ref : "the top of its git stash"}` : `still there, to remove by hand: ${listed(still.split("\n"))}`;
+  console.log(`${id}: its short upkeep session left files in ${checkout} (${listed(left.split("\n"))}): ${outcome}`);
+  putBack(checkout, returnTo);
 };
 
 /**
@@ -1768,7 +1777,7 @@ const settleUpkeep = (paths, settings, task, { stopRequested, dryRun }) => {
   putBranchesBack(checkout, `${task.id}: its upkeep session`, upkeep, changed);
   putBack(checkout, upkeep.returnTo);
   const ended = upkeepEnded({ ...task, ...pushed }, { now, result: result.result, reason: result.reason, question: result.question, pushed: delivered.tip });
-  if (ended.upkeep) setLeftFilesAside(checkout, task.id, upkeep.session);
+  if (ended.upkeep) setLeftFilesAside(checkout, task.id, upkeep);
   writeTask(paths.tasks, ended);
   recordUpkeep(paths, ended);
   // Judged and recorded: the answer kept beside, never read again (one left by a crash before is set aside at the
