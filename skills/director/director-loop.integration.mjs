@@ -127,6 +127,8 @@ esac
 for agent in $agents; do
   printf '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t-%s","name":"Agent","input":{"subagent_type":"%s"}}]}}\\n{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t-%s","content":[{"type":"text","text":"Async agent launched successfully."}]}]},"tool_use_result":{"isAsync":true,"status":"async_launched"}}\\n{"type":"system","subtype":"task_notification","tool_use_id":"t-%s","status":"completed","summary":"report"}\\n' "$agent" "$agent" "$agent" "$agent"
 done
+# REV-R6: a slice that also updates its spec's Status header, as a feature's first slice does.
+[ "$mode" != done-slice ] || { sed -i 's/^Status: .*/Status: slices in progress/' docs/specs/PAY-payments.md; mode=done; }
 case "$mode" in
   done|done-noagents|done-somemissing|done-arbiterfirst|done-noreview|done-badreview|done-readonly) echo "$DIRECTOR_TASK" > "work-$DIRECTOR_TASK.txt"
         # CHK-R4: a file the session leaves, ignored by git: only its own copy has it.
@@ -648,6 +650,78 @@ test("REV-R6: slices wait for their spec's merge while another item runs; merged
   assert.equal(taskState(home, "pay-s1").base, "main");
 });
 
+const PAY_SPEC = "docs/specs/PAY-payments.md";
+const specBlob = (home, branch) => git(join(home, "mailbox.git"), "rev-parse", `${branch}:${PAY_SPEC}`);
+const approve = (home, ...lines) => writeFileSync(join(folder(home), "approved-specs"), lines.map((line) => `${line}\n`).join(""));
+const statusOf = (home) => JSON.parse(readFileSync(join(folder(home), "status.json"), "utf8"));
+
+test("REV-R6: slices stack on a spec approved before its merge, and on each other when a slice updates the spec's Status", () => {
+  const roadmap = "- pay: Payments spec\n  - branch: docs/pay-spec\n- pay-s1: First slice\n  - after: pay\n- pay-s2: Second slice\n  - after: pay-s1\n";
+  const home = makeHome("spec-approved", { roadmap, modes: ["done-spec", "done-slice", "done"] });
+  step(home);
+  assert.equal(settle(home, "pay").state, "done");
+  approve(home, "not an approval", `${specBlob(home, "docs/pay-spec")} ${PAY_SPEC}`);
+  assert.match(step(home).stdout, /approved-specs: line 1 ignored.*not an approval/);
+  assert.equal(taskState(home, "pay-s1")?.state, "running", "the malformed line doesn't hide the good one");
+  assert.equal(taskState(home, "pay-s1").base, "docs/pay-spec");
+  assert.equal("specs" in statusOf(home), false);
+  assert.equal(settle(home, "pay-s1").state, "done");
+  assert.notEqual(specBlob(home, "feat/pay-s1"), specBlob(home, "docs/pay-spec"));
+  step(home);
+  assert.equal(taskState(home, "pay-s2")?.state, "running", "the slice's own edit of the spec isn't a new version");
+  assert.equal(taskState(home, "pay-s2").base, "feat/pay-s1");
+});
+
+test("REV-R6: a spec changed after its approval waits again, the status file saying so, until its new version is approved", () => {
+  const home = makeHome("spec-approved-older", { roadmap: "- pay: Payments spec\n  - branch: docs/pay-spec\n- pay-s1: First slice\n  - after: pay\n- y: Other\n", modes: ["done-spec", "done"] });
+  step(home);
+  assert.equal(settle(home, "pay").state, "done");
+  const first = `${specBlob(home, "docs/pay-spec")} ${PAY_SPEC}`;
+  approve(home, first);
+  const other = join(home, "other");
+  git(home, "clone", "-q", "-b", "docs/pay-spec", join(home, "mailbox.git"), "other");
+  // The Status header alone: on the spec's own branch, even that is another version.
+  writeFileSync(join(other, PAY_SPEC), "# PAY: Payments\n\nStatus: draft (one more question)\n");
+  git(other, "commit", "-qam", "docs: one more question");
+  git(other, "push", "-q", "origin", "docs/pay-spec");
+  step(home);
+  assert.equal(taskState(home, "pay-s1"), undefined, "approved at an older version: still waiting");
+  assert.equal(taskState(home, "y")?.state, "running", "the other item goes on");
+  const status = statusOf(home);
+  assert.deepEqual(status.specs, [{ branch: "docs/pay-spec", path: PAY_SPEC, approval: "approved at an older version" }]);
+  assert.equal(status.gate.go, true, "beside the gate's own fields");
+  assert.equal(settle(home, "y").state, "done");
+  approve(home, first, `${specBlob(home, "docs/pay-spec")} ${PAY_SPEC}`);
+  step(home);
+  assert.equal(taskState(home, "pay-s1")?.state, "running");
+  assert.equal("specs" in statusOf(home), false);
+});
+
+test("REV-R6: a slice that changes more of an approved spec than its own row holds the next one, the status file saying so with nothing to start", () => {
+  const roadmap = "- pay: Payments spec\n  - branch: docs/pay-spec\n- pay-s1: First slice\n  - after: pay\n- pay-s2: Second slice\n  - after: pay-s1\n";
+  const home = makeHome("spec-approved-slice", { roadmap, modes: ["done-spec", "done"] });
+  step(home);
+  assert.equal(settle(home, "pay").state, "done");
+  approve(home, `${specBlob(home, "docs/pay-spec")} ${PAY_SPEC}`);
+  step(home);
+  assert.equal(settle(home, "pay-s1")?.state, "done");
+  const other = join(home, "other");
+  git(home, "clone", "-q", "-b", "feat/pay-s1", join(home, "mailbox.git"), "other");
+  appendFileSync(join(other, PAY_SPEC), "\n- PAY-R1: refunds have no limit\n");
+  git(other, "commit", "-qam", "docs: another requirement");
+  git(other, "push", "-q", "origin", "feat/pay-s1");
+  step(home);
+  assert.equal(taskState(home, "pay-s2"), undefined);
+  assert.deepEqual(statusOf(home).specs, [{ branch: "feat/pay-s1", path: PAY_SPEC, approval: "approved at an older version" }]);
+});
+
+test("REV-R6: an approved-specs that can't be read is said and approves nothing; the loop goes on", () => {
+  const home = makeHome("spec-approved-unreadable", { roadmap: "- a: First\n" });
+  mkdirSync(join(folder(home), "approved-specs"));
+  assert.match(step(home).stdout, /approved-specs can't be read/);
+  assert.equal(taskState(home, "a").state, "running");
+});
+
 test("DIR-R3: an item whose branch already is in the mailbox goes on from it", () => {
   const home = makeHome("existing", { roadmap: "- a: First\n" });
   const other = join(home, "other");
@@ -708,6 +782,19 @@ const zombiesOf = (pid) =>
       }
     })
     .filter((process) => process?.ppid === pid && process.state === "Z");
+
+test("REV-R6: over several steps of one loop process, a malformed line of approved-specs is said once", async () => {
+  const home = makeHome("spec-approved-once", { roadmap: "- stop\n" });
+  writeFileSync(join(folder(home), "approved-specs"), "not an approval\n");
+  const { child, output, exit } = startLoop(home, { DIRECTOR_TEST_STEP_PAUSE_MS: "200" });
+  try {
+    await within((async () => { while ((output.stdout.match(/stop item next/g) ?? []).length < 3) await delay(100); })(), 30_000, "three steps");
+    assert.equal((output.stdout.match(/approved-specs: line 1 ignored/g) ?? []).length, 1);
+  } finally {
+    child.kill("SIGKILL");
+    await exit;
+  }
+});
 
 test("DIR-S2b: in its loop, an ended session is reaped during the pause, and a stop request ends the pause at once", async () => {
   const home = makeHome("reap", { roadmap: "- a: First\n" });
