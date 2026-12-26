@@ -4,6 +4,7 @@
 // git's unattended environment) are PRM-R3's, in ops/lib/pr-sync-plan.mjs.
 import { ENGINE_LINK, NODE_BIN, usesWorkspaces } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
+import { movedWords } from "./pr-sync-plan.mjs";
 import { planUserTimer, unitPaths } from "./prune-timer-plan.mjs";
 
 export { mailboxMainSha, unattendedGitEnv } from "./pr-sync-plan.mjs";
@@ -29,15 +30,39 @@ export const syncTargets = (config, checkouts) => {
 /**
  * FLW-R1: the run's log, one line per project that changed or failed (an unchanged main says nothing); any failure
  * fails the run, so the unit shows as failed.
- * @param {{project: string, ok: boolean, moved?: boolean, sha?: string|null, error?: string}[]} results
+ * @param {{project: string, ok: boolean, moved?: boolean, sha?: string|null, mailbox?: string|null, error?: string}[]} results
  */
 export const syncReport = (results) => ({
   lines: results.flatMap((result) => {
     if (!result.ok) return [`${result.project}: ${result.error}`];
-    return result.moved ? [`${result.project}: the mailbox's main is now GitHub's main, ${result.sha}`] : [];
+    return result.moved ? [`${result.project}: ${movedWords(result.sha, result.mailbox)}`] : [];
   }),
   exitCode: results.every((result) => result.ok) ? 0 : 1,
 });
+
+/**
+ * FLW-D23: whether to say now that main can't be brought, and what to remember: once per pair of commits (GitHub's
+ * main, null when not reached, and the mailbox's), whatever the words, which may change at each run. A failure before
+ * either is known is always said; a sync that goes through forgets.
+ * @param {{github: string|null, mailbox: string|null}|null} previous what was remembered
+ * @param {{ok: boolean, github?: string|null, mailbox?: string|null}} result the sync's
+ */
+export const mainHeld = (previous, result) => {
+  if (result.ok) return { say: false, remember: null };
+  const { github = null, mailbox = null } = result;
+  if (github === null && mailbox === null) return { say: true, remember: null };
+  return { say: previous?.github !== github || previous.mailbox !== mailbox, remember: { github, mailbox } };
+};
+
+/**
+ * FLW-R1: the dry run's line for one project: the main it would bring, or that there is nothing to bring.
+ * @param {string} project
+ * @param {{github?: string|null, mailbox?: string|null}} mains
+ */
+export const wouldBringLine = (project, { github, mailbox }) =>
+  mailbox === github
+    ? `(dry run) ${project}: the mailbox's main is already GitHub's main, ${github}`
+    : `(dry run) ${project}: would bring GitHub's main ${github} to the mailbox (its main is ${mailbox ?? "missing or unreadable"})`;
 
 /** FLW-R1: where the timer's units live (the user manager's folder, as the other timers'). */
 export const syncMainTimerPaths = (env, home) => unitPaths(env, home, UNIT);

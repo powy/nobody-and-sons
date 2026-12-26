@@ -23,6 +23,9 @@ export const trackingRefusal = (trackingSha, remoteSha) => {
   return trackingSha === remoteSha ? null : `the checkout's origin/main is ${trackingSha} but GitHub's main is ${remoteSha}: run again`;
 };
 
+/** PRM-R3, FLW-R1: a main brought, with the commit the mailbox had (none for a new project's). */
+export const movedWords = (sha, before) => `the mailbox's main is now GitHub's main, ${sha}${before ? ` (it was ${before})` : ""}`;
+
 /** PRM-R9: what nbs pr --sync runs, in order (the dry run). */
 export const syncDryRunLines = (config, project, { unattended = false } = {}) => {
   const paths = workspacePaths(config, project);

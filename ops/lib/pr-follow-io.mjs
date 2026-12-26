@@ -58,7 +58,7 @@ const writeHeld = (paths, remember) => {
 /** GitHub's branches (git ls-remote <url> 'refs/heads/*', from the checkout), name → commit, or an error. */
 const gitHubBranches = (checkout, url, env) => {
   const listed = spawnSync("git", ["ls-remote", url, `${HEADS}*`], { cwd: checkout, encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"] });
-  if (listed.status !== 0) return { error: `git ls-remote origin failed: ${failedWords(listed)}` };
+  if (listed.status !== 0) return { error: `git ls-remote origin failed: ${failedWords(listed)}`, unreached: true };
   const entries = listed.stdout
     .split("\n")
     .map((line) => line.split("\t"))
@@ -82,7 +82,7 @@ const originUrl = (config, project, checkout) => {
 /**
  * FLW-R14: one project's branches on GitHub brought up to their mailbox tip, for the director's merges only. Options:
  * dryRun, bundle() (factory's branches.bundle), factoryUid, say, unattended. Returns {ok, pushed: [{branch, tip}],
- * held: [{branch, reason}], error?}; a push that fails is held with its reason and fails the run.
+ * held: [{branch, reason}], error?, unreached? (GitHub didn't answer)}; a push that fails is held with its reason and fails the run.
  */
 export const followOpenPrs = (config, project, { dryRun, bundle, factoryUid, say, unattended = false }) => {
   if (!usesWorkspaces(config)) return stop("open PRs follow only in the split layout: the bundles live in exchange/<project>/ (ADR-0015)");
@@ -114,13 +114,16 @@ export const followOpenPrs = (config, project, { dryRun, bundle, factoryUid, say
   }
 };
 
+const isAncestorIn = (checkout, older, newer) =>
+  spawnSync("git", ["merge-base", "--is-ancestor", older, newer], { cwd: checkout, env: userEnv(), stdio: "ignore" }).status === 0;
+
 const followLocked = (config, project, { paths, checkout, bundle, factoryUid, unattended }) => {
   const env = remoteEnvFor(checkout, unattended);
   // Review: GitHub's branches are read from the URL pushed to, the one checked, never another repo's.
   const origin = originUrl(config, project, checkout);
   if (origin.error) return stop(origin.error);
   const listed = gitHubBranches(checkout, origin.url, env);
-  if (listed.error) return stop(listed.error);
+  if (listed.error) return { ...stop(listed.error), unreached: listed.unreached };
   const staging = paths.staging;
   const has = (sha) => stagingGit(staging, ["cat-file", "-e", `${sha}^{commit}`]).status === 0;
   // Merged: in GitHub's main when the staging repo has it (it may have no bundle this run), else in the staging repo's.
@@ -151,6 +154,13 @@ const followLocked = (config, project, { paths, checkout, bundle, factoryUid, un
   // branches, never another branch of GitHub's, a dependabot one say): updated after each push, so a stack follows.
   const bases = new Set(["main", ...[...listed.branches.keys()].filter((name) => mailbox.has(name))]);
   const known = new Map([...listed.branches].filter(([name, sha]) => bases.has(name) && has(sha)));
+  // FLW-D23: when GitHub's main couldn't be brought, the staging repo lacks it, but the mailbox's main may still be one
+  // GitHub has: known only when the user's checkout, which has fetched GitHub's, shows it is an ancestor.
+  if (!known.has("main") && gitHubMain !== undefined) {
+    const stagingMain = stagingGit(staging, ["rev-parse", "--verify", "--quiet", `${HEADS}main`]);
+    const older = stagingMain.status === 0 ? stagingMain.stdout.trim() : "";
+    if (isOid(older) && isAncestorIn(checkout, older, gitHubMain)) known.set("main", older);
+  }
   const judge = (branch) => judgeBranch(staging, { branch, tip: mailbox.get(branch), onGitHub: listed.branches.get(branch), has, bases, known });
   const pushed = [];
   const held = new Map();
