@@ -67,7 +67,7 @@ node ops/nbs.mjs pr <name> --sync         # brings main into the mailbox now (no
 node ops/nbs.mjs project init <name>      # again: VM, keys, provisioning
 ```
 
-After that, the `nbs-sync-main` user timer (installed by `nbs factory init|update`) brings GitHub's `main` into every mailbox every 15 minutes (FLW-R1). Its log: `journalctl --user -u nbs-sync-main`; a failed run shows in `systemctl --user --failed`. The timer runs with nobody logged in, so the checkout's remote needs a credential usable then:
+After that, the `nbs-sync-main` user timer (installed by `nbs factory init|update`) brings GitHub's `main` into every mailbox every 15 minutes (FLW-R1). Its log: `journalctl --user -u nbs-sync-main` (a failure is said once per commit, FLW-D23, so look back to its first run); a failed run shows in `systemctl --user --failed`. The timer runs with nobody logged in, so the checkout's remote needs a credential usable then:
 - **SSH:** a key without a passphrase, or one given by `core.sshCommand` (kept by the timer); a key held only by your ssh-agent isn't there.
 - **HTTPS with `gh`:** `gh auth status` must not say the token is in the keyring (locked without a session); `gh auth login --insecure-storage` stores it in a file.
 

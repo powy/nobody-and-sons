@@ -137,6 +137,13 @@ test("FLW-R5 (review): the answer's file is an *.outcome.json, which the task re
 // upkeep-result-strict: the result is the merge that was asked, and the local branches are where they were.
 const T = "e".repeat(40);
 const X = "f".repeat(40);
+// The six resolutions this project's sessions had pushed by 2026-12-26 all kept git's "# Conflicts:" lines, a message
+// the host's follow never sends (FLW-D16).
+test("FLW-D16: the prompt's command concludes the merge without the conflicts git lists in the message", () => {
+  const text = upkeepPrompt({ project: "shop", task: done(), upkeep: running().upkeep, outcomePath: "/o.json", checkCommand: "npm test", checkLog: "/c.log" });
+  assert.match(text, /git commit --no-edit --cleanup=strip\b/);
+});
+
 const judged = (commits, extra = {}) => resultProblem({ mergeInProgress: false, dirty: false, hasTip: true, hasBaseTip: true, tip: A, baseTip: M, commits, ...extra });
 
 test("FLW-R5: a result is the merge of the base's tip into the branch's tip, in that order, with only plain commits on top", () => {

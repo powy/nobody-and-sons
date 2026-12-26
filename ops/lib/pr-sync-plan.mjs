@@ -23,12 +23,16 @@ export const trackingRefusal = (trackingSha, remoteSha) => {
   return trackingSha === remoteSha ? null : `the checkout's origin/main is ${trackingSha} but GitHub's main is ${remoteSha}: run again`;
 };
 
+/** PRM-R3, FLW-R1: a main brought, with the commit the mailbox had (none for a new project's). */
+export const movedWords = (sha, before) => `the mailbox's main is now GitHub's main, ${sha}${before ? ` (it was ${before})` : ""}`;
+
 /** PRM-R9: what nbs pr --sync runs, in order (the dry run). */
 export const syncDryRunLines = (config, project, { unattended = false } = {}) => {
   const paths = workspacePaths(config, project);
   return [
     `cd ${checkoutPath(config, project)}`,
     `${shellLine(["git", "remote", "get-url", "origin"])} (must be the host file's GitHub repo)`,
+    `${shellLine(["git", "ls-remote", "origin", "refs/heads/main"])} (nothing more when the mailbox and the checkout have it)`,
     `${shellLine(["git", ...MAIN_FETCH])} (objects checked: fetch.fsckObjects, transfer.fsckObjects)`,
     `${shellLine(["git", "ls-remote", "origin", "refs/heads/main"])} (must be origin/main)`,
     `${shellLine(["git", "bundle", "create", `${paths.mainBundle}.new`, "refs/remotes/origin/main"])} [^<the mailbox's main, when the staging repo knows it>], checked with git bundle list-heads, group factory, chmod 640, renamed to ${paths.mainBundle}`,

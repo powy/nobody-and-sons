@@ -9,6 +9,7 @@ import { takeWords } from "./pr-sync-plan.mjs";
 import {
   SYNC_MAIN_TIMER,
   mailboxMainSha,
+  mainHeld,
   planSyncMainTimer,
   syncMainTimerPaths,
   syncMainUnits,
@@ -61,6 +62,28 @@ test("FLW-R1: the run's log: a moved main is said, an unchanged one says nothing
   const failed = syncReport([{ project: "shop", ok: false, error: "GitHub's main can't be fetched: no credential" }, { project: "blog", ok: true, moved: false }]);
   assert.deepEqual(failed.lines, ["shop: GitHub's main can't be fetched: no credential"]);
   assert.equal(failed.exitCode, 1, "the unit is marked failed, so systemctl --user --failed shows it");
+});
+
+test("FLW-R1: a moved main is said with the commit it had; a mailbox that had none (a new project) has none to say", () => {
+  assert.deepEqual(syncReport([{ project: "shop", ok: true, moved: true, sha: A, mailbox: B }]).lines, [`shop: the mailbox's main is now GitHub's main, ${A} (it was ${B})`]);
+  assert.deepEqual(syncReport([{ project: "shop", ok: true, moved: true, sha: A, mailbox: null }]).lines, [`shop: the mailbox's main is now GitHub's main, ${A}`]);
+});
+
+test("FLW-R1: a main that can't be brought is said once per pair of commits, whatever its words; a run that goes through forgets it", () => {
+  const failed = { ok: false, error: "refused", github: A, mailbox: B };
+  const first = mainHeld(null, failed);
+  assert.deepEqual(first, { say: true, remember: { github: A, mailbox: B } });
+  assert.equal(mainHeld(first.remember, { ...failed, error: "refused, pid 12" }).say, false);
+  assert.equal(mainHeld(first.remember, { ...failed, github: B }).say, true, "GitHub's main moved");
+  assert.equal(mainHeld(first.remember, { ...failed, mailbox: A }).say, true, "the mailbox's main moved");
+  assert.equal(mainHeld(first.remember, { ...failed, github: null }).say, true, "GitHub not reached now");
+  assert.deepEqual(mainHeld(first.remember, { ok: true, moved: false }), { say: false, remember: null });
+});
+
+test("FLW-R1: a failure before any commit is known (the checkout's origin, the lock's file) is said at each run", () => {
+  const refused = { ok: false, error: "no origin" };
+  assert.equal(mainHeld(null, refused).say, true);
+  assert.equal(mainHeld(mainHeld(null, refused).remember, refused).say, true);
 });
 
 test("FLW-R1: the units: the installed engine's sync-main, every 15 minutes, a sudo allowed (no NoNewPrivileges)", () => {

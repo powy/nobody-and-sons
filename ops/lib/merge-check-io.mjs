@@ -17,6 +17,21 @@ export const mergedTreeOf = (git, parents) => {
   return { error: failedWords(merged) };
 };
 
+const lines = (text) => text.split("\0").filter(Boolean);
+
+/**
+ * FLW-D15, FLW-D24: what a merge that resolved a conflict holds: { files } in conflict between its parents, and { others }
+ * it changed that had none (against git merge-tree's own merge), or { error }.
+ */
+export const resolutionOf = (git, { sha, parents, tree }) => {
+  const merged = git([...MERGE_SETTINGS, "merge-tree", "--write-tree", "--no-messages", "--name-only", "-z", ...parents]);
+  if (merged.status !== 1) return { error: `${short(sha)}'s conflicts can't be read: ${failedWords(merged)}` };
+  const [mergedTree, ...files] = lines(merged.stdout);
+  const changed = git(["diff-tree", "-r", "-z", "--name-only", "--no-renames", mergedTree, tree]);
+  if (changed.status !== 0) return { error: `${short(sha)}'s changes can't be read: ${failedWords(changed)}` };
+  return { files, others: lines(changed.stdout).filter((file) => !files.includes(file)) };
+};
+
 /**
  * One commit as refreshOnly (pr-follow-plan.mjs) judges it: { commit: { sha, parents, tree?, mergedTree? } }, or
  * { error } when git can't read or merge it again (never a throw: a VM's crafted commit only holds its branch).
