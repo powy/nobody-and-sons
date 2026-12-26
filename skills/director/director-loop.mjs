@@ -454,7 +454,6 @@ const dropOldPasses = (paths) => {
 
 /** CHK-D6: the note of the pass reused for the tip, said in the loop's log and the check's; undefined when the check must run. */
 const reusedPassNote = (paths, task, settings, tip) => {
-  dropOldPasses(paths);
   const passTime = passTimeOf(paths, settings, tip);
   if (passTime === null) return undefined;
   const note = reuseNote(passTime);
@@ -477,6 +476,7 @@ const deliver = (paths, task, settings, judged, checkout = paths.checkout) => {
   // CHK-R9: the review ran, as the session's own log shows, before the check and the push.
   const unreviewed = reviewMissingVerdict(readIfPresent(join(paths.sessions, task.attempts.at(-1).session)) ?? "");
   if (unreviewed !== null) return unreviewed;
+  dropOldPasses(paths);
   const note = reusedPassNote(paths, task, settings, tip);
   const failure = note === undefined ? runFullCheck(paths, task, settings, checkout, tip) : null;
   if (failure !== null) return failure;
