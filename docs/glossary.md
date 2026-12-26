@@ -28,6 +28,7 @@ A meaning that ends with one of these codes comes from a spec still to be approv
 | Corrector | The director's role that owns every delivered branch until its merge: corrections, updates from `main` and up the stack, checks run again (ROL) | `corrector` (`--role corrector`) | "fixer", "maintainer"; the reviewer (finds, never changes) |
 | Feature agent | The former name of the builder: see Builder (ROL) | see Builder | in new text, say builder |
 | Reviewer | A read-only agent that checks a slice from one angle (correctness, design, risk) | `reviewer` | |
+| General review | An optional reading of a slice's whole diff by another vendor's model, beside the reviewers; it never blocks (CUT-R6) | `generalReviewCommand` (the director's setting); `generalReview` in a task file: how it ended, when the session didn't say | "Review" alone (the user's session), a Reviewer; the host key `vm.generalReview`, which only prepares the base image for it |
 | Arbiter | The read-only agent that triages review findings and approves red tests | `arbiter` | "judge", "validator" (the validator is a separate, future role) |
 | Feature | A whole piece of functionality, described by a spec and a feature card, delivered in several slices | `feature` | "ticket" |
 | Task | One PR's worth of work without a spec (a standalone task, a package update); named by its task ID | `task` | "feature" (a feature has a spec and several slices) |

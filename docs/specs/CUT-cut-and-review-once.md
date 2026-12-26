@@ -240,6 +240,7 @@ The retry that reruns the reviews has no row: it was built before this spec (CUT
   - `generalReviewCommand`: a command or null, default null (CUT-S6); the prompt gives it followed by the base (CUT-D22).
 - An attempt's `result` in the task file gains `incomplete`: not counted against `maxAttempts` (CUT-Q13; built by CUT-S6).
 - The task file gains `generalReview` (CUT-S6): `not attempted` when the branch was delivered with neither a run nor the line; absent otherwise. The review copy's line is made from it, after the `Stack:` line.
+- An attempt in the task file gains `generalReviewCommand` (CUT-S6): the command its prompt gave, by which it is judged, whatever the settings became since (DIR-R1); absent when it gave none, and nothing is judged.
 - What counts as a run of the general review (CUT-S6): a Bash call of the session's own that holds the setting's text where a command starts, a home folder written as `~`, `$HOME` or in full. So the prompt says to run it as written.
 - The size in the branch's record, and the review copy's line `Size: <n> changed lines, above the aim of <m>`; the report's line starting `Size:` (CUT-S4).
 - The required agents' names, `REQUIRED_AGENTS` of `skills/director/lib/review-ran.mjs` (three at `611ded8`): `arbiter`, `reviewer-correctness`, `reviewer-design`, `reviewer-risk` (CUT-S5).
