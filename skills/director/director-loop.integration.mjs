@@ -3604,6 +3604,17 @@ test("CUT-R6: a correction is judged as a task is: refused once on its own count
   assert.ok(!reviewCopyOf(home, "a").includes(NOT_ATTEMPTED));
 });
 
+test("CUT-R6, DIR-R1: a session is judged by the command its prompt gave: one set or changed while it ran refuses nothing", () => {
+  for (const [name, mode, settings] of [["set", "done", {}], ["changed", "done-general", GENERAL_REVIEW]]) {
+    const home = makeHome(`general-${name}-meanwhile`, { roadmap: "- a: First\n", modes: [mode], settings });
+    step(home);
+    writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ fullCheckCommand: "true", generalReviewCommand: "bash ~/new-review.sh" }));
+    const task = settle(home, "a");
+    assert.deepEqual([task.state, task.attempts.length], ["done", 1], JSON.stringify(task));
+    assert.ok(!reviewCopyOf(home, "a").includes(NOT_ATTEMPTED));
+  }
+});
+
 test("CUT-R6, CUT-D22: in a stack, the prompt gives the command with the branch's own base", () => {
   const home = makeHome("general-stack", { roadmap: "- a: First\n- b: Second\n  - after: a\n", modes: ["done-general", "done-general", "correct-general"], settings: GENERAL_REVIEW });
   buildAll(home, ["a", "b"]);

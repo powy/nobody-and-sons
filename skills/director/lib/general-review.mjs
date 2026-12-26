@@ -17,12 +17,18 @@ export const generalReviewText = (command, base) =>
         "The loop looks for a run in this attempt's own log, or for that line.",
       ].join(" ");
 
-/** A home folder as a command may write it: the setting's `~` is often written out by the session, or the reverse. */
+// How a run is found: each shell text the session ran is read once, without its here-documents, for the places where a
+// command starts (commandStarts); at each, what may stand before a command is passed (PREFIX) until the setting's own
+// text is there (runsAt). So a command quoted in a message, a comment or a file is no run. Not a whole shell: a command
+// in `bash -c "…"`, in a here-document given to a shell, or after another in "$(a && b)" is missed. A miss never
+// blocks: it costs one refusal, not counted, and the prompt says to run the command as written.
+
+/** A home folder as a command may write it:the setting's `~` is often written out by the session, or the reverse. */
 const HOME = /(?:\$HOME|\$\{HOME\}|\/home\/[^/\s"']+|\/root)(?=\/)/g;
 /** A here-document: its operator, the rest of its first line, and its body, which is text and not commands. */
 const HEREDOC = /(?<!<)<<-?[ \t]*(["']?)(\w+)\1([^\n]*)\n(?:[\s\S]*?\n)?[ \t]*\2(?=\n|$)/g;
-/** What may stand before a command and still run it: spaces, a variable, a wrapper, a time limit. */
-const PREFIX = /\s+|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s"']*)\s|(?:nohup|exec|time|env|command|then|do|else|!)\s|timeout\s+(?:-[ks]\s+\S+\s+|-\S+\s+)*[\d.]+[smhd]?\s/y;
+/** What may stand before a command and still run it: spaces, a line's continuation, a variable, a word, a time limit. */
+const PREFIX = /\s+|\\\r?\n|[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|[^\s"']*)\s|(?:nohup|exec|time|env|command|if|then|elif|else|while|until|do|!|\{)\s|timeout\s+(?:-[ks]\s+\S+\s+|-(?![ks]\s)\S+\s+)*[\d.]+[smhd]?\s/y;
 
 /** The positions of a shell text where a command starts: outside quotes and comments, or in a "$(…)". */
 const commandStarts = (text) => {
@@ -65,11 +71,17 @@ export const ranGeneralReview = (logText, command) => {
     .some((text) => commandStarts(text).some((start) => runsAt(text, wanted, start)));
 };
 
-/** CUT-R6: whether a review document holds the line that says why the general review was not run. */
-export const saysNotRun = (documentText) => /^[ \t]*(?:[-*][ \t]+)?General review: not run \([^)\n]*[^)\s][^)\n]*\)/m.test(documentText);
+/**
+ * CUT-R6: whether a review document holds the line that says why the general review was not run, in backticks or bold
+ * or not; its reason left to fill (`<reason>`) is none.
+ */
+export const saysNotRun = (documentText) => /^[ \t]*(?:[-*][ \t]+)?[`*]*General review:\**[ \t]+not run \((?!<reason>\))[^\S\n]*[^)\s][^)\n]*\)/m.test(documentText);
 
-/** CUT-R6: whether the general review is set, and a session neither ran it nor said why not. */
-export const isGeneralReviewMissing = ({ command, logText, documentText }) => command !== null && !saysNotRun(documentText) && !ranGeneralReview(logText, command);
+/**
+ * CUT-R6: whether the general review is set, and a session neither ran it nor said why not. `documentText`: "" without
+ * a document, null when it couldn't be read, which says nothing of what the session wrote.
+ */
+export const isGeneralReviewMissing = ({ command, logText, documentText }) => command !== null && documentText !== null && !saysNotRun(documentText) && !ranGeneralReview(logText, command);
 
 /** CUT-R6: the refusal's reason, which the retry's prompt repeats; isRefusedForGeneralReview knows the refusal by it. */
 export const NEITHER_RUN_NOR_SAID = "the general review was neither run nor said not run: run its command, or write the line `General review: not run (<reason>)` in the review document, then answer done";
@@ -81,6 +93,21 @@ export const NEITHER_RUN_NOR_SAID = "the general review was neither run nor said
 export const isRefusedForGeneralReview = (attempts) =>
   attempts.some((attempt) => attempt.correction === attempts.at(-1).correction && ["incomplete", "failed"].includes(attempt.result) && attempt.reason?.includes(NEITHER_RUN_NOR_SAID));
 
-/** CUT-R6: what the task records of a delivery accepted with neither, and its review copy's line. */
-export const NOT_ATTEMPTED = "not attempted";
+/** CUT-R6: what the task records of a delivery accepted with neither a run nor the line. */
+const NOT_ATTEMPTED = "not attempted";
+
+/**
+ * CUT-R6, CUT-Q13: the end of a done attempt once its general review is looked at: { refusal } (null: none) and
+ * `generalReview`, what its delivery then records. `failure`: the refusal it already has (a review document or an agent
+ * missing), or null. A general review missing is refused once: named with that failure or, alone, by an attempt
+ * `incomplete`, which isn't counted. After that it is recorded and refuses nothing.
+ */
+export const generalReviewVerdict = ({ command, logText, documentText, attempts, failure }) => {
+  if (!isGeneralReviewMissing({ command, logText, documentText })) return { refusal: failure };
+  if (isRefusedForGeneralReview(attempts)) return { refusal: failure, generalReview: NOT_ATTEMPTED };
+  if (failure === null) return { refusal: { result: "incomplete", reason: NEITHER_RUN_NOR_SAID } };
+  return { refusal: { ...failure, reason: `${failure.reason}; ${NEITHER_RUN_NOR_SAID}` } };
+};
+
+/** CUT-R6: the review copy's line, from what the task records ("" when nothing). */
 export const generalReviewLine = (reason) => (reason === undefined ? "" : `General review: not run (${reason})`);

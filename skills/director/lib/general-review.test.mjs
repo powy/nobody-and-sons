@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { correctionPrompt } from "./corrections.mjs";
-import { generalReviewText, isGeneralReviewMissing, isRefusedForGeneralReview, NEITHER_RUN_NOR_SAID, ranGeneralReview, saysNotRun } from "./general-review.mjs";
+import { generalReviewText, generalReviewVerdict,isGeneralReviewMissing, isRefusedForGeneralReview, NEITHER_RUN_NOR_SAID, ranGeneralReview, saysNotRun } from "./general-review.mjs";
 import { endAttempt } from "./tasks.mjs";
 
 const COMMAND = "bash ~/bin/other-review.sh";
@@ -30,6 +30,14 @@ test("CUT-R6: the ways a session writes the call are runs", () => {
     "bash /home/agent/bin/other-review.sh origin/main",
     "bash $HOME/bin/other-review.sh origin/main",
     `cat > notes.md <<END\nnotes\nEND\n${COMMAND} origin/main`,
+    `cd ~/shop && \\\n  ${COMMAND} origin/main`,
+    `timeout 1800 \\\n  ${COMMAND} origin/main`,
+    `# a note \\\n${COMMAND} origin/main`,
+    `{ ${COMMAND} origin/main; echo "exit $?"; } > out 2>&1`,
+    `if ! ${COMMAND} origin/main; then echo no; fi`,
+    `if false; then :; elif ${COMMAND} origin/main; then :; fi`,
+    `while ${COMMAND} origin/main; do break; done`,
+    `until ${COMMAND} origin/main; do break; done`,
   ]) {
     assert.equal(ran(command), true, command);
   }
@@ -43,6 +51,7 @@ test("CUT-R6: a command only quoted, read or named is no run", () => {
   for (const command of [
     `echo "${COMMAND} origin/main"`,
     `echo ${COMMAND}`,
+    `echo if ${COMMAND}`,
     "cat ~/bin/other-review.sh",
     `git commit -m "docs: how to review\n\n${COMMAND} origin/main"`,
     `cat > report.md <<'END'\n${COMMAND} origin/main\nEND`,
@@ -68,6 +77,31 @@ test("CUT-R6: the review document's line says that it was not run, with its reas
   for (const text of ["", "General review: done", "General review: not run", "General review: not run ( )", "The line `General review: not run (<reason>)` is asked for."]) {
     assert.equal(saysNotRun(text), false, text);
   }
+});
+
+test("CUT-R6: the line counts in backticks or in bold, and not with its reason left to fill", () => {
+  for (const text of ["- `General review: not run (not signed in)`", "**General review: not run (not signed in)**", "* **General review:** not run (not signed in)"]) assert.equal(saysNotRun(text), true, text);
+  for (const text of ["General review: not run (<reason>)", "- `General review: not run (<reason>)`"]) assert.equal(saysNotRun(text), false, text);
+});
+
+test("CUT-R6: a long line or a long command never stalls the loop", () => {
+  const started = Date.now();
+  assert.equal(saysNotRun(`General review: not run (${"x".repeat(60_000)}`), false);
+  assert.equal(ran(`timeout ${"-k ".repeat(36)}x`), false);
+  assert.ok(Date.now() - started < 1000, `${Date.now() - started} ms`);
+});
+
+test("CUT-R6, CUT-Q13: the verdict: nothing missing, refused alone, refused with another failure, recorded once refused, a document that can't be read not judged", () => {
+  const missing = { command: COMMAND, logText: "", documentText: "", attempts: [{ session: "s" }], failure: null };
+  const failure = { result: "failed", reason: "no review document" };
+  assert.deepEqual(generalReviewVerdict({ ...missing, command: null }), { refusal: null });
+  assert.deepEqual(generalReviewVerdict({ ...missing, command: null, failure }), { refusal: failure });
+  assert.deepEqual(generalReviewVerdict(missing), { refusal: { result: "incomplete", reason: NEITHER_RUN_NOR_SAID } });
+  assert.deepEqual(generalReviewVerdict({ ...missing, failure }), { refusal: { result: "failed", reason: `no review document; ${NEITHER_RUN_NOR_SAID}` } });
+  const attempts = [{ result: "incomplete", reason: NEITHER_RUN_NOR_SAID }, { session: "s" }];
+  assert.deepEqual(generalReviewVerdict({ ...missing, attempts }), { refusal: null, generalReview: "not attempted" });
+  assert.deepEqual(generalReviewVerdict({ ...missing, attempts, failure }), { refusal: failure, generalReview: "not attempted" });
+  assert.deepEqual(generalReviewVerdict({ ...missing, documentText: null, failure }), { refusal: failure });
 });
 
 test("CUT-R6: missing only with the setting, and with neither a run nor the line", () => {

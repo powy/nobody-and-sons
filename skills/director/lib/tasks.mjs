@@ -17,13 +17,14 @@ export const areasOverlap = (a, b) =>
 // use. `identity`: what tells the session's process from a later one with its pid (startTicks, bootId).
 // `checkout` (S6): the worktree the attempt runs in, when it isn't the checkout.
 // `correction` (FLW-R9): the correction file this attempt runs; `resumes` (FLW-R10): the question of the blocked task it
-// answers, kept for the correction's retries.
-export const startAttempt = (task, item, { now, session, pid, identity = {}, checkout, correction, resumes }) => ({
+// answers, kept for the correction's retries. `generalReviewCommand` (CUT-R6): the one its prompt gave, by which it is
+// judged whatever the settings became (DIR-R1).
+export const startAttempt = (task, item, { now, session, pid, identity = {}, checkout, correction, resumes, generalReviewCommand }) => ({
   ...task,
   id: item.id,
   branch: item.branch,
   state: "running",
-  attempts: [...(task?.attempts ?? []), { startedAt: now.toISOString(), session, pid, ...identity, ...(checkout ? { checkout } : {}), ...(correction ? { correction } : {}), ...(resumes ? { resumes } : {}) }],
+  attempts: [...(task?.attempts ?? []), { startedAt: now.toISOString(), session, pid, ...identity, ...(checkout ? { checkout } : {}), ...(correction ? { correction } : {}), ...(resumes ? { resumes } : {}), ...(generalReviewCommand ? { generalReviewCommand } : {}) }],
 });
 
 const HOUR_MS = 3_600_000;
