@@ -7,7 +7,6 @@
 import { spawnSync } from "node:child_process";
 import { closeSync, constants, existsSync, lstatSync, mkdirSync, openSync, readSync, writeSync } from "node:fs";
 import { join } from "node:path";
-import { isatty } from "node:tty";
 import { lockHeldBy, releaseLock, takeLock } from "./lib/pool-lock.mjs";
 import { homedir, hostname } from "node:os";
 import { fileURLToPath } from "node:url";
@@ -20,6 +19,7 @@ import { planProjectRemove, recheckResult, runRemoveActions } from "./lib/projec
 import { applyRemoveAction, observeRemove } from "./lib/project-remove.mjs";
 import { hasMainRef } from "./lib/add-project-plan.mjs";
 import { USAGE, baseImageDecision, declaredProject, mainDecision, factorySteps, oldNameNote, parseCommandLine, projectFor, projectSteps, rootRefusal, warnsAboutDisks } from "./lib/nbs-plan.mjs";
+import { findCommandRun } from "./lib/command-run.ts";
 import { runSteps } from "./lib/nbs-run.mjs";
 import { shellLine, stepInvocation } from "./lib/nbs-steps.mjs";
 import { observeBaseImage, observeDomain, observeHost, probeVm, runInVm, shutDownVm, startVm, vmAccess, waitForSsh } from "./lib/nbs-vm.mjs";
@@ -49,7 +49,6 @@ import { runPr } from "./lib/pr-io.mjs";
 import { printable } from "./lib/pr-plan.mjs";
 import { runBatch } from "./lib/pr-batch-io.mjs";
 import { prepareReview, pushReview } from "./lib/review-io.mjs";
-import { runCorrect } from "./lib/correct-io.mjs";
 import { PREPARE_BUSY, PREPARE_LOCK, afterPass, oldReportsRefusal, copyPlan, dryRunCopyLine, prepareExitCode, preparingMessage, summaryLine } from "./lib/prepare-review.ts";
 import { reviewProjects } from "./lib/review-report-plan.mjs";
 import { approved, terminalRefusal } from "./lib/pr-batch-plan.mjs";
@@ -63,6 +62,7 @@ import { warnAboutDisks } from "./lib/disk-warning.mjs";
 
 const repoDir = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 const say = (line) => console.log(line);
+const complain = (line) => console.error(line);
 
 // CMD-R3: the factory's Node once install-host has put it in place, read when each step is prepared.
 const factoryNode = () => (existsSync(NODE_BIN) ? NODE_BIN : null);
@@ -329,7 +329,7 @@ const failVm = (message, hint) => {
 
 // HRLY-D12: the disk warnings, on stderr, before the plan of a run started by hand on a declared project; never an exit status.
 const warnIfAsked = (config, commandLine) => {
-  if (warnsAboutDisks(commandLine)) warnAboutDisks(config, { read: readDisksRecord, now: new Date(), complain: (line) => console.error(line) });
+  if (warnsAboutDisks(commandLine)) warnAboutDisks(config, { read: readDisksRecord, now: new Date(), complain });
 };
 
 const startWork = async (config, project, { dryRun, hostName }) => {
@@ -386,11 +386,14 @@ const main = async () => {
     return 1;
   }
   const { dryRun, host } = commandLine;
+  // A command whose module (ops/lib/commands/) exports its run; the others are started below.
+  const run = await findCommandRun(commandLine.command);
+  if (run) return run({ config: loaded.config, commandLine, say, complain, hostName, dryRun });
   if (commandLine.command === "ui") {
     // WS-R9: a host that hasn't moved to the workspaces is told once.
     const note = oldLayoutNote(loaded.config);
     if (note) console.error(`Note: ${note}`);
-    return serveUi(loaded.config, { port: commandLine.port, say, complain: (line) => console.error(line) });
+    return serveUi(loaded.config, { port: commandLine.port, say, complain });
   }
   if (commandLine.command === "pr") {
     const found = declaredProject(loaded.config, commandLine.target);
@@ -424,23 +427,6 @@ const main = async () => {
     const work = { start: startWork, stop: stopWork, director: directorWork }[commandLine.command];
     return work(loaded.config, found.project, { action: commandLine.action, stopAt: commandLine.stopAt, cancel: commandLine.cancel, dryRun, hostName, host });
   }
-  // FLW-R7: a remark (or a blocked task's answer) into the director's folder in the VM.
-  if (commandLine.command === "correct") {
-    const found = declaredProject(loaded.config, commandLine.target);
-    if (!found.ok) {
-      console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
-      return 1;
-    }
-    return runCorrect(loaded.config, found.project, commandLine.taskId, commandLine.file, {
-      dryRun,
-      clock: () => new Date(),
-      // Review FLW-F1: isatty, never process.stdin (that stream makes a pipe non-blocking: EAGAIN on a slow writer).
-      stdinIsTerminal: isatty(0),
-      environment: process.env,
-      say,
-      complain: (line) => console.error(line),
-    });
-  }
   // PRN-R11: a declared project only (CMD-R6's address form would plan a new one).
   if (commandLine.command === "project" && commandLine.action === "remove") {
     const found = declaredProject(loaded.config, commandLine.target);
@@ -449,6 +435,11 @@ const main = async () => {
       return 1;
     }
     return removeWork(loaded.config, found.project.name, { dryRun, hostName });
+  }
+  // What is left runs steps, factory's for want of a project: never for a new command whose module forgot its run.
+  if (!["factory", "project"].includes(commandLine.command)) {
+    complain(`Cannot continue: nbs ${commandLine.command} has nothing to run: its module in ops/lib/commands/ exports no run`);
+    return 1;
   }
   // Each step is prepared when its turn comes: install-host may just have installed libvirt and the factory's Node.
   const prepare = (step) => () => {
