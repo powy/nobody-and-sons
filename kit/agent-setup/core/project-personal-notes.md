@@ -13,7 +13,7 @@
 
 ## Workflow
 - `<e.g. use the feature skill for anything touching billing/>`
-- `<e.g. review: always run reviewer-risk on this project>`
+- `<e.g. review: reviewer-risk also checks the limits of the public API>`
 
 ## Notes
 - `<things I know about this codebase that the team docs don't say>`
