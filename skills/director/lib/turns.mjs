@@ -8,7 +8,7 @@ import { areasOverlap } from "./tasks.mjs";
  * REV-D9: an item's chain parent, the item it stacks on: the last of its `after` items in roadmap order (the others
  * must be merged before it starts), or none.
  */
-const parentOf = (item, order) =>
+export const parentOf = (item, order) =>
   item.after.length === 0 ? undefined : [...item.after].sort((a, b) => order.get(a) - order.get(b)).at(-1);
 
 /** REV-D6, D9: the roadmap's items grouped by chain (an item and those chained after it by `after`), in roadmap order. */

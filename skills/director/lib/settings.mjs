@@ -103,9 +103,12 @@ const problemsIn = (given, keys, prefix) =>
     return keys[key].check(value) ? [] : [`${prefix}${key} must be ${keys[key].expected}`];
   });
 
+const refused = (problems) => ({ ok: false, error: problems.join("; "), problems });
+
 /**
  * DIR-R1: the settings from the file's text (undefined: no file). Returns { ok: true, settings } with every default
- * filled, or { ok: false, error } naming every key at fault (DIR-D9: never a silent default for a typo).
+ * filled, or { ok: false, error, problems } naming every key at fault (DIR-D9: never a silent default for a typo), in one
+ * text and one by one.
  */
 export const parseSettings = (text) => {
   if (text === undefined) return { ok: true, settings: DEFAULT_SETTINGS };
@@ -113,13 +116,13 @@ export const parseSettings = (text) => {
   try {
     raw = JSON.parse(text);
   } catch (error) {
-    return { ok: false, error: `not valid JSON: ${error.message}` };
+    return refused([`not valid JSON: ${error.message}`]);
   }
-  if (!isPlainObject(raw)) return { ok: false, error: "the settings must be a JSON object" };
+  if (!isPlainObject(raw)) return refused(["the settings must be a JSON object"]);
   const { quota = {}, ...top } = raw;
-  if (!isPlainObject(quota)) return { ok: false, error: "quota must be an object" };
+  if (!isPlainObject(quota)) return refused(["quota must be an object"]);
   const problems = [...problemsIn(top, TOP_KEYS, ""), ...problemsIn(quota, QUOTA_KEYS, "quota.")];
-  if (problems.length > 0) return { ok: false, error: problems.join("; ") };
+  if (problems.length > 0) return refused(problems);
   return {
     ok: true,
     settings: { ...DEFAULT_SETTINGS, ...top, quota: { ...DEFAULT_SETTINGS.quota, ...quota } },
