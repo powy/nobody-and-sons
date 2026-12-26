@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { REQUIRED_AGENTS, launchedAgents, missingAgents, reviewMissingVerdict } from "./review-ran.mjs";
+import { REQUIRED_AGENTS, launchedAgents, missingAgents, retryReviewText, reviewMissingVerdict } from "./review-ran.mjs";
 
 const line = (value) => JSON.stringify(value);
 const call = (id, type, extra = {}) => line({ type: "assistant", parent_tool_use_id: null, message: { content: [{ type: "tool_use", id, name: "Agent", input: { subagent_type: type } }] }, ...extra });
@@ -53,4 +53,28 @@ test("the verdict is null when nothing is missing, else a failed attempt naming 
   const verdict = reviewMissingVerdict(log(call("1", "arbiter"), result("1")));
   assert.equal(verdict.result, "failed");
   assert.match(verdict.reason, /no run of the reviewer-correctness, reviewer-design agents/);
+});
+
+test("CHK-R9: a first attempt gets no text about running the reviews again", () => {
+  assert.equal(retryReviewText([]), "");
+});
+
+test("CHK-R9: after any earlier attempt, whatever its end, every required agent is asked for again, on the final code, with the reason", () => {
+  for (const result of ["failed", "blocked", "quota", "stopped", "done"]) {
+    const text = retryReviewText([{ result, reason: "tests fail" }]);
+    for (const agent of REQUIRED_AGENTS) assert.ok(text.includes(agent), `${result}: ${agent}`);
+    assert.match(text, /again/);
+    assert.match(text, /on the code as it ends/);
+    assert.match(text, /only this attempt's own log/);
+    assert.doesNotMatch(text, /The last attempt was refused/);
+  }
+});
+
+test("CHK-R9: a last attempt refused for a missing review: the text names the agents that were missing, and only those", () => {
+  const refused = reviewMissingVerdict(log(call("1", "arbiter"), result("1"), call("2", "reviewer-correctness"), result("2")));
+  const last = (attempts) => retryReviewText(attempts).split("The last attempt was refused")[1];
+  assert.match(last([refused]), /reviewer-design/);
+  assert.doesNotMatch(last([refused]), /arbiter|reviewer-correctness/);
+  assert.equal(last([refused, { result: "failed", reason: "tests fail" }]), undefined, "an older refusal is not the last one");
+  assert.equal(last([{ ...refused, result: "blocked" }]), undefined, "a blocked session's own summary is no refusal");
 });
