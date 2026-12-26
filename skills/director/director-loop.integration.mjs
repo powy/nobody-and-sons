@@ -116,15 +116,19 @@ echo "$DIRECTOR_TASK $DIRECTOR_BRANCH $(git branch --show-current) $PWD" >> "$HO
 # FLW-S4: a correction's attempt gets its file's path.
 [ -z "$DIRECTOR_CORRECTION" ] || echo "$DIRECTOR_TASK $DIRECTOR_CORRECTION" >> "$HOME/corrections.seen"
 cat "$HOME/event.json"
-# CHK-R9: the session's log shows the arbiter and the reviewers launched (and answered), unless the mode is done-noagents
-# (none launched) or done-somemissing (the arbiter only).
-for agent in arbiter reviewer-correctness reviewer-design; do
-  [ "$mode" != done-noagents ] || break
-  [ "$mode" != done-somemissing ] || [ "$agent" = arbiter ] || break
+# CHK-R9: the session's log shows the reviewers, then the arbiter, launched (and answered), unless the mode is
+# done-noagents (none launched), done-somemissing (the arbiter only) or done-arbiterfirst (the arbiter before them only).
+case "$mode" in
+  done-noagents) agents="";;
+  done-somemissing) agents="arbiter";;
+  done-arbiterfirst) agents="arbiter reviewer-correctness reviewer-design";;
+  *) agents="reviewer-correctness reviewer-design arbiter";;
+esac
+for agent in $agents; do
   printf '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t-%s","name":"Agent","input":{"subagent_type":"%s"}}]}}\\n{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t-%s","content":[{"type":"text","text":"Async agent launched successfully."}]}]},"tool_use_result":{"isAsync":true,"status":"async_launched"}}\\n{"type":"system","subtype":"task_notification","tool_use_id":"t-%s","status":"completed","summary":"report"}\\n' "$agent" "$agent" "$agent" "$agent"
 done
 case "$mode" in
-  done|done-noagents|done-somemissing|done-noreview|done-badreview|done-readonly) echo "$DIRECTOR_TASK" > "work-$DIRECTOR_TASK.txt"
+  done|done-noagents|done-somemissing|done-arbiterfirst|done-noreview|done-badreview|done-readonly) echo "$DIRECTOR_TASK" > "work-$DIRECTOR_TASK.txt"
         # CHK-R4: a file the session leaves, ignored by git: only its own copy has it.
         echo left > leftover.txt; echo leftover.txt >> "$(git rev-parse --git-path info/exclude)"
         # DIR-R8, DIR-D23: the review document a done task's branch carries, the kit's report (none, or one lacking a
@@ -877,6 +881,19 @@ test("CHK-R9: only the agents missing are named", () => {
   const home = makeHome("some-agents", { roadmap: "- a: First\n", modes: ["done-somemissing"], settings: { maxAttempts: 1 } });
   step(home);
   assert.match(settle(home, "a").attempts[0].reason, /no run of the reviewer-correctness, reviewer-design agents/);
+});
+
+test("CHK-R9: a done session whose arbiter ran only before the reviewers fails; nothing is pushed, the checks don't run, the retry is told", () => {
+  const home = makeHome("arbiter-first", { roadmap: "- a: First\n", modes: ["done-arbiterfirst", "done"], settings: { fullCheckCommand: "touch \"$HOME/checked\"" } });
+  step(home);
+  const refused = settle(home, "a").attempts[0];
+  assert.equal(refused.result, "failed");
+  assert.match(refused.reason, /^arbiter: not run on the review's findings/);
+  assert.equal(existsSync(join(home, "checked")), false);
+  assert.ok(!mailboxBranches(home).includes("feat/a"));
+  assert.equal(settle(home, "a").state, "done");
+  assert.match(taskCalls(home).at(-1), /The last attempt was refused for this: arbiter: not run on the review's findings/);
+  assert.ok(mailboxBranches(home).includes("feat/a"));
 });
 
 test("DIR-R8, DIR-D23: a report in the old form (no ticket part, the five old headings) is no review document", () => {
