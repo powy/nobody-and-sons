@@ -26,8 +26,8 @@ export const logTail = (text, { lines = TAIL_LINES, chars = TAIL_CHARS } = {}) =
   return kept.length > chars ? kept.slice(-chars) : kept;
 };
 
-/** The tail indented, so no line of a log can close a fence or pass for the prompt's own text. */
-const indented = (tail) => tail.split("\n").map((line) => `    ${line}`).join("\n");
+/** A quoted text indented, so no line of it (a log's, a file's) can close a fence or pass for the prompt's own text. */
+export const indented = (text) => text.split("\n").map((line) => `    ${line}`).join("\n");
 
 /** Why the full check didn't pass, from spawnSync's result (as tasks.mjs's checkFailure says it). */
 const whyFailed = (result, command) => {

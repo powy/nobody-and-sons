@@ -40,7 +40,8 @@ import { followBase, followDecision, followed, followOrder, listed, notFollowing
 import { branchFate, isRetired, retired, worktreeFate } from "./lib/retire.mjs";
 import { correctionEnded, correctionMoved, correctionPrompt, nextCorrection, parseCorrectionName } from "./lib/corrections.mjs";
 import { impactAnswerName, impactEnded, impactProblem, impactPrompt, impactStarted, impactsDue, judgeImpact, nextImpact, propagationRecorded } from "./lib/impact.mjs";
-import { branchChanges, branchChangeText, judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted } from "./lib/upkeep.mjs";
+import { branchChanges, branchChangeText, judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted, upkeepStatus, wasShortTried } from "./lib/upkeep.mjs";
+import { isSmallConflict, leftMarkers, readConflict, shortUpkeepPrompt, unmergedFiles } from "./lib/small-conflict.mjs";
 
 const USAGE = "usage: director-loop [--dry-run] [--once] [project]";
 const GATE = join(dirname(fileURLToPath(import.meta.url)), "director-gate.mjs");
@@ -106,7 +107,7 @@ const tryWrite = (what, write) => {
  * never undoes it nor fails the task (review: a throw would restart the loop and run the check again, every minute).
  */
 // `level`: the check that passed on the tip (CHK-R6): "full" for a task's, an upkeep's or an impact's push (CHK-R1, R7),
-// "light" for a refresh's. `recordExtras`: what else to record of the check, { note, log } (runFullCheck's, or a reused pass's note).
+// "light" for a refresh's or a short upkeep's (CHK-D9). `recordExtras`: what else to record of the check, { note, log } (runFullCheck's, or a reused pass's note).
 const recordPush = (paths, task, settings, checkout, tip, level, recordExtras) => {
   try {
     writeRecords(paths, task, level === "full" ? settings.fullCheckCommand : settings.checkCommand, level, checkout, tip, recordExtras);
@@ -1537,6 +1538,55 @@ const putBack = (checkout, returnTo) => {
   if (back.status !== 0) console.log(`the checkout couldn't go back to ${returnTo.branch || returnTo.sha}: ${back.err}`);
 };
 
+/** The text of a file at a commit, null when the commit hasn't it. Throws when git can't tell or can't read it. */
+const textAt = (checkout, commit, path) => {
+  // ls-tree, since a failing git show doesn't say whether the file is absent or git failed.
+  if (mustGit(checkout, "ls-tree", "-z", commit, path) === "") return null;
+  const shown = spawnSync("git", ["show", `${commit}:${path}`], { cwd: checkout, encoding: "utf8", env: GIT_ENV, timeout: GIT_TIMEOUT_MS, maxBuffer: 16 * 1024 ** 2 });
+  if (shown.status !== 0) throw new Error(`git show ${commit}:${path}: ${String(shown.stderr).trim() || shown.error?.message}`);
+  return shown.stdout;
+};
+
+/**
+ * FLW-D25: the conflict of the merge in progress in the checkout: { conflictedFiles, conflict } (readConflict's, null: no size). The
+ * paths come from ls-files -z, as they are: a list without -z quotes a name with an accent. A path that one of the tips
+ * hasn't was renamed on a side: no size.
+ */
+const conflictIn = (checkout, tips) => {
+  const files = unmergedFiles(git(checkout, "ls-files", "-u", "-z").out);
+  const isInBoth = (path) => tips.every((commit) => git(checkout, "ls-tree", "-z", commit, path).out !== "");
+  const read = files.map(({ path, plain }) => ({ path, text: plain && isInBoth(path) ? readIfPresent(join(checkout, path)) ?? null : null }));
+  return { conflictedFiles: files.map(({ path }) => path), conflict: readConflict(read) };
+};
+
+/** FLW-D25: the titles of the commits `to` has and `from` hasn't that touch these files, newest first. */
+const titlesOn = (checkout, from, to, files) =>
+  git(checkout, "log", "--no-merges", "--format=%s", `${from}..${to}`, "--", ...files.map((file) => `:(literal)${file}`)).out.split("\n").filter(Boolean);
+
+/** FLW-D25: an upkeep in words: a short one is said so. */
+const upkeepName = ({ kind }) => (kind === "short" ? "short upkeep" : "upkeep");
+
+/** FLW-D25: which kind of upkeep session runs, or ran last, in the status file. */
+const recordUpkeep = (paths, task) => writeStatus(paths, { ...readStatus(paths), upkeep: upkeepStatus(task) });
+
+/**
+ * FLW-D25: the session an upkeep gets, its merge made in the checkout: { record (its kind, size, minutes and conflictedFiles, for
+ * upkeepStarted), role, prompt }: a short one for a small conflict, unless one failed on this pair already; else a long one.
+ */
+const chooseSession = (checkout, task, settings, { project, outcomePath, checkLog }) => {
+  const { upkeep } = task;
+  const { tip, baseTip, failure } = upkeep;
+  const { conflictedFiles, conflict } = failure.kind === "conflict" ? conflictIn(checkout, [tip, baseTip]) : { conflictedFiles: [], conflict: null };
+  const size = conflict?.size;
+  if (!isSmallConflict(conflict, settings) || wasShortTried(task)) {
+    const { checkCommand, fullCheckCommand } = settings;
+    return { record: { kind: "long", size }, role: "upkeep", prompt: upkeepPrompt({ project, task, upkeep, outcomePath, checkCommand, fullCheckCommand, checkLog, rules: SKILL }) };
+  }
+  const minutes = settings.upkeepSmallMinutes;
+  const titles = { branch: titlesOn(checkout, baseTip, tip, conflictedFiles), base: titlesOn(checkout, tip, baseTip, conflictedFiles) };
+  return { record: { kind: "short", size, minutes, conflictedFiles }, role: "upkeepSmall", prompt: shortUpkeepPrompt({ project, task, upkeep, conflict, titles, minutes, outcomePath }) };
+};
+
 /**
  * FLW-R5, FLW-D18: the first upkeep due whose pair of tips is still the mailbox's, started in the checkout at the
  * merge (a conflict left in progress, or the merge committed for a failing check), once the quota gate allows it.
@@ -1580,12 +1630,14 @@ const startDueUpkeep = (paths, project, settings, tips, merged) => {
   const outcomePath = upkeepAnswerPath(paths, task.id);
   if (existsSync(outcomePath)) renameSync(outcomePath, `${outcomePath}.${stamp(now)}`);
   const checkLog = checkLogPath(paths, task);
+  const { record, role, prompt: text } = chooseSession(checkout, task, settings, { project, outcomePath, checkLog });
+  const started = { now, session, returnTo, localBranches, ...record };
   // Recorded as running before the spawn (review): a loop that dies in between finds it held, never starts a second
   // session in the checkout; with no pid, it ends as failed at the next step.
-  writeTask(paths.tasks, upkeepStarted(task, { now, session, returnTo, localBranches }));
+  writeTask(paths.tasks, upkeepStarted(task, started));
   const pid = spawnClaude(paths, session, {
-    prompt: upkeepPrompt({ project, task, upkeep: task.upkeep, outcomePath, checkCommand: settings.checkCommand, fullCheckCommand: settings.fullCheckCommand, checkLog, rules: SKILL }),
-    flags: claudeFlags(settings, "upkeep"),
+    prompt: text,
+    flags: claudeFlags(settings, role),
     cwd: checkout,
     env: { DIRECTOR_UPKEEP: task.id, DIRECTOR_BRANCH: task.branch, DIRECTOR_OUTCOME: outcomePath },
     what: `${task.id}: the upkeep session`,
@@ -1596,18 +1648,49 @@ const startDueUpkeep = (paths, project, settings, tips, merged) => {
     console.log(`${task.id}: claude could not be started: its upkeep waits`);
     return;
   }
-  writeTask(paths.tasks, upkeepStarted(task, { now, session, pid, identity: identityOf(pid), returnTo, localBranches }));
-  commitFolder(paths.folder, `director: ${task.id} upkeep session started`);
+  const running = upkeepStarted(task, { ...started, pid, identity: identityOf(pid) });
+  writeTask(paths.tasks, running);
+  recordUpkeep(paths, running);
+  commitFolder(paths.folder, `director: ${task.id} ${upkeepName(running.upkeep)} session started`);
   console.log(
     failure.kind === "conflict"
-      ? `${task.id}: ${base} conflicts with ${task.branch} (${listed(failure.files)}): an upkeep session resolves it (session ${session})`
+      ? `${task.id}: ${base} conflicts with ${task.branch} (${listed(failure.files)}): ${record.kind === "short" ? "a short" : "an"} upkeep session resolves it (session ${session})`
       : `${task.id}: ${task.branch} fails its check with ${base} merged in (${failure.reason}): an upkeep session fixes it (session ${session})`,
   );
 };
 
+/** FLW-D25: why a short session's commit (HEAD) can't be a resolution, or null: a file of the conflict has markers that neither tip has, or can't be read. */
+const markerProblem = (checkout, { tip, baseTip, conflictedFiles }) => {
+  const isMarked = (path) => {
+    const [ours, theirs, result] = [tip, baseTip, "HEAD"].map((commit) => textAt(checkout, commit, path) ?? "");
+    return leftMarkers({ ours, theirs, result }).length > 0;
+  };
+  try {
+    const marked = conflictedFiles.filter(isMarked).map((path) => JSON.stringify(path));
+    return marked.length > 0 ? `the session left conflict markers in ${listed(marked)}` : null;
+  } catch (error) {
+    return `the files in conflict couldn't be read: ${String(error.message).split("\n")[0]}`;
+  }
+};
+
+/**
+ * FLW-D25, CHK-D9: a short session's commit, checked as a refresh's: no marker left, then the light check. Its full check
+ * is its stack's (checkNextStack). { problem } (null: fine), the level that passed and what to record.
+ */
+const checkShortResult = (paths, task, settings, checkout) => {
+  const problem = markerProblem(checkout, task.upkeep) ?? runCheck(paths, task, settings, checkout);
+  return { problem, level: "light", recordExtras: { note: UNCHECKED_NOTE } };
+};
+
+/** CHK-R7: a long session's commit, checked with the full command, as checkShortResult says it. */
+const checkLongResult = (paths, task, settings, checkout, head) => {
+  const { failure, recordExtras } = runFullCheck(paths, task, settings, checkout, head);
+  return { problem: failure?.reason ?? null, level: "full", recordExtras };
+};
+
 /**
  * FLW-R5: what the session left, pushed: the merge that was asked, finished, checked (FLW-Q3), and no local branch
- * changed (`changed`). { tip } pushed, or { problem } why not.
+ * changed (`changed`). { tip, level, recordExtras } pushed, or { problem } why not.
  */
 const deliverUpkeep = (paths, task, settings, changed) => {
   const checkout = paths.checkout;
@@ -1626,12 +1709,13 @@ const deliverUpkeep = (paths, task, settings, changed) => {
     changed,
   });
   if (problem !== null) return { problem };
-  // REV-R3, CHK-R7: the commit checked, with the full command, is the one pushed.
+  // REV-R3: the commit checked is the one pushed.
   const head = mustGit(checkout, "rev-parse", "HEAD");
-  const { failure, recordExtras } = runFullCheck(paths, task, settings, checkout, head);
-  if (failure !== null) return { problem: `after the session, ${failure.reason}` };
+  const checkResult = task.upkeep.kind === "short" ? checkShortResult : checkLongResult;
+  const { problem: failed, level, recordExtras } = checkResult(paths, task, settings, checkout, head);
+  if (failed !== null) return { problem: `after the session, ${failed}` };
   const refused = pushTip(checkout, head, task.branch);
-  return refused === null ? { tip: head, recordExtras } : { problem: refused };
+  return refused === null ? { tip: head, level, recordExtras } : { problem: refused };
 };
 
 /**
@@ -1639,6 +1723,35 @@ const deliverUpkeep = (paths, task, settings, changed) => {
  * tip), the mailbox fetched first: then nothing is pushed, and the next step retires it (FLW-R15).
  */
 const mergedMeanwhile = (checkout, task) => mergedNow(checkout, tipsOf(task));
+
+/**
+ * FLW-D25: the files a short session left untracked in the checkout (clean when it started) stashed at a ref of their own,
+ * said: they would hold the long one that comes next. Not on the stash stack, where a later session's `git stash pop`
+ * would take them. Whether there was any.
+ */
+const setLeftFilesAside = (checkout, id, session) => {
+  const filesLeft = () => git(checkout, "status", "--porcelain").out;
+  const topStash = () => git(checkout, "rev-parse", "-q", "--verify", "refs/stash").out;
+  const left = filesLeft();
+  if (left === "") return false;
+  const ref = `refs/nbs/found-files/${session.replace(/\.jsonl$/, "")}`;
+  const before = topStash();
+  const push = git(checkout, "stash", "push", "-q", "-u", "-m", `left by the short upkeep session of ${id}`);
+  // A push that finds nothing it can stash (a repository, a submodule) exits 0 too: the top is then someone else's.
+  const made = topStash();
+  const isNew = made !== "" && made !== before;
+  const isKept = isNew && git(checkout, "update-ref", ref, made).status === 0;
+  if (isKept) git(checkout, "stash", "drop", "-q");
+  const still = filesLeft();
+  const outcome = [
+    isKept && `kept at ${ref}`,
+    isNew && !isKept && "kept at the top of its git stash",
+    push.status !== 0 && `not all stashed: ${push.err.split("\n")[0]}`,
+    still && `still there, to remove by hand: ${listed(still.split("\n"))}`,
+  ].filter(Boolean);
+  console.log(`${id}: its short upkeep session left files in ${checkout} (${listed(left.split("\n"))}): ${outcome.join("; ")}`);
+  return true;
+};
 
 /**
  * FLW-R5, R6: the running upkeep session settled, at each step while one runs (the step holds after it): still
@@ -1667,18 +1780,23 @@ const settleUpkeep = (paths, settings, task, { stopRequested, dryRun }) => {
   const result = merged ? { result: "merged", reason: "its branch was merged meanwhile: nothing pushed" } : delivered.problem ? { result: "failed", reason: delivered.problem } : judged;
   // REV-R2, R3: the records of the new tip, written before anything else can fail; the base main once the stack base
   // was merged.
-  const pushed = delivered.tip ? { ...recordPush(paths, { ...task, base: upkeep.base }, settings, checkout, delivered.tip, "full", delivered.recordExtras), base: upkeep.base } : {};
+  const pushed = delivered.tip ? { ...recordPush(paths, { ...task, base: upkeep.base }, settings, checkout, delivered.tip, delivered.level, delivered.recordExtras), base: upkeep.base } : {};
   // Moved before the checkout goes back, so a checkout that was on the branch goes back to its new tip.
   if (delivered.tip) moveLocalBranch(checkout, task.branch, delivered.tip);
   putBranchesBack(checkout, `${task.id}: its upkeep session`, upkeep, changed);
   putBack(checkout, upkeep.returnTo);
   const ended = upkeepEnded({ ...task, ...pushed }, { now, result: result.result, reason: result.reason, question: result.question, pushed: delivered.tip });
+  // Put back again: a file left there may have kept the checkout from its branch.
+  if (ended.upkeep && setLeftFilesAside(checkout, task.id, upkeep.session)) putBack(checkout, upkeep.returnTo);
   writeTask(paths.tasks, ended);
+  recordUpkeep(paths, ended);
   // Judged and recorded: the answer kept beside, never read again (one left by a crash before is set aside at the
   // next start).
   if (existsSync(answerPath)) renameSync(answerPath, `${answerPath}.${stamp(now)}`);
-  commitFolder(paths.folder, `director: ${task.id} upkeep ${result.result}${result.reason ? `: ${result.reason}` : ""}`.slice(0, 200));
-  if (delivered.tip) console.log(`${task.id}: the upkeep session resolved it: ${upkeep.base} merged into ${task.branch}, checked and pushed`);
+  commitFolder(paths.folder, `director: ${task.id} ${upkeepName(upkeep)} ${result.result}${result.reason ? `: ${result.reason}` : ""}`.slice(0, 200));
+  const isShort = upkeep.kind === "short";
+  if (delivered.tip) console.log(`${task.id}: the ${upkeepName(upkeep)} session resolved it${isShort ? ` in ${upkeepStatus(ended).seconds} s` : ""}: ${upkeep.base} merged into ${task.branch}, checked and pushed`);
+  else if (ended.upkeep) console.log(`${task.id}: the short upkeep session ended (${result.result}: ${result.reason}): a long one comes next`);
   else if (ended.notFollowing) console.log(`${task.id}: ${task.branch} can't follow ${upkeep.base}: ${ended.notFollowing.reason}`);
   else console.log(`${task.id}: its upkeep session ended (${result.result}: ${result.reason})${merged ? "" : ": tried again later"}`);
 };

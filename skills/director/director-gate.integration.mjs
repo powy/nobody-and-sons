@@ -219,6 +219,15 @@ test("DIR-D22 (review): the last status file's figure for the same week is a flo
   assert.match(result.stdout, /week: 90 % used/);
 });
 
+test("FLW-D25: the gate keeps the status file's upkeep, which the loop writes", () => {
+  const home = makeHome("upkeep-kept");
+  const statusPath = join(home, "director", "shop", "status.json");
+  const upkeep = { task: "a", branch: "feat/a", kind: "short", state: "done", startedAt: "2026-12-26T10:00:00.000Z", seconds: 40 };
+  writeFileSync(statusPath, JSON.stringify({ upkeep }));
+  run(home);
+  assert.deepEqual(JSON.parse(readFileSync(statusPath, "utf8")).upkeep, upkeep);
+});
+
 test("DIR-D22 (review): the weekly floor survives a step without data, in the status file's weekFloor", () => {
   const home = makeHome("week-floor-kept", { probe: "" });
   pinWeekLimits(home);
