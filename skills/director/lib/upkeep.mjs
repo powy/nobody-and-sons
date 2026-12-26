@@ -142,12 +142,15 @@ export const upkeepEnded = (task, { now, result, reason, question, pushed }) => 
   return question ? { ...marked, notFollowing: { ...marked.notFollowing, question } } : marked;
 };
 
-/** FLW-R5: the upkeep session's prompt: what was merged, what failed, resolve that and nothing else, how to answer. */
+/**
+ * FLW-R5: the upkeep session's prompt: what was merged, what failed, resolve that and nothing else, how to answer.
+ * FLW-D16: with --no-edit alone git keeps its "# Conflicts:" lines in the message, and the host then holds the merge.
+ */
 export const upkeepPrompt = ({ project, task, upkeep, outcomePath, checkCommand, fullCheckCommand = null, checkLog, rules }) => {
   const merged = `origin/${upkeep.base} (${short(upkeep.baseTip)}) was merged into ${task.branch} (${short(upkeep.tip)})`;
   const what =
     upkeep.failure.kind === "conflict"
-      ? `${merged} and conflicts in ${listed(upkeep.failure.files)}. The merge is in progress, HEAD detached at the branch's tip: resolve the conflicts and conclude the merge commit (git commit --no-edit).`
+      ? `${merged} and conflicts in ${listed(upkeep.failure.files)}. The merge is in progress, HEAD detached at the branch's tip: resolve the conflicts and conclude the merge commit with exactly \`git commit --no-edit --cleanup=strip\` (its message must stay the one line prepared, without the conflicts git lists under it).`
       : `${merged} cleanly (the merge commit is HEAD, detached), then the check failed: ${upkeep.failure.reason}. Its output is in ${checkLog}. Make \`${checkCommand}\` pass again, in a commit on top of the merge.`;
   return [
     `You are an upkeep session of the director of ${project}, working unattended: the branch ${task.branch} (task ${task.id}) is being brought up to ${upkeep.base}. Follow the project's AGENTS.md${rules ? `; the director's rules are in ${rules}` : ""}.`,
