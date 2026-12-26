@@ -47,6 +47,7 @@ test("HOST-R2: an empty host file keeps every default", () => {
       gitIdentity: null,
       libvirtPool: "default",
       vm: { vcpus: 4, memoryGiB: 4, diskGiB: 40 },
+      generalReview: false,
       prune: { baseImages: { keepNewest: 1, buildFreeGiB: 14 }, uiRuns: { keepNewest: 200, keepDays: 30 }, removedVms: { mode: "report" } },
       projects: [],
     },
@@ -352,4 +353,34 @@ test("AGC-D10: the agents' git identity is optional; when set, a plain name and 
   assert.deepEqual(parse({ git: { name: "Ada O'Lovelace", email: "ada@users.noreply.github.com" } }).config.gitIdentity, { name: "Ada O'Lovelace", email: "ada@users.noreply.github.com" });
   assert.deepEqual(parse({ git: { name: "Ada\nEvil", email: "not an email" } }).errors.map((error) => error.key).sort(), ["git.email", "git.name"]);
   assert.deepEqual(parse({ git: { name: "Ada" } }).errors.map((error) => error.key), ["git.email"]);
+});
+
+// --- CUT-R8: vm.generalReview (docs/specs/CUT-cut-and-review-once.md) ---
+
+test("CUT-R8: vm.generalReview is off unless the host turns it on, and is no VM size", () => {
+  const projects = { shop: { github: "someone/shop", vm: { memoryGiB: 6 } } };
+  const on = parse({ vm: { generalReview: true }, projects });
+  assert.equal(on.config.generalReview, true);
+  assert.deepEqual(on.config.vm, { vcpus: 4, memoryGiB: 4, diskGiB: 40 });
+  assert.deepEqual(on.config.projects[0].vm, { vcpus: 4, memoryGiB: 6, diskGiB: 40 });
+  assert.equal(parse({ vm: { generalReview: false } }).config.generalReview, false);
+  const shipped = JSON.parse(readFileSync(fileURLToPath(new URL("../../config/defaults.json", import.meta.url)), "utf8"));
+  assert.equal(shipped.vm.generalReview, false);
+});
+
+test("CUT-R8: vm.generalReview must be true or false, and is refused in a project's vm: one image serves every project", () => {
+  for (const generalReview of ["yes", 1, null]) {
+    assert.deepEqual(parse({ vm: { generalReview } }).errors.map((error) => [error.key, error.reason]), [["vm.generalReview", "must be true or false"]], String(generalReview));
+  }
+  const inProject = parse({ projects: { shop: { github: "someone/shop", vm: { generalReview: true } } } });
+  assert.deepEqual(inProject.errors.map((error) => error.key), ["projects.shop.vm.generalReview"]);
+  assert.match(inProject.errors[0].reason, /set it in vm: one image serves every project of a host/);
+});
+
+test("CUT-R8: codex.helperSha256 is optional, a checksum per platform, and shipped for both", () => {
+  const helperSha256 = { "linux-x64": "9".repeat(64) };
+  assert.deepEqual(parse({ codex: { helperSha256 } }).config.codex, { version: "0.174.0", sha256: { "linux-x64": "1".repeat(64) }, helperSha256 });
+  assert.deepEqual(parse({ codex: { helperSha256: { "linux-x64": "nope" } } }).errors.map((error) => error.key), ["codex.helperSha256.linux-x64"]);
+  const shipped = JSON.parse(readFileSync(fileURLToPath(new URL("../../config/defaults.json", import.meta.url)), "utf8"));
+  assert.deepEqual(Object.keys(shipped.codex.helperSha256), ["linux-x64", "linux-arm64"]);
 });

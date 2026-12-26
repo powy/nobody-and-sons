@@ -244,3 +244,35 @@ test("IMG-R6: the script the build VM receives installs docker-buildx", () => {
   const [, encoded] = seed.userData.match(/path: \/opt\/nbs\/build\/build\.sh\n.*\n.*\n\s+content: (\S+)/);
   assert.match(Buffer.from(encoded, "base64").toString("utf8"), /^apt-get .* install -y .*\bdocker-buildx\b/m);
 });
+
+// --- CUT-R8: vm.generalReview (docs/specs/CUT-cut-and-review-once.md) ---
+
+const helperSha256 = { "linux-x64": "9".repeat(64) };
+const reviewConfig = { ...config, generalReview: true, codex: { ...config.codex, helperSha256 } };
+const reviewFacts = { ...facts, generalReviewProof: { source: "ops/lib/codex-sandbox-proof.mjs", base64: "cHJvb2Y=" } };
+
+test("CUT-R8: with the key, the helper's checksum is in the manifest and the proof in the guest script", () => {
+  const plan = planBaseImage(reviewConfig, reviewFacts, stamp);
+  assert.deepEqual(plan.stops, []);
+  assert.deepEqual(plan.actions.at(-1).manifest.codex, { version: "0.174.0", sha256: "1".repeat(64), helperSha256: "9".repeat(64) });
+  const seed = plan.actions.find((action) => action.type === "writeSeed");
+  const script = Buffer.from(seed.userData.match(/path: \/opt\/nbs\/build\/build\.sh[\s\S]*?content: (\S+)/)[1], "base64").toString("utf8");
+  assert.ok(script.includes("cHJvb2Y="));
+});
+
+test("CUT-R8: without the key, the plan is the same whether or not the helper is pinned", () => {
+  const today = planBaseImage(config, facts, stamp);
+  assert.deepEqual(planBaseImage({ ...reviewConfig, generalReview: false }, facts, stamp), today);
+});
+
+test("CUT-R8: with the key, a platform without the helper's checksum stops the plan; without the key it isn't asked", () => {
+  for (const codex of [config.codex, { ...config.codex, helperSha256: { "linux-arm64": "9".repeat(64) } }]) {
+    assert.deepEqual(planBaseImage({ ...config, generalReview: true, codex }, reviewFacts, stamp).stops, ["config codex.helperSha256 has no checksum for linux-x64 (vm.generalReview is on)"]);
+    assert.deepEqual(planBaseImage({ ...config, generalReview: false, codex }, facts, stamp).stops, []);
+  }
+});
+
+test("CUT-R8: with the key, a proof that can't be read from the repo stops the plan", () => {
+  const unreadable = { ...facts, generalReviewProof: { source: "ops/lib/codex-sandbox-proof.mjs", error: "no such file" } };
+  assert.match(planBaseImage(reviewConfig, unreadable, stamp).stops[0], /cannot read ops\/lib\/codex-sandbox-proof\.mjs from the repo \(CUT-R8\): no such file/);
+});
