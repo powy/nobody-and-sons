@@ -24,8 +24,9 @@ export const noteSent = (paths: { workspace: string }, entry: SentResolution): s
   const file = sentFile(paths);
   const { sent, error } = readSent(paths);
   const aside = `${file}.unread-${entry.at.replace(/[:.]/g, "")}`;
-  if (error) renameSync(file, aside);
+  // Written before the old one is moved: a full disk leaves it in place, where the report still says it can't be read.
   writeFileSync(`${file}.tmp`, `${JSON.stringify(withSent(sent, entry), null, 2)}\n`);
+  if (error) renameSync(file, aside);
   renameSync(`${file}.tmp`, file);
-  return error ? `${file} couldn't be read: kept as ${aside}, the resolutions it holds are in no review report` : null;
+  return error ? `${file} couldn't be read: kept as ${aside}; those in it no report had listed yet will be in none` : null;
 };

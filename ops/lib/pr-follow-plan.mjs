@@ -59,14 +59,14 @@ const OTHERS_SHOWN = 5;
 /**
  * FLW-D15 (amended 2026-12-26), FLW-D24: why a merge in the director's form (directorForm) that resolved a conflict isn't
  * sent, or null when only its check is left to look at (recordProblem): its first parent is GitHub's tip of the branch,
- * its second is in GitHub's tip of the base it names, main or a branch this one is built on, and it changed only the
+ * its second is in GitHub's tip of the base it names, main or a branch it shares unmerged work with, and it changed only the
  * files in conflict, at least one.
- * @param {{raw: string, parents: string[], onGitHub: string, files: string[], others: string[], inBase: (sha: string, base: string) => boolean, stackedOn: (base: string) => boolean}} facts
+ * @param {{raw: string, parents: string[], onGitHub: string, files: string[], others: string[], inBase: (sha: string, base: string) => boolean, sharesUnmerged: (base: string) => boolean}} facts
  */
-export const resolutionProblem = ({ raw, parents: [first, second], onGitHub, files, others, inBase, stackedOn }) => {
+export const resolutionProblem = ({ raw, parents: [first, second], onGitHub, files, others, inBase, sharesUnmerged }) => {
   if (first !== onGitHub) return `its first parent isn't GitHub's ${short(onGitHub)}`;
   const { base } = mergeNamed(raw);
-  if (base !== "main" && !stackedOn(base)) return `${base} is neither main nor a branch it is built on`;
+  if (base !== "main" && !sharesUnmerged(base)) return `${base} is neither main nor a branch it shares unmerged commits with`;
   if (!inBase(second, base)) return `its second parent isn't in GitHub's ${base}`;
   const more = others.length > OTHERS_SHOWN ? ` and ${others.length - OTHERS_SHOWN} more` : "";
   if (others.length) return `it also changes ${others.slice(0, OTHERS_SHOWN).join(", ")}${more}, not in conflict`;

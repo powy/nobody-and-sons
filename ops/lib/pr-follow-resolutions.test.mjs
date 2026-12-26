@@ -6,14 +6,14 @@ import { sentEntry, shownFile } from "./resolutions-sent.ts";
 
 const sha = (c) => c.repeat(40);
 const raw = (base = "main", branch = "feat/cart") => `tree ${sha("t")}\n\nMerge branch '${base}' into ${branch}\n`;
-const facts = { raw: raw(), parents: [sha("1"), sha("2")], onGitHub: sha("1"), files: ["a.txt"], others: [], inBase: () => true, stackedOn: () => false };
+const facts = { raw: raw(), parents: [sha("1"), sha("2")], onGitHub: sha("1"), files: ["a.txt"], others: [], inBase: () => true, sharesUnmerged: () => false };
 
-test("FLW-D15: GitHub's tip first, then main or a branch it is built on, as GitHub has it", () => {
+test("FLW-D15: GitHub's tip first, then main or a branch it shares unmerged work with, as GitHub has it", () => {
   assert.equal(resolutionProblem(facts), null);
   assert.match(resolutionProblem({ ...facts, parents: [sha("2"), sha("1")] }), /first parent isn't GitHub's 111111111111/);
   assert.match(resolutionProblem({ ...facts, inBase: () => false }), /second parent isn't in GitHub's main/);
-  assert.match(resolutionProblem({ ...facts, raw: raw("feat/a") }), /feat\/a is neither main nor a branch it is built on/);
-  assert.equal(resolutionProblem({ ...facts, raw: raw("feat/a"), stackedOn: (base) => base === "feat/a" }), null);
+  assert.match(resolutionProblem({ ...facts, raw: raw("feat/a") }), /feat\/a is neither main nor a branch it shares unmerged commits with/);
+  assert.equal(resolutionProblem({ ...facts, raw: raw("feat/a"), sharesUnmerged: (base) => base === "feat/a" }), null);
 });
 
 test("FLW-D24: files changed without a conflict are named, five at most; a conflict git names no file for is held", () => {
@@ -33,5 +33,5 @@ test("FLW-D24: a resolution made on a branch below in the stack names that branc
 test("FLW-D24: a file's name is cut, in the log and in what is kept", () => {
   const long = "x".repeat(5000);
   assert.equal(shownFile(long).length, 301);
-  assert.equal(sentEntry({ branch: "feat/cart", tip: sha("c"), files: [long], at: "x" }).files[0].length, 300);
+  assert.equal(sentEntry({ branch: "feat/cart", tip: sha("c"), files: [long], at: "x" }).files[0].length, 301, "one more than a report shows whole, so the report says it is cut");
 });

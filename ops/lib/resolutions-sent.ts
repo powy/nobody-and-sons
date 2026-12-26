@@ -15,16 +15,18 @@ export const SENT_KEPT = 200;
 
 const NAME_MAX = 300;
 
-/** A file's name as the timer's log shows it: one line, cut at NAME_MAX characters. */
-export const shownFile = (file: string): string => {
+const cutName = (file: string): string => {
   const characters = [...file];
-  return `${oneLine(characters.slice(0, NAME_MAX).join(""))}${characters.length > NAME_MAX ? "…" : ""}`;
+  return characters.length > NAME_MAX ? `${characters.slice(0, NAME_MAX).join("")}…` : file;
 };
+
+/** A file's name as the timer's log shows it: one line, cut at NAME_MAX characters. */
+export const shownFile = (file: string): string => oneLine(cutName(file));
 
 const andMore = (count: number): string => (count > 0 ? ` and ${count} more` : "");
 
 /** What is kept of a resolution just pushed; `files` are all its conflicting files, each name kept cut. */
-export const sentEntry = ({ branch, tip, files, at }: { branch: string; tip: string; files: string[]; at: string }): SentResolution => ({ branch, tip, files: files.slice(0, FILES_KEPT).map((file) => [...file].slice(0, NAME_MAX).join("")), fileCount: files.length, at });
+export const sentEntry = ({ branch, tip, files, at }: { branch: string; tip: string; files: string[]; at: string }): SentResolution => ({ branch, tip, files: files.slice(0, FILES_KEPT).map(cutName), fileCount: files.length, at });
 
 /** The list with one more resolution, the oldest dropped past SENT_KEPT. */
 export const withSent = (sent: SentResolution[], entry: SentResolution): SentResolution[] => [...sent, entry].slice(-SENT_KEPT);

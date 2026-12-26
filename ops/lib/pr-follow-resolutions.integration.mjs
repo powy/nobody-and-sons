@@ -283,12 +283,12 @@ test("FLW-D15: a resolution whose second parent isn't in the base it names is he
   assertHeld(p, sent, /resolved a conflict, .*second parent isn't in GitHub's main/);
 });
 
-test("FLW-D15: a resolution against a branch it isn't built on is held, though GitHub has that branch", () => {
+test("FLW-D15: a resolution against an unrelated branch is held, though GitHub has that branch", () => {
   const p = fresh();
   const sent = sentBranch(p, "feat/cart");
   sentBranch(p, "feat/other");
   record(p, "feat/cart", resolve(p, "feat/cart", { base: "feat/other" }));
-  assertHeld(p, sent, /resolved a conflict, .*feat\/other is neither main nor a branch it is built on/);
+  assertHeld(p, sent, /resolved a conflict, .*feat\/other is neither main nor a branch it shares unmerged commits with/);
 });
 
 test("FLW-D15: a clean refresh on top of a resolution goes with it, when the record names the new tip", () => {
@@ -316,7 +316,7 @@ test("FLW-R14, D15: in a stack, the base's resolution goes first, then the branc
   record(p, "feat/c", cTip);
   const waiting = follow(p);
   assert.deepEqual(waiting.pushed, [], "nothing goes before the base's record");
-  assert.match(waiting.held.find((entry) => entry.branch === "feat/b").reason, /resolved a conflict in feat\/a: waits for feat\/a/);
+  assert.match(waiting.held.find((entry) => entry.branch === "feat/b").reason, /resolved a conflict in feat\/a: waits for that resolution/);
   record(p, "feat/a", aTip);
   const result = follow(p);
   assert.equal(result.ok, true, result.error);

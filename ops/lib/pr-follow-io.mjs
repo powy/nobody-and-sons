@@ -83,10 +83,11 @@ const originUrl = (config, project, checkout) => {
 };
 
 /**
- * FLW-R14: one project's branches on GitHub brought up to their mailbox tip, for the director's merges only. Options:
- * dryRun, bundle() (factory's branches.bundle), factoryUid, say, unattended. Returns {ok, pushed: [{branch, tip}],
- * held: [{branch, reason}], error?, unreached? (GitHub didn't answer)}; a push that fails is held with its reason and
- * fails the run.
+ * FLW-R14: one project's branches on GitHub brought up to their mailbox tip, for the director's merges only (and its
+ * checked resolutions, FLW-D15, with config.follow.sendResolutions). Options: dryRun, bundle() (factory's
+ * branches.bundle), factoryUid, say, unattended. Returns {ok, pushed: [{branch, tip, files}] (files: the conflicts a
+ * resolution settled, none for a refresh), held: [{branch, tip, reason}], error?, unreached? (GitHub didn't answer)}; a
+ * push that fails is held with its reason and fails the run; a resolution sent that can't be noted (FLW-D24) fails it too.
  */
 export const followOpenPrs = (config, project, { dryRun, bundle, factoryUid, say, unattended = false }) => {
   if (!usesWorkspaces(config)) return stop("open PRs follow only in the split layout: the bundles live in exchange/<project>/ (ADR-0015)");
@@ -232,14 +233,15 @@ const judgeBranch = (staging, { branch, tip, onGitHub, has, bases, known, sendRe
   // Review: each commit costs a few git runs under the sync's lock; a refresh adds a handful.
   if (lines.length > MAX_JUDGED) return { reason: `it adds ${lines.length} commits, more than the ${MAX_JUDGED} the timer judges` };
   const inBase = (sha, base) => known.has(base) && stagingGit(staging, ["merge-base", "--is-ancestor", sha, known.get(base)]).status === 0;
-  // FLW-D15: built on a base when they share a commit main hasn't, among what GitHub already has.
-  const stackedOn = (base) => {
+  // FLW-D24: whether the branch and a base share a commit main hasn't, among what GitHub already has: true of the base it
+  // is built on, never of an unrelated branch (but of a sibling too: a known limit).
+  const sharesUnmerged = (base) => {
     const shared = known.has(base) && known.has("main") ? stagingGit(staging, ["merge-base", "--all", onGitHub, known.get(base)]) : null;
     return shared?.status === 0 && shared.stdout.split("\n").filter(Boolean).some((sha) => !inBase(sha, "main"));
   };
   const resolutions = [];
   for (const [sha, ...parents] of lines.map((line) => line.split(" "))) {
-    const { reason, resolution } = judgeAdded(staging, { sha, parents, branch, onGitHub, bases, identity, inBase, stackedOn, sendResolutions });
+    const { reason, resolution } = judgeAdded(staging, { sha, parents, branch, onGitHub, bases, identity, inBase, sharesUnmerged, sendResolutions });
     if (reason !== undefined) return { reason };
     if (resolution !== undefined) resolutions.push(resolution);
   }
@@ -254,7 +256,7 @@ const judgeBranch = (staging, { branch, tip, onGitHub, has, bases, known, sendRe
  * (FLW-D15), or { reason } it holds the branch: its parents first, then its content (the reason most useful to read: a
  * resolved conflict, a change of its own), then its form (FLW-D16).
  */
-const judgeAdded = (staging, { sha, parents, branch, onGitHub, bases, identity, inBase, stackedOn, sendResolutions }) => {
+const judgeAdded = (staging, { sha, parents, branch, onGitHub, bases, identity, inBase, sharesUnmerged, sendResolutions }) => {
   const judged = judgedCommit(checkingGit(staging), sha, parents);
   if (judged.error !== undefined) return { reason: judged.error };
   const content = refreshOnly([judged.commit]);
@@ -267,11 +269,11 @@ const judgeAdded = (staging, { sha, parents, branch, onGitHub, bases, identity, 
   if (content === null) return form === null ? {} : { reason: form };
   // In a stack: the resolution of a branch below, judged there; this one goes once that one is on GitHub.
   const elsewhere = resolvedElsewhere({ raw: raw.stdout, branch, bases });
-  if (elsewhere !== null) return { reason: `${content} in ${elsewhere}: waits for ${elsewhere} to be on GitHub` };
+  if (elsewhere !== null) return { reason: `${content} in ${elsewhere}: waits for that resolution to be on GitHub` };
   if (form !== null) return { reason: resolutionHeld(content, form) };
   const resolution = resolutionOf(checkingGit(staging), judged.commit);
   if (resolution.error !== undefined) return { reason: resolutionHeld(content, resolution.error) };
-  const problem = resolutionProblem({ raw: raw.stdout, parents, onGitHub, files: resolution.files, others: resolution.others.map(shownFile), inBase, stackedOn });
+  const problem = resolutionProblem({ raw: raw.stdout, parents, onGitHub, files: resolution.files, others: resolution.others.map(shownFile), inBase, sharesUnmerged });
   return problem === null ? { resolution: { content, files: resolution.files } } : { reason: resolutionHeld(content, problem) };
 };
 
