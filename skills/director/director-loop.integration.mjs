@@ -1910,10 +1910,11 @@ test("CHK-R6: a full check that fails on a refreshed tip is recorded as a fail f
   moveMain(home, "news.txt", "main moved\n");
   const result = step(home);
   assert.match(result.stdout, /a: its full check failed: the full check failed \(exit 1\)/);
+  assert.equal(checksRan(home).length, 3, "both runs in the same step");
   const record = checksRecordOf(home, "a");
   assert.deepEqual([record.result, record.level, record.sha], ["fail", "full", mailboxTip(home, "feat/a")]);
   step(home);
-  assert.equal(checksRan(home).length, 2, "the task's own push and this one: no third run for the same tip");
+  assert.equal(checksRan(home).length, 3, "the task's own push, then this check and its second run (CHK-D7): nothing more for the same tip");
 });
 
 test("CHK-R6: an environment failure of the full check on a refreshed tip records nothing; it is said and tried again", () => {
@@ -3017,4 +3018,180 @@ test("DSK-R1: a Docker that ignores SIGTERM is killed at the timeout, the cleanu
   assert.deepEqual(dockerCalls(home), ["image prune -f"], "the build cache prune is not tried after the timeout");
   assert.equal(taskState(home, "a").state, "running", "the task starts");
   settle(home, "a");
+});
+
+// CHK-D7: a full check that passes at its second run. Each run counts itself, says its number and names its folder.
+const RUN = 'echo "$PWD" >> "$HOME/full-runs"; n=$(wc -l < "$HOME/full-runs"); echo "run number $n"';
+/** The full check failing at the runs of these numbers (exit 1, or `code`), passing at the others. */
+const failingAt = (numbers, code = 1) => `${RUN}; case $n in ${numbers.join("|")}) exit ${code};; esac`;
+const runFolders = (home) => readFileSync(join(home, "full-runs"), "utf8").split("\n").filter(Boolean);
+const reviewCopyOf = (home, name) => readFileSync(join(folder(home), "reviews", `${name}.md`), "utf8");
+const FLAKY = /passed at its second run: flaky/;
+const NOTE_LINE = /^.*passed at its second run: flaky.*$/m;
+
+test("CHK-D7: a full check that fails then passes delivers the branch in the same attempt, said flaky in the loop's log, the checks record and the review copy; both logs kept", () => {
+  const home = makeHome("flaky", { roadmap: "- a: First\n", settings: { fullCheckCommand: `${RUN}; [ -e first-run ] && exit 0; touch first-run; exit 1` } });
+  step(home);
+  let stdout = "";
+  for (let index = 0; index < 20 && taskState(home, "a").state === "running"; index += 1) {
+    spawnSync("sleep", ["0.2"]);
+    stdout += step(home).stdout;
+  }
+  const task = taskState(home, "a");
+  assert.equal(task.state, "done", JSON.stringify(task));
+  assert.equal(task.attempts.length, 1, "no attempt spent");
+  const folders = runFolders(home);
+  assert.equal(folders.length, 2);
+  assert.equal(folders[0], folders[1], "the same clean copy, with what the first run left in it");
+  assert.equal(existsSync(folders[0]), false, "removed after");
+  assert.match(stdout, FLAKY);
+  const record = checksRecordOf(home, "a");
+  assert.deepEqual([record.sha, record.result, record.level], [mailboxTip(home, "feat/a"), "pass", "full"]);
+  assert.match(record.note, FLAKY);
+  const firstLog = join(dirname(record.log), `${task.attempts[0].session}.check.log`);
+  assert.notEqual(record.log, firstLog);
+  assert.ok(record.note.includes(firstLog), record.note);
+  assert.deepEqual([firstLog, record.log].map((path) => readFileSync(path, "utf8").match(/run number \d+/g)), [["run number 1"], ["run number 2"]], "one log a run");
+  const copy = reviewCopyOf(home, "a").split("\n");
+  assert.deepEqual([copy[2], copy[3], copy[5]], ["Stack: 1 of 1 on feat/a, base main", "", ""]);
+  assert.match(copy[4], FLAKY);
+  assert.doesNotMatch(git(join(home, "mailbox.git"), "show", "feat/a:docs/reports/2026-12-07-2300Z_none_a.md"), FLAKY, "the branch's own document is untouched");
+  step(home);
+  assert.equal(runFolders(home).length, 2, "the tip is fully checked: nothing runs again");
+});
+
+test("CHK-D7: a full check that passes at once runs once and is not said flaky", () => {
+  const home = makeHome("flaky-not", { roadmap: "- a: First\n", settings: { fullCheckCommand: RUN } });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  assert.equal(runFolders(home).length, 1);
+  assert.equal(checksRecordOf(home, "a").note, undefined);
+  assert.doesNotMatch(reviewCopyOf(home, "a"), FLAKY);
+});
+
+test("CHK-D7: a second failure fails the attempt, both logs named to the retry; never a third run", () => {
+  const home = makeHome("flaky-fails", { roadmap: "- a: First\n", settings: { fullCheckCommand: failingAt([1, 2]), maxAttempts: 2 } });
+  step(home);
+  const task = settle(home, "a");
+  assert.equal(task.state, "waiting", JSON.stringify(task));
+  assert.equal(runFolders(home).length, 2);
+  assert.deepEqual(mailboxBranches(home), ["main"]);
+  const { check, reason } = task.attempts[0];
+  assert.match(reason, /^the full check failed \(exit 1\)/);
+  assert.match(check.tail, /run number 2/);
+  assert.deepEqual([check.firstLog, check.log].map((path) => readFileSync(path, "utf8").match(/run number \d+/g)), [["run number 1"], ["run number 2"]]);
+  step(home);
+  for (const log of [check.firstLog, check.log]) assert.ok(taskCalls(home).at(-1).includes(log), log);
+});
+
+test("CHK-D7: no second run with fullCheckRuns 1, after an environment failure (75), or past the time limit", () => {
+  const cases = [
+    ["flaky-off", { fullCheckCommand: failingAt([1]), fullCheckRuns: 1 }, "waiting"],
+    ["flaky-env", { fullCheckCommand: failingAt([1], 75) }, "blocked"],
+    // 0.001 hour: 3.6 s.
+    ["flaky-timeout", { fullCheckCommand: `${RUN}; [ $n -gt 1 ] || exec sleep 20`, taskHours: 0.001 }, "waiting", /timed out/],
+  ];
+  for (const [name, settings, state, reason = /exit/] of cases) {
+    const home = makeHome(name, { roadmap: "- a: First\n", settings });
+    step(home);
+    const task = settle(home, "a");
+    assert.equal(task.state, state, `${name}: ${JSON.stringify(task)}`);
+    assert.equal(runFolders(home).length, 1, name);
+    assert.match(task.attempts[0].reason, reason, name);
+    assert.equal(task.attempts[0].check.firstLog, undefined, name);
+    assert.deepEqual(mailboxBranches(home), ["main"], name);
+  }
+});
+
+test("CHK-D7: an environment failure (75) at the second run blocks the task, both logs in its question", () => {
+  const home = makeHome("flaky-then-env", { roadmap: "- a: First\n", settings: { fullCheckCommand: `${RUN}; [ $n = 1 ] && exit 1; exit 75` } });
+  step(home);
+  const task = settle(home, "a");
+  assert.equal(task.state, "blocked");
+  assert.equal(runFolders(home).length, 2);
+  const { check } = task.attempts[0];
+  for (const log of [check.firstLog, check.log]) assert.ok(task.question.includes(log), task.question);
+});
+
+test("CHK-D7, CHK-R6: a refreshed tip's full check that passes at its second run: ready, said flaky in the record and the review copy", () => {
+  const home = makeHome("flaky-refreshed", { roadmap: "- a: First\n", settings: { checkCommand: "true", fullCheckCommand: failingAt([2]) } });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  assert.doesNotMatch(reviewCopyOf(home, "a"), FLAKY);
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  assert.equal(runFolders(home).length, 3);
+  const record = checksRecordOf(home, "a");
+  assert.deepEqual([record.sha, record.result, record.level], [mailboxTip(home, "feat/a"), "pass", "full"]);
+  assert.match(record.note, FLAKY);
+  assert.match(reviewCopyOf(home, "a"), FLAKY);
+  assert.equal(git(folder(home), "status", "--porcelain"), "", "both committed");
+});
+
+test("CHK-D7, CHK-R6: a flaky branch refreshed to a tip that passes at once is no longer said flaky", () => {
+  const home = makeHome("flaky-then-clean", { roadmap: "- a: First\n", settings: { checkCommand: "true", fullCheckCommand: failingAt([1]) } });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  assert.match(reviewCopyOf(home, "a"), FLAKY);
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  assert.equal(runFolders(home).length, 3);
+  const record = checksRecordOf(home, "a");
+  assert.deepEqual([record.sha, record.level, record.note], [mailboxTip(home, "feat/a"), "full", undefined]);
+  assert.doesNotMatch(reviewCopyOf(home, "a"), FLAKY);
+});
+
+test("CHK-D7, CHK-R6: a refreshed tip's full check that fails twice is a fail, its record naming both logs", () => {
+  const home = makeHome("flaky-refreshed-fails", { roadmap: "- a: First\n", settings: { checkCommand: "true", fullCheckCommand: failingAt([2, 3]) } });
+  step(home);
+  const { session } = settle(home, "a").attempts[0];
+  const firstLog = join(home, ".agent-workflow", "logs", "shop", "director", "sessions", `${session}.check.log`);
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  const record = checksRecordOf(home, "a");
+  assert.equal(record.result, "fail");
+  assert.doesNotMatch(record.note, FLAKY);
+  assert.ok(record.note.includes(firstLog), record.note);
+  assert.notEqual(record.log, firstLog);
+  assert.match(readFileSync(record.log, "utf8"), /run number 3/);
+});
+
+test("CHK-D7, CHK-R7: an upkeep's result that passes at its second run is pushed, said flaky", () => {
+  const upkeep = makeHome("flaky-upkeep", { roadmap: "- a: First\n", settings: { checkCommand: "true", fullCheckCommand: failingAt([2]) } });
+  writeFileSync(join(upkeep, "upkeep.mode"), "resolve\n");
+  step(upkeep);
+  settle(upkeep, "a");
+  moveMain(upkeep, "work-a.txt", "main's own\n");
+  step(upkeep);
+  settleUpkeep(upkeep, "a");
+  assert.ok(isAncestor(upkeep, "main", "feat/a"), "pushed");
+  assert.match(checksRecordOf(upkeep, "a").note, FLAKY);
+  assert.match(reviewCopyOf(upkeep, "a"), FLAKY);
+});
+
+test("CHK-D7, CHK-R7: an impact's result that passes at its second run is pushed, said flaky", () => {
+  const { home } = correctedStack("flaky-impact", { impactModes: ["change", "unchanged"], settings: { fullCheckCommand: `case "$(git log -1 --format=%s)" in *"as the correction below"*) ${failingAt([1])};; esac` } });
+  step(home);
+  settleImpact(home, "b");
+  assert.equal(runFolders(home).length, 2);
+  assert.equal(checksRecordOf(home, "b").sha, mailboxTip(home, "feat/b"));
+  assert.match(checksRecordOf(home, "b").note, FLAKY);
+  assert.match(reviewCopyOf(home, "b"), FLAKY);
+});
+
+test("CHK-D7, REV-D11: the review copy rewritten for a new base, its tip unmoved, still says its check was flaky", () => {
+  const home = makeHome("flaky-rebased", { roadmap: "- a: First\n- b: Second\n  - after: a\n", settings: { fullCheckCommand: failingAt([2]) } });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  assert.equal(settle(home, "b").state, "done");
+  const line = reviewCopyOf(home, "b").match(NOTE_LINE)?.[0];
+  assert.ok(line);
+  const tip = mailboxTip(home, "feat/b");
+  // main moved to a's tip itself: b already follows it, only its base changes.
+  git(join(home, "mailbox.git"), "update-ref", "refs/heads/main", mailboxTip(home, "feat/a"));
+  step(home);
+  assert.equal(mailboxTip(home, "feat/b"), tip);
+  assert.match(reviewCopyOf(home, "b"), /^Stack: 2 of 2 on feat\/a, base main$/m);
+  assert.equal(reviewCopyOf(home, "b").match(NOTE_LINE)?.[0], line);
 });

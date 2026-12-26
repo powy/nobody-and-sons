@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checksHold, escapeControl, fullCheckAdvice, fullCheckVerdict, lastCheckText, logTail, unsetVerdict } from "./full-check.mjs";
+import { checksHold, escapeControl, flakyLine, flakyNote, fullCheckAdvice, fullCheckVerdict, lastCheckText, logTail, runsAgain, unsetVerdict } from "./full-check.mjs";
 import { upkeepPrompt } from "./upkeep.mjs";
 import { impactPrompt } from "./impact.mjs";
 
@@ -79,4 +79,32 @@ test("CHK-D6: when the loop reuses passes, the advice names the helper, once, on
   for (const word of ["`npm run full`", "`nbs-director full-check`", "final commit", "once"]) assert.ok(advice.includes(word), word);
   assert.doesNotMatch(fullCheckAdvice("npm run full"), /nbs-director/);
   assert.equal(fullCheckAdvice(null, { reuse: true }), "");
+});
+
+test("CHK-D7: a check that failed runs again; one that passed, met a failing environment (75) or ran out of time doesn't", () => {
+  for (const result of [{ status: 1 }, { status: 2 }, { status: 127 }, { status: null, signal: "SIGKILL" }]) assert.equal(runsAgain(result), true, JSON.stringify(result));
+  const timedOut = { code: "ETIMEDOUT" };
+  for (const result of [{ status: 0 }, { status: 75 }, { status: null, signal: "SIGTERM", error: timedOut }, { status: 143, signal: null, error: timedOut }]) assert.equal(runsAgain(result), false, JSON.stringify(result));
+});
+
+test("CHK-D7: the verdict of a second run is today's, with the first run's log named in it, its reason and the retry's prompt", () => {
+  const second = { command: "npm run full", log: "/s/a.check.2.log", firstLog: "/s/a.check.log", tail: "boom" };
+  assert.equal(fullCheckVerdict({ ...second, result: { status: 0 } }), null);
+  const failed = fullCheckVerdict({ ...second, result: { status: 1 } });
+  assert.equal(failed.result, "failed");
+  assert.match(failed.reason, /^the full check failed \(exit 1\): npm run full/);
+  assert.deepEqual(failed.check, { command: "npm run full", log: "/s/a.check.2.log", firstLog: "/s/a.check.log", tail: "boom" });
+  const environment = fullCheckVerdict({ ...second, result: { status: 75 } });
+  assert.equal(environment.result, "blocked");
+  const prompt = lastCheckText({ attempts: [{ result: "failed", check: failed.check }] });
+  for (const text of [failed.reason, environment.question, prompt]) for (const log of [second.log, second.firstLog]) assert.ok(text.includes(log), `${log} in: ${text}`);
+});
+
+test("CHK-D7: the review copy's line is a flaky pass's note, never a reused pass's or none", () => {
+  const note = flakyNote("/s/a.check.log");
+  assert.match(note, /passed at its second run: flaky/);
+  assert.ok(note.includes("/s/a.check.log"), "the first run's log is named");
+  assert.equal(flakyLine(note), note);
+  assert.equal(flakyLine("full check: reused the pass of 2026-12-09T14:00:00.000Z"), undefined);
+  assert.equal(flakyLine(undefined), undefined);
 });
