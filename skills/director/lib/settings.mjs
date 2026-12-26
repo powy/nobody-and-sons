@@ -16,6 +16,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   fullCheckCommand: null,
   // CHK-D6: the loop reuses a pass a session recorded for the very commit it delivers; false: it always runs the check.
   reuseFullCheck: true,
+  // CHK-D7: how many times the loop runs a full check that fails, at most: 2 (a pass at the second is said flaky), or 1.
+  fullCheckRuns: 2,
   // AGC-R9, AGC-Q5 (answered by the user, 2026-12-09): each role's model and effort, passed to every claude the director starts.
   directorModel: "opus",
   directorEffort: "high",
@@ -55,6 +57,7 @@ const TOP_KEYS = {
   checkCommand: { check: isCommandOrNull, expected: "a shell command, or null" },
   fullCheckCommand: { check: isCommandOrNull, expected: "a shell command, or null (null holds the gate: \"true\" says there is nothing to run)" },
   reuseFullCheck: { check: isBoolean, expected: "true or false" },
+  fullCheckRuns: { check: (value) => value === 1 || value === 2, expected: "1 or 2" },
   directorModel: MODEL,
   directorEffort: EFFORT,
   taskModel: MODEL,
