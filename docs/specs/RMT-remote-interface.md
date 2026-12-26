@@ -8,7 +8,7 @@ The user reaches the interface (`nbs ui`, spec [UI](UI-review-interface.md)) fro
 
 It stays what [ADR-0011](../adr/0011-user-commands-and-review-interface.md) asked for: served by the host, never holding root, never reachable from a VM or from the open Internet. Remote access is off until the host's file turns it on.
 
-What this spec says of the phone holds for any browser on the tailnet, a computer's too: the title stays as it was first written. And the user may have several factories, one per distant computer: every page says which one it is and switches to the others (RMT-R14).
+What this spec says of the phone holds for any browser on the tailnet, a computer's too: the title stays as it was first written. And the user may have several factories, one per distant computer: every page shown to a paired device or a local session says which one it is and switches to the others (RMT-R14).
 
 ## Non-goals
 - Funnel, or any address reachable from the public Internet. `nbs ui serve` refuses while Funnel is on.
@@ -164,7 +164,7 @@ Feature flag: none — the key `ui.remote` is the switch: absent, nothing of the
 | RMT-S10 | `nbs ui serve` sets up Tailscale Serve for the interface, or prints the lines only the user can run | RMT-R3, RMT-R13 | Usable alone: it changes nothing until the user runs it | | none | todo |
 | RMT-S11 | The interface installs on the phone's home screen | RMT-R10 | Usable alone, after S6 | | none | todo |
 | RMT-S12 | Review of the whole feature, with the fixes it calls for | RMT-R1 to RMT-R13 | Fixes only | | none | todo |
-| RMT-S13 | Every page names its factory and switches to the others the host's file lists | RMT-R14 | Usable alone, after S6: without `ui.factories`, only the factory's name is added | | none | todo |
+| RMT-S13 | Every page but the pair page and the refusals names its factory and switches to the others the host's file lists | RMT-R14 | Usable alone, after S6: without `ui.factories`, only the factory's name is added | | none | todo |
 
 ### Slicing rationale
 The service comes first: everything after it needs an interface that is there without a terminal, and it is useful at once on the host. The stylesheet is plumbing, apart and first, so that the phone layout that follows is a pure change of looks. The key is one new contract alone. Pairing, then reading, then managing devices, then acting, then the log: each adds one check to the same table of requests, and each is safe on `main` because the whole remote side is absent without `ui.remote`. The Serve step and its runbook come last on purpose: until the user runs it on the host, nothing brings the tailnet to the interface, so the slices before it expose nothing to another machine even on a host that already has the key. The home-screen slice needs the static route and the remote pages. The last slice reads the whole against the requirements.

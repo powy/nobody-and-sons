@@ -1,7 +1,7 @@
 # LNX: The factory on any Linux host
 
 Scope: host
-Status: done (written in a director run with the cautious default answers, 2026-12-08; spec gate: arbiter, 3 rounds; confirmed as built by the user, 2026-12-27); LNX-D15 merged (#218), its stop confirmed by the user (2026-12-10)
+Status: done (written in a director run with the cautious default answers, 2026-12-08; spec gate: arbiter, 3 rounds; confirmed as built by the user, 2026-12-27, but for LNX-Q2); LNX-D15 merged (#218), its stop confirmed by the user (2026-12-10)
 
 ## Goal
 The host scripts run on any Linux distribution with KVM and libvirt, as [ADR-0013](../adr/0013-any-linux-host.md) decided (accepted 2026-12-04). They check what the system offers instead of assuming Ubuntu, and stop with a clear message when something they need is missing. They are tested on Ubuntu 24.04 (today's test host) and on Fedora, the base of the next host (Bazzite). The VMs stay Ubuntu Server LTS on every host.
@@ -94,7 +94,7 @@ Every host script was read.
 | ID | Question | Default assumption | If wrong | Answer | Why |
 |---|---|---|---|---|---|
 | LNX-Q1 | On an immutable host (Bazzite), layer the missing packages, or stop with the line? | Stop with the `rpm-ostree install` line and the reboot note; never layer or reboot on its own. | A second manual step on Bazzite's first install. | by: agent, cautious default; confirmed as built by the user, 2026-12-27 | Layering changes the booted system and needs a reboot: the user's call. |
-| LNX-Q2 | On an `sshd.service` host, how does `sshd` listen on the bridge address before the bridge exists? | A drop-in: after the network daemon, with endless restarts every 5 s. | `sshd` may start late after a boot; the VMs' pushes wait. | by: agent; confirmed as built by the user, 2026-12-27 | `net.ipv4.ip_nonlocal_bind=1` changes the whole host's network behaviour. |
+| LNX-Q2 | On an `sshd.service` host, how does `sshd` listen on the bridge address before the bridge exists? | A drop-in: after the network daemon, with endless restarts every 5 s. | `sshd` may start late after a boot; the VMs' pushes wait. | by: agent | `net.ipv4.ip_nonlocal_bind=1` changes the whole host's network behaviour. |
 | LNX-Q3 | An SSH server already in use on the host (any family)? | Stop and explain; never take it over. Sharing set up on purpose is recognised (LNX-R4). | The user sets the VMs' SSH server up by hand, or adds a sharing drop-in. | by: agent, cautious default; a change to VM-D17, to confirm; confirmed as built by the user, 2026-12-27 | Taking it over can lock the user out of their own machine. Today's Ubuntu code does so silently. |
 | LNX-Q4 | Where is the Fedora test? | A Fedora Cloud VM started from the nbs dev VM, opt-in and alone (LNX-R7). Bazzite is run by hand. | `rpm-ostree` is tested only by hand. | by: agent; confirmed as built by the user, 2026-12-27 | No Bazzite cloud image exists; Fedora shares its packages, SSH and SELinux setup. |
 | LNX-Q5 | Which Fedora release? | The current release at slice time, pinned with its checksum in the test file (not in `config/`: hosts don't use it). | A bump is a test-file change. | by: agent; confirmed as built by the user, 2026-12-27 | |
