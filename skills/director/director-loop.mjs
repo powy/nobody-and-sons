@@ -180,7 +180,9 @@ const NOT_PASSES = `:(exclude)${CHECK_PASSES}`;
 // `always`: committed even with nothing staged (S4: a fill's end is recorded in the folder's history either way).
 const commitFolder = (folder, message, paths = ["."], { always = false } = {}) => {
   if (git(folder, "rev-parse", "--git-dir").status !== 0) return;
-  if (paths.length > 0) mustGit(folder, "add", "-A", "--", ...paths, NOT_NBS, NOT_FILL, NOT_PASSES);
+  // The excludes only with the whole folder: with named paths all in one subfolder, git add drops them without a word.
+  const named = paths.includes(".") ? [...paths, NOT_NBS, NOT_FILL, NOT_PASSES] : paths.map((path) => `:(literal)${path}`);
+  if (paths.length > 0) mustGit(folder, "add", "-A", "--", ...named);
   if (git(folder, "diff", "--cached", "--quiet").status !== 0) mustGit(folder, "commit", "-q", "-m", message);
   else if (always) mustGit(folder, "commit", "-q", "--allow-empty", "-m", message);
 };
@@ -2110,7 +2112,8 @@ const settleFill = (paths, settings, { stopRequested, dryRun }) => {
  */
 const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   const outside = outsideChanges(paths.folder);
-  if (outside.length && !dryRun) commitFolder(paths.folder, `outside: ${outside.join(", ")} changed`, outside);
+  // Cut: a sent folder can hold thousands of files, and Linux takes no argument over 128 KiB (CUT-R11).
+  if (outside.length && !dryRun) commitFolder(paths.folder, `outside: ${outside.join(", ")} changed`.slice(0, 200), outside);
   if (outside.length && dryRun) console.log(`(dry run) would commit what changed from outside: ${outside.join(", ")}`);
   const parsedSettings = parseSettings(readIfPresent(join(paths.folder, "settings.json")));
   if (!parsedSettings.ok && once) throw new UsageError(`settings.json: ${parsedSettings.error}`);

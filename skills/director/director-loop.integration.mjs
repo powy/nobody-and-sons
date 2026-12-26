@@ -341,6 +341,34 @@ test("DIR-R12: a change written from outside is committed in the director's fold
   assert.doesNotMatch(git(folder(home), "log", "--stat", "--format="), /\.nbs-/);
 });
 
+test("DIR-R12, CUT-R11: changes from outside that are all in one subfolder are committed", () => {
+  const home = makeHome("outside-subfolder", { roadmap: "- stop\n" });
+  mkdirSync(join(folder(home), "briefs"));
+  writeFileSync(join(folder(home), "briefs", "one.md"), "x\n");
+  step(home);
+  assert.equal(folderLog(home).split("\n")[0], "outside: briefs/one.md changed");
+  assert.equal(git(folder(home), "ls-files", "briefs"), "briefs/one.md");
+  // A name is never read as a pattern.
+  writeFileSync(join(folder(home), "*"), "x\n");
+  writeFileSync(join(folder(home), ".nbs-other"), "x\n");
+  step(home);
+  assert.equal(folderLog(home).split("\n")[0], "outside: * changed");
+  assert.equal(git(folder(home), "ls-files", ".nbs-other"), "");
+});
+
+test("DIR-R12, CUT-R11: more changed files than a command-line argument can name are still committed, the message cut", () => {
+  const home = makeHome("outside-many", { roadmap: "- stop\n" });
+  const briefs = join(folder(home), "briefs");
+  mkdirSync(briefs, { recursive: true });
+  // Over 128 KiB of names in all.
+  for (let index = 0; index < 700; index++) writeFileSync(join(briefs, `${index}-${"x".repeat(200)}.md`), "x\n");
+  const result = step(home);
+  assert.equal(result.status, 0, result.stderr);
+  const message = folderLog(home).split("\n").find((line) => line.startsWith("outside: "));
+  assert.ok(message && message.length <= 200, `${message ?? "no commit"}\n${result.stderr}`);
+  assert.equal(git(folder(home), "ls-files", "briefs").split("\n").filter(Boolean).length, 700);
+});
+
 test("DIR-R12, CMD-R12: a stop request: the running session is interrupted, its work committed, the loop answers wrapped-up and exits", () => {
   const home = makeHome("stop-request", { roadmap: "- a: First\n", modes: ["sleep"] });
   step(home);
