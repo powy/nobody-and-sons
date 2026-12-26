@@ -976,22 +976,21 @@ test("CHK-R9: only the agents missing are named", () => {
 });
 
 test("CUT-R4: a done session without the risk reviewer fails, a correction's too; nothing is pushed, the checks don't run, the retry is told", () => {
-  const home = makeHome("no-risk", { roadmap: "- a: First\n", modes: ["done-norisk", "done", "correct-norisk", "correct"], settings: { fullCheckCommand: "echo ran >> \"$HOME/checked\"" } });
-  const checks = () => (existsSync(join(home, "checked")) ? readFileSync(join(home, "checked"), "utf8").trim().split("\n").length : 0);
+  const home = makeHome("no-risk", { roadmap: "- a: First\n", modes: ["done-norisk", "done", "correct-norisk", "correct"], settings: { fullCheckCommand: RECORD_CHECK } });
   step(home);
   assert.match(settle(home, "a").attempts[0].reason, /no run of the reviewer-risk agent:/);
-  assert.equal(checks(), 0);
+  assert.deepEqual(checksRan(home), []);
   assert.ok(!mailboxBranches(home).includes("feat/a"));
   assert.equal(settle(home, "a").state, "done");
   assert.match(taskCalls(home).at(-1), /The last attempt was refused for this: .*no run of the reviewer-risk agent\./);
   const delivered = mailboxTip(home, "feat/a");
-  const checked = checks();
+  const checked = checksRan(home);
   writeCorrection(home, "20261215T100000Z", "a");
   step(home);
   const refused = settle(home, "a").attempts.at(-1);
   assert.equal(refused.result, "failed");
   assert.match(refused.reason, /no run of the reviewer-risk agent:/);
-  assert.equal(checks(), checked);
+  assert.deepEqual(checksRan(home), checked);
   assert.equal(mailboxTip(home, "feat/a"), delivered);
   assert.equal(settle(home, "a").state, "done");
   assert.match(taskCalls(home).at(-1), /The last attempt was refused for this: .*no run of the reviewer-risk agent\./);
