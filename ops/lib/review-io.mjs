@@ -297,9 +297,9 @@ const withLoop = (paths, base, listed, listedCorrections) => {
 
 /**
  * PRM-R6, R7: nbs review prepare. Options: dryRun; now (UTC ISO); reportsDir; say (one line); notRefreshed (PRV-D5: why
- * the copy wasn't refreshed, or null). Returns {ok, report?}.
+ * the copy wasn't refreshed, or null); diskWarnings (HRLY-D12: the lines the report opens with). Returns {ok, report?}.
  */
-export const prepareReview = (config, project, { dryRun, now, reportsDir, say: sayRaw, onlyNew = false, notRefreshed = null }) => {
+export const prepareReview = (config, project, { dryRun, now, reportsDir, say: sayRaw, onlyNew = false, notRefreshed = null, diskWarnings = [] }) => {
   const say = (line) => sayRaw(printable(line));
   if (!usesWorkspaces(config)) return stop("nbs review needs the split layout (ADR-0015, PRM-D12)");
   const paths = workspacePaths(config, project);
@@ -318,7 +318,7 @@ export const prepareReview = (config, project, { dryRun, now, reportsDir, say: s
   say(`${project}: hourly copy ${facts.copyAt ?? "time unknown"} (${copyAge(facts.copyAt, now)})`);
   // PRM-S5 review: what is new heads the report, never cut, so marking it covered never hides it.
   const freshBranches = new Set(fresh.map(keyBranch));
-  const text = reportText({ project, now, ...facts, fresh: facts.entries.filter((entry) => freshBranches.has(entry.name)), pushes: null, notRefreshed });
+  const text = reportText({ project, now, ...facts, fresh: facts.entries.filter((entry) => freshBranches.has(entry.name)), pushes: null, notRefreshed, diskWarnings });
   if (dryRun) {
     say(`would write the report ${join(reportsDir, project, "<UTC stamp>.md")} (${text.split("\n").length} lines); nothing pushed, nothing asked`);
     return { ok: true };

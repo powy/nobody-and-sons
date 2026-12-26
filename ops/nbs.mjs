@@ -58,7 +58,7 @@ import { takeWords } from "./lib/pr-sync-plan.mjs";
 import { vmName } from "./lib/vm-content.mjs";
 import { readDisksRecord, serveUi } from "./lib/ui-server.mjs";
 import { readDirectorFiles } from "./lib/director-files-tree.mjs";
-import { warnAboutDisks } from "./lib/disk-warning.mjs";
+import { projectDiskWarnings, warnAboutDisks } from "./lib/disk-warning.mjs";
 
 const repoDir = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 const say = (line) => console.log(line);
@@ -637,7 +637,10 @@ const prepareWork = (config, projects, { dryRun, now, reportsDir, onlyNew, noCop
       const notRefreshed = why[project];
       let result;
       try {
-        result = prepareReview(config, project, { dryRun, now, reportsDir, say, onlyNew, notRefreshed });
+        // HRLY-D12: read after the pass, which writes the record, and against the clock as it is then: by `now`, taken
+        // before a pass of several minutes, a fresh record would be dated in the future.
+        const diskWarnings = projectDiskWarnings(config, project, { read: readDisksRecord, now: new Date() });
+        result = prepareReview(config, project, { dryRun, now, reportsDir, say, onlyNew, notRefreshed, diskWarnings });
       } catch (error) {
         // PRM-D19: a project that throws is one failure, its whole message on one line.
         result = { ok: false, error: String(error.message).replace(/\s*\n\s*/g, " ") };

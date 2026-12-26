@@ -362,7 +362,9 @@ step("PRV-R2, R6: nbs review prepare starts the hourly pass and waits for it, th
   // PRV-S4 (REV-D7): the report in nbs-instance/state/reviews/<project>/, headed "# Review:".
   const report = reportPathOf(started);
   assert.ok(report.startsWith(`${newState.reviews}/${project.name}/`), fresh);
-  assert.match(readFileSync(report, "utf8"), /^# Review: /);
+  // HRLY-D12: the test host's own disks may be low: their warnings, if any, come before the heading. One about the
+  // record itself ("disk use …": missing, unreadable, old) still fails, here and below: the pass has just written it.
+  assert.match(readFileSync(report, "utf8"), /^(Warning: (?!disk use ).*\n\n)*# Review: /);
   // A sudo that refuses systemctl: the pass fails to start; the report still comes, from the last copy.
   const stubs = mkdtempSync(join(tmpdir(), "nbs-prv-sudo-"));
   t.after(() => rmSync(stubs, { recursive: true, force: true }));
@@ -374,7 +376,7 @@ step("PRV-R2, R6: nbs review prepare starts the hourly pass and waits for it, th
   assert.equal(invocation(), after, "no pass started");
   assert.match(summaryOf(refused), /; copy \d+ minutes old, not refreshed \(sudo -n systemctl start nbs-hourly\.service ended with 1: .*\); /, refused.stdout);
   // PRV-D5: the report's own first line says it too.
-  assert.match(readFileSync(reportPathOf(refused), "utf8"), /^Copy not refreshed: sudo -n systemctl start nbs-hourly\.service ended with 1: .*, \d+ minutes old\.\n\n# Review: /);
+  assert.match(readFileSync(reportPathOf(refused), "utf8"), /^Copy not refreshed: sudo -n systemctl start nbs-hourly\.service ended with 1: .*, \d+ minutes old\.\n\n(Warning: (?!disk use ).*\n\n)*# Review: /);
 });
 
 step("LAY-R6: after the move, prune's report (written by every run, a dry run too: PRN-R7) lands in nbs-instance/state/prune/, never the old place", () => {

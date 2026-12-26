@@ -16,12 +16,12 @@ This spec is a short one of its own rather than new lines in [REV](REV-continuou
 | `nbs review prepare <project>` | REV-S5, merged (#215) | Writes the report from the **last** hourly copy (PRM-R6, R7) and prints its age; `nbs review push` runs the pushes it prepared | Brings the work back first (PRV-R2), and without a project prepares every declared project (PRV-R3) |
 | The job after each hourly copy | `nbs review prepare --new` from the user timer `nbs-meeting.timer` (PRM-D7, D19) | Prepares a report when the copy brought a checks record not yet covered | Nothing (PRV-Q1: kept) |
 | The hourly pass on demand | LOGS-S3a (LOGS-D6), merged (#200) | `nbs stop` and `nbs project remove` start `nbs-hourly.service` and wait for it: the same engine, config and lock as the timer; refused for a project the installed engine doesn't declare or while the timer is held; `sudo -n` without a terminal | Called by `nbs review prepare` too (PRV-R2, PRV-D2) |
-| The report | PRM-R7, REV-R4, R7 (REV-S2 on `feat/review-report`) | Ready branches, the review documents and their order, what waits for the user | Nothing in its content, except a first line when the copy was not refreshed (PRV-D5); PRV adds a summary on the terminal (PRV-R6) |
+| The report | PRM-R7, REV-R4, R7 (REV-S2 on `feat/review-report`) | Ready branches, the review documents and their order, what waits for the user | Nothing in its content, except a first line when the copy was not refreshed (PRV-D5) and the disk warnings (HRLY-D12); PRV adds a summary on the terminal (PRV-R6) |
 | The interface | UI spec, UI-R4 | Buttons that run `nbs` commands, a dry run first (UI-S3), one run at a time (UI-R9) | A "prepare review" button (PRV-R7) |
 
 ## Non-goals
 
-- The report's content (REV-R4, R7, PRM-R7) and the review documents (REV-R2, DIR-R8): unchanged, except the report's first line when the copy was not refreshed (PRV-D5).
+- The report's content (REV-R4, R7, PRM-R7) and the review documents (REV-R2, DIR-R8): unchanged, except the lines before the report's heading: a copy not refreshed (PRV-D5), the disk warnings (HRLY-D12).
 - Pushing anything: the pushes stay `nbs review push`, run by the user (PRM-D4, D8).
 - Verifying a branch's checks on the host: a branch stays "claimed ready, unverified" (PRM-R6); CI and the PR queue verify.
 - Stopping, pausing or slowing the director during a review (REV-R4, ADR-0016).
@@ -96,7 +96,7 @@ S1 is the whole on-demand path for one project, built on the two pieces already 
 
 - `nbs review prepare [<project>] [--no-copy] [--dry-run]` (S1, S2): new flag `--no-copy`; a project becomes optional without `--new` (S2); exit status 75 for a refused second run (S2).
 - The lock file of S2, in the user's state folder beside the reports: `<state>/reviews/.prepare.lock` (PRV-D6; `meetings/` before PRV-S4).
-- The report's format (PRM-R7): one line and a blank one before the heading when the copy was not refreshed (PRV-D5); otherwise unchanged.
+- The report's format (PRM-R7): before the heading, one line and a blank one when the copy was not refreshed (PRV-D5), then one line and a blank one for each disk warning (HRLY-D12); otherwise unchanged.
 - Unchanged: `prepared.json`'s name and content (PRM-D19).
 - PRV-S4 (PRV-R9): the units `nbs-review.{service,timer}` (were `nbs-meeting`), the step `review-timer` (was `meeting-timer`, `ops/review-timer.mjs`), the folder `<state>/reviews/` (was `meetings/`: `userStatePaths(...).reviews`), the heading `# Review:`.
 
