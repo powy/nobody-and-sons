@@ -1,6 +1,6 @@
 // Prepare review on demand (spec docs/specs/PRV-prepare-review.md, PRV-S1): whether nbs review prepare starts the
-// hourly pass first (PRV-R2, PRV-D2, PRV-D4), what its dry run says (PRV-R8), and the summary line of each project with
-// its exit status (PRV-R6, PRV-Q3, PRV-Q5, PRV-D5). Pure.
+// hourly pass first (PRV-R2, PRV-D2, PRV-D4), what its dry run says (PRV-R8), the summary line of each project with its
+// exit status (PRV-R6, PRV-Q3, PRV-Q5, PRV-D5), and the report file's first line when its copy wasn't refreshed (PRV-D5). Pure.
 import { hourlyNowCommands } from "./hourly-units.mjs";
 import { copyAge } from "./review-plan.ts";
 
@@ -41,6 +41,10 @@ export const summaryLine = ({ project, report, copyAt, now, counts, notRefreshed
   const copy = `copy ${copyAge(copyAt, now)}${notRefreshed ? `, not refreshed (${oneLine(notRefreshed)})` : ""}`;
   return `${project}: ${report}; ${copy}; ${counts.ready} ready, ${counts.notReady} not ready, ${counts.toSettle} waiting for your answer`;
 };
+
+/** PRV-D5: the report file's first line when its copy wasn't refreshed (a report opened later says it may be stale); null when it was. */
+export const staleCopyLine = ({ copyAt, now, notRefreshed }: { copyAt: string | null; now: string; notRefreshed: string | null }): string | null =>
+  notRefreshed ? `Copy not refreshed: ${oneLine(notRefreshed)}, ${copyAge(copyAt, now)}.` : null;
 
 /** PRV-R6, PRV-Q5: 0 when every report was written, even from an old copy; 1 when one wasn't. */
 export const prepareExitCode = (results: Array<{ ok: boolean }>): number => (results.every((result) => result.ok) ? 0 : 1);

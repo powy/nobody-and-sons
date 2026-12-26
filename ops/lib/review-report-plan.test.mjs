@@ -198,3 +198,22 @@ test("PRV-R9: the report's first line is # Review: <project>, <time>", () => {
   assert.equal(text.split("\n")[0], "# Review: shop, 2026-12-08T11:00:00Z");
   assert.doesNotMatch(text, /Meeting/);
 });
+
+// PRV-D5 (confirmed by the user, 2026-12-11): a report opened later shows that its data may be stale.
+test("PRV-D5: a copy not refreshed: the report's first line says why and the copy's age, the rest is the report as it is", () => {
+  const facts = { project: "shop", now: "2026-12-11T10:00:00Z", copyAt: "2026-12-11T07:30:00Z", entries: [], progress: { blocked: [], toConfirm: [] } };
+  const plain = reportText(facts);
+  assert.equal(reportText({ ...facts, notRefreshed: "--no-copy" }), `Copy not refreshed: --no-copy, 2 hours 30 minutes old.\n\n${plain}`);
+  // A copy whose time isn't known.
+  assert.equal(reportText({ ...facts, copyAt: null, notRefreshed: "the hourly timer is held" }).split("\n")[0], "Copy not refreshed: the hourly timer is held, age unknown.");
+  // A reason with line breaks stays on the first line.
+  assert.equal(reportText({ ...facts, notRefreshed: "a\nb" }).split("\n")[0], "Copy not refreshed: a b, 2 hours 30 minutes old.");
+});
+
+test("PRV-D5: a refreshed copy leaves the report as it was, its heading first", () => {
+  const facts = { project: "shop", now: "2026-12-11T10:00:00Z", copyAt: "2026-12-11T09:58:00Z", entries: [], progress: { blocked: [], toConfirm: [] } };
+  const text = reportText({ ...facts, notRefreshed: null });
+  assert.equal(text, reportText(facts));
+  assert.equal(text.split("\n")[0], "# Review: shop, 2026-12-11T10:00:00Z");
+  assert.doesNotMatch(text, /not refreshed/);
+});

@@ -14,6 +14,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rea
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { workspacePaths } from "./layout.mjs";
 import { releaseLock, takeLock } from "./pool-lock.mjs";
 
 const OPS = fileURLToPath(new URL("..", import.meta.url));
@@ -101,6 +102,41 @@ test("PRV-R2: --no-copy never asks systemctl or sudo anything, and says the copy
   assert.doesNotMatch(recorded(), /^(sudo|systemctl|ssh) /m);
   assert.doesNotMatch(recorded(), /^git .*\bpush\b/m);
   assert.match(result.stdout, /^prvscratch: .*\.md; copy age unknown, not refreshed \(--no-copy\);/m);
+});
+
+// The report a run wrote, read at the path its summary line gives.
+const reportOf = (result, project) => {
+  const path = result.stdout.match(new RegExp(`^${project}: (/.*\\.md); copy `, "m"))?.[1];
+  assert.ok(path, result.stdout + result.stderr);
+  return readFileSync(path, "utf8");
+};
+
+test("PRV-D5: the report written from a copy that was not refreshed says so on its first line, with the summary line's reason: --no-copy, and each project's own refusal", () => {
+  const noCopy = nbs("review", "prepare", "prvscratch", "--no-copy");
+  assert.equal(noCopy.status, 0, noCopy.stdout + noCopy.stderr);
+  assert.match(reportOf(noCopy, "prvscratch"), /^Copy not refreshed: --no-copy, age unknown\.\n\n# Review: prvscratch, /);
+  twoHost();
+  const refused = nbsOn("two", "review", "prepare");
+  assert.equal(refused.status, 0, refused.stdout + refused.stderr);
+  for (const project of ["prvscratch", "prvother"]) {
+    const why = refused.stdout.match(new RegExp(`^${project}: .*, not refreshed \\((.+)\\); \\d+ ready`, "m"))?.[1];
+    assert.ok(why, refused.stdout);
+    assert.equal(reportOf(refused, project).split("\n")[0], `Copy not refreshed: ${why}, age unknown.`);
+  }
+});
+
+test("PRV-D4, PRV-D5: the timer's --new run, right after a pass, writes its report with no line about the copy", () => {
+  const timerRoot = join(scratch, "timer-root");
+  const timer = { layout: "split", paths: { root: timerRoot }, libvirt: { pool: "nbs-prepare-none" }, projects: { prvscratch: { github: "me/prvscratch" } } };
+  writeFileSync(join(engine, "config", "hosts", "timer.json"), `${JSON.stringify(timer, null, 2)}\n`);
+  mkdirSync(join(timerRoot, "nbs-instance"), { recursive: true });
+  // A checks record no report covered: what makes the timer's run write one (PRM-D19).
+  const checks = join(workspacePaths({ layout: "split", root: timerRoot }, "prvscratch").state, "checks", "feat");
+  mkdirSync(checks, { recursive: true });
+  writeFileSync(join(checks, "cart.json"), JSON.stringify({ sha: "a".repeat(40), result: "pass", kind: "checks", level: "full", at: "2026-12-11T09:00:00Z", log: "x" }));
+  const result = nbsOn("timer", "review", "prepare", "--new");
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(reportOf(result, "prvscratch"), /^# Review: prvscratch, /);
 });
 
 test("PRV-D4: the timer's --new run never starts the pass and prints no summary of the copy", () => {
