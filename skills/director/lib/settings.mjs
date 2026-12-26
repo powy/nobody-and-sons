@@ -14,6 +14,13 @@ export const DEFAULT_SETTINGS = Object.freeze({
   // CHK-R2, CHK-Q1, CHK-Q2: the shell command that checks a done branch fully (slow suites included) before its push;
   // null holds the gate (CHK-R3), "true" says the project has nothing to run. Exit 75: the environment failed (CHK-R5).
   fullCheckCommand: null,
+  // CHK-D6: the loop reuses a pass a session recorded for the very commit it delivers; false: it always runs the check.
+  reuseFullCheck: true,
+  // CHK-D7: how many times the loop runs a full check that fails, at most: 2 (a pass at the second is said flaky), or 1.
+  fullCheckRuns: 2,
+  // CUT-R6: the shell command of the general review by another model, given to each session with its branch's base after
+  // it (CUT-D22); null: no general review.
+  generalReviewCommand: null,
   // AGC-R9, AGC-Q5 (answered by the user, 2026-12-09): each role's model and effort, passed to every claude the director starts.
   directorModel: "opus",
   directorEffort: "high",
@@ -23,6 +30,13 @@ export const DEFAULT_SETTINGS = Object.freeze({
   // failing check).
   upkeepModel: "sonnet",
   upkeepEffort: "medium",
+  // FLW-D25: a conflict of at most this many files (0: never) and lines between the markers gets a short upkeep session,
+  // ended after this many minutes; its model (null: upkeepModel) and effort.
+  upkeepSmallFiles: 3,
+  upkeepSmallLines: 60,
+  upkeepSmallMinutes: 5,
+  upkeepSmallModel: null,
+  upkeepSmallEffort: "low",
   // REV-R5 (REV-D8): the tasks of one item a turn takes before the next item's turn.
   slicesPerTurn: 4,
 });
@@ -52,25 +66,34 @@ const TOP_KEYS = {
   maxAttempts: { check: isWholeFrom(1), expected: "a whole number from 1" },
   checkCommand: { check: isCommandOrNull, expected: "a shell command, or null" },
   fullCheckCommand: { check: isCommandOrNull, expected: "a shell command, or null (null holds the gate: \"true\" says there is nothing to run)" },
+  reuseFullCheck: { check: isBoolean, expected: "true or false" },
+  fullCheckRuns: { check: (value) => value === 1 || value === 2, expected: "1 or 2" },
+  generalReviewCommand: { check: isCommandOrNull, expected: "a shell command, or null" },
   directorModel: MODEL,
   directorEffort: EFFORT,
   taskModel: MODEL,
   taskEffort: EFFORT,
   upkeepModel: MODEL,
   upkeepEffort: EFFORT,
+  upkeepSmallFiles: { check: isWholeFrom(0), expected: "a whole number from 0 (0: no short session)" },
+  upkeepSmallLines: { check: isWholeFrom(0), expected: "a whole number from 0" },
+  upkeepSmallMinutes: { check: isPositive, expected: "a number above 0" },
+  upkeepSmallModel: { check: (value) => value === null || isModel(value), expected: `${MODEL.expected}, or null (upkeepModel)` },
+  upkeepSmallEffort: EFFORT,
   slicesPerTurn: { check: isWholeFrom(1), expected: "a whole number from 1" },
 };
 
-const ROLES = { director: ["directorModel", "directorEffort"], task: ["taskModel", "taskEffort"], upkeep: ["upkeepModel", "upkeepEffort"] };
+// Each role's model and effort, and the model it takes when its own is null.
+const ROLES = { director: ["directorModel", "directorEffort"], task: ["taskModel", "taskEffort"], upkeep: ["upkeepModel", "upkeepEffort"], upkeepSmall: ["upkeepSmallModel", "upkeepSmallEffort", "upkeepModel"] };
 
 /**
  * AGC-R9: the claude flags of a role (director: the director's own sessions; task: the implementers'; upkeep, FLW-R5:
- * a refresh's conflict or failing check).
+ * a refresh's conflict or failing check; upkeepSmall, FLW-D25: a small conflict, on the upkeep role's model unless it has its own).
  */
 export const claudeFlags = (settings, role) => {
-  if (!Object.hasOwn(ROLES, role)) throw new Error(`unknown role: ${role} (director, task or upkeep)`);
-  const [model, effort] = ROLES[role];
-  return ["--model", settings[model], "--effort", settings[effort]];
+  if (!Object.hasOwn(ROLES, role)) throw new Error(`unknown role: ${role} (director, task, upkeep or upkeepSmall)`);
+  const [model, effort, modelWhenNull] = ROLES[role];
+  return ["--model", settings[model] ?? settings[modelWhenNull], "--effort", settings[effort]];
 };
 
 /** Every problem of `given` against `keys` (named under `prefix`). DIR-D9: unknown keys too, own keys only. */
@@ -80,9 +103,12 @@ const problemsIn = (given, keys, prefix) =>
     return keys[key].check(value) ? [] : [`${prefix}${key} must be ${keys[key].expected}`];
   });
 
+const refused = (problems) => ({ ok: false, error: problems.join("; "), problems });
+
 /**
  * DIR-R1: the settings from the file's text (undefined: no file). Returns { ok: true, settings } with every default
- * filled, or { ok: false, error } naming every key at fault (DIR-D9: never a silent default for a typo).
+ * filled, or { ok: false, error, problems } naming every key at fault (DIR-D9: never a silent default for a typo), in one
+ * text and one by one.
  */
 export const parseSettings = (text) => {
   if (text === undefined) return { ok: true, settings: DEFAULT_SETTINGS };
@@ -90,13 +116,13 @@ export const parseSettings = (text) => {
   try {
     raw = JSON.parse(text);
   } catch (error) {
-    return { ok: false, error: `not valid JSON: ${error.message}` };
+    return refused([`not valid JSON: ${error.message}`]);
   }
-  if (!isPlainObject(raw)) return { ok: false, error: "the settings must be a JSON object" };
+  if (!isPlainObject(raw)) return refused(["the settings must be a JSON object"]);
   const { quota = {}, ...top } = raw;
-  if (!isPlainObject(quota)) return { ok: false, error: "quota must be an object" };
+  if (!isPlainObject(quota)) return refused(["quota must be an object"]);
   const problems = [...problemsIn(top, TOP_KEYS, ""), ...problemsIn(quota, QUOTA_KEYS, "quota.")];
-  if (problems.length > 0) return { ok: false, error: problems.join("; ") };
+  if (problems.length > 0) return refused(problems);
   return {
     ok: true,
     settings: { ...DEFAULT_SETTINGS, ...top, quota: { ...DEFAULT_SETTINGS.quota, ...quota } },

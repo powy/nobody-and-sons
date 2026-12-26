@@ -12,11 +12,16 @@ test("DSK-R1: the cleanup is due only with no task running", () => {
   assert.equal(cleanupDue([{ id: "a" }]), false);
 });
 
-test("DSK-R1: only the safe prunes, never a container, system, -a or volume prune", () => {
+test("DSK-R1: only the safe prunes, never a container, system or volume prune, nor a tagged image", () => {
   const all = cleanupCommands().map((args) => args.join(" "));
-  assert.deepEqual(all, ["image prune -f", "builder prune -f --keep-storage 5GB"]);
-  for (const line of all) assert.doesNotMatch(line, /container|system|volume|-a\b|--all/);
-  assert.match(cleanupCommands("--max-used-space")[1].join(" "), /--max-used-space 5GB/);
+  assert.deepEqual(all, ["image prune -f", "builder prune -f -a --keep-storage 2GB"]);
+  for (const line of all) assert.doesNotMatch(line, /container|system|volume/);
+  assert.doesNotMatch(all[0], /-a\b|--all/, "-a on images would remove the tagged ones");
+});
+
+test("DSK-D5: the build cache prune takes every unused entry above 2 GB, with the flag the Docker has", () => {
+  assert.deepEqual(cleanupCommands("--max-used-space")[1], ["builder", "prune", "-f", "-a", "--max-used-space", "2GB"]);
+  assert.deepEqual(cleanupCommands("--keep-storage")[1], ["builder", "prune", "-f", "-a", "--keep-storage", "2GB"]);
 });
 
 test("DSK-Q2: the build cache flag follows the Docker version's help", () => {

@@ -41,7 +41,7 @@ Two gaps found between these branches, closed by REV-S1 and REV-S2:
 - REV-R5: **Turns over the roadmap** (ADR-0022, REV-Q8, by: user, 2026-12-09). The director works on one item at a time (no parallel features) and takes turns over the roadmap's items in their order:
   - **A turn:** up to `slicesPerTurn` tasks of one item (a project setting, a whole number from 1, default 4; 1 alternates after every task), each stacked on the item's previous unmerged task, or from `main` when nothing of the item is unmerged. Then the next item in the roadmap takes its turn.
   - **Looping:** after the last item, the first one again; its next task stacks on what of it is still unmerged. The count is per turn: there is no maximum depth of a stack.
-  - **Skipped for a turn:** an item that needs (`after`) an item higher in the list that isn't merged yet, an item whose spec waits for approval (REV-R6), an item that is done or blocked.
+  - **Skipped for a turn:** an item that needs (`after`) an item higher in the list that isn't merged yet, an item whose spec waits for approval (REV-R6), an item that is done or blocked; since 2026-12-26, a new item whose base has no full pass at its tip after a refresh (CHK-D8 in `docs/specs/CHK-full-checks.md`, which also says what is checked when the loop leaves an item).
   - **When every other item is skipped,** the current item goes on past `slicesPerTurn`: when everything needs the first item, it is built through before the others.
   - **A small task** (a fix, a doc) is an item of one task: done after its first turn.
   - The other limits are unchanged: DIR-D7 (the roadmap is never stopped by the number of unreviewed branches) and DIR-R9 (no new item invented at 20 unreviewed branches).

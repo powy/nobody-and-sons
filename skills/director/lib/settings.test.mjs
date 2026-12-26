@@ -14,12 +14,20 @@ test("DIR-R1: no settings file takes every default", () => {
     maxAttempts: 2,
     checkCommand: null,
     fullCheckCommand: null,
+    reuseFullCheck: true,
+    fullCheckRuns: 2,
+    generalReviewCommand: null,
     directorModel: "opus",
     directorEffort: "high",
     taskModel: "sonnet",
     taskEffort: "medium",
     upkeepModel: "sonnet",
     upkeepEffort: "medium",
+    upkeepSmallFiles: 3,
+    upkeepSmallLines: 60,
+    upkeepSmallMinutes: 5,
+    upkeepSmallModel: null,
+    upkeepSmallEffort: "low",
     slicesPerTurn: 4,
   });
 });
@@ -36,14 +44,28 @@ test("DIR-R1: a missing key takes its default; the keys given are kept", () => {
     maxAttempts: 2,
     checkCommand: null,
     fullCheckCommand: null,
+    reuseFullCheck: true,
+    fullCheckRuns: 2,
+    generalReviewCommand: null,
     directorModel: "opus",
     directorEffort: "high",
     taskModel: "sonnet",
     taskEffort: "medium",
     upkeepModel: "sonnet",
     upkeepEffort: "medium",
+    upkeepSmallFiles: 3,
+    upkeepSmallLines: 60,
+    upkeepSmallMinutes: 5,
+    upkeepSmallModel: null,
+    upkeepSmallEffort: "low",
     slicesPerTurn: 4,
   });
+});
+
+test("CUT-R6: the general review's command is kept as given, null included", () => {
+  for (const generalReviewCommand of ["bash ~/bin/other-review.sh", null]) {
+    assert.equal(parseSettings(JSON.stringify({ generalReviewCommand })).settings?.generalReviewCommand, generalReviewCommand);
+  }
 });
 
 test("DIR-R1: invalid JSON is refused with a reason", () => {
@@ -62,6 +84,8 @@ test("DIR-R1: invalid values are refused, naming the key", () => {
     [{ maxConcurrentTasks: 1.5 }, /maxConcurrentTasks/],
     [{ keepGoing: "yes" }, /keepGoing/],
     [{ unreviewedLimit: -3 }, /unreviewedLimit/],
+    [{ generalReviewCommand: "  " }, /generalReviewCommand must be a shell command, or null/],
+    [{ generalReviewCommand: true }, /generalReviewCommand must be a shell command, or null/],
     [[], /object/],
   ];
   for (const [value, reason] of cases) {
@@ -138,6 +162,22 @@ test("FLW-R5, FLW-Q5: the upkeep role's model and effort, sonnet and medium by d
   }
 });
 
+test("FLW-D25: a short upkeep session takes the upkeep role's model unless it has its own, at low effort by default", () => {
+  assert.deepEqual(claudeFlags(DEFAULT_SETTINGS, "upkeepSmall"), ["--model", "sonnet", "--effort", "low"]);
+  const flags = (given) => claudeFlags(parseSettings(JSON.stringify(given)).settings, "upkeepSmall");
+  assert.deepEqual(flags({ upkeepModel: "opus", upkeepEffort: "high" }), ["--model", "opus", "--effort", "low"]);
+  assert.deepEqual(flags({ upkeepModel: "opus", upkeepSmallModel: "haiku", upkeepSmallEffort: "medium" }), ["--model", "haiku", "--effort", "medium"]);
+});
+
+test("FLW-D25: the limits of a small conflict are checked: whole numbers from 0, minutes above 0, a model or null, an effort", () => {
+  for (const given of [{ upkeepSmallFiles: 0 }, { upkeepSmallLines: 0 }, { upkeepSmallMinutes: 0.5 }, { upkeepSmallModel: null }]) assert.equal(parseSettings(JSON.stringify(given)).ok, true, JSON.stringify(given));
+  for (const [key, value] of [["upkeepSmallFiles", -1], ["upkeepSmallFiles", 1.5], ["upkeepSmallLines", "60"], ["upkeepSmallMinutes", 0], ["upkeepSmallModel", "-p"], ["upkeepSmallEffort", null]]) {
+    const result = parseSettings(JSON.stringify({ [key]: value }));
+    assert.equal(result.ok, false, `${key}: ${value}`);
+    assert.match(result.error, new RegExp(key));
+  }
+});
+
 test("REV-R5: slicesPerTurn, a whole number from 1, default 4", () => {
   assert.equal(parseSettings(undefined).settings.slicesPerTurn, 4);
   assert.equal(parseSettings(JSON.stringify({ slicesPerTurn: 1 })).settings.slicesPerTurn, 1);
@@ -156,5 +196,21 @@ test("CHK-R2: fullCheckCommand is a command or null; an empty or non-text value 
     const parsed = parseSettings(JSON.stringify({ fullCheckCommand: bad }));
     assert.equal(parsed.ok, false);
     assert.match(parsed.error, /fullCheckCommand must be a shell command/);
+  }
+});
+
+test("CHK-D6: reuseFullCheck is true or false; anything else is refused", () => {
+  assert.equal(parseSettings(JSON.stringify({ reuseFullCheck: false })).settings.reuseFullCheck, false);
+  const parsed = parseSettings(JSON.stringify({ reuseFullCheck: "no" }));
+  assert.equal(parsed.ok, false);
+  assert.match(parsed.error, /reuseFullCheck must be true or false/);
+});
+
+test("CHK-D7: fullCheckRuns is 1 or 2; anything else is refused", () => {
+  for (const runs of [1, 2]) assert.equal(parseSettings(JSON.stringify({ fullCheckRuns: runs })).settings.fullCheckRuns, runs);
+  for (const bad of [0, 3, 1.5, "2", true, null]) {
+    const parsed = parseSettings(JSON.stringify({ fullCheckRuns: bad }));
+    assert.equal(parsed.ok, false, String(bad));
+    assert.match(parsed.error, /fullCheckRuns must be 1 or 2/);
   }
 });

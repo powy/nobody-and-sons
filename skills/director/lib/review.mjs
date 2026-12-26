@@ -110,7 +110,7 @@ export const reviewCopyPath = (id) => `reviews/${id}.md`;
 /**
  * REV-D5, REV-D11: the document with the loop's stack line as its third line, a paragraph of its own after the title
  * (the first line). A `Stack:` paragraph already there (the session's, maybe from an earlier attempt) is replaced, so
- * the copy holds one line, the loop's.
+ * the copy holds one line, the loop's. `line` may hold more paragraphs of the loop's (CHK-D7: a flaky check's).
  */
 export const withStackLine = (text, line) => {
   const end = text.indexOf("\n");

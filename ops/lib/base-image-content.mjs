@@ -43,16 +43,28 @@ if command -v mise >/dev/null 2>&1; then eval "$(mise activate bash --shims)"; f
 const SKILL_FOLDER = `/home/${AGENT}/.claude/skills/director`;
 /** DIR-S2b: the director's loop and its gate, run by the loop service: next to the skill, as in this repo. */
 const LOOP_SCRIPTS = [
+  "director-check.mjs",
   "director-flags.mjs",
+  "director-full-check.mjs",
   "director-gate.mjs",
   "director-loop.mjs",
+  "director-watched-check.mjs",
+  "lib/check-passes.mjs",
   "lib/checks-record.mjs",
+  "lib/clean-copy.mjs",
   "lib/corrections.mjs",
   "lib/disk.mjs",
+  "lib/files.mjs",
   "lib/fill.mjs",
+  "lib/folder-check.mjs",
   "lib/follow.mjs",
   "lib/full-check.mjs",
+  "lib/general-review.mjs",
+  "lib/git.mjs",
   "lib/impact.mjs",
+  "lib/lock.mjs",
+  "lib/merged.mjs",
+  "lib/proc.mjs",
   "lib/process.mjs",
   "lib/quota.mjs",
   "lib/retire.mjs",
@@ -60,6 +72,8 @@ const LOOP_SCRIPTS = [
   "lib/roadmap.mjs",
   "lib/review.mjs",
   "lib/settings.mjs",
+  "lib/small-conflict.mjs",
+  "lib/stack-check.mjs",
   "lib/stack.mjs",
   "lib/status.mjs",
   "lib/tasks.mjs",
@@ -90,10 +104,10 @@ export const MANAGED_SETTINGS = `${JSON.stringify({ permissions: { defaultMode: 
 /**
  * DSK-R5: size limits written into the image so no VM fills its disk with logs and caches. Docker (the Ubuntu
  * `docker.io` package, 29.x): the json-file driver rotates each container's log (10m x 3), and BuildKit's cache
- * garbage collection is capped at 5GB of used space (DSK-Q2: the same cap as the loop's `docker builder prune
- * --max-used-space`, `skills/director/lib/disk.mjs`). Docker 28 and later read the older `defaultKeepStorage` as a
- * reserved floor, not a cap, so the cap is `defaultMaxUsedSpace`. dockerd does not reject an unknown key inside
- * `builder`, so the build can't count on a refusal to catch a wrong name.
+ * garbage collection is capped at 5GB of used space (DSK-Q2): the bound while a task runs; between tasks the loop's
+ * `docker builder prune` goes lower (DSK-D5, `skills/director/lib/disk.mjs`). Docker 28 and later read the older
+ * `defaultKeepStorage` as a reserved floor, not a cap, so the cap is `defaultMaxUsedSpace`. dockerd does not reject
+ * an unknown key inside `builder`, so the build can't count on a refusal to catch a wrong name.
  */
 export const BUILD_CACHE_CAP = "5GB";
 export const DOCKER_DAEMON_JSON = `${JSON.stringify({ "log-driver": "json-file", "log-opts": { "max-size": "10m", "max-file": "3" }, builder: { gc: { enabled: true, defaultMaxUsedSpace: BUILD_CACHE_CAP } } }, null, 2)}\n`;

@@ -161,3 +161,41 @@ test("REV-D11 (review): in a chain that branches, the place is the roadmap's ord
   assert.deepEqual(result.stack, { position: 3, of: 3, head: "feat/x1" });
   assert.equal(result.base, "feat/x1");
 });
+
+// CHK-D8: a done task whose refreshed branch has no full check yet (`unchecked`), or failed it (`failing`).
+const chainAndY = [item("x1"), item("x2", { after: ["x1"] }), item("y")];
+
+test("CHK-D8: a branch whose refresh isn't checked, or failed its check, is no base for a new item; an item apart starts", () => {
+  const tasks = tasksOf(task("x1", "done", 1));
+  for (const options of [{ unchecked: new Set(["x1"]) }, { failing: new Set(["x1"]) }]) assert.equal(picked(turn(chainAndY, tasks, new Set(), options)), "y");
+  assert.equal(picked(turn(chainAndY, tasks, new Set(["x1"]), { unchecked: new Set(["x1"]) })), "x2", "merged: it starts from main");
+});
+
+test("CHK-D8: a retry goes on: its branch holds its base already", () => {
+  const tasks = tasksOf(task("x1", "done", 1), task("x2", "waiting", 2));
+  for (const options of [{ unchecked: new Set(["x1"]) }, { failing: new Set(["x1"]) }]) assert.equal(picked(turn(chainAndY, tasks, new Set(), options)), "x2");
+});
+
+test("CHK-D8: leaving a chain names it, to be checked first; staying in it names none", () => {
+  const tasks = tasksOf(task("x1", "done", 1));
+  assert.equal(turn(chainAndY, tasks).checkFirst, undefined, "x2 next: the same chain");
+  assert.deepEqual(turn(chainAndY, tasks, new Set(), { unchecked: new Set(["x1"]) }).checkFirst, ["x1", "x2"]);
+  assert.deepEqual(turn(chainAndY, tasks, new Set(), { slicesPerTurn: 1 }).checkFirst, ["x1", "x2"], "its turn is over");
+  assert.equal(turn(chainAndY, {}).checkFirst, undefined, "no chain before the first");
+});
+
+test("CHK-D8: a chain whose turn has come and that waits only for a check is named too, after the one left", () => {
+  const items = [item("w1"), item("x1"), item("x2", { after: ["x1"] }), item("y")];
+  const tasks = tasksOf(task("x1", "done", 1), task("w1", "done", 2));
+  const result = turn(items, tasks, new Set(), { unchecked: new Set(["x1"]) });
+  assert.equal(picked(result), "y");
+  assert.deepEqual(result.checkFirst, ["w1", "x1", "x2"]);
+  assert.deepEqual(turn(items, tasks, new Set(), { failing: new Set(["x1"]) }).checkFirst, ["w1"], "a failed check isn't waited for");
+  assert.deepEqual(turn([item("v"), item("w1"), item("y")], tasksOf(task("v", "done", 1), task("w1", "done", 2)), new Set(), { unchecked: new Set(["v", "w1"]) }).checkFirst, ["w1"], "v, unchecked, holds nothing: its check waits");
+});
+
+test("CHK-D8: nothing left says what waits for a full check, and what stacks on a branch that failed it", () => {
+  const items = [item("a"), item("b", { after: ["a"] }), item("c"), item("d", { after: ["c"] })];
+  const { why } = turn(items, tasksOf(task("a", "done", 1), task("c", "done", 2)), new Set(), { unchecked: new Set(["a"]), failing: new Set(["c"]) });
+  for (const part of [/1 waiting for a full check of the branch below/, /1 on a branch that failed its full check/, /0 waiting for a merge/]) assert.match(why, part);
+});

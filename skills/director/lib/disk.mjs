@@ -6,18 +6,20 @@ import { dirname } from "node:path";
 const GIB = 2 ** 30;
 /** DSK-Q1: below this much free space, no new task starts. */
 export const DISK_FLOOR_BYTES = 5 * GIB;
-/** DSK-Q2: the build cache kept by the cleanup (the newest). */
-export const BUILD_CACHE_KEEP = "5GB";
+/** DSK-D5: the build cache kept by the cleanup (the newest). */
+export const BUILD_CACHE_KEEP = "2GB";
 /** DSK-R1: a timeout for each docker command. */
 export const DOCKER_TIMEOUT_MS = 300_000;
 
 /**
  * DSK-R1: the cleanup commands (arguments of `docker`), only the safe ones: untagged images, the build cache above the
  * cap. `keepFlag`: the build cache's flag for the Docker version (DSK-Q2). Never a container, system or volume prune.
+ * `-a` only for the build cache (DSK-D5: without it Docker skips the images of Dockerfile frontends and the entries an
+ * image shares, whatever the cap): on images it would remove the tagged ones no container uses.
  */
 export const cleanupCommands = (keepFlag = "--keep-storage") => [
   ["image", "prune", "-f"],
-  ["builder", "prune", "-f", keepFlag, BUILD_CACHE_KEEP],
+  ["builder", "prune", "-f", "-a", keepFlag, BUILD_CACHE_KEEP],
 ];
 
 /** DSK-R1: the cleanup runs only when no task runs (a running build may use an image or the cache). */
