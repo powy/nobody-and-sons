@@ -124,6 +124,7 @@ One factory root per host, split by owner ([ADR-0023](adr/0023-one-root-split-by
 - Commands: factory init/update on a machine; project init/update from a GitHub address; start the work on a project (memory check, VM start, files updated, director started); stop it (director stopped properly, latest work brought back, VM shut down).
 - A local copy of each project's branches, reports and logs, kept up to date and read-only from the VM's side, so reviewing never needs the VM.
 - One review interface in the factory (technology to choose): every project's state, review of finished slices with their impacts and decisions ranked, creating the PR, the to-do list. Until it exists, the review report and `to-review.md` carry the same information.
+- The interface from a phone: only through Tailscale Serve, from the tailnet to the interface's loopback address, and only for a device paired with a code printed on the host; never from a VM or the open Internet ([ADR-0027](adr/0027-remote-access-through-serve-and-paired-devices.md), proposed; spec [RMT](specs/RMT-remote-interface.md)).
 - PR queue: creating a PR merges the current `main` into the branch first, then merges it with a merge commit once CI passes ([ADR-0017](adr/0017-merge-commits.md)), one PR after the other, under the user's account.
 
 ## Rhythm and quota

@@ -10,7 +10,7 @@ Decided by the user in ADR-0011: V1 on the host only, bound to `localhost`; Node
 
 ## Non-goals
 - Reviewing a slice (impacts, ranked decisions), creating PRs, the PR queue, the to-do list, quota and usage (ADR-0011's later parts; the hourly service, `todo.md` step 6, produces the files they read).
-- Access from another machine (Tailscale, a login): later, its own spec. V1 refuses anything that isn't the local machine.
+- Access from another machine (Tailscale, a login): its own spec, [RMT](RMT-remote-interface.md) (draft). V1 refuses anything that isn't the local machine.
 - Talking with the director: a terminal session in the VM (ADR-0011).
 - A JavaScript front end: the pages work with plain HTML forms; a script may only improve them later.
 - Editing `config/hosts/<host>.json`: `nbs project init <address>` prints the snippet, the user adds it by hand (CMD-R6).
