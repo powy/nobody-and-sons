@@ -29,6 +29,7 @@ import { buildCacheFlag, cleanupCommands, cleanupDue, cleanupLine, diskHold, DOC
 import { claudeFlags, parseSettings } from "./lib/settings.mjs";
 import { parseStatus } from "./lib/status.mjs";
 import { belowFailsNote, checksHold, failedTwiceNote, flakyLine, flakyNote, fullCheckAdvice, fullCheckVerdict, lastCheckText, logTail, runsAgain, throughNote, UNCHECKED, UNCHECKED_NOTE, unsetVerdict } from "./lib/full-check.mjs";
+import { generalReviewLine, generalReviewText, isGeneralReviewMissing, isRefusedForGeneralReview, NEITHER_RUN_NOR_SAID, NOT_ATTEMPTED } from "./lib/general-review.mjs";
 import { retryReviewText, reviewMissingVerdict } from "./lib/review-ran.mjs";
 import { foldAdvice, wipCommits, wipMessage } from "./lib/work-in-progress.mjs";
 import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/tasks.mjs";
@@ -68,19 +69,20 @@ const parseArguments = (args) => {
 };
 
 /**
- * DIR-R8, DIR-D23: what is wrong with the task's review document, or null: the branch must add one (relative to the
- * mailbox's main as last fetched), a kit report named for the task, with its title, header and every section's text.
+ * DIR-R8, DIR-D23: the task's review document, { text, problem }: its text ("" when it can't be read) and what is wrong
+ * with it, or null: the branch must add one (relative to the mailbox's main as last fetched), a kit report named for the
+ * task, with its title, header and every section's text.
  */
-const reviewProblem = (checkout, task) => {
+const readReviewDocument = (checkout, task) => {
   const added = git(checkout, "diff", "--name-only", "--no-renames", "--diff-filter=A", "origin/main...HEAD", "--", "docs/reports/");
   // A git failure is said as such (not as a missing document), so the retry isn't sent to write one.
-  if (added.status !== 0) return `can't list what ${task.branch} adds (git): ${added.err}`;
+  if (added.status !== 0) return { text: "", problem: `can't list what ${task.branch} adds (git): ${added.err}` };
   const path = reviewDocumentOf(added.out.split("\n").filter(Boolean), task.id);
-  if (path === null) return `no review document: ${task.branch} adds no docs/reports/<YYYY-MM-DD-HHMMZ>_none_${task.id}.md (or <CODE>/S<n>_<that>.md)`;
+  if (path === null) return { text: "", problem: `no review document: ${task.branch} adds no docs/reports/<YYYY-MM-DD-HHMMZ>_none_${task.id}.md (or <CODE>/S<n>_<that>.md)` };
   const shown = git(checkout, "show", `HEAD:${path}`);
-  if (shown.status !== 0) return `can't read ${path} (git): ${shown.err}`;
+  if (shown.status !== 0) return { text: "", problem: `can't read ${path} (git): ${shown.err}` };
   const problems = reviewDocumentProblems(shown.out, path);
-  return problems.length ? `no review document: ${path}: ${problems.join(", ")}` : null;
+  return { text: shown.out, problem: problems.length ? `no review document: ${path}: ${problems.join(", ")}` : null };
 };
 
 /**
@@ -131,7 +133,7 @@ const writeChecksRecord = (paths, task, fields) => {
   writeWhole(paths.folder, record, checksRecordText(checksRecord({ log: checkLogPath(paths, task), ...fields, at: new Date() })));
 };
 
-/** REV-R2, REV-D11: the branch's review document at `tip`, copied to reviews/<id>.md with its stack line, then the flaky check's (CHK-D7, from `note`). */
+/** REV-R2, REV-D11: the branch's review document at `tip`, copied to reviews/<id>.md with its stack line, then the general review's (CUT-R6, `task.generalReview`) and the flaky check's (CHK-D7, from `note`). */
 const writeReviewCopy = (paths, task, checkout, tip, note) => {
   const added = mustGit(checkout, "diff", "--name-only", "--no-renames", "--diff-filter=A", `origin/main...${tip}`, "--", "docs/reports/");
   const document = reviewDocumentOf(added.split("\n").filter(Boolean), task.id);
@@ -140,7 +142,7 @@ const writeReviewCopy = (paths, task, checkout, tip, note) => {
   // Its bytes as the branch holds them (git() trims what it reads).
   const shown = spawnSync("git", ["show", `${tip}:${document}`], { cwd: checkout, env: GIT_ENV, timeout: GIT_TIMEOUT_MS, maxBuffer: 16 * 1024 ** 2 });
   if (shown.status !== 0) throw new Error(`git show ${tip}:${document} in ${checkout}: ${String(shown.stderr).trim()}`);
-  const lines = [task.stack && stackLine(task.stack, task.base ?? "main"), flakyLine(note)].filter(Boolean);
+  const lines = [task.stack && stackLine(task.stack, task.base ?? "main"), generalReviewLine(task.generalReview), flakyLine(note)].filter(Boolean);
   writeWhole(paths.folder, copy, lines.length > 0 ? withStackLine(shown.stdout.toString("utf8"), lines.join("\n\n")) : shown.stdout);
 };
 
@@ -514,6 +516,22 @@ const reusedPassNote = (paths, task, settings, tip) => {
 };
 
 /**
+ * What a done session left out, before any check or push: { refusal } (the attempt's end, or null) and `generalReview`,
+ * what the delivery then records of the general review. A review document or an agent missing (DIR-R8, CHK-R9) fails the
+ * attempt. A general review neither run nor said not run (CUT-R6) is refused once, by that failure or, alone, by an
+ * attempt left incomplete, which isn't counted (CUT-Q13); after that it is recorded and refuses nothing.
+ */
+const judgeReviews = (paths, task, { generalReviewCommand }, checkout) => {
+  const { text: documentText, problem } = readReviewDocument(checkout, task);
+  // CHK-R9: the review ran, as the session's own log shows.
+  const logText = readIfPresent(join(paths.sessions, task.attempts.at(-1).session)) ?? "";
+  const failure = problem === null ? reviewMissingVerdict(logText) : { result: "failed", reason: problem };
+  if (!isGeneralReviewMissing({ command: generalReviewCommand, logText, documentText })) return { refusal: failure };
+  if (isRefusedForGeneralReview(task.attempts)) return { refusal: failure, generalReview: NOT_ATTEMPTED };
+  return { refusal: failure === null ? { result: "incomplete", reason: NEITHER_RUN_NOR_SAID } : { ...failure, reason: `${failure.reason}; ${NEITHER_RUN_NOR_SAID}` } };
+};
+
+/**
  * DIR-R8, CHK-R1: a done branch checked (fullCheckCommand, or its pass reused, CHK-D6) and pushed: the result as it
  * stands then. A failed check fails the attempt; a refused push blocks the task, the gate's answer in its question.
  */
@@ -522,18 +540,16 @@ const deliver = (paths, task, settings, judged, checkout = paths.checkout) => {
   if (git(checkout, "branch", "--show-current").out !== task.branch) mustGit(checkout, "switch", "-q", task.branch);
   // REV-R3 (review): the commit checked is the one pushed and recorded, whatever the check command does.
   const tip = mustGit(checkout, "rev-parse", `refs/heads/${task.branch}`);
-  const review = reviewProblem(checkout, task);
-  if (review !== null) return { result: "failed", reason: review };
-  // CHK-R9: the review ran, as the session's own log shows, before the check and the push.
-  const unreviewed = reviewMissingVerdict(readIfPresent(join(paths.sessions, task.attempts.at(-1).session)) ?? "");
-  if (unreviewed !== null) return unreviewed;
+  const { refusal, generalReview } = judgeReviews(paths, task, settings, checkout);
+  if (refusal !== null) return refusal;
   dropOldPasses(paths);
   const reused = reusedPassNote(paths, task, settings, tip);
   const { failure, recordExtras } = reused === undefined ? runFullCheck(paths, task, settings, checkout, tip) : { failure: null, recordExtras: { note: reused } };
   if (failure !== null) return failure;
   const push = git(checkout, "push", "-q", "origin", `${tip}:refs/heads/${task.branch}`);
   // FLW-S2: the tip of its own work, kept through the refreshes, tells when it is merged.
-  if (push.status === 0) return { ...judged, pushed: { ...recordPush(paths, task, settings, checkout, tip, "full", recordExtras), workTip: tip } };
+  // CUT-R6: `generalReview` stays on the task, for its review copy each time it is written again; undefined clears an earlier one.
+  if (push.status === 0) return { ...judged, pushed: { ...recordPush(paths, { ...task, generalReview }, settings, checkout, tip, "full", recordExtras), workTip: tip, generalReview } };
   const answer = push.err.split("\n").filter(Boolean).slice(-4).join(" ");
   // A refusal by the mailbox blocks at once (a new session wouldn't change it); a connection failure fails the
   // attempt, which is retried.
@@ -814,7 +830,7 @@ const askGate = (project, dryRun) => {
   return { go: gate.status === 0, report };
 };
 
-const prompt = (project, item, task, outcomePath, conflict, place, { fullCheckCommand, reuseFullCheck }, fold) =>
+const prompt = (project, item, task, outcomePath, conflict, place, { fullCheckCommand, reuseFullCheck }, generalReview, fold) =>
   [
     `You are a task session of the director of ${project}, working unattended. Follow ${TASK_RULES} (a task session's rules: they say which parts of the director's rules in ${SKILL} apply to you) and the project's AGENTS.md.`,
     `Your task, one roadmap item: ${item.id}: ${item.title}. Work on the branch ${item.branch} (already checked out); commit your work there.`,
@@ -824,6 +840,7 @@ const prompt = (project, item, task, outcomePath, conflict, place, { fullCheckCo
     lastCheckText(task),
     fullCheckAdvice(fullCheckCommand, { reuse: reuseFullCheck }),
     retryReviewText(task?.attempts ?? []),
+    generalReview,
     fold,
     `Before you end, write ${outcomePath} as JSON: {"outcome": "done", "summary": "<what you did>"} when the task is done and its checks pass (optionally with "reviewTime": "<your estimate of the review time, and what deserves the most attention>"), or {"outcome": "blocked", "summary": "<where it stands>", "question": "<one question, with your recommended answer>"} when it needs the user.`,
   ]
@@ -992,9 +1009,10 @@ const startSession = (paths, project, item, tasks, settings, running, { base, st
   const known = tasks[item.id];
   // DSK-Q4: the rescue commits an earlier attempt left on the branch, for the session to fold into proper commits.
   const fold = foldAdvice(wipCommits(git(checkout, "log", "--format=%s", `origin/${base}..HEAD`).out.split("\n").filter(Boolean), item.id));
+  const generalReview = generalReviewText(settings.generalReviewCommand, base);
   const text = correction
-    ? correctionPrompt({ project, task: known, branch: item.branch, file: correction.file, filePath: correction.filePath, outcomePath, rules: CORRECTION_RULES, place: placeLine, conflict, fullCheckCommand: settings.fullCheckCommand, reuseFullCheck: settings.reuseFullCheck, fold })
-    : prompt(project, item, known, outcomePath, conflict, placeLine, settings, fold);
+    ? correctionPrompt({ project, task: known, branch: item.branch, file: correction.file, filePath: correction.filePath, outcomePath, rules: CORRECTION_RULES, place: placeLine, conflict, fullCheckCommand: settings.fullCheckCommand, reuseFullCheck: settings.reuseFullCheck, generalReview, fold })
+    : prompt(project, item, known, outcomePath, conflict, placeLine, settings, generalReview, fold);
   const pid = spawnClaude(paths, session, {
     prompt: text,
     flags: claudeFlags(settings, "task"),
