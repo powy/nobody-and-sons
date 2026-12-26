@@ -1093,8 +1093,8 @@ const fullCheckOne = (paths, settings, tips, merged) => {
   }
   const record = { sha: tip, checkCommand: settings.fullCheckCommand, level: "full", result: failure === null ? "pass" : "fail", ...recordExtras };
   // CHK-D7: the refresh's push wrote the copy before this check ran. Before the record: once it is there, the check isn't
-  // run again, so a loop that dies in between would lose the line.
-  if (flakyLine(recordExtras?.note)) tryWrite(`${task.id}: its review copy`, () => writeReviewCopy(paths, task, checkout, tip, recordExtras.note));
+  // run again, so a loop that dies in between would lose the line. Whatever the result: one a lost run left goes.
+  tryWrite(`${task.id}: its review copy`, () => writeReviewCopy(paths, task, checkout, tip, recordExtras?.note));
   if (!tryWrite(`${task.id}: its checks record`, () => writeChecksRecord(paths, task, record))) return;
   commitFolder(paths.folder, `director: ${task.id} full check ${record.result} at ${tip.slice(0, 12)}`.slice(0, 200));
   console.log(`${task.id}: its full check ${failure === null ? "passed: the branch is ready" : `failed: ${failure.reason}`}`);

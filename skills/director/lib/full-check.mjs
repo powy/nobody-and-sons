@@ -60,17 +60,16 @@ export const flakyLine = (note) => (note?.startsWith(FLAKY) ? note : undefined);
 export const fullCheckVerdict = ({ result, command, log, firstLog, tail }) => {
   if (result.status === 0) return null;
   const check = { command, log, ...(firstLog === undefined ? {} : { firstLog }), tail };
-  const secondRun = firstLog === undefined ? "" : ` (its second run; the first run's log: ${firstLog})`;
-  const reason = `${whyFailed(result, command)}${firstLog === undefined ? "" : ` (its second run; logs: ${firstLog}, then ${log})`}`;
+  const [firstRunLog, bothLogs] = firstLog === undefined ? ["", ""] : [` (its second run; the first run's log: ${firstLog})`, ` (its second run; logs: ${firstLog}, then ${log})`];
   if (result.status === ENVIRONMENT_EXIT) {
     return {
       result: "blocked",
       reason: `the full check reported its environment failing (exit ${ENVIRONMENT_EXIT}): ${command}`,
-      question: `What should change in the VM before the task is tried again? Recommended: fix the service the log names, then unblock the task. The full check \`${command}\` exited with ${ENVIRONMENT_EXIT}: the environment failed, not the code. Its log: ${log}${secondRun}. Last lines:\n${indented(tail)}`,
+      question: `What should change in the VM before the task is tried again? Recommended: fix the service the log names, then unblock the task. The full check \`${command}\` exited with ${ENVIRONMENT_EXIT}: the environment failed, not the code. Its log: ${log}${firstRunLog}. Last lines:\n${indented(tail)}`,
       check,
     };
   }
-  return { result: "failed", reason, check };
+  return { result: "failed", reason: `${whyFailed(result, command)}${bothLogs}`, check };
 };
 
 /** CHK-R3: the answer of a done task whose project set no full command: nothing unchecked is pushed. */
