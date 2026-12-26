@@ -23,6 +23,11 @@ test("DIR-R1: no settings file takes every default", () => {
     taskEffort: "medium",
     upkeepModel: "sonnet",
     upkeepEffort: "medium",
+    upkeepSmallFiles: 3,
+    upkeepSmallLines: 60,
+    upkeepSmallMinutes: 5,
+    upkeepSmallModel: null,
+    upkeepSmallEffort: "low",
     slicesPerTurn: 4,
   });
 });
@@ -48,6 +53,11 @@ test("DIR-R1: a missing key takes its default; the keys given are kept", () => {
     taskEffort: "medium",
     upkeepModel: "sonnet",
     upkeepEffort: "medium",
+    upkeepSmallFiles: 3,
+    upkeepSmallLines: 60,
+    upkeepSmallMinutes: 5,
+    upkeepSmallModel: null,
+    upkeepSmallEffort: "low",
     slicesPerTurn: 4,
   });
 });
@@ -146,6 +156,22 @@ test("FLW-R5, FLW-Q5: the upkeep role's model and effort, sonnet and medium by d
   const { settings } = parseSettings(JSON.stringify({ upkeepModel: "haiku", upkeepEffort: "low" }));
   assert.deepEqual(claudeFlags(settings, "upkeep"), ["--model", "haiku", "--effort", "low"]);
   for (const [key, value] of [["upkeepModel", "-p"], ["upkeepModel", ""], ["upkeepEffort", "Low"]]) {
+    const result = parseSettings(JSON.stringify({ [key]: value }));
+    assert.equal(result.ok, false, `${key}: ${value}`);
+    assert.match(result.error, new RegExp(key));
+  }
+});
+
+test("FLW-D25: a short upkeep session takes the upkeep role's model unless it has its own, at low effort by default", () => {
+  assert.deepEqual(claudeFlags(DEFAULT_SETTINGS, "upkeepSmall"), ["--model", "sonnet", "--effort", "low"]);
+  const flags = (given) => claudeFlags(parseSettings(JSON.stringify(given)).settings, "upkeepSmall");
+  assert.deepEqual(flags({ upkeepModel: "opus", upkeepEffort: "high" }), ["--model", "opus", "--effort", "low"]);
+  assert.deepEqual(flags({ upkeepModel: "opus", upkeepSmallModel: "haiku", upkeepSmallEffort: "medium" }), ["--model", "haiku", "--effort", "medium"]);
+});
+
+test("FLW-D25: the limits of a small conflict are checked: whole numbers from 0, minutes above 0, a model or null, an effort", () => {
+  for (const given of [{ upkeepSmallFiles: 0 }, { upkeepSmallLines: 0 }, { upkeepSmallMinutes: 0.5 }, { upkeepSmallModel: null }]) assert.equal(parseSettings(JSON.stringify(given)).ok, true, JSON.stringify(given));
+  for (const [key, value] of [["upkeepSmallFiles", -1], ["upkeepSmallFiles", 1.5], ["upkeepSmallLines", "60"], ["upkeepSmallMinutes", 0], ["upkeepSmallModel", "-p"], ["upkeepSmallEffort", null]]) {
     const result = parseSettings(JSON.stringify({ [key]: value }));
     assert.equal(result.ok, false, `${key}: ${value}`);
     assert.match(result.error, new RegExp(key));

@@ -1,7 +1,7 @@
 // FLW-S3 (FLW-R5, R6, FLW-D18): the upkeep session's state in the task, its judgment, its result's check and its prompt.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { branchChanges, judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted } from "./upkeep.mjs";
+import { branchChanges, judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted, upkeepStatus, wasShortTried } from "./upkeep.mjs";
 import { retired } from "./retire.mjs";
 
 const A = "a".repeat(40);
@@ -197,6 +197,58 @@ test("FLW-R5: the prompt says what gets a result refused: another branch merged 
   const text = upkeepPrompt({ project: "shop", task: done(), upkeep: running().upkeep, outcomePath: "/o.json", checkCommand: "npm test", checkLog: "/c.log" });
   assert.match(text, /no other branch/i);
   assert.match(text, /local branch/);
+});
+
+// FLW-D25: a small conflict's short session.
+const SIZE = { files: 1, lines: 4 };
+const short = (task = due()) => upkeepStarted(task, { now: T0, session: "s-short.jsonl", pid: 42, returnTo: { branch: "feat/z", sha: N }, kind: "short", size: SIZE, minutes: 5 });
+
+test("FLW-D25: a short session is judged by the minutes it was given, a long one by taskHours", () => {
+  const at = (seconds) => new Date(T0.getTime() + seconds * 1000);
+  const judge = (upkeep, now) => judgeUpkeep({ upkeep, now, alive: true, taskHours: 3, quotaRefused: false, stopRequested: false, outcomeText: undefined });
+  assert.equal(judge(short().upkeep, at(299)), null);
+  assert.deepEqual(judge(short().upkeep, at(301)), { result: "failed", reason: "the session ran past 5 minutes" });
+  assert.equal(judge(running().upkeep, at(301)), null);
+});
+
+test("FLW-D25: a short session that fails or asks leaves the upkeep due for the same pair, unmarked, the session in its history", () => {
+  for (const result of ["failed", "blocked"]) {
+    const ended = upkeepEnded(short(), { now: T1, result, reason: "x", question: "Which?" });
+    assert.deepEqual(ended.upkeep, due().upkeep, `${result}: due as it was, the session's fields gone`);
+    assert.equal(ended.notFollowing, undefined, result);
+    assert.equal(ended.tip, A, result);
+    assert.deepEqual([ended.upkeeps[0].kind, ended.upkeeps[0].size, ended.upkeeps[0].result], ["short", SIZE, result]);
+  }
+});
+
+test("FLW-D25: once: after a short session that failed or asked on this pair, the next is a long one, whose failure marks the branch", () => {
+  assert.equal(wasShortTried(due()), false);
+  const again = upkeepEnded(short(), { now: T1, result: "failed", reason: "x" });
+  assert.equal(wasShortTried(again), true);
+  assert.equal(wasShortTried({ ...again, upkeep: { ...again.upkeep, baseTip: B } }), false, "another pair: a short one first");
+  const long = upkeepStarted(again, { now: T1, session: "s-long.jsonl", pid: 43, returnTo: { branch: "", sha: N }, kind: "long", size: SIZE });
+  const stopped = upkeepEnded(long, { now: T1, result: "stopped", reason: "x" });
+  assert.equal(wasShortTried({ ...stopped, upkeep: due().upkeep }), true, "a stop of the long one doesn't bring the short one back");
+  const ended = upkeepEnded(long, { now: T1, result: "failed", reason: "y" });
+  assert.equal(ended.upkeep, undefined);
+  assert.match(ended.notFollowing.reason, /y/);
+  assert.deepEqual(ended.upkeeps.map(({ kind }) => kind), ["short", "long"]);
+});
+
+test("FLW-D25: a short session that is done, stopped, out of quota or merged meanwhile ends as a long one does", () => {
+  const ended = (result, extra = {}) => upkeepEnded(short(), { now: T1, result, reason: "x", ...extra });
+  const resolved = ended("done", { pushed: B });
+  assert.deepEqual([resolved.upkeep, resolved.tip, resolved.workTip, resolved.upkeeps[0].kind], [undefined, B, B, "short"]);
+  for (const result of ["stopped", "quota", "merged"]) {
+    assert.deepEqual([ended(result).upkeep, ended(result).notFollowing], [undefined, undefined], result);
+    assert.equal(wasShortTried({ ...ended(result), upkeep: due().upkeep }), false, `${result}: it says nothing of the conflict`);
+  }
+});
+
+test("FLW-D25: the status says which kind of session runs, on what, then how it ended and how long it took", () => {
+  assert.deepEqual(upkeepStatus(short()), { task: "a", branch: "feat/a", kind: "short", state: "running", startedAt: "2026-12-15T10:00:00.000Z" });
+  const ended = upkeepEnded(short(), { now: new Date("2026-12-15T10:01:30.400Z"), result: "failed", reason: "x" });
+  assert.deepEqual(upkeepStatus(ended), { task: "a", branch: "feat/a", kind: "short", state: "failed", startedAt: "2026-12-15T10:00:00.000Z", seconds: 90 });
 });
 
 test("FLW-R5 (review): a refusal names the local branches changed as well as the result's own problem, in one line", () => {

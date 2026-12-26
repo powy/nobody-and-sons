@@ -62,6 +62,8 @@ if [ -n "$DIRECTOR_UPKEEP" ]; then
   case "$up" in
     resolve) printf 'a\\nmain own\\n' > work-a.txt; git add -A; git commit -q --no-edit
              printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
+    markers) git add -A; git commit -q --no-edit; printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
+    bad) echo bad > work-a.txt; git add -A; git commit -q --no-edit; printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
     third) printf 'a\\nmain own\\n' > work-a.txt; git add -A; git commit -q --no-edit; git merge -q --no-edit origin/feat/other
            printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
     swapped) printf 'a\\nmain own\\n' > work-a.txt; git add -A
@@ -220,7 +222,8 @@ const makeHome = (name, { roadmap, modes = ["done"], settings = {}, quota = even
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, "goals.md"), "# Goals\n");
   writeFileSync(join(folder, "roadmap.md"), roadmap);
-  writeFileSync(join(folder, "settings.json"), JSON.stringify({ fullCheckCommand: "true", ...settings }));
+  // FLW-D25: no short upkeep session unless a test asks for it: the other tests are about the long one.
+  writeFileSync(join(folder, "settings.json"), JSON.stringify({ fullCheckCommand: "true", upkeepSmallFiles: 0, ...settings }));
   git(folder, "init", "-q", "-b", "main");
   git(folder, "config", "user.name", "director");
   git(folder, "config", "user.email", "director@nbs.invalid");
@@ -2340,14 +2343,110 @@ test("CHK-R7: an upkeep result is checked with the full command before its push:
   assert.equal(checksRecordOf(home, "a").sha, before.tip);
 });
 
+/** FLW-D25: a done, main in conflict with it over one line, the default limits applied (undefined leaves the key out), and the step that starts its session. */
+const smallConflict = (name, modes, settings = {}) => {
+  const home = makeHome(name, { roadmap: "- a: First\n", settings: { checkCommand: LIGHT_RECORD, fullCheckCommand: FULL_RECORD, upkeepSmallFiles: undefined, ...settings } });
+  writeFileSync(join(home, "upkeep.mode"), `${modes.join("\n")}\n`);
+  step(home);
+  const before = settle(home, "a");
+  moveMain(home, "work-a.txt", "main's own\n");
+  writeFileSync(join(home, "checks.ran"), "");
+  return { home, before, started: step(home) };
+};
+
+test("FLW-D25, CHK-D9: a small conflict gets one short session, the conflict in its prompt; the loop runs the light check and pushes; the stack's check is the full one", () => {
+  const { home, before, started } = smallConflict("short-upkeep", ["resolve"], { upkeepModel: "haiku" });
+  assert.match(started.stdout, /a: main conflicts with feat\/a \(work-a\.txt\): a short upkeep session resolves it/);
+  const [call] = upkeepCalls(home);
+  assert.ok(call.includes("\n--model\nhaiku\n--effort\nlow\n"), "the upkeep role's model, at low effort");
+  for (const part of ["main's own", ">>>>>>>", "feat: a", "feat: main gets work-a.txt"]) assert.ok(call.includes(part), part);
+  assert.equal(call.includes("checks.ran"), false, "no check command in the prompt");
+  const running = taskState(home, "a").upkeep;
+  assert.deepEqual([running.state, running.kind, running.size, running.minutes], ["running", "short", { files: 1, lines: 2 }, 5]);
+  assert.deepEqual([directorStatus(home).upkeep.kind, directorStatus(home).upkeep.state], ["short", "running"]);
+  const result = settleUpkeep(home, "a");
+  assert.match(result.stdout, /a: the short upkeep session resolved it in \d+ s: main merged into feat\/a, checked and pushed/);
+  const tip = mailboxTip(home, "feat/a");
+  assert.equal(git(join(home, "mailbox.git"), "log", "-1", "--format=%P", "feat/a"), `${before.tip} ${mailboxTip(home, "main")}`);
+  assert.deepEqual(checksRan(home), [`light ${tip}`], "no full check for the session");
+  assert.deepEqual(verdictOf(home, "a"), ["light", "pass", "full check: not run since the refresh"]);
+  const task = taskState(home, "a");
+  assert.deepEqual([task.tip, task.workTip, task.upkeep, task.notFollowing], [tip, tip, undefined, undefined]);
+  assert.deepEqual([task.upkeeps.length, task.upkeeps[0].kind, task.upkeeps[0].result], [1, "short", "done"]);
+  const status = directorStatus(home).upkeep;
+  assert.deepEqual([status.task, status.kind, status.state, Number.isInteger(status.seconds)], ["a", "short", "done", true]);
+  assert.equal(git(folder(home), "status", "--porcelain"), "", "the new state committed");
+  step(home);
+  assert.deepEqual(checksRan(home), [`light ${tip}`, `full ${tip}`], "the stack's one check, after it");
+  assert.equal(verdictOf(home, "a")[0], "full");
+});
+
+test("FLW-D25: a short session that leaves markers, breaks the light check, returns another merge, changes a local branch, asks, or runs out of time falls back to one long session", () => {
+  for (const [mode, reason, settings] of [
+    ["markers", /conflict markers.*work-a\.txt/, {}],
+    ["bad", /check command failed/, { checkCommand: "! grep -q bad work-a.txt" }],
+    ["swapped", /isn't the one asked/, {}],
+    ["moves", /changed local branches/, {}],
+    ["blocked", /two designs/, {}],
+    ["sleep", /ran past 0\.01 minutes/, { upkeepSmallMinutes: 0.01 }],
+  ]) {
+    const { home, before } = smallConflict(`short-${mode}`, [mode, "resolve"], settings);
+    const ended = settleUpkeep(home, "a");
+    assert.match(ended.stdout, /a: the short upkeep session .*: a long one comes next/, mode);
+    const between = taskState(home, "a");
+    assert.deepEqual([between.upkeep.state, between.notFollowing, between.upkeeps[0].kind], ["due", undefined, "short"], mode);
+    assert.match(between.upkeeps[0].reason, reason);
+    assert.equal(mailboxTip(home, "feat/a"), before.tip, `${mode}: nothing pushed`);
+    assert.equal(git(shop(home), "status", "--porcelain"), "", mode);
+    assert.match(step(home).stdout, /: an upkeep session resolves it/, mode);
+    assert.deepEqual([taskState(home, "a").upkeep.kind, directorStatus(home).upkeep.kind], ["long", "long"], mode);
+    const longCall = upkeepCalls(home)[1];
+    assert.match(longCall, /run the project's full checks/, `${mode}: the usual prompt`);
+    assert.ok(longCall.includes("\n--effort\nmedium\n"), mode);
+    settleUpkeep(home, "a");
+    assert.deepEqual(taskState(home, "a").upkeeps.map(({ kind, result }) => [kind, result]), [["short", mode === "blocked" ? "blocked" : "failed"], ["long", "done"]], mode);
+    assert.ok(isAncestor(home, "main", "feat/a"), mode);
+    assert.equal(verdictOf(home, "a")[0], "full", `${mode}: the long session's result is checked in full`);
+  }
+});
+
+test("FLW-D25: a long session that fails after the short one marks the branch: no third session for the pair", () => {
+  const { home } = smallConflict("short-then-marked", ["open"]);
+  settleUpkeep(home, "a");
+  step(home);
+  const result = settleUpkeep(home, "a");
+  assert.match(result.stdout, /a: feat\/a can't follow main/);
+  step(home);
+  assert.equal(upkeepSeen(home).length, 2);
+});
+
+test("FLW-D25: a conflict over a limit, or a file deleted on one side, gets the long session at once", () => {
+  const large = smallConflict("short-too-long", ["resolve"], { upkeepSmallLines: 1 });
+  const home = makeHome("short-deleted", { roadmap: "- a: First\n", settings: { upkeepSmallFiles: undefined } });
+  const other = otherClone(home, "other");
+  commitFile(other, "work-a.txt", "first\n", "feat: the file");
+  git(other, "push", "-q", "origin", "main");
+  step(home);
+  settle(home, "a");
+  git(other, "rm", "-q", "work-a.txt");
+  git(other, "commit", "-qm", "feat: the file goes");
+  git(other, "push", "-q", "origin", "main");
+  for (const { home: each, started } of [large, { home, started: step(home) }]) {
+    assert.match(started.stdout, /: an upkeep session resolves it/);
+    assert.equal(taskState(each, "a").upkeep.kind, "long");
+    settleUpkeep(each, "a");
+  }
+});
+
 test("FLW-R5: a refresh whose check fails gets one upkeep session told the failure; its fix checked and pushed", () => {
-  const home = makeHome("upkeep-check", { roadmap: "- a: First\n", settings: { checkCommand: "test ! -f news.txt" } });
+  const home = makeHome("upkeep-check", { roadmap: "- a: First\n", settings: { checkCommand: "test ! -f news.txt", upkeepSmallFiles: undefined } });
   writeFileSync(join(home, "upkeep.mode"), "fix-check\n");
   step(home);
   assert.equal(settle(home, "a").state, "done");
   moveMain(home, "news.txt", "main moved\n");
   const started = step(home);
   assert.match(started.stdout, /a: feat\/a fails its check with main merged in .*: an upkeep session fixes it/);
+  assert.equal(taskState(home, "a").upkeep.kind, "long", "no conflict to measure");
   assert.match(upkeepCalls(home)[0], /check command failed \(exit 1\): test ! -f news\.txt/);
   assert.match(upkeepSeen(home)[0], / merged /, "the merge committed, the failure left to fix");
   const result = settleUpkeep(home, "a");
