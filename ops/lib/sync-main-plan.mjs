@@ -29,7 +29,7 @@ export const syncTargets = (config, checkouts) => {
 /**
  * FLW-R1: the run's log, one line per project that changed or failed (an unchanged main says nothing); any failure
  * fails the run, so the unit shows as failed.
- * @param {{project: string, ok: boolean, moved?: boolean, sha?: string, error?: string}[]} results
+ * @param {{project: string, ok: boolean, moved?: boolean, sha?: string|null, error?: string}[]} results
  */
 export const syncReport = (results) => ({
   lines: results.flatMap((result) => {
