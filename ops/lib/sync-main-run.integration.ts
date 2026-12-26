@@ -27,7 +27,7 @@ const ref = (gitDir: string, name: string): string => git(scratch, `--git-dir=${
 
 before(() => {
   scratch = mkdtempSync(join(tmpdir(), "nbs-sync-run-"));
-  config = { hostName: "box", root: join(scratch, "work"), layout: "split", libvirtPool: "scald", projects: Array.from({ length: 16 }, (_, i) => ({ name: `p${i}` })) };
+  config = { hostName: "box", root: join(scratch, "work"), layout: "split", libvirtPool: "scald", projects: Array.from({ length: 20 }, (_, i) => ({ name: `p${i}` })) };
 });
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -169,6 +169,42 @@ test("FLW-R14: while main can't be brought, a failure of the branches' own is st
   assert.match(again.errors[0] ?? "", /open PRs not followed: .*the bundle can't be made/);
 });
 
+test("FLW-R14: main in sync, but the URL pushed to not reached: said at each run, never taken for main's failure", () => {
+  const p = fresh();
+  git(p.checkout, "config", "remote.origin.pushurl", join(scratch, "nowhere.git"));
+  for (const run of [p.run(), p.run()]) {
+    assert.equal(run.exitCode, 1);
+    assert.equal(run.errors.length, 1, run.errors.join("\n"));
+    assert.match(run.errors[0] ?? "", /open PRs not followed: git ls-remote/);
+  }
+});
+
+test("FLW-R14: main held for another reason, and the URL pushed to not reached: the second is said at each run", () => {
+  const p = fresh();
+  moveGitHub(p, "later.txt");
+  git(p.checkout, "config", "remote.origin.pushurl", join(scratch, "nowhere.git"));
+  const take = () => ({ ok: false, error: "sudo: a password is required" });
+  assert.match(p.run({ take }).errors.join("\n"), /a password is required[^]*open PRs not followed: git ls-remote/);
+  const again = p.run({ take });
+  assert.equal(again.exitCode, 1);
+  assert.equal(again.errors.length, 1, again.errors.join("\n"));
+  assert.match(again.errors[0] ?? "", /open PRs not followed: git ls-remote/);
+});
+
+test("FLW-R14: main held, a branch merged on GitHub and refreshed later in the mailbox: merged, so nothing is pushed", () => {
+  const p = fresh();
+  const refreshed = refreshedPr(p);
+  const sent = git(p.seed, "rev-parse", `${refreshed}^1`);
+  git(p.seed, "checkout", "-q", "main");
+  git(p.seed, "merge", "-q", "--no-ff", "-m", "Merge pull request #1 from me/feat/cart", sent);
+  git(p.seed, "push", "-q", p.origin, "main");
+  const result = p.run({ take: () => ({ ok: false, error: "sudo: a password is required" }) });
+  assert.equal(ref(p.origin, "refs/heads/feat/cart"), sent);
+  assert.deepEqual(result.said, []);
+  assert.equal(result.errors.length, 1, result.errors.join("\n"));
+  assert.match(result.errors[0] ?? "", /a password is required/);
+});
+
 test("FLW-R14, FLW-D15: a refresh with a mailbox main GitHub doesn't have is held, never pushed", () => {
   const p = fresh();
   git(p.seed, "checkout", "-q", "-b", "feat/cart", "main");
@@ -190,6 +226,7 @@ test("FLW-R1: GitHub not reached is said once, the run fails each time; reached 
   away();
   const first = p.run();
   assert.equal(first.exitCode, 1);
+  assert.equal(first.errors.length, 1, first.errors.join("\n"));
   assert.match(first.errors[0] ?? "", /GitHub's main can't be fetched/);
   const again = p.run();
   assert.deepEqual([again.exitCode, again.errors, again.said], [1, [], []], "the branches' part repeats nothing either");

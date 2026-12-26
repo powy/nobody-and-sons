@@ -5,7 +5,7 @@
 // staging repo.
 import { spawnSync } from "node:child_process";
 import { checkoutPath, usesWorkspaces, workspacePaths } from "./layout.mjs";
-import { freshStaging, stagingGit, userEnv } from "./pr-io.mjs";
+import { checkoutGit, freshStaging, stagingGit, userEnv } from "./pr-io.mjs";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { MAX_JUDGED, directorForm, followCandidates, followDryRunLines, followLines, identityOf, newlyHeld, refreshOnly, short } from "./pr-follow-plan.mjs";
 import { judgedCommit } from "./merge-check-io.mjs";
@@ -82,7 +82,8 @@ const originUrl = (config, project, checkout) => {
 /**
  * FLW-R14: one project's branches on GitHub brought up to their mailbox tip, for the director's merges only. Options:
  * dryRun, bundle() (factory's branches.bundle), factoryUid, say, unattended. Returns {ok, pushed: [{branch, tip}],
- * held: [{branch, reason}], error?, unreached? (GitHub didn't answer)}; a push that fails is held with its reason and fails the run.
+ * held: [{branch, reason}], error?, unreached? (GitHub didn't answer)}; a push that fails is held with its reason and
+ * fails the run.
  */
 export const followOpenPrs = (config, project, { dryRun, bundle, factoryUid, say, unattended = false }) => {
   if (!usesWorkspaces(config)) return stop("open PRs follow only in the split layout: the bundles live in exchange/<project>/ (ADR-0015)");
@@ -114,9 +115,6 @@ export const followOpenPrs = (config, project, { dryRun, bundle, factoryUid, say
   }
 };
 
-const isAncestorIn = (checkout, older, newer) =>
-  spawnSync("git", ["merge-base", "--is-ancestor", older, newer], { cwd: checkout, env: userEnv(), stdio: "ignore" }).status === 0;
-
 const followLocked = (config, project, { paths, checkout, bundle, factoryUid, unattended }) => {
   const env = remoteEnvFor(checkout, unattended);
   // Review: GitHub's branches are read from the URL pushed to, the one checked, never another repo's.
@@ -129,7 +127,9 @@ const followLocked = (config, project, { paths, checkout, bundle, factoryUid, un
   // Merged: in GitHub's main when the staging repo has it (it may have no bundle this run), else in the staging repo's.
   const gitHubMain = listed.branches.get("main");
   const mainRef = gitHubMain !== undefined && has(gitHubMain) ? gitHubMain : `${HEADS}main`;
-  const inMain = (sha) => has(sha) && stagingGit(staging, ["merge-base", "--is-ancestor", sha, mainRef]).status === 0;
+  // The staging repo's main may be older than GitHub's (FLW-D23): the user's checkout, which fetched it, tells too.
+  const inGitHubMain = (sha) => gitHubMain !== undefined && checkoutGit(config, project, ["merge-base", "--is-ancestor", sha, gitHubMain]).status === 0;
+  const inMain = (sha) => (has(sha) && stagingGit(staging, ["merge-base", "--is-ancestor", sha, mainRef]).status === 0) || inGitHubMain(sha);
   // With every branch on GitHub in main (or none but main), nothing to follow: no bundle.
   const others = [...listed.branches].filter(([name]) => name !== "main");
   if (others.every(([, sha]) => inMain(sha))) return { ok: true, pushed: [], held: [] };
@@ -156,10 +156,10 @@ const followLocked = (config, project, { paths, checkout, bundle, factoryUid, un
   const known = new Map([...listed.branches].filter(([name, sha]) => bases.has(name) && has(sha)));
   // FLW-D23: when GitHub's main couldn't be brought, the staging repo lacks it, but the mailbox's main may still be one
   // GitHub has: known only when the user's checkout, which has fetched GitHub's, shows it is an ancestor.
-  if (!known.has("main") && gitHubMain !== undefined) {
+  if (!known.has("main")) {
     const stagingMain = stagingGit(staging, ["rev-parse", "--verify", "--quiet", `${HEADS}main`]);
     const older = stagingMain.status === 0 ? stagingMain.stdout.trim() : "";
-    if (isOid(older) && isAncestorIn(checkout, older, gitHubMain)) known.set("main", older);
+    if (isOid(older) && inGitHubMain(older)) known.set("main", older);
   }
   const judge = (branch) => judgeBranch(staging, { branch, tip: mailbox.get(branch), onGitHub: listed.branches.get(branch), has, bases, known });
   const pushed = [];

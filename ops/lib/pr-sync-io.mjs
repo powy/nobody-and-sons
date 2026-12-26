@@ -186,7 +186,7 @@ const bringMain = (config, project, { paths, checkout, take, factoryGid, say, un
   if (remote.status !== 0) return stop(`git ls-remote origin failed: ${failed(remote)}`);
   const mismatch = trackingRefusal(tracking, remoteMainSha(remote.stdout));
   if (mismatch) return stop(mismatch);
-  // FLW-R1: main hasn't moved: nothing to bundle, factory not asked.
+  // FLW-R1: the mailbox already has it (only the checkout was behind): nothing to bundle, factory not asked.
   if (mailboxMain(paths) === tracking) {
     say(`the mailbox's main is already GitHub's main, ${tracking}`);
     return { ok: true, moved: false, sha: tracking };

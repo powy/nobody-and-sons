@@ -3,12 +3,13 @@
 // FLW-R1), as you, by nbs pr --sync's path (PRM-R3): fetched into the checkout's origin/main, checked against GitHub,
 // bundled, then taken by factory through ADR-0015's wrapper with sudo -n (ADR-0025: no password; asked, it fails).
 // GitHub's main is compared first: nothing is fetched when the mailbox and the checkout have it. A main that can't be
-// brought is said once per commit (FLW-D23), and the run still fails each time. Run by the nbs-sync-main user timer every 15
-// minutes (ops/sync-main-timer.mjs); its log is the journal: journalctl --user -u nbs-sync-main.
-// Then (FLW-R14, FLW-S7), main brought or not, each project's branches on GitHub (their open PRs) follow their mailbox tip when it adds only
-// the director's merges: factory's branches bundle (sudo -n, the other wrapper), a check on content, a push from the
-// staging repo. Last (FLW-R15, FLW-S8) the mailbox's merged branches are retired by factory's third wrapper,
-// nbs-retire-merged, where main's sync went through. A project that fails is said and fails the run; the others go on.
+// brought is said once per commit (FLW-D23), and the run still fails each time. Run by the nbs-sync-main user timer
+// every 15 minutes (ops/sync-main-timer.mjs); its log is the journal: journalctl --user -u nbs-sync-main.
+// Then (FLW-R14, FLW-S7), main brought or not, each project's branches on GitHub (their open PRs) follow their mailbox
+// tip when it adds only the director's merges: factory's branches bundle (sudo -n, the other wrapper), a check on
+// content, a push from the staging repo. Last (FLW-R15, FLW-S8), where main's sync went through, the mailbox's merged
+// branches are retired by factory's third wrapper, nbs-retire-merged. A project that fails is said and fails the run;
+// the others go on.
 // Usage: node ops/sync-main.mjs [--host <name>] [--dry-run]
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";

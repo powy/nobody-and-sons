@@ -53,8 +53,8 @@ const writeHeld = (file: string, remember: object | null): void => {
   renameSync(`${file}.tmp`, file);
 };
 
-/** FLW-D23: whether this run says the project's sync failure; what it said is kept for the next run. */
-const saysFailure = (config: object, project: string, result: ProjectResult, sayError: (line: string) => void): boolean => {
+/** FLW-D23: main-held.json brought up to this run's result; returns whether the result is a failure to say now. */
+const rememberResult = (config: object, project: string, result: ProjectResult, sayError: (line: string) => void): boolean => {
   const file = heldFile(config, project);
   const { say, remember } = mainHeld(readHeld(file), result);
   try {
@@ -76,17 +76,18 @@ export const syncProjects = (config: object, projects: string[], options: SyncRu
   // A sync of yours (nbs pr) running for that project: it brings main in itself, so this is no failure.
   for (const busy of results.filter((result) => result.busy)) say(`${busy.project}: skipped, ${busy.error}`);
   if (dryRun) for (const result of results.filter(({ ok }) => ok)) say(wouldBringLine(result.project, result));
-  // FLW-D23: a dry run says every failure and remembers none; a busy project keeps what was said.
-  const alreadySaid = new Set(dryRun ? [] : results.filter((result) => !result.busy && !saysFailure(config, result.project, result, sayError)).map(({ project }) => project));
+  // FLW-D23: a dry run says every failure it meets and remembers none; a busy project keeps what was said.
+  const newFailures = new Map(results.filter((result) => !result.busy).map((result) => [result.project, dryRun || rememberResult(config, result.project, result, sayError)]));
   const counted = results.map((result) => (result.busy ? { project: result.project, ok: true, moved: false } : result));
   // Each line on its own stream: a failure is an error in the journal, a moved main is not.
-  const toSay = counted.filter((result) => result.ok || !alreadySaid.has(result.project));
+  const toSay = counted.filter((result) => result.ok || newFailures.get(result.project));
   for (const result of toSay) for (const line of syncReport([result]).lines) (result.ok ? say : sayError)(line);
   // FLW-R14, FLW-D23: then the branches on GitHub follow the director's refreshes, whatever became of main; a project
   // where nbs pr runs waits for the next run. Each push is said, in a real run too.
   const followed = results.filter((result) => !result.busy).map(({ project }) => ({ project, ...followSafely(config, project, options) }));
-  // GitHub still not reached is main's failure, already said; any other failure of the follow is its own.
-  for (const failure of followed.filter((result) => !result.ok && !(result.unreached && alreadySaid.has(result.project)))) {
+  // GitHub not reached for main either is one failure, main's; any other failure of the follow is its own.
+  const mainUnreached = new Set(results.filter((result) => result.unreached).map(({ project }) => project));
+  for (const failure of followed.filter((result) => !result.ok && !(result.unreached && mainUnreached.has(result.project)))) {
     sayError(`${failure.project}: open PRs not followed: ${failure.error}`);
   }
   // FLW-R15: then the mailbox's merged branches are retired, by factory's wrapper, only where the sync went through (a

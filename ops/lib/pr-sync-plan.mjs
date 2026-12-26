@@ -32,6 +32,7 @@ export const syncDryRunLines = (config, project, { unattended = false } = {}) =>
   return [
     `cd ${checkoutPath(config, project)}`,
     `${shellLine(["git", "remote", "get-url", "origin"])} (must be the host file's GitHub repo)`,
+    `${shellLine(["git", "ls-remote", "origin", "refs/heads/main"])} (nothing more when the mailbox and the checkout have it)`,
     `${shellLine(["git", ...MAIN_FETCH])} (objects checked: fetch.fsckObjects, transfer.fsckObjects)`,
     `${shellLine(["git", "ls-remote", "origin", "refs/heads/main"])} (must be origin/main)`,
     `${shellLine(["git", "bundle", "create", `${paths.mainBundle}.new`, "refs/remotes/origin/main"])} [^<the mailbox's main, when the staging repo knows it>], checked with git bundle list-heads, group factory, chmod 640, renamed to ${paths.mainBundle}`,
