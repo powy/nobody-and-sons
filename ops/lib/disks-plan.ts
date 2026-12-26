@@ -50,8 +50,12 @@ export const diskFolders = (config: Config, factory: { state?: string; [key: str
   return [{ what: "state", path: factory.state as string }, ...(config.projects ?? []).map((project) => logsFolder(config, project.name, refused.get(project.name)))];
 };
 
+const LOGS_OF = "logs of ";
+/** HRLY-D12: whether a recorded entry is the logs of a project other than this one; the shared disks are no project's. */
+export const isOtherProjectsLogs = (what: string, project: string): boolean => what.startsWith(LOGS_OF) && what !== `${LOGS_OF}${project}`;
+
 const logsFolder = (config: Config, name: string, refusal: string | undefined): Folder => {
-  const folder = { what: `logs of ${name}`, path: workspacePaths(config, name).logs };
+  const folder = { what: `${LOGS_OF}${name}`, path: workspacePaths(config, name).logs };
   return refusal === undefined ? folder : { ...folder, error: `not read: ${refusal}` };
 };
 
