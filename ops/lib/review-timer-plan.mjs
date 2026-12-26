@@ -4,6 +4,7 @@
 // and systemctl --user are in ops/lib/user-timer-io.mjs.
 import { ENGINE_LINK, NODE_BIN } from "./layout.mjs";
 import { emptyPlan } from "./plan.mjs";
+import { PREPARE_BUSY } from "./prepare-review.ts";
 import { planUserTimer, unitPaths, userUnitStops } from "./prune-timer-plan.mjs";
 import { planReviewsRename } from "./user-state-move.ts";
 
@@ -38,6 +39,8 @@ export const reviewUnits = ({ hostName }) => ({
     "NoNewPrivileges=yes",
     // It reads files and writes a report: fifteen minutes is a hung read, not a slow one.
     "TimeoutStartSec=15min",
+    // PRV-D6: refused because another prepare holds the lock: not a failure of the unit.
+    `SuccessExitStatus=${PREPARE_BUSY}`,
     "",
   ].join("\n"),
   timer: [
