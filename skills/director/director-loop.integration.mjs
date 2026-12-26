@@ -64,7 +64,8 @@ if [ -n "$DIRECTOR_UPKEEP" ]; then
              printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
     markers) git add -A; git commit -q --no-edit; printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
     litter) git merge --abort; git switch -q --detach origin/main~1; echo scratch > scratch.txt; echo mine > work-a.txt;;
-    nested) git init -q nested; echo x > nested/x;;
+    nested) git init -q nested; echo x > nested/x; echo scratch > scratch.txt;;
+    submodule) git init -q sub; git -C sub -c user.name=t -c user.email=t@t.invalid commit -q --allow-empty -m sub;;
     ours) git checkout -q --ours .; git add -A; git commit -q --no-edit; printf '{"outcome":"done","summary":"kept ours"}' > "$DIRECTOR_OUTCOME";;
     bad) echo bad > work-a.txt; git add -A; git commit -q --no-edit; printf '{"outcome":"done","summary":"kept both"}' > "$DIRECTOR_OUTCOME";;
     third) printf 'a\\nmain own\\n' > work-a.txt; git add -A; git commit -q --no-edit; git merge -q --no-edit origin/feat/other
@@ -2415,8 +2416,8 @@ test("FLW-D25: a short session that leaves markers, breaks the light check, retu
 
 test("FLW-D25 (review): the files a failed short session left are kept at a ref, off the stash stack, said, and the long one starts", () => {
   const { home } = smallConflict("short-litter", ["litter", "resolve"]);
-  assert.match(settleUpkeep(home, "a").stdout, /a: its short upkeep session left files in .*scratch\.txt.*: kept at refs\/nbs\/found\/.*-a-upkeep\/files/);
-  const ref = git(shop(home), "for-each-ref", "--format=%(refname)", "refs/nbs/found/");
+  assert.match(settleUpkeep(home, "a").stdout, /a: its short upkeep session left files in .*scratch\.txt.*: kept at refs\/nbs\/found-files\/.*-a-upkeep$/m);
+  const ref = git(shop(home), "for-each-ref", "--format=%(refname)", "refs/nbs/found-files/");
   assert.equal(git(shop(home), "show", `${ref}^3:scratch.txt`), "scratch");
   assert.equal(git(shop(home), "stash", "list"), "", "no later session can pop them");
   assert.equal(git(shop(home), "branch", "--show-current"), "feat/a", "the checkout back on its branch");
@@ -2428,7 +2429,26 @@ test("FLW-D25 (review): the files a failed short session left are kept at a ref,
 
 test("FLW-D25 (review): a repository a short session made in the checkout, which a stash leaves there, is said to be removed by hand", () => {
   const { home } = smallConflict("short-nested", ["nested"]);
-  assert.match(settleUpkeep(home, "a").stdout, /still there, to remove by hand: .*nested/);
+  assert.match(settleUpkeep(home, "a").stdout, /scratch\.txt.*: kept at refs\/nbs\/found-files\/\S+; still there, to remove by hand: .*nested/);
+});
+
+test("FLW-D25 (review): what a short session left that git can't stash never takes an older stash of the checkout", () => {
+  const home = makeHome("short-submodule", { roadmap: "- a: First\n", settings: { upkeepSmallFiles: undefined } });
+  writeFileSync(join(home, "upkeep.mode"), "submodule\n");
+  const other = otherClone(home, "other");
+  git(other, "update-index", "--add", "--cacheinfo", `160000,${"1".repeat(40)},sub`);
+  git(other, "commit", "-qm", "feat: a submodule");
+  git(other, "push", "-q", "origin", "main");
+  step(home);
+  settle(home, "a");
+  writeFileSync(join(shop(home), "mine.txt"), "the user's");
+  git(shop(home), "stash", "push", "-q", "-u", "-m", "mine");
+  const stashes = git(shop(home), "stash", "list", "--format=%H %gs");
+  moveMain(home, "work-a.txt", "main's own\n");
+  assert.match(step(home).stdout, /a short upkeep session/);
+  assert.match(settleUpkeep(home, "a").stdout, /left files in [^:]*: still there, to remove by hand: .*sub/);
+  assert.equal(git(shop(home), "stash", "list", "--format=%H %gs"), stashes);
+  assert.equal(git(shop(home), "for-each-ref", "refs/nbs/found-files/"), "");
 });
 
 test("FLW-D25 (review): a file over 1 MiB with a ======= of its own, resolved, is pushed", () => {
