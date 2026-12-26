@@ -134,6 +134,13 @@ test("CHK-D6: a run that fails leaves no pass of its commit, one recorded meanwh
   assert.deepEqual(readdirSync(passes), []);
 });
 
+test("CHK-D6: a time limit that is no whole number of milliseconds still runs the check", () => {
+  const { home, shop, passes } = makeHome("fraction", { taskHours: 1.1, fullCheckCommand: "true" });
+  const result = run(home, shop);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(readdirSync(passes).length, 1);
+});
+
 test("CHK-D6: a check cut off by its time limit is no pass, even when the command then exits 0", () => {
   const { home, shop, passes } = makeHome("cut-off", { taskHours: 0.0003, fullCheckCommand: "trap 'exit 0' TERM; while :; do sleep 0.1; done" });
   const result = run(home, shop);

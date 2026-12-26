@@ -61,6 +61,7 @@ const runInCopy = (checkout, commit, { fullCheckCommand, taskHours }) => {
   if (copy.problem !== undefined) throw new Error(`the clean copy of ${commit.slice(0, 12)} could not be made: ${copy.problem}`);
   try {
     const startedAt = Date.now();
+    // Rounded: Node refuses a time limit that is not a whole number of milliseconds (1.1 hours gives one).
     const result = spawnSync("sh", ["-c", fullCheckCommand], { cwd: copy.path, stdio: ["ignore", "inherit", "inherit"], env: checkEnvironment(), timeout: Math.round(taskHours * HOUR_MS) });
     const cutOff = result.error?.message ?? result.signal;
     if (cutOff) console.error(`the full check was cut off: ${cutOff}`);
