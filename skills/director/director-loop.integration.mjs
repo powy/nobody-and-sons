@@ -131,13 +131,19 @@ for agent in $agents; do
 done
 # REV-R6: a slice that also updates its spec's Status header, as a feature's first slice does.
 [ "$mode" != done-slice ] || { sed -i 's/^Status: .*/Status: slices in progress/' docs/specs/PAY-payments.md; mode=done; }
+# CUT-R6: <mode>-general also calls the general review's command, answered with an error; done-notrun's review document
+# says that it was not run.
+case "$mode" in *-general) mode=\${mode%-general}
+  printf '%s\\n' '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t-general","name":"Bash","input":{"command":"bash ~/other-review.sh origin/main"}}]}}' '{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t-general","is_error":true,"content":"Exit code 127"}]}}';;
+esac
+notrun=""; [ "$mode" != done-notrun ] || { notrun=yes; mode=done; }
 case "$mode" in
   done|done-noagents|done-somemissing|done-norisk|done-arbiterfirst|done-noreview|done-badreview|done-readonly) echo "$DIRECTOR_TASK" > "work-$DIRECTOR_TASK.txt"
         # CHK-R4: a file the session leaves, ignored by git: only its own copy has it.
         echo left > leftover.txt; echo leftover.txt >> "$(git rev-parse --git-path info/exclude)"
         # DIR-R8, DIR-D23: the review document a done task's branch carries, the kit's report (none, or one lacking a
         # section, for the two others).
-        if [ "$mode" != done-noreview ]; then mkdir -p docs/reports; { printf '# feat: %s\n\n- **Task ID:** 2026-12-07-2300Z_none_%s\n- **Spec / slice:** none\n- **Ticket:** none\n- **PR:** base: main\n- **Feature flag:** none\n\n## Context\nwork\n\n## Decisions made during the work\nnone\n\n## How to check\ncat\n\n' "$DIRECTOR_TASK" "$DIRECTOR_TASK"; [ "$mode" = done-badreview ] || printf '## Verification\nfine\n'; } > "docs/reports/2026-12-07-2300Z_none_$DIRECTOR_TASK.md"; fi
+        if [ "$mode" != done-noreview ]; then mkdir -p docs/reports; { printf '# feat: %s\n\n- **Task ID:** 2026-12-07-2300Z_none_%s\n- **Spec / slice:** none\n- **Ticket:** none\n- **PR:** base: main\n- **Feature flag:** none\n\n## Context\nwork\n\n## Decisions made during the work\nnone\n\n## How to check\ncat\n\n' "$DIRECTOR_TASK" "$DIRECTOR_TASK"; [ "$mode" = done-badreview ] || printf '## Verification\nfine\n'; [ -z "$notrun" ] || printf 'General review: not run (not signed in)\n'; } > "docs/reports/2026-12-07-2300Z_none_$DIRECTOR_TASK.md"; fi
         git add . && git commit -qm "feat: $DIRECTOR_TASK"
         # CHK-D6: what the session runs on its final commit, when the test gives it.
         [ ! -f "$HOME/final.sh" ] || sh "$HOME/final.sh"
@@ -3529,4 +3535,83 @@ test("CHK-D7, REV-D11: the review copy rewritten for a new base, its tip unmoved
   assert.equal(mailboxTip(home, "feat/b"), tip);
   assert.match(reviewCopyOf(home, "b"), /^Stack: 2 of 2 on feat\/a, base main$/m);
   assert.equal(reviewCopyOf(home, "b").match(NOTE_LINE)?.[0], line);
+});
+
+// CUT-R6: the general review by another model, once a setting names its command.
+const GENERAL_REVIEW = { generalReviewCommand: "bash ~/other-review.sh" };
+const NOT_ATTEMPTED = "General review: not run (not attempted)";
+
+test("CUT-R6: without the setting, nothing about a general review is asked, judged or written", () => {
+  const home = makeHome("general-unset", { roadmap: "- a: First\n" });
+  step(home);
+  const task = settle(home, "a");
+  assert.equal(task.state, "done");
+  for (const text of [taskCalls(home)[0], JSON.stringify(task), reviewCopyOf(home, "a")]) assert.doesNotMatch(text, /general.?review/i);
+});
+
+test("CUT-R6: a session that ran the command, even answered with an error, or whose review document says why not, is delivered at once", () => {
+  for (const mode of ["done-general", "done-notrun"]) {
+    const home = makeHome(`general-${mode}`, { roadmap: "- a: First\n", modes: [mode], settings: GENERAL_REVIEW });
+    step(home);
+    const task = settle(home, "a");
+    assert.deepEqual([task.state, task.attempts.length], ["done", 1], JSON.stringify(task));
+    assert.ok(!reviewCopyOf(home, "a").includes(NOT_ATTEMPTED));
+  }
+});
+
+test("CUT-R6, CUT-Q13: with neither, refused once, the attempt not counted; then delivered, the review copy saying so, still after a refresh", () => {
+  const home = makeHome("general-missing", { roadmap: "- a: First\n", settings: { ...GENERAL_REVIEW, maxAttempts: 1, checkCommand: "true", fullCheckCommand: RECORD_CHECK } });
+  step(home);
+  const refused = settle(home, "a");
+  assert.deepEqual([refused.state, refused.attempts[0].result], ["waiting", "incomplete"], JSON.stringify(refused));
+  assert.deepEqual(checksRan(home), []);
+  assert.ok(!mailboxBranches(home).includes("feat/a"));
+  assert.equal(settle(home, "a").state, "done");
+  assert.match(taskCalls(home)[1], /attempt 1: incomplete \(.*run its command.*General review: not run \(<reason>\)/);
+  assert.match(reviewCopyOf(home, "a"), /^# feat: a\n\nStack: [^\n]*\n\nGeneral review: not run \(not attempted\)\n/);
+  const delivered = mailboxTip(home, "feat/a");
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  assert.notEqual(mailboxTip(home, "feat/a"), delivered, "refreshed");
+  assert.equal(reviewCopyOf(home, "a").split(NOT_ATTEMPTED).length, 2, "said once");
+});
+
+test("CUT-R6, CUT-Q13: a refusal for a missing agent or review document names the general review too, is a failed attempt, and is the one refusal", () => {
+  for (const [mode, refusal] of [["done-norisk", /no run of the reviewer-risk agent:.*general review/], ["done-noreview", /^no review document: .*general review/]]) {
+    const home = makeHome(`general-and-${mode}`, { roadmap: "- a: First\n", modes: [mode, "done"], settings: GENERAL_REVIEW });
+    step(home);
+    const [attempt] = settle(home, "a").attempts;
+    assert.equal(attempt.result, "failed");
+    assert.match(attempt.reason, refusal);
+    const task = settle(home, "a");
+    assert.deepEqual([task.state, task.attempts.length], ["done", 2], JSON.stringify(task));
+    assert.ok(reviewCopyOf(home, "a").includes(NOT_ATTEMPTED));
+  }
+});
+
+test("CUT-R6: a correction is judged as a task is: refused once on its own count, then delivered with a run, the copy's line gone", () => {
+  const home = makeHome("general-correction", { roadmap: "- a: First\n", modes: ["done", "done", "correct", "correct-general"], settings: { ...GENERAL_REVIEW, maxAttempts: 1 } });
+  step(home);
+  settle(home, "a");
+  settle(home, "a");
+  assert.ok(reviewCopyOf(home, "a").includes(NOT_ATTEMPTED));
+  writeCorrection(home, "20261215T100000Z", "a");
+  step(home);
+  assert.equal(settle(home, "a").attempts.at(-1).result, "incomplete");
+  const task = settle(home, "a");
+  assert.deepEqual([task.state, task.attempts.length], ["done", 4], JSON.stringify(task));
+  for (const call of taskCalls(home)) assert.ok(call.includes("`bash ~/other-review.sh origin/main`"), call);
+  assert.ok(!reviewCopyOf(home, "a").includes(NOT_ATTEMPTED));
+});
+
+test("CUT-R6, CUT-D22: in a stack, the prompt gives the command with the branch's own base", () => {
+  const home = makeHome("general-stack", { roadmap: "- a: First\n- b: Second\n  - after: a\n", modes: ["done-general", "done-general", "correct-general"], settings: GENERAL_REVIEW });
+  buildAll(home, ["a", "b"]);
+  writeCorrection(home, "20261215T100000Z", "b");
+  step(home);
+  assert.equal(settle(home, "b").state, "done");
+  const [first, second, corrected] = taskCalls(home);
+  assert.ok(first.includes("`bash ~/other-review.sh origin/main`"));
+  assert.ok(second.includes("`bash ~/other-review.sh origin/feat/a`"));
+  assert.ok(corrected.includes("`bash ~/other-review.sh origin/feat/a`"), corrected);
 });

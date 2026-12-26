@@ -16,6 +16,7 @@ test("DIR-R1: no settings file takes every default", () => {
     fullCheckCommand: null,
     reuseFullCheck: true,
     fullCheckRuns: 2,
+    generalReviewCommand: null,
     directorModel: "opus",
     directorEffort: "high",
     taskModel: "sonnet",
@@ -40,6 +41,7 @@ test("DIR-R1: a missing key takes its default; the keys given are kept", () => {
     fullCheckCommand: null,
     reuseFullCheck: true,
     fullCheckRuns: 2,
+    generalReviewCommand: null,
     directorModel: "opus",
     directorEffort: "high",
     taskModel: "sonnet",
@@ -48,6 +50,12 @@ test("DIR-R1: a missing key takes its default; the keys given are kept", () => {
     upkeepEffort: "medium",
     slicesPerTurn: 4,
   });
+});
+
+test("CUT-R6: the general review's command is kept as given, null included", () => {
+  for (const generalReviewCommand of ["bash ~/bin/other-review.sh", null]) {
+    assert.equal(parseSettings(JSON.stringify({ generalReviewCommand })).settings?.generalReviewCommand, generalReviewCommand);
+  }
 });
 
 test("DIR-R1: invalid JSON is refused with a reason", () => {
@@ -66,6 +74,8 @@ test("DIR-R1: invalid values are refused, naming the key", () => {
     [{ maxConcurrentTasks: 1.5 }, /maxConcurrentTasks/],
     [{ keepGoing: "yes" }, /keepGoing/],
     [{ unreviewedLimit: -3 }, /unreviewedLimit/],
+    [{ generalReviewCommand: "  " }, /generalReviewCommand must be a shell command, or null/],
+    [{ generalReviewCommand: true }, /generalReviewCommand must be a shell command, or null/],
     [[], /object/],
   ];
   for (const [value, reason] of cases) {
