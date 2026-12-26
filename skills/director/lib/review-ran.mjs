@@ -2,9 +2,9 @@
 // Judged from the session's own log (the stream-json file of sessions/), never from what the session says. Pure.
 
 const ARBITER = "arbiter";
-const REQUIRED_REVIEWERS = ["reviewer-correctness", "reviewer-design"];
+const REQUIRED_REVIEWERS = ["reviewer-correctness", "reviewer-design", "reviewer-risk"];
 
-/** CHK-R9: the agents a done session must have launched: the arbiter, and the review skill's two standing reviewers. */
+/** CHK-R9, CUT-R4: the agents a done session must have launched: the arbiter, and the review skill's three reviewers. */
 export const REQUIRED_AGENTS = [ARBITER, ...REQUIRED_REVIEWERS];
 
 /** The tools that launch a subagent (named `Agent` today, `Task` before). */
@@ -143,7 +143,7 @@ export const retryReviewText = (attempts) => {
   if (last === undefined) return "";
   const refused = refusedFor(last);
   return [
-    `Before you answer \`done\`, run the ${REQUIRED_REVIEWERS.join(" and ")} agents again, on the code as it ends, then the ${ARBITER} after the last of them has finished, on their findings, even when there are none, and even if an earlier attempt ran them or you change nothing: the loop judges only this attempt's own log, and refuses a \`done\` whose log lacks a finished run of any of them. An arbiter run before the reviewers' end, such as the one on the tests, doesn't count for the one after them.`,
+    `Before you answer \`done\`, run the ${REQUIRED_REVIEWERS.join(", ")} agents again, on the code as it ends, then the ${ARBITER} after the last of them has finished, on their findings, even when there are none, and even if an earlier attempt ran them or you change nothing: the loop judges only this attempt's own log, and refuses a \`done\` whose log lacks a finished run of any of them. An arbiter run before the reviewers' end, such as the one on the tests, doesn't count for the one after them.`,
     refused === null ? "" : `The last attempt was refused for this: ${refused}.`,
   ]
     .filter(Boolean)

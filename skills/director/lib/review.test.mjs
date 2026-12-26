@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { REQUIRED_AGENTS } from "./review-ran.mjs";
 import {
   OPTIONAL_SECTIONS,
   REPORT_HEADER_FIELDS,
@@ -107,6 +108,13 @@ test("DIR-R7, DIR-D23: the task's rules ask for the kit's report as the loop che
   for (const field of REPORT_HEADER_FIELDS) assert.ok(rules.includes(`- **${field}:**`), field);
   for (const word of ["DIRECTOR_OUTCOME", "reviewTime", "To confirm:", "_none_", "arbiter", "blocked", "docs/reports/", "never push"]) assert.ok(rules.includes(word), word);
   for (const gone of ["## What and why", "## Decisions to confirm", "## Test results", "## Review time"]) assert.ok(!rules.includes(gone), gone);
+});
+
+test("CUT-R4: the task's rules name every agent the loop requires, where they say what it refuses", () => {
+  const rules = readFileSync(new URL("../TASK.md", import.meta.url), "utf8");
+  const line = rules.split("\n").find((each) => each.includes("it refuses a `done` whose log shows no launch of")) ?? "";
+  assert.ok(REQUIRED_AGENTS.includes("reviewer-risk"));
+  for (const agent of REQUIRED_AGENTS) assert.ok(line.includes(`\`${agent}\``), agent);
 });
 
 test("DIR-R7: the task's rules say how to wait for a long command, where they speak of the checks", () => {
