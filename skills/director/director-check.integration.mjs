@@ -1,0 +1,100 @@
+// Integration (CUT-R11): `nbs-director check <folder>` on scratch folders, run through the launcher in a scratch home
+// without a director's folder or a running loop.
+// Prerequisite: node, bash. Run: node --test skills/director/director-check.integration.mjs
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { VM_LAYER } from "../../ops/lib/base-image-content.mjs";
+
+const repo = new URL("../../", import.meta.url).pathname;
+const launcher = new URL("nbs-director", import.meta.url).pathname;
+const helper = new URL("director-check.mjs", import.meta.url).pathname;
+const scratch = mkdtempSync(join(tmpdir(), "nbs-director-check-"));
+after(() => rmSync(scratch, { recursive: true, force: true }));
+
+/** A home holding `sent/` with these files ({ path: text }). */
+const makeHome = (name, files) => {
+  const home = join(scratch, name);
+  mkdirSync(join(home, "sent"), { recursive: true });
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(dirname(join(home, "sent", path)), { recursive: true });
+    writeFileSync(join(home, "sent", path), text);
+  }
+  return home;
+};
+const run = (home, args, env = { NBS_DIRECTOR_CHECK: helper }) =>
+  spawnSync("bash", [launcher, ...args], { cwd: home, encoding: "utf8", timeout: 30_000, env: { PATH: process.env.PATH, HOME: home, NBS_NODE: process.execPath, ...env } });
+const lines = (text) => text.split("\n").filter(Boolean);
+/** Every path under a folder, with its content and the time it last changed. */
+const snapshot = (folder) =>
+  readdirSync(folder, { recursive: true }).sort().map((path) => {
+    const stat = statSync(join(folder, path));
+    return [path, stat.mtimeMs, stat.isFile() ? readFileSync(join(folder, path), "utf8") : null];
+  });
+
+const CLEAN = { "roadmap.md": "- a: A\n- b: B\n  - after: a\n- stop: wait\n- c: C\n", "settings.json": '{"keepGoing": true}', "goals.md": "# Goals\n", "cuts/one.md": "## a\n", "cuts/two.md": "## b\n" };
+
+test("CUT-R11: a clean folder: its counts on stdout, exit 0, and nothing changed in the home", () => {
+  const home = makeHome("clean", CLEAN);
+  const before = snapshot(home);
+  const result = run(home, ["check", "sent"]);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, "roadmap folder checked: items 3, chains 2, stop lines 1\n");
+  assert.equal(result.stderr, "");
+  assert.deepEqual(snapshot(home), before);
+});
+
+test("CUT-R11: every problem on a line of stderr, exit 1, no success line, nothing changed", () => {
+  const home = makeHome("wrong", { ...CLEAN, "settings.json": '{"keepGoing": 1, "nope": 1}', "cuts/two.md": "## a\n## z\n" });
+  mkdirSync(join(home, "sent", "cuts", "old"));
+  const before = snapshot(home);
+  const result = run(home, ["check", join(home, "sent")]);
+  assert.equal(result.status, 1);
+  assert.equal(result.stdout, "");
+  const found = lines(result.stderr);
+  assert.equal(found.length, 5, result.stderr);
+  for (const [index, pattern] of [/^settings\.json: keepGoing/, /^settings\.json: unknown key nope/, /^cuts\/old: /, /^cuts\/: a has 2 sections/, /^cuts\/two\.md line 2: /].entries()) assert.match(found[index], pattern);
+  assert.deepEqual(snapshot(home), before);
+});
+
+test("CUT-R11: only roadmap.md is needed; a folder without it, or that isn't there, is refused", () => {
+  assert.equal(run(makeHome("alone", { "roadmap.md": "- a: A\n" }), ["check", "sent"]).status, 0);
+  for (const folder of ["sent", "nowhere"]) {
+    const result = run(makeHome(`none-${folder}`, { "goals.md": "x\n" }), ["check", folder]);
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /^roadmap\.md: not in the folder/);
+  }
+  const file = run(makeHome("cuts-a-file", { "roadmap.md": "- a: A\n", cuts: "x\n" }), ["check", "sent"]);
+  assert.equal(file.status, 1);
+  assert.match(file.stderr, /^cuts\/: /);
+});
+
+test("CUT-R11: an argument it doesn't know, or an empty folder name, is refused: usage, exit 2", () => {
+  const home = makeHome("usage", CLEAN);
+  for (const args of [["sent", "more"], ["--against", "shop"], ["sent", "--dry-run"], ["--dry-run"], [""]]) {
+    const result = run(home, ["check", ...args]);
+    assert.equal(result.status, 2, args.join(" "));
+    assert.match(result.stderr, /usage: nbs-director check <folder>/);
+    assert.equal(result.stdout, "");
+  }
+});
+
+test("CUT-R11: `nbs-director check` alone is still the project of that name", () => {
+  const result = run(makeHome("project", {}), ["check"]);
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /No repo at .*\/check/);
+});
+
+test("CUT-R11: the files the image installs are enough, at the path the launcher takes without its test override", () => {
+  const home = makeHome("installed", CLEAN);
+  const prefix = "/home/agent/";
+  for (const { source, target } of VM_LAYER.filter((file) => file.target.startsWith(prefix))) {
+    mkdirSync(dirname(join(home, target.slice(prefix.length))), { recursive: true });
+    cpSync(join(repo, source), join(home, target.slice(prefix.length)));
+  }
+  const result = run(home, ["check", "sent"], {});
+  assert.equal(result.status, 0, result.stderr);
+});
