@@ -44,6 +44,8 @@ Review, in two passes: triage the cards (yes, no, refine), then order the yeses 
 
 Loop: a service relaunches the director headless every few minutes; each turn starts from a fresh context and reads its state from the files.
 
+Two roles ([ADR-0026](adr/0026-builder-and-corrector.md), proposed, not built yet): a builder takes the roadmap and delivers each branch with its report as the last commit; a corrector owns every delivered branch until its merge (corrections, following `main`). By default only one works at a time, and a correction the user asks for interrupts the builder.
+
 ## Feature agent autonomy
 
 - Choices are identified in the spec, each with a default assumption, and settled by the user in a review together with the spec approval. This is the only mandatory stop for the user.
@@ -122,7 +124,9 @@ One factory root per host, split by owner ([ADR-0023](adr/0023-one-root-split-by
 - Commands: factory init/update on a machine; project init/update from a GitHub address; start the work on a project (memory check, VM start, files updated, director started); stop it (director stopped properly, latest work brought back, VM shut down).
 - A local copy of each project's branches, reports and logs, kept up to date and read-only from the VM's side, so reviewing never needs the VM.
 - One review interface in the factory (technology to choose): every project's state, review of finished slices with their impacts and decisions ranked, creating the PR, the to-do list. Until it exists, the review report and `to-review.md` carry the same information.
+- The interface from a phone: only through Tailscale Serve, from the tailnet to the interface's loopback address, and only for a device paired with a code printed on the host; never from a VM or the open Internet ([ADR-0027](adr/0027-remote-access-through-serve-and-paired-devices.md), proposed; spec [RMT](specs/RMT-remote-interface.md)).
 - PR queue: creating a PR merges the current `main` into the branch first, then merges it with a merge commit once CI passes ([ADR-0017](adr/0017-merge-commits.md)), one PR after the other, under the user's account.
+- The board: every unmerged branch with its stage and its next action; the user approves a send, a correction or a merge from the interface, each act that reaches GitHub from one prepared plan shown in full. The queue is the project's own; a project without one is merged directly, behind a warning ([ADR-0028](adr/0028-acts-approved-from-the-interface.md), proposed; spec [BRD](specs/BRD-board.md)).
 
 ## Rhythm and quota
 
@@ -137,5 +141,5 @@ One factory root per host, split by owner ([ADR-0023](adr/0023-one-root-split-by
 - A project of the factory like any other, in its own VM; nothing reaches the running factory until the user merges it and runs it on the host. The orchestrator never schedules work on the factory itself ([ADR-0007](adr/0007-factory-developed-as-a-project.md)).
 - Its VM, the nbs dev VM, has a test-host profile set in the config: libvirt and nested KVM, a host copy to run the factory's scripts against. Same trust boundaries as every project; the copy never cuts the dev VM's own access; nothing built in it reaches the host. Nested virtualization stays available in every VM ([ADR-0008](adr/0008-nbs-dev-vm-test-host-profile.md)).
 - Script if deterministic, skill if it needs judgment, configuration if it varies per host or project. Secrets outside the repo.
-- Scripts in Node, built-in modules only at run time; configuration in JSON ([ADR-0002](adr/0002-node-built-in-modules-only.md)). `ops/lib/` becomes TypeScript, run by Node's type stripping and checked by a dev-only `tsc` in CI; the entry scripts stay `.mjs` ([ADR-0018](adr/0018-typescript-dev-only-typecheck.md), proposed). The review interface may use pinned npm packages, installed with `npm ci --ignore-scripts` (the first: a Markdown renderer for the reports); the scripts that change the system stay on built-in modules ([ADR-0024](adr/0024-interface-may-use-npm-packages.md), proposed).
+- Scripts in Node, built-in modules only at run time; configuration in JSON ([ADR-0002](adr/0002-node-built-in-modules-only.md)). `ops/lib/` becomes TypeScript, run by Node's type stripping and checked by a dev-only `tsc` in CI; the entry scripts stay `.mjs` ([ADR-0018](adr/0018-typescript-dev-only-typecheck.md), proposed). The review interface may use pinned npm packages, installed with `npm ci --ignore-scripts` (the first: a Markdown renderer for the reports); the scripts that change the system stay on built-in modules ([ADR-0024](adr/0024-interface-may-use-npm-packages.md)).
 - The kit (multi-tool agent-setup, and project-kit) is copied in `kit/` and evolves separately from the personal version. Later, the other tools of the kit (Codex, Antigravity, Vibe) will give second opinions, such as a multi-model validator.
