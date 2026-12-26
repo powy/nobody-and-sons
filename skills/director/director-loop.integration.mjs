@@ -116,15 +116,21 @@ echo "$DIRECTOR_TASK $DIRECTOR_BRANCH $(git branch --show-current) $PWD" >> "$HO
 # FLW-S4: a correction's attempt gets its file's path.
 [ -z "$DIRECTOR_CORRECTION" ] || echo "$DIRECTOR_TASK $DIRECTOR_CORRECTION" >> "$HOME/corrections.seen"
 cat "$HOME/event.json"
-# CHK-R9: the session's log shows the arbiter and the reviewers launched (and answered), unless the mode is done-noagents
-# (none launched) or done-somemissing (the arbiter only).
-for agent in arbiter reviewer-correctness reviewer-design; do
-  [ "$mode" != done-noagents ] || break
-  [ "$mode" != done-somemissing ] || [ "$agent" = arbiter ] || break
+# CHK-R9: the session's log shows the reviewers, then the arbiter, launched (and answered), unless the mode is
+# done-noagents (none launched), done-somemissing (the arbiter only) or done-arbiterfirst (the arbiter before them only).
+case "$mode" in
+  done-noagents) agents="";;
+  done-somemissing) agents="arbiter";;
+  done-arbiterfirst) agents="arbiter reviewer-correctness reviewer-design";;
+  *) agents="reviewer-correctness reviewer-design arbiter";;
+esac
+for agent in $agents; do
   printf '{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t-%s","name":"Agent","input":{"subagent_type":"%s"}}]}}\\n{"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"t-%s","content":[{"type":"text","text":"Async agent launched successfully."}]}]},"tool_use_result":{"isAsync":true,"status":"async_launched"}}\\n{"type":"system","subtype":"task_notification","tool_use_id":"t-%s","status":"completed","summary":"report"}\\n' "$agent" "$agent" "$agent" "$agent"
 done
+# REV-R6: a slice that also updates its spec's Status header, as a feature's first slice does.
+[ "$mode" != done-slice ] || { sed -i 's/^Status: .*/Status: slices in progress/' docs/specs/PAY-payments.md; mode=done; }
 case "$mode" in
-  done|done-noagents|done-somemissing|done-noreview|done-badreview|done-readonly) echo "$DIRECTOR_TASK" > "work-$DIRECTOR_TASK.txt"
+  done|done-noagents|done-somemissing|done-arbiterfirst|done-noreview|done-badreview|done-readonly) echo "$DIRECTOR_TASK" > "work-$DIRECTOR_TASK.txt"
         # CHK-R4: a file the session leaves, ignored by git: only its own copy has it.
         echo left > leftover.txt; echo leftover.txt >> "$(git rev-parse --git-path info/exclude)"
         # DIR-R8, DIR-D23: the review document a done task's branch carries, the kit's report (none, or one lacking a
@@ -150,6 +156,7 @@ case "$mode" in
   sleep) trap 'echo interrupted >> "$HOME/interrupted"; exit 130' INT; echo half > "half-$DIRECTOR_TASK.txt"; while :; do sleep 1; done;;
   merge-half) git merge -q origin/main >/dev/null 2>&1; echo half-merged >> "$HOME/interrupted";;
   dirty) echo left > "left-$DIRECTOR_TASK.txt";;
+  leaves) git switch -q --detach; echo stray > "stray-$n.txt"; git add -A; git commit -qm "feat: stray $n";;
   unreadable) echo left > "left-$DIRECTOR_TASK.txt"; echo secret > "unreadable-$DIRECTOR_TASK.txt"; chmod 000 "unreadable-$DIRECTOR_TASK.txt";;
   orphan) node -e 'process.on("SIGINT", () => { require("fs").appendFileSync(process.env.HOME + "/interrupted", "child\\n"); process.exit(130); }); setInterval(() => {}, 1000);' &
           echo $! > "$HOME/child.pid";;
@@ -643,6 +650,78 @@ test("REV-R6: slices wait for their spec's merge while another item runs; merged
   assert.equal(taskState(home, "pay-s1").base, "main");
 });
 
+const PAY_SPEC = "docs/specs/PAY-payments.md";
+const specBlob = (home, branch) => git(join(home, "mailbox.git"), "rev-parse", `${branch}:${PAY_SPEC}`);
+const approve = (home, ...lines) => writeFileSync(join(folder(home), "approved-specs"), lines.map((line) => `${line}\n`).join(""));
+const statusOf = (home) => JSON.parse(readFileSync(join(folder(home), "status.json"), "utf8"));
+
+test("REV-R6: slices stack on a spec approved before its merge, and on each other when a slice updates the spec's Status", () => {
+  const roadmap = "- pay: Payments spec\n  - branch: docs/pay-spec\n- pay-s1: First slice\n  - after: pay\n- pay-s2: Second slice\n  - after: pay-s1\n";
+  const home = makeHome("spec-approved", { roadmap, modes: ["done-spec", "done-slice", "done"] });
+  step(home);
+  assert.equal(settle(home, "pay").state, "done");
+  approve(home, "not an approval", `${specBlob(home, "docs/pay-spec")} ${PAY_SPEC}`);
+  assert.match(step(home).stdout, /approved-specs: line 1 ignored.*not an approval/);
+  assert.equal(taskState(home, "pay-s1")?.state, "running", "the malformed line doesn't hide the good one");
+  assert.equal(taskState(home, "pay-s1").base, "docs/pay-spec");
+  assert.equal("specs" in statusOf(home), false);
+  assert.equal(settle(home, "pay-s1").state, "done");
+  assert.notEqual(specBlob(home, "feat/pay-s1"), specBlob(home, "docs/pay-spec"));
+  step(home);
+  assert.equal(taskState(home, "pay-s2")?.state, "running", "the slice's own edit of the spec isn't a new version");
+  assert.equal(taskState(home, "pay-s2").base, "feat/pay-s1");
+});
+
+test("REV-R6: a spec changed after its approval waits again, the status file saying so, until its new version is approved", () => {
+  const home = makeHome("spec-approved-older", { roadmap: "- pay: Payments spec\n  - branch: docs/pay-spec\n- pay-s1: First slice\n  - after: pay\n- y: Other\n", modes: ["done-spec", "done"] });
+  step(home);
+  assert.equal(settle(home, "pay").state, "done");
+  const first = `${specBlob(home, "docs/pay-spec")} ${PAY_SPEC}`;
+  approve(home, first);
+  const other = join(home, "other");
+  git(home, "clone", "-q", "-b", "docs/pay-spec", join(home, "mailbox.git"), "other");
+  // The Status header alone: on the spec's own branch, even that is another version.
+  writeFileSync(join(other, PAY_SPEC), "# PAY: Payments\n\nStatus: draft (one more question)\n");
+  git(other, "commit", "-qam", "docs: one more question");
+  git(other, "push", "-q", "origin", "docs/pay-spec");
+  step(home);
+  assert.equal(taskState(home, "pay-s1"), undefined, "approved at an older version: still waiting");
+  assert.equal(taskState(home, "y")?.state, "running", "the other item goes on");
+  const status = statusOf(home);
+  assert.deepEqual(status.specs, [{ branch: "docs/pay-spec", path: PAY_SPEC, approval: "approved at an older version" }]);
+  assert.equal(status.gate.go, true, "beside the gate's own fields");
+  assert.equal(settle(home, "y").state, "done");
+  approve(home, first, `${specBlob(home, "docs/pay-spec")} ${PAY_SPEC}`);
+  step(home);
+  assert.equal(taskState(home, "pay-s1")?.state, "running");
+  assert.equal("specs" in statusOf(home), false);
+});
+
+test("REV-R6: a slice that changes more of an approved spec than its own row holds the next one, the status file saying so with nothing to start", () => {
+  const roadmap = "- pay: Payments spec\n  - branch: docs/pay-spec\n- pay-s1: First slice\n  - after: pay\n- pay-s2: Second slice\n  - after: pay-s1\n";
+  const home = makeHome("spec-approved-slice", { roadmap, modes: ["done-spec", "done"] });
+  step(home);
+  assert.equal(settle(home, "pay").state, "done");
+  approve(home, `${specBlob(home, "docs/pay-spec")} ${PAY_SPEC}`);
+  step(home);
+  assert.equal(settle(home, "pay-s1")?.state, "done");
+  const other = join(home, "other");
+  git(home, "clone", "-q", "-b", "feat/pay-s1", join(home, "mailbox.git"), "other");
+  appendFileSync(join(other, PAY_SPEC), "\n- PAY-R1: refunds have no limit\n");
+  git(other, "commit", "-qam", "docs: another requirement");
+  git(other, "push", "-q", "origin", "feat/pay-s1");
+  step(home);
+  assert.equal(taskState(home, "pay-s2"), undefined);
+  assert.deepEqual(statusOf(home).specs, [{ branch: "feat/pay-s1", path: PAY_SPEC, approval: "approved at an older version" }]);
+});
+
+test("REV-R6: an approved-specs that can't be read is said and approves nothing; the loop goes on", () => {
+  const home = makeHome("spec-approved-unreadable", { roadmap: "- a: First\n" });
+  mkdirSync(join(folder(home), "approved-specs"));
+  assert.match(step(home).stdout, /approved-specs can't be read/);
+  assert.equal(taskState(home, "a").state, "running");
+});
+
 test("DIR-R3: an item whose branch already is in the mailbox goes on from it", () => {
   const home = makeHome("existing", { roadmap: "- a: First\n" });
   const other = join(home, "other");
@@ -703,6 +782,19 @@ const zombiesOf = (pid) =>
       }
     })
     .filter((process) => process?.ppid === pid && process.state === "Z");
+
+test("REV-R6: over several steps of one loop process, a malformed line of approved-specs is said once", async () => {
+  const home = makeHome("spec-approved-once", { roadmap: "- stop\n" });
+  writeFileSync(join(folder(home), "approved-specs"), "not an approval\n");
+  const { child, output, exit } = startLoop(home, { DIRECTOR_TEST_STEP_PAUSE_MS: "200" });
+  try {
+    await within((async () => { while ((output.stdout.match(/stop item next/g) ?? []).length < 3) await delay(100); })(), 30_000, "three steps");
+    assert.equal((output.stdout.match(/approved-specs: line 1 ignored/g) ?? []).length, 1);
+  } finally {
+    child.kill("SIGKILL");
+    await exit;
+  }
+});
 
 test("DIR-S2b: in its loop, an ended session is reaped during the pause, and a stop request ends the pause at once", async () => {
   const home = makeHome("reap", { roadmap: "- a: First\n" });
@@ -876,6 +968,19 @@ test("CHK-R9: only the agents missing are named", () => {
   const home = makeHome("some-agents", { roadmap: "- a: First\n", modes: ["done-somemissing"], settings: { maxAttempts: 1 } });
   step(home);
   assert.match(settle(home, "a").attempts[0].reason, /no run of the reviewer-correctness, reviewer-design agents/);
+});
+
+test("CHK-R9: a done session whose arbiter ran only before the reviewers fails; nothing is pushed, the checks don't run, the retry is told", () => {
+  const home = makeHome("arbiter-first", { roadmap: "- a: First\n", modes: ["done-arbiterfirst", "done"], settings: { fullCheckCommand: "touch \"$HOME/checked\"" } });
+  step(home);
+  const refused = settle(home, "a").attempts[0];
+  assert.equal(refused.result, "failed");
+  assert.match(refused.reason, /^arbiter: not run on the review's findings/);
+  assert.equal(existsSync(join(home, "checked")), false);
+  assert.ok(!mailboxBranches(home).includes("feat/a"));
+  assert.equal(settle(home, "a").state, "done");
+  assert.match(taskCalls(home).at(-1), /The last attempt was refused for this: arbiter: not run on the review's findings/);
+  assert.ok(mailboxBranches(home).includes("feat/a"));
 });
 
 test("DIR-R8, DIR-D23: a report in the old form (no ticket part, the five old headings) is no review document", () => {
@@ -1466,6 +1571,70 @@ test("DIR-D21: a dirty worktree left from an earlier attempt: said, the task doe
   assert.match(result.stdout, /a: .*shop-tasks\/a.*(uncommitted|dirty)/);
   assert.equal(taskState(home, "a"), undefined);
   assert.ok(existsSync(join(worktree(home, "a"), "stray.txt")), "nothing lost");
+});
+
+test("DIR-D21: a worktree whose session left the branch with commits no branch has is kept, said with its commit; the next attempts start beside it", () => {
+  const home = makeHome("conc-stray", { roadmap: "- a: A\n  - areas: a\n", modes: ["leaves", "leaves", "sleep"], settings: { maxConcurrentTasks: 2, maxAttempts: 5 } });
+  const places = [worktree(home, "a"), worktree(home, "a.2"), worktree(home, "a.3")];
+  const headOf = (place) => git(place, "rev-parse", "HEAD");
+  const saysKept = (result, place) => result.stdout.split("\n").some((line) => line.startsWith("a: ") && line.includes(`${place} is kept`) && line.includes(headOf(place).slice(0, 12)));
+  step(home);
+  assert.equal(settle(home, "a").state, "waiting");
+  const first = headOf(places[0]);
+  const second = step(home);
+  assert.equal(headOf(places[0]), first, "its commit is still there");
+  assert.ok(saysKept(second, places[0]), second.stdout);
+  assert.equal(taskState(home, "a").attempts[1].checkout, places[1]);
+  assert.equal(settle(home, "a").state, "waiting");
+  const beside = headOf(places[1]);
+  const third = step(home);
+  assert.ok(saysKept(third, places[0]) && saysKept(third, places[1]), third.stdout);
+  waitHalf(home, ["a"], () => places[2]);
+  assert.equal(seen(home).at(-1), `a feat/a feat/a ${places[2]}`);
+  stopAll(home);
+  assert.deepEqual([headOf(places[0]), headOf(places[1])], [first, beside], "both commits are still there");
+  assert.equal(existsSync(places[2]), false, "the one on its branch is removed at its attempt's end, as before");
+});
+
+test("DIR-D21: a clean worktree left off the task's branch, its commit on another branch, is removed and its folder used again", () => {
+  for (const name of ["local", "mailbox"]) {
+    const home = makeHome(`conc-safe-${name}`, { roadmap: "- a: A\n  - areas: a\n", modes: ["sleep"], settings: { maxConcurrentTasks: 2 } });
+    git(shop(home), "worktree", "add", "-q", "--detach", worktree(home, "a"), "origin/main");
+    commitFile(worktree(home, "a"), "side.txt", "side\n", "feat: side");
+    commitFile(worktree(home, "a"), "later.txt", "later\n", "feat: later on side");
+    const side = git(worktree(home, "a"), "rev-parse", "HEAD");
+    if (name === "local") git(shop(home), "branch", "side", side);
+    else git(shop(home), "push", "-q", "origin", `${side}:refs/heads/side`);
+    // Behind the branch's tip: reachable from it, not at it.
+    git(worktree(home, "a"), "reset", "-q", "--hard", "HEAD~1");
+    const result = step(home);
+    assert.doesNotMatch(result.stdout, /is kept/, name);
+    assert.equal(taskState(home, "a").attempts[0].checkout, worktree(home, "a"), name);
+    waitHalf(home, ["a"]);
+    stopAll(home);
+  }
+});
+
+test("DIR-D21: a clean worktree left beside, on the task's branch, is removed: it would hold the branch", () => {
+  const home = makeHome("conc-beside", { roadmap: "- a: A\n  - areas: a\n", modes: ["sleep"], settings: { maxConcurrentTasks: 2 } });
+  // a.3, not a.2: the ones before it were put away by hand.
+  git(shop(home), "worktree", "add", "-q", "-b", "feat/a", worktree(home, "a.3"), "origin/main");
+  step(home);
+  assert.equal(taskState(home, "a")?.attempts[0].checkout, worktree(home, "a"));
+  waitHalf(home, ["a"]);
+  assert.equal(existsSync(worktree(home, "a.3")), false);
+  stopAll(home);
+});
+
+test("DIR-D21: a worktree off the branch with a commit of its own and uncommitted changes: said, the task doesn't start", () => {
+  const home = makeHome("conc-stray-dirty", { roadmap: "- a: A\n  - areas: a\n", modes: ["sleep"], settings: { maxConcurrentTasks: 2 } });
+  git(shop(home), "worktree", "add", "-q", "--detach", worktree(home, "a"), "origin/main");
+  commitFile(worktree(home, "a"), "stray.txt", "only in this worktree\n", "feat: stray");
+  writeFileSync(join(worktree(home, "a"), "open.txt"), "not committed");
+  const result = step(home);
+  assert.match(result.stdout, /a: .*shop-tasks\/a has uncommitted changes/);
+  assert.equal(taskState(home, "a"), undefined);
+  assert.ok(existsSync(join(worktree(home, "a"), "open.txt")), "nothing lost");
 });
 
 test("DIR-R6: with the maximum at 1 (the default), a task still runs in the checkout and nothing starts beside it", () => {
@@ -2276,6 +2445,27 @@ test("FLW-R15 (review): a merged task's clean worktree on its branch is removed 
   assert.match(result.stdout, /a: merged; feat\/a retired/);
   assert.equal(existsSync(worktree(home, "a")), false);
   assert.equal(localBranch(home, "feat/a"), false);
+});
+
+test("FLW-R15: a merged task's worktrees made beside a kept one follow the same rule", () => {
+  const home = makeHome("retire-worktree-beside", { roadmap: "- a: First\n" });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  mergeInMailbox(home, "feat/a");
+  if (git(shop(home), "branch", "--show-current") === "feat/a") git(shop(home), "switch", "-q", "--detach");
+  git(shop(home), "worktree", "add", "-q", "--detach", worktree(home, "a"), "feat/a");
+  commitFile(worktree(home, "a"), "stray.txt", "only in this worktree\n", "feat: stray");
+  git(shop(home), "worktree", "add", "-q", worktree(home, "a.2"), "feat/a");
+  git(shop(home), "worktree", "add", "-q", "--detach", worktree(home, "a.3"), "feat/a");
+  commitFile(worktree(home, "a.3"), "other-stray.txt", "only in this one\n", "feat: other stray");
+  const otherStray = git(worktree(home, "a.3"), "rev-parse", "HEAD");
+  const result = step(home);
+  assert.match(result.stdout, /a: the worktree .*shop-tasks\/a is kept: its HEAD left the branch/);
+  assert.match(result.stdout, /a: the worktree .*shop-tasks\/a\.3 is kept: its HEAD left the branch/);
+  assert.match(result.stdout, /a: merged; feat\/a retired/);
+  assert.equal(existsSync(worktree(home, "a")), true);
+  assert.equal(existsSync(worktree(home, "a.2")), false);
+  assert.equal(git(worktree(home, "a.3"), "rev-parse", "HEAD"), otherStray, "its commit is still there");
 });
 
 test("FLW-R15: --dry-run says what it would retire and changes nothing", () => {

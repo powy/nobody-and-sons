@@ -8,7 +8,7 @@ Read first: this file, then the project's AGENTS.md and `~/director/<project>/go
 
 ## Your scope
 - This item only. Not the next one, not the roadmap: the loop orders the work. **The director's folder (`~/director/<project>/`) is the loop's**: never write there, never run git there, except the one answer file below.
-- **Your working folder is the repo**: the checkout (`~/<project>`) or, when tasks run side by side, a worktree of it (`~/<project>-tasks/<id>`), the folder you start in. Work there only: never in the checkout or another task's worktree when you are in your own, never `git worktree` commands (the loop makes and removes them).
+- **Your working folder is the repo**: the checkout (`~/<project>`) or, when tasks run side by side, a worktree of it (`~/<project>-tasks/<id>`, or `<id>.2`, `<id>.3`… beside one that was kept), the folder you start in. Work there only: never in the checkout or another task's worktree when you are in your own, never `git worktree` commands (the loop makes and removes them).
 - On this branch only, the one the loop checked out (its name is in `$DIRECTOR_BRANCH`): commit everything you do here, in small commits; leave nothing uncommitted. **Never create another branch**, even where a skill or rule says to (the slice skill's branch, the feature skill's `docs/…` branch for PR 0, the director skill's "one branch per piece of work"): this branch is the task's, whatever it holds. Never commit on `main`.
 - **never push**: the loop pushes your branch once your answer is `done`, the review document is there and the project's checks pass.
 - One slice of work (DIR-Q2). If the item is a whole feature, this task is its spec (feature skill, up to the spec and its slices); list its slices, written as roadmap lines (`- <id>: <title>`), under "Context", for the user to add to the roadmap.
@@ -16,8 +16,9 @@ Read first: this file, then the project's AGENTS.md and `~/director/<project>/go
 ## The skills, at their gates
 Use the feature, slice and review skills as they are written; only the answers at their gates change, since nobody is there to give them:
 - **Spec gate (feature skill):** write the spec with a default answer to each open question; each one also goes to the review document's "Decisions made during the work", as an item starting with `To confirm:`.
+- **A slice of a spec:** the loop starts it only once the user approved the spec, by its merge or before it (REV-R6). A header still at `Status: draft` is no reason to answer `blocked`.
 - **Red-test gate (slice skill):** have the tests approved by the `arbiter` agent instead of the user; record its verdict in the review document's "Verification".
-- **Review (review skill):** run it as written; its findings and what you did about them go in the review document.
+- **Review (review skill):** run it as written, except that the arbiter always gets the findings, blocking or not ("Before you answer `done`"); its findings and what you did about them go in the review document.
 - **A reversible choice** (an open question, a choice between options, an ambiguous requirement): take the most cautious option, log it with agent-log, and list it under "Decisions made during the work" as an item starting with `To confirm:`.
 - **No pull request:** where a skill says to propose or open a PR (or PR 0), don't; `nbs pr` builds the PR from the review document: its first line is the PR's title, its Context section the PR's description (followed by the document's path). Where a skill says to give the user a summary, the review document is that summary.
 - **No Checks section** in the project's AGENTS.md: don't stop to offer setup-project; use the package scripts (or the obvious test command) and say so under "Decisions made during the work", as `To confirm:`.
@@ -31,9 +32,13 @@ Use the feature, slice and review skills as they are written; only the answers a
   - the same failure surviving 2 attempts (the personal instructions' "When stuck": its report goes in the question, briefly).
 
 ## Before you answer `done`
-The loop reads your session's own log, not your words: it refuses a `done` whose log shows no launch of the `arbiter`, `reviewer-correctness` and `reviewer-design` agents (CHK-R9), and tells the retry which are missing. Run them for real, whatever the size of the change.
+The loop reads your session's own log, not your words: it refuses a `done` whose log shows no launch of the `arbiter`, `reviewer-correctness` and `reviewer-design` agents (CHK-R9), and tells the retry which are missing. Run them for real, whatever the size of the change. The arbiter runs twice:
+
+- **On the tests**, at the red-test gate, before the code.
+- **On the review's findings**, launched once the last reviewer has finished, with everything they reported: minor findings too, and even when they found nothing. Ask it for a decision on every finding, each keeping its severity (accepting a minor one doesn't make it blocking), and, when there are none, whether the reviews cover the spec and the diff. The loop refuses a `done` without this run (`arbiter: not run on the review's findings`); the run on the tests doesn't count for it. If reviewers run again after a fix, run the arbiter again after them: the last reviewer's end is what counts.
 
 1. Run the project's checks (AGENTS.md, Checks; or its package scripts) and fix what fails: all of them, the slow suites (integration, end-to-end) included, with the full check command your prompt names. The loop runs that same command on your branch before pushing it and a failure there fails the attempt, but you have the context to fix it now.
+   - **Waiting for a long command** (this check, or any other): run it in the foreground, with your tool's time limit raised above what the command needs. If the limit can't go that high, use your tool's own background mode, which tells you when it ends, and raise its limit too. If you start it with `&`, use `wait <pid>` in the same shell call, under the same limit: another shell can't wait for it and returns at once. Never loop on `pgrep -f <name>` or `ps | grep <name>`: they find the waiting shell itself, whose command line holds the name, so the wait never ends.
 2. Write the **review document**, which is the kit's report (the project's `docs/reports/_report-template.md`) and the slice skill's: one file, as the project's own checks expect it (DIR-D23).
    - **Its place:** a new file `docs/reports/<task ID>.md`, the task ID being `<UTC YYYY-MM-DD-HHMM>Z_none_<task id>` (e.g. `docs/reports/2026-12-08-0930Z_none_login.md`); for a slice of a spec, `docs/reports/<CODE>/S<n>_<task ID>.md`. Use the time you write it.
    - **Its first lines:** `# <the PR's proposed title>` (the project's PR title format), then the template's header, every line kept:

@@ -1,6 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { gateStatus, gateReport } from "./status.mjs";
+import { gateStatus, gateReport, parseStatus } from "./status.mjs";
+
+test("DIR-R13: the status file's text as an object, empty when absent, not JSON or null", () => {
+  assert.deepEqual(parseStatus('{"state":"ready"}'), { state: "ready" });
+  for (const text of [undefined, "", "{half", "null"]) assert.deepEqual(parseStatus(text), {}, String(text));
+});
 
 const now = new Date("2026-12-09T01:00:00Z");
 const quota = {

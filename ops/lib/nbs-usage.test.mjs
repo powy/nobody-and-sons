@@ -21,6 +21,7 @@ const EXPECTED_USAGE = [
   "  review prepare [<project>] --new         the same, for every project (or one), only when a checks record arrived (the hourly timer's run)",
   "  review push <project>                    the backup push and draft PRs on the backup repo for ready branches",
   "  meeting ...                              the old name of review: still works, says so",
+  "  report times <project> [--since <date>] [--json]  the time each item took, its attempts summed, from the last hourly copy (reads only; --since: a day, YYYY-MM-DD, UTC)",
   "",
   "Each command runs the scripts in ops/ in order, printing each one; run it again after fixing a stop.",
   "Steps that need root run through sudo. --dry-run runs every step's own --dry-run, as you, and changes nothing.",

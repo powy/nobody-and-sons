@@ -7,6 +7,15 @@ const shortTime = (date) => `${date.toISOString().slice(0, 19)}Z`;
 
 const holdForFile = (hold) => (hold.freesAt ? { ...hold, freesAt: iso(hold.freesAt) } : hold);
 
+/** DIR-R13: the status file's text as an object: empty when absent (undefined), not JSON or `null`. */
+export const parseStatus = (text) => {
+  try {
+    return JSON.parse(text ?? "{}") ?? {};
+  } catch {
+    return {};
+  }
+};
+
 /** DIR-R13: the status file's content after one gate step. S2 adds the task states. */
 export const gateStatus = (decision, quota, now) => ({
   updatedAt: iso(now),

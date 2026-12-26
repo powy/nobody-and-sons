@@ -20,12 +20,13 @@ import { reviewCopyPath, reviewDocumentOf, reviewDocumentProblems, withStackLine
 import { checksRecord, checksRecordPath, checksRecordText, nextFullCheck } from "./lib/checks-record.mjs";
 import { buildCacheFlag, cleanupCommands, cleanupDue, cleanupLine, diskHold, DOCKER_TIMEOUT_MS, freeBytesOf as freeBytesMeasured, freeBytesOverride, plainCount } from "./lib/disk.mjs";
 import { claudeFlags, parseSettings } from "./lib/settings.mjs";
+import { parseStatus } from "./lib/status.mjs";
 import { checksHold, fullCheckAdvice, fullCheckVerdict, lastCheckText, logTail, unsetVerdict } from "./lib/full-check.mjs";
 import { retryReviewText, reviewMissingVerdict } from "./lib/review-ran.mjs";
 import { foldAdvice, wipCommits, wipMessage } from "./lib/work-in-progress.mjs";
 import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/tasks.mjs";
 import { nextTurn, stackLine } from "./lib/turns.mjs";
-import { parseNameStatus, specStatus, specWaits } from "./lib/stack.mjs";
+import { olderApprovals, parseApprovedSpecs, parseNameStatus, sameSpecForASlice, specStatus, specWaits } from "./lib/stack.mjs";
 import { followBase, followDecision, followed, followOrder, listed, notFollowing, workTipOf } from "./lib/follow.mjs";
 import { branchFate, isRetired, retired, worktreeFate } from "./lib/retire.mjs";
 import { correctionEnded, correctionMoved, correctionPrompt, nextCorrection, parseCorrectionName } from "./lib/corrections.mjs";
@@ -256,26 +257,73 @@ const mergedTasks = (checkout, tasks, { fetch, main = "origin/main" }) => {
   );
 };
 
+// REV-R6: what was last said of approved-specs: said again only when it changes.
+let approvalsSaid = "";
+
+/** REV-R6: the approvals of the director's folder's approved-specs; a malformed line, or the file unreadable, is said. */
+const readApprovals = (paths) => {
+  const { approvals, malformed, unreadable } = (() => {
+    try {
+      return parseApprovedSpecs(readIfPresent(join(paths.folder, "approved-specs")));
+    } catch (error) {
+      return { approvals: [], malformed: [], unreadable: error.message };
+    }
+  })();
+  const said = [
+    ...(unreadable ? [`approved-specs can't be read, no spec counts as approved: ${unreadable}`] : []),
+    ...malformed.map(({ number, text }) => `approved-specs: line ${number} ignored, not "<blob id> <path of a spec>": ${JSON.stringify(text.slice(0, 200))}`),
+  ].join("\n");
+  if (said && said !== approvalsSaid) console.log(said);
+  approvalsSaid = said;
+  return approvals;
+};
+
 /**
- * REV-R6: the done, unmerged tasks whose branch is a spec waiting for approval (it adds a spec, or changes one at draft
- * on the mailbox's main): never a base. A branch git can't read counts as waiting (the cautious side).
+ * REV-R6, REV-D14: whether a spec at a branch's tip is an approved version (isApproved of specWaits): its blob is an
+ * approved one. On a branch that changes something outside docs/ (a slice, not the spec's own branch), what each slice
+ * updates in its spec makes no new version.
  */
-const specsWaiting = (checkout, tasks, merged) =>
-  new Set(
-    Object.values(tasks)
-      .filter((task) => task.state === "done" && !merged.has(task.id))
-      .filter((task) => {
-        const changed = git(checkout, "diff", "--name-status", "-M", `origin/main...origin/${task.branch}`, "--", "docs/specs/");
-        if (changed.status !== 0) return true;
-        const changes = parseNameStatus(changed.out);
-        const statusOnMain = (path) => {
-          const shown = git(checkout, "show", `origin/main:${path}`);
-          return shown.status === 0 ? specStatus(shown.out) : undefined;
-        };
-        return specWaits(changes, statusOnMain);
-      })
-      .map((task) => task.id),
-  );
+const approvedAt = (checkout, branch, approvals) => (path) => {
+  const blobs = approvals.filter((approval) => approval.path === path).map((approval) => approval.blob);
+  if (blobs.length === 0) return false;
+  const tip = git(checkout, "rev-parse", "--verify", "-q", `origin/${branch}:${path}`);
+  if (tip.status !== 0) return false;
+  if (blobs.includes(tip.out)) return true;
+  const isSlice = git(checkout, "diff", "--quiet", `origin/main...origin/${branch}`, "--", ".", ":(exclude)docs").status === 1;
+  if (!isSlice) return false;
+  const slice = git(checkout, "cat-file", "blob", tip.out);
+  return slice.status === 0 && blobs.some((blob) => {
+    const approved = git(checkout, "cat-file", "blob", blob);
+    return approved.status === 0 && sameSpecForASlice(approved.out, slice.out);
+  });
+};
+
+/**
+ * REV-R6: among the done, unmerged tasks, those whose branch is a spec waiting for approval (it adds a spec, or changes
+ * one at draft on the mailbox's main, and the user didn't approve that version): `waiting`, their ids, never a base;
+ * `older`, their specs approved at an older version, for the status file. A branch git can't read counts as waiting
+ * (the cautious side).
+ */
+const specsWaiting = (checkout, tasks, merged, approvals) => {
+  const found = Object.values(tasks)
+    .filter((task) => task.state === "done" && !merged.has(task.id))
+    .map((task) => {
+      const changed = git(checkout, "diff", "--name-status", "-M", `origin/main...origin/${task.branch}`, "--", "docs/specs/");
+      if (changed.status !== 0) return { task, waits: true, older: [] };
+      const changes = parseNameStatus(changed.out);
+      const statusOnMain = (path) => {
+        const shown = git(checkout, "show", `origin/main:${path}`);
+        return shown.status === 0 ? specStatus(shown.out) : undefined;
+      };
+      const isApproved = approvedAt(checkout, task.branch, approvals);
+      const waits = specWaits(changes, statusOnMain, isApproved);
+      return { task, waits, older: waits ? olderApprovals(changes, statusOnMain, isApproved, approvals) : [] };
+    });
+  return {
+    waiting: new Set(found.filter(({ waits }) => waits).map(({ task }) => task.id)),
+    older: found.flatMap(({ task, older }) => older.map((path) => ({ branch: task.branch, path, approval: "approved at an older version" }))),
+  };
+};
 
 /**
  * DIR-R11, CMD-R12: SIGINT to the session's process group, SIGTERM after the grace time, SIGKILL 10 s later. Only the
@@ -615,6 +663,24 @@ const correctionStep = (paths, project, settings, dryRun, roadmap) => {
   return started ? "started" : "held";
 };
 
+/** DIR-R13: the status file as it is (parseStatus); empty too when it can't be read: the loop goes on. */
+const readStatus = (paths) => {
+  try {
+    return parseStatus(readIfPresent(join(paths.folder, "status.json")));
+  } catch {
+    return {};
+  }
+};
+const writeStatus = (paths, status) =>
+  tryWrite("status.json", () => writeWhole(paths.folder, join(paths.folder, "status.json"), `${JSON.stringify({ ...status, updatedAt: new Date().toISOString() }, null, 2)}\n`));
+
+/** REV-R6: the status file's `specs`, the specs approved at an older version: absent when there is none. */
+const recordOlderSpecs = (paths, older) => {
+  const { specs, ...status } = readStatus(paths);
+  if (JSON.stringify(specs ?? []) === JSON.stringify(older)) return;
+  writeStatus(paths, older.length ? { ...status, specs: older } : status);
+};
+
 // CHK-R3: said once per loop run (and again after the command was set and unset).
 let checksHoldSaid = false;
 
@@ -631,15 +697,7 @@ const fullCheckHeld = (paths, settings, dryRun) => {
   if (!checksHoldSaid) console.log(`nothing starts: ${hold.reason}`);
   checksHoldSaid = true;
   if (dryRun) return true;
-  const earlier = (() => {
-    try {
-      return JSON.parse(readIfPresent(join(paths.folder, "status.json")) ?? "{}");
-    } catch {
-      return {};
-    }
-  })();
-  const status = { ...earlier, updatedAt: new Date().toISOString(), state: "waiting-for-checks", gate: { go: false, holds: [hold] } };
-  tryWrite("status.json", () => writeWhole(paths.folder, join(paths.folder, "status.json"), `${JSON.stringify(status, null, 2)}\n`));
+  writeStatus(paths, { ...readStatus(paths), state: "waiting-for-checks", gate: { go: false, holds: [hold] } });
   return true;
 };
 
@@ -710,15 +768,7 @@ const diskHeld = (paths, running, dryRun) => {
   if (!diskHoldSaid) console.log(`nothing starts: ${hold.reason}`);
   diskHoldSaid = true;
   if (dryRun) return true;
-  const earlier = (() => {
-    try {
-      return JSON.parse(readIfPresent(join(paths.folder, "status.json")) ?? "{}");
-    } catch {
-      return {};
-    }
-  })();
-  const status = { ...earlier, updatedAt: new Date().toISOString(), state: "waiting-for-disk", gate: { go: false, holds: [hold] } };
-  tryWrite("status.json", () => writeWhole(paths.folder, join(paths.folder, "status.json"), `${JSON.stringify(status, null, 2)}\n`));
+  writeStatus(paths, { ...readStatus(paths), state: "waiting-for-disk", gate: { go: false, holds: [hold] } });
   return true;
 };
 
@@ -791,23 +841,60 @@ const removeWorktree = (checkout, worktree) => {
   if (removed.status !== 0) console.log(`the worktree ${worktree} is kept: ${removed.err}`);
 };
 
+/** DIR-D21: a task's worktree: `<id>`, then `<id>.2`, `<id>.3`… beside the ones kept (no id holds a dot). */
+const worktreePath = (paths, id, number) => join(paths.worktrees, number === 1 ? id : `${id}.${number}`);
+
+/** The worktrees left to a task, any number missing in between. */
+const leftWorktrees = (paths, id) => {
+  if (!existsSync(paths.worktrees)) return [];
+  const isTaskWorktree = (name) => name === id || (name.startsWith(`${id}.`) && /^\d+$/.test(name.slice(id.length + 1)));
+  return readdirSync(paths.worktrees).filter(isTaskWorktree).map((name) => join(paths.worktrees, name));
+};
+
+/** A left worktree's fate (worktreeFate) with the commit it is at, "" when it has none. `isSafe`: the commit is held elsewhere. */
+const leftWorktreeFate = (worktree, branch, isSafe) => {
+  const head = git(worktree, "rev-parse", "-q", "--verify", "HEAD");
+  const onBranch = git(worktree, "branch", "--show-current").out === branch;
+  return { ...worktreeFate({ onBranch, headSafe: head.status === 0 && isSafe(head.out) }), commit: head.out };
+};
+
+/** A branch, local or the mailbox's as last fetched, holds the commit. */
+const onSomeBranch = (checkout, commit) => git(checkout, "for-each-ref", "--count=1", "--contains", commit, "refs/heads", "refs/remotes/origin").out !== "";
+
+/**
+ * DIR-D21, FLW-S8's rule: an earlier attempt's worktree removed when clean and nothing lives in it alone, kept and said
+ * with its commit when its HEAD is on no branch: null, or the problem that holds the task.
+ */
+const clearWorktree = (checkout, item, path) => {
+  const status = git(path, "status", "--porcelain");
+  if (status.status !== 0) return `${path} is in the way and isn't a worktree of ${checkout}: nothing starts until it is moved`;
+  if (status.out) return `${path} has uncommitted changes: nothing starts until they are committed or put away`;
+  const fate = leftWorktreeFate(path, item.branch, (commit) => onSomeBranch(checkout, commit));
+  if (fate.keep !== undefined) {
+    console.log(`${item.id}: the worktree ${path} is kept: ${fate.keep} (at ${fate.commit.slice(0, 12) || "no commit"})`);
+    return null;
+  }
+  const removed = git(checkout, "worktree", "remove", path);
+  return removed.status === 0 ? null : `can't remove the earlier worktree ${path}: ${removed.err}`;
+};
+
 /**
  * DIR-R6, DIR-D21: a worktree of the checkout for the item, on its branch (local, else the mailbox's, else new from
- * the mailbox's main): { checkout } or { problem }. A worktree left there is removed first, when clean.
+ * the mailbox's main): { checkout } or { problem }. The worktrees left by earlier attempts are cleared first; the new one
+ * takes the first free number.
  */
 const prepareWorktree = (paths, item, running, base) => {
   const checkout = paths.checkout;
-  const path = join(paths.worktrees, item.id);
   const fetch = git(checkout, "fetch", "-q", "origin");
   if (fetch.status !== 0) return { problem: `can't fetch the mailbox: ${fetch.err || "timed out"}` };
   git(checkout, "worktree", "prune");
-  if (existsSync(path)) {
-    const status = git(path, "status", "--porcelain");
-    if (status.status !== 0) return { problem: `${path} is in the way and isn't a worktree of ${checkout}: nothing starts until it is moved` };
-    if (status.out) return { problem: `${path} has uncommitted changes: nothing starts until they are committed or put away` };
-    const removed = git(checkout, "worktree", "remove", path);
-    if (removed.status !== 0) return { problem: `can't remove the earlier worktree ${path}: ${removed.err}` };
+  for (const left of leftWorktrees(paths, item.id)) {
+    const problem = clearWorktree(checkout, item, left);
+    if (problem !== null) return { problem };
   }
+  let number = 1;
+  while (existsSync(worktreePath(paths, item.id, number))) number += 1;
+  const path = worktreePath(paths, item.id, number);
   // A branch checked out in the checkout (an earlier run at 1) can't have a worktree: the checkout leaves it.
   if (git(checkout, "branch", "--show-current").out === item.branch) {
     const inCheckout = running.find((task) => task.attempts.at(-1).checkout === undefined);
@@ -1453,7 +1540,7 @@ const dryRunMain = (checkout, tips) => {
 };
 
 /**
- * FLW-R15, FLW-D17: each merged task retired once: its left worktree removed when clean, its local branch deleted when
+ * FLW-R15, FLW-D17: each merged task retired once: its left worktrees removed when clean, its local branch deleted when
  * nothing on it would be lost (the checkout leaving it first when on it and clean), else kept and said; its file
  * marked merged. The mailbox is never touched from the VM.
  */
@@ -1465,11 +1552,8 @@ const retireMergedTasks = (paths, tasks) => {
   // Nothing on it is lost: the commit is in main or in the task's last push.
   const isSafe = (task, commit) => contains(checkout, commit, "origin/main") || (Boolean(task.tip) && contains(checkout, commit, task.tip));
   for (const task of tasks) {
-    const worktree = join(paths.worktrees, task.id);
-    if (existsSync(worktree)) {
-      const head = git(worktree, "rev-parse", "HEAD");
-      const onBranch = git(worktree, "branch", "--show-current").out === task.branch;
-      const fate = worktreeFate({ onBranch, headSafe: head.status === 0 && isSafe(task, head.out) });
+    for (const worktree of leftWorktrees(paths, task.id)) {
+      const fate = leftWorktreeFate(worktree, task.branch, (commit) => isSafe(task, commit));
       if (fate.remove) removeWorktree(checkout, worktree);
       else console.log(`${task.id}: the worktree ${worktree} is kept: ${fate.keep}`);
     }
@@ -1857,7 +1941,9 @@ const nextStep = (paths, project, dryRun, roadmap, tasks, settings, running = []
   const busy = running.map((task) => roadmap.items.find((item) => item.id === task.id)?.areas ?? []);
   const taskStates = readTasks(paths.tasks);
   const merged = mergedTasks(paths.checkout, tasks, { fetch: !dryRun && !fetched });
-  const next = nextTurn(roadmap.items, taskStates, merged, { slicesPerTurn: settings.slicesPerTurn, busy, specWaiting: specsWaiting(paths.checkout, taskStates, merged) });
+  const { waiting: specWaiting, older } = specsWaiting(paths.checkout, taskStates, merged, readApprovals(paths));
+  if (!dryRun) recordOlderSpecs(paths, older);
+  const next = nextTurn(roadmap.items, taskStates, merged, { slicesPerTurn: settings.slicesPerTurn, busy, specWaiting });
   if (next.kind === "stop") {
     console.log(`stop item next${next.reason ? `: ${next.reason}` : ""}: nothing starts until it is removed from the roadmap`);
     return "idle";

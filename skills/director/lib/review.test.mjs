@@ -109,6 +109,18 @@ test("DIR-R7, DIR-D23: the task's rules ask for the kit's report as the loop che
   for (const gone of ["## What and why", "## Decisions to confirm", "## Test results", "## Review time"]) assert.ok(!rules.includes(gone), gone);
 });
 
+test("DIR-R7: the task's rules say how to wait for a long command, where they speak of the checks", () => {
+  const rules = readFileSync(new URL("../TASK.md", import.meta.url), "utf8");
+  const beforeDone = rules.split("## Before you answer `done`\n")[1].split("\n## ")[0];
+  for (const word of ["in the foreground", "`wait <pid>`", "Never loop on `pgrep -f <name>` or `ps | grep <name>`"]) assert.ok(beforeDone.includes(word), word);
+});
+
+test("REV-R6: the task's rules say that a spec at draft may be approved: no reason to answer blocked", () => {
+  const rules = readFileSync(new URL("../TASK.md", import.meta.url), "utf8");
+  const gates = rules.split("## The skills, at their gates\n")[1].split("\n## ")[0];
+  for (const word of ["`Status: draft`", "no reason to answer `blocked`"]) assert.ok(gates.includes(word), word);
+});
+
 test("DIR-D23: the kit's report templates carry the same required sections and the To confirm marking", () => {
   for (const template of ["../../../kit/project-kit/docs/reports/_report-template.md", "../../../kit/agent-setup/core/skills/slice/report-template.md"]) {
     const text = readFileSync(new URL(template, import.meta.url), "utf8");
