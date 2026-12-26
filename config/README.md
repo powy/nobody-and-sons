@@ -45,6 +45,7 @@ Unknown keys are refused, so a typo is never silently ignored. `workspaces.root`
 | `prune.uiRuns.keepNewest` | whole number, 1–100000 | `200` | The interface's run logs `prune` keeps however old ([PRN-R5](../docs/specs/PRN-pruning.md)). |
 | `prune.uiRuns.keepDays` | whole number, 1–3650 | `30` | Run logs younger than this many days stay however many. The run in progress always stays. |
 | `prune.removedVms.mode` | `"report"` only | `"report"` | The VM files of projects gone from the host config are listed with their size and age, never deleted ([PRN-R6](../docs/specs/PRN-pruning.md)): `prune` never deletes a VM disk (PRN-R11). |
+| `follow.sendResolutions` | `true` / `false` | `true` | Whether the sync timer pushes to its open pull request a merge whose conflict the director resolved, once the hourly copy holds a full check passed at the branch's tip ([FLW-D15](../docs/specs/FLW-follow-main-and-corrections.md)). The resolution then reaches GitHub, and the project's CI, before you read it: the timer's log and the next review report list it with its files. `false`: it waits for `nbs pr`. |
 
 ## Updating the factory's Node
 The factory's scripts include TypeScript modules that Node runs by stripping their types (ADR-0018): any new version must strip types without a flag (`node -p process.features.typescript` prints a value).

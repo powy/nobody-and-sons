@@ -42,10 +42,11 @@ const once = (list) => [...new Set(list)].sort();
 
 /**
  * PRM-D19: the list of keys covered, as written (sorted, once each); REV-R7: with the suggestions already listed;
- * FLW-D20: with the corrections already listed, only when there are some (the file is otherwise as before).
+ * FLW-D20: with the corrections already listed, only when there are some (the file is otherwise as before); FLW-D24:
+ * the resolutions sent, likewise.
  */
-export const preparedText = (keys, suggestions = [], corrections = []) =>
-  `${JSON.stringify({ keys: once(keys), suggestions: once(suggestions), ...(corrections.length ? { corrections: once(corrections) } : {}) }, null, 2)}\n`;
+export const preparedText = (keys, suggestions = [], corrections = [], resolutions = []) =>
+  `${JSON.stringify({ keys: once(keys), suggestions: once(suggestions), ...(corrections.length ? { corrections: once(corrections) } : {}), ...(resolutions.length ? { resolutions: once(resolutions) } : {}) }, null, 2)}\n`;
 
 // FLW-R12: a record the report shows: ended (it has a result), or sent to a merged task's new task.
 const reported = (record) => typeof record.result === "string" || typeof record.task === "string";
@@ -65,15 +66,21 @@ const reportedRecords = (tasks) =>
 /** FLW-R12, FLW-D20: each correction record's key, `<task> <file>`, of the tasks as parseTaskState gives them. */
 export const correctionKeys = (tasks) => reportedRecords(tasks).map(({ key }) => key);
 
-/** FLW-D20: the corrections an earlier report listed, from prepared.json; null when it has none (or isn't readable). */
-export const parsePreparedCorrections = (text) => {
+/** One list of strings of prepared.json; null when it has none (or isn't readable). */
+const preparedList = (text, field) => {
   try {
-    const value = JSON.parse(text);
-    return Array.isArray(value?.corrections) && value.corrections.every((key) => typeof key === "string") ? value.corrections : null;
+    const list = JSON.parse(text)?.[field];
+    return Array.isArray(list) && list.every((entry) => typeof entry === "string") ? list : null;
   } catch {
     return null;
   }
 };
+
+/** FLW-D20: the corrections an earlier report listed, from prepared.json; null when it has none (or isn't readable). */
+export const parsePreparedCorrections = (text) => preparedList(text, "corrections");
+
+/** FLW-D24: the resolutions sent an earlier report listed, likewise. */
+export const parsePreparedResolutions = (text) => preparedList(text, "resolutions");
 
 const VM_TEXT_MAX = 300;
 
@@ -141,14 +148,7 @@ export const notFollowingLines = (tasks) =>
     });
 
 /** REV-R7: the suggestions an earlier report listed, from the same file; null when it has none (or isn't readable). */
-export const parsePreparedSuggestions = (text) => {
-  try {
-    const value = JSON.parse(text);
-    return Array.isArray(value?.suggestions) && value.suggestions.every((line) => typeof line === "string") ? value.suggestions : null;
-  } catch {
-    return null;
-  }
-};
+export const parsePreparedSuggestions = (text) => preparedList(text, "suggestions");
 
 export const parseChecksRecord = (text) => {
   if (text.length > RECORD_MAX) return { error: "record unreadable: too big" };
@@ -237,7 +237,7 @@ const waitingLine = (entry, index) => {
   return `- ${index + 1}. ${untrusted(entry.branch)}: review ${untrusted(entry.document)}${problem} (${time}); base ${untrusted(entry.base ?? "unknown")}; checks: ${checks}`;
 };
 
-export const reportText = ({ project, now, copyAt, entries, progress, pushes = null, usage = null, notes = [], fresh = [], waiting = [], settle = [], corrections = [], notFollowing = [], notRefreshed = null, diskWarnings = [] }) => {
+export const reportText = ({ project, now, copyAt, entries, progress, pushes = null, usage = null, notes = [], fresh = [], waiting = [], settle = [], corrections = [], resolutions = /** @type {string[]} */ ([]), notFollowing = [], notRefreshed = null, diskWarnings = [] }) => {
   const stale = staleCopyLine({ copyAt, now, notRefreshed });
   const ready = entries.filter((entry) => entry.state === "ready");
   const others = entries.filter((entry) => entry.state !== "ready");
@@ -268,6 +268,8 @@ export const reportText = ({ project, now, copyAt, entries, progress, pushes = n
     // listedCorrectionKeys remembers only those shown); FLW-R6: the branches that can't follow their base, at every
     // report until they do. Lines made by correctionLines and notFollowingLines.
     ...(corrections.length ? [`## Corrections since the last report (${corrections.length})`, ...capped(corrections, (line) => line, "the next report"), ""] : []),
+    // FLW-D24: the resolutions the timer sent to GitHub without the user, to read after the fact (resolutionLines).
+    ...(resolutions.length ? [`## Resolutions sent since the last report (${resolutions.length})`, ...capped(resolutions, (line) => line, "the next report"), ""] : []),
     ...(notFollowing.length ? [`## Not following their base (${notFollowing.length})`, ...capped(notFollowing, (line) => line, "tasks/ in the hourly copy"), ""] : []),
     "## Pushes",
     ...(pushes ?? [

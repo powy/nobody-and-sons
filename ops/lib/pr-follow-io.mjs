@@ -1,14 +1,17 @@
-// FLW-S7: open PRs follow their branch, for the director's refreshes only (spec
+// FLW-S7: open PRs follow their branch, for the director's refreshes and checked resolutions only (spec
 // docs/specs/FLW-follow-main-and-corrections.md, FLW-R14, FLW-D13, FLW-D15), run as the user by the nbs-sync-main timer
 // after main's sync. A branch on GitHub stands for its PR; its mailbox tip is pushed there only when every commit it
-// adds is a clean two-parent merge of what is already known. The checkout is never touched: the push goes from the
-// staging repo.
+// adds is a clean two-parent merge of what is already known, or (FLW-D15, amended 2026-12-26) a conflict the director
+// resolved whose full check passed at that tip. The checkout is never touched: the push goes from the staging repo.
 import { spawnSync } from "node:child_process";
 import { checkoutPath, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { checkoutGit, freshStaging, stagingGit, userEnv } from "./pr-io.mjs";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
-import { MAX_JUDGED, directorForm, followCandidates, followDryRunLines, followLines, identityOf, newlyHeld, refreshOnly, short } from "./pr-follow-plan.mjs";
-import { judgedCommit } from "./merge-check-io.mjs";
+import { MAX_JUDGED, directorForm, followCandidates, followDryRunLines, followLines, identityOf, newlyHeld, recordProblem, refreshOnly, resolutionHeld, resolutionProblem, resolvedElsewhere, short } from "./pr-follow-plan.mjs";
+import { judgedCommit, resolutionOf } from "./merge-check-io.mjs";
+import { readChecksRecord } from "./checks-record-io.ts";
+import { resolutionSentLine, sentEntry, shownFile } from "./resolutions-sent.ts";
+import { noteSent } from "./resolutions-sent-io.ts";
 import { isOid, isProjectRemote, printable } from "./pr-plan.mjs";
 import { remoteEnvFor } from "./pr-sync-io.mjs";
 import { SYNC_LOCK, mailboxBranchSha } from "./pr-sync-plan.mjs";
@@ -80,15 +83,18 @@ const originUrl = (config, project, checkout) => {
 };
 
 /**
- * FLW-R14: one project's branches on GitHub brought up to their mailbox tip, for the director's merges only. Options:
- * dryRun, bundle() (factory's branches.bundle), factoryUid, say, unattended. Returns {ok, pushed: [{branch, tip}],
- * held: [{branch, reason}], error?, unreached? (GitHub didn't answer)}; a push that fails is held with its reason and
- * fails the run.
+ * FLW-R14: one project's branches on GitHub brought up to their mailbox tip, for the director's merges only (and its
+ * checked resolutions, FLW-D15, with config.follow.sendResolutions). Options: dryRun, bundle() (factory's
+ * branches.bundle), factoryUid, say, unattended. Returns {ok, pushed: [{branch, tip, files}] (files: the conflicts a
+ * resolution settled, none for a refresh), held: [{branch, tip, reason}], error?, unreached? (GitHub didn't answer)}; a
+ * push that fails is held with its reason and fails the run; a resolution sent that can't be noted (FLW-D24) fails it too.
  */
 export const followOpenPrs = (config, project, { dryRun, bundle, factoryUid, say, unattended = false }) => {
   if (!usesWorkspaces(config)) return stop("open PRs follow only in the split layout: the bundles live in exchange/<project>/ (ADR-0015)");
+  // FLW-D15: the config's parser applies the default (true); a config made without it sends none, on purpose.
+  const sendResolutions = config.follow?.sendResolutions === true;
   if (dryRun) {
-    for (const line of followDryRunLines(project)) say(line);
+    for (const line of followDryRunLines(project, { sendResolutions })) say(line);
     return { ok: true, pushed: [], held: [] };
   }
   const paths = workspacePaths(config, project);
@@ -102,11 +108,12 @@ export const followOpenPrs = (config, project, { dryRun, bundle, factoryUid, say
   }
   if (!lock.ok) return { ok: true, pushed: [], held: [], busy: true };
   try {
-    const result = followLocked(config, project, { paths, checkout: checkoutPath(config, project), bundle, factoryUid, unattended });
+    const result = followLocked(config, project, { paths, checkout: checkoutPath(config, project), bundle, factoryUid, unattended, sendResolutions });
     // A held branch is said once per mailbox tip (user's choice): again only when its tip moves. Without a judgement
     // (an error, nothing to follow) what was said is kept.
     const { say: toSay, remember } = result.judged ? newlyHeld(readHeld(paths), result.held) : { say: [], remember: undefined };
-    for (const line of followLines(project, { pushed: result.pushed, held: toSay }, { verbose: true })) say(printable(line));
+    for (const entry of result.pushed.filter(({ files }) => files.length)) say(printable(resolutionSentLine(project, entry)));
+    for (const line of followLines(project, { pushed: result.pushed.filter(({ files }) => !files.length), held: toSay }, { verbose: true })) say(printable(line));
     if (remember !== undefined) writeHeld(paths, remember);
     const { judged, ...returned } = result;
     return returned;
@@ -115,7 +122,7 @@ export const followOpenPrs = (config, project, { dryRun, bundle, factoryUid, say
   }
 };
 
-const followLocked = (config, project, { paths, checkout, bundle, factoryUid, unattended }) => {
+const followLocked = (config, project, { paths, checkout, bundle, factoryUid, unattended, sendResolutions }) => {
   const env = remoteEnvFor(checkout, unattended);
   // Review: GitHub's branches are read from the URL pushed to, the one checked, never another repo's.
   const origin = originUrl(config, project, checkout);
@@ -161,8 +168,9 @@ const followLocked = (config, project, { paths, checkout, bundle, factoryUid, un
     const older = stagingMain.status === 0 ? stagingMain.stdout.trim() : "";
     if (isOid(older) && inGitHubMain(older)) known.set("main", older);
   }
-  const judge = (branch) => judgeBranch(staging, { branch, tip: mailbox.get(branch), onGitHub: listed.branches.get(branch), has, bases, known });
+  const judge = (branch) => judgeBranch(staging, { branch, tip: mailbox.get(branch), onGitHub: listed.branches.get(branch), has, bases, known, sendResolutions, checksDir: `${paths.state}/checks` });
   const pushed = [];
+  const notNoted = [];
   const held = new Map();
   const failed = new Set();
   let progress = true;
@@ -183,22 +191,35 @@ const followLocked = (config, project, { paths, checkout, bundle, factoryUid, un
       }
       held.delete(branch);
       known.set(branch, verdict.tip);
-      pushed.push({ branch, tip: verdict.tip });
+      const entry = { branch, tip: verdict.tip, files: verdict.files };
+      pushed.push(entry);
+      if (entry.files.length) {
+        // FLW-D24: noted at once, so a run cut short later still leaves it for the review report.
+        try {
+          const lost = noteSent(paths, sentEntry({ ...entry, at: new Date().toISOString() }));
+          if (lost !== null) notNoted.push(lost);
+        } catch (error) {
+          notNoted.push(`${branch}'s resolution was sent but can't be noted for the review report: ${error.message}`);
+        }
+      }
       progress = true;
     }
   }
   const heldList = [...held].map(([branch, reason]) => ({ branch, tip: mailbox.get(branch), reason: printable(reason) }));
-  if (failed.size) return { ok: false, error: printable(`the push of ${[...failed].join(", ")} to GitHub failed`), pushed, held: heldList, judged: true };
+  const errors = [...(failed.size ? [`the push of ${[...failed].join(", ")} to GitHub failed`] : []), ...notNoted];
+  if (errors.length) return { ok: false, error: printable(errors.join("; ")), pushed, held: heldList, judged: true };
   return { ok: true, pushed, held: heldList, judged: true };
 };
 
 /**
- * FLW-D15, D16: whether a branch's mailbox tip may go to GitHub: { tip }, or { reason } it is held. GitHub's tip must be
- * in it; then each commit it adds beyond what GitHub has (`known`), one at a time, stopping at the first that fails:
- * two parents, the director's exact form (D16), its tree the clean merge of its parents (D15). Nothing here throws:
- * a commit git can't read holds the branch (review: a crafted one stopped the whole run).
+ * FLW-D15, D16: whether a branch's mailbox tip may go to GitHub: { tip, files } (the files of the conflicts it resolved,
+ * none for a refresh), or { reason } it is held. GitHub's tip must be in it; then each commit it adds beyond what GitHub
+ * has (`known`), one at a time, stopping at the first that fails: two parents, the director's exact form (D16), its tree
+ * the clean merge of its parents (D15) or, with sendResolutions, a conflict it resolved, the branch's checks record then
+ * a full pass at the tip. Nothing here throws: a commit git can't read holds the branch (review: a crafted one stopped
+ * the whole run).
  */
-const judgeBranch = (staging, { branch, tip, onGitHub, has, bases, known }) => {
+const judgeBranch = (staging, { branch, tip, onGitHub, has, bases, known, sendResolutions, checksDir }) => {
   if (!has(onGitHub) || stagingGit(staging, ["merge-base", "--is-ancestor", onGitHub, tip]).status !== 0) {
     return { reason: `GitHub's ${short(onGitHub)} isn't in the mailbox's ${branch} (a commit made outside the VM?)` };
   }
@@ -211,25 +232,49 @@ const judgeBranch = (staging, { branch, tip, onGitHub, has, bases, known }) => {
   const lines = added.stdout.split("\n").filter(Boolean);
   // Review: each commit costs a few git runs under the sync's lock; a refresh adds a handful.
   if (lines.length > MAX_JUDGED) return { reason: `it adds ${lines.length} commits, more than the ${MAX_JUDGED} the timer judges` };
+  const inBase = (sha, base) => known.has(base) && stagingGit(staging, ["merge-base", "--is-ancestor", sha, known.get(base)]).status === 0;
+  // FLW-D24: whether the branch and a base share a commit main hasn't, among what GitHub already has: true of the base it
+  // is built on, never of an unrelated branch (but of a sibling too: a known limit).
+  const sharesUnmerged = (base) => {
+    const shared = known.has(base) && known.has("main") ? stagingGit(staging, ["merge-base", "--all", onGitHub, known.get(base)]) : null;
+    return shared?.status === 0 && shared.stdout.split("\n").filter(Boolean).some((sha) => !inBase(sha, "main"));
+  };
+  const resolutions = [];
   for (const [sha, ...parents] of lines.map((line) => line.split(" "))) {
-    const reason = commitProblem(staging, { sha, parents, branch, bases, identity });
-    if (reason !== null) return { reason };
+    const { reason, resolution } = judgeAdded(staging, { sha, parents, branch, onGitHub, bases, identity, inBase, sharesUnmerged, sendResolutions });
+    if (reason !== undefined) return { reason };
+    if (resolution !== undefined) resolutions.push(resolution);
   }
-  return { tip };
+  if (!resolutions.length) return { tip, files: [] };
+  const unchecked = recordProblem(tip, readChecksRecord(checksDir, branch));
+  if (unchecked !== null) return { reason: resolutionHeld(resolutions[0].content, unchecked) };
+  return { tip, files: [...new Set(resolutions.flatMap(({ files }) => files))] };
 };
 
 /**
- * One added commit judged: null, or why it isn't a refresh: its parents first, then its content (the reason most
- * useful to read: a resolved conflict, a change of its own), then its form (FLW-D16).
+ * One added commit judged: {} for a refresh, { resolution: { content, files } } for a resolved conflict that may go
+ * (FLW-D15), or { reason } it holds the branch: its parents first, then its content (the reason most useful to read: a
+ * resolved conflict, a change of its own), then its form (FLW-D16).
  */
-const commitProblem = (staging, { sha, parents, branch, bases, identity }) => {
+const judgeAdded = (staging, { sha, parents, branch, onGitHub, bases, identity, inBase, sharesUnmerged, sendResolutions }) => {
   const judged = judgedCommit(checkingGit(staging), sha, parents);
-  if (judged.error !== undefined) return judged.error;
+  if (judged.error !== undefined) return { reason: judged.error };
   const content = refreshOnly([judged.commit]);
-  if (content !== null) return content;
+  // Only a conflict: a clean merge with a change of its own has nothing to resolve.
+  const mayResolve = sendResolutions && judged.commit.mergedTree === null;
+  if (content !== null && !mayResolve) return { reason: content };
   const raw = stagingGit(staging, ["cat-file", "commit", sha]);
-  if (raw.status !== 0) return `${short(sha)} can't be read: ${failedWords(raw)}`;
-  return directorForm({ sha, raw: raw.stdout, branch, bases, identity });
+  if (raw.status !== 0) return { reason: `${short(sha)} can't be read: ${failedWords(raw)}` };
+  const form = directorForm({ sha, raw: raw.stdout, branch, bases, identity });
+  if (content === null) return form === null ? {} : { reason: form };
+  // In a stack: the resolution of a branch below, judged there; this one goes once that one is on GitHub.
+  const elsewhere = resolvedElsewhere({ raw: raw.stdout, branch, bases });
+  if (elsewhere !== null) return { reason: `${content} in ${elsewhere}: waits for that resolution to be on GitHub` };
+  if (form !== null) return { reason: resolutionHeld(content, form) };
+  const resolution = resolutionOf(checkingGit(staging), judged.commit);
+  if (resolution.error !== undefined) return { reason: resolutionHeld(content, resolution.error) };
+  const problem = resolutionProblem({ raw: raw.stdout, parents, onGitHub, files: resolution.files, others: resolution.others.map(shownFile), inBase, sharesUnmerged });
+  return problem === null ? { resolution: { content, files: resolution.files } } : { reason: resolutionHeld(content, problem) };
 };
 
 /** FLW-D15 (review): git in the staging repo without the user's or the system's config, for the content check. */

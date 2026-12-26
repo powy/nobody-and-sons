@@ -48,6 +48,7 @@ test("HOST-R2: an empty host file keeps every default", () => {
       libvirtPool: "default",
       vm: { vcpus: 4, memoryGiB: 4, diskGiB: 40 },
       generalReview: false,
+      follow: { sendResolutions: true },
       prune: { baseImages: { keepNewest: 1, buildFreeGiB: 14 }, uiRuns: { keepNewest: 200, keepDays: 30 }, removedVms: { mode: "report" } },
       projects: [],
     },
@@ -383,4 +384,22 @@ test("CUT-R8: codex.helperSha256 is optional, a checksum per platform, and shipp
   assert.deepEqual(parse({ codex: { helperSha256: { "linux-x64": "nope" } } }).errors.map((error) => error.key), ["codex.helperSha256.linux-x64"]);
   const shipped = JSON.parse(readFileSync(fileURLToPath(new URL("../../config/defaults.json", import.meta.url)), "utf8"));
   assert.deepEqual(Object.keys(shipped.codex.helperSha256), ["linux-x64", "linux-arm64"]);
+});
+
+// --- FLW-D15: follow.sendResolutions (docs/specs/FLW-follow-main-and-corrections.md) ---
+
+test("FLW-D15: follow.sendResolutions is on unless the host turns it off, and is shipped on", () => {
+  assert.deepEqual(parse({}).config.follow, { sendResolutions: true });
+  assert.deepEqual(parse({ follow: {} }).config.follow, { sendResolutions: true });
+  assert.deepEqual(parse({ follow: { sendResolutions: false } }).config.follow, { sendResolutions: false });
+  const shipped = JSON.parse(readFileSync(fileURLToPath(new URL("../../config/defaults.json", import.meta.url)), "utf8"));
+  assert.deepEqual(shipped.follow, { sendResolutions: true });
+});
+
+test("FLW-D15: follow.sendResolutions must be true or false; a typo is refused, never read as on", () => {
+  for (const sendResolutions of ["false", 0, null]) {
+    assert.deepEqual(parse({ follow: { sendResolutions } }).errors.map((error) => [error.key, error.reason]), [["follow.sendResolutions", "must be true or false"]], String(sendResolutions));
+  }
+  assert.deepEqual(parse({ follow: { sendResolution: false } }).errors.map((error) => error.key), ["follow.sendResolution"]);
+  assert.deepEqual(parse({ follow: false }).errors.map((error) => error.key), ["follow"]);
 });
