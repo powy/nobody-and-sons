@@ -68,11 +68,12 @@ export const vmAccess = (config, project) => {
   }
 };
 
-const ssh = (access, remoteCommand, timeoutMs) =>
+const ssh = (access, remoteCommand, timeoutMs, input) =>
   spawnSync("ssh", [...vmSshOptions(access.knownHostsFile), `agent@${access.address}`, remoteCommand], {
     encoding: "utf8",
     env: toolEnvironment(),
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+    input,
     timeout: timeoutMs,
     maxBuffer: VM_OUTPUT_MAX_BYTES,
   });
@@ -80,11 +81,15 @@ const ssh = (access, remoteCommand, timeoutMs) =>
 /**
  * Runs a bash script in the VM as agent, in a login shell (the dotfiles' PATH). Its output is captured, never
  * streamed raw (VM-D16).
+ * @param {{address?: string, knownHostsFile?: string}} access vmAccess's
+ * @param {string} script
+ * @param {{timeoutMs?: number, input?: string}} [options] input: the script's standard input, none by default. A text
+ *   over about 90 KB must go there: Linux takes no command-line argument over 128 KiB, and base64 adds a third.
  * @returns {{ok: true, stdout: string, stderr: string} | {ok: false, stdout: string, stderr: string, error: string, status: number | null}}
  *   stdout and stderr made printable
  */
-export const runInVm = (access, script, timeoutMs = VM_COMMAND_TIMEOUT_MS) => {
-  const result = ssh(access, loginShell(script), timeoutMs);
+export const runInVm = (access, script, { timeoutMs = VM_COMMAND_TIMEOUT_MS, input } = {}) => {
+  const result = ssh(access, loginShell(script), timeoutMs, input);
   const stdout = printable(result.stdout ?? "");
   const stderr = printable(result.stderr ?? "");
   if (result.status === 0) return { ok: true, stdout, stderr };

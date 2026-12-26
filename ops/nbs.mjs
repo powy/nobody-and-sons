@@ -51,6 +51,7 @@ import { runBatch } from "./lib/pr-batch-io.mjs";
 import { prepareReview, pushReview } from "./lib/review-io.mjs";
 import { runApproveSpec } from "./lib/approve-spec-io.ts";
 import { NO_TERMINAL } from "./lib/approve-spec-plan.ts";
+import { runDirectorSend } from "./lib/director-send-io.ts";
 import { PREPARE_BUSY, PREPARE_LOCK, afterPass, oldReportsRefusal, copyPlan, dryRunCopyLine, prepareExitCode, preparingMessage, summaryLine } from "./lib/prepare-review.ts";
 import { reviewProjects } from "./lib/review-report-plan.mjs";
 import { approved, terminalRefusal } from "./lib/pr-batch-plan.mjs";
@@ -121,7 +122,7 @@ const applyStartAction = (config, project, state) => async (action) => {
 // here ends the script in the VM too (its heartbeat fails): Claude is left running, the request removed.
 const STOP_SSH_MARGIN_SECONDS = 180;
 const stopDirector = (access, action) => {
-  const result = runInVm(access, action.script, (action.wrapUpMinutes * 60 + action.exitSeconds + STOP_SSH_MARGIN_SECONDS) * 1000);
+  const result = runInVm(access, action.script, { timeoutMs: (action.wrapUpMinutes * 60 + action.exitSeconds + STOP_SSH_MARGIN_SECONDS) * 1000 });
   showVmOutput({ stdout: stopOutputShown(result.stdout), stderr: result.stderr });
   if (!result.ok) throw new Error(`the director could not be stopped in ${action.name}: ${result.error}`);
   say(`  ${wrapUpReport(action.name, parseWrappedUp(result.stdout), { service: Boolean(action.service) })}`);
@@ -427,6 +428,15 @@ const main = async () => {
       return 1;
     }
     return approveSpecWork(loaded.config, found.project, commandLine.branch, dryRun);
+  }
+  // CUT-R11: a roadmap folder into the director's folder; here too, the director is neither started nor stopped.
+  if (commandLine.command === "director" && commandLine.action === "send") {
+    const found = declaredProject(loaded.config, commandLine.target);
+    if (!found.ok) {
+      console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
+      return 1;
+    }
+    return runDirectorSend(loaded.config, found.project, commandLine.folder, { dryRun, clock: () => new Date(), say, complain });
   }
   if (["start", "stop", "director"].includes(commandLine.command)) {
     const found = declaredProject(loaded.config, commandLine.target);
