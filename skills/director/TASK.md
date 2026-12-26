@@ -16,6 +16,7 @@ Read first: this file, then the project's AGENTS.md and `~/director/<project>/go
 ## The skills, at their gates
 Use the feature, slice and review skills as they are written; only the answers at their gates change, since nobody is there to give them:
 - **Spec gate (feature skill):** write the spec with a default answer to each open question; each one also goes to the review document's "Decisions made during the work", as an item starting with `To confirm:`.
+- **A slice of a spec:** the loop starts it only once the user approved the spec, by its merge or before it (REV-R6). A header still at `Status: draft` is no reason to answer `blocked`.
 - **Red-test gate (slice skill):** have the tests approved by the `arbiter` agent instead of the user; record its verdict in the review document's "Verification".
 - **Review (review skill):** run it as written, except that the arbiter always gets the findings, blocking or not ("Before you answer `done`"); its findings and what you did about them go in the review document.
 - **A reversible choice** (an open question, a choice between options, an ambiguous requirement): take the most cautious option, log it with agent-log, and list it under "Decisions made during the work" as an item starting with `To confirm:`.

@@ -111,7 +111,7 @@ export const nextTurn = (items, tasks, merged, { slicesPerTurn, busy = [], specW
     if (stopAt !== -1) return { kind: "stop", reason: items[stopAt].reason };
     const running = skipped.running ? `, ${skipped.running} running` : "";
     const areas = skipped.areas ? `, ${skipped.areas} waiting for a running task's areas` : "";
-    return { kind: "none", why: `nothing left: ${skipped.done} done, ${skipped.blocked} blocked, ${skipped.merge} waiting for a merge${running}${areas}` };
+    return { kind: "none", why: `nothing left: ${skipped.done} done, ${skipped.blocked} blocked, ${skipped.merge} waiting for a merge or a spec's approval${running}${areas}` };
   }
   const item = candidates[choice];
   const chain = chains[choice];
