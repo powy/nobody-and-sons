@@ -1,7 +1,7 @@
 # ROL: Builder and corrector
 
 Scope: roles
-Status: draft
+Status: spec approved
 
 ## Goal
 

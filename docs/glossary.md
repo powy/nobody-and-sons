@@ -2,11 +2,12 @@
 
 One concept, one name, everywhere: in code, specs, tests, UI and conversations (`docs/conventions.md`, rule 7). When a new domain concept appears, add it here first.
 
-A meaning that ends with one of these codes comes from a spec still to be approved, named before its code exists: ROL (builder and corrector), SND (sending without typing), RMT (the interface from the phone), BRD (the board), NTF (notifications). The spec settles the details; one that is refused removes its words (for ROL, Director and Feature agent get their former meaning back instead). In code names, `<state>` is the user's state folder (`userStatePaths`).
+A meaning that ends with one of these codes comes from an approved spec, named before all its code exists: ROL (builder and corrector), SND (sending without typing), RMT (the interface from the phone), BRD (the board), NTF (notifications). The spec settles the details. In code names, `<state>` is the user's state folder (`userStatePaths`).
 
 | Term | Meaning | Code name | Not to be confused with / don't use |
 |---|---|---|---|
 | Host | The physical machine that runs the VMs, the bare repos and the archive | `host` | "server", "machine" |
+| Factory | One installation of nbs: a host, its projects and its interface. A user may have several, one per distant computer; each page and each notification names its own (RMT) | `hostName`; the others: `ui.factories` | "instance" (the instance repo and folder), "site"; `factory` (the service account) |
 | VM | The virtual machine where one project's agents work, one VM per project | `vm` | "box", "sandbox", "container" (Docker containers run inside the VM) |
 | nbs dev VM | The VM of the factory's own repo, `nbs-nobody-and-sons` (ADR-0007, ADR-0008) | `vm` of project `nobody-and-sons` | "factory VM" (the factory runs on the host) |
 | Test-host profile | The extra capabilities of the nbs dev VM: nested libvirt and a host copy to run the factory's scripts against (ADR-0008) | `testHost` (`projects.<name>.testHost`) | "dev mode" |
@@ -42,6 +43,7 @@ A meaning that ends with one of these codes comes from a spec still to be approv
 | Turn | The director's work on one roadmap item before the next item's turn: up to `slicesPerTurn` of its tasks, then the next item, looping back (REV-R5, ADR-0022) | `nextTurn`, `currentTurn` | "sprint", "round" |
 | Chain | A roadmap item with the items chained after it by `after` (a feature's slices, REV-D6); its head is its first item. "The tasks of one item" in REV-R5 | `chainsOf` | "epic" |
 | Stack, base | The unmerged branches of one chain, each made from the previous one; a branch's base is the branch it was made from (`main` when that one is merged). Each review document's `Stack:` line says its place (REV-D5) | `stack`, `base`, `stackLine` | "parent branch" |
+| Wave, stop line | A stop line of a roadmap holds everything below it. A wave is the items between two stop lines, the first one those above the first line, the last one those below the last. The user opens the next wave by removing the first stop line (BRD-R27) | `stop` | "phase", "milestone", "batch" |
 | Delivery, delivered branch | The moment the branch of a slice or a task passes from the builder to the corrector: its last commit is its report, its reviews and full check passed, its tip is pushed to the mailbox. The branch is a delivered branch from then until its merge (ROL) | `deliver`, `deliveredAt` | "handover", "done" (a session's answer, before it is checked); sent (to GitHub, by the user); the stage `delivered` (see Stage); the later pushes of the same branch (`deliverUpkeep`, `deliverImpact`) |
 | Delivered record | The file of a delivered branch's life after delivery (tip, base, corrections, merge), in the director's folder: made at delivery, then written by the corrector only (ROL) | `delivered/<task id>.json` | the task file (`tasks/<id>.json`, the builder's, final at delivery); the checks record |
 | Stack walk | The corrector's way through a stack, from the lowest branch up: each correction starts once the branches below are corrected and merged into its branch (ROL) | to set in its spec | "cascade", "rebase" (every update is a merge) |

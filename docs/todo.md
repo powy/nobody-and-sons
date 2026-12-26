@@ -103,6 +103,8 @@ Ideas of the user (2026-12-11), not decided: each needs its own spec or answer b
 - [ ] **A project VM survives a full disk** (user, 2026-12-18; spec approved 2026-12-18: `docs/specs/DSK-vm-disk-safety.md`, slices DSK-S1 to S3). Next: DSK-S1 (no crash loop on a failing end-of-attempt commit, the unit's restart limit).
 - [ ] **An impact that can't start is said** (FLW-S6 review, 2026-12-16): an impact due whose branch doesn't follow its base, or never gets the correction's tip (its corrected base merged at an earlier tip), stays due forever and holds the impacts above it; nothing says so. Wanted: the review report lists the impacts waiting, with why, or the loop ends such an impact (`merged` or `failed`) once it can't become ready.
 - [ ] **Files left in the checkout by a session hold every refresh** (FLW-S6 review, 2026-12-16): `putBack` resets but never removes untracked files, so files an upkeep or impact session (or its check) left stop the refreshes and the sessions until removed by hand. Kept on purpose so far (they may be the user's to see, see `refreshDoneBranches`); to decide: remove them (`git clean -fd`, never `-x`) after saying their names, or keep and say.
+- [ ] **Full security audits of a project** (user, 2026-12-26; waiting for the user's first steps, not planned): apart from the risk review of a pull request.
+- [ ] **One source for the general rules that today live in several places** (user, 2026-12-26; waiting for the user's first steps, not planned).
 
 ## Review later (can wait)
 

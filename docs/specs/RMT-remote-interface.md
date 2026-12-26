@@ -1,12 +1,14 @@
 # RMT: The interface from the phone
 
 Scope: remote
-Status: draft
+Status: spec approved
 
 ## Goal
 The user reaches the interface (`nbs ui`, spec [UI](UI-review-interface.md)) from their own phone, anywhere, through their tailnet: the same pages as on the host, readable on a small screen, and the same actions for the devices allowed to act. The interface becomes a service that is always there instead of a command left running in a terminal.
 
 It stays what [ADR-0011](../adr/0011-user-commands-and-review-interface.md) asked for: served by the host, never holding root, never reachable from a VM or from the open Internet. Remote access is off until the host's file turns it on.
+
+What this spec says of the phone holds for any browser on the tailnet, a computer's too: the title stays as it was first written. And the user may have several factories, one per distant computer: every page shown to a paired device or a local session says which one it is and switches to the others (RMT-R14).
 
 ## Non-goals
 - Funnel, or any address reachable from the public Internet. `nbs ui serve` refuses while Funnel is on.
@@ -16,6 +18,7 @@ It stays what [ADR-0011](../adr/0011-user-commands-and-review-interface.md) aske
 - A script in the pages: the content security policy keeps `default-src 'none'` for scripts. The BRD spec brings the first one, with its decision record.
 - A native app: the pages install on the home screen (RMT-R10) and that is all.
 - Reaching the interface from a VM, in any way.
+- One list that mixes the projects of several factories, or a factory that reaches another one (RMT-D14, D15).
 - Changing the rules of the local interface (UI-R2, R6, R7, R9, R11, R12): they hold as they are for the loopback address.
   - Correction: the checks on a local request stay (UI-R2, R6, R7, R9, R11). Three things around them change on both addresses: UI-R12's policy text (RMT-S2, S11), its `no-store` for static files only (RMT-D8), and where the launch secret is shown and kept (RMT-S1). Each of these slices updates the UI spec.
 
@@ -66,6 +69,10 @@ A "Correction" is where the code at `main` 611ded8, or two parts of the first dr
 - RMT-R13: A runbook, `docs/runbooks/remote-interface.md`, says how to turn remote access on (the tailnet's settings, the policy that lets only the user's devices reach the host, `ui.remote`, `nbs ui serve`), the check to make on the host first (RMT-Q1), how to pair a phone, and how to cut a lost phone off (`nbs ui unpair`, then remove it from the tailnet).
   - Correction: for a lost phone, the tailnet comes first: its admin page opens from any browser, `nbs ui unpair` needs a shell on the host.
   - Correction: the first check is read from the answer another device of the tailnet gets for `/`: 403, the `Host` is the tailnet name, as expected; 401, Serve sent the loopback address; 421, something else, which the service's log names (RMT-R4); 503, the service refuses the checkout, as `nbs ui` says (RMT-Q8); 502 or another error page of Serve's, it didn't reach the interface (once the service is known to run).
+- RMT-R14: Every page shown to a paired device or to a local session says which factory it is, and offers a switch to the user's other factories. A factory's name is its host's name (`hostName`). The host's file may name the others in `ui.factories`, a list of `{name, address}`: `name` is what the switch shows (the other host's name), `address` the other factory's name on the tailnet (its `ui.remote.name`). The switch is a plain link to the other factory's home page: it needs no script, and works in any browser of the tailnet, from one factory's tailnet address to another's. The list grants nothing: a device is paired with each factory it opens, and each factory checks every request by its own rules (RMT-R4). The host only gives the list to the page: it never asks another factory anything. A wrong shape, a name or an address given twice, or this factory's own, is a configuration error that names the key; the key is refused in `config/defaults.json`, as `ui.remote` is. Without it, a page shows its factory's name and no switch.
+  - Each host's list is its own: to switch back, the other host's file names this one too.
+  - The pair page and the refusals hold neither the name nor the list: they are shown to callers without any right.
+  - From the local address, or towards a factory on another tailnet, a click isn't enough: the browser takes them for different sites and doesn't send the device's cookie (`SameSite=Strict`), so the link would get the bare 403 even on a paired device. There the switch shows the address as text, to copy into the browser.
 
 ## Constraints
 - No package: `node:http` and `node:crypto` cover what this spec needs. ADR-0024 (proposed) would allow pinned ones in the interface; nothing here relies on it. New modules of `ops/lib/` are `.ts` (ADR-0018); decisions are pure functions, the server applies them.
@@ -109,7 +116,7 @@ Q1 to Q7 come from the first draft; Q8 to Q15 from checking it against the code.
 | RMT-Q15 | What keeps another local account from taking the port while the service is down? | A user unit `nbs-ui.socket` holds it across restarts and crashes, and the service takes the socket from it. RMT-S1 shows on the test host that neither a refused checkout nor repeated crashes free the port; `nbs ui --foreground` is refused while the socket holds the port. | No socket unit: RMT-S1 is smaller, and the whole risk is stated as accepted. | | |
 
 ## Decisions
-RMT-D1 to D12 date from the first draft (2026-12-24), D13 from checking it against the code (2026-12-25). All are to be confirmed by the user, whose merge of this spec approves them.
+RMT-D1 to D12 date from the first draft (2026-12-24), D13 from checking it against the code (2026-12-25). All are to be confirmed by the user, whose merge of this spec approves them. D14 to D16 come from the user's review of 2026-12-26.
 
 - RMT-D1 (by: agent): remote access goes through Tailscale Serve, which brings HTTPS from the tailnet to the interface's loopback address; Funnel is refused; the interface never listens anywhere else. Why: ADR-0011 asked for "through Tailscale only and behind a login"; Serve gives a certificate and the caller's identity with no port opened and nothing to maintain. ADR: [ADR-0027](../adr/0027-remote-access-through-serve-and-paired-devices.md).
 - RMT-D2 (by: agent): a remote request needs three things together: the configured `Host`, an allowed `Tailscale-User-Login`, and a paired device's cookie. Why: the header alone can be forged by any local process that calls the loopback address; a cookie alone could leak; the `Host` alone is public. Each closes what the others leave open. ADR: ADR-0027.
@@ -124,6 +131,9 @@ RMT-D1 to D12 date from the first draft (2026-12-24), D13 from checking it again
 - RMT-D11 (by: agent): no test joins a tailnet; what only a real host shows is a named check in the runbook, done by the user once. Why: a VM never holds a credential (AGENTS.md, Invariants) and can't reach the tailnet's range. ADR: none.
 - RMT-D12 (by: agent): a refusal on the remote name is a bare 403 that never says which check failed, and the lock of RMT-R12 never refuses a valid device cookie. Why: a reason helps only who is probing; a lock that a stranger's device could turn against the user's own phone would be a way to cut them off. ADR: none.
 - RMT-D13 (by: agent): the unit has `KillMode=process` and a stop time above a run's limit (UI-D9). Why: a stop then signals the server alone, which waits for its command as after one Ctrl-C (UI-D8), and a crash leaves the command running, named by the marker as UI-D10 intends. systemd advises against this mode because processes outlive their unit; here the marker names them and the next server stops them past their limit (RMT-R1). Alternatives: the default mode, which kills a `nbs stop` half-way; `mixed`, which does so on a crash. Limit: a host shutting down still gives the user's manager only its own stop time. ADR: none.
+- RMT-D14 (by: user, 2026-12-26): the interface can lead to several factories, one per distant computer. The default is to switch between them, not to mix them in one list; one section brings together what needs the user in all of them (BRD-R26). Each host keeps the list of the others in its own file, "for now". Why: switching is the simple way; a list kept by the browser was found annoying, being per browser. It is about the tailnet, not about the phone. ADR: none.
+- RMT-D15 (by: agent, 2026-12-26; to confirm by the user): the host only gives the list to the page, and the page itself asks each factory (BRD-R26). Why: no factory reaches another one, and none holds anything to authenticate to another; the device's own pairing with each is the only right used. Alternative: each host asks the others, which needs a credential between hosts. ADR: none.
+- RMT-D16 (by: agent, 2026-12-26; to confirm by the user): the key is `ui.factories`, and a factory's own name is its host's name. Why: the host's name already names its configuration file and is on the home page's heading; a second name to choose could differ from it. ADR: none.
 
 ## Rejected alternatives
 - Funnel, or a reverse proxy on a public address: rejected because ADR-0011 rules out the open Internet, and one mistake there exposes buttons that start and stop VMs.
@@ -134,6 +144,8 @@ RMT-D1 to D12 date from the first draft (2026-12-24), D13 from checking it again
 - One cookie for both addresses: rejected, RMT-D6.
 - A long-lived token in the address (as the launch secret's `?key=`) for the phone: rejected because addresses end in histories and in screenshots.
 - Keeping the interface a command run by hand: rejected because nothing can start it from a phone.
+- A list of factories kept by the browser: rejected by the user (RMT-D14), because each browser would need its own.
+- One list of every factory's projects: rejected by the user (RMT-D14) in favour of the switch.
 
 ## Slices
 Feature flag: none — the key `ui.remote` is the switch: absent, nothing of the remote side exists. Cleanup after validation in production: none.
@@ -152,14 +164,18 @@ Feature flag: none — the key `ui.remote` is the switch: absent, nothing of the
 | RMT-S10 | `nbs ui serve` sets up Tailscale Serve for the interface, or prints the lines only the user can run | RMT-R3, RMT-R13 | Usable alone: it changes nothing until the user runs it | | none | todo |
 | RMT-S11 | The interface installs on the phone's home screen | RMT-R10 | Usable alone, after S6 | | none | todo |
 | RMT-S12 | Review of the whole feature, with the fixes it calls for | RMT-R1 to RMT-R13 | Fixes only | | none | todo |
+| RMT-S13 | Every page but the pair page and the refusals names its factory and switches to the others the host's file lists | RMT-R14 | Usable alone, after S6: without `ui.factories`, only the factory's name is added | | none | todo |
 
 ### Slicing rationale
 The service comes first: everything after it needs an interface that is there without a terminal, and it is useful at once on the host. The stylesheet is plumbing, apart and first, so that the phone layout that follows is a pure change of looks. The key is one new contract alone. Pairing, then reading, then managing devices, then acting, then the log: each adds one check to the same table of requests, and each is safe on `main` because the whole remote side is absent without `ui.remote`. The Serve step and its runbook come last on purpose: until the user runs it on the host, nothing brings the tailnet to the interface, so the slices before it expose nothing to another machine even on a host that already has the key. The home-screen slice needs the static route and the remote pages. The last slice reads the whole against the requirements.
+
+RMT-S13 was added by the user's review of 2026-12-26, after the review of the whole (S12), which doesn't cover it. It adds one key and one line to each page, and changes no check.
 
 "Prepare review" in one click (PRV-D10) is built before RMT-S1 as a standalone task, because it changes `ui-actions.mjs` first; it is not a slice of this spec.
 
 ## Contracts
 - Host file: `ui.remote` = `{ "name": "<machine>.<tailnet>.ts.net", "logins": ["<login>"] }` (RMT-S4; `config/README.md`).
+- Host file: `ui.factories` = `[{ "name": "<host>", "address": "<machine>.<tailnet>.ts.net" }]`, absent by default (RMT-S13; `config/README.md`).
 - Commands: `nbs ui` prints the running service's link; `nbs ui --foreground [--port <n>]` (RMT-S1; today's `nbs ui --port <n>` alone is refused); `nbs ui pair [--actions] [--name <text>]` (RMT-S5); `nbs ui devices`, `nbs ui unpair <name>` (RMT-S7); `nbs ui serve [--off] [--dry-run]` (RMT-S10; the other forms keep refusing `--dry-run`, UI-Q6).
 - Step `ui-service` of `nbs factory init` and `update`, and the user units `nbs-ui.service` and `nbs-ui.socket` (RMT-S1).
 - Files in the user's state folder, all mode 600: `<state>/ui/` holds the launch secret's file (RMT-S1), `devices.json` (the pairing code's salted hash, and the devices: id, name, login, rights, secret's SHA-256, created, last seen; RMT-S5), `audit.jsonl` (JSON lines: id, time, device, login, what, project, result; two an act; RMT-S9), `refusals.jsonl` (RMT-R8; RMT-S9). The store's lock file is the exception, mode 644: it holds a process ID, no secret.
@@ -216,5 +232,6 @@ The runbook's parts (RMT-R13), in the order the user follows them: what must be 
 | RMT-R11 | unit, integration | the server's address is `UI_ADDRESS` with and without the key; the launch cookie and `?key=` on the remote name, and a device cookie on the local address, are refused; a static address outside the list is never served |
 | RMT-R12 | unit, integration | the fifth wrong try ends the code; ten unknown cookies lock the login, the pair page included, for ten minutes and no longer; `/pair` and static files don't count; a valid cookie passes during the lock; every refusal has the same body; a locked POST is refused unread (over a real socket) |
 | RMT-R13 | by hand | the user follows the runbook once on the real host, cutting a phone off and turning remote access off included; the answers to RMT-Q1 and Q14 are recorded in the spec |
+| RMT-R14 | unit | every HTML page of a local session or a paired device holds the factory's name; the pair page and the refusals (401, 403, 421) hold neither the name nor the list; on the remote name, a link per listed factory of the same tailnet, to `https://<address>/`, its name escaped; on the local address, and for another tailnet, the address as text and no link; no key: the name and no link; each wrong shape, a double, the factory's own name or address, and the key in the defaults are refused, naming the key; no request leaves the host |
 
 ## Closing
