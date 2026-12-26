@@ -615,6 +615,17 @@ const correctionStep = (paths, project, settings, dryRun, roadmap) => {
   return started ? "started" : "held";
 };
 
+/** DIR-R13: the status file as it is; empty when absent or not JSON. */
+const readStatus = (paths) => {
+  try {
+    return JSON.parse(readIfPresent(join(paths.folder, "status.json")) ?? "{}");
+  } catch {
+    return {};
+  }
+};
+const writeStatus = (paths, status) =>
+  tryWrite("status.json", () => writeWhole(paths.folder, join(paths.folder, "status.json"), `${JSON.stringify({ ...status, updatedAt: new Date().toISOString() }, null, 2)}\n`));
+
 // CHK-R3: said once per loop run (and again after the command was set and unset).
 let checksHoldSaid = false;
 
@@ -631,15 +642,7 @@ const fullCheckHeld = (paths, settings, dryRun) => {
   if (!checksHoldSaid) console.log(`nothing starts: ${hold.reason}`);
   checksHoldSaid = true;
   if (dryRun) return true;
-  const earlier = (() => {
-    try {
-      return JSON.parse(readIfPresent(join(paths.folder, "status.json")) ?? "{}");
-    } catch {
-      return {};
-    }
-  })();
-  const status = { ...earlier, updatedAt: new Date().toISOString(), state: "waiting-for-checks", gate: { go: false, holds: [hold] } };
-  tryWrite("status.json", () => writeWhole(paths.folder, join(paths.folder, "status.json"), `${JSON.stringify(status, null, 2)}\n`));
+  writeStatus(paths, { ...readStatus(paths), state: "waiting-for-checks", gate: { go: false, holds: [hold] } });
   return true;
 };
 
@@ -710,15 +713,7 @@ const diskHeld = (paths, running, dryRun) => {
   if (!diskHoldSaid) console.log(`nothing starts: ${hold.reason}`);
   diskHoldSaid = true;
   if (dryRun) return true;
-  const earlier = (() => {
-    try {
-      return JSON.parse(readIfPresent(join(paths.folder, "status.json")) ?? "{}");
-    } catch {
-      return {};
-    }
-  })();
-  const status = { ...earlier, updatedAt: new Date().toISOString(), state: "waiting-for-disk", gate: { go: false, holds: [hold] } };
-  tryWrite("status.json", () => writeWhole(paths.folder, join(paths.folder, "status.json"), `${JSON.stringify(status, null, 2)}\n`));
+  writeStatus(paths, { ...readStatus(paths), state: "waiting-for-disk", gate: { go: false, holds: [hold] } });
   return true;
 };
 
