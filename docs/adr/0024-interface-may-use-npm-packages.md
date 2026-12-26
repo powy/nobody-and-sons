@@ -1,8 +1,8 @@
 # ADR-0024: The review interface may use npm packages; the scripts that change the system stay on built-in modules
 
-- **Status:** proposed
+- **Status:** accepted (by the user's merge of the spec [BRD](../specs/BRD-board.md), BRD-D9)
 - **Date:** 2026-12-11
-- **Related:** amends [ADR-0002](0002-node-built-in-modules-only.md); spec decision PRV-D7; [ADR-0018](0018-typescript-dev-only-typecheck.md)
+- **Related:** amends [ADR-0002](0002-node-built-in-modules-only.md); spec decisions PRV-D7, BRD-D9; [ADR-0018](0018-typescript-dev-only-typecheck.md)
 
 ## Context
 ADR-0002 keeps every script of this repo on Node's built-in modules: each npm package adds an install step on the host, a lockfile, updates to follow and supply-chain exposure, and the host must be rebuildable from a clone and `node`. Its context also says the scripts run as `factory`; today `nbs` and its interface run as the user's normal account, the one that holds the GitHub credentials and personal keys the VMs are kept away from.
@@ -14,6 +14,13 @@ The review interface (`nbs ui`, spec UI) serves the review reports, which are Ma
 - `nbs factory init|update` runs that `npm ci --ignore-scripts` in the engine checkout; the host install docs say so.
 - The scripts that change the system (VMs, hooks, the gate, the firewall, the log copy, the migration, prune) stay on built-in modules only, as ADR-0002 says: they keep running from a clone and `node`.
 - The first package: `markdown-it`, with `html: false` (raw HTML in a report is shown as text, never run), to render the review reports (PRV-D7).
+
+### What the board needs of it
+The board (spec BRD, BRD-R9) is where the reports are read, so it is what first uses a package:
+- `markdown-it` at one exact version, `html: false`, no linkify. It brings six packages with it (argparse, entities, linkify-it, mdurl, punycode.js, uc.micro): the lockfile pins all seven, and the pull request that adds them names them.
+- The interface sets its own link rule (http, https; anything else is text), shows an image as a link, and writes no inline style: the package accepts `mailto:` and puts a `style` attribute on the cells of an aligned table.
+- One module imports it, when a report is first rendered. `nbs board`, `nbs merge`, the state pass and everything else of the interface stay on built-in modules; without the package a report is plain text, with one line saying why.
+- It is installed in the checkout the interface's service runs, by `npm ci --ignore-scripts --omit=dev`, a step of `nbs factory init|update`. `--omit=dev` keeps the typecheck's packages off the host; the installed engine gets no package.
 
 ## Alternatives considered
 - **Built-in modules everywhere (ADR-0002 as is):** reports shown as plain text, or a Markdown renderer written by hand and maintained here; every later interface feature the same. Rejected: the cost grows with the interface, for little gain over a pinned, reviewed package.
