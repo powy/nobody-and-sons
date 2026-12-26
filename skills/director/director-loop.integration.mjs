@@ -2055,6 +2055,29 @@ test("CHK-D8: while the quota holds the next item, the stacks are checked", () =
   assert.deepEqual(verdictOf(home, "a"), ["full", "pass", undefined]);
 });
 
+test("CHK-D8: a stack whose check its environment stops (75) at every step leaves the next stack checked, and the item waiting on it starts", () => {
+  const home = makeHome("stack-env-two", { roadmap: "- a: First\n- x1: Second\n- x2: Third\n  - after: x1\n", settings: { checkCommand: "true", fullCheckCommand: `${FULL_RECORD}; ! { test -f news.txt && test -f work-a.txt; } || exit 75` } });
+  buildAll(home, ["a", "x1"]);
+  moveMain(home, "news.txt", "main moved\n");
+  writeFileSync(join(home, "checks.ran"), "");
+  step(home);
+  assert.deepEqual(fullChecksRan(home), ["a", "x1"].map((name) => `full ${mailboxTip(home, `feat/${name}`)}`), "each once in the step");
+  assert.deepEqual(verdictOf(home, "x1"), ["full", "pass", undefined]);
+  step(home);
+  assert.equal(taskState(home, "x2")?.state, "running");
+  settle(home, "x2");
+});
+
+test("CHK-R3, CHK-D8: without a full check command, an item on a refreshed branch says the hold, not a check that can't run", () => {
+  const home = makeHome("stack-no-command", { roadmap: STACK_OF_TWO, settings: { checkCommand: "true" } });
+  buildAll(home, ["a"]);
+  writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ checkCommand: "true" }));
+  moveMain(home, "news.txt", "main moved\n");
+  const result = step(home);
+  assert.match(result.stdout, /nothing starts: fullCheckCommand is not set/);
+  assert.equal(directorStatus(home).state, "waiting-for-checks");
+});
+
 test("CHK-D8: a check whose record can't be written holds no other item", () => {
   const home = makeHome("stack-unrecorded", { roadmap: "- a: First\n- z: Other\n", settings: { fullCheckCommand: FULL_RECORD } });
   // A file where the checks folder goes.
@@ -2117,6 +2140,28 @@ test("CHK-D8, FLW-R15: a full check running on a branch that gets merged is ende
   step(home);
   assert.ok(taskState(home, "a").merged, "retired");
   assert.equal(checksRan(home).length, 1, "one run, never a second");
+});
+
+test("CHK-D8: a check that is ended has the time to clean up, though its shell dies at once", () => {
+  const cleansUp = `trap 'sleep 1; echo cleaned > "$HOME/cleaned"; exit 0' TERM; git -C "$HOME/mailbox.git" update-ref refs/heads/main feat/a; while :; do sleep 0.1; done`;
+  const home = makeHome("ended-cleanup", { roadmap: "- a: First\n", settings: { checkCommand: "true", fullCheckCommand: 'if [ -f news.txt ]; then sh "$HOME/runner.sh" && true; fi' } });
+  writeFileSync(join(home, "runner.sh"), cleansUp);
+  buildAll(home, ["a"]);
+  moveMain(home, "news.txt", "main moved\n");
+  assert.match(step(home).stdout, /its full check is ended/);
+  assert.equal(readFileSync(join(home, "cleaned"), "utf8"), "cleaned\n");
+});
+
+test("CHK-D8: a watcher that dies says nothing of the code: no verdict, what it ran is ended, tried again later", () => {
+  const command = `[ -f news.txt ] || exit 0; echo run >> "$HOME/checks.ran"; echo $$ > "$HOME/check.pid"; kill -KILL $PPID; sleep 50`;
+  const home = makeHome("watcher-dies", { roadmap: "- a: First\n", settings: { checkCommand: "true", fullCheckCommand: command } });
+  buildAll(home, ["a"]);
+  moveMain(home, "news.txt", "main moved\n");
+  const result = step(home);
+  assert.match(result.stdout, /a: its full check could not be judged, tried again later: .*SIGKILL/);
+  assert.equal(checksRan(home).length, 1, "no second run beside it");
+  waitFor(() => hasEnded(home, "check.pid"), "the check's end");
+  assert.equal(checksRecordOf(home, "a").level, "light");
 });
 
 test("CHK-D8: a check of a stack's top is ended when a branch below it is merged: what is left of the stack follows main, then is checked", () => {

@@ -77,7 +77,7 @@ const blocker = (item, chain, { tasks, merged, specWaiting, unchecked, failing, 
   if (chain.some((one) => tasks[one.id]?.state === "running")) return "running";
   if (busy.some((areas) => areasOverlap(item.areas, areas))) return "areas";
   // CHK-D8: last, so that "check" says the check is all it waits for. A retry goes on: its branch holds its base already.
-  if (tasks[item.id] === undefined && parent !== undefined && !merged.has(parent)) {
+  if (tasks[item.id] === undefined && !merged.has(parent)) {
     if (failing.has(parent)) return "failing";
     if (unchecked.has(parent)) return "check";
   }
@@ -127,8 +127,8 @@ export const nextTurn = (items, tasks, merged, { slicesPerTurn, busy = [], specW
   }
   const item = candidates[choice];
   const chain = chains[choice];
-  const left = goesOn || current === -1 || choice === current ? [] : [current];
-  const passedOver = goesOn ? [] : rotation.slice(0, rotation.indexOf(choice)).filter((index) => waitsForCheck.has(index) && !left.includes(index));
+  const left = current === -1 || choice === current ? [] : [current];
+  const passedOver = goesOn ? [] : rotation.slice(0, rotation.indexOf(choice)).filter((index) => waitsForCheck.has(index));
   const checkFirst = [...left, ...passedOver].flatMap((index) => chains[index].map((one) => one.id));
   return { kind: "item", item, base: baseOf(item, order, merged, items, tasks), stack: { position: chain.indexOf(item) + 1, of: chain.length, head: chain[0].branch }, ...(checkFirst.length > 0 ? { checkFirst } : {}) };
 };

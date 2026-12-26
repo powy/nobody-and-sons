@@ -51,3 +51,13 @@ export const stackPlan = (stack, verdictOf) => {
   const above = unknown(lowestFail + 1, stack.length);
   return { ...passed, ...(above.length > 0 ? { failed: { by: stack[lowestFail], ids: above } } : {}), fault: stack[lowestFail] };
 };
+
+/**
+ * CHK-D8: what the stacks' plans say of branches that didn't run themselves, each once: { id, by, result }. A branch under
+ * two tops may be in both plans: the pass of a run that held it counts before a failure that is only below it.
+ */
+export const coveredBy = (plans) => {
+  const said = ["passed", "failed"].flatMap((word) =>
+    plans.flatMap((plan) => (plan[word]?.ids ?? []).map((id) => ({ id, by: plan[word].by, result: word === "passed" ? "pass" : "fail" }))));
+  return said.filter(({ id }, index) => said.findIndex((one) => one.id === id) === index);
+};

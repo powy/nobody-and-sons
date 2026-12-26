@@ -1,7 +1,7 @@
 // Unit tests of the one full check of a refreshed stack (spec docs/specs/CHK-full-checks.md, CHK-R6, CHK-D8).
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { fullVerdict, stackPlan, stacksOf, stackWaits } from "./stack-check.mjs";
+import { coveredBy, fullVerdict, stackPlan, stacksOf, stackWaits } from "./stack-check.mjs";
 
 const done = (id, extra = {}) => ({ id, branch: `feat/${id}`, state: "done", ...extra });
 const tasksOf = (...tasks) => Object.fromEntries(tasks.map((task) => [task.id, task]));
@@ -87,4 +87,9 @@ test("CHK-D8: a failure on the top is traced by halves to the lowest branch that
 
 test("CHK-D8: once the lowest failure is known, the branches above it that weren't run fail by it, those below pass", () => {
   assert.deepEqual(plan(["a", "b", "c", "d", "e"], { a: "pass", b: "fail", e: "fail" }), { failed: { by: "b", ids: ["c", "d"] }, fault: "b" });
+});
+
+test("CHK-D8: a branch under two tops is said once: the pass that held it before the failure below it", () => {
+  const plans = [{ failed: { by: "a", ids: ["b", "c"] }, fault: "a" }, { passed: { by: "d", ids: ["b"] } }, {}];
+  assert.deepEqual(coveredBy(plans), [{ id: "b", by: "d", result: "pass" }, { id: "c", by: "a", result: "fail" }]);
 });
