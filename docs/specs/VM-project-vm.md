@@ -11,7 +11,7 @@ Create, with a few commands, the VM where one project's agents work, from the la
 - Several VMs per project, or VM migration between hosts (`design.md`: a project lives on one host).
 - Automating the Claude login: done once by hand per VM (`design.md`).
 
-## Requirements (draft)
+## Requirements
 - VM-R1: `ops/create-vm.mjs <project> [--image <file>] [--dry-run]` runs as the user (group `libvirt`). It creates `nbs-<project>` from the newest `nbs-base-*.qcow2` of the pool (or `--image`): a qcow2 overlay with that image as backing file, capped at the project's disk size, with discard enabled. It never changes the base image and never recreates an existing VM.
 - VM-R2: Sizes come from the config, per project with host defaults: vCPUs, memory, disk cap. ~~Autostart on host boot (`design.md`).~~ (removed: the host can't hold all VMs at once, VM-D19.) No autostart: the user starts the VM.
 - VM-R3: The VM's cloud-init seed sets its hostname, puts the user's own SSH *public* key on `agent` for the by-hand steps (Claude login), and generates the VM's push key inside the VM: the private key never leaves the VM. `create-vm` waits until the VM answers over SSH, records its host key in `<pool>/nbs-<project>.known_hosts` and copies the push key's public half to `<pool>/nbs-<project>.push.pub` (VM-D4).
@@ -79,7 +79,7 @@ Ordered by cost of being wrong.
 | VM-Q12 | Where the new key comes from (VM-R17). | The same path as at creation, `~/.ssh/id_ed25519.pub`: the user replaces their key there first. No `--key` option. | A user with a key elsewhere copies its public half there. | default (agent); confirmed as built by the user, 2026-12-27 | Cautious: no new contract; the scripts read one key path. |
 | VM-Q13 | **Parked, security (yours).** After a re-seed (VM-R17), how does the host trust the VM's SSH host keys? VM-D6 step 4 records the new keys with `ssh-keyscan` (trust on first use, as at creation, VM-D4). But this VM is an old one, untrusted (VM-D9), and another VM can take its lease address (VM-R13, limit 1): during the re-seed window, the wrong VM's keys could be pinned, and `ssh`, `provision-vm` and `pull-vm-logs` would then reach that VM. | **Recommended: keep the host keys.** The new seed says `ssh_deletekeys: false`, so cloud-init keeps the VM's existing host keys and the recorded file keeps checking them: no new trust at all. VM-D6 step 4 then disappears. Alternative: VM-D6 as is (first use, old file kept as `.bak`). | Until answered, VM-S10 is not built. | **Keep the host keys** (by: user, 2026-12-09): the new seed sets `ssh_deletekeys: false`; VM-D6 step 4 is dropped | Changing the user's key has nothing to do with the VM's identity: no new trust, so no window where another VM on the lease address could be pinned |
 
-## Decisions (draft)
+## Decisions
 - VM-D1 (by: agent): The VM's push key is generated inside the VM and only its public half comes out (status disk, as IMG-D1). Why: no private key ever exists on the host or in a seed file. ADR: none.
 - VM-D4 (by: agent, from S2): The push key's public half is read over SSH with the user's own key, not from a status disk. Why: the VM keeps running (a status disk is read back only once the VM stops), and SSH to the VM is needed anyway for the user. The VM's host key is trusted on first contact, on the host's own libvirt bridge. ADR: none.
 - VM-D2 (by: agent): VM disks are overlays on a base image file that is never changed (`design.md`), so several VMs share it and a new base image never affects existing VMs. Why: disk space and the "new file, never in place" rule. ADR: none.
@@ -177,7 +177,7 @@ Ordered by cost of being wrong.
 - A firewall inside the VM: the agent is root there (`design.md`).
 - Copying the base image per VM: 20 GiB each instead of the overlay's few GiB.
 
-## Slices (draft)
+## Slices
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
 | VM-S1 | Git gate and `authorize-vm` | VM-R4 | Usable alone: no key yet | gate: merged; `authorize-vm` and the gate's install: #19 | [report](../reports/VM/S1-S3b_2026-12-03-0233Z_vm-ssh-access.md) | merged, not run on the host |
