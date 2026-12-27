@@ -191,7 +191,7 @@ const prRun = (config, project, branch, { dryRun, bundle, factoryUid, gh, base, 
 
 /**
  * PRM-R2, PRM-D14, PRM-D16: a branch's title and content, from the staging repo, counted from its base: {title,
- * content}, or {error} (no title: the lines to finish by hand, given as lines too; gh: true when gh failed, which stops a
+ * content}, or {error} (no title: the lines to finish by hand, given as lines too; ghFailed when gh did, which stops a
  * whole batch, SND-R1). Shared with the batch, which reads them before asking.
  */
 export const branchTitle = (config, project, branch, { base = "main", gh, commit }) => {
@@ -208,7 +208,7 @@ export const branchTitle = (config, project, branch, { base = "main", gh, commit
   if (fromReport?.error) return { error: `${branch}: ${fromReport.error}` };
   const fromCommits = fromReport ? null : prTitle(branch, content.commits);
   const continued = fromReport || fromCommits ? null : mergedTitle(config, project, branch, { gh, staging: paths.staging });
-  if (continued?.error) return { error: continued.error, gh: true };
+  if (continued?.error) return { error: continued.error, ghFailed: true };
   const title = fromReport?.title ?? fromCommits ?? continued;
   const badTitle = title && titleRefusal(title);
   // Review: the message names what to fix: the report's # line, or the commit's subject.

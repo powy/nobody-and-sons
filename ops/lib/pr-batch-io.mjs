@@ -126,7 +126,7 @@ const readEntries = (config, project, gh, refs, order, sentBases) => {
     // Review: the commit first (the bundle's), then its title and body: all three describe the same commit.
     const commit = refs.get(`${HEADS}${name}`);
     const titled = branchTitle(config, project, name, { base, gh, commit });
-    if (titled.gh) return { error: `${name}: ${titled.error}` };
+    if (titled.ghFailed) return { error: `${name}: ${titled.error}` };
     if (titled.error) problems.push(problem(name, titled.lines ?? (titled.error.startsWith(name) ? titled.error : `${name}: ${titled.error}`)));
     // Review: an open PR's own base, shown; one that differs from the computed base stops (its list would mislead).
     const listed = ghList(config, project, gh, ["--head", name, "--state", "open", "--json", "number,url,baseRefName,headRepositoryOwner"]);
@@ -163,23 +163,24 @@ const readBatch = (config, project, names, { bundle, factoryUid, gh }) => {
   const toSend = held.filter((name) => open.includes(name));
   const below = new Map(toSend.map((name) => [name, ancestry.below(name)]));
   const builtOn = (name) => open.filter((other) => other !== name && below.get(name).has(other));
-  const left = readSentBases(config, project, gh, refs, toSend, builtOn);
-  if (left.error) return left;
-  const listed = (name) => toSend.includes(name) || left.sentBases.has(name);
+  const sentBaseFacts = readSentBases(config, project, gh, refs, toSend, builtOn);
+  if (sentBaseFacts.error) return sentBaseFacts;
+  const { sentBases } = sentBaseFacts;
+  const canBeBase = (name) => toSend.includes(name) || sentBases.has(name);
   const { order, refused } = batchOrder([
-    ...toSend.map((name) => ({ name, ancestors: builtOn(name).filter(listed), outside: builtOn(name).filter((other) => !listed(other)) })),
-    ...[...left.sentBases.keys()].map((name) => {
+    ...toSend.map((name) => ({ name, ancestors: builtOn(name).filter(canBeBase), outside: builtOn(name).filter((other) => !canBeBase(other)) })),
+    ...[...sentBases.keys()].map((name) => {
       const under = ancestry.below(name);
-      return { name, sent: true, ancestors: open.filter((other) => other !== name && listed(other) && under.has(other)) };
+      return { name, sent: true, ancestors: open.filter((other) => other !== name && canBeBase(other) && under.has(other)) };
     }),
   ]);
-  const read = readEntries(config, project, gh, refs, order, left.sentBases);
+  const read = readEntries(config, project, gh, refs, order, sentBases);
   if (read.error) return read;
   const baseless = toSend.filter((name) => !order.some((placed) => placed.name === name));
   return {
     problems: [
       ...missing,
-      ...left.problems,
+      ...sentBaseFacts.problems,
       ...refused.map(({ name, error }) => problem(name, `${error} (nothing was pushed)`)),
       ...sharedCommitProblems(paths.staging, ancestry, below, toSend),
       ...read.problems,
@@ -216,8 +217,8 @@ const underSyncLock = (config, project, read) => {
   }
 };
 
-/** SND-R1, SND-D8: what a dry run, which doesn't sync, says of GitHub's main when it isn't the mailbox's; else null. */
-const mainLine = (config, project) => {
+/** SND-R1, SND-D8: what a dry run, which doesn't sync, says when GitHub's main isn't the mailbox's, or when either can't be read; null when they are the same. */
+const mainNote = (config, project) => {
   const mains = mainsNow(config, project);
   if (!mains.ok) return `${mains.error}: not compared with the mailbox's main`;
   if (mains.mailbox === null) return "the mailbox's main can't be read: not compared with GitHub's";
@@ -248,23 +249,23 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
   if (!usesWorkspaces(config)) return stop("nbs pr needs the split layout: the bundles live in exchange/<project>/ (ADR-0015, PRM-D12)");
   const names = [...new Set(branches)];
   const refusedNames = nameProblems(names);
-  const listed = (problems) => stop([problemsHeadline(problems), ...problemLines(names, problems)].join("\n"));
+  const stopWithProblems = (problems) => stop([problemsHeadline(problems), ...problemLines(names, problems)].join("\n"));
   const accepted = names.filter((name) => branchRefusal(name) === null);
   // Nothing to look up: no sync, no sudo.
-  if (!accepted.length) return listed(refusedNames);
+  if (!accepted.length) return stopWithProblems(refusedNames);
   const checkout = checkoutPath(config, project);
   // Review: no checkout, no question (and no sudo).
   if (!existsSync(`${checkout}/.git`)) return stop(`no checkout at ${checkout}: clone the project there first`);
   // PRM-D21: GitHub's main into the mailbox first: a branch merged since is in main when the bases are computed.
   const synced = sync({ dryRun });
   if (!synced.ok) return stop(dryRun ? synced.error : `${synced.error} (nothing was pushed)`);
-  const behind = dryRun ? mainLine(config, project) : null;
-  if (behind) say(behind);
+  const note = dryRun ? mainNote(config, project) : null;
+  if (note) say(note);
   const read = underSyncLock(config, project, () => readBatch(config, project, accepted, { bundle, factoryUid, gh }));
   if (read.error) return stop(read.error);
   const problems = [...refusedNames, ...read.problems];
   if (dryRun) return sayDryRun(config, project, names, { ...read, problems }, say);
-  if (problems.length) return listed(problems);
+  if (problems.length) return stopWithProblems(problems);
   const { entries, nothing } = read;
   if (!entries.length) {
     for (const { name } of nothing) say(`${name}'s tip is already in main: nothing to send`);
