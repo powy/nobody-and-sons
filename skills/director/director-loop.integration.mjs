@@ -4316,7 +4316,9 @@ test("ROL-R8, FLW-R6: a refresh that conflicts, or whose check fails, leaves the
     const home = makeHome(name, { roadmap: "- a: First\n", settings: { checkCommand } });
     buildAll(home, ["a"]);
     // The gate closed: the upkeep, which still runs in the checkout, stays due.
-    writeFileSync(join(home, "event.json"), `${event("rejected", 1)}\n`);
+    const sessions = join(home, ".agent-workflow", "logs", "shop", "director", "sessions");
+    const last = readdirSync(sessions).filter((entry) => entry.endsWith(".jsonl")).sort().at(-1);
+    appendFileSync(join(sessions, last), `${event("allowed", 0.95)}\n`);
     moveMain(home, file, "main's own\n");
     const before = checkoutState(home);
     step(home);
@@ -4354,6 +4356,10 @@ test("ROL-R8: a corrector's worktree that is missing, broken, or left in the mid
   assert.notEqual(spawnSync("git", ["merge", "-q", "origin/main"], { cwd: corrector(home), env: gitEnv }).status, 0);
   refreshed("four.txt");
   assert.deepEqual(besides(), [aside], "that one is not broken");
+  // The lock of a git that was killed there: no branch could be checked out any more.
+  writeFileSync(git(corrector(home), "rev-parse", "--path-format=absolute", "--git-path", "index.lock"), "");
+  refreshed("five.txt");
+  assert.equal(taskState(home, "a").notFollowing, undefined);
 });
 
 test("ROL-R8: files a refresh's check leaves in the corrector's worktree are kept and said; the other refreshes wait, the roadmap goes on", () => {

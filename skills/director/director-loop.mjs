@@ -1194,13 +1194,52 @@ const pushTip = (checkout, tip, branch) => {
   return push.status === 0 ? null : `the push to the mailbox failed: ${push.err.split("\n").filter(Boolean).slice(-2).join(" ") || `exit ${push.status}`}`;
 };
 
+// ---- ROL-R8: the corrector's worktree ----
+
+/** Whether a folder is a worktree of the checkout's repository that git can work in: at a commit, no lock left by a killed git. */
+const isUsableWorktree = (checkout, folder) => {
+  // Without its .git, git would act on a repository above the folder, if there is one.
+  if (!existsSync(join(folder, ".git"))) return false;
+  const pathOf = (cwd, ...what) => git(cwd, "rev-parse", "--path-format=absolute", ...what).out;
+  if (pathOf(folder, "--git-common-dir") !== pathOf(checkout, "--git-common-dir")) return false;
+  if (existsSync(pathOf(folder, "--git-path", "index.lock"))) return false;
+  return [["rev-parse", "-q", "--verify", "HEAD"], ["status", "--porcelain"]].every((args) => git(folder, ...args).status === 0);
+};
+
 /**
- * FLW-R4: one branch refreshed in the checkout, on a detached HEAD at its mailbox tip (the local branch untouched
- * until the push): the base merged in, the check, the push. { tip } pushed, { upkeep } (FLW-R5: the conflict or the
- * check's failure, for an upkeep session), or { reason } it can't follow.
+ * ROL-R8: the corrector's one worktree, made when it is missing; a broken one is renamed beside (it may hold someone's
+ * files), said, and made again. A merge left in progress, by a loop killed in a refresh, is undone. Null, or why there is none.
+ */
+const prepareCorrector = ({ checkout, corrector }) => {
+  if (isUsableWorktree(checkout, corrector)) {
+    if (mergeInProgress(corrector)) git(corrector, "reset", "-q", "--hard");
+    return null;
+  }
+  if (existsSync(corrector)) {
+    const aside = `${corrector}.broken-${stamp(new Date())}`;
+    try {
+      renameSync(corrector, aside);
+    } catch (error) {
+      return `${corrector} is no usable worktree of ${checkout}, and can't be put aside: ${error.message}`;
+    }
+    console.log(`${corrector} is no usable worktree of ${checkout}: kept as ${aside}, to remove by hand, and made again`);
+  }
+  // The record of a worktree whose folder is gone would hold its place.
+  git(checkout, "worktree", "prune");
+  const added = git(checkout, "worktree", "add", "-q", "--detach", corrector, "origin/main");
+  return added.status === 0 ? null : `can't make the worktree ${corrector}: ${added.err || "timed out"}`;
+};
+
+/** ROL-R8: the files left in the corrector's worktree, as git status lists them; "" when it is clean or not made yet. */
+const leftInCorrector = ({ corrector }) => (existsSync(corrector) ? git(corrector, "status", "--porcelain").out : "");
+
+/**
+ * FLW-R4, ROL-R8: one branch refreshed in the corrector's worktree, on a detached HEAD at its mailbox tip (the local
+ * branch untouched until the push): the base merged in, the check, the push. { tip } pushed, { upkeep } (FLW-R5: the
+ * conflict or the check's failure, for an upkeep session), or { reason } it can't follow.
  */
 const refreshBranch = (paths, task, settings, base, baseTip) => {
-  const checkout = paths.checkout;
+  const checkout = paths.corrector;
   const detached = git(checkout, "switch", "-q", "--detach", `origin/${task.branch}`);
   if (detached.status !== 0) return { reason: `can't check out its tip: ${detached.err}` };
   const merge = mergeBase(checkout, task.branch, base, baseTip);
@@ -1333,11 +1372,12 @@ const checkNextStack = (paths, settings, { dryRun, ids, unjudged = new Set() }) 
     console.log(`(dry run) ${task.id}: would run the full check of ${task.branch}`);
     return true;
   }
-  if (git(checkout, "status", "--porcelain").out) {
-    console.log(`the full checks wait: uncommitted changes in ${checkout}`);
-    return false;
-  }
   if (refreshesDue(checkout, read, merged)) {
+    // The refreshes can't go on: neither can the checks, and the roadmap doesn't wait for them.
+    if (leftInCorrector(paths)) {
+      console.log(`the full checks wait: files left in ${paths.corrector}`);
+      return false;
+    }
     console.log("the full checks wait: the mailbox moved: the done branches follow it first");
     return true;
   }
@@ -1361,10 +1401,10 @@ const checkNextStack = (paths, settings, { dryRun, ids, unjudged = new Set() }) 
 };
 
 /**
- * FLW-R4, R6, FLW-Q4: with no session running, every done, unmerged branch brought up to its base, bases first, in the
- * checkout, put back on what it had after. A clean merge with a passing check uses no model; a conflict or a failing
- * check makes an upkeep due, and the oldest one due then starts (FLW-R5); a branch that can't follow is marked
- * (FLW-R6) and its dependents get nothing new from it.
+ * FLW-R4, R6, ROL-R8: with no session running, every done, unmerged branch brought up to its base, bases first, in the
+ * corrector's worktree. A clean merge with a passing check uses no model; a conflict or a failing check makes an upkeep
+ * due, and the oldest one due then starts (FLW-R5); a branch that can't follow is marked (FLW-R6) and its dependents get
+ * nothing new from it.
  */
 const followStep = (paths, settings, dryRun, project, correctionArrived) => {
   const checkout = paths.checkout;
@@ -1392,7 +1432,6 @@ const followStep = (paths, settings, dryRun, project, correctionArrived) => {
     if (impact) console.log(`(dry run) ${impact.id}: would start an impact session for ${impactFiles(impact)}`);
     return false;
   }
-  // FLW-R15: before the refreshes, which put the checkout back on the branch it had.
   retireMergedTasks(paths, toRetire);
   refreshDoneBranches(paths, settings, plan, tips, correctionArrived);
   // CHK-D8: what the records already say of each stack, before an item is chosen (its base must be checked).
@@ -2011,76 +2050,73 @@ const alreadyFollowing = (paths, task, base) => {
 };
 
 /**
- * FLW-R4, R6, FLW-Q4: the refreshes in the checkout, in order, each on a detached HEAD; the checkout put back on what
- * it had after (its branch, or its detached commit). A stop request, or a correction that arrives meanwhile
- * (`correctionArrived`, ROL-R16), ends them between two branches; files a check
- * leaves end them too (they are never removed: they may be the user's to see).
+ * FLW-R4, R6, ROL-R8: the refreshes in the corrector's worktree, in order, each on a detached HEAD. A stop request, or a
+ * correction that arrives meanwhile (`correctionArrived`, ROL-R16), ends them between two branches; files a check leaves
+ * end them too (they are never removed: they may be the user's to see).
  */
 const refreshDoneBranches = (paths, settings, plan, tips, correctionArrived) => {
-  const checkout = paths.checkout;
-  const head = checkoutPlace(checkout);
+  const { checkout, corrector } = paths;
   const changed = [];
-  try {
-    for (const { task, base } of plan) {
-      if (existsSync(join(paths.folder, ".nbs-stop-requested"))) {
-        console.log("a stop is requested: the other done branches are refreshed later");
-        break;
-      }
-      if (correctionArrived()) {
-        console.log("a correction arrived: the other done branches are refreshed after it");
-        break;
-      }
-      const { decision, branchTip, baseTip } = followDue(checkout, tips, task, base);
-      if (decision === "unknown" || decision === "held") continue;
-      if (decision === "current") {
-        const updated = alreadyFollowing(paths, task, base);
-        if (updated !== task) {
-          writeTask(paths.tasks, updated);
-          changed.push(task.id);
-        }
-        continue;
-      }
-      if (git(checkout, "status", "--porcelain").out) {
-        console.log(`done branches not refreshed: uncommitted changes in ${checkout}`);
-        break;
-      }
-      // CHK-D8: the walk's checks take minutes: a branch merged since it began is left to the next step, which retires it.
-      if (mergedMeanwhile(checkout, task)) {
-        console.log(`${task.id}: ${task.branch} was merged meanwhile: not refreshed`);
-        continue;
-      }
-      const result = refreshBranch(paths, task, settings, base, baseTip);
-      if (result.upkeep !== undefined || result.reason !== undefined) {
-        if (mergeInProgress(checkout)) git(checkout, "merge", "--abort");
-        git(checkout, "reset", "-q", "--hard");
-      }
-      if (result.upkeep !== undefined) {
-        // FLW-R5: started after the other refreshes (startDueUpkeep), once the gate allows it.
-        writeTask(paths.tasks, upkeepDue(task, { base, tip: branchTip, baseTip, failure: result.upkeep, now: new Date() }));
-      } else if (result.reason !== undefined) {
-        const { upkeep: _earlier, ...rest } = task;
-        writeTask(paths.tasks, notFollowing(rest, { base, reason: result.reason, baseTip, tip: branchTip, now: new Date() }));
-        console.log(`${task.id}: ${task.branch} can't follow ${base}: ${result.reason}`);
-      } else {
-        tips.set(task.branch, result.tip);
-        // REV-R2, R3: the records of the new tip, the base main once the stack base is merged; written before
-        // anything else can fail (review).
-        const pushed = recordPush(paths, { ...task, base }, settings, checkout, result.tip, "light", { note: UNCHECKED_NOTE });
-        writeTask(paths.tasks, followed({ ...task, ...pushed, workTip: workTipOf(task) }, { tip: result.tip, now: new Date() }));
-        console.log(`${task.id}: ${base} merged into ${task.branch}, checked and pushed`);
-        moveLocalBranch(checkout, task.branch, result.tip);
-      }
-      changed.push(task.id);
-      const left = git(checkout, "status", "--porcelain").out;
-      if (left) {
-        console.log(`the check of ${task.branch} left files in ${checkout} (${listed(left.split("\n"))}): the other done branches wait until they are removed or committed`);
-        break;
-      }
+  for (const { task, base } of plan) {
+    if (existsSync(join(paths.folder, ".nbs-stop-requested"))) {
+      console.log("a stop is requested: the other done branches are refreshed later");
+      break;
     }
-  } finally {
-    const back = head.branch ? git(checkout, "switch", "-q", head.branch) : git(checkout, "switch", "-q", "--detach", head.sha);
-    if (back.status !== 0) console.log(`the checkout couldn't go back to ${head.branch || head.sha}: ${back.err}`);
+    if (correctionArrived()) {
+      console.log("a correction arrived: the other done branches are refreshed after it");
+      break;
+    }
+    const { decision, branchTip, baseTip } = followDue(checkout, tips, task, base);
+    if (decision === "unknown" || decision === "held") continue;
+    if (decision === "current") {
+      const updated = alreadyFollowing(paths, task, base);
+      if (updated !== task) {
+        writeTask(paths.tasks, updated);
+        changed.push(task.id);
+      }
+      continue;
+    }
+    const problem = prepareCorrector(paths);
+    if (problem !== null) {
+      console.log(`done branches not refreshed: ${problem}`);
+      break;
+    }
+    if (leftInCorrector(paths)) {
+      console.log(`done branches not refreshed: files left in ${corrector}: they wait until these are removed or committed`);
+      break;
+    }
+    // CHK-D8: the walk's checks take minutes: a branch merged since it began is left to the next step, which retires it.
+    if (mergedMeanwhile(checkout, task)) {
+      console.log(`${task.id}: ${task.branch} was merged meanwhile: not refreshed`);
+      continue;
+    }
+    const result = refreshBranch(paths, task, settings, base, baseTip);
+    if (result.tip === undefined) git(corrector, "reset", "-q", "--hard");
+    if (result.upkeep !== undefined) {
+      // FLW-R5: started after the other refreshes (startDueUpkeep), once the gate allows it.
+      writeTask(paths.tasks, upkeepDue(task, { base, tip: branchTip, baseTip, failure: result.upkeep, now: new Date() }));
+    } else if (result.reason !== undefined) {
+      const { upkeep: _earlier, ...rest } = task;
+      writeTask(paths.tasks, notFollowing(rest, { base, reason: result.reason, baseTip, tip: branchTip, now: new Date() }));
+      console.log(`${task.id}: ${task.branch} can't follow ${base}: ${result.reason}`);
+    } else {
+      tips.set(task.branch, result.tip);
+      // REV-R2, R3: the records of the new tip, the base main once the stack base is merged; written before
+      // anything else can fail (review).
+      const pushed = recordPush(paths, { ...task, base }, settings, corrector, result.tip, "light", { note: UNCHECKED_NOTE });
+      writeTask(paths.tasks, followed({ ...task, ...pushed, workTip: workTipOf(task) }, { tip: result.tip, now: new Date() }));
+      console.log(`${task.id}: ${base} merged into ${task.branch}, checked and pushed`);
+      moveLocalBranch(checkout, task.branch, result.tip);
+    }
+    changed.push(task.id);
+    const left = leftInCorrector(paths);
+    if (left) {
+      console.log(`the check of ${task.branch} left files in ${corrector} (${listed(left.split("\n"))}): the other done branches wait until they are removed or committed`);
+      break;
+    }
   }
+  // Kept: they may be the user's to see. The refreshes don't need the checkout; a task does.
+  if (changed.length && git(checkout, "status", "--porcelain").out) console.log(`uncommitted changes in ${checkout}: no session starts there until they are committed or put away`);
   if (changed.length) commitFolder(paths.folder, `director: done branches follow their base: ${changed.join(", ")}`.slice(0, 200));
 };
 
@@ -2416,6 +2452,7 @@ const main = async (args) => {
     worktrees: join(home, `${project}-tasks`),
     fillWork: join(home, ".cache", "nbs-director", project, "fill-work"),
     checkout: join(home, project),
+    corrector: join(home, `${project}-corrector`),
     sessions: join(home, ".agent-workflow", "logs", project, "director", "sessions"),
   };
   // One loop per director's folder; the lock is never committed.
