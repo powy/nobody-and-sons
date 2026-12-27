@@ -127,9 +127,23 @@ test("PRV-D10, UI-R7: a real prepare ends the other buttons' offers, as every re
   assert.equal(prepared.status, 200);
   assert.match(prepared.body, /stub nbs: review prepare shop --host box/);
   assert.equal((await post({ real })).status, 403);
-  // A prepare that is refused, so never starts, leaves the offers as they were.
+  // A prepare refused for its target (400) never starts: the offers stay.
   const kept = realToken(await post({ action: "stop", target: "shop" }));
   assert.equal((await post({ action: "review-prepare", target: "nope" })).status, 400);
+  assert.equal((await post({ real: kept })).status, 200);
+});
+
+test("UI-R7, PRV-D10: a prepare refused as it would start (409) leaves the other buttons' offers", { timeout: 15000 }, async () => {
+  const kept = realToken(await post({ action: "stop", target: "shop" }));
+  assert.ok(kept, "no real-run form after a clean dry run");
+  // A folder in the marker's place: no command is seen running, but the marker can't be taken (UI-D10).
+  const marker = join(scratch, "runs", "running.json");
+  mkdirSync(marker);
+  try {
+    assert.equal((await post({ action: "review-prepare", target: "shop" })).status, 409);
+  } finally {
+    rmSync(marker, { recursive: true, force: true });
+  }
   assert.equal((await post({ real: kept })).status, 200);
 });
 

@@ -171,7 +171,7 @@ const offerHtml = (offer) => {
   if (offer.kind === "real") {
     return [
       offer.replans
-        ?`<p>A real run works out its plan again under the pool's lock, by the same keep rules: it may differ from the plan above if a build or another prune ran since. Real run, available ${REAL_TOKEN_MINUTES} minutes, once:</p>`
+        ? `<p>A real run works out its plan again under the pool's lock, by the same keep rules: it may differ from the plan above if a build or another prune ran since. Real run, available ${REAL_TOKEN_MINUTES} minutes, once:</p>`
         : `<p>The plan above is what a real run does now. Real run, available ${REAL_TOKEN_MINUTES} minutes, once:</p>`,
       '<form method="post" action="/run">',
       `<input type="hidden" name="token" value="${escapeHtml(offer.formToken)}">`,

@@ -318,6 +318,8 @@ const run = async (server, action, response) => {
     const refused = admitRun(claim.running);
     return send(response, refused.status, refused.page);
   }
+  // UI-R7, PRV-D10: a real run without a dry run first ends every other offer too, as one started by its token does.
+  if (!action.dryRun) server.pending = new Map();
   server.running = { label: action.label, started: startedText, stop: null };
   try {
     let fileError = null;
@@ -385,8 +387,6 @@ const runRequest = async (server, request, response) => {
   if (!admitted.ok) return send(response, admitted.status, admitted.page);
   const action = uiAction(fields, { projects: server.config.projects, hostName: server.config.hostName });
   if (!action.ok) return send(response, 400, refusalPage(400, action.error));
-  // UI-R7, PRV-D10: a real run without a dry run first ends every other offer too, as one started by its token does.
-  if (!action.dryRun) server.pending = new Map();
   return run(server, action, response);
 };
 
