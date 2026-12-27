@@ -1,12 +1,16 @@
 // nbs pr <project> <branch>... (spec docs/specs/PRM-pr-and-meetings.md, PRM-R1, PRM-D15, by: user, 2026-12-08;
-// PRM-D16), run as the user: everything read first (one fresh bundle), the whole batch shown and approved once, then
-// each branch sent as in PRM-R1, its PR against its base. Nothing reaches GitHub before the approval.
+// PRM-D16; docs/specs/SND-send-without-typing.md, SND-R1), run as the user: everything read first (one fresh bundle),
+// every problem of every branch listed, or the whole batch shown and approved once, then each branch sent as in PRM-R1,
+// its PR against its base. Nothing reaches GitHub before the approval.
 import { existsSync } from "node:fs";
 import { checkoutPath, usesWorkspaces, workspacePaths } from "./layout.mjs";
+import { releaseLock, takeLock } from "./pool-lock.mjs";
 import { approvalLines, batchOrder } from "./pr-batch-plan.mjs";
 import { branchTitle, checkoutGit, freshStaging, ghList, sendBranch, stagingGit } from "./pr-io.mjs";
 import { branchRefusal, fitBody, isOid, prBody, prDryRunLines, printable } from "./pr-plan.mjs";
-import { ALL_CHECKS, notChecked, problem, shownValue } from "./pr-problems-plan.ts";
+import { ALL_CHECKS, nameProblems, notChecked, problem, problemLines, problemsHeadline, shownValue } from "./pr-problems-plan.ts";
+import { mainsNow } from "./pr-sync-io.mjs";
+import { SYNC_LOCK } from "./pr-sync-plan.mjs";
 
 const HEADS = "refs/heads/";
 const stop = (error) => ({ ok: false, error: printable(error) });
@@ -190,9 +194,52 @@ const readBatch = (config, project, names, { bundle, factoryUid, gh }) => {
 };
 
 /**
+ * SND-Q11: the staging repo refreshed and read by one run at a time, under the sync's lock, as the timer's pass takes
+ * it. Never waits. Returns what read() returns, or {error}.
+ */
+const underSyncLock = (config, project, read) => {
+  const path = `${workspacePaths(config, project).userDrop}/${SYNC_LOCK}`;
+  let lock;
+  try {
+    lock = takeLock(path, `nbs pr reading ${project}'s branches`, new Date());
+  } catch (error) {
+    return { error: `the sync's lock ${path} can't be taken: ${error.message} (nothing was pushed)` };
+  }
+  if (!lock.ok) {
+    const why = lock.holder ? `${lock.holder.what}, pid ${lock.holder.pid}` : lock.stuck;
+    return { error: `another run is reading or syncing ${project}'s branches (${why}): nothing was pushed; run again once it ends` };
+  }
+  try {
+    return read();
+  } finally {
+    releaseLock(path);
+  }
+};
+
+/** SND-R1, SND-D8: what a dry run, which doesn't sync, says of GitHub's main when it isn't the mailbox's; else null. */
+const mainLine = (config, project) => {
+  const mains = mainsNow(config, project);
+  if (!mains.ok) return `${mains.error}: not compared with the mailbox's main`;
+  if (mains.mailbox === null) return "the mailbox's main can't be read: not compared with GitHub's";
+  return mains.github === mains.mailbox ? null : `GitHub's main is not the mailbox's (${mains.github}, not ${mains.mailbox}): a real run syncs it first, and a base or a problem below may change`;
+};
+
+/** PRM-R9, SND-R1: the dry run's end: the list of problems, then each branch's steps with its base, then the question. */
+const sayDryRun = (config, project, names, { problems, bases, nothing }, say) => {
+  for (const line of problemLines(names, problems)) say(line);
+  if (problems.length && bases.length) say("once these are fixed, a run does this:");
+  for (const { name, base } of bases) for (const line of prDryRunLines(config, project, name, { base })) say(line);
+  for (const { name } of nothing) say(`${name}'s tip is already in main: nothing to send`);
+  if (bases.length) say(`one approval asked for the whole batch (${bases.map(({ name }) => name).join(", ")}), after its list, before any push (PRM-D15)`);
+  return problems.length ? stop(problemsHeadline(problems)) : { ok: true };
+};
+
+/**
  * PRM-D15, D16: a batch of branches, approved once. Options: dryRun; bundle(), factoryUid, gh as for runPr;
  * confirm(lines) shows the lines and returns the user's answer (true: approved); say (one line); sync({dryRun}) runs
- * PRM-R3's sync ({ok, error}; PRM-D21: first in every run, its own dry run in a dry run). Returns {ok, error?}.
+ * PRM-R3's sync ({ok, error}; PRM-D21: first in every run, its own dry run in a dry run). SND-R1: with a problem in any
+ * branch, nothing is asked: the error holds them all, under their branches (a dry run says them before its steps, its
+ * error is their count). Returns {ok, error?}.
  */
 export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid, gh, confirm, sync, say: sayRaw }) => {
   const say = (line) => sayRaw(printable(line));
@@ -200,33 +247,27 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
   if (typeof sync !== "function") return stop("nbs pr can't run without its sync of main (PRM-D21): nothing was pushed");
   if (!usesWorkspaces(config)) return stop("nbs pr needs the split layout: the bundles live in exchange/<project>/ (ADR-0015, PRM-D12)");
   const names = [...new Set(branches)];
-  for (const name of names) {
-    const refusal = branchRefusal(name);
-    if (refusal) return stop(refusal);
-  }
-  if (dryRun) {
-    // PRM-D21: the sync's steps first, as in a real run.
-    const planned = sync({ dryRun: true });
-    if (!planned.ok) return stop(planned.error);
-    // PRM-D20: one branch alone is said to go against main (PRM-D21's limit: built on a branch left out whose PR is
-    // open, it goes against that one); in a batch, only the bundle tells.
-    for (const name of names) for (const line of prDryRunLines(config, project, name, { base: names.length === 1 ? "main" : null })) say(line);
-    say(`one approval asked for the whole batch (${names.join(", ")}), after its list, before any push (PRM-D15)`);
-    return { ok: true };
-  }
+  const refusedNames = nameProblems(names);
+  const listed = (problems) => stop([problemsHeadline(problems), ...problemLines(names, problems)].join("\n"));
+  const accepted = names.filter((name) => branchRefusal(name) === null);
+  // Nothing to look up: no sync, no sudo.
+  if (!accepted.length) return listed(refusedNames);
   const checkout = checkoutPath(config, project);
   // Review: no checkout, no question (and no sudo).
   if (!existsSync(`${checkout}/.git`)) return stop(`no checkout at ${checkout}: clone the project there first`);
   // PRM-D21: GitHub's main into the mailbox first: a branch merged since is in main when the bases are computed.
-  const synced = sync({ dryRun: false });
-  if (!synced.ok) return stop(`${synced.error} (nothing was pushed)`);
-  const read = readBatch(config, project, names, { bundle, factoryUid, gh });
+  const synced = sync({ dryRun });
+  if (!synced.ok) return stop(dryRun ? synced.error : `${synced.error} (nothing was pushed)`);
+  const behind = dryRun ? mainLine(config, project) : null;
+  if (behind) say(behind);
+  const read = underSyncLock(config, project, () => readBatch(config, project, accepted, { bundle, factoryUid, gh }));
   if (read.error) return stop(read.error);
-  const [first] = read.problems;
-  if (first) return stop(first.lines.join("\n"));
+  const problems = [...refusedNames, ...read.problems];
+  if (dryRun) return sayDryRun(config, project, names, { ...read, problems }, say);
+  if (problems.length) return listed(problems);
   const { entries, nothing } = read;
   if (!entries.length) {
-    for (const entry of nothing) say(`${entry.name}'s tip is already in main: nothing to send`);
+    for (const { name } of nothing) say(`${name}'s tip is already in main: nothing to send`);
     return { ok: true };
   }
   if (!confirm(approvalLines(project, [...entries, ...nothing]).map(printable))) return stop("not approved: nothing was pushed");

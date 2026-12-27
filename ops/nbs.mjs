@@ -770,11 +770,12 @@ const prWork = (config, project, branches, dryRun) => {
   const accounts = readAccounts();
   const factoryUid = accounts.uid(FACTORY);
   const factoryGid = accounts.gid(FACTORY);
-  if ((factoryUid === undefined || factoryGid === undefined) && !dryRun) {
+  // SND-R1: a dry run reads the branches too: it needs factory's bundle.
+  if (factoryUid === undefined || factoryGid === undefined) {
     console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
     return 1;
   }
-  say(`nbs pr ${project} ${branches.join(" ")}${dryRun ? " (dry run: nothing is changed)" : ""}`);
+  say(`nbs pr ${project} ${branches.join(" ")}${dryRun ? " (dry run: nothing is pushed, synced nor asked; factory's bundle and your staging repo are refreshed to make the checks)" : ""}`);
   // PRM-D21: every run syncs GitHub's main into the mailbox first (PRM-R3's sync, without its listing).
   const sync = (options) => syncMain(config, project, options.dryRun, factoryGid);
   const result = runBatch(config, project, branches, { dryRun, bundle, factoryUid, gh: "gh", confirm: askOnTerminal, sync, say });

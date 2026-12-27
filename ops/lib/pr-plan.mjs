@@ -158,8 +158,8 @@ export const pushWords = (branch, commit) => {
 
 /**
  * PRM-R9, PRM-D20: what nbs pr runs, in order, as lines to read (the dry run). base: the PR's base (default main), or
- * null for a branch of a batch, whose base only the bundle tells (PRM-D16), which a dry run never asks for: the line
- * then says what decides it, not a guess.
+ * null for a branch of a batch whose base isn't known because of a problem (SND-R1): the line then says what decides
+ * it, not a guess.
  */
 export const prDryRunLines = (config, project, branch, { base = "main" } = {}) => {
   const paths = workspacePaths(config, project);

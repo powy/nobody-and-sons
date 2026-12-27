@@ -1,7 +1,7 @@
 # SND: Sending without typing
 
 Scope: send
-Status: spec approved
+Status: slices in progress
 
 ## Goal
 
@@ -129,6 +129,7 @@ The first text of each requirement is the one the slices are cut from. A line "C
 - SND-D9 (by: agent, host session of 2026-12-24; to confirm by the user): the checks of a batch return their problems instead of stopping; what concerns the whole run still stops it. Why: the per-branch checks are independent once the bundle is read; the run-wide ones make every later check meaningless. ADR: none.
 - SND-D10 (by: agent, host session of 2026-12-24; to confirm by the user): one plan mechanism for every act approved by a digest, with a `kind` (`send`, `retitle`). Why: the board's spec adds acts of its own on the same mechanism; one comparison rule and one log. ADR: none.
 - SND-D11 (by: agent, session of 2026-12-26; to confirm by the user): the command says which branches of a batch conflict with one another, by merging them in order without a checkout; it tests nothing. Why: seen on a managed project on 2026-12-25: of 35 finished branches only 9 could be sent as one batch, and nothing said so before the queue did. Testing the merged result stays the queue's work. SND-S12 keeps the number it got when it was added, after S11 in the count and before it in the order. ADR: none.
+- SND-D12 (by: agent, from S1, 2026-12-27; to confirm by the user): what counts as a known base. A left-out branch with an open pull request is a base even when that pull request has a problem (it lags or diverged): the problem is said under every branch built on it, and their titles are still read. A branch built on a left-out branch without a pull request, or on two branches at the same commit, has no known base: its title and pull request are `not checked`, even when another branch of the batch is under it too. Why: the first is read from facts; in the others the left-out branch may sit between the two, so a base would be a guess. ADR: none.
 
 ## Rejected alternatives
 
