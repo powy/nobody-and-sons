@@ -204,23 +204,28 @@ test("PRM-D16: a failure partway stops the rest and says which branches went", (
   assert.deepEqual(creates(p).map((call) => arg(call, "--head")), ["feat/cart"]);
 });
 
-test("PRM-R9: the batch's dry run says each branch's steps and the single question; asks nothing of factory, gh or the user", () => {
+test("PRM-R9, SND-R1: the batch's dry run makes the checks, then says each branch's steps and the single question; pushes and asks nothing", () => {
   const p = fresh();
+  addBranch(p, "fix/menu", "main", ["fix(menu): the typo"]);
   let bundled = 0;
   const user = answering(true);
   const said = [];
-  const result = runBatch(config, p.project, ["feat/cart", "fix/menu"], { ...p.options, dryRun: true, bundle: () => ((bundled += 1), { ok: true }), confirm: user.confirm, say: (line) => said.push(line) });
-  assert.equal(result.ok, true);
-  assert.equal(bundled, 0);
+  const bundle = () => ((bundled += 1), p.options.bundle());
+  const result = runBatch(config, p.project, ["feat/cart", "fix/menu"], { ...p.options, dryRun: true, bundle, confirm: user.confirm, say: (line) => said.push(line) });
+  assert.equal(result.ok, true, result.error);
+  assert.equal(bundled, 1);
   assert.equal(user.asked.length, 0);
-  assert.equal(calls(p.tools).length, 0);
+  assert.ok(calls(p.tools).every((call) => call.args[1] === "list"), "gh is only read");
+  assert.equal(maybeRef(p.origin, "refs/heads/feat/cart"), null);
+  assert.equal(maybeRef(join(p.checkout, ".git"), "refs/heads/feat/cart"), null);
   const text = said.join("\n");
-  assert.match(text, /feat\/cart/);
-  assert.match(text, /fix\/menu/);
+  assert.match(text, /gh pr create --base main --head feat\/cart/);
+  assert.match(text, /gh pr create --base main --head fix\/menu/);
   assert.match(text, /one approval/);
+  assert.doesNotMatch(text, /GitHub's main is not the mailbox's/);
 });
 
-test("PRM-D15, PRM-D20: the approval shows each branch's description; the dry run doesn't claim main as every base", () => {
+test("PRM-D15, PRM-D20: the approval shows each branch's description; the dry run names each branch's own base (SND-R1)", () => {
   const p = fresh();
   addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
   const user = answering(false);
@@ -228,8 +233,8 @@ test("PRM-D15, PRM-D20: the approval shows each branch's description; the dry ru
   assert.match(user.asked[0].join("\n"), /2\. feat\/menu → feat\/cart: feat\(menu\): the menu\n {5}- feat\(menu\): the menu/);
   const said = [];
   runBatch(config, p.project, ["feat/menu", "feat/cart"], { ...p.options, dryRun: true, confirm: user.confirm, say: (line) => said.push(line) });
-  assert.doesNotMatch(said.join("\n"), /gh pr create --base main/);
-  assert.match(said.join("\n"), /--base <main, or the branch of the batch it is built on>/);
+  assert.match(said.join("\n"), /gh pr create --base main --head feat\/cart[\s\S]*gh pr create --base feat\/cart --head feat\/menu/);
+  assert.doesNotMatch(said.join("\n"), /--base <main/);
 });
 
 test("PRM-D20 (review): one branch's dry run says main; a kit report's description is shown before the approval", () => {
@@ -417,14 +422,14 @@ test("PRM-D21: every real run starts with the sync, before the bundle is asked; 
   assert.equal(creates(q).length, 0);
 });
 
-test("PRM-D21, PRM-R9: the dry run asks the sync for its own dry run, and nothing of factory", () => {
+test("PRM-D21, PRM-R9: the dry run asks the sync for its own dry run only, then factory's bundle (SND-R1)", () => {
   const p = fresh();
   const synced = [];
   let bundled = 0;
-  const result = runBatch(config, p.project, ["feat/cart"], { ...p.options, dryRun: true, bundle: () => ((bundled += 1), { ok: true }), sync: (options) => (synced.push(options), { ok: true }), confirm: answering(true).confirm });
+  const result = runBatch(config, p.project, ["feat/cart"], { ...p.options, dryRun: true, bundle: () => ((bundled += 1), p.options.bundle()), sync: (options) => (synced.push(options), { ok: true }), confirm: answering(true).confirm });
   assert.equal(result.ok, true, result.error);
   assert.deepEqual(synced, [{ dryRun: true }]);
-  assert.equal(bundled, 0);
+  assert.equal(bundled, 1);
 });
 
 test("PRM-D21: a base merged on GitHub since: the run's own sync brings main in, the branch built on it goes against main", () => {
@@ -597,5 +602,282 @@ test("PRM-D21: the checkout's branch only ahead of the mailbox's (a commit made 
   assert.equal(result.ok, false);
   assert.match(result.error, /feat\/cart is ahead of the mailbox's.*leave feat\/cart out of the batch.*nothing was pushed/);
   assert.doesNotMatch(result.error, /diverged/);
+  assert.equal(user.asked.length, 0);
+});
+
+// SND-R1 (docs/specs/SND-send-without-typing.md): every problem of every branch named, before anything is asked.
+
+const lockOf = (p) => join(p.paths.userDrop, "sync.lock");
+/** What must be the same before and after a run that sends nothing. */
+const refsOf = (p) => [p.origin, join(p.checkout, ".git"), p.paths.mailbox].map((gitDir) => git(scratch, `--git-dir=${gitDir}`, "for-each-ref"));
+const listOf = (error) => error.split("\n").slice(1);
+/** The lines of the list under one branch. */
+const problemsOf = (error, branch) => {
+  const list = listOf(error);
+  const own = list.slice(list.indexOf(branch) + 1);
+  const next = own.findIndex((line) => !line.startsWith(" "));
+  return list.includes(branch) ? (next === -1 ? own : own.slice(0, next)).join("\n") : `(${branch} isn't in the list)`;
+};
+
+test("SND-R1: the words of each refusal, one branch at a time", () => {
+  const refusal = (p, names) => {
+    const user = answering(true);
+    const result = runBatch(config, p.project, names, { ...p.options, confirm: user.confirm });
+    assert.equal(result.ok, false);
+    assert.equal(user.asked.length, 0);
+    return result.error;
+  };
+  const says = (error, words) => assert.ok(error.includes(words), `${error}\n  lacks: ${words}`);
+  const p = fresh();
+  says(refusal(p, ["feature/x"]), 'not a branch the gate accepts: "feature/x" (<type>/<slug>, type: ');
+  says(refusal(p, ["feat/none"]), "the mailbox has no branch feat/none: nothing was pushed");
+  addBranch(p, "fix/untitled", "main", ["not a title"]);
+  says(refusal(p, ["fix/untitled"]), `fix/untitled has no commit titled "fix(<scope>): …" (PRM-R2): nothing was pushed. To finish by hand, in ${p.checkout}:`);
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  says(refusal(p, ["feat/menu"]), "feat/menu is built on feat/cart, not in the batch and with no open PR on GitHub: add feat/cart to it (its PR goes first), then run again (nothing was pushed)");
+  addBranch(p, "feat/copy", "feat/cart", []);
+  says(refusal(p, ["feat/cart", "feat/copy"]), "are at the same commit: send one of them (nothing was pushed)");
+  openPr(p, 5, "feat/cart", ref(p.paths.mailbox, "refs/heads/feat/cart"));
+  says(refusal(p, ["feat/copy"]), "feat/copy has no commit of its own over feat/cart, whose PR is open: nothing to send; leave feat/copy out (nothing was pushed)");
+  openPr(p, 5, "feat/cart", ref(p.paths.mailbox, "refs/heads/feat/cart~1"));
+  says(refusal(p, ["feat/menu"]), "feat/cart has commits its open PR #5 lacks: add feat/cart to the batch (they go to its PR first), then run again (nothing was pushed)");
+  openPr(p, 5, "feat/cart", undefined);
+  says(refusal(p, ["feat/menu"]), "gh gave no head commit for feat/cart's open PR #5: nothing was pushed");
+  const q = fresh();
+  writeFileSync(join(q.tools, "prs.json"), JSON.stringify([{ number: 7, state: "OPEN", headRefName: "feat/cart", baseRefName: "feat/old" }]));
+  says(refusal(q, ["feat/cart"]), "feat/cart's open PR #7 goes against feat/old, not main: change its base on GitHub (or send them apart), then run again (nothing was pushed)");
+  rmSync(join(q.tools, "prs.json"));
+  git(q.checkout, "fetch", "-q", q.paths.mailbox, "feat/cart:feat/cart");
+  git(q.checkout, "checkout", "-q", "feat/cart");
+  says(refusal(q, ["feat/cart"]), `feat/cart is checked out in ${q.checkout}: switch to another branch, then run again (nothing was pushed)`);
+  git(q.checkout, "commit", "-q", "--allow-empty", "-m", "ci: made on the host");
+  git(q.checkout, "checkout", "-q", "main");
+  says(refusal(q, ["feat/cart"]), `${q.checkout}'s feat/cart is ahead of the mailbox's (commits made on the host, which the mailbox lacks): leave feat/cart out of the batch (a branch built on it goes against its open PR): nothing was pushed`);
+  git(q.checkout, "branch", "-q", "-f", "feat/cart", "main");
+  git(q.checkout, "checkout", "-q", "feat/cart");
+  git(q.checkout, "commit", "-q", "--allow-empty", "-m", "someone else");
+  git(q.checkout, "checkout", "-q", "main");
+  says(refusal(q, ["feat/cart"]), `${q.checkout}'s feat/cart has diverged from the mailbox's (only a fast-forward is taken): nothing was pushed`);
+  const r = fresh();
+  addBranch(r, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  git(r.seed, "checkout", "-q", "feat/cart");
+  git(r.seed, "commit", "-q", "--allow-empty", "-m", "fix(cart): later");
+  git(r.seed, "push", "-q", r.paths.mailbox, "feat/cart");
+  says(refusal(r, ["feat/menu"]), "feat/menu shares commits with feat/cart that aren't in main, without being built on its tip (built on an older feat/cart?): merge feat/cart into feat/menu in the VM, then run again (nothing was pushed)");
+});
+
+test("SND-R1: three branches, two with a problem: both printed under their branch, nothing asked nor pushed; the dry run prints the same list", () => {
+  const p = fresh();
+  addBranch(p, "fix/untitled", "main", ["not a title"]);
+  const names = ["fix/untitled", "feat/cart", "feat/nothere"];
+  const user = answering(true);
+  const before = refsOf(p);
+  const result = runBatch(config, p.project, names, { ...p.options, confirm: user.confirm });
+  assert.equal(result.ok, false);
+  assert.match(result.error, /^2 problems in 2 branches: nothing was pushed\n/);
+  const list = listOf(result.error);
+  assert.deepEqual(list.filter((line) => !line.startsWith(" ")), ["fix/untitled", "feat/nothere"]);
+  assert.match(list[1], /^ {2}problem: fix\/untitled has no commit titled/);
+  assert.deepEqual(list.slice(-2), ["  problem: the mailbox has no branch feat/nothere: nothing was pushed", "  not checked: its commits, base, title and pull request (the mailbox has no such branch)"]);
+  const said = [];
+  let real = 0;
+  const sync = ({ dryRun }) => ((real += dryRun ? 0 : 1), { ok: true });
+  const dry = runBatch(config, p.project, names, { ...p.options, sync, dryRun: true, confirm: user.confirm, say: (line) => said.push(line) });
+  assert.equal(dry.ok, false);
+  assert.equal(dry.error, "2 problems in 2 branches: nothing was pushed");
+  const at = said.indexOf(list[0]);
+  assert.deepEqual(said.slice(at, at + list.length), list);
+  assert.ok(said.findIndex((line) => /^git push/.test(line)) > at, "the steps come after the list");
+  assert.equal(real, 0);
+  assert.equal(user.asked.length, 0);
+  assert.equal(creates(p).length, 0);
+  assert.deepEqual(refsOf(p), before);
+});
+
+test("SND-R1: one branch with two independent problems has both; a branch with no base has its title said not checked", () => {
+  const p = fresh();
+  addBranch(p, "fix/untitled", "main", ["not a title"]);
+  git(p.checkout, "fetch", "-q", p.paths.mailbox, "fix/untitled:fix/untitled");
+  git(p.checkout, "checkout", "-q", "fix/untitled");
+  addBranch(p, "feat/menu", "feat/cart", ["wip"]);
+  const list = listOf(runBatch(config, p.project, ["fix/untitled", "feat/menu"], { ...p.options, confirm: answering(true).confirm }).error);
+  const [untitled, menu] = [list.slice(0, list.indexOf("feat/menu")), list.slice(list.indexOf("feat/menu"))];
+  assert.equal(untitled.filter((line) => line.startsWith("  problem: ")).length, 2);
+  assert.match(untitled.join("\n"), /has no commit titled[\s\S]*is checked out in/);
+  assert.match(menu[1], /^ {2}problem: feat\/menu is built on feat\/cart, not in the batch/);
+  assert.deepEqual(menu.slice(2), ["  not checked: its title and pull request (no base is known for it)"]);
+});
+
+test("SND-R1: a problem between two branches is said under each; a left-out base's problem under each branch built on it", () => {
+  const p = fresh();
+  addBranch(p, "feat/copy", "feat/cart", []);
+  const twins = runBatch(config, p.project, ["feat/cart", "feat/copy"], { ...p.options, confirm: answering(true).confirm }).error;
+  assert.match(twins, /\nfeat\/cart\n {2}problem: feat\/cart and feat\/copy are at the same commit.*\n[\s\S]*\nfeat\/copy\n {2}problem: feat\/copy and feat\/cart are at the same commit/);
+  const q = fresh();
+  addBranch(q, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  addBranch(q, "feat/order", "feat/menu", ["feat(order): the order"]);
+  openPr(q, 5, "feat/cart", ref(q.paths.mailbox, "refs/heads/feat/cart~1"));
+  const lagging = runBatch(config, q.project, ["feat/menu", "feat/order"], { ...q.options, confirm: answering(true).confirm }).error;
+  assert.equal(lagging.match(/feat\/cart has commits its open PR #5 lacks/g).length, 2);
+  // Its PR is open, so the base is known, and the titles were read.
+  assert.doesNotMatch(lagging, /not checked/);
+});
+
+test("SND-R1: gh failing stops the run with one error, not one problem per branch", () => {
+  const p = fresh();
+  addBranch(p, "fix/menu", "main", ["fix(menu): the typo"]);
+  addBranch(p, "fix/untitled", "main", ["not a title"]);
+  const gh = join(p.tools, "gh-broken");
+  writeFileSync(gh, "#!/bin/sh\necho 'gh: not logged in' >&2\nexit 4\n", { mode: 0o755 });
+  // Asked for an open PR, or for the merged PR of a branch without a title.
+  for (const names of [["feat/cart", "fix/menu"], ["fix/untitled", "fix/menu"]]) {
+    const user = answering(true);
+    const result = runBatch(config, p.project, names, { ...p.options, gh, confirm: user.confirm });
+    assert.equal(result.ok, false);
+    assert.equal(result.error.match(/gh pr list failed: gh: not logged in/g).length, 1);
+    assert.doesNotMatch(result.error, /problem/);
+    assert.equal(user.asked.length, 0);
+  }
+});
+
+test("SND-R1: only names the gate refuses: all listed, without a sync nor a bundle", () => {
+  const p = fresh();
+  const asked = [];
+  const options = { ...p.options, sync: () => (asked.push("sync"), { ok: true }), bundle: () => (asked.push("bundle"), p.options.bundle()), confirm: answering(true).confirm };
+  const result = runBatch(config, p.project, ["main", "feature/x\nfeat/forged"], options);
+  assert.match(result.error, /^2 problems in 2 branches/);
+  assert.equal(listOf(result.error).filter((line) => !line.startsWith(" ")).length, 2);
+  assert.deepEqual(asked, []);
+});
+
+test("SND-R1: a field of GitHub's with a newline makes no line of its own", () => {
+  const p = fresh();
+  writeFileSync(join(p.tools, "prs.json"), JSON.stringify([{ number: 7, state: "OPEN", headRefName: "feat/cart", baseRefName: `old\nfix/forged\n${"x".repeat(300)}` }]));
+  const result = runBatch(config, p.project, ["feat/cart"], { ...p.options, confirm: answering(true).confirm });
+  const list = listOf(result.error);
+  assert.equal(list.length, 2);
+  assert.match(list[1], /goes against old\\nfix\/forged\\nx+…, not main/);
+});
+
+test("SND-R1: the dry run says when GitHub's main isn't the mailbox's, or can't be read, and goes on", () => {
+  const p = fresh();
+  const other = join(scratch, `other-${p.project}`);
+  git(scratch, "clone", "-q", p.origin, other);
+  git(other, "commit", "-q", "--allow-empty", "-m", "chore: on GitHub only");
+  git(other, "push", "-q", "origin", "main");
+  const before = refsOf(p);
+  const dry = () => {
+    const said = [];
+    const result = runBatch(config, p.project, ["feat/cart"], { ...p.options, dryRun: true, confirm: answering(true).confirm, say: (line) => said.push(line) });
+    assert.equal(result.ok, true, result.error);
+    return said.join("\n");
+  };
+  assert.match(dry(), /GitHub's main is not the mailbox's/);
+  assert.deepEqual(refsOf(p), before);
+  git(p.checkout, "remote", "set-url", "origin", join(scratch, "nowhere.git"));
+  assert.match(dry(), /GitHub's main can't be fetched[\s\S]*gh pr create --base main --head feat\/cart/);
+});
+
+test("SND-Q11: with the sync's lock held by another run, a run stops and names the holder; the lock is free during the question and after", async () => {
+  const { takeLock, releaseLock } = await import("./pool-lock.mjs");
+  const p = fresh();
+  assert.equal(takeLock(lockOf(p), "nbs: the timer's pass", new Date()).ok, true);
+  for (const dryRun of [true, false]) {
+    let bundled = 0;
+    const user = answering(true);
+    const result = runBatch(config, p.project, ["feat/cart"], { ...p.options, dryRun, bundle: () => ((bundled += 1), p.options.bundle()), confirm: user.confirm });
+    assert.equal(result.ok, false);
+    assert.match(result.error, new RegExp(`nbs: the timer's pass, pid ${process.pid}.*run again`));
+    assert.equal(bundled, 0);
+    assert.equal(user.asked.length, 0);
+  }
+  releaseLock(lockOf(p));
+  const seen = [];
+  const bundle = () => (seen.push(existsSync(lockOf(p))), p.options.bundle());
+  const confirm = () => (seen.push(existsSync(lockOf(p))), false);
+  runBatch(config, p.project, ["feat/cart"], { ...p.options, bundle, confirm });
+  assert.deepEqual(seen, [true, false]);
+  runBatch(config, p.project, ["feat/nothere"], { ...p.options, confirm });
+  assert.equal(existsSync(lockOf(p)), false, "released when a problem stops the run");
+});
+
+test("SND-R1: a name the gate refuses doesn't stop the checks of the others: one sync, one bundle, every problem", () => {
+  const p = fresh();
+  const asked = [];
+  const user = answering(true);
+  const options = { ...p.options, sync: () => (asked.push("sync"), { ok: true }), bundle: () => (asked.push("bundle"), p.options.bundle()), confirm: user.confirm };
+  const result = runBatch(config, p.project, ["feature/x", "feat/cart", "feat/nothere"], options);
+  assert.match(result.error, /^2 problems in 2 branches/);
+  assert.match(problemsOf(result.error, "feature/x"), /not a branch the gate accepts/);
+  assert.match(problemsOf(result.error, "feat/nothere"), /the mailbox has no branch/);
+  assert.deepEqual(asked, ["sync", "bundle"]);
+  assert.equal(user.asked.length, 0);
+});
+
+test("SND-R1: no refusal of one branch hides another branch's problem", () => {
+  /** The branch's own refusal, and the one of a branch the mailbox lacks, each under its branch. */
+  const both = (p, branch, words) => {
+    const user = answering(true);
+    const result = runBatch(config, p.project, [branch, "feat/nothere"], { ...p.options, confirm: user.confirm });
+    assert.match(problemsOf(result.error, branch), words);
+    assert.match(problemsOf(result.error, "feat/nothere"), /the mailbox has no branch/);
+    assert.equal(user.asked.length, 0);
+    assert.equal(creates(p).length, 0);
+  };
+  const p = fresh();
+  git(p.checkout, "fetch", "-q", p.paths.mailbox, "feat/cart:feat/cart");
+  git(p.checkout, "checkout", "-q", "feat/cart");
+  git(p.checkout, "commit", "-q", "--allow-empty", "-m", "ci: made on the host");
+  const hostTip = git(p.checkout, "rev-parse", "HEAD");
+  git(p.checkout, "checkout", "-q", "main");
+  both(p, "feat/cart", /feat\/cart is ahead of the mailbox's/);
+  git(p.checkout, "branch", "-q", "-f", "feat/cart", "main");
+  git(p.checkout, "checkout", "-q", "feat/cart");
+  git(p.checkout, "commit", "-q", "--allow-empty", "-m", "someone else");
+  git(p.checkout, "checkout", "-q", "main");
+  both(p, "feat/cart", /feat\/cart has diverged from the mailbox's/);
+  git(p.checkout, "branch", "-q", "-D", "feat/cart");
+  writeFileSync(join(p.tools, "prs.json"), JSON.stringify([{ number: 7, state: "OPEN", headRefName: "feat/cart", baseRefName: "feat/old" }]));
+  both(p, "feat/cart", /open PR #7 goes against feat\/old, not main/);
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  openPr(p, 5, "feat/cart", undefined);
+  both(p, "feat/menu", /gh gave no head commit for feat\/cart's open PR #5/);
+  // The host's commit in the PR, the VM's own in the mailbox: the checkout holds both.
+  git(p.seed, "checkout", "-q", "feat/cart");
+  git(p.seed, "commit", "-q", "--allow-empty", "-m", "fix(cart): later, in the VM");
+  git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart");
+  both(p, "feat/menu", /feat\/menu shares commits with feat\/cart/);
+  addBranch(p, "feat/order", "feat/cart", ["feat(order): the order"]);
+  git(p.checkout, "fetch", "-q", p.paths.mailbox, "feat/cart");
+  openPr(p, 5, "feat/cart", hostTip);
+  both(p, "feat/order", /feat\/cart's open PR #5 and the mailbox's feat\/cart each hold commits the other lacks: merge PR #5 on GitHub first, then run again \(nothing was pushed\)/);
+});
+
+test("SND-R1: shared commits are said under each of the two branches", () => {
+  const p = fresh();
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  git(p.seed, "checkout", "-q", "feat/cart");
+  git(p.seed, "commit", "-q", "--allow-empty", "-m", "fix(cart): later");
+  git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart");
+  const { error } = runBatch(config, p.project, ["feat/cart", "feat/menu"], { ...p.options, confirm: answering(true).confirm });
+  assert.match(problemsOf(error, "feat/cart"), /problem: feat\/cart shares commits with feat\/menu that aren't in main/);
+  assert.match(problemsOf(error, "feat/menu"), /problem: feat\/menu shares commits with feat\/cart that aren't in main/);
+});
+
+test("SND-R1: a branch without a problem of its own but without a base either has its title said not checked", () => {
+  const p = fresh();
+  addBranch(p, "feat/copy", "feat/cart", []);
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  const { error } = runBatch(config, p.project, ["feat/cart", "feat/copy", "feat/menu"], { ...p.options, confirm: answering(true).confirm });
+  assert.match(error, /^2 problems in 2 branches/);
+  assert.equal(problemsOf(error, "feat/menu"), "  not checked: its title and pull request (no base is known for it)");
+});
+
+test("SND-R1: factory's bundle failing stops the run with one error", () => {
+  const p = fresh();
+  const user = answering(true);
+  const result = runBatch(config, p.project, ["feat/cart", "feat/nothere"], { ...p.options, bundle: () => ({ ok: false, error: "sudo: a password is required" }), confirm: user.confirm });
+  assert.equal(result.ok, false);
+  assert.equal(result.error, "factory's bundle: sudo: a password is required");
   assert.equal(user.asked.length, 0);
 });
