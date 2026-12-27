@@ -41,7 +41,7 @@ Run from this checkout, on the host (`alias nbs="node <checkout>/ops/nbs.mjs"`).
 | `nbs director start\|stop <project>` | Starts or cleanly stops the director alone; `stop --at <time>` schedules it |
 | `nbs director approve-spec <project> <branch>` | Approves the specs of a branch before its merge, at the version it holds now |
 | `nbs director send <project> <folder>` | Installs a prepared roadmap folder in the director's folder, once the VM's check accepts it |
-| `nbs ui` | A local web page with every project's state |
+| `nbs ui` | Prints the link of the local web page with every project's state (a service of yours; `--foreground` serves it in the terminal) |
 
 The scripts behind them are in [ops/](ops/); each has its own `--dry-run`. Installing on a new machine: [docs/runbooks/install-factory.md](docs/runbooks/install-factory.md). Building the base image by hand: [docs/runbooks/base-image.md](docs/runbooks/base-image.md).
 

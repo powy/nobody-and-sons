@@ -97,6 +97,7 @@ export const parseCommandLine = (args) => {
     ...(spec.onlyNew ? { onlyNew } : {}),
     ...(spec.noCopy ? { noCopy } : {}),
     ...(port ? { port } : {}),
+    ...(spec.port ? { foreground: Boolean(values.foreground) } : {}),
     ...(command === "report" ? { since: values.since ?? null, json: Boolean(values.json) } : {}),
     host: values.host,
     dryRun: Boolean(values["dry-run"]),
