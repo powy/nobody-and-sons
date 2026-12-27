@@ -77,6 +77,8 @@ Once the VM has pushed branches, `node ops/nbs.mjs pr <name> --check` lists the 
 
 Each branch of that list is `ready`, or says why not. `node ops/nbs.mjs pr <name> --ready` sends the ready ones, bases first, after one approval on the terminal that also names those left out and why (SND-R5); with `--dry-run` it only says what it would do. It relies on the checks records of the last hourly copy, whose age it gives. A `vm:` line under a branch is work its VM still has on it, from the same copy: a correction sent since then isn't seen (SND-R9).
 
+With `--prepare` (`node ops/nbs.mjs pr <name> <branch>... --prepare`, or `--ready --prepare`) the same checks end with a plan instead of a question: it syncs `main`, shows what the approval would show, writes the plan to `<root>/nbs-instance/state/pr/<name>/plans/<digest>.json` and prints that path, then the digest on its last line (SND-R6). It pushes nothing and needs no terminal. The file holds each description whole, where the list shows its first lines. With a problem, or nothing to send, no plan is written. The next `--prepare` removes the plans older than a day.
+
 In the dry run, `authorize-vm` and `provision-vm` stop because the VM doesn't exist yet: expected.
 
 The last run stops at the Claude login, which is done by hand once per VM (VM-R9):

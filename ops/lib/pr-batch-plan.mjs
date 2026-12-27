@@ -83,23 +83,27 @@ const typeLines = ({ name, title }) => {
 };
 
 /**
- * PRM-D15, PRM-D20: the lines shown before the one question: every branch to send, numbered in order, with its base
+ * PRM-D15, PRM-D20: what the one question is asked about: every branch to send, numbered in order, with its base
  * and title, and under it the types when they differ (SND-R8) and the description its new PR gets (none for a PR
- * already open: nothing new is sent to it); those already in main; the question last (the only line ending with "?").
+ * already open: nothing new is sent to it); those already in main. SND-R6: --prepare shows these lines, without a question.
  * PRM-D21: a base left out of the batch is named with its open PR (basePr). SND-R3, SND-R5: noteLines, what is said of
- * the branches' checks, or of the choice of --ready, just before the question.
+ * the branches' checks, or of the choice of --ready, last.
  * @param {Array<{name: string, base?: string, basePr?: number, title?: string, nothing?: boolean, openPr?: number, body?: string}>} entries in order
  */
-export const approvalLines = (project, entries, noteLines = []) => {
+export const sendLines = (project, entries, noteLines = []) => {
   const sending = entries.filter((entry) => !entry.nothing);
-  const count = `${sending.length} branch${sending.length === 1 ? "" : "es"}`;
   return [
     `nbs pr ${project}: to GitHub, in this order (each pushed, then its PR opened against its base, or its open PR updated):`,
     ...sending.flatMap((entry, index) => [`  ${index + 1}. ${entry.name} → ${entry.base}${entry.basePr ? ` (PR #${entry.basePr} open)` : ""}: ${entry.title}${entry.openPr ? ` (PR #${entry.openPr} open: its new commits added)` : ""}`, ...typeLines(entry), ...(entry.openPr ? [] : descriptionLines(entry.body))]),
     ...entries.filter((entry) => entry.nothing).map((entry) => `  ${entry.name}: already in main, nothing to send`),
     ...noteLines,
-    `Push these ${count} to GitHub and open their PRs, yes or no?`,
   ];
+};
+
+/** PRM-D15: sendLines, then the one question (the only line ending with "?"). */
+export const approvalLines = (project, entries, noteLines = []) => {
+  const count = entries.filter((entry) => !entry.nothing).length;
+  return [...sendLines(project, entries, noteLines), `Push these ${count} branch${count === 1 ? "" : "es"} to GitHub and open their PRs, yes or no?`];
 };
 
 /** PRM-D15: the user's answer: only y or yes approves (spaces and case ignored). */

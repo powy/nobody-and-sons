@@ -49,6 +49,7 @@ import { runPr } from "./lib/pr-io.mjs";
 import { printable } from "./lib/pr-plan.mjs";
 import { runBatch } from "./lib/pr-batch-io.mjs";
 import { runCheck } from "./lib/pr-check-io.ts";
+import { runPrepare } from "./lib/pr-prepare-io.ts";
 import { runReady } from "./lib/pr-ready-io.ts";
 import { prepareReview, pushReview } from "./lib/review-io.mjs";
 import { runApproveSpec } from "./lib/approve-spec-io.ts";
@@ -408,7 +409,8 @@ const main = async () => {
     }
     if (commandLine.check) return checkWork(loaded.config, found.project.name, commandLine.branches ?? [], { json: Boolean(commandLine.json) });
     if (commandLine.sync) return syncWork(loaded.config, found.project.name, dryRun);
-    return prWork(loaded.config, found.project.name, commandLine.ready ? null : commandLine.branches, dryRun);
+    const work = commandLine.prepare ? prepareSendWork : prWork;
+    return work(loaded.config, found.project.name, commandLine.ready ? null : commandLine.branches, dryRun);
   }
   // PRM-D19, PRV-R3: every declared project (the timer's --new run, or a prepare without a project).
   if (commandLine.command === "review" && commandLine.action === "prepare" && !commandLine.target) {
@@ -805,6 +807,24 @@ const prWork = (config, project, branches, dryRun) => {
   const sync = (options) => syncMain(config, project, options.dryRun, factoryGid);
   const options = { dryRun, bundle, factoryUid, gh: "gh", confirm: askOnTerminal, sync, say };
   const result = branches ? runBatch(config, project, branches, options) : runReady(config, project, options);
+  if (!result.ok) console.error(`Cannot continue: ${result.error}`);
+  return result.ok ? 0 : 1;
+};
+
+// SND-R6: nbs pr --prepare: no question, no terminal, no wait for anybody (sudo -n, a time limit). branches as in prWork.
+const prepareSendWork = (config, project, branches, dryRun) => {
+  const accounts = readAccounts();
+  const factoryUid = accounts.uid(FACTORY);
+  const factoryGid = accounts.gid(FACTORY);
+  if (factoryUid === undefined || factoryGid === undefined) {
+    console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
+    return 1;
+  }
+  say(`nbs pr ${[project, ...(branches ?? ["--ready"]), "--prepare"].join(" ")} (${dryRun ? "dry run: nothing is pushed, synced, asked nor written; factory's bundle and your staging repo are refreshed to make the checks" : "nothing is pushed nor asked; main is synced first"})`);
+  const unwatched = { unattended: true, timeoutMs: COMMAND_LIMIT_MS };
+  const take = () => asFactory(takeWords(project, unwatched), unwatched);
+  const sync = (options) => runSync(config, project, { ...options, take, factoryGid, say, promptless: true, timeoutMs: COMMAND_LIMIT_MS });
+  const result = runPrepare(config, project, branches, { dryRun, bundle: bundleAsFactory(project, unwatched), factoryUid, gh: "gh", sync, say });
   if (!result.ok) console.error(`Cannot continue: ${result.error}`);
   return result.ok ? 0 : 1;
 };
