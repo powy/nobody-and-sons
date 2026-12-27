@@ -2022,7 +2022,7 @@ const settleUpkeep = (home, id) => {
   assert.fail(`${id}'s upkeep session still running`);
 };
 
-test("FLW-R4: a done branch, main moved on: main merged in, checked, pushed with its records, no model; the checkout put back", () => {
+test("FLW-R4: a done branch, main moved on: main merged in, checked, pushed with its records, no model; the checkout as it was", () => {
   const home = makeHome("follow-clean", { roadmap: "- a: First\n", settings: { checkCommand: RECORD_CHECK } });
   step(home);
   const before = settle(home, "a");
@@ -2044,7 +2044,7 @@ test("FLW-R4: a done branch, main moved on: main merged in, checked, pushed with
   assert.equal(checksRan(home).at(-1), tip, "the check ran on the merged tip");
   assert.equal(JSON.parse(readFileSync(join(folder(home), "checks", "feat", "a.json"), "utf8")).sha, tip);
   assert.match(readFileSync(join(folder(home), "reviews", "a.md"), "utf8"), /^Stack: 1 of 1 on feat\/a, base main$/m);
-  assert.equal(git(shop(home), "branch", "--show-current"), branchBefore, "the checkout is back on its branch");
+  assert.equal(git(shop(home), "branch", "--show-current"), branchBefore, "the checkout is where it was");
   assert.equal(git(shop(home), "status", "--porcelain"), "");
   assert.equal(git(folder(home), "status", "--porcelain"), "", "the new state committed");
   assert.equal(sessionCount(home), 1, "no session for a clean refresh");
@@ -2568,12 +2568,12 @@ test("FLW-D25: a short session that leaves markers, breaks the light check, retu
 });
 
 test("FLW-D25 (review): the files a failed short session left are kept at a ref, off the stash stack, said, and the long one starts", () => {
-  const { home } = smallConflict("short-litter", ["litter", "resolve"]);
+  const { home, before } = smallConflict("short-litter", ["litter", "resolve"]);
   assert.match(settleUpkeep(home, "a").stdout, /a: its short upkeep session left files in .*scratch\.txt.*: kept at refs\/nbs\/found-files\/.*-a-upkeep$/m);
   const ref = git(shop(home), "for-each-ref", "--format=%(refname)", "refs/nbs/found-files/");
   assert.equal(git(shop(home), "show", `${ref}^3:scratch.txt`), "scratch");
   assert.equal(git(shop(home), "stash", "list"), "", "no later session can pop them");
-  assert.equal(git(shop(home), "branch", "--show-current"), "feat/a", "the checkout back on its branch");
+  assert.deepEqual([git(shop(home), "branch", "--show-current"), git(shop(home), "rev-parse", "HEAD")], ["", before.tip], "the checkout back where it was");
   step(home);
   assert.equal(taskState(home, "a").upkeep.kind, "long");
   settleUpkeep(home, "a");
@@ -2819,11 +2819,11 @@ test("FLW-R5: the base's own merges aren't the session's: a right result on a ma
   assert.equal(git(join(home, "mailbox.git"), "log", "-1", "--format=%P", "feat/a"), `${before.tip} ${mailboxTip(home, "main")}`);
 });
 
-test("FLW-R5: a session that deleted the branch the checkout goes back to: refused, the branch put back first", () => {
+test("FLW-R5: a session that deleted the task's local branch: refused, the branch put back", () => {
   const { home, before, place } = startedUpkeep("upkeep-deletes", "deletes");
-  assert.equal(place[0], "feat/a", "the checkout was on it");
   settleUpkeep(home, "a");
   assertRefused(home, before, place, /feat\/a/);
+  assert.equal(localTip(home, "feat/a"), before.tip);
 });
 
 test("FLW-R5: a result with a third branch merged in is refused: nothing pushed, the merge found in the record", () => {
@@ -2842,6 +2842,8 @@ test("FLW-R5: a session that changed local branches: its result refused; the mov
   const { home, before, place } = startedUpkeep("upkeep-moves", "moves", (each) => {
     git(shop(each), "branch", "side", "origin/main");
     git(shop(each), "branch", "gone", "origin/main");
+    // The checkout goes back to a branch that the session deletes.
+    git(shop(each), "switch", "-q", "gone");
   });
   const at = taskState(home, "a").upkeep.localBranches;
   assert.deepEqual([at.side, at.gone, at.extra], [localTip(home, "main"), localTip(home, "main"), undefined], "recorded before the session");
@@ -3023,6 +3025,7 @@ test("FLW-R4: --dry-run says the refresh it would do and changes nothing", () =>
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /\(dry run\) a: would merge main into feat\/a/);
   assert.equal(mailboxTip(home, "feat/a"), aTip);
+  assert.equal(existsSync(join(home, "shop-corrector")), false);
   assert.equal(git(folder(home), "rev-parse", "HEAD"), head);
 });
 
@@ -4087,6 +4090,7 @@ test("ROL-R16: an answer to a blocked task, a file for the running task itself, 
   writeCorrection(correcting, "20261227T090000Z", "b");
   step(correcting);
   assert.ok(isRunning(correcting, "a"), "a correction is never interrupted by another");
+  assert.equal(git(shop(correcting), "branch", "--show-current"), "feat/a", "ROL-R8: a start never takes the checkout from under it");
   stopAll(correcting);
 });
 
@@ -4261,4 +4265,218 @@ test("CUT-R6, CUT-D22: in a stack, the prompt gives the command with the branch'
   assert.ok(first.includes("`bash ~/other-review.sh origin/main`"));
   assert.ok(second.includes("`bash ~/other-review.sh origin/feat/a`"));
   assert.ok(corrected.includes("`bash ~/other-review.sh origin/feat/a`"), corrected);
+});
+
+// ROL-S2: the corrector's worktree (ROL-R8).
+const corrector = (home) => join(home, "shop-corrector");
+/** What a refresh must leave as it is in the checkout: its HEAD with every move of it, its index, its changes, its untracked files. */
+const checkoutState = (home) => {
+  const read = (...path) => readFileSync(join(shop(home), ...path));
+  // First: a git status may write the index.
+  const status = git(shop(home), "status", "--porcelain");
+  return {
+    head: read(".git", "HEAD").toString(),
+    moves: read(".git", "logs", "HEAD").toString(),
+    index: read(".git", "index").toString("base64"),
+    status,
+    changes: git(shop(home), "diff", "HEAD"),
+  };
+};
+const LIGHT_PLACE = 'echo "$PWD [$(git branch --show-current)]" >> "$HOME/light.places"';
+const lightPlaces = (home) => readFileSync(join(home, "light.places"), "utf8").split("\n").filter(Boolean);
+
+test("ROL-R8, FLW-R4: a refresh runs in the corrector's worktree, detached, the same one each time; the checkout's HEAD, index and files, someone's changes included, stay as they were, said", () => {
+  const home = makeHome("corrector-refresh", { roadmap: "- a: First\n", settings: { checkCommand: `${LIGHT_PLACE}; [ -e built.txt ] || git rev-parse HEAD > built.txt` } });
+  writeFileSync(join(shop(home), ".git", "info", "exclude"), "built.txt\n");
+  buildAll(home, ["a"]);
+  git(shop(home), "switch", "-q", "main");
+  writeFileSync(join(shop(home), "staged.txt"), "staged\n");
+  git(shop(home), "add", "staged.txt");
+  writeFileSync(join(shop(home), "README.md"), "changed\n");
+  writeFileSync(join(shop(home), "untracked.txt"), "untracked\n");
+  const before = checkoutState(home);
+  moveMain(home, "news.txt", "main moved\n");
+  const result = step(home);
+  assert.match(result.stdout, /a: main merged into feat\/a, checked and pushed/);
+  assert.deepEqual(checkoutState(home), before);
+  assert.equal(readFileSync(join(shop(home), "untracked.txt"), "utf8"), "untracked\n");
+  assert.ok(result.stdout.split("\n").some((line) => line.includes(`uncommitted changes in ${shop(home)}`)), result.stdout);
+  assert.deepEqual(lightPlaces(home), [`${corrector(home)} []`], "the light check, on no branch");
+  const built = readFileSync(join(corrector(home), "built.txt"), "utf8");
+  moveMain(home, "more.txt", "main moved again\n");
+  step(home);
+  assert.ok(isAncestor(home, "main", "feat/a"));
+  assert.deepEqual(checkoutState(home), before);
+  assert.deepEqual(lightPlaces(home), [`${corrector(home)} []`, `${corrector(home)} []`]);
+  assert.equal(readFileSync(join(corrector(home), "built.txt"), "utf8"), built, "what a check installs, ignored by git, stays");
+});
+
+test("ROL-R8, FLW-R6: a refresh that conflicts, or whose check fails, leaves the checkout alone too, and the corrector's worktree clean", () => {
+  for (const [name, file, checkCommand] of [["corrector-conflict", "work-a.txt", "true"], ["corrector-check-fails", "news.txt", "test ! -f news.txt"]]) {
+    const home = makeHome(name, { roadmap: "- a: First\n", settings: { checkCommand } });
+    buildAll(home, ["a"]);
+    // The gate closed: the upkeep, which still runs in the checkout, stays due.
+    writeFileSync(join(home, "event.json"), `${event("rejected", 1)}\n`);
+    moveMain(home, file, "main's own\n");
+    const before = checkoutState(home);
+    step(home);
+    assert.equal(taskState(home, "a").upkeep.state, "due", name);
+    assert.deepEqual(checkoutState(home), before, name);
+    assert.equal(git(corrector(home), "status", "--porcelain"), "", name);
+    assert.notEqual(spawnSync("git", ["rev-parse", "-q", "--verify", "MERGE_HEAD"], { cwd: corrector(home) }).status, 0, name);
+  }
+});
+
+test("ROL-R8: a corrector's worktree that is missing, broken, or left in the middle of a merge is put right; what a broken one held is kept beside, said", () => {
+  const home = makeHome("corrector-broken", { roadmap: "- a: First\n" });
+  buildAll(home, ["a"]);
+  const refreshed = (file) => {
+    moveMain(home, file, `${file}\n`);
+    const result = step(home);
+    assert.match(result.stdout, /a: main merged into feat\/a, checked and pushed/, file);
+    assert.ok(isAncestor(home, "main", "feat/a"), file);
+    return result;
+  };
+  const besides = () => readdirSync(home).filter((name) => name.startsWith("shop-corrector."));
+  refreshed("one.txt");
+  rmSync(corrector(home), { recursive: true });
+  refreshed("two.txt");
+  assert.deepEqual(besides(), []);
+  rmSync(join(corrector(home), ".git"));
+  writeFileSync(join(corrector(home), "notes.txt"), "mine\n");
+  const said = refreshed("three.txt").stdout;
+  const [aside] = besides();
+  assert.equal(readFileSync(join(home, aside, "notes.txt"), "utf8"), "mine\n");
+  assert.ok(said.includes(join(home, aside)), said);
+  // A loop killed in the middle of a refresh's merge.
+  git(corrector(home), "switch", "-q", "--detach", "origin/main~1");
+  commitFile(corrector(home), "three.txt", "another three\n", "feat: another three");
+  assert.notEqual(spawnSync("git", ["merge", "-q", "origin/main"], { cwd: corrector(home), env: gitEnv }).status, 0);
+  refreshed("four.txt");
+  assert.deepEqual(besides(), [aside], "that one is not broken");
+});
+
+test("ROL-R8: files a refresh's check leaves in the corrector's worktree are kept and said; the other refreshes wait, the roadmap goes on", () => {
+  const home = makeHome("corrector-files-left", { roadmap: "- a: First\n- b: Second\n", modes: ["done", "done", "sleep"], settings: { checkCommand: "echo left > left.txt" } });
+  buildAll(home, ["a", "b"]);
+  writeFileSync(join(folder(home), "roadmap.md"), "- a: First\n- b: Second\n- c: Third\n");
+  moveMain(home, "news.txt", "main moved\n");
+  const result = step(home);
+  assert.match(result.stdout, /the check of feat\/a left files in .*shop-corrector \(.*left\.txt\)/);
+  assert.equal(isAncestor(home, "main", "feat/b"), false);
+  for (let index = 0; index < 3 && taskState(home, "c") === undefined; index += 1) step(home);
+  assert.equal(taskState(home, "c")?.state, "running");
+  assert.equal(readFileSync(join(corrector(home), "left.txt"), "utf8"), "left\n");
+  assert.equal(isAncestor(home, "main", "feat/b"), false);
+  waitHalf(home, ["c"], () => shop(home));
+  stopAll(home);
+  rmSync(join(folder(home), ".nbs-stop-requested"));
+  rmSync(join(corrector(home), "left.txt"));
+  step(home);
+  assert.ok(isAncestor(home, "main", "feat/b"), "removed, the refreshes go on");
+});
+
+test("ROL-R8, FLW-R15: a merged branch the checkout can't leave (a merge in progress) is kept, said with the place; the task is retired", () => {
+  const home = makeHome("retire-checked-out", { roadmap: "- a: First\n" });
+  buildAll(home, ["a"]);
+  mergeInMailbox(home, "feat/a");
+  git(shop(home), "switch", "-q", "-c", "side", "main");
+  commitFile(shop(home), "side.txt", "side\n", "feat: side");
+  git(shop(home), "switch", "-q", "feat/a");
+  git(shop(home), "merge", "-q", "--no-ff", "--no-commit", "side");
+  const result = step(home);
+  assert.ok(result.stdout.includes(`a: feat/a kept: checked out in ${shop(home)}`), result.stdout);
+  assert.equal(git(shop(home), "branch", "--show-current"), "feat/a");
+  assert.ok(taskState(home, "a").merged);
+});
+
+test("ROL-R8: once a delivery is pushed, a correction's too, the checkout is on no branch, at the same commit", () => {
+  const home = makeHome("checkout-leaves", { roadmap: "- a: First\n", modes: ["done", "correct"] });
+  const place = () => [git(shop(home), "branch", "--show-current"), git(shop(home), "rev-parse", "HEAD"), git(shop(home), "status", "--porcelain")];
+  step(home);
+  const { tip } = settle(home, "a");
+  assert.deepEqual(place(), ["", tip, ""]);
+  writeCorrection(home, "20261227T080000Z", "a");
+  step(home);
+  const { tip: corrected } = settle(home, "a");
+  assert.notEqual(corrected, tip);
+  assert.deepEqual(place(), ["", corrected, ""]);
+});
+
+test("ROL-R8: a start that finds the checkout on a delivered branch takes it off, its changes kept; a dry run only says it; a branch not delivered stays", () => {
+  const home = makeHome("checkout-start", { roadmap: "- a: First\n- b: Second\n", modes: ["done", "silent"], settings: { maxAttempts: 1 } });
+  buildAll(home, ["a"]);
+  git(shop(home), "switch", "-q", "feat/a");
+  writeFileSync(join(shop(home), "README.md"), "changed\n");
+  const dry = run(home, "--dry-run", "--once", "shop");
+  assert.match(dry.stdout, /\(dry run\) .*feat\/a/);
+  assert.equal(git(shop(home), "branch", "--show-current"), "feat/a");
+  step(home);
+  assert.equal(git(shop(home), "branch", "--show-current"), "");
+  assert.equal(git(shop(home), "rev-parse", "HEAD"), taskState(home, "a").tip);
+  assert.equal(readFileSync(join(shop(home), "README.md"), "utf8"), "changed\n");
+  git(shop(home), "restore", "README.md");
+  step(home);
+  assert.equal(settle(home, "b").state, "blocked");
+  step(home);
+  assert.equal(git(shop(home), "branch", "--show-current"), "feat/b", "not delivered: left on it");
+});
+
+test("ROL-R8, FLW-R8: a branch delivered, refreshed, then corrected is pushed: the correction starts from the refreshed tip", () => {
+  const home = makeHome("refresh-then-correct", { roadmap: "- a: First\n", modes: ["done", "correct"] });
+  buildAll(home, ["a"]);
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  const refreshed = mailboxTip(home, "feat/a");
+  assert.equal(git(shop(home), "rev-parse", "refs/heads/feat/a"), refreshed, "the local branch followed");
+  writeCorrection(home, "20261227T080000Z", "a");
+  step(home);
+  const ended = settle(home, "a");
+  assert.equal(ended.state, "done", JSON.stringify(ended.attempts.at(-1)));
+  assert.notEqual(ended.tip, refreshed);
+  assert.equal(mailboxTip(home, "feat/a"), ended.tip);
+  assert.ok(isAncestor(home, refreshed, "feat/a"));
+});
+
+test("ROL-R8: a refreshed branch checked out in a worktree is pushed, its local branch not moved, said with the place; checked out nowhere, it is moved", () => {
+  const home = makeHome("ref-checked-out", { roadmap: "- a: First\n" });
+  buildAll(home, ["a"]);
+  const local = git(shop(home), "rev-parse", "refs/heads/feat/a");
+  const mine = join(home, "mine");
+  // A start takes the checkout off the branch, so that the worktree can have it.
+  step(home);
+  git(shop(home), "switch", "-q", "--detach");
+  git(shop(home), "worktree", "add", "-q", mine, "feat/a");
+  moveMain(home, "news.txt", "main moved\n");
+  const result = step(home);
+  assert.ok(isAncestor(home, "main", "feat/a"), "pushed");
+  assert.equal(git(shop(home), "rev-parse", "refs/heads/feat/a"), local);
+  assert.equal(git(mine, "status", "--porcelain"), "");
+  assert.ok(result.stdout.split("\n").some((line) => line.startsWith("feat/a: the local branch is left at") && line.includes(mine)), result.stdout);
+  git(shop(home), "worktree", "remove", mine);
+  moveMain(home, "more.txt", "main moved again\n");
+  step(home);
+  assert.equal(git(shop(home), "rev-parse", "refs/heads/feat/a"), mailboxTip(home, "feat/a"));
+});
+
+test("ROL-R8, REV-R3: the commit a refresh pushes is the one its check started on, though the check moves HEAD", () => {
+  const home = makeHome("check-moves-head", { roadmap: "- a: First\n", settings: { checkCommand: `${RECORD_CHECK}; git -c user.name=t -c user.email=t@t.invalid commit -q --allow-empty -m "made by the check"` } });
+  buildAll(home, ["a"]);
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  assert.equal(mailboxTip(home, "feat/a"), checksRan(home).at(-1));
+  assert.equal(taskState(home, "a").tip, checksRan(home).at(-1));
+  assert.equal(git(join(home, "mailbox.git"), "log", "-1", "--format=%s", "feat/a"), "Merge branch 'main' into feat/a");
+});
+
+test("ROL-R3, ROL-R8: a task's own worktree kept because its session left the branch is put back where the session left it: the delivered branch is checked out nowhere", () => {
+  const home = makeHome("kept-worktree-leaves", { roadmap: "- a: First\n  - areas: a\n", settings: { maxConcurrentTasks: 2 } });
+  writeFileSync(join(home, "final.sh"), "git switch -q --detach; echo stray > stray.txt; git add stray.txt; git commit -qm 'feat: stray'; git rev-parse HEAD > \"$HOME/stray\"\n");
+  buildAll(home, ["a"]);
+  const kept = worktree(home, "a");
+  assert.equal(git(kept, "branch", "--show-current"), "");
+  assert.equal(git(kept, "rev-parse", "HEAD"), readFileSync(join(home, "stray"), "utf8").trim(), "its commit is found there");
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  assert.equal(git(shop(home), "rev-parse", "refs/heads/feat/a"), mailboxTip(home, "feat/a"), "the local branch follows");
 });
