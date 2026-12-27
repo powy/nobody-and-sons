@@ -1,6 +1,6 @@
 // The problems of a batch of nbs pr as one list, each under its branch (spec docs/specs/SND-send-without-typing.md,
 // SND-R1, SND-D9). Pure: pr-batch-io.mjs makes the checks and prints the list.
-import { branchRefusal } from "./pr-plan.mjs";
+import { branchRefusal, cutValue } from "./pr-plan.mjs";
 import { oneLine } from "./review-report-plan.mjs";
 
 /**
@@ -9,11 +9,8 @@ import { oneLine } from "./review-report-plan.mjs";
  */
 export type Problem = { branch: string; lines: string[]; skipped: boolean };
 
-const VALUE_MAX = 200;
-const cut = (text: string): string => (text.length > VALUE_MAX ? `${text.slice(0, VALUE_MAX)}…` : text);
-
 /** SND's constraint: a value that may come from the mailbox or GitHub, as it is put in a line of the list. */
-export const shownValue = (value: unknown): string => cut(oneLine(value));
+export const shownValue = (value: unknown): string => cutValue(oneLine(value));
 
 export const problem = (branch: string, text: string | string[]): Problem => ({ branch, lines: [text].flat(), skipped: false });
 
@@ -27,7 +24,7 @@ export const ALL_CHECKS = "its commits, base, title and pull request";
 export const nameProblems = (names: string[]): Problem[] =>
   names.flatMap((name) => {
     // A cut name is still refused: the gate accepts no "…".
-    const refusal = branchRefusal(name) === null ? null : branchRefusal(cut(name));
+    const refusal = branchRefusal(name) === null ? null : branchRefusal(cutValue(name));
     return refusal === null ? [] : [problem(name, refusal), notChecked(name, ALL_CHECKS, "the gate refuses its name")];
   });
 

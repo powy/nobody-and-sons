@@ -67,6 +67,12 @@ const headingOf = (line) => {
   return closed === "" ? null : closed;
 };
 
+/** The most characters of one value of the VM's or GitHub's in a line of nbs pr's list (SND, Constraints). */
+export const VALUE_MAX = 200;
+
+/** SND-R1 (review): such a value, already escaped (escaping lengthens it), cut so it can't push the rest off the screen. */
+export const cutValue = (text, max = VALUE_MAX) => (text.length > max ? `${text.slice(0, max)}…` : text);
+
 /** Review: text of the VM's quoted in an error, cut so one line can't fill the terminal. */
 const quoted = (text) => (text.length > 80 ? `${text.slice(0, 80)}…` : text);
 
@@ -78,10 +84,10 @@ export const reportTitle = (branch, reports) => {
   const report = kitReportOf(reports);
   if (report === null) return null;
   const first = linesOf(report.text).find((line) => line.trim() !== "") ?? "";
-  if (!first.startsWith("# ")) return { error: `${report.path} has no '# <PR title>' first line (PRM-D20): nothing was pushed; fix the report in the VM` };
+  if (!first.startsWith("# ")) return { error: `${cutValue(printable(report.path))} has no '# <PR title>' first line (PRM-D20): nothing was pushed; fix the report in the VM` };
   const title = first.slice(2).trim();
   if (!titleForm(branch).test(title)) {
-    return { error: `${report.path}'s title "${quoted(title)}" is not "${branch.split("/")[0]}(<scope>): …", the branch's type (PRM-R2, PRM-D20): nothing was pushed; fix the report in the VM` };
+    return { error: `${cutValue(printable(report.path))}'s title "${quoted(title)}" is not "${branch.split("/")[0]}(<scope>): …", the branch's type (PRM-R2, PRM-D20): nothing was pushed; fix the report in the VM` };
   }
   return { title };
 };
@@ -205,7 +211,7 @@ export const PR_BODY_MAX = 65_000;
 
 /** Review: why GitHub (or the terminal) would refuse this title, or null; checked before the push. */
 export const titleRefusal = (title) => {
-  if (/[\x00-\x1f\x7f-\x9f]/.test(title)) return `the title has control characters: ${printable(title)}`;
+  if (/[\x00-\x1f\x7f-\x9f]/.test(title)) return `the title has control characters: ${cutValue(printable(title), PR_TITLE_MAX)}`;
   if (title.length > PR_TITLE_MAX) return `the title is longer than ${PR_TITLE_MAX} characters (GitHub's limit): ${title.slice(0, 80)}…`;
   return null;
 };
