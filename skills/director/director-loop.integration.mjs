@@ -4853,3 +4853,176 @@ test("ROL-R8: a session that broke the corrector's worktree fails, the loop goes
   settleImpact(home, "c");
   assert.equal(taskState(home, "c").impacts.at(-1).result, "unchanged");
 });
+
+// ROL-S4 (ROL-R6): the corrections of one stack, from the bottom, each on the corrected branches below it.
+const STACK_OF_THREE = "- a: First\n- b: Second\n  - after: a\n- c: Third\n  - after: b\n";
+/** a ← b ← c, all done, no correction yet; `modes`: the sessions' after theirs. */
+const stackOfThree = (name, { modes, settings = {} }) => {
+  const home = makeHome(name, { roadmap: STACK_OF_THREE, modes: ["done", "done", "done", ...modes], settings });
+  buildAll(home, ["a", "b", "c"]);
+  return home;
+};
+/** b's branch gets, in the mailbox, a change of a's own file, and c follows it: a's next correction conflicts with b. */
+const changeWorkAInB = (home) => {
+  const other = otherClone(home, "by-hand");
+  git(other, "switch", "-q", "feat/b");
+  commitFile(other, "work-a.txt", "b's own\n", "feat: b changes a's file");
+  git(other, "push", "-q", "origin", "feat/b");
+  step(home);
+  assert.ok(isAncestor(home, "feat/b", "feat/c"));
+  return other;
+};
+
+test("ROL-R6: two corrections on one stack, the upper one's check needs the lower's commit: the branch between gets it first, the upper passes at its first attempt", () => {
+  // The case of 2026-12-18 on a managed project: c's corrected work passes only with a's correction below it.
+  const needsBelow = `${FULL_RECORD}; ! grep -qs corrected work-c.txt || grep -q corrected work-a.txt`;
+  const home = stackOfThree("walk", { modes: ["correct"], settings: { checkCommand: LIGHT_RECORD, fullCheckCommand: needsBelow } });
+  const upper = writeCorrection(home, "20261227T080000Z", "c");
+  const lower = writeCorrection(home, "20261227T090000Z", "a");
+  assert.match(step(home).stdout, /a: started attempt 2 on feat\/a .*correction/);
+  assert.equal(settle(home, "a").state, "done");
+  const before = { b: mailboxTip(home, "feat/b"), checks: checksRan(home).length, sessions: sessionCount(home) };
+  const walked = step(home);
+  assert.match(walked.stdout, /feat\/a merged into feat\/b, checked and pushed[^]*c: started attempt 2 on feat\/c .*correction/);
+  assert.ok(isAncestor(home, "feat/a", "feat/b") && isAncestor(home, before.b, "feat/b"));
+  assert.deepEqual(checksRan(home).slice(before.checks), [`light ${mailboxTip(home, "feat/b")}`], "one light check, no full one");
+  const cost = walked.stdout.split("\n").find((line) => line.includes(upper) && line.includes("feat/a into feat/b") && line.includes("light check"));
+  assert.ok(cost, `the cost is said: ${walked.stdout}`);
+  const ended = settle(home, "c");
+  assert.deepEqual(ended.attempts.map((attempt) => attempt.result), ["done", "done"], "at its first attempt");
+  assert.equal(sessionCount(home), before.sessions + 1);
+  assert.ok(isAncestor(home, "feat/a", "feat/c") && isAncestor(home, "feat/b", "feat/c"));
+  assert.deepEqual(correctionsIn(home, "done").sort(), [upper, lower].sort());
+  assert.equal(git(folder(home), "status", "--porcelain"), "", "all of it committed");
+});
+
+test("ROL-R6: a correction with none below it starts at once, though main moved; the refreshes, of its stack and of the others, come after the walks", () => {
+  const home = makeHome("walk-main-moved", { roadmap: `${STACK_OF_THREE}- e: Alone\n`, modes: ["done", "done", "done", "done", "correct"] });
+  buildAll(home, ["a", "b", "c", "e"]);
+  moveMain(home, "news.txt", "main moved\n");
+  writeCorrection(home, "20261227T080000Z", "c");
+  const started = step(home);
+  assert.match(started.stdout, /c: started attempt 2 on feat\/c .*correction/);
+  assert.doesNotMatch(started.stdout, /merged into/);
+  assert.equal(settle(home, "c").state, "done");
+  const after = step(home);
+  for (const branch of ["feat/a", "feat/b", "feat/c", "feat/e"]) assert.ok(after.stdout.includes(`merged into ${branch}, checked and pushed`), `${branch}: ${after.stdout}`);
+});
+
+test("ROL-R6, FLW-R5: a merge of the walk that conflicts gets its upkeep session first; the upper correction starts from its result", () => {
+  const home = stackOfThree("walk-upkeep", { modes: ["correct"] });
+  writeFileSync(join(home, "upkeep.mode"), "resolve\n");
+  changeWorkAInB(home);
+  writeCorrection(home, "20261227T080000Z", "a");
+  writeCorrection(home, "20261227T090000Z", "c");
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  assert.match(step(home).stdout, /feat\/a conflicts with feat\/b .*an upkeep session resolves it/);
+  assert.equal(taskState(home, "c").attempts.length, 1, "c's correction waits for it");
+  settleUpkeep(home, "b");
+  assert.ok(isAncestor(home, "feat/a", "feat/b"));
+  assert.match(step(home).stdout, /c: started attempt 2 on feat\/c .*correction/);
+  assert.equal(settle(home, "c").state, "done");
+  assert.ok(isAncestor(home, "feat/a", "feat/c"));
+});
+
+/** a corrected, then b unable to follow it: c's correction, `file`, can't start. `other`: a clone on b's branch. */
+const stuckBelowC = (name, { modes, settings }) => {
+  const home = stackOfThree(name, { modes: ["correct", ...modes], settings });
+  writeFileSync(join(home, "upkeep.mode"), "blocked\n");
+  const other = changeWorkAInB(home);
+  writeCorrection(home, "20261227T080000Z", "a");
+  const file = writeCorrection(home, "20261227T090000Z", "c");
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  settleUpkeep(home, "b");
+  assert.ok(taskState(home, "b").notFollowing);
+  return { home, file, other };
+};
+
+test("ROL-R6, FLW-R6: a branch of the walk that can't follow holds the corrections above it, said once, and nothing else; the walk goes on when it moves", () => {
+  const { home, file, other } = stuckBelowC("walk-stuck", { modes: ["sleep", "correct"], settings: { fullCheckCommand: '[ ! -f "$HOME/no-environment" ] || exit 75' } });
+  // A full check that its environment stops doesn't keep the roadmap waiting for a correction that can't start.
+  rmSync(join(folder(home), "checks", "feat", "a.json"));
+  writeFileSync(join(home, "no-environment"), "");
+  writeFileSync(join(folder(home), "roadmap.md"), `${STACK_OF_THREE}- d: Alone\n`);
+  const held = step(home);
+  assert.match(held.stdout, /a: its full check could not be judged/);
+  assert.ok(held.stdout.split("\n").some((line) => line.startsWith(`correction ${file} waits: `) && line.includes("feat/b")), held.stdout);
+  assert.equal(statusOf(home).correctionWaits.file, file);
+  assert.match(statusOf(home).correctionWaits.reason, /feat\/b.*feat\/a/);
+  waitFor(() => existsSync(join(shop(home), "half-d.txt")), "d's work: the roadmap goes on");
+  const later = step(home);
+  assert.ok(isRunning(home, "d"), "it interrupts nothing");
+  assert.equal(later.stdout.includes(`correction ${file} waits`), false, "said once");
+  assert.equal(statusOf(home).correctionWaits.file, file);
+  assert.equal(taskState(home, "c").attempts.length, 1);
+  // Someone merges a into b by hand.
+  git(other, "fetch", "-q");
+  git(other, "merge", "-q", "-s", "ours", "--no-edit", "origin/feat/a");
+  git(other, "push", "-q", "origin", "feat/b");
+  step(home);
+  assert.equal(taskState(home, "d").attempts.at(-1).result, "interrupted");
+  assert.match(step(home).stdout, /c: started attempt 2 on feat\/c .*correction/);
+  assert.equal(statusOf(home).correctionWaits, undefined);
+});
+
+test("ROL-R6, DIR-R6: with several tasks at once, a correction that can't start doesn't hold the next item beside a running one", () => {
+  const { home } = stuckBelowC("walk-stuck-conc", { modes: ["sleep"], settings: { maxConcurrentTasks: 2 } });
+  writeFileSync(join(folder(home), "roadmap.md"), `${STACK_OF_THREE}- d: Alone\n  - areas: d\n- e: Beside\n  - areas: e\n`);
+  step(home);
+  const second = step(home);
+  assert.doesNotMatch(second.stdout, /a correction is pending/);
+  for (const id of ["d", "e"]) assert.ok(isRunning(home, id), `${id}: ${second.stdout}`);
+  stopAll(home);
+});
+
+test("ROL-R6, ROL-R16: a lower correction, or a stop, that arrives during the walk is met before the upper correction starts", () => {
+  const arrives = 'if [ -f "$HOME/late.md" ]; then mkdir -p "$HOME/director/shop/corrections"; mv "$HOME/late.md" "$HOME/director/shop/corrections/20261227T100000Z-a.md"; fi; if [ -f "$HOME/late.stop" ]; then mv "$HOME/late.stop" "$HOME/director/shop/.nbs-stop-requested"; fi';
+  const home = stackOfThree("walk-late", { modes: ["correct"], settings: { checkCommand: arrives } });
+  const correctA = (stamp) => {
+    writeCorrection(home, stamp, "a");
+    step(home);
+    assert.equal(settle(home, "a").state, "done");
+  };
+  correctA("20261227T080000Z");
+  writeCorrection(home, "20261227T090000Z", "c");
+  writeFileSync(join(home, "late.md"), REMARK);
+  const walked = step(home);
+  assert.match(walked.stdout, /feat\/a merged into feat\/b, checked and pushed/);
+  assert.match(walked.stdout, /a: started attempt 3 on feat\/a .*correction 20261227T100000Z-a\.md/);
+  assert.equal(settle(home, "a").state, "done");
+  writeFileSync(join(home, "late.stop"), "");
+  assert.match(step(home).stdout, /feat\/a merged into feat\/b, checked and pushed/);
+  assert.equal(taskState(home, "c").attempts.length, 1, "no session for a stop to end at once");
+});
+
+test("ROL-R6: a walk that the corrector's worktree can't make starts no correction, and says why", () => {
+  const home = stackOfThree("walk-no-worktree", { modes: ["correct"] });
+  writeCorrection(home, "20261227T080000Z", "a");
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  const file = writeCorrection(home, "20261227T090000Z", "c");
+  rmSync(corrector(home), { recursive: true, force: true });
+  rmSync(join(shop(home), ".git", "worktrees"), { recursive: true, force: true });
+  writeFileSync(join(shop(home), ".git", "worktrees"), "in the way\n");
+  const said = step(home).stdout;
+  assert.match(said, /can't make the worktree/);
+  assert.ok(said.split("\n").some((line) => line.includes(file) && line.includes("can't start")), said);
+  assert.equal(taskState(home, "c").attempts.length, 1);
+});
+
+test("ROL-R6: --dry-run says the merge the walk would make before the correction, and makes none", () => {
+  const home = stackOfThree("walk-dry", { modes: ["correct"] });
+  writeCorrection(home, "20261227T080000Z", "a");
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  const file = writeCorrection(home, "20261227T090000Z", "c");
+  const before = mailboxTip(home, "feat/b");
+  const said = run(home, "--dry-run", "--once", "shop");
+  assert.equal(said.status, 0, said.stderr);
+  assert.ok(said.stdout.split("\n").some((line) => line.startsWith("(dry run)") && line.includes("feat/a into feat/b") && line.includes(file)), said.stdout);
+  assert.equal(mailboxTip(home, "feat/b"), before);
+  assert.equal(taskState(home, "c").attempts.length, 1);
+});
