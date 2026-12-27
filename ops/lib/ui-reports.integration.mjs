@@ -1,8 +1,8 @@
 // Integration test of the interface's "prepare review" buttons (spec docs/specs/PRV-prepare-review.md, PRV-S3, PRV-R7):
 // the server runs in this process with a stub in place of ops/nbs.mjs, which prints its arguments and, on a real
-// review prepare, writes a report where nbs writes them (the reports folder given to the server). The whole path dry
-// run → real run → the report's link → the report is exercised without a VM. Prerequisite: node on the PATH. Changes
-// nothing outside the scratch folder; virsh and git reads for the home page fail harmlessly.
+// review prepare, writes a report where nbs writes them (the reports folder given to the server). The whole path
+// click → real run (PRV-D10) → the report's link → the report is exercised without a VM. Prerequisite: node on the PATH.
+// Changes nothing outside the scratch folder; virsh and git reads for the home page fail harmlessly.
 // Run: node --test "ops/**/*.integration.mjs"
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -93,14 +93,12 @@ function call({ method = "GET", path = "/", body }) {
 const post = (fields) => call({ method: "POST", path: "/run", body: new URLSearchParams({ token, ...fields }).toString() });
 const realToken = (page) => page.body.match(/name="real" value="([^"]+)"/)?.[1];
 
-test("PRV-R7: prepare review for a project: its dry run, then its real run from the page, which links the report it wrote; the link shows the report as plain text", { timeout: 15000 }, async () => {
-  const dry = await post({ action: "review-prepare", target: "shop" });
-  assert.match(dry.body, /stub nbs: review prepare shop --dry-run --host box/);
-  assert.doesNotMatch(dry.body, /href="\/reports\//, "a dry run writes no report");
-  const real = realToken(dry);
-  assert.ok(real, "no real-run form after a clean dry run");
-  const page = await post({ real });
+test("PRV-R7, PRV-D10: one click on prepare review runs it for real for that project and links the report it wrote; the link shows the report as plain text", { timeout: 15000 }, async () => {
+  const page = await post({ action: "review-prepare", target: "shop" });
+  assert.equal(page.status, 200);
   assert.match(page.body, /stub nbs: review prepare shop --host box/);
+  assert.doesNotMatch(page.body, /--dry-run/);
+  assert.equal(realToken(page), undefined, "nothing is left to run");
   assert.match(page.body, /<a href="\/reports\/shop\/2026-12-11T100000Z\.md">shop: 2026-12-11T100000Z\.md<\/a>/);
   const report = await call({ path: "/reports/shop/2026-12-11T100000Z.md" });
   assert.equal(report.status, 200);
@@ -115,10 +113,24 @@ test("PRV-R7: prepare review for a project: its dry run, then its real run from 
 
 test("PRV-R7: prepare review for every project links each report the run wrote", { timeout: 15000 }, async () => {
   rmSync(reports, { recursive: true, force: true });
-  const dry = await post({ action: "review-prepare-all" });
-  assert.match(dry.body, /stub nbs: review prepare --dry-run --host box/);
-  const page = await post({ real: realToken(dry) });
+  const page = await post({ action: "review-prepare-all" });
+  assert.match(page.body, /stub nbs: review prepare --host box/);
   for (const project of ["shop", "blog"]) assert.match(page.body, new RegExp(`<a href="/reports/${project}/2026-12-11T100000Z\\.md">`));
+});
+
+test("PRV-D10, UI-R7: a real prepare ends the other buttons' offers, as every real run does; those buttons keep their dry run first", { timeout: 15000 }, async () => {
+  const dry = await post({ action: "stop", target: "shop" });
+  assert.match(dry.body, /stub nbs: stop shop --dry-run --host box/);
+  const real = realToken(dry);
+  assert.ok(real, "no real-run form after a clean dry run");
+  const prepared = await post({ action: "review-prepare", target: "shop" });
+  assert.equal(prepared.status, 200);
+  assert.match(prepared.body, /stub nbs: review prepare shop --host box/);
+  assert.equal((await post({ real })).status, 403);
+  // A prepare that is refused, so never starts, leaves the offers as they were.
+  const kept = realToken(await post({ action: "stop", target: "shop" }));
+  assert.equal((await post({ action: "review-prepare", target: "nope" })).status, 400);
+  assert.equal((await post({ real: kept })).status, 200);
 });
 
 test("PRV-R7: only a declared project's report is read: other paths, other files and other methods are refused", { timeout: 15000 }, async () => {
@@ -143,10 +155,9 @@ test("PRV-R7: only a declared project's report is read: other paths, other files
 
 test("PRV-R7, PRV-D6 (review of PRV-S3's tests): a real run refused because another prepare runs (exit 75) links no report, not even the other run's", { timeout: 15000 }, async () => {
   rmSync(reports, { recursive: true, force: true });
-  const dry = await post({ action: "review-prepare", target: "shop" });
   writeFileSync(join(scratch, "busy"), "");
   try {
-    const page = await post({ real: realToken(dry) });
+    const page = await post({ action: "review-prepare", target: "shop" });
     assert.match(page.body, /another review is being prepared/);
     assert.doesNotMatch(page.body, /href="\/reports\//);
   } finally {
@@ -156,10 +167,9 @@ test("PRV-R7, PRV-D6 (review of PRV-S3's tests): a real run refused because anot
 
 test("PRV-R6, PRV-R7: a real run that failed for one project (exit 1) still links the reports it wrote", { timeout: 15000 }, async () => {
   rmSync(reports, { recursive: true, force: true });
-  const dry = await post({ action: "review-prepare-all" });
   writeFileSync(join(scratch, "fail"), "");
   try {
-    const page = await post({ real: realToken(dry) });
+    const page = await post({ action: "review-prepare-all" });
     assert.match(page.body, /<a href="\/reports\/shop\/2026-12-11T100000Z\.md">/);
     assert.doesNotMatch(page.body, /href="\/reports\/blog\//, "only the report written");
   } finally {
@@ -172,10 +182,9 @@ test("PRV-D7 (review of PRV-S3): a report older than the run gets no link; a run
   mkdirSync(join(reports, "blog"), { recursive: true });
   writeFileSync(join(reports, "blog", "2026-12-10T090000Z.md"), "# old\n");
   utimesSync(join(reports, "blog", "2026-12-10T090000Z.md"), new Date("2026-12-10T09:00:00Z"), new Date("2026-12-10T09:00:00Z"));
-  const dry = await post({ action: "review-prepare", target: "shop" });
   writeFileSync(join(scratch, "killed"), "");
   try {
-    const page = await post({ real: realToken(dry) });
+    const page = await post({ action: "review-prepare", target: "shop" });
     assert.match(page.body, /<a href="\/reports\/shop\/2026-12-11T100000Z\.md">/);
     assert.doesNotMatch(page.body, /2026-12-10T090000Z/);
   } finally {
