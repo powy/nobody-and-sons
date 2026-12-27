@@ -2,7 +2,7 @@
 // task's state after it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { followBase, followDecision, followed, followOrder, notFollowing } from "./follow.mjs";
+import { baseMergeSubject, followBase, followDecision, followed, followOrder, mergedBase, notFollowing } from "./follow.mjs";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -74,4 +74,12 @@ test("FLW-R4: a refreshed branch gets its new tip and loses its mark; an up-to-d
   assert.equal(refreshed.followedAt, "2026-12-15T11:00:00.000Z");
   assert.equal(followed(marked, { tip: A, now: new Date() }).tip, A);
   assert.equal(followed(done("b"), { tip: A, now: new Date() }).state, "done");
+});
+
+test("ROL-R2, FLW-D16: the base a merge's message names, in the loop's own form only", () => {
+  assert.equal(baseMergeSubject("feat/a", "feat/b"), "Merge branch 'feat/a' into feat/b");
+  assert.equal(mergedBase(baseMergeSubject("feat/a", "feat/b"), "feat/b"), "feat/a");
+  for (const subject of ["Merge branch 'main' into feat/c", "Merge remote-tracking branch 'origin/main' into feat/b", "Merge branch 'main' into feat/b again", "docs: report"]) {
+    assert.equal(mergedBase(subject, "feat/b"), null, subject);
+  }
 });

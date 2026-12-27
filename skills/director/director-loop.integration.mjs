@@ -123,13 +123,13 @@ echo "$DIRECTOR_TASK $DIRECTOR_BRANCH $(git branch --show-current) $PWD" >> "$HO
 [ -z "$DIRECTOR_CORRECTION" ] || echo "$DIRECTOR_TASK $DIRECTOR_CORRECTION" >> "$HOME/corrections.seen"
 cat "$HOME/event.json"
 # CHK-R9: the session's log shows the reviewers, then the arbiter, launched (and answered), unless the mode is
-# done-noagents (none launched), done-somemissing (the arbiter only), done-norisk or correct-norisk (no risk
-# reviewer, CUT-R4) or done-arbiterfirst (the arbiter before them only).
+# done-noagents (none launched), done-somemissing (the arbiter only), done-norisk, correct-norisk,
+# again-norisk or again-code-norisk (no risk reviewer, CUT-R4) or done-arbiterfirst (the arbiter before them only).
 case "$mode" in
   done-noagents) agents="";;
   done-somemissing) agents="arbiter";;
   done-arbiterfirst) agents="arbiter reviewer-correctness reviewer-design reviewer-risk";;
-  done-norisk|correct-norisk) agents="reviewer-correctness reviewer-design arbiter";;
+  done-norisk|correct-norisk|again-norisk|again-code-norisk) agents="reviewer-correctness reviewer-design arbiter";;
   *) agents="reviewer-correctness reviewer-design reviewer-risk arbiter";;
 esac
 for agent in $agents; do
@@ -147,10 +147,12 @@ case "$mode" in
   done|done-noagents|done-somemissing|done-norisk|done-arbiterfirst|done-noreview|done-badreview|done-readonly) echo "$DIRECTOR_TASK" > "work-$DIRECTOR_TASK.txt"
         # CHK-R4: a file the session leaves, ignored by git: only its own copy has it.
         echo left > leftover.txt; echo leftover.txt >> "$(git rev-parse --git-path info/exclude)"
+        # ROL-R2: the work first, its report as the last commit.
+        git add . && git commit -qm "feat: $DIRECTOR_TASK"
         # DIR-R8, DIR-D23: the review document a done task's branch carries, the kit's report (none, or one lacking a
         # section, for the two others).
         if [ "$mode" != done-noreview ]; then mkdir -p docs/reports; { printf '# feat: %s\n\n- **Task ID:** 2026-12-07-2300Z_none_%s\n- **Spec / slice:** none\n- **Ticket:** none\n- **PR:** base: main\n- **Feature flag:** none\n\n## Context\nwork\n\n## Decisions made during the work\nnone\n\n## How to check\ncat\n\n' "$DIRECTOR_TASK" "$DIRECTOR_TASK"; [ "$mode" = done-badreview ] || printf '## Verification\nfine\n'; [ -z "$notrun" ] || printf 'General review: not run (not signed in)\n'; } > "docs/reports/2026-12-07-2300Z_none_$DIRECTOR_TASK.md"; fi
-        git add . && git commit -qm "feat: $DIRECTOR_TASK"
+        git add . && git commit -qm "docs: report of $DIRECTOR_TASK"
         # CHK-D6: what the session runs on its final commit, when the test gives it.
         [ ! -f "$HOME/final.sh" ] || sh "$HOME/final.sh"
         printf '{"outcome":"done","summary":"built %s","reviewTime":"1 min"}' "$DIRECTOR_TASK" > "$DIRECTOR_OUTCOME"
@@ -164,6 +166,20 @@ case "$mode" in
         printf '# %s\n\n## What and why\nx\n\n## Decisions to confirm\nnone\n\n## How to check\nx\n\n## Test results\nx\n\n## Review time\n1 min\n' "$DIRECTOR_TASK" > "docs/reports/2026-12-07-2300Z_$DIRECTOR_TASK.md"
         git add . && git commit -qm "feat: $DIRECTOR_TASK"
         printf '{"outcome":"done","summary":"built %s"}' "$DIRECTOR_TASK" > "$DIRECTOR_OUTCOME";;
+  # ROL-R2: on the branch an earlier attempt left: nothing more; the report again, committed or not; code, alone or with
+  # the report; merges after the report: main's with something of its own, and the session's own branch.
+  again|again-*) report="docs/reports/2026-12-07-2300Z_none_$DIRECTOR_TASK.md"
+        case "$mode" in
+          again-report) echo "run again" >> "$report"; git add . && git commit -qm "docs: report of $DIRECTOR_TASK";;
+          again-uncommitted) echo "run again" >> "$report";;
+          again-code|again-code-norisk) echo more >> "work-$DIRECTOR_TASK.txt"; git add . && git commit -qm "feat: more";;
+          again-together) echo more >> "work-$DIRECTOR_TASK.txt"; echo "run again" >> "$report"; git add . && git commit -qm "feat: more";;
+          again-merge-changed) sh "$HOME/move-main.sh"; git fetch -q; git merge -q --no-commit --no-ff origin/main
+                echo more >> "work-$DIRECTOR_TASK.txt"; git add . && git commit -qm "Merge branch 'main' into $DIRECTOR_BRANCH";;
+          again-merge-own) git switch -q -c side HEAD~1; echo side > side.txt; git add . && git commit -qm "feat: side"; git switch -q "$DIRECTOR_BRANCH"
+                git merge -q --no-ff -m "Merge branch 'main' into $DIRECTOR_BRANCH" side;;
+        esac
+        printf '{"outcome":"done","summary":"again"}' > "$DIRECTOR_OUTCOME";;
   blocked) printf '{"outcome":"blocked","summary":"needs a choice","question":"Which API?"}' > "$DIRECTOR_OUTCOME";;
   correct|correct-norisk) { echo "corrected:"; cat "$DIRECTOR_CORRECTION"; } >> "work-$DIRECTOR_TASK.txt"; git add . && git commit -qm "fix: $DIRECTOR_TASK as remarked"
            printf '{"outcome":"done","summary":"corrected"}' > "$DIRECTOR_OUTCOME";;
@@ -979,6 +995,104 @@ test("DIR-R8: with its review document, a done task is pushed with it", () => {
   assert.match(git(join(home, "mailbox.git"), "show", "feat/a:docs/reports/2026-12-07-2300Z_none_a.md"), /## Verification/);
 });
 
+// ROL-R2: the report is the last commit. Each case starts from a branch whose report is its last commit, its first attempt
+// refused for its reviews (done-norisk), so only what the second one leaves is judged here.
+const REPORT_A = "docs/reports/2026-12-07-2300Z_none_a.md";
+const reportedHome = (name, modes) => {
+  const home = makeHome(name, { roadmap: "- a: First\n", modes: ["done-norisk", ...modes], settings: { fullCheckCommand: RECORD_CHECK, maxAttempts: 3 } });
+  step(home);
+  assert.doesNotMatch(settle(home, "a").attempts[0].reason, /last commit of/);
+  return home;
+};
+const assertNotDelivered = (home) => {
+  assert.deepEqual(checksRan(home), []);
+  assert.ok(!mailboxBranches(home).includes("feat/a"));
+};
+const tipSubject = (home) => git(join(home, "mailbox.git"), "log", "-1", "--format=%s", "feat/a");
+
+test("ROL-R2: code committed after the report, or with it, refuses the done; nothing is pushed, the checks don't run, the retry is told what to do and delivers", () => {
+  for (const mode of ["again-code", "again-together"]) {
+    const home = reportedHome(`last-commit-${mode}`, [mode, "again-report"]);
+    const task = settle(home, "a");
+    assert.deepEqual([task.state, task.attempts[1].result], ["waiting", "failed"], JSON.stringify(task));
+    assert.match(task.attempts[1].reason, /^the last commit of feat\/a is not its report: it changes work-a\.txt, outside docs\//);
+    assertNotDelivered(home);
+    assert.equal(settle(home, "a").state, "done");
+    const retry = taskCalls(home)[2];
+    for (const part of [`commit the report (${REPORT_A}) again as the last commit`, "`docs(<scope>): report of a`", "Verification as run on the final code"]) assert.ok(retry.includes(part), part);
+    assert.equal(tipSubject(home), "docs: report of a");
+  }
+});
+
+test("ROL-R2: what a done session left uncommitted, committed by the loop, refuses the done, even when only the report changed", () => {
+  const home = reportedHome("last-commit-leftovers", ["again-uncommitted"]);
+  const task = settle(home, "a");
+  assert.equal(task.attempts[1].result, "failed");
+  assert.match(task.attempts[1].reason, /^the last commit of feat\/a is not its report: .*left uncommitted/);
+  assertNotDelivered(home);
+});
+
+test("ROL-R2: a retry with nothing to change delivers, main merged by the loop on top of the report or not", () => {
+  for (const moved of [false, true]) {
+    const home = reportedHome(`last-commit-main-moved-${moved}`, ["again"]);
+    if (moved) moveMain(home, "news.txt", "main moved\n");
+    const task = settle(home, "a");
+    assert.equal(task.state, "done", JSON.stringify(task));
+    assert.equal(tipSubject(home), moved ? "Merge branch 'main' into feat/a" : "docs: report of a");
+  }
+});
+
+test("ROL-R2, FLW-R3: a stacked branch's retry with nothing to change delivers, its base merged by the loop on top of the report", () => {
+  const home = makeHome("last-commit-stacked", { roadmap: "- a: First\n- b: Second\n  - after: a\n", modes: ["done", "done-norisk", "again"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  assert.equal(settle(home, "b").state, "waiting");
+  // a gets a later commit in the mailbox, not in main.
+  const other = otherClone(home, "other");
+  git(other, "switch", "-q", "feat/a");
+  commitFile(other, "later-a.txt", "later\n", "fix: later on a");
+  git(other, "push", "-q", "origin", "feat/a");
+  const task = settle(home, "b");
+  assert.equal(task.state, "done", JSON.stringify(task));
+  assert.equal(git(join(home, "mailbox.git"), "log", "-1", "--format=%s", "feat/b"), "Merge branch 'feat/a' into feat/b");
+});
+
+test("ROL-R2: the loop's merges, one or several, hide nothing: the commit under them is judged", () => {
+  for (const [first, last, state] of [["again-norisk", "again", "done"], ["again-code", "again", "blocked"]]) {
+    const home = reportedHome(`last-commit-under-${first}`, [first, last]);
+    moveMain(home, "news.txt", "main moved\n");
+    assert.equal(settle(home, "a").attempts[1].result, "failed");
+    moveMain(home, "more-news.txt", "main moved again\n");
+    const task = settle(home, "a");
+    assert.equal(task.state, state, JSON.stringify(task));
+    if (state === "done") continue;
+    assert.match(task.attempts[2].reason, /is not its report: it changes work-a\.txt, outside docs\//);
+    assertNotDelivered(home);
+  }
+});
+
+test("ROL-R2: a session's merge after the report that brings anything but its base is judged, whatever its message says", () => {
+  for (const [mode, changed] of [["again-merge-changed", /it changes .*work-a\.txt/], ["again-merge-own", /it changes side\.txt/]]) {
+    const home = reportedHome(`last-commit-${mode}`, [mode]);
+    // main moves on while the session runs, so its merge has something to bring.
+    git(home, "clone", "-q", join(home, "mailbox.git"), "mover");
+    writeFileSync(join(home, "move-main.sh"), 'cd "$HOME/mover" && echo news > news.txt && git add . && git commit -qm "feat: news" && git push -q origin main\n');
+    const task = settle(home, "a");
+    assert.equal(task.attempts[1].result, "failed", JSON.stringify(task));
+    assert.match(task.attempts[1].reason, changed);
+    assertNotDelivered(home);
+  }
+});
+
+test("ROL-R2, CHK-R9: a done whose reviews are missing too is told both at once", () => {
+  const home = reportedHome("last-commit-and-reviews", ["again-code-norisk", "again-report"]);
+  const { reason } = settle(home, "a").attempts[1];
+  assert.match(reason, /^the session's log shows no run of the reviewer-risk agent: .*; the last commit of feat\/a is not its report: /);
+  assert.equal(settle(home, "a").state, "done");
+  assert.match(taskCalls(home)[2], /The last attempt was refused for this: .*no run of the reviewer-risk agent\./);
+});
+
 test("CHK-R9: a done session whose log shows no arbiter and no reviewer fails; nothing is pushed, the checks don't run, the retry is told", () => {
   const home = makeHome("no-agents", { roadmap: "- a: First\n", modes: ["done-noagents", "done"], settings: { fullCheckCommand: "touch \"$HOME/checked\"" } });
   step(home);
@@ -1592,7 +1706,7 @@ test("DIR-R6: concurrent tasks done: each checked, pushed from its worktree, the
   assert.equal(settle(home, "b").state, "done");
   assert.deepEqual(mailboxBranches(home).sort(), ["feat/a", "feat/b", "main"]);
   assert.equal(existsSync(worktree(home, "a")) || existsSync(worktree(home, "b")), false);
-  assert.match(git(join(home, "mailbox.git"), "log", "-1", "--format=%s", "feat/b"), /^feat: b$/);
+  assert.match(git(join(home, "mailbox.git"), "log", "-1", "--format=%s", "feat/b"), /^docs: report of b$/);
   const checked = readFileSync(join(home, "checked"), "utf8").split("\n").filter(Boolean).sort();
   assert.equal(checked.length, 2);
   for (const line of checked) {
@@ -1647,7 +1761,7 @@ test("CHK-D6: a full check the session passed through the helper on the tip isn'
 
 test("CHK-D6: any other case runs the check: a commit after the pass, another command, an unreadable or old record, reuse turned off", () => {
   const cases = [
-    ["reuse-moved", { after: "git commit -q --allow-empty -m 'docs: later'" }],
+    ["reuse-moved", { after: "echo later >> docs/reports/2026-12-07-2300Z_none_a.md; git commit -qam 'docs: report of a'" }],
     ["reuse-command", { after: `printf '%s' '${JSON.stringify({ fullCheckCommand: `${COUNTED}; true` })}' > "$HOME/director/shop/settings.json"` }],
     ["reuse-unreadable", { after: 'echo "{ half" > "$PASS"' }],
     ["reuse-old", { after: `sed -i 's/"at": "[^"]*"/"at": "2026-01-01T00:00:00.000Z"/' "$PASS"` }],
