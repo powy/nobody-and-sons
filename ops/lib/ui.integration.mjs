@@ -5,6 +5,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { connect } from "node:net";
 import { fileURLToPath } from "node:url";
@@ -43,9 +44,9 @@ const assertSecurityHeaders = (response) => {
   assert.equal(response.headers["referrer-policy"], "same-origin");
 };
 
-const get = (port, host, { path = "/", cookie } = {}) =>
+const get = (port, host, { path = "/", cookie, method = "GET" } = {}) =>
   new Promise((resolve, reject) => {
-    const req = request({ host: "127.8.7.38", port, path, headers: { host, ...(cookie ? { cookie } : {}) } }, (res) => {
+    const req = request({ host: "127.8.7.38", port, path, method, headers: { host, ...(cookie ? { cookie } : {}) } }, (res) => {
       let body = "";
       res.on("data", (chunk) => (body += chunk));
       res.on("end", () => resolve({ status: res.statusCode, body, headers: res.headers, type: res.headers["content-type"] }));
@@ -73,6 +74,37 @@ test("UI-R1, UI-R3, UI-R12, RMT-R1: nbs ui --foreground serves the home page on 
   const row = page.body.slice(page.body.indexOf("nbs--placeholder/sample"));
   // The VM cell: libvirt's error, no VM yet, or a domain state on a host where it exists.
   assert.match(row.slice(0, 600), /libvirt can(&#39;|')t be read|no VM yet|<td>(running|shut off|paused)<\/td>/);
+});
+
+test("RMT-R9, RMT-R11, RMT-D8: the page's stylesheet is served at its address, cached for good, and no other file is", { timeout: 15000 }, async () => {
+  const port = await freePort();
+  const { ready, output, key } = await startUi(port);
+  assert.equal(ready, true, output);
+  const host = `127.8.7.38:${port}`;
+  const cookie = (await get(port, host, { path: `/?key=${key}` })).headers["set-cookie"][0].split(";")[0];
+  const home = await get(port, host, { cookie });
+  assertSecurityHeaders(home);
+  const path = home.body.match(/<link rel="stylesheet" href="([^"]+)">/)?.[1];
+  assert.ok(path, home.body.slice(0, 500));
+  const css = await get(port, host, { path, cookie });
+  assert.equal(css.status, 200);
+  assert.equal(css.type, "text/css; charset=utf-8");
+  assert.equal(css.body, readFileSync(new URL("../static/ui.css", import.meta.url), "utf8"));
+  assert.equal(css.headers["cache-control"], "private, max-age=31536000, immutable");
+  assert.equal(css.headers["x-content-type-options"], "nosniff");
+  // UI-R12: but for the cache, the security headers of any response.
+  assertSecurityHeaders({ headers: { ...css.headers, "cache-control": "no-store" } });
+  for (const other of ["/static/", "/static/ui.css", "/static/0000000000000000/ui.css", `${path}x`, path.replace("ui.css", "..%2f..%2flib%2fui.mjs"), path.replace("ui.css", "../../lib/ui.mjs")]) {
+    const refused = await get(port, host, { path: other, cookie });
+    assert.equal(refused.status, 404, other);
+    assertSecurityHeaders(refused);
+  }
+  const posted = await get(port, host, { path, cookie, method: "POST" });
+  assert.equal(posted.status, 405);
+  assert.equal(posted.headers.allow, "GET");
+  // UI-R11, UI-R2: the stylesheet needs the launch cookie and the server's own address, like every request.
+  assert.equal((await get(port, host, { path })).status, 401);
+  assert.equal((await get(port, `evil.example:${port}`, { path, cookie })).status, 421);
 });
 
 test("UI-R11: without the launch secret, the page is refused with 401", { timeout: 15000 }, async () => {

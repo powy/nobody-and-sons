@@ -1,0 +1,90 @@
+// RMT-R9, RMT-R11: the interface's static files: the fixed list, their addresses, and the pages that link the stylesheet.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { cpSync, globSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
+import { isEngineFile } from "./engine.mjs";
+import { busyPage, runPageEnd, runPageStart } from "./ui-actions.mjs";
+import { staticFileAt, stylesheetAddress } from "./ui-static.ts";
+import { refusalPage, renderHome } from "./ui.mjs";
+
+const css = readFileSync(new URL("../static/ui.css", import.meta.url));
+
+test("RMT-R9, RMT-D8: the stylesheet is served as CSS, at an address holding the digest of its content", () => {
+  const address = stylesheetAddress();
+  const digest = address.match(/^\/static\/([0-9a-f]{16,64})\/ui\.css$/)?.[1];
+  assert.ok(digest, address);
+  assert.ok(createHash("sha256").update(css).digest("hex").startsWith(digest));
+  const file = staticFileAt(address);
+  assert.equal(file?.type, "text/css; charset=utf-8");
+  assert.deepEqual(file?.content, css);
+});
+
+test("RMT-R11: no other path names a static file", () => {
+  const address = stylesheetAddress();
+  const others = [
+    "", "/", "/static", "/static/", "/static/ui.css", "/ui.css", "/static/0000000000000000/ui.css",
+    `${address}/`, `${address}x`, `/${address}`, address.toUpperCase(), address.replace("ui.css", "ui%2Ecss"), address.replace("ui.css", ""),
+    address.replace("ui.css", "../ui.css"), address.replace("ui.css", "../../lib/ui.mjs"), address.replace("ui.css", "ui.mjs"),
+    "/static/../lib/ui.mjs", "/static/%2e%2e/lib/ui.mjs", "/etc/passwd", "constructor", "__proto__", "toString",
+  ];
+  for (const path of others) assert.equal(staticFileAt(path), null, path);
+});
+
+const facts = {
+  hostName: "box",
+  memAvailableKiB: null,
+  factory: { baseImage: true },
+  projects: [{ name: "shop", github: "me/shop", memoryGiB: 4, domainState: "running", branches: ["feat/a"] }],
+  formToken: "t",
+  runs: ["2026-12-04T10-00-00-000Z_start_shop_dry-run.log"],
+  now: new Date("2026-12-04T10:30:00Z"),
+  disks: { at: "2026-12-04T10:00:00Z", disks: [{ what: "archive", path: "/srv", totalBytes: 100, usedBytes: 99, freeBytes: 1 }] },
+  lastPrune: { at: "2026-12-04T10:00:00Z", dryRun: true, failed: true, reason: "refused", targets: [{ target: "runs", bytes: 1, notPruned: 1 }] },
+};
+const emptyFacts = { ...facts, projects: [], disks: null, lastPrune: null, runs: [] };
+const ended = { status: 0, signal: null, fileError: "disk full", pageSkipped: true };
+const realOffer = { kind: "real", label: "start shop", formToken: "t", realToken: "r" };
+const terminalOffer = { kind: "terminal", nbsLine: "nbs factory update", sudoLines: ["sudo x"] };
+const pages: Record<string, string> = {
+  home: renderHome(facts),
+  "home without a project": renderHome(emptyFacts),
+  busy: busyPage({ label: "nbs start shop", started: "2026-12-04T10:00:00Z" }),
+  "run, real offer": runPageStart({ label: "nbs start shop" }) + runPageEnd(ended, realOffer),
+  "run, terminal lines": runPageStart({ label: "nbs factory update" }) + runPageEnd(ended, terminalOffer),
+  ...Object.fromEntries([400, 401, 403, 404, 405, 409, 413, 421, 500].map((status) => [`refusal ${status}`, refusalPage(status, "why")])),
+};
+
+test("RMT-R9: every page links the stylesheet, once, in its head", () => {
+  for (const [name, html] of Object.entries(pages)) {
+    assert.deepEqual(html.match(/<link\b[^>]*>/g), [`<link rel="stylesheet" href="${stylesheetAddress()}">`], name);
+    assert.ok(html.indexOf("<link") < html.indexOf("</head>"), name);
+  }
+});
+
+test("RMT-R9: no page holds a style element or attribute", () => {
+  for (const [name, html] of Object.entries(pages)) assert.doesNotMatch(html, /<style\b|<[^>]*\sstyle\s*=/i, name);
+});
+
+// The timers' scripts (prune, the review) load the interface's modules from the installed engine, which has no ops/static/.
+test("RMT-R9, HRLY-D4: the interface's modules load from the installed engine, which holds no stylesheet", async () => {
+  const checkout = fileURLToPath(new URL("../..", import.meta.url));
+  const engine = mkdtempSync(join(tmpdir(), "nbs-engine-"));
+  try {
+    const files = globSync(["ops/**/*.*", "package.json"], { cwd: checkout }).filter(isEngineFile);
+    assert.ok(files.includes("ops/lib/ui-server.mjs") && !files.includes("ops/static/ui.css"));
+    for (const file of files) cpSync(join(checkout, file), join(engine, file));
+    await import(pathToFileURL(join(engine, "ops/lib/ui-server.mjs")).href);
+  } finally {
+    rmSync(engine, { recursive: true, force: true });
+  }
+});
+
+test("RMT-R9: the stylesheet styles what the pages mark, and loads nothing else", () => {
+  const text = css.toString("utf8");
+  assert.match(text, /\.problem\s*\{/);
+  assert.doesNotMatch(text, /@import|url\(/i);
+});
