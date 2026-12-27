@@ -16,6 +16,9 @@ export const takeMainWrapper = () => Object.keys(WRAPPERS).find((path) => path.e
  */
 export const takeWords = (project, { unattended = false } = {}) => ["sudo", ...(unattended ? ["-n"] : []), "-u", FACTORY, takeMainWrapper(), project];
 
+/** The wrapper that writes a fresh branches.bundle, as run by nbs; unattended as in takeWords. */
+export const bundleWords = () => [];
+
 /** PRM-R3: why origin/main can't be bundled (it isn't what GitHub says main is), or null. */
 export const trackingRefusal = (trackingSha, remoteSha) => {
   if (!remoteSha) return "GitHub has no main (git ls-remote origin refs/heads/main found none)";
