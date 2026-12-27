@@ -29,7 +29,8 @@ export const nameProblems = (names: string[]): Problem[] =>
     return refusal === null ? [] : [problem(name, refusal), notChecked(name, ALL_CHECKS, "the gate refuses its name")];
   });
 
-const counted = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
+/** A count with its word: "1 problem", "2 problems". */
+export const counted = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
 
 /** SND-R1: how many problems, in how many branches: what the run stops on. */
 export const problemsHeadline = (problems: Problem[]): string => {

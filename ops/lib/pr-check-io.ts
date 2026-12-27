@@ -44,7 +44,7 @@ export const runCheck = (config: object, project: string, branches: string[], { 
   if (refusal) return stop(refusal);
   const note = mainNote(config, project, { promptless: true, timeoutMs });
   if (note) say(note);
-  const read: { error: string } | (BatchFacts & { error?: undefined }) = underSyncLock(config, project, () => readBatch(config, project, names.length ? accepted : null, { bundle, factoryUid, gh, timeoutMs }));
+  const read: { error: string } | (BatchFacts & { error?: undefined }) = underSyncLock(config, project, () => readBatch(config, project, names.length ? accepted : null, { bundle, factoryUid, gh, timeoutMs, readEnded: true }));
   if (read.error !== undefined) return stop(read.error);
   const problems = [...refusedNames, ...read.problems];
   checkLines(checkedBranches({ ...read, names: names.length ? names : read.names, problems }), read.copyAge).forEach(say);

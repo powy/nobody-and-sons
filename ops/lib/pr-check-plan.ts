@@ -84,20 +84,30 @@ const branchLine = ({ branch, tip, base, title }: CheckedBranch): string => {
 };
 
 const linesOf = (checked: CheckedBranch): string[] => {
-  const { pullRequest, checks } = checked;
+  const { pullRequest, checks, notReady } = checked;
   // A branch in main has nothing to send; it can still have a problem of the checkout (checked out there).
   const first = checked.inMain ? `${shownValue(checked.branch)}'s tip is already in main: nothing to send` : branchLine(checked);
-  return [first, ...(pullRequest ? [`  pull request #${pullRequest.number} open, ${PLACES[pullRequest.place]}`] : []), ...problemTexts(checked.problems), ...(checks ? [`  checks: ${checksText(checks)}`] : [])];
+  return [first, ...(pullRequest ? [`  pull request #${pullRequest.number} open, ${PLACES[pullRequest.place]}`] : []), ...problemTexts(checked.problems), ...(checks ? [`  checks: ${checksText(checks)}`] : []), ...(checked.inMain ? [] : [notReady.length ? `  not ready: ${notReady.join("; ")}` : "  ready"])];
+};
+
+/** SND-R5: how many branches are ready, not ready, and with problems, those in main aside; none: no line. */
+const countLines = (branches: CheckedBranch[]): string[] => {
+  const toSend = branches.filter(({ inMain }) => !inMain);
+  const withProblems = toSend.filter(({ problems }) => problems.some(({ notChecked }) => !notChecked)).length;
+  const ready = toSend.filter(({ notReady }) => !notReady.length).length;
+  const counts: Array<[number, string]> = [
+    [ready, "ready"],
+    [toSend.length - ready - withProblems, "not ready"],
+    [withProblems, "with problems"],
+  ];
+  return toSend.length ? [counts.filter(([count]) => count).map(([count, what]) => `${count} ${what}`).join(", ")] : [];
 };
 
 /**
- * SND-R2, SND-R3: the list: the state copy's age, when a branch's checks are said; each branch with its pull request,
- * its problems and its checks; then, without a problem, how many were checked.
+ * SND-R2, SND-R3, SND-R5: the list: the state copy's age, when a branch's checks are said; each branch with its pull
+ * request, its problems, its checks, and whether it is ready or why not; then the count.
  */
 export const checkLines = (branches: CheckedBranch[], copyAge: number | null): string[] => {
   if (!branches.length) return ["every branch of the mailbox is in its main: nothing to check"];
-  const lines = [...(branches.some(({ checks }) => checks) ? [copyAgeText(copyAge)] : []), ...branches.flatMap(linesOf)];
-  const checked = branches.filter(({ inMain }) => !inMain).length;
-  const clean = branches.every(({ problems }) => !problems.length);
-  return clean && checked ? [...lines, `no problem in ${checked} ${checked === 1 ? "branch" : "branches"}: nothing was pushed`] : lines;
+  return [...(branches.some(({ checks }) => checks) ? [copyAgeText(copyAge)] : []), ...branches.flatMap(linesOf), ...countLines(branches)];
 };
