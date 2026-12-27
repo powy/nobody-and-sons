@@ -10,8 +10,8 @@ export const pr: CommandModule = {
     "  pr <project> --sync                      GitHub's main into the checkout, then into the mailbox, and the merged branches listed",
   ],
   spec: { target: "a project name", branch: "a branch (<type>/<slug>)", branches: true, sync: true },
-  // SND-R4: --json, which --check takes, is declared and checked by nbs report (report.ts), its first owner.
-  options: { sync: { type: "boolean" }, check: { type: "boolean" }, ready: { type: "boolean" } },
+  // json: nbs report takes it too; report.ts refuses it for every other command line.
+  options: { sync: { type: "boolean" }, check: { type: "boolean" }, ready: { type: "boolean" }, json: { type: "boolean" } },
   checks: {
     options: [
       ({ syncing, command }) => (syncing && command !== "pr" ? "--sync is only for nbs pr" : null),

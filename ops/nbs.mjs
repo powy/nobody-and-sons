@@ -783,7 +783,7 @@ const checkWork = (config, project, branches, { json }) => {
     factoryUid,
     gh: "gh",
     say: show,
-    ...(json ? { json: (document) => say(JSON.stringify(document, null, 2)) } : {}),
+    ...(json ? { sayDocument: (document) => say(JSON.stringify(document, null, 2)) } : {}),
   });
   if (!result.ok) console.error(`Cannot continue: ${result.error}`);
   return result.ok ? 0 : 1;

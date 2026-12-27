@@ -20,8 +20,8 @@ export type CheckOptions = {
   gh: string;
   /** one line for the user */
   say: (line: string) => void;
-  /** SND-R4: takes the list as one document; say then gets the notes only */
-  json?: (document: CheckDocument) => void;
+  /** SND-R4: given, it takes the list as one document, and say gets the notes only */
+  sayDocument?: (document: CheckDocument) => void;
   /** the time each network command gets */
   timeoutMs?: number;
 };
@@ -36,16 +36,16 @@ const stop = (error: string): { ok: false; error: string } => ({ ok: false, erro
  * Returns {ok: true} when no branch has a problem; else {ok: false, error}: how many there are, or what stopped the
  * whole run before the list.
  */
-export const runCheck = (config: object, project: string, branches: string[], { bundle, factoryUid, gh, say: sayRaw, json, timeoutMs = COMMAND_LIMIT_MS }: CheckOptions): { ok: boolean; error?: string } => {
+export const runCheck = (config: object, project: string, branches: string[], { bundle, factoryUid, gh, say: sayRaw, sayDocument, timeoutMs = COMMAND_LIMIT_MS }: CheckOptions): { ok: boolean; error?: string } => {
   const say = (line: string): void => sayRaw(printable(line));
   if (!usesWorkspaces(config)) return stop("nbs pr needs the split layout: the bundles live in exchange/<project>/ (ADR-0015, PRM-D12)");
-  const printDocument = (facts: BatchFacts): void => json?.(checkDocument(checkedBranches(facts), { project, at: new Date().toISOString(), copyAge: facts.copyAge }));
+  const documentOf = (facts: BatchFacts): CheckDocument => checkDocument(checkedBranches(facts), { project, at: new Date().toISOString(), copyAge: facts.copyAge });
   const names = [...new Set(branches)];
   const refusedNames = nameProblems(names);
   const accepted = names.filter((name) => branchRefusal(name) === null);
   // Nothing to look up: no sudo.
   if (names.length && !accepted.length) {
-    if (json) printDocument({ ...NOTHING_READ, ...readBranchChecks(config, project, []), names, problems: refusedNames });
+    if (sayDocument) sayDocument(documentOf({ ...NOTHING_READ, ...readBranchChecks(config, project, []), names, problems: refusedNames }));
     else problemLines(names, refusedNames).forEach(say);
     return stop(problemsHeadline(refusedNames));
   }
@@ -57,10 +57,10 @@ export const runCheck = (config: object, project: string, branches: string[], { 
   if (read.error !== undefined) return stop(read.error);
   const problems = [...refusedNames, ...read.problems];
   const facts: BatchFacts = { ...read, names: names.length ? names : read.names, problems };
-  if (json) {
+  if (sayDocument) {
     // The document has no field for it.
     unreadTasksLines(read.tasksUnread).forEach((line) => say(line.trim()));
-    printDocument(facts);
+    sayDocument(documentOf(facts));
   } else checkLines(checkedBranches(facts), read.copyAge, read.tasksUnread).forEach(say);
   return problems.length ? stop(problemsHeadline(problems)) : { ok: true };
 };

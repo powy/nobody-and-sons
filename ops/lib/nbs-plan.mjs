@@ -14,7 +14,7 @@ export const USAGE = [
   'To type nbs: alias nbs="node <this checkout>/ops/nbs.mjs" in your shell\'s rc file.',
 ].join("\n");
 
-// What each command takes, and the options only it owns: declared in its module (ops/lib/commands/).
+// What each command takes, and the options it owns: declared in its module (ops/lib/commands/).
 const COMMANDS = Object.fromEntries(COMMAND_MODULES.map((commandModule) => [commandModule.name, commandModule.spec]));
 const OPTIONS = Object.assign({}, ...COMMAND_MODULES.map((commandModule) => commandModule.options));
 const checksOf = (stage) => COMMAND_MODULES.flatMap((commandModule) => commandModule.checks?.[stage] ?? []);

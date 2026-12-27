@@ -3,7 +3,9 @@
 // `origin`, gh by a stub that records its calls, ADR-0015's wrapper by a call to bundleBranches as the current user
 // (tests can't use sudo), factory's uid by the current user's.
 // Also nbs pr --check, the same checks without a send (SND-R2, SND-R12), and nbs pr --ready, the ready branches (SND-R5).
-// Prerequisites: git and setsid (util-linux) on the PATH. Run: node --test "ops/**/*.integration.mjs"
+// Also nbs.mjs itself with --check --json, in a copy of the repo (SND-R4).
+// Prerequisites: git and setsid (util-linux) on the PATH; reads config/hosts/nbs-nobody-and-sons.json (the host copy's file).
+// Run: node --test "ops/**/*.integration.mjs"
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import childProcess, { execFileSync, spawnSync } from "node:child_process";
@@ -1649,7 +1651,7 @@ test("SND-R9: without a state copy nothing is said; a task file that can't be re
 /** checking(), with the documents printed; said: the notes. */
 const checkingJson = (p, names, options = {}) => {
   const documents = [];
-  return { ...checking(p, names, { json: (document) => documents.push(document), ...options }), documents };
+  return { ...checking(p, names, { sayDocument: (document) => documents.push(document), ...options }), documents };
 };
 
 test("SND-R4: the check gives one document with the facts of the text form, its notes apart, and ends the same way", () => {
