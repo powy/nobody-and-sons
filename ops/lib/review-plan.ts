@@ -59,7 +59,7 @@ export type TaskState = {
   retired?: true;
 };
 
-const text =(value: unknown): string => (typeof value === "string" ? value : "");
+const text = (value: unknown): string => (typeof value === "string" ? value : "");
 
 export const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 

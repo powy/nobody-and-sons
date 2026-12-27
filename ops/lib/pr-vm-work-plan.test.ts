@@ -62,8 +62,35 @@ test("SND-R9, FLW-D19: a correction is pending until its name is among the ended
   assert.deepEqual([...pendingCorrections(files({ received: [correction("login")], ended: [`${correction("login")}x`, correction("login-2")] })).keys()], ["login"]);
 });
 
+test("SND-R9, FLW-D19: with many corrections, only those not ended are pending", () => {
+  const received = Array.from({ length: 20_000 }, (_, i) => correction(`task-${i}`));
+  const ended = received.slice(1).map((name, i) => (i % 2 ? name : `${name}.20261224T110000Z`));
+  assert.deepEqual([...pendingCorrections(files({ received, ended }))], [["task-0", [correction("task-0")]]]);
+});
+
+test("SND-D15: a branch gives its first five pieces of work, those that move its tip first, then the count of the others", () => {
+  const stuck = Array.from({ length: 8 }, (_, i) => task(`t${i}`, { branch: "feat/login", notFollowing: { base: "main", reason: `r${i}` } }));
+  const still = vmWorkOf(stuck, files()).get("feat/login") ?? [];
+  assert.deepEqual(still.map(({ text }) => text), [0, 1, 2, 3, 4].map((i) => `it can't follow main: r${i}`).concat("and 3 more"));
+  assert.ok(still.every(({ moves }) => !moves));
+  // Work that moves the tip is never hidden by the rest, and still counts when it is itself among the others.
+  const upkeeps = Array.from({ length: 7 }, (_, i) => task(`u${i}`, { branch: "feat/login", upkeep: { state: "due" } }));
+  assert.equal(vmWorkOf([...stuck, ...upkeeps.slice(0, 1)], files()).get("feat/login")?.[0]?.text, "its tip will move: an upkeep is due");
+  assert.deepEqual(vmWorkOf([...stuck, ...upkeeps], files()).get("feat/login")?.at(-1), { text: "and 10 more", moves: true, count: 10 });
+});
+
+test("SND-D15: past 20 lines, the approval gives each branch one line, and still names them all", () => {
+  const tasks = Array.from({ length: 11 }, (_, i) => task(`t${i}`, { upkeep: { state: "due" }, impact: { state: "due" } }));
+  const linesFor = (count: number): string[] => vmWorkLines(tasks.slice(0, count).map(({ branch }) => branch), { vmWork: vmWorkOf(tasks, files()), copyAge: 60 });
+  assert.equal(linesFor(10).length, 21, "20 lines under the first");
+  assert.deepEqual(linesFor(11).slice(1), tasks.map(({ branch }) => `    ${branch}: its tip will move: an upkeep is due (and 1 more)`));
+  const crowded = Array.from({ length: 30 }, (_, i) => task(`c${i}`, { branch: `feat/b${i % 2}`, notFollowing: { base: "main", reason: "r" } }));
+  const names = ["feat/b0", "feat/b1", ...tasks.map(({ branch }) => branch)];
+  assert.equal(vmWorkLines(names, { vmWork: vmWorkOf([...crowded, ...tasks], files()), copyAge: 60 })[1], "    feat/b0: it can't follow main: r (and 14 more)");
+});
+
 test("SND-R9, FLW-D19: a file whose name is no correction's is ignored", () => {
-  const received = ["done", ".correction.a1B2", "notes.md", "20261224T100203Z-Login.md", "20261224T100203Z-login.txt", "20261224T100203Z-.md", "20261224T100203Z-login.md\n", "20261324T100203Z-login.md",`20261224T100203Z-${"a".repeat(64)}.md`];
+  const received = ["done", ".correction.a1B2", "notes.md", "20261224T100203Z-Login.md", "20261224T100203Z-login.txt", "20261224T100203Z-.md", "20261224T100203Z-login.md\n", "20261324T100203Z-login.md", `20261224T100203Z-${"a".repeat(64)}.md`];
   assert.equal(pendingCorrections(files({ received })).size, 0);
 });
 

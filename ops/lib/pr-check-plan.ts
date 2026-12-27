@@ -7,7 +7,8 @@ import { problemTexts, realProblems, shownValue } from "./pr-problems-plan.ts";
 import type { Problem } from "./pr-problems-plan.ts";
 import { notReadyReasons } from "./pr-ready-plan.ts";
 import type { LastPullRequest } from "./pr-ready-plan.ts";
-import type { VmWork } from "./pr-vm-work-plan.ts";
+import { unreadTasksLines } from "./pr-vm-work-plan.ts";
+import type { VmWork, VmWorkFacts } from "./pr-vm-work-plan.ts";
 import { oneLine } from "./review-report-plan.mjs";
 
 /**
@@ -19,7 +20,7 @@ export type HeadPlace = "same" | "behind" | "ahead" | "diverged" | "elsewhere" |
 export type OpenPullRequest = { number: number; url: string | null; head: string | null; place: HeadPlace };
 
 /** What the checks of a batch found (pr-batch-io.mjs, readBatch). */
-export type BatchFacts = ChecksFacts & {
+export type BatchFacts = ChecksFacts & VmWorkFacts & {
   /** the branches named, or every branch of the mailbox not in its main */
   names: string[];
   problems: Problem[];
@@ -34,8 +35,6 @@ export type BatchFacts = ChecksFacts & {
   pullRequests: Map<string, OpenPullRequest>;
   /** the last pull request of each branch without an open one */
   lastPullRequests: Map<string, LastPullRequest>;
-  /** the work the VM still has on each branch to send; a branch without any isn't there */
-  vmWork: Map<string, VmWork[]>;
 };
 
 /**
@@ -114,9 +113,9 @@ const countLines = (branches: CheckedBranch[]): string[] => {
 /**
  * SND-R2, SND-R3, SND-R5: the list: the state copy's age, when a branch's checks are said; each branch with its title's
  * type when it isn't the branch's (SND-R8), its pull request, its problems, its checks, the work in its VM (SND-R9), and
- * whether it is ready or why not; then the count.
+ * whether it is ready or why not; then the count. tasksUnread: some task files of the copy weren't read.
  */
-export const checkLines = (branches: CheckedBranch[], copyAge: number | null): string[] => {
+export const checkLines = (branches: CheckedBranch[], copyAge: number | null, tasksUnread = false): string[] => {
   if (!branches.length) return ["every branch of the mailbox is in its main: nothing to check"];
-  return [...(branches.some(({ checks }) => checks) ? [copyAgeText(copyAge)] : []), ...branches.flatMap(linesOf), ...countLines(branches)];
+  return [...(branches.some(({ checks }) => checks) ? [copyAgeText(copyAge), ...unreadTasksLines(tasksUnread)] : []),...branches.flatMap(linesOf), ...countLines(branches)];
 };

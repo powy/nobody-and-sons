@@ -198,8 +198,8 @@ const readEntries = (config, project, prsOf, refs, order, sentBases, readEnded) 
  * {problems, entries (the branches that can go, in order), bases (each branch to send, in order, with its base; null:
  * not known), nothing (those already in main), names, tips (name → the mailbox's commit), pullRequests (name → its open
  * PR, those of the bases left out included), lastPullRequests (SND-Q8; empty unless readEnded), checks (each branch to
- * send → what its checks record proves), copyAge and vmWork (each branch to send → the work its VM still has on it)
- * (SND-R3, SND-R9: information, never a problem)}. named: only names the gate accepts; null: every branch of the
+ * send → what its checks record proves), copyAge, vmWork (each branch to send → the work its VM still has on it)
+ * and tasksUnread (some task files weren't read) (SND-R3, SND-R9: information, never a problem)}. named: only names the gate accepts; null: every branch of the
  * mailbox not in its main, by name (SND-R2).
  * timeoutMs: the limit of each gh call (none: waits). readEnded: how each branch's last PR ended is read too: only for
  * what judges a branch ready, never for a send of named branches.
@@ -259,7 +259,7 @@ export const readBatch = (config, project, named, { bundle, factoryUid, gh, time
     pullRequests: new Map([...[...sentBases].map(([name, pr]) => [name, openPullRequest(config, project, pr, refs.get(`${HEADS}${name}`))]), ...read.pullRequests]),
     lastPullRequests: read.lastPullRequests,
     ...readBranchChecks(config, project, toSend.map((name) => ({ name, tip: refs.get(`${HEADS}${name}`) }))),
-    vmWork: readVmWork(config, project, toSend),
+    ...readVmWork(config, project, toSend),
   };
 };
 
@@ -372,5 +372,5 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
   }
   const sending = entries.map(({ name }) => name);
   const notes = [...unprovenLines(sending, read), ...vmWorkLines(sending, read)];
-  return sendApproved(config, project, entries, approvalLines(project, [...entries, ...nothing], notes),{ gh, confirm, say });
+  return sendApproved(config, project, entries, approvalLines(project, [...entries, ...nothing], notes), { gh, confirm, say });
 };

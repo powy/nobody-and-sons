@@ -1555,6 +1555,17 @@ test("SND-R9, SND-Q9: a branch that can't follow its base is still sent by --rea
   assert.deepEqual(creates(p).map((call) => arg(call, "--head")), ["feat/cart"]);
 });
 
+test("SND-R9, SND-Q9, PRM-R9: the dry run of --ready says what the approval would say of the VM, and asks nothing", () => {
+  const p = fresh();
+  recordOf(p, "feat/cart");
+  taskOf(p, "feat/cart", { notFollowing: { base: "main", reason: "conflicts in a.ts" } });
+  const { ok, error, said, asked } = readying(p, true, { dryRun: true });
+  assert.equal(ok, true, error);
+  assert.ok(said.includes("    feat/cart: it can't follow main: conflicts in a.ts"), said.join("\n"));
+  assert.equal(asked.length, 0);
+  assert.equal(creates(p).length, 0);
+});
+
 test("SND-R9, FLW-D19: a correction in done/ or refused/ gives no line, though corrections/ still holds its file", () => {
   for (const [sub, suffix] of [["done", ""], ["refused", ""], ["done", ".20261224T110000Z"]]) {
     const p = fresh();
@@ -1604,7 +1615,7 @@ test("SND-R9, FLW-D12: a task merged at an earlier tip gets no line: its correct
   assert.deepEqual(vmSaid(p), ["  vm: its tip will move: a correction is running"]);
 });
 
-test("SND-R9: without a state copy, or with one that can't be read, nothing is said and nothing fails", () => {
+test("SND-R9: without a state copy nothing is said; a task file that can't be read is said in one line; nothing fails", () => {
   const p = fresh();
   const saysNothing = () => {
     const { ok, error, said } = checking(p, ["feat/cart"]);
@@ -1617,9 +1628,16 @@ test("SND-R9: without a state copy, or with one that can't be read, nothing is s
   };
   saysNothing();
   taskOf(p, "feat/cart");
-  writeFileSync(join(p.paths.state, "tasks/cart.json"), "{");
   writeFileSync(join(p.paths.state, "corrections"), "not a folder");
   saysNothing();
+  writeFileSync(join(p.paths.state, "tasks/cart.json"), "{");
+  const unread = "  some task files of the state copy can't be read: work in the VM may be missing here (nbs review prepare says which)";
+  const { ok, error, said } = checking(p, ["feat/cart"]);
+  assert.equal(ok, true, error);
+  assert.deepEqual(said.filter((line) => /vm: |VM/.test(line)), [unread]);
+  const user = answering(false);
+  runBatch(config, p.project, ["feat/cart"], { ...p.options, confirm: user.confirm });
+  assert.deepEqual(user.asked[0].filter((line) => /VM/.test(line)), [unread]);
   rmSync(p.paths.state, { recursive: true });
   writeFileSync(p.paths.state, "not a folder");
   saysNothing();

@@ -7,7 +7,7 @@ import { workspacePaths } from "./layout.mjs";
 import { branchChecks, secondsSince } from "./pr-checks-plan.ts";
 import type { ChecksFacts } from "./pr-checks-plan.ts";
 import { vmWorkOf } from "./pr-vm-work-plan.ts";
-import type { VmWork } from "./pr-vm-work-plan.ts";
+import type { VmWorkFacts } from "./pr-vm-work-plan.ts";
 import { copyFacts, listCopyFiles, mergedTasks, readTasks } from "./review-io.mjs";
 import type { TaskState } from "./review-plan.ts";
 
@@ -24,16 +24,19 @@ export const readBranchChecks = (config: object, project: string, branches: Arra
 };
 
 /**
- * SND-R9: the work the VM still has on each of `branches`, those without any left out. A task merged already, by the
- * staging repo's main, has none: the loop runs its corrections on a new task (FLW-Q6).
+ * SND-R9: the work the VM still has on each of `branches`, those without any left out; tasksUnread: some task files
+ * weren't read, so work may be missing. A task merged already, by the staging repo's main, has none: the loop runs its
+ * corrections on a new task (FLW-Q6).
  */
-export const readVmWork = (config: object, project: string, branches: string[]): Map<string, VmWork[]> => {
+export const readVmWork = (config: object, project: string, branches: string[]): VmWorkFacts => {
   const { staging, state } = workspacePaths(config, project);
-  const tasks = (readTasks(join(state, "tasks")).tasks as TaskState[]).filter(({ branch }) => branches.includes(branch));
+  const read: { tasks: TaskState[]; notes: string[] } = readTasks(join(state, "tasks"));
+  const tasks = read.tasks.filter(({ branch }) => branches.includes(branch));
   const merged = new Set(mergedTasks(staging, tasks));
   const corrections = join(state, "corrections");
-  return vmWorkOf(
+  const vmWork = vmWorkOf(
     tasks.filter((task) => !merged.has(task)),
     { received: listCopyFiles(corrections), ended: ["done", "refused"].flatMap((folder) => listCopyFiles(join(corrections, folder))) },
   );
+  return { vmWork, tasksUnread: read.notes.length > 0 };
 };

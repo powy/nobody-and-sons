@@ -4,8 +4,19 @@ import { copyAgeText } from "./pr-checks-plan.ts";
 import { shownValue } from "./pr-problems-plan.ts";
 import type { TaskState } from "./review-plan.ts";
 
-/** One piece of work, on one line. moves: it will move the branch's tip, so the branch isn't ready. */
-export type VmWork = { text: string; moves: boolean };
+/**
+ * One piece of work, on one line. moves: it will move the branch's tip, so the branch isn't ready. count: on the line
+ * that stands for the pieces not said, how many they are.
+ */
+export type VmWork = { text: string; moves: boolean; count?: number };
+
+/** The work on each branch that has some. tasksUnread: some task files weren't read, so work may be missing. */
+export type VmWorkFacts = { vmWork: Map<string, VmWork[]>; tasksUnread?: boolean };
+
+// SND-D15: the VM decides how many tasks name a branch and how many branches there are: neither may push the approved
+// list away from the question.
+const PIECES_MAX = 5;
+const LINES_MAX = 20;
 
 /** The names of the state copy's corrections: `received` in corrections/, `ended` in its done/ and refused/. */
 export type CorrectionFiles = { received: string[]; ended: string[] };
@@ -28,10 +39,11 @@ const taskOfCorrection = (name: string): string | null => {
  * copy never deletes, so its first file stays: its name in `ended`, a second stamp after it or not, is what tells.
  */
 export const pendingCorrections = ({ received, ended }: CorrectionFiles): Map<string, string[]> => {
-  const hasEnded = (name: string): boolean => ended.some((other) => other === name || other.startsWith(`${name}.`));
+  // A correction's name has one dot: what follows a second one is the stamp. A set: the VM decides how many there are.
+  const endedNames = new Set(ended.map((name) => name.split(".").slice(0, 2).join(".")));
   const pending = received.flatMap((name) => {
     const id = taskOfCorrection(name);
-    return id === null || hasEnded(name) ? [] : [{ id, name }];
+    return id === null || endedNames.has(name) ? [] : [{ id, name }];
   });
   return new Map([...Map.groupBy(pending, ({ id }) => id)].map(([id, found]) => [id, found.map(({ name }) => name)]));
 };
@@ -58,15 +70,37 @@ const taskWork = (task: TaskState, corrections: string[]): VmWork[] => {
   ];
 };
 
+/** SND-D15: a branch's first pieces of work, those that move its tip first, then one that counts the others. */
+const cappedWork = (work: VmWork[]): VmWork[] => {
+  const ordered = [...work.filter(({ moves }) => moves), ...work.filter(({ moves }) => !moves)];
+  const rest = ordered.slice(PIECES_MAX);
+  return [...ordered.slice(0, PIECES_MAX), ...(rest.length ? [{ text: `and ${rest.length} more`, moves: rest.some(({ moves }) => moves), count: rest.length }] : [])];
+};
+
 /** SND-R9: the work on each branch that has some. A retired task has none: its corrections run on a new task (FLW-Q6). */
 export const vmWorkOf = (tasks: TaskState[], corrections: CorrectionFiles): Map<string, VmWork[]> => {
   const pending = pendingCorrections(corrections);
   const found = tasks.filter(({ retired }) => !retired).flatMap((task) => taskWork(task, pending.get(task.id) ?? []).map((work) => ({ branch: task.branch, work })));
-  return new Map([...Map.groupBy(found, ({ branch }) => branch)].map(([branch, all]) => [branch, all.map(({ work }) => work)]));
+  return new Map([...Map.groupBy(found, ({ branch }) => branch)].map(([branch, all]) => [branch, cappedWork(all.map(({ work }) => work))]));
 };
 
-/** SND-R9: the approval's lines naming the work on each of `names`, with the state copy's age; none without work. */
-export const vmWorkLines = (names: string[], { vmWork, copyAge }: { vmWork: Map<string, VmWork[]>; copyAge: number | null }): string[] => {
-  const lines = names.flatMap((name) => (vmWork.get(name) ?? []).map(({ text }) => `    ${shownValue(name)}: ${text}`));
-  return lines.length ? [`  sent with this in its VM (${copyAgeText(copyAge)}):`, ...lines] : [];
+/** SND-R9: the line of a list or an approval when some task files weren't read; no name of theirs, which are the VM's. */
+export const unreadTasksLines = (tasksUnread = false): string[] =>
+  tasksUnread ? ["  some task files of the state copy can't be read: work in the VM may be missing here (nbs review prepare says which)"] : [];
+
+/** SND-D15: a branch's work on one line: its first piece, and how many more there are. */
+const shortLine = (name: string, [first, ...rest]: VmWork[]): string[] => {
+  if (first === undefined) return [];
+  const more = rest.reduce((sum, { count = 1 }) => sum + count, 0);
+  return [`    ${shownValue(name)}: ${first.text}${more ? ` (and ${more} more)` : ""}`];
+};
+
+/**
+ * SND-R9: the approval's lines naming the work on each of `names`, with the state copy's age, one line per branch when
+ * there would be too many (SND-D15); then whether some task files weren't read. None without either.
+ */
+export const vmWorkLines = (names: string[], { vmWork, copyAge, tasksUnread }: VmWorkFacts & { copyAge: number | null }): string[] => {
+  const whole = names.flatMap((name) => (vmWork.get(name) ?? []).map(({ text }) => `    ${shownValue(name)}: ${text}`));
+  const lines = whole.length > LINES_MAX ? names.flatMap((name) => shortLine(name, vmWork.get(name) ?? [])) : whole;
+  return [...(lines.length ? [`  sent with this in its VM (${copyAgeText(copyAge)}):`, ...lines] : []), ...unreadTasksLines(tasksUnread)];
 };
