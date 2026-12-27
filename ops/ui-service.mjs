@@ -13,7 +13,7 @@ import { markedRun } from "./lib/ui-server.mjs";
 import { configDigest, observeCheckout, observeUnits, portTaken, readServiceRecord } from "./lib/ui-service-io.ts";
 import { checkoutRefusal, planUiService, START_SCRIPT, uiUnitPaths } from "./lib/ui-service-plan.ts";
 import { userStateRefusal } from "./lib/user-state.mjs";
-import { ran, readOrNull, runUserTimerStep, systemctlUser } from "./lib/user-timer-io.mjs";
+import { readOrNull, runUserTimerStep } from "./lib/user-timer-io.mjs";
 
 const checkout = fileURLToPath(new URL("..", import.meta.url)).replace(/\/$/, "");
 
@@ -35,18 +35,11 @@ const observe = async (want, { config, busError }) => {
   };
 };
 
-const applyMore = ({ type, units }) => {
-  const words = { enableUserUnits: ["enable", "--now"], restartUserUnits: ["restart", "--no-block"] }[type];
-  if (!words) throw new Error(`unknown action type: ${type}`);
-  return ran(systemctlUser(...words, ...units), `systemctl --user ${[...words, ...units].join(" ")}`);
-};
-
 process.exitCode = await runUserTimerStep({
   step: "ui-service",
   engineFile: START_SCRIPT,
   pathsOf: uiUnitPaths,
   wantOf: ({ hostName, paths, dryRun }) => ({ hostName, stateHome: stateHomeOf(process.env), checkout, paths, dryRun }),
   observeMore: observe,
-  applyMore,
   plan: planUiService,
 });

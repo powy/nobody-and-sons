@@ -15,6 +15,7 @@ import { SECURITY_HEADERS, securityHeaderLines } from "./lib/ui.mjs";
 import { MARKER_CHECK_MS, sweepLeftBehind } from "./lib/ui-server.mjs";
 import { observeCheckout, writeServiceRecord } from "./lib/ui-service-io.ts";
 import { checkoutRefusal, START_AGAIN } from "./lib/ui-service-plan.ts";
+import { userStateRefusal } from "./lib/user-state.mjs";
 
 /** The first descriptor systemd passes (sd_listen_fds). */
 const SOCKET_FD = 3;
@@ -59,10 +60,12 @@ const refuse = (first) => {
   // The engine's own copy of the configuration: the checkout's may be what is refused.
   const loaded = loadConfig(fileURLToPath(new URL("../config/", import.meta.url)), hostName);
   const paths = loaded.ok ? userStatePaths(loaded.config, process.env, homedir()) : null;
+  if (!paths) complain("nbs ui: the installed engine's configuration can't be read (run nbs factory update): nbs ui can't say why the service refuses, and a command left behind is not stopped");
   const tell = (refusal) => {
     complain(`nbs ui: refusing to run, answering 503: ${refusal}`);
     try {
-      if (paths) writeServiceRecord(paths.ui, { pid: process.pid, secret: null, refusal, code: "", config: "" });
+      // LAY-R4: the instance folder is install-host's to make, never this record's.
+      if (paths && !userStateRefusal(loaded.config)) writeServiceRecord(paths.ui, { pid: process.pid, secret: null, refusal, code: "", config: "" });
     } catch (error) {
       complain(`nbs ui: cannot write why in ${paths.ui}: ${error.message}`);
     }

@@ -6,7 +6,7 @@ It moves:
 
 | From (old layout) | To (split layout, under `<root>`) | Step |
 |---|---|---|
-| `~/.local/state/nbs/` (`ui-runs/`, `provision-vm/`, `prune/`, `meetings/`) | `nbs-instance/state/` (`meetings/` becomes `reviews/`, PRV-R9) | `move-user-state` (you) |
+| `~/.local/state/nbs/` (`ui-runs/`, `provision-vm/`, `prune/`, `meetings/`, `ui/`) | `nbs-instance/state/` (`meetings/` becomes `reviews/`, PRV-R9) | `move-user-state` (you) |
 | each checkout you name with `--checkout <project>=<path>`, its worktrees repaired | `projects/<project>-ws/<project>/` | `move-checkouts` (you) |
 | `<old root>/<project>.git` | `exchange/<project>/mailbox.git` | `move-workspace` (root) |
 | `<old root>/archive/<project>/` | `exchange/<project>/logs/` | `move-workspace` (root) |
@@ -22,8 +22,9 @@ Run every command below from your checkout of this repo, as yourself. `migrate-l
 - Every VM shut off, no hourly pass running, the pool's lock free (no `build-base-image` or `prune` running): `migrate-layout` checks each and stops before any change.
 - Your checkouts need no commit or stash first: uncommitted files move with them. A worktree whose record git can't follow (missing, or its `.git` file not writable by you) stops the move before any change, named, with what to run.
 
-## 1. Stop the VMs
+## 1. Stop the VMs and the interface
 ```
+systemctl --user stop nbs-ui.service nbs-ui.socket    # when installed (RMT-R1): it writes in the old state folder until nbs factory update (section 7) starts it again
 node ops/nbs.mjs stop <project>                       # for each project: stops its director, then shuts the VM down
 virsh --connect qemu:///system list --all             # every nbs-<project> says "shut off"
 systemctl status nbs-hourly.service                   # "inactive (dead)": no pass running

@@ -111,6 +111,18 @@ test("RMT-R1: never a restart while a command runs or the service is stopping: n
   assert.deepEqual(planUiService(want, facts({ running: { label: "nbs stop shop" } })).notes, [], "nothing to restart: nothing to say");
 });
 
+test("RMT-R1: the dry run started from the page, itself the command running, still shows the restart", () => {
+  const plan = planUiService({ ...want, dryRun: true }, facts({ code: "tree2", running: { label: "nbs factory update --dry-run" } }));
+  assert.deepEqual(types(plan), ["restartUserUnits"]);
+  assert.match(plan.notes.join("\n"), /nbs factory update --dry-run is running/);
+});
+
+test("RMT-R1: an outdated service that runs without being enabled is enabled, and restarted too", () => {
+  const states = { service: up({ enabled: false }), socket: up() };
+  assert.deepEqual(types(planUiService(want, facts({ code: "tree2", states }))), ["enableUserUnits", "restartUserUnits"]);
+  assert.deepEqual(planUiService(want, facts({ code: "tree2", states, running: { label: "nbs stop shop" } })).actions, []);
+});
+
 test("RMT-R1, RMT-Q8, RMT-Q15: the step stops, changing nothing, on what would leave a broken service", () => {
   const cases: Array<[Partial<UiServiceFacts>, RegExp, object?]> = [
     [{ uid: 0 }, /not as root/],

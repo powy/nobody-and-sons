@@ -16,6 +16,8 @@ export const START_SCRIPT = "ops/ui-service-start.mjs";
 export const START_AGAIN = 75;
 
 export type UnitPaths = { service: string; socket: string };
+/** The two unit files' contents. */
+type UnitTexts = { service: string; socket: string };
 export type UiServiceWant = { hostName: string; stateHome: string | null; checkout: string; paths: UnitPaths; dryRun: boolean };
 /** One unit as systemctl show says it. */
 export type UnitState = { load: string; active: string; sub: string; mainPid: number; enabled: boolean; needReload: boolean };
@@ -61,7 +63,7 @@ export const uiUnitPaths = (env: Record<string, string | undefined>, home: strin
  * since reaching one makes systemd fail the socket and free the port. Without NoNewPrivileges: some commands of the page
  * use sudo -n. RMT-D13: a stop signals the server alone, which lets its command end.
  */
-export const uiUnits = ({ hostName, stateHome, checkout }: Pick<UiServiceWant, "hostName" | "stateHome" | "checkout">): UnitPaths => ({
+export const uiUnits = ({ hostName, stateHome, checkout }: Pick<UiServiceWant, "hostName" | "stateHome" | "checkout">): UnitTexts => ({
   service: [
     "[Unit]",
     "Description=nbs ui: the interface of the factory (RMT-R1)",
@@ -110,6 +112,7 @@ export const checkoutRefusal = (facts: CheckoutFacts): string | null => {
   return first ? `the checkout has changed files outside config/hosts/ (${first}${others.length ? ` and ${others.length} more` : ""}): the service runs merged code only` : null;
 };
 
+/** The record as service.json holds it: one JSON line, read back by parseServiceRecord. */
 export const formatServiceRecord = (record: ServiceRecord): string => `${JSON.stringify(record)}\n`;
 
 /** The record, or null when the text isn't one: exactly one of the secret and the refusal is there. */
@@ -181,7 +184,8 @@ export const planUiService = (want: UiServiceWant, facts: UiServiceFacts): Plan 
     ...(socketChanged ? [{ type: "writeUserUnit", path: want.paths.socket, content: units.socket }] : []),
     ...(facts.service === units.service ? [] : [{ type: "writeUserUnit", path: want.paths.service, content: units.service }]),
   ];
-  const up = isRunning(service.active) && isRunning(socket.active) && service.enabled && socket.enabled;
+  const serving = isRunning(service.active);
+  const up = serving && isRunning(socket.active) && service.enabled && socket.enabled;
   const loaded = ownRecord(facts.states, facts.record);
   const needReload = service.needReload || socket.needReload;
   const current = loaded !== null && loaded.refusal === null && loaded.code === facts.code && loaded.config === facts.config && !writes.length && !needReload;
@@ -189,11 +193,14 @@ export const planUiService = (want: UiServiceWant, facts: UiServiceFacts): Plan 
   // Being stopped, it waits for its command; a start asked now would wait with it.
   const stopping = service.active === "deactivating";
   if (up && current && !stopping) return { ...emptyPlan(), notes };
-  const busy = stopping ? "the service is stopping once the command it runs has ended" : isRunning(service.active) && facts.running ? `${facts.running.label} is running` : null;
-  if (busy) return { ...emptyPlan(), notes: [...notes, `${busy}: nothing is changed; run nbs factory update again once it has ended`] };
+  const busy = stopping ? "the service is stopping once the command it runs has ended" : serving && !current && facts.running ? `${facts.running.label} is running` : null;
+  // The page's own dry run of factory update is the command running: it still shows what a real run would do.
+  if (busy && !want.dryRun) return { ...emptyPlan(), notes: [...notes, `${busy}: nothing is changed; run nbs factory update again once it has ended`] };
   const reload = writes.length || needReload ? [{ type: "userDaemonReload" }] : [];
-  const start = up ? { type: "restartUserUnits", units: socketChanged || socket.needReload ? [UI_SOCKET, UI_SERVICE] : [UI_SERVICE] } : { type: "enableUserUnits", units: [UI_SOCKET, UI_SERVICE] };
-  return { ...emptyPlan(), actions: [...writes, ...reload, start], notes };
+  const enable = up ? [] : [{ type: "enableUserUnits", units: [UI_SOCKET, UI_SERVICE] }];
+  // Enabling starts what is stopped, and leaves a running service as it is.
+  const restart = serving && !current ? [{ type: "restartUserUnits", units: socketChanged || socket.needReload ? [UI_SOCKET, UI_SERVICE] : [UI_SERVICE] }] : [];
+  return { ...emptyPlan(), actions: [...writes, ...reload, ...enable, ...restart], notes: busy ? [...notes, `${busy}: a real run changes nothing until it has ended`] : notes };
 };
 
 /** What nbs ui does: print the link, look again (the service is starting), or say why there is none. */
@@ -209,7 +216,7 @@ export const uiAnswer = (facts: { busError: string } | { busError?: undefined; s
   if (service.active === "active" && record?.secret) return { kind: "link", secret: record.secret };
   if (service.active === "active" && record?.refusal) return { kind: "none", why: `the interface's service refuses to run: ${record.refusal}; once put right it serves again within a minute, or run ${elsewhere}` };
   if (service.active === "deactivating") return { kind: "none", why: `the interface's service is stopping, once the command it runs has ended: try again then, or run ${elsewhere}` };
-  if (isRunning(service.active)) return { kind: "wait", why: `the interface's service is starting, or keeps failing: journalctl --user -u nbs-ui says why; try again, or run ${elsewhere}` };
+  if (isRunning(service.active)) return { kind: "wait", why: `the interface's service is starting, keeps failing, or refuses to run where it can't write why: journalctl --user -u nbs-ui says why; try again, or run ${elsewhere}` };
   if (!isRunning(socket.active)) return { kind: "none", why: socket.active === "failed" ? `the interface's service is stopped: ${PORT_TAKEN}: stop it, then run nbs factory update` : "the interface's service is stopped: run nbs factory update, or nbs ui --foreground" };
   return { kind: "none", why: `the interface's service is stopped: run nbs factory update, or ${elsewhere} (${UI_SOCKET} holds port ${DEFAULT_UI_PORT})` };
 };

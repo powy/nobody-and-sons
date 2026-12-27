@@ -69,8 +69,7 @@ const writeWhole = (path, content) => {
   }
 };
 
-/** Throws when a command (a spawnSync result) failed, with its reason. */
-export const ran = (result, what) => {
+const ran = (result, what) => {
   if (result.error || result.status !== 0) throw new Error(`${what} failed: ${result.error?.message ?? result.stderr.trim()}`);
 };
 
@@ -84,6 +83,11 @@ const apply = async (action, applyMore) => {
       return ran(systemctlUser("enable", "--now", action.unit), `systemctl --user enable --now ${action.unit}`);
     case "restartUserTimer":
       return ran(systemctlUser("restart", action.unit), `systemctl --user restart ${action.unit}`);
+    case "enableUserUnits":
+      return ran(systemctlUser("enable", "--now", ...action.units), `systemctl --user enable --now ${action.units.join(" ")}`);
+    case "restartUserUnits":
+      // RMT-R1: a command started meanwhile may hold the restart longer than this waits.
+      return ran(systemctlUser("restart", "--no-block", ...action.units), `systemctl --user restart --no-block ${action.units.join(" ")}`);
     case "disableUserTimer":
       return ran(systemctlUser("disable", "--now", action.unit), `systemctl --user disable --now ${action.unit}`);
     case "resetFailedUserUnit":
