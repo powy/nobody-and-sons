@@ -1910,6 +1910,10 @@ test("SND-R6: the next --prepare removes the plans older than a day and keeps th
   const third = preparing(p, ["feat/cart"]);
   assert.equal(third.ok, true, third.error);
   assert.deepEqual(planFiles(p).toSorted(), [`${second.digest}.json`, `${third.digest}.json`].toSorted());
+  // SND-D17: a run that ends with a problem removes them too.
+  utimesSync(second.path, hoursAgo(25), hoursAgo(25));
+  assert.equal(preparing(p, ["feat/nothere"]).ok, false);
+  assert.deepEqual(planFiles(p), [`${third.digest}.json`]);
 });
 
 test("SND-R6, PRM-R9: the dry run of --prepare shows the plan; it writes and removes nothing, and syncs nothing", () => {
