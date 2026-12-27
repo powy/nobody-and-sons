@@ -33,14 +33,17 @@ const styleOf = (selector: string, media: string | null = null): Record<string, 
 
 const usedIn = (property: string): string[] => [...new Set(rules.flatMap((rule) => rule.declarations.get(property) ?? []))];
 
+/** Red, green and blue of #rrggbb, from 0 to 1. */
+const channelsOf = (hex: string): number[] => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255);
+const linearOf = (channel: number): number => (channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4);
 /** WCAG 2 relative luminance of #rrggbb, then the contrast of two colors. */
 const luminance = (hex: string): number => {
-  const [red, green, blue] = [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16) / 255).map((part) => (part <= 0.04045 ? part / 12.92 : ((part + 0.055) / 1.055) ** 2.4));
+  const [red, green, blue] = channelsOf(hex).map(linearOf);
   return 0.2126 * red + 0.7152 * green + 0.0722 * blue;
 };
 const contrast = (one: string, other: string): number => {
-  const [dark, light] = [luminance(one), luminance(other)].sort((a, b) => a - b);
-  return (light + 0.05) / (dark + 0.05);
+  const [lower, higher] = [luminance(one), luminance(other)].sort((a, b) => a - b);
+  return (higher + 0.05) / (lower + 0.05);
 };
 
 /** The two values, light then dark, of a color given as var(--name). */
@@ -71,10 +74,12 @@ test("RMT-R9: every link, button and field is at least 44 px high", () => {
   for (const touched of ["a", "button", "input"]) assert.equal(styleOf(touched)["min-height"], "44px", touched);
   // A height has no effect on an inline element, what a link is unless told otherwise.
   assert.equal(styleOf("a").display, "inline-flex");
-  for (const rule of rules.filter(({ media }) => media !== null)) assert.ok(!rule.declarations.has("min-height"), "no screen gets less");
-  assert.deepEqual(usedIn("min-height"), ["44px"]);
+  assert.deepEqual(usedIn("min-height"), ["44px"], "no screen gets less");
   for (const property of ["height", "max-height"]) assert.deepEqual(usedIn(property), [], property);
-  for (const rule of rules.filter(({ selectors }) => selectors.some((selector) => /(^|[\s>+~])a(?![\w-])/.test(selector)))) assert.equal(rule.declarations.get("display") ?? "inline-flex", "inline-flex");
+  const targetsLink = (selector: string): boolean => /(^|[\s>+~])a(?![\w-])/.test(selector);
+  for (const { selectors, declarations } of rules.filter((rule) => rule.selectors.some(targetsLink))) {
+    assert.equal(declarations.get("display") ?? "inline-flex", "inline-flex", selectors.join(", "));
+  }
 });
 
 test("RMT-R9: the pages follow the device's light or dark setting, each color named once with its two values", () => {

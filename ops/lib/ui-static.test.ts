@@ -1,4 +1,5 @@
-// RMT-R9, RMT-R11: the interface's static files: the fixed list, their addresses, and the pages that link the stylesheet.
+// RMT-R9, RMT-R11: the interface's static files: the fixed list, their addresses, and what every page
+// holds: the link to the stylesheet, the viewport line, tables that can become cards.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
