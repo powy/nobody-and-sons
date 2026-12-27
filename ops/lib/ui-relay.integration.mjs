@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runChild } from "./ui-server.mjs";
 
-const RELAY = fileURLToPath(new URL("./ui-relay.mjs", import.meta.url));
+const RELAY = fileURLToPath(new URL("./ui-relay.ts", import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), "nbs-ui-relay-"));
 after(() => rmSync(scratch, { recursive: true, force: true }));
 

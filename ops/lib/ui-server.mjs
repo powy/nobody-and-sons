@@ -66,7 +66,7 @@ const readBareBranches = (bareRepo) => {
 
 const NBS = fileURLToPath(new URL("../nbs.mjs", import.meta.url));
 const PRUNE = fileURLToPath(new URL("../prune.mjs", import.meta.url));
-const RELAY = fileURLToPath(new URL("./ui-relay.mjs", import.meta.url));
+const RELAY = fileURLToPath(new URL("./ui-relay.ts", import.meta.url));
 
 /** PRN-R9: the records the home page reads are small; anything larger is not one of them. */
 const RECORD_MAX = 1024 * 1024;
