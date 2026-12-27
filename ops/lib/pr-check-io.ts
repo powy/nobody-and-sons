@@ -1,14 +1,16 @@
-// nbs pr <project> --check (spec docs/specs/SND-send-without-typing.md, SND-R2, SND-R12), run as the user: the checks
+// nbs pr <project> --check (spec docs/specs/SND-send-without-typing.md, SND-R2, SND-R4, SND-R12), run as the user: the checks
 // of a batch (pr-batch-io.mjs) and their list. It asks nothing and sends nothing: only the user's copies of the mailbox
 // (the bundle, the staging repo) are refreshed. It never waits for anybody: no prompt, a time limit on each command.
 import { checkoutPath, usesWorkspaces } from "./layout.mjs";
 import { COMMAND_LIMIT_MS } from "./limited-run.ts";
 import { mainNote, readBatch, underSyncLock } from "./pr-batch-io.mjs";
-import { checkLines, checkedBranches } from "./pr-check-plan.ts";
-import type { BatchFacts } from "./pr-check-plan.ts";
+import { checkDocument, checkLines, checkedBranches } from "./pr-check-plan.ts";
+import type { BatchFacts, CheckDocument } from "./pr-check-plan.ts";
 import { branchRefusal, printable } from "./pr-plan.mjs";
 import { nameProblems, problemLines, problemsHeadline } from "./pr-problems-plan.ts";
 import { syncChecks } from "./pr-sync-io.mjs";
+import { unreadTasksLines } from "./pr-vm-work-plan.ts";
+import { readBranchChecks } from "./state-copy-io.ts";
 
 export type CheckOptions = {
   /** has factory write a fresh branches.bundle (ADR-0015's wrapper), within a time limit of its own */
@@ -18,9 +20,14 @@ export type CheckOptions = {
   gh: string;
   /** one line for the user */
   say: (line: string) => void;
+  /** SND-R4: takes the list as one document; say then gets the notes only */
+  json?: (document: CheckDocument) => void;
   /** the time each network command gets */
   timeoutMs?: number;
 };
+
+/** The facts of a check that looked nothing up: every name was refused. */
+const NOTHING_READ: BatchFacts = { names: [], problems: [], entries: [], bases: [], nothing: [], tips: new Map(), pullRequests: new Map(), lastPullRequests: new Map(), checks: new Map(), copyAge: null, vmWork: new Map() };
 
 const stop = (error: string): { ok: false; error: string } => ({ ok: false, error: printable(error) });
 
@@ -29,15 +36,17 @@ const stop = (error: string): { ok: false; error: string } => ({ ok: false, erro
  * Returns {ok: true} when no branch has a problem; else {ok: false, error}: how many there are, or what stopped the
  * whole run before the list.
  */
-export const runCheck = (config: object, project: string, branches: string[], { bundle, factoryUid, gh, say: sayRaw, timeoutMs = COMMAND_LIMIT_MS }: CheckOptions): { ok: boolean; error?: string } => {
+export const runCheck = (config: object, project: string, branches: string[], { bundle, factoryUid, gh, say: sayRaw, json, timeoutMs = COMMAND_LIMIT_MS }: CheckOptions): { ok: boolean; error?: string } => {
   const say = (line: string): void => sayRaw(printable(line));
   if (!usesWorkspaces(config)) return stop("nbs pr needs the split layout: the bundles live in exchange/<project>/ (ADR-0015, PRM-D12)");
+  const printDocument = (facts: BatchFacts): void => json?.(checkDocument(checkedBranches(facts), { project, at: new Date().toISOString(), copyAge: facts.copyAge }));
   const names = [...new Set(branches)];
   const refusedNames = nameProblems(names);
   const accepted = names.filter((name) => branchRefusal(name) === null);
   // Nothing to look up: no sudo.
   if (names.length && !accepted.length) {
-    problemLines(names, refusedNames).forEach(say);
+    if (json) printDocument({ ...NOTHING_READ, ...readBranchChecks(config, project, []), names, problems: refusedNames });
+    else problemLines(names, refusedNames).forEach(say);
     return stop(problemsHeadline(refusedNames));
   }
   const refusal = syncChecks(config, project, checkoutPath(config, project));
@@ -47,6 +56,11 @@ export const runCheck = (config: object, project: string, branches: string[], { 
   const read: { error: string } | (BatchFacts & { error?: undefined }) = underSyncLock(config, project, () => readBatch(config, project, names.length ? accepted : null, { bundle, factoryUid, gh, timeoutMs, readEnded: true }));
   if (read.error !== undefined) return stop(read.error);
   const problems = [...refusedNames, ...read.problems];
-  checkLines(checkedBranches({ ...read, names: names.length ? names : read.names, problems }), read.copyAge, read.tasksUnread).forEach(say);
+  const facts: BatchFacts = { ...read, names: names.length ? names : read.names, problems };
+  if (json) {
+    // The document has no field for it.
+    unreadTasksLines(read.tasksUnread).forEach((line) => say(line.trim()));
+    printDocument(facts);
+  } else checkLines(checkedBranches(facts), read.copyAge, read.tasksUnread).forEach(say);
   return problems.length ? stop(problemsHeadline(problems)) : { ok: true };
 };
