@@ -14,6 +14,7 @@ const EXPECTED_USAGE = [
   "  director start|stop <project>            start the director in the running VM, or stop it cleanly (asked to wrap up first)",
   "  director stop <project> --at <time>      schedule that clean stop in the VM (a systemd calendar time); --cancel removes it",
   "  director approve-spec <project> <branch> approve the specs of a mailbox branch before its merge, at the version it holds now: the items stacked on it may start",
+  "  director send <project> <folder>         a prepared roadmap folder (roadmap.md, goals.md, settings.json, cuts/, briefs/) into the director's, once the VM's check accepts it",
   "  ui [--port <n>]                          the interface on http://127.8.7.38:<n> (default 8738): every project's state",
   "  pr <project> <branch>...                 branches of the mailbox to GitHub, then their PRs, after one approval; main synced first (needs the split layout)",
   "  pr <project> --sync                      GitHub's main into the checkout, then into the mailbox, and the merged branches listed",
@@ -74,7 +75,13 @@ const REFUSALS = [
   [["start", "shop", "--no-copy"], "--no-copy is only for nbs review prepare"],
   [["review", "bogus"], "nbs review expects prepare or push"],
   [["project"], "nbs project expects init or update or remove"],
-  [["director"], "nbs director expects start or stop or approve-spec"],
+  [["director"], "nbs director expects start or stop or approve-spec or send"],
+  [["director", "send"], "nbs director send expects a project name"],
+  [["director", "send", "shop"], "nbs director send expects a folder after the project"],
+  [["director", "send", "shop", ""], "nbs director send expects a folder after the project"],
+  [["director", "send", "shop", "plan", "extra"], "unexpected argument: extra"],
+  [["director", "send", "shop", "plan", "--at", "10:00"], AT_ONLY],
+  [["director", "start", "shop", "plan"], "unexpected argument: plan"],
   [["stop"], "nbs stop expects a project name"],
   [["pr"], "nbs pr expects a project name"],
   [["correct"], "nbs correct expects a project name"],
@@ -98,6 +105,12 @@ test("CMD-R1: the usage text is the same, byte for byte", () => {
 
 test("CMD-R1: every refusal of a command line says the same words", () => {
   for (const [args, error] of REFUSALS) assert.deepEqual(parseCommandLine(args), { ok: false, error }, JSON.stringify(args));
+});
+
+test("CUT-R11: nbs director send takes a project and a folder, and has a dry run", () => {
+  const parsed = parseCommandLine(["director", "send", "shop", "my plans/next", "--dry-run"]);
+  assert.deepEqual([parsed.ok, parsed.command, parsed.action, parsed.target, parsed.folder, parsed.dryRun], [true, "director", "send", "shop", "my plans/next", true]);
+  assert.equal("folder" in parseCommandLine(["director", "start", "shop"]), false);
 });
 
 test("REV-S5: a refusal under the old name keeps it", () => {

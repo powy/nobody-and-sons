@@ -187,6 +187,7 @@ The first text of each requirement is the one the slices are cut from. A line "C
 - CUT-D33 (by: user, 2026-12-26): the cutting rules are kept (CUT-D2 to D5, with CUT-D29's sizes). Why: none given. ADR: none
 - CUT-D34 (by: user, 2026-12-26): the rule about business logic goes into the kit as a default, where it does not clash with a project's existing conventions. Why: none given. ADR: none
 - CUT-D35 (by: agent, from S11, 2026-12-26; to confirm by the user; CUT-D27 in its branch's commits, a number S1 took on `main` first): the general review runs `codex exec review` read-only, never asking, with `--ignore-rules` and `--ignore-user-config`. It is the one exception to AGC-Q8 (CUT-Q17). Why: seen with 0.174.0, a command that a Codex rule allows runs outside even a read-only sandbox, and a trusted project's MCP servers are started outside it; `codex review` can't leave the rules out. ADR: `docs/adr/NNNN-general-review-runs-codex-unattended.md`, its number to be given by the user
+- CUT-D36 (by: agent, from S2, 2026-12-26; to confirm by the user; CUT-D28 in its branch's commits, a number S11 took on `main` first): `send` takes a folder without `roadmap.md` (CUT-Q18), refuses one that holds none of its five names, and says, without refusing, which other names it left aside. A merge counts as the loop last fetched it. Why: goals or a brief can be sent alone, a mistyped folder can't, and a check changes nothing, so it fetches nothing: a merge not seen yet only refuses more. ADR: none
 
 ## Rejected alternatives
 
@@ -208,7 +209,7 @@ Feature flag: none — each slice is usable alone (see the table).
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
 | CUT-S1 | nbs-director check lists every problem of a roadmap folder, read with the loop's own parser | CUT-R11 | usable alone: reads only | branch `feat/director-check-folder` | [S1](../reports/CUT/S1_2026-12-26-2154Z_none_director-check-folder.md) | in review |
-| CUT-S2 | nbs director send installs a roadmap folder in the director's folder once the VM's check accepts it | CUT-R11 | usable alone, after S1 | | none | todo |
+| CUT-S2 | nbs director send installs a roadmap folder in the director's folder once the VM's check accepts it | CUT-R11 | usable alone, after S1 | branch `feat/director-send` | [S2](../reports/CUT/S2_2026-12-26-2242Z_none_director-send.md) | in review |
 | CUT-S3 | A task's prompt names its section of the cut | CUT-R1, CUT-R2 | usable alone: without `cuts/`, the prompt is unchanged | | none | todo |
 | CUT-S4 | The loop records each delivered branch's size against the ceiling | CUT-R3 | usable alone: a record, and one line asked above the ceiling | | none | todo |
 | CUT-S5 | The risk reviewer is required on every pull request | CUT-R4 | usable alone: TASK.md names the four agents (Constraints) | branch `feat/reviewer-risk-required` | [S5](../reports/CUT/S5_2026-12-26-1705Z_none_reviewer-risk-required.md) | in review |
@@ -239,9 +240,11 @@ The retry that reruns the reviews has no row: it was built before this spec (CUT
   An argument it doesn't know is refused, exit 2.
   - Built by CUT-S1 (CUT-D27): the success line, on stdout, is `roadmap folder checked: items <n>, chains <n>, stop lines <n>`; the problems go to stderr. No `roadmap.md` is a problem, and so are a file that can't be read, a link to nothing, a roadmap with Windows line endings, and a roadmap or a file of `cuts/` that starts with a byte order mark. An item stacking on one further down, or in a cycle, has no item before it in its chain.
 - `nbs-director check <folder> --against <project>` (CUT-S2, CUT-D23): the same check on the project's folder as it would be after the install (CUT-Q18), and one more problem, a started item changed or vanished (CUT-Q19). It lists the other items the install would remove (CUT-Q10).
+  - Built by CUT-S2: after the success line, on stdout, a line `removed from the roadmap: <id>: <title>` for each, `removed from the roadmap (merged): …` for a merged one. A live roadmap that can't be read whole, or a task file that is no JSON, is a problem: nothing can be compared. A project without a director's folder is refused, exit 1.
 - `nbs director send <project> <folder> [--dry-run]` (CUT-S2), and the names it takes from the folder: `roadmap.md`, `goals.md`, `settings.json`, `cuts/`, `briefs/` (text files only, a size limit); `sent/<stamp>/` in the director's folder holds what it replaced. It never touches `tasks/`, `corrections/`, `delivered/` (ROL-R4, not on `main` yet) or any other state. Its dry run prints which files would change, with the count of lines changed in each.
   - What it reads: regular files only; a link or a special file, the folder itself included, refuses the send and is never followed (a link could carry a key of the user's into a VM). No name starts with a dot. UTF-8 text, at most 256 KiB a file and 2 MiB in all.
   - The install: no live file is ever missing or half-written; replaced files are copied to `sent/<stamp>/`, not moved there (without a `settings.json` the loop would take the defaults, without a `roadmap.md` an empty one). `roadmap.md` goes last, after its `cuts/`, and just before it the started items are compared again. A failure says which files were installed and where the old ones are.
+  - A limit left by CUT-S2: the loop reads `roadmap.md` at the start of a step, so an item it chooses in the very step of the send can start from the old text after the second comparison. The next send then sees it started.
   - What it shows of the VM's text is made printable, as `nbs correct` does.
 - The cut's section (CUT-S3, CUT-Q5), in a file of `cuts/`; the loop reads the heading only:
 

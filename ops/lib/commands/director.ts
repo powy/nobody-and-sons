@@ -10,14 +10,16 @@ export const director: CommandModule = {
     "  director start|stop <project>            start the director in the running VM, or stop it cleanly (asked to wrap up first)",
     "  director stop <project> --at <time>      schedule that clean stop in the VM (a systemd calendar time); --cancel removes it",
     "  director approve-spec <project> <branch> approve the specs of a mailbox branch before its merge, at the version it holds now: the items stacked on it may start",
+    "  director send <project> <folder>         a prepared roadmap folder (roadmap.md, goals.md, settings.json, cuts/, briefs/) into the director's, once the VM's check accepts it",
   ],
-  // REV-R6: approve-spec, the one action that takes a branch.
-  spec: { actions: ["start", "stop", "approve-spec"], target: "a project name", schedule: "stop", branch: "a branch (<type>/<slug>)", branchAction: "approve-spec" },
+  // REV-R6: approve-spec, the one action that takes a branch; CUT-R11: send, the one that takes a folder.
+  spec: { actions: ["start", "stop", "approve-spec", "send"], target: "a project name", schedule: "stop", branch: "a branch (<type>/<slug>)", branchAction: "approve-spec", folderAction: "send" },
   options: { at: { type: "string" }, cancel: { type: "boolean" } },
   checks: {
     arguments: [
       ({ command, action, branch, named }) =>
         command === "director" && action === "approve-spec" && !branch ? `nbs ${named} expects a branch (<type>/<slug>) after the project` : null,
+      ({ command, action, folder, named }) => (command === "director" && action === "send" && !folder ? `nbs ${named} expects a folder after the project` : null),
     ],
     // CMD-R13: --at and --cancel, only for nbs director stop, never both; the time checked here first, then in the VM.
     last: [

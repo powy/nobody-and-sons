@@ -134,6 +134,19 @@ The director's folder is in the VM, `~/director/<name>/`, a git repository of it
 
 Then `node ops/nbs.mjs start <name>`, and follow the loop: `ssh nbs-<name> tail -f '~/.agent-workflow/logs/<name>/director/loop.log'`.
 
+### Send a roadmap from the host
+Prepare a folder on the host with any of `roadmap.md`, `goals.md`, `settings.json`, `cuts/` and `briefs/` (text files, 256 KiB each and 2 MiB in all, no link, no name starting with a dot), then, with the VM running:
+```
+node ops/nbs.mjs director send <name> <folder> --dry-run   # the VM's check, and the files that would change
+node ops/nbs.mjs director send <name> <folder>             # the same check, then the install
+```
+- The check is the loop's own parser, on the director's folder as it would be after the install. When it finds a problem, nothing is installed and each problem is listed. An item already started, unless it is merged, must keep its line and its options.
+- A name the folder lacks stays as it is in the VM. A sent `cuts/` replaces the whole one; a sent `briefs/` only adds or replaces files. Items not started that the sent roadmap lacks are removed, and named: the ones the loop added by itself (`keepGoing`) too, so start from the VM's present roadmap.
+- What is replaced or removed is copied to `sent/<stamp>/` in the director's folder, and nothing else is: that folder alone is not the state before the send. To go back, copy the present `roadmap.md`, `goals.md`, `settings.json`, `cuts/` and `briefs/` from the VM, put the files of `sent/<stamp>/` over them, delete from the copy the files the send had added (its output names every file it installed), and send the copy. A file or a brief the send had added is not removed by that: delete it by hand in the VM. The same check applies: an item started since then must keep its present line.
+- The director may be running: it reads the new files at its next step. An item it chooses during the very step of the send can still start from the old roadmap's text: stop the director first when that matters. One that is stopped is not started.
+- `usage: nbs-director check` or `No repo at …/check` in the answer means the VM's director is older than this command: see "Update a VM's director" below.
+
+### Files of the kit left in a checkout
 `provision-vm` never puts the project kit into the checkout (VM-R19): the agents' instructions are at the user level in the VM. A VM provisioned before 2026-12-15 may still hold the kit's files, uncommitted, in its checkout, and the loop starts nothing until they are dealt with ("uncommitted changes in … nothing starts"): delete them in the VM (`git status --porcelain` lists them as untracked), or adopt them in the project by its own PR.
 
 ## Update a VM's director
