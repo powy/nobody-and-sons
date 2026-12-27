@@ -73,6 +73,12 @@ After that, the `nbs-sync-main` user timer (installed by `nbs factory init|updat
 
 Check it as the timer runs: `systemd-run --user --wait --pipe git -C <checkout> ls-remote origin refs/heads/main`. A sync you run yourself (`nbs pr`) while the timer's runs for the same project: one of them says "another sync … is running" and changes nothing; the timer's then counts as done.
 
+The interface runs as your own service, installed by the last step of `nbs factory init|update` (RMT-R1): `nbs ui` prints the link that opens it. Its log: `journalctl --user -u nbs-ui`.
+- **It runs this checkout, merged code only.** On a branch, or with a tracked file changed outside `config/hosts/`, the step stops and the service answers 503; `nbs ui` says which. Put right, it serves again within a minute.
+- **The first time, stop the `nbs ui` left in a terminal:** it holds the port, and the step says so.
+- **SSH:** the service doesn't have your ssh-agent. With a key held only there, `start` and `stop` from the page can't reach the VMs: run them in a terminal, or use `nbs ui --foreground --port <n>`.
+- **After a `git pull` or a change of the host file**, `nbs factory update` restarts it, never while a command of the page runs: the step then says to run it again.
+
 In the dry run, `authorize-vm` and `provision-vm` stop because the VM doesn't exist yet: expected.
 
 The last run stops at the Claude login, which is done by hand once per VM (VM-R9):

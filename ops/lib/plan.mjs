@@ -151,6 +151,10 @@ export const describeAction = (action) => {
       return `start ${action.unit} now and with your user manager: systemctl --user enable --now ${action.unit}`;
     case "restartUserTimer":
       return `restart ${action.unit} so its new schedule applies: systemctl --user restart ${action.unit}`;
+    case "enableUserUnits":
+      return `start ${action.units.join(" and ")} now and with your user manager: systemctl --user enable --now ${action.units.join(" ")}`;
+    case "restartUserUnits":
+      return `restart ${action.units.join(" and ")} so the new code, settings or units apply, without waiting: systemctl --user restart --no-block ${action.units.join(" ")}`;
     case "disableUserTimer":
       return `stop ${action.unit} and keep it from starting again: systemctl --user disable --now ${action.unit}`;
     case "resetFailedUserUnit":

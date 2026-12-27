@@ -19,7 +19,7 @@ type MoveFacts = Record<string, unknown>;
 type Facts = Record<string, unknown> & { moves?: Record<string, MoveFacts> };
 
 /** The user's state folders, by their userStatePaths key. */
-const WHAT = ["uiRuns", "provisionLogs", "prune", "reviews"] as const;
+const WHAT = ["uiRuns", "provisionLogs", "prune", "reviews", "ui"] as const;
 
 /** LAY-R6, R8: the user's state folders, from where the old layout put them (XDG_STATE_HOME's rules) to nbs-instance/state/. */
 export const userStateMoves = (config: Config, env: Env, home: string): Array<{ what: string; from: string; to: string }> => {

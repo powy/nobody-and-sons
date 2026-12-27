@@ -31,6 +31,8 @@ export const STEPS = {
   "review-timer": { script: "review-timer.mjs", root: false, takesHost: true },
   // FLW-R1: the user timer that brings GitHub's main into each mailbox.
   "sync-main-timer": { script: "sync-main-timer.mjs", root: false, takesHost: true },
+  // RMT-R1: the interface as the user's own service.
+  "ui-service": { script: "ui-service.mjs", root: false, takesHost: true },
 };
 
 /**

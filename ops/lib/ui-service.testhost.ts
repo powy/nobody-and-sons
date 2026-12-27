@@ -48,7 +48,7 @@ const waitUntil = (condition: () => boolean, seconds: number, what: string) => {
   }
   assert.fail(`timed out (${seconds} s): ${what}\n${systemctl("status", "nbs-ui.service", "nbs-ui.socket")}`);
 };
-const status = async (path = "/", options: RequestInit = {}) => (await fetch(`${ORIGIN}${path}`, { redirect: "manual", ...options })).status;
+const status = async (path = "/", options: RequestInit = {}) => (await fetch(`${ORIGIN}${path}`, { redirect: "manual", headers: { connection: "close" }, ...options })).status;
 const login = async (link: string) => {
   const answer = await fetch(link, { redirect: "manual" });
   assert.equal(answer.status, 303);
@@ -150,7 +150,7 @@ test("RMT-R1: the step restarts the service when the host's file changed, never 
   const calls = join(scratch, "calls");
   mkdirSync(bin);
   writeFileSync(join(bin, "systemctl"), `#!/bin/sh\necho "$*" >> ${calls}\nexec /usr/bin/systemctl "$@"\n`, { mode: 0o755 });
-  const restarted = spawnSync(process.execPath, ["ops/ui-service.mjs", "--host", HOST], { encoding: "utf8", cwd: checkout, env: { ...env, PATH: `${bin}:${env.PATH}` } });
+  const restarted = spawnSync(process.execPath, ["ops/ui-service.mjs", "--host", HOST], { encoding: "utf8", cwd: checkout, env: { ...env, PATH: `${bin}:${process.env.PATH}` } });
   assert.equal(restarted.status, 0, restarted.stdout + restarted.stderr);
   assert.ok(readFileSync(calls, "utf8").split("\n").some((line) => line.includes("restart") && line.includes("--no-block")));
   waitUntil(() => mainPid() > 0 && mainPid() !== running, 20, "the restart");
