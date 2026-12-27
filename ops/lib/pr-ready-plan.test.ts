@@ -5,7 +5,7 @@ import { checkedBranches } from "./pr-check-plan.ts";
 import type { BranchChecks } from "./pr-checks-plan.ts";
 import { notChecked, problem } from "./pr-problems-plan.ts";
 import type { LastPullRequest } from "./pr-ready-plan.ts";
-import { choiceLines, nothingReadyLine } from "./pr-ready-plan.ts";
+import { choiceLine, endOf, lastEndedPr, leftOutLines, nothingReadyLine } from "./pr-ready-plan.ts";
 
 // SND-R5: which branches are ready, and why the others wait.
 
@@ -113,21 +113,49 @@ test("SND-R5, SND-Q8: a pull request closed, or merged by a squash, keeps its br
   assert.deepEqual(after("workedSince"), []);
 });
 
-test("SND-R5: the choice's lines date the records, then name each branch left out with its reasons, its checks and its problems", () => {
+test("SND-Q8: a branch's last ended pull request decides, and how it ended", () => {
+  const [merged, closed] = [{ number: 4, state: "MERGED" }, { number: 6, state: "CLOSED" }];
+  assert.equal(lastEndedPr([merged, closed]), closed, "closed after a merge");
+  assert.equal(lastEndedPr([{ ...closed, number: 3 }, merged]), merged, "merged after a close");
+  assert.equal(lastEndedPr([{ number: 9, state: "OPEN" }]), undefined);
+  assert.equal(lastEndedPr([]), undefined);
+  assert.equal(endOf(closed, { headInMain: true, worked: true }), "closed");
+  assert.equal(endOf(merged, { headInMain: false, worked: true }), "notInMain");
+  assert.equal(endOf(merged, { headInMain: true, worked: true }), "workedSince");
+  assert.equal(endOf(merged, { headInMain: true, worked: false }), "nothingSince");
+});
+
+test("SND-R5: the branches left out are named with their reasons, their checks and their problem; the choice's line dates the records", () => {
   const branches = judged([["feat/a", "main"], ["feat/b", "main"], ["feat/c", "feat/b"], ["fix/d", "main"]], {
     problems: [problem("fix/d", "no title\nfeat/forged"), notChecked("fix/d", "its pull request", "why")],
     checks: new Map([["feat/b", { state: "older-tip", at: "2026-12-24T08:00:00Z", age: 7200 }]]),
   });
-  assert.deepEqual(choiceLines(branches, 4800), [
-    "  chosen by the checks records (the state copy is 1 h 20 min old: stale)",
+  assert.equal(choiceLine(4800), "  chosen by the checks records (the state copy is 1 h 20 min old: stale)");
+  assert.deepEqual(leftOutLines("shop", branches), [
     "  left out, not ready:",
     "    feat/b: no full check at its tip (checks: passed at an older tip (2 h ago))",
     "    feat/c: its base feat/b isn't ready",
     "    fix/d: 1 problem",
     "      problem: no title\\nfeat/forged",
-    "      not checked: its pull request (why)",
+    "    nbs pr shop --check says the rest of these problems",
   ]);
-  assert.deepEqual(choiceLines(judged([["feat/a", "main"]]), 60), ["  chosen by the checks records (the state copy is 1 min old)"]);
+  assert.deepEqual(leftOutLines("shop", judged([["feat/a", "main"]])), []);
+});
+
+test("SND-R5: a branch left out with several problems gives the first; what is cut is said once", () => {
+  const several = Array.from({ length: 9 }, (_, i) => problem("feat/a", `shares commits with feat/${i}`));
+  const branches = judged([["feat/a", "main"], ["fix/b", "main"], ["fix/c", null]], { problems: [...several, problem("fix/b", ["no title. By hand:", "git push"]), notChecked("fix/c", "its title", "why")] });
+  assert.deepEqual(leftOutLines("shop", branches), [
+    "  left out, not ready:",
+    "    feat/a: 9 problems",
+    "      problem: shares commits with feat/0",
+    "    fix/b: 1 problem",
+    "      problem: no title. By hand:",
+    "    fix/c: its base is not known",
+    "      not checked: its title (why)",
+    "    nbs pr shop --check says the rest of these problems",
+  ]);
+  assert.equal(leftOutLines("shop", judged([["fix/b", "main"]], { problems: [problem("fix/b", "left out")] })).length, 3, "nothing cut, nothing said");
 });
 
 test("SND-R5: nothing ready is one line, which dates the records and says where the reasons are", () => {

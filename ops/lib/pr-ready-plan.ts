@@ -2,7 +2,8 @@
 // SND-Q2, SND-Q8). Pure: pr-batch-io.mjs reads the facts, pr-ready-io.ts sends.
 import type { CheckedBranch, HeadPlace, OpenPullRequest } from "./pr-check-plan.ts";
 import { checksText, copyAgeText } from "./pr-checks-plan.ts";
-import { counted, problemTexts, shownValue } from "./pr-problems-plan.ts";
+import { newestPr } from "./pr-merged-plan.mjs";
+import { counted, problemTexts, realProblems, shownValue } from "./pr-problems-plan.ts";
 
 /**
  * The last pull request of a branch without an open one. end: closed without a merge; merged, its head not in the
@@ -11,10 +12,23 @@ import { counted, problemTexts, shownValue } from "./pr-problems-plan.ts";
 export type LastPullRequest = { number: number; end: "closed" | "notInMain" | "nothingSince" | "workedSince" };
 
 /** A branch as the check found it, before it is judged ready or not. */
-export type BranchToJudge = Omit<CheckedBranch, "notReady">;
+type BranchToJudge = Omit<CheckedBranch, "notReady">;
 
 /** The pull requests a branch's readiness depends on, by branch: the open ones (the bases' included), and the last ones. */
-export type PullRequestFacts = { pullRequests: Map<string, OpenPullRequest>; lastPullRequests: Map<string, LastPullRequest> };
+type PullRequestFacts = { pullRequests: Map<string, OpenPullRequest>; lastPullRequests: Map<string, LastPullRequest> };
+
+/** A pull request as gh lists it, in what tells how it ended. */
+type ListedPullRequest = { number: number; state: string; headRefOid?: string };
+
+/** SND-Q8: the last pull request of a branch without an open one, among those of the branch; undefined without one. */
+export const lastEndedPr = (prs: ListedPullRequest[]): ListedPullRequest | undefined => newestPr(prs.filter(({ state }) => state === "CLOSED" || state === "MERGED"));
+
+/** SND-Q8: how it ended. headInMain: its head is in the mailbox's main; worked: the branch has a commit not in main, merges aside. */
+export const endOf = ({ state }: ListedPullRequest, { headInMain, worked }: { headInMain: boolean; worked: boolean }): LastPullRequest["end"] => {
+  if (state === "CLOSED") return "closed";
+  if (!headInMain) return "notInMain";
+  return worked ? "workedSince" : "nothingSince";
+};
 
 /** Why an open pull request leaves nothing to send; null: its head is behind the mailbox's tip. */
 const openRefusal = ({ number, place }: OpenPullRequest): string | null => {
@@ -59,7 +73,7 @@ export const notReadyReasons = (branches: BranchToJudge[], { pullRequests, lastP
   // A base is an ancestor of its branch: going from base to base always ends at main or at a branch not in the list.
   const reasonsOf = ({ branch, base, problems, checks, inMain }: BranchToJudge): string[] => {
     if (inMain) return ["its tip is already in main"];
-    const found = problems.filter((candidate) => !candidate.notChecked).length;
+    const found = realProblems(problems).length;
     if (found) return [counted(found, "problem", "problems")];
     const [open, last] = [pullRequests.get(branch), lastPullRequests.get(branch)];
     return [
@@ -71,18 +85,26 @@ export const notReadyReasons = (branches: BranchToJudge[], { pullRequests, lastP
   return new Map(branches.map((branch) => [branch.branch, reasonsOf(branch)]));
 };
 
-const leftOutLines = ({ branch, notReady, checks, problems }: CheckedBranch): string[] => {
+/** One branch left out: its reasons, then the first line of its first problem. */
+const leftOutBranch = ({ branch, notReady, checks, problems }: CheckedBranch): string[] => {
   const unproven = checks && checks.state !== "full-pass" && !problems.length ? ` (checks: ${checksText(checks)})` : "";
-  // The first line says the problem; the commands to finish by hand have no place among what is approved.
-  const said = problemTexts(problems.map((found) => ({ ...found, lines: found.lines.slice(0, 1) })));
-  return [`    ${shownValue(branch)}: ${notReady.join("; ")}${unproven}`, ...said.map((line) => `    ${line}`)];
+  const [first] = problemTexts([...realProblems(problems), ...problems]);
+  return [`    ${shownValue(branch)}: ${notReady.join("; ")}${unproven}`, ...(first === undefined ? [] : [`    ${first}`])];
 };
 
-/** SND-R5: what the approval says of the choice: the age of the records it was made from, and each branch left out. */
-export const choiceLines = (branches: CheckedBranch[], copyAge: number | null): string[] => {
+/**
+ * SND-R5: each branch left out, with its reasons; none: no line. They come before the list of what is sent, and give one
+ * problem each, so that nothing of the VM's comes between that list and the question, or fills the screen.
+ */
+export const leftOutLines = (project: string, branches: CheckedBranch[]): string[] => {
   const leftOut = branches.filter(({ notReady }) => notReady.length);
-  return [`  chosen by the checks records (${copyAgeText(copyAge)})`, ...(leftOut.length ? ["  left out, not ready:", ...leftOut.flatMap(leftOutLines)] : [])];
+  if (!leftOut.length) return [];
+  const cut = leftOut.some(({ problems }) => problemTexts(problems).length > 1);
+  return ["  left out, not ready:", ...leftOut.flatMap(leftOutBranch), ...(cut ? [`    nbs pr ${project} --check says the rest of these problems`] : [])];
 };
+
+/** SND-R5: what the approval says of the choice: how old the records it was made from are. */
+export const choiceLine = (copyAge: number | null): string => `  chosen by the checks records (${copyAgeText(copyAge)})`;
 
 /** SND-R5: the one line of a run that finds nothing ready. branches: those of the mailbox not in its main. */
 export const nothingReadyLine = (project: string, branches: CheckedBranch[], copyAge: number | null): string => {

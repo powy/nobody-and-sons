@@ -2,7 +2,7 @@
 // Pure: pr-check-io.ts makes the checks.
 import { checksText, copyAgeText } from "./pr-checks-plan.ts";
 import type { BranchChecks, ChecksFacts } from "./pr-checks-plan.ts";
-import { problemTexts, shownValue } from "./pr-problems-plan.ts";
+import { problemTexts, realProblems, shownValue } from "./pr-problems-plan.ts";
 import type { Problem } from "./pr-problems-plan.ts";
 import { notReadyReasons } from "./pr-ready-plan.ts";
 import type { LastPullRequest } from "./pr-ready-plan.ts";
@@ -93,7 +93,7 @@ const linesOf = (checked: CheckedBranch): string[] => {
 /** SND-R5: how many branches are ready, not ready, and with problems, those in main aside; none: no line. */
 const countLines = (branches: CheckedBranch[]): string[] => {
   const toSend = branches.filter(({ inMain }) => !inMain);
-  const withProblems = toSend.filter(({ problems }) => problems.some(({ notChecked }) => !notChecked)).length;
+  const withProblems = toSend.filter(({ problems }) => realProblems(problems).length).length;
   const ready = toSend.filter(({ notReady }) => !notReady.length).length;
   const counts: Array<[number, string]> = [
     [ready, "ready"],

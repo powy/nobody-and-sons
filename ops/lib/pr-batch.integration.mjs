@@ -1297,6 +1297,11 @@ test("SND-R5: of a stack of four whose third branch has no full pass, the first 
   assert.equal(bundled, 1);
   assert.equal(asked.length, 1);
   assert.deepEqual(asked[0].filter((line) => !/^ {6}/.test(line)), [
+    "  left out, not ready:",
+    "    feat/order: no full check at its tip (checks: no record)",
+    "    feat/pay: its base feat/order isn't ready",
+    "    fix/untitled: 1 problem",
+    `    nbs pr ${p.project} --check says the rest of these problems`,
     `nbs pr ${p.project}: to GitHub, in this order (each pushed, then its PR opened against its base, or its open PR updated):`,
     "  1. feat/cart → main: feat(cart): add the cart",
     "     - wip",
@@ -1304,10 +1309,6 @@ test("SND-R5: of a stack of four whose third branch has no full pass, the first 
     "  2. feat/a-menu → feat/cart: feat(menu): the menu",
     "     - feat(menu): the menu",
     "  chosen by the checks records (the state copy is 5 min old)",
-    "  left out, not ready:",
-    "    feat/order: no full check at its tip (checks: no record)",
-    "    feat/pay: its base feat/order isn't ready",
-    "    fix/untitled: 1 problem",
     "Push these 2 branches to GitHub and open their PRs, yes or no?",
   ]);
   assert.match(asked[0].join("\n"), /\n {6}problem: fix\/untitled has no commit titled/);
@@ -1447,11 +1448,11 @@ test("SND-R5, SND-Q8: a pull request closed or squashed keeps its branch out of 
   assert.equal(ok, false);
   assert.equal(error, "not approved: nothing was pushed");
   assert.deepEqual(asked[0].filter((line) => /^ {2}\d\. |^ {4}feat\//.test(line)), [
-    "  1. feat/cart → main: feat(cart): more",
     "    feat/again: its pull request #10 was closed",
     "    feat/closed: its pull request #6 was closed",
     "    feat/refreshed: its pull request #8 was merged, with no work since",
     "    feat/squashed: its pull request #7 was merged, its commits not in main",
+    "  1. feat/cart → main: feat(cart): more",
   ]);
   assert.equal(calls(p.tools).length, 1, "one gh pr list for the whole mailbox");
   // A check that names the branch agrees; a send that names it goes on as before, and doesn't look for closed ones.

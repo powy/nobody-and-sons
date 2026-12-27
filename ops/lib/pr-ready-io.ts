@@ -5,7 +5,7 @@ import { approvalLines } from "./pr-batch-plan.mjs";
 import { checkedBranches } from "./pr-check-plan.ts";
 import type { BatchFacts } from "./pr-check-plan.ts";
 import { printable } from "./pr-plan.mjs";
-import { choiceLines, nothingReadyLine } from "./pr-ready-plan.ts";
+import { choiceLine, leftOutLines, nothingReadyLine } from "./pr-ready-plan.ts";
 
 export type ReadyOptions = {
   dryRun: boolean;
@@ -44,9 +44,10 @@ export const runReady = (config: object, project: string, { dryRun, bundle, fact
     say(nothingReadyLine(project, branches, read.copyAge));
     return { ok: true };
   }
-  const choice = choiceLines(branches, read.copyAge);
+  const leftOut = leftOutLines(project, branches);
+  const choice = choiceLine(read.copyAge);
   if (dryRun) {
-    choice.forEach(say);
+    [...leftOut, choice].forEach(say);
     return sayDryRun(config, project, [...ready], { problems: [], bases: read.bases.filter(({ name }) => ready.has(name)), nothing: [] }, say);
   }
   // PRM-D21: a base that doesn't go with them is shown with its open pull request.
@@ -56,5 +57,5 @@ export const runReady = (config: object, project: string, { dryRun, bundle, fact
       const basePr = ready.has(entry.base) ? undefined : read.pullRequests.get(entry.base)?.number;
       return basePr === undefined ? entry : { ...entry, basePr };
     });
-  return sendApproved(config, project, entries, approvalLines(project, entries, choice), { gh, confirm, say });
+  return sendApproved(config, project, entries, [...leftOut, ...approvalLines(project, entries, [choice])], { gh, confirm, say });
 };
