@@ -290,13 +290,47 @@ export const mainNote = (config, project, options) => {
 };
 
 /** PRM-R9, SND-R1: the dry run's end: the list of problems, then each branch's steps with its base, then the question. */
-const sayDryRun = (config, project, names, { problems, bases, nothing }, say) => {
+export const sayDryRun = (config, project, names, { problems, bases, nothing }, say) => {
   for (const line of problemLines(names, problems)) say(line);
   if (problems.length && bases.length) say("once these are fixed, a run does this:");
   for (const { name, base } of bases) for (const line of prDryRunLines(config, project, name, { base })) say(line);
   for (const { name } of nothing) say(`${name}'s tip is already in main: nothing to send`);
   if (bases.length) say(`one approval asked for the whole batch (${bases.map(({ name }) => name).join(", ")}), after its list, before any push (PRM-D15)`);
   return problems.length ? stop(problemsHeadline(problems)) : { ok: true };
+};
+
+/** What no run that sends can do without, or null: the split layout, and the sync (PRM-D21: without it, bases on an old main). */
+export const sendRefusal = (config, sync) => {
+  if (typeof sync !== "function") return "nbs pr can't run without its sync of main (PRM-D21): nothing was pushed";
+  return usesWorkspaces(config) ? null : "nbs pr needs the split layout: the bundles live in exchange/<project>/ (ADR-0015, PRM-D12)";
+};
+
+/**
+ * PRM-D21: GitHub's main into the mailbox first: a branch merged since is in main when the bases are computed. In a dry
+ * run, the sync's own, then a line when the two mains differ (SND-D8). Returns why the run stops, or null.
+ */
+export const syncFirst = (config, project, { dryRun, sync, say }) => {
+  const checkout = checkoutPath(config, project);
+  // Review: no checkout, no question (and no sudo).
+  if (!existsSync(`${checkout}/.git`)) return `no checkout at ${checkout}: clone the project there first`;
+  const synced = sync({ dryRun });
+  if (!synced.ok) return dryRun ? synced.error : `${synced.error} (nothing was pushed)`;
+  const note = dryRun ? mainNote(config, project) : null;
+  if (note) say(note);
+  return null;
+};
+
+/** PRM-D15: the lines shown, the one question asked, then each branch of entries sent, in order. Returns {ok, error?}. */
+export const sendApproved = (config, project, entries, lines, { gh, confirm, say }) => {
+  if (!confirm(lines.map(printable))) return stop("not approved: nothing was pushed");
+  const sent = [];
+  for (const { name, base, title, content, commit } of entries) {
+    // Review: what was shown is what goes: the approved commit, title and body; nothing read again after the question.
+    const result = sendBranch(config, project, name, { base, gh, title, content, commit, say });
+    if (!result.ok) return stop(`${name}: ${result.error} (sent: ${sent.length ? sent.join(", ") : "none"}; the rest not sent)`);
+    sent.push(name);
+  }
+  return { ok: true };
 };
 
 /**
@@ -308,23 +342,16 @@ const sayDryRun = (config, project, names, { problems, bases, nothing }, say) =>
  */
 export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid, gh, confirm, sync, say: sayRaw }) => {
   const say = (line) => sayRaw(printable(line));
-  // PRM-D21: no run without the sync: a caller that forgets it would compute bases on an old main.
-  if (typeof sync !== "function") return stop("nbs pr can't run without its sync of main (PRM-D21): nothing was pushed");
-  if (!usesWorkspaces(config)) return stop("nbs pr needs the split layout: the bundles live in exchange/<project>/ (ADR-0015, PRM-D12)");
+  const refusal = sendRefusal(config, sync);
+  if (refusal) return stop(refusal);
   const names = [...new Set(branches)];
   const refusedNames = nameProblems(names);
   const stopWithProblems = (problems) => stop([problemsHeadline(problems), ...problemLines(names, problems)].join("\n"));
   const accepted = names.filter((name) => branchRefusal(name) === null);
   // Nothing to look up: no sync, no sudo.
   if (!accepted.length) return stopWithProblems(refusedNames);
-  const checkout = checkoutPath(config, project);
-  // Review: no checkout, no question (and no sudo).
-  if (!existsSync(`${checkout}/.git`)) return stop(`no checkout at ${checkout}: clone the project there first`);
-  // PRM-D21: GitHub's main into the mailbox first: a branch merged since is in main when the bases are computed.
-  const synced = sync({ dryRun });
-  if (!synced.ok) return stop(dryRun ? synced.error : `${synced.error} (nothing was pushed)`);
-  const note = dryRun ? mainNote(config, project) : null;
-  if (note) say(note);
+  const stopped = syncFirst(config, project, { dryRun, sync, say });
+  if (stopped) return stop(stopped);
   const read = underSyncLock(config, project, () => readBatch(config, project, accepted, { bundle, factoryUid, gh }));
   if (read.error) return stop(read.error);
   const problems = [...refusedNames, ...read.problems];
@@ -336,13 +363,5 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
     return { ok: true };
   }
   const unproven = unprovenLines(entries.map(({ name }) => name), read);
-  if (!confirm(approvalLines(project, [...entries, ...nothing], unproven).map(printable))) return stop("not approved: nothing was pushed");
-  const sent = [];
-  for (const { name, base, title, content, commit } of entries) {
-    // Review: what was shown is what goes: the approved commit, title and body; nothing read again after the question.
-    const result = sendBranch(config, project, name, { base, gh, title, content, commit, say });
-    if (!result.ok) return stop(`${name}: ${result.error} (sent: ${sent.length ? sent.join(", ") : "none"}; the rest not sent)`);
-    sent.push(name);
-  }
-  return { ok: true };
+  return sendApproved(config, project, entries, approvalLines(project, [...entries, ...nothing], unproven), { gh, confirm, say });
 };

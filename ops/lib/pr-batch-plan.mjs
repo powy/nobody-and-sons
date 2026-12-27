@@ -79,17 +79,18 @@ const descriptionLines = (body) => {
  * PRM-D15, PRM-D20: the lines shown before the one question: every branch to send, numbered in order, with its base
  * and title, and under it the description its new PR gets (none for a PR already open: nothing new is sent to it);
  * those already in main; the question last (the only line ending with "?"). PRM-D21: a base left out of the batch is
- * named with its open PR (basePr). SND-R3: warningLines, what is said of the branches' checks, just before the question.
+ * named with its open PR (basePr). SND-R3, R5: noteLines, what is said of the branches' checks, or of the choice of --ready, just
+ * before the question.
  * @param {Array<{name: string, base?: string, basePr?: number, title?: string, nothing?: boolean, openPr?: number, body?: string}>} entries in order
  */
-export const approvalLines = (project, entries, warningLines = []) => {
+export const approvalLines = (project, entries, noteLines = []) => {
   const sending = entries.filter((entry) => !entry.nothing);
   const count = `${sending.length} branch${sending.length === 1 ? "" : "es"}`;
   return [
     `nbs pr ${project}: to GitHub, in this order (each pushed, then its PR opened against its base, or its open PR updated):`,
     ...sending.flatMap((entry, index) => [`  ${index + 1}. ${entry.name} → ${entry.base}${entry.basePr ? ` (PR #${entry.basePr} open)` : ""}: ${entry.title}${entry.openPr ? ` (PR #${entry.openPr} open: its new commits added)` : ""}`, ...(entry.openPr ? [] : descriptionLines(entry.body))]),
     ...entries.filter((entry) => entry.nothing).map((entry) => `  ${entry.name}: already in main, nothing to send`),
-    ...warningLines,
+    ...noteLines,
     `Push these ${count} to GitHub and open their PRs, yes or no?`,
   ];
 };
