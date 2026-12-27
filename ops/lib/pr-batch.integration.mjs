@@ -2,7 +2,8 @@
 // GitHub stood in for by a local bare
 // `origin`, gh by a stub that records its calls, ADR-0015's wrapper by a call to bundleBranches as the current user
 // (tests can't use sudo), factory's uid by the current user's.
-// Prerequisites: git on the PATH. Run: node --test "ops/**/*.integration.mjs"
+// Also nbs pr --check, the same checks without a send (SND-R2, SND-R12).
+// Prerequisites: git and setsid (util-linux) on the PATH. Run: node --test "ops/**/*.integration.mjs"
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import childProcess, { execFileSync, spawnSync } from "node:child_process";

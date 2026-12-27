@@ -11,7 +11,8 @@ const inWords = (milliseconds: number): string => (milliseconds % 60_000 === 0 ?
 /**
  * spawnSync, ended after timeoutMs (none: never), its error then saying so in words. SIGKILL by default, which no
  * command can ignore; a command run through sudo needs SIGTERM, the signal sudo passes on to what it runs (tried on the
- * test host, sudo 1.9.15: limited-run.testhost.ts). One that ignored SIGTERM would still be waited for.
+ * test host, sudo 1.9.15: limited-run.testhost.ts). One that ignored SIGTERM would still be waited for. Only the
+ * command is ended: what it started itself (git's ssh, the wrapper's git) may run on until it ends, and isn't waited for.
  */
 export const runLimited = (
   command: string,
