@@ -19,5 +19,6 @@ test("ROL-R8: never under a session in the checkout; one in a worktree of its ow
   for (const kind of ["upkeep", "impact"]) {
     assert.equal(mustLeaveBranch({ a: { ...done, [kind]: { state: "running" } } }, "feat/a"), false, kind);
     assert.equal(mustLeaveBranch({ a: { ...done, [kind]: { state: "due" } } }, "feat/a"), true, `${kind} due`);
+    assert.equal(mustLeaveBranch({ a: { ...done, [kind]: { state: "running", checkout: "/h/shop-corrector" } } }, "feat/a"), true, `${kind} in the corrector's worktree`);
   }
 });
