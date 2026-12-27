@@ -27,7 +27,7 @@ core/                 the single source, the same for every tool
   workflow-rules.md   my method: identifiers, what gets written where, archive, commits and PRs, ADRs
   skills/             feature, slice, check, review, setup-project (Agent Skills format)
   agents/             reviewer-correctness, reviewer-design, reviewer-risk, arbiter (neutral format)
-  bin/                agent-log, task-id, session-log, archive-logs, env-guard (Node, Linux and Windows)
+  bin/                agent-log, task-id, session-log, archive-logs, env-guard (Node, Linux and Windows); general-review (Bash, Linux)
   config.json         machine settings (shared venv path)
 adapters/             what differs per tool: hooks, permissions, settings
 install.mjs           writes everything in each tool's format
@@ -59,15 +59,20 @@ Installed shared files go to `~/.agent-workflow/` (scripts, logs, archive, perso
 - **Node:** global installs (`-g`, `yarn global`, `npm link`, `sudo npm`) are refused; local installs into `node_modules` are free. Changing the global npm config or the Node version (nvm, fnm, volta) asks first.
 - **Always asks:** installs from a URL, git, a file or a custom index or registry; global tools (`pipx install`, `uv tool install`, `corepack enable`); a downloaded script piped into a shell.
 
-The scripts of this setup only use Node's built-in modules: running them with the global Node changes nothing.
+The Node scripts of this setup only use its built-in modules: running them with the global Node changes nothing.
 
 ## Model and effort per review role
 Each `core/agents/<name>.md` declares its model and effort per tool, then re-install: `claude-model`, `claude-effort` (low, medium, high, xhigh, max), `codex-model`, `codex-effort` (written as `model_reasoning_effort`), `antigravity-model` (flash or pro), `vibe-model`. Antigravity has no per-subagent effort: only its model tier is set, and the install says so. Without a line, the agent uses the session's value. Never set `CLAUDE_CODE_EFFORT_LEVEL`: it overrides every agent's effort. The shipped values: the arbiter and the correctness and risk reviewers on a strong model at high effort, the design reviewer on a cheaper one (Sonnet at high effort in Claude Code; Codex at low effort).
 
+## A general review by another model (optional)
+`bash ~/.agent-workflow/bin/general-review.sh <base branch> [<output file>]`, from the checkout, asks Codex once for a review of the current branch against its base. It needs Codex in `~/.local/bin`, signed in, and `timeout` (Linux). Codex reads only: its sandbox is read-only, and its rules and configuration are left out.
+
+It always exits 0. Its last line says `General review: done, findings in <file>` or `General review: not run (<reason>)`. Settings, from the environment: `GENERAL_REVIEW_MODEL` (`gpt-6.2-sol`), `GENERAL_REVIEW_EFFORT` (high), `GENERAL_REVIEW_TIMEOUT` (25m). Nothing in the kit calls it by itself.
+
 ## In a factory VM: `--vm`
 The factory installs the kit in its project VMs with `--vm` (Claude Code and Codex only). Differences from a personal install:
 - the shared `AGENTS.md` is the unattended version: its "When to stop" and "Commits and PRs" sections are replaced by `core/vm/unattended.md` (never wait for the user, park instead, the arbiter approves tests, never push);
-- the tool's settings files belong to the kit and are replaced (the old one kept as `.bak`): Claude Code's `settings.json` without the ask list, the read restriction, the deny rules or plugins (hooks, allow rules and the model kept: a VM holds test keys only, so its agent reads a project's `.env`; in a factory VM the managed settings also make Claude Code ignore every user and project permission rule, AGC-D12); Codex's `config.toml` (its interactive defaults: Codex isn't run unattended) and `hooks.json`.
+- the tool's settings files belong to the kit and are replaced (the old one kept as `.bak`): Claude Code's `settings.json` without the ask list, the read restriction, the deny rules or plugins (hooks, allow rules and the model kept: a VM holds test keys only, so its agent reads a project's `.env`; in a factory VM the managed settings also make Claude Code ignore every user and project permission rule, AGC-D12); Codex's `config.toml` (its interactive defaults: Codex isn't run unattended, except by the general review above) and `hooks.json`.
 
 Never use `--vm` on your own machine: it replaces your settings.
 

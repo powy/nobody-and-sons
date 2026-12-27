@@ -14,8 +14,8 @@ In the VM, `nbs-director check <folder> --against <project>` checks the director
 The director may be running. Each file is replaced at once by a rename, `roadmap.md` last, after a second check. What is replaced or removed is copied to `sent/<stamp>/` in the director's folder. No director is started or stopped.
 
 ## Decisions made during the work
-- To confirm: a folder without `roadmap.md` can be sent, one that holds none of the five names is refused, and other names in it are said to be left aside (CUT-D28). Goals or a brief can then be sent alone, and a mistyped folder can't.
-- To confirm: an item counts as merged from the mailbox's `main` as the loop last fetched it (CUT-D28). The check changes nothing, so it doesn't fetch; a merge not seen yet only makes it refuse more.
+- To confirm: a folder without `roadmap.md` can be sent, one that holds none of the five names is refused, and other names in it are said to be left aside (CUT-D36). Goals or a brief can then be sent alone, and a mistyped folder can't.
+- To confirm: an item counts as merged from the mailbox's `main` as the loop last fetched it (CUT-D36). The check changes nothing, so it doesn't fetch; a merge not seen yet only makes it refuse more.
 - To confirm: the scratch folder is `.nbs-send.*` inside the director's folder, not in `/tmp`. A rename is immediate only within one filesystem, and the loop ignores names starting with `.nbs-`. The folder is removed at the end, but a VM that loses power in the middle keeps it.
 - To confirm: the command is started from its own block in `ops/nbs.mjs`, as `approve-spec` is, since it plans no step that `nbs` could print and run.
 - `runInVm` takes its options by name, and can give the script an input: Linux takes no argument over 128 KiB, and a folder can be 2 MiB.
