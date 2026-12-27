@@ -5,19 +5,23 @@ import type { ChecksRecord } from "./checks-record-io.ts";
 import { shownValue } from "./pr-problems-plan.ts";
 import { readiness } from "./review-report-plan.mjs";
 
-export type ChecksState = "full-pass" | "older-tip" | "light-only" | "failed" | "none";
+/** What a record that can be read says; without one, the state is none. */
+type RecordState = "full-pass" | "older-tip" | "light-only" | "failed";
+export type ChecksState = RecordState | "none";
 
 /**
  * What a record says of a tip. at: the record's own time (ISO 8601, UTC); null without a record, or when it holds no
  * such time. age: in seconds, negative when that time is ahead of this host's clock. missing: for none only, its words.
  */
-export type BranchChecks = { state: ChecksState; at: string | null; age: number | null; missing: string | null };
+export type BranchChecks =
+  | { state: RecordState; at: string | null; age: number | null; missing?: undefined }
+  | { state: "none"; at: null; age: null; missing: string };
 
 /** The checks of the branches to send, and the state copy's age in seconds (null: not known). */
 export type ChecksFacts = { checks: Map<string, BranchChecks>; copyAge: number | null };
 
 /** SND-Q4: the age in seconds past which the state copy is stale: the hourly pass's period. */
-const STALE_AFTER = 3600;
+const STALE_AFTER_SECONDS = 3600;
 
 const UTC_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
 
@@ -29,7 +33,7 @@ export const secondsSince = (at: string | null, now: string): number | null => {
 };
 
 // SND-R3: judged by the review report's own rule (readiness), so the two never disagree.
-const STATES: Record<string, ChecksState> = { ready: "full-pass", older: "older-tip", light: "light-only", failed: "failed" };
+const STATES: Record<string, RecordState> = { ready: "full-pass", older: "older-tip", light: "light-only", failed: "failed" };
 
 /** SND-R3: what a branch's record (as readChecksRecord gives it) proves for the branch's tip in the mailbox. */
 export const branchChecks = (record: ChecksRecord | { error: string } | null, tip: string, now: string): BranchChecks => {
@@ -41,7 +45,7 @@ export const branchChecks = (record: ChecksRecord | { error: string } | null, ti
   // The one state left is noChecks: a pass of a project that sets no check (REV-R3).
   if (state === undefined) return none("no check is set");
   const age = secondsSince(record.at, now);
-  return { state, at: age === null ? null : record.at, age, missing: null };
+  return { state, at: age === null ? null : record.at, age };
 };
 
 const amount = (count: number, unit: string, rest: number, restUnit: string): string => `${count} ${unit}${rest ? ` ${rest} ${restUnit}` : ""}`;
@@ -58,7 +62,7 @@ const recordAge = (age: number | null): string => {
   return age < 0 ? "dated ahead of this host's clock" : `${duration(age)} ago`;
 };
 
-const PROVEN: Record<Exclude<ChecksState, "none">, string> = {
+const PROVEN: Record<RecordState, string> = {
   "full-pass": "full check passed at this tip",
   "older-tip": "passed at an older tip",
   "light-only": "light check only",
@@ -66,11 +70,11 @@ const PROVEN: Record<Exclude<ChecksState, "none">, string> = {
 };
 
 /** SND-R3: a branch's checks in words, with the record's age. */
-export const checksText = ({ state, age, missing }: BranchChecks): string => (state === "none" ? (missing ?? "no record") : `${PROVEN[state]} (${recordAge(age)})`);
+export const checksText = (checks: BranchChecks): string => (checks.state === "none" ? checks.missing : `${PROVEN[checks.state]} (${recordAge(checks.age)})`);
 
 /** SND-R3, SND-Q4: the state copy's age in words. */
 export const copyAgeText = (copyAge: number | null): string =>
-  copyAge === null ? "the state copy's age is not known" : `the state copy is ${duration(copyAge)} old${copyAge > STALE_AFTER ? ": stale" : ""}`;
+  copyAge === null ? "the state copy's age is not known" : `the state copy is ${duration(copyAge)} old${copyAge > STALE_AFTER_SECONDS ? ": stale" : ""}`;
 
 /** SND-R3, SND-D2: the approval's lines naming each of `names` without a full pass at its tip; none when all have one. */
 export const unprovenLines = (names: string[], { checks, copyAge }: ChecksFacts): string[] => {
