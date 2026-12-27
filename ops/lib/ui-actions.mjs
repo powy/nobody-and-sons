@@ -1,5 +1,6 @@
 // Interface V1, actions (spec docs/specs/UI-review-interface.md, UI-S2): which nbs command a button runs, the checks
-// of a POST, the run page and the run files. Pure: the server (ops/lib/ui-server.mjs) does the I/O.
+// of a POST, the run page and the run files. Pure but for the stylesheet's address in each page, read once from
+// ops/static/ (RMT-D18): the server (ops/lib/ui-server.mjs) does the I/O.
 import { timingSafeEqual } from "node:crypto";
 import { factorySteps, parseGithubAddress, projectFor, projectSteps } from "./nbs-plan.mjs";
 import { STEPS, shellLine, stepInvocation } from "./nbs-steps.mjs";

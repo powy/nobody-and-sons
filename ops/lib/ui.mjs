@@ -1,5 +1,6 @@
 // Interface V1, pure part (spec docs/specs/UI-review-interface.md): request checks, security headers and the pages.
-// The server (ops/lib/ui-server.mjs) reads the facts and sends what these functions return.
+// The server (ops/lib/ui-server.mjs) reads the facts and sends what these functions return. Pure but for the
+// stylesheet's address in each page, read once from ops/static/ (RMT-D18).
 import { timingSafeEqual } from "node:crypto";
 import { ago, diskWarnings, DISKS_STALE_HOURS, FUTURE_HOURS, gibOfBytes, HOUR_MS } from "./disk-warning.mjs";
 import { stylesheetAddress } from "./ui-static.ts";
@@ -96,7 +97,10 @@ const queryKey = (url) => {
 const GIB_IN_KIB = 1024 * 1024;
 const gib = (kib) => `${(kib / GIB_IN_KIB).toFixed(1)} GiB`;
 
-/** A page's beginning, up to and including <body>: the run page streams the rest (UI-D2). */
+/**
+ * A page's beginning, up to and including <body>: the run page streams the rest (UI-D2). Pure but for the stylesheet's
+ * address, read once from ops/static/ (RMT-D18): throws when that file can't be read, as in the installed engine.
+ */
 export const pageHead = (title) =>
   [
     "<!DOCTYPE html>",
@@ -240,7 +244,7 @@ const prunePart = (last, now) => {
 };
 
 /**
- * UI-R3, UI-R4: the home page, from what the host read, with its buttons (pure).
+ * UI-R3, UI-R4: the home page, from what the host read, with its buttons (pure but for pageHead's read).
  * @param {{hostName: string, memAvailableKiB: number|null, factory: {baseImage: boolean|null, poolError?: string},
  *   projects: Array<{name: string, github: string, memoryGiB: number, domainState: string|null, domainError?: string,
  *   branches: string[]|null, branchesError?: string}>, formToken: string, runs?: string[]}} facts

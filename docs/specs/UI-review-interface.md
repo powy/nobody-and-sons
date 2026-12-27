@@ -35,7 +35,7 @@ Decided by the user in ADR-0011: V1 on the host only, bound to `localhost`; Node
 
 ## Constraints
 - Node built-in modules only (ADR-0002): `node:http`, `node:child_process`, `node:crypto`. No framework, no template library.
-- Pure core, imperative shell (`docs/conventions.md`): page rendering, request checks and the action table are pure functions, tested without a server.
+- Pure core, imperative shell (`docs/conventions.md`): page rendering, request checks and the action table are pure functions, tested without a server; the one exception is the stylesheet's address in each page, read once from `ops/static/` (RMT-D18).
 - The interface computes no host path of its own (CMD-R9): it reads them from `ops/lib/config.mjs`, `ops/lib/layout.mjs` and the libvirt helpers.
 - Every value printed in a page is HTML-escaped; VM output reaches the page only through `nbs`'s own output, already made printable (VM-D16).
 
