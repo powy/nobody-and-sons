@@ -9,7 +9,7 @@ type PlannedBranch = Pick<DocumentBranch, "branch" | "pullRequest" | "checks" | 
   tip: string;
   base: string;
   title: string;
-  /** the whole body gh would receive, where the approval shows its first lines */
+  /** the body a new pull request gets, whole, where the approval shows its first lines; an open one keeps its own */
   description: string;
   /** the open pull request of a base that is not in the plan */
   basePullRequest: DocumentBranch["pullRequest"];
@@ -21,8 +21,14 @@ export type SendPlan = { version: 1; kind: "send"; project: string; at: string; 
 /** A branch that can go, as the approval shows it and sendBranch sends it (pr-batch-io.mjs, readEntries). */
 export type PlanEntry = { name: string; base: string; title: string; body: string; commit: string };
 
+/** The facts of a batch that its plan holds. */
+type PlanFacts = Pick<BatchFacts, "pullRequests" | "checks" | "vmWork">;
+
+/** A send whose checks passed: what the approval would show (without its question), and what it was made from; main: null when the mailbox has none. */
+export type CheckedSend = { entries: PlanEntry[]; lines: string[]; read: PlanFacts & { main: string | null } };
+
 /** SND-R6: the plan of these entries. at: when it is made (ISO 8601, UTC). */
-export const sendPlan = (entries: PlanEntry[], { project, at, main, pullRequests, checks, vmWork }: { project: string; at: string; main: string } & Pick<BatchFacts, "pullRequests" | "checks" | "vmWork">): SendPlan => {
+export const sendPlan = (entries: PlanEntry[], { project, at, main, pullRequests, checks, vmWork }: { project: string; at: string; main: string } & PlanFacts): SendPlan => {
   const planned = new Set(entries.map(({ name }) => name));
   return {
     version: 1,

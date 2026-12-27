@@ -822,8 +822,7 @@ const prepareSendWork = (config, project, branches, dryRun) => {
   }
   say(`nbs pr ${[project, ...(branches ?? ["--ready"]), "--prepare"].join(" ")} (${dryRun ? "dry run: nothing is pushed, synced, asked nor written; factory's bundle and your staging repo are refreshed to make the checks" : "nothing is pushed nor asked; main is synced first"})`);
   const unwatched = { unattended: true, timeoutMs: COMMAND_LIMIT_MS };
-  const take = () => asFactory(takeWords(project, unwatched), unwatched);
-  const sync = (options) => runSync(config, project, { ...options, take, factoryGid, say, promptless: true, timeoutMs: COMMAND_LIMIT_MS });
+  const sync = (options) => syncMain(config, project, options.dryRun, factoryGid, unwatched);
   const result = runPrepare(config, project, branches, { dryRun, bundle: bundleAsFactory(project, unwatched), factoryUid, gh: "gh", sync, say });
   if (!result.ok) console.error(`Cannot continue: ${result.error}`);
   return result.ok ? 0 : 1;
@@ -843,7 +842,9 @@ const asFactory = (words, { timeoutMs, show = say } = {}) => {
 };
 
 // PRM-R3: GitHub's main into the mailbox, with ADR-0015's take-main wrapper (nbs pr --sync, and every nbs pr: PRM-D21).
-const syncMain = (config, project, dryRun, factoryGid) => runSync(config, project, { dryRun, take: () => asFactory(takeWords(project)), factoryGid, say });
+// unwatched ({unattended: true, timeoutMs}): for a form that never waits (SND-R6); without it, git and sudo may ask.
+const syncMain = (config, project, dryRun, factoryGid, unwatched = {}) =>
+  runSync(config, project, { dryRun, take: () => asFactory(takeWords(project, unwatched), unwatched), factoryGid, say, promptless: Boolean(unwatched.unattended), timeoutMs: unwatched.timeoutMs });
 
 // PRM-R3: nbs pr --sync.
 const syncWork = (config, project, dryRun) => {

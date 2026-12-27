@@ -7,11 +7,10 @@ import { join } from "node:path";
 import { userStatePaths } from "./layout.mjs";
 import { COMMAND_LIMIT_MS } from "./limited-run.ts";
 import { runBatch } from "./pr-batch-io.mjs";
-import type { BatchFacts } from "./pr-check-plan.ts";
 import { printable } from "./pr-plan.mjs";
 import { runReady } from "./pr-ready-io.ts";
 import { outdatedPlanFiles, planDigest, planFileName, sendPlan, unfinishedPlanName } from "./pr-send-plan.ts";
-import type { PlanEntry, SendPlan } from "./pr-send-plan.ts";
+import type { CheckedSend, SendPlan } from "./pr-send-plan.ts";
 import { userStateRefusal } from "./user-state.mjs";
 
 export type PrepareOptions = {
@@ -28,9 +27,6 @@ export type PrepareOptions = {
   /** the time each network command gets */
   timeoutMs?: number;
 };
-
-/** A send whose checks passed: what the approval would show (without its question), and what it was made from. */
-export type CheckedSend = { entries: PlanEntry[]; lines: string[]; read: Pick<BatchFacts, "pullRequests" | "checks" | "vmWork"> & { main: string | null } };
 
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 

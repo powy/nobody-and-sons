@@ -6,7 +6,7 @@ import { checkedBranches } from "./pr-check-plan.ts";
 import type { BatchFacts } from "./pr-check-plan.ts";
 import { printable } from "./pr-plan.mjs";
 import { choiceLine, leftOutLines, nothingReadyLine } from "./pr-ready-plan.ts";
-import type { CheckedSend } from "./pr-prepare-io.ts";
+import type { CheckedSend, PlanEntry } from "./pr-send-plan.ts";
 import { vmWorkLines } from "./pr-vm-work-plan.ts";
 
 export type ReadyOptions = {
@@ -29,7 +29,7 @@ export type ReadyOptions = {
 };
 
 /** A branch that can go, as the approval shows it and sendBranch sends it (pr-batch-io.mjs, readEntries). */
-type Entry = { name: string; base: string; basePr?: number; title: string; content: object; body: string; commit: string; openPr?: number };
+type Entry = PlanEntry & { basePr?: number; content: object; openPr?: number };
 type ReadFacts = Omit<BatchFacts, "entries"> & { entries: Entry[]; main: string | null; error?: undefined };
 
 const stop = (error: string): { ok: false; error: string } => ({ ok: false, error: printable(error) });
