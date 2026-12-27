@@ -1,7 +1,7 @@
 # ROL: Builder and corrector
 
 Scope: roles
-Status: spec approved
+Status: slices in progress
 
 ## Goal
 
@@ -158,7 +158,7 @@ Feature flag: none — the setting `sideBySide` (default false) and the absence 
 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| ROL-S1 | A task is delivered only when its last commit is its report | ROL-R2 | Usable alone | | none | todo |
+| ROL-S1 | A task is delivered only when its last commit is its report | ROL-R2 | Usable alone | branch `feat/report-is-last-commit` | [report](../reports/ROL/S1_2026-12-27-0616Z_none_report-is-last-commit.md) | in review |
 | ROL-S24 | A correction interrupts the running task, whose session is resumed afterwards | ROL-R16 | Usable alone; the setting `correctionsInterrupt` turns it off | | none | todo |
 | ROL-S2 | A delivered branch is brought up to date in a worktree of the corrector, never in the task's checkout | ROL-R8 | Usable alone | | none | todo |
 | ROL-S3 | Upkeep and impact sessions work in the corrector's worktree | ROL-R8, ROL-R9 | Usable alone, after S2 | | none | todo |
