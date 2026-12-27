@@ -121,7 +121,7 @@ const stagingTips = (staging) => {
  * PRM-D17: the hourly copy's time and the VM's usage, from usage.json, which each pass that records usage writes whole
  * (HRLY-R7): its time is that pass's (the copied files keep the VM's times); none: both unknown.
  */
-const copyFacts = (logs) => {
+export const copyFacts = (logs) => {
   const path = join(logs, "usage.json");
   const stat = lstatOrNull(path);
   if (!stat || !stat.isFile()) return { copyAt: null, usage: null };
