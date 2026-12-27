@@ -575,6 +575,30 @@ const deliver = (paths, task, settings, judged, checkout = paths.checkout) => {
   return { result: "failed", reason: `the push to the mailbox failed: ${answer || `exit ${push.status}`}` };
 };
 
+/**
+ * ROL-R8: a folder taken off the branch it has checked out, at `commit` (by default the one it is at: its index and files
+ * then stay as they are). A git refusal (a merge in progress) is said: never a throw.
+ */
+const leaveBranch = (folder, commit) => {
+  const left = git(folder, "switch", "-q", "--detach", ...(commit ? [commit] : []));
+  if (left.status !== 0) console.log(`${folder} stays on the branch it has checked out: ${left.err}`);
+};
+
+/**
+ * ROL-R8: at the loop's start, the checkout taken off a branch already delivered: checked out, its local branch could not
+ * follow. Never under a session that runs in the checkout.
+ */
+const leaveDeliveredBranch = (paths, dryRun) => {
+  const tasks = Object.values(readTasks(paths.tasks));
+  const runsInCheckout = (task) =>
+    (task.state === "running" && task.attempts.at(-1).checkout === undefined) || task.upkeep?.state === "running" || task.impact?.state === "running";
+  if (tasks.some(runsInCheckout)) return;
+  const branch = git(paths.checkout, "branch", "--show-current").out;
+  if (!tasks.some((task) => task.state === "done" && task.branch === branch)) return;
+  if (dryRun) console.log(`(dry run) would take ${paths.checkout} off ${branch}, already delivered`);
+  else leaveBranch(paths.checkout);
+};
+
 /** DIR-R11: ends the running attempt when it is over; returns the task as it now stands. */
 // `signalled`: the tasks whose session got the stop's, or the correction's (`interruptedFor`, ROL-R16), SIGINT this
 // step: alive when it came, judged as such.
@@ -609,13 +633,19 @@ const settleRunning = (paths, task, settings, { now, stopRequested, interruptedF
   const gone = attempt.checkout !== undefined && !existsSync(attempt.checkout);
   // A worktree whose HEAD left the task's branch may hold commits only its HEAD's history knows: it is kept.
   const offBranch = attempt.checkout !== undefined && !gone && git(checkout, "branch", "--show-current").out !== task.branch;
+  // Read before the branch is switched back to, for the leftovers or the delivery.
+  const leftAt = offBranch ? git(checkout, "rev-parse", "-q", "--verify", "HEAD").out : undefined;
   const commitError = gone ? null : commitLeftovers(checkout, task, judged.result);
   if (commitError !== null) return blockOnCommitFailure(paths, task, attempt, commitError);
   const result = gone ? { result: "failed", reason: `its worktree ${attempt.checkout} is gone` } : judged.result === "done" ? deliver(paths, task, settings, judged, checkout) : judged;
   if (attempt.checkout && !gone) {
-    if (offBranch) console.log(`the worktree ${attempt.checkout} is kept: its session left ${task.branch} (HEAD elsewhere), commits may be there`);
-    else removeWorktree(paths.checkout, attempt.checkout);
+    if (offBranch) {
+      leaveBranch(attempt.checkout, leftAt);
+      console.log(`the worktree ${attempt.checkout} is kept: its session left ${task.branch} (HEAD elsewhere), commits may be there`);
+    } else removeWorktree(paths.checkout, attempt.checkout);
   }
+  // ROL-R8: a delivered branch is checked out nowhere, so that its local branch can follow.
+  if (result.pushed && attempt.checkout === undefined) leaveBranch(checkout);
   if (gone) git(paths.checkout, "worktree", "prune");
   // ROL-R16: what the interrupted session is resumed by, read once it has ended.
   const sessionId = result.result === "interrupted" && !result.notResumed ? sessionIdOf(readIfPresent(sessionPath) ?? "") : undefined;
@@ -2395,6 +2425,7 @@ const main = async (args) => {
   if (holder !== null) throw new UsageError(`another director-loop took the lock for this project first (${lock})`);
   // DIR-S2b: the long-lived loop's own record, next to its sessions (pulled with them; appended, never rewritten).
   if (!dryRun && !once) logTo(join(dirname(paths.sessions), "loop.log"));
+  leaveDeliveredBranch(paths, dryRun);
   let lastSettings;
   for (;;) {
     const { state, settings } = step(paths, project, dryRun, { once, lastSettings });
