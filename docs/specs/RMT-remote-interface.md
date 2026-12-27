@@ -136,6 +136,7 @@ RMT-D1 to D12 date from the first draft (2026-12-24), D13 from checking it again
 - RMT-D16 (by: agent, 2026-12-26; to confirm by the user): the key is `ui.factories`, and a factory's own name is its host's name. Why: the host's name already names its configuration file and is on the home page's heading; a second name to choose could differ from it. ADR: none.
 
 - RMT-D17 (by: agent, from S1, 2026-12-27; to confirm by the user): the server starts a command of the page through a small relay (`ops/lib/ui-relay.ts`), in both forms of the interface. It leads the command's process group, reads its output and passes it on. Why: with a pipe straight to the server, a crash of the server ended the command at its next printed line, so RMT-D13 and UI-D10 didn't hold for a command that prints, as every `nbs` command does. The test host showed it. Alternatives: the command writes straight into its run file, which a full disk would then end, `prune` included; accepting the limit. Limit: what the command prints after the crash is lost, and its run file stays incomplete, as UI-D8 says. ADR: none.
+- RMT-D18 (by: agent, from S2, 2026-12-27; to confirm by the user): the static files are read once, at the first call of `ops/lib/ui-static.ts`, not when the module loads; the server makes that call before it listens. Why: every page holds the stylesheet's address, so the page functions need its digest, and the installed engine loads those modules without `ops/static/` (HRLY-D4): a read at loading would stop its timers. Alternatives: the address passed to every page function; the digest written in the code, to change by hand with each style; `ops/static/` in the engine, which serves no page. ADR: none.
 
 ## Rejected alternatives
 - Funnel, or a reverse proxy on a public address: rejected because ADR-0011 rules out the open Internet, and one mistake there exposes buttons that start and stop VMs.
@@ -155,7 +156,7 @@ Feature flag: none — the key `ui.remote` is the switch: absent, nothing of the
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
 | RMT-S1 | The interface runs as a service of the user, with `nbs ui` printing the link that opens it | RMT-R1 | Usable alone; `nbs ui --foreground` is today's command | branch `feat/ui-service` | [S1](../reports/RMT/S1_2026-12-27-0935Z_none_ui-service.md) | reviewed |
-| RMT-S2 | The pages take their style from one stylesheet served by the interface | RMT-R9 | Usable alone: no visible change but the unstyled 401 and 421 pages | | none | todo |
+| RMT-S2 | The pages take their style from one stylesheet served by the interface | RMT-R9 | Usable alone: no visible change but the unstyled 401 and 421 pages | branch `refactor/ui-stylesheet` | [S2](../reports/RMT/S2_2026-12-27-0951Z_none_ui-stylesheet.md) | reviewed |
 | RMT-S3 | Every page of the interface reads well on a phone | RMT-R9 | Usable alone, after S2 | | none | todo |
 | RMT-S4 | The host file's `ui.remote` names the tailnet address and the logins allowed | RMT-R2 | Usable alone: the key opens nothing by itself | | none | todo |
 | RMT-S5 | A device is paired with a one-time code from `nbs ui pair` | RMT-R4 (name and login), RMT-R5, RMT-R12 | Usable alone: without `ui.remote` the pair page does not exist | | none | todo |
