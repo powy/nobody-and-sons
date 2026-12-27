@@ -1,5 +1,5 @@
 // FLW-S3: the upkeep session (spec docs/specs/FLW-follow-main-and-corrections.md, FLW-R5, R6, FLW-D18). A refresh
-// whose merge conflicts or whose check fails gets one session on the upkeep role's model, in the checkout, at the merge.
+// whose merge conflicts or whose check fails gets one session on the upkeep role's model, in the corrector's worktree (ROL-R8), at the merge.
 // Pure: the loop runs git, the gate, claude, the check and the push.
 import { followed, listed, notFollowing } from "./follow.mjs";
 import { fullCheckAdvice } from "./full-check.mjs";
@@ -31,14 +31,15 @@ const kindAndSize = ({ kind, size }) => ({ ...(kind ? { kind } : {}), ...(size ?
 
 /**
  * FLW-R5: the task once its upkeep session started: `upkeep` state "running", with the session's log name, its pid and
- * identity (startTicks, bootId), when it started, what the checkout had before (`returnTo`: {branch, sha}) and where
+ * identity (startTicks, bootId), when it started, the folder it runs in (`checkout`, as an attempt's; absent: the project's
+ * checkout, for a session of a loop before ROL-S3), what that folder goes back to (`returnTo`: {branch, sha}) and where
  * each local branch was (`localBranches`: branch → commit). FLW-D25: its `kind`, "short" or "long", the conflict's `size`
  * ({files, lines}) when it has one, and for a short one the `minutes` it is given and the `conflictedFiles`
  * by their raw names (those of `failure.files` are as git displays them).
  */
-export const upkeepStarted = (task, { now, session, pid, identity = {}, returnTo, localBranches, kind, size, minutes, conflictedFiles }) => ({
+export const upkeepStarted = (task, { now, session, pid, identity = {}, returnTo, checkout, localBranches, kind, size, minutes, conflictedFiles }) => ({
   ...task,
-  upkeep: { ...task.upkeep, state: "running", session, pid, startTicks: identity.startTicks, bootId: identity.bootId, startedAt: now.toISOString(), returnTo, ...(localBranches ? { localBranches } : {}), ...kindAndSize({ kind, size }), ...(minutes ? { minutes } : {}), ...(conflictedFiles ? { conflictedFiles } : {}) },
+  upkeep: { ...task.upkeep, state: "running", session, pid, startTicks: identity.startTicks, bootId: identity.bootId, startedAt: now.toISOString(), returnTo, ...(checkout ? { checkout } : {}), ...(localBranches ? { localBranches } : {}), ...kindAndSize({ kind, size }), ...(minutes ? { minutes } : {}), ...(conflictedFiles ? { conflictedFiles } : {}) },
 });
 
 /** FLW-D25: whether a short session already failed, or asked, on the pair of tips the task's upkeep is due for: the next one is long. */
@@ -127,7 +128,7 @@ const commitProblem = ({ mergeInProgress, dirty, hasTip, hasBaseTip, tip, baseTi
 };
 
 /**
- * FLW-R5: why what a session left in the checkout can't be pushed, or null: the merge still in progress, changes not
+ * FLW-R5: why what a session left in its folder can't be pushed, or null: the merge still in progress, changes not
  * committed, a commit that lacks the branch's tip or the base's tip, another merge than the one asked, or local
  * branches changed (`changed`: branchChanges').
  */
@@ -164,11 +165,17 @@ export const upkeepEnded = (task, { now, result, reason, question, pushed }) => 
   return question ? { ...marked, notFollowing: { ...marked.notFollowing, question } } : marked;
 };
 
+/** ROL-R8: what a session's prompt says of the corrector's worktree, its folder, and of the branch it works for. */
+export const folderText = (folder, branch) => `Your folder is ${folder}, a worktree kept for this work, on no branch: work there, for ${branch}, and leave the project's own checkout alone.`;
+
+/** ROL-Q16: what else it says to a session that runs the checks. */
+export const INSTALL_TEXT = "What the checks need may not be installed in that folder yet: install it there, the way the project says.";
+
 /**
  * FLW-R5: the upkeep session's prompt: what was merged, what failed, resolve that and nothing else, how to answer.
  * FLW-D16: with --no-edit alone git keeps its "# Conflicts:" lines in the message, and the host then holds the merge.
  */
-export const upkeepPrompt = ({ project, task, upkeep, outcomePath, checkCommand, fullCheckCommand = null, checkLog, rules }) => {
+export const upkeepPrompt = ({ project, task, upkeep, outcomePath, checkCommand, fullCheckCommand = null, checkLog, folder, rules }) => {
   const merged = `origin/${upkeep.base} (${short(upkeep.baseTip)}) was merged into ${task.branch} (${short(upkeep.tip)})`;
   const what =
     upkeep.failure.kind === "conflict"
@@ -176,6 +183,7 @@ export const upkeepPrompt = ({ project, task, upkeep, outcomePath, checkCommand,
       : `${merged} cleanly (the merge commit is HEAD, detached), then the check failed: ${upkeep.failure.reason}. Its output is in ${checkLog}. Make \`${checkCommand}\` pass again, in a commit on top of the merge.`;
   return [
     `You are an upkeep session of the director of ${project}, working unattended: the branch ${task.branch} (task ${task.id}) is being brought up to ${upkeep.base}. Follow the project's AGENTS.md${rules ? `; the director's rules are in ${rules}` : ""}.`,
+    `${folderText(folder, task.branch)} ${INSTALL_TEXT}`,
     what,
     "Resolve that and nothing else: no new feature, no refactoring, no change the merge doesn't need. Keep both sides' intent. A merge commit, never a rebase; don't switch branch, don't reset, don't push: the loop checks, pushes and records your result. It refuses a result with any other branch merged in, or when a local branch was made, moved or deleted: merge no other branch, and leave the local branches as they are.",
     fullCheckAdvice(fullCheckCommand),

@@ -2907,6 +2907,17 @@ test("FLW-D22 (review): a branch that moved in another worktree meanwhile is lef
   assert.match(result.stdout, /side.*left there: checked out in .*by-hand/);
 });
 
+test("ROL-R8, FLW-D22: a branch someone moved in the checkout while a session runs is left there, said, and their files with it; the result refused", () => {
+  const { home, before } = startedUpkeep("upkeep-checkout-moved", "wait-resolve", (each) => git(shop(each), "switch", "-q", "-c", "side", "origin/main"));
+  waitFor(() => upkeepSeen(home).length === 1, "the upkeep session");
+  commitFile(shop(home), "mine.txt", "by hand\n", "feat: by hand");
+  const mine = localTip(home, "side");
+  writeFileSync(join(home, "go"), "");
+  const result = settleUpkeep(home, "a");
+  assertRefused(home, before, ["side", mine], /side/);
+  assert.ok(result.stdout.includes(`left there: checked out in ${shop(home)}`), result.stdout);
+});
+
 test("FLW-D22 (review): a loop that died after its push, before its record, finds its own move of the branch: done, the branch at the pushed tip", () => {
   const { home } = startedUpkeep("upkeep-died-after-push", "wait-resolve");
   waitFor(() => upkeepSeen(home).length === 1, "the upkeep session");
