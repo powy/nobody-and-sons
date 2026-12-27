@@ -2,14 +2,16 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { BatchFacts, HeadPlace } from "./pr-check-plan.ts";
 import { checkLines, checkedBranches } from "./pr-check-plan.ts";
+import type { BranchChecks } from "./pr-checks-plan.ts";
 import { branchChecks } from "./pr-checks-plan.ts";
 import { nameProblems, notChecked, problem } from "./pr-problems-plan.ts";
 
 // SND-R2: what nbs pr --check prints: each branch's line, its pull request, its problems, then the count.
 
 const TIP = "3f2c1d0".padEnd(40, "0");
+const PASSED: BranchChecks = { state: "full-pass", at: "2026-12-24T09:48:00Z", age: 720 };
 const linesOf = (facts: Partial<BatchFacts>): string[] =>
-  checkLines(checkedBranches({ names: [], problems: [], entries: [], bases: [], nothing: [], tips: new Map(), pullRequests: new Map(), checks: new Map(), copyAge: null, ...facts }), facts.copyAge ?? null);
+  checkLines(checkedBranches({ names: [], problems: [], entries: [], bases: [], nothing: [], tips: new Map(), pullRequests: new Map(), lastPullRequests: new Map(), checks: new Map(), copyAge: null, ...facts }), facts.copyAge ?? null);
 
 test("SND-R2: each branch has its tip, base and title on its line, in the order of the names, then the count", () => {
   const lines = linesOf({
@@ -26,8 +28,13 @@ test("SND-R2: each branch has its tip, base and title on its line, in the order 
       ["feat/a", TIP],
       ["feat/b", "9a0b7e4".padEnd(40, "1")],
     ]),
+    checks: new Map([
+      ["feat/a", PASSED],
+      ["feat/b", PASSED],
+    ]),
+    copyAge: 60,
   });
-  assert.deepEqual(lines, ["feat/b  9a0b7e4 -> feat/a  feat(send): check", "feat/a  3f2c1d0 -> main  feat(send): list", "no problem in 2 branches: nothing was pushed"]);
+  assert.deepEqual(lines.filter((line) => !/^ {2}checks: |^the state copy/.test(line)), ["feat/b  9a0b7e4 -> feat/a  feat(send): check", "  ready", "feat/a  3f2c1d0 -> main  feat(send): list", "  ready", "2 ready"]);
 });
 
 test("SND-R2: a branch's problems are under its line; what isn't known is said, never guessed", () => {
@@ -52,15 +59,20 @@ test("SND-R2: a branch's problems are under its line; what isn't known is said, 
   assert.equal(lines[0], "feature/x");
   assert.match(lines[1] ?? "", /^ {2}problem: not a branch the gate accepts/);
   assert.match(lines[2] ?? "", /^ {2}not checked: /);
-  assert.deepEqual(lines.slice(3), [
+  assert.equal(lines[3], "  not ready: 1 problem");
+  assert.deepEqual(lines.slice(4), [
     "feat/none",
     "  problem: the mailbox has no branch feat/none",
+    "  not ready: 1 problem",
     "fix/untitled  3f2c1d0 -> main  (no usable title)",
     "  problem: no title. By hand:",
     "    git fetch",
+    "  not ready: 1 problem",
     "feat/top  3f2c1d0 -> (base not known)",
     "  problem: left out",
     "  not checked: its title and pull request (no base is known for it)",
+    "  not ready: 1 problem",
+    "4 with problems",
   ]);
 });
 
@@ -75,6 +87,8 @@ test("SND-R2: an open pull request is said with where its head stands against th
     })[1];
   assert.equal(lineFor("same"), "  pull request #12 open, at the mailbox's tip");
   assert.equal(lineFor("behind"), "  pull request #12 open, behind the mailbox's tip");
+  assert.equal(lineFor("ahead"), "  pull request #12 open, with commits the mailbox's branch lacks");
+  assert.equal(lineFor("diverged"), "  pull request #12 open, each holding commits the other lacks");
   assert.equal(lineFor("elsewhere"), "  pull request #12 open, with commits the mailbox's branch lacks");
   assert.equal(lineFor("unknown"), "  pull request #12 open, its head not given by GitHub");
 });
@@ -95,9 +109,9 @@ test("SND-R2: a branch or base name longer than 200 characters is cut in the bra
 
 test("SND-R2: a title is shown whole, up to GitHub's 256 characters, and makes no line of its own", () => {
   const titled = (title: string): string[] =>
-    linesOf({ names: ["feat/a"], entries: [{ name: "feat/a", title }], bases: [{ name: "feat/a", base: "main" }], tips: new Map([["feat/a", TIP]]) });
+    linesOf({ names: ["feat/a"], entries: [{ name: "feat/a", title }], bases: [{ name: "feat/a", base: "main" }], tips: new Map([["feat/a", TIP]]), checks: new Map([["feat/a", PASSED]]) }).filter((line) => !/^ {2}checks: |^the state copy/.test(line));
   const forged = titled("feat: a\u202e\nfix/forged");
-  assert.equal(forged.length, 2);
+  assert.deepEqual(forged.slice(1), ["  ready", "1 ready"]);
   assert.match(forged[0] ?? "", /feat: a\\u202e\\nfix\/forged$/);
   const long = `feat: ${"a".repeat(250)}`;
   assert.equal(titled(long)[0], `feat/a  3f2c1d0 -> main  ${long}`);
@@ -132,11 +146,39 @@ test("SND-R3: the state copy's age comes first, once; each branch to send says w
     "feat/a  3f2c1d0 -> main  feat: a",
     "  pull request #12 open, at the mailbox's tip",
     "  checks: full check passed at this tip (12 min ago)",
+    "  not ready: its pull request #12 already has its tip",
     "fix/untitled  3f2c1d0 -> main  (no usable title)",
     "  problem: no title",
     "  checks: no record",
+    "  not ready: 1 problem",
     "feat/done's tip is already in main: nothing to send",
     "feat/none",
     "  problem: the mailbox has no branch feat/none",
+    "  not ready: 1 problem",
+    "1 not ready, 2 with problems",
+  ]);
+});
+
+test("SND-R5: a branch's reasons are on one line; the count tells the ready, the not ready and those with problems", () => {
+  const names = ["feat/a", "feat/b", "feat/c", "fix/d"];
+  const lines = linesOf({
+    names,
+    problems: [problem("fix/d", "no title")],
+    entries: names.map((name) => ({ name, title: "feat: a change" })),
+    bases: [
+      { name: "feat/a", base: "main" },
+      { name: "feat/b", base: "main" },
+      { name: "feat/c", base: "feat/b" },
+      { name: "fix/d", base: "main" },
+    ],
+    tips: new Map(names.map((name) => [name, TIP])),
+    checks: new Map(names.map((name) => [name, name === "feat/a" ? PASSED : branchChecks(null, TIP, "2026-12-24T10:00:00.000Z")])),
+  });
+  assert.deepEqual(lines.filter((line) => /ready/.test(line)), [
+    "  ready",
+    "  not ready: no full check at its tip",
+    "  not ready: no full check at its tip; its base feat/b isn't ready",
+    "  not ready: 1 problem",
+    "1 ready, 2 not ready, 1 with problems",
   ]);
 });

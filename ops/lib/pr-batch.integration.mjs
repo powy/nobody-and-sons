@@ -2,7 +2,7 @@
 // GitHub stood in for by a local bare
 // `origin`, gh by a stub that records its calls, ADR-0015's wrapper by a call to bundleBranches as the current user
 // (tests can't use sudo), factory's uid by the current user's.
-// Also nbs pr --check, the same checks without a send (SND-R2, SND-R12).
+// Also nbs pr --check, the same checks without a send (SND-R2, SND-R12), and nbs pr --ready, the ready branches (SND-R5).
 // Prerequisites: git and setsid (util-linux) on the PATH. Run: node --test "ops/**/*.integration.mjs"
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -15,6 +15,7 @@ import { checkoutPath, workspacePaths } from "./layout.mjs";
 import { bundleBranches, takeMain } from "./bundle-wrappers-io.mjs";
 import { runBatch } from "./pr-batch-io.mjs";
 import { runCheck } from "./pr-check-io.ts";
+import { runReady } from "./pr-ready-io.ts";
 import { runSync } from "./pr-sync-io.mjs";
 
 let scratch;
@@ -911,16 +912,19 @@ test("SND-R2: the branches named are listed with their problems, in the words of
   assert.equal(said[0], "the state copy's age is not known");
   assert.equal(said[1], `fix/untitled  ${tipOf(p, "fix/untitled").slice(0, 7)} -> main  (no usable title)`);
   assert.match(said[2], /^ {2}problem: fix\/untitled has no commit titled/);
-  assert.deepEqual(said.slice(-5), [
+  assert.deepEqual(said.slice(-8), [
     `feat/cart  ${tipOf(p, "feat/cart").slice(0, 7)} -> main  feat(cart): add the cart`,
     "  checks: no record",
+    "  not ready: no full check at its tip",
     "feat/nothere",
     "  problem: the mailbox has no branch feat/nothere: nothing was pushed",
     "  not checked: its commits, base, title and pull request (the mailbox has no such branch)",
+    "  not ready: 1 problem",
+    "1 not ready, 2 with problems",
   ]);
   const clean = checking(p, ["feat/cart", "feat/cart"]);
   assert.equal(clean.ok, true, clean.error);
-  assert.deepEqual(clean.said, [said[0], said.at(-5), "  checks: no record", "no problem in 1 branch: nothing was pushed"]);
+  assert.deepEqual(clean.said, [said[0], said.at(-8), "  checks: no record", "  not ready: no full check at its tip", "1 not ready"]);
   assert.deepEqual(refsOf(p), before);
   assert.ok(calls(p.tools).every(({ args }) => args[0] === "pr" && args[1] === "list"), "gh is only read");
   assert.equal(existsSync(lockOf(p)), false);
@@ -938,13 +942,14 @@ test("SND-R2: without a branch, every branch of the mailbox not in its main, the
   ]);
   const { ok, said } = checking(p, []);
   assert.equal(ok, false);
-  assert.deepEqual(said.filter((line) => !/^ {4}|^ {2}checks: |^the state copy/.test(line)).map((line) => line.replace(/ {2}[0-9a-f]{7} /, " ").replace(/(no commit titled).*/, "$1")), [
+  assert.deepEqual(said.filter((line) => !/^ {4}|^ {2}checks: |^ {2}not ready: |^the state copy/.test(line)).map((line) => line.replace(/ {2}[0-9a-f]{7} /, " ").replace(/(no commit titled).*/, "$1")), [
     "feat/cart -> main  feat(cart): add the cart",
     "  pull request #5 open, behind the mailbox's tip",
     "feat/menu -> feat/cart  feat(menu): the menu",
     "  pull request #6 open, at the mailbox's tip",
     "fix/untitled -> main  (no usable title)",
     "  problem: fix/untitled has no commit titled",
+    "2 not ready, 1 with problems",
   ]);
   assert.equal(calls(p.tools).length, 1, "one gh pr list for the whole mailbox");
 });
@@ -1139,9 +1144,8 @@ process.exitCode = result.ok ? 0 : 1;
   assert.match(broken.stdout, /problem: the mailbox has no branch feat\/nothere/);
 });
 
-test("SND-R12, ADR-0015: no git command of the check names the mailbox, and none pushes or fetches", () => {
-  const p = fresh();
-  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+/** The git commands `run` starts, one line each; the bundle's stand-in runs git with a PATH of its own: not recorded. */
+const gitCommandsOf = (p, run) => {
   const bin = join(p.tools, "bin");
   mkdirSync(bin);
   const log = join(p.tools, "git-commands");
@@ -1150,13 +1154,20 @@ test("SND-R12, ADR-0015: no git command of the check names the mailbox, and none
   const path = process.env.PATH;
   process.env.PATH = `${bin}:${path}`;
   try {
-    // The bundle's stand-in runs git with a PATH of its own: it isn't recorded.
-    assert.equal(checking(p, []).ok, true);
-    assert.equal(checking(p, ["feat/menu"]).ok, false);
+    run();
   } finally {
     process.env.PATH = path;
   }
-  const commands = readFileSync(log, "utf8").split("\n").filter(Boolean);
+  return readFileSync(log, "utf8").split("\n").filter(Boolean);
+};
+
+test("SND-R12, ADR-0015: no git command of the check names the mailbox, and none pushes or fetches", () => {
+  const p = fresh();
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  const commands = gitCommandsOf(p, () => {
+    assert.equal(checking(p, []).ok, true);
+    assert.equal(checking(p, ["feat/menu"]).ok, false);
+  });
   assert.ok(commands.some((line) => line.includes("ls-remote origin")) && commands.some((line) => line.includes(`--git-dir=${p.paths.staging}`)), "the commands are recorded");
   assert.deepEqual(commands.filter((line) => line.includes(p.paths.mailbox) || / (push|fetch|pull|checkout|switch) /.test(line)), []);
 });
@@ -1249,4 +1260,246 @@ test("SND-R3: without a state copy, a named branch is still sent after approval;
   const again = answering(true);
   assert.equal(runBatch(config, proven.project, ["feat/cart"], { ...proven.options, confirm: again.confirm }).ok, true);
   assert.doesNotMatch(again.asked[0].join("\n"), /full check|state copy/);
+});
+
+// SND-R5: nbs pr --ready sends the ready branches of the mailbox, bases first, after one approval.
+
+/** A --ready run answered `answer`: its result, what it said and what it asked. */
+const readying = (p, answer = true, options = {}) => {
+  const said = [];
+  const user = answering(answer);
+  const result = runReady(config, p.project, { ...p.options, confirm: user.confirm, say: (line) => said.push(line), ...options });
+  return { ...result, said, asked: user.asked };
+};
+/** What the check says of a branch's readiness: "ready", or its reasons. */
+const readinessSaid = (said, name) => {
+  const start = said.findIndex((line) => line.startsWith(`${name}  `));
+  return said.slice(start).find((line) => /^ {2}(ready$|not ready: )/.test(line)).trim().replace("not ready: ", "");
+};
+const commitOn = (p, name, subject) => {
+  git(p.seed, "checkout", "-q", name);
+  git(p.seed, "commit", "-q", "--allow-empty", "-m", subject);
+  git(p.seed, "push", "-q", p.paths.mailbox, name);
+};
+
+test("SND-R5: of a stack of four whose third branch has no full pass, the first two are sent after one approval, which says why the others wait", () => {
+  const p = fresh();
+  addBranch(p, "feat/a-menu", "feat/cart", ["feat(menu): the menu"]);
+  addBranch(p, "feat/order", "feat/a-menu", ["feat(order): the order"]);
+  addBranch(p, "feat/pay", "feat/order", ["feat(pay): the payment"]);
+  addBranch(p, "fix/untitled", "main", ["not a title"]);
+  addBranch(p, "feat/merged", "main", []);
+  for (const name of ["feat/cart", "feat/a-menu", "feat/pay", "fix/untitled"]) recordOf(p, name);
+  copiedAt(p, minutesAgo(5));
+  let bundled = 0;
+  const { ok, error, asked } = readying(p, true, { bundle: () => ((bundled += 1), p.options.bundle()) });
+  assert.equal(ok, true, error);
+  assert.equal(bundled, 1);
+  assert.equal(asked.length, 1);
+  assert.deepEqual(asked[0].filter((line) => !/^ {6}/.test(line)), [
+    `nbs pr ${p.project}: to GitHub, in this order (each pushed, then its PR opened against its base, or its open PR updated):`,
+    "  1. feat/cart → main: feat(cart): add the cart",
+    "     - feat(cart): add the cart",
+    "  2. feat/a-menu → feat/cart: feat(menu): the menu",
+    "     - feat(menu): the menu",
+    "  chosen by the checks records (the state copy is 5 min old)",
+    "  left out, not ready:",
+    "    feat/order: no full check at its tip (checks: no record)",
+    "    feat/pay: its base feat/order isn't ready",
+    "    fix/untitled: 1 problem",
+    "Push these 2 branches to GitHub and open their PRs, yes or no?",
+  ]);
+  assert.match(asked[0].join("\n"), /\n {6}problem: fix\/untitled has no commit titled/);
+  assert.deepEqual(creates(p).map((call) => [arg(call, "--head"), arg(call, "--base")]), [["feat/cart", "main"], ["feat/a-menu", "feat/cart"]]);
+  assert.equal(ref(p.origin, "refs/heads/feat/a-menu"), tipOf(p, "feat/a-menu"));
+  for (const name of ["feat/order", "feat/pay", "fix/untitled", "feat/merged"]) assert.equal(maybeRef(p.origin, `refs/heads/${name}`), null, name);
+});
+
+test("SND-R5: nothing ready is one line and no failure, even with a problem; nothing asked nor pushed", () => {
+  const p = fresh();
+  addBranch(p, "fix/untitled", "main", ["not a title"]);
+  const before = refsOf(p);
+  const { ok, error, said, asked } = readying(p);
+  assert.equal(ok, true, error);
+  assert.deepEqual(said, [`none of the 2 branches not in main is ready (the state copy's age is not known): nothing was pushed; nbs pr ${p.project} --check says why`]);
+  const dry = readying(p, true, { dryRun: true });
+  assert.equal(dry.ok, true, dry.error);
+  assert.deepEqual(dry.said, said);
+  assert.deepEqual(refsOf(p), before);
+  git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart:main");
+  git(p.seed, "push", "-q", p.paths.mailbox, ":fix/untitled");
+  assert.deepEqual(readying(p).said, ["every branch of the mailbox is in its main: nothing to send"]);
+  assert.equal(asked.length, 0);
+  assert.equal(creates(p).length, 0);
+});
+
+test("SND-R5, PRM-D15: declined, nothing is pushed and the run says so; what is pushed is what was approved", () => {
+  const p = fresh();
+  recordOf(p, "feat/cart");
+  const declined = readying(p, false);
+  assert.equal(declined.ok, false);
+  assert.equal(declined.error, "not approved: nothing was pushed");
+  assert.equal(maybeRef(p.origin, "refs/heads/feat/cart"), null);
+  const approvedTip = tipOf(p, "feat/cart");
+  assert.equal(readying(p, true, { confirm: () => (commitOn(p, "feat/cart", "feat(cart): after the question"), true) }).ok, true);
+  assert.equal(ref(p.origin, "refs/heads/feat/cart"), approvedTip);
+});
+
+test("SND-R5, PRM-R9: the dry run says the branches left out, then the steps of the ready ones; pushes and asks nothing", () => {
+  const p = fresh();
+  addBranch(p, "fix/menu", "main", ["fix(menu): the typo"]);
+  addBranch(p, "fix/untitled", "main", ["not a title"]);
+  recordOf(p, "feat/cart");
+  const syncs = [];
+  const { ok, error, said, asked } = readying(p, true, { dryRun: true, sync: (options) => (syncs.push(options), { ok: true }) });
+  assert.equal(ok, true, error);
+  assert.deepEqual(syncs, [{ dryRun: true }]);
+  assert.equal(asked.length, 0);
+  const text = said.join("\n");
+  assert.match(text, / {2}left out, not ready:\n {4}fix\/menu: no full check at its tip \(checks: no record\)\n {4}fix\/untitled: 1 problem\b.*\n {6}problem: fix\/untitled has no commit titled/);
+  assert.match(text, /gh pr create --base main --head feat\/cart/);
+  assert.doesNotMatch(text, /--head fix\//);
+  assert.match(said.at(-1), /^one approval asked for the whole batch \(feat\/cart\)/);
+  assert.doesNotMatch(text, /GitHub's main is not the mailbox's/);
+  assert.equal(creates(p).length, 0);
+  assert.equal(maybeRef(p.origin, "refs/heads/feat/cart"), null);
+  // SND-D8: a dry run doesn't sync: it says when the mailbox's main isn't GitHub's.
+  git(p.seed, "checkout", "-q", "main");
+  git(p.seed, "commit", "-q", "--allow-empty", "-m", "chore: later");
+  git(p.seed, "push", "-q", p.paths.mailbox, "main");
+  assert.match(readying(p, true, { dryRun: true }).said[0], /^GitHub's main is not the mailbox's/);
+});
+
+test("SND-R5: an open pull request behind the tip gets the new commits; one that has them is left out, and is still a base", () => {
+  const p = fresh();
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  addBranch(p, "fix/typo", "main", ["fix(typo): one", "fix(typo): two"]);
+  for (const name of ["feat/cart", "feat/menu", "fix/typo"]) recordOf(p, name);
+  prsOnGitHub(p, [
+    { number: 6, state: "OPEN", headRefName: "fix/typo", baseRefName: "main", headRefOid: ref(p.paths.mailbox, "refs/heads/fix/typo~1") },
+    { number: 5, state: "OPEN", headRefName: "feat/cart", baseRefName: "main", headRefOid: tipOf(p, "feat/cart") },
+  ]);
+  const { ok, error, asked } = readying(p);
+  assert.equal(ok, true, error);
+  const shown = asked[0].join("\n");
+  assert.match(shown, /1\. feat\/menu → feat\/cart \(PR #5 open\): feat\(menu\): the menu/);
+  assert.match(shown, /2\. fix\/typo → main: fix\(typo\): one \(PR #6 open: its new commits added\)/);
+  assert.match(shown, / {4}feat\/cart: its pull request #5 already has its tip\n/);
+  assert.deepEqual(creates(p).map((call) => [arg(call, "--head"), arg(call, "--base")]), [["feat/menu", "feat/cart"]]);
+  assert.equal(ref(p.origin, "refs/heads/fix/typo"), tipOf(p, "fix/typo"));
+  assert.equal(maybeRef(p.origin, "refs/heads/feat/cart"), null, "a branch left out is never pushed");
+});
+
+test("SND-R5, PRM-D21: where an open pull request's head stands is read from the mailbox, else from the checkout", () => {
+  const p = fresh();
+  recordOf(p, "feat/cart");
+  const saidFor = (headRefOid) => {
+    prsOnGitHub(p, [{ number: 5, state: "OPEN", headRefName: "feat/cart", baseRefName: "main", headRefOid }]);
+    return readinessSaid(checking(p, []).said, "feat/cart");
+  };
+  git(p.checkout, "fetch", "-q", p.paths.mailbox, "feat/cart:made-here");
+  git(p.checkout, "checkout", "-q", "made-here");
+  git(p.checkout, "commit", "-q", "--allow-empty", "-m", "ci: made on the host");
+  const ahead = git(p.checkout, "rev-parse", "HEAD");
+  git(p.checkout, "checkout", "-q", "main");
+  git(p.checkout, "commit", "-q", "--allow-empty", "-m", "someone else");
+  const diverged = git(p.checkout, "rev-parse", "HEAD");
+  assert.equal(saidFor(ahead), "its pull request #5 already has its tip");
+  assert.equal(saidFor(diverged), "its pull request #5 and the mailbox's branch each hold commits the other lacks");
+  assert.equal(saidFor("d".repeat(40)), "its pull request #5's head is a commit neither the mailbox nor the checkout has");
+  assert.equal(saidFor(undefined), "GitHub gave no head for its pull request #5");
+  assert.equal(saidFor(ref(p.paths.mailbox, "refs/heads/feat/cart~1")), "ready");
+});
+
+test("SND-R5, SND-Q8: a pull request closed or squashed keeps its branch out of --ready; work since a merge commit doesn't", () => {
+  const p = fresh();
+  const mergedTip = tipOf(p, "feat/cart");
+  addBranch(p, "feat/refreshed", "main", ["feat(refreshed): merged too"]);
+  const refreshedTip = tipOf(p, "feat/refreshed");
+  addBranch(p, "feat/closed", "main", ["feat(closed): given up"]);
+  addBranch(p, "feat/squashed", "main", ["feat(squashed): as one commit"]);
+  addBranch(p, "feat/again", "main", ["feat(again): merged, then given up"]);
+  const againTip = tipOf(p, "feat/again");
+  // main takes three with merge commits, then moves; feat/refreshed gets main, the two others are worked on since.
+  git(p.seed, "checkout", "-q", "main");
+  for (const name of ["feat/cart", "feat/refreshed", "feat/again"]) git(p.seed, "merge", "-q", "--no-ff", "-m", `Merge ${name}`, name);
+  git(p.seed, "commit", "-q", "--allow-empty", "-m", "chore: later");
+  git(p.seed, "push", "-q", p.paths.mailbox, "main");
+  git(p.seed, "checkout", "-q", "feat/refreshed");
+  git(p.seed, "merge", "-q", "--no-ff", "-m", "Merge main", "main");
+  git(p.seed, "push", "-q", p.paths.mailbox, "feat/refreshed");
+  commitOn(p, "feat/cart", "feat(cart): more");
+  commitOn(p, "feat/again", "feat(again): more");
+  for (const name of ["feat/cart", "feat/refreshed", "feat/closed", "feat/squashed", "feat/again"]) recordOf(p, name);
+  const pr = (number, state, headRefName, headRefOid) => ({ number, state, title: `feat: ${number}`, headRefName, baseRefName: "main", headRefOid });
+  prsOnGitHub(p, [
+    pr(10, "CLOSED", "feat/again", tipOf(p, "feat/again")),
+    pr(9, "MERGED", "feat/cart", mergedTip),
+    pr(8, "MERGED", "feat/refreshed", refreshedTip),
+    pr(7, "MERGED", "feat/squashed", tipOf(p, "feat/squashed")),
+    pr(6, "CLOSED", "feat/closed", tipOf(p, "feat/closed")),
+    // The last one decides: closed before the merge says nothing, closed after it does.
+    pr(5, "CLOSED", "feat/cart", mergedTip),
+    pr(4, "MERGED", "feat/again", againTip),
+  ]);
+  const { ok, error, asked } = readying(p, false);
+  assert.equal(ok, false);
+  assert.equal(error, "not approved: nothing was pushed");
+  assert.deepEqual(asked[0].filter((line) => /^ {2}\d\. |^ {4}feat\//.test(line)), [
+    "  1. feat/cart → main: feat(cart): more",
+    "    feat/again: its pull request #10 was closed",
+    "    feat/closed: its pull request #6 was closed",
+    "    feat/refreshed: its pull request #8 was merged, with no work since",
+    "    feat/squashed: its pull request #7 was merged, its commits not in main",
+  ]);
+  assert.equal(calls(p.tools).length, 1, "one gh pr list for the whole mailbox");
+  // A check that names the branch agrees; a send that names it goes on as before, and doesn't look for closed ones.
+  assert.equal(readinessSaid(checking(p, ["feat/closed"]).said, "feat/closed"), "its pull request #6 was closed");
+  const asBefore = calls(p.tools).length;
+  assert.equal(runBatch(config, p.project, ["feat/closed"], { ...p.options, confirm: answering(true).confirm }).ok, true);
+  assert.ok(calls(p.tools).slice(asBefore).every(({ args }) => !args.includes("all") && !args.includes("closed")));
+  assert.equal(ref(p.origin, "refs/heads/feat/closed"), tipOf(p, "feat/closed"));
+});
+
+test("SND-R5: a check of one branch judges the base it doesn't name by its open pull request", () => {
+  const p = fresh();
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  recordOf(p, "feat/menu");
+  const saidFor = (headRefOid) => {
+    prsOnGitHub(p, [{ number: 5, state: "OPEN", headRefName: "feat/cart", baseRefName: "main", headRefOid }]);
+    return readinessSaid(checking(p, ["feat/menu"]).said, "feat/menu");
+  };
+  assert.equal(saidFor(tipOf(p, "feat/cart")), "ready");
+  assert.equal(saidFor("d".repeat(40)), "its base feat/cart isn't ready, and its pull request #5 isn't known to hold its tip");
+});
+
+test("SND-R5: what concerns the whole run stops --ready before the question: the sync first, the lock, the bundle, the layout", async () => {
+  const { takeLock, releaseLock } = await import("./pool-lock.mjs");
+  const p = fresh();
+  recordOf(p, "feat/cart");
+  const stops = (words, options) => {
+    const { ok, error, asked } = readying(p, true, options);
+    assert.equal(ok, false);
+    assert.match(error, words);
+    assert.equal(asked.length, 0);
+    assert.equal(maybeRef(p.origin, "refs/heads/feat/cart"), null);
+  };
+  const noBundle = () => assert.fail("no bundle is asked");
+  stops(/^main has diverged \(nothing was pushed\)$/, { sync: () => ({ ok: false, error: "main has diverged" }), bundle: noBundle });
+  stops(/can't run without its sync/, { sync: undefined, bundle: noBundle });
+  assert.equal(takeLock(lockOf(p), "nbs: the timer's pass", new Date()).ok, true);
+  stops(/nbs: the timer's pass, pid/, { bundle: noBundle });
+  releaseLock(lockOf(p));
+  stops(/^factory's bundle: no$/, { bundle: () => ({ ok: false, error: "no" }) });
+  assert.match(runReady({ ...config, layout: undefined }, p.project, { ...p.options, confirm: () => true }).error, /needs the split layout/);
+  rmSync(p.checkout, { recursive: true });
+  stops(/no checkout at /, { bundle: noBundle });
+});
+
+test("SND-R12, ADR-0015: no git command of --ready names the mailbox", () => {
+  const p = fresh();
+  recordOf(p, "feat/cart");
+  const commands = gitCommandsOf(p, () => assert.equal(readying(p).ok, true));
+  assert.ok(commands.some((line) => / push /.test(line)), "the commands are recorded");
+  assert.deepEqual(commands.filter((line) => line.includes(p.paths.mailbox)), []);
 });
