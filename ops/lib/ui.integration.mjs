@@ -73,7 +73,7 @@ test("UI-R1, UI-R3, UI-R12, RMT-R1: nbs ui --foreground serves the home page on 
   assert.match(page.body, /nbs--placeholder\/sample/);
   const row = page.body.slice(page.body.indexOf("nbs--placeholder/sample"));
   // The VM cell: libvirt's error, no VM yet, or a domain state on a host where it exists.
-  assert.match(row.slice(0, 600), /libvirt can(&#39;|')t be read|no VM yet|<td>(running|shut off|paused)<\/td>/);
+  assert.match(row.slice(0, 600), /libvirt can(&#39;|')t be read|no VM yet|<td[^>]*>(running|shut off|paused)<\/td>/);
 });
 
 test("RMT-R9, RMT-R11, RMT-D8: the page's stylesheet is served at its address, cached for good, and no other file is", { timeout: 15000 }, async () => {

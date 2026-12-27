@@ -69,6 +69,30 @@ test("RMT-R9: no page holds a style element or attribute", () => {
   for (const [name, html] of Object.entries(pages)) assert.doesNotMatch(html, /<style\b|<[^>]*\sstyle\s*=/i, name);
 });
 
+test("RMT-R9: every page has the viewport line, once, in its head, and lets the reader zoom", () => {
+  for (const [name, html] of Object.entries(pages)) {
+    assert.deepEqual(html.match(/<meta name="viewport"[^>]*>/g), ['<meta name="viewport" content="width=device-width, initial-scale=1">'], name);
+    assert.ok(html.indexOf('name="viewport"') < html.indexOf("</head>"), name);
+  }
+});
+
+test("RMT-R9: no table is wider than a card: its headings are apart, and each cell but a row's first, the card's name, carries its own", () => {
+  const tables = Object.values(pages).flatMap((html) => html.match(/<table>.*?<\/table>/gs) ?? []);
+  assert.equal(tables.length, Object.values(pages).join("").split("<table").length - 1, "a table with attributes is not read here");
+  assert.ok(tables.some((table) => table.includes("me/shop")) && tables.some((table) => table.includes("archive")), "the projects and the disks");
+  for (const table of tables) {
+    const [, head, body] = table.match(/^<table><thead><tr>(.*?)<\/tr><\/thead><tbody>(.*)<\/tbody><\/table>$/s) ?? [];
+    assert.ok(head && body, table);
+    const headings = [...head.matchAll(/<th>(.*?)<\/th>/g)].map((match) => match[1]);
+    const rows = body.match(/<tr>.*?<\/tr>/gs) ?? [];
+    assert.ok(rows.length > 0, table);
+    for (const row of rows) {
+      const labels = [...row.matchAll(/<td(?: data-label="([^"]*)")?>/g)].map((match) => match[1]);
+      assert.deepEqual(labels, [undefined, ...headings.slice(1)], row);
+    }
+  }
+});
+
 // The timers' scripts (prune, the review) load the interface's modules from the installed engine, which has no ops/static/.
 test("RMT-D18, HRLY-D4: the interface's modules load from the installed engine, which holds no stylesheet; a server there never listens", async () => {
   const checkout = fileURLToPath(new URL("../..", import.meta.url));
