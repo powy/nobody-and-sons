@@ -4,4 +4,17 @@ table { border-collapse: collapse }
 td, th { border: 1px solid #ccc; padding: .3em .6em; text-align: left; vertical-align: top }
 .problem { color: #a00 }
 form { display: inline }
+input { box-sizing: border-box; max-width: 100% }
 pre { background: #f4f4f4; padding: 1em; white-space: pre-wrap }
+
+/* A phone: each table row is a card, named by its first cell; the others show their column's heading themselves. */
+@media (width < 700px) {
+  body { margin: 1em; overflow-wrap: anywhere }
+  table, tbody, tr, td { display: block }
+  thead { display: none }
+  tr { border: 1px solid #ccc; margin-bottom: 1em; padding: .6em }
+  td { border: 0; padding: .3em 0 }
+  td:first-child { font-size: 1.2em; font-weight: bold }
+  td[data-label]::before { content: attr(data-label) ": "; font-weight: bold }
+  ul { padding-left: 1.2em }
+}
