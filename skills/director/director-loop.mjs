@@ -953,22 +953,26 @@ const prompt = ({ project, item, task, outcomePath, conflict, place, fullCheckCo
 
 /**
  * The base merged into what the checkout has, git's result as it is (a conflict left in progress). FLW-D16: the host
- * pushes to GitHub only merges with this exact message. --ff: a fast-forward when possible, whatever merge.ff says.
+ * pushes to GitHub only merges with this exact message. --ff: a fast-forward when possible, whatever merge.ff says. `config`: git's own options, before the command; `flags`: more of the merge's.
  */
-const mergeCommit = (checkout, branch, base, commit, flags = []) => git(checkout, "merge", "-q", "--ff", "--no-edit", ...flags, "-m", baseMergeSubject(base, branch), commit);
+const mergeCommit = (checkout, branch, base, commit, { config = [], flags = [] } = {}) =>
+  git(checkout, ...config, "merge", "-q", "--ff", "--no-edit", ...flags, "-m", baseMergeSubject(base, branch), commit);
 
-/** ROL-R8, DSK-Q4: a merge in the corrector's worktree runs no commit hook: what one needs may not be installed there yet. */
-const CORRECTOR_MERGE_FLAGS = ["--no-verify"];
+/**
+ * ROL-R8, R9: a merge in the corrector's worktree. It runs no commit hook (DSK-Q4): what one needs may not be installed there
+ * yet. A conflict shows the base's text between the two sides', whatever the user's git configuration says.
+ */
+const CORRECTOR_MERGE = { config: ["-c", "merge.conflictStyle=zdiff3"], flags: ["--no-verify"] };
 
 /**
  * DIR-R10, FLW-R3, DIR-D20: the base (main, or the unmerged branch the task stacks on) merged into what the folder given
  * has (the checkout or a worktree on the task's branch, or the corrector's at FLW-R4's detached tip; clean): { merged } (it changed it), { conflict } (aborted: as it
  * was), or { problem } (aborted). `commit`: what to merge, the mailbox's base by default;
- * `flags`: more of git merge's.
+ * `options`: mergeCommit's.
  */
-const mergeBase = (checkout, branch, base, commit = `origin/${base}`, flags = []) => {
+const mergeBase = (checkout, branch, base, commit = `origin/${base}`, options = {}) => {
   const before = git(checkout, "rev-parse", "HEAD").out;
-  const merge = mergeCommit(checkout, branch, base, commit, flags);
+  const merge = mergeCommit(checkout, branch, base, commit, options);
   if (merge.status === 0) return { merged: git(checkout, "rev-parse", "HEAD").out !== before };
   const conflicted = git(checkout, "diff", "--name-only", "--diff-filter=U").out;
   // A merge left in progress is aborted; one refused before it began (nothing to abort) leaves the branch as it was.
@@ -1252,10 +1256,13 @@ const isUsableWorktree = (checkout, folder) => {
 /**
  * ROL-R8: the corrector's one worktree, made when it is missing; a broken one is renamed beside (it may hold someone's
  * files), said, and made again. A merge left in progress, by a loop killed in a refresh, is undone. Null, or why there is none.
+ * A rebase or a bisect left open is ended, HEAD back at the commit a rebase was moving: git switch refuses to leave either.
  */
 const prepareCorrector = ({ checkout, corrector }) => {
   if (isUsableWorktree(checkout, corrector)) {
     if (mergeInProgress(corrector)) git(corrector, "reset", "-q", "--hard");
+    // Each does nothing when none is open; --quit is for a rebase that can't be undone.
+    for (const args of [["rebase", "--abort"], ["rebase", "--quit"], ["bisect", "reset", "HEAD"]]) git(corrector, ...args);
     return null;
   }
   if (existsSync(corrector)) {
@@ -1276,15 +1283,23 @@ const prepareCorrector = ({ checkout, corrector }) => {
   return added.status === 0 ? null : `can't make the worktree ${corrector}: ${added.err || "timed out"}`;
 };
 
-/** ROL-R8: the files left in the corrector's worktree, as git status lists them; "" when it is clean or not made yet. */
-const leftInCorrector = ({ corrector }) => (existsSync(corrector) ? git(corrector, "status", "--porcelain").out : "");
+/**
+ * ROL-R9: what an earlier job left uncommitted in the corrector's worktree, named, then removed; what git ignores (installed
+ * dependencies, built output) stays. Null, or what git keeps: a repository made there, whose commits may be nowhere else.
+ */
+const clearCorrector = ({ corrector }) => {
+  const filesLeft = () => git(corrector, "status", "--porcelain").out.split("\n").filter(Boolean);
+  const left = filesLeft();
+  // Even with none: a cherry-pick or a revert left open would keep the worktree where it is.
+  if (left.length > 0) console.log(`${corrector}: clearing the files an earlier job left: ${left.join(", ")}`);
+  git(corrector, "reset", "-q", "--hard");
+  if (left.length > 0) git(corrector, "clean", "-q", "-f", "-d");
+  const still = filesLeft();
+  return still.length > 0 ? `files left in ${corrector} that git doesn't remove (${listed(still)}): to remove by hand, or to move elsewhere` : null;
+};
 
 /** Why no job (a refresh, an upkeep or impact session) can start in the corrector's worktree, made or put right first; null when one can. */
-const correctorProblem = (paths) => {
-  const problem = prepareCorrector(paths) ?? keepLooseCommit(paths.corrector);
-  if (problem !== null) return problem;
-  return leftInCorrector(paths) ? `files left in ${paths.corrector}: to remove, or to move elsewhere` : null;
-};
+const correctorProblem = (paths) => prepareCorrector(paths) ?? keepLooseCommit(paths.corrector) ?? clearCorrector(paths);
 
 /**
  * FLW-R4, ROL-R8: one branch refreshed in the corrector's worktree, on a detached HEAD at its mailbox tip (the local
@@ -1295,7 +1310,7 @@ const refreshBranch = (paths, task, settings, base, baseTip) => {
   const { corrector } = paths;
   const detached = git(corrector, "switch", "-q", "--detach", `origin/${task.branch}`);
   if (detached.status !== 0) return { reason: `can't check out its tip: ${detached.err}` };
-  const merge = mergeBase(corrector, task.branch, base, baseTip, CORRECTOR_MERGE_FLAGS);
+  const merge = mergeBase(corrector, task.branch, base, baseTip, CORRECTOR_MERGE);
   // FLW-R5: a conflict or a failing check needs judgment: an upkeep session.
   if (merge.conflict) return { upkeep: { kind: "conflict", files: merge.conflict } };
   if (merge.problem) return { reason: merge.problem };
@@ -1829,7 +1844,7 @@ const startDueUpkeep = (paths, project, settings, tips, merged) => {
   }
   const place = { checkout: corrector, returnTo: { branch: "", sha: tip }, localBranches: localBranchTips(checkout) };
   const detached = git(corrector, "switch", "-q", "--detach", tip);
-  const merge = detached.status === 0 ? mergeCommit(corrector, task.branch, base, baseTip, CORRECTOR_MERGE_FLAGS) : detached;
+  const merge = detached.status === 0 ? mergeCommit(corrector, task.branch, base, baseTip, CORRECTOR_MERGE) : detached;
   const conflicted = merge.status !== 0 && mergeInProgress(corrector);
   if (failure.kind === "conflict" ? !conflicted : merge.status !== 0) {
     const why = (merge.err || merge.out || `exit ${merge.status}`).trim().split("\n").at(-1);
@@ -2101,8 +2116,7 @@ const alreadyFollowing = (paths, task, base) => {
 
 /**
  * FLW-R4, R6, ROL-R8: the refreshes in the corrector's worktree, in order, each on a detached HEAD. A stop request, or a
- * correction that arrives meanwhile (`correctionArrived`, ROL-R16), ends them between two branches; files a check leaves
- * end them too (they are never removed: they may be the user's to see).
+ * correction that arrives meanwhile (`correctionArrived`, ROL-R16), ends them between two branches.
  */
 const refreshDoneBranches = (paths, settings, plan, tips, correctionArrived) => {
   const { checkout, corrector } = paths;
@@ -2155,11 +2169,6 @@ const refreshDoneBranches = (paths, settings, plan, tips, correctionArrived) => 
       moveLocalBranch(checkout, task.branch, result.tip);
     }
     changed.push(task.id);
-    const left = leftInCorrector(paths);
-    if (left) {
-      console.log(`the check of ${task.branch} left files in ${corrector} (${listed(left.split("\n"))}): the other done branches wait until they are removed, or moved elsewhere`);
-      break;
-    }
   }
   // Kept: they may be the user's to see. The refreshes don't need the checkout; a task does.
   if (changed.length && git(checkout, "status", "--porcelain").out) console.log(`uncommitted changes in ${checkout}: no session starts there until they are put away, or committed on a branch of their own`);

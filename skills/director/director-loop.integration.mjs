@@ -4459,6 +4459,9 @@ test("ROL-R9: files an upkeep or an impact session left are named, then gone, be
   moveMain(home, "more.txt", "main moved again\n");
   assert.match(step(home).stdout, /a: main merged into feat\/a, checked and pushed/);
   assert.ok(foundRefs(home).some((ref) => git(shop(home), "rev-parse", ref) === rebased), "the commit it was moving keeps a name");
+  git(corrector(home), "bisect", "start", "HEAD", "HEAD~2");
+  moveMain(home, "last.txt", "main moved once more\n");
+  assert.match(step(home).stdout, /a: main merged into feat\/a, checked and pushed/, "nor does a bisect");
 
   const impact = correctedStack("impact-leaves-files", { impactModes: ["litter", "unchanged"] }).home;
   step(impact);

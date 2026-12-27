@@ -171,6 +171,9 @@ export const folderText = (folder, branch) => `Your folder is ${folder}, a workt
 /** ROL-Q16: what else it says to a session that runs the checks. */
 export const INSTALL_TEXT = "What the checks need may not be installed in that folder yet: install it there, the way the project says.";
 
+/** ROL-R9: how a conflict of `branch` with `base` reads in the corrector's worktree. */
+export const conflictStyleText = (branch, base) => `Each conflict shows three texts: ${branch}'s after <<<<<<<, the one both sides started from after |||||||, ${base}'s after =======. Compare each side with the middle one to see what it changed.`;
+
 /**
  * FLW-R5: the upkeep session's prompt: what was merged, what failed, resolve that and nothing else, how to answer.
  * FLW-D16: with --no-edit alone git keeps its "# Conflicts:" lines in the message, and the host then holds the merge.
@@ -179,7 +182,7 @@ export const upkeepPrompt = ({ project, task, upkeep, outcomePath, checkCommand,
   const merged = `origin/${upkeep.base} (${short(upkeep.baseTip)}) was merged into ${task.branch} (${short(upkeep.tip)})`;
   const what =
     upkeep.failure.kind === "conflict"
-      ? `${merged} and conflicts in ${listed(upkeep.failure.files)}. The merge is in progress, HEAD detached at the branch's tip: resolve the conflicts and conclude the merge commit with exactly \`git commit --no-edit --cleanup=strip\` (its message must stay the one line prepared, without the conflicts git lists under it).`
+      ? `${merged} and conflicts in ${listed(upkeep.failure.files)}. The merge is in progress, HEAD detached at the branch's tip: resolve the conflicts and conclude the merge commit with exactly \`git commit --no-edit --cleanup=strip\` (its message must stay the one line prepared, without the conflicts git lists under it). ${conflictStyleText(task.branch, upkeep.base)}`
       : `${merged} cleanly (the merge commit is HEAD, detached), then the check failed: ${upkeep.failure.reason}. Its output is in ${checkLog}. Make \`${checkCommand}\` pass again, in a commit on top of the merge.`;
   return [
     `You are an upkeep session of the director of ${project}, working unattended: the branch ${task.branch} (task ${task.id}) is being brought up to ${upkeep.base}. Follow the project's AGENTS.md${rules ? `; the director's rules are in ${rules}` : ""}.`,
