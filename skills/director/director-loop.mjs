@@ -1172,19 +1172,27 @@ const fetchedTips = (checkout) => {
   return new Map(refs.out.split("\n").filter(Boolean).map((line) => line.split(" ")).filter(([name]) => name !== "HEAD"));
 };
 
+/** The folders that have the branch checked out, the checkout first. */
+const foldersOn = (checkout, branch) =>
+  git(checkout, "worktree", "list", "--porcelain")
+    .out.split("\n\n")
+    .map((entry) => entry.split("\n"))
+    .filter((lines) => lines.includes(`branch refs/heads/${branch}`))
+    .map(([folder]) => folder.replace(/^worktree /, ""));
+
 /**
- * The local branch moved to the new tip when it was at (or behind) it and isn't checked out anywhere: else left, said.
- * Never a throw: the push it follows is recorded already (review).
+ * ROL-R8: the local branch moved to the new tip by compare-and-swap, when it was behind it and is checked out nowhere:
+ * else left, said. Never a throw: the push it follows is recorded already (review).
  */
 const moveLocalBranch = (checkout, branch, tip) => {
   const local = git(checkout, "rev-parse", "-q", "--verify", `refs/heads/${branch}`);
   if (local.status !== 0 || local.out === tip) return;
-  const checkedOut = git(checkout, "worktree", "list", "--porcelain").out.split("\n").includes(`branch refs/heads/${branch}`);
+  const [checkedOutIn] = foldersOn(checkout, branch);
   const moved = () => {
     const update = git(checkout, "update-ref", `refs/heads/${branch}`, tip, local.out);
     return update.status === 0 ? null : update.err || `update-ref exit ${update.status}`;
   };
-  const why = checkedOut ? "checked out in a worktree" : !contains(checkout, local.out, tip) ? "commits the mailbox hasn't" : moved();
+  const why = checkedOutIn !== undefined ? `checked out in ${checkedOutIn}` : !contains(checkout, local.out, tip) ? "commits the mailbox hasn't" : moved();
   if (why !== null) console.log(`${branch}: the local branch is left at ${local.out.slice(0, 12)} (${why})`);
 };
 
@@ -1246,10 +1254,11 @@ const refreshBranch = (paths, task, settings, base, baseTip) => {
   // FLW-R5: a conflict or a failing check needs judgment: an upkeep session.
   if (merge.conflict) return { upkeep: { kind: "conflict", files: merge.conflict } };
   if (merge.problem) return { reason: merge.problem };
+  // REV-R3: read before the check, which may move HEAD: the commit checked is the one pushed.
+  const tip = mustGit(checkout, "rev-parse", "HEAD");
   // FLW-Q3, CHK-R6: the light check (checkCommand) on every refreshed branch; the full one comes once for its stack (checkNextStack).
   const failure = runCheck(paths, task, settings, checkout);
   if (failure !== null) return { upkeep: { kind: "check", reason: failure } };
-  const tip = mustGit(checkout, "rev-parse", "HEAD");
   const refused = pushTip(checkout, tip, task.branch);
   return refused === null ? { tip } : { reason: refused };
 };
@@ -1965,8 +1974,8 @@ const dryRunMain = (checkout, tips) => {
 
 /**
  * FLW-R15, FLW-D17: each merged task retired once: its left worktrees removed when clean, its local branch deleted when
- * nothing on it would be lost (the checkout leaving it first when on it and clean), else kept and said; its file
- * marked merged. The mailbox is never touched from the VM.
+ * nothing on it would be lost and it is checked out nowhere (ROL-R8), else kept and said; its file marked merged. The
+ * mailbox is never touched from the VM.
  */
 const retireMergedTasks = (paths, tasks) => {
   if (tasks.length === 0) return;
@@ -1984,14 +1993,8 @@ const retireMergedTasks = (paths, tasks) => {
     const local = git(checkout, "rev-parse", "-q", "--verify", `refs/heads/${task.branch}`);
     const localTip = local.status === 0 ? local.out : null;
     const safe = localTip !== null && isSafe(task, localTip);
-    const fate = branchFate({
-      localTip,
-      safe,
-      checkedOutIn: checkedOutElsewhere(checkout, task.branch),
-      checkoutOnIt: git(checkout, "branch", "--show-current").out === task.branch,
-      checkoutClean: git(checkout, "status", "--porcelain").out === "",
-    });
-    const outcome = fate.keep !== undefined ? fate.keep : deleteBranch(checkout, task.branch, fate.action);
+    const fate = branchFate({ localTip, safe, checkedOutIn: foldersOn(checkout, task.branch)[0] ?? null });
+    const outcome = fate.keep ?? (fate.action === "delete" ? deleteBranch(checkout, task.branch) : null);
     writeTask(paths.tasks, retired(task, new Date()));
     console.log(outcome === null ? `${task.id}: merged; ${task.branch} retired` : `${task.id}: ${task.branch} kept: ${outcome}`);
   }
@@ -2000,23 +2003,14 @@ const retireMergedTasks = (paths, tasks) => {
 
 /** The worktree, other than the checkout, that has the branch checked out; null when none. */
 const checkedOutElsewhere = (checkout, branch) => {
-  const entries = git(checkout, "worktree", "list", "--porcelain").out.split("\n\n");
-  const entry = entries.slice(1).find((block) => block.split("\n").includes(`branch refs/heads/${branch}`));
-  return entry === undefined ? null : entry.split("\n")[0].replace(/^worktree /, "");
+  const isCheckoutOnIt = git(checkout, "branch", "--show-current").out === branch;
+  return foldersOn(checkout, branch)[isCheckoutOnIt ? 1 : 0] ?? null;
 };
 
 /** The branch deleted (its work is safe: checked by the caller); null, or why it couldn't be. */
-const deleteBranch = (checkout, branch, action) => {
-  if (action === "none") return null;
-  if (action === "detach-delete") {
-    const detached = git(checkout, "switch", "-q", "--detach");
-    if (detached.status !== 0) return `the checkout can't leave it: ${detached.err}`;
-  }
+const deleteBranch = (checkout, branch) => {
   const deleted = git(checkout, "branch", "-q", "-D", branch);
-  if (deleted.status === 0) return null;
-  // Kept: the checkout goes back on it, as it was.
-  if (action === "detach-delete") git(checkout, "switch", "-q", branch);
-  return `it can't be deleted: ${deleted.err}`;
+  return deleted.status === 0 ? null : `it can't be deleted: ${deleted.err}`;
 };
 
 /**

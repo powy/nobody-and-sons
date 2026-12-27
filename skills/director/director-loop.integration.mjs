@@ -2301,7 +2301,7 @@ test("CHK-D8, FLW-R15: a full check running on a branch that gets merged is ende
   assert.ok(Date.now() - started < 30_000, "not the check's 50 s");
   assert.match(result.stdout, /a: its full check is ended: feat\/a was merged meanwhile/);
   assert.ok(hasEnded(home, "sleeper.pid"), "what the check started is ended too");
-  assert.equal(git(shop(home), "worktree", "list").split("\n").length, 1, "its copy removed");
+  assert.doesNotMatch(git(shop(home), "worktree", "list"), /nbs-full-check/, "its copy removed");
   assert.deepEqual(verdictOf(home, "a"), ["light", "pass", "full check: not run since the refresh"]);
   step(home);
   assert.ok(taskState(home, "a").merged, "retired");
@@ -2354,7 +2354,7 @@ test("CHK-D8: a refreshed stack's full check past the time limit fails that tip,
   const result = step(home);
   assert.match(result.stdout, /a: its full check failed: the full check failed \(timed out\)/);
   assert.ok(hasEnded(home, "sleeper.pid"));
-  assert.equal(git(shop(home), "worktree", "list").split("\n").length, 1, "its copy removed");
+  assert.doesNotMatch(git(shop(home), "worktree", "list"), /nbs-full-check/, "its copy removed");
   assert.deepEqual(verdictOf(home, "a").slice(0, 2), ["full", "fail"]);
   assert.equal(checksRan(home).length, 1, "no second run past the time limit");
 });
@@ -2912,7 +2912,8 @@ test("FLW-D22 (review): a loop that died after its push, before its record, find
   settleUpkeep(home, "a");
   const pushed = mailboxTip(home, "feat/a");
   assert.equal(localTip(home, "feat/a"), pushed);
-  // As the loop left it: the task still running, the answer not set aside.
+  // As the loop left it: the checkout at the session's commit, the task still running, the answer not set aside.
+  git(shop(home), "switch", "-q", "--detach", pushed);
   writeFileSync(file, running);
   writeFileSync(join(folder(home), "tasks", "a.upkeep.outcome.json"), '{"outcome":"done","summary":"kept both"}');
   step(home);
