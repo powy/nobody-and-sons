@@ -23,7 +23,7 @@ import { sessionRunning } from "./lib/process.mjs";
 import { ALLOWED_STATUSES, lastRateLimitStatus } from "./lib/quota.mjs";
 import { parseRoadmap } from "./lib/roadmap.mjs";
 import { countUnreviewed, fillDecision, mergeFill, roadmapDone } from "./lib/fill.mjs";
-import { reviewCopyPath, reviewDocumentOf, reviewDocumentProblems, withStackLine } from "./lib/review.mjs";
+import { lastCommitProblem, reviewCopyPath, reviewDocumentOf, reviewDocumentProblems, withStackLine } from "./lib/review.mjs";
 import { checksRecord, checksRecordPath, checksRecordText } from "./lib/checks-record.mjs";
 import { buildCacheFlag, cleanupCommands, cleanupDue, cleanupLine, diskHold, DOCKER_TIMEOUT_MS, freeBytesOf as freeBytesMeasured, freeBytesOverride, plainCount } from "./lib/disk.mjs";
 import { claudeFlags, parseSettings } from "./lib/settings.mjs";
@@ -36,7 +36,7 @@ import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/task
 import { nextTurn, stackLine } from "./lib/turns.mjs";
 import { olderApprovals, parseApprovedSpecs, parseNameStatus, sameSpecForASlice, specStatus, specWaits } from "./lib/stack.mjs";
 import { coveredBy, fullVerdict, stackPlan, stacksOf, stackToCheck, stackWaits } from "./lib/stack-check.mjs";
-import { followBase, followDecision, followed, followOrder, listed, notFollowing, workTipOf } from "./lib/follow.mjs";
+import { baseMergeSubject, followBase, followDecision, followed, followOrder, listed, mergedBase, notFollowing, workTipOf } from "./lib/follow.mjs";
 import { branchFate, isRetired, retired, worktreeFate } from "./lib/retire.mjs";
 import { correctionEnded, correctionMoved, correctionPrompt, nextCorrection, parseCorrectionName } from "./lib/corrections.mjs";
 import { impactAnswerName, impactEnded, impactProblem, impactPrompt, impactStarted, impactsDue, judgeImpact, nextImpact, propagationRecorded } from "./lib/impact.mjs";
@@ -70,8 +70,8 @@ const parseArguments = (args) => {
 };
 
 /**
- * DIR-R8, DIR-D23: the task's review document, { text, problem }: its text ("" when there is none, null when git can't
- * read it) and what is wrong with it, or null: the branch must add one (relative to the mailbox's main as last fetched),
+ * DIR-R8, DIR-D23: the task's review document, { path, text, problem }: its text ("" when there is none, null when git
+ * can't read it) and what is wrong with it, or null: the branch must add one (relative to the mailbox's main as last fetched),
  * a kit report named for the task, with its title, header and every section's text.
  */
 const readReviewDocument = (checkout, task) => {
@@ -83,7 +83,42 @@ const readReviewDocument = (checkout, task) => {
   const shown = git(checkout, "show", `HEAD:${path}`);
   if (shown.status !== 0) return { text: null, problem: `can't read ${path} (git): ${shown.err}` };
   const problems = reviewDocumentProblems(shown.out, path);
-  return { text: shown.out, problem: problems.length ? `no review document: ${path}: ${problems.join(", ")}` : null };
+  return { path, text: shown.out, problem: problems.length ? `no review document: ${path}: ${problems.join(", ")}` : null };
+};
+
+/**
+ * ROL-R2: whether a commit is a merge as the loop makes them: a base of the mailbox into the task's branch, in the
+ * loop's words, holding exactly what git merges by itself.
+ */
+const isBaseMerge = (checkout, branch, { subject, tree, parents }) => {
+  const base = mergedBase(subject, branch);
+  if (base === null || parents.length !== 2) return false;
+  // main too: a base merged since may be gone from the mailbox.
+  if (![`origin/${base}`, "origin/main"].some((ref) => contains(checkout, parents[1], ref))) return false;
+  const merged = git(checkout, "merge-tree", "--write-tree", "--no-messages", ...parents);
+  return merged.status === 0 && merged.out === tree;
+};
+
+/**
+ * ROL-R2: the last commit the session left, from `ref` down, the loop's merges on top skipped (made before a retry,
+ * FLW-R3): { commit, subject }, or { problem } when git can't read it.
+ */
+const lastSessionCommit = (checkout, branch, ref) => {
+  const shown = git(checkout, "show", "-s", "--format=%H%n%T%n%P%n%s", ref);
+  if (shown.status !== 0) return { problem: shown.err };
+  const [commit, tree, parents, subject] = shown.out.split("\n");
+  const read = { commit, tree, parents: parents.split(" ").filter(Boolean), subject: subject ?? "" };
+  return isBaseMerge(checkout, branch, read) ? lastSessionCommit(checkout, branch, read.parents[0]) : read;
+};
+
+/** ROL-R2: why the last commit of the task's branch isn't its report (lastCommitProblem), or null. */
+const readLastCommit = (checkout, task, reportPath) => {
+  const unread = (err) => `can't read the last commit of ${task.branch} (git): ${err}`;
+  const last = lastSessionCommit(checkout, task.branch, `refs/heads/${task.branch}`);
+  if (last.problem !== undefined) return unread(last.problem);
+  const changed = git(checkout, "diff", "--name-only", "--no-renames", "-z", `${last.commit}^1`, last.commit);
+  if (changed.status !== 0) return unread(changed.err);
+  return lastCommitProblem({ subject: last.subject, changedPaths: changed.out.split("\0").filter(Boolean), reportPath, branch: task.branch, id: task.id });
 };
 
 /**
@@ -494,13 +529,17 @@ const reusedPassNote = (paths, task, settings, tip) => {
 
 /**
  * What a done session left out, before any check or push, as generalReviewVerdict says it: its review document (DIR-R8),
- * the agents its own log shows (CHK-R9), and the general review its prompt gave a command for (CUT-R6).
+ * the agents its own log shows (CHK-R9), that document as its last commit (ROL-R2), and the general review its prompt
+ * gave a command for (CUT-R6). The agents and the last commit are told together, so one retry can mend both.
  */
 const judgeReviews = (paths, task, checkout) => {
-  const { text: documentText, problem } = readReviewDocument(checkout, task);
-  const { session, generalReviewCommand } = task.attempts.at(-1);
+  const { path, text: documentText, problem } = readReviewDocument(checkout, task);
+  const { session, generalReviewCommand, correction } = task.attempts.at(-1);
   const logText = readIfPresent(join(paths.sessions, session)) ?? "";
-  const failure = problem === null ? reviewMissingVerdict(logText) : { result: "failed", reason: problem };
+  // The agents first: refusedFor (review-ran.mjs) knows their refusal by the reason's start. A correction isn't judged by
+  // its last commit until ROL-S12, nor the answer to a blocked task never delivered (FLW-R10), a correction too, until ROL-S13.
+  const reasons = problem === null ? [reviewMissingVerdict(logText)?.reason, correction ? null : readLastCommit(checkout, task, path)].filter(Boolean) : [problem];
+  const failure = reasons.length > 0 ? { result: "failed", reason: reasons.join("; ") } : null;
   return generalReviewVerdict({ command: generalReviewCommand ?? null, logText, documentText, attempts: task.attempts, failure });
 };
 
@@ -825,7 +864,7 @@ const prompt = ({ project, item, task, outcomePath, conflict, place, fullCheckCo
  * The base merged into what the checkout has, git's result as it is (a conflict left in progress). FLW-D16: the host
  * pushes to GitHub only merges with this exact message. --ff: a fast-forward when possible, whatever merge.ff says.
  */
-const mergeCommit = (checkout, branch, base, commit) => git(checkout, "merge", "-q", "--ff", "--no-edit", "-m", `Merge branch '${base}' into ${branch}`, commit);
+const mergeCommit = (checkout, branch, base, commit) => git(checkout, "merge", "-q", "--ff", "--no-edit", "-m", baseMergeSubject(base, branch), commit);
 
 /**
  * DIR-R10, FLW-R3, DIR-D20: the base (main, or the unmerged branch the task stacks on) merged into what the checkout
