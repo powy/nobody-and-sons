@@ -13,7 +13,8 @@ import { endOf, lastEndedPr } from "./pr-ready-plan.ts";
 import { ALL_CHECKS, nameProblems, notChecked, problem, problemLines, problemsHeadline, shownValue } from "./pr-problems-plan.ts";
 import { mainsNow } from "./pr-sync-io.mjs";
 import { SYNC_LOCK } from "./pr-sync-plan.mjs";
-import { readBranchChecks } from "./state-copy-io.ts";
+import { vmWorkLines } from "./pr-vm-work-plan.ts";
+import { readBranchChecks, readVmWork } from "./state-copy-io.ts";
 
 const HEADS = "refs/heads/";
 const stop = (error) => ({ ok: false, error: printable(error) });
@@ -197,7 +198,9 @@ const readEntries = (config, project, prsOf, refs, order, sentBases, readEnded) 
  * {problems, entries (the branches that can go, in order), bases (each branch to send, in order, with its base; null:
  * not known), nothing (those already in main), names, tips (name → the mailbox's commit), pullRequests (name → its open
  * PR, those of the bases left out included), lastPullRequests (SND-Q8; empty unless readEnded), checks (each branch to
- * send → what its checks record proves) and copyAge (SND-R3: information, never a problem)}. named: only names the gate accepts; null: every branch of the mailbox not in its main, by name (SND-R2).
+ * send → what its checks record proves), copyAge and vmWork (each branch to send → the work its VM still has on it)
+ * (SND-R3, SND-R9: information, never a problem)}. named: only names the gate accepts; null: every branch of the
+ * mailbox not in its main, by name (SND-R2).
  * timeoutMs: the limit of each gh call (none: waits). readEnded: how each branch's last PR ended is read too: only for
  * what judges a branch ready, never for a send of named branches.
  */
@@ -256,6 +259,7 @@ export const readBatch = (config, project, named, { bundle, factoryUid, gh, time
     pullRequests: new Map([...[...sentBases].map(([name, pr]) => [name, openPullRequest(config, project, pr, refs.get(`${HEADS}${name}`))]), ...read.pullRequests]),
     lastPullRequests: read.lastPullRequests,
     ...readBranchChecks(config, project, toSend.map((name) => ({ name, tip: refs.get(`${HEADS}${name}`) }))),
+    vmWork: readVmWork(config, project, toSend),
   };
 };
 
@@ -366,6 +370,7 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
     for (const { name } of nothing) say(`${name}'s tip is already in main: nothing to send`);
     return { ok: true };
   }
-  const unproven = unprovenLines(entries.map(({ name }) => name), read);
-  return sendApproved(config, project, entries, approvalLines(project, [...entries, ...nothing], unproven), { gh, confirm, say });
+  const sending = entries.map(({ name }) => name);
+  const notes = [...unprovenLines(sending, read), ...vmWorkLines(sending, read)];
+  return sendApproved(config, project, entries, approvalLines(project, [...entries, ...nothing], notes),{ gh, confirm, say });
 };

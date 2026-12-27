@@ -71,13 +71,14 @@ export const notReadyReasons = (branches: BranchToJudge[], { pullRequests, lastP
     return base === "main" || (judged && !reasonsOf(judged).length) ? null : baseRefusal(base, pullRequests.get(base));
   };
   // A base is an ancestor of its branch: going from base to base always ends at main or at a branch not in the list.
-  const reasonsOf = ({ branch, base, problems, checks, inMain }: BranchToJudge): string[] => {
+  const reasonsOf = ({ branch, base, problems, checks, vmWork, inMain }: BranchToJudge): string[] => {
     if (inMain) return ["its tip is already in main"];
     const found = realProblems(problems).length;
     if (found) return [counted(found, "problem", "problems")];
     const [open, last] = [pullRequests.get(branch), lastPullRequests.get(branch)];
     return [
       checks?.state === "full-pass" ? null : "no full check at its tip",
+      vmWork.some(({ moves }) => moves) ? "work waiting in its VM" : null,
       open ? openRefusal(open) : last ? endedRefusal(last) : null,
       refusalOfBase(base),
     ].filter((reason) => reason !== null);
@@ -85,11 +86,12 @@ export const notReadyReasons = (branches: BranchToJudge[], { pullRequests, lastP
   return new Map(branches.map((branch) => [branch.branch, reasonsOf(branch)]));
 };
 
-/** One branch left out: its reasons, then the first line of its first problem. */
-const leftOutBranch = ({ branch, notReady, checks, problems }: CheckedBranch): string[] => {
+/** One branch left out: its reasons, with what its checks and its VM's work say, then the first line of its first problem. */
+const leftOutBranch = ({ branch, notReady, checks, vmWork, problems }: CheckedBranch): string[] => {
   const unproven = checks && checks.state !== "full-pass" && !problems.length ? ` (checks: ${checksText(checks)})` : "";
+  const atWork = vmWork.length && !problems.length ? ` (vm: ${vmWork.map(({ text }) => text).join("; ")})` : "";
   const [first] = problemTexts([...realProblems(problems), ...problems]);
-  return [`    ${shownValue(branch)}: ${notReady.join("; ")}${unproven}`, ...(first === undefined ? [] : [`    ${first}`])];
+  return [`    ${shownValue(branch)}: ${notReady.join("; ")}${unproven}${atWork}`, ...(first === undefined ? [] : [`    ${first}`])];
 };
 
 /**

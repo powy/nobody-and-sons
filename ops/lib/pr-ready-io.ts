@@ -6,6 +6,7 @@ import { checkedBranches } from "./pr-check-plan.ts";
 import type { BatchFacts } from "./pr-check-plan.ts";
 import { printable } from "./pr-plan.mjs";
 import { choiceLine, leftOutLines, nothingReadyLine } from "./pr-ready-plan.ts";
+import { vmWorkLines } from "./pr-vm-work-plan.ts";
 
 export type ReadyOptions = {
   dryRun: boolean;
@@ -57,5 +58,7 @@ export const runReady = (config: object, project: string, { dryRun, bundle, fact
       const basePr = ready.has(entry.base) ? undefined : read.pullRequests.get(entry.base)?.number;
       return basePr === undefined ? entry : { ...entry, basePr };
     });
-  return sendApproved(config, project, entries, [...leftOut, ...approvalLines(project, entries, [choice])], { gh, confirm, say });
+  // SND-Q9: a ready branch can still have something to say of its VM (it can't follow its base).
+  const notes = [choice, ...vmWorkLines(entries.map(({ name }) => name), read)];
+  return sendApproved(config, project, entries, [...leftOut, ...approvalLines(project, entries, notes)],{ gh, confirm, say });
 };

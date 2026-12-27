@@ -36,7 +36,11 @@ export type Propagation = { task: string; result?: string; summary?: string; que
 export type CorrectionRecord = { file: string; task?: string; receivedAt?: string; startedAt?: string; endedAt?: string; result?: string; summary?: string; tip?: string; propagated?: Propagation[] };
 export type NotFollowing = { base?: string; reason?: string; question?: string };
 
+/** SND-R9: how an upkeep or an impact stands, when it still has work to do. */
+export type SessionState = "due" | "running";
+
 // workTip (FLW-S2): the tip of the task's own work, when the loop recorded one (a refresh moves `tip`, never it).
+// upkeep, impact, runningCorrection (the correction file its running attempt runs), retired (FLW-R15): SND-R9.
 export type TaskState = {
   id: string;
   branch: string;
@@ -49,9 +53,13 @@ export type TaskState = {
   workTip?: string;
   corrections?: CorrectionRecord[];
   notFollowing?: NotFollowing;
+  upkeep?: SessionState;
+  impact?: SessionState;
+  runningCorrection?: string;
+  retired?: true;
 };
 
-const text = (value: unknown): string => (typeof value === "string" ? value : "");
+const text =(value: unknown): string => (typeof value === "string" ? value : "");
 
 export const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 
@@ -87,6 +95,21 @@ const propagatedOf = (value: unknown): { propagated?: Propagation[] } => {
 
 /** FLW-R6: the mark of a branch that can't follow its base, when it is one. */
 const notFollowingOf = (value: unknown): { notFollowing?: NotFollowing } => (isObject(value) ? { notFollowing: stringFields(value, NOT_FOLLOWING_FIELDS) } : {});
+
+/** SND-R9: the state of an upkeep or an impact, when it is due or running. */
+const sessionStateOf = (value: unknown): SessionState | undefined => (isObject(value) && (value.state === "due" || value.state === "running") ? value.state : undefined);
+
+/** SND-R9: the work the loop still has on the task, and whether it retired it (skills/director/lib/retire.mjs). */
+const workOf = ({ state, upkeep, impact, merged }: Record<string, unknown>, lastAttempt: unknown): Pick<TaskState, "upkeep" | "impact" | "runningCorrection" | "retired"> => {
+  const [upkeepState, impactState] = [sessionStateOf(upkeep), sessionStateOf(impact)];
+  const correction = state === "running" && isObject(lastAttempt) ? text(lastAttempt.correction) : "";
+  return {
+    ...(upkeepState ? { upkeep: upkeepState } : {}),
+    ...(impactState ? { impact: impactState } : {}),
+    ...(correction ? { runningCorrection: correction } : {}),
+    ...(typeof merged === "string" ? { retired: true } : {}),
+  };
+};
 const TASK_ID = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 /** REV-R2, R4: a task state file (DIR-R11, with S1's tip and base) read; {error} when it isn't one. */
@@ -119,6 +142,7 @@ export const parseTaskState = (source: string): (TaskState & { error?: undefined
     ...(isOid(fields.workTip) ? { workTip: fields.workTip as string } : {}),
     ...correctionsOf(fields.corrections),
     ...notFollowingOf(fields.notFollowing),
+    ...workOf(fields, last),
   };
 };
 

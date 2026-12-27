@@ -64,6 +64,12 @@ const listOrEmpty = (dir) => {
   }
 };
 
+/** SND-R9: the names of the files in a folder of the copy; none when it is missing, a link, or can't be listed. */
+export const listCopyFiles = (dir) => {
+  if (!lstatOrNull(dir)?.isDirectory()) return [];
+  return listOrEmpty(dir).filter((name) => lstatOrNull(join(dir, name))?.isFile());
+};
+
 /**
  * PRM-R5: the checks records of the hourly copy, by branch ({error} when unreadable): only checks/<type>/<slug>.json
  * (a branch is <type>/<slug>, the slug without a slash), no link followed, at most RECORDS_MAX read; others noted.
@@ -202,20 +208,18 @@ export const readTasks = (tasksDir, parse = parseTaskState) => {
 };
 
 /**
- * REV-R4, R7: the done tasks' branches whose recorded tip is in the staging repo's main (an ancestor of it): merged.
+ * REV-R4, R7: the done tasks whose recorded tip is in the staging repo's main (an ancestor of it): merged.
  * FLW-S2: or the tip of their own work (a branch refreshed after it was sent, merged at that earlier tip).
  * A tip it doesn't have, or no staging repo, or git failing: not known merged.
  */
-const mergedBranches = (staging, tasks) => {
-  if (!existsSync(staging)) return new Set();
+export const mergedTasks = (staging, tasks) => {
+  if (!existsSync(staging)) return [];
   const inMain = (commit) => isOid(commit) && stagingGit(staging, ["merge-base", "--is-ancestor", commit, `${HEADS}main`]).status === 0;
-  return new Set(
-    tasks
-      .filter((task) => task.state === "done" && isOid(task.tip))
-      .filter((task) => inMain(task.tip) || inMain(task.workTip))
-      .map((task) => task.branch),
-  );
+  return tasks.filter((task) => task.state === "done" && isOid(task.tip)).filter((task) => inMain(task.tip) || inMain(task.workTip));
 };
+
+/** REV-R4, R7: the branches of the tasks known merged. */
+const mergedBranches = (staging, tasks) => new Set(mergedTasks(staging, tasks).map((task) => task.branch));
 
 /**
  * REV-R4, R7: what the loop director's files say: its branches waiting for review in their order, each with its review
