@@ -1,6 +1,7 @@
 // nbs pr (spec docs/specs/PRM-pr-and-meetings.md, PRM-S1, PRM-R1, R2, R9, PRM-D12): the pure parts: which branch, the
 // PR's title and body, the staging repo's mirror of the bundle, the commands. Pure.
 import { BRANCH_TYPES } from "../hooks/pre-receive.mjs";
+import { titleFault } from "./commit-title.ts";
 import { FACTORY, checkoutPath, workspacePaths } from "./layout.mjs";
 import { WRAPPERS } from "./bundle-wrappers.mjs";
 import { shellLine } from "./nbs-steps.mjs";
@@ -24,6 +25,19 @@ const titleForm = (branch) => new RegExp(`^${branch.split("/")[0]}(\\([^()\\s]+\
 export const prTitle = (branch, commits) => {
   const form = titleForm(branch);
   return commits.filter((commit) => !commit.merge).map((commit) => commit.subject).find((subject) => form.test(subject)) ?? null;
+};
+
+// One of the types a branch can have: the types CI accepts in a PR's title (.github/workflows/pr-title.yml).
+const TITLE_TYPE = new RegExp(`^(${BRANCH_TYPES.join("|")})(?=[(!:])`);
+
+/** The type of a PR's title, or null when it has none of a branch's. */
+const titleType = (title) => TITLE_TYPE.exec(title)?.[1] ?? null;
+
+/** SND-R8: what the lists say of a title whose type isn't the branch's; null when they are the same, or it has none. */
+export const titleTypeNote = (branch, title) => {
+  const type = titleType(title);
+  const branchType = branch.split("/")[0];
+  return type === null || type === branchType ? null : `title: type ${type}, branch type ${branchType}`;
 };
 
 // PRM-D20: a kit report's place and task ID (DIR-D23, the projects' CI): docs/reports/<task ID>.md or
@@ -76,20 +90,26 @@ export const cutValue = (text, max = VALUE_MAX) => (text.length > max ? `${text.
 /** Review: text of the VM's quoted in an error, cut so one line can't fill the terminal. */
 const quoted = (text) => (text.length > 80 ? `${text.slice(0, 80)}…` : text);
 
+/** SND-R8: why a PR can't take this title, or null: the commit title rule, with one of the types CI accepts for a PR. */
+const reportTitleProblem = (title) => {
+  // The commit title rule also accepts `style` and git's own `Revert "…"`, which CI refuses in a PR's title.
+  const fault = titleType(title) === null ? { kind: "form" } : titleFault(title);
+  if (fault === null) return null;
+  return fault.kind === "form" ? `is not "<type>(<scope>): <what it does>", type one of ${BRANCH_TYPES.join(", ")}, scope of letters, digits and . / _ -` : "says nothing about the change";
+};
+
 /**
- * PRM-R2, PRM-D20: the PR's title from the branch's kit report: {title}; {error} when its first line isn't `# `
- * or its title hasn't the branch's type; null when the branch adds no kit report (R2's commit rule applies).
+ * PRM-R2, PRM-D20: the PR's title from the branch's kit report, whatever its type (SND-D3): {title}; {error} when its
+ * first line isn't `# ` or a PR can't take its title; null when the branch adds no kit report (R2's commit rule applies).
  */
-export const reportTitle = (branch, reports) => {
+export const reportTitle = (reports) => {
   const report = kitReportOf(reports);
   if (report === null) return null;
   const first = linesOf(report.text).find((line) => line.trim() !== "") ?? "";
   if (!first.startsWith("# ")) return { error: `${cutValue(printable(report.path))} has no '# <PR title>' first line (PRM-D20): nothing was pushed; fix the report in the VM` };
   const title = first.slice(2).trim();
-  if (!titleForm(branch).test(title)) {
-    return { error: `${cutValue(printable(report.path))}'s title "${quoted(title)}" is not "${branch.split("/")[0]}(<scope>): …", the branch's type (PRM-R2, PRM-D20): nothing was pushed; fix the report in the VM` };
-  }
-  return { title };
+  const why = reportTitleProblem(title);
+  return why === null ? { title } : { error: `${cutValue(printable(report.path))}'s title "${quoted(title)}" ${why} (PRM-D20, SND-R8): nothing was pushed; fix the report in the VM` };
 };
 
 /** A header value left out of the description: empty, or `none` (with a remark or not: `none yet`). */
@@ -181,7 +201,7 @@ export const prDryRunLines = (config, project, branch, { base = "main" } = {}) =
     `${shellLine(["git", `--git-dir=${paths.staging}`, "index-pack", "--stdin", "--strict", "--fix-thin"])} < the bundle's pack`,
     `${shellLine(["git", `--git-dir=${paths.staging}`, "update-ref", "--stdin"])} (its branches mirror the bundle's)`,
     shellLine(["git", `--git-dir=${paths.staging}`, "repack", "-a", "-d", "-q"]),
-    `${shellLine(["git", `--git-dir=${paths.staging}`, "log", "--no-show-signature", "--reverse", `refs/heads/${branch}`, "--not", "refs/heads/main"])}: the title and description: the branch's kit report's (its # line and Context, PRM-D20), else the first commit with the branch's type (PRM-R2); none, or a kit report's title without that type, stops here`,
+    `${shellLine(["git", `--git-dir=${paths.staging}`, "log", "--no-show-signature", "--reverse", `refs/heads/${branch}`, "--not", "refs/heads/main"])}: the title and description: the branch's kit report's (its # line and Context, PRM-D20), else the first commit with the branch's type (PRM-R2); none, or a kit report's title that a PR can't take (SND-R8), stops here`,
     `cd ${checkout}`,
     shellLine(["git", "-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true", "fetch", "--no-tags", "--no-recurse-submodules", paths.staging, `refs/heads/${branch}:refs/heads/${branch}`]),
     shellLine(pushWords(branch)),

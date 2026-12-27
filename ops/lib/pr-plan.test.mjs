@@ -187,28 +187,26 @@ const kitReport = (fields = {}) =>
   ].join("\n");
 
 test("PRM-R2, PRM-D20: a kit report's # line is the PR's title; a branch without one keeps the commit rule (null)", () => {
-  assert.deepEqual(reportTitle("feat/cart", [{ path: KIT, text: kitReport() }]), { title: "feat(cart): add the cart" });
-  assert.deepEqual(reportTitle("feat/cart", [{ path: "docs/reports/CART/S1_2026-12-12-1015Z_none_cart.md", text: kitReport() }]), { title: "feat(cart): add the cart" });
-  assert.deepEqual(reportTitle("feat/cart", [{ path: KIT, text: kitReport({ title: "feat!: drop the old cart" }) }]), { title: "feat!: drop the old cart" });
+  assert.deepEqual(reportTitle([{ path: KIT, text: kitReport() }]), { title: "feat(cart): add the cart" });
+  assert.deepEqual(reportTitle([{ path: "docs/reports/CART/S1_2026-12-12-1015Z_none_cart.md", text: kitReport() }]), { title: "feat(cart): add the cart" });
+  assert.deepEqual(reportTitle([{ path: KIT, text: kitReport({ title: "feat!: drop the old cart" }) }]), { title: "feat!: drop the old cart" });
   // Not a kit report's place or name: R2 as before.
-  assert.equal(reportTitle("feat/cart", []), null);
-  assert.equal(reportTitle("feat/cart", [{ path: "docs/reports/cart.md", text: kitReport() }]), null);
-  assert.equal(reportTitle("feat/cart", [{ path: "docs/reports/2026-12-12-1015Z_cart.md", text: kitReport() }]), null);
-  assert.equal(reportTitle("feat/cart", [{ path: "docs/reports/2026-13-12-1015Z_none_cart.md", text: kitReport() }]), null);
+  assert.equal(reportTitle([]), null);
+  assert.equal(reportTitle([{ path: "docs/reports/cart.md", text: kitReport() }]), null);
+  assert.equal(reportTitle([{ path: "docs/reports/2026-12-12-1015Z_cart.md", text: kitReport() }]), null);
+  assert.equal(reportTitle([{ path: "docs/reports/2026-13-12-1015Z_none_cart.md", text: kitReport() }]), null);
 });
 
 test("PRM-D20: with several kit reports, the newest task ID's counts", () => {
   const older = { path: "docs/reports/2026-12-11-0900Z_none_cart.md", text: kitReport({ title: "feat(cart): the older" }) };
   const newer = { path: "docs/reports/CART/S1_2026-12-12-1015Z_none_cart.md", text: kitReport() };
-  assert.deepEqual(reportTitle("feat/cart", [newer, older]), { title: "feat(cart): add the cart" });
-  assert.deepEqual(reportTitle("feat/cart", [older, newer]), { title: "feat(cart): add the cart" });
+  assert.deepEqual(reportTitle([newer, older]), { title: "feat(cart): add the cart" });
+  assert.deepEqual(reportTitle([older, newer]), { title: "feat(cart): add the cart" });
   assert.match(prBody({ reports: [older, newer], commits: [] }), /^Report: docs\/reports\/CART\/S1_2026-12-12-1015Z_none_cart\.md$/m);
 });
 
-test("SND-R8, SND-D3: a kit report's title is the PR's whatever its type; the branch's type doesn't matter", () => {
-  const titled = (branch, title) => reportTitle(branch, [{ path: KIT, text: kitReport({ title }) }]);
-  assert.deepEqual(titled("feat/cart", "fix(cart): keep the items"), { title: "fix(cart): keep the items" });
-  assert.deepEqual(titled("fix/cart", "feat!: drop the old cart"), { title: "feat!: drop the old cart" });
+test("SND-R8, SND-D3: a kit report's title is the PR's whatever its type", () => {
+  assert.deepEqual(reportTitle([{ path: KIT, text: kitReport({ title: "fix(cart): keep the items" }) }]), { title: "fix(cart): keep the items" });
 });
 
 test("SND-R8: the two types are said when they differ, and only then", () => {
@@ -230,17 +228,17 @@ test("SND-R8, PRM-D20: a kit report's title that a PR can't take, or no title, s
     ["feature(cart): add it", form],
     ["style(cart): spaces", form],
     ['Revert "feat(cart): add the cart"', form],
-    ["feat(cart,menu): add them", form],
+    ["feat(cart,menu): add them", /<type>\(<scope>\).*scope of letters, digits and \. \/ _ -/],
     ["feat: update", saysNothing],
     ["fix(cart): wip", saysNothing],
   ];
   for (const [title, why] of refused) {
-    const { error = "" } = reportTitle("feat/cart", [{ path: KIT, text: kitReport({ title }) }]);
+    const { error = "" } = reportTitle([{ path: KIT, text: kitReport({ title }) }]);
     assert.ok(error.startsWith(`${KIT}'s title "${title}"`), `${title}: ${error}`);
     assert.match(error, why);
     assert.match(error, /nothing was pushed; fix the report in the VM$/);
   }
-  assert.match(reportTitle("feat/cart", [{ path: KIT, text: "no title line\n## Context\nx\n" }]).error, /# <PR title>/);
+  assert.match(reportTitle([{ path: KIT, text: "no title line\n## Context\nx\n" }]).error, /# <PR title>/);
 });
 
 test("PRM-R2, PRM-D20: a kit report's PR description: its Context as written, then Report, Spec and Ticket lines", () => {
@@ -269,7 +267,7 @@ test("PRM-D20 (review): the Context heading as the director's check reads it; he
 });
 
 test("PRM-D20 (review): a wrong kit-report title quoted in the error is cut, so one line can't fill the terminal", () => {
-  const long = reportTitle("feat/cart", [{ path: KIT, text: kitReport({ title: `style(cart): ${"x".repeat(500)}` }) }]);
+  const long = reportTitle([{ path: KIT, text: kitReport({ title: `style(cart): ${"x".repeat(500)}` }) }]);
   assert.ok(long.error.length < 400, long.error.length);
   assert.match(long.error, /x…"/);
 });
@@ -296,7 +294,7 @@ test("SND-R1 (review): a long title with a control character, or a long report p
   assert.ok(refusal.length < 300, String(refusal.length));
   const path = `docs/reports/2026-12-12-1015Z_none_${"a".repeat(5000)}.md`;
   for (const text of ["no title", "# style: not a type of a PR\n"]) {
-    const { error } = reportTitle("feat/cart", [{ path, text }]);
+    const { error } = reportTitle([{ path, text }]);
     assert.match(error, /^docs\/reports\/2026-12-12-1015Z_none_a+…/);
     assert.match(error, /nothing was pushed; fix the report in the VM$/);
     assert.ok(error.length < 500, String(error.length));

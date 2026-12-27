@@ -1,5 +1,6 @@
 // nbs pr with a batch of branches (spec docs/specs/PRM-pr-and-meetings.md, PRM-D15, by: user, 2026-12-08; PRM-D16):
 // each branch's base and the order, and the lines shown before the one approval. Pure.
+import { titleTypeNote } from "./pr-plan.mjs";
 
 /**
  * PRM-D16: the base of each branch (the nearest branch of the batch its tip descends from, else main) and the order
@@ -75,12 +76,18 @@ const descriptionLines = (body) => {
   return [...shown, ...(rest > 0 ? [`     … ${rest} more line${rest === 1 ? "" : "s"}`] : [])];
 };
 
+/** SND-R8: the line under a branch whose title has another type; none when they are the same. */
+const typeLines = ({ name, title }) => {
+  const note = titleTypeNote(name, title);
+  return note === null ? [] : [`     ${note}`];
+};
+
 /**
  * PRM-D15, PRM-D20: the lines shown before the one question: every branch to send, numbered in order, with its base
- * and title, and under it the description its new PR gets (none for a PR already open: nothing new is sent to it);
- * those already in main; the question last (the only line ending with "?"). PRM-D21: a base left out of the batch is
- * named with its open PR (basePr). SND-R3, SND-R5: noteLines, what is said of the branches' checks, or of the choice of
- * --ready, just before the question.
+ * and title, and under it the types when they differ (SND-R8) and the description its new PR gets (none for a PR
+ * already open: nothing new is sent to it); those already in main; the question last (the only line ending with "?").
+ * PRM-D21: a base left out of the batch is named with its open PR (basePr). SND-R3, SND-R5: noteLines, what is said of
+ * the branches' checks, or of the choice of --ready, just before the question.
  * @param {Array<{name: string, base?: string, basePr?: number, title?: string, nothing?: boolean, openPr?: number, body?: string}>} entries in order
  */
 export const approvalLines = (project, entries, noteLines = []) => {
@@ -88,7 +95,7 @@ export const approvalLines = (project, entries, noteLines = []) => {
   const count = `${sending.length} branch${sending.length === 1 ? "" : "es"}`;
   return [
     `nbs pr ${project}: to GitHub, in this order (each pushed, then its PR opened against its base, or its open PR updated):`,
-    ...sending.flatMap((entry, index) => [`  ${index + 1}. ${entry.name} → ${entry.base}${entry.basePr ? ` (PR #${entry.basePr} open)` : ""}: ${entry.title}${entry.openPr ? ` (PR #${entry.openPr} open: its new commits added)` : ""}`, ...(entry.openPr ? [] : descriptionLines(entry.body))]),
+    ...sending.flatMap((entry, index) => [`  ${index + 1}. ${entry.name} → ${entry.base}${entry.basePr ? ` (PR #${entry.basePr} open)` : ""}: ${entry.title}${entry.openPr ? ` (PR #${entry.openPr} open: its new commits added)` : ""}`, ...typeLines(entry), ...(entry.openPr ? [] : descriptionLines(entry.body))]),
     ...entries.filter((entry) => entry.nothing).map((entry) => `  ${entry.name}: already in main, nothing to send`),
     ...noteLines,
     `Push these ${count} to GitHub and open their PRs, yes or no?`,

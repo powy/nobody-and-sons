@@ -2,6 +2,7 @@
 // Pure: pr-check-io.ts makes the checks.
 import { checksText, copyAgeText } from "./pr-checks-plan.ts";
 import type { BranchChecks, ChecksFacts } from "./pr-checks-plan.ts";
+import { titleTypeNote } from "./pr-plan.mjs";
 import { problemTexts, realProblems, shownValue } from "./pr-problems-plan.ts";
 import type { Problem } from "./pr-problems-plan.ts";
 import { notReadyReasons } from "./pr-ready-plan.ts";
@@ -85,9 +86,10 @@ const branchLine = ({ branch, tip, base, title }: CheckedBranch): string => {
 
 const linesOf = (checked: CheckedBranch): string[] => {
   const { pullRequest, checks, notReady } = checked;
+  const typeNote = checked.title === null ? null : titleTypeNote(checked.branch, checked.title);
   // A branch in main has nothing to send; it can still have a problem of the checkout (checked out there).
   const first = checked.inMain ? `${shownValue(checked.branch)}'s tip is already in main: nothing to send` : branchLine(checked);
-  return [first, ...(pullRequest ? [`  pull request #${pullRequest.number} open, ${PLACES[pullRequest.place]}`] : []), ...problemTexts(checked.problems), ...(checks ? [`  checks: ${checksText(checks)}`] : []), ...(checked.inMain ? [] : [notReady.length ? `  not ready: ${notReady.join("; ")}` : "  ready"])];
+  return [first, ...(typeNote === null ? [] : [`  ${typeNote}`]), ...(pullRequest ? [`  pull request #${pullRequest.number} open, ${PLACES[pullRequest.place]}`] : []), ...problemTexts(checked.problems), ...(checks ? [`  checks: ${checksText(checks)}`] : []), ...(checked.inMain ? [] : [notReady.length ? `  not ready: ${notReady.join("; ")}` : "  ready"])];
 };
 
 /** SND-R5: how many branches are ready, not ready, and with problems, those in main aside; none: no line. */
@@ -104,8 +106,9 @@ const countLines = (branches: CheckedBranch[]): string[] => {
 };
 
 /**
- * SND-R2, SND-R3, SND-R5: the list: the state copy's age, when a branch's checks are said; each branch with its pull
- * request, its problems, its checks, and whether it is ready or why not; then the count.
+ * SND-R2, SND-R3, SND-R5: the list: the state copy's age, when a branch's checks are said; each branch with its title's
+ * type when it isn't the branch's (SND-R8), its pull request, its problems, its checks, and whether it is ready or why
+ * not; then the count.
  */
 export const checkLines = (branches: CheckedBranch[], copyAge: number | null): string[] => {
   if (!branches.length) return ["every branch of the mailbox is in its main: nothing to check"];
