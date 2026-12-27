@@ -116,6 +116,17 @@ if [ -n "$DIRECTOR_FILL" ]; then
   esac
   exit 0
 fi
+# ROL-R16: its session id: the one --resume gives, else a new one. With $HOME/transcript.gone, a resumed session ends as
+# the CLI (2.1.358) does for an id it doesn't know: no turn, no mode used up.
+sid=""; before=""
+for arg in "$@"; do [ "$before" != --resume ] || sid="$arg"; before="$arg"; done
+if [ -n "$sid" ] && [ -f "$HOME/transcript.gone" ]; then
+  echo "No conversation found with session ID: $sid"
+  printf '{"type":"result","subtype":"error_during_execution","num_turns":0,"errors":["No conversation found with session ID: %s"]}\\n' "$sid"
+  exit 1
+fi
+[ -n "$sid" ] || sid=$(cat /proc/sys/kernel/random/uuid)
+printf '{"type":"system","subtype":"init","session_id":"%s"}\\n' "$sid"
 n=$(cat "$HOME/sessions.count" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$HOME/sessions.count"
 mode=$(sed -n "\${n}p" "$HOME/stub.mode"); [ -n "$mode" ] || mode=$(tail -n 1 "$HOME/stub.mode")
 echo "$DIRECTOR_TASK $DIRECTOR_BRANCH $(git branch --show-current) $PWD" >> "$HOME/sessions.seen"
@@ -3951,6 +3962,269 @@ test("CUT-R6, DIR-R1: a session is judged by the command its prompt gave: one se
     assert.deepEqual([task.state, task.attempts.length], ["done", 1], JSON.stringify(task));
     assert.ok(!reviewCopyOf(home, "a").includes(NOT_ATTEMPTED));
   }
+});
+
+// ROL-S24 (ROL-R16): a correction interrupts the running task, which goes on afterwards from where it was.
+const sessionLog = (home, attempt) => join(home, ".agent-workflow", "logs", "shop", "director", "sessions", attempt.session);
+/** The task's session has started: its log holds its id and its finished reviews. */
+const waitSession = (home, id) =>
+  waitFor(() => /"tool_use_id":"t-arbiter","status":"completed"/.test(readFileSync(sessionLog(home, taskState(home, id).attempts.at(-1)), "utf8")), `the session of ${id}`);
+/** a delivered, then b's session running in the checkout with something uncommitted. */
+const buildingHome = (name, { modes, settings = {} }) => {
+  const home = makeHome(name, { roadmap: "- a: First\n- b: Second\n", modes: ["done", "sleep", ...modes], settings });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  waitFor(() => existsSync(join(shop(home), "half-b.txt")), "b's work");
+  return home;
+};
+const results = (home, id) => taskState(home, id).attempts.map((attempt) => attempt.result);
+const isRunning = (home, id) => taskState(home, id).state === "running" && taskState(home, id).attempts.at(-1).result === undefined;
+
+test("ROL-R16, CHK-R9: a correction of a delivered branch interrupts the running task, runs, then the same session goes on, before any refresh; its earlier reviews count", () => {
+  const home = buildingHome("interrupt-resume", { modes: ["correct", "done-noagents"], settings: { maxAttempts: 1 } });
+  const file = writeCorrection(home, "20261227T080000Z", "a");
+  step(home);
+  const [interrupted] = taskState(home, "b").attempts;
+  assert.equal(taskState(home, "b").state, "waiting");
+  assert.equal(interrupted.result, "interrupted");
+  assert.ok(interrupted.reason.includes(file), interrupted.reason);
+  assert.match(interrupted.sessionId, /^[0-9a-f-]{36}$/);
+  assert.ok(existsSync(join(home, "interrupted")), "the session got SIGINT");
+  assert.equal(git(shop(home), "log", "-1", "--format=%B", "feat/b"), keptWork("b", "interrupted"));
+  assert.match(step(home).stdout, /a: started attempt 2 on feat\/a .*correction/);
+  assert.equal(settle(home, "a").state, "done");
+  assert.deepEqual(correctionsIn(home, "done"), [file]);
+  const settingsPath = join(folder(home), "settings.json");
+  const settings = readFileSync(settingsPath, "utf8");
+  writeFileSync(settingsPath, JSON.stringify({ ...JSON.parse(settings), quota: { fiveHourPercent: 0 } }));
+  step(home);
+  assert.deepEqual([taskState(home, "b").state, ...results(home, "b")], ["waiting", "interrupted"], "ROL-R14: a resumed session passes the quota gate too");
+  writeFileSync(settingsPath, settings);
+  moveMain(home, "news.txt", "news\n");
+  const resumed = step(home);
+  assert.match(resumed.stdout, /b: started attempt 2 on feat\/b/);
+  assert.doesNotMatch(resumed.stdout, /merged into feat\/a/, "the refreshes wait");
+  assert.equal(taskState(home, "b").attempts[1].continues, interrupted.sessionId);
+  const call = taskCalls(home).at(-1);
+  assert.ok(call.includes(`\n--resume\n${interrupted.sessionId}\n`), call);
+  assert.ok(call.includes("\n--output-format\nstream-json\n--verbose\n--model\nsonnet\n--effort\nmedium\n"), call);
+  assert.match(call, /interrupted/);
+  assert.match(call, /main.*merged/);
+  assert.ok(call.includes(join(folder(home), "tasks", "b.outcome.json")));
+  const done = settle(home, "b");
+  assert.equal(done.state, "done", JSON.stringify(done));
+  assert.deepEqual(results(home, "b"), ["interrupted", "done"]);
+  assert.ok(mailboxBranches(home).includes("feat/b"));
+});
+
+test("ROL-R16, CHK-R9: a session that can't be resumed: a new attempt from the kept work, still not counted, judged on its own log", () => {
+  const home = buildingHome("interrupt-gone", { modes: ["correct", "done-noagents", "done"], settings: { maxAttempts: 2 } });
+  writeCorrection(home, "20261227T080000Z", "a");
+  step(home);
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  writeFileSync(join(home, "transcript.gone"), "");
+  step(home);
+  assert.equal(settle(home, "b").state, "waiting");
+  const notResumed = taskState(home, "b").attempts[1];
+  assert.deepEqual([notResumed.result, notResumed.notResumed], ["interrupted", true]);
+  assert.match(notResumed.reason, /No conversation found/);
+  step(home);
+  const call = taskCalls(home).at(-1);
+  assert.doesNotMatch(call, /--resume/);
+  assert.match(call, /Your task, one roadmap item: b: Second/);
+  assert.match(call, /attempt 1: interrupted/);
+  assert.match(call, /chore: keep the unfinished work of b/, "the kept work is named");
+  assert.ok(existsSync(join(shop(home), "half-b.txt")), "it starts from the kept work");
+  assert.equal(settle(home, "b").state, "waiting");
+  assert.match(taskState(home, "b").attempts[2].reason, /no run of the/, "the first session's reviews don't count for it");
+  step(home);
+  assert.equal(settle(home, "b").state, "done", "one failure in all");
+  assert.deepEqual(results(home, "b"), ["interrupted", "interrupted", "failed", "done"]);
+});
+
+test("ROL-R16, ROL-R21: a task interrupted twice in a row finishes first; the status says that the correction waits for it, then no longer", () => {
+  const home = buildingHome("interrupt-twice", { modes: ["correct", "sleep", "correct", "sleep", "correct"] });
+  for (const stamp of ["20261227T080000Z", "20261227T090000Z"]) {
+    waitSession(home, "b");
+    writeCorrection(home, stamp, "a");
+    step(home);
+    step(home);
+    assert.equal(settle(home, "a").state, "done");
+    step(home);
+    assert.ok(isRunning(home, "b"));
+  }
+  waitSession(home, "b");
+  const file = writeCorrection(home, "20261227T100000Z", "a");
+  const held = step(home);
+  assert.deepEqual(results(home, "b"), ["interrupted", "interrupted", undefined]);
+  assert.ok(held.stdout.includes(`correction ${file} waits`), held.stdout);
+  assert.equal(statusOf(home).correctionWaits.file, file);
+  assert.match(statusOf(home).correctionWaits.reason, /b.*twice/);
+  process.kill(-taskState(home, "b").attempts.at(-1).pid, "SIGKILL");
+  settle(home, "b");
+  assert.match(step(home).stdout, /a: started attempt 4 on feat\/a .*correction/);
+  assert.equal(statusOf(home).correctionWaits, undefined);
+});
+
+test("ROL-R16: an answer to a blocked task, a file for the running task itself, or one sent while a correction runs interrupts nothing", () => {
+  const home = makeHome("interrupt-none", { roadmap: "- a: First\n- b: Second\n", modes: ["blocked", "sleep"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "blocked");
+  step(home);
+  waitSession(home, "b");
+  writeCorrection(home, "20261227T080000Z", "a");
+  writeCorrection(home, "20261227T080000Z", "b");
+  step(home);
+  assert.ok(isRunning(home, "b"));
+  stopAll(home);
+  const correcting = makeHome("interrupt-correction", { roadmap: "- a: First\n- b: Second\n", modes: ["done", "done", "sleep"] });
+  buildAll(correcting, ["a", "b"]);
+  writeCorrection(correcting, "20261227T080000Z", "a");
+  step(correcting);
+  waitSession(correcting, "a");
+  writeCorrection(correcting, "20261227T090000Z", "b");
+  step(correcting);
+  assert.ok(isRunning(correcting, "a"), "a correction is never interrupted by another");
+  stopAll(correcting);
+});
+
+test("ROL-R16: the session of an answer to a blocked task isn't interrupted (until ROL-S13), and the status says that the correction waits for it", () => {
+  const home = makeHome("interrupt-answer-runs", { roadmap: "- a: First\n- b: Second\n", modes: ["done", "blocked", "sleep"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  assert.equal(settle(home, "b").state, "blocked");
+  writeCorrection(home, "20261227T080000Z", "b");
+  step(home);
+  waitSession(home, "b");
+  const file = writeCorrection(home, "20261227T090000Z", "a");
+  step(home);
+  assert.ok(isRunning(home, "b"));
+  assert.equal(statusOf(home).correctionWaits.file, file);
+  assert.match(statusOf(home).correctionWaits.reason, /\bb\b/);
+  stopAll(home);
+});
+
+test("ROL-R16: correctionsInterrupt off: the running task goes on, and the status says why the correction waits", () => {
+  const home = buildingHome("interrupt-off", { modes: [], settings: { correctionsInterrupt: false } });
+  writeCorrection(home, "20261227T080000Z", "a");
+  step(home);
+  assert.ok(isRunning(home, "b"));
+  assert.match(statusOf(home).correctionWaits.reason, /correctionsInterrupt/);
+  stopAll(home);
+});
+
+test("ROL-R16, DSK-R1: while the quota, the full check's or the disk's hold is on, nothing is interrupted, no Docker cleanup runs, the status says why; lifted, it interrupts", () => {
+  const home = buildingHome("interrupt-holds", { modes: [] });
+  const settingsPath = join(folder(home), "settings.json");
+  const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+  writeCorrection(home, "20261227T080000Z", "a");
+  const dockerCalls = () => readFileSync(join(home, "docker.calls"), "utf8");
+  const before = dockerCalls();
+  const heldBy = (reason) => {
+    step(home);
+    assert.ok(isRunning(home, "b"), String(reason));
+    assert.match(statusOf(home).correctionWaits.reason, reason);
+  };
+  writeFileSync(settingsPath, JSON.stringify({ ...settings, quota: { fiveHourPercent: 0 } }));
+  heldBy(/quota/);
+  writeFileSync(settingsPath, JSON.stringify({ ...settings, fullCheckCommand: null }));
+  heldBy(/fullCheckCommand/);
+  writeFileSync(settingsPath, JSON.stringify(settings));
+  writeFileSync(join(home, "free.bytes"), "0");
+  heldBy(/free|disk/);
+  assert.equal(dockerCalls(), before);
+  rmSync(join(home, "free.bytes"));
+  step(home);
+  assert.deepEqual(results(home, "b"), ["interrupted"]);
+  assert.equal(statusOf(home).correctionWaits, undefined);
+});
+
+test("ROL-R16, DIR-R6: with several tasks running, all are interrupted; none goes on beside the correction, then each does in its own session and worktree", () => {
+  const home = makeHome("interrupt-several", { roadmap: "- a: A\n  - areas: a\n", modes: ["done", "sleep", "sleep", "correct", "sleep"], settings: { maxConcurrentTasks: 2 } });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  writeFileSync(join(folder(home), "roadmap.md"), "- a: A\n  - areas: a\n- b: B\n  - areas: b\n- c: C\n  - areas: c\n");
+  step(home);
+  step(home);
+  for (const id of ["b", "c"]) waitSession(home, id);
+  writeCorrection(home, "20261227T080000Z", "a");
+  step(home);
+  const ids = ["b", "c"].map((id) => taskState(home, id).attempts[0].sessionId);
+  for (const id of ["b", "c"]) assert.deepEqual(results(home, id), ["interrupted"], id);
+  assert.match(step(home).stdout, /a: started attempt 2 on feat\/a .*correction/);
+  step(home);
+  for (const id of ["b", "c"]) assert.deepEqual(results(home, id), ["interrupted"], `${id} waits for the correction`);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  step(home);
+  for (const [index, id] of ["b", "c"].entries()) {
+    assert.ok(isRunning(home, id), id);
+    assert.equal(taskState(home, id).attempts[1].continues, ids[index]);
+    assert.equal(taskState(home, id).attempts[1].checkout, worktree(home, id));
+  }
+  // One interrupted twice already must finish first: interrupting the other alone would gain nothing.
+  const twice = taskState(home, "b");
+  writeFileSync(join(folder(home), "tasks", "b.json"), JSON.stringify({ ...twice, attempts: [twice.attempts[0], ...twice.attempts] }));
+  writeCorrection(home, "20261227T090000Z", "a");
+  step(home);
+  for (const id of ["b", "c"]) assert.ok(isRunning(home, id), id);
+  assert.match(statusOf(home).correctionWaits.reason, /b.*twice/);
+  stopAll(home);
+});
+
+test("ROL-Q20, DIR-D19: a correction ends a running fill as a stop does: its valid items kept, then the correction runs", () => {
+  const home = makeHome("interrupt-fill", { roadmap: "- a: First\n", modes: ["done", "correct"], settings: { keepGoing: true }, fills: ["fill-sleep"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  waitFor(() => existsSync(join(fillWork(home), "roadmap.md")) && readFileSync(join(fillWork(home), "roadmap.md"), "utf8").includes("b1"), "the fill's half item");
+  writeCorrection(home, "20261227T080000Z", "a");
+  const settingsPath = join(folder(home), "settings.json");
+  const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+  for (const [change, reason] of [[{ correctionsInterrupt: false }, /correctionsInterrupt/], [{ quota: { fiveHourPercent: 0 } }, /quota/]]) {
+    writeFileSync(settingsPath, JSON.stringify({ ...settings, ...change }));
+    step(home);
+    assert.equal(JSON.parse(readFileSync(join(folder(home), "fill", "state.json"), "utf8")).running, true, String(reason));
+    assert.match(statusOf(home).correctionWaits.reason, reason);
+  }
+  writeFileSync(settingsPath, JSON.stringify(settings));
+  step(home);
+  assert.match(folderLog(home), /^director: roadmap filled: b1$/m);
+  assert.match(step(home).stdout, /a: started attempt 2 on feat\/a .*correction/);
+});
+
+test("ROL-R16, FLW-R4: a correction that arrives during a round of refreshes starts before the next branch is refreshed", () => {
+  const arrives = 'if [ -f "$HOME/late.md" ]; then mkdir -p "$HOME/director/shop/corrections"; mv "$HOME/late.md" "$HOME/director/shop/corrections/20261227T080000Z-a.md"; fi';
+  const home = makeHome("interrupt-refreshes", { roadmap: "- a: First\n- b: Second\n", modes: ["done", "done", "correct"], settings: { checkCommand: arrives } });
+  buildAll(home, ["a", "b"]);
+  writeFileSync(join(folder(home), "roadmap.md"), "- a: First\n- b: Second\n- c: Third\n");
+  moveMain(home, "news.txt", "news\n");
+  writeFileSync(join(home, "late.md"), REMARK);
+  const round = step(home);
+  assert.match(round.stdout, /main merged into feat\/a, checked and pushed/);
+  assert.doesNotMatch(round.stdout, /merged into feat\/b/);
+  assert.equal(taskState(home, "c"), undefined, "no item starts either");
+  const next = step(home);
+  assert.match(next.stdout, /a: started attempt 2 on feat\/a .*correction/);
+  assert.doesNotMatch(next.stdout, /merged into feat\/b/);
+  assert.equal(settle(home, "a").state, "done");
+  assert.match(step(home).stdout, /main merged into feat\/b, checked and pushed/);
+});
+
+test("ROL-R16: --dry-run says that it would interrupt, and interrupts nothing", () => {
+  const home = buildingHome("interrupt-dry", { modes: [] });
+  writeCorrection(home, "20261227T080000Z", "a");
+  const before = statusOf(home);
+  const result = run(home, "--dry-run", "--once", "shop");
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(statusOf(home), before);
+  assert.match(result.stdout, /\(dry run\) b: would end its attempt as interrupted/);
+  assert.ok(isRunning(home, "b"));
+  assert.equal(existsSync(join(home, "interrupted")), false);
+  stopAll(home);
 });
 
 test("CUT-R6, CUT-D22: in a stack, the prompt gives the command with the branch's own base", () => {
