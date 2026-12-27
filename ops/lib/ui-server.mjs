@@ -65,6 +65,7 @@ const readBareBranches = (bareRepo) => {
 
 const NBS = fileURLToPath(new URL("../nbs.mjs", import.meta.url));
 const PRUNE = fileURLToPath(new URL("../prune.mjs", import.meta.url));
+const RELAY = fileURLToPath(new URL("./ui-relay.mjs", import.meta.url));
 
 /** PRN-R9: the records the home page reads are small; anything larger is not one of them. */
 const RECORD_MAX = 1024 * 1024;
@@ -333,7 +334,8 @@ const run = async (server, action, response) => {
     // The command starts (and its marker is written, UI-D10) before the page's headers go out; its output comes later.
     const ended = runChild({
       command: process.execPath,
-      args: [action.script === "prune" ? server.pruneScript : server.nbsScript, ...action.args],
+      // RMT-D13: through the relay, so that the command outlives this server.
+      args: [RELAY, process.execPath, action.script === "prune" ? server.pruneScript : server.nbsScript, ...action.args],
       timeoutMs: RUN_TIMEOUT_MINUTES * 60 * 1000,
       onStart: (stop, pgid) => {
         server.running.stop = stop;
