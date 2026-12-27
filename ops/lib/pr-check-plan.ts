@@ -56,15 +56,15 @@ const PLACES: Record<HeadPlace, string> = {
 
 const branchLine = ({ branch, tip, base, title }: CheckedBranch): string => {
   if (tip === null) return shownValue(branch);
-  const start = `${branch}  ${tip.slice(0, 7)} -> `;
-  // Whole: a longer title than GitHub's 256 characters is a problem, never a title.
-  return base === null ? `${start}(base not known)` : `${start}${base}  ${title === null ? "(no usable title)" : oneLine(title)}`;
+  const start = `${shownValue(branch)}  ${tip.slice(0, 7)} -> `;
+  // The title whole: one longer than GitHub's 256 characters is a problem, never a title.
+  return base === null ? `${start}(base not known)` : `${start}${shownValue(base)}  ${title === null ? "(no usable title)" : oneLine(title)}`;
 };
 
 const linesOf = (checked: CheckedBranch): string[] => {
   const { pullRequest } = checked;
   // A branch in main has nothing to send; it can still have a problem of the checkout (checked out there).
-  const first = checked.inMain ? `${checked.branch}'s tip is already in main: nothing to send` : branchLine(checked);
+  const first = checked.inMain ? `${shownValue(checked.branch)}'s tip is already in main: nothing to send` : branchLine(checked);
   return [first, ...(pullRequest ? [`  pull request #${pullRequest.number} open, ${PLACES[pullRequest.place]}`] : []), ...problemTexts(checked.problems)];
 };
 

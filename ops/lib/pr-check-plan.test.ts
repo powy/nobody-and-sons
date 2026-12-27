@@ -83,6 +83,15 @@ test("SND-R2: a branch already in main is said and not counted; nothing to check
   assert.deepEqual(linesOf({}), ["every branch of the mailbox is in its main: nothing to check"]);
 });
 
+test("SND-R2: a branch or base name longer than 200 characters is cut in the branch's line", () => {
+  const [branch, base] = [`feat/${"a".repeat(300)}`, `fix/${"b".repeat(300)}`];
+  const lineFor = (name: string): string | undefined => linesOf({ names: [name], entries: [{ name, title: "feat: a" }], bases: [{ name, base }], tips: new Map([[name, TIP]]) })[0];
+  assert.equal(lineFor(branch), `${branch.slice(0, 200)}…  3f2c1d0 -> ${base.slice(0, 200)}…  feat: a`);
+  assert.equal(linesOf({ names: [branch], nothing: [{ name: branch }], tips: new Map([[branch, TIP]]) })[0], `${branch.slice(0, 200)}…'s tip is already in main: nothing to send`);
+  const whole = branch.slice(0, 200);
+  assert.equal(lineFor(whole), `${whole}  3f2c1d0 -> ${base.slice(0, 200)}…  feat: a`);
+});
+
 test("SND-R2: a title is shown whole, up to GitHub's 256 characters, and makes no line of its own", () => {
   const titled = (title: string): string[] =>
     linesOf({ names: ["feat/a"], entries: [{ name: "feat/a", title }], bases: [{ name: "feat/a", base: "main" }], tips: new Map([["feat/a", TIP]]) });
