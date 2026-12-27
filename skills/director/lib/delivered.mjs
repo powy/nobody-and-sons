@@ -2,8 +2,8 @@
 
 /** Whether a session runs in the checkout: one without a folder of its own recorded, a task's, or an upkeep or impact that a loop before ROL-S3 started. */
 const runsInCheckout = (task) => {
-  const running = [task.state === "running" && task.attempts.at(-1), ...[task.upkeep, task.impact].filter((session) => session?.state === "running")];
-  return running.some((session) => session && session.checkout === undefined);
+  const isIn = (session) => session?.state === "running" && session.checkout === undefined;
+  return (task.state === "running" && task.attempts.at(-1).checkout === undefined) || isIn(task.upkeep) || isIn(task.impact);
 };
 
 /** ROL-R8: whether the checkout must leave `branch`, the one it has checked out: already delivered, with no session in the checkout. */

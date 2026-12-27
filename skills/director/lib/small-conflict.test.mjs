@@ -118,4 +118,5 @@ test("FLW-D25: the quoted conflict and titles can't pass for the prompt's own te
 test("ROL-R8, R9: the short prompt names the folder the session works in, and says that the conflict shows three texts", () => {
   assert.match(prompt(), /\/h\/shop-corrector\b.*feat\/a/);
   assert.match(prompt(), /three texts/);
+  assert.match(prompt(), /commit hook.*not be installed/, "its commit runs the project's hooks");
 });

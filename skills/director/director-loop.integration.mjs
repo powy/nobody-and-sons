@@ -4441,7 +4441,7 @@ test("ROL-R9: a repository left in the corrector's worktree, which git clean kee
   assert.ok(isAncestor(home, "main", "feat/a"), "removed, the refreshes go on");
 });
 
-test("ROL-R9: files an upkeep or an impact session left are named, then gone, before the next job; a rebase left in progress doesn't hold it", () => {
+test("ROL-R9: files an upkeep or an impact session left are named, then gone, before the next job; a rebase, a cherry-pick of several commits, an am or a bisect left open doesn't hold it", () => {
   const { home } = startedUpkeep("upkeep-leaves-files", "litter");
   settleUpkeep(home, "a");
   assert.ok(taskState(home, "a").notFollowing);
@@ -4459,9 +4459,31 @@ test("ROL-R9: files an upkeep or an impact session left are named, then gone, be
   moveMain(home, "more.txt", "main moved again\n");
   assert.match(step(home).stdout, /a: main merged into feat\/a, checked and pushed/);
   assert.ok(foundRefs(home).some((ref) => git(shop(home), "rev-parse", ref) === rebased), "the commit it was moving keeps a name");
-  git(corrector(home), "bisect", "start", "HEAD", "HEAD~2");
-  moveMain(home, "last.txt", "main moved once more\n");
-  assert.match(step(home).stdout, /a: main merged into feat\/a, checked and pushed/, "nor does a bisect");
+  /** The refresh of main's next move goes on, whatever was left open. */
+  const refreshes = (what) => {
+    moveMain(home, `${what}.txt`, `${what}\n`);
+    assert.match(step(home).stdout, /a: main merged into feat\/a, checked and pushed/, what);
+  };
+  /** One git command, as a session runs it, that stops on a conflict. */
+  const stops = (...args) => assert.notEqual(spawnSync("git", args, { cwd: corrector(home), env: gitEnv }).status, 0, args[0]);
+  // Two commits on work-a.txt, from before main dropped it: the first conflicts, the second is still to come.
+  git(corrector(home), "switch", "-q", "--detach", rebased);
+  commitFile(corrector(home), "work-a.txt", "once more\n", "feat: once more");
+  const [first, second] = [rebased, git(corrector(home), "rev-parse", "HEAD")];
+  git(corrector(home), "format-patch", "-q", "-2", "-o", join(home, "patches"));
+  git(corrector(home), "switch", "-q", "--detach", "origin/feat/a");
+  stops("cherry-pick", first, second);
+  refreshes("cherry-pick");
+  git(corrector(home), "switch", "-q", "--detach", "origin/feat/a");
+  stops("am", ...readdirSync(join(home, "patches")).map((name) => join(home, "patches", name)));
+  refreshes("am");
+  // A bisect started from a commit on no branch, HEAD now elsewhere.
+  commitFile(corrector(home), "loose.txt", "loose\n", "feat: loose");
+  const loose = git(corrector(home), "rev-parse", "HEAD");
+  git(corrector(home), "bisect", "start", "HEAD", "HEAD~3");
+  assert.notEqual(git(corrector(home), "rev-parse", "HEAD"), loose);
+  refreshes("bisect");
+  assert.ok(foundRefs(home).some((ref) => git(shop(home), "rev-parse", ref) === loose), "the commit it started from keeps a name");
 
   const impact = correctedStack("impact-leaves-files", { impactModes: ["litter", "unchanged"] }).home;
   step(impact);
