@@ -96,7 +96,7 @@ const main = (args) => {
   if (status !== 0) {
     console.error(`the full check failed (exit ${status}) at ${commit.slice(0, 12)}`);
     // DIR-D25: a pass alone on the same commit tells the loop that the VM can't run them together.
-    if (beside) console.error("another full check ran beside this one: once it has ended, run it again on this commit before you change anything (wait a few minutes first)");
+    if (beside) console.error("another full check ran beside this one: once it has ended, run it again on this commit before you change anything (give the other one a few minutes to end)");
     return status;
   }
   if (moved) {

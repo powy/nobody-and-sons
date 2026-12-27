@@ -1,5 +1,6 @@
-// Integration (DIR-R16): `nbs-director prove-builders`, the request for a builders' proof, and director-checks-at-once,
-// which runs the checks of a proof for the loop, against a scratch home. Run through the launcher, as the host does.
+// Integration (DIR-R16): `nbs-director prove-builders`, the request for a builders' proof, director-checks-at-once,
+// which runs the checks of a proof for the loop, and the notes of the full checks' runs (DIR-D25), against a scratch
+// home. The request goes through the launcher, as from the host.
 // Prerequisite: node, bash and sh. Run: node --test skills/director/director-prove-builders.integration.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -7,6 +8,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { readRuns, startRun } from "./lib/check-runs.mjs";
 
 const at = (name) => new URL(name, import.meta.url).pathname;
 const scratch = mkdtempSync(join(tmpdir(), "nbs-prove-"));
@@ -59,11 +61,11 @@ test("DIR-R16: refused, nothing written: a number out of 2 to 8, no full check, 
 });
 
 /** The checks of a proof run together by director-checks-at-once: its answer. */
-const together = (home, commands, { timeoutMs = 20_000 } = {}) => {
+const together = (home, commands, { timeoutMs = 20_000, groupsFd } = {}) => {
   const cwd = join(home, "copy");
   mkdirSync(cwd, { recursive: true });
   const checks = commands.map((command, index) => ({ command, cwd, log: join(home, `${index}.log`), composeProject: `proof-${index}` }));
-  const result = spawnSync(process.execPath, [at("director-checks-at-once.mjs"), JSON.stringify({ checks, timeoutMs, stopFile: join(home, "stop") })], { encoding: "utf8", env: { ...process.env, HOME: home }, timeout: 40_000 });
+  const result = spawnSync(process.execPath, [at("director-checks-at-once.mjs"), JSON.stringify({ checks, timeoutMs, stopFile: join(home, "stop"), groupsFd })], { encoding: "utf8", env: { ...process.env, HOME: home }, timeout: 40_000 });
   assert.equal(result.status, 0, result.stderr);
   return JSON.parse(result.stdout);
 };
@@ -77,6 +79,30 @@ test("DIR-R16: each check's result, time and log, whatever the others do; the bi
   answer.runs.forEach(({ log, seconds }, index) => assert.ok(readFileSync(log, "utf8").includes(`met proof-${index}`) && seconds >= 0));
   assert.equal(answer.stopped, false);
   assert.ok(answer.lowestFreeMemoryBytes > 0 && answer.highestLoad >= 0);
+});
+
+test("DIR-R16: a check whose log can't be opened is a failed run; the others go on to their end", () => {
+  const { home } = makeHome("no-log", {});
+  mkdirSync(join(home, "0.log"));
+  const { runs } = together(home, ["true", "sleep 1"]);
+  assert.deepEqual(runs.map(({ result, exit }) => [result, exit]), [["fail", null], ["pass", 0]]);
+});
+
+test("DIR-R16: a check whose process group can't be told to the loop still runs to its own result", () => {
+  const { home } = makeHome("no-group", {});
+  // No such file descriptor in the runner.
+  const { runs } = together(home, ["true"], { groupsFd: 99 });
+  assert.deepEqual(runs.map(({ result, exit }) => [result, exit]), [["pass", 0]]);
+});
+
+test("DIR-R16: a run whose end can't be noted leaves no note that it still runs", () => {
+  const { home } = makeHome("no-note", {});
+  const end = startRun(home, { commit: "a".repeat(40), command: "true" });
+  assert.equal(readRuns(home).length, 1);
+  // Where writeWhole writes before its rename.
+  mkdirSync(join(home, `.nbs-write-${process.pid}.tmp`));
+  end("pass");
+  assert.deepEqual(readRuns(home), []);
 });
 
 test("DIR-R16: a check past the time limit fails, with what it started ended; a stop ends them all", () => {

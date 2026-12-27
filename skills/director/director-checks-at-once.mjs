@@ -14,6 +14,15 @@ const SAMPLE_MS = 500;
 
 const { checks, timeoutMs, stopFile, groupsFd } = JSON.parse(process.argv[2]);
 
+/** Never throws: the check runs already, and this process still ends it. */
+const tellGroup = (group) => {
+  try {
+    writeSync(groupsFd, `${group}\n`);
+  } catch (error) {
+    console.error(`the process group ${group} of a check couldn't be told to the loop: ${error.message}`);
+  }
+};
+
 /** The check started in its own process group: { pid, ended }: its end, as { exit } (null: killed, or never started). */
 const start = ({ command, cwd, log, composeProject }) => {
   const notStarted = (error) => {
@@ -28,7 +37,7 @@ const start = ({ command, cwd, log, composeProject }) => {
       child.on("exit", (exit) => resolve({ exit }));
       child.on("error", (error) => resolve(notStarted(error)));
     });
-    if (child.pid !== undefined && groupsFd !== undefined) writeSync(groupsFd, `${child.pid}\n`);
+    if (child.pid !== undefined && groupsFd !== undefined) tellGroup(child.pid);
     return { pid: child.pid, ended };
   } catch (error) {
     // Its log can't be opened: the others, already started, go on to their end.

@@ -13,7 +13,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { format, parseArgs } from "node:util";
 import { CHECK_PASSES, checkPassPath, commandHash, isCheckPassName, PASS_LIFETIME_MS, reusablePassTime, reuseNote } from "./lib/check-passes.mjs";
-import { buildersAllowed, BUILDERS_PROOF, buildersText, parseProofs, parseRequest, PROOF_NUMBERS, PROOF_REQUEST, proofRecord, proofText, withdrawnProof, withProof } from "./lib/builders-proof.mjs";
+import { buildersAllowed, BUILDERS_PROOF, buildersText, parseProofs, parseRequest, PROOF_NUMBERS, PROOF_REQUEST, proofRecord, proofText, provenSince, withdrawnProof, withProof } from "./lib/builders-proof.mjs";
 import { contendedFailure, isRunName, notedRun, readRuns } from "./lib/check-runs.mjs";
 import { cleanCopy, composeProjectOf, copyEnvironment, dropCleanCopy, restoreCopy } from "./lib/clean-copy.mjs";
 import { readTasks, writeWhole } from "./lib/files.mjs";
@@ -819,15 +819,14 @@ const readProofs = (paths) => parseProofs(readIfPresent(join(paths.folder, BUILD
 const writeProofs = (paths, state) => writeWhole(paths.folder, join(paths.folder, BUILDERS_PROOF), `${JSON.stringify(state, null, 2)}\n`);
 
 /**
- * DIR-D25: the proofs as they stand, taken back when a full check run since the last one failed beside another and then
- * passed alone: the VM doesn't hold what it proved. Said and committed; a dry run only says it.
+ * DIR-D25: the proofs as they stand, taken back when a full check run since the last one that passed failed beside
+ * another and then passed alone: the VM doesn't hold what it proved. Said and committed; a dry run only says it.
  */
 const currentProofs = (paths, settings, dryRun) => {
   const state = readProofs(paths);
   const { proven } = buildersAllowed(state, settings);
   if (proven === 1) return state;
-  const since = Math.max(...state.proofs.map((proof) => Date.parse(proof.at)));
-  const failed = contendedFailure(readRuns(paths.folder), { since, commandHash: commandHash(settings.fullCheckCommand) });
+  const failed = contendedFailure(readRuns(paths.folder), { since: provenSince(state), commandHash: commandHash(settings.fullCheckCommand) });
   if (failed === undefined) return state;
   const withdrawn = withdrawnProof({ at: new Date(), commit: failed.commit, reason: `the full check of ${failed.commit.slice(0, 12)} failed beside another one, then passed alone` });
   const said = `the proof of ${proven} builders is withdrawn: ${withdrawn.withdrawn.reason}`;

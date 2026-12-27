@@ -68,6 +68,9 @@ export const withProof = ({ proofs, withdrawn }, proof) => {
   return { proofs: isStillProven ? kept : [...kept, proof], ...(withdrawn && !proof.passed ? { withdrawn } : {}) };
 };
 
+/** DIR-D25: from when (ms) a full check may contradict the proofs: the last one that passed. -Infinity with none. */
+export const provenSince = ({ proofs }) => Math.max(...proofs.filter((proof) => proof.passed).map((proof) => Date.parse(proof.at)));
+
 /** DIR-D25: no proof any more, and why. */
 export const withdrawnProof = ({ at, commit, reason }) => ({ proofs: [], withdrawn: { at: at.toISOString(), commit, reason } });
 

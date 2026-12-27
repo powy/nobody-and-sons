@@ -15,7 +15,7 @@ export const proveBuildersReport = ({ ok, stdout, stderr, error }: ProveBuilders
   const lines = stdout.split("\n").filter(Boolean);
   const marker = `builders proof ${dryRun ? "planned" : "asked"}: ${builders}`;
   if (ok && lines.includes(marker)) {
-    const end = dryRun ? `(dry run) nothing asked of the director of ${project} in ${vm}` : `asked: the director of ${project} in ${vm} runs it once no session runs, and starts nothing new before it (a stopped director takes it at its next start); its log and builders-proof.json in its folder say the result`;
+    const end = dryRun ? `(dry run) nothing asked of the director of ${project} in ${vm}` : `asked: the director of ${project} in ${vm} runs it once no session runs, and starts nothing new before it (a stopped director takes it at its next start); its log says the result, and builders-proof.json in its folder keeps the proofs`;
     return { ok: true, lines: [...lines.filter((line) => line !== marker), end].map(printable) };
   }
   // An older launcher takes prove-builders for a project.

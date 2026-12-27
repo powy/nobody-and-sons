@@ -1,7 +1,7 @@
 // The proof of several builders (DIR-R16, DIR-D24): what a proof allows, what withdraws it, what the status says. Pure.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildersAllowed, buildersText, parseProofs, parseRequest, proofRecord, proofText, withdrawnProof, withProof } from "./builders-proof.mjs";
+import { buildersAllowed, buildersText, parseProofs, parseRequest, proofRecord, proofText, provenSince, withdrawnProof, withProof } from "./builders-proof.mjs";
 import { commandHash } from "./check-passes.mjs";
 
 const FULL = "npm test";
@@ -43,6 +43,11 @@ test("DIR-R16: a check that fails alone tried nothing together: the proofs that 
   assert.equal(allowed(withProof(four, alone(2)), 8).proven, 4);
   assert.deepEqual(withProof(four, alone(4)), four, "one proof a number: the one that passed");
   assert.equal(allowed(withProof(four, proof({ builders: 2, single: null, results: [] })), 8).proven, 1);
+});
+
+test("DIR-R16: a full check may contradict the proofs since the last one that passed, whatever was tried after it", () => {
+  const untried = { ...proof({ builders: 3, single: run("fail"), results: [] }), at: "2026-12-27T12:00:00.000Z" };
+  assert.equal(provenSince(withProof(stateOf(proof({ builders: 4 })), untried)), at.getTime());
 });
 
 test("DIR-R16: a proof of another full check command counts for nothing", () => {
