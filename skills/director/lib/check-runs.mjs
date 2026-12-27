@@ -63,9 +63,14 @@ const verdictOf = (result) => {
 export const notedRun = (folder, { maxConcurrentTasks, fullCheckCommand }, commit, check) => {
   if (maxConcurrentTasks === 1) return { ran: check(), beside: false };
   const end = startRun(folder, { commit, command: fullCheckCommand });
-  const ran = check();
-  const run = end(verdictOf(ran));
-  return { ran, beside: ranBeside(run, readRuns(folder)) };
+  try {
+    const ran = check();
+    return { ran, beside: ranBeside(end(verdictOf(ran)), readRuns(folder)) };
+  } catch (error) {
+    // Left open, the note would say that this check runs for as long as the loop lives.
+    end(null);
+    throw error;
+  }
 };
 
 const readRun = (path) => {
