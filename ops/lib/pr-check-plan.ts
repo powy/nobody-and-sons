@@ -142,6 +142,13 @@ export type CheckDocument = { version: 1; project: string; at: string; copyAge: 
 /** A problem's first line: the others are commands to finish by hand. */
 const problemLine = ({ lines: [first], notChecked }: Problem): string => `${notChecked ? "not checked: " : ""}${oneLine(first)}`;
 
+/** An open pull request as a document or a prepared plan gives it; null without one. */
+export const documentPullRequest = (pullRequest: OpenPullRequest | null | undefined): DocumentBranch["pullRequest"] =>
+  pullRequest ? { number: pullRequest.number, url: pullRequest.url, head: pullRequest.place === "unknown" ? null : pullRequest.head } : null;
+
+/** A branch's checks, given the same way; none without a record. */
+export const documentChecks = (checks: BranchChecks | null | undefined): DocumentBranch["checks"] => ({ state: checks?.state ?? "none", at: checks?.at ?? null });
+
 const documentBranch = ({ branch, tip, base, title, problems, checks, vmWork, notReady, pullRequest }: CheckedBranch): DocumentBranch => ({
   // The names and the title as they are, never cut: the reader finds a branch by its name, and JSON escapes them.
   branch,
@@ -149,11 +156,11 @@ const documentBranch = ({ branch, tip, base, title, problems, checks, vmWork, no
   base,
   title,
   problems: problems.map(problemLine),
-  checks: { state: checks?.state ?? "none", at: checks?.at ?? null },
+  checks: documentChecks(checks),
   vmWork: vmWork.map(({ text }) => text),
   ready: !notReady.length,
   notReady,
-  pullRequest: pullRequest && { number: pullRequest.number, url: pullRequest.url, head: pullRequest.place === "unknown" ? null : pullRequest.head },
+  pullRequest: documentPullRequest(pullRequest),
 });
 
 /** SND-R4: the same branches as checkLines prints, as one document. at: when the check was made (ISO 8601, UTC). */
