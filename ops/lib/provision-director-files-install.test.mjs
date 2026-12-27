@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { MANAGED_SETTINGS, VM_LAYER } from "./base-image-content.mjs";
-import { REQUIRED_TOOLS, planProvisionVm } from "./provision-vm-plan.mjs";
+import { REQUIRED_TOOLS, installDirectorFilesScript, loginShell, planProvisionVm, probeScript } from "./provision-vm-plan.mjs";
 
 const sha = (text) => createHash("sha256").update(text).digest("hex");
 const NOTHING = sha("");
@@ -46,7 +46,7 @@ const facts = {
   directorFilesCommit: "1234567890abcdef1234567890abcdef12345678",
   publishedLogKeys: [],
 };
-const script = planProvisionVm(config, facts).actions.find((action) => action.type === "installDirectorFiles").script;
+const { script } = planProvisionVm(config, facts).actions.find((action) => action.type === "installDirectorFiles");
 const firstInstall = script.indexOf("sudo -n install -D");
 const firstRename = script.indexOf("sudo -n mv -f");
 const unitTemplate = VM_LAYER.find((file) => file.target.endsWith(".service")).target;
@@ -65,9 +65,12 @@ test("VM-D26: agent is made to linger as the image does, before any file, so the
 });
 
 test("VM-R18: every file is installed under a temporary name first, then all are renamed; a failed install removes them", () => {
+  const removal = script.split("\n").find((line) => line.startsWith("remove_new() { sudo -n rm -f "));
+  assert.ok(removal && script.indexOf(removal) < script.indexOf("remove_new;"), "the removal is defined before its first use");
   for (const file of VM_LAYER) {
-    assert.ok(script.includes(`"$d"/${file.source} ${file.target}.nbs-new || { sudo -n rm -f `), file.target);
-    assert.ok(script.includes(`sudo -n mv -f ${file.target}.nbs-new ${file.target} || { sudo -n rm -f `), file.target);
+    assert.ok(removal.includes(` ${file.target}.nbs-new`), file.target);
+    assert.ok(script.includes(`"$d"/${file.source} ${file.target}.nbs-new || { remove_new; exit 1; }`), file.target);
+    assert.ok(script.includes(`sudo -n mv -f ${file.target}.nbs-new ${file.target} || { remove_new; exit 1; }`), file.target);
   }
   assert.ok(script.lastIndexOf("sudo -n install -D") < firstRename, "every install before the first rename");
 });
@@ -77,12 +80,37 @@ test("VM-R18: the director is checked again after the installs, just before the 
   const second = script.indexOf(line);
   assert.ok(second > script.lastIndexOf("sudo -n install -D") && second < firstRename);
   assert.match(line, /^if \{ .*systemctl --user show nbs-director@shop\.service.*\|\| tmux has-session -t "=director-shop"/);
-  assert.match(line, /sudo -n rm -f .*\.nbs-new/, "nothing left behind");
-  assert.match(line, /exit 3; fi$/);
+  assert.match(line, / would_change; remove_new; exit 3; fi$/, "the list, and nothing left behind");
+});
+
+test("VM-R18: a refusal lists the files that would change, each compared with its staged copy", () => {
+  const lines = script.split("\n");
+  const list = lines.find((line) => line.startsWith("would_change() { "));
+  assert.ok(list && script.indexOf(list) < script.indexOf("would_change;"), "defined before its first use");
+  for (const file of VM_LAYER) assert.ok(list.includes(`cmp -s "$d"/${file.source} ${file.target} || echo "  ${file.target}";`), file.target);
+  assert.match(lines.find((line) => line.includes("these would change:")), / would_change; remove_new; exit 3; fi$/);
 });
 
 test("VM-R18: the agent-owned folders above the director's are made as agent, never by sudo", () => {
   const made = script.split("\n").find((line) => line.startsWith("mkdir -p "));
   assert.equal(made, "mkdir -p /home/agent/.claude/skills || exit 1");
   assert.ok(script.indexOf(made) < firstInstall);
+});
+
+// A script reaches the VM as one argument of ssh, then of the VM's shells, and Linux refuses one argument of 128 KiB or
+// more (MAX_ARG_STRLEN: spawn E2BIG). 96 KiB leaves a quarter of that free, for longer names and quoting.
+const MAX_SCRIPT_BYTES = 96 * 1024;
+const argumentBytes = (text) => Buffer.byteLength(loginShell(text));
+
+test("VM-R18: the install script fits in one ssh argument, for today's files and for three times as many", () => {
+  const threeTimes = [1, 2, 3].flatMap((copy) => VM_LAYER.map((file) => ({ ...file, source: `${file.source}.${copy}`, target: `${file.target}.${copy}` })));
+  for (const layer of [VM_LAYER, threeTimes]) {
+    const bytes = argumentBytes(installDirectorFilesScript("shop", facts.directorFilesCommit, facts.directorFilesHash, layer));
+    assert.ok(bytes <= MAX_SCRIPT_BYTES, `${layer.length} files: ${bytes} bytes, over ${MAX_SCRIPT_BYTES}`);
+  }
+});
+
+test("VM-R18: the probe, which lists the director's files too, fits in one ssh argument", () => {
+  const bytes = argumentBytes(probeScript({ project: "shop", hostAddress: "192.168.122.1", testHost: true }));
+  assert.ok(bytes <= MAX_SCRIPT_BYTES, `${bytes} bytes, over ${MAX_SCRIPT_BYTES}`);
 });
