@@ -169,7 +169,7 @@ git status --porcelain                                   # must say nothing: wha
 cd ~/<project>
 git worktree remove --force /tmp/fresh-check
 ```
-If it fails for want of dependencies, start the command with their installation (`npm ci && …`). Otherwise every refresh fails its check, and each failure starts an upkeep session.
+If it fails for want of dependencies, start the command with their installation (`npm ci && …`). Otherwise every refresh fails its check, and each failure starts an upkeep session. A refresh's merge comes before that installation. It skips the commit hooks, except `prepare-commit-msg` and `post-checkout`: if the project has one of these two, it must work without the dependencies.
 
 ## Reinstall in another root
 The engine moves neither a libvirt pool (HOST-D8) nor a split root to another one. With no VM to keep (xtortank, 2026-12-12, from `/scald/code` to `/scald/nobody-and-sons`):
