@@ -1505,3 +1505,122 @@ test("SND-R12, ADR-0015: no git command of --ready names the mailbox", () => {
   assert.ok(commands.some((line) => / push /.test(line)), "the commands are recorded");
   assert.deepEqual(commands.filter((line) => line.includes(p.paths.mailbox)), []);
 });
+
+// SND-R9: the work a VM still has on a branch, read from the state copy.
+
+/** The task file of `branch` in the state copy, its id the branch's slug. */
+const taskOf = (p, branch, fields = {}) => {
+  const id = branch.split("/")[1];
+  mkdirSync(join(p.paths.state, "tasks"), { recursive: true });
+  writeFileSync(join(p.paths.state, "tasks", `${id}.json`), JSON.stringify({ id, branch, state: "done", attempts: [], ...fields }));
+};
+/** A correction's file as the hourly copy brings it, in corrections/ or a folder of it. */
+const correctionFor = (p, id, sub = ".", suffix = "") => {
+  mkdirSync(join(p.paths.state, "corrections", sub), { recursive: true });
+  writeFileSync(join(p.paths.state, "corrections", sub, `20261224T100203Z-${id}.md${suffix}`), "a remark");
+};
+const vmSaid = (p, names = []) => checking(p, names).said.filter((line) => line.startsWith("  vm: "));
+
+test("SND-R9: a branch with a correction pending is said, left out of --ready, and still sent when named, after an approval that names it", () => {
+  const p = fresh();
+  addBranch(p, "fix/menu", "main", ["fix(menu): the typo"]);
+  for (const name of ["feat/cart", "fix/menu"]) {
+    recordOf(p, name);
+    taskOf(p, name);
+  }
+  correctionFor(p, "cart");
+  copiedAt(p, minutesAgo(5));
+  const { said } = checking(p, []);
+  assert.deepEqual(said.filter((line) => line.startsWith("  vm: ")), ["  vm: its tip will move: a correction is waiting"]);
+  assert.equal(readinessSaid(said, "feat/cart"), "work waiting in its VM");
+  assert.equal(readinessSaid(said, "fix/menu"), "ready");
+  const ready = readying(p);
+  assert.equal(ready.ok, true, ready.error);
+  assert.ok(ready.asked[0].includes("    feat/cart: work waiting in its VM (vm: its tip will move: a correction is waiting)"), ready.asked[0].join("\n"));
+  assert.deepEqual(creates(p).map((call) => arg(call, "--head")), ["fix/menu"]);
+  const user = answering(true);
+  const named = runBatch(config, p.project, ["feat/cart"], { ...p.options, confirm: user.confirm });
+  assert.equal(named.ok, true, named.error);
+  assert.deepEqual(user.asked[0].slice(-3, -1), ["  sent with this in its VM (the state copy is 5 min old):", "    feat/cart: its tip will move: a correction is waiting"]);
+  assert.equal(ref(p.origin, "refs/heads/feat/cart"), tipOf(p, "feat/cart"));
+});
+
+test("SND-R9, SND-Q9: a branch that can't follow its base is still sent by --ready, whose approval says it", () => {
+  const p = fresh();
+  recordOf(p, "feat/cart");
+  taskOf(p, "feat/cart", { notFollowing: { base: "main", reason: "conflicts in a.ts" } });
+  const { ok, error, asked } = readying(p);
+  assert.equal(ok, true, error);
+  assert.equal(asked[0].at(-2), "    feat/cart: it can't follow main: conflicts in a.ts", asked[0].join("\n"));
+  assert.deepEqual(creates(p).map((call) => arg(call, "--head")), ["feat/cart"]);
+});
+
+test("SND-R9, FLW-D19: a correction in done/ or refused/ gives no line, though corrections/ still holds its file", () => {
+  for (const [sub, suffix] of [["done", ""], ["refused", ""], ["done", ".20261224T110000Z"]]) {
+    const p = fresh();
+    taskOf(p, "feat/cart");
+    correctionFor(p, "cart");
+    assert.equal(vmSaid(p).length, 1);
+    correctionFor(p, "cart", sub, suffix);
+    assert.deepEqual(vmSaid(p), [], `${sub}${suffix}`);
+  }
+});
+
+test("SND-R9: a folder or a link with a correction's name is none, and a link to a folder of corrections isn't followed", () => {
+  const p = fresh();
+  taskOf(p, "feat/cart");
+  const folder = join(p.paths.state, "corrections");
+  mkdirSync(join(folder, "20261224T100203Z-cart.md"), { recursive: true });
+  symlinkSync("../tasks/cart.json", join(folder, "20261224T100204Z-cart.md"));
+  assert.deepEqual(vmSaid(p), []);
+  rmSync(folder, { recursive: true });
+  correctionFor(p, "cart", "../elsewhere");
+  symlinkSync("elsewhere", folder);
+  assert.deepEqual(vmSaid(p), []);
+});
+
+test("SND-R9: an attempt, an upkeep and an impact are read from the task file, for a branch named or not; a branch in main has no line", () => {
+  const p = fresh();
+  addBranch(p, "feat/empty", "main", []);
+  taskOf(p, "feat/empty", { upkeep: { state: "due" } });
+  taskOf(p, "feat/cart", { state: "running", attempts: [{}], upkeep: { state: "due" }, impact: { state: "running" } });
+  const lines = ["  vm: its tip will move: an attempt is running", "  vm: its tip will move: an upkeep is due", "  vm: its tip will move: an impact is running"];
+  assert.deepEqual(vmSaid(p), lines);
+  assert.deepEqual(vmSaid(p, ["feat/cart", "feat/empty"]), lines);
+});
+
+test("SND-R9, FLW-D12: a task merged at an earlier tip gets no line: its correction runs on a new task", () => {
+  const p = fresh();
+  const workTip = tipOf(p, "feat/cart");
+  git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart:main");
+  commitOn(p, "feat/cart", "feat(cart): a refresh");
+  correctionFor(p, "cart");
+  taskOf(p, "feat/cart", { tip: tipOf(p, "feat/cart") });
+  assert.equal(vmSaid(p).length, 1, "not known merged");
+  taskOf(p, "feat/cart", { tip: tipOf(p, "feat/cart"), workTip });
+  assert.deepEqual(vmSaid(p), []);
+  // As the loop counts them, only a done task is merged: one merged while its correction runs is still at work.
+  taskOf(p, "feat/cart", { tip: tipOf(p, "feat/cart"), workTip, state: "running", attempts: [{ correction: "20261224T100203Z-cart.md" }] });
+  assert.deepEqual(vmSaid(p), ["  vm: its tip will move: a correction is running"]);
+});
+
+test("SND-R9: without a state copy, or with one that can't be read, nothing is said and nothing fails", () => {
+  const p = fresh();
+  const saysNothing = () => {
+    const { ok, error, said } = checking(p, ["feat/cart"]);
+    assert.equal(ok, true, error);
+    assert.deepEqual(said.filter((line) => /vm: |VM/.test(line)), []);
+    const user = answering(false);
+    runBatch(config, p.project, ["feat/cart"], { ...p.options, confirm: user.confirm });
+    assert.equal(user.asked.length, 1);
+    assert.doesNotMatch(user.asked[0].join("\n"), /VM/);
+  };
+  saysNothing();
+  taskOf(p, "feat/cart");
+  writeFileSync(join(p.paths.state, "tasks/cart.json"), "{");
+  writeFileSync(join(p.paths.state, "corrections"), "not a folder");
+  saysNothing();
+  rmSync(p.paths.state, { recursive: true });
+  writeFileSync(p.paths.state, "not a folder");
+  saysNothing();
+});

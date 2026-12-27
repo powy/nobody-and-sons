@@ -25,6 +25,7 @@ const judged = (branches: Array<[string, string | null]>, facts: Partial<BatchFa
     tips: new Map(names.map((name) => [name, "a".repeat(40)])),
     pullRequests: new Map(),
     lastPullRequests: new Map(),
+    vmWork: new Map(),
     copyAge: null,
     ...facts,
     checks: new Map([...names.map((name): [string, BranchChecks] => [name, PASSED]), ...(facts.checks ?? [])]),
@@ -76,6 +77,7 @@ test("SND-R5: a branch the mailbox lacks, or already in main, is not ready", () 
     pullRequests: new Map(),
     lastPullRequests: new Map(),
     checks: new Map(),
+    vmWork: new Map(),
     copyAge: null,
   });
   assert.deepEqual(branches.map(({ notReady }) => notReady), [["1 problem"], ["its tip is already in main"]]);
@@ -163,4 +165,31 @@ test("SND-R5: nothing ready is one line, which dates the records and says where 
   assert.equal(nothingReadyLine("shop", branches, null), "none of the 2 branches not in main is ready (the state copy's age is not known): nothing was pushed; nbs pr shop --check says why");
   assert.equal(nothingReadyLine("shop", branches.slice(0, 1), 60), "the 1 branch not in main is not ready (the state copy is 1 min old): nothing was pushed; nbs pr shop --check says why");
   assert.equal(nothingReadyLine("shop", [], null), "every branch of the mailbox is in its main: nothing to send");
+});
+
+test("SND-R9: work in its VM leaves a branch and those built on it out, and is said beside its reason", () => {
+  const vmWork = new Map([["feat/a", [{ text: "its tip will move: a correction is waiting", moves: true }]]]);
+  const stack: Array<[string, string]> = [
+    ["feat/a", "main"],
+    ["feat/b", "feat/a"],
+  ];
+  assert.deepEqual(reasons(stack, { vmWork }), { "feat/a": ["work waiting in its VM"], "feat/b": ["its base feat/a isn't ready"] });
+  // PRM-D21: its open pull request holds the base's present tip.
+  assert.deepEqual(reasons(stack, { vmWork, pullRequests: new Map([["feat/a", openPr(5, "same")]]) })["feat/b"], []);
+  assert.deepEqual(leftOutLines("shop", judged(stack, { vmWork, checks: new Map([["feat/a", NO_RECORD]]) })), [
+    "  left out, not ready:",
+    "    feat/a: no full check at its tip; work waiting in its VM (checks: no record) (vm: its tip will move: a correction is waiting)",
+    "    feat/b: its base feat/a isn't ready",
+  ]);
+  assert.deepEqual(reasons(stack, { vmWork, problems: [problem("feat/a", "no title")] })["feat/a"], ["1 problem"]);
+  const several = new Map([
+    [
+      "feat/a",
+      [
+        { text: "its tip will move: a correction is waiting", moves: true },
+        { text: "its tip will move: an upkeep is due", moves: true },
+      ],
+    ],
+  ]);
+  assert.equal(leftOutLines("shop", judged([["feat/a", "main"]], { vmWork: several }))[1], "    feat/a: work waiting in its VM (vm: its tip will move: a correction is waiting; its tip will move: an upkeep is due)");
 });
