@@ -20,6 +20,7 @@ export const directorFilesHash = (files) => sha256(files.map((file) => `${sha256
 
 /**
  * VM-R18: the shell command that prints the hash of the director's files installed in the VM. A missing file prints
- * no line, so the hash differs; it never fails. Read-only.
+ * no line, so the hash differs; it never fails. Read-only. `layer`: the files, as VM_LAYER lists them (a test gives
+ * its own).
  */
-export const directorFilesHashCommand = () => `sha256sum ${VM_LAYER.map((file) => file.target).join(" ")} 2>/dev/null | sha256sum | cut -d ' ' -f 1`;
+export const directorFilesHashCommand = (layer = VM_LAYER) => `sha256sum ${layer.map((file) => file.target).join(" ")} 2>/dev/null | sha256sum | cut -d ' ' -f 1`;

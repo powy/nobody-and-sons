@@ -565,9 +565,14 @@ const AGENT_SKILLS_FOLDER = dirname(dirname(VM_LAYER.find((file) => file.source 
 /** VM-D26: the image's linger for agent (base-image-content.mjs), so its user units run with no login (DIR-D15). */
 const LINGER_FILE = `/var/lib/systemd/linger/${AGENT}`;
 
+// The script is one argument of ssh, refused from 128 KiB (E2BIG): these lists of files are written once, as shell
+// functions, never on each file's line, so the script grows in proportion to the number of files.
+const installFunctions = (layer) => [
+  `would_change() { ${layer.map((file) => `cmp -s "$d"/${file.source} ${file.target} || echo "  ${file.target}";`).join(" ")} }`,
+  `remove_new() { sudo -n rm -f ${layer.map((file) => `${file.target}${NEW_SUFFIX}`).join(" ")}; }`,
+];
 const runningRefusal = (project, what) =>
-  `if ${directorRunning(project)}; then echo "the director runs in ${vmName(project)}: no director file changed; ${what}"; ${VM_LAYER.map((file) => `cmp -s "$d"/${file.source} ${file.target} || echo "  ${file.target}";`).join(" ")} ${removeNew()}; exit ${DIRECTOR_RUNNING_EXIT}; fi`;
-const removeNew = () => `sudo -n rm -f ${VM_LAYER.map((file) => `${file.target}${NEW_SUFFIX}`).join(" ")}`;
+  `if ${directorRunning(project)}; then echo "the director runs in ${vmName(project)}: no director file changed; ${what}"; would_change; remove_new; exit ${DIRECTOR_RUNNING_EXIT}; fi`;
 
 /**
  * VM-R18: the install, as agent with sudo -n:
@@ -578,22 +583,24 @@ const removeNew = () => `sudo -n rm -f ${VM_LAYER.map((file) => `${file.target}$
  *   install never leaves old and new files mixed; the director checked again just before the renames;
  * - the user manager told the unit template may have changed; the commit recorded; the files checked against the
  *   host's hash.
+ * `layer`: the files, as VM_LAYER lists them (a test gives its own).
  */
-const installDirectorFilesScript = (project, commit, hash) =>
+export const installDirectorFilesScript = (project, commit, hash, layer = VM_LAYER) =>
   [
     `d=${shellQuote(VM_DIRECTOR_FILES_DIR)}`,
+    ...installFunctions(layer),
     runningRefusal(project, "these would change:"),
     `[ -x ${VM_NODE} ] || { echo "no factory Node at ${VM_NODE} (AGC-D11): re-create this VM from a current base image"; exit 1; }`,
     // VM-D26: before any file, so a later failure never leaves the unit without linger (a rerun would see no change).
     `sudo -n install -d -m 755 ${dirname(LINGER_FILE)} && sudo -n touch ${LINGER_FILE} || exit 1`,
     `mkdir -p ${AGENT_SKILLS_FOLDER} || exit 1`,
-    ...VM_LAYER.map((file) => `sudo -n install -D -m ${file.mode} -o root -g root "$d"/${file.source} ${file.target}${NEW_SUFFIX} || { ${removeNew()}; exit 1; }`),
+    ...layer.map((file) => `sudo -n install -D -m ${file.mode} -o root -g root "$d"/${file.source} ${file.target}${NEW_SUFFIX} || { remove_new; exit 1; }`),
     runningRefusal(project, "it started during the install; these would have changed:"),
-    ...VM_LAYER.map((file) => `sudo -n mv -f ${file.target}${NEW_SUFFIX} ${file.target} || { ${removeNew()}; exit 1; }`),
+    ...layer.map((file) => `sudo -n mv -f ${file.target}${NEW_SUFFIX} ${file.target} || { remove_new; exit 1; }`),
     `${USER_BUS}; systemctl --user daemon-reload 2>/dev/null || echo "systemctl --user daemon-reload failed: the loop's unit is read again at the agent's next login"`,
     `sudo -n mkdir -p ${dirname(DIRECTOR_FILES_STAMP)} || exit 1`,
     writeRootFile(DIRECTOR_FILES_STAMP, stampContent(commit), "644"),
-    `[ "$(${directorFilesHashCommand()})" = ${hash} ] || { echo "the director's files in the VM are not the factory's after the install" >&2; exit 1; }`,
+    `[ "$(${directorFilesHashCommand(layer)})" = ${hash} ] || { echo "the director's files in the VM are not the factory's after the install" >&2; exit 1; }`,
   ].join("\n");
 
 /** VM-R14: the director's folder made a git repo when it has none, as agent; the director commits it from then on. */
