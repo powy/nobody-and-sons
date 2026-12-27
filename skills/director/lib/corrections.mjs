@@ -109,6 +109,15 @@ export const stuckCorrections = ({ names, tasks, merged, items = [], ended = new
 };
 
 /**
+ * ROL-R6, FLW-R9: the tasks as the roadmap's turn sees them: one between two attempts of a correction that can't start
+ * (`stuck`, stuckCorrections') shows as blocked, so that it isn't tried again without its correction.
+ */
+export const withStuckHeld = (tasks, stuck) => {
+  const ids = new Set(stuck.map(({ file }) => parseCorrectionName(file).id));
+  return Object.fromEntries(Object.entries(tasks).map(([id, task]) => [id, ids.has(id) && task.state === "waiting" ? { ...task, state: "blocked" } : task]));
+};
+
+/**
  * ROL-R16: the oldest pending correction that interrupts the running tasks, its file's name, or null: one of a delivered
  * branch, not running itself, that the loop wouldn't refuse and that can start (ROL-R6, stuckCorrections). Arguments as
  * nextCorrection's.

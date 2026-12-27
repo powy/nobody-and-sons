@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { walkStep } from "./stack-walk.mjs";
-import { interruptingCorrection, nextCorrection, stuckCorrections } from "./corrections.mjs";
+import { interruptingCorrection, nextCorrection, stuckCorrections, withStuckHeld } from "./corrections.mjs";
 
 const task = (id, base, extra = {}) => ({ id, branch: `feat/${id}`, state: "done", tip: `${id}1`, base, attempts: [{ startedAt: "2026-12-27T08:00:00.000Z", session: "s.jsonl", result: "done" }], ...extra });
 /** The stack a ← b ← c ← d, on main, each task changed by `changes` (id → fields). */
@@ -92,6 +92,13 @@ test("ROL-R6: a correction doesn't start while the one below it runs", () => {
   const stuck = stuckCorrections(running);
   assert.deepEqual(stuck.map(({ file }) => file), [FILES.c]);
   assert.ok(stuck[0].reason.includes(FILES.a), stuck[0].reason);
+});
+
+test("ROL-R6: the roadmap sees a task whose correction can't start between two attempts as blocked, the others as they are", () => {
+  const tasks = stack({ c: { state: "waiting" } });
+  const seen = withStuckHeld(tasks, [{ file: FILES.c, reason: "x" }, { file: FILES.d, reason: "x" }]);
+  assert.deepEqual(Object.values(seen).map(({ id, state }) => [id, state]), [["a", "done"], ["b", "done"], ["c", "blocked"], ["d", "done"]]);
+  assert.equal(tasks.c.state, "waiting", "its own file isn't touched");
 });
 
 test("ROL-R6: a correction the walk can't reach is said with its reason, interrupts nothing, and lets the other stacks' go", () => {

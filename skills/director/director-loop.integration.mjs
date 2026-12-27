@@ -4978,6 +4978,25 @@ test("ROL-R6, DIR-R6: with several tasks at once, a correction that can't start 
   stopAll(home);
 });
 
+test("ROL-R6, FLW-R9: a correction between two attempts that can't start any more is never tried again as a plain roadmap attempt", () => {
+  const home = stackOfThree("walk-stuck-retry", { modes: ["silent", "correct"], settings: { maxAttempts: 3 } });
+  writeFileSync(join(home, "upkeep.mode"), "blocked\n");
+  changeWorkAInB(home);
+  const file = writeCorrection(home, "20261227T080000Z", "c");
+  step(home);
+  assert.equal(settle(home, "c").state, "waiting");
+  writeCorrection(home, "20261227T090000Z", "a");
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  settleUpkeep(home, "b");
+  assert.equal(taskState(home, "b").notFollowing?.base, "feat/a");
+  step(home);
+  step(home);
+  assert.equal(statusOf(home).correctionWaits.file, file);
+  assert.equal(taskState(home, "c").attempts.length, 2, "the task's attempt and the correction's first");
+});
+
 test("ROL-R6, ROL-R16: a lower correction, or a stop, that arrives during the walk is met before the upper correction starts", () => {
   const arrives = 'if [ -f "$HOME/late.md" ]; then mkdir -p "$HOME/director/shop/corrections"; mv "$HOME/late.md" "$HOME/director/shop/corrections/20261227T100000Z-a.md"; fi; if [ -f "$HOME/late.stop" ]; then mv "$HOME/late.stop" "$HOME/director/shop/.nbs-stop-requested"; fi';
   const home = stackOfThree("walk-late", { modes: ["correct"], settings: { checkCommand: arrives } });
