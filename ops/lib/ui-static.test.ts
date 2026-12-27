@@ -70,14 +70,23 @@ test("RMT-R9: no page holds a style element or attribute", () => {
 });
 
 // The timers' scripts (prune, the review) load the interface's modules from the installed engine, which has no ops/static/.
-test("RMT-R9, HRLY-D4: the interface's modules load from the installed engine, which holds no stylesheet", async () => {
+test("RMT-D18, HRLY-D4: the interface's modules load from the installed engine, which holds no stylesheet; a server there never listens", async () => {
   const checkout = fileURLToPath(new URL("../..", import.meta.url));
   const engine = mkdtempSync(join(tmpdir(), "nbs-engine-"));
   try {
     const files = globSync(["ops/**/*.*", "package.json"], { cwd: checkout }).filter(isEngineFile);
     assert.ok(files.includes("ops/lib/ui-server.mjs") && !files.includes("ops/static/ui.css"));
     for (const file of files) cpSync(join(checkout, file), join(engine, file));
-    await import(pathToFileURL(join(engine, "ops/lib/ui-server.mjs")).href);
+    const { serveUi } = await import(pathToFileURL(join(engine, "ops/lib/ui-server.mjs")).href);
+    // RMT-D18: only a server needs the files, and it says so before it listens.
+    const started = new Promise((resolve, reject) => {
+      const onReady = (server: { close: () => void }) => {
+        server.close();
+        resolve("listening");
+      };
+      serveUi({ hostName: "box", projects: [] }, { port: 0, say: () => {}, complain: () => {}, runs: engine, reports: engine, handleSignals: false, onReady }).then(resolve, reject);
+    });
+    await assert.rejects(started, { code: "ENOENT" });
   } finally {
     rmSync(engine, { recursive: true, force: true });
   }
