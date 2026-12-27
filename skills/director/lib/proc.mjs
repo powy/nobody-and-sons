@@ -23,7 +23,8 @@ export const groupAlive = (pgid) =>
 /** The longest a timer can wait (24 days): past it, Node fires at once. */
 export const TIMER_MAX_MS = 2 ** 31 - 1;
 
-const signalGroup = (pgid, signal) => {
+/** A signal to all of a process group; one already gone is no error. */
+export const signalGroup = (pgid, signal) => {
   try {
     process.kill(-pgid, signal);
   } catch {

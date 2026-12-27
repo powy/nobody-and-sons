@@ -18,7 +18,7 @@ import { contendedFailure, isRunName, notedRun, readRuns } from "./lib/check-run
 import { cleanCopy, composeProjectOf, copyEnvironment, dropCleanCopy, restoreCopy } from "./lib/clean-copy.mjs";
 import { readTasks, writeWhole } from "./lib/files.mjs";
 import { takeLock } from "./lib/lock.mjs";
-import { bootId, groupAlive, identityOf, readStat } from "./lib/proc.mjs";
+import { bootId, groupAlive, identityOf, readStat, signalGroup } from "./lib/proc.mjs";
 import { git, GIT_ENV, GIT_TIMEOUT_MS } from "./lib/git.mjs";
 import { contains, mergedNow, mergedTasks } from "./lib/merged.mjs";
 import { sessionRunning } from "./lib/process.mjs";
@@ -882,7 +882,7 @@ const runAtOnce = (paths, settings, commit, checks) => {
     if (ran.status !== 0) {
       // It died without ending them: nothing else would, and sessions may start beside them.
       const groups = (ran.output?.[3] ?? "").split("\n").filter(Boolean).map(Number);
-      for (const group of groups.filter(groupAlive)) process.kill(-group, "SIGKILL");
+      for (const group of groups.filter(groupAlive)) signalGroup(group, "SIGKILL");
       return { problem: `the checks could not be run: ${ran.error?.message ?? ran.signal ?? `exit ${ran.status}`}` };
     }
     return JSON.parse(ran.stdout);

@@ -42,7 +42,11 @@ export const startRun = (folder, { commit, command }) => {
     } catch (error) {
       console.error(`this full check's run could not be noted: ${error.message}`);
       // A start without its end would say that this check runs for as long as the loop lives.
-      rmSync(path, { force: true });
+      try {
+        rmSync(path, { force: true });
+      } catch {
+        // Said above: the note stays, and the loop ignores its own (waitAlone).
+      }
     }
   };
   write(started);
