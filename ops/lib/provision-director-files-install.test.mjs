@@ -80,7 +80,15 @@ test("VM-R18: the director is checked again after the installs, just before the 
   const second = script.indexOf(line);
   assert.ok(second > script.lastIndexOf("sudo -n install -D") && second < firstRename);
   assert.match(line, /^if \{ .*systemctl --user show nbs-director@shop\.service.*\|\| tmux has-session -t "=director-shop"/);
-  assert.match(line, / remove_new; exit 3; fi$/, "nothing left behind");
+  assert.match(line, / would_change; remove_new; exit 3; fi$/, "the list, and nothing left behind");
+});
+
+test("VM-R18: a refusal lists the files that would change, each compared with its staged copy", () => {
+  const lines = script.split("\n");
+  const list = lines.find((line) => line.startsWith("would_change() { "));
+  assert.ok(list && script.indexOf(list) < script.indexOf("would_change;"), "defined before its first use");
+  for (const file of VM_LAYER) assert.ok(list.includes(`cmp -s "$d"/${file.source} ${file.target} || echo "  ${file.target}";`), file.target);
+  assert.match(lines.find((line) => line.includes("these would change:")), / would_change; remove_new; exit 3; fi$/);
 });
 
 test("VM-R18: the agent-owned folders above the director's are made as agent, never by sudo", () => {
