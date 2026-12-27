@@ -1,7 +1,7 @@
 # RMT: The interface from the phone
 
 Scope: remote
-Status: spec approved
+Status: slices in progress
 
 ## Goal
 The user reaches the interface (`nbs ui`, spec [UI](UI-review-interface.md)) from their own phone, anywhere, through their tailnet: the same pages as on the host, readable on a small screen, and the same actions for the devices allowed to act. The interface becomes a service that is always there instead of a command left running in a terminal.
@@ -154,7 +154,7 @@ Feature flag: none — the key `ui.remote` is the switch: absent, nothing of the
 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| RMT-S1 | The interface runs as a service of the user, with `nbs ui` printing the link that opens it | RMT-R1 | Usable alone; `nbs ui --foreground` is today's command | | none | todo |
+| RMT-S1 | The interface runs as a service of the user, with `nbs ui` printing the link that opens it | RMT-R1 | Usable alone; `nbs ui --foreground` is today's command | branch `feat/ui-service` | [S1](../reports/RMT/S1_2026-12-27-0935Z_none_ui-service.md) | reviewed |
 | RMT-S2 | The pages take their style from one stylesheet served by the interface | RMT-R9 | Usable alone: no visible change but the unstyled 401 and 421 pages | | none | todo |
 | RMT-S3 | Every page of the interface reads well on a phone | RMT-R9 | Usable alone, after S2 | | none | todo |
 | RMT-S4 | The host file's `ui.remote` names the tailnet address and the logins allowed | RMT-R2 | Usable alone: the key opens nothing by itself | | none | todo |
