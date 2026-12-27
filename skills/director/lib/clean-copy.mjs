@@ -2,11 +2,20 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { git } from "./git.mjs";
 
 /** The folder of a clean copy, one per checkout and name. */
 export const cleanCopyFolder = (checkout, name) => join(tmpdir(), `nbs-full-check-${createHash("sha256").update(checkout).digest("hex").slice(0, 8)}-${name}`);
+
+/**
+ * DIR-R16: the Compose project name of a copy's check. Compose takes the folder's own name by default, `tip` for every
+ * copy: two checks at once would share their containers.
+ */
+export const composeProjectOf = (path) => basename(dirname(path)).toLowerCase().replace(/[^a-z0-9_-]/g, "-");
+
+/** What a check in the copy adds to its environment: its own Compose project, only where several builders are asked. */
+export const copyEnvironment = ({ maxConcurrentTasks }, path) => (maxConcurrentTasks > 1 ? { COMPOSE_PROJECT_NAME: composeProjectOf(path) } : {});
 
 /**
  * CHK-R4: a detached worktree of `tip`, in a folder named from the checkout and `name` (the task, or the session's own), so
