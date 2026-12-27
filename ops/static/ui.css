@@ -1,18 +1,39 @@
 /* RMT-R9: the one stylesheet of the interface's pages, served by ops/lib/ui-static.ts. */
-body { font-family: sans-serif; margin: 2em; max-width: 60em }
+
+/* Each color: its light value, then its dark one. The tests hold every text color to 4.5:1 on every background. */
+:root {
+  color-scheme: light dark;
+  --text: light-dark(#1a1a1a, #e8e8e8);
+  --quiet: light-dark(#595959, #b8b8b8);
+  --link: light-dark(#0645ad, #8ab4f8);
+  --problem: light-dark(#a00000, #ff9b90);
+  --page: light-dark(#ffffff, #161616);
+  --output: light-dark(#f4f4f4, #242424);
+  --button: light-dark(#eeeeee, #333333);
+  --line: light-dark(#cccccc, #4a4a4a);
+  --edge: light-dark(#767676, #8c8c8c);
+}
+
+body { font-family: sans-serif; margin: 2em; max-width: 60em; color: var(--text); background: var(--page) }
 table { border-collapse: collapse }
-td, th { border: 1px solid #ccc; padding: .3em .6em; text-align: left; vertical-align: top }
-.problem { color: #a00 }
+td, th { border: 1px solid var(--line); padding: .3em .6em; text-align: left; vertical-align: top }
+.problem { color: var(--problem) }
 form { display: inline }
-input { box-sizing: border-box; max-width: 100% }
-pre { background: #f4f4f4; padding: 1em; white-space: pre-wrap }
+pre { background: var(--output); padding: 1em; white-space: pre-wrap }
+
+/* What is touched is 44 px high; inline-flex, because a height has no effect on an inline link. */
+a { display: inline-flex; align-items: center; min-height: 44px; color: var(--link) }
+button, input { box-sizing: border-box; min-height: 44px; max-width: 100%; margin: .2em 0; padding: .3em .8em; border: 1px solid var(--edge); border-radius: 4px; font: inherit; color: var(--text) }
+button { background: var(--button); cursor: pointer }
+input { background: var(--page) }
+::placeholder { color: var(--quiet); opacity: 1 }
 
 /* A phone: each table row is a card, named by its first cell; the others show their column's heading themselves. */
 @media (width < 700px) {
   body { margin: 1em; overflow-wrap: anywhere }
   table, tbody, tr, td { display: block }
   thead { display: none }
-  tr { border: 1px solid #ccc; margin-bottom: 1em; padding: .6em }
+  tr { border: 1px solid var(--line); margin-bottom: 1em; padding: .6em }
   td { border: 0; padding: .3em 0 }
   td:first-child { font-size: 1.2em; font-weight: bold }
   td[data-label]::before { content: attr(data-label) ": "; font-weight: bold }
