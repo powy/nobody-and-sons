@@ -20,6 +20,8 @@ td, th { border: 1px solid var(--line); padding: .3em .6em; text-align: left; ve
 .problem { color: var(--problem) }
 form { display: inline }
 pre { background: var(--output); padding: 1em; white-space: pre-wrap }
+/* What holds long paths and branch names. Not every cell: a wide table would break its short words too. */
+pre, td li, .problem { overflow-wrap: anywhere }
 
 /* What is touched is 44 px high; inline-flex, because a height has no effect on an inline link. */
 a { display: inline-flex; align-items: center; min-height: 44px; color: var(--link) }
