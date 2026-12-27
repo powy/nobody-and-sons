@@ -3,22 +3,25 @@
 // `origin`, gh by a stub that records its calls, ADR-0015's wrapper by a call to bundleBranches as the current user
 // (tests can't use sudo), factory's uid by the current user's.
 // Also nbs pr --check, the same checks without a send (SND-R2, SND-R12), and nbs pr --ready, the ready branches (SND-R5).
-// Also nbs.mjs itself with --check --json, in a copy of the repo (SND-R4).
+// Also nbs pr --prepare, the plan of a send written and nothing sent (SND-R6).
+// Also nbs.mjs itself with --check --json and with --prepare, in a copy of the repo (SND-R4, SND-R6).
 // Prerequisites: git and setsid (util-linux) on the PATH; reads config/hosts/nbs-nobody-and-sons.json (the host copy's file).
 // Run: node --test "ops/**/*.integration.mjs"
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import childProcess, { execFileSync, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { checkoutPath, workspacePaths } from "./layout.mjs";
+import { checkoutPath, instanceFolder, userStatePaths, workspacePaths } from "./layout.mjs";
 import { bundleBranches, takeMain } from "./bundle-wrappers-io.mjs";
 import { runBatch } from "./pr-batch-io.mjs";
 import { runCheck } from "./pr-check-io.ts";
+import { runPrepare } from "./pr-prepare-io.ts";
 import { runReady } from "./pr-ready-io.ts";
+import { planDigest } from "./pr-send-plan.ts";
 import { runSync } from "./pr-sync-io.mjs";
 
 let scratch;
@@ -37,7 +40,7 @@ const maybeRef = (gitDir, name) => {
 
 before(() => {
   scratch = mkdtempSync(join(tmpdir(), "nbs-batch-"));
-  config = { hostName: "box", root: join(scratch, "work"), layout: "split", libvirtPool: "scald", projects: Array.from({ length: 80 }, (_, i) => ({ name: `p${i}` })) };
+  config = { hostName: "box", root: join(scratch, "work"), layout: "split", libvirtPool: "scald", projects: Array.from({ length: 120 }, (_, i) => ({ name: `p${i}` })) };
 });
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -1726,42 +1729,45 @@ test("SND-R4: a mailbox all in main gives a document without a branch; GitHub's 
   assert.deepEqual(documents.map(({ branches }) => branches), [[]]);
 });
 
-/** nbs.mjs itself, in a copy of the repo whose host file declares the project; sudo, gh and git's ls-remote stood in for. */
+/** nbs.mjs itself, in a copy of the repo whose host file declares the project; sudo and gh stood in for, GitHub's address led to p.origin. */
 const nbsOn = (p) => {
   const repo = fileURLToPath(new URL("../..", import.meta.url));
   const copy = join(p.tools, "repo");
   for (const part of ["ops", "config", "package.json"]) cpSync(join(repo, part), join(copy, part), { recursive: true });
   const { projects, ...host } = JSON.parse(readFileSync(join(copy, "config/hosts/nbs-nobody-and-sons.json"), "utf8"));
   writeFileSync(join(copy, "config/hosts/box.json"), JSON.stringify({ ...host, layout: "split", paths: { root: config.root }, projects: { [p.project]: { github: "me/shop" } } }));
-  // The host file's repo; only ls-remote would reach it, and its stand-in answers.
+  // The host file's repo; ls-remote and the fetch of main reach p.origin instead.
   git(p.checkout, "config", "remote.origin.url", "https://github.com/me/shop.git");
   const bin = join(p.tools, "nbs-bin");
   mkdirSync(bin);
   const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
-  executable(join(bin, "git"), [`case " $* " in *" ls-remote "*) printf '%s\\trefs/heads/main\\n' '${ref(p.paths.mailbox, "refs/heads/main")}'; exit 0 ;; esac`, `exec '${realGit}' "$@"`]);
+  executable(join(bin, "git"), [`case " $* " in *" ls-remote "* | *" fetch --no-tags origin "*) exec '${realGit}' -c 'url.${p.origin}.insteadOf=https://github.com/me/shop.git' "$@" ;; esac`, `exec '${realGit}' "$@"`]);
   executable(join(bin, "gh"), [`exec '${p.options.gh}' "$@"`]);
   const wrapper = join(p.tools, "wrapper.mjs");
   writeFileSync(
     wrapper,
-    `import { bundleBranches } from ${JSON.stringify(new URL("./bundle-wrappers-io.mjs", import.meta.url).href)};
+    `import { bundleBranches, takeMain } from ${JSON.stringify(new URL("./bundle-wrappers-io.mjs", import.meta.url).href)};
 console.log("a line of the wrapper");
-process.exitCode = bundleBranches(${JSON.stringify(config)}, ${JSON.stringify(p.project)}).ok ? 0 : 1;
+const work = process.argv.some((word) => word.endsWith("/nbs-take-main")) ? takeMain : bundleBranches;
+process.exitCode = work(${JSON.stringify(config)}, ${JSON.stringify(p.project)}).ok ? 0 : 1;
 `,
   );
-  executable(join(bin, "sudo"), [`exec '${process.execPath}' '${wrapper}'`]);
-  // The factory account, which owns the bundle: this user.
+  executable(join(bin, "sudo"), [`echo "$*" >> '${join(p.tools, "sudo-calls")}'`, `exec '${process.execPath}' '${wrapper}' "$@"`]);
+  // The factory account and its group, which own the bundles: this user's.
   const accounts = join(p.tools, "accounts.mjs");
   writeFileSync(
     accounts,
     `import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 const read = fs.readFileSync;
-fs.readFileSync = (path, ...rest) => (path === "/etc/passwd" ? \`factory:x:\${process.getuid()}:\${process.getgid()}::/:/bin/sh\\n\` : read(path, ...rest));
+const accounts = { "/etc/passwd": \`factory:x:\${process.getuid()}:\${process.getgid()}::/:/bin/sh\\n\`, "/etc/group": \`factory:x:\${process.getgid()}:\\n\` };
+fs.readFileSync = (path, ...rest) => accounts[path] ?? read(path, ...rest);
 syncBuiltinESMExports();
 `,
   );
   return (...args) =>
-    spawnSync(process.execPath, ["--import", accounts, join(copy, "ops/nbs.mjs"), ...args, "--host", "box"], { encoding: "utf8", input: "", timeout: 60_000, env: { ...cleanEnv(), PATH: `${bin}:${process.env.PATH}` } });
+    // A session of its own has no /dev/tty.
+    spawnSync("setsid", ["--wait", process.execPath, "--import", accounts, join(copy, "ops/nbs.mjs"), ...args, "--host", "box"], { encoding: "utf8", input: "", timeout: 60_000, env: { ...cleanEnv(), PATH: `${bin}:${process.env.PATH}` } });
 };
 
 test("SND-R4: nbs pr --check --json: standard output is one JSON document, all the rest goes to standard error", () => {
@@ -1778,4 +1784,236 @@ test("SND-R4: nbs pr --check --json: standard output is one JSON document, all t
   assert.equal(broken.status, 1);
   assert.deepEqual(JSON.parse(broken.stdout).branches.map(({ branch, problems }) => [branch, problems.length]), [["feat/cart", 0], ["feat/nothere", 2]]);
   assert.match(broken.stderr, /\nCannot continue: 1 problem in 1 branch: nothing was pushed\n$/);
+});
+
+// SND-R6: nbs pr --prepare writes the plan it would send, and sends nothing.
+
+/** Where the plans of p's project go; the instance folder, which install-host makes, is made here. */
+const plansOf = (p) => {
+  mkdirSync(instanceFolder(config), { recursive: true });
+  return join(userStatePaths(config, process.env, homedir()).sent, p.project, "plans");
+};
+const planFiles = (p) => (existsSync(plansOf(p)) ? readdirSync(plansOf(p)) : []);
+/** A --prepare run of `names` (null: --ready): its result, what it said, and the plan written (undefined: none). */
+const preparing = (p, names, options = {}) => {
+  const folder = plansOf(p);
+  const said = [];
+  const { bundle, factoryUid, gh, sync } = p.options;
+  const result = runPrepare(config, p.project, names, { dryRun: false, bundle, factoryUid, gh, sync, say: (line) => said.push(line), ...options });
+  const digest = said.map((line) => /^digest: ([0-9a-f]{64})$/.exec(line)?.[1]).find(Boolean);
+  const path = join(folder, `${digest}.json`);
+  return { ...result, said, digest, path, plan: digest && JSON.parse(readFileSync(path, "utf8")) };
+};
+const modeOf = (path) => statSync(path).mode & 0o777;
+const hoursAgo = (hours) => new Date(Date.now() - hours * 3_600_000);
+
+test("SND-R6: --prepare of a stack writes the plan, private, under its digest, and says it as the approval would, without the question", () => {
+  const p = fresh();
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  addBranch(p, "feat/empty", "main", []);
+  recordOf(p, "feat/cart");
+  copiedAt(p, minutesAgo(5));
+  taskOf(p, "feat/cart");
+  correctionFor(p, "cart");
+  const pullRequest = { number: 5, url: "https://example.invalid/pr/5", head: ref(p.paths.mailbox, "refs/heads/feat/cart~1") };
+  prsOnGitHub(p, [{ number: 5, state: "OPEN", url: pullRequest.url, headRefName: "feat/cart", baseRefName: "main", headRefOid: pullRequest.head }]);
+  const names = ["feat/menu", "feat/cart", "feat/empty"];
+  const refsBefore = refsOf(p);
+  const { ok, error, said, digest, path, plan } = preparing(p, names);
+  assert.equal(ok, true, error);
+  assert.deepEqual(planFiles(p), [`${digest}.json`], "one file, no leftover");
+  assert.equal(digest, planDigest(plan));
+  assert.deepEqual([modeOf(path), modeOf(dirname(path)), modeOf(dirname(dirname(path)))], [0o600, 0o700, 0o700]);
+  assert.deepEqual([plan.version, plan.kind, plan.project, plan.main], [1, "send", p.project, tipOf(p, "main")]);
+  assert.ok(Math.abs(Date.now() - Date.parse(plan.at)) < 60_000 && plan.at.endsWith("Z"), plan.at);
+  assert.deepEqual(plan.branches.map(({ branch, tip, base, title, description, checks }) => [branch, tip, base, title, description, checks.state]), [
+    ["feat/cart", tipOf(p, "feat/cart"), "main", "feat(cart): add the cart", "- wip\n- feat(cart): add the cart\n", "full-pass"],
+    ["feat/menu", tipOf(p, "feat/menu"), "feat/cart", "feat(menu): the menu", "- feat(menu): the menu\n", "none"],
+  ]);
+  assert.deepEqual(plan.branches.map((branch) => [branch.pullRequest, branch.basePullRequest, branch.vmWork]), [
+    [pullRequest, null, ["its tip will move: a correction is waiting"]],
+    [null, null, []],
+  ]);
+  // Nothing sent: the same refs everywhere, gh only read.
+  assert.deepEqual(refsOf(p), refsBefore);
+  assert.ok(calls(p.tools).every((call) => call.args[1] === "list"), "gh is only read");
+  assert.equal(existsSync(lockOf(p)), false);
+  const user = answering(false);
+  runBatch(config, p.project, names, { ...p.options, confirm: user.confirm });
+  const shown = user.asked[0].slice(0, -1);
+  assert.deepEqual(said.slice(0, shown.length), shown);
+  assert.equal(said.at(-1), `digest: ${digest}`);
+  assert.ok(said.slice(shown.length).join("\n").includes(path), "the file's path is said");
+  assert.ok(said.every((line) => !line.endsWith("?")), "no question");
+});
+
+test("SND-R6: what the plan holds is what a send of the same branch opens", () => {
+  const p = fresh();
+  const { plan } = preparing(p, ["feat/cart"]);
+  assert.equal(runBatch(config, p.project, ["feat/cart"], { ...p.options, confirm: () => true }).ok, true);
+  const [made] = creates(p);
+  const [{ branch, tip, base, title, description }] = plan.branches;
+  assert.deepEqual([arg(made, "--head"), arg(made, "--base"), arg(made, "--title"), made.stdin, ref(p.origin, "refs/heads/feat/cart")], [branch, base, title, description, tip]);
+});
+
+test("SND-R6: --ready --prepare writes a plan of the ready branches and says those left out", () => {
+  const p = fresh();
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  addBranch(p, "fix/typo", "main", ["fix(menu): the typo"]);
+  for (const name of ["feat/cart", "feat/menu"]) recordOf(p, name);
+  copiedAt(p, minutesAgo(5));
+  // feat/cart has all of its tip on GitHub: it is only feat/menu's base.
+  const head = tipOf(p, "feat/cart");
+  prsOnGitHub(p, [{ number: 5, state: "OPEN", url: "https://example.invalid/pr/5", headRefName: "feat/cart", baseRefName: "main", headRefOid: head }]);
+  const { ok, error, said, plan } = preparing(p, null);
+  assert.equal(ok, true, error);
+  assert.deepEqual(plan.branches.map(({ branch, base, basePullRequest }) => [branch, base, basePullRequest]), [["feat/menu", "feat/cart", { number: 5, url: "https://example.invalid/pr/5", head }]]);
+  assert.equal(maybeRef(p.origin, "refs/heads/feat/menu"), null);
+  assert.equal(creates(p).length, 0);
+  const shown = readying(p, false).asked[0].slice(0, -1);
+  assert.deepEqual(said.slice(0, shown.length), shown);
+  assert.match(shown.join("\n"), /left out, not ready:[\s\S]*fix\/typo/);
+});
+
+test("SND-R6: with a problem no plan is written, every problem is said and the run fails", () => {
+  const p = fresh();
+  addBranch(p, "fix/untitled", "main", ["not a title"]);
+  for (const dryRun of [false, true]) {
+    const { ok, error, said, digest } = preparing(p, ["feat/cart", "fix/untitled", "feat/nothere", "feature/x"], { dryRun });
+    assert.equal(ok, false);
+    assert.match(error, /^3 problems in 3 branches: nothing was pushed(\n|$)/);
+    for (const words of [/fix\/untitled has no commit titled/, /the mailbox has no branch feat\/nothere/, /not a branch the gate accepts/]) assert.match([...said, error].join("\n"), words);
+    assert.equal(digest, undefined);
+  }
+  assert.deepEqual(planFiles(p), []);
+});
+
+test("SND-R6: with nothing to send, named or ready, no plan is written and it is no failure", () => {
+  const p = fresh();
+  addBranch(p, "feat/empty", "main", []);
+  for (const names of [["feat/empty"], null]) {
+    const { ok, error, said } = preparing(p, names);
+    assert.equal(ok, true, error);
+    assert.equal(said.length, 1);
+    assert.match(said[0], /nothing to send|nothing was pushed/);
+  }
+  assert.deepEqual(planFiles(p), []);
+});
+
+test("SND-R6: the next --prepare removes the plans older than a day and keeps the others", () => {
+  const p = fresh();
+  const first = preparing(p, ["feat/cart"]);
+  const second = preparing(p, ["feat/cart"]);
+  assert.notEqual(first.digest, second.digest, "another time, another plan");
+  utimesSync(first.path, hoursAgo(25), hoursAgo(25));
+  utimesSync(second.path, hoursAgo(23), hoursAgo(23));
+  const third = preparing(p, ["feat/cart"]);
+  assert.equal(third.ok, true, third.error);
+  assert.deepEqual(planFiles(p).toSorted(), [`${second.digest}.json`, `${third.digest}.json`].toSorted());
+});
+
+test("SND-R6, PRM-R9: the dry run of --prepare shows the plan; it writes and removes nothing, and syncs nothing", () => {
+  const p = fresh();
+  const old = preparing(p, ["feat/cart"]);
+  utimesSync(old.path, hoursAgo(48), hoursAgo(48));
+  const synced = [];
+  const { ok, error, said, digest } = preparing(p, ["feat/cart"], { dryRun: true, sync: (options) => (synced.push(options.dryRun), { ok: true }) });
+  assert.equal(ok, true, error);
+  assert.deepEqual(synced, [true]);
+  assert.equal(digest, undefined);
+  assert.match(said.join("\n"), /1\. feat\/cart → main: feat\(cart\): add the cart/);
+  assert.ok(said.at(-1).includes(plansOf(p)), "where a run would write it");
+  assert.doesNotMatch(said.join("\n"), /\?$|git push|approval asked/m);
+  assert.deepEqual(planFiles(p), [`${old.digest}.json`]);
+  const none = fresh();
+  assert.equal(preparing(none, ["feat/cart"], { dryRun: true }).ok, true);
+  assert.equal(existsSync(dirname(plansOf(none))), false, "no folder made");
+});
+
+test("SND-R6, PRM-D21: main is synced first; what stops the whole run stops --prepare, without a plan", async () => {
+  const { takeLock, releaseLock } = await import("./pool-lock.mjs");
+  const p = fresh();
+  const noBundle = () => assert.fail("no bundle is asked");
+  const stops = (words, options) => {
+    const { ok, error } = preparing(p, ["feat/cart"], options);
+    assert.equal(ok, false);
+    assert.match(error, words);
+    assert.deepEqual(planFiles(p), []);
+  };
+  stops(/^main has diverged \(nothing was pushed\)$/, { sync: () => ({ ok: false, error: "main has diverged" }), bundle: noBundle });
+  stops(/^factory's bundle: no$/, { bundle: () => ({ ok: false, error: "no" }) });
+  assert.equal(takeLock(lockOf(p), "nbs: the timer's pass", new Date()).ok, true);
+  stops(/nbs: the timer's pass, pid/, { bundle: noBundle });
+  releaseLock(lockOf(p));
+  stops(/gh pr list failed: no answer in 1 s/, { gh: executable(join(p.tools, "gh-slow"), ["exec sleep 30"]), timeoutMs: 1000 });
+  assert.equal(existsSync(lockOf(p)), false);
+});
+
+test("SND-R6, SND-Q11: a --prepare given no limit gives each network command 10 minutes and never lets git ask, in its dry run too; it reads under the lock", () => {
+  const p = fresh();
+  recordOf(p, "feat/cart");
+  const timeouts = [];
+  const mainReads = [];
+  const locked = [];
+  const real = childProcess.spawnSync;
+  childProcess.spawnSync = (command, args, options) => {
+    if (command === p.options.gh || args.includes("ls-remote")) timeouts.push(options.timeout);
+    if (args.includes("ls-remote")) mainReads.push(["GIT_TERMINAL_PROMPT", "GIT_ASKPASS", "SSH_ASKPASS_REQUIRE"].map((name) => options.env[name]));
+    return real(command, args, options);
+  };
+  syncBuiltinESMExports();
+  try {
+    const bundle = () => (locked.push(existsSync(lockOf(p))), p.options.bundle());
+    for (const names of [["feat/cart"], null]) for (const dryRun of [false, true]) assert.equal(preparing(p, names, { bundle, dryRun }).ok, true);
+  } finally {
+    childProcess.spawnSync = real;
+    syncBuiltinESMExports();
+  }
+  assert.ok(timeouts.length >= 6, "gh in each run, ls-remote in the dry runs");
+  assert.deepEqual([...new Set(timeouts)], [600_000]);
+  assert.deepEqual(mainReads, [["0", "", "never"], ["0", "", "never"]]);
+  assert.deepEqual(locked, [true, true, true, true]);
+});
+
+test("SND-R6, LAY-R6: a state folder that can't be written is an error, never a digest", () => {
+  const p = fresh();
+  const elsewhere = { ...config, root: join(scratch, "bare-root") };
+  const untouched = { sync: () => assert.fail("no sync"), bundle: () => assert.fail("no bundle is asked") };
+  assert.match(runPrepare(elsewhere, p.project, ["feat/cart"], { ...p.options, ...untouched }).error, /nbs-instance is missing: run install-host first/);
+  mkdirSync(dirname(plansOf(p)), { recursive: true });
+  writeFileSync(plansOf(p), "not a folder");
+  const { ok, error, digest } = preparing(p, ["feat/cart"]);
+  assert.deepEqual([ok, digest], [false, undefined]);
+  assert.match(error, /the plan can't be written: /);
+});
+
+test("SND-R12, ADR-0015: no git command of --prepare names the mailbox, and none pushes", () => {
+  const p = fresh();
+  recordOf(p, "feat/cart");
+  const commands = gitCommandsOf(p, () => {
+    for (const names of [["feat/cart"], null]) assert.equal(preparing(p, names).ok, true);
+  });
+  assert.ok(commands.some((line) => line.includes(`--git-dir=${p.paths.staging}`)), "the commands are recorded");
+  assert.deepEqual(commands.filter((line) => line.includes(p.paths.mailbox) || / push /.test(line)), []);
+});
+
+test("SND-R6: nbs pr --prepare itself, without a terminal: main brought in, both wrappers asked without a password prompt, the digest last", () => {
+  const p = fresh();
+  const nbs = nbsOn(p);
+  assert.deepEqual(planFiles(p), []);
+  // GitHub's main one commit ahead of the mailbox's: the run brings it in first.
+  git(p.seed, "checkout", "-q", "main");
+  git(p.seed, "commit", "-q", "--allow-empty", "-m", "chore: on GitHub only");
+  git(p.seed, "push", "-q", p.origin, "main");
+  const done = nbs("pr", p.project, "feat/cart", "--prepare");
+  assert.equal(done.status, 0, done.stderr);
+  assert.deepEqual(readFileSync(join(p.tools, "sudo-calls"), "utf8").trim().split("\n"), ["nbs-take-main", "nbs-bundle-branches"].map((wrapper) => `-n -u factory /opt/nbs/bin/${wrapper} ${p.project}`));
+  const [file] = planFiles(p);
+  const main = ref(p.origin, "refs/heads/main");
+  assert.deepEqual([tipOf(p, "main"), JSON.parse(readFileSync(join(plansOf(p), file), "utf8")).main], [main, main]);
+  assert.ok(done.stdout.endsWith(`\ndigest: ${file?.replace(".json", "")}\n`), done.stdout);
+  const broken = nbs("pr", p.project, "feat/nothere", "--prepare");
+  assert.equal(broken.status, 1);
+  assert.match(broken.stderr, /^Cannot continue: 1 problem in 1 branch: nothing was pushed\n/);
+  assert.equal(planFiles(p).length, 1);
 });
