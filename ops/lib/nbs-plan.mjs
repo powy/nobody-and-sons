@@ -94,6 +94,7 @@ export const parseCommandLine = (args) => {
     ...(spec.branches && branch ? { branches: [branch, ...afterBranch] } : {}),
     ...(spec.sync ? { sync: syncing } : {}),
     ...(values.check ? { check: true } : {}),
+    ...(values.ready ? { ready: true } : {}),
     ...(spec.taskId ? { taskId, file: values.file ?? null } : {}),
     ...(spec.onlyNew ? { onlyNew } : {}),
     ...(spec.noCopy ? { noCopy } : {}),

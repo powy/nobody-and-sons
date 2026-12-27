@@ -1299,6 +1299,7 @@ test("SND-R5: of a stack of four whose third branch has no full pass, the first 
   assert.deepEqual(asked[0].filter((line) => !/^ {6}/.test(line)), [
     `nbs pr ${p.project}: to GitHub, in this order (each pushed, then its PR opened against its base, or its open PR updated):`,
     "  1. feat/cart → main: feat(cart): add the cart",
+    "     - wip",
     "     - feat(cart): add the cart",
     "  2. feat/a-menu → feat/cart: feat(menu): the menu",
     "     - feat(menu): the menu",

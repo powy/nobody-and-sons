@@ -73,7 +73,9 @@ export const notReadyReasons = (branches: BranchToJudge[], { pullRequests, lastP
 
 const leftOutLines = ({ branch, notReady, checks, problems }: CheckedBranch): string[] => {
   const unproven = checks && checks.state !== "full-pass" && !problems.length ? ` (checks: ${checksText(checks)})` : "";
-  return [`    ${shownValue(branch)}: ${notReady.join("; ")}${unproven}`, ...problemTexts(problems).map((line) => `    ${line}`)];
+  // The first line says the problem; the commands to finish by hand have no place among what is approved.
+  const said = problemTexts(problems.map((found) => ({ ...found, lines: found.lines.slice(0, 1) })));
+  return [`    ${shownValue(branch)}: ${notReady.join("; ")}${unproven}`, ...said.map((line) => `    ${line}`)];
 };
 
 /** SND-R5: what the approval says of the choice: the age of the records it was made from, and each branch left out. */
