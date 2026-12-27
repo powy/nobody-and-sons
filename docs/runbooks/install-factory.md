@@ -146,6 +146,18 @@ node ops/nbs.mjs director send <name> <folder>             # the same check, the
 - The director may be running: it reads the new files at its next step. An item it chooses during the very step of the send can still start from the old roadmap's text: stop the director first when that matters. One that is stopped is not started.
 - `usage: nbs-director check` or `No repo at …/check` in the answer means the VM's director is older than this command: see "Update a VM's director" below.
 
+### Several builders at once
+A project has one builder at a time until its VM has proved that it can run several full checks together (DIR-R16). Prove first, then set the number, with the VM running:
+```
+node ops/nbs.mjs director prove-builders <name> 2 --dry-run   # what would run
+node ops/nbs.mjs director prove-builders <name> 2             # asks the director for the proof, from 2 to 8
+```
+1. The director runs it once its sessions have ended, and starts nothing new before it: one full check alone, then as many at the same moment, on `main`.
+2. Read the result in its log (`2 full checks at once passed: 610 s, 640 s; one alone: 420 s; …`): more builders are worth it only while each check doesn't slow down too much.
+3. If it passed, set `"maxConcurrentTasks": 2` in the project's `settings.json`. Above the proven number, the setting waits: `status.json` says `2 builders: 3 asked, 2 proven`.
+
+Changing `fullCheckCommand` voids the proof, and so does a full check that fails beside another and then passes alone: the log and `status.json` say it, and one builder runs until a new proof.
+
 ### Files of the kit left in a checkout
 `provision-vm` never puts the project kit into the checkout (VM-R19): the agents' instructions are at the user level in the VM. A VM provisioned before 2026-12-15 may still hold the kit's files, uncommitted, in its checkout, and the loop starts nothing until they are dealt with ("uncommitted changes in … nothing starts"): delete them in the VM (`git status --porcelain` lists them as untracked), or adopt them in the project by its own PR.
 
