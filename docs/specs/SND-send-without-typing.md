@@ -159,7 +159,7 @@ Feature flag: none — cleanup after validation in production: none
 | SND-S4 | nbs pr --ready sends every ready branch, bases first, after one approval | SND-R5 | usable alone; readiness ignores work in the VM until S6 and conflicts until S12 | branch `feat/send-ready` | [S4](../reports/SND/S4_2026-12-27-0545Z_none_send-ready.md) | in review |
 | SND-S5 | A pull request takes its report's title even when its type differs from the branch's | SND-R8 | usable alone | branch `feat/send-title-decides` | [S5](../reports/SND/S5_2026-12-27-1031Z_none_send-title-decides.md) | in review |
 | SND-S6 | A branch with work running or due in its VM is said before it is sent | SND-R9 | usable alone | branch `feat/send-work-in-vm` | [S6](../reports/SND/S6_2026-12-27-1054Z_none_send-work-in-vm.md) | in review |
-| SND-S7 | nbs pr --check --json prints the same facts as one JSON document | SND-R4 | usable alone | | none | todo |
+| SND-S7 | nbs pr --check --json prints the same facts as one JSON document | SND-R4 | usable alone | branch `feat/send-json` | [S7](../reports/SND/S7_2026-12-27-1115Z_none_send-json.md) | in review |
 | SND-S8 | nbs pr --prepare writes the plan it would send, named by its digest | SND-R6 | usable alone: a plan nothing reads yet | | none | todo |
 | SND-S9 | nbs pr --approve sends exactly the prepared plan, or refuses when anything moved | SND-R7, SND-R11, SND-R12 | usable alone | | none | todo |
 | SND-S10 | nbs pr --retitle updates an open pull request's title and description from its report | SND-R10, SND-R11 | usable alone | | none | todo |
