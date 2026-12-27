@@ -1,7 +1,7 @@
 # SND: Sending without typing
 
 Scope: send
-Status: draft
+Status: spec approved
 
 ## Goal
 
@@ -19,7 +19,7 @@ The user sends finished branches to GitHub without typing their names and withou
 ## Non-goals
 
 - Merging, the merge queue, and anything done after a pull request is open except its title and description: the board's spec.
-- Buttons in the interface: the board (the planned page of the interface for reviewing, sending and merging, whose spec isn't written yet) uses `--prepare` and `--approve`.
+- Buttons in the interface: the board ([BRD](BRD-board.md)) uses `--prepare` and `--approve`.
 - Several branches sent as one pull request.
 - Any change to what the gate accepts, to the wrappers, or to what `factory` may do; any credential for `factory` or for a VM.
 - Retiring or deleting a branch of the mailbox (SND-D7).

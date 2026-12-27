@@ -14,7 +14,7 @@
 ## Decision
 - `general-review.sh` of the kit may run Codex unattended. Nothing else may: ADR-0019 stands for every other use.
 - It runs `codex exec … review` with `sandbox_mode="read-only"`, `approval_policy="never"`, `--ignore-rules` and `--ignore-user-config`. The guard is Codex's own sandbox, with nothing left that lets a command out of it.
-- Nothing runs it unless a project's setting asks for it (CUT-R6).
+- It runs by itself only where Codex is signed in in the VM, and a project's settings can turn it off (CUT-R6, CUT-D31). Until CUT-Q17 is answered and CUT-S6 turns that default on, nothing runs it unless a project's setting asks for it.
 
 ## Alternatives considered
 - **`codex review`, as in the trial, with the two settings:** it has no option to leave the rules out, so `npm install` escapes.

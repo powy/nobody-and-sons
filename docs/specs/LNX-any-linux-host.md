@@ -1,7 +1,7 @@
 # LNX: The factory on any Linux host
 
 Scope: host
-Status: draft (director run, 2026-12-08: written with the cautious default answers; spec gate: arbiter, 3 rounds); LNX-D15 merged (#218), its stop confirmed by the user (2026-12-10)
+Status: done (written in a director run with the cautious default answers, 2026-12-08; spec gate: arbiter, 3 rounds; confirmed as built by the user, 2026-12-27, but for LNX-Q2); LNX-D15 merged (#218), its stop confirmed by the user (2026-12-10)
 
 ## Goal
 The host scripts run on any Linux distribution with KVM and libvirt, as [ADR-0013](../adr/0013-any-linux-host.md) decided (accepted 2026-12-04). They check what the system offers instead of assuming Ubuntu, and stop with a clear message when something they need is missing. They are tested on Ubuntu 24.04 (today's test host) and on Fedora, the base of the next host (Bazzite). The VMs stay Ubuntu Server LTS on every host.
@@ -44,7 +44,7 @@ Every host script was read.
   - **With `rpm-ostree`:** nothing is installed. The plan stops with the exact `sudo rpm-ostree install …` line, and says a reboot follows.
   - **Elsewhere:** the stop names the commands, as today.
 - LNX-R3: **the VM firewall stays fail-closed with either daemon layout.** Its unit is ordered before, and required by, every daemon that can start a VM or its network on that host: `libvirtd.service`, or `virtqemud.service` and `virtnetworkd.service`. `vm-firewall`'s check reads the same list.
-- LNX-R4: **an SSH server in use is never taken over, on every family.** This is a change to VM-D17, to confirm.
+- LNX-R4: **an SSH server in use is never taken over, on every family.** This is a change to VM-D17, confirmed as built by the user, 2026-12-27.
   - **What "in use" means:** `sshd` is enabled or active (`ssh.socket`, `sshd.socket`, `ssh.service` or `sshd.service`), the factory's `10-nbs.conf` is absent, and no file in `sshd_config.d` sets both its own `AllowUsers` and its own `ListenAddress`.
   - **A file that sets both** is sharing set up on purpose, as DEV-R4 does for the nbs dev VM's copy (`05-nbs-dev.conf`).
   - **When it is in use,** the plan stops, says what would change and how to set it up by hand, and changes nothing.
@@ -93,31 +93,31 @@ Every host script was read.
 ## Open questions
 | ID | Question | Default assumption | If wrong | Answer | Why |
 |---|---|---|---|---|---|
-| LNX-Q1 | On an immutable host (Bazzite), layer the missing packages, or stop with the line? | Stop with the `rpm-ostree install` line and the reboot note; never layer or reboot on its own. | A second manual step on Bazzite's first install. | by: agent, cautious default | Layering changes the booted system and needs a reboot: the user's call. |
+| LNX-Q1 | On an immutable host (Bazzite), layer the missing packages, or stop with the line? | Stop with the `rpm-ostree install` line and the reboot note; never layer or reboot on its own. | A second manual step on Bazzite's first install. | by: agent, cautious default; confirmed as built by the user, 2026-12-27 | Layering changes the booted system and needs a reboot: the user's call. |
 | LNX-Q2 | On an `sshd.service` host, how does `sshd` listen on the bridge address before the bridge exists? | A drop-in: after the network daemon, with endless restarts every 5 s. | `sshd` may start late after a boot; the VMs' pushes wait. | by: agent | `net.ipv4.ip_nonlocal_bind=1` changes the whole host's network behaviour. |
-| LNX-Q3 | An SSH server already in use on the host (any family)? | Stop and explain; never take it over. Sharing set up on purpose is recognised (LNX-R4). | The user sets the VMs' SSH server up by hand, or adds a sharing drop-in. | by: agent, cautious default; a change to VM-D17, to confirm | Taking it over can lock the user out of their own machine. Today's Ubuntu code does so silently. |
-| LNX-Q4 | Where is the Fedora test? | A Fedora Cloud VM started from the nbs dev VM, opt-in and alone (LNX-R7). Bazzite is run by hand. | `rpm-ostree` is tested only by hand. | by: agent | No Bazzite cloud image exists; Fedora shares its packages, SSH and SELinux setup. |
-| LNX-Q5 | Which Fedora release? | The current release at slice time, pinned with its checksum in the test file (not in `config/`: hosts don't use it). | A bump is a test-file change. | by: agent | |
+| LNX-Q3 | An SSH server already in use on the host (any family)? | Stop and explain; never take it over. Sharing set up on purpose is recognised (LNX-R4). | The user sets the VMs' SSH server up by hand, or adds a sharing drop-in. | by: agent, cautious default; a change to VM-D17, to confirm; confirmed as built by the user, 2026-12-27 | Taking it over can lock the user out of their own machine. Today's Ubuntu code does so silently. |
+| LNX-Q4 | Where is the Fedora test? | A Fedora Cloud VM started from the nbs dev VM, opt-in and alone (LNX-R7). Bazzite is run by hand. | `rpm-ostree` is tested only by hand. | by: agent; confirmed as built by the user, 2026-12-27 | No Bazzite cloud image exists; Fedora shares its packages, SSH and SELinux setup. |
+| LNX-Q5 | Which Fedora release? | The current release at slice time, pinned with its checksum in the test file (not in `config/`: hosts don't use it). | A bump is a test-file change. | by: agent; confirmed as built by the user, 2026-12-27 | |
 
 ## Decisions
 - LNX-D1 (by: agent): the facts come first (LNX-R1), shown in the plan before anything acts on them. ADR: none.
-- LNX-D2 (by: agent, to confirm, LNX-Q1): never layer packages or reboot an immutable host. ADR: none.
-- LNX-D3 (by: agent, to confirm, LNX-Q2): an ordering and restart drop-in for `sshd.service`. Rejected:
+- LNX-D2 (by: agent, confirmed as built by the user, 2026-12-27, LNX-Q1): never layer packages or reboot an immutable host. ADR: none.
+- LNX-D3 (by: agent, confirmed as built by the user, 2026-12-27, LNX-Q2): an ordering and restart drop-in for `sshd.service`. Rejected:
   - `ip_nonlocal_bind`, for the whole host;
   - a factory-owned socket unit with `FreeBind` running its own `sshd -i` with its own config. It avoids both the bind and the takeover questions, but it is a second SSH server for the factory to maintain, with its own host keys and hardening, beside the distribution's.
 
   ADR: none.
-- LNX-D4 (by: agent, to confirm, LNX-Q3): an SSH server in use stops the plan on every family, with sharing set up on purpose recognised. It changes VM-D17's behaviour on a host without `10-nbs.conf`. ADR: none.
+- LNX-D4 (by: agent, confirmed as built by the user, 2026-12-27, LNX-Q3): an SSH server in use stops the plan on every family, with sharing set up on purpose recognised. It changes VM-D17's behaviour on a host without `10-nbs.conf`. ADR: none.
 - LNX-D6 (by: agent, from the S1 review): libvirt's layout, when no unit is enabled or active and both binaries are installed, is a guess (`separate`); LNX-S4 (the firewall) reads the units, never this fallback. ADR: none.
 - LNX-D7 (by: agent, from the S3 gate): S3's Fedora check applies `install-host`'s own `dnf` line and checks every Fedora name of the table with `dnf repoquery`; the real `install-host` run on Fedora, `applyAction`'s `dnf` branch included, is part of S5's check (until S5 the plan stops at the SSH server on Fedora). ADR: none.
-- LNX-D8 (by: agent, from the S3 review, to confirm): left to later slices, recorded so they aren't lost.
+- LNX-D8 (by: agent, from the S3 review, confirmed as built by the user, 2026-12-27): left to later slices, recorded so they aren't lost.
   - **S4:** on Fedora, `libvirt-daemon-kvm` brings neither the `default` network nor the `clean-traffic` filter (Debian's `libvirt-daemon-system` pulls both). They are checked as facts (the network and the filter exist), not through a command, so a host that has the daemon without them is caught too; dnf installs units without starting them, so the daemons' sockets may need enabling. A daemon binary found doesn't prove the system units and the `libvirt` group exist: S4 reads the units.
   - **S4:** `create-vm` also needs `ebtables`, `iptables` and the ssh client tools, which `install-host` doesn't check yet.
   - **S6 (runbook):** apt-get installs Recommends (`virtinst` may bring desktop packages on a headless host).
   - **In S3 itself:** a RHEL-like host's `dnf` (ID_LIKE with rhel) gets no Fedora names: the plan stops with the commands. An ostree-booted system never gets `dnf`. Any package manager other than `apt-get` and `dnf` is refused when applying.
   ADR: none.
-- LNX-D9 (by: agent, to confirm): LNX-D8's S4 items get their own slice, LNX-S4b (after S4): libvirt's `default` network and `clean-traffic` filter checked as facts and brought on Fedora, the daemons' sockets enabled, libvirt's units read rather than its binaries, and `create-vm`'s other commands (`ebtables`, `iptables`, the ssh tools). S4 stays LNX-R3 alone, so each PR stays small; until S4b, the Fedora test sets the network up itself. ADR: none.
-- LNX-D10 (by: agent, from the S4 gate, to confirm):
+- LNX-D9 (by: agent, confirmed as built by the user, 2026-12-27): LNX-D8's S4 items get their own slice, LNX-S4b (after S4): libvirt's `default` network and `clean-traffic` filter checked as facts and brought on Fedora, the daemons' sockets enabled, libvirt's units read rather than its binaries, and `create-vm`'s other commands (`ebtables`, `iptables`, the ssh tools). S4 stays LNX-R3 alone, so each PR stays small; until S4b, the Fedora test sets the network up itself. ADR: none.
+- LNX-D10 (by: agent, from the S4 gate, confirmed as built by the user, 2026-12-27):
   - **The layout for the firewall** comes from libvirt's units alone (LNX-D6): a unit enabled or active, never the binaries. No unit in use is "libvirt isn't installed".
   - **"libvirt isn't installed" stops `vm-firewall`** (`--remove` excepted): without a daemon to require it, the unit couldn't fail closed.
   - **Both layouts enabled** (libvirtd and the separate daemons, e.g. an upgraded Fedora): the unit is required by all three daemons, since each can start VMs at boot. Enablement decides the layout; a unit only active counts when none is enabled, so a daemon that exits when idle can't change it between runs (S4 risk review).
@@ -126,13 +126,13 @@ Every host script was read.
   - **Rules that fail to load** can't be repaired by `vm-firewall` alone on a host with the separate daemons (it reads the network through `virtqemud`, which then can't start), nor on a libvirtd host (VM-D10): the runbook (S6) says to put the file back by hand (or fix it), then start libvirt. Unlikely: `vm-firewall` writes the rules only after `nft --check` accepts them.
   - LNX-D9's "libvirt's units read rather than its binaries" is about `install-host`'s check of the daemon; the firewall's own reading is LNX-D6, bound in S4.
   ADR: none.
-- LNX-D11 (by: agent, from the S4b risk review, to confirm):
+- LNX-D11 (by: agent, from the S4b risk review, confirmed as built by the user, 2026-12-27):
   - **virsh is read in the C locale** (its English messages are parsed), with a one-minute limit; a failed read is "unknown", never "inactive".
   - **A network or filter removed by hand** while its config package is installed stops `install-host` with the fix (`virsh net-define …`, or `dnf reinstall …`), never a reinstall that changes nothing. **A masked socket** stops too.
   - **Debian hosts** don't read these facts at all (dnf only).
   - **Left for later:** an inactive network is started but its autostart isn't turned back on (`net-autostart`); Debian's `ebtables` package name (the legacy one; whether Debian's `iptables` provides `ebtables` is to check on a Debian host); `nbs factory init` reaching `vm-firewall` while `install-host` still asks for another run (CMD).
   ADR: none.
-- LNX-D12 (by: agent, from the S5 gate, to confirm): LNX-R4's "unknown" (an sshd drop-in unreadable) stops the plan and asks for a run as root. A real run is always as root and reads every drop-in, so only a dry run without sudo meets it (on Fedora, where `sshd_config.d`'s files aren't world-readable, always). The `sshd.service` path applies outside the Debian family once the SSH service was observed; `sshd.socket` there stops (set up by hand). The drop-in's `After=` names both `libvirtd.service` and `virtnetworkd.service` (ordering against a unit not installed does nothing); the Fedora test checks it with `systemctl show`, never by a reboot. ADR: none.
+- LNX-D12 (by: agent, from the S5 gate, confirmed as built by the user, 2026-12-27): LNX-R4's "unknown" (an sshd drop-in unreadable) stops the plan and asks for a run as root. A real run is always as root and reads every drop-in, so only a dry run without sudo meets it (on Fedora, where `sshd_config.d`'s files aren't world-readable, always). The `sshd.service` path applies outside the Debian family once the SSH service was observed; `sshd.socket` there stops (set up by hand). The drop-in's `After=` names both `libvirtd.service` and `virtnetworkd.service` (ordering against a unit not installed does nothing); the Fedora test checks it with `systemctl show`, never by a reboot. ADR: none.
 - LNX-D13 (by: agent, from the S5 risk review; confirmed by the user, 2026-12-09): **sshd shared on purpose keeps the host's own login settings.** On the `sshd.service` path with sharing recognised, `10-nbs.conf` holds only `ListenAddress` (the bridge) and `AllowUsers factory`, which add up across files; VM-R6's four login settings (`AuthenticationMethods`, `PasswordAuthentication`, `KbdInteractiveAuthentication`, `PermitRootLogin`) keep the first value read, and in a 10- file they would apply to every user. `factory` stays key-only by itself: its password is locked, its shell is `git-shell`, its keys are restricted to the gate (the Fedora test checks the locked password and that the login settings don't change). Not shared, the file is VM-R6's, unchanged.
   - **`ssh.socket` shared on purpose, before `10-nbs.conf` exists, stops** (set up by hand): a wildcard `ListenAddress` beside the bridge's makes the socket fail (DEV-F5), and the login settings would apply to every user. Hosts already set up keep VM-R6's path.
   - **Not booted with systemd** (no `/run/systemd/system`): whether sshd is in use is "unknown", a stop. A masked `sshd.service` stops; `sshd-vsock.socket` counts as in use, `sshd-unix-local.socket` doesn't (local, root-only, made by systemd 256+ wherever sshd is installed).
@@ -143,7 +143,7 @@ Every host script was read.
   - **Before `sshd.service` restarts:** `ssh-keygen -A` makes missing host keys, `sshd -t` checks, and `sshd -T` must show the bridge's `listenaddress` and `allowusers factory` (an `sshd_config` without `Include` of `sshd_config.d` would start sshd with the distribution's defaults).
   - **Left for later:** an `ssh.socket` host already set up that later gains a wildcard sharing drop-in without `ReusePort` (a later change of the factory's files would restart the socket into the clash); host keys made by `ssh-keygen -A` where `sshd-keygen.target` is missing aren't relabelled; a half-applied run (files written, restart failed) reads as converged on the next one (the same gap as on Ubuntu); `systemctl enable` makes an sshd started by hand permanent (the plan line says so).
   ADR: none.
-- LNX-D14 (by: agent, LNX-S6, to confirm): **factory's `.ssh` gets `ssh_home_t` only where SELinux enforces, and is checked through the folder and `authorized_keys`.**
+- LNX-D14 (by: agent, LNX-S6, confirmed as built by the user, 2026-12-27): **factory's `.ssh` gets `ssh_home_t` only where SELinux enforces, and is checked through the folder and `authorized_keys`.**
   - **When:** SELinux enforcing, and the folder or `authorized_keys` (when it exists) isn't `ssh_home_t`: a local rule `semanage fcontext -a -t ssh_home_t '/var/lib/factory/\.ssh(/.*)?'`, then `restorecon -R`, after `managedPaths` made the folder. Checking the file too catches a `chcon` without `-R`.
   - **Permissive or disabled: no label** (LNX-R6 as written). Switching to enforcing later needs `install-host` again: the runbook says so. Alternative: label whenever SELinux is enabled (harmless), left for the user.
   - **Missing `semanage`:** `dnf` installs `policycoreutils-python-utils` with the other packages; `rpm-ostree` adds it to the same `rpm-ostree install` line as the missing commands (one reboot, LNX-D2); other managers stop with the package's name. An unreadable mode stops.
@@ -158,7 +158,7 @@ Every host script was read.
     - The user's own drop-in, read first, can undo the restriction: an `AllowUsers` pattern there that matches factory from anywhere (`*`, `f*`, `factory`) still lets it in, and the check still passes (it looks for the factory's value, not for the absence of a wider one). The runbook asks for the named accounts that log in today.
     - A host shared through `ssh.socket` that was set up before (VM-R6's file kept, LNX-D13) keeps the bare `AllowUsers factory`, while the user's `ListenAddress 0.0.0.0` reaches every address.
   ADR: none.
-- LNX-D5 (by: agent, to confirm): LNX-S1 and LNX-S2 build from `main`: they read facts and add a test file. The slices that change install-host's actions build on the top of the WS stack (`feat/ws-migrate-run`), or from `main` once it is merged. ADR: none.
+- LNX-D5 (by: agent, confirmed as built by the user, 2026-12-27): LNX-S1 and LNX-S2 build from `main`: they read facts and add a test file. The slices that change install-host's actions build on the top of the WS stack (`feat/ws-migrate-run`), or from `main` once it is merged. ADR: none.
 
 ## Rejected alternatives
 - **One script per distribution:** rejected by ADR-0013, because the differences are few and local.
