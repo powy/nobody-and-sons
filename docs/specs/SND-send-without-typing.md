@@ -148,7 +148,7 @@ Feature flag: none — cleanup after validation in production: none
 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| SND-S1 | nbs pr names every problem of every branch it was given before it asks anything | SND-R1 | usable alone | | none | todo |
+| SND-S1 | nbs pr names every problem of every branch it was given before it asks anything | SND-R1 | usable alone | branch `feat/send-every-problem` | [S1](../reports/SND/S1_2026-12-27-0426Z_none_send-every-problem.md) | in review |
 | SND-S2 | nbs pr --check lists the problems of branches, sending nothing, needing no terminal | SND-R2, SND-R12 | usable alone | | none | todo |
 | SND-S3 | Each branch's line says what its checks record proves for its tip | SND-R3 | usable alone | | none | todo |
 | SND-S4 | nbs pr --ready sends every ready branch, bases first, after one approval | SND-R5 | usable alone; readiness ignores work in the VM until S6 and conflicts until S12 | | none | todo |
