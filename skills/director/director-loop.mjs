@@ -39,7 +39,7 @@ import { coveredBy, fullVerdict, stackPlan, stacksOf, stackToCheck, stackWaits }
 import { baseMergeSubject, followBase, followDecision, followed, followOrder, listed, mergedBase, notFollowing, workTipOf } from "./lib/follow.mjs";
 import { branchFate, isRetired, retired, worktreeFate } from "./lib/retire.mjs";
 import { correctionEnded, correctionMoved, correctionPrompt, interruptingCorrection, nextCorrection, parseCorrectionName } from "./lib/corrections.mjs";
-import { finishesFirstReason, isInterrupted } from "./lib/interruptions.mjs";
+import { finishesFirstReason, isInterrupted, logsJudgedTogether, resumableSession, resumeProblem, resumePrompt, sessionIdOf } from "./lib/interruptions.mjs";
 import { impactAnswerName, impactEnded, impactProblem, impactPrompt, impactStarted, impactsDue, judgeImpact, nextImpact, propagationRecorded } from "./lib/impact.mjs";
 import { branchChanges, branchChangeText, judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted, upkeepStatus, wasShortTried } from "./lib/upkeep.mjs";
 import { isSmallConflict, leftMarkers, readConflict, shortUpkeepPrompt, unmergedFiles } from "./lib/small-conflict.mjs";
@@ -530,13 +530,16 @@ const reusedPassNote = (paths, task, settings, tip) => {
 
 /**
  * What a done session left out, before any check or push, as generalReviewVerdict says it: its review document (DIR-R8),
- * the agents its own log shows (CHK-R9), that document as its last commit (ROL-R2), and the general review its prompt
- * gave a command for (CUT-R6). The agents and the last commit are told together, so one retry can mend both.
+ * the agents its own log shows, with those of the attempts whose session it went on in (CHK-R9, ROL-R16), that document
+ * as its last commit (ROL-R2), and the general review its prompt gave a command for (CUT-R6). The agents and the last
+ * commit are told together, so one retry can mend both.
  */
 const judgeReviews = (paths, task, checkout) => {
   const { path, text: documentText, problem } = readReviewDocument(checkout, task);
-  const { session, generalReviewCommand, correction } = task.attempts.at(-1);
-  const logText = readIfPresent(join(paths.sessions, session)) ?? "";
+  const { generalReviewCommand, correction } = task.attempts.at(-1);
+  const logText = logsJudgedTogether(task.attempts)
+    .map((session) => readIfPresent(join(paths.sessions, session)) ?? "")
+    .join("\n");
   // The agents first: refusedFor (review-ran.mjs) knows their refusal by the reason's start. A correction isn't judged by
   // its last commit until ROL-S12, nor the answer to a blocked task never delivered (FLW-R10), a correction too, until ROL-S13.
   const reasons = problem === null ? [reviewMissingVerdict(logText)?.reason, correction ? null : readLastCommit(checkout, task, path)].filter(Boolean) : [problem];
@@ -590,7 +593,10 @@ const settleRunning = (paths, task, settings, { now, stopRequested, interruptedF
   const sessionPath = join(paths.sessions, attempt.session);
   const outcomePath = join(paths.tasks, `${task.id}.outcome.json`);
   const alive = signalled.has(task.id) || sessionAlive(attempt);
-  const judged = judgeAttempt({ task, now, alive, taskHours: settings.taskHours, quotaRefused: quotaRefused(sessionPath), stopRequested, interruptedFor, outcomeText: readIfPresent(outcomePath) });
+  const answered = judgeAttempt({ task, now, alive, taskHours: settings.taskHours, quotaRefused: quotaRefused(sessionPath), stopRequested, interruptedFor, outcomeText: readIfPresent(outcomePath) });
+  // ROL-R16: a session that couldn't go on in the interrupted one did nothing: not a failure, the next attempt is a new one.
+  const problem = attempt.continues && !alive && answered.result === "failed" ? resumeProblem(readIfPresent(sessionPath) ?? "") : null;
+  const judged = problem === null ? answered : { result: "interrupted", reason: problem, notResumed: true };
   if (judged === null) {
     console.log(`${task.id}: its session is running (attempt ${task.attempts.length}, since ${attempt.startedAt})`);
     return task;
@@ -613,7 +619,9 @@ const settleRunning = (paths, task, settings, { now, stopRequested, interruptedF
     else removeWorktree(paths.checkout, attempt.checkout);
   }
   if (gone) git(paths.checkout, "worktree", "prune");
-  const attemptEnded = { ...endAttempt(task, { now: new Date(), ...result }, settings.maxAttempts), ...(result.pushed ?? {}) };
+  // ROL-R16: what the interrupted session is resumed by, read once it has ended.
+  const sessionId = result.result === "interrupted" && !result.notResumed ? sessionIdOf(readIfPresent(sessionPath) ?? "") : undefined;
+  const attemptEnded = { ...endAttempt(task, { now: new Date(), ...result, sessionId }, settings.maxAttempts), ...(result.pushed ?? {}) };
   // FLW-R12: a correction ends with its attempt when the task is done or blocked; else it stays pending, tried again.
   const correctionEnds = attempt.correction && ["done", "blocked"].includes(attemptEnded.state);
   const ended = correctionEnds ? endCorrection(paths, attemptEnded, attempt.correction, result) : attemptEnded;
@@ -1084,12 +1092,15 @@ const startSession = (paths, project, item, tasks, settings, running, { base, st
   const generalReview = generalReviewText(settings.generalReviewCommand, base);
   const { fullCheckCommand, reuseFullCheck } = settings;
   const told = { project, task: known, outcomePath, place: placeLine, conflict, fullCheckCommand, reuseFullCheck, generalReview, fold };
-  const text = correction
-    ? correctionPrompt({ ...told, branch: item.branch, file: correction.file, filePath: correction.filePath, rules: CORRECTION_RULES })
-    : prompt({ ...told, item });
+  // ROL-R16: an interrupted task goes on in its session.
+  const continues = correction ? undefined : resumableSession(known);
+  const chooseText = () => {
+    if (correction) return correctionPrompt({ ...told, branch: item.branch, file: correction.file, filePath: correction.filePath, rules: CORRECTION_RULES });
+    return continues ? resumePrompt({ item, outcomePath, merged: merge.merged ? base : undefined, conflict, fold }) : prompt({ ...told, item });
+  };
   const pid = spawnClaude(paths, session, {
-    prompt: text,
-    flags: claudeFlags(settings, "task"),
+    prompt: chooseText(),
+    flags: [...claudeFlags(settings, "task"), ...(continues ? ["--resume", continues] : [])],
     cwd: checkout,
     env: { DIRECTOR_TASK: item.id, DIRECTOR_BRANCH: item.branch, DIRECTOR_OUTCOME: outcomePath, ...(correction ? { DIRECTOR_CORRECTION: correction.filePath } : {}) },
     what: `${item.id}: the session`,
@@ -1102,11 +1113,13 @@ const startSession = (paths, project, item, tasks, settings, running, { base, st
   // REV-R2, R5, REV-D11: this attempt's base and place, kept for its push (a base merged since an earlier attempt is
   // main now, as the prompt said).
   const resumes = correction && known?.state === "blocked" ? known.question : undefined;
-  const started = startAttempt(known, item, { now, session, pid, identity: identityOf(pid), checkout: place.inCheckout ? undefined : checkout, correction: correction?.file, resumes, generalReviewCommand: settings.generalReviewCommand });
+  // CUT-R6: a resumed session has the command its first prompt gave, whatever the settings became.
+  const commandGiven = continues ? known.attempts.at(-1).generalReviewCommand : settings.generalReviewCommand;
+  const started = startAttempt(known, item, { now, session, pid, identity: identityOf(pid), checkout: place.inCheckout ? undefined : checkout, correction: correction?.file, resumes, generalReviewCommand: commandGiven, continues });
   const task = { ...started, base, stack };
   writeTask(paths.tasks, task);
   commitFolder(paths.folder, `director: start ${item.id} (attempt ${task.attempts.length})${correction ? ` for the correction ${correction.file}` : ""}`);
-  console.log(`${item.id}: started attempt ${task.attempts.length} on ${item.branch}${base === "main" ? "" : ` (stacked on ${base})`}${place.inCheckout ? "" : ` in ${checkout}`}${correction ? ` for the correction ${correction.file}` : ""} (session ${session})`);
+  console.log(`${item.id}: started attempt ${task.attempts.length} on ${item.branch}${base === "main" ? "" : ` (stacked on ${base})`}${place.inCheckout ? "" : ` in ${checkout}`}${correction ? ` for the correction ${correction.file}` : ""}${continues ? ", going on in the interrupted session" : ""} (session ${session})`);
   return true;
 };
 

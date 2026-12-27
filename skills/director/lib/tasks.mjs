@@ -18,13 +18,13 @@ export const areasOverlap = (a, b) =>
 // `checkout` (S6): the worktree the attempt runs in, when it isn't the checkout.
 // `correction` (FLW-R9): the correction file this attempt runs; `resumes` (FLW-R10): the question of the blocked task it
 // answers, kept for the correction's retries. `generalReviewCommand` (CUT-R6): the one its prompt gave, by which it is
-// judged whatever the settings became (DIR-R1).
-export const startAttempt = (task, item, { now, session, pid, identity = {}, checkout, correction, resumes, generalReviewCommand }) => ({
+// judged whatever the settings became (DIR-R1). `continues` (ROL-R16): the id of the interrupted session it goes on in.
+export const startAttempt = (task, item, { now, session, pid, identity = {}, checkout, correction, resumes, generalReviewCommand, continues }) => ({
   ...task,
   id: item.id,
   branch: item.branch,
   state: "running",
-  attempts: [...(task?.attempts ?? []), { startedAt: now.toISOString(), session, pid, ...identity, ...(checkout ? { checkout } : {}), ...(correction ? { correction } : {}), ...(resumes ? { resumes } : {}), ...(generalReviewCommand ? { generalReviewCommand } : {}) }],
+  attempts: [...(task?.attempts ?? []), { startedAt: now.toISOString(), session, pid, ...identity, ...(checkout ? { checkout } : {}), ...(correction ? { correction } : {}), ...(resumes ? { resumes } : {}), ...(generalReviewCommand ? { generalReviewCommand } : {}), ...(continues ? { continues } : {}) }],
 });
 
 const HOUR_MS = 3_600_000;
@@ -91,8 +91,9 @@ const FAILED = "failed";
 /** DIR-R11: the task once its running attempt ended; failed attempts beyond maxAttempts block it with a question. */
 // DIR-D23: a done task keeps its answer's review time, for the host's review report; an earlier one never stays.
 // CHK-R5: `check` ({ command, log, tail }, and firstLog after a second run, CHK-D7) of a failed full check stays on the attempt, for the retry's prompt.
-export const endAttempt = (task, { now, result, reason, question, reviewTime, check }, maxAttempts) => {
-  const attempts = [...task.attempts.slice(0, -1).map(({ check: _earlier, ...rest }) => rest), { ...task.attempts.at(-1), endedAt: now.toISOString(), result, reason, ...(check ? { check } : {}) }];
+// ROL-R16: an interrupted attempt keeps `sessionId`, which its session is resumed by, or `notResumed` when it couldn't be.
+export const endAttempt = (task, { now, result, reason, question, reviewTime, check, sessionId, notResumed }, maxAttempts) => {
+  const attempts = [...task.attempts.slice(0, -1).map(({ check: _earlier, ...rest }) => rest), { ...task.attempts.at(-1), endedAt: now.toISOString(), result, reason, ...(check ? { check } : {}), ...(sessionId ? { sessionId } : {}), ...(notResumed ? { notResumed } : {}) }];
   // FLW-R9, R10: a correction's failures are counted apart from the task's earlier ones (a fresh count).
   const failures = attempts.filter((attempt) => attempt.result === FAILED && attempt.correction === attempts.at(-1).correction);
   if (result === "done") {
