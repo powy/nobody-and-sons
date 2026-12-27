@@ -165,3 +165,14 @@ test("SND-R1: two sent bases at one commit are said under the branch built on th
   assert.deepEqual(refused, [{ name: "feat/c", error: "feat/a and feat/b are at the same commit: send one of them" }]);
   assert.deepEqual(order, []);
 });
+
+test("SND-D12: two sent bases at one commit further down don't matter: the nearest base is known", () => {
+  const { order, refused } = batchOrder([
+    { name: "feat/c", ancestors: ["feat/x", "feat/y", "feat/s"] },
+    { name: "feat/x", ancestors: ["feat/y"], sent: true },
+    { name: "feat/y", ancestors: ["feat/x"], sent: true },
+    { name: "feat/s", ancestors: ["feat/x", "feat/y"], sent: true },
+  ]);
+  assert.deepEqual(refused, []);
+  assert.deepEqual(order, [{ name: "feat/c", base: "feat/s" }]);
+});
