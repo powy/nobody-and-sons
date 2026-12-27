@@ -7,10 +7,10 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import childProcess, { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { checkoutPath, workspacePaths } from "./layout.mjs";
 import { bundleBranches, takeMain } from "./bundle-wrappers-io.mjs";
 import { runBatch } from "./pr-batch-io.mjs";
@@ -908,17 +908,19 @@ test("SND-R2: the branches named are listed with their problems, in the words of
   const { ok, error, said } = checking(p, ["fix/untitled", "feat/cart", "feat/nothere"]);
   assert.equal(ok, false);
   assert.equal(error, "2 problems in 2 branches: nothing was pushed");
-  assert.equal(said[0], `fix/untitled  ${tipOf(p, "fix/untitled").slice(0, 7)} -> main  (no usable title)`);
-  assert.match(said[1], /^ {2}problem: fix\/untitled has no commit titled/);
-  assert.deepEqual(said.slice(-4), [
+  assert.equal(said[0], "the state copy's age is not known");
+  assert.equal(said[1], `fix/untitled  ${tipOf(p, "fix/untitled").slice(0, 7)} -> main  (no usable title)`);
+  assert.match(said[2], /^ {2}problem: fix\/untitled has no commit titled/);
+  assert.deepEqual(said.slice(-5), [
     `feat/cart  ${tipOf(p, "feat/cart").slice(0, 7)} -> main  feat(cart): add the cart`,
+    "  checks: no record",
     "feat/nothere",
     "  problem: the mailbox has no branch feat/nothere: nothing was pushed",
     "  not checked: its commits, base, title and pull request (the mailbox has no such branch)",
   ]);
   const clean = checking(p, ["feat/cart", "feat/cart"]);
   assert.equal(clean.ok, true, clean.error);
-  assert.deepEqual(clean.said, [said.at(-4), "no problem in 1 branch: nothing was pushed"]);
+  assert.deepEqual(clean.said, [said[0], said.at(-5), "  checks: no record", "no problem in 1 branch: nothing was pushed"]);
   assert.deepEqual(refsOf(p), before);
   assert.ok(calls(p.tools).every(({ args }) => args[0] === "pr" && args[1] === "list"), "gh is only read");
   assert.equal(existsSync(lockOf(p)), false);
@@ -936,7 +938,7 @@ test("SND-R2: without a branch, every branch of the mailbox not in its main, the
   ]);
   const { ok, said } = checking(p, []);
   assert.equal(ok, false);
-  assert.deepEqual(said.filter((line) => !/^ {4}/.test(line)).map((line) => line.replace(/ {2}[0-9a-f]{7} /, " ").replace(/(no commit titled).*/, "$1")), [
+  assert.deepEqual(said.filter((line) => !/^ {4}|^ {2}checks: |^the state copy/.test(line)).map((line) => line.replace(/ {2}[0-9a-f]{7} /, " ").replace(/(no commit titled).*/, "$1")), [
     "feat/cart -> main  feat(cart): add the cart",
     "  pull request #5 open, behind the mailbox's tip",
     "feat/menu -> feat/cart  feat(menu): the menu",
@@ -954,7 +956,7 @@ test("SND-R2: an open pull request is said for a branch named or not; one agains
   for (const names of [[], ["feat/cart"]]) {
     const { ok, error, said } = checking(p, names);
     assert.equal(ok, true, error);
-    assert.equal(said[1], "  pull request #7 open, at the mailbox's tip");
+    assert.equal(said[2], "  pull request #7 open, at the mailbox's tip");
   }
   prsOnGitHub(p, [{ ...pullRequest, baseRefName: "feat/old" }]);
   for (const names of [[], ["feat/cart"]]) {
@@ -1157,4 +1159,94 @@ test("SND-R12, ADR-0015: no git command of the check names the mailbox, and none
   const commands = readFileSync(log, "utf8").split("\n").filter(Boolean);
   assert.ok(commands.some((line) => line.includes("ls-remote origin")) && commands.some((line) => line.includes(`--git-dir=${p.paths.staging}`)), "the commands are recorded");
   assert.deepEqual(commands.filter((line) => line.includes(p.paths.mailbox) || / (push|fetch|pull|checkout|switch) /.test(line)), []);
+});
+
+// SND-R3: the checks records of the state copy, in the list and in the approval.
+
+/** That many minutes ago, and a few seconds, so the age said doesn't depend on how long the test takes. */
+const minutesAgo = (minutes) => new Date(Date.now() - minutes * 60_000 - 5_000);
+/** A record as the hourly copy brings it: `text`, or a full pass at the mailbox's tip 12 minutes ago, with `fields`. */
+const recordOf = (p, branch, fields = {}, text = null) => {
+  const path = join(p.paths.state, "checks", `${branch}.json`);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text ?? JSON.stringify({ sha: fields.sha ?? tipOf(p, branch), result: "pass", kind: "full", level: "full", at: minutesAgo(12).toISOString(), log: "", ...fields }));
+};
+/** usage.json, whose time is the copy's. */
+const copiedAt = (p, at) => {
+  mkdirSync(p.paths.logs, { recursive: true });
+  writeFileSync(join(p.paths.logs, "usage.json"), "{}");
+  utimesSync(join(p.paths.logs, "usage.json"), at, at);
+};
+const checksSaid = (said) => said.filter((line) => /^ {2}checks: |^the state copy/.test(line));
+
+test("SND-R3: the check reads each branch's record in the state copy and says what it proves, with the copy's age", () => {
+  const p = fresh();
+  for (const name of ["feat/older", "feat/zlast", "fix/menu"]) addBranch(p, name, "main", [`${name.replace("/", "(")}): the change`]);
+  recordOf(p, "feat/cart");
+  recordOf(p, "feat/older", { sha: ref(p.paths.mailbox, "refs/heads/main") });
+  recordOf(p, "feat/zlast", { level: "light" });
+  recordOf(p, "fix/menu", { result: "fail" });
+  // More records than the review reads (500), most of them before feat/zlast's: its own file is read all the same.
+  for (let i = 0; i < 501; i += 1) recordOf(p, `feat/gone-${i}`, { sha: "0".repeat(40) });
+  copiedAt(p, minutesAgo(80));
+  const all = checking(p, []);
+  assert.equal(all.ok, true, all.error);
+  assert.deepEqual(checksSaid(all.said), [
+    "the state copy is 1 h 20 min old: stale",
+    "  checks: full check passed at this tip (12 min ago)",
+    "  checks: passed at an older tip (12 min ago)",
+    "  checks: light check only (12 min ago)",
+    "  checks: failed (12 min ago)",
+  ]);
+  copiedAt(p, minutesAgo(5));
+  assert.deepEqual(checksSaid(checking(p, ["fix/menu"]).said), ["the state copy is 5 min old", "  checks: failed (12 min ago)"]);
+  // A branch already in main has nothing to send: neither its record nor the copy's age is said.
+  addBranch(p, "feat/empty", "main", []);
+  assert.deepEqual(checksSaid(checking(p, ["feat/empty"]).said), []);
+});
+
+test("SND-R3: a record or a state copy that can't be read is no record, never an error", () => {
+  const p = fresh();
+  const said = () => {
+    const result = checking(p, ["feat/cart"]);
+    assert.equal(result.ok, true, result.error);
+    return checksSaid(result.said)[1];
+  };
+  recordOf(p, "feat/cart", {}, "{");
+  assert.equal(said(), "  checks: no record (record unreadable: not JSON)");
+  // A link is never followed, even to a good record.
+  recordOf(p, "feat/elsewhere", { sha: tipOf(p, "feat/cart") });
+  const path = join(p.paths.state, "checks/feat/cart.json");
+  rmSync(path);
+  symlinkSync("elsewhere.json", path);
+  assert.equal(said(), "  checks: no record");
+  rmSync(p.paths.state, { recursive: true });
+  writeFileSync(p.paths.state, "not a folder");
+  assert.equal(said(), "  checks: no record");
+});
+
+test("SND-R3, SND-D2: a named branch without a full pass at its tip is sent after approval, whose text names it and no other", () => {
+  const p = fresh();
+  addBranch(p, "fix/menu", "main", ["fix(menu): the typo"]);
+  addBranch(p, "feat/empty", "main", []);
+  recordOf(p, "feat/cart");
+  copiedAt(p, minutesAgo(5));
+  const user = answering(true);
+  const result = runBatch(config, p.project, ["feat/cart", "fix/menu", "feat/empty"], { ...p.options, confirm: user.confirm });
+  assert.equal(result.ok, true, result.error);
+  assert.deepEqual(user.asked[0].slice(-3, -1), ["  sent without a full check passed at its tip (the state copy is 5 min old):", "    fix/menu: no record"]);
+  assert.deepEqual(creates(p).map((call) => arg(call, "--head")), ["feat/cart", "fix/menu"]);
+});
+
+test("SND-R3: without a state copy, a named branch is still sent after approval; with a full pass, the approval says nothing of it", () => {
+  const bare = fresh();
+  const user = answering(true);
+  assert.equal(runBatch(config, bare.project, ["feat/cart"], { ...bare.options, confirm: user.confirm }).ok, true);
+  assert.deepEqual(user.asked[0].slice(-3, -1), ["  sent without a full check passed at its tip (the state copy's age is not known):", "    feat/cart: no record"]);
+  assert.equal(creates(bare).length, 1);
+  const proven = fresh();
+  recordOf(proven, "feat/cart");
+  const again = answering(true);
+  assert.equal(runBatch(config, proven.project, ["feat/cart"], { ...proven.options, confirm: again.confirm }).ok, true);
+  assert.doesNotMatch(again.asked[0].join("\n"), /full check|state copy/);
 });
