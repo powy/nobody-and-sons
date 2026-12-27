@@ -163,7 +163,7 @@ Feature flag: none — the setting `sideBySide` (default false) and the absence 
 |---|---|---|---|---|---|---|
 | ROL-S1 | A task is delivered only when its last commit is its report | ROL-R2 | Usable alone | branch `feat/report-is-last-commit` | [report](../reports/ROL/S1_2026-12-27-0616Z_none_report-is-last-commit.md) | in review |
 | ROL-S24 | A correction interrupts the running task, whose session is resumed afterwards | ROL-R16 | Usable alone; the setting `correctionsInterrupt` turns it off | branch `feat/correction-interrupts` | [report](../reports/ROL/S24_2026-12-27-0705Z_none_correction-interrupts.md) | in review |
-| ROL-S2 | A delivered branch is brought up to date in a worktree of the corrector, never in the task's checkout | ROL-R8 | Usable alone | | none | todo |
+| ROL-S2 | A delivered branch is brought up to date in a worktree of the corrector, never in the task's checkout | ROL-R8 | Usable alone | branch `refactor/follow-in-own-worktree` | [report](../reports/ROL/S2_2026-12-27-0800Z_none_follow-in-own-worktree.md) | in review |
 | ROL-S3 | Upkeep and impact sessions work in the corrector's worktree | ROL-R8, ROL-R9 | Usable alone, after S2 | | none | todo |
 | ROL-S4 | Corrections of one stack run from the bottom, each starting from the corrected branches below it | ROL-R6 | Usable alone, after S2 | | none | todo |
 | ROL-S5 | A branch blocked only by its check is checked again, without a session, when its base moves | ROL-R7 | Usable alone | | none | todo |
