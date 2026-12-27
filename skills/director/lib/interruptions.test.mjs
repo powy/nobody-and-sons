@@ -2,7 +2,7 @@
 // judged together, and what the resumed session is told.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { isInterrupted, logsJudgedTogether, mustFinishFirst, resumableSession, resumeProblem, resumePrompt, sessionIdOf } from "./interruptions.mjs";
+import { interruptedItems, isInterrupted, judgeResumed, logsJudgedTogether, mustFinishFirst, resumableSession, resumeProblem, resumePrompt, sessionIdOf } from "./interruptions.mjs";
 
 const ID = "9f971e07-76fc-42b9-8266-2eab9c359406";
 const OTHER_ID = "11111111-2222-4333-8444-555555555555";
@@ -53,6 +53,23 @@ test("ROL-R16: a session that had no turn was not resumed, its own error said; o
   assert.match(resumeProblem(refused), /No conversation found/);
   assert.match(resumeProblem(""), /without a turn/);
   assert.equal(resumeProblem(line({ type: "assistant", message: { content: [] } })), null);
+});
+
+test("ROL-R16: the interrupted tasks that go on are those the roadmap still has, in its order", () => {
+  const tasks = { a: task("waiting", interrupted()), b: task("waiting", interrupted()), c: task("waiting", attempt("failed")), gone: task("waiting", interrupted()) };
+  const items = [{ stop: true }, { id: "b" }, { id: "c" }, { id: "a" }, { id: "new" }];
+  assert.deepEqual(interruptedItems(items, tasks).map((item) => item.id), ["b", "a"]);
+});
+
+test("ROL-R16: only a failed attempt that was to go on in a session, ended without a turn, becomes one not resumed", () => {
+  const failed = { result: "failed", reason: "no answer" };
+  const ended = { attempt: attempt(undefined, { continues: ID }), alive: false, logText: "" };
+  const { reason, ...judged } = judgeResumed(failed, ended);
+  assert.deepEqual(judged, { result: "interrupted", notResumed: true });
+  assert.match(reason, /could not be resumed/);
+  for (const other of [{ attempt: attempt() }, { alive: true }, { logText: line({ type: "assistant" }) }]) assert.equal(judgeResumed(failed, { ...ended, ...other }), failed);
+  for (const result of ["done", "blocked", "quota", "stopped"]) assert.deepEqual(judgeResumed({ result }, ended), { result });
+  assert.equal(judgeResumed(null, ended), null, "still running");
 });
 
 test("ROL-R16, CHK-R9: the logs of one session's attempts are judged together, in order; a new attempt alone", () => {

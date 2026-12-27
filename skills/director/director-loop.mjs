@@ -36,10 +36,10 @@ import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/task
 import { nextTurn, stackLine } from "./lib/turns.mjs";
 import { olderApprovals, parseApprovedSpecs, parseNameStatus, sameSpecForASlice, specStatus, specWaits } from "./lib/stack.mjs";
 import { coveredBy, fullVerdict, stackPlan, stacksOf, stackToCheck, stackWaits } from "./lib/stack-check.mjs";
-import { baseMergeSubject, followBase, followDecision, followed, followOrder, listed, mergedBase, notFollowing, workTipOf } from "./lib/follow.mjs";
+import { baseMergeSubject, conflictText, followBase, followDecision, followed, followOrder, listed, mergedBase, notFollowing, workTipOf } from "./lib/follow.mjs";
 import { branchFate, isRetired, retired, worktreeFate } from "./lib/retire.mjs";
 import { correctionEnded, correctionMoved, correctionPrompt, interruptingCorrection, nextCorrection, parseCorrectionName } from "./lib/corrections.mjs";
-import { finishesFirstReason, isInterrupted, logsJudgedTogether, resumableSession, resumeProblem, resumePrompt, sessionIdOf } from "./lib/interruptions.mjs";
+import { finishesFirstReason, interruptedItems, judgeResumed, logsJudgedTogether, resumableSession, resumePrompt, sessionIdOf } from "./lib/interruptions.mjs";
 import { impactAnswerName, impactEnded, impactProblem, impactPrompt, impactStarted, impactsDue, judgeImpact, nextImpact, propagationRecorded } from "./lib/impact.mjs";
 import { branchChanges, branchChangeText, judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted, upkeepStatus, wasShortTried } from "./lib/upkeep.mjs";
 import { isSmallConflict, leftMarkers, readConflict, shortUpkeepPrompt, unmergedFiles } from "./lib/small-conflict.mjs";
@@ -594,9 +594,7 @@ const settleRunning = (paths, task, settings, { now, stopRequested, interruptedF
   const outcomePath = join(paths.tasks, `${task.id}.outcome.json`);
   const alive = signalled.has(task.id) || sessionAlive(attempt);
   const answered = judgeAttempt({ task, now, alive, taskHours: settings.taskHours, quotaRefused: quotaRefused(sessionPath), stopRequested, interruptedFor, outcomeText: readIfPresent(outcomePath) });
-  // ROL-R16: a session that couldn't go on in the interrupted one did nothing: not a failure, the next attempt is a new one.
-  const problem = attempt.continues && !alive && answered.result === "failed" ? resumeProblem(readIfPresent(sessionPath) ?? "") : null;
-  const judged = problem === null ? answered : { result: "interrupted", reason: problem, notResumed: true };
+  const judged = judgeResumed(answered, { attempt, alive, logText: readIfPresent(sessionPath) ?? "" });
   if (judged === null) {
     console.log(`${task.id}: its session is running (attempt ${task.attempts.length}, since ${attempt.startedAt})`);
     return task;
@@ -764,7 +762,7 @@ const interruptionOf = (paths, project, settings, { tasks, items, dryRun }) => {
  */
 const resumeInterrupted = (paths, project, settings, items, running, dryRun) => {
   const tasks = readTasks(paths.tasks);
-  const item = items.find((each) => !each.stop && isInterrupted(tasks[each.id]));
+  const [item] = interruptedItems(items, tasks);
   if (item === undefined) return null;
   if (fullCheckHeld(paths, settings, dryRun)) return "held";
   const gate = askGate(project, dryRun);
@@ -783,11 +781,7 @@ const resumeInterrupted = (paths, project, settings, items, running, dryRun) => 
 };
 
 /** ROL-R16: the status file's `correctionWaits`, why a correction doesn't interrupt what runs: absent when none waits so. */
-const recordCorrectionWait = (paths, wait) => {
-  const { correctionWaits, ...status } = readStatus(paths);
-  if (JSON.stringify(correctionWaits) === JSON.stringify(wait)) return;
-  writeStatus(paths, wait === undefined ? status : { ...status, correctionWaits: wait });
-};
+const recordCorrectionWait = (paths, wait) => recordStatusField(paths, "correctionWaits", wait);
 
 /** DIR-R13: the status file as it is (parseStatus); empty too when it can't be read: the loop goes on. */
 const readStatus = (paths) => {
@@ -800,12 +794,15 @@ const readStatus = (paths) => {
 const writeStatus = (paths, status) =>
   tryWrite("status.json", () => writeWhole(paths.folder, join(paths.folder, "status.json"), `${JSON.stringify({ ...status, updatedAt: new Date().toISOString() }, null, 2)}\n`));
 
-/** REV-R6: the status file's `specs`, the specs approved at an older version: absent when there is none. */
-const recordOlderSpecs = (paths, older) => {
-  const { specs, ...status } = readStatus(paths);
-  if (JSON.stringify(specs ?? []) === JSON.stringify(older)) return;
-  writeStatus(paths, older.length ? { ...status, specs: older } : status);
+/** One field of the status file, written only when it changed; `undefined` takes it out. */
+const recordStatusField = (paths, key, value) => {
+  const { [key]: known, ...status } = readStatus(paths);
+  if (JSON.stringify(known) === JSON.stringify(value)) return;
+  writeStatus(paths, value === undefined ? status : { ...status, [key]: value });
 };
+
+/** REV-R6: the status file's `specs`, the specs approved at an older version: absent when there is none. */
+const recordOlderSpecs = (paths, older) => recordStatusField(paths, "specs", older.length ? older : undefined);
 
 // CHK-R3: said once per loop run (and again after the command was set and unset).
 let checksHoldSaid = false;
@@ -915,7 +912,7 @@ const prompt = ({ project, item, task, outcomePath, conflict, place, fullCheckCo
     `You are a task session of the director of ${project}, working unattended. Follow ${TASK_RULES} (a task session's rules: they say which parts of the director's rules in ${SKILL} apply to you) and the project's AGENTS.md.`,
     `Your task, one roadmap item: ${item.id}: ${item.title}. Work on the branch ${item.branch} (already checked out); commit your work there.`,
     place ? `Your branch's place in its stack (REV-D5): ${place}. In your review document's \`- **PR:**\` header line, write it in place of \`base: main\` (DIR-D23).` : "",
-    conflict ? `The mailbox's ${conflict.base} conflicts with ${item.branch} (${listed(conflict.files)}): before anything else, merge origin/${conflict.base} into it and resolve the conflicts in a merge commit, never a rebase.` : "",
+    conflict ? conflictText(conflict, item.branch) : "",
     task?.attempts.length ? `Earlier attempts of this task: ${task.attempts.map((attempt, index) => `attempt ${index + 1}: ${attempt.result}${attempt.reason ? ` (${attempt.reason})` : ""}`).join("; ")}.` : "",
     lastCheckText(task),
     fullCheckAdvice(fullCheckCommand, { reuse: reuseFullCheck }),
@@ -1248,9 +1245,7 @@ const recordFullChecks = (paths, { tasks, tips, stacks, verdictOf }) => {
   const lacking = [...new Set(stacks.flat())]
     .filter((id) => verdictOf(id) !== "pass")
     .map((id) => ({ branch: tasks[id].branch, tip: tips.get(tasks[id].branch), check: verdictOf(id) === "fail" ? "failed" : UNCHECKED }));
-  const { fullChecks, ...status } = readStatus(paths);
-  if (JSON.stringify(fullChecks ?? []) === JSON.stringify(lacking)) return;
-  writeStatus(paths, lacking.length ? { ...status, fullChecks: lacking } : status);
+  recordStatusField(paths, "fullChecks", lacking.length ? lacking : undefined);
 };
 
 /**
@@ -2251,6 +2246,8 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   // S6 (review): on a stop, every running session gets its SIGINT at once; each is then settled in turn. So it is for a
   // correction (ROL-R16).
   const signalled = new Set();
+  // Each is judged at this time: the full check of one that ended can take hours, no part of another's time limit.
+  const now = new Date();
   if ((stopRequested || interruptedFor !== undefined) && settings && !dryRun) {
     for (const task of Object.values(tasks).filter((task) => task.state === "running")) {
       const attempt = task.attempts.at(-1);
@@ -2266,7 +2263,7 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   const settled = settings
     ? Object.values(tasks)
         .filter((task) => task.state === "running")
-        .map((task) => settleRunning(paths, task, settings, { now: new Date(), stopRequested, interruptedFor, dryRun, signalled }))
+        .map((task) => settleRunning(paths, task, settings, { now, stopRequested, interruptedFor, dryRun, signalled }))
     : [];
   const fill = settings ? settleFill(paths, settings, { cutRequested: stopRequested || interruptedFor !== undefined, dryRun }) : readFill(paths.fill);
   // FLW-R5, FLW-D18: a running upkeep session holds the loop, like a fill; a stop interrupts it.

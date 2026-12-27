@@ -2,8 +2,8 @@
 // A correction is one file in ~/director/<project>/corrections/, run as a new attempt of its task. Pure: the loop
 // lists the folder, moves the files, runs the gate and the session.
 import { fullCheckAdvice, lastCheckText } from "./full-check.mjs";
-import { listed } from "./follow.mjs";
-import { isInterrupted } from "./interruptions.mjs";
+import { conflictText } from "./follow.mjs";
+import { interruptedItems } from "./interruptions.mjs";
 import { isRetired } from "./retire.mjs";
 import { retryReviewText } from "./review-ran.mjs";
 
@@ -112,9 +112,9 @@ export const nextCorrection = ({ names, tasks, merged, items = [], ended = new S
   // Refusals first: they take no session.
   const refused = resolved.find(({ to }) => to.refuse !== undefined);
   if (refused !== undefined) return { file: refused.correction.file, refuse: refused.to.refuse };
-  // A running task's own file waits for its session's end; so does an interrupted one's (ROL-R16), while the roadmap has
-  // the item that goes on.
-  const goesOn = (id) => tasks[id]?.state === "running" || (isInterrupted(tasks[id]) && items.some((item) => item.id === id));
+  // A running task's own file waits for its session's end; so does that of an interrupted one that goes on (ROL-R16).
+  const goingOn = interruptedItems(items, tasks).map((item) => item.id);
+  const goesOn = (id) => tasks[id]?.state === "running" || goingOn.includes(id);
   const runnable = resolved.filter(({ to }) => !goesOn(to.task));
   if (runnable.length === 0) return null;
   // The lowest of a stack first: a pending correction of a task below the chosen one's takes its place.
@@ -162,7 +162,7 @@ export const correctionPrompt = ({ project, task, branch = task.branch, file, fi
     `The user's remark is in ${filePath} (also in $DIRECTOR_CORRECTION): read it whole, do what it asks and nothing more.`,
     question ? `The task was blocked on this question: "${question}" The remark is the user's answer: go on with the task from there.` : "",
     place ? `Your branch's place in its stack (REV-D5): ${place}. In your review document's \`- **PR:**\` header line, write it in place of \`base: main\` (DIR-D23).` : "",
-    conflict ? `The mailbox's ${conflict.base} conflicts with ${branch} (${listed(conflict.files)}): before anything else, merge origin/${conflict.base} into it and resolve the conflicts in a merge commit, never a rebase.` : "",
+    conflict ? conflictText(conflict, branch) : "",
     earlier.length ? `Earlier attempts of this correction: ${earlier.map((attempt, index) => `attempt ${index + 1}: ${attempt.result}${attempt.reason ? ` (${attempt.reason})` : ""}`).join("; ")}.` : "",
     lastCheckText({ attempts: ofThis }),
     fullCheckAdvice(fullCheckCommand, { reuse: reuseFullCheck }),
