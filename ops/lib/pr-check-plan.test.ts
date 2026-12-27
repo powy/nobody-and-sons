@@ -117,6 +117,33 @@ test("SND-R2: a title is shown whole, up to GitHub's 256 characters, and makes n
   assert.equal(titled(long)[0], `feat/a  3f2c1d0 -> main  ${long}`);
 });
 
+test("SND-R8: a title of another type than the branch's is said right under the branch's line; it is no problem", () => {
+  const lines = linesOf({
+    names: ["feat/a", "feat/b"],
+    entries: [
+      { name: "feat/a", title: "fix(send): keep the commit" },
+      { name: "feat/b", title: "feat(send): list" },
+    ],
+    bases: [
+      { name: "feat/a", base: "main" },
+      { name: "feat/b", base: "main" },
+    ],
+    tips: new Map([
+      ["feat/a", TIP],
+      ["feat/b", TIP],
+    ]),
+    pullRequests: new Map([["feat/a", { number: 12, url: null, head: null, place: "behind" }]]),
+    checks: new Map([
+      ["feat/a", PASSED],
+      ["feat/b", PASSED],
+    ]),
+  });
+  const at = lines.indexOf("feat/a  3f2c1d0 -> main  fix(send): keep the commit");
+  assert.deepEqual(lines.slice(at + 1, at + 3), ["  title: type fix, branch type feat", "  pull request #12 open, behind the mailbox's tip"]);
+  assert.equal(lines.filter((line) => line.includes("branch type")).length, 1);
+  assert.equal(lines.at(-1), "2 ready");
+});
+
 test("SND-R3: the state copy's age comes first, once; each branch to send says what its record proves, under its problems", () => {
   const now = "2026-12-24T10:00:00.000Z";
   const passed = { sha: TIP, result: "pass", kind: "full", level: "full", at: "2026-12-24T09:48:00Z", log: "" } as const;

@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { checkoutPath } from "./layout.mjs";
 import { parseCommandLine } from "./nbs-plan.mjs";
-import { PR_BODY_MAX, branchRefusal, bundleRefsRefusal, fitBody, ghCreateWords, isProjectRemote, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, reportTitle, stagingUpdates, titleRefusal } from "./pr-plan.mjs";
+import { PR_BODY_MAX, branchRefusal, bundleRefsRefusal, fitBody, ghCreateWords, isProjectRemote, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, reportTitle, stagingUpdates, titleRefusal, titleTypeNote } from "./pr-plan.mjs";
 
 // PRM-S1: nbs pr <project> <branch> (PRM-R1, R2, R9).
 const config = { hostName: "box", root: "/home/me/work", layout: "split", libvirtPool: "scald", projects: [{ name: "shop" }] };
@@ -205,11 +205,41 @@ test("PRM-D20: with several kit reports, the newest task ID's counts", () => {
   assert.match(prBody({ reports: [older, newer], commits: [] }), /^Report: docs\/reports\/CART\/S1_2026-12-12-1015Z_none_cart\.md$/m);
 });
 
-test("PRM-R2, PRM-D20: a kit report's title without the branch's type, or no title, stops, naming the report", () => {
-  const wrongType = reportTitle("fix/cart", [{ path: KIT, text: kitReport() }]);
-  assert.match(wrongType.error, /fix\(<scope>\)/);
-  assert.match(wrongType.error, /2026-12-12-1015Z_none_cart\.md/);
-  assert.match(reportTitle("feat/cart", [{ path: KIT, text: kitReport({ title: "add the cart" }) }]).error, /feat\(<scope>\)/);
+test("SND-R8, SND-D3: a kit report's title is the PR's whatever its type; the branch's type doesn't matter", () => {
+  const titled = (branch, title) => reportTitle(branch, [{ path: KIT, text: kitReport({ title }) }]);
+  assert.deepEqual(titled("feat/cart", "fix(cart): keep the items"), { title: "fix(cart): keep the items" });
+  assert.deepEqual(titled("fix/cart", "feat!: drop the old cart"), { title: "feat!: drop the old cart" });
+});
+
+test("SND-R8: the two types are said when they differ, and only then", () => {
+  assert.equal(titleTypeNote("feat/cart", "fix(cart): keep the items"), "title: type fix, branch type feat");
+  assert.equal(titleTypeNote("feat/cart", "docs: the cart"), "title: type docs, branch type feat");
+  assert.equal(titleTypeNote("fix/cart", "feat!: drop the old cart"), "title: type feat, branch type fix");
+  for (const title of ["feat(cart): add", "feat(cart)!: add", "feat!: add", "feat: fix the cart"]) assert.equal(titleTypeNote("feat/cart", title), null);
+  // A merged PR's title sent again (PRM-D14) may have no type: nothing to compare.
+  assert.equal(titleTypeNote("feat/cart", "Fix the cart (continued)"), null);
+});
+
+test("SND-R8, PRM-D20: a kit report's title that a PR can't take, or no title, stops, naming the report", () => {
+  // No form; a type that no branch has (CI's title check refuses style and git's own revert); a subject that says
+  // nothing; a scope the commit title rule refuses.
+  const form = /<type>\(<scope>\)/;
+  const saysNothing = /says nothing about the change/;
+  const refused = [
+    ["add the cart", form],
+    ["feature(cart): add it", form],
+    ["style(cart): spaces", form],
+    ['Revert "feat(cart): add the cart"', form],
+    ["feat(cart,menu): add them", form],
+    ["feat: update", saysNothing],
+    ["fix(cart): wip", saysNothing],
+  ];
+  for (const [title, why] of refused) {
+    const { error = "" } = reportTitle("feat/cart", [{ path: KIT, text: kitReport({ title }) }]);
+    assert.ok(error.startsWith(`${KIT}'s title "${title}"`), `${title}: ${error}`);
+    assert.match(error, why);
+    assert.match(error, /nothing was pushed; fix the report in the VM$/);
+  }
   assert.match(reportTitle("feat/cart", [{ path: KIT, text: "no title line\n## Context\nx\n" }]).error, /# <PR title>/);
 });
 
@@ -239,7 +269,7 @@ test("PRM-D20 (review): the Context heading as the director's check reads it; he
 });
 
 test("PRM-D20 (review): a wrong kit-report title quoted in the error is cut, so one line can't fill the terminal", () => {
-  const long = reportTitle("feat/cart", [{ path: KIT, text: kitReport({ title: `docs(cart): ${"x".repeat(500)}` }) }]);
+  const long = reportTitle("feat/cart", [{ path: KIT, text: kitReport({ title: `style(cart): ${"x".repeat(500)}` }) }]);
   assert.ok(long.error.length < 400, long.error.length);
   assert.match(long.error, /x…"/);
 });
@@ -249,7 +279,10 @@ test("PRM-R9, PRM-D20: the dry run says each branch's base: the one given, or, i
   assert.match(ghLine(prDryRunLines(config, "shop", "feat/cart")), /--base main --head feat\/cart/);
   assert.match(ghLine(prDryRunLines(config, "shop", "feat/cart", { base: "feat/base" })), /--base feat\/base --head feat\/cart/);
   assert.match(ghLine(prDryRunLines(config, "shop", "feat/cart", { base: null })), /--base <main, or the branch of the batch it is built on> --head feat\/cart/);
-  assert.match(prDryRunLines(config, "shop", "feat/cart").join("\n"), /kit report/);
+  const text = prDryRunLines(config, "shop", "feat/cart").join("\n");
+  assert.match(text, /kit report/);
+  // SND-R8: the report's title needn't have the branch's type.
+  assert.doesNotMatch(text, /title without that type/);
 });
 
 test("review of the batch: a push never becomes a delete: an empty or odd source is refused", () => {
@@ -262,7 +295,7 @@ test("SND-R1 (review): a long title with a control character, or a long report p
   assert.match(refusal, /^the title has control characters: fix: \tx+…$/);
   assert.ok(refusal.length < 300, String(refusal.length));
   const path = `docs/reports/2026-12-12-1015Z_none_${"a".repeat(5000)}.md`;
-  for (const text of ["no title", "# docs: another type\n"]) {
+  for (const text of ["no title", "# style: not a type of a PR\n"]) {
     const { error } = reportTitle("feat/cart", [{ path, text }]);
     assert.match(error, /^docs\/reports\/2026-12-12-1015Z_none_a+…/);
     assert.match(error, /nothing was pushed; fix the report in the VM$/);
