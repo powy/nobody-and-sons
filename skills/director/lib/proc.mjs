@@ -1,4 +1,4 @@
-// What /proc says of the processes of this machine, read for process.mjs to judge (DIR-R11): I/O.
+// What /proc says of the processes of this machine, read for process.mjs to judge (DIR-R11), and the end of a check's: I/O.
 import { readdirSync, readFileSync } from "node:fs";
 import { parseProcStat } from "./process.mjs";
 
@@ -19,6 +19,27 @@ export const groupAlive = (pgid) =>
       const stat = readStat(pid);
       return stat !== null && stat.pgrp === pgid && stat.state !== "Z";
     });
+
+/** The longest a timer can wait (24 days): past it, Node fires at once. */
+export const TIMER_MAX_MS = 2 ** 31 - 1;
+
+const signalGroup = (pgid, signal) => {
+  try {
+    process.kill(-pgid, signal);
+  } catch {
+    // The group is gone.
+  }
+};
+
+/**
+ * A check's process group ended: SIGTERM to all of it, then SIGKILL to what is left 10 s later: the shell dies first, a
+ * test runner may still be cleaning up (its containers, say).
+ */
+export const endGroup = async (pgid) => {
+  signalGroup(pgid, "SIGTERM");
+  for (const deadline = Date.now() + 10_000; groupAlive(pgid) && Date.now() < deadline; ) await new Promise((resolve) => setTimeout(resolve, 200));
+  signalGroup(pgid, "SIGKILL");
+};
 
 /** This boot's id: a pid and a start time mean nothing across two boots. */
 export const bootId = () => readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
