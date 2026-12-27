@@ -26,18 +26,20 @@ const facts = (moves: Record<string, Facts> = {}, extra: Facts = {}) => ({
 const moves = (plan: { actions: Array<Record<string, unknown>> }) => plan.actions.filter((action) => ["renamePath", "copyTree", "checkCopy"].includes(action.type as string));
 const recordWrites = (plan: { actions: Array<Record<string, unknown>> }) => plan.actions.filter((action) => action.path === record);
 
-test("LAY-R6, R8: the user's four state folders, from where the old layout put them (XDG_STATE_HOME's rules) to nbs-instance/state/", () => {
+test("LAY-R6, R8: the user's five state folders, from where the old layout put them (XDG_STATE_HOME's rules) to nbs-instance/state/", () => {
   assert.deepEqual(userStateMoves(config, {}, "/home/me"), [
     { what: "uiRuns", from: `${old}/ui-runs`, to: `${state}/ui-runs` },
     { what: "provisionLogs", from: `${old}/provision-vm`, to: `${state}/provision-vm` },
     { what: "prune", from: `${old}/prune`, to: `${state}/prune` },
     // PRV-S4 (REV-D7): the review reports go to <state>/reviews/.
     { what: "reviews", from: `${old}/meetings`, to: `${state}/reviews` },
+    // RMT-R1: the interface's own files.
+    { what: "ui", from: `${old}/ui`, to: `${state}/ui` },
   ]);
   // An absolute XDG_STATE_HOME held the interface's runs, prune's report and provision-vm's logs; the meetings stayed in ~/.local/state.
   assert.deepEqual(
     userStateMoves(config, { XDG_STATE_HOME: "/x/state" }, "/home/me").map(({ what, from }) => [what, from]),
-    [["uiRuns", "/x/state/nbs/ui-runs"], ["provisionLogs", "/x/state/nbs/provision-vm"], ["prune", "/x/state/nbs/prune"], ["reviews", `${old}/meetings`]],
+    [["uiRuns", "/x/state/nbs/ui-runs"], ["provisionLogs", "/x/state/nbs/provision-vm"], ["prune", "/x/state/nbs/prune"], ["reviews", `${old}/meetings`], ["ui", "/x/state/nbs/ui"]],
   );
 });
 

@@ -40,7 +40,7 @@ const freePort = () =>
 const startUi = async () => {
   const port = await freePort();
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [NBS, "ui", "--port", String(port), "--host", "nbs-nobody-and-sons"], {
+    const child = spawn(process.execPath, [NBS, "ui", "--foreground", "--port", String(port), "--host", "nbs-nobody-and-sons"], {
       stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, XDG_STATE_HOME: state },
     });

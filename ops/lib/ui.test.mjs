@@ -3,17 +3,19 @@ import assert from "node:assert/strict";
 import { parseCommandLine } from "./nbs-plan.mjs";
 import { DEFAULT_UI_PORT, SECURITY_HEADERS, UI_ADDRESS, authorizeRequest, escapeHtml, hostAllowed, parseBareBranches, refusalPage, renderHome, requestPath } from "./ui.mjs";
 
-test("UI-R1: parses nbs ui, on port 8738 by default", () => {
+test("UI-R1, RMT-R1: parses nbs ui, on port 8738 by default, not in the foreground", () => {
   const parsed = parseCommandLine(["ui"]);
   assert.equal(parsed.ok, true);
   assert.equal(parsed.command, "ui");
   assert.equal(parsed.port, DEFAULT_UI_PORT);
+  assert.equal(parsed.foreground, false);
   assert.equal(DEFAULT_UI_PORT, 8738);
 });
 
-test("UI-R1: --port and --host are taken", () => {
-  const parsed = parseCommandLine(["ui", "--port", "9000", "--host", "box"]);
+test("UI-R1, RMT-R1: --foreground takes --port and --host", () => {
+  const parsed = parseCommandLine(["ui", "--foreground", "--port", "9000", "--host", "box"]);
   assert.equal(parsed.port, 9000);
+  assert.equal(parsed.foreground, true);
   assert.equal(parsed.host, "box");
 });
 
@@ -133,6 +135,8 @@ test("UI-R11: a request target that can't be parsed is refused, never thrown", (
 
 test("UI-R2, UI-R11: refusal pages say what to do and hold no project data", () => {
   assert.match(refusalPage(401), /nbs ui/);
+  // RMT-R1: as a service it has no terminal.
+  for (const status of [401, 500]) assert.doesNotMatch(refusalPage(status), /the terminal where/);
   for (const status of [400, 404, 405, 421, 500]) assert.match(refusalPage(status), /^<!DOCTYPE html>/);
   assert.doesNotMatch(refusalPage(421), /<table/);
 });
