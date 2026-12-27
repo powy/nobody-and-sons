@@ -1,7 +1,7 @@
 // The full checks run beside one another (DIR-R16, DIR-D25): when they show that the builders' proof no longer holds. Pure.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { contendedFailure, ranBeside } from "./check-runs.mjs";
+import { contendedFailure, ranBeside, verdictOf } from "./check-runs.mjs";
 
 const HASH = "h1";
 const run = (id, startedAt, endedAt, result, more = {}) => ({ id, commit: "c1", commandHash: HASH, startedAt, endedAt, result, ...more });
@@ -31,6 +31,16 @@ test("DIR-R16: runs from before the proof, of another command, or without a verd
   assert.equal(found(runs, 11), undefined);
   assert.equal(found(runs.map((one) => ({ ...one, commandHash: "h2" }))), undefined);
   assert.equal(found(runs.map((one) => ({ ...one, result: one.id === "failed" ? null : one.result }))), undefined, "ended by its environment");
+});
+
+test("DIR-R16: a check cut by its limit, not started, or ended by its environment gives no verdict, whatever its exit status", () => {
+  const timedOut = Object.assign(new Error("timed out"), { code: "ETIMEDOUT" });
+  assert.equal(verdictOf({ status: 0, signal: null }), "pass");
+  assert.equal(verdictOf({ status: 1, signal: null }), "fail");
+  assert.equal(verdictOf({ status: 0, signal: null, error: timedOut }), null, "it took the limit's signal and exited 0");
+  assert.equal(verdictOf({ status: null, signal: null, error: new Error("spawn sh ENOENT") }), null);
+  assert.equal(verdictOf({ status: 75, signal: null }), null);
+  assert.equal(verdictOf({ status: null, signal: "SIGKILL" }), null);
 });
 
 test("DIR-R16: a run is beside another when their times overlap, one still running included", () => {

@@ -147,7 +147,7 @@ node ops/nbs.mjs director send <name> <folder>             # the same check, the
 - `usage: nbs-director check` or `No repo at …/check` in the answer means the VM's director is older than this command: see "Update a VM's director" below.
 
 ### Several builders at once
-A project has one builder at a time until its VM has proved that it can run several full checks together (DIR-R16). Prove first, then set the number, with the VM running:
+A project has one builder at a time until its VM has proved that it can run several full checks together (DIR-R16). Prove first, then set the number, with the VM running and its director started (a stopped one takes the request at its next start). When the full check builds Docker images, its command must end with `docker compose down -v --rmi local`, even when it fails: with several builders each copy is a Compose project of its own, and the images and volumes it leaves stay on the VM's disk.
 ```
 node ops/nbs.mjs director prove-builders <name> 2 --dry-run   # what would run
 node ops/nbs.mjs director prove-builders <name> 2             # asks the director for the proof, from 2 to 8

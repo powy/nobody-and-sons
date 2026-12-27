@@ -1,12 +1,13 @@
 // The full checks as they run, the loop's and the sessions' (spec docs/specs/DIR-director.md, DIR-D25): each notes its
 // start and its end, so that the loop sees one that failed only because another ran beside it. Noted only where several
 // builders are asked. The rules are pure; startRun and readRuns are I/O.
-import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { CHECK_PASSES, commandHash } from "./check-passes.mjs";
 import { writeWhole } from "./files.mjs";
 import { runsAgain } from "./full-check.mjs";
 import { bootId, identityOf, readStat } from "./proc.mjs";
+import { isSameProcess } from "./process.mjs";
 
 /** Whether a file of check-passes/ is a run's note, by its name. */
 export const isRunName = (name) => /^run-\d+-\d+\.json$/.test(name);
@@ -33,12 +34,15 @@ export const startRun = (folder, { commit, command }) => {
   const startedAt = Date.now();
   const id = `run-${startedAt}-${process.pid}.json`;
   const started = { commit, commandHash: commandHash(command), startedAt, pid: process.pid, ...identityOf(process.pid) };
+  const path = join(folder, CHECK_PASSES, id);
   const write = (run) => {
     try {
       mkdirSync(join(folder, CHECK_PASSES), { recursive: true });
-      writeWhole(folder, join(folder, CHECK_PASSES, id), `${JSON.stringify(run)}\n`);
+      writeWhole(folder, path, `${JSON.stringify(run)}\n`);
     } catch (error) {
       console.error(`this full check's run could not be noted: ${error.message}`);
+      // A start without its end would say that this check runs for as long as the loop lives.
+      rmSync(path, { force: true });
     }
   };
   write(started);
@@ -50,8 +54,9 @@ export const startRun = (folder, { commit, command }) => {
 };
 
 /** What a finished check says of the code, from spawnSync's result: "pass", "fail", or null (its environment, a limit, a cut). */
-const verdictOf = (result) => {
-  if (result.merged || result.unwatched || result.signal) return null;
+export const verdictOf = (result) => {
+  // `error`: a time limit too, even when the command took its signal and exited 0.
+  if (result.error || result.merged || result.unwatched || result.signal) return null;
   if (result.status === 0) return "pass";
   return runsAgain(result) ? "fail" : null;
 };
@@ -87,7 +92,7 @@ export const readRuns = (folder) => {
   const notes = join(folder, CHECK_PASSES);
   if (!existsSync(notes)) return [];
   const boot = bootId();
-  const isAlive = (run) => run.bootId === boot && readStat(run.pid)?.startTicks === run.startTicks;
+  const isAlive = (run) => isSameProcess(run, readStat(run.pid), boot);
   return readdirSync(notes)
     .filter(isRunName)
     .map((id) => ({ ...readRun(join(notes, id)), id }))

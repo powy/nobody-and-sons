@@ -54,11 +54,18 @@ export const proofRecord = ({ at, commit, builders, command, suiteCommand, singl
 
 /**
  * The proofs with a new one: it replaces the one of its number; failed, those above it too: the VM can't do more than what
- * it just failed. Proofs of another command are dropped. A withdrawal is over with a proof that passed.
+ * it just failed. One whose single run failed tried nothing together: it takes back no proof that passed. Proofs of
+ * another command are dropped. A withdrawal is over with a proof that passed.
  */
 export const withProof = ({ proofs, withdrawn }, proof) => {
-  const kept = proofs.filter((other) => other.commandHash === proof.commandHash && (proof.passed ? other.builders !== proof.builders : other.builders < proof.builders));
-  return { proofs: [...kept, proof], ...(withdrawn && !proof.passed ? { withdrawn } : {}) };
+  const isUntried = proof.single !== null && !isPass(proof.single);
+  const isReplaced = (other) => {
+    if (proof.passed) return other.builders === proof.builders;
+    return isUntried ? other.builders === proof.builders && !other.passed : other.builders >= proof.builders;
+  };
+  const kept = proofs.filter((other) => other.commandHash === proof.commandHash && !isReplaced(other));
+  const isStillProven = kept.some((other) => other.builders === proof.builders);
+  return { proofs: isStillProven ? kept : [...kept, proof], ...(withdrawn && !proof.passed ? { withdrawn } : {}) };
 };
 
 /** DIR-D25: no proof any more, and why. */

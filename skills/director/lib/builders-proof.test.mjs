@@ -37,6 +37,14 @@ test("DIR-R16: a later failure at n takes back the earlier proofs of n and above
   assert.equal(allowed(state, 8).proven, 2);
 });
 
+test("DIR-R16: a check that fails alone tried nothing together: the proofs that passed stay; a proof not ended takes them back", () => {
+  const four = stateOf(proof({ builders: 4 }));
+  const alone = (builders) => proof({ builders, single: run("fail"), results: [] });
+  assert.equal(allowed(withProof(four, alone(2)), 8).proven, 4);
+  assert.deepEqual(withProof(four, alone(4)), four, "one proof a number: the one that passed");
+  assert.equal(allowed(withProof(four, proof({ builders: 2, single: null, results: [] })), 8).proven, 1);
+});
+
 test("DIR-R16: a proof of another full check command counts for nothing", () => {
   assert.equal(allowed(stateOf(proof({ command: "npm run other" })), 2).proven, 1);
 });

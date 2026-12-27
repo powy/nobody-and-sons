@@ -1,31 +1,39 @@
 #!/usr/bin/env node
 // director-checks-at-once <JSON> (spec docs/specs/DIR-director.md, DIR-D24): runs the checks of a builders' proof at the
 // same moment for the loop, which waits for them. The argument: { checks: [{ command, cwd, log, composeProject }],
-// timeoutMs, stopFile }: each shell command in its clean copy, its output appended to its log, its Compose project; the
-// time limit of each; the stop request, which ends them all. Prints one line of JSON: { runs: [{ result: "pass"|"fail",
-// exit, seconds, log }] in the order given, stopped, lowestFreeMemoryBytes, highestLoad }.
+// timeoutMs, stopFile, groupsFd? }: each shell command in its clean copy, its output appended to its log, its Compose
+// project; the time limit of each; the stop request, which ends them all; the file descriptor that gets each check's
+// process group at its start, one a line, so that the loop ends them if this process dies. Prints one line of JSON:
+// { runs: [{ result: "pass"|"fail", exit, seconds, log }] in the order given, stopped, lowestFreeMemoryBytes, highestLoad }.
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, openSync } from "node:fs";
+import { closeSync, existsSync, openSync, writeSync } from "node:fs";
 import { freemem, loadavg } from "node:os";
 import { endGroup, TIMER_MAX_MS } from "./lib/proc.mjs";
 
 const SAMPLE_MS = 500;
 
-const { checks, timeoutMs, stopFile } = JSON.parse(process.argv[2]);
+const { checks, timeoutMs, stopFile, groupsFd } = JSON.parse(process.argv[2]);
 
 /** The check started in its own process group: { pid, ended }: its end, as { exit } (null: killed, or never started). */
 const start = ({ command, cwd, log, composeProject }) => {
-  const output = openSync(log, "a");
-  const child = spawn("sh", ["-c", command], { cwd, detached: true, stdio: ["ignore", output, output], env: { ...process.env, COMPOSE_PROJECT_NAME: composeProject } });
-  closeSync(output);
-  const ended = new Promise((resolve) => {
-    child.on("exit", (exit) => resolve({ exit }));
-    child.on("error", (error) => {
-      console.error(`a check couldn't start: ${error.message}`);
-      resolve({ exit: null });
+  const notStarted = (error) => {
+    console.error(`a check couldn't start: ${error.message}`);
+    return { exit: null };
+  };
+  try {
+    const output = openSync(log, "a");
+    const child = spawn("sh", ["-c", command], { cwd, detached: true, stdio: ["ignore", output, output], env: { ...process.env, COMPOSE_PROJECT_NAME: composeProject } });
+    closeSync(output);
+    const ended = new Promise((resolve) => {
+      child.on("exit", (exit) => resolve({ exit }));
+      child.on("error", (error) => resolve(notStarted(error)));
     });
-  });
-  return { pid: child.pid, ended };
+    if (child.pid !== undefined && groupsFd !== undefined) writeSync(groupsFd, `${child.pid}\n`);
+    return { pid: child.pid, ended };
+  } catch (error) {
+    // Its log can't be opened: the others, already started, go on to their end.
+    return { pid: undefined, ended: Promise.resolve(notStarted(error)) };
+  }
 };
 
 /** One check to its end, its time limit or `stop`'s: { result, exit, seconds, log }. */

@@ -3995,6 +3995,18 @@ test("DIR-R16: a stop ends the proof at once: the earlier proof stays, and the r
   assert.equal(readFileSync(requestOf(home), "utf8").trim(), "3");
 });
 
+test("DIR-R16: when the checks' runner dies, what it started is ended and the earlier proof stays", () => {
+  const command = 'sleep 40 & echo $! > "$HOME/child"; kill -9 $PPID; wait';
+  const home = makeHome("prove-runner", { roadmap: "- stop\n", settings: { maxConcurrentTasks: 2, fullCheckCommand: command } });
+  const before = proofsOf(home);
+  askProof(home, 3);
+  assert.match(step(home).stdout, /the proof of 3 builders could not be run/);
+  const child = readFileSync(join(home, "child"), "utf8").trim();
+  waitFor(() => !existsSync(`/proc/${child}`), "the check's end");
+  assert.deepEqual(proofsOf(home), before);
+  assert.equal(existsSync(requestOf(home)), false);
+});
+
 test("DIR-R16: a request that can't be honored is said and removed; a dry run says what would run and changes nothing", () => {
   const home = makeHome("prove-bad", { roadmap: "- stop\n" });
   askProof(home, 12);

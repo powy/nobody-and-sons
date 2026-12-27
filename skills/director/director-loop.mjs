@@ -374,14 +374,12 @@ const runCheck = (paths, task, settings, checkout) => {
  */
 const runInCopy = (paths, settings, { copyPath, tip, log, watch }) => {
   const { fullCheckCommand, taskHours } = settings;
-  // As a session's helper reads it: the number asked, not the one allowed now (a session started before may still check).
-  const asked = { ...settings, maxConcurrentTasks: settings.buildersAsked };
-  const env = { ...process.env, ...copyEnvironment(asked, copyPath) };
+  const env = { ...process.env, ...copyEnvironment(settings, copyPath) };
   const output = openSync(log, "a");
   try {
     const from = fstatSync(output).size;
     const timeout = Math.round(taskHours * HOUR_MS);
-    const { ran: result, beside } = notedRun(paths.folder, asked, tip, () =>
+    const { ran: result, beside } = notedRun(paths.folder, settings, tip, () =>
       watch
         ? runWatched({ command: fullCheckCommand, timeoutMs: timeout, ...watch }, copyPath, output, env)
         : spawnSync("sh", ["-c", fullCheckCommand], { cwd: copyPath, stdio: ["ignore", output, output], timeout, env }));
@@ -415,7 +413,7 @@ const cutShort = ({ merged, unwatched }) => {
 
 /** DIR-D25: waits until no other full check runs, ALONE_WAIT_MS at most, or until a stop is requested. */
 const waitAlone = (paths, task) => {
-  const isOtherRunning = () => readRuns(paths.folder).some((run) => run.endedAt === undefined);
+  const isOtherRunning = () => readRuns(paths.folder).some((run) => run.endedAt === undefined && run.pid !== process.pid);
   if (!isOtherRunning()) return;
   console.log(`${task.id}: another full check runs: the second run waits for its end, ${ALONE_WAIT_MS / 60_000} minutes at most`);
   for (const deadline = Date.now() + ALONE_WAIT_MS; isOtherRunning() && Date.now() < deadline && !existsSync(join(paths.folder, ".nbs-stop-requested")); ) sleep(1000);
@@ -847,21 +845,20 @@ const recordBuilders = (paths, builders, dryRun) => {
 };
 
 /**
- * DIR-R16: the settings with maxConcurrentTasks counted up to the proven number, `buildersAsked` what the file says. The
- * big tests' own setting comes with their queue: null until then.
+ * DIR-R16: the settings with `allowedBuilders`: how many tasks may run now, maxConcurrentTasks counted up to the proven
+ * number. The big tests' own setting comes with their queue: null until then.
  */
-const withProvenBuilders = (paths, settings, dryRun) => {
-  const counted = { ...settings, buildersAsked: settings.maxConcurrentTasks };
+const withAllowedBuilders = (paths, settings, dryRun) => {
   if (settings.maxConcurrentTasks === 1) {
     recordBuilders(paths, undefined, dryRun);
-    return counted;
+    return { ...settings, allowedBuilders: 1 };
   }
   const { suiteCommand = null } = settings;
   const state = currentProofs(paths, settings, dryRun);
   const allowed = buildersAllowed(state, settings);
   const text = buildersText(allowed, { suiteCommand, withdrawn: state.withdrawn });
   recordBuilders(paths, { asked: allowed.asked, proven: allowed.proven, ...(suiteCommand === null ? {} : { suiteBeside: allowed.suiteBeside }), text }, dryRun);
-  return { ...counted, maxConcurrentTasks: allowed.builders };
+  return { ...settings, allowedBuilders: allowed.builders };
 };
 
 /**
@@ -879,9 +876,15 @@ const runAtOnce = (paths, settings, commit, checks) => {
       checks: checks.map(({ name, command }, index) => ({ command, cwd: copies[index].path, log: join(paths.sessions, `${started}-proof.${name}.check.log`), composeProject: composeProjectOf(copies[index].path) })),
       timeoutMs: Math.round(settings.taskHours * HOUR_MS),
       stopFile: join(paths.folder, ".nbs-stop-requested"),
+      groupsFd: 3,
     };
-    const ran = spawnSync(process.execPath, [CHECKS_AT_ONCE, JSON.stringify(asked)], { stdio: ["ignore", "pipe", "inherit"], encoding: "utf8" });
-    if (ran.status !== 0) return { problem: `the checks could not be run: ${ran.error?.message ?? ran.signal ?? `exit ${ran.status}`}` };
+    const ran = spawnSync(process.execPath, [CHECKS_AT_ONCE, JSON.stringify(asked)], { stdio: ["ignore", "pipe", "inherit", "pipe"], encoding: "utf8" });
+    if (ran.status !== 0) {
+      // It died without ending them: nothing else would, and sessions may start beside them.
+      const groups = (ran.output?.[3] ?? "").split("\n").filter(Boolean).map(Number);
+      for (const group of groups.filter(groupAlive)) process.kill(-group, "SIGKILL");
+      return { problem: `the checks could not be run: ${ran.error?.message ?? ran.signal ?? `exit ${ran.status}`}` };
+    }
     return JSON.parse(ran.stdout);
   } catch (error) {
     return { problem: error.message };
@@ -901,7 +904,8 @@ const runProof = (paths, settings, about) => {
   const checks = Array.from({ length: builders }, (_, index) => ({ name: String(index + 1), command }));
   const together = runAtOnce(paths, settings, commit, [...checks, ...(suiteCommand === null ? [] : [{ name: "suite", command: suiteCommand }])]);
   if (together.problem !== undefined || together.stopped) return together;
-  const [runs, [suite = null]] = [together.runs.slice(0, builders), together.runs.slice(builders)];
+  const runs = together.runs.slice(0, builders);
+  const suite = together.runs[builders] ?? null;
   return { proof: proofRecord({ ...about, at: new Date(), single, runs, suite, lowestFreeMemoryBytes: together.lowestFreeMemoryBytes, highestLoad: together.highestLoad }) };
 };
 
@@ -1120,7 +1124,7 @@ const spawnClaude = (paths, session, { prompt: text, flags, cwd, env, what }) =>
 const startSession = (paths, project, item, tasks, settings, running, { base, stack, correction }) => {
   // S6: above one task at once, each in its own worktree; at one, in the checkout as before. REV-R5: a new branch
   // starts from its base (the unmerged task it stacks on, else main).
-  const place = settings.maxConcurrentTasks > 1 ? prepareWorktree(paths, item, running, base) : { problem: switchBranch(paths.checkout, item.branch, base), inCheckout: true };
+  const place = settings.allowedBuilders > 1 ? prepareWorktree(paths, item, running, base) : { problem: switchBranch(paths.checkout, item.branch, base), inCheckout: true };
   if (place.problem) {
     console.log(`${item.id}: ${place.problem}`);
     return false;
@@ -2282,7 +2286,7 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   if (!roadmap.ok && once) throw new UsageError(`roadmap.md: ${roadmap.error}`);
   if (!parsedSettings.ok) console.error(`settings.json: ${parsedSettings.error}: nothing starts until it is fixed`);
   if (!roadmap.ok) console.error(`roadmap.md: ${roadmap.error}: nothing starts until it is fixed`);
-  const settings = parsedSettings.ok ? withProvenBuilders(paths, parsedSettings.settings, dryRun) : lastSettings;
+  const settings = parsedSettings.ok ? withAllowedBuilders(paths, parsedSettings.settings, dryRun) : lastSettings;
   const stopRequested = existsSync(join(paths.folder, ".nbs-stop-requested"));
   const tasks = readTasks(paths.tasks);
   // S6 (review): on a stop, every running session gets its SIGINT at once; each is then settled in turn.
@@ -2334,7 +2338,7 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   // FLW-R8, R9 (review): while sessions run, a pending correction (or one running, its file still pending) holds every
   // new start: the running sessions end, then it goes first, its retries with it, never as a plain roadmap attempt.
   if (running.length > 0 && pendingCorrections(paths).length > 0) {
-    if (running.length >= settings.maxConcurrentTasks) return { state: "running", settings };
+    if (running.length >= settings.allowedBuilders) return { state: "running", settings };
     console.log("a correction is pending: nothing else starts until the running sessions end");
     return { state: "running", settings };
   }
@@ -2350,7 +2354,7 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
     return { state: running.length ? "running" : "idle", settings };
   }
   // DIR-R6: one more task while fewer than the maximum run.
-  if (running.length >= settings.maxConcurrentTasks) return { state: "running", settings };
+  if (running.length >= settings.allowedBuilders) return { state: "running", settings };
   const started = nextStep(paths, project, dryRun, roadmap, tasks, settings, running, fetched);
   return { state: running.length ? "running" : started, settings };
 };
