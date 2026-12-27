@@ -14,11 +14,11 @@ import { fileURLToPath } from "node:url";
 import { format, parseArgs } from "node:util";
 import { CHECK_PASSES, checkPassPath, isCheckPassName, PASS_LIFETIME_MS, reusablePassTime, reuseNote } from "./lib/check-passes.mjs";
 import { cleanCopy, dropCleanCopy, restoreCopy } from "./lib/clean-copy.mjs";
-import { writeWhole } from "./lib/files.mjs";
+import { readTasks, writeWhole } from "./lib/files.mjs";
 import { takeLock } from "./lib/lock.mjs";
 import { bootId, groupAlive, identityOf, readStat } from "./lib/proc.mjs";
 import { git, GIT_ENV, GIT_TIMEOUT_MS } from "./lib/git.mjs";
-import { contains, mergedNow } from "./lib/merged.mjs";
+import { contains, mergedNow, mergedTasks } from "./lib/merged.mjs";
 import { sessionRunning } from "./lib/process.mjs";
 import { ALLOWED_STATUSES, lastRateLimitStatus } from "./lib/quota.mjs";
 import { parseRoadmap } from "./lib/roadmap.mjs";
@@ -180,7 +180,9 @@ const NOT_PASSES = `:(exclude)${CHECK_PASSES}`;
 // `always`: committed even with nothing staged (S4: a fill's end is recorded in the folder's history either way).
 const commitFolder = (folder, message, paths = ["."], { always = false } = {}) => {
   if (git(folder, "rev-parse", "--git-dir").status !== 0) return;
-  if (paths.length > 0) mustGit(folder, "add", "-A", "--", ...paths, NOT_NBS, NOT_FILL, NOT_PASSES);
+  // The excludes only with the whole folder: with named paths all in one subfolder, git add drops them without a word.
+  const named = paths.includes(".") ? [...paths, NOT_NBS, NOT_FILL, NOT_PASSES] : paths.map((path) => `:(literal)${path}`);
+  if (paths.length > 0) mustGit(folder, "add", "-A", "--", ...named);
   if (git(folder, "diff", "--cached", "--quiet").status !== 0) mustGit(folder, "commit", "-q", "-m", message);
   else if (always) mustGit(folder, "commit", "-q", "--allow-empty", "-m", message);
 };
@@ -192,16 +194,6 @@ const outsideChanges = (folder) => {
   // -z: "XY path" entries ended by NUL; a rename adds its old path as the next entry (also changed from outside).
   return listed.split("\0").filter(Boolean).map((entry) => (/^[ MADRCU?!]{2} /.test(entry) ? entry.slice(3) : entry));
 };
-
-const readTasks = (tasksFolder) =>
-  existsSync(tasksFolder)
-    ? Object.fromEntries(
-        readdirSync(tasksFolder)
-          .filter((name) => name.endsWith(".json") && !name.endsWith(".outcome.json"))
-          .map((name) => JSON.parse(readFileSync(join(tasksFolder, name), "utf8")))
-          .map((task) => [task.id, task]),
-      )
-    : {};
 
 const writeTask = (tasksFolder, task) => {
   mkdirSync(tasksFolder, { recursive: true });
@@ -217,22 +209,6 @@ const sessionAlive = (attempt) => sessionRunning(attempt, { leader: readStat(att
 const quotaRefused = (sessionPath) => {
   const status = existsSync(sessionPath) ? lastRateLimitStatus(readFileSync(sessionPath, "utf8")) : undefined;
   return status !== undefined && !ALLOWED_STATUSES.has(status);
-};
-
-/**
- * DIR-R4: the done tasks whose branch the mailbox's main contains (fetched first, unless `fetch` is false). FLW-S2: or
- * the tip of its own work: a branch refreshed after it was sent, merged at that earlier tip, is merged too.
- */
-const mergedTasks = (checkout, tasks, { fetch, main = "origin/main" }) => {
-  if (fetch) git(checkout, "fetch", "-q", "origin");
-  const inMain = (commit) => git(checkout, "merge-base", "--is-ancestor", commit, main).status === 0;
-  return new Set(
-    Object.values(tasks)
-      .filter((task) => task.state === "done")
-      // FLW-R15: a retired task is merged for good: no git check.
-      .filter((task) => isRetired(task) || inMain(`origin/${task.branch}`) || (workTipOf(task) !== undefined && inMain(workTipOf(task))))
-      .map((task) => task.id),
-  );
 };
 
 // REV-R6: what was last said of approved-specs: said again only when it changes.
@@ -2136,7 +2112,8 @@ const settleFill = (paths, settings, { stopRequested, dryRun }) => {
  */
 const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   const outside = outsideChanges(paths.folder);
-  if (outside.length && !dryRun) commitFolder(paths.folder, `outside: ${outside.join(", ")} changed`, outside);
+  // Cut: a sent folder can hold thousands of files, and Linux takes no argument over 128 KiB (CUT-R11).
+  if (outside.length && !dryRun) commitFolder(paths.folder, `outside: ${outside.join(", ")} changed`.slice(0, 200), outside);
   if (outside.length && dryRun) console.log(`(dry run) would commit what changed from outside: ${outside.join(", ")}`);
   const parsedSettings = parseSettings(readIfPresent(join(paths.folder, "settings.json")));
   if (!parsedSettings.ok && once) throw new UsageError(`settings.json: ${parsedSettings.error}`);

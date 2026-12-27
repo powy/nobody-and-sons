@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { checkFolder } from "./folder-check.mjs";
+import { checkFolder, compareRoadmaps } from "./folder-check.mjs";
 
 const ROADMAP = "- a: First\n- b: Second\n  - after: a\n- stop: meeting\n- c: Third\n";
 const cut = (text, name = "cuts/one.md") => ({ name, text });
@@ -97,4 +97,48 @@ test("CUT-R11: a file that could not be read, or no roadmap.md, is a problem bes
   assert.equal(found[1], "settings.json: EACCES");
   assert.equal(found[2], "cuts/old: EISDIR");
   assert.equal(checkFolder({ roadmap: { error: "EACCES" }, settings: {}, cuts: [] }).problems.length, 1);
+});
+
+const LIVE = "- a: First\n- b: Second\n  - after: a\n- c: Third\n  - after: b\n- d: Fourth\n";
+const compare = (sent, { live = LIVE, started = [], merged = [] } = {}) =>
+  compareRoadmaps({ sent: { text: sent }, live: { text: live }, started: new Set(started), merged: new Set(merged) });
+
+test("CUT-R11: an item already started whose line or options changed, or that vanished, is a problem that names it", () => {
+  const started = ["a", "b", "c"];
+  assert.deepEqual(compare(LIVE, { started }), { problems: [], removed: [] });
+  const title = compare(LIVE.replace("First", "Primary"), { started }).problems;
+  assert.equal(title.length, 1, title.join("\n"));
+  assert.match(title[0], /^roadmap\.md: a is already started.*title/);
+  assert.match(compare(LIVE.replace("- b: Second\n", "- b: Second\n  - branch: fix/b\n"), { started }).problems[0], /^roadmap\.md: b is already started.*branch/);
+  assert.match(compare(LIVE.replace("- d:", "  - goal: One\n- d:"), { started }).problems[0], /^roadmap\.md: c is already started.*goal/);
+  assert.match(compare(LIVE.replace("- d:", "  - areas: ops\n- d:"), { started }).problems[0], /^roadmap\.md: c is already started.*areas/);
+  const gone = compare("- a: First\n- c: Third\n  - after: a\n- d: Fourth\n", { started }).problems;
+  assert.equal(gone.length, 2, gone.join("\n"));
+  assert.match(gone[0], /^roadmap\.md: b is already started.*not in/);
+  assert.match(gone[1], /^roadmap\.md: c is already started.*after/);
+});
+
+test("CUT-Q10: an item not started may change, move, or go; the ones gone are named, in the live roadmap's order", () => {
+  const moved = "- d: Another title\n- a: First\n- new: New\n";
+  assert.deepEqual(compare(moved, { started: ["a"] }), { problems: [], removed: [{ id: "b", title: "Second", merged: false }, { id: "c", title: "Third", merged: false }] });
+});
+
+test("CUT-Q19: a merged item may change or leave, from an after too", () => {
+  const options = { started: ["a", "b"], merged: ["a"] };
+  assert.deepEqual(compare("- b: Second\n- c: Third\n  - after: b\n- d: Fourth\n", options), { problems: [], removed: [{ id: "a", title: "First", merged: true }] });
+  assert.deepEqual(compare(LIVE.replace("First", "Primary"), options).problems, []);
+  assert.match(compare("- b: Second\n  - after: d\n- c: Third\n- d: Fourth\n", options).problems[0], /^roadmap\.md: b is already started.*after/, "any other change of its after is one");
+});
+
+test("CUT-R11: a live roadmap the loop can't read whole can't be compared: a problem; an absent one holds no item", () => {
+  for (const live of ["- a: First\n  - colour: red\n", "- a: First\r\n"]) {
+    const { problems: found } = compare(LIVE, { live, started: ["a"] });
+    assert.equal(found.length, 1, live);
+    assert.match(found[0], /director's roadmap\.md.*(line 2|line endings)/);
+  }
+  assert.deepEqual(compareRoadmaps({ sent: { text: LIVE }, live: {}, started: new Set(["a"]), merged: new Set() }), { problems: [], removed: [] });
+});
+
+test("CUT-R11: a sent roadmap that doesn't parse is compared with nothing (checkFolder says why)", () => {
+  assert.deepEqual(compare("- Bad: x\n", { started: ["a"] }), { problems: [], removed: [] });
 });

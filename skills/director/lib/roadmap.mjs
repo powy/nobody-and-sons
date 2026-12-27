@@ -12,7 +12,8 @@ const ID_MAX = 63;
 // The types the mailbox's gate accepts (ops/hooks/pre-receive.mjs, BRANCH_TYPES): copied, since this runs in the VM.
 const BRANCH_TYPES = ["feat", "fix", "refactor", "perf", "test", "docs", "build", "ci", "chore", "revert"];
 const BRANCH = new RegExp(`^(${BRANCH_TYPES.join("|")})/[a-z0-9][a-z0-9.-]*$`);
-const OPTIONS = ["branch", "goal", "after", "areas"];
+/** DIR-R4: the options an item may have, each a field of the parsed item. */
+export const OPTIONS = ["branch", "goal", "after", "areas"];
 
 const list = (value) => value.split(",").map((part) => part.trim()).filter(Boolean);
 

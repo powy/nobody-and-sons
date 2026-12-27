@@ -61,11 +61,14 @@ export const parseCommandLine = (args) => {
   // PRM-D15: nbs pr takes one branch or a batch of them; REV-R6: nbs director approve-spec takes one.
   const takesBranch = Boolean(spec.branch) && !syncing && (!spec.branchAction || spec.branchAction === action);
   const [branch, ...afterBranch] = takesBranch ? afterTarget : [undefined, ...afterTarget];
+  // CUT-R11: nbs director send's folder.
+  const takesFolder = Boolean(spec.folderAction) && spec.folderAction === action;
+  const [folder, ...afterFolder] = takesFolder ? afterBranch : [undefined, ...afterBranch];
   // FLW-R7: nbs correct's task id, after the project.
-  const [taskId, ...afterTaskId] = spec.taskId ? afterBranch : [undefined, ...afterBranch];
+  const [taskId, ...afterTaskId] = spec.taskId ? afterFolder : [undefined, ...afterFolder];
   const extra = spec.branches && !syncing ? [] : afterTaskId;
   const named = [command, action].filter(Boolean).join(" ");
-  const context = { command, action, named, values, target, branch, taskId, extra, syncing };
+  const context = { command, action, named, values, target, branch, folder, taskId, extra, syncing };
   const onlyNew = Boolean(values.new);
   const noCopy = Boolean(values["no-copy"]);
   const optionRefusal = firstRefusal("options", context);
@@ -87,6 +90,7 @@ export const parseCommandLine = (args) => {
     ...(action ? { action } : {}),
     ...(target ? { target } : {}),
     ...(branch ? { branch } : {}),
+    ...(folder ? { folder } : {}),
     ...(spec.branches && branch ? { branches: [branch, ...afterBranch] } : {}),
     ...(spec.sync ? { sync: syncing } : {}),
     ...(spec.taskId ? { taskId, file: values.file ?? null } : {}),
