@@ -16,7 +16,7 @@ A project's director is two roles. A branch belongs to the **builder** until its
 
 - **The handover is the delivery itself.** The report is the branch's last commit; the task's state file becomes final; a delivered record is created, which only the corrector writes. Each state file has one writer.
 - **Each role is a process of the same loop script,** with its own service, lock, status and place to work: the corrector has a worktree of its own.
-- **By default only one of them works at a time, corrections first.** A correction the user asks for interrupts a running build session, which is resumed afterwards.
+- **By default only one of them works at a time, corrections first.** A known correction, whoever or whatever caused it, interrupts a running build session, which is resumed afterwards.
 - **Working at once is a setting,** which takes effect only for a project that proved it can run two full checks at the same time. Otherwise only one works at a time.
 - **They share** the quota gate, one lock for full checks and one for the commits of the director's folder. No share of the quota is kept for either.
 
