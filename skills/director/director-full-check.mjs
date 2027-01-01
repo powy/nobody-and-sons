@@ -8,7 +8,8 @@ import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { CHECK_PASSES, checkPassPath, checkPassText } from "./lib/check-passes.mjs";
-import { cleanCopy, cleanCopyFolder, dropCleanCopy } from "./lib/clean-copy.mjs";
+import { notedRun } from "./lib/check-runs.mjs";
+import { cleanCopy, cleanCopyFolder, copyEnvironment, dropCleanCopy } from "./lib/clean-copy.mjs";
 import { writeWhole } from "./lib/files.mjs";
 import { checksHold } from "./lib/full-check.mjs";
 import { git } from "./lib/git.mjs";
@@ -55,18 +56,24 @@ const lockCheckout = (checkout) => {
   if (holder !== null) throw new NothingRan(`a full check already runs here${holder.pid === undefined ? "" : ` (pid ${holder.pid})`}: wait for its end`);
 };
 
-/** The command run in a clean copy of the commit: { status, durationMs, moved }; `moved`: the copy left the commit meanwhile. */
-const runInCopy = (checkout, commit, { fullCheckCommand, taskHours }) => {
+/**
+ * The command run in a clean copy of the commit: { status, durationMs, moved, beside }; `moved`: the copy left the commit
+ * meanwhile; `beside`: another full check ran at the same time.
+ */
+const runInCopy = (folder, checkout, commit, settings) => {
+  const { fullCheckCommand, taskHours } = settings;
   const copy = cleanCopy(checkout, commit, COPY_NAME);
   if (copy.problem !== undefined) throw new Error(`the clean copy of ${commit.slice(0, 12)} could not be made: ${copy.problem}`);
   try {
     const startedAt = Date.now();
     // Rounded: Node refuses a time limit that is not a whole number of milliseconds (1.1 hours gives one).
-    const result = spawnSync("sh", ["-c", fullCheckCommand], { cwd: copy.path, stdio: ["ignore", "inherit", "inherit"], env: checkEnvironment(), timeout: Math.round(taskHours * HOUR_MS) });
+    const env = { ...checkEnvironment(), ...copyEnvironment(settings, copy.path) };
+    const { ran: result, beside } = notedRun(folder, settings, commit, () =>
+      spawnSync("sh", ["-c", fullCheckCommand], { cwd: copy.path, stdio: ["ignore", "inherit", "inherit"], env, timeout: Math.round(taskHours * HOUR_MS) }));
     const cutOff = result.error?.message ?? result.signal;
     if (cutOff) console.error(`the full check was cut off: ${cutOff}`);
     // A command that ignores the time limit's signal may still exit 0; one that commits in its copy checked another commit.
-    return { status: cutOff ? 1 : result.status, durationMs: Date.now() - startedAt, moved: git(copy.path, "rev-parse", "HEAD").out !== commit };
+    return { status: cutOff ? 1 : result.status, durationMs: Date.now() - startedAt, moved: git(copy.path, "rev-parse", "HEAD").out !== commit, beside };
   } finally {
     dropCleanCopy(checkout, copy.path);
   }
@@ -83,11 +90,13 @@ const main = (args) => {
   const pass = join(folder, checkPassPath(commit));
   // An earlier pass of this commit ends here: the last run is the one that counts.
   rmSync(pass, { force: true });
-  const { status, durationMs, moved } = runInCopy(checkout, commit, settings);
+  const { status, durationMs, moved, beside } = runInCopy(folder, checkout, commit, settings);
   // Again: another checkout at the same commit, under its own lock, may have recorded one meanwhile.
   if (status !== 0 || moved) rmSync(pass, { force: true });
   if (status !== 0) {
     console.error(`the full check failed (exit ${status}) at ${commit.slice(0, 12)}`);
+    // DIR-D25: a pass alone on the same commit tells the loop that the VM can't run them together.
+    if (beside) console.error("another full check ran beside this one: once it has ended, run it again on this commit before you change anything (give the other one a few minutes to end)");
     return status;
   }
   if (moved) {

@@ -2,11 +2,11 @@
 // user: factory bundles the mailbox (ADR-0015's wrapper); the bundle's objects are checked into the user's staging repo;
 // the branch goes from there into the checkout (fast-forward only), then to GitHub, then its PR. No git process of the
 // user runs in the mailbox.
-import { spawnSync } from "node:child_process";
 import { closeSync, constants, existsSync, fstatSync, openSync } from "node:fs";
 import { checkoutPath, FACTORY, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { readBundleHeader } from "./bundle-wrappers-io.mjs";
-import { branchRefusal, bundleRefsRefusal, isOid, isProjectRemote, fitBody, ghCreateWords, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, reportTitle, stagingUpdates, titleRefusal } from "./pr-plan.mjs";
+import { runLimited } from "./limited-run.ts";
+import { branchRefusal, bundleRefsRefusal, cutValue, isOid, isProjectRemote, fitBody, ghCreateWords, ownOpenPrs, prBody, prDryRunLines, prTitle, printable, pushWords, reportTitle, stagingUpdates, titleRefusal } from "./pr-plan.mjs";
 import { continuedTitle } from "./pr-merged-plan.mjs";
 import { shellLine } from "./nbs-steps.mjs";
 
@@ -15,8 +15,8 @@ import { shellLine } from "./nbs-steps.mjs";
 export const userEnv = () =>
   Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("GIT_") || /^GIT_(SSH|SSH_COMMAND|SSH_VARIANT|ASKPASS|SSL_CAINFO|SSL_CAPATH)$/.test(key)));
 
-const run = (command, args, { cwd = "/", input, stdin, env = {} } = {}) =>
-  spawnSync(command, args, { cwd, encoding: "utf8", env: { ...userEnv(), ...env }, input, stdio: [stdin ?? (input === undefined ? "ignore" : "pipe"), "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
+const run = (command, args, { cwd = "/", input, stdin, env = {}, timeoutMs } = {}) =>
+  runLimited(command, args, { cwd, env: { ...userEnv(), ...env }, input, stdio: [stdin ?? (input === undefined ? "ignore" : "pipe"), "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024, timeoutMs });
 const failed = (result) => (result.error ? result.error.message : String(result.stderr || result.stdout || "").trim().split("\n").slice(-3).join(" / "));
 // The staging repo is the user's, written only by nbs pr: no hook ever runs in it.
 const inStaging = (staging, args, options) => run("git", ["-c", "core.hooksPath=/dev/null", `--git-dir=${staging}`, ...args], options);
@@ -82,13 +82,16 @@ export const freshStaging = (paths, { bundle, factoryUid }) => {
 /** A git command in the staging repo, hooks off (PRM-S3 reads its ancestry facts there; FLW-S7 pushes from it, `env`). */
 export const stagingGit = (staging, args, options) => inStaging(staging, args, options);
 
-/** The project's own PRs from gh pr list (PRM-R10): GH_REPO from the host file; null and an error when gh fails. */
-export const ghList = (config, project, gh, args, { repo } = {}) => {
+/**
+ * The project's own PRs from gh pr list (PRM-R10): GH_REPO from the host file; null and an error when gh fails, or
+ * gives no answer in timeoutMs (none: waits).
+ */
+export const ghList = (config, project, gh, args, { repo, timeoutMs } = {}) => {
   const declared = config.projects.find((candidate) => candidate.name === project) ?? {};
   if (repo && !declared.owner) return { error: `${project} has no GitHub owner in the host file: gh can't be pointed at ${repo}` };
   // PRM-D17: repo names another repo of the owner (the backup repo).
   const env = declared.owner && (repo ?? declared.repo) ? { GH_REPO: `${declared.owner}/${repo ?? declared.repo}` } : {};
-  const listed = run(gh, ["pr", "list", ...args], { cwd: checkoutPath(config, project), env });
+  const listed = run(gh, ["pr", "list", ...args], { cwd: checkoutPath(config, project), env, timeoutMs });
   if (listed.status !== 0) return { error: `gh pr list failed: ${failed(listed)}` };
   try {
     const all = JSON.parse(listed.stdout || "[]");
@@ -96,6 +99,29 @@ export const ghList = (config, project, gh, args, { repo } = {}) => {
   } catch {
     return { error: `gh pr list answered something that isn't JSON: ${listed.stdout.slice(0, 200)}` };
   }
+};
+
+// All that a batch reads of a pull request, so that one list can answer every question about it.
+const PR_FIELDS = "number,title,url,state,headRefName,headRefOid,baseRefName,headRepositoryOwner";
+const LIST_LIMIT = 1000;
+
+/** How a batch reads a branch's pull requests: (branch, "open", "merged" or "all") → {prs} or {error}; here one gh call each. */
+export const pullRequestsByName = (config, project, gh, { timeoutMs } = {}) => (branch, state) =>
+  ghList(config, project, gh, ["--head", branch, "--state", state, "--json", PR_FIELDS], { timeoutMs });
+
+/**
+ * SND-R2: the same for the whole mailbox, from one gh pr list: {prsOf}, or {error}. The list stops at 1000: when it is
+ * full, a branch it shows nothing for is asked for by name.
+ */
+export const pullRequestsFromOneList = (config, project, gh, { timeoutMs } = {}) => {
+  const listed = ghList(config, project, gh, ["--state", "all", "--limit", String(LIST_LIMIT), "--json", PR_FIELDS], { timeoutMs });
+  if (listed.error) return { error: listed.error };
+  const byName = pullRequestsByName(config, project, gh, { timeoutMs });
+  const prsOf = (branch, state) => {
+    const prs = listed.prs.filter((pr) => pr.headRefName === branch && (state === "all" || pr.state === state.toUpperCase()));
+    return prs.length || listed.count < LIST_LIMIT ? { prs } : byName(branch, state);
+  };
+  return { prsOf };
 };
 
 /**
@@ -106,7 +132,7 @@ const branchContent = (staging, branch, base = "main", at = `refs/heads/${branch
   const hasMain = inStaging(staging, ["rev-parse", "--verify", "--quiet", "refs/heads/main"]).status === 0;
   const not = [...(hasMain ? ["refs/heads/main"] : []), ...(base !== "main" ? [`refs/heads/${base}`] : [])];
   const logged = inStaging(staging, ["log", "--no-show-signature", "--reverse", "--format=%P%x09%s", at, ...(not.length ? ["--not", ...not] : [])]);
-  if (logged.status !== 0) throw new Error(`the branch's commits can't be read: ${failed(logged)}`);
+  if (logged.status !== 0) throw new Error(`the branch's commits can't be read: ${cutValue(printable(failed(logged)))}`);
   const commits = logged.stdout
     .split("\n")
     .filter(Boolean)
@@ -117,13 +143,13 @@ const branchContent = (staging, branch, base = "main", at = `refs/heads/${branch
   if (!hasMain) return { commits, reports: [] };
   // -z: names as they are (no quoting of accented names); each report read whole, or the run stops (review).
   const listed = inStaging(staging, ["diff", "-z", "--name-only", "--diff-filter=A", `refs/heads/${base}...${at}`, "--", "docs/reports/"]);
-  if (listed.status !== 0) throw new Error(`the branch's reports can't be read: ${failed(listed)}`);
+  if (listed.status !== 0) throw new Error(`the branch's reports can't be read: ${cutValue(printable(failed(listed)))}`);
   const reports = listed.stdout
     .split("\0")
     .filter((path) => path && !path.split("/").pop().startsWith("_"))
     .map((path) => {
       const shown = inStaging(staging, ["show", `${at}:${path}`]);
-      if (shown.status !== 0) throw new Error(`the report ${path} can't be read: ${failed(shown)}`);
+      if (shown.status !== 0) throw new Error(`the report ${cutValue(printable(path))} can't be read: ${cutValue(printable(failed(shown)))}`);
       return { path, text: shown.stdout };
     });
   return { commits, reports };
@@ -144,8 +170,8 @@ export const runPr = (config, project, branch, { dryRun, bundle, factoryUid, gh,
  * PRM-D14: the title of a branch sent again after its merge (its latest merged PR's head in the mailbox's main), from
  * that PR's title; null otherwise (a squash, or never merged: nbs pr stops as in S1).
  */
-const mergedTitle = (config, project, branch, { gh, staging }) => {
-  const listed = ghList(config, project, gh, ["--head", branch, "--state", "merged", "--json", "number,title,state,headRefName,headRefOid,headRepositoryOwner"]);
+const mergedTitle = (branch, { prsOf, staging }) => {
+  const listed = prsOf(branch, "merged");
   if (listed.error) return { error: listed.error };
   const merged = listed.prs.filter((pr) => pr.state === "MERGED" && pr.headRefName === branch).sort((a, b) => b.number - a.number)[0];
   if (!isOid(merged?.headRefOid)) return null;
@@ -191,9 +217,10 @@ const prRun = (config, project, branch, { dryRun, bundle, factoryUid, gh, base, 
 
 /**
  * PRM-R2, PRM-D14, PRM-D16: a branch's title and content, from the staging repo, counted from its base: {title,
- * content}, or {error} (no title: the lines to finish by hand). Shared with the batch, which reads them before asking.
+ * content}, or {error} (no title: the lines to finish by hand, given as lines too; ghFailed when gh did, which stops a
+ * whole batch, SND-R1). Shared with the batch, which reads them before asking, and gives its own prsOf.
  */
-export const branchTitle = (config, project, branch, { base = "main", gh, commit }) => {
+export const branchTitle = (config, project, branch, { base = "main", gh, commit, prsOf = pullRequestsByName(config, project, gh) }) => {
   const paths = workspacePaths(config, project);
   const checkout = checkoutPath(config, project);
   let content;
@@ -203,24 +230,23 @@ export const branchTitle = (config, project, branch, { base = "main", gh, commit
     return { error: error.message };
   }
   // PRM-D20: the branch's kit report names the PR first; a wrong one stops, never falls back to a commit's subject.
-  const fromReport = reportTitle(branch, content.reports);
+  const fromReport = reportTitle(content.reports);
   if (fromReport?.error) return { error: `${branch}: ${fromReport.error}` };
   const fromCommits = fromReport ? null : prTitle(branch, content.commits);
-  const continued = fromReport || fromCommits ? null : mergedTitle(config, project, branch, { gh, staging: paths.staging });
-  if (continued?.error) return { error: continued.error };
+  const continued = fromReport || fromCommits ? null : mergedTitle(branch, { prsOf, staging: paths.staging });
+  if (continued?.error) return { error: continued.error, ghFailed: true };
   const title = fromReport?.title ?? fromCommits ?? continued;
   const badTitle = title && titleRefusal(title);
   // Review: the message names what to fix: the report's # line, or the commit's subject.
   if (badTitle) return { error: `${branch}: ${badTitle}: nothing was pushed; ${fromReport ? "fix the # line of the branch's kit report (docs/reports/) in the VM" : "fix the commit's subject in the VM"}` };
   if (!title) {
-    return {
-      error: [
-        `${branch} has no commit titled "${branch.split("/")[0]}(<scope>): …" (PRM-R2): nothing was pushed. To finish by hand, in ${checkout}:`,
-        `  ${shellLine(["git", "fetch", paths.staging, `refs/heads/${branch}:refs/heads/${branch}`])}`,
-        `  ${shellLine(pushWords(branch))}`,
-        `  ${shellLine(ghCreateWords(branch, "<type>(<scope>): <title>", base).slice(0, -2))} --body "…"`,
-      ].join("\n"),
-    };
+    const lines = [
+      `${branch} has no commit titled "${branch.split("/")[0]}(<scope>): …" (PRM-R2): nothing was pushed. To finish by hand, in ${checkout}:`,
+      `  ${shellLine(["git", "fetch", paths.staging, `refs/heads/${branch}:refs/heads/${branch}`])}`,
+      `  ${shellLine(pushWords(branch))}`,
+      `  ${shellLine(ghCreateWords(branch, "<type>(<scope>): <title>", base).slice(0, -2))} --body "…"`,
+    ];
+    return { error: lines.join("\n"), lines };
   }
   return { title, content };
 };

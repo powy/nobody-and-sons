@@ -44,12 +44,16 @@ const SKILL_FOLDER = `/home/${AGENT}/.claude/skills/director`;
 /** DIR-S2b: the director's loop and its gate, run by the loop service: next to the skill, as in this repo. */
 const LOOP_SCRIPTS = [
   "director-check.mjs",
+  "director-checks-at-once.mjs",
   "director-flags.mjs",
   "director-full-check.mjs",
   "director-gate.mjs",
   "director-loop.mjs",
+  "director-prove-builders.mjs",
   "director-watched-check.mjs",
+  "lib/builders-proof.mjs",
   "lib/check-passes.mjs",
+  "lib/check-runs.mjs",
   "lib/checks-record.mjs",
   "lib/clean-copy.mjs",
   "lib/corrections.mjs",

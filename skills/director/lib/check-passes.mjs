@@ -8,17 +8,18 @@ export const CHECK_PASSES = "check-passes";
 /** A pass counts for less than this, then its file is removed. */
 export const PASS_LIFETIME_MS = 24 * 3_600_000;
 
-const hashOf = (command) => createHash("sha256").update(command).digest("hex");
+/** A check's command as the records keep it: a record stands only for the command it was made with. */
+export const commandHash = (command) => createHash("sha256").update(command).digest("hex");
 
 /** Where a commit's pass goes in the director's folder. */
 export const checkPassPath = (commit) => `${CHECK_PASSES}/${commit}.json`;
 
-/** Whether a file of the folder is a pass, by its name (a full commit id): the only ones ever removed. */
+/** Whether a file of the folder is a pass, by its name (a full commit id). */
 export const isCheckPassName = (name) => /^[0-9a-f]{40,64}\.json$/.test(name);
 
 /** The record of a pass as written. `at`: when the check ended. */
 export const checkPassText = ({ commit, command, at, durationMs }) =>
-  `${JSON.stringify({ commit, commandHash: hashOf(command), at: at.toISOString(), seconds: Math.round(durationMs / 1000) }, null, 2)}\n`;
+  `${JSON.stringify({ commit, commandHash: commandHash(command), at: at.toISOString(), seconds: Math.round(durationMs / 1000) }, null, 2)}\n`;
 
 const parsePass = (text) => {
   try {
@@ -34,7 +35,7 @@ const parsePass = (text) => {
  */
 export const reusablePassTime = (text, { commit, command, now }) => {
   const pass = parsePass(text);
-  if (pass.commit !== commit || pass.commandHash !== hashOf(command)) return null;
+  if (pass.commit !== commit || pass.commandHash !== commandHash(command)) return null;
   const recorded = new Date(pass.at);
   const age = now.getTime() - recorded.getTime();
   // An unreadable time makes the age NaN, which no comparison accepts.

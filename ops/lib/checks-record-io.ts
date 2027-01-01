@@ -1,5 +1,5 @@
 // One checks record of the state copy (PRM-R5, REV-R3), read as the user: written in the VM, so its path and its size
-// are checked and no link is followed. Used by the review report and by the open PRs' follow.
+// are checked and no link is followed. Used by the review report, the open PRs' follow and nbs pr.
 import { lstatSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { readPlainFile } from "./host.mjs";

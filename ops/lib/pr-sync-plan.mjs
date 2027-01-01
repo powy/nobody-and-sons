@@ -10,11 +10,16 @@ export const MAIN_FETCH = ["fetch", "--no-tags", "origin", "+refs/heads/main:ref
 /** The take-main wrapper's path. */
 export const takeMainWrapper = () => Object.keys(WRAPPERS).find((path) => path.endsWith("/nbs-take-main"));
 
+const bundleBranchesWrapper = () => Object.keys(WRAPPERS).find((path) => path.endsWith("/nbs-bundle-branches"));
+
 /**
  * The take, as printed before it runs and as run by nbs. FLW-R1: unattended (the timer), sudo -n: a password asked is a
  * failure, never a wait.
  */
 export const takeWords = (project, { unattended = false } = {}) => ["sudo", ...(unattended ? ["-n"] : []), "-u", FACTORY, takeMainWrapper(), project];
+
+/** The wrapper that writes a fresh branches.bundle, as printed and as run by nbs; unattended as in takeWords. */
+export const bundleWords = (project, { unattended = false } = {}) => ["sudo", ...(unattended ? ["-n"] : []), "-u", FACTORY, bundleBranchesWrapper(), project];
 
 /** PRM-R3: why origin/main can't be bundled (it isn't what GitHub says main is), or null. */
 export const trackingRefusal = (trackingSha, remoteSha) => {

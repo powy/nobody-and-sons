@@ -11,15 +11,27 @@ export const director: CommandModule = {
     "  director stop <project> --at <time>      schedule that clean stop in the VM (a systemd calendar time); --cancel removes it",
     "  director approve-spec <project> <branch> approve the specs of a mailbox branch before its merge, at the version it holds now: the items stacked on it may start",
     "  director send <project> <folder>         a prepared roadmap folder (roadmap.md, goals.md, settings.json, cuts/, briefs/) into the director's, once the VM's check accepts it",
+    "  director prove-builders <project> <n>    have the director run the full check n times at once (2 to 8): the proof that lets maxConcurrentTasks count up to n",
   ],
-  // REV-R6: approve-spec, the one action that takes a branch; CUT-R11: send, the one that takes a folder.
-  spec: { actions: ["start", "stop", "approve-spec", "send"], target: "a project name", schedule: "stop", branch: "a branch (<type>/<slug>)", branchAction: "approve-spec", folderAction: "send" },
+  // REV-R6: approve-spec, the one action that takes a branch; CUT-R11: send, the one that takes a folder; DIR-R16:
+  // prove-builders, the one that takes a number.
+  spec: {
+    actions: ["start", "stop", "approve-spec", "send", "prove-builders"],
+    target: "a project name",
+    schedule: "stop",
+    branch: "a branch (<type>/<slug>)",
+    branchAction: "approve-spec",
+    folderAction: "send",
+    buildersAction: "prove-builders",
+  },
   options: { at: { type: "string" }, cancel: { type: "boolean" } },
   checks: {
     arguments: [
       ({ command, action, branch, named }) =>
         command === "director" && action === "approve-spec" && !branch ? `nbs ${named} expects a branch (<type>/<slug>) after the project` : null,
       ({ command, action, folder, named }) => (command === "director" && action === "send" && !folder ? `nbs ${named} expects a folder after the project` : null),
+      ({ command, action, builders, named }) =>
+        command === "director" && action === "prove-builders" && !/^[2-8]$/.test(builders ?? "") ? `nbs ${named} expects a number of builders from 2 to 8 after the project` : null,
     ],
     // CMD-R13: --at and --cancel, only for nbs director stop, never both; the time checked here first, then in the VM.
     last: [
