@@ -105,7 +105,8 @@ export const pageHead = (title) =>
 /** A whole page. */
 export const page = (title, body) => `${pageHead(title)}${body}</body></html>`;
 
-// UI-R4, UI-R6: one button: a POST form to /run carrying the form token. Every action is a dry run first (UI-R7).
+// UI-R4, UI-R6: one button: a POST form to /run carrying the form token. What the click runs, a dry run
+// first (UI-R7) or prepare review for real (PRV-D10), is the action's own (ui-actions.mjs): the form never says it.
 const actionForm = (formToken, action, label, target) =>
   [
     '<form method="post" action="/run">',
@@ -235,7 +236,7 @@ const prunePart = (last, now) => {
 };
 
 /**
- * UI-R3, UI-R4: the home page, from what the host read, with its dry-run buttons (pure).
+ * UI-R3, UI-R4: the home page, from what the host read, with its buttons (pure).
  * @param {{hostName: string, memAvailableKiB: number|null, factory: {baseImage: boolean|null, poolError?: string},
  *   projects: Array<{name: string, github: string, memoryGiB: number, domainState: string|null, domainError?: string,
  *   branches: string[]|null, branchesError?: string}>, formToken: string, runs?: string[]}} facts
@@ -249,7 +250,7 @@ export const renderHome = (facts) => {
       `<tr><td>${escapeHtml(project.name)}</td><td>${escapeHtml(project.github)}</td><td>${vmCell(project)}</td><td>${escapeHtml(project.memoryGiB)} GiB</td><td>${branchesCell(project)}</td><td>${actions(project.name)}</td></tr>`,
   );
   const projects = rows.length
-    ? `<table><tr><th>Project</th><th>GitHub</th><th>VM</th><th>VM memory</th><th>Branches waiting on the host</th><th>Dry run</th></tr>${rows.join("")}</table>`
+    ? `<table><tr><th>Project</th><th>GitHub</th><th>VM</th><th>VM memory</th><th>Branches waiting on the host</th><th>Commands</th></tr>${rows.join("")}</table>`
     : `<p>No project declared. Add one to <code>config/hosts/${escapeHtml(facts.hostName)}.json</code> (<code>nbs project init &lt;owner/repo&gt;</code> prints the lines).</p>`;
   return page(
     `nbs: ${facts.hostName}`,
@@ -262,7 +263,7 @@ export const renderHome = (facts) => {
       // PRV-R7: one report per project, after one hourly pass.
       facts.projects.length ? `<p>${actionForm(facts.formToken, "review-prepare-all", "prepare review of every project")}</p>` : "",
       `<p>New project: ${initForm(facts.formToken)}</p>`,
-      "<p>Read when this page was loaded. Reload to read again. Each button shows the command's dry run: nothing is changed.</p>",
+      "<p>Read when this page was loaded. Reload to read again. Prepare review runs at once: it copies the logs and writes the reports. Every other button shows its command's dry run first: nothing is changed.</p>",
       "<h2>Disks</h2>",
       disksPart(facts.disks, facts.now ?? new Date()),
       prunePart(facts.lastPrune, facts.now ?? new Date()),

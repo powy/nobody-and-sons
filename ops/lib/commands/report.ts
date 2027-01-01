@@ -23,7 +23,8 @@ export const report: CommandModule = {
   checks: {
     options: [
       (context) => (context.values.since !== undefined && !isTimes(context) ? "--since is only for nbs report times" : null),
-      (context) => (context.values.json && !isTimes(context) ? "--json is only for nbs report times" : null),
+      // SND-R4: nbs pr --check takes it too.
+      (context) => (context.values.json && !isTimes(context) && !(context.command === "pr" && context.values.check) ? "--json is only for nbs report times and nbs pr --check" : null),
       ({ values, command, named }) => (values["dry-run"] && command === "report" ? `nbs ${named} has no --dry-run: it changes nothing by itself` : null),
       ({ values }) => (values.since !== undefined && !isDay(values.since) ? `--since expects a day (YYYY-MM-DD): ${JSON.stringify(values.since)}` : null),
     ],

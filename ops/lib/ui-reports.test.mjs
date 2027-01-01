@@ -2,34 +2,60 @@
 // PRV-R7): the actions, the home page's buttons, which report a request may read, and the reports a run wrote. Pure.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { realOffer, runPageEnd, uiAction } from "./ui-actions.mjs";
+import { realOffer, runFileName, uiAction } from "./ui-actions.mjs";
 import { renderHome } from "./ui.mjs";
 import { reportLinksHtml, reportRequest, reportsSince } from "./ui-reports.ts";
 
 const PROJECTS = [{ name: "shop" }, { name: "blog" }];
 const context = { projects: PROJECTS, hostName: "box" };
 
-test("PRV-R7, UI-R4, UI-R7: prepare review, for one project or every one: a dry run first, then a real run from the page (its root step is sudo -n, as nbs stop's)", () => {
+test("PRV-R7, PRV-D10: prepare review, for one project or every one, is a real run at once, and its end offers no other", () => {
   const one = uiAction({ action: "review-prepare", target: "shop" }, context);
   assert.equal(one.ok, true, one.error);
+  assert.equal(one.dryRun, false);
   assert.deepEqual(one.command, ["review", "prepare", "shop"]);
-  assert.deepEqual(one.args, ["review", "prepare", "shop", "--dry-run", "--host", "box"]);
-  assert.equal(one.label, "nbs review prepare shop --dry-run");
-  assert.equal(realOffer(one, { status: 0 }).kind, "real");
-  assert.equal(realOffer(one, { status: 75 }).kind, "none", "a refused or failed dry run offers no real run");
+  assert.deepEqual(one.args, ["review", "prepare", "shop", "--host", "box"]);
+  assert.equal(one.label, "nbs review prepare shop");
+  assert.match(runFileName(new Date("2026-12-11T10:00:00Z"), one), /_review-prepare_shop_real\.log$/);
   assert.match(uiAction({ action: "review-prepare", target: "nope" }, context).error, /not a project declared/);
   const all = uiAction({ action: "review-prepare-all" }, context);
   assert.equal(all.ok, true, all.error);
+  assert.equal(all.dryRun, false);
   assert.deepEqual(all.command, ["review", "prepare"]);
-  assert.deepEqual(all.args, ["review", "prepare", "--dry-run", "--host", "box"]);
-  assert.equal(realOffer(all, { status: 0 }).kind, "real");
+  assert.deepEqual(all.args, ["review", "prepare", "--host", "box"]);
+  assert.equal(all.label, "nbs review prepare");
   assert.match(uiAction({ action: "review-prepare-all", target: "shop" }, context).error, /takes no target/);
-  // Review of PRV-S3's tests: the real run decides again whether the pass starts and how old the copy is: its offer says so.
-  for (const action of [one, all]) {
-    const end = runPageEnd({ status: 0 }, { ...realOffer(action, { status: 0 }), formToken: "f", realToken: "r", label: "nbs review prepare" });
-    assert.doesNotMatch(end, /The plan above is what a real run does now/);
-    assert.match(end, /A real run starts the hourly pass again if it can \(sudo -n, never a prompt\): its copy, and so its report, may differ from this dry run\./);
+  for (const action of [one, all]) assert.equal(realOffer(action, { status: 0 }).kind, "none");
+});
+
+test("PRV-D10, UI-R7: every other button still starts with its dry run", () => {
+  for (const request of [
+    { action: "start", target: "shop" },
+    { action: "stop", target: "shop" },
+    { action: "project-update", target: "shop" },
+    { action: "factory-update" },
+    { action: "project-init", target: "me/new-site" },
+    { action: "prune" },
+  ]) {
+    const action = uiAction(request, context);
+    assert.equal(action.dryRun, true, request.action);
+    assert.ok(action.args.includes("--dry-run"), request.action);
   }
+});
+
+test("PRV-D10: the home page says which buttons show a dry run and that prepare review runs at once", () => {
+  const page = renderHome({
+    hostName: "box",
+    memAvailableKiB: 8 * 1024 * 1024,
+    factory: { baseImage: true },
+    projects: [{ name: "shop", github: "me/shop", memoryGiB: 4, domainState: "running", branches: [] }],
+    formToken: "tok",
+    runs: [],
+  });
+  assert.doesNotMatch(page, /<th>Dry run<\/th>/, "the column also holds a button that runs for real");
+  assert.doesNotMatch(page, /Each button shows the command's dry run: nothing is changed\./);
+  assert.match(page, /prepare review runs at once/i);
+  assert.match(page, /other buttons?[^<]*dry run/i);
 });
 
 test("PRV-R7: the home page offers prepare review for every project, and on each project's line for that project", () => {
