@@ -105,6 +105,7 @@ export const pageHead = (title) =>
   [
     "<!DOCTYPE html>",
     '<html lang="en"><head><meta charset="utf-8">',
+    '<meta name="viewport" content="width=device-width, initial-scale=1">',
     `<title>${escapeHtml(title)}</title>`,
     `<link rel="stylesheet" href="${stylesheetAddress()}">`,
     "</head><body>",
@@ -141,6 +142,19 @@ const runsList = (runs) =>
     : "<p>None yet.</p>";
 
 const problem = (text) => `<span class="problem">${escapeHtml(text)}</span>`;
+
+/**
+ * RMT-R9: a table whose rows ops/static/ui.css shows as cards on a narrow screen. A row's first cell names its card;
+ * each other one carries its column's heading, which the hidden heading row no longer shows there. Cells are HTML
+ * already made safe.
+ */
+const tableOfCards = (headings, rows) => {
+  const cell = (html, column) => (column === 0 ? `<td>${html}</td>` : `<td data-label="${escapeHtml(headings[column])}">${html}</td>`);
+  return [
+    `<table><thead><tr>${headings.map((heading) => `<th>${escapeHtml(heading)}</th>`).join("")}</tr></thead>`,
+    `<tbody>${rows.map((cells) => `<tr>${cells.map(cell).join("")}</tr>`).join("")}</tbody></table>`,
+  ].join("");
+};
 
 const vmCell = (project) => {
   if (project.domainError) return problem(`libvirt can't be read: ${project.domainError}`);
@@ -222,8 +236,8 @@ const disksPart = (disks, now) => {
     ? problem(`recorded in the future (${disks.at}): check the clock`)
     : hours > DISKS_STALE_HOURS ? problem(`${age}: the hourly service may not be running (systemctl status nbs-hourly.timer)`) : escapeHtml(age);
   // PRN-D14: one row per folder, never added up: several may share a filesystem.
-  const rows = disks.disks.map((disk) => `<tr><td>${escapeHtml(disk.what)}</td><td>${escapeHtml(disk.path ?? (disk.pool === undefined ? "" : `libvirt pool ${disk.pool}`))}</td><td>${diskUse(disk)}</td></tr>`);
-  return `<p>Disk use, ${when} by the hourly service (one row per folder; rows may share a filesystem).</p><table><tr><th>What</th><th>Where</th><th>Use</th></tr>${rows.join("")}</table>`;
+  const rows = disks.disks.map((disk) => [escapeHtml(disk.what), escapeHtml(disk.path ?? (disk.pool === undefined ? "" : `libvirt pool ${disk.pool}`)), diskUse(disk)]);
+  return `<p>Disk use, ${when} by the hourly service (one row per folder; rows may share a filesystem).</p>${tableOfCards(["What", "Where", "Use"], rows)}`;
 };
 
 // HRLY-D12: the disk warnings at the top of the page, seen without scrolling; the Disks section keeps the details.
@@ -253,12 +267,16 @@ export const renderHome = (facts) => {
   const actions = (name) =>
     [["start", "start"], ["stop", "stop"], ["project-update", "project update"], ["review-prepare", "prepare review"]].map(([action, label]) => actionForm(facts.formToken, action, label, name)).join(" ");
   const memory = facts.memAvailableKiB === null ? problem("unknown (/proc/meminfo cannot be read)") : `${gib(facts.memAvailableKiB)} available`;
-  const rows = facts.projects.map(
-    (project) =>
-      `<tr><td>${escapeHtml(project.name)}</td><td>${escapeHtml(project.github)}</td><td>${vmCell(project)}</td><td>${escapeHtml(project.memoryGiB)} GiB</td><td>${branchesCell(project)}</td><td>${actions(project.name)}</td></tr>`,
-  );
+  const rows = facts.projects.map((project) => [
+    escapeHtml(project.name),
+    escapeHtml(project.github),
+    vmCell(project),
+    `${escapeHtml(project.memoryGiB)} GiB`,
+    branchesCell(project),
+    actions(project.name),
+  ]);
   const projects = rows.length
-    ? `<table><tr><th>Project</th><th>GitHub</th><th>VM</th><th>VM memory</th><th>Branches waiting on the host</th><th>Commands</th></tr>${rows.join("")}</table>`
+    ? tableOfCards(["Project", "GitHub", "VM", "VM memory", "Branches waiting on the host", "Commands"], rows)
     : `<p>No project declared. Add one to <code>config/hosts/${escapeHtml(facts.hostName)}.json</code> (<code>nbs project init &lt;owner/repo&gt;</code> prints the lines).</p>`;
   return page(
     `nbs: ${facts.hostName}`,
