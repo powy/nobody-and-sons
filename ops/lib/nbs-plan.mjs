@@ -99,6 +99,7 @@ export const parseCommandLine = (args) => {
     ...(spec.sync ? { sync: syncing } : {}),
     ...(values.check ? { check: true, ...(values.json ? { json: true } : {}) } : {}),
     ...(values.ready ? { ready: true } : {}),
+    ...(values.prepare ? { prepare: true } : {}),
     ...(spec.taskId ? { taskId, file: values.file ?? null } : {}),
     ...(spec.onlyNew ? { onlyNew } : {}),
     ...(spec.noCopy ? { noCopy } : {}),

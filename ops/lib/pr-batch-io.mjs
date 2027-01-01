@@ -5,7 +5,7 @@
 import { existsSync } from "node:fs";
 import { checkoutPath, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { releaseLock, takeLock } from "./pool-lock.mjs";
-import { approvalLines, batchOrder } from "./pr-batch-plan.mjs";
+import { approvalLines, batchOrder, sendLines } from "./pr-batch-plan.mjs";
 import { branchTitle, checkoutGit, freshStaging, pullRequestsByName, pullRequestsFromOneList, sendBranch, stagingGit } from "./pr-io.mjs";
 import { branchRefusal, fitBody, isOid, prBody, prDryRunLines, printable } from "./pr-plan.mjs";
 import { unprovenLines } from "./pr-checks-plan.ts";
@@ -196,8 +196,8 @@ const readEntries = (config, project, prsOf, refs, order, sentBases, readEnded) 
 /**
  * SND-R1, SND-D9: every check on every branch, from one fresh bundle; what concerns the whole run is {error}. Else
  * {problems, entries (the branches that can go, in order), bases (each branch to send, in order, with its base; null:
- * not known), nothing (those already in main), names, tips (name → the mailbox's commit), pullRequests (name → its open
- * PR, those of the bases left out included), lastPullRequests (SND-Q8; empty unless readEnded), checks (each branch to
+ * not known), nothing (those already in main), names, main (the mailbox's commit, null without one), tips (name → the
+ * mailbox's commit), pullRequests (name → its open PR, those of the bases left out included), lastPullRequests (SND-Q8; empty unless readEnded), checks (each branch to
  * send → what its checks record proves), copyAge, vmWork (each branch to send → the work its VM still has on it)
  * and tasksUnread (some task files weren't read) (SND-R3, SND-R9: information, never a problem)}. named: only names the gate accepts; null: every branch of the
  * mailbox not in its main, by name (SND-R2).
@@ -255,6 +255,7 @@ export const readBatch = (config, project, named, { bundle, factoryUid, gh, time
     bases: [...order, ...baseless.map((name) => ({ name, base: null }))],
     nothing: held.filter((name) => !open.includes(name)).map((name) => ({ name, nothing: true })),
     names,
+    main: refs.get(`${HEADS}main`) ?? null,
     tips: new Map(held.map((name) => [name, refs.get(`${HEADS}${name}`)])),
     pullRequests: new Map([...[...sentBases].map(([name, pr]) => [name, openPullRequest(config, project, pr, refs.get(`${HEADS}${name}`))]), ...read.pullRequests]),
     lastPullRequests: read.lastPullRequests,
@@ -315,15 +316,16 @@ export const sendRefusal = (config, sync) => {
 
 /**
  * PRM-D21: GitHub's main into the mailbox first: a branch merged since is in main when the bases are computed. In a dry
- * run, the sync's own, then a line when the two mains differ (SND-D8). Returns why the run stops, or null.
+ * run, the sync's own, then a line when the two mains differ (SND-D8), read as mainsNow's options say. Returns why the
+ * run stops, or null.
  */
-export const syncFirst = (config, project, { dryRun, sync, say }) => {
+export const syncFirst = (config, project, { dryRun, sync, say, promptless, timeoutMs }) => {
   const checkout = checkoutPath(config, project);
   // Review: no checkout, no question (and no sudo).
   if (!existsSync(`${checkout}/.git`)) return `no checkout at ${checkout}: clone the project there first`;
   const synced = sync({ dryRun });
   if (!synced.ok) return dryRun ? synced.error : `${synced.error} (nothing was pushed)`;
-  const note = dryRun ? mainNote(config, project) : null;
+  const note = dryRun ? mainNote(config, project, { promptless, timeoutMs }) : null;
   if (note) say(note);
   return null;
 };
@@ -346,9 +348,10 @@ export const sendApproved = (config, project, entries, lines, { gh, confirm, say
  * confirm(lines) shows the lines and returns the user's answer (true: approved); say (one line); sync({dryRun}) runs
  * PRM-R3's sync ({ok, error}; PRM-D21: first in every run, its own dry run in a dry run). SND-R1: with a problem in any
  * branch, nothing is asked: the error holds them all, under their branches (a dry run says them before its steps, its
- * error is their count). Returns {ok, error?}.
+ * error is their count). SND-R6: prepare({entries, lines, read}), given by pr-prepare-io.ts, takes the checked batch
+ * instead of the question and the send, in a dry run too; timeoutMs: the limit of each network command. Returns {ok, error?}.
  */
-export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid, gh, confirm, sync, say: sayRaw }) => {
+export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid, gh, confirm, sync, say: sayRaw, prepare, timeoutMs }) => {
   const say = (line) => sayRaw(printable(line));
   const refusal = sendRefusal(config, sync);
   if (refusal) return stop(refusal);
@@ -358,12 +361,12 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
   const accepted = names.filter((name) => branchRefusal(name) === null);
   // Nothing to look up: no sync, no sudo.
   if (!accepted.length) return stopWithProblems(refusedNames);
-  const stopped = syncFirst(config, project, { dryRun, sync, say });
+  const stopped = syncFirst(config, project, { dryRun, sync, say, promptless: prepare !== undefined, timeoutMs });
   if (stopped) return stop(stopped);
-  const read = underSyncLock(config, project, () => readBatch(config, project, accepted, { bundle, factoryUid, gh }));
+  const read = underSyncLock(config, project, () => readBatch(config, project, accepted, { bundle, factoryUid, gh, timeoutMs }));
   if (read.error) return stop(read.error);
   const problems = [...refusedNames, ...read.problems];
-  if (dryRun) return sayDryRun(config, project, names, { ...read, problems }, say);
+  if (dryRun && !prepare) return sayDryRun(config, project, names, { ...read, problems }, say);
   if (problems.length) return stopWithProblems(problems);
   const { entries, nothing } = read;
   if (!entries.length) {
@@ -372,5 +375,7 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
   }
   const sending = entries.map(({ name }) => name);
   const notes = [...unprovenLines(sending, read), ...vmWorkLines(sending, read)];
-  return sendApproved(config, project, entries, approvalLines(project, [...entries, ...nothing], notes), { gh, confirm, say });
+  const listed = [...entries, ...nothing];
+  if (prepare) return prepare({ entries, lines: sendLines(project, listed, notes), read });
+  return sendApproved(config, project, entries, approvalLines(project, listed, notes), { gh, confirm, say });
 };

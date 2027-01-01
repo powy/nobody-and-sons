@@ -49,6 +49,7 @@ import { runPr } from "./lib/pr-io.mjs";
 import { printable } from "./lib/pr-plan.mjs";
 import { runBatch } from "./lib/pr-batch-io.mjs";
 import { runCheck } from "./lib/pr-check-io.ts";
+import { runPrepare } from "./lib/pr-prepare-io.ts";
 import { runReady } from "./lib/pr-ready-io.ts";
 import { prepareReview, pushReview } from "./lib/review-io.mjs";
 import { runApproveSpec } from "./lib/approve-spec-io.ts";
@@ -409,7 +410,8 @@ const main = async () => {
     }
     if (commandLine.check) return checkWork(loaded.config, found.project.name, commandLine.branches ?? [], { json: Boolean(commandLine.json) });
     if (commandLine.sync) return syncWork(loaded.config, found.project.name, dryRun);
-    return prWork(loaded.config, found.project.name, commandLine.ready ? null : commandLine.branches, dryRun);
+    const work = commandLine.prepare ? prepareSendWork : prWork;
+    return work(loaded.config, found.project.name, commandLine.ready ? null : commandLine.branches, dryRun);
   }
   // PRM-D19, PRV-R3: every declared project (the timer's --new run, or a prepare without a project).
   if (commandLine.command === "review" && commandLine.action === "prepare" && !commandLine.target) {
@@ -819,6 +821,23 @@ const prWork = (config, project, branches, dryRun) => {
   return result.ok ? 0 : 1;
 };
 
+// SND-R6: nbs pr --prepare: no question, no terminal, no wait for anybody (sudo -n, a time limit). branches as in prWork.
+const prepareSendWork = (config, project, branches, dryRun) => {
+  const accounts = readAccounts();
+  const factoryUid = accounts.uid(FACTORY);
+  const factoryGid = accounts.gid(FACTORY);
+  if (factoryUid === undefined || factoryGid === undefined) {
+    console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
+    return 1;
+  }
+  say(`nbs pr ${[project, ...(branches ?? ["--ready"]), "--prepare"].join(" ")} (${dryRun ? "dry run: nothing is pushed, synced, asked nor written; factory's bundle and your staging repo are refreshed to make the checks" : "nothing is pushed nor asked; main is synced first"})`);
+  const unwatched = { unattended: true, timeoutMs: COMMAND_LIMIT_MS };
+  const sync = (options) => syncMain(config, project, options.dryRun, factoryGid, unwatched);
+  const result = runPrepare(config, project, branches, { dryRun, bundle: bundleAsFactory(project, unwatched), factoryUid, gh: "gh", sync, say });
+  if (!result.ok) console.error(`Cannot continue: ${result.error}`);
+  return result.ok ? 0 : 1;
+};
+
 // A root-owned wrapper run as factory through sudo (a password prompt on the terminal only with a rule older than
 // ADR-0025), its output shown printable.
 const asFactory = (words, { timeoutMs, show = say } = {}) => {
@@ -833,7 +852,9 @@ const asFactory = (words, { timeoutMs, show = say } = {}) => {
 };
 
 // PRM-R3: GitHub's main into the mailbox, with ADR-0015's take-main wrapper (nbs pr --sync, and every nbs pr: PRM-D21).
-const syncMain = (config, project, dryRun, factoryGid) => runSync(config, project, { dryRun, take: () => asFactory(takeWords(project)), factoryGid, say });
+// unwatched ({unattended: true, timeoutMs}): for a form that never waits (SND-R6); without it, git and sudo may ask.
+const syncMain = (config, project, dryRun, factoryGid, unwatched = {}) =>
+  runSync(config, project, { dryRun, take: () => asFactory(takeWords(project, unwatched), unwatched), factoryGid, say, promptless: Boolean(unwatched.unattended), timeoutMs: unwatched.timeoutMs });
 
 // PRM-R3: nbs pr --sync.
 const syncWork = (config, project, dryRun) => {

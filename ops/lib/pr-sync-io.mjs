@@ -100,19 +100,20 @@ const writeMainBundle = (paths, checkout, tracking, known, factoryGid) => {
 /**
  * PRM-R3: nbs pr --sync, and FLW-R1's timer. Options: dryRun; take() has factory take main.bundle ({ok, error});
  * factoryGid (the bundle's group, so factory can read it; none in tests run as one user); say (one line); unattended
- * (FLW-R1: git never prompts). Returns {ok, error?, busy?, moved, sha}: moved false when the mailbox already had
+ * (FLW-R1: git never prompts); promptless and timeoutMs (SND-R6: nor an askpass program, and each network command gets
+ * that time; take() has its own limit). Returns {ok, error?, busy?, moved, sha}: moved false when the mailbox already had
  * GitHub's main (nothing bundled, factory not asked); busy when another sync of the project holds its lock. Once both
  * mains are read, also {github, mailbox}: their commits before the sync, null for one that can't be read; unreached
  * when GitHub didn't answer. take()'s error must carry the wrapper's own words: a "lacks" in it makes one full bundle
  * and a second take.
  */
-export const runSync = (config, project, { dryRun, take, factoryGid, say, unattended = false }) => {
+export const runSync = (config, project, { dryRun, take, factoryGid, say, unattended = false, promptless = false, timeoutMs = undefined }) => {
   const paths = workspacePaths(config, project);
   const checkout = checkoutPath(config, project);
   const refusal = syncChecks(config, project, checkout);
   if (refusal) return stop(refusal);
   if (dryRun) {
-    for (const line of syncDryRunLines(config, project, { unattended })) say(line);
+    for (const line of syncDryRunLines(config, project, { unattended: unattended || promptless })) say(line);
     return { ok: true };
   }
   // FLW-R1 (review of FLW-S1): one sync of a project at a time, the timer's or nbs pr's: they share origin/main and
@@ -129,7 +130,7 @@ export const runSync = (config, project, { dryRun, take, factoryGid, say, unatte
     return { ...stop(`another sync of ${project} is running (${why}): nothing done; run again once it ends`), busy: true };
   }
   try {
-    return syncLocked(config, project, { paths, checkout, take, factoryGid, say, unattended });
+    return syncLocked(config, project, { paths, checkout, take, factoryGid, say, unattended: unattended || promptless, promptless, timeoutMs });
   } finally {
     releaseLock(lockPath);
   }
@@ -165,7 +166,7 @@ const bothMains = (paths, checkout, remoteEnv, timeoutMs) => {
 /**
  * FLW-R1: what a sync would find, for the timer's dry run: {ok, github, mailbox, error?, unreached?}. It asks GitHub
  * and changes nothing. Call it once runSync's own dry run, or syncChecks, has passed its checks. promptless and
- * timeoutMs: for nbs pr --check (SND-R2), which never waits.
+ * timeoutMs: for nbs pr --check and --prepare (SND-R2, SND-R6), which never wait.
  */
 export const mainsNow = (config, project, { unattended = false, promptless = false, timeoutMs } = {}) => {
   const checkout = checkoutPath(config, project);
@@ -176,9 +177,9 @@ export const mainsNow = (config, project, { unattended = false, promptless = fal
 };
 
 const syncLocked = (config, project, options) => {
-  const { paths, checkout, say, unattended } = options;
-  const remoteEnv = remoteEnvFor(checkout, unattended);
-  const { error, ...mains } = bothMains(paths, checkout, remoteEnv);
+  const { paths, checkout, say, unattended, promptless, timeoutMs } = options;
+  const remoteEnv = promptless ? promptlessEnvFor(checkout) : remoteEnvFor(checkout, unattended);
+  const { error, ...mains } = bothMains(paths, checkout, remoteEnv, timeoutMs);
   if (error) return { ...stop(error), ...mains, unreached: true };
   // Compared before any fetch; a checkout behind still gets main (PRM-R3), so its origin/main counts too.
   if (mains.github !== null && mains.mailbox === mains.github && originMain(checkout) === mains.github) {
@@ -189,12 +190,12 @@ const syncLocked = (config, project, options) => {
 };
 
 /** PRM-R3: GitHub's main fetched, checked, bundled and taken. */
-const bringMain = (config, project, { paths, checkout, take, factoryGid, say, unattended, remoteEnv, before }) => {
+const bringMain = (config, project, { paths, checkout, take, factoryGid, say, unattended, remoteEnv, timeoutMs, before }) => {
   say(`+ ${shellLine(["git", ...MAIN_FETCH])}`);
-  const fetched = git(checkout, ["-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true", ...MAIN_FETCH], remoteEnv);
+  const fetched = git(checkout, ["-c", "fetch.fsckObjects=true", "-c", "transfer.fsckObjects=true", ...MAIN_FETCH], remoteEnv, timeoutMs);
   if (fetched.status !== 0) return stop(`GitHub's main can't be fetched: ${failed(fetched)}`);
   const tracking = originMain(checkout);
-  const remote = git(checkout, ["ls-remote", "origin", "refs/heads/main"], remoteEnv);
+  const remote = git(checkout, ["ls-remote", "origin", "refs/heads/main"], remoteEnv, timeoutMs);
   if (remote.status !== 0) return stop(`git ls-remote origin failed: ${failed(remote)}`);
   const mismatch = trackingRefusal(tracking, remoteMainSha(remote.stdout));
   if (mismatch) return stop(mismatch);
