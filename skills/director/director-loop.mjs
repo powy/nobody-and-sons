@@ -2131,28 +2131,43 @@ const withPropagation = (tasks, corrections, propagation) =>
     }, {}),
   );
 
+/** ROL-R10: `contains`, but null, said, when git can't answer (a timeout, a commit it lacks): an impact ended is never tried again. */
+const containsOrUnknown = (checkout) => (lower, upper) => {
+  const { status, err } = git(checkout, "merge-base", "--is-ancestor", lower, upper);
+  if (status === 0 || status === 1) return status === 0;
+  console.log(`git can't tell whether ${upper.slice(0, 12)} has the correction ${lower.slice(0, 12)}: ${err.split("\n")[0] || "timed out"}`);
+  return null;
+};
+
 /**
- * ROL-R10: each impact that can no longer become ready ended, with why on its task and on the corrections it was for, by the
- * mailbox as last fetched. At each step, a build session running or not: it would hold the impacts above it until that ends.
+ * ROL-R10: ends one of them, `summary` its reason; returns whether all was written. The corrected tasks, which the review report
+ * reads, go first: after a write that fails, or a loop that dies, the impact is still due and is ended again.
+ */
+const endStuckImpact = (paths, { id, corrections, result, summary }) => {
+  const tasks = readTasks(paths.tasks);
+  const written = withPropagation(tasks, corrections, { task: id, result, summary }).map((corrected) => tryWrite(`${corrected.id}: its task file`, () => writeTask(paths.tasks, corrected)));
+  if (written.includes(false)) return false;
+  const ended = stuckImpactEnded(tasks[id], { corrections, result, reason: summary, now: new Date() });
+  return tryWrite(`${id}: its task file`, () => writeTask(paths.tasks, ended));
+};
+
+/**
+ * ROL-R10: each impact that can no longer become ready, by the mailbox as last fetched, ended with why. At each step, a build session running or not: it would
+ * hold the impacts above it until that ends.
  */
 const endStuckImpacts = (paths, dryRun) => {
-  const { checkout } = paths;
   const tasks = readTasks(paths.tasks);
-  if (!Object.values(tasks).some((task) => task.impact?.state === "due")) return;
-  const stuck = stuckImpacts(tasks, { merged: mergedTasks(checkout, tasks, { fetch: false }), tips: fetchedTips(checkout), contains: (lower, upper) => contains(checkout, lower, upper) });
-  const ended = stuck.filter(({ id, corrections, result, reason }) => {
-    if (dryRun) {
-      console.log(`(dry run) ${id}: would end its impact (${result}: ${reason})`);
-      return false;
-    }
-    const summary = cutText(reason);
-    // Read again: an earlier one's propagation may have changed this task's file.
-    const task = stuckImpactEnded(readTasks(paths.tasks)[id], { corrections, result, reason: summary, now: new Date() });
-    if (!tryWrite(`${id}: its task file`, () => writeTask(paths.tasks, task))) return false;
-    for (const corrected of withPropagation(readTasks(paths.tasks), corrections, { task: id, result, summary })) tryWrite(`${corrected.id}: its task file`, () => writeTask(paths.tasks, corrected));
-    console.log(`${id}: its impact ended without a session (${result}: ${summary})`);
-    return true;
-  });
+  // DSK-Q7: a task's end kept in memory is written over its file later in the step: nothing is added to the files before.
+  if (unsaved.size > 0 || !Object.values(tasks).some((task) => task.impact?.state === "due")) return;
+  const { checkout } = paths;
+  const view = { merged: mergedTasks(checkout, tasks, { fetch: false }), tips: fetchedTips(checkout), contains: containsOrUnknown(checkout) };
+  const stuck = stuckImpacts(tasks, view).map(({ reason, ...each }) => ({ ...each, summary: cutText(reason) }));
+  if (dryRun) {
+    for (const { id, result, summary } of stuck) console.log(`(dry run) ${id}: would end its impact (${result}: ${summary})`);
+    return;
+  }
+  const ended = stuck.filter((each) => endStuckImpact(paths, each));
+  for (const { id, result, summary } of ended) console.log(`${id}: its impact ended without a session (${result}: ${summary})`);
   if (ended.length > 0) tryWrite("the director's folder commit", () => commitFolder(paths.folder, `director: impacts that can't start ended: ${ended.map(({ id }) => id).join(", ")}`.slice(0, 200)));
 };
 
@@ -2889,7 +2904,7 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
     diskHeld(paths, [], dryRun);
     return { state: "idle", settings };
   }
-  // ROL-R10: first, so that the impact above an ended one counts as due in this step.
+  // ROL-R10: first, so that the impact above an ended one can start in this step.
   if (!stopRequested) endStuckImpacts(paths, dryRun);
   const tasks = readTasks(paths.tasks);
   const items = roadmap.ok ? roadmap.items : [];

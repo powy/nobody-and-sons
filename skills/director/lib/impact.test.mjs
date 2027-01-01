@@ -226,6 +226,19 @@ test("ROL-R10: an impact whose base was merged without the correction ends merge
   assert.deepEqual(both.map(({ id, result }) => [id, result]), [["c", "merged"], ["e", "merged"]], "the one above can't get it either");
 });
 
+test("ROL-R10: git's missing answer keeps the impact it is about, and no other", () => {
+  const later = task("e", "feat/b", { tip: N, impact: { state: "due", corrections: [{ ...ENTRY, to: P }], at: T0.toISOString() } });
+  const view = mailbox({ [MAIN]: [A0, B], [C]: [B], [N]: [B] }, { merged: ["b"], tips: { "feat/e": N } });
+  const contains = (lower, upper) => (lower === P ? null : view.contains(lower, upper));
+  assert.deepEqual(stuckImpacts({ ...dueStack(), e: later }, { ...view, contains }).map(({ id }) => id), ["c"]);
+});
+
+test("ROL-R10, FLW-R12: an impact's end recorded again on its correction takes the earlier one's place", () => {
+  const corrected = { ...stack().a, corrections: [{ file: FILE, result: "done", propagated: [{ task: "b", result: "failed", summary: "x" }, { task: "c", result: "unchanged", summary: "y" }] }] };
+  const again = propagationRecorded(corrected, { file: FILE, task: "b", result: "changed", summary: "z", tip: P });
+  assert.deepEqual(again.corrections[0].propagated, [{ task: "c", result: "unchanged", summary: "y" }, { task: "b", result: "changed", summary: "z", tip: P }]);
+});
+
 test("ROL-R10: of several corrections, only those that can't come end; the others stay due", () => {
   const later = { task: "a", file: "20261216T091500Z-a.md", from: A1, to: P };
   const tasks = dueStack({ entries: [ENTRY, later] });

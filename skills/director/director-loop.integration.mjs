@@ -3617,6 +3617,24 @@ test("ROL-R10, FLW-R12: an impact whose base was merged before the correction re
   mergeInMailbox(home, "feat/b");
   step(home);
   assert.equal(taskState(home, "c").base, "main");
+  stopAll(home);
+  rmSync(join(folder(home), ".nbs-stop-requested"), { force: true });
+  assert.equal(taskState(home, "c").impact.state, "due", "a step that answers a stop ends none");
+  // A commit git lacks: no answer, so nothing is ended.
+  const cFile = join(folder(home), "tasks", "c.json");
+  const due = taskState(home, "c");
+  writeFileSync(cFile, JSON.stringify({ ...due, impact: { ...due.impact, corrections: due.impact.corrections.map((entry) => ({ ...entry, to: "1".repeat(40) })) } }));
+  assert.match(step(home).stdout, /git can't tell whether [0-9a-f]{12} has the correction 1{12}/);
+  assert.equal(taskState(home, "c").impact.state, "due");
+  writeFileSync(cFile, JSON.stringify(due));
+  // A folder in the place of its temporary file: that one task file can't be written.
+  for (const unwritable of ["a", "c"]) {
+    const inTheWay = join(folder(home), "tasks", `${unwritable}.json.tmp`);
+    mkdirSync(inTheWay);
+    step(home);
+    assert.equal(taskState(home, "c").impact.state, "due", `${unwritable}'s file can't be written: still due`);
+    rmSync(inTheWay, { recursive: true });
+  }
   assert.match(step(home).stdout, /c: its impact ended without a session \(merged: /);
   const c = taskState(home, "c");
   assert.deepEqual([c.impact, c.impacts.at(-1).result, c.state], [undefined, "merged", "done"]);

@@ -2,7 +2,7 @@
 // correction is pushed, each done branch built on the corrected one is checked by a session on the upkeep role's model:
 // does its own work need the same change? Pure: the loop runs git, the gate, claude, the check and the push.
 import { fullCheckAdvice } from "./full-check.mjs";
-import { followBase, followDue, taskOfBranch } from "./follow.mjs";
+import { followBase, followDue, isMarkedAt, taskOfBranch } from "./follow.mjs";
 import { tasksBelow } from "./stack-walk.mjs";
 import { judgeSession } from "./tasks.mjs";
 import { folderText, INSTALL_TEXT, mergesText, refusal } from "./upkeep.mjs";
@@ -67,8 +67,11 @@ export const nextImpact = (tasks, { order, merged, ready }) =>
  * base (FLW-R6), or up to main.
  */
 const stuckImpact = (task, { tasks, merged, tips, contains }) => {
-  // FLW-R6: marked for the very tips the mailbox has; an upkeep due for them isn't a mark.
-  const isMarked = (each) => each.state === "done" && followDue({ ...each, upkeep: undefined }, followBase(each, tasks, merged), { tips, contains }).decision === "held";
+  const isMarked = (each) => {
+    if (each.state !== "done") return false;
+    const { decision, ...pair } = followDue(each, followBase(each, tasks, merged), { tips, contains });
+    return decision === "held" && isMarkedAt(each, pair);
+  };
   const chain = [task, ...tasksBelow(task, { tasks, merged }).reverse()];
   const markedAt = chain.findIndex(isMarked);
   const marked = chain[markedAt];
@@ -77,7 +80,7 @@ const stuckImpact = (task, { tasks, merged, tips, contains }) => {
   // A branch the mailbox doesn't show: nothing known, nothing ended.
   if (sources.includes(undefined)) return null;
   const { corrections } = task.impact;
-  const stillComes = (entry) => reached.some(({ id }) => id === entry.task) || sources.some((tip) => contains(entry.to, tip));
+  const stillComes = (entry) => reached.some(({ id }) => id === entry.task) || sources.some((tip) => contains(entry.to, tip) !== false);
   const lost = marked === task ? corrections : corrections.filter((entry) => !stillComes(entry));
   if (lost.length === 0) return null;
   if (marked === undefined) {
@@ -89,8 +92,9 @@ const stuckImpact = (task, { tasks, merged, tips, contains }) => {
 };
 
 /**
- * ROL-R10: the impacts due that can't become ready, by the mailbox's `tips` (branch → tip) and `contains(lower, upper)`:
- * { id, corrections, result, reason } each (stuckImpact's). Those of a merged or an undone task hold nothing here.
+ * ROL-R10: the impacts due that can't become ready, by the mailbox's `tips` (branch → tip) and `contains(lower, upper)`
+ * (null when git can't tell: that correction may still come): { id, corrections, result, reason } each (stuckImpact's). Not a merged task's, which holds nothing,
+ * nor an undone one's, which waits for that task to be done again.
  */
 export const stuckImpacts = (tasks, { merged, tips, contains }) =>
   Object.values(tasks)
@@ -166,14 +170,15 @@ export const impactEnded = (task, { now, result, summary, question, pushed }) =>
   return pushed ? { ...recorded, tip: pushed, workTip: pushed } : recorded;
 };
 
-/** FLW-R12: the corrected task with the impact's result added to its record of `file`: `propagated` gets {task, result, summary, question?, tip?}. */
+/** FLW-R12: the corrected task with the impact's result added to its record of `file`: `propagated` gets {task, result, summary, question?, tip?}, in
+ * the place of that task's earlier one (ROL-R10: an end whose second file couldn't be written is made again, maybe another way). */
 export const propagationRecorded = (corrected, { file, task, result, summary, question, tip }) => {
   const records = corrected.corrections ?? [];
   // The last record of that file: the one the correction ended with.
   const index = records.map((record) => record.file).lastIndexOf(file);
   if (index === -1) return corrected;
   const entry = { task, result, summary, ...(question ? { question } : {}), ...(tip ? { tip } : {}) };
-  const updated = { ...records[index], propagated: [...(records[index].propagated ?? []), entry] };
+  const updated = { ...records[index], propagated: [...(records[index].propagated ?? []).filter((other) => other.task !== task), entry] };
   return { ...corrected, corrections: records.map((record, at) => (at === index ? updated : record)) };
 };
 
