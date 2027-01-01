@@ -1,6 +1,7 @@
-// Integration test of pairing (spec docs/specs/RMT-remote-interface.md, RMT-R5, RMT-R12): the command's run and the
-// real server on a free port of its loopback address, with a scratch state folder, and processes that try a code at
-// the same time. Requests carry the headers Tailscale Serve adds: nothing here joins a tailnet.
+// Integration test of pairing and of what a paired device reads (spec docs/specs/RMT-remote-interface.md, RMT-R4,
+// RMT-R5, RMT-R6, RMT-R11, RMT-R12): the command's run and the real server on a free port of its loopback address, with
+// a scratch state folder, and processes that try a code at the same time. Requests carry the headers Tailscale Serve
+// adds: nothing here joins a tailnet.
 // Prerequisite: node. Run: node --test ops/lib/ui-pairing.integration.ts
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -61,7 +62,7 @@ const freePort = (): Promise<number> =>
   });
 
 type Answer = { status: number; body: string; headers: IncomingHttpHeaders };
-const serve = async (given: object = config): Promise<{ port: number; secret: string; log: string[] }> => {
+const serve = async (given: object = config, folders: { runs?: string; reports?: string } = {}): Promise<{ port: number; secret: string; log: string[] }> => {
   const port = await freePort();
   return new Promise((resolve, reject) => {
     const log: string[] = [];
@@ -73,7 +74,7 @@ const serve = async (given: object = config): Promise<{ port: number; secret: st
       servers.push(server);
       resolve({ port, secret, log });
     };
-    serveUi(given, { port, say, complain: (line: string) => log.push(line), handleSignals: false, onReady }).then(reject, reject);
+    serveUi(given, { port, say, complain: (line: string) => log.push(line), handleSignals: false, onReady, ...folders }).then(reject, reject);
   });
 };
 const call = (port: number, { method = "GET", path = "/pair", body = "", headers = {} }: { method?: string; path?: string; body?: string; headers?: Record<string, string> } = {}): Promise<Answer> =>
@@ -314,4 +315,177 @@ test("RMT-R5: a store that can't be opened or written pairs nothing, and the pho
     }
     assert.equal(readFileSync(storeFile, "utf8"), before, path);
   }
+});
+
+const DEVICE = "__Host-nbs-device";
+/** A device paired through the page: its cookie as a browser sends it. */
+const pairPhone = async (port: number, fields: object = {}): Promise<string> => {
+  const paired = await post(port, (await pair({ deviceName: "phone", ...fields })).code);
+  const cookie = (paired.headers["set-cookie"]?.[0] ?? "").split("; ")[0];
+  assert.ok(cookie.startsWith(`${DEVICE}=`), String(paired.status));
+  return cookie;
+};
+const setLastSeen = (lastSeen: string) => writeFileSync(storeFile, JSON.stringify({ ...store(), devices: store().devices.map((device: object) => ({ ...device, lastSeen })) }), { mode: 0o600 });
+const secondsAgo = (seconds: number) => new Date(Date.now() - seconds * 1000).toISOString();
+
+test("RMT-R4, RMT-R11: a paired device reads the home page, a run and a report on the remote name, and nothing else", async () => {
+  startAgain();
+  const RUN = "2027-01-02T10-00-00-000Z_stop_shop_real.log";
+  const REPORT = "2027-01-02T100000Z.md";
+  const folders = { runs: join(scratch, "runs"), reports: join(scratch, "reports") };
+  mkdirSync(folders.runs);
+  mkdirSync(join(folders.reports, "shop"), { recursive: true });
+  writeFileSync(join(folders.runs, RUN), "the run's text");
+  writeFileSync(join(folders.reports, "shop", REPORT), "the report's text");
+  const shop = { name: "shop", owner: "me", repo: "shop", vm: { memoryGiB: 1 } };
+  const { port, secret: launch } = await serve({ ...config, projects: [shop] }, folders);
+  const cookie = await pairPhone(port);
+  const headers = { cookie };
+  const home = await call(port, { path: "/", headers });
+  assert.equal(home.status, 200);
+  assert.ok(home.body.includes("secret-host") && home.body.includes("me/shop") && home.body.includes(RUN), home.body);
+  const acting = await pairPhone(port, { deviceName: "tablet", actions: true });
+  for (const page of [home, await call(port, { path: "/", headers: { cookie: acting } })]) {
+    assert.equal(page.status, 200);
+    assert.doesNotMatch(page.body, /<form|name="token"/);
+  }
+  assert.equal(home.headers["cache-control"], "no-store");
+  assert.equal((await call(port, { path: `/runs/${RUN}`, headers })).body, "the run's text");
+  assert.equal((await call(port, { path: `/reports/shop/${REPORT}`, headers })).body, "the report's text");
+  assert.equal((await call(port, { path: "/runs/none.log", headers })).status, 404);
+  const again = await call(port, { headers });
+  assert.deepEqual([again.status, again.headers.location], [303, "/"]);
+
+  const refused: [string, Parameters<typeof call>[1]][] = [
+    ["a POST", { method: "POST", path: "/run", body: "action=prune", headers: { ...headers, ...SAME_ORIGIN } }],
+    ["another path", { path: "/run", headers }],
+    ["no cookie, as a forged login", { path: "/" }],
+    ["another login's device", { path: "/", headers: { ...headers, "tailscale-user-login": "first@example.com" } }],
+    ["the launch secret", { path: `/?key=${launch}`, headers: { cookie: `nbs_ui_${port}=${launch}` } }],
+  ];
+  const answers = await Promise.all(refused.map(async ([what, asked]) => [what, await call(port, asked)] as const));
+  for (const [what, answer] of answers) {
+    assertBareRefusal(answer, what);
+    assert.deepEqual(said(answer), said(answers[0][1]), what);
+  }
+  const local = { host: `${ADDRESS}:${port}` };
+  for (const given of [cookie, cookie.replace(DEVICE, `nbs_ui_${port}`)]) assert.equal((await call(port, { path: "/", headers: { ...local, cookie: given } })).status, 401);
+  assert.match((await call(port, { path: "/", headers: { ...local, cookie: `nbs_ui_${port}=${launch}` } })).body, /<form/, "the local page keeps its buttons");
+});
+
+test("RMT-R4, RMT-R5: a removed device is refused at the next request; so is every device while the store can't be read", async () => {
+  startAgain();
+  const { port, log } = await serve();
+  const cookie = await pairPhone(port);
+  const before = readFileSync(storeFile, "utf8");
+  const ask = () => call(port, { path: "/", headers: { cookie } });
+  assert.equal((await ask()).status, 200);
+  writeFileSync(storeFile, '{"devices":', { mode: 0o600 });
+  // More than the ten that lock a login: an unreadable store tells nothing of who is unknown.
+  for (let index = 0; index < 11; index += 1) assertBareRefusal(await ask(), "an unreadable store");
+  assert.equal(log.filter((line) => line.includes(storeFile)).length, 1, log.join("\n"));
+  assert.equal((await call(port)).status, 200, "the login isn't locked");
+  writeFileSync(storeFile, before, { mode: 0o600 });
+  assert.equal((await ask()).status, 200);
+  rmSync(storeFile);
+  mkdirSync(storeFile);
+  assertBareRefusal(await ask(), "a store that can't be opened");
+  rmSync(storeFile, { recursive: true });
+  writeFileSync(storeFile, JSON.stringify({ code: null, devices: [] }), { mode: 0o600 });
+  assertBareRefusal(await ask(), "a removed device");
+});
+
+test("RMT-R6: last seen is written, and the cookie sent again, at most once a minute; a held store doesn't stop the page", async () => {
+  startAgain();
+  const { port } = await serve();
+  const cookie = await pairPhone(port);
+  const ask = (path = "/") => call(port, { path, headers: { cookie } });
+  const paired = store();
+  assert.equal((await ask()).headers["set-cookie"], undefined);
+  assert.deepEqual(store(), paired, "seen less than a minute ago");
+  for (const path of ["/", "/pair", "/runs/none.log"]) {
+    setLastSeen(secondsAgo(61));
+    assert.deepEqual((await ask(path)).headers["set-cookie"], [`${cookie}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=7776000`], path);
+    assert.ok(Date.now() - Date.parse(store().devices[0].lastSeen) < 30_000, path);
+    assert.equal((await ask(path)).headers["set-cookie"], undefined, path);
+  }
+  assert.equal(statSync(storeFile).mode & 0o777, 0o600);
+  const old = secondsAgo(120);
+  setLastSeen(old);
+  assert.equal(takeLock(lockFile, "a live run", new Date()).ok, true);
+  try {
+    const held = await ask();
+    assert.deepEqual([held.status, held.headers["set-cookie"]], [200, undefined]);
+    const started = Date.now();
+    assert.equal((await ask("/pair")).status, 303);
+    assert.ok(Date.now() - started < 1500, "never waits for the lock");
+    assert.equal(store().devices[0].lastSeen, old, "skipped");
+  } finally {
+    releaseLock(lockFile);
+  }
+});
+
+test("RMT-R6: a last-seen time that can't be written doesn't stop the page", { skip: process.getuid?.() === 0 && "root writes everywhere" }, async () => {
+  startAgain();
+  const { port } = await serve();
+  const cookie = await pairPhone(port);
+  setLastSeen(secondsAgo(61));
+  chmodSync(folder, 0o500);
+  try {
+    const seen = await call(port, { path: "/", headers: { cookie } });
+    assert.deepEqual([seen.status, seen.headers["set-cookie"]], [200, undefined]);
+  } finally {
+    chmodSync(folder, 0o700);
+  }
+});
+
+test("RMT-R12: ten unknown device cookies lock their login, the pair page included, its forms unread; a paired device still reads", { timeout: 30000 }, async () => {
+  startAgain();
+  const { port, log } = await serve();
+  const cookie = await pairPhone(port);
+  const unknown = { cookie: `${DEVICE}=guessed` };
+  const first = await call(port, { path: "/", headers: unknown });
+  for (let index = 0; index < 12; index += 1) assert.equal((await call(port, { headers: unknown })).status, 200, "the pair page doesn't count");
+  for (let index = 2; index <= 10; index += 1) assertBareRefusal(await call(port, { path: "/", headers: unknown }), `unknown cookie ${index}`);
+  const locked = await call(port);
+  assertBareRefusal(locked, "the pair page under a lock");
+  assert.deepEqual(said(locked), said(first));
+  // A form announced and never sent: the answer comes all the same.
+  const unread = await new Promise<number>((resolve, reject) => {
+    const sent = request({ host: ADDRESS, port, method: "POST", path: "/pair", agent: false, headers: { host: NAME, "tailscale-user-login": LOGIN, ...SAME_ORIGIN, "content-length": "40" } }, (response) => {
+      resolve(response.statusCode ?? 0);
+      sent.destroy();
+    });
+    sent.on("error", reject);
+    sent.flushHeaders();
+  });
+  assert.equal(unread, 403);
+  assert.equal((await call(port, { path: "/", headers: { cookie } })).status, 200);
+  assert.equal((await call(port, { headers: { "tailscale-user-login": "first@example.com" } })).status, 200, "the other login");
+  assert.equal(log.filter((line) => /locked/.test(line)).length, 1, log.join("\n"));
+  assert.ok(!log.join("\n").includes("guessed"));
+});
+
+test("RMT-R4: the log names the Host of a request for another address, once a minute, and never the address asked", async (t) => {
+  const { port, log } = await serve();
+  const ask = async (host: string) => assert.equal((await call(port, { path: "/?key=abc", headers: { host } })).status, 421);
+  const logged = () => log.flatMap((line) => line.match(/421.*"(\w+\.example)"/)?.[1] ?? []);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  await ask("evil.example");
+  await ask("other.example");
+  assert.deepEqual(logged(), ["evil.example"], log.join("\n"));
+  t.mock.timers.tick(60_001);
+  await ask("third.example");
+  assert.deepEqual(logged(), ["evil.example", "third.example"], log.join("\n"));
+  assert.ok(!log.join("\n").includes("abc") && !log.join("\n").includes("other.example"));
+});
+
+test("RMT-R11: with ui.remote the server still listens on its own loopback address only", async () => {
+  const { port } = await serve();
+  const code = await new Promise((resolve) => {
+    const sent = request({ host: "127.0.0.1", port, agent: false }, () => resolve("answered"));
+    sent.on("error", (error: NodeJS.ErrnoException) => resolve(error.code));
+    sent.end();
+  });
+  assert.equal(code, "ECONNREFUSED");
 });

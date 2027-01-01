@@ -116,6 +116,14 @@ export const withDevice = (store: PairingStore, { name, rights }: WaitingCode, {
   devices: [...store.devices, { id, name, login, rights, secretHash, created: now.toISOString(), lastSeen: now.toISOString() }],
 });
 
+export const isSeenDue = (_device: Device, _now: Date): boolean => {
+  throw new Error("not built");
+};
+
+export const withLastSeen = (_store: PairingStore, _id: string, _now: Date): PairingStore => {
+  throw new Error("not built");
+};
+
 /** RMT-D6: the device's cookie, on the remote name only. */
 const DEVICE_COOKIE = "__Host-nbs-device";
 const DEVICE_COOKIE_SECONDS = 90 * 24 * 60 * 60;
