@@ -21,6 +21,7 @@ const EXPECTED_USAGE = [
   "  pr <project> --check [<branch>...] [--json]  the problems of these branches, or of every branch of the mailbox not in main: sends nothing, asks nothing, needs no terminal (--json: one JSON document, the notes on standard error)",
   "  pr <project> --ready                     every ready branch of the mailbox, sent the same way, bases first: no problem, a full check passed at its tip, no work waiting in its VM, a base that is main, ready too or in an open PR",
   "  pr <project> <branch>...|--ready --prepare  the plan of that send, its problems checked, written under its digest: sends nothing, asks nothing, needs no terminal",
+  "  pr <project> --approve <digest>          that plan sent as it was shown, once, if nothing moved since and it is at most 30 minutes old: asks nothing, needs no terminal",
   "  pr <project> --sync                      GitHub's main into the checkout, then into the mailbox, and the merged branches listed",
   "  correct <project> <task id> [--file <path>]  a review remark, or a blocked task's answer, for the director (the text from --file, standard input, or $VISUAL/$EDITOR)",
   "  review prepare [<project>] [--no-copy]   the review report of every project (or one): the work brought back first (the hourly pass), then the report (pushes nothing)",
@@ -36,6 +37,7 @@ const EXPECTED_USAGE = [
 
 const GETOPT = (name) => `Unknown option '${name}'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "${name}"`;
 const AT_ONLY = "--at and --cancel are only for nbs director stop";
+const DIGEST = "0123456789abcdef".repeat(4);
 const JSON_ONLY = "--json is only for nbs report times and nbs pr --check";
 const PORT_RULE = "--port expects a number from 1 to 65535";
 
@@ -92,6 +94,12 @@ const REFUSALS = [
   [["pr", "shop", "--sync", "--prepare"], "--prepare and --sync can't go together"],
   [["pr", "shop", "--ready", "--prepare", "feat/x"], "nbs pr <project> --ready takes no branch (it sends the ready ones)"],
   [["pr", "shop", "feat/x", "--prepare", "--json"], JSON_ONLY],
+  [["start", "shop", "--approve", DIGEST], "--approve is only for nbs pr"],
+  [["pr", "--approve", DIGEST], "nbs pr expects a project name"],
+  ...["abc", DIGEST.toUpperCase(), `${DIGEST}0`, `../${DIGEST.slice(3)}`, `${DIGEST}\n`, ""].map((digest) => [["pr", "shop", "--approve", digest], "--approve expects the digest --prepare printed: 64 characters, 0 to 9 and a to f"]),
+  [["pr", "shop", "--approve", DIGEST, "feat/x"], "nbs pr <project> --approve takes no branch (the plan names them)"],
+  ...["check", "ready", "sync", "prepare"].map((form) => [["pr", "shop", "--approve", DIGEST, `--${form}`], `--approve and --${form} can't go together`]),
+  [["pr", "shop", "--approve", DIGEST, "--json"], JSON_ONLY],
   [["correct", "shop"], "nbs correct expects a task id after the project"],
   [["correct", "shop", "Bad_Id"], 'not a task id (lowercase letters and digits, single dashes, at most 63): "Bad_Id"'],
   [["correct", "shop", "t1", "--file", "f", "extra"], "unexpected argument: extra"],
@@ -172,6 +180,13 @@ test("SND-R6: nbs pr --prepare goes with branches or --ready, and has a dry run"
   assert.deepEqual([parsed("--ready", "--prepare").prepare, parsed("--ready", "--prepare").ready], [true, true]);
   assert.deepEqual([parsed("feat/a", "--prepare", "--dry-run").ok, parsed("feat/a", "--prepare", "--dry-run").dryRun], [true, true]);
   assert.equal("prepare" in parsed("feat/a"), false);
+});
+
+test("SND-R7: nbs pr --approve takes a plan's digest and no branch, and has a dry run", () => {
+  const parsed = (...args) => parseCommandLine(["pr", "shop", ...args]);
+  assert.deepEqual([parsed("--approve", DIGEST).ok, parsed("--approve", DIGEST).approve, parsed("--approve", DIGEST).dryRun], [true, DIGEST, false]);
+  assert.deepEqual([parsed("--approve", DIGEST, "--dry-run").approve, parsed("--approve", DIGEST, "--dry-run").dryRun], [DIGEST, true]);
+  assert.equal("approve" in parsed("feat/a"), false);
 });
 
 test("REV-S5: a refusal under the old name keeps it", () => {

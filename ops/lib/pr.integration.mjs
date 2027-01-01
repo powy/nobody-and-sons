@@ -398,8 +398,11 @@ test("review: gh is pointed at the project's own repo (GH_REPO), whatever the ch
   writeFileSync(join(p.tools, "gh-env"), "");
   const stub = readFileSync(p.options.gh, "utf8").replace("const args = process.argv.slice(2);", `const args = process.argv.slice(2);\nfs.appendFileSync(${JSON.stringify(join(p.tools, "gh-env"))}, (process.env.GH_REPO ?? "") + "\\n");`);
   writeFileSync(p.options.gh, stub);
-  // origin names GitHub's repo; the push goes to the local stand-in.
-  git(p.checkout, "config", "remote.origin.pushurl", p.origin);
+  // origin names GitHub's repo, for the push too (SND-R7); the ssh command leads to the local stand-in.
+  const ssh = join(p.tools, "ssh");
+  writeFileSync(ssh, `#!/bin/sh\nexec git receive-pack '${p.origin}'\n`, { mode: 0o755 });
+  git(p.checkout, "config", "core.sshCommand", ssh);
+  git(p.checkout, "config", "ssh.variant", "simple");
   git(p.checkout, "config", "remote.origin.url", "git@github.com:Me/shop.git");
   assert.equal(runPr(withRepo, p.project, "feat/cart", p.options).ok, true);
   assert.deepEqual(readFileSync(join(p.tools, "gh-env"), "utf8").trim().split("\n"), ["me/shop", "me/shop"]);
@@ -414,4 +417,22 @@ test("review: origin not the host file's GitHub repo stops before the push", () 
   assert.equal(result.ok, false);
   assert.match(result.error, /someone\/shop/);
   nothingReachedGitHub(p, "feat/cart");
+});
+
+test("SND-R7: an origin pushed to another address than the host file's GitHub repo stops before the push", () => {
+  const p = fresh();
+  const withRepo = { ...config, projects: config.projects.map((project) => (project.name === p.project ? { ...project, owner: "me", repo: "shop" } : project)) };
+  git(p.checkout, "config", "remote.origin.url", "git@github.com:me/shop.git");
+  git(p.checkout, "config", "remote.origin.pushurl", p.origin);
+  const pushesElsewhere = () => {
+    const { ok, error } = runPr(withRepo, p.project, "feat/cart", p.options);
+    assert.equal(ok, false);
+    assert.ok(error.includes(`pushes to ${p.origin}`), error);
+    nothingReachedGitHub(p, "feat/cart");
+  };
+  pushesElsewhere();
+  // git pushes to every address: one of another repo is enough to stop.
+  git(p.checkout, "config", "--replace-all", "remote.origin.pushurl", "git@github.com:me/shop.git");
+  git(p.checkout, "config", "--add", "remote.origin.pushurl", p.origin);
+  pushesElsewhere();
 });
