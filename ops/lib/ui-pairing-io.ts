@@ -1,13 +1,13 @@
 // RMT-R5: the store of pairing codes and devices, changed under one lock: nbs ui pair makes a code, the interface's
 // server tries one and writes when a device was last seen. The decisions are in ops/lib/ui-pairing.ts.
-import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
+import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import type { LockResult } from "./log-promote-io.ts";
 import { releaseLock, takeLock } from "./pool-lock.mjs";
 import { writePrivateFile } from "./private-file.ts";
-import { afterWrongCode, CODE_LENGTH, codeFrom, countTry, formatStore, newDeviceName, normalizeCode, parseStore, withCode, withDevice, withLastSeen } from "./ui-pairing.ts";
+import { afterWrongCode, CODE_LENGTH, codeFrom, countTry, formatStore, hashOfSecret, newDeviceName, normalizeCode, parseStore, withCode, withDevice, withLastSeen } from "./ui-pairing.ts";
 import type { PairingStore, Rights } from "./ui-pairing.ts";
 import { readOrNull } from "./user-timer-io.mjs";
 
@@ -95,7 +95,7 @@ export const pairDevice = (folder: string, { code: typed, login }: { code: strin
       return { ok: false, why: left.code ? `a wrong code (try ${counted.code.tries})` : "a wrong code, the last try: the code is ended" };
     }
     const secret = randomBytes(32).toString("base64url");
-    write(withDevice(counted.store, counted.code, { id: randomBytes(8).toString("hex"), login, secretHash: createHash("sha256").update(secret).digest("hex") }, now));
+    write(withDevice(counted.store, counted.code, { id: randomBytes(8).toString("hex"), login, secretHash: hashOfSecret(secret) }, now));
     return { ok: true, secret };
   });
 

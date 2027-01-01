@@ -1,10 +1,10 @@
 // RMT-R4, RMT-R11, RMT-R12: who a request comes from and what it may get: the local address, whose own rules then apply
 // (UI-R2, UI-R11), or the name of ui.remote, where a paired device reads the pages. Pure but for the list of static
 // files, read once (RMT-D18); ops/lib/ui-server.mjs applies what these functions return.
-import { createHash, timingSafeEqual } from "node:crypto";
+import { timingSafeEqual } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
 import { isIPv4 } from "node:net";
-import { DEVICE_COOKIE } from "./ui-pairing.ts";
+import { DEVICE_COOKIE, hashOfSecret } from "./ui-pairing.ts";
 import type { Device, Remote } from "./ui-pairing.ts";
 import { staticFileAt } from "./ui-static.ts";
 import type { StaticFile } from "./ui-static.ts";
@@ -38,6 +38,7 @@ export type RequestFacts = {
   /** The devices paired, or null when their store can't be read. */
   devices: Device[] | null;
   locks: LoginLocks;
+  /** For the locks: any clock in milliseconds that never goes back, the same as countUnknownDevice's. */
   now: number;
 };
 
@@ -56,9 +57,12 @@ export const countUnknownDevice = (locks: LoginLocks, login: string, now: number
 
 /** RMT-R4: the device whose cookie this is, among those this very login paired. */
 const pairedDevice = (devices: Device[], login: string, secret: string): Device | undefined => {
-  const hash = createHash("sha256").update(secret).digest();
+  const hash = Buffer.from(hashOfSecret(secret), "hex");
   return devices.find((device) => device.login === login && timingSafeEqual(Buffer.from(device.secretHash, "hex"), hash));
 };
+
+/** RMT-R4: whether a request names the address of ui.remote; never without that key. */
+export const isRemoteHost = (host: string | undefined, remote: Remote | undefined): remote is Remote => remote !== undefined && host === remote.name;
 
 const isLoopback = (address: string | undefined): boolean => address !== undefined && isIPv4(address) && address.startsWith("127.");
 
@@ -67,7 +71,7 @@ const REFUSED: Access = { kind: "refuse" };
 /** RMT-R4: the spec's table of requests. */
 export const classifyRequest = ({ remote, port, headers, method, path, peer, devices, locks, now }: RequestFacts): Access => {
   if (hostAllowed(headers.host, port)) return { kind: "local" };
-  if (!remote || headers.host !== remote.name) return { kind: "misdirected" };
+  if (!isRemoteHost(headers.host, remote)) return { kind: "misdirected" };
   const login = headers["tailscale-user-login"];
   if (!isLoopback(peer) || typeof login !== "string" || !remote.logins.includes(login)) return REFUSED;
   const secret = cookieValue(headers.cookie, DEVICE_COOKIE);

@@ -480,6 +480,26 @@ test("RMT-R4: the log names the Host of a request for another address, once a mi
   assert.ok(!log.join("\n").includes("abc") && !log.join("\n").includes("other.example"));
 });
 
+test("RMT-R12: a lock lasts by time passed, not by the host's clock", async (t) => {
+  startAgain();
+  const { port } = await serve();
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  for (let index = 0; index < 10; index += 1) assertBareRefusal(await call(port, { path: "/", headers: { cookie: `${DEVICE}=guessed` } }), "an unknown device");
+  t.mock.timers.tick(11 * 60_000);
+  assertBareRefusal(await call(port), "the clock moved, the ten minutes didn't pass");
+});
+
+test("RMT-R4: the log still names a misdirected request's Host after the clock is set back", async (t) => {
+  const { port, log } = await serve();
+  const now = Date.now();
+  t.mock.timers.enable({ apis: ["Date"], now });
+  await call(port, { headers: { host: "before.example" } });
+  t.mock.timers.reset();
+  t.mock.timers.enable({ apis: ["Date"], now: now - 60 * 60_000 });
+  await call(port, { headers: { host: "after.example" } });
+  assert.ok(log.some((line) => line.includes("after.example")), log.join("\n"));
+});
+
 test("RMT-R11: with ui.remote the server still listens on its own loopback address only", async () => {
   const { port } = await serve();
   const code = await new Promise((resolve) => {

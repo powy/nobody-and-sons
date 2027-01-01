@@ -1,6 +1,7 @@
 // RMT-R5, RMT-R6, RMT-R12: pairing a device with the interface, the pure part: the one-time code, what the store
 // (<state>/ui/devices.json) holds, what a try or a visit does to it, and the pair page. The store is read and written by
 // ops/lib/ui-pairing-io.ts; which requests are answered is in ops/lib/ui-access.ts.
+import { createHash } from "node:crypto";
 import { isObject } from "./review-plan.ts";
 import { page } from "./ui.mjs";
 
@@ -114,6 +115,9 @@ export const withDevice = (store: PairingStore, { name, rights }: WaitingCode, {
   code: null,
   devices: [...store.devices, { id, name, login, rights, secretHash, created: now.toISOString(), lastSeen: now.toISOString() }],
 });
+
+/** RMT-D7: what the store keeps of a device's secret, in hex: a fast hash is enough for 256 random bits. */
+export const hashOfSecret = (secret: string): string => createHash("sha256").update(secret).digest("hex");
 
 const SEEN_EVERY_MS = 60_000;
 

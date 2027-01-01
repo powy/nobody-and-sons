@@ -56,7 +56,7 @@ import { portInUse } from "./ui-service-plan.ts";
 import { reportLinksHtml, reportRequest, reportsSince } from "./ui-reports.ts";
 import { PREPARE_BUSY } from "./prepare-review.ts";
 import { loadStaticFiles, staticFileAt } from "./ui-static.ts";
-import { classifyRequest, countUnknownDevice, hostForLog, isLocked } from "./ui-access.ts";
+import { classifyRequest, countUnknownDevice, hostForLog, isLocked, isRemoteHost } from "./ui-access.ts";
 import { DEVICE_COOKIE, deviceCookie, isSeenDue, pairPage } from "./ui-pairing.ts";
 import { pairDevice, readStore, recordSeen } from "./ui-pairing-io.ts";
 
@@ -467,7 +467,9 @@ const LOG_AGAIN_MS = 60 * 1000;
 /** A line about what any caller can make happen again and again: one a minute at most for each `what`. */
 const complainOnceAMinute = (server, what, line) => {
   const now = Date.now();
-  if (now - (server.complained.get(what) ?? -Infinity) < LOG_AGAIN_MS) return;
+  const age = now - (server.complained.get(what) ?? -Infinity);
+  // Below zero: the clock was set back.
+  if (age >= 0 && age < LOG_AGAIN_MS) return;
   server.complained.set(what, now);
   server.complain(line);
 };
@@ -475,15 +477,15 @@ const complainOnceAMinute = (server, what, line) => {
 /** RMT-R4: what this request may get, with the devices read from their store at each request of the remote name. */
 const accessOf = (server, path, request) => {
   const remote = server.config.ui?.remote;
-  const stored = remote && request.headers.host === remote.name ? readStore(server.devices) : null;
+  const stored = isRemoteHost(request.headers.host, remote) ? readStore(server.devices) : null;
   if (stored && !stored.ok) complainOnceAMinute(server, "store", `nbs ui: no device can be recognized: ${stored.why}`);
   const devices = stored === null ? [] : stored.ok ? stored.store.devices : null;
-  return classifyRequest({ remote, port: server.port, headers: request.headers, method: request.method, path, peer: request.socket.remoteAddress, devices, locks: server.locks, now: Date.now() });
+  return classifyRequest({ remote, port: server.port, headers: request.headers, method: request.method, path, peer: request.socket.remoteAddress, devices, locks: server.locks, now: performance.now() });
 };
 
-/** RMT-R12: one more unknown device cookie under this login. */
+/** RMT-R12: one more unknown device cookie under this login. Timed by performance.now(): a lock must not follow the host's clock. */
 const noteUnknownDevice = (server, login) => {
-  const now = Date.now();
+  const now = performance.now();
   server.locks = countUnknownDevice(server.locks, login, now);
   if (isLocked(server.locks, login, now)) server.complain(`nbs ui: ${login} is locked for ten minutes after ten unknown device cookies within a minute; its paired devices still work`);
 };
@@ -492,7 +494,8 @@ const noteUnknownDevice = (server, login) => {
 const renewDevice = async (server, device, request, response) => {
   const now = new Date();
   if (!isSeenDue(device, now)) return;
-  const seen = await recordSeen(server.devices, device.id, now);
+  const refusal = userStateRefusal(server.config);
+  const seen = refusal ? { ok: false, why: refusal } : await recordSeen(server.devices, device.id, now);
   if (seen.ok) response.setHeader("Set-Cookie", deviceCookie(cookieValue(request.headers.cookie, DEVICE_COOKIE)));
   else complainOnceAMinute(server, "seen", `nbs ui: a device's last-seen time was not written: ${seen.why}`);
 };
@@ -523,15 +526,15 @@ const showPage = (server, path, formToken, response) => {
 const route = (server, request, response) => {
   // RMT-R4: the remote name has its own rules: the launch secret is not even looked at there.
   const path = requestPath(request.url);
-  const from = accessOf(server, path, request);
-  if (from.kind === "misdirected") {
+  const access = accessOf(server, path, request);
+  if (access.kind === "misdirected") {
     complainOnceAMinute(server, "host", `nbs ui: a request for another address was refused (421). Its Host: ${hostForLog(request.headers.host)}`);
     return send(response, 421, refusalPage(421));
   }
-  if (from.kind !== "local") return serveRemote(server, from, path, request, response);
-  const access =authorizeRequest({ url: request.url, cookie: request.headers.cookie, secret: server.secret, port: server.port });
-  if (access.kind === "refuse") return send(response, access.status, refusalPage(access.status));
-  if (access.kind === "login") return send(response, 303, "", { Location: access.location, "Set-Cookie": access.setCookie });
+  if (access.kind !== "local") return serveRemote(server, access, path, request, response);
+  const session = authorizeRequest({ url: request.url, cookie: request.headers.cookie, secret: server.secret, port: server.port });
+  if (session.kind === "refuse") return send(response, session.status, refusalPage(session.status));
+  if (session.kind === "login") return send(response, 303, "", { Location: session.location, "Set-Cookie": session.setCookie });
   if (path === null) return send(response, 400, refusalPage(400));
   if (path === "/run") return request.method === "POST" ? runRequest(server, request, response) : send(response, 405, refusalPage(405), { Allow: "POST" });
   const isStatic = path.startsWith("/static/");

@@ -168,7 +168,7 @@ test("RMT-R12: ten unknown device cookies within a minute lock their login for t
   assert.equal(isLocked(ten, ME, tenth + 10 * MINUTE), false);
   assert.equal(isLocked(countUnknownDevice(ten, ME, tenth + 10 * MINUTE), ME, tenth + 10 * MINUTE), false, "the count starts again after a lock");
   assert.equal(isLocked(countAll(every(6600, 10)), ME, NOW + 9 * 6600), true, "ten spread over most of a minute");
-  assert.equal(isLocked(countAll(every(7000, 40)),ME, NOW + 39 * 7000), false, "never ten within one minute");
+  assert.equal(isLocked(countAll(every(7000, 40)), ME, NOW + 39 * 7000), false, "never ten within one minute");
   const withOther = countUnknownDevice(nine, OTHER, tenth);
   for (const login of [ME, OTHER]) assert.equal(isLocked(withOther, login, tenth), false, "each login has its own count");
 });
