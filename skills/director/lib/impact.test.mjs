@@ -2,7 +2,7 @@
 // result check, end and record, and its prompt.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { impactAnswerName, impactEnded, impactProblem, impactPrompt, impactStarted, impactsDue, judgeImpact, nextImpact, propagationRecorded } from "./impact.mjs";
+import { impactAnswerName, impactEnded, impactProblem, impactPrompt, impactStarted, impactsDue, judgeImpact, nextImpact, propagationRecorded, stuckImpactEnded, stuckImpacts } from "./impact.mjs";
 
 const A0 = "a".repeat(40);
 const A1 = "1".repeat(40);
@@ -170,4 +170,70 @@ test("ROL-R8: the prompt names the folder the session works in and its branch; a
   assert.equal(started.impact.checkout, "/h/shop-corrector");
   assert.equal(impactEnded(started, { now: T1, result: "stopped", summary: "x" }).impact.checkout, undefined);
   assert.equal(impactEnded(started, { now: T1, result: "failed", summary: "x" }).impacts[0].checkout, undefined);
+});
+
+/** The stack with b's and c's impacts due for `entries`. */
+const dueStack = ({ entries = [ENTRY], b = {}, c = {} } = {}) => {
+  const due = { impact: { state: "due", corrections: entries, at: T0.toISOString() } };
+  const { a, b: second, c: third } = stack();
+  return { a, b: { ...second, ...due, ...b }, c: { ...third, ...due, ...c } };
+};
+const MAIN = "9".repeat(40);
+const mailbox = (holds, { merged = [], tips = {} } = {}) => ({
+  merged: new Set(merged),
+  tips: new Map(Object.entries({ main: MAIN, "feat/a": A1, "feat/b": B, "feat/c": C, ...tips })),
+  contains: (lower, upper) => lower === upper || (holds[upper] ?? []).includes(lower),
+});
+const mark = { base: "feat/a", tip: B, baseTip: A1, reason: "a.txt\nconflicts", question: "?", at: T0.toISOString() };
+
+test("ROL-R10: an impact waits while the correction can still come up: a refresh to make, an upkeep due, a mark on other tips, a branch not in the mailbox", () => {
+  assert.deepEqual(stuckImpacts(dueStack(), mailbox({ [A1]: [A0], [B]: [A0], [C]: [B, A0] })), []);
+  const upkeep = { state: "due", base: "feat/a", tip: B, baseTip: A1 };
+  assert.deepEqual(stuckImpacts(dueStack({ b: { upkeep } }), mailbox({ [C]: [B] })), []);
+  assert.deepEqual(stuckImpacts(dueStack({ b: { notFollowing: { ...mark, baseTip: A0 } } }), mailbox({ [C]: [B] })), [], "the base moved since: tried again");
+  assert.deepEqual(stuckImpacts(dueStack({ b: { notFollowing: mark } }), mailbox({ [C]: [B] }, { tips: { "feat/b": undefined } })), []);
+  const ready = mailbox({ [B]: [A1], [C]: [B, A1] });
+  assert.deepEqual(stuckImpacts(dueStack(), ready), [], "ready: its session's");
+  assert.deepEqual(stuckImpacts(dueStack({ b: { impact: { state: "running", corrections: [ENTRY] }, notFollowing: mark } }), mailbox({ [C]: [B, A1] })), [], "a running one is its session's");
+});
+
+test("ROL-R10: an impact whose branch can't follow its base ends failed, with why on one line; the one above ends too unless its branch has the correction", () => {
+  const tasks = dueStack({ b: { notFollowing: mark } });
+  const [b, c, ...others] = stuckImpacts(tasks, mailbox({ [C]: [B] }));
+  assert.deepEqual(others, []);
+  assert.deepEqual([b.id, b.result, b.corrections], ["b", "failed", [ENTRY]]);
+  assert.match(b.reason, /^feat\/b can't follow feat\/a: a\.txt conflicts$/);
+  assert.deepEqual([c.id, c.result, c.corrections], ["c", "failed", [ENTRY]]);
+  assert.match(c.reason, /feat\/b, below it, can't follow feat\/a: a\.txt conflicts/);
+  // The correction had reached b, then c, before a moved again: c's impact can start.
+  assert.deepEqual(stuckImpacts(tasks, mailbox({ [B]: [A1], [C]: [B, A1] }, { tips: { "feat/a": P } })), [], "b's mark is on other tips");
+  const moved = dueStack({ b: { notFollowing: { ...mark, baseTip: P } } });
+  assert.deepEqual(stuckImpacts(moved, mailbox({ [P]: [A1], [B]: [A1], [C]: [B, A1] }, { tips: { "feat/a": P } })).map(({ id }) => id), ["b"]);
+  assert.deepEqual(stuckImpacts(moved, mailbox({ [P]: [A1], [B]: [A1], [C]: [A0] }, { tips: { "feat/a": P } })).map(({ id }) => id), ["b"], "c lacks it, but b has it: a refresh brings it");
+});
+
+test("ROL-R10: an impact whose base was merged without the correction ends merged; once main has the correction it waits for its refresh", () => {
+  const without = stuckImpacts(dueStack(), mailbox({ [MAIN]: [A0, B] }, { merged: ["b"] }));
+  assert.deepEqual(without.map(({ id, result, corrections }) => [id, result, corrections]), [["c", "merged", [ENTRY]]]);
+  assert.match(without[0].reason, /merged/);
+  assert.ok(without[0].reason.includes(A1.slice(0, 12)), "the commit main lacks");
+  assert.deepEqual(stuckImpacts(dueStack({ c: { base: "main" } }), mailbox({ [MAIN]: [A0, B] }, { merged: ["b"] })).map(({ id }) => id), ["c"], "its base already recorded as main");
+  assert.deepEqual(stuckImpacts(dueStack(), mailbox({ [MAIN]: [A0, A1, B] }, { merged: ["b"] })), []);
+  assert.deepEqual(stuckImpacts(dueStack(), mailbox({ [MAIN]: [A0, B], [C]: [A1, B] }, { merged: ["b"] })), [], "c has it already: a refresh onto main makes it ready");
+  const above = task("e", "feat/c", { tip: N, impact: { state: "due", corrections: [ENTRY], at: T0.toISOString() } });
+  const both = stuckImpacts({ ...dueStack(), e: above }, mailbox({ [MAIN]: [A0, B], [C]: [B], [N]: [C, B] }, { merged: ["b"], tips: { "feat/e": N } }));
+  assert.deepEqual(both.map(({ id, result }) => [id, result]), [["c", "merged"], ["e", "merged"]], "the one above can't get it either");
+});
+
+test("ROL-R10: of several corrections, only those that can't come end; the others stay due", () => {
+  const later = { task: "a", file: "20261216T091500Z-a.md", from: A1, to: P };
+  const tasks = dueStack({ entries: [ENTRY, later] });
+  const [c, ...others] = stuckImpacts(tasks, mailbox({ [MAIN]: [B, A1], [B]: [A1], [C]: [A1, B] }, { merged: ["b"] }));
+  assert.deepEqual([c.id, c.corrections, others], ["c", [later], []]);
+  const ended = stuckImpactEnded(tasks.c, { ...c, now: T1 });
+  assert.deepEqual(ended.impact, { state: "due", corrections: [ENTRY], at: T0.toISOString() });
+  assert.deepEqual(ended.impacts, [{ corrections: [later], endedAt: T1.toISOString(), result: "merged", summary: c.reason }]);
+  const all = stuckImpactEnded(tasks.c, { corrections: [ENTRY, later], result: "failed", reason: "why", now: T1 });
+  assert.equal("impact" in all, false);
+  assert.deepEqual([all.state, all.tip, all.impacts.length], ["done", C, 1]);
 });

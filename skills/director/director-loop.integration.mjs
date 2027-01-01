@@ -3573,6 +3573,83 @@ test("FLW-R11: --dry-run says the impact session it would start, and starts noth
   assert.equal(git(folder(home), "rev-parse", "HEAD"), head);
 });
 
+/** The last session's log gets a quota reading: the gate closed (0.95 used) or open. */
+const setGate = (home, used) => {
+  const sessions = join(home, ".agent-workflow", "logs", "shop", "director", "sessions");
+  const last = readdirSync(sessions).filter((name) => name.endsWith(".jsonl")).sort().at(-1);
+  appendFileSync(join(sessions, last), `${event("allowed", used)}\n`);
+};
+const propagatedOf = (home) => taskState(home, "a").corrections[0].propagated.map(({ task, result }) => [task, result]);
+
+test("ROL-R10, FLW-R12: an impact whose branch stopped following its base is ended with why, in its record and the correction's; the one above then starts", () => {
+  const { home, file } = correctedStack("impact-not-following");
+  writeFileSync(join(home, "upkeep.mode"), "blocked\n");
+  setGate(home, 0.95);
+  step(home);
+  assert.equal(taskState(home, "b").impact.state, "due", "b has the correction, its session waits for the gate");
+  pushByHand(home, "feat/a", "work-b.txt", "a's own\n");
+  setGate(home, 0.1);
+  step(home);
+  settleUpkeep(home, "b");
+  const mark = taskState(home, "b").notFollowing;
+  assert.equal(mark.base, "feat/a");
+  const head = git(folder(home), "rev-parse", "HEAD");
+  assert.match(run(home, "--dry-run", "--once", "shop").stdout, /\(dry run\) b: would end its impact/);
+  assert.deepEqual([git(folder(home), "rev-parse", "HEAD"), taskState(home, "b").impact.state], [head, "due"]);
+  const ended = step(home);
+  assert.match(ended.stdout, /b: its impact ended without a session \(failed: feat\/b can't follow feat\/a/);
+  const b = taskState(home, "b");
+  assert.equal(b.impact, undefined);
+  const { result, summary, corrections } = b.impacts.at(-1);
+  assert.deepEqual([result, corrections.map((entry) => entry.file)], ["failed", [file]]);
+  assert.match(summary, /work-b\.txt/);
+  assert.equal(summary.includes("\n"), false);
+  assert.deepEqual(b.notFollowing, mark, "its question stays");
+  assert.deepEqual(propagatedOf(home), [["b", "failed"]]);
+  assert.match(ended.stdout, /c: an impact session checks feat\/c/, "in the same step");
+  settleImpact(home, "c");
+  assert.deepEqual(propagatedOf(home), [["b", "failed"], ["c", "unchanged"]]);
+  assert.equal(git(folder(home), "status", "--porcelain"), "", "all of it committed");
+});
+
+test("ROL-R10, FLW-R12: an impact whose base was merged before the correction reached it is ended merged, with why, and no session", () => {
+  const { home } = correctedStack("impact-merged-earlier");
+  mergeInMailbox(home, "feat/b");
+  step(home);
+  assert.equal(taskState(home, "c").base, "main");
+  assert.match(step(home).stdout, /c: its impact ended without a session \(merged: /);
+  const c = taskState(home, "c");
+  assert.deepEqual([c.impact, c.impacts.at(-1).result, c.state], [undefined, "merged", "done"]);
+  assert.deepEqual(propagatedOf(home), [["c", "merged"]]);
+  assert.equal(impactSeen(home).length, 0);
+});
+
+test("ROL-R10, FLW-D12: the corrected branch itself merged at its earlier tip isn't merged for the loop: its correction still comes up, and its impacts run", () => {
+  const { home, from } = correctedStack("impact-corrected-merged");
+  git(join(home, "mailbox.git"), "branch", "earlier", from);
+  mergeInMailbox(home, "earlier");
+  assert.match(step(home).stdout, /b: an impact session checks feat\/b/);
+  stopAll(home);
+});
+
+test("ROL-R10, ROL-R16: an impact that can't become ready is ended while a build session runs, which goes on", () => {
+  const home = repairHome("impact-ends-beside", { ids: ["a", "b"], roadmap: "- a: First\n- b: Second\n  - after: a\n- z: Last\n  - areas: z\n" });
+  const { tip } = taskState(home, "a");
+  pushByHand(home, "feat/a", "work-b.txt", "a's own\n");
+  const b = taskState(home, "b");
+  const notFollowing = { base: "feat/a", tip: b.tip, baseTip: mailboxTip(home, "feat/a"), reason: `work-b.txt ${"x".repeat(400)}`, question: "?", at: "2026-12-27T09:00:00.000Z" };
+  const impact = { state: "due", corrections: [{ task: "a", file: "20261227T080000Z-a.md", from: tip, to: tip }], at: "2026-12-27T09:00:00.000Z" };
+  writeFileSync(join(folder(home), "tasks", "b.json"), JSON.stringify({ ...b, notFollowing, impact }));
+  // The first step fetches the mailbox, the second knows that a moved.
+  step(home);
+  step(home);
+  assert.deepEqual([taskState(home, "b").impact, taskState(home, "b").impacts?.at(-1).result], [undefined, "failed"]);
+  assert.match(taskState(home, "b").impacts.at(-1).summary, /^.{300} … \(cut\)$/);
+  assert.ok(isRunning(home, "z"));
+  assert.deepEqual(results(home, "z"), [undefined], "never interrupted");
+  stopAll(home);
+});
+
 const dockerCalls = (home) => (existsSync(join(home, "docker.calls")) ? readFileSync(join(home, "docker.calls"), "utf8").split("\n").filter((line) => line && !line.includes("--help")) : []);
 
 test("DSK-R1: with no task running, the start step prunes untagged images and the build cache, the freed bytes in the log", () => {

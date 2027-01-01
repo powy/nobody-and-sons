@@ -17,6 +17,11 @@ test("FLW-R12: a correction's record keeps its propagated entries (a roadmap id 
   assert.equal("propagated" in corrected("x").corrections[0], false);
 });
 
+test("ROL-R10: an impact ended without a session has its line in the report, with why", () => {
+  const ended = [{ task: "b", result: "failed", summary: "feat/b can't follow feat/a: it conflicts" }, { task: "c", result: "merged", summary: "its base was merged without it" }];
+  assert.deepEqual(correctionLines([corrected(ended)], [`a ${FILE}`]), [`- b: impact of a's ${FILE}: failed: feat/b can't follow feat/a: it conflicts`, `- c: impact of a's ${FILE}: merged: its base was merged without it`]);
+});
+
 test("FLW-R12: each propagation is one line of the corrections, after its correction's, listed once with its own key", () => {
   const tasks = [corrected([{ task: "b", result: "unchanged", summary: "nothing here" }, { task: "c", result: "changed", summary: "renamed too", tip: P }, { task: "d", result: "blocked", summary: "two ways", question: "Rename here too?" }])];
   assert.deepEqual(correctionKeys(tasks), [`a ${FILE}`, `a ${FILE} b`, `a ${FILE} c`, `a ${FILE} d`]);
