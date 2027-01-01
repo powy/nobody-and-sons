@@ -19,6 +19,8 @@ const EXPECTED_USAGE = [
   "  ui                                       the link that opens the interface's service on this host: every project's state",
   "  ui --foreground [--port <n>]             the interface in this terminal, on http://127.8.7.38:<n> (default 8738)",
   "  ui pair [--actions] [--name <text>]      a one-time code that lets one device (a phone) into the interface from the tailnet, to read, or to act with --actions",
+  "  ui devices                               the paired devices: name, login, rights, paired on, last seen",
+  "  ui unpair <name>                         remove a paired device: the interface refuses it from its next request",
   "  pr <project> <branch>...                 branches of the mailbox to GitHub, then their PRs, after one approval; main synced first (needs the split layout)",
   "  pr <project> --check [<branch>...] [--json]  the problems of these branches, or of every branch of the mailbox not in main: sends nothing, asks nothing, needs no terminal (--json: one JSON document, the notes on standard error)",
   "  pr <project> --ready                     every ready branch of the mailbox, sent the same way, bases first: no problem, a full check passed at its tip, no work waiting in its VM, a base that is main, ready too or in an open PR",

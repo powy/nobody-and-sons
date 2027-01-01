@@ -7,7 +7,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, scryptSync } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import type { IncomingHttpHeaders, Server } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -45,14 +45,18 @@ after(() => {
 const startAgain = () => rmSync(folder, { recursive: true, force: true });
 const store = () => JSON.parse(readFileSync(storeFile, "utf8"));
 
-const pair = async (fields: object = {}, given: object = config) => {
+const nbsUi = async (fields: { action: string; [field: string]: unknown }, given: object = config) => {
   const out: string[] = [];
   const errors: string[] = [];
-  const commandLine = { command: "ui", action: "pair", actions: false, deviceName: null, ...fields };
-  const status = await run({ config: given as typeof config, commandLine, say: (line) => out.push(line), complain: (line) => errors.push(line), hostName: "secret-host", dryRun: false });
-  const text = out.join("\n");
-  return { status, text, errors: errors.join("\n"), code: text.match(/\b[A-Z0-9]{5}-[A-Z0-9]{5}\b/)?.[0] ?? "" };
+  const status = await run({ config: given as typeof config, commandLine: { command: "ui", ...fields }, say: (line) => out.push(line), complain: (line) => errors.push(line), hostName: "secret-host", dryRun: false });
+  return { status, text: out.join("\n"), errors: errors.join("\n") };
 };
+const pair = async (fields: object = {}, given: object = config) => {
+  const ran = await nbsUi({ action: "pair", actions: false, deviceName: null, ...fields }, given);
+  return { ...ran, code: ran.text.match(/\b[A-Z0-9]{5}-[A-Z0-9]{5}\b/)?.[0] ?? "" };
+};
+const list = (given: object = config) => nbsUi({ action: "devices" }, given);
+const unpair = (target: string, given: object = config) => nbsUi({ action: "unpair", target }, given);
 
 const freePort = (): Promise<number> =>
   new Promise((resolve) => {
@@ -450,6 +454,237 @@ test("RMT-R6: a device removed since its request was recognized is not written b
   const before = readFileSync(storeFile, "utf8");
   assert.equal((await recordSeen(folder, "0011223344556677", new Date())).ok, false);
   assert.equal(readFileSync(storeFile, "utf8"), before);
+});
+
+const DAY_SECONDS = 24 * 60 * 60;
+const deviceNames = (): string[] => store().devices.map(({ name }: { name: string }) => name);
+const statusOf = async (port: number, cookie: string) => (await call(port, { path: "/", headers: { cookie } })).status;
+
+test("RMT-R6: nbs ui devices prints the paired devices, and changes nothing", async () => {
+  startAgain();
+  const none = await list();
+  assert.deepEqual([none.status, existsSync(folder)], [0, false], none.errors);
+  assert.match(none.text, /no device is paired/i);
+  const { port } = await serve();
+  await pairPhone(port);
+  await pairPhone(port, { deviceName: "my tablet", actions: true });
+  const [phone, tablet] = store().devices;
+  const devices = [phone, { ...tablet, lastSeen: "2026-12-31T23:58:00.000Z" }, { ...phone, id: "ff", name: "forgotten", lastSeen: secondsAgo(91 * DAY_SECONDS) }];
+  writeFileSync(storeFile, JSON.stringify({ code: null, devices }), { mode: 0o600 });
+  const before = readFileSync(storeFile, "utf8");
+  const listed = await list();
+  assert.equal(listed.status, 0, listed.errors);
+  const utc = (time: string) => time.slice(0, 16).replace("T", " ");
+  assert.match(listed.text, new RegExp(`^phone +${LOGIN} +read +${utc(phone.created)} +${utc(phone.lastSeen)}$`, "m"));
+  assert.match(listed.text, new RegExp(`^my tablet +${LOGIN} +actions +${utc(tablet.created)} +2026-12-31 23:58$`, "m"));
+  assert.doesNotMatch(listed.text, /forgotten/, "refused already: no longer a device");
+  assert.equal(readFileSync(storeFile, "utf8"), before);
+});
+
+test("RMT-R6: nbs ui unpair removes one device, and the running server refuses its cookie at the next request", async () => {
+  startAgain();
+  const { port } = await serve();
+  const phone = await pairPhone(port);
+  const tablet = await pairPhone(port, { deviceName: "tablet" });
+  assert.deepEqual([await statusOf(port, phone), await statusOf(port, tablet)], [200, 200]);
+  const removed = await unpair("phone");
+  assert.equal(removed.status, 0, removed.errors);
+  assert.match(removed.text, /phone/);
+  assertBareRefusal(await call(port, { path: "/", headers: { cookie: phone } }), "the removed device");
+  assert.equal(await statusOf(port, tablet), 200);
+  assert.deepEqual(deviceNames(), ["tablet"]);
+  assert.equal(statSync(storeFile).mode & 0o777, 0o600);
+  assert.deepEqual(readdirSync(folder), ["devices.json"], "no lock or temporary file is left");
+  const again = await pairPhone(port);
+  assert.deepEqual([await statusOf(port, again), await statusOf(port, phone)], [200, 403], "its name is free again, its old cookie stays refused");
+});
+
+test("RMT-R6: an unknown name is refused with the names there are, and nothing is written", async () => {
+  startAgain();
+  const none = await unpair("phone");
+  assert.equal(none.status, 1);
+  assert.match(none.errors, /no device is paired/i);
+  const { port } = await serve();
+  await pairPhone(port);
+  await pairPhone(port, { deviceName: "my tablet" });
+  const before = readFileSync(storeFile, "utf8");
+  const refused = await unpair("laptop");
+  assert.deepEqual([refused.status, refused.text], [1, ""]);
+  for (const name of ["laptop", "phone", "my tablet"]) assert.ok(refused.errors.includes(`"${name}"`), refused.errors);
+  assert.equal(readFileSync(storeFile, "utf8"), before);
+});
+
+test("RMT-R6: devices are listed and removed without ui.remote too: they outlive the key", async () => {
+  startAgain();
+  await pairPhone((await serve()).port);
+  const off = { hostName: "secret-host", projects: [] };
+  assert.match((await list(off)).text, /^phone /m);
+  const removed = await unpair("phone", off);
+  assert.equal(removed.status, 0, removed.errors);
+  assert.deepEqual(deviceNames(), []);
+});
+
+test("RMT-R6: a device not seen for 90 days is refused, then removed by the server; one a minute short of it still reads", async () => {
+  startAgain();
+  const { port, log } = await serve();
+  const phone = await pairPhone(port);
+  const tablet = await pairPhone(port, { deviceName: "tablet" });
+  const lastSeen: Record<string, string> = { phone: secondsAgo(90 * DAY_SECONDS), tablet: secondsAgo(90 * DAY_SECONDS - 60) };
+  writeFileSync(storeFile, JSON.stringify({ code: null, devices: store().devices.map((device: { name: string }) => ({ ...device, lastSeen: lastSeen[device.name] })) }), { mode: 0o600 });
+  assert.equal(takeLock(lockFile, "a live run", new Date()).ok, true);
+  try {
+    const started = Date.now();
+    assertBareRefusal(await call(port, { path: "/", headers: { cookie: phone } }), "forgotten, the store held");
+    const pairPage = await call(port, { headers: { cookie: phone } });
+    assert.deepEqual([pairPage.status, pairPage.headers["set-cookie"]], [200, undefined], "the pair page, as for any device to pair");
+    assert.ok(Date.now() - started < 1500, "never waits for the lock");
+    assert.deepEqual(deviceNames(), ["phone", "tablet"], "not removed while another run holds the store");
+    assert.equal(store().devices[0].lastSeen, lastSeen.phone);
+  } finally {
+    releaseLock(lockFile);
+  }
+  // The request of another: a lost phone never comes back.
+  const seen = await call(port, { path: "/", headers: { cookie: tablet } });
+  assert.equal(seen.status, 200);
+  assert.match(String(seen.headers["set-cookie"]), /Max-Age=7776000/);
+  assert.deepEqual(deviceNames(), ["tablet"]);
+  assert.match(log.join("\n"), /"phone".*90 days/);
+  assertBareRefusal(await call(port, { path: "/", headers: { cookie: phone } }), "forgotten, then removed");
+});
+
+test("RMT-R6: a forgotten device that can't be removed is refused all the same", { skip: process.getuid?.() === 0 && "root writes everywhere" }, async () => {
+  startAgain();
+  const { port, log } = await serve();
+  const cookie = await pairPhone(port);
+  setLastSeen(secondsAgo(91 * DAY_SECONDS));
+  chmodSync(folder, 0o500);
+  try {
+    assertBareRefusal(await call(port, { path: "/", headers: { cookie } }), "a folder that can't be written");
+  } finally {
+    chmodSync(folder, 0o700);
+  }
+  assert.deepEqual(deviceNames(), ["phone"]);
+  assert.ok(log.join("\n").includes(storeFile), log.join("\n"));
+});
+
+test("RMT-R6: nbs ui unpair doesn't know a device not seen for 90 days, and removes it with the one it is asked for", async () => {
+  startAgain();
+  const { port } = await serve();
+  for (const deviceName of ["old", "phone", "tablet"]) await pairPhone(port, { deviceName });
+  const [old, ...others] = store().devices;
+  writeFileSync(storeFile, JSON.stringify({ code: null, devices: [{ ...old, lastSeen: secondsAgo(91 * DAY_SECONDS) }, ...others] }), { mode: 0o600 });
+  const unknown = await unpair("laptop");
+  assert.equal(unknown.status, 1);
+  assert.match(unknown.errors, /"phone"/);
+  assert.doesNotMatch(unknown.errors, /"old"/);
+  assert.equal((await unpair("phone")).status, 0);
+  assert.deepEqual(deviceNames(), ["tablet"]);
+});
+
+test("RMT-R6: the name of a device not seen for 90 days is free for another", async () => {
+  startAgain();
+  const { port } = await serve();
+  const old = await pairPhone(port);
+  setLastSeen(secondsAgo(91 * DAY_SECONDS));
+  const cookie = await pairPhone(port);
+  assert.deepEqual(deviceNames(), ["phone"]);
+  assert.deepEqual([await statusOf(port, cookie), await statusOf(port, old)], [200, 403]);
+});
+
+test("RMT-R5, RMT-R6: devices removed while another is seen: neither change is lost", { timeout: 60000 }, async () => {
+  startAgain();
+  const { port } = await serve();
+  const tablet = await pairPhone(port, { deviceName: "tablet" });
+  const names = Array.from({ length: 4 }, (_, index) => `phone-${index}`);
+  for (const deviceName of names) await pairPhone(port, { deviceName });
+  const source = `const { unpairDevice } = await import(${JSON.stringify(new URL("./ui-pairing-io.ts", import.meta.url).href)}); const done = await unpairDevice(process.argv[1], process.argv[2], () => new Date()); if (!done.ok) console.error(done.why); process.exit(done.ok ? 0 : 1);`;
+  let removing = names.length;
+  const removals = names.map(
+    (name) =>
+      new Promise<number | null>((resolve) => {
+        spawn(process.execPath, ["--input-type=module", "-e", source, folder, name], { stdio: ["ignore", "ignore", "inherit"] }).on("close", (status) => {
+          removing -= 1;
+          resolve(status);
+        });
+      }),
+  );
+  const { id } = store().devices[0];
+  let last = "";
+  while (removing > 0) {
+    const now = new Date();
+    if ((await recordSeen(folder, id, now)).ok) last = now.toISOString();
+    // Long enough, on a slow disk too, to leave the lock to the others.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  assert.deepEqual(await Promise.all(removals), names.map(() => 0));
+  assert.ok(last, "the other device was seen meanwhile");
+  assert.deepEqual(deviceNames(), ["tablet"]);
+  assert.equal(store().devices[0].lastSeen, last);
+  assert.equal(await statusOf(port, tablet), 200);
+});
+
+test("RMT-R5, RMT-R6: with a store held, stuck or unreadable, nbs ui unpair removes nothing and says why", { timeout: 60000 }, async () => {
+  startAgain();
+  await pairPhone((await serve()).port);
+  const before = readFileSync(storeFile, "utf8");
+  assert.equal(takeLock(lockFile, "a live run", new Date()).ok, true);
+  try {
+    const held = await unpair("phone");
+    assert.equal(held.status, 1);
+    assert.match(held.errors, /a live run/);
+    assert.match((await list()).text, /^phone /m, "the list needs no lock");
+  } finally {
+    releaseLock(lockFile);
+  }
+  const dead = JSON.stringify({ bootId: "gone", pid: 1, start: "1", what: "a dead run", started: "x" });
+  writeFileSync(lockFile, dead);
+  writeFileSync(`${lockFile}.break`, dead);
+  const stuck = await unpair("phone");
+  assert.equal(stuck.status, 1);
+  assert.ok(stuck.errors.includes(`${lockFile}.break`), stuck.errors);
+  assert.match(stuck.errors, /no nbs ui pair or unpair runs/);
+  for (const path of [lockFile, `${lockFile}.break`]) rmSync(path);
+  assert.equal(readFileSync(storeFile, "utf8"), before);
+  writeFileSync(storeFile, '{"code":', { mode: 0o600 });
+  for (const refused of [await unpair("phone"), await list()]) {
+    assert.deepEqual([refused.status, refused.text], [1, ""]);
+    assert.ok(refused.errors.includes(storeFile), refused.errors);
+  }
+  assert.equal(readFileSync(storeFile, "utf8"), '{"code":');
+});
+
+test("RMT-R6, LAY-R6: while the user's state has no folder of its own, no device is listed, removed or written as seen", async () => {
+  const root = join(scratch, "root");
+  const instance = join(root, "nbs-instance");
+  const split = { ...config, root, libvirtPool: "nbs", layout: "split" };
+  const splitStore = join(instance, "state", "ui", "devices.json");
+  for (const refused of [await list(split), await unpair("phone", split)]) {
+    assert.equal(refused.status, 1);
+    assert.match(refused.errors, /run install-host/);
+  }
+  assert.equal(existsSync(root), false, "nothing is made in its place");
+  mkdirSync(instance, { recursive: true });
+  const { port, log } = await serve(split);
+  const paired = await post(port, (await pair({ deviceName: "phone" }, split)).code);
+  const cookie = String(paired.headers["set-cookie"]?.[0]).split("; ")[0];
+  const written = JSON.parse(readFileSync(splitStore, "utf8"));
+  writeFileSync(splitStore, JSON.stringify({ ...written, devices: [{ ...written.devices[0], lastSeen: secondsAgo(61) }] }), { mode: 0o600 });
+  // A link in the folder's place: the store can still be read through it, and must not be written.
+  renameSync(instance, join(root, "elsewhere"));
+  symlinkSync(join(root, "elsewhere"), instance);
+  const before = readFileSync(splitStore, "utf8");
+  const seen = await call(port, { headers: { cookie } });
+  assert.deepEqual([seen.status, seen.headers["set-cookie"]], [303, undefined]);
+  assert.match(log.join("\n"), /is a link/);
+  for (const refused of [await list(split), await unpair("phone", split)]) {
+    assert.deepEqual([refused.status, refused.text], [1, ""]);
+    assert.match(refused.errors, /is a link/);
+  }
+  assert.equal(readFileSync(splitStore, "utf8"), before);
+  const forgotten = before.replace(/"lastSeen":"[^"]+"/, `"lastSeen":"${secondsAgo(91 * DAY_SECONDS)}"`);
+  writeFileSync(splitStore, forgotten, { mode: 0o600 });
+  assertBareRefusal(await call(port, { path: "/", headers: { cookie } }), "forgotten, its store not to be written");
+  assert.equal(readFileSync(splitStore, "utf8"), forgotten);
 });
 
 test("RMT-R6: a last-seen time that can't be written doesn't stop the page", { skip: process.getuid?.() === 0 && "root writes everywhere" }, async () => {

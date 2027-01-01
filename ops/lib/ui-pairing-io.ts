@@ -99,6 +99,11 @@ export const pairDevice = (folder: string, { code: typed, login }: { code: strin
     return { ok: true, secret };
   });
 
+/** RMT-R6: removes the device of this name: the running server refuses it from its next request. */
+export const unpairDevice = (_folder: string, _name: string, _clock: () => Date): Promise<{ ok: true } | Refused> => {
+  throw new Error("RMT-S7: not built yet");
+};
+
 /** RMT-R6: writes that a device was seen now. Never waits for the lock: a store held by another run skips it (RMT-R5). */
 export const recordSeen = (folder: string, id: string, now: Date): Promise<{ ok: true } | Refused> =>
   changeStore(
