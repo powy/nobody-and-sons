@@ -92,7 +92,10 @@ const FAILED = "failed";
 // DIR-D23: a done task keeps its answer's review time, for the host's review report; an earlier one never stays.
 // CHK-R5: `check` ({ command, log, tail }, and firstLog after a second run, CHK-D7) of a failed full check stays on the attempt, for the retry's prompt.
 // ROL-R16: an interrupted attempt keeps `sessionId`, which its session is resumed by, or `notResumed` when it couldn't be.
-export const endAttempt = (task, { now, result, reason, question, reviewTime, check, sessionId, notResumed }, maxAttempts) => {
+// ROL-R7: an attempt that blocks the task keeps `failedOn`, its "check" or a "question" (by default: a failed full check is the
+// former, anything else the latter), and, for a check, `checked`: { tip, baseTip, reviewTime?, generalReview? }, the commit it ran on,
+// the base's tip that commit held, and what the delivery would have recorded.
+export const endAttempt = (task, { now, result, reason, question, reviewTime, check, checked, failedOn = check && result === FAILED ? "check" : "question", sessionId, notResumed }, maxAttempts) => {
   const attempts = [...task.attempts.slice(0, -1).map(({ check: _earlier, ...rest }) => rest), { ...task.attempts.at(-1), endedAt: now.toISOString(), result, reason, ...(check ? { check } : {}), ...(sessionId ? { sessionId } : {}), ...(notResumed ? { notResumed } : {}) }];
   // FLW-R9, R10: a correction's failures are counted apart from the task's earlier ones (a fresh count).
   const failures = attempts.filter((attempt) => attempt.result === FAILED && attempt.correction === attempts.at(-1).correction);
@@ -100,10 +103,11 @@ export const endAttempt = (task, { now, result, reason, question, reviewTime, ch
     const { reviewTime: _earlier, ...rest } = task;
     return { ...rest, attempts, state: "done", ...(reviewTime ? { reviewTime } : {}) };
   }
-  if (result === "blocked") return { ...task, attempts, state: "blocked", question };
+  const blockedAttempts = [...attempts.slice(0, -1), { ...attempts.at(-1), failedOn, ...(failedOn === "check" && checked ? { checked } : {}) }];
+  if (result === "blocked") return { ...task, attempts: blockedAttempts, state: "blocked", question };
   if (result === FAILED && failures.length >= maxAttempts) {
     const what = failures.map((attempt, index) => `attempt ${index + 1}: ${attempt.reason}`).join("; ");
-    return { ...task, attempts, state: "blocked", question: `${failures.length} attempts failed (${what}). What should change before it is tried again?` };
+    return { ...task, attempts: blockedAttempts, state: "blocked", question: `${failures.length} attempts failed (${what}). What should change before it is tried again?` };
   }
   return { ...task, attempts, state: "waiting" };
 };

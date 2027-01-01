@@ -567,6 +567,12 @@ const judgeReviews = (paths, task, checkout) => {
   return generalReviewVerdict({ command: generalReviewCommand ?? null, logText, documentText, attempts: task.attempts, failure });
 };
 
+/** ROL-R7: the base's tip a commit of the task's branch holds: the last one merged into it; undefined when git can't tell (the base gone from the mailbox). */
+const heldBaseTip = (checkout, task, tip) => {
+  const held = git(checkout, "merge-base", `origin/${task.base ?? "main"}`, tip);
+  return held.status === 0 ? held.out : undefined;
+};
+
 /**
  * DIR-R8, CHK-R1: a done branch checked (fullCheckCommand, or its pass reused, CHK-D6) and pushed: the result as it
  * stands then. A failed check fails the attempt; a refused push blocks the task, the gate's answer in its question.
@@ -581,7 +587,8 @@ const deliver = (paths, task, settings, judged, checkout = paths.checkout) => {
   dropOldPasses(paths);
   const reused = reusedPassNote(paths, task, settings, tip);
   const { failure, recordExtras } = reused === undefined ? runFullCheck(paths, task, settings, checkout, tip) : { failure: null, recordExtras: { note: reused } };
-  if (failure !== null) return failure;
+  // ROL-R7: what a re-check needs, should this failure block the task.
+  if (failure !== null) return { ...failure, checked: { tip, baseTip: heldBaseTip(checkout, task, tip), reviewTime: judged.reviewTime, generalReview } };
   const push = git(checkout, "push", "-q", "origin", `${tip}:refs/heads/${task.branch}`);
   // FLW-S2: the tip of its own work, kept through the refreshes, tells when it is merged.
   // CUT-R6: `generalReview` stays on the task, for its review copy each time it is written again; undefined clears an earlier one.
