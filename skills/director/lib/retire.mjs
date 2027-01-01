@@ -19,13 +19,12 @@ export const isRetired = (task) => typeof task.merged === "string";
 export const worktreeFate = ({ onBranch, headSafe }) => (onBranch || headSafe ? { remove: true } : { keep: "its HEAD left the branch: commits may be there" });
 
 /**
- * The local branch's fate: { action: "delete" | "detach-delete" | "none" } or { keep: reason }. `safe`: its tip is in
- * main or in the task's last push, so nothing on it is lost.
+ * The local branch's fate: { action: "delete" | "none" } or { keep: reason }. `safe`: its tip is in main or in the
+ * task's last push, so nothing on it is lost. `checkedOutIn`: the folder that has it checked out, the checkout included, or null.
  */
-export const branchFate = ({ localTip, safe, checkedOutIn, checkoutOnIt, checkoutClean }) => {
+export const branchFate = ({ localTip, safe, checkedOutIn }) => {
   if (localTip === null) return { action: "none" };
   if (!safe) return { keep: "commits neither main nor its last push has" };
   if (checkedOutIn !== null) return { keep: `checked out in ${checkedOutIn}` };
-  if (checkoutOnIt && !checkoutClean) return { keep: "the checkout is on it with changes" };
-  return { action: checkoutOnIt ? "detach-delete" : "delete" };
+  return { action: "delete" };
 };

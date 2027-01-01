@@ -86,6 +86,7 @@ test("ROL-R16: the resumed session is told why it was interrupted, where its wor
   const text = resumePrompt(told);
   for (const part of [/interrupted/, /correction/, /feat\/b/, /nobody refused/i, /reviews?.*count/i, /\/h\/tasks\/b\.outcome\.json/, /"done"/, /"blocked"/]) assert.match(text, part);
   assert.doesNotMatch(text, /merge origin/);
+  assert.doesNotMatch(text, /the user asked/, "ROL-S29: whoever or whatever caused it");
   assert.match(resumePrompt({ ...told, merged: "main" }), /main.*merged/);
   assert.match(resumePrompt({ ...told, conflict: { base: "main", files: ["x.txt"] } }), /x\.txt[^]*merge origin\/main/);
   assert.match(resumePrompt({ ...told, fold: "Fold the commit." }), /Fold the commit\./);
