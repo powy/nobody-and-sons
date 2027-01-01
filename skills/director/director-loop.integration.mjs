@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -5038,6 +5038,40 @@ test("ROL-R6, FLW-R8, R9: a correction that the refreshes of a step free is the 
   }
 });
 
+test("ROL-R6, FLW-R8: a correction that the refreshes of a step free goes before the impact session they make ready", () => {
+  // b fails its check with a's correction in, until main brings news.txt.
+  const home = stackOfThree("walk-freed-impact", { modes: ["correct"], settings: { checkCommand: "! grep -qs corrected work-a.txt || test -f news.txt", fullCheckCommand: "true" } });
+  writeFileSync(join(home, "upkeep.mode"), "blocked\n");
+  writeCorrection(home, "20261227T080000Z", "a");
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  settleUpkeep(home, "b");
+  assert.equal(taskState(home, "b").notFollowing?.base, "feat/a");
+  const file = writeCorrection(home, "20261227T090000Z", "c");
+  step(home);
+  assert.equal(statusOf(home).correctionWaits.file, file);
+  moveMain(home, "news.txt", "main moved\n");
+  const freed = step(home);
+  assert.match(freed.stdout, /feat\/a merged into feat\/b, checked and pushed/);
+  assert.equal(taskState(home, "b").impact?.state, "due", freed.stdout);
+  assert.match(step(home).stdout, /c: started attempt 2 on feat\/c .*correction/);
+  assert.equal(taskState(home, "b").impact?.state, "due", "still to come");
+  assert.equal(settle(home, "c").state, "done");
+});
+
+test("ROL-R6, ROL-D23: a refresh's push doesn't run the project's pre-push hook: what it needs isn't installed in the corrector's worktree", () => {
+  const home = stackOfThree("walk-push-hook", { modes: ["correct"] });
+  writeCorrection(home, "20261227T080000Z", "a");
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  mkdirSync(join(shop(home), ".git", "hooks"), { recursive: true });
+  writeFileSync(join(shop(home), ".git", "hooks", "pre-push"), '#!/bin/sh\ncase "$PWD" in *-corrector) echo no node_modules >&2; exit 1;; esac\n', { mode: 0o755 });
+  writeCorrection(home, "20261227T090000Z", "c");
+  assert.match(step(home).stdout, /feat\/a merged into feat\/b, checked and pushed[^]*c: started attempt 2 on feat\/c .*correction/);
+  assert.equal(settle(home, "c").state, "done");
+});
+
 test("ROL-R6, ROL-R16: a correction whose walk the corrector's worktree can't make interrupts nothing; the status says why", () => {
   const home = stackOfThree("walk-no-worktree-live", { modes: ["sleep"] });
   writeFileSync(join(folder(home), "roadmap.md"), `${STACK_OF_THREE}- d: Alone\n`);
@@ -5067,15 +5101,18 @@ test("ROL-R6: a push of the walk that the mailbox can't take for a moment marks 
   writeCorrection(home, "20261227T080000Z", "a");
   step(home);
   assert.equal(settle(home, "a").state, "done");
-  writeCorrection(home, "20261227T090000Z", "c");
+  const file = writeCorrection(home, "20261227T090000Z", "c");
   writeFileSync(join(home, "away"), "");
   const failed = step(home);
+  assert.equal(statusOf(home).correctionWaits?.file, file);
+  assert.match(statusOf(home).correctionWaits.reason, /feat\/a into feat\/b.*the push to the mailbox failed/);
   assert.match(failed.stdout, /the push to the mailbox failed/);
   assert.equal(taskState(home, "b").notFollowing, undefined);
   assert.equal(taskState(home, "c").attempts.length, 1);
-  spawnSync("mv", [join(home, "mailbox.away"), join(home, "mailbox.git")]);
+  renameSync(join(home, "mailbox.away"), join(home, "mailbox.git"));
   assert.match(step(home).stdout, /c: started attempt 2 on feat\/c .*correction/);
   assert.ok(isAncestor(home, "feat/a", "feat/b"), "the push landed");
+  assert.equal(statusOf(home).correctionWaits, undefined);
   assert.equal(settle(home, "c").state, "done");
 });
 

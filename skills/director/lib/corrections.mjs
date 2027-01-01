@@ -74,13 +74,14 @@ const oldestFirst = (names) =>
 const goesOn = (id, tasks, items) => tasks[id]?.state === "running" || interruptedItems(items, tasks).some((item) => item.id === id);
 
 /**
- * ROL-R6: why a correction can't start whatever the loop does now, or null: the one of a branch below it is running, or the
- * walk can't reach it (walkStep's stuck). `resolved`: the pending ones that go somewhere, { correction, to }.
+ * ROL-R6: why a correction can't start whatever the loop does now, or null (one that runs started already): the one of a
+ * branch below it is running, or the walk can't reach it (walkStep's stuck). `resolved`: the pending ones that go somewhere,
+ * { correction, to }.
  */
 const waitReason = ({ to }, resolved, { tasks, merged, items, tips, contains }) => {
   const task = tasks[to.task];
   // A merged task's new one, not made yet: it starts from main.
-  if (task === undefined) return null;
+  if (task === undefined || task.state === "running") return null;
   const below = tasksBelow(task, { tasks, merged }).map((under) => under.id);
   const running = resolved.find((other) => below.includes(other.to.task) && goesOn(other.to.task, tasks, items));
   if (running !== undefined) return `the correction ${running.correction.file}, of a branch below it, ends first`;
@@ -158,6 +159,12 @@ export const nextCorrection = ({ names, tasks, merged, items = [], ended = new S
   const { correction, to } = lowest(first, new Set([first.correction.file]));
   const walk = tasks[to.task] === undefined ? null : walkStep(tasks[to.task], { tasks, merged, ...mailbox });
   return { file: correction.file, task: to.task, ...(to.newTask ? { newTask: to.newTask } : {}), ...(walk === null ? {} : { walk }) };
+};
+
+/** ROL-R6: what nextCorrection says once the files it refuses are set aside: the next correction to run, or null. */
+export const nextRunnable = (view) => {
+  const found = nextCorrection(view);
+  return found?.refuse === undefined ? found : nextRunnable({ ...view, names: view.names.filter((name) => name !== found.file) });
 };
 
 /**

@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { walkStep } from "./stack-walk.mjs";
-import { interruptingCorrection, nextCorrection, stuckCorrections, withCorrectionsHeld } from "./corrections.mjs";
+import { interruptingCorrection, nextCorrection, nextRunnable, stuckCorrections, withCorrectionsHeld } from "./corrections.mjs";
 
 const task = (id, base, extra = {}) => ({ id, branch: `feat/${id}`, state: "done", tip: `${id}1`, base, attempts: [{ startedAt: "2026-12-27T08:00:00.000Z", session: "s.jsonl", result: "done" }], ...extra });
 /** The stack a ← b ← c ← d, on main, each task changed by `changes` (id → fields). */
@@ -92,6 +92,19 @@ test("ROL-R6: a correction doesn't start while the one below it runs", () => {
   const stuck = stuckCorrections(running);
   assert.deepEqual(stuck.map(({ file }) => file), [FILES.c]);
   assert.ok(stuck[0].reason.includes(FILES.a), stuck[0].reason);
+});
+
+test("ROL-R6, FLW-R8: a correction that runs isn't one that waits, though a branch below it now lacks its base's tip", () => {
+  const below = { b: { state: "blocked" } };
+  assert.deepEqual(stuckCorrections(pending(["c"], stack({ ...below, c: { state: "running" } }), CORRECTED)), []);
+  assert.deepEqual(stuckCorrections(pending(["c"], stack(below), CORRECTED)).map(({ file }) => file), [FILES.c]);
+});
+
+test("ROL-R6, ROL-D23: the walk of the correction that runs next is known beside files to refuse", () => {
+  const view = pending(["c"], stack(), CORRECTED);
+  const walked = { file: FILES.c, task: "c", walk: { bring: { id: "b", base: "feat/a" } } };
+  assert.deepEqual(nextRunnable({ ...view, names: ["notes.md", "20261227T070000Z-nobody.md", FILES.c] }), walked);
+  assert.equal(nextRunnable({ ...view, names: ["notes.md"] }), null);
 });
 
 test("ROL-R6: the roadmap sees a task between two attempts whose correction is pending as blocked, the others as they are", () => {
