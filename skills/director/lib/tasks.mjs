@@ -71,7 +71,7 @@ export const judgeAttempt = ({ task, ...rest }) => judgeSession({ ...rest, start
 /**
  * DIR-R11, FLW-R5: how a running session stands (a task's attempt, an upkeep session): null while it lives within
  * its time from `startedAt` (`minutes` when given, FLW-D25, else taskHours); else stopped, failed, quota, done or
- * blocked, as judgeAttempt says, or interrupted: `interruptedFor`, the correction's file it is ended for (ROL-R16).
+ * blocked, as judgeAttempt says, or interrupted: `interruptedFor`, the correction it is ended for, its file or "of <branch>: <why>" (ROL-R16).
  */
 export const judgeSession = ({ startedAt, answerFile, now, alive, taskHours, minutes, quotaRefused, stopRequested, interruptedFor, outcomeText }) => {
   const limit = minutes === undefined ? { ms: taskHours * HOUR_MS, text: `${taskHours} hours` } : { ms: minutes * MINUTE_MS, text: `${minutes} minutes` };

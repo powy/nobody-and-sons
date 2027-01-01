@@ -152,3 +152,13 @@ test("FLW-R11: the prompt says what gets a result refused: a branch merged in, a
   assert.match(text, /no .*merge/i);
   assert.match(text, /local branch/);
 });
+
+test("ROL-R8: the prompt names the folder the session works in and its branch; a started impact records that folder; due again or ended, it is gone", () => {
+  const [b] = impactsDue(stack(), correction, new Set());
+  const text = impactPrompt({ project: "shop", task: b, impact: b.impact, outcomePath: "/o.json", checkCommand: "npm test", correctionsFolder: "/d/corrections", folder: "/h/shop-corrector" });
+  assert.match(text, /\/h\/shop-corrector\b.*feat\/b/);
+  const started = impactStarted(b, { now: T0, session: "s", pid: 42, returnTo: { branch: "", sha: N }, checkout: "/h/shop-corrector" });
+  assert.equal(started.impact.checkout, "/h/shop-corrector");
+  assert.equal(impactEnded(started, { now: T1, result: "stopped", summary: "x" }).impact.checkout, undefined);
+  assert.equal(impactEnded(started, { now: T1, result: "failed", summary: "x" }).impacts[0].checkout, undefined);
+});

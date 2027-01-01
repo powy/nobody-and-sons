@@ -4,7 +4,7 @@
 import { fullCheckAdvice } from "./full-check.mjs";
 import { taskOfBranch } from "./follow.mjs";
 import { judgeSession } from "./tasks.mjs";
-import { mergesText, refusal } from "./upkeep.mjs";
+import { folderText, INSTALL_TEXT, mergesText, refusal } from "./upkeep.mjs";
 
 /** The tasks below the given one, nearest first, through each recorded base (a cycle stops the walk). */
 const basesOf = (tasks, task, seen = new Set([task.id])) => {
@@ -56,10 +56,10 @@ export const nextImpact = (tasks, { order, merged, ready }) =>
     .map((id) => tasks[id])
     .find((task) => task !== undefined && open(task, merged) && task.impact?.state === "due" && !basesOf(tasks, task).some((base) => holdsAbove(base, merged)) && ready(task));
 
-/** FLW-R11: the task once its impact session started: `impact` running, as an upkeep's (session, pid, identity, startedAt, returnTo, localBranches). */
-export const impactStarted = (task, { now, session, pid, identity = {}, returnTo, localBranches }) => ({
+/** FLW-R11: the task once its impact session started: `impact` running, as an upkeep's (session, pid, identity, startedAt, returnTo, checkout, localBranches). */
+export const impactStarted = (task, { now, session, pid, identity = {}, returnTo, checkout, localBranches }) => ({
   ...task,
-  impact: { ...task.impact, state: "running", session, pid, startTicks: identity.startTicks, bootId: identity.bootId, startedAt: now.toISOString(), returnTo, ...(localBranches ? { localBranches } : {}) },
+  impact: { ...task.impact, state: "running", session, pid, startTicks: identity.startTicks, bootId: identity.bootId, startedAt: now.toISOString(), returnTo, ...(checkout ? { checkout } : {}), ...(localBranches ? { localBranches } : {}) },
 });
 
 /** FLW-R11: how the running impact session stands, as DIR-R11 judges an attempt: null while it lives; else {result, reason, question?}. */
@@ -90,7 +90,7 @@ const commitsProblem = ({ mergeInProgress, dirty, hasTip, merges = [], hasMerges
 export const impactProblem = ({ changed = [], ...left }) => refusal(commitsProblem(left), changed);
 
 /** The impact as it was due: the session's fields gone. */
-const asDue = ({ state: _state, session: _session, pid: _pid, startTicks: _ticks, bootId: _boot, startedAt: _started, returnTo: _return, localBranches: _branches, ...due }) => ({ ...due, state: "due" });
+const asDue = ({ state: _state, session: _session, pid: _pid, startTicks: _ticks, bootId: _boot, startedAt: _started, returnTo: _return, checkout: _checkout, localBranches: _branches, ...due }) => ({ ...due, state: "due" });
 
 /**
  * FLW-R11, R12: the task once its impact session ended with `result` (changed, unchanged, blocked, failed, merged):
@@ -127,12 +127,13 @@ export const propagationRecorded = (corrected, { file, task, result, summary, qu
 };
 
 /** FLW-R11: the impact session's prompt: per correction, its remark's path and its diff's command; check this branch for the same change, only that; how to answer. */
-export const impactPrompt = ({ project, task, impact, outcomePath, checkCommand, fullCheckCommand = null, correctionsFolder, rules }) => {
+export const impactPrompt = ({ project, task, impact, outcomePath, checkCommand, fullCheckCommand = null, correctionsFolder, folder, rules }) => {
   const each = impact.corrections.map(
     (entry) => `- task ${entry.task}: the remark is in ${correctionsFolder}/done/${entry.file}; the change it made: git diff ${entry.from} ${entry.to}`,
   );
   return [
     `You are an impact session of the director of ${project}, working unattended: the branch ${task.branch} (task ${task.id}) is built on a branch the user corrected. Follow the project's AGENTS.md${rules ? `; the director's rules are in ${rules}` : ""}.`,
+    `${folderText(folder, task.branch)} ${INSTALL_TEXT}`,
     `The corrections, already merged into ${task.branch} (HEAD, detached at its tip):\n${each.join("\n")}`,
     `Read each remark and its change, then check whether ${task.branch}'s own work needs the same change: the same mistake repeated, a name or a behaviour the remark changed and this branch's work also uses. Make that change and nothing else, in commits on top; none when nothing here needs it. Run \`${checkCommand ?? "the project's checks"}\` before you end.`,
     "Never a rebase; don't switch branch, don't reset, don't push: the loop checks, pushes and records your result. It refuses a result that holds a merge, or when a local branch was made, moved or deleted: make no merge, and leave the local branches as they are.",
