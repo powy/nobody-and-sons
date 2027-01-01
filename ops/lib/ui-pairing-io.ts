@@ -1,6 +1,6 @@
 // RMT-R5, RMT-R6: the store of pairing codes and devices, changed under one lock: nbs ui pair makes a code, nbs ui unpair
-// removes a device, the interface's server tries a code, writes when a device was last seen and removes the forgotten
-// ones. The decisions are in ops/lib/ui-pairing.ts and ops/lib/ui-devices.ts.
+// removes a device, the interface's server tries a code, writes when a device was last seen and removes the ones
+// unseen for 90 days. The decisions are in ops/lib/ui-pairing.ts and ops/lib/ui-devices.ts.
 import { randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
@@ -121,7 +121,7 @@ export const unpairDevice = (folder: string, name: string, clock: () => Date): P
 export const removeUnseen = (folder: string, clock: () => Date): Promise<{ ok: true } | Refused> =>
   changeStore(
     folder,
-    "forgotten devices being removed",
+    "unseen devices being removed",
     clock,
     (store, write) => {
       write(store);

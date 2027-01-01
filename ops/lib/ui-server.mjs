@@ -482,7 +482,7 @@ const complainOnceAMinute = (server, what, line) => {
 
 /**
  * RMT-R4: what this request may get, with the devices read from their store at each request of the remote name.
- * RMT-R6: the ones not seen for 90 days are no devices any more, for any path; `forgotten` are those still in the store.
+ * RMT-R6: the ones not seen for 90 days are no devices any more, for any path; `unseen` are those still in the store.
  */
 const accessOf = (server, path, request) => {
   const remote = server.config.ui?.remote;
@@ -492,15 +492,15 @@ const accessOf = (server, path, request) => {
   const paired = stored?.ok ? withoutUnseen(stored.store, new Date()).devices : [];
   const devices = stored && !stored.ok ? null : paired;
   const access = classifyRequest({ remote, port: server.port, headers: request.headers, method: request.method, path, peer: request.socket.remoteAddress, devices, locks: server.locks, now: performance.now() });
-  return { access, forgotten: inStore.filter((device) => !paired.includes(device)) };
+  return { access, unseen: inStore.filter((device) => !paired.includes(device)) };
 };
 
 /** RMT-R6: removes from the store the devices it still holds after 90 days unseen; when it can't, the next request tries again. */
-const removeForgotten = async (server, forgotten) => {
+const cleanStore = async (server, unseen) => {
   const removed = await changeDevices(server, () => removeUnseen(server.devices, () => new Date()));
-  const names = forgotten.map(({ name }) => JSON.stringify(name)).join(", ");
+  const names = unseen.map(({ name }) => JSON.stringify(name)).join(", ");
   if (removed.ok) server.complain(`nbs ui: removed ${names}: not seen for ${DEVICE_DAYS} days`);
-  else complainOnceAMinute(server, "forgotten", `nbs ui: ${names}, not seen for ${DEVICE_DAYS} days, was not removed (it is refused all the same): ${removed.why}`);
+  else complainOnceAMinute(server, "unseen", `nbs ui: ${names}, not seen for ${DEVICE_DAYS} days, was not removed (it is refused all the same): ${removed.why}`);
 };
 
 /** RMT-R12: one more unknown device cookie under this login. Timed by performance.now(): a lock must not follow the host's clock. */
@@ -545,8 +545,8 @@ const showPage = (server, path, formToken, response) => {
 const route = async (server, request, response) => {
   // RMT-R4: the remote name has its own rules: the launch secret is not even looked at there.
   const path = requestPath(request.url);
-  const { access, forgotten } = accessOf(server, path, request);
-  if (forgotten.length > 0) await removeForgotten(server, forgotten);
+  const { access, unseen } = accessOf(server, path, request);
+  if (unseen.length > 0) await cleanStore(server, unseen);
   if (access.kind === "misdirected") {
     complainOnceAMinute(server, "host", `nbs ui: a request for another address was refused (421). Its Host: ${hostForLog(request.headers.host)}`);
     return send(response, 421, refusalPage(421));

@@ -1,5 +1,5 @@
-// RMT-R6: managing the paired devices, the pure part: which ones are forgotten, the list nbs ui devices prints, and
-// what nbs ui unpair removes. The store is read and written by ops/lib/ui-pairing-io.ts.
+// RMT-R6: managing the paired devices, the pure part: which ones went unseen too long, the list nbs ui devices
+// prints, and what nbs ui unpair removes. The store is read and written by ops/lib/ui-pairing-io.ts.
 import { DEVICE_DAYS } from "./ui-pairing.ts";
 import type { Device, PairingStore } from "./ui-pairing.ts";
 

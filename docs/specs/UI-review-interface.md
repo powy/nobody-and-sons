@@ -81,7 +81,7 @@ Feature flag: none — each slice adds a command or a page that nothing else use
 S1 is the simplest complete path: a server the user can open, safe because it only reads. S2 adds the buttons but only ever with `--dry-run`, so the request checks (token, origin, one at a time) are in place and reviewed before anything can change the system. S2 also keeps every run's output, so when S3 opens the real runs (behind the dry run's one-time token, root kept out), a closed tab never loses what `nbs stop` couldn't bring back. The launch secret and the frame headers come with S1, the first slice that serves pages.
 
 ## Contracts
-- `nbs ui [--host <name>]` and `nbs ui --foreground [--port <n>] [--host <name>]` (S1, changed by RMT-S1): a command of `ops/nbs.mjs`. `nbs ui pair` (RMT-S5) is in the RMT spec.
+- `nbs ui [--host <name>]` and `nbs ui --foreground [--port <n>] [--host <name>]` (S1, changed by RMT-S1): a command of `ops/nbs.mjs`. `nbs ui pair` (RMT-S5), `nbs ui devices` and `nbs ui unpair` (RMT-S7) are in the RMT spec.
 - The run files under `~/.local/state/nbs/ui-runs/` (S2): plain text, one per run, named `<UTC date to the millisecond, like 2026-12-04T13-05-09-123Z>_<action>[_<target>]_<dry-run|real>.log`, ending with the exit status. Form bodies over 4 KiB are refused.
 
 ## Test plan

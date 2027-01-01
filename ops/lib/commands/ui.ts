@@ -46,20 +46,29 @@ export const ui: CommandModule = {
 const STARTING_TRIES = 20;
 const STARTING_WAIT_MS = 500;
 
-/** RMT-R5: makes a pairing code and prints it with the address to open; refused without ui.remote (exit 1). */
-const runPair = async ({ config, commandLine, say, complain }: CommandContext): Promise<number> => {
+/** The folder of the store of devices, or null once the user is told why it can't be used (LAY-R6). */
+const devicesFolder = async ({ config, commandLine, complain }: CommandContext): Promise<string | null> => {
   const { homedir } = await import("node:os");
   const { userStatePaths } = await import("../layout.mjs");
-  const { makeCode } = await import("../ui-pairing-io.ts");
   const { userStateRefusal } = await import("../user-state.mjs");
+  const refusal = userStateRefusal(config);
+  if (refusal) complain(`nbs ui ${commandLine.action}: ${refusal}`);
+  return refusal ? null : userStatePaths(config, process.env, homedir()).ui;
+};
+
+/** RMT-R5: makes a pairing code and prints it with the address to open; refused without ui.remote (exit 1). */
+const runPair = async (context: CommandContext): Promise<number> => {
+  const { config, commandLine, say, complain } = context;
+  const { makeCode } = await import("../ui-pairing-io.ts");
   const remote = (config.ui as { remote: Remote } | undefined)?.remote;
-  const refusal = remote ? userStateRefusal(config) : "remote access is off: this host's file has no ui.remote (config/README.md)";
-  if (!remote || refusal) {
-    complain(`nbs ui pair: ${refusal}`);
+  if (!remote) {
+    complain("nbs ui pair: remote access is off: this host's file has no ui.remote (config/README.md)");
     return 1;
   }
+  const folder = await devicesFolder(context);
+  if (folder === null) return 1;
   const rights = commandLine.actions ? "actions" : "read";
-  const made = await makeCode(userStatePaths(config, process.env, homedir()).ui, { name: commandLine.deviceName as string | null, rights }, () => new Date());
+  const made = await makeCode(folder, { name: commandLine.deviceName as string | null, rights }, () => new Date());
   if (!made.ok) {
     complain(`nbs ui pair: ${made.why}`);
     return 1;
@@ -70,20 +79,7 @@ const runPair = async ({ config, commandLine, say, complain }: CommandContext): 
   return 0;
 };
 
-/**
- * RMT-R6: the folder of the store of devices, or null once the user is told why it can't be used. Without ui.remote
- * too: devices paired before the key was taken out can still be seen and removed.
- */
-const devicesFolder = async ({ config, commandLine, complain }: CommandContext): Promise<string | null> => {
-  const { homedir } = await import("node:os");
-  const { userStatePaths } = await import("../layout.mjs");
-  const { userStateRefusal } = await import("../user-state.mjs");
-  const refusal = userStateRefusal(config);
-  if (refusal) complain(`nbs ui ${commandLine.action}: ${refusal}`);
-  return refusal ? null : userStatePaths(config, process.env, homedir()).ui;
-};
-
-/** RMT-R6: prints the paired devices; it reads only. */
+/** RMT-R6: prints the paired devices; it reads only. Like runUnpair, it works without ui.remote: devices outlive the key (RMT-D23). */
 const runDevices = async (context: CommandContext): Promise<number> => {
   const { deviceLines, withoutUnseen } = await import("../ui-devices.ts");
   const { readStore } = await import("../ui-pairing-io.ts");
