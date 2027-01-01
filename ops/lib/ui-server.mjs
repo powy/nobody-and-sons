@@ -318,6 +318,8 @@ const run = async (server, action, response) => {
     const refused = admitRun(claim.running);
     return send(response, refused.status, refused.page);
   }
+  // UI-R7, PRV-D10: a real run without a dry run first ends every other offer too, as one started by its token does.
+  if (!action.dryRun) server.pending = new Map();
   server.running = { label: action.label, started: startedText, stop: null };
   try {
     let fileError = null;
@@ -353,9 +355,9 @@ const run = async (server, action, response) => {
     const offer = offerFor(server, action, result);
     // Nothing runs any more once the page says so.
     releaseRun(server);
-    // PRV-R7: after a real review prepare, the reports it wrote, whatever its exit status (one project may fail alone).
+    // PRV-R7: after a review prepare (always real, PRV-D10), the reports it wrote, whatever its exit status (one project may fail alone).
     // Exit 75: refused, another prepare runs (PRV-D6); what it writes meanwhile is not this run's.
-    const links = isRealPrepare(action) && result.status !== PREPARE_BUSY ? reportLinksHtml(reportsSince(reportEntries(server), started.getTime())) : "";
+    const links = isPrepare(action) && result.status !== PREPARE_BUSY ? reportLinksHtml(reportsSince(reportEntries(server), started.getTime())) : "";
     if (!response.destroyed) response.end(runPageEnd({ ...result, ...(fileError ? { fileError } : {}), pageSkipped: page.skipped() }, offer, action.script ?? "nbs", links));
   } finally {
     releaseRun(server);
@@ -374,7 +376,7 @@ const runRequest = async (server, request, response) => {
   const refusal = checkPost({ headers: request.headers, token: fields.token, formToken: server.formToken, port: server.port });
   if (refusal) return send(response, 403, refusalPage(403, refusal));
   const running = currentRun(server);
-  // UI-R7: a real run only through the token its dry run's page carried, used up as it starts (kept when refused).
+  // UI-R7: the real run of a dry run only through the token that run's page carried, used up as it starts (kept when refused).
   if (fields.real !== undefined) {
     const started = startReal(server.pending, running, fields.real, { now: Date.now(), hostName: server.config.hostName });
     server.pending = started.pending;
@@ -388,7 +390,7 @@ const runRequest = async (server, request, response) => {
   return run(server, action, response);
 };
 
-const isRealPrepare = (action) => !action.dryRun && (action.action === "review-prepare" || action.action === "review-prepare-all");
+const isPrepare = (action) => action.action === "review-prepare" || action.action === "review-prepare-all";
 
 // PRV-R7: the reports of the declared projects, with when each was last written; a folder that can't be read has none.
 const reportEntries = (server) =>
