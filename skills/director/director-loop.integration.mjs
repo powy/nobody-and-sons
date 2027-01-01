@@ -33,7 +33,7 @@ const event = (status = "allowed", utilization = 0.1) =>
 const STUB = `#!/bin/sh
 { printf '%s\n' "$@"; echo "--- end of call ---"; } >> "$HOME/claude.calls"
 case "$*" in *"Reply with: ok"*) cat "$HOME/event.json"; exit 0;; esac
-# FLW-S6: an impact session (in the checkout, at the branch's tip), its own modes in impact.mode, one per session, the
+# FLW-S6: an impact session (in the corrector's worktree, at the branch's tip), its own modes in impact.mode, one per session, the
 # last repeating; none: it answers that nothing needs changing.
 if [ -n "$DIRECTOR_IMPACT" ]; then
   i=$(cat "$HOME/impact.count" 2>/dev/null || echo 0); i=$((i + 1)); echo $i > "$HOME/impact.count"
@@ -43,6 +43,7 @@ if [ -n "$DIRECTOR_IMPACT" ]; then
   case "$im" in
     change) echo "same change" > "impact-$DIRECTOR_IMPACT.txt"; git add -A; git commit -qm "fix: $DIRECTOR_IMPACT as the correction below"
             printf '{"outcome":"done","summary":"renamed here too"}' > "$DIRECTOR_OUTCOME";;
+    litter) echo scratch > scratch.txt; printf '{"outcome":"done","summary":"nothing here needs it"}' > "$DIRECTOR_OUTCOME";;
     change-merges) git merge -q --no-edit origin/feat/other; printf '{"outcome":"done","summary":"merged it here"}' > "$DIRECTOR_OUTCOME";;
     moves-sleep) git branch -f side HEAD; trap 'exit 130' INT; echo moved >> "$HOME/moved"; while :; do sleep 1; done;;
     change-moves) echo "same change" > "impact-$DIRECTOR_IMPACT.txt"; git add -A; git commit -qm "fix: $DIRECTOR_IMPACT as the correction below"; git branch -f side HEAD
@@ -53,12 +54,13 @@ if [ -n "$DIRECTOR_IMPACT" ]; then
   esac
   exit 0
 fi
-# FLW-S3: an upkeep session (in the checkout, at a refresh's merge), its own modes in upkeep.mode, one per session, the
+# FLW-S3: an upkeep session (in the corrector's worktree, at a refresh's merge), its own modes in upkeep.mode, one per session, the
 # last repeating; none: it ends without an answer.
 if [ -n "$DIRECTOR_UPKEEP" ]; then
   u=$(cat "$HOME/upkeep.count" 2>/dev/null || echo 0); u=$((u + 1)); echo $u > "$HOME/upkeep.count"
   up=$(sed -n "\${u}p" "$HOME/upkeep.mode" 2>/dev/null); [ -n "$up" ] || up=$(tail -n 1 "$HOME/upkeep.mode" 2>/dev/null)
   echo "upkeep $DIRECTOR_UPKEEP $DIRECTOR_BRANCH $(git rev-parse HEAD) $(git rev-parse -q --verify MERGE_HEAD >/dev/null && echo merging || echo merged) $PWD" >> "$HOME/upkeeps.seen"
+  [ ! -f work-a.txt ] || cp work-a.txt "$HOME/conflict.seen"
   cat "$HOME/event.json"
   case "$up" in
     resolve) printf 'a\\nmain own\\n' > work-a.txt; git add -A; git commit -q --no-edit
@@ -2467,7 +2469,7 @@ test("FLW-R6: a refreshed branch whose check fails is marked, nothing pushed, th
   assert.equal(git(shop(home), "status", "--porcelain"), "");
 });
 
-test("FLW-R5: a conflicting refresh gets one upkeep session on the upkeep model, in the checkout at the merge; its resolution checked, pushed, the branch's work tip; the checkout put back", () => {
+test("FLW-R5: a conflicting refresh gets one upkeep session on the upkeep model, in the corrector's worktree at the merge; its resolution checked, pushed, the branch's work tip; the checkout left alone", () => {
   const home = makeHome("upkeep-conflict", { roadmap: "- a: First\n", settings: { checkCommand: RECORD_CHECK, fullCheckCommand: RECORD_CHECK, upkeepModel: "haiku", upkeepEffort: "low" } });
   writeFileSync(join(home, "upkeep.mode"), "resolve\n");
   step(home);
@@ -2484,7 +2486,7 @@ test("FLW-R5: a conflicting refresh gets one upkeep session on the upkeep model,
   assert.match(result.stdout, /a: the upkeep session resolved it: main merged into feat\/a, checked and pushed/);
   const seen = upkeepSeen(home);
   assert.equal(seen.length, 1, "one session");
-  assert.equal(seen[0], `upkeep a feat/a ${before.tip} merging ${shop(home)}`, "at the branch's tip, the merge in progress, in the checkout");
+  assert.equal(seen[0], `upkeep a feat/a ${before.tip} merging ${corrector(home)}`, "at the branch's tip, the merge in progress, in the corrector's worktree");
   const tip = mailboxTip(home, "feat/a");
   assert.ok(isAncestor(home, "main", "feat/a"));
   assert.ok(isAncestor(home, before.tip, "feat/a"), "the branch's work kept");
@@ -2495,7 +2497,7 @@ test("FLW-R5: a conflicting refresh gets one upkeep session on the upkeep model,
   assert.equal(task.upkeeps.at(-1).result, "done");
   assert.equal(checksRan(home).at(-1), tip, "the check ran on what was pushed");
   assert.equal(git(shop(home), "rev-parse", "feat/a"), tip, "the local branch moved");
-  assert.equal(git(shop(home), "branch", "--show-current"), branchBefore, "the checkout put back");
+  assert.equal(git(shop(home), "branch", "--show-current"), branchBefore, "the checkout left alone");
   assert.equal(git(shop(home), "status", "--porcelain"), "");
   assert.equal(git(folder(home), "status", "--porcelain"), "", "the new state committed");
   assert.equal(sessionCount(home), 1, "no task session for it");
@@ -2590,14 +2592,15 @@ test("FLW-D25 (review): the files a failed short session left are kept at a ref,
   const ref = git(shop(home), "for-each-ref", "--format=%(refname)", "refs/nbs/found-files/");
   assert.equal(git(shop(home), "show", `${ref}^3:scratch.txt`), "scratch");
   assert.equal(git(shop(home), "stash", "list"), "", "no later session can pop them");
-  assert.deepEqual([git(shop(home), "branch", "--show-current"), git(shop(home), "rev-parse", "HEAD")], ["", before.tip], "the checkout back where it was");
+  assert.deepEqual([git(shop(home), "branch", "--show-current"), git(shop(home), "rev-parse", "HEAD")], ["", before.tip], "the checkout where it was");
+  assert.equal(git(corrector(home), "status", "--porcelain"), "");
   step(home);
   assert.equal(taskState(home, "a").upkeep.kind, "long");
   settleUpkeep(home, "a");
   assert.equal(taskState(home, "a").upkeeps.at(-1).result, "done");
 });
 
-test("FLW-D25 (review): a repository a short session made in the checkout, which a stash leaves there, is said to be removed by hand", () => {
+test("FLW-D25 (review): a repository a short session made in its folder, which a stash leaves there, is said to be removed by hand", () => {
   const { home } = smallConflict("short-nested", ["nested"]);
   assert.match(settleUpkeep(home, "a").stdout, /scratch\.txt.*: kept at refs\/nbs\/found-files\/\S+; still there, to remove by hand: .*nested/);
 });
@@ -2786,11 +2789,12 @@ test("FLW-R5: a session that says done with the merge left open is not pushed: t
   assert.equal(git(shop(home), "branch", "--show-current"), branchBefore);
   assert.equal(git(shop(home), "status", "--porcelain"), "");
   assert.equal(existsSync(join(shop(home), ".git", "MERGE_HEAD")), false);
+  assertCorrectorClean(home, before.tip);
 });
 
 /** A home whose task a is done, main then in conflict with it, and an upkeep session started in that mode. */
-const startedUpkeep = (name, mode, prepare = () => {}) => {
-  const home = makeHome(name, { roadmap: "- a: First\n" });
+const startedUpkeep = (name, mode, prepare = () => {}, settings = {}) => {
+  const home = makeHome(name, { roadmap: "- a: First\n", settings });
   writeFileSync(join(home, "upkeep.mode"), `${mode}\n`);
   step(home);
   const before = settle(home, "a");
@@ -2810,8 +2814,9 @@ const assertRefused = (home, before, place, reason) => {
   assert.match(a.upkeeps[0].reason, reason);
   assert.equal(a.upkeeps[0].reason.includes("\n"), false, "one line in the record");
   assert.match(a.notFollowing.reason, reason);
-  assert.deepEqual([git(shop(home), "branch", "--show-current"), git(shop(home), "rev-parse", "HEAD")], place, "the checkout put back");
+  assert.deepEqual([git(shop(home), "branch", "--show-current"), git(shop(home), "rev-parse", "HEAD")], place, "the checkout left alone");
   assert.equal(git(shop(home), "status", "--porcelain"), "");
+  assert.deepEqual([git(corrector(home), "branch", "--show-current"), git(corrector(home), "rev-parse", "HEAD")], ["", before.tip], "the corrector's worktree back at the branch's tip");
 };
 
 /** A branch feat/other pushed to the mailbox, that no session is asked to merge. */
@@ -2859,8 +2864,6 @@ test("FLW-R5: a session that changed local branches: its result refused; the mov
   const { home, before, place } = startedUpkeep("upkeep-moves", "moves", (each) => {
     git(shop(each), "branch", "side", "origin/main");
     git(shop(each), "branch", "gone", "origin/main");
-    // The checkout goes back to a branch that the session deletes.
-    git(shop(each), "switch", "-q", "gone");
   });
   const at = taskState(home, "a").upkeep.localBranches;
   assert.deepEqual([at.side, at.gone, at.extra], [localTip(home, "main"), localTip(home, "main"), undefined], "recorded before the session");
@@ -2920,6 +2923,17 @@ test("FLW-D22 (review): a branch that moved in another worktree meanwhile is lef
   assert.match(result.stdout, /side.*left there: checked out in .*by-hand/);
 });
 
+test("ROL-R8, FLW-D22: a branch someone moved in the checkout while a session runs is left there, said, and their files with it; the result refused", () => {
+  const { home, before } = startedUpkeep("upkeep-checkout-moved", "wait-resolve", (each) => git(shop(each), "switch", "-q", "-c", "side", "origin/main"));
+  waitFor(() => upkeepSeen(home).length === 1, "the upkeep session");
+  commitFile(shop(home), "mine.txt", "by hand\n", "feat: by hand");
+  const mine = localTip(home, "side");
+  writeFileSync(join(home, "go"), "");
+  const result = settleUpkeep(home, "a");
+  assertRefused(home, before, ["side", mine], /side/);
+  assert.ok(result.stdout.includes(`left there: checked out in ${shop(home)}`), result.stdout);
+});
+
 test("FLW-D22 (review): a loop that died after its push, before its record, finds its own move of the branch: done, the branch at the pushed tip", () => {
   const { home } = startedUpkeep("upkeep-died-after-push", "wait-resolve");
   waitFor(() => upkeepSeen(home).length === 1, "the upkeep session");
@@ -2929,8 +2943,8 @@ test("FLW-D22 (review): a loop that died after its push, before its record, find
   settleUpkeep(home, "a");
   const pushed = mailboxTip(home, "feat/a");
   assert.equal(localTip(home, "feat/a"), pushed);
-  // As the loop left it: the checkout at the session's commit, the task still running, the answer not set aside.
-  git(shop(home), "switch", "-q", "--detach", pushed);
+  // As the loop left it: the corrector's worktree at the session's commit, the task still running, the answer not set aside.
+  git(corrector(home), "switch", "-q", "--detach", pushed);
   writeFileSync(file, running);
   writeFileSync(join(folder(home), "tasks", "a.upkeep.outcome.json"), '{"outcome":"done","summary":"kept both"}');
   step(home);
@@ -2989,6 +3003,7 @@ test("FLW-R5: while an upkeep session runs no task starts; a stop interrupts it 
   assert.equal(a.upkeeps.at(-1).result, "stopped");
   assert.equal(git(shop(home), "status", "--porcelain"), "");
   assert.equal(existsSync(join(shop(home), ".git", "MERGE_HEAD")), false);
+  assertCorrectorClean(home, a.tip);
 });
 
 test("FLW-R5 (review): an answer that isn't JSON fails the session and marks the branch; it is set aside, the loop goes on", () => {
@@ -3419,7 +3434,7 @@ test("FLW-R11: after a correction, each branch above is refreshed, then read by 
   const first = step(home);
   assert.match(first.stdout, /b: an impact session checks feat\/b against the correction 20261216T090000Z-a\.md/);
   assert.ok(isAncestor(home, to, "feat/b") && isAncestor(home, "feat/b", "feat/c"), "refreshed first, both");
-  assert.equal(impactSeen(home)[0], `impact b feat/b ${mailboxTip(home, "feat/b")} ${shop(home)}`, "in the checkout, at the branch's tip");
+  assert.equal(impactSeen(home)[0], `impact b feat/b ${mailboxTip(home, "feat/b")} ${corrector(home)}`, "in the corrector's worktree, at the branch's tip");
   const call = impactCalls(home)[0];
   assert.ok(call.includes("\n--model\nhaiku\n--effort\nlow\n"), "the upkeep role");
   assert.ok(call.includes(join(folder(home), "corrections", "done", file)), "the remark's path");
@@ -3538,6 +3553,7 @@ test("FLW-R11: while an impact session runs no task starts; a stop interrupts it
   const b = taskState(home, "b");
   assert.equal(b.impact.state, "due", "tried again later");
   assert.equal(git(shop(home), "status", "--porcelain"), "");
+  assertCorrectorClean(home, b.tip);
 });
 
 test("FLW-R11: --dry-run says the impact session it would start, and starts nothing", () => {
@@ -4286,6 +4302,11 @@ test("CUT-R6, CUT-D22: in a stack, the prompt gives the command with the branch'
 
 // ROL-S2: the corrector's worktree (ROL-R8).
 const corrector = (home) => join(home, "shop-corrector");
+/** After a session: the corrector's worktree on no branch, at this commit, no merge open, nothing changed. */
+const assertCorrectorClean = (home, tip) => {
+  assert.deepEqual([git(corrector(home), "branch", "--show-current"), git(corrector(home), "rev-parse", "HEAD"), git(corrector(home), "status", "--porcelain")], ["", tip, ""]);
+  assert.notEqual(spawnSync("git", ["rev-parse", "-q", "--verify", "MERGE_HEAD"], { cwd: corrector(home) }).status, 0);
+};
 /** What a refresh must leave as it is in the checkout: its HEAD with every move of it, its index, its changes, its untracked files. */
 const checkoutState = (home) => {
   const read = (...path) => readFileSync(join(shop(home), ...path));
@@ -4334,7 +4355,7 @@ test("ROL-R8, FLW-R6: a refresh that conflicts, or whose check fails, leaves the
   for (const [name, file, checkCommand] of [["corrector-conflict", "work-a.txt", "true"], ["corrector-check-fails", "news.txt", "test ! -f news.txt"]]) {
     const home = makeHome(name, { roadmap: "- a: First\n", settings: { checkCommand } });
     buildAll(home, ["a"]);
-    // The gate closed: the upkeep, which still runs in the checkout, stays due.
+    // The gate closed: the upkeep stays due.
     const sessions = join(home, ".agent-workflow", "logs", "shop", "director", "sessions");
     const last = readdirSync(sessions).filter((entry) => entry.endsWith(".jsonl")).sort().at(-1);
     appendFileSync(join(sessions, last), `${event("allowed", 0.95)}\n`);
@@ -4397,24 +4418,98 @@ test("ROL-R8: a corrector's worktree that is missing, broken, or left in the mid
   refreshed("six.txt");
 });
 
-test("ROL-R8: files a refresh's check leaves in the corrector's worktree are kept and said; the other refreshes wait, the roadmap goes on", () => {
-  const home = makeHome("corrector-files-left", { roadmap: "- a: First\n- b: Second\n", modes: ["done", "done", "sleep"], settings: { checkCommand: "echo left > left.txt" } });
+test("ROL-R9: files a refresh's check leaves in the corrector's worktree are named, then removed before the next refresh, which goes on; ignored files stay", () => {
+  const home = makeHome("corrector-files-left", { roadmap: "- a: First\n- b: Second\n", settings: { checkCommand: 'ls >> "$HOME/check.files"; echo left > left.txt; mkdir -p new; echo in > new/in.txt; echo built > built.txt; echo changed > README.md' } });
+  writeFileSync(join(shop(home), ".git", "info", "exclude"), "built.txt\n");
   buildAll(home, ["a", "b"]);
-  writeFileSync(join(folder(home), "roadmap.md"), "- a: First\n- b: Second\n- c: Third\n");
   moveMain(home, "news.txt", "main moved\n");
   const result = step(home);
-  assert.match(result.stdout, /the check of feat\/a left files in .*shop-corrector \(.*left\.txt\)/);
-  assert.equal(isAncestor(home, "main", "feat/b"), false);
-  for (let index = 0; index < 3 && taskState(home, "c") === undefined; index += 1) step(home);
-  assert.equal(taskState(home, "c")?.state, "running");
-  assert.equal(readFileSync(join(corrector(home), "left.txt"), "utf8"), "left\n");
-  assert.equal(isAncestor(home, "main", "feat/b"), false);
-  waitHalf(home, ["c"], () => shop(home));
+  const said = result.stdout.split("\n").filter((line) => line.includes(corrector(home)) && line.includes("left.txt"));
+  assert.equal(said.length, 1, result.stdout);
+  for (const name of ["new/", "README.md"]) assert.ok(said[0].includes(name), said[0]);
+  assert.ok(isAncestor(home, "main", "feat/a") && isAncestor(home, "main", "feat/b"), "the refreshes go on");
+  const listing = readFileSync(join(home, "check.files"), "utf8").split("\n");
+  assert.deepEqual([listing.includes("left.txt"), listing.includes("new")], [false, false], "gone before the second check");
+  assert.equal(listing.filter((name) => name === "built.txt").length, 1, "what git ignores stays");
+});
+
+test("ROL-R9: a repository left in the corrector's worktree, which git clean keeps, holds the refreshes, said to be removed by hand; the roadmap goes on", () => {
+  const home = makeHome("corrector-nested", { roadmap: "- a: First\n", modes: ["done", "sleep"] });
+  buildAll(home, ["a"]);
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  const nested = join(corrector(home), "nested");
+  git(corrector(home), "init", "-q", "nested");
+  writeFileSync(join(nested, "mine.txt"), "mine\n");
+  moveMain(home, "more.txt", "main moved again\n");
+  writeFileSync(join(folder(home), "roadmap.md"), "- a: First\n- b: Second\n");
+  const held = step(home);
+  assert.match(held.stdout, /done branches not refreshed: .*nested.*by hand/);
+  assert.equal(isAncestor(home, "main", "feat/a"), false);
+  assert.equal(readFileSync(join(nested, "mine.txt"), "utf8"), "mine\n");
+  for (let index = 0; index < 3 && taskState(home, "b") === undefined; index += 1) step(home);
+  assert.equal(taskState(home, "b")?.state, "running");
+  waitHalf(home, ["b"], () => shop(home));
   stopAll(home);
   rmSync(join(folder(home), ".nbs-stop-requested"));
-  rmSync(join(corrector(home), "left.txt"));
+  rmSync(nested, { recursive: true });
   step(home);
-  assert.ok(isAncestor(home, "main", "feat/b"), "removed, the refreshes go on");
+  assert.ok(isAncestor(home, "main", "feat/a"), "removed, the refreshes go on");
+});
+
+test("ROL-R9: files an upkeep or an impact session left are named, then gone, before the next job; a rebase, a cherry-pick of several commits, an am or a bisect left open doesn't hold it", () => {
+  const { home } = startedUpkeep("upkeep-leaves-files", "litter");
+  settleUpkeep(home, "a");
+  assert.ok(taskState(home, "a").notFollowing);
+  assert.ok(existsSync(join(corrector(home), "scratch.txt")), "there until the next job");
+  // The conflict goes away on main: the next job is a refresh that merges.
+  dropWorkA(home);
+  const refreshed = step(home);
+  assert.ok(refreshed.stdout.split("\n").some((line) => line.includes(corrector(home)) && line.includes("scratch.txt")), refreshed.stdout);
+  assert.equal(existsSync(join(corrector(home), "scratch.txt")), false);
+  assert.ok(isAncestor(home, "main", "feat/a"));
+  git(corrector(home), "switch", "-q", "--detach", "origin/main~2");
+  commitFile(corrector(home), "work-a.txt", "another\n", "feat: another");
+  const rebased = git(corrector(home), "rev-parse", "HEAD");
+  assert.notEqual(spawnSync("git", ["rebase", "origin/feat/a"], { cwd: corrector(home), env: gitEnv }).status, 0);
+  moveMain(home, "more.txt", "main moved again\n");
+  assert.match(step(home).stdout, /a: main merged into feat\/a, checked and pushed/);
+  assert.ok(foundRefs(home).some((ref) => git(shop(home), "rev-parse", ref) === rebased), "the commit it was moving keeps a name");
+  /** The refresh of main's next move goes on, whatever was left open. */
+  const refreshes = (what) => {
+    moveMain(home, `${what}.txt`, `${what}\n`);
+    assert.match(step(home).stdout, /a: main merged into feat\/a, checked and pushed/, what);
+  };
+  /** One git command, as a session runs it, that stops on a conflict. */
+  const stops = (...args) => assert.notEqual(spawnSync("git", args, { cwd: corrector(home), env: gitEnv }).status, 0, args[0]);
+  // Two commits on work-a.txt, from before main dropped it: the first conflicts, the second is still to come.
+  git(corrector(home), "switch", "-q", "--detach", rebased);
+  commitFile(corrector(home), "work-a.txt", "once more\n", "feat: once more");
+  const [first, second] = [rebased, git(corrector(home), "rev-parse", "HEAD")];
+  git(corrector(home), "format-patch", "-q", "-2", "-o", join(home, "patches"));
+  git(corrector(home), "switch", "-q", "--detach", "origin/feat/a");
+  stops("cherry-pick", first, second);
+  refreshes("cherry-pick");
+  git(corrector(home), "switch", "-q", "--detach", "origin/feat/a");
+  stops("am", ...readdirSync(join(home, "patches")).map((name) => join(home, "patches", name)));
+  refreshes("am");
+  // A bisect started from a commit on no branch, HEAD now elsewhere.
+  commitFile(corrector(home), "loose.txt", "loose\n", "feat: loose");
+  const loose = git(corrector(home), "rev-parse", "HEAD");
+  git(corrector(home), "bisect", "start", "HEAD", "HEAD~3");
+  assert.notEqual(git(corrector(home), "rev-parse", "HEAD"), loose);
+  refreshes("bisect");
+  assert.ok(foundRefs(home).some((ref) => git(shop(home), "rev-parse", ref) === loose), "the commit it started from keeps a name");
+
+  const impact = correctedStack("impact-leaves-files", { impactModes: ["litter", "unchanged"] }).home;
+  step(impact);
+  settleImpact(impact, "b");
+  assert.ok(existsSync(join(corrector(impact), "scratch.txt")));
+  const next = step(impact);
+  assert.equal(taskState(impact, "c").impact.state, "running");
+  assert.ok(next.stdout.split("\n").some((line) => line.includes(corrector(impact)) && line.includes("scratch.txt")), next.stdout);
+  assert.equal(existsSync(join(corrector(impact), "scratch.txt")), false);
+  settleImpact(impact, "c");
 });
 
 test("ROL-R8, FLW-R15: a merged branch the checkout can't leave (a merge in progress) is kept, said with the place; the task is retired", () => {
@@ -4523,13 +4618,13 @@ test("ROL-R3, ROL-R8: a task's own worktree kept because its session left the br
 });
 
 test("ROL-R8, FLW-D22: a commit someone made where HEAD is on no branch, the corrector's worktree or the checkout, is kept at a ref, said, and the work goes on", () => {
-  const home = makeHome("loose-commits", { roadmap: "- a: First\n- b: Second\n", modes: ["done", "done", "sleep"], settings: { checkCommand: "echo left > left.txt" } });
+  const home = makeHome("loose-commits", { roadmap: "- a: First\n- b: Second\n", modes: ["done", "done", "sleep"] });
   buildAll(home, ["a", "b"]);
   moveMain(home, "news.txt", "main moved\n");
   step(home);
-  git(corrector(home), "add", "left.txt");
-  git(corrector(home), "commit", "-qm", "feat: what the check left");
+  commitFile(corrector(home), "left.txt", "left\n", "feat: made in the corrector's worktree");
   const inCorrector = git(corrector(home), "rev-parse", "HEAD");
+  moveMain(home, "more.txt", "main moved again\n");
   const refreshed = step(home);
   assert.ok(isAncestor(home, "main", "feat/b"), "the refreshes go on");
   assert.equal(foundRefs(home).length, 1);
@@ -4612,14 +4707,167 @@ test("ROL-R8: a start never takes the checkout off a delivered branch under a se
   stopAll(home);
 });
 
-test("ROL-R8: an upkeep that puts the checkout back on a delivered branch, as one started by an older loop does, leaves it on none", () => {
-  const { home } = startedUpkeep("upkeep-older-loop", "resolve");
+test("ROL-R8: an upkeep an older loop started in the checkout is settled there: pushed, the checkout put back, then on no delivered branch", () => {
+  const { home, before } = startedUpkeep("upkeep-older-loop", "resolve");
+  waitFor(() => existsSync(join(folder(home), "tasks", "a.upkeep.outcome.json")), "the session's answer");
+  // As that loop left it: no folder recorded, the session's commit in the checkout, which was on the delivered branch.
+  git(shop(home), "switch", "-q", "--detach", git(corrector(home), "rev-parse", "HEAD"));
+  git(corrector(home), "switch", "-q", "--detach", "origin/main");
   const file = join(folder(home), "tasks", "a.json");
   const task = JSON.parse(readFileSync(file, "utf8"));
-  writeFileSync(file, JSON.stringify({ ...task, upkeep: { ...task.upkeep, returnTo: { ...task.upkeep.returnTo, branch: "feat/a" } } }));
+  const { checkout: _corrector, ...upkeep } = task.upkeep;
+  writeFileSync(file, JSON.stringify({ ...task, upkeep: { ...upkeep, returnTo: { branch: "feat/a", sha: before.tip } } }));
   settleUpkeep(home, "a");
   assert.equal(taskState(home, "a").upkeeps.at(-1).result, "done");
+  assert.ok(isAncestor(home, "main", "feat/a"));
   assert.equal(git(shop(home), "branch", "--show-current"), "");
+});
+
+// ROL-S3: the upkeep and impact sessions in the corrector's worktree (ROL-R8, R9).
+/** main without work-a.txt in the mailbox: feat/a no longer conflicts with it. */
+const dropWorkA = (home) => {
+  const other = otherClone(home, "other-drops");
+  git(other, "rm", "-q", "work-a.txt");
+  git(other, "commit", "-qm", "feat: main drops it");
+  git(other, "push", "-q", "origin", "main");
+};
+const FULL_PLACE = 'pwd >> "$HOME/full.places"';
+/** CHK-R4: the one full check of a session's result ran in a copy, not where the session or a task works. */
+const assertCheckedInCopy = (home) => {
+  const places = readFileSync(join(home, "full.places"), "utf8").split("\n").filter(Boolean);
+  assert.equal(places.length, 1);
+  assert.equal([shop(home), corrector(home)].includes(places[0]), false, places[0]);
+};
+/** Someone's work in the checkout, which no session of the corrector may touch or wait for. */
+const workInCheckout = (home) => {
+  git(shop(home), "switch", "-q", "main");
+  writeFileSync(join(shop(home), "staged.txt"), "staged\n");
+  git(shop(home), "add", "staged.txt");
+  writeFileSync(join(shop(home), "README.md"), "changed\n");
+  return checkoutState(home);
+};
+
+test("ROL-R8: an upkeep session, long or short, runs in the corrector's worktree, detached at the branch's tip, told its folder and its branch; the checkout stays as it is, someone's changes included", () => {
+  for (const [kind, upkeepSmallFiles] of [["long", 0], ["short", undefined]]) {
+    const home = makeHome(`upkeep-in-corrector-${kind}`, { roadmap: "- a: First\n", settings: { upkeepSmallFiles, fullCheckCommand: FULL_PLACE } });
+    writeFileSync(join(home, "upkeep.mode"), "resolve\n");
+    buildAll(home, ["a"]);
+    rmSync(join(home, "full.places"));
+    const { tip } = taskState(home, "a");
+    const before = workInCheckout(home);
+    moveMain(home, "work-a.txt", "main's own\n");
+    step(home);
+    const running = taskState(home, "a").upkeep;
+    assert.deepEqual([running?.state, running?.kind, running?.checkout], ["running", kind, corrector(home)]);
+    settleUpkeep(home, "a");
+    const [call] = upkeepCalls(home);
+    for (const part of [corrector(home), "feat/a"]) assert.ok(call.includes(part), `${kind}: ${part}`);
+    assert.deepEqual(upkeepSeen(home), [`upkeep a feat/a ${tip} merging ${corrector(home)}`]);
+    assert.equal(taskState(home, "a").upkeeps.at(-1).result, "done", kind);
+    if (kind === "long") assertCheckedInCopy(home);
+    assert.equal(localTip(home, "feat/a"), mailboxTip(home, "feat/a"), `${kind}: the local branch moved`);
+    assert.deepEqual(checkoutState(home), before, kind);
+  }
+});
+
+test("ROL-R8: an impact session runs in the corrector's worktree, told its folder and its branch; the checkout stays as it is, someone's changes included", () => {
+  const { home } = correctedStack("impact-in-corrector", { impactModes: ["change", "unchanged"], settings: { fullCheckCommand: FULL_PLACE } });
+  rmSync(join(home, "full.places"));
+  const before = workInCheckout(home);
+  step(home);
+  assert.equal(taskState(home, "b").impact.checkout, corrector(home));
+  const tip = mailboxTip(home, "feat/b");
+  settleImpact(home, "b");
+  const [call] = impactCalls(home);
+  for (const part of [corrector(home), "feat/b"]) assert.ok(call.includes(part), part);
+  assert.deepEqual(impactSeen(home), [`impact b feat/b ${tip} ${corrector(home)}`]);
+  assert.equal(taskState(home, "b").impacts.at(-1).result, "changed");
+  assertCheckedInCopy(home);
+  assert.equal(localTip(home, "feat/b"), mailboxTip(home, "feat/b"));
+  assert.deepEqual(checkoutState(home), before);
+});
+
+test("ROL-R9: a conflict shows an upkeep session three texts, the base's too, and its prompt says so; no git configuration changes", () => {
+  for (const [kind, upkeepSmallFiles] of [["long", 0], ["short", undefined]]) {
+    const home = makeHome(`three-texts-${kind}`, { roadmap: "- a: First\n", settings: { upkeepSmallFiles } });
+    writeFileSync(join(home, "upkeep.mode"), "resolve\n");
+    moveMain(home, "work-a.txt", "before both\n");
+    buildAll(home, ["a"]);
+    // The line both sides have is out of the conflict (zdiff3; diff3 keeps it in).
+    moveMain(home, "work-a.txt", "a\nmain's own\n");
+    const config = readFileSync(join(shop(home), ".git", "config"), "utf8");
+    step(home);
+    settleUpkeep(home, "a");
+    assert.match(readFileSync(join(home, "conflict.seen"), "utf8"), /^a\n<{7} HEAD\n\|{7} \w+\nbefore both\n={7}\nmain's own\n>{7} \w+\n$/, kind);
+    assert.match(upkeepCalls(home)[0], /three texts/, kind);
+    assert.equal(readFileSync(join(shop(home), ".git", "config"), "utf8"), config, kind);
+    assert.equal(existsSync(join(home, ".gitconfig")), false, kind);
+    assert.equal(taskState(home, "a").upkeeps.at(-1).result, "done", kind);
+  }
+});
+
+test("ROL-R8, DSK-Q4: the merge an upkeep session starts from doesn't run the project's commit hooks, as the refresh's", () => {
+  const home = makeHome("upkeep-hooks", { roadmap: "- a: First\n", settings: { checkCommand: "test ! -f news.txt" } });
+  writeFileSync(join(home, "upkeep.mode"), "sleep\n");
+  buildAll(home, ["a"]);
+  mkdirSync(join(shop(home), ".git", "hooks"), { recursive: true });
+  for (const hook of ["pre-merge-commit", "commit-msg"]) writeFileSync(join(shop(home), ".git", "hooks", hook), "#!/bin/sh\necho no node_modules >&2; exit 1\n", { mode: 0o755 });
+  moveMain(home, "news.txt", "main moved\n");
+  const started = step(home);
+  assert.match(started.stdout, /an upkeep session fixes it/);
+  waitFor(() => upkeepSeen(home).length === 1, "the upkeep session");
+  stopAll(home);
+});
+
+test("ROL-R9: files a refresh's failing check leaves are named, then gone, before the upkeep session it calls for, whose result is pushed", () => {
+  const home = makeHome("upkeep-after-files", { roadmap: "- a: First\n", settings: { checkCommand: "echo left > left.txt; test ! -f news.txt" } });
+  writeFileSync(join(home, "upkeep.mode"), "fix-check\n");
+  buildAll(home, ["a"]);
+  moveMain(home, "news.txt", "main moved\n");
+  const started = step(home);
+  assert.match(started.stdout, /an upkeep session fixes it/);
+  assert.ok(started.stdout.split("\n").some((line) => line.includes(corrector(home)) && line.includes("left.txt")), started.stdout);
+  assert.equal(existsSync(join(corrector(home), "left.txt")), false);
+  settleUpkeep(home, "a");
+  assert.equal(taskState(home, "a").upkeeps.at(-1).result, "done", taskState(home, "a").upkeeps.at(-1).reason);
+  assert.ok(isAncestor(home, "main", "feat/a"));
+});
+
+test("ROL-R8: a session that broke the corrector's worktree fails, the loop goes on; git never acts on a repository above it; the next job gets a new worktree", () => {
+  const withoutGit = (home) => rmSync(join(corrector(home), ".git"));
+  const withoutFolder = (home) => rmSync(corrector(home), { recursive: true });
+  // The home itself under git, as someone's dotfiles are.
+  const underGit = (home) => {
+    withoutGit(home);
+    writeFileSync(join(home, ".profile"), "committed\n");
+    git(home, "init", "-q", "-b", "main");
+    git(home, "add", ".profile");
+    git(home, "commit", "-qm", "init");
+    writeFileSync(join(home, ".profile"), "changed\n");
+  };
+  for (const [name, breakIt, settings] of [["no-git", withoutGit], ["no-folder", withoutFolder], ["home-git", underGit], ["home-git-short", underGit, { upkeepSmallFiles: undefined }]]) {
+    const { home } = startedUpkeep(`upkeep-breaks-${name}`, "wait-resolve", () => {}, settings);
+    waitFor(() => upkeepSeen(home).length === 1, "the upkeep session");
+    process.kill(-taskState(home, "a").upkeep.pid, "SIGKILL");
+    breakIt(home);
+    settleUpkeep(home, "a");
+    assert.equal(taskState(home, "a").upkeeps.at(-1).result, "failed", name);
+    dropWorkA(home);
+    assert.match(step(home).stdout, /a: main merged into feat\/a, checked and pushed/, name);
+    if (breakIt !== underGit) continue;
+    assert.equal(readFileSync(join(home, ".profile"), "utf8"), "changed\n", name);
+    assert.equal(git(home, "stash", "list"), "", name);
+  }
+  const { home } = correctedStack("impact-breaks", { impactModes: ["sleep", "unchanged"] });
+  step(home);
+  waitFor(() => impactSeen(home).length === 1, "the impact session");
+  process.kill(-taskState(home, "b").impact.pid, "SIGKILL");
+  withoutGit(home);
+  settleImpact(home, "b");
+  assert.equal(taskState(home, "b").impacts.at(-1).result, "failed");
+  step(home);
+  settleImpact(home, "c");
+  assert.equal(taskState(home, "c").impacts.at(-1).result, "unchanged");
 });
 
 // DIR-R16: several builders only once proven.

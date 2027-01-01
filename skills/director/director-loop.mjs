@@ -605,7 +605,7 @@ const leaveBranch = (folder, commit) => {
 
 /**
  * ROL-R8: the checkout taken off a branch already delivered (mustLeaveBranch): checked out, its local branch could not
- * follow. At the loop's start, and after an upkeep or impact session, which an older loop may have started from there.
+ * follow. At the loop's start, and after an upkeep or impact session, which a loop before ROL-S3 ran there.
  */
 const leaveDeliveredBranch = (paths, dryRun) => {
   const branch = git(paths.checkout, "branch", "--show-current").out;
@@ -1117,19 +1117,26 @@ const prompt = ({ project, item, task, outcomePath, conflict, place, fullCheckCo
 
 /**
  * The base merged into what the checkout has, git's result as it is (a conflict left in progress). FLW-D16: the host
- * pushes to GitHub only merges with this exact message. --ff: a fast-forward when possible, whatever merge.ff says.
+ * pushes to GitHub only merges with this exact message. --ff: a fast-forward when possible, whatever merge.ff says. `config`: git's own options, before the command; `flags`: more of the merge's.
  */
-const mergeCommit = (checkout, branch, base, commit, flags = []) => git(checkout, "merge", "-q", "--ff", "--no-edit", ...flags, "-m", baseMergeSubject(base, branch), commit);
+const mergeCommit = (checkout, branch, base, commit, { config = [], flags = [] } = {}) =>
+  git(checkout, ...config, "merge", "-q", "--ff", "--no-edit", ...flags, "-m", baseMergeSubject(base, branch), commit);
+
+/**
+ * ROL-R8, R9: a merge in the corrector's worktree. It runs no commit hook (DSK-Q4): what one needs may not be installed there
+ * yet. A conflict shows the base's text between the two sides', whatever the user's git configuration says.
+ */
+const CORRECTOR_MERGE = { config: ["-c", "merge.conflictStyle=zdiff3"], flags: ["--no-verify"] };
 
 /**
  * DIR-R10, FLW-R3, DIR-D20: the base (main, or the unmerged branch the task stacks on) merged into what the folder given
  * has (the checkout or a worktree on the task's branch, or the corrector's at FLW-R4's detached tip; clean): { merged } (it changed it), { conflict } (aborted: as it
  * was), or { problem } (aborted). `commit`: what to merge, the mailbox's base by default;
- * `flags`: more of git merge's.
+ * `options`: mergeCommit's.
  */
-const mergeBase = (checkout, branch, base, commit = `origin/${base}`, flags = []) => {
+const mergeBase = (checkout, branch, base, commit = `origin/${base}`, options = {}) => {
   const before = git(checkout, "rev-parse", "HEAD").out;
-  const merge = mergeCommit(checkout, branch, base, commit, flags);
+  const merge = mergeCommit(checkout, branch, base, commit, options);
   if (merge.status === 0) return { merged: git(checkout, "rev-parse", "HEAD").out !== before };
   const conflicted = git(checkout, "diff", "--name-only", "--diff-filter=U").out;
   // A merge left in progress is aborted; one refused before it began (nothing to abort) leaves the branch as it was.
@@ -1395,23 +1402,38 @@ const pushTip = (checkout, tip, branch) => {
 
 // ---- ROL-R8: the corrector's worktree ----
 
+/** An absolute path git knows in a folder (git rev-parse's options), "" when there is none. */
+const gitPathOf = (folder, ...what) => git(folder, "rev-parse", "--path-format=absolute", ...what).out;
+
+/** Whether a folder is the checkout, or a worktree of its repository. */
+const isWorktreeOf = (checkout, folder) =>
+  // Without its .git, git would act on a repository above the folder, if there is one.
+  existsSync(join(folder, ".git")) && gitPathOf(folder, "--git-common-dir") === gitPathOf(checkout, "--git-common-dir");
+
 /** Whether a folder is a worktree of the checkout's repository that git can work in: at a commit, no lock left by a killed git. */
 const isUsableWorktree = (checkout, folder) => {
-  // Without its .git, git would act on a repository above the folder, if there is one.
-  if (!existsSync(join(folder, ".git"))) return false;
-  const pathOf = (cwd, ...what) => git(cwd, "rev-parse", "--path-format=absolute", ...what).out;
-  if (pathOf(folder, "--git-common-dir") !== pathOf(checkout, "--git-common-dir")) return false;
-  if (existsSync(pathOf(folder, "--git-path", "index.lock"))) return false;
+  if (!isWorktreeOf(checkout, folder)) return false;
+  if (existsSync(gitPathOf(folder, "--git-path", "index.lock"))) return false;
   return [["rev-parse", "-q", "--verify", "HEAD"], ["status", "--porcelain"]].every((args) => git(folder, ...args).status === 0);
 };
 
 /**
+ * ROL-D22: what ends an operation left open in the corrector's worktree; each does nothing when there is none. git switch
+ * refuses to leave a rebase, a cherry-pick or revert of several commits, or an am, and git reset ends none of them. A rebase
+ * and a bisect go back to the commit they started from, which may have no other name (keepLooseCommit then sees it); the
+ * second command of each is for when it can't.
+ */
+const OPEN_OPERATIONS = [["rebase", "--abort"], ["rebase", "--quit"], ["cherry-pick", "--quit"], ["am", "--quit"], ["bisect", "reset"], ["bisect", "reset", "HEAD"]];
+
+/**
  * ROL-R8: the corrector's one worktree, made when it is missing; a broken one is renamed beside (it may hold someone's
  * files), said, and made again. A merge left in progress, by a loop killed in a refresh, is undone. Null, or why there is none.
+ * What a session left open is ended (OPEN_OPERATIONS).
  */
 const prepareCorrector = ({ checkout, corrector }) => {
   if (isUsableWorktree(checkout, corrector)) {
     if (mergeInProgress(corrector)) git(corrector, "reset", "-q", "--hard");
+    for (const args of OPEN_OPERATIONS) git(corrector, ...args);
     return null;
   }
   if (existsSync(corrector)) {
@@ -1432,15 +1454,23 @@ const prepareCorrector = ({ checkout, corrector }) => {
   return added.status === 0 ? null : `can't make the worktree ${corrector}: ${added.err || "timed out"}`;
 };
 
-/** ROL-R8: the files left in the corrector's worktree, as git status lists them; "" when it is clean or not made yet. */
-const leftInCorrector = ({ corrector }) => (existsSync(corrector) ? git(corrector, "status", "--porcelain").out : "");
-
-/** Why the refreshes can't go on in the corrector's worktree, made or put right first; null when they can. */
-const correctorProblem = (paths) => {
-  const problem = prepareCorrector(paths) ?? keepLooseCommit(paths.corrector);
-  if (problem !== null) return problem;
-  return leftInCorrector(paths) ? `files left in ${paths.corrector}: to remove, or to move elsewhere` : null;
+/**
+ * ROL-R9: what an earlier job left uncommitted in the corrector's worktree, named, then removed; what git ignores (installed
+ * dependencies, built output) stays. Null, or what git keeps: a repository made there, whose commits may be nowhere else.
+ */
+const clearCorrector = ({ corrector }) => {
+  const filesLeft = () => git(corrector, "status", "--porcelain").out.split("\n").filter(Boolean);
+  const left = filesLeft();
+  if (left.length === 0) return null;
+  console.log(`${corrector}: clearing the files an earlier job left: ${left.join(", ")}`);
+  git(corrector, "reset", "-q", "--hard");
+  git(corrector, "clean", "-q", "-f", "-d");
+  const still = filesLeft();
+  return still.length > 0 ? `files left in ${corrector} that git doesn't remove (${listed(still)}): to remove by hand, or to move elsewhere` : null;
 };
+
+/** ROL-R8, R9: the corrector's worktree made ready for a job (a refresh, an upkeep or impact session): made or put right, then cleared. Null, or why none can start there. */
+const readyCorrector = (paths) => prepareCorrector(paths) ?? keepLooseCommit(paths.corrector) ?? clearCorrector(paths);
 
 /**
  * FLW-R4, ROL-R8: one branch refreshed in the corrector's worktree, on a detached HEAD at its mailbox tip (the local
@@ -1451,8 +1481,7 @@ const refreshBranch = (paths, task, settings, base, baseTip) => {
   const { corrector } = paths;
   const detached = git(corrector, "switch", "-q", "--detach", `origin/${task.branch}`);
   if (detached.status !== 0) return { reason: `can't check out its tip: ${detached.err}` };
-  // No commit hook (DSK-Q4): what one needs isn't installed there before the check has run.
-  const merge = mergeBase(corrector, task.branch, base, baseTip, ["--no-verify"]);
+  const merge = mergeBase(corrector, task.branch, base, baseTip, CORRECTOR_MERGE);
   // FLW-R5: a conflict or a failing check needs judgment: an upkeep session.
   if (merge.conflict) return { upkeep: { kind: "conflict", files: merge.conflict } };
   if (merge.problem) return { reason: merge.problem };
@@ -1567,7 +1596,7 @@ const recordStackCheck = (paths, settings, { task, stack, tips, merged }, { fail
  * is read again first: only the last tips are checked. A run that can't be judged (exit 75, no copy, no record) is said,
  * its task added to `unjudged` (the step's own set), and the next stack is tried. Nothing is pushed. Never throws.
  * Returns whether the step was used: a run judged or ended, or the mailbox moved, so that the refreshes come first (not when
- * they can't go on, correctorProblem: the roadmap doesn't wait for them, ROL-D21), or a correction waits after a run that
+ * they can't go on, readyCorrector: the roadmap doesn't wait for them, ROL-D21), or a correction waits after a run that
  * wasn't judged.
  */
 const checkNextStack = (paths, settings, { dryRun, ids, unjudged = new Set() }) => {
@@ -1586,7 +1615,7 @@ const checkNextStack = (paths, settings, { dryRun, ids, unjudged = new Set() }) 
   }
   if (refreshesDue(checkout, read, merged)) {
     // The refreshes can't go on: neither can the checks, and the roadmap doesn't wait for them.
-    const problem = correctorProblem(paths);
+    const problem = readyCorrector(paths);
     if (problem !== null) {
       console.log(`the full checks wait: ${problem}`);
       return false;
@@ -1679,17 +1708,13 @@ const impactReady = (checkout, tasks, tips, merged) => (task) => {
   return [baseTip, ...task.impact.corrections.map((entry) => entry.to)].every((tip) => contains(checkout, tip, branchTip));
 };
 
-/** FLW-R11: the next impact due and ready, started in the checkout at its branch's tip, once the quota gate allows it. */
+/** FLW-R11, ROL-R8: the next impact due and ready, started in the corrector's worktree at its branch's tip, once the quota gate allows it. */
 const startDueImpact = (paths, project, settings, tasks, tips, merged) => {
-  const checkout = paths.checkout;
+  const { checkout, corrector } = paths;
   const task = nextImpact(tasks, { order: followOrder(tasks, merged), merged, ready: impactReady(checkout, tasks, tips, merged) });
   if (task === undefined) return;
   // CHK-R3, R7: as for an upkeep, its result needs the full command.
   if (settings.fullCheckCommand === null) return;
-  if (git(checkout, "status", "--porcelain").out) {
-    console.log(`${task.id}: its impact session waits: uncommitted changes in ${checkout}`);
-    return;
-  }
   const gate = askGate(project, false);
   if (!gate.go) {
     console.log(`${task.id}: its impact session waits for the quota gate: ${gate.report}`);
@@ -1701,9 +1726,13 @@ const startDueImpact = (paths, project, settings, tasks, tips, merged) => {
     console.log(`${task.id}: its impact session waits: the mailbox's ${task.branch} isn't its recorded tip`);
     return;
   }
-  const returnTo = checkoutPlace(checkout);
-  const localBranches = localBranchTips(checkout);
-  const detached = git(checkout, "switch", "-q", "--detach", task.tip);
+  const problem = readyCorrector(paths);
+  if (problem !== null) {
+    console.log(`${task.id}: its impact session waits: ${problem}`);
+    return;
+  }
+  const place = { checkout: corrector, returnTo: { branch: "", sha: task.tip }, localBranches: localBranchTips(checkout) };
+  const detached = git(corrector, "switch", "-q", "--detach", task.tip);
   if (detached.status !== 0) {
     console.log(`${task.id}: its impact session waits: can't check out its tip: ${detached.err}`);
     return;
@@ -1713,21 +1742,20 @@ const startDueImpact = (paths, project, settings, tasks, tips, merged) => {
   const outcomePath = impactAnswerPath(paths, task.id);
   if (existsSync(outcomePath)) renameSync(outcomePath, `${outcomePath}.${stamp(now)}`);
   // Recorded as running before the spawn, as an upkeep (a loop that dies in between never starts a second one).
-  writeTask(paths.tasks, impactStarted(task, { now, session, returnTo, localBranches }));
+  writeTask(paths.tasks, impactStarted(task, { now, session, ...place }));
   const pid = spawnClaude(paths, session, {
-    prompt: impactPrompt({ project, task, impact: task.impact, outcomePath, checkCommand: settings.checkCommand, fullCheckCommand: settings.fullCheckCommand, correctionsFolder: correctionsFolder(paths), rules: SKILL }),
+    prompt: impactPrompt({ project, task, impact: task.impact, outcomePath, checkCommand: settings.checkCommand, fullCheckCommand: settings.fullCheckCommand, correctionsFolder: correctionsFolder(paths), folder: corrector, rules: SKILL }),
     flags: claudeFlags(settings, "upkeep"),
-    cwd: checkout,
+    cwd: corrector,
     env: { DIRECTOR_IMPACT: task.id, DIRECTOR_BRANCH: task.branch, DIRECTOR_OUTCOME: outcomePath },
     what: `${task.id}: the impact session`,
   });
   if (pid === undefined) {
-    putBack(checkout, returnTo);
     writeTask(paths.tasks, task);
     console.log(`${task.id}: claude could not be started: its impact session waits`);
     return;
   }
-  writeTask(paths.tasks, impactStarted(task, { now, session, pid, identity: identityOf(pid), returnTo, localBranches }));
+  writeTask(paths.tasks, impactStarted(task, { now, session, pid, identity: identityOf(pid), ...place }));
   commitFolder(paths.folder, `director: ${task.id} impact session started`);
   console.log(`${task.id}: an impact session checks ${task.branch} against the correction ${impactFiles(task)} (session ${session})`);
 };
@@ -1738,12 +1766,13 @@ const startDueImpact = (paths, project, settings, tasks, tips, merged) => {
  */
 const deliverImpact = (paths, task, settings, changed) => {
   const checkout = paths.checkout;
-  const dirty = git(checkout, "status", "--porcelain").out !== "";
-  const hasTip = contains(checkout, task.tip, "HEAD");
-  const merges = hasTip ? mergesSince(checkout, [task.tip]) : [];
-  const problem = impactProblem({ mergeInProgress: mergeInProgress(checkout), dirty, hasTip, merges, changed });
+  const folder = sessionFolder(paths, task.impact);
+  const dirty = git(folder, "status", "--porcelain").out !== "";
+  const hasTip = contains(folder, task.tip, "HEAD");
+  const merges = hasTip ? mergesSince(folder, [task.tip]) : [];
+  const problem = impactProblem({ mergeInProgress: mergeInProgress(folder), dirty, hasTip, merges, changed });
   if (problem !== null) return { problem };
-  const head = mustGit(checkout, "rev-parse", "HEAD");
+  const head = mustGit(folder, "rev-parse", "HEAD");
   if (head === task.tip) return {};
   // REV-R3, CHK-R7: the commit checked, with the full command, is the one pushed.
   const { failure, recordExtras } = runFullCheck(paths, task, settings, checkout, head);
@@ -1771,7 +1800,7 @@ const impactResult = (judged, merged, delivered) => {
 /**
  * FLW-R11, R12: the running impact session settled, at each step while one runs (the step holds after it): still
  * running (said), or ended: what it changed checked and pushed, its result recorded on the task and on each
- * correction it read; a stop or the quota leave it due. The answer set aside and the checkout put back in every case.
+ * correction it read; a stop or the quota leave it due. The answer set aside and its folder put back in every case.
  */
 const settleImpact = (paths, settings, task, { stopRequested, dryRun }) => {
   const impact = task.impact;
@@ -1804,12 +1833,9 @@ const settleImpact = (paths, settings, task, { stopRequested, dryRun }) => {
   const pushed = delivered.tip ? recordPush(paths, task, settings, checkout, delivered.tip, "full", delivered.recordExtras) : {};
   if (delivered.tip) moveLocalBranch(checkout, task.branch, delivered.tip);
   const ended = impactEnded({ ...task, ...pushed }, { now, result: result.result, summary: result.reason ?? "", question: result.question, pushed: delivered.tip });
-  const putCheckoutBack = () => {
-    putBranchesBack(checkout, `${task.id}: its impact session`, impact, changed);
-    putBack(checkout, impact.returnTo);
-  };
-  // Pushed: the checkout goes back only once all is written, as after an upkeep.
-  if (!delivered.tip) putCheckoutBack();
+  const putSessionBack = () => putFolderBack(paths, `${task.id}: its impact session`, impact, changed);
+  // Pushed: its folder goes back only once all is written, as after an upkeep.
+  if (!delivered.tip) putSessionBack();
   writeTask(paths.tasks, ended);
   // FLW-R12: each correction it read gets the propagation, once the session counted (not a stop, not the quota).
   if (ended.impact === undefined) {
@@ -1821,7 +1847,7 @@ const settleImpact = (paths, settings, task, { stopRequested, dryRun }) => {
     }, {});
     for (const corrected of Object.values(recorded)) writeTask(paths.tasks, corrected);
   }
-  if (delivered.tip) putCheckoutBack();
+  if (delivered.tip) putSessionBack();
   if (existsSync(answerPath)) renameSync(answerPath, `${answerPath}.${stamp(now)}`);
   commitFolder(paths.folder, `director: ${task.id} impact ${result.result}${result.reason ? `: ${result.reason}` : ""}`.slice(0, 200));
   if (delivered.tip) console.log(`${task.id}: the impact session changed ${task.branch}: checked and pushed`);
@@ -1832,8 +1858,8 @@ const settleImpact = (paths, settings, task, { stopRequested, dryRun }) => {
 
 const upkeepAnswerPath = (paths, id) => join(paths.tasks, upkeepAnswerName(id));
 const mergeInProgress = (checkout) => git(checkout, "rev-parse", "-q", "--verify", "MERGE_HEAD").status === 0;
-/** What the checkout has: its branch (empty when detached) and its commit. */
-const checkoutPlace = (checkout) => ({ branch: git(checkout, "branch", "--show-current").out, sha: git(checkout, "rev-parse", "HEAD").out });
+/** ROL-R8: the folder an upkeep or impact session runs in: the corrector's worktree; the checkout for one that a loop before ROL-S3 started. */
+const sessionFolder = (paths, running) => running.checkout ?? paths.checkout;
 
 /** FLW-R5, R11: the checkout's local branches, branch → commit. */
 const localBranchTips = (checkout) =>
@@ -1870,13 +1896,13 @@ const NO_COMMIT = "0".repeat(40);
 
 /**
  * FLW-D22: one changed branch put back where it was, the commit found on it kept at `foundRef` first: it may be a
- * person's, made meanwhile. Left as it is when the session made it, or when another worktree has it checked out.
+ * person's, made meanwhile. Left as it is when the session made it, or when a folder has it checked out.
  * Returns what was done, in words.
  */
 const putBranchBack = (checkout, { branch, from, to }, foundRef) => {
   if (from === null) return "left there";
-  const elsewhere = to === null ? null : checkedOutElsewhere(checkout, branch);
-  if (elsewhere !== null) return `left there: checked out in ${elsewhere}`;
+  const checkedOutIn = to === null ? null : folderOn(worktreesOf(checkout), branch);
+  if (checkedOutIn !== null) return `left there: checked out in ${checkedOutIn}`;
   const kept = to === null ? null : git(checkout, "update-ref", foundRef, to);
   if (kept !== null && kept.status !== 0) return `left there: the commit found couldn't be kept: ${kept.err}`;
   const back = git(checkout, "update-ref", `refs/heads/${branch}`, from, to ?? NO_COMMIT);
@@ -1884,28 +1910,37 @@ const putBranchBack = (checkout, { branch, from, to }, foundRef) => {
   return kept === null ? "put back" : `put back, the commit found kept at ${foundRef}`;
 };
 
-/**
- * FLW-R5, R11: the local branches a session (`who`; `running`: the task's upkeep or impact) changed put back, each said.
- * Before putBack, which may switch to one of them.
- */
+/** FLW-R5, R11: the local branches a session (`who`; `running`: the task's upkeep or impact) changed put back, each said. */
 const putBranchesBack = (checkout, who, running, changed) => {
-  if (changed.length === 0) return;
-  // The reset ends a merge in progress, which the switch would refuse. Off the session's commit first: a loop that dies
-  // in here must not find a refused result at HEAD with its branches in order, and push it.
-  git(checkout, "reset", "-q", "--hard");
-  git(checkout, "switch", "-q", "--detach", running.returnTo.sha);
   for (const change of changed) {
     const foundRef = `refs/nbs/found/${running.session.replace(/\.jsonl$/, "")}/${change.branch}`;
     console.log(`${who} changed a local branch: ${branchChangeText(change)}: ${putBranchBack(checkout, change, foundRef)}`);
   }
 };
 
-/** FLW-R5: the checkout put back on what it had before the upkeep (its branch, or its commit), the merge undone. */
-const putBack = (checkout, returnTo) => {
-  if (mergeInProgress(checkout)) git(checkout, "merge", "--abort");
-  git(checkout, "reset", "-q", "--hard");
-  const back = returnTo.branch ? git(checkout, "switch", "-q", returnTo.branch) : git(checkout, "switch", "-q", "--detach", returnTo.sha);
-  if (back.status !== 0) console.log(`the checkout couldn't go back to ${returnTo.branch || returnTo.sha}: ${back.err}`);
+/** FLW-R5: a session's folder put back on `returnTo` (a branch, or a commit), what it left uncommitted undone. */
+const putBack = (folder, returnTo) => {
+  if (mergeInProgress(folder)) git(folder, "merge", "--abort");
+  git(folder, "reset", "-q", "--hard");
+  const back = returnTo.branch ? git(folder, "switch", "-q", returnTo.branch) : git(folder, "switch", "-q", "--detach", returnTo.sha);
+  if (back.status !== 0) console.log(`${folder} couldn't go back to ${returnTo.branch || returnTo.sha}: ${back.err}`);
+};
+
+/**
+ * FLW-R5, R11, ROL-R8: once a session (`who`; `running`: the task's upkeep or impact) ended: the local branches it changed
+ * put back, then its folder on what it goes back to. Returns whether that folder is still a worktree: git run in one that isn't
+ * would act on a repository above it; the next job makes it again (prepareCorrector).
+ */
+const putFolderBack = (paths, who, running, changed) => {
+  const folder = sessionFolder(paths, running);
+  const isWorktree = isWorktreeOf(paths.checkout, folder);
+  // Off the session's commit, and off a branch to put back, first: a loop that dies in here must not find a refused result
+  // at HEAD with its branches in order, and push it.
+  if (isWorktree && changed.length > 0) putBack(folder, { branch: "", sha: running.returnTo.sha });
+  putBranchesBack(paths.checkout, who, running, changed);
+  if (isWorktree) putBack(folder, running.returnTo);
+  else console.log(`${who} left ${folder} no worktree of ${paths.checkout}`);
+  return isWorktree;
 };
 
 /** The text of a file at a commit, null when the commit hasn't it. Throws when git can't tell or can't read it. */
@@ -1918,20 +1953,20 @@ const textAt = (checkout, commit, path) => {
 };
 
 /**
- * FLW-D25: the conflict of the merge in progress in the checkout: { conflictedFiles, conflict } (readConflict's, null: no size). The
+ * FLW-D25: the conflict of the merge in progress in a folder: { conflictedFiles, conflict } (readConflict's, null: no size). The
  * paths come from ls-files -z, as they are: a list without -z quotes a name with an accent. A path that one of the tips
  * hasn't was renamed on a side: no size.
  */
-const conflictIn = (checkout, tips) => {
-  const files = unmergedFiles(git(checkout, "ls-files", "-u", "-z").out);
-  const isInBoth = (path) => tips.every((commit) => git(checkout, "ls-tree", "-z", commit, path).out !== "");
-  const read = files.map(({ path, plain }) => ({ path, text: plain && isInBoth(path) ? readIfPresent(join(checkout, path)) ?? null : null }));
+const conflictIn = (folder, tips) => {
+  const files = unmergedFiles(git(folder, "ls-files", "-u", "-z").out);
+  const isInBoth = (path) => tips.every((commit) => git(folder, "ls-tree", "-z", commit, path).out !== "");
+  const read = files.map(({ path, plain }) => ({ path, text: plain && isInBoth(path) ? readIfPresent(join(folder, path)) ?? null : null }));
   return { conflictedFiles: files.map(({ path }) => path), conflict: readConflict(read) };
 };
 
 /** FLW-D25: the titles of the commits `to` has and `from` hasn't that touch these files, newest first. */
-const titlesOn = (checkout, from, to, files) =>
-  git(checkout, "log", "--no-merges", "--format=%s", `${from}..${to}`, "--", ...files.map((file) => `:(literal)${file}`)).out.split("\n").filter(Boolean);
+const titlesOn = (folder, from, to, files) =>
+  git(folder, "log", "--no-merges", "--format=%s", `${from}..${to}`, "--", ...files.map((file) => `:(literal)${file}`)).out.split("\n").filter(Boolean);
 
 /** FLW-D25: an upkeep in words: a short one is said so. */
 const upkeepName = ({ kind }) => (kind === "short" ? "short upkeep" : "upkeep");
@@ -1940,25 +1975,25 @@ const upkeepName = ({ kind }) => (kind === "short" ? "short upkeep" : "upkeep");
 const recordUpkeep = (paths, task) => writeStatus(paths, { ...readStatus(paths), upkeep: upkeepStatus(task) });
 
 /**
- * FLW-D25: the session an upkeep gets, its merge made in the checkout: { record (its kind, size, minutes and conflictedFiles, for
+ * FLW-D25: the session an upkeep gets, its merge made in its folder: { record (its kind, size, minutes and conflictedFiles, for
  * upkeepStarted), role, prompt }: a short one for a small conflict, unless one failed on this pair already; else a long one.
  */
-const chooseSession = (checkout, task, settings, { project, outcomePath, checkLog }) => {
+const chooseSession = (folder, task, settings, { project, outcomePath, checkLog }) => {
   const { upkeep } = task;
   const { tip, baseTip, failure } = upkeep;
-  const { conflictedFiles, conflict } = failure.kind === "conflict" ? conflictIn(checkout, [tip, baseTip]) : { conflictedFiles: [], conflict: null };
+  const { conflictedFiles, conflict } = failure.kind === "conflict" ? conflictIn(folder, [tip, baseTip]) : { conflictedFiles: [], conflict: null };
   const size = conflict?.size;
   if (!isSmallConflict(conflict, settings) || wasShortTried(task)) {
     const { checkCommand, fullCheckCommand } = settings;
-    return { record: { kind: "long", size }, role: "upkeep", prompt: upkeepPrompt({ project, task, upkeep, outcomePath, checkCommand, fullCheckCommand, checkLog, rules: SKILL }) };
+    return { record: { kind: "long", size }, role: "upkeep", prompt: upkeepPrompt({ project, task, upkeep, outcomePath, checkCommand, fullCheckCommand, checkLog, folder, rules: SKILL }) };
   }
   const minutes = settings.upkeepSmallMinutes;
-  const titles = { branch: titlesOn(checkout, baseTip, tip, conflictedFiles), base: titlesOn(checkout, tip, baseTip, conflictedFiles) };
-  return { record: { kind: "short", size, minutes, conflictedFiles }, role: "upkeepSmall", prompt: shortUpkeepPrompt({ project, task, upkeep, conflict, titles, minutes, outcomePath }) };
+  const titles = { branch: titlesOn(folder, baseTip, tip, conflictedFiles), base: titlesOn(folder, tip, baseTip, conflictedFiles) };
+  return { record: { kind: "short", size, minutes, conflictedFiles }, role: "upkeepSmall", prompt: shortUpkeepPrompt({ project, task, upkeep, conflict, titles, minutes, outcomePath, folder }) };
 };
 
 /**
- * FLW-R5, FLW-D18: the first upkeep due whose pair of tips is still the mailbox's, started in the checkout at the
+ * FLW-R5, FLW-D18, ROL-R8: the first upkeep due whose pair of tips is still the mailbox's, started in the corrector's worktree at the
  * merge (a conflict left in progress, or the merge committed for a failing check), once the quota gate allows it.
  */
 const startDueUpkeep = (paths, project, settings, tips, merged) => {
@@ -1966,26 +2001,26 @@ const startDueUpkeep = (paths, project, settings, tips, merged) => {
   if (task === undefined) return;
   // CHK-R3, R7: its result needs the full command; without it the session would only spend quota.
   if (settings.fullCheckCommand === null) return;
-  const checkout = paths.checkout;
+  const { checkout, corrector } = paths;
   const { base, tip, baseTip, failure } = task.upkeep;
-  if (git(checkout, "status", "--porcelain").out) {
-    console.log(`${task.id}: its upkeep session waits: uncommitted changes in ${checkout}`);
-    return;
-  }
   const gate = askGate(project, false);
   if (!gate.go) {
     console.log(`${task.id}: its upkeep session waits for the quota gate: ${gate.report}`);
     return;
   }
-  const returnTo = checkoutPlace(checkout);
-  const localBranches = localBranchTips(checkout);
-  const detached = git(checkout, "switch", "-q", "--detach", tip);
-  const merge = detached.status === 0 ? mergeCommit(checkout, task.branch, base, baseTip) : detached;
-  const conflicted = merge.status !== 0 && mergeInProgress(checkout);
+  const problem = readyCorrector(paths);
+  if (problem !== null) {
+    console.log(`${task.id}: its upkeep session waits: ${problem}`);
+    return;
+  }
+  const place = { checkout: corrector, returnTo: { branch: "", sha: tip }, localBranches: localBranchTips(checkout) };
+  const detached = git(corrector, "switch", "-q", "--detach", tip);
+  const merge = detached.status === 0 ? mergeCommit(corrector, task.branch, base, baseTip, CORRECTOR_MERGE) : detached;
+  const conflicted = merge.status !== 0 && mergeInProgress(corrector);
   if (failure.kind === "conflict" ? !conflicted : merge.status !== 0) {
     const why = (merge.err || merge.out || `exit ${merge.status}`).trim().split("\n").at(-1);
-    putBack(checkout, returnTo);
-    // The same pair merging another way (clean, or conflicting) marks the branch; a git failure (a lock, the checkout
+    putBack(corrector, place.returnTo);
+    // The same pair merging another way (clean, or conflicting) marks the branch; a git failure (a lock, the worktree
     // refusing) leaves the upkeep due, said, tried at the next step.
     if ((failure.kind === "conflict" && merge.status === 0) || (failure.kind === "check" && conflicted)) {
       const { upkeep: _due, ...rest } = task;
@@ -2000,20 +2035,20 @@ const startDueUpkeep = (paths, project, settings, tips, merged) => {
   const outcomePath = upkeepAnswerPath(paths, task.id);
   if (existsSync(outcomePath)) renameSync(outcomePath, `${outcomePath}.${stamp(now)}`);
   const checkLog = checkLogPath(paths, task);
-  const { record, role, prompt: text } = chooseSession(checkout, task, settings, { project, outcomePath, checkLog });
-  const started = { now, session, returnTo, localBranches, ...record };
+  const { record, role, prompt: text } = chooseSession(corrector, task, settings, { project, outcomePath, checkLog });
+  const started = { now, session, ...place, ...record };
   // Recorded as running before the spawn (review): a loop that dies in between finds it held, never starts a second
-  // session in the checkout; with no pid, it ends as failed at the next step.
+  // session in the worktree; with no pid, it ends as failed at the next step.
   writeTask(paths.tasks, upkeepStarted(task, started));
   const pid = spawnClaude(paths, session, {
     prompt: text,
     flags: claudeFlags(settings, role),
-    cwd: checkout,
+    cwd: corrector,
     env: { DIRECTOR_UPKEEP: task.id, DIRECTOR_BRANCH: task.branch, DIRECTOR_OUTCOME: outcomePath },
     what: `${task.id}: the upkeep session`,
   });
   if (pid === undefined) {
-    putBack(checkout, returnTo);
+    putBack(corrector, place.returnTo);
     writeTask(paths.tasks, task);
     console.log(`${task.id}: claude could not be started: its upkeep waits`);
     return;
@@ -2030,9 +2065,9 @@ const startDueUpkeep = (paths, project, settings, tips, merged) => {
 };
 
 /** FLW-D25: why a short session's commit (HEAD) can't be a resolution, or null: a file of the conflict has markers that neither tip has, or can't be read. */
-const markerProblem = (checkout, { tip, baseTip, conflictedFiles }) => {
+const markerProblem = (folder, { tip, baseTip, conflictedFiles }) => {
   const isMarked = (path) => {
-    const [ours, theirs, result] = [tip, baseTip, "HEAD"].map((commit) => textAt(checkout, commit, path) ?? "");
+    const [ours, theirs, result] = [tip, baseTip, "HEAD"].map((commit) => textAt(folder, commit, path) ?? "");
     return leftMarkers({ ours, theirs, result }).length > 0;
   };
   try {
@@ -2047,14 +2082,15 @@ const markerProblem = (checkout, { tip, baseTip, conflictedFiles }) => {
  * FLW-D25, CHK-D9: a short session's commit, checked as a refresh's: no marker left, then the light check. Its full check
  * is its stack's (checkNextStack). { problem } (null: fine), the level that passed and what to record.
  */
-const checkShortResult = (paths, task, settings, checkout) => {
-  const problem = markerProblem(checkout, task.upkeep) ?? runCheck(paths, task, settings, checkout);
+const checkShortResult = (paths, task, settings) => {
+  const folder = sessionFolder(paths, task.upkeep);
+  const problem = markerProblem(folder, task.upkeep) ?? runCheck(paths, task, settings, folder);
   return { problem, level: "light", recordExtras: { note: UNCHECKED_NOTE } };
 };
 
 /** CHK-R7: a long session's commit, checked with the full command, as checkShortResult says it. */
-const checkLongResult = (paths, task, settings, checkout, head) => {
-  const { failure, recordExtras } = runFullCheck(paths, task, settings, checkout, head);
+const checkLongResult = (paths, task, settings, head) => {
+  const { failure, recordExtras } = runFullCheck(paths, task, settings, paths.checkout, head);
   return { problem: failure?.reason ?? null, level: "full", recordExtras };
 };
 
@@ -2063,28 +2099,28 @@ const checkLongResult = (paths, task, settings, checkout, head) => {
  * changed (`changed`). { tip, level, recordExtras } pushed, or { problem } why not.
  */
 const deliverUpkeep = (paths, task, settings, changed) => {
-  const checkout = paths.checkout;
+  const folder = sessionFolder(paths, task.upkeep);
   const { tip, baseTip } = task.upkeep;
-  const dirty = git(checkout, "status", "--porcelain").out !== "";
-  const hasTip = contains(checkout, tip, "HEAD");
-  const hasBaseTip = contains(checkout, baseTip, "HEAD");
+  const dirty = git(folder, "status", "--porcelain").out !== "";
+  const hasTip = contains(folder, tip, "HEAD");
+  const hasBaseTip = contains(folder, baseTip, "HEAD");
   const problem = resultProblem({
-    mergeInProgress: mergeInProgress(checkout),
+    mergeInProgress: mergeInProgress(folder),
     dirty,
     hasTip,
     hasBaseTip,
     tip,
     baseTip,
-    commits: hasTip && hasBaseTip ? mergesSince(checkout, [tip, baseTip]) : [],
+    commits: hasTip && hasBaseTip ? mergesSince(folder, [tip, baseTip]) : [],
     changed,
   });
   if (problem !== null) return { problem };
   // REV-R3: the commit checked is the one pushed.
-  const head = mustGit(checkout, "rev-parse", "HEAD");
+  const head = mustGit(folder, "rev-parse", "HEAD");
   const checkResult = task.upkeep.kind === "short" ? checkShortResult : checkLongResult;
-  const { problem: failed, level, recordExtras } = checkResult(paths, task, settings, checkout, head);
+  const { problem: failed, level, recordExtras } = checkResult(paths, task, settings, head);
   if (failed !== null) return { problem: `after the session, ${failed}` };
-  const refused = pushTip(checkout, head, task.branch);
+  const refused = pushTip(paths.checkout, head, task.branch);
   return refused === null ? { tip: head, level, recordExtras } : { problem: refused };
 };
 
@@ -2095,23 +2131,23 @@ const deliverUpkeep = (paths, task, settings, changed) => {
 const mergedMeanwhile = (checkout, task) => mergedNow(checkout, tipsOf(task));
 
 /**
- * FLW-D25: the files a short session left untracked in the checkout (clean when it started) stashed at a ref of their own,
+ * FLW-D25: the files a short session left untracked in its folder (clean when it started) stashed at a ref of their own,
  * said: they would hold the long one that comes next. Not on the stash stack, where a later session's `git stash pop`
  * would take them. Whether there was any.
  */
-const setLeftFilesAside = (checkout, id, session) => {
-  const filesLeft = () => git(checkout, "status", "--porcelain").out;
-  const topStash = () => git(checkout, "rev-parse", "-q", "--verify", "refs/stash").out;
+const setLeftFilesAside = (folder, id, session) => {
+  const filesLeft = () => git(folder, "status", "--porcelain").out;
+  const topStash = () => git(folder, "rev-parse", "-q", "--verify", "refs/stash").out;
   const left = filesLeft();
   if (left === "") return false;
   const ref = `refs/nbs/found-files/${session.replace(/\.jsonl$/, "")}`;
   const before = topStash();
-  const push = git(checkout, "stash", "push", "-q", "-u", "-m", `left by the short upkeep session of ${id}`);
+  const push = git(folder, "stash", "push", "-q", "-u", "-m", `left by the short upkeep session of ${id}`);
   // A push that finds nothing it can stash (a repository, a submodule) exits 0 too: the top is then someone else's.
   const made = topStash();
   const isNew = made !== "" && made !== before;
-  const isKept = isNew && git(checkout, "update-ref", ref, made).status === 0;
-  if (isKept) git(checkout, "stash", "drop", "-q");
+  const isKept = isNew && git(folder, "update-ref", ref, made).status === 0;
+  if (isKept) git(folder, "stash", "drop", "-q");
   const still = filesLeft();
   const outcome = [
     isKept && `kept at ${ref}`,
@@ -2119,14 +2155,14 @@ const setLeftFilesAside = (checkout, id, session) => {
     push.status !== 0 && `not all stashed: ${push.err.split("\n")[0]}`,
     still && `still there, to remove by hand: ${listed(still.split("\n"))}`,
   ].filter(Boolean);
-  console.log(`${id}: its short upkeep session left files in ${checkout} (${listed(left.split("\n"))}): ${outcome.join("; ")}`);
+  console.log(`${id}: its short upkeep session left files in ${folder} (${listed(left.split("\n"))}): ${outcome.join("; ")}`);
   return true;
 };
 
 /**
  * FLW-R5, R6: the running upkeep session settled, at each step while one runs (the step holds after it): still
  * running (said), or ended: its result pushed, the branch marked, or (a stop, the quota, a merge meanwhile) left
- * unmarked; its answer set aside and the checkout put back in every case.
+ * unmarked; its answer set aside and its folder put back in every case.
  */
 const settleUpkeep = (paths, settings, task, { stopRequested, dryRun }) => {
   const upkeep = task.upkeep;
@@ -2151,16 +2187,16 @@ const settleUpkeep = (paths, settings, task, { stopRequested, dryRun }) => {
   // REV-R2, R3: the records of the new tip, written before anything else can fail; the base main once the stack base
   // was merged.
   const pushed = delivered.tip ? { ...recordPush(paths, { ...task, base: upkeep.base }, settings, checkout, delivered.tip, delivered.level, delivered.recordExtras), base: upkeep.base } : {};
-  // Moved before the checkout goes back, so a checkout that was on the branch goes back to its new tip.
+  // Moved before its folder goes back: the checkout of an older loop's session, when it was on the branch, goes back to its new tip.
   if (delivered.tip) moveLocalBranch(checkout, task.branch, delivered.tip);
   const ended = upkeepEnded({ ...task, ...pushed }, { now, result: result.result, reason: result.reason, question: result.question, pushed: delivered.tip });
-  // Pushed: written before the checkout leaves the session's commit. A loop killed in between would find another commit there,
+  // Pushed: written before the folder leaves the session's commit. A loop killed in between would find another commit there,
   // and refuse a result already pushed.
   if (delivered.tip) writeTask(paths.tasks, ended);
-  putBranchesBack(checkout, `${task.id}: its upkeep session`, upkeep, changed);
-  putBack(checkout, upkeep.returnTo);
-  // Put back again: a file left there may have kept the checkout from its branch.
-  if (ended.upkeep && setLeftFilesAside(checkout, task.id, upkeep.session)) putBack(checkout, upkeep.returnTo);
+  const isStillWorktree = putFolderBack(paths, `${task.id}: its upkeep session`, upkeep, changed);
+  // Put back again: a file left there may have kept the folder from what it goes back to.
+  const folder = sessionFolder(paths, upkeep);
+  if (ended.upkeep && isStillWorktree && setLeftFilesAside(folder, task.id, upkeep.session)) putBack(folder, upkeep.returnTo);
   writeTask(paths.tasks, ended);
   recordUpkeep(paths, ended);
   // Judged and recorded: the answer kept beside, never read again (one left by a crash before is set aside at the
@@ -2213,9 +2249,6 @@ const retireMergedTasks = (paths, tasks) => {
   commitFolder(paths.folder, `director: merged branches retired: ${tasks.map((task) => task.id).join(", ")}`.slice(0, 200));
 };
 
-/** The worktree, other than the checkout, that has the branch checked out; null when none. */
-const checkedOutElsewhere = (checkout, branch) => folderOn(worktreesOf(checkout).slice(1), branch);
-
 /** The branch deleted (its work is safe: checked by the caller); null, or why it couldn't be. */
 const deleteBranch = (checkout, branch) => {
   const deleted = git(checkout, "branch", "-q", "-D", branch);
@@ -2254,8 +2287,7 @@ const alreadyFollowing = (paths, task, base) => {
 
 /**
  * FLW-R4, R6, ROL-R8: the refreshes in the corrector's worktree, in order, each on a detached HEAD. A stop request, or a
- * correction that arrives meanwhile (`correctionArrived`, ROL-R16), ends them between two branches; files a check leaves
- * end them too (they are never removed: they may be the user's to see).
+ * correction that arrives meanwhile (`correctionArrived`, ROL-R16), ends them between two branches.
  */
 const refreshDoneBranches = (paths, settings, plan, tips, correctionArrived) => {
   const { checkout, corrector } = paths;
@@ -2279,7 +2311,7 @@ const refreshDoneBranches = (paths, settings, plan, tips, correctionArrived) => 
       }
       continue;
     }
-    const problem = correctorProblem(paths);
+    const problem = readyCorrector(paths);
     if (problem !== null) {
       console.log(`done branches not refreshed: ${problem}`);
       break;
@@ -2308,11 +2340,6 @@ const refreshDoneBranches = (paths, settings, plan, tips, correctionArrived) => 
       moveLocalBranch(checkout, task.branch, result.tip);
     }
     changed.push(task.id);
-    const left = leftInCorrector(paths);
-    if (left) {
-      console.log(`the check of ${task.branch} left files in ${corrector} (${listed(left.split("\n"))}): the other done branches wait until they are removed, or moved elsewhere`);
-      break;
-    }
   }
   // Kept: they may be the user's to see. The refreshes don't need the checkout; a task does.
   if (changed.length && git(checkout, "status", "--porcelain").out) console.log(`uncommitted changes in ${checkout}: no session starts there until they are put away, or committed on a branch of their own`);
