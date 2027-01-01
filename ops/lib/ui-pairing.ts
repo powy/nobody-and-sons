@@ -1,7 +1,6 @@
-// RMT-R5, RMT-R12: pairing a device with the interface, the pure part: the one-time code, what the store
-// (<state>/ui/devices.json) holds, what a try does to it, which requests of the remote name are answered, and the pair
-// page. The store is read and written by ops/lib/ui-pairing-io.ts.
-import type { IncomingHttpHeaders } from "node:http";
+// RMT-R5, RMT-R6, RMT-R12: pairing a device with the interface, the pure part: the one-time code, what the store
+// (<state>/ui/devices.json) holds, what a try or a visit does to it, and the pair page. The store is read and written by
+// ops/lib/ui-pairing-io.ts; which requests are answered is in ops/lib/ui-access.ts.
 import { isObject } from "./review-plan.ts";
 import { page } from "./ui.mjs";
 
@@ -135,18 +134,6 @@ export const DEVICE_COOKIE = "__Host-nbs-device";
 const DEVICE_COOKIE_SECONDS = 90 * 24 * 60 * 60;
 /** The cookie that gives a device its secret. */
 export const deviceCookie = (secret: string): string => `${DEVICE_COOKIE}=${secret}; Secure; HttpOnly; SameSite=Strict; Path=/; Max-Age=${DEVICE_COOKIE_SECONDS}`;
-
-/** What a request gets when it names the remote name; null when it doesn't (or there is none): the local rules decide. "static": the file of the list, or "refuse" when the list has none there. */
-export const remoteAnswer = ({ remote, headers, method, path }: { remote: Remote | undefined; headers: IncomingHttpHeaders; method: string | undefined; path: string | null }): "page" | "pair" | "static" | "refuse" | null => {
-  if (!remote || headers.host !== remote.name) return null;
-  const login = headers["tailscale-user-login"];
-  if (typeof login !== "string" || !remote.logins.includes(login)) return "refuse";
-  if (method === "GET" && path === "/pair") return "page";
-  if (method === "GET" && path?.startsWith("/static/")) return "static";
-  // RMT-D5: both headers are required: another machine of the tailnet is the same site, never the same origin.
-  const fromPairPage = headers["sec-fetch-site"] === "same-origin" && headers.origin === `https://${remote.name}`;
-  return method === "POST" && path === "/pair" && fromPairPage ? "pair" : "refuse";
-};
 
 /** The page where a code is typed. It names neither the factory nor a project (RMT-R14). */
 export const pairPage = (): string =>
