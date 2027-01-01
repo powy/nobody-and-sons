@@ -1,5 +1,7 @@
+import { CODE_MINUTES, DEVICE_NAME_RULE, isDeviceName } from "../ui-pairing.ts";
+import type { Remote } from "../ui-pairing.ts";
 import { DEFAULT_UI_PORT, UI_ADDRESS } from "../ui.mjs";
-import type { CommandModule, CommandRun } from "./types.ts";
+import type { CommandContext, CommandModule, CommandRun } from "./types.ts";
 
 /** UI-R1: the port of nbs ui, the default when absent; undefined when not a port number. */
 export const parsePort = (text: string | boolean | undefined): number | undefined => {
@@ -14,16 +16,24 @@ export const ui: CommandModule = {
   usage: [
     "  ui                                       the link that opens the interface's service on this host: every project's state",
     "  ui --foreground [--port <n>]             the interface in this terminal, on http://127.8.7.38:<n> (default 8738)",
+    "  ui pair [--actions] [--name <text>]      a one-time code that lets one device (a phone) into the interface from the tailnet, to read, or to act with --actions",
   ],
-  spec: { port: true },
-  options: { port: { type: "string" }, foreground: { type: "boolean" } },
+  spec: { actions: ["pair"], actionOptional: true, port: true },
+  options: { port: { type: "string" }, foreground: { type: "boolean" }, actions: { type: "boolean" }, name: { type: "string" } },
   checks: {
+    options: [
+      ({ values, named }) => (values.actions && named !== "ui pair" ? "--actions is only for nbs ui pair" : null),
+      ({ values, named }) => (values.name !== undefined && named !== "ui pair" ? "--name is only for nbs ui pair" : null),
+    ],
     afterArguments: [
-      ({ values, command, named }) => (values.port !== undefined && command !== "ui" ? `nbs ${named} has no --port` : null),
-      ({ values, command, named }) => (values.foreground && command !== "ui" ? `nbs ${named} has no --foreground` : null),
-      ({ values, command, named }) => (values["dry-run"] && command === "ui" ? `nbs ${named} has no --dry-run: it changes nothing by itself` : null),
+      ({ values, command, named }) => (values.port !== undefined && named !== "ui" ? `nbs ${named} has no --port` : null),
+      ({ values, command, named }) => (values.foreground && named !== "ui" ? `nbs ${named} has no --foreground` : null),
+      ({ values, named }) => (values["dry-run"] && named === "ui pair" ? "nbs ui pair has no --dry-run" : null),
+      ({ values, named }) => (values["dry-run"] && named === "ui" ? `nbs ${named} has no --dry-run: it changes nothing by itself` : null),
     ],
     last: [
+      // RMT-D21: kept composed (NFC), so that one name typed on two keyboards is one name.
+      ({ values }) => (values.name !== undefined && !isDeviceName(String(values.name).normalize("NFC")) ? `--name expects ${DEVICE_NAME_RULE}` : null),
       ({ values, command }) => (command === "ui" && parsePort(values.port) === undefined ? "--port expects a number from 1 to 65535" : null),
       // RMT-Q7, RMT-Q9: the service has one port.
       ({ values, command }) => (command === "ui" && values.port !== undefined && !values.foreground ? `--port goes with --foreground: the service listens on ${DEFAULT_UI_PORT}` : null),
@@ -35,8 +45,33 @@ export const ui: CommandModule = {
 const STARTING_TRIES = 20;
 const STARTING_WAIT_MS = 500;
 
-/** RMT-R1: prints the link of the running service, or why there is none (exit 1); with --foreground, serves in this terminal. */
-export const run: CommandRun = async ({ config, commandLine, say, complain }) => {
+/** RMT-R5: makes a pairing code and prints it with the address to open; refused without ui.remote (exit 1). */
+const runPair = async ({ config, commandLine, say, complain }: CommandContext): Promise<number> => {
+  const { homedir } = await import("node:os");
+  const { userStatePaths } = await import("../layout.mjs");
+  const { makeCode } = await import("../ui-pairing-io.ts");
+  const { userStateRefusal } = await import("../user-state.mjs");
+  const remote = (config.ui as { remote: Remote } | undefined)?.remote;
+  const refusal = remote ? userStateRefusal(config) : "remote access is off: this host's file has no ui.remote (config/README.md)";
+  if (!remote || refusal) {
+    complain(`nbs ui pair: ${refusal}`);
+    return 1;
+  }
+  const rights = commandLine.actions ? "actions" : "read";
+  const made = await makeCode(userStatePaths(config, process.env, homedir()).ui, { name: commandLine.deviceName as string | null, rights }, () => new Date());
+  if (!made.ok) {
+    complain(`nbs ui pair: ${made.why}`);
+    return 1;
+  }
+  say(`Code: ${made.code}`);
+  say(`On the device, connected to the tailnet, open https://${remote.name}/pair and type it.`);
+  say(`It works once, for ${CODE_MINUTES} minutes, in place of any earlier code. The device is named "${made.name}" and can ${rights === "actions" ? "read and act" : "only read (--actions lets it act)"}.`);
+  return 0;
+};
+
+/** RMT-R1: prints the link of the running service, or why there is none (exit 1); with --foreground, serves in this terminal; with pair, see runPair. */
+export const run: CommandRun = async (context) => {
+  const { config, commandLine, say, complain } = context;
   // Imported here, not at the top: see CommandRun.
   const { homedir } = await import("node:os");
   const { setTimeout: wait } = await import("node:timers/promises");
@@ -47,6 +82,7 @@ export const run: CommandRun = async ({ config, commandLine, say, complain }) =>
   // WS-R9: a host that hasn't moved to the workspaces is told once.
   const note = oldLayoutNote(config);
   if (note) complain(`Note: ${note}`);
+  if (commandLine.action === "pair") return runPair(context);
   if (commandLine.foreground) {
     const { serveUi } = await import("../ui-server.mjs");
     const port = Number(commandLine.port);

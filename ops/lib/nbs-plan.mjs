@@ -54,8 +54,10 @@ export const parseCommandLine = (args) => {
   const refuse = (error) => (oldName ? { ok: false, error, oldName } : { ok: false, error });
   const spec = Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : null;
   if (!spec) return refuse(`unknown command: ${command}`);
-  const [action, ...rest] = spec.actions ? afterCommand : [undefined, ...afterCommand];
-  if (spec.actions && !spec.actions.includes(action)) return refuse(`nbs ${command} expects ${spec.actions.join(" or ")}`);
+  // RMT-R5: nbs ui runs with an action or without.
+  const takesAction = Boolean(spec.actions) && (!spec.actionOptional || spec.actions.includes(afterCommand[0]));
+  const [action, ...rest] = takesAction ? afterCommand : [undefined, ...afterCommand];
+  if (takesAction && !spec.actions.includes(action)) return refuse(`nbs ${command} expects ${spec.actions.join(" or ")}`);
   const [target, ...afterTarget] = spec.target ? rest : [undefined, ...rest];
   const syncing = Boolean(values.sync);
   // PRM-D15: nbs pr takes one branch or a batch of them; REV-R6: nbs director approve-spec takes one.
@@ -105,6 +107,7 @@ export const parseCommandLine = (args) => {
     ...(spec.noCopy ? { noCopy } : {}),
     ...(port ? { port } : {}),
     ...(spec.port ? { foreground: Boolean(values.foreground) } : {}),
+    ...(command === "ui" && action === "pair" ? { actions: Boolean(values.actions), deviceName: values.name?.normalize("NFC") ?? null } : {}),
     ...(command === "report" ? { since: values.since ?? null, json: Boolean(values.json) } : {}),
     host: values.host,
     dryRun: Boolean(values["dry-run"]),

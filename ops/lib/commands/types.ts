@@ -26,6 +26,8 @@ export type Check = (context: CheckContext) => string | null;
 /** What a command takes: its action words, its arguments, and the options only it knows. */
 export type CommandSpec = {
   actions?: string[];
+  /** the command also runs without an action; a word that is none is then an unexpected argument */
+  actionOptional?: boolean;
   target?: string;
   branch?: string;
   /** the only action that takes the branch; absent, every one does */
