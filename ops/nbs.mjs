@@ -52,6 +52,7 @@ import { prepareReview, pushReview } from "./lib/review-io.mjs";
 import { runApproveSpec } from "./lib/approve-spec-io.ts";
 import { NO_TERMINAL } from "./lib/approve-spec-plan.ts";
 import { runDirectorSend } from "./lib/director-send-io.ts";
+import { runProveBuilders } from "./lib/prove-builders-io.ts";
 import { PREPARE_BUSY, PREPARE_LOCK, afterPass, oldReportsRefusal, copyPlan, dryRunCopyLine, prepareExitCode, preparingMessage, summaryLine } from "./lib/prepare-review.ts";
 import { reviewProjects } from "./lib/review-report-plan.mjs";
 import { approved, terminalRefusal } from "./lib/pr-batch-plan.mjs";
@@ -437,6 +438,15 @@ const main = async () => {
       return 1;
     }
     return runDirectorSend(loaded.config, found.project, commandLine.folder, { dryRun, clock: () => new Date(), say, complain });
+  }
+  // DIR-R16: the builders' proof asked of the director; neither started nor stopped here either.
+  if (commandLine.command === "director" && commandLine.action === "prove-builders") {
+    const found = declaredProject(loaded.config, commandLine.target);
+    if (!found.ok) {
+      console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
+      return 1;
+    }
+    return runProveBuilders(loaded.config, found.project, commandLine.builders, { dryRun, say, complain });
   }
   if (["start", "stop", "director"].includes(commandLine.command)) {
     const found = declaredProject(loaded.config, commandLine.target);

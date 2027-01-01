@@ -12,6 +12,8 @@ export type CheckContext = {
   target: string | undefined;
   branch: string | undefined;
   folder: string | undefined;
+  /** as typed */
+  builders: string | undefined;
   taskId: string | undefined;
   /** the arguments left after the ones the command takes */
   extra: string[];
@@ -30,6 +32,8 @@ export type CommandSpec = {
   branchAction?: string;
   /** the only action that takes a folder, after the project */
   folderAction?: string;
+  /** the only action that takes a number of builders, after the project */
+  buildersAction?: string;
   taskId?: string;
   branches?: boolean;
   sync?: boolean;
