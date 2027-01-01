@@ -15,7 +15,8 @@ export const RUNS_SHOWN = 20;
 export const FORM_MAX_LENGTH = 4096;
 
 // UI-R4, UI-R8: each button, the nbs command it runs, its target (none, a declared project, or a GitHub address), and
-// how it runs for real: from the page (no root step), or in a terminal (a root step: the interface never holds root).
+// how it runs for real: from the page after its dry run (no root step), in a terminal (a root step: the interface never
+// holds root), or at once (PRV-D10: the click is the real run, no dry run first).
 const ACTIONS = {
   start: { words: ["start"], target: "project", real: "page" },
   stop: { words: ["stop"], target: "project", real: "page" },
@@ -26,9 +27,9 @@ const ACTIONS = {
   // replans: its real run works out its plan again, under the pool's lock (PRN-R3): the dry run is not a promise.
   prune: { words: [], target: "none", real: "page", script: "prune", replans: true },
   // PRV-R7: its one root step is sudo -n (LOGS-D6): it never prompts, and without a ticket the report comes from the
-  // last copy, said in its summary line (PRV-Q2). Its real run decides that again: the dry run is not a promise.
-  "review-prepare": { words: ["review", "prepare"], target: "project", real: "page", replans: "prepare" },
-  "review-prepare-all": { words: ["review", "prepare"], target: "none", real: "page", replans: "prepare" },
+  // last copy, said in its summary line (PRV-Q2). It only copies the logs and writes reports: no dry run (PRV-D10).
+  "review-prepare": { words: ["review", "prepare"], target: "project", real: "at-once" },
+  "review-prepare-all": { words: ["review", "prepare"], target: "none", real: "at-once" },
 };
 
 // What a run is called on the page and in its file: the script's command, then its words.
@@ -57,11 +58,11 @@ const resolveTarget = (kind, target, projects) => {
 };
 
 /**
- * UI-R4: the nbs command a form asks for, always a dry run in UI-S2. The arguments are fixed words, a declared
- * project's name, or `owner/repo` re-built from the parsed address: never the raw text.
+ * UI-R4: the nbs command a form asks for: its dry run (UI-R7), or the real run of an action without one (PRV-D10). The
+ * arguments are fixed words, a declared project's name, or `owner/repo` re-built from the parsed address: never the raw text.
  * @param {{action?: string, target?: string}} request
  * @param {{projects: Array<{name: string}>, hostName: string}} context
- * @returns {{ok: true, action: string, args: string[], label: string, fileTarget: string|null, dryRun: true} | {ok: false, error: string}}
+ * @returns {{ok: true, action: string, args: string[], label: string, fileTarget: string|null, dryRun: boolean} | {ok: false, error: string}}
  */
 export const uiAction = (request, context) => {
   const spec = Object.hasOwn(ACTIONS, request.action ?? "") ? ACTIONS[request.action] : null;
@@ -70,17 +71,19 @@ export const uiAction = (request, context) => {
   if (resolved.error) return { ok: false, error: resolved.error };
   const command = [...spec.words, ...resolved.words];
   const script = spec.script ?? "nbs";
+  const dryRun = spec.real !== "at-once";
+  const flags = dryRun ? ["--dry-run"] : [];
   return {
     ok: true,
     action: request.action,
     script,
     command,
-    args: [...command, "--dry-run", "--host", context.hostName],
-    label: [...labelWords(script, command), "--dry-run"].join(" "),
+    args: [...command, ...flags, "--host", context.hostName],
+    label: [...labelWords(script, command), ...flags].join(" "),
     fileTarget: resolved.fileTarget,
     projectName: resolved.projectName,
     hostName: context.hostName,
-    dryRun: true,
+    dryRun,
   };
 };
 
@@ -167,9 +170,7 @@ export const runPageStart = ({ label }) => `${pageHead(`nbs: ${label}`)}<p><a hr
 const offerHtml = (offer) => {
   if (offer.kind === "real") {
     return [
-      offer.replans === "prepare"
-        ? "<p>A real run starts the hourly pass again if it can (sudo -n, never a prompt): its copy, and so its report, may differ from this dry run. Real run, available " + REAL_TOKEN_MINUTES + " minutes, once:</p>"
-        : offer.replans
+      offer.replans
         ? `<p>A real run works out its plan again under the pool's lock, by the same keep rules: it may differ from the plan above if a build or another prune ran since. Real run, available ${REAL_TOKEN_MINUTES} minutes, once:</p>`
         : `<p>The plan above is what a real run does now. Real run, available ${REAL_TOKEN_MINUTES} minutes, once:</p>`,
       '<form method="post" action="/run">',

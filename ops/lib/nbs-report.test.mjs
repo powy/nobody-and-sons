@@ -28,7 +28,7 @@ test("--since expects a day of the calendar", () => {
   for (const since of ["yesterday", "2026-02-30", "2026-13-01", "2026-12-20T08:00:00Z", ""]) assert.match(refusal("report", "times", "shop", "--since", since), /--since expects a day/, since);
 });
 
-test("--since and --json are refused for every other command", () => {
+test("--since is refused for every other command, --json for every other but nbs pr --check", () => {
   assert.match(refusal("start", "shop", "--since", "2026-12-20"), /--since is only for nbs report times/);
   assert.match(refusal("review", "prepare", "shop", "--json"), /--json is only for nbs report times/);
 });
