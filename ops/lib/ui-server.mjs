@@ -506,6 +506,8 @@ const cleanStore = async (server, unseen) => {
 /** RMT-R12: one more unknown device cookie under this login. Timed by performance.now(): a lock must not follow the host's clock. */
 const noteUnknownDevice = (server, login) => {
   const now = performance.now();
+  // Locked since this request was classified: route may have waited in between.
+  if (isLocked(server.locks, login, now)) return;
   server.locks = countUnknownDevice(server.locks, login, now);
   if (isLocked(server.locks, login, now)) server.complain(`nbs ui: ${login} is locked for ten minutes after ten unknown device cookies within a minute; its paired devices still work`);
 };

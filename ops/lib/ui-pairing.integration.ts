@@ -10,6 +10,7 @@ import { createHash, scryptSync } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import type { IncomingHttpHeaders, Server } from "node:http";
+import { connect } from "node:net";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -726,6 +727,19 @@ test("RMT-R12: ten unknown device cookies lock their login, the pair page includ
   assert.equal((await call(port, { headers: { "tailscale-user-login": "first@example.com" } })).status, 200, "the other login");
   assert.equal(log.filter((line) => /locked/.test(line)).length, 1, log.join("\n"));
   assert.ok(!log.join("\n").includes("guessed"));
+});
+
+test("RMT-R6, RMT-R12: requests sent together while a device is being forgotten don't undo the lock they cause", { timeout: 30000 }, async () => {
+  startAgain();
+  const { port } = await serve();
+  await pairPhone(port);
+  setLastSeen(secondsAgo(91 * DAY_SECONDS));
+  const asked = `GET / HTTP/1.1\r\nHost: ${NAME}\r\nTailscale-User-Login: ${LOGIN}\r\nCookie: ${DEVICE}=guessed\r\n\r\n`;
+  await new Promise<void>((resolve, reject) => {
+    const socket = connect(port, ADDRESS, () => socket.write(asked.repeat(12)));
+    socket.on("error", reject).on("close", () => resolve()).resume();
+  });
+  assertBareRefusal(await call(port), "the login is locked, the pair page included");
 });
 
 test("RMT-R4: the log names the Host of a request for another address, once a minute, and never the address asked", async (t) => {
