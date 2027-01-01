@@ -188,8 +188,10 @@ const checkFollow = (merged) =>
 // RMT-D20: a full DNS name in lowercase; its last label starts with a letter, so an IP address is no name.
 const DNS_LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
 const DNS_NAME = new RegExp(`^(?=.{1,253}$)(?:${DNS_LABEL}\\.)+(?=[a-z])${DNS_LABEL}$`);
-// RMT-D20: no `*`: a login is one person's, never a pattern.
-const TAILSCALE_LOGIN = /^[A-Za-z0-9._%+'-]+@[A-Za-z0-9.-]+$/;
+// RMT-D20: before the @, the characters of an unquoted email address, except `*`: a login is one person's, never a
+// pattern. After it, one label (github) or more. No `u` flag: with `i`, it would let some non-ASCII letters match.
+const LOGIN_USER = "[A-Za-z0-9.!#$%&'+/=?^_`{|}~-]+";
+const TAILSCALE_LOGIN = new RegExp(`^${LOGIN_USER}@${DNS_LABEL}(?:\\.${DNS_LABEL})*$`, "i");
 const isTailscaleLogin = (login) => typeof login === "string" && TAILSCALE_LOGIN.test(login);
 
 const checkUiRemote = (remote) =>
@@ -200,7 +202,7 @@ const checkUiRemote = (remote) =>
           : [{ key: "ui.remote.name", reason: "must be the host's full tailnet name in lowercase, like <machine>.<tailnet>.ts.net (no https://, port or final dot)" }]),
         ...(Array.isArray(remote.logins) && remote.logins.length > 0 && remote.logins.every(isTailscaleLogin)
           ? []
-          : [{ key: "ui.remote.logins", reason: "must be a non-empty list of Tailscale logins, each like <user>@<provider>" }]),
+          : [{ key: "ui.remote.logins", reason: "must be a non-empty list of Tailscale logins, each like <user>@<provider>, in plain ASCII (no space, comma, quote, bracket or *)" }]),
       ]
     : [{ key: "ui.remote", reason: "must be an object (see config/README.md)" }];
 

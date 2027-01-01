@@ -442,13 +442,19 @@ test("RMT-R2: ui.remote.name must be a full DNS name in lowercase: no address, p
 });
 
 test("RMT-R2: ui.remote.logins must be a non-empty list of Tailscale logins: one wrong login refuses the list", () => {
-  for (const login of ["first.last@example.com", "first_last+tag@mail.example.com", "first-last1@github", "First@example.com"]) {
+  const accepted = [
+    "first.last@example.com", "first_last+tag@mail.example.com", "first-last1@github", "First@example.com",
+    "first!#$%&'+/=?^_`{|}~-last@example.com", "first@Example.com", "first@my-mail.example.com",
+  ];
+  for (const login of accepted) {
     assert.deepEqual(parse({ ui: { remote: { ...remote, logins: [login] } } }).config?.ui.remote.logins, [login], login);
   }
   const wrong = [
     undefined, null, "first@example.com", {}, [], [""], [null], [7], [["first@example.com"]], ["first"], ["@example.com"], ["first@"], ["*@example.com"],
     ["first@example.com "], ["first@example.com\n"], ["first@example.com,second@github"], ["first@second@example.com"], ["first@example.com", "second"],
     ["prénom@example.com"], ["first@exämple.com"], ["first last@example.com"], ["first*@example.com"], ["first@*"],
+    ["first@example.com."], ["first@."], ["first@.example.com"], ["first@example..com"], ["first@-example.com"], ["first@example-.com"],
+    ...[...`"(),:;<>[\\]\t\u007f`].map((character) => [`first${character}last@example.com`]),
   ];
   for (const logins of wrong) assert.deepEqual(remoteErrors({ ...remote, logins }), [[files.host, "ui.remote.logins"]], JSON.stringify(logins));
 });
