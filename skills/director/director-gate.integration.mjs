@@ -228,6 +228,18 @@ test("FLW-D25: the gate keeps the status file's upkeep, which the loop writes", 
   assert.deepEqual(JSON.parse(readFileSync(statusPath, "utf8")).upkeep, upkeep);
 });
 
+test("ROL-R16: the gate keeps every field of the status file it doesn't own, and still writes its own", () => {
+  const home = makeHome("fields-kept");
+  const statusPath = join(home, "director", "shop", "status.json");
+  const correctionWaits = { file: "20261227T080000Z-a.md", reason: "b finishes first" };
+  writeFileSync(statusPath, JSON.stringify({ correctionWaits, state: "old", quota: "old" }));
+  run(home);
+  const status = JSON.parse(readFileSync(statusPath, "utf8"));
+  assert.deepEqual(status.correctionWaits, correctionWaits);
+  assert.notEqual(status.state, "old");
+  assert.notEqual(status.quota, "old");
+});
+
 test("DIR-D22 (review): the weekly floor survives a step without data, in the status file's weekFloor", () => {
   const home = makeHome("week-floor-kept", { probe: "" });
   pinWeekLimits(home);

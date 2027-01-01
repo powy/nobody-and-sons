@@ -9,12 +9,13 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { reusablePassTime } from "./lib/check-passes.mjs";
+import { readRuns, startRun } from "./lib/check-runs.mjs";
 
 const launcher = new URL("nbs-director", import.meta.url).pathname;
 const helper = new URL("director-full-check.mjs", import.meta.url).pathname;
 const scratch = mkdtempSync(join(tmpdir(), "nbs-session-check-"));
 process.on("exit", () => rmSync(scratch, { recursive: true, force: true }));
-const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("DIRECTOR_")));
+const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("DIRECTOR_") && key !== "COMPOSE_PROJECT_NAME"));
 const gitEnv = { ...cleanEnv, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t.invalid" };
 
 const git = (cwd, ...args) => {
@@ -175,4 +176,34 @@ test("CHK-R3, CHK-D6: no command set, invalid settings, a folder of no project, 
     assert.match(result.stderr, why);
   }
   for (const each of [unset, wrong, outside, extra]) assert.equal(existsSync(each.passes), false);
+});
+
+test("DIR-R16: with several builders asked, the check has its own Compose project and its run is noted; failing beside another, it says to run it again first", () => {
+  const { home, shop } = makeHome("beside", { maxConcurrentTasks: 2, fullCheckCommand: 'echo "compose=[$COMPOSE_PROJECT_NAME]"; exit 1' });
+  const folder = join(home, "director", "shop");
+  const alone = run(home, shop);
+  assert.match(alone.stdout, /compose=\[[a-z0-9][a-z0-9_-]*\]/);
+  assert.doesNotMatch(alone.stderr, /ran beside/);
+  const end = startRun(folder, { commit: "b".repeat(40), command: "x" });
+  assert.match(run(home, shop).stderr, /another full check ran beside this one: once it has ended, run it again on this commit/);
+  end("pass");
+  assert.deepEqual(readRuns(folder).map((one) => one.result).sort(), ["fail", "fail", "pass"]);
+});
+
+test("DIR-R16: a full check killed before its end is no run beside the next ones", async () => {
+  const { home, shop } = makeHome("killed", { maxConcurrentTasks: 2, fullCheckCommand: "exit 1" });
+  const folder = join(home, "director", "shop");
+  const script = `import { startRun } from ${JSON.stringify(new URL("lib/check-runs.mjs", import.meta.url).href)};
+startRun(${JSON.stringify(folder)}, { commit: "b".repeat(40), command: "x" });
+console.log("started");
+setInterval(() => {}, 1000);`;
+  const killed = spawn(process.execPath, ["--input-type=module", "-e", script], { stdio: ["ignore", "pipe", "inherit"] });
+  const gone = once(killed, "exit");
+  await once(killed.stdout, "data");
+  const whileItRuns = readRuns(folder).length;
+  killed.kill("SIGKILL");
+  await gone;
+  assert.equal(whileItRuns, 1);
+  assert.deepEqual(readRuns(folder), []);
+  assert.doesNotMatch(run(home, shop).stderr, /ran beside/);
 });

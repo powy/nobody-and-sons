@@ -4,7 +4,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { REQUIRED_AGENTS } from "./review-ran.mjs";
+import { wipSubject } from "./work-in-progress.mjs";
 import {
+  lastCommitProblem,
   OPTIONAL_SECTIONS,
   REPORT_HEADER_FIELDS,
   REVIEW_SECTIONS,
@@ -76,6 +78,33 @@ test("DIR-R8, DIR-D23: the task's document among the files a branch adds: a kit 
   );
 });
 
+// ROL-R2: the last commit of the branch of task login, judged.
+const lastCommit = (changedPaths, subject = "docs(auth): report of login") => lastCommitProblem({ subject, changedPaths, reportPath: PATH, branch: "feat/login", id: "login" });
+
+test("ROL-R2: the last commit changes the task's report, and nothing outside docs/", () => {
+  assert.equal(lastCommit([PATH]), null);
+  assert.equal(lastCommit(["docs/specs/AUTH-login.md", PATH]), null);
+  assert.equal(lastCommit([PATH], "feat: any title"), null, "its title is asked for, not judged");
+});
+
+test("ROL-R2: any other last commit is refused, saying what it holds and what to do", () => {
+  const advice = `: commit the report (${PATH}) again as the last commit, titled \`docs(<scope>): report of login\`, its Verification as run on the final code, with nothing outside docs/, then answer done`;
+  const refused = (why) => `the last commit of feat/login is not its report: ${why}${advice}`;
+  assert.equal(lastCommit(["src/a.js"]), refused("it changes src/a.js, outside docs/"));
+  assert.equal(lastCommit([PATH, "src/a.js", "docs.md"]), refused("it changes src/a.js, docs.md, outside docs/"));
+  assert.equal(lastCommit(["docs/specs/AUTH-login.md"]), refused("it doesn't change the report"));
+  assert.equal(lastCommit(["docs/reports/2026-12-11-0900Z_none_login.md"]), refused("it doesn't change the report"), "an earlier report of the task");
+  assert.equal(lastCommit([]), refused("it doesn't change the report"));
+  assert.equal(lastCommit([PATH], wipSubject("login")), refused("it holds what the session left uncommitted"));
+});
+
+test("ROL-R2: a refusal stays short and on one line, whatever the paths", () => {
+  const problem = lastCommit(["a\nb\u001b.js", ...Array.from({ length: 50 }, (_, index) => `src/${"x".repeat(100)}${index}.js`)]);
+  assert.doesNotMatch(problem, /[\n\u001b]/);
+  assert.ok(problem.length < 700, `${problem.length}`);
+  assert.match(problem, /x…, outside docs\//, "said cut");
+});
+
 test("DIR-R8, DIR-D23: a complete report has no problem; optional sections may be there or not", () => {
   assert.deepEqual(reviewDocumentProblems(full, PATH), []);
   assert.deepEqual(reviewDocumentProblems(`${full}\n## Findings\nThe API pages its results.\n`, PATH), []);
@@ -108,6 +137,15 @@ test("DIR-R7, DIR-D23: the task's rules ask for the kit's report as the loop che
   for (const field of REPORT_HEADER_FIELDS) assert.ok(rules.includes(`- **${field}:**`), field);
   for (const word of ["DIRECTOR_OUTCOME", "reviewTime", "To confirm:", "_none_", "arbiter", "blocked", "docs/reports/", "never push"]) assert.ok(rules.includes(word), word);
   for (const gone of ["## What and why", "## Decisions to confirm", "## Test results", "## Review time"]) assert.ok(!rules.includes(gone), gone);
+});
+
+test("ROL-R2: the task's rules say that the report is the last commit, with nothing outside docs/, and give its title", () => {
+  const rules = readFileSync(new URL("../TASK.md", import.meta.url), "utf8");
+  const beforeDone = rules.split("## Before you answer `done`\n")[1].split("\n## ")[0];
+  const line = beforeDone.split("\n").find((each) => each.includes("Commit it on the branch")) ?? "";
+  for (const word of ["as its last commit", "`docs(<scope>): report of <task id>`", "nothing outside `docs/`"]) assert.ok(line.includes(word), word);
+  const failed = beforeDone.split("\n").find((each) => each.includes("**When it fails,**")) ?? "";
+  assert.match(failed, /commit the report again/, "a fix after the report");
 });
 
 test("CUT-R4: the task's rules name every agent the loop requires, where they say what it refuses", () => {

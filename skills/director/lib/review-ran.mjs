@@ -41,7 +41,8 @@ const endsOf = (events, launches) => {
   return ends;
 };
 
-const eventsOf = (logText) => logText.split("\n").filter(Boolean).map(parseLine).filter(Boolean);
+/** A session log's events (stream-json); the lines that aren't one (an error's text, a line cut short) left out. */
+export const eventsOf = (logText) => logText.split("\n").filter(Boolean).map(parseLine).filter(Boolean);
 
 /**
  * The tool calls of the session's own assistant turns (not a subagent's: `parent_tool_use_id` set), from the log's
