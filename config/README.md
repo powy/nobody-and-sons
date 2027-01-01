@@ -46,6 +46,9 @@ Unknown keys are refused, so a typo is never silently ignored. `workspaces.root`
 | `prune.uiRuns.keepDays` | whole number, 1–3650 | `30` | Run logs younger than this many days stay however many. The run in progress always stays. |
 | `prune.removedVms.mode` | `"report"` only | `"report"` | The VM files of projects gone from the host config are listed with their size and age, never deleted ([PRN-R6](../docs/specs/PRN-pruning.md)): `prune` never deletes a VM disk (PRN-R11). |
 | `follow.sendResolutions` | `true` / `false` | `true` | Whether the sync timer pushes to its open pull request a merge whose conflict the director resolved, once the hourly copy holds a full check passed at the branch's tip ([FLW-D15](../docs/specs/FLW-follow-main-and-corrections.md)). The resolution then reaches GitHub, and the project's CI, before you read it: the timer's log and the next review report list it with its files. `false`: it waits for `nbs pr`. |
+| `ui.remote` | object or absent | absent | The interface's address on the tailnet and who may use it ([RMT-R2](../docs/specs/RMT-remote-interface.md)), in the host file only (remote access is one host's choice; set in the defaults it is refused). Absent: no remote access. It holds the two keys below, both required. The key opens nothing by itself: it says what a remote request must match. |
+| `ui.remote.name` | DNS name | — | This host's full name on the tailnet, in lowercase, like `<machine>.<tailnet>.ts.net`: no `https://`, port or final dot, and no IP address. |
+| `ui.remote.logins` | list of strings | — | The Tailscale logins allowed, at least one, each written whole as Tailscale shows it, like `<user>@<provider>`: no `*`. |
 
 ## Updating the factory's Node
 The factory's scripts include TypeScript modules that Node runs by stripping their types (ADR-0018): any new version must strip types without a flag (`node -p process.features.typescript` prints a value).
@@ -58,6 +61,15 @@ The factory's scripts include TypeScript modules that Node runs by stripping the
 {
   "projects": {
     "shop": { "github": "someone/shop" }
+  }
+}
+```
+
+For remote access to the interface, add this key, with your own values:
+```json
+{
+  "ui": {
+    "remote": { "name": "<machine>.<tailnet>.ts.net", "logins": ["<login>"] }
   }
 }
 ```
