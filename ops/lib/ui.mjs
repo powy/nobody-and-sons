@@ -1,7 +1,9 @@
 // Interface V1, pure part (spec docs/specs/UI-review-interface.md): request checks, security headers and the pages.
-// The server (ops/lib/ui-server.mjs) reads the facts and sends what these functions return.
+// The server (ops/lib/ui-server.mjs) reads the facts and sends what these functions return. Pure but for the
+// stylesheet's address in each page, read once from ops/static/ (RMT-D18).
 import { timingSafeEqual } from "node:crypto";
 import { ago, diskWarnings, DISKS_STALE_HOURS, FUTURE_HOURS, gibOfBytes, HOUR_MS } from "./disk-warning.mjs";
+import { stylesheetAddress } from "./ui-static.ts";
 
 /** UI-R1, UI-Q3: the port nbs ui listens on unless --port says otherwise. */
 export const DEFAULT_UI_PORT = 8738;
@@ -16,10 +18,13 @@ export const UI_ADDRESS = "127.8.7.38";
 /** UI-R11: the cookie holding the launch secret, one per port so two servers never overwrite each other's. */
 const sessionCookie = (port) => `nbs_ui_${port}`;
 
-/** UI-R12: sent with every response: no framing (clickjacking), no caching of pages holding tokens, no referrer. */
+/**
+ * UI-R12: sent with every response: no framing (clickjacking), no caching of pages holding tokens, no referrer. The
+ * static files alone replace the Cache-Control (RMT-D8).
+ */
 export const SECURITY_HEADERS = {
   "X-Frame-Options": "DENY",
-  "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+  "Content-Security-Policy": "default-src 'none'; style-src 'self'; form-action 'self'; frame-ancestors 'none'",
   "Cache-Control": "no-store",
   // UI-F10: not no-referrer: under it a browser sends its forms' POSTs with Origin: null, and UI-R6 refuses them.
   "Referrer-Policy": "same-origin",
@@ -92,13 +97,16 @@ const queryKey = (url) => {
 const GIB_IN_KIB = 1024 * 1024;
 const gib = (kib) => `${(kib / GIB_IN_KIB).toFixed(1)} GiB`;
 
-/** A page's beginning, up to and including <body>: the run page streams the rest (UI-D2). */
+/**
+ * A page's beginning, up to and including <body>: the run page streams the rest (UI-D2). Pure but for the stylesheet's
+ * address, read once from ops/static/ (RMT-D18): throws when that file can't be read, as in the installed engine.
+ */
 export const pageHead = (title) =>
   [
     "<!DOCTYPE html>",
     '<html lang="en"><head><meta charset="utf-8">',
     `<title>${escapeHtml(title)}</title>`,
-    "<style>body{font-family:sans-serif;margin:2em;max-width:60em}table{border-collapse:collapse}td,th{border:1px solid #ccc;padding:.3em .6em;text-align:left;vertical-align:top}.problem{color:#a00}form{display:inline}pre{background:#f4f4f4;padding:1em;white-space:pre-wrap}</style>",
+    `<link rel="stylesheet" href="${stylesheetAddress()}">`,
     "</head><body>",
   ].join("\n");
 
@@ -236,7 +244,7 @@ const prunePart = (last, now) => {
 };
 
 /**
- * UI-R3, UI-R4: the home page, from what the host read, with its buttons (pure).
+ * UI-R3, UI-R4: the home page, from what the host read, with its buttons (pure but for pageHead's read).
  * @param {{hostName: string, memAvailableKiB: number|null, factory: {baseImage: boolean|null, poolError?: string},
  *   projects: Array<{name: string, github: string, memoryGiB: number, domainState: string|null, domainError?: string,
  *   branches: string[]|null, branchesError?: string}>, formToken: string, runs?: string[]}} facts

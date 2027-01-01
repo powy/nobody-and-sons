@@ -54,6 +54,7 @@ import { vmName } from "./vm-content.mjs";
 import { portInUse } from "./ui-service-plan.ts";
 import { reportLinksHtml, reportRequest, reportsSince } from "./ui-reports.ts";
 import { PREPARE_BUSY } from "./prepare-review.ts";
+import { loadStaticFiles, staticFileAt } from "./ui-static.ts";
 
 // UI-R3: the branches in the project's bare repo, read as the user (group factory). The repo belongs to factory, so
 // git is told this one folder is trusted; nothing is written.
@@ -432,6 +433,13 @@ const showRun = (server, name, response) => {
   return response.end(readFileSync(`${server.runs}/${name}`));
 };
 
+// RMT-R11, RMT-D8: a static file, or 404. Its address changes with its content, so the browser may keep it for good.
+const STATIC_CACHE = "private, max-age=31536000, immutable";
+const showStatic = (path, response) => {
+  const file = staticFileAt(path);
+  return file ? send(response, 200, file.content, { "Content-Type": file.type, "Cache-Control": STATIC_CACHE }) : send(response, 404, refusalPage(404));
+};
+
 /** UI-R2, UI-R11, UI-R12: one request, checked in that order: host, secret, then the page or the action. */
 const route = (server, request, response) => {
   if (!hostAllowed(request.headers.host, server.port)) return send(response, 421, refusalPage(421));
@@ -443,6 +451,7 @@ const route = (server, request, response) => {
   if (path === "/run") return request.method === "POST" ? runRequest(server, request, response) : send(response, 405, refusalPage(405), { Allow: "POST" });
   if (path.startsWith("/reports/")) return request.method === "GET" ? showReport(server, path.slice("/reports/".length), response) : send(response, 405, refusalPage(405), { Allow: "GET" });
   if (path.startsWith("/runs/")) return request.method === "GET" ? showRun(server, path.slice("/runs/".length), response) : send(response, 405, refusalPage(405), { Allow: "GET" });
+  if (path.startsWith("/static/")) return request.method === "GET" ? showStatic(path, response) : send(response, 405, refusalPage(405), { Allow: "GET" });
   if (path !== "/") return send(response, 404, refusalPage(404));
   if (request.method !== "GET") return send(response, 405, refusalPage(405), { Allow: "GET" });
   return send(response, 200, renderHome({ ...readFacts(server.config), formToken: server.formToken, runs: keptRuns(server.runs) }));
@@ -479,6 +488,8 @@ const answerClientError = (error, socket) => {
  */
 export const serveUi = (config, { port, say, complain, nbsScript = NBS, pruneScript = PRUNE, runs, reports, handleSignals = true, onReady, portHeld, service }) =>
   new Promise((resolve) => {
+    // RMT-D8: read before the first request: a missing file stops the start, never a page.
+    loadStaticFiles();
     // UI-R6, UI-R9, UI-R10: the server's state: its secrets, the folder of its run files, the command running.
     const state = {
       config,

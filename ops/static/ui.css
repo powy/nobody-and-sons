@@ -1,0 +1,7 @@
+/* RMT-R9: the one stylesheet of the interface's pages, served by ops/lib/ui-static.ts. */
+body { font-family: sans-serif; margin: 2em; max-width: 60em }
+table { border-collapse: collapse }
+td, th { border: 1px solid #ccc; padding: .3em .6em; text-align: left; vertical-align: top }
+.problem { color: #a00 }
+form { display: inline }
+pre { background: #f4f4f4; padding: 1em; white-space: pre-wrap }
