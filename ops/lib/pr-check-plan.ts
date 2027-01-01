@@ -7,6 +7,8 @@ import { problemTexts, realProblems, shownValue } from "./pr-problems-plan.ts";
 import type { Problem } from "./pr-problems-plan.ts";
 import { notReadyReasons } from "./pr-ready-plan.ts";
 import type { LastPullRequest } from "./pr-ready-plan.ts";
+import { unreadTasksLines } from "./pr-vm-work-plan.ts";
+import type { VmWork, VmWorkFacts } from "./pr-vm-work-plan.ts";
 import { oneLine } from "./review-report-plan.mjs";
 
 /**
@@ -18,7 +20,7 @@ export type HeadPlace = "same" | "behind" | "ahead" | "diverged" | "elsewhere" |
 export type OpenPullRequest = { number: number; url: string | null; head: string | null; place: HeadPlace };
 
 /** What the checks of a batch found (pr-batch-io.mjs, readBatch). */
-export type BatchFacts = ChecksFacts & {
+export type BatchFacts = ChecksFacts & VmWorkFacts & {
   /** the branches named, or every branch of the mailbox not in its main */
   names: string[];
   problems: Problem[];
@@ -47,13 +49,15 @@ export type CheckedBranch = {
   pullRequest: OpenPullRequest | null;
   problems: Problem[];
   checks: BranchChecks | null;
+  /** SND-R9: the work its VM still has on it; empty without any */
+  vmWork: VmWork[];
   inMain: boolean;
   /** SND-R5: why it isn't ready, one line each; empty when it is */
   notReady: string[];
 };
 
 /** SND-R2: the facts of a batch, branch by branch, in the order of the names. */
-export const checkedBranches = ({ names, problems, entries, bases, nothing, tips, pullRequests, lastPullRequests, checks }: BatchFacts): CheckedBranch[] => {
+export const checkedBranches = ({ names, problems, entries, bases, nothing, tips, pullRequests, lastPullRequests, checks, vmWork }: BatchFacts): CheckedBranch[] => {
   const branches = names.map((branch) => ({
     branch,
     tip: tips.get(branch) ?? null,
@@ -62,6 +66,7 @@ export const checkedBranches = ({ names, problems, entries, bases, nothing, tips
     pullRequest: pullRequests.get(branch) ?? null,
     problems: problems.filter((found) => found.branch === branch),
     checks: checks.get(branch) ?? null,
+    vmWork: vmWork.get(branch) ?? [],
     inMain: nothing.some(({ name }) => name === branch),
   }));
   const reasons = notReadyReasons(branches, { pullRequests, lastPullRequests });
@@ -89,7 +94,7 @@ const linesOf = (checked: CheckedBranch): string[] => {
   const typeNote = checked.title === null ? null : titleTypeNote(checked.branch, checked.title);
   // A branch in main has nothing to send; it can still have a problem of the checkout (checked out there).
   const first = checked.inMain ? `${shownValue(checked.branch)}'s tip is already in main: nothing to send` : branchLine(checked);
-  return [first, ...(typeNote === null ? [] : [`  ${typeNote}`]), ...(pullRequest ? [`  pull request #${pullRequest.number} open, ${PLACES[pullRequest.place]}`] : []), ...problemTexts(checked.problems), ...(checks ? [`  checks: ${checksText(checks)}`] : []), ...(checked.inMain ? [] : [notReady.length ? `  not ready: ${notReady.join("; ")}` : "  ready"])];
+  return [first, ...(typeNote === null ? [] : [`  ${typeNote}`]), ...(pullRequest ? [`  pull request #${pullRequest.number} open, ${PLACES[pullRequest.place]}`] : []), ...problemTexts(checked.problems), ...(checks ? [`  checks: ${checksText(checks)}`] : []), ...checked.vmWork.map(({ text }) => `  vm: ${text}`), ...(checked.inMain ? [] : [notReady.length ? `  not ready: ${notReady.join("; ")}` : "  ready"])];
 };
 
 /** SND-R5: how many branches are ready, not ready, and with problems, those in main aside; none: no line. */
@@ -107,10 +112,10 @@ const countLines = (branches: CheckedBranch[]): string[] => {
 
 /**
  * SND-R2, SND-R3, SND-R5: the list: the state copy's age, when a branch's checks are said; each branch with its title's
- * type when it isn't the branch's (SND-R8), its pull request, its problems, its checks, and whether it is ready or why
- * not; then the count.
+ * type when it isn't the branch's (SND-R8), its pull request, its problems, its checks, the work in its VM (SND-R9), and
+ * whether it is ready or why not; then the count. tasksUnread: some task files of the copy weren't read.
  */
-export const checkLines = (branches: CheckedBranch[], copyAge: number | null): string[] => {
+export const checkLines = (branches: CheckedBranch[], copyAge: number | null, tasksUnread = false): string[] => {
   if (!branches.length) return ["every branch of the mailbox is in its main: nothing to check"];
-  return [...(branches.some(({ checks }) => checks) ? [copyAgeText(copyAge)] : []), ...branches.flatMap(linesOf), ...countLines(branches)];
+  return [...(branches.some(({ checks }) => checks) ? [copyAgeText(copyAge), ...unreadTasksLines(tasksUnread)] : []),...branches.flatMap(linesOf), ...countLines(branches)];
 };

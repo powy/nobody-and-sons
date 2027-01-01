@@ -11,7 +11,7 @@ import { nameProblems, notChecked, problem } from "./pr-problems-plan.ts";
 const TIP = "3f2c1d0".padEnd(40, "0");
 const PASSED: BranchChecks = { state: "full-pass", at: "2026-12-24T09:48:00Z", age: 720 };
 const linesOf = (facts: Partial<BatchFacts>): string[] =>
-  checkLines(checkedBranches({ names: [], problems: [], entries: [], bases: [], nothing: [], tips: new Map(), pullRequests: new Map(), lastPullRequests: new Map(), checks: new Map(), copyAge: null, ...facts }), facts.copyAge ?? null);
+  checkLines(checkedBranches({ names: [], problems: [], entries: [], bases: [], nothing: [], tips: new Map(), pullRequests: new Map(), lastPullRequests: new Map(), checks: new Map(), vmWork: new Map(), copyAge: null, ...facts }), facts.copyAge ?? null);
 
 test("SND-R2: each branch has its tip, base and title on its line, in the order of the names, then the count", () => {
   const lines = linesOf({
@@ -207,5 +207,43 @@ test("SND-R5: a branch's reasons are on one line; the count tells the ready, the
     "  not ready: no full check at its tip; its base feat/b isn't ready",
     "  not ready: 1 problem",
     "1 ready, 2 not ready, 1 with problems",
+  ]);
+});
+
+test("SND-R9, SND-Q9: the work a branch has in its VM is under its checks; what will move its tip makes it not ready", () => {
+  const names = ["feat/a", "feat/b", "feat/c"];
+  const lines = linesOf({
+    names,
+    entries: names.map((name) => ({ name, title: "feat: a change" })),
+    bases: names.map((name) => ({ name, base: "main" })),
+    tips: new Map(names.map((name) => [name, TIP])),
+    checks: new Map(names.map((name) => [name, name === "feat/b" ? branchChecks(null, TIP, "2026-12-24T10:00:00.000Z") : PASSED])),
+    vmWork: new Map([
+      [
+        "feat/a",
+        [
+          { text: "its tip will move: a correction is waiting", moves: true },
+          { text: "its tip will move: an upkeep is due", moves: true },
+        ],
+      ],
+      ["feat/b", [{ text: "its tip will move: an attempt is running", moves: true }]],
+      ["feat/c", [{ text: "it can't follow main: conflicts", moves: false }]],
+    ]),
+  });
+  assert.deepEqual(lines.slice(1), [
+    "feat/a  3f2c1d0 -> main  feat: a change",
+    "  checks: full check passed at this tip (12 min ago)",
+    "  vm: its tip will move: a correction is waiting",
+    "  vm: its tip will move: an upkeep is due",
+    "  not ready: work waiting in its VM",
+    "feat/b  3f2c1d0 -> main  feat: a change",
+    "  checks: no record",
+    "  vm: its tip will move: an attempt is running",
+    "  not ready: no full check at its tip; work waiting in its VM",
+    "feat/c  3f2c1d0 -> main  feat: a change",
+    "  checks: full check passed at this tip (12 min ago)",
+    "  vm: it can't follow main: conflicts",
+    "  ready",
+    "1 ready, 2 not ready",
   ]);
 });

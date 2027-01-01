@@ -6,6 +6,7 @@ import { checkedBranches } from "./pr-check-plan.ts";
 import type { BatchFacts } from "./pr-check-plan.ts";
 import { printable } from "./pr-plan.mjs";
 import { choiceLine, leftOutLines, nothingReadyLine } from "./pr-ready-plan.ts";
+import { vmWorkLines } from "./pr-vm-work-plan.ts";
 
 export type ReadyOptions = {
   dryRun: boolean;
@@ -45,9 +46,11 @@ export const runReady = (config: object, project: string, { dryRun, bundle, fact
     return { ok: true };
   }
   const leftOut = leftOutLines(project, branches);
-  const choice = choiceLine(read.copyAge);
+  // SND-Q9: a ready branch can still have something to say of its VM (it can't follow its base).
+  const sending = read.entries.map(({ name }) => name).filter((name) => ready.has(name));
+  const notes = [choiceLine(read.copyAge), ...vmWorkLines(sending, read)];
   if (dryRun) {
-    [...leftOut, choice].forEach(say);
+    [...leftOut, ...notes].forEach(say);
     return sayDryRun(config, project, [...ready], { problems: [], bases: read.bases.filter(({ name }) => ready.has(name)), nothing: [] }, say);
   }
   // PRM-D21: a base that doesn't go with them is shown with its open pull request.
@@ -57,5 +60,5 @@ export const runReady = (config: object, project: string, { dryRun, bundle, fact
       const basePr = ready.has(entry.base) ? undefined : read.pullRequests.get(entry.base)?.number;
       return basePr === undefined ? entry : { ...entry, basePr };
     });
-  return sendApproved(config, project, entries, [...leftOut, ...approvalLines(project, entries, [choice])], { gh, confirm, say });
+  return sendApproved(config, project, entries, [...leftOut, ...approvalLines(project, entries, notes)], { gh, confirm, say });
 };
