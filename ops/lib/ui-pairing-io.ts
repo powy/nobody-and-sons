@@ -4,6 +4,7 @@ import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypt
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
+import type { LockResult } from "./log-promote-io.ts";
 import { releaseLock, takeLock } from "./pool-lock.mjs";
 import { writePrivateFile } from "./private-file.ts";
 import { afterWrongCode, CODE_LENGTH, codeFrom, countTry, formatStore, newDeviceName, normalizeCode, parseStore, withCode, withDevice } from "./ui-pairing.ts";
@@ -15,7 +16,6 @@ const LOCK_TRIES = 20;
 const LOCK_WAIT_MS = 150;
 
 type Refused = { ok: false; why: string };
-type Lock = { ok: true } | { ok: false; holder?: { pid: number | string; what: string; started: string }; stuck?: string };
 
 const reasonOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
@@ -29,15 +29,15 @@ const changeStore = async <Done extends { ok: true }>(folder: string, what: stri
   const lockPath = `${path}.lock`;
   try {
     mkdirSync(folder, { recursive: true, mode: 0o700 });
-    let lock = takeLock(lockPath, what, new Date()) as Lock;
-    for (let index = 1; index < LOCK_TRIES && !lock.ok && !lock.stuck; index += 1) {
+    let lock = takeLock(lockPath, what, new Date()) as LockResult;
+    for (let index = 1; index < LOCK_TRIES && !lock.ok && !("stuck" in lock); index += 1) {
       await wait(LOCK_WAIT_MS);
-      lock = takeLock(lockPath, what, new Date()) as Lock;
+      lock = takeLock(lockPath, what, new Date()) as LockResult;
     }
     if (!lock.ok) {
-      const why = lock.stuck
+      const why = "stuck" in lock
         ? `${lock.stuck} was left by a run that died while replacing a stale lock: once no nbs ui pair runs and no device is being paired, remove it, then try again`
-        : `${path} is held by ${lock.holder?.what} (PID ${lock.holder?.pid}, since ${lock.holder?.started}): try again when it is done`;
+        : `${path} is held by ${lock.holder.what} (PID ${lock.holder.pid}, since ${lock.holder.started}): try again when it is done`;
       return { ok: false, why };
     }
     try {

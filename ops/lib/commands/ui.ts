@@ -1,4 +1,4 @@
-import { CODE_MINUTES, DEVICE_NAME_RULE, isDeviceName } from "../ui-pairing.ts";
+import { CODE_MINUTES, DEVICE_NAME_RULE, parseDeviceName } from "../ui-pairing.ts";
 import type { Remote } from "../ui-pairing.ts";
 import { DEFAULT_UI_PORT, UI_ADDRESS } from "../ui.mjs";
 import type { CommandContext, CommandModule, CommandRun } from "./types.ts";
@@ -26,14 +26,13 @@ export const ui: CommandModule = {
       ({ values, named }) => (values.name !== undefined && named !== "ui pair" ? "--name is only for nbs ui pair" : null),
     ],
     afterArguments: [
-      ({ values, command, named }) => (values.port !== undefined && named !== "ui" ? `nbs ${named} has no --port` : null),
-      ({ values, command, named }) => (values.foreground && named !== "ui" ? `nbs ${named} has no --foreground` : null),
+      ({ values, named }) => (values.port !== undefined && named !== "ui" ? `nbs ${named} has no --port` : null),
+      ({ values, named }) => (values.foreground && named !== "ui" ? `nbs ${named} has no --foreground` : null),
       ({ values, named }) => (values["dry-run"] && named === "ui pair" ? "nbs ui pair has no --dry-run" : null),
-      ({ values, named }) => (values["dry-run"] && named === "ui" ? `nbs ${named} has no --dry-run: it changes nothing by itself` : null),
+      ({ values, named }) => (values["dry-run"] && named === "ui" ? "nbs ui has no --dry-run: it changes nothing by itself" : null),
     ],
     last: [
-      // RMT-D21: kept composed (NFC), so that one name typed on two keyboards is one name.
-      ({ values }) => (values.name !== undefined && !isDeviceName(String(values.name).normalize("NFC")) ? `--name expects ${DEVICE_NAME_RULE}` : null),
+      ({ values }) => (values.name !== undefined && parseDeviceName(String(values.name)) === undefined ? `--name expects ${DEVICE_NAME_RULE}` : null),
       ({ values, command }) => (command === "ui" && parsePort(values.port) === undefined ? "--port expects a number from 1 to 65535" : null),
       // RMT-Q7, RMT-Q9: the service has one port.
       ({ values, command }) => (command === "ui" && values.port !== undefined && !values.foreground ? `--port goes with --foreground: the service listens on ${DEFAULT_UI_PORT}` : null),

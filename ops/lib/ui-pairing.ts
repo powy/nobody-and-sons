@@ -2,6 +2,7 @@
 // (<state>/ui/devices.json) holds, what a try does to it, which requests of the remote name are answered, and the pair
 // page. The store is read and written by ops/lib/ui-pairing-io.ts.
 import type { IncomingHttpHeaders } from "node:http";
+import { isObject } from "./review-plan.ts";
 import { page } from "./ui.mjs";
 
 export type Rights = "read" | "actions";
@@ -12,11 +13,11 @@ export type PairingStore = { code: WaitingCode | null; devices: Device[] };
 export type Remote = { name: string; logins: string[] };
 
 /** RMT-D21: no letter or digit that looks like another one of the list, and no vowel, so no word. */
-const CODE_LETTERS = "CDFGHJKMPQRTVWXY2346789";
+const CODE_LETTERS = "CDFHJKMPQRTVWXY2346789";
 /** RMT-D21: 44 bits at least: of a byte's 256 values, no letter takes more than 12. */
 export const CODE_LENGTH = 10;
 export const CODE_MINUTES = 10;
-export const CODE_TRIES = 5;
+const CODE_TRIES = 5;
 
 /** A code from CODE_LENGTH random bytes, as printed. */
 export const codeFrom = (bytes: Uint8Array): string => {
@@ -30,7 +31,13 @@ export const normalizeCode = (typed: string): string => typed.toUpperCase().repl
 /** RMT-D21: what --name takes, in words. */
 export const DEVICE_NAME_RULE = "1 to 40 letters, digits, spaces and . _ ' -, starting and ending with a letter or a digit";
 const DEVICE_NAME = /^[\p{L}\p{N}](?:[\p{L}\p{N} ._'-]{0,38}[\p{L}\p{N}])?$/u;
+/** Whether a name, already in composed form (NFC), can be a device's. */
 export const isDeviceName = (name: string): boolean => DEVICE_NAME.test(name);
+/** RMT-D21: --name's value in composed form, so that one name typed on two keyboards is one; undefined when it can't be a name. */
+export const parseDeviceName = (text: string): string | undefined => {
+  const name = text.normalize("NFC");
+  return isDeviceName(name) ? name : undefined;
+};
 
 /** The name of the next device: the one asked, unless a device has it, or the first free device-<n>. */
 export const newDeviceName = (devices: Device[], asked: string | null): { ok: true; name: string } | { ok: false; why: string } => {
@@ -41,7 +48,6 @@ export const newDeviceName = (devices: Device[], asked: string | null): { ok: tr
   return { ok: true, name: free! };
 };
 
-const isObject = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
 const isText = (value: unknown): value is string => typeof value === "string" && value !== "";
 const isDate = (value: unknown): value is string => isText(value) && !Number.isNaN(Date.parse(value));
 const isHex = (value: unknown): value is string => isText(value) && /^(?:[0-9a-f]{2})+$/.test(value);
@@ -81,6 +87,7 @@ export const parseStore = (text: string | null): { ok: true; store: PairingStore
   return devices.every((device) => device !== null) ? { ok: true, store: { code, devices } } : { ok: false, why: "one of its devices is malformed" };
 };
 
+/** The store as its file's text, which parseStore reads back. */
 export const formatStore = (store: PairingStore): string => `${JSON.stringify(store, null, 2)}\n`;
 
 /** The store with a new code waiting, in place of any other (RMT-Q10). */

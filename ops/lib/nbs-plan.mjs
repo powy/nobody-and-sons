@@ -4,6 +4,7 @@ import { parseArgs } from "node:util";
 import { GITHUB_OWNER_PATTERN, GITHUB_REPO_PATTERN, PROJECT_NAME, PROJECT_NAME_RULE } from "./config.mjs";
 import { COMMAND_MODULES } from "./commands/index.ts";
 import { parsePort } from "./commands/ui.ts";
+import { parseDeviceName } from "./ui-pairing.ts";
 
 export const USAGE = [
   "Usage: node ops/nbs.mjs <command> [--host <name>] [--dry-run]",
@@ -107,7 +108,7 @@ export const parseCommandLine = (args) => {
     ...(spec.noCopy ? { noCopy } : {}),
     ...(port ? { port } : {}),
     ...(spec.port ? { foreground: Boolean(values.foreground) } : {}),
-    ...(command === "ui" && action === "pair" ? { actions: Boolean(values.actions), deviceName: values.name?.normalize("NFC") ?? null } : {}),
+    ...(command === "ui" && action === "pair" ? { actions: Boolean(values.actions), deviceName: values.name === undefined ? null : parseDeviceName(values.name) } : {}),
     ...(command === "report" ? { since: values.since ?? null, json: Boolean(values.json) } : {}),
     host: values.host,
     dryRun: Boolean(values["dry-run"]),

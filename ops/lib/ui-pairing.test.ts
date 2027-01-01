@@ -22,7 +22,7 @@ test("RMT-R5: a code has at least 40 bits, whatever the bytes, in letters and di
   // The likeliest code: its most frequent letter at each place.
   const bits = CODE_LENGTH * Math.log2(256 / Math.max(...counts.values()));
   assert.ok(bits >= 40, `${bits}`);
-  for (const pair of ["0O", "1I", "1L", "IL", "5S", "2Z", "8B", "UV", "OQ"]) {
+  for (const pair of ["0O", "1I", "1L", "IL", "5S", "2Z", "8B", "UV", "OQ", "6G"]) {
     assert.ok(!(counts.has(pair[0]) && counts.has(pair[1])), pair);
   }
   for (const code of codes) assert.equal(normalizeCode(code).length, CODE_LENGTH);
@@ -166,6 +166,7 @@ test("RMT-R5: the command line of nbs ui pair", () => {
   assert.deepEqual([plain.ok, plain.command, plain.action, plain.actions, plain.deviceName], [true, "ui", "pair", false, null]);
   const full = parse(["ui", "pair", "--actions", "--name", "my phone", "--host", "box"]);
   assert.deepEqual([full.ok, full.actions, full.deviceName, full.host], [true, true, "my phone", "box"]);
+  assert.equal(parse(["ui", "pair", "--name", "te\u0301le\u0301phone"]).deviceName, "t\u00e9l\u00e9phone", "one name, however the keyboard composes it");
   assert.equal(parse(["ui"]).action, undefined, "nbs ui alone is unchanged");
   const refused: [string[], RegExp][] = [
     [["ui", "pair", "phone"], /^unexpected argument: phone$/],
