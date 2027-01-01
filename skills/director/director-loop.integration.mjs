@@ -4997,6 +4997,25 @@ test("ROL-R6, FLW-R9: a correction between two attempts that can't start any mor
   assert.equal(taskState(home, "c").attempts.length, 2, "the task's attempt and the correction's first");
 });
 
+test("ROL-R6: a push of the walk that the mailbox can't take for a moment marks nothing: tried again at the next step", () => {
+  // The check, the last thing before the push, takes the mailbox away; the test brings it back.
+  const goes = 'if [ -f "$HOME/away" ]; then rm "$HOME/away"; mv "$HOME/mailbox.git" "$HOME/mailbox.away"; fi';
+  const home = stackOfThree("walk-push-fails", { modes: ["correct"], settings: { checkCommand: goes } });
+  writeCorrection(home, "20261227T080000Z", "a");
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  writeCorrection(home, "20261227T090000Z", "c");
+  writeFileSync(join(home, "away"), "");
+  const failed = step(home);
+  assert.match(failed.stdout, /the push to the mailbox failed/);
+  assert.equal(taskState(home, "b").notFollowing, undefined);
+  assert.equal(taskState(home, "c").attempts.length, 1);
+  spawnSync("mv", [join(home, "mailbox.away"), join(home, "mailbox.git")]);
+  assert.match(step(home).stdout, /c: started attempt 2 on feat\/c .*correction/);
+  assert.ok(isAncestor(home, "feat/a", "feat/b"), "the push landed");
+  assert.equal(settle(home, "c").state, "done");
+});
+
 test("ROL-R6, ROL-R16: a lower correction, or a stop, that arrives during the walk is met before the upper correction starts", () => {
   const arrives = 'if [ -f "$HOME/late.md" ]; then mkdir -p "$HOME/director/shop/corrections"; mv "$HOME/late.md" "$HOME/director/shop/corrections/20261227T100000Z-a.md"; fi; if [ -f "$HOME/late.stop" ]; then mv "$HOME/late.stop" "$HOME/director/shop/.nbs-stop-requested"; fi';
   const home = stackOfThree("walk-late", { modes: ["correct"], settings: { checkCommand: arrives } });

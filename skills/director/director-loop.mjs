@@ -36,7 +36,7 @@ import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/task
 import { nextTurn, stackLine } from "./lib/turns.mjs";
 import { olderApprovals, parseApprovedSpecs, parseNameStatus, sameSpecForASlice, specStatus, specWaits } from "./lib/stack.mjs";
 import { coveredBy, fullVerdict, stackPlan, stacksOf, stackToCheck, stackWaits } from "./lib/stack-check.mjs";
-import { baseMergeSubject, conflictText, followBase, followDecision, followed, followOrder, listed, mergedBase, notFollowing, workTipOf } from "./lib/follow.mjs";
+import { baseMergeSubject, conflictText, followBase, followDecision, followed, followOrder, isPushRefused, listed, mergedBase, notFollowing, workTipOf } from "./lib/follow.mjs";
 import { mustLeaveBranch } from "./lib/delivered.mjs";
 import { branchFate, isRetired, retired, worktreeFate } from "./lib/retire.mjs";
 import { correctionEnded, correctionMoved, correctionPrompt, interruptingCorrection, nextCorrection, parseCorrectionName, stuckCorrections, withStuckHeld } from "./lib/corrections.mjs";
@@ -570,7 +570,7 @@ const deliver = (paths, task, settings, judged, checkout = paths.checkout) => {
   const answer = push.err.split("\n").filter(Boolean).slice(-4).join(" ");
   // A refusal by the mailbox blocks at once (a new session wouldn't change it); a connection failure fails the
   // attempt, which is retried.
-  if (/\[remote rejected\]|\[rejected\]|hook declined/.test(push.err)) {
+  if (isPushRefused(push.err)) {
     return { result: "blocked", reason: "the mailbox refused the push", question: `The mailbox refused the push of ${task.branch}: ${answer}. What should change?` };
   }
   return { result: "failed", reason: `the push to the mailbox failed: ${answer || `exit ${push.status}`}` };
@@ -1298,10 +1298,11 @@ const moveLocalBranch = (checkout, branch, tip) => {
   if (why !== null) console.log(`${branch}: the local branch is left at ${local.out.slice(0, 12)} (${why})`);
 };
 
-/** FLW-R4, R5: a tip pushed to the mailbox's branch: null, or why it wasn't. */
+/** FLW-R4, R5: a tip pushed to the mailbox's branch: null, or { reason } it wasn't, `refused` when the mailbox said no. */
 const pushTip = (checkout, tip, branch) => {
   const push = git(checkout, "push", "-q", "origin", `${tip}:refs/heads/${branch}`);
-  return push.status === 0 ? null : `the push to the mailbox failed: ${push.err.split("\n").filter(Boolean).slice(-2).join(" ") || `exit ${push.status}`}`;
+  if (push.status === 0) return null;
+  return { refused: isPushRefused(push.err), reason: `the push to the mailbox failed: ${push.err.split("\n").filter(Boolean).slice(-2).join(" ") || `exit ${push.status}`}` };
 };
 
 // ---- ROL-R8: the corrector's worktree ----
@@ -1379,7 +1380,8 @@ const readyCorrector = (paths) => prepareCorrector(paths) ?? keepLooseCommit(pat
 /**
  * FLW-R4, ROL-R8: one branch refreshed in the corrector's worktree, on a detached HEAD at its mailbox tip (the local
  * branch untouched until the push): the base merged in, the check, the push. { tip } pushed, { upkeep } (FLW-R5: the
- * conflict or the check's failure, for an upkeep session), or { reason } it can't follow.
+ * conflict or the check's failure, for an upkeep session), { reason } it can't follow, or { later } (why the push failed for
+ * now, not refused: tried again at the next step, ROL-D23).
  */
 const refreshBranch = (paths, task, settings, base, baseTip) => {
   const { corrector } = paths;
@@ -1394,8 +1396,9 @@ const refreshBranch = (paths, task, settings, base, baseTip) => {
   // FLW-Q3, CHK-R6: the light check (checkCommand) on every refreshed branch; the full one comes once for its stack (checkNextStack).
   const failure = runCheck(paths, task, settings, corrector);
   if (failure !== null) return { upkeep: { kind: "check", reason: failure } };
-  const refused = pushTip(corrector, tip, task.branch);
-  return refused === null ? { tip } : { reason: refused };
+  const unpushed = pushTip(corrector, tip, task.branch);
+  if (unpushed === null) return { tip };
+  return unpushed.refused ? { reason: unpushed.reason } : { later: unpushed.reason };
 };
 
 /** The checks record of a branch as the director's folder holds it; undefined when missing or unreadable. */
@@ -1682,8 +1685,8 @@ const deliverImpact = (paths, task, settings, changed) => {
   // REV-R3, CHK-R7: the commit checked, with the full command, is the one pushed.
   const { failure, recordExtras } = runFullCheck(paths, task, settings, checkout, head);
   if (failure !== null) return { problem: `after the session, ${failure.reason}` };
-  const refused = pushTip(checkout, head, task.branch);
-  return refused === null ? { tip: head, recordExtras } : { problem: refused };
+  const unpushed = pushTip(checkout, head, task.branch);
+  return unpushed === null ? { tip: head, recordExtras } : { problem: unpushed.reason };
 };
 
 const SESSION_TEXT_MAX = 300;
@@ -2025,8 +2028,8 @@ const deliverUpkeep = (paths, task, settings, changed) => {
   const checkResult = task.upkeep.kind === "short" ? checkShortResult : checkLongResult;
   const { problem: failed, level, recordExtras } = checkResult(paths, task, settings, head);
   if (failed !== null) return { problem: `after the session, ${failed}` };
-  const refused = pushTip(paths.checkout, head, task.branch);
-  return refused === null ? { tip: head, level, recordExtras } : { problem: refused };
+  const unpushed = pushTip(paths.checkout, head, task.branch);
+  return unpushed === null ? { tip: head, level, recordExtras } : { problem: unpushed.reason };
 };
 
 /**
@@ -2229,6 +2232,10 @@ const refreshDoneBranches = (paths, settings, plan, tips, correctionArrived) => 
     }
     const result = refreshBranch(paths, task, settings, base, baseTip);
     if (result.tip === undefined) git(corrector, "reset", "-q", "--hard", branchTip);
+    if (result.later !== undefined) {
+      console.log(`${task.id}: ${task.branch} not brought up to ${base} yet: ${result.later}`);
+      continue;
+    }
     if (result.upkeep !== undefined) {
       // FLW-R5: started after the other refreshes (startDueUpkeep), once the gate allows it.
       writeTask(paths.tasks, upkeepDue(task, { base, tip: branchTip, baseTip, failure: result.upkeep, now: new Date() }));

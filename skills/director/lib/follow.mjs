@@ -20,6 +20,9 @@ export const mergedBase = (subject, branch) => {
 /** The task whose branch is the given one, if any. */
 export const taskOfBranch = (tasks, branch) => Object.values(tasks).find((task) => task.branch === branch);
 
+/** FLW-R6: whether a failed push was refused by the mailbox (git's error text): a momentary failure is not. */
+export const isPushRefused = (error) => /\[remote rejected\]|\[rejected\]|hook declined/.test(error);
+
 /**
  * FLW-R3, R4: the branch a task follows: the branch it is stacked on (its recorded base) while that branch's task is
  * unmerged and was pushed (so the mailbox has it), else "main".
