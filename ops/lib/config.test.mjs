@@ -403,3 +403,74 @@ test("FLW-D15: follow.sendResolutions must be true or false; a typo is refused, 
   assert.deepEqual(parse({ follow: { sendResolution: false } }).errors.map((error) => error.key), ["follow.sendResolution"]);
   assert.deepEqual(parse({ follow: false }).errors.map((error) => error.key), ["follow"]);
 });
+
+// --- RMT-R2: ui.remote (docs/specs/RMT-remote-interface.md) ---
+
+const remote = { name: "machine.tailnet.ts.net", logins: ["first@example.com", "second@github"] };
+const remoteErrors = (value) => parse({ ui: { remote: value } }).errors?.map(({ file, key }) => [file, key]);
+
+test("RMT-R2: ui.remote in the host file gives the tailnet name and the allowed logins, and changes nothing else", () => {
+  const { ui, ...rest } = parse({ ui: { remote } }).config ?? {};
+  assert.deepEqual(ui, { remote });
+  assert.deepEqual(rest, parse({}).config);
+});
+
+test("RMT-R2: without ui.remote, the parsed config is the same to the byte as with no ui key at all, and holds no ui", () => {
+  const { config } = parse({});
+  assert.equal("ui" in config, false);
+  assert.equal(JSON.stringify(parse({ ui: {} }).config), JSON.stringify(config));
+});
+
+test("RMT-R2: a ui or a ui.remote that is not an object is refused by its key", () => {
+  for (const value of [null, true, "machine.tailnet.ts.net", ["machine.tailnet.ts.net"]]) {
+    assert.deepEqual(parse({ ui: value }).errors?.map(({ file, key }) => [file, key]), [[files.host, "ui"]], JSON.stringify(value));
+    assert.deepEqual(remoteErrors(value), [[files.host, "ui.remote"]], JSON.stringify(value));
+  }
+});
+
+test("RMT-R2: ui.remote.name must be a full DNS name in lowercase: no address, port, scheme or final dot", () => {
+  const label = "a".repeat(63);
+  for (const name of ["a.b", "my-machine.tail1234.ts.net", "1box.tail1234.ts.net", `${label}.ts.net`, `${label}.${label}.${label}.${"a".repeat(61)}`]) {
+    assert.equal(parse({ ui: { remote: { ...remote, name } } }).config?.ui.remote.name, name);
+  }
+  const wrong = [
+    undefined, null, 7, "", ["machine.tailnet.ts.net"], "machine", "Machine.tailnet.ts.net", "machine.tailnet.ts.net.", ".tailnet.ts.net", "machine..ts.net",
+    "-machine.ts.net", "machine-.ts.net", "my_machine.ts.net", "my machine.ts.net", "machine.tailnet.ts.net\n", "machine.tailnet.ts.net:443",
+    "https://machine.tailnet.ts.net", "machine.tailnet.ts.net/", "*.tailnet.ts.net", "127.8.7.38", "a".repeat(64) + ".ts.net", `${label}.${label}.${label}.${"a".repeat(62)}`,
+  ];
+  for (const name of wrong) assert.deepEqual(remoteErrors({ ...remote, name }), [[files.host, "ui.remote.name"]], JSON.stringify(name));
+});
+
+test("RMT-R2: ui.remote.logins must be a non-empty list of Tailscale logins: one wrong login refuses the list", () => {
+  for (const login of ["first.last@example.com", "first_last+tag@mail.example.com", "first-last1@github", "First@example.com"]) {
+    assert.deepEqual(parse({ ui: { remote: { ...remote, logins: [login] } } }).config?.ui.remote.logins, [login], login);
+  }
+  const wrong = [
+    undefined, null, "first@example.com", {}, [], [""], [null], [7], [["first@example.com"]], ["first"], ["@example.com"], ["first@"], ["*@example.com"],
+    ["first@example.com "], ["first@example.com\n"], ["first@example.com,second@github"], ["first@second@example.com"], ["first@example.com", "second"],
+    ["prénom@example.com"], ["first@exämple.com"], ["first last@example.com"], ["first*@example.com"], ["first@*"],
+  ];
+  for (const logins of wrong) assert.deepEqual(remoteErrors({ ...remote, logins }), [[files.host, "ui.remote.logins"]], JSON.stringify(logins));
+});
+
+test("RMT-R2: an unknown key in ui or ui.remote is refused, and every wrong key of ui.remote is named at once", () => {
+  assert.deepEqual(parse({ ui: { remotes: remote } }).errors?.map(({ file, key }) => [file, key]), [[files.host, "ui.remotes"]]);
+  assert.deepEqual(remoteErrors({ ...remote, login: "first@example.com" }), [[files.host, "ui.remote.login"]]);
+  assert.deepEqual(remoteErrors({}), [[files.host, "ui.remote.name"], [files.host, "ui.remote.logins"]]);
+});
+
+test("RMT-R2: ui.remote in the defaults is refused, whatever the host file says: remote access is one host's choice", () => {
+  for (const value of [remote, null, {}]) {
+    for (const host of [{}, { ui: { remote } }]) {
+      const { ok, errors } = parseConfig({ defaults: { ...defaults, ui: { remote: value } }, host, hostName: "box", files });
+      assert.equal(ok, false);
+      assert.deepEqual(errors.map(({ file, key }) => [file, key]), [[files.defaults, "ui.remote"]]);
+      assert.match(errors[0].reason, /host file/);
+    }
+  }
+});
+
+test("RMT-R2: the shipped defaults have no ui key", () => {
+  const shipped = JSON.parse(readFileSync(fileURLToPath(new URL("../../config/defaults.json", import.meta.url)), "utf8"));
+  assert.equal("ui" in shipped, false);
+});
