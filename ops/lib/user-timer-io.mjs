@@ -1,4 +1,4 @@
-// PRN-R12, PRM-S5: the reads and actions of nbs's user timers (the prune timer, the review timer): systemctl --user,
+// PRN-R12, PRM-S5: the reads and actions of nbs's user units (the timers; RMT-R1: the interface's): systemctl --user,
 // the user manager's environment and unit folder, the unit files written whole. The plans are pure
 // (ops/lib/prune-timer-plan.mjs, ops/lib/review-timer-plan.mjs); each step's script is a few lines on top of this.
 // PRV-R9: a step may also retire an old pair (spec.oldTimer) and observe more (spec.observeMore); actions other than
@@ -16,9 +16,11 @@ import { isRunning, parseManagerEnvironment, unitFolderError } from "./prune-tim
 
 const SYSTEMCTL_TIMEOUT_MS = 30_000;
 
-const systemctlUser = (...args) => spawnSync("systemctl", ["--user", ...args], { encoding: "utf8", timeout: SYSTEMCTL_TIMEOUT_MS });
+/** systemctl --user, bounded in time. */
+export const systemctlUser = (...args) => spawnSync("systemctl", ["--user", ...args], { encoding: "utf8", timeout: SYSTEMCTL_TIMEOUT_MS });
 
-const readOrNull = (path) => {
+/** A file's text, null when missing. */
+export const readOrNull = (path) => {
   try {
     return readFileSync(path, "utf8");
   } catch (error) {
@@ -27,8 +29,8 @@ const readOrNull = (path) => {
   }
 };
 
-// The user's manager: reachable or why not (no session bus: a sudo or cron shell, XDG_RUNTIME_DIR unset).
-const busError = () => {
+/** The user's manager: null when reachable, or why not (no session bus: a sudo or cron shell, XDG_RUNTIME_DIR unset). */
+export const busError = () => {
   const probe = systemctlUser("show", "--property=Version");
   if (probe.error) return probe.error.message;
   return probe.status === 0 ? null : (probe.stderr.trim().split("\n")[0] || `systemctl --user exited with ${probe.status}`);
@@ -46,11 +48,9 @@ const timerState = (timer, unreachable) => ({
   active: unreachable ? null : systemctlUser("is-active", timer).stdout.trim() === "active",
 });
 
-const observe = (paths, timer, engineFile, unreachable, folderError) => ({
+// What every step of the user's units reads.
+const observe = (engineFile, unreachable, folderError) => ({
   ...(folderError ? { unitFolderError: folderError } : {}),
-  service: readOrNull(paths.service),
-  timer: readOrNull(paths.timer),
-  ...timerState(timer, unreachable),
   linger: existsSync(`/var/lib/systemd/linger/${userInfo().username}`),
   uid: process.getuid(),
   engine: existsSync(`${ENGINE_LINK}/${engineFile}`),
@@ -83,6 +83,11 @@ const apply = async (action, applyMore) => {
       return ran(systemctlUser("enable", "--now", action.unit), `systemctl --user enable --now ${action.unit}`);
     case "restartUserTimer":
       return ran(systemctlUser("restart", action.unit), `systemctl --user restart ${action.unit}`);
+    case "enableUserUnits":
+      return ran(systemctlUser("enable", "--now", ...action.units), `systemctl --user enable --now ${action.units.join(" ")}`);
+    case "restartUserUnits":
+      // RMT-R1: a command started meanwhile may hold the restart longer than this waits.
+      return ran(systemctlUser("restart", "--no-block", ...action.units), `systemctl --user restart --no-block ${action.units.join(" ")}`);
     case "disableUserTimer":
       return ran(systemctlUser("disable", "--now", action.unit), `systemctl --user disable --now ${action.unit}`);
     case "resetFailedUserUnit":
@@ -95,6 +100,8 @@ const apply = async (action, applyMore) => {
       throw new Error(`unknown action type: ${action.type}`);
   }
 };
+
+const observeTimer = (paths, timer, unreachable) => ({ service: readOrNull(paths.service), timer: readOrNull(paths.timer), ...timerState(timer, unreachable) });
 
 /**
  * PRV-R9: an old pair's facts: its files there, its timer enabled or running, its service running (null when
@@ -109,13 +116,13 @@ const observeOld = ({ paths, timer, service }, unreachable) => ({
 });
 
 /**
- * A user timer's step, whole: its options, the host's config, the manager's environment, the plan shown, then applied;
- * an action that fails ends the step (exit 1), nothing after it done.
- * @param {{step: string, timer: string, engineFile: string, pathsOf: (env: object, home: string) => {service: string, timer: string},
+ * The step of a user timer, or of other units of the user's (no `timer`: observeMore reads them), whole: its options,
+ * the host's config, the manager's environment, the plan shown, then applied; an action that fails ends the step (exit 1), nothing after it done.
+ * @param {{step: string, timer?: string, engineFile: string, pathsOf: (env: object, home: string) => {service: string, timer: string},
  *   wantOf: (base: {hostName: string, paths: object, oldPaths: object|null, dryRun: boolean, config: object}) => object,
  *   plan: (want: object, facts: object) => object,
  *   oldTimer?: {timer: string, service: string, pathsOf: (env: object, home: string) => {service: string, timer: string}},
- *   observeMore?: (want: object) => object, applyMore?: (action: object) => unknown}} spec oldTimer: a pair retired by
+ *   observeMore?: (want: object, base: {config: object, busError: string|null}) => object | Promise<object>, applyMore?: (action: object) => unknown}} spec oldTimer: a pair retired by
  *   this step (PRV-R9), observed as facts.old; observeMore: more facts; applyMore: the actions not about units
  * @returns {Promise<number>} the exit code
  */
@@ -146,9 +153,10 @@ export const runUserTimerStep = async (spec) => {
   const oldPaths = spec.oldTimer ? spec.oldTimer.pathsOf(env, home) : null;
   const want = spec.wantOf({ hostName, paths, oldPaths, dryRun, config: loaded.config });
   const facts = {
-    ...observe(paths, spec.timer, spec.engineFile, unreachable, unreachable ? null : unitFolderError(env)),
+    ...observe(spec.engineFile, unreachable, unreachable ? null : unitFolderError(env)),
+    ...(spec.timer ? observeTimer(paths, spec.timer, unreachable) : {}),
     ...(oldPaths ? { old: observeOld({ paths: oldPaths, timer: spec.oldTimer.timer, service: spec.oldTimer.service }, unreachable) } : {}),
-    ...(spec.observeMore ? spec.observeMore(want) : {}),
+    ...(spec.observeMore ? await spec.observeMore(want, { config: loaded.config, busError: unreachable }) : {}),
   };
   const plan = spec.plan(want, facts);
   console.log(formatPlan(`${spec.step}: host ${hostName}${dryRun ? " (dry run: nothing is changed)" : ""}`, plan));

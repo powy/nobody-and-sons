@@ -104,6 +104,7 @@ export const parseCommandLine = (args) => {
     ...(spec.onlyNew ? { onlyNew } : {}),
     ...(spec.noCopy ? { noCopy } : {}),
     ...(port ? { port } : {}),
+    ...(spec.port ? { foreground: Boolean(values.foreground) } : {}),
     ...(command === "report" ? { since: values.since ?? null, json: Boolean(values.json) } : {}),
     host: values.host,
     dryRun: Boolean(values["dry-run"]),
@@ -116,10 +117,10 @@ export const rootRefusal = (uid) =>
   uid === 0 ? "nbs runs as you, not as root: run it without sudo (it runs the steps that need root through sudo itself)." : null;
 
 /**
- * CMD-R5, CMD-D3, PRN-R12: the steps of nbs factory init and update, the same sequence, ending with the prune timer. build-base-image is decided just before
+ * CMD-R5, CMD-D3, PRN-R12: the steps of nbs factory init and update, the same sequence, ending with the user's own units. build-base-image is decided just before
  * it runs (baseImageDecision), once the steps before it have installed libvirt.
  */
-export const factorySteps = () => [{ step: "install-host" }, { step: "vm-firewall" }, { step: "build-base-image" }, { step: "prune-timer" }, { step: "review-timer" }, { step: "sync-main-timer" }];
+export const factorySteps = () => [{ step: "install-host" }, { step: "vm-firewall" }, { step: "build-base-image" }, { step: "prune-timer" }, { step: "review-timer" }, { step: "sync-main-timer" }, { step: "ui-service" }];
 
 /**
  * CMD-R5: whether build-base-image runs, from the pool as observed just before it (pure). It always builds a new image,

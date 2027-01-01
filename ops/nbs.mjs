@@ -11,7 +11,7 @@ import { lockHeldBy, releaseLock, takeLock } from "./lib/pool-lock.mjs";
 import { homedir, hostname } from "node:os";
 import { fileURLToPath } from "node:url";
 import { formatConfigErrors, hostNameFrom, loadConfig } from "./lib/config.mjs";
-import { ENGINE_LINK, FACTORY, NODE_BIN, oldLayoutNote, userStatePaths, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
+import { ENGINE_LINK, FACTORY, NODE_BIN, userStatePaths, usesWorkspaces, workspacePaths } from "./lib/layout.mjs";
 import { userStateRefusal } from "./lib/user-state.mjs";
 import { reviewsRename } from "./lib/user-state-move.ts";
 import { lockPool } from "./lib/image-pool.mjs";
@@ -63,7 +63,7 @@ import { listBranches } from "./lib/pr-merged-io.mjs";
 import { runSync } from "./lib/pr-sync-io.mjs";
 import { bundleWords, takeWords } from "./lib/pr-sync-plan.mjs";
 import { vmName } from "./lib/vm-content.mjs";
-import { readDisksRecord, serveUi } from "./lib/ui-server.mjs";
+import { readDisksRecord } from "./lib/ui-server.mjs";
 import { readDirectorFiles } from "./lib/director-files-tree.mjs";
 import { projectDiskWarnings, warnAboutDisks } from "./lib/disk-warning.mjs";
 
@@ -396,12 +396,6 @@ const main = async () => {
   // A command whose module (ops/lib/commands/) exports its run; the others are started below.
   const run = await findCommandRun(commandLine.command);
   if (run) return run({ config: loaded.config, commandLine, say, complain, hostName, dryRun });
-  if (commandLine.command === "ui") {
-    // WS-R9: a host that hasn't moved to the workspaces is told once.
-    const note = oldLayoutNote(loaded.config);
-    if (note) console.error(`Note: ${note}`);
-    return serveUi(loaded.config, { port: commandLine.port, say, complain });
-  }
   if (commandLine.command === "pr") {
     const found = declaredProject(loaded.config, commandLine.target);
     if (!found.ok) {

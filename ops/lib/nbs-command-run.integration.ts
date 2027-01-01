@@ -96,7 +96,7 @@ test("the commands nbs.mjs starts itself still reach their own refusal of an und
 
 test("CMD-R5: nbs factory init still runs its steps", () => {
   const copy = copyOfRepo("factory");
-  for (const step of ["install-host", "vm-firewall", "build-base-image", "prune-timer", "review-timer", "sync-main-timer"]) writeFileSync(join(copy, "ops", `${step}.mjs`), "");
+  for (const step of ["install-host", "vm-firewall", "build-base-image", "prune-timer", "review-timer", "sync-main-timer", "ui-service"]) writeFileSync(join(copy, "ops", `${step}.mjs`), "");
   const result = nbsIn(copy, "factory", "init");
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, new RegExp(`^nbs factory init: host ${HOST}\n`));

@@ -23,7 +23,7 @@ const freePort = () =>
 
 const startUi = (port) =>
   new Promise((resolve) => {
-    const child = spawn(process.execPath, [NBS, "ui", "--port", String(port), "--host", "nbs-nobody-and-sons"], { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(process.execPath, [NBS, "ui", "--foreground", "--port", String(port), "--host", "nbs-nobody-and-sons"], { stdio: ["ignore", "pipe", "pipe"] });
     children.push(child);
     let output = "";
     child.stdout.on("data", (chunk) => {
@@ -54,7 +54,7 @@ const get = (port, host, { path = "/", cookie } = {}) =>
     req.end();
   });
 
-test("UI-R1, UI-R3, UI-R12: nbs ui serves the home page on its own loopback address with the declared projects", { timeout: 15000 }, async () => {
+test("UI-R1, UI-R3, UI-R12, RMT-R1: nbs ui --foreground serves the home page on its own loopback address with the declared projects", { timeout: 15000 }, async () => {
   const port = await freePort();
   const { ready, output, key } = await startUi(port);
   assert.equal(ready, true, output);
@@ -96,7 +96,7 @@ test("UI-R2: a request naming another host is refused with 421", { timeout: 1500
   assert.doesNotMatch(page.body, /sample/);
 });
 
-test("UI-R1: a port already in use stops nbs ui with that reason", { timeout: 15000 }, async () => {
+test("UI-R1: a port already in use stops nbs ui --foreground with that reason", { timeout: 15000 }, async () => {
   const blocker = createServer().listen(0, "127.8.7.38");
   await new Promise((resolve) => blocker.on("listening", resolve));
   const { port } = blocker.address();

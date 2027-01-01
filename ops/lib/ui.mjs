@@ -274,13 +274,13 @@ export const renderHome = (facts) => {
   );
 };
 
-const REFUSALS = { 403: "Refused", 413: "Request too long", 400: "Bad request", 404: "Not found", 405: "Method not allowed here", 421: "Refused: this server answers only its own address", 500: "Internal error: see the terminal where nbs ui runs" };
+const REFUSALS = { 403: "Refused", 413: "Request too long", 400: "Bad request", 404: "Not found", 405: "Method not allowed here", 421: "Refused: this server answers only its own address", 500: "Internal error: the reason is in the log (journalctl --user -u nbs-ui), or in the terminal of nbs ui --foreground" };
 
 /** UI-R2, UI-R6, UI-R11: the short pages of a refused request, with the reason when there is one. */
 export const refusalPage = (status, reason) =>
   page(
     "nbs: refused",
     status === 401
-      ? "<h1>Open the address nbs ui printed</h1><p>This server answers only the browser that opened the address with its key, printed in the terminal where <code>nbs ui</code> runs.</p>"
+      ? "<h1>Open the address nbs ui printed</h1><p>This server answers only the browser that opened the address with its key, printed by <code>nbs ui</code> on this host. The key changes each time the interface starts.</p>"
       : `<h1>${escapeHtml(REFUSALS[status] ?? `Refused (${status})`)}</h1>${reason ? `<p>${escapeHtml(reason)}. <a href="/">Back</a></p>` : ""}`,
   );

@@ -51,6 +51,7 @@ import {
   securityHeaderLines,
 } from "./ui.mjs";
 import { vmName } from "./vm-content.mjs";
+import { portInUse } from "./ui-service-plan.ts";
 import { reportLinksHtml, reportRequest, reportsSince } from "./ui-reports.ts";
 import { PREPARE_BUSY } from "./prepare-review.ts";
 
@@ -65,6 +66,7 @@ const readBareBranches = (bareRepo) => {
 
 const NBS = fileURLToPath(new URL("../nbs.mjs", import.meta.url));
 const PRUNE = fileURLToPath(new URL("../prune.mjs", import.meta.url));
+const RELAY = fileURLToPath(new URL("./ui-relay.ts", import.meta.url));
 
 /** PRN-R9: the records the home page reads are small; anything larger is not one of them. */
 const RECORD_MAX = 1024 * 1024;
@@ -98,6 +100,8 @@ const stopGroup = (pgid) => {
 };
 
 const markerPath = (server) => `${server.runs}/${RUNNING_MARKER}`;
+/** UI-D10: the command the marker of this runs folder names, while it may still run, or null. Changes nothing. */
+export const markedRun = (runs) => runningFromMarker(readMarker({ runs }), { bootId: readBootId(), startTimeOf, now: Date.now(), markerPath: markerPath({ runs }) });
 const readMarker = (server) => quietly(() => readFileSync(markerPath(server), "utf8"), null);
 
 /**
@@ -117,6 +121,11 @@ const leftBehind = (server) => {
   }
   return left;
 };
+
+/** RMT-R1: how often the service looks for a command left behind past its limit, without anyone asking. */
+export const MARKER_CHECK_MS = 60 * 1000;
+/** RMT-R1, UI-D10: stops a command left behind past its limit and removes a stale marker, for a process that serves no page. */
+export const sweepLeftBehind = ({ runs, complain }) => leftBehind({ runs, complain, bootId: readBootId() });
 
 /** UI-R9, UI-D10: the command running: this server's, or one a killed server left behind. */
 const currentRun = (server) => server.running ?? leftBehind(server);
@@ -310,13 +319,14 @@ const run = async (server, action, response) => {
   const started = new Date();
   const startedText = started.toISOString().replace(/\.\d+Z$/, "Z");
   // LAY-R6, LAY-R4: the run file goes in the instance folder's state/, which install-host makes, never this server.
-  const stateRefusal = userStateRefusal(server.config);
-  if (stateRefusal) return send(response, 409, refusalPage(409, stateRefusal));
+  // RMT-Q8: the service starts a command only from merged code.
+  const refused = userStateRefusal(server.config) ?? server.refuseRun?.() ?? null;
+  if (refused) return send(response, 409, refusalPage(409, refused));
   mkdirSync(server.runs, { recursive: true, mode: 0o700 });
   const claim = claimMarker(server, action, startedText);
   if (!claim.ok) {
-    const refused = admitRun(claim.running);
-    return send(response, refused.status, refused.page);
+    const busy = admitRun(claim.running);
+    return send(response, busy.status, busy.page);
   }
   // UI-R7, PRV-D10: a real run without a dry run first ends every other offer too, as one started by its token does.
   if (!action.dryRun) server.pending = new Map();
@@ -333,7 +343,8 @@ const run = async (server, action, response) => {
     // The command starts (and its marker is written, UI-D10) before the page's headers go out; its output comes later.
     const ended = runChild({
       command: process.execPath,
-      args: [action.script === "prune" ? server.pruneScript : server.nbsScript, ...action.args],
+      // RMT-D13: through the relay, so that the command outlives this server.
+      args: [RELAY, process.execPath, action.script === "prune" ? server.pruneScript : server.nbsScript, ...action.args],
       timeoutMs: RUN_TIMEOUT_MINUTES * 60 * 1000,
       onStart: (stop, pgid) => {
         server.running.stop = stop;
@@ -459,17 +470,22 @@ const answerClientError = (error, socket) => {
  * UI-R1: serves the interface until the process is stopped. Resolves to an exit code when the server can't start.
  * @param {object} config the host's configuration (ops/lib/config.mjs)
  * @param {{port: number, say: (line: string) => void, complain: (line: string) => void, nbsScript?: string, runs?: string,
- *   handleSignals?: boolean, onReady?: (server: import("node:http").Server) => void}} options the last four for tests:
- *   another script in place of ops/nbs.mjs, another runs folder, no signal handlers, the server once listening
+ *   handleSignals?: boolean, onReady?: (server: import("node:http").Server) => void, portHeld?: () => boolean,
+ *   service?: {fd: number, secret: string, refuseRun: () => string|null}}} options nbsScript to onReady for tests:
+ *   another script in place of ops/nbs.mjs, another runs folder, no signal handlers, the server once listening;
+ *   portHeld: whether the interface's service holds the port; service (RMT-R1): run as that service, on the socket
+ *   `fd` (port is then the socket's), with the launch secret already kept in its record, never printed; refuseRun:
+ *   why no command may start now, or null
  */
-export const serveUi = (config, { port, say, complain, nbsScript = NBS, pruneScript = PRUNE, runs, reports, handleSignals = true, onReady }) =>
+export const serveUi = (config, { port, say, complain, nbsScript = NBS, pruneScript = PRUNE, runs, reports, handleSignals = true, onReady, portHeld, service }) =>
   new Promise((resolve) => {
     // UI-R6, UI-R9, UI-R10: the server's state: its secrets, the folder of its run files, the command running.
     const state = {
       config,
       port,
       complain,
-      secret: randomBytes(24).toString("base64url"),
+      secret: service?.secret ?? randomBytes(24).toString("base64url"),
+      refuseRun: service?.refuseRun,
       formToken: randomBytes(24).toString("base64url"),
       // LAY-R6: the run files in the user's state folder (the instance folder's state/ with the split layout).
       runs: runs ?? userStatePaths(config, process.env, homedir()).uiRuns,
@@ -498,7 +514,7 @@ export const serveUi = (config, { port, say, complain, nbsScript = NBS, pruneScr
         return;
       }
       server.close();
-      complain(`nbs ui: waiting for ${state.running.label} to end, then stopping. Ctrl-C again stops it now.`);
+      complain(`nbs ui: waiting for ${state.running.label} to end, then stopping.${service ? "" : " Ctrl-C again stops it now."}`);
       state.afterRun = () => {
         say("nbs ui stopped.");
         setImmediate(() => process.exit(0));
@@ -514,11 +530,21 @@ export const serveUi = (config, { port, say, complain, nbsScript = NBS, pruneScr
     server.on("error", (error) => {
       complain(
         error.code === "EADDRINUSE"
-          ? `nbs ui: port ${port} is in use by another program: choose another with --port.`
+          ? portInUse(port, portHeld?.() ?? false)
           : `nbs ui: cannot listen on ${UI_ADDRESS}:${port}: ${error.message}`,
       );
       resolve(1);
     });
+    if (service) {
+      // RMT-R1: the journal keeps what is printed: the address only.
+      server.listen({ fd: service.fd }, () => {
+        state.port = server.address().port;
+        say(`nbs ui for ${config.hostName}: serving http://${UI_ADDRESS}:${state.port}/ (nbs ui prints the link that opens it)`);
+      });
+      currentRun(state);
+      setInterval(() => currentRun(state), MARKER_CHECK_MS);
+      return;
+    }
     server.listen(port, UI_ADDRESS, () => {
       say(`nbs ui for ${config.hostName}: open http://${UI_ADDRESS}:${port}/?key=${state.secret}`);
       say("Only this machine can reach it, and only with that address. Ctrl-C stops it.");

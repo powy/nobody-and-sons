@@ -43,8 +43,8 @@ export const unitPaths = (env, home, unit) => {
   return { service: join(folder, `${unit}.service`), timer: join(folder, `${unit}.timer`) };
 };
 
-// A value systemd reads as is in Environment= (no quoting, no specifier, no space).
-const PLAIN_PATH = /^\/[A-Za-z0-9._/-]*$/;
+/** A value systemd reads as is in Environment= or ExecStart= (no quoting, no specifier, no space). */
+export const PLAIN_PATH = /^\/[A-Za-z0-9._/-]*$/;
 
 /**
  * PRN-R12, PRN-D16: the units. The service runs the installed engine's prune (what was merged and installed, never a
@@ -84,10 +84,11 @@ export const pruneUnits = ({ hostName, stateHome }) => ({
   ].join("\n"),
 });
 
-const lingerNotes = (linger) => {
+/** PRN-R12: what the user should know when `what` (a unit of theirs) may stop at their logout; linger null: can't be told. */
+export const lingerNotes = (linger, what = "the timer") => {
   if (linger === true) return [];
-  if (linger === false) return ["linger is off for you: the timer runs only while you are logged in, until nbs factory update (install-host) enables it"];
-  return ["whether linger is on for you can't be told: without it the timer runs only while you are logged in (nbs factory update enables it)"];
+  if (linger === false) return [`linger is off for you: ${what} runs only while you are logged in, until nbs factory update (install-host) enables it`];
+  return [`whether linger is on for you can't be told: without it ${what} runs only while you are logged in (nbs factory update enables it)`];
 };
 
 /**
@@ -114,7 +115,7 @@ export const isRunning = (word) => ["active", "activating", "deactivating", "rel
  * reachable. The stops, or none.
  */
 export const userUnitStops = (step, facts) => {
-  if (facts.uid === 0) return [`${step} installs your own user timer: run it as you, not as root (CMD-R3)`];
+  if (facts.uid === 0) return [`${step} installs units of your own user manager: run it as you, not as root (CMD-R3)`];
   if (facts.unitFolderError) return [facts.unitFolderError];
   if (facts.busError) return [`systemctl --user can't reach your user manager (${facts.busError}): run this from your own login session (XDG_RUNTIME_DIR set), then again`];
   return [];

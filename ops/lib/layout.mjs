@@ -164,9 +164,9 @@ export const instanceFolder = (config) => (usesWorkspaces(config) ? splitFolders
  * runs and prune's report under $XDG_STATE_HOME/nbs when it is absolute, else ~/.local/state/nbs (UI-R10, PRN-R7);
  * provision-vm's logs under $XDG_STATE_HOME as given, else ~/.local/state; the review reports always under
  * ~/.local/state/nbs/meetings (PRM-Q5). The review reports are reviews/ in the split layout (PRV-R9).
- * sent (what nbs pr prepared and sent), ui (the interface's own files) and board (where each project's branches stand)
- * sit under the state folder itself in both layouts. nbs pr --prepare makes sent; the two others are named before their
- * first writer, so nothing makes them yet.
+ * sent (what nbs pr prepared and sent), ui (the interface's own files, RMT-R1) and board (where each project's branches
+ * stand) sit under the state folder itself in both layouts. nbs pr --prepare makes sent, the interface's service makes
+ * ui; board is named before its first writer, so nothing makes it yet.
  */
 export const userStatePaths = (config, env, home) => {
   if (usesWorkspaces(config)) {
