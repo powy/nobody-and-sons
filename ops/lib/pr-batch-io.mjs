@@ -8,9 +8,11 @@ import { releaseLock, takeLock } from "./pool-lock.mjs";
 import { approvalLines, batchOrder } from "./pr-batch-plan.mjs";
 import { branchTitle, checkoutGit, freshStaging, pullRequestsByName, pullRequestsFromOneList, sendBranch, stagingGit } from "./pr-io.mjs";
 import { branchRefusal, fitBody, isOid, prBody, prDryRunLines, printable } from "./pr-plan.mjs";
+import { unprovenLines } from "./pr-checks-plan.ts";
 import { ALL_CHECKS, nameProblems, notChecked, problem, problemLines, problemsHeadline, shownValue } from "./pr-problems-plan.ts";
 import { mainsNow } from "./pr-sync-io.mjs";
 import { SYNC_LOCK } from "./pr-sync-plan.mjs";
+import { readBranchChecks } from "./state-copy-io.ts";
 
 const HEADS = "refs/heads/";
 const stop = (error) => ({ ok: false, error: printable(error) });
@@ -159,7 +161,8 @@ const readEntries = (config, project, prsOf, refs, order, sentBases) => {
  * SND-R1, SND-D9: every check on every branch, from one fresh bundle; what concerns the whole run is {error}. Else
  * {problems, entries (the branches that can go, in order), bases (each branch to send, in order, with its base; null:
  * not known), nothing (those already in main), names, tips (name → the mailbox's commit), pullRequests (name → its open
- * PR)}. named: only names the gate accepts; null: every branch of the mailbox not in its main, by name (SND-R2).
+ * PR), checks (each branch to send → what its checks record proves) and copyAge (SND-R3: information, never a
+ * problem)}. named: only names the gate accepts; null: every branch of the mailbox not in its main, by name (SND-R2).
  * timeoutMs: the limit of each gh call (none: waits).
  */
 export const readBatch = (config, project, named, { bundle, factoryUid, gh, timeoutMs }) => {
@@ -215,6 +218,7 @@ export const readBatch = (config, project, named, { bundle, factoryUid, gh, time
     names,
     tips: new Map(held.map((name) => [name, refs.get(`${HEADS}${name}`)])),
     pullRequests: read.pullRequests,
+    ...readBranchChecks(config, project, toSend.map((name) => ({ name, tip: refs.get(`${HEADS}${name}`) }))),
   };
 };
 
@@ -298,7 +302,8 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
     for (const { name } of nothing) say(`${name}'s tip is already in main: nothing to send`);
     return { ok: true };
   }
-  if (!confirm(approvalLines(project, [...entries, ...nothing]).map(printable))) return stop("not approved: nothing was pushed");
+  const unproven = unprovenLines(entries.map(({ name }) => name), read);
+  if (!confirm(approvalLines(project, [...entries, ...nothing], unproven).map(printable))) return stop("not approved: nothing was pushed");
   const sent = [];
   for (const { name, base, title, content, commit } of entries) {
     // Review: what was shown is what goes: the approved commit, title and body; nothing read again after the question.

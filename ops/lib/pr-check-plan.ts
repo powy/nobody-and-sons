@@ -1,5 +1,7 @@
-// What nbs pr --check prints (spec docs/specs/SND-send-without-typing.md, SND-R2): one value per branch, and its lines.
+// What nbs pr --check prints (spec docs/specs/SND-send-without-typing.md, SND-R2, SND-R3): one value per branch, and its lines.
 // Pure: pr-check-io.ts makes the checks.
+import { checksText, copyAgeText } from "./pr-checks-plan.ts";
+import type { BranchChecks, ChecksFacts } from "./pr-checks-plan.ts";
 import { problemTexts, shownValue } from "./pr-problems-plan.ts";
 import type { Problem } from "./pr-problems-plan.ts";
 import { oneLine } from "./review-report-plan.mjs";
@@ -10,7 +12,7 @@ export type HeadPlace = "same" | "behind" | "elsewhere" | "unknown";
 export type OpenPullRequest = { number: number; url: string | null; head: string | null; place: HeadPlace };
 
 /** What the checks of a batch found (pr-batch-io.mjs, readBatch). */
-export type BatchFacts = {
+export type BatchFacts = ChecksFacts & {
   /** the branches named, or every branch of the mailbox not in its main */
   names: string[];
   problems: Problem[];
@@ -24,7 +26,10 @@ export type BatchFacts = {
   pullRequests: Map<string, OpenPullRequest>;
 };
 
-/** One branch as the check found it. tip null: not in the mailbox; base and title null: not known, or not usable. */
+/**
+ * One branch as the check found it. tip null: not in the mailbox; base and title null: not known, or not usable;
+ * checks null: nothing to send (in main, or not in the mailbox).
+ */
 export type CheckedBranch = {
   branch: string;
   tip: string | null;
@@ -32,11 +37,12 @@ export type CheckedBranch = {
   title: string | null;
   pullRequest: OpenPullRequest | null;
   problems: Problem[];
+  checks: BranchChecks | null;
   inMain: boolean;
 };
 
 /** SND-R2: the facts of a batch, branch by branch, in the order of the names. */
-export const checkedBranches = ({ names, problems, entries, bases, nothing, tips, pullRequests }: BatchFacts): CheckedBranch[] =>
+export const checkedBranches = ({ names, problems, entries, bases, nothing, tips, pullRequests, checks }: BatchFacts): CheckedBranch[] =>
   names.map((branch) => ({
     branch,
     tip: tips.get(branch) ?? null,
@@ -44,6 +50,7 @@ export const checkedBranches = ({ names, problems, entries, bases, nothing, tips
     title: entries.find(({ name }) => name === branch)?.title ?? null,
     pullRequest: pullRequests.get(branch) ?? null,
     problems: problems.filter((found) => found.branch === branch),
+    checks: checks.get(branch) ?? null,
     inMain: nothing.some(({ name }) => name === branch),
   }));
 
@@ -62,16 +69,19 @@ const branchLine = ({ branch, tip, base, title }: CheckedBranch): string => {
 };
 
 const linesOf = (checked: CheckedBranch): string[] => {
-  const { pullRequest } = checked;
+  const { pullRequest, checks } = checked;
   // A branch in main has nothing to send; it can still have a problem of the checkout (checked out there).
   const first = checked.inMain ? `${shownValue(checked.branch)}'s tip is already in main: nothing to send` : branchLine(checked);
-  return [first, ...(pullRequest ? [`  pull request #${pullRequest.number} open, ${PLACES[pullRequest.place]}`] : []), ...problemTexts(checked.problems)];
+  return [first, ...(pullRequest ? [`  pull request #${pullRequest.number} open, ${PLACES[pullRequest.place]}`] : []), ...problemTexts(checked.problems), ...(checks ? [`  checks: ${checksText(checks)}`] : [])];
 };
 
-/** SND-R2: the list: each branch with its pull request and its problems; then, without a problem, how many were checked. */
-export const checkLines = (branches: CheckedBranch[]): string[] => {
+/**
+ * SND-R2, SND-R3: the list: the state copy's age, when a branch's checks are said; each branch with its pull request,
+ * its problems and its checks; then, without a problem, how many were checked.
+ */
+export const checkLines = (branches: CheckedBranch[], copyAge: number | null): string[] => {
   if (!branches.length) return ["every branch of the mailbox is in its main: nothing to check"];
-  const lines = branches.flatMap(linesOf);
+  const lines = [...(branches.some(({ checks }) => checks) ? [copyAgeText(copyAge)] : []), ...branches.flatMap(linesOf)];
   const checked = branches.filter(({ inMain }) => !inMain).length;
   const clean = branches.every(({ problems }) => !problems.length);
   return clean && checked ? [...lines, `no problem in ${checked} ${checked === 1 ? "branch" : "branches"}: nothing was pushed`] : lines;

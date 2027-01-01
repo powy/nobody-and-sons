@@ -176,3 +176,19 @@ test("SND-D12: two sent bases at one commit further down don't matter: the neare
   assert.deepEqual(refused, []);
   assert.deepEqual(order, [{ name: "feat/c", base: "feat/s" }]);
 });
+
+test("SND-R3: what the approval says of the checks comes after every description, just before the question", () => {
+  const entries = [
+    { name: "feat/a", base: "main", title: "feat(a): the a", body: "Adds a.\n" },
+    { name: "fix/c", base: "main", nothing: true },
+  ];
+  const lines = approvalLines("shop", entries, ["  sent without a full check:", "    feat/a: no record"]);
+  assert.deepEqual(lines.slice(1, -1), [
+    "  1. feat/a → main: feat(a): the a",
+    "     Adds a.",
+    "  fix/c: already in main, nothing to send",
+    "  sent without a full check:",
+    "    feat/a: no record",
+  ]);
+  assert.match(lines.at(-1), /\?$/);
+});
