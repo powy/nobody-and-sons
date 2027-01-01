@@ -2121,6 +2121,16 @@ const impactResult = (judged, merged, delivered) => {
   return judged;
 };
 
+/** FLW-R12: the corrected tasks of an impact's `corrections`, each with the `propagation` ({ task, result, summary, question?, tip? }) in its record. */
+const withPropagation = (tasks, corrections, propagation) =>
+  Object.values(
+    corrections.reduce((byId, entry) => {
+      const corrected = byId[entry.task] ?? tasks[entry.task];
+      if (corrected === undefined) return byId;
+      return { ...byId, [entry.task]: propagationRecorded(corrected, { file: entry.file, ...propagation }) };
+    }, {}),
+  );
+
 /**
  * FLW-R11, R12: the running impact session settled, at each step while one runs (the step holds after it): still
  * running (said), or ended: what it changed checked and pushed, its result recorded on the task and on each
@@ -2163,13 +2173,7 @@ const settleImpact = (paths, settings, task, { stopRequested, dryRun }) => {
   writeTask(paths.tasks, ended);
   // FLW-R12: each correction it read gets the propagation, once the session counted (not a stop, not the quota).
   if (ended.impact === undefined) {
-    const tasks = readTasks(paths.tasks);
-    const recorded = impact.corrections.reduce((byId, entry) => {
-      const corrected = byId[entry.task] ?? tasks[entry.task];
-      if (corrected === undefined) return byId;
-      return { ...byId, [entry.task]: propagationRecorded(corrected, { file: entry.file, task: task.id, result: result.result, summary: result.reason ?? "", question: result.question, tip: delivered.tip }) };
-    }, {});
-    for (const corrected of Object.values(recorded)) writeTask(paths.tasks, corrected);
+    for (const corrected of withPropagation(readTasks(paths.tasks), impact.corrections, { task: task.id, result: result.result, summary: result.reason ?? "", question: result.question, tip: delivered.tip })) writeTask(paths.tasks, corrected);
   }
   if (delivered.tip) putSessionBack();
   if (existsSync(answerPath)) renameSync(answerPath, `${answerPath}.${stamp(now)}`);
