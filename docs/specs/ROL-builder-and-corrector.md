@@ -176,7 +176,7 @@ Feature flag: none — the setting `sideBySide` (default false) and the absence 
 | ROL-S4 | Corrections of one stack run from the bottom, each starting from the corrected branches below it | ROL-R6 | Usable alone, after S2 | branch `feat/stack-walk` | [report](../reports/ROL/S4_2027-01-01-1647Z_none_stack-walk.md) | in review |
 | ROL-S29 | Every known correction interrupts the running task, whoever or whatever caused it | ROL-R13, ROL-R16 | Usable alone, after S24; the setting `correctionsInterrupt` turns it off | branch `feat/every-correction-interrupts` | [report](../reports/ROL/S29_2027-01-01-1944Z_none_every-correction-interrupts.md) | in review |
 | ROL-S5 | A branch blocked only by its check is checked again, without a session, when its base moves | ROL-R7 | Usable alone | branch `feat/recheck-on-base-move` | [report](../reports/ROL/S5_2027-01-01-2031Z_none_recheck-on-base-move.md) | in review |
-| ROL-S6 | An impact that can no longer become ready is ended with its reason | ROL-R10 | Usable alone | | none | todo |
+| ROL-S6 | An impact that can no longer become ready is ended with its reason | ROL-R10 | Usable alone | branch `fix/impact-ends-with-reason` | [report](../reports/ROL/S6_2027-01-01-2110Z_none_impact-ends-with-reason.md) | in review |
 | ROL-S7 | `nbs director pause` holds every new start until resume, letting running sessions end | ROL-R18 | Usable alone | | none | todo |
 | ROL-S8 | The builder starts no new item while `unmergedLimit` delivered branches wait unmerged | ROL-R20 | Usable alone: no limit by default | | none | todo |
 | ROL-S9 | The host reads a delivered branch's record over its task file | ROL-R4 | Usable alone: no VM writes a record yet | | none | todo |
