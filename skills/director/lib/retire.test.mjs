@@ -12,16 +12,14 @@ test("FLW-D17: a retired task keeps its state done and gets the time it was reti
   assert.equal(isRetired(task), false);
 });
 
-test("FLW-R15: the local branch is deleted when its work is safe, the checkout leaving it first when it is on it", () => {
-  const base = { localTip: "a".repeat(40), safe: true, checkedOutIn: null, checkoutOnIt: false, checkoutClean: true };
+test("FLW-R15: the local branch is deleted when its work is safe", () => {
+  const base = { localTip: "a".repeat(40), safe: true, checkedOutIn: null };
   assert.deepEqual(branchFate(base), { action: "delete" });
-  assert.deepEqual(branchFate({ ...base, checkoutOnIt: true }), { action: "detach-delete" });
   assert.deepEqual(branchFate({ ...base, localTip: null }), { action: "none" });
 });
 
 test("FLW-R15: the local branch is kept, with the reason, when deleting it could lose something", () => {
-  const base = { localTip: "a".repeat(40), safe: true, checkedOutIn: null, checkoutOnIt: false, checkoutClean: true };
+  const base = { localTip: "a".repeat(40), safe: true, checkedOutIn: null };
   assert.match(branchFate({ ...base, safe: false }).keep, /commits neither main nor its last push has/);
   assert.match(branchFate({ ...base, checkedOutIn: "/w/x" }).keep, /checked out in \/w\/x/);
-  assert.match(branchFate({ ...base, checkoutOnIt: true, checkoutClean: false }).keep, /the checkout is on it with changes/);
 });

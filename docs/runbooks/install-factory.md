@@ -184,6 +184,17 @@ node ops/nbs.mjs start <name>
 ```
 Before that `provision-vm`, set `fullCheckCommand` in the project's `~/director/<project>/settings.json` (CHK-R2): the shell command that runs the project's full checks, slow suites included. Until it is set, the director starts no task and says so (a `checks` hold in `status.json`, CHK-R3); `"true"` says the project has nothing to run. The command exits 0 when everything passes and 75 when the environment, not the code, failed (Docker unreachable, say): the task is then blocked with the log's tail. The loop reuses a pass that a session recorded for the same commit with `nbs-director full-check`; `"reuseFullCheck": false` makes it always run the command itself (CHK-D6). A command that fails is run once more, and a pass is then said flaky in the checks record and the review copy; `"fullCheckRuns": 1` turns that off (CHK-D7). A conflict of a few lines with `main` gets a short session and the light check, then the stack's full check; `"upkeepSmallFiles": 0` gives every conflict the long session (FLW-D25). `fullCheckCommand` runs everything the task's checks need: whatever `checkCommand` runs, and the slow suites too (a task's push no longer runs `checkCommand`). Until CHK-S3, keep `checkCommand` as it is: the refreshes and the upkeep and impact sessions' results are still checked with it alone, so don't trim the slow suites out of it yet. `nbs start` says when the VM's director files are not the factory's (CMD-R16). The commit installed is in `/etc/nbs/director-files` in the VM. A VM made before the loop service (DIR-S2b) moves from the tmux director to the service at this `provision-vm`: it gets the unit and `agent` lingers, so the service outlives the SSH session (VM-D26).
 
+Also before that `provision-vm`, check that `checkCommand` works in a fresh worktree: a refresh, an upkeep session and an impact session run it in `~/<project>-corrector`, not in the checkout, and nothing is installed there the first time (ROL-R8, ROL-Q16). In the VM, from `~/<project>`:
+```
+git worktree add --detach /tmp/fresh-check origin/main   # a second working folder of the same repository
+cd /tmp/fresh-check
+sh -c '<your checkCommand>'; echo "exit $?"              # must say 0
+git status --porcelain                                   # must say nothing: what it installs is ignored by git
+cd ~/<project>
+git worktree remove --force /tmp/fresh-check
+```
+If it fails for want of dependencies, start the command with their installation (`npm ci && …`). Otherwise every refresh fails its check, and each failure starts an upkeep session. A refresh's merge comes before that installation. It skips the commit hooks, except `prepare-commit-msg` and `post-checkout`: if the project has one of these two, it must work without the dependencies.
+
 ## Reinstall in another root
 The engine moves neither a libvirt pool (HOST-D8) nor a split root to another one. With no VM to keep (xtortank, 2026-12-12, from `/scald/code` to `/scald/nobody-and-sons`):
 
