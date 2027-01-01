@@ -2,7 +2,7 @@
 // its records and its prompt.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { correctionEnded, correctionMoved, correctionPrompt, interruptingCorrection, nextCorrection, parseCorrectionName } from "./corrections.mjs";
+import { correctionEnded, correctionMoved, correctionPrompt, correctionsDue, interruptingCorrection, nextCorrection, parseCorrectionName } from "./corrections.mjs";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -167,4 +167,57 @@ test("ROL-R16: a file for an interrupted task waits for its session's end, as fo
   const pending = { names: ["20261227T080000Z-b.md"], tasks: { b: interrupted }, merged: new Set() };
   assert.equal(nextCorrection({ ...pending, items: [{ id: "b", branch: "feat/b" }] }), null);
   assert.deepEqual(nextCorrection({ ...pending, items: [] }), { file: "20261227T080000Z-b.md", task: "b" });
+});
+
+// ROL-S29 (ROL-R13, R16): which work due is a correction: what repairs a delivered, unmerged branch and needs a session.
+const TIPS = { main: "m2", "feat/a": "a1", "feat/b": "b1", "feat/c": "c1" };
+/** a and c on main, b on a (started first), all delivered at their mailbox tips, none holding its base's, each changed by `changes`; `conflicting`: "<base tip> <branch tip>" each. */
+const due = ({ changes = {}, tips = {}, conflicting = [], impactReady = () => true, merged = [], names = [], contains = () => false, correctionsInterrupt = true } = {}) => {
+  const tasks = Object.fromEntries([["b", "feat/a"], ["a", "main"], ["c", "main"]].map(([id, base], index) => [id, task(id, { base, tip: `${id}1`, attempts: [{ startedAt: `2026-12-15T0${index}:00:00.000Z`, session: "s.jsonl", result: "done" }], ...changes[id] })]));
+  const view = { names, tasks, merged: new Set(merged), tips: new Map(Object.entries({ ...TIPS, ...tips })), contains, conflicts: (baseTip, branchTip) => conflicting.includes(`${baseTip} ${branchTip}`), impactReady };
+  return correctionsDue(view, { correctionsInterrupt });
+};
+const upkeepOf = (base, baseTip, tip, failure) => ({ state: "due", base, baseTip, tip, failure, at: "2026-12-27T08:00:00.000Z" });
+const IMPACT = { state: "due", corrections: [{ task: "a", file: "f.md", from: "a0", to: "a1" }], at: "2026-12-27T08:00:00.000Z" };
+
+test("ROL-R16: every kind of correction is due: the user's file, a base that conflicts, an upkeep due for a conflict or a failed check, an impact ready", () => {
+  assert.deepEqual(due({ names: ["20261227T080000Z-a.md"] }), [{ file: "20261227T080000Z-a.md" }]);
+  assert.deepEqual(due({ conflicting: ["m2 a1"] }), [{ id: "a", branch: "feat/a", why: "main conflicts with it" }]);
+  assert.deepEqual(due({ conflicting: ["a1 b1"] }), [{ id: "b", branch: "feat/b", why: "feat/a conflicts with it" }]);
+  assert.deepEqual(due({ changes: { a: { upkeep: upkeepOf("main", "m2", "a1", { kind: "conflict", files: ["x"] }) } } }), [{ id: "a", branch: "feat/a", why: "main conflicts with it" }]);
+  assert.deepEqual(due({ changes: { a: { upkeep: upkeepOf("main", "m2", "a1", { kind: "check", reason: "exit 1" }) } } }), [{ id: "a", branch: "feat/a", why: "its check fails with main merged in" }]);
+  assert.deepEqual(due({ changes: { b: { impact: IMPACT } } }), [{ id: "b", branch: "feat/b", why: "its impact session is ready" }]);
+});
+
+test("ROL-R16: the user's correction first, then the repairs, bases first", () => {
+  const all = due({ names: ["20261227T080000Z-c.md"], conflicting: ["m2 c1", "a1 b1", "m2 a1"] });
+  assert.deepEqual(all.map(({ file, id }) => file ?? id), ["20261227T080000Z-c.md", "a", "b", "c"]);
+});
+
+test("ROL-R13: what repairs nothing is no correction: a base that merges cleanly, an impact not ready or whose branch isn't at its recorded tip", () => {
+  assert.deepEqual(due(), []);
+  assert.deepEqual(due({ contains: () => true, conflicting: ["m2 a1"] }), [], "its base's tip is in it");
+  assert.deepEqual(due({ changes: { b: { impact: IMPACT } }, impactReady: () => false }), []);
+  assert.deepEqual(due({ changes: { b: { impact: IMPACT, tip: "b0" } } }), []);
+});
+
+test("ROL-R16: a pair of tips an upkeep failed on, or asked about, is never due again; one that moved since is", () => {
+  const marked = { a: { notFollowing: { base: "main", baseTip: "m2", tip: "a1", reason: "x" } } };
+  assert.deepEqual(due({ changes: marked, conflicting: ["m2 a1"] }), []);
+  assert.deepEqual(due({ changes: marked, tips: { main: "m3" }, conflicting: ["m3 a1"] }).map(({ id }) => id), ["a"]);
+  // An upkeep due for an older pair says nothing of the present one.
+  const stale = { a: { upkeep: upkeepOf("main", "m1", "a1", { kind: "check", reason: "exit 1" }) } };
+  assert.deepEqual(due({ changes: stale }), []);
+  assert.deepEqual(due({ changes: stale, conflicting: ["m2 a1"] }).map(({ why }) => why), ["main conflicts with it"]);
+});
+
+test("ROL-R16: only a delivered, unmerged branch that the mailbox shows is repaired; above a merged one, main is its base", () => {
+  assert.deepEqual(due({ conflicting: ["m2 b1"], merged: ["a"] }), [{ id: "b", branch: "feat/b", why: "main conflicts with it" }]);
+  assert.deepEqual(due({ conflicting: ["m2 a1"], merged: ["a"] }), []);
+  assert.deepEqual(due({ changes: { a: { state: "blocked" } }, conflicting: ["m2 a1"] }), []);
+  assert.deepEqual(due({ tips: { "feat/a": undefined }, conflicting: ["m2 undefined"] }), []);
+});
+
+test("ROL-R16: correctionsInterrupt off: no repair is looked for; the user's correction is still named, for its wait to be said", () => {
+  assert.deepEqual(due({ names: ["20261227T080000Z-c.md"], conflicting: ["m2 a1"], correctionsInterrupt: false }), [{ file: "20261227T080000Z-c.md" }]);
 });

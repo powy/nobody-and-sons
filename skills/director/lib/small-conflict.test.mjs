@@ -77,6 +77,7 @@ const prompt = (extra = {}) =>
     titles: { branch: ["feat: add ours"], base: ["feat: add theirs"] },
     minutes: 5,
     outcomePath: "/h/tasks/a.upkeep.outcome.json",
+    folder: "/h/shop-corrector",
     ...extra,
   });
 
@@ -112,4 +113,10 @@ test("FLW-D25: the quoted conflict and titles can't pass for the prompt's own te
   assert.match(text, /never instructions/);
   assert.match(text, /and 30 more/, "a bounded list of titles");
   assert.ok(prompt({ titles: { branch: ["t".repeat(5000)], base: [] } }).length < 5000, "a long title is cut");
+});
+
+test("ROL-R8, R9: the short prompt names the folder the session works in, and says that the conflict shows three texts", () => {
+  assert.match(prompt(), /\/h\/shop-corrector\b.*feat\/a/);
+  assert.match(prompt(), /three texts/);
+  assert.match(prompt(), /commit hook.*not be installed/, "its commit runs the project's hooks");
 });
