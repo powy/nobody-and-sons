@@ -171,12 +171,13 @@ Feature flag: none — the setting `sideBySide` (default false) and the absence 
 | ROL-S2 | A delivered branch is brought up to date in a worktree of the corrector, never in the task's checkout | ROL-R8 | Usable alone | branch `refactor/follow-in-own-worktree` | [report](../reports/ROL/S2_2026-12-27-0800Z_none_follow-in-own-worktree.md) | in review |
 | ROL-S3 | Upkeep and impact sessions work in the corrector's worktree | ROL-R8, ROL-R9 | Usable alone, after S2 | branch `refactor/sessions-in-own-worktree` | [report](../reports/ROL/S3_2026-12-27-0840Z_none_sessions-in-own-worktree.md) | in review |
 | ROL-S4 | Corrections of one stack run from the bottom, each starting from the corrected branches below it | ROL-R6 | Usable alone, after S2 | branch `feat/stack-walk` | [report](../reports/ROL/S4_2027-01-01-1647Z_none_stack-walk.md) | in review |
+| ROL-S29 | Every known correction interrupts the running task, whoever or whatever caused it | ROL-R13, ROL-R16 | Usable alone, after S24; the setting `correctionsInterrupt` turns it off | branch `feat/every-correction-interrupts` | [report](../reports/ROL/S29_2027-01-01-1944Z_none_every-correction-interrupts.md) | in review |
 | ROL-S5 | A branch blocked only by its check is checked again, without a session, when its base moves | ROL-R7 | Usable alone | | none | todo |
 | ROL-S6 | An impact that can no longer become ready is ended with its reason | ROL-R10 | Usable alone | | none | todo |
 | ROL-S7 | `nbs director pause` holds every new start until resume, letting running sessions end | ROL-R18 | Usable alone | | none | todo |
 | ROL-S8 | The builder starts no new item while `unmergedLimit` delivered branches wait unmerged | ROL-R20 | Usable alone: no limit by default | | none | todo |
 | ROL-S9 | The host reads a delivered branch's record over its task file | ROL-R4 | Usable alone: no VM writes a record yet | | none | todo |
-| ROL-S10 | Review of the first part (S1 to S9, S24), with the fixes it calls for | ROL-R2, R4, R6 to R10, R16, R18, R20 | Usable alone | | none | todo |
+| ROL-S10 | Review of the first part (S1 to S9, S24, S29), with the fixes it calls for | ROL-R2, R4, R6 to R10, R16, R18, R20 | Usable alone | | none | todo |
 | ROL-S11 | A delivered branch's state lives in a record of its own, written at delivery | ROL-R3, ROL-R4, ROL-R23 | Usable alone, once S9 is installed on the host | | none | todo |
 | ROL-S12 | A correction of a delivered branch is done by a corrector session, never by a new attempt of the task | ROL-R1, ROL-R3, ROL-R5, ROL-R24 | Usable alone, after S11 (ROL-Q12) | | none | todo |
 | ROL-S13 | An answer to a task that is not delivered reaches the builder through `answers/` | ROL-R22 | Usable alone, after S12 | | none | todo |
@@ -199,7 +200,7 @@ Feature flag: none — the setting `sideBySide` (default false) and the absence 
 
 Three parts, each useful merged alone, each ending with a review of the part.
 
-- **Part 1 (S1 to S10, with S24) stays inside the single loop.** It brings what the user has missed most (a correction that starts at once, corrections from the bottom of a stack, the re-check when a base moves, a real pause, a limit on unmerged work) without any second process. S24 comes right after S1: it is the user's first ask (ROL-D14) and needs nothing of the rest; it keeps its number, which the first draft gave to the urgent interruption it replaces. S2 and S3 come next because the walk and everything after need the corrector's worktree. S9 is host-only and early on purpose (ROL-D11).
+- **Part 1 (S1 to S10, with S24 and S29) stays inside the single loop.** It brings what the user has missed most (a correction that starts at once, corrections from the bottom of a stack, the re-check when a base moves, a real pause, a limit on unmerged work) without any second process. S24 comes right after S1: it is the user's first ask (ROL-D14) and needs nothing of the rest; it keeps its number, which the first draft gave to the urgent interruption it replaces. S2 and S3 come next because the walk and everything after need the corrector's worktree. S9 is host-only and early on purpose (ROL-D11).
 - **Part 2 (S11 to S20, with S28) splits the state, then the process.** The record first (S11), then who runs a correction (S12, S13), then the two lists of steps (S14), the locks (S15), the turn (S16), and only then the two services (S17) and the host's commands (S18): at no point do two loops run without the turn between them. Side by side is last and behind its setting (S19), then behind its proof (S28).
 - **Part 3 (S21 to S27) is the user's controls,** each a small vertical slice from the `nbs` command to the loop.
 
