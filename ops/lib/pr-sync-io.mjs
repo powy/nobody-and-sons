@@ -1,9 +1,9 @@
 // nbs pr <project> --sync (spec docs/specs/PRM-pr-and-meetings.md, PRM-S2, PRM-R3, PRM-D13), run as the user: GitHub's
 // main into the checkout's origin/main (nothing else of the checkout touched), checked against GitHub, bundled into the
 // user's drop, then taken into the mailbox by factory through ADR-0015's wrapper (fast-forward only).
-import { spawnSync } from "node:child_process";
 import { chmodSync, chownSync, existsSync, renameSync, rmSync } from "node:fs";
 import { checkoutPath, usesWorkspaces, workspacePaths } from "./layout.mjs";
+import { runLimited } from "./limited-run.ts";
 import { userEnv } from "./pr-io.mjs";
 import { isProjectRemote, printable } from "./pr-plan.mjs";
 import { MAIN_FETCH, SYNC_LOCK, mailboxMainSha, mainBundleWords, movedWords, remoteMainSha, syncDryRunLines, takeWords, trackingRefusal, unattendedGitEnv } from "./pr-sync-plan.mjs";
@@ -22,7 +22,7 @@ const mailboxMain = (paths) => {
   return loose === undefined || packed === undefined ? null : mailboxMainSha(loose, packed);
 };
 
-const git = (cwd, args, env = userEnv()) => spawnSync("git", args, { cwd, encoding: "utf8", env, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024 });
+const git = (cwd, args, env = userEnv(), timeoutMs = undefined) => runLimited("git", args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], maxBuffer: 16 * 1024 * 1024, timeoutMs });
 const failed = (result) => (result.error ? result.error.message : String(result.stderr || result.stdout || "").trim().split("\n").slice(-3).join(" / "));
 const stop = (error) => ({ ok: false, error: printable(error) });
 const sha = (cwd, args) => {
@@ -32,8 +32,11 @@ const sha = (cwd, args) => {
 
 const originMain = (checkout) => sha(checkout, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main"]);
 
-/** The read-only checks, the same in a dry run: the workspaces, the checkout, its origin (the host file's repo). */
-const syncChecks = (config, project, checkout) => {
+/**
+ * The read-only checks of a sync, the same in a dry run and for nbs pr --check, which doesn't sync: the workspaces, the
+ * checkout, its origin (the host file's repo). Why a sync would be refused, or null.
+ */
+export const syncChecks = (config, project, checkout) => {
   if (!usesWorkspaces(config)) return "nbs pr --sync needs the split layout: the bundles live in exchange/<project>/ (ADR-0015, PRM-D12)";
   if (!existsSync(`${checkout}/.git`)) return `no checkout at ${checkout}: clone the project there first`;
   const originUrl = git(checkout, ["remote", "get-url", "origin"]);
@@ -144,9 +147,16 @@ export const remoteEnvFor = (checkout, unattended) => {
   return unattendedGitEnv(sshCommand && !env.GIT_SSH_COMMAND ? { ...env, GIT_SSH_COMMAND: sshCommand } : env);
 };
 
+/**
+ * SND, Constraints: git's environment for the forms of nbs pr that ask no question: unattended, and without an askpass
+ * program. Empty, not removed: git would then fall back on core.askPass or SSH_ASKPASS. The timer keeps the user's: it
+ * may be a script that answers.
+ */
+export const promptlessEnvFor = (checkout) => ({ ...remoteEnvFor(checkout, true), GIT_ASKPASS: "", SSH_ASKPASS_REQUIRE: "never" });
+
 /** FLW-R1: GitHub's main and the mailbox's, read without fetching: {github, mailbox, error?}, null for one unread. */
-const bothMains = (paths, checkout, remoteEnv) => {
-  const remote = git(checkout, ["ls-remote", "origin", "refs/heads/main"], remoteEnv);
+const bothMains = (paths, checkout, remoteEnv, timeoutMs) => {
+  const remote = git(checkout, ["ls-remote", "origin", "refs/heads/main"], remoteEnv, timeoutMs);
   const mailbox = mailboxMain(paths);
   if (remote.status !== 0) return { github: null, mailbox, error: `GitHub's main can't be fetched: ${failed(remote)}` };
   return { github: remoteMainSha(remote.stdout), mailbox };
@@ -154,11 +164,13 @@ const bothMains = (paths, checkout, remoteEnv) => {
 
 /**
  * FLW-R1: what a sync would find, for the timer's dry run: {ok, github, mailbox, error?, unreached?}. It asks GitHub
- * and changes nothing. Call it once runSync's own dry run has passed its checks.
+ * and changes nothing. Call it once runSync's own dry run, or syncChecks, has passed its checks. promptless and
+ * timeoutMs: for nbs pr --check (SND-R2), which never waits.
  */
-export const mainsNow = (config, project, { unattended = false } = {}) => {
+export const mainsNow = (config, project, { unattended = false, promptless = false, timeoutMs } = {}) => {
   const checkout = checkoutPath(config, project);
-  const { error, ...mains } = bothMains(workspacePaths(config, project), checkout, remoteEnvFor(checkout, unattended));
+  const remoteEnv = promptless ? promptlessEnvFor(checkout) : remoteEnvFor(checkout, unattended);
+  const { error, ...mains } = bothMains(workspacePaths(config, project), checkout, remoteEnv, timeoutMs);
   if (error) return { ...stop(error), ...mains, unreached: true };
   return mains.github === null ? { ...stop(trackingRefusal(null, null)), ...mains } : { ok: true, ...mains };
 };

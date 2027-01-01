@@ -2,16 +2,19 @@
 // GitHub stood in for by a local bare
 // `origin`, gh by a stub that records its calls, ADR-0015's wrapper by a call to bundleBranches as the current user
 // (tests can't use sudo), factory's uid by the current user's.
-// Prerequisites: git on the PATH. Run: node --test "ops/**/*.integration.mjs"
+// Also nbs pr --check, the same checks without a send (SND-R2, SND-R12).
+// Prerequisites: git and setsid (util-linux) on the PATH. Run: node --test "ops/**/*.integration.mjs"
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
+import childProcess, { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { checkoutPath, workspacePaths } from "./layout.mjs";
 import { bundleBranches, takeMain } from "./bundle-wrappers-io.mjs";
 import { runBatch } from "./pr-batch-io.mjs";
+import { runCheck } from "./pr-check-io.ts";
 import { runSync } from "./pr-sync-io.mjs";
 
 let scratch;
@@ -30,7 +33,7 @@ const maybeRef = (gitDir, name) => {
 
 before(() => {
   scratch = mkdtempSync(join(tmpdir(), "nbs-batch-"));
-  config = { hostName: "box", root: join(scratch, "work"), layout: "split", libvirtPool: "scald", projects: Array.from({ length: 48 }, (_, i) => ({ name: `p${i}` })) };
+  config = { hostName: "box", root: join(scratch, "work"), layout: "split", libvirtPool: "scald", projects: Array.from({ length: 80 }, (_, i) => ({ name: `p${i}` })) };
 });
 after(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -51,7 +54,10 @@ if (args[0] === "pr" && args[1] === "list") {
   const state = args.includes("--state") ? args[args.indexOf("--state") + 1] : "open";
   const head = args.includes("--head") ? args[args.indexOf("--head") + 1] : null;
   const kept = all.filter((pr) => (state === "all" || (pr.state ?? "OPEN") === state.toUpperCase()) && (!head || !pr.headRefName || pr.headRefName === head));
-  process.stdout.write(JSON.stringify(kept));
+  const limit = args.includes("--limit") ? Number(args[args.indexOf("--limit") + 1]) : kept.length;
+  // As gh: only the fields asked for.
+  const fields = args[args.indexOf("--json") + 1].split(",");
+  process.stdout.write(JSON.stringify(kept.slice(0, limit).map((pr) => Object.fromEntries(Object.entries(pr).filter(([field]) => fields.includes(field))))));
 }
 if (args[0] === "pr" && args[1] === "create") process.stdout.write("https://example.invalid/pr/1\\n");
 `,
@@ -880,4 +886,275 @@ test("SND-R1: factory's bundle failing stops the run with one error", () => {
   assert.equal(result.ok, false);
   assert.equal(result.error, "factory's bundle: sudo: a password is required");
   assert.equal(user.asked.length, 0);
+});
+
+// SND-R2, SND-R12: nbs pr --check lists the problems, sends nothing and needs no terminal.
+
+/** A check, with what it said. */
+const checking = (p, names, options = {}) => {
+  const said = [];
+  const { bundle, factoryUid, gh } = p.options;
+  const result = runCheck(options.config ?? config, p.project, names, { bundle, factoryUid, gh, say: (line) => said.push(line), ...options });
+  return { ...result, said };
+};
+const prsOnGitHub = (p, prs) => writeFileSync(join(p.tools, "prs.json"), JSON.stringify(prs));
+const tipOf = (p, name) => ref(p.paths.mailbox, `refs/heads/${name}`);
+const executable = (path, lines) => (writeFileSync(path, ["#!/bin/sh", ...lines, ""].join("\n"), { mode: 0o755 }), path);
+
+test("SND-R2: the branches named are listed with their problems, in the words of a send; nothing is changed", () => {
+  const p = fresh();
+  addBranch(p, "fix/untitled", "main", ["not a title"]);
+  const before = refsOf(p);
+  const { ok, error, said } = checking(p, ["fix/untitled", "feat/cart", "feat/nothere"]);
+  assert.equal(ok, false);
+  assert.equal(error, "2 problems in 2 branches: nothing was pushed");
+  assert.equal(said[0], `fix/untitled  ${tipOf(p, "fix/untitled").slice(0, 7)} -> main  (no usable title)`);
+  assert.match(said[1], /^ {2}problem: fix\/untitled has no commit titled/);
+  assert.deepEqual(said.slice(-4), [
+    `feat/cart  ${tipOf(p, "feat/cart").slice(0, 7)} -> main  feat(cart): add the cart`,
+    "feat/nothere",
+    "  problem: the mailbox has no branch feat/nothere: nothing was pushed",
+    "  not checked: its commits, base, title and pull request (the mailbox has no such branch)",
+  ]);
+  const clean = checking(p, ["feat/cart", "feat/cart"]);
+  assert.equal(clean.ok, true, clean.error);
+  assert.deepEqual(clean.said, [said.at(-4), "no problem in 1 branch: nothing was pushed"]);
+  assert.deepEqual(refsOf(p), before);
+  assert.ok(calls(p.tools).every(({ args }) => args[0] === "pr" && args[1] === "list"), "gh is only read");
+  assert.equal(existsSync(lockOf(p)), false);
+});
+
+test("SND-R2: without a branch, every branch of the mailbox not in its main, their pull requests in one list", () => {
+  const p = fresh();
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  addBranch(p, "fix/untitled", "main", ["not a title"]);
+  addBranch(p, "feat/merged", "main", []);
+  prsOnGitHub(p, [
+    { number: 6, state: "OPEN", headRefName: "feat/menu", baseRefName: "feat/cart", headRefOid: tipOf(p, "feat/menu") },
+    { number: 5, state: "OPEN", headRefName: "feat/cart", baseRefName: "main", headRefOid: ref(p.paths.mailbox, "refs/heads/feat/cart~1") },
+    { number: 4, state: "CLOSED", headRefName: "fix/untitled", baseRefName: "main", headRefOid: tipOf(p, "fix/untitled") },
+  ]);
+  const { ok, said } = checking(p, []);
+  assert.equal(ok, false);
+  assert.deepEqual(said.filter((line) => !/^ {4}/.test(line)).map((line) => line.replace(/ {2}[0-9a-f]{7} /, " ").replace(/(no commit titled).*/, "$1")), [
+    "feat/cart -> main  feat(cart): add the cart",
+    "  pull request #5 open, behind the mailbox's tip",
+    "feat/menu -> feat/cart  feat(menu): the menu",
+    "  pull request #6 open, at the mailbox's tip",
+    "fix/untitled -> main  (no usable title)",
+    "  problem: fix/untitled has no commit titled",
+  ]);
+  assert.equal(calls(p.tools).length, 1, "one gh pr list for the whole mailbox");
+});
+
+test("SND-R2: an open pull request is said for a branch named or not; one against another base is the problem it is for a send", () => {
+  const p = fresh();
+  const pullRequest = { number: 7, state: "OPEN", headRefName: "feat/cart", baseRefName: "main", headRefOid: tipOf(p, "feat/cart") };
+  prsOnGitHub(p, [pullRequest]);
+  for (const names of [[], ["feat/cart"]]) {
+    const { ok, error, said } = checking(p, names);
+    assert.equal(ok, true, error);
+    assert.equal(said[1], "  pull request #7 open, at the mailbox's tip");
+  }
+  prsOnGitHub(p, [{ ...pullRequest, baseRefName: "feat/old" }]);
+  for (const names of [[], ["feat/cart"]]) {
+    const { ok, said } = checking(p, names);
+    assert.equal(ok, false);
+    assert.match(said.join("\n"), /problem: feat\/cart's open PR #7 goes against feat\/old, not main/);
+  }
+});
+
+test("SND-R2, PRM-D14: a branch merged then worked on takes its merged pull request's title, from the one list", () => {
+  const p = fresh();
+  const merged = tipOf(p, "feat/cart");
+  git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart:main");
+  git(p.seed, "checkout", "-q", "feat/cart");
+  git(p.seed, "commit", "-q", "--allow-empty", "-m", "more, without a title");
+  git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart");
+  prsOnGitHub(p, [{ number: 5, state: "MERGED", title: "feat(cart): add the cart", headRefName: "feat/cart", baseRefName: "main", headRefOid: merged }]);
+  const { ok, error, said } = checking(p, []);
+  assert.equal(ok, true, error);
+  assert.match(said.join("\n"), /^feat\/cart {2}[0-9a-f]{7} -> main {2}feat\(cart\): add the cart \(continued\)$/m);
+  assert.equal(calls(p.tools).length, 1);
+});
+
+test("SND-R2: when GitHub's list is full, a branch it doesn't show is asked for by name", () => {
+  const p = fresh();
+  addBranch(p, "fix/menu", "main", ["fix(menu): the typo"]);
+  const others = Array.from({ length: 999 }, (_, i) => ({ number: 5000 - i, state: "MERGED", headRefName: `feat/other-${i}`, baseRefName: "main" }));
+  const [shown, hidden] = [["fix/menu", 6], ["feat/cart", 5]].map(([name, number]) => ({ number, state: "OPEN", headRefName: name, baseRefName: "main", headRefOid: tipOf(p, name) }));
+  prsOnGitHub(p, [...others, shown, hidden]);
+  const { ok, error, said } = checking(p, []);
+  assert.equal(ok, true, error);
+  assert.match(said.join("\n"), /feat\/cart .*\n {2}pull request #5 open/);
+  const [list, ...byName] = calls(p.tools).map(({ args }) => args);
+  assert.equal(list.includes("--head"), false);
+  assert.deepEqual(byName.map((args) => args[args.indexOf("--head") + 1]), ["feat/cart"]);
+});
+
+test("SND-R2: branches already in main: said when named, not looked at otherwise; nothing asked of GitHub's list", () => {
+  const p = fresh();
+  git(p.seed, "push", "-q", p.paths.mailbox, "feat/cart:main");
+  const named = checking(p, ["feat/cart"]);
+  assert.equal(named.ok, true, named.error);
+  assert.match(named.said.join("\n"), /^feat\/cart's tip is already in main: nothing to send$/m);
+  const all = checking(p, []);
+  assert.equal(all.ok, true, all.error);
+  assert.equal(all.said.at(-1), "every branch of the mailbox is in its main: nothing to check");
+  assert.equal(calls(p.tools).length, 0);
+});
+
+test("SND-R2, SND-D8: main is never synced: GitHub's being another, or unreadable, is said and the check goes on", () => {
+  const p = fresh();
+  const other = join(scratch, `other-${p.project}`);
+  git(scratch, "clone", "-q", p.origin, other);
+  git(other, "commit", "-q", "--allow-empty", "-m", "chore: on GitHub only");
+  git(other, "push", "-q", "origin", "main");
+  const before = refsOf(p);
+  const ahead = checking(p, []);
+  assert.equal(ahead.ok, true, ahead.error);
+  assert.equal(ahead.said.filter((line) => line.startsWith("GitHub's main is not the mailbox's")).length, 1);
+  assert.deepEqual(refsOf(p), before);
+  git(p.checkout, "remote", "set-url", "origin", join(scratch, "nowhere.git"));
+  const unread = checking(p, []);
+  assert.equal(unread.ok, true, unread.error);
+  assert.match(unread.said.join("\n"), /GitHub's main can't be fetched[\s\S]*\nfeat\/cart /);
+});
+
+test("SND-R2: what concerns the whole run stops the check: no split layout, no checkout, another origin, gh, the bundle", () => {
+  const stops = (p, words, options, names = []) => {
+    const { ok, error, said } = checking(p, names, options);
+    assert.equal(ok, false);
+    assert.match(error, words);
+    assert.deepEqual(said.filter((line) => /^(feat|fix)\//.test(line)), [], "no branch is listed");
+    assert.equal(existsSync(lockOf(p)), false);
+  };
+  const p = fresh();
+  stops(p, /needs the split layout/, { config: { ...config, layout: undefined } });
+  const asked = [];
+  const bundle = () => (asked.push("bundle"), p.options.bundle());
+  stops(p, /not github\.com\/me\/shop/, { bundle, config: { ...config, projects: [{ name: p.project, owner: "me", repo: "shop" }] } });
+  assert.deepEqual(asked, []);
+  stops(p, /^factory's bundle: sudo: a password is required$/, { bundle: () => ({ ok: false, error: "sudo: a password is required" }) });
+  const gh = executable(join(p.tools, "gh-broken"), ["echo 'gh: not logged in' >&2", "exit 4"]);
+  stops(p, /^gh pr list failed: gh: not logged in$/, { gh });
+  stops(p, /feat\/cart: gh pr list failed: gh: not logged in$|^gh pr list failed: gh: not logged in$/, { gh }, ["feat/cart"]);
+  rmSync(p.checkout, { recursive: true });
+  stops(p, /no checkout at /);
+});
+
+test("SND-R2: only names the gate refuses: listed without a bundle", () => {
+  const p = fresh();
+  const { ok, error, said } = checking(p, ["main", "feature/x"], { bundle: () => assert.fail("no bundle is needed") });
+  assert.equal(ok, false);
+  assert.match(error, /^2 problems in 2 branches/);
+  assert.deepEqual(said.filter((line) => !line.startsWith(" ")), ["main", "feature/x"]);
+});
+
+test("SND-Q11: a check stops and names the holder when another run holds the sync's lock", async () => {
+  const { takeLock, releaseLock } = await import("./pool-lock.mjs");
+  const p = fresh();
+  assert.equal(takeLock(lockOf(p), "nbs: the timer's pass", new Date()).ok, true);
+  const { ok, error } = checking(p, [], { bundle: () => assert.fail("nothing is refreshed") });
+  releaseLock(lockOf(p));
+  assert.equal(ok, false);
+  assert.match(error, new RegExp(`nbs: the timer's pass, pid ${process.pid}.*run again`));
+});
+
+test("SND-R2: an origin that never answers is said at the time limit and the check goes on, git told never to ask", () => {
+  const p = fresh();
+  const seen = join(p.tools, "ssh-env");
+  const ssh = executable(join(p.tools, "slow-ssh"), [`env > '${seen}'`, "exec sleep 30"]);
+  git(p.checkout, "remote", "set-url", "origin", "ssh://git@example.invalid/shop.git");
+  git(p.checkout, "config", "core.sshCommand", ssh);
+  const started = Date.now();
+  const { ok, error, said } = checking(p, [], { timeoutMs: 3000 });
+  assert.ok(Date.now() - started < 20_000, "it doesn't wait for the answer");
+  assert.equal(ok, true, error);
+  assert.match(said.join("\n"), /GitHub's main can't be fetched: no answer in 3 s[\s\S]*\nfeat\/cart /);
+  assert.equal(existsSync(lockOf(p)), false);
+  const env = readFileSync(seen, "utf8").split("\n");
+  for (const setting of ["GIT_TERMINAL_PROMPT=0", "GIT_ASKPASS=", "SSH_ASKPASS_REQUIRE=never"]) assert.ok(env.includes(setting), setting);
+});
+
+test("SND-R2: a gh that never answers stops the check at the time limit; the lock is released", () => {
+  const p = fresh();
+  const gh = executable(join(p.tools, "gh-slow"), ["exec sleep 30"]);
+  const started = Date.now();
+  for (const names of [[], ["feat/cart"]]) {
+    const { ok, error } = checking(p, names, { gh, timeoutMs: 1000 });
+    assert.equal(ok, false);
+    assert.match(error, /gh pr list failed: no answer in 1 s/);
+    assert.equal(existsSync(lockOf(p)), false);
+  }
+  assert.ok(Date.now() - started < 20_000, "it doesn't wait for the answer");
+});
+
+test("SND-R2, SND-Q11: a check given no limit gives each network command 10 minutes; it reads under the lock", () => {
+  const p = fresh();
+  const network = [];
+  const locked = [];
+  const real = childProcess.spawnSync;
+  childProcess.spawnSync = (command, args, options) => {
+    if (command === p.options.gh || args.includes("ls-remote")) network.push(options.timeout);
+    return real(command, args, options);
+  };
+  syncBuiltinESMExports();
+  try {
+    const bundle = () => (locked.push(existsSync(lockOf(p))), p.options.bundle());
+    for (const names of [[], ["feat/cart"]]) assert.equal(checking(p, names, { bundle }).ok, true);
+  } finally {
+    childProcess.spawnSync = real;
+    syncBuiltinESMExports();
+  }
+  assert.ok(network.length >= 4, "ls-remote and gh, twice");
+  assert.deepEqual([...new Set(network)], [600_000]);
+  assert.deepEqual(locked, [true, true]);
+});
+
+test("SND-R2: without a terminal and with standard input closed, the check lists and exits 0 or 1", () => {
+  const p = fresh();
+  const script = join(p.tools, "check.mjs");
+  const url = (name) => JSON.stringify(new URL(name, import.meta.url).href);
+  writeFileSync(
+    script,
+    `import { runCheck } from ${url("./pr-check-io.ts")};
+import { bundleBranches } from ${url("./bundle-wrappers-io.mjs")};
+const config = ${JSON.stringify(config)};
+const [project, ...names] = process.argv.slice(2);
+const result = runCheck(config, project, names, { bundle: () => bundleBranches(config, project), factoryUid: process.getuid(), gh: ${JSON.stringify(p.options.gh)}, say: (line) => console.log(line) });
+if (!result.ok) console.error(result.error);
+process.exitCode = result.ok ? 0 : 1;
+`,
+  );
+  // A session of its own has no /dev/tty.
+  const run = (...names) => spawnSync("setsid", ["--wait", "sh", "-c", 'exec "$@" <&-', "sh", process.execPath, script, p.project, ...names], { encoding: "utf8", timeout: 60_000 });
+  const clean = run();
+  assert.equal(clean.status, 0, clean.stderr);
+  assert.match(clean.stdout, /^feat\/cart /m);
+  const broken = run("feat/cart", "feat/nothere");
+  assert.equal(broken.status, 1);
+  assert.match(broken.stdout, /problem: the mailbox has no branch feat\/nothere/);
+});
+
+test("SND-R12, ADR-0015: no git command of the check names the mailbox, and none pushes or fetches", () => {
+  const p = fresh();
+  addBranch(p, "feat/menu", "feat/cart", ["feat(menu): the menu"]);
+  const bin = join(p.tools, "bin");
+  mkdirSync(bin);
+  const log = join(p.tools, "git-commands");
+  const realGit = execFileSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+  executable(join(bin, "git"), [`echo "$PWD: $*" >> '${log}'`, `exec '${realGit}' "$@"`]);
+  const path = process.env.PATH;
+  process.env.PATH = `${bin}:${path}`;
+  try {
+    // The bundle's stand-in runs git with a PATH of its own: it isn't recorded.
+    assert.equal(checking(p, []).ok, true);
+    assert.equal(checking(p, ["feat/menu"]).ok, false);
+  } finally {
+    process.env.PATH = path;
+  }
+  const commands = readFileSync(log, "utf8").split("\n").filter(Boolean);
+  assert.ok(commands.some((line) => line.includes("ls-remote origin")) && commands.some((line) => line.includes(`--git-dir=${p.paths.staging}`)), "the commands are recorded");
+  assert.deepEqual(commands.filter((line) => line.includes(p.paths.mailbox) || / (push|fetch|pull|checkout|switch) /.test(line)), []);
 });

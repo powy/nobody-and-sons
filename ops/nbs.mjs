@@ -44,10 +44,11 @@ import {
 import { HOURLY_SERVICE, HOURLY_TIMER, hourlyNowCommands, hourlyNowFailure, hourlyNowRefusal } from "./lib/hourly-units.mjs";
 import { describeAction, formatPlan } from "./lib/plan.mjs";
 import { applyPlan, readAccounts, readPlainFile } from "./lib/host.mjs";
-import { WRAPPERS } from "./lib/bundle-wrappers.mjs";
+import { COMMAND_LIMIT_MS, runLimited } from "./lib/limited-run.ts";
 import { runPr } from "./lib/pr-io.mjs";
 import { printable } from "./lib/pr-plan.mjs";
 import { runBatch } from "./lib/pr-batch-io.mjs";
+import { runCheck } from "./lib/pr-check-io.ts";
 import { prepareReview, pushReview } from "./lib/review-io.mjs";
 import { runApproveSpec } from "./lib/approve-spec-io.ts";
 import { NO_TERMINAL } from "./lib/approve-spec-plan.ts";
@@ -58,7 +59,7 @@ import { reviewProjects } from "./lib/review-report-plan.mjs";
 import { approved, terminalRefusal } from "./lib/pr-batch-plan.mjs";
 import { listBranches } from "./lib/pr-merged-io.mjs";
 import { runSync } from "./lib/pr-sync-io.mjs";
-import { takeWords } from "./lib/pr-sync-plan.mjs";
+import { bundleWords, takeWords } from "./lib/pr-sync-plan.mjs";
 import { vmName } from "./lib/vm-content.mjs";
 import { readDisksRecord, serveUi } from "./lib/ui-server.mjs";
 import { readDirectorFiles } from "./lib/director-files-tree.mjs";
@@ -405,6 +406,7 @@ const main = async () => {
       console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
       return 1;
     }
+    if (commandLine.check) return checkWork(loaded.config, found.project.name, commandLine.branches ?? []);
     return commandLine.sync ? syncWork(loaded.config, found.project.name, dryRun) : prWork(loaded.config, found.project.name, commandLine.branches, dryRun);
   }
   // PRM-D19, PRV-R3: every declared project (the timer's --new run, or a prepare without a project).
@@ -520,11 +522,10 @@ const observeMain = (repo) => {
 
 // PRM-R1: nbs pr, with ADR-0015's wrapper run through sudo (no password since ADR-0025) and factory's uid from passwd.
 /** ADR-0015: factory's branches.bundle, through the wrapper (sudo asks your password only on a rule older than ADR-0025). */
-const bundleAsFactory = (project) => () => {
-  const wrapper = Object.keys(WRAPPERS).find((path) => path.endsWith("/nbs-bundle-branches"));
-  const words = ["sudo", "-u", FACTORY, wrapper, project];
+const bundleAsFactory = (project, { unattended = false, timeoutMs } = {}) => () => {
+  const words = bundleWords(project, { unattended });
   say(`+ ${shellLine(words)}`);
-  return asFactory(words);
+  return asFactory(words, { timeoutMs });
 };
 
 /** PRN-D17 (B2), LOGS-D6: the VM's logs and director files to the archive by the hourly pass; any failure stops nbs project remove. */
@@ -775,6 +776,19 @@ const approveSpecWork = (config, project, branch, dryRun) => {
   });
 };
 
+// SND-R2: nbs pr --check: no question, no terminal, no wait for anybody (sudo -n, a time limit).
+const checkWork = (config, project, branches) => {
+  const factoryUid = readAccounts().uid(FACTORY);
+  if (factoryUid === undefined) {
+    console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
+    return 1;
+  }
+  say(`nbs pr ${[project, "--check", ...branches].join(" ")} (nothing is pushed, synced nor asked; factory's bundle and your staging repo are refreshed to make the checks)`);
+  const result = runCheck(config, project, branches, { bundle: bundleAsFactory(project, { unattended: true, timeoutMs: COMMAND_LIMIT_MS }), factoryUid, gh: "gh", say });
+  if (!result.ok) console.error(`Cannot continue: ${result.error}`);
+  return result.ok ? 0 : 1;
+};
+
 const prWork = (config, project, branches, dryRun) => {
   const bundle = bundleAsFactory(project);
   const accounts = readAccounts();
@@ -795,9 +809,9 @@ const prWork = (config, project, branches, dryRun) => {
 
 // A root-owned wrapper run as factory through sudo (a password prompt on the terminal only with a rule older than
 // ADR-0025), its output shown printable.
-const asFactory = (words) => {
+const asFactory = (words, { timeoutMs } = {}) => {
   // No stdin for the wrapper: sudo asks the password on the terminal itself; nothing run as factory reads the terminal.
-  const result = spawnSync(words[0], words.slice(1), { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
+  const result = runLimited(words[0], words.slice(1), { stdio: ["ignore", "pipe", "pipe"], timeoutMs, killSignal: "SIGTERM" });
   const lines = `${result.stdout ?? ""}${result.stderr ?? ""}`.split("\n").filter(Boolean).map(printable);
   for (const line of lines) say(line);
   if (result.status === 0) return { ok: true };

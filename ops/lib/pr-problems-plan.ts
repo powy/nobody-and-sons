@@ -37,11 +37,13 @@ export const problemsHeadline = (problems: Problem[]): string => {
   return `${counted(real.length, "problem", "problems")} in ${counted(new Set(real.map(({ branch }) => branch)).size, "branch", "branches")}: nothing was pushed`;
 };
 
-/** SND-R1: every problem under its branch, the branches in the order named. No value makes a line of its own. */
+/** SND-R1: the problems of one branch, as the lines under it. No value makes a line of its own. */
+export const problemTexts = (problems: Problem[]): string[] =>
+  problems.flatMap(({ lines: [first, ...rest], notChecked: unchecked }) => [`  ${unchecked ? "not checked" : "problem"}: ${oneLine(first)}`, ...rest.map((line) => `    ${oneLine(line)}`)]);
+
+/** SND-R1: every problem under its branch, the branches in the order named. */
 export const problemLines = (names: string[], problems: Problem[]): string[] =>
   names.flatMap((name) => {
     const own = problems.filter(({ branch }) => branch === name);
-    if (!own.length) return [];
-    const texts = own.flatMap(({ lines: [first, ...rest], notChecked: unchecked }) => [`  ${unchecked ? "not checked" : "problem"}: ${oneLine(first)}`, ...rest.map((line) => `    ${oneLine(line)}`)]);
-    return [shownValue(name), ...texts];
+    return own.length ? [shownValue(name), ...problemTexts(own)] : [];
   });

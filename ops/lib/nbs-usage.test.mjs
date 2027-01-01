@@ -18,6 +18,7 @@ const EXPECTED_USAGE = [
   "  director prove-builders <project> <n>    have the director run the full check n times at once (2 to 8): the proof that lets maxConcurrentTasks count up to n",
   "  ui [--port <n>]                          the interface on http://127.8.7.38:<n> (default 8738): every project's state",
   "  pr <project> <branch>...                 branches of the mailbox to GitHub, then their PRs, after one approval; main synced first (needs the split layout)",
+  "  pr <project> --check [<branch>...]       the problems of these branches, or of every branch of the mailbox not in main: sends nothing, asks nothing, needs no terminal",
   "  pr <project> --sync                      GitHub's main into the checkout, then into the mailbox, and the merged branches listed",
   "  correct <project> <task id> [--file <path>]  a review remark, or a blocked task's answer, for the director (the text from --file, standard input, or $VISUAL/$EDITOR)",
   "  review prepare [<project>] [--no-copy]   the review report of every project (or one): the work brought back first (the hourly pass), then the report (pushes nothing)",
@@ -63,6 +64,11 @@ const REFUSALS = [
   [["pr", "shop", "--port", "1"], "nbs pr expects a branch (<type>/<slug>) after the project"],
   [["pr", "shop", "--sync", "feat/x"], "nbs pr <project> --sync takes no branch (--sync brings main in)"],
   [["start", "shop", "--sync"], "--sync is only for nbs pr"],
+  [["start", "shop", "--check"], "--check is only for nbs pr"],
+  [["pr", "--check"], "nbs pr expects a project name"],
+  [["pr", "shop", "--check", "--sync"], "--check and --sync can't go together"],
+  [["pr", "shop", "feat/x", "--check", "--sync"], "--check and --sync can't go together"],
+  [["pr", "shop", "--check", "--dry-run"], "nbs pr --check has no --dry-run: it changes nothing by itself"],
   [["correct", "shop"], "nbs correct expects a task id after the project"],
   [["correct", "shop", "Bad_Id"], 'not a task id (lowercase letters and digits, single dashes, at most 63): "Bad_Id"'],
   [["correct", "shop", "t1", "--file", "f", "extra"], "unexpected argument: extra"],
@@ -112,6 +118,15 @@ test("CUT-R11: nbs director send takes a project and a folder, and has a dry run
   const parsed = parseCommandLine(["director", "send", "shop", "my plans/next", "--dry-run"]);
   assert.deepEqual([parsed.ok, parsed.command, parsed.action, parsed.target, parsed.folder, parsed.dryRun], [true, "director", "send", "shop", "my plans/next", true]);
   assert.equal("folder" in parseCommandLine(["director", "start", "shop"]), false);
+});
+
+test("SND-R2: nbs pr --check takes no branch, one or several, and goes with no form that sends", () => {
+  const parsed = (...args) => parseCommandLine(["pr", "shop", ...args]);
+  assert.deepEqual([parsed("--check").ok, parsed("--check").check, parsed("--check").sync, parsed("--check").branches ?? []], [true, true, false, []]);
+  assert.deepEqual([parsed("--check", "feat/a", "fix/b").check, parsed("--check", "feat/a", "fix/b").branches], [true, ["feat/a", "fix/b"]]);
+  assert.equal(Boolean(parsed("feat/a").check), false);
+  // The other forms of SND: refused with --check, before and after they exist.
+  for (const other of [["--ready"], ["--prepare"], ["--approve", "a".repeat(64)]]) assert.equal(parsed("--check", ...other).ok, false, other[0]);
 });
 
 test("REV-S5: a refusal under the old name keeps it", () => {

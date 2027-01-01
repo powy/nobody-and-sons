@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { parseCommandLine } from "./nbs-plan.mjs";
-import { mainBundleWords, remoteMainSha, syncDryRunLines, takeWords, trackingRefusal } from "./pr-sync-plan.mjs";
+import { bundleWords, mainBundleWords, remoteMainSha, syncDryRunLines, takeWords, trackingRefusal } from "./pr-sync-plan.mjs";
 
 // PRM-S2: nbs pr <project> --sync (PRM-R3, R9).
 const config = { hostName: "box", root: "/home/me/work", layout: "split", libvirtPool: "scald", projects: [{ name: "shop" }] };
@@ -50,6 +50,11 @@ test("PRM-R9: the dry run lists every command in order: fetch, check, bundle, th
 
 test("PRM-R3: the take's words, one function for the dry run and the real run", () => {
   assert.deepEqual(takeWords("shop"), ["sudo", "-u", "factory", "/opt/nbs/bin/nbs-take-main", "shop"]);
+});
+
+test("SND-R2: the bundle's words; for a form that asks no question, sudo never asks a password", () => {
+  assert.deepEqual(bundleWords("shop"), ["sudo", "-u", "factory", "/opt/nbs/bin/nbs-bundle-branches", "shop"]);
+  assert.deepEqual(bundleWords("shop", { unattended: true }), ["sudo", "-n", "-u", "factory", "/opt/nbs/bin/nbs-bundle-branches", "shop"]);
 });
 
 test("review: only the exact refs/heads/main line of ls-remote counts", () => {

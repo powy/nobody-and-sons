@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { checkoutPath, usesWorkspaces, workspacePaths } from "./layout.mjs";
 import { releaseLock, takeLock } from "./pool-lock.mjs";
 import { approvalLines, batchOrder } from "./pr-batch-plan.mjs";
-import { branchTitle, checkoutGit, freshStaging, ghList, sendBranch, stagingGit } from "./pr-io.mjs";
+import { branchTitle, checkoutGit, freshStaging, pullRequestsByName, pullRequestsFromOneList, sendBranch, stagingGit } from "./pr-io.mjs";
 import { branchRefusal, fitBody, isOid, prBody, prDryRunLines, printable } from "./pr-plan.mjs";
 import { ALL_CHECKS, nameProblems, notChecked, problem, problemLines, problemsHeadline, shownValue } from "./pr-problems-plan.ts";
 import { mainsNow } from "./pr-sync-io.mjs";
@@ -103,11 +103,11 @@ const sentBaseRefusal = (config, project, refs, other, pr) => {
  * PRM-D21: the branches left out of the batch that one of it is built on: {sentBases: name → its open PR's number,
  * problems}, or {error} when gh fails. One without an open PR is in neither: batchOrder refuses what is built on it.
  */
-const readSentBases = (config, project, gh, refs, toSend, builtOn) => {
+const readSentBases = (config, project, prsOf, refs, toSend, builtOn) => {
   const sentBases = new Map();
   const problems = [];
   for (const other of [...new Set(toSend.flatMap(builtOn))].filter((name) => !toSend.includes(name))) {
-    const listed = ghList(config, project, gh, ["--head", other, "--state", "open", "--json", "number,headRefName,headRefOid,headRepositoryOwner"]);
+    const listed = prsOf(other, "open");
     if (listed.error) return { error: listed.error };
     const pr = listed.prs.find((candidate) => !candidate.headRefName || candidate.headRefName === other);
     if (!pr) continue;
@@ -118,35 +118,51 @@ const readSentBases = (config, project, gh, refs, toSend, builtOn) => {
   return { sentBases, problems };
 };
 
-/** Each branch's title, body and open PR, from its base up: {entries, problems}, or {error} when gh fails. */
-const readEntries = (config, project, gh, refs, order, sentBases) => {
+/** SND-R2: where an open PR's head stands against the mailbox's tip (pr-check-plan.ts, HeadPlace). */
+const headPlace = (staging, head, tip) => {
+  if (!isOid(head)) return "unknown";
+  if (head === tip) return "same";
+  // A head the staging repo lacks is in no branch of the mailbox.
+  return stagingGit(staging, ["merge-base", "--is-ancestor", head, tip]).status === 0 ? "behind" : "elsewhere";
+};
+
+/**
+ * Each branch's title, body and open PR, from its base up: {entries, problems, pullRequests (name → its open PR, with
+ * or without a title)}, or {error} when gh fails.
+ */
+const readEntries = (config, project, prsOf, refs, order, sentBases) => {
+  const { staging } = workspacePaths(config, project);
   const entries = [];
   const problems = [];
+  const pullRequests = new Map();
   for (const { name, base } of order) {
     // Review: the commit first (the bundle's), then its title and body: all three describe the same commit.
     const commit = refs.get(`${HEADS}${name}`);
-    const titled = branchTitle(config, project, name, { base, gh, commit });
+    const titled = branchTitle(config, project, name, { base, commit, prsOf });
     if (titled.ghFailed) return { error: `${name}: ${titled.error}` };
     if (titled.error) problems.push(problem(name, titled.lines ?? (titled.error.startsWith(name) ? titled.error : `${name}: ${titled.error}`)));
     // Review: an open PR's own base, shown; one that differs from the computed base stops (its list would mislead).
-    const listed = ghList(config, project, gh, ["--head", name, "--state", "open", "--json", "number,url,baseRefName,headRepositoryOwner"]);
+    const listed = prsOf(name, "open");
     if (listed.error) return { error: listed.error };
     const openPr = listed.prs[0];
+    if (openPr) pullRequests.set(name, { number: openPr.number, url: openPr.url ?? null, head: openPr.headRefOid ?? null, place: headPlace(staging, openPr.headRefOid, commit) });
     if (openPr?.baseRefName && openPr.baseRefName !== base) {
       problems.push(problem(name, `${name}'s open PR #${openPr.number} goes against ${shownValue(openPr.baseRefName)}, not ${base}: change its base on GitHub (or send them apart), then run again (nothing was pushed)`));
     }
     // PRM-D20: the description shown is the one sent.
     if (!titled.error) entries.push({ name, base, ...(sentBases.has(base) ? { basePr: sentBases.get(base) } : {}), title: titled.title, content: titled.content, body: fitBody(prBody(titled.content)), commit, ...(openPr ? { openPr: openPr.number } : {}) });
   }
-  return { entries, problems };
+  return { entries, problems, pullRequests };
 };
 
 /**
  * SND-R1, SND-D9: every check on every branch, from one fresh bundle; what concerns the whole run is {error}. Else
  * {problems, entries (the branches that can go, in order), bases (each branch to send, in order, with its base; null:
- * not known), nothing (those already in main)}. names: only names the gate accepts.
+ * not known), nothing (those already in main), names, tips (name → the mailbox's commit), pullRequests (name → its open
+ * PR)}. named: only names the gate accepts; null: every branch of the mailbox not in its main, by name (SND-R2).
+ * timeoutMs: the limit of each gh call (none: waits).
  */
-const readBatch = (config, project, names, { bundle, factoryUid, gh }) => {
+export const readBatch = (config, project, named, { bundle, factoryUid, gh, timeoutMs }) => {
   const paths = workspacePaths(config, project);
   let refs;
   try {
@@ -154,16 +170,21 @@ const readBatch = (config, project, names, { bundle, factoryUid, gh }) => {
   } catch (error) {
     return { error: error.message };
   }
+  const ancestry = readAncestry(paths.staging, refs);
+  const { open } = ancestry;
+  const names = named ?? open.toSorted();
   const held = names.filter((name) => refs.has(`${HEADS}${name}`));
   const missing = names.filter((name) => !held.includes(name)).flatMap((name) => [problem(name, `the mailbox has no branch ${name}: nothing was pushed`), notChecked(name, ALL_CHECKS, "the mailbox has no such branch")]);
   const unnamed = held.find((name) => !isOid(refs.get(`${HEADS}${name}`)));
   if (unnamed) return { error: `the bundle names no commit for ${unnamed}: nothing was pushed` };
-  const ancestry = readAncestry(paths.staging, refs);
-  const { open } = ancestry;
   const toSend = held.filter((name) => open.includes(name));
+  // SND-R2: one list for the whole mailbox, one call per branch and question for the branches named.
+  const reader = named === null && toSend.length ? pullRequestsFromOneList(config, project, gh, { timeoutMs }) : { prsOf: pullRequestsByName(config, project, gh, { timeoutMs }) };
+  if (reader.error) return reader;
+  const { prsOf } = reader;
   const below = new Map(toSend.map((name) => [name, ancestry.below(name)]));
   const builtOn = (name) => open.filter((other) => other !== name && below.get(name).has(other));
-  const sentBaseFacts = readSentBases(config, project, gh, refs, toSend, builtOn);
+  const sentBaseFacts = readSentBases(config, project, prsOf, refs, toSend, builtOn);
   if (sentBaseFacts.error) return sentBaseFacts;
   const { sentBases } = sentBaseFacts;
   const canBeBase = (name) => toSend.includes(name) || sentBases.has(name);
@@ -174,7 +195,7 @@ const readBatch = (config, project, names, { bundle, factoryUid, gh }) => {
       return { name, sent: true, ancestors: open.filter((other) => other !== name && canBeBase(other) && under.has(other)) };
     }),
   ]);
-  const read = readEntries(config, project, gh, refs, order, sentBases);
+  const read = readEntries(config, project, prsOf, refs, order, sentBases);
   if (read.error) return read;
   const baseless = toSend.filter((name) => !order.some((placed) => placed.name === name));
   return {
@@ -191,6 +212,9 @@ const readBatch = (config, project, names, { bundle, factoryUid, gh }) => {
     entries: read.entries,
     bases: [...order, ...baseless.map((name) => ({ name, base: null }))],
     nothing: held.filter((name) => !open.includes(name)).map((name) => ({ name, nothing: true })),
+    names,
+    tips: new Map(held.map((name) => [name, refs.get(`${HEADS}${name}`)])),
+    pullRequests: read.pullRequests,
   };
 };
 
@@ -198,7 +222,7 @@ const readBatch = (config, project, names, { bundle, factoryUid, gh }) => {
  * SND-Q11: the staging repo refreshed and read by one run at a time, under the sync's lock, as the timer's pass takes
  * it. Never waits. Returns what read() returns, or {error}.
  */
-const underSyncLock = (config, project, read) => {
+export const underSyncLock = (config, project, read) => {
   const path = `${workspacePaths(config, project).userDrop}/${SYNC_LOCK}`;
   let lock;
   try {
@@ -217,9 +241,12 @@ const underSyncLock = (config, project, read) => {
   }
 };
 
-/** SND-R1, SND-D8: what a dry run, which doesn't sync, says when GitHub's main isn't the mailbox's, or when either can't be read; null when they are the same. */
-const mainNote = (config, project) => {
-  const mains = mainsNow(config, project);
+/**
+ * SND-R1, R2, SND-D8: what a dry run or a check, which don't sync, says when GitHub's main isn't the mailbox's, or when
+ * either can't be read; null when they are the same. options: mainsNow's.
+ */
+export const mainNote = (config, project, options) => {
+  const mains = mainsNow(config, project, options);
   if (!mains.ok) return `${mains.error}: not compared with the mailbox's main`;
   if (mains.mailbox === null) return "the mailbox's main can't be read: not compared with GitHub's";
   return mains.github === mains.mailbox ? null : `GitHub's main is not the mailbox's (${mains.github}, not ${mains.mailbox}): a real run syncs it first, and a base or a problem below may change`;

@@ -73,6 +73,8 @@ After that, the `nbs-sync-main` user timer (installed by `nbs factory init|updat
 
 Check it as the timer runs: `systemd-run --user --wait --pipe git -C <checkout> ls-remote origin refs/heads/main`. A sync you run yourself (`nbs pr`) while the timer's runs for the same project: one of them says "another sync … is running" and changes nothing; the timer's then counts as done.
 
+Once the VM has pushed branches, `node ops/nbs.mjs pr <name> --check` lists the ones not in `main`, each with its base, title, pull request and problems (SND-R2). It sends nothing, asks nothing and needs no terminal, so a script can run it: it exits 0 when no branch has a problem, 1 otherwise. Its first run on a host is also the check that the wrapper runs without a password: the line `+ sudo -n -u factory /opt/nbs/bin/nbs-bundle-branches <name>` must not be followed by `a password is required`.
+
 In the dry run, `authorize-vm` and `provision-vm` stop because the VM doesn't exist yet: expected.
 
 The last run stops at the Claude login, which is done by hand once per VM (VM-R9):
