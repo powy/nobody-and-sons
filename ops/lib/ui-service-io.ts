@@ -2,9 +2,9 @@
 // run (git, RMT-Q8), its record, its port. The decisions are in ops/lib/ui-service-plan.ts.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { join } from "node:path";
+import { writePrivateFile } from "./private-file.ts";
 import { DEFAULT_UI_PORT, UI_ADDRESS } from "./ui.mjs";
 import { formatServiceRecord, parseServiceRecord, parseUnitStates, UI_SERVICE, UI_SOCKET, UNIT_PROPERTIES } from "./ui-service-plan.ts";
 import type { CheckoutFacts, ServiceRecord, UnitStates } from "./ui-service-plan.ts";
@@ -20,18 +20,7 @@ export const observeUnits = (): UnitStates => parseUnitStates(systemctlUser("sho
 export const readServiceRecord = (folder: string): ServiceRecord | null => parseServiceRecord(readOrNull(join(folder, RECORD_FILE)));
 
 /** Writes the record, mode 600, whole then renamed; makes the folder, mode 700. Throws when it can't. */
-export const writeServiceRecord = (folder: string, record: ServiceRecord): void => {
-  mkdirSync(folder, { recursive: true, mode: 0o700 });
-  const path = join(folder, RECORD_FILE);
-  const temporary = `${path}.${process.pid}.tmp`;
-  rmSync(temporary, { force: true });
-  try {
-    writeFileSync(temporary, formatServiceRecord(record), { flag: "wx", mode: 0o600 });
-    renameSync(temporary, path);
-  } finally {
-    rmSync(temporary, { force: true });
-  }
-};
+export const writeServiceRecord = (folder: string, record: ServiceRecord): void => writePrivateFile(folder, RECORD_FILE, formatServiceRecord(record));
 
 /** What a configuration is recognized by, to tell a changed host file from the one the service loaded. */
 export const configDigest = (config: object): string => createHash("sha256").update(JSON.stringify(config)).digest("hex");
