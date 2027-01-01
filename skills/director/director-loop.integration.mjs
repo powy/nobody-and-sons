@@ -5702,3 +5702,215 @@ const poll = setInterval(() => {
   }
   stopAll(home);
 });
+
+// ROL-S5: a branch blocked only by its check is checked again when its base moved (ROL-R7).
+/** The full check, recorded, passing once the commit checked holds fixed.txt. */
+const NEEDS_FIX = `${FULL_RECORD}; [ -e fixed.txt ]`;
+const RECHECKED = /rechecked after its base moved \(main at [0-9a-f]{12}\)/;
+/** Item a built, then blocked by its full check, at its one attempt. */
+const blockedByCheck = (name, { fullCheckCommand = NEEDS_FIX, ...options } = {}) => {
+  const home = makeHome(name, { roadmap: "- a: First\n", ...options, settings: { maxAttempts: 1, fullCheckRuns: 1, fullCheckCommand, ...options.settings } });
+  step(home);
+  assert.equal(settle(home, "a").state, "blocked");
+  return home;
+};
+
+test("ROL-R7: a task blocked by its check, main moved on: main merged in, checked once, pushed and done, with no session", () => {
+  const home = blockedByCheck("recheck-pass");
+  const blocked = taskState(home, "a");
+  const own = localTip(home, "feat/a");
+  const mainBefore = mailboxTip(home, "main");
+  assert.deepEqual([blocked.attempts[0].failedOn, blocked.attempts[0].checked], ["check", { tip: own, baseTip: mainBefore, reviewTime: "1 min" }]);
+  step(home);
+  assert.deepEqual(fullChecksRan(home), [`full ${own}`], "main hasn't moved: no second check");
+  moveMain(home, "fixed.txt", "fixed\n");
+  const result = step(home);
+  assert.match(result.stdout, RECHECKED);
+  const tip = mailboxTip(home, "feat/a");
+  assert.deepEqual(fullChecksRan(home), [`full ${own}`, `full ${tip}`], "the commit checked is the one pushed");
+  assert.equal(git(join(home, "mailbox.git"), "log", "-1", "--format=%P %s", "feat/a"), `${own} ${mailboxTip(home, "main")} Merge branch 'main' into feat/a`);
+  const task = taskState(home, "a");
+  assert.deepEqual([task.state, task.tip, task.workTip, task.base, task.reviewTime], ["done", tip, tip, "main", "1 min"]);
+  assert.deepEqual(task.attempts.map((attempt) => attempt.result), ["failed", "done"]);
+  assert.match(task.attempts[1].reason, RECHECKED);
+  const [level, verdict, note] = verdictOf(home, "a");
+  assert.deepEqual([level, verdict], ["full", "pass"]);
+  assert.match(note, RECHECKED);
+  assert.match(reviewCopyOf(home, "a"), /^full check: passed, rechecked after its base moved \(main at [0-9a-f]{12}\)$/m);
+  assert.equal(sessionCount(home), 1, "no session");
+  assert.equal(localTip(home, "feat/a"), tip, "the local branch follows");
+  assert.equal(git(shop(home), "branch", "--show-current"), "", "ROL-R8: a delivered branch is checked out nowhere");
+  assert.equal(git(folder(home), "status", "--porcelain"), "", "all of it committed");
+  step(home);
+  assert.equal(fullChecksRan(home).length, 2, "nothing more to check");
+});
+
+test("ROL-R7: a re-check that fails leaves the task blocked and its branch as it was, once for each tip of its base", () => {
+  const home = blockedByCheck("recheck-fail");
+  const own = localTip(home, "feat/a");
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  const again = taskState(home, "a");
+  assert.equal(again.state, "blocked");
+  assert.deepEqual([again.attempts.at(-1).failedOn, again.attempts.at(-1).checked.baseTip], ["check", mailboxTip(home, "main")]);
+  assert.equal(fullChecksRan(home).length, 2);
+  assert.deepEqual(mailboxBranches(home), ["main"], "nothing pushed");
+  assert.equal(localTip(home, "feat/a"), own);
+  step(home);
+  assert.equal(fullChecksRan(home).length, 2, "the same tip never twice");
+  moveMain(home, "fixed.txt", "fixed\n");
+  step(home);
+  assert.equal(taskState(home, "a").state, "done");
+  assert.ok(isAncestor(home, own, "feat/a"));
+  assert.equal(sessionCount(home), 1);
+});
+
+test("ROL-R7, CHK-R5: a task blocked on a question, or by a check that exits with 75, is never checked again; nor is one whose re-check exits with 75", () => {
+  const asked = makeHome("recheck-question", { roadmap: "- a: First\n", modes: ["blocked"], settings: { fullCheckCommand: FULL_RECORD } });
+  step(asked);
+  assert.equal(settle(asked, "a").attempts[0].failedOn, "question");
+  moveMain(asked, "fixed.txt", "fixed\n");
+  step(asked);
+  assert.deepEqual([taskState(asked, "a").state, fullChecksRan(asked).length], ["blocked", 0]);
+
+  const environment = blockedByCheck("recheck-75", { fullCheckCommand: `${FULL_RECORD}; exit 75` });
+  assert.equal(taskState(environment, "a").attempts[0].failedOn, "question");
+  moveMain(environment, "fixed.txt", "fixed\n");
+  step(environment);
+  assert.deepEqual([taskState(environment, "a").state, fullChecksRan(environment).length], ["blocked", 1]);
+
+  const later = blockedByCheck("recheck-then-75", { fullCheckCommand: `${FULL_RECORD}; [ ! -e news.txt ] || exit 75; [ -e fixed.txt ]` });
+  moveMain(later, "news.txt", "main moved\n");
+  step(later);
+  assert.match(taskState(later, "a").question, /exited with 75/);
+  moveMain(later, "fixed.txt", "fixed\n");
+  step(later);
+  assert.deepEqual([taskState(later, "a").state, fullChecksRan(later).length], ["blocked", 2]);
+});
+
+test("ROL-R7: a base that conflicts with the blocked branch leaves it blocked, no check run, said once", () => {
+  const home = blockedByCheck("recheck-conflict");
+  moveMain(home, "work-a.txt", "main's own\n");
+  assert.match(step(home).stdout, /main conflicts with feat\/a \(work-a\.txt\)/);
+  assert.equal(taskState(home, "a").state, "blocked");
+  assert.doesNotMatch(step(home).stdout, /conflicts with/);
+  assert.equal(fullChecksRan(home).length, 1);
+  assert.equal(git(shop(home), "status", "--porcelain"), "");
+});
+
+test("ROL-R7, FLW-R11, R12: a delivered branch whose correction its check blocked: the re-check holds the correction's work; passed, its record says done and the branch above gets its impact", () => {
+  const fullCheckCommand = `${FULL_RECORD}; ! grep -q corrected work-a.txt || [ -e fixed.txt ]`;
+  const home = makeHome("recheck-correction", { roadmap: "- a: First\n- b: Second\n  - after: a\n", modes: ["done", "done", "correct"], settings: { maxAttempts: 1, fullCheckRuns: 1, fullCheckCommand } });
+  buildAll(home, ["a", "b"]);
+  const from = taskState(home, "a").tip;
+  const file = writeCorrection(home, "20261228T090000Z", "a");
+  step(home);
+  assert.equal(settle(home, "a").state, "blocked");
+  const kept = localTip(home, "feat/a");
+  assert.notEqual(kept, from);
+  moveMain(home, "fixed.txt", "fixed\n");
+  step(home);
+  const task = taskState(home, "a");
+  assert.equal(task.state, "done", JSON.stringify(task));
+  assert.ok(isAncestor(home, kept, "feat/a"), "the correction's work is delivered");
+  assert.deepEqual(task.corrections.map((record) => [record.file, record.result, record.tip]), [[file, "done", task.tip]]);
+  assert.deepEqual(taskState(home, "b").impact.corrections, [{ task: "a", file, from, to: task.tip }]);
+  assert.equal(sessionCount(home), 3);
+});
+
+test("ROL-R7: a stacked branch is checked again when the branch below it is corrected, and follows it then", () => {
+  const fullCheckCommand = `${FULL_RECORD}; [ ! -e work-b.txt ] || grep -q corrected work-a.txt`;
+  const home = makeHome("recheck-stacked", { roadmap: "- a: First\n- b: Second\n  - after: a\n", modes: ["done", "done", "correct"], settings: { maxAttempts: 1, fullCheckRuns: 1, fullCheckCommand } });
+  buildAll(home, ["a"]);
+  step(home);
+  assert.equal(settle(home, "b").state, "blocked");
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  assert.ok(isAncestor(home, "main", "feat/a"), "a follows main first");
+  writeCorrection(home, "20261228T090000Z", "a");
+  for (let index = 0; index < 20 && taskState(home, "b").state === "blocked"; index += 1) {
+    step(home);
+    spawnSync("sleep", ["0.2"]);
+  }
+  const b = taskState(home, "b");
+  assert.deepEqual([b.state, b.base], ["done", "feat/a"]);
+  assert.ok(isAncestor(home, "feat/a", "feat/b"));
+  assert.match(reviewCopyOf(home, "b"), /^Stack: 2 of 2 on feat\/a, base feat\/a$/m);
+  assert.equal(sessionCount(home), 3, "no session for b");
+});
+
+test("ROL-R7: an answer sent for the blocked task goes first; --dry-run says the re-check and makes none; a stop starts none", () => {
+  const home = blockedByCheck("recheck-dry", { modes: ["done", "sleep"] });
+  moveMain(home, "fixed.txt", "fixed\n");
+  const dry = run(home, "--once", "--dry-run", "shop");
+  assert.match(dry.stdout, /\(dry run\) a: would check feat\/a again, main merged in/);
+  writeFileSync(join(folder(home), ".nbs-stop-requested"), "");
+  step(home);
+  rmSync(join(folder(home), ".nbs-stop-requested"));
+  assert.deepEqual([taskState(home, "a").state, fullChecksRan(home).length], ["blocked", 1]);
+  writeCorrection(home, "20261228T090000Z", "a");
+  assert.match(step(home).stdout, /a: started attempt 2 on feat\/a .*correction/);
+  assert.equal(fullChecksRan(home).length, 1);
+  stopAll(home);
+});
+
+test("ROL-R7: a push the mailbox refuses after a re-check leaves the task blocked with that question, nothing moved", () => {
+  const home = blockedByCheck("recheck-refused");
+  const own = localTip(home, "feat/a");
+  writeFileSync(join(home, "mailbox.git", "hooks", "pre-receive"), "#!/bin/sh\ngrep -q refs/heads/main || { echo no >&2; exit 1; }\n", { mode: 0o755 });
+  moveMain(home, "fixed.txt", "fixed\n");
+  step(home);
+  const task = taskState(home, "a");
+  assert.deepEqual([task.state, task.tip, localTip(home, "feat/a")], ["blocked", undefined, own]);
+  assert.match(task.question, /The mailbox refused the push of feat\/a/);
+  assert.equal(git(shop(home), "status", "--porcelain"), "");
+  step(home);
+  assert.equal(fullChecksRan(home).length, 2);
+});
+
+test("ROL-R7, ROL-R13: no re-check while a session runs: it goes on, its checkout untouched", () => {
+  const home = blockedByCheck("recheck-beside", { roadmap: "- a: First\n- b: Second\n", modes: ["done", "sleep"] });
+  step(home);
+  waitHalf(home, ["b"], () => shop(home));
+  moveMain(home, "fixed.txt", "fixed\n");
+  step(home);
+  assert.deepEqual([taskState(home, "a").state, taskState(home, "b").state, fullChecksRan(home).length], ["blocked", "running", 1]);
+  assert.equal(git(shop(home), "branch", "--show-current"), "feat/b");
+  stopAll(home);
+});
+
+test("ROL-R7: main moved during the session, after its branch got it: the check that failed hadn't that tip, so the branch is checked again", () => {
+  const home = makeHome("recheck-moved-before", { roadmap: "- a: First\n", settings: { maxAttempts: 1, fullCheckRuns: 1, fullCheckCommand: NEEDS_FIX } });
+  step(home);
+  waitFor(() => existsSync(join(folder(home), "tasks", "a.outcome.json")), "a's answer");
+  moveMain(home, "fixed.txt", "fixed\n");
+  git(shop(home), "fetch", "-q");
+  assert.equal(settle(home, "a").state, "blocked");
+  step(home);
+  assert.equal(taskState(home, "a").state, "done");
+});
+
+test("ROL-R7, CUT-R6: a general review neither run nor said not run is still said in the review copy after a re-check", () => {
+  const home = makeHome("recheck-general", { roadmap: "- a: First\n", settings: { maxAttempts: 1, fullCheckRuns: 1, fullCheckCommand: NEEDS_FIX, ...GENERAL_REVIEW } });
+  step(home);
+  assert.equal(settle(home, "a").attempts[0].result, "incomplete");
+  step(home);
+  assert.equal(settle(home, "a").state, "blocked");
+  moveMain(home, "fixed.txt", "fixed\n");
+  step(home);
+  assert.equal(taskState(home, "a").state, "done");
+  assert.ok(reviewCopyOf(home, "a").includes(NOT_ATTEMPTED));
+});
+
+test("ROL-R7, CHK-R3: without a full check command nothing is checked again, and the base's move is not used up", () => {
+  const home = blockedByCheck("recheck-unset");
+  const settingsPath = join(folder(home), "settings.json");
+  const settings = readFileSync(settingsPath, "utf8");
+  writeFileSync(settingsPath, JSON.stringify({ ...JSON.parse(settings), fullCheckCommand: undefined }));
+  moveMain(home, "fixed.txt", "fixed\n");
+  step(home);
+  assert.equal(taskState(home, "a").state, "blocked");
+  writeFileSync(settingsPath, settings);
+  step(home);
+  assert.equal(taskState(home, "a").state, "done");
+});
