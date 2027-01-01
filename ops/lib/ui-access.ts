@@ -42,7 +42,7 @@ export type RequestFacts = {
   now: number;
 };
 
-const UNKNOWN_DEVICES = 10;
+const UNKNOWN_COOKIES_BEFORE_LOCK = 10;
 const UNKNOWN_WINDOW_MS = 60_000;
 const LOCK_MS = 10 * 60_000;
 
@@ -52,7 +52,7 @@ export const isLocked = (locks: LoginLocks, login: string, now: number): boolean
 /** RMT-R12: the locks after one more unknown device cookie under a login that isn't locked: the tenth within a minute locks it. */
 export const countUnknownDevice = (locks: LoginLocks, login: string, now: number): LoginLocks => {
   const unknownAt = [...(locks.get(login)?.unknownAt ?? []).filter((at) => now - at < UNKNOWN_WINDOW_MS), now];
-  return new Map([...locks, [login, unknownAt.length >= UNKNOWN_DEVICES ? { unknownAt: [], lockedUntil: now + LOCK_MS } : { unknownAt, lockedUntil: 0 }]]);
+  return new Map([...locks, [login, unknownAt.length >= UNKNOWN_COOKIES_BEFORE_LOCK ? { unknownAt: [], lockedUntil: now + LOCK_MS } : { unknownAt, lockedUntil: 0 }]]);
 };
 
 /** RMT-R4: the device whose cookie this is, among those this very login paired. */
