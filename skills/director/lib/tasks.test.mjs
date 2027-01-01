@@ -99,6 +99,30 @@ test("DIR-R11: quota and stop wait without counting; blocked keeps the session's
   );
 });
 
+test("ROL-R16: a live session a correction interrupts ends interrupted, naming the correction; a stop, its time limit and its own answer win", () => {
+  const interruptedFor = "20261227T080000Z-a.md";
+  const result = judge({ alive: true, interruptedFor });
+  assert.equal(result.result, "interrupted");
+  assert.match(result.reason, /20261227T080000Z-a\.md/);
+  assert.equal(judge({ alive: true, stopRequested: true, interruptedFor }).result, "stopped");
+  assert.equal(judge({ alive: true, now: at("2026-12-07T13:00:01Z"), interruptedFor }).result, "failed");
+  assert.equal(judge({ outcomeText: JSON.stringify({ outcome: "done", summary: "built" }), interruptedFor }).result, "done");
+});
+
+test("ROL-R16: an interrupted attempt waits without counting, and keeps the session id it is resumed by", () => {
+  const end = (task, fields) => endAttempt(task, { now: at("2026-12-07T11:00:00Z"), ...fields }, 1);
+  const interrupted = end(running, { result: "interrupted", reason: "for a correction", sessionId: "id-1" });
+  assert.equal(interrupted.state, "waiting");
+  assert.equal(interrupted.attempts[0].sessionId, "id-1");
+  const resumed = startAttempt(interrupted, item("a"), { now: at("2026-12-07T12:00:00Z"), session: "s2.jsonl", pid: 43, continues: "id-1" });
+  assert.equal(resumed.attempts[1].continues, "id-1");
+  const notResumed = end(resumed, { result: "interrupted", reason: "no conversation found", notResumed: true });
+  assert.deepEqual([notResumed.state, notResumed.attempts[1].notResumed], ["waiting", true]);
+  const failed = end(startAttempt(notResumed, item("a"), { now: at("2026-12-07T13:00:00Z"), session: "s3.jsonl", pid: 44 }), { result: "failed", reason: "x" });
+  assert.equal(failed.state, "blocked", "maxAttempts 1: only the failed attempt counts");
+  assert.match(failed.question, /^1 attempts? failed/);
+});
+
 test("DIR-R11 (review): a branch changed in the roadmap while the task waited is the one the next attempt uses", () => {
   const waiting = { id: "a", branch: "feat/a", state: "waiting", question: "q", attempts: [{ startedAt: "2026-12-07T10:00:00.000Z", session: "s1", pid: 1, endedAt: "2026-12-07T11:00:00.000Z", result: "failed", reason: "x" }] };
   const next = startAttempt(waiting, item("a", { branch: "fix/a" }), { now: at("2026-12-07T12:00:00Z"), session: "s2", pid: 2, identity: { startTicks: "9", bootId: "b" } });

@@ -2,7 +2,7 @@
 // its records and its prompt.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { correctionEnded, correctionMoved, correctionPrompt, nextCorrection, parseCorrectionName } from "./corrections.mjs";
+import { correctionEnded, correctionMoved, correctionPrompt, interruptingCorrection, nextCorrection, parseCorrectionName } from "./corrections.mjs";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -131,4 +131,40 @@ test("CHK-D6: a correction's prompt names the helper when the loop reuses passes
   const promptOf = (reuseFullCheck) => correctionPrompt({ project: "shop", task: task("a"), file: "f.md", filePath: "/c/f.md", outcomePath: "/t/o.json", rules: "CORRECTION.md", fullCheckCommand: "npm run full", reuseFullCheck });
   assert.match(promptOf(true), /`nbs-director full-check`/);
   assert.doesNotMatch(promptOf(false), /nbs-director full-check/);
+});
+
+// ROL-S24 (ROL-R16): what interrupts a running task.
+const interrupting = (names, tasks, { merged = [], ended = [] } = {}) => interruptingCorrection({ names, tasks, merged: new Set(merged), ended: new Set(ended) });
+const NEVER_PUSHED = { tip: undefined };
+
+test("ROL-R16: a correction of a delivered branch interrupts, the oldest named; so does one of a merged task, or of a delivered branch whose last correction is blocked", () => {
+  const tasks = { a: task("a"), b: task("b", { state: "running", ...NEVER_PUSHED }), c: task("c") };
+  assert.equal(interrupting([], tasks), null);
+  assert.equal(interrupting(["20261227T090000Z-c.md", "20261227T080000Z-a.md"], tasks), "20261227T080000Z-a.md");
+  assert.equal(interrupting(["20261227T080000Z-a.md"], tasks, { merged: ["a"] }), "20261227T080000Z-a.md");
+  assert.equal(interrupting(["20261227T080000Z-a.md"], { ...tasks, a: task("a", { state: "blocked" }) }), "20261227T080000Z-a.md");
+  // ROL-Q14: a file for a merged task's correction that is blocked, never pushed, is no answer to a build.
+  const fix = task("a-fix-1", { correctionOf: "a", state: "blocked", ...NEVER_PUSHED });
+  assert.equal(interrupting(["20261227T080000Z-a-fix-1.md"], { ...tasks, "a-fix-1": fix }, { merged: ["a"] }), "20261227T080000Z-a-fix-1.md");
+});
+
+test("ROL-R16: a correction of a delivered branch goes before an older answer to a task never delivered, whose session would hold it", () => {
+  const tasks = { a: task("a"), blocked: task("blocked", { state: "blocked", ...NEVER_PUSHED }) };
+  assert.equal(next(["20261227T080000Z-blocked.md", "20261227T090000Z-a.md"], tasks).task, "a");
+  assert.equal(next(["20261227T080000Z-blocked.md"], tasks).task, "blocked");
+});
+
+test("ROL-R16: an answer to a task never delivered, a file for the running task, or one that would be refused interrupts nothing, nor hides one that does", () => {
+  const tasks = { a: task("a"), b: task("b", { state: "running" }), blocked: task("blocked", { state: "blocked", ...NEVER_PUSHED }), retried: task("retried", { state: "waiting", ...NEVER_PUSHED }) };
+  const none = ["20261227T080000Z-blocked.md", "20261227T080000Z-retried.md", "20261227T080000Z-b.md", "20261227T080000Z-ghost.md", "notes.md"];
+  assert.equal(interrupting(none, tasks), null);
+  assert.equal(interrupting(["20261227T080000Z-a.md"], tasks, { ended: ["20261227T080000Z-a.md"] }), null);
+  assert.equal(interrupting([...none, "20261227T100000Z-a.md"], tasks), "20261227T100000Z-a.md");
+});
+
+test("ROL-R16: a file for an interrupted task waits for its session's end, as for a running one; without its roadmap item it doesn't", () => {
+  const interrupted = task("b", { state: "waiting", ...NEVER_PUSHED, attempts: [{ startedAt: "t", session: "s.jsonl", result: "interrupted", sessionId: "x" }] });
+  const pending = { names: ["20261227T080000Z-b.md"], tasks: { b: interrupted }, merged: new Set() };
+  assert.equal(nextCorrection({ ...pending, items: [{ id: "b", branch: "feat/b" }] }), null);
+  assert.deepEqual(nextCorrection({ ...pending, items: [] }), { file: "20261227T080000Z-b.md", task: "b" });
 });
