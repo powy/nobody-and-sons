@@ -4543,7 +4543,9 @@ test("ROL-R16, ROL-R22: with no task interrupted, a repair goes before an answer
   process.kill(-taskState(ended, "z").attempts[0].pid, "SIGKILL");
   waitFor(() => !existsSync(`/proc/${taskState(ended, "z").attempts[0].pid}`), "the end of z's session");
   assert.notEqual(settle(ended, "z").state, "running");
+  writeFileSync(join(folder(ended), "status.json"), JSON.stringify({ ...statusOf(ended), correctionWaits: { branch: "feat/a", reason: "z finishes first" } }));
   assert.match(step(ended).stdout, /a: main conflicts with feat\/a .*an upkeep session resolves it/);
+  assert.equal(statusOf(ended).correctionWaits, undefined, "it waits no longer");
   assert.equal(taskState(ended, "b").attempts.length, 1);
   stopAll(ended);
   const held = answeredHome("repair-answer-held");
@@ -4552,6 +4554,18 @@ test("ROL-R16, ROL-R22: with no task interrupted, a repair goes before an answer
   blockCorrector(held);
   assert.match(step(held).stdout, /b: started attempt 2 on feat\/b .*correction/);
   stopAll(held);
+});
+
+test("ROL-R16: the fetch made while a session runs reads the mailbox's new tips and leaves the session's FETCH_HEAD alone", () => {
+  const home = repairHome("repair-fetch-head");
+  const fetchHead = join(shop(home), ".git", "FETCH_HEAD");
+  writeFileSync(fetchHead, "the session's own\n");
+  moveMain(home, "news.txt", "main moved\n");
+  step(home);
+  assert.ok(isRunning(home, "z"));
+  assert.equal(git(shop(home), "rev-parse", "origin/main"), mailboxTip(home, "main"));
+  assert.equal(readFileSync(fetchHead, "utf8"), "the session's own\n");
+  stopAll(home);
 });
 
 test("ROL-R16: repairs of both kinds go bases first: a ready impact below goes before the upkeep above it", () => {

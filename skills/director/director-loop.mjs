@@ -948,7 +948,10 @@ const repairStep = (paths, project, settings, dryRun, items, arrivals) => {
     return true;
   }
   followStep(paths, settings, dryRun, project, { ...arrivals, only: due.map(({ id }) => id) });
-  return JSON.stringify(readTasks(paths.tasks)) !== JSON.stringify(tasks) || arrivals.correctionArrived() || arrivals.correctionFreed();
+  const isUsed = JSON.stringify(readTasks(paths.tasks)) !== JSON.stringify(tasks) || arrivals.correctionArrived() || arrivals.correctionFreed();
+  // The step ends before correctionStep, which would say it: what waited for the sessions' end no longer does.
+  if (isUsed) sayCorrectionWait(paths, stuckCorrections(view)[0], dryRun);
+  return isUsed;
 };
 
 /**
@@ -1863,12 +1866,13 @@ const followStep = (paths, settings, dryRun, project, { correctionArrived, corre
     const impact = only && nextImpact(refreshedTasks, { order, merged, ready: impactReady(checkout, refreshedTasks, tips, merged) });
     const lowest = only && order.find((id) => isUpkeepDue(refreshedTasks[id], tips, merged) || id === impact?.id);
     const isSessionStarted = () => Object.values(readTasks(paths.tasks)).some((task) => task.upkeep?.state === "running" || task.impact?.state === "running");
-    if (lowest !== undefined && !isUpkeepDue(refreshedTasks[lowest], tips, merged)) startDueImpact(paths, project, settings, refreshedTasks, tips, merged);
+    const isImpactFirst = lowest !== undefined && !isUpkeepDue(refreshedTasks[lowest], tips, merged);
+    if (isImpactFirst) startDueImpact(paths, project, settings, refreshedTasks, tips, merged);
     if (!isSessionStarted()) {
       const lowestUpkeep = only && order.find((id) => isUpkeepDue(refreshedTasks[id], tips, merged));
       startDueUpkeep(paths, project, settings, tips, merged, lowestUpkeep === undefined ? refreshedTasks : { [lowestUpkeep]: refreshedTasks[lowestUpkeep] });
     }
-    if (!isSessionStarted()) startDueImpact(paths, project, settings, readTasks(paths.tasks), tips, merged);
+    if (!isImpactFirst && !isSessionStarted()) startDueImpact(paths, project, settings, readTasks(paths.tasks), tips, merged);
   }
   return true;
 };
