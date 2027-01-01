@@ -4,10 +4,10 @@
 import { followBase, followDecision, taskOfBranch } from "./follow.mjs";
 
 /** The unmerged tasks a task's branch is built on, lowest first; a cycle of bases ends the list. */
-const tasksUnder = (task, { tasks, merged }, seen = new Set([task.id])) => {
+export const tasksBelow = (task, { tasks, merged }, seen = new Set([task.id])) => {
   const under = taskOfBranch(tasks, followBase(task, tasks, merged));
   if (under === undefined || seen.has(under.id)) return [];
-  return [...tasksUnder(under, { tasks, merged }, new Set([...seen, under.id])), under];
+  return [...tasksBelow(under, { tasks, merged }, new Set([...seen, under.id])), under];
 };
 
 /**
@@ -33,7 +33,7 @@ const missingBelow = (task, { tasks, merged, tips, contains }) => {
  * branch's own base (FLW-R3). `tips`: branch → its tip in the mailbox; `contains(lower, upper)`: whether a tip holds another.
  */
 export const walkStep = (task, { tasks, merged, tips, contains }) => {
-  const lacking = tasksUnder(task, { tasks, merged })
+  const lacking = tasksBelow(task, { tasks, merged })
     .map((under) => ({ under, missing: missingBelow(under, { tasks, merged, tips, contains }) }))
     .find(({ missing }) => missing !== null);
   if (lacking === undefined) return null;

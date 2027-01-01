@@ -6,7 +6,7 @@ import { conflictText } from "./follow.mjs";
 import { interruptedItems } from "./interruptions.mjs";
 import { isRetired } from "./retire.mjs";
 import { retryReviewText } from "./review-ran.mjs";
-import { walkStep } from "./stack-walk.mjs";
+import { tasksBelow, walkStep } from "./stack-walk.mjs";
 
 const NAME = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$/;
 // The roadmap's rule for an id (lib/roadmap.mjs).
@@ -70,19 +70,6 @@ const oldestFirst = (names) =>
     .filter((correction) => correction !== null)
     .sort((a, b) => a.receivedAt.localeCompare(b.receivedAt) || a.file.localeCompare(b.file));
 
-/** The ids of the tasks a task stacks on, from its base down (its recorded base's task, and that one's). */
-const tasksBelow = (taskId, tasks) => {
-  const below = (id, seen) => {
-    const base = tasks[id]?.base;
-    const under = Object.values(tasks).find((other) => other.branch === base && other.id !== id);
-    return under === undefined || seen.has(under.id) ? [] : [under.id, ...below(under.id, new Set([...seen, under.id]))];
-  };
-  return below(taskId, new Set([taskId]));
-};
-
-/** What the mailbox shows when nothing of it is given: no branch, so nothing to bring. */
-const NO_MAILBOX = { tips: new Map(), contains: () => true };
-
 /** Whether a task's session runs, or was interrupted and goes on (ROL-R16): its own file waits for that session's end. */
 const goesOn = (id, tasks, items) => tasks[id]?.state === "running" || interruptedItems(items, tasks).some((item) => item.id === id);
 
@@ -91,14 +78,17 @@ const goesOn = (id, tasks, items) => tasks[id]?.state === "running" || interrupt
  * walk can't reach it (walkStep's stuck). `resolved`: the pending ones that go somewhere, { correction, to }.
  */
 const waitReason = ({ to }, resolved, { tasks, merged, items, tips, contains }) => {
-  const below = tasksBelow(to.task, tasks);
+  const task = tasks[to.task];
+  // A merged task's new one, not made yet: it starts from main.
+  if (task === undefined) return null;
+  const below = tasksBelow(task, { tasks, merged }).map((under) => under.id);
   const running = resolved.find((other) => below.includes(other.to.task) && goesOn(other.to.task, tasks, items));
   if (running !== undefined) return `the correction ${running.correction.file}, of a branch below it, ends first`;
-  return tasks[to.task] === undefined ? null : (walkStep(tasks[to.task], { tasks, merged, tips, contains })?.stuck ?? null);
+  return walkStep(task, { tasks, merged, tips, contains })?.stuck ?? null;
 };
 
 /** ROL-R6: the pending corrections that can't start now (waitReason), oldest first: { file, reason }. Arguments as nextCorrection's. */
-export const stuckCorrections = ({ names, tasks, merged, items = [], ended = new Set(), tips = NO_MAILBOX.tips, contains = NO_MAILBOX.contains }) => {
+export const stuckCorrections = ({ names, tasks, merged, items = [], ended = new Set(), tips = new Map(), contains }) => {
   const resolved = oldestFirst(names)
     .filter((correction) => !ended.has(correction.file))
     .map((correction) => ({ correction, to: resolve(correction, tasks, merged, items) }))
@@ -109,11 +99,11 @@ export const stuckCorrections = ({ names, tasks, merged, items = [], ended = new
 };
 
 /**
- * ROL-R6, FLW-R9: the tasks as the roadmap's turn sees them: one between two attempts of a correction that can't start
- * (`stuck`, stuckCorrections') shows as blocked, so that it isn't tried again without its correction.
+ * ROL-R6, FLW-R9: the tasks as the roadmap's turn sees them: one between two attempts whose correction is still pending
+ * (`names`, the pending files') shows as blocked, so that it isn't tried again without it.
  */
-export const withStuckHeld = (tasks, stuck) => {
-  const ids = new Set(stuck.map(({ file }) => parseCorrectionName(file).id));
+export const withCorrectionsHeld = (tasks, names) => {
+  const ids = new Set(oldestFirst(names).map(({ id }) => id));
   return Object.fromEntries(Object.entries(tasks).map(([id, task]) => [id, ids.has(id) && task.state === "waiting" ? { ...task, state: "blocked" } : task]));
 };
 
@@ -142,9 +132,9 @@ export const interruptingCorrection = ({ names, tasks, merged, items = [], ended
  * task it stacks on first. ROL-R6: one that can't start (stuckCorrections) is left out, and `walk` is what comes before the
  * chosen one (walkStep's { bring } or { upkeep }), absent when nothing does. `items`: the roadmap's (a new task's id and
  * branch never taken by one); `ended`: the names already in done/ (one sent again is refused, never run twice); `tips` and
- * `contains`: the mailbox, as walkStep takes it.
+ * `contains`: the mailbox, as walkStep takes it (without tips, no branch is shown: nothing to bring).
  */
-export const nextCorrection = ({ names, tasks, merged, items = [], ended = new Set(), tips = NO_MAILBOX.tips, contains = NO_MAILBOX.contains }) => {
+export const nextCorrection = ({ names, tasks, merged, items = [], ended = new Set(), tips = new Map(), contains }) => {
   const sorted = [...names].sort();
   const unnamed = sorted.find((name) => parseCorrectionName(name) === null);
   if (unnamed !== undefined) return { file: unnamed, refuse: "its name isn't <YYYYMMDDTHHMMSSZ>-<task id>.md" };
@@ -160,7 +150,7 @@ export const nextCorrection = ({ names, tasks, merged, items = [], ended = new S
   if (runnable.length === 0) return null;
   // The lowest of a stack first: a pending correction of a task below the chosen one's takes its place.
   const lowest = (chosen, seen) => {
-    const below = tasksBelow(chosen.to.task, tasks);
+    const below = tasks[chosen.to.task] === undefined ? [] : tasksBelow(tasks[chosen.to.task], { tasks, merged }).map((task) => task.id);
     const under = runnable.find((other) => below.includes(other.to.task) && !seen.has(other.correction.file));
     return under === undefined ? chosen : lowest(under, new Set([...seen, under.correction.file]));
   };

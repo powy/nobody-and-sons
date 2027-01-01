@@ -4997,6 +4997,69 @@ test("ROL-R6, FLW-R9: a correction between two attempts that can't start any mor
   assert.equal(taskState(home, "c").attempts.length, 2, "the task's attempt and the correction's first");
 });
 
+/** b marked for a tip of a pushed by hand, no impact due; main then lets b follow. c's correction waits, its task as `modes` left it. */
+const freedByMain = (name, { modes, settings, before = () => {} }) => {
+  const home = stackOfThree(name, { modes, settings: { checkCommand: "test ! -f broken.txt || test -f news.txt", ...settings } });
+  writeFileSync(join(home, "upkeep.mode"), "blocked\n");
+  before(home);
+  const other = otherClone(home, "by-hand");
+  git(other, "switch", "-q", "feat/a");
+  commitFile(other, "broken.txt", "x\n", "feat: a by hand");
+  git(other, "push", "-q", "origin", "feat/a");
+  step(home);
+  settleUpkeep(home, "b");
+  assert.equal(taskState(home, "b").notFollowing?.base, "feat/a");
+  const file = correctionsIn(home)[0] ?? writeCorrection(home, "20261227T080000Z", "c");
+  step(home);
+  assert.equal(statusOf(home).correctionWaits.file, file);
+  return { home, file };
+};
+
+test("ROL-R6, FLW-R8, R9: a correction that the refreshes of a step free is the next to start, before any item, never as a plain attempt", () => {
+  // c done: a new item must not go first.
+  const done = freedByMain("walk-freed-done", { modes: ["correct"], settings: {} });
+  writeFileSync(join(folder(done.home), "roadmap.md"), `${STACK_OF_THREE}- d: Alone\n`);
+  // c between two attempts of its correction.
+  const waiting = freedByMain("walk-freed-waiting", { modes: ["silent", "correct"], settings: { maxAttempts: 3 }, before: (home) => {
+    writeCorrection(home, "20261227T080000Z", "c");
+    step(home);
+    assert.equal(settle(home, "c").state, "waiting");
+  } });
+  for (const { home, file } of [done, waiting]) {
+    moveMain(home, "news.txt", "main moved\n");
+    const freed = step(home);
+    assert.match(freed.stdout, /feat\/a merged into feat\/b, checked and pushed/);
+    assert.equal(taskState(home, "d"), undefined, freed.stdout);
+    assert.doesNotMatch(freed.stdout, /the full check of/, "nor a check before it");
+    assert.notEqual(taskState(home, "c").state, "running", freed.stdout);
+    assert.match(step(home).stdout, /c: started attempt \d on feat\/c .*correction/);
+    assert.equal(taskState(home, "c").attempts.at(-1).correction, file);
+    assert.equal(settle(home, "c").state, "done");
+  }
+});
+
+test("ROL-R6, ROL-R16: a correction whose walk the corrector's worktree can't make interrupts nothing; the status says why", () => {
+  const home = stackOfThree("walk-no-worktree-live", { modes: ["sleep"] });
+  writeFileSync(join(folder(home), "roadmap.md"), `${STACK_OF_THREE}- d: Alone\n`);
+  step(home);
+  waitFor(() => existsSync(join(shop(home), "half-d.txt")), "d's work");
+  const other = otherClone(home, "by-hand");
+  git(other, "switch", "-q", "feat/a");
+  commitFile(other, "more.txt", "x\n", "feat: a by hand");
+  git(other, "push", "-q", "origin", "feat/a");
+  git(shop(home), "fetch", "-q");
+  git(shop(home), "worktree", "add", "-q", "--detach", corrector(home), "origin/main");
+  mkdirSync(join(corrector(home), "nested"));
+  git(join(corrector(home), "nested"), "init", "-q");
+  writeFileSync(join(corrector(home), "nested", "x"), "x\n");
+  const file = writeCorrection(home, "20261227T090000Z", "c");
+  step(home);
+  assert.ok(isRunning(home, "d"), "not interrupted");
+  assert.equal(statusOf(home).correctionWaits.file, file);
+  assert.match(statusOf(home).correctionWaits.reason, /nested/);
+  stopAll(home);
+});
+
 test("ROL-R6: a push of the walk that the mailbox can't take for a moment marks nothing: tried again at the next step", () => {
   // The check, the last thing before the push, takes the mailbox away; the test brings it back.
   const goes = 'if [ -f "$HOME/away" ]; then rm "$HOME/away"; mv "$HOME/mailbox.git" "$HOME/mailbox.away"; fi';
@@ -5030,6 +5093,7 @@ test("ROL-R6, ROL-R16: a lower correction, or a stop, that arrives during the wa
   const walked = step(home);
   assert.match(walked.stdout, /feat\/a merged into feat\/b, checked and pushed/);
   assert.match(walked.stdout, /a: started attempt 3 on feat\/a .*correction 20261227T100000Z-a\.md/);
+  assert.doesNotMatch(walked.stdout, /the walk below it/, "a's correction had no walk: b is above it");
   assert.equal(settle(home, "a").state, "done");
   writeFileSync(join(home, "late.stop"), "");
   assert.match(step(home).stdout, /feat\/a merged into feat\/b, checked and pushed/);

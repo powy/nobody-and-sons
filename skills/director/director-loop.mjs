@@ -39,7 +39,7 @@ import { coveredBy, fullVerdict, stackPlan, stacksOf, stackToCheck, stackWaits }
 import { baseMergeSubject, conflictText, followBase, followDecision, followed, followOrder, isPushRefused, listed, mergedBase, notFollowing, workTipOf } from "./lib/follow.mjs";
 import { mustLeaveBranch } from "./lib/delivered.mjs";
 import { branchFate, isRetired, retired, worktreeFate } from "./lib/retire.mjs";
-import { correctionEnded, correctionMoved, correctionPrompt, interruptingCorrection, nextCorrection, parseCorrectionName, stuckCorrections, withStuckHeld } from "./lib/corrections.mjs";
+import { correctionEnded, correctionMoved, correctionPrompt, interruptingCorrection, nextCorrection, parseCorrectionName, stuckCorrections, withCorrectionsHeld } from "./lib/corrections.mjs";
 import { finishesFirstReason, interruptedItems, judgeResumed, logsJudgedTogether, resumableSession, resumePrompt, sessionIdOf } from "./lib/interruptions.mjs";
 import { impactAnswerName, impactEnded, impactProblem, impactPrompt, impactStarted, impactsDue, judgeImpact, nextImpact, propagationRecorded } from "./lib/impact.mjs";
 import { branchChanges, branchChangeText, judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted, upkeepStatus, wasShortTried } from "./lib/upkeep.mjs";
@@ -718,10 +718,28 @@ const correctionsView = (paths, { names, tasks, items, tips }) => ({
   contains: (lower, upper) => contains(paths.checkout, lower, upper),
 });
 
+/** ROL-R6: the names of the pending corrections that can't start (stuckCorrections), by the mailbox as last fetched. */
+const stuckNames = (paths, items) => {
+  const names = pendingCorrections(paths);
+  if (names.length === 0) return new Set();
+  const view = correctionsView(paths, { names, tasks: readTasks(paths.tasks), items, tips: fetchedTips(paths.checkout) });
+  return new Set(stuckCorrections(view).map(({ file }) => file));
+};
+
+/** ROL-R6, ROL-D22: why no step of a walk can be made in the corrector's worktree, or null. */
+const walkHold = (paths) => {
+  const problem = readyCorrector(paths);
+  return problem === null ? null : `it can't start: ${problem}`;
+};
+
+/** ROL-R16: what interruptionOf answers when no correction is pending, or none may start. */
+const NO_INTERRUPTION = { live: true, stuck: [] };
+
 /**
  * ROL-R6: the step of the walk that comes before the correction `file` starts, made in the corrector's worktree: a base
  * brought into a branch below (refreshDoneBranches: the merge, the light check, the push), or the upkeep session that merge
- * needs. "brought", "started" (that session), or "held" (it couldn't be made now; its line says why).
+ * needs. "moved" (a branch's file changed: followed, marked, or its upkeep due), "started" (that session), or "held" (it
+ * couldn't be made now; its line says why).
  */
 const walkBelow = (paths, project, settings, dryRun, { file, walk, tasks, merged, tips }) => {
   if (walk.bring) {
@@ -733,7 +751,7 @@ const walkBelow = (paths, project, settings, dryRun, { file, walk, tasks, merged
     }
     // One branch at a time: what arrives meanwhile (a lower correction) is seen before the next.
     const changed = refreshDoneBranches(paths, settings, [{ task: tasks[id], base }], tips, () => false);
-    if (changed.length > 0 && !existsSync(join(paths.folder, ".nbs-stop-requested"))) return "brought";
+    if (changed.length > 0 && !existsSync(join(paths.folder, ".nbs-stop-requested"))) return "moved";
     console.log(`correction ${file} can't start yet: ${changed.length > 0 ? "a stop is requested" : `${what} comes first`}`);
     return "held";
   }
@@ -749,8 +767,9 @@ const walkBelow = (paths, project, settings, dryRun, { file, walk, tasks, merged
 /**
  * FLW-R8, R9, R10, FLW-D19, FLW-Q6: with no session running, the pending corrections before anything else: refusals
  * set aside, then the next one started (the quota gate's go first) as a new attempt of its task, once the branches below
- * it hold their bases' tips (ROL-R6, walkBelow; `walked`: the merges made for it in this step). "started", "held" (one
- * pending that couldn't start now: nothing else starts in this step), or null (none to run, or none that can start: ROL-D23).
+ * it hold their bases' tips (ROL-R6, walkBelow). `walked`: the merges made in this step, { file, what } each, `file` the
+ * correction they were for. "started", "held" (one pending that couldn't start now: nothing else starts in this step), or
+ * null (none to run, or none that can start: ROL-D23).
  */
 const correctionStep = (paths, project, settings, dryRun, roadmap, walked = []) => {
   const pending = pendingCorrections(paths);
@@ -776,13 +795,22 @@ const correctionStep = (paths, project, settings, dryRun, roadmap, walked = []) 
     return next(names.filter((name) => name !== found.file));
   };
   const found = next(pending);
-  recordStuckCorrection(paths, stuckCorrections(view), dryRun);
+  const walkProblem = found?.walk && !dryRun ? walkHold(paths) : null;
+  if (walkProblem !== null) {
+    sayCorrectionWait(paths, { file: found.file, reason: walkProblem }, dryRun);
+    return "held";
+  }
+  sayCorrectionWait(paths, stuckCorrections(view)[0], dryRun);
   if (found === null) return null;
   if (found.walk) {
-    const step = walkBelow(paths, project, settings, dryRun, { file: found.file, walk: found.walk, tasks, merged, tips });
-    if (step !== "brought") return step;
-    const { id, base } = found.walk.bring;
-    return correctionStep(paths, project, settings, dryRun, roadmap, [...walked, `${base} into ${tasks[id].branch}`]);
+    const { id, base } = found.walk.bring ?? {};
+    const tipBefore = tips.get(tasks[id]?.branch);
+    const outcome = walkBelow(paths, project, settings, dryRun, { file: found.file, walk: found.walk, tasks, merged, tips });
+    if (outcome !== "moved") return outcome;
+    const { branch } = tasks[id];
+    // `tips` changes with a push only: a branch marked, or whose upkeep is due, got no merge.
+    const merges = tips.get(branch) === tipBefore ? [] : [{ file: found.file, what: `${base} into ${branch}` }];
+    return correctionStep(paths, project, settings, dryRun, roadmap, [...walked, ...merges]);
   }
   // FLW-Q6: a new task is made from the correction, never from a roadmap item; else the roadmap's branch wins (DIR-R11).
   const task = found.newTask ? { id: found.newTask.id, branch: found.newTask.branch, correctionOf: found.newTask.correctionOf, attempts: [] } : tasks[found.task];
@@ -803,7 +831,8 @@ const correctionStep = (paths, project, settings, dryRun, roadmap, walked = []) 
   const correction = { file: found.file, filePath: join(correctionsFolder(paths), found.file) };
   const started = startSession(paths, project, item, { ...tasks, [task.id]: task }, settings, [], { base, stack: found.newTask ? undefined : task.stack, correction });
   // ROL-R6: what the walk cost before this start.
-  if (started && walked.length > 0) console.log(`correction ${found.file}: the walk below it merged ${walked.join(", ")}, ${settings.checkCommand === null ? "no light check set" : "the light check run on each"}; the full check runs on the correction's result`);
+  const merges = walked.filter(({ file }) => file === found.file).map(({ what }) => what);
+  if (started && merges.length > 0) console.log(`correction ${found.file}: the walk below it merged ${merges.join(", ")}, ${settings.checkCommand === null ? "no light check set" : "the light check run on each"}; the full check runs on the correction's result`);
   // FLW-R8: a correction that can't start holds the loop; said, so the user sees why nothing else moves.
   if (!started) console.log(`correction ${found.file} can't start on ${item.branch}: the line above says why; nothing else starts until it can`);
   if (started && found.newTask) {
@@ -815,17 +844,18 @@ const correctionStep = (paths, project, settings, dryRun, roadmap, walked = []) 
 };
 
 /**
- * ROL-R16, ROL-Q20: whether a pending correction interrupts the live sessions (the tasks', the fill's): { file } when it
- * does, { wait: { file, reason } } when it would but something holds it. The holds of a correction's start are asked now,
- * while the session can still go on (DIR-R2), the disk's without its Docker cleanup (DSK-R1). `stuck`: the corrections that
- * can't start, session or not (ROL-R6): they interrupt nothing. {} when none is pending; null when no session is live.
+ * ROL-R16, ROL-Q20: whether a pending correction interrupts the live sessions (the tasks', the fill's): `file` when it
+ * does; `wait` ({ file, reason }) when it would but something holds it. The holds of a correction's start are asked now,
+ * while the session can still go on (DIR-R2), the disk's without its Docker cleanup (DSK-R1). `stuck` ({ file, reason }
+ * each): those that can't start, session or not (ROL-R6): they interrupt nothing. `live`: whether a session is, so that
+ * these say what waits; else correctionStep does.
  */
 const interruptionOf = (paths, project, settings, { tasks, items, dryRun }) => {
   const names = pendingCorrections(paths);
-  if (names.length === 0) return {};
+  if (names.length === 0) return NO_INTERRUPTION;
   const running = Object.values(tasks).filter((task) => task.state === "running" && sessionAlive(task.attempts.at(-1)));
   const fill = readFill(paths.fill);
-  if (running.length === 0 && !(fill?.running && sessionAlive(fill))) return null;
+  if (running.length === 0 && !(fill?.running && sessionAlive(fill))) return { live: false, stuck: [] };
   const viewWith = (tips) => correctionsView(paths, { names, tasks, items, tips });
   const known = viewWith(fetchedTips(paths.checkout));
   // Nothing else fetches while a session runs, which can take hours: what a stuck correction waits for may have moved.
@@ -833,15 +863,18 @@ const interruptionOf = (paths, project, settings, { tasks, items, dryRun }) => {
   const view = fetched === null ? known : viewWith(fetched);
   const stuck = stuckCorrections(view);
   const file = interruptingCorrection(view);
-  if (file === null) return { stuck };
+  if (file === null) return { live: true, stuck };
   const holdReason = () => {
     const hold = checksHold(settings) ?? measureDiskHold();
     if (hold !== null) return hold.reason;
+    // ROL-D23: its worktree is free: no upkeep or impact session runs beside a task's.
+    const walkProblem = nextCorrection(view)?.walk && !dryRun ? walkHold(paths) : null;
+    if (walkProblem !== null) return walkProblem;
     const gate = askGate(project, dryRun);
     return gate.go ? null : "the quota gate says to wait";
   };
   const reason = finishesFirstReason(running, settings) ?? holdReason();
-  return reason === null ? { file, stuck } : { wait: { file, reason }, stuck };
+  return { live: true, stuck, ...(reason === null ? { file } : { wait: { file, reason } }) };
 };
 
 /**
@@ -871,11 +904,15 @@ const resumeInterrupted = (paths, project, settings, items, running, dryRun) => 
 /** ROL-R16, R6: the status file's `correctionWaits`, why a correction doesn't interrupt what runs, or can't start: absent when none waits so. */
 const recordCorrectionWait = (paths, wait) => recordStatusField(paths, "correctionWaits", wait);
 
-/** ROL-R6: the oldest of the corrections that can't start (stuckCorrections; none: the field goes) recorded, and said when it is news. */
-const recordStuckCorrection = (paths, [oldest], dryRun) => {
-  const isNews = JSON.stringify(readStatus(paths).correctionWaits) !== JSON.stringify(oldest);
-  if (oldest !== undefined && (isNews || dryRun)) console.log(`correction ${oldest.file} waits: ${oldest.reason}`);
-  if (!dryRun) recordCorrectionWait(paths, oldest);
+/**
+ * ROL-R6: a correction that can't start ({ file, reason }; undefined: none, the field goes) recorded, and said when it is news.
+ * Its reason may quote a session: one line, cut, since the host takes no status file over 64 KiB.
+ */
+const sayCorrectionWait = (paths, waiting, dryRun) => {
+  const wait = waiting && { file: waiting.file, reason: cutText(waiting.reason.replace(/\s+/g, " ")) };
+  const isNews = JSON.stringify(readStatus(paths).correctionWaits) !== JSON.stringify(wait);
+  if (wait !== undefined && (isNews || dryRun)) console.log(`correction ${wait.file} waits: ${wait.reason}`);
+  if (!dryRun) recordCorrectionWait(paths, wait);
 };
 
 /** DIR-R13: the status file as it is (parseStatus); empty too when it can't be read: the loop goes on. */
@@ -1902,7 +1939,8 @@ const chooseSession = (folder, task, settings, { project, outcomePath, checkLog 
 
 /**
  * FLW-R5, FLW-D18, ROL-R8: the first upkeep due whose pair of tips is still the mailbox's, started in the corrector's worktree at the
- * merge (a conflict left in progress, or the merge committed for a failing check), once the quota gate allows it.
+ * merge (a conflict left in progress, or the merge committed for a failing check), once the quota gate allows it. `tasks`: those
+ * to choose among (a walk's, only the branch it is at).
  */
 const startDueUpkeep = (paths, project, settings, tips, merged, tasks = readTasks(paths.tasks)) => {
   const task = nextUpkeep(tasks, tips, merged);
@@ -2445,12 +2483,11 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   const tasks = readTasks(paths.tasks);
   const items = roadmap.ok ? roadmap.items : [];
   // ROL-R16: with wrong settings nothing starts, a correction included: nothing is interrupted for it.
-  const interruption = parsedSettings.ok && !stopRequested ? interruptionOf(paths, project, settings, { tasks, items, dryRun }) : {};
-  if (interruption?.wait) console.log(`correction ${interruption.wait.file} waits: ${interruption.wait.reason}`);
-  if (interruption?.wait && !dryRun) recordCorrectionWait(paths, interruption.wait);
-  // With no live session (null), correctionStep says what waits.
-  if (interruption !== null && !interruption.wait) recordStuckCorrection(paths, interruption.stuck ?? [], dryRun);
-  const interruptedFor = interruption?.file;
+  const interruption = parsedSettings.ok && !stopRequested ? interruptionOf(paths, project, settings, { tasks, items, dryRun }) : NO_INTERRUPTION;
+  if (interruption.wait) console.log(`correction ${interruption.wait.file} waits: ${interruption.wait.reason}`);
+  if (interruption.wait && !dryRun) recordCorrectionWait(paths, interruption.wait);
+  if (interruption.live && !interruption.wait) sayCorrectionWait(paths, interruption.stuck[0], dryRun);
+  const interruptedFor = interruption.file;
   // S6 (review): on a stop, every running session gets its SIGINT at once; each is then settled in turn. So it is for a
   // correction (ROL-R16).
   const signalled = new Set();
@@ -2505,23 +2542,27 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   }
   // ROL-R16: an interrupted task goes on once the corrections are done: never beside one, nor while one waits for the
   // running sessions' end.
-  const correcting = interruption?.wait !== undefined || running.some((task) => task.attempts.at(-1).correction !== undefined);
+  const correcting = interruption.wait !== undefined || running.some((task) => task.attempts.at(-1).correction !== undefined);
   const resumed = parsedSettings.ok && !correcting && running.length < settings.maxConcurrentTasks ? resumeInterrupted(paths, project, settings, items, running, dryRun) : null;
   if (resumed === "started") return { state: "running", settings };
   // FLW-R8, R9 (review): while sessions run, a pending correction (or one running, its file still pending) holds every
   // new start: the running sessions end, then it goes first, its retries with it, never as a plain roadmap attempt. Not one
   // that can't start even then (ROL-D23).
-  const stuck = new Set((interruption?.stuck ?? []).map(({ file }) => file));
+  const stuck = new Set(interruption.stuck.map(({ file }) => file));
   if (running.length > 0 && pendingCorrections(paths).some((file) => !stuck.has(file))) {
     if (running.length >= settings.maxConcurrentTasks) return { state: "running", settings };
     console.log("a correction is pending: nothing else starts until the running sessions end");
     return { state: "running", settings };
   }
   // FLW-R4: between tasks, before the next item is chosen (it may stack on a branch refreshed here).
+  const stuckBefore = running.length === 0 ? stuckNames(paths, items) : new Set();
   const fetched = settings && running.length === 0 ? followStep(paths, settings, dryRun, project, correctionArrived) : false;
   if (correctionArrived()) return { state: "running", settings };
   // FLW-R5, R11: an upkeep or impact session started here holds the rest of the step.
   if (Object.values(readTasks(paths.tasks)).some((task) => task.upkeep?.state === "running" || task.impact?.state === "running")) return { state: "running", settings };
+  // FLW-R8: a correction that these refreshes let start goes first, at the next step.
+  const stillStuck = stuckBefore.size > 0 ? stuckNames(paths, items) : stuckBefore;
+  if ([...stuckBefore].some((file) => !stillStuck.has(file))) return { state: "running", settings };
   // `resumed` held (ROL-R16): no other item goes before the interrupted one.
   if (!parsedSettings.ok || !roadmap.ok || resumed === "held") {
     // CHK-D8: no item can start: the stacks' checks go on.
@@ -2546,8 +2587,7 @@ const nextStep = (paths, project, dryRun, roadmap, tasks, settings, running = []
   const { waiting: specWaiting, older } = specsWaiting(paths.checkout, taskStates, merged, readApprovals(paths));
   if (!dryRun) recordOlderSpecs(paths, older);
   const { unchecked, failing } = fullChecksMissing(paths, settings, merged);
-  const stuck = stuckCorrections(correctionsView(paths, { names: pendingCorrections(paths), tasks: taskStates, items: roadmap.items, tips: fetchedTips(paths.checkout) }));
-  const next = nextTurn(roadmap.items, withStuckHeld(taskStates, stuck), merged, { slicesPerTurn: settings.slicesPerTurn, busy, specWaiting, unchecked, failing });
+  const next = nextTurn(roadmap.items, withCorrectionsHeld(taskStates, pendingCorrections(paths)), merged, { slicesPerTurn: settings.slicesPerTurn, busy, specWaiting, unchecked, failing });
   // CHK-D8: the stacks' full checks, one judged run a step, never beside a session: of the chain left before another one's item
   // starts, of every stack when no item can start.
   // Filled by checkNextStack: no branch runs twice in a step.
