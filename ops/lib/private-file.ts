@@ -3,7 +3,17 @@
 import { closeSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-/** Writes `folder`/`name`, mode 600, whole and flushed, then renamed; makes the folder, mode 700. Throws when it can't. */
+/** Flushes a folder's own entries: a rename in it is then on disk. */
+const flushFolder = (folder: string): void => {
+  const descriptor = openSync(folder, "r");
+  try {
+    fsyncSync(descriptor);
+  } finally {
+    closeSync(descriptor);
+  }
+};
+
+/** Writes `folder`/`name`, mode 600, whole and flushed, then renamed, the rename flushed too; makes the folder, mode 700. Throws when it can't. */
 export const writePrivateFile = (folder: string, name: string, text: string): void => {
   mkdirSync(folder, { recursive: true, mode: 0o700 });
   const path = join(folder, name);
@@ -19,6 +29,8 @@ export const writePrivateFile = (folder: string, name: string, text: string): vo
       closeSync(descriptor);
     }
     renameSync(temporary, path);
+    // RMT-R6: or a power loss could bring the old file back, with a device just removed in it.
+    flushFolder(folder);
   } finally {
     rmSync(temporary, { force: true });
   }
