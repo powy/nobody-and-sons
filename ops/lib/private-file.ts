@@ -1,4 +1,5 @@
-// The user's small files that hold a secret or a hash: readable by the user only, and never seen half-written.
+// The user's small state files (the interface's secret and hashes, prune's report): readable by the user only, and never
+// seen half-written.
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
