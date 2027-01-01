@@ -126,11 +126,12 @@ const lastSessionCommit = (checkout, branch, ref) => {
   return isBaseMerge(checkout, branch, read) ? lastSessionCommit(checkout, branch, read.parents[0]) : read;
 };
 
-/** ROL-R7: whether `tip` is `from` with nothing on top but the loop's merges of a base. */
-const onlyBaseMerges = (checkout, branch, from, tip) => {
+/** ROL-R7: whether `tip` is `from` with nothing on top but the loop's merges of the task's base, or of main: another branch's work was merged by hand. */
+const onlyBaseMerges = (checkout, task, from, tip) => {
   if (tip === from) return true;
   const read = readCommit(checkout, tip);
-  return read.problem === undefined && isBaseMerge(checkout, branch, read) && onlyBaseMerges(checkout, branch, from, read.parents[0]);
+  const isOwn = read.problem === undefined && [task.base ?? "main", "main"].includes(mergedBase(read.subject, task.branch)) && isBaseMerge(checkout, task.branch, read);
+  return isOwn && onlyBaseMerges(checkout, task, from, read.parents[0]);
 };
 
 /** ROL-R2: why the last commit of the task's branch isn't its report (lastCommitProblem), or null. */
@@ -740,14 +741,15 @@ const endCorrection = (paths, task, file, result) => {
 
 /**
  * FLW-R11: a correction of `task` (as written) ended done with a new tip (`from`: its tip before) makes an impact due on
- * each done branch built on it; written here, committed with the task's end.
+ * each done branch built on it; written here, committed with the task's end. Whether all were written.
  */
 const makeImpactsDue = (paths, task, file, from) => {
-  if (task.state !== "done" || from === undefined || task.tip === undefined || task.tip === from) return;
+  if (task.state !== "done" || from === undefined || task.tip === undefined || task.tip === from) return true;
   const tasks = readTasks(paths.tasks);
   const due = impactsDue(tasks, { task: task.id, file, from, to: task.tip, now: new Date() }, mergedTasks(paths.checkout, tasks, { fetch: false }));
-  for (const each of due) tryWrite(`${each.id}: its task file`, () => writeTask(paths.tasks, each));
+  const written = due.filter((each) => tryWrite(`${each.id}: its task file`, () => writeTask(paths.tasks, each)));
   if (due.length) console.log(`${task.id}: an impact session will check ${listed(due.map((each) => each.branch))} against it`);
+  return written.length === due.length;
 };
 
 // ROL-R16: what git said of each pair of tips, "<base tip> <branch tip>" → mergeTreeVerdict's: neither ever changes, so a pair
@@ -1922,7 +1924,7 @@ const mergeInMemory = (checkout, branch, { tip, base, baseTip }) => {
  */
 const recheckTip = (checkout, task, { base, baseTip, pushed }) => {
   const { tip: checkedTip } = task.attempts.at(-1).checked;
-  const wasPushed = pushed !== undefined && onlyBaseMerges(checkout, task.branch, checkedTip, pushed);
+  const wasPushed = pushed !== undefined && onlyBaseMerges(checkout, task, checkedTip, pushed);
   const tip = wasPushed ? pushed : checkedTip;
   return contains(checkout, baseTip, tip) ? { tip } : mergeInMemory(checkout, task.branch, { tip, base, baseTip });
 };
@@ -1958,8 +1960,8 @@ let unsavedRecheck = null;
 const saveRecheck = (paths, { task, ended }) => {
   const isDone = ended.state === "done";
   const { correction, reason } = ended.attempts.at(-1);
-  if (isDone && correction) makeImpactsDue(paths, ended, correction, task.tip);
-  if (!tryWrite(`${task.id}: its task file`, () => writeTask(paths.tasks, ended))) {
+  const hasImpacts = !isDone || !correction || makeImpactsDue(paths, ended, correction, task.tip);
+  if (!hasImpacts || !tryWrite(`${task.id}: its task file`, () => writeTask(paths.tasks, ended))) {
     unsavedRecheck = { task, ended };
     return false;
   }
@@ -2853,7 +2855,11 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   const settings = parsedSettings.ok ? withAllowedBuilders(paths, parsedSettings.settings, dryRun) : lastSettings;
   const stopRequested = existsSync(join(paths.folder, ".nbs-stop-requested"));
   // DSK-Q7: before the tasks are read; while it can't be written, nothing starts on what the file still says.
-  if (unsavedRecheck !== null && !saveRecheck(paths, unsavedRecheck) && !stopRequested) return { state: "idle", settings };
+  if (unsavedRecheck !== null && !saveRecheck(paths, unsavedRecheck) && !stopRequested) {
+    // DSK-R1: what may free the space it lacks.
+    diskHeld(paths, [], dryRun);
+    return { state: "idle", settings };
+  }
   const tasks = readTasks(paths.tasks);
   const items = roadmap.ok ? roadmap.items : [];
   // ROL-R16: with wrong settings nothing starts, a correction included: nothing is interrupted for it.

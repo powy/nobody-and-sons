@@ -6024,3 +6024,44 @@ test("ROL-R7, CHK-D8: a blocked correction's branch merged during its re-check g
   step(home);
   assert.equal(fullChecksRan(home).length, checks);
 });
+
+test("ROL-R7, ROL-D26: another branch merged by hand into the blocked one is never delivered by a re-check", () => {
+  const home = blockedByCheck("recheck-foreign-merge");
+  git(shop(home), "push", "-q", "origin", "feat/a");
+  const other = otherClone(home, "by-hand");
+  git(other, "switch", "-q", "-c", "feat/x");
+  commitFile(other, "x.txt", "not reviewed\n", "feat: x");
+  git(other, "push", "-q", "origin", "feat/x");
+  git(other, "switch", "-q", "feat/a");
+  git(other, "merge", "-q", "--no-ff", "-m", "Merge branch 'feat/x' into feat/a", "feat/x");
+  git(other, "push", "-q", "origin", "feat/a");
+  const foreign = mailboxTip(home, "feat/a");
+  moveMain(home, "fixed.txt", "fixed\n");
+  step(home);
+  assert.deepEqual([taskState(home, "a").state, mailboxTip(home, "feat/a")], ["blocked", foreign]);
+});
+
+for (const [first, unwritable] of [["the corrected task's", "a"], ["the impact's", "b"]]) {
+  test(`ROL-R7, FLW-R11: a re-checked correction whose end stops at ${first} file loses no impact, and makes it due once`, () => {
+    const fullCheckCommand = `${FULL_RECORD}; ! grep -q corrected work-a.txt || [ -e fixed.txt ]`;
+    const home = makeHome(`recheck-impact-${unwritable}`, { roadmap: "- a: First\n- b: Second\n  - after: a\n", modes: ["done", "done", "correct"], settings: { maxAttempts: 1, fullCheckRuns: 1, fullCheckCommand } });
+    buildAll(home, ["a", "b"]);
+    const file = writeCorrection(home, "20261228T090000Z", "a");
+    step(home);
+    assert.equal(settle(home, "a").state, "blocked");
+    moveMain(home, "fixed.txt", "fixed\n");
+    // A folder in the place of its temporary file: that one task file can't be written.
+    const inTheWay = join(folder(home), "tasks", `${unwritable}.json.tmp`);
+    mkdirSync(inTheWay);
+    step(home);
+    assert.equal(taskState(home, "a").state, "blocked");
+    assert.equal(taskState(home, "b").impact?.corrections.length, unwritable === "a" ? 1 : undefined);
+    rmSync(inTheWay, { recursive: true });
+    for (let index = 0; index < 20 && (taskState(home, "a").state !== "done" || taskState(home, "b").impact); index += 1) {
+      step(home);
+      spawnSync("sleep", ["0.2"]);
+    }
+    assert.equal(taskState(home, "a").state, "done");
+    assert.deepEqual(taskState(home, "b").impacts.map((impact) => impact.corrections.map((entry) => entry.file)), [[file]]);
+  });
+}
