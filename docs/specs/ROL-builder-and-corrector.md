@@ -1,7 +1,7 @@
 # ROL: Builder and corrector
 
 Scope: roles
-Status: spec approved
+Status: slices in progress
 
 ## Goal
 
@@ -141,6 +141,7 @@ ROL-Q14 to Q20 come from checking the requirements against the code; each defaul
 - ROL-D16 (by: me, 2026-12-25): corrections run on a stronger model than tasks, `opus` at effort `medium` by default. Why: see ROL-Q9. ADR: none
 - ROL-D17 (by: agent, session of 2026-12-26; to confirm by the user): the interruption is built in the first part, inside the single loop (S24), before the two processes exist. Why: ROL-D14 is the most urgent of the user's asks and needs none of the split; the loop already ends a session on a stop request, keeping its work. ADR: none
 - ROL-D18 (by: agent, same; to confirm): an interrupted session is resumed by the CLI's own resume of its session id, with one message saying what happened meanwhile; when the resume fails, a new attempt starts from the kept work, and neither is counted as failed. Why: the session keeps what it had read and decided, which a new attempt pays for again. ADR: none
+- ROL-D19 (by: agent, 2026-12-27, from S1; to confirm): a merge on top of the report is taken for the loop's, and skipped, when it has the loop's message ("Merge branch '<base>' into <branch>"), its second parent is on that base or on `main` in the mailbox, and its tree is the one git merges by itself. Why: the loop's merge before a retry must not be judged (ROL-R2), and the task's state file, a contract, has no field naming it. A session's own merge of that very form is skipped too: it brings nothing but the base. Alternative: record the commit an attempt starts from in its state, rejected: a contract change for the same answer. ADR: none
 
 ## Rejected alternatives
 
@@ -157,7 +158,7 @@ Feature flag: none — the setting `sideBySide` (default false) and the absence 
 
 | Slice | Behavior | Requirements | Safe on main | PR | Report | Status |
 |---|---|---|---|---|---|---|
-| ROL-S1 | A task is delivered only when its last commit is its report | ROL-R2 | Usable alone | | none | todo |
+| ROL-S1 | A task is delivered only when its last commit is its report | ROL-R2 | Usable alone | branch `feat/report-is-last-commit` | [report](../reports/ROL/S1_2026-12-27-0616Z_none_report-is-last-commit.md) | in review |
 | ROL-S24 | A correction interrupts the running task, whose session is resumed afterwards | ROL-R16 | Usable alone; the setting `correctionsInterrupt` turns it off | | none | todo |
 | ROL-S2 | A delivered branch is brought up to date in a worktree of the corrector, never in the task's checkout | ROL-R8 | Usable alone | | none | todo |
 | ROL-S3 | Upkeep and impact sessions work in the corrector's worktree | ROL-R8, ROL-R9 | Usable alone, after S2 | | none | todo |
