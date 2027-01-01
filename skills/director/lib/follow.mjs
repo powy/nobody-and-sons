@@ -4,6 +4,19 @@
 /** Paths for a line: the first 20, then how many more. */
 export const listed = (paths) => (paths.length > 20 ? `${paths.slice(0, 20).join(", ")} and ${paths.length - 20} more` : paths.join(", "));
 
+/** FLW-R3: what a session's prompt says of its base's conflict ({ base, files }) with its branch, which it merges first. */
+export const conflictText = ({ base, files }, branch) =>
+  `The mailbox's ${base} conflicts with ${branch} (${listed(files)}): before anything else, merge origin/${base} into it and resolve the conflicts in a merge commit, never a rebase.`;
+
+/** FLW-D16: the message of the loop's merge of a base into a branch: the host knows the director's merges by it. */
+export const baseMergeSubject = (base, branch) => `Merge branch '${base}' into ${branch}`;
+
+/** The base a merge into `branch` names in that very form; null for any other message. */
+export const mergedBase = (subject, branch) => {
+  const base = /^Merge branch '([^']+)' into /.exec(subject)?.[1];
+  return base !== undefined && subject === baseMergeSubject(base, branch) ? base : null;
+};
+
 /** The task whose branch is the given one, if any. */
 export const taskOfBranch = (tasks, branch) => Object.values(tasks).find((task) => task.branch === branch);
 

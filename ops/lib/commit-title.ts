@@ -31,15 +31,24 @@ export const EMPTY_SUBJECTS = [
 /** A commit as `git log` gives it: its hash and its first line. */
 export type Commit = { sha: string; title: string };
 
-/** Why a commit title (the commit's first line) breaks the rules, or null when it follows them. */
-export const titleProblem = (title: string): string | null => {
+/** What is wrong with a title: not the form <type>(<scope>): …, or a subject that says nothing. */
+export type TitleFault = { kind: "form" } | { kind: "empty"; subject: string };
+
+/** The rule a commit title (the commit's first line) breaks, or null when it follows them. */
+export const titleFault = (title: string): TitleFault | null => {
   if (GIT_REVERT.test(title)) return null;
-  const match = CONVENTIONAL.exec(title);
-  if (!match)
-    return `"${title}": the title must read <type>(<scope>): <what it does>, type one of ${COMMIT_TYPES.join(", ")}`;
-  const subject = match[3].trim().toLowerCase().replace(/[.!]+$/, "");
-  if (EMPTY_SUBJECTS.includes(subject)) return `"${title}": "${match[3]}" says nothing about the change`;
-  return null;
+  const subject = CONVENTIONAL.exec(title)?.[3];
+  if (subject === undefined) return { kind: "form" };
+  return EMPTY_SUBJECTS.includes(subject.trim().toLowerCase().replace(/[.!]+$/, "")) ? { kind: "empty", subject } : null;
+};
+
+/** Why a commit title breaks the rules, in words, or null when it follows them. */
+export const titleProblem = (title: string): string | null => {
+  const fault = titleFault(title);
+  if (fault === null) return null;
+  return fault.kind === "form"
+    ? `"${title}": the title must read <type>(<scope>): <what it does>, type one of ${COMMIT_TYPES.join(", ")}`
+    : `"${title}": "${fault.subject}" says nothing about the change`;
 };
 
 /** The problems of a list of commits; empty when all follow the rules. */

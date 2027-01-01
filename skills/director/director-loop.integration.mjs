@@ -8,6 +8,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readdirS
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { proofRecord } from "./lib/builders-proof.mjs";
 
 const loop = join(dirname(fileURLToPath(import.meta.url)), "director-loop.mjs");
 const scratch = mkdtempSync(join(tmpdir(), "nbs-loop-"));
@@ -116,6 +117,17 @@ if [ -n "$DIRECTOR_FILL" ]; then
   esac
   exit 0
 fi
+# ROL-R16: its session id: the one --resume gives, else a new one. With $HOME/transcript.gone, a resumed session ends as
+# the CLI (2.1.358) does for an id it doesn't know: no turn, no mode used up.
+sid=""; before=""
+for arg in "$@"; do [ "$before" != --resume ] || sid="$arg"; before="$arg"; done
+if [ -n "$sid" ] && [ -f "$HOME/transcript.gone" ]; then
+  echo "No conversation found with session ID: $sid"
+  printf '{"type":"result","subtype":"error_during_execution","num_turns":0,"errors":["No conversation found with session ID: %s"]}\\n' "$sid"
+  exit 1
+fi
+[ -n "$sid" ] || sid=$(cat /proc/sys/kernel/random/uuid)
+printf '{"type":"system","subtype":"init","session_id":"%s"}\\n' "$sid"
 n=$(cat "$HOME/sessions.count" 2>/dev/null || echo 0); n=$((n + 1)); echo $n > "$HOME/sessions.count"
 mode=$(sed -n "\${n}p" "$HOME/stub.mode"); [ -n "$mode" ] || mode=$(tail -n 1 "$HOME/stub.mode")
 echo "$DIRECTOR_TASK $DIRECTOR_BRANCH $(git branch --show-current) $PWD" >> "$HOME/sessions.seen"
@@ -123,13 +135,13 @@ echo "$DIRECTOR_TASK $DIRECTOR_BRANCH $(git branch --show-current) $PWD" >> "$HO
 [ -z "$DIRECTOR_CORRECTION" ] || echo "$DIRECTOR_TASK $DIRECTOR_CORRECTION" >> "$HOME/corrections.seen"
 cat "$HOME/event.json"
 # CHK-R9: the session's log shows the reviewers, then the arbiter, launched (and answered), unless the mode is
-# done-noagents (none launched), done-somemissing (the arbiter only), done-norisk or correct-norisk (no risk
-# reviewer, CUT-R4) or done-arbiterfirst (the arbiter before them only).
+# done-noagents (none launched), done-somemissing (the arbiter only), done-norisk, correct-norisk,
+# again-norisk or again-code-norisk (no risk reviewer, CUT-R4) or done-arbiterfirst (the arbiter before them only).
 case "$mode" in
   done-noagents) agents="";;
   done-somemissing) agents="arbiter";;
   done-arbiterfirst) agents="arbiter reviewer-correctness reviewer-design reviewer-risk";;
-  done-norisk|correct-norisk) agents="reviewer-correctness reviewer-design arbiter";;
+  done-norisk|correct-norisk|again-norisk|again-code-norisk) agents="reviewer-correctness reviewer-design arbiter";;
   *) agents="reviewer-correctness reviewer-design reviewer-risk arbiter";;
 esac
 for agent in $agents; do
@@ -147,10 +159,12 @@ case "$mode" in
   done|done-noagents|done-somemissing|done-norisk|done-arbiterfirst|done-noreview|done-badreview|done-readonly) echo "$DIRECTOR_TASK" > "work-$DIRECTOR_TASK.txt"
         # CHK-R4: a file the session leaves, ignored by git: only its own copy has it.
         echo left > leftover.txt; echo leftover.txt >> "$(git rev-parse --git-path info/exclude)"
+        # ROL-R2: the work first, its report as the last commit.
+        git add . && git commit -qm "feat: $DIRECTOR_TASK"
         # DIR-R8, DIR-D23: the review document a done task's branch carries, the kit's report (none, or one lacking a
         # section, for the two others).
         if [ "$mode" != done-noreview ]; then mkdir -p docs/reports; { printf '# feat: %s\n\n- **Task ID:** 2026-12-07-2300Z_none_%s\n- **Spec / slice:** none\n- **Ticket:** none\n- **PR:** base: main\n- **Feature flag:** none\n\n## Context\nwork\n\n## Decisions made during the work\nnone\n\n## How to check\ncat\n\n' "$DIRECTOR_TASK" "$DIRECTOR_TASK"; [ "$mode" = done-badreview ] || printf '## Verification\nfine\n'; [ -z "$notrun" ] || printf 'General review: not run (not signed in)\n'; } > "docs/reports/2026-12-07-2300Z_none_$DIRECTOR_TASK.md"; fi
-        git add . && git commit -qm "feat: $DIRECTOR_TASK"
+        git add . && git commit -qm "docs: report of $DIRECTOR_TASK"
         # CHK-D6: what the session runs on its final commit, when the test gives it.
         [ ! -f "$HOME/final.sh" ] || sh "$HOME/final.sh"
         printf '{"outcome":"done","summary":"built %s","reviewTime":"1 min"}' "$DIRECTOR_TASK" > "$DIRECTOR_OUTCOME"
@@ -164,6 +178,20 @@ case "$mode" in
         printf '# %s\n\n## What and why\nx\n\n## Decisions to confirm\nnone\n\n## How to check\nx\n\n## Test results\nx\n\n## Review time\n1 min\n' "$DIRECTOR_TASK" > "docs/reports/2026-12-07-2300Z_$DIRECTOR_TASK.md"
         git add . && git commit -qm "feat: $DIRECTOR_TASK"
         printf '{"outcome":"done","summary":"built %s"}' "$DIRECTOR_TASK" > "$DIRECTOR_OUTCOME";;
+  # ROL-R2: on the branch an earlier attempt left: nothing more; the report again, committed or not; code, alone or with
+  # the report; merges after the report: main's with something of its own, and the session's own branch.
+  again|again-*) report="docs/reports/2026-12-07-2300Z_none_$DIRECTOR_TASK.md"
+        case "$mode" in
+          again-report) echo "run again" >> "$report"; git add . && git commit -qm "docs: report of $DIRECTOR_TASK";;
+          again-uncommitted) echo "run again" >> "$report";;
+          again-code|again-code-norisk) echo more >> "work-$DIRECTOR_TASK.txt"; git add . && git commit -qm "feat: more";;
+          again-together) echo more >> "work-$DIRECTOR_TASK.txt"; echo "run again" >> "$report"; git add . && git commit -qm "feat: more";;
+          again-merge-changed) sh "$HOME/move-main.sh"; git fetch -q; git merge -q --no-commit --no-ff origin/main
+                echo more >> "work-$DIRECTOR_TASK.txt"; git add . && git commit -qm "Merge branch 'main' into $DIRECTOR_BRANCH";;
+          again-merge-own) git switch -q -c side HEAD~1; echo side > side.txt; git add . && git commit -qm "feat: side"; git switch -q "$DIRECTOR_BRANCH"
+                git merge -q --no-ff -m "Merge branch 'main' into $DIRECTOR_BRANCH" side;;
+        esac
+        printf '{"outcome":"done","summary":"again"}' > "$DIRECTOR_OUTCOME";;
   blocked) printf '{"outcome":"blocked","summary":"needs a choice","question":"Which API?"}' > "$DIRECTOR_OUTCOME";;
   correct|correct-norisk) { echo "corrected:"; cat "$DIRECTOR_CORRECTION"; } >> "work-$DIRECTOR_TASK.txt"; git add . && git commit -qm "fix: $DIRECTOR_TASK as remarked"
            printf '{"outcome":"done","summary":"corrected"}' > "$DIRECTOR_OUTCOME";;
@@ -197,14 +225,25 @@ const git = (cwd, ...args) => {
   return result.stdout.trim();
 };
 // The director's own variables (DIRECTOR_TASK, DIRECTOR_CORRECTION, ...) are never passed on: a test gives the same result inside a director session.
-const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("DIRECTOR_")));
+// Nor the Compose project this file's own full check may run in (DIR-R16).
+const cleanEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("DIRECTOR_") && key !== "COMPOSE_PROJECT_NAME"));
 const gitEnv = { ...cleanEnv, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t.invalid", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t.invalid" };
 
 /** The whole message of the commit that keeps what an attempt left, written out: a project's hooks and history see it. */
 const keptWork = (id, result) => `chore: keep the unfinished work of ${id}\n\nThe work as it stood when the session ended; the next attempt goes on from here.\nResult: ${result}`;
 
-/** A home: ~/mailbox.git (main), ~/shop cloned from it, ~/director/shop under git with the roadmap and settings. */
-const makeHome = (name, { roadmap, modes = ["done"], settings = {}, quota = event(), fills = ["fill-nothing"] } = {}) => {
+/** DIR-R16: a proof, a minute old, that `builders` full checks of this command passed at once, in the director's folder. */
+const writeProof = (home, builders, command = "true") => {
+  const run = { result: "pass", exit: 0, seconds: 1, log: "x.log" };
+  const proof = proofRecord({ at: new Date(Date.now() - 60_000), commit: "a".repeat(40), builders, command, suiteCommand: null, single: run, runs: Array(builders).fill(run), suite: null, lowestFreeMemoryBytes: 1, highestLoad: 1 });
+  writeFileSync(join(home, "director", "shop", "builders-proof.json"), JSON.stringify({ proofs: [proof] }));
+};
+
+/**
+ * A home: ~/mailbox.git (main), ~/shop cloned from it, ~/director/shop under git with the roadmap and settings, and the
+ * proof of as many builders as the settings ask (DIR-R16), or of `proven`.
+ */
+const makeHome = (name, { roadmap, modes = ["done"], settings = {}, quota = event(), fills = ["fill-nothing"], proven = settings.maxConcurrentTasks ?? 1 } = {}) => {
   const home = join(scratch, name);
   const bin = join(home, "bin");
   mkdirSync(bin, { recursive: true });
@@ -228,6 +267,7 @@ const makeHome = (name, { roadmap, modes = ["done"], settings = {}, quota = even
   writeFileSync(join(folder, "roadmap.md"), roadmap);
   // FLW-D25: no short upkeep session unless a test asks for it: the other tests are about the long one.
   writeFileSync(join(folder, "settings.json"), JSON.stringify({ fullCheckCommand: "true", upkeepSmallFiles: 0, ...settings }));
+  if (proven > 1) writeProof(home, proven, settings.fullCheckCommand);
   git(folder, "init", "-q", "-b", "main");
   git(folder, "config", "user.name", "director");
   git(folder, "config", "user.email", "director@nbs.invalid");
@@ -979,6 +1019,104 @@ test("DIR-R8: with its review document, a done task is pushed with it", () => {
   assert.match(git(join(home, "mailbox.git"), "show", "feat/a:docs/reports/2026-12-07-2300Z_none_a.md"), /## Verification/);
 });
 
+// ROL-R2: the report is the last commit. Each case starts from a branch whose report is its last commit, its first attempt
+// refused for its reviews (done-norisk), so only what the second one leaves is judged here.
+const REPORT_A = "docs/reports/2026-12-07-2300Z_none_a.md";
+const reportedHome = (name, modes) => {
+  const home = makeHome(name, { roadmap: "- a: First\n", modes: ["done-norisk", ...modes], settings: { fullCheckCommand: RECORD_CHECK, maxAttempts: 3 } });
+  step(home);
+  assert.doesNotMatch(settle(home, "a").attempts[0].reason, /last commit of/);
+  return home;
+};
+const assertNotDelivered = (home) => {
+  assert.deepEqual(checksRan(home), []);
+  assert.ok(!mailboxBranches(home).includes("feat/a"));
+};
+const tipSubject = (home) => git(join(home, "mailbox.git"), "log", "-1", "--format=%s", "feat/a");
+
+test("ROL-R2: code committed after the report, or with it, refuses the done; nothing is pushed, the checks don't run, the retry is told what to do and delivers", () => {
+  for (const mode of ["again-code", "again-together"]) {
+    const home = reportedHome(`last-commit-${mode}`, [mode, "again-report"]);
+    const task = settle(home, "a");
+    assert.deepEqual([task.state, task.attempts[1].result], ["waiting", "failed"], JSON.stringify(task));
+    assert.match(task.attempts[1].reason, /^the last commit of feat\/a is not its report: it changes work-a\.txt, outside docs\//);
+    assertNotDelivered(home);
+    assert.equal(settle(home, "a").state, "done");
+    const retry = taskCalls(home)[2];
+    for (const part of [`commit the report (${REPORT_A}) again as the last commit`, "`docs(<scope>): report of a`", "Verification as run on the final code"]) assert.ok(retry.includes(part), part);
+    assert.equal(tipSubject(home), "docs: report of a");
+  }
+});
+
+test("ROL-R2: what a done session left uncommitted, committed by the loop, refuses the done, even when only the report changed", () => {
+  const home = reportedHome("last-commit-leftovers", ["again-uncommitted"]);
+  const task = settle(home, "a");
+  assert.equal(task.attempts[1].result, "failed");
+  assert.match(task.attempts[1].reason, /^the last commit of feat\/a is not its report: .*left uncommitted/);
+  assertNotDelivered(home);
+});
+
+test("ROL-R2: a retry with nothing to change delivers, main merged by the loop on top of the report or not", () => {
+  for (const moved of [false, true]) {
+    const home = reportedHome(`last-commit-main-moved-${moved}`, ["again"]);
+    if (moved) moveMain(home, "news.txt", "main moved\n");
+    const task = settle(home, "a");
+    assert.equal(task.state, "done", JSON.stringify(task));
+    assert.equal(tipSubject(home), moved ? "Merge branch 'main' into feat/a" : "docs: report of a");
+  }
+});
+
+test("ROL-R2, FLW-R3: a stacked branch's retry with nothing to change delivers, its base merged by the loop on top of the report", () => {
+  const home = makeHome("last-commit-stacked", { roadmap: "- a: First\n- b: Second\n  - after: a\n", modes: ["done", "done-norisk", "again"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  assert.equal(settle(home, "b").state, "waiting");
+  // a gets a later commit in the mailbox, not in main.
+  const other = otherClone(home, "other");
+  git(other, "switch", "-q", "feat/a");
+  commitFile(other, "later-a.txt", "later\n", "fix: later on a");
+  git(other, "push", "-q", "origin", "feat/a");
+  const task = settle(home, "b");
+  assert.equal(task.state, "done", JSON.stringify(task));
+  assert.equal(git(join(home, "mailbox.git"), "log", "-1", "--format=%s", "feat/b"), "Merge branch 'feat/a' into feat/b");
+});
+
+test("ROL-R2: the loop's merges, one or several, hide nothing: the commit under them is judged", () => {
+  for (const [first, last, state] of [["again-norisk", "again", "done"], ["again-code", "again", "blocked"]]) {
+    const home = reportedHome(`last-commit-under-${first}`, [first, last]);
+    moveMain(home, "news.txt", "main moved\n");
+    assert.equal(settle(home, "a").attempts[1].result, "failed");
+    moveMain(home, "more-news.txt", "main moved again\n");
+    const task = settle(home, "a");
+    assert.equal(task.state, state, JSON.stringify(task));
+    if (state === "done") continue;
+    assert.match(task.attempts[2].reason, /is not its report: it changes work-a\.txt, outside docs\//);
+    assertNotDelivered(home);
+  }
+});
+
+test("ROL-R2: a session's merge after the report that brings anything but its base is judged, whatever its message says", () => {
+  for (const [mode, changed] of [["again-merge-changed", /it changes .*work-a\.txt/], ["again-merge-own", /it changes side\.txt/]]) {
+    const home = reportedHome(`last-commit-${mode}`, [mode]);
+    // main moves on while the session runs, so its merge has something to bring.
+    git(home, "clone", "-q", join(home, "mailbox.git"), "mover");
+    writeFileSync(join(home, "move-main.sh"), 'cd "$HOME/mover" && echo news > news.txt && git add . && git commit -qm "feat: news" && git push -q origin main\n');
+    const task = settle(home, "a");
+    assert.equal(task.attempts[1].result, "failed", JSON.stringify(task));
+    assert.match(task.attempts[1].reason, changed);
+    assertNotDelivered(home);
+  }
+});
+
+test("ROL-R2, CHK-R9: a done whose reviews are missing too is told both at once", () => {
+  const home = reportedHome("last-commit-and-reviews", ["again-code-norisk", "again-report"]);
+  const { reason } = settle(home, "a").attempts[1];
+  assert.match(reason, /^the session's log shows no run of the reviewer-risk agent: .*; the last commit of feat\/a is not its report: /);
+  assert.equal(settle(home, "a").state, "done");
+  assert.match(taskCalls(home)[2], /The last attempt was refused for this: .*no run of the reviewer-risk agent\./);
+});
+
 test("CHK-R9: a done session whose log shows no arbiter and no reviewer fails; nothing is pushed, the checks don't run, the retry is told", () => {
   const home = makeHome("no-agents", { roadmap: "- a: First\n", modes: ["done-noagents", "done"], settings: { fullCheckCommand: "touch \"$HOME/checked\"" } });
   step(home);
@@ -1592,7 +1730,7 @@ test("DIR-R6: concurrent tasks done: each checked, pushed from its worktree, the
   assert.equal(settle(home, "b").state, "done");
   assert.deepEqual(mailboxBranches(home).sort(), ["feat/a", "feat/b", "main"]);
   assert.equal(existsSync(worktree(home, "a")) || existsSync(worktree(home, "b")), false);
-  assert.match(git(join(home, "mailbox.git"), "log", "-1", "--format=%s", "feat/b"), /^feat: b$/);
+  assert.match(git(join(home, "mailbox.git"), "log", "-1", "--format=%s", "feat/b"), /^docs: report of b$/);
   const checked = readFileSync(join(home, "checked"), "utf8").split("\n").filter(Boolean).sort();
   assert.equal(checked.length, 2);
   for (const line of checked) {
@@ -1647,7 +1785,7 @@ test("CHK-D6: a full check the session passed through the helper on the tip isn'
 
 test("CHK-D6: any other case runs the check: a commit after the pass, another command, an unreadable or old record, reuse turned off", () => {
   const cases = [
-    ["reuse-moved", { after: "git commit -q --allow-empty -m 'docs: later'" }],
+    ["reuse-moved", { after: "echo later >> docs/reports/2026-12-07-2300Z_none_a.md; git commit -qam 'docs: report of a'" }],
     ["reuse-command", { after: `printf '%s' '${JSON.stringify({ fullCheckCommand: `${COUNTED}; true` })}' > "$HOME/director/shop/settings.json"` }],
     ["reuse-unreadable", { after: 'echo "{ half" > "$PASS"' }],
     ["reuse-old", { after: `sed -i 's/"at": "[^"]*"/"at": "2026-01-01T00:00:00.000Z"/' "$PASS"` }],
@@ -1691,6 +1829,7 @@ test("DIR-D21: the branch checked out in the checkout (an earlier run at 1): a c
   assert.equal(settle(home, "a").state, "waiting");
   assert.equal(git(shop(home), "branch", "--show-current"), "feat/a");
   writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ fullCheckCommand: "true", maxConcurrentTasks: 2 }));
+  writeProof(home, 2);
   step(home);
   waitFor(() => existsSync(join(worktree(home, "a"), "half-a.txt")) && seen(home).length === 2, "the second session");
   assert.equal(taskState(home, "a").state, "running");
@@ -1817,6 +1956,7 @@ test("DIR-D21: the branch checked out in a dirty checkout: said, the task doesn'
   assert.equal(settle(home, "a").state, "waiting");
   writeFileSync(join(shop(home), "mine.txt"), "the user's");
   writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ fullCheckCommand: "true", maxConcurrentTasks: 2 }));
+  writeProof(home, 2);
   const result = step(home);
   assert.match(result.stdout, /a: feat\/a is checked out in .*uncommitted/);
   assert.equal(taskState(home, "a").state, "waiting");
@@ -1854,6 +1994,7 @@ test("DIR-S6 (review): the checkout is never detached under a task running in it
   step(home);
   waitHalf(home, ["a"], () => shop(home));
   writeFileSync(join(folder(home), "settings.json"), JSON.stringify({ fullCheckCommand: "true", maxConcurrentTasks: 2 }));
+  writeProof(home, 2);
   // The session's half file is in the checkout: committed by hand, as a session would between its steps.
   git(shop(home), "add", ".");
   git(shop(home), "commit", "-qm", "wip");
@@ -3839,6 +3980,293 @@ test("CUT-R6, DIR-R1: a session is judged by the command its prompt gave: one se
   }
 });
 
+// ROL-S24 (ROL-R16): a correction interrupts the running task, which goes on afterwards from where it was.
+const sessionLog = (home, attempt) => join(home, ".agent-workflow", "logs", "shop", "director", "sessions", attempt.session);
+/** The task's session has started: its log holds its id and its finished reviews. */
+const waitSession = (home, id) =>
+  waitFor(() => /"tool_use_id":"t-arbiter","status":"completed"/.test(readFileSync(sessionLog(home, taskState(home, id).attempts.at(-1)), "utf8")), `the session of ${id}`);
+/** a delivered, then b's session running in the checkout with something uncommitted. */
+const buildingHome = (name, { modes, settings = {} }) => {
+  const home = makeHome(name, { roadmap: "- a: First\n- b: Second\n", modes: ["done", "sleep", ...modes], settings });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  waitFor(() => existsSync(join(shop(home), "half-b.txt")), "b's work");
+  return home;
+};
+const results = (home, id) => taskState(home, id).attempts.map((attempt) => attempt.result);
+const isRunning = (home, id) => taskState(home, id).state === "running" && taskState(home, id).attempts.at(-1).result === undefined;
+
+test("ROL-R16, CHK-R9: a correction of a delivered branch interrupts the running task, runs, then the same session goes on, before any refresh; its earlier reviews count", () => {
+  const home = buildingHome("interrupt-resume", { modes: ["correct", "done-noagents"], settings: { maxAttempts: 1 } });
+  const file = writeCorrection(home, "20261227T080000Z", "a");
+  step(home);
+  const [interrupted] = taskState(home, "b").attempts;
+  assert.equal(taskState(home, "b").state, "waiting");
+  assert.equal(interrupted.result, "interrupted");
+  assert.ok(interrupted.reason.includes(file), interrupted.reason);
+  assert.match(interrupted.sessionId, /^[0-9a-f-]{36}$/);
+  assert.ok(existsSync(join(home, "interrupted")), "the session got SIGINT");
+  assert.equal(git(shop(home), "log", "-1", "--format=%B", "feat/b"), keptWork("b", "interrupted"));
+  assert.match(step(home).stdout, /a: started attempt 2 on feat\/a .*correction/);
+  assert.equal(settle(home, "a").state, "done");
+  assert.deepEqual(correctionsIn(home, "done"), [file]);
+  const settingsPath = join(folder(home), "settings.json");
+  const settings = readFileSync(settingsPath, "utf8");
+  writeFileSync(settingsPath, JSON.stringify({ ...JSON.parse(settings), quota: { fiveHourPercent: 0 } }));
+  step(home);
+  assert.deepEqual([taskState(home, "b").state, ...results(home, "b")], ["waiting", "interrupted"], "ROL-R14: a resumed session passes the quota gate too");
+  writeFileSync(settingsPath, settings);
+  moveMain(home, "news.txt", "news\n");
+  const resumed = step(home);
+  assert.match(resumed.stdout, /b: started attempt 2 on feat\/b/);
+  assert.doesNotMatch(resumed.stdout, /merged into feat\/a/, "the refreshes wait");
+  assert.equal(taskState(home, "b").attempts[1].continues, interrupted.sessionId);
+  const call = taskCalls(home).at(-1);
+  assert.ok(call.includes(`\n--resume\n${interrupted.sessionId}\n`), call);
+  assert.ok(call.includes("\n--output-format\nstream-json\n--verbose\n--model\nsonnet\n--effort\nmedium\n"), call);
+  assert.match(call, /interrupted/);
+  assert.match(call, /main.*merged/);
+  assert.ok(call.includes(join(folder(home), "tasks", "b.outcome.json")));
+  const done = settle(home, "b");
+  assert.equal(done.state, "done", JSON.stringify(done));
+  assert.deepEqual(results(home, "b"), ["interrupted", "done"]);
+  assert.ok(mailboxBranches(home).includes("feat/b"));
+});
+
+test("ROL-R16, CHK-R9: a session that can't be resumed: a new attempt from the kept work, still not counted, judged on its own log", () => {
+  const home = buildingHome("interrupt-gone", { modes: ["correct", "done-noagents", "done"], settings: { maxAttempts: 2 } });
+  writeCorrection(home, "20261227T080000Z", "a");
+  step(home);
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  writeFileSync(join(home, "transcript.gone"), "");
+  step(home);
+  assert.equal(settle(home, "b").state, "waiting");
+  const notResumed = taskState(home, "b").attempts[1];
+  assert.deepEqual([notResumed.result, notResumed.notResumed], ["interrupted", true]);
+  assert.match(notResumed.reason, /No conversation found/);
+  step(home);
+  const call = taskCalls(home).at(-1);
+  assert.doesNotMatch(call, /--resume/);
+  assert.match(call, /Your task, one roadmap item: b: Second/);
+  assert.match(call, /attempt 1: interrupted/);
+  assert.match(call, /chore: keep the unfinished work of b/, "the kept work is named");
+  assert.ok(existsSync(join(shop(home), "half-b.txt")), "it starts from the kept work");
+  assert.equal(settle(home, "b").state, "waiting");
+  assert.match(taskState(home, "b").attempts[2].reason, /no run of the/, "the first session's reviews don't count for it");
+  step(home);
+  assert.equal(settle(home, "b").state, "done", "one failure in all");
+  assert.deepEqual(results(home, "b"), ["interrupted", "interrupted", "failed", "done"]);
+});
+
+test("ROL-R16, ROL-R21: a task interrupted twice in a row finishes first; the status says that the correction waits for it, then no longer", () => {
+  const home = buildingHome("interrupt-twice", { modes: ["correct", "sleep", "correct", "sleep", "correct"] });
+  for (const stamp of ["20261227T080000Z", "20261227T090000Z"]) {
+    waitSession(home, "b");
+    writeCorrection(home, stamp, "a");
+    step(home);
+    step(home);
+    assert.equal(settle(home, "a").state, "done");
+    step(home);
+    assert.ok(isRunning(home, "b"));
+  }
+  waitSession(home, "b");
+  const file = writeCorrection(home, "20261227T100000Z", "a");
+  const held = step(home);
+  assert.deepEqual(results(home, "b"), ["interrupted", "interrupted", undefined]);
+  assert.ok(held.stdout.includes(`correction ${file} waits`), held.stdout);
+  assert.equal(statusOf(home).correctionWaits.file, file);
+  assert.match(statusOf(home).correctionWaits.reason, /b.*twice/);
+  process.kill(-taskState(home, "b").attempts.at(-1).pid, "SIGKILL");
+  settle(home, "b");
+  assert.match(step(home).stdout, /a: started attempt 4 on feat\/a .*correction/);
+  assert.equal(statusOf(home).correctionWaits, undefined);
+});
+
+test("ROL-R16: an answer to a blocked task, a file for the running task itself, or one sent while a correction runs interrupts nothing", () => {
+  const home = makeHome("interrupt-none", { roadmap: "- a: First\n- b: Second\n", modes: ["blocked", "sleep"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "blocked");
+  step(home);
+  waitSession(home, "b");
+  writeCorrection(home, "20261227T080000Z", "a");
+  writeCorrection(home, "20261227T080000Z", "b");
+  step(home);
+  assert.ok(isRunning(home, "b"));
+  stopAll(home);
+  const correcting = makeHome("interrupt-correction", { roadmap: "- a: First\n- b: Second\n", modes: ["done", "done", "sleep"] });
+  buildAll(correcting, ["a", "b"]);
+  writeCorrection(correcting, "20261227T080000Z", "a");
+  step(correcting);
+  waitSession(correcting, "a");
+  writeCorrection(correcting, "20261227T090000Z", "b");
+  step(correcting);
+  assert.ok(isRunning(correcting, "a"), "a correction is never interrupted by another");
+  stopAll(correcting);
+});
+
+test("ROL-R16: the session of an answer to a blocked task isn't interrupted (until ROL-S13), and the status says that the correction waits for it", () => {
+  const home = makeHome("interrupt-answer-runs", { roadmap: "- a: First\n- b: Second\n", modes: ["done", "blocked", "sleep"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  assert.equal(settle(home, "b").state, "blocked");
+  writeCorrection(home, "20261227T080000Z", "b");
+  step(home);
+  waitSession(home, "b");
+  const file = writeCorrection(home, "20261227T090000Z", "a");
+  step(home);
+  assert.ok(isRunning(home, "b"));
+  assert.equal(statusOf(home).correctionWaits.file, file);
+  assert.match(statusOf(home).correctionWaits.reason, /\bb\b/);
+  stopAll(home);
+});
+
+test("ROL-R16: correctionsInterrupt off: the running task goes on, and the status says why the correction waits", () => {
+  const home = buildingHome("interrupt-off", { modes: [], settings: { correctionsInterrupt: false } });
+  writeCorrection(home, "20261227T080000Z", "a");
+  step(home);
+  assert.ok(isRunning(home, "b"));
+  assert.match(statusOf(home).correctionWaits.reason, /correctionsInterrupt/);
+  stopAll(home);
+});
+
+test("ROL-R16, DSK-R1: while the quota, the full check's or the disk's hold is on, nothing is interrupted, no Docker cleanup runs, the status says why; lifted, it interrupts", () => {
+  const home = buildingHome("interrupt-holds", { modes: [] });
+  const settingsPath = join(folder(home), "settings.json");
+  const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+  writeCorrection(home, "20261227T080000Z", "a");
+  const dockerCalls = () => readFileSync(join(home, "docker.calls"), "utf8");
+  const before = dockerCalls();
+  const heldBy = (reason) => {
+    step(home);
+    assert.ok(isRunning(home, "b"), String(reason));
+    assert.match(statusOf(home).correctionWaits.reason, reason);
+  };
+  writeFileSync(settingsPath, JSON.stringify({ ...settings, quota: { fiveHourPercent: 0 } }));
+  heldBy(/quota/);
+  writeFileSync(settingsPath, JSON.stringify({ ...settings, fullCheckCommand: null }));
+  heldBy(/fullCheckCommand/);
+  writeFileSync(settingsPath, JSON.stringify(settings));
+  writeFileSync(join(home, "free.bytes"), "0");
+  heldBy(/free|disk/);
+  assert.equal(dockerCalls(), before);
+  rmSync(join(home, "free.bytes"));
+  step(home);
+  assert.deepEqual(results(home, "b"), ["interrupted"]);
+  assert.equal(statusOf(home).correctionWaits, undefined);
+});
+
+test("ROL-R16, DIR-R6: with several tasks running, all are interrupted; none goes on beside the correction, then each does in its own session and worktree", () => {
+  const home = makeHome("interrupt-several", { roadmap: "- a: A\n  - areas: a\n", modes: ["done", "sleep", "sleep", "correct", "sleep"], settings: { maxConcurrentTasks: 2 } });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  writeFileSync(join(folder(home), "roadmap.md"), "- a: A\n  - areas: a\n- b: B\n  - areas: b\n- c: C\n  - areas: c\n");
+  step(home);
+  step(home);
+  for (const id of ["b", "c"]) waitSession(home, id);
+  writeCorrection(home, "20261227T080000Z", "a");
+  step(home);
+  const ids = ["b", "c"].map((id) => taskState(home, id).attempts[0].sessionId);
+  for (const id of ["b", "c"]) assert.deepEqual(results(home, id), ["interrupted"], id);
+  assert.match(step(home).stdout, /a: started attempt 2 on feat\/a .*correction/);
+  step(home);
+  for (const id of ["b", "c"]) assert.deepEqual(results(home, id), ["interrupted"], `${id} waits for the correction`);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  step(home);
+  for (const [index, id] of ["b", "c"].entries()) {
+    assert.ok(isRunning(home, id), id);
+    assert.equal(taskState(home, id).attempts[1].continues, ids[index]);
+    assert.equal(taskState(home, id).attempts[1].checkout, worktree(home, id));
+  }
+  // One interrupted twice already must finish first: interrupting the other alone would gain nothing.
+  const twice = taskState(home, "b");
+  writeFileSync(join(folder(home), "tasks", "b.json"), JSON.stringify({ ...twice, attempts: [twice.attempts[0], ...twice.attempts] }));
+  writeCorrection(home, "20261227T090000Z", "a");
+  step(home);
+  for (const id of ["b", "c"]) assert.ok(isRunning(home, id), id);
+  assert.match(statusOf(home).correctionWaits.reason, /b.*twice/);
+  stopAll(home);
+});
+
+test("ROL-R16, DIR-R11: the full check of a task that ended in the same step is no part of an interrupted one's time limit", () => {
+  const home = makeHome("interrupt-slow-check", { roadmap: "- a: A\n  - areas: a\n", modes: ["done", "done", "sleep"], settings: { maxConcurrentTasks: 2 } });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  writeFileSync(join(home, "final.sh"), 'while [ ! -f "$HOME/go" ]; do sleep 0.2; done\n');
+  writeFileSync(join(folder(home), "roadmap.md"), "- a: A\n  - areas: a\n- b: B\n  - areas: b\n- c: C\n  - areas: c\n");
+  step(home);
+  step(home);
+  waitSession(home, "c");
+  writeFileSync(join(home, "go"), "");
+  const { pid } = taskState(home, "b").attempts[0];
+  waitFor(() => !existsSync(`/proc/${pid}`), "the end of b's session");
+  const settingsPath = join(folder(home), "settings.json");
+  writeFileSync(settingsPath, JSON.stringify({ ...JSON.parse(readFileSync(settingsPath, "utf8")), taskHours: 1, fullCheckCommand: "sleep 12" }));
+  writeCorrection(home, "20261227T080000Z", "a");
+  // c has ten seconds left when the correction comes; b's check, before it, takes twelve.
+  const c = taskState(home, "c");
+  const startedAt = new Date(Date.now() - 3_600_000 + 10_000).toISOString();
+  writeFileSync(join(folder(home), "tasks", "c.json"), JSON.stringify({ ...c, attempts: [{ ...c.attempts[0], startedAt }] }));
+  step(home);
+  assert.deepEqual(results(home, "b"), ["done"]);
+  assert.deepEqual(results(home, "c"), ["interrupted"], JSON.stringify(taskState(home, "c")));
+});
+
+test("ROL-Q20, DIR-D19: a correction ends a running fill as a stop does: its valid items kept, then the correction runs", () => {
+  const home = makeHome("interrupt-fill", { roadmap: "- a: First\n", modes: ["done", "correct"], settings: { keepGoing: true }, fills: ["fill-sleep"] });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  step(home);
+  waitFor(() => existsSync(join(fillWork(home), "roadmap.md")) && readFileSync(join(fillWork(home), "roadmap.md"), "utf8").includes("b1"), "the fill's half item");
+  writeCorrection(home, "20261227T080000Z", "a");
+  const settingsPath = join(folder(home), "settings.json");
+  const settings = JSON.parse(readFileSync(settingsPath, "utf8"));
+  for (const [change, reason] of [[{ correctionsInterrupt: false }, /correctionsInterrupt/], [{ quota: { fiveHourPercent: 0 } }, /quota/]]) {
+    writeFileSync(settingsPath, JSON.stringify({ ...settings, ...change }));
+    step(home);
+    assert.equal(JSON.parse(readFileSync(join(folder(home), "fill", "state.json"), "utf8")).running, true, String(reason));
+    assert.match(statusOf(home).correctionWaits.reason, reason);
+  }
+  writeFileSync(settingsPath, JSON.stringify(settings));
+  step(home);
+  assert.match(folderLog(home), /^director: roadmap filled: b1$/m);
+  assert.match(step(home).stdout, /a: started attempt 2 on feat\/a .*correction/);
+});
+
+test("ROL-R16, FLW-R4: a correction that arrives during a round of refreshes starts before the next branch is refreshed", () => {
+  const arrives = 'if [ -f "$HOME/late.md" ]; then mkdir -p "$HOME/director/shop/corrections"; mv "$HOME/late.md" "$HOME/director/shop/corrections/20261227T080000Z-a.md"; fi';
+  const home = makeHome("interrupt-refreshes", { roadmap: "- a: First\n- b: Second\n", modes: ["done", "done", "correct"], settings: { checkCommand: arrives } });
+  buildAll(home, ["a", "b"]);
+  writeFileSync(join(folder(home), "roadmap.md"), "- a: First\n- b: Second\n- c: Third\n");
+  moveMain(home, "news.txt", "news\n");
+  writeFileSync(join(home, "late.md"), REMARK);
+  const round = step(home);
+  assert.match(round.stdout, /main merged into feat\/a, checked and pushed/);
+  assert.doesNotMatch(round.stdout, /merged into feat\/b/);
+  assert.equal(taskState(home, "c"), undefined, "no item starts either");
+  const next = step(home);
+  assert.match(next.stdout, /a: started attempt 2 on feat\/a .*correction/);
+  assert.doesNotMatch(next.stdout, /merged into feat\/b/);
+  assert.equal(settle(home, "a").state, "done");
+  assert.match(step(home).stdout, /main merged into feat\/b, checked and pushed/);
+});
+
+test("ROL-R16: --dry-run says that it would interrupt, and interrupts nothing", () => {
+  const home = buildingHome("interrupt-dry", { modes: [] });
+  writeCorrection(home, "20261227T080000Z", "a");
+  const before = statusOf(home);
+  const result = run(home, "--dry-run", "--once", "shop");
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(statusOf(home), before);
+  assert.match(result.stdout, /\(dry run\) b: would end its attempt as interrupted/);
+  assert.ok(isRunning(home, "b"));
+  assert.equal(existsSync(join(home, "interrupted")), false);
+  stopAll(home);
+});
+
 test("CUT-R6, CUT-D22: in a stack, the prompt gives the command with the branch's own base", () => {
   const home = makeHome("general-stack", { roadmap: "- a: First\n- b: Second\n  - after: a\n", modes: ["done-general", "done-general", "correct-general"], settings: GENERAL_REVIEW });
   buildAll(home, ["a", "b"]);
@@ -3849,4 +4277,210 @@ test("CUT-R6, CUT-D22: in a stack, the prompt gives the command with the branch'
   assert.ok(first.includes("`bash ~/other-review.sh origin/main`"));
   assert.ok(second.includes("`bash ~/other-review.sh origin/feat/a`"));
   assert.ok(corrected.includes("`bash ~/other-review.sh origin/feat/a`"), corrected);
+});
+
+// DIR-R16: several builders only once proven.
+const APART = "- a: A\n  - areas: a\n- b: B\n  - areas: b\n- c: C\n  - areas: c\n";
+const requestOf = (home) => join(folder(home), ".nbs-prove-builders");
+const askProof = (home, builders) => writeFileSync(requestOf(home), `${builders}\n`);
+const proofsOf = (home) => JSON.parse(readFileSync(join(folder(home), "builders-proof.json"), "utf8"));
+/** A full check of three seconds that logs its Compose project, its copy, its commit, its start and its end (ms). */
+const TIMED = 'started=$(date +%s%3N); sleep 3; echo "$COMPOSE_PROJECT_NAME $PWD $(git rev-parse HEAD) $started $(date +%s%3N)" >> "$HOME/timed"';
+const timedRuns = (home) =>
+  readFileSync(join(home, "timed"), "utf8")
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => line.split(" "))
+    .map(([compose, copy, commit, started, ended]) => ({ compose, copy, commit, started: Number(started), ended: Number(ended) }));
+
+test("DIR-R16: builders above the proven number wait, and it is said, in the log and in the status", () => {
+  const none = makeHome("prove-none", { roadmap: APART, modes: ["sleep"], settings: { maxConcurrentTasks: 3 }, proven: 0 });
+  assert.match(step(none).stdout, /1 builder: 3 asked, 1 proven/);
+  waitHalf(none, ["a"], () => shop(none));
+  step(none);
+  assert.equal(taskState(none, "b"), undefined);
+  assert.deepEqual(statusOf(none).builders, { asked: 3, proven: 1, text: "1 builder: 3 asked, 1 proven" });
+  stopAll(none);
+  const two = makeHome("prove-two", { roadmap: APART, modes: ["sleep"], settings: { maxConcurrentTasks: 3 }, proven: 2 });
+  for (let index = 0; index < 3; index += 1) step(two);
+  waitHalf(two, ["a", "b"]);
+  assert.equal(taskState(two, "c"), undefined);
+  assert.equal(statusOf(two).builders.text, "2 builders: 3 asked, 2 proven", "kept when the quota gate writes the status");
+  stopAll(two);
+});
+
+test("DIR-R16: at one builder asked (the default), the status says nothing of builders, a proof there or not", () => {
+  const home = makeHome("prove-default", { roadmap: "- a: A\n", proven: 3 });
+  step(home);
+  assert.equal(settle(home, "a").state, "done");
+  assert.equal("builders" in statusOf(home), false);
+});
+
+test("DIR-R16: asked for, the proof runs one full check alone, then n at the same moment, in n clean copies of main, each its own Compose project", () => {
+  const home = makeHome("prove-run", { roadmap: APART, modes: ["sleep"], settings: { maxConcurrentTasks: 3, fullCheckCommand: TIMED }, proven: 0 });
+  moveMain(home, "news.txt", "main moved");
+  askProof(home, 3);
+  const result = step(home);
+  assert.equal(taskState(home, "a"), undefined, "nothing starts in that step");
+  const [single, ...together] = timedRuns(home);
+  assert.equal(together.length, 3);
+  assert.ok(together.every((run) => run.started >= single.ended), "the single run is alone");
+  assert.ok(Math.max(...together.map((run) => run.started)) < Math.min(...together.map((run) => run.ended)), "the three overlap");
+  for (const field of ["compose", "copy"]) assert.equal(new Set(together.map((run) => run[field])).size, 3, field);
+  for (const { compose } of together) assert.match(compose, /^[a-z0-9][a-z0-9_-]*$/, "a name Compose takes");
+  assert.deepEqual([...new Set([single, ...together].map((run) => run.commit))], [mailboxTip(home, "main")]);
+  for (const { copy } of [single, ...together]) assert.equal(existsSync(copy), false, "the copies are removed");
+  assert.equal(git(shop(home), "worktree", "list").split("\n").length, 1);
+  const {
+    proofs: [proof],
+  } = proofsOf(home);
+  assert.deepEqual([proof.builders, proof.passed, proof.commit, proof.runs.length, proof.suite], [3, true, mailboxTip(home, "main"), 3, null]);
+  assert.ok(proof.lowestFreeMemoryBytes > 0 && proof.highestLoad >= 0);
+  for (const run of [proof.single, ...proof.runs]) assert.ok(run.result === "pass" && run.seconds >= 0 && existsSync(run.log), JSON.stringify(run));
+  assert.match(result.stdout, /3 full checks at once passed/);
+  assert.equal(existsSync(requestOf(home)), false);
+  assert.match(folderLog(home).split("\n")[0], /proof of 3 builders/);
+  for (let index = 0; index < 3; index += 1) step(home);
+  waitHalf(home, ["a", "b", "c"]);
+  assert.ok(!folderLog(home).includes("outside: builders-proof.json"), "the loop's own file");
+  stopAll(home);
+});
+
+test("DIR-R16: full checks that pass alone and fail together prove nothing: one builder", () => {
+  const command = 'mkdir "$HOME/port" || exit 1; sleep 3; rmdir "$HOME/port"';
+  const home = makeHome("prove-fail", { roadmap: APART, modes: ["sleep"], settings: { maxConcurrentTasks: 2, fullCheckCommand: command }, proven: 0 });
+  askProof(home, 2);
+  assert.match(step(home).stdout, /2 full checks at once failed/);
+  const {
+    proofs: [proof],
+  } = proofsOf(home);
+  assert.deepEqual([proof.passed, proof.single.result, proof.runs.map((run) => run.result).sort()], [false, "pass", ["fail", "pass"]]);
+  step(home);
+  step(home);
+  waitHalf(home, ["a"], () => shop(home));
+  assert.equal(taskState(home, "b"), undefined);
+  stopAll(home);
+});
+
+test("DIR-R16: a full check that fails alone ends the proof there", () => {
+  const home = makeHome("prove-alone", { roadmap: "- stop\n", settings: { fullCheckCommand: 'echo run >> "$HOME/full-runs"; exit 1' } });
+  askProof(home, 4);
+  assert.match(step(home).stdout, /4 full checks at once not tried: one alone fails/);
+  assert.equal(fullRuns(home), 1);
+  assert.equal(proofsOf(home).proofs[0].passed, false);
+});
+
+test("DIR-R16: the proof waits until no session runs, and nothing new starts before it", () => {
+  const home = makeHome("prove-wait", { roadmap: APART, modes: ["sleep"], settings: { maxConcurrentTasks: 2 } });
+  step(home);
+  waitHalf(home, ["a"]);
+  askProof(home, 3);
+  assert.match(step(home).stdout, /proof of 3 builders waits/);
+  assert.equal(taskState(home, "b"), undefined);
+  assert.equal(proofsOf(home).proofs[0].builders, 2);
+  assert.ok(existsSync(requestOf(home)));
+  stopAll(home);
+});
+
+test("DIR-R16: while it runs, the proof is recorded as not ended: a VM that dies under it proves nothing and doesn't try it again", () => {
+  const command = 'cp "$HOME/director/shop/builders-proof.json" "$HOME/during.json"; ls -A "$HOME/director/shop" > "$HOME/during.ls"';
+  const home = makeHome("prove-crash", { roadmap: "- stop\n", settings: { maxConcurrentTasks: 2, fullCheckCommand: command } });
+  askProof(home, 2);
+  step(home);
+  const during = JSON.parse(readFileSync(join(home, "during.json"), "utf8"));
+  assert.deepEqual(during.proofs.map((proof) => [proof.builders, proof.passed]), [[2, false]]);
+  assert.ok(!readFileSync(join(home, "during.ls"), "utf8").split("\n").includes(".nbs-prove-builders"));
+  assert.equal(proofsOf(home).proofs[0].passed, true);
+});
+
+test("DIR-R16: a stop ends the proof at once: the earlier proof stays, and the request too", () => {
+  const command = 'touch "$HOME/director/shop/.nbs-stop-requested"; sleep 40';
+  const home = makeHome("prove-stop", { roadmap: "- stop\n", settings: { maxConcurrentTasks: 2, fullCheckCommand: command } });
+  const before = proofsOf(home);
+  askProof(home, 3);
+  const startedAt = Date.now();
+  const result = run(home, "shop");
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  assert.ok(Date.now() - startedAt < 30_000);
+  assert.ok(existsSync(join(folder(home), ".nbs-wrapped-up")));
+  assert.deepEqual(proofsOf(home), before);
+  assert.equal(readFileSync(requestOf(home), "utf8").trim(), "3");
+});
+
+test("DIR-R16: when the checks' runner dies, what it started is ended and the earlier proof stays", () => {
+  const command = 'sleep 40 & echo $! > "$HOME/child"; kill -9 $PPID; wait';
+  const home = makeHome("prove-runner", { roadmap: "- stop\n", settings: { maxConcurrentTasks: 2, fullCheckCommand: command } });
+  const before = proofsOf(home);
+  askProof(home, 3);
+  assert.match(step(home).stdout, /the proof of 3 builders could not be run/);
+  const child = readFileSync(join(home, "child"), "utf8").trim();
+  waitFor(() => !existsSync(`/proc/${child}`), "the check's end");
+  assert.deepEqual(proofsOf(home), before);
+  assert.equal(existsSync(requestOf(home)), false);
+});
+
+test("DIR-R16: a request that can't be honored is said and removed; a dry run says what would run and changes nothing", () => {
+  const home = makeHome("prove-bad", { roadmap: "- stop\n" });
+  askProof(home, 12);
+  assert.match(step(home).stdout, /not a whole number from 2 to 8/);
+  assert.equal(existsSync(requestOf(home)), false);
+  askProof(home, 2);
+  assert.match(run(home, "--once", "--dry-run", "shop").stdout, /\(dry run\) would run the proof of 2 builders/);
+  assert.ok(existsSync(requestOf(home)));
+  assert.equal(existsSync(join(folder(home), "builders-proof.json")), false);
+  const unset = makeHome("prove-unset", { roadmap: "- stop\n", settings: { fullCheckCommand: null } });
+  askProof(unset, 2);
+  assert.match(step(unset).stdout, /fullCheckCommand is not set/);
+  assert.equal(existsSync(requestOf(unset)), false);
+});
+
+test("DIR-R16: with several builders, each full check has its own Compose project; with one, its environment is as before", () => {
+  for (const [name, maximum] of [["prove-compose", 2], ["prove-compose-one", 1]]) {
+    const home = makeHome(name, { roadmap: "- a: A\n  - areas: a\n- b: B\n  - areas: b\n", modes: ["done"], settings: { maxConcurrentTasks: maximum, fullCheckCommand: 'echo "[$COMPOSE_PROJECT_NAME]" >> "$HOME/compose"' } });
+    step(home);
+    assert.equal(settle(home, "a").state, "done");
+    for (let index = 0; index < 5 && taskState(home, "b") === undefined; index += 1) step(home);
+    assert.equal(settle(home, "b").state, "done");
+    const names = readFileSync(join(home, "compose"), "utf8").split("\n").filter(Boolean);
+    assert.equal(names.length, 2);
+    if (maximum === 1) assert.deepEqual(names, ["[]", "[]"]);
+    else assert.ok(new Set(names).size === 2 && !names.includes("[]"), names.join(" "));
+  }
+});
+
+test("DIR-R16: a full check that failed beside another and passes alone withdraws the proof: said, back to one builder", async () => {
+  const command = 'test -f "$HOME/failed" || { touch "$HOME/failed"; exit 1; }';
+  const home = makeHome("prove-withdraw", { roadmap: APART, modes: ["done", "sleep"], settings: { maxConcurrentTasks: 2, fullCheckCommand: command } });
+  step(home);
+  waitFor(() => existsSync(join(folder(home), "tasks", "a.outcome.json")), "a's answer");
+  // Another session's full check, a process of its own: it ends a second after a's has failed.
+  const other = join(home, "other.mjs");
+  const noted = JSON.stringify({ commit: "b".repeat(40), command });
+  writeFileSync(
+    other,
+    `import { existsSync } from "node:fs";
+import { startRun } from ${JSON.stringify(new URL("lib/check-runs.mjs", import.meta.url).href)};
+const end = startRun(${JSON.stringify(folder(home))}, ${noted});
+console.log("started");
+const poll = setInterval(() => {
+  if (!existsSync(${JSON.stringify(join(home, "failed"))})) return;
+  clearInterval(poll);
+  setTimeout(() => end("pass"), 1000);
+}, 50);
+`,
+  );
+  const beside = spawn(process.execPath, [other], { stdio: ["ignore", "pipe", "inherit"] });
+  try {
+    await new Promise((resolve) => beside.stdout.once("data", resolve));
+    assert.equal(settle(home, "a").state, "done", "a pass at the second run is still a pass");
+    step(home);
+    assert.deepEqual(proofsOf(home).proofs, []);
+    assert.match(statusOf(home).builders.text, /^1 builder: 2 asked, 1 proven \(the proof was withdrawn at /);
+    assert.match(folderLog(home), /the proof of 2 builders is withdrawn/);
+    assert.ok(!folderLog(home).split("\n").some((line) => line.startsWith("outside:")), folderLog(home));
+    assert.equal(git(folder(home), "ls-files", "check-passes"), "", "the runs' notes are scratch");
+  } finally {
+    beside.kill();
+  }
+  stopAll(home);
 });

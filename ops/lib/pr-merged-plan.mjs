@@ -2,7 +2,9 @@
 // branch is, from facts gathered once; the listing's text; the title of a branch sent again. Pure.
 import { PR_TITLE_MAX } from "./pr-plan.mjs";
 
-const latest = (prs, state) => prs.filter((pr) => pr.state === state).sort((a, b) => b.number - a.number)[0];
+/** The newest of these PRs (GitHub numbers them in order); undefined without one. */
+export const newestPr = (prs) => prs.toSorted((a, b) => b.number - a.number)[0];
+const latest = (prs, state) => newestPr(prs.filter((pr) => pr.state === state));
 
 /**
  * PRM-R4: one branch's status, or null when it is not listed.
