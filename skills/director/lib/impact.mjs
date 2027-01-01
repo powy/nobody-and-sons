@@ -2,7 +2,8 @@
 // correction is pushed, each done branch built on the corrected one is checked by a session on the upkeep role's model:
 // does its own work need the same change? Pure: the loop runs git, the gate, claude, the check and the push.
 import { fullCheckAdvice } from "./full-check.mjs";
-import { taskOfBranch } from "./follow.mjs";
+import { followBase, followDue, taskOfBranch } from "./follow.mjs";
+import { tasksBelow } from "./stack-walk.mjs";
 import { judgeSession } from "./tasks.mjs";
 import { folderText, INSTALL_TEXT, mergesText, refusal } from "./upkeep.mjs";
 
@@ -58,6 +59,53 @@ export const nextImpact = (tasks, { order, merged, ready }) =>
   order
     .map((id) => tasks[id])
     .find((task) => task !== undefined && open(task, merged) && task.impact?.state === "due" && !basesOf(tasks, task).some((base) => holdsAbove(base, merged)) && ready(task));
+
+/**
+ * ROL-R10: what keeps the due impact of `task` from ever becoming ready, { corrections (those of its entries that can't come),
+ * result, reason (one line) }, or null. A correction still comes up when the branch, or one it still gets commits from, has it
+ * or is the corrected one (the last fetch may be older than its push): each one below up to the first that can't follow its
+ * base (FLW-R6), or up to main.
+ */
+const stuckImpact = (task, { tasks, merged, tips, contains }) => {
+  // FLW-R6: marked for the very tips the mailbox has; an upkeep due for them isn't a mark.
+  const isMarked = (each) => each.state === "done" && followDue({ ...each, upkeep: undefined }, followBase(each, tasks, merged), { tips, contains }).decision === "held";
+  const chain = [task, ...tasksBelow(task, { tasks, merged }).reverse()];
+  const markedAt = chain.findIndex(isMarked);
+  const marked = chain[markedAt];
+  const reached = marked ? chain.slice(0, markedAt + 1) : chain;
+  const sources = [...reached.map((each) => each.branch), ...(marked ? [] : ["main"])].map((branch) => tips.get(branch));
+  // A branch the mailbox doesn't show: nothing known, nothing ended.
+  if (sources.includes(undefined)) return null;
+  const { corrections } = task.impact;
+  const stillComes = (entry) => reached.some(({ id }) => id === entry.task) || sources.some((tip) => contains(entry.to, tip));
+  const lost = marked === task ? corrections : corrections.filter((entry) => !stillComes(entry));
+  if (lost.length === 0) return null;
+  if (marked === undefined) {
+    const commits = lost.map(({ task: id, to }) => `${to.slice(0, 12)} of ${id}`).join(", ");
+    return { corrections: lost, result: "merged", reason: `a branch below ${task.branch} was merged without the correction (${commits}), which main doesn't have` };
+  }
+  const why = `can't follow ${marked.notFollowing.base}: ${marked.notFollowing.reason}`.replace(/\s+/g, " ");
+  return { corrections: lost, result: "failed", reason: marked === task ? `${task.branch} ${why}` : `the correction can't reach ${task.branch}: ${marked.branch}, below it, ${why}` };
+};
+
+/**
+ * ROL-R10: the impacts due that can't become ready, by the mailbox's `tips` (branch → tip) and `contains(lower, upper)`:
+ * { id, corrections, result, reason } each (stuckImpact's). Those of a merged or an undone task hold nothing here.
+ */
+export const stuckImpacts = (tasks, { merged, tips, contains }) =>
+  Object.values(tasks)
+    .filter((task) => open(task, merged) && task.impact?.state === "due")
+    .map((task) => ({ id: task.id, ...stuckImpact(task, { tasks, merged, tips, contains }) }))
+    .filter(({ corrections }) => corrections !== undefined);
+
+/** ROL-R10: the task once its impact ended without a session for `corrections`: recorded in `impacts`; its other corrections stay due. */
+export const stuckImpactEnded = (task, { corrections, result, reason, now }) => {
+  const { impact, ...rest } = task;
+  const isEnded = (entry) => corrections.some((each) => each.task === entry.task && each.file === entry.file);
+  const left = impact.corrections.filter((entry) => !isEnded(entry));
+  const impacts = [...(task.impacts ?? []), { corrections, endedAt: now.toISOString(), result, summary: reason }];
+  return { ...rest, ...(left.length > 0 ? { impact: { ...impact, corrections: left } } : {}), impacts };
+};
 
 /** FLW-R11: the task once its impact session started: `impact` running, as an upkeep's (session, pid, identity, startedAt, returnTo, checkout, localBranches). */
 export const impactStarted = (task, { now, session, pid, identity = {}, returnTo, checkout, localBranches }) => ({

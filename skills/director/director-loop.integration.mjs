@@ -5460,11 +5460,15 @@ test("ROL-R6, FLW-R8: a correction that the refreshes of a step free goes before
   step(home);
   assert.equal(statusOf(home).correctionWaits.file, file);
   moveMain(home, "news.txt", "main moved\n");
+  // ROL-R10: b's own impact ended with its mark; a's waits for main's move alone.
+  const a = taskState(home, "a");
+  const impact = { state: "due", corrections: [{ task: "a", file, from: a.tip, to: a.tip }], at: "2026-12-27T09:00:00.000Z" };
+  writeFileSync(join(folder(home), "tasks", "a.json"), JSON.stringify({ ...a, impact }));
   const freed = step(home);
   assert.match(freed.stdout, /feat\/a merged into feat\/b, checked and pushed/);
-  assert.equal(taskState(home, "b").impact?.state, "due", freed.stdout);
+  assert.equal(taskState(home, "a").impact?.state, "due", freed.stdout);
   assert.match(step(home).stdout, /c: started attempt 2 on feat\/c .*correction/);
-  assert.equal(taskState(home, "b").impact?.state, "due", "still to come");
+  assert.equal(taskState(home, "a").impact?.state, "due", "still to come");
   assert.equal(settle(home, "c").state, "done");
 });
 

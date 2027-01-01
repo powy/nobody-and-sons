@@ -192,6 +192,7 @@ test("ROL-R10: an impact waits while the correction can still come up: a refresh
   assert.deepEqual(stuckImpacts(dueStack({ b: { upkeep } }), mailbox({ [C]: [B] })), []);
   assert.deepEqual(stuckImpacts(dueStack({ b: { notFollowing: { ...mark, baseTip: A0 } } }), mailbox({ [C]: [B] })), [], "the base moved since: tried again");
   assert.deepEqual(stuckImpacts(dueStack({ b: { notFollowing: mark } }), mailbox({ [C]: [B] }, { tips: { "feat/b": undefined } })), []);
+  assert.deepEqual(stuckImpacts(dueStack(), mailbox({ [C]: [B] }, { tips: { "feat/a": A0 } })), [], "the last fetch is older than the correction's push");
   const ready = mailbox({ [B]: [A1], [C]: [B, A1] });
   assert.deepEqual(stuckImpacts(dueStack(), ready), [], "ready: its session's");
   assert.deepEqual(stuckImpacts(dueStack({ b: { impact: { state: "running", corrections: [ENTRY] }, notFollowing: mark } }), mailbox({ [C]: [B, A1] })), [], "a running one is its session's");

@@ -45,7 +45,7 @@ import { branchFate, isRetired, retired, worktreeFate } from "./lib/retire.mjs";
 import { correctionEnded, correctionMoved, correctionPrompt, correctionRechecked, correctionsDue, nextCorrection, nextRunnable, parseCorrectionName, stuckCorrections, withCorrectionsHeld } from "./lib/corrections.mjs";
 import { isBlockedByCheck, nextRecheck, recheckEnded, recheckedNote } from "./lib/recheck.mjs";
 import { finishesFirstReason, interruptedItems, judgeResumed, logsJudgedTogether, resumableSession, resumePrompt, sessionIdOf } from "./lib/interruptions.mjs";
-import { impactAnswerName, impactEnded, impactProblem, impactPrompt, impactStarted, impactsDue, judgeImpact, nextImpact, propagationRecorded } from "./lib/impact.mjs";
+import { impactAnswerName, impactEnded, impactProblem, impactPrompt, impactStarted, impactsDue, judgeImpact, nextImpact, propagationRecorded, stuckImpactEnded, stuckImpacts } from "./lib/impact.mjs";
 import { branchChanges, branchChangeText, isUpkeepDue, judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted, upkeepStatus, wasShortTried } from "./lib/upkeep.mjs";
 import { isSmallConflict, leftMarkers, readConflict, shortUpkeepPrompt, unmergedFiles } from "./lib/small-conflict.mjs";
 
@@ -2132,6 +2132,31 @@ const withPropagation = (tasks, corrections, propagation) =>
   );
 
 /**
+ * ROL-R10: each impact that can no longer become ready ended, with why on its task and on the corrections it was for, by the
+ * mailbox as last fetched. At each step, a build session running or not: it would hold the impacts above it until that ends.
+ */
+const endStuckImpacts = (paths, dryRun) => {
+  const { checkout } = paths;
+  const tasks = readTasks(paths.tasks);
+  if (!Object.values(tasks).some((task) => task.impact?.state === "due")) return;
+  const stuck = stuckImpacts(tasks, { merged: mergedTasks(checkout, tasks, { fetch: false }), tips: fetchedTips(checkout), contains: (lower, upper) => contains(checkout, lower, upper) });
+  const ended = stuck.filter(({ id, corrections, result, reason }) => {
+    if (dryRun) {
+      console.log(`(dry run) ${id}: would end its impact (${result}: ${reason})`);
+      return false;
+    }
+    const summary = cutText(reason);
+    // Read again: an earlier one's propagation may have changed this task's file.
+    const task = stuckImpactEnded(readTasks(paths.tasks)[id], { corrections, result, reason: summary, now: new Date() });
+    if (!tryWrite(`${id}: its task file`, () => writeTask(paths.tasks, task))) return false;
+    for (const corrected of withPropagation(readTasks(paths.tasks), corrections, { task: id, result, summary })) tryWrite(`${corrected.id}: its task file`, () => writeTask(paths.tasks, corrected));
+    console.log(`${id}: its impact ended without a session (${result}: ${summary})`);
+    return true;
+  });
+  if (ended.length > 0) tryWrite("the director's folder commit", () => commitFolder(paths.folder, `director: impacts that can't start ended: ${ended.map(({ id }) => id).join(", ")}`.slice(0, 200)));
+};
+
+/**
  * FLW-R11, R12: the running impact session settled, at each step while one runs (the step holds after it): still
  * running (said), or ended: what it changed checked and pushed, its result recorded on the task and on each
  * correction it read; a stop or the quota leave it due. The answer set aside and its folder put back in every case.
@@ -2864,6 +2889,8 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
     diskHeld(paths, [], dryRun);
     return { state: "idle", settings };
   }
+  // ROL-R10: first, so that the impact above an ended one counts as due in this step.
+  if (!stopRequested) endStuckImpacts(paths, dryRun);
   const tasks = readTasks(paths.tasks);
   const items = roadmap.ok ? roadmap.items : [];
   // ROL-R16: with wrong settings nothing starts, a correction included: nothing is interrupted for it.
