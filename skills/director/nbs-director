@@ -5,6 +5,8 @@
 #        nbs-director full-check   (a session's full check, in the project's checkout or a worktree of it, CHK-D6)
 #        nbs-director check <folder> [--against <project>]   (every problem of a roadmap folder, changing nothing;
 #                                  --against: as it would be in the project's director's folder, CUT-R11, CUT-D23)
+#        nbs-director prove-builders <project> <n> [--dry-run]   (asks the loop for the proof that n full checks pass at
+#                                  once here, DIR-R16)
 # Every command is printed before it runs. Bash, not Node: a tmux launcher that runs only inside the Linux VM.
 set -euo pipefail
 
@@ -19,6 +21,12 @@ fi
 if [ "${1:-}" = check ] && [ $# -ge 2 ]; then
   shift
   exec "${NBS_NODE:-/opt/nbs/node/bin/node}" "${NBS_DIRECTOR_CHECK:-$HOME/.claude/skills/director/director-check.mjs}" "$@"
+fi
+
+# DIR-R16: the request for a builders' proof; alone, it is the project of that name. (Both paths: for tests only.)
+if [ "${1:-}" = prove-builders ] && [ $# -ge 2 ]; then
+  shift
+  exec "${NBS_NODE:-/opt/nbs/node/bin/node}" "${NBS_DIRECTOR_PROVE_BUILDERS:-$HOME/.claude/skills/director/director-prove-builders.mjs}" "$@"
 fi
 
 run() { printf '+ %s\n' "$*"; "$@"; }

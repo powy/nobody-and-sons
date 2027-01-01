@@ -256,13 +256,32 @@ test("PRM-R2, PRM-D20: a branch's kit report gives its PR's title and descriptio
   assert.equal(create.stdin, "The cart, kept per session.\n\nReport: docs/reports/2026-12-12-1015Z_none_cart.md\n");
 });
 
-test("PRM-R2, PRM-D20: a kit report whose title hasn't the branch's type stops before GitHub, naming the report", () => {
+test("SND-R8: a kit report whose title has another type than the branch gives the PR its title", () => {
   const p = fresh();
-  withKitReport(p, "docs(cart): the cart");
+  withKitReport(p, "fix(cart): keep the items");
+  const result = runPr(config, p.project, "feat/cart", p.options);
+  assert.equal(result.ok, true, result.error);
+  const [create] = creates(p);
+  assert.equal(create.args[create.args.indexOf("--title") + 1], "fix(cart): keep the items");
+});
+
+test("SND-R8: a kit report's title past GitHub's limit stops before GitHub, whatever its type", () => {
+  const p = fresh();
+  withKitReport(p, `fix(cart): ${"x".repeat(300)}`);
+  const result = runPr(config, p.project, "feat/cart", p.options);
+  assert.equal(result.ok, false);
+  assert.match(result.error, /longer than 256 characters/);
+  assert.match(result.error, /kit report/);
+  nothingReachedGitHub(p, "feat/cart");
+});
+
+test("SND-R8, PRM-D20: a kit report whose title a PR can't take stops before GitHub, naming the report", () => {
+  const p = fresh();
+  withKitReport(p, "style(cart): the cart");
   const result = runPr(config, p.project, "feat/cart", p.options);
   assert.equal(result.ok, false);
   assert.match(result.error, /2026-12-12-1015Z_none_cart\.md/);
-  assert.match(result.error, /feat\(<scope>\)/);
+  assert.match(result.error, /style\(cart\): the cart/);
   nothingReachedGitHub(p, "feat/cart");
 });
 

@@ -39,6 +39,8 @@ export const DEFAULT_SETTINGS = Object.freeze({
   upkeepSmallEffort: "low",
   // REV-R5 (REV-D8): the tasks of one item a turn takes before the next item's turn.
   slicesPerTurn: 4,
+  // ROL-R16: a correction interrupts the running task, which goes on afterwards; false: it waits for its session's end.
+  correctionsInterrupt: true,
 });
 
 const isPlainObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
@@ -81,6 +83,7 @@ const TOP_KEYS = {
   upkeepSmallModel: { check: (value) => value === null || isModel(value), expected: `${MODEL.expected}, or null (upkeepModel)` },
   upkeepSmallEffort: EFFORT,
   slicesPerTurn: { check: isWholeFrom(1), expected: "a whole number from 1" },
+  correctionsInterrupt: { check: isBoolean, expected: "true or false" },
 };
 
 // Each role's model and effort, and the model it takes when its own is null.

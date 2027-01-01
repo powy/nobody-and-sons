@@ -12,18 +12,20 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { format, parseArgs } from "node:util";
-import { CHECK_PASSES, checkPassPath, isCheckPassName, PASS_LIFETIME_MS, reusablePassTime, reuseNote } from "./lib/check-passes.mjs";
-import { cleanCopy, dropCleanCopy, restoreCopy } from "./lib/clean-copy.mjs";
+import { CHECK_PASSES, checkPassPath, commandHash, isCheckPassName, PASS_LIFETIME_MS, reusablePassTime, reuseNote } from "./lib/check-passes.mjs";
+import { buildersAllowed, BUILDERS_PROOF, buildersText, parseProofs, parseRequest, PROOF_NUMBERS, PROOF_REQUEST, proofRecord, proofText, provenSince, withdrawnProof, withProof } from "./lib/builders-proof.mjs";
+import { contendedFailure, isRunName, notedRun, readRuns } from "./lib/check-runs.mjs";
+import { cleanCopy, composeProjectOf, copyEnvironment, dropCleanCopy, restoreCopy } from "./lib/clean-copy.mjs";
 import { readTasks, writeWhole } from "./lib/files.mjs";
 import { takeLock } from "./lib/lock.mjs";
-import { bootId, groupAlive, identityOf, readStat } from "./lib/proc.mjs";
+import { bootId, groupAlive, identityOf, readStat, signalGroup } from "./lib/proc.mjs";
 import { git, GIT_ENV, GIT_TIMEOUT_MS } from "./lib/git.mjs";
 import { contains, mergedNow, mergedTasks } from "./lib/merged.mjs";
 import { sessionRunning } from "./lib/process.mjs";
 import { ALLOWED_STATUSES, lastRateLimitStatus } from "./lib/quota.mjs";
 import { parseRoadmap } from "./lib/roadmap.mjs";
 import { countUnreviewed, fillDecision, mergeFill, roadmapDone } from "./lib/fill.mjs";
-import { reviewCopyPath, reviewDocumentOf, reviewDocumentProblems, withStackLine } from "./lib/review.mjs";
+import { lastCommitProblem, reviewCopyPath, reviewDocumentOf, reviewDocumentProblems, withStackLine } from "./lib/review.mjs";
 import { checksRecord, checksRecordPath, checksRecordText } from "./lib/checks-record.mjs";
 import { buildCacheFlag, cleanupCommands, cleanupDue, cleanupLine, diskHold, DOCKER_TIMEOUT_MS, freeBytesOf as freeBytesMeasured, freeBytesOverride, plainCount } from "./lib/disk.mjs";
 import { claudeFlags, parseSettings } from "./lib/settings.mjs";
@@ -36,9 +38,10 @@ import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/task
 import { nextTurn, stackLine } from "./lib/turns.mjs";
 import { olderApprovals, parseApprovedSpecs, parseNameStatus, sameSpecForASlice, specStatus, specWaits } from "./lib/stack.mjs";
 import { coveredBy, fullVerdict, stackPlan, stacksOf, stackToCheck, stackWaits } from "./lib/stack-check.mjs";
-import { followBase, followDecision, followed, followOrder, listed, notFollowing, workTipOf } from "./lib/follow.mjs";
+import { baseMergeSubject, conflictText, followBase, followDecision, followed, followOrder, listed, mergedBase, notFollowing, workTipOf } from "./lib/follow.mjs";
 import { branchFate, isRetired, retired, worktreeFate } from "./lib/retire.mjs";
-import { correctionEnded, correctionMoved, correctionPrompt, nextCorrection, parseCorrectionName } from "./lib/corrections.mjs";
+import { correctionEnded, correctionMoved, correctionPrompt, interruptingCorrection, nextCorrection, parseCorrectionName } from "./lib/corrections.mjs";
+import { finishesFirstReason, interruptedItems, judgeResumed, logsJudgedTogether, resumableSession, resumePrompt, sessionIdOf } from "./lib/interruptions.mjs";
 import { impactAnswerName, impactEnded, impactProblem, impactPrompt, impactStarted, impactsDue, judgeImpact, nextImpact, propagationRecorded } from "./lib/impact.mjs";
 import { branchChanges, branchChangeText, judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted, upkeepStatus, wasShortTried } from "./lib/upkeep.mjs";
 import { isSmallConflict, leftMarkers, readConflict, shortUpkeepPrompt, unmergedFiles } from "./lib/small-conflict.mjs";
@@ -46,6 +49,9 @@ import { isSmallConflict, leftMarkers, readConflict, shortUpkeepPrompt, unmerged
 const USAGE = "usage: director-loop [--dry-run] [--once] [project]";
 const GATE = join(dirname(fileURLToPath(import.meta.url)), "director-gate.mjs");
 const WATCHED_CHECK = join(dirname(fileURLToPath(import.meta.url)), "director-watched-check.mjs");
+const CHECKS_AT_ONCE = join(dirname(fileURLToPath(import.meta.url)), "director-checks-at-once.mjs");
+// DIR-D25: how long a full check that failed beside another waits to run again alone.
+const ALONE_WAIT_MS = 30 * 60_000;
 // DIRECTOR_TEST_STEP_PAUSE_MS: a test's shorter pause between steps (a plain number of milliseconds).
 const STEP_PAUSE_MS = plainCount(process.env.DIRECTOR_TEST_STEP_PAUSE_MS) ?? 60_000;
 const STOP_GRACE_MS = 60_000;
@@ -70,8 +76,8 @@ const parseArguments = (args) => {
 };
 
 /**
- * DIR-R8, DIR-D23: the task's review document, { text, problem }: its text ("" when there is none, null when git can't
- * read it) and what is wrong with it, or null: the branch must add one (relative to the mailbox's main as last fetched),
+ * DIR-R8, DIR-D23: the task's review document, { path, text, problem }: its text ("" when there is none, null when git
+ * can't read it) and what is wrong with it, or null: the branch must add one (relative to the mailbox's main as last fetched),
  * a kit report named for the task, with its title, header and every section's text.
  */
 const readReviewDocument = (checkout, task) => {
@@ -83,7 +89,42 @@ const readReviewDocument = (checkout, task) => {
   const shown = git(checkout, "show", `HEAD:${path}`);
   if (shown.status !== 0) return { text: null, problem: `can't read ${path} (git): ${shown.err}` };
   const problems = reviewDocumentProblems(shown.out, path);
-  return { text: shown.out, problem: problems.length ? `no review document: ${path}: ${problems.join(", ")}` : null };
+  return { path, text: shown.out, problem: problems.length ? `no review document: ${path}: ${problems.join(", ")}` : null };
+};
+
+/**
+ * ROL-R2: whether a commit is a merge as the loop makes them: a base of the mailbox into the task's branch, in the
+ * loop's words, holding exactly what git merges by itself.
+ */
+const isBaseMerge = (checkout, branch, { subject, tree, parents }) => {
+  const base = mergedBase(subject, branch);
+  if (base === null || parents.length !== 2) return false;
+  // main too: a base merged since may be gone from the mailbox.
+  if (![`origin/${base}`, "origin/main"].some((ref) => contains(checkout, parents[1], ref))) return false;
+  const merged = git(checkout, "merge-tree", "--write-tree", "--no-messages", ...parents);
+  return merged.status === 0 && merged.out === tree;
+};
+
+/**
+ * ROL-R2: the last commit the session left, from `ref` down, the loop's merges on top skipped (made before a retry,
+ * FLW-R3): { commit, subject }, or { problem } when git can't read it.
+ */
+const lastSessionCommit = (checkout, branch, ref) => {
+  const shown = git(checkout, "show", "-s", "--format=%H%n%T%n%P%n%s", ref);
+  if (shown.status !== 0) return { problem: shown.err };
+  const [commit, tree, parents, subject] = shown.out.split("\n");
+  const read = { commit, tree, parents: parents.split(" ").filter(Boolean), subject: subject ?? "" };
+  return isBaseMerge(checkout, branch, read) ? lastSessionCommit(checkout, branch, read.parents[0]) : read;
+};
+
+/** ROL-R2: why the last commit of the task's branch isn't its report (lastCommitProblem), or null. */
+const readLastCommit = (checkout, task, reportPath) => {
+  const unread = (err) => `can't read the last commit of ${task.branch} (git): ${err}`;
+  const last = lastSessionCommit(checkout, task.branch, `refs/heads/${task.branch}`);
+  if (last.problem !== undefined) return unread(last.problem);
+  const changed = git(checkout, "diff", "--name-only", "--no-renames", "-z", `${last.commit}^1`, last.commit);
+  if (changed.status !== 0) return unread(changed.err);
+  return lastCommitProblem({ subject: last.subject, changedPaths: changed.out.split("\0").filter(Boolean), reportPath, branch: task.branch, id: task.id });
 };
 
 /**
@@ -187,10 +228,10 @@ const commitFolder = (folder, message, paths = ["."], { always = false } = {}) =
   else if (always) mustGit(folder, "commit", "-q", "--allow-empty", "-m", message);
 };
 
-/** DIR-R12: the paths changed from outside: anything but the loop's own (tasks/, status.json, reviews/, checks/) and nbs's files. */
+/** DIR-R12: the paths changed from outside: anything but the loop's own (tasks/, status.json, reviews/, checks/, the builders' proofs) and nbs's files. */
 const outsideChanges = (folder) => {
   if (git(folder, "rev-parse", "--git-dir").status !== 0) return [];
-  const listed = spawnSync("git", ["status", "--porcelain", "-z", "--untracked-files=all", "--", ".", NOT_NBS, NOT_FILL, NOT_PASSES, ":(exclude)tasks", ":(exclude)status.json", ":(exclude)reviews", ":(exclude)checks"], { cwd: folder, encoding: "utf8", env: GIT_ENV }).stdout ?? "";
+  const listed = spawnSync("git", ["status", "--porcelain", "-z", "--untracked-files=all", "--", ".", NOT_NBS, NOT_FILL, NOT_PASSES, ":(exclude)tasks", ":(exclude)status.json", ":(exclude)reviews", ":(exclude)checks", `:(exclude)${BUILDERS_PROOF}`], { cwd: folder, encoding: "utf8", env: GIT_ENV }).stdout ?? "";
   // -z: "XY path" entries ended by NUL; a rename adds its old path as the next entry (also changed from outside).
   return listed.split("\0").filter(Boolean).map((entry) => (/^[ MADRCU?!]{2} /.test(entry) ? entry.slice(3) : entry));
 };
@@ -363,18 +404,22 @@ const runCheck = (paths, task, settings, checkout) => {
 
 // The time limit rounded: Node refuses one that is not a whole number of milliseconds.
 /**
- * One run of the full check in its copy, its output appended to `log`: spawnSync's result, and the tail of what this run
- * wrote. `watch` ({ checkout, tips }, CHK-D8): the run is ended once main holds one of these tips, `merged` then said.
+ * One run of the full check of `tip` in its copy, its output appended to `log`: spawnSync's result, the tail of what this
+ * run wrote, and whether another full check ran `beside` it (DIR-D25). `watch` ({ checkout, tips }, CHK-D8): the run is
+ * ended once main holds one of these tips, `merged` then said.
  */
-const runInCopy = ({ fullCheckCommand, taskHours }, copyPath, log, watch) => {
+const runInCopy = (paths, settings, { copyPath, tip, log, watch }) => {
+  const { fullCheckCommand, taskHours } = settings;
+  const env = { ...process.env, ...copyEnvironment(settings, copyPath) };
   const output = openSync(log, "a");
   try {
     const from = fstatSync(output).size;
     const timeout = Math.round(taskHours * HOUR_MS);
-    const result = watch
-      ? runWatched({ command: fullCheckCommand, timeoutMs: timeout, ...watch }, copyPath, output)
-      : spawnSync("sh", ["-c", fullCheckCommand], { cwd: copyPath, stdio: ["ignore", output, output], timeout });
-    return { result, log, tail: logTail(readFrom(log, from)) };
+    const { ran: result, beside } = notedRun(paths.folder, settings, tip, () =>
+      watch
+        ? runWatched({ command: fullCheckCommand, timeoutMs: timeout, ...watch }, copyPath, output, env)
+        : spawnSync("sh", ["-c", fullCheckCommand], { cwd: copyPath, stdio: ["ignore", output, output], timeout, env }));
+    return { result, log, tail: logTail(readFrom(log, from)), beside };
   } finally {
     closeSync(output);
   }
@@ -384,8 +429,8 @@ const runInCopy = ({ fullCheckCommand, taskHours }, copyPath, log, watch) => {
  * CHK-D8: a command run through director-watched-check: spawnSync's result, with `merged` when its branch's merge ended
  * it, or `unwatched` when the watcher itself died: that says nothing of the code, and what it had started is ended.
  */
-const runWatched = (watched, cwd, output) => {
-  const watcher = spawnSync(process.execPath, [WATCHED_CHECK, JSON.stringify(watched)], { cwd, stdio: ["ignore", output, output, "pipe"], encoding: "utf8" });
+const runWatched = (watched, cwd, output, env) => {
+  const watcher = spawnSync(process.execPath, [WATCHED_CHECK, JSON.stringify(watched)], { cwd, env, stdio: ["ignore", output, output, "pipe"], encoding: "utf8" });
   const [started, ended] = (watcher.output?.[3] ?? "").split("\n").filter(Boolean).map((line) => JSON.parse(line));
   if (ended === undefined) {
     if (started !== undefined && groupAlive(started.group)) process.kill(-started.group, "SIGKILL");
@@ -402,6 +447,14 @@ const cutShort = ({ merged, unwatched }) => {
   return unwatched ? { failure: { result: "failed", reason: `the full check could not be run: ${unwatched}` } } : null;
 };
 
+/** DIR-D25: waits until no other full check runs, ALONE_WAIT_MS at most, or until a stop is requested. */
+const waitAlone = (paths, task) => {
+  const isOtherRunning = () => readRuns(paths.folder).some((run) => run.endedAt === undefined && run.pid !== process.pid);
+  if (!isOtherRunning()) return;
+  console.log(`${task.id}: another full check runs: the second run waits for its end, ${ALONE_WAIT_MS / 60_000} minutes at most`);
+  for (const deadline = Date.now() + ALONE_WAIT_MS; isOtherRunning() && Date.now() < deadline && !existsSync(join(paths.folder, ".nbs-stop-requested")); ) sleep(1000);
+};
+
 /**
  * CHK-R1, R4, R5: the full check command in a clean copy of `tip`: { failure, recordExtras }. `failure`: null when it passes, else
  * the attempt's end (failed with its tail for the retry, or blocked on exit 75). CHK-D7: a failed run is followed by one
@@ -416,7 +469,7 @@ const runFullCheck = (paths, task, settings, checkout, tip, watch) => {
   const copy = cleanCopy(checkout, tip, task.id);
   if (copy.problem !== undefined) return { failure: { result: "failed", reason: `the clean copy of ${tip.slice(0, 12)} for the full check could not be made: ${copy.problem}` } };
   try {
-    const first = runInCopy(settings, copy.path, checkLogPath(paths, task), watch);
+    const first = runInCopy(paths, settings, { copyPath: copy.path, tip, log: checkLogPath(paths, task), watch });
     const cutFirst = cutShort(first.result);
     if (cutFirst !== null) return cutFirst;
     const firstFailure = fullCheckVerdict({ ...first, command });
@@ -425,7 +478,8 @@ const runFullCheck = (paths, task, settings, checkout, tip, watch) => {
     const problem = restoreCopy(copy.path, tip);
     console.log(`${task.id}: ${firstFailure.reason}: ${problem === null ? "run once more" : `no second run: ${problem}`}`);
     if (problem !== null) return { failure: firstFailure };
-    const second = runInCopy(settings, copy.path, checkLogPath(paths, task, 2), watch);
+    if (first.beside) waitAlone(paths, task);
+    const second = runInCopy(paths, settings, { copyPath: copy.path, tip, log: checkLogPath(paths, task, 2), watch });
     const cutSecond = cutShort(second.result);
     if (cutSecond !== null) return cutSecond;
     const failure = fullCheckVerdict({ ...second, command, firstLog: first.log });
@@ -470,12 +524,12 @@ const passTimeOf = (paths, { fullCheckCommand, reuseFullCheck }, tip) => {
   }
 };
 
-/** CHK-D6: the passes too old to be reused removed, by their files' age (one may be unreadable). Never throws. */
+/** CHK-D6, DIR-D25: the passes too old to be reused removed, and the runs' notes as old, by their files' age (one may be unreadable). Never throws. */
 const dropOldPasses = (paths) => {
   const passes = join(paths.folder, CHECK_PASSES);
   try {
     if (!existsSync(passes)) return;
-    const old = readdirSync(passes).filter(isCheckPassName).map((name) => join(passes, name)).filter((path) => Date.now() - statSync(path).mtimeMs >= PASS_LIFETIME_MS);
+    const old = readdirSync(passes).filter((name) => isCheckPassName(name) || isRunName(name)).map((name) => join(passes, name)).filter((path) => Date.now() - statSync(path).mtimeMs >= PASS_LIFETIME_MS);
     for (const path of old) rmSync(path, { force: true });
   } catch (error) {
     console.log(`old passes of the full check are kept in ${passes}: ${error.message}`);
@@ -494,13 +548,20 @@ const reusedPassNote = (paths, task, settings, tip) => {
 
 /**
  * What a done session left out, before any check or push, as generalReviewVerdict says it: its review document (DIR-R8),
- * the agents its own log shows (CHK-R9), and the general review its prompt gave a command for (CUT-R6).
+ * the agents its own log shows, with those of the attempts whose session it went on in (CHK-R9, ROL-R16), that document
+ * as its last commit (ROL-R2), and the general review its prompt gave a command for (CUT-R6). The agents and the last
+ * commit are told together, so one retry can mend both.
  */
 const judgeReviews = (paths, task, checkout) => {
-  const { text: documentText, problem } = readReviewDocument(checkout, task);
-  const { session, generalReviewCommand } = task.attempts.at(-1);
-  const logText = readIfPresent(join(paths.sessions, session)) ?? "";
-  const failure = problem === null ? reviewMissingVerdict(logText) : { result: "failed", reason: problem };
+  const { path, text: documentText, problem } = readReviewDocument(checkout, task);
+  const { generalReviewCommand, correction } = task.attempts.at(-1);
+  const logText = logsJudgedTogether(task.attempts)
+    .map((session) => readIfPresent(join(paths.sessions, session)) ?? "")
+    .join("\n");
+  // The agents first: refusedFor (review-ran.mjs) knows their refusal by the reason's start. A correction isn't judged by
+  // its last commit until ROL-S12, nor the answer to a blocked task never delivered (FLW-R10), a correction too, until ROL-S13.
+  const reasons = problem === null ? [reviewMissingVerdict(logText)?.reason, correction ? null : readLastCommit(checkout, task, path)].filter(Boolean) : [problem];
+  const failure = reasons.length > 0 ? { result: "failed", reason: reasons.join("; ") } : null;
   return generalReviewVerdict({ command: generalReviewCommand ?? null, logText, documentText, attempts: task.attempts, failure });
 };
 
@@ -533,13 +594,14 @@ const deliver = (paths, task, settings, judged, checkout = paths.checkout) => {
 };
 
 /** DIR-R11: ends the running attempt when it is over; returns the task as it now stands. */
-// `signalled`: the tasks whose session got the stop's SIGINT this step: alive when the stop came, judged as such.
+// `signalled`: the tasks whose session got the stop's, or the correction's (`interruptedFor`, ROL-R16), SIGINT this
+// step: alive when it came, judged as such.
 // DSK-Q7: tasks whose ended state could not be written (a full disk): kept in memory, written again at the next step.
 // Without it the next step would read "running" from the file and judge, check and push the same attempt again.
 // Kept in this process only: a restart meets the attempt again (a second full check; the same push changes nothing).
 const unsaved = new Map();
 
-const settleRunning = (paths, task, settings, { now, stopRequested, dryRun, signalled = new Set() }) => {
+const settleRunning = (paths, task, settings, { now, stopRequested, interruptedFor, dryRun, signalled = new Set() }) => {
   const kept = unsaved.get(task.id);
   if (kept && !dryRun) {
     if (tryWrite(`${task.id}: its task file`, () => writeTask(paths.tasks, kept))) unsaved.delete(task.id);
@@ -549,7 +611,8 @@ const settleRunning = (paths, task, settings, { now, stopRequested, dryRun, sign
   const sessionPath = join(paths.sessions, attempt.session);
   const outcomePath = join(paths.tasks, `${task.id}.outcome.json`);
   const alive = signalled.has(task.id) || sessionAlive(attempt);
-  const judged = judgeAttempt({ task, now, alive, taskHours: settings.taskHours, quotaRefused: quotaRefused(sessionPath), stopRequested, outcomeText: readIfPresent(outcomePath) });
+  const answered = judgeAttempt({ task, now, alive, taskHours: settings.taskHours, quotaRefused: quotaRefused(sessionPath), stopRequested, interruptedFor, outcomeText: readIfPresent(outcomePath) });
+  const judged = judgeResumed(answered, { attempt, alive, logText: readIfPresent(sessionPath) ?? "" });
   if (judged === null) {
     console.log(`${task.id}: its session is running (attempt ${task.attempts.length}, since ${attempt.startedAt})`);
     return task;
@@ -572,7 +635,9 @@ const settleRunning = (paths, task, settings, { now, stopRequested, dryRun, sign
     else removeWorktree(paths.checkout, attempt.checkout);
   }
   if (gone) git(paths.checkout, "worktree", "prune");
-  const attemptEnded = { ...endAttempt(task, { now: new Date(), ...result }, settings.maxAttempts), ...(result.pushed ?? {}) };
+  // ROL-R16: what the interrupted session is resumed by, read once it has ended.
+  const sessionId = result.result === "interrupted" && !result.notResumed ? sessionIdOf(readIfPresent(sessionPath) ?? "") : undefined;
+  const attemptEnded = { ...endAttempt(task, { now: new Date(), ...result, sessionId }, settings.maxAttempts), ...(result.pushed ?? {}) };
   // FLW-R12: a correction ends with its attempt when the task is done or blocked; else it stays pending, tried again.
   const correctionEnds = attempt.correction && ["done", "blocked"].includes(attemptEnded.state);
   const ended = correctionEnds ? endCorrection(paths, attemptEnded, attempt.correction, result) : attemptEnded;
@@ -686,6 +751,56 @@ const correctionStep = (paths, project, settings, dryRun, roadmap) => {
   return started ? "started" : "held";
 };
 
+/**
+ * ROL-R16, ROL-Q20: whether a pending correction interrupts the live sessions (the tasks', the fill's): { file } when it
+ * does, { wait: { file, reason } } when it would but something holds it, {} when none would. The holds of a correction's
+ * start are asked now, while the session can still go on (DIR-R2), the disk's without its Docker cleanup (DSK-R1).
+ */
+const interruptionOf = (paths, project, settings, { tasks, items, dryRun }) => {
+  const names = pendingCorrections(paths);
+  if (names.length === 0) return {};
+  const running = Object.values(tasks).filter((task) => task.state === "running" && sessionAlive(task.attempts.at(-1)));
+  const fill = readFill(paths.fill);
+  if (running.length === 0 && !(fill?.running && sessionAlive(fill))) return {};
+  const file = interruptingCorrection({ names, tasks, merged: mergedTasks(paths.checkout, tasks, { fetch: false }), items, ended: new Set(correctionsIn(paths, "done")) });
+  if (file === null) return {};
+  const holdReason = () => {
+    const hold = checksHold(settings) ?? measureDiskHold();
+    if (hold !== null) return hold.reason;
+    const gate = askGate(project, dryRun);
+    return gate.go ? null : "the quota gate says to wait";
+  };
+  const reason = finishesFirstReason(running, settings) ?? holdReason();
+  return reason === null ? { file } : { wait: { file, reason } };
+};
+
+/**
+ * ROL-R16: the first interrupted task whose item the roadmap still has goes on, on the base it followed, under the holds
+ * of any start; a stop item doesn't hold it: it was running. "started", "held", or null (no task to go on with).
+ */
+const resumeInterrupted = (paths, project, settings, items, running, dryRun) => {
+  const tasks = readTasks(paths.tasks);
+  const [item] = interruptedItems(items, tasks);
+  if (item === undefined) return null;
+  if (fullCheckHeld(paths, settings, dryRun)) return "held";
+  const gate = askGate(project, dryRun);
+  if (!gate.go) {
+    console.log(`${item.id}, interrupted by a correction, waits for the quota gate: ${gate.report}`);
+    return "held";
+  }
+  if (diskHeld(paths, running, dryRun)) return "held";
+  if (dryRun) {
+    console.log(`(dry run) would go on with ${item.id}, interrupted by a correction, on ${item.branch}`);
+    return "held";
+  }
+  const task = tasks[item.id];
+  const base = followBase(task, tasks, mergedTasks(paths.checkout, tasks, { fetch: true }));
+  return startSession(paths, project, item, tasks, settings, running, { base, stack: task.stack }) ? "started" : "held";
+};
+
+/** ROL-R16: the status file's `correctionWaits`, why a correction doesn't interrupt what runs: absent when none waits so. */
+const recordCorrectionWait = (paths, wait) => recordStatusField(paths, "correctionWaits", wait);
+
 /** DIR-R13: the status file as it is (parseStatus); empty too when it can't be read: the loop goes on. */
 const readStatus = (paths) => {
   try {
@@ -697,12 +812,15 @@ const readStatus = (paths) => {
 const writeStatus = (paths, status) =>
   tryWrite("status.json", () => writeWhole(paths.folder, join(paths.folder, "status.json"), `${JSON.stringify({ ...status, updatedAt: new Date().toISOString() }, null, 2)}\n`));
 
-/** REV-R6: the status file's `specs`, the specs approved at an older version: absent when there is none. */
-const recordOlderSpecs = (paths, older) => {
-  const { specs, ...status } = readStatus(paths);
-  if (JSON.stringify(specs ?? []) === JSON.stringify(older)) return;
-  writeStatus(paths, older.length ? { ...status, specs: older } : status);
+/** One field of the status file, written only when it changed; `undefined` takes it out. */
+const recordStatusField = (paths, key, value) => {
+  const { [key]: known, ...status } = readStatus(paths);
+  if (JSON.stringify(known) === JSON.stringify(value)) return;
+  writeStatus(paths, value === undefined ? status : { ...status, [key]: value });
 };
+
+/** REV-R6: the status file's `specs`, the specs approved at an older version: absent when there is none. */
+const recordOlderSpecs = (paths, older) => recordStatusField(paths, "specs", older.length ? older : undefined);
 
 // CHK-R3: said once per loop run (and again after the command was set and unset).
 let checksHoldSaid = false;
@@ -772,6 +890,9 @@ const freeBytesOf = (path) => {
   return freeBytesMeasured(path);
 };
 
+/** DSK-R2: the disk's hold as measured now, or null. Nothing is cleaned up nor said. */
+const measureDiskHold = () => diskHold([homedir(), "/var/lib/docker"].map((path) => ({ path, freeBytes: freeBytesOf(path) })));
+
 // DSK-R2: said once when it starts and once when it lifts.
 let diskHoldSaid = false;
 
@@ -782,7 +903,7 @@ let diskHoldSaid = false;
  */
 const diskHeld = (paths, running, dryRun) => {
   cleanDocker(running, dryRun);
-  const hold = diskHold([homedir(), "/var/lib/docker"].map((path) => ({ path, freeBytes: freeBytesOf(path) })));
+  const hold = measureDiskHold();
   if (hold === null) {
     if (diskHoldSaid) console.log("the disk hold is lifted: free space is above the floor");
     diskHoldSaid = false;
@@ -792,6 +913,152 @@ const diskHeld = (paths, running, dryRun) => {
   diskHoldSaid = true;
   if (dryRun) return true;
   writeStatus(paths, { ...readStatus(paths), state: "waiting-for-disk", gate: { go: false, holds: [hold] } });
+  return true;
+};
+
+// ---- DIR-R16: several builders, once proven ----
+
+const readProofs = (paths) => parseProofs(readIfPresent(join(paths.folder, BUILDERS_PROOF)));
+const writeProofs = (paths, state) => writeWhole(paths.folder, join(paths.folder, BUILDERS_PROOF), `${JSON.stringify(state, null, 2)}\n`);
+
+/**
+ * DIR-D25: the proofs as they stand, taken back when a full check run since the last one that passed failed beside
+ * another and then passed alone: the VM doesn't hold what it proved. Said and committed; a dry run only says it.
+ */
+const currentProofs = (paths, settings, dryRun) => {
+  const state = readProofs(paths);
+  const { proven } = buildersAllowed(state, settings);
+  if (proven === 1) return state;
+  const failed = contendedFailure(readRuns(paths.folder), { since: provenSince(state), commandHash: commandHash(settings.fullCheckCommand) });
+  if (failed === undefined) return state;
+  const withdrawn = withdrawnProof({ at: new Date(), commit: failed.commit, reason: `the full check of ${failed.commit.slice(0, 12)} failed beside another one, then passed alone` });
+  const said = `the proof of ${proven} builders is withdrawn: ${withdrawn.withdrawn.reason}`;
+  console.log(`${dryRun ? "(dry run) " : ""}${said}`);
+  if (!dryRun && tryWrite(BUILDERS_PROOF, () => writeProofs(paths, withdrawn))) commitFolder(paths.folder, `director: ${said}`.slice(0, 200), [BUILDERS_PROOF]);
+  return withdrawn;
+};
+
+/** DIR-R16: the status file's `builders`: absent when one is asked. Its text is said in the log each time it changes. */
+const recordBuilders = (paths, builders, dryRun) => {
+  const { builders: previous, ...status } = readStatus(paths);
+  if (JSON.stringify(previous) === JSON.stringify(builders)) return;
+  if (builders !== undefined && builders.text !== previous?.text) console.log(builders.text);
+  if (!dryRun) writeStatus(paths, builders === undefined ? status : { ...status, builders });
+};
+
+/**
+ * DIR-R16: the settings with `allowedBuilders`: how many tasks may run now, maxConcurrentTasks counted up to the proven
+ * number. The big tests' own setting comes with their queue: null until then.
+ */
+const withAllowedBuilders = (paths, settings, dryRun) => {
+  if (settings.maxConcurrentTasks === 1) {
+    recordBuilders(paths, undefined, dryRun);
+    return { ...settings, allowedBuilders: 1 };
+  }
+  const { suiteCommand = null } = settings;
+  const state = currentProofs(paths, settings, dryRun);
+  const allowed = buildersAllowed(state, settings);
+  const text = buildersText(allowed, { suiteCommand, withdrawn: state.withdrawn });
+  recordBuilders(paths, { asked: allowed.asked, proven: allowed.proven, ...(suiteCommand === null ? {} : { suiteBeside: allowed.suiteBeside }), text }, dryRun);
+  return { ...settings, allowedBuilders: allowed.builders };
+};
+
+/**
+ * DIR-D24: these checks ({ name, command }) at the same moment, each in its own clean copy of `commit`:
+ * director-checks-at-once's answer, or { problem }.
+ */
+const runAtOnce = (paths, settings, commit, checks) => {
+  const copies = checks.map(({ name }) => cleanCopy(paths.checkout, commit, `proof.${name}`));
+  try {
+    const failed = copies.find((copy) => copy.problem !== undefined);
+    if (failed !== undefined) return { problem: `a clean copy of ${commit.slice(0, 12)} could not be made: ${failed.problem}` };
+    mkdirSync(paths.sessions, { recursive: true });
+    const started = `${stamp(new Date())}-${process.pid}`;
+    const asked = {
+      checks: checks.map(({ name, command }, index) => ({ command, cwd: copies[index].path, log: join(paths.sessions, `${started}-proof.${name}.check.log`), composeProject: composeProjectOf(copies[index].path) })),
+      timeoutMs: Math.round(settings.taskHours * HOUR_MS),
+      stopFile: join(paths.folder, ".nbs-stop-requested"),
+      groupsFd: 3,
+    };
+    const ran = spawnSync(process.execPath, [CHECKS_AT_ONCE, JSON.stringify(asked)], { stdio: ["ignore", "pipe", "inherit", "pipe"], encoding: "utf8" });
+    if (ran.status !== 0) {
+      // It died without ending them: nothing else would, and sessions may start beside them.
+      const groups = (ran.output?.[3] ?? "").split("\n").filter(Boolean).map(Number);
+      for (const group of groups.filter(groupAlive)) signalGroup(group, "SIGKILL");
+      return { problem: `the checks could not be run: ${ran.error?.message ?? ran.signal ?? `exit ${ran.status}`}` };
+    }
+    return JSON.parse(ran.stdout);
+  } catch (error) {
+    return { problem: error.message };
+  } finally {
+    for (const { path } of copies.filter((copy) => copy.path !== undefined)) dropCleanCopy(paths.checkout, path);
+  }
+};
+
+/** DIR-D24: the proof's runs, one full check alone, then `builders` at once with the big tests beside: { proof }, { stopped } or { problem }. */
+const runProof = (paths, settings, about) => {
+  const { commit, builders, command, suiteCommand } = about;
+  const alone = runAtOnce(paths, settings, commit, [{ name: "single", command }]);
+  if (alone.problem !== undefined || alone.stopped) return alone;
+  const [single] = alone.runs;
+  const { lowestFreeMemoryBytes, highestLoad } = alone;
+  if (single.result !== "pass") return { proof: proofRecord({ ...about, at: new Date(), single, runs: [], suite: null, lowestFreeMemoryBytes, highestLoad }) };
+  const checks = Array.from({ length: builders }, (_, index) => ({ name: String(index + 1), command }));
+  const together = runAtOnce(paths, settings, commit, [...checks, ...(suiteCommand === null ? [] : [{ name: "suite", command: suiteCommand }])]);
+  if (together.problem !== undefined || together.stopped) return together;
+  const runs = together.runs.slice(0, builders);
+  const suite = together.runs[builders] ?? null;
+  return { proof: proofRecord({ ...about, at: new Date(), single, runs, suite, lowestFreeMemoryBytes: together.lowestFreeMemoryBytes, highestLoad: together.highestLoad }) };
+};
+
+/**
+ * DIR-R16, DIR-D24: the proof asked for, run with no session running; while one runs, nothing new starts. Recorded as not
+ * passed before it runs, its request gone: a VM that dies under it neither counts it nor tries it again. Returns whether
+ * the step was used.
+ */
+const proofStep = (paths, settings, running, dryRun) => {
+  const requestPath = join(paths.folder, PROOF_REQUEST);
+  const request = readIfPresent(requestPath);
+  if (request === undefined) return false;
+  const builders = parseRequest(request);
+  const refusal = builders === null ? `${JSON.stringify(request.trim().slice(0, 50))} is not ${PROOF_NUMBERS}` : checksHold(settings)?.reason;
+  if (refusal !== undefined) {
+    console.log(`${dryRun ? "(dry run) " : ""}the proof of several builders is refused, its request removed: ${refusal}`);
+    if (!dryRun) rmSync(requestPath, { force: true });
+    return false;
+  }
+  const name = `the proof of ${builders} builders`;
+  if (running.length > 0) {
+    console.log(`${name} waits for the running sessions to end: nothing new starts before it`);
+    return true;
+  }
+  if (dryRun) {
+    console.log(`(dry run) would run ${name}: ${settings.fullCheckCommand}`);
+    return true;
+  }
+  if (diskHeld(paths, [], dryRun)) return true;
+  const fetched = git(paths.checkout, "fetch", "-q", "origin");
+  const main = git(paths.checkout, "rev-parse", "-q", "--verify", "origin/main");
+  if (fetched.status !== 0 || main.status !== 0) {
+    console.log(`${name} waits: the mailbox's main can't be read: ${fetched.err || main.err || "timed out"}`);
+    return true;
+  }
+  const about = { commit: main.out, builders, command: settings.fullCheckCommand, suiteCommand: settings.suiteCommand ?? null };
+  const earlier = readIfPresent(join(paths.folder, BUILDERS_PROOF));
+  const state = parseProofs(earlier);
+  const notEnded = proofRecord({ ...about, at: new Date(), single: null, runs: [], suite: null, lowestFreeMemoryBytes: null, highestLoad: null });
+  if (!tryWrite(BUILDERS_PROOF, () => writeProofs(paths, withProof(state, notEnded)))) return true;
+  rmSync(requestPath, { force: true });
+  console.log(`${name} runs, on main at ${main.out.slice(0, 12)}: one full check alone, then ${builders} at once`);
+  const { proof, stopped, problem } = runProof(paths, settings, about);
+  if (proof === undefined) {
+    tryWrite(BUILDERS_PROOF, () => (earlier === undefined ? rmSync(join(paths.folder, BUILDERS_PROOF), { force: true }) : writeWhole(paths.folder, join(paths.folder, BUILDERS_PROOF), earlier)));
+    if (stopped) tryWrite(PROOF_REQUEST, () => writeWhole(paths.folder, requestPath, request));
+    console.log(stopped ? `${name} is stopped on request: it runs again at the next start` : `${name} could not be run, ask for it again: ${problem}`);
+    return true;
+  }
+  if (tryWrite(BUILDERS_PROOF, () => writeProofs(paths, withProof(state, proof)))) commitFolder(paths.folder, `director: proof of ${builders} builders ${proof.passed ? "passed" : "failed"} at ${main.out.slice(0, 12)}`, [BUILDERS_PROOF]);
+  console.log(proofText(proof));
   return true;
 };
 
@@ -809,7 +1076,7 @@ const prompt = ({ project, item, task, outcomePath, conflict, place, fullCheckCo
     `You are a task session of the director of ${project}, working unattended. Follow ${TASK_RULES} (a task session's rules: they say which parts of the director's rules in ${SKILL} apply to you) and the project's AGENTS.md.`,
     `Your task, one roadmap item: ${item.id}: ${item.title}. Work on the branch ${item.branch} (already checked out); commit your work there.`,
     place ? `Your branch's place in its stack (REV-D5): ${place}. In your review document's \`- **PR:**\` header line, write it in place of \`base: main\` (DIR-D23).` : "",
-    conflict ? `The mailbox's ${conflict.base} conflicts with ${item.branch} (${listed(conflict.files)}): before anything else, merge origin/${conflict.base} into it and resolve the conflicts in a merge commit, never a rebase.` : "",
+    conflict ? conflictText(conflict, item.branch) : "",
     task?.attempts.length ? `Earlier attempts of this task: ${task.attempts.map((attempt, index) => `attempt ${index + 1}: ${attempt.result}${attempt.reason ? ` (${attempt.reason})` : ""}`).join("; ")}.` : "",
     lastCheckText(task),
     fullCheckAdvice(fullCheckCommand, { reuse: reuseFullCheck }),
@@ -825,7 +1092,7 @@ const prompt = ({ project, item, task, outcomePath, conflict, place, fullCheckCo
  * The base merged into what the checkout has, git's result as it is (a conflict left in progress). FLW-D16: the host
  * pushes to GitHub only merges with this exact message. --ff: a fast-forward when possible, whatever merge.ff says.
  */
-const mergeCommit = (checkout, branch, base, commit) => git(checkout, "merge", "-q", "--ff", "--no-edit", "-m", `Merge branch '${base}' into ${branch}`, commit);
+const mergeCommit = (checkout, branch, base, commit) => git(checkout, "merge", "-q", "--ff", "--no-edit", "-m", baseMergeSubject(base, branch), commit);
 
 /**
  * DIR-R10, FLW-R3, DIR-D20: the base (main, or the unmerged branch the task stacks on) merged into what the checkout
@@ -959,7 +1226,7 @@ const spawnClaude = (paths, session, { prompt: text, flags, cwd, env, what }) =>
 const startSession = (paths, project, item, tasks, settings, running, { base, stack, correction }) => {
   // S6: above one task at once, each in its own worktree; at one, in the checkout as before. REV-R5: a new branch
   // starts from its base (the unmerged task it stacks on, else main).
-  const place = settings.maxConcurrentTasks > 1 ? prepareWorktree(paths, item, running, base) : { problem: switchBranch(paths.checkout, item.branch, base), inCheckout: true };
+  const place = settings.allowedBuilders > 1 ? prepareWorktree(paths, item, running, base) : { problem: switchBranch(paths.checkout, item.branch, base), inCheckout: true };
   if (place.problem) {
     console.log(`${item.id}: ${place.problem}`);
     return false;
@@ -986,12 +1253,15 @@ const startSession = (paths, project, item, tasks, settings, running, { base, st
   const generalReview = generalReviewText(settings.generalReviewCommand, base);
   const { fullCheckCommand, reuseFullCheck } = settings;
   const told = { project, task: known, outcomePath, place: placeLine, conflict, fullCheckCommand, reuseFullCheck, generalReview, fold };
-  const text = correction
-    ? correctionPrompt({ ...told, branch: item.branch, file: correction.file, filePath: correction.filePath, rules: CORRECTION_RULES })
-    : prompt({ ...told, item });
+  // ROL-R16: an interrupted task goes on in its session.
+  const continues = correction ? undefined : resumableSession(known);
+  const chooseText = () => {
+    if (correction) return correctionPrompt({ ...told, branch: item.branch, file: correction.file, filePath: correction.filePath, rules: CORRECTION_RULES });
+    return continues ? resumePrompt({ item, outcomePath, merged: merge.merged ? base : undefined, conflict, fold }) : prompt({ ...told, item });
+  };
   const pid = spawnClaude(paths, session, {
-    prompt: text,
-    flags: claudeFlags(settings, "task"),
+    prompt: chooseText(),
+    flags: [...claudeFlags(settings, "task"), ...(continues ? ["--resume", continues] : [])],
     cwd: checkout,
     env: { DIRECTOR_TASK: item.id, DIRECTOR_BRANCH: item.branch, DIRECTOR_OUTCOME: outcomePath, ...(correction ? { DIRECTOR_CORRECTION: correction.filePath } : {}) },
     what: `${item.id}: the session`,
@@ -1004,11 +1274,13 @@ const startSession = (paths, project, item, tasks, settings, running, { base, st
   // REV-R2, R5, REV-D11: this attempt's base and place, kept for its push (a base merged since an earlier attempt is
   // main now, as the prompt said).
   const resumes = correction && known?.state === "blocked" ? known.question : undefined;
-  const started = startAttempt(known, item, { now, session, pid, identity: identityOf(pid), checkout: place.inCheckout ? undefined : checkout, correction: correction?.file, resumes, generalReviewCommand: settings.generalReviewCommand });
+  // CUT-R6: a resumed session has the command its first prompt gave, whatever the settings became.
+  const commandGiven = continues ? known.attempts.at(-1).generalReviewCommand : settings.generalReviewCommand;
+  const started = startAttempt(known, item, { now, session, pid, identity: identityOf(pid), checkout: place.inCheckout ? undefined : checkout, correction: correction?.file, resumes, generalReviewCommand: commandGiven, continues });
   const task = { ...started, base, stack };
   writeTask(paths.tasks, task);
   commitFolder(paths.folder, `director: start ${item.id} (attempt ${task.attempts.length})${correction ? ` for the correction ${correction.file}` : ""}`);
-  console.log(`${item.id}: started attempt ${task.attempts.length} on ${item.branch}${base === "main" ? "" : ` (stacked on ${base})`}${place.inCheckout ? "" : ` in ${checkout}`}${correction ? ` for the correction ${correction.file}` : ""} (session ${session})`);
+  console.log(`${item.id}: started attempt ${task.attempts.length} on ${item.branch}${base === "main" ? "" : ` (stacked on ${base})`}${place.inCheckout ? "" : ` in ${checkout}`}${correction ? ` for the correction ${correction.file}` : ""}${continues ? ", going on in the interrupted session" : ""} (session ${session})`);
   return true;
 };
 
@@ -1137,9 +1409,7 @@ const recordFullChecks = (paths, { tasks, tips, stacks, verdictOf }) => {
   const lacking = [...new Set(stacks.flat())]
     .filter((id) => verdictOf(id) !== "pass")
     .map((id) => ({ branch: tasks[id].branch, tip: tips.get(tasks[id].branch), check: verdictOf(id) === "fail" ? "failed" : UNCHECKED }));
-  const { fullChecks, ...status } = readStatus(paths);
-  if (JSON.stringify(fullChecks ?? []) === JSON.stringify(lacking)) return;
-  writeStatus(paths, lacking.length ? { ...status, fullChecks: lacking } : status);
+  recordStatusField(paths, "fullChecks", lacking.length ? lacking : undefined);
 };
 
 /**
@@ -1230,7 +1500,7 @@ const checkNextStack = (paths, settings, { dryRun, ids, unjudged = new Set() }) 
  * check makes an upkeep due, and the oldest one due then starts (FLW-R5); a branch that can't follow is marked
  * (FLW-R6) and its dependents get nothing new from it.
  */
-const followStep = (paths, settings, dryRun, project) => {
+const followStep = (paths, settings, dryRun, project, correctionArrived) => {
   const checkout = paths.checkout;
   const tasks = readTasks(paths.tasks);
   if (!Object.values(tasks).some((task) => task.state === "done")) return false;
@@ -1258,7 +1528,7 @@ const followStep = (paths, settings, dryRun, project) => {
   }
   // FLW-R15: before the refreshes, which put the checkout back on the branch it had.
   retireMergedTasks(paths, toRetire);
-  refreshDoneBranches(paths, settings, plan, tips);
+  refreshDoneBranches(paths, settings, plan, tips, correctionArrived);
   // CHK-D8: what the records already say of each stack, before an item is chosen (its base must be checked).
   const refreshed = readStacks(paths, tips, merged);
   const covered = recordCovered(paths, settings, refreshed);
@@ -1266,7 +1536,8 @@ const followStep = (paths, settings, dryRun, project) => {
   if (covered) commitFolder(paths.folder, "director: full checks said on the stacks they cover");
   // FLW-R5, FLW-D18: after the other refreshes, one upkeep session, the gate's go first; FLW-R11, FLW-D21: else one
   // impact session.
-  if (!existsSync(join(paths.folder, ".nbs-stop-requested"))) {
+  // ROL-R16: neither before a correction that arrived: it would wait for that session.
+  if (!existsSync(join(paths.folder, ".nbs-stop-requested")) && !correctionArrived()) {
     startDueUpkeep(paths, project, settings, tips, merged);
     const afterUpkeep = readTasks(paths.tasks);
     if (!Object.values(afterUpkeep).some((task) => task.upkeep?.state === "running")) startDueImpact(paths, project, settings, afterUpkeep, tips, merged);
@@ -1875,10 +2146,11 @@ const alreadyFollowing = (paths, task, base) => {
 
 /**
  * FLW-R4, R6, FLW-Q4: the refreshes in the checkout, in order, each on a detached HEAD; the checkout put back on what
- * it had after (its branch, or its detached commit). A stop request ends them between two branches; files a check
+ * it had after (its branch, or its detached commit). A stop request, or a correction that arrives meanwhile
+ * (`correctionArrived`, ROL-R16), ends them between two branches; files a check
  * leaves end them too (they are never removed: they may be the user's to see).
  */
-const refreshDoneBranches = (paths, settings, plan, tips) => {
+const refreshDoneBranches = (paths, settings, plan, tips, correctionArrived) => {
   const checkout = paths.checkout;
   const head = checkoutPlace(checkout);
   const changed = [];
@@ -1886,6 +2158,10 @@ const refreshDoneBranches = (paths, settings, plan, tips) => {
     for (const { task, base } of plan) {
       if (existsSync(join(paths.folder, ".nbs-stop-requested"))) {
         console.log("a stop is requested: the other done branches are refreshed later");
+        break;
+      }
+      if (correctionArrived()) {
+        console.log("a correction arrived: the other done branches are refreshed after it");
         break;
       }
       const { decision, branchTip, baseTip } = followDue(checkout, tips, task, base);
@@ -2054,16 +2330,17 @@ const readOutcome = (path) => {
 };
 
 /**
- * DIR-D19: a running fill settled: still running (said), or ended (its session gone, past taskHours, or a stop): its
+ * DIR-D19: a running fill settled: still running (said), or ended (its session gone, past taskHours, or `cutRequested`:
+ * a stop, or a correction, ROL-Q20): its
  * copies merged back (lib/fill.mjs mergeFill) and committed, even with nothing changed. Returns the fill's state,
  * with `endedNow` when it ended in this step.
  */
-const settleFill = (paths, settings, { stopRequested, dryRun }) => {
+const settleFill = (paths, settings, { cutRequested, dryRun }) => {
   const state = readFill(paths.fill);
   if (!state?.running) return state;
   const alive = sessionAlive(state);
   const late = Date.now() - new Date(state.startedAt).getTime() > settings.taskHours * HOUR_MS;
-  if (alive && !late && !stopRequested) {
+  if (alive && !late && !cutRequested) {
     console.log(`the roadmap's fill is running (since ${state.startedAt})`);
     return state;
   }
@@ -2121,12 +2398,21 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   if (!roadmap.ok && once) throw new UsageError(`roadmap.md: ${roadmap.error}`);
   if (!parsedSettings.ok) console.error(`settings.json: ${parsedSettings.error}: nothing starts until it is fixed`);
   if (!roadmap.ok) console.error(`roadmap.md: ${roadmap.error}: nothing starts until it is fixed`);
-  const settings = parsedSettings.ok ? parsedSettings.settings : lastSettings;
+  const settings = parsedSettings.ok ? withAllowedBuilders(paths, parsedSettings.settings, dryRun) : lastSettings;
   const stopRequested = existsSync(join(paths.folder, ".nbs-stop-requested"));
   const tasks = readTasks(paths.tasks);
-  // S6 (review): on a stop, every running session gets its SIGINT at once; each is then settled in turn.
+  const items = roadmap.ok ? roadmap.items : [];
+  // ROL-R16: with wrong settings nothing starts, a correction included: nothing is interrupted for it.
+  const interruption = parsedSettings.ok && !stopRequested ? interruptionOf(paths, project, settings, { tasks, items, dryRun }) : {};
+  if (interruption.wait) console.log(`correction ${interruption.wait.file} waits: ${interruption.wait.reason}`);
+  if (!dryRun) recordCorrectionWait(paths, interruption.wait);
+  const interruptedFor = interruption.file;
+  // S6 (review): on a stop, every running session gets its SIGINT at once; each is then settled in turn. So it is for a
+  // correction (ROL-R16).
   const signalled = new Set();
-  if (stopRequested && settings && !dryRun) {
+  // Each is judged at this time: the full check of one that ended can take hours, no part of another's time limit.
+  const now = new Date();
+  if ((stopRequested || interruptedFor !== undefined) && settings && !dryRun) {
     for (const task of Object.values(tasks).filter((task) => task.state === "running")) {
       const attempt = task.attempts.at(-1);
       if (sessionAlive(attempt)) {
@@ -2141,9 +2427,9 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   const settled = settings
     ? Object.values(tasks)
         .filter((task) => task.state === "running")
-        .map((task) => settleRunning(paths, task, settings, { now: new Date(), stopRequested, dryRun, signalled }))
+        .map((task) => settleRunning(paths, task, settings, { now, stopRequested, interruptedFor, dryRun, signalled }))
     : [];
-  const fill = settings ? settleFill(paths, settings, { stopRequested, dryRun }) : readFill(paths.fill);
+  const fill = settings ? settleFill(paths, settings, { cutRequested: stopRequested || interruptedFor !== undefined, dryRun }) : readFill(paths.fill);
   // FLW-R5, FLW-D18: a running upkeep session holds the loop, like a fill; a stop interrupts it.
   const upkeeps = settings ? Object.values(tasks).filter((task) => task.upkeep?.state === "running") : [];
   for (const task of upkeeps) settleUpkeep(paths, settings, task, { stopRequested, dryRun });
@@ -2165,29 +2451,40 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   if (settled.length > running.length || fill?.running || fill?.endedNow || upkeeps.length || impacts.length) return { state: "running", settings };
   // FLW-R8: with no session running, a pending correction goes before the refreshes, the roadmap and the fill; a stop
   // item doesn't hold it (the roadmap may even be unreadable: its items only name a correction's task).
+  const alreadyPending = new Set(pendingCorrections(paths));
+  const correctionArrived = () => pendingCorrections(paths).some((file) => !alreadyPending.has(file));
   if (parsedSettings.ok && running.length === 0) {
-    const correction = correctionStep(paths, project, settings, dryRun, roadmap.ok ? roadmap : { items: [] });
+    const correction = correctionStep(paths, project, settings, dryRun, { items });
     if (correction === "started") return { state: "running", settings };
     if (correction === "held") return { state: "idle", settings };
   }
+  // ROL-R16: an interrupted task goes on once the corrections are done: never beside one, nor while one waits for the
+  // running sessions' end.
+  const correcting = interruption.wait !== undefined || running.some((task) => task.attempts.at(-1).correction !== undefined);
+  const resumed = parsedSettings.ok && !correcting && running.length < settings.maxConcurrentTasks ? resumeInterrupted(paths, project, settings, items, running, dryRun) : null;
+  if (resumed === "started") return { state: "running", settings };
   // FLW-R8, R9 (review): while sessions run, a pending correction (or one running, its file still pending) holds every
   // new start: the running sessions end, then it goes first, its retries with it, never as a plain roadmap attempt.
   if (running.length > 0 && pendingCorrections(paths).length > 0) {
-    if (running.length >= settings.maxConcurrentTasks) return { state: "running", settings };
+    if (running.length >= settings.allowedBuilders) return { state: "running", settings };
     console.log("a correction is pending: nothing else starts until the running sessions end");
     return { state: "running", settings };
   }
+  // DIR-R16: after the corrections, before anything else new.
+  if (parsedSettings.ok && proofStep(paths, settings, running, dryRun)) return { state: running.length ? "running" : "idle", settings };
   // FLW-R4: between tasks, before the next item is chosen (it may stack on a branch refreshed here).
-  const fetched = settings && running.length === 0 ? followStep(paths, settings, dryRun, project) : false;
+  const fetched = settings && running.length === 0 ? followStep(paths, settings, dryRun, project, correctionArrived) : false;
+  if (correctionArrived()) return { state: "running", settings };
   // FLW-R5, R11: an upkeep or impact session started here holds the rest of the step.
   if (Object.values(readTasks(paths.tasks)).some((task) => task.upkeep?.state === "running" || task.impact?.state === "running")) return { state: "running", settings };
-  if (!parsedSettings.ok || !roadmap.ok) {
+  // `resumed` held (ROL-R16): no other item goes before the interrupted one.
+  if (!parsedSettings.ok || !roadmap.ok || resumed === "held") {
     // CHK-D8: no item can start: the stacks' checks go on.
     if (settings && running.length === 0) checkNextStack(paths, settings, { dryRun });
     return { state: running.length ? "running" : "idle", settings };
   }
   // DIR-R6: one more task while fewer than the maximum run.
-  if (running.length >= settings.maxConcurrentTasks) return { state: "running", settings };
+  if (running.length >= settings.allowedBuilders) return { state: "running", settings };
   const started = nextStep(paths, project, dryRun, roadmap, tasks, settings, running, fetched);
   return { state: running.length ? "running" : started, settings };
 };

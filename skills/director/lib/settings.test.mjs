@@ -29,6 +29,7 @@ test("DIR-R1: no settings file takes every default", () => {
     upkeepSmallModel: null,
     upkeepSmallEffort: "low",
     slicesPerTurn: 4,
+    correctionsInterrupt: true,
   });
 });
 
@@ -59,6 +60,7 @@ test("DIR-R1: a missing key takes its default; the keys given are kept", () => {
     upkeepSmallModel: null,
     upkeepSmallEffort: "low",
     slicesPerTurn: 4,
+    correctionsInterrupt: true,
   });
 });
 
@@ -204,6 +206,11 @@ test("CHK-D6: reuseFullCheck is true or false; anything else is refused", () => 
   const parsed = parseSettings(JSON.stringify({ reuseFullCheck: "no" }));
   assert.equal(parsed.ok, false);
   assert.match(parsed.error, /reuseFullCheck must be true or false/);
+});
+
+test("ROL-R16: correctionsInterrupt is true or false; anything else is refused", () => {
+  assert.equal(parseSettings(JSON.stringify({ correctionsInterrupt: false })).settings.correctionsInterrupt, false);
+  assert.match(parseSettings(JSON.stringify({ correctionsInterrupt: "no" })).error, /correctionsInterrupt must be true or false/);
 });
 
 test("CHK-D7: fullCheckRuns is 1 or 2; anything else is refused", () => {

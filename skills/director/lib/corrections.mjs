@@ -2,7 +2,8 @@
 // A correction is one file in ~/director/<project>/corrections/, run as a new attempt of its task. Pure: the loop
 // lists the folder, moves the files, runs the gate and the session.
 import { fullCheckAdvice, lastCheckText } from "./full-check.mjs";
-import { listed } from "./follow.mjs";
+import { conflictText } from "./follow.mjs";
+import { interruptedItems } from "./interruptions.mjs";
 import { isRetired } from "./retire.mjs";
 import { retryReviewText } from "./review-ran.mjs";
 
@@ -55,6 +56,33 @@ const resolve = (correction, tasks, merged, items) => {
   return { task: id, newTask: { id, branch: `fix/${named.id}-${n}`, base: "main", correctionOf: named.id } };
 };
 
+/**
+ * ROL-R16: whether a file for this task corrects work already delivered (pushed once, or merged; ROL-Q14: a merged task's
+ * correction is the corrector's from its start), rather than answers a task still to be built.
+ */
+const isDelivered = (task, merged) => task.state === "done" || task.tip !== undefined || task.correctionOf !== undefined || merged.has(task.id) || isRetired(task);
+
+/** The corrections of these names, oldest first by stamp, then by name; those of another name left out. */
+const oldestFirst = (names) =>
+  names
+    .map(parseCorrectionName)
+    .filter((correction) => correction !== null)
+    .sort((a, b) => a.receivedAt.localeCompare(b.receivedAt) || a.file.localeCompare(b.file));
+
+/**
+ * ROL-R16: the oldest pending correction that interrupts the running tasks, its file's name, or null: one of a delivered
+ * branch, not running itself, that the loop wouldn't refuse. Arguments as nextCorrection's.
+ */
+export const interruptingCorrection = ({ names, tasks, merged, items = [], ended = new Set() }) => {
+  const interrupts = (correction) => {
+    const named = tasks[correction.id];
+    if (named === undefined || ended.has(correction.file) || !isDelivered(named, merged)) return false;
+    const to = resolve(correction, tasks, merged, items);
+    return to.refuse === undefined && tasks[to.task]?.state !== "running";
+  };
+  return oldestFirst(names).find(interrupts)?.file ?? null;
+};
+
 /** The ids of the tasks a task stacks on, from its base down (its recorded base's task, and that one's). */
 const tasksBelow = (taskId, tasks) => {
   const below = (id, seen) => {
@@ -69,8 +97,9 @@ const tasksBelow = (taskId, tasks) => {
  * FLW-R8, R10, FLW-Q6: what the next pending correction does, from the pending files' names (in any order), the tasks
  * by id and the merged tasks' ids: null (none pending); { file, refuse } (why it is set aside); or { file, task } (the
  * id of the task whose new attempt runs it) with `newTask` ({ id, branch, base, correctionOf }) when that task is to be
- * made: the named task is merged. Order: the oldest by stamp, then name; a pending correction of a task it stacks on
- * first. `items`: the roadmap's (a new task's id and branch never taken by one); `ended`: the names already in done/
+ * made: the named task is merged. Order: the corrections of delivered branches before the answers to tasks still to be
+ * built (ROL-R16: an answer's session would hold them), then the oldest by stamp, then name; a pending correction of a
+ * task it stacks on first. `items`: the roadmap's (a new task's id and branch never taken by one); `ended`: the names already in done/
  * (one sent again is refused, never run twice).
  */
 export const nextCorrection = ({ names, tasks, merged, items = [], ended = new Set() }) => {
@@ -79,15 +108,14 @@ export const nextCorrection = ({ names, tasks, merged, items = [], ended = new S
   if (unnamed !== undefined) return { file: unnamed, refuse: "its name isn't <YYYYMMDDTHHMMSSZ>-<task id>.md" };
   const again = sorted.find((name) => ended.has(name));
   if (again !== undefined) return { file: again, refuse: "a correction of that name already ended (in corrections/done/)" };
-  const resolved = sorted
-    .map(parseCorrectionName)
-    .sort((a, b) => a.receivedAt.localeCompare(b.receivedAt) || a.file.localeCompare(b.file))
-    .map((correction) => ({ correction, to: resolve(correction, tasks, merged, items) }));
+  const resolved = oldestFirst(sorted).map((correction) => ({ correction, to: resolve(correction, tasks, merged, items) }));
   // Refusals first: they take no session.
   const refused = resolved.find(({ to }) => to.refuse !== undefined);
   if (refused !== undefined) return { file: refused.correction.file, refuse: refused.to.refuse };
-  // FLW-Q8: a running task's correction waits for its session's end.
-  const runnable = resolved.filter(({ to }) => tasks[to.task]?.state !== "running");
+  // A running task's own file waits for its session's end; so does that of an interrupted one that goes on (ROL-R16).
+  const goingOn = interruptedItems(items, tasks).map((item) => item.id);
+  const goesOn = (id) => tasks[id]?.state === "running" || goingOn.includes(id);
+  const runnable = resolved.filter(({ to }) => !goesOn(to.task));
   if (runnable.length === 0) return null;
   // The lowest of a stack first: a pending correction of a task below the chosen one's takes its place.
   const lowest = (chosen, seen) => {
@@ -95,7 +123,8 @@ export const nextCorrection = ({ names, tasks, merged, items = [], ended = new S
     const under = runnable.find((other) => below.includes(other.to.task) && !seen.has(other.correction.file));
     return under === undefined ? chosen : lowest(under, new Set([...seen, under.correction.file]));
   };
-  const { correction, to } = lowest(runnable[0], new Set([runnable[0].correction.file]));
+  const first = runnable.find(({ correction }) => isDelivered(tasks[correction.id], merged)) ?? runnable[0];
+  const { correction, to } = lowest(first, new Set([first.correction.file]));
   return { file: correction.file, task: to.task, ...(to.newTask ? { newTask: to.newTask } : {}) };
 };
 
@@ -133,7 +162,7 @@ export const correctionPrompt = ({ project, task, branch = task.branch, file, fi
     `The user's remark is in ${filePath} (also in $DIRECTOR_CORRECTION): read it whole, do what it asks and nothing more.`,
     question ? `The task was blocked on this question: "${question}" The remark is the user's answer: go on with the task from there.` : "",
     place ? `Your branch's place in its stack (REV-D5): ${place}. In your review document's \`- **PR:**\` header line, write it in place of \`base: main\` (DIR-D23).` : "",
-    conflict ? `The mailbox's ${conflict.base} conflicts with ${branch} (${listed(conflict.files)}): before anything else, merge origin/${conflict.base} into it and resolve the conflicts in a merge commit, never a rebase.` : "",
+    conflict ? conflictText(conflict, branch) : "",
     earlier.length ? `Earlier attempts of this correction: ${earlier.map((attempt, index) => `attempt ${index + 1}: ${attempt.result}${attempt.reason ? ` (${attempt.reason})` : ""}`).join("; ")}.` : "",
     lastCheckText({ attempts: ofThis }),
     fullCheckAdvice(fullCheckCommand, { reuse: reuseFullCheck }),

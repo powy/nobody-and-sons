@@ -245,7 +245,7 @@ test("LAY-R6: without layout split, each stays where it was (each its own rule, 
 test("LAY-R6: every writer and reader of the user's run logs takes its folder from userStatePaths, never builds it", () => {
   const ops = fileURLToPath(new URL("..", import.meta.url));
   // Each file, the keys it uses.
-  const users = { "nbs.mjs": ["reviews"], "provision-vm.mjs": ["provisionLogs"], "prune.mjs": ["uiRuns", "prune"], "lib/ui-server.mjs": ["uiRuns", "prune", "reviews"] };
+  const users = { "nbs.mjs": ["reviews"], "provision-vm.mjs": ["provisionLogs"], "prune.mjs": ["uiRuns", "prune"], "lib/ui-server.mjs": ["uiRuns", "prune", "reviews"], "lib/pr-prepare-io.ts": ["sent"] };
   for (const [name, keys] of Object.entries(users)) {
     const source = readFileSync(join(ops, name), "utf8");
     assert.match(source, /userStatePaths\(/, `${name} asks userStatePaths`);

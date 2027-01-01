@@ -1,6 +1,9 @@
 // The review document a task's branch carries (spec docs/specs/DIR-director.md, DIR-R8, DIR-D23, Contracts, "The
 // review document"): the kit's report, so the project's own checks take it. Which file it is among those the branch
-// adds, and what it lacks. Pure.
+// adds, what it lacks, and whether it is the branch's last commit (ROL-R2). Pure.
+import { listed } from "./follow.mjs";
+import { escapeControl } from "./full-check.mjs";
+import { wipCommits } from "./work-in-progress.mjs";
 
 /** DIR-D23: the header lines of the kit's report template, each `- **<field>:** <value>`. */
 export const REPORT_HEADER_FIELDS = ["Task ID", "Spec / slice", "Ticket", "PR", "Feature flag"];
@@ -103,6 +106,33 @@ export const reviewDocumentOf = (addedPaths, id) =>
     .filter(({ taskId }) => taskId !== null && taskId.endsWith(`_${id}`))
     .sort((a, b) => (a.taskId < b.taskId ? -1 : a.taskId > b.taskId ? 1 : 0))
     .at(-1)?.path ?? null;
+
+/** The paths a refusal names, cut: it goes in the task's state, which the host reads bounded (REV-R8). */
+const PATHS_MAX = 300;
+const pathsText = (paths) => {
+  const text = escapeControl(listed(paths)).replace(/\s/g, " ");
+  return text.length > PATHS_MAX ? `${text.slice(0, PATHS_MAX)}…` : text;
+};
+
+/** ROL-R2: what makes the last commit another thing than the report; null when it is the report. */
+const notTheReport = ({ subject, changedPaths, reportPath, id }) => {
+  // The report itself may be among them: what a session didn't commit, it didn't finish.
+  if (wipCommits([subject], id).length > 0) return "it holds what the session left uncommitted";
+  const outside = changedPaths.filter((path) => !path.startsWith("docs/"));
+  if (outside.length > 0) return `it changes ${pathsText(outside)}, outside docs/`;
+  return changedPaths.includes(reportPath) ? null : "it doesn't change the report";
+};
+
+/**
+ * ROL-R2, ROL-D10: why a done branch isn't delivered as it stands, from the last commit its session left (`subject`,
+ * `changedPaths`), with what the next attempt must do; null when that commit is the task's report.
+ */
+export const lastCommitProblem = ({ subject, changedPaths, reportPath, branch, id }) => {
+  const why = notTheReport({ subject, changedPaths, reportPath, id });
+  return why === null
+    ? null
+    : `the last commit of ${branch} is not its report: ${why}: commit the report (${reportPath}) again as the last commit, titled \`docs(<scope>): report of ${id}\`, its Verification as run on the final code, with nothing outside docs/, then answer done`;
+};
 
 /** REV-R2: where a pushed branch's review document is copied in the director's folder, for the host to read. */
 export const reviewCopyPath = (id) => `reviews/${id}.md`;

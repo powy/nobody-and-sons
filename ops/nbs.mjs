@@ -44,20 +44,24 @@ import {
 import { HOURLY_SERVICE, HOURLY_TIMER, hourlyNowCommands, hourlyNowFailure, hourlyNowRefusal } from "./lib/hourly-units.mjs";
 import { describeAction, formatPlan } from "./lib/plan.mjs";
 import { applyPlan, readAccounts, readPlainFile } from "./lib/host.mjs";
-import { WRAPPERS } from "./lib/bundle-wrappers.mjs";
+import { COMMAND_LIMIT_MS, runLimited } from "./lib/limited-run.ts";
 import { runPr } from "./lib/pr-io.mjs";
 import { printable } from "./lib/pr-plan.mjs";
 import { runBatch } from "./lib/pr-batch-io.mjs";
+import { runCheck } from "./lib/pr-check-io.ts";
+import { runPrepare } from "./lib/pr-prepare-io.ts";
+import { runReady } from "./lib/pr-ready-io.ts";
 import { prepareReview, pushReview } from "./lib/review-io.mjs";
 import { runApproveSpec } from "./lib/approve-spec-io.ts";
 import { NO_TERMINAL } from "./lib/approve-spec-plan.ts";
 import { runDirectorSend } from "./lib/director-send-io.ts";
+import { runProveBuilders } from "./lib/prove-builders-io.ts";
 import { PREPARE_BUSY, PREPARE_LOCK, afterPass, oldReportsRefusal, copyPlan, dryRunCopyLine, prepareExitCode, preparingMessage, summaryLine } from "./lib/prepare-review.ts";
 import { reviewProjects } from "./lib/review-report-plan.mjs";
 import { approved, terminalRefusal } from "./lib/pr-batch-plan.mjs";
 import { listBranches } from "./lib/pr-merged-io.mjs";
 import { runSync } from "./lib/pr-sync-io.mjs";
-import { takeWords } from "./lib/pr-sync-plan.mjs";
+import { bundleWords, takeWords } from "./lib/pr-sync-plan.mjs";
 import { vmName } from "./lib/vm-content.mjs";
 import { readDisksRecord } from "./lib/ui-server.mjs";
 import { readDirectorFiles } from "./lib/director-files-tree.mjs";
@@ -398,7 +402,10 @@ const main = async () => {
       console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
       return 1;
     }
-    return commandLine.sync ? syncWork(loaded.config, found.project.name, dryRun) : prWork(loaded.config, found.project.name, commandLine.branches, dryRun);
+    if (commandLine.check) return checkWork(loaded.config, found.project.name, commandLine.branches ?? [], { json: Boolean(commandLine.json) });
+    if (commandLine.sync) return syncWork(loaded.config, found.project.name, dryRun);
+    const work = commandLine.prepare ? prepareSendWork : prWork;
+    return work(loaded.config, found.project.name, commandLine.ready ? null : commandLine.branches, dryRun);
   }
   // PRM-D19, PRV-R3: every declared project (the timer's --new run, or a prepare without a project).
   if (commandLine.command === "review" && commandLine.action === "prepare" && !commandLine.target) {
@@ -431,6 +438,15 @@ const main = async () => {
       return 1;
     }
     return runDirectorSend(loaded.config, found.project, commandLine.folder, { dryRun, clock: () => new Date(), say, complain });
+  }
+  // DIR-R16: the builders' proof asked of the director; neither started nor stopped here either.
+  if (commandLine.command === "director" && commandLine.action === "prove-builders") {
+    const found = declaredProject(loaded.config, commandLine.target);
+    if (!found.ok) {
+      console.error(`Cannot continue: "${commandLine.target}" is not ${found.stop}`);
+      return 1;
+    }
+    return runProveBuilders(loaded.config, found.project, commandLine.builders, { dryRun, say, complain });
   }
   if (["start", "stop", "director"].includes(commandLine.command)) {
     const found = declaredProject(loaded.config, commandLine.target);
@@ -504,11 +520,10 @@ const observeMain = (repo) => {
 
 // PRM-R1: nbs pr, with ADR-0015's wrapper run through sudo (no password since ADR-0025) and factory's uid from passwd.
 /** ADR-0015: factory's branches.bundle, through the wrapper (sudo asks your password only on a rule older than ADR-0025). */
-const bundleAsFactory = (project) => () => {
-  const wrapper = Object.keys(WRAPPERS).find((path) => path.endsWith("/nbs-bundle-branches"));
-  const words = ["sudo", "-u", FACTORY, wrapper, project];
-  say(`+ ${shellLine(words)}`);
-  return asFactory(words);
+const bundleAsFactory = (project, { unattended = false, timeoutMs, show = say } = {}) => () => {
+  const words = bundleWords(project, { unattended });
+  show(`+ ${shellLine(words)}`);
+  return asFactory(words, { timeoutMs, show });
 };
 
 /** PRN-D17 (B2), LOGS-D6: the VM's logs and director files to the archive by the hourly pass; any failure stops nbs project remove. */
@@ -759,30 +774,71 @@ const approveSpecWork = (config, project, branch, dryRun) => {
   });
 };
 
+// SND-R2: nbs pr --check: no question, no terminal, no wait for anybody (sudo -n, a time limit).
+// SND-R4: with --json, the document alone goes to standard output, every other line to standard error.
+const checkWork = (config, project, branches, { json }) => {
+  const show = json ? complain : say;
+  const factoryUid = readAccounts().uid(FACTORY);
+  if (factoryUid === undefined) {
+    console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
+    return 1;
+  }
+  show(`nbs pr ${[project, "--check", ...(json ? ["--json"] : []), ...branches].join(" ")} (nothing is pushed, synced nor asked; factory's bundle and your staging repo are refreshed to make the checks)`);
+  const result = runCheck(config, project, branches, {
+    bundle: bundleAsFactory(project, { unattended: true, timeoutMs: COMMAND_LIMIT_MS, show }),
+    factoryUid,
+    gh: "gh",
+    say: show,
+    ...(json ? { sayDocument: (document) => say(JSON.stringify(document, null, 2)) } : {}),
+  });
+  if (!result.ok) console.error(`Cannot continue: ${result.error}`);
+  return result.ok ? 0 : 1;
+};
+
+// branches null: --ready, the ready ones of the mailbox (SND-R5).
 const prWork = (config, project, branches, dryRun) => {
   const bundle = bundleAsFactory(project);
   const accounts = readAccounts();
   const factoryUid = accounts.uid(FACTORY);
   const factoryGid = accounts.gid(FACTORY);
-  if ((factoryUid === undefined || factoryGid === undefined) && !dryRun) {
+  // SND-R1: a dry run reads the branches too: it needs factory's bundle.
+  if (factoryUid === undefined || factoryGid === undefined) {
     console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
     return 1;
   }
-  say(`nbs pr ${project} ${branches.join(" ")}${dryRun ? " (dry run: nothing is changed)" : ""}`);
+  say(`nbs pr ${[project, ...(branches ?? ["--ready"])].join(" ")}${dryRun ? " (dry run: nothing is pushed, synced nor asked; factory's bundle and your staging repo are refreshed to make the checks)" : ""}`);
   // PRM-D21: every run syncs GitHub's main into the mailbox first (PRM-R3's sync, without its listing).
   const sync = (options) => syncMain(config, project, options.dryRun, factoryGid);
-  const result = runBatch(config, project, branches, { dryRun, bundle, factoryUid, gh: "gh", confirm: askOnTerminal, sync, say });
+  const options = { dryRun, bundle, factoryUid, gh: "gh", confirm: askOnTerminal, sync, say };
+  const result = branches ? runBatch(config, project, branches, options) : runReady(config, project, options);
+  if (!result.ok) console.error(`Cannot continue: ${result.error}`);
+  return result.ok ? 0 : 1;
+};
+
+// SND-R6: nbs pr --prepare: no question, no terminal, no wait for anybody (sudo -n, a time limit). branches as in prWork.
+const prepareSendWork = (config, project, branches, dryRun) => {
+  const accounts = readAccounts();
+  const factoryUid = accounts.uid(FACTORY);
+  const factoryGid = accounts.gid(FACTORY);
+  if (factoryUid === undefined || factoryGid === undefined) {
+    console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
+    return 1;
+  }
+  say(`nbs pr ${[project, ...(branches ?? ["--ready"]), "--prepare"].join(" ")} (${dryRun ? "dry run: nothing is pushed, synced, asked nor written; factory's bundle and your staging repo are refreshed to make the checks" : "nothing is pushed nor asked; main is synced first"})`);
+  const unwatched = { unattended: true, timeoutMs: COMMAND_LIMIT_MS };
+  const sync = (options) => syncMain(config, project, options.dryRun, factoryGid, unwatched);
+  const result = runPrepare(config, project, branches, { dryRun, bundle: bundleAsFactory(project, unwatched), factoryUid, gh: "gh", sync, say });
   if (!result.ok) console.error(`Cannot continue: ${result.error}`);
   return result.ok ? 0 : 1;
 };
 
 // A root-owned wrapper run as factory through sudo (a password prompt on the terminal only with a rule older than
 // ADR-0025), its output shown printable.
-const asFactory = (words) => {
+const asFactory = (words, { timeoutMs, show = say } = {}) => {
   // No stdin for the wrapper: sudo asks the password on the terminal itself; nothing run as factory reads the terminal.
-  const result = spawnSync(words[0], words.slice(1), { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" });
+  const result = runLimited(words[0], words.slice(1), { stdio: ["ignore", "pipe", "pipe"], timeoutMs, killSignal: "SIGTERM" });
   const lines = `${result.stdout ?? ""}${result.stderr ?? ""}`.split("\n").filter(Boolean).map(printable);
-  for (const line of lines) say(line);
+  for (const line of lines) show(line);
   if (result.status === 0) return { ok: true };
   // Review of FLW-S1: the wrapper's last words in the error, as runSync's retry reads them ("lacks").
   const wrapper = words.find((word) => word.startsWith("/opt/"));
@@ -790,7 +846,9 @@ const asFactory = (words) => {
 };
 
 // PRM-R3: GitHub's main into the mailbox, with ADR-0015's take-main wrapper (nbs pr --sync, and every nbs pr: PRM-D21).
-const syncMain = (config, project, dryRun, factoryGid) => runSync(config, project, { dryRun, take: () => asFactory(takeWords(project)), factoryGid, say });
+// unwatched ({unattended: true, timeoutMs}): for a form that never waits (SND-R6); without it, git and sudo may ask.
+const syncMain = (config, project, dryRun, factoryGid, unwatched = {}) =>
+  runSync(config, project, { dryRun, take: () => asFactory(takeWords(project, unwatched), unwatched), factoryGid, say, promptless: Boolean(unwatched.unattended), timeoutMs: unwatched.timeoutMs });
 
 // PRM-R3: nbs pr --sync.
 const syncWork = (config, project, dryRun) => {

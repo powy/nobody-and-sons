@@ -1,47 +1,65 @@
 // nbs pr with a batch of branches (spec docs/specs/PRM-pr-and-meetings.md, PRM-D15, by: user, 2026-12-08; PRM-D16):
 // each branch's base and the order, and the lines shown before the one approval. Pure.
+import { titleTypeNote } from "./pr-plan.mjs";
 
 /**
  * PRM-D16: the base of each branch (the nearest branch of the batch its tip descends from, else main) and the order
- * (bases first, otherwise as given). A branch built on a mailbox branch left out of the batch: {error}, unless that
+ * (bases first, otherwise as given). A branch built on a mailbox branch left out of the batch is refused, unless that
  * branch is given as sent (PRM-D21: its PR is open): it is then a base like the batch's, and never in the order.
+ * SND-R1: {order, refused}: every branch's own errors, never the first of the batch alone; the order holds the
+ * branches whose base is known. A branch in neither (built on two at one commit) has no single base for now.
  * @param {Array<{name: string, ancestors: string[], outside?: string[], sent?: boolean}>} branches ancestors: the
  *   branches of the list its tip strictly descends from (none of them in main); outside: such branches of the mailbox
  *   not in the list (given for the batch's own branches only); sent: left out of the batch, its PR open
  */
 export const batchOrder = (branches) => {
-  const leftOut = branches.find((branch) => branch.outside?.length);
-  if (leftOut) {
-    const names = leftOut.outside.join(", ");
-    return { error: `${leftOut.name} is built on ${names}, not in the batch and with no open PR on GitHub: add ${names} to it (its PR goes first), then run again` };
-  }
-  const same = branches.find((branch) => branch.ancestors.some((name) => branches.find((other) => other.name === name)?.ancestors.includes(branch.name)));
-  if (same) {
-    const other = same.ancestors.find((name) => branches.find((candidate) => candidate.name === name)?.ancestors.includes(same.name));
-    // PRM-D21: one of the two is a base already sent: the other has nothing of its own to send.
-    const pair = [same, branches.find((branch) => branch.name === other)];
-    const base = pair.find((branch) => branch.sent);
-    const own = pair.find((branch) => !branch.sent);
-    if (base && own) return { error: `${own.name} has no commit of its own over ${base.name}, whose PR is open: nothing to send; leave ${own.name} out` };
-    return { error: `${same.name} and ${other} are at the same commit: send one of them` };
-  }
   const byName = new Map(branches.map((branch) => [branch.name, branch]));
+  const leftOut = (branch) => Boolean(branch.outside?.length);
+  // Two branches that each descend from the other are at the same commit.
+  const twinsOf = (branch) => branch.ancestors.filter((name) => byName.get(name)?.ancestors.includes(branch.name));
   // The nearest ancestor is the one that itself descends from all the others: the one with the most ancestors.
-  const baseOf = (branch) => branch.ancestors.map((name) => byName.get(name)).sort((a, b) => b.ancestors.length - a.ancestors.length)[0]?.name ?? "main";
-  // The ancestors must be one chain (each built on the next): else there is no single base.
-  const forked = branches.find((branch) => {
-    const nearest = byName.get(baseOf(branch));
-    return nearest && branch.ancestors.some((name) => name !== nearest.name && !nearest.ancestors.includes(name));
+  const nearestOf = (branch) => branch.ancestors.map((name) => byName.get(name)).sort((a, b) => b.ancestors.length - a.ancestors.length)[0];
+  const sameCommit = (names) => `${names.slice(0, -1).join(", ")} and ${names.at(-1)} are at the same commit: send one of them`;
+
+  const leftOutError = (branch) => {
+    if (!leftOut(branch)) return null;
+    const names = branch.outside.join(", ");
+    return `${branch.name} is built on ${names}, not in the batch and with no open PR on GitHub: add ${names} to it (its PR goes first), then run again`;
+  };
+  const sameCommitError = (branch) => {
+    const twins = twinsOf(branch);
+    // PRM-D21: one of the two is a base already sent: the other has nothing of its own to send.
+    const sent = twins.find((name) => byName.get(name).sent);
+    if (sent) return `${branch.name} has no commit of its own over ${sent}, whose PR is open: nothing to send; leave ${branch.name} out`;
+    if (twins.length) return sameCommit([branch.name, ...twins]);
+    // Two sent bases at one commit: nobody named them, so it is said under the branch built on them.
+    const nearest = nearestOf(branch);
+    const bases = nearest ? [nearest.name, ...twinsOf(nearest)] : [];
+    return bases.length > 1 && bases.every((name) => byName.get(name).sent) ? sameCommit(bases) : null;
+  };
+  // The ancestors must be one chain (each built on the next): else there is no single base. Not said of a branch built
+  // on one left out: that one may join the two.
+  const forkedError = (branch) => {
+    const nearest = nearestOf(branch);
+    const forked = !leftOut(branch) && nearest && branch.ancestors.some((name) => name !== nearest.name && !nearest.ancestors.includes(name));
+    return forked ? `${branch.name} is built on ${branch.ancestors.join(" and ")}, neither built on the other: no single base for its PR; send them apart` : null;
+  };
+
+  const own = branches.filter((branch) => !branch.sent);
+  const refused = own.flatMap((branch) => [leftOutError(branch), sameCommitError(branch) ?? forkedError(branch)].filter(Boolean).map((error) => ({ name: branch.name, error })));
+  const based = own.filter((branch) => {
+    const nearest = nearestOf(branch);
+    return !refused.some(({ name }) => name === branch.name) && !(nearest && twinsOf(nearest).length);
   });
-  if (forked) return { error: `${forked.name} is built on ${forked.ancestors.join(" and ")}, neither built on the other: no single base for its PR; send them apart` };
   const placed = new Set();
   const order = [];
-  while (placed.size < branches.length) {
-    const next = branches.find((branch) => !placed.has(branch.name) && branch.ancestors.every((name) => placed.has(name)));
+  while (order.length < based.length) {
+    // An ancestor without a base is in no order: nothing waits for it.
+    const next = based.find((branch) => !placed.has(branch.name) && branch.ancestors.every((name) => placed.has(name) || !based.includes(byName.get(name))));
     placed.add(next.name);
-    if (!next.sent) order.push({ name: next.name, base: baseOf(next) });
+    order.push({ name: next.name, base: nearestOf(next)?.name ?? "main" });
   }
-  return { order };
+  return { order, refused };
 };
 
 // PRM-D20: the description shown under each branch's title, cut so the list stays one screen: 12 lines, each at most
@@ -58,22 +76,34 @@ const descriptionLines = (body) => {
   return [...shown, ...(rest > 0 ? [`     … ${rest} more line${rest === 1 ? "" : "s"}`] : [])];
 };
 
+/** SND-R8: the line under a branch whose title has another type; none when they are the same. */
+const typeLines = ({ name, title }) => {
+  const note = titleTypeNote(name, title);
+  return note === null ? [] : [`     ${note}`];
+};
+
 /**
- * PRM-D15, PRM-D20: the lines shown before the one question: every branch to send, numbered in order, with its base
- * and title, and under it the description its new PR gets (none for a PR already open: nothing new is sent to it);
- * those already in main; the question last (the only line ending with "?"). PRM-D21: a base left out of the batch is
- * named with its open PR (basePr).
+ * PRM-D15, PRM-D20: what the one question is asked about: every branch to send, numbered in order, with its base
+ * and title, and under it the types when they differ (SND-R8) and the description its new PR gets (none for a PR
+ * already open: nothing new is sent to it); those already in main. SND-R6: --prepare shows these lines, without a question.
+ * PRM-D21: a base left out of the batch is named with its open PR (basePr). SND-R3, SND-R5: noteLines, what is said of
+ * the branches' checks, or of the choice of --ready, last.
  * @param {Array<{name: string, base?: string, basePr?: number, title?: string, nothing?: boolean, openPr?: number, body?: string}>} entries in order
  */
-export const approvalLines = (project, entries) => {
+export const sendLines = (project, entries, noteLines = []) => {
   const sending = entries.filter((entry) => !entry.nothing);
-  const count = `${sending.length} branch${sending.length === 1 ? "" : "es"}`;
   return [
     `nbs pr ${project}: to GitHub, in this order (each pushed, then its PR opened against its base, or its open PR updated):`,
-    ...sending.flatMap((entry, index) => [`  ${index + 1}. ${entry.name} → ${entry.base}${entry.basePr ? ` (PR #${entry.basePr} open)` : ""}: ${entry.title}${entry.openPr ? ` (PR #${entry.openPr} open: its new commits added)` : ""}`, ...(entry.openPr ? [] : descriptionLines(entry.body))]),
+    ...sending.flatMap((entry, index) => [`  ${index + 1}. ${entry.name} → ${entry.base}${entry.basePr ? ` (PR #${entry.basePr} open)` : ""}: ${entry.title}${entry.openPr ? ` (PR #${entry.openPr} open: its new commits added)` : ""}`, ...typeLines(entry), ...(entry.openPr ? [] : descriptionLines(entry.body))]),
     ...entries.filter((entry) => entry.nothing).map((entry) => `  ${entry.name}: already in main, nothing to send`),
-    `Push these ${count} to GitHub and open their PRs, yes or no?`,
+    ...noteLines,
   ];
+};
+
+/** PRM-D15: sendLines, then the one question (the only line ending with "?"). */
+export const approvalLines = (project, entries, noteLines = []) => {
+  const count = entries.filter((entry) => !entry.nothing).length;
+  return [...sendLines(project, entries, noteLines), `Push these ${count} branch${count === 1 ? "" : "es"} to GitHub and open their PRs, yes or no?`];
 };
 
 /** PRM-D15: the user's answer: only y or yes approves (spaces and case ignored). */

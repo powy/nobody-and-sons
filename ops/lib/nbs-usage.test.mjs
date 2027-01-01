@@ -15,9 +15,13 @@ const EXPECTED_USAGE = [
   "  director stop <project> --at <time>      schedule that clean stop in the VM (a systemd calendar time); --cancel removes it",
   "  director approve-spec <project> <branch> approve the specs of a mailbox branch before its merge, at the version it holds now: the items stacked on it may start",
   "  director send <project> <folder>         a prepared roadmap folder (roadmap.md, goals.md, settings.json, cuts/, briefs/) into the director's, once the VM's check accepts it",
+  "  director prove-builders <project> <n>    have the director run the full check n times at once (2 to 8): the proof that lets maxConcurrentTasks count up to n",
   "  ui                                       the link that opens the interface's service on this host: every project's state",
   "  ui --foreground [--port <n>]             the interface in this terminal, on http://127.8.7.38:<n> (default 8738)",
   "  pr <project> <branch>...                 branches of the mailbox to GitHub, then their PRs, after one approval; main synced first (needs the split layout)",
+  "  pr <project> --check [<branch>...] [--json]  the problems of these branches, or of every branch of the mailbox not in main: sends nothing, asks nothing, needs no terminal (--json: one JSON document, the notes on standard error)",
+  "  pr <project> --ready                     every ready branch of the mailbox, sent the same way, bases first: no problem, a full check passed at its tip, no work waiting in its VM, a base that is main, ready too or in an open PR",
+  "  pr <project> <branch>...|--ready --prepare  the plan of that send, its problems checked, written under its digest: sends nothing, asks nothing, needs no terminal",
   "  pr <project> --sync                      GitHub's main into the checkout, then into the mailbox, and the merged branches listed",
   "  correct <project> <task id> [--file <path>]  a review remark, or a blocked task's answer, for the director (the text from --file, standard input, or $VISUAL/$EDITOR)",
   "  review prepare [<project>] [--no-copy]   the review report of every project (or one): the work brought back first (the hourly pass), then the report (pushes nothing)",
@@ -33,6 +37,7 @@ const EXPECTED_USAGE = [
 
 const GETOPT = (name) => `Unknown option '${name}'. To specify a positional argument starting with a '-', place it at the end of the command after '--', as in '-- "${name}"`;
 const AT_ONLY = "--at and --cancel are only for nbs director stop";
+const JSON_ONLY = "--json is only for nbs report times and nbs pr --check";
 const PORT_RULE = "--port expects a number from 1 to 65535";
 
 const REFUSALS = [
@@ -65,6 +70,31 @@ const REFUSALS = [
   [["pr", "shop", "--port", "1"], "nbs pr expects a branch (<type>/<slug>) after the project"],
   [["pr", "shop", "--sync", "feat/x"], "nbs pr <project> --sync takes no branch (--sync brings main in)"],
   [["start", "shop", "--sync"], "--sync is only for nbs pr"],
+  [["start", "shop", "--check"], "--check is only for nbs pr"],
+  [["pr", "--check"], "nbs pr expects a project name"],
+  [["pr", "shop", "--check", "--sync"], "--check and --sync can't go together"],
+  [["pr", "shop", "feat/x", "--check", "--sync"], "--check and --sync can't go together"],
+  [["pr", "shop", "--check", "--dry-run"], "nbs pr --check has no --dry-run: it changes nothing by itself"],
+  [["start", "shop", "--json"], JSON_ONLY],
+  [["pr", "shop", "--json"], JSON_ONLY],
+  [["pr", "shop", "feat/x", "--json"], JSON_ONLY],
+  [["pr", "shop", "--ready", "--json"], JSON_ONLY],
+  [["pr", "shop", "--sync", "--json"], JSON_ONLY],
+  [["pr", "shop", "--check", "--json", "--dry-run"], "nbs pr --check has no --dry-run: it changes nothing by itself"],
+  [["start", "shop", "--ready"], "--ready is only for nbs pr"],
+  [["pr", "--ready"], "nbs pr expects a project name"],
+  [["pr", "shop", "--ready", "--sync"], "--ready and --sync can't go together"],
+  [["pr", "shop", "--ready", "--check"], "--ready and --check can't go together"],
+  [["pr", "shop", "--ready", "feat/x"], "nbs pr <project> --ready takes no branch (it sends the ready ones)"],
+  [["pr", "shop", "feat/x", "fix/y", "--ready", "--dry-run"], "nbs pr <project> --ready takes no branch (it sends the ready ones)"],
+  [["start", "shop", "--prepare"], "--prepare is only for nbs pr"],
+  [["pr", "--prepare"], "nbs pr expects a project name"],
+  [["pr", "shop", "--prepare"], "nbs pr <project> --prepare expects branches (<type>/<slug>), or --ready"],
+  [["pr", "shop", "--prepare", "--dry-run"], "nbs pr <project> --prepare expects branches (<type>/<slug>), or --ready"],
+  [["pr", "shop", "--check", "--prepare"], "--prepare and --check can't go together"],
+  [["pr", "shop", "--sync", "--prepare"], "--prepare and --sync can't go together"],
+  [["pr", "shop", "--ready", "--prepare", "feat/x"], "nbs pr <project> --ready takes no branch (it sends the ready ones)"],
+  [["pr", "shop", "feat/x", "--prepare", "--json"], JSON_ONLY],
   [["correct", "shop"], "nbs correct expects a task id after the project"],
   [["correct", "shop", "Bad_Id"], 'not a task id (lowercase letters and digits, single dashes, at most 63): "Bad_Id"'],
   [["correct", "shop", "t1", "--file", "f", "extra"], "unexpected argument: extra"],
@@ -78,7 +108,7 @@ const REFUSALS = [
   [["start", "shop", "--no-copy"], "--no-copy is only for nbs review prepare"],
   [["review", "bogus"], "nbs review expects prepare or push"],
   [["project"], "nbs project expects init or update or remove"],
-  [["director"], "nbs director expects start or stop or approve-spec or send"],
+  [["director"], "nbs director expects start or stop or approve-spec or send or prove-builders"],
   [["director", "send"], "nbs director send expects a project name"],
   [["director", "send", "shop"], "nbs director send expects a folder after the project"],
   [["director", "send", "shop", ""], "nbs director send expects a folder after the project"],
@@ -114,6 +144,37 @@ test("CUT-R11: nbs director send takes a project and a folder, and has a dry run
   const parsed = parseCommandLine(["director", "send", "shop", "my plans/next", "--dry-run"]);
   assert.deepEqual([parsed.ok, parsed.command, parsed.action, parsed.target, parsed.folder, parsed.dryRun], [true, "director", "send", "shop", "my plans/next", true]);
   assert.equal("folder" in parseCommandLine(["director", "start", "shop"]), false);
+});
+
+test("SND-R2: nbs pr --check takes no branch, one or several, and goes with no form that sends", () => {
+  const parsed = (...args) => parseCommandLine(["pr", "shop", ...args]);
+  assert.deepEqual([parsed("--check").ok, parsed("--check").check, parsed("--check").sync, parsed("--check").branches ?? []], [true, true, false, []]);
+  assert.deepEqual([parsed("--check", "feat/a", "fix/b").check, parsed("--check", "feat/a", "fix/b").branches], [true, ["feat/a", "fix/b"]]);
+  assert.equal(Boolean(parsed("feat/a").check), false);
+  // The other forms of SND: refused with --check, before and after they exist.
+  for (const other of [["--ready"], ["--prepare"], ["--approve", "a".repeat(64)]]) assert.equal(parsed("--check", ...other).ok, false, other[0]);
+});
+
+test("SND-R4: --json goes with nbs pr --check, with branches or none; without it the command line is unchanged", () => {
+  const parsed = (...args) => parseCommandLine(["pr", "shop", "--check", ...args]);
+  assert.deepEqual([parsed("--json").ok, parsed("--json").check, parsed("--json").json], [true, true, true]);
+  assert.deepEqual([parsed("feat/a", "--json").json, parsed("feat/a", "--json").branches], [true, ["feat/a"]]);
+  assert.equal("json" in parsed(), false);
+});
+
+test("SND-R5: nbs pr --ready takes no branch, and has a dry run", () => {
+  const parsed = (...args) => parseCommandLine(["pr", "shop", ...args]);
+  assert.deepEqual([parsed("--ready").ok, parsed("--ready").ready, parsed("--ready").sync, parsed("--ready").dryRun], [true, true, false, false]);
+  assert.deepEqual([parsed("--ready", "--dry-run").ready, parsed("--ready", "--dry-run").dryRun], [true, true]);
+  assert.equal(Boolean(parsed("feat/a").ready), false);
+});
+
+test("SND-R6: nbs pr --prepare goes with branches or --ready, and has a dry run", () => {
+  const parsed = (...args) => parseCommandLine(["pr", "shop", ...args]);
+  assert.deepEqual([parsed("feat/a", "fix/b", "--prepare").prepare, parsed("feat/a", "fix/b", "--prepare").branches], [true, ["feat/a", "fix/b"]]);
+  assert.deepEqual([parsed("--ready", "--prepare").prepare, parsed("--ready", "--prepare").ready], [true, true]);
+  assert.deepEqual([parsed("feat/a", "--prepare", "--dry-run").ok, parsed("feat/a", "--prepare", "--dry-run").dryRun], [true, true]);
+  assert.equal("prepare" in parsed("feat/a"), false);
 });
 
 test("REV-S5: a refusal under the old name keeps it", () => {
