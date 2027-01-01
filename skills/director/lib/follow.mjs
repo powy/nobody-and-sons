@@ -68,6 +68,24 @@ export const followDecision = ({ task, contained, baseTip, branchTip = task.tip 
 };
 
 /**
+ * FLW-R4, R6: whether a task's branch is refreshed onto `base`: followDecision on the mailbox's `tips` (branch → tip), with the
+ * pair: { decision, branchTip, baseTip }; "unknown" when either isn't in the mailbox: nothing known, nothing changed.
+ * `contains(lower, upper)`: whether a tip holds another.
+ */
+export const followDue = (task, base, { tips, contains }) => {
+  const branchTip = tips.get(task.branch);
+  const baseTip = tips.get(base);
+  if (branchTip === undefined || baseTip === undefined) return { decision: "unknown" };
+  return { decision: followDecision({ task, contained: contains(baseTip, branchTip), baseTip, branchTip }), branchTip, baseTip };
+};
+
+/** ROL-R16: what `git merge-tree --write-tree` said (its exit status and output): "clean", "conflict", or "unknown". It exits 1 for a commit it lacks too, but then writes no tree. */
+export const mergeTreeVerdict = ({ status, out }) => {
+  if (status === 0) return "clean";
+  return status === 1 && /^[0-9a-f]{40,64}$/m.test(out.split("\n")[0]) ? "conflict" : "unknown";
+};
+
+/**
  * FLW-R6: the task marked as not following its base: why, the pair tried (`tip`: the branch's tip tried, the task's
  * recorded tip by default), one question. Still done, its recorded tip kept.
  */

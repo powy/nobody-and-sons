@@ -14,14 +14,17 @@ const failureText = (failure) => (failure.kind === "conflict" ? `merge conflict 
  */
 export const upkeepDue = (task, { base, tip, baseTip, failure, now }) => ({ ...task, upkeep: { state: "due", base, tip, baseTip, failure, at: now.toISOString() } });
 
+/** FLW-R5: whether a task's upkeep can start: due, its branch delivered and unmerged, its pair of tips still the mailbox's. */
+export const isUpkeepDue = (task, tips, merged) =>
+  task.state === "done" && task.upkeep?.state === "due" && !merged.has(task.id) && tips.get(task.branch) === task.upkeep.tip && tips.get(task.upkeep.base) === task.upkeep.baseTip;
+
 /**
  * FLW-R5, FLW-D18: the task whose upkeep session starts next, if any: the one due longest, unmerged, whose pair of
  * tips is still the mailbox's (`tips`: branch → tip; `merged`: the merged tasks' ids).
  */
 export const nextUpkeep = (tasks, tips, merged) =>
   Object.values(tasks)
-    .filter((task) => task.state === "done" && task.upkeep?.state === "due" && !merged.has(task.id))
-    .filter((task) => tips.get(task.branch) === task.upkeep.tip && tips.get(task.upkeep.base) === task.upkeep.baseTip)
+    .filter((task) => isUpkeepDue(task, tips, merged))
     .sort((a, b) => a.upkeep.at.localeCompare(b.upkeep.at))[0];
 
 // FLW-D25: how a short session ends for a long one to come next.

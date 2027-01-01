@@ -4507,6 +4507,88 @@ test("ROL-R16: the user's correction and a branch's conflict share one interrupt
   stopAll(home);
 });
 
+/** a delivered, b blocked with its answer pending, then z's session running: an answer interrupts nothing. */
+const answeredHome = (name) => {
+  const home = makeHome(name, { roadmap: "- a: A\n- b: B\n- z: Z\n", modes: ["done", "blocked", "sleep", "done", "sleep"] });
+  writeFileSync(join(home, "upkeep.mode"), "ours\n");
+  buildAll(home, ["a"]);
+  step(home);
+  assert.equal(settle(home, "b").state, "blocked");
+  step(home);
+  waitSession(home, "z");
+  waitFor(() => existsSync(join(shop(home), "half-z.txt")), "z's work");
+  writeCorrection(home, "20261227T080000Z", "b");
+  step(home);
+  assert.ok(isRunning(home, "z"));
+  moveMain(home, "work-a.txt", "main's own\n");
+  return home;
+};
+
+test("ROL-R16, ROL-R22: the repair a session was interrupted for goes before an older answer to a blocked task, whose session would hold it", () => {
+  const home = answeredHome("repair-answer");
+  step(home);
+  assert.deepEqual(results(home, "z"), ["interrupted"]);
+  assert.match(step(home).stdout, /a: main conflicts with feat\/a .*an upkeep session resolves it/);
+  assert.equal(taskState(home, "b").attempts.length, 1, "the answer waits");
+  settleUpkeep(home, "a");
+  assert.match(step(home).stdout, /b: started attempt 2 on feat\/b .*correction/);
+  assert.equal(settle(home, "b").state, "done");
+  assert.match(step(home).stdout, /z: started attempt 2 on feat\/z/);
+  assert.deepEqual(results(home, "z"), ["interrupted", undefined]);
+  stopAll(home);
+});
+
+test("ROL-R16, ROL-R22: with no task interrupted, a repair goes before an answer too; one that the corrector's worktree can't make doesn't hold it", () => {
+  const ended = answeredHome("repair-answer-alone");
+  process.kill(-taskState(ended, "z").attempts[0].pid, "SIGKILL");
+  waitFor(() => !existsSync(`/proc/${taskState(ended, "z").attempts[0].pid}`), "the end of z's session");
+  assert.notEqual(settle(ended, "z").state, "running");
+  assert.match(step(ended).stdout, /a: main conflicts with feat\/a .*an upkeep session resolves it/);
+  assert.equal(taskState(ended, "b").attempts.length, 1);
+  stopAll(ended);
+  const held = answeredHome("repair-answer-held");
+  step(held);
+  assert.deepEqual(results(held, "z"), ["interrupted"]);
+  blockCorrector(held);
+  assert.match(step(held).stdout, /b: started attempt 2 on feat\/b .*correction/);
+  stopAll(held);
+});
+
+test("ROL-R16: repairs of both kinds go bases first: a ready impact below goes before the upkeep above it", () => {
+  const home = repairHome("repair-order", { ids: ["a", "b"], roadmap: "- a: First\n- b: Second\n  - after: a\n- z: Last\n  - areas: z\n" });
+  pushByHand(home, "feat/a", "work-b.txt", "a's own\n");
+  const tip = mailboxTip(home, "feat/a");
+  const impact = { state: "due", corrections: [{ task: "a", file: "20261227T080000Z-a.md", from: tip, to: tip }], at: "2026-12-27T09:00:00.000Z" };
+  writeFileSync(join(folder(home), "tasks", "a.json"), JSON.stringify({ ...taskState(home, "a"), tip, impact }));
+  step(home);
+  assert.deepEqual(results(home, "z"), ["interrupted"]);
+  assert.match(step(home).stdout, /a: an impact session checks feat\/a/);
+  settleImpact(home, "a");
+  assert.match(step(home).stdout, /b: feat\/a conflicts with feat\/b .*an upkeep session resolves it/);
+  settleUpkeep(home, "b");
+  assert.match(step(home).stdout, /z: started attempt 2 on feat\/z/);
+  stopAll(home);
+});
+
+test("ROL-Q20, ROL-R16: a branch's conflict ends a running fill as the user's correction does: its valid items kept, the upkeep before any of them; not with correctionsInterrupt off", () => {
+  const home = makeHome("repair-fill", { roadmap: "- a: First\n", settings: { keepGoing: true, correctionsInterrupt: false }, fills: ["fill-sleep"] });
+  writeFileSync(join(home, "upkeep.mode"), "ours\n");
+  buildAll(home, ["a"]);
+  step(home);
+  waitFor(() => existsSync(join(fillWork(home), "roadmap.md")) && readFileSync(join(fillWork(home), "roadmap.md"), "utf8").includes("b1"), "the fill's half item");
+  moveMain(home, "work-a.txt", "main's own\n");
+  step(home);
+  assert.equal(JSON.parse(readFileSync(join(folder(home), "fill", "state.json"), "utf8")).running, true);
+  assert.equal(statusOf(home).correctionWaits, undefined);
+  const settingsPath = join(folder(home), "settings.json");
+  writeFileSync(settingsPath, JSON.stringify({ ...JSON.parse(readFileSync(settingsPath, "utf8")), correctionsInterrupt: true }));
+  step(home);
+  assert.match(folderLog(home), /^director: roadmap filled: b1$/m);
+  assert.match(step(home).stdout, /a: main conflicts with feat\/a .*an upkeep session resolves it/);
+  assert.equal(taskState(home, "b1"), undefined);
+  stopAll(home);
+});
+
 test("CUT-R6, CUT-D22: in a stack, the prompt gives the command with the branch's own base", () => {
   const home = makeHome("general-stack", { roadmap: "- a: First\n- b: Second\n  - after: a\n", modes: ["done-general", "done-general", "correct-general"], settings: GENERAL_REVIEW });
   buildAll(home, ["a", "b"]);

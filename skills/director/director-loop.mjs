@@ -38,14 +38,14 @@ import { checkFailure, endAttempt, judgeAttempt, startAttempt } from "./lib/task
 import { nextTurn, stackLine } from "./lib/turns.mjs";
 import { olderApprovals, parseApprovedSpecs, parseNameStatus, sameSpecForASlice, specStatus, specWaits } from "./lib/stack.mjs";
 import { coveredBy, fullVerdict, stackPlan, stacksOf, stackToCheck, stackWaits } from "./lib/stack-check.mjs";
-import { baseMergeSubject, conflictText, followBase, followDecision, followed, followOrder, isPushRefused, listed, mergedBase, notFollowing, workTipOf } from "./lib/follow.mjs";
+import { baseMergeSubject, conflictText, followBase, followDue, followed, followOrder, isPushRefused, listed, mergedBase, mergeTreeVerdict, notFollowing, workTipOf } from "./lib/follow.mjs";
 import { mustLeaveBranch } from "./lib/delivered.mjs";
 import { tasksBelow } from "./lib/stack-walk.mjs";
 import { branchFate, isRetired, retired, worktreeFate } from "./lib/retire.mjs";
 import { correctionEnded, correctionMoved, correctionPrompt, correctionsDue, nextCorrection, nextRunnable, parseCorrectionName, stuckCorrections, withCorrectionsHeld } from "./lib/corrections.mjs";
 import { finishesFirstReason, interruptedItems, judgeResumed, logsJudgedTogether, resumableSession, resumePrompt, sessionIdOf } from "./lib/interruptions.mjs";
 import { impactAnswerName, impactEnded, impactProblem, impactPrompt, impactStarted, impactsDue, judgeImpact, nextImpact, propagationRecorded } from "./lib/impact.mjs";
-import { branchChanges, branchChangeText, judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted, upkeepStatus, wasShortTried } from "./lib/upkeep.mjs";
+import { branchChanges, branchChangeText, isUpkeepDue, judgeUpkeep, nextUpkeep, resultProblem, upkeepAnswerName, upkeepDue, upkeepEnded, upkeepPrompt, upkeepStarted, upkeepStatus, wasShortTried } from "./lib/upkeep.mjs";
 import { isSmallConflict, leftMarkers, readConflict, shortUpkeepPrompt, unmergedFiles } from "./lib/small-conflict.mjs";
 
 const USAGE = "usage: director-loop [--dry-run] [--once] [project]";
@@ -726,19 +726,20 @@ const makeImpactsDue = (paths, task, file, from) => {
   if (due.length) console.log(`${task.id}: an impact session will check ${listed(due.map((each) => each.branch))} against it`);
 };
 
-// ROL-R16: what git said of each pair of tips, "<base tip> <branch tip>" → whether they conflict: neither ever changes, so a pair
-// is asked once in this process's life.
+// ROL-R16: what git said of each pair of tips, "<base tip> <branch tip>" → mergeTreeVerdict's: neither ever changes, so a pair
+// is asked once in this process's life; "unknown" is a failure of git's, said once and asked again.
 const pairsAsked = new Map();
 
-/** ROL-R16: whether merging a base's tip into a branch's conflicts, no folder touched. A pair git can't tell of is said, and taken for clean: its refresh will see. */
+/** ROL-R16: whether merging a base's tip into a branch's conflicts, no folder touched. A pair git can't tell of is taken for clean: its refresh will see. */
 const conflictsIn = (checkout) => (baseTip, branchTip) => {
   const pair = `${baseTip} ${branchTip}`;
-  if (!pairsAsked.has(pair)) {
-    const { status, err } = git(checkout, "merge-tree", "--write-tree", "--name-only", "--no-messages", branchTip, baseTip);
-    if (status !== 0 && status !== 1) console.log(`git can't tell whether ${baseTip.slice(0, 12)} conflicts with ${branchTip.slice(0, 12)}: ${err.split("\n")[0] || "timed out"}`);
-    pairsAsked.set(pair, status === 1);
-  }
-  return pairsAsked.get(pair);
+  const known = pairsAsked.get(pair);
+  if (known !== undefined && known !== "unknown") return known === "conflict";
+  const asked = git(checkout, "merge-tree", "--write-tree", "--no-messages", branchTip, baseTip);
+  const verdict = mergeTreeVerdict(asked);
+  if (verdict === "unknown" && known === undefined) console.log(`git can't tell whether ${baseTip.slice(0, 12)} conflicts with ${branchTip.slice(0, 12)}: ${asked.err.split("\n")[0] || "timed out"}`);
+  pairsAsked.set(pair, verdict);
+  return verdict === "conflict";
 };
 
 /** ROL-R6, R16: the corrections as lib/corrections.mjs takes them, with the mailbox's `tips`; `merged` as last fetched. */
@@ -765,8 +766,8 @@ const stuckNames = (paths, items) => {
   return new Set(stuckCorrections(view).map(({ file }) => file));
 };
 
-/** ROL-R6, ROL-D22: why no step of a walk can be made in the corrector's worktree, or null. */
-const walkHold = (paths) => {
+/** ROL-R6, R16, ROL-D22: why the corrector's worktree can take no job (a step of a walk, a repair), or null. */
+const correctorHold = (paths) => {
   const problem = readyCorrector(paths);
   return problem === null ? null : `it can't start: ${problem}`;
 };
@@ -837,7 +838,7 @@ const correctionStep = (paths, project, settings, dryRun, roadmap, walkMerges = 
     return next(names.filter((name) => name !== found.file));
   };
   const found = next(pending);
-  const walkProblem = found?.walk && !dryRun ? walkHold(paths) : null;
+  const walkProblem = found?.walk && !dryRun ? correctorHold(paths) : null;
   const walked = found?.walk && walkProblem === null ? walkBelow(paths, project, settings, dryRun, { file: found.file, walk: found.walk, tasks, merged, tips }) : {};
   const walkReason = walkProblem ?? walked.reason;
   // Said after the walk's step: what holds it is news once, not at each step.
@@ -896,23 +897,24 @@ const interruptionOf = (paths, project, settings, { tasks, items, dryRun }) => {
   const fill = readFill(paths.fill);
   if (running.length === 0 && !(fill?.running && sessionAlive(fill))) return names.length === 0 ? NO_INTERRUPTION : { saysStuck: false, stuck: [] };
   const viewWith = (tips) => correctionsView(paths, { names, tasks, items, tips });
-  const known = viewWith(fetchedTips(paths.checkout));
+  const viewOfLastFetch = () => viewWith(fetchedTips(paths.checkout));
   // Nothing else fetches while a session runs, which can take hours: a delivered branch's base, or what a stuck correction
   // waits for, may have moved.
-  const isWatching = stuckCorrections(known).length > 0 || (settings.correctionsInterrupt && followOrder(tasks, known.merged).length > 0);
-  const fetched = isWatching && !dryRun ? mailboxTips(paths.checkout, false) : null;
-  const view = fetched === null ? known : viewWith(fetched);
+  const isDelivering = settings.correctionsInterrupt && Object.values(tasks).some((task) => task.state === "done" && !isRetired(task));
+  const isWatching = isDelivering || (names.length > 0 && stuckCorrections(viewOfLastFetch()).length > 0);
+  const fetched = isWatching && !dryRun ? mailboxTips(paths.checkout, false, BESIDE_A_SESSION) : null;
+  const view = fetched === null ? viewOfLastFetch() : viewWith(fetched);
   const stuck = stuckCorrections(view);
   const [first] = correctionsDue(view, settings);
   if (first === undefined) return { saysStuck: true, stuck };
   // ROL-D23: the corrector's worktree is free: no upkeep or impact session runs beside a task's.
   const isRepair = first.file === undefined;
-  const repairProblem = isRepair && !dryRun ? walkHold(paths) : null;
+  const repairProblem = isRepair && !dryRun ? correctorHold(paths) : null;
   if (repairProblem !== null) return { saysStuck: true, stuck: [...stuck, waitOf(first, repairProblem)] };
   const holdReason = () => {
     const hold = checksHold(settings) ?? measureDiskHold();
     if (hold !== null) return hold.reason;
-    const walkProblem = !isRepair && nextRunnable(view)?.walk && !dryRun ? walkHold(paths) : null;
+    const walkProblem = !isRepair && nextRunnable(view)?.walk && !dryRun ? correctorHold(paths) : null;
     if (walkProblem !== null) return walkProblem;
     const gate = askGate(project, dryRun);
     return gate.go ? null : "the quota gate says to wait";
@@ -922,24 +924,30 @@ const interruptionOf = (paths, project, settings, { tasks, items, dryRun }) => {
 };
 
 /**
- * ROL-R16: before an interrupted task goes on, the branches to repair, bases first, each with the clean refreshes it needs
- * below it (followStep's `only`): at most one session a step. Whether the step is used: a session started, a tip or a mark moved, so
- * that what is due is asked again, or a correction arrived, or was freed, meanwhile. When nothing could move (a repair that
- * can't start), the task goes on.
+ * ROL-R16: the branches to repair, before an interrupted task goes on or an answer's session starts (ROL-R22: it would hold
+ * them), unless a user's correction is due: it goes first. Bases first, each with the clean refreshes it needs below it
+ * (followStep's `only`): at most one session a step. Whether the step is used: a session started, a tip or a mark moved, so that
+ * what is due is asked again, or a correction arrived, or was freed, meanwhile. When nothing could move (a repair that can't
+ * start), what waited goes on.
  */
 const repairStep = (paths, project, settings, dryRun, items, arrivals) => {
   const tasks = readTasks(paths.tasks);
+  const names = pendingCorrections(paths);
   const [item] = interruptedItems(items, tasks);
-  if (item === undefined || !settings.correctionsInterrupt) return false;
+  if (!settings.correctionsInterrupt || (item === undefined && names.length === 0)) return false;
   const tips = mailboxTips(paths.checkout, dryRun);
   if (tips === null) return false;
-  const repairs = correctionsDue(correctionsView(paths, { names: [], tasks, items, tips }), settings);
-  if (repairs.length === 0) return false;
+  const view = correctionsView(paths, { names, tasks, items, tips });
+  const due = correctionsDue(view, settings);
+  if (due.length === 0 || due[0].file !== undefined) return false;
+  // No user's correction is due: a file that could start is an answer.
+  const waiting = item?.id ?? nextRunnable(view)?.file;
+  if (waiting === undefined) return false;
   if (dryRun) {
-    console.log(`(dry run) would correct ${listed(repairs.map(({ branch, why }) => `${branch} (${why})`))} before ${item.id} goes on`);
+    console.log(`(dry run) would correct ${listed(due.map(({ branch, why }) => `${branch} (${why})`))} before ${waiting} goes on`);
     return true;
   }
-  followStep(paths, settings, dryRun, project, { ...arrivals, only: repairs.map(({ id }) => id) });
+  followStep(paths, settings, dryRun, project, { ...arrivals, only: due.map(({ id }) => id) });
   return JSON.stringify(readTasks(paths.tasks)) !== JSON.stringify(tasks) || arrivals.correctionArrived() || arrivals.correctionFreed();
 };
 
@@ -1506,14 +1514,16 @@ const startSession = (paths, project, item, tasks, settings, running, { base, st
  * changed), a tip it doesn't hold then counting as not contained. The one exception: dryRunMain (FLW-R15) fetches
  * main's objects, no ref moved, to see a merge since the last fetch.
  */
-const mailboxTips = (checkout, dryRun) => {
+const mailboxTips = (checkout, dryRun, flags = []) => {
   if (dryRun) {
     const heads = git(checkout, "ls-remote", "--heads", "origin");
     if (heads.status !== 0) return null;
     return new Map(heads.out.split("\n").filter(Boolean).map((line) => line.split("\t")).map(([sha, ref]) => [ref.replace(/^refs\/heads\//, ""), sha]));
   }
-  return git(checkout, "fetch", "-q", "origin").status === 0 ? fetchedTips(checkout) : null;
+  return git(checkout, "fetch", "-q", ...flags, "origin").status === 0 ? fetchedTips(checkout) : null;
 };
+/** mailboxTips' `flags` while a session works in the same repository: its FETCH_HEAD is left alone, and no gc starts. */
+const BESIDE_A_SESSION = ["--no-write-fetch-head", "--no-auto-maintenance"];
 
 /** The mailbox's branches and their tips, as last fetched. */
 const fetchedTips = (checkout) => {
@@ -1730,7 +1740,7 @@ const tipsOf = (task) => [workTipOf(task), task.tip].filter((tip) => tip !== und
 
 /** CHK-D8: whether the mailbox moved since the refreshes: a merged branch to retire, or a branch that no longer holds its base. */
 const refreshesDue = (checkout, { tasks, tips }, merged) =>
-  [...merged].some((id) => !isRetired(tasks[id])) || followOrder(tasks, merged).some((id) => followDue(checkout, tips, tasks[id], followBase(tasks[id], tasks, merged)).decision === "refresh");
+  [...merged].some((id) => !isRetired(tasks[id])) || followOrder(tasks, merged).some((id) => followDueIn(checkout, tips, tasks[id], followBase(tasks[id], tasks, merged)).decision === "refresh");
 
 /** CHK-D8: a judged full check of `task` written, on its branch and on those of the stacks it covers; whether it was. */
 const recordStackCheck = (paths, settings, { task, stack, tips, merged }, { failure, recordExtras }) => {
@@ -1805,8 +1815,8 @@ const checkNextStack = (paths, settings, { dryRun, ids, unjudged = new Set() }) 
  * corrector's worktree. A clean merge with a passing check uses no model; a conflict or a failing check makes an upkeep
  * due, and the oldest one due then starts (FLW-R5); a branch that can't follow is marked (FLW-R6) and its dependents get
  * nothing new from it. `correctionFreed`: whether these refreshes let a correction start (ROL-D23): it goes before the sessions.
- * `only` (ROL-R16): the ids of the tasks to repair before an interrupted one goes on: they and those below them alone are
- * refreshed, and the lowest upkeep due starts first, not the oldest.
+ * `only` (ROL-R16): the ids of the tasks to repair before anything else (repairStep): they and those below them alone are
+ * refreshed, and the lowest repair starts first, an upkeep or an impact, not the oldest upkeep.
  */
 const followStep = (paths, settings, dryRun, project, { correctionArrived, correctionFreed, only }) => {
   const checkout = paths.checkout;
@@ -1830,7 +1840,7 @@ const followStep = (paths, settings, dryRun, project, { correctionArrived, corre
   if (dryRun) {
     for (const task of toRetire) console.log(`(dry run) ${task.id}: would retire ${task.branch} (merged)`);
     for (const { task, base } of plan) {
-      if (followDue(checkout, tips, task, base).decision === "refresh") console.log(`(dry run) ${task.id}: would merge ${base} into ${task.branch}`);
+      if (followDueIn(checkout, tips, task, base).decision === "refresh") console.log(`(dry run) ${task.id}: would merge ${base} into ${task.branch}`);
     }
     // An upkeep due goes first (startDueUpkeep), as in a real step.
     const impact = nextUpkeep(tasks, tips, merged) === undefined && nextImpact(tasks, { order: followOrder(tasks, merged), merged, ready: impactReady(checkout, tasks, tips, merged) });
@@ -1849,10 +1859,16 @@ const followStep = (paths, settings, dryRun, project, { correctionArrived, corre
   // ROL-R16, FLW-R8: neither before a correction that arrived, or that can start now: it would wait for that session.
   if (!existsSync(join(paths.folder, ".nbs-stop-requested")) && !correctionArrived() && !correctionFreed()) {
     const refreshedTasks = readTasks(paths.tasks);
-    const lowest = only && followOrder(refreshedTasks, merged).map((id) => ({ [id]: refreshedTasks[id] })).find((one) => nextUpkeep(one, tips, merged) !== undefined);
-    startDueUpkeep(paths, project, settings, tips, merged, lowest ?? refreshedTasks);
-    const afterUpkeep = readTasks(paths.tasks);
-    if (!Object.values(afterUpkeep).some((task) => task.upkeep?.state === "running")) startDueImpact(paths, project, settings, afterUpkeep, tips, merged);
+    const order = followOrder(refreshedTasks, merged);
+    const impact = only && nextImpact(refreshedTasks, { order, merged, ready: impactReady(checkout, refreshedTasks, tips, merged) });
+    const lowest = only && order.find((id) => isUpkeepDue(refreshedTasks[id], tips, merged) || id === impact?.id);
+    const isSessionStarted = () => Object.values(readTasks(paths.tasks)).some((task) => task.upkeep?.state === "running" || task.impact?.state === "running");
+    if (lowest !== undefined && !isUpkeepDue(refreshedTasks[lowest], tips, merged)) startDueImpact(paths, project, settings, refreshedTasks, tips, merged);
+    if (!isSessionStarted()) {
+      const lowestUpkeep = only && order.find((id) => isUpkeepDue(refreshedTasks[id], tips, merged));
+      startDueUpkeep(paths, project, settings, tips, merged, lowestUpkeep === undefined ? refreshedTasks : { [lowestUpkeep]: refreshedTasks[lowestUpkeep] });
+    }
+    if (!isSessionStarted()) startDueImpact(paths, project, settings, readTasks(paths.tasks), tips, merged);
   }
   return true;
 };
@@ -2421,16 +2437,8 @@ const deleteBranch = (checkout, branch) => {
   return deleted.status === 0 ? null : `it can't be deleted: ${deleted.err}`;
 };
 
-/**
- * FLW-R4, R6: whether a branch is refreshed: followDecision on the mailbox's tips (the map is updated after each push,
- * so a branch sees its base's new tip); "unknown" when either isn't in the mailbox: nothing known, nothing changed.
- */
-const followDue = (checkout, tips, task, base) => {
-  const branchTip = tips.get(task.branch);
-  const baseTip = tips.get(base);
-  if (branchTip === undefined || baseTip === undefined) return { decision: "unknown" };
-  return { decision: followDecision({ task, contained: contains(checkout, baseTip, branchTip), baseTip, branchTip }), branchTip, baseTip };
-};
+/** followDue on this checkout's commits; `tips` is updated after each push, so a branch sees its base's new tip. */
+const followDueIn = (checkout, tips, task, base) => followDue(task, base, { tips, contains: (lower, upper) => contains(checkout, lower, upper) });
 
 /**
  * FLW-R4: a branch already following: its mark cleared (FLW-R6), and its base main once the branch it stacked on was
@@ -2470,7 +2478,7 @@ const refreshDoneBranches = (paths, settings, plan, tips, correctionArrived) => 
       console.log("a correction arrived: the other done branches are refreshed after it");
       break;
     }
-    const { decision, branchTip, baseTip } = followDue(checkout, tips, task, base);
+    const { decision, branchTip, baseTip } = followDueIn(checkout, tips, task, base);
     if (decision === "unknown" || decision === "held") continue;
     if (decision === "current") {
       const updated = alreadyFollowing(paths, task, base);
@@ -2758,14 +2766,6 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   // item doesn't hold it (the roadmap may even be unreadable: its items only name a correction's task).
   const alreadyPending = new Set(pendingCorrections(paths));
   const correctionArrived = () => pendingCorrections(paths).some((file) => !alreadyPending.has(file));
-  if (parsedSettings.ok && running.length === 0) {
-    const correction = correctionStep(paths, project, settings, dryRun, { items });
-    if (correction === "started") return { state: "running", settings };
-    if (correction === "held") return { state: "idle", settings };
-  }
-  // ROL-R16: an interrupted task goes on once the corrections are done, the repairs too: never beside one, nor while one waits for the
-  // running sessions' end.
-  const correcting = interruption.wait !== undefined || running.some((task) => task.attempts.at(-1).correction !== undefined);
   // FLW-R8: one that the refreshes of this step let start goes first, at the next step.
   const stuckBefore = running.length === 0 ? stuckNames(paths, items) : new Set();
   const correctionFreed = () => {
@@ -2775,6 +2775,14 @@ const step = (paths, project, dryRun, { once = true, lastSettings } = {}) => {
   };
   const arrivals = { correctionArrived, correctionFreed };
   if (parsedSettings.ok && running.length === 0 && repairStep(paths, project, settings, dryRun, items, arrivals)) return { state: "running", settings };
+  if (parsedSettings.ok && running.length === 0) {
+    const correction = correctionStep(paths, project, settings, dryRun, { items });
+    if (correction === "started") return { state: "running", settings };
+    if (correction === "held") return { state: "idle", settings };
+  }
+  // ROL-R16: an interrupted task goes on once the corrections are done, the repairs too: never beside one, nor while one waits for the
+  // running sessions' end.
+  const correcting = interruption.wait !== undefined || running.some((task) => task.attempts.at(-1).correction !== undefined);
   const resumed = parsedSettings.ok && !correcting && running.length < settings.maxConcurrentTasks ? resumeInterrupted(paths, project, settings, items, running, dryRun) : null;
   if (resumed === "started") return { state: "running", settings };
   // FLW-R8, R9 (review): while sessions run, a pending correction (or one running, its file still pending) holds every

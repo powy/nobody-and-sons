@@ -2,7 +2,7 @@
 // task's state after it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { baseMergeSubject, followBase, followDecision, followed, followOrder, mergedBase, notFollowing } from "./follow.mjs";
+import { baseMergeSubject, followBase, followDecision, followed, followOrder, mergedBase, mergeTreeVerdict, notFollowing } from "./follow.mjs";
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -82,4 +82,11 @@ test("ROL-R2, FLW-D16: the base a merge's message names, in the loop's own form 
   for (const subject of ["Merge branch 'main' into feat/c", "Merge remote-tracking branch 'origin/main' into feat/b", "Merge branch 'main' into feat/b again", "docs: report"]) {
     assert.equal(mergedBase(subject, "feat/b"), null, subject);
   }
+});
+
+test("ROL-R16: git merge-tree's answer: clean, a conflict with its tree, else unknown: exit 1 is also a commit it lacks", () => {
+  const tree = "f".repeat(40);
+  assert.equal(mergeTreeVerdict({ status: 0, out: tree }), "clean");
+  assert.equal(mergeTreeVerdict({ status: 1, out: `${tree}\n100644 ${tree} 1\tx.txt` }), "conflict");
+  for (const failed of [{ status: 1, out: "" }, { status: 128, out: "" }, { status: null, out: "" }, { status: null, out: tree }]) assert.equal(mergeTreeVerdict(failed), "unknown", JSON.stringify(failed));
 });

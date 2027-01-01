@@ -1,14 +1,15 @@
 // FLW-S4: corrections in the loop (spec docs/specs/FLW-follow-main-and-corrections.md, FLW-R8, R9, R10, R12, FLW-D19).
-// A correction is one file in ~/director/<project>/corrections/, run as a new attempt of its task. Pure: the loop
-// lists the folder, moves the files, runs the gate and the session.
+// A user's correction is one file in ~/director/<project>/corrections/, run as a new attempt of its task. The other kinds
+// (an upkeep, an impact) have no file: here they are repairs, and correctionsDue is the one list of them all (ROL-R16).
+// Pure: the loop lists the folder, moves the files, runs the gate and the session.
 import { fullCheckAdvice, lastCheckText } from "./full-check.mjs";
-import { conflictText, followBase, followDecision, followOrder } from "./follow.mjs";
+import { conflictText, followBase, followDue, followOrder } from "./follow.mjs";
 import { nextImpact } from "./impact.mjs";
 import { interruptedItems } from "./interruptions.mjs";
 import { isRetired } from "./retire.mjs";
 import { retryReviewText } from "./review-ran.mjs";
 import { tasksBelow, walkStep } from "./stack-walk.mjs";
-import { nextUpkeep } from "./upkeep.mjs";
+import { isUpkeepDue } from "./upkeep.mjs";
 
 const NAME = /^(\d{4})(\d{2})(\d{2})T(\d{2})(\d{2})(\d{2})Z-([a-z0-9]+(?:-[a-z0-9]+)*)\.md$/;
 // The roadmap's rule for an id (lib/roadmap.mjs).
@@ -128,18 +129,16 @@ export const interruptingCorrection = ({ names, tasks, merged, items = [], ended
 
 /** ROL-R16: why a delivered branch's work due needs a session, or null: an upkeep due for the mailbox's tips, a base that moved and conflicts, its impact (`impact`: the next one ready). */
 const repairReason = (task, { tasks, merged, tips, contains, conflicts, impact }) => {
-  if (nextUpkeep({ [task.id]: task }, tips, merged) !== undefined) {
+  if (isUpkeepDue(task, tips, merged)) {
     const { base, failure } = task.upkeep;
     return failure.kind === "conflict" ? `${base} conflicts with it` : `its check fails with ${base} merged in`;
   }
   const base = followBase(task, tasks, merged);
-  const branchTip = tips.get(task.branch);
-  const baseTip = tips.get(base);
   // FLW-R6: a pair of tips already found unable to follow is "held": the user's, never due again.
-  const hasMoved = branchTip !== undefined && baseTip !== undefined && followDecision({ task, contained: contains(baseTip, branchTip), baseTip, branchTip }) === "refresh";
-  if (hasMoved && conflicts(baseTip, branchTip)) return `${base} conflicts with it`;
+  const { decision, branchTip, baseTip } = followDue(task, base, { tips, contains });
+  if (decision === "refresh" && conflicts(baseTip, branchTip)) return `${base} conflicts with it`;
   // An impact starts only from its branch's recorded tip.
-  return impact?.id === task.id && branchTip === task.tip ? "its impact session is ready" : null;
+  return impact?.id === task.id && tips.get(task.branch) === task.tip ? "its impact session is ready" : null;
 };
 
 /** ROL-R16: the delivered, unmerged branches to repair in a session, bases first: { id, branch, why } each. */
