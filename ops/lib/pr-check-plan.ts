@@ -2,12 +2,17 @@
 // Pure: pr-check-io.ts makes the checks.
 import { checksText, copyAgeText } from "./pr-checks-plan.ts";
 import type { BranchChecks, ChecksFacts } from "./pr-checks-plan.ts";
-import { problemTexts, shownValue } from "./pr-problems-plan.ts";
+import { problemTexts, realProblems, shownValue } from "./pr-problems-plan.ts";
 import type { Problem } from "./pr-problems-plan.ts";
+import { notReadyReasons } from "./pr-ready-plan.ts";
+import type { LastPullRequest } from "./pr-ready-plan.ts";
 import { oneLine } from "./review-report-plan.mjs";
 
-/** Where an open pull request's head stands against the mailbox's tip; unknown: GitHub gave no head. */
-export type HeadPlace = "same" | "behind" | "elsewhere" | "unknown";
+/**
+ * Where an open pull request's head stands against the mailbox's tip. elsewhere: a commit neither the mailbox nor the
+ * checkout has; unknown: GitHub gave no head.
+ */
+export type HeadPlace = "same" | "behind" | "ahead" | "diverged" | "elsewhere" | "unknown";
 
 export type OpenPullRequest = { number: number; url: string | null; head: string | null; place: HeadPlace };
 
@@ -23,7 +28,10 @@ export type BatchFacts = ChecksFacts & {
   /** the branches already in main */
   nothing: Array<{ name: string }>;
   tips: Map<string, string>;
+  /** the open pull requests, those of the bases left out of the names included */
   pullRequests: Map<string, OpenPullRequest>;
+  /** the last pull request of each branch without an open one */
+  lastPullRequests: Map<string, LastPullRequest>;
 };
 
 /**
@@ -39,11 +47,13 @@ export type CheckedBranch = {
   problems: Problem[];
   checks: BranchChecks | null;
   inMain: boolean;
+  /** SND-R5: why it isn't ready, one line each; empty when it is */
+  notReady: string[];
 };
 
 /** SND-R2: the facts of a batch, branch by branch, in the order of the names. */
-export const checkedBranches = ({ names, problems, entries, bases, nothing, tips, pullRequests, checks }: BatchFacts): CheckedBranch[] =>
-  names.map((branch) => ({
+export const checkedBranches = ({ names, problems, entries, bases, nothing, tips, pullRequests, lastPullRequests, checks }: BatchFacts): CheckedBranch[] => {
+  const branches = names.map((branch) => ({
     branch,
     tip: tips.get(branch) ?? null,
     base: bases.find(({ name }) => name === branch)?.base ?? null,
@@ -53,10 +63,15 @@ export const checkedBranches = ({ names, problems, entries, bases, nothing, tips
     checks: checks.get(branch) ?? null,
     inMain: nothing.some(({ name }) => name === branch),
   }));
+  const reasons = notReadyReasons(branches, { pullRequests, lastPullRequests });
+  return branches.map((branch) => ({ ...branch, notReady: reasons.get(branch.branch) ?? [] }));
+};
 
 const PLACES: Record<HeadPlace, string> = {
   same: "at the mailbox's tip",
   behind: "behind the mailbox's tip",
+  ahead: "with commits the mailbox's branch lacks",
+  diverged: "each holding commits the other lacks",
   elsewhere: "with commits the mailbox's branch lacks",
   unknown: "its head not given by GitHub",
 };
@@ -69,20 +84,30 @@ const branchLine = ({ branch, tip, base, title }: CheckedBranch): string => {
 };
 
 const linesOf = (checked: CheckedBranch): string[] => {
-  const { pullRequest, checks } = checked;
+  const { pullRequest, checks, notReady } = checked;
   // A branch in main has nothing to send; it can still have a problem of the checkout (checked out there).
   const first = checked.inMain ? `${shownValue(checked.branch)}'s tip is already in main: nothing to send` : branchLine(checked);
-  return [first, ...(pullRequest ? [`  pull request #${pullRequest.number} open, ${PLACES[pullRequest.place]}`] : []), ...problemTexts(checked.problems), ...(checks ? [`  checks: ${checksText(checks)}`] : [])];
+  return [first, ...(pullRequest ? [`  pull request #${pullRequest.number} open, ${PLACES[pullRequest.place]}`] : []), ...problemTexts(checked.problems), ...(checks ? [`  checks: ${checksText(checks)}`] : []), ...(checked.inMain ? [] : [notReady.length ? `  not ready: ${notReady.join("; ")}` : "  ready"])];
+};
+
+/** SND-R5: how many branches are ready, not ready, and with problems, those in main aside; none: no line. */
+const countLines = (branches: CheckedBranch[]): string[] => {
+  const toSend = branches.filter(({ inMain }) => !inMain);
+  const withProblems = toSend.filter(({ problems }) => realProblems(problems).length).length;
+  const ready = toSend.filter(({ notReady }) => !notReady.length).length;
+  const counts: Array<[number, string]> = [
+    [ready, "ready"],
+    [toSend.length - ready - withProblems, "not ready"],
+    [withProblems, "with problems"],
+  ];
+  return toSend.length ? [counts.filter(([count]) => count).map(([count, what]) => `${count} ${what}`).join(", ")] : [];
 };
 
 /**
- * SND-R2, SND-R3: the list: the state copy's age, when a branch's checks are said; each branch with its pull request,
- * its problems and its checks; then, without a problem, how many were checked.
+ * SND-R2, SND-R3, SND-R5: the list: the state copy's age, when a branch's checks are said; each branch with its pull
+ * request, its problems, its checks, and whether it is ready or why not; then the count.
  */
 export const checkLines = (branches: CheckedBranch[], copyAge: number | null): string[] => {
   if (!branches.length) return ["every branch of the mailbox is in its main: nothing to check"];
-  const lines = [...(branches.some(({ checks }) => checks) ? [copyAgeText(copyAge)] : []), ...branches.flatMap(linesOf)];
-  const checked = branches.filter(({ inMain }) => !inMain).length;
-  const clean = branches.every(({ problems }) => !problems.length);
-  return clean && checked ? [...lines, `no problem in ${checked} ${checked === 1 ? "branch" : "branches"}: nothing was pushed`] : lines;
+  return [...(branches.some(({ checks }) => checks) ? [copyAgeText(copyAge)] : []), ...branches.flatMap(linesOf), ...countLines(branches)];
 };

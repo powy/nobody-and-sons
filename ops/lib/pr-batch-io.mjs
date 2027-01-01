@@ -9,6 +9,7 @@ import { approvalLines, batchOrder } from "./pr-batch-plan.mjs";
 import { branchTitle, checkoutGit, freshStaging, pullRequestsByName, pullRequestsFromOneList, sendBranch, stagingGit } from "./pr-io.mjs";
 import { branchRefusal, fitBody, isOid, prBody, prDryRunLines, printable } from "./pr-plan.mjs";
 import { unprovenLines } from "./pr-checks-plan.ts";
+import { endOf, lastEndedPr } from "./pr-ready-plan.ts";
 import { ALL_CHECKS, nameProblems, notChecked, problem, problemLines, problemsHeadline, shownValue } from "./pr-problems-plan.ts";
 import { mainsNow } from "./pr-sync-io.mjs";
 import { SYNC_LOCK } from "./pr-sync-plan.mjs";
@@ -83,14 +84,12 @@ const sharedCommitProblems = (staging, { open, inMain, above }, below, toSend) =
  * lacks, they would show in the new PR.
  */
 const sentBaseRefusal = (config, project, refs, other, pr) => {
-  const { staging } = workspacePaths(config, project);
   const prHead = pr.headRefOid;
   const tip = refs.get(`${HEADS}${other}`);
   if (!isOid(prHead)) return `gh gave no head commit for ${other}'s open PR #${pr.number}: nothing was pushed`;
   if (prHead === tip) return null;
-  // Review: GitHub's copy must hold the mailbox's tip. The PR's head is read where it is: the staging repo, else the
-  // checkout (a commit made on the host); one that neither holds can't be compared (PRM-D21's limit).
-  const git = [(args) => stagingGit(staging, args), (args) => checkoutGit(config, project, args)].find((run) => run(["cat-file", "-e", `${prHead}^{commit}`]).status === 0);
+  // Review: GitHub's copy must hold the mailbox's tip. A head that neither repo holds can't be compared (PRM-D21's limit).
+  const git = repoHolding(config, project, prHead);
   if (!git) return null;
   if (git(["merge-base", "--is-ancestor", prHead, tip]).status === 0) {
     return `${other} has commits its open PR #${pr.number} lacks: add ${other} to the batch (they go to its PR first), then run again (nothing was pushed)`;
@@ -102,8 +101,8 @@ const sentBaseRefusal = (config, project, refs, other, pr) => {
 };
 
 /**
- * PRM-D21: the branches left out of the batch that one of it is built on: {sentBases: name → its open PR's number,
- * problems}, or {error} when gh fails. One without an open PR is in neither: batchOrder refuses what is built on it.
+ * PRM-D21: the branches left out of the batch that one of it is built on: {sentBases: name → its open PR, problems},
+ * or {error} when gh fails. One without an open PR is in neither: batchOrder refuses what is built on it.
  */
 const readSentBases = (config, project, prsOf, refs, toSend, builtOn) => {
   const sentBases = new Map();
@@ -113,30 +112,60 @@ const readSentBases = (config, project, prsOf, refs, toSend, builtOn) => {
     if (listed.error) return { error: listed.error };
     const pr = listed.prs.find((candidate) => !candidate.headRefName || candidate.headRefName === other);
     if (!pr) continue;
-    sentBases.set(other, pr.number);
+    sentBases.set(other, pr);
     const refusal = sentBaseRefusal(config, project, refs, other, pr);
     if (refusal) problems.push(...toSend.filter((name) => builtOn(name).includes(other)).map((name) => problem(name, refusal)));
   }
   return { sentBases, problems };
 };
 
-/** SND-R2: where an open PR's head stands against the mailbox's tip (pr-check-plan.ts, HeadPlace). */
-const headPlace = (staging, head, tip) => {
+/**
+ * PRM-D21: the git of the repo that holds a PR's head: the staging repo, else the checkout (a commit made on the host);
+ * undefined: neither.
+ */
+const repoHolding = (config, project, commit) => {
+  const { staging } = workspacePaths(config, project);
+  return [(args) => stagingGit(staging, args), (args) => checkoutGit(config, project, args)].find((git) => git(["cat-file", "-e", `${commit}^{commit}`]).status === 0);
+};
+
+/** SND-R2, SND-R5: where an open PR's head stands against the mailbox's tip (pr-check-plan.ts, HeadPlace). */
+const headPlace = (config, project, head, tip) => {
   if (!isOid(head)) return "unknown";
   if (head === tip) return "same";
-  // A head the staging repo lacks is in no branch of the mailbox.
-  return stagingGit(staging, ["merge-base", "--is-ancestor", head, tip]).status === 0 ? "behind" : "elsewhere";
+  const git = repoHolding(config, project, head);
+  if (!git) return "elsewhere";
+  const isIn = (commit, other) => git(["merge-base", "--is-ancestor", commit, other]).status === 0;
+  // A checkout without the tip can't have it under the head: isIn is then false, as it must be.
+  return isIn(head, tip) ? "behind" : isIn(tip, head) ? "ahead" : "diverged";
+};
+
+/** An open PR as the list and a branch's readiness need it (pr-check-plan.ts, OpenPullRequest). */
+const openPullRequest = (config, project, pr, tip) => ({ number: pr.number, url: pr.url ?? null, head: pr.headRefOid ?? null, place: headPlace(config, project, pr.headRefOid, tip) });
+
+/**
+ * SND-Q8: how the last PR of a branch without an open one ended (pr-ready-plan.ts, LastPullRequest): {last}, null
+ * without one, or {error} when gh fails. worked: the branch has a commit of its own, merges aside, not in main.
+ */
+const readLastPr = (staging, prsOf, name, worked) => {
+  const listed = prsOf(name, "all");
+  if (listed.error) return { error: listed.error };
+  const pr = lastEndedPr(listed.prs);
+  if (!pr) return { last: null };
+  const headInMain = isOid(pr.headRefOid) && stagingGit(staging, ["merge-base", "--is-ancestor", pr.headRefOid, `${HEADS}main`]).status === 0;
+  return { last: { number: pr.number, end: endOf(pr, { headInMain, worked }) } };
 };
 
 /**
- * Each branch's title, body and open PR, from its base up: {entries, problems, pullRequests (name → its open PR, with
- * or without a title)}, or {error} when gh fails.
+ * Each branch's title, body and PRs, from its base up: {entries, problems, pullRequests (name → its open PR, with or
+ * without a title), lastPullRequests (name → how its last one ended, read only when readEnded)}, or {error} when gh
+ * fails.
  */
-const readEntries = (config, project, prsOf, refs, order, sentBases) => {
+const readEntries = (config, project, prsOf, refs, order, sentBases, readEnded) => {
   const { staging } = workspacePaths(config, project);
   const entries = [];
   const problems = [];
   const pullRequests = new Map();
+  const lastPullRequests = new Map();
   for (const { name, base } of order) {
     // Review: the commit first (the bundle's), then its title and body: all three describe the same commit.
     const commit = refs.get(`${HEADS}${name}`);
@@ -147,25 +176,32 @@ const readEntries = (config, project, prsOf, refs, order, sentBases) => {
     const listed = prsOf(name, "open");
     if (listed.error) return { error: listed.error };
     const openPr = listed.prs[0];
-    if (openPr) pullRequests.set(name, { number: openPr.number, url: openPr.url ?? null, head: openPr.headRefOid ?? null, place: headPlace(staging, openPr.headRefOid, commit) });
+    if (openPr) pullRequests.set(name, openPullRequest(config, project, openPr, commit));
+    // Without a title there is a problem already: how its last PR ended would add nothing.
+    if (readEnded && !openPr && titled.content) {
+      const ended = readLastPr(staging, prsOf, name, titled.content.commits.some(({ merge }) => !merge));
+      if (ended.error) return { error: ended.error };
+      if (ended.last) lastPullRequests.set(name, ended.last);
+    }
     if (openPr?.baseRefName && openPr.baseRefName !== base) {
       problems.push(problem(name, `${name}'s open PR #${openPr.number} goes against ${shownValue(openPr.baseRefName)}, not ${base}: change its base on GitHub (or send them apart), then run again (nothing was pushed)`));
     }
     // PRM-D20: the description shown is the one sent.
-    if (!titled.error) entries.push({ name, base, ...(sentBases.has(base) ? { basePr: sentBases.get(base) } : {}), title: titled.title, content: titled.content, body: fitBody(prBody(titled.content)), commit, ...(openPr ? { openPr: openPr.number } : {}) });
+    if (!titled.error) entries.push({ name, base, ...(sentBases.has(base) ? { basePr: sentBases.get(base).number } : {}), title: titled.title, content: titled.content, body: fitBody(prBody(titled.content)), commit, ...(openPr ? { openPr: openPr.number } : {}) });
   }
-  return { entries, problems, pullRequests };
+  return { entries, problems, pullRequests, lastPullRequests };
 };
 
 /**
  * SND-R1, SND-D9: every check on every branch, from one fresh bundle; what concerns the whole run is {error}. Else
  * {problems, entries (the branches that can go, in order), bases (each branch to send, in order, with its base; null:
  * not known), nothing (those already in main), names, tips (name → the mailbox's commit), pullRequests (name → its open
- * PR), checks (each branch to send → what its checks record proves) and copyAge (SND-R3: information, never a
- * problem)}. named: only names the gate accepts; null: every branch of the mailbox not in its main, by name (SND-R2).
- * timeoutMs: the limit of each gh call (none: waits).
+ * PR, those of the bases left out included), lastPullRequests (SND-Q8; empty unless readEnded), checks (each branch to
+ * send → what its checks record proves) and copyAge (SND-R3: information, never a problem)}. named: only names the gate accepts; null: every branch of the mailbox not in its main, by name (SND-R2).
+ * timeoutMs: the limit of each gh call (none: waits). readEnded: how each branch's last PR ended is read too: only for
+ * what judges a branch ready, never for a send of named branches.
  */
-export const readBatch = (config, project, named, { bundle, factoryUid, gh, timeoutMs }) => {
+export const readBatch = (config, project, named, { bundle, factoryUid, gh, timeoutMs, readEnded = false }) => {
   const paths = workspacePaths(config, project);
   let refs;
   try {
@@ -198,7 +234,7 @@ export const readBatch = (config, project, named, { bundle, factoryUid, gh, time
       return { name, sent: true, ancestors: open.filter((other) => other !== name && canBeBase(other) && under.has(other)) };
     }),
   ]);
-  const read = readEntries(config, project, prsOf, refs, order, sentBases);
+  const read = readEntries(config, project, prsOf, refs, order, sentBases, readEnded);
   if (read.error) return read;
   const baseless = toSend.filter((name) => !order.some((placed) => placed.name === name));
   return {
@@ -217,7 +253,8 @@ export const readBatch = (config, project, named, { bundle, factoryUid, gh, time
     nothing: held.filter((name) => !open.includes(name)).map((name) => ({ name, nothing: true })),
     names,
     tips: new Map(held.map((name) => [name, refs.get(`${HEADS}${name}`)])),
-    pullRequests: read.pullRequests,
+    pullRequests: new Map([...[...sentBases].map(([name, pr]) => [name, openPullRequest(config, project, pr, refs.get(`${HEADS}${name}`))]), ...read.pullRequests]),
+    lastPullRequests: read.lastPullRequests,
     ...readBranchChecks(config, project, toSend.map((name) => ({ name, tip: refs.get(`${HEADS}${name}`) }))),
   };
 };
@@ -257,13 +294,47 @@ export const mainNote = (config, project, options) => {
 };
 
 /** PRM-R9, SND-R1: the dry run's end: the list of problems, then each branch's steps with its base, then the question. */
-const sayDryRun = (config, project, names, { problems, bases, nothing }, say) => {
+export const sayDryRun = (config, project, names, { problems, bases, nothing }, say) => {
   for (const line of problemLines(names, problems)) say(line);
   if (problems.length && bases.length) say("once these are fixed, a run does this:");
   for (const { name, base } of bases) for (const line of prDryRunLines(config, project, name, { base })) say(line);
   for (const { name } of nothing) say(`${name}'s tip is already in main: nothing to send`);
   if (bases.length) say(`one approval asked for the whole batch (${bases.map(({ name }) => name).join(", ")}), after its list, before any push (PRM-D15)`);
   return problems.length ? stop(problemsHeadline(problems)) : { ok: true };
+};
+
+/** Why no run could send, or null: without the split layout, or the sync (PRM-D21: bases computed on an old main). */
+export const sendRefusal = (config, sync) => {
+  if (typeof sync !== "function") return "nbs pr can't run without its sync of main (PRM-D21): nothing was pushed";
+  return usesWorkspaces(config) ? null : "nbs pr needs the split layout: the bundles live in exchange/<project>/ (ADR-0015, PRM-D12)";
+};
+
+/**
+ * PRM-D21: GitHub's main into the mailbox first: a branch merged since is in main when the bases are computed. In a dry
+ * run, the sync's own, then a line when the two mains differ (SND-D8). Returns why the run stops, or null.
+ */
+export const syncFirst = (config, project, { dryRun, sync, say }) => {
+  const checkout = checkoutPath(config, project);
+  // Review: no checkout, no question (and no sudo).
+  if (!existsSync(`${checkout}/.git`)) return `no checkout at ${checkout}: clone the project there first`;
+  const synced = sync({ dryRun });
+  if (!synced.ok) return dryRun ? synced.error : `${synced.error} (nothing was pushed)`;
+  const note = dryRun ? mainNote(config, project) : null;
+  if (note) say(note);
+  return null;
+};
+
+/** PRM-D15: the lines shown, the one question asked, then each branch of entries sent, in order. Returns {ok, error?}. */
+export const sendApproved = (config, project, entries, lines, { gh, confirm, say }) => {
+  if (!confirm(lines.map(printable))) return stop("not approved: nothing was pushed");
+  const sent = [];
+  for (const { name, base, title, content, commit } of entries) {
+    // Review: what was shown is what goes: the approved commit, title and body; nothing read again after the question.
+    const result = sendBranch(config, project, name, { base, gh, title, content, commit, say });
+    if (!result.ok) return stop(`${name}: ${result.error} (sent: ${sent.length ? sent.join(", ") : "none"}; the rest not sent)`);
+    sent.push(name);
+  }
+  return { ok: true };
 };
 
 /**
@@ -275,23 +346,16 @@ const sayDryRun = (config, project, names, { problems, bases, nothing }, say) =>
  */
 export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid, gh, confirm, sync, say: sayRaw }) => {
   const say = (line) => sayRaw(printable(line));
-  // PRM-D21: no run without the sync: a caller that forgets it would compute bases on an old main.
-  if (typeof sync !== "function") return stop("nbs pr can't run without its sync of main (PRM-D21): nothing was pushed");
-  if (!usesWorkspaces(config)) return stop("nbs pr needs the split layout: the bundles live in exchange/<project>/ (ADR-0015, PRM-D12)");
+  const refusal = sendRefusal(config, sync);
+  if (refusal) return stop(refusal);
   const names = [...new Set(branches)];
   const refusedNames = nameProblems(names);
   const stopWithProblems = (problems) => stop([problemsHeadline(problems), ...problemLines(names, problems)].join("\n"));
   const accepted = names.filter((name) => branchRefusal(name) === null);
   // Nothing to look up: no sync, no sudo.
   if (!accepted.length) return stopWithProblems(refusedNames);
-  const checkout = checkoutPath(config, project);
-  // Review: no checkout, no question (and no sudo).
-  if (!existsSync(`${checkout}/.git`)) return stop(`no checkout at ${checkout}: clone the project there first`);
-  // PRM-D21: GitHub's main into the mailbox first: a branch merged since is in main when the bases are computed.
-  const synced = sync({ dryRun });
-  if (!synced.ok) return stop(dryRun ? synced.error : `${synced.error} (nothing was pushed)`);
-  const note = dryRun ? mainNote(config, project) : null;
-  if (note) say(note);
+  const stopped = syncFirst(config, project, { dryRun, sync, say });
+  if (stopped) return stop(stopped);
   const read = underSyncLock(config, project, () => readBatch(config, project, accepted, { bundle, factoryUid, gh }));
   if (read.error) return stop(read.error);
   const problems = [...refusedNames, ...read.problems];
@@ -303,13 +367,5 @@ export const runBatch = (config, project, branches, { dryRun, bundle, factoryUid
     return { ok: true };
   }
   const unproven = unprovenLines(entries.map(({ name }) => name), read);
-  if (!confirm(approvalLines(project, [...entries, ...nothing], unproven).map(printable))) return stop("not approved: nothing was pushed");
-  const sent = [];
-  for (const { name, base, title, content, commit } of entries) {
-    // Review: what was shown is what goes: the approved commit, title and body; nothing read again after the question.
-    const result = sendBranch(config, project, name, { base, gh, title, content, commit, say });
-    if (!result.ok) return stop(`${name}: ${result.error} (sent: ${sent.length ? sent.join(", ") : "none"}; the rest not sent)`);
-    sent.push(name);
-  }
-  return { ok: true };
+  return sendApproved(config, project, entries, approvalLines(project, [...entries, ...nothing], unproven), { gh, confirm, say });
 };

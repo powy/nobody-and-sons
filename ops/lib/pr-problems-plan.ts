@@ -29,11 +29,15 @@ export const nameProblems = (names: string[]): Problem[] =>
     return refusal === null ? [] : [problem(name, refusal), notChecked(name, ALL_CHECKS, "the gate refuses its name")];
   });
 
-const counted = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
+/** The problems themselves, without the checks that couldn't run because of one. */
+export const realProblems = (problems: Problem[]): Problem[] => problems.filter(({ notChecked: unchecked }) => !unchecked);
+
+/** A count with its word: "1 problem", "2 problems". */
+export const counted = (count: number, one: string, many: string): string => `${count} ${count === 1 ? one : many}`;
 
 /** SND-R1: how many problems, in how many branches: what the run stops on. */
 export const problemsHeadline = (problems: Problem[]): string => {
-  const real = problems.filter((found) => !found.notChecked);
+  const real = realProblems(problems);
   return `${counted(real.length, "problem", "problems")} in ${counted(new Set(real.map(({ branch }) => branch)).size, "branch", "branches")}: nothing was pushed`;
 };
 

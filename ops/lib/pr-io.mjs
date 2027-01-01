@@ -105,7 +105,7 @@ export const ghList = (config, project, gh, args, { repo, timeoutMs } = {}) => {
 const PR_FIELDS = "number,title,url,state,headRefName,headRefOid,baseRefName,headRepositoryOwner";
 const LIST_LIMIT = 1000;
 
-/** How a batch reads a branch's pull requests: (branch, "open" or "merged") → {prs} or {error}; here one gh call each. */
+/** How a batch reads a branch's pull requests: (branch, "open", "merged" or "all") → {prs} or {error}; here one gh call each. */
 export const pullRequestsByName = (config, project, gh, { timeoutMs } = {}) => (branch, state) =>
   ghList(config, project, gh, ["--head", branch, "--state", state, "--json", PR_FIELDS], { timeoutMs });
 
@@ -118,7 +118,7 @@ export const pullRequestsFromOneList = (config, project, gh, { timeoutMs } = {})
   if (listed.error) return { error: listed.error };
   const byName = pullRequestsByName(config, project, gh, { timeoutMs });
   const prsOf = (branch, state) => {
-    const prs = listed.prs.filter((pr) => pr.headRefName === branch && pr.state === state.toUpperCase());
+    const prs = listed.prs.filter((pr) => pr.headRefName === branch && (state === "all" || pr.state === state.toUpperCase()));
     return prs.length || listed.count < LIST_LIMIT ? { prs } : byName(branch, state);
   };
   return { prsOf };

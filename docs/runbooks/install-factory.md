@@ -75,6 +75,8 @@ Check it as the timer runs: `systemd-run --user --wait --pipe git -C <checkout> 
 
 Once the VM has pushed branches, `node ops/nbs.mjs pr <name> --check` lists the ones not in `main`, each with its base, title, pull request, problems and what its checks record proves for its tip, as the last hourly copy brought it (SND-R2, SND-R3). It sends nothing, asks nothing and needs no terminal, so a script can run it: it exits 0 when no branch has a problem, 1 otherwise. Its first run on a host is also the check that the wrapper runs without a password: the line `+ sudo -n -u factory /opt/nbs/bin/nbs-bundle-branches <name>` must not be followed by `a password is required`.
 
+Each branch of that list is `ready`, or says why not. `node ops/nbs.mjs pr <name> --ready` sends the ready ones, bases first, after one approval on the terminal that also names those left out and why (SND-R5); with `--dry-run` it only says what it would do. It relies on the checks records of the last hourly copy, whose age it gives.
+
 In the dry run, `authorize-vm` and `provision-vm` stop because the VM doesn't exist yet: expected.
 
 The last run stops at the Claude login, which is done by hand once per VM (VM-R9):

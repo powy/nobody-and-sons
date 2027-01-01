@@ -49,6 +49,7 @@ import { runPr } from "./lib/pr-io.mjs";
 import { printable } from "./lib/pr-plan.mjs";
 import { runBatch } from "./lib/pr-batch-io.mjs";
 import { runCheck } from "./lib/pr-check-io.ts";
+import { runReady } from "./lib/pr-ready-io.ts";
 import { prepareReview, pushReview } from "./lib/review-io.mjs";
 import { runApproveSpec } from "./lib/approve-spec-io.ts";
 import { NO_TERMINAL } from "./lib/approve-spec-plan.ts";
@@ -407,7 +408,8 @@ const main = async () => {
       return 1;
     }
     if (commandLine.check) return checkWork(loaded.config, found.project.name, commandLine.branches ?? []);
-    return commandLine.sync ? syncWork(loaded.config, found.project.name, dryRun) : prWork(loaded.config, found.project.name, commandLine.branches, dryRun);
+    if (commandLine.sync) return syncWork(loaded.config, found.project.name, dryRun);
+    return prWork(loaded.config, found.project.name, commandLine.ready ? null : commandLine.branches, dryRun);
   }
   // PRM-D19, PRV-R3: every declared project (the timer's --new run, or a prepare without a project).
   if (commandLine.command === "review" && commandLine.action === "prepare" && !commandLine.target) {
@@ -789,6 +791,7 @@ const checkWork = (config, project, branches) => {
   return result.ok ? 0 : 1;
 };
 
+// branches null: --ready, the ready ones of the mailbox (SND-R5).
 const prWork = (config, project, branches, dryRun) => {
   const bundle = bundleAsFactory(project);
   const accounts = readAccounts();
@@ -799,10 +802,11 @@ const prWork = (config, project, branches, dryRun) => {
     console.error(`Cannot continue: no ${FACTORY} account on this host: run nbs factory init first`);
     return 1;
   }
-  say(`nbs pr ${project} ${branches.join(" ")}${dryRun ? " (dry run: nothing is pushed, synced nor asked; factory's bundle and your staging repo are refreshed to make the checks)" : ""}`);
+  say(`nbs pr ${[project, ...(branches ?? ["--ready"])].join(" ")}${dryRun ? " (dry run: nothing is pushed, synced nor asked; factory's bundle and your staging repo are refreshed to make the checks)" : ""}`);
   // PRM-D21: every run syncs GitHub's main into the mailbox first (PRM-R3's sync, without its listing).
   const sync = (options) => syncMain(config, project, options.dryRun, factoryGid);
-  const result = runBatch(config, project, branches, { dryRun, bundle, factoryUid, gh: "gh", confirm: askOnTerminal, sync, say });
+  const options = { dryRun, bundle, factoryUid, gh: "gh", confirm: askOnTerminal, sync, say };
+  const result = branches ? runBatch(config, project, branches, options) : runReady(config, project, options);
   if (!result.ok) console.error(`Cannot continue: ${result.error}`);
   return result.ok ? 0 : 1;
 };
