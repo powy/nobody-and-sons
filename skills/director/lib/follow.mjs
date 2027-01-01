@@ -20,6 +20,9 @@ export const mergedBase = (subject, branch) => {
 /** The task whose branch is the given one, if any. */
 export const taskOfBranch = (tasks, branch) => Object.values(tasks).find((task) => task.branch === branch);
 
+/** FLW-R6: whether a failed push was refused by the mailbox (git's error text): a momentary failure is not. */
+export const isPushRefused = (error) => /\[remote rejected\]|\[rejected\]|hook declined/.test(error);
+
 /**
  * FLW-R3, R4: the branch a task follows: the branch it is stacked on (its recorded base) while that branch's task is
  * unmerged and was pushed (so the mailbox has it), else "main".
@@ -62,6 +65,24 @@ export const followDecision = ({ task, contained, baseTip, branchTip = task.tip 
   // FLW-R5: an upkeep due or running for this pair holds it too.
   const samePair = (mark) => mark !== undefined && mark.tip === branchTip && mark.baseTip === baseTip;
   return samePair(task.notFollowing) || samePair(task.upkeep) ? "held" : "refresh";
+};
+
+/**
+ * FLW-R4, R6: whether a task's branch is refreshed onto `base`: followDecision on the mailbox's `tips` (branch → tip), with the
+ * pair: { decision, branchTip, baseTip }; "unknown" when either isn't in the mailbox: nothing known, nothing changed.
+ * `contains(lower, upper)`: whether a tip holds another.
+ */
+export const followDue = (task, base, { tips, contains }) => {
+  const branchTip = tips.get(task.branch);
+  const baseTip = tips.get(base);
+  if (branchTip === undefined || baseTip === undefined) return { decision: "unknown" };
+  return { decision: followDecision({ task, contained: contains(baseTip, branchTip), baseTip, branchTip }), branchTip, baseTip };
+};
+
+/** ROL-R16: what `git merge-tree --write-tree` said (its exit status and output): "clean", "conflict", or "unknown". It exits 1 for a commit it lacks too, but then writes no tree. */
+export const mergeTreeVerdict = ({ status, out }) => {
+  if (status === 0) return "clean";
+  return status === 1 && /^[0-9a-f]{40,64}$/m.test(out.split("\n")[0]) ? "conflict" : "unknown";
 };
 
 /**

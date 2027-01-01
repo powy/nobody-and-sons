@@ -75,7 +75,7 @@ export const logsJudgedTogether = (attempts) => {
  */
 export const resumePrompt = ({ item, outcomePath, merged, conflict, fold = "" }) =>
   [
-    `The director's loop interrupted you so that a correction the user asked for, on another branch, could run. It is done: go on with your task, ${item.id}, from where you were, under the same rules.`,
+    `The director's loop interrupted you so that a correction of another branch could run. It is done: go on with your task, ${item.id}, from where you were, under the same rules.`,
     `Your work is on ${item.branch}, checked out again; what you had not committed was kept in a commit on it. The commands and agents that were running have ended: nobody refused them, start again those you still need. The reviews that had finished still count, unless you change what they read.`,
     merged ? `The mailbox's ${merged} had moved: it was merged into ${item.branch}.` : "",
     conflict ? conflictText(conflict, item.branch) : "",

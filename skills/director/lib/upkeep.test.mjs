@@ -265,3 +265,20 @@ test("FLW-R5 (review): a refusal names the local branches changed as well as the
   assert.match(problem, /feat\/b/);
   assert.equal(problem.includes("\n"), false);
 });
+
+test("ROL-R8, R9: the prompt names the folder the session works in and its branch, and says that a conflict shows three texts", () => {
+  const args = { project: "shop", task: done(), outcomePath: "/o.json", checkCommand: "npm test", checkLog: "/c.log", folder: "/h/shop-corrector" };
+  const conflict = upkeepPrompt({ ...args, upkeep: running().upkeep });
+  assert.match(conflict, /\/h\/shop-corrector\b.*feat\/a/);
+  assert.match(conflict, /three texts/);
+  const check = upkeepPrompt({ ...args, upkeep: running({ kind: "check", reason: "the check command failed" }).upkeep });
+  assert.match(check, /\/h\/shop-corrector\b.*feat\/a/);
+  assert.doesNotMatch(check, /three texts/, "no conflict to read");
+});
+
+test("ROL-R8: a started upkeep records the folder it runs in; due again or ended, it is gone", () => {
+  const started = upkeepStarted(due(), { now: T0, session: "s.jsonl", pid: 42, returnTo: { branch: "", sha: A }, checkout: "/h/shop-corrector", kind: "short" });
+  assert.equal(started.upkeep.checkout, "/h/shop-corrector");
+  const ended = upkeepEnded(started, { now: T1, result: "failed", reason: "x" });
+  assert.deepEqual([ended.upkeep.state, ended.upkeep.checkout, ended.upkeeps[0].checkout], ["due", undefined, undefined]);
+});
